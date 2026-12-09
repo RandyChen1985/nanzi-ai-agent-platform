@@ -1,0 +1,100 @@
+"""LDAP 服务层测试。
+
+不打真实目录：这里验证的是「协议边界上的硬规则」——
+  - 空密码绝不发起 bind（LDAP 会把空密码当匿名绑定并返回成功）
+  - 保护账号在建立连接之前就被拦掉
+  - 过滤器值做 RFC4515 转义（防注入把搜索条件改掉）
+真实目录的联调放在手工脚本里，见实施计划 Task 6 Step 6。
+"""
+
+import pytest
+
+from app.services.ldap_config import LdapConfig
+from app.services.ldap_service import LdapError, LdapService, escape_filter_value
+
+
+def test_escape_filter_value_blocks_rfc4515_injection():
+    assert escape_filter_value("a*b") == "a\\2ab"
+    assert escape_filter_value("a(b)c") == "a\\28b\\29c"
+    assert escape_filter_value("x\\y") == "x\\5cy"
+    # 正常登录名不受影响
+    assert escape_filter_value("chenxiaolong") == "chenxiaolong"
+
+
+def _cfg(**kw):
+    base = dict(
+        enabled=True,
+        server_url="ldaps://10.0.0.1:636",
+        base_dn="OU=T,DC=x,DC=cn",
+        bind_dn="CN=svc,DC=x,DC=cn",
+        bind_password="p",
+    )
+    base.update(kw)
+    return LdapConfig(**base)
+
+
+@pytest.mark.asyncio
+async def test_empty_password_rejected_without_bind(monkeypatch):
+    """空密码必须直接拒绝，且不发起任何连接。"""
+    called = {"n": 0}
+
+    def fake_connect(*a, **kw):
+        called["n"] += 1
+        raise AssertionError("不应建立连接")
+
+    monkeypatch.setattr("app.services.ldap_service._open_connection", fake_connect)
+
+    with pytest.raises(LdapError) as exc:
+        await LdapService.authenticate(_cfg(), "wangmin", "")
+    assert exc.value.reason == "bad_credential"
+    assert called["n"] == 0
+
+
+@pytest.mark.asyncio
+async def test_empty_username_rejected_without_bind(monkeypatch):
+    called = {"n": 0}
+    monkeypatch.setattr(
+        "app.services.ldap_service._open_connection",
+        lambda *a, **kw: called.__setitem__("n", called["n"] + 1),
+    )
+    with pytest.raises(LdapError) as exc:
+        await LdapService.authenticate(_cfg(), "   ", "pw")
+    assert exc.value.reason == "bad_credential"
+    assert called["n"] == 0
+
+
+@pytest.mark.asyncio
+async def test_protected_user_rejected_before_bind(monkeypatch):
+    """AD 里有人叫 admin 时，他连 bind 都不该发起。"""
+    called = {"n": 0}
+
+    def fake_connect(*a, **kw):
+        called["n"] += 1
+        raise AssertionError("不应建立连接")
+
+    monkeypatch.setattr("app.services.ldap_service._open_connection", fake_connect)
+
+    with pytest.raises(LdapError) as exc:
+        await LdapService.authenticate(_cfg(), "admin", "whatever")
+    assert exc.value.reason == "protected_account"
+    assert called["n"] == 0
+
+    # 大小写不敏感
+    with pytest.raises(LdapError) as exc2:
+        await LdapService.authenticate(_cfg(), "ADMIN", "whatever")
+    assert exc2.value.reason == "protected_account"
+    assert called["n"] == 0
+
+
+@pytest.mark.asyncio
+async def test_missing_config_rejected(test_config_unset):
+    """配置不全时给 bad_config，而不是抛到端点层变成 500。"""
+    with pytest.raises(LdapError) as exc:
+        await LdapService.authenticate(_cfg(server_url=""), "wangmin", "pw")
+    assert exc.value.reason == "bad_config"
+
+
+@pytest.fixture
+def test_config_unset():
+    """占位 fixture：说明该用例不依赖外部配置，仅为可读性保留。"""
+    return None

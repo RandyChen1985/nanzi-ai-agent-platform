@@ -49,6 +49,13 @@ ENV APP_VERSION=${APP_VERSION}
 # openssh-client + sshpass：ssh 沙箱策略（sandbox_policy=ssh）依托平台主机的
 # ssh CLI 连接远端沙箱主机；私钥认证只需 openssh-client，密码认证还需 sshpass。
 # python:3.11-slim 基础镜像两者都不自带，缺失时会直接导致 ssh 策略连接测试失败。
+#
+# 容器内排障工具：curl / ping / telnet / netstat / dig / nc / ps / jq / wc 已在下面列表
+# 或基础镜像的 coreutils 内，此处只补真正缺的三个（合计 < 3MB）：
+#   - ldap-utils：ldapsearch / ldapwhoami。现场直接连目录验证 bind、过滤器和 OU，
+#     比 curl 打平台接口更接近现场——「连不上 / 绑不上 / 过滤器写错」能一眼区分。
+#   - less：翻日志不刷屏（slim 不自带）。
+#   - lsof：查端口与文件被谁占用，排查「端口没起来」「文件被锁」时最省时间。
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ca-certificates \
@@ -64,6 +71,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     jq \
     unzip \
+    less \
+    lsof \
+    ldap-utils \
     tzdata \
     netcat-openbsd \
     openssh-client \

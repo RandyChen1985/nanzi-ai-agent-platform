@@ -75,6 +75,25 @@ SECRET_FLAG_KEYS = (
 SECRET_MAX_INJECT_KEY = "secret_policy_max_inject_per_call"
 SECRET_MAX_INJECT_RANGE = (1, 50)
 
+#: LDAP 相关的整数型配置及其合法区间。
+#:
+#: 两个值都有「坏值静默回退」的读取路径：
+#:   - ldap_timeout 由 ldap_config._as_int(..., 1, 60) 夹取
+#:   - login_log_retention_days 由 LoginLogService.purge_expired 夹到 1-3650
+#: 不拦住的话，界面存进 "180kk" 也不会报错，实际按 180 天清理日志，
+#: 而管理员以为自己配了别的值。
+LDAP_INTEGER_KEYS = {
+    "ldap_timeout": (1, 60),
+    "login_log_retention_days": (30, 3650),
+}
+
+#: 枚举型 LDAP 配置及其合法取值。写错不会报错、只会静默换一种语义。
+LDAP_ENUM_KEYS = {
+    "ldap_initial_status": ("enabled", "pending"),
+    "ldap_sync_schedule": ("off", "hourly", "daily", "weekly"),
+    "ldap_sync_scope": ("both", "create_only", "refresh_only"),
+}
+
 #: 全平台邮件服务（阶段 B）。总开关关闭时任何邮件都不发送，也不阻塞主流程。
 EMAIL_SERVICE_ENABLED_KEY = "email_service_enabled"
 EMAIL_SMTP_PORT_KEY = "email_smtp_port"
@@ -227,6 +246,70 @@ def validate_config_update(key: str, value: str) -> None:
         low, high = SECRET_MAX_INJECT_RANGE
         if not (low <= limit <= high):
             raise ValueError(f"单次注入上限必须在 {low}-{high} 之间")
+    elif key in LDAP_ENUM_KEYS:
+        # 这四个键写错不会报错，只会「静默按别的语义跑」：
+        #   provision_mode 拼错 → 除 jit 外一律按拒绝处理（新人进不来）
+        #   initial_status 拼错 → 按 enabled 处理（待审核形同虚设）
+        #   sync_schedule 拼错 → 调度器拿不到 cron，同步静默不跑
+        #   sync_scope 拼错 → 两侧都不处理，同步空转
+        allowed = LDAP_ENUM_KEYS[key]
+        if str(value or "").strip().lower() not in allowed:
+            raise ValueError(f"{key} 仅允许：{'、'.join(sorted(allowed))}")
+    elif key == "ldap_user_filter":
+        # 过滤器写错时登录只会返回 500/bad_config，而管理员看到的现象是
+        # 「所有人都登不进来」—— 在写入这一步就拦住括号不配对的情况。
+        raw = str(value or "").strip()
+        if not raw:
+            raise ValueError("ldap_user_filter 不能为空（留空会退化成默认范围，容易误判）")
+        depth = 0
+        for ch in raw:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth < 0:
+                    raise ValueError("ldap_user_filter 括号不配对：多了一个 )")
+        if depth != 0:
+            raise ValueError("ldap_user_filter 括号不配对：缺少 )")
+        if not raw.startswith("("):
+            raise ValueError("ldap_user_filter 必须以 ( 开头")
+    elif key == "ldap_attr_map":
+        # 坏 JSON 会被 _parse_attr_map 静默回落成默认映射 ——
+        # 界面显示「保存成功」，实际整份字段映射被重置，全量同步后姓名邮箱全错。
+        import json as _json
+
+        try:
+            parsed = _json.loads(str(value or ""))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("ldap_attr_map 必须是合法 JSON") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("ldap_attr_map 必须是 JSON 对象")
+        if not str(parsed.get("user_name") or "").strip():
+            raise ValueError("ldap_attr_map.user_name 必填（登录名比对属性）")
+    elif key == "ldap_default_business_roles":
+        import json as _json
+
+        try:
+            roles = _json.loads(str(value or "[]"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("ldap_default_business_roles 必须是 JSON 数组") from exc
+        if not isinstance(roles, list):
+            raise ValueError("ldap_default_business_roles 必须是 JSON 数组")
+        for item in roles:
+            try:
+                int(item)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("ldap_default_business_roles 只能包含整数角色 ID") from exc
+    elif key in LDAP_INTEGER_KEYS:
+        # 读取侧遇到坏值会静默回退默认（ldap_timeout → 10、保留天数 → 180），
+        # 管理员看到「保存成功」但其实没生效 —— 在写入这一步拦住。
+        low, high = LDAP_INTEGER_KEYS[key]
+        try:
+            number = int(str(value or "").strip())
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{key} 必须是整数（{low}-{high}）") from exc
+        if not (low <= number <= high):
+            raise ValueError(f"{key} 必须在 {low}-{high} 之间")
     elif key == SANDBOX_AUTO_WARM_KEY:
         normalized = str(value or "").strip().lower()
         if normalized not in _BOOLEAN_LITERALS:

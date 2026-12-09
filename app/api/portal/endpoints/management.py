@@ -4,10 +4,16 @@ from typing import Any, Dict, Optional, List
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, delete, func, desc, or_, exists
 from sqlalchemy.orm import selectinload
-from app.core.dependencies import require_admin, require_api_key, require_permission, require_permission
+from app.core.dependencies import (
+    require_admin,
+    require_any_permission,
+    require_api_key,
+    require_permission,
+)
 from app.core.orm import get_db_session
 from app.services.auth_service import AuthService
 from app.models.user import (
+    AUTH_SOURCE_SSO,
     USER_STATUS_DISABLED,
     USER_STATUS_ENABLED,
     USER_STATUS_PENDING_REVIEW,
@@ -177,6 +183,9 @@ async def sync_sso_users(
                 real_name=sso_data.get("name"),
                 role=request.role,
                 remark=f"SSO Sync: {sso_data.get('department')} / {sso_data.get('position')}",
+                # 记真实来源。此前不传 → 一律落 local，
+                # 用户列表的「SSO」徽章成了死分支、来源列显示错。
+                auth_source=AUTH_SOURCE_SSO,
                 db=db
             )
             
@@ -194,6 +203,418 @@ async def sync_sso_users(
     except Exception as e:
         logger.error(f"SSO Sync Error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# --- LDAP 用户同步 ---
+
+async def _assert_sync_enabled() -> None:
+    """同步总开关关闭时，手动同步与归位也必须拒绝。
+
+    前端已经把按钮禁用了，但接口能被直接调 —— 关掉同步之后还能绕过去建号，
+    「关闭」这个动作就没有意义了。
+    """
+    from app.services.ldap_config import load_ldap_config
+
+    cfg = await load_ldap_config()
+    if not cfg.enabled:
+        raise HTTPException(status_code=403, detail="LDAP 登录已关闭")
+    if not cfg.sync_enabled:
+        raise HTTPException(status_code=403, detail="LDAP 用户同步已关闭，请先在同步设置里启用")
+
+
+class LdapSyncRequest(BaseModel):
+    mode: str = Field("create", description="create / refresh")
+    user_names: List[str] = Field(default_factory=list, description="为空表示全量")
+    role: str = Field("user", description="系统身份，固定 user")
+    role_ids: Optional[List[int]] = Field(default=None, description="业务角色 ID 列表")
+    dry_run: bool = False
+
+
+class LdapSyncConfigRequest(BaseModel):
+    """同步抽屉保存的配置。
+
+    刻意**不含** user_filter / 连接信息 —— 那些在参数页维护，同一份配置只留一个写入口。
+    """
+
+    enabled: bool = Field(True, description="同步总开关；关闭时立即移除已注册的定时任务")
+    schedule: str = Field("off", description="off/hourly/daily/weekly")
+    scope: str = Field("both", description="both/create_only/refresh_only")
+    initial_status: str = Field("enabled", description="enabled/pending：同步建号的初始状态")
+    # None = 不改动（不能默认成 []，否则「只发 schedule」的 PUT 会静默清空已配好的默认角色）
+    default_business_roles: Optional[List[int]] = Field(
+        None, description="同步建号时分配的业务角色 ID；None 表示不改动"
+    )
+    attr_map: Optional[Dict[str, Any]] = Field(None, description="字段映射；None 表示不改动")
+
+
+@router.get("/ldap-users", summary="列出目录用户（管理员）")
+async def list_ldap_users(
+    # 纯读接口，两个入口都要能调：
+    #   用户管理 › 同步 LDAP 用户（element:user:edit）
+    #   参数设置 › 登录选项 › 预览可登录用户（element:system:config_save）
+    # 只挂 user:edit 的话，只有配置权限的管理员点「预览」会 403，
+    # 而那正是他刚填完连接信息、最需要确认「目录里到底有谁」的时刻。
+    admin: dict = Depends(
+        require_any_permission(
+            ("element", "element:user:edit"),
+            ("element", "element:system:config_save"),
+        )
+    ),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """列目录里的人，并标出「已在平台开通」。
+
+    与登录用同一份连接配置，但检索条件更宽：不以单个用户名为条件，
+    而是列出根 OU 下所有启用的人。
+    """
+    from app.services.ldap_config import load_ldap_config
+    from app.services.ldap_service import LdapService, map_user_fields
+
+    cfg = await load_ldap_config()
+    if not cfg.enabled:
+        raise HTTPException(status_code=403, detail="LDAP 登录已关闭")
+
+    from app.services.ldap_service import LdapError
+
+    try:
+        users = await LdapService.list_users(cfg)
+    except LdapError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"读取目录失败（{exc.reason}）：{exc.detail or exc}",
+        )
+    mapped: List[Dict[str, Any]] = []
+    for user in users:
+        fields = map_user_fields(cfg, user)
+        if not fields["user_name"]:
+            continue
+        mapped.append({**fields, "dn": user.dn, "disabled_in_dir": user.is_disabled()})
+
+    names = [item["user_name"] for item in mapped]
+    existing: set[str] = set()
+    if names:
+        rows = (
+            await db.execute(
+                select(func.lower(User.user_name)).where(
+                    func.lower(User.user_name).in_(names)
+                )
+            )
+        ).scalars().all()
+        existing = {r.lower() for r in rows if r}
+
+    for item in mapped:
+        item["is_synced"] = item["user_name"] in existing
+
+    return {
+        "status": "success",
+        "data": {
+            "items": mapped,
+            "total": len(mapped),
+            "unsynced": sum(1 for item in mapped if not item["is_synced"]),
+        },
+    }
+
+
+@router.post("/ldap-sync", summary="同步目录用户（管理员）")
+async def ldap_sync_users(
+    body: LdapSyncRequest,
+    admin: dict = Depends(require_permission("element", "element:user:edit")),
+):
+    from app.services.ldap_service import LdapError
+
+    # 手动同步必须明确指定人名：空列表会被 sync 解释成「该侧全量」，
+    # 等于管理员点一下「同步」就把目录里所有人建进平台。
+    if not body.user_names:
+        raise HTTPException(
+            status_code=400,
+            detail="请先勾选要同步的用户；未选择时不会执行任何同步",
+        )
+    await _assert_sync_enabled()
+
+    try:
+        return await _run_ldap_sync(body)
+    except LdapError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"同步失败（{exc.reason}）：{exc.detail or exc}",
+        )
+
+
+async def _run_ldap_sync(body: "LdapSyncRequest") -> Dict[str, Any]:
+    from app.services.ldap_sync_service import LdapSyncService
+
+    # ⚠️ 另一侧必须显式传 []（= 该侧不处理），绝不能省略。
+    #
+    # sync() 的三态语义是 None=该侧全量、[]=不处理、[..]=指定名单。只传被勾选的那一侧、
+    # 另一侧省略成 None，就会被解释成「另一侧全量」：手动只勾 1 个人、mode=create，
+    # 实际会把目录里所有未开通的人全部建号（mode=refresh 也一样建号）。
+    # 定时任务传参是对的（显式 None/[]），只有这里曾经漏了。
+    if body.mode == "create":
+        result = await LdapSyncService.sync(
+            create_names=body.user_names,
+            refresh_names=[],
+            role_ids=body.role_ids,
+            dry_run=body.dry_run,
+        )
+    elif body.mode == "refresh":
+        result = await LdapSyncService.sync(
+            create_names=[],
+            refresh_names=body.user_names,
+            role_ids=body.role_ids,
+            dry_run=body.dry_run,
+        )
+    else:
+        raise HTTPException(status_code=400, detail="mode 只支持 create / refresh")
+    return {"status": "success", "data": result}
+
+
+@router.post("/ldap-sync/retag-legacy", summary="存量账号来源归位（管理员）")
+async def ldap_retag_legacy(
+    body: Dict[str, Any] = Body(default_factory=dict),
+    admin: dict = Depends(require_permission("element", "element:user:edit")),
+):
+    """把「目录里存在且本地已开通」的 local 账号的来源标成 ldap。
+
+    默认 dry_run=True：一次会改一批账号的来源字段，先出名单让人确认。
+
+    注意它**只改来源标记**，不封本地密码通道（本地密码与目录密码是两条独立
+    通道）。要让某人彻底登不进来，请禁用该本地账号。
+    """
+    from app.services.ldap_service import LdapError
+    from app.services.ldap_sync_service import LdapSyncService
+
+    # 归位属于同步能力的一部分：同步总开关关掉后同样要拒绝
+    await _assert_sync_enabled()
+
+    try:
+        result = await LdapSyncService.retag_legacy(
+            dry_run=bool(body.get("dry_run", True))
+        )
+    except LdapError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"读取目录失败（{exc.reason}）：{exc.detail or exc}",
+        )
+    return {"status": "success", "data": result}
+
+
+@router.get("/ldap-sync-config", summary="读取同步配置（管理员）")
+async def get_ldap_sync_config(
+    admin: dict = Depends(require_permission("element", "element:user:edit")),
+):
+    from app.services.ldap_config import load_ldap_config
+
+    cfg = await load_ldap_config()
+    return {
+        "status": "success",
+        "data": {
+            "schedule": cfg.sync_schedule,
+            "scope": cfg.sync_scope,
+            "enabled": cfg.enabled,
+            # 同步抽屉自己的总开关（与登录开关分开）
+            "sync_enabled": cfg.sync_enabled,
+            "initial_status": cfg.initial_status,
+            "default_business_roles": cfg.default_business_roles,
+            "attr_map": cfg.attr_map,
+            # 以下三项只供抽屉顶部做只读摘要展示 —— 它们的编辑入口在参数页，
+            # PUT 也不接收（同一份配置只留一个写入口，避免两处分叉）。
+            "user_filter": cfg.user_filter,
+            "server_url": cfg.server_url,
+            "base_dn": cfg.base_dn,
+            "bind_dn": cfg.bind_dn,
+            "tls_verify": cfg.tls_verify,
+        },
+    }
+
+
+@router.put("/ldap-sync-config", summary="保存同步配置并注册定时任务（管理员）")
+async def save_ldap_sync_config(
+    body: LdapSyncConfigRequest,
+    admin: dict = Depends(require_permission("element", "element:user:edit")),
+):
+    from app.services.config_service import ConfigService
+
+    if body.schedule not in ("off", "hourly", "daily", "weekly"):
+        raise HTTPException(status_code=400, detail="schedule 取值非法")
+    if body.scope not in ("both", "create_only", "refresh_only"):
+        raise HTTPException(status_code=400, detail="scope 取值非法")
+    if body.initial_status not in ("enabled", "pending"):
+        raise HTTPException(status_code=400, detail="initial_status 取值非法")
+    for rid in body.default_business_roles or []:
+        try:
+            int(rid)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="default_business_roles 只能包含整数角色 ID")
+
+    # ── 所有校验先在内存里做完，再写库 ──
+    # 逐个写各自 commit，写一半失败会留下半套配置，而 reschedule 又没执行。
+    role_ids: Optional[List[int]] = None
+    if body.default_business_roles is not None:
+        role_ids = [int(x) for x in body.default_business_roles]
+        if role_ids:
+            # 不存在的角色 ID 会让之后每一次建号都撞外键、被误报成「并发冲突」
+            from app.core.orm import AsyncSessionLocal
+            from app.models.permission import Role
+
+            async with AsyncSessionLocal() as rs:
+                exist = set(
+                    (await rs.execute(select(Role.id).where(Role.id.in_(role_ids)))).scalars().all()
+                )
+            invalid = [rid for rid in role_ids if rid not in exist]
+            if invalid:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"业务角色不存在：{invalid}，请刷新后重选",
+                )
+
+    changed_by = admin.get("user_name") or "admin"
+    writes = [
+        ("ldap_sync_enabled", "true" if body.enabled else "false", "更新 LDAP 同步开关"),
+        ("ldap_sync_schedule", body.schedule, "更新 LDAP 同步周期"),
+        ("ldap_sync_scope", body.scope, "更新 LDAP 同步范围"),
+        ("ldap_initial_status", body.initial_status, "更新同步建号初始状态"),
+    ]
+    if role_ids is not None:
+        writes.append(
+            ("ldap_default_business_roles", json.dumps(role_ids), "更新同步建号默认业务角色")
+        )
+    if body.attr_map is not None:
+        writes.append(("ldap_attr_map", json.dumps(body.attr_map, ensure_ascii=False), "更新 LDAP 字段映射"))
+
+    # 写库前把所有键先干跑一遍校验：任何一项不过就直接 400，
+    # 不要出现「前 4 个键已落库、第 5 个被拒」的半套配置。
+    from app.services.config_service import validate_config_update
+
+    for key, value, _reason in writes:
+        try:
+            validate_config_update(key, value)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    for key, value, reason in writes:
+        await ConfigService.set_config(key, value, category="login", changed_by=changed_by, change_reason=reason)
+
+    from app.services.ai.scheduler_service import scheduler_service
+
+    # 禁用时 reschedule 会直接把已注册的任务移除（enabled=false → 不注册 + remove_job）
+    await scheduler_service.reschedule_ldap_user_sync()
+    return {
+        "status": "success",
+        "data": {
+            "enabled": body.enabled,
+            "schedule": body.schedule,
+            "scope": body.scope,
+            "initial_status": body.initial_status,
+            "default_business_roles": role_ids,
+        },
+    }
+
+
+# --- 登录日志 ---
+
+@router.get("/login-logs", summary="查询登录日志")
+async def list_login_logs(
+    user_name: Optional[str] = None,
+    auth_method: Optional[str] = None,
+    success: Optional[bool] = None,
+    reason: Optional[str] = None,
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    cursor_id: Optional[int] = None,
+    limit: int = 50,
+    admin: dict = Depends(require_permission("element", "element:user:edit")),
+):
+    """分页查询登录日志。游标分页，不用 OFFSET。"""
+    from app.services.login_log_service import LoginLogService, _parse_datetime
+
+    return {
+        "status": "success",
+        "data": await LoginLogService.query(
+            user_name=user_name,
+            auth_method=auth_method,
+            success=success,
+            reason=reason,
+            start=_parse_datetime(start),
+            end=_parse_datetime(end),
+            cursor_id=cursor_id,
+            limit=limit,
+        ),
+    }
+
+
+@router.get("/login-logs/stats", summary="登录日志统计")
+async def login_log_stats(
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    admin: dict = Depends(require_permission("element", "element:user:edit")),
+):
+    from app.services.login_log_service import LoginLogService, _parse_datetime
+
+    return {
+        "status": "success",
+        "data": await LoginLogService.stats(
+            start=_parse_datetime(start), end=_parse_datetime(end)
+        ),
+    }
+
+
+@router.get("/login-logs/export", summary="导出登录日志 CSV")
+async def export_login_logs(
+    user_name: Optional[str] = None,
+    auth_method: Optional[str] = None,
+    success: Optional[bool] = None,
+    reason: Optional[str] = None,
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    admin: dict = Depends(require_permission("element", "element:user:edit")),
+):
+    """导出 CSV。上限 5 万行，超出只导出最新 5 万。"""
+    import csv
+    import io
+
+    from fastapi.responses import StreamingResponse
+
+    from app.services.login_log_service import LoginLogService, _parse_datetime
+
+    rows: List[Dict[str, Any]] = []
+    cursor = None
+    while len(rows) < 50000:
+        page = await LoginLogService.query(
+            user_name=user_name,
+            auth_method=auth_method,
+            success=success,
+            reason=reason,
+            start=_parse_datetime(start),
+            end=_parse_datetime(end),
+            cursor_id=cursor,
+            limit=200,
+        )
+        rows.extend(page["items"])
+        cursor = page["next_cursor"]
+        if not cursor:
+            break
+
+    buffer = io.StringIO()
+    # BOM：Excel 双击打开 CSV 不乱码
+    buffer.write("\ufeff")
+    writer = csv.writer(buffer)
+    writer.writerow(["时间", "用户", "方式", "结果", "原因", "IP", "客户端"])
+    for row in rows:
+        writer.writerow([
+            row["created_at"] or "",
+            row["user_name"],
+            row["auth_method"],
+            "成功" if row["success"] else "失败",
+            row["reason"] or "",
+            row["client_ip"] or "",
+            row["user_agent"] or "",
+        ])
+    buffer.seek(0)
+    return StreamingResponse(
+        iter([buffer.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="login-logs.csv"'},
+    )
 
 
 # --- Third-party user sync ---
@@ -612,6 +1033,8 @@ async def list_users(
             "extra_data": row.extra_data,
             "role_ids": role_ids,
             "role_names": role_names,
+            # 账号来源：前端据此显示 LDAP/SSO/本地徽章，并提示「密码在目录里」
+            "auth_source": getattr(row, "auth_source", "local") or "local",
             "remark": row.remark,
             "status": row.status,
             "two_factor_enabled": bool(row.two_factor_enabled),
