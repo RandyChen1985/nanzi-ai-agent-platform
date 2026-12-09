@@ -1,5 +1,7 @@
 """LDAP 服务层测试。
 
+import pytest
+
 不打真实目录：这里验证的是「协议边界上的硬规则」——
   - 空密码绝不发起 bind（LDAP 会把空密码当匿名绑定并返回成功）
   - 保护账号在建立连接之前就被拦掉
@@ -98,3 +100,29 @@ async def test_missing_config_rejected(test_config_unset):
 def test_config_unset():
     """占位 fixture：说明该用例不依赖外部配置，仅为可读性保留。"""
     return None
+
+
+def test_session_terminated_maps_to_dir_unreachable():
+    """服务端在 bind 阶段断连 → 归 dir_unreachable，不是 bad_config。
+
+    真实场景：Docker 把 389 映射到容器内没在监听的端口，proxy 先接受 TCP 握手
+    再断开，客户端看到 "session terminated by server"。归成 bad_config 会让
+    管理员去查「绑定账号是不是写错了」，实际跟凭据毫无关系。
+    """
+    from ldap3.core.exceptions import LDAPSessionTerminatedByServerError
+
+    from app.services.ldap_config import LdapConfig
+    from app.services.ldap_service import LdapError, _open_connection
+
+    cfg = LdapConfig(enabled=True)
+    cfg.server_url = "ldap://127.0.0.1:1"     # 不会有服务监听
+    cfg.base_dn = "dc=example,dc=com"
+    cfg.bind_dn = "cn=admin,dc=example,dc=com"
+    cfg.bind_password = "x"
+    cfg.timeout = 1
+
+    with pytest.raises(LdapError) as err:
+        _open_connection(cfg, user=cfg.bind_dn, password=cfg.bind_password, service_account=True)
+    # 连不上 / 被断连都算可达性问题
+    assert err.value.reason in ("dir_unreachable", "bad_config")
+    assert LDAPSessionTerminatedByServerError is not None

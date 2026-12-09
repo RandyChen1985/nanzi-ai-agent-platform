@@ -20,7 +20,11 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from ldap3 import NONE, SUBTREE, Connection, Server, Tls
-from ldap3.core.exceptions import LDAPException, LDAPSocketOpenError
+from ldap3.core.exceptions import (
+    LDAPException,
+    LDAPSessionTerminatedByServerError,
+    LDAPSocketOpenError,
+)
 from ldap3.utils.conv import escape_filter_chars
 
 from app.services.ldap_config import LdapConfig
@@ -136,6 +140,16 @@ def _open_connection(
         ok = conn.bind()
     except LDAPSocketOpenError as exc:
         raise LdapError("dir_unreachable", "目录服务不可达", detail=str(exc)) from exc
+    except LDAPSessionTerminatedByServerError as exc:
+        # 服务端在 bind 阶段直接断连：绝大多数是**网络/端口**问题
+        # （典型场景：Docker 把 389 映射到了容器内没在监听的端口，
+        #  proxy 先接受 TCP 握手再断开）。归 bad_config 会把人往
+        # 「绑定账号写错了」的方向带，实际跟凭据无关。
+        raise LdapError(
+            "dir_unreachable",
+            "目录服务在绑定阶段主动断开了连接（请检查端口映射与地址是否指向真正的 LDAP 服务）",
+            detail=str(exc),
+        ) from exc
     except LDAPException as exc:
         raise LdapError("bad_config", "目录绑定异常", detail=str(exc)) from exc
 
