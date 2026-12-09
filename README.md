@@ -22,7 +22,7 @@
 ![Promo](docs/images/nanzi-platform-promo-16x9.png)
 ![Overview](docs/images/nanzi-platform-overview-16x9.png)
 
-[![▶ 观看 35 秒平台演示](docs/images/info-poster.jpg)](docs/images/info-readme.mp4)
+https://github.com/user-attachments/assets/86bfbe15-2ab1-408b-979e-47306bf51aa7
 
 **NanZi 智能体平台** 是专为企业级复杂场景打造的 AI 智能中枢。
 
