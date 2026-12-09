@@ -182,11 +182,18 @@ class PasswordResetService:
         return await PasswordResetService._safe(_read, 0)
 
     @staticmethod
-    async def pass_rate_limits(email: str, source: str, redis) -> bool:
+    async def pass_rate_limits(email: str, source: Optional[str], redis) -> bool:
         """三层风控：邮箱小时配额 → 来源小时配额 → 邮箱冷却。
 
-        通过则占用冷却并累加两个计数，返回 True；任一维度触顶返回 False。
+        通过则占用冷却并累加计数，返回 True；任一维度触顶返回 False。
         冷却**在最后**才占用：被前两档拒绝的请求不应该顺带占掉冷却窗口。
+
+        `source` 为 None 表示「无法确信该地址标识真实来源」（反代在异机/异 Pod 时
+        `client.host` 是反代自身，见 `AuthService.resolve_rate_limit_source`）。
+        此时**跳过来源维度**，只按邮箱与冷却限流 —— 与注册的同名判定保持一致。
+        不跳过会怎样：`pwd_reset_source_count_key(None)` 把所有不可信来源
+        归进同一个 `ip:unknown` 桶，退化成一个**全平台每小时 5 封**的封顶，
+        真正需要找回密码的人全被拒。
         """
         email_count_key = AuthService.pwd_reset_email_count_key(email)
         source_count_key = AuthService.pwd_reset_source_count_key(source)
@@ -196,7 +203,7 @@ class PasswordResetService:
             redis, email_count_key
         ) >= AuthService.PWD_RESET_EMAIL_LIMIT:
             return False
-        if await PasswordResetService._count(
+        if source and await PasswordResetService._count(
             redis, source_count_key
         ) >= AuthService.PWD_RESET_SOURCE_LIMIT:
             return False
@@ -224,7 +231,10 @@ class PasswordResetService:
                     await redis.expire(key, AuthService.PWD_RESET_WINDOW_SECONDS)
 
         await PasswordResetService._safe(lambda: _bump(email_count_key), None)
-        await PasswordResetService._safe(lambda: _bump(source_count_key), None)
+        if source:
+            # 来源不可信时不累加：否则所有这类请求仍在往同一个 unknown 桶里攒，
+            # 只是不在读取侧判它 —— 攒满了照样会拦住「下一个来源可信」的请求。
+            await PasswordResetService._safe(lambda: _bump(source_count_key), None)
         return True
 
     # ---------------- 可用性与链接 ---------------- #
@@ -312,6 +322,8 @@ class PasswordResetService:
         if not normalized:
             return None
 
+        # 本地密码与目录密码是两条通道：忘记本地密码可以走邮件重置，
+        # 重置的是平台的 password_hash，不影响 LDAP 登录。
         row = (
             await db.execute(
                 select(User.id, User.email).where(

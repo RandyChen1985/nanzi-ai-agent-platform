@@ -140,7 +140,7 @@ def test_drawer_team_path_fallback_grant_props_and_guards():
     assert "let recursiveSearchSeq = 0" in src
     assert "setMaxBytes: setWorkspaceUploadMaxBytes" in src
     assert "inferDataBaseDir(userWorkspaceRoot.value)" in src
-    assert 'v-else-if="teamMenu.item.is_dir && !isTeamTrashEntry(teamMenu.item)"' in src
+    assert 'v-if="teamMenu.item.is_dir && !isTeamTrashEntry(teamMenu.item)"' in src
     assert "const renameSubmitting = ref(false)" in src
     assert "const deleteSubmitting = ref(false)" in src
     assert "const purgeSubmitting = ref(false)" in src

@@ -42,10 +42,13 @@ import {
   DocumentTextIcon,
   EllipsisHorizontalIcon,
   KeyIcon,
+  UserIcon,
   FolderIcon,
   TableCellsIcon,
 } from '@heroicons/vue/24/outline'
 import McpServerLogModal from './McpServerLogModal.vue'
+import McpContextAttrPicker from '../mcp/McpContextAttrPicker.vue'
+import { parseMcpContextParams } from '@/utils/userVariables'
 import CredentialPicker from '../secrets/CredentialPicker.vue'
 import SecretFieldSelect from '../secrets/SecretFieldSelect.vue'
 import SecretBindingLabel from '../secrets/SecretBindingLabel.vue'
@@ -832,7 +835,7 @@ watch(authSource, (mode) => {
 })
 
 /** 一个参数的三种值来源 */
-type ParamSource = 'model' | 'cred' | 'rule'
+type ParamSource = 'model' | 'cred' | 'rule' | 'context'
 
 type HeaderBinding = {
   /** 规则行没有具体凭据，这里为空串（不是 null：调用方到处要 string） */
@@ -1665,6 +1668,35 @@ function toolParamNames(tool: any): string[] {
   }
 }
 
+/** 读取某个参数在远端 JSON Schema 中声明的标量类型（自动解包 Optional anyOf/oneOf）。 */
+function toolParamType(tool: any, name: string): string {
+  try {
+    const schema = typeof tool?.parameter_schema === 'string'
+      ? JSON.parse(tool.parameter_schema)
+      : tool?.parameter_schema
+    const prop = schema?.properties?.[name]
+    if (!prop || typeof prop !== 'object') return ''
+    if (typeof prop.type === 'string') return prop.type
+    if (Array.isArray(prop.type)) {
+      return prop.type.find((t: unknown) => typeof t === 'string' && t !== 'null') || ''
+    }
+    const variants = Array.isArray(prop.anyOf) ? prop.anyOf : Array.isArray(prop.oneOf) ? prop.oneOf : null
+    if (variants) {
+      const nonNull = variants.find((item: any) => item && typeof item === 'object' && item.type && item.type !== 'null')
+      if (typeof nonNull?.type === 'string') return nonNull.type
+    }
+    return ''
+  } catch {
+    return ''
+  }
+}
+
+/** 对象或数组参数不支持上下文属性注入（仅标量支持）。 */
+function isComplexParamType(tool: any, name: string): boolean {
+  const t = toolParamType(tool, name)
+  return t === 'object' || t === 'array'
+}
+
 /**
  * 参数 chip 的 `title`：完整 `parameter_schema` 原文。
  *
@@ -1726,9 +1758,12 @@ const paramDraft = ref<Record<string, ParamSource>>({})
 const paramDraftBaseline = ref<{
   draft: Record<string, ParamSource>
   rules: Record<string, string>
+  contexts: Record<string, string>
 } | null>(null)
 /** 参数名 → 草稿里的规则（只有 ``rule`` 才有值，没填过就是 null） */
 const paramRuleDraft = ref<Record<string, LocatorRule | null>>({})
+/** 参数名 → 草稿里的上下文属性变量（只有 ``context`` 才有值，如 ``{user.user_name}``） */
+const paramContextDraft = ref<Record<string, string>>({})
 /**
  * 正在编辑规则的参数。
  *
@@ -1748,30 +1783,32 @@ const paramFocus = ref('')
 const paramMarkBusy = ref(false)
 
 const draftCredentialCount = computed(
-  () => Object.values(paramDraft.value).filter((source) => source !== 'model').length,
+  () => Object.values(paramDraft.value).filter((source) => source === 'cred' || source === 'rule').length,
+)
+
+const draftContextCount = computed(
+  () => Object.values(paramDraft.value).filter((source) => source === 'context').length,
 )
 
 /**
- * 标成「来自凭据」但还没选具体凭据的参数。
- *
- * 这种状态下调用必然失败（要么报「未绑定」，要么报凭据缺失），而界面看起来
- * 是配好了的——所以在保存这一步就拦住，别让配置带着空洞流出去。
- */
-/**
- * 缺什么就分两组报：绑死凭据缺的是「选凭据」，按规则缺的是「配规则」。
- * 混成一句「还没选凭据」会让人在规则模式下找不到该点哪里。
+ * 缺什么就分三组报：绑死凭据缺的是「选凭据」，按规则缺的是「配规则」，上下文属性缺的是「选属性」。
  */
 function splitUnfinished(target: any) {
   const missingCred: string[] = []
   const missingRule: string[] = []
+  const missingContext: string[] = []
   for (const [name, source] of Object.entries(paramDraft.value)) {
     const slot = paramSlot(target.tool, name)
     // 绑死一条：必须真选了凭据
     if (source === 'cred' && !fixedBindingOfSlot(slot)) missingCred.push(name)
     // 按规则：必须有规则（规则里没存凭据，所以不检查绑定）
     if (source === 'rule' && !paramRuleDraft.value[name]) missingRule.push(name)
+    // 上下文属性：必须选中一个 {user.xxx}
+    if (source === 'context' && !String(paramContextDraft.value[name] || '').trim()) {
+      missingContext.push(name)
+    }
   }
-  return { missingCred, missingRule }
+  return { missingCred, missingRule, missingContext }
 }
 
 const draftMissingCred = computed(() => {
@@ -1782,10 +1819,15 @@ const draftMissingRule = computed(() => {
   const target = paramMarkTarget.value
   return target ? splitUnfinished(target).missingRule : []
 })
+const draftMissingContext = computed(() => {
+  const target = paramMarkTarget.value
+  return target ? splitUnfinished(target).missingContext : []
+})
 
 const draftUnboundNames = computed(() => [
   ...draftMissingCred.value,
   ...draftMissingRule.value,
+  ...draftMissingContext.value,
 ])
 
 function credentialParamList(tool: any): string[] {
@@ -1799,8 +1841,36 @@ function credentialParamList(tool: any): string[] {
   }
 }
 
+const _contextParamCache = new Map<string, Record<string, string>>()
+
+function contextParamMap(tool: any): Record<string, string> {
+  const raw = tool?.context_params
+  if (!raw) return {}
+  if (typeof raw === 'string') {
+    const cached = _contextParamCache.get(raw)
+    if (cached) return cached
+    const parsed = parseMcpContextParams(raw)
+    if (_contextParamCache.size > 200) _contextParamCache.clear()
+    _contextParamCache.set(raw, parsed)
+    return parsed
+  }
+  return parseMcpContextParams(raw)
+}
+
 const isCredentialParam = (tool: any, name: string) =>
   credentialParamList(tool).includes(name)
+
+const isContextParam = (tool: any, name: string) =>
+  Boolean(contextParamMap(tool)[name])
+
+/** 工具卡片「参数设置」按钮上的总数：凭据参数 + 上下文属性参数 */
+function configuredParamCount(tool: any): number {
+  const set = new Set<string>([
+    ...credentialParamList(tool),
+    ...Object.keys(contextParamMap(tool)),
+  ])
+  return set.size
+}
 
 /** 长工具名取 `:` 后的短名——槽位里只用短名，服务已由 consumer_id 限定 */
 function shortToolName(tool: any): string {
@@ -2061,9 +2131,12 @@ function applyLocatorRule(rule: LocatorRule) {
   paramDraft.value[target.paramName] = 'rule'
 }
 
-/** 该参数可当键的入参名：所有普通参数去掉自己（不能用一个凭据参数当键） */
+/** 该参数可当键的入参名：所有模型可见的普通参数去掉自己（凭据与上下文参数均已移除） */
 function locatorArgOptions(tool: any, self: string): string[] {
-  const marked = new Set(credentialParamList(tool))
+  const marked = new Set([
+    ...credentialParamList(tool),
+    ...Object.keys(contextParamMap(tool)),
+  ])
   return toolParamNames(tool).filter((name) => name !== self && !marked.has(name))
 }
 
@@ -2088,22 +2161,22 @@ async function onParamMappingSaved(payload: {
   bound: string[]
   freed: string[]
   credentialParams: string[] | null
+  contextParams?: Record<string, string> | null
 }) {
   const tool = paramMarkTarget.value?.tool
   if (!tool) return
-  // 清单由后端的 bindings/batch 在同一个事务里写回，这里只更新本地状态。
-  //
-  // 原来这里要再发一次 PUT /credential-params：两步之间任何一次失败都会留下
-  // 「绑定有了、清单没有」的半保存状态——界面显示已映射，运行时模型照旧自己填
-  // 密码，服务端只回一句 credentials_rejected，排查方向全错。合成一步之后，
-  // 绑定和清单要么一起成、要么一起不成。
+  if (payload.contextParams && typeof payload.contextParams === 'object') {
+    tool.context_params = Object.keys(payload.contextParams).length
+      ? JSON.stringify(payload.contextParams)
+      : null
+  }
   if (payload.credentialParams) {
     tool.credential_params = JSON.stringify(payload.credentialParams)
     showToast(
       payload.bound.length
         ? `已保存：${payload.bound.length} 个参数由凭据提供` +
-            (payload.freed.length ? `，${payload.freed.length} 个恢复由模型填写` : '')
-        : '已保存：参数全部恢复由模型填写',
+            (payload.freed.length ? `，${payload.freed.length} 个未映射凭据` : '')
+        : '已保存：多值凭据映射已清空',
       'success',
     )
   } else {
@@ -2135,6 +2208,12 @@ const paramSingleValueMap = computed(() => {
   return map
 })
 
+/** 当前工具已保存的上下文属性参数（供多值凭据页保留保护与只读提示） */
+const paramSavedContextMap = computed<Record<string, string>>(() => {
+  const tool = paramMarkTarget.value?.tool
+  return tool ? contextParamMap(tool) : {}
+})
+
 /** 参数名 → 槽位：批量映射要直接写绑定，得知道每个参数落在哪个槽位 */
 function paramSlotMap(tool: any): Record<string, string> {
   const map: Record<string, string> = {}
@@ -2159,6 +2238,7 @@ async function reloadParamMark(tool: any, param = '') {
   paramFocus.value = param
   paramDraft.value = {}
   paramRuleDraft.value = {}
+  paramContextDraft.value = {}
   paramBindingsLoading.value = true
   try {
     await loadBindingsFor(serverId)
@@ -2168,24 +2248,32 @@ async function reloadParamMark(tool: any, param = '') {
   // 拉的过程中用户可能已经关了弹窗、或点了另一个工具的参数设置
   if (paramMarkTarget.value?.tool !== tool) return
   buildParamDraft(tool)
-  // 默认落在哪一页按**配置本身**定，不是固定单值页：多值配法的人重开弹窗，
-  // 单值页只会显示「每个参数一条规则」，看起来像配置被拆散了。
-  paramTab.value = hasMultiValueConfig() ? 'multi' : 'single'
+  // 若从工具卡片点了某个具体参数芯片，且该参数不在多值凭据组内（例如上下文属性芯片），
+  // 直接落在「单值配置」页，避免被其他参数的多值组强行跳进多值页。
+  const clickedSingleParam = Boolean(param && !multiManagedSlotOf(paramSlot(tool, param)))
+  paramTab.value = !clickedSingleParam && hasMultiValueConfig() ? 'multi' : 'single'
 }
 
-/** 按「刚拉回来的绑定」算草稿：有规则就以规则为准，其次固定凭据，最后才是模型填写 */
+/** 按「刚拉回来的绑定 + 上下文配置」算草稿：以真正生效的清单为准，避免未保存孤儿绑定盖掉已生效上下文 */
 function buildParamDraft(tool: any) {
   const marked = new Set(credentialParamList(tool))
+  const savedContexts = contextParamMap(tool)
   const draft: Record<string, ParamSource> = {}
   const rules: Record<string, LocatorRule | null> = {}
+  const contexts: Record<string, string> = {}
   for (const name of toolParamNames(tool)) {
     const slot = paramSlot(tool, name)
     const rule = ruleBindingOfSlot(slot)?.rule || null
-    if (rule) {
-      // 有规则就以规则为准：它是更能表达意图的那条
+    if (rule && (marked.has(name) || !savedContexts[name])) {
+      // 有规则且确实生效（或没有已生效的上下文配置）时以规则为准
       draft[name] = 'rule'
       rules[name] = rule as LocatorRule
-    } else if (marked.has(name) || fixedBindingOfSlot(slot)) {
+    } else if (marked.has(name)) {
+      draft[name] = 'cred'
+    } else if (savedContexts[name]) {
+      draft[name] = 'context'
+      contexts[name] = savedContexts[name]
+    } else if (fixedBindingOfSlot(slot)) {
       draft[name] = 'cred'
     } else {
       draft[name] = 'model'
@@ -2193,6 +2281,7 @@ function buildParamDraft(tool: any) {
   }
   paramDraft.value = draft
   paramRuleDraft.value = rules
+  paramContextDraft.value = contexts
   snapshotParamDraft()
 }
 
@@ -2202,15 +2291,12 @@ function snapshotParamDraft() {
     rules: Object.fromEntries(
       Object.entries(paramRuleDraft.value).map(([name, rule]) => [name, JSON.stringify(rule ?? null)])
     ),
+    contexts: { ...paramContextDraft.value },
   }
 }
 
 /**
- * 有几处来源/规则改动还没保存。
- *
- * 这一页两个动作是分开落库的：选凭据立刻生效，**改来源与规则要按保存**。
- * 只在底部写一句「需点保存」用户看不出来到底改了没有、改了哪几个，
- * 于是关掉弹窗就以为生效了——运行时还是旧配置。
+ * 有几处来源/规则/上下文属性改动还没保存。
  */
 const paramChangeCount = computed(() => {
   const base = paramDraftBaseline.value
@@ -2222,7 +2308,9 @@ const paramChangeCount = computed(() => {
     const beforeSource = base.draft[name] || 'model'
     const nowRule = JSON.stringify(paramRuleDraft.value[name] ?? null)
     const beforeRule = base.rules[name] || 'null'
-    if (nowSource !== beforeSource || nowRule !== beforeRule) changed += 1
+    const nowCtx = nowSource === 'context' ? String(paramContextDraft.value[name] || '').trim() : ''
+    const beforeCtx = beforeSource === 'context' ? String(base.contexts[name] || '').trim() : ''
+    if (nowSource !== beforeSource || nowRule !== beforeRule || nowCtx !== beforeCtx) changed += 1
   }
   return changed
 })
@@ -2246,7 +2334,7 @@ async function switchParamTab(tab: 'single' | 'multi') {
   if (tab === paramTab.value) return
   const dirty = paramTab.value === 'single' ? singleTabDirty.value : multiTabDirty.value
   if (dirty) {
-    const label = paramTab.value === 'single' ? '单值凭据' : '多值凭据'
+    const label = paramTab.value === 'single' ? '单值配置' : '多值凭据'
     const ok = await confirm({
       title: `切换会丢弃「${label}」页的改动`,
       message: '这一页还有没保存的改动，切到另一页就没了。确定要切换吗？',
@@ -2292,7 +2380,7 @@ async function closeParamMark() {
   } else if (paramTab.value === 'single' && paramChangeCount.value) {
     if (!(await confirm({
       title: '关闭会丢弃未保存的改动',
-      message: `单值凭据页还有 ${paramChangeCount.value} 处来源改动没保存，关闭后就没了。确定要关闭吗？`,
+      message: `单值配置页还有 ${paramChangeCount.value} 处改动没保存，关闭后就没了。确定要关闭吗？`,
       confirmText: '关闭',
       danger: true,
     }))) return
@@ -2315,7 +2403,7 @@ async function clearParamMark() {
   if (!target || paramMarkBusy.value || paramBindingsLoading.value) return
   const total = Object.keys(paramDraft.value).length
   if (!paramBoundCount.value) {
-    showToast('这个工具当前没有由凭据提供的参数', 'info')
+    showToast('这个工具当前没有已配置的注入参数', 'info')
     return
   }
   // 固定凭据型也算：多值页选「固定凭据」铺 N 个参数时同样是一组，
@@ -2324,9 +2412,9 @@ async function clearParamMark() {
     multiManagedSlotOf(paramSlot(target.tool, name))
   ).length
   const ok = await confirm({
-    title: '清空全部凭据配置',
+    title: '清空全部参数配置',
     message:
-      `将清除这个工具全部 ${total} 个参数的凭据配置（固定凭据与规则都会删除，参数回到「模型填写」）。` +
+      `将清除这个工具全部 ${total} 个参数的注入配置（固定凭据、匹配规则与上下文属性都会删除，参数回到「模型填写」）。` +
       (grouped ? `\n其中 ${grouped} 个参数由多值凭据统一管理，也会一并清除。` : ''),
     confirmText: '清空',
     danger: true,
@@ -2334,6 +2422,7 @@ async function clearParamMark() {
   if (!ok) return
   for (const name of Object.keys(paramDraft.value)) paramDraft.value[name] = 'model'
   paramRuleDraft.value = {}
+  paramContextDraft.value = {}
   await submitParamMark()
 }
 
@@ -2350,35 +2439,24 @@ async function submitParamMark() {
     const parts: string[] = []
     if (draftMissingCred.value.length) parts.push(`${draftMissingCred.value.join('、')} 还没选凭据`)
     if (draftMissingRule.value.length) parts.push(`${draftMissingRule.value.join('、')} 还没配规则`)
+    if (draftMissingContext.value.length) parts.push(`${draftMissingContext.value.join('、')} 还没选上下文属性`)
     showToast(`请先补全：${parts.join('；')}`, 'error')
     return
   }
   const tool = target.tool
   const serverId = String(tool?.server_id || '')
-  const next = Object.entries(paramDraft.value)
-    .filter(([, source]) => source !== 'model')
+  const nextCreds = Object.entries(paramDraft.value)
+    .filter(([, source]) => source === 'cred' || source === 'rule')
     .map(([name]) => name)
+  const nextContexts: Record<string, string> = {}
+  for (const [name, source] of Object.entries(paramDraft.value)) {
+    if (source === 'context') {
+      const expr = String(paramContextDraft.value[name] || '').trim()
+      if (expr) nextContexts[name] = expr
+    }
+  }
   paramMarkBusy.value = true
   try {
-    // 一次 batch 提交：绑定和「由凭据提供」的清单在同一个事务里落库。
-    //
-    // 原来是循环 POST 每条绑定、最后单独 PUT 一次清单——中间任何一步失败就会留下
-    // 「绑定有了、清单没有」的半保存状态：界面显示已映射，运行时模型照旧自己填
-    // 密码，服务端只回 credentials_rejected，排查方向全错。
-    // 注意：这里**不能**把多值组管理的槽位过滤掉。
-    //
-    // 后端会用本批 items 里 strategy != none 的名字**全量覆盖**「由凭据提供」
-    // 的清单（_sync_mcp_credential_params）。过滤掉组内槽位 → 它们从清单里消失
-    // → 运行时模型重新看见 host/password 并自己填，而界面还显示已映射。
-    //
-    // 提交它们本身是安全的：草稿里这些参数带着库里那份 secret_id 与 value_path
-    // 原样回来，提交后组会被分配一个新的 group_id，语义完全等价。
-    // 每条带上它原本所属的多值组。
-    //
-    // 单值页必须把组内槽位一起提交（不提交，清单同步会把它们从「由凭据提供」里
-    // 抹掉，模型重新看见 host/password），所以这一批里既有组内槽位也有独立参数。
-    // 后端只按 ``as_group`` 决定建不建组，逐条的原组标识靠这里透传：
-    // 组内槽位维持原组，独立参数继续没有组——两边都不被牵连。
     const items = Object.entries(paramDraft.value).map(([name, source]) => {
       const slot = paramSlot(tool, name)
       const groupId = multiManagedSlotOf(slot)?.binding_group_id || ''
@@ -2400,6 +2478,7 @@ async function submitParamMark() {
           }
         }
       }
+      // ``model`` 与 ``context`` 均不占用凭据槽位，提交 none 清除该槽位可能残留的旧凭据绑定/规则
       return { ...base, strategy: 'none' as const }
     })
     const res = await axios.post('/api/portal/secrets/bindings/batch', {
@@ -2407,23 +2486,29 @@ async function submitParamMark() {
       consumer_id: serverId,
       is_global: isGlobalBinding.value,
       items,
-      // 这是**单值**页：给几个参数各配一条独立凭据时不该被当成一次多值配置。
-      // 原来后端按「条目数 > 1」推断，于是两个互不相干的绑定被打上同一个组标识，
-      // 下次打开被判成多值配置、切回单值页后两处都锁成只读，改不了也换不了。
       as_group: false,
       mcp_tool_id: String(tool.id || ''),
+      context_params: nextContexts,
     })
-    // 用后端回的真实值，别拿本地草稿当结果——不一致时界面会一直显示旧状态。
-    //
-    // 后端没回清单（null）只有两种情况：没有改这个服务清单的权限，或工具刚被
-    // 删掉/换了服务。这时**不能**拿本地 next 顶上：界面会显示「已设置」，
-    // 实际清单没变，运行时照旧不注入，而用户以为配好了。
     const savedList = res.data?.data?.credential_params
+    const savedContexts = res.data?.data?.context_params
+    const ctxCount = Object.keys(nextContexts).length
+    const contextsSynced = savedContexts !== null && typeof savedContexts === 'object'
     if (Array.isArray(savedList)) {
-      tool.credential_params = JSON.stringify(savedList)
+      tool.credential_params = savedList.length ? JSON.stringify(savedList) : null
+    }
+    if (contextsSynced) {
+      tool.context_params = Object.keys(savedContexts).length
+        ? JSON.stringify(savedContexts)
+        : null
+    }
+    if (Array.isArray(savedList) && contextsSynced) {
+      const parts: string[] = []
+      if (nextCreds.length) parts.push(`${nextCreds.length} 个由凭据提供`)
+      if (ctxCount) parts.push(`${ctxCount} 个由上下文属性注入`)
       showToast(
-        next.length
-          ? `已设置 ${next.length} 个参数由凭据提供，模型不再看到它们`
+        parts.length
+          ? `已保存：${parts.join('，')}，模型不再看到它们`
           : '已恢复为全部由模型填写',
         'success',
       )
@@ -2434,9 +2519,6 @@ async function submitParamMark() {
       )
     }
     paramMarkTarget.value = null
-    // 重新拉一遍：本地改的是列表里的对象引用，一旦别处刷新就会被旧数据盖回去。
-    // 工具列表单独刷：清单变了意味着模型看到的参数表也变了，不刷新的话卡片上
-    // 还挂着旧的「已映射 x/y」。
     await fetchServers()
     if (serverId) await fetchTools(serverId)
   } catch (e: any) {
@@ -4606,11 +4688,11 @@ onUnmounted(() => {
                       v-if="canManageTool(tool) && canPublishMcp"
                       type="button"
                       class="mr-1 inline-flex shrink-0 items-center gap-0.5 rounded border border-primary/20 bg-primary/5 px-1.5 py-0.5 text-[9px] font-medium text-primary hover:bg-primary/10"
-                      v-tooltip="'设置哪些参数的值由凭据中心提供'"
+                      v-tooltip="'设置哪些参数的值由凭据中心或用户上下文属性提供'"
                       @click.stop="openParamMark(tool)"
                     >
                       <KeyIcon class="h-2.5 w-2.5" />
-                      参数设置<span v-if="credentialParamList(tool).length"> {{ credentialParamList(tool).length }}</span>
+                      参数设置<span v-if="configuredParamCount(tool)"> {{ configuredParamCount(tool) }}</span>
                     </button>
                     <code
                       v-for="(paramName, paramIdx) in toolParamNames(tool)"
@@ -4623,20 +4705,25 @@ onUnmounted(() => {
                         paramIdx >= 4 && !isToolParamsExpanded(tool.id) ? 'hidden md:inline-flex' : 'inline-flex',
                         isCredentialParam(tool, paramName)
                           ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                          : 'bg-white text-gray-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-400',
+                          : isContextParam(tool, paramName)
+                            ? 'border-sky-200 bg-sky-50 text-sky-700'
+                            : 'bg-white text-gray-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-400',
                         canManageTool(tool) && canPublishMcp
                           ? 'cursor-pointer hover:border-primary/25 hover:text-primary'
                           : 'cursor-default',
                       ]"
                       v-tooltip="isCredentialParam(tool, paramName)
                         ? `${paramName} 的值由凭据中心提供，模型看不到它。点击打开参数设置。`
-                        : (canManageTool(tool) && canPublishMcp
-                            ? `点击打开参数设置，可把 ${paramName} 改为由凭据提供`
-                            : `${paramName}｜完整参数定义：${toolParameterSchemaTitle(tool)}`)"
+                        : isContextParam(tool, paramName)
+                          ? `${paramName} 的值由上下文属性 ${contextParamMap(tool)[paramName]} 自动注入，模型看不到它。点击打开参数设置。`
+                          : (canManageTool(tool) && canPublishMcp
+                              ? `点击打开参数设置，可把 ${paramName} 改为由凭据或上下文属性提供`
+                              : `${paramName}｜完整参数定义：${toolParameterSchemaTitle(tool)}`)"
                       @click.stop="openParamMark(tool, paramName)"
                       @keydown.enter.stop="openParamMark(tool, paramName)"
                     >
                       <KeyIcon v-if="isCredentialParam(tool, paramName)" class="h-2.5 w-2.5" />
+                      <UserIcon v-else-if="isContextParam(tool, paramName)" class="h-2.5 w-2.5" />
                       {{ paramName }}
                     </code>
                     <button
@@ -6169,7 +6256,7 @@ onUnmounted(() => {
                     : 'border-transparent text-gray-500 hover:text-gray-700'"
                   @click="switchParamTab(tab)"
                 >
-                  {{ tab === 'single' ? '单值凭据' : '多值凭据' }}
+                  {{ tab === 'single' ? '单值配置' : '多值凭据' }}
                   <!-- 有没保存的改动时点个圆点：切换会丢弃，先让人看见 -->
                   <span
                     v-if="(tab === 'single' && singleTabDirty) || (tab === 'multi' && multiTabDirty)"
@@ -6194,6 +6281,7 @@ onUnmounted(() => {
                   :params="paramMarkTarget ? toolParamNames(paramMarkTarget.tool) : []"
                   :slots="paramSlotMap(paramMarkTarget?.tool)"
                   :single-value-params="paramSingleValueMap"
+                  :context-params="paramSavedContextMap"
                   :subject="paramMarkTarget?.tool?.tool_name || ''"
                   :mcp-tool-id="String(paramMarkTarget?.tool?.id || '')"
                   @saved="onParamMappingSaved"
@@ -6206,8 +6294,8 @@ onUnmounted(() => {
                          「未选 · 各人绑自己的」竖排成四行。改成固定列宽：左边只拿
                          三成，剩下的全给来源列。 -->
                     <tr class="text-left text-[11px] text-gray-400">
-                      <th class="w-[30%] pb-2 font-normal">参数名</th>
-                      <th class="pb-2 font-normal">值的来源</th>
+                      <th class="w-[30%] pb-2 pl-2 pr-3 font-medium">参数名</th>
+                      <th class="pb-2 pr-2 font-medium">值的来源</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -6215,60 +6303,69 @@ onUnmounted(() => {
                       v-for="name in toolParamNames(paramMarkTarget.tool)"
                       :key="name"
                       :class="[
-                        'border-t border-gray-100',
-                        paramFocus === name ? 'bg-primary/5' : '',
+                        'border-t border-gray-100 transition-colors',
+                        paramFocus === name ? 'bg-primary/5' : 'hover:bg-gray-50/60',
                       ]"
                     >
-                      <td class="py-2 pr-3">
-                        <code class="break-all font-mono text-xs text-gray-800">{{ name }}</code>
-                        <!-- 每一行都要有来源徽标，包括「模型填写」：
-                             凭据参数已经从模型可见的 schema 里移除了，但界面上看不出来，
-                             留空时用户分不清「这条是模型填的」还是「我漏配了」。
-                             槽位是实现概念（参数「写到哪里 + 叫什么」），摊在界面上只会
-                             让人问「这是啥」，所以放 title 里，hover 才给排查用。 -->
-                        <span
-                          v-if="paramDraft[name] === 'model'"
-                          class="mt-1 inline-block rounded bg-gray-100 px-1 py-0.5 text-[10px] font-medium text-gray-600"
-                          title="模型可见，由模型在调用时自行填写"
-                        >模型填写</span>
-                        <span
-                          v-else
-                          class="mt-1 inline-block cursor-help rounded bg-emerald-50 px-1 py-0.5 text-[10px] font-medium text-emerald-700"
-                          :title="`服务端注入，模型看不到这个值 · 绑定位置：${paramSlot(paramMarkTarget.tool, name)}`"
-                        >服务端注入{{
-                          paramDraft[name] === 'rule'
-                            ? (multiManagedRuleOfSlot(paramSlot(paramMarkTarget.tool, name)) ? ' · 多值规则' : ' · 规则')
-                            : ''
-                        }}</span>
+                      <td class="py-2.5 pl-2 pr-3 align-top">
+                        <!-- 与右侧 32px（h-8）控件顶对齐：首行参数名+徽标在 32px 行高内居中 -->
+                        <div class="flex min-h-[32px] flex-wrap items-center gap-1.5">
+                          <code class="break-all font-mono text-xs font-medium text-gray-800">{{ name }}</code>
+                          <span
+                            v-if="paramDraft[name] === 'model'"
+                            class="inline-flex items-center rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-gray-600"
+                            title="模型可见，由模型在调用时自行填写"
+                          >模型填写</span>
+                          <span
+                            v-else-if="paramDraft[name] === 'context'"
+                            class="inline-flex cursor-help items-center rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-sky-700"
+                            :title="`服务端自动注入当前用户上下文属性，模型看不到这个值`"
+                          >服务端注入 · 上下文</span>
+                          <span
+                            v-else
+                            class="inline-flex cursor-help items-center rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-emerald-700"
+                            :title="`服务端注入，模型看不到这个值 · 绑定位置：${paramSlot(paramMarkTarget.tool, name)}`"
+                          >服务端注入{{
+                            paramDraft[name] === 'rule'
+                              ? (multiManagedRuleOfSlot(paramSlot(paramMarkTarget.tool, name)) ? ' · 多值规则' : ' · 规则')
+                              : ''
+                          }}</span>
+                        </div>
                       </td>
-                      <td class="py-2 align-top">
-                        <!-- 下拉与凭据控件放在同一行：一格只占一个控件高度，行距更紧，
-                             右侧也才有整列宽度可用 -->
-                        <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <!-- 多值组里的参数不许在这里改来源。
-                               只把右侧按钮换成只读徽标是不够的：下拉还开着，改成
-                               「模型填写」保存后这个槽位的绑定会被删掉，组就被
-                               悄悄拆散了一个，而界面上看不出任何异常。 -->
+                      <td class="py-2.5 pr-2 align-top">
+                        <!-- 顶对齐两栏布局：左侧固定宽度等高（h-8）下拉，右侧控件与下方摘要垂直排布，不再拉偏下拉框 -->
+                        <div class="flex items-start gap-2">
                           <select
                             v-model="paramDraft[name]"
                             :disabled="!!multiManagedSlotOf(paramSlot(paramMarkTarget.tool, name))"
                             :title="multiManagedSlotOf(paramSlot(paramMarkTarget.tool, name))
                               ? '这个参数由「多值凭据」统一管理，来源不能在这里单独改。要调整请到多值凭据页整组修改。'
                               : ''"
-                            class="w-32 shrink-0 rounded-md border-gray-300 text-xs shadow-sm focus:border-primary focus:ring-primary disabled:bg-gray-50 disabled:text-gray-400"
+                            class="h-8 w-32 shrink-0 rounded-md border border-gray-300 bg-white px-2.5 py-0 text-xs text-gray-800 shadow-sm focus:border-primary focus:ring-primary disabled:bg-gray-50 disabled:text-gray-400"
                           >
                             <option value="model">模型填写</option>
                             <option value="cred">固定凭据</option>
                             <option value="rule">按规则匹配</option>
+                            <option
+                              value="context"
+                              :disabled="isComplexParamType(paramMarkTarget.tool, name)"
+                            >{{ isComplexParamType(paramMarkTarget.tool, name) ? '上下文属性（仅标量）' : '上下文属性' }}</option>
                           </select>
+                          <!-- 上下文属性：结构化单选一个用户上下文变量（方案 A） -->
+                          <template v-if="paramDraft[name] === 'context'">
+                            <McpContextAttrPicker
+                              v-model="paramContextDraft[name]"
+                              :param-type="toolParamType(paramMarkTarget.tool, name)"
+                            />
+                          </template>
                           <!-- 按规则匹配：不选具体凭据，只配「怎么找」 -->
-                          <template v-if="paramDraft[name] === 'rule'">
-                            <!-- 这条规则是多值凭据统一配的：不给「改规则」。
-                                 改了只影响这一个参数，组里其余参数还是旧规则，多值
-                                 结构被悄悄拆散——而且从这一页根本看不出来。 -->
+                          <div
+                            v-else-if="paramDraft[name] === 'rule'"
+                            class="flex flex-wrap items-center min-w-0 flex-1 gap-x-2 gap-y-1"
+                          >
                             <template v-if="multiManagedRuleOfSlot(paramSlot(paramMarkTarget.tool, name))">
                               <span
-                                class="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/20 bg-primary/5 px-2 py-1 text-[10px] font-medium text-primary-dark"
+                                class="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-primary/20 bg-primary/5 px-2.5 text-[11px] font-medium text-primary-dark"
                                 title="这条规则由「多值凭据」一次性配置，组内所有参数共用同一条规则、各取不同字段。要改请到多值凭据页整组修改，在这里单独改会把它拆散。"
                               >
                                 由多值凭据统一管理{{
@@ -6280,37 +6377,35 @@ onUnmounted(() => {
                               </span>
                               <span
                                 v-if="paramRuleDraft[name]"
-                                class="min-w-0 basis-full break-all text-[10px] text-primary"
+                                class="min-w-0 basis-full break-all text-[11px] text-primary"
                               >{{ ruleSummary(paramRuleDraft[name]) }}</span>
                             </template>
                             <template v-else>
                               <button
                                 type="button"
-                                class="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium shadow-sm transition-colors"
+                                class="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2.5 text-xs font-medium shadow-sm transition-colors"
                                 :class="paramRuleDraft[name]
                                   ? 'border border-emerald-300 bg-white text-emerald-700 hover:bg-emerald-50'
                                   : 'bg-emerald-600 text-white hover:bg-emerald-700'"
                                 @click.stop="openLocator(paramMarkTarget.tool, name)"
                               >
-                                <KeyIcon class="h-3 w-3" />
+                                <KeyIcon class="h-3.5 w-3.5" />
                                 {{ paramRuleDraft[name] ? '改规则' : '配规则' }}
                               </button>
-                              <!-- 摘要独占一行（basis-full）：它通常三十来个字符，
-                                   和下拉、按钮挤在同一行会被压掉开头，变成「ecret_key = …」 -->
                               <span
                                 v-if="paramRuleDraft[name]"
-                                class="min-w-0 basis-full break-all text-[10px] text-emerald-700"
+                                class="min-w-0 basis-full break-all text-[11px] text-emerald-700"
                               >{{ ruleSummary(paramRuleDraft[name]) }}</span>
-                              <span v-else class="text-[10px] text-gray-400">未配</span>
+                              <span v-else class="text-[11px] text-gray-400">未配</span>
                             </template>
-                          </template>
-                          <template v-else-if="paramDraft[name] === 'cred'">
-                            <!-- 这条凭据是多值凭据统一选的：不给「换凭据」。
-                                 换了只影响这一个参数，组里其余参数还指向原凭据，
-                                 组标识还在但语义已经散了，从这一页看不出来。 -->
+                          </div>
+                          <div
+                            v-else-if="paramDraft[name] === 'cred'"
+                            class="flex flex-wrap items-center min-w-0 flex-1 gap-x-2 gap-y-1"
+                          >
                             <span
                               v-if="multiManagedFixedOfSlot(paramSlot(paramMarkTarget.tool, name))"
-                              class="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/20 bg-primary/5 px-2 py-1 text-[10px] font-medium text-primary-dark"
+                              class="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-primary/20 bg-primary/5 px-2.5 text-[11px] font-medium text-primary-dark"
                               title="这条凭据由「多值凭据」一次性选好、供组内多个参数各取一个字段。要换请到多值凭据页整组换，在这里单独换会把它拆散。"
                             >
                               由多值凭据统一管理（{{ multiManagedFixedOfSlot(paramSlot(paramMarkTarget.tool, name))?.binding_group_size }} 个参数）
@@ -6318,18 +6413,18 @@ onUnmounted(() => {
                             <button
                               v-else
                               type="button"
-                              class="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium shadow-sm transition-colors"
+                              class="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2.5 text-xs font-medium shadow-sm transition-colors"
                               :class="fixedBindingOfSlot(paramSlot(paramMarkTarget.tool, name))
                                 ? 'border border-violet-300 bg-white text-violet-700 hover:bg-violet-50'
                                 : 'bg-violet-600 text-white hover:bg-violet-700'"
                               @click.stop="openParamBind(paramMarkTarget.tool, name)"
                             >
-                              <KeyIcon class="h-3 w-3" />
+                              <KeyIcon class="h-3.5 w-3.5" />
                               {{ fixedBindingOfSlot(paramSlot(paramMarkTarget.tool, name)) ? '换凭据' : '选凭据' }}
                             </button>
                             <span
                               v-if="fixedBindingOfSlot(paramSlot(paramMarkTarget.tool, name))"
-                              class="min-w-0 truncate text-[10px]"
+                              class="min-w-0 truncate text-[11px]"
                               :class="bindingIssue(fixedBindingOfSlot(paramSlot(paramMarkTarget.tool, name)))
                                 ? 'text-amber-700' : 'text-emerald-600'"
                               :title="bindingIssue(fixedBindingOfSlot(paramSlot(paramMarkTarget.tool, name)))
@@ -6343,16 +6438,15 @@ onUnmounted(() => {
                                 :value-path="fixedBindingOfSlot(paramSlot(paramMarkTarget.tool, name))?.value_path"
                               />
                             </span>
-                            <!-- 未绑才说「未选」：绑了却还挂着这句，比不说更让人糊涂 -->
                             <span
                               v-if="bindingIssue(fixedBindingOfSlot(paramSlot(paramMarkTarget.tool, name)))"
                               class="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700"
                             >{{ bindingIssue(fixedBindingOfSlot(paramSlot(paramMarkTarget.tool, name))) }}</span>
                             <span
                               v-else-if="!fixedBindingOfSlot(paramSlot(paramMarkTarget.tool, name))"
-                              class="text-[10px] text-gray-400"
+                              class="text-[11px] text-gray-400"
                             >{{ isGlobalBinding ? '未选 · 各人绑自己的' : '未选' }}</span>
-                          </template>
+                          </div>
                         </div>
                       </td>
                     </tr>
@@ -6363,13 +6457,19 @@ onUnmounted(() => {
                   v-if="draftCredentialCount"
                   class="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-700"
                 >
-                  标为「来自凭据」的参数会从<strong>模型可见的参数</strong>里移除，值由平台在调用时注入。<br />
+                  标为「固定凭据 / 按规则匹配」的参数会从<strong>模型可见的参数</strong>里移除，值由平台在调用时注入。<br />
                   <template v-if="isGlobalBinding">
                     在这里选的凭据<strong>全平台共用</strong>；调用者自己再绑一条会更优先（个人绑定优先于这里）。
                   </template>
                   <template v-else>
                     在这里选的凭据<strong>只对这个服务生效</strong>，别人用自己的账号调不到它。
                   </template>
+                </p>
+                <p
+                  v-if="draftContextCount"
+                  class="mt-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] leading-relaxed text-sky-800"
+                >
+                  标为「上下文属性」的参数同样会从<strong>模型可见的参数</strong>里移除，调用时按当前登录用户自动从上下文取值并按参数类型转换后注入；若当前用户未配置该属性，调用将明确拦截并报错。
                 </p>
               </div>
 
@@ -6384,14 +6484,16 @@ onUnmounted(() => {
                 <!-- 信息区必须能收缩（min-w-0 + flex-1）：这里文案会随状态变长，
                      不设边界就会把右侧按钮挤成竖排——「取 消」「保 存」那样。 -->
                 <div class="min-w-0 flex-1 text-[11px] text-gray-400">
-                  <template v-if="draftCredentialCount">
-                    {{ draftCredentialCount }} 个参数由凭据提供
+                  <template v-if="draftCredentialCount || draftContextCount">
+                    <template v-if="draftCredentialCount">{{ draftCredentialCount }} 个由凭据提供</template>
+                    <template v-if="draftCredentialCount && draftContextCount">，</template>
+                    <template v-if="draftContextCount">{{ draftContextCount }} 个由上下文属性注入</template>
                   </template>
                   <template v-else>全部由模型填写</template>
                   <!-- 两个动作是分开落库的，不讲清楚会以为「选完凭据就好了」 -->
                   <span class="text-gray-300"> · </span>
                   <span v-if="paramChangeCount" class="font-medium text-amber-600">
-                    有 {{ paramChangeCount }} 处来源改动未保存，点「保存」才生效
+                    有 {{ paramChangeCount }} 处改动未保存，点「保存」才生效
                   </span>
                   <span v-else class="text-gray-400">选凭据即刻生效，来源改动需点「保存」</span>
                   <!-- 长句不进正文：它只在这一页「什么都改不了」时才出现，
@@ -6409,6 +6511,10 @@ onUnmounted(() => {
                     <span class="text-gray-300"> · </span>
                     {{ draftMissingRule.join('、') }} 还没配规则
                   </span>
+                  <span v-if="draftMissingContext.length" class="text-red-600">
+                    <span class="text-gray-300"> · </span>
+                    {{ draftMissingContext.join('、') }} 还没选上下文属性
+                  </span>
                 </div>
                 <div class="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap">
                   <!-- 配错时逐个改回「模型填写」要 N 次操作，还容易漏掉某个参数 -->
@@ -6416,7 +6522,7 @@ onUnmounted(() => {
                     type="button"
                     :disabled="paramMarkBusy || paramBindingsLoading || !paramBoundCount"
                     class="shrink-0 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-sm font-medium text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"
-                    title="清除这个工具所有参数的凭据配置（固定凭据与规则都会删除）"
+                    title="清除这个工具所有参数的凭据与上下文属性配置"
                     @click="clearParamMark"
                   >清空全部</button>
                   <button
@@ -6431,6 +6537,7 @@ onUnmounted(() => {
                       ? [
                           draftMissingCred.length ? draftMissingCred.join('、') + ' 还没选凭据' : '',
                           draftMissingRule.length ? draftMissingRule.join('、') + ' 还没配规则' : '',
+                          draftMissingContext.length ? draftMissingContext.join('、') + ' 还没选上下文属性' : '',
                         ].filter(Boolean).join('；')
                       : (paramChangeCount
                         ? (paramMultiManagedCount

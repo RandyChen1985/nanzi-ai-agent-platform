@@ -12,6 +12,14 @@ import { canPreviewWorkspaceFile, downloadWorkspaceFile, createWorkspaceEntry, r
 import { parentDirectoryOf, extractTrashRootPath, isTrashRootEntry, isProtectedWorkspaceEntry, inferDataBaseDir, isWithinDirectory } from '@/utils/workspacePath'
 import { isTeamRootEntry } from '@/utils/workspaceTeamRoot'
 import WorkspaceActionMenu from '@/components/embed/WorkspaceActionMenu.vue'
+import WorkspaceActionIcon from '@/components/workspace/WorkspaceActionIcon.vue'
+import {
+  ACTION_MENU_ITEM_CLASS,
+  ACTION_MENU_ITEM_TONE_CLASS,
+  ACTION_MENU_PANEL_CLASS,
+  ACTION_MENU_SEPARATOR_CLASS,
+  ACTION_MENU_WIDTH_CLASS,
+} from '@/utils/workspaceActionMenuStyles'
 import WorkspaceDirectorySaveDialog from '@/components/embed/WorkspaceDirectorySaveDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import FileVersionDrawer from '@/components/workspace/FileVersionDrawer.vue'
@@ -1744,7 +1752,11 @@ const submitTeamCreate = async () => {
 /** 行菜单：Teleport + fixed 坐标，避免被列表的 `overflow-y-auto` 裁掉。 */
 const teamMenu = ref<{ item: TeamItem; top: number; left: number } | null>(null)
 const teamMenuRef = ref<HTMLElement | null>(null)
-const TEAM_MENU_WIDTH = 152
+/**
+ * 菜单宽度（px），必须与 `ACTION_MENU_WIDTH_CLASS`（`w-44` = 11rem = 176px）一致：
+ * 这里只用于算右对齐落点，写小了菜单会往右溢出视口。
+ */
+const TEAM_MENU_WIDTH = 176
 
 const openTeamMenu = (item: TeamItem, event: MouseEvent) => {
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
@@ -2134,15 +2146,32 @@ const teamGoParent = () => {
   void loadTeamDir(parent.ref)
 }
 
+/**
+ * 不支持预览的格式必须有个反应。
+ *
+ * 以前双击是 `if (可预览) previewItem()` —— 不可预览时静默 return：用户双击一个 .zip、
+ * 字体或没有扩展名的文件，界面一动不动，只能猜「是不是卡住了 / 没点上」。
+ * 工作空间页对同一个动作会弹「该格式不支持预览，请下载后查看」，这里对齐成同一句话；
+ * 文案常量收在一处，两条入口（个人 tab 双击 / 团队 tab 单击）不会各说一套。
+ */
+const UNPREVIEWABLE_HINT = '该格式不支持预览，请下载后查看'
+
+const notifyUnpreviewable = () => {
+  showToast(UNPREVIEWABLE_HINT, 'warning')
+}
+
 const teamOpenItem = (item: { name: string; path: string; ref?: string | null; is_dir: boolean }) => {
   if (item.is_dir) {
     // 目录优先用 ref 继续走 ACL 判定；ref 缺失（后端表达不出来）才退回 path
     void loadTeamDir(item.ref || item.path)
     return
   }
-  if (canPreviewWorkspaceFile(item.name)) {
-    previewItem(item)
+  // 团队 tab 是**单击**就打开，点了没反应比个人 tab 更让人困惑，所以同样要给提示
+  if (!canPreviewWorkspaceFile(item.name)) {
+    notifyUnpreviewable()
+    return
   }
+  previewItem(item)
 }
 
 /** 团队空间内的搜索只在**当前目录**内过滤，不跨空间（跨空间会把未授权空间的文件名带出来）。 */
@@ -2450,20 +2479,19 @@ const clickBreadcrumb = (path: string) => {
   fetchDirectory(path)
 }
 
+/** 双击送达入口：目录进去，文件开预览；不支持预览的格式给出提示，不静默吞掉。 */
 const handleDoubleClick = (item: any) => {
   if (item.is_dir) {
     fetchDirectory(item.path)
     return
   }
-  if (canPreviewWorkspaceFile(item.name)) {
-    previewItem(item)
-  }
+  previewItem(item)
 }
 
 const previewItem = (item: { path: string; name: string }) => {
   const displayName = isTrashView.value ? formatTrashItemName(item.name) : item.name
   if (!canPreviewWorkspaceFile(displayName)) {
-    showToast('不支持预览该类型的文件', 'error')
+    notifyUnpreviewable()
     return
   }
   trackRecentFile({ path: item.path, name: displayName })
@@ -4221,10 +4249,13 @@ onUnmounted(() => {
 
 <!-- ── 团队空间行菜单：Teleport + fixed 坐标，列表的 overflow-y-auto 裁不到它 ── -->
 <Teleport to="body">
+  <!-- 团队空间行菜单：视觉与「我的空间」的 ⋯ 菜单、以及工作空间页的行菜单共用
+       `workspaceActionMenuStyles`（同一套宽度/行高/配色/图标），只有条目来源不同。 -->
   <div
     v-if="teamMenu"
     ref="teamMenuRef"
-    class="fixed z-[1200] w-[152px] overflow-hidden rounded-xl border border-gray-200 bg-white py-1 shadow-xl dark:border-gray-700 dark:bg-gray-800"
+    class="fixed z-[1200] overflow-hidden"
+    :class="[ACTION_MENU_WIDTH_CLASS, ACTION_MENU_PANEL_CLASS]"
     :style="{ top: `${teamMenu.top}px`, left: `${teamMenu.left}px` }"
     role="menu"
     :aria-label="`${teamMenu.item.name} 的操作`"
@@ -4237,46 +4268,65 @@ onUnmounted(() => {
       v-if="!teamMenu.item.is_dir && canPreviewWorkspaceFile(teamMenu.item.name)"
       type="button"
       role="menuitem"
-      class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/60"
+      :class="[ACTION_MENU_ITEM_CLASS, ACTION_MENU_ITEM_TONE_CLASS.normal]"
       @click="onTeamMenuPick('preview')"
-    >预览</button>
+    >
+      <WorkspaceActionIcon name="preview" />
+      <span class="truncate">预览</span>
+    </button>
     <button
       v-if="!teamMenu.item.is_dir"
       type="button"
       role="menuitem"
-      class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/60"
+      :class="[ACTION_MENU_ITEM_CLASS, ACTION_MENU_ITEM_TONE_CLASS.normal]"
       @click="onTeamMenuPick('download')"
-    >下载</button>
+    >
+      <WorkspaceActionIcon name="download" />
+      <span class="truncate">下载</span>
+    </button>
     <!-- 把团队内容取回个人空间（读写成员都可用）：先落到本人工作区，之后随意处理。
          与上面的「预览/下载」用一条分隔线隔开——前者是查看，这条开始改变数据归属。 -->
-    <button
-      v-if="!teamMenu.item.is_dir"
-      type="button"
-      role="menuitem"
-      class="flex w-full items-center gap-2 border-t border-gray-100 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:border-gray-700/80 dark:text-gray-200 dark:hover:bg-gray-700/60"
-      @click="onTeamMenuCopy()"
-    >复制到我的目录…</button>
-    <button
-      v-if="!teamMenu.item.is_dir"
-      type="button"
-      role="menuitem"
-      class="flex w-full items-center gap-2 border-t border-gray-100 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:border-gray-700/80 dark:text-gray-200 dark:hover:bg-gray-700/60"
-      @click="onTeamMenuVersions()"
-    >历史版本</button>
+    <template v-if="!teamMenu.item.is_dir">
+      <div :class="ACTION_MENU_SEPARATOR_CLASS" role="separator" />
+      <button
+        type="button"
+        role="menuitem"
+        :class="[ACTION_MENU_ITEM_CLASS, ACTION_MENU_ITEM_TONE_CLASS.normal]"
+        @click="onTeamMenuCopy()"
+      >
+        <WorkspaceActionIcon name="copy-to-workspace" />
+        <span class="truncate">复制到我的目录…</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        :class="[ACTION_MENU_ITEM_CLASS, ACTION_MENU_ITEM_TONE_CLASS.normal]"
+        @click="onTeamMenuVersions()"
+      >
+        <WorkspaceActionIcon name="file-versions" />
+        <span class="truncate">历史版本</span>
+      </button>
+    </template>
     <!-- 授权入口按后端下发的 `can_manage`（owner 或平台管理员），与工作空间页同一口径。
          用 `is_owner` 会把管理员挡在外面：他在别人的空间里本来能兜底，却被告知
          「授权由空间所有者管理」，与规格 §8「前端不自己判角色」相反。 -->
-    <button
-      v-if="teamMenu.item.is_dir && !isTeamTrashEntry(teamMenu.item) && activeTeamSpace?.can_manage"
-      type="button"
-      role="menuitem"
-      class="flex w-full items-center gap-2 border-t border-gray-100 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:border-gray-700/80 dark:text-gray-200 dark:hover:bg-gray-700/60"
-      @click="onTeamMenuGrant()"
-    >授权此目录</button>
-    <div
-      v-else-if="teamMenu.item.is_dir && !isTeamTrashEntry(teamMenu.item)"
-      class="border-t border-gray-100 px-3 py-1.5 text-[10px] text-gray-400 dark:border-gray-700/80"
-    >授权由空间所有者或平台管理员管理</div>
+    <template v-if="teamMenu.item.is_dir && !isTeamTrashEntry(teamMenu.item)">
+      <div :class="ACTION_MENU_SEPARATOR_CLASS" role="separator" />
+      <button
+        v-if="activeTeamSpace?.can_manage"
+        type="button"
+        role="menuitem"
+        :class="[ACTION_MENU_ITEM_CLASS, ACTION_MENU_ITEM_TONE_CLASS.normal]"
+        @click="onTeamMenuGrant()"
+      >
+        <WorkspaceActionIcon name="grant-directory" />
+        <span class="truncate">授权此目录</span>
+      </button>
+      <div
+        v-else
+        class="px-3 py-1.5 text-[10px] leading-relaxed text-gray-400 dark:text-gray-500"
+      >授权由空间所有者或平台管理员管理</div>
+    </template>
   </div>
 </Teleport>
 

@@ -126,9 +126,9 @@ export async function createConversationShare(
   return resp.data.data;
 }
 
-/** 「我分享的」分页列表（所有者）。 */
+/** 「我分享的」分页列表（所有者）；传 `conversation_id` 时仅返回该会话的分享记录。 */
 export async function listConversationShares(
-  params: { page?: number; page_size?: number; status?: string } = {},
+  params: { page?: number; page_size?: number; status?: string; conversation_id?: string } = {},
   getHeaders?: AuthHeaders,
 ): Promise<ShareListResponse> {
   const resp = await request.get<StandardResponse<ShareListResponse>>(

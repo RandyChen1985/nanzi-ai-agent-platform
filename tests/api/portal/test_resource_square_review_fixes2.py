@@ -1,6 +1,7 @@
 """资源广场 review 修复（批次 2）：健壮性、分页、引擎失联、开关口径。"""
 
 import uuid
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,11 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
 
 from app.main import app
-from app.models.knowledge import KnowledgeAccessRequest, KnowledgeBaseMetadata
+from app.models.knowledge import (
+    KnowledgeAccessRequest,
+    KnowledgeBaseMetadata,
+    KnowledgeHealthSnapshot,
+)
 from app.models.metadata import MetaDataset
 from app.models.permission import ResourcePermission
 from app.services.auth_service import AuthService
@@ -162,7 +167,12 @@ async def test_reviews_pagination_reports_real_total(db_session, keys, dataset):
 
 @pytest.mark.asyncio
 async def test_pending_flags_engine_missing_kb(db_session, keys, monkeypatch):
-    """引擎侧已经没有的库，审批人必须能看出来（否则批了也打不开）。"""
+    """引擎侧已经没有的库，审批人必须能看出来（否则批了也打不开）。
+
+    判定来源是巡检快照的 ``is_missing``：列表默认不再实时拉引擎全量清单
+    （那样打开审批弹窗要等一次引擎全站扫描，单页 20s 超时），所以这里写快照
+    而不是桩引擎；引擎实时数据只在 ``?with_engine=1`` 时定向补齐。
+    """
     from app.services.ai import ragflow_client
 
     suffix, user_key, admin_key = keys
@@ -171,12 +181,17 @@ async def test_pending_flags_engine_missing_kb(db_session, keys, monkeypatch):
         ragflow_dataset_id=ds_id, name=f"批2引擎库_{suffix}",
         visibility="public", status="active",
     ))
+    db_session.add(KnowledgeHealthSnapshot(
+        snapshot_date=date.today(), dataset_id=ds_id, name=f"批2引擎库_{suffix}",
+        documents=0, is_missing=True, visibility="public",
+    ))
     await db_session.commit()
 
-    async def fake_list(self, *args, **kwargs):
-        return [{"id": "some-other-dataset", "document_count": 1, "chunk_count": 2}]
+    async def boom(*args, **kwargs):
+        raise AssertionError("默认列表不该实时拉引擎全量清单")
 
-    monkeypatch.setattr(ragflow_client.RagFlowClient, "list_all_datasets_cached", fake_list)
+    monkeypatch.setattr(ragflow_client.RagFlowClient, "list_all_datasets_cached", boom)
+    monkeypatch.setattr(ragflow_client.RagFlowClient, "lookup_datasets", boom)
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
             await c.post("/api/portal/access-requests", json={
@@ -191,6 +206,8 @@ async def test_pending_flags_engine_missing_kb(db_session, keys, monkeypatch):
         await db_session.rollback()
         await db_session.execute(delete(KnowledgeAccessRequest).where(
             KnowledgeAccessRequest.dataset_id == ds_id))
+        await db_session.execute(delete(KnowledgeHealthSnapshot).where(
+            KnowledgeHealthSnapshot.dataset_id == ds_id))
         await db_session.execute(delete(KnowledgeBaseMetadata).where(
             KnowledgeBaseMetadata.ragflow_dataset_id == ds_id))
         await db_session.commit()

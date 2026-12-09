@@ -102,7 +102,9 @@ def test_all_methods_off_disables_the_whole_form():
 
     assert "const ssoAvailable = computed(() => ssoEnabledTypes.value.length > 0)" in source
     assert source.count(":disabled=\"activeTab === 'sso' && !ssoAvailable\"") == 2  # 用户名 + 密码
-    assert ":disabled=\"loading || (activeTab === 'sso' && !ssoAvailable)\"" in source
+    # 提交按钮的禁用条件在接入 LDAP 后扩展为三项：loading / SSO 不可用 / LDAP 不可用。
+    # SSO 这一项必须仍在其中 —— 全关时按钮仍要禁用。
+    assert ":disabled=\"loading || (activeTab === 'sso' && !ssoAvailable) || (activeTab === 'ldap' && !ldapLoginAvailable)\"" in source
     assert "SSO 登录已关闭" in source
 
 

@@ -1,0 +1,2716 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="方案对比" />
+  <meta name="prototype-summary" content="系统设置新增「登录选项」分组，收纳本地账号密码 / API Key / SSO 三类既有登录配置，并新增 LDAP(AD) 目录认证：连接配置、用户匹配规则、账号策略（登录只做认证不建号；账号由同步创建；本地密码与目录密码并存）、测试连接，以及登录页新增 LDAP 登录方式与用户管理里的「同步 LDAP 用户」。" />
+  <title>系统设置 · 登录选项分组与 LDAP 登录接入</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-muted: #f9fafb;
+      --border: #e5e7eb;
+      --border-soft: #f1f5f9;
+      --text: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #6b7280;
+      --text-faint: #9ca3af;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: rgba(37, 99, 235, 0.08);
+      --primary-border: rgba(37, 99, 235, 0.35);
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --sky: #0369a1;
+      --sky-soft: #f0f9ff;
+      --sky-border: #bae6fd;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --rose: #dc2626;
+      --rose-soft: #fef2f2;
+      --rose-border: #fecaca;
+      --violet: #7c3aed;
+      --violet-soft: #f5f3ff;
+      --violet-border: #ddd6fe;
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08);
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea { font-family: inherit; }
+    a { color: var(--primary); }
+
+    /* ── 原型控制台（不属业务 UI） ───────────────────────────── */
+    .proto-bar {
+      position: sticky; top: 0; z-index: 60;
+      background: rgba(15, 23, 42, 0.95);
+      backdrop-filter: blur(10px);
+      color: #e2e8f0;
+      padding: 10px 20px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px;
+      font-size: 12px;
+    }
+    .proto-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; color: #fff; }
+    .proto-badge {
+      background: rgba(59, 130, 246, 0.22); color: #93c5fd;
+      border: 1px solid rgba(96, 165, 250, 0.35);
+      border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600;
+    }
+    .proto-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+    .proto-tab {
+      border: 1px solid transparent; background: transparent; color: #cbd5e1;
+      padding: 5px 12px; border-radius: 999px; font-size: 12px; cursor: pointer;
+      transition: all .15s;
+    }
+    .proto-tab:hover { background: rgba(148, 163, 184, 0.16); color: #fff; }
+    .proto-tab.is-active { background: #fff; color: #0f172a; font-weight: 600; }
+
+    .stage { padding: 22px 20px 60px; max-width: 1400px; margin: 0 auto; }
+    .view { display: none; }
+    .view.is-active { display: block; }
+    .view-head { margin-bottom: 16px; }
+    .view-head h1 { font-size: 17px; margin: 0 0 6px; }
+    .view-head p { margin: 0; font-size: 12.5px; color: var(--text-muted); line-height: 1.7; }
+
+    /* ── 业务 UI 基础件（模拟平台现有 Tailwind 视觉） ─────────── */
+    .card {
+      background: var(--surface); border-radius: var(--radius-md);
+      box-shadow: var(--shadow-sm); border: 1px solid var(--border);
+    }
+    .card-head {
+      display: flex; align-items: center; gap: 10px;
+      padding: 12px 16px; border-bottom: 1px solid var(--border-soft);
+      flex-wrap: wrap;
+    }
+    .card-head h3 { font-size: 13.5px; margin: 0; font-weight: 600; }
+    .card-body { padding: 4px 16px 16px; }
+    .muted { color: var(--text-muted); }
+    .faint { color: var(--text-faint); }
+    .mono { font-family: var(--font-mono); }
+    .tiny { font-size: 11px; }
+    .small { font-size: 12px; }
+
+    .row { display: grid; grid-template-columns: 1fr; gap: 6px 24px; padding: 14px 0; border-bottom: 1px dashed var(--border-soft); }
+    .row:last-child { border-bottom: none; }
+    @media (min-width: 900px) { .row { grid-template-columns: 260px 1fr; align-items: start; } }
+    .row-label { font-size: 12.5px; font-weight: 600; color: #374151; display: flex; align-items: center; gap: 6px; }
+    .row-desc { font-size: 11.5px; color: var(--text-muted); line-height: 1.65; margin-top: 4px; font-weight: 400; }
+    .row-hint { font-size: 11px; color: var(--text-faint); margin-top: 5px; line-height: 1.6; }
+
+    .input, .select {
+      width: 100%; border: 1px solid #d1d5db; border-radius: var(--radius-sm);
+      padding: 7px 10px; font-size: 12.5px; color: var(--text); background: #fff;
+      outline: none; transition: border-color .15s, box-shadow .15s;
+    }
+    .input:focus, .select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+    .input:disabled, .select:disabled { background: #f3f4f6; color: var(--text-faint); cursor: not-allowed; }
+    .input.mono { font-family: var(--font-mono); font-size: 12px; }
+    .input-wrap { position: relative; }
+    .input-wrap .suffix-btn {
+      position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+      background: transparent; border: none; cursor: pointer; color: var(--text-faint);
+      font-size: 11px; padding: 2px 6px; border-radius: 5px;
+    }
+    .input-wrap .suffix-btn:hover { background: #f3f4f6; color: var(--text-secondary); }
+
+    .switch { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
+    .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+    .switch .track {
+      width: 38px; height: 21px; border-radius: 999px; background: #d1d5db;
+      transition: background .18s; flex-shrink: 0;
+    }
+    .switch .knob {
+      position: absolute; left: 2px; top: 2px; width: 17px; height: 17px; border-radius: 50%;
+      background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .18s;
+    }
+    .switch input:checked ~ .track { background: var(--primary); }
+    .switch input:checked ~ .knob { transform: translateX(17px); }
+    .switch input:disabled ~ .track { background: #e5e7eb; }
+    .switch-line { display: flex; align-items: center; gap: 10px; }
+    .switch-line .state { font-size: 12px; font-weight: 600; }
+
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      border-radius: var(--radius-sm); border: 1px solid transparent;
+      padding: 7px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+      transition: all .15s; white-space: nowrap;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-ghost { background: #fff; border-color: #d1d5db; color: var(--text-secondary); }
+    .btn-ghost:hover { border-color: var(--primary); color: var(--primary); }
+    .btn-sm { padding: 5px 10px; font-size: 11.5px; }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+
+    .tag {
+      display: inline-flex; align-items: center; gap: 4px;
+      border-radius: 999px; padding: 1px 8px; font-size: 10.5px; font-weight: 600;
+      border: 1px solid transparent;
+    }
+    .tag-primary { background: var(--primary-soft); color: var(--primary); border-color: var(--primary-border); }
+    .tag-emerald { background: var(--emerald-soft); color: var(--emerald); border-color: var(--emerald-border); }
+    .tag-amber { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
+    .tag-rose { background: var(--rose-soft); color: var(--rose); border-color: var(--rose-border); }
+    .tag-slate { background: #f3f4f6; color: var(--text-muted); border-color: var(--border); }
+    .tag-violet { background: var(--violet-soft); color: var(--violet); border-color: var(--violet-border); }
+
+    .notice {
+      display: flex; gap: 9px; align-items: flex-start;
+      border-radius: var(--radius-sm); padding: 10px 12px; font-size: 12px; line-height: 1.7;
+      border-left: 3px solid transparent;
+    }
+    .notice-info { background: var(--sky-soft); border-color: #38bdf8; color: #075985; }
+    .notice-amber { background: var(--amber-soft); border-color: #fbbf24; color: #92400e; }
+    .notice-rose { background: var(--rose-soft); border-color: #f87171; color: #991b1b; }
+    .notice-emerald { background: var(--emerald-soft); border-color: #34d399; color: #065f46; }
+    .notice-slate { background: var(--surface-muted); border-color: #cbd5e1; color: var(--text-secondary); }
+
+    .section-title {
+      display: flex; align-items: center; gap: 8px;
+      margin: 22px 0 6px; padding-top: 4px;
+      font-size: 12px; font-weight: 700; color: #334155; letter-spacing: .02em;
+    }
+    .section-title::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+    /* 分组色块条：用颜色分区，不用序号 —— 序号会在增删分组时不断变形 */
+    .group-bar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      margin: 6px 0 10px; padding: 6px 10px 6px 10px;
+      border-left: 3px solid var(--primary); border-radius: 0 8px 8px 0;
+      background: rgba(37, 99, 235, 0.045);
+    }
+    .group-bar h4 { margin: 0; font-size: 13px; font-weight: 700; color: #1f2937; }
+    .group-bar span.g-note { font-size: 11px; color: var(--text-muted); }
+    .group-bar.is-amber { border-left-color: #fbbf24; background: rgba(251, 191, 36, 0.09); }
+    .group-bar.is-violet { border-left-color: #a78bfa; background: rgba(167, 139, 250, 0.09); }
+    .sub-head {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      margin: 16px 0 4px; padding-top: 10px; border-top: 1px dashed var(--border);
+    }
+    .sub-head h5 { margin: 0; font-size: 12px; font-weight: 700; color: #475569; }
+    .sub-head span { font-size: 10.5px; color: var(--text-faint); }
+
+    .section-title .idx {
+      width: 18px; height: 18px; border-radius: 6px; background: var(--primary-soft);
+      color: var(--primary); font-size: 10.5px; display: inline-flex;
+      align-items: center; justify-content: center; font-weight: 700;
+    }
+
+    /* ── 参数设置：左分组栏 + 右卡片 ─────────────────────────── */
+    .settings-layout { display: grid; grid-template-columns: 1fr; gap: 16px; }
+    @media (min-width: 1024px) { .settings-layout { grid-template-columns: 208px 1fr; align-items: start; } }
+    .cat-list { padding: 8px; display: flex; flex-wrap: wrap; gap: 4px; }
+    @media (min-width: 1024px) { .cat-list { flex-direction: column; flex-wrap: nowrap; } }
+    .cat-item {
+      display: flex; align-items: center; gap: 8px; width: 100%;
+      padding: 7px 10px; border-radius: 10px; font-size: 12.5px;
+      color: var(--text-secondary); cursor: pointer; border: 1px solid transparent;
+      background: transparent; text-align: left; transition: all .15s;
+    }
+    .cat-item:hover { background: #f8fafc; color: var(--primary); }
+    .cat-item.is-active { background: var(--primary-soft); border-color: var(--primary-border); color: var(--primary); font-weight: 600; }
+    .cat-item .ico { width: 16px; height: 16px; flex-shrink: 0; display: inline-flex; }
+    .cat-item .ico svg { width: 16px; height: 16px; }
+    .cat-item .count {
+      margin-left: auto; background: #f1f5f9; color: var(--text-muted);
+      border-radius: 999px; font-size: 10px; padding: 0 6px; font-weight: 700;
+    }
+    .cat-item.is-active .count { background: #fff; color: var(--primary); }
+    .cat-item.is-new { position: relative; }
+    .cat-item .new-dot {
+      margin-left: auto; font-size: 9.5px; font-weight: 800; color: #fff;
+      background: var(--emerald); border-radius: 999px; padding: 1px 5px; letter-spacing: .04em;
+    }
+
+    /* 登录方式总览表 */
+    .way-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .way-table th {
+      text-align: left; font-size: 11px; font-weight: 600; color: var(--text-faint);
+      padding: 6px 10px; border-bottom: 1px solid var(--border); text-transform: none;
+    }
+    .way-table td { padding: 10px; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
+    .way-table tr:last-child td { border-bottom: none; }
+    .way-name { display: flex; align-items: center; gap: 8px; font-weight: 600; color: #1f2937; }
+    .way-glyph {
+      width: 26px; height: 26px; border-radius: 8px; display: inline-flex;
+      align-items: center; justify-content: center; flex-shrink: 0;
+      background: #f1f5f9; color: var(--text-secondary);
+    }
+    .way-glyph svg { width: 14px; height: 14px; }
+    /* 收起状态下给一句引导，避免「不知道这里还能点开配」 */
+    .way-hint {
+      font-size: 10.5px; color: var(--text-faint);
+      margin-top: 4px; padding-left: 34px; display: flex; align-items: center; gap: 4px;
+    }
+    .way-hint[hidden] { display: none !important; }
+
+    /* 用户管理页头部与 tab 栏（模拟 Users.vue 现有样式） */
+    .um-head {
+      background: #fff; border-radius: var(--radius-md); border: 1px solid var(--border);
+      padding: 16px 18px; display: flex; align-items: flex-start; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap;
+    }
+    .um-head h2 { margin: 0; font-size: 19px; font-weight: 800; color: #111827; letter-spacing: .01em; }
+    .um-head p { margin: 4px 0 0; font-size: 12px; color: var(--text-muted); }
+    .um-tabs {
+      display: flex; gap: 4px; border-bottom: 1px solid var(--border);
+      margin: 0 0 14px; padding: 0 4px;
+    }
+    .um-tabs button {
+      border: none; background: transparent; padding: 10px 12px; font-size: 13px;
+      color: var(--text-muted); cursor: pointer; position: relative;
+      display: inline-flex; align-items: center; gap: 5px; font-weight: 600;
+    }
+    .um-tabs button.is-on { color: var(--primary); }
+    .um-tabs button.is-on::after {
+      content: ''; position: absolute; left: 8px; right: 8px; bottom: -1px;
+      height: 2px; background: var(--primary); border-radius: 2px;
+    }
+    .um-tabs button:hover { color: var(--primary); }
+
+    /* 系统设置 tab 栏 / 登录日志 */
+    .sys-tabs { display: inline-flex; background: #f1f5f9; border-radius: 10px; padding: 4px; gap: 2px; flex-wrap: wrap; }
+    .sys-tabs button {
+      border: none; background: transparent; padding: 6px 12px; border-radius: 8px;
+      font-size: 12px; color: var(--text-muted); cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+    }
+    .sys-tabs button:hover { color: var(--primary); }
+    .sys-tabs button.is-on { background: #fff; color: var(--primary); font-weight: 600; box-shadow: var(--shadow-sm); }
+    .filter-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; align-items: center; }
+    .stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .stat-card { border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; background: #fff; }
+    .stat-card .sv { font-size: 17px; font-weight: 700; color: #111827; line-height: 1.2; }
+    .stat-card .sl { font-size: 10.5px; color: var(--text-faint); margin-top: 2px; }
+    .log-reason { font-size: 11px; color: var(--text-secondary); }
+    .log-pager { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 11.5px; color: var(--text-muted); }
+
+    /* 业务角色多选 */
+    .multi-pick { display: flex; flex-wrap: wrap; gap: 6px; }
+
+    /* 业务角色多选下拉：角色可能有几十个，chip 平铺会把抽屉撑爆 */
+    .rp { position: relative; }
+    .rp-trigger {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      width: 100%; padding: 6px 10px; cursor: pointer; text-align: left;
+      border: 1px solid var(--border); border-radius: 8px; background: #fff;
+      font-size: 12px; color: #374151; transition: border-color .15s;
+    }
+    .rp-trigger:hover { border-color: var(--primary); }
+    .rp-trigger.is-open { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(37,99,235,.12); }
+    .rp-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+    .rp-chip {
+      padding: 1px 6px; border-radius: 4px; font-size: 10.5px;
+      background: var(--primary-soft); color: var(--primary-dark, #1d4ed8);
+    }
+    .rp-more { font-size: 10.5px; color: var(--text-faint); }
+    .rp-empty { color: var(--text-faint); }
+    .rp-arrow { flex-shrink: 0; color: #9ca3af; font-size: 10px; }
+    .rp-panel {
+      position: absolute; left: 0; right: 0; z-index: 40; margin-top: 4px;
+      border: 1px solid var(--border); border-radius: 8px; background: #fff;
+      box-shadow: 0 8px 24px rgba(15,23,42,.12); overflow: hidden;
+    }
+    .rp-search {
+      width: 100%; padding: 7px 10px; border: none; border-bottom: 1px solid var(--border-soft);
+      font-size: 11.5px; outline: none;
+    }
+    .rp-list { max-height: 190px; overflow-y: auto; padding: 4px; }
+    .rp-item {
+      display: flex; align-items: center; gap: 7px; padding: 5px 8px;
+      border-radius: 6px; font-size: 11.5px; color: #374151; cursor: pointer;
+    }
+    .rp-item:hover { background: var(--surface-muted); }
+    .rp-item input { accent-color: var(--primary); }
+    .rp-none { padding: 10px; text-align: center; font-size: 11px; color: var(--text-faint); }
+    .mp-item {
+      display: inline-flex; align-items: center; gap: 6px;
+      border: 1px solid var(--border); border-radius: 999px;
+      padding: 4px 11px; font-size: 11.5px; color: var(--text-secondary);
+      cursor: pointer; background: #fff; transition: all .15s; user-select: none;
+    }
+    .mp-item:hover { border-color: var(--primary-border); color: var(--primary); }
+    .mp-item.is-on { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+    .mp-item input { accent-color: var(--primary); margin: 0; }
+
+    /* 字段映射对比表：与「同步第三方用户」抽屉同一套视觉语言 */
+    .map-title-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 6px; }
+    .map-title-row h4 { margin: 0; font-size: 12px; font-weight: 600; color: #1f2937; }
+    .map-table { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+    .map-table.is-dashed { border-style: dashed; }
+    .map-head, .map-row { display: grid; grid-template-columns: 1fr 30px 1fr; align-items: center; gap: 8px; }
+    .map-head { background: #f9fafb; border-bottom: 1px solid var(--border); padding: 8px 14px; }
+    .map-head.is-primary { background: var(--primary-soft); border-bottom-color: var(--primary-border); }
+    .mh-t { font-size: 11px; font-weight: 600; color: #374151; }
+    .mh-s { font-size: 10.5px; color: var(--text-faint); margin-top: 1px; }
+    .mh-s.is-primary { color: var(--primary); }
+    .mh-c { text-align: center; font-size: 10.5px; color: var(--text-faint); }
+    .row-del {
+      align-self: start; margin-top: 6px; padding: 3px 5px; border-radius: 5px;
+      border: none; background: transparent; color: #cbd5e1; cursor: pointer;
+      font-size: 12px; line-height: 1;
+    }
+    .row-del:hover { background: #fef2f2; color: #f43f5e; }
+
+    .map-row { padding: 9px 14px; border-bottom: 1px solid var(--border-soft); }
+    .map-row:last-child { border-bottom: none; }
+    .f-code { font-family: var(--font-mono); font-size: 11px; color: var(--primary); background: var(--primary-soft); border-radius: 5px; padding: 1px 6px; }
+    .f-name { font-size: 12.5px; font-weight: 600; color: #1f2937; }
+    .f-req { font-size: 10.5px; color: var(--rose); font-weight: 700; }
+    .f-hint { font-size: 10.5px; color: var(--text-faint); margin-top: 3px; line-height: 1.6; }
+    .map-arrow { color: #cbd5e1; text-align: center; }
+    .map-arrow svg { width: 14px; height: 14px; vertical-align: middle; }
+    .map-picked { font-size: 10.5px; color: var(--emerald); margin-top: 3px; }
+    .link-btn { background: none; border: none; color: var(--primary); font-size: 11.5px; font-weight: 600; cursor: pointer; padding: 0; }
+    .link-btn:hover { color: var(--primary-hover); }
+
+    /* 明细区块：只有对应方式开启后才出现 */
+    .detail-block[hidden] { display: none !important; }
+    .detail-block.is-opening { animation: fadeSlide .18s ease-out; }
+    @keyframes fadeSlide {
+      from { opacity: 0; transform: translateY(-4px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    .detail-empty {
+      display: flex; align-items: center; gap: 8px;
+      font-size: 11.5px; color: var(--text-faint); padding: 10px 0 2px;
+    }
+    .kv-inline { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .kv-chip {
+      font-family: var(--font-mono); font-size: 10.5px; background: #f8fafc;
+      border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px; color: var(--text-secondary);
+    }
+    .test-result { margin-top: 10px; display: none; }
+    .test-result.is-show { display: block; }
+    .test-steps { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+    .test-step { display: flex; align-items: center; gap: 7px; font-size: 11.5px; }
+    .test-step .st {
+      width: 14px; height: 14px; border-radius: 50%; flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 9px; font-weight: 800; color: #fff;
+    }
+    .st-ok { background: var(--emerald); }
+    .st-fail { background: var(--rose); }
+    .st-skip { background: #cbd5e1; }
+    .spin {
+      width: 13px; height: 13px; border: 2px solid rgba(255,255,255,.4);
+      border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* 单选卡片组 */
+    .radio-cards { display: grid; gap: 8px; }
+    .radio-card {
+      display: flex; gap: 10px; align-items: flex-start;
+      border: 1px solid var(--border); border-radius: var(--radius-sm);
+      padding: 10px 12px; cursor: pointer; background: #fff; transition: all .15s;
+    }
+    .radio-card:hover { border-color: var(--primary-border); }
+    .radio-card.is-checked { border-color: var(--primary); background: var(--primary-soft); }
+    .radio-card input { margin-top: 2px; accent-color: var(--primary); }
+    .radio-card .rc-title { font-size: 12.5px; font-weight: 600; color: #1f2937; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .radio-card .rc-desc { font-size: 11.5px; color: var(--text-muted); line-height: 1.65; margin-top: 3px; }
+
+    /* ── 登录页 ─────────────────────────────────────────────── */
+    .login-shell {
+      display: grid; grid-template-columns: 1fr; min-height: 540px;
+      border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--shadow-md);
+      border: 1px solid var(--border); background: #fff;
+    }
+    @media (min-width: 900px) { .login-shell { grid-template-columns: 1.05fr 1fr; } }
+    .login-brand {
+      background: linear-gradient(150deg, #0b1c3f 0%, #14336b 46%, #1d4ed8 100%);
+      color: #fff; padding: 40px 36px; display: flex; flex-direction: column;
+      justify-content: space-between; gap: 28px; position: relative; overflow: hidden;
+    }
+    .login-brand::after {
+      content: ''; position: absolute; right: -80px; top: -80px; width: 260px; height: 260px;
+      border-radius: 50%; background: rgba(255,255,255,.06);
+    }
+    .login-brand::before {
+      content: ''; position: absolute; left: -60px; bottom: -90px; width: 220px; height: 220px;
+      border-radius: 50%; background: rgba(255,255,255,.045);
+    }
+    .login-brand h2 { font-size: 21px; margin: 0 0 10px; letter-spacing: .01em; }
+    .login-brand p { margin: 0; font-size: 12.5px; line-height: 1.85; color: rgba(226,232,240,.86); }
+    .login-brand .brand-mark { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 14px; }
+    .login-brand .brand-mark .dot {
+      width: 30px; height: 30px; border-radius: 9px; background: rgba(255,255,255,.16);
+      display: inline-flex; align-items: center; justify-content: center; font-size: 14px;
+    }
+    .login-brand .brand-foot { font-size: 11px; color: rgba(203,213,225,.7); position: relative; z-index: 1; }
+    .login-form-area { padding: 36px 32px; display: flex; flex-direction: column; justify-content: center; position: relative; }
+
+    .login-switcher {
+      display: inline-flex; background: #f1f5f9; border-radius: 999px; padding: 3px;
+      gap: 2px; margin-bottom: 22px; flex-wrap: wrap;
+    }
+    .login-switcher button {
+      border: none; background: transparent; border-radius: 999px;
+      padding: 6px 14px; font-size: 12px; color: var(--text-muted); cursor: pointer;
+      display: inline-flex; align-items: center; gap: 5px; transition: all .15s;
+    }
+    .login-switcher button.is-active { background: #fff; color: var(--primary); font-weight: 700; box-shadow: var(--shadow-sm); }
+    .login-pane { display: none; }
+    .login-pane.is-active { display: block; }
+    .field { margin-bottom: 14px; }
+    .field label { display: block; font-size: 12px; font-weight: 600; color: #374151; margin-bottom: 5px; }
+    .login-submit {
+      width: 100%; padding: 10px; border-radius: var(--radius-sm); border: none;
+      background: var(--primary); color: #fff; font-size: 13px; font-weight: 700; cursor: pointer;
+      margin-top: 4px;
+    }
+    .login-submit:hover { background: var(--primary-hover); }
+    .login-footnote { font-size: 11px; color: var(--text-faint); margin-top: 14px; line-height: 1.7; }
+
+    /* ── 弹窗（同步 LDAP 用户） ─────────────────────────────── */
+    /* 帮助弹层内部排版 */
+    /* 参数分组卡：连接信息一个实线卡，用户过滤器一个点线卡，视觉上分成两组 */
+    .cfg-group {
+      margin: 8px 0 0; padding: 4px 14px 6px; border-radius: 12px;
+      border: 1px solid var(--border); background: rgba(248, 250, 252, .75);
+    }
+    .cfg-group.is-dashed {
+      border-style: dashed; border-color: rgba(37, 99, 235, .3);
+      background: rgba(37, 99, 235, .025);
+    }
+    .cfg-group-head {
+      display: flex; align-items: center; gap: 6px;
+      padding-top: 8px; font-size: 11.5px; font-weight: 700; color: #475569;
+    }
+    .cfg-group-head span { font-weight: 400; color: var(--text-faint); }
+
+    .help-h { margin: 0 0 8px; font-size: 12.5px; font-weight: 700; color: #1f2937;
+              border-left: 3px solid var(--primary); padding-left: 8px; }
+    .code-block {
+      margin: 8px 0 0; padding: 9px 11px; border-radius: 8px;
+      background: #0f172a; color: #e2e8f0; font-family: ui-monospace, monospace;
+      font-size: 11.5px; line-height: 1.75; white-space: pre-wrap; word-break: break-all;
+    }
+    .help-list { margin: 8px 0 0; padding-left: 16px; font-size: 11.5px; line-height: 1.85; color: #4b5563; }
+    .help-list li { margin-bottom: 3px; }
+    .help-ex { margin-top: 12px; }
+    .he-title { font-size: 11.5px; font-weight: 600; color: #334155; }
+    .he-note { margin: 6px 0 0; font-size: 11px; line-height: 1.75; color: #6b7280; }
+
+    /* 字段旁的「?」：点击弹详细说明 */
+    .help-dot {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 15px; height: 15px; border-radius: 50%; cursor: pointer;
+      border: 1px solid var(--border); background: #fff; color: #94a3b8;
+      font-size: 10px; font-weight: 700; line-height: 1; user-select: none;
+    }
+    .help-dot:hover { border-color: var(--primary); color: var(--primary); }
+
+    .modal-mask {
+      position: fixed; inset: 0; background: rgba(15,23,42,.5); backdrop-filter: blur(2px);
+      z-index: 80; display: none; align-items: flex-start; justify-content: center;
+      padding: 60px 20px; overflow-y: auto;
+    }
+    .modal-mask.is-show { display: flex; }
+    .modal {
+      width: 100%; max-width: 760px; background: #fff; border-radius: var(--radius-lg);
+      box-shadow: 0 24px 60px rgba(2,6,23,.3); overflow: hidden;
+    }
+    /* 抽屉形态（与「同步第三方用户」一致） */
+    .modal-mask.is-drawer { align-items: stretch; justify-content: flex-end; padding: 0; }
+    .modal-mask.is-drawer .modal {
+      max-width: 900px; height: 100%; border-radius: 0; display: flex; flex-direction: column;
+      animation: slideIn .22s ease-out;
+    }
+    @keyframes slideIn { from { transform: translateX(28px); opacity: .55; } to { transform: none; opacity: 1; } }
+    .modal-mask.is-drawer .modal-body { max-height: none; flex: 1; overflow-y: auto; }
+    .drawer-sec { padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--border-soft); }
+    .drawer-sec:last-child { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
+    .drawer-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+    .drawer-sec-head h4 { margin: 0; font-size: 12.5px; font-weight: 700; color: #1f2937; border-left: 3px solid var(--primary); padding-left: 8px; }
+    .freq-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+    .freq-btn {
+      border: 1px solid var(--border); background: #fff; border-radius: 12px;
+      padding: 9px 12px; text-align: left; cursor: pointer; transition: all .15s;
+    }
+    .freq-btn:hover { border-color: var(--primary-border); }
+    .freq-btn.is-on { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
+    .freq-btn .fb-t { font-size: 12.5px; font-weight: 600; }
+    .freq-btn .fb-d { font-size: 10.5px; opacity: .72; margin-top: 2px; font-weight: 400; }
+    .run-info {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      background: var(--surface-muted); border: 1px solid var(--border-soft);
+      border-radius: 10px; padding: 8px 12px; font-size: 11.5px; color: var(--text-secondary);
+    }
+    .modal-head { display: flex; align-items: flex-start; gap: 10px; padding: 16px 18px; border-bottom: 1px solid var(--border-soft); }
+    .modal-head h4 { margin: 0; font-size: 14px; }
+    .modal-body { padding: 16px 18px; max-height: 56vh; overflow-y: auto; }
+    .modal-foot { padding: 12px 18px; border-top: 1px solid var(--border-soft); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+    .sync-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .sync-table th {
+      position: sticky; top: 0; background: #f8fafc; z-index: 1;
+      text-align: left; font-size: 10.5px; color: var(--text-faint); font-weight: 600;
+      padding: 7px 10px; border-bottom: 1px solid var(--border);
+    }
+    .sync-table td { padding: 8px 10px; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
+    .sync-table tr.is-picked { background: var(--primary-soft); }
+    .sync-table input[type=checkbox] { accent-color: var(--primary); }
+    .sync-table input.pick { width: 14px; height: 14px; cursor: pointer; }
+    .ou-crumb { font-size: 10.5px; color: var(--text-faint); font-family: var(--font-mono); }
+
+    /* ── 方案对比 ───────────────────────────────────────────── */
+    .plan-grid { display: grid; grid-template-columns: 1fr; gap: 14px; }
+    @media (min-width: 1000px) { .plan-grid { grid-template-columns: repeat(3, 1fr); } }
+    .plan {
+      border: 1px solid var(--border); border-radius: var(--radius-md); background: #fff;
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .plan.is-reco { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+    .plan-head { padding: 13px 14px; border-bottom: 1px solid var(--border-soft); }
+    .plan-head .p-name { font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .plan-head .p-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 5px; line-height: 1.6; }
+    .plan-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; flex: 1; }
+    .plan-list { margin: 0; padding-left: 16px; font-size: 11.5px; color: var(--text-secondary); line-height: 1.8; }
+    .plan-list li { margin-bottom: 2px; }
+    .plan-verdict { font-size: 11.5px; line-height: 1.7; padding: 9px 10px; border-radius: var(--radius-sm); margin-top: auto; }
+    .v-good { background: var(--emerald-soft); color: #065f46; border: 1px solid var(--emerald-border); }
+    .v-warn { background: var(--amber-soft); color: #92400e; border: 1px solid var(--amber-border); }
+    .v-bad { background: var(--rose-soft); color: #991b1b; border: 1px solid var(--rose-border); }
+
+    .flow { display: flex; flex-direction: column; gap: 0; }
+    .flow-step {
+      display: flex; gap: 12px; align-items: flex-start; position: relative; padding-bottom: 16px;
+    }
+    .flow-step:last-child { padding-bottom: 0; }
+    .flow-step::before {
+      content: ''; position: absolute; left: 13px; top: 28px; bottom: 0; width: 2px;
+      background: var(--border);
+    }
+    .flow-step:last-child::before { display: none; }
+    .flow-num {
+      width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0; z-index: 1;
+      background: #fff; border: 2px solid var(--primary-border); color: var(--primary);
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 11.5px; font-weight: 800;
+    }
+    .flow-step.is-warn .flow-num { border-color: #fbbf24; color: #b45309; }
+    .flow-content { flex: 1; padding-top: 2px; }
+    .flow-content .ft { font-size: 12.5px; font-weight: 600; color: #1f2937; }
+    .flow-content .fd { font-size: 11.5px; color: var(--text-muted); line-height: 1.7; margin-top: 3px; }
+    .flow-content code {
+      font-family: var(--font-mono); font-size: 10.5px; background: #f8fafc;
+      border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; color: #0f172a;
+    }
+
+    .decide-list { display: flex; flex-direction: column; gap: 10px; counter-reset: item; }
+    .decide-item {
+      display: flex; gap: 10px; padding: 11px 13px; border-radius: var(--radius-sm);
+      background: #fff; border: 1px solid var(--border); border-left: 3px solid var(--primary);
+    }
+    .decide-item .d-num {
+      font-family: var(--font-mono); font-size: 11px; font-weight: 800; color: var(--primary);
+      flex-shrink: 0; padding-top: 1px;
+    }
+    .decide-item .d-q { font-size: 12.5px; font-weight: 600; color: #1f2937; }
+    .decide-item .d-a { font-size: 11.5px; color: var(--text-muted); line-height: 1.75; margin-top: 4px; }
+
+    .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 11.5px; color: var(--text-muted); }
+    .legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .legend i { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
+  </style>
+</head>
+<body>
+
+<!-- ── 原型控制台 ─────────────────────────────────────────── -->
+<div class="proto-bar">
+  <div class="proto-brand">
+    <span>LDAP 登录接入</span>
+    <span class="proto-badge">原型 · 待讨论</span>
+  </div>
+  <span class="faint" style="color:#94a3b8">6 个界面 + 方案对比，点 tab 切换</span>
+  <div class="proto-tabs" id="protoTabs">
+    <button class="proto-tab is-active" data-view="v-settings">① 参数设置-登录选项</button>
+    <button class="proto-tab" data-view="v-login">② 登录页</button>
+    <button class="proto-tab" data-view="v-sync">③ 同步 LDAP 用户</button>
+    <button class="proto-tab" data-view="v-account">④ 账号来源与密码</button>
+    <button class="proto-tab" data-view="v-logs">⑤ 登录日志</button>
+    <button class="proto-tab" data-view="v-plan">⑥ 方案与取舍</button>
+  </div>
+</div>
+
+<div class="stage">
+
+  <!-- ══════════════════════════════════════════════════════
+       ① 参数设置：新增「登录选项」分组
+       ══════════════════════════════════════════════════════ -->
+  <div class="view is-active" id="v-settings">
+    <div class="view-head">
+      <h1>系统设置 › 参数设置 › 新增分组「登录选项」</h1>
+      <p>
+        左栏新增第 12 个分组（排在「常规设置」之后）。把原先散落在「常规设置」里的 API Key 开关与
+        账号注册开关、「其他参数」里的 SSO 开关一并收进来，再补一整套 LDAP 配置。<br>
+        分组内部按「登录方式总览 → SSO 明细 → LDAP 明细 → 账号注册」四段排，
+        避免一进页面就是十几个输入框堆在眼前。
+      </p>
+    </div>
+
+    <div class="settings-layout">
+      <!-- 左：分组栏 -->
+      <div class="card">
+        <div class="cat-list">
+          <button class="cat-item"><span class="ico"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M3 5h14v2H3V5zm0 4h14v2H3V9zm0 4h9v2H3v-2z"/></svg></span>智能体</button>
+          <button class="cat-item"><span class="ico"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M4 4h12v3H4V4zm0 5h12v3H4V9zm0 5h12v2H4v-2z"/></svg></span>上下文管理</button>
+          <button class="cat-item"><span class="ico"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M10 2a8 8 0 100 16 8 8 0 000-16zm1 12H9v-2h2v2zm0-3H9V5h2v6z"/></svg></span>元数据 & RAG</button>
+          <button class="cat-item"><span class="ico"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M3 3h6v6H3V3zm8 0h6v6h-6V3zM3 11h6v6H3v-6zm8 0h6v6h-6v-6z"/></svg></span>知识库</button>
+          <button class="cat-item"><span class="ico"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M3 4h14v4H3V4zm0 6h14v6H3v-6z"/></svg></span>智能报表</button>
+          <button class="cat-item"><span class="ico"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M10 2l7 4v8l-7 4-7-4V6l7-4z"/></svg></span>常规设置<span class="count">8</span></button>
+
+          <!-- 新增分组 -->
+          <button class="cat-item is-active is-new">
+            <span class="ico"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M12.5 2a5.5 5.5 0 00-4.9 8L2 15.6V18h2.4l1.2-1.2V15h1.6v-1.6h1.6l1.3-1.3A5.5 5.5 0 1012.5 2zm1.7 5.4a1.3 1.3 0 110-2.6 1.3 1.3 0 010 2.6z"/></svg></span>
+            登录选项<span class="new-dot">NEW</span>
+          </button>
+
+          <button class="cat-item"><span class="ico"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M10 2l8 3v6c0 4-3.4 6.6-8 7-4.6-.4-8-3-8-7V5l8-3z"/></svg></span>安全沙箱</button>
+          <button class="cat-item"><span class="ico"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M3 5h14v2H3V5zm0 4h14v2H3V9zm0 4h14v2H3v-2z"/></svg></span>邮件服务</button>
+          <button class="cat-item"><span class="ico"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M4 4h12v12H4V4zm2 2v8h8V6H6z"/></svg></span>图像生成</button>
+          <button class="cat-item"><span class="ico"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M10 2l6 3v5c0 2.8-2.4 4.6-6 5-3.6-.4-6-2.2-6-5V5l6-3z"/></svg></span>凭证策略</button>
+          <button class="cat-item"><span class="ico"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M4 3h12v3H4V3zm0 5h12v3H4V8zm0 5h12v3H4v-3z"/></svg></span>其他参数<span class="count">7</span></button>
+        </div>
+      </div>
+
+      <!-- 右：登录选项分组卡片 -->
+      <div class="card">
+        <div class="card-head">
+          <span style="width:20px;height:20px;color:var(--primary)">
+            <svg viewBox="0 0 20 20" fill="currentColor"><path d="M12.5 2a5.5 5.5 0 00-4.9 8L2 15.6V18h2.4l1.2-1.2V15h1.6v-1.6h1.6l1.3-1.3A5.5 5.5 0 1012.5 2zm1.7 5.4a1.3 1.3 0 110-2.6 1.3 1.3 0 010 2.6z"/></svg>
+          </span>
+          <div>
+            <h3>登录选项</h3>
+            <p class="tiny faint" style="margin:2px 0 0">控制登录页提供哪些登录方式，以及每种方式的接入参数</p>
+          </div>
+          <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+            <span class="tag tag-slate">22 项 · 本页 7 项</span>
+            <button class="btn btn-ghost btn-sm">还原</button>
+            <button class="btn btn-primary btn-sm">保存</button>
+          </div>
+        </div>
+
+        <div class="card-body">
+          <div class="notice notice-slate" style="margin-top:12px">
+            <span>ℹ️</span>
+            <div>
+              本组所有开关<strong>保存即生效</strong>，无需重启后端；登录页会在下次刷新时读取新的方式列表。
+              关闭某一种方式后，对应接口也会一并拒绝请求（不只是隐藏 Tab）。<br>
+              关掉只是「停用」：<strong>已填的配置会留在库里</strong>，重新打开即恢复，不会被清空——
+              所以排查故障时可以放心关掉 LDAP 保底登录，修好后一键打开。
+            </div>
+          </div>
+
+          <!-- ── 第一段：登录方式总览 ── -->
+          <div class="group-bar"><h4>登录方式</h4><span class="g-note">控制登录页提供哪些入口，以及目录连接参数</span></div>
+          <p class="tiny faint" style="margin:0 0 8px">
+            一眼看清当前对外提供哪几种入口。<strong>开关打开后，对应的配置表单才出现在下方</strong>；
+            关掉则整段收起，页面上不留一堆用不到的输入框。
+          </p>
+
+          <table class="way-table">
+            <thead>
+              <tr>
+                <th style="width:34%">登录方式</th>
+                <th style="width:16%">状态</th>
+                <th style="width:12%">保存配置键</th>
+                <th>说明</th>
+                <th style="width:70px;text-align:right">启停</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  <div class="way-name">
+                    <span class="way-glyph"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M10 2a4 4 0 00-4 4v3H5v9h10V9h-1V6a4 4 0 00-4-4zm2 7H8V6a2 2 0 114 0v3z"/></svg></span>
+                    本地账号密码
+                  </div>
+                </td>
+                <td><span class="tag tag-emerald">始终可用</span></td>
+                <td class="mono tiny faint">—</td>
+                <td class="small muted">平台自己的密码（bcrypt）。管理员可重置，支持找回邮件与 2FA。</td>
+                <td style="text-align:right"><span class="tag tag-slate">不可关</span></td>
+              </tr>
+              <tr>
+                <td>
+                  <div class="way-name">
+                    <span class="way-glyph"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M11 2a2 2 0 00-2 2v3H4v9h3v-3h2v3h7V7h-3V4a2 2 0 00-2-2zm0 2v3H9V4h2z"/></svg></span>
+                    API Key
+                  </div>
+                </td>
+                <td><span class="tag tag-emerald">已开启</span></td>
+                <td class="mono tiny">hide_login_apikey</td>
+                <td class="small muted">
+                  用个人访问凭证直连，脚本/集成场景常用。
+                  <strong>界面按「显示」呈现</strong>，库里存的仍是 <span class="mono">hide_login_apikey</span>（true=隐藏）——
+                  键名与取值不动，只把开关与文案取反。
+                </td>
+                <td style="text-align:right">
+                  <label class="switch"><input type="checkbox" checked /><span class="track"></span><span class="knob"></span></label>
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <div class="way-name">
+                    <span class="way-glyph"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M10 2a8 8 0 108 8h-2a6 6 0 11-6-6V2z"/><path d="M10 2v8h8a8 8 0 00-8-8z"/></svg></span>
+                    SSO 统一认证
+                  </div>
+                  <div class="way-hint" id="ssoRowHint" hidden>打开开关后可配置 SSO 子方式（域账号 / 本地密码）</div>
+                </td>
+                <td><span class="tag tag-emerald" id="ssoStateTag">已开启</span></td>
+                <td class="mono tiny">yovole_sso_enabled</td>
+                <td class="small muted">Laplace 统一认证中心，内部再分「域账号 / 本地密码」两种。</td>
+                <td style="text-align:right">
+                  <label class="switch"><input type="checkbox" id="ssoMaster" checked /><span class="track"></span><span class="knob"></span></label>
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <div class="way-name">
+                    <span class="way-glyph" style="background:var(--violet-soft);color:var(--violet)"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M3 5a2 2 0 012-2h10a2 2 0 012 2v3H3V5zm0 5h14v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5zm2 3h3v2H5v-2z"/></svg></span>
+                    LDAP / AD 目录
+                  </div>
+                  <div class="way-hint" id="ldapRowHint">打开开关后可配置连接信息与账号策略</div>
+                </td>
+                <td><span class="tag tag-violet" id="ldapStateTag">未启用</span></td>
+                <td class="mono tiny">ldap_enabled</td>
+                <td class="small muted">直连企业目录服务（<span class="mono">ldaps://</span>）校验密码，不落本地密码。</td>
+                <td style="text-align:right">
+                  <label class="switch"><input type="checkbox" id="ldapMaster" /><span class="track"></span><span class="knob"></span></label>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <!-- ── 第二段：SSO 明细（随 SSO 总开关显隐） ── -->
+          <div class="detail-block" id="ssoDetail">
+          <div class="sub-head"><h5>SSO 统一认证</h5><span>既有配置，平移到本组</span></div>
+          <div class="row">
+            <div>
+              <div class="row-label">允许的 SSO 子方式</div>
+              <div class="row-desc">对应环境变量 <span class="mono">SSO_LOGIN_AD / SSO_LOGIN_LOCAL</span>，二选一或多选。</div>
+            </div>
+            <div>
+              <label class="radio-card is-checked" style="margin-bottom:8px">
+                <input type="radio" name="ssoSub" checked />
+                <div>
+                  <div class="rc-title">域账号 + 本地密码（两种都开）<span class="tag tag-emerald">当前</span></div>
+                  <div class="rc-desc">登录页在 SSO 卡片里再给一个「方式」下拉，默认选中域账号。</div>
+                </div>
+              </label>
+              <label class="radio-card">
+                <input type="radio" name="ssoSub" />
+                <div>
+                  <div class="rc-title">仅域账号</div>
+                  <div class="rc-desc">只走 <span class="mono">loginType=ad</span>。</div>
+                </div>
+              </label>
+              <label class="radio-card">
+                <input type="radio" name="ssoSub" />
+                <div>
+                  <div class="rc-title">仅本地密码</div>
+                  <div class="rc-desc">只走 <span class="mono">loginType=local</span>。</div>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <div class="row" style="background:var(--sky-soft);border-radius:8px;padding-left:12px;padding-right:12px;margin-top:4px">
+            <div>
+              <div class="row-label" style="color:#075985">SSO 与 LDAP 是两套完全独立的登录方式</div>
+              <div class="row-desc" style="color:#0369a1">
+                配置、开关、失败处理互不牵连：关掉任一方，另一方照常可用。
+              </div>
+            </div>
+            <div class="small" style="color:#075985;line-height:1.75">
+              实现上不共用连接、不共用缓存、不复用对方的凭据配置。登录页各占一个 Tab，
+              请求分别打到 <span class="mono">/auth/sso/login</span> 与 <span class="mono">/auth/ldap/login</span>；
+              只有最后「下发会话 + 聚合权限 + 记录审计」这一步汇合到同一段代码。
+            </div>
+          </div>
+
+          </div>
+
+          <!-- ── 第三段：LDAP 明细（随 LDAP 总开关显隐，默认收起） ── -->
+          <div class="detail-block" id="ldapDetail" hidden>
+          <div class="sub-head"><h5>LDAP / AD 目录服务</h5><span>本段只负责「连得上」</span></div>
+          <p class="tiny faint" style="margin:0 0 10px">
+            <strong>本段只负责「连得上」</strong>：地址、根 DN、连接账号与 TLS。
+            四项必填，填不全不允许保存。账号策略在「同步 LDAP 用户」里配。
+          </p>
+
+          <div id="ldapPanel">
+
+            <div style="font-size:11.5px;font-weight:700;color:#64748b;margin:12px 0 2px">连接信息</div>
+
+            <div class="cfg-group">
+              <div class="cfg-group-head">连接信息<span>连得上目录所需的参数</span></div>
+
+            <div class="row">
+              <div>
+                <div class="row-label">目录服务地址</div>
+                <div class="row-desc">支持 <span class="mono">ldap://</span> 与 <span class="mono">ldaps://</span>。AD 域控的 636 端口一律用 <span class="mono">ldaps</span>。</div>
+              </div>
+              <div>
+                <input class="input mono" value="ldaps://dc.example.com:636" />
+                <div class="row-hint">内网自签证书时通常需要关闭下方的「校验服务器证书」，否则握手直接失败。</div>
+              </div>
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="row-label">用户与组织根 DN</div>
+                <div class="row-desc">所有用户搜索都限制在这个子树内，不越界到域的其他部分。</div>
+              </div>
+              <div>
+                <input class="input mono" value="OU=总部,DC=example,DC=com" />
+                <div class="kv-inline">
+                  <span class="kv-chip">解析：DC=example</span>
+                  <span class="kv-chip">DC=cn</span>
+                  <span class="kv-chip">子树 = 晋景新能</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="row-label">连接账号 DN</div>
+                <div class="row-desc">服务账号，只用于「搜索用户」这一步；真正的密码校验用用户自己的 DN 再 bind 一次。</div>
+              </div>
+              <div>
+                <input class="input mono" value="CN=ldap-reader,CN=ServiceAccounts,DC=example,DC=com" />
+              </div>
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="row-label">连接密码 <span class="tag tag-amber">敏感</span></div>
+                <div class="row-desc">加密存库，界面回显为掩码；保存时未修改则保留原密码。</div>
+              </div>
+              <div>
+                <div class="input-wrap">
+                  <input class="input mono" type="password" value="Lp!svc2026Laplace" style="padding-right:56px" />
+                  <button class="suffix-btn" onclick="this.previousElementSibling.type = this.previousElementSibling.type === 'password' ? 'text' : 'password'; this.textContent = this.textContent === '显示' ? '隐藏' : '显示'">显示</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="row-label">校验服务器证书</div>
+                <div class="row-desc">关闭后不校验 LDAPS 证书链——内网自签证书的常见做法，但会失去中间人防护。</div>
+              </div>
+              <div>
+                <div class="switch-line">
+                  <label class="switch"><input type="checkbox" /><span class="track"></span><span class="knob"></span></label>
+                  <span class="state muted">已关闭</span>
+                  <span class="tag tag-amber">仅建议用于内网</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="row-label">连接超时</div>
+                <div class="row-desc">秒。目录不可达时登录页应在 10 秒内给出「服务不可用」而不是一直转圈。</div>
+              </div>
+              <div style="max-width:140px"><input class="input" value="10" /></div>
+            </div>
+
+            </div>
+
+            <!-- 用户过滤器：预览与登录共用同一套范围，所以放在测试/预览的正上方 -->
+            <div class="cfg-group is-dashed">
+              <div class="cfg-group-head">用户匹配<span>连上之后怎么认人</span></div>
+            <div class="row">
+              <div>
+                <div class="row-label">用户过滤器 <span class="help-dot" onclick="openFilterHelp()" title="怎么配">?</span></div>
+                <div class="row-desc">
+                  在根 DN 下检索用户的 LDAP filter。<span class="mono">{login}</span> 会被替换成用户输入
+                  （已转义防注入）；不写 <span class="mono">{login}</span> 时代码会自动补一条按账号名匹配的条件。
+                </div>
+              </div>
+              <div>
+                <input class="input mono" value="(&amp;(objectClass=user)(sAMAccountName={login}))" style="font-size:11.5px" />
+                <div class="row-hint" style="line-height:1.75">
+                  <strong>它同时决定三件事</strong>：① 登录时按什么条件找人；② 预览列出哪些人；
+                  ③ 同步的"可建号范围"。改窄了，范围外的人直接登不进来。<br>
+                  想排除停用账号可加 <span class="mono">(!(userAccountControl:1.2.840.113556.1.4.803:=2))</span>，
+                  或直接用下方的「只允许启用状态的账号登录」开关。
+                </div>
+              </div>
+            </div>
+
+            </div>
+
+        <!-- 测试连接 -->
+            <div style="display:flex;gap:10px;align-items:center;margin-top:16px;flex-wrap:wrap">
+              <button class="btn btn-ghost" id="testBtn" onclick="runLdapTest()">
+                <span id="testBtnLabel">测试连接</span>
+              </button>
+              <button class="btn btn-ghost btn-sm">预览可登录用户（前 20 条）</button>
+              <span class="tiny faint">测试会用「连接账号」bind 一次，并在根 DN 下试搜一条记录，不校验任何用户密码。</span>
+            </div>
+
+            <div class="test-result" id="testResult">
+              <div class="notice notice-emerald">
+                <span>✓</span>
+                <div style="flex:1">
+                  <div style="font-weight:700;margin-bottom:4px">连接成功 · 用时 84ms</div>
+                  <div class="test-steps">
+                    <div class="test-step"><span class="st st-ok">✓</span><span>DNS 解析 <span class="mono">dc.example.com</span> → 内网地址</span></div>
+                    <div class="test-step"><span class="st st-ok">✓</span><span>TLS 握手（自签证书，已按配置跳过校验）</span></div>
+                    <div class="test-step"><span class="st st-ok">✓</span><span>服务账号 bind 成功 · <span class="mono">ldap-reader</span></span></div>
+                    <div class="test-step"><span class="st st-ok">✓</span><span>根 DN 检索成功 · 该子树下共 <strong>237</strong> 个用户对象</span></div>
+                  </div>
+                  <div class="tiny" style="margin-top:8px;color:#047857">
+                    抽样 3 条，映射结果：<span class="mono">chenxiaolong → 陈晓龙 / chenxiaolong@example.com</span> 等。
+                    <strong>已有 214 人在平台开通，23 人未开通</strong>（这些人需要同步开通后才能登录）。
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="notice notice-amber" style="margin-top:14px">
+              <span>⚠️</span>
+              <div>
+                <strong>空密码必须拦死。</strong>LDAP 协议里「空密码 bind」会被服务端当成匿名绑定并返回成功，
+                这是最典型的 LDAP 登录漏洞。实现时密码为空直接判失败，绝不发起 bind。
+              </div>
+            </div>
+
+          </div>
+          </div>
+
+            <div class="row">
+              <div>
+                <div class="row-label">登录失败锁定</div>
+                <div class="row-desc">沿用平台现有的 Redis 失败计数（5 分钟内 5 次锁 15 分钟），LDAP 登录共用同一套。</div>
+              </div>
+              <div>
+                <div class="switch-line">
+                  <label class="switch"><input type="checkbox" checked /><span class="track"></span><span class="knob"></span></label>
+                  <span class="state" style="color:var(--emerald)">已开启</span>
+                  <span class="tag tag-slate">复用现有机制</span>
+                </div>
+              </div>
+            </div>
+
+                <div class="notice notice-sky" style="margin-top:14px;background:var(--sky-soft);border-left:3px solid #38bdf8;border-radius:8px;padding:10px 12px">
+              <span>ℹ️</span>
+              <div class="small" style="color:#075985;line-height:1.7">
+                <strong>账号策略（字段映射 / 初始状态 / 业务角色）在「同步 LDAP 用户」里配。</strong>
+              </div>
+            </div>
+
+            <div style="margin-top:12px;padding:10px 12px;border:1px dashed var(--border);border-radius:8px;display:flex;flex-wrap:wrap;align-items:center;gap:10px">
+              <span class="tiny faint">其余配置：</span>
+              <span class="tag tag-slate">用户过滤器</span>
+              <span class="tag tag-slate">字段映射</span>
+              <span class="tag tag-slate">账号处理策略</span>
+              <span class="tag tag-slate">组织架构（OU）</span>
+              <button class="link-btn" style="margin-left:auto">前往「同步 LDAP 用户」→</button>
+            </div>
+
+          <!-- ── 第四段：本地账号（注册 + 密码策略） ── -->
+          <div class="group-bar is-amber"><h4>注册与密码策略</h4><span class="g-note">只影响本地账号，目录账号不受此段影响</span></div>
+          <p class="tiny faint" style="margin:0 0 10px">
+            从「常规设置」平移过来的两项 —— 一个管「谁能自己申请进来」，一个管「本地密码多久该换」。
+            这一段只影响<strong>本地账号</strong>；LDAP / SSO 账号的密码在目录里，不受这里影响。
+          </p>
+
+          <div class="row">
+            <div>
+              <div class="row-label">允许自助申请账号</div>
+              <div class="row-desc">对应配置 <span class="mono">user_registration_enabled</span>，默认关闭。</div>
+            </div>
+            <div>
+              <div class="switch-line">
+                <label class="switch"><input type="checkbox" /><span class="track"></span><span class="knob"></span></label>
+                <span class="state muted">已关闭</span>
+                <span class="tag tag-slate">当前默认</span>
+              </div>
+              <div class="row-hint">
+                开启后登录页多一个「申请账号」入口：申请人填账号名 / 姓名 / 邮箱 / 申请理由，
+                提交后账号进入<strong>待审核</strong>状态，需管理员在「用户管理 › 待审核」通过后才能登录。
+                关闭时入口整体隐藏，注册接口同步拒绝（不只是藏按钮）。
+              </div>
+            </div>
+          </div>
+
+          <div class="row">
+            <div>
+              <div class="row-label">注册与 LDAP 是两条开号路径</div>
+              <div class="row-desc">互不校验、互不依赖，只是最终都落在 <span class="mono">ai_agent_users</span> 一张表。</div>
+            </div>
+            <div class="small muted" style="line-height:1.75">
+              自助注册建的是<strong>本地账号</strong>（自己设密码，走「本地账号」Tab 登录）；
+              从 LDAP 同步建的是<strong>目录账号</strong>（密码在目录里，走「LDAP 登录」Tab 登录）。
+              两者共用同一条 <span class="mono">user_name</span> 唯一约束，同一个名字不会建出两条记录。
+            </div>
+          </div>
+
+          <div class="row">
+            <div>
+              <div class="row-label">本地密码修改周期</div>
+              <div class="row-desc">
+                对应配置 <span class="mono">password_expire_days</span>，单位天，默认 30。
+                最小 1，只接受纯数字。
+              </div>
+            </div>
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;max-width:200px">
+                <input class="input" value="30" style="width:90px;text-align:center" />
+                <span class="small muted">天</span>
+              </div>
+              <div class="row-hint">
+                个人中心据此显示「距上次修改已过 X 天 / 剩余有效 Y 天」，并在临近过期时提醒。
+                这个字段读的是 <span class="mono">ai_agent_users.password_updated_at</span>，
+                LDAP / SSO 账号没有本地密码，个人中心不会对它们做这项提醒。
+              </div>
+            </div>
+          </div>
+
+          <!-- ── 第五段：登录日志 ── -->
+          <div class="group-bar is-violet"><h4>登录日志</h4><span class="g-note">查询入口在「用户管理 › 登录日志」</span></div>
+          <p class="tiny faint" style="margin:0 0 10px">登录成败单独落表，查询入口在「用户管理」的 tab 栏里。</p>
+
+          <div class="row">
+            <div>
+              <div class="row-label">保留天数</div>
+              <div class="row-desc">配置键 <span class="mono">login_log_retention_days</span>，默认 180 天。</div>
+            </div>
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;max-width:200px">
+                <input class="input" value="180" style="width:90px;text-align:center" />
+                <span class="small muted">天</span>
+              </div>
+              <div class="row-hint">
+                每天凌晨清理一次。等保一般要求审计日志留存不少于 6 个月，180 天是下限建议值；
+                留太长也不会撑爆（按每天 300 次登录算，一年约 11 万行）。
+              </div>
+            </div>
+          </div>
+
+          <div class="row">
+            <div>
+              <div class="row-label">查询入口</div>
+              <div class="row-desc">「用户管理」tab 栏新增「登录日志」，紧接「微信绑定」。</div>
+            </div>
+            <div>
+              <div class="run-info" style="margin:0">
+                <span class="tag tag-slate">用户列表 / 待审核 / 微信绑定 / 登录日志</span>
+                <span class="tiny faint">方式 · 结果 · 失败原因 · 时间范围，支持导出 CSV</span>
+                <button class="link-btn" style="margin-left:auto">打开登录日志 →</button>
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════════════
+       ② 登录页：新增 LDAP 登录方式  <!-- ══════════════════════════════════════════════════════
+       ② 登录页：新增 LDAP 登录方式
+       ══════════════════════════════════════════════════════ -->
+  <div class="view" id="v-login">
+    <div class="view-head">
+      <h1>登录页 › 新增「LDAP 登录」入口</h1>
+      <p>
+        现有登录页的方式切换器是「SSO 登录 / 本地账号 / API Key」，再插一项「LDAP 登录」。
+        LDAP 表单就是最朴素的用户名 + 密码，不额外加域名下拉（DN 由服务端按过滤器拼）。
+        它与 SSO 是两套独立机制，互不感知。
+      </p>
+    </div>
+
+    <div class="legend" style="margin-bottom:14px">
+      <span><i style="background:var(--primary)"></i>LDAP 登录 = 本次新增</span>
+      <span><i style="background:#cbd5e1"></i>其余 Tab 为现状</span>
+    </div>
+
+    <div class="login-shell" style="max-width:1000px">
+      <!-- 品牌区 -->
+      <div class="login-brand">
+        <div style="position:relative;z-index:1">
+          <div class="brand-mark"><span class="dot">◆</span> 南孜 AI 智能体平台</div>
+        </div>
+        <div style="position:relative;z-index:1">
+          <h2>用企业账号直接登录</h2>
+          <p>
+            已经接入企业目录服务（AD / LDAP），<br>
+            用你平时登录电脑的账号和密码即可，无需单独记一套。
+          </p>
+          <div style="margin-top:22px;display:flex;flex-direction:column;gap:8px;font-size:11.5px;color:rgba(203,213,225,.86)">
+            <div>· 认证直连 <span class="mono" style="color:#bfdbfe">ldaps://</span>，密码不经过本平台服务器存储</div>
+            <div>· 目录停用 / 离职员自动无法登录</div>
+            <div>· 首次使用需管理员开通或从目录同步账号</div>
+          </div>
+        </div>
+        <div class="brand-foot">© 2026 晋景新能 · 内部系统</div>
+      </div>
+
+      <!-- 表单区 -->
+      <div class="login-form-area">
+        <div class="login-switcher" id="loginSwitcher">
+          <button data-pane="pane-ldap" class="is-active">LDAP 登录</button>
+          <button data-pane="pane-sso">SSO 登录</button>
+          <button data-pane="pane-local">本地账号</button>
+          <button data-pane="pane-apikey">API Key</button>
+        </div>
+
+        <!-- LDAP -->
+        <div class="login-pane is-active" id="pane-ldap">
+          <div class="tiny" style="color:var(--text-muted);margin-bottom:12px;display:flex;align-items:center;gap:6px">
+            <span class="tag tag-violet">直连域控</span> 用 AD 的账号密码，由企业目录（AD）直接校验，平台不保存域密码
+          </div>
+          <div class="field">
+            <label>企业账号</label>
+            <input class="input" placeholder="例如 chenxiaolong" />
+          </div>
+          <div class="field">
+            <label>域密码</label>
+            <input class="input" type="password" placeholder="与登录域账号相同的密码" />
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <label class="tiny muted" style="display:flex;align-items:center;gap:6px">
+              <input type="checkbox" style="accent-color:var(--primary)" /> 记住账号
+            </label>
+            <span class="tiny faint">密码由域控校验，忘记请找 IT</span>
+          </div>
+          <button class="login-submit">登 录</button>
+
+          <!-- 失败态演示 -->
+          <div class="notice notice-rose" style="margin-top:10px">
+            <span>✕</span>
+            <div class="tiny" style="line-height:1.75">
+              <strong>错误提示要能分清三类：</strong><br>
+              ① 账号或密码错误（目录 bind 失败）<br>
+              ② 目录认证通过但平台没开通该账号 → 「请联系管理员同步开通」<br>
+              ③ 目录服务不可达 → 「登录服务暂时不可用，请稍后重试或联系管理员」
+            </div>
+          </div>
+        </div>
+
+        <!-- SSO（现状，示意） -->
+        <div class="login-pane" id="pane-sso">
+          <div class="tiny" style="color:var(--text-muted);margin-bottom:12px;display:flex;align-items:center;gap:6px">
+            <span class="tag tag-primary">统一认证中心</span> 经 Laplace SSO 校验，可选域账号或本地密码
+          </div>
+          <div class="field">
+            <label>SSO 登录方式</label>
+            <select class="select"><option>域账号</option><option>本地密码</option></select>
+          </div>
+          <div class="field">
+            <label>用户名</label>
+            <input class="input" placeholder="请输入 SSO 用户名" />
+          </div>
+          <div class="field">
+            <label>密码</label>
+            <input class="input" type="password" placeholder="请输入密码" />
+          </div>
+          <button class="login-submit">登 录</button>
+          <div class="login-footnote">现状界面，本原型不改动。</div>
+        </div>
+
+        <div class="login-pane" id="pane-local">
+          <div class="field">
+            <label>账号</label>
+            <input class="input" placeholder="平台账号" />
+          </div>
+          <div class="field">
+            <label>密码</label>
+            <input class="input" type="password" placeholder="平台密码" />
+          </div>
+          <button class="login-submit">登 录</button>
+          <div class="login-footnote">现状界面，本原型不改动。</div>
+        </div>
+
+        <div class="login-pane" id="pane-apikey">
+          <div class="field">
+            <label>API Key</label>
+            <input class="input mono" placeholder="nzai_********************************" />
+          </div>
+          <button class="login-submit">登 录</button>
+          <div class="login-footnote">现状界面，本原型不改动。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px;max-width:1000px">
+      <div class="card-head"><h3>登录页的方式切换器要不要合并？</h3></div>
+      <div class="card-body" style="padding-top:12px">
+        <div class="plan-grid" style="grid-template-columns:1fr 1fr">
+          <div class="plan is-reco">
+            <div class="plan-head">
+              <div class="p-name">方案 A · 并列第 4 个 Tab <span class="tag tag-emerald">已确认</span></div>
+              <div class="p-sub">LDAP 登录 / SSO 登录 / 本地账号 / API Key 四个平级 Tab</div>
+            </div>
+            <div class="plan-body">
+              <ul class="plan-list">
+                <li>与现有 <span class="mono">hide_login_*</span> 开关一一对应，配置语义直白</li>
+                <li>每种方式独立开关，互不牵连（SSO 与 LDAP 完全独立）</li>
+                <li>用户一眼知道有几种登法</li>
+              </ul>
+              <div class="plan-verdict v-good">代价最小：不动现有 SSO 的 Tab 结构与 <span class="mono">loginType</span> 传参，回归面只有新增一条路径。</div>
+            </div>
+          </div>
+          <div class="plan">
+            <div class="plan-head">
+              <div class="p-name">方案 B · 合并成「企业账号」</div>
+              <div class="p-sub">一个 Tab，内部下拉选 SSO(域账号) / SSO(本地密码) / LDAP</div>
+            </div>
+            <div class="plan-body">
+              <ul class="plan-list">
+                <li>对用户只暴露「企业账号 / 平台账号 / 凭证」三类</li>
+                <li>避免两个看起来一样的入口</li>
+              </ul>
+              <div class="plan-verdict v-bad">缺点：改动现有 SSO Tab 结构与 <span class="mono">loginType</span> 传参逻辑，回归面变大；默认选哪个方式又是一个新问题。</div>
+            </div>
+          </div>
+        </div>
+        <div class="notice notice-emerald" style="margin-top:12px">
+          <span>✓</span>
+          <div class="small">
+            <strong>已确认按方案 A 落地。</strong>LDAP 作为第 4 个平级 Tab，与 SSO 视为两套完全独立的登录方式：
+            各有各的开关、各有各的接口，谁关谁开都不影响对方。Tab 顺序固定为
+            <span class="mono">LDAP 登录 → SSO 登录 → 本地账号 → API Key</span>，
+            哪一项被关掉就直接从切换器里去掉。
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════════════
+       ③ 用户管理：同步 LDAP 用户（对齐「同步第三方用户」的信息架构）
+       ══════════════════════════════════════════════════════ -->
+  <div class="view" id="v-sync">
+    <div class="view-head">
+      <h1>用户管理 › 同步 LDAP 用户</h1>
+      <p>
+        骨架照抄现有「同步第三方用户」：<strong>总开关 → 来源与匹配 → 字段映射 → 处理策略 → 定时同步 → 手动同步 → 保存/同步</strong>，
+        只是把「数据源 + 表」换成「LDAP 目录 + 用户过滤器」。<br>
+        这是<strong>账号的唯一建号入口</strong>（登录只做认证、不建号），所以字段映射、初始状态、默认业务角色这些策略都收在这里。
+      </p>
+    </div>
+
+    <div style="display:flex;gap:10px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
+      <button class="btn btn-primary" onclick="document.getElementById('syncModal').classList.add('is-show')">
+        打开「同步 LDAP 用户」抽屉
+      </button>
+      <span class="tiny faint">点开看完整交互；抽屉里的分段与「同步第三方用户」一致</span>
+    </div>
+
+    <div class="card" style="max-width:920px">
+      <div class="card-head"><h3>与「同步第三方用户」的对应关系</h3></div>
+      <div class="card-body" style="padding-top:12px">
+        <table class="way-table">
+          <thead><tr><th style="width:34%">同步第三方用户</th><th style="width:34%">同步 LDAP 用户</th><th>差异原因</th></tr></thead>
+          <tbody>
+            <tr><td class="small">启用第三方用户同步</td><td class="small">启用 LDAP 用户同步</td><td class="small muted">同名开关，关闭后下方不可用、定时任务不执行</td></tr>
+            <tr><td class="small">选择数据源 / 用户表</td><td class="small">目录连接（只读）+ 用户过滤器</td><td class="small muted">连接信息在参数页配；这里只引用 + 可调检索条件</td></tr>
+            <tr><td class="small">字段映射对比 + 扩展字段映射</td><td class="small">同名</td><td class="small muted">「来源平台」从 <span class="mono">user · mysql_db</span> 换成 <span class="mono">example.com · AD</span></td></tr>
+            <tr><td class="small">部门同步</td><td class="small">账号处理策略</td><td class="small muted">LDAP 多一层「建号时给什么身份」：初始状态 / 默认业务角色</td></tr>
+            <tr><td class="small">定时同步 / 手动同步 / 保存配置</td><td class="small">同名</td><td class="small muted">完全一致，含底部「同步全部 / 同步选中」</td></tr>
+          </tbody>
+        </table>
+        <div class="notice notice-sky" style="margin-top:12px;background:var(--sky-soft);border-left:3px solid #38bdf8;border-radius:8px;padding:10px 12px">
+          <span>ℹ️</span>
+          <div class="tiny" style="color:#075985;line-height:1.75">
+            <strong>连接信息不在这个抽屉里。</strong>地址 / 根 DN / 服务账号 / TLS 属于「连得上」，在
+            <strong>参数设置 › 登录选项 › LDAP</strong> 里配并测试通过；抽屉顶部只展示摘要与连通状态，
+            并提供「去参数页修改」。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ══════════ 抽屉 ══════════ -->
+    <div class="modal-mask is-drawer" id="syncModal">
+      <div class="modal">
+        <!-- 头部 -->
+        <div class="modal-head">
+          <div style="flex:1">
+            <div style="display:flex;align-items:center;gap:8px">
+              <h4 style="margin:0;font-size:15px">同步 LDAP 用户</h4>
+              <span class="tag tag-slate" title="帮助">?</span>
+            </div>
+            <p class="tiny faint" style="margin:4px 0 0">配置目录连接摘要、用户匹配与字段映射，支持定时与手动同步</p>
+          </div>
+          <button class="btn btn-ghost btn-sm" onclick="document.getElementById('syncModal').classList.remove('is-show')">✕</button>
+        </div>
+
+        <div class="modal-body">
+          <!-- 总开关 -->
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;background:var(--surface-muted);border-radius:12px;border:1px solid var(--border-soft)">
+            <div>
+              <p style="margin:0;font-size:13px;font-weight:600;color:#374151">启用 LDAP 用户同步</p>
+              <p class="tiny faint" style="margin:3px 0 0">关闭后下方配置不可用，定时任务也不会执行</p>
+            </div>
+            <label class="switch"><input type="checkbox" id="ldapSyncMaster" checked /><span class="track"></span><span class="knob"></span></label>
+          </div>
+
+          <div id="ldapSyncOffHint" style="display:none;padding:28px 16px;text-align:center;border:1px dashed var(--border);border-radius:12px;background:var(--surface-muted)">
+            <p class="small" style="margin:0;color:#6b7280">同步已关闭，配置项已隐藏</p>
+            <p class="tiny faint" style="margin:6px 0 0">打开上方开关后才会出现目录匹配、字段映射与同步设置</p>
+          </div>
+
+          <div id="ldapSyncBody">
+            <!-- ① 目录连接与用户匹配 -->
+            <section class="drawer-sec">
+              <h4 style="margin:0 0 10px;font-size:12.5px;font-weight:700;color:#1f2937;border-left:3px solid var(--primary);padding-left:8px">目录连接与用户匹配</h4>
+
+              <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:#fff">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                  <span class="tag tag-emerald">已连通 · 84ms</span>
+                  <button class="link-btn">去参数页修改 →</button>
+                </div>
+                <div class="kv-inline" style="margin-top:8px">
+                  <span class="kv-chip">地址：ldaps://dc.example.com:636</span>
+                  <span class="kv-chip">根 DN：OU=总部,DC=example,DC=com</span>
+                  <span class="kv-chip">连接账号：CN=ldap-reader,…</span>
+                  <span class="kv-chip">证书校验：关闭</span>
+                </div>
+                <p class="tiny faint" style="margin:8px 0 0;line-height:1.7">
+                  连接信息在「参数设置 › 登录选项 › LDAP」里维护；这里只引用并显示上次测试结果。
+                </p>
+              </div>
+
+              <div style="margin-top:12px">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                  <label class="tiny" style="font-weight:600;color:#374151">用户过滤器（只读）</label>
+                  <button class="link-btn">去参数页修改 →</button>
+                </div>
+                <div style="margin-top:4px;padding:7px 10px;background:var(--surface-muted);border:1px solid var(--border-soft);border-radius:8px">
+                  <code class="mono" style="font-size:11.5px;color:#334155">(&amp;(objectClass=user)(sAMAccountName={login}))</code>
+                </div>
+                <p class="tiny faint" style="margin:5px 0 0;line-height:1.7">
+                  它决定「哪些人算这个目录里的用户」，登录与预览都在用同一份。改它会同时改变可登录范围与同步范围，
+                  所以只允许在<strong>参数页</strong>改 —— 那里配完能立刻点预览验证效果。
+                </p>
+              </div>
+            </section>
+
+            <!-- ② 字段映射对比 -->
+            <section class="drawer-sec">
+              <div class="map-title-row">
+                <h4>字段映射对比</h4>
+                <span class="tiny faint">左侧为本平台字段，右侧选择目录属性</span>
+              </div>
+              <div class="map-table">
+                <div class="map-head">
+                  <div><div class="mh-t">本平台</div><div class="mh-s">ai_agent_users · 平台用户表</div></div>
+                  <div class="mh-c">映射</div>
+                  <div><div class="mh-t">来源目录</div><div class="mh-s">example.com · AD</div></div>
+                </div>
+
+                <div class="map-row">
+                  <div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                      <span class="f-code">user_name</span><span class="f-name">用户名</span><span class="f-req">必填</span>
+                    </div>
+                    <div class="f-hint">映射主键：按登录名判断是新增还是更新；登录框输入的值也按这个属性检索</div>
+                  </div>
+                  <div class="map-arrow"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6"/></svg></div>
+                  <div>
+                    <select class="select" style="font-size:11.5px">
+                      <option selected>sAMAccountName　·　chenxiaolong</option>
+                      <option>userPrincipalName　·　chenxiaolong@example.com</option>
+                      <option>mail　·　chenxiaolong@example.com</option>
+                    </select>
+                    <div class="map-picked">AD · sAMAccountName</div>
+                  </div>
+                </div>
+
+                <div class="map-row">
+                  <div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                      <span class="f-code">real_name</span><span class="f-name">真实姓名</span>
+                    </div>
+                    <div class="f-hint">本地已存在同名用户时更新；同步建号时用它作显示名</div>
+                  </div>
+                  <div class="map-arrow"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6"/></svg></div>
+                  <div>
+                    <select class="select" style="font-size:11.5px">
+                      <option selected>displayName　·　陈晓龙</option>
+                      <option>cn　·　陈晓龙</option>
+                      <option>— 不映射（留空）—</option>
+                    </select>
+                    <div class="map-picked">AD · displayName</div>
+                  </div>
+                </div>
+
+                <div class="map-row">
+                  <div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                      <span class="f-code">remark</span><span class="f-name">备注</span>
+                    </div>
+                    <div class="f-hint">从 DN 解析出 OU 路径写入，如「LDAP Sync: 技术中心 / 研发部」</div>
+                  </div>
+                  <div class="map-arrow"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6"/></svg></div>
+                  <div>
+                    <select class="select" style="font-size:11.5px">
+                      <option selected>distinguishedName（自动解析 OU）　·　CN=陈晓龙,OU=研发部,…</option>
+                      <option>department　·　研发部</option>
+                    </select>
+                    <div class="map-picked">AD · distinguishedName → OU 段落</div>
+                  </div>
+                </div>
+
+                <div class="map-row">
+                  <div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                      <span class="f-code">email</span><span class="f-name">邮箱</span>
+                    </div>
+                    <div class="f-hint">目录未提供或格式非法时保留用户现有邮箱</div>
+                  </div>
+                  <div class="map-arrow"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6"/></svg></div>
+                  <div>
+                    <select class="select" style="font-size:11.5px">
+                      <option selected>mail　·　chenxiaolong@example.com</option>
+                      <option>userPrincipalName　·　chenxiaolong@example.com</option>
+                    </select>
+                    <div class="map-picked">AD · mail</div>
+                  </div>
+                </div>
+              </div>
+              <div class="tiny faint" style="margin-top:6px">
+                共 34 个属性可映射，可搜索属性名或示例值
+                <button class="link-btn" style="margin-left:8px">读取目录属性</button>
+              </div>
+
+              <!-- 扩展字段映射 -->
+              <div class="map-title-row" style="margin-top:16px">
+                <div>
+                  <h4>扩展字段映射</h4>
+                  <p class="tiny faint" style="margin:2px 0 0">将目录多个属性聚合为 JSON，写入本平台 <span class="mono">extra_data</span></p>
+                </div>
+                <button class="link-btn">+ 添加映射</button>
+              </div>
+              <div class="map-table is-dashed">
+                <div class="map-head is-primary">
+                  <div><div class="mh-t">本平台</div><div class="mh-s is-primary">extra_data · JSON 键名</div></div>
+                  <div class="mh-c">←</div>
+                  <div><div class="mh-t">来源目录</div><div class="mh-s">example.com · AD</div></div>
+                </div>
+                <div class="map-row">
+                  <div><input class="input mono" value="mobile" style="font-size:11.5px" /></div>
+                  <div class="map-arrow"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 17l-5-5m0 0l5-5m-5 5h12"/></svg></div>
+                  <div>
+                    <select class="select" style="font-size:11.5px"><option selected>telephoneNumber　·　13800138000</option><option>mobile　·　13900139000</option></select>
+                    <div class="map-picked">AD · telephoneNumber</div>
+                  </div>
+                  <button class="row-del" title="删除这一行映射" aria-label="删除">✕</button>
+                </div>
+                <div class="map-row">
+                  <div><input class="input mono" value="title" style="font-size:11.5px" /></div>
+                  <div class="map-arrow"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 17l-5-5m0 0l5-5m-5 5h12"/></svg></div>
+                  <div>
+                    <select class="select" style="font-size:11.5px"><option selected>title　·　高级研发工程师</option></select>
+                    <div class="map-picked">AD · title</div>
+                  </div>
+                  <button class="row-del" title="删除这一行映射" aria-label="删除">✕</button>
+                </div>
+                <div class="map-row">
+                  <div><input class="input mono" value="department" style="font-size:11.5px" /></div>
+                  <div class="map-arrow"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 17l-5-5m0 0l5-5m-5 5h12"/></svg></div>
+                  <div>
+                    <select class="select" style="font-size:11.5px"><option selected>department　·　研发部</option></select>
+                    <div class="map-picked">AD · department</div>
+                  </div>
+                  <button class="row-del" title="删除这一行映射" aria-label="删除">✕</button>
+                </div>
+                <div class="map-row">
+                  <div><input class="input mono" value="employee_id" style="font-size:11.5px" /></div>
+                  <div class="map-arrow"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 17l-5-5m0 0l5-5m-5 5h12"/></svg></div>
+                  <div>
+                    <select class="select" style="font-size:11.5px"><option selected>employeeID　·　J001284</option></select>
+                    <div class="map-picked">AD · employeeID</div>
+                  </div>
+                  <button class="row-del" title="删除这一行映射" aria-label="删除">✕</button>
+                </div>
+              </div>
+            </section>
+
+            <!-- ③ 账号处理策略 -->
+            <section class="drawer-sec">
+              <h4 style="margin:0 0 10px;font-size:12.5px;font-weight:700;color:#1f2937;border-left:3px solid var(--primary);padding-left:8px">账号处理策略</h4>
+
+              <div style="padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:#fff">
+                <p class="tiny" style="margin:0 0 10px;font-weight:600;color:#374151">同步建号的参数</p>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+                  <div>
+                    <div class="tiny faint" style="margin-bottom:3px">系统身份</div>
+                    <div style="display:flex;align-items:center;gap:8px;padding:4px 0">
+                      <span class="tag tag-slate">普通用户 (user)</span>
+                      <span class="tiny faint">固定，不提供管理员选项</span>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="tiny faint" style="margin-bottom:3px">初始状态 <span class="mono">ldap_initial_status</span></div>
+                    <select class="select"><option>直接启用（当前）</option><option>待审核</option></select>
+                  </div>
+                </div>
+                <div style="margin-top:10px">
+                  <div class="tiny faint" style="margin-bottom:4px">默认业务角色 <span class="mono">ldap_default_business_roles</span></div>
+                  <div class="rp" id="rolePicker">
+                    <button type="button" class="rp-trigger" id="rpTrigger" onclick="toggleRolePicker(event)">
+                      <span class="rp-chips" id="rpChips">
+                        <span class="rp-chip">知识库使用者</span>
+                      </span>
+                      <span class="rp-arrow" id="rpArrow">▼</span>
+                    </button>
+                    <div class="rp-panel" id="rpPanel" hidden>
+                      <input class="rp-search" id="rpSearch" placeholder="搜索角色名" oninput="filterRoles(this.value)" />
+                      <div class="rp-list" id="rpList">
+                        <label class="rp-item"><input type="checkbox" value="知识库使用者" checked onchange="syncRoleChips()" /><span>知识库使用者</span></label>
+                        <label class="rp-item"><input type="checkbox" value="报表查看者" onchange="syncRoleChips()" /><span>报表查看者</span></label>
+                        <label class="rp-item"><input type="checkbox" value="ChatBI 分析员" onchange="syncRoleChips()" /><span>ChatBI 分析员</span></label>
+                        <label class="rp-item"><input type="checkbox" value="部门管理员" onchange="syncRoleChips()" /><span>部门管理员</span></label>
+                        <label class="rp-item"><input type="checkbox" value="只读访客" onchange="syncRoleChips()" /><span>只读访客</span></label>
+                        <label class="rp-item"><input type="checkbox" value="知识库管理员" onchange="syncRoleChips()" /><span>知识库管理员</span></label>
+                        <label class="rp-item"><input type="checkbox" value="审计查看者" onchange="syncRoleChips()" /><span>审计查看者</span></label>
+                      </div>
+                    </div>
+                  </div>
+                  <p class="tiny faint" style="margin:5px 0 0;line-height:1.7">
+                    可多选；列表支持搜索，角色很多时不用翻页。
+                  </p>
+                  <p class="tiny faint" style="margin:6px 0 0;line-height:1.7">
+                    同步建出来的账号一律是普通用户，权限只由业务角色兑现 —— 建号不该顺带给人管理员身份。
+                  </p>
+                </div>
+              </div>
+
+              <!-- 组织架构：固定行为 -->
+              <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--border-soft);border-radius:10px;background:var(--surface-muted)">
+                <p class="tiny" style="margin:0;font-weight:600;color:#374151">组织架构（OU）不同步</p>
+                <p class="tiny faint" style="margin:4px 0 0;line-height:1.7">
+                  部门继续由「部门管理」维护，同步时只把 OU 路径写进用户备注。部门树自动同步要处理 OU 改名漂移、
+                  删除保护与手工部门共存，另行排期。
+                </p>
+              </div>
+            </section>
+
+            <!-- ④ 存量账号归位 -->
+            <section class="drawer-sec">
+              <h4 style="margin:0 0 8px;font-size:12.5px;font-weight:700;color:#1f2937;border-left:3px solid var(--primary);padding-left:8px">存量账号归位</h4>
+              <p class="tiny faint" style="margin:0 0 8px;line-height:1.75">
+                把「目录里存在且本地已开通」的账号来源标成 <span class="mono">ldap</span>（只是打个来源标记，不影响登录方式）。
+                目录里没有的（平台手工建的外部账号）自动跳过。
+              </p>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <button class="btn btn-ghost btn-sm">预览将标记名单（214 人）</button>
+                <span class="tiny faint">只出报告不落库</span>
+              </div>
+            </section>
+
+            <!-- ⑤ 定时同步 -->
+            <section class="drawer-sec">
+              <h4 style="margin:0 0 8px;font-size:12.5px;font-weight:700;color:#1f2937;border-left:3px solid var(--primary);padding-left:8px">定时同步</h4>
+              <div class="freq-grid">
+                <button class="freq-btn is-on" data-freq="off"><div class="fb-t">关闭</div><div class="fb-d">不执行定时同步</div></button>
+                <button class="freq-btn" data-freq="hourly"><div class="fb-t">每小时</div><div class="fb-d">每小时整点执行</div></button>
+                <button class="freq-btn" data-freq="daily"><div class="fb-t">每天</div><div class="fb-d">每天凌晨 2:00</div></button>
+                <button class="freq-btn" data-freq="weekly"><div class="fb-t">每周</div><div class="fb-d">每周一凌晨 2:00</div></button>
+              </div>
+            </section>
+
+            <!-- ⑥ 手动同步 -->
+            <section class="drawer-sec">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                <h4 style="margin:0;font-size:12.5px;font-weight:700;color:#1f2937;border-left:3px solid var(--primary);padding-left:8px">手动同步</h4>
+                <button class="link-btn">刷新预览</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;margin:8px 0 10px">
+                <input type="checkbox" id="hide-unchanged" checked style="accent-color:var(--primary)" />
+                <label for="hide-unchanged" class="small muted">仅显示待新增与将更新</label>
+              </div>
+
+              <div style="border:1px solid var(--border);border-radius:12px;overflow:hidden;max-height:280px;overflow-y:auto">
+                <table class="sync-table">
+                  <thead>
+                    <tr>
+                      <th style="width:34px"><input type="checkbox" onclick="toggleAll(this)" /></th>
+                      <th>账号 / 姓名</th>
+                      <th>部门（OU）</th>
+                      <th style="width:104px">同步动作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr class="is-picked">
+                      <td><input type="checkbox" class="pick" checked onclick="markRow(this)" /></td>
+                      <td><div style="font-weight:600">wangmin <span style="color:#6b7280;font-weight:400">/ 王敏</span></div><div class="ou-crumb">CN=王敏,OU=技术中心,…</div></td>
+                      <td class="small">技术中心 / 研发部</td>
+                      <td><span class="tag tag-emerald">待新增</span></td>
+                    </tr>
+                    <tr class="is-picked">
+                      <td><input type="checkbox" class="pick" checked onclick="markRow(this)" /></td>
+                      <td><div style="font-weight:600">lichengze <span style="color:#6b7280;font-weight:400">/ 李承泽</span></div><div class="ou-crumb">CN=李承泽,OU=技术中心,…</div></td>
+                      <td class="small">技术中心 / 数据平台部</td>
+                      <td><span class="tag tag-primary">将更新</span></td>
+                    </tr>
+                    <tr>
+                      <td><input type="checkbox" class="pick" onclick="markRow(this)" /></td>
+                      <td><div style="font-weight:600">zhouyang <span style="color:#6b7280;font-weight:400">/ 周洋</span></div><div class="ou-crumb">CN=周洋,OU=供应链中心,…</div></td>
+                      <td class="small">供应链中心 / 采购部</td>
+                      <td><span class="tag tag-emerald">待新增</span></td>
+                    </tr>
+                    <tr>
+                      <td><input type="checkbox" disabled /></td>
+                      <td><div style="font-weight:600">chenxiaolong <span style="color:#6b7280;font-weight:400">/ 陈晓龙</span></div></td>
+                      <td class="small">技术中心 / 研发部</td>
+                      <td><span class="tag tag-slate">无变化</span></td>
+                    </tr>
+                    <tr>
+                      <td><input type="checkbox" disabled /></td>
+                      <td><div style="font-weight:600">huyanjie <span style="color:#6b7280;font-weight:400">/ 胡燕杰</span></div></td>
+                      <td class="small">质量中心 / 体系部</td>
+                      <td><span class="tag tag-rose">目录已停用</span></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p class="tiny faint" style="margin:8px 0 0;line-height:1.7">
+                「将更新」只覆盖姓名 / 邮箱 / 手机 / 职位与备注里的 OU 文本，
+                <strong>不动角色、不动密码、不动状态、不改部门挂靠</strong>。<br>
+                内置保护账号（<span class="mono">admin</span>）不会出现在这个列表里 ——
+                它在登录、同步、归位三条路径上由代码直接跳过，不提供配置项。
+              </p>
+            </section>
+          </div>
+        </div>
+
+        <!-- 底部 -->
+        <div class="modal-foot" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div style="display:flex;flex-direction:column;gap:3px">
+            <button class="btn btn-ghost btn-sm" id="ldapSyncSaveBtn">保存配置</button>
+            <span class="tiny" style="color:#d97706;font-weight:600">● 有未保存改动</span>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button class="btn btn-ghost btn-sm" id="ldapSyncAllBtn" onclick="openSyncAll()" style="background:var(--primary-soft);color:var(--primary);border-color:var(--primary-border)">同步全部 (237)</button>
+            <button class="btn btn-primary btn-sm" id="ldapSyncSelBtn">同步选中 (2)</button>
+          </div>
+        </div>
+
+        <!-- 同步全部：二次确认 -->
+        <div id="syncAllModal" style="display:none;position:absolute;inset:0;z-index:20;background:rgba(15,23,42,.45);align-items:center;justify-content:center;padding:22px">
+          <div style="width:100%;max-width:430px;background:#fff;border-radius:14px;padding:18px;box-shadow:0 18px 50px rgba(15,23,42,.25)">
+            <h4 style="margin:0;font-size:14.5px;font-weight:700;color:#111827">确认同步全部 237 个未开通账号？</h4>
+            <div style="margin-top:10px;font-size:12px;line-height:1.8;color:#4b5563">
+              <p style="margin:0 0 8px">将为目录里这 <strong>237</strong> 个还没开通的人<strong>批量建号</strong>，并按「默认业务角色」分配权限。</p>
+              <p style="margin:0;padding:8px 10px;border-radius:8px;background:rgba(251,191,36,.12);color:#92400e">
+                这是一次批量写入，人数较多时可能耗时较久。确认前请先核对上方预览列表。
+              </p>
+            </div>
+            <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px">
+              <button class="btn btn-ghost btn-sm" onclick="closeSyncAll()">取消</button>
+              <button class="btn btn-primary btn-sm" onclick="closeSyncAll()">确认同步全部</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════ 用户过滤器帮助弹层 ══════════ -->
+  <div class="modal-mask" id="filterHelpModal">
+    <div class="modal" style="max-width:660px">
+      <div class="modal-head">
+        <div style="flex:1">
+          <h4 style="margin:0;font-size:15px">用户过滤器怎么配</h4>
+          <p class="tiny faint" style="margin:4px 0 0">LDAP 检索条件的写法、常用示例与常见错误</p>
+        </div>
+        <button class="btn btn-ghost btn-sm" onclick="document.getElementById('filterHelpModal').classList.remove('is-show')">✕</button>
+      </div>
+
+      <div class="modal-body" style="max-height:70vh;overflow-y:auto">
+        <!-- 它是什么 -->
+        <section class="drawer-sec">
+          <h4 class="help-h">它是什么</h4>
+          <p class="small" style="margin:0;line-height:1.8;color:#4b5563">
+            一段 <strong>LDAP 检索条件</strong>，决定「在根 DN 底下，按什么条件把一个人找出来」。
+            它同时作用于三处：<strong>登录时找人</strong>、<strong>预览列出谁</strong>、<strong>同步建号的范围</strong>。
+          </p>
+        </section>
+
+        <!-- 结构 -->
+        <section class="drawer-sec">
+          <h4 class="help-h">结构：与 / 或 / 非</h4>
+          <div style="overflow-x:auto">
+            <table class="way-table" style="min-width:480px">
+              <thead><tr><th style="width:80px">符号</th><th style="width:110px">含义</th><th>写法</th></tr></thead>
+              <tbody>
+                <tr><td><code class="mono">&amp;</code></td><td class="small">且（AND）</td><td><code class="mono tiny">(&amp;(条件A)(条件B))</code></td></tr>
+                <tr><td><code class="mono">|</code></td><td class="small">或（OR）</td><td><code class="mono tiny">(|(条件A)(条件B))</code></td></tr>
+                <tr><td><code class="mono">!</code></td><td class="small">非（NOT）</td><td><code class="mono tiny">(!(条件A))</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="tiny faint" style="margin:8px 0 0;line-height:1.7">
+            每个条件都是一个括号包起来的 <code class="mono">(属性=值)</code>，能返回「真/假」的完整表达式才能用。
+          </p>
+        </section>
+
+        <!-- {login} -->
+        <section class="drawer-sec">
+          <h4 class="help-h"><code class="mono">{login}</code> 占位符</h4>
+          <div class="code-block">(&amp;(objectClass=user)(sAMAccountName=<strong style="color:#a78bfa">{login}</strong>))</div>
+          <ul class="help-list">
+            <li>登录时被替换成用户在登录框输入的值（已转义，防注入）。</li>
+            <li><strong>不写它也能用</strong>：代码会自动补一条 <code class="mono">(对应属性=登录名)</code>，避免「配漏了就搜出全表」。</li>
+            <li>它比对的属性，就是下方 <code class="mono">user_name</code> 映射选的那个 —— 两处保持一致即可。</li>
+          </ul>
+        </section>
+
+        <!-- 常用示例 -->
+        <section class="drawer-sec">
+          <h4 class="help-h">常用写法（可直接复制）</h4>
+
+          <div class="help-ex">
+            <div class="he-title">① AD 标准用户（推荐起点）</div>
+            <div class="code-block">(&amp;(objectClass=user)(objectCategory=person)(sAMAccountName={login}))</div>
+            <p class="he-note"><code class="mono">objectCategory=person</code> 把「用户」和「计算机/组」区分开 —— 少了它，机器账户也会被当成用户。</p>
+          </div>
+
+          <div class="help-ex">
+            <div class="he-title">② 排除已停用账号</div>
+            <div class="code-block">(&amp;(objectClass=user)(objectCategory=person)<br>
+&nbsp;&nbsp;(!(userAccountControl:1.2.840.113556.1.4.803:=2))<br>
+&nbsp;&nbsp;(sAMAccountName={login}))</div>
+            <p class="he-note">
+              <code class="mono">1.2.840.113556.1.4.803:=2</code> 是 AD 的「账户已禁用」位。
+              如果嫌难记，可以不加这条，改用下方的<strong>「只允许启用状态的账号登录」开关</strong>，效果相同且更好维护。
+            </p>
+          </div>
+
+          <div class="help-ex">
+            <div class="he-title">③ 只允许某个部门 / 某个组的人登录</div>
+            <div class="code-block">&nbsp;部门：(&amp;(objectClass=user)(department=研发部)(sAMAccountName={login}))<br>
+&nbsp;安全组：(&amp;(objectClass=user)(memberOf=CN=AI平台用户,OU=Groups,DC=example,DC=com)(sAMAccountName={login}))</div>
+            <p class="he-note">限定 OU 不是靠过滤器，而是把<strong>「用户与组织根 DN」</strong>改到那个 OU 上 —— 检索范围由根 DN 决定。</p>
+          </div>
+
+          <div class="help-ex">
+            <div class="he-title">④ OpenLDAP / 其他目录</div>
+            <div class="code-block">(&amp;(objectClass=inetOrgPerson)(uid={login}))</div>
+            <p class="he-note">非 AD 目录没有 <code class="mono">sAMAccountName</code>，通常用 <code class="mono">uid</code> 或 <code class="mono">cn</code>；对应的 <code class="mono">user_name</code> 映射也要一起换。</p>
+          </div>
+        </section>
+
+        <!-- 常见错误 -->
+        <section class="drawer-sec">
+          <h4 class="help-h">常见错误与后果</h4>
+          <div style="overflow-x:auto">
+            <table class="way-table" style="min-width:520px">
+              <thead><tr><th style="width:44%">写错了会怎样</th><th>表现</th></tr></thead>
+              <tbody>
+                <tr><td class="small">括号不配对、属性名拼错</td><td class="small muted">登录直接返回「服务暂时不可用」（配置错误），日志里是 <code class="mono">bad_config</code></td></tr>
+                <tr><td class="small">属性名对但拼成了另一个真实属性</td><td class="small muted">条件永远为假 → 谁都搜不到 → 报「用户名或密码错误」，<strong>最难查</strong></td></tr>
+                <tr><td class="small">误用 <code class="mono">cn</code> 或 <code class="mono">mail</code> 当账号名</td><td class="small muted">重名时检索到多条 → <code class="mono">filter_ambiguous</code>（提示查询条件不唯一）</td></tr>
+                <tr><td class="small">去掉 <code class="mono">objectClass=user</code></td><td class="small muted">计算机、组、联系人也被当用户 → 同步建出一批垃圾账号</td></tr>
+                <tr><td class="small">把 <code class="mono">&amp;</code> 与 <code class="mono">|</code> 弄反</td><td class="small muted">范围变得比预期宽得多，等于放开登录</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 怎么验证 -->
+        <section class="drawer-sec">
+          <h4 class="help-h">改完怎么验证</h4>
+          <ol class="help-list" style="list-style:decimal;padding-left:18px">
+            <li>点<strong>「预览可登录用户」</strong> —— 列出的人数就是这套条件下「能登录的人」。改窄了人数会明显变少。</li>
+            <li>挑一个真实账号，用「LDAP 登录」Tab 走一次；同时确认范围外的人登不进来。</li>
+            <li>不想动界面时也可以在服务器上验：
+              <div class="code-block" style="margin-top:6px">ldapsearch -H ldaps://dc.example.com:636 -D "CN=ldap-reader,CN=ServiceAccounts,DC=example,DC=com" -W -b "OU=总部,DC=example,DC=com" "(&amp;(objectClass=user)(sAMAccountName=chenxiaolong))" cn</div>
+            </li>
+          </ol>
+        </section>
+
+        <div class="notice notice-amber">
+          <span>⚠️</span>
+          <div class="tiny" style="line-height:1.75">
+            这个字段<strong>同时影响登录与同步</strong>：改窄之后，范围外的人既登不进来、也不会被同步建号。
+            改完务必先点预览确认人数，再保存。
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-foot" style="display:flex;justify-content:flex-end">
+        <button class="btn btn-primary btn-sm" onclick="document.getElementById('filterHelpModal').classList.remove('is-show')">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════════════
+       ④ 账号来源与密码归属
+       ══════════════════════════════════════════════════════ -->
+  <div class="view" id="v-account">
+    <div class="view-head">
+      <h1>账号来源 <span class="mono" style="font-size:13px">auth_source</span> 与密码归属</h1>
+      <p>
+        目录账号在平台上没有本地密码。不区分来源就会出现「LDAP 账号去设一个本地密码、
+        然后用本地账号 Tab 绕过目录」这条后门。这一页是堵上之后，三处界面变成什么样。
+      </p>
+    </div>
+
+    <div class="notice notice-rose" style="margin-bottom:16px">
+      <span>⚠️</span>
+      <div class="small" style="line-height:1.75">
+        <strong>两条通道并存：</strong>同一个账号既有本地密码、也在目录里 ——
+        「本地账号」Tab 校验 <span class="mono">password_hash</span>，
+        「LDAP 登录」Tab 去域控校验，两条互不影响。<br>
+        <span class="mono">auth_source</span>（local / ldap / sso）只记录<strong>账号从哪来</strong>，
+        不参与任何登录决策。<strong>登录本身是只读的</strong>：不建号、不改资料。
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3>个人中心 · 密码卡片（两种账号一致）</h3>
+        <span class="tag tag-slate" style="margin-left:auto">不再区分来源</span>
+      </div>
+      <div class="card-body" style="padding-top:14px">
+        <div style="border:1px solid var(--border);border-radius:12px;padding:14px">
+          <div style="display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap">
+            <div style="flex:1;min-width:170px">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span style="font-weight:700;font-size:12.5px">登录密码</span>
+                <span class="tag tag-amber">还有 18 天需修改</span>
+              </div>
+              <p class="tiny" style="margin:6px 0 0;color:var(--text-muted);line-height:1.75">
+                距离上次修改密码已过 <strong>12</strong> 天，还有 <strong>18</strong> 天需修改密码。
+              </p>
+            </div>
+            <button class="btn btn-primary btn-sm" style="align-self:center">去修改密码 →</button>
+          </div>
+        </div>
+        <div class="notice notice-sky" style="margin-top:12px;background:var(--sky-soft);border-left:3px solid #38bdf8;border-radius:8px;padding:10px 12px">
+          <span>ℹ️</span>
+          <div class="tiny" style="color:#075985;line-height:1.75">
+            这里改的是<strong>平台本地密码</strong>，不影响 LDAP 那条通道（域密码仍在域控里改）。<br>
+            目录账号若从未设过本地密码，卡片显示「尚未设置登录密码」并引导去设置 —— 设完之后两条路都能走。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 用户管理列表来源列 -->
+    <div class="card" style="margin-top:16px">
+      <div class="card-head">
+        <h3>用户管理列表 · 新增「来源」列</h3>
+        <span class="tag tag-slate" style="margin-left:auto">只读</span>
+      </div>
+      <div class="card-body" style="padding-top:12px">
+        <table class="sync-table">
+          <thead>
+            <tr><th>账号 / 姓名</th><th>部门</th><th style="width:110px">来源</th><th style="width:90px">状态</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><div style="font-weight:600">chenxiaolong <span style="color:#6b7280;font-weight:400">/ 陈晓龙</span></div></td><td class="small">技术中心 / 研发部</td><td><span class="tag tag-violet">LDAP</span></td><td><span class="tag tag-emerald">启用</span></td></tr>
+            <tr><td><div style="font-weight:600">wangmin <span style="color:#6b7280;font-weight:400">/ 王敏</span></div></td><td class="small">技术中心 / 研发部</td><td><span class="tag tag-violet">LDAP</span></td><td><span class="tag tag-emerald">启用</span></td></tr>
+            <tr><td><div style="font-weight:600">zhangqiang <span style="color:#6b7280;font-weight:400">/ 张强</span></div></td><td class="small">技术中心 / 数据平台部</td><td><span class="tag tag-primary">SSO</span></td><td><span class="tag tag-emerald">启用</span></td></tr>
+            <tr><td><div style="font-weight:600">huangwei <span style="color:#6b7280;font-weight:400">/ 黄伟</span></div></td><td class="small">行政部</td><td><span class="tag tag-slate">本地</span></td><td><span class="tag tag-emerald">启用</span></td></tr>
+            <tr><td><div style="font-weight:600">liuyang <span style="color:#6b7280;font-weight:400">/ 刘洋</span></div></td><td class="small">—</td><td><span class="tag tag-slate">本地</span></td><td><span class="tag tag-amber">待审核</span></td></tr>
+          </tbody>
+        </table>
+        <div class="tiny faint" style="margin-top:10px;line-height:1.75">
+          徽章只做展示，界面上不可改来源 —— 由建号路径决定，避免出现「标成本地但密码其实在目录里」的矛盾状态。
+        </div>
+        <div class="notice notice-amber" style="margin-top:12px">
+          <span>⚠️</span>
+          <div class="tiny" style="line-height:1.75">
+            <strong>存量账号要单独归位。</strong>迁移默认值是 <span class="mono">local</span>，
+            所以库里现存的已开通账号（SSO 时代建的）都还是 <span class="mono">local</span> ——
+            D10 的拦截对它们不生效，等于给「AD 停用但本地密码还能登」留了口子。<br>
+            归位方式：<strong>同步时批量标记</strong>（目录里存在同名账号 → 标 <span class="mono">ldap</span>，带干跑预览）
+            + <strong>首次 LDAP 登录成功时兜底</strong>标记一次。两者都不删 <span class="mono">password_hash</span>，只让登录路径失效。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 登录通道 -->
+    <div class="card" style="margin-top:16px">
+      <div class="card-head"><h3>两条登录通道并存</h3></div>
+      <div class="card-body" style="padding-top:12px">
+        <table class="way-table">
+          <thead>
+            <tr><th style="width:26%">入口</th><th style="width:30%">校验什么</th><th>说明</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="tag tag-slate">本地账号 Tab</span></td>
+              <td class="small">平台的 <span class="mono">password_hash</span></td>
+              <td class="small muted">自己设的本地密码。没设过就提示「去设置密码」。</td>
+            </tr>
+            <tr>
+              <td><span class="tag tag-violet">LDAP 登录 Tab</span></td>
+              <td class="small">目录（AD）里的域密码</td>
+              <td class="small muted">本地只存账号名，不存域密码。</td>
+            </tr>
+            <tr>
+              <td><span class="tag tag-slate">API Key</span></td>
+              <td class="small">平台签发的访问凭证</td>
+              <td class="small muted">与上面两条无关，脚本/集成常用。</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="notice notice-sky" style="margin-top:12px;background:var(--sky-soft);border-left:3px solid #38bdf8;border-radius:8px;padding:10px 12px">
+          <span>ℹ️</span>
+          <div class="tiny" style="color:#075985;line-height:1.75">
+            <strong>同一个账号可以两条路都走。</strong>设了本地密码就能用「本地账号」Tab 登录，
+            目录里有它就能用「LDAP 登录」Tab 登录，互不影响。<br>
+            <span class="mono">auth_source</span>（local / ldap / sso）只记录<strong>账号从哪来</strong>，
+            不限制登录方式，也不再影响能不能设密码。
+          </div>
+        </div>
+        <div class="notice notice-amber" style="margin-top:10px">
+          <span>⚠️</span>
+          <div class="tiny" style="line-height:1.75">
+            <strong>代价要知道：</strong>AD 里停用某人后，他仍可用本地密码从「本地账号」Tab 进入 ——
+            目录停用不再自动封死本地通道。需要让账号彻底失效时，走同步或管理员手工禁用本地账号。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- admin 保底 -->
+    <div class="card" style="margin-top:16px;border-color:var(--rose-border)">
+      <div class="card-head" style="background:var(--rose-soft)">
+        <h3 style="color:#991b1b">admin 保底：无论 LDAP 怎么配，超管都能用本地密码进来</h3>
+        <span class="tag tag-rose" style="margin-left:auto">硬性要求</span>
+      </div>
+      <div class="card-body" style="padding-top:14px">
+        <div class="flow">
+          <div class="flow-step">
+            <div class="flow-num">1</div>
+            <div class="flow-content">
+              <div class="ft">目录不能接管它</div>
+              <div class="fd">
+                保护账号（代码内置 <span class="mono">admin</span>，不提供配置项）在 <strong>LDAP 登录 / 同步建号 / 同步覆盖 / 来源归位</strong> 四条路径上全部跳过。
+                AD 里有人叫 <span class="mono">admin</span>，他拿域密码也进不来。
+              </div>
+            </div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">2</div>
+            <div class="flow-content">
+              <div class="ft">本地密码通道始终可用</div>
+              <div class="fd">
+                本地密码与目录是两条独立通道，<span class="mono">auth_source</span> 不影响本地登录；
+                即使目录故障，<span class="mono">admin</span> 也能用本地密码进来。
+              </div>
+            </div>
+          </div>
+          <div class="flow-step is-warn">
+            <div class="flow-num">3</div>
+            <div class="flow-content">
+              <div class="ft">不会被恶意锁死</div>
+              <div class="fd">
+                保护账号<strong>不计入登录失败锁定</strong>。否则任何人拿 <span class="mono">admin</span> + 错密码
+                连打 5 次，就能把超管锁 15 分钟 —— 循环着打，管理员永远进不来。<br>
+                这是拒绝服务，不是暴力破解防护能抵消的：宁可放宽锁定，也不能让超管被锁在门外。
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="notice notice-slate" style="margin-top:12px">
+          <span>→</span>
+          <div class="tiny" style="line-height:1.75">
+            <strong>上线前请确认 <span class="mono">admin</span> 有本地密码。</strong>
+            查 <span class="mono">ai_agent_users.password_hash</span> 是否为空；为空的话先用 API Key 登录一次，
+            到个人中心设好密码再启用 LDAP。
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════════════
+       ④ 方案与取舍（讨论用）
+       ══════════════════════════════════════════════════════ -->
+  <div class="view" id="v-plan">
+    <div class="view-head">
+      <h1>方案与取舍 › 需要你拍板的 4 件事</h1>
+      <p>原型把推荐值都填好了；下面是几个会影响实现量和后续运维的选择，逐个过一遍。</p>
+    </div>
+
+    <!-- 账号关联三策略 -->
+    <div class="section-title" style="margin-top:0"><span class="idx">1</span>LDAP 账号怎么和平台账号关联</div>
+    <div class="plan-grid">
+      <div class="plan is-reco">
+        <div class="plan-head">
+          <div class="p-name">A · 只由同步建号，登录不建号 <span class="tag tag-emerald">已确认</span></div>
+          <div class="p-sub">登录只做认证，账号的创建与更新全部归同步</div>
+        </div>
+        <div class="plan-body">
+          <ul class="plan-list">
+            <li>关联键：LDAP <span class="mono">sAMAccountName</span> ↔ 平台 <span class="mono">user_name</span></li>
+            <li>认证通过但平台没账号 → <strong>401 拒绝</strong>，提示联系管理员同步开通</li>
+            <li>登录不写任何账号数据（不改来源 / 姓名 / 邮箱 / 备注）</li>
+            <li>建号、更新资料、来源归位都在「同步 LDAP 用户」</li>
+          </ul>
+          <div class="plan-verdict v-good">两条链路彻底分开：登录只回答「能不能进」，账号管理只在同步。权限与开通时机完全由管理员掌握。</div>
+        </div>
+      </div>
+      <div class="plan">
+        <div class="plan-head">
+          <div class="p-name">B · 首次登录自动建号（JIT） <span class="tag tag-slate">已废弃</span></div>
+          <div class="p-sub">曾计划：目录认证通过即建号并直接启用</div>
+        </div>
+        <div class="plan-body">
+          <ul class="plan-list">
+            <li>已放弃：登录与账号管理混在一起，权限完全靠默认角色兑现</li>
+            <li>整个 OU 的人都能自助进平台，离职/停用难以收口</li>
+          </ul>
+          <div class="plan-verdict v-bad">2026-12-08 修订推翻。账号只由同步创建。</div>
+        </div>
+      </div>
+      <div class="plan">
+        <div class="plan-head">
+          <div class="p-name">C · 定时全量对账</div>
+          <div class="p-sub">夜间任务同步增删改 + 禁用离职账号</div>
+        </div>
+        <div class="plan-body">
+          <ul class="plan-list">
+            <li>基于「同步建号」再加一个定时任务</li>
+            <li>能自动处理入职/离职/换部门</li>
+            <li>需要处理「平台手工建的账号」不被误删</li>
+          </ul>
+          <div class="plan-verdict v-bad">本期不做。「自动禁用离职者」要有明确的账号归属规则才敢跑。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="notice notice-slate" style="margin-top:14px">
+      <span>→</span>
+      <div class="small">
+        <strong>已确认走 A：登录只做认证，账号只由同步创建。</strong>
+        认证通过但平台没账号 → 直接拒绝并提示联系管理员同步开通；
+        建号、更新资料、来源归位全部在「同步 LDAP 用户」里完成。<br>
+        「自动禁用离职者」（C）留到下期：要先想清账号归属规则。
+      </div>
+    </div>
+
+    <!-- 认证流程 -->
+    <div class="section-title"><span class="idx">2</span>一次 LDAP 登录到底发生了什么</div>
+    <div class="card">
+      <div class="card-body" style="padding-top:14px">
+        <div class="flow">
+          <div class="flow-step">
+            <div class="flow-num">1</div>
+            <div class="flow-content">
+              <div class="ft">用户提交账号 + 密码</div>
+              <div class="fd">
+                <code>POST /api/portal/auth/ldap/login</code>　先查 <code>ldap_enabled</code>，未开启直接 403（不只是隐藏 Tab）；
+                再查 Redis 失败计数，超阈值返回 429。
+              </div>
+            </div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">2</div>
+            <div class="flow-content">
+              <div class="ft">服务账号 bind（搜索用的凭据）</div>
+              <div class="fd">
+                用 <code>CN=ldap-reader,...</code> + 连接密码连 <code>ldaps://dc.example.com:636</code>。
+                这一步失败说明<strong>配置错或目录不可达</strong>，与用户密码无关，提示必须是「服务不可用」。
+              </div>
+            </div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">3</div>
+            <div class="flow-content">
+              <div class="ft">在根 DN 下检索用户，拿到用户 DN</div>
+              <div class="fd">
+                <code>(&amp;(objectClass=user)(sAMAccountName={login}))</code> 作用于 <code>OU=总部,DC=example,DC=com</code>。
+                查到 0 条 → 账号不存在（对外统一提示「用户名或密码错误」，不泄露账号是否存在）；
+                查到多条 → 直接判失败并记日志（过滤器写宽了）。
+              </div>
+            </div>
+          </div>
+          <div class="flow-step is-warn">
+            <div class="flow-num">4</div>
+            <div class="flow-content">
+              <div class="ft">用「用户自己的 DN + 用户密码」重新 bind</div>
+              <div class="fd">
+                这才是真正的密码校验。两条硬规则：<strong>密码为空直接拒绝</strong>（否则空密码会被当匿名绑定而成功）；
+                这一步失败<strong>不能</strong>复用第 2 步的连接，必须新建连接。
+              </div>
+            </div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">5</div>
+            <div class="flow-content">
+              <div class="ft">映射属性 → 找平台账号；找不到就当场建号</div>
+              <div class="fd">
+                按 <code>user_name = sAMAccountName</code> 查本地。查不到 → <strong>当场建号</strong>
+                （<code>auth_source='ldap'</code> + 默认角色 + <code>status=1</code>），然后继续往下走；
+                <code>status != 1</code> → 403「账户已被禁用」，<strong>不复活</strong>。
+              </div>
+            </div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">6</div>
+            <div class="flow-content">
+              <div class="ft">下发会话（与其它登录方式共用同一套）</div>
+              <div class="fd">
+                <code>_issue_portal_session_cookie</code> → 2FA 检查（开了 2FA 走临时票据）→ 权限聚合 → <code>record_user_login</code> → 审计日志。
+                <strong>LDAP 只是一种认证来源，后面的会话、权限、审计一条都不另写。</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section-title"><span class="idx">3</span>登录审计记什么</div>
+    <div class="card">
+      <div class="card-body" style="padding-top:14px">
+        <p class="small muted" style="margin:0 0 10px;line-height:1.75">
+          不新建登录日志表，复用现有 <span class="mono">audit_logs</span>：成功、失败各写一条，
+          在审计日志页搜「LDAP」即可筛出。字段如下。
+        </p>
+        <table class="way-table">
+          <thead>
+            <tr><th style="width:22%">字段</th><th style="width:36%">成功示例</th><th>失败示例</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="mono tiny">action</td>
+              <td class="small"><span class="mono">ldap_login</span></td>
+              <td class="small"><span class="mono">ldap_login</span></td>
+            </tr>
+            <tr>
+              <td class="mono tiny">actor</td>
+              <td class="small">wangmin</td>
+              <td class="small">wangmin</td>
+            </tr>
+            <tr>
+              <td class="mono tiny">result</td>
+              <td><span class="tag tag-emerald">success</span></td>
+              <td><span class="tag tag-rose">failed</span></td>
+            </tr>
+            <tr>
+              <td class="mono tiny">reason</td>
+              <td class="small faint">—</td>
+              <td class="small"><span class="mono">bad_credential</span> / <span class="mono">not_provisioned</span> / <span class="mono">account_disabled</span> / <span class="mono">dir_unreachable</span></td>
+            </tr>
+            <tr>
+              <td class="mono tiny">detail</td>
+              <td class="small">IP、User-Agent、耗时、映射到的 <span class="mono">user_id</span></td>
+              <td class="small">IP、User-Agent、耗时、LDAP 返回码</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="notice notice-slate" style="margin-top:12px">
+          <span>→</span>
+          <div class="tiny" style="line-height:1.75">
+            <strong>失败必须记，reason 还要能分四类。</strong>
+            「密码错」和「目录连不上」在审计里混成一条，事后就没法回答
+            「那半小时为什么所有人都登不进来」。<br>
+            密码本身<strong>任何情况都不入日志</strong>，掩码形式也不记。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 决策清单 -->
+    <div class="section-title"><span class="idx">4</span>决策清单</div>
+    <div class="decide-list">
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D1 ✓</div><div>
+        <div class="d-q">账号关联：认证通过但平台没账号 → 拒绝；账号只由同步创建</div>
+        <div class="d-a">
+          关联键取 LDAP <span class="mono">sAMAccountName</span> ↔ 平台 <span class="mono">user_name</span>。
+          <strong>登录是只读的</strong>：不建号、不改资料、不改来源；账号的创建与更新只由「同步 LDAP 用户」负责。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D2 ✓</div><div>
+        <div class="d-q">组织架构：本期不同步成部门树，只把 OU 记录到用户备注</div>
+        <div class="d-a">
+          部门继续由「部门管理」人工维护。同步 LDAP 用户时，把 OU 路径写进
+          <span class="mono">remark</span>（例如「LDAP Sync: 晋景新能 / 技术中心 / 研发部」），
+          与现有 SSO 同步的写法一致，方便人工核对。部门树自动同步另立需求。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D3 ✓</div><div>
+        <div class="d-q">与 SSO 的关系：视为两套完全独立的东西，不互相牵连</div>
+        <div class="d-a">
+          不共用连接、不共用缓存、不复用凭据；<span class="mono">/auth/ldap/login</span> 与
+          <span class="mono">/auth/sso/login</span> 各自独立，关掉任一方另一方照常工作。
+          只在「下发会话 + 聚合权限 + 记录审计」这一步汇合到同一段代码。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D4 ✓</div><div>
+        <div class="d-q">账号注册开关 <span class="mono">user_registration_enabled</span> 一并归入「登录选项」</div>
+        <div class="d-a">
+          从 <span class="mono">general</span> 改到 <span class="mono">login</span> 分组，与登录入口放在同一页。
+          它建的是本地账号（待审核），和 LDAP 同步开号是两条互不相干的路径。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D5 ✓</div><div>
+        <div class="d-q">本地密码修改周期 <span class="mono">password_expire_days</span> 一并归入「登录选项」</div>
+        <div class="d-a">
+          与注册开关同段（第 4 段「本地账号：注册与密码策略」）。它只管本地账号——
+          LDAP / SSO 账号没有本地密码，个人中心不会对它们做改密提醒。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D6 ✓</div><div>
+        <div class="d-q">证书校验：按「关闭校验」落地（<span class="mono">ldap_tls_verify = false</span>）</div>
+        <div class="d-a">
+          <span class="mono">ldaps://dc.example.com:636</span> 是内网自签证书，开着校验第一次测试连接就 TLS 握手失败。
+          默认值取 <span class="mono">false</span>，配置界面保留开关，将来换成企业 CA 签发的证书可以直接打开校验，不用改代码。
+          风险：失去中间人防护，仅限内网部署接受。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D7 ✓</div><div>
+        <div class="d-q">目录实例：只有一套，配置按单套落地</div>
+        <div class="d-a">
+          因此配置项都是平铺的 <span class="mono">ldap_*</span> 单值键，不引入「目录列表 + 选择/路由」的复杂结构。
+          将来真要多套，再升级为子表也不影响现有键名。
+        </div>
+      </div></div>
+    </div>
+
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D8 ✓</div><div>
+        <div class="d-q">角色分配：不做 AD 安全组（memberOf）映射，同步时手动选</div>
+        <div class="d-a">
+          与现有「同步 SSO 用户」一致——勾完人，在弹窗底部选一次角色批量赋。
+          不引入「组 DN → 角色」映射配置，也不用处理多组命中时的优先级问题。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D9 ✓</div><div>
+        <div class="d-q">离职／停用：只拦新登录，已有会话不动</div>
+        <div class="d-a">
+          登录时读 <span class="mono">userAccountControl</span>，停用账号直接拒绝；已登录的会话等自然过期，本期不做实时踢人。
+          同步动作也<strong>不</strong>会把人自动禁用到本地——避免目录临时不可达或搜索不全时误禁一片。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D10 ✓</div><div>
+        <div class="d-q">两条登录通道并存（原「目录账号禁止本地密码」已于 2026-12-08 修订）</div>
+        <div class="d-a">
+          同一账号可用本地密码走「本地账号」Tab、用域密码走「LDAP 登录」Tab，互不影响。
+          <span class="mono">auth_source</span> 只记录来源，不再拦截设密 / 改密 / 重置。<br>
+          <strong>已知代价</strong>：AD 停用后仍能用本地密码登录 —— 要彻底失效需由同步或管理员禁用本地账号。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D11 ✓</div><div>
+        <div class="d-q">新增 <span class="mono">ai_agent_users.auth_source</span> 列（local / ldap / sso）</div>
+        <div class="d-a">
+          迁移默认值 <span class="mono">local</span>，LDAP 同步建号时写 <span class="mono">ldap</span>。
+          现有 SSO 用户先不动，避免误伤。用途：拦截判据 + 个人中心文案 + 用户列表来源徽章。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D12 ✓</div><div>
+        <div class="d-q">登录日志：独立表 <span class="mono">ai_agent_login_logs</span> + 用户管理新增「登录日志」tab</div>
+        <div class="d-a">
+          不复用 <span class="mono">ai_agent_access_logs</span>：API 访问日志的 <span class="mono">request_params</span> 会脱敏，
+          失败原因（目录不可达 / 口令错 / 未开通）落不进去，且它每天几十万条，按登录维度筛要全表扫。<br>
+          独立表只存登录事件，按方式 / 结果 / 原因 / 时间筛选，保留期可配（默认 180 天）。密码任何形式都不入库。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D13 ✓</div><div>
+        <div class="d-q">同步弹窗支持「仅更新资料」模式</div>
+        <div class="d-a">
+          只列与目录不一致的已开通用户，勾选后覆盖<strong>姓名 / 邮箱 / 手机 / 职位</strong>与备注里的 OU 文本；
+          <strong>不改角色、不改密码、不改状态、不改部门挂靠</strong>。没有这项，改名就只能一个个手工改。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D14 ✓</div><div>
+        <div class="d-q">「仅更新资料」不改部门挂靠，只更新备注里的 OU 文本</div>
+        <div class="d-a">
+          与 D2（不同步 OU）保持一致：部门的唯一真源仍是「部门管理」，
+          <span class="mono">dept_code</span> / <span class="mono">org_path</span> 是主部门的派生快照，只能由
+          <span class="mono">DepartmentService.sync_primary_snapshot</span> 维护。
+          让同步去写这两列，等于绕开唯一真源，早晚对不上。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D15 ✓</div><div>
+        <div class="d-q">同步建号参数：系统身份固定普通用户、初始状态可配、业务角色可配</div>
+        <div class="d-a">
+          <span class="mono">ldap_provision_mode</span>（jit / reject）、
+          <span class="mono">ldap_initial_status</span>（enabled / pending）、
+          <span class="mono">ldap_default_business_roles</span>（业务角色 ID 列表）。
+          三项的编辑入口在<strong>同步抽屉</strong>（与同步同源），不在参数页。
+          「默认部门」不建配置键 —— 按 D14，部门归属只由「部门管理」维护，建出来的账号 <span class="mono">dept_code</span> 留空。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D16 ✓</div><div>
+        <div class="d-q">同步建号绝不复活已存在的账号（固定行为，不给开关）</div>
+        <div class="d-a">
+          同名账号若 <span class="mono">status != 1</span>（禁用 / 待审核），一律拒绝并提示联系管理员。
+          否则「平台手工禁用了某人、而他在 AD 里仍是启用」的情况下，他登录一次就把自己救活了。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D17 ✓</div><div>
+        <div class="d-q">字段映射沿用「同步第三方用户」的同一套交互：左侧平台字段、右侧目录属性下拉</div>
+        <div class="d-a">
+          核心字段就是 <span class="mono">user_name / real_name / remark / email</span> 四个，
+          与第三方同步完全一致；其余（手机、职位、部门名、工号）走「扩展字段映射」写进 <span class="mono">extra_data</span>。<br>
+          选项来自探测真实用户，每项带样例值；不做自由手填 ——
+          <span class="mono">displayName</span> 拼成 <span class="mono">displayname</span> 不会报错，只会一直取到空值。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D18 ✓</div><div>
+        <div class="d-q">同步 LDAP 用户支持定时自动同步，复用第三方同步那套调度器</div>
+        <div class="d-a">
+          周期选项与「同步第三方用户」完全一致（关闭 / 每小时 / 每天 02:00 / 每周一 02:00），
+          落地复用现有 <span class="mono">scheduler_service</span> + APScheduler CronTrigger（平台时区）+ Redis 锁。<br>
+          新增 2 个配置键：<span class="mono">ldap_sync_schedule</span>、<span class="mono">ldap_sync_scope</span>。
+          界面在「同步 LDAP 用户」抽屉的「自动同步」段。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D19 ✓</div><div>
+        <div class="d-q">定时同步也不自动禁用本地账号（与 D9 一致）</div>
+        <div class="d-a">
+          离职的人本来就登不进来（登录时目录直接拒绝），「不动账号」已经是安全状态。
+          自动禁用反而是风险最高的一步：目录临时不可达或搜索不全时，一次误判就能把全员下线。
+          真要清权限，管理员按「目录已停用」标记手工停。<br>
+          因此不建 <span class="mono">ldap_sync_deactivate</span> 键，界面显示为固定行为。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D20 ✓</div><div>
+        <div class="d-q">存量账号归位：同步时批量标 <span class="mono">ldap</span> + 首次登录兜底标</div>
+        <div class="d-a">
+          迁移默认 <span class="mono">local</span> 意味着 D10 对存量 214 人不生效。同步时把「目录里存在且本地已开通」的人标成
+          <span class="mono">ldap</span>（提供干跑预览，跳过的都是平台手工建的外部账号）；
+          首次 LDAP 登录成功时再兜底标一次。<br>
+          <span class="mono">password_hash</span> 保留不删，只拦登录路径 —— 出问题能立刻回滚。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D21 ✓</div><div>
+        <div class="d-q">保护账号：<span class="mono">admin</span> 等账号不许被 LDAP 接管</div>
+        <div class="d-a">
+          否则 AD 里任何一个叫 <span class="mono">admin</span> 的人，登录一次就能进平台内置超管账号 ——
+          因为按 D16，已存在且启用的同名账号是「直接放行」的。<br>
+          保护范围：LDAP 登录、同步建号、同步覆盖、来源归位四条路径全部跳过。
+          保护账号<strong>由代码内置</strong>（<span class="mono">admin</span>），不提供配置项 —— 少一个能被误清空/误填的开关。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D22 ✓</div><div>
+        <div class="d-q">保护账号的本地登录必须始终可用（对 D10 豁免、不计入失败锁定）</div>
+        <div class="d-a">
+          三层叠加：① 目录四条路径全跳过；② 即使来源被误标成 <span class="mono">ldap</span>，
+          D10 的本地登录拦截对保护账号不生效；③ <strong>不计入登录失败锁定</strong> ——
+          否则任何人拿 <span class="mono">admin</span> + 错密码连打就能把超管锁死（DoS），循环即永久瘫痪。<br>
+          上线前确认 <span class="mono">admin</span> 已有本地密码。
+        </div>
+      </div></div>
+      <div class="decide-item" style="border-left-color:var(--emerald)"><div class="d-num" style="color:var(--emerald)">D23 ✓</div><div>
+        <div class="d-q">同步建号：系统身份一律「普通用户」，权限由业务角色兑现</div>
+        <div class="d-a">
+          <span class="mono">users.role</span> 固定 <span class="mono">user</span>，不提供管理员选项 ——
+          同步建号不该顺带给人管理员身份。<br>
+          业务角色（<span class="mono">ai_agent_user_role_relations</span>）用多选列表配置：
+          建号时取 <span class="mono">ldap_default_business_roles</span>，也可在抽屉里按批次手选。
+        </div>
+      </div></div>
+    <!-- 实现范围 -->
+    <div class="section-title"><span class="idx">5</span>按这个原型落地，改动范围</div>
+    <div class="card">
+      <div class="card-body" style="padding-top:14px">
+        <table class="way-table">
+          <thead><tr><th style="width:22%">层</th><th style="width:40%">文件</th><th>改动</th></tr></thead>
+          <tbody>
+            <tr><td class="mono tiny">依赖</td><td class="mono tiny">requirements.txt</td><td class="small muted">新增 <span class="mono">ldap3</span>（纯 Python，无需系统库）</td></tr>
+            <tr><td class="mono tiny">迁移</td><td class="mono tiny">db-prod/V232-*.sql<br>db-prod-pg/V130-*.sql</td><td class="small muted"><span class="mono">ai_agent_users</span> 加 <span class="mono">auth_source</span> 列（默认 local）；新增 18 个 <span class="mono">category='login'</span> 配置；把 <span class="mono">yovole_sso_enabled</span>、<span class="mono">hide_login_apikey</span>、<span class="mono">user_registration_enabled</span>、<span class="mono">password_expire_days</span> 的 category 改到 <span class="mono">login</span>；新建 <span class="mono">ai_agent_login_logs</span></td></tr>
+            <tr><td class="mono tiny">服务</td><td class="mono tiny">app/services/ldap_service.py（新）</td><td class="small muted">连接/检索/bind 校验/属性映射（复用第三方同步的映射结构），同步库用 <span class="mono">asyncio.to_thread</span> 包住</td></tr>
+            <tr><td class="mono tiny">认证</td><td class="mono tiny">app/services/auth_service.py</td><td class="small muted">新增 <span class="mono">authenticate_ldap_user</span>（<strong>只读</strong>：不建号、不改资料；未开通直接拒绝），末尾会话/2FA 复用现有分支；登录成功与失败各记一条登录日志。目录账号与本地密码是两条独立通道，不做拦截</td></tr>
+            <tr><td class="mono tiny">接口</td><td class="mono tiny">app/api/portal/endpoints/auth.py</td><td class="small muted"><span class="mono">POST /ldap/login</span>、<span class="mono">POST /ldap/test</span>、<span class="mono">POST /ldap/probe-attributes</span>（均限管理员）；<span class="mono">/config/public</span> 增加 <span class="mono">ldap_enabled</span></td></tr>
+            <tr><td class="mono tiny">调度</td><td class="mono tiny">app/services/ai/scheduler_service.py</td><td class="small muted">新增 <span class="mono">reschedule_ldap_user_sync</span>，照抄 <span class="mono">reschedule_third_party_user_sync</span> 的结构（CronTrigger + Redis 锁 + 30s 对账）</td></tr>
+            <tr><td class="mono tiny">接口</td><td class="mono tiny">app/api/portal/endpoints/system.py</td><td class="small muted"><span class="mono">GET /system/login-logs</span>（筛选 + 分页 + 导出 CSV）</td></tr>
+            <tr><td class="mono tiny">服务</td><td class="mono tiny">app/services/login_log_service.py（新）</td><td class="small muted">写入 + 查询 + 按保留期清理；写入失败只记 WARNING，不阻塞登录</td></tr>
+            <tr><td class="mono tiny">接口</td><td class="mono tiny">app/api/portal/endpoints/management.py</td><td class="small muted"><span class="mono">GET /ldap-users</span>、<span class="mono">POST /ldap-sync</span>（对齐现有 SSO 两个接口，<span class="mono">mode=create / refresh</span>）
+</td></tr>
+            <tr><td class="mono tiny">前端</td><td class="mono tiny">views/SystemConfig.vue</td><td class="small muted">分组标签/图标 + 登录选项卡片（含测试连接、字段映射、保护账号）</td></tr>
+            <tr><td class="mono tiny">前端</td><td class="mono tiny">views/Login.vue</td><td class="small muted">方式切换器加 LDAP Tab</td></tr>
+            <tr><td class="mono tiny">前端</td><td class="mono tiny">views/Users.vue</td><td class="small muted">「同步 LDAP 用户」抽屉 + 列表「来源」列 + <strong>新增「登录日志」tab</strong>（紧接「微信绑定」）</td></tr>
+            <tr><td class="mono tiny">前端</td><td class="mono tiny">views/PersonalCenter.vue</td><td class="small muted">无需改动（两种账号共用同一张密码卡片）</td></tr>
+            <tr><td class="mono tiny">测试</td><td class="mono tiny">tests/api/v1/test_ldap_auth.py（新）等</td><td class="small muted">空密码拒绝、未开通账号提示、目录不可达降级、过滤器注入转义、ldap 账号设密/本地密码登录被拒、审计 reason 分类</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+  // ── 视图切换 ─────────────────────────────────────────────
+  const tabs = document.querySelectorAll('#protoTabs .proto-tab');
+  tabs.forEach(tab => tab.addEventListener('click', () => {
+    tabs.forEach(t => t.classList.remove('is-active'));
+    tab.classList.add('is-active');
+    document.querySelectorAll('.view').forEach(v => v.classList.remove('is-active'));
+    document.getElementById(tab.dataset.view).classList.add('is-active');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }));
+
+  // ── 登录方式开关 ⇄ 明细区块显隐 ───────────────────────────
+  /**
+   * 总览表的开关是唯一入口：打开才出现配置表单，关掉整段收起。
+   * 不做「置灰但仍可填」——管理员看到灰掉的一堆输入框，第一反应就是「为什么不能改」。
+   */
+  const wayToggles = [
+    { master: 'ssoMaster',  detail: 'ssoDetail',  tag: 'ssoStateTag',  hint: 'ssoRowHint',  onClass: 'tag tag-emerald', offClass: 'tag tag-slate',  offText: '已关闭' },
+    { master: 'ldapMaster', detail: 'ldapDetail', tag: 'ldapStateTag', hint: 'ldapRowHint', onClass: 'tag tag-emerald', offClass: 'tag tag-violet', offText: '未启用' },
+  ];
+
+  wayToggles.forEach(cfg => {
+    const master = document.getElementById(cfg.master);
+    const detail = document.getElementById(cfg.detail);
+    const tag = document.getElementById(cfg.tag);
+    if (!master || !detail || !tag) return;
+
+    const hint = cfg.hint ? document.getElementById(cfg.hint) : null;
+
+    const sync = (animate) => {
+      const on = master.checked;
+      detail.hidden = !on;
+      tag.textContent = on ? '已开启' : cfg.offText;
+      tag.className = on ? cfg.onClass : cfg.offClass;
+      if (hint) hint.hidden = on;   // 收起状态下才给「点开这里有东西」的引导
+      if (on && animate) {
+        detail.classList.add('is-opening');
+        setTimeout(() => detail.classList.remove('is-opening'), 220);
+      }
+    };
+
+    master.addEventListener('change', () => sync(true));
+    sync(false);  // 初始态：SSO 开 → 显示；LDAP 关 → 收起
+  });
+
+  // ── 开关行文案联动（让原型点得动） ──────────────────────
+  document.querySelectorAll('.switch-line').forEach(line => {
+    const cb = line.querySelector('input[type=checkbox]');
+    const st = line.querySelector('.state');
+    if (!cb || !st) return;
+    cb.addEventListener('change', () => {
+      st.textContent = cb.checked ? '已开启' : '已关闭';
+      st.style.color = cb.checked ? 'var(--emerald)' : 'var(--text-muted)';
+    });
+  });
+
+  // ── 属性映射：读取目录里的真实属性 ────────────────────────
+  window.runProbe = function () {
+    const btn = document.getElementById('probeBtn');
+    const label = document.getElementById('probeBtnLabel');
+    const box = document.getElementById('probeResult');
+    btn.disabled = true;
+    label.innerHTML = '<span class="spin" style="border-color:rgba(0,0,0,.15);border-top-color:#2563eb"></span> 读取中…';
+    box.style.display = 'none';
+    setTimeout(() => {
+      btn.disabled = false;
+      label.textContent = '重新读取';
+      box.style.display = 'flex';
+    }, 900);
+  };
+
+  // ── 业务角色多选下拉：展开 / 搜索 / 勾选后回写触发区 ──────────
+  function toggleRolePicker(ev) {
+    ev.stopPropagation();
+    const panel = document.getElementById('rpPanel');
+    const trigger = document.getElementById('rpTrigger');
+    const arrow = document.getElementById('rpArrow');
+    const open = panel.hidden;
+    panel.hidden = !open;
+    trigger.classList.toggle('is-open', open);
+    arrow.textContent = open ? '▲' : '▼';
+    if (open) document.getElementById('rpSearch').focus();
+  }
+
+  function syncRoleChips() {
+    const picked = [...document.querySelectorAll('#rpList input:checked')].map((i) => i.value);
+    const box = document.getElementById('rpChips');
+    if (!picked.length) {
+      box.innerHTML = '<span class="rp-empty">未选择（建号时不分配业务角色）</span>';
+      return;
+    }
+    const head = picked.slice(0, 3).map((n) => `<span class="rp-chip">${n}</span>`).join('');
+    const more = picked.length > 3 ? `<span class="rp-more">+${picked.length - 3}</span>` : '';
+    box.innerHTML = head + more;
+  }
+
+  function filterRoles(kw) {
+    const q = (kw || '').trim().toLowerCase();
+    document.querySelectorAll('#rpList .rp-item').forEach((el) => {
+      const name = el.textContent.toLowerCase();
+      el.style.display = !q || name.includes(q) ? '' : 'none';
+    });
+  }
+
+  // 点击面板外收起
+  document.addEventListener('click', function (e) {
+    const picker = document.getElementById('rolePicker');
+    const panel = document.getElementById('rpPanel');
+    if (!picker || !panel || panel.hidden) return;
+    if (!picker.contains(e.target)) {
+      panel.hidden = true;
+      document.getElementById('rpTrigger').classList.remove('is-open');
+      document.getElementById('rpArrow').textContent = '▼';
+    }
+  });
+
+  // ── 同步全部的二次确认 ──────────────────────────────
+  function openSyncAll() {
+    const m = document.getElementById('syncAllModal');
+    m.style.display = 'flex';
+    document.getElementById('ldapSyncAllBtn').disabled = true;
+  }
+  function closeSyncAll() {
+    document.getElementById('syncAllModal').style.display = 'none';
+    document.getElementById('ldapSyncAllBtn').disabled = false;
+  }
+
+  // ── 用户过滤器帮助弹层 ──────────────────────────────
+  function openFilterHelp() {
+    document.getElementById('filterHelpModal').classList.add('is-show');
+  }
+
+  // ── 同步总开关：关闭即隐藏配置（不是置灰），底部同步按钮一并禁用 ──────
+  document.getElementById('ldapSyncMaster')?.addEventListener('change', function () {
+    const on = this.checked;
+    document.getElementById('ldapSyncBody').style.display = on ? '' : 'none';
+    document.getElementById('ldapSyncOffHint').style.display = on ? 'none' : '';
+    ['ldapSyncAllBtn', 'ldapSyncSelBtn'].forEach(function (id) {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      btn.disabled = !on;
+      btn.style.opacity = on ? '' : '.5';
+      btn.style.pointerEvents = on ? '' : 'none';
+    });
+  });
+
+  // ── 账号处理策略：同步建号参数区随选项启用/置灰 ──────────────
+  window.setProvision = function (mode) {
+    const box = document.getElementById('jitParams');
+    if (!box) return;
+    const jit = (mode === 'jit');
+    box.style.opacity = jit ? '1' : '.45';
+    box.style.pointerEvents = jit ? '' : 'none';
+  };
+
+  // ── 测试连接 ─────────────────────────────────────────────
+  function runLdapTest() {
+    const btn = document.getElementById('testBtn');
+    const label = document.getElementById('testBtnLabel');
+    const box = document.getElementById('testResult');
+    btn.disabled = true;
+    label.innerHTML = '<span class="spin" style="border-color:rgba(0,0,0,.15);border-top-color:#2563eb"></span> 测试中…';
+    box.classList.remove('is-show');
+    setTimeout(() => {
+      btn.disabled = false;
+      label.textContent = '测试连接';
+      box.classList.add('is-show');
+    }, 1100);
+  }
+
+  // ── 登录页 Tab ───────────────────────────────────────────
+  document.querySelectorAll('#loginSwitcher button').forEach(b => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#loginSwitcher button').forEach(x => x.classList.remove('is-active'));
+      b.classList.add('is-active');
+      document.querySelectorAll('.login-pane').forEach(p => p.classList.remove('is-active'));
+      document.getElementById(b.dataset.pane).classList.add('is-active');
+    });
+  });
+
+  // ── 单选卡片高亮（按 name 分组，避免不同组的卡片互相清掉高亮） ──
+  document.querySelectorAll('.radio-card input[type=radio]').forEach(r => {
+    r.addEventListener('change', () => {
+      document.querySelectorAll('.radio-card input[name="' + r.name + '"]').forEach(x => {
+        x.closest('.radio-card').classList.toggle('is-checked', x.checked);
+      });
+    });
+  });
+
+  // ── 业务角色多选：勾选即高亮 ────────────────────────────
+  document.querySelectorAll('.mp-item input[type=checkbox]').forEach(cb => {
+    cb.addEventListener('change', () => {
+      cb.closest('.mp-item').classList.toggle('is-on', cb.checked);
+    });
+  });
+
+  // ── 同步抽屉：自动同步频率 ──────────────────────────────
+  const freqBtns = document.querySelectorAll('.freq-btn');
+  freqBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      freqBtns.forEach(b => b.classList.toggle('is-on', b === btn));
+      // 选到「关闭」以外任何周期，自动同步总开关自动打开
+      const master = document.getElementById('autoSyncMaster');
+      if (master && btn.dataset.freq !== 'off') master.checked = true;
+      if (master && btn.dataset.freq === 'off') master.checked = false;
+    });
+  });
+
+  const autoSyncMaster = document.getElementById('autoSyncMaster');
+  if (autoSyncMaster) {
+    autoSyncMaster.addEventListener('change', () => {
+      freqBtns.forEach(b => {
+        b.disabled = !autoSyncMaster.checked;
+        b.style.opacity = autoSyncMaster.checked ? '1' : '.5';
+      });
+      if (!autoSyncMaster.checked) {
+        freqBtns.forEach(b => b.classList.toggle('is-on', b.dataset.freq === 'off'));
+      }
+    });
+  }
+
+  // ── 同步弹窗：建号 / 仅更新资料 两种模式 ──
+  const syncModeBtns = document.querySelectorAll('#syncModeSwitcher button');
+  syncModeBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.syncmode;
+      syncModeBtns.forEach(b => b.classList.toggle('is-active', b === btn));
+
+      document.getElementById('syncCreateTable').hidden = (mode !== 'create');
+      document.getElementById('syncRefreshTable').hidden = (mode !== 'refresh');
+      document.getElementById('syncPagingNote').hidden = (mode !== 'create');
+      document.getElementById('syncRefreshNote').hidden = (mode !== 'refresh');
+      document.getElementById('syncFootCreate').hidden = (mode !== 'create');
+      document.getElementById('syncFootRefresh').hidden = (mode !== 'refresh');
+
+      const filter = document.getElementById('syncFilter');
+      filter.innerHTML = (mode === 'create')
+        ? '<option>仅显示未开通（23）</option><option>全部（237）</option>'
+        : '<option>仅显示有变更（5）</option><option>全部已开通（214）</option>';
+    });
+  });
+
+  // ── 同步弹窗勾选 ─────────────────────────────────────────
+  function markRow(cb) {
+    cb.closest('tr').classList.toggle('is-picked', cb.checked);
+  }
+  function toggleAll(master) {
+    document.querySelectorAll('.pick:not(:disabled)').forEach(cb => {
+      cb.checked = master.checked;
+      cb.closest('tr').classList.toggle('is-picked', master.checked);
+    });
+  }
+  document.getElementById('syncModal').addEventListener('click', e => {
+    if (e.target.id === 'syncModal') e.currentTarget.classList.remove('is-show');
+  });
+</script>
+</body>
+</html>

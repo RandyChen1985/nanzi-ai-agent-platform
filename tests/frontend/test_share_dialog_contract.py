@@ -74,5 +74,41 @@ def test_props_and_emits_match_plan_contract():
         "authHeaders",
     ):
         assert prop in source, prop
-    for event in ("'close'", "'created'", "'toast'"):
+    for event in ("'close'", "'created'", "'revoked'", "'toast'"):
         assert event in source, event
+
+
+def test_dialog_loads_existing_shares_for_conversation_with_race_guard():
+    """方案 A：打开即按 conversation_id 拉取已有分享，并兼容 v-if 挂载（immediate）与切会话防竞态。"""
+    source = _source()
+    api_source = _read("frontend/src/api/chatShare.ts")
+    assert "conversation_id?: string" in api_source
+    assert "listConversationShares(" in source
+    assert "conversation_id: convId" in source
+    assert "loadSeq" in source
+    assert "{ immediate: true }" in source
+    # 有生效中分享先看列表，无生效中分享直达新建表单
+    assert "viewMode.value = activeRows.value.length > 0 ? 'list' : 'create'" in source
+    # 拉列表偶发失败时降级进新建表单，绝不阻断创建
+    assert "未能读取已有分享记录，仍可直接新建分享" in source
+
+
+def test_existing_share_list_exposes_reuse_freshness_qr_and_revoke():
+    """已有分享列表态支持复制复用、快照落后提示、行内二维码展开、二次确认作废与返回/新建切换。"""
+    source = _source()
+    embed_source = _read("frontend/src/views/EmbedChat.vue")
+    assert "含最新" in source
+    assert "落后" in source
+    assert "仅链接" in source
+    assert "toggleRowQr" in source
+    assert "qrFailed" in source
+    assert "isSecretUnavailable" in source
+    assert "密码不可回显" in source
+    assert "reqSeq !== loadSeq" in source
+    assert "latestTurnCount" in source
+    assert "revokeConversationShare" in source
+    assert "确认作废" in source
+    assert "+ 新建分享" in source
+    assert "返回已有分享" in source
+    assert "已过期 / 已作废的历史分享" in source
+    assert '@revoked="handleShareRevoked"' in embed_source

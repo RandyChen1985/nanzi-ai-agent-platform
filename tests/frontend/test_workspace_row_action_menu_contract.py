@@ -71,9 +71,13 @@ def test_action_menu_renders_danger_separator_and_touch_target():
     source = _source(MENU)
 
     assert "separatorBefore" in source
-    assert "border-t" in source
-    assert "text-red-600" in source
-    # 菜单项至少 40px 高：触屏可点
+    # 分隔线与危险配色抽到 `workspaceActionMenuStyles`（与工作空间页的行菜单同一份），
+    # 这里断言的是「接线到共享常量」，而不是把 class 再抄一遍到组件里。
+    assert '<div\n          v-if="entry.separatorBefore"\n          :class="ACTION_MENU_SEPARATOR_CLASS"' in source
+    assert "ACTION_MENU_ITEM_TONE_CLASS.danger" in source
+    assert "ACTION_MENU_PANEL_CLASS" in source
+    assert "ACTION_MENU_WIDTH_CLASS" in source
+    # 菜单项至少 40px 高：触屏可点（桌面端由 `md:min-h-0` 收成与工作空间页一致的紧凑行）
     assert "min-h-[40px]" in source
     assert "entry.disabledHint" in source
 

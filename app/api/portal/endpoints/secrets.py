@@ -258,6 +258,13 @@ class BindBatchRequest(BaseModel):
     #: ``True`` 时整批共用一个新生成的组标识（组每次重配都会换 id，语义不变）；
     #: ``False`` 时逐条采用各自传入的 ``binding_group_id``，没有就不建组。
     as_group: bool = False
+    #: MCP 工具的「上下文属性」参数映射（参数名 -> ``{user.xxx}``）。
+    #:
+    #: - ``None``（默认，如多值凭据页保存）：保留既有 ``context_params``，仅自动剔除
+    #:   本次新绑入 ``credential_params`` 的参数名，避免多值保存把上下文参数误清；
+    #: - 传入 ``dict``（含 ``{}``，单值配置页保存）：全量覆盖 ``tool.context_params``，
+    #:   并与本批 ``credential_params`` 在同一事务内校验互斥、原子提交。
+    context_params: Dict[str, str] | None = None
 
 
 class BindRequest(BaseModel):
@@ -1536,15 +1543,17 @@ async def list_platform_credential_targets(
         except Exception:
             logger.warning("MCP 服务 %s 的工具列表读取失败", server.id)
             tool_rows = []
+        from app.services.ai.tools.mcp_factory import context_param_map
+
         arg_options: Dict[str, list[str]] = {}
         for tool_row in tool_rows:
             pairs = mcp_arg_slots(tool_row)
-            credential_names = {name for name, _ in pairs}
+            hidden_names = {name for name, _ in pairs} | set(context_param_map(tool_row).keys())
             plain = [
                 name
                 for name in _schema_param_names(getattr(tool_row, "parameter_schema", None))
-                # 凭据参数自己不能当键：用一条凭据去决定另一条会形成依赖环
-                if name not in credential_names
+                # 凭据参数与上下文属性参数均已从模型可见入参移除，不能当规则定位键
+                if name not in hidden_names
             ]
             for name, slot in pairs:
                 if slot not in slots:
@@ -1900,6 +1909,76 @@ async def _sync_mcp_credential_params(
     return cleaned
 
 
+async def _sync_mcp_context_params(
+    db: AsyncSession,
+    *,
+    tool_id: str,
+    server_id: str,
+    context_params: Dict[str, str] | None,
+    credential_names: list[str],
+    user_info: Dict[str, Any],
+) -> Dict[str, str] | None:
+    """把「由上下文属性自动注入」的参数映射写回 MCP 工具，与绑定同一事务提交。
+
+    - 权限口径与 ``_sync_mcp_credential_params`` 完全一致（管理员或私有服务所有者）；
+    - ``context_params is not None``（单值配置页保存）：全量校验并覆盖 ``tool.context_params``；
+    - ``context_params is None``（多值凭据页保存）：保留既有 ``tool.context_params``，仅自动
+      剔除本次新绑入 ``credential_names`` 的参数名，确保不误清上下文配置且两份清单严格互斥。
+    """
+    from sqlalchemy import select
+
+    from app.api.portal.endpoints.mcp import validate_and_clean_context_params
+    from app.models.mcp import McpServer, McpToolCache
+
+    tool = (
+        await db.execute(select(McpToolCache).where(McpToolCache.id == tool_id))
+    ).scalar_one_or_none()
+    if tool is None:
+        return None
+    if str(tool.server_id or "") != str(server_id):
+        raise HTTPException(
+            status_code=400,
+            detail="mcp_tool_id 和 consumer_id 不是同一个 MCP 服务，拒绝保存",
+        )
+    server = (
+        await db.execute(select(McpServer).where(McpServer.id == tool.server_id))
+    ).scalar_one_or_none()
+    if server is None:
+        return None
+
+    user_id, _dept = _user_ctx(user_info)
+    is_admin = _is_admin(user_info)
+    if server.scope == "global" and not is_admin:
+        return None
+    if server.scope == "personal" and str(server.user_id or "") != user_id and not is_admin:
+        return None
+
+    cred_set = {str(n).strip() for n in credential_names if str(n).strip()}
+    if context_params is None:
+        try:
+            existing = json.loads(tool.context_params or "{}")
+        except (TypeError, ValueError):
+            existing = {}
+        if not isinstance(existing, dict):
+            existing = {}
+        kept = {
+            str(k): str(v)
+            for k, v in existing.items()
+            if str(k).strip() and str(k).strip() not in cred_set
+        }
+        if kept != existing:
+            tool.context_params = json.dumps(kept, ensure_ascii=False) if kept else None
+        return kept
+
+    cleaned = validate_and_clean_context_params(
+        tool,
+        context_params,
+        credential_names=cred_set,
+    )
+    tool.context_params = json.dumps(cleaned, ensure_ascii=False) if cleaned else None
+    return cleaned
+
+
 @router.post("/bindings/batch", summary="一次保存整张绑定映射表")
 async def create_bindings_batch(
     payload: BindBatchRequest,
@@ -1917,9 +1996,10 @@ async def create_bindings_batch(
         # 空 items 也要把清单的**形状**返回：前端按 `Array.isArray(credential_params)`
         # 判断这次保存有没有同步清单，缺这个字段会被当成「清单没改成功」去弹警告——
         # 新建工具还没参数时就保存映射，会白吓用户一跳。
-        # 这里**不**顺手清空清单：空数组的语义是「没有要存的」，不是「清空所有参数」，
-        # 混在一起的话，一次误传的空 items 就能把清单洗掉。
+        # 这里**不**顺手清空凭据清单：空数组的语义是「没有要存的凭据绑定」，不是「清空所有参数」。
+        # 若显式带了 `context_params`（如工具全部参数仅配上下文属性），仍照常同步 context_params。
         current: list[str] | None = None
+        current_context: Dict[str, str] | None = None
         if payload.mcp_tool_id and payload.consumer_type == "mcp_server":
             tool = await _mcp_tool_readable(
                 db, payload.mcp_tool_id, payload.consumer_id, user_info
@@ -1930,10 +2010,43 @@ async def create_bindings_batch(
                 except (TypeError, ValueError):
                     parsed = []
                 current = parsed if isinstance(parsed, list) else []
+            if payload.context_params is not None:
+                current_context = await _sync_mcp_context_params(
+                    db,
+                    tool_id=payload.mcp_tool_id,
+                    server_id=payload.consumer_id,
+                    context_params=payload.context_params,
+                    credential_names=current or [],
+                    user_info=user_info,
+                )
+                if current_context is not None:
+                    await db.commit()
+                    from app.api.portal.endpoints.mcp import _clear_runtime_tool_cache
+
+                    _clear_runtime_tool_cache()
+            elif tool is not None:
+                try:
+                    parsed_ctx = json.loads(tool.context_params or "{}")
+                except (TypeError, ValueError):
+                    parsed_ctx = {}
+                current_context = parsed_ctx if isinstance(parsed_ctx, dict) else {}
         return {
             "code": 0,
-            "message": "没有需要保存的绑定",
-            "data": {"saved": 0, "removed": 0, "credential_params": current},
+            "message": (
+                "已保存上下文属性配置"
+                if payload.context_params is not None and current_context is not None
+                else (
+                    "没有工具清单写权限，上下文属性配置未更新"
+                    if payload.context_params is not None
+                    else "没有需要保存的绑定"
+                )
+            ),
+            "data": {
+                "saved": 0,
+                "removed": 0,
+                "credential_params": current,
+                "context_params": current_context,
+            },
         }
 
     # 不在这里对 `is_global` 一刀切：接口层看不到每条凭据的作用域。
@@ -2211,22 +2324,32 @@ async def create_bindings_batch(
         )
         saved += 1
 
-    # 绑定写完了，顺手把「由凭据提供」的清单也在同一事务里更新掉。
-    # 清单漏更新的后果是静默的：界面显示已映射，运行时模型照旧自己填密码。
+    # 绑定写完了，顺手把「由凭据提供」与「由上下文属性注入」的清单也在同一事务里更新掉。
+    # 清单漏更新的后果是静默的：界面显示已映射，运行时模型照旧自己填密码或上下文参数。
     credential_params: list[str] | None = None
+    context_params: Dict[str, str] | None = None
     if payload.mcp_tool_id and payload.consumer_type == "mcp_server":
+        next_cred_names = [item["name"] for item in resolved if item["strategy"] != "none"]
         credential_params = await _sync_mcp_credential_params(
             db,
             tool_id=payload.mcp_tool_id,
             server_id=payload.consumer_id,
-            names=[item["name"] for item in resolved if item["strategy"] != "none"],
+            names=next_cred_names,
+            user_info=user_info,
+        )
+        context_params = await _sync_mcp_context_params(
+            db,
+            tool_id=payload.mcp_tool_id,
+            server_id=payload.consumer_id,
+            context_params=payload.context_params,
+            credential_names=credential_params if credential_params is not None else next_cred_names,
             user_info=user_info,
         )
 
     # 整批一个事务：上面任何一步抛错，这一批整体回滚，不会留下半张映射表
     await db.commit()
 
-    if credential_params is not None:
+    if credential_params is not None or context_params is not None:
         # 清单变了，运行时工具缓存必须重建：不清的话模型还会看到旧 schema，
         # 于是「保存成功但下次调用仍然让模型填密码」。
         from app.api.portal.endpoints.mcp import _clear_runtime_tool_cache
@@ -2252,6 +2375,7 @@ async def create_bindings_batch(
             "removed": removed,
             # 只有带了 mcp_tool_id 才有值；前端据此更新本地状态，不必再发一次请求
             "credential_params": credential_params,
+            "context_params": context_params,
         },
     }
 

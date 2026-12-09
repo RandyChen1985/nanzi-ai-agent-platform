@@ -270,7 +270,7 @@
                 <div v-if="recentErrors.length" class="mt-4 border-t border-dashed border-gray-200 pt-3.5 dark:border-slate-700">
                   <div class="mb-2 flex items-center justify-between">
                     <span class="text-[11.5px] font-semibold text-gray-400 dark:text-slate-400">区间内最近失败</span>
-                    <button type="button" class="text-[11px] font-semibold text-primary hover:underline dark:text-primary-bright" @click="openFailureDetails">全部 →</button>
+                    <button type="button" class="text-[11px] font-semibold text-primary hover:underline dark:text-primary-bright" @click="openFailureSummaryDrawer">全部</button>
                   </div>
                   <div class="flex flex-col gap-1">
                     <button
@@ -434,7 +434,7 @@
                 <div v-if="recentErrors.length" class="mt-4 border-t border-dashed border-gray-200 pt-3.5 dark:border-slate-700">
                   <div class="mb-2 flex items-center justify-between">
                     <span class="text-[11.5px] font-semibold text-gray-400 dark:text-slate-400">我的最近失败</span>
-                    <button type="button" class="text-[11px] font-semibold text-primary hover:underline dark:text-primary-bright" @click="openFailureDetails">全部 →</button>
+                    <button type="button" class="text-[11px] font-semibold text-primary hover:underline dark:text-primary-bright" @click="openFailureSummaryDrawer">全部</button>
                   </div>
                   <div class="flex flex-col gap-1">
                     <button
@@ -630,10 +630,12 @@
           </div>
         </div>
 
+        <!-- 智能体调试页挂着 menu:agent_debug，普通用户点了会被守卫静默弹回，所以不给他看这个入口 -->
         <button
+          v-if="canOpenAgentDebug"
           type="button"
           class="w-full rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-primary-hover"
-          @click="closeDrawer(); openFailureDetails()"
+          @click="closeDrawer(); goToAgentDebug(allRecentErrors[0]?.trace_id)"
         >
           前往智能体调试页排查 →
         </button>
@@ -662,7 +664,7 @@
         </div>
 
         <button
-          v-if="selectedTrace.trace_id"
+          v-if="selectedTrace.trace_id && canOpenAgentDebug"
           type="button"
           class="w-full rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-primary-hover"
           @click="closeDrawer(); goToAgentDebug(selectedTrace.trace_id)"
@@ -739,8 +741,10 @@ import { formatTokenCompact } from "@/utils/tokenFormat";
 import { buildRangePresets, formatDayKey, startOfDay } from "@/utils/dateRange";
 import { formatRelativeTime } from "@/utils/date";
 import { userInitialOf } from "@/utils/userInitial";
+import { useUser } from "../composables/useUser";
 
 const router = useRouter();
+const { hasPermission } = useUser();
 const API_BASE = "";
 
 const userInfo = ref<any>(null);
@@ -991,10 +995,16 @@ const refreshData = async () => {
   flushSectionErrors();
 };
 
-const goToAgentDebug = (traceId: string) => {
+/**
+ * 智能体调试页是 `menu:agent_debug` 菜单页：普通用户没有这个权限，
+ * 路由守卫会把他静默弹到别的页面，所以入口必须按权限出现。
+ */
+const canOpenAgentDebug = computed(() => hasPermission("menu:agent_debug"));
+
+const goToAgentDebug = (traceId?: string | null) => {
   router.push({
     path: "/dashboard/agent-debug",
-    query: { traceId },
+    query: traceId ? { traceId } : {},
   });
 };
 
@@ -1237,14 +1247,6 @@ const formatClock = (iso?: string | null) => {
 
 const nowTick = ref(Date.now());
 let relativeTimeTimer: ReturnType<typeof setInterval> | null = null;
-
-const openFailureDetails = () => {
-  const firstTraceId = recentErrors.value[0]?.trace_id;
-  router.push({
-    path: "/dashboard/agent-debug",
-    query: firstTraceId ? { traceId: firstTraceId } : {},
-  });
-};
 
 const loadUserInfo = () => {
   const stored = localStorage.getItem("user_info");

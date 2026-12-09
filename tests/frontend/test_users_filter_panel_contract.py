@@ -121,16 +121,16 @@ def _panel_opening_tag() -> str:
     return source[source.rindex("<div", 0, idx) : idx]
 
 
-def test_panel_opens_leftwards_from_the_button():
-    """面板要与按钮右边缘对齐、向左展开。
+def test_panel_opens_rightwards_from_left_toolbar_button():
+    """方案 A 将筛选按钮下沉到表格工具栏左侧（搜索框右侧），桌面面板应 `left-0` 向右展开。
 
-    按钮在搜索框右侧、页面靠右，`left-0` 会让 320px 宽的面板右边缘越过视口，
-    末位的「普通用户」被裁掉一截，用户以为筛选少了选项。
+    按钮现在位于表格左侧，`right-0` 在窄桌面上反而会把 320px 面板顶出左边界；
+    移动端仍走 Bottom Sheet（`showFilterPanel && isMobile`），不受桌面 Popover 影响。
     """
     panel = _panel_opening_tag()
     assert "absolute" in panel
-    assert "right-0" in panel
-    assert "left-0" not in panel
+    assert "left-0" in panel
+    assert "right-0" not in panel
 
 
 def test_panel_width_is_capped_by_viewport():

@@ -7,6 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.department import Department
+from app.models.sync_log import SYNC_SOURCE_THIRD_PARTY
+from app.services.sync_log_service import SyncLogService
 from app.models.user import User
 from app.schemas.user_sync import (
     ThirdPartyUserSyncConfig,
@@ -459,6 +461,9 @@ class UserSyncService:
         db: AsyncSession,
         user_names: Optional[List[str]] = None,
         config: Optional[ThirdPartyUserSyncConfig] = None,
+        *,
+        trigger: str = "manual",
+        operator: str = "",
     ) -> Dict[str, int]:
         cfg = config or await UserSyncService.get_config()
         if not cfg.connection_config_id or not cfg.table_name:
@@ -536,10 +541,29 @@ class UserSyncService:
                 logger.error("Failed to sync third-party user %s: %s", username, exc)
                 failed += 1
 
-        return {
+        result = {
             "created": created,
             "updated": updated,
             "failed": failed,
             "dept_linked": dept_linked,
             "dept_skipped": dept_skipped,
         }
+
+        # 落同步日志（旁路）。与 LDAP 同步共用一张表，前端两个 drawer 用同一套 tab。
+        # 这里没有「跳过」概念（全量覆盖写），dept_* 是部门挂靠统计，一并进 detail。
+        await SyncLogService.record(
+            source=SYNC_SOURCE_THIRD_PARTY,
+            trigger=trigger,
+            mode="refresh" if user_names else "both",
+            created=created,
+            updated=updated,
+            skipped=0,
+            failed=failed,
+            duration_ms=0,
+            operator=operator or ("system" if trigger == "schedule" else ""),
+            detail={"dept_linked": dept_linked, "dept_skipped": dept_skipped}
+            if (dept_linked or dept_skipped)
+            else None,
+            db=db,
+        )
+        return result

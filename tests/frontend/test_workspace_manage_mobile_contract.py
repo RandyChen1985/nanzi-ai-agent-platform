@@ -67,7 +67,10 @@ def test_workspace_mobile_sticky_batch_dock_and_row_actions_sheet():
 
     row_src = _read(ROW_ACTIONS)
     # 桌面浮层与移动端 Bottom Sheet 双态互斥
-    assert "hidden md:block fixed z-[1200] w-44" in row_src
+    assert "hidden md:block fixed z-[1200]" in row_src
+    # 宽度来自共享样式常量（与聊天抽屉的行菜单同一份，见 workspaceActionMenuStyles）
+    assert "ACTION_MENU_WIDTH_CLASS" in row_src
+    assert "ACTION_MENU_PANEL_CLASS" in row_src
     assert "fixed inset-0 z-[1200] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden" in row_src
     assert "mobileSheetRef" in row_src
     assert "const onWindowScroll = (event: Event) => {" in row_src

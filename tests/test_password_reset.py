@@ -298,6 +298,35 @@ async def test_rate_limit_counts_both_dimensions():
 
 
 @pytest.mark.no_infrastructure
+async def test_rate_limit_skips_source_dimension_when_untrusted():
+    """来源不可信（source=None）时跳过来源维度，只按邮箱与冷却限流。
+
+    反代在异机/异 Pod 时 client.host 是反代自身，`resolve_rate_limit_source`
+    会返回 None。若仍用它算 key，所有这类请求会共用 `ip:unknown` 一个桶，
+    「5 次/小时」就退化成一个全平台每小时 5 封的封顶 —— 谁都收不到找回邮件。
+    这与注册的 `is_registration_rate_limited` 必须同口径。
+    """
+    redis = FakeRedis()
+    # 把 unknown 桶预先塞满：来源可信时这会拦住请求，来源不可信时必须放行
+    redis.data[AuthService.pwd_reset_source_count_key("unknown")] = "99"
+
+    assert await PasswordResetService.pass_rate_limits("a@x.com", None, redis) is True
+
+    # 而且不能往 unknown 桶里累加，否则下一个「来源可信」的请求会被误拦
+    assert redis.data[AuthService.pwd_reset_source_count_key("unknown")] == "99"
+    # 邮箱维度照常计数
+    assert redis.data[AuthService.pwd_reset_email_count_key("a@x.com")] == "1"
+
+
+@pytest.mark.no_infrastructure
+async def test_rate_limit_source_still_applies_when_trusted():
+    """来源可信时行为不变 —— 修复不能把这一层顺手关掉。"""
+    redis = FakeRedis()
+    redis.data[AuthService.pwd_reset_source_count_key("1.2.3.4")] = "5"
+    assert await PasswordResetService.pass_rate_limits("a@x.com", "1.2.3.4", redis) is False
+
+
+@pytest.mark.no_infrastructure
 async def test_rate_limit_fails_open_on_redis_error():
     """Redis 单条命令异常必须 fail-open，与注册/登录限流一致。"""
 

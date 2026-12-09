@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>目录同步 · 状态摘要与同步日志 tab</title>
+<meta name="prototype-summary" content="两处改动：① 参数页「登录选项」把原来那条纯引导的「账号策略在同步抽屉里配」升级成带状态的摘要条——同步是否启用、是否开了定时、下次几点跑、上次结果如何；② LDAP 同步与第三方同步抽屉增加「同步日志」tab，列出每次同步的触发方式、模式、结果、耗时与操作人，可展开看失败明细。" />
+<style>
+  :root{
+    --primary:#2563eb;--primary-soft:#eff6ff;--primary-border:#bfdbfe;
+    --border:#e5e7eb;--border-soft:#f1f5f9;--surface-muted:#f8fafc;
+    --text:#111827;--text-muted:#6b7280;--text-faint:#9ca3af;
+    --emerald:#059669;--rose:#e11d48;--amber:#d97706;--violet:#7c3aed;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:26px 20px 70px;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--text);background:#f3f4f6;font-size:13px;line-height:1.6}
+  .wrap{max-width:1080px;margin:0 auto}
+  .page-head{margin-bottom:20px}
+  .page-head h1{margin:0;font-size:19px;font-weight:700}
+  .page-head p{margin:6px 0 0;color:var(--text-muted);font-size:12.5px}
+  .mono{font-family:var(--mono)}
+  .tiny{font-size:11px}.faint{color:var(--text-faint)}.muted{color:var(--text-muted)}
+
+  .card{background:#fff;border:1px solid var(--border);border-radius:14px;box-shadow:0 1px 2px rgba(15,23,42,.04);overflow:hidden}
+  .card+.card{margin-top:16px}
+  .card-head{padding:12px 16px;border-bottom:1px solid var(--border-soft);display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .card-head h3{margin:0;font-size:13.5px;font-weight:700}
+  .card-body{padding:14px 16px}
+  .tag{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:600;border:1px solid var(--border);color:var(--text-muted);background:#fff}
+  .tag-primary{border-color:var(--primary-border);background:var(--primary-soft);color:var(--primary)}
+  .tag-emerald{border-color:#a7f3d0;background:#ecfdf5;color:var(--emerald)}
+  .tag-amber{border-color:#fde68a;background:#fffbeb;color:var(--amber)}
+  .tag-rose{border-color:#fecdd3;background:#fff1f2;color:var(--rose)}
+  .tag-slate{border-color:var(--border);background:var(--surface-muted);color:#64748b}
+  .dot{display:inline-block;width:7px;height:7px;border-radius:50%;flex-shrink:0}
+  .dot-on{background:var(--emerald);box-shadow:0 0 0 3px rgba(5,150,105,.14)}
+  .dot-off{background:#cbd5e1}
+  .dot-manual{background:var(--primary);box-shadow:0 0 0 3px rgba(37,99,235,.14)}
+
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:5px 12px;border-radius:8px;font-size:11.5px;font-weight:600;border:1px solid var(--border);background:#fff;color:#374151;cursor:pointer;transition:all .15s}
+  .btn:hover{background:var(--surface-muted)}
+  .btn-primary{background:var(--primary);border-color:var(--primary);color:#fff}
+  .btn-primary:hover{background:#1d4ed8}
+  .btn-sm{padding:3px 9px;font-size:11px}
+  .link-btn{border:none;background:none;color:var(--primary);font-size:11.5px;font-weight:600;cursor:pointer;padding:0}
+  .link-btn:hover{text-decoration:underline}
+
+  /* ── Part A：摘要条三种状态 ── */
+  .state-block{padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:#fff}
+  .state-block+.state-block{margin-top:12px}
+  .state-label{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;color:var(--text-muted);margin-bottom:8px}
+  .state-idx{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;background:#e2e8f0;color:#475569;font-size:10px;font-weight:700}
+
+  .summary{border:1px dashed var(--border);border-radius:12px;padding:11px 14px;background:#fff}
+  .summary-on{border-color:#a7f3d0;background:#f6fefb}
+  .summary-manual{border-color:var(--primary-border);background:#f8fbff}
+  .summary-off{background:var(--surface-muted)}
+  .summary-row1{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .summary-title{font-size:12.5px;font-weight:700;display:flex;align-items:center;gap:7px}
+  .summary-status{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700}
+  .summary-status-on{color:var(--emerald)}
+  .summary-status-manual{color:var(--primary)}
+  .summary-status-off{color:#94a3b8}
+  .summary-meta{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:7px;font-size:11px;color:var(--text-muted)}
+  .summary-meta b{color:#334155;font-weight:600}
+  .summary-actions{display:flex;align-items:center;gap:10px;margin-top:9px;flex-wrap:wrap}
+  .summary-desc{margin:6px 0 0;font-size:11px;color:var(--text-faint);line-height:1.7}
+  .kv-chip{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:6px;background:#fff;border:1px solid var(--border);font-size:10.5px;font-family:var(--mono);color:#475569}
+
+  /* ── Part B：抽屉 + 日志 tab ── */
+  .drawer-shell{border:1px solid var(--border);border-radius:14px;overflow:hidden;background:#fff;max-width:840px}
+  .drawer-top{padding:13px 18px;border-bottom:1px solid var(--border-soft);display:flex;align-items:flex-start;gap:12px}
+  .drawer-top h3{margin:0;font-size:15px;font-weight:700}
+  .drawer-top p{margin:2px 0 0;font-size:11.5px;color:var(--text-muted)}
+  .tabbar{display:flex;gap:2px;padding:0 18px;border-bottom:1px solid var(--border-soft);background:#fff}
+  .tabbar button{border:none;background:none;padding:10px 4px;margin-right:20px;font-size:12.5px;font-weight:600;color:#64748b;cursor:pointer;border-bottom:2px solid transparent;display:flex;align-items:center;gap:6px}
+  .tabbar button.is-on{color:var(--primary);border-bottom-color:var(--primary)}
+  .tabbar .cnt{display:inline-flex;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 5px;border-radius:999px;background:#eef2f7;color:#64748b;font-size:10px;font-weight:700}
+  .tabbar button.is-on .cnt{background:var(--primary-soft);color:var(--primary)}
+  .drawer-body{padding:14px 18px;background:#fff}
+  .pane-note{padding:20px;text-align:center;color:var(--text-faint);font-size:11.5px;border:1px dashed var(--border);border-radius:10px}
+
+  .filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:11px}
+  .select{padding:5px 9px;border:1px solid var(--border);border-radius:8px;font-size:11.5px;background:#fff;outline:none}
+  .select:focus{border-color:var(--primary)}
+
+  table.logs{width:100%;border-collapse:collapse;font-size:11.5px}
+  table.logs th{text-align:left;font-size:10.5px;font-weight:600;color:var(--text-faint);padding:7px 8px;border-bottom:1px solid var(--border);white-space:nowrap}
+  table.logs td{padding:9px 8px;border-bottom:1px solid var(--border-soft);vertical-align:top}
+  table.logs tr.row:hover{background:#fafcff}
+  table.logs tr.row.has-fail{cursor:pointer}
+  .res{display:flex;flex-wrap:wrap;gap:4px 8px}
+  .res b{font-weight:600}
+  .res .c-new{color:var(--emerald)}.res .c-upd{color:var(--primary)}
+  .res .c-skip{color:#94a3b8}.res .c-fail{color:var(--rose)}
+  .trigger{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:5px;border:1px solid var(--border);background:#fff}
+  .trigger-sched{color:var(--violet);border-color:#ddd6fe;background:#f5f3ff}
+  .trigger-manual{color:#0f766e;border-color:#99f6e4;background:#f0fdfa}
+  .row-detail{background:#fcfdff}
+  .fail-list{margin:0;padding:0 0 0 14px;font-size:11px;color:#7f1d1d;line-height:1.8}
+  .fail-list code{background:#fff;border:1px solid #fecdd3;border-radius:4px;padding:0 4px;font-family:var(--mono);font-size:10.5px}
+  .empty{padding:26px 16px;text-align:center;color:var(--text-faint)}
+  .empty .big{font-size:26px;margin-bottom:6px}
+
+  .notice{display:flex;gap:8px;padding:9px 11px;border-radius:9px;font-size:11.5px;line-height:1.75}
+  .notice-sky{background:var(--primary-soft);border-left:3px solid #38bdf8;color:#075985}
+  .notice-amber{background:#fffbeb;border-left:3px solid #fbbf24;color:#92400e}
+  .notice-slate{background:var(--surface-muted);border-left:3px solid #cbd5e1;color:#334155}
+
+  table.mini{width:100%;border-collapse:collapse;font-size:11.5px}
+  table.mini th{text-align:left;font-size:10.5px;font-weight:600;color:var(--text-faint);padding:6px 8px;border-bottom:1px solid var(--border)}
+  table.mini td{padding:7px 8px;border-bottom:1px solid var(--border-soft);vertical-align:top}
+  table.mini tr:last-child td{border-bottom:none}
+  table.mini code{background:var(--surface-muted);border-radius:4px;padding:0 4px;font-family:var(--mono);font-size:10.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="page-head">
+    <h1>目录同步：状态摘要 + 同步日志</h1>
+    <p>
+      现在的参数页只有一条纯引导文案（「账号策略在同步抽屉里配 →」），管理员看不出<strong>同步到底有没有在跑</strong>；
+      两个同步抽屉也只有「当前这次」的结果，没有历史。这里把两处都补上。
+    </p>
+  </div>
+
+  <!-- ══════════ Part A ══════════ -->
+  <div class="card">
+    <div class="card-head">
+      <h3>一、参数页「登录选项」：同步状态摘要条</h3>
+      <span class="tag tag-primary" style="margin-left:auto">替换现有引导条</span>
+    </div>
+    <div class="card-body">
+      <div class="notice notice-slate" style="margin-bottom:14px">
+        <span>💡</span>
+        <div class="tiny">
+          原来那行只说「去哪配」，现在同时回答三个问题：<strong>开没开</strong>、<strong>会不会自己跑</strong>、<strong>上次跑成什么样</strong>。
+          三种状态对应三种配色，扫一眼就能分辨。
+        </div>
+      </div>
+
+      <!-- 状态 1：定时已开 -->
+      <div class="state-block">
+        <div class="state-label"><span class="state-idx">1</span>定时同步已开启（最常见）</div>
+        <div class="summary summary-on">
+          <div class="summary-row1">
+            <span class="summary-title">LDAP 用户同步</span>
+            <span class="summary-status summary-status-on"><span class="dot dot-on"></span>每天 02:00</span>
+            <span class="tag tag-emerald">下次：明天 02:00</span>
+          </div>
+          <div class="summary-meta">
+            <span>上次同步：<b>今天 02:00:03</b></span>
+            <span>新建 <b class="c-new">3</b></span>
+            <span>更新 <b class="c-upd">12</b></span>
+            <span>跳过 <b>40</b></span>
+            <span>失败 <b class="c-fail">1</b></span>
+            <span>耗时 <b>3.2s</b></span>
+          </div>
+          <p class="summary-desc">账号策略（字段映射 / 初始状态 / 业务角色）在同步抽屉里配。</p>
+          <div class="summary-actions">
+            <button class="btn btn-sm">查看同步日志</button>
+            <button class="link-btn">前往设置 →</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 状态 2：只开了手动 -->
+      <div class="state-block">
+        <div class="state-label"><span class="state-idx">2</span>仅手动同步（总开关开着，但周期是「关闭」）</div>
+        <div class="summary summary-manual">
+          <div class="summary-row1">
+            <span class="summary-title">LDAP 用户同步</span>
+            <span class="summary-status summary-status-manual"><span class="dot dot-manual"></span>仅手动</span>
+            <span class="tag tag-amber">不会自动同步</span>
+          </div>
+          <div class="summary-meta">
+            <span>上次手动同步：<b>昨天 15:22</b></span>
+            <span>更新 <b class="c-upd">8</b></span>
+            <span>耗时 <b>1.1s</b></span>
+          </div>
+          <p class="summary-desc">
+            目录里的人员变动不会自动进来 —— 需要到同步抽屉里点「同步全部 / 同步选中」。
+          </p>
+          <div class="summary-actions">
+            <button class="btn btn-sm">查看同步日志</button>
+            <button class="link-btn">设置定时同步 →</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 状态 3：未启用 -->
+      <div class="state-block">
+        <div class="state-label"><span class="state-idx">3</span>同步未启用（总开关关，或 LDAP 登录本身关着）</div>
+        <div class="summary summary-off">
+          <div class="summary-row1">
+            <span class="summary-title">LDAP 用户同步</span>
+            <span class="summary-status summary-status-off"><span class="dot dot-off"></span>未启用</span>
+          </div>
+          <div class="summary-meta">
+            <span>不会定时同步，也不能手动同步</span>
+          </div>
+          <p class="summary-desc">
+            账号策略（字段映射 / 初始状态 / 业务角色）在同步抽屉里配；启用后才会开始建号。
+          </p>
+          <div class="summary-actions">
+            <button class="link-btn">前往启用 →</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="notice notice-amber" style="margin-top:14px">
+        <span>⚠️</span>
+        <div class="tiny">
+          <strong>「LDAP 登录关闭」时同步也一定不跑</strong>（目录都连不上）——此时摘要条按「未启用」显示，
+          并注明原因是「LDAP 登录总开关已关闭」，避免管理员在同步抽屉里反复开关却毫无反应。
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════ Part B ══════════ -->
+  <div class="card">
+    <div class="card-head">
+      <h3>二、两个同步抽屉：新增「同步日志」tab</h3>
+      <span class="tag tag-primary" style="margin-left:auto">LDAP 与第三方共用同一套</span>
+    </div>
+    <div class="card-body">
+      <div class="notice notice-slate" style="margin-bottom:14px">
+        <span>💡</span>
+        <div class="tiny">
+          抽屉顶部由单页改为两个 tab：<strong>配置</strong>（现有全部内容）/ <strong>同步日志</strong>。
+          两边结构一致，运行时看「这次怎么跑」、日志看「历史跑过什么」。
+        </div>
+      </div>
+
+      <div class="drawer-shell">
+        <div class="drawer-top">
+          <div style="flex:1">
+            <h3>同步 LDAP 用户</h3>
+            <p>配置自动同步周期与手动同步，数据来自企业目录</p>
+          </div>
+          <button class="btn btn-sm">✕</button>
+        </div>
+
+        <div class="tabbar">
+          <button id="tabConfig" onclick="switchTab('config')">配置</button>
+          <button id="tabLogs" class="is-on" onclick="switchTab('logs')">
+            同步日志 <span class="cnt">23</span>
+          </button>
+        </div>
+
+        <div class="drawer-body">
+          <!-- 日志面板 -->
+          <div id="paneLogs">
+            <div class="filters">
+              <select class="select">
+                <option>全部触发方式</option>
+                <option>定时</option>
+                <option>手动</option>
+              </select>
+              <select class="select">
+                <option>全部结果</option>
+                <option>有失败</option>
+                <option>全部成功</option>
+              </select>
+              <select class="select">
+                <option>近 7 天</option>
+                <option>近 30 天</option>
+                <option>今天</option>
+              </select>
+              <span class="tiny faint" style="margin-left:auto">保留 90 天 · 第 23 条起</span>
+            </div>
+
+            <table class="logs">
+              <thead>
+                <tr>
+                  <th style="width:118px">时间</th>
+                  <th style="width:64px">触发</th>
+                  <th style="width:88px">模式</th>
+                  <th>结果</th>
+                  <th style="width:56px">耗时</th>
+                  <th style="width:70px">操作人</th>
+                </tr>
+              </thead>
+              <tbody id="logRows"></tbody>
+            </table>
+
+            <p class="tiny faint" style="margin:10px 0 0">
+              点带失败的行可展开明细；定时任务的操作人显示为「系统」。
+            </p>
+          </div>
+
+          <!-- 配置面板（占位，说明保持原样） -->
+          <div id="paneConfig" style="display:none">
+            <div class="pane-note">
+              这里保持抽屉现有内容不变（总开关 / 目录连接摘要 / 字段映射 / 账号策略 / 定时同步 / 手动同步 / 归位）
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="notice notice-sky" style="margin-top:14px">
+        <span>ℹ️</span>
+        <div class="tiny">
+          <strong>第三方同步抽屉做成同一套</strong>：<code class="mono">配置 | 同步日志</code> 两个 tab，
+          列与筛选完全一致，只是数据源不同。两个抽屉共用一个日志列表组件，避免两边行为不一致。
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════ 三、空状态与细节 ══════════ -->
+  <div class="card">
+    <div class="card-head"><h3>三、边界情况</h3></div>
+    <div class="card-body">
+      <table class="mini">
+        <thead><tr><th style="width:26%">情况</th><th>怎么显示</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>还没同步过</strong></td>
+            <td>空状态：「还没有同步记录。第一次同步后，每次的结果都会记在这里。」同时摘要条不显示「上次同步」那一行。</td>
+          </tr>
+          <tr>
+            <td><strong>同步整体失败</strong></td>
+            <td>结果列显示红色「失败 · 目录不可达」等摘要，点开看具体错误；摘要条同步标红。</td>
+          </tr>
+          <tr>
+            <td><strong>部分人失败</strong></td>
+            <td>结果列「新建 3 · 更新 12 · <span style="color:var(--rose)">失败 1</span>」，点开列出失败的人与原因（如 <code>email_taken</code> / <code>empty_user_name</code>）。</td>
+          </tr>
+          <tr>
+            <td><strong>被跳过的原因</strong></td>
+            <td>只显示总数，展开后可分组查看（已存在 / 无变化 / 不在目录里 / 保护账号）。</td>
+          </tr>
+          <tr>
+            <td><strong>定时任务被移除</strong></td>
+            <td>摘要条回到「仅手动」或「未启用」；日志里最后一条是上次定时记录，不会丢。</td>
+          </tr>
+          <tr>
+            <td><strong>多节点部署</strong></td>
+            <td>定时任务由选主节点执行，日志只记一次；操作人显示「系统（节点名）」便于区分。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ══════════ 四、实现要点 ══════════ -->
+  <div class="card">
+    <div class="card-head"><h3>四、实现要点（供评估工作量）</h3></div>
+    <div class="card-body">
+      <table class="mini">
+        <thead><tr><th style="width:24%">部分</th><th>做法</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>同步记录表</strong></td>
+            <td>新建 <code>ai_agent_sync_logs</code>：<code>source</code>(ldap / third_party)、<code>trigger</code>(schedule / manual)、<code>mode</code>、<code>created</code> / <code>updated</code> / <code>skipped_count</code> / <code>failed_count</code>、<code>duration_ms</code>、<code>operator</code>、<code>error_summary</code>、<code>detail_json</code>、<code>created_at</code>。两边同步共写一张表，按 <code>source</code> 区分。</td>
+          </tr>
+          <tr>
+            <td><strong>写入时机</strong></td>
+            <td><code>sync()</code> 结束时写一条；失败也要写（含异常摘要）。写入走旁路，写失败只告警不影响同步本身 —— 与登录日志同一套思路。</td>
+          </tr>
+          <tr>
+            <td><strong>状态摘要</strong></td>
+            <td>复用 <code>load_ldap_config()</code> 已读到的 <code>enabled</code> / <code>sync_enabled</code> / <code>sync_schedule</code>，加一次「最近一条日志」查询；<strong>下次运行时间</strong>由 cron 表达式推算，不额外存状态。</td>
+          </tr>
+          <tr>
+            <td><strong>清理</strong></td>
+            <td>沿用登录日志的做法：保留 90 天，挂在每天 03:10 的审计维护任务里。</td>
+          </tr>
+          <tr>
+            <td><strong>不改的部分</strong></td>
+            <td>两个抽屉的「配置」tab 内容完全不动；<code>sync()</code> 的返回结构只增加字段、不改语义。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+</div>
+
+<script>
+  // ── 模拟日志数据 ──
+  const LOGS = [
+    { time:'12-09 02:00:03', trigger:'schedule', mode:'新建+更新', created:3, updated:12, skipped:40, failed:1, dur:'3.2s', op:'系统',
+      failures:[
+        { user:'zhangsan', reason:'email_taken', detail:'邮箱 zs@example.com 已被 lisi 占用，已跳过邮箱更新' },
+      ] },
+    { time:'12-08 15:22:11', trigger:'manual', mode:'仅更新资料', created:0, updated:8, skipped:2, failed:0, dur:'1.1s', op:'admin' },
+    { time:'12-08 02:00:02', trigger:'schedule', mode:'新建+更新', created:0, updated:0, skipped:0, failed:0, dur:'0.8s', op:'系统',
+      error:'目录不可达：socket connection error while opening: [Errno 111] Connection refused' },
+    { time:'12-07 02:00:04', trigger:'schedule', mode:'新建+更新', created:0, updated:5, skipped:50, failed:0, dur:'2.4s', op:'系统' },
+    { time:'12-06 16:40:52', trigger:'manual', mode:'仅更新资料（选中 12 人）', created:0, updated:12, skipped:0, failed:0, dur:'1.6s', op:'admin' },
+    { time:'12-06 02:00:01', trigger:'schedule', mode:'新建+更新', created:0, updated:0, skipped:55, failed:0, dur:'2.1s', op:'系统' },
+  ];
+
+  function resultCell(log) {
+    if (log.error) {
+      const short = log.error.split('：')[0];
+      return `<span style="color:var(--rose);font-weight:600">失败 · ${short}</span>
+              <div class="tiny faint" style="margin-top:2px">点击查看原因</div>`;
+    }
+    const parts = [];
+    if (log.created) parts.push(`<span class="c-new">新建 <b>${log.created}</b></span>`);
+    if (log.updated) parts.push(`<span class="c-upd">更新 <b>${log.updated}</b></span>`);
+    if (log.skipped) parts.push(`<span class="c-skip">跳过 <b>${log.skipped}</b></span>`);
+    if (log.failed) parts.push(`<span class="c-fail">失败 <b>${log.failed}</b></span>`);
+    if (!parts.length) parts.push('<span class="c-skip">无变化</span>');
+    return `<div class="res">${parts.join('')}</div>`;
+  }
+
+  function renderLogs() {
+    const tbody = document.getElementById('logRows');
+    tbody.innerHTML = LOGS.map((log, i) => {
+      const hasDetail = !!(log.failures && log.failures.length) || !!log.error;
+      const trig = log.trigger === 'schedule'
+        ? '<span class="trigger trigger-sched">定时</span>'
+        : '<span class="trigger trigger-manual">手动</span>';
+      let detail = '';
+      if (hasDetail) {
+        if (log.error) {
+          detail = `<tr class="row-detail" id="detail-${i}" style="display:none"><td colspan="6">
+              <div class="tiny" style="color:#7f1d1d"><b>失败原因：</b>${log.error}</div>
+            </td></tr>`;
+        } else {
+          detail = `<tr class="row-detail" id="detail-${i}" style="display:none"><td colspan="6">
+              <div class="tiny" style="color:#7f1d1d;margin-bottom:3px"><b>失败 ${log.failures.length} 人：</b></div>
+              <ul class="fail-list">${log.failures.map(f =>
+                `<li><code>${f.user}</code> · <b>${f.reason}</b> — ${f.detail}</li>`).join('')}</ul>
+            </td></tr>`;
+        }
+      }
+      return `<tr class="row ${hasDetail ? 'has-fail' : ''}" ${hasDetail ? `onclick="toggleDetail(${i})"` : ''}>
+          <td class="mono" style="color:#64748b">${log.time}</td>
+          <td>${trig}</td>
+          <td style="color:#475569">${log.mode}</td>
+          <td>${resultCell(log)}</td>
+          <td class="mono" style="color:#94a3b8">${log.dur}</td>
+          <td class="tiny" style="color:#64748b">${log.op}</td>
+        </tr>${detail}`;
+    }).join('');
+  }
+
+  function toggleDetail(i) {
+    const el = document.getElementById('detail-' + i);
+    if (el) el.style.display = el.style.display === 'none' ? '' : 'none';
+  }
+
+  function switchTab(which) {
+    const isLogs = which === 'logs';
+    document.getElementById('paneLogs').style.display = isLogs ? '' : 'none';
+    document.getElementById('paneConfig').style.display = isLogs ? 'none' : '';
+    document.getElementById('tabLogs').classList.toggle('is-on', isLogs);
+    document.getElementById('tabConfig').classList.toggle('is-on', !isLogs);
+  }
+
+  renderLogs();
+</script>
+</body>
+</html>

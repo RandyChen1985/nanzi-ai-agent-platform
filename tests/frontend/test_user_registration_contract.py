@@ -176,12 +176,18 @@ def test_login_mobile_header_aligns_with_form():
 # --------------------------------------------------------------------------- #
 
 def test_system_config_exposes_registration_switch_in_general_group():
+    """注册开关从「常规设置」迁到「登录选项」分组，并改由专用面板渲染。
+
+    login 分组现在整体交给 LoginOptionsPanel（原型里「账号处理策略」是一个整块，
+    拆成逐项配置就散了），所以断言改为：面板里有这个开关、且 SystemConfig 里
+    仍保留它的左侧说明文案。
+    """
     assert CONFIG_KEY in SYSTEM_CONFIG
-    # 排序：与 password_expire_days 相邻，落在 general 分组
-    assert "'password_expire_days',\n      'user_registration_enabled'," in SYSTEM_CONFIG
-    # 复用布尔开关渲染分支（放在数组首位，避免打断既有 agentscope 契约的收尾断言）
-    assert "'user_registration_enabled', 'embedchat_watermark_enabled'" in SYSTEM_CONFIG
-    # 左侧简短说明
+    panel = (Path("frontend/src/components/system/LoginOptionsPanel.vue")).read_text(encoding="utf-8")
+    assert CONFIG_KEY in panel
+    # 分组已改为三块色块条（不再带 ①②③ 序号）
+    assert "注册与密码策略" in panel
+    # 左侧简短说明仍由 SystemConfig 提供（面板用 item.description 渲染）
     assert f"{CONFIG_KEY}: '账号自主注册申请开关" in SYSTEM_CONFIG
 
 

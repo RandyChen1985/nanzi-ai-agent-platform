@@ -36,6 +36,14 @@ services:
       # 业务默认时区（与系统配置 platform_timezone 默认值一致）
       - TZ=${TZ:-Asia/Shanghai}
       - PLATFORM_TIMEZONE=${PLATFORM_TIMEZONE:-Asia/Shanghai}
+      # 是否在当前容器启动 APScheduler；多副本部署时只在一个实例设为 true
+      - TASK_SCHEDULER_ENABLED=${TASK_SCHEDULER_ENABLED:-true}
+      # 浏览器人工接管/查看允许的来源（逗号分隔）。留空时只放行与 Host 同源的页面；
+      # 前端与平台不同域时必须填，否则人工接管页拿不到画面。
+      - BROWSER_VIEWER_ALLOWED_ORIGINS=${BROWSER_VIEWER_ALLOWED_ORIGINS:-}
+      # 工作空间单文件上传上限（MB）。前端通过 /api/v1/chat/fs/usage 读取该值做预检，
+      # 改这里即可，不需要改前端；前置反向代理时还需对齐其请求体上限。
+      - WORKSPACE_UPLOAD_MAX_MB=${WORKSPACE_UPLOAD_MAX_MB:-200}
 
       # Main database
       - DATABASE_TYPE=${DATABASE_TYPE:-mysql}

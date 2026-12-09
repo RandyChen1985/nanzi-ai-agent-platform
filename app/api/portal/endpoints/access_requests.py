@@ -71,11 +71,15 @@ async def list_pending_access_requests(
     resource_type: Optional[str] = Query(default=None),
     page: int = Query(default=1, ge=1),
     size: int = Query(default=100, ge=1, le=500),
+    with_engine: bool = Query(
+        default=False,
+        description="是否定向查 RAGFlow 补文档数/引擎侧状态（默认只读本地快照）",
+    ),
     _admin: Dict[str, Any] = Depends(require_admin),
     db: AsyncSession = Depends(get_db_session),
 ):
     items, total = await _service(db).list_pending(
-        resource_type=resource_type, page=page, size=size
+        resource_type=resource_type, page=page, size=size, with_engine=with_engine
     )
     return StandardResponse(
         data={"items": items, "total": total, "page": page, "size": size}
@@ -87,11 +91,15 @@ async def list_reviewed_access_requests(
     resource_type: Optional[str] = Query(default=None),
     page: int = Query(default=1, ge=1),
     size: int = Query(default=100, ge=1, le=500),
+    with_engine: bool = Query(
+        default=False,
+        description="是否定向查 RAGFlow 补文档数/引擎侧状态（默认只读本地快照）",
+    ),
     _admin: Dict[str, Any] = Depends(require_admin),
     db: AsyncSession = Depends(get_db_session),
 ):
     items, total = await _service(db).list_reviews(
-        resource_type=resource_type, page=page, size=size
+        resource_type=resource_type, page=page, size=size, with_engine=with_engine
     )
     return StandardResponse(
         data={"items": items, "total": total, "page": page, "size": size}

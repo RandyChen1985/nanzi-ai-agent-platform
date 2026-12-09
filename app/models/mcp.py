@@ -55,6 +55,10 @@ class McpToolCache(Base):
     #: 剔除，运行时按 ``arg:<短工具名>:<参数名>`` 槽位注入。
     #: 不塞进 ``parameter_schema``：同步时整体覆盖，且 ``x-nanzi-*`` 会被剥掉。
     credential_params = Column(Text, nullable=True)
+    #: 值由用户上下文属性自动注入的参数映射，JSON 对象（参数名 -> ``{user.xxx}``）。
+    #: 与 ``credential_params`` 严格互斥：同样从模型可见 schema 中剔除，但运行时直接
+    #: 从用户上下文维度取值，不走凭据解密、也不注册进返回值脱敏列表。
+    context_params = Column(Text, nullable=True)
     is_published = Column(Boolean, default=False)
     is_available = Column(Boolean, nullable=False, default=True)
 
