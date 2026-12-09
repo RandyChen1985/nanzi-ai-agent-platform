@@ -342,7 +342,9 @@ async def ldap_sync_users(
     await _assert_sync_enabled()
 
     try:
-        return await _run_ldap_sync(body)
+        # 操作人必须由调用方传入：_run_ldap_sync 是独立函数，
+        # 那里没有 admin（它不在依赖注入链上），直接引用会 NameError。
+        return await _run_ldap_sync(body, operator=str(admin.get("user_name") or ""))
     except LdapError as exc:
         raise HTTPException(
             status_code=503,
@@ -350,7 +352,9 @@ async def ldap_sync_users(
         )
 
 
-async def _run_ldap_sync(body: "LdapSyncRequest") -> Dict[str, Any]:
+async def _run_ldap_sync(
+    body: "LdapSyncRequest", operator: str = ""
+) -> Dict[str, Any]:
     from app.services.ldap_sync_service import LdapSyncService
 
     # ⚠️ 另一侧必须显式传 []（= 该侧不处理），绝不能省略。
@@ -366,7 +370,7 @@ async def _run_ldap_sync(body: "LdapSyncRequest") -> Dict[str, Any]:
             role_ids=body.role_ids,
             dry_run=body.dry_run,
             trigger="manual",
-            operator=str(admin.get("user_name") or ""),
+            operator=operator,
         )
     elif body.mode == "refresh":
         result = await LdapSyncService.sync(
@@ -375,7 +379,7 @@ async def _run_ldap_sync(body: "LdapSyncRequest") -> Dict[str, Any]:
             role_ids=body.role_ids,
             dry_run=body.dry_run,
             trigger="manual",
-            operator=str(admin.get("user_name") or ""),
+            operator=operator,
         )
     else:
         raise HTTPException(status_code=400, detail="mode 只支持 create / refresh")

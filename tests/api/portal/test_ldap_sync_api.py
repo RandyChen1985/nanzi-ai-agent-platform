@@ -222,3 +222,42 @@ async def test_ldap_users_reports_unmappable_count(client: AsyncClient, admin_ap
         for key in ("unmappable", "scanned", "search_attr"):
             assert key in data, f"缺少 {key}"
         assert data["scanned"] >= data["total"]
+
+
+@pytest.mark.asyncio
+async def test_manual_sync_records_operator(client: AsyncClient, admin_api_key: str):
+    """手动同步要能真的跑起来，并把操作人写进日志。
+
+    这里曾经 NameError：操作人取自 `admin`，但真正的同步体在独立函数
+    `_run_ldap_sync(body)` 里，那里不在依赖注入链上、没有 `admin`。
+    表现为界面上弹「name 'admin' is not defined」，手动同步完全不可用。
+    接口测试必须**真的调一次**才会发现，只校验参数是抓不到的。
+    """
+    from sqlalchemy import text
+
+    from app.core.orm import AsyncSessionLocal
+
+    resp = await client.post(
+        "/api/portal/management/ldap-sync",
+        json={"mode": "create", "user_names": ["no_such_user_for_operator_test"]},
+        headers={"X-API-Key": admin_api_key},
+    )
+    # 目录不可达 → 503；可达到 → 200。都说明代码跑到了业务分支，
+    # 而不是在参数拼装阶段就抛 NameError（那会是 500）。
+    assert resp.status_code in (200, 503), resp.text
+    assert resp.status_code != 500
+
+    async with AsyncSessionLocal() as s:
+        row = (
+            await s.execute(
+                text(
+                    "SELECT operator FROM ai_agent_sync_logs "
+                    "WHERE source='ldap' ORDER BY id DESC LIMIT 1"
+                )
+            )
+        ).first()
+        await s.execute(text("DELETE FROM ai_agent_sync_logs WHERE source='ldap'"))
+        await s.commit()
+    if resp.status_code == 200 and row is not None:
+        # 记的是当前登录管理员，不是空串、更不是 "admin" 占位
+        assert row[0] and row[0] != "system"
