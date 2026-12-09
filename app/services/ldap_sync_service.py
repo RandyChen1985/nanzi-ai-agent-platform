@@ -251,7 +251,19 @@ class LdapSyncService:
             if not taken:
                 user.email = fields["email"]
                 changed = True
-        if fields.get("remark") and user.remark != fields["remark"]:
+        # 备注：只在「本地为空」或「本地是同步写的」时才覆盖。
+        #
+        # remark 默认映射到 DN 解析出的 OU 路径（`LDAP Sync: 技术中心 / 研发部`）。
+        # 无条件覆盖会把管理员手写的备注冲掉（如「外包人员，2026-12 到期」）；
+        # 但完全不覆盖又会让 OU 变更同步不过来。折中：认前缀 ——
+        # 本地备注只要不是同步写的，就视为人管，不碰。
+        SYNC_PREFIX = "LDAP Sync"
+        current_remark = (user.remark or "").strip()
+        if (
+            fields.get("remark")
+            and user.remark != fields["remark"]
+            and (not current_remark or current_remark.startswith(SYNC_PREFIX))
+        ):
             user.remark = fields["remark"]
             changed = True
         if fields.get("extra_data"):

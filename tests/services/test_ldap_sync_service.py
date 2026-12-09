@@ -288,3 +288,51 @@ async def test_empty_targets_reports_unmappable_user_name(patch_env):
     codes = [w["code"] for w in result.get("warnings", [])]
     assert "no_mappable_user_name" in codes, result
     await _cleanup()
+
+
+@pytest.mark.asyncio
+async def test_refresh_keeps_manual_remark(patch_env):
+    """管理员手写的备注不能被同步冲掉。
+
+    remark 默认映射到 DN 解析出的 OU 路径（`LDAP Sync: ...`）。无条件覆盖会把
+    「外包人员，2026-12 到期」这种手工备注冲掉；完全不覆盖又会让 OU 变更同步不过来。
+    策略：本地备注为空、或以 `LDAP Sync` 开头时才写。
+    """
+    await _cleanup()
+    name = f"{PREFIX}manual"
+    await AuthService.generate_api_key(
+        user_name=name, role="user", status=1, auth_source="ldap",
+        remark="外包人员，2026-12 到期",
+    )
+    patch_env([_u(name)])
+
+    await LdapSyncService.sync(create_names=[], refresh_names=[name])
+
+    async with AsyncSessionLocal() as s:
+        user = (
+            await s.execute(select(User).where(User.user_name == name))
+        ).scalar_one()
+    assert user.remark == "外包人员，2026-12 到期"
+    await _cleanup()
+
+
+@pytest.mark.asyncio
+async def test_refresh_updates_sync_written_remark(patch_env):
+    """同步自己写的备注要能跟着 OU 变化更新。"""
+    await _cleanup()
+    name = f"{PREFIX}syncrm"
+    await AuthService.generate_api_key(
+        user_name=name, role="user", status=1, auth_source="ldap",
+        remark="LDAP Sync: 旧部门",
+    )
+    patch_env([_u(name)])
+
+    await LdapSyncService.sync(create_names=[], refresh_names=[name])
+
+    async with AsyncSessionLocal() as s:
+        user = (
+            await s.execute(select(User).where(User.user_name == name))
+        ).scalar_one()
+    assert user.remark.startswith("LDAP Sync:")
+    assert user.remark != "LDAP Sync: 旧部门"
+    await _cleanup()
