@@ -1063,14 +1063,14 @@ const configSearchQuery = ref('')
 //: 它们在白名单里，但总开关关闭时页面上并不存在 —— 搜索要跟着一起排除，
 //: 否则命中后点进去只切到分组、滚不到具体行。
 const LDAP_CONDITIONAL_KEYS = new Set([
-  'ldap_server_url', 'ldap_base_dn', 'ldap_bind_dn',
+  'ldap_server_url', 'ldap_server_protocol', 'ldap_base_dn', 'ldap_bind_dn',
   'ldap_bind_password', 'ldap_tls_verify', 'ldap_timeout', 'ldap_user_filter',
 ])
 
 const LOGIN_PARAM_PAGE_KEYS = new Set([
   'hide_login_apikey', 'yovole_sso_enabled', 'ldap_enabled',
-  'ldap_server_url', 'ldap_base_dn', 'ldap_bind_dn', 'ldap_bind_password',
-  'ldap_tls_verify', 'ldap_timeout', 'ldap_user_filter',
+  'ldap_server_url', 'ldap_server_protocol', 'ldap_base_dn', 'ldap_bind_dn',
+  'ldap_bind_password', 'ldap_tls_verify', 'ldap_timeout', 'ldap_user_filter',
   'miniprogram_enabled', 'user_registration_enabled', 'password_expire_days',
   'login_log_retention_days',
 ])

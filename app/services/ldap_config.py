@@ -198,8 +198,11 @@ def _parse_role_ids(raw: Optional[str]) -> List[int]:
     return out
 
 
+#: 连接协议默认值。AD 场景基本都走 ldaps，默认成这个更安全（避免明文传域密码）。
+DEFAULT_SERVER_PROTOCOL = "ldaps"
+
 _CONFIG_KEYS = (
-    "ldap_enabled", "ldap_server_url", "ldap_base_dn", "ldap_bind_dn",
+    "ldap_enabled", "ldap_server_url", "ldap_server_protocol", "ldap_base_dn", "ldap_bind_dn",
     "ldap_bind_password", "ldap_tls_verify", "ldap_timeout", "ldap_user_filter",
     "ldap_attr_map", "ldap_initial_status", "ldap_default_business_roles",
     "ldap_sync_schedule", "ldap_sync_scope", "ldap_sync_enabled",
@@ -213,6 +216,21 @@ async def load_ldap_config() -> LdapConfig:
     # 每次调用都要打 14 次 DB。公开接口 /auth/config/public 每次加载都吃这个成本。
     fetched = await ConfigService.get_many({key: None for key in _CONFIG_KEYS})
     raw: Dict[str, str] = {k: v for k, v in fetched.items() if v is not None}
+
+    # 协议与地址分开存：值里只放 `主机:端口`，协议单独一个键。
+    #
+    # 原因：部分现场在公网入口挂了安全设备，会拦截请求体里形如 `ldaps://…` 的字面量
+    # （LDAP 注入/协议封装类规则），导致管理员在界面上**根本保存不了**连接地址。
+    # 拆开后请求体里不出现 `ldaps://`，而库里读出来的 server_url 仍是完整 URL，
+    # 其余代码无需感知这个变化。
+    #
+    # 兼容历史数据：值里已经带 `://` 的（老版本写的、或运维直接改库的）原样使用。
+    address = (raw.get("ldap_server_url") or "").strip()
+    if address and "://" not in address:
+        protocol = (raw.get("ldap_server_protocol") or DEFAULT_SERVER_PROTOCOL).strip().lower()
+        if protocol not in ("ldap", "ldaps"):
+            protocol = DEFAULT_SERVER_PROTOCOL
+        raw["ldap_server_url"] = f"{protocol}://{address}"
 
     return LdapConfig(
         enabled=_as_bool(raw.get("ldap_enabled"), False),

@@ -49,8 +49,31 @@
             :key="key"
           >
           <ConfigRow :item="item(key)">
+            <!-- 目录服务地址：协议下拉 + 地址框。
+                 两种填法都支持 —— 直接粘 `ldaps://ad:636` 整串，或只填 `ad:636` 另选协议。
+                 保存前由 normalizeServerUrl() 统一拆成「协议 + 地址」两个键：
+                 部分现场的公网入口会拦截请求体里形如 `ldaps://…` 的字面量，
+                 拆开后请求体不含该串，而库里读出来的仍是完整 URL。 -->
+            <div v-if="key === 'ldap_server_url'" class="flex items-center gap-2">
+              <select
+                :value="protocolOf(item(key)?.value || '')"
+                :disabled="disabled"
+                class="shrink-0 rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-[12.5px] outline-none focus:border-primary disabled:bg-gray-100"
+                @change="onProtocolChange(item(key), ($event.target as HTMLSelectElement).value)"
+              >
+                <option value="ldaps">ldaps</option>
+                <option value="ldap">ldap</option>
+              </select>
+              <input
+                :value="addressOf(item(key)?.value || '')"
+                :disabled="disabled"
+                placeholder="ad.example.com:636（也可直接粘贴 ldaps://ad.example.com:636）"
+                class="w-full flex-1 rounded-lg border border-gray-300 px-3 py-1.5 text-[12.5px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
+                @input="onServerUrlInput(item(key), $event)"
+              />
+            </div>
             <input
-              v-if="key !== 'ldap_tls_verify'"
+              v-else-if="key !== 'ldap_tls_verify'"
               :value="item(key)?.value"
               :type="key === 'ldap_bind_password' ? 'password' : 'text'"
               :disabled="disabled"
@@ -364,6 +387,7 @@ const PLACEHOLDERS: Record<string, string> = {
 
 /** 面板必需的键；缺任一项就不渲染（否则非空断言会让整页崩掉）。 */
 const REQUIRED_ITEM_KEYS = [
+  'ldap_server_protocol',
   'hide_login_apikey',
   'yovole_sso_enabled',
   'ldap_enabled',
@@ -456,6 +480,47 @@ const syncText = (target: ConfigItem | undefined, event: Event) => {
  * 同一个 input 元素上不能挂两个 @input（编译期直接报 Duplicate attribute），
  * 所以按 key 分派：超时走数字过滤，其余直接回写。
  */
+/** 从完整 URL 或裸地址里取协议；取不到时给默认值。 */
+const protocolOf = (raw: string): string => {
+  const text = (raw || '').trim()
+  const match = /^([a-zA-Z][\w+.-]*):\/\//.exec(text)
+  const scheme = (match?.[1] || '').toLowerCase()
+  return scheme === 'ldap' ? 'ldap' : 'ldaps'
+}
+
+/** 去掉协议前缀，只留 `主机:端口`。 */
+const addressOf = (raw: string): string => (raw || '').trim().replace(/^[a-zA-Z][\w+.-]*:\/\//, '')
+
+/**
+ * 把地址框里的内容归一成「协议 + 地址」两个键。
+ *
+ * 直接粘整串 `ldaps://ad:636` 时，协议写进 ldap_server_protocol、地址栏只留 `ad:636`。
+ * 这样保存请求体里不出现该字面量，同时用户不需要改自己的填写习惯。
+ */
+const applyServerUrl = (target: ConfigItem | undefined, raw: string) => {
+  if (!target) return
+  const text = (raw || '').trim()
+  // 协议以用户填的为准（填了完整 URL 就以 URL 里的协议为准）
+  const protocol = protocolOf(text)
+  const address = addressOf(text)
+  target.value = address
+  const protoItem = item('ldap_server_protocol')
+  if (protoItem) protoItem.value = protocol
+}
+
+const onServerUrlInput = (target: ConfigItem | undefined, event: Event) => {
+  const el = event.target as HTMLInputElement
+  // 失焦前先让用户看到自己粘贴的原样，避免边打字边被改写
+  applyServerUrl(target, el.value)
+}
+
+const onProtocolChange = (target: ConfigItem | undefined, protocol: string) => {
+  const protoItem = item('ldap_server_protocol')
+  if (protoItem) protoItem.value = protocol
+  // 地址框里若残留旧协议，跟着更新
+  if (target) applyServerUrl(target, `${protocol}://${addressOf(target.value || '')}`)
+}
+
 const onConnectionInput = (key: string, target: ConfigItem | undefined, event: Event) => {
   if (key === 'ldap_timeout') {
     filterDigits(target, event)

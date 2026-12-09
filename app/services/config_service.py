@@ -89,6 +89,8 @@ LDAP_INTEGER_KEYS = {
 
 #: 枚举型 LDAP 配置及其合法取值。写错不会报错、只会静默换一种语义。
 LDAP_ENUM_KEYS = {
+    # 协议写错会让 parse_server 直接抛 bad_config，管理员看到的是「登录服务配置有误」
+    "ldap_server_protocol": ("ldap", "ldaps"),
     "ldap_initial_status": ("enabled", "pending"),
     "ldap_sync_schedule": ("off", "hourly", "daily", "weekly"),
     "ldap_sync_scope": ("both", "create_only", "refresh_only"),

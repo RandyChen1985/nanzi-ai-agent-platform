@@ -120,3 +120,41 @@ async def test_new_environment_has_all_switches_off(monkeypatch):
     assert cfg.enabled is False
     assert cfg.sync_enabled is False
     assert cfg.sync_schedule == "off"
+
+
+@pytest.mark.asyncio
+async def test_server_url_assembled_from_protocol_and_address(monkeypatch):
+    """协议与地址分开存，读取时拼成完整 URL。
+
+    部分现场的公网入口会拦截请求体里形如 `ldaps://…` 的字面量（LDAP 注入类规则），
+    管理员在界面上根本保存不了连接地址。拆开后请求体不含该串，
+    而 cfg.server_url 仍是完整 URL，其余代码无需感知。
+    """
+
+    stored = {"ldap_server_url": "ad.example.com:636", "ldap_server_protocol": "ldaps"}
+
+    async def fake_many(defaults):
+        return {k: stored.get(k) for k in defaults}
+
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get_many", staticmethod(fake_many)
+    )
+    cfg = await load_ldap_config()
+    assert cfg.server_url == "ldaps://ad.example.com:636"
+    host, port, use_ssl = cfg.parse_server()
+    assert (host, port, use_ssl) == ("ad.example.com", 636, True)
+
+
+@pytest.mark.asyncio
+async def test_server_url_keeps_legacy_full_url(monkeypatch):
+    """历史数据是完整 URL（老版本写的或运维直接改库）→ 原样使用。"""
+
+    async def fake_many(defaults):
+        return {k: {"ldap_server_url": "ldap://old.corp:389"}.get(k) for k in defaults}
+
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get_many", staticmethod(fake_many)
+    )
+    cfg = await load_ldap_config()
+    assert cfg.server_url == "ldap://old.corp:389"
+    assert cfg.parse_server() == ("old.corp", 389, False)

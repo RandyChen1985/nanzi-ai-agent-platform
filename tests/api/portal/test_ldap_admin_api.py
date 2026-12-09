@@ -77,11 +77,25 @@ async def test_count_users_rejects_unbalanced_filter(client: AsyncClient, admin_
 
 
 @pytest.mark.asyncio
-async def test_count_users_rejects_login_placeholder(client: AsyncClient, admin_api_key: str):
-    """试算用的是「范围」，带 {login} 的过滤器是按单个人检索的，语义不对。"""
+async def test_count_users_accepts_login_placeholder(client: AsyncClient, admin_api_key: str):
+    """带 {login} 的过滤器要能被接受：服务端自动剥掉定位子句后按范围数人头。
+
+    向导生成的必然是 `(&(uid={login})(objectClass=...))` 形式，若这里直接拒绝，
+    「试算可登录人数」按钮就永远失败。剥完没有剩余范围条件时才应报 400。
+    """
     resp = await client.post(
         "/api/portal/auth/ldap/count-users",
         json={"filter": "(&(objectClass=inetOrgPerson)(uid={login}))"},
         headers={"X-API-Key": admin_api_key},
     )
-    assert resp.status_code == 400
+    # 目录可达时 200；不可达时 503 —— 都不该是「因为含 {login} 而 400」
+    assert resp.status_code in (200, 503)
+    assert resp.status_code != 400
+
+    # 剥完什么都不剩（只有登录条件）才拒绝
+    only_login = await client.post(
+        "/api/portal/auth/ldap/count-users",
+        json={"filter": "(uid={login})"},
+        headers={"X-API-Key": admin_api_key},
+    )
+    assert only_login.status_code == 400
