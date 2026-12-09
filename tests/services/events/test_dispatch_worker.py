@@ -786,3 +786,44 @@ async def test_reclaim_stale_queued_skips_when_redis_unavailable(monkeypatch):
     )
     n = await dw.reclaim_stale_queued(stale_after_s=60)
     assert n == 0
+
+
+@pytest.mark.asyncio
+async def test_reclaim_stale_queued_immediate_rescues_fresh_orphans(monkeypatch):
+    """启动恢复（immediate=True）：忽略时间阈值，新鲜孤儿也立即补队——
+    重启/队列丢失后不留「已落库但没人处理」的空窗。"""
+    from datetime import datetime
+
+    fresh = _event(id="evt-q-fresh2", status="queued", route_hits=["route-x"])
+    fresh.updated_at = datetime.utcnow()
+    in_redis = _event(id="evt-q-redis2", status="queued", route_hits=["route-x"])
+    in_redis.updated_at = datetime.utcnow()
+
+    enqueued: list[str] = []
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=None)
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [fresh, in_redis]
+    session.execute = AsyncMock(return_value=result)
+    session.commit = AsyncMock()
+
+    monkeypatch.setattr(dw, "AsyncSessionLocal", MagicMock(return_value=session))
+    monkeypatch.setattr(dw, "_in_flight_event_ids", set())
+    monkeypatch.setattr(
+        "app.services.events.dispatch_queue.list_queued_event_ids",
+        AsyncMock(return_value={"evt-q-redis2"}),
+    )
+    monkeypatch.setattr(
+        "app.services.events.dispatch_queue.enqueue_event_dispatch",
+        AsyncMock(side_effect=lambda eid: enqueued.append(eid)),
+    )
+
+    # 默认（周期）模式：新鲜孤儿按阈值跳过
+    n = await dw.reclaim_stale_queued(stale_after_s=60)
+    assert n == 0
+
+    # immediate（启动恢复）：新鲜孤儿也补队
+    n = await dw.reclaim_stale_queued(immediate=True)
+    assert n == 1
+    assert enqueued == ["evt-q-fresh2"]

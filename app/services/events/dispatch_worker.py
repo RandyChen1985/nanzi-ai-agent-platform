@@ -871,8 +871,15 @@ def _queued_stale_after_s() -> int:
         return 60
 
 
-async def reclaim_stale_queued(*, stale_after_s: int | None = None) -> int:
-    """唯一补队器：捞取 ``status='queued'`` 且超过阈值、又不在 Redis 队列里的孤儿事件重新入队。"""
+async def reclaim_stale_queued(
+    *, stale_after_s: int | None = None, immediate: bool = False
+) -> int:
+    """唯一补队器：捞取 ``status='queued'`` 且又不在 Redis 队列里的孤儿事件重新入队。
+
+    周期运行时按 ``stale_after_s``（``EVENT_QUEUED_STALE_S``，默认 60s）阈值过滤，
+    避免和正常入队抢跑；``immediate=True``（启动恢复）忽略时间阈值——重启/
+    队列丢失后所有孤儿立即补队，不留「已落库但没人处理」的空窗。
+    """
     from app.services.events.dispatch_queue import (
         enqueue_event_dispatch,
         list_queued_event_ids,
@@ -898,7 +905,7 @@ async def reclaim_stale_queued(*, stale_after_s: int | None = None) -> int:
             if eid in _in_flight_event_ids or eid in queued_in_redis:
                 continue
             updated = getattr(event, "updated_at", None)
-            if updated is not None and updated > cutoff:
+            if not immediate and updated is not None and updated > cutoff:
                 continue
             event.updated_at = now
             ids.append(eid)
@@ -936,7 +943,7 @@ async def dispatch_worker_loop() -> None:
             "event dispatch: startup stale reclaim failed: %s", exc, exc_info=True
         )
     try:
-        await reclaim_stale_queued()
+        await reclaim_stale_queued(immediate=True)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "event dispatch: startup queued reclaim failed: %s", exc, exc_info=True
