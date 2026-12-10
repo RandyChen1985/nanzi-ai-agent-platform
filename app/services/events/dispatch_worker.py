@@ -33,6 +33,7 @@ delegation is agent config, not worker-side routing.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -169,11 +170,12 @@ def classify_agent_run_status(run_result: Optional[dict[str, Any]]) -> str:
 
 
 def _is_empty_agent_output(run_result: Optional[dict[str, Any]]) -> bool:
-    """success 但正文为空壳（空串 / 纯 markdown 围栏）→ 执行未完成。
+    """success 但正文不可用 → 执行未完成：空壳（空串 / 纯 markdown 围栏），
+    或 JSON 拦腰截断（开头像 JSON 却解析失败，如撞 max_tokens 上限）。
 
-    只判**执行完整性**（输出有没有正文），不判输出内容的业务合法性
-    （内容对错是消费方的事，事件中心零业务加工）。空壳按未完成重试，
-    重试仍空则落 failed，避免「success 但没有结果」的假完成。
+    只判**执行完整性**（输出有没有完整正文），不判输出内容的业务合法性
+    （内容对错是消费方的事，事件中心零业务加工）。不完整按未完成重试，
+    重试仍不完整则落 failed，避免「success 但结果不可用」的假完成。
     """
     raw = (run_result or {}).get("content")
     stripped = ("" if raw is None else str(raw)).strip()
@@ -182,7 +184,17 @@ def _is_empty_agent_output(run_result: Optional[dict[str, Any]]) -> bool:
     m = re.match(r"^```[a-zA-Z]*\s*([\s\S]*?)\s*```$", stripped)
     if m:
         stripped = m.group(1).strip()
-    return not stripped
+    if not stripped or not stripped.strip("`").strip():
+        # 空正文，或只剩残围栏（如模型只吐了 ```）
+        return True
+    # 开头像 JSON 却解析不了 → 多为生成被 max_tokens 切断（截断检测）；
+    # 非 JSON 形态的输出不适用此判定（其它业务可能合法输出纯文本）
+    if stripped.startswith("{"):
+        try:
+            json.loads(stripped)
+        except (json.JSONDecodeError, ValueError):
+            return True
+    return False
 
 
 _worker_task: Optional[asyncio.Task[None]] = None

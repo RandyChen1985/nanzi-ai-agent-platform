@@ -12,7 +12,8 @@ class IngestResult(BaseModel):
     """``POST /api/v1/events/in/{source_key}`` 入站应答。
 
     - ``ignored=True``：映射无事件（如心跳 ping），未落库。
-    - ``duplicate=True``：同一 ``(source_key, external_id)`` 已存在（纯幂等，不重跑终态）；仍处排队态且掉队时补一次入队。
+    - ``duplicate``：恒为 False——**每请求一次执行一次**，同键重复推送不再拦截，
+      external_id 自动消歧（``…#2``）后新建独立事件；同单历史按 external_id 前缀可溯。
     - ``queued=True``：本次命中路由并已入队派发。
     - ``event``：与 ``event_id`` 同值，便于对齐外部协议字段名。
     """
@@ -21,7 +22,7 @@ class IngestResult(BaseModel):
         default=None,
         description="平台事件编号；ignored 时为 null",
     )
-    duplicate: bool = Field(False, description="是否命中幂等（同来源同业务 id 已存在）")
+    duplicate: bool = Field(False, description="恒为 false（每请求一条；历史兼容字段）")
     routed: List[str] = Field(
         default_factory=list,
         description="命中的路由 id 列表（按优先级）",

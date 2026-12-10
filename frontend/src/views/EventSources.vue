@@ -542,15 +542,6 @@ function formatDispatchDuration(dispatch?: {
   return `${m} 分 ${s} 秒`
 }
 
-/** 同单再请求只推 updated_at：与首次差到秒级才提示，避免无意义重复。 */
-function hasDistinctFirstInbound(row: {
-  created_at?: string | null
-  updated_at?: string | null
-}) {
-  if (!row.created_at || !row.updated_at) return false
-  return formatTime(row.created_at) !== formatTime(row.updated_at)
-}
-
 watch(
   () => [route.query.tab, route.query.source_key, route.query.status],
   () => {
@@ -947,7 +938,7 @@ onMounted(() => {
                       @change="toggleSelectAll"
                     />
                   </th>
-                  <th class="px-4 py-2.5 font-medium">最近活动</th>
+                  <th class="px-4 py-2.5 font-medium">时间</th>
                   <th class="px-4 py-2.5 font-medium">来源</th>
                   <th class="px-4 py-2.5 font-medium">类型</th>
                   <th class="px-4 py-2.5 font-medium">外部编号</th>
@@ -971,13 +962,7 @@ onMounted(() => {
                     />
                   </td>
                   <td class="whitespace-nowrap px-4 py-3 text-sm text-[#1d1d1f] dark:text-gray-300">
-                    {{ formatTime(row.updated_at || row.created_at) }}
-                    <p
-                      v-if="hasDistinctFirstInbound(row)"
-                      class="mt-0.5 text-[11px] text-[#86868b] dark:text-gray-400"
-                    >
-                      首次 {{ formatTime(row.created_at) }}
-                    </p>
+                    {{ formatTime(row.created_at) }}
                   </td>
                   <td class="px-4 py-3 font-mono text-xs text-[#86868b] dark:text-gray-200">{{ row.source_key }}</td>
                   <td class="px-4 py-3 text-sm text-[#1d1d1f] dark:text-gray-100">{{ row.type }}</td>
@@ -1338,7 +1323,7 @@ onMounted(() => {
               <div class="break-all font-mono text-xs">{{ detail.external_id }}</div>
             </div>
             <div>
-              <span class="text-xs text-gray-500">最近活动</span>
+              <span class="text-xs text-gray-500">最后更新</span>
               <div>{{ formatTime(detail.updated_at || detail.created_at) }}</div>
             </div>
             <div>

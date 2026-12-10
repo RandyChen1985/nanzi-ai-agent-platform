@@ -124,7 +124,7 @@ function ingestSection(opts: {
     '- `event`：平台事件编号（后续查结局用）',
     '- `event_id`：与 `event` 同值的兼容字段',
     '- `routed`：命中的路由 id 列表',
-    '- `duplicate`：是否幂等重复',
+    '- `duplicate`：恒为 false——每请求一次执行一次，重复推送会新建独立事件（external_id 自动追加 `#n` 序号，同单历史按前缀可溯）',
     '',
   ]
 }
@@ -162,7 +162,7 @@ function outcomeSection(outcomeExampleUrl: string): string[] {
     '',
     '1. 入站成功后先隔 **2～5 秒** 再查，之后可指数退避（如 5s → 10s → 20s），设上限。',
     '2. `queued` / `running` 继续轮询；`done` 或 `cancelled` 时停止；`paused` 需人工/业务介入，不要当成成功。',
-    '3. 查结局只读，不会触发重跑。若需再跑，再次调用入站即可（同业务键会复用事件并重新入队）。',
+    '3. 查结局只读，不会触发重跑。若需再跑，再次调用入站即可（每请求一条：会新建独立事件执行，互不影响）。',
     '4. `done` 时解析 `runs[].output`（可能是完整 JSON 字符串，结构由智能体/技能侧的输出契约定义）；为空则稍后再查一次。',
     '',
   ]

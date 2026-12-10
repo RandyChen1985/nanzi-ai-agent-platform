@@ -21,10 +21,6 @@
   </div>
 </template>
 
-<script setup lang="ts">
-// 纯展示骨架（MessageRenderer 懒加载占位），无运行时逻辑
-</script>
-
 <style scoped>
 .share-ai-inline-sk {
   display: flex;

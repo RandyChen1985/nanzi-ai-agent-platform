@@ -224,31 +224,31 @@ def test_inbound_event_time_treats_utcnow_naive_as_utc():
     assert "}Z`" in fmt or '}Z`' in fmt
 
 
-def test_inbound_list_shows_recent_activity_not_only_created_at():
-    """入站列表主时间用最近活动；与首次不同时补「首次」小字；详情并排两字段。
+def test_inbound_list_time_column_shows_created_at():
+    """入站列表时间列显示创建时间（每请求一条 = 一行一次请求）。
 
-    同单幂等复用只改 updated_at，若列表只亮 created_at，再请求完全看不出来。
+    旧「同单再请求补『首次』小字」的双时间展示已移除：每请求一条语义下再触发
+    都是新行（external_id 消歧 #n），同一行只有状态流转更新 updated_at，
+    拿它当「再请求」是误报。
     """
     sources = _read(SOURCES)
-    assert ">最近活动<" in sources
-    assert "hasDistinctFirstInbound" in sources
-    assert "formatTime(row.updated_at || row.created_at)" in sources
-    assert "首次 {{ formatTime(row.created_at) }}" in sources
+    assert ">时间<" in sources
+    assert "hasDistinctFirstInbound" not in sources
+    assert "首次 {{ formatTime(row.created_at) }}" not in sources
+    # 列表时间列只绑创建时间
+    list_chunk = sources.split(">时间<", 1)[1].split("共 {{ total }}", 1)[0]
+    assert "{{ formatTime(row.created_at) }}" in list_chunk
+    assert "formatTime(row.updated_at || row.created_at)" not in list_chunk
+    # 详情仍并排展示入站时间与最后更新
     assert "首次入站" in sources
+    assert "最后更新" in sources
     assert "formatTime(detail.updated_at || detail.created_at)" in sources
-    assert "formatTime(detail.created_at)" in sources
-    # 列表主单元格不得只绑 created_at
-    list_chunk = sources.split(">最近活动<", 1)[1].split("共 {{ total }}", 1)[0]
-    assert "formatTime(row.updated_at || row.created_at)" in list_chunk
-    assert "{{ formatTime(row.created_at) }}" not in list_chunk.replace(
-        "首次 {{ formatTime(row.created_at) }}", ""
-    )
 
 
 def test_inbound_list_shows_dispatch_duration():
     """入站列表直接显示 Agent 耗时/结束时间，不必点进详情。"""
     sources = _read(SOURCES)
-    list_chunk = sources.split(">最近活动<", 1)[1].split("共 {{ total }}", 1)[0]
+    list_chunk = sources.split(">时间<", 1)[1].split("共 {{ total }}", 1)[0]
     assert ">耗时<" in list_chunk
     assert "formatDispatchDuration(row.dispatch)" in list_chunk
     assert "row.dispatch?.finished_at" in list_chunk or "row.dispatch.finished_at" in list_chunk

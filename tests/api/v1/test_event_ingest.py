@@ -137,10 +137,10 @@ async def test_ingest_good_signature_200_queued(
 
 
 @pytest.mark.asyncio
-async def test_ingest_duplicate_reenqueues_when_called_again(
+async def test_ingest_same_key_creates_second_event_when_called_again(
     client: AsyncClient, seeded_source_and_route
 ):
-    """同键再调用：仍 duplicate，但须入队执行。"""
+    """每请求一条：同键再调用不拦截，external_id 消歧（…#2）后新建并各自入队。"""
     payload = {"data": {"id": "ord-dup-1", "kind": "paid", "note": "once"}}
     body = json.dumps(payload).encode("utf-8")
     headers = {
@@ -163,22 +163,21 @@ async def test_ingest_duplicate_reenqueues_when_called_again(
     assert second.status_code == 200, second.text
     assert first.json()["queued"] is True
     assert first.json()["duplicate"] is False
-    assert second.json()["duplicate"] is True
+    assert second.json()["duplicate"] is False
     assert second.json()["queued"] is True
-    assert second.json()["event_id"] == first.json()["event_id"]
+    assert second.json()["event_id"] != first.json()["event_id"]
     assert enqueue.await_count == 2
-    enqueue.assert_awaited_with(first.json()["event_id"])
 
     async with AsyncSessionLocal() as session:
         rows = (
             await session.execute(
                 select(InboundEvent).where(
                     InboundEvent.source_key == SOURCE_KEY,
-                    InboundEvent.external_id == "ord-dup-1",
+                    InboundEvent.external_id.in_(["ord-dup-1", "ord-dup-1#2"]),
                 )
             )
         ).scalars().all()
-        assert len(rows) == 1
+        assert len(rows) == 2
 
 
 @pytest.mark.asyncio

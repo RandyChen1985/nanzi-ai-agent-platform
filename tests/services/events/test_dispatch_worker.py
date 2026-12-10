@@ -854,3 +854,15 @@ async def test_finish_discards_outcome_when_cancelled_during_run(monkeypatch):
     assert status == "cancelled"
     assert event.status == "cancelled"
     assert event.dispatch is None  # 结局被放弃，不覆盖
+
+
+def test_is_empty_agent_output_detects_truncated_json():
+    """截断检测：开头像 JSON 却解析失败（撞 max_tokens）→ 判未完成；空壳同判。"""
+    assert dw._is_empty_agent_output({"content": ""}) is True
+    assert dw._is_empty_agent_output({"content": "```"}) is True
+    # 拦腰截断的 JSON（341B 案形态）
+    truncated = '{"AI总结": "**【流程摘要】**\\n主要内容：2025年5月K617/K6'
+    assert dw._is_empty_agent_output({"content": truncated}) is True
+    # 完整 JSON 与非 JSON 文本（其它业务合法输出）不误判
+    assert dw._is_empty_agent_output({"content": '{"AI总结":"x","溯源":{}}'}) is False
+    assert dw._is_empty_agent_output({"content": "普通的文本输出"}) is False

@@ -912,3 +912,85 @@ async def test_inbound_events_batch_action(
         json={"action": "nuke", "ids": [queued_id]},
     )
     assert bad.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_batch_action_retrigger_and_delete(
+    client: AsyncClient, admin_api_key: str, cleanup_event_ingress
+):
+    """批量触发与批量删除：触发出新事件、删除按状态逐条给明细。"""
+    source_key = f"{_TAG}_src_batch2"
+    done_ids = [str(uuid.uuid4()) for _ in range(2)]
+    queued_id = str(uuid.uuid4())
+    async with AsyncSessionLocal() as session:
+        session.add(
+            EventSource(
+                id=str(uuid.uuid4()),
+                source_key=source_key,
+                name="Batch2 Source",
+                enabled=True,
+                verify_header="x-signature",
+                secret_ref="plaintext:unused",
+                mapping_spec=_mapping(),
+            )
+        )
+        for eid in done_ids:
+            session.add(
+                InboundEvent(
+                    id=eid,
+                    source_key=source_key,
+                    external_id=f"b2:{eid}:run1",
+                    type="order.paid",
+                    status="dispatched",
+                    route_hits=[],
+                    dispatch={"output": "{}"},
+                )
+            )
+        session.add(
+            InboundEvent(
+                id=queued_id,
+                source_key=source_key,
+                external_id=f"b2:{queued_id}:run1",
+                type="order.paid",
+                status="queued",
+                route_hits=[],
+            )
+        )
+        await session.commit()
+
+    # 批量触发：2 条 dispatched 各出 1 条新事件
+    enqueue = AsyncMock()
+    with patch(
+        "app.api.portal.endpoints.event_ingress.enqueue_event_dispatch", enqueue
+    ):
+        resp = await client.post(
+            f"{PREFIX_EVENTS}/batch-action",
+            headers=_admin(admin_api_key),
+            json={"action": "re-trigger", "ids": done_ids},
+        )
+    assert resp.status_code == 200, resp.text
+    assert sorted(resp.json()["data"]["succeeded"]) == sorted(done_ids)
+    assert enqueue.await_count == 2
+
+    # 批量删除：dispatched 可删、queued 该条失败但不拖垮整批
+    resp = await client.post(
+        f"{PREFIX_EVENTS}/batch-action",
+        headers=_admin(admin_api_key),
+        json={"action": "delete", "ids": [*done_ids, queued_id]},
+    )
+    data = resp.json()["data"]
+    assert sorted(data["succeeded"]) == sorted(done_ids)
+    assert [f["id"] for f in data["failed"]] == [queued_id]
+    async with AsyncSessionLocal() as session:
+        remain = (
+            await session.execute(
+                select(InboundEvent.id).where(InboundEvent.id.in_(done_ids))
+            )
+        ).all()
+        assert remain == []
+        still = (
+            await session.execute(
+                select(InboundEvent).where(InboundEvent.id == queued_id)
+            )
+        ).scalar_one_or_none()
+        assert still is not None  # queued 未删
