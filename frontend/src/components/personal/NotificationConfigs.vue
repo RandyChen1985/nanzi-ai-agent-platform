@@ -383,7 +383,7 @@
 
           <!-- 自定义 SMTP 明细 -->
           <template v-if="configs.email.smtp_source === 'custom'">
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
               <div class="md:col-span-2">
                 <label class="block text-xs font-semibold text-gray-500 uppercase mb-1.5">SMTP 服务地址</label>
                 <input 
@@ -402,7 +402,34 @@
                   class="w-full text-sm px-3.5 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 placeholder-gray-300"
                 />
               </div>
+              <!-- 加密方式：与「系统配置 › 邮件服务 › email_smtp_security」同一套枚举。
+                   缺了它，25 端口（内网免认证中继/老式服务器）会被后端按「非 465 即
+                   STARTTLS」推断成 starttls，而 starttls 失败即报错、绝不降级，于是
+                   测试必然失败——用户既无法表达「这台服务器不加密」，
+                   也无法表达「它支持 STARTTLS 但不在 465」。 -->
+              <div>
+                <label class="block text-xs font-semibold text-gray-500 uppercase mb-1.5">加密方式</label>
+                <select
+                  v-model="smtpSecurity"
+                  class="w-full text-sm px-3 py-2 border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 cursor-pointer"
+                >
+                  <option value="ssl">SSL/TLS</option>
+                  <option value="starttls">STARTTLS</option>
+                  <option value="none">不加密</option>
+                </select>
+              </div>
             </div>
+
+            <p class="text-[11px] text-gray-400 -mt-1">
+              加密方式要与端口匹配：SSL/TLS 常用 465，STARTTLS 常用 587，不加密（明文）常用 25。
+              未手动选择时按端口自动推断（465 → SSL/TLS，其余 → STARTTLS）。
+            </p>
+            <p
+              v-if="smtpSecurity === 'none' && customSmtpHasCredentials"
+              class="text-[11px] text-amber-600 -mt-1"
+            >
+              不加密模式下，账号与授权码会以明文经过网络；仅建议用于可信内网中继或免认证出口。
+            </p>
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
@@ -674,7 +701,7 @@ const configs = ref<Record<string, any>>({
   dingtalk: { is_enabled: false, webhook_url: '', secret: '' },
   wechat_work: { is_enabled: false, webhook_url: '' },
   feishu: { is_enabled: false, webhook_url: '', secret: '' },
-  email: { is_enabled: false, smtp_source: 'global', include_self: true, smtp_host: '', smtp_port: 465, smtp_user: '', smtp_password: '', sender_name: 'AI Agent', recipients: '' }
+  email: { is_enabled: false, smtp_source: 'global', include_self: true, smtp_host: '', smtp_port: 465, smtp_security: '', smtp_user: '', smtp_password: '', sender_name: 'AI Agent', recipients: '' }
 })
 
 // 当前登录用户（用于展示/勾选「抄送自己」的邮箱）
@@ -716,6 +743,35 @@ const savingChannel = ref<Record<string, boolean>>({})
 // 只靠全局 toast 不够：它 3.5 秒就消失，失败原因（尤其「平台服务未启用」这类需要
 // 管理员动作、或需要用户先去填邮箱的）必须留在原地，用户才看得到该做什么。
 const emailTestResult = ref<{ ok: boolean; message: string } | null>(null)
+
+// 加密方式：'' 表示「未显式选择」，此时按端口推断——必须与后端
+// EmailDeliveryService.infer_security 同源（465 → ssl，其余 → starttls），
+// 否则界面显示的值会与真正用于连接的值不一致（那是最容易被当成玄学的那种 bug）。
+//
+// 用 computed 的 setter 落显式值：存量记录（config_json 里没有 smtp_security）
+// 打开页面时看到的就是「实际会用的那一种」，而不会因为界面默认值覆盖成 ssl。
+const smtpSecurity = computed<string>({
+  get: () => {
+    const cfg = configs.value.email || {}
+    const explicit = String(cfg.smtp_security || '').trim().toLowerCase()
+    if (explicit) return explicit
+    // 镜像后端的 `int(raw_port or 465)`：端口留空时后端按 465 处理，这里也必须按 465 显示
+    const rawPort = String(cfg.smtp_port ?? '').trim()
+    const port = rawPort === '' ? 465 : Number(rawPort)
+    return port === 465 ? 'ssl' : 'starttls'
+  },
+  set: (value: string) => {
+    if (!configs.value.email) return
+    configs.value.email.smtp_security = value
+  },
+})
+
+// 「不加密 + 有凭据」= 凭证明文上网，界面必须给出可见警示（不做硬性禁止：
+// 内网中继也可能要求认证，真实部署里这种组合是存在的）。
+const customSmtpHasCredentials = computed(() => {
+  const cfg = configs.value.email || {}
+  return !!String(cfg.smtp_user || '').trim() || !!String(cfg.smtp_password || '').trim()
+})
 
 // 配置是否填够、足以发起连通测试 —— 决定「测试连通性」是否置灰。
 //
@@ -925,6 +981,8 @@ const fetchConfigs = async () => {
           ...email,
           smtp_source: raw.email?.smtp_source || (email.smtp_host ? 'custom' : 'global'),
           include_self: raw.email?.include_self !== false,
+          // 存量记录没有这个键：兜底成空串 = 交给按端口推断，行为与升级前完全一致
+          smtp_security: String(email.smtp_security || '').trim().toLowerCase(),
         },
       }
     }

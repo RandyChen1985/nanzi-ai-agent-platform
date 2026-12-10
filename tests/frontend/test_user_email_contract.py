@@ -111,6 +111,36 @@ def test_notification_config_type_declares_source_and_include_self():
 
 
 # --------------------------------------------------------------------------- #
+# 个人中心自定义 SMTP 必须能选加密方式（与系统配置 email_smtp_security 同口径）
+# --------------------------------------------------------------------------- #
+def test_personal_custom_smtp_has_security_select():
+    """缺「加密方式」时，25 端口用自定义 SMTP 必然测试失败。
+
+    后端 EmailDeliveryService.infer_security 在缺少显式值时按端口推断
+    （465 → ssl，其余 → starttls），且 starttls 失败即报错、绝不降级。
+    于是「内网免认证中继 / 老式 25 端口服务器」既无法表达「不加密」，
+    也无法显式指定 STARTTLS，连接测试只能失败——这条断言钉住三个枚举值都在。
+    """
+    src = _read("frontend/src/components/personal/NotificationConfigs.vue")
+    assert "smtp_security" in src, "自定义 SMTP 表单必须带上加密方式字段"
+    for value in ('value="ssl"', 'value="starttls"', 'value="none"'):
+        assert value in src, f"加密方式下拉缺选项 {value}"
+    # 保存与测试都提交整份表单对象，字段因此必然随请求上行
+    assert "config_data: configs.value[channel]" in src
+
+
+def test_notification_email_type_declares_security():
+    src = _read("frontend/src/api/portal.ts")
+    assert "smtp_security?: 'ssl' | 'starttls' | 'none' | ''" in src
+
+
+def test_backend_default_config_keeps_security_empty_for_port_inference():
+    """默认值必须留空：写死 'ssl' 会让 587/25 端口的存量用户从可用变成必然失败。"""
+    src = _read("app/services/notification_service.py")
+    assert '"smtp_security": ""' in src
+
+
+# --------------------------------------------------------------------------- #
 # Task 18: 邮箱参与第三方用户同步
 # --------------------------------------------------------------------------- #
 def test_user_sync_field_map_includes_email():
