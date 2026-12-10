@@ -89,7 +89,7 @@ check("personal-skills 无说明", systemDirHintFor(dir("personal-skills"), ROOT
 check("空 root", systemDirHintFor(dir("sessions"), ""), "");
 check("空 item", systemDirHintFor(null, ROOT_DIR), "");
 // 6) 映射稳定：键集合固定，防止以后被悄悄删掉
-const EXPECTED_KEYS = ["docs", "export", "generated", "sandbox", "scratch", "sessions", "skills", "uploads"];
+const EXPECTED_KEYS = ["docs", "export", "generated", "projects", "sandbox", "scratch", "sessions", "skills", "uploads"];
 check("映射键集合", Object.keys(WORKSPACE_SYSTEM_DIR_HINTS).sort().join(","), EXPECTED_KEYS.join(","));
 
 fs.rmSync(tmpDir, { recursive: true, force: true });

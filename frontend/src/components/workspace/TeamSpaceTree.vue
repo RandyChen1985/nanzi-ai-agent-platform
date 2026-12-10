@@ -469,6 +469,9 @@ const mineLinks = computed<TreeLink[]>(() => {
   return [
     { key: 'home', label: '我的目录', icon: 'folder', path: root },
     { key: 'docs', label: '我的文档', icon: 'document', path: `${root}/docs` },
+    // 与收起态 railShortcuts、顶部 quickNavLinks 保持一致：三处都要有「我的项目」，
+    // 否则收起时有公文包图标、展开后这一层就消失了。
+    { key: 'projects', label: '我的项目', icon: 'briefcase', path: `${root}/projects` },
     { key: 'uploads', label: '上传目录', icon: 'upload', path: `${root}/uploads` },
     { key: 'trash', label: '回收站', icon: 'trash', path: `${root}/.trash` },
   ]

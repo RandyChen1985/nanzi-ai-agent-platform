@@ -77,3 +77,58 @@ def test_page_renders_hint_in_all_three_views():
     assert "const sysDirHint = (item: FsItem) => systemDirHintFor(item, userWorkspaceRoot.value)" in text
     # 桌面表格 / 移动端文件流 / 卡片视图三处都要接
     assert text.count("sysDirHint(item)") >= 5, "三处视图都要挂上说明（含 title）"
+
+
+def test_projects_dir_is_consistent_across_layers():
+    """`projects/` 是一个「跨层」目录：任何一层漏掉都会让入口点进去报错或丢保护。
+
+    它同时出现在：AI 目录清单、会话提示词、后端根级保留名单（不可删改）、
+    list 端点补建（首次点入口时建目录）、前端保护名单与系统目录说明。
+    """
+    root = ROOT
+    backend_reserved = (root / "app/utils/fs_access.py").read_text(encoding="utf-8")
+    assert '"projects"' in backend_reserved, "后端根级保留名单缺 projects"
+
+    fs_endpoint = (root / "app/api/v1/endpoints/fs.py").read_text(encoding="utf-8")
+    assert "get_user_projects_dir(user_info)" in fs_endpoint, "list 端点缺 projects 补建"
+
+    catalog = (root / "app/services/ai/tools/resource_catalog_tools.py").read_text(encoding="utf-8")
+    assert '"directory_name": "projects"' in catalog, "AI 目录清单缺 projects"
+
+    prompts = (root / "app/services/ai/agent_prompts.py").read_text(encoding="utf-8")
+    assert "项目目录" in prompts, "会话提示词缺项目目录说明"
+
+    front_protected = (root / "frontend/src/utils/workspacePath.ts").read_text(encoding="utf-8")
+    assert "'projects'," in front_protected, "前端保护名单缺 projects"
+
+    page = (root / "frontend/src/views/WorkspaceManage.vue").read_text(encoding="utf-8")
+    # 数据源两处都要有（顶部 quickNavLinks 供移动端「我的」面板、railShortcuts 供收起态）
+    assert page.count('ref: "mine/projects"') == 2, "railShortcuts 与 quickNavLinks 都要有「我的项目」"
+    # 桌面顶部胶囊要去掉与左栏重复的两项，否则同一入口出现两次
+    assert 'link.key !== "docs" && link.key !== "projects"' in page, (
+        "桌面 chips 未过滤掉「我的文档 / 我的项目」（左栏已经有了）"
+    )
+    assert 'v-for="link in desktopQuickNavLinks"' in page, "桌面 chips 应改用过滤后的列表"
+
+    # 「我的目录/我的文档/上传目录」这类入口全仓共四处，每个都要有 projects：
+    #   ① 工作空间页收起态 rail  ② 工作空间页顶部 chips（都在 WorkspaceManage.vue）
+    #   ③ 工作空间页展开态左栏（TeamSpaceTree.vue，用 path）
+    #   ④ 聊天抽屉「快捷」面板（WorkspaceBrowserDrawer.vue，用 markRaw 图标）
+    # 漏一处就会出现「这里有一套入口、那里没有」的缺项（第 ④ 处就漏过一次）。
+    tree = (root / "frontend/src/components/workspace/TeamSpaceTree.vue").read_text(encoding="utf-8")
+    assert "label: '我的项目'" in tree and "path: `${root}/projects`" in tree, (
+        "展开态左栏缺「我的项目」，会出现「收起时有、展开后消失」"
+    )
+    drawer = (root / "frontend/src/components/embed/WorkspaceBrowserDrawer.vue").read_text(encoding="utf-8")
+    assert "label: '我的项目'" in drawer and "/projects`" in drawer, (
+        "聊天抽屉「快捷」面板缺「我的项目」"
+    )
+
+    # 「AI 写权限没被收紧」要按行为断言，不能只查清单里的 permission 字符串
+    from app.utils.fs_access import is_runtime_path_writable
+
+    for name in ("projects", "generated", "export", "sandbox", "docs"):
+        assert is_runtime_path_writable(
+            f"{root}/data/agent_workspaces/probe__1/{name}/x.md",
+            {"user_id": 1, "user_name": "probe", "role": "user"},
+        ) is True, f"{name} 不应被 AI 写权限拦下"

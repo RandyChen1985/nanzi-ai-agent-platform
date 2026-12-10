@@ -529,3 +529,109 @@ async def test_list_accessible_directories_ssh_skills_use_configured_workdir():
     assert "/srv/agent/skills" in guideline
     assert "平铺" in guideline
     assert ".seed" not in guideline
+
+
+@pytest.mark.asyncio
+async def test_projects_directory_is_listed_alongside_docs():
+    """`projects/` 与 `docs/` 并列：同为跨会话可写，但装的是成套工程。
+
+    两者语义必须分开写清楚，否则模型会在「报告该放哪个目录」上摇摆：
+    docs/ 装单份交付物（报告/表格/PDF），projects/ 装需要整体保留、内部相互引用
+    的多文件工程（源码/配置/资源）。
+    """
+    import os as _os
+
+    mock_ctx = SimpleNamespace(
+        user_id=303,
+        is_admin=False,
+        conversation_id="conv-proj",
+        user_dimensions={"username": "wangwu"},
+    )
+
+    with (
+        patch("app.services.ai.tools.resource_catalog_tools.get_current_agent_context", return_value=mock_ctx),
+        patch("app.services.config_service.ConfigService.get", AsyncMock(return_value="local")),
+    ):
+        raw = await list_accessible_directories.ainvoke({})
+        data = json.loads(raw)
+
+    subdirs = {d["directory_name"]: d for d in data["user_workspace"]["subdirectories"]}
+    assert "projects" in subdirs, "projects 必须出现在目录清单里"
+    project = subdirs["projects"]
+    assert project["permission"] == "read_write"
+    assert project["category"] == "user_projects"
+    assert project["backend_service_path"].endswith("/projects")
+    assert project["paths"]["file_tools"] == "projects"
+    # 与 docs 同级：同一个用户工作区根下
+    assert _os.path.dirname(project["backend_service_path"]) == _os.path.dirname(
+        subdirs["docs"]["backend_service_path"]
+    )
+    # 使用规范里点明两者不互相替代
+    assert any("projects/" in line and "docs/" in line for line in data["usage_guidelines"])
+
+
+@pytest.mark.asyncio
+async def test_projects_directory_maps_into_docker_sandbox():
+    """Docker 沙箱下 projects/ 随工作区根一起挂载，容器内是 /workspace/projects。"""
+    mock_ctx = SimpleNamespace(
+        user_id=404,
+        is_admin=False,
+        conversation_id="conv:proj",
+        user_dimensions={"user_name": "zhaoliu"},
+    )
+
+    with (
+        patch("app.services.ai.tools.resource_catalog_tools.get_current_agent_context", return_value=mock_ctx),
+        patch("app.services.config_service.ConfigService.get", AsyncMock(return_value="docker")),
+        patch("app.utils.fs_access.get_public_runtime_help_files", return_value=["/app/FAQ.md"]),
+        patch(
+            "app.services.ai.runtime.agentscope.workspace._resolve_docker_public_docs_source",
+            return_value="/data/host_nanzi/docs",
+        ),
+        patch.dict("os.environ", {"HOST_DATA_DIR": "/data/host_nanzi"}),
+    ):
+        raw = await list_accessible_directories.ainvoke({})
+        data = json.loads(raw)
+
+    subdirs = {d["directory_name"]: d for d in data["user_workspace"]["subdirectories"]}
+    assert subdirs["projects"]["container_sandbox_path"] == "/workspace/projects"
+    assert subdirs["projects"]["paths"]["bash"] == "/workspace/projects"
+
+
+@pytest.mark.asyncio
+async def test_platform_owned_dirs_are_listed_as_normal_writable_dirs():
+    """generated / export / sandbox 都要列出来，且权限与 docs 一样是 read_write。
+
+    它们是本人工作区下的普通目录：用户能读写、AI 也能读写。列出来的目的只是补
+    「认知」——以前 AI 完全不知道这些目录存在，被问「我刚生成的图在哪」只能瞎猜；
+    「该不该由 AI 直接写」靠 description 引导，不做强制拒绝（沙箱 Bash 本来也绕得过，
+    强制拒绝只会制造一条说不清的分层规则）。
+    """
+    mock_ctx = SimpleNamespace(
+        user_id=505,
+        is_admin=False,
+        conversation_id="conv-owned",
+        user_dimensions={"username": "sunqi"},
+    )
+
+    with (
+        patch("app.services.ai.tools.resource_catalog_tools.get_current_agent_context", return_value=mock_ctx),
+        patch("app.services.config_service.ConfigService.get", AsyncMock(return_value="local")),
+    ):
+        data = json.loads(await list_accessible_directories.ainvoke({}))
+
+    subdirs = {d["directory_name"]: d for d in data["user_workspace"]["subdirectories"]}
+    for name, category in (
+        ("generated", "platform_generated_artifacts"),
+        ("export", "data_export"),
+        ("sandbox", "sandbox_runtime"),
+    ):
+        assert name in subdirs, f"目录清单缺 {name}"
+        assert subdirs[name]["permission"] == "read_write", f"{name} 不应被降级为只读"
+        assert subdirs[name]["category"] == category
+
+    # generated 的说明要引导「交付物写 docs / 用 publish_generated_file」，而不是宣称只读
+    desc = subdirs["generated"]["description"]
+    assert "publish_generated_file" in desc and "docs/" in desc
+    # 使用规范也点明了这三个目录的来源
+    assert any("generated/" in line and "sandbox/" in line for line in data["usage_guidelines"])

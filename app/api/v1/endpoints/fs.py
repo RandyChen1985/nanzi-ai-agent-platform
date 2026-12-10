@@ -52,6 +52,7 @@ from app.utils.fs_access import (
     get_public_path_prefixes,
     get_team_root,
     get_user_docs_dir,
+    get_user_projects_dir,
     get_user_private_workspace_root,
     get_user_sessions_dir,
     get_user_uploads_dir,
@@ -1082,6 +1083,10 @@ async def list_files(
     docs_path = get_user_docs_dir(user_info)
     if docs_path and _same_path(target_path, docs_path):
         os.makedirs(docs_path, mode=0o700, exist_ok=True)
+    # 项目目录与 docs 同级：从左栏「我的项目」首次点进来时目录可能还没建
+    projects_path = get_user_projects_dir(user_info)
+    if projects_path and _same_path(target_path, projects_path):
+        os.makedirs(projects_path, mode=0o700, exist_ok=True)
     sessions_path = get_user_sessions_dir(user_info)
     if sessions_path and _same_path(target_path, sessions_path):
         os.makedirs(sessions_path, mode=0o700, exist_ok=True)

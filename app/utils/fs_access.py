@@ -15,7 +15,9 @@ logger = logging.getLogger(__name__)
 
 PUBLIC_DATA_SUBDIRS: tuple[str, ...] = ("branding", "skills", "docs")
 PUBLIC_RUNTIME_FILE_NAMES: tuple[str, ...] = ("FAQ.md", "README.md")
-USER_WORKSPACE_RESERVED_DIR_NAMES = frozenset({"docs", "uploads", "sandbox", ".trash", "skills", "sessions"})
+USER_WORKSPACE_RESERVED_DIR_NAMES = frozenset(
+    {"docs", "projects", "uploads", "sandbox", ".trash", "skills", "sessions"}
+)
 SESSION_DIR_NAME_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
     re.IGNORECASE,
@@ -217,6 +219,14 @@ def get_user_docs_dir(user_info: dict[str, Any] | None) -> str | None:
     if not private_root:
         return None
     return os.path.normpath(os.path.join(private_root, "docs"))
+
+
+def get_user_projects_dir(user_info: dict[str, Any] | None) -> str | None:
+    """用户项目目录：agent_workspaces/{user_key}/projects（成套工程，跨会话共享）。"""
+    private_root = get_user_private_workspace_root(user_info)
+    if not private_root:
+        return None
+    return os.path.normpath(os.path.join(private_root, "projects"))
 
 
 def get_user_sessions_dir(user_info: dict[str, Any] | None) -> str | None:

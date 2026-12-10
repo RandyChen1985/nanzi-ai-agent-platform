@@ -697,6 +697,7 @@ async def list_accessible_directories() -> str:
             get_user_uploads_dir,
             get_user_docs_dir,
             get_user_sessions_dir,
+            get_user_projects_dir,
             get_user_sandbox_dir,
             get_user_private_workspace_root,
             get_public_runtime_help_files,
@@ -918,7 +919,15 @@ async def list_accessible_directories() -> str:
 
         # 用户私有目录详细路径
         docs_service_path = os.path.join(user_host_workspace, "docs")
+        projects_service_path = get_user_projects_dir(user_info) or os.path.join(
+            user_host_workspace, "projects"
+        )
         uploads_service_path = os.path.join(user_host_workspace, "uploads")
+        generated_service_path = os.path.join(user_host_workspace, "generated")
+        export_service_path = os.path.join(user_host_workspace, "export")
+        sandbox_service_path = get_user_sandbox_dir(user_info) or os.path.join(
+            user_host_workspace, "sandbox"
+        )
         skills_service_path = os.path.join(user_host_workspace, "skills")
         trash_service_path = os.path.join(user_host_workspace, ".trash")
 
@@ -941,7 +950,40 @@ async def list_accessible_directories() -> str:
                 "category": "user_persistent_docs",
                 "description": "用户专属持久化文档库。跨会话共享，AI 生成的最终分析报告、Markdown、Excel、PDF、图表及长久保存文件请默认保存在此目录。",
                 "recommended_for": ["AI 产物落盘", "生成报告", "导出表格与文档", "跨会话复用文件"],
-            }
+            },
+            # 项目目录：与 docs/ 并列的第二个「跨会话可写」根，但语义不同——
+            # docs/ 装**单份交付物**（报告/表格/导出），projects/ 装**成套工程**
+            # （源码、配置、资源需要保持相对路径关系的多文件项目）。
+            # 私有根下的任意子目录本来就可写（见 fs_access.is_runtime_path_writable），
+            # 沙箱也随整个工作区根一起挂载，所以这里只是把既有能力告诉模型，
+            # 不需要新增挂载、白名单或权限分支。
+            {
+                "directory_name": "projects",
+                "container_sandbox_path": (
+                    _workspace_container_path("projects") if is_sandbox else projects_service_path
+                ),
+                "backend_service_path": projects_service_path,
+                "paths": _tool_paths(
+                    container_path=_workspace_container_path("projects"),
+                    backend_path=projects_service_path,
+                    file_tool_path="projects",
+                ),
+                "path_namespace": _path_namespace(
+                    _workspace_container_path("projects"),
+                ),
+                "permission": "read_write",
+                "category": "user_projects",
+                "description": (
+                    "用户项目管理目录。用于需要**整体保留**的多文件工程：代码项目、"
+                    "含源码/配置/资源且相互引用必须保持目录结构的成套资料。"
+                    "单份报告、表格、PDF 等交付物仍写入 docs/；本目录与 docs/ 同为跨会话共享、可写。"
+                ),
+                "recommended_for": [
+                    "多文件代码项目",
+                    "工程目录（源码 / 配置 / 资源成套）",
+                    "需要整体保留与迭代的项目资料",
+                ],
+            },
         ]
 
         if conversation_id:
@@ -1053,6 +1095,82 @@ async def list_accessible_directories() -> str:
                     )
                 ),
                 "recommended_for": ["个人自定义技能", "执行个人技能自带脚本"],
+            },
+            # 下面三个由**平台或工具**负责写入，但都是本人工作区内的普通目录：
+            # 权限与 docs/ 一样是 read_write（用户能读写、AI 也能读写）。
+            # 列出来只为补「认知」——AI 以前完全不知道它们存在，被问「我刚生成的图在哪」
+            # 只能瞎猜路径；是否该由 AI 直接写，用 description 引导而不是强制拒绝。
+            {
+                "directory_name": "generated",
+                "container_sandbox_path": (
+                    _workspace_container_path("generated") if is_sandbox else generated_service_path
+                ),
+                "backend_service_path": generated_service_path,
+                "paths": _tool_paths(
+                    container_path=_workspace_container_path("generated"),
+                    backend_path=generated_service_path,
+                    file_tool_path="generated",
+                ),
+                "path_namespace": _path_namespace(
+                    _workspace_container_path("generated"),
+                ),
+                "permission": "read_write",
+                "category": "platform_generated_artifacts",
+                "description": (
+                    "平台自动生成产物的目录（文生图、图表等）：平台生成后写入此处并登记为"
+                    "可下载产物。给用户的交付文件仍写入 docs/，或先用工具产出文件再调用 "
+                    "publish_generated_file 登记下载地址——直接写这里只会得到「磁盘上有、"
+                    "产物列表里没有」的文件。"
+                ),
+                "recommended_for": ["查看与复用已生成的图片 / 图表", "确认近期产物文件名"],
+            },
+            {
+                "directory_name": "export",
+                "container_sandbox_path": (
+                    _workspace_container_path("export") if is_sandbox else export_service_path
+                ),
+                "backend_service_path": export_service_path,
+                "paths": _tool_paths(
+                    container_path=_workspace_container_path("export"),
+                    backend_path=export_service_path,
+                    file_tool_path="export",
+                ),
+                "path_namespace": _path_namespace(
+                    _workspace_container_path("export"),
+                ),
+                "permission": "read_write",
+                "category": "data_export",
+                "description": (
+                    "数据导出结果的目录：在工作空间页或对话里点「导出」后由平台写入"
+                    "（文件名带 trace_id）。需要导出请走平台的导出入口；本目录里的历史"
+                    "导出可直接读取与复用。"
+                ),
+                "recommended_for": ["查看已导出的表与查询结果"],
+            },
+            {
+                "directory_name": "sandbox",
+                "container_sandbox_path": (
+                    _workspace_container_path("sandbox") if is_sandbox else sandbox_service_path
+                ),
+                "backend_service_path": sandbox_service_path,
+                "paths": _tool_paths(
+                    container_path=_workspace_container_path("sandbox"),
+                    backend_path=sandbox_service_path,
+                    file_tool_path="sandbox",
+                ),
+                "path_namespace": _path_namespace(
+                    _workspace_container_path("sandbox"),
+                ),
+                "permission": "read_write",
+                "category": "sandbox_runtime",
+                "description": (
+                    "沙箱运行时目录，主要放 SQLite 临时演算库 sess_<id>.db（数据分析的中间库，"
+                    "属过程文件、可清理）。当前 docker/k8s 采用「容器私有 tmpfs + 逐技能只读直挂」的"
+                    "零复制模式，技能**不再**复制到这里；但 e2b 云沙箱（seed 布局）以及从旧版本升级"
+                    "上来的工作区里，可能还留着 skills*/、.seed/ 等技能副本目录——模型无法区分"
+                    "「运行中」与「历史残留」，所以清理时**只针对 sess_*.db**，看到其它子目录一律不要动。"
+                ),
+                "recommended_for": ["定位与清理 SQLite 临时演算库 sess_<id>.db"],
             },
             {
                 "directory_name": ".trash",
@@ -1348,7 +1466,7 @@ async def list_accessible_directories() -> str:
                     (
                         f"1. 在沙箱环境（{effective_policy}）下执行 Bash 命令或 Python 脚本时，请使用 paths.bash"
                         f"（以 {sandbox_root} 开头），禁止直接把宿主机 backend_service_path（/app/data/...）传给沙箱 Bash；"
-                        f"本人工作区内的 {sandbox_root}/uploads、{sandbox_root}/docs、{sandbox_root}/sessions/... "
+                        f"本人工作区内的 {sandbox_root}/uploads、{sandbox_root}/docs、{sandbox_root}/projects、{sandbox_root}/sessions/... "
                         "已全工具打通，可直接用于 Read/Write/Edit/Glob/Grep、Word/Excel、read_image、edit_image、"
                         "browser_upload、send_email 附件及 publish_generated_file（文件工具亦支持 paths.file_tools 相对路径）；"
                         "但 /tmp 等容器专属路径及未挂载的公共目录不可交给宿主机文件工具；"
@@ -1361,7 +1479,9 @@ async def list_accessible_directories() -> str:
                     else "1. 当前为 local 执行策略：Bash 与 Read/Write/Edit/Glob/Grep 使用同一套后端真实路径"
                     "（见各目录的 paths.bash / paths.file_tools），不存在 /workspace 容器命名空间；"
                 ),
-                "2. 生成给用户的分析报告、导出的 Excel/PDF 或需长期保存的文件，请统一写入 docs/ 目录；",
+                "2. 生成给用户的分析报告、导出的 Excel/PDF 或需长期保存的文件，请统一写入 docs/ 目录；"
+                "只有需要**成套保存、内部相互引用**的工程（代码项目、含源码/配置/资源的项目资料）才用 projects/，"
+                "两者不会互相替代：单份交付物放 docs/，多文件工程放 projects/；",
                 "3. 当前会话的临时计算脚本、中间缓存请写入 sessions/{conversation_id}/ 目录；",
                 "4. 公共技能库 skills/ 和 branding/ 为只读空间，禁止尝试写入；",
                 (
@@ -1415,6 +1535,14 @@ async def list_accessible_directories() -> str:
                 )
                 if is_sandbox
                 else f"7. 注意两份 skills 的区别：public_directories.skills 就是平台公共技能库本身（paths.bash 与 paths.file_tools 同值，均为后端真实路径 {global_skills_service_path}），每个技能一个平铺子目录（<skill_id>/SKILL.md），没有容器路径命名空间也没有沙箱专属的隐藏技能目录布局；个人技能（category=user_personal_skills）源目录在本人工作区的 skills/ 下；技能文本一律用 read_skill_instruction(skill_id) 读取，只有需要执行技能自带脚本时才用 Bash 进入技能目录；写入技能文件请用宿主文件工具（paths.file_tools）。",
+                # 放在**列表最末**（第 7 条是条件表达式拼出来的最后一项）：
+                # 插在 8 与 7 之间会让输出编号变成 8→9→7。
+                "9. generated/（平台生成的图片与图表）、export/（平台导出结果）、sandbox/（沙箱运行时目录）"
+                "虽然同为可读写目录，但由平台或工具写入：交付物仍写 docs/，或先产出文件再调 "
+                "publish_generated_file 登记下载地址——直接往 generated/ 写只会得到"
+                "「磁盘上有、产物列表里没有」的文件。这三个目录里的既有文件可正常读取复用；"
+                "**但 sandbox/ 下只有 sess_*.db 可以清理**（技能在当前直挂模式下不再复制到这里；"
+                "若看到 skills*/、.seed/ 等残留目录，一律不要动）。",
             ],
         }
 

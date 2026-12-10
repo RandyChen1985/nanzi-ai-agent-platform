@@ -147,6 +147,8 @@ export function buildWorkspaceBreadcrumbs(
 /** 根目录级别的系统保留名（平台 data 根与用户私有根直接子目录）。 */
 export const WORKSPACE_ROOT_PROTECTED_NAMES = new Set([
   'docs',
+  // 项目目录与 docs 同级：同属「根级系统目录」，不允许在这里被改名或删除
+  'projects',
   'skills',
   'branding',
   'agent_workspaces',
