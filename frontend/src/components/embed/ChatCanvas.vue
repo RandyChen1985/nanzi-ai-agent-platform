@@ -624,7 +624,7 @@ const isCsvEditable = computed(
   () => isCsvContent.value && canSaveWorkspaceFile.value,
 );
 
-/** 顶部「效果预览 / 源代码」切换条是否显示（CSV 仅在可编辑时才出现）。 */
+/** 顶部「预览 / 源码」切换条是否显示（CSV 仅在可编辑时才出现）。 */
 const showViewSwitcher = computed(
   () =>
     isHtmlContent.value
@@ -1710,7 +1710,7 @@ const overlayBackdropClass = computed(() =>
       </div>
 
       <!-- HTML / Markdown Preview/Code Tabs Selector
-           布局：视图切换（效果预览 / 源代码）靠左，字号 / 行宽与保存靠右。
+           布局：视图切换（预览 / 源码）靠左，字号 / 行宽与保存靠右。
            早先是「页签居中 + 缩放绝对定位到右侧」，中间留白随窗口宽度漂移，
            页签看起来忽左忽右；改成两端对齐后位置稳定。 -->
       <div v-if="showViewSwitcher" class="px-3 sm:px-4 py-2 border-b border-gray-100/50 dark:border-gray-700/50 bg-slate-50/50 dark:bg-gray-900/10 flex-shrink-0 flex flex-wrap items-center justify-between gap-2">
@@ -1723,7 +1723,7 @@ const overlayBackdropClass = computed(() =>
               : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'"
           >
             <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
-            <span>效果预览</span>
+            <span>预览</span>
           </button>
           <button
             @click="activeTab = 'code'"
@@ -1733,11 +1733,11 @@ const overlayBackdropClass = computed(() =>
               : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'"
           >
             <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"/></svg>
-            <span>源代码</span>
+            <span>源码</span>
           </button>
         </div>
         <div class="ml-auto flex shrink-0 items-center gap-2">
-          <!-- 比「源代码」页签更直白的入口：预览态右侧一个「编辑」按钮。
+          <!-- 比「源码」页签更直白的入口：预览态右侧一个「编辑」按钮。
                页签文案保持不变——对 .txt/.json 来说是「看源码」，对 .md/.csv 才是「改内容」，
                统一改叫「编辑」会误导看源码的人；按钮只负责把人送到编辑态。 -->
           <button
