@@ -18,12 +18,18 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.v1.endpoints import fs as fs_module
+from app.utils import fs_access
 
 
 @pytest.fixture
 def team_parent(monkeypatch):
-    """把 `is_team_fs_path` 钉成 True：本用例只测命名规则，不搭真实团队空间。"""
-    monkeypatch.setattr(fs_module, "is_team_fs_path", lambda _path: True)
+    """把 `is_team_fs_path` 钉成 True：本用例只测命名规则，不搭真实团队空间。
+
+    保留名判定已下沉到 `app/utils/fs_access.py`（HTTP 上传/复制与 AI 工具共用），
+    所以补丁要打在 `fs_access` 上；endpoint 里的 `_assert_not_reserved_team_entry_name`
+    只是同一个函数的别名。
+    """
+    monkeypatch.setattr(fs_access, "is_team_fs_path", lambda _path: True)
     return "/tmp/team-space/docs"
 
 
@@ -42,19 +48,19 @@ def team_parent(monkeypatch):
 )
 def test_reserved_name_rejected_even_with_directory_prefix(team_parent, name):
     with pytest.raises(HTTPException) as excinfo:
-        fs_module._assert_not_reserved_team_entry_name(team_parent, name)
+        fs_access.assert_not_reserved_team_entry_name(team_parent, name)
     assert excinfo.value.status_code == 400
 
 
 @pytest.mark.parametrize("name", ["versions", "trash", ".versions.zip", "a.md", "历史.versions.md", ""])
 def test_normal_names_pass(team_parent, name):
-    fs_module._assert_not_reserved_team_entry_name(team_parent, name)
+    fs_access.assert_not_reserved_team_entry_name(team_parent, name)
 
 
 def test_reserved_name_check_is_scoped_to_team_parents(monkeypatch):
     """私有工作区里叫 `.versions` 的文件只是个被列表隐藏的普通文件，不该被拦。"""
-    monkeypatch.setattr(fs_module, "is_team_fs_path", lambda _path: False)
-    fs_module._assert_not_reserved_team_entry_name("/tmp/private-workspace", ".versions")
+    monkeypatch.setattr(fs_access, "is_team_fs_path", lambda _path: False)
+    fs_access.assert_not_reserved_team_entry_name("/tmp/private-workspace", ".versions")
 
 
 def test_upload_passes_basename_to_reserved_check():

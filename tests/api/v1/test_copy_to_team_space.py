@@ -33,6 +33,21 @@ def _cleanup(slug: str) -> None:
     shutil.rmtree(os.path.join(get_team_root(), slug), ignore_errors=True)
 
 
+def _service_source() -> str:
+    """判权与复制口径的源码（用于源码级不变量断言）。
+
+    这段逻辑原先内联在 `copy_to_team_space` 端点里，现在沉到
+    `app/services/fs_team_copy_service.py` —— 因为 AI 工具 `copy_to_team_space` 复用
+    同一份实现。断言跟着搬到 service，**不要再断言端点的源码**：端点现在只是一层
+    ref 解析 + 调用 service 的壳，拿它当判权证据会变成空断言。
+    """
+    import inspect
+
+    from app.services import fs_team_copy_service
+
+    return inspect.getsource(fs_team_copy_service)
+
+
 def _user_info(slug: str, permission: str = "write", *, private_root: str) -> dict:
     return {
         "user_id": "1",
@@ -62,11 +77,7 @@ def test_source_must_be_inside_private_workspace(tmp_path):
 
     允许从公共目录往团队空间灌文件，等于绕开「公共=只读」这个不变量。
     """
-    import inspect
-
-    from app.api.v1.endpoints import fs as fs_module
-
-    source = inspect.getsource(fs_module.copy_to_team_space)
+    source = _service_source()
     assert "get_user_private_workspace_root" in source
     # 必须显式做「源在私有根下」的前缀判定，而不是只靠 assert_path_allowed
     assert "startswith(private_norm + os.sep)" in source
@@ -79,22 +90,14 @@ def test_target_requires_write_permission_not_visibility():
     `is_team_path_allowed` 是「可进入」语义、祖先目录放行；拿它当写门槛，
     只被授权了某个子目录的成员就能把文件灌到空间根。
     """
-    import inspect
-
-    from app.api.v1.endpoints import fs as fs_module
-
-    source = inspect.getsource(fs_module.copy_to_team_space)
-    assert 'team_path_permission(target_dir, user_info) != "write"' in source
+    source = _service_source()
+    assert 'team_path_permission(target_norm, user_info) != "write"' in source
     assert "is_team_path_allowed" not in source
 
 
 def test_copy_never_moves_the_source():
     """只复制不移动：源是他自己的"保险箱"，不该被一次共享动作清空。"""
-    import inspect
-
-    from app.api.v1.endpoints import fs as fs_module
-
-    source = inspect.getsource(fs_module.copy_to_team_space)
+    source = _service_source()
     assert "shutil.move" not in source
     assert "os.remove(source" not in source
     assert "shutil.rmtree(source" not in source
@@ -102,11 +105,7 @@ def test_copy_never_moves_the_source():
 
 def test_directory_conflict_is_rejected_not_merged():
     """目标已有同名目录 → 409，而不是静默合并进去。"""
-    import inspect
-
-    from app.api.v1.endpoints import fs as fs_module
-
-    source = inspect.getsource(fs_module.copy_to_team_space)
+    source = _service_source()
     assert "目标目录已存在同名" in source
     assert "status_code=409" in source
     # 新建必须是非 exist_ok 的，否则并发下会静默并进别人刚建的目录
@@ -115,33 +114,21 @@ def test_directory_conflict_is_rejected_not_merged():
 
 def test_trash_and_versions_are_excluded_both_ways():
     """回收站内容不能被一步共享；也不能把文件灌进回收站或历史副本目录。"""
-    import inspect
-
-    from app.api.v1.endpoints import fs as fs_module
-
-    source = inspect.getsource(fs_module.copy_to_team_space)
+    source = _service_source()
     assert "回收站内的条目不能复制到团队空间" in source
-    assert "is_versions_path(target_dir)" in source
+    assert "is_versions_path(target_norm)" in source
     assert "不能复制到团队空间的回收站或历史副本目录" in source
 
 
 def test_partial_directory_copy_is_cleaned_up():
     """限额中断时不能留下半个目录——用户会以为复制成功了。"""
-    import inspect
-
-    from app.api.v1.endpoints import fs as fs_module
-
-    source = inspect.getsource(fs_module.copy_to_team_space)
+    source = _service_source()
     assert source.count("shutil.rmtree(destination, ignore_errors=True)") >= 2
 
 
 def test_dot_prefixed_dirs_are_skipped_in_recursion():
     """递归复制时跳过点开头目录（`.trash`、会话内部目录）。"""
-    import inspect
-
-    from app.api.v1.endpoints import fs as fs_module
-
-    source = inspect.getsource(fs_module.copy_to_team_space)
+    source = _service_source()
     assert 'if not name.startswith(".")' in source
     assert 'if name.startswith(".")' in source
 
@@ -154,11 +141,7 @@ def test_symlinks_are_skipped_in_recursion():
     正文就被拷成团队空间的**普通文件**，全体成员都能下载。目录侧的软链同样跳过，
     免得被 makedirs 建出一个语义上「复制成功」的空目录。
     """
-    import inspect
-
-    from app.api.v1.endpoints import fs as fs_module
-
-    source = inspect.getsource(fs_module.copy_to_team_space)
+    source = _service_source()
     assert "if os.path.islink(src_file):" in source, "目录复制必须跳过软链文件"
     assert "os.path.islink(os.path.join(root, name))" in source, "递归时必须剔除软链目录"
 

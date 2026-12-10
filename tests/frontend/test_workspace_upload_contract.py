@@ -163,7 +163,8 @@ def test_backend_streams_chunks_and_reads_limit_from_config():
     assert "while True:" in source and "await file.read(UPLOAD_CHUNK_BYTES)" in source
     # 一次性读满整个文件的老实现必须消失
     assert "await file.read(MAX_UPLOAD_BYTES + 1)" not in source
-    assert "WORKSPACE_UPLOAD_MAX_MB" in source, "上传上限未接入配置"
+    # 上限读取已下沉到核心层（工作区写入与「复制到团队空间」共用一份），断言跟着搬
+    assert "WORKSPACE_UPLOAD_MAX_MB" in _source("app/core/upload_limits.py"), "上传上限未接入配置"
     assert "413" in source, "超限应返回 413（413 语义为载荷过大），而非笼统的 400"
     # 超限即中止并清理半截文件
     assert "os.remove(target)" in source, "超限/失败未清理半截文件"

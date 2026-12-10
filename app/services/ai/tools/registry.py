@@ -89,6 +89,7 @@ from app.services.ai.tools.browser_tools import (
 )
 from app.services.ai.tools.excel_document_tool import excel_document_read, excel_document_write
 from app.services.ai.tools.word_document_tool import word_document_read, word_document_write
+from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
 from app.services.ai.tools.generated_file_tool import publish_generated_file
 from app.models.tool import SysApiTool
 from app.models.script_tool import SysScriptTool
@@ -165,11 +166,18 @@ AGENTSCOPE_BUILTIN_TOOL_ALIASES: Dict[str, str] = {
     "Glob": "Glob",
 }
 
-OFFICE_TOOL_PERMISSION_SCOPES = {
+#: 需要显式声明权限档位的工具（``read`` 自动放行 / ``ask`` 要用户确认）。
+#:
+#: 名字沿用 ``OFFICE_`` 是因为最初只有 Office 读写工具；现在它承载所有「静态工具」的
+#: 档位覆盖，新加写类工具一律在这里登记，不要指望 `_infer_native_permission_scope`
+#: 猜对——默认值是 ``ask``，但静默依赖默认值会让「这条为什么弹确认框」变成考古。
+TOOL_PERMISSION_SCOPE_OVERRIDES = {
     "excel_document_read": "read",
     "excel_document_write": "ask",
     "word_document_read": "read",
     "word_document_write": "ask",
+    # 把本人工作区的目录整体推进团队空间：影响全团队可见范围，必须人工确认。
+    "copy_to_team_space": "ask",
 }
 
 # Tool capability metadata. Grounding policy consumes abstract evidence types only;
@@ -467,6 +475,7 @@ class ToolRegistry:
         "excel_document_write": excel_document_write,
         "word_document_read": word_document_read,
         "word_document_write": word_document_write,
+        "copy_to_team_space": copy_to_team_space,
         "publish_generated_file": publish_generated_file,
     }
 
@@ -757,7 +766,7 @@ class ToolRegistry:
 
         if name in cls._registry:
             tool = cls._registry[name]
-            perm_scope = OFFICE_TOOL_PERMISSION_SCOPES.get(name)
+            perm_scope = TOOL_PERMISSION_SCOPE_OVERRIDES.get(name)
             spec = runtime_tool_spec_from_legacy_tool(
                 tool,
                 source_type="static",

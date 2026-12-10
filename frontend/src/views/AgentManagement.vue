@@ -2321,6 +2321,11 @@ const availableTools: Array<{ name: string; description: string; isSystem: boole
     isSystem: true,
   },
   {
+    name: "copy_to_team_space",
+    description: "把本人工作区的文件/目录复制进团队空间（需目标目录可写，调用前会请用户确认）",
+    isSystem: true,
+  },
+  {
     name: "read_file",
     description: "AgentScope Read：按行读取文件内容，运行时替代旧 read_file",
     isSystem: true,

@@ -197,6 +197,7 @@ BUILTIN_TOOL_DESCRIPTIONS: dict[str, str] = {
     # 文档与看板
     "word_document_read": "读取 Word 文档内容",
     "word_document_write": "生成或修改 Word 文档",
+    "copy_to_team_space": "把本人工作区的文件/目录复制进团队空间",
     "update_dashboard_context": "更新看板/仪表盘上下文",
 }
 

@@ -1010,3 +1010,25 @@ async def test_effective_prompt_tool_names_keep_delegation_tool_on_receipt_even_
     assert "sub_agent_call" in names, (
         "提问回执轮即便被判为 reuse，也不能把委派工具从提示词清单里删掉"
     )
+
+
+def test_team_copy_guidance_only_when_tool_is_bound():
+    """`copy_to_team_space` 的用法只在工具真绑定时出现。
+
+    这段指引原先被塞进 `_PLATFORM_FILE_PATH_ANTI_BLIND_GUESS_RULES`——那条只要绑了任一
+    文件工具就会注入。于是「绑了 Write 但没绑复制工具」的智能体会读到「用 copy_to_team_space」，
+    然后去调一个不存在的工具。提示词里出现的工具必须在清单里，这是平台一贯口径。
+    """
+    with_tool = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        agent_config=SimpleNamespace(tools=["Bash", "Write", "copy_to_team_space"]),
+    )
+    without_tool = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        agent_config=SimpleNamespace(tools=["Bash", "Write"]),
+    )
+
+    assert "copy_to_team_space" in with_tool
+    assert "整目录进团队空间" in with_tool
+    assert "copy_to_team_space" not in without_tool
+    assert "整目录进团队空间" not in without_tool

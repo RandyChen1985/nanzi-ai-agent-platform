@@ -95,6 +95,7 @@ _WORKSPACE_ACTION_TOOLS = frozenset({
     "publish_generated_file",
     "excel_document_write",
     "word_document_write",
+    "copy_to_team_space",
 })
 
 
