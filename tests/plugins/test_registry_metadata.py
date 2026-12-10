@@ -25,3 +25,5 @@ def test_list_plugin_metas_includes_ecology10_capabilities():
     assert "/api/workflow/core/paService/v1/submitRequest" in paths
     assert "/workflow/v2/classify" in paths
     assert "/api/workflow/pathdef/openapi/getNodeInfoByCondition" in paths
+    assert "/api/workflow/list/paService/v1/getProcessedWorkflowRequestList" in paths
+    assert "/api/workflow/list/paService/v1/getProcessedWorkflowRequestCount" in paths
