@@ -1,0 +1,838 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="交互原型" />
+  <meta name="prototype-summary" content="MCP 服务「其他 HEADER」每行改为「值来源下拉 + 值内容」的组合控件：来源切换、插入上下文属性、清空、解绑、删除全部收进下拉，不再平铺一排图标；解绑会还原切换前暂存的值。" />
+  <title>MCP 服务 Header · 值来源下拉与清除</title>
+  <style>
+    :root {
+      --bg: #f3f4f6; --surface: #fff; --surface-subtle: #f9fafb; --border: #e5e7eb;
+      --text: #111827; --text-secondary: #374151; --text-muted: #6b7280; --text-faint: #9ca3af;
+      --primary: #2563eb; --primary-dark: #1d4ed8; --primary-soft: #eff6ff; --primary-border: #bfdbfe;
+      --emerald: #059669; --emerald-soft: #ecfdf5; --emerald-border: #a7f3d0;
+      --violet: #7c3aed; --violet-soft: #f5f3ff; --violet-border: #ddd6fe;
+      --amber: #d97706; --amber-soft: #fffbeb; --amber-border: #fde68a;
+      --rose: #dc2626; --rose-soft: #fef2f2; --rose-border: #fecaca;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --shadow-sm: 0 1px 2px rgba(15,23,42,.05);
+      --shadow-lg: 0 20px 45px rgba(15,23,42,.16);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin:0; padding:0; font-family:var(--font-sans); background:var(--bg); color:var(--text); -webkit-font-smoothing:antialiased; }
+    button, input { font-family: inherit; }
+    code { font-family: var(--font-mono); }
+
+    .proto-bar {
+      position: sticky; top: 0; z-index: 80; background: rgba(15,23,42,.96); backdrop-filter: blur(10px);
+      color: #e2e8f0; padding: 10px 18px; border-bottom: 1px solid rgba(148,163,184,.2);
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; font-size: 12px;
+    }
+    .proto-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; color: #fff; }
+    .proto-dot { width: 8px; height: 8px; border-radius: 999px; background: #22c55e; box-shadow: 0 0 0 3px rgba(34,197,94,.2); }
+    .proto-tag { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: rgba(148,163,184,.16); border: 1px solid rgba(148,163,184,.3); color: #cbd5e1; }
+    .proto-tag.warn { background: rgba(245,158,11,.16); border-color: rgba(245,158,11,.35); color: #fcd34d; }
+    .proto-group { display: flex; align-items: center; gap: 6px; }
+    .proto-group > span { color: #94a3b8; }
+    .proto-btn { padding: 5px 11px; border-radius: 7px; border: 1px solid rgba(148,163,184,.35); background: rgba(148,163,184,.1); color: #e2e8f0; font-size: 11px; font-weight: 600; cursor: pointer; }
+    .proto-btn:hover { background: rgba(148,163,184,.22); }
+    .proto-btn.active { background: #2563eb; border-color: #3b82f6; color: #fff; }
+
+    .wrap { max-width: 1520px; margin: 0 auto; padding: 22px 18px 60px; }
+    .layout { display: grid; grid-template-columns: minmax(560px, 680px) minmax(380px, 1fr); gap: 20px; align-items: start; }
+    @media (max-width: 1140px) { .layout { grid-template-columns: 1fr; } }
+
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-sm); }
+    .card-head { padding: 13px 18px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .card-title { font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 7px; }
+    .card-sub { font-size: 11px; color: var(--text-faint); }
+    .card-body { padding: 18px; }
+
+    .wizard-head { padding: 20px 22px 8px; }
+    .wizard-title { font-size: 20px; font-weight: 800; letter-spacing: -.01em; }
+    .wizard-lead { padding: 0 22px 14px; font-size: 12px; color: var(--text-muted); border-bottom: 1px solid #f1f5f9; }
+    .wizard-body { padding: 16px 22px 22px; }
+
+    .field-label { font-size: 11px; font-weight: 700; color: var(--text-secondary); margin-bottom: 6px; }
+    .text-input { width: 100%; padding: 9px 12px; border: 1px solid var(--border); border-radius: 9px; font-size: 12px; color: var(--text-secondary); background: #fff; outline: none; }
+    .field-hint { font-size: 10px; color: var(--text-faint); margin-top: 5px; line-height: 1.6; }
+    .divider { height: 1px; background: var(--border); margin: 18px 0; }
+    .sec-title { font-size: 13px; font-weight: 700; }
+
+    .sec-head-inline { display: flex; align-items: center; gap: 6px; }
+    .help-btn {
+      width: 16px; height: 16px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+      border-radius: 999px; border: 1px solid rgba(37,99,235,.25); background: none; color: var(--primary);
+      font-size: 10px; font-weight: 800; cursor: pointer; line-height: 1;
+    }
+    .help-btn:hover { background: var(--primary-soft); }
+
+    /* 帮助弹框 */
+    .help-mask {
+      position: fixed; inset: 0; z-index: 120; display: flex; align-items: center; justify-content: center;
+      background: rgba(15,23,42,.42); backdrop-filter: blur(2px); padding: 18px;
+    }
+    .help-mask[hidden] { display: none; }
+    .help-card {
+      width: 100%; max-width: 560px; max-height: 85vh; display: flex; flex-direction: column;
+      background: #fff; border-radius: 14px; box-shadow: var(--shadow-lg); padding: 18px 20px;
+    }
+    .help-card header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .help-card h4 { margin: 0; font-size: 15px; font-weight: 800; }
+    .help-card .close { border: 0; background: none; font-size: 20px; line-height: 1; color: var(--text-faint); cursor: pointer; }
+    .help-body { margin-top: 12px; min-height: 0; overflow-y: auto; font-size: 12.5px; line-height: 1.9; color: var(--text-secondary); white-space: pre-line; }
+    .help-card footer { margin-top: 16px; display: flex; justify-content: flex-end; }
+    .help-card footer button { padding: 7px 16px; border-radius: 8px; border: 0; background: var(--primary); color: #fff; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+
+    .header-list { background: var(--surface-subtle); border: 1px solid #f1f5f9; border-radius: 11px; padding: 12px; display: flex; flex-direction: column; gap: 9px; }
+
+    /* ── 行：名称 + 组合控件（来源下拉 + 值） + 删除 ── */
+    .hrow { display: flex; align-items: center; gap: 8px; }
+    .hname { width: 124px; flex-shrink: 0; padding: 7px 9px; border: 1px solid var(--border); border-radius: 7px; font-size: 11.5px; font-family: var(--font-mono); color: var(--text-secondary); background: #fff; outline: none; }
+    .hname:read-only { background: #f9fafb; color: var(--text-muted); }
+    .hname:focus { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(37,99,235,.12); }
+
+    .combo {
+      flex: 1; min-width: 0; display: flex; align-items: stretch;
+      /* 固定最小行高：三种来源的内容高度不同（输入框 ~29px、凭据只有一行文字） */
+      min-height: 32px;
+      border: 1px solid var(--border); border-radius: 7px; background: #fff; overflow: hidden;
+    }
+    .combo:focus-within { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(37,99,235,.12); }
+    .combo.is-ctx { border-color: var(--primary-border); }
+    .combo.is-cred { border-color: var(--emerald-border); }
+
+    .combo-src {
+      flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px;
+      padding: 0 8px; border: 0; border-right: 1px solid var(--border);
+      background: #f8fafc; color: var(--text-secondary);
+      font-size: 10px; font-weight: 800; cursor: pointer; white-space: nowrap;
+    }
+    .combo-src:hover { background: #eef2f7; }
+    .combo-src .caret { font-size: 8px; opacity: .6; }
+    .combo.is-ctx .combo-src { background: var(--primary-soft); color: var(--primary-dark); border-right-color: var(--primary-border); }
+    .combo.is-cred .combo-src { background: var(--emerald-soft); color: var(--emerald); border-right-color: var(--emerald-border); }
+
+    .combo-val { flex: 1; min-width: 0; display: flex; align-items: center; }
+    .combo-input { width: 100%; border: 0; padding: 7px 10px; font-size: 11.5px; color: var(--text-secondary); outline: none; background: transparent; }
+    .combo-input.mono { font-family: var(--font-mono); }
+    .combo-input::placeholder { color: #b6bfcc; }
+    .combo-text { padding: 7px 10px; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .combo-text.mono { font-family: var(--font-mono); }
+    .combo-text.ctx { color: var(--primary-dark); font-weight: 600; }
+    .combo-text.cred { color: var(--emerald); }
+    .combo-text .sub { color: #94a3b8; font-weight: 500; margin-left: 6px; font-family: var(--font-sans); }
+    .combo-text.masked { color: var(--text-faint); letter-spacing: .12em; }
+    .combo-text.empty { color: #b6bfcc; }
+
+    .row-del { flex-shrink: 0; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 7px; border: 1px solid var(--border); background: #fff; color: var(--text-faint); cursor: pointer; font-size: 12px; }
+    .row-del:hover { color: var(--rose); border-color: var(--rose-border); background: var(--rose-soft); }
+
+    .row-note {
+      font-size: 10px; color: var(--text-faint); margin: 3px 0 0 132px; line-height: 1.5;
+      /* 单行显示：折行会把行高撑开、与相邻行错位 */
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .row-note b { color: var(--primary-dark); }
+
+    .add-row { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700; color: var(--primary); background: none; border: 0; cursor: pointer; padding: 2px; }
+    .add-row:hover { text-decoration: underline; }
+
+    /* ── 下拉菜单 ── */
+    .menu {
+      position: fixed; z-index: 60; width: 268px; background: #fff; border: 1px solid var(--border);
+      border-radius: 11px; box-shadow: var(--shadow-lg); overflow: hidden; padding: 5px;
+    }
+    .menu-label { font-size: 9px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--text-faint); padding: 7px 8px 4px; }
+    .menu-item {
+      width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 8px; border: 0; border-radius: 7px;
+      background: none; cursor: pointer; text-align: left; font-size: 11.5px; color: var(--text-secondary);
+    }
+    .menu-item:hover { background: #f1f5f9; }
+    .menu-item.active { background: var(--primary-soft); color: var(--primary-dark); font-weight: 700; }
+    .menu-item .mark { width: 16px; flex-shrink: 0; font-size: 10px; text-align: center; white-space: nowrap; }
+    .menu-item .desc { margin-left: auto; font-size: 9.5px; color: var(--text-faint); }
+    .menu-item.danger { color: var(--rose); }
+    .menu-item.danger:hover { background: var(--rose-soft); }
+    .menu-item.disabled { color: #c2c9d4; cursor: not-allowed; }
+    .menu-item.disabled:hover { background: none; }
+    .menu-sep { height: 1px; background: #f1f5f9; margin: 4px 2px; }
+
+    /* ── 属性选择浮层 ── */
+    .picker { position: fixed; z-index: 70; width: 320px; background: #fff; border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-lg); overflow: hidden; }
+    .picker-head { padding: 9px 11px; border-bottom: 1px solid #f1f5f9; display: flex; align-items: center; justify-content: space-between; }
+    .picker-head strong { font-size: 11px; }
+    .picker-head .back { border: 0; background: none; color: var(--primary); font-size: 10.5px; font-weight: 700; cursor: pointer; }
+    .picker-list { max-height: 232px; overflow-y: auto; padding: 6px; }
+    .picker-group { font-size: 9px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--text-faint); padding: 6px 7px 4px; }
+    .picker-item { width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 0; border-radius: 7px; background: none; cursor: pointer; text-align: left; }
+    .picker-item:hover { background: var(--primary-soft); }
+    .picker-item .expr { font-family: var(--font-mono); font-size: 11px; color: var(--primary-dark); font-weight: 600; }
+    .picker-item .sample { margin-left: auto; font-size: 10px; color: var(--text-faint); max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* ── 确认气泡 ── */
+    .confirm-pop { position: fixed; z-index: 80; width: 300px; background: #fff; border: 1px solid var(--border); border-radius: 11px; box-shadow: var(--shadow-lg); padding: 12px; font-size: 11px; line-height: 1.6; }
+    .confirm-pop h5 { margin: 0 0 4px; font-size: 11.5px; }
+    .confirm-pop p { margin: 0 0 9px; color: var(--text-muted); }
+    .confirm-actions { display: flex; gap: 7px; justify-content: flex-end; }
+    .confirm-actions button { padding: 5px 10px; border-radius: 6px; font-size: 11px; font-weight: 700; cursor: pointer; border: 1px solid var(--border); background: #fff; color: var(--text-secondary); }
+    .confirm-actions .primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .confirm-actions .danger { background: var(--rose); border-color: var(--rose); color: #fff; }
+
+    .callout { display: flex; gap: 9px; border-radius: 10px; padding: 10px 12px; font-size: 11px; line-height: 1.65; }
+    .callout .ico { flex-shrink: 0; font-weight: 800; }
+    .callout.ok { background: var(--emerald-soft); border: 1px solid var(--emerald-border); color: #065f46; }
+    .callout.warn { background: var(--amber-soft); border: 1px solid var(--amber-border); color: #92400e; }
+    .callout code { background: rgba(255,255,255,.65); padding: 0 3px; border-radius: 3px; }
+
+    .preview-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    .preview-table th { text-align: left; font-size: 9px; letter-spacing: .05em; text-transform: uppercase; color: var(--text-faint); font-weight: 800; padding: 7px 8px; border-bottom: 1px solid var(--border); }
+    .preview-table td { padding: 8px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
+    .preview-table tr:last-child td { border-bottom: 0; }
+    .hval { font-family: var(--font-mono); font-size: 10.5px; word-break: break-all; }
+    .hval.masked { color: var(--text-faint); letter-spacing: .08em; }
+    .src { display: inline-block; font-size: 9px; font-weight: 800; padding: 1px 5px; border-radius: 4px; border: 1px solid transparent; white-space: nowrap; }
+    .src.manual { background: #f1f5f9; border-color: #e2e8f0; color: #475569; }
+    .src.ctx { background: var(--primary-soft); border-color: var(--primary-border); color: var(--primary-dark); }
+    .src.cred { background: var(--emerald-soft); border-color: var(--emerald-border); color: var(--emerald); }
+    .src.assert { background: var(--violet-soft); border-color: var(--violet-border); color: var(--violet); }
+
+    .rules { display: flex; flex-direction: column; gap: 9px; font-size: 11px; line-height: 1.65; color: var(--text-secondary); }
+    .rule { display: flex; gap: 7px; }
+    .rule .mark { flex-shrink: 0; font-weight: 800; }
+    .rule .mark.y { color: var(--emerald); } .rule .mark.n { color: var(--rose); } .rule .mark.i { color: var(--primary); }
+
+    .compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin-top: 22px; }
+    .cmp { border: 1px solid var(--border); border-radius: 12px; background: #fff; padding: 14px 16px; }
+    .cmp.bad { border-color: var(--rose-border); }
+    .cmp.good { border-color: var(--emerald-border); box-shadow: 0 0 0 3px rgba(5,150,105,.06); }
+    .cmp h4 { margin: 0 0 8px; font-size: 12px; display: flex; align-items: center; gap: 7px; }
+    .cmp .badge { font-size: 9px; font-weight: 800; padding: 1px 6px; border-radius: 99px; }
+    .cmp.bad .badge { background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose-border); }
+    .cmp.good .badge { background: var(--emerald-soft); color: var(--emerald); border: 1px solid var(--emerald-border); }
+    .cmp ul { margin: 0; padding-left: 17px; font-size: 11px; line-height: 1.75; color: var(--text-muted); }
+    .cmp li b { color: var(--text-secondary); }
+
+    .toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 200; background: #0f172a; color: #e2e8f0; font-size: 11.5px; padding: 9px 15px; border-radius: 9px; box-shadow: var(--shadow-lg); opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(-4px); }
+
+    .legend { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 10px; color: var(--text-faint); margin-top: 18px; }
+    .legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .swatch { width: 10px; height: 10px; border-radius: 3px; border: 1px solid; }
+  </style>
+</head>
+<body>
+
+<div class="proto-bar">
+  <div class="proto-brand"><span class="proto-dot"></span>MCP Header · 值来源下拉</div>
+  <span class="proto-tag warn">交互原型 · 本轮迭代</span>
+  <div class="proto-group">
+    <span>模拟登录用户</span>
+    <button class="proto-btn active" data-user="zhang">张三 · 研发</button>
+    <button class="proto-btn" data-user="li">李四 · 市场</button>
+    <button class="proto-btn" data-user="anon">无登录用户（巡检）</button>
+  </div>
+  <div class="proto-group" style="margin-left:auto">
+    <button class="proto-btn" id="demoMenu">展开来源菜单</button>
+    <button class="proto-btn" id="resetAll">重置演示</button>
+  </div>
+</div>
+
+<div class="wrap">
+  <div class="layout">
+
+    <!-- ═══════════ 左：编辑弹窗 ═══════════ -->
+    <div class="card">
+      <div class="wizard-head"><div class="wizard-title">编辑配置</div></div>
+      <div class="wizard-lead">手动填写服务地址与鉴权，然后连接并发现工具。</div>
+      <div class="wizard-body">
+
+        <div class="field-label">服务地址</div>
+        <input class="text-input" value="https://mcp.internal.example.com/sse" readonly />
+        <div class="field-hint">支持 MCP SSE 与 streamable HTTP；连接时自动探测协议。</div>
+
+        <div class="divider"></div>
+
+        <div class="sec-head-inline">
+          <div class="sec-title">其他 HEADER（可选）</div>
+          <button class="help-btn" id="headerHelpBtn" title="其他 Header 配置说明" aria-label="其他 Header 配置说明">?</button>
+        </div>
+
+        <div style="height:10px"></div>
+        <div class="header-list" id="headerList"></div>
+        <button class="add-row" style="margin-top:10px" id="addRow">＋ 继续添加</button>
+
+        <div style="height:14px"></div>
+        <div class="callout ok">
+          <span class="ico">✓</span>
+          <div>
+            切换来源时被替换的值会<b>暂存</b>，切回来或点「解绑」自动还原；
+            清空只清当前值，不删行。绑定与解绑即时生效，保存按钮只管「自己填」的那些值。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══════════ 右：预览 + 规则 ═══════════ -->
+    <div style="display:flex;flex-direction:column;gap:16px">
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">📤 本次出站 Header</div>
+          <div class="card-sub" id="whoami">张三 · 研发</div>
+        </div>
+        <div class="card-body" style="padding:8px 10px 12px">
+          <table class="preview-table">
+            <thead><tr><th style="width:34%">Header</th><th>值</th><th style="width:72px">来源</th></tr></thead>
+            <tbody id="previewBody"></tbody>
+          </table>
+          <div id="anonWarn" hidden style="margin:6px 4px 0">
+            <div class="callout warn"><span class="ico">!</span><div>巡检无操作者身份：依赖上下文属性的 Header 会被跳过，探测结果仅供参考。</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><div class="card-title">🧭 来源下拉里有什么</div></div>
+        <div class="card-body">
+          <div class="rules">
+            <div class="rule"><span class="mark i">·</span><div><b>自己填</b>：固定值或 <code>{user.属性}</code> 表达式，同一个输入框里写，可拼接。</div></div>
+            <div class="rule"><span class="mark i">·</span><div><b>插入上下文属性…</b>：打开属性列表，选中即插到光标处并切到上下文模式。</div></div>
+            <div class="rule"><span class="mark i">·</span><div><b>来自凭据…</b>：打开凭据选择；已绑时变成「更换凭据…」。</div></div>
+            <div class="rule"><span class="mark n">✕</span><div><b>清空值</b>：只清内容不删行，空值 + 未绑凭据的行保存时忽略。</div></div>
+            <div class="rule"><span class="mark y">✓</span><div><b>解绑凭据</b>：仅凭据态出现，一键解除并还原暂存的原值。</div></div>
+            <div class="rule"><span class="mark n">✕</span><div><b>删除该行</b>：菜单最后一项，行尾的 🗑 是同一个动作（带二次确认）。</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════ 对照 ═══════════ -->
+  <div class="compare">
+    <div class="cmp bad">
+      <h4>平铺图标的三个问题 <span class="badge">上一版</span></h4>
+      <ul>
+        <li>每行 3~5 个图标并排，<b>值区被挤窄</b>，长表达式看不清。</li>
+        <li>按钮数量随状态变化（清空/解绑有时有时没有），<b>列不对齐</b>。</li>
+        <li>「解绑」和「清空」都是文字按钮，夹在图标里<b>层级混乱</b>，误点成本高。</li>
+      </ul>
+    </div>
+    <div class="cmp good">
+      <h4>收进来源下拉 <span class="badge">本轮</span></h4>
+      <ul>
+        <li>每行只有两个控件：<b>来源下拉</b>（左）+ <b>删除</b>（右），值区宽度固定。</li>
+        <li>下拉按当前状态列出可用动作，<b>不适用的项直接置灰</b>，不会误点。</li>
+        <li>切换来源、插入属性、清空、解绑都在同一个入口，<b>不用记按钮位置</b>。</li>
+        <li>行内仍能直接编辑值（点值区即可），只是「动作」收起来了。</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="legend">
+    <span><i class="swatch" style="background:#eff6ff;border-color:#bfdbfe"></i>上下文属性</span>
+    <span><i class="swatch" style="background:#ecfdf5;border-color:#a7f3d0"></i>凭据绑定</span>
+    <span><i class="swatch" style="background:#f9fafb;border-color:#e5e7eb"></i>自己填</span>
+    <span><i class="swatch" style="background:#f5f3ff;border-color:#ddd6fe"></i>平台签名断言</span>
+    <span style="margin-left:auto">prototypes/2026-12-10-mcp-header-context-attr.html</span>
+  </div>
+</div>
+
+<div class="help-mask" id="headerHelpMask" hidden>
+  <div class="help-card" role="dialog" aria-modal="true" aria-labelledby="headerHelpTitle">
+    <header>
+      <h4 id="headerHelpTitle">其他 Header 怎么配？</h4>
+      <button class="close" id="headerHelpClose" aria-label="关闭">×</button>
+    </header>
+    <div class="help-body">
+Authorization 是服务级的主认证入口，已单独配置。这里填的是「除它之外」还要随请求一起发的自定义请求头，比如租户、用户、部门这类业务标识。
+
+【怎么填】
+· 名称：Header 名（大小写不敏感），如 X-Tenant。已保存的行不能改名——改名会让已有绑定对不上新名字。
+· 值，三种写法可以混用：
+  1) 固定值：原样发送，如 prod；
+  2) 上下文属性：写 {user.属性}，运行时按当前登录用户展开，如 {user.dept_code}；
+  3) 拼接：固定文本 + 属性混写，如 nanzi:{user.id} 会发成 nanzi:7。
+
+【值来源下拉】
+· 自己填 / 插入上下文属性… / 来自凭据… / 清空值 / 解绑凭据 / 删除该行，都在行左侧那一个入口里。
+
+【能用哪些属性】
+内置：用户 ID、用户名、真实姓名、邮箱、部门代码、组织全路径、角色。
+扩展：用户 extra_data 里展平的字段；password / token / api_key 这类敏感键一律不暴露。
+
+【运行时怎么注入】
+每次调用该 MCP 前，按「当前登录用户」把 {user.属性} 展开再发送：
+· 取不到值 → 跳过这个 Header 并留告警，不发空串、也不发 {user.x} 原文；
+· 与凭据绑定互斥 → 同一个 Header 只能有一个值来源；
+· Authorization 不支持占位符 → 由 Token 开关或凭据绑定统一管理。
+
+【中文等非 ASCII 字符】
+HTTP 头只能承载 ASCII。张三 → %E5%BC%A0%E4%B8%89，/总部/研发中心 → /%E6%80%BB%E9%83%A8/...
+平台只编码非 ASCII 字符（斜杠等符号保持原样），对接方需要对该 Header 做一次 URL-decode。
+
+【后台巡检与探测】
+定时巡检没有操作者身份，依赖上下文属性的 Header 会被跳过，结果标注「仅供参考」；需要准确结果请页面内手动探测。
+
+【安全边界】
+这些头明文、可伪造，只适合做路由、审计、租户隔离。需要防伪造请开启「用户身份传递」。
+    </div>
+    <footer><button id="headerHelpOk">知道了</button></footer>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const USERS = {
+  zhang: { label: '张三 · 研发', id: 1, user_name: 'zhangsan', real_name: '张三', email: 'zhangsan@nanzi.com', dept_code: 'D001', org_path: '/总部/研发中心', role: 'admin', extra: { emp_no: 'E1234' } },
+  li: { label: '李四 · 市场', id: 2, user_name: 'lisi', real_name: '李四', email: 'lisi@nanzi.com', dept_code: 'D002', org_path: '/总部/市场部', role: 'user', extra: { emp_no: 'E5678' } },
+  anon: { label: '无登录用户（后台巡检）', anon: true }
+};
+const LABELS = { id: '用户 ID', user_name: '用户名', real_name: '真实姓名', email: '邮箱', dept_code: '部门代码', org_path: '组织全路径', role: '角色' };
+
+let rows = [];
+function seedRows() {
+  rows = [
+    { key: 'X-Tenant', saved: true, mode: 'context', value: '{user.dept_code}', stash: '' },
+    { key: 'h_user', saved: true, mode: 'cred', value: '', stash: '{user.user_name}', cred: { name: 'dsapi.prod.token', format: '单值' } },
+    { key: 'X-Env', saved: true, mode: 'manual', value: 'prod', stash: '' },
+    { key: '', saved: false, mode: 'manual', value: '', stash: '' }
+  ];
+}
+let currentUser = 'zhang';
+let menu = null;        // { rowIndex, action }
+let picker = null;      // { rowIndex, back: 'menu' | null }
+let confirmState = null;
+
+const PLACEHOLDER_RE = /\{user\.([A-Za-z_][A-Za-z0-9_]*)\}/g;
+function varsOf(u) {
+  const user = USERS[u];
+  if (!user || user.anon) return {};
+  const out = {};
+  ['id','user_name','real_name','email','dept_code','org_path','role'].forEach((k) => { out[k] = user[k]; });
+  Object.assign(out, user.extra || {});
+  return out;
+}
+function render(expr, u) {
+  const vars = varsOf(u);
+  let missing = false;
+  const text = String(expr || '').replace(PLACEHOLDER_RE, (_, k) => {
+    if (vars[k] === undefined || vars[k] === null || String(vars[k]).trim() === '') { missing = true; return ''; }
+    return String(vars[k]);
+  });
+  return missing ? null : text;
+}
+const hasExpr = (v) => /\{user\.[A-Za-z_][A-Za-z0-9_]*\}/.test(String(v || ''));
+const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+/* ══════════ 行渲染 ══════════ */
+function renderRows() {
+  const list = document.getElementById('headerList');
+  list.innerHTML = '';
+  rows.forEach((row, i) => {
+    const wrap = document.createElement('div');
+    const line = document.createElement('div');
+    line.className = 'hrow';
+
+    const name = document.createElement('input');
+    name.className = 'hname';
+    name.value = row.key;
+    name.placeholder = 'Header 名';
+    name.readOnly = row.saved;
+    name.addEventListener('input', (e) => { row.key = e.target.value; renderPreview(); });
+    line.appendChild(name);
+
+    // 组合控件：来源下拉 + 值
+    const combo = document.createElement('div');
+    combo.className = 'combo' + (row.mode === 'cred' ? ' is-cred' : (hasExpr(row.value) ? ' is-ctx' : ''));
+
+    const srcBtn = document.createElement('button');
+    srcBtn.type = 'button';
+    srcBtn.className = 'combo-src';
+    srcBtn.innerHTML = (row.mode === 'cred' ? '凭据' : (hasExpr(row.value) ? '上下文' : '自己填')) + ' <span class="caret">▾</span>';
+    srcBtn.title = '切换值来源 / 清空 / 解绑 / 删除';
+    srcBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      menu = { rowIndex: i };
+      picker = null; confirmState = null;
+      renderMenus(srcBtn);
+    });
+    combo.appendChild(srcBtn);
+
+    const valBox = document.createElement('div');
+    valBox.className = 'combo-val';
+    if (row.mode === 'cred') {
+      const t = document.createElement('div');
+      t.className = 'combo-text cred';
+      t.innerHTML = escapeHtml(row.cred.name) + '<span class="sub">' + escapeHtml(row.cred.format) + '</span>';
+      valBox.appendChild(t);
+    } else {
+      const input = document.createElement('input');
+      input.className = 'combo-input mono';
+      input.value = row.value;
+      input.placeholder = '固定值，或用左侧 ▾ 插入 {user.属性}';
+      input.dataset.row = i;
+      input.addEventListener('input', (e) => { row.value = e.target.value; combo.className = 'combo' + (hasExpr(row.value) ? ' is-ctx' : ''); srcBtn.innerHTML = (hasExpr(row.value) ? '上下文' : '自己填') + ' <span class="caret">▾</span>'; renderPreview(); });
+      valBox.appendChild(input);
+    }
+    combo.appendChild(valBox);
+    line.appendChild(combo);
+
+    const del = document.createElement('button');
+    del.className = 'row-del';
+    del.textContent = '🗑';
+    del.title = '删除该行 Header';
+    del.addEventListener('click', () => removeRow(i));
+    line.appendChild(del);
+
+    wrap.appendChild(line);
+
+    if (row.mode === 'cred' && row.stash) {
+      const note = document.createElement('div');
+      note.className = 'row-note';
+      note.title = '切换来源前的值 ' + row.stash + ' 已暂存；选「解绑凭据」或切回「自己填」会自动还原';
+      note.innerHTML = '原值 <b>' + escapeHtml(row.stash) + '</b> 已暂存，解绑后还原';
+      wrap.appendChild(note);
+    } else if (hasExpr(row.value)) {
+      const note = document.createElement('div');
+      note.className = 'row-note';
+      note.title = '运行时按每位登录用户各自的属性取值；取不到值时跳过这个 Header，不会发送占位符原文';
+      note.textContent = '按当前用户取值 · 缺失则跳过';
+      wrap.appendChild(note);
+    }
+    list.appendChild(wrap);
+  });
+}
+
+/* ══════════ 来源菜单 ══════════ */
+function renderMenus(anchor) {
+  document.querySelectorAll('.menu').forEach((n) => n.remove());
+  if (!menu) return;
+  const row = rows[menu.rowIndex];
+
+  const box = document.createElement('div');
+  box.className = 'menu';
+  const rect = anchor.getBoundingClientRect();
+  box.style.top = Math.min(rect.bottom + 5, window.innerHeight - 300) + 'px';
+  box.style.left = Math.max(12, Math.min(rect.left, window.innerWidth - 280)) + 'px';
+
+  const addItem = (opts) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'menu-item' + (opts.active ? ' active' : '') + (opts.danger ? ' danger' : '') + (opts.disabled ? ' disabled' : '');
+    b.innerHTML = '<span class="mark">' + (opts.active ? '✓' : (opts.icon || '')) + '</span><span>' + opts.label + '</span>' + (opts.desc ? '<span class="desc">' + opts.desc + '</span>' : '');
+    if (!opts.disabled && opts.onClick) b.addEventListener('click', () => { menu = null; renderMenus(null); opts.onClick(); });
+    box.appendChild(b);
+    return b;
+  };
+  const sep = () => { const s = document.createElement('div'); s.className = 'menu-sep'; box.appendChild(s); };
+
+  const label = (t) => { const l = document.createElement('div'); l.className = 'menu-label'; l.textContent = t; box.appendChild(l); };
+
+  label('值来源');
+  addItem({ label: '自己填', desc: hasExpr(row.value) ? '上下文表达式' : '固定值', active: row.mode !== 'cred', onClick: () => toManual(menu ? menu.rowIndex : 0) });
+  addItem({ label: '插入上下文属性…', icon: '{}', onClick: () => openPickerFor(menu.rowIndex) });
+  addItem({
+    label: row.mode === 'cred' ? '更换凭据…' : '来自凭据…',
+    icon: '🔑',
+    active: row.mode === 'cred',
+    onClick: () => (row.mode === 'cred' ? changeCred(menu.rowIndex) : toCred(menu.rowIndex)),
+  });
+
+  sep();
+  label('操作');
+  addItem({
+    label: '清空值',
+    icon: '⌫',
+    disabled: row.mode === 'cred' || !String(row.value || '').trim(),
+    onClick: () => clearValue(menu.rowIndex),
+  });
+  if (row.mode === 'cred') {
+    addItem({ label: '解绑凭据', icon: '⏏', onClick: () => doUnbind(menu.rowIndex) });
+  }
+  addItem({ label: '删除该行', icon: '🗑', danger: true, onClick: () => removeRow(menu.rowIndex) });
+
+  document.body.appendChild(box);
+}
+
+/* ══════════ 动作 ══════════ */
+function toManual(i) {
+  const row = rows[i];
+  if (!row || row.mode !== 'cred') return;
+  row.mode = hasExpr(row.stash) ? 'context' : 'manual';
+  row.value = row.stash || '';
+  row.stash = '';
+  row.cred = null;
+  renderRows(); renderPreview();
+  toast(hasExpr(row.value) ? '已解绑，表达式已还原' : '已切回自己填');
+}
+function openPickerFor(i) {
+  const row = rows[i];
+  const anchor = document.querySelector('#headerList > div:nth-child(' + (i + 1) + ') .combo-src');
+  if (row.mode === 'cred') { openConfirm(i, anchor, 'ctx'); return; }
+  picker = { rowIndex: i };
+  renderPickers(anchor);
+}
+function toCred(i) {
+  const row = rows[i];
+  row.stash = row.value || '';
+  row.value = '';
+  row.mode = 'cred';
+  row.cred = { name: 'dsapi.prod.token', format: '单值' };
+  renderRows(); renderPreview();
+  toast(row.stash ? '已切换为凭据，原来的值已暂存' : '已切换为凭据');
+}
+function changeCred(i) {
+  const row = rows[i];
+  row.cred = row.cred.name === 'dsapi.prod.token'
+    ? { name: 'crm.corp.token', format: '结构化 · token' }
+    : { name: 'dsapi.prod.token', format: '单值' };
+  renderRows(); renderPreview();
+  toast('已更换为 ' + row.cred.name);
+}
+function doUnbind(i) {
+  const row = rows[i];
+  if (!row || row.mode !== 'cred') return;
+  row.mode = hasExpr(row.stash) ? 'context' : 'manual';
+  row.value = row.stash || '';
+  row.stash = '';
+  row.cred = null;
+  renderRows(); renderPreview();
+  toast(hasExpr(row.value) ? '已解绑，表达式已还原' : '已解绑，可以自己填值了');
+}
+function clearValue(i) {
+  const row = rows[i];
+  row.value = '';
+  row.mode = 'manual';
+  row.stash = '';
+  renderRows(); renderPreview();
+  toast('已清空 ' + (row.key || '该行') + ' 的值');
+}
+function removeRow(i) {
+  const row = rows[i];
+  const anchor = document.querySelector('#headerList > div:nth-child(' + (i + 1) + ') .row-del');
+  openConfirm(i, anchor, 'delete', row.key ? '删除 Header「' + row.key + '」？' : '删除这一行？');
+}
+
+/* ══════════ 属性选择器 ══════════ */
+function renderPickers(anchor) {
+  document.querySelectorAll('.picker').forEach((n) => n.remove());
+  if (!picker) return;
+  const row = rows[picker.rowIndex];
+  const vars = varsOf(currentUser);
+  const box = document.createElement('div');
+  box.className = 'picker';
+  const rect = anchor.getBoundingClientRect();
+  box.style.top = Math.min(rect.bottom + 6, window.innerHeight - 330) + 'px';
+  box.style.left = Math.max(12, Math.min(rect.left, window.innerWidth - 332)) + 'px';
+
+  const head = document.createElement('div');
+  head.className = 'picker-head';
+  head.innerHTML = '<strong>插入上下文属性</strong>';
+  const close = document.createElement('button');
+  close.className = 'picker-close back';
+  close.textContent = '关闭';
+  close.addEventListener('click', () => { picker = null; renderPickers(null); });
+  head.appendChild(close);
+  box.appendChild(head);
+
+  const listEl = document.createElement('div');
+  listEl.className = 'picker-list';
+  const group = (t) => { const g = document.createElement('div'); g.className = 'picker-group'; g.textContent = t; listEl.appendChild(g); };
+  const item = (k) => {
+    const b = document.createElement('button');
+    b.className = 'picker-item';
+    b.innerHTML = '<span class="expr">{user.' + k + '}</span><span style="font-size:11px;color:#374151">' + (LABELS[k] || '') + '</span>'
+      + '<span class="sample">' + (vars[k] === undefined ? '—' : String(vars[k])) + '</span>';
+    b.addEventListener('click', () => {
+      const idx = picker.rowIndex;
+      const token = '{user.' + k + '}';
+      const el = document.querySelector('.combo-input[data-row="' + idx + '"]');
+      const cur = String(rows[idx].value || '');
+      const pos = el && el.selectionStart != null ? el.selectionStart : cur.length;
+      rows[idx].value = cur.slice(0, pos) + token + cur.slice(pos);
+      picker = null;
+      renderPickers(null); renderRows(); renderPreview();
+      toast('已插入 ' + token);
+    });
+    return b;
+  };
+  group('内置用户属性');
+  ['id','user_name','real_name','email','dept_code','org_path','role'].forEach((k) => listEl.appendChild(item(k)));
+  group('扩展字段（extra_data）');
+  ['emp_no'].forEach((k) => listEl.appendChild(item(k)));
+  box.appendChild(listEl);
+  document.body.appendChild(box);
+}
+
+/* ══════════ 确认气泡 ══════════ */
+function openConfirm(i, anchor, action, title) {
+  const rect = anchor.getBoundingClientRect();
+  confirmState = { rowIndex: i, action, title, top: rect.bottom + 8, left: rect.left - 180 };
+  renderConfirm();
+}
+function renderConfirm() {
+  document.querySelectorAll('.confirm-pop').forEach((n) => n.remove());
+  if (!confirmState) return;
+  const { rowIndex, action, title } = confirmState;
+  const row = rows[rowIndex];
+  const pop = document.createElement('div');
+  pop.className = 'confirm-pop';
+  pop.style.top = Math.max(12, Math.min(confirmState.top, window.innerHeight - 180)) + 'px';
+  pop.style.left = Math.max(12, Math.min(confirmState.left, window.innerWidth - 312)) + 'px';
+
+  let heading = title || '';
+  let body = '';
+  let okLabel = '确定';
+  let okClass = 'primary';
+  if (action === 'ctx') {
+    heading = '改为上下文属性？';
+    body = '这个 Header 当前的值来自凭据 <b>' + (row.cred ? row.cred.name : '') + '</b>。改为上下文属性会<b>解除该绑定</b>（立即生效）。';
+    okLabel = '解绑并改为上下文属性';
+    okClass = 'danger';
+  } else if (action === 'delete') {
+    body = row.mode === 'cred'
+      ? '这一行还绑着凭据，删除后绑定也会一起解除。'
+      : (row.value ? '当前值 <b>' + escapeHtml(row.value) + '</b> 会一起删除。' : '该行暂无内容。');
+    okLabel = '删除';
+    okClass = 'danger';
+  }
+  pop.innerHTML = '<h5>' + heading + '</h5><p>' + body + '</p>';
+  const actions = document.createElement('div');
+  actions.className = 'confirm-actions';
+  const cancel = document.createElement('button');
+  cancel.textContent = '取消';
+  cancel.addEventListener('click', () => { confirmState = null; renderConfirm(); });
+  const ok = document.createElement('button');
+  ok.className = okClass;
+  ok.textContent = okLabel;
+  ok.addEventListener('click', () => {
+    const s = confirmState;
+    confirmState = null;
+    renderConfirm();
+    if (s.action === 'ctx') {
+      const r = rows[s.rowIndex];
+      r.mode = 'context'; r.value = hasExpr(r.stash) ? r.stash : ''; r.stash = ''; r.cred = null;
+      renderRows(); renderPreview();
+      picker = { rowIndex: s.rowIndex };
+      renderPickers(document.querySelector('#headerList > div:nth-child(' + (s.rowIndex + 1) + ') .combo-src'));
+      toast('已解绑凭据，现在可以插入上下文属性');
+    } else if (s.action === 'delete') {
+      rows.splice(s.rowIndex, 1);
+      renderRows(); renderPreview();
+      toast('已删除该行');
+    }
+  });
+  actions.appendChild(cancel);
+  actions.appendChild(ok);
+  pop.appendChild(actions);
+  document.body.appendChild(pop);
+}
+
+/* ══════════ 出站预览 ══════════ */
+function renderPreview() {
+  const body = document.getElementById('previewBody');
+  const anon = currentUser === 'anon';
+  document.getElementById('whoami').textContent = USERS[currentUser].label;
+  document.getElementById('anonWarn').hidden = !anon;
+
+  const lines = [{ name: 'Authorization', value: '••••••••', src: 'manual', masked: true }];
+  rows.forEach((row) => {
+    if (!String(row.key || '').trim()) return;
+    if (row.mode === 'cred') { lines.push({ name: row.key, value: '来自凭据（运行时解密）', src: 'cred' }); return; }
+    const out = render(row.value, currentUser);
+    if (out === null) { lines.push({ name: row.key, value: '已跳过（属性缺值）', src: 'ctx', skipped: true }); return; }
+    if (!String(row.value || '').trim()) { lines.push({ name: row.key, value: '（空值，保存时忽略）', src: 'manual', dim: true }); return; }
+    lines.push({ name: row.key, value: out, src: hasExpr(row.value) ? 'ctx' : 'manual' });
+  });
+  lines.push({ name: 'X-Nanzi-User-Assertion', value: 'eyJhbGciOiJFUzI1NiJ9…（签名 JWT）', src: 'assert' });
+
+  const srcText = { manual: '手动', ctx: '上下文', cred: '凭据', assert: '断言' };
+  body.innerHTML = lines.map((l) => {
+    const style = l.skipped ? ';color:#dc2626;font-weight:700' : (l.dim ? ';color:#9ca3af' : '');
+    return '<tr><td><span style="font-family:var(--font-mono);font-size:10.5px;font-weight:600;color:#374151">' + escapeHtml(l.name) + '</span></td>'
+      + '<td><span class="hval' + (l.masked ? ' masked' : '') + '" style="' + style + '">' + escapeHtml(l.value) + '</span></td>'
+      + '<td><span class="src ' + l.src + '">' + srcText[l.src] + '</span></td></tr>';
+  }).join('');
+}
+
+/* ══════════ 事件 ══════════ */
+document.getElementById('addRow').addEventListener('click', () => {
+  rows.push({ key: '', saved: false, mode: 'manual', value: '', stash: '' });
+  renderRows();
+  const inputs = document.querySelectorAll('.hname');
+  const last = inputs[inputs.length - 1];
+  if (last) last.focus();
+});
+
+document.querySelectorAll('[data-user]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('[data-user]').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    currentUser = btn.dataset.user;
+    renderPreview();
+  });
+});
+
+document.getElementById('resetAll').addEventListener('click', () => {
+  seedRows(); menu = null; picker = null; confirmState = null;
+  document.querySelectorAll('.menu, .picker, .confirm-pop').forEach((n) => n.remove());
+  renderRows(); renderPreview();
+  toast('已重置演示状态');
+});
+
+document.getElementById('demoMenu').addEventListener('click', (ev) => {
+  menu = { rowIndex: 1 };
+  renderMenus(ev.currentTarget);
+  // 菜单锚在按钮下方，这里把它移到第二行旁边更直观
+  const box = document.querySelector('.menu');
+  const anchor = document.querySelector('#headerList > div:nth-child(2) .combo-src');
+  if (box && anchor) {
+    const r = anchor.getBoundingClientRect();
+    box.style.top = Math.min(r.bottom + 5, window.innerHeight - 300) + 'px';
+    box.style.left = Math.max(12, Math.min(r.left, window.innerWidth - 280)) + 'px';
+  }
+});
+
+document.addEventListener('click', (e) => {
+  if (e.target.closest('.menu') || e.target.closest('.combo-src') || e.target.closest('.picker') || e.target.closest('.confirm-pop')) return;
+  const had = menu || picker || confirmState;
+  menu = null; picker = null; confirmState = null;
+  document.querySelectorAll('.menu, .picker, .confirm-pop').forEach((n) => n.remove());
+  if (had) renderRows();
+});
+
+const helpMask = document.getElementById('headerHelpMask');
+const openHelp = () => { helpMask.hidden = false; };
+const closeHelp = () => { helpMask.hidden = true; };
+document.getElementById('headerHelpBtn').addEventListener('click', openHelp);
+document.getElementById('headerHelpClose').addEventListener('click', closeHelp);
+document.getElementById('headerHelpOk').addEventListener('click', closeHelp);
+helpMask.addEventListener('click', (e) => { if (e.target === helpMask) closeHelp(); });
+
+seedRows();
+renderRows();
+renderPreview();
+
+/* ?demo=help 直接展开「其他 Header」的帮助弹框，便于评审 */
+if (new URLSearchParams(location.search).get('demo') === 'help') openHelp();
+
+/* ?demo=menu 自动展开第二行（凭据态）的来源菜单，便于评审截图 */
+const qs = new URLSearchParams(location.search);
+if (qs.get('demo') === 'menu') {
+  const anchor = document.querySelector('#headerList > div:nth-child(2) .combo-src');
+  if (anchor) { menu = { rowIndex: 1 }; renderMenus(anchor); }
+}
+</script>
+</body>
+</html>

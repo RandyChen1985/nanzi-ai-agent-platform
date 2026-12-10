@@ -14,6 +14,8 @@ import {
   shouldDownloadInsteadOfPreview,
   downloadWorkspaceFile,
 } from "@/utils/workspaceFilePreview";
+import { decodeAxiosTextData } from "@/utils/textEncoding";
+import type { WorkspaceTextEncoding } from "@/utils/textEncoding";
 import type { CanvasPanelData } from "@/types/canvas";
 
 export type { WorkspaceCanvasType } from "@/types/canvas";
@@ -52,15 +54,30 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
     return readErrorDetail(error?.response?.data);
   };
 
+  /**
+   * 文本预览一律取**原始字节**再自行解码。
+   *
+   * 不能用 `responseType: "text"`：那就是让浏览器按 UTF-8 解，GBK 的中文会变成一串
+   * U+FFFD，而且这份结果一旦被画布编辑器保存回去，原文就永久没了（U+FFFD 不可逆）。
+   * 判码见 `@/utils/textEncoding`。
+   */
   const TEXT_PREVIEW_REQUEST_CONFIG = {
-    responseType: "text" as const,
+    responseType: "arraybuffer" as const,
+    // 关闭 axios 的 JSON.parse：.json / 纯数字文本被解析成对象后就没法再当字节探编码了
     transformResponse: [(data: unknown) => data],
   };
 
-  const toTextContent = (data: unknown): string => {
-    if (typeof data === "string") return data;
-    if (data === null || data === undefined) return "";
-    return String(data);
+  /**
+   * 把响应体解码成文本，并带出探测到的原文件编码。
+   *
+   * `lossy` 为真表示原始字节已不可还原（解码失败后只能替换成 U+FFFD），此时禁止写回。
+   */
+  const decodePreviewText = (
+    data: unknown,
+  ): { text: string; encoding: WorkspaceTextEncoding; lossy: boolean } => {
+    // 只走一处实现：自己再写一套「字符串化兜底」会让口径漂移——非字节输入在那边被当成
+    // 不可信内容（lossy），这边却会 String(...) 出 "[object Object]" 并放行保存。
+    return decodeAxiosTextData(data as ArrayBuffer | ArrayBufferView | string | null | undefined);
   };
 
   const revokeBlobUrlSafely = (url: string) => {
@@ -188,22 +205,26 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
         const url = new URL(payload.content.replace("canvas://", "http://localhost/"));
         const leftPath = url.searchParams.get("left") || "";
         const rightPath = url.searchParams.get("right") || "";
-        const [leftContent, rightContent] = await Promise.all([
+        const [leftDecoded, rightDecoded] = await Promise.all([
           axios
             .get(options.resolveFileUrl(leftPath), TEXT_PREVIEW_REQUEST_CONFIG)
-            .then((response) => toTextContent(response.data)),
+            .then((response) => decodePreviewText(response.data)),
           axios
             .get(options.resolveFileUrl(rightPath), TEXT_PREVIEW_REQUEST_CONFIG)
-            .then((response) => toTextContent(response.data)),
+            .then((response) => decodePreviewText(response.data)),
         ]);
         if (seq !== previewSeq) return;
         replaceActiveBlobUrl("");
         canvasData.value = {
           type: "compare",
           title: payload.title || "数据对比",
-          content: leftContent,
-          compareContent: rightContent,
+          content: leftDecoded.text,
+          compareContent: rightDecoded.text,
           compareTitle: rightPath.split("/").pop() || "对比文件",
+          // 对比视图不提供写回（没有单一 sourcePath 语义），编码只用于后续扩展；
+          // 画布的编码提示条刻意不覆盖 compare（提示里「保存会保留原编码」对它不成立）
+          textEncoding: leftDecoded.encoding,
+          textDecodeLossy: leftDecoded.lossy || rightDecoded.lossy,
         };
         showCanvas();
       } catch (error: any) {
@@ -265,17 +286,20 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
           nextBlobUrl = URL.createObjectURL(response.data);
           nextData = { type: canvasType, title: filename, content: nextBlobUrl };
         } else {
-          const content = await axios
+          const decoded = await axios
             .get(resolvedUrl, TEXT_PREVIEW_REQUEST_CONFIG)
-            .then((response) => toTextContent(response.data));
+            .then((response) => decodePreviewText(response.data));
           if (seq !== previewSeq) return;
           const scriptLanguage = resolveWorkspaceScriptLanguage(filename);
           nextData = {
             type: canvasType,
             title: filename,
-            content,
+            content: decoded.text,
             langName: scriptLanguage || undefined,
             runnable: !!scriptLanguage,
+            // 带上原文件编码：保存时要按它写回，否则 GBK 文件会被悄悄转成 UTF-8
+            textEncoding: decoded.encoding,
+            textDecodeLossy: decoded.lossy,
           };
         }
         if (seq !== previewSeq) {
@@ -321,12 +345,14 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
         const resolvedUrl = options.resolveFileUrl(payload.content);
         const response = await axios.get(resolvedUrl, TEXT_PREVIEW_REQUEST_CONFIG);
         if (seq !== previewSeq) return;
-        const htmlContent = toTextContent(response.data);
+        const decodedHtml = decodePreviewText(response.data);
         replaceActiveBlobUrl("");
         canvasData.value = {
           type: "html",
           title: payload.title || "HTML 交互应用",
-          content: htmlContent,
+          content: decodedHtml.text,
+          textEncoding: decodedHtml.encoding,
+          textDecodeLossy: decodedHtml.lossy,
         };
         showCanvas();
       } catch (error: any) {

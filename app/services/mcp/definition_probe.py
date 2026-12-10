@@ -104,6 +104,8 @@ async def _load_server_snapshot(server_id: str) -> Optional[Dict[str, Any]]:
                 "server_name": server.server_name,
                 "enabled_status": server.enabled_status,
                 "user_assertion_enabled": bool(getattr(server, "user_assertion_enabled", False)),
+                # 出站 Header 里可能有 {user.xxx} 上下文属性：探测要知道会不会缺头
+                "auth_headers": getattr(server, "auth_headers", None),
             },
             "tools": [
                 {
@@ -225,6 +227,7 @@ async def probe_server(
             "baseline_tools": 0,
             "changes": [],
             "error": "MCP 服务不存在",
+            "context_headers_skipped": [],
         }
 
     server = snapshot["server"]
@@ -239,6 +242,8 @@ async def probe_server(
         "baseline_tools": 0,
         "changes": [],
         "error": None,
+        # 所有返回分支都带这个键：调用方按契约读，不该为「这条分支忘了加」写兜底
+        "context_headers_skipped": [],
     }
 
     if skip_disabled and int(server["enabled_status"] or 0) != 1:
@@ -253,6 +258,47 @@ async def probe_server(
         result["status"] = PROBE_NEEDS_USER
         result["error"] = "该服务启用了用户身份签名，后台无操作者身份，需在页面内探测"
         return result
+
+    # 出站 Header 里的 {user.xxx} 上下文属性同理：缺这些头时远端返回的工具集不可信。
+    # 与「用户身份签名」不同，这里**不**收手——可达性仍然值得记录，只要在结果里
+    # 说清楚「本次少了哪些头、已跳过差异比对」，避免误报成「远端删了工具」。
+    #
+    # 判定不能只看「有没有操作者」：管理员自己的 extra_data 里也常常没有业务用户才有的
+    # 扩展字段，届时探测拿到的仍是工具子集。按**实际能不能展开**判才准确。
+    from types import SimpleNamespace
+
+    from app.services.mcp.mcp_auth_policy import (
+        apply_header_context_params,
+        mcp_configured_headers,
+        mcp_context_header_names,
+    )
+
+    context_skipped: List[str] = []
+    if mcp_context_header_names(server.get("auth_headers")):
+        apply_header_context_params(
+            mcp_configured_headers(
+                SimpleNamespace(auth_headers=server.get("auth_headers"))
+            ),
+            user_info=user_info,
+            server_name=server_name,
+            skipped=context_skipped,
+        )
+    if context_skipped:
+        logger.info(
+            "[MCP] 定义探测 %s 跳过依赖用户上下文的出站 Header：%s",
+            server_name,
+            "、".join(context_skipped),
+        )
+    result["context_headers_skipped"] = context_skipped
+
+    def _note_context_skip(message: str) -> str:
+        """失败文案补一句归因，别让「缺了个头导致 401」看起来像服务挂了。"""
+        if not context_skipped:
+            return message
+        return (
+            f"{message}（本次探测跳过了依赖用户上下文的 Header："
+            f"{'、'.join(context_skipped)}，结果仅供参考）"
+        )
 
     from app.services.ai.tools.mcp_client import McpClientService
 
@@ -275,7 +321,7 @@ async def probe_server(
             server_id, status=PROBE_UNREACHABLE, error=error, count_failure=True
         )
         result["status"] = PROBE_UNREACHABLE
-        result["error"] = error
+        result["error"] = _note_context_skip(error)
         return result
     except Exception as exc:  # noqa: BLE001 - 探测失败不能冒泡到调度器/接口
         logger.warning("[MCP] 定义探测失败 %s: %s", server_name, exc)
@@ -284,7 +330,7 @@ async def probe_server(
             server_id, status=PROBE_UNREACHABLE, error=error, count_failure=True
         )
         result["status"] = PROBE_UNREACHABLE
-        result["error"] = error
+        result["error"] = _note_context_skip(error)
         return result
 
     remote_map = _remote_tool_map(server_name, remote_tools)
@@ -300,7 +346,24 @@ async def probe_server(
             server_id, status=PROBE_UNREACHABLE, error=error, count_failure=True
         )
         result["status"] = PROBE_UNREACHABLE
-        result["error"] = error
+        result["error"] = _note_context_skip(error)
+        return result
+
+    if context_skipped:
+        # 缺头探测拿到的工具子集不可信：据此比对会算出一批「远端删除了这些工具」，
+        # 管理员一点「应用」就真的把工具下线了。这里只记录可达性，不落差异——
+        # 等页面内探测（带操作者身份、Header 齐全）时再比。
+        await _record_probe_state(server_id, status=PROBE_OK)
+        result["status"] = PROBE_OK
+        result["tool_count"] = len(remote_map)
+        result["baseline_tools"] = 0
+        result["note"] = (
+            "本次探测跳过了依赖用户上下文的 Header："
+            + "、".join(context_skipped)
+            + "；远端返回的工具集可能不完整，已跳过定义差异比对，"
+            "请在页面内触发探测以获得准确结果。"
+        )
+        logger.warning("[MCP] 定义探测 %s 跳过差异比对：%s", server_name, result["note"])
         return result
 
     dismissed_keys = await _load_dismissed_change_keys(server_id)

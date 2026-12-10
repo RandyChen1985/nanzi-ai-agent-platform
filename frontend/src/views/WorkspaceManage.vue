@@ -455,7 +455,7 @@
     <!-- 快捷导航 + 排序/筛选/视图（桌面端 md 及以上显示；移动端已收进双行精简顶栏） -->
     <div class="hidden flex-wrap items-center gap-2 md:flex">
       <button
-        v-for="link in quickNavLinks"
+        v-for="link in desktopQuickNavLinks"
         :key="link.key"
         type="button"
         class="inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs transition-colors"
@@ -2247,6 +2247,7 @@ interface RailShortcut {
 const railShortcuts: RailShortcut[] = [
   { key: "mine", label: "我的目录", icon: "folder", ref: "mine" },
   { key: "docs", label: "我的文档", icon: "document", ref: "mine/docs" },
+  { key: "projects", label: "我的项目", icon: "briefcase", ref: "mine/projects" },
   { key: "uploads", label: "上传目录", icon: "upload", ref: "mine/uploads" },
   { key: "trash", label: "回收站", icon: "trash", ref: "mine/.trash" },
   { key: "public", label: "公共资源", icon: "public", ref: "pub" },
@@ -2998,6 +2999,7 @@ const quickNavLinks = computed<QuickNavLink[]>(() => {
   const links: QuickNavLink[] = [
     { key: "home", label: "我的目录", ref: "mine", path: root },
     { key: "docs", label: "我的文档", ref: "mine/docs", path: `${root}/docs` },
+    { key: "projects", label: "我的项目", ref: "mine/projects", path: `${root}/projects` },
     { key: "uploads", label: "上传目录", ref: "mine/uploads", path: `${root}/uploads` },
     { key: "trash", label: "回收站", ref: "mine/.trash", path: `${root}/.trash` },
     { key: "public", label: "公共资源", path: "", preferPublic: true },
@@ -3516,6 +3518,17 @@ const mobileNavGroup = computed<"mine" | "team">(() => {
  * ------------------------------------------------------------------ */
 const mobileMySheetOpen = ref(false)
 const mobileTeamSheetOpen = ref(false)
+
+/**
+ * 桌面端顶部胶囊：去掉「我的文档 / 我的项目」。
+ *
+ * 这两项在**左侧目录栏**里已经有了（展开态 tree 与收起态 rail 都有），顶部再放一遍
+ * 就是同一入口出现两次。移动端仍用完整的 `quickNavLinks`——那里没有左栏，
+ * 少了它们就真的没有入口了（见 `mobileMyLinks`）。
+ */
+const desktopQuickNavLinks = computed(() =>
+  quickNavLinks.value.filter((link) => link.key !== "docs" && link.key !== "projects"),
+)
 
 /** 「我的」面板条目：复用桌面胶囊的数据，去掉 team 那一条。 */
 const mobileMyLinks = computed(() => quickNavLinks.value.filter((link) => link.key !== "team"))

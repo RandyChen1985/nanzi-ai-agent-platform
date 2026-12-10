@@ -18,6 +18,7 @@ import { computed, type Component } from "vue"
 import {
   ArrowUpTrayIcon,
   BookOpenIcon,
+  BriefcaseIcon,
   DocumentTextIcon,
   FolderIcon,
   RectangleStackIcon,
@@ -28,6 +29,7 @@ import {
 /** 左栏用到的全部语义图标；新增一项就加在这里，模板侧只写名字。 */
 export type WorkspaceTreeIconName =
   | "folder"
+  | "briefcase"
   | "document"
   | "upload"
   | "trash"
@@ -43,6 +45,8 @@ const ICONS: Record<WorkspaceTreeIconName, Component> = {
   public: BookOpenIcon,
   /** 团队空间：协作空间，用一组人而不是公文包（公文包更像「项目」）。 */
   team: UserGroupIcon,
+  /** 我的项目：成套工程/代码项目，用公文包（与上面 team 的取舍呼应）。 */
+  briefcase: BriefcaseIcon,
 }
 
 const props = defineProps<{ name: WorkspaceTreeIconName }>()

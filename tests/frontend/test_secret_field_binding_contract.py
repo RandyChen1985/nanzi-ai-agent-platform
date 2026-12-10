@@ -256,8 +256,10 @@ class TestBindingListShowsField:
         用户没法确认 Authorization 里到底会填什么。
         """
         source = _read(MCP_REGISTRY)
-        # 参数设置行 / 其他 Header 两处 / Header 绑定弹窗 / Authorization 当前生效
-        assert source.count("<SecretBindingLabel") == 5
+        # 参数设置行 / 其他 Header 行 / Header 绑定弹窗 / Authorization 当前生效
+        assert source.count("<SecretBindingLabel") == 4
+        # Header 行现在只有一处展示（凭据态直接显示取用字段），不能再拆成两套写法
+        assert ':value-path="bindingOfHeader(pair.key)?.value_path"' in source
 
     def test_backend_bindings_returns_format(self):
         source = _read(ROOT / "app/api/portal/endpoints/secrets.py")

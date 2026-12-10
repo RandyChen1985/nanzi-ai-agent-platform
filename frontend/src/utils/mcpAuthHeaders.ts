@@ -13,6 +13,13 @@ export interface McpHeaderPair {
   existing?: boolean
   removed?: boolean
   changed?: boolean
+  /**
+   * 用户**显式**点了「清空值」。只有这种意图才允许把已保存的 Header 删掉。
+   *
+   * 光靠「值为空 + changed」判删除不够：解绑凭据、解锁后没输入、把输入框全选删掉
+   * 都会得到「空值 + changed」，把它们当成删除意图会静默删掉用户还在用的 Header。
+   */
+  cleared?: boolean
 }
 
 export interface McpAuthHeaderPlan {
@@ -25,6 +32,9 @@ export interface McpAuthHeaderPlan {
 /** Authorization 走独立开关，不能混进「其他 Header」（后端会 400）。 */
 export const isAuthorizationHeader = (key: string): boolean =>
   String(key || '').trim().toLowerCase() === 'authorization'
+
+/** 值里是否带上下文属性表达式（`{user.email}`、`nanzi:{user.id}` 都算）。 */
+const CONTEXT_EXPR_RE = /\{user\.[A-Za-z_][A-Za-z0-9_]*\}/
 
 export function planMcpAuthHeaders(
   pairs: readonly McpHeaderPair[],
@@ -43,10 +53,28 @@ export function planMcpAuthHeaders(
       continue
     }
 
+    const bound = isBound(key)
     const value = String(pair?.value ?? '').trim()
+
+    // **一个 Header 只能有一个值来源**：绑了凭据就以凭据为准。
+    // 用户可能先写了 `{user.dept_code}` 再点「绑定凭据」，界面上值框已经被
+    // 「来自凭据」替换掉了；这里必须把这行改写成空串，否则表达式会跟着配置存下去，
+    // 运行时又被 apply_mcp_bindings 覆盖——配置里留下一条永远不生效的脏值。
+    if (bound && CONTEXT_EXPR_RE.test(value)) {
+      headers[key] = ''
+      if (!pair.existing || pair.changed) patch[key] = ''
+      continue
+    }
+
     // **核心规则**：值空但绑了凭据时仍然保留这个 Header 名。
     // 运行时注入只遍历配置里已存在的 Header 名，名字不在配置里绑定就永远查不到。
-    if (!value && !isBound(key)) continue
+    if (!value && !bound) {
+      // 只有「点过清空值」才算删除意图：必须显式告诉后端删掉这个头，
+      // 否则后端会保留上一次存的值——界面上是空的、出站却还带着旧值。
+      // 其它得到空值的路径（解绑凭据、解锁没输入）一律跳过，不动库里的值。
+      if (pair.existing && pair.changed && pair.cleared) patch[key] = null
+      continue
+    }
 
     headers[key] = value
     // 未落库的行两处都写：新建态读 headers，编辑态新增一行读 patch。

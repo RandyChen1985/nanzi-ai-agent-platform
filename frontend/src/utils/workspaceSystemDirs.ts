@@ -8,9 +8,10 @@
  * - `sessions`   `get_user_sessions_dir()`：每会话一个子目录，AI 干活的地方
  * - `uploads`    `get_user_uploads_dir()`：对话里上传的附件
  * - `docs`       `get_user_docs_dir()`：AI 默认落盘文档，「我的文档」入口就是它
+ * - `projects`   用户工作区根下的项目目录：成套工程（代码/多文件资料），与 docs 同级
  * - `skills`     `_personal_skills_dir()` / `get_user_personal_skills_dir()`：个人技能源，
  *                沙箱内以只读方式挂到 `/workspace/personal-skills`
- * - `sandbox`    `get_user_sandbox_dir()`：SQLite 临时库与沙箱技能快照
+ * - `sandbox`    `get_user_sandbox_dir()`：SQLite 临时演算库（技能已是只读直挂，不再复制到这里）
  * - `scratch`    容器内 `/workspace/scratch` 落到用户工作区的映射：AI 脚本中间产物
  * - `generated`  `generated_file_service` 的 publish_dir：生成产物（文生图 / 图表等）
  * - `export`     `/chat/export/data/*` 落盘：导出的表与查询结果
@@ -28,8 +29,9 @@ export const WORKSPACE_SYSTEM_DIR_HINTS: Readonly<Record<string, string>> = {
   sessions: '会话工作目录 · 每个会话一个子目录',
   uploads: '上传附件 · 对话里上传的文件',
   docs: '我的文档 · AI 默认保存文档到这里',
+  projects: '我的项目 · 成套工程与多文件资料（单份报告仍放我的文档）',
   skills: '我的技能 · 技能管理里「我的技能」的真身',
-  sandbox: '沙箱临时目录 · 临时库与技能快照',
+  sandbox: '沙箱临时目录 · SQLite 临时演算库',
   scratch: '沙箱临时工作目录 · AI 脚本中间产物',
   generated: '生成产物 · 文生图、图表等生成文件',
   export: '数据导出 · 导出的表与查询结果',

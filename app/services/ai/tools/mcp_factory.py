@@ -28,10 +28,9 @@ from app.services.secrets.injection import (
 )
 from app.services.ai.tools.user_placeholders import (
     UserPlaceholderError,
-    current_user_variables,
+    effective_user_variables,
     parse_single_user_placeholder,
     replace_user_placeholders,
-    resolve_user_variables,
 )
 from app.services.secrets.redact import collect_injected_from_context
 
@@ -343,23 +342,9 @@ def apply_mcp_context_params(
     if not mapping:
         return arguments
 
-    ctx_variables = current_user_variables()
-    if user_info:
-        explicit_variables = resolve_user_variables(user_info)
-        explicit_uid = explicit_variables.get("id")
-        ctx_uid = ctx_variables.get("id")
-        # 同用户（或有一方未带 id）允许用上下文兜底缺失字段（如 AgentContext 仅含 user_id、
-        # 其余属性在 current_user_info 中）；跨用户时严格隔离，避免不同用户属性串号。
-        if (
-            explicit_uid is not None
-            and ctx_uid is not None
-            and str(explicit_uid) != str(ctx_uid)
-        ):
-            variables = explicit_variables
-        else:
-            variables = {**ctx_variables, **explicit_variables}
-    else:
-        variables = ctx_variables
+    # 与 MCP 服务出站 Header 的上下文属性注入共用同一份合并口径（同用户合并、
+    # 跨用户严格隔离），见 user_placeholders.effective_user_variables。
+    variables = effective_user_variables(user_info)
 
     param_specs: dict[str, Any] = {}
     try:
@@ -590,7 +575,7 @@ class McpToolFactory:
                         message += "。请到「我的 MCP → 平台服务」绑定对应凭据"
                     raise ValueError(message + "。")
 
-            # 上下文属性参数注入：直接走 current_user_variables()（优先 AgentContext.user_dimensions，
+            # 上下文属性参数注入：走 effective_user_variables（优先 AgentContext.user_dimensions，
             # 自动兜底 current_user_info），按声明类型强转，缺值明确拦截且不注册脱敏。
             if _context_args:
                 kwargs = apply_mcp_context_params(tool_record, kwargs)

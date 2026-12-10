@@ -138,12 +138,13 @@ async def test_list_and_search_hide_forbidden_platform_skills_for_regular_user(t
     admin = env["admin_info"]
     skills_root = str(env["skills_root"])
 
-    alice_items = fs_module._list_directory_entries(skills_root, alice)
+    # 该函数返回 (items, hidden_count)；按 list 遍历会把 hidden_count 也当成条目
+    alice_items, _ = fs_module._list_directory_entries(skills_root, alice)
     alice_names = [i.name for i in alice_items]
     assert "alpha-skill" in alice_names
     assert "secret-skill" not in alice_names
 
-    admin_items = fs_module._list_directory_entries(skills_root, admin)
+    admin_items, _ = fs_module._list_directory_entries(skills_root, admin)
     admin_names = [i.name for i in admin_items]
     assert "alpha-skill" in admin_names
     assert "secret-skill" in admin_names

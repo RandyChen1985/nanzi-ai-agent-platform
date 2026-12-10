@@ -25,8 +25,10 @@ def test_legacy_ppt_is_downloaded_not_read_as_text_in_chat_link_path():
 
     # 聊天链接路径必须用它拦截，且必须出现在文本兜底分支之前
     assert "shouldDownloadInsteadOfPreview(filename)" in composable
+    # 文本兜底分支现在是「取字节 + 解码」（`const decoded = await axios`），锚点跟着更新；
+    # 下载分支必须仍然排在它前面，否则 .ppt 会被当文本读进画布
     assert composable.index("shouldDownloadInsteadOfPreview(filename)") < composable.index(
-        "const content = await axios"
+        "const decoded = await axios"
     )
 
 

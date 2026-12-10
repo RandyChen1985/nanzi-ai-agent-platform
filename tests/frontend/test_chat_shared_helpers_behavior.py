@@ -1139,6 +1139,15 @@ const requireModule = id => {
   if (id === '@/utils/axios') return { default: { get: async () => ({ data: '' }) } };
   if (id === '@/utils/generatedFilePreview') return { openGeneratedFileInCanvas: async () => true };
   if (id === '@/utils/httpErrorDetail') return { readErrorDetail: async () => undefined };
+  // useWorkspaceCanvas 文本预览改成「取字节 + 自行探测编码」后新增的依赖：
+  // 这里给个透传 mock，等价于「UTF-8 无 BOM、无替换字符」
+  if (id === '@/utils/textEncoding') return {
+    decodeAxiosTextData: (data) => ({
+      text: typeof data === 'string' ? data : '',
+      encoding: 'utf-8',
+      lossy: false,
+    }),
+  };
   if (id === '@/utils/workspaceFilePreview') return {
     isSameWorkspacePreviewPath: (left, right) => left === right,
     shouldAttachWorkspaceSourcePath: () => true,
@@ -1212,6 +1221,15 @@ const requireModule = id => {
   if (id === '@/utils/axios') return { default: { get: async () => ({ data: '' }) } };
   if (id === '@/utils/generatedFilePreview') return { openGeneratedFileInCanvas: async () => true };
   if (id === '@/utils/httpErrorDetail') return { readErrorDetail: async () => undefined };
+  // useWorkspaceCanvas 文本预览改成「取字节 + 自行探测编码」后新增的依赖：
+  // 这里给个透传 mock，等价于「UTF-8 无 BOM、无替换字符」
+  if (id === '@/utils/textEncoding') return {
+    decodeAxiosTextData: (data) => ({
+      text: typeof data === 'string' ? data : '',
+      encoding: 'utf-8',
+      lossy: false,
+    }),
+  };
   if (id === '@/utils/workspaceFilePreview') return {
     isSameWorkspacePreviewPath: (left, right) => left === right,
     shouldAttachWorkspaceSourcePath: () => true,
@@ -1269,6 +1287,15 @@ const requireModule = id => {
   if (id === '@/utils/axios') return { default: { get: async () => ({ data: '' }) } };
   if (id === '@/utils/generatedFilePreview') return { openGeneratedFileInCanvas: async () => true };
   if (id === '@/utils/httpErrorDetail') return { readErrorDetail: async () => undefined };
+  // useWorkspaceCanvas 文本预览改成「取字节 + 自行探测编码」后新增的依赖：
+  // 这里给个透传 mock，等价于「UTF-8 无 BOM、无替换字符」
+  if (id === '@/utils/textEncoding') return {
+    decodeAxiosTextData: (data) => ({
+      text: typeof data === 'string' ? data : '',
+      encoding: 'utf-8',
+      lossy: false,
+    }),
+  };
   if (id === '@/utils/workspaceFilePreview') return {
     isSameWorkspacePreviewPath: (left, right) => left === right,
     shouldAttachWorkspaceSourcePath: () => true,

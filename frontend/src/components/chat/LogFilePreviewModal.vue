@@ -37,6 +37,10 @@ export interface LogFilePreviewPayload {
  * 鉴权细节：`/api/**` 的文件地址要求 `X-API-Key`，**不能直接塞进 `<img src>` / `<iframe src>`**
  * （浏览器标签不会带请求头，会 401）。所以这类地址统一先用 axios 取回内容，图片 / PDF
  * 转成 objectURL，HTML / 文本转成 srcdoc 或纯文本；`/static/` 与外部 http(s) 地址才直接引用。
+ *
+ * 文本分支为什么必须自己解码：交给 XHR 直接取文本时，浏览器一律按 UTF-8 解码，
+ * GBK（Windows 中文 Excel 另存 CSV）里的中文会变成 U+FFFD，而 U+FFFD 不可逆——用户反馈过
+ * 画布预览乱码、保存后又把源文件写坏。所以文本一律取 `arraybuffer` 再交给 `decodeAxiosTextData` 探测。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
@@ -52,6 +56,7 @@ import { useDarkThemeFlag } from '@/composables/useDarkThemeFlag'
 import { buildArtifactDownloadUrl } from '@/utils/generatedFilePreviewPlan'
 import { readErrorDetail } from '@/utils/httpErrorDetail'
 import { renderMarkdown } from '@/utils/markdown'
+import { decodeAxiosTextData } from '@/utils/textEncoding'
 
 const props = defineProps<{
   open: boolean
@@ -171,6 +176,21 @@ const reset = () => {
 /** 公开分享页也会复用本弹窗：401 时只在本弹窗内报错，禁止触发全局 axios 拦截器踢回 /login。 */
 const PREVIEW_AUTH_HEADERS = { 'X-Ignore-Auth-Redirect': '1' }
 
+/**
+ * 兜底：响应既不是可解码的字节、也不是字符串时（典型是 `transformResponse` 把它转成了对象），
+ * 按旧逻辑 JSON.stringify，避免预览静默留空白。
+ */
+const fallbackResponseText = (data: unknown): string => {
+  if (typeof data === 'string') return data
+  // 字节已交给 decodeAxiosTextData 处理过，这里不再二次解读（空文件 / 只有 BOM 时本就没有正文）
+  if (data === null || data === undefined || data instanceof ArrayBuffer || ArrayBuffer.isView(data)) return ''
+  try {
+    return JSON.stringify(data, null, 2)
+  } catch {
+    return String(data)
+  }
+}
+
 const loadContent = async () => {
   const seq = ++loadSeq
   reset()
@@ -203,28 +223,33 @@ const loadContent = async () => {
       objectUrl.value = URL.createObjectURL(blob)
     } else if (kind === 'html') {
       const response = await axios.get(fileUrl.value, {
-        responseType: 'text',
+        responseType: 'arraybuffer',
         transformResponse: [(data) => data],
         signal: controller.signal,
         headers: PREVIEW_AUTH_HEADERS,
       })
       if (seq !== loadSeq || !props.open) return
-      textContent.value = typeof response.data === 'string' ? response.data : String(response.data ?? '')
+      const decoded = decodeAxiosTextData(response.data)
+      // 保留原来的防御语义：拿不到文本时退到字符串化，绝不渲染一块空白 iframe
+      textContent.value = decoded.text || fallbackResponseText(response.data)
     } else {
       const response = await axios.get(fileUrl.value, {
-        responseType: 'text',
+        responseType: 'arraybuffer',
         transformResponse: [(data) => data],
         signal: controller.signal,
         headers: PREVIEW_AUTH_HEADERS,
       })
       if (seq !== loadSeq || !props.open) return
-      const raw = typeof response.data === 'string' ? response.data : JSON.stringify(response.data ?? null, null, 2)
+      const decoded = decodeAxiosTextData(response.data)
+      const raw = decoded.text || fallbackResponseText(response.data)
       // 文本预览截断：审计页里翻一份 10 万行日志没有意义，也会卡住渲染
       textContent.value = raw.length > 200_000 ? `${raw.slice(0, 200_000)}\n\n…（已截断，完整内容请下载）` : raw
     }
   } catch (error: any) {
     const canceled = error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED'
     if (canceled || seq !== loadSeq || !props.open) return
+    // 不再在这里手工解字节：`readErrorDetail` 已统一支持 Blob / ArrayBuffer / 字符串，
+    // 各调用点各写一套反而会让口径漂移
     const detail = await readErrorDetail(error?.response?.data)
     if (seq !== loadSeq || !props.open) return
     loadError.value = detail || error?.message || '文件加载失败'

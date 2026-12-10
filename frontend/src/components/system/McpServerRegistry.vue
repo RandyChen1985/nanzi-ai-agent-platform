@@ -48,6 +48,18 @@ import {
 } from '@heroicons/vue/24/outline'
 import McpServerLogModal from './McpServerLogModal.vue'
 import McpContextAttrPicker from '../mcp/McpContextAttrPicker.vue'
+import McpHeaderSourceMenu from '../mcp/McpHeaderSourceMenu.vue'
+import {
+  headerDisplayParts,
+  headerHasContextExpr,
+  headerSourceOf as resolveHeaderSource,
+  headerValueFilled,
+  planContextInsertion,
+  planHeaderBindingStash,
+  planHeaderUnbind,
+  planHeaderUnlock,
+  type HeaderSource,
+} from '@/utils/mcpHeaderRows'
 import { parseMcpContextParams } from '@/utils/userVariables'
 import CredentialPicker from '../secrets/CredentialPicker.vue'
 import SecretFieldSelect from '../secrets/SecretFieldSelect.vue'
@@ -499,6 +511,9 @@ const wizardStep = ref<1 | 2 | 3>(1) // 1: Input & Verify, 2: Preview & Name, 3:
 const createdServer = ref<any | null>(null)
 const publishAllLoading = ref(false)
 const verifying = ref(false)
+/** 探测时被跳过的「上下文属性」Header：有操作者也可能缺某个扩展字段，
+ *  显示出来免得用户以为头发出去了。 */
+const verifyContextSkipped = ref<string[]>([])
 const savingServer = ref(false)
 // 编辑态记录库里已保存的开关值：仅凭表单开关无法判断签名私钥是否已经生成。
 const savedUserAssertionEnabled = ref(false)
@@ -747,9 +762,18 @@ type HeaderPair = {
   editing?: boolean
   changed?: boolean
   removed?: boolean
+  /**
+   * 切到「来自凭据」时把原来的值挪到这里暂存：解绑或切回「自己填」时还原。
+   * 以前直接丢掉，用户解绑后得重新写一遍表达式。
+   */
+  stashValue?: string
+  /** 从下拉选「插入上下文属性」后，这一行挂载属性选择器 */
+  contextPickerOpen?: boolean
+  /** 用户显式点过「清空值」：保存时该 Header 会被删除 */
+  cleared?: boolean
 }
 
-const headerPairs = ref<HeaderPair[]>([{ key: '', value: '' }])
+const headerPairs = ref<HeaderPair[]>([{ key: '', value: '', editing: true }])
 const authHeadersTouched = ref(false)
 const authorizationEnabled = ref(false)
 const authorizationEditing = ref(false)
@@ -906,6 +930,155 @@ const pendingBindings = ref<Record<string, HeaderBinding>>({})
 /** 某个 header 名的绑定；槽位约定是 ``header:<名称>``。未保存的也算。 */
 const bindingOfHeader = (key: string): HeaderBinding | null =>
   headerBindings.value[`header:${key.trim()}`] || pendingBindings.value[`header:${key.trim()}`] || null
+
+/* ── Header 值里的「上下文属性」表达式 ────────────────────────────────
+ * 判定与状态迁移都在 `@/utils/mcpHeaderRows` 里（纯函数、有行为测试）；
+ * 这里只负责把它们接到响应式状态、DOM 光标和 toast 上。
+ */
+
+/** 把选中的属性写进值框：整值只有占位符时替换，否则插到光标处。 */
+const insertHeaderContextVar = (index: number, expr: string) => {
+  const pair = headerPairs.value[index]
+  if (!pair || !expr) return
+  // 与凭据绑定互斥：同一个 Header 既解密凭据又注入上下文属性，谁说了算没有答案。
+  if (bindingOfHeader(pair.key)) return
+  const el = document.querySelector<HTMLInputElement>(`[data-header-value-index="${index}"]`)
+  const plan = planContextInsertion(
+    pair.value,
+    expr,
+    el ? { start: el.selectionStart, end: el.selectionEnd } : null,
+  )
+  pair.value = plan.value
+  pair.changed = true
+  authHeadersTouched.value = true
+  // 光标落到插入内容之后（替换模式下就是末尾），方便继续拼
+  void nextTick(() => {
+    const next = document.querySelector<HTMLInputElement>(`[data-header-value-index="${index}"]`)
+    if (!next) return
+    next.focus()
+    next.setSelectionRange(plan.caret, plan.caret)
+  })
+}
+
+/** 点值区解锁编辑：已保存行的回显是掩码或表达式，只有纯表达式能安全预填。 */
+const unlockHeaderValue = (index: number) => {
+  const pair = headerPairs.value[index]
+  if (!pair) return
+  const plan = planHeaderUnlock(pair, Boolean(bindingOfHeader(pair.key)))
+  if (!plan) return
+  if (plan.prefill !== null) pair.value = plan.prefill
+  pair.editing = true
+}
+
+/** 切回「自己填」：绑着凭据就先解绑（并还原暂存值），否则只是解锁输入框。 */
+/** 组件侧薄包装：把「这一行绑没绑凭据」喂给纯函数；状态机本身在 utils 里。 */
+const headerSourceOf = (pair: HeaderPair): HeaderSource =>
+  resolveHeaderSource(pair, Boolean(bindingOfHeader(pair.key)))
+
+const headerSourceToManual = (index: number) => {
+  const pair = headerPairs.value[index]
+  if (!pair) return
+  if (bindingOfHeader(pair.key)) {
+    void unbindHeaderCredential(index)
+    return
+  }
+  pair.editing = true
+}
+
+/** 打开属性选择器（凭据态先解绑，避免两个来源同时生效）。 */
+const headerSourceInsertContext = (index: number) => {
+  const pair = headerPairs.value[index]
+  if (!pair) return
+  if (bindingOfHeader(pair.key)) {
+    void unbindHeaderCredential(index).then(() => openHeaderContextPicker(index))
+    return
+  }
+  // 用 unlockHeaderValue：未解锁的行会先把回显里的纯表达式预填进输入框，
+  // 再走插入就成了「替换」；直接 editing = true 会让输入框是空的，等于新建。
+  unlockHeaderValue(index)
+  openHeaderContextPicker(index)
+}
+
+const openHeaderContextPicker = (index: number) => {
+  headerPairs.value.forEach((item, i) => {
+    item.contextPickerOpen = i === index
+  })
+}
+
+const closeHeaderContextPicker = (index: number) => {
+  const pair = headerPairs.value[index]
+  if (pair) pair.contextPickerOpen = false
+}
+
+/** 清空当前值：只清内容不删行，也不动绑定（绑着凭据时菜单项是灰的）。 */
+const clearHeaderValue = (index: number) => {
+  const pair = headerPairs.value[index]
+  if (!pair) return
+  pair.value = ''
+  pair.stashValue = ''
+  pair.maskedValue = ''
+  pair.editing = true
+  pair.changed = true
+  // 显式删除意图：plan 只认这个标记，其它"碰巧为空"的情况不会动库里的值
+  pair.cleared = true
+  authHeadersTouched.value = true
+}
+
+/** 解绑凭据：立即落库（编辑态走接口，新建态删草稿绑定），并还原切换前暂存的值。 */
+const unbindHeaderCredential = async (index: number) => {
+  const pair = headerPairs.value[index]
+  if (!pair) return false
+  const name = String(pair.key || '').trim()
+  if (!name) return false
+  const slot = `header:${name}`
+  if (editingId.value) {
+    try {
+      await writeBinding(slot, null)
+      await loadMcpBinding()
+    } catch (e: any) {
+      showToast(e?.response?.data?.detail || e?.message || '解绑失败', 'error')
+      return false
+    }
+  } else if (slot in pendingBindings.value) {
+    const next = { ...pendingBindings.value }
+    delete next[slot]
+    pendingBindings.value = next
+  }
+  // 还原/保持的判定在 utils：存量绑定没有 stash，绝不能因此置 changed
+  // （否则保存时「编辑态 + 空值」会被当成删除意图，把库里那条 Header 静默删掉）
+  const plan = planHeaderUnbind(pair)
+  pair.stashValue = plan.stashValue
+  if (plan.restored) {
+    pair.value = plan.value
+    pair.editing = true
+    pair.changed = plan.changed
+    authHeadersTouched.value = true
+  } else {
+    pair.editing = false
+  }
+  showToast(
+    plan.restored
+      ? `已解绑 ${name}，原来的值已还原`
+      : `已解绑 ${name}，库里的原值保持不变（点值区可修改）`,
+    'success',
+  )
+  return true
+}
+
+/** 绑凭据成功时把当前值挪进 stash：解绑后能原样还原，不再当作配置写进库里。 */
+const stashHeaderValueForBinding = (name: string) => {
+  const target = String(name || '').trim()
+  const pair = headerPairs.value.find((item) => item.key.trim() === target)
+  if (!pair) return
+  const plan = planHeaderBindingStash(pair)
+  if (plan.changed && !pair.changed) {
+    pair.changed = true
+    authHeadersTouched.value = true
+  }
+  pair.value = plan.value
+  pair.stashValue = plan.stashValue
+  pair.editing = plan.editing
+}
 
 /** 正在为哪个「其他 Header」挑凭据；非空时显示绑定弹窗。 */
 const headerBindSlot = ref<string | null>(null)
@@ -1073,6 +1246,8 @@ async function writeBinding(
   secretId: string | null,
   valuePath = '',
   targetIsGlobal?: boolean,
+  /** 该 Header 原本是 {user.xxx} 上下文属性，本次绑定要顺带把它清掉 */
+  replaceContextHeader = false,
 ) {
   // 新建态：还没 id，无法落库。调用方负责写进 pendingBindings。
   if (!editingId.value) return null
@@ -1099,6 +1274,7 @@ async function writeBinding(
     slot,
     is_global: isGlobalBinding.value,
     value_path: valuePath,
+    replace_context_header: replaceContextHeader,
   })
 }
 
@@ -1249,7 +1425,12 @@ async function saveHeaderBind() {
         value_format: picked.value_format,
         value_template: picked.value_template,
       }
-      showToast(`已为 ${headerBindSlot.value} 选中凭据，保存后生效`, 'success')
+      // 值挪进 stash：解绑时还原，也别让残留表达式跟着配置写进库
+      stashHeaderValueForBinding(String(headerBindSlot.value))
+      showToast(
+        `已为 ${headerBindSlot.value} 选中凭据，保存后生效`,
+        'success',
+      )
     } else {
       delete next[slot]
       showToast('已取消该 Header 的凭据', 'success')
@@ -1262,13 +1443,25 @@ async function saveHeaderBind() {
 
   try {
     const picked = headerBindSecretId.value ? headerBindPicked.value : null
+    // 这一行原本是 {user.xxx} 上下文属性时必须告诉后端「我要换来源」：
+    // 界面上清空只是草稿，库里还是表达式，后端按库里状态会拒掉绑定。
+    const bindTarget = headerPairs.value.find(
+      (item) => item.key.trim() === String(headerBindSlot.value || '').trim(),
+    )
+    const replaceContextHeader = Boolean(bindTarget && headerSourceOf(bindTarget) === 'context')
     const res = await writeBinding(
       `header:${headerBindSlot.value}`,
       picked?.id || null,
       headerBindValuePath.value,
+      undefined,
+      replaceContextHeader && Boolean(picked),
     )
     if (picked) {
-      showToast(`已为 ${headerBindSlot.value} 绑定凭据`, 'success')
+      stashHeaderValueForBinding(String(headerBindSlot.value))
+      showToast(
+        `已为 ${headerBindSlot.value} 绑定凭据`,
+        'success',
+      )
     } else if (Number(res?.data?.data?.removed ?? 1) === 0) {
       showToast('未找到可解除的绑定，已刷新最新状态', 'warning')
     } else {
@@ -1325,11 +1518,20 @@ function onMcpBindingPicked(item: PickedSecret | null) {
 watch(editingId, () => void loadMcpBinding(), { immediate: true })
 
 const addHeaderPair = () => {
-  headerPairs.value.push({ key: '', value: '' })
+  // 新行直接可编辑：以前要再点一下「编辑」才出现输入框
+  headerPairs.value.push({ key: '', value: '', editing: true })
 }
 
 const removeHeaderPair = (index: number) => {
   const pair = headerPairs.value[index]
+  if (pair && bindingOfHeader(pair.key)) {
+    // 删行不会删绑定（绑定在另一张表）。以后有人再加一个同名 Header，旧绑定会
+    // 静默复活——所以至少要说一声，别让人以为「删了行就连绑定一起没了」。
+    showToast(
+      `${pair.key} 的凭据绑定仍然保留；重新添加同名 Header 会继续用它，需要一并解除请先「解绑凭据」`,
+      'warning',
+    )
+  }
   if (pair?.existing) {
     pair.removed = true
     pair.changed = true
@@ -1349,21 +1551,9 @@ const removeHeaderPair = (index: number) => {
   if (headerPairs.value.length === 0) addHeaderPair()
 }
 
-const editHeaderPair = (index: number) => {
-  const pair = headerPairs.value[index]
-  if (!pair) return
-  pair.editing = true
-  pair.changed = false
-  pair.value = ''
-}
 
-const cancelHeaderPairEdit = (index: number) => {
-  const pair = headerPairs.value[index]
-  if (!pair) return
-  pair.editing = false
-  pair.changed = false
-  pair.value = ''
-}
+
+
 
 const restoreHeaderPair = (index: number) => {
   const pair = headerPairs.value[index]
@@ -1455,6 +1645,52 @@ const buildServerPayload = (server: any) => {
   }
   return payload
 }
+
+/**
+ * 「其他 Header」的帮助文案：这块的规则多（值来源、上下文注入、中文编码、互斥、巡检），
+ * 全铺在表单里会把输入区挤到看不见，收进标题旁的帮助弹框按需展开。
+ */
+const MCP_HEADER_HELP = [
+  'Authorization 是服务级的主认证入口，已单独配置。这里填的是「除它之外」还要随请求一起发的自定义请求头，比如租户、用户、部门这类业务标识。',
+  '',
+  '【怎么填】',
+  '· 名称：Header 名（大小写不敏感），如 X-Tenant。已保存的行不能改名——改名会让已有绑定对不上新名字。',
+  '· 值，三种写法可以混用：',
+  '  1) 固定值：原样发送，如 prod；',
+  '  2) 上下文属性：写 {user.属性}，运行时按当前登录用户展开，如 {user.dept_code}；',
+  '  3) 拼接：固定文本 + 属性混写，如 nanzi:{user.id} 会发成 nanzi:7。',
+  '',
+  '【值来源下拉】',
+  '· 自己填：固定值或 {user.属性} 表达式，随表单保存一起提交；',
+  '· 插入上下文属性…：从属性列表选，插到光标处；',
+  '· 来自凭据…：值由凭据中心提供，运行时才解析，不落库到服务配置；',
+  '· 清空值：只清内容不删行，保存后这个 Header 不再发送；',
+  '· 解绑凭据：解除绑定，并还原切换来源前暂存的那个值；',
+  '· 删除该行：整行删掉（行尾的删除图标是同一个动作）。',
+  '',
+  '【能用哪些属性】',
+  '内置：用户 ID、用户名、真实姓名、邮箱、部门代码、组织全路径、角色。',
+  '扩展：用户 extra_data 里展平的字段；password / token / api_key 这类敏感键一律不暴露。',
+  '保存时不校验属性名是否存在（扩展字段因人而异），取不到值只在运行时告警。',
+  '',
+  '【运行时怎么注入】',
+  '每次调用该 MCP 前，按「当前登录用户」把 {user.属性} 展开再发送：',
+  '· 取不到值 → 跳过这个 Header 并留告警，不会发空串，也不会把 {user.x} 原文发出去；',
+  '· 与凭据绑定互斥 → 同一个 Header 只能有一个值来源，绑了凭据就以凭据为准；',
+  '· Authorization 不支持占位符 → 那个头由 Token 开关或凭据绑定统一管理。',
+  '',
+  '【中文等非 ASCII 字符】',
+  'HTTP 头只能承载 ASCII，而 {user.real_name}（张三）、{user.org_path}（/总部/研发中心）展开出来是中文。',
+  '平台会按 UTF-8 percent-encoding 只编码非 ASCII 字符后发送：张三 → %E5%BC%A0%E4%B8%89，',
+  '/总部/研发中心 → /%E6%80%BB%E9%83%A8/%E7%A0%94%E5%8F%91%E4%B8%AD%E5%BF%83（斜杠等 ASCII 符号保持原样）。',
+  '对接方需要对该 Header 做一次 URL-decode 才能拿到原文；不 decode 也能收到请求，只是看到的是带百分号的串。',
+  '',
+  '【后台巡检与探测】',
+  '定时巡检没有操作者身份，依赖上下文属性的 Header 会被跳过，巡检结果会标注「仅供参考」；需要准确结果请在页面内手动探测。',
+  '',
+  '【安全边界】',
+  '这些头是明文、可伪造的，只适合做路由、审计、租户隔离。需要防伪造请开启下面的「用户身份传递」，用签名的 X-Nanzi-User-Assertion 表达身份。',
+].join('\n')
 
 const authHelp = ref<{ title: string, content: string } | null>(null)
 const openAuthHelp = (title: string, content: string) => {
@@ -1575,10 +1811,12 @@ const syncJsonToPairs = () => {
       authorizationEditing.value = true
       authorizationToken.value = String(authorizationEntry[1]).replace(/^Bearer\s+/i, '').trim()
     }
+    // editing: true —— 新模板只有编辑态才渲染输入框；不给的话这些行会显示
+    // 「空值（保存时忽略）」，而它们其实会正常写进配置并发出去。
     const pairs = entries
       .filter(([key]) => !isAuthorizationHeader(key))
-      .map(([k, v]) => ({ key: k, value: String(v) }))
-    headerPairs.value = pairs.length > 0 ? pairs : [{ key: '', value: '' }]
+      .map(([k, v]) => ({ key: k, value: String(v), editing: true }))
+    headerPairs.value = pairs.length > 0 ? pairs : [{ key: '', value: '', editing: true }]
   } catch (e) {
     console.error("Invalid JSON for headers")
   }
@@ -2726,7 +2964,7 @@ const resetWizard = () => {
   connectionInputTab.value = 'manual'
   mcpJsonPaste.value = ''
   mcpJsonPasteHint.value = ''
-  headerPairs.value = [{ key: '', value: '' }]
+  headerPairs.value = [{ key: '', value: '', editing: true }]
   headerMode.value = 'simple'
   authHeadersTouched.value = false
   authorizationEnabled.value = false
@@ -2768,6 +3006,8 @@ const openAddModal = (initialTab: 'manual' | 'json' = 'manual') => {
   }
   resetWizard()
   connectionInputTab.value = initialTab
+  // 上一次探测的「跳过上下文 Header」提示不能带进这次向导
+  verifyContextSkipped.value = []
   showAddModal.value = true
 }
 
@@ -2860,9 +3100,11 @@ const openEditModal = (server: any) => {
       changed: false,
       removed: false,
     }))
-    : [{ key: '', value: '' }]
+    : [{ key: '', value: '', editing: true }]
   syncFullServerName()
   authHeadersTouched.value = false
+  // 上一次探测的「跳过上下文 Header」提示不能带进这次向导
+  verifyContextSkipped.value = []
   showAddModal.value = true
 }
 
@@ -3010,7 +3252,7 @@ const applyMcpJsonPaste = (options?: { connect?: boolean }) => {
     headerPairs.value = dynamicHeaderEntries.map(([key, value]) => ({ key, value }))
     newServer.value.auth_headers = JSON.stringify(Object.fromEntries(dynamicHeaderEntries), null, 2)
   } else {
-    headerPairs.value = [{ key: '', value: '' }]
+    headerPairs.value = [{ key: '', value: '', editing: true }]
     newServer.value.auth_headers = '{}'
   }
 
@@ -3085,6 +3327,8 @@ const handleVerify = async (options?: { skipUserAssertion?: boolean }) => {
   if (!isEditing.value && !newServer.value.server_name) ensureServerNameSuffixFromUrl()
 
   verifying.value = true
+  // 每次都从干净状态开始：上一次探测留下的「跳过 Header」提示不能带进这一轮
+  verifyContextSkipped.value = []
   try {
     const payload = buildServerPayload(newServer.value)
     const verifyBindings: Record<string, { secret_id: string; value_path: string }> = {}
@@ -3112,9 +3356,19 @@ const handleVerify = async (options?: { skipUserAssertion?: boolean }) => {
     }
     const res = await axios.post('/api/portal/mcp/verify', payload)
     discoveredTools.value = res.data.tools
+    verifyContextSkipped.value = Array.isArray(res.data?.context_headers_skipped)
+      ? res.data.context_headers_skipped.map((name: unknown) => String(name))
+      : []
     wizardStep.value = 2
     ensureServerNameSuffixFromUrl()
-    showToast('连接成功，已发现工具', 'success')
+    if (verifyContextSkipped.value.length) {
+      showToast(
+        `连接成功，但跳过了 ${verifyContextSkipped.value.join('、')}（当前账号缺少对应上下文属性）`,
+        'warning',
+      )
+    } else {
+      showToast('连接成功，已发现工具', 'success')
+    }
   } catch (e: any) {
     showToast(getApiErrorMessage(e, '连接失败，请检查地址或认证信息'), 'error')
   } finally {
@@ -5221,8 +5475,16 @@ onUnmounted(() => {
             <div v-if="connectionInputTab === 'manual' || isEditing" class="order-2">
               <div class="mb-2 flex items-center justify-between gap-3">
                 <div>
-                  <label class="block text-xs font-bold uppercase tracking-wider text-gray-700">其他 Header（可选）</label>
-                  <p class="mt-1 text-[10px] leading-relaxed text-gray-400">Authorization 已单独配置；这里填写其他 Header。</p>
+                  <div class="flex items-center gap-1.5">
+                    <label class="block text-xs font-bold uppercase tracking-wider text-gray-700">其他 Header（可选）</label>
+                    <button
+                      type="button"
+                      class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-primary/25 text-[10px] font-bold text-primary"
+                      title="其他 Header 配置说明"
+                      aria-label="其他 Header 配置说明"
+                      @click="openAuthHelp('其他 Header 怎么配？', MCP_HEADER_HELP)"
+                    >?</button>
+                  </div>
                 </div>
                 <button v-if="!isEditing" type="button" @click="toggleHeaderMode" class="flex items-center text-[10px] font-bold text-primary hover:underline">
                   <component :is="headerMode === 'simple' ? CodeBracketIcon : ListBulletIcon" class="mr-1 h-3 w-3" />
@@ -5232,87 +5494,132 @@ onUnmounted(() => {
 
               <div v-if="headerMode === 'simple'" class="space-y-3">
                 <div class="max-h-[180px] space-y-2 overflow-y-auto rounded-lg border border-gray-100 bg-gray-50 p-3 custom-scrollbar">
-                  <div v-for="(pair, index) in headerPairs" :key="index" class="flex items-center gap-2">
-                    <template v-if="pair.existing && !pair.editing && !pair.removed">
-                      <input :value="pair.key" readonly class="min-w-0 flex-1 rounded border bg-white px-3 py-1.5 text-xs text-gray-600 outline-none read-only:bg-gray-100" />
-                      <!-- 绑了凭据就不显示掩码值：值根本不在服务配置里，显示掩码会让人以为存着明文 -->
-                      <span
-                        v-if="bindingOfHeader(pair.key)"
-                        class="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[10px] text-emerald-700"
-                      >
-                        <KeyIcon class="h-3 w-3 shrink-0" />
-                        <!-- 必须包一层：裸文本在 flex 容器里会参与收缩，宽度不够时
-                             逐字换行，「来自凭据」就变成竖排的四行 -->
-                        <span class="shrink-0 whitespace-nowrap">来自凭据</span>
-                        <SecretBindingLabel
-                          class="min-w-0"
-                          compact
-                          :secret-key="bindingOfHeader(pair.key)?.secret_key"
-                          :format="bindingOfHeader(pair.key)?.value_format"
-                          :template="bindingOfHeader(pair.key)?.value_template"
-                          :value-path="bindingOfHeader(pair.key)?.value_path"
-                        />
-                      </span>
-                      <input v-else :value="pair.maskedValue || '********'" readonly type="password" class="min-w-0 flex-1 rounded border bg-white px-3 py-1.5 text-xs text-gray-600 outline-none read-only:bg-gray-100" />
-                      <button
-                        type="button"
-                        class="shrink-0 rounded border p-1.5"
-                        :class="bindingOfHeader(pair.key)
-                          ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
-                          : 'border-gray-200 bg-white text-gray-500 hover:text-emerald-600'"
-                        :title="bindingOfHeader(pair.key) ? `更换 ${pair.key} 的凭据` : `为 ${pair.key} 绑定凭据`"
-                        :aria-label="`为 ${pair.key} 绑定凭据`"
-                        @click="openHeaderBind(pair.key)"
-                      >
-                        <KeyIcon class="h-3.5 w-3.5" />
-                      </button>
-                      <button type="button" class="shrink-0 rounded border border-primary/20 bg-white px-2 py-1.5 text-[10px] font-semibold text-primary-dark hover:bg-primary/5" @click="editHeaderPair(index)">编辑</button>
-                      <button type="button" class="shrink-0 p-1.5 text-gray-400 hover:text-red-500" aria-label="删除 Header" @click="removeHeaderPair(index)">
-                        <TrashIcon class="h-4 w-4" />
-                      </button>
-                    </template>
-                    <template v-else-if="pair.existing && pair.removed">
+                  <div v-for="(pair, index) in headerPairs" :key="index">
+                    <!-- 待删除行：只留撤销入口 -->
+                    <div v-if="pair.existing && pair.removed" class="flex items-center gap-2">
                       <span class="min-w-0 flex-1 text-xs text-gray-400 line-through">{{ pair.key }}</span>
                       <span class="flex-1 text-[10px] text-red-500">保存后删除</span>
                       <button type="button" class="shrink-0 text-[10px] font-semibold text-primary-dark hover:underline" @click="restoreHeaderPair(index)">撤销</button>
-                    </template>
-                    <template v-else>
-                      <input v-model="pair.key" :readonly="pair.existing" placeholder="名称（如 X-Tenant）" class="min-w-0 flex-1 rounded border px-3 py-1.5 text-xs outline-none focus:ring-1 focus:ring-primary read-only:bg-gray-100" @input="pair.changed = true; authHeadersTouched = true" />
-                      <template v-if="!pair.existing && bindingOfHeader(pair.key)">
-                        <span class="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[10px] text-emerald-700">
-                          <KeyIcon class="h-3 w-3 shrink-0" />
-                          <!-- 同上：裸文本会被压成竖排 -->
-                          <span class="shrink-0 whitespace-nowrap">来自凭据</span>
+                    </div>
+
+                    <!-- 常规行：名称 + [值来源下拉 | 值] + 删除。
+                         切换来源、插入上下文属性、清空、解绑、删除全部收在左侧下拉里：
+                         平铺一排图标会把值区挤成一条缝，按钮数量还随状态变、列不对齐。 -->
+                    <div v-else class="flex items-center gap-2">
+                      <input
+                        v-model="pair.key"
+                        :readonly="pair.existing || Boolean(bindingOfHeader(pair.key))"
+                        placeholder="名称（如 X-Tenant）"
+                        class="w-[124px] shrink-0 rounded border px-2.5 py-1.5 font-mono text-[11.5px] outline-none focus:ring-1 focus:ring-primary read-only:bg-gray-100 read-only:text-gray-500"
+                        @input="pair.changed = true; authHeadersTouched = true"
+                      />
+
+                      <!-- min-h 固定住行高：三种状态的内容高度不同（输入框 ~29px、
+                           凭据标识只有一行文字），不固定的话切到「凭据」整行会矮一截。 -->
+                      <div
+                        class="flex min-h-[32px] min-w-0 flex-1 items-stretch overflow-hidden rounded border bg-white focus-within:ring-1 focus-within:ring-primary"
+                        :class="headerSourceOf(pair) === 'cred'
+                          ? 'border-emerald-200'
+                          : (headerSourceOf(pair) === 'context' ? 'border-sky-200' : 'border-gray-200')"
+                      >
+                        <McpHeaderSourceMenu
+                          :source="headerSourceOf(pair)"
+                          :has-value="headerValueFilled(pair)"
+                          :has-stash="Boolean(pair.stashValue)"
+                          @manual="headerSourceToManual(index)"
+                          @insert-context="headerSourceInsertContext(index)"
+                          @bind-credential="openHeaderBind(pair.key)"
+                          @change-credential="openHeaderBind(pair.key)"
+                          @clear="clearHeaderValue(index)"
+                          @unbind="unbindHeaderCredential(index)"
+                          @remove="removeHeaderPair(index)"
+                        />
+
+                        <div class="flex min-w-0 flex-1 items-center">
+                          <!-- 凭据态：值根本不在服务配置里，只交代来源 -->
                           <SecretBindingLabel
-                            class="min-w-0"
+                            v-if="headerSourceOf(pair) === 'cred'"
+                            class="flex min-w-0 items-center px-2.5"
                             compact
                             :secret-key="bindingOfHeader(pair.key)?.secret_key"
                             :format="bindingOfHeader(pair.key)?.value_format"
                             :template="bindingOfHeader(pair.key)?.value_template"
                             :value-path="bindingOfHeader(pair.key)?.value_path"
                           />
-                        </span>
-                      </template>
-                      <input v-else v-model="pair.value" :type="pair.existing ? 'password' : 'text'" :placeholder="pair.existing ? '请输入新值' : '内容（Value）'" class="min-w-0 flex-1 rounded border px-3 py-1.5 text-xs outline-none focus:ring-1 focus:ring-primary" @input="pair.changed = true; authHeadersTouched = true" />
+                          <!-- 自己填：解锁后直接编辑 -->
+                          <input
+                            v-else-if="pair.editing"
+                            v-model="pair.value"
+                            :data-header-value-index="index"
+                            type="text"
+                            placeholder="固定值，或用左侧 ▾ 插入 {user.属性}"
+                            class="w-full border-0 bg-transparent px-2.5 py-1.5 font-mono text-[11.5px] outline-none"
+                            :class="headerHasContextExpr(pair.value) ? 'font-semibold text-sky-800' : 'text-gray-700'"
+                            @input="pair.changed = true; authHeadersTouched = true"
+                          />
+                          <!-- 未解锁：表达式芯片 / 掩码 / 空值，点一下即可编辑。
+                               回显里的 {user.xxx} 不是秘密，后端只放行表达式、其余仍是 ******** -->
+                          <button
+                            v-else
+                            type="button"
+                            class="w-full min-w-0 px-2.5 py-1.5 text-left text-[11.5px]"
+                            title="点击编辑这一行的值"
+                            @click="unlockHeaderValue(index)"
+                          >
+                            <template v-if="headerHasContextExpr(pair.maskedValue)">
+                              <span class="mr-1.5 shrink-0 font-semibold text-sky-800">上下文注入</span>
+                              <template v-for="(part, partIndex) in headerDisplayParts(pair.maskedValue)" :key="partIndex">
+                                <code
+                                  v-if="part.kind === 'expr'"
+                                  class="mr-1 rounded bg-sky-50 px-1 py-0.5 font-mono text-[10px] text-sky-700 ring-1 ring-inset ring-sky-200"
+                                >{{ part.text }}</code>
+                                <span v-else class="mr-1 font-mono tracking-widest text-gray-400">{{ part.text }}</span>
+                              </template>
+                            </template>
+                            <span v-else-if="pair.maskedValue" class="font-mono tracking-widest text-gray-400">{{ pair.maskedValue }}</span>
+                            <span v-else class="text-gray-400">{{ pair.existing ? '已清空（保存后不再发送该 Header）' : '空值（保存时忽略）' }}</span>
+                          </button>
+                        </div>
+                      </div>
+
                       <button
-                        v-if="!pair.existing"
                         type="button"
-                        class="shrink-0 rounded border p-1.5"
-                        :class="bindingOfHeader(pair.key)
-                          ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
-                          : 'border-gray-200 bg-white text-gray-500 hover:text-emerald-600'"
-                        :title="bindingOfHeader(pair.key) ? `更换 ${pair.key} 的凭据` : `为 ${pair.key} 绑定凭据`"
-                        :aria-label="`为 ${pair.key} 绑定凭据`"
-                        @click="openHeaderBind(pair.key)"
+                        class="shrink-0 rounded p-1.5 text-gray-400 hover:text-red-500"
+                        aria-label="删除 Header"
+                        @click="removeHeaderPair(index)"
                       >
-                        <KeyIcon class="h-3.5 w-3.5" />
-                      </button>
-                      <button v-if="pair.existing" type="button" class="shrink-0 rounded border border-gray-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-gray-600 hover:bg-gray-50" @click="cancelHeaderPairEdit(index)">取消</button>
-                      <button v-else type="button" class="shrink-0 p-1.5 text-gray-400 hover:text-red-500" aria-label="删除 Header" @click="removeHeaderPair(index)">
                         <TrashIcon class="h-4 w-4" />
                       </button>
-                    </template>
+
+                      <!-- 从下拉选「插入上下文属性」后在此展开：不渲染触发器，浮层自己按值区定位 -->
+                      <McpContextAttrPicker
+                        v-if="pair.contextPickerOpen"
+                        mode="insert"
+                        hide-trigger
+                        default-open
+                        @insert="(expr: string) => insertHeaderContextVar(index, expr)"
+                        @close="closeHeaderContextPicker(index)"
+                      />
+                    </div>
+
+                    <!-- 行内说明压成单行：文案一长就折行，把行高撑开、和相邻行错位。
+                         完整规则放 title（悬停可见），这里只留一句能扫过去的短句。 -->
+                    <div
+                      v-if="pair.stashValue"
+                      class="ml-[132px] mt-1 truncate text-[10px] text-gray-400"
+                      :title="`切换来源前的值 ${pair.stashValue} 已暂存；选「解绑凭据」或切回「自己填」会自动还原`"
+                    >
+                      原值 <b class="text-sky-700">{{ pair.stashValue }}</b> 已暂存，解绑后还原
+                    </div>
+                    <div
+                      v-else-if="headerSourceOf(pair) === 'context'"
+                      class="ml-[132px] mt-1 truncate text-[10px] text-gray-400"
+                      title="运行时按每位登录用户各自的属性取值；取不到值时跳过这个 Header，不会发送占位符原文"
+                    >
+                      按当前用户取值 · 缺失则跳过
+                    </div>
                   </div>
+
                   <button type="button" @click="addHeaderPair" class="mt-2 flex items-center text-[10px] font-bold text-primary hover:underline">
                     <PlusIcon class="mr-1 h-3 w-3" /> 继续添加
                   </button>
@@ -5327,6 +5634,17 @@ onUnmounted(() => {
 
         <!-- Wizard Step 2: Preview -->
         <div v-else-if="wizardStep === 2" class="flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
+          <div
+            v-if="verifyContextSkipped.length"
+            class="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-800"
+          >
+            <span class="shrink-0 font-bold">!</span>
+            <div>
+              本次探测跳过了依赖用户上下文的 Header：
+              <span class="font-mono font-semibold">{{ verifyContextSkipped.join('、') }}</span>
+              （当前账号没有对应属性值）。真实调用会按每位登录用户的属性分别注入，不受影响。
+            </div>
+          </div>
           <div>
             <label class="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">服务显示名称</label>
             <div class="flex items-stretch rounded-lg border border-gray-200 overflow-hidden focus-within:ring-2 focus-within:ring-primary/40">
@@ -6136,12 +6454,13 @@ onUnmounted(() => {
       class="fixed inset-0 z-[80] flex items-center justify-center bg-gray-900/40 p-4 backdrop-blur-sm"
       @click.self="closeAuthHelp"
     >
-      <div class="w-full max-w-md rounded-xl bg-white p-5 shadow-2xl">
+      <div class="flex max-h-[85vh] w-full max-w-xl flex-col rounded-xl bg-white p-5 shadow-2xl">
         <div class="flex items-start justify-between gap-3">
           <h4 class="text-base font-bold text-gray-900">{{ authHelp.title }}</h4>
           <button type="button" class="text-xl leading-none text-gray-400 hover:text-gray-700" @click="closeAuthHelp">×</button>
         </div>
-        <p class="mt-3 whitespace-pre-line text-sm leading-7 text-gray-600">{{ authHelp.content }}</p>
+        <!-- 帮助文案可能很长（如「其他 Header」的完整规则），内容区独立滚动，按钮始终可见 -->
+        <p class="mt-3 min-h-0 flex-1 overflow-y-auto whitespace-pre-line text-sm leading-7 text-gray-600 custom-scrollbar">{{ authHelp.content }}</p>
         <div class="mt-5 flex justify-end">
           <button type="button" class="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-dark" @click="closeAuthHelp">知道了</button>
         </div>

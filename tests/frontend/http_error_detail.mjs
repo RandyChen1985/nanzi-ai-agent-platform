@@ -61,4 +61,32 @@ assert.equal(
   '普通短文本中偶尔出现尖括号仍应保留原文案',
 )
 
+// --- responseType: 'arraybuffer'（文本预览用它自己探测编码）的错误体 ---
+// 换了 responseType 之后，4xx 的 response.data 从字符串变成 ArrayBuffer：不还原就会
+// 丢掉后端写好的 detail，用户只看到「请求失败」。这条是回归护栏。
+const jsonBytes = new TextEncoder().encode(JSON.stringify({ detail: '目标不是文件，无法下载。' }))
+assert.equal(
+  await readErrorDetail(jsonBytes.buffer),
+  '目标不是文件，无法下载。',
+  'ArrayBuffer 错误体必须能取出 detail',
+)
+
+const gbkLikeView = new Uint8Array(new TextEncoder().encode(JSON.stringify({ detail: '编码探测失败' })))
+assert.equal(
+  await readErrorDetail(gbkLikeView),
+  '编码探测失败',
+  'TypedArray 视图（带 byteOffset 的切片）同样要能解出 detail',
+)
+
+// 带偏移的视图：只应解码视图覆盖的那一段，不能把整个 buffer 都读进来
+const padded = new Uint8Array(jsonBytes.length + 8)
+padded.set(jsonBytes, 4)
+assert.equal(
+  await readErrorDetail(padded.subarray(4, 4 + jsonBytes.length)),
+  '目标不是文件，无法下载。',
+  'subarray 视图必须按其 byteOffset/byteLength 精确解码',
+)
+
+assert.equal(await readErrorDetail(new ArrayBuffer(0)), undefined, '空 ArrayBuffer 应返回 undefined')
+
 console.log('HTTP 错误详情提取测试全部通过')

@@ -36,6 +36,7 @@ import {
   ArchiveBoxIcon,
   ArrowPathIcon,
   ArrowUpTrayIcon,
+  BriefcaseIcon,
   ChatBubbleLeftEllipsisIcon,
   ChatBubbleLeftRightIcon,
   CheckCircleIcon,
@@ -2652,6 +2653,8 @@ const quickNavLinks = computed(() => {
   if (userWorkspaceRoot.value) {
     links.push({ key: 'home', label: '我的目录', path: userWorkspaceRoot.value, icon: markRaw(HomeIcon) })
     links.push({ key: 'docs', label: '我的文档', path: `${userWorkspaceRoot.value}/docs`, icon: markRaw(DocumentTextIcon) })
+    // 与工作空间页的左栏/顶部快捷入口保持同一套入口与顺序
+    links.push({ key: 'projects', label: '我的项目', path: `${userWorkspaceRoot.value}/projects`, icon: markRaw(BriefcaseIcon) })
     if (props.conversationId) {
       links.push({
         key: 'session',

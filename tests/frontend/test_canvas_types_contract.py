@@ -216,12 +216,22 @@ def test_workspace_text_files_fall_through_to_text_branch():
     preview = _source("frontend/src/utils/workspaceFilePreview.ts")
 
     office_at = preview.index("if (OFFICE_PREVIEW_EXTENSIONS.has(ext))")
-    text_at = preview.index("const resText = await axios")
+    text_at = preview.index("const decoded = await axios")
     assert office_at < text_at
     # C11：文本分支必须显式关掉 axios 默认的 JSON.parse，否则 `.json` 或纯数字/布尔内容的
     # 文件会被解析成对象/数字，画布 `.trim()`/`.split()` 直接抛 TypeError（编辑态还会清空原文件）
     assert "transformResponse: [(data) => data]" in preview
-    assert "responseType: 'text'" in preview
+    # 必须取原始字节自行探测编码：`responseType: 'text'` 会按 UTF-8 硬解，GBK 的中文变成
+    # 不可逆的 U+FFFD，保存时会把原文写坏（见 text_encoding.mjs 与工作区编码契约）
+    assert "responseType: 'arraybuffer'" in preview
+    assert "decodeAxiosTextData(res.data)" in preview
+    # 只在**代码行**里查旧写法：解释「为什么不能用 text」的注释本身必然包含这个子串，
+    # 不去掉注释会让这条断言永远通过（等于没测）
+    code_lines = "\n".join(
+        line for line in preview.splitlines()
+        if not line.lstrip().startswith(("//", "*", "/*"))
+    )
+    assert "responseType: 'text'" not in code_lines
     # 该分支具备代码视图与可运行脚本能力（正是文本格式需要的）
     assert "resolveWorkspaceScriptLanguage(name)" in preview
     assert "runnable: !!scriptLanguage" in preview

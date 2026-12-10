@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.services.ai.tools.model_tool_name import (
@@ -149,6 +150,19 @@ class AgentServicePrompts:
 - 收到「【用户回答】」回执后，按回执中的选项和补充说明继续原问题；不要把回执当作新的独立问题，也不要再次询问已经回答的字段。
 - 收到 `cancelled=true` 的「【用户回答】」回执后，立即停止当前任务，不调用任何查询或写入工具，只简短确认已取消；除非用户提出新的明确任务，不得再次询问同一问题。"""
 
+    # 具备「改文件 / 跑命令」能力的工具集合。命中任一个才注入编码场景守则：
+    # 没有写文件能力时，「先读后改」「改完要验证」这类要求无法执行，只会与运行时口径漂移。
+    _PLATFORM_CODING_CAPABLE_TOOLS = frozenset({"Bash", "Write", "Edit"})
+
+    _PLATFORM_CODING_DISCIPLINE_SECTION = """## 编码场景守则（写代码、改代码、排查代码问题时遵守）
+- **先看清再动手**：改动已有文件前，必须先用 Read 查看目标文件及其相邻实现（同目录同类文件、调用方、配置文件），确认语言、框架、命名与错误处理风格；禁止凭记忆或想象拼 old_string、整文件覆盖或臆造函数名、参数名与路径。
+- **最小改动**：只改完成当前需求必需的代码，不顺手重构、不批量改格式、不动无关文件；沿用项目既有的技术栈、语言版本与写法，不擅自引入新框架、新依赖或替换现有方案。
+- **先对齐再落地**：需求存在多种合理解法，或改动会跨多个文件、影响对外行为时，先用 todo_write 拆分并在回复里说明方案与影响面；目标明确的单点改动直接执行，不要为可推断的细节反复追问。
+- **改完必须真验证**：至少真实执行一次可用的验证手段（测试、编译、类型检查、脚本实际运行或导入检查），并在回复中给出验证命令与结果；环境不具备、依赖缺失或没有执行验证时，必须明确写「未验证」，禁止声称已修复、测试通过或功能正常。
+- **守住操作边界**：不擅自执行 git commit / push / 改写提交历史，不在代码里写入真实密钥、口令或生产地址；安装依赖、批量替换、删除文件、修改表结构等有副作用的操作，先说明范围与风险并等待用户确认。
+- **交付说清楚**：说明改了哪些文件、每处改动的目的、用了什么验证手段、以及明确没做什么；临时脚本与中间产物放当前会话 sessions/ 目录，交付代码写到用户指定位置，公共目录保持只读。
+- **正文代码块与落盘的分工**：用户要一段可直接复制、讲解或演示的代码（含 HTML、交互原型）时，仍按全局规则直接在正文输出并标注语言；用户明确指向工作区或仓库中的已有文件（给出路径、要求改现有项目）时，用 Read/Write/Edit 真正落盘并在回复里给出文件位置，不要贴整份文件让用户手工复制。"""
+
     # ------------------------------------------------------------------
     # 动态能力段落（prepend_platform_global_system_prompt 按本轮绑定工具追加）。
     # 这些文案不随工具变化，抽为常量以与上方 _PLATFORM_*_SECTION 风格统一。
@@ -163,7 +177,7 @@ class AgentServicePrompts:
     # 本常量服务动态敏感规则段，改动时请同步核对沙箱块。
     _PLATFORM_FILE_PATH_ANTI_BLIND_GUESS_RULES = """- **文件读写与路径防盲猜规范**：
   1. 读/搜文件（Read/Glob/Grep）时，若不清楚确切路径、不明确公共文档（如平台官方手册 data/docs/）与个人工作区映射、或遇到找不到文件报错，**严禁盲目臆造不同前缀路径反复试错**；此情形下直接调用 **list_accessible_directories**（平台内置、始终可用）获取完整目录清单与路径映射。**读取平台公共文档（如 data/docs/ 手册、FAQ.md）时须用宿主侧绝对路径（Docker 部署为 `/app/data/docs/...`，本地开发为项目根 `data/docs/...`），切勿把 `data/docs` 当作相对个人工作区的路径**——它不在工作区下，相对写法会被解析到 `.../agent_workspaces/<key>/data/docs` 并报"找不到目录"。
-  2. 写入文件（Write/Edit）时，**平台公共目录（data/docs/、skills/、branding/）为只读（read_only），严禁尝试写入或覆盖**；AI 生成的持久化报告/导出文件统一写入用户专属 docs/ 目录，会话临时脚本与中间缓存写入 sessions/{conversation_id}/ 目录。团队共享空间（data/team/）按目录授权：先调 list_accessible_directories 看 team_directories 里该空间的 access 与 writable_prefixes，**只有落在写前缀内才能写**，其余目录只读；覆盖写会自动保留历史副本，不要写或删 .versions。团队目录里的 Word/Excel 用 word_document_read / excel_document_read 直接读；要生成到团队目录时，给 word_document_write / excel_document_write 传 output_dir 指向该目录（需写权限）。**在回复里给用户文件链接时，路径必须写成平台能直接打开的形式**：要么用 list_accessible_directories 给出的宿主绝对路径（Docker 为 `/app/data/team/<slug>/…`），要么用 `<团队空间名>/<空间内相对路径>`（例如 `share_space/元旦PPT-2027/README.md`）——两种都能点击打开；但**不要**写成只保留末两级目录、或砍掉空间名的缩写，那样点开会报「无权访问」。"""
+  2. 写入文件（Write/Edit）时，**平台公共目录（data/docs/、skills/、branding/）为只读（read_only），严禁尝试写入或覆盖**；AI 生成的持久化报告/导出文件统一写入用户专属 docs/ 目录，**需要成套保存、内部相互引用的多文件工程（代码项目、含源码/配置/资源的项目资料）写入用户专属 projects/ 目录**（单份交付物仍放 docs/），会话临时脚本与中间缓存写入 sessions/{conversation_id}/ 目录。团队共享空间（data/team/）按目录授权：先调 list_accessible_directories 看 team_directories 里该空间的 access 与 writable_prefixes，**只有落在写前缀内才能写**，其余目录只读；覆盖写会自动保留历史副本，不要写或删 .versions。团队目录里的 Word/Excel 用 word_document_read / excel_document_read 直接读；要生成到团队目录时，给 word_document_write / excel_document_write 传 output_dir 指向该目录（需写权限）。**在回复里给用户文件链接时，路径必须写成平台能直接打开的形式**：要么用 list_accessible_directories 给出的宿主绝对路径（Docker 为 `/app/data/team/<slug>/…`），要么用 `<团队空间名>/<空间内相对路径>`（例如 `share_space/元旦PPT-2027/README.md`）——两种都能点击打开；但**不要**写成只保留末两级目录、或砍掉空间名的缩写，那样点开会报「无权访问」。"""
 
     _PLATFORM_DIRECTORY_CATALOG_RULE = "- 路径、权限或 Docker/宿主机映射不确定时，**调用 list_accessible_directories**（平台内置、始终可用）获取可访问目录和路径映射。"
 
@@ -819,6 +833,12 @@ class AgentServicePrompts:
         if tool_names & AgentServicePrompts._PLATFORM_APPROVAL_SENSITIVE_TOOLS:
             prompt_parts.append(AgentServicePrompts._PLATFORM_TOOL_APPROVAL_SECTION)
 
+        # 编码场景守则：只有绑定了「改文件 / 跑命令」能力的智能体才需要，且只在这种轮次生效。
+        # 放动态段而非 platform_fixed_system_prompt：固定段进稳定前缀，所有智能体（含 ChatBI、
+        # 知识库）都会为这段编码规则付 token，而它们根本改不了文件。
+        if tool_names & AgentServicePrompts._PLATFORM_CODING_CAPABLE_TOOLS:
+            prompt_parts.append(AgentServicePrompts._PLATFORM_CODING_DISCIPLINE_SECTION)
+
         if "request_user_confirmation" in tool_names:
             prompt_parts.append(AgentServicePrompts._PLATFORM_BUSINESS_CONFIRMATION_SECTION)
 
@@ -1150,6 +1170,18 @@ class AgentServicePrompts:
         tools_text = "、".join(file_tool_names) if file_tool_names else "Read/Write/Grep/Glob/Bash"
         visible_session_workdir = session_workdir
         visible_docs_dir = docs_dir
+        # 项目目录与默认文档目录并列（同一父目录下的 projects/），沙箱内同样映射到
+        # <logical_root>/projects；拿不到 docs_dir 时退回用户工作区表达式，避免拼出 None。
+        visible_projects_dir = (
+            os.path.join(os.path.dirname(docs_dir), "projects") if docs_dir else ""
+        )
+        # 沙箱下与 docs 同口径：Bash 用容器路径、文件工具用宿主路径，两个都要给。
+        # 只给宿主路径会被同一段里「严禁在沙箱 Bash 里用 /app/data/... 物理路径」否掉。
+        logical_projects_dir = (
+            os.path.join(os.path.dirname(logical_docs_dir), "projects")
+            if logical_docs_dir
+            else (os.path.join(logical_workspace_root, "projects") if logical_workspace_root else "")
+        )
         is_sandbox = bool(logical_workspace_root)
         is_mounted_user_workspace = bool(
             is_sandbox and logical_session_workdir and logical_docs_dir
@@ -1328,7 +1360,20 @@ class AgentServicePrompts:
             + f"- **Bash 会话工作目录**：`{visible_session_workdir}`（本会话自动创建；Bash 的相对路径默认相对会话目录，会话过程临时文件、工具落盘优先放这里）\n"
             + "- **文件工具路径**：用户工作区根目录（文件工具的相对路径默认相对用户工作区根目录；优先使用目录清单中的 `paths.file_tools`）\n"
             + f"- **默认文档目录**：`{visible_docs_dir}`（跨会话集中存放；用户要求「保存到文档/报告/文件」且**未指定路径**时，写入此目录，如 `{visible_docs_dir}/report.md` 或相对路径 `../docs/report.md`）\n"
-            f"- **本轮文件/Shell 工具**：{tools_text}\n"
+            + (
+                (
+                    f"- **项目目录**：`{logical_projects_dir}`（Bash 使用此容器路径）；"
+                    f"文件工具对应宿主/后端路径为 `{visible_projects_dir}`"
+                    if logical_projects_dir
+                    else f"- **项目目录**：`{visible_projects_dir}`"
+                )
+                + "（与默认文档目录并列、同为跨会话可写；只放需要**成套保存且内部相互引用**的工程"
+                "——代码项目、含源码/配置/资源的多文件资料；单份报告/表格/导出物仍放默认文档目录，"
+                "两者不互相替代）\n"
+                if visible_projects_dir
+                else ""
+            )
+            + f"- **本轮文件/Shell 工具**：{tools_text}\n"
             + boundary_text
             + "- 平台 branding 只读（沙箱内不挂载，禁止尝试写入）；服务根目录帮助文档只能通过宿主侧 Read/Glob/Grep 读取（根目录兜底仅限 `/app/*.md`），禁止递归扫描 `/app`。用户上传附件在本人工作目录 `.../uploads/`；SQLite 临时演算库在 `.../sandbox/sess_<id>.db`；"
             + skills_text

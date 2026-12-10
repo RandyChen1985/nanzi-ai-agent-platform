@@ -59,7 +59,7 @@ def test_collapsed_rail_keeps_icon_shortcuts():
     """收起后不能变成死胡同：保留图标快捷入口，点一下就展开并跳过去。"""
     src = _read(PAGE)
     assert "const railShortcuts: RailShortcut[]" in src
-    for label in ("我的目录", "我的文档", "上传目录", "回收站", "公共资源", "团队空间"):
+    for label in ("我的目录", "我的文档", "我的项目", "上传目录", "回收站", "公共资源", "团队空间"):
         assert f'label: "{label}"' in src, f"收起态缺少「{label}」快捷入口"
     assert "const goFromCollapsedRail = (shortcut: RailShortcut): void => {" in src
     # 点击先展开、再跳转——否则用户点完不知道自己去哪了

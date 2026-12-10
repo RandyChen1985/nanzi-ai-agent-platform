@@ -214,6 +214,34 @@ def current_user_variables() -> dict[str, Any]:
     return {**info_vars, **dim_vars}
 
 
+def effective_user_variables(
+    user_info: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """合并「显式传入的 user_info」与「当前请求上下文」的用户变量表。
+
+    MCP 工具参数注入与服务出站 Header 注入共用这一份口径：
+
+    - 两者是同一用户（或有一方未带 id）时用上下文兜底缺失字段——常见于
+      ``AgentContext`` 只有 ``user_id``、email/部门在 ``current_user_info`` 里；
+    - ``id`` 不同（跨用户委派、后台任务）时严格用显式那份，绝不混用，
+      否则会把 A 用户的部门/邮箱以 B 的身份发出去。
+    """
+    ctx_variables = current_user_variables()
+    if not user_info:
+        return ctx_variables
+
+    explicit_variables = resolve_user_variables(user_info)
+    explicit_uid = explicit_variables.get("id")
+    ctx_uid = ctx_variables.get("id")
+    if (
+        explicit_uid is not None
+        and ctx_uid is not None
+        and str(explicit_uid) != str(ctx_uid)
+    ):
+        return explicit_variables
+    return {**ctx_variables, **explicit_variables}
+
+
 def _placeholder_text(value: Any) -> str:
     if isinstance(value, str):
         return value
