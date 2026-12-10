@@ -81,6 +81,10 @@ export function capabilityKeyOf(toolName: unknown): string {
   if (
     includesAny(name, [
       'local_file',
+      // `copy_to_team_space`：本人工作区 → 团队空间的整目录复制，本质是文件能力。
+      // 它不以 read_/write_/exec_ 等前缀开头，不加这条会掉进「其他扩展工具」兜底组，
+      // 与 read_file / edit_file / directory_tree_navigator 分家，管理员找不到它。
+      'team_space',
       // read_image / generate_image 都归这里：一对多模态能力，和管理员的认知一致。
       // 不加这条的话 generate_image 认不出前缀，会掉进「其他扩展工具」兜底组。
       'image',

@@ -71,6 +71,7 @@ const names = [
   'read_file', 'edit_file', 'write_file', 'search_text', 'glob_files',
   'exec_command', 'list_process', 'manage_process', 'directory_tree_navigator',
   'code_syntax_linter', 'search_github_repos', 'read_image', 'generate_image',
+  'copy_to_team_space',
   'browser_click', 'browser_navigate',
   'web_search', 'fetch_static_web_url', 'http_request',
   'query_dataset', 'chatbi_report',
@@ -97,6 +98,9 @@ return out;
     # 出图工具靠 'image' 关键字进 system：它不以 read_/write_ 等前缀开头，
     # 漏了这条就会掉进「其他扩展工具」兜底组，和 read_image 分家。
     assert result["generate_image"] == "system", "generate_image 应与 read_image 同组"
+    # 工作区 → 团队空间的整目录复制：不以 read_/write_ 等前缀开头，漏了 'team_space'
+    # 关键字就会掉进「其他扩展工具」兜底组（管理员在编辑页找不到它）。
+    assert result["copy_to_team_space"] == "system"
     assert result["browser_click"] == "browser"
     assert result["browser_navigate"] == "browser"
     assert result["web_search"] == "web"
