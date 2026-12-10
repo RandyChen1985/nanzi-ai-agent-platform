@@ -144,9 +144,17 @@ def test_both_share_dialogs_share_the_same_layer():
 
 
 def test_dialog_warns_about_content_fingerprint():
-    """「分享的是此刻的文件内容指纹（改写/删除原文件后链接失效）」必须在点创建之前就看到，不能只写在文档里。"""
+    """「原文件被改写/删除后链接失效」必须在点创建之前就看到，不能只写在文档里。
+
+    这条原来断言的是那句常驻黄框原文。后来内容模式两张单选卡把同一件事讲清楚了，
+    常驻黄框被删（重复且多占约 76px），失效语义改由**快照卡的说明**承载。
+
+    分工：这里只负责「这条信息还在」；「黄框不许加回来」由
+    `test_file_share_viewer_options_contract.test_dialog_dedupes_fingerprint_warning`
+    钉住（那边连模板段的正确取法一起管），两处不再重复同一条禁令。
+    """
     source = _read("frontend/src/components/ShareFileDialog.vue")
-    assert "此刻的文件内容指纹" in source
+    assert "链接自动失效" in source  # 内容模式卡的说明（script 常量）保留了这个信息
     assert "isSensitiveName" in source
 
 

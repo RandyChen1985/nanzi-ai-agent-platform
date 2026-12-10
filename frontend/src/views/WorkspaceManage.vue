@@ -478,6 +478,27 @@
         >{{ link.count }}</span>
       </button>
 
+      <!-- 「已分享」不是目录，是跨目录的清单入口：点开抽屉按文件聚合看全部已分享文件。
+           与右侧「只看已分享」开关分工不同——那个只筛当前目录。 -->
+      <button
+        v-if="!inTrash"
+        type="button"
+        class="inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs transition-colors"
+        :class="shareDrawer.open && shareDrawer.grouped
+          ? 'border-primary bg-primary text-white'
+          : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:text-gray-900 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
+        :title="sharedFileCount ? `跨目录查看已分享的 ${sharedFileCount} 个文件` : '还没有分享出去的文件'"
+        @click="openAllSharesDrawer"
+      >
+        <span>已分享</span>
+        <span
+          class="rounded-full border px-1 text-[10px] font-semibold leading-4"
+          :class="shareDrawer.open && shareDrawer.grouped
+            ? 'border-white/50 text-white/90'
+            : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
+        >{{ sharedFileCount }}</span>
+      </button>
+
       <button
         v-if="inTrash"
         type="button"
@@ -506,7 +527,7 @@
             type="checkbox"
             class="rounded border-gray-300 text-primary focus:ring-primary/30"
           />
-          <span>显示隐藏文件</span>
+          <span>隐藏文件</span>
           <span
             v-if="hiddenCount > 0"
             class="inline-flex min-w-[18px] items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-4"
@@ -515,6 +536,20 @@
               : 'bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-300'"
           >{{ showHidden ? `+${hiddenCount}` : hiddenCount }}</span>
         </label>
+        <!-- 「只看已分享」：与上面的类型筛选正交，所以做成独立开关而不是塞进类型下拉 -->
+        <button
+          v-if="!inTrash && !isVirtualRoot"
+          type="button"
+          class="inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-xs transition-colors"
+          :class="onlyShared
+            ? 'border-primary/40 bg-primary/5 font-medium text-primary dark:border-primary/50 dark:bg-primary/15'
+            : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:border-gray-600'"
+          :title="sharedFileCount ? `只看当前目录里已分享的文件（全文共 ${sharedFileCount} 个）` : '当前还没有分享出去的文件'"
+          :aria-pressed="onlyShared ? 'true' : 'false'"
+          @click="onlyShared = !onlyShared"
+        >
+          <span>已分享</span>
+        </button>
         <div ref="typeFilterRef" class="relative">
           <button
             type="button"
@@ -755,7 +790,7 @@
         </div>
         <div v-else-if="!visibleItems.length" class="flex flex-col items-center gap-2 px-4 py-12 text-center text-xs text-gray-400">
           <span>
-            {{ loadFailed ? "目录读取失败，请重试" : keyword ? "没有匹配的文件" : typeFilter !== "all" ? `当前目录没有「${activeTypeFilter.label}」类型的文件` : inTrash ? "回收站是空的" : isPublicDir ? "公共资源里还没有可展示的内容" : "这个目录还是空的，点右上角「+ 操作」上传试试" }}
+            {{ loadFailed ? "目录读取失败，请重试" : keyword ? "没有匹配的文件" : typeFilter !== "all" ? `当前目录没有「${activeTypeFilter.label}」类型的文件` : inTrash ? "回收站是空的" : onlyShared ? "这个目录没有分享过的文件，可用顶部「已分享」跨目录查看" : isPublicDir ? "公共资源里还没有可展示的内容" : "这个目录还是空的，点右上角「+ 操作」上传试试" }}
           </span>
           <button
             v-if="loadFailed"
@@ -837,6 +872,13 @@
                   v-if="isHiddenEntry(item)"
                   class="shrink-0 rounded-full border border-dashed border-gray-300 bg-gray-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400"
                 >隐藏</span>
+                <button
+                  v-if="!inTrash && !item.is_dir && sharesFor(item).some((row) => row.status === 'active')"
+                  type="button"
+                  class="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                  :title="shareChipTitle(item)"
+                  @click.stop="openFileShareDrawer(item)"
+                >{{ shareChipLabel(item) }}</button>
                 <!-- 团队行权限徽标：只认后端下发的 my_permission；祖先目录（按目录授权）不显示，
                      避免把「能进但读不到」标成只读。 -->
                 <span
@@ -955,7 +997,7 @@
             <td colspan="5" class="px-3 py-10 text-center text-xs text-gray-400">
               <div class="flex flex-col items-center gap-2">
                 <span>
-                  {{ loadFailed ? "目录读取失败，请重试" : keyword ? "没有匹配的文件" : typeFilter !== "all" ? `当前目录没有「${activeTypeFilter.label}」类型的文件` : inTrash ? "回收站是空的" : isPublicDir ? "公共资源里还没有可展示的内容" : "这个目录还是空的，上传一个文件试试" }}
+                  {{ loadFailed ? "目录读取失败，请重试" : keyword ? "没有匹配的文件" : typeFilter !== "all" ? `当前目录没有「${activeTypeFilter.label}」类型的文件` : inTrash ? "回收站是空的" : onlyShared ? "这个目录没有分享过的文件，可用顶部「已分享」跨目录查看" : isPublicDir ? "公共资源里还没有可展示的内容" : "这个目录还是空的，上传一个文件试试" }}
                 </span>
                 <button
                   v-if="loadFailed"
@@ -1056,6 +1098,13 @@
                     v-if="isHiddenEntry(item)"
                     class="shrink-0 rounded-full border border-dashed border-gray-300 bg-gray-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400"
                   >隐藏</span>
+                <button
+                  v-if="!inTrash && !item.is_dir && sharesFor(item).some((row) => row.status === 'active')"
+                  type="button"
+                  class="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                  :title="shareChipTitle(item)"
+                  @click.stop="openFileShareDrawer(item)"
+                >{{ shareChipLabel(item) }}</button>
                 </div>
                 <p
                   v-if="searchMode === 'all'"
@@ -1131,7 +1180,7 @@
       </p>
       <div v-else-if="!visibleItems.length" class="flex flex-col items-center gap-2 py-10 text-center text-xs text-gray-400">
         <span>
-          {{ loadFailed ? "目录读取失败，请重试" : keyword ? "没有匹配的文件" : typeFilter !== "all" ? `当前目录没有「${activeTypeFilter.label}」类型的文件` : inTrash ? "回收站是空的" : isPublicDir ? "公共资源里还没有可展示的内容" : "这个目录还是空的，上传一个文件试试" }}
+          {{ loadFailed ? "目录读取失败，请重试" : keyword ? "没有匹配的文件" : typeFilter !== "all" ? `当前目录没有「${activeTypeFilter.label}」类型的文件` : inTrash ? "回收站是空的" : onlyShared ? "这个目录没有分享过的文件，可用顶部「已分享」跨目录查看" : isPublicDir ? "公共资源里还没有可展示的内容" : "这个目录还是空的，上传一个文件试试" }}
         </span>
         <button
           v-if="loadFailed"
@@ -1227,6 +1276,15 @@
                 class="truncate text-xs font-medium"
                 :class="isHiddenEntry(item) ? 'font-mono text-gray-600 dark:text-gray-300' : 'text-gray-800 dark:text-gray-100'"
               >{{ displayFileName(item.name) }}</p>
+              <!-- 卡片视图的「已分享」胶囊放在信息栏里，不能放进上面的缩略图容器：
+                   那里是 `overflow-hidden` + 图片 `w-full`，胶囊会被裁掉或把图片挤变形。 -->
+              <button
+                v-if="!inTrash && !item.is_dir && sharesFor(item).some((row) => row.status === 'active')"
+                type="button"
+                class="mt-0.5 inline-flex shrink-0 items-center rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                :title="shareChipTitle(item)"
+                @click.stop="openFileShareDrawer(item)"
+              >{{ shareChipLabel(item) }}</button>
               <p class="mt-0.5 truncate text-[10px] text-gray-400" :title="sysDirHint(item) || undefined">
                 <template v-if="searchMode === 'all'">{{ relativeParentLabel(item.path) }}</template>
                 <template v-else-if="sysDirHint(item)">{{ sysDirHint(item) }}</template>
@@ -1524,14 +1582,33 @@
       @analyze-output="handleCanvasAnalyzeOutput"
     />
 
+    <!-- 传准 rel_path：本页已按 userWorkspaceRoot 切好，比弹窗自己按目录名猜可靠 -->
     <ShareFileDialog
       :visible="!!shareTarget"
       :file-path="shareTarget?.path || ''"
+      :rel-path="shareTarget ? relPathOf(shareTarget.path) : ''"
       :file-name="shareTarget?.name || ''"
       :file-size="shareTarget?.size || 0"
       @close="shareTarget = null"
       @created="handleShareCreated"
+      @revoked="loadShareIndex"
       @toast="showToast"
+    />
+
+    <FileShareListDrawer
+      v-if="shareDrawer.open"
+      :open="shareDrawer.open" 
+      :items="drawerShareRows"
+      :title="shareDrawer.title"
+      :subtitle="shareDrawer.subtitle"
+      :grouped="shareDrawer.grouped"
+      :busy-id="shareBusyId"
+      @close="shareDrawer.open = false"
+      @copy="onShareDrawerCopy"
+      @revoke="onShareDrawerRevoke"
+      @toggle-mode="onShareDrawerToggleMode"
+      @go="onShareDrawerGo"
+      @create="onShareDrawerCreate"
     />
 
     <ConfirmModal
@@ -1872,7 +1949,7 @@
             >
               <span class="min-w-0">
                 <span class="flex items-center gap-1.5 text-xs font-semibold text-gray-800 dark:text-gray-100">
-                  <span>显示隐藏文件（.xx）</span>
+                  <span>隐藏文件（.xx）</span>
                   <span
                     v-if="hiddenCount > 0"
                     class="rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
@@ -2006,6 +2083,15 @@ import {
 import ChatCanvas from "@/components/embed/ChatCanvas.vue"
 import { useWorkspaceCanvas } from "@/composables/chat/useWorkspaceCanvas"
 import ShareFileDialog from "@/components/ShareFileDialog.vue"
+import FileShareListDrawer from "@/components/workspace/FileShareListDrawer.vue"
+import {
+  listFileShares,
+  revokeFileShare,
+  updateFileShareContentMode,
+  type FileShareContentMode,
+  type FileShareItem,
+} from "@/api/fileShare"
+import { buildShareCopyText } from "@/utils/shareCopy"
 import { useToast } from "@/composables/useToast"
 import type { WorkspaceFolderUploadFile } from "@/composables/useWorkspaceUploadQueue"
 import {
@@ -2446,6 +2532,27 @@ interface PublicResourceEntry {
 const publicEntries = ref<PublicResourceEntry[]>([])
 const isRoot = ref(true)
 const isVirtualRoot = ref(false)
+
+/**
+ * 「分享索引」与「只看已分享」必须声明在 `visibleItems` **之前**。
+ *
+ * 踩过的坑（线上白屏）：`visibleItems` 的 getter 里读了 `onlyShared` 与 `shareIndex`，
+ * 而它们原本声明在文件后段（5500 行附近）。setup 执行期间只要有人碰一次 `visibleItems`，
+ * 就会访问到尚未初始化的 `const` → `Cannot access 'Bt' before initialization`（TDZ），
+ * 整个组件渲染失败、页面只剩侧栏。原来 `visibleItems` 只依赖在它之前声明的东西，
+ * 所以这个隐患直到这次加入新引用才暴露。
+ */
+
+/**
+ * 行内匹配用的索引：`rel_path` → 该文件的分享记录。
+ *
+ * 键必须是**相对本人工作区根**的路径，与后端 `rel_path` 同口径。绝对路径不行：
+ * 工作区根可配置（`agentscope_workspace_root`），换个部署路径整张索引就全对不上了。
+ */
+const shareIndex = ref<Record<string, FileShareItem[]>>({})
+/** 只看已分享：本目录过滤开关，与顶部「已分享」chip 打开的清单抽屉是两件事。 */
+const onlyShared = ref(false)
+
 /**
  * 当前视图是否为「公共资源」（平台公共只读目录）。
  *
@@ -2817,6 +2924,17 @@ const visibleItems = computed(() => {
   if (typeFilter.value !== "all") {
     const exts = TYPE_GROUPS[typeFilter.value] || []
     list = list.filter((item) => item.is_dir || exts.includes(extOf(item.name)))
+  }
+  if (onlyShared.value && !inTrash.value && !isVirtualRoot.value) {
+    // 只在当前目录里筛（跨目录看全部走顶部「已分享」chip 的清单抽屉）：
+    // 目录本身没有分享记录，所以直接把目录行也排除掉，否则"只看已分享"里全是空文件夹。
+    //
+    // 回收站与虚拟根必须跳过：那边路径是 `.trash/...` 或根列表，索引里永远没有记录，
+    // 过滤一开就显示"全没了"；而开关本身在回收站里是隐藏的（`v-if="!inTrash"`），
+    // 用户根本看不到能关它的入口。这个组合曾经让回收站看起来被清空了。
+    list = list.filter(
+      (item) => !item.is_dir && sharesFor(item).some((row) => row.status === "active"),
+    )
   }
   const dirFactor = sortDir.value === "asc" ? 1 : -1
   list.sort((a, b) => {
@@ -3526,8 +3644,18 @@ const mobileTeamSheetOpen = ref(false)
  * 就是同一入口出现两次。移动端仍用完整的 `quickNavLinks`——那里没有左栏，
  * 少了它们就真的没有入口了（见 `mobileMyLinks`）。
  */
+/**
+ * 桌面端顶部胶囊：只留**左栏没有**的入口。
+ *
+ * 左栏目录树里已经有「我的目录 / 我的文档 / 我的项目 / 上传目录 / 回收站 / 公共资源」，
+ * 顶上再摆一遍就是纯重复——同一屏出现两套一样的入口，既占高度也让人犹豫该点哪个。
+ * 这里只保留「一级视图」：我的目录、公共资源、团队空间（团队空间是左栏里最需要横切切换的一组）。
+ *
+ * **移动端不走这里**：手机上左栏是收起来的，`mobileMyLinks` 仍然保留全部条目。
+ */
+const DESKTOP_HIDDEN_NAV_KEYS = new Set(["docs", "projects", "uploads", "trash"])
 const desktopQuickNavLinks = computed(() =>
-  quickNavLinks.value.filter((link) => link.key !== "docs" && link.key !== "projects"),
+  quickNavLinks.value.filter((link) => !DESKTOP_HIDDEN_NAV_KEYS.has(link.key)),
 )
 
 /** 「我的」面板条目：复用桌面胶囊的数据，去掉 team 那一条。 */
@@ -5392,6 +5520,197 @@ const handleAskAi = (item: FsItem) => {
   })
 }
 
+/* ---------------- 文件分享索引：「已分享」标识与筛选 ---------------- */
+
+/**
+ * 全部生效中的分享记录（含**没有** `rel_path` 的老记录）。
+ *
+ * 为什么进页面拉一次全量而不是逐行查：所有者列表本来就只有几十条（没人会给几百个文件挂外链），
+ * 一次拉回后在内存里建索引，行内徽标与过滤都不再发请求；新建分享成功后就地刷新，不整页重载。
+ * `include_revoked=false` 先排掉已作废的；过期记录仍会返回（`status='expired'`），
+ * 它们不该算进「已分享」标识，但要在清单抽屉里作为历史可见。
+ */
+const allShareRows = ref<FileShareItem[]>([])
+const shareIndexLoading = ref(false)
+/** 「已分享」清单抽屉：`grouped=true` 是跨目录全量清单，`false` 是单个文件的链接。 */
+const shareDrawer = reactive({ open: false, grouped: false, title: "", subtitle: "", relPath: "" })
+const shareBusyId = ref("")
+
+const sharedFileCount = computed(() => {
+  // 按文件去重：同一条 rel_path 的多条链接只算一个文件；老记录没有路径时退回用文件名
+  const keys = new Set(
+    allShareRows.value
+      .filter((row) => row.status === "active")
+      .map((row) => String(row.rel_path || row.file_name || "")),
+  )
+  keys.delete("")
+  return keys.size
+})
+const activeFileShareCount = computed(
+  () => allShareRows.value.filter((row) => row.status === "active").length,
+)
+
+/** 绝对路径 → 相对本人工作区根（末尾不带 /）；不在本人工作区内时返回空串。 */
+function relPathOf(path: string): string {
+  const root = normalizeWorkspacePath(userWorkspaceRoot.value || "")
+  const full = normalizeWorkspacePath(path || "")
+  if (!root || !full.startsWith(`${root}/`)) return ""
+  return full.slice(root.length + 1)
+}
+
+/** 某一行文件对应的分享记录（未分享过返回空数组）。 */
+function sharesFor(item: { path: string }): FileShareItem[] {
+  const rel = relPathOf(item.path)
+  return rel ? shareIndex.value[rel] || [] : []
+}
+
+/** 行内胶囊文案：`已分享 · 2 条 · 实时`（有多条时只要有一条实时就标实时，其余按快照）。 */
+function shareChipLabel(item: { path: string }): string {
+  const rows = sharesFor(item).filter((row) => row.status === "active")
+  if (!rows.length) return ""
+  const live = rows.some((row) => row.content_mode === "live")
+  return `已分享 · ${rows.length} 条 · ${live ? "实时" : "快照"}`
+}
+
+/** 行内胶囊的 title：把「几条、哪种模式、有没有落后」一次说完，省掉点进去看。 */
+function shareChipTitle(item: { path: string }): string {
+  const rows = sharesFor(item).filter((row) => row.status === "active")
+  if (!rows.length) return "没有生效中的分享"
+  const live = rows.some((row) => row.content_mode === "live")
+  const stale = rows.some((row) => row.content_mode !== "live" && row.source_changed)
+  const bits = [`${rows.length} 条生效中`]
+  if (live) bits.push("含实时跟随")
+  if (stale) bits.push("有快照已落后源文件")
+  return `${bits.join(" · ")}（点击查看）`
+}
+
+async function loadShareIndex(): Promise<void> {
+  shareIndexLoading.value = true
+  try {
+    const res = await listFileShares({ include_revoked: false })
+    const rows = res.items || []
+    const index: Record<string, FileShareItem[]> = {}
+    for (const row of rows) {
+      const rel = String(row.rel_path || "")
+      // 没有 rel_path 的老记录无法对回文件行，只留在清单抽屉里按文件名兜底展示
+      if (!rel) continue
+      if (!index[rel]) index[rel] = []
+      index[rel].push(row)
+    }
+    allShareRows.value = rows
+    shareIndex.value = index
+  } catch {
+    // 索引失败不阻断浏览：这次只是不显示「已分享」标识，下次进页面会重试
+    allShareRows.value = []
+    shareIndex.value = {}
+  } finally {
+    shareIndexLoading.value = false
+  }
+}
+
+/** 抽屉数据：按当前模式筛出要展示的记录（单文件模式按 rel_path 过滤）。 */
+const drawerShareRows = computed(() => {
+  if (shareDrawer.grouped || !shareDrawer.relPath) return allShareRows.value
+  return allShareRows.value.filter(
+    (row) => String(row.rel_path || row.file_name || "") === shareDrawer.relPath,
+  )
+})
+
+function openFileShareDrawer(item: FsItem): void {
+  const rel = relPathOf(item.path)
+  const rows = sharesFor(item)
+  shareDrawer.open = true
+  shareDrawer.grouped = false
+  shareDrawer.relPath = rel
+  shareDrawer.title = displayFileName(item.name)
+  // 优先显示相对路径：绝对路径会带出服务器目录结构（`/app/data/agent_workspaces/...`），
+  // 对用户没有意义，也没必要出现在界面上。
+  shareDrawer.subtitle = `${rel || displayFileName(item.name)} · ${rows.filter((row) => row.status === "active").length} 条生效中`
+}
+
+function openAllSharesDrawer(): void {
+  if (!activeFileShareCount.value) {
+    showToast("还没有分享出去的文件；在文件操作菜单里点「分享文件」即可创建链接", "info")
+    return
+  }
+  shareDrawer.open = true
+  shareDrawer.grouped = true
+  shareDrawer.relPath = ""
+  shareDrawer.title = "已分享的文件"
+  shareDrawer.subtitle = `${sharedFileCount.value} 个文件 · ${activeFileShareCount.value} 条生效中的链接`
+}
+
+async function onShareDrawerCopy(row: FileShareItem, kind: "info" | "url"): Promise<void> {
+  const text = kind === "url"
+    ? row.url
+    : buildShareCopyText({ kind: "file", title: row.file_name, url: row.url, secret: row.secret })
+  if (!text) {
+    showToast("分享链接缺失，无法复制", "error")
+    return
+  }
+  // copyTextToClipboard 失败时抛错而不是返回 false，别写 `if (ok)`（拿到的是 void）
+  try {
+    await copyTextToClipboard(text)
+    showToast("已复制到剪贴板", "success")
+  } catch {
+    showToast("复制失败，请手动选中复制", "error")
+  }
+}
+
+async function onShareDrawerRevoke(shareId: string): Promise<void> {
+  if (shareBusyId.value) return
+  shareBusyId.value = shareId
+  try {
+    await revokeFileShare(shareId)
+    showToast("分享已作废", "success")
+    await loadShareIndex()
+  } catch (err: any) {
+    showToast((await readErrorDetail(err?.response?.data)) || "作废失败，请稍后重试", "error")
+  } finally {
+    shareBusyId.value = ""
+  }
+}
+
+async function onShareDrawerToggleMode(shareId: string, mode: FileShareContentMode): Promise<void> {
+  if (shareBusyId.value) return
+  shareBusyId.value = shareId
+  try {
+    await updateFileShareContentMode(shareId, mode)
+    showToast(mode === "live" ? "已改为实时跟随" : "已切回快照（按此刻内容重新冻结）", "success")
+    await loadShareIndex()
+  } catch (err: any) {
+    // 切回快照时源文件可能已经不在：后端 409，文案直接用它给的
+    showToast((await readErrorDetail(err?.response?.data)) || "切换失败，请稍后重试", "error")
+  } finally {
+    shareBusyId.value = ""
+  }
+}
+
+/** 清单里「在目录中打开」：跳到该文件所在目录（不做文件级定位，避免再引一套高亮逻辑）。 */
+function onShareDrawerGo(relPath: string): void {
+  const root = normalizeWorkspacePath(userWorkspaceRoot.value || "")
+  shareDrawer.open = false
+  // 工作区根还没回来时不拼路径：拼出来的 `/docs/a.xlsx` 会让 load() 按绝对路径去读，
+  // 结果是「目录读取失败」而不是「稍后再试」。这种情况正常不会发生（索引也是跟着根一起拉的），
+  // 但拼错比不动更难排查。
+  if (!root || !relPath) return
+  const parent = parentDirectoryOf(`${root}/${relPath}`)
+  if (parent) void load(parent)
+}
+
+/** 清单里「再分享一条」：直接打开该文件的分享弹窗。 */
+function onShareDrawerCreate(relPath: string): void {
+  const root = normalizeWorkspacePath(userWorkspaceRoot.value || "")
+  shareDrawer.open = false
+  const fileName = relPath.split("/").pop()
+  shareTarget.value = {
+    // 同 onShareDrawerGo：根未知时不要拼出 `/docs/a.xlsx` 这种半截绝对路径（后端会 400）
+    path: root ? `${root}/${relPath}` : relPath,
+    name: fileName && fileName.length ? fileName : relPath,
+    size: 0,
+  }
+}
+
 /** 文件分享：路径原样交给后端解析（绝对路径或相对工作区根都能认）。 */
 const shareTarget = ref<null | { path: string; name: string; size: number }>(null)
 
@@ -5406,6 +5725,8 @@ const openShare = (item: FsItem) => {
 
 const handleShareCreated = () => {
   showToast("分享已创建", "success")
+  // 就地刷新索引：刚创建的链接要立刻出现在行内胶囊与「已分享」清单里，不整页重载
+  void loadShareIndex()
 }
 
 /**
@@ -6307,6 +6628,8 @@ onMounted(() => {
   }
   void loadRecent()
   void refreshUsage()
+  // 「已分享」索引：失败也不影响浏览（见 loadShareIndex 的 catch）
+  void loadShareIndex()
   // 团队空间 / 公共资源左栏都不阻塞首屏：失败也只是少一组，不影响本人目录的浏览。
   void loadTeamSpaces()
   void loadPublicEntries()

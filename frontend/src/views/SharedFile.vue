@@ -17,6 +17,7 @@
         :message="errorMessage"
         :reasons="goneReasons"
         :owner-display="meta?.owner_display || ''"
+        :hide-brand="hideBrand"
         @reload="reloadPage"
       />
     </div>
@@ -26,7 +27,8 @@
       <ShareLockCard
         :title="meta?.file_name || '对方给你分享了一个文件'"
         :owner-display="meta?.owner_display || ''"
-        :expiry-label="expiryLeftLabel"
+        :hide-brand="hideBrand"
+        :expiry-label="showExpiryChip ? expiryLeftLabel : ''"
         submit-label="打开文件"
         :error="unlockError"
         :busy="unlocking"
@@ -46,17 +48,19 @@
         "
       >
         <div class="flex h-[52px] items-center gap-2.5 px-3">
-          <img
-            v-if="branding.icon_url"
-            :src="branding.icon_url"
-            alt=""
-            class="h-[18px] w-[18px] shrink-0 rounded-[5px]"
-          />
-          <span
-            v-else
-            class="h-[18px] w-[18px] shrink-0 rounded-[5px] bg-primary/15"
-            aria-hidden="true"
-          ></span>
+          <template v-if="!hideBrand">
+            <img
+              v-if="branding.icon_url"
+              :src="branding.icon_url"
+              alt=""
+              class="h-[18px] w-[18px] shrink-0 rounded-[5px]"
+            />
+            <span
+              v-else
+              class="h-[18px] w-[18px] shrink-0 rounded-[5px] bg-primary/15"
+              aria-hidden="true"
+            ></span>
+          </template>
 
           <div class="min-w-0 flex-1">
             <p
@@ -65,22 +69,28 @@
             >
               {{ meta?.file_name }}
             </p>
+            <!-- 每一项都受「访客页展示」开关控制：隐藏项不是靠 CSS 藏起来，而是后端根本不下发值，
+                 这里用 viewer_ui 判断「还要不要画这一段」，顺带把分隔点一起省掉（否则会出现孤零零的 ·）。 -->
             <p class="mt-0.5 flex items-center gap-1.5 truncate text-[10.5px] leading-[1.2] text-gray-400">
-              <span class="shrink-0">{{ kindLabel }}</span>
-              <template v-if="sizeLabel">
-                <span class="shrink-0 text-gray-300">·</span>
-                <span class="shrink-0">{{ sizeLabel }}</span>
+              <template v-if="!hideMeta">
+                <span class="shrink-0">{{ kindLabel }}</span>
+                <template v-if="sizeLabel">
+                  <span class="shrink-0 text-gray-300">·</span>
+                  <span class="shrink-0">{{ sizeLabel }}</span>
+                </template>
               </template>
               <template v-if="meta?.owner_display">
-                <span class="hidden shrink-0 text-gray-300 sm:inline">·</span>
+                <span v-if="!hideMeta" class="hidden shrink-0 text-gray-300 sm:inline">·</span>
                 <span class="hidden max-w-[180px] truncate sm:inline">由 {{ meta.owner_display }} 分享</span>
               </template>
-              <span class="shrink-0 text-gray-300">·</span>
-              <span
-                class="shrink-0"
-                :class="expirySoon ? 'font-bold text-amber-600' : ''"
-                :title="`失效时间 ${expiryAbsoluteLabel}`"
-              >⏳ {{ expiryLeftLabel }}</span>
+              <template v-if="showExpiryChip">
+                <span v-if="meta?.owner_display || !hideMeta" class="shrink-0 text-gray-300">·</span>
+                <span
+                  class="shrink-0"
+                  :class="expirySoon ? 'font-bold text-amber-600' : ''"
+                  :title="`失效时间 ${expiryAbsoluteLabel}`"
+                >⏳ {{ expiryLeftLabel }}</span>
+              </template>
               <span
                 v-if="previewNotice"
                 class="shrink-0 rounded bg-amber-50 px-1.5 py-px text-[9.5px] font-bold text-amber-700"
@@ -90,7 +100,9 @@
           </div>
 
           <div class="flex shrink-0 items-center gap-1">
+            <!-- 分享人关掉下载后这里不放按钮：后端也会 403 兜底，这里只是不给人点空 -->
             <button
+              v-if="allowDownload"
               type="button"
               class="flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1.5 text-[11.5px] font-bold text-white"
               @click="startDownload"
@@ -100,6 +112,11 @@
               </svg>
               下载
             </button>
+            <span
+              v-else
+              class="shrink-0 rounded-lg border border-gray-200 px-2 py-1 text-[10.5px] font-bold text-gray-400"
+              title="分享人未开放下载，仅可在页面内查看"
+            >仅预览</span>
             <button
               type="button"
               class="share-tool"
@@ -109,6 +126,17 @@
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                 <path d="M6 15l6-6 6 6" /><path d="M4 20h16" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="share-tool"
+              title="隐藏全部工具栏，只看内容（右下角可再唤出）"
+              aria-label="隐藏全部工具栏"
+              @click.stop="hideAllChrome"
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6">
+                <path d="M6 6l12 12M18 6L6 18" />
               </svg>
             </button>
             <div class="relative" data-share-menu>
@@ -151,15 +179,17 @@
                   </button>
                 </template>
                 <button
-                  v-if="csvTruncated"
+                  v-if="csvTruncated && allowDownload"
                   type="button"
                   class="share-menu-item"
                   @click="startDownload(); menuOpen = false"
                 >下载完整文件</button>
                 <div class="my-1 h-px bg-gray-100"></div>
                 <p class="px-2 py-1 text-[10px] leading-relaxed text-gray-400">
-                  只读快照 · 冻结于 {{ shareCreatedAtLabel }}<br />
-                  <template v-if="meta?.expires_at">本链接将于 {{ expiryAbsoluteLabel }} 失效</template>
+                  <template v-if="isLiveContent">内容跟随源文件更新<br /></template>
+                  <template v-else>只读快照 · 冻结于 {{ shareCreatedAtLabel }}<br /></template>
+                  <template v-if="!showExpiryChip">有效期不对访客展示</template>
+                  <template v-else-if="meta?.expires_at">本链接将于 {{ expiryAbsoluteLabel }} 失效</template>
                   <template v-else>永久有效</template>
                 </p>
               </div>
@@ -171,28 +201,42 @@
       <!-- 折叠态浮层：左上文件胶囊（hover 详情）+ 右上操作胶囊；2 秒无操作自动变淡 -->
       <template v-if="headerFolded">
         <div
+          v-if="!hideFileChip"
           class="group absolute left-3 top-3 z-30 max-w-[calc(100%-1.5rem)] transition-opacity duration-200"
           :class="headerIdle ? 'opacity-25 hover:opacity-100' : 'opacity-100'"
         >
           <div
             class="flex items-center gap-2 rounded-[10px] border border-black/10 bg-white/95 px-2 py-1.5 shadow-lg backdrop-blur"
           >
-            <img
-              v-if="branding.icon_url"
-              :src="branding.icon_url"
-              alt=""
-              class="h-4 w-4 shrink-0 rounded-[5px]"
-            />
-            <span v-else class="h-4 w-4 shrink-0 rounded-[5px] bg-primary/15" aria-hidden="true"></span>
+            <template v-if="!hideBrand">
+              <img
+                v-if="branding.icon_url"
+                :src="branding.icon_url"
+                alt=""
+                class="h-4 w-4 shrink-0 rounded-[5px]"
+              />
+              <span v-else class="h-4 w-4 shrink-0 rounded-[5px] bg-primary/15" aria-hidden="true"></span>
+            </template>
             <span class="max-w-[46vw] truncate text-[12px] font-extrabold text-gray-900">{{ meta?.file_name }}</span>
             <span class="shrink-0 text-[10.5px] text-gray-400">
               {{ kindLabel }}<template v-if="sizeLabel"> · {{ sizeLabel }}</template>
             </span>
+            <button
+              type="button"
+              class="shrink-0 rounded-[6px] p-0.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700"
+              title="隐藏文件信息胶囊（右下角可再唤出）"
+              aria-label="隐藏文件信息"
+              @click.stop="hideFileChip = true"
+            >
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6">
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            </button>
           </div>
           <div
             class="absolute left-0 top-full mt-1.5 hidden w-[268px] rounded-[10px] border border-gray-200 bg-white p-2.5 text-[10.5px] leading-relaxed text-gray-500 shadow-lg group-hover:block"
           >
-            <div class="flex gap-2">
+            <div v-if="!hideBrand" class="flex gap-2">
               <span class="w-[54px] shrink-0 text-gray-400">来源</span>
               <span class="font-semibold text-gray-700">{{ brandName }}</span>
             </div>
@@ -201,22 +245,23 @@
               <span class="font-semibold text-gray-700">{{ meta.owner_display }}</span>
             </div>
             <div class="mt-1 flex gap-2">
-              <span class="w-[54px] shrink-0 text-gray-400">冻结于</span>
-              <span class="font-semibold text-gray-700">{{ shareCreatedAtLabel }}</span>
+              <span class="w-[54px] shrink-0 text-gray-400">{{ contentTimeLabel }}</span>
+              <span class="font-semibold text-gray-700">{{ contentTimeValue }}</span>
             </div>
-            <div class="mt-1 flex gap-2">
+            <div v-if="showExpiryChip" class="mt-1 flex gap-2">
               <span class="w-[54px] shrink-0 text-gray-400">失效于</span>
               <span class="font-semibold text-gray-700">{{
                 meta?.expires_at ? expiryAbsoluteLabel : '永久有效'
               }}</span>
             </div>
             <p class="mt-1.5 border-t border-dashed border-gray-100 pt-1.5 text-gray-400">
-              只读快照：访客只能看和下载，不能改。
+              {{ allowDownload ? '只读：访客只能看和下载，不能改。' : '只读：访客只能在线查看，分享人未开放下载。' }}
             </p>
           </div>
         </div>
 
         <div
+          v-if="!hideActionChip"
           class="absolute right-3 top-3 z-30 flex items-center gap-1 rounded-[10px] border border-black/10 bg-white/95 px-1.5 py-1 shadow-lg backdrop-blur transition-opacity duration-200"
           :class="headerIdle ? 'opacity-25 hover:opacity-100' : 'opacity-100'"
         >
@@ -224,6 +269,7 @@
             {{ copied === 'link' ? '已复制' : '复制链接' }}
           </button>
           <button
+            v-if="allowDownload"
             type="button"
             class="flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1.5 text-[11.5px] font-bold text-white"
             @click="startDownload"
@@ -239,6 +285,17 @@
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
               <path d="M6 9l6 6 6-6" /><path d="M4 20h16" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="shrink-0 rounded-[6px] p-0.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700"
+            title="隐藏工具栏（右下角可再唤出）"
+            aria-label="隐藏工具栏"
+            @click.stop="hideActionChip = true"
+          >
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6">
+              <path d="M6 6l12 12M18 6L6 18" />
             </svg>
           </button>
         </div>
@@ -310,7 +367,13 @@
           <!-- CSV 截断提示：不加这句，访客会以为表格就这么多行 -->
           <div v-if="isCsv && csvTruncated" class="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-[11px] font-semibold text-amber-700">
             <span>已截断：共约 {{ csvTotalRows.toLocaleString('en-US') }} 行，这里只显示前 {{ csvRows.length }} 行</span>
-            <button type="button" class="share-tool ml-auto bg-white" @click="startDownload">下载完整文件</button>
+            <button
+              v-if="allowDownload"
+              type="button"
+              class="share-tool ml-auto bg-white"
+              @click="startDownload"
+            >下载完整文件</button>
+            <span v-else class="ml-auto font-semibold text-amber-700">完整文件请联系分享人开启下载</span>
           </div>
 
           <div class="mx-auto max-w-[860px] px-5 py-6" :style="textStyle">
@@ -349,13 +412,31 @@
         </template>
       </div>
 
-      <div class="flex shrink-0 items-center gap-2 border-t border-gray-200 bg-white px-4 py-2 text-[10.5px] text-gray-400">
+      <div
+        v-if="!hideFooterBar"
+        class="flex shrink-0 items-center gap-2 border-t border-gray-200 bg-white px-4 py-2 text-[10.5px] text-gray-400"
+      >
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <rect x="4.5" y="10" width="15" height="10.5" rx="2.5" /><path d="M8.5 10V7a3.5 3.5 0 017 0v3" />
         </svg>
-        <span>只读快照 · 冻结于 {{ shareCreatedAtLabel }}<template v-if="meta?.expires_at"> · 本链接将于 {{ expiryAbsoluteLabel }} 失效</template></span>
-        <span class="ml-auto flex gap-1.5">
+        <span>
+          <template v-if="isLiveContent">内容跟随源文件更新</template>
+          <template v-else>只读快照 · 冻结于 {{ shareCreatedAtLabel }}</template>
+          <template v-if="showExpiryChip && meta?.expires_at"> · 本链接将于 {{ expiryAbsoluteLabel }} 失效</template>
+        </span>
+        <span class="ml-auto flex items-center gap-1.5">
           <button type="button" class="share-tool" @click="copyLink">{{ copied === 'link' ? '已复制' : '复制链接' }}</button>
+          <button
+            type="button"
+            class="rounded-[6px] p-0.5 text-gray-300 transition-colors hover:bg-gray-100 hover:text-gray-600"
+            title="隐藏页脚（右下角可再唤出）"
+            aria-label="隐藏页脚"
+            @click.stop="hideFooterBar = true"
+          >
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6">
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
         </span>
       </div>
     </div>
@@ -363,7 +444,7 @@
     <!-- 不可预览：只给下载 -->
     <div v-else class="flex min-h-screen flex-col">
       <div class="border-b border-gray-200 bg-white">
-        <ShareBrandBar>
+        <ShareBrandBar :hide-brand="hideBrand">
           <template #actions>
             <button type="button" class="share-tool" @click="copyLink">
               {{ copied === 'link' ? '已复制' : '复制链接' }}
@@ -386,32 +467,84 @@
             </div>
           </div>
 
-          <button class="mt-5 h-10 w-full rounded-lg bg-primary text-[13px] font-bold text-white" @click="startDownload">
+          <button
+            v-if="allowDownload"
+            class="mt-5 h-10 w-full rounded-lg bg-primary text-[13px] font-bold text-white"
+            @click="startDownload"
+          >
             下载文件
           </button>
+          <!-- 分享人关掉下载 + 格式本身不可预览：这种情况下访客拿不到内容，必须说清楚是
+               「分享人的选择」而不是「链接坏了」，否则他会反复刷新或去问分享人要新链接。 -->
+          <p
+            v-else
+            class="mt-5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-3 text-center text-[11.5px] leading-relaxed text-amber-700"
+          >
+            分享人未开放下载，而这个格式（{{ kindLabel || '该文件' }}）无法在浏览器里预览。
+            <br />如需拿到内容，请让分享人开启下载或换成可在线查看的格式。
+          </p>
 
           <div class="mt-3 flex flex-wrap items-center justify-center gap-1.5">
-            <span class="share-chip">{{ kindLabel }}</span>
-            <span v-if="meta?.expires_at" class="share-chip" :class="{ 'share-chip-warn': expirySoon }">⏳ {{ expiryLeftLabel }}</span>
-            <span v-else class="share-chip">永久有效</span>
+            <span v-if="!hideMeta && kindLabel" class="share-chip">{{ kindLabel }}</span>
+            <template v-if="showExpiryChip">
+              <span v-if="meta?.expires_at" class="share-chip" :class="{ 'share-chip-warn': expirySoon }">⏳ {{ expiryLeftLabel }}</span>
+              <span v-else class="share-chip">永久有效</span>
+            </template>
           </div>
 
           <p class="mt-3 text-center text-[10.5px] leading-relaxed text-gray-400">
-            这种格式浏览器不能直接预览，下载后用本地软件打开。
-            <template v-if="meta?.expires_at">链接将于 {{ expiryAbsoluteLabel }} 失效。</template>
-            <template v-else>本链接长期有效，分享人可随时作废。</template>
+            <template v-if="allowDownload">这种格式浏览器不能直接预览，下载后用本地软件打开。</template>
+            <template v-else>这种格式浏览器不能直接预览。</template>
+            <template v-if="isLiveContent">内容由分享人维护，随时可能更新。</template>
+            <template v-if="showExpiryChip && meta?.expires_at">链接将于 {{ expiryAbsoluteLabel }} 失效。</template>
+            <template v-else-if="showExpiryChip">本链接长期有效，分享人可随时作废。</template>
           </p>
           <p v-if="downloadHint" class="mt-2 text-center text-[11px] font-semibold text-amber-600">{{ downloadHint }}</p>
         </div>
       </div>
 
-      <div class="flex shrink-0 items-center gap-2 border-t border-gray-200 bg-white px-4 py-2 text-[10.5px] text-gray-400">
-        <span>只读快照 · 冻结于 {{ shareCreatedAtLabel }}</span>
-        <span class="ml-auto flex gap-1.5">
+      <div
+        v-if="!hideFooterBar"
+        class="flex shrink-0 items-center gap-2 border-t border-gray-200 bg-white px-4 py-2 text-[10.5px] text-gray-400"
+      >
+        <span>
+          <template v-if="isLiveContent">内容跟随源文件更新</template>
+          <template v-else>只读快照 · 冻结于 {{ shareCreatedAtLabel }}</template>
+        </span>
+        <span class="ml-auto flex items-center gap-1.5">
           <button type="button" class="share-tool" @click="copyLink">{{ copied === 'link' ? '已复制' : '复制链接' }}</button>
+          <button
+            type="button"
+            class="rounded-[6px] p-0.5 text-gray-300 transition-colors hover:bg-gray-100 hover:text-gray-600"
+            title="隐藏页脚（右下角可再唤出）"
+            aria-label="隐藏页脚"
+            @click.stop="hideFooterBar = true"
+          >
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6">
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
         </span>
       </div>
     </div>
+
+    <!-- 唤回手柄：任何一个浮层被叉掉后出现。
+         位置要避开页脚——它原本贴在 `bottom-3`，正好压在页脚右侧那颗「复制链接」上，
+         两边都点不到（页脚不是定位元素，被 fixed 的手柄盖住了）。页脚还在时抬到
+         `bottom-14`，页脚自己被叉掉后才回到最底部（那时下面已经没东西可挡）。
+         不透明度压到 20%：纯净视图下它不该再抢注意力；鼠标移过去或键盘聚焦时恢复 100%，
+         所以「找得回」靠的是 hover/focus，而不是常驻可见。 -->
+    <button
+      v-if="chromeAnyHidden"
+      type="button"
+      class="fixed right-3 z-40 flex items-center gap-1 rounded-full border border-black/10 bg-white/90 px-2.5 py-1 text-[10.5px] font-bold text-gray-600 opacity-20 shadow-md backdrop-blur transition-opacity hover:opacity-100 focus-visible:opacity-100 print:hidden"
+      :class="hideFooterBar ? 'bottom-3' : 'bottom-14'"
+      title="显示被隐藏的工具栏"
+      aria-label="显示被隐藏的工具栏"
+      @click="restoreChrome"
+    >
+      ⋯ 工具
+    </button>
 
     <!-- 防截屏水印：当前查看时间 + 分享人账号名（按条分享可开关，覆盖在线预览与下载卡片，打印时隐藏） -->
     <ShareWatermark
@@ -512,6 +645,88 @@ const HEADER_FOLDED_KEY = 'file_share_header_folded'
 const headerFolded = ref(false)
 /** 折叠后闲置：胶囊自动淡到 25%，鼠标回到顶部区域再恢复，减少对 PDF 阅读器工具栏的遮挡。 */
 const headerIdle = ref(false)
+
+/**
+ * 访客侧的「纯净视图」：左下/右上的浮动胶囊与页脚可以各自叉掉。
+ *
+ * 为什么要给访客这个能力：分享出去的常常是整页 HTML 报告，这两颗胶囊正好压在报告的
+ * 页头与右上角，挡住标题与内容；页脚也占掉一行。分享人的「顶栏默认收起」只能做到
+ * 收起，做不到彻底消失，而访客自己最清楚此刻要不要看这些入口。
+ *
+ * **必须可恢复**：隐藏任何一个之后，右下角会出现一个很淡的「⋯ 工具」手柄，点一下全部
+ * 恢复。否则访客关掉工具栏就再也找不到下载与复制链接的入口了——这比遮挡更糟。
+ *
+ * 偏好按分享 id 记忆：给 A 报告关掉的工具栏，不该影响 B 报告的打开状态。
+ */
+const hideFileChip = ref(false)
+const hideActionChip = ref(false)
+const hideFooterBar = ref(false)
+const chromePrefKey = computed(() => `file_share_chrome:${shareId.value}`)
+/** 有任一浮层被隐藏 → 显示唤回手柄（保证永远回得来） */
+const chromeAnyHidden = computed(
+  () => hideFileChip.value || hideActionChip.value || hideFooterBar.value,
+)
+
+/** 读本分享的浮层偏好；存储不可用（隐私模式 / iframe 禁用 storage）时按「全显示」走。 */
+function readChromePref(): void {
+  hideFileChip.value = false
+  hideActionChip.value = false
+  hideFooterBar.value = false
+  try {
+    const raw = window.localStorage.getItem(chromePrefKey.value)
+    if (!raw) return
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    hideFileChip.value = parsed.file === true
+    hideActionChip.value = parsed.action === true
+    hideFooterBar.value = parsed.footer === true
+  } catch {
+    /* 读不到就当没设置过 */
+  }
+}
+
+function persistChromePref(): void {
+  try {
+    window.localStorage.setItem(
+      chromePrefKey.value,
+      JSON.stringify({
+        file: hideFileChip.value,
+        action: hideActionChip.value,
+        footer: hideFooterBar.value,
+      }),
+    )
+  } catch {
+    /* 写不进去也不影响本次浏览 */
+  }
+}
+
+/**
+ * 顶栏态的一键「纯净视图」：收起顶栏 + 两颗胶囊都不出现。
+ *
+ * 顶栏态下若只给胶囊两个 × 按钮，访客得先点「收起顶部栏」再逐个叉，多两步；
+ * 而他此刻的意图很明确——只想看内容。所以顶部条上直接给一个 ×，一步到位。
+ * 复用 `toggleHeaderFold()` 是为了沿用它的本地记忆与闲置淡出逻辑，不另写一套。
+ */
+function hideAllChrome(): void {
+  if (!headerFolded.value) toggleHeaderFold()
+  hideFileChip.value = true
+  hideActionChip.value = true
+}
+
+/** 唤回：三个一起恢复（分三次点太麻烦，且手柄只有一颗） */
+function restoreChrome(): void {
+  hideFileChip.value = false
+  hideActionChip.value = false
+  hideFooterBar.value = false
+}
+
+/** 读访客本地的「顶栏是否收起」偏好；隐私模式读不到存储时按展开走。 */
+function readHeaderFoldedPref(): boolean {
+  try {
+    return window.localStorage.getItem(HEADER_FOLDED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
 const menuOpen = ref(false)
 let headerIdleTimer: number | null = null
 
@@ -527,6 +742,41 @@ const textScaleIndex = ref(1)
 /** 品牌信息：分享页首屏要能告诉访客这是哪个系统发的链接。 */
 const { branding, loadBranding } = useBranding()
 const brandName = computed(() => branding.value.product_name || 'NanZi AI Agent')
+
+/**
+ * 分享人是否要求隐藏平台品牌：logo、产品名、标签页标题里的品牌名都要去掉。
+ *
+ * 这一项**后端裁不掉**（品牌来自前端 `useBranding()`），所以由 meta 的 `viewer_ui` 下发；
+ * 其余五项（分享人/文件名/大小/有效期/下载）是后端直接裁剪 meta 字段，这里看不到任何痕迹。
+ */
+const hideBrand = computed(() => meta.value?.viewer_ui?.hide_brand === true)
+
+/**
+ * 是否允许下载：分享人关掉后只剩在线预览，下载接口本身也会 403。
+ *
+ * 前端隐藏按钮只是体验；真正的边界在后端 `assert_download_allowed()`。
+ */
+const allowDownload = computed(() => meta.value?.viewer_ui?.allow_download !== false)
+
+/** 内容模式：`live` 时页脚、折叠详情与失效原因都不能再写「冻结于某一刻」。 */
+const isLiveContent = computed(() => meta.value?.content_mode === 'live')
+
+/**
+ * 「大小 / 类型」是否被分享人隐藏。
+ *
+ * 读 `viewer_ui` 的显式开关，而不是用 `file_size === 0` 反推：反推脆且隐晦，
+ * 一旦哪天允许分享空文件就会误判。原始值（真实大小、真实 mime）后端已经不下发了。
+ */
+const hideMeta = computed(() => meta.value?.viewer_ui?.hide_meta === true)
+/** 有效期是否被隐藏：`expires_at` 被置空，若不显式判断，"永久有效" 会把 7 天说成永久。 */
+const hideExpiry = computed(() => meta.value?.viewer_ui?.hide_expiry === true)
+/** 是否要画有效期胶囊：只被 `hide_expiry` 关掉；永久有效仍然显示「永久有效」，那是有效信息。 */
+const showExpiryChip = computed(() => !!meta.value && !hideExpiry.value)
+/** 折叠胶囊 hover 详情里的「内容时间」：快照写「冻结于」，实时写「内容来源」。 */
+const contentTimeLabel = computed(() => (isLiveContent.value ? '内容来源' : '冻结于'))
+const contentTimeValue = computed(() =>
+  isLiveContent.value ? '始终跟随源文件最新内容' : shareCreatedAtLabel.value,
+)
 
 const kind = computed(() => meta.value?.preview_kind || 'download')
 const isInlinePreview = computed(() =>
@@ -548,6 +798,8 @@ function ext(): string {
 }
 
 const kindLabel = computed(() => {
+  // 大小/类型被裁剪时连类型名也不显示：只留扩展名等于把文件名的一部分还回去
+  if (hideMeta.value) return ''
   const suffix = ext().replace('.', '').toUpperCase()
   if (suffix) return suffix
   const fallback: Record<string, string> = {
@@ -600,14 +852,24 @@ const previewSummary = computed(() => {
       : `共 ${csvRows.value.length.toLocaleString('en-US')} 行 · ${(csvRows.value[0] || []).length} 列`
   }
   if (kind.value === 'image' || kind.value === 'svg') return sizeLabel.value
-  if (kind.value === 'text') return `${kindLabel.value} · ${sizeLabel.value}`
+  if (kind.value === 'text') {
+    // hide_meta 会把类型与大小都裁掉，这时只剩一个 " · " 分隔符，比不显示更怪
+    const bits = [kindLabel.value, sizeLabel.value].filter(Boolean)
+    return bits.join(' · ')
+  }
   return kindLabel.value
 })
 
 const goneReasons = computed(() => {
   // 文件分享多一条「被改写」：后端 410 就是这个语义，其余与非文件分享一致
   const reasons = ['分享已到达有效期，被自动关闭', '分享人主动作废了这个链接']
-  reasons.push('文件已被更新，旧链接不再指向同一版内容')
+  // 快照模式下「文件被改写」会让链接失效；实时模式不校验内容，只可能是源文件没了。
+  // 两种模式给同一句「文件已被更新或已删除」会让实时分享的访客一头雾水。
+  reasons.push(
+    isLiveContent.value
+      ? '源文件已被分享人删除或移出了工作区'
+      : '文件已被更新，旧链接不再指向同一版内容',
+  )
   return reasons
 })
 
@@ -831,6 +1093,15 @@ async function boot(): Promise<void> {
     ? `${meta.value.file_name} - ${brandName.value}`
     : brandName.value
 
+  // 分享人设了「顶栏默认收起」时以分享人的意图为准，覆盖访客本地记住的浏览偏好；
+  // 访客仍然可以自己展开（后面的 toggleHeaderFold 会写回 localStorage）。
+  if (meta.value.viewer_ui?.header_folded) headerFolded.value = true
+  readChromePref()
+  // 收起后立刻启动「闲置自动变淡」：onMounted 里那次跑在 boot 之前，那时还是展开态，
+  // `armHeaderIdleGuard` 直接返回了。少了这一句，纯净页落地后胶囊会一直亮着不淡，
+  // 直到鼠标划过顶部——与顶栏默认收起的本意（沉浸看内容）相反。
+  armHeaderIdleGuard()
+
   if (meta.value.access_mode === 'public' || meta.value.is_owner) {
     await enterReady()
     return
@@ -894,6 +1165,13 @@ async function onUnlock(secret: string): Promise<void> {
  */
 async function startDownload(): Promise<void> {
   downloadHint.value = ''
+  // 兜底：分享人关掉下载时所有入口都不该走到这里。UI 上各处都加了 v-if，
+  // 但入口分散在顶栏 / 折叠胶囊 / 更多菜单 / CSV 截断提示 / 解锁后自动下载五处，
+  // 漏一处就会让访客拿到 403 的 JSON 被浏览器当成文件存下来。所以在这里再拦一次。
+  if (!allowDownload.value) {
+    downloadHint.value = '分享人未开放下载，可联系对方开启后再取文件'
+    return
+  }
   const token = readToken() || undefined
   const probe = await probeReadable(token)
   if (probe === 'unauthorized') {
@@ -924,13 +1202,24 @@ async function startDownload(): Promise<void> {
 }
 
 watch(
-  () => [meta.value?.file_name, brandName.value] as const,
-  ([fileName, brand]) => {
+  () => [meta.value?.file_name, brandName.value, hideBrand.value] as const,
+  ([fileName, brand, noBrand]) => {
     if (!meta.value) return
+    // hide_brand 时标题里也不能留平台名，否则「隐藏品牌」只挡住了页面、没挡住标签页
+    if (noBrand) {
+      document.title = fileName || '共享文件'
+      return
+    }
     document.title = fileName ? `${fileName} - ${brand}` : brand
   },
   { immediate: true },
 )
+
+watch([hideFileChip, hideActionChip, hideFooterBar], () => {
+  persistChromePref()
+  // 隐藏后要重新排一次闲置淡出：否则下一个胶囊仍按隐藏前的计时器状态显示
+  armHeaderIdleGuard()
+})
 
 watch(
   () => shareId.value,
@@ -944,6 +1233,9 @@ watch(
     downloadHint.value = ''
     textContent.value = ''
     textError.value = ''
+    // 换分享时先回到访客本地的浏览偏好：否则 A（分享人设了收起）→ B（没设）会残留收起态
+    headerFolded.value = readHeaderFoldedPref()
+    readChromePref()
     void boot()
   },
 )
@@ -952,11 +1244,7 @@ let cleanupPageGuard: (() => void) | null = null
 
 onMounted(() => {
   cleanupPageGuard = installSharePageGuard()
-  try {
-    headerFolded.value = window.localStorage.getItem(HEADER_FOLDED_KEY) === '1'
-  } catch {
-    /* 隐私模式读不到就按默认展开走 */
-  }
+  headerFolded.value = readHeaderFoldedPref()
   armHeaderIdleGuard()
   window.addEventListener('mousemove', onShellMouseMove)
   document.addEventListener('click', closeMenuOnOutsideClick)

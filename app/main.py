@@ -416,6 +416,42 @@ async def database_connection_exception_handler(request: Request, exc: Exception
         headers={"Retry-After": "30"}
     )
 
+#: 「新增过列」的表 → 缺列时应提示的迁移脚本。
+#:
+#: **只对白名单启用**：别的表出现 `Unknown column` 往往是真 SQL bug（代码里写错了列名），
+#: 把它引导成「去跑迁移」只会让排查跑偏。加新列时记得在这里登记。
+_COLUMN_MIGRATION_HINTS = {
+    "ai_file_shares": (
+        "db-prod/V234-add-file-share-content-mode-and-viewer-options.sql"
+        "（PostgreSQL 为 db-prod-pg/V132）"
+    ),
+}
+
+
+def _missing_column_migration_hint(message: str) -> str | None:
+    """命中「已知表 + 缺列」时返回该跑的迁移；否则返回 ``None``。
+
+    三种驱动的措辞都要认：
+    - MySQL 1054：``Unknown column 'ai_file_shares.content_mode' in 'field list'``
+    - PostgreSQL：``column "content_mode" of relation "ai_file_shares" does not exist``
+      —— 后半句与「缺表」的 ``relation ... does not exist`` 一模一样，只能靠
+      ``column "`` + ``of relation`` 才能区分，否则会被误判成「表不存在」；
+    - SQLite（测试库）：``no such column``。
+    """
+    column_missing = (
+        "Unknown column" in message
+        or "UndefinedColumn" in message
+        or "no such column" in message
+        or ('column "' in message and "of relation" in message)
+    )
+    if not column_missing:
+        return None
+    for table_name, migration in _COLUMN_MIGRATION_HINTS.items():
+        if table_name in message:
+            return migration
+    return None
+
+
 @app.exception_handler(ProgrammingError)
 async def database_schema_exception_handler(request: Request, exc: Exception):
     """表不存在 / 结构不匹配 —— 几乎总是「迁移没执行」。
@@ -426,6 +462,23 @@ async def database_schema_exception_handler(request: Request, exc: Exception):
     """
     trace_id = getattr(request.state, "trace_id", str(uuid.uuid4()))
     message = str(exc)
+
+    # 缺列要**先判**：PG 的缺列文本同样含 "does not exist"，放在缺表判断之后就永远走不到这里
+    column_migration = _missing_column_migration_hint(message)
+    if column_migration:
+        hint = f"数据表结构缺少新字段，数据库迁移还没执行。请执行 {column_migration}。"
+        logger.error("[Schema] 请求 %s 命中缺失的列：%s", request.url.path, message.splitlines()[0])
+        return JSONResponse(
+            status_code=503,
+            content={
+                "code": ErrorCode.DATABASE_CONNECTION_FAILED,
+                "message": hint,
+                "detail": hint if settings.is_production else message,
+                "data": None,
+                "timestamp": datetime.datetime.now().isoformat(),
+                "trace_id": trace_id,
+            },
+        )
 
     is_missing_table = (
         "doesn't exist" in message      # MySQL 1146
