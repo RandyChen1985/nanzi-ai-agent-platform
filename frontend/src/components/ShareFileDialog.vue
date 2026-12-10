@@ -639,6 +639,24 @@
                挡不住「看不见 = 不存在」。现在它常驻在底部操作栏上方，展开内容也在
                这里，展开后滚动区自动缩小，不会再出现「点了才发现在屏幕外」。 -->
           <div class="shrink-0 border-t border-gray-100 px-5 pb-2 pt-2">
+            <!-- 关了下载 + 格式不可在线预览 = 访客拿不到内容。放在固定区（滚动区之外）而不是
+                 设置面板里：选「纯净页」预设就会同时关掉下载，折叠着也必须在点创建前看见。 -->
+            <p
+              v-if="downloadBlockedWithoutPreview"
+              class="mb-2 flex items-start gap-1.5 rounded-[9px] border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800"
+            >
+              <span aria-hidden="true">⚠</span>
+              <span>
+                这个格式（{{ fileNameExt.replace('.', '').toUpperCase() }}）无法在浏览器里预览，当前又关闭了下载：
+                访客打开链接拿不到任何内容。
+                <button
+                  type="button"
+                  class="font-semibold underline decoration-amber-400 underline-offset-2"
+                  @click="viewerOptions = { ...viewerOptions, allow_download: true }"
+                >开启下载</button>
+                或换成可在线查看的格式。
+              </span>
+            </p>
             <!-- 更多设置：默认收起，标题行右侧给出当前状态摘要（收起时也能看清配了什么） -->
             <button
               type="button"
@@ -1196,6 +1214,47 @@ function toggleViewerChip(chip: ViewerChipDef): void {
   viewerOptions.value = next
   errorMessage.value = ''
 }
+
+/**
+ * 访客页能在浏览器里直接渲染的扩展名。
+ *
+ * 与后端 `classify_preview_kind()`（`TEXT_EXTENSIONS` / `IMAGE_EXTENSIONS` + html/svg/pdf）
+ * 对齐——判定只在那里做一处，这里仅用于**关下载之前**提醒分享人，没有必要再引入一次
+ * 后端调用。判错的方向是「未知扩展名 → 当成不可预览 → 多提醒一次」，不会出现
+ * 「以为能看、其实看不到」。`test_file_share_viewer_options_contract.py` 有一条契约
+ * 逐项比对两份清单，后端加格式而这里漏加会直接失败。
+ */
+const INLINE_PREVIEWABLE_EXTS = new Set([
+  '.html', '.htm', '.svg', '.pdf',
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif',
+  '.md', '.markdown', '.txt', '.log', '.csv', '.tsv', '.json', '.yaml', '.yml',
+  '.py', '.js', '.ts', '.tsx', '.jsx', '.vue', '.sh', '.sql', '.ini',
+  '.toml', '.conf', '.xml', '.css',
+])
+
+const fileNameExt = computed(() => {
+  const name = String(props.fileName || '').toLowerCase()
+  const dot = name.lastIndexOf('.')
+  return dot > 0 ? name.slice(dot) : ''
+})
+
+/**
+ * 「关了下载 = 访客什么都拿不到」：格式本身无法在线预览，下载又被关掉。
+ *
+ * 「纯净页」预设恰好把这两件事一起做（`hide_meta` + `allow_download=false`），而它面对的
+ * 常常正是 xlsx / docx / zip 这类不可预览的报表与附件。访客页对这种情况有兜底文案
+ * （「请联系分享人开启下载」），但那是**已经发出去之后**才看到的——分享人点纯净页时
+ * 没有任何感知，会以为只是「页面干净了一点」。所以提醒必须在弹窗里给，且只在真正
+ * 无法交付内容时出现，不做常态化提示。
+ *
+ * 没有扩展名时不提示：无从判断，误报比漏报更伤（用户会无视这条警告）。
+ */
+const downloadBlockedWithoutPreview = computed(
+  () =>
+    viewerOptions.value.allow_download === false &&
+    !!fileNameExt.value &&
+    !INLINE_PREVIEWABLE_EXTS.has(fileNameExt.value),
+)
 
 function contentModeOf(item: FileShareItem): FileShareContentMode {
   return item.content_mode === 'live' ? 'live' : 'snapshot'

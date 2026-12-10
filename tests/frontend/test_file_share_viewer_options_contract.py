@@ -371,3 +371,59 @@ def test_dialog_dedupes_fingerprint_warning():
     )
     # 但「链接会失效」这条信息不能一起丢掉——它现在写在内容模式卡的说明里（script 常量）
     assert "链接自动失效" in source
+
+
+# ---------------------------------------------------------------------------
+# 纯净页 = 关下载：对「不能在线预览」的格式必须在弹窗里当场提醒
+# ---------------------------------------------------------------------------
+
+
+def _backend_previewable_exts(name: str) -> set[str]:
+    """从后端的 ``IMAGE_EXTENSIONS`` / ``TEXT_EXTENSIONS`` 元组里取出扩展名。"""
+    text = _read("app/services/file_share_service.py")
+    start = text.index(f'{name}: Tuple[str, ...] = (')
+    return set(re.findall(r'"(\.\w+)"', text[start : text.index(")", start)]))
+
+
+def test_dialog_previewable_ext_list_matches_backend():
+    """弹窗判断「能不能在线预览」的扩展名清单必须与后端 `classify_preview_kind()` 对齐。
+
+    两边各写一份清单必然漂移：后端新增一种可预览格式而弹窗没跟上，用户就会看到一条
+    「访客拿不到内容」的**误报**警告——警告一多，真正该看的那次也就没人看了。
+    """
+    source = _read("frontend/src/components/ShareFileDialog.vue")
+    start = source.index("INLINE_PREVIEWABLE_EXTS")
+    block = source[start : source.index("])", start)]
+
+    for ext in _backend_previewable_exts("IMAGE_EXTENSIONS") | _backend_previewable_exts(
+        "TEXT_EXTENSIONS"
+    ):
+        assert f"'{ext}'" in block, f"后端可预览的 {ext} 没进弹窗清单"
+    for ext in (".html", ".htm", ".svg", ".pdf"):
+        assert f"'{ext}'" in block
+    # 反面：Office / 压缩包这类确实不能内联预览的，别混进来（混进来就永远不提醒了）
+    for ext in (".xlsx", ".docx", ".zip"):
+        assert f"'{ext}'" not in block
+
+
+def test_dialog_warns_when_download_off_and_format_cannot_preview():
+    """「纯净页」一键就关下载，而 xlsx 报表正是本次的主要分享对象。
+
+    访客页已有「请联系分享人开启下载」的兜底，但那是链接发出去之后才看得到；分享人点
+    纯净页时什么都没有提示，会以为只是「页面干净了一点」。所以必须当场提醒，并且给一个
+    一步修好的入口。
+    """
+    source = _read("frontend/src/components/ShareFileDialog.vue")
+
+    condition = source[
+        source.index("const downloadBlockedWithoutPreview") :][:600]
+    assert "allow_download === false" in condition, "判定没看下载开关"
+    assert "INLINE_PREVIEWABLE_EXTS.has" in condition, "判定没看格式能否预览"
+    assert "fileNameExt.value" in condition, "没有扩展名时不该提示（无从判断，误报会让人无视警告）"
+
+    rendered = _root_template(source)
+    assert 'v-if="downloadBlockedWithoutPreview"' in rendered, "提示没有接到模板上"
+    # 位置：在「更多设置」折叠条之前、同一固定区里，收起态也看得见
+    assert rendered.index('v-if="downloadBlockedWithoutPreview"') < rendered.index("更多设置</span>")
+    assert "访客打开链接拿不到任何内容" in rendered
+    assert "开启下载" in rendered, "缺少「一键重新开放下载」的修复入口"
