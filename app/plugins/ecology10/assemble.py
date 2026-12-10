@@ -70,6 +70,14 @@ def _option_content(detail: Mapping[str, Any]) -> str:
                 parts.append(str(content))
         if parts:
             return ",".join(parts)
+    # 富文本/长文本字段（TextArea 等）的值在 dataText.content / dataText.richContent，
+    # 不在 dataOptions 也不在 detail 顶层——漏掉它会把有值字段误判为空（请示正文丢失事故）。
+    data_text = detail.get("dataText")
+    if isinstance(data_text, Mapping):
+        for key in ("content", "richContent", "text"):
+            val = data_text.get(key)
+            if val not in (None, ""):
+                return str(val)
     for key in ("content", "dataContent", "text"):
         if detail.get(key) not in (None, ""):
             return str(detail.get(key))
