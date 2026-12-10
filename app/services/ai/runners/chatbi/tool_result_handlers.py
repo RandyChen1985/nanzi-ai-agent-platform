@@ -288,10 +288,16 @@ def apply_schema_tool_result(runner: Any, state: DataRunState, output: Any) -> N
     from app.services.ai.chatbi_sql_query_binding import (
         bindings_to_table_columns,
         extract_schema_table_bindings,
+        merge_schema_output,
+        merge_schema_table_bindings,
     )
 
-    state.schema_output = str(output or "")
-    state.table_bindings = extract_schema_table_bindings(state.schema_output)
+    incoming_output = str(output or "")
+    incoming_bindings = extract_schema_table_bindings(incoming_output)
+    # 多表 JOIN 常分多次检索 Schema，每次只回 top_k 个表：按表合并而不是整体覆盖，
+    # 否则前一轮查到的表会从本轮可见 Schema 里消失，预检把真实存在的列判成无效标识符。
+    state.schema_output = merge_schema_output(state.schema_output, incoming_output)
+    state.table_bindings = merge_schema_table_bindings(state.table_bindings, incoming_bindings)
     state.schema_table_columns = bindings_to_table_columns(state.table_bindings)
     if state.schema_refresh_required:
         state.schema_refreshed_after_sql_error = True

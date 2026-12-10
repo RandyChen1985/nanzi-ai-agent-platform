@@ -204,6 +204,38 @@ def test_preflight_multi_table_unknown_unqualified_column():
     assert "missing_col" in err.lower()
 
 
+def test_preflight_multi_table_skips_unqualified_column_when_any_table_columns_unknown():
+    """引用表里有一张表的列定义本轮没拿到时，裸列归属无法判定，不得判 invalid identifier。
+
+    真实场景：dim_cust 只是通过了表级物理权限校验（本轮 get_dataset_schema 没检索到它），
+    它的列集合完全未知；此时裸列 cust_short_nm 属于「无法确认」而不是「确认不存在」。
+    """
+    schema = {"fact_sales_fcst_diff_by_mtn_split": ["MTN_ID", "FCST_QTY", "CUST_ID"]}
+    sql = (
+        "SELECT f.FCST_QTY, cust_short_nm "
+        "FROM dim_cust d JOIN fact_sales_fcst_diff_by_mtn_split f ON d.CUST_ID = f.CUST_ID"
+    )
+    err = build_sql_schema_preflight_error(
+        sql,
+        schema,
+        extra_allowed_tables={"dim_cust"},
+        dialect="oracle",
+    )
+    assert err == "", f"列定义未知的表不应触发 invalid identifier: {err}"
+
+
+def test_preflight_multi_table_unknown_column_error_never_has_empty_available_hint():
+    """所有引用表都有列定义时仍要拦，但错误里不能再出现空「可用字段示例：」。"""
+    schema = {
+        "table_a": ["ID", "STATUS"],
+        "table_b": ["ID", "STATUS"],
+    }
+    sql = "SELECT a.ID FROM table_a a JOIN table_b b ON a.ID = b.ID WHERE missing_col = 1"
+    err = build_sql_schema_preflight_error(sql, schema, dialect="oracle")
+    assert "missing_col" in err.lower()
+    assert "可用字段示例：。" not in err
+
+
 def test_preflight_cte_outer_reference():
     schema = {"base_t": ["ID", "NAME"]}
     sql = (

@@ -848,6 +848,14 @@ def _preflight_column_reference_error(
                     ]
                     if found_in:
                         continue
+                    if any(
+                        not (schema_table_columns.get(table_norm) or [])
+                        for table_norm in referenced_tables
+                    ):
+                        # 有引用表的列定义本轮没拿到（例如只是通过了表级物理权限校验，
+                        # 或者分多次检索 Schema 时该表没进本轮上下文）：裸列归属无法判定。
+                        # 此时「没找到」不等于「不存在」，交给数据库报错兜底，不在这里判死。
+                        continue
                     if len(referenced_tables) == 1:
                         return _check_column(referenced_tables[0], col_name, unqualified=True)
                     table_names = ", ".join(table_displays.get(t, t) for t in referenced_tables[:4])
@@ -856,7 +864,8 @@ def _preflight_column_reference_error(
                     return (
                         "[TOOL_ERROR] SQL 预检失败：字段/表引用错误。"
                         f'ORA-00904: "{col_name.upper()}": invalid identifier。'
-                        f"字段 {col_name} 不在本轮 SQL 引用的任一 Schema 表（{table_names}）的 columns.name 列表中。"
+                        f"字段 {col_name} 不在本轮 SQL 引用的已绑定列定义的表（{table_names}）"
+                        "的 columns.name 列表中。"
                         f"可用字段示例：{available}。"
                         "请改用 Schema 中 columns.name，或 JOIN 到拥有该列的正确表并加表别名。"
                     )
