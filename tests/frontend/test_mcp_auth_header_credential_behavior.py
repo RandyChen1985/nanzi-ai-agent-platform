@@ -184,3 +184,99 @@ return { headers: plan.headers, patch: plan.patch };
     assert result["headers"] == {"X-Tenant": "t-1", "X-Api-Key": "k-1"}
     # 未落库的行同时进 patch：编辑态新增一行时靠它落地
     assert result["patch"] == {"X-Tenant": "t-1", "X-Api-Key": "k-1"}, "名称两端空格要归一，空 key 丢弃"
+
+
+def test_bound_header_drops_residual_context_expression():
+    """绑了凭据的行不能把残留的 {user.xxx} 写进配置。
+
+    用户完全可能先写 `{user.dept_code}`，再点「绑定凭据」——界面上值框随即被
+    「来自凭据」替换，但 ``pair.value`` 里的表达式还在。运行期绑定优先，这段值
+    永远不生效，留在配置里只会让下一个人以为它有效。
+    """
+    plan = _run(
+        """
+        return api.planMcpAuthHeaders(
+          [{ key: 'X-Tenant', value: '{user.dept_code}', changed: true }],
+          (name) => name === 'X-Tenant',
+        );
+        """
+    )
+    assert plan["headers"] == {"X-Tenant": ""}
+    assert plan["patch"] == {"X-Tenant": ""}
+
+
+def test_unbound_header_keeps_context_expression():
+    """没绑凭据时表达式照常写入配置（这是本次功能的主路径）。"""
+    plan = _run(
+        """
+        return api.planMcpAuthHeaders(
+          [
+            { key: 'X-Tenant', value: '{user.dept_code}' },
+            { key: 'nanzi-user', value: 'nanzi:{user.id}' },
+          ],
+          () => false,
+        );
+        """
+    )
+    assert plan["headers"] == {
+        "X-Tenant": "{user.dept_code}",
+        "nanzi-user": "nanzi:{user.id}",
+    }
+
+
+def test_cleared_existing_header_is_removed_on_save():
+    """编辑态把值清空后保存，必须显式删掉这个头。
+
+    只跳过不写 patch 的话，后端会保留上一次存的值：界面上是空的，出站却还带着
+    旧值——这种「看不见的配置」事后极难排查。
+    """
+    plan = _run(
+        """
+        return api.planMcpAuthHeaders(
+          [{ key: 'X-Tenant', value: '', existing: true, changed: true, cleared: true }],
+          () => false,
+        );
+        """
+    )
+    assert plan["patch"] == {"X-Tenant": None}
+
+
+def test_untouched_empty_row_writes_nothing():
+    """没动过的空行（新建表单里的占位行）不能顺手把别人的配置删掉。"""
+    plan = _run(
+        """
+        return api.planMcpAuthHeaders([{ key: '', value: '' }], () => false);
+        """
+    )
+    assert plan["headers"] == {}
+    assert plan["patch"] == {}
+
+
+def test_empty_value_without_explicit_clear_never_deletes_the_header():
+    """「空值 + changed」不等于删除意图。
+
+    解绑凭据、解锁后没输入、把输入框全选删掉都会产生这个组合；把它们当成删除
+    会静默删掉用户还在用的 Header——解绑凭据那条最隐蔽，用户以为自己只是解绑。
+    """
+    plan = _run(
+        """
+        return api.planMcpAuthHeaders(
+          [{ key: 'X-Api-Key', value: '', existing: true, changed: true }],
+          () => false,
+        );
+        """
+    )
+    assert plan["patch"] == {}
+
+
+def test_explicit_clear_still_deletes_the_header():
+    """点了「清空值」才删：标记到位时行为与以前一致。"""
+    plan = _run(
+        """
+        return api.planMcpAuthHeaders(
+          [{ key: 'X-Tenant', value: '', existing: true, changed: true, cleared: true }],
+          () => false,
+        );
+        """
+    )
+    assert plan["patch"] == {"X-Tenant": None}

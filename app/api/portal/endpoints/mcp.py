@@ -35,7 +35,9 @@ from app.services.ai.tools.mcp_factory import McpToolFactory
 from app.services.ai.tools.tool_compat import resolve_tool_invocation_result
 from app.services.mcp.curl_snippet import build_mcp_curl_snippet
 from app.services.mcp.mcp_auth_policy import (
+    _check_header_context_placeholders,
     _parse_auth_headers,
+    apply_header_context_params,
     build_mcp_user_assertion_headers,
     encrypt_mcp_auth_headers,
     generate_mcp_private_key_pem,
@@ -672,6 +674,12 @@ def _apply_mcp_auth_update(
         token = str(data.fixed_token).strip()
         if not token:
             raise HTTPException(status_code=400, detail="Authorization Token 不能为空")
+        # Token 里写 {user.xxx} 会变成 `Authorization: Bearer {user.id}`，取不到值时
+        # 整条头被跳过，请求会以「未认证」身份发出去——必须在这里就拦掉。
+        try:
+            _check_header_context_placeholders("Authorization", token)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         server.fixed_token_encrypted = get_api_key_manager().encrypt_api_key(token)
         _remove_header_case_insensitive(headers, "Authorization")
     elif data.authorization_enabled is True and not any(
@@ -683,7 +691,10 @@ def _apply_mcp_auth_update(
     if server.fixed_token_encrypted:
         _remove_header_case_insensitive(headers, "Authorization")
     try:
-        server.auth_headers = encrypt_mcp_auth_headers(headers)
+        # 这里是「把整份配置重新加密存回去」，属于搬运：本次 patch 的值在上面已经
+        # 逐条严格校验过，不能因为库里某条**陈旧**值（如历史遗留的 `{user.`）就让
+        # 用户连改个显示名都 400——那会让整个服务在界面上锁死。
+        server.auth_headers = encrypt_mcp_auth_headers(headers, check_context=False)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -776,6 +787,10 @@ def _build_verify_auth_headers(
     if data.authorization_enabled is False:
         _remove_header_case_insensitive(headers, "Authorization")
     elif data.fixed_token:
+        try:
+            _check_header_context_placeholders("Authorization", str(data.fixed_token))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         _set_header_case_insensitive(headers, "Authorization", f"Bearer {data.fixed_token}")
     return headers
 
@@ -1011,6 +1026,17 @@ async def verify_mcp_server(
             ),
         )
 
+    # 出站 Header 里的 {user.xxx} 上下文属性按探测发起人展开：探测有操作者身份，
+    # 就用他自己的属性验证配置是否可用；他缺的扩展字段只跳过该 Header 并回传提示，
+    # 不把「管理员没配这个字段」判成服务配置错误。
+    context_headers_skipped: List[str] = []
+    auth_headers = apply_header_context_params(
+        auth_headers,
+        user_info=_header_user_context(user),
+        server_name=data.server_name or "",
+        skipped=context_headers_skipped,
+    )
+
     temp_id = f"verify_{uuid.uuid4().hex[:8]}"
     McpClientService._sessions[temp_id] = McpSseSession(temp_id, data.sse_url, auth_headers)
 
@@ -1018,6 +1044,7 @@ async def verify_mcp_server(
         tools = await McpClientService.list_remote_tools(temp_id)
         return {
             "status": "success",
+            "context_headers_skipped": context_headers_skipped,
             "tools": [
                 {"name": t.name if hasattr(t, 'name') else t.get('name'),
                  "description": t.description if hasattr(t, 'description') else t.get('description')}
@@ -1035,9 +1062,18 @@ async def verify_mcp_server(
             type(e).__name__,
             safe_err,
         )
+        # 跳过上下文 Header 恰恰是最常见的 401 诱因：探到了、跳了，却只报一句
+        # 通用错误，用户会去改地址和 Token，永远想不到是自己缺属性值。
+        skipped_note = ""
+        if context_headers_skipped:
+            skipped_note = (
+                "。本次探测跳过了依赖用户上下文的 Header："
+                + "、".join(context_headers_skipped)
+                + "（当前账号没有对应属性值），这可能是认证失败的原因"
+            )
         raise HTTPException(
             status_code=400,
-            detail="连接失败：请检查服务地址、网络连通性与认证配置",
+            detail="连接失败：请检查服务地址、网络连通性与认证配置" + skipped_note,
         )
     finally:
         # 必须放在 finally：asyncio.CancelledError 等 BaseException 不会进 except Exception，
@@ -1060,6 +1096,30 @@ def _get_user_id(user: Dict) -> Optional[int]:
 def _mcp_user_context(user: Dict) -> Dict[str, Any]:
     """只把断言需要的用户字段传给同步；绝不把 API Key 等敏感字段带进出站路径。"""
     fields = ("user_id", "user_name", "real_name", "dept_code", "org_path", "extra_data")
+    return {key: user.get(key) for key in fields if user.get(key) is not None}
+
+
+def _header_user_context(user: Dict) -> Dict[str, Any]:
+    """展开出站 Header 里 ``{user.xxx}`` 用的用户上下文。
+
+    字段集与 ``user_placeholders.resolve_user_variables`` 的白名单对齐——**含 email 与
+    role**，但不带任何认证/会话元数据（api_key、session_id 之类）。
+
+    刻意与 :func:`_mcp_user_context` 分开：那个只给「用户断言」用，字段更窄。拿它来
+    展开 Header 会漏掉 email，而运行期 ``apply_header_context_params`` 还会兜底到
+    ``current_user_info``（对话链路里存的是完整 user dict）——于是出现「探测/curl 示例
+    说这个头会被跳过，真实调用却发出去了」的不一致。
+    """
+    fields = (
+        "user_id",
+        "user_name",
+        "real_name",
+        "email",
+        "dept_code",
+        "org_path",
+        "role",
+        "extra_data",
+    )
     return {key: user.get(key) for key in fields if user.get(key) is not None}
 
 @router.get("/servers", response_model=List[McpServerResponse])
@@ -2485,6 +2545,8 @@ async def get_mcp_tool_curl(
         server,
         str(tool.tool_name).split(":", 1)[-1],
         parsed_arguments,
+        # 当前操作者的上下文：{user.xxx} 的 Header 展开后直接写进片段
+        user_info=_header_user_context(user),
     )
     if ctx_params:
         ctx_summary = "、".join(f"{k}={v}" for k, v in ctx_params.items())

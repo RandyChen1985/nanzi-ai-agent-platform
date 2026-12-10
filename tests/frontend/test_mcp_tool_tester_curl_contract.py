@@ -49,3 +49,6 @@ def test_curl_route_requires_ownership_check():
     assert "_ensure_server_control_access(server, user)" in body
     assert "build_mcp_curl_snippet(" in body
     assert "require_api_key" in body
+    # 展开 {user.xxx} 必须用「Header 专用」的宽字段集：拿断言用的窄字段集
+    # （缺 email / role）会让片段误报「该 Header 会被跳过」，而真实调用却发了出去。
+    assert "user_info=_header_user_context(user)" in body

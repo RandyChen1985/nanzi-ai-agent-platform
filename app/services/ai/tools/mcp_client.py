@@ -19,7 +19,12 @@ from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 from app.core.orm import AsyncSessionLocal
 from app.models.mcp import McpServer, McpToolCache, McpToolDefinitionChange
-from app.services.mcp.mcp_auth_policy import build_mcp_headers, resolve_mcp_auth_headers
+from app.services.mcp.mcp_auth_policy import (
+    apply_header_context_params,
+    build_mcp_headers,
+    context_headers_fingerprint,
+    resolve_mcp_auth_headers,
+)
 from app.services.ai.tools.tool_credentials import (
     unbound_reason,
     unresolved_credential_headers,
@@ -347,6 +352,12 @@ async def _call_tool_with_progress(
         raise McpToolCallTimeout(
             f"MCP tool '{tool_name}' timed out after {timeout:g}s"
         ) from exc
+
+
+#: 按用户分池的连接（``:ctxhdr:``）用更短的空闲阈值。
+#: 这类会话的数量随「在线用户 × 服务数」增长，而普通服务级会话只有一条；
+#: 用同一个 300 秒会让几百条 SSE 连接常驻，网关侧并连接数容易被直接打满。
+CONTEXT_SESSION_IDLE_SECONDS = 120.0
 
 
 class McpSseSession:
@@ -912,7 +923,18 @@ class McpClientService:
                             validated_url = validate_mcp_outbound_url(server.sse_url)
                         except McpUrlPolicyError as exc:
                             raise ValueError(f"MCP 服务地址不合法: {exc}") from exc
-                        headers = auth_headers if auth_headers is not None else resolve_mcp_auth_headers(server)
+                        headers = auth_headers
+                        if headers is None:
+                            # 兜底路径同样要展开 {user.xxx}：绝不能把占位符原文发给远端。
+                            # 这里没有显式 user_info，交给 current_user_variables() 取当前请求上下文。
+                            headers = apply_header_context_params(
+                                resolve_mcp_auth_headers(server),
+                                server_name=str(getattr(server, "server_name", "") or ""),
+                                # 这条兜底走的是服务级共享连接池：不按用户分池，
+                                # 所以也不能拿"当前上下文里那个人"的属性去展开。
+                                # 取不到的上下文头一律跳过（绝不发原文）。
+                                allow_context_fallback=False,
+                            )
                         cls._sessions[cache_key] = McpSseSession(server_id, validated_url, headers)
             finally:
                 async with cls._sessions_lock:
@@ -1080,7 +1102,11 @@ class McpClientService:
                         session_key = f"{server_id}:sync:user:{user_id}:{uuid.uuid4().hex}"
                         ephemeral_session = True
                     else:
-                        auth_headers = resolve_mcp_auth_headers(server)
+                        auth_headers = apply_header_context_params(
+                            resolve_mcp_auth_headers(server),
+                            user_info=user_info,
+                            server_name=str(getattr(server, "server_name", "") or ""),
+                        )
 
                     mcp_denials: dict[str, str] = {}
                     mcp_used: dict[str, Any] = {}
@@ -1110,9 +1136,15 @@ class McpClientService:
                             session_key = f"{server_id}:sync:bind:{user_id or 'u'}:{uuid.uuid4().hex}"
                             ephemeral_session = True
                         else:
-                            # 无签名且未命中动态凭据时沿用静态会话连接池
-                            auth_headers = None
-                            session_key = None
+                            ctx_fingerprint = context_headers_fingerprint(server, auth_headers or {})
+                            if ctx_fingerprint:
+                                # 含 {user.xxx}：保留已展开的头，并按值指纹分池，
+                                # 不能退回「共享连接池 + get_session 自己重新 resolve」。
+                                session_key = f"{server_id}:ctxhdr:{ctx_fingerprint}"
+                            else:
+                                # 无签名且未命中动态凭据时沿用静态会话连接池
+                                auth_headers = None
+                                session_key = None
                 elif not signed_user_enabled and getattr(server, "scope", None) == "global":
                     # 后台巡检只解析平台服务上的「全局系统凭据」。
                     #
@@ -1120,7 +1152,13 @@ class McpClientService:
                     # 某个真实用户的断言才能连通，巡检没有操作者，硬注入凭据也照样过不了
                     # 验签。这类服务应当由调用方按「需要用户」上报（探测状态里的
                     # ``needs_user``），而不是在这里伪装成凭据解析失败。
-                    base_headers = resolve_mcp_auth_headers(server)
+                    # 巡检没有操作者：{user.xxx} 的 Header 在这里会被跳过（不发明文占位符），
+                    # 与 definition_probe 的「结果仅供参考」标注同口径。
+                    base_headers = apply_header_context_params(
+                        resolve_mcp_auth_headers(server),
+                        user_info=None,
+                        server_name=str(getattr(server, "server_name", "") or ""),
+                    )
                     mcp_denials = {}
                     mcp_used = {}
                     resolved_headers = await apply_mcp_bindings(
@@ -1354,6 +1392,13 @@ class McpClientService:
                 bound_user = str(mcp_used.get("user_id") or "").strip() or "unknown"
                 session_key = f"{server_id}:user:{bound_user}:bind:{uuid.uuid4().hex}"
                 ephemeral_session = True
+            else:
+                # 出站 Header 里有 {user.xxx} 时，展开值也是**逐用户**的维度：
+                # 共用服务级 session key 会把第一个用户的部门/邮箱冻在连接上发给所有人。
+                # 按展开值指纹分池——属性变了指纹就变，旧连接自然被空闲回收。
+                ctx_fingerprint = context_headers_fingerprint(server, auth_headers)
+                if ctx_fingerprint:
+                    session_key = f"{server_id}:ctxhdr:{ctx_fingerprint}"
             session_kwargs = {"session_key": session_key, "auth_headers": auth_headers}
 
         session_mgr = await cls.get_session(server_id, **session_kwargs)
@@ -2050,7 +2095,12 @@ class McpClientService:
             # 否则会把正在用的传输关掉（SSE 长任务现在也会登记在途数）。
             if getattr(session, "_active_requests", 0) > 0:
                 continue
-            if now - session.last_used_at > idle_seconds:
+            threshold = (
+                min(idle_seconds, CONTEXT_SESSION_IDLE_SECONDS)
+                if ":ctxhdr:" in str(sid)
+                else idle_seconds
+            )
+            if now - session.last_used_at > threshold:
                 expired.append((sid, session))
 
         closed = 0

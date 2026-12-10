@@ -386,6 +386,41 @@ async def query_customer(ctx, customer_id: str):
 
 第三方 MCP 如果不解析该 Header，可以关闭当前 MCP 的 UserContext 开关，继续使用原来的固定 Authorization Bearer Token。即使第三方 MCP 收到并忽略自定义 Header，也不会影响正常协议调用；但它无法获得可信的 NanZi 用户身份。
 
+### 8.1 轻量方案：出站 Header 里写 `{user.xxx}`
+
+如果对方 MCP 既不验签，又需要一个「明文身份 / 租户」头（`X-User-Name`、`X-Tenant`、
+`X-Dept-Code`），不必为它接整套 UserContext 签名。在 MCP 管理页的「其他 Header」
+里直接写占位符即可：
+
+```
+X-Tenant:      {user.dept_code}
+nanzi-user:    nanzi:{user.id}      ← 支持与固定文本拼接
+X-Org-Path:    {user.org_path}
+```
+
+每行左侧有一个**值来源下拉**：`自己填` / `插入上下文属性…` / `来自凭据…`，
+清空与解绑也在里面。切到凭据时原来的值会**暂存**，解绑后自动还原，不需要重写。
+
+- **可用属性**：`id` / `user_id`、`user_name`、`real_name`、`email`、`dept_code`、
+  `org_path`、`role`，以及用户 `extra_data` 里展平的扩展字段（敏感键一律不暴露）。
+- **运行时**：平台按每位登录用户的属性分别展开，工具调用前注入。
+- **取不到值**：跳过该 Header 并留 WARNING，不会发空串、也不会把 `{user.x}` 原文发出去。
+  注意 Header 是连接级配置——**必需**的认证头被跳过时远端会返回 401，
+  所以认证类头请用 Authorization 开关或凭据绑定，别用占位符。
+- **非 ASCII 自动编码**：HTTP Header 只能承载 ASCII，而 `{user.real_name}`（张三）、
+  `{user.org_path}`（/总部/研发中心）展开出来是中文。平台会按 **UTF-8 +
+  percent-encoding** 只编码非 ASCII 字符（ASCII 与 `/` 等分隔符原样保留），
+  例如 `张三` → `%E5%BC%A0%E4%B8%89`。
+  **对接方需要对该 Header 做一次 URL-decode**；不 decode 也能收到字节，
+  只是看到的是带百分号的串。
+- **与凭据绑定互斥**：同一个 Header 只能有一个值来源。
+- **不注册脱敏**：注入进去的用户名/部门码出现在业务返回里是正常现象，不做 `***` 处理。
+- **后台巡检**：定时巡检没有操作者身份，这些头会被跳过，巡检结果上会标注「仅供参考」。
+- **`Authorization` 不支持占位符**：该头由 Bearer Token 或凭据绑定统一管理。
+
+> ⚠️ 安全边界：这些头是**明文、可伪造**的，只能用于路由/审计/租户隔离这类场景，
+> **不能**当作可信身份来授权。需要防伪造时请使用第 5、6 节的签名断言。
+
 ## 9. 密钥轮换
 
 密钥轮换按 MCP 单独执行：先让该 MCP 的 JWKS 同时发布旧、新公钥，再切换该 MCP 的 Key ID；等待旧断言过期后删除旧公钥。一个 MCP 的密钥轮换不会影响其他 MCP。

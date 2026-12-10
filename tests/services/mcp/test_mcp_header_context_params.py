@@ -1,0 +1,488 @@
+"""MCP 服务出站 Header 的「上下文属性」占位符（``{user.xxx}``）。
+
+覆盖四件事：
+
+1. ``apply_header_context_params`` 运行期展开：整值占位符、与固定文本拼接、
+   缺值/无用户时**跳过该 Header 而不是发空串或发原文**；
+2. 展开后的值**不注册进脱敏池**（用户名/部门码出现在业务输出里是正常现象，
+   误注册会把正常结果打成 ``***``）；
+3. ``validate_mcp_header_pair`` 的保存期校验：占位符语法、敏感属性拒绝、
+   Authorization 头拒绝，但**属性名是否存在不校验**（扩展字段各用户不同）；
+4. ``mcp_auth_headers_summary`` 的掩码口径：表达式原样回显，其余字面文本掩码。
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from app.services.mcp.mcp_auth_policy import (
+    apply_header_context_params,
+    build_mcp_headers,
+    mcp_auth_headers_summary,
+    validate_mcp_header_pair,
+)
+from app.services.secrets.redact import injected_values, reset_injected
+
+pytestmark = pytest.mark.no_infrastructure
+
+
+def _server(**overrides):
+    values = {
+        "auth_headers": json.dumps({}),
+        "credential_mode": "static",
+        "user_assertion_enabled": False,
+        "user_assertion_header": "X-Nanzi-User-Assertion",
+        "user_assertion_audience": None,
+        "user_assertion_key_id": None,
+        "fixed_token_encrypted": None,
+        "server_name": "企微通讯录",
+    }
+    values.update(overrides)
+    return type("McpServerStub", (), values)()
+
+
+def _user_info(**overrides):
+    values = {
+        "user_id": 7,
+        "user_name": "zhangsan",
+        "real_name": "张三",
+        "email": "zhangsan@nanzi.com",
+        "dept_code": "D001",
+        "org_path": "/总部/研发中心",
+        "role": "admin",
+        "extra_data": '{"emp_no":"E1234","password":"drop"}',
+    }
+    values.update(overrides)
+    return values
+
+
+# ── 运行期展开 ────────────────────────────────────────────────────────────
+
+
+def test_pure_placeholder_header_is_replaced():
+    headers = apply_header_context_params(
+        {"X-Tenant": "{user.dept_code}"},
+        user_info=_user_info(),
+    )
+
+    assert headers == {"X-Tenant": "D001"}
+
+
+def test_placeholder_mixed_with_text_is_interpolated():
+    headers = apply_header_context_params(
+        {"nanzi-user": "nanzi:{user.user_id}", "X-Role-Code": "role:{user.role}"},
+        user_info=_user_info(),
+    )
+
+    assert headers == {"nanzi-user": "nanzi:7", "X-Role-Code": "role:admin"}
+
+
+def test_non_ascii_expanded_value_is_percent_encoded():
+    """``{user.real_name}`` 展开成中文时按 UTF-8 percent-encoding 编码后发送。
+
+    httpx 对 header 值直接做 ASCII 编码，中文会让**建连**抛 UnicodeEncodeError，
+    把整条 MCP 调用打挂。中文姓名是我方数据、没有替代属性，所以编码后照常发，
+    远端 URL-decode 一次即得原值。
+    """
+    skipped: list[str] = []
+    encoded: list[str] = []
+
+    headers = apply_header_context_params(
+        {"X-Real-Name": "{user.real_name}", "X-Tenant": "{user.dept_code}"},
+        user_info=_user_info(),
+        skipped=skipped,
+        encoded=encoded,
+    )
+
+    assert headers == {"X-Real-Name": "%E5%BC%A0%E4%B8%89", "X-Tenant": "D001"}
+    assert encoded == ["X-Real-Name"]
+    assert skipped == []
+
+
+def test_ascii_separators_are_preserved_when_encoding():
+    """只编码非 ASCII 字符：``org_path`` 里的 ``/`` 变成 ``%2F`` 会改掉语义。"""
+    headers = apply_header_context_params(
+        {"X-Org": "{user.org_path}"},
+        user_info=_user_info(),
+    )
+
+    assert headers == {"X-Org": "/%E6%80%BB%E9%83%A8/%E7%A0%94%E5%8F%91%E4%B8%AD%E5%BF%83"}
+
+
+def test_ascii_only_values_are_left_byte_identical():
+    """纯 ASCII 的值一个字节都不能动——静态配置和以前保持完全一致。"""
+    encoded: list[str] = []
+
+    headers = apply_header_context_params(
+        {"X-Env": "prod", "X-Tenant": "{user.dept_code}"},
+        user_info=_user_info(),
+        encoded=encoded,
+    )
+
+    assert headers == {"X-Env": "prod", "X-Tenant": "D001"}
+    assert encoded == []
+
+
+def test_static_non_ascii_header_is_also_encoded():
+    """手填的中文头值同样发不出去，不能只管展开出来的值。"""
+    encoded: list[str] = []
+
+    headers = apply_header_context_params(
+        {"X-Note": "内部使用", "X-Env": "prod"},
+        user_info=_user_info(),
+        encoded=encoded,
+    )
+
+    assert headers["X-Env"] == "prod"
+    assert headers["X-Note"].startswith("%E5%86%85%E9%83%A8")
+    assert encoded == ["X-Note"]
+
+
+def test_extra_data_extension_field_is_usable():
+    headers = apply_header_context_params(
+        {"X-Emp-No": "{user.emp_no}"},
+        user_info=_user_info(),
+    )
+
+    assert headers == {"X-Emp-No": "E1234"}
+
+
+def test_missing_attribute_skips_only_that_header_and_reports():
+    """缺值不能发空串、也不能把 ``{user.x}`` 原文发出去。"""
+    skipped: list[str] = []
+
+    headers = apply_header_context_params(
+        {"X-Tenant": "{user.dept_code}", "X-Cost": "{user.cost_center}", "X-Static": "plain"},
+        user_info=_user_info(),
+        skipped=skipped,
+    )
+
+    assert headers == {"X-Tenant": "D001", "X-Static": "plain"}
+    assert skipped == ["X-Cost"]
+
+
+def test_no_user_info_skips_all_context_headers():
+    """后台巡检没有操作者身份：依赖用户上下文的头一律跳过，静态头照常发送。"""
+    skipped: list[str] = []
+
+    headers = apply_header_context_params(
+        {"X-Tenant": "{user.dept_code}", "X-Static": "plain"},
+        user_info=None,
+        skipped=skipped,
+    )
+
+    assert headers == {"X-Static": "plain"}
+    assert skipped == ["X-Tenant"]
+
+
+def test_headers_without_placeholder_are_untouched():
+    headers = apply_header_context_params({"X-Static": "plain"}, user_info=_user_info())
+
+    assert headers == {"X-Static": "plain"}
+
+
+def test_context_value_is_not_registered_for_redaction():
+    """用户名/邮箱注入到 Header 后不能进脱敏池，否则正常业务输出会被打成 ``***``。
+
+    刻意用一个「名字像凭据」的头名：静态凭据按头名登记脱敏，但上下文属性值不是秘密。
+    """
+    reset_injected()
+    try:
+        headers = apply_header_context_params(
+            {"X-Api-Key": "{user.email}"},
+            user_info=_user_info(),
+        )
+        assert headers == {"X-Api-Key": "zhangsan@nanzi.com"}
+        assert "zhangsan@nanzi.com" not in injected_values()
+    finally:
+        reset_injected()
+
+
+def test_build_mcp_headers_expands_context_and_keeps_assertion_off():
+    server = _server(
+        auth_headers=json.dumps({"X-Tenant": "{user.dept_code}", "X-Env": "prod"}),
+    )
+
+    skipped: list[str] = []
+    headers = build_mcp_headers(server, user_info=_user_info(), skipped_context_headers=skipped)
+
+    assert headers == {"X-Tenant": "D001", "X-Env": "prod"}
+    assert skipped == []
+
+
+def test_build_mcp_headers_records_skipped_for_probe_path():
+    """巡检路径（无 user_info）靠这个列表给「结果仅供参考」提供依据。"""
+    server = _server(auth_headers=json.dumps({"X-Tenant": "{user.dept_code}"}))
+
+    skipped: list[str] = []
+    headers = build_mcp_headers(server, user_info=None, skipped_context_headers=skipped)
+
+    assert headers == {}
+    assert skipped == ["X-Tenant"]
+
+
+# ── 保存期校验 ────────────────────────────────────────────────────────────
+
+
+def test_validate_accepts_expression_with_known_and_unknown_attributes():
+    """属性名是否存在**不**在保存期校验：扩展字段因用户而异，留给运行时判定。"""
+    assert validate_mcp_header_pair("X-Tenant", "{user.dept_code}")[1] == "{user.dept_code}"
+    assert validate_mcp_header_pair("X-Cost", "cc:{user.cost_center}")[1] == "cc:{user.cost_center}"
+
+
+def test_validate_rejects_malformed_placeholder():
+    with pytest.raises(ValueError, match="上下文属性占位符"):
+        validate_mcp_header_pair("X-Tenant", "{user.}")
+
+    with pytest.raises(ValueError, match="上下文属性占位符"):
+        validate_mcp_header_pair("X-Tenant", "{user.dept-code}")
+
+
+def test_validate_rejects_sensitive_attribute():
+    with pytest.raises(ValueError, match="敏感"):
+        validate_mcp_header_pair("X-Tenant", "{user.password}")
+
+
+def test_validate_rejects_context_placeholder_on_authorization():
+    """Authorization 由 Bearer Token / 凭据绑定统一管理，不允许再走上下文属性。"""
+    with pytest.raises(ValueError, match="Authorization"):
+        validate_mcp_header_pair("Authorization", "Bearer {user.user_name}")
+
+
+def test_validate_still_rejects_control_characters_and_reserved_headers():
+    with pytest.raises(ValueError, match="控制字符"):
+        validate_mcp_header_pair("X-Tenant", "{user.dept_code}\r\nX-Evil: 1")
+
+    with pytest.raises(ValueError, match="保留协议头"):
+        validate_mcp_header_pair("Content-Length", "{user.id}")
+
+
+# ── 列表回显 ──────────────────────────────────────────────────────────────
+
+
+def test_summary_keeps_expression_visible_but_masks_literal_text():
+    server = _server(
+        auth_headers=json.dumps(
+            {"X-Tenant": "{user.dept_code}", "X-Signed": "sk-live-{user.user_id}"}
+        )
+    )
+
+    _, masked = mcp_auth_headers_summary(server)
+
+    # 表达式原样保留（不是秘密，且编辑态要能回显）；字面文本一律掩码
+    assert masked["X-Tenant"] == "{user.dept_code}"
+    assert masked["X-Signed"].endswith("{user.user_id}")
+    assert "sk-live" not in masked["X-Signed"]
+
+
+def test_summary_masks_plain_headers_as_before():
+    server = _server(auth_headers=json.dumps({"X-Env": "prod"}))
+
+    _, masked = mcp_auth_headers_summary(server)
+
+    assert masked == {"X-Env": "********"}
+
+
+# ── 依赖上下文的 Header 名（探测路径用） ──────────────────────────────────
+
+
+def test_context_header_names_accepts_server_object_and_encrypted_string():
+    from app.services.mcp.mcp_auth_policy import mcp_context_header_names
+    from app.services.mcp.mcp_auth_policy import encrypt_mcp_auth_headers
+
+    server = _server(
+        auth_headers=json.dumps({"X-Tenant": "{user.dept_code}", "X-Env": "prod"})
+    )
+    assert mcp_context_header_names(server) == ["X-Tenant"]
+
+    # 后台巡检拿的是快照里的密文字符串，不是对象
+    encrypted = encrypt_mcp_auth_headers({"X-Org": "nanzi:{user.id}", "X-Env": "prod"})
+    assert mcp_context_header_names(encrypted) == ["X-Org"]
+
+
+def test_context_header_names_tolerates_corrupt_config():
+    from app.services.mcp.mcp_auth_policy import mcp_context_header_names
+
+    assert mcp_context_header_names("{broken json") == []
+    assert mcp_context_header_names(None) == []
+
+
+# ── 混合值：静态密钥段要脱敏，表达式段不能进池 ────────────────────────────
+
+
+def test_mixed_value_registers_only_the_literal_secret_segment():
+    """`X-Api-Key: sk-live-{user.id}` 真正外发的是 `sk-live-7`。
+
+    登记原文（`sk-live-{user.id}`）等于登记一条永远不会出现的字符串，
+    真正裸奔的 `sk-live-7` 反而不在池里；而整条都不登记，纯表达式里的
+    用户名/邮箱又会被打成 ``***``。只登记剥掉占位符后的静态段才是对的。
+    """
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+
+    reset_injected()
+    try:
+        server = _server(auth_headers=json.dumps({"X-Api-Key": "sk-live-{user.id}"}))
+        resolve_mcp_auth_headers(server)
+        pool = injected_values()
+        assert "sk-live-" in pool
+        assert "sk-live-{user.id}" not in pool
+        assert "{user.id}" not in pool
+    finally:
+        reset_injected()
+
+
+def test_pure_expression_header_registers_nothing():
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+
+    reset_injected()
+    try:
+        server = _server(auth_headers=json.dumps({"X-Token": "{user.email}"}))
+        resolve_mcp_auth_headers(server)
+        assert injected_values() == ()
+    finally:
+        reset_injected()
+
+
+def test_short_literal_prefix_is_not_registered():
+    """`nanzi:` 这种拼接前缀太短，登记了会把正常业务输出打成星号。"""
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+
+    reset_injected()
+    try:
+        server = _server(auth_headers=json.dumps({"X-Auth-Token": "nanzi:{user.id}"}))
+        resolve_mcp_auth_headers(server)
+        assert "nanzi:" not in injected_values()
+    finally:
+        reset_injected()
+
+
+# ── 半截 / 带空格的占位符 ────────────────────────────────────────────────
+
+
+def test_validate_rejects_spaced_placeholder():
+    """`{ user.id }` 意图明确是占位符，不能当普通文本存下去。"""
+    with pytest.raises(ValueError, match="上下文属性占位符"):
+        validate_mcp_header_pair("X-Tenant", "{ user.id }")
+
+    with pytest.raises(ValueError, match="上下文属性占位符"):
+        validate_mcp_header_pair("X-Tenant", "{USER.id}")
+
+
+def test_runtime_never_sends_residual_placeholder():
+    """运行期兜底：半截写法既不展开也不外发原文。"""
+    skipped: list[str] = []
+
+    headers = apply_header_context_params(
+        {
+            "X-Spaced": "{ user.id }",
+            "X-Half": "nanzi:{user.id}-{user.",
+            "X-Ok": "{user.dept_code}",
+        },
+        user_info=_user_info(),
+        skipped=skipped,
+    )
+
+    assert headers == {"X-Ok": "D001"}
+    assert skipped == ["X-Spaced", "X-Half"]
+
+
+def test_lenient_read_path_does_not_check_context_syntax():
+    """宽松读路径（存量配置）不能被新校验整条丢弃。
+
+    新规则只该管「新写入」。历史配置里如果出现了 `{user.name}` 这类非本平台语法的
+    值（某些网关自己的模板），读取时判非法并丢头 = 把一个能用的服务改成 401。
+    """
+    # 真·半截写法（`{user.` 后面什么都没了）
+    legacy = "{user."
+    # 新写入会被拦
+    with pytest.raises(ValueError, match="上下文属性占位符"):
+        validate_mcp_header_pair("X-Legacy", legacy)
+    # 但宽松读路径必须原样放行，不能让存量服务因为新规则掉头
+    assert validate_mcp_header_pair("X-Legacy", legacy, check_context=False)[1] == legacy
+
+
+# ── 字面量不能被误判成「写了一半的占位符」 ──────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "literal",
+    ["{username}", "{user_name}", "{user-id}", "{users.name}", "x-{username}-y"],
+)
+def test_gateway_template_literals_are_not_treated_as_half_placeholders(literal):
+    """``{username}`` 这类是某些网关自己的模板语法，属于合法字面量。
+
+    早期实现「残留里含 ``{user`` 就算残片」，把它们全部判成非法：保存期直接拒绝，
+    而且**存量配置**在运行期会被整条跳过——远端 401，日志只说「写法不完整」，
+    排查时根本想不到是自己写的模板被平台当成坏配置丢掉了。
+    """
+    encoded: list[str] = []
+    skipped: list[str] = []
+
+    # 保存期放行
+    assert validate_mcp_header_pair("X-Tpl", literal)[1] == literal
+
+    # 运行期原样发送
+    headers = apply_header_context_params(
+        {"X-Tpl": literal}, user_info=_user_info(), skipped=skipped, encoded=encoded
+    )
+    assert headers == {"X-Tpl": literal}
+    assert skipped == []
+
+
+@pytest.mark.parametrize(
+    "half_written",
+    ["{ user.id }", "{user.}", "{USER.id}", "nanzi:{user.id}-{user."],
+)
+def test_half_written_placeholders_are_still_rejected(half_written):
+    """真·半截写法仍然要拦：不能因为放宽字面量就把它们放过去。"""
+    with pytest.raises(ValueError, match="上下文属性占位符"):
+        validate_mcp_header_pair("X-Tpl", half_written)
+
+
+def test_sharing_still_works_with_legacy_dirty_placeholder():
+    """分享是「搬运」，不该被写入期的语法规则拦成 500。
+
+    存量配置里真留了半截写法时，分享方和被分享方的行为要一致（运行期都跳过并告警）；
+    直接抛 ValueError 会让用户连「把这套配置导出去看看」都做不到。
+    """
+    from app.services.mcp.mcp_auth_policy import (
+        _parse_auth_headers,
+        _stored_auth_headers,
+        without_credential_headers,
+    )
+
+    server = _server(auth_headers=json.dumps({"X-Tpl": "{user.", "X-Env": "prod"}))
+    exported = without_credential_headers(server)
+
+    assert _parse_auth_headers(_stored_auth_headers(exported), strict=False) == {
+        "X-Tpl": "{user.",
+        "X-Env": "prod",
+    }
+
+
+def test_saving_still_rejects_half_written_placeholder():
+    """搬运放宽了不代表写入也放宽：保存路径仍要拦下真·半截写法。"""
+    from app.services.mcp.mcp_auth_policy import encrypt_mcp_auth_headers
+
+    with pytest.raises(ValueError, match="上下文属性占位符"):
+        encrypt_mcp_auth_headers({"X-Tpl": "{user."})
+
+
+def test_control_characters_in_attribute_value_skip_the_header():
+    """属性值里带换行时只能跳过该头，不能让它进 header。
+
+    h11 对 header 值的 CR/LF 直接抛 LocalProtocolError：那是**建连**失败，
+    该用户所有 MCP 工具都调不动，而不是「少一个头」。
+    """
+    skipped: list[str] = []
+
+    headers = apply_header_context_params(
+        {"X-Real-Name": "{user.real_name}", "X-Tenant": "{user.dept_code}"},
+        user_info=_user_info(real_name="张三\r\nX-Evil: 1"),
+        skipped=skipped,
+    )
+
+    assert headers == {"X-Tenant": "D001"}
+    assert skipped == ["X-Real-Name"]

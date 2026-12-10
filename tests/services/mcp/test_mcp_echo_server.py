@@ -170,6 +170,8 @@ def test_echo_diagnostics_reports_missing_optional_user_assertion():
             "Authorization Bearer Token 校验通过",
             "未收到 X-Nanzi-User-Assertion 请求头",
         ],
+        # 服务上没配「其他 Header」时给空列表，调用方不必为缺键写兜底
+        "custom_headers": [],
     }
 
 
@@ -279,3 +281,39 @@ async def test_echo_middleware_keeps_global_path_without_injected_id():
 
     assert captured["path"] == "/mcp/echo/mcp"
     assert captured["headers"] == []
+
+
+def test_echo_diagnostics_reports_custom_headers_actually_received():
+    """Echo 要能回答「我配的 Header 到底发没发」。
+
+    curl 片段只能说明「应该发什么」，这里报告的是**实际到达了什么**：
+    用户配了 X-Tenant: {user.dept_code} 却只看到 401 时，这是唯一能自证的地方。
+    """
+    server = _server(
+        auth_headers=json.dumps({
+            "Authorization": "Bearer echo-token",
+            "X-Tenant": "{user.dept_code}",
+            "X-Static": "plain-value",
+        })
+    )
+    result = build_echo_diagnostics(
+        headers={
+            "Authorization": "Bearer echo-token",
+            "X-Tenant": "D001",
+            # X-Static 故意不发，模拟「配置了但出站没到」
+        },
+        server=server,
+        private_key=Ed25519PrivateKey.generate(),
+    )
+
+    custom = {item["name"]: item for item in result["diagnostics"]["custom_headers"]}
+    assert set(custom) == {"X-Tenant", "X-Static"}
+    assert custom["X-Tenant"]["received"] is True
+    assert custom["X-Tenant"]["from_user_context"] is True
+    assert custom["X-Static"]["received"] is False
+    assert custom["X-Static"]["from_user_context"] is False
+    # 不回显值，只报头名
+    assert "D001" not in json.dumps(result, ensure_ascii=False)
+    log = result["diagnostics"]["processing_log"]
+    assert any("已收到自定义 Header" in line and "X-Tenant" in line for line in log)
+    assert any("未收到自定义 Header" in line and "X-Static" in line for line in log)
