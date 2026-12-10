@@ -88,6 +88,28 @@
           <span class="text-[9px] opacity-75">▾</span>
         </button>
         <span class="flex-1"></span>
+        <!-- 「已分享」不是目录，是跨目录清单入口：桌面那颗在 `hidden md:flex` 那一排里，
+             移动端在这里补一颗。只在确实有分享时出现——375px 横向空间本来就紧，
+             没分享还占一颗胶囊等于白挤掉搜索框。 -->
+        <button
+          v-if="sharedFileCount > 0"
+          type="button"
+          class="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition-colors"
+          :class="shareDrawer.open && shareDrawer.grouped
+            ? 'border-primary bg-primary text-white shadow-2xs'
+            : 'border-gray-200 bg-white text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
+          :aria-expanded="shareDrawer.open && shareDrawer.grouped"
+          :title="`跨目录查看已分享的 ${sharedFileCount} 个文件`"
+          @click.stop="openAllSharesDrawer()"
+        >
+          <span>已分享</span>
+          <span
+            class="rounded-full border px-1 text-[9.5px] font-bold leading-4"
+            :class="shareDrawer.open && shareDrawer.grouped
+              ? 'border-white/55 text-white/95'
+              : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
+          >{{ sharedFileCount }}</span>
+        </button>
         <button
           type="button"
           class="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-primary px-2.5 text-xs font-semibold text-white shadow-2xs hover:bg-primary-hover"
@@ -130,7 +152,7 @@
           @click.stop="mobileFilterSheetOpen = true"
         >
           筛选
-          <span v-if="typeFilter !== 'all' || (!inTrash && !isVirtualRoot && showHidden)" class="h-1.5 w-1.5 rounded-full bg-primary"></span>
+          <span v-if="typeFilter !== 'all' || (!inTrash && !isVirtualRoot && (showHidden || onlyShared))" class="h-1.5 w-1.5 rounded-full bg-primary"></span>
         </button>
         <button
           type="button"
@@ -1986,6 +2008,42 @@
               />
             </label>
           </div>
+          <!-- 移动端没有桌面那排 chips，这里的「只看已分享」是唯一入口；下面那行补上跨目录清单，
+               否则手机上只能一个目录一个目录翻。 -->
+          <div v-if="!inTrash && !isVirtualRoot">
+            <p class="mb-1.5 text-xs font-semibold text-gray-500">分享</p>
+            <label
+              class="flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3 py-2.5 transition-colors"
+              :class="onlyShared
+                ? 'border-primary/40 bg-primary/5 dark:border-primary/50 dark:bg-primary/15'
+                : 'border-gray-200 bg-gray-50/70 dark:border-gray-700 dark:bg-gray-800/60'"
+            >
+              <span class="min-w-0">
+                <span class="flex items-center gap-1.5 text-xs font-semibold text-gray-800 dark:text-gray-100">
+                  <span>只看已分享</span>
+                  <span
+                    v-if="sharedFileCount > 0"
+                    class="rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                    :class="onlyShared ? 'bg-primary/15 text-primary' : 'bg-gray-200/80 text-gray-600 dark:bg-gray-700 dark:text-gray-300'"
+                  >{{ sharedFileCount }}</span>
+                </span>
+                <span class="mt-0.5 block text-[11px] text-gray-400">只显示当前目录里分享出去的文件</span>
+              </span>
+              <input
+                v-model="onlyShared"
+                type="checkbox"
+                class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary focus:ring-primary/30"
+              />
+            </label>
+            <button
+              type="button"
+              class="mt-2 flex w-full items-center justify-between rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
+              @click="openAllSharesDrawer(); mobileFilterSheetOpen = false"
+            >
+              <span>查看全部已分享文件</span>
+              <span class="text-gray-400">{{ activeFileShareCount }} 条链接 ›</span>
+            </button>
+          </div>
           <div>
             <p class="mb-1.5 text-xs font-semibold text-gray-500">文件类型</p>
             <div class="flex flex-wrap gap-1.5">
@@ -2041,7 +2099,7 @@
             <button
               type="button"
               class="rounded-lg border border-gray-300 py-2 text-xs font-semibold text-gray-700 dark:border-gray-700 dark:text-gray-200"
-              @click="selectTypeFilter('all'); sortBy = 'mtime'; sortDir = 'desc'; showHidden = false; mobileFilterSheetOpen = false"
+              @click="selectTypeFilter('all'); sortBy = 'mtime'; sortDir = 'desc'; showHidden = false; onlyShared = false; mobileFilterSheetOpen = false"
             >重置</button>
             <button
               type="button"
@@ -4905,7 +4963,7 @@ const toggleCreateMenu = () => {
 // 移动端（<768px）方案 A 底部抽屉与触屏单击预览
 const mobileAddSheetOpen = ref(false)
 const mobileFilterSheetOpen = ref(false)
-const hasMobileFilterOrSort = computed(() => typeFilter.value !== "all" || sortBy.value !== "mtime" || sortDir.value !== "desc" || (!inTrash.value && !isVirtualRoot.value && showHidden.value))
+const hasMobileFilterOrSort = computed(() => typeFilter.value !== "all" || sortBy.value !== "mtime" || sortDir.value !== "desc" || (!inTrash.value && !isVirtualRoot.value && (showHidden.value || onlyShared.value)))
 const openMobileAddSheet = async () => {
   mobileFilterSheetOpen.value = false
   closeContextMenu()
