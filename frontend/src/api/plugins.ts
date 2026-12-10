@@ -26,6 +26,8 @@ export type PluginItem = {
   updated_at?: string | null
   capabilities?: PluginCapability[]
   capabilities_customized?: boolean
+  open_permissions?: PluginCapability[]
+  open_permissions_customized?: boolean
 }
 
 export type PluginCallLog = {
@@ -74,6 +76,17 @@ export async function updatePluginCapabilities(
 ) {
   const { data } = await axios.put(
     `/api/portal/plugins/${encodeURIComponent(key)}/capabilities`,
+    payload,
+  )
+  return data?.data ?? data
+}
+
+export async function updatePluginOpenPermissions(
+  key: string,
+  payload: { open_permissions: PluginCapability[]; reset?: boolean },
+) {
+  const { data } = await axios.put(
+    `/api/portal/plugins/${encodeURIComponent(key)}/open-permissions`,
     payload,
   )
   return data?.data ?? data

@@ -50,7 +50,7 @@ ECOLOGY10_META = PluginMeta(
             "工作流程",
             "获取全部工作流类型",
             "GET",
-            "/workflow/v2/classify",
+            "/api/workflow/v2/classify",
         ),
         PluginCapability(
             "工作流程",
@@ -102,6 +102,117 @@ ECOLOGY10_META = PluginMeta(
             "查询人员-高级搜索",
             "POST",
             "/api/hrm/restful/queryEmployee",
+        ),
+    ],
+    # 开放权限路径按 Ecology 开放平台登记口径（站点根相对，含 /papi/openapi 前缀）
+    open_permissions=[
+        PluginCapability(
+            "认证", "获取code信息", "GET", "/papi/openapi/oauth2/authorize"
+        ),
+        PluginCapability(
+            "认证",
+            "获取accessToken信息",
+            "POST",
+            "/papi/openapi/oauth2/access_token",
+        ),
+        PluginCapability(
+            "认证",
+            "刷新accessToken信息",
+            "POST",
+            "/papi/openapi/oauth2/refresh_token",
+        ),
+        PluginCapability(
+            "工作流程",
+            "待办流程列表",
+            "POST",
+            "/papi/openapi/api/workflow/list/paService/v1/getToDoWorkflowRequestList",
+        ),
+        PluginCapability(
+            "工作流程",
+            "待办流程数量",
+            "POST",
+            "/papi/openapi/api/workflow/list/paService/v1/getToDoWorkflowRequestCount",
+        ),
+        PluginCapability(
+            "工作流程",
+            "已办流程列表",
+            "POST",
+            "/papi/openapi/api/workflow/list/paService/v1/getProcessedWorkflowRequestList",
+        ),
+        PluginCapability(
+            "工作流程",
+            "已办流程数量",
+            "POST",
+            "/papi/openapi/api/workflow/list/paService/v1/getProcessedWorkflowRequestCount",
+        ),
+        PluginCapability(
+            "工作流程",
+            "获取全部工作流类型",
+            "GET",
+            "/papi/openapi/api/workflow/v2/classify",
+        ),
+        PluginCapability(
+            "工作流程",
+            "查询工作流信息",
+            "POST",
+            "/papi/openapi/api/workflow/pathdef/openapi/getBaseInfoByCondition",
+        ),
+        PluginCapability(
+            "工作流程",
+            "查询工作流节点信息",
+            "POST",
+            "/papi/openapi/api/workflow/pathdef/openapi/getNodeInfoByCondition",
+        ),
+        PluginCapability(
+            "工作流程",
+            "获取流程信息",
+            "GET",
+            "/papi/openapi/api/workflow/core/paService/v1/getWorkflowRequest",
+        ),
+        PluginCapability(
+            "工作流程",
+            "获取流程签字意见",
+            "GET",
+            "/papi/openapi/api/workflow/core/paService/v1/getRequestLog",
+        ),
+        PluginCapability(
+            "工作流程",
+            "获取可退回节点",
+            "GET",
+            "/papi/openapi/api/workflow/core/paService/v1/getRejectNodes",
+        ),
+        PluginCapability(
+            "工作流程",
+            "同意流程",
+            "POST",
+            "/papi/openapi/api/workflow/core/paService/v1/submitRequest",
+        ),
+        PluginCapability(
+            "工作流程",
+            "退回流程",
+            "POST",
+            "/papi/openapi/api/workflow/core/paService/v1/rejectRequest",
+        ),
+        PluginCapability(
+            "文件",
+            "下载文件",
+            "GET",
+            "/papi/openapi/api/file/v2/common/download/{文件ID}",
+        ),
+        PluginCapability(
+            "部门", "查询部门列表", "GET", "/papi/openapi/department/v2/list"
+        ),
+        PluginCapability(
+            "人员", "查询人员", "GET", "/papi/openapi/user/v3/findUser"
+        ),
+        PluginCapability(
+            "人员", "获取成员信息", "GET", "/papi/openapi/user/v3/get"
+        ),
+        PluginCapability(
+            "人员",
+            "查询人员-高级搜索",
+            "POST",
+            "/papi/openapi/api/hrm/restful/queryEmployee",
         ),
     ],
 )

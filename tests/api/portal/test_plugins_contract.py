@@ -18,6 +18,7 @@ def test_plugins_endpoint_permissions_and_routes():
     assert '"{plugin_key}/probe"' in src or "/{plugin_key}/probe" in src
     assert '"{plugin_key}/calls"' in src or "/{plugin_key}/calls" in src
     assert "/{plugin_key}/capabilities" in src
+    assert "/{plugin_key}/open-permissions" in src
     assert "skip_call_log" not in src  # probe 在 service 层 skip
     api = (ROOT / "app/api/portal/api.py").read_text(encoding="utf-8")
     assert "plugins.router" in api

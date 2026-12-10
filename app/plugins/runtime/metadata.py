@@ -20,3 +20,5 @@ class PluginMeta:
     display_name: str
     summary: str
     capabilities: List[PluginCapability] = field(default_factory=list)
+    #: 面向 OA 开放平台授权的对照清单（与 capabilities 独立）
+    open_permissions: List[PluginCapability] = field(default_factory=list)
