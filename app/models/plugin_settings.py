@@ -23,6 +23,8 @@ class AIPluginSetting(Base):
     last_probe_message = Column(String(512), nullable=True)
     #: NULL = 用注册表默认；list = 用户定制（可为空）
     capabilities_json = Column(JSON, nullable=True)
+    #: NULL = 用注册表默认开放权限；list = 用户定制（可为空）
+    open_permissions_json = Column(JSON, nullable=True)
     #: 默认 E10 操作人 userid（picc 集成访问门 / E10 取数缺省操作人）
     default_userid = Column(String(128), nullable=True)
     updated_by = Column(String(128), nullable=True)

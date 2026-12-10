@@ -55,7 +55,7 @@
 | 认证 | 刷新accessToken信息 | POST | `/oauth2/refresh_token` |
 | 工作流程 | 待办流程列表 | POST | `/api/workflow/list/paService/v1/getToDoWorkflowRequestList` |
 | 工作流程 | 待办流程数量 | POST | `/api/workflow/list/paService/v1/getToDoWorkflowRequestCount` |
-| 工作流程 | 获取全部工作流类型 | GET | `/papi/openapi/workflow/v2/classify` |
+| 工作流程 | 获取全部工作流类型 | GET | `/papi/openapi/api/workflow/v2/classify` |
 | 工作流程 | 查询工作流信息 | POST | `/api/workflow/pathdef/openapi/getBaseInfoByCondition` |
 | 工作流程 | 查询工作流节点信息 | POST | `/api/workflow/pathdef/openapi/getNodeInfoByCondition` |
 | 工作流程 | 获取流程信息 | GET | `/api/workflow/core/paService/v1/getWorkflowRequest` |

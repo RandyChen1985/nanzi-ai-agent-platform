@@ -50,6 +50,11 @@ class PluginCapabilitiesUpdateRequest(BaseModel):
     reset: bool = False
 
 
+class PluginOpenPermissionsUpdateRequest(BaseModel):
+    open_permissions: list[PluginCapabilityItem] = Field(default_factory=list)
+    reset: bool = False
+
+
 @router.get(
     "",
     dependencies=[
@@ -152,6 +157,41 @@ async def update_plugin_capabilities(
             plugin_key,
             capabilities=None if body.reset else [c.model_dump() for c in body.capabilities],
             reset_capabilities=body.reset,
+            updated_by=_operator_from_user(user),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return plugin_settings_service.serialize_setting(plugin_key, row)
+
+
+@router.put(
+    "/{plugin_key}/open-permissions",
+    dependencies=[
+        Depends(require_permission("element", "element:plugin_management:edit"))
+    ],
+)
+async def update_plugin_open_permissions(
+    plugin_key: str,
+    body: PluginOpenPermissionsUpdateRequest,
+    user: dict = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    set_operator_name(_operator_from_user(user))
+    import app.plugins.ecology10.plugin as eco
+
+    eco.ensure_registered()
+    if get_plugin_meta(plugin_key) is None:
+        raise HTTPException(status_code=404, detail=f"未知插件：{plugin_key}")
+    try:
+        row = await plugin_settings_service.upsert_setting(
+            db,
+            plugin_key,
+            open_permissions=(
+                None
+                if body.reset
+                else [c.model_dump() for c in body.open_permissions]
+            ),
+            reset_open_permissions=body.reset,
             updated_by=_operator_from_user(user),
         )
     except ValueError as exc:

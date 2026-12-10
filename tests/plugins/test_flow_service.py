@@ -47,7 +47,7 @@ async def test_classify_flow_v2_query_get():
     )
     assert recorder["method"] == "GET"
     assert recorder["url"].startswith(
-        "https://api.eteams.cn/papi/openapi/workflow/v2/classify"
+        "https://api.eteams.cn/papi/openapi/api/workflow/v2/classify"
     )
     assert recorder["params"]["access_token"] == "tok"
     assert recorder["params"]["userid"] == "u1"

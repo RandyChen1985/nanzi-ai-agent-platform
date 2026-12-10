@@ -136,6 +136,36 @@ def resolve_capabilities(
     return default_capabilities(plugin_key), False
 
 
+def default_open_permissions(plugin_key: str) -> list[dict[str, str]]:
+    meta = get_plugin_meta(plugin_key)
+    if meta is None:
+        return []
+    return [
+        {
+            "module": c.module,
+            "name": c.name,
+            "method": c.method,
+            "path": c.path,
+        }
+        for c in meta.open_permissions
+    ]
+
+
+def resolve_open_permissions(
+    plugin_key: str, row: AIPluginSetting | None
+) -> tuple[list[dict[str, str]], bool]:
+    """返回 (open_permissions, customized)。customized=True 表示库内有定制清单。"""
+    if row is not None and row.open_permissions_json is not None:
+        raw = row.open_permissions_json
+        if isinstance(raw, list):
+            try:
+                return normalize_capabilities(raw), True
+            except ValueError:
+                return default_open_permissions(plugin_key), True
+        return default_open_permissions(plugin_key), True
+    return default_open_permissions(plugin_key), False
+
+
 async def upsert_setting(
     db: AsyncSession,
     plugin_key: str,
@@ -147,6 +177,8 @@ async def upsert_setting(
     app_secret: str | None = None,
     capabilities: list[dict[str, Any]] | None = None,
     reset_capabilities: bool = False,
+    open_permissions: list[dict[str, Any]] | None = None,
+    reset_open_permissions: bool = False,
     updated_by: str | None = None,
 ) -> AIPluginSetting:
     row = await get_setting(db, plugin_key)
@@ -168,6 +200,10 @@ async def upsert_setting(
         row.capabilities_json = None
     elif capabilities is not None:
         row.capabilities_json = normalize_capabilities(capabilities)
+    if reset_open_permissions:
+        row.open_permissions_json = None
+    elif open_permissions is not None:
+        row.open_permissions_json = normalize_capabilities(open_permissions)
     if updated_by is not None:
         row.updated_by = (updated_by or "")[:128] or None
     row.updated_at = datetime.utcnow()
@@ -264,6 +300,9 @@ def serialize_setting(
         caps, customized = resolve_capabilities(plugin_key, row)
         payload["capabilities"] = caps
         payload["capabilities_customized"] = customized
+        perms, perms_customized = resolve_open_permissions(plugin_key, row)
+        payload["open_permissions"] = perms
+        payload["open_permissions_customized"] = perms_customized
     return payload
 
 

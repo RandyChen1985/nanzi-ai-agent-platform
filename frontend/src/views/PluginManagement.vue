@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import Modal from '../components/Modal.vue'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import { useUser } from '../composables/useUser'
@@ -11,6 +12,7 @@ import {
   probePlugin,
   updatePlugin,
   updatePluginCapabilities,
+  updatePluginOpenPermissions,
   type PluginCallLog,
   type PluginCapability,
   type PluginItem,
@@ -33,10 +35,13 @@ const canEdit = computed(
 const loading = ref(false)
 const items = ref<PluginItem[]>([])
 const detail = ref<PluginItem | null>(null)
-const activeTab = ref<'config' | 'capabilities' | 'calls'>('config')
+const activeTab = ref<'config' | 'capabilities' | 'open_permissions' | 'calls'>(
+  'config',
+)
 const saving = ref(false)
 const probing = ref(false)
 const savingCaps = ref(false)
+const savingPerms = ref(false)
 
 const form = reactive({
   enabled: false,
@@ -48,12 +53,29 @@ const form = reactive({
 
 const capDraft = ref<PluginCapability[]>([])
 const editingCapIndex = ref<number | null>(null)
+const capEditorOpen = ref(false)
 const capEditor = reactive({
   module: '',
   name: '',
   method: 'GET',
   path: '',
 })
+const capEditorTitle = computed(() =>
+  editingCapIndex.value === null ? '添加能力' : '编辑能力',
+)
+
+const permDraft = ref<PluginCapability[]>([])
+const editingPermIndex = ref<number | null>(null)
+const permEditorOpen = ref(false)
+const permEditor = reactive({
+  module: '',
+  name: '',
+  method: 'GET',
+  path: '',
+})
+const permEditorTitle = computed(() =>
+  editingPermIndex.value === null ? '添加开放权限' : '编辑开放权限',
+)
 
 const calls = ref<PluginCallLog[]>([])
 const callsTotal = ref(0)
@@ -96,8 +118,12 @@ function syncForm(item: PluginItem) {
 
 function syncCapabilities(item: PluginItem) {
   capDraft.value = (item.capabilities || []).map((c) => ({ ...c }))
-  editingCapIndex.value = null
-  resetCapEditor()
+  cancelEditCapability()
+}
+
+function syncOpenPermissions(item: PluginItem) {
+  permDraft.value = (item.open_permissions || []).map((c) => ({ ...c }))
+  cancelEditPermission()
 }
 
 function resetCapEditor() {
@@ -107,7 +133,23 @@ function resetCapEditor() {
   capEditor.path = ''
 }
 
-function startEditCapability(index: number) {
+async function focusCapEditor() {
+  await nextTick()
+  const focusEl = document.querySelector<HTMLInputElement>(
+    '[data-cap-editor-modal] input, [data-cap-editor-modal] select',
+  )
+  focusEl?.focus()
+}
+
+function startAddCapability() {
+  if (!canEdit.value) return
+  editingCapIndex.value = null
+  resetCapEditor()
+  capEditorOpen.value = true
+  void focusCapEditor()
+}
+
+async function startEditCapability(index: number) {
   const row = capDraft.value[index]
   if (!row) return
   editingCapIndex.value = index
@@ -115,9 +157,12 @@ function startEditCapability(index: number) {
   capEditor.name = row.name
   capEditor.method = row.method || 'GET'
   capEditor.path = row.path
+  capEditorOpen.value = true
+  await focusCapEditor()
 }
 
 function cancelEditCapability() {
+  capEditorOpen.value = false
   editingCapIndex.value = null
   resetCapEditor()
 }
@@ -189,6 +234,119 @@ async function resetCapabilities() {
   }
 }
 
+function resetPermEditor() {
+  permEditor.module = ''
+  permEditor.name = ''
+  permEditor.method = 'GET'
+  permEditor.path = ''
+}
+
+async function focusPermEditor() {
+  await nextTick()
+  const focusEl = document.querySelector<HTMLInputElement>(
+    '[data-perm-editor-modal] input, [data-perm-editor-modal] select',
+  )
+  focusEl?.focus()
+}
+
+function startAddPermission() {
+  if (!canEdit.value) return
+  editingPermIndex.value = null
+  resetPermEditor()
+  permEditorOpen.value = true
+  void focusPermEditor()
+}
+
+async function startEditPermission(index: number) {
+  const row = permDraft.value[index]
+  if (!row) return
+  editingPermIndex.value = index
+  permEditor.module = row.module
+  permEditor.name = row.name
+  permEditor.method = row.method || 'GET'
+  permEditor.path = row.path
+  permEditorOpen.value = true
+  await focusPermEditor()
+}
+
+function cancelEditPermission() {
+  permEditorOpen.value = false
+  editingPermIndex.value = null
+  resetPermEditor()
+}
+
+function applyPermission() {
+  const next: PluginCapability = {
+    module: permEditor.module.trim(),
+    name: permEditor.name.trim(),
+    method: (permEditor.method || 'GET').toUpperCase(),
+    path: permEditor.path.trim(),
+  }
+  if (!next.module || !next.name || !next.path) {
+    showToast('请填齐模块、名称和路径', 'error')
+    return
+  }
+  if (editingPermIndex.value === null) {
+    permDraft.value = [...permDraft.value, next]
+  } else {
+    const copy = [...permDraft.value]
+    copy[editingPermIndex.value] = next
+    permDraft.value = copy
+  }
+  cancelEditPermission()
+}
+
+async function removePermission(index: number) {
+  if (!canEdit.value) return
+  if (!(await confirm({ message: '确定删除这条开放权限？' }))) return
+  permDraft.value = permDraft.value.filter((_, i) => i !== index)
+  if (editingPermIndex.value === index) cancelEditPermission()
+  else if (editingPermIndex.value !== null && editingPermIndex.value > index) {
+    editingPermIndex.value -= 1
+  }
+}
+
+async function saveOpenPermissions() {
+  if (!selectedKey.value || !canEdit.value) return
+  savingPerms.value = true
+  try {
+    const res = await updatePluginOpenPermissions(selectedKey.value, {
+      open_permissions: permDraft.value,
+    })
+    detail.value = res as PluginItem
+    syncOpenPermissions(res as PluginItem)
+    showToast('开放权限清单已保存', 'success')
+  } catch (err: any) {
+    showToast(err?.response?.data?.detail || '保存开放权限失败', 'error')
+  } finally {
+    savingPerms.value = false
+  }
+}
+
+async function resetOpenPermissions() {
+  if (!selectedKey.value || !canEdit.value) return
+  if (
+    !(await confirm({
+      message: '恢复为插件默认开放权限清单？当前定制会清空。',
+    }))
+  )
+    return
+  savingPerms.value = true
+  try {
+    const res = await updatePluginOpenPermissions(selectedKey.value, {
+      open_permissions: [],
+      reset: true,
+    })
+    detail.value = res as PluginItem
+    syncOpenPermissions(res as PluginItem)
+    showToast('已恢复默认开放权限', 'success')
+  } catch (err: any) {
+    showToast(err?.response?.data?.detail || '恢复默认失败', 'error')
+  } finally {
+    savingPerms.value = false
+  }
+}
+
 async function loadDetail(key: string) {
   loading.value = true
   try {
@@ -196,6 +354,7 @@ async function loadDetail(key: string) {
     detail.value = res as PluginItem
     syncForm(res as PluginItem)
     syncCapabilities(res as PluginItem)
+    syncOpenPermissions(res as PluginItem)
     if (activeTab.value === 'calls') await loadCalls()
   } catch (err: any) {
     showToast(err?.response?.data?.detail || '加载插件详情失败', 'error')
@@ -373,6 +532,7 @@ onMounted(async () => {
               { id: 'config', label: '配置' },
               { id: 'capabilities', label: '能力' },
               { id: 'calls', label: '调用日志' },
+              { id: 'open_permissions', label: '开放权限' },
             ]"
             :key="tab.id"
             type="button"
@@ -467,22 +627,33 @@ onMounted(async () => {
                   : '当前使用插件默认清单，保存后即变为定制'
               }}
             </p>
-            <div class="flex flex-wrap gap-2">
+            <div
+              v-if="canEdit"
+              class="flex flex-nowrap items-center gap-2"
+              data-cap-toolbar
+            >
               <button
                 type="button"
-                class="rounded-lg px-3 py-1.5 text-sm text-slate-700 ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:opacity-50"
-                :disabled="!canEdit || savingCaps || !detail.capabilities_customized"
+                class="shrink-0 rounded-lg px-3 py-1.5 text-sm text-slate-700 ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:opacity-50"
+                :disabled="savingCaps || !detail.capabilities_customized"
                 @click="resetCapabilities"
               >
                 恢复默认
               </button>
               <button
                 type="button"
-                class="rounded-lg bg-slate-900 px-3 py-1.5 text-sm text-white transition hover:bg-slate-800 disabled:opacity-50"
-                :disabled="!canEdit || savingCaps"
+                class="shrink-0 rounded-lg bg-slate-900 px-3 py-1.5 text-sm text-white transition hover:bg-slate-800 disabled:opacity-50"
+                :disabled="savingCaps"
                 @click="saveCapabilities"
               >
                 {{ savingCaps ? '保存中…' : '保存能力' }}
+              </button>
+              <button
+                type="button"
+                class="shrink-0 rounded-lg px-3 py-1.5 text-sm text-slate-700 ring-1 ring-slate-200 transition hover:bg-slate-50"
+                @click="startAddCapability"
+              >
+                添加能力
               </button>
             </div>
           </div>
@@ -504,14 +675,14 @@ onMounted(async () => {
                     class="px-3 py-8 text-center text-slate-400"
                     :colspan="canEdit ? 5 : 4"
                   >
-                    暂无能力，可在下方添加
+                    暂无能力，点击「添加能力」写入
                   </td>
                 </tr>
                 <tr
                   v-for="(cap, idx) in capDraft"
-                  :key="`${cap.method}-${cap.path}-${idx}`"
+                  :key="`cap-${idx}`"
                   class="border-t border-slate-100"
-                  :class="editingCapIndex === idx ? 'bg-sky-50' : ''"
+                  :class="editingCapIndex === idx && capEditorOpen ? 'bg-sky-50' : ''"
                 >
                   <td class="px-3 py-2">{{ cap.module }}</td>
                   <td class="px-3 py-2">{{ cap.name }}</td>
@@ -537,66 +708,101 @@ onMounted(async () => {
               </tbody>
             </table>
           </div>
+        </div>
 
-          <div
-            v-if="canEdit"
-            class="rounded-xl border border-slate-200 bg-slate-50/60 p-4"
-          >
-            <div class="mb-3 text-sm font-medium text-slate-800">
-              {{ editingCapIndex === null ? '添加能力' : `编辑第 ${editingCapIndex + 1} 条` }}
+        <!-- 开放权限 -->
+        <div v-else-if="activeTab === 'open_permissions'" class="space-y-4">
+          <p class="text-sm text-slate-500">
+            以下接口需在泛微开放平台对当前应用授权；与「能力」清单相互独立。
+          </p>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="text-sm text-slate-500">
+              {{
+                detail.open_permissions_customized
+                  ? '当前为定制清单（已脱离默认）'
+                  : '当前使用插件默认清单，保存后即变为定制'
+              }}
+            </p>
+            <div
+              v-if="canEdit"
+              class="flex flex-nowrap items-center gap-2"
+              data-perm-toolbar
+            >
+              <button
+                type="button"
+                class="shrink-0 rounded-lg px-3 py-1.5 text-sm text-slate-700 ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:opacity-50"
+                :disabled="savingPerms || !detail.open_permissions_customized"
+                @click="resetOpenPermissions"
+              >
+                恢复默认
+              </button>
+              <button
+                type="button"
+                class="shrink-0 rounded-lg bg-slate-900 px-3 py-1.5 text-sm text-white transition hover:bg-slate-800 disabled:opacity-50"
+                :disabled="savingPerms"
+                @click="saveOpenPermissions"
+              >
+                {{ savingPerms ? '保存中…' : '保存开放权限' }}
+              </button>
+              <button
+                type="button"
+                class="shrink-0 rounded-lg px-3 py-1.5 text-sm text-slate-700 ring-1 ring-slate-200 transition hover:bg-slate-50"
+                @click="startAddPermission"
+              >
+                添加开放权限
+              </button>
             </div>
-            <div class="grid gap-3 sm:grid-cols-2">
-              <label class="block text-sm">
-                <span class="text-slate-600">模块</span>
-                <input
-                  v-model="capEditor.module"
-                  class="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-                  placeholder="如 工作流程"
-                />
-              </label>
-              <label class="block text-sm">
-                <span class="text-slate-600">名称</span>
-                <input
-                  v-model="capEditor.name"
-                  class="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-                  placeholder="如 待办流程列表"
-                />
-              </label>
-              <label class="block text-sm">
-                <span class="text-slate-600">方法</span>
-                <select
-                  v-model="capEditor.method"
-                  class="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+          </div>
+
+          <div class="overflow-hidden rounded-xl border border-slate-200">
+            <table class="min-w-full text-left text-sm">
+              <thead class="bg-slate-50 text-slate-500">
+                <tr>
+                  <th class="px-3 py-2 font-medium">模块</th>
+                  <th class="px-3 py-2 font-medium">名称</th>
+                  <th class="px-3 py-2 font-medium">方法</th>
+                  <th class="px-3 py-2 font-medium">路径</th>
+                  <th v-if="canEdit" class="px-3 py-2 font-medium">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="!permDraft.length">
+                  <td
+                    class="px-3 py-8 text-center text-slate-400"
+                    :colspan="canEdit ? 5 : 4"
+                  >
+                    暂无开放权限，点击「添加开放权限」写入
+                  </td>
+                </tr>
+                <tr
+                  v-for="(perm, idx) in permDraft"
+                  :key="`perm-${idx}`"
+                  class="border-t border-slate-100"
+                  :class="editingPermIndex === idx && permEditorOpen ? 'bg-sky-50' : ''"
                 >
-                  <option v-for="m in HTTP_METHODS" :key="m" :value="m">{{ m }}</option>
-                </select>
-              </label>
-              <label class="block text-sm sm:col-span-2">
-                <span class="text-slate-600">路径</span>
-                <input
-                  v-model="capEditor.path"
-                  class="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm"
-                  placeholder="/api/workflow/..."
-                />
-              </label>
-            </div>
-            <div class="mt-3 flex flex-wrap gap-2">
-              <button
-                type="button"
-                class="rounded-lg bg-slate-900 px-3 py-1.5 text-sm text-white hover:bg-slate-800"
-                @click="applyCapability"
-              >
-                {{ editingCapIndex === null ? '添加到列表' : '更新本条' }}
-              </button>
-              <button
-                v-if="editingCapIndex !== null"
-                type="button"
-                class="rounded-lg px-3 py-1.5 text-sm text-slate-600 ring-1 ring-slate-200"
-                @click="cancelEditCapability"
-              >
-                取消编辑
-              </button>
-            </div>
+                  <td class="px-3 py-2">{{ perm.module }}</td>
+                  <td class="px-3 py-2">{{ perm.name }}</td>
+                  <td class="px-3 py-2">{{ perm.method }}</td>
+                  <td class="px-3 py-2 font-mono text-xs text-slate-600">{{ perm.path }}</td>
+                  <td v-if="canEdit" class="px-3 py-2 whitespace-nowrap">
+                    <button
+                      type="button"
+                      class="mr-2 text-sky-700 hover:underline"
+                      @click="startEditPermission(idx)"
+                    >
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      class="text-rose-600 hover:underline"
+                      @click="removePermission(idx)"
+                    >
+                      删除
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
 
@@ -669,6 +875,132 @@ onMounted(async () => {
         </div>
       </template>
     </div>
+
+    <Modal
+      mobile-sheet
+      :show="capEditorOpen"
+      :title="capEditorTitle"
+      size="max-w-2xl"
+      @close="cancelEditCapability"
+    >
+      <div data-cap-editor-modal class="grid gap-3 sm:grid-cols-2">
+        <label class="block text-sm">
+          <span class="text-slate-600">模块</span>
+          <input
+            v-model="capEditor.module"
+            class="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+            placeholder="如 工作流程"
+          />
+        </label>
+        <label class="block text-sm">
+          <span class="text-slate-600">名称</span>
+          <input
+            v-model="capEditor.name"
+            class="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+            placeholder="如 待办流程列表"
+          />
+        </label>
+        <label class="block text-sm">
+          <span class="text-slate-600">方法</span>
+          <select
+            v-model="capEditor.method"
+            class="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+          >
+            <option v-for="m in HTTP_METHODS" :key="m" :value="m">{{ m }}</option>
+          </select>
+        </label>
+        <label class="block text-sm sm:col-span-2">
+          <span class="text-slate-600">路径</span>
+          <input
+            v-model="capEditor.path"
+            class="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm"
+            placeholder="/api/workflow/..."
+            @keyup.enter="applyCapability"
+          />
+        </label>
+      </div>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <button
+            type="button"
+            class="rounded-lg px-3 py-1.5 text-sm text-slate-600 ring-1 ring-slate-200 transition hover:bg-slate-50"
+            @click="cancelEditCapability"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="rounded-lg bg-slate-900 px-3 py-1.5 text-sm text-white transition hover:bg-slate-800"
+            @click="applyCapability"
+          >
+            {{ editingCapIndex === null ? '添加到列表' : '更新本条' }}
+          </button>
+        </div>
+      </template>
+    </Modal>
+
+    <Modal
+      mobile-sheet
+      :show="permEditorOpen"
+      :title="permEditorTitle"
+      size="max-w-2xl"
+      @close="cancelEditPermission"
+    >
+      <div data-perm-editor-modal class="grid gap-3 sm:grid-cols-2">
+        <label class="block text-sm">
+          <span class="text-slate-600">模块</span>
+          <input
+            v-model="permEditor.module"
+            class="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+            placeholder="如 工作流程"
+          />
+        </label>
+        <label class="block text-sm">
+          <span class="text-slate-600">名称</span>
+          <input
+            v-model="permEditor.name"
+            class="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+            placeholder="如 待办流程列表"
+          />
+        </label>
+        <label class="block text-sm">
+          <span class="text-slate-600">方法</span>
+          <select
+            v-model="permEditor.method"
+            class="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+          >
+            <option v-for="m in HTTP_METHODS" :key="m" :value="m">{{ m }}</option>
+          </select>
+        </label>
+        <label class="block text-sm sm:col-span-2">
+          <span class="text-slate-600">路径</span>
+          <input
+            v-model="permEditor.path"
+            class="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm"
+            placeholder="/api/workflow/..."
+            @keyup.enter="applyPermission"
+          />
+        </label>
+      </div>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <button
+            type="button"
+            class="rounded-lg px-3 py-1.5 text-sm text-slate-600 ring-1 ring-slate-200 transition hover:bg-slate-50"
+            @click="cancelEditPermission"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="rounded-lg bg-slate-900 px-3 py-1.5 text-sm text-white transition hover:bg-slate-800"
+            @click="applyPermission"
+          >
+            {{ editingPermIndex === null ? '添加到列表' : '更新本条' }}
+          </button>
+        </div>
+      </template>
+    </Modal>
 
     <!-- 报文抽屉 -->
     <div

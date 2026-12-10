@@ -100,3 +100,61 @@ def test_normalize_capabilities_rejects_bad_method():
         normalize_capabilities(
             [{"module": "a", "name": "b", "method": "TRACE", "path": "/x"}]
         )
+
+
+def test_normalize_and_resolve_open_permissions_independent_of_capabilities():
+    from app.models.plugin_settings import AIPluginSetting
+    from app.plugins.ecology10.plugin import ensure_registered
+    from app.plugins.runtime.registry import clear_registry_for_tests
+    from app.services.plugin_settings_service import (
+        resolve_capabilities,
+        resolve_open_permissions,
+    )
+
+    clear_registry_for_tests()
+    ensure_registered()
+    defaults, customized = resolve_open_permissions("ecology10", None)
+    assert customized is False
+    assert any(c["path"] == "/papi/openapi/oauth2/access_token" for c in defaults)
+    assert any(
+        c["path"]
+        == "/papi/openapi/api/workflow/pathdef/openapi/getBaseInfoByCondition"
+        for c in defaults
+    )
+
+    row = AIPluginSetting(plugin_key="ecology10")
+    row.capabilities_json = [
+        {
+            "module": "认证",
+            "name": "仅能力定制",
+            "method": "GET",
+            "path": "/oauth2/authorize",
+        }
+    ]
+    caps, caps_custom = resolve_capabilities("ecology10", row)
+    perms, perms_custom = resolve_open_permissions("ecology10", row)
+    assert caps_custom is True
+    assert caps[0]["name"] == "仅能力定制"
+    assert perms_custom is False
+    assert len(perms) == len(defaults)
+
+    row.open_permissions_json = [
+        {
+            "module": "认证",
+            "name": "仅权限定制",
+            "method": "post",
+            "path": "/oauth2/access_token",
+        }
+    ]
+    perms2, perms_custom2 = resolve_open_permissions("ecology10", row)
+    assert perms_custom2 is True
+    assert perms2 == [
+        {
+            "module": "认证",
+            "name": "仅权限定制",
+            "method": "POST",
+            "path": "/oauth2/access_token",
+        }
+    ]
+    caps2, _ = resolve_capabilities("ecology10", row)
+    assert caps2[0]["name"] == "仅能力定制"

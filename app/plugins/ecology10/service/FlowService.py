@@ -53,7 +53,7 @@ class FlowService:
         }
         payload = await request_json(
             method="GET",
-            url=f"{host}/workflow/v2/classify",
+            url=f"{host}/api/workflow/v2/classify",
             headers=hdrs,
             params=params,
             transport=transport,

@@ -251,32 +251,32 @@
     <li>应用密钥 <code>app_secret</code></li>
     <li>公司 ID（开放平台字段名一般为 <code>corpid</code>）</li>
   </ul>
-  <p><strong>服务基址：</strong>在 OA 实际访问地址后加 <code>/papi/openapi</code>，末尾不加斜杠，例如 <code>https://oa.example.com/papi/openapi</code>。下表列出需授权的接口，路径均相对于该基址；例如查询工作流类型的完整请求路径为 <code>/papi/openapi/workflow/v2/classify</code>。</p>
+  <p><strong>服务基址：</strong>在 OA 实际访问地址后加 <code>/papi/openapi</code>，末尾不加斜杠，例如 <code>https://oa.example.com/papi/openapi</code>。下表「接口相对路径」按 <strong>Ecology 开放平台登记口径</strong>（相对站点根，含 <code>/papi/openapi</code> 前缀），与 Mozi 插件管理「开放权限」清单一致。调用时若基址已含 <code>/papi/openapi</code>，请求后缀需去掉该前缀（例如类型接口登记为 <code>/papi/openapi/api/workflow/v2/classify</code>，请求后缀为 <code>/api/workflow/v2/classify</code>）。</p>
   <table>
     <thead>
       <tr><th>接口分类</th><th>开放平台接口名称</th><th>请求方法</th><th>接口相对路径</th></tr>
     </thead>
     <tbody>
-      <tr><td>认证</td><td>获取code信息</td><td>GET</td><td class="path"><code>/oauth2/authorize</code></td></tr>
-      <tr><td>认证</td><td>获取accessToken信息</td><td>POST</td><td class="path"><code>/oauth2/access_token</code></td></tr>
-      <tr><td>认证</td><td>刷新accessToken信息</td><td>POST</td><td class="path"><code>/oauth2/refresh_token</code></td></tr>
-      <tr><td>工作流程</td><td>待办流程列表</td><td>POST</td><td class="path"><code>/api/workflow/list/paService/v1/getToDoWorkflowRequestList</code></td></tr>
-      <tr><td>工作流程</td><td>待办流程数量</td><td>POST</td><td class="path"><code>/api/workflow/list/paService/v1/getToDoWorkflowRequestCount</code></td></tr>
-      <tr><td>工作流程</td><td>已办流程列表</td><td>POST</td><td class="path"><code>/api/workflow/list/paService/v1/getProcessedWorkflowRequestList</code></td></tr>
-      <tr><td>工作流程</td><td>已办流程数量</td><td>POST</td><td class="path"><code>/api/workflow/list/paService/v1/getProcessedWorkflowRequestCount</code></td></tr>
-      <tr><td>工作流程</td><td>获取全部工作流类型</td><td>GET</td><td class="path"><code>/workflow/v2/classify</code></td></tr>
-      <tr><td>工作流程</td><td>查询工作流信息</td><td>POST</td><td class="path"><code>/api/workflow/pathdef/openapi/getBaseInfoByCondition</code></td></tr>
-      <tr><td>工作流程</td><td>查询工作流节点信息</td><td>POST</td><td class="path"><code>/api/workflow/pathdef/openapi/getNodeInfoByCondition</code></td></tr>
-      <tr><td>工作流程</td><td>获取流程信息</td><td>GET</td><td class="path"><code>/api/workflow/core/paService/v1/getWorkflowRequest</code></td></tr>
-      <tr><td>工作流程</td><td>获取流程签字意见</td><td>GET</td><td class="path"><code>/api/workflow/core/paService/v1/getRequestLog</code></td></tr>
-      <tr><td>工作流程</td><td>获取可退回节点</td><td>GET</td><td class="path"><code>/api/workflow/core/paService/v1/getRejectNodes</code></td></tr>
-      <tr><td>工作流程</td><td>同意流程</td><td>POST</td><td class="path"><code>/api/workflow/core/paService/v1/submitRequest</code></td></tr>
-      <tr><td>工作流程</td><td>退回流程</td><td>POST</td><td class="path"><code>/api/workflow/core/paService/v1/rejectRequest</code></td></tr>
-      <tr><td>文件</td><td>下载文件</td><td>GET</td><td class="path"><code>/api/file/v2/common/download/{文件ID}</code></td></tr>
-      <tr><td>部门</td><td>查询部门列表</td><td>GET</td><td class="path"><code>/department/v2/list</code></td></tr>
-      <tr><td>人员</td><td>查询人员</td><td>GET</td><td class="path"><code>/user/v3/findUser</code></td></tr>
-      <tr><td>人员</td><td>获取成员信息</td><td>GET</td><td class="path"><code>/user/v3/get</code></td></tr>
-      <tr><td>人员</td><td>查询人员-高级搜索</td><td>POST</td><td class="path"><code>/api/hrm/restful/queryEmployee</code></td></tr>
+      <tr><td>认证</td><td>获取code信息</td><td>GET</td><td class="path"><code>/papi/openapi/oauth2/authorize</code></td></tr>
+      <tr><td>认证</td><td>获取accessToken信息</td><td>POST</td><td class="path"><code>/papi/openapi/oauth2/access_token</code></td></tr>
+      <tr><td>认证</td><td>刷新accessToken信息</td><td>POST</td><td class="path"><code>/papi/openapi/oauth2/refresh_token</code></td></tr>
+      <tr><td>工作流程</td><td>待办流程列表</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/list/paService/v1/getToDoWorkflowRequestList</code></td></tr>
+      <tr><td>工作流程</td><td>待办流程数量</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/list/paService/v1/getToDoWorkflowRequestCount</code></td></tr>
+      <tr><td>工作流程</td><td>已办流程列表</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/list/paService/v1/getProcessedWorkflowRequestList</code></td></tr>
+      <tr><td>工作流程</td><td>已办流程数量</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/list/paService/v1/getProcessedWorkflowRequestCount</code></td></tr>
+      <tr><td>工作流程</td><td>获取全部工作流类型</td><td>GET</td><td class="path"><code>/papi/openapi/api/workflow/v2/classify</code></td></tr>
+      <tr><td>工作流程</td><td>查询工作流信息</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/pathdef/openapi/getBaseInfoByCondition</code></td></tr>
+      <tr><td>工作流程</td><td>查询工作流节点信息</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/pathdef/openapi/getNodeInfoByCondition</code></td></tr>
+      <tr><td>工作流程</td><td>获取流程信息</td><td>GET</td><td class="path"><code>/papi/openapi/api/workflow/core/paService/v1/getWorkflowRequest</code></td></tr>
+      <tr><td>工作流程</td><td>获取流程签字意见</td><td>GET</td><td class="path"><code>/papi/openapi/api/workflow/core/paService/v1/getRequestLog</code></td></tr>
+      <tr><td>工作流程</td><td>获取可退回节点</td><td>GET</td><td class="path"><code>/papi/openapi/api/workflow/core/paService/v1/getRejectNodes</code></td></tr>
+      <tr><td>工作流程</td><td>同意流程</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/core/paService/v1/submitRequest</code></td></tr>
+      <tr><td>工作流程</td><td>退回流程</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/core/paService/v1/rejectRequest</code></td></tr>
+      <tr><td>文件</td><td>下载文件</td><td>GET</td><td class="path"><code>/papi/openapi/api/file/v2/common/download/{文件ID}</code></td></tr>
+      <tr><td>部门</td><td>查询部门列表</td><td>GET</td><td class="path"><code>/papi/openapi/department/v2/list</code></td></tr>
+      <tr><td>人员</td><td>查询人员</td><td>GET</td><td class="path"><code>/papi/openapi/user/v3/findUser</code></td></tr>
+      <tr><td>人员</td><td>获取成员信息</td><td>GET</td><td class="path"><code>/papi/openapi/user/v3/get</code></td></tr>
+      <tr><td>人员</td><td>查询人员-高级搜索</td><td>POST</td><td class="path"><code>/papi/openapi/api/hrm/restful/queryEmployee</code></td></tr>
     </tbody>
   </table>
   <p><strong>连接验证：</strong>平台运维在 Mozi「智能体开发平台 → 插件管理」中保存 Ecology10 插件配置，执行「测试连接」。取得访问令牌表示开放应用认证成功；启用插件后，还需用有待办的测试员工核对待办列表和单据详情。</p>
