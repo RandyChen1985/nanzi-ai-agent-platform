@@ -683,6 +683,13 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
                     "event dispatch: event %s disappeared after run", event_id_snap
                 )
                 return terminal
+            if str(getattr(event, "status", "") or "") == "cancelled":
+                # 协作式停止：执行期间被手动取消 → 不覆盖终态，只留痕
+                logger.info(
+                    "event dispatch: event %s cancelled during run; outcome discarded",
+                    event_id_snap,
+                )
+                return "cancelled"
             persisted = await _persist_dispatch(
                 session, event, status=terminal, dispatch=dispatch
             )

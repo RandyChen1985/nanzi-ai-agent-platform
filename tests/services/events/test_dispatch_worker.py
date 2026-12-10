@@ -829,3 +829,28 @@ async def test_reclaim_stale_queued_immediate_rescues_fresh_orphans(monkeypatch)
     n = await dw.reclaim_stale_queued(immediate=True)
     assert n == 1
     assert enqueued == ["evt-q-fresh2"]
+
+
+@pytest.mark.asyncio
+async def test_finish_discards_outcome_when_cancelled_during_run(monkeypatch):
+    """协作式停止：执行期间被手动取消 → 结局不落库，事件保持 cancelled。"""
+    event = _event(route_hits=["route-x"], status="queued")
+
+    async def fake_run(agent_id, prompt, *, dispatch_mode, owner_user_id):
+        event.status = "cancelled"  # 模拟执行期间被停止
+        return {
+            "agent_id": agent_id,
+            "status": "success",
+            "content": '{"AI总结":"x"}',
+            "trace_id": "t",
+        }
+
+    monkeypatch.setattr(dw, "run_event_agent", fake_run)
+    _patch_process(
+        monkeypatch, event, [_route(id="route-x", target_agent_id="agent-x")]
+    )
+
+    status = await dw.process_inbound_event("evt-1")
+    assert status == "cancelled"
+    assert event.status == "cancelled"
+    assert event.dispatch is None  # 结局被放弃，不覆盖

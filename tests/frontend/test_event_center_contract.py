@@ -300,3 +300,36 @@ def test_inbound_filter_conditions():
     # API 类型声明
     for key in ("q?: string", "type?: string"):
         assert key in api, key
+
+
+def test_inbound_batch_and_lifecycle_actions_present():
+    """入站列表交互契约：多选/批量操作栏/停止/触发/删除按钮齐备。"""
+    src = (Path(__file__).resolve().parents[2] / "frontend/src/views/EventSources.vue").read_text(
+        encoding="utf-8"
+    )
+    api = (
+        Path(__file__).resolve().parents[2] / "frontend/src/api/eventIngress.ts"
+    ).read_text(encoding="utf-8")
+    # 多选与批量操作栏
+    for needle in (
+        "selectedIds",
+        "toggleSelectAll",
+        "batchAction",
+        "批量重放",
+        "批量触发",
+        "批量停止",
+        "批量删除",
+    ):
+        assert needle in src, f"EventSources.vue 缺少：{needle}"
+    # 行内/详情按钮与状态门控
+    for needle in ("stopEvent", "retriggerEvent", "deleteEvent", "canStop", "canDelete"):
+        assert needle in src, f"EventSources.vue 缺少：{needle}"
+    # API 层四件套
+    for needle in (
+        "stopInboundEvent",
+        "retriggerInboundEvent",
+        "deleteInboundEvent",
+        "batchActionInboundEvents",
+        "batch-action",
+    ):
+        assert needle in api, f"eventIngress.ts 缺少：{needle}"

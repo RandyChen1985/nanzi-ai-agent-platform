@@ -359,6 +359,31 @@ export const eventIngressApi = {
     axios
       .post<{ data: InboundEvent }>(`/api/portal/inbound-events/${id}/replay`)
       .then(unwrapData),
+
+  stopInboundEvent: (id: string) =>
+    axios
+      .post<{ data: InboundEvent }>(`/api/portal/inbound-events/${id}/stop`)
+      .then(unwrapData),
+
+  retriggerInboundEvent: (id: string) =>
+    axios
+      .post<{ data: InboundEvent }>(`/api/portal/inbound-events/${id}/re-trigger`)
+      .then(unwrapData),
+
+  deleteInboundEvent: (id: string) =>
+    axios
+      .delete<{ data: { deleted: string } }>(`/api/portal/inbound-events/${id}`)
+      .then(unwrapData),
+
+  batchActionInboundEvents: (
+    action: 'replay' | 'stop' | 're-trigger' | 'delete',
+    ids: string[],
+  ) =>
+    axios
+      .post<{
+        data: { succeeded: string[]; failed: Array<{ id: string; error: string }> }
+      }>('/api/portal/inbound-events/batch-action', { action, ids })
+      .then(unwrapData),
 }
 
 /** 公开 ingest 路径（相对站内 origin 拼接后展示 / 复制）。 */

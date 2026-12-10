@@ -1194,3 +1194,152 @@ async def replay_inbound_event(
     await enqueue_event_dispatch(event_id)
     await db.refresh(row)
     return {"data": _event_out(row).model_dump(mode="json")}
+
+
+#: 可停止（未跑完）与可删除（终态）的状态集合
+_STOPPABLE_STATUSES = frozenset({"queued", "dispatching"})
+_DELETABLE_STATUSES = frozenset(
+    {"dispatched", "failed", "awaiting", "unmatched", "cancelled"}
+)
+
+
+def _retrigger_external_id(old: str) -> str:
+    """重新触发 = 新一次运行：复合键（≥3 段）换尾段 run_id；否则补一段流水。"""
+    parts = (old or "").split(":")
+    if len(parts) >= 3:
+        parts[-1] = uuid.uuid4().hex
+        return ":".join(parts)
+    return f"{old}:{uuid.uuid4().hex}"
+
+
+@router.post("/inbound-events/{event_id}/stop")
+async def stop_inbound_event(
+    event_id: str,
+    _admin: Dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """停止未跑完的事件：``queued`` / ``dispatching`` → ``cancelled`` 终态。
+
+    ``dispatching`` 为协作式停止：worker 落卡前检查状态，已取消则放弃落卡。
+    """
+    row = await _get_event_or_404(db, event_id)
+    if row.status not in _STOPPABLE_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "only queued/dispatching events can be stopped "
+                f"(status={row.status})"
+            ),
+        )
+    row.status = "cancelled"
+    row.dispatch = {"cancelled": True, "error": "手动停止"}
+    await db.commit()
+    await db.refresh(row)
+    return {"data": _event_out(row).model_dump(mode="json")}
+
+
+@router.post("/inbound-events/{event_id}/re-trigger")
+async def retrigger_inbound_event(
+    event_id: str,
+    _admin: Dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """重新触发：按原 payload 复制为新事件（换 run_id）重新执行。
+
+    与重放（replay）的区别：replay 复用原事件补队重跑；re-trigger 产出**新事件**
+    （新一次运行），任何状态都可触发，历史互不覆盖。
+    """
+    row = await _get_event_or_404(db, event_id)
+    new_ext = _retrigger_external_id(row.external_id or "")
+    raw_preview = row.raw_preview or ""
+    try:
+        payload = json.loads(raw_preview)
+        if isinstance(payload, dict):
+            payload["run_id"] = new_ext.rsplit(":", 1)[-1]
+            raw_preview = json.dumps(payload, ensure_ascii=False)
+    except (json.JSONDecodeError, TypeError):
+        pass
+    new_row = InboundEvent(
+        id=str(uuid.uuid4()),
+        source_key=row.source_key,
+        external_id=new_ext,
+        type=row.type,
+        subject=row.subject,
+        summary=row.summary,
+        detail=row.detail,
+        link=row.link,
+        status="queued",
+        route_hits=list(row.route_hits or []),
+        raw_hash=row.raw_hash,
+        raw_preview=raw_preview,
+        producer_user_id=row.producer_user_id,
+        executor_user_id=row.executor_user_id,
+    )
+    db.add(new_row)
+    await db.commit()
+    await enqueue_event_dispatch(str(new_row.id))
+    await db.refresh(new_row)
+    return {"data": _event_out(new_row).model_dump(mode="json")}
+
+
+@router.delete("/inbound-events/{event_id}")
+async def delete_inbound_event(
+    event_id: str,
+    _admin: Dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """删除终态事件；未跑完（queued/dispatching）先停止再删除。"""
+    row = await _get_event_or_404(db, event_id)
+    if row.status not in _DELETABLE_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "only terminal events can be deleted "
+                f"(status={row.status}); stop it first"
+            ),
+        )
+    await db.delete(row)
+    await db.commit()
+    return {"data": {"deleted": event_id}}
+
+
+@router.post("/inbound-events/batch-action")
+async def batch_action_inbound_events(
+    payload: Dict[str, Any],
+    _admin: Dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """批量操作：``{action: replay|stop|re-trigger|delete, ids: [...]}``。
+
+    逐条执行单条处理器，返回 ``{succeeded, failed:[{id, error}]}`` 明细，
+    单条失败不影响其余（前端按明细提示）。
+    """
+    action = str(payload.get("action") or "")
+    ids = [str(i) for i in (payload.get("ids") or []) if i]
+    handlers = {
+        "replay": replay_inbound_event,
+        "stop": stop_inbound_event,
+        "re-trigger": retrigger_inbound_event,
+        "delete": delete_inbound_event,
+    }
+    if action not in handlers:
+        raise HTTPException(
+            status_code=400,
+            detail="action must be replay|stop|re-trigger|delete",
+        )
+    if not ids:
+        raise HTTPException(status_code=400, detail="ids required")
+    if len(ids) > 200:
+        raise HTTPException(status_code=400, detail="too many ids (max 200)")
+    succeeded: List[str] = []
+    failed: List[Dict[str, Any]] = []
+    for eid in ids:
+        try:
+            await handlers[action](eid, _admin=_admin, db=db)
+            succeeded.append(eid)
+        except HTTPException as exc:
+            failed.append({"id": eid, "error": str(exc.detail)})
+        except Exception as exc:  # noqa: BLE001 - 单条失败不拖垮整批
+            await db.rollback()
+            failed.append({"id": eid, "error": str(exc)})
+    return {"data": {"succeeded": succeeded, "failed": failed}}

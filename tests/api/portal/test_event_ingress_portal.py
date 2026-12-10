@@ -742,3 +742,173 @@ async def test_inbound_events_list_filters(
         headers=_admin(admin_api_key),
     )
     assert bad.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_inbound_event_stop_retrigger_delete(
+    client: AsyncClient, admin_api_key: str, cleanup_event_ingress
+):
+    """停止（queued→cancelled）/触发（复制新事件换 run_id）/删除（终态才可）。"""
+    source_key = f"{_TAG}_src_ops"
+    queued_id = str(uuid.uuid4())
+    dispatched_id = str(uuid.uuid4())
+    async with AsyncSessionLocal() as session:
+        session.add(
+            EventSource(
+                id=str(uuid.uuid4()),
+                source_key=source_key,
+                name="Ops Source",
+                enabled=True,
+                verify_header="x-signature",
+                secret_ref="plaintext:unused",
+                mapping_spec=_mapping(),
+            )
+        )
+        session.add(
+            InboundEvent(
+                id=queued_id,
+                source_key=source_key,
+                external_id="ops:a:b:r1",
+                type="order.paid",
+                status="queued",
+                route_hits=[],
+                raw_preview='{"run_id": "r1"}',
+            )
+        )
+        session.add(
+            InboundEvent(
+                id=dispatched_id,
+                source_key=source_key,
+                external_id="ops:a:b:r2",
+                type="order.paid",
+                status="dispatched",
+                route_hits=[],
+                dispatch={"output": "{}"},
+                raw_preview='{"run_id": "r2"}',
+            )
+        )
+        await session.commit()
+
+    # 停止 queued → cancelled
+    stopped = await client.post(
+        f"{PREFIX_EVENTS}/{queued_id}/stop", headers=_admin(admin_api_key)
+    )
+    assert stopped.status_code == 200, stopped.text
+    assert stopped.json()["data"]["status"] == "cancelled"
+
+    # dispatched 不可停止
+    stop_bad = await client.post(
+        f"{PREFIX_EVENTS}/{dispatched_id}/stop", headers=_admin(admin_api_key)
+    )
+    assert stop_bad.status_code == 400
+
+    # 触发：产出新事件（换 run_id），原事件不动
+    enqueue = AsyncMock()
+    with patch(
+        "app.api.portal.endpoints.event_ingress.enqueue_event_dispatch", enqueue
+    ):
+        trig = await client.post(
+            f"{PREFIX_EVENTS}/{dispatched_id}/re-trigger",
+            headers=_admin(admin_api_key),
+        )
+    assert trig.status_code == 200, trig.text
+    new_row = trig.json()["data"]
+    assert new_row["id"] != dispatched_id
+    assert new_row["status"] == "queued"
+    assert new_row["external_id"].startswith("ops:a:b:")
+    assert not new_row["external_id"].endswith(":r2")  # 尾段 run_id 已换
+    enqueue.assert_awaited_once()
+
+    # queued（触发出来的新事件）不可删；dispatched 可删
+    del_bad = await client.delete(
+        f"{PREFIX_EVENTS}/{new_row['id']}", headers=_admin(admin_api_key)
+    )
+    assert del_bad.status_code == 400
+    deleted = await client.delete(
+        f"{PREFIX_EVENTS}/{dispatched_id}", headers=_admin(admin_api_key)
+    )
+    assert deleted.status_code == 200
+    async with AsyncSessionLocal() as session:
+        gone = (
+            await session.execute(
+                select(InboundEvent).where(InboundEvent.id == dispatched_id)
+            )
+        ).scalar_one_or_none()
+        assert gone is None
+
+
+@pytest.mark.asyncio
+async def test_inbound_events_batch_action(
+    client: AsyncClient, admin_api_key: str, cleanup_event_ingress
+):
+    """批量操作逐条执行返回明细：单条失败不拖垮整批。"""
+    source_key = f"{_TAG}_src_batch"
+    failed_ids = [str(uuid.uuid4()) for _ in range(2)]
+    queued_id = str(uuid.uuid4())
+    async with AsyncSessionLocal() as session:
+        session.add(
+            EventSource(
+                id=str(uuid.uuid4()),
+                source_key=source_key,
+                name="Batch Source",
+                enabled=True,
+                verify_header="x-signature",
+                secret_ref="plaintext:unused",
+                mapping_spec=_mapping(),
+            )
+        )
+        for eid in failed_ids:
+            session.add(
+                InboundEvent(
+                    id=eid,
+                    source_key=source_key,
+                    external_id=f"batch:{eid}",
+                    type="order.paid",
+                    status="failed",
+                    route_hits=[],
+                    dispatch={"error": "boom"},
+                )
+            )
+        session.add(
+            InboundEvent(
+                id=queued_id,
+                source_key=source_key,
+                external_id=f"batch:{queued_id}",
+                type="order.paid",
+                status="queued",
+                route_hits=[],
+            )
+        )
+        await session.commit()
+
+    # 批量重放：2 条 failed 成功；夹带 1 条 queued 该条失败
+    enqueue = AsyncMock()
+    with patch(
+        "app.api.portal.endpoints.event_ingress.enqueue_event_dispatch", enqueue
+    ):
+        resp = await client.post(
+            f"{PREFIX_EVENTS}/batch-action",
+            headers=_admin(admin_api_key),
+            json={"action": "replay", "ids": [*failed_ids, queued_id]},
+        )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert sorted(data["succeeded"]) == sorted(failed_ids)
+    assert [f["id"] for f in data["failed"]] == [queued_id]
+    assert enqueue.await_count == 2
+
+    # 批量停止 queued
+    resp = await client.post(
+        f"{PREFIX_EVENTS}/batch-action",
+        headers=_admin(admin_api_key),
+        json={"action": "stop", "ids": [queued_id]},
+    )
+    assert resp.json()["data"]["succeeded"] == [queued_id]
+
+    # 非法 action 拒绝
+    bad = await client.post(
+        f"{PREFIX_EVENTS}/batch-action",
+        headers=_admin(admin_api_key),
+        json={"action": "nuke", "ids": [queued_id]},
+    )
+    assert bad.status_code == 400

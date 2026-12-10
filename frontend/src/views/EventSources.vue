@@ -407,6 +407,101 @@ async function replay(row: InboundEvent) {
   }
 }
 
+// —— 批量选择与批量操作（重放 / 触发 / 停止 / 删除） ——
+
+const selectedIds = ref<Set<string>>(new Set())
+
+function toggleRowSelect(id: string) {
+  const next = new Set(selectedIds.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  selectedIds.value = next
+}
+
+const allVisibleSelected = computed(
+  () => items.value.length > 0 && items.value.every((row) => selectedIds.value.has(row.id)),
+)
+
+function toggleSelectAll() {
+  selectedIds.value = allVisibleSelected.value
+    ? new Set()
+    : new Set(items.value.map((row) => row.id))
+}
+
+function canStop(status: string) {
+  return status === 'queued' || status === 'dispatching'
+}
+
+function canDelete(status: string) {
+  return ['dispatched', 'failed', 'awaiting', 'unmatched', 'cancelled'].includes(status)
+}
+
+async function stopEvent(row: InboundEvent) {
+  try {
+    const updated = await eventIngressApi.stopInboundEvent(row.id)
+    showToast('已停止', 'success')
+    if (detail.value?.id === row.id) detail.value = updated
+    await loadEvents()
+  } catch (e: any) {
+    showToast(e?.response?.data?.detail || '停止失败', 'error')
+  }
+}
+
+async function retriggerEvent(row: InboundEvent) {
+  try {
+    await eventIngressApi.retriggerInboundEvent(row.id)
+    showToast('已触发新一次运行', 'success')
+    await loadEvents()
+  } catch (e: any) {
+    showToast(e?.response?.data?.detail || '触发失败', 'error')
+  }
+}
+
+async function deleteEvent(row: InboundEvent) {
+  if (!window.confirm('确定删除该事件？删除后不可恢复。')) return
+  try {
+    await eventIngressApi.deleteInboundEvent(row.id)
+    showToast('已删除', 'success')
+    if (detail.value?.id === row.id) detail.value = null
+    await loadEvents()
+  } catch (e: any) {
+    showToast(e?.response?.data?.detail || '删除失败', 'error')
+  }
+}
+
+const BATCH_ACTION_META = {
+  replay: { label: '批量重放', confirm: '' },
+  're-trigger': { label: '批量触发', confirm: '' },
+  stop: { label: '批量停止', confirm: '' },
+  delete: { label: '批量删除', confirm: '确定删除选中的 {n} 条事件？删除后不可恢复。' },
+} as const
+
+async function batchAction(action: keyof typeof BATCH_ACTION_META) {
+  const ids = Array.from(selectedIds.value)
+  if (!ids.length) return
+  const meta = BATCH_ACTION_META[action]
+  if (meta.confirm && !window.confirm(meta.confirm.replace('{n}', String(ids.length)))) {
+    return
+  }
+  try {
+    const result = await eventIngressApi.batchActionInboundEvents(action, ids)
+    const ok = result.succeeded.length
+    const bad = result.failed.length
+    if (bad) {
+      showToast(
+        `${meta.label}：成功 ${ok} 条、失败 ${bad} 条（${result.failed[0]?.error || '见列表'}）`,
+        'error',
+      )
+    } else {
+      showToast(`${meta.label}：成功 ${ok} 条`, 'success')
+    }
+    selectedIds.value = new Set()
+    await loadEvents()
+  } catch (e: any) {
+    showToast(e?.response?.data?.detail || `${meta.label}失败`, 'error')
+  }
+}
+
 function formatTime(value?: string | null) {
   if (!value) return '—'
   const raw = String(value).trim()
@@ -797,10 +892,61 @@ onMounted(() => {
           暂无入站事件
         </div>
         <template v-else>
+          <div
+            v-if="selectedIds.size"
+            class="flex flex-wrap items-center gap-2 border-b border-black/5 bg-primary/[0.03] px-4 py-2.5 text-sm dark:border-gray-800 dark:bg-primary/10"
+          >
+            <span class="font-medium text-[#1d1d1f] dark:text-gray-100">
+              已选 {{ selectedIds.size }} 条
+            </span>
+            <button
+              type="button"
+              class="rounded-lg border border-black/10 bg-white px-2.5 py-1 text-xs font-medium text-[#1d1d1f] transition-colors hover:bg-black/[0.03] dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
+              @click="batchAction('replay')"
+            >
+              批量重放
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-black/10 bg-white px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:bg-black/[0.03] dark:border-gray-700 dark:bg-gray-900 dark:text-primary-bright"
+              @click="batchAction('re-trigger')"
+            >
+              批量触发
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-black/10 bg-white px-2.5 py-1 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 dark:border-gray-700 dark:bg-gray-900 dark:text-rose-400"
+              @click="batchAction('stop')"
+            >
+              批量停止
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-black/10 bg-white px-2.5 py-1 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 dark:border-gray-700 dark:bg-gray-900 dark:text-rose-400"
+              @click="batchAction('delete')"
+            >
+              批量删除
+            </button>
+            <button
+              type="button"
+              class="ml-auto text-xs font-medium text-[#86868b] hover:text-[#1d1d1f] dark:text-gray-400 dark:hover:text-gray-200"
+              @click="selectedIds = new Set()"
+            >
+              取消选择
+            </button>
+          </div>
           <div class="overflow-x-auto">
             <table class="min-w-full divide-y divide-black/5 dark:divide-gray-800">
               <thead class="bg-[#f5f5f7]/80 dark:bg-gray-900/40">
                 <tr class="text-left text-xs font-medium text-[#86868b]">
+                  <th class="w-10 px-4 py-2.5 font-medium">
+                    <input
+                      type="checkbox"
+                      class="rounded border-black/20 text-primary"
+                      :checked="allVisibleSelected"
+                      @change="toggleSelectAll"
+                    />
+                  </th>
                   <th class="px-4 py-2.5 font-medium">最近活动</th>
                   <th class="px-4 py-2.5 font-medium">来源</th>
                   <th class="px-4 py-2.5 font-medium">类型</th>
@@ -816,6 +962,14 @@ onMounted(() => {
                   :key="row.id"
                   class="transition-colors hover:bg-black/[0.02] dark:hover:bg-gray-900/50"
                 >
+                  <td class="px-4 py-3">
+                    <input
+                      type="checkbox"
+                      class="rounded border-black/20 text-primary"
+                      :checked="selectedIds.has(row.id)"
+                      @change="toggleRowSelect(row.id)"
+                    />
+                  </td>
                   <td class="whitespace-nowrap px-4 py-3 text-sm text-[#1d1d1f] dark:text-gray-300">
                     {{ formatTime(row.updated_at || row.created_at) }}
                     <p
@@ -865,12 +1019,35 @@ onMounted(() => {
                       详情
                     </button>
                     <button
+                      v-if="canStop(row.status)"
+                      type="button"
+                      class="mr-3 font-medium text-rose-600 hover:text-rose-800 dark:text-rose-400"
+                      @click="stopEvent(row)"
+                    >
+                      停止
+                    </button>
+                    <button
                       v-if="canReplay(row.status)"
                       type="button"
-                      class="font-medium text-amber-700 hover:text-amber-900 dark:text-amber-400"
+                      class="mr-3 font-medium text-amber-700 hover:text-amber-900 dark:text-amber-400"
                       @click="replay(row)"
                     >
                       重放
+                    </button>
+                    <button
+                      type="button"
+                      class="mr-3 font-medium text-primary hover:opacity-80 dark:text-primary-bright"
+                      @click="retriggerEvent(row)"
+                    >
+                      触发
+                    </button>
+                    <button
+                      v-if="canDelete(row.status)"
+                      type="button"
+                      class="font-medium text-rose-600 hover:text-rose-800 dark:text-rose-400"
+                      @click="deleteEvent(row)"
+                    >
+                      删除
                     </button>
                   </td>
                 </tr>
@@ -1268,12 +1445,35 @@ onMounted(() => {
           </details>
           <div class="flex justify-end gap-2 border-t border-black/5 pt-3 dark:border-gray-800">
             <button
+              v-if="canStop(detail.status)"
+              type="button"
+              class="rounded-xl bg-rose-600 px-3.5 py-2 text-sm font-medium text-white shadow-none transition-opacity hover:opacity-90"
+              @click="stopEvent(detail)"
+            >
+              停止
+            </button>
+            <button
               v-if="canReplay(detail.status)"
               type="button"
               class="rounded-xl bg-amber-600 px-3.5 py-2 text-sm font-medium text-white shadow-none transition-opacity hover:opacity-90"
               @click="replay(detail)"
             >
               重放
+            </button>
+            <button
+              type="button"
+              class="rounded-xl border border-black/5 bg-white px-3.5 py-2 text-sm font-medium text-primary shadow-none dark:border-gray-700 dark:bg-gray-900 dark:text-primary-bright"
+              @click="retriggerEvent(detail)"
+            >
+              触发
+            </button>
+            <button
+              v-if="canDelete(detail.status)"
+              type="button"
+              class="rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-sm font-medium text-rose-600 shadow-none dark:border-rose-900 dark:bg-gray-900 dark:text-rose-400"
+              @click="deleteEvent(detail)"
+            >
+              删除
             </button>
             <button
               type="button"

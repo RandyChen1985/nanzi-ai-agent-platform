@@ -1,9 +1,9 @@
 """Event ingest: verify → map → idempotent write → match routes → enqueue.
 
-``ingest_event`` 是唯一事件写入器（幂等→匹配路由→落库→入队）；``ingest_webhook``
+``ingest_event`` 是唯一事件写入器（每请求一条→匹配路由→落库→入队）；``ingest_webhook``
 只做 HTTP 侧的验签 / IP 策略 / JSON 解析 / 映射，然后调用 ``ingest_event``。
-统一幂等语义：同键命中 = 纯幂等，不新建、不重跑终态；想重跑 = 调用方换 run_id
-走新 external_id（复合键已支持）。
+语义：**每请求一次执行一次**——同键不拦截，external_id 自动消歧后新建；
+同业务键完整历史按 external_id 前缀可溯。
 
 Runtime path **must not** call LLM. Secret resolution supports legacy
 ``plaintext:`` (tests / old rows) and at-rest ``enc:v1:`` (platform encrypt).
@@ -189,73 +189,26 @@ async def _load_existing_event_by_request(
     return result.scalars().first()
 
 
-async def _find_existing_event(
-    session: AsyncSession,
-    *,
-    source_key: str,
-    external_id: str,
-    producer_user_id: Any,
-    request_key: Optional[str],
-) -> Optional[InboundEvent]:
-    """复合幂等键查重：source_key+external_id 优先，request_key 非空时并列查一次。"""
-    existing = await _load_existing_event(
-        session, source_key=source_key, external_id=external_id
-    )
-    if existing is None and request_key:
-        existing = await _load_existing_event_by_request(
-            session, producer_user_id=producer_user_id, request_key=request_key
-        )
-    return existing
+async def _disambiguate_external_id(
+    session: AsyncSession, *, source_key: str, external_id: str
+) -> str:
+    """同键重复时给 external_id 追加唯一序号（``#2``、``#3``…），每请求一条独立事件。
 
-
-async def _idempotent_hit(
-    session: AsyncSession, existing: InboundEvent
-) -> tuple[InboundEvent, bool]:
-    """同键命中 = 纯幂等：不新建、不重跑终态，返回 (existing, False)。
-
-    仅当已有行是 ``queued``/``received`` 且其 id 不在 Redis 队列里时补一次入队；
-    终态（dispatched/failed/awaiting/unmatched/dispatching）一律不动、不重跑。
-    想重跑 = 调用方换 run_id 走新 external_id（复合键已支持）。
+    口径：**每请求一次执行一次**——幂等拦截已移除，重复推送不再复用旧事件；
+    库内唯一约束（source_key+external_id）由序号消歧保证，同一业务键的完整
+    历史按 ``external_id`` 前缀可溯。
     """
-    status = str(existing.status or "")
-    if status not in _PENDING_STATUSES:
-        return existing, False
-    event_id = str(existing.id)
-    try:
-        queued_ids = await list_queued_event_ids()
-    except Exception as exc:  # noqa: BLE001
-        # Redis 不可用时保守补队一次（LPUSH 失败也只告警，不改 status）
-        logger.warning(
-            "event ingest: list queued ids failed for %s: %s", event_id, exc
+    base = external_id
+    for n in range(2, 52):  # 序号位有限，防极端/测试替身下的无限循环
+        suffix = f"#{n}"
+        candidate = base[: 255 - len(suffix)] + suffix
+        existing = await _load_existing_event(
+            session, source_key=source_key, external_id=candidate
         )
-        queued_ids = None
-    if queued_ids is not None and event_id in queued_ids:
-        return existing, False
-    if status == "received":
-        # worker 领取只认 queued：先把 received 晋级，避免入了队也领不动
-        existing.status = "queued"
-        try:
-            await session.commit()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "event ingest: promote received->queued failed for %s: %s",
-                event_id,
-                exc,
-                exc_info=True,
-            )
-            await session.rollback()
-            return existing, False
-    try:
-        await enqueue_event_dispatch(event_id)
-    except Exception as exc:  # noqa: BLE001
-        # 补队失败不改 status：queued 留作兜底，下次同键投递或回收任务再补
-        logger.warning(
-            "event ingest: re-enqueue failed for duplicate %s: %s",
-            event_id,
-            exc,
-            exc_info=True,
-        )
-    return existing, False
+        if existing is None:
+            return candidate
+    suffix = "#" + uuid.uuid4().hex[:8]
+    return base[: 255 - len(suffix)] + suffix
 
 
 async def ingest_event(
@@ -273,13 +226,11 @@ async def ingest_event(
     raw_preview: Optional[str] = None,
     extra: Optional[Mapping[str, Any]] = None,
 ) -> tuple[InboundEvent, bool]:
-    """唯一事件写入器：幂等→匹配路由→落库→入队。返回 (event, created)。
+    """唯一事件写入器：每请求一条→匹配路由→落库→入队。返回 (event, created)。
 
-    - 幂等键：source_key+external_id（uk_inbound_event_source_external）；
-      request_key 非空时同时按 uk_inbound_event_producer_request 查重。
-    - 命中幂等：返回已有行，仅 queued/received 且不在 Redis 队列时补一次入队；
-      终态（dispatched/failed/awaiting/unmatched/dispatching）一律不动、不重跑。
-      想重跑 = 调用方换 run_id 走新 external_id（复合键已支持）。
+    - **每请求一次执行一次**：同键重复推送不拦截，external_id 自动消歧
+      （``…#2``、``…#3``）后新建独立事件；同业务键历史按 external_id 前缀可溯。
+      库内唯一约束（source_key+external_id）由消歧序号保证。
     - 新建：匹配路由（_match_routes）→ 有路由 status="queued" 并入队（入队失败留
       queued 作兜底，不改 status）；无路由 status="unmatched"。
     - extra：透传给 InboundEvent 的其它列（producer_user_id/executor_user_id/
@@ -310,15 +261,13 @@ async def ingest_event(
     )
     producer_user_id = values.get("producer_user_id")
 
-    existing = await _find_existing_event(
-        session,
-        source_key=source_key,
-        external_id=external_id,
-        producer_user_id=producer_user_id,
-        request_key=eff_request_key,
-    )
-    if existing is not None:
-        return await _idempotent_hit(session, existing)
+    # 每请求一次执行一次：同键不拦截，external_id 自动消歧（…#2）后照常新建
+    if await _load_existing_event(
+        session, source_key=source_key, external_id=external_id
+    ) is not None:
+        external_id = await _disambiguate_external_id(
+            session, source_key=source_key, external_id=external_id
+        )
 
     # extra 可预置 route_hits（调用方自己匹配过）；否则由写入器统一匹配路由
     if "route_hits" in values:
@@ -355,19 +304,15 @@ async def ingest_event(
     try:
         await session.flush()
     except IntegrityError:
-        # 撞唯一键（source+external 或 producer+request）的竞态：重查已有行，
-        # 走同一幂等命中逻辑
+        # 撞唯一键的并发竞态：消歧后重试一次（每请求一条口径下不回落幂等拦截）
         await session.rollback()
-        existing = await _find_existing_event(
-            session,
-            source_key=source_key,
-            external_id=external_id,
-            producer_user_id=producer_user_id,
-            request_key=eff_request_key,
+        external_id = await _disambiguate_external_id(
+            session, source_key=source_key, external_id=external_id
         )
-        if existing is None:
-            raise
-        return await _idempotent_hit(session, existing)
+        values["external_id"] = external_id
+        inbound = InboundEvent(**values)
+        session.add(inbound)
+        await session.flush()
 
     # 落库先行（含 unmatched），写入器自己保证可见
     await session.commit()

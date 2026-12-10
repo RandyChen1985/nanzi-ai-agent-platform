@@ -286,234 +286,146 @@ async def test_ingest_event_tail_external_id_gets_uuid_suffix(monkeypatch):
     assert rows[0].external_id == event.external_id
 
 
+# ingest_event：每请求一条（同键不拦截，external_id 消歧后新建）
 # ---------------------------------------------------------------------------
-# ingest_event：幂等命中（纯幂等，只补队不重跑）
-# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_same_external_id_disambiguates_and_creates(monkeypatch):
+    """同键重复推送不再拦截：external_id 消歧为 …#2 后新建，每请求一条。"""
+    session = _session()
+    _patch_inbound(monkeypatch)
+    monkeypatch.setattr(
+        ing,
+        "_load_existing_event",
+        AsyncMock(side_effect=[_existing("evt-old", "ord-1", "dispatched"), None]),
+    )
+    monkeypatch.setattr(
+        ing, "_match_routes", AsyncMock(return_value=[SimpleNamespace(id="route-a")])
+    )
+    enqueue = AsyncMock()
+    monkeypatch.setattr(ing, "enqueue_event_dispatch", enqueue)
+
+    event, created = await ing.ingest_event(
+        session, source_key="erp", external_id="ord-1", event_type="order.paid"
+    )
+    assert created is True
+    assert event.external_id == "ord-1#2"
+    assert event.status == "queued"
+    session.add.assert_called_once()
+    enqueue.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_disambiguation_skips_taken_suffixes(monkeypatch):
+    """#2 已被占用时递进到 #3（消歧只认库内唯一约束）。"""
+    session = _session()
+    _patch_inbound(monkeypatch)
+    monkeypatch.setattr(
+        ing,
+        "_load_existing_event",
+        AsyncMock(
+            side_effect=[
+                _existing("evt-1", "ord-1", "dispatched"),
+                _existing("evt-2", "ord-1#2", "dispatched"),
+                None,
+            ]
+        ),
+    )
+    monkeypatch.setattr(ing, "_match_routes", AsyncMock(return_value=[]))
+    monkeypatch.setattr(ing, "enqueue_event_dispatch", AsyncMock())
+
+    event, created = await ing.ingest_event(
+        session, source_key="erp", external_id="ord-1", event_type="order.paid"
+    )
+    assert created is True
+    assert event.external_id == "ord-1#3"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "status", ["dispatched", "failed", "awaiting", "unmatched", "dispatching"]
 )
-async def test_ingest_event_terminal_hit_never_reruns(monkeypatch, status):
-    """终态/进行中命中：一律不动、不重跑（不新建、不清结局、不入队、不空 commit）。"""
-    existing = _existing("evt-t", "ord-1", status, dispatch={"summary": "old"})
+async def test_terminal_or_running_hit_still_creates_new(monkeypatch, status):
+    """终态/进行中同键也新建（每请求一条，不再「不重跑」拦截）。"""
     session = _session()
-    monkeypatch.setattr(
-        ing, "_load_existing_event", AsyncMock(return_value=existing)
-    )
-    match = AsyncMock(side_effect=AssertionError("must not create new row"))
-    monkeypatch.setattr(ing, "_match_routes", match)
-    enqueue = AsyncMock()
-    monkeypatch.setattr(ing, "enqueue_event_dispatch", enqueue)
-
-    event, created = await ing.ingest_event(
-        session,
-        source_key="erp",
-        external_id="ord-1",
-        event_type="order.paid",
-    )
-    assert created is False
-    assert event is existing
-    assert existing.status == status
-    assert existing.dispatch == {"summary": "old"}
-    enqueue.assert_not_awaited()
-    session.commit.assert_not_awaited()
-    session.add.assert_not_called()
-    match.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_ingest_event_queued_hit_reenqueues_when_not_in_queue(monkeypatch):
-    """queued 命中且不在 Redis 队列：补一次入队，行不动（纯幂等）。"""
-    existing = _existing("evt-q", "ord-1", "queued")
-    session = _session()
-    monkeypatch.setattr(
-        ing, "_load_existing_event", AsyncMock(return_value=existing)
-    )
-    monkeypatch.setattr(
-        ing, "list_queued_event_ids", AsyncMock(return_value={"other-evt"})
-    )
-    enqueue = AsyncMock()
-    monkeypatch.setattr(ing, "enqueue_event_dispatch", enqueue)
-
-    event, created = await ing.ingest_event(
-        session,
-        source_key="erp",
-        external_id="ord-1",
-        event_type="order.paid",
-    )
-    assert created is False
-    assert event is existing
-    assert existing.status == "queued"
-    enqueue.assert_awaited_once_with("evt-q")
-    session.add.assert_not_called()
-    session.commit.assert_not_awaited()  # 不空 commit（避免刷新 updated_at）
-
-
-@pytest.mark.asyncio
-async def test_ingest_event_queued_hit_skips_when_already_in_queue(monkeypatch):
-    """queued 命中且已在 Redis 队列：不重复入队。"""
-    existing = _existing("evt-q", "ord-1", "queued")
-    session = _session()
-    monkeypatch.setattr(
-        ing, "_load_existing_event", AsyncMock(return_value=existing)
-    )
-    monkeypatch.setattr(
-        ing, "list_queued_event_ids", AsyncMock(return_value={"evt-q"})
-    )
-    enqueue = AsyncMock()
-    monkeypatch.setattr(ing, "enqueue_event_dispatch", enqueue)
-
-    event, created = await ing.ingest_event(
-        session,
-        source_key="erp",
-        external_id="ord-1",
-        event_type="order.paid",
-    )
-    assert created is False
-    assert event is existing
-    enqueue.assert_not_awaited()
-    session.commit.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_ingest_event_received_hit_promotes_and_enqueues(monkeypatch):
-    """received 命中且不在队列：先晋级 queued（worker 领取只认 queued）再补队一次。"""
-    existing = _existing("evt-r", "ord-1", "received")
-    session = _session()
-    monkeypatch.setattr(
-        ing, "_load_existing_event", AsyncMock(return_value=existing)
-    )
-    monkeypatch.setattr(
-        ing, "list_queued_event_ids", AsyncMock(return_value=set())
-    )
-    enqueue = AsyncMock()
-    monkeypatch.setattr(ing, "enqueue_event_dispatch", enqueue)
-
-    event, created = await ing.ingest_event(
-        session,
-        source_key="erp",
-        external_id="ord-1",
-        event_type="order.paid",
-    )
-    assert created is False
-    assert event is existing
-    assert existing.status == "queued"
-    session.commit.assert_awaited_once()
-    enqueue.assert_awaited_once_with("evt-r")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("unavailable", ["none", "error"])
-async def test_ingest_event_redis_unavailable_reenqueues(
-    monkeypatch, unavailable
-):
-    """Redis 不可用（None / 异常）：保守补队一次。"""
-    existing = _existing("evt-q", "ord-1", "queued")
-    session = _session()
-    monkeypatch.setattr(
-        ing, "_load_existing_event", AsyncMock(return_value=existing)
-    )
-    if unavailable == "none":
-        list_ids = AsyncMock(return_value=None)
-    else:
-        list_ids = AsyncMock(side_effect=RuntimeError("redis down"))
-    monkeypatch.setattr(ing, "list_queued_event_ids", list_ids)
-    enqueue = AsyncMock()
-    monkeypatch.setattr(ing, "enqueue_event_dispatch", enqueue)
-
-    event, created = await ing.ingest_event(
-        session,
-        source_key="erp",
-        external_id="ord-1",
-        event_type="order.paid",
-    )
-    assert created is False
-    assert event is existing
-    enqueue.assert_awaited_once_with("evt-q")
-
-
-@pytest.mark.asyncio
-async def test_ingest_event_request_key_hit_is_idempotent(monkeypatch):
-    """request_key 非空时同时按 uk_inbound_event_producer_request 查重；命中走同一幂等逻辑。"""
-    existing = _existing("evt-req", "ord-old", "queued")
-    session = _session()
-    by_ext = AsyncMock(return_value=None)
-    by_req = AsyncMock(return_value=existing)
-    monkeypatch.setattr(ing, "_load_existing_event", by_ext)
-    monkeypatch.setattr(ing, "_load_existing_event_by_request", by_req)
-    monkeypatch.setattr(
-        ing, "list_queued_event_ids", AsyncMock(return_value={"evt-req"})
-    )
-    enqueue = AsyncMock()
-    monkeypatch.setattr(ing, "enqueue_event_dispatch", enqueue)
-
-    event, created = await ing.ingest_event(
-        session,
-        source_key="erp",
-        external_id="ord-new",
-        event_type="order.paid",
-        request_key="rk-1",
-        extra={"producer_user_id": 7},
-    )
-    assert created is False
-    assert event is existing
-    session.add.assert_not_called()
-    by_req.assert_awaited_once_with(
-        session, producer_user_id=7, request_key="rk-1"
-    )
-    enqueue.assert_not_awaited()  # 已在队列：不重复补
-
-
-@pytest.mark.asyncio
-async def test_ingest_event_integrity_error_race_resolves_to_existing(monkeypatch):
-    """撞唯一键竞态：重查已有行 → 走同一幂等命中逻辑（此处补队一次）。"""
-    existing = _existing("evt-race", "ord-1", "queued")
-    session = _session()
-    session.flush = AsyncMock(
-        side_effect=IntegrityError("INSERT", {}, Exception("dup"))
-    )
-    by_ext = AsyncMock(side_effect=[None, existing])  # 前查 miss → 竞态重查 hit
-    monkeypatch.setattr(ing, "_load_existing_event", by_ext)
-    monkeypatch.setattr(
-        ing, "list_queued_event_ids", AsyncMock(return_value=set())
-    )
-    enqueue = AsyncMock()
-    monkeypatch.setattr(ing, "enqueue_event_dispatch", enqueue)
     _patch_inbound(monkeypatch)
+    monkeypatch.setattr(
+        ing,
+        "_load_existing_event",
+        AsyncMock(side_effect=[_existing("evt-t", "ord-1", status), None]),
+    )
+    monkeypatch.setattr(
+        ing, "_match_routes", AsyncMock(return_value=[SimpleNamespace(id="route-a")])
+    )
+    monkeypatch.setattr(ing, "enqueue_event_dispatch", AsyncMock())
+
+    event, created = await ing.ingest_event(
+        session, source_key="erp", external_id="ord-1", event_type="order.paid"
+    )
+    assert created is True
+    assert event.external_id == "ord-1#2"
+
+
+@pytest.mark.asyncio
+async def test_request_key_no_longer_idempotent(monkeypatch):
+    """request_key 同键不再拦截：每请求一条（request_key 查重已移除）。"""
+    session = _session()
+    _patch_inbound(monkeypatch)
+    monkeypatch.setattr(ing, "_load_existing_event", AsyncMock(return_value=None))
     monkeypatch.setattr(ing, "_match_routes", AsyncMock(return_value=[]))
+    monkeypatch.setattr(ing, "enqueue_event_dispatch", AsyncMock())
 
     event, created = await ing.ingest_event(
         session,
         source_key="erp",
         external_id="ord-1",
         event_type="order.paid",
+        request_key="req-1",
     )
-    assert created is False
-    assert event is existing
-    session.rollback.assert_awaited()
-    enqueue.assert_awaited_once_with("evt-race")
-    assert by_ext.await_count == 2
-
-
-# ---------------------------------------------------------------------------
-# ingest_webhook：收薄层组装 IngestResult（不再直接写库/入队）
-# ---------------------------------------------------------------------------
+    assert created is True
+    assert event.request_key == "req-1"
+    session.add.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_webhook_duplicate_dispatched_untouched(monkeypatch):
-    """同键命中终态：duplicate=True，不重跑、不清结局、不补队。"""
-    existing = _existing(
-        "evt-done", "ord-2", "dispatched", dispatch={"summary": "old"}
+async def test_integrity_error_race_disambiguates_and_retries(monkeypatch):
+    """并发竞态撞唯一键：消歧后重试落库（不再回落旧事件）。"""
+    session = _session()
+    _patch_inbound(monkeypatch)
+    # 主查 None → flush 撞键 → 消歧查 #2 为 None → 重试 flush 成功
+    monkeypatch.setattr(
+        ing, "_load_existing_event", AsyncMock(side_effect=[None, None])
     )
+    monkeypatch.setattr(ing, "_match_routes", AsyncMock(return_value=[]))
+    monkeypatch.setattr(ing, "enqueue_event_dispatch", AsyncMock())
+    session.flush = AsyncMock(
+        side_effect=[IntegrityError("INSERT", {}, Exception("dup")), None]
+    )
+
+    event, created = await ing.ingest_event(
+        session, source_key="erp", external_id="ord-1", event_type="order.paid"
+    )
+    assert created is True
+    assert event.external_id == "ord-1#2"
+    assert session.add.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_webhook_same_key_creates_new_event(monkeypatch):
+    """webhook 同键重推：duplicate=False，新事件照常入队（每请求一条）。"""
+    existing = _existing("evt-done", "ord-2", "dispatched", dispatch={"output": "old"})
     session = _session()
     enqueue = AsyncMock()
     _patch_webhook_prereqs(monkeypatch)
+    monkeypatch.setattr(
+        ing, "_match_routes", AsyncMock(return_value=[SimpleNamespace(id="route-a")])
+    )
     monkeypatch.setattr(ing, "enqueue_event_dispatch", enqueue)
     monkeypatch.setattr(
-        ing, "_load_existing_event", AsyncMock(return_value=existing)
+        ing,
+        "_load_existing_event",
+        AsyncMock(side_effect=[existing, None]),
     )
 
     body = b'{"data":{"id":"ord-2","kind":"paid"}}'
@@ -525,70 +437,10 @@ async def test_webhook_duplicate_dispatched_untouched(monkeypatch):
         client_ip=_CLIENT_IP,
     )
     assert isinstance(result, IngestResult)
-    assert result.duplicate is True
-    assert result.queued is False
-    assert result.event_id == "evt-done"
-    assert result.routed == ["route-a"]
-    assert existing.status == "dispatched"
-    assert existing.dispatch == {"summary": "old"}
-    enqueue.assert_not_awaited()
-    session.commit.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_webhook_duplicate_dispatching_not_interrupted(monkeypatch):
-    """dispatching 命中一律不动（僵死 dispatching 由回收任务打回，不在进站路径重置）。"""
-    existing = _existing("evt-run", "ord-run", "dispatching")
-    session = _session()
-    enqueue = AsyncMock()
-    _patch_webhook_prereqs(monkeypatch)
-    monkeypatch.setattr(ing, "enqueue_event_dispatch", enqueue)
-    monkeypatch.setattr(
-        ing, "_load_existing_event", AsyncMock(return_value=existing)
-    )
-
-    body = b'{"data":{"id":"ord-run","kind":"paid"}}'
-    result = await ing.ingest_webhook(
-        session,
-        "erp",
-        body,
-        {"x-signature": "unused"},
-        client_ip=_CLIENT_IP,
-    )
-    assert result.duplicate is True
-    assert result.queued is False
-    assert existing.status == "dispatching"
-    enqueue.assert_not_awaited()
-    session.commit.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_webhook_duplicate_queued_reenqueues_once(monkeypatch):
-    """queued 命中且不在 Redis 队列：duplicate=True 且补队一次。"""
-    existing = _existing("evt-dup", "ord-1", "queued")
-    session = _session()
-    enqueue = AsyncMock()
-    _patch_webhook_prereqs(monkeypatch)
-    monkeypatch.setattr(ing, "enqueue_event_dispatch", enqueue)
-    monkeypatch.setattr(
-        ing, "_load_existing_event", AsyncMock(return_value=existing)
-    )
-    monkeypatch.setattr(
-        ing, "list_queued_event_ids", AsyncMock(return_value=set())
-    )
-
-    body = b'{"data":{"id":"ord-1","kind":"paid"}}'
-    result = await ing.ingest_webhook(
-        session,
-        "erp",
-        body,
-        {"x-signature": "unused"},
-        client_ip=_CLIENT_IP,
-    )
-    assert result.duplicate is True
+    assert result.duplicate is False
     assert result.queued is True
-    assert result.event_id == "evt-dup"
-    enqueue.assert_awaited_once_with("evt-dup")
+    assert result.event_id != "evt-done"
+    enqueue.assert_awaited_once()
 
 
 @pytest.mark.asyncio
