@@ -1,10 +1,23 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { BaseEdge, EdgeLabelRenderer, getBezierPath, type EdgeProps } from '@vue-flow/core'
+import { BaseEdge, EdgeLabelRenderer, getBezierPath, Position } from '@vue-flow/core'
 import type { SchemaGraphEdgeData } from './schemaGraphModel'
 import { shortJoinLabel } from './schemaGraphModel'
 
-const props = defineProps<EdgeProps<SchemaGraphEdgeData>>()
+// EdgeProps 结构内联（不 import type @vue-flow/core：compiler-sfc 的 imported-types
+// 解析在 pnpm 布局下找不到 TS peer，纯检查期问题；Position 用值导入取枚举类型）
+const props = defineProps<{
+  id: string
+  selected: boolean
+  markerEnd?: string
+  sourceX: number
+  sourceY: number
+  targetX: number
+  targetY: number
+  sourcePosition: Position
+  targetPosition: Position
+  data?: SchemaGraphEdgeData
+}>()
 
 const pathData = computed(() => {
   const [path, labelX, labelY] = getBezierPath({

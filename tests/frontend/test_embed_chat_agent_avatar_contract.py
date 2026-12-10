@@ -17,7 +17,7 @@ def test_embed_chat_agent_messages_use_the_nanzi_agent_avatar_asset():
     # 气泡头像不再直接用全局形象：改为三层继承解析（智能体头像 → 全局 → 内置默认）
     assert ':src="msgAvatarSrc(msg) || agentAvatarUrl"' in source
     assert '@error="handleAgentAvatarError"' in source
-    assert 'alt="NanZi AI agent"' in source
+    assert 'alt="Mozi"' in source
     assert bundled_avatar.is_file()
     assert bundled_avatar.read_bytes() == brand_avatar.read_bytes()
 

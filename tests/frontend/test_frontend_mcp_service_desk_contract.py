@@ -208,7 +208,9 @@ def test_service_desk_uses_the_same_dashboard_spacing_and_background_as_mcp_tool
     dashboard = (ROOT / "frontend/src/views/Dashboard.vue").read_text(encoding="utf-8")
 
     assert 'class="flex flex-col space-y-4"' in toolkit
-    assert "bg-gray-100 custom-scrollbar" in dashboard
+    # 背景主题化后浅色为定制色 bg-[#F5F5F7]（深色 bg-gray-950），滚动条类保留
+    assert "custom-scrollbar" in dashboard
+    assert "bg-[#F5F5F7]" in dashboard
     assert 'class="flex min-h-full flex-col space-y-4 text-slate-800"' in service_desk
     assert "bg-slate-50 px-5 py-6" not in service_desk
     assert "mx-auto max-w-7xl space-y-6" not in service_desk

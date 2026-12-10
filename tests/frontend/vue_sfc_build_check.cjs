@@ -40,7 +40,8 @@ for (const file of files) {
   try {
     const { descriptor, errors } = parse(src, { filename: file });
     if (errors.length) throw new Error(errors[0].message);
-    const code = compileScript(descriptor, { id: 'sfc-check', inlineTemplate: true }).content;
+    const sfcFs = { fileExists: (f) => fs.existsSync(f), readFile: (f) => fs.readFileSync(f, 'utf8') };
+    const code = compileScript(descriptor, { id: 'sfc-check', inlineTemplate: true, fs: sfcFs }).content;
     esbuild.transformSync(code, { loader: 'ts', sourcefile: file });
   } catch (e) {
     failures.push({ file: rel, message: String(e.message || e).split('\n').slice(0, 3).join(' | ') });

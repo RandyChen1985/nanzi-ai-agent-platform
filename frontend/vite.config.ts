@@ -98,6 +98,9 @@ export default defineConfig(({ mode }) => {
         "^/(api|mcp|docs|openapi\\.json|\\.well-known)": {
           target: "http://localhost:8001",
           changeOrigin: true,
+          // 长接口（drift 批量解析 / 智能收录等 300s 级）不被代理超时掐断
+          proxyTimeout: 0,
+          timeout: 0,
         },
       },
     },

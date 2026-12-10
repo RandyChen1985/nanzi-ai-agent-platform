@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import { useUser } from '../composables/useUser'
 import {
@@ -20,6 +21,7 @@ const HTTP_METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'] as const
 const route = useRoute()
 const router = useRouter()
 const { showToast } = useToast()
+const { confirm } = useConfirm()
 const { hasPermission, userInfo } = useUser()
 
 const canEdit = computed(
@@ -141,9 +143,9 @@ function applyCapability() {
   cancelEditCapability()
 }
 
-function removeCapability(index: number) {
+async function removeCapability(index: number) {
   if (!canEdit.value) return
-  if (!window.confirm('确定删除这条能力？')) return
+  if (!(await confirm({ message: '确定删除这条能力？' }))) return
   capDraft.value = capDraft.value.filter((_, i) => i !== index)
   if (editingCapIndex.value === index) cancelEditCapability()
   else if (editingCapIndex.value !== null && editingCapIndex.value > index) {
@@ -170,7 +172,7 @@ async function saveCapabilities() {
 
 async function resetCapabilities() {
   if (!selectedKey.value || !canEdit.value) return
-  if (!window.confirm('恢复为插件默认能力清单？当前定制会清空。')) return
+  if (!(await confirm({ message: '恢复为插件默认能力清单？当前定制会清空。' }))) return
   savingCaps.value = true
   try {
     const res = await updatePluginCapabilities(selectedKey.value, {

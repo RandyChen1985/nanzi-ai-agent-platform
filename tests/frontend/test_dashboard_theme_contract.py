@@ -18,8 +18,8 @@ def test_theme_composable_persists_and_applies_document_theme():
     assert '"nanzi_app_theme"' in source
     assert '"light"' in source
     assert '"dark"' in source
-    assert 'ref<AppTheme>("dark")' in source
-    assert 'storedTheme === "light" ? "light" : "dark"' in source
+    assert 'ref<AppTheme>("light")' in source
+    assert 'storedTheme === "dark" ? "dark" : "light"' in source
     assert "document.documentElement.dataset.theme" in source
     assert "document.documentElement.classList.toggle" not in source
     assert "localStorage.setItem" in source

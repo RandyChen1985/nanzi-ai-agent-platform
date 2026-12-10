@@ -206,13 +206,10 @@ def test_transfer_buttons_are_the_only_way_to_move():
     assert '@click="moveCheckedToCandidate"' in template
     assert ':disabled="candidateCheckedCount === 0"' in template
     assert ':disabled="assignedCheckedCount === 0"' in template
-    # 未勾选时用灰底、勾选后才点亮成蓝色
-    # 用 \s+ 而不是写死缩进：弹层外层再包一层（如 <Teleport>）会整体改变缩进，
-    # 按固定空格匹配会让与本次改动无关的契约假红。
-    assert re.search(
-        r"candidateCheckedCount > 0\s+\? 'bg-primary text-white shadow-sm hover:bg-primary-dark'",
-        template,
-    )
+    # 左栏全选是「全选筛选结果（跨页）」+ 勾选后出现「取消全选(N)」两个链接式按钮
+    assert "全选筛选结果" in template
+    assert 'v-if="candidateCheckedCount > 0"' in template
+    assert "取消全选({{ candidateCheckedCount }})" in template
     assert "bg-gray-100 text-gray-300 cursor-not-allowed" in template
     # 左栏不再有“点击即加入”的旧行为
     assert "toggleUser(" not in left
@@ -374,8 +371,7 @@ def test_dialog_is_wide_and_compact_with_non_wrapping_headers():
     assert "仅显示未加入" in template
     # 右栏「全选 / 取消勾选」合并成一个切换按钮，省出标题宽度
     assert "{{ assignedCheckedCount > 0 ? `取消勾选(${assignedCheckedCount})` : '全选' }}" in template
-    # 行距/内边距整体收紧
+    # 行距/内边距整体收紧（候选/成员双列滚动容器同构）
     assert 'space-y-1" role="list"' in template
     assert "p-2 rounded-lg border" in template
-    assert "rounded-xl border border-gray-100 p-2.5" in template
-    assert "rounded-xl border border-primary/10 p-2.5" in template
+    assert template.count('overflow-y-auto custom-scrollbar pr-1 space-y-1') >= 2

@@ -89,7 +89,7 @@
   textarea {
     border-width: 1px;
     border-style: solid;
-    border-color: theme('colors.gray.200');
+    border-color: theme('colors.gray.300');
     padding: theme('spacing.2') theme('spacing.3');
   }
 

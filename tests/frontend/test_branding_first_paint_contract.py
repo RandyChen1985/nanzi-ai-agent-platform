@@ -83,8 +83,10 @@ def test_login_page_does_not_paint_default_logo_first() -> None:
     view = _read(LOGIN)
 
     assert "const { branding, loadBranding, brandingReady } = useBranding()" in view
-    # 不再有条件无条件渲染 logo —— 两处都必须带 v-if
-    assert view.count(':src="iconUrl"') == 2
+    # 不再有条件无条件渲染 logo —— 两处品牌位都必须带 v-if
+    # 桌面 lockup 用 iconUrl；移动端头部用 loginMarkSrc（品牌 mark 图）
+    assert view.count(':src="iconUrl"') == 1
+    assert view.count(':src="loginMarkSrc"') == 1
     assert view.count('v-if="brandingReady"') >= 3
     # 未就绪时用同尺寸占位，避免布局跳动
     assert "animate-pulse" in view

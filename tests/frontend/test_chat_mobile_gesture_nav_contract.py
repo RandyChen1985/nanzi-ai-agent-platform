@@ -457,7 +457,7 @@ def test_edge_swipe_is_mobile_only() -> None:
     assert "isMobile.value" in block, "缺少 isMobile 守卫"
 
     # 桌面端不会派发 touch 事件；确认没有监听 mouse/pointer 造成误触发
-    root = dashboard[dashboard.index('class="h-screen bg-gray-50 flex overflow-hidden relative"'):]
+    root = dashboard[dashboard.index('class="h-screen flex overflow-hidden relative"'):]
     root = root[: root.index("<!-- Mobile Overlay -->")]
     assert "mouse" not in root.lower()
     assert "pointerdown" not in root

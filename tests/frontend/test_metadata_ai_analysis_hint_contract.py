@@ -54,7 +54,7 @@ def test_banner_entry_is_permission_gated_and_failure_is_silent():
     ).read_text(encoding="utf-8")
 
     assert "hasPermission('menu:agent_management')" in source
-    assert 'v-if="canManageAgent"' in source
+    assert 'v-if="canManageAgent' in source  # 复合条件（如 && !isStructuredYamlInput）也算门控
     # 提示条属于增强信息：读取失败不能影响导入主流程
     assert "aiAnalysisConfig.value = null" in source
     assert "提示条属于增强信息" in source

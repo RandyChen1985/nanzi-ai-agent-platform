@@ -88,18 +88,19 @@ def test_ensure_refreshes_expense_skill_references(tmp_path):
 
 
 def test_expense_prompt_template():
-    """agent 系统提示词只留任务说明；结论卡字段/枚举/结构的唯一契约在技能 output-contract.md。"""
+    """agent 系统提示词只描述业务（是谁/管什么单/边界）；流程、格式、契约全在技能。"""
     from app.services.approval import travel_expense_events as tee
 
     sys_prompt = tee.TRAVEL_EXPENSE_SYSTEM_PROMPT
-    assert "get_ecology10_expense_detail" in sys_prompt
-    assert "output-contract.md" in sys_prompt
-    assert "userid" in sys_prompt
     assert "travel-expense-review-checklist" in sys_prompt
-    assert "结论卡" in sys_prompt and "JSON" in sys_prompt
-    # 字段清单/三态枚举/结构约束/checks 禁令不再进提示词（唯一契约指向 output-contract.md）
+    assert "预审" in sys_prompt
+    assert "不自动提交" in sys_prompt
+    assert "E10 系统数据" in sys_prompt
+    # 流程/格式/字段契约不再进提示词（唯一真源是技能 SKILL.md + output-contract.md）
     for banned in (
-        "违规拦截",
+        "get_ecology10_expense_detail",
+        "output-contract.md",
+        "userid",
         "三态枚举",
         "必填",
         "决策",
@@ -221,13 +222,13 @@ def test_expense_review_agent_and_route_seed(sql_path: Path):
 
 @pytest.mark.parametrize("sql_path", [MYSQL_CARD_PROMPT, PG_CARD_PROMPT], ids=["mysql", "pg"])
 def test_card_prompt_converge_migration(sql_path: Path):
-    """两个 agent 的系统提示词收敛为瘦身版（对跑过旧胖文本的库统一刷）。"""
+    """两个 agent 的系统提示词收敛为业务描述版（对跑过旧文本的库统一刷）。"""
     assert sql_path.is_file()
     text = sql_path.read_text(encoding="utf-8")
     assert "v1-travel-expense-review" in text
     assert "v1-expense-review" in text
-    assert "output-contract.md" in text
-    assert "违规拦截" not in text
+    assert "业务职责" in text and "业务边界" in text
+    assert "get_ecology10_expense_detail" not in text
     assert "三态枚举" not in text
     assert "suggested_action" not in text
     assert "prompt_template" not in text

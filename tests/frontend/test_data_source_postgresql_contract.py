@@ -27,7 +27,9 @@ def test_smart_import_passes_selected_data_source_to_metric_generation():
     modal_source = (ROOT / "frontend/src/components/metadata/DatabaseImportModal.vue").read_text()
 
     # analyzeDDL 现额外接受 AbortSignal（取消分析），数据源仍为第二入参
-    assert "analyzeDDL: (ddl: string, dataSource?: string" in api_source
+    assert "analyzeDDL: (" in api_source
+    assert "ddl: string" in api_source and "dataSource?: string" in api_source
+    assert "signal?: AbortSignal" in api_source
     assert "data_source: dataSource" in api_source
     # 调用改为多行以传入 AbortSignal，数据源实参保持不变
     assert (

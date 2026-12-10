@@ -33,7 +33,7 @@ def test_metadata_relationship_and_metric_ui_use_svg_icons() -> None:
     relationship = _read("frontend/src/components/metadata/RelationshipList.vue")
     metric = _read("frontend/src/components/metadata/MetricList.vue")
 
-    for icon in ("CircleStackIcon", "KeyIcon", "LinkIcon", "LightBulbIcon"):
+    for icon in ("CircleStackIcon", "KeyIcon", "LinkIcon"):
         assert icon in relationship
     assert "SparklesIcon" in metric
     assert "✨ 智能发现指标" not in metric

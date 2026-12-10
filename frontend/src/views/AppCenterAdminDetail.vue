@@ -12,6 +12,7 @@ import {
   type AppListingStatus,
   type AppOpenSecurity,
 } from '../api/appCenter'
+import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import {
   APP_CENTER_TONE_CLASS,
@@ -79,6 +80,7 @@ const CAPABILITY_PRESETS: {
 const route = useRoute()
 const router = useRouter()
 const { showToast } = useToast()
+const { confirm } = useConfirm()
 const row = ref<AppCenterRecord | null>(null)
 const loading = ref(true)
 const saving = ref(false)
@@ -333,7 +335,7 @@ async function saveOpenSecurity() {
 
 async function rotateAppSecret() {
   if (!row.value || rotatingSecret.value) return
-  if (!confirm('轮换后旧密钥立即失效，确认继续？')) return
+  if (!(await confirm({ message: '轮换后旧密钥立即失效，确认继续？', danger: true }))) return
   rotatingSecret.value = true
   try {
     const out = await appCenterApi.rotateOpenSecret(row.value.app_id)
