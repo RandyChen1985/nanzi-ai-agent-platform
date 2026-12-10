@@ -356,7 +356,7 @@ onBeforeUnmount(() => {
             <input
               ref="searchInputRef"
               v-model="search"
-              type="text"
+              type="search"
               placeholder="搜索属性名或变量（如 email / dept）…"
               class="h-7 w-full rounded-md border border-gray-300 bg-white pl-7 pr-2 text-xs text-gray-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
             />
