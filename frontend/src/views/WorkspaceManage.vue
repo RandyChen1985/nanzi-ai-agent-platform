@@ -838,7 +838,7 @@
 
             <div class="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-50 border border-gray-100 dark:border-gray-800 dark:bg-gray-800" :class="isHiddenEntry(item) ? 'opacity-65' : ''">
               <img
-                v-if="isImageItem(item) && !thumbFailed[item.path]"
+                v-if="shouldAutoLoadThumb(item)"
                 :src="itemPreviewUrl(item)"
                 :alt="displayFileName(item.name)"
                 loading="lazy"
@@ -846,6 +846,16 @@
                 class="h-full w-full object-cover"
                 @error="onThumbError(item.path)"
               />
+              <!-- 大图先给占位：点一下才拉这张（原图 5~7MB，自动加载会把目录拖慢） -->
+              <button
+                v-else-if="isHeavyImage(item)"
+                type="button"
+                class="grid h-full w-full place-items-center text-gray-400 transition-colors hover:text-primary"
+                :title="`${formatSize(Number(item.size || 0))} 的图片：点击加载缩略图`"
+                @click.stop="forceLoadThumb(item)"
+              >
+                <component :is="fileIcon(item.name)" class="h-4 w-4" aria-hidden="true" />
+              </button>
               <component
                 v-else-if="item.is_dir"
                 :is="FolderIcon"
@@ -1226,7 +1236,7 @@
             @click="item.is_dir ? navigate(item.path) : undefined"
           >
             <img
-              v-if="isImageItem(item) && !thumbFailed[item.path]"
+              v-if="shouldAutoLoadThumb(item)"
               :src="itemPreviewUrl(item)"
               :alt="displayFileName(item.name)"
               loading="lazy"
@@ -1234,6 +1244,17 @@
               class="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
               @error="onThumbError(item.path)"
             />
+            <!-- 大图先给占位（与行视图同一套判定）：点一下才拉这张原图 -->
+            <button
+              v-else-if="isHeavyImage(item)"
+              type="button"
+              class="grid h-full w-full place-items-center gap-1 text-gray-400 transition-colors hover:text-primary"
+              :title="`${formatSize(Number(item.size || 0))} 的图片：点击加载缩略图`"
+              @click.stop="forceLoadThumb(item)"
+            >
+              <component :is="fileIcon(item.name)" class="h-10 w-10 select-none" aria-hidden="true" />
+              <span class="text-[10px] font-semibold leading-none">点击加载</span>
+            </button>
             <component
               :is="fileIcon(item.name, item.is_dir)"
               v-else
@@ -2832,6 +2853,41 @@ const isImageItem = (item: FsItem) => !item.is_dir && IMAGE_EXTENSIONS.has(`.${e
 const thumbFailed = ref<Record<string, boolean>>({})
 const onThumbError = (path: string) => {
   thumbFailed.value = { ...thumbFailed.value, [path]: true }
+}
+
+/**
+ * 超过这个体积的图片**不自动**当缩略图拉，先出占位、用户点一下才加载。
+ *
+ * 为什么需要这道闸：`/fs/preview` 返回的是**原图**（没有缩略图接口 —— 环境里没有
+ * Pillow，见 `tests/frontend/test_workspace_grid_thumbnail_contract.py` 的取舍说明），
+ * 而 `generated/` 里的生成图常见 5~7MB（实测某目录 50 张共 158MB）。HTTP/1.1 同域
+ * 只有 6 条连接，一个可滚动的图片目录会把这 6 条全占住，后面的列表、未读数、已分享
+ * 索引全在排队——用户感受就是「点进目录后很慢」。`loading="lazy"` 只延缓不解决量：
+ * 原生 lazy 会预取视口外约 1250px，一屏加一屏就能拉掉十几张大图。
+ *
+ * 阈值 2MB：足以覆盖普通截图/照片（照常直接出图），只挡掉生成的大图。
+ */
+const THUMB_AUTO_MAX_BYTES = 2 * 1024 * 1024
+
+/** 用户手动点过「加载缩略图」的大图（按 path 记，切目录会清空）。 */
+const thumbForced = ref<Set<string>>(new Set())
+
+/** 大图：能出图，但默认不自动加载。 */
+const isHeavyImage = (item: FsItem) =>
+  isImageItem(item) && Number(item.size || 0) > THUMB_AUTO_MAX_BYTES
+
+/** 是否直接渲染 `<img>`：普通图片、或用户已经点过要加载的大图，且没有加载失败过。 */
+const shouldAutoLoadThumb = (item: FsItem) =>
+  isImageItem(item) &&
+  !thumbFailed.value[item.path] &&
+  (!isHeavyImage(item) || thumbForced.value.has(item.path))
+
+/** 点占位块：只加载这一张，不动其它大图（避免「点一张、全目录一起拉」）。 */
+const forceLoadThumb = (item: FsItem) => {
+  if (thumbForced.value.has(item.path)) return
+  const next = new Set(thumbForced.value)
+  next.add(item.path)
+  thumbForced.value = next
 }
 
 const isTrashRootItem = (item: FsItem) => {

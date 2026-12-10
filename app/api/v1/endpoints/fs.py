@@ -1514,9 +1514,17 @@ async def preview_file(
 
     ext = os.path.splitext(safe_path)[1].lower()
     if ext in IMAGE_PREVIEW_EXTENSIONS:
+        # 缩略图与画布都靠这个端点出图，而它返回的是**原图**（环境里没有 Pillow，
+        # 没有缩略图接口）：generated/ 里常见 5~7MB 一张。没有缓存头时，每进一次
+        # 目录都是一次真实 GET —— FileResponse 只带 ETag/Last-Modified，浏览器仍要
+        # 逐个发条件请求，日志与磁盘 IO 都按图片张数放大。
+        #   private：内容属于某个人/某个会话，不能落进 CDN 或代理的共享缓存；
+        #   max-age=300：短到同名文件被覆盖后 5 分钟内能看到新图（生成类文件名带
+        #   时间戳，覆盖是少数场景），长到反复进出目录时不再重复下载。
         return FileResponse(
             safe_path,
             media_type=IMAGE_MEDIA_TYPES.get(ext, "application/octet-stream"),
+            headers={"Cache-Control": "private, max-age=300"},
         )
     if _is_previewable_text_file(safe_path):
         # 声明**真实**编码而不是写死 utf-8：文件可能是 GBK（Windows 中文 Excel 另存的
