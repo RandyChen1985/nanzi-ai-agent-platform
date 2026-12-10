@@ -210,6 +210,10 @@ class PendingAgentScopeConfirmationRegistry:
         if request and not request.is_expired():
             if request.user_id and user_id is not None and str(request.user_id) != str(user_id):
                 return None
+            if await pending_agentscope_store.is_superseded(request.snapshot):
+                # 已被新一轮作废：连同内存句柄一起丢掉，不再交给恢复流程。
+                self._items.pop(request_id, None)
+                return None
             self._items.pop(request_id, None)
             await pending_agentscope_store.pop(request_id, user_id=user_id)
             return request
@@ -245,6 +249,10 @@ class PendingAgentScopeConfirmationRegistry:
         if request and not request.is_expired():
             if request.user_id and user_id is not None and str(request.user_id) != str(user_id):
                 return None
+            # 内存命中也要过「新一轮水位」门禁：多 worker 下水位由别的进程推进，
+            # 不走 store 的捷径不能绕过作废判定。
+            if await pending_agentscope_store.is_superseded(request.snapshot):
+                return None
             return request
         if request:
             self._items.pop(request_id, None)
@@ -272,12 +280,12 @@ class PendingAgentScopeConfirmationRegistry:
         self._items.clear()
         pending_agentscope_store.clear()
 
-    async def clear_conversation(
+    def _purge_conversation_items(
         self,
         user_id: str | int | None,
         conversation_id: str | None,
     ) -> None:
-        """清理指定用户与会话下的全部挂起工具确认与外部执行快照。"""
+        """摘掉本进程内存里的同会话挂起句柄（Redis 侧由 store 负责）。"""
         if user_id is None or not conversation_id:
             return
         target_user = str(user_id)
@@ -289,7 +297,32 @@ class PendingAgentScopeConfirmationRegistry:
             and (req.user_id is None or str(req.user_id) == target_user)
         ]:
             self._items.pop(request_id, None)
+
+    async def clear_conversation(
+        self,
+        user_id: str | int | None,
+        conversation_id: str | None,
+    ) -> None:
+        """清理指定用户与会话下的全部挂起工具确认与外部执行快照。"""
+        if user_id is None or not conversation_id:
+            return
+        self._purge_conversation_items(user_id, conversation_id)
         await pending_agentscope_store.clear_conversation(user_id, conversation_id)
+
+    async def begin_new_turn(
+        self,
+        user_id: str | int | None,
+        conversation_id: str | None,
+    ) -> None:
+        """新一轮用户消息开始：推进会话水位，并尽力清理上一轮的挂起快照。
+
+        清理是尽力而为（索引可能缺成员），正确性由水位保证：恢复入口会把
+        `created_at` 早于水位的快照判为上一轮残留并拒绝恢复。
+        """
+        if user_id is None or not conversation_id:
+            return
+        self._purge_conversation_items(user_id, conversation_id)
+        await pending_agentscope_store.begin_new_turn(user_id, conversation_id)
 
 
 pending_agentscope_confirmations = PendingAgentScopeConfirmationRegistry()

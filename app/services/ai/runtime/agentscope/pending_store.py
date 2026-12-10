@@ -22,6 +22,16 @@ PENDING_KEY_SUFFIX = "pending_perm"
 #: 的全库遍历（且 SCAN 未传 count，服务端默认 10，往返次数再放大到 keyspace/10）。
 #: 有了这个索引，清理只需 SMEMBERS + DEL，往返次数与 keyspace 无关。
 PENDING_INDEX_SUFFIX = "pending_ids"
+#: 会话级「新一轮开始」水位的键后缀：`conversation:{uid}:{cid}:turn_marked_at`。
+#:
+#: 清理索引是尽力而为的加速结构（升级残留、`SADD` 失败、键被淘汰时都会缺成员，
+#: 而 `SMEMBERS` 此时只返回空集合、**不会报错**，兜底 SCAN 也就不会触发）。因此
+#: 「这份快照是否已被新一轮作废」不能靠清理是否成功来保证，必须由恢复入口自己判：
+#: `created_at` 早于水位的快照一律视为上一轮残留，不再恢复。
+PENDING_TURN_MARK_SUFFIX = "turn_marked_at"
+#: 水位键 TTL。比快照 TTL 长得多（会话最后一条消息之后仍要能判定残留），
+#: 又不能永久常驻，7 天足够覆盖「用户隔天回来点旧卡片」的场景。
+PENDING_TURN_MARK_TTL_SECONDS = 7 * 24 * 60 * 60
 #: 索引不可用时兜底 SCAN 的批量大小。
 #:
 #: 不传 count 时服务端默认 10，全库遍历就变成 keyspace/10 次串行往返。实测
@@ -93,6 +103,100 @@ class PendingAgentScopeStore:
             f"{memory_service.KEY_PREFIX}:{self._user_id(user_id)}:"
             f"{conversation_id}:{PENDING_INDEX_SUFFIX}"
         )
+
+    def _turn_mark_key(
+        self,
+        user_id: str | int | None,
+        conversation_id: str | None,
+    ) -> str | None:
+        if not conversation_id:
+            return None
+        return (
+            f"{memory_service.KEY_PREFIX}:{self._user_id(user_id)}:"
+            f"{conversation_id}:{PENDING_TURN_MARK_SUFFIX}"
+        )
+
+    async def begin_new_turn(
+        self,
+        user_id: str | int | None,
+        conversation_id: str | None,
+    ) -> None:
+        """标记「这个会话开始了一轮新的用户消息」，然后尽力清理上一轮残留。
+
+        水位先写再清理：即使清理没清到（索引缺成员），恢复入口也会拿水位把旧快照
+        判掉——正确性不依赖清理是否成功。恢复轮本身不经过 `context_step`，所以不会
+        推进水位，同轮挂起的快照因此仍可恢复。
+        """
+        if user_id is None or not conversation_id:
+            return
+        from app.core.redis import get_redis
+
+        redis = await get_redis()
+        if redis:
+            mark_key = self._turn_mark_key(user_id, conversation_id)
+            if mark_key:
+                try:
+                    await redis.set(
+                        mark_key,
+                        repr(time.time()),
+                        ex=PENDING_TURN_MARK_TTL_SECONDS,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "[PendingAgentScopeStore] turn mark write failed (conv=%s): %s",
+                        conversation_id,
+                        exc,
+                    )
+        await self.clear_conversation(user_id, conversation_id)
+
+    async def is_superseded(self, snapshot: PendingAgentScopeSnapshot) -> bool:
+        """公开版作废判定：给「内存里还有同会话旧句柄」的调用方用。
+
+        `PendingAgentScopeConfirmationRegistry` 的 `pop_async`/`peek_async` 命中本进程
+        `_items` 时会直接返回内存对象、根本不落 Redis；多 worker 下水位可能是别的进程
+        推进的，那条捷径必须自己过来过一遍门禁。
+        """
+        from app.core.redis import get_redis
+
+        try:
+            redis = await get_redis()
+        except Exception as exc:
+            logger.warning(
+                "[PendingAgentScopeStore] turn mark lookup failed: %s",
+                exc,
+            )
+            return False
+        return await self._is_superseded(redis, snapshot)
+
+    async def _is_superseded(self, redis: Any, snapshot: PendingAgentScopeSnapshot) -> bool:
+        """该快照是否属于「已经被用户新消息作废的上一轮」。
+
+        水位读不到（键不存在 / TTL 已过 / Redis 异常）时一律放行：那是「无从判定」，
+        不是「确定作废」。这里刻意不兜底去 SCAN 找残留键——快照键名不含
+        conversation_id，兜底等于把每轮的 O(1) 又变回全库遍历，而正确性已经由水位
+        保证，不需要靠清理成功。
+        """
+        if redis is None:
+            return False
+        mark_key = self._turn_mark_key(snapshot.user_id, snapshot.conversation_id)
+        if not mark_key:
+            return False
+        try:
+            raw = await redis.get(mark_key)
+        except Exception as exc:
+            logger.warning(
+                "[PendingAgentScopeStore] turn mark read failed (conv=%s): %s",
+                snapshot.conversation_id,
+                exc,
+            )
+            return False
+        if not raw:
+            return False
+        try:
+            mark = float(_as_text(raw))
+        except (TypeError, ValueError):
+            return False
+        return snapshot.created_at < mark
 
     async def _discard_index_member(self, redis: Any, snapshot: PendingAgentScopeSnapshot) -> None:
         """把已消费的快照从会话索引里摘掉。
@@ -175,6 +279,17 @@ class PendingAgentScopeStore:
                         raw = raw.decode("utf-8")
                     snapshot = self._from_dict(json.loads(raw))
                     if snapshot and not snapshot.is_expired():
+                        if await self._is_superseded(redis, snapshot):
+                            # 已被用户的新消息作废：快照刚被 GETDEL 取走，直接丢弃。
+                            # 不返回、不恢复——否则会带着几分钟前的上下文再跑一轮，
+                            # 甚至放行上一轮里的工具调用。索引/清理是否成功与这里无关。
+                            logger.info(
+                                "[PendingAgentScopeStore] drop superseded snapshot "
+                                "(request=%s conv=%s)",
+                                snapshot.request_id,
+                                snapshot.conversation_id,
+                            )
+                            return None
                         await self._discard_index_member(redis, snapshot)
                         return snapshot
             except Exception as exc:
@@ -204,6 +319,9 @@ class PendingAgentScopeStore:
                         raw = raw.decode("utf-8")
                     snapshot = self._from_dict(json.loads(raw))
                     if snapshot and not snapshot.is_expired():
+                        # peek 不删（恢复流程「先校验后消费」），只把已作废的藏起来。
+                        if await self._is_superseded(redis, snapshot):
+                            return None
                         return snapshot
             except Exception as exc:
                 logger.warning("[PendingAgentScopeStore] Redis peek failed: %s", exc)
