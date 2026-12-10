@@ -18,6 +18,7 @@ import type { CanvasPanelData } from '@/types/canvas'
 import { resolveDocumentViewerMime } from '@/utils/documentPreviewFormats'
 import { resolveGeneratedPreviewPlan } from '@/utils/generatedFilePreviewPlan'
 import { readErrorDetail } from '@/utils/httpErrorDetail'
+import { decodeAxiosTextData } from '@/utils/textEncoding'
 
 type ShowToast = (message: string, type?: 'success' | 'error' | 'warning' | 'info') => void
 
@@ -33,8 +34,6 @@ export interface OpenGeneratedFileOptions {
   /** 由调用方传入的过期判定（如 useWorkspaceCanvas 的递增 previewSeq），过期后既不打开画布也不弹错误 toast。 */
   isStale?: () => boolean
 }
-
-const asString = (value: unknown) => (typeof value === 'string' ? value : String(value ?? ''))
 
 /** 复用后端 detail 文案（兼容 responseType=blob 与 transformResponse 透传的 JSON 字符串）；404 明确提示过期（token TTL 30 天） */
 export const describeGeneratedFileError = async (error: any, fallback: string): Promise<string> => {
@@ -107,16 +106,24 @@ export async function openGeneratedFileInCanvas(
       return true
     }
 
-    // 显式关闭 axios 默认 JSON.parse：防止 .json 或纯数字/布尔文本被解析为非字符串导致画布崩溃
+    // 与工作区预览同一口径：取原始字节再探测编码，而不是让浏览器按 UTF-8 硬解。
+    // 产物本身是平台写的 UTF-8，但生成工具完全可能落一份 GBK 文本进来——那时按 UTF-8
+    // 硬解出来的 U+FFFD 是不可逆的，用户一保存就把内容写坏。
+    // `transformResponse` 原样透传，防止 .json / 纯数字文本被 axios 解析成对象。
     const response = await axios.get(url, {
-      responseType: 'text',
+      responseType: 'arraybuffer',
       transformResponse: [(data: unknown) => data],
     })
     if (isStale()) return false
+    const decoded = decodeAxiosTextData(response.data)
     onOpen({
       type: plan.canvasType === 'html' ? 'html' : 'code',
       title: name,
-      content: asString(response.data),
+      // 解码结果为空时只能用原始字符串兜底；不能对 ArrayBuffer 调 String()，
+      // 否则空文件会显示成 "[object ArrayBuffer]"
+      content: decoded.text || (typeof response.data === 'string' ? response.data : ''),
+      textEncoding: decoded.encoding,
+      textDecodeLossy: decoded.lossy,
     })
     return true
   } catch (error: any) {
