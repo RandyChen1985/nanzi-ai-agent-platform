@@ -28,9 +28,12 @@
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-1.5">
               <h3 class="text-[14px] font-extrabold text-gray-900 dark:text-gray-100">{{ title }}</h3>
-              <span class="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
-                {{ activeCount }} 条生效中
-              </span>
+              <span
+                class="rounded-md px-1.5 py-0.5 text-[10px] font-bold"
+                :class="activeCount
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'"
+              >{{ activeCount ? `${activeCount} 条生效中` : '无生效链接' }}</span>
             </div>
             <p class="mt-1 truncate text-[11px] text-gray-400" :title="subtitle">{{ subtitle }}</p>
           </div>
@@ -67,13 +70,28 @@
                 @click="toggleGroup(group.key)"
               >
                 <div class="min-w-0 flex-1">
-                  <p class="truncate text-[12.5px] font-bold text-gray-800 dark:text-gray-100">
+                  <p
+                    class="truncate text-[12.5px] font-bold"
+                    :class="group.activeCount
+                      ? 'text-gray-800 dark:text-gray-100'
+                      : 'text-gray-500 dark:text-gray-400'"
+                  >
                     {{ group.fileName }}
                   </p>
                   <p class="mt-0.5 flex flex-wrap items-center gap-1 text-[10.5px] text-gray-400">
                     <span class="truncate" :title="group.relPath">{{ parentLabel(group.relPath) }}</span>
                     <span>·</span>
                     <span>{{ group.items.length }} 条</span>
+                    <!-- 状态必须写在分组头上：「N 条」不带状态时，顶部「1 条生效中」
+                         和每一组的「1 条」长得一模一样，用户对不出是哪一条。 -->
+                    <span
+                      v-if="group.activeCount"
+                      class="rounded border border-emerald-200 bg-emerald-50 px-1 py-px font-bold text-emerald-700"
+                    >生效中 {{ group.activeCount }}</span>
+                    <span
+                      v-if="group.inactiveCount"
+                      class="rounded border border-gray-200 bg-gray-50 px-1 py-px font-bold text-gray-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-400"
+                    >已失效 {{ group.inactiveCount }}</span>
                     <span
                       v-if="groupHasLive(group)"
                       class="rounded border border-blue-200 bg-blue-50 px-1 py-px font-bold text-blue-700"
@@ -158,6 +176,10 @@ interface ShareGroup {
   relPath: string
   fileName: string
   items: FileShareItem[]
+  /** 该文件有几条生效中 / 已失效的链接。分组头上直接标出来——只写「N 条」的话，
+   *  顶部写着「1 条生效中」而每一组都是「1 条」，用户根本对不出是哪一条。 */
+  activeCount: number
+  inactiveCount: number
 }
 
 const props = withDefaults(
@@ -325,24 +347,42 @@ const groups = computed<ShareGroup[]>(() => {
     const relPath = String(row.rel_path || row.file_name || '')
     let group = map.get(relPath)
     if (!group) {
-      group = { key: relPath, relPath, fileName: row.file_name || '未命名文件', items: [] }
+      group = {
+        key: relPath,
+        relPath,
+        fileName: row.file_name || '未命名文件',
+        items: [],
+        activeCount: 0,
+        inactiveCount: 0,
+      }
       map.set(relPath, group)
     }
     group.items.push(row)
   }
   return Array.from(map.values())
-    .map((group) => ({ ...group, items: sortRows(group.items) }))
-    .sort((a, b) => a.fileName.localeCompare(b.fileName, 'zh-CN'))
+    .map((group) => {
+      const items = sortRows(group.items)
+      const activeCount = items.filter((row) => row.status === 'active').length
+      return { ...group, items, activeCount, inactiveCount: items.length - activeCount }
+    })
+    .sort((a, b) => {
+      // 有生效链接的文件排前面，其余按文件名。否则顶部写着「N 条生效中」，
+      // 用户得一组组展开才找得到是哪个文件——列表一长基本等于找不到。
+      if ((a.activeCount > 0) !== (b.activeCount > 0)) return a.activeCount > 0 ? -1 : 1
+      return a.fileName.localeCompare(b.fileName, 'zh-CN')
+    })
 })
 
 const openGroupKey = ref('')
 watch(
   () => [props.open, groups.value.length] as const,
   ([open]) => {
-    // 每次打开只展开第一组：全部展开会让长清单直接失去"一眼看完"的意义。
+    // 每次打开默认展开**第一个还有生效链接**的组：顶部计数说的是「还有几条能用」，
+    // 展开一个全是过期链接的组会让人以为那就是「生效中」的那条。
     // `immediate` 是必须的：父组件用 `v-if` 控制本组件挂载（不需要时不占一个 Teleport），
     // 挂载那一刻 `open` 已经是 true，非 immediate 的 watch 不会触发，分组会全是收起的。
-    openGroupKey.value = open ? groups.value[0]?.key || '' : ''
+    const firstUsable = groups.value.find((group) => group.activeCount > 0)
+    openGroupKey.value = open ? firstUsable?.key || groups.value[0]?.key || '' : ''
   },
   { immediate: true },
 )

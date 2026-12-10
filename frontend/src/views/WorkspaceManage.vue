@@ -5663,6 +5663,17 @@ const sharedFileCount = computed(() => {
 const activeFileShareCount = computed(
   () => allShareRows.value.filter((row) => row.status === "active").length,
 )
+/**
+ * 分享过的文件数，**含只剩失效链接的**。
+ *
+ * 抽屉按文件分组会把它们都列出来，副标题要是只报「生效中的文件数」，就会出现
+ * 「1 个文件」下面列了 6 组——用户第一反应是数错了。
+ */
+const allSharedFileCount = computed(() => {
+  const keys = new Set(allShareRows.value.map((row) => String(row.rel_path || row.file_name || "")))
+  keys.delete("")
+  return keys.size
+})
 
 /** 绝对路径 → 相对本人工作区根（末尾不带 /）；不在本人工作区内时返回空串。 */
 function relPathOf(path: string): string {
@@ -5739,7 +5750,10 @@ function openFileShareDrawer(item: FsItem): void {
   shareDrawer.title = displayFileName(item.name)
   // 优先显示相对路径：绝对路径会带出服务器目录结构（`/app/data/agent_workspaces/...`），
   // 对用户没有意义，也没必要出现在界面上。
-  shareDrawer.subtitle = `${rel || displayFileName(item.name)} · ${rows.filter((row) => row.status === "active").length} 条生效中`
+  const activeRows = rows.filter((row) => row.status === "active").length
+  shareDrawer.subtitle = `${rel || displayFileName(item.name)} · ${rows.length} 条链接${
+    activeRows ? ` · ${activeRows} 条生效中` : " · 均已失效"
+  }`
 }
 
 function openAllSharesDrawer(): void {
@@ -5751,7 +5765,7 @@ function openAllSharesDrawer(): void {
   shareDrawer.grouped = true
   shareDrawer.relPath = ""
   shareDrawer.title = "已分享的文件"
-  shareDrawer.subtitle = `${sharedFileCount.value} 个文件 · ${activeFileShareCount.value} 条生效中的链接`
+  shareDrawer.subtitle = `共 ${allSharedFileCount.value} 个文件 · ${activeFileShareCount.value} 条生效中的链接（其余已失效）`
 }
 
 async function onShareDrawerCopy(row: FileShareItem, kind: "info" | "url"): Promise<void> {

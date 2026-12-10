@@ -427,3 +427,31 @@ def test_dialog_warns_when_download_off_and_format_cannot_preview():
     assert rendered.index('v-if="downloadBlockedWithoutPreview"') < rendered.index("更多设置</span>")
     assert "访客打开链接拿不到任何内容" in rendered
     assert "开启下载" in rendered, "缺少「一键重新开放下载」的修复入口"
+
+
+def test_share_drawer_marks_which_group_is_active():
+    """分组头必须标出「生效中 / 已失效」，生效的组排前面并默认展开。
+
+    真实反馈：顶部写着「1 条生效中」，下面 6 个分组每行都是「1 条」，第一个展开的
+    恰好还是全过期的——数字一模一样，用户根本不知道哪条能用。三件事缺一不可：
+    分组头带状态、有生效的组优先、默认展开第一个有生效的组。
+    """
+    drawer = _read("frontend/src/components/workspace/FileShareListDrawer.vue")
+    # 分组带状态计数
+    assert "activeCount: number" in drawer
+    assert "inactiveCount: number" in drawer
+    assert "生效中 {{ group.activeCount }}" in drawer
+    assert "已失效 {{ group.inactiveCount }}" in drawer
+    # 有生效链接的组排前面，其次按文件名
+    assert "if ((a.activeCount > 0) !== (b.activeCount > 0))" in drawer
+    # 默认展开第一个还有生效链接的组
+    assert "groups.value.find((group) => group.activeCount > 0)" in drawer
+    # 顶部计数为 0 时不能写「0 条生效中」
+    assert "activeCount ? `${activeCount} 条生效中` : '无生效链接'" in drawer
+
+    # 副标题要报全量文件数：只报生效文件数会出现「1 个文件」下面列 6 组的情形
+    page = _read("frontend/src/views/WorkspaceManage.vue")
+    assert "allSharedFileCount" in page
+    assert "其余已失效" in page
+    # 单文件抽屉同理：先报总条数，再报其中几条生效
+    assert "均已失效" in page
