@@ -1,4 +1,4 @@
-"""FlowService 本期 6 方法与 Java SDK 契约。"""
+"""FlowService 与 Java SDK 契约。"""
 
 from __future__ import annotations
 
@@ -139,6 +139,57 @@ async def test_get_todo_count_v1_json_body():
         "/api/workflow/list/paService/v1/getToDoWorkflowRequestCount"
     )
     assert recorder["json"]["access_token"] == "tok"
+
+
+@pytest.mark.asyncio
+async def test_get_processed_list_v1_json_body():
+    from app.plugins.ecology10.pojo.flow.params.FlowVo import FlowVo
+    from app.plugins.ecology10.service.FlowService import FlowService
+
+    recorder: dict = {}
+    transport = _json_transport(
+        recorder,
+        {"message": {"errcode": 0}, "data": [{"requestid": "r2", "requestname": "done"}]},
+    )
+    vo = FlowVo(
+        accessToken="tok",
+        userid="u1",
+        pageNo="1",
+        pageSize="10",
+        condition={"k": "v"},
+    )
+    result = await FlowService.getProcessedWorkflowRequestListV1(
+        vo, "https://api.eteams.cn/", {}, transport=transport
+    )
+    assert recorder["method"] == "POST"
+    assert recorder["url"].endswith(
+        "/api/workflow/list/paService/v1/getProcessedWorkflowRequestList"
+    )
+    assert recorder["json"]["access_token"] == "tok"
+    assert recorder["json"]["userid"] == "u1"
+    assert recorder["json"]["pageNo"] == "1"
+    assert recorder["json"]["pageSize"] == "10"
+    assert recorder["json"]["condition"] == {"k": "v"}
+    assert result.data[0].requestid == "r2"
+
+
+@pytest.mark.asyncio
+async def test_get_processed_count_v1_json_body():
+    from app.plugins.ecology10.pojo.flow.params.FlowVo import FlowVo
+    from app.plugins.ecology10.service.FlowService import FlowService
+
+    recorder: dict = {}
+    transport = _json_transport(recorder, {"message": {"errcode": 0}})
+    vo = FlowVo(accessToken="tok", userid="u1", pageNo="1", pageSize="10")
+    await FlowService.getProcessedWorkflowRequestCountV1(
+        vo, "https://api.eteams.cn", {}, transport=transport
+    )
+    assert recorder["method"] == "POST"
+    assert recorder["url"].endswith(
+        "/api/workflow/list/paService/v1/getProcessedWorkflowRequestCount"
+    )
+    assert recorder["json"]["access_token"] == "tok"
+    assert recorder["json"]["userid"] == "u1"
 
 
 @pytest.mark.asyncio

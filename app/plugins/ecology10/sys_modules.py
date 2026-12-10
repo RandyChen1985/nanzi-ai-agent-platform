@@ -6,6 +6,8 @@ AUTH_REFRESH_TOKEN = "auth.refresh_token"
 
 FLOW_TODO_LIST = "flow.todo_list"
 FLOW_TODO_COUNT = "flow.todo_count"
+FLOW_PROCESSED_LIST = "flow.processed_list"
+FLOW_PROCESSED_COUNT = "flow.processed_count"
 FLOW_CLASSIFY = "flow.classify"
 FLOW_GET_REQUEST = "flow.get_request"
 FLOW_GET_REQUEST_LOG = "flow.get_request_log"

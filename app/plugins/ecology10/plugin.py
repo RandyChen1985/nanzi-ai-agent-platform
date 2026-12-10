@@ -36,6 +36,18 @@ ECOLOGY10_META = PluginMeta(
         ),
         PluginCapability(
             "工作流程",
+            "已办流程列表",
+            "POST",
+            "/api/workflow/list/paService/v1/getProcessedWorkflowRequestList",
+        ),
+        PluginCapability(
+            "工作流程",
+            "已办流程数量",
+            "POST",
+            "/api/workflow/list/paService/v1/getProcessedWorkflowRequestCount",
+        ),
+        PluginCapability(
+            "工作流程",
             "获取全部工作流类型",
             "GET",
             "/workflow/v2/classify",
