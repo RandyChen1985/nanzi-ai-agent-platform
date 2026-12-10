@@ -656,10 +656,32 @@ class AgentScopeResumeHandler:
         *,
         user_info: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """工具确认/外部执行恢复前重建 AgentContext，避免 user_id 等会话信息丢失。"""
+        """工具确认/外部执行恢复前重建运行上下文，避免 user_id 等会话信息丢失。
+
+        要恢复的是**两套**身份载体，缺一不可：
+
+        * ``AgentContext``（``app/core/context.py``）：``get_myinfo``、运行时权限判定读它；
+        * ``current_user_info``（``app/utils/context.py``）：``create_skills`` /
+          ``write_skill_file`` / ``import_skill_from_sandbox``、凭据注入、用户占位符
+          这些**同步工具**只读得到它。
+
+        恢复轮是新的 HTTP 请求协程，``chat_completion_stream`` 开头发起的
+        ``current_user_info.set(user_info)`` 属于挂起前那个协程的上下文，这里不补一次
+        就永远是空。默认 ``approval_mode="ask"`` 时 ``create_skills`` 必然先挂起等确认，
+        于是「点允许 → 工具说没身份」：读 ``AgentContext`` 的 ``get_myinfo`` 在同一轮里
+        却返回正常账号，看上去像工具侧的身份校验坏了（实际是这条链路漏了）。
+
+        除身份之外，本方法在末尾还会预热三份「同步读」缓存
+        （见 :meth:`warm_sync_gate_caches`）——所以它必须在任何工具执行之前被 await。
+        """
         from app.services.ai.agent_service import _restore_published_download_urls_from_pending
 
         effective_user_info = user_info or getattr(runner, "user_info", None)
+        if effective_user_info:
+            from app.utils.context import current_user_info as _current_user_info
+
+            # 与主执行流同口径：拿不到 user_info 就不猜身份，保持「无身份」语义。
+            _current_user_info.set(effective_user_info)
         if effective_user_info and getattr(runner, "config", None) is not None:
             from app.services.ai.context_manager import AgentContextManager
 
@@ -701,12 +723,69 @@ class AgentScopeResumeHandler:
                     )
                 ),
             )
-            return
-        if hasattr(runner, "_ensure_agent_context"):
+        elif hasattr(runner, "_ensure_agent_context"):
             context = runner._ensure_agent_context()
             restored_urls = _restore_published_download_urls_from_pending(pending)
             if restored_urls:
                 context.published_download_urls = restored_urls
+
+        # 预热「同步工具只能读进程内缓存」的那几份判定数据。必须放在 `setup_context`
+        # 之后：禁用技能缓存的键含智能体作用域，键算不一致等于永远未命中。
+        if effective_user_info:
+            await cls.warm_sync_gate_caches(effective_user_info)
+
+    @classmethod
+    async def warm_sync_gate_caches(cls, user_info: Optional[Dict[str, Any]]) -> None:
+        """恢复轮起飞前补主执行流在 `chat_completion_stream` 开头做的那几次预热。
+
+        这三份数据都只被**同步**工具读到（它们没法 await 权限/ACL 查询，只能读
+        进程内缓存），不预热就会各自落在失败方向上：
+
+        * 禁用公共技能缓存（`skills.policy`）：未命中按 **fail-open** 放行 ——
+          跨进程恢复（多 worker）时等于本轮漏禁公共技能；
+        * 团队空间 ACL 快照（`fs_share_access`）：同步读 `user_info["fs_acl"]`
+          拿不到 → 团队空间文件读不出来（fail-closed，但用户看到的是「文件不存在」）；
+        * 平台技能管理权限（`platform_admin`）：未命中按 **fail-closed** 拒绝 ——
+          管理员在恢复轮里装不了 / 改不了全局技能。
+
+        三者互不影响、也都不阻断恢复：预热失败最坏是回到上面那三个既定方向。
+        """
+        if not user_info:
+            return
+
+        # 这里用 warning（主执行流用的是 debug）：恢复轮只在用户点确认时才跑，频率低，
+        # 而预热失败意味着本轮落在上面三个失败方向上，留一条可检索的告警值得这点噪音。
+        try:
+            from app.services.ai.skills.policy import prime_forbidden_skill_cache
+
+            # max_age_seconds=0：与主执行流同口径，宁可多查一次库，也不让本轮
+            # 的读判定落在「缓存未命中即放行」的窗口里。
+            await prime_forbidden_skill_cache(user_info=user_info, max_age_seconds=0)
+        except Exception:
+            logger.warning(
+                "[Resume] 恢复轮预热禁用技能缓存失败；本轮技能读判定回落 fail-open",
+                exc_info=True,
+            )
+
+        try:
+            from app.services.fs_share_access import prime_acl_snapshot
+
+            await prime_acl_snapshot(user_info)
+        except Exception:
+            logger.warning(
+                "[Resume] 恢复轮预热团队空间 ACL 快照失败；本轮读不到团队空间",
+                exc_info=True,
+            )
+
+        try:
+            from app.services.ai.skills.platform_admin import prime_platform_skill_admin
+
+            await prime_platform_skill_admin(user_info)
+        except Exception:
+            logger.warning(
+                "[Resume] 恢复轮预热平台技能管理权限失败；本轮平台技能写入按无权限处理",
+                exc_info=True,
+            )
 
     @classmethod
     async def _handoff_subagent_permission(

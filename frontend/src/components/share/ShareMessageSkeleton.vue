@@ -1,3 +1,8 @@
+<script setup lang="ts">
+// 纯展示组件：骨架屏没有任何逻辑，这里保留空 setup 是为了满足 build 级的
+// SFC 结构检查（`vue_sfc_build_check.cjs` 要求每个 .vue 都有 script 段）。
+</script>
+
 <template>
   <!--
     MessageRenderer 懒加载占位（defineAsyncComponent.loadingComponent）。

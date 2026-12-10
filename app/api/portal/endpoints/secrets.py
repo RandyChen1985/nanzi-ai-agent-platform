@@ -290,6 +290,11 @@ class BindRequest(BaseModel):
     #: 结构化凭据确实要整段给时显式置真。默认 False——把 SMTP 凭据整段注进
     #: ``smtp_password`` 几乎必然是配错了，不该让它在默认路径上发生。
     allow_whole: bool = False
+    #: 该 Header 当前的值是 ``{user.xxx}`` 上下文属性，而用户明确要改用凭据。
+    #: 置真时后端**顺手把那条表达式从服务配置里清掉**，一步完成「换来源」；
+    #: 否则会出现死锁：界面上已经清空了，但那是未保存的草稿，库里还是表达式，
+    #: 绑定接口按库里状态拒绝，用户怎么点都过不去。
+    replace_context_header: bool = False
 
 
 class UnbindRequest(BaseModel):
@@ -1516,7 +1521,10 @@ async def list_platform_credential_targets(
         props = (data or {}).get("properties") if isinstance(data, dict) else None
         return [str(key) for key in props] if isinstance(props, dict) else []
 
-    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+    from app.services.mcp.mcp_auth_policy import (
+        mcp_context_header_names,
+        resolve_mcp_auth_headers,
+    )
     from app.services.secrets.injection import mcp_arg_slots
 
     mcp_items = []
@@ -1530,8 +1538,18 @@ async def list_platform_credential_targets(
             # 解密失败不该让整页打不开；至少 Authorization 还能绑
             logger.warning("MCP 服务 %s 的认证头解析失败", server.id)
             header_names = []
+        # 值来自 {user.xxx} 的 Header 不列进候选：它和凭据绑定互斥，绑上去
+        # 运行期也是绑定覆盖表达式，表达式只剩一具永远不生效的尸体。
+        try:
+            context_header_names = {
+                str(name).casefold() for name in mcp_context_header_names(server)
+            }
+        except Exception:  # noqa: BLE001 - 解密失败时按「没有上下文头」处理
+            context_header_names = set()
         slots = ["header:Authorization"] + [
-            f"header:{name}" for name in header_names if name.lower() != "authorization"
+            f"header:{name}"
+            for name in header_names
+            if name.lower() != "authorization" and name.casefold() not in context_header_names
         ]
 
         # 参数级槽位：工具上声明了「值由凭据提供」的参数。漏掉它们的话用户在面板
@@ -2086,6 +2104,20 @@ async def create_bindings_batch(
         # 用户看到的是「说好改回模型填写了，结果还在注凭据」。
         if strategy == "none" or (strategy == "fixed" and not item.secret_id):
             strategy = "none"
+        # 互斥守卫必须在 strategy 确定**之后**：``none`` 表示「删掉这条绑定、回到模型
+        # 填写」，是走向单一来源而不是新增来源。放在前面拦，会让整张映射表因为一条
+        # 历史 header 绑定而全盘 400——用户只是想保存别的参数，却看到「不能再绑定凭据」。
+        if strategy != "none":
+            try:
+                await _reject_context_header_binding(
+                    db,
+                    consumer_type=payload.consumer_type,
+                    consumer_id=payload.consumer_id,
+                    slot=slot,
+                )
+            except HTTPException as exc:
+                errors.append({"slot": item.slot or item.name, "detail": str(exc.detail)})
+                continue
         resolved.append(
             {
                 "slot": slot,
@@ -2380,6 +2412,68 @@ async def create_bindings_batch(
     }
 
 
+async def _reject_context_header_binding(
+    db: AsyncSession,
+    *,
+    consumer_type: str,
+    consumer_id: str,
+    slot: str,
+    allow_replace: bool = False,
+) -> None:
+    """同一个 Header 只能有一个值来源：``{user.xxx}`` 注入与凭据绑定严格互斥。
+
+    界面上（MCP 服务注册弹窗）已经禁掉了这条路径，但「我的 MCP → 平台服务」
+    面板是另一套 UI，接口层不收口就还能绑上——绑完之后表达式埋在图钉下面、
+    运行期被绑定覆盖，谁看都是一条配置、谁都不知道它不生效。
+    """
+    if consumer_type != CONSUMER_MCP or not str(slot or "").startswith("header:"):
+        return
+    header_name = str(slot)[len("header:"):].strip()
+    if not header_name or header_name.casefold() == "authorization":
+        return
+
+    from sqlalchemy import select as _select
+
+    from app.models.mcp import McpServer
+    from app.services.mcp.mcp_auth_policy import mcp_context_header_names
+
+    server = (
+        await db.execute(_select(McpServer).where(McpServer.id == consumer_id))
+    ).scalar_one_or_none()
+    if server is None:
+        return
+    context_names = {
+        str(name).casefold() for name in mcp_context_header_names(server)
+    }
+    if header_name.casefold() not in context_names:
+        return
+
+    if not allow_replace:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Header {header_name} 的值配置为上下文属性自动注入（{{user.xxx}}），"
+                "不能再绑定凭据。请在值来源里选「来自凭据」由平台自动清空，"
+                "或先清空该 Header 的值再绑定。"
+            ),
+        )
+
+    # 用户明确要换来源：把表达式从服务配置里清掉（保留头名，绑定的槽位要靠它命中）。
+    # 一次请求内完成「清表达式 + 建绑定」，中间不留「两个来源并存」的脏状态。
+    from app.services.mcp.mcp_auth_policy import (
+        encrypt_mcp_auth_headers,
+        mcp_configured_headers,
+    )
+
+    headers = mcp_configured_headers(server)
+    for key in list(headers):
+        if str(key).strip().casefold() == header_name.casefold():
+            headers[key] = ""
+    server.auth_headers = encrypt_mcp_auth_headers(headers)
+    # 刻意不在这里 commit：调用方（create_binding）末尾统一提交，
+    # 「清表达式 + 建绑定」必须在同一个事务里，否则中间失败会留下半套状态。
+
+
 @router.post("/bindings", summary="把一个槽位绑到凭据上")
 async def create_binding(
     payload: BindRequest,
@@ -2399,6 +2493,13 @@ async def create_binding(
         consumer_id=payload.consumer_id,
         slot=payload.slot,
         name=payload.name,
+    )
+    await _reject_context_header_binding(
+        db,
+        consumer_type=payload.consumer_type,
+        consumer_id=payload.consumer_id,
+        slot=slot,
+        allow_replace=bool(getattr(payload, "replace_context_header", False)),
     )
 
     # 全局绑定的主体是空串（不是 NULL，唯一索引里 NULL 互不相等）。

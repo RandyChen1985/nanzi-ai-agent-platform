@@ -76,6 +76,16 @@ from app.utils.fs_access import (
     resolve_team_shorthand,
     split_team_path,
 )
+from app.utils.text_encoding import (
+    REPLACEMENT_CHAR,
+    UTF8,
+    TextEncodeError,
+    TextEncoding,
+    decode_text_bytes,
+    detect_text_encoding,
+    encode_text_with_encoding,
+    find_supported_encoding,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1204,6 +1214,77 @@ OFFICE_PREVIEW_EXTENSIONS = {
 
 MAX_WRITE_BYTES = 5 * 1024 * 1024
 
+#: 覆盖写前读原文件做编码探测的上限。文本写入本身限 5MB，这里留一倍余量让正常文件
+#: 都能读全文；超过这个体量的文件只探测头部（前端会带上自己基于全文探测的编码，
+#: 见 `FileWriteRequest.text_encoding`）。
+ORIGINAL_TEXT_SCAN_BYTES = 10 * 1024 * 1024
+
+#: 预览时探测文本编码的取样上限。64KB 足够判断 UTF-8 / GBK / UTF-16，且不必为一次
+#: 预览把几十 MB 的日志整读一遍。
+TEXT_PREVIEW_ENCODING_PROBE_BYTES = 64 * 1024
+
+#: ``TextEncoding.name`` → IANA charset，用于 ``/fs/preview`` 的 Content-Type。
+_TEXT_ENCODING_CHARSETS = {
+    "utf-8": "utf-8",
+    "utf-8-sig": "utf-8",
+    "gb18030": "gb18030",
+    "utf-16-le": "utf-16le",
+    "utf-16-be": "utf-16be",
+}
+
+
+def _encoding_detection_is_conclusive(
+    head: bytes, encoding: TextEncoding, *, truncated: bool
+) -> bool:
+    """这次探测结论是否**足以否定调用方指定的编码**。
+
+    只有「文件自身就能说明问题」时才算确定：
+
+    - 有 BOM：字节序标记是硬证据；
+    - UTF-16：NUL 密度 + 同侧分布已排除其他解释；
+    - GB18030：严格解码成功、且 UTF-8 严格解码失败，基本只有 GBK 系能解释；
+    - UTF-8：仅在**含非 ASCII 字节**且**读到了全文**时确定。全 ASCII 的内容在
+      UTF-8 / GBK 下字节完全一样，"判成 utf-8"只是名义上的；而截断读取时头部的
+      「合法 UTF-8」也可能只是巧合（后面才是真正的 GBK 字节），此时绝不能否决调用方
+      基于全文得出的结论。
+    """
+    if not head:
+        return False
+    if encoding.bom:
+        return True
+    if encoding.name in {"gb18030", "utf-16-le", "utf-16-be"}:
+        return True
+    if encoding is UTF8:
+        return (not truncated) and any(byte >= 0x80 for byte in head)
+    return True
+
+
+def _text_preview_media_type(path: str) -> str:
+    """按文件**真实**编码声明 charset。
+
+    ``FileResponse`` 看到 ``text/*`` 会自动补 ``charset=utf-8``——对 GBK 文件这是句谎话，
+    而 ``FileResponse`` 只发原始字节、不做转码：浏览器（以及任何直接打开这个预览链接的
+    地方）会照着这个声明把中文解成 U+FFFD。所以这里先探一下真实编码，再声明对应的
+    charset：GBK 文件回 ``charset=gb18030``，浏览器自己就能正确显示。
+
+    画布与只读预览弹窗并不依赖这个响应头（它们取字节自行探测），这条主要是让「直接在
+    浏览器打开预览链接」「iframe / img 之类无法自己解码的宿主」也能显示正确。
+    """
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(TEXT_PREVIEW_ENCODING_PROBE_BYTES + 1)
+    except OSError:
+        return "text/plain; charset=utf-8"
+    truncated = len(head) > TEXT_PREVIEW_ENCODING_PROBE_BYTES
+    probe = head[:TEXT_PREVIEW_ENCODING_PROBE_BYTES]
+    encoding = detect_text_encoding(probe, truncated=truncated)
+    # 前缀全是 ASCII 时探测结果没有区分力（UTF-8 / GBK 字节完全一样，却可能只覆盖了
+    # 大文件的开头）。这时宁可不声明 charset：浏览器会自己试探，而声明错了它就会照错解。
+    if encoding is UTF8 and not any(byte >= 0x80 for byte in probe):
+        return "text/plain"
+    charset = _TEXT_ENCODING_CHARSETS.get(encoding.name, "utf-8")
+    return f"text/plain; charset={charset}"
+
 
 class FileWriteRequest(BaseModel):
     path: Optional[str] = Field(
@@ -1212,12 +1293,20 @@ class FileWriteRequest(BaseModel):
     ref: Optional[str] = Field(None, description="资源标识，优先于 path")
     content: str = Field(..., description="文件文本内容")
     conversation_id: Optional[str] = Field(None, description="所属会话 ID（用于解析相对路径）")
+    text_encoding: Optional[str] = Field(
+        None,
+        description=(
+            "调用方探测到的**原文件**编码（utf-8 / utf-8-sig / gb18030 / utf-16-le / utf-16-be）。"
+            "写入一律按该编码落盘，避免把 GBK 文件悄悄转成 UTF-8；缺省时由服务端读原文件自行探测。"
+        ),
+    )
 
 
 class FileWriteResponse(BaseModel):
     path: str = Field(..., description="已写入文件的绝对路径")
     size: int = Field(..., description="写入后文件大小（字节）")
     mtime: float = Field(..., description="写入后修改时间戳")
+    encoding: Optional[str] = Field(None, description="本次实际写入使用的编码")
 
 
 class CopyToTeamSpaceRequest(BaseModel):
@@ -1537,10 +1626,15 @@ async def preview_file(
             media_type=IMAGE_MEDIA_TYPES.get(ext, "application/octet-stream"),
         )
     if _is_previewable_text_file(safe_path):
-        return FileResponse(
-            safe_path,
-            media_type="text/plain; charset=utf-8",
-        )
+        # 声明**真实**编码而不是写死 utf-8：文件可能是 GBK（Windows 中文 Excel 另存的
+        # CSV）或带 BOM 的 UTF-16，而 FileResponse 是原样发送字节、不做转码。写死
+        # charset=utf-8 等于对客户端说谎——浏览器会照它把中文解成 U+FFFD，且不可逆。
+        # 画布 / 只读预览弹窗另外还会取字节自行探测（frontend/src/utils/textEncoding.ts），
+        # 这里主要是让「直接打开预览链接」的宿主也能正确显示。
+        media_type = await run_in_threadpool(_text_preview_media_type, safe_path)
+        # 必须用 headers 显式钉住 content-type：Starlette 对 `text/*` 会自动补上
+        # `; charset=utf-8`，那正是本函数要避免的「对 GBK 文件说谎」。
+        return FileResponse(safe_path, media_type=media_type, headers={"content-type": media_type})
     if ext == ".pdf":
         return FileResponse(safe_path, media_type="application/pdf")
     if ext in OFFICE_PREVIEW_EXTENSIONS:
@@ -1615,7 +1709,92 @@ async def write_file(
     if not _is_previewable_text_file(writable_path):
         raise HTTPException(status_code=400, detail="不支持写入该类型的文件。")
 
-    encoded = body.content.encode("utf-8")
+    requested_encoding: Optional[TextEncoding] = None
+    if body.text_encoding:
+        requested_encoding = find_supported_encoding(body.text_encoding)
+        if requested_encoding is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"不支持的目标编码: {body.text_encoding}",
+            )
+
+    # 覆盖写必须**沿用原文件编码**：用户从 Windows 传来的 GBK CSV，编辑保存后若被悄悄
+    # 写成 UTF-8，他下载回去用 Excel 双击打开又是一片乱码（Excel 只认 BOM）。
+    # 同时这里顺带拿到原文，用于下面那条 fail-closed 检查。
+    def _read_original_text_sync() -> tuple[str, TextEncoding, bytes, bool, bool]:
+        with open(writable_path, "rb") as handle:
+            head = handle.read(ORIGINAL_TEXT_SCAN_BYTES + 1)
+        truncated = len(head) > ORIGINAL_TEXT_SCAN_BYTES
+        head = head[:ORIGINAL_TEXT_SCAN_BYTES]
+        text, encoding, lossy = decode_text_bytes(head, truncated=truncated)
+        return text, encoding, head, lossy, truncated
+
+    try:
+        (
+            original_text,
+            detected_encoding,
+            original_head,
+            original_lossy,
+            original_truncated,
+        ) = await run_in_threadpool(_read_original_text_sync)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"读取原文件失败: {exc}") from exc
+
+    # 调用方（画布）是基于**全文**探测的，比这里的头部探测准（头部恰好全是 ASCII 的
+    # GBK 文件只有全文能判准），所以默认采信它；缺省才用服务端探测结果。
+    target_encoding = requested_encoding or detected_encoding
+    if requested_encoding is not None:
+        if requested_encoding.name == detected_encoding.name:
+            # 同一个编码也要用探测结果：它带着「原文有没有 BOM」这一事实。用调用方那个
+            # 「标准形态」会把原文没有的 BOM 写进去（无 BOM 的 UTF-16 尤其明显），
+            # 也会把原文有的 BOM 弄丢（Excel 认出 UTF-8 靠的就是它）。
+            target_encoding = detected_encoding
+        elif _encoding_detection_is_conclusive(
+            original_head, detected_encoding, truncated=original_truncated
+        ):
+            # 原文件字节能**确定**判出另一种编码：不能任由调用方指定的编码覆盖它。
+            # 画布侧的状态是组件级 ref，切换面板 / CSV 加载失败时可能残留上一个文件的值。
+            target_encoding = detected_encoding
+            logger.info(
+                "[fs/write] 调用方指定编码 %s 与原文件实际编码 %s 不一致，按原文件编码写入: %s",
+                requested_encoding.name,
+                detected_encoding.name,
+                writable_path,
+            )
+
+    # Fail-closed（一）：原文件自身就不是该编码的合法文本（严格解码失败 / 疑似二进制）。
+    # 这种文件一旦被覆盖写，原字节就彻底没了；而且「原文含 U+FFFD」会让下面那条
+    # 「新内容含 U+FFFD 而原文不含」的比较失效——BOM + GBK 正文正是这种情形：
+    # 文件写着 UTF-8 BOM，正文其实是 GBK，两端的容错解码都会产出 U+FFFD。
+    # 编辑它没有意义（用户看到的就是乱码），直接拒绝，让用户重新上传正确编码的文件。
+    if original_lossy:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "已拒绝写入：原文件的内容无法按其编码完整解码（或疑似二进制），"
+                "继续编辑只会覆盖掉原始字节。"
+                "请在本地用正确的编码另存为 UTF-8 后重新上传（含 CP936 单字节 € 等特殊字符的"
+                "文件属于此类），或先在文件浏览器中删除它再上传新版本。"
+            ),
+        )
+
+    # Fail-closed（二）：U+FFFD 是「我不知道这里原本是什么」的替换字符，不是原始字节。
+    # 原文件没有、提交内容却有，说明前端拿到的是解码失败的乱码——写回去就永久丢掉原文
+    # （私有工作区没有 `.versions` 可回滚）。宁可报错，也不要留下不可恢复的损坏。
+    if REPLACEMENT_CHAR in body.content and REPLACEMENT_CHAR not in original_text:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "已拒绝写入：提交内容中含无法还原的乱码字符（U+FFFD），而原文件里没有。"
+                f"原文件编码为 {detected_encoding.name}，继续保存会把原文永久覆盖。"
+                "请刷新预览后重试；若文件确实不是 UTF-8，请确认预览已正确解码后再编辑。"
+            ),
+        )
+
+    try:
+        encoded = encode_text_with_encoding(body.content, target_encoding)
+    except TextEncodeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if len(encoded) > MAX_WRITE_BYTES:
         raise HTTPException(status_code=400, detail="文件内容过大，超过写入上限。")
 
@@ -1635,8 +1814,10 @@ async def write_file(
             ) from exc
 
     def _write_text_sync() -> os.stat_result:
-        with open(writable_path, "w", encoding="utf-8", newline="") as handle:
-            handle.write(body.content)
+        # 二进制写：编码已经在上面决定（可能是 GBK / 带 BOM），文本模式会把 \n 按平台
+        # 改写，还会按 UTF-8 重新编码一次
+        with open(writable_path, "wb") as handle:
+            handle.write(encoded)
         return os.stat(writable_path)
 
     try:
@@ -1650,6 +1831,7 @@ async def write_file(
             path=writable_path,
             size=stat.st_size,
             mtime=stat.st_mtime,
+            encoding=target_encoding.name,
         )
     )
 

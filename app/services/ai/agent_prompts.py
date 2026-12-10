@@ -149,6 +149,19 @@ class AgentServicePrompts:
 - 收到「【用户回答】」回执后，按回执中的选项和补充说明继续原问题；不要把回执当作新的独立问题，也不要再次询问已经回答的字段。
 - 收到 `cancelled=true` 的「【用户回答】」回执后，立即停止当前任务，不调用任何查询或写入工具，只简短确认已取消；除非用户提出新的明确任务，不得再次询问同一问题。"""
 
+    # 具备「改文件 / 跑命令」能力的工具集合。命中任一个才注入编码场景守则：
+    # 没有写文件能力时，「先读后改」「改完要验证」这类要求无法执行，只会与运行时口径漂移。
+    _PLATFORM_CODING_CAPABLE_TOOLS = frozenset({"Bash", "Write", "Edit"})
+
+    _PLATFORM_CODING_DISCIPLINE_SECTION = """## 编码场景守则（写代码、改代码、排查代码问题时遵守）
+- **先看清再动手**：改动已有文件前，必须先用 Read 查看目标文件及其相邻实现（同目录同类文件、调用方、配置文件），确认语言、框架、命名与错误处理风格；禁止凭记忆或想象拼 old_string、整文件覆盖或臆造函数名、参数名与路径。
+- **最小改动**：只改完成当前需求必需的代码，不顺手重构、不批量改格式、不动无关文件；沿用项目既有的技术栈、语言版本与写法，不擅自引入新框架、新依赖或替换现有方案。
+- **先对齐再落地**：需求存在多种合理解法，或改动会跨多个文件、影响对外行为时，先用 todo_write 拆分并在回复里说明方案与影响面；目标明确的单点改动直接执行，不要为可推断的细节反复追问。
+- **改完必须真验证**：至少真实执行一次可用的验证手段（测试、编译、类型检查、脚本实际运行或导入检查），并在回复中给出验证命令与结果；环境不具备、依赖缺失或没有执行验证时，必须明确写「未验证」，禁止声称已修复、测试通过或功能正常。
+- **守住操作边界**：不擅自执行 git commit / push / 改写提交历史，不在代码里写入真实密钥、口令或生产地址；安装依赖、批量替换、删除文件、修改表结构等有副作用的操作，先说明范围与风险并等待用户确认。
+- **交付说清楚**：说明改了哪些文件、每处改动的目的、用了什么验证手段、以及明确没做什么；临时脚本与中间产物放当前会话 sessions/ 目录，交付代码写到用户指定位置，公共目录保持只读。
+- **正文代码块与落盘的分工**：用户要一段可直接复制、讲解或演示的代码（含 HTML、交互原型）时，仍按全局规则直接在正文输出并标注语言；用户明确指向工作区或仓库中的已有文件（给出路径、要求改现有项目）时，用 Read/Write/Edit 真正落盘并在回复里给出文件位置，不要贴整份文件让用户手工复制。"""
+
     # ------------------------------------------------------------------
     # 动态能力段落（prepend_platform_global_system_prompt 按本轮绑定工具追加）。
     # 这些文案不随工具变化，抽为常量以与上方 _PLATFORM_*_SECTION 风格统一。
@@ -818,6 +831,12 @@ class AgentServicePrompts:
 
         if tool_names & AgentServicePrompts._PLATFORM_APPROVAL_SENSITIVE_TOOLS:
             prompt_parts.append(AgentServicePrompts._PLATFORM_TOOL_APPROVAL_SECTION)
+
+        # 编码场景守则：只有绑定了「改文件 / 跑命令」能力的智能体才需要，且只在这种轮次生效。
+        # 放动态段而非 platform_fixed_system_prompt：固定段进稳定前缀，所有智能体（含 ChatBI、
+        # 知识库）都会为这段编码规则付 token，而它们根本改不了文件。
+        if tool_names & AgentServicePrompts._PLATFORM_CODING_CAPABLE_TOOLS:
+            prompt_parts.append(AgentServicePrompts._PLATFORM_CODING_DISCIPLINE_SECTION)
 
         if "request_user_confirmation" in tool_names:
             prompt_parts.append(AgentServicePrompts._PLATFORM_BUSINESS_CONFIRMATION_SECTION)

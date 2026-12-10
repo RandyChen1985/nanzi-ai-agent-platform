@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import smtplib
 import socket
 import ssl
@@ -37,6 +38,8 @@ from app.services.mcp.transport_security import (
 )
 from app.services.mcp.user_context_assertion import verify_user_assertion
 
+
+logger = logging.getLogger(__name__)
 
 ECHO_SERVER_ID = str(uuid.uuid5(uuid.NAMESPACE_URL, "nanzi:mcp:echo"))
 ECHO_SERVER_NAME = "NanZi Echo 测试 MCP"
@@ -258,6 +261,46 @@ def build_echo_diagnostics(
         "request_id_received": request_id_received,
         "processing_log": processing_log,
     }
+
+    # 服务上配置的「其他 Header」逐个报告**实际是否收到**。
+    # curl 片段只能展示「应该发什么」，这里展示「真的到了什么」——用户核对
+    # 「我配的 X-Tenant 到底发没发」时，这是最直接的证据。
+    # 只列头名与是否收到，不回显值（值可能是密钥）。
+    custom_headers: list[dict[str, Any]] = []
+    try:
+        from app.services.mcp.mcp_auth_policy import (
+            mcp_configured_headers,
+            mcp_context_header_names,
+        )
+
+        context_names = {
+            str(name).casefold() for name in mcp_context_header_names(server)
+        }
+        for header_name in mcp_configured_headers(server):
+            if str(header_name).strip().casefold() == "authorization":
+                continue
+            value = _get_header(headers, header_name)
+            custom_headers.append(
+                {
+                    "name": str(header_name),
+                    # received 判「有没有到」，而不是「值非空」：空值头也是发出去了，
+                    # 用 strip() 判会把它报成「未收到」，反而误导排查方向。
+                    "received": value is not None,
+                    "value_empty": value is not None and str(value).strip() == "",
+                    "from_user_context": str(header_name).casefold() in context_names,
+                }
+            )
+    except Exception:  # noqa: BLE001 - 诊断信息不能把 Echo 本身弄挂
+        logger.warning("[Echo] 解析自定义 Header 配置失败", exc_info=True)
+
+    diagnostics["custom_headers"] = custom_headers
+    if custom_headers:
+        got = [item["name"] for item in custom_headers if item["received"]]
+        missed = [item["name"] for item in custom_headers if not item["received"]]
+        if got:
+            processing_log.append("已收到自定义 Header：" + "、".join(got))
+        if missed:
+            processing_log.append("未收到自定义 Header：" + "、".join(missed))
     if assertion:
         processing_log.append(f"已收到 {assertion_header} 请求头")
         diagnostics.update(

@@ -2,6 +2,8 @@ import axios from '@/utils/axios'
 import { copyToClipboard } from './clipboard'
 import { buildWorkspaceDownloadUrl } from './workspaceDownloadUrl'
 import { readErrorDetail } from './httpErrorDetail'
+import { decodeAxiosTextData } from './textEncoding'
+import type { WorkspaceTextEncoding } from './textEncoding'
 import type { CanvasPanelData, WorkspaceCanvasType } from '@/types/canvas'
 import {
   IMAGE_EXTENSIONS,
@@ -317,19 +319,24 @@ export async function openWorkspaceFileInCanvas(options: OpenWorkspacePreviewOpt
       return
     }
 
-    // 显式关闭 axios 默认的 JSON.parse（transformResponse 原样透传），防止 .json 或纯数字/布尔文本被解析为非字符串导致画布崩溃
-    const resText = await axios
-      .get(resolvedUrl, { responseType: 'text', transformResponse: [(data) => data] })
-      .then((res) => (typeof res.data === 'string' ? res.data : String(res.data ?? '')))
+    // 取**原始字节**再自行解码：`responseType: 'text'` 是让浏览器按 UTF-8 解，GBK 的中文
+    // 会变成一串 U+FFFD（不可逆），用户再一保存就把原文写坏了。判码见 `./textEncoding`。
+    // `transformResponse` 原样透传，防止 .json / 纯数字文本被 axios 解析成对象。
+    const decoded = await axios
+      .get(resolvedUrl, { responseType: 'arraybuffer', transformResponse: [(data) => data] })
+      .then((res) => decodeAxiosTextData(res.data))
     if (isStale()) return
     replaceActiveBlobUrl('')
     const scriptLanguage = resolveWorkspaceScriptLanguage(name)
     emitOpen({
       type: payload.type,
       title: payload.title,
-      content: resText,
+      content: decoded.text,
       langName: scriptLanguage || undefined,
       runnable: !!scriptLanguage,
+      // 带上原文件编码：保存时按它写回，GBK 文件不会被悄悄转成 UTF-8
+      textEncoding: decoded.encoding,
+      textDecodeLossy: decoded.lossy,
     })
   } catch (err: any) {
     if (isStale()) return
@@ -403,6 +410,14 @@ export async function saveWorkspaceFileContent(options: {
   path: string
   content: string
   conversationId?: string | null
+  /**
+   * 原文件编码（来自预览时的探测结果）。
+   *
+   * 必须回传：后端按它落盘，GBK 文件保存后仍是 GBK。不回传的话后端只能读原文件头部
+   * 自行探测，头部恰好全是 ASCII 时会把 GBK 文件写成 UTF-8——用户下载回去用 Excel
+   * 打开又是一片乱码。
+   */
+  textEncoding?: WorkspaceTextEncoding | null
 }) {
   const payload: Record<string, string> = {
     path: options.path,
@@ -410,6 +425,9 @@ export async function saveWorkspaceFileContent(options: {
   }
   if (options.conversationId) {
     payload.conversation_id = options.conversationId
+  }
+  if (options.textEncoding) {
+    payload.text_encoding = options.textEncoding
   }
   return axios.put('/api/v1/chat/fs/write', payload)
 }

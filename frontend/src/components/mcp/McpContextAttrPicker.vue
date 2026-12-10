@@ -25,19 +25,36 @@ const props = withDefaults(defineProps<{
   /** 外部汇总好的 extra_data 扩展字段；缺省时自动从当前登录用户兜底 */
   extraVariables?: UserVariable[]
   disabled?: boolean
+  /**
+   * `select`：整个值就是一个属性占位符，选中直接覆盖 modelValue（MCP 工具参数用）；
+   * `insert`：值里还能有固定文本（`nanzi:{user.id}`），选中时只抛 `insert` 事件，
+   * 由调用方插到光标处（MCP 服务出站 Header 用）。
+   */
+  mode?: 'select' | 'insert'
+  /** insert 模式下不渲染触发器按钮：调用方用 `default-open` 挂在菜单里，浮层自己定位。 */
+  hideTrigger?: boolean
+  /** 挂载即展开（配合 hideTrigger，用于从下拉菜单打开）。 */
+  defaultOpen?: boolean
 }>(), {
   modelValue: '',
   paramType: '',
   extraVariables: () => [],
   disabled: false,
+  mode: 'select',
+  hideTrigger: false,
+  defaultOpen: false,
 })
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: string): void
+  (e: 'insert', value: string): void
+  (e: 'close'): void
 }>()
 
 const { userInfo, refreshUser } = useUser()
 const triggerRef = ref<HTMLElement | null>(null)
+/** hideTrigger 时没有按钮可做锚点，退回用组件根节点定位（它就在值区那个位置）。 */
+const rootRef = ref<HTMLElement | null>(null)
 const dropdownRef = ref<HTMLElement | null>(null)
 const searchInputRef = ref<HTMLInputElement | null>(null)
 
@@ -145,8 +162,21 @@ function valueOfVariable(expr: string): string | null {
   return typeof val === 'object' ? JSON.stringify(val) : String(val)
 }
 
+/** 浮层锚点：有触发器就用它；hideTrigger 时根节点是 display:contents（无尺寸），
+ *  退回它的父容器——那正是值区所在的位置。 */
+function resolveAnchor(): HTMLElement | null {
+  if (triggerRef.value) return triggerRef.value
+  const root = rootRef.value
+  if (!root) return null
+  if (props.hideTrigger) {
+    const parent = root.parentElement
+    if (parent instanceof HTMLElement) return parent
+  }
+  return root
+}
+
 function updatePosition() {
-  const el = triggerRef.value
+  const el = resolveAnchor()
   if (!el) return
   const rect = el.getBoundingClientRect()
   const dropdownWidth = Math.max(300, Math.min(340, rect.width + 60))
@@ -160,10 +190,16 @@ function updatePosition() {
   menuPos.value = { top, left, width: dropdownWidth }
 }
 
+function closeMenu() {
+  if (!open.value) return
+  open.value = false
+  emit('close')
+}
+
 function toggleMenu() {
   if (props.disabled) return
   if (open.value) {
-    open.value = false
+    closeMenu()
     return
   }
   refreshUser()
@@ -177,8 +213,12 @@ function toggleMenu() {
 }
 
 function selectVariable(expr: string) {
-  emit('update:modelValue', expr)
-  open.value = false
+  if (props.mode === 'insert') {
+    emit('insert', expr)
+  } else {
+    emit('update:modelValue', expr)
+  }
+  closeMenu()
 }
 
 function onDocumentClick(event: MouseEvent) {
@@ -186,11 +226,11 @@ function onDocumentClick(event: MouseEvent) {
   const target = event.target as Node | null
   if (
     target &&
-    (triggerRef.value?.contains(target) || dropdownRef.value?.contains(target))
+    (triggerRef.value?.contains(target) || rootRef.value?.contains(target) || dropdownRef.value?.contains(target))
   ) {
     return
   }
-  open.value = false
+  closeMenu()
 }
 
 function onWindowReposition() {
@@ -200,11 +240,20 @@ function onWindowReposition() {
 function onKeydown(event: KeyboardEvent) {
   if (open.value && event.key === 'Escape') {
     event.stopPropagation()
-    open.value = false
+    closeMenu()
   }
 }
 
 onMounted(() => {
+  if (props.defaultOpen && !props.disabled) {
+    refreshUser()
+    search.value = ''
+    open.value = true
+    void nextTick(() => {
+      updatePosition()
+      searchInputRef.value?.focus()
+    })
+  }
   document.addEventListener('click', onDocumentClick, true)
   window.addEventListener('resize', onWindowReposition)
   window.addEventListener('scroll', onWindowReposition, true)
@@ -220,7 +269,28 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex min-w-0 flex-1 flex-col items-start">
+  <div
+    ref="rootRef"
+    :class="mode === 'insert' && hideTrigger ? 'contents' : (mode === 'insert' ? 'relative flex items-center' : 'flex min-w-0 flex-1 flex-col items-start')"
+  >
+    <!-- insert 模式：紧凑的 {} 触发按钮。值由调用方自己维护（可能含固定文本），
+         选中属性只抛 insert 事件，插到光标处。 -->
+    <button
+      v-if="mode === 'insert' && !hideTrigger"
+      ref="triggerRef"
+      type="button"
+      :disabled="disabled"
+      :title="disabled ? '该 Header 已由凭据提供，与上下文属性互斥' : '插入上下文属性'"
+      class="inline-flex h-8 shrink-0 items-center justify-center rounded-md border border-sky-300 bg-white px-2 font-mono text-[11px] font-bold text-sky-700 shadow-sm transition-colors hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50"
+      @click.stop="toggleMenu"
+    >
+      {{ '{ }' }}
+    </button>
+
+    <!-- `v-else-if` 而不是 `v-else`：insert + hideTrigger 时上面那个 v-if 为假，
+         用 v-else 会落进这里、把 select 的「选择上下文属性…」触发器画进行内，
+         从下拉菜单打开时就变成行里多出一个下拉框。 -->
+    <template v-else-if="mode !== 'insert'">
     <button
       ref="triggerRef"
       type="button"
@@ -266,6 +336,7 @@ onBeforeUnmount(() => {
       </span>
     </div>
     <span v-else class="mt-1 text-[10px] text-gray-400">请选择一个用户上下文属性</span>
+    </template>
 
     <Teleport to="body">
       <div
@@ -285,7 +356,7 @@ onBeforeUnmount(() => {
             <input
               ref="searchInputRef"
               v-model="search"
-              type="text"
+              type="search"
               placeholder="搜索属性名或变量（如 email / dept）…"
               class="h-7 w-full rounded-md border border-gray-300 bg-white pl-7 pr-2 text-xs text-gray-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
             />

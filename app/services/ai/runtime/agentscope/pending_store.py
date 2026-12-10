@@ -14,6 +14,25 @@ logger = logging.getLogger(__name__)
 
 PENDING_CONFIRMATION_TTL_SECONDS = 600
 PENDING_KEY_SUFFIX = "pending_perm"
+#: 会话级索引 SET 的键后缀：`conversation:{uid}:{cid}:pending_ids`。
+#:
+#: 仅靠快照键 `conversation:{uid}:pending:{request_id}` 无法反查「某个会话有哪些
+#: 挂起快照」——键名里没有 conversation_id，清一个会话就得 SCAN 全库再逐个 GET
+#: 比对。`context_step` 每轮普通对话都会清理一次，等于每轮付一次 O(keyspace)
+#: 的全库遍历（且 SCAN 未传 count，服务端默认 10，往返次数再放大到 keyspace/10）。
+#: 有了这个索引，清理只需 SMEMBERS + DEL，往返次数与 keyspace 无关。
+PENDING_INDEX_SUFFIX = "pending_ids"
+#: 索引不可用时兜底 SCAN 的批量大小。
+#:
+#: 不传 count 时服务端默认 10，全库遍历就变成 keyspace/10 次串行往返。实测
+#: 20 万键下 redis-py 单次空扫 3.07s，改成 count=500 后降到几十毫秒。
+PENDING_CLEANUP_SCAN_COUNT = 500
+
+
+def _as_text(value: Any) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="ignore")
+    return str(value)
 
 
 @dataclass
@@ -62,6 +81,37 @@ class PendingAgentScopeStore:
             f"pending:{request_id}"
         )
 
+    def _index_key(
+        self,
+        user_id: str | int | None,
+        conversation_id: str | None,
+    ) -> str | None:
+        """会话级索引键；没有 conversation_id 的快照不进索引（也无从按会话清理）。"""
+        if not conversation_id:
+            return None
+        return (
+            f"{memory_service.KEY_PREFIX}:{self._user_id(user_id)}:"
+            f"{conversation_id}:{PENDING_INDEX_SUFFIX}"
+        )
+
+    async def _discard_index_member(self, redis: Any, snapshot: PendingAgentScopeSnapshot) -> None:
+        """把已消费的快照从会话索引里摘掉。
+
+        必须自成 try：调用方（pop）已经用 GETDEL 把快照取走了，这里若把异常抛上去
+        会落进外层 `except` 的「Redis 失败 → 回退内存查表」分支，结果是快照被删了
+        却返回 None，确认结果凭空丢失。
+        """
+        try:
+            index_key = self._index_key(snapshot.user_id, snapshot.conversation_id)
+            if index_key:
+                await redis.srem(index_key, snapshot.request_id)
+        except Exception as exc:
+            logger.warning(
+                "[PendingAgentScopeStore] index cleanup skipped (request=%s): %s",
+                snapshot.request_id,
+                exc,
+            )
+
     def _user_matches(
         self,
         snapshot: PendingAgentScopeSnapshot,
@@ -87,6 +137,24 @@ class PendingAgentScopeStore:
             except Exception as exc:
                 logger.warning("[PendingAgentScopeStore] Redis save failed: %s", exc)
                 self._memory_fallback[snapshot.request_id] = snapshot
+                return snapshot
+            # 索引写在快照落盘之后、且自成 try：索引只是清理用的加速结构，
+            # 写失败最多让这个会话的清理退化成 SCAN 兜底（或等 TTL 自愈），
+            # 绝不能因此把快照再塞一份到内存兜底表里（那样 pop 会拿到两份状态）。
+            #
+            # 索引与快照同 TTL：索引只会比成员更晚过期，清理时多删一个不存在的键
+            # 没有副作用，因此不需要额外的一致性维护。
+            index_key = self._index_key(snapshot.user_id, snapshot.conversation_id)
+            if index_key:
+                try:
+                    await redis.sadd(index_key, snapshot.request_id)
+                    await redis.expire(index_key, PENDING_CONFIRMATION_TTL_SECONDS)
+                except Exception as exc:
+                    logger.warning(
+                        "[PendingAgentScopeStore] index write skipped (request=%s): %s",
+                        snapshot.request_id,
+                        exc,
+                    )
         else:
             self._memory_fallback[snapshot.request_id] = snapshot
         return snapshot
@@ -107,6 +175,7 @@ class PendingAgentScopeStore:
                         raw = raw.decode("utf-8")
                     snapshot = self._from_dict(json.loads(raw))
                     if snapshot and not snapshot.is_expired():
+                        await self._discard_index_member(redis, snapshot)
                         return snapshot
             except Exception as exc:
                 logger.warning("[PendingAgentScopeStore] Redis pop failed: %s", exc)
@@ -169,7 +238,17 @@ class PendingAgentScopeStore:
         user_id: str | int | None,
         conversation_id: str | None,
     ) -> None:
-        """按用户与会话清理过期的挂起恢复快照，避免历史删改/截断后残留。"""
+        """按用户与会话清理过期的挂起恢复快照，避免历史删改/截断后残留。
+
+        `context_step` **每轮普通对话**都会调用本方法（防旧快照里的 AgentState 在
+        新轮次收尾时写回、以及 TTL 内旧 request_id 还能把上一轮恢复出来），所以它
+        必须是 O(1) 量级：按会话索引 SET 取出 request_id 直接删，往返次数与 Redis
+        keyspace 无关。旧实现是 `SCAN MATCH conversation:{uid}:pending:*` 全库遍历，
+        keyspace 十万级时单次空扫要上万次往返，直接压在本轮首 token 之前。
+
+        索引只覆盖本版本之后注册的快照；更早的残留键 TTL 仅 10 分钟，会自动过期，
+        不需要为它们付一次全库扫描。
+        """
         if user_id is None or not conversation_id:
             return
         target_conv = str(conversation_id)
@@ -190,10 +269,47 @@ class PendingAgentScopeStore:
             normalized_user = self._user_id(user_id)
         except ValueError:
             return
+        index_key = self._index_key(user_id, target_conv)
+        if not index_key:
+            return
+        try:
+            members = await redis.smembers(index_key)
+        except Exception as exc:
+            # 索引读不出来（Redis 抖动 / 索引键被淘汰）时不能就地放弃：旧语义是
+            # 「这个会话的挂起快照一定清干净」，漏清的后果是新轮次状态被旧快照覆盖。
+            logger.warning(
+                "[PendingAgentScopeStore] index read failed (conv=%s), falling back to SCAN: %s",
+                target_conv,
+                exc,
+            )
+            await self._scan_and_delete_conversation(redis, normalized_user, target_conv)
+            return
+        keys_to_delete = [
+            self._key(user_id, _as_text(member)) for member in (members or ())
+        ]
+        keys_to_delete.append(index_key)
+        try:
+            await redis.delete(*keys_to_delete)
+        except Exception as exc:
+            logger.warning(
+                "[PendingAgentScopeStore] clear_conversation failed (conv=%s): %s",
+                target_conv,
+                exc,
+            )
+
+    async def _scan_and_delete_conversation(
+        self,
+        redis: Any,
+        normalized_user: str,
+        target_conv: str,
+    ) -> None:
+        """降级路径：索引不可用时才扫 keyspace，且必须带 count 批量。"""
         pattern = f"{memory_service.KEY_PREFIX}:{normalized_user}:pending:*"
         try:
             keys_to_delete: list[Any] = []
-            async for key in redis.scan_iter(match=pattern):
+            async for key in redis.scan_iter(
+                match=pattern, count=PENDING_CLEANUP_SCAN_COUNT
+            ):
                 raw = await redis.get(key)
                 if not raw:
                     continue
@@ -206,7 +322,7 @@ class PendingAgentScopeStore:
                 await redis.delete(*keys_to_delete)
         except Exception as exc:
             logger.warning(
-                "[PendingAgentScopeStore] clear_conversation failed (conv=%s): %s",
+                "[PendingAgentScopeStore] clear_conversation fallback failed (conv=%s): %s",
                 target_conv,
                 exc,
             )

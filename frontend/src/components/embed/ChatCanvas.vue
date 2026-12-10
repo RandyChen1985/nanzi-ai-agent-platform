@@ -27,6 +27,8 @@ import { extractArtifactId } from '@/utils/generatedArtifact';
 import { buildArtifactDownloadUrl } from '@/utils/generatedFilePreviewPlan';
 import { copyToClipboard } from '@/utils/clipboard';
 import { highlightCsvCell } from '@/utils/csvHighlight';
+import { decodeTextBytes, describeTextEncoding, isLegacyTextEncoding } from '@/utils/textEncoding';
+import type { WorkspaceTextEncoding } from '@/utils/textEncoding';
 import { useCodeExecution } from '@/composables/chat/useCodeExecution';
 import DocumentViewer from '@/components/embed/DocumentViewer.vue';
 import type { CanvasPanelData } from '@/types/canvas';
@@ -258,10 +260,63 @@ const downloadFile = () => {
   URL.revokeObjectURL(url);
 };
 
+/**
+ * 当前预览文件的**原文件编码**与「解码是否发生过不可逆替换」。
+ *
+ * 前者决定保存时按什么编码写回（GBK 文件不能悄悄变 UTF-8）；后者为真说明原始字节
+ * 已经丢了，任何写回都只会把乱码固化进文件，所以直接禁用保存按钮。
+ * 两条都来自 `@/utils/textEncoding` 的探测，而不是响应头里的声明。
+ */
+const previewTextEncoding = ref<WorkspaceTextEncoding>('utf-8');
+const previewDecodeLossy = ref(false);
+
 // 使用 hljs 进行代码渲染（带行号）
 const canSaveWorkspaceFile = computed(() => {
   if (!effectiveSourcePath.value) return false;
+  // 解码时已经丢过字节（U+FFFD / 疑似二进制）：任何写回都只会把乱码固化进文件
+  if (previewDecodeLossy.value) return false;
+  // CSV 的正文是异步从 blob 里取出来的（`loadCSVData`）。还在加载或加载失败时，
+  // `editorContent` 是空的、编码也还是上一个文件的值——此时放行保存，等于用空内容
+  // 或错编码覆盖原文件。宁可让用户先看到失败提示。
+  if (props.data?.type === 'csv' && (csvLoading.value || !!csvError.value)) return false;
   return canWriteWorkspaceFile(effectiveSourcePath.value);
+});
+
+/**
+ * 会展示编码提示条的画布类型（可编辑的文本类）。
+ *
+ * 刻意不含 `compare`：对比视图没有单一 sourcePath、也不提供保存，提示里那句
+ * 「保存时会保留原编码写入」对它来说是句空话，会让用户到处找保存按钮。
+ */
+const TEXT_ENCODING_NOTICE_TYPES: ReadonlySet<string> = new Set(['code', 'csv', 'html'])
+
+/**
+ * 编码提示条：非 UTF-8 文件必须让用户知道「现在看到的是转码后的样子」。
+ *
+ * 不提示的话，用户会以为文件本身坏了；而提示里带上「保存会保留原编码」，
+ * 才能让他放心改动。
+ */
+const textEncodingNotice = computed<{ tone: 'error' | 'warning'; text: string } | null>(() => {
+  // 只对文本类面板生效：从 GBK 文件切到图片/PDF 时，previewTextEncoding 会残留旧值
+  if (!TEXT_ENCODING_NOTICE_TYPES.has(props.data?.type || '')) return null
+  if (previewDecodeLossy.value) {
+    return {
+      tone: 'error',
+      text: '该文件的文本编码无法识别，当前内容按 UTF-8 容错显示，原文可能存在乱码。为避免把乱码写回并覆盖原文件，已禁用保存；请下载后用原编码处理。',
+    };
+  }
+  if (isLegacyTextEncoding(previewTextEncoding.value)) {
+    // 文案只承诺「按探测结果解码」，不把探测结果说成「原文件的编码」——无 BOM 的纯中文
+    // UTF-16 这类边缘情况会被判成 GBK（业界通病）。「保存会写回原编码」只在确实能保存时
+    // 才说：URL 来源的 html 等面板没有 sourcePath，说了会让用户到处找保存按钮。
+    const decodedAs = describeTextEncoding(previewTextEncoding.value)
+    const saveHint = canSaveWorkspaceFile.value ? '保存时会按该编码写回原文件。' : ''
+    return {
+      tone: 'warning',
+      text: `探测到该文件为 ${decodedAs} 编码，已按其解码显示。${saveHint}`,
+    };
+  }
+  return null;
 });
 
 const isCodeEditing = computed(() => {
@@ -412,7 +467,13 @@ let csvLoadSeq = 0;
 const loadCSVData = async () => {
   const seq = ++csvLoadSeq;
   if (!resolvedContent.value) {
+    // 取不到内容时必须把状态标成「失败」：CSV 的 `content` 是 blob: URL，
+    // `syncEditorFromData` 会先把 editorContent 置空，此时若允许保存就是把原文件清空。
     csvLoading.value = false;
+    csvError.value = '未能取得 CSV 内容，已禁用保存以免覆盖原文件。';
+    // 同时清掉上一份 CSV 的表格数据，避免界面上还挂着旧文件的内容
+    csvHeaders.value = [];
+    csvRows.value = [];
     return;
   }
   csvLoading.value = true;
@@ -426,8 +487,14 @@ const loadCSVData = async () => {
     if (!response.ok) {
       throw new Error(`加载 CSV 数据失败: ${response.statusText}`);
     }
-    const text = await response.text();
+    // 必须取 arrayBuffer 再自行解码：`response.text()` 按规范固定走 UTF-8，Windows 中文
+    // Excel 另存的 GBK CSV 会被解成一串 U+FFFD。而且 U+FFFD 不可逆——这份文本会被回填
+    // 进下面的编辑器，用户一保存就把原文永久写坏（私有工作区没有 `.versions` 可回滚）。
+    const decoded = decodeTextBytes(await response.arrayBuffer());
     if (seq !== csvLoadSeq) return;
+    const text = decoded.text;
+    previewTextEncoding.value = decoded.encoding;
+    previewDecodeLossy.value = decoded.lossy;
     // 必须把取到的文本回填给编辑器：工作区 CSV 的 `content` 是 `blob:` URL，
     // `syncEditorFromData` 会把它当成「没有源码」把 `editorContent` 置空，于是点
     // 「编辑」看到的是空白框，用户敲一个字再保存就把原文件覆盖成那一行
@@ -557,7 +624,7 @@ const isCsvEditable = computed(
   () => isCsvContent.value && canSaveWorkspaceFile.value,
 );
 
-/** 顶部「效果预览 / 源代码」切换条是否显示（CSV 仅在可编辑时才出现）。 */
+/** 顶部「预览 / 源码」切换条是否显示（CSV 仅在可编辑时才出现）。 */
 const showViewSwitcher = computed(
   () =>
     isHtmlContent.value
@@ -756,6 +823,15 @@ const syncEditorFromData = () => {
   const text = normalized && !normalized.startsWith('blob:') ? normalized : '';
   editorContent.value = text;
   savedContent.value = text;
+  // 编码跟着这份数据走。CSV 的 content 是 blob: URL、正文由 `loadCSVData` 解码后回填，
+  // 所以这里只在数据自带编码信息时覆盖，避免把 `loadCSVData` 的探测结果冲掉。
+  if (props.data?.textEncoding) {
+    previewTextEncoding.value = props.data.textEncoding;
+    previewDecodeLossy.value = !!props.data.textDecodeLossy;
+  } else if (props.data?.type !== 'csv') {
+    previewTextEncoding.value = 'utf-8';
+    previewDecodeLossy.value = false;
+  }
   effectiveSourcePath.value = props.data?.sourcePath || '';
   artifactRef.value = extractArtifactId(normalized);
   showSaveDialog.value = false;
@@ -776,6 +852,8 @@ const saveWorkspaceFile = async () => {
       path: effectiveSourcePath.value,
       content: editorContent.value,
       conversationId: resolveConversationId(),
+      // 按原文件的编码写回：GBK 文件保存后仍是 GBK，用户下载回 Excel 打开不乱码
+      textEncoding: previewTextEncoding.value,
     });
     markContentSaved(effectiveSourcePath.value, editorContent.value);
     // CSV 的表格视图吃的是 `parseCSV` 的解析结果，保存后不重新解析就会继续显示
@@ -1632,7 +1710,7 @@ const overlayBackdropClass = computed(() =>
       </div>
 
       <!-- HTML / Markdown Preview/Code Tabs Selector
-           布局：视图切换（效果预览 / 源代码）靠左，字号 / 行宽与保存靠右。
+           布局：视图切换（预览 / 源码）靠左，字号 / 行宽与保存靠右。
            早先是「页签居中 + 缩放绝对定位到右侧」，中间留白随窗口宽度漂移，
            页签看起来忽左忽右；改成两端对齐后位置稳定。 -->
       <div v-if="showViewSwitcher" class="px-3 sm:px-4 py-2 border-b border-gray-100/50 dark:border-gray-700/50 bg-slate-50/50 dark:bg-gray-900/10 flex-shrink-0 flex flex-wrap items-center justify-between gap-2">
@@ -1645,7 +1723,7 @@ const overlayBackdropClass = computed(() =>
               : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'"
           >
             <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
-            <span>效果预览</span>
+            <span>预览</span>
           </button>
           <button
             @click="activeTab = 'code'"
@@ -1655,11 +1733,11 @@ const overlayBackdropClass = computed(() =>
               : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'"
           >
             <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"/></svg>
-            <span>源代码</span>
+            <span>源码</span>
           </button>
         </div>
         <div class="ml-auto flex shrink-0 items-center gap-2">
-          <!-- 比「源代码」页签更直白的入口：预览态右侧一个「编辑」按钮。
+          <!-- 比「源码」页签更直白的入口：预览态右侧一个「编辑」按钮。
                页签文案保持不变——对 .txt/.json 来说是「看源码」，对 .md/.csv 才是「改内容」，
                统一改叫「编辑」会误导看源码的人；按钮只负责把人送到编辑态。 -->
           <button
@@ -1743,6 +1821,22 @@ const overlayBackdropClass = computed(() =>
               <button type="button" class="rounded-lg bg-primary px-3 py-1.5 text-xs font-bold text-white hover:bg-primary/90" @click="confirmCodeRun">确认运行</button>
             </div>
           </div>
+        </div>
+
+        <!-- 编码提示：文件不是 UTF-8 时说明「看到的是转码结果」，并告知保存会保留原编码。
+             没有这条提示，用户会以为文件本身坏了，或者（更糟）以为改一下就能修好。 -->
+        <div
+          v-if="textEncodingNotice"
+          class="mb-3 flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px] leading-5"
+          :class="textEncodingNotice.tone === 'error'
+            ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300'
+            : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200'"
+          data-testid="canvas-text-encoding-notice"
+        >
+          <svg class="mt-0.5 h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+          </svg>
+          <span>{{ textEncodingNotice.text }}</span>
         </div>
 
         <!-- Office 文档 / PDF：由 DocumentViewer 统一渲染 -->

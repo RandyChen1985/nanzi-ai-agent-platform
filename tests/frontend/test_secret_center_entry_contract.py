@@ -342,11 +342,17 @@ class TestMcpWizardPendingBindings:
         assert 'class="mt-3 inline-flex rounded-lg bg-white p-0.5 ring-1 ring-primary/10"' in source
 
     def test_header_bind_does_not_require_saved_server(self):
-        """每行 Header 的钥匙按钮以前只有已保存的行才有。"""
+        """Header 的「来自凭据」入口不能只在已保存的行上才有。
+
+        动作现在收进了值来源下拉（不再是每行一个钥匙按钮），但新建态仍要能挑凭据：
+        挑完记在 ``pendingBindings`` 里，服务保存拿到 id 后再补写绑定。
+        """
         source = _read(self.REGISTRY)
         assert "if (!name || !editingId.value) return" not in source
-        # 新增行也要能挑凭据
-        assert 'v-if="!pair.existing"' in source
+        # 下拉里的「来自凭据…」对每一行都可用，不区分是否已保存
+        assert '@bind-credential="openHeaderBind(pair.key)"' in source
+        # 新建态的草稿绑定仍然落在这个 map 里
+        assert "pendingBindings.value = next" in source
 
     def test_pending_flushed_after_create(self):
         source = _read(self.REGISTRY)
