@@ -16,7 +16,15 @@ logger = logging.getLogger(__name__)
 PUBLIC_DATA_SUBDIRS: tuple[str, ...] = ("branding", "skills", "docs")
 PUBLIC_RUNTIME_FILE_NAMES: tuple[str, ...] = ("FAQ.md", "README.md")
 USER_WORKSPACE_RESERVED_DIR_NAMES = frozenset(
-    {"docs", "projects", "uploads", "sandbox", ".trash", "skills", "sessions"}
+    {
+        "docs",
+        "projects",
+        "uploads",
+        "sandbox",
+        ".trash",
+        "skills",
+        "sessions",
+    }
 )
 SESSION_DIR_NAME_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",

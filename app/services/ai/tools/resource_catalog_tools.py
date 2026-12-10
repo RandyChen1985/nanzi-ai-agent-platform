@@ -662,7 +662,7 @@ async def list_accessible_directories() -> str:
     - 读写或搜索文件前若不确定目标文件路径，或遇到文件找不到/写入被拒时，必须优先调用本工具查看全景映射，严禁盲猜路径。
     - 本工具只负责可访问目录、权限和路径映射；目标目录已经明确时无需重复调用本工具。
     - 清楚区分「平台公共文档与手册 (data/docs/)，只读」、「系统公共技能库 (skills/)，只读」、「用户专属持久化文档库 (docs/)，可写」、「当前会话临时工作区 (sessions/{cid}/)，可写」、「用户上传附件 (uploads/)，可读写」和「团队共享空间 (data/team/<slug>/)，按目录授权」。
-    - 团队空间是目录级授权的共享目录：只能在自己有**写**权限的前缀内 Write/Edit；只读目录一律不可写，也不要**用 Bash 写**（沙箱 Bash 未挂载 data/team，团队文件请用宿主文件工具按 backend_service_path 访问）。覆盖写会自动保留历史副本。
+    - 团队空间是目录级授权的共享目录：只能在自己有**写**权限的前缀内 Write/Edit；只读目录一律不可写。**沙箱 Bash 里的团队目录是只读视图**（`paths.bash` 给出 `/workspace/.team/<space_id>`，只在 Docker 沙箱可用）：可以在里面跑 grep/python 读文件，但**写一定失败**（内核只读），写团队必须用宿主文件工具（Write/Edit、word_document_write/excel_document_write）按 `backend_service_path` 访问。`.versions`（覆盖前历史副本）与 `.trash` 是内部目录，**不要读取**。覆盖写会自动保留历史副本。
     - 当公共 docs 未命中时，可把 platform_help_files 中列出的服务根目录一级 *.md 作为平台帮助文档兜底来源；仍只能通过宿主 Read/Glob/Grep 只读访问。
     """
     ctx = get_current_agent_context()
@@ -713,6 +713,26 @@ async def list_accessible_directories() -> str:
         }
         conversation_id = str(getattr(ctx, "conversation_id", "") or "").strip() or None
 
+        # 沙箱策略必须先解析：团队 Bash 路径要不要给、给什么，都取决于它。
+        # （此前这段在 team_spaces 循环之后，导致每个空间的 `paths.bash` 恒为空串。）
+        policy_raw = await ConfigService.get("sandbox_policy", SANDBOX_POLICY_LOCAL)
+        effective_policy = resolve_effective_sandbox_policy(policy_raw, SANDBOX_POLICY_LOCAL)
+        # 是否「Bash 跑在隔离环境」统一走 workspace 侧口径（含 e2b / ssh）：只认 docker/k8s
+        # 会让 e2b/ssh 报成 backend_service，模型据此去访问后端技能路径，方向反了。
+        is_sandbox = sandbox_policy_is_sandbox(effective_policy)
+        #: 沙箱 Bash 里团队目录的只读挂载根（只有 Docker 运行时挂了；K8s 是后续阶段）。
+        bash_team_root = ""
+        if is_sandbox and effective_policy == SANDBOX_POLICY_DOCKER:
+            from app.services.ai.runtime.agentscope.team_mounts import (
+                TEAM_MOUNT_CONTAINER_ROOT,
+            )
+
+            bash_team_root = TEAM_MOUNT_CONTAINER_ROOT
+        #: 这一轮**真的挂进容器**的空间 id 集合（由挂载计划派生，不是 ACL 全量）。
+        #: 只有在这里面的空间才给 `paths.bash`：管理员分支会把全部启用空间列进清单，
+        #: 但那些空间并没有挂载，给一个打不开的路径比不给更糟。
+        bash_mounted_space_ids: set[str] = set()
+
         # 团队空间：快照只含「当前用户有 owner / 授权」的空间。加载失败时降级成空列表，
         # 不能让一个可选功能的依赖把整个目录清单工具打挂。
         team_spaces: list[dict[str, Any]] = []
@@ -725,6 +745,19 @@ async def list_accessible_directories() -> str:
 
             await prime_acl_snapshot(user_info)
             spaces_acl = ((user_info.get("fs_acl") or {}).get("spaces") or {})
+            if bash_team_root:
+                from app.services.ai.runtime.agentscope.team_mounts import (
+                    plan_from_user_snapshot,
+                )
+
+                try:
+                    plan = plan_from_user_snapshot(user_info)
+                except Exception:  # noqa: BLE001 - 清单可读性不能因挂载计划失败而崩
+                    plan = None
+                if plan is not None:
+                    bash_mounted_space_ids = {
+                        entry.space_id for entry in plan.entries
+                    }
 
             def _team_entry(space_id: str, entry: dict[str, Any]) -> dict[str, Any] | None:
                 from app.services.fs_share_policy import (
@@ -770,8 +803,14 @@ async def list_accessible_directories() -> str:
                     "backend_service_path": os.path.join(team_root, slug),
                     "paths": {
                         "file_tools": os.path.join(team_root, slug),
-                        # 沙箱 Bash 只挂本人工作区，团队根不在容器里；写空串避免模型瞎试。
-                        "bash": "",
+                        # 沙箱 Bash 里是**只读**的团队视图（Docker 运行时已挂，且必须
+                        # 这一轮真的挂上了这个空间）；未挂载时给空串，避免模型去猜一个
+                        # 打不开的路径。
+                        "bash": (
+                            f"{bash_team_root}/{space_id}"
+                            if bash_team_root and space_id in bash_mounted_space_ids
+                            else ""
+                        ),
                     },
                     "readable_prefixes": [
                         p if p else "（整个空间）" for p in readable
@@ -836,11 +875,6 @@ async def list_accessible_directories() -> str:
             logger.debug("[list_accessible_directories] team spaces unavailable: %s", exc)
             team_spaces = []
 
-        policy_raw = await ConfigService.get("sandbox_policy", SANDBOX_POLICY_LOCAL)
-        effective_policy = resolve_effective_sandbox_policy(policy_raw, SANDBOX_POLICY_LOCAL)
-        # 是否「Bash 跑在隔离环境」统一走 workspace 侧口径（含 e2b / ssh）：只认 docker/k8s
-        # 会让 e2b/ssh 报成 backend_service，模型据此去访问后端技能路径，方向反了。
-        is_sandbox = sandbox_policy_is_sandbox(effective_policy)
         # Bash 侧逻辑工作区根：docker/k8s=/workspace、e2b=/home/user/workspace、
         # ssh=系统配置的 remote_workdir。local 时为空（Bash 直接用后端真实路径）。
         sandbox_root = (
@@ -1447,8 +1481,17 @@ async def list_accessible_directories() -> str:
                     "说明这些子目录虽在写前缀内、但被更深的只读授权收窄了，那里**只能读**。"
                     "覆盖写会自动在 .versions 留下历史"
                     "副本（不要自己往 .versions 里写，它不可直接写也不可删除）。"
-                    "沙箱 Bash 未挂载团队目录，必须用宿主文件工具按 backend_service_path 访问；"
-                    "禁止用 Bash 写团队文件。Office 工具（word_document_read/write、"
+                    + (
+                        # 只有 Docker 运行时挂了只读视图；K8s 目前没有，文案必须说实话，
+                        # 否则模型会去一个不存在的路径上反复试。
+                        f"沙箱 Bash 里的团队目录是**只读视图**（挂在 {bash_team_root}/<space_id>，"
+                        "可在里面跑 grep/python 读文件），但写一定失败：写团队必须用宿主文件工具"
+                        "按 backend_service_path 访问。"
+                        if bash_team_root
+                        else "当前运行时没有把团队目录挂进沙箱 Bash，团队文件必须用宿主文件工具"
+                        "按 backend_service_path 访问。"
+                    )
+                    + "Office 工具（word_document_read/write、"
                     "excel_document_read/write）已支持团队路径：读按目录授权，写需要 write 权限并用 "
                     "output_dir 指定团队目录；团队文件不登记为会话产物、也没有下载链接。"
                 ),
