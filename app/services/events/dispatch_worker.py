@@ -168,6 +168,23 @@ def classify_agent_run_status(run_result: Optional[dict[str, Any]]) -> str:
     return "error"
 
 
+def _is_empty_agent_output(run_result: Optional[dict[str, Any]]) -> bool:
+    """success 但正文为空壳（空串 / 纯 markdown 围栏）→ 执行未完成。
+
+    只判**执行完整性**（输出有没有正文），不判输出内容的业务合法性
+    （内容对错是消费方的事，事件中心零业务加工）。空壳按未完成重试，
+    重试仍空则落 failed，避免「success 但没有结果」的假完成。
+    """
+    raw = (run_result or {}).get("content")
+    stripped = ("" if raw is None else str(raw)).strip()
+    if not stripped:
+        return True
+    m = re.match(r"^```[a-zA-Z]*\s*([\s\S]*?)\s*```$", stripped)
+    if m:
+        stripped = m.group(1).strip()
+    return not stripped
+
+
 _worker_task: Optional[asyncio.Task[None]] = None
 _stop_event = asyncio.Event()
 _in_flight: Set[asyncio.Task[None]] = set()
@@ -612,24 +629,34 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
                         f"got {called_agent!r}"
                     )
                 outcome = classify_agent_run_status(run_result)
-                if outcome in {"success", "awaiting"}:
+                if outcome == "success" and _is_empty_agent_output(run_result):
+                    # 空壳输出（如模型只吐了 ``` 围栏）不算完成，按未完成重试
+                    last_error = "agent 输出为空壳（无正文），按未完成重试"
+                    logger.warning(
+                        "event dispatch: attempt %s/%s empty output for %s: retrying",
+                        attempt,
+                        MAX_DISPATCH_ATTEMPTS,
+                        event_id_snap,
+                    )
+                elif outcome in {"success", "awaiting"}:
                     last_error = None
                     break
-                agent_status = str((run_result or {}).get("status") or "error")
-                if agent_status.lower() in _UNATTENDED_FAIL_AGENT_STATUSES:
-                    last_error = (
-                        "事件派发无人值守，工具需确认时无法继续"
-                        f"（agent status={agent_status}）"
-                    )
                 else:
-                    last_error = f"agent status={agent_status}"
-                logger.warning(
-                    "event dispatch: attempt %s/%s agent error for %s: %s",
-                    attempt,
-                    MAX_DISPATCH_ATTEMPTS,
-                    event_id_snap,
-                    last_error,
-                )
+                    agent_status = str((run_result or {}).get("status") or "error")
+                    if agent_status.lower() in _UNATTENDED_FAIL_AGENT_STATUSES:
+                        last_error = (
+                            "事件派发无人值守，工具需确认时无法继续"
+                            f"（agent status={agent_status}）"
+                        )
+                    else:
+                        last_error = f"agent status={agent_status}"
+                    logger.warning(
+                        "event dispatch: attempt %s/%s agent error for %s: %s",
+                        attempt,
+                        MAX_DISPATCH_ATTEMPTS,
+                        event_id_snap,
+                        last_error,
+                    )
             except Exception as exc:  # noqa: BLE001 - retry then mark failed
                 last_error = str(exc)
                 run_result = None
@@ -800,20 +827,22 @@ async def _run_one(event_id: str) -> None:
 
 
 #: 唯一僵死阈值配置 ``EVENT_DISPATCH_STALE_S``：``dispatching`` 超过此时长才视为确认死亡可回收（秒）。
-#: 默认 900：差旅 Agent 单次常 2–3 分钟；过短会在热重载/滚动重启时误杀仍在跑的任务。
+#: 默认 600：Agent 单次常 2–3 分钟、重试 3 次最坏约 9 分钟；回收前还会排除本进程
+#: in-flight 的任务（真在跑的不回收），阈值只兜跨进程僵死（热重载/滚动重启遗留）。
 #: internal_precheck.public_status 的对外状态判定同读此配置，不再各自写死。
 def _dispatch_stale_after_s() -> int:
     raw = str(os.environ.get("EVENT_DISPATCH_STALE_S") or "").strip()
     try:
-        return max(60, int(raw)) if raw else 900
+        return max(60, int(raw)) if raw else 600
     except ValueError:
-        return 900
+        return 600
 
 
 async def reclaim_stale_dispatching(*, stale_after_s: int | None = None) -> int:
     """唯一回收器：回收「确认死亡」的 ``dispatching``，统一动作 = 置 ``queued`` +
     清 ``dispatch`` + enqueue 补队。``updated_at`` 早于阈值才回收；``request_key``
-    占用行（内部预审）不回收。启动与 worker 空闲时都调这一个入口，避免一次入站被误二次执行。
+    占用行（内部预审）不回收；本进程 in-flight 的任务不回收（真在跑，防双跑）。
+    启动与 worker 空闲时都调这一个入口，避免一次入站被误二次执行。
     """
     from app.services.events.dispatch_queue import enqueue_event_dispatch
 
@@ -829,6 +858,8 @@ async def reclaim_stale_dispatching(*, stale_after_s: int | None = None) -> int:
         for event in rows:
             request_key = getattr(event, "request_key", None)
             if request_key is not None and str(request_key).strip():
+                continue
+            if is_event_dispatch_in_flight(str(event.id)):
                 continue
             updated = getattr(event, "updated_at", None)
             # 无 updated_at 视为陈旧；有则必须早于 cutoff

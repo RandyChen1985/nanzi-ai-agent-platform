@@ -169,17 +169,17 @@ def test_public_status_failed_and_unmatched():
 
 
 def test_public_status_default_stale_threshold_shares_worker_config(monkeypatch):
-    """阈值单一：public_status 默认僵死阈值与 worker 共用 EVENT_DISPATCH_STALE_S，不再写死 900。"""
+    """阈值单一：public_status 默认僵死阈值与 worker 共用 EVENT_DISPATCH_STALE_S，不再写死。"""
     from app.services.events import dispatch_worker as dw
 
     monkeypatch.delenv("EVENT_DISPATCH_STALE_S", raising=False)
-    assert dw._dispatch_stale_after_s() == 900
+    assert dw._dispatch_stale_after_s() == 600
     now = datetime(2026, 12, 4, 12, 0, 0, tzinfo=UTC)
     assert (
-        public_status("dispatching", now - timedelta(seconds=901), now=now)
+        public_status("dispatching", now - timedelta(seconds=601), now=now)
         == "needs_review"
     )
-    assert public_status("dispatching", now - timedelta(seconds=899), now=now) == "running"
+    assert public_status("dispatching", now - timedelta(seconds=599), now=now) == "running"
 
     monkeypatch.setenv("EVENT_DISPATCH_STALE_S", "300")
     assert dw._dispatch_stale_after_s() == 300

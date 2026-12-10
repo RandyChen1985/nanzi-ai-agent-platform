@@ -259,6 +259,7 @@ async def test_orchestrated_records_mode_same_call_path(monkeypatch):
             "trace_id": "t-orch",
             "conversation_id": "c-orch",
             "status": "success",
+            "content": '{"AI总结":"x"}',
         }
 
     monkeypatch.setattr(dw, "run_event_agent", fake_run)
@@ -635,6 +636,7 @@ async def test_dispatch_uses_executor_user_id_not_source_owner(monkeypatch):
             "trace_id": "tr-ex",
             "conversation_id": "c-ex",
             "status": "success",
+            "content": '{"AI总结":"x"}',
         }
 
     mock_lookup = AsyncMock(return_value=42)
