@@ -1410,10 +1410,11 @@ def test_test_email_no_longer_hand_rolls_smtp():
 def test_custom_smtp_security_inferred_from_port_when_absent():
     """自定义 SMTP 缺少加密方式时按端口推断（真实回归）。
 
-    个人中心的自定义 SMTP 表单**没有**加密方式字段，配置里就不存在
-    security/smtp_security，于是恒取兜底值。历史实现是按端口自适应的
+    个人中心的自定义 SMTP 表单早期**没有**加密方式字段，存量记录的 config_json
+    里就不存在 security/smtp_security，于是恒取兜底值。历史实现是按端口自适应的
     （465 → SSL，其余 → STARTTLS），若兜底成 'ssl'，所有 587（企业邮箱
     最常见的提交端口）/25 端口的存量用户会从「可用」变成「必然失败」。
+    表单后来补上了该字段，但**推断仍然是存量记录的兼容路径**，不能删。
     """
     from app.services.email_delivery_service import EmailDeliveryService as E
 
@@ -1462,6 +1463,122 @@ def test_send_mail_rejects_unknown_security_without_connecting(monkeypatch):
     assert ok is False
     assert "加密方式" in message
     assert connected == [], "未知加密方式下不得建立任何连接，否则就是明文发送"
+
+
+@pytest.mark.no_infrastructure
+async def test_save_user_config_rejects_unknown_smtp_security(monkeypatch):
+    """保存时就拒掉非法加密方式，别让它变成「界面正常但邮件永远发不出去」。
+
+    脏值（经 API 直传、手改库）落库后，发信路径会在 build_custom_settings 里
+    抛 ValueError 并按「配置不可用」处理：个人中心一切显示正常，投递却始终失败，
+    这类故障只能靠翻日志才查得出来。
+    """
+    import json
+
+    from app.services.notification_service import NotificationService
+
+    async def _no_record(db, user_id, channel_type):
+        return None
+
+    async def _no_mask(db, user_id, channel_type, config_data, channel_id=None):
+        return dict(config_data)
+
+    class _DB:
+        async def commit(self):
+            return None
+
+        def add(self, obj):
+            return None
+
+        async def refresh(self, obj):
+            return None
+
+    monkeypatch.setattr(NotificationService, "get_config_by_type_raw", _no_record)
+    monkeypatch.setattr(NotificationService, "resolve_masked_config", _no_mask)
+
+    with pytest.raises(ValueError, match="加密方式"):
+        await NotificationService.save_user_config(
+            _DB(), 1, "email",
+            {"smtp_host": "smtp.internal", "smtp_port": 25, "smtp_security": "tls"},
+        )
+
+    # 合法值可保存，且大小写/空白要归一（" NONE " → "none"）
+    record = await NotificationService.save_user_config(
+        _DB(), 1, "email",
+        {"smtp_host": "smtp.internal", "smtp_port": 25, "smtp_security": " NONE "},
+    )
+    saved = json.loads(record.config_json)
+    assert saved["smtp_security"] == "none"
+    assert saved["smtp_port"] == 25
+
+    # 空串（= 未显式选择，按端口推断）必须允许保存，否则存量记录一存就报错
+    record = await NotificationService.save_user_config(
+        _DB(), 1, "email",
+        {"smtp_host": "smtp.internal", "smtp_port": 465, "smtp_security": ""},
+    )
+    assert json.loads(record.config_json)["smtp_security"] == ""
+
+
+@pytest.mark.no_infrastructure
+def test_port_25_with_none_security_sends_plaintext_without_starttls(monkeypatch):
+    """用户实报故障的回归：25 端口选「不加密」必须真的走明文 SMTP。
+
+    修复前个人中心的自定义 SMTP 表单没有加密方式字段，25 端口会被
+    infer_security 推断成 starttls；内网免认证中继/老式服务器不认 STARTTLS，
+    而 starttls 失败即报错（绝不降级），于是「测试连通性」必然失败。
+    这条用例钉住：显式选 none 时既不发 SMTP_SSL、也不尝试 starttls。
+    """
+    from app.services.email_delivery_service import EmailDeliveryService, SmtpSettings
+
+    calls = []
+
+    class _FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            calls.append(("connect", host, port))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def ehlo(self):
+            calls.append("ehlo")
+
+        def starttls(self, *a, **kw):
+            calls.append("starttls")
+
+        def login(self, user, password):
+            calls.append("login")
+
+        def sendmail(self, sender, to, msg):
+            calls.append("sendmail")
+
+    monkeypatch.setattr("smtplib.SMTP", _FakeSMTP)
+
+    def _no_ssl(*a, **k):
+        calls.append("SMTP_SSL")
+        return _FakeSMTP(*a, **k)
+
+    monkeypatch.setattr("smtplib.SMTP_SSL", _no_ssl)
+
+    settings = EmailDeliveryService.build_custom_settings({
+        "smtp_host": "smtp.internal",
+        "smtp_port": 25,
+        "smtp_security": "none",
+        "from_address": "noreply@internal",
+        "smtp_user": "",
+        "smtp_password": "",
+    })
+    assert settings.security == "none"
+
+    ok, message = EmailDeliveryService.send_mail(settings, ["to@x.com"], "s", "b")
+
+    assert ok is True, message
+    assert ("connect", "smtp.internal", 25) in calls
+    assert "SMTP_SSL" not in calls, "security=none 时不得走 SSL/TLS 直连"
+    assert "starttls" not in calls, "选「不加密」时不该尝试 STARTTLS"
+    assert "sendmail" in calls
 
 
 @pytest.mark.no_infrastructure

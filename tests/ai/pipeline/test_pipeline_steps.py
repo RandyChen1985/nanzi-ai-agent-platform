@@ -1186,3 +1186,50 @@ async def test_assemble_step_records_layout_mode_and_prompt_plan_in_debug_meta()
     assert meta.get("effective_prompt_layout_mode") == "observe"
     assert "stable_chars" in meta
     assert "dynamic_chars" in meta
+
+
+@pytest.mark.asyncio
+async def test_context_step_advances_turn_watermark():
+    """每轮普通对话必须推进会话水位（begin_new_turn 而非裸清理）。
+
+    恢复入口靠「快照 created_at < 会话水位」判定上一轮残留。若这里退回
+    clear_conversation，水位永不前进，索引缺成员时旧审批就能被误点恢复。
+    """
+    from app.services.ai.pipeline.steps.context_step import ContextStep
+    from app.services.ai.runtime.agentscope.confirmations import (
+        pending_agentscope_confirmations,
+    )
+
+    context = PipelineContext(
+        messages=[{"role": "user", "content": "hello again"}],
+        user_info={"user_id": 123},
+        conversation_id="conv_turn_mark",
+    )
+    context.shared_state["process_timeline"] = []
+    step = ContextStep()
+
+    with patch.object(
+        pending_agentscope_confirmations, "begin_new_turn", new_callable=AsyncMock
+    ) as mock_begin, patch.object(
+        pending_agentscope_confirmations, "clear_conversation", new_callable=AsyncMock
+    ) as mock_clear, patch(
+        "app.services.ai.memory_service.memory_service.get_history",
+        new_callable=AsyncMock,
+    ) as mock_get_history, patch(
+        "app.services.ai.memory_service.memory_service.add_message",
+        new_callable=AsyncMock,
+    ), patch(
+        "app.services.ai.memory_service.memory_service.get_context_snapshot",
+        new_callable=AsyncMock,
+    ) as mock_snapshot, patch(
+        "app.services.config_service.ConfigService.get", new_callable=AsyncMock
+    ) as mock_config:
+        mock_get_history.return_value = []
+        mock_snapshot.return_value = None
+        mock_config.return_value = "50"
+
+        async for _chunk in step.run(context):
+            pass
+
+    mock_begin.assert_awaited_once_with("123", "conv_turn_mark")
+    mock_clear.assert_not_called()

@@ -303,3 +303,35 @@ async def test_permission_confirmation_snapshot_captures_current_turn_knowledge_
     # 落盘时不区分（None）→ 快照保持 None，不做任何猜测
     await _register_once(None)
     assert registered["snapshot"].current_turn_knowledge_dataset_ids is None
+
+
+@pytest.mark.asyncio
+async def test_superseded_pending_reports_distinct_reason(monkeypatch):
+    """被「新一轮消息」作废的卡，提示文案必须区别于「不存在/已过期」。
+
+    两种情况 `peek` 都返回 None，但对用户是两件事：前者是他自己又发了一条消息
+    （重发即可），后者可能是系统问题。`status` 保持 error 不变（前端按它渲染），
+    另给一个 `superseded` 布尔字段供前端按需区分。
+    """
+    async def _peek(*args, **kwargs):
+        return None
+
+    async def _superseded(*args, **kwargs):
+        return True
+
+    @contextlib.asynccontextmanager
+    async def _noop_context(*args, **kwargs):
+        yield None
+
+    monkeypatch.setattr(resume_module, "track_conversation_run", _noop_context)
+    monkeypatch.setattr(resume_module.conversation_run_lane, "hold", _noop_context)
+    monkeypatch.setattr(pending_agentscope_confirmations, "peek_async", _peek)
+    monkeypatch.setattr(
+        pending_agentscope_confirmations, "is_superseded_by_id", _superseded
+    )
+
+    chunks = [chunk async for chunk in _stream("external")]
+
+    assert chunks[0]["status"] == "error"
+    assert chunks[0]["superseded"] is True
+    assert "作废" in chunks[0]["content"]

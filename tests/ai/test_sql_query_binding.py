@@ -333,6 +333,95 @@ async def test_resolve_sql_schema_preflight_enriches_permission_allowed_table(mo
 
 @pytest.mark.asyncio
 @pytest.mark.no_infrastructure
+async def test_resolve_sql_schema_preflight_uses_columns_backfilled_for_permission_allowed_table(monkeypatch):
+    """权限放行表回填的列必须参与本次预检：真实列放行，幻觉列照拦。"""
+    from unittest.mock import AsyncMock
+
+    from app.services.ai.chatbi_sql_query_binding import (
+        SchemaColumnMeta,
+        SqlQueryBinding,
+        TableBinding,
+        resolve_sql_schema_preflight_with_binding,
+    )
+
+    async def fake_permission_check(*args, **kwargs):
+        return None
+
+    async def fake_resolve_table_bindings_from_db(session, physical_names, **kwargs):
+        return {
+            "dim_cust": TableBinding(
+                physical_name="dim_cust",
+                dataset_name="sales",
+                data_source="oracle",
+                columns=[
+                    SchemaColumnMeta(name="cust_id"),
+                    SchemaColumnMeta(name="cust_short_nm"),
+                ],
+            )
+        }
+
+    monkeypatch.setattr(
+        "app.services.sql_query_execution_service.check_physical_table_refs_permission",
+        fake_permission_check,
+    )
+    monkeypatch.setattr(
+        "app.services.ai.chatbi_sql_query_binding.resolve_table_bindings_from_db",
+        fake_resolve_table_bindings_from_db,
+    )
+
+    def make_binding() -> "SqlQueryBinding":
+        return SqlQueryBinding(
+            tables={
+                "fact_sales_fcst_diff_by_mtn_split": TableBinding(
+                    physical_name="fact_sales_fcst_diff_by_mtn_split",
+                    dataset_name="sales",
+                    data_source="oracle",
+                    columns=[
+                        SchemaColumnMeta(name="mtn_id"),
+                        SchemaColumnMeta(name="cust_id"),
+                        SchemaColumnMeta(name="fcst_qty"),
+                    ],
+                )
+            }
+        )
+
+    real_column_sql = (
+        "SELECT f.fcst_qty, cust_short_nm "
+        "FROM fact_sales_fcst_diff_by_mtn_split f "
+        "JOIN dim_cust d ON d.cust_id = f.cust_id"
+    )
+    binding = make_binding()
+    err = await resolve_sql_schema_preflight_with_binding(
+        AsyncMock(),
+        sql=real_column_sql,
+        binding=binding,
+        schema_table_columns=binding.schema_table_columns(),
+        data_source="oracle",
+        user_id=1,
+        is_admin=False,
+    )
+    assert err == "", f"回填后真实列应放行: {err}"
+
+    hallucinated_sql = (
+        "SELECT f.fcst_qty, cust_short_name "
+        "FROM fact_sales_fcst_diff_by_mtn_split f "
+        "JOIN dim_cust d ON d.cust_id = f.cust_id"
+    )
+    binding = make_binding()
+    err = await resolve_sql_schema_preflight_with_binding(
+        AsyncMock(),
+        sql=hallucinated_sql,
+        binding=binding,
+        schema_table_columns=binding.schema_table_columns(),
+        data_source="oracle",
+        user_id=1,
+        is_admin=False,
+    )
+    assert "cust_short_name" in err.lower(), f"回填后不存在的列仍应被拦: {err}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.no_infrastructure
 async def test_scope_checks_only_tables_referenced_by_current_sql():
     from unittest.mock import AsyncMock
 

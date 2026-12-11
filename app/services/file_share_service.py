@@ -9,14 +9,22 @@
   ``assert_unlock_allowed`` / ``register_unlock_failure`` / ``clear_unlock_failures``
 - 可达性推导：``derive_share_status`` / ``is_share_reachable``
 
-文件分享独有的只有三件事：
+文件分享独有的只有四件事：
 
 1. **路径冻结**：存 ``(workspace_key, rel_path)`` 而不是绝对路径，工作区根目录配置变了也
    还能找回文件；
 2. **内容指纹**：创建时算 sha256，每次下载前重新算，对不上就拒绝——这是「不复制文件也能
    保证分享内容不被悄悄换掉」的全部依据；
 3. **下载流**：不是返回 JSON，而是 ``FileResponse``，所以安全边界必须比会话分享更硬：
-   只认分享记录里的路径，**不接受任何来自请求的路径参数**。
+   只认分享记录里的路径，**不接受任何来自请求的路径参数**；
+4. **内容模式与访客展示**（2026-12-10 新增）：``content_mode`` 决定上面第 2 条是否生效
+   （``live`` 跳过指纹比对），``viewer_options`` 决定访客页能看到什么。两条都只改「内容
+   与展示」，**不改权限**：归属复核、密码、有效期、作废在两种模式下逐字节相同。
+
+``content_mode`` 与 ``viewer_options`` 的裁剪/判定**只允许写在本文件里**
+（``_resolve_shared_file_path`` / ``build_download_meta``）。预览、文本、下载三条访客通路
+必须同源，任何一条端点各自开局部分支，都会立刻出现「预览能看到、下载却报错」这种
+一戳就破的差异。
 """
 
 from __future__ import annotations
@@ -84,6 +92,27 @@ HTML_SANDBOX_CSP = (
 #: svg 只当图片看待，因此连脚本都不给
 SVG_SANDBOX_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'" 
 
+#: 内容模式：``snapshot`` 冻结指纹（历史语义，默认），``live`` 跟随源文件最新内容。
+CONTENT_MODES: Tuple[str, ...] = ("snapshot", "live")
+
+#: 访客页展示项的默认值，即「标准页」：7 个开关里只有 ``allow_download`` 默认开着。
+#:
+#: 为什么默认值写在代码里而不是列默认值：整组只以 dict 形态读写，判真值的地方也在这里，
+#: 库里的 ``NULL`` 一律解释成本 dict。分散到「列默认 + 代码默认」两处，迟早出现
+#: 「库里存了半截、代码按另一半补」的口径分裂。
+#:
+#: 与水印（``watermark_enabled``）刻意分开：水印保护的是**分享人**，这组开关保护的是
+#: 「别暴露平台与我是谁」，所以「纯净页」开满这些开关也**不动水印**。
+DEFAULT_VIEWER_OPTIONS: Dict[str, bool] = {
+    "hide_owner": False,
+    "hide_brand": False,
+    "hide_name": False,
+    "hide_meta": False,
+    "hide_expiry": False,
+    "allow_download": True,
+    "header_folded": False,
+}
+
 
 # ---------------------------------------------------------------------------
 # 异常：对外语义与会话分享保持一致
@@ -104,6 +133,24 @@ class FileShareRateLimitedError(Exception):
 
 class FileShareTargetError(Exception):
     """要分享的文件本身有问题：不存在、越权、超大、已变更。"""
+
+
+class FileShareConflictError(Exception):
+    """所有者操作与当前状态冲突：分享已失效、文件过大无法重新冻结等（对外 409）。
+
+    与 ``FileShareTargetError`` 分开，是因为后者在**访客**端点映射 410（"这版内容没了"），
+    而这里的两种情形只可能出现在所有者侧，且访客根本走不到——混用会让状态码语义
+    在两个方向上互相污染。
+    """
+
+
+class FileShareDownloadDisabledError(Exception):
+    """分享人关掉了下载（``viewer_options.allow_download = false``）。
+
+    刻意**不**复用 ``FileShareTargetError``：后者在端点上映射 410（「文件已更新 / 已不
+    存在」，语义是链接指向的这版内容没了），而「未开放下载」是**权限**语义，必须回 403。
+    混用会让访客把「分享人不想给下载」误读成「链接坏了，得找对方重发」。
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -256,27 +303,137 @@ def resolve_share_abs_path(*, workspace_root: str, workspace_key: str, rel_path:
     return candidate
 
 
-def build_download_meta(row: FileShare) -> Dict[str, Any]:
-    """访客页面/接口共用的一份文件元信息：不含任何磁盘路径。"""
+def normalize_content_mode(raw: Any) -> str:
+    """把任意来源的内容模式归一成 ``snapshot`` / ``live``。
+
+    非法值一律落到 ``snapshot``：后台改库、老版本前端漏传、未来新增第三种模式，都不会
+    变成「既不冻结也不跟随」的第三态。默认快照同时也是**安全方向**——它至少保证
+    访客看到的还是创建时那一版内容。
+    """
+    value = str(raw or "").strip().lower()
+    return value if value in CONTENT_MODES else "snapshot"
+
+
+def normalize_viewer_options(raw: Any) -> Dict[str, bool]:
+    """把库里的 ``viewer_options``（或接口入参）归一成完整的 7 项布尔。
+
+    容错口径：
+    - ``None`` / 非 dict（历史 ``NULL``、手工改库写成字符串）→ 全部默认；
+    - 缺键 → 该项取默认值；
+    - 值不是 ``bool`` → 该项取默认值，**不猜**（``"false"`` 到底算不算假？猜错在
+      ``allow_download`` 上就是把不该放出去的放出，不如按默认）；
+    - 未知键 → 丢弃（以后新增开关时，老代码读新数据不会把不认识的键带进响应）。
+
+    归一后一定是 7 个键齐全的 dict，这也是 ``build_download_meta`` 里 ``viewer_ui``
+    可以直接下发它、前端不必再补默认值的依据。
+    """
+    options = dict(DEFAULT_VIEWER_OPTIONS)
+    if not isinstance(raw, dict):
+        return options
+    for key, default in DEFAULT_VIEWER_OPTIONS.items():
+        value = raw.get(key, default)
+        options[key] = value if isinstance(value, bool) else default
+    return options
+
+
+def build_download_meta(row: FileShare, *, live_size: Optional[int] = None) -> Dict[str, Any]:
+    """访客页面/接口共用的一份文件元信息：不含任何磁盘路径。
+
+    ``live_size`` 是**磁盘当前**大小，只有 ``content_mode == "live"`` 时才用得上：
+    实时模式下 ``row.file_size`` 只是创建时的基线，拿它当「当前大小」发出去，
+    访客会看到改了半天的报表还写着三天前的字节数。
+
+    裁剪顺序固定为「**先算真实值、再按 viewer_options 裁剪**」。反过来写（先按
+    ``hide_meta`` 置 0 再替换成实时值）会在实时模式下把库里冻结的旧大小当成当前大小
+    发出去，属于「看起来修了、其实错了」的典型。
+
+    ``viewer_ui`` 下发归一后的**完整 7 项布尔**，而不是只丢两个纯前端项：裁剪虽然在
+    后端做，但前端仍要知道「哪一项被藏了」才能正确渲染——否则 ``hide_expiry`` 导致的
+    ``expires_at=None`` 会被渲染成「永久有效」（把 7 天有效期说成永久，比不隐藏更糟），
+    ``hide_meta`` 也只能靠 ``file_size==0 && !mime_type`` 反推。
+    **「哪些开关被打开」本身不是秘密**（页面上少了哪块访客一眼就能看到），真正必须
+    留在后端的是那些**原始值**：``owner_display`` / ``file_name`` / ``file_size`` /
+    ``mime_type`` / ``expires_at`` 在该藏的时候一定已经置空或换掉了。
+    """
+    content_mode = normalize_content_mode(getattr(row, "content_mode", None))
+    options = normalize_viewer_options(getattr(row, "viewer_options", None))
+
     raw_watermark = getattr(row, "watermark_enabled", None)
     watermark_enabled = True if raw_watermark is None else bool(raw_watermark)
+
+    # 先算真实值
+    file_size = int(row.file_size or 0)
+    if content_mode == "live" and live_size is not None:
+        file_size = int(live_size)
+    file_name = str(row.file_name or "")
+    file_ext = row.file_ext or ""
+    mime_type = row.mime_type or ""
+    owner_display = row.owner_username or ""
+    expires_at = row.expires_at.isoformat() if row.expires_at else None
+    # preview_kind 必须在裁剪 mime_type 之前算：它决定访客页用什么控件渲染，
+    # 与「要不要告诉访客这是什么类型」是两件事。
+    preview_kind = classify_preview_kind(file_ext, mime_type)
+
+    # 再裁剪
+    if options["hide_owner"]:
+        owner_display = ""
+    if options["hide_name"]:
+        # 保留扩展名：访客仍需要知道「点开是表格还是图片」，藏掉的是原文件名本身
+        file_name = f"共享文件{file_ext}"
+    if options["hide_meta"]:
+        # 只藏「大小」这一个展示值。**mime_type 不能跟着清空**：
+        # 它是 `/raw` 响应 `Content-Type` 的唯一来源，清掉之后端点只能回落
+        # `application/octet-stream`，而所有访客响应都带 `nosniff`——结果是 HTML / PDF
+        # 的 iframe 内联预览直接不渲染（图片在 Firefox 下会裂图）。
+        # 「纯净页」预设恰好是 hide_meta + 不允许下载，两者叠加会让访客**完全看不到内容**。
+        #
+        # 不泄露：`mime_type` 是 `file_ext` 的函数，而 `file_ext` 按设计必须保留
+        # （前端靠它决定用 Markdown 渲染器还是表格），所以 mime 没有带来任何额外信息。
+        # 「展示用的类型」由前端读 `viewer_ui.hide_meta` 自己决定要不要画（`kindLabel`）。
+        file_size = 0
+    if options["hide_expiry"]:
+        # 只藏展示值：status / 过期判定仍由 derive_share_status 按真实 expires_at 算，
+        # 所以「藏了有效期」不会让已过期的链接重新变得可访问。
+        expires_at = None
+
     return {
         "share_id": row.share_id,
-        "file_name": row.file_name,
-        "file_ext": row.file_ext or "",
-        "file_size": int(row.file_size or 0),
-        "mime_type": row.mime_type or "",
+        "file_name": file_name,
+        "file_ext": file_ext,
+        "file_size": file_size,
+        "mime_type": mime_type,
         "access_mode": row.access_mode,
         "watermark_enabled": watermark_enabled,
         "status": conv_share.derive_share_status(row),
-        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+        "expires_at": expires_at,
         "created_at": row.created_at.isoformat() if row.created_at else None,
-        "owner_display": row.owner_username or "",
+        "owner_display": owner_display,
         "view_count": int(row.view_count or 0),
         "download_count": int(row.download_count or 0),
         # 访客页据此决定渲染方式，不在前端重复一套扩展名清单
-        "preview_kind": classify_preview_kind(row.file_ext or "", row.mime_type or ""),
+        "preview_kind": preview_kind,
+        # 实时/快照：前端据此切换「只读快照 · 冻结于 xxx」与「内容跟随源文件更新」，
+        # 不让前端靠猜（猜错就是把实时分享说成快照，或者反过来）
+        "content_mode": content_mode,
+        # 访客页的渲染开关，7 项齐全（见函数说明：藏了什么不是秘密，原值才是）
+        "viewer_ui": options,
     }
+
+
+def assert_download_allowed(row: FileShare) -> None:
+    """``allow_download = false`` 时拒绝下载。
+
+    只拦**下载**这一个动作，预览（``/raw``）与文本（``/text``）照常：
+    分享人关的是「把文件存到本地」，不是「不许看」——在线预览仍是这类分享的主要用途。
+    局限也写在明处：raw 预览会把原始字节发给浏览器，截图另存为拦不住，这是产品口径，
+    不是漏洞。
+
+    放在 service 而不是端点上，是为了让「下载闸门只有一处」与 ``_authorize`` /
+    ``_resolve_shared_file_path`` 同源，端点侧只做异常到状态码的映射。
+    """
+    options = normalize_viewer_options(getattr(row, "viewer_options", None))
+    if not options["allow_download"]:
+        raise FileShareDownloadDisabledError("该分享未开放下载")
 
 
 # ---------------------------------------------------------------------------
@@ -288,8 +445,23 @@ async def _resolve_shared_file_path(
     db: AsyncSession,
     *,
     row: FileShare,
-) -> str:
-    """把分享记录还原成磁盘路径；文件已变更/被删一律抛出目标异常。"""
+) -> Tuple[str, int]:
+    """把分享记录还原成磁盘路径；文件已变更/被删一律抛出目标异常。
+
+    返回 ``(绝对路径, 磁盘当前字节数)``。第二个值只服务 ``live`` 模式的 meta（访客看到的
+    大小要跟着磁盘走），为什么把它挂在这里而不是另开一个 ``probe`` 函数：三条访客通路
+    都要走本函数，一次 stat 顺手带走比「resolve 一遍、再 stat 一遍」少一半系统调用，
+    也不可能出现「校验时是这一版、meta 里是另一版」的窗口。
+
+    ``content_mode`` 分支是本期唯一新增的安全边界改动，两个分支的差别只有一处：
+
+    - ``snapshot``：size 或 sha256 对不上 → ``文件已更新，请重新分享``（改造前逐字节相同）；
+    - ``live``：**跳过** size / sha256 比较，实时性本来就是它的目的。
+
+    ``realpath`` 归属复核与 ``isfile`` 检查**两种模式都照做**：实时跟随的是内容，
+    不是「谁能看」。源文件被移出工作区（含换成指向外部的符号链接）时，``live`` 一样
+    失效——否则「改成实时模式」就成了绕过归属校验的开关。
+    """
     from app.services.ai.runtime.agentscope.workspace import resolve_workspace_root
 
     workspace_root = await resolve_workspace_root(ensure_exists=False)
@@ -304,6 +476,8 @@ async def _resolve_shared_file_path(
         size = os.path.getsize(abs_path)
     except OSError as exc:
         raise FileShareTargetError("文件无法读取") from exc
+    if normalize_content_mode(getattr(row, "content_mode", None)) == "live":
+        return abs_path, size
     if row.file_size and size != int(row.file_size):
         raise FileShareTargetError("文件已更新，请重新分享")
     if row.content_sha256:
@@ -313,7 +487,7 @@ async def _resolve_shared_file_path(
             raise FileShareTargetError("文件无法读取") from exc
         if digest != row.content_sha256:
             raise FileShareTargetError("文件已更新，请重新分享")
-    return abs_path
+    return abs_path, size
 
 
 async def _artifact_storage_path(
@@ -354,6 +528,22 @@ async def _artifact_storage_path(
     return str(storage_path)
 
 
+def _describe_file(abs_path: str) -> Tuple[str, str, str]:
+    """按绝对路径算出落库用的 ``(file_name, file_ext, mime_type)``。
+
+    抽出来是因为两处都要算：创建分享，以及「live → snapshot」切回快照时按**此刻内容**
+    重新冻结。两处各写一遍的话，扩展名截断（``VARCHAR(32)``）这类细节迟早只在一处生效，
+    表现是「同一个文件，新建的分享和切过模式的分享在库里长得不一样」。
+    """
+    file_name = os.path.basename(abs_path)[:FILE_NAME_MAX_LENGTH]
+    file_ext = os.path.splitext(file_name)[1].lower()
+    # 列宽 VARCHAR(32)：超长扩展名（如 `.verylong...`）落库会直接 500。
+    # 这类文件本来也进不了预览分类，按「没有扩展名」处理即可。
+    if len(file_ext) > 32:
+        file_ext = ""
+    return file_name, file_ext, guess_mime_type(file_name, file_ext)
+
+
 async def create_share(
     db: AsyncSession,
     *,
@@ -364,6 +554,8 @@ async def create_share(
     expiry: Optional[Dict[str, Any]] = None,
     artifact_id: Optional[str] = None,
     watermark_enabled: bool = True,
+    content_mode: str = "snapshot",
+    viewer_options: Optional[Dict[str, Any]] = None,
 ) -> FileShare:
     """创建一条文件分享。
 
@@ -375,6 +567,14 @@ async def create_share(
 
     ``artifact_id`` 是另一条入口：生成类产物由前端只拿到 ``download_url``，后端按 ID 反查
     ``ai_artifacts.storage_path`` 得到同一个绝对路径，后面走完全相同的校验。两者给其一即可。
+
+    ``content_mode`` / ``viewer_options`` 缺省即「标准页的快照分享」，与改造前的行为完全
+    一致（历史调用方不传这两个参数也照常工作）。
+
+    **两种模式都照常算并落库 ``file_size`` 与 ``content_sha256``**：``snapshot`` 拿它做
+    冻结判定；``live`` 只把它当「创建时基线」。这样切模式两个方向都不会遇到空指纹——
+    ``live → snapshot`` 需要重算覆盖，``snapshot → live → snapshot`` 也不会因为中间态
+    没存过指纹而丢掉可比对的依据。
     """
     from app.services.ai.runtime.agentscope.workspace import (
         extract_workspace_identity,
@@ -455,12 +655,7 @@ async def create_share(
     if file_size > MAX_SHARE_FILE_BYTES:
         raise FileShareTargetError("文件过大，暂不支持分享")
 
-    file_name = os.path.basename(abs_path)[:FILE_NAME_MAX_LENGTH]
-    file_ext = os.path.splitext(file_name)[1].lower()
-    # 列宽 VARCHAR(32)：超长扩展名（如 `.verylong...`）落库会直接 500。
-    # 这类文件本来也进不了预览分类，按「没有扩展名」处理即可。
-    if len(file_ext) > 32:
-        file_ext = ""
+    file_name, file_ext, mime_type = _describe_file(abs_path)
 
     mode = "public" if str(access_mode or "").strip().lower() == "public" else "secret"
     plaintext_secret: Optional[str] = None
@@ -479,7 +674,7 @@ async def create_share(
         file_ext=file_ext or None,
         file_size=file_size,
         content_sha256=content_sha256,
-        mime_type=guess_mime_type(file_name, file_ext),
+        mime_type=mime_type,
         access_mode=mode,
         watermark_enabled=bool(watermark_enabled),
         secret_cipher=(
@@ -487,6 +682,10 @@ async def create_share(
         ),
         expires_at=conv_share.resolve_expires_at(expiry),
         status="active",
+        # 归一后再落库：库里只存「7 项齐全的 dict」，读侧不必再区分 NULL / 缺键 /
+        # 存了未知键三种历史形态（``NULL`` 仍按全部默认解释，历史行不受影响）。
+        content_mode=normalize_content_mode(content_mode),
+        viewer_options=normalize_viewer_options(viewer_options),
     )
     db.add(row)
     await db.commit()
@@ -501,14 +700,105 @@ async def list_shares(
     *,
     user_id: str,
     include_revoked: bool = False,
+    rel_path: Optional[str] = None,
 ) -> List[FileShare]:
-    """我分享出去的文件，按创建时间倒序。"""
+    """我分享出去的文件，按创建时间倒序；``rel_path`` 给定时只返回该文件的链接。
+
+    ``rel_path`` 是「相对分享人工作区根」的路径（``docs/报表.xlsx``，不含 ``workspace_key``），
+    与所有者接口 ``_serialize`` 里下发的是同一个值。分享弹窗打开时靠它只取**这个文件**的
+    链接，不必拉全量再在前端筛——这是列表态能秒开的前提。
+
+    **只按本人过滤这一条永远不会松**：``rel_path`` 只是附加条件，``owner_user_id`` 恒在
+    where 里。少了它，知道别人一条路径就等于能列出别人的分享链接。
+    路径先过 ``normalize_rel_path``：既挡住 ``..`` 这类写法，也让 ``./docs/a.xlsx`` 与
+    ``docs/a.xlsx`` 命中同一行（否则前端换个写法就查不到自己的链接）。
+    """
     stmt = select(FileShare).where(FileShare.owner_user_id == str(user_id))
     if not include_revoked:
         stmt = stmt.where(FileShare.status == "active")
+    # `is not None` 而不是真值判断：空串必须走 `normalize_rel_path` 抛「路径为空」→ 400。
+    # 用真值判断会让 `?rel_path=` 静默跳过这个条件，把**全部**链接当成「这个文件的链接」
+    # 返回给弹窗的列表态——用户会看到别的文件的链接挂在这个文件名下。
+    if rel_path is not None:
+        stmt = stmt.where(FileShare.rel_path == normalize_rel_path(rel_path))
     stmt = stmt.order_by(FileShare.created_at.desc(), FileShare.id.desc())
     rows = (await db.execute(stmt)).scalars().all()
     return list(rows)
+
+
+def _looks_changed(row: FileShare, info: "os.stat_result") -> bool:
+    """``size`` 变了、或 ``mtime`` 晚于分享创建时刻，就认为源文件动过。
+
+    ``created_at`` 统一折成 naive 再比：库里读出来的可能是 naive（MySQL DATETIME）
+    也可能是 aware（PG timestamptz），而 ``fromtimestamp`` 恒为 naive local，
+    不折一次就会抛 ``TypeError``。
+    """
+    if int(row.file_size or 0) != int(info.st_size):
+        return True
+    created = conv_share._to_naive(row.created_at) if row.created_at is not None else None
+    if created is None:
+        return False
+    return datetime.fromtimestamp(info.st_mtime) > created
+
+
+async def mark_source_state(
+    db: AsyncSession,
+    rows: List[FileShare],
+) -> Dict[str, Dict[str, bool]]:
+    """给列表每行算「源文件变了没 / 还在不在」，返回 ``{share_id: {...}}``。
+
+    只服务 UI 提示（列表与抽屉上打「源文件已更新」「源文件已不存在」），
+    **不做安全边界**：真正的拦截在访客侧 ``resolve_download`` 的 size + sha256 比对里。
+    这个分工是刻意的——列表要快，所以每条只 ``stat`` 一次，不逐条读全量哈希
+    （单用户几十条链接，每条都算 sha256 会让弹窗明显变慢）；宁可多标一条
+    （点进去发现其实没变），也不要让用户以为旧链接还能用。
+
+    判定口径：
+    - ``source_missing``：``stat`` 失败，或目标不是普通文件（目录 / 已被换掉）；
+    - ``source_changed``：``size`` 与库里的 ``file_size`` 不同，或 ``mtime`` 晚于
+      ``created_at``。
+
+    ``live`` 模式也照此判定：``file_size`` 是「创建时基线」，与当前不一致就是「源文件
+    已经动过」，这正是列表上要提示的信息。
+
+    时间口径：``created_at`` 是 MySQL ``DATETIME`` 读出的 **naive local**，所以
+    ``mtime`` 也用 ``datetime.fromtimestamp``（同样是 naive local）再比。混用
+    ``utcfromtimestamp`` 会让东八区的每一行都晚 8 小时，全部误判成「已更新」。
+
+    ``db`` 当前不参与判定，保留是为了与其它 service 函数同形（也留出「将来按 owner
+    批量探测」时不必改签名的余地）。
+    """
+    from app.services.ai.runtime.agentscope.workspace import resolve_workspace_root
+
+    workspace_root = await resolve_workspace_root(ensure_exists=False)
+    result: Dict[str, Dict[str, bool]] = {}
+    for row in rows:
+        state = {"source_changed": False, "source_missing": False}
+        abs_path = resolve_share_abs_path(
+            workspace_root=workspace_root,
+            workspace_key=row.workspace_key,
+            rel_path=row.rel_path,
+        )
+        if not abs_path or not os.path.isfile(abs_path):
+            state["source_missing"] = True
+        else:
+            try:
+                info = os.stat(abs_path)
+            except OSError:
+                # 刚从 isfile 通过就被删掉（列表页与磁盘同时变化）也算不存在
+                state["source_missing"] = True
+            else:
+                try:
+                    state["source_changed"] = _looks_changed(row, info)
+                except (TypeError, ValueError, OverflowError):
+                    # 这段只服务 UI 提示，绝不该让所有者列表 500。已知会踩的两处：
+                    # ① 某些数据库/驱动把 `created_at` 读成 aware datetime，与 naive 的
+                    #    `fromtimestamp` 相减抛 TypeError（仓库里已有 `_to_naive` 先例）；
+                    # ② 文件系统 mtime 越界时 `fromtimestamp` 抛 ValueError/OverflowError。
+                    # 两者都退化成「标不出来」——比整个列表报错好。
+                    state["source_changed"] = False
+        result[str(row.share_id)] = state
+    return result
 
 
 async def get_share(db: AsyncSession, share_id: str) -> Optional[FileShare]:
@@ -552,17 +842,123 @@ async def revoke_share(db: AsyncSession, *, user_id: str, share_id: str) -> bool
     return True
 
 
+async def update_content_mode(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    share_id: str,
+    content_mode: str,
+) -> FileShare:
+    """切换一条分享的内容模式（只有分享人本人能切）。
+
+    不是本人与不存在一律 ``FileShareNotFoundError``（对外 404）：能区分「不存在」与
+    「不是你的」就等于把 share_id 的归属开放给任何登录用户探测。
+
+    两个方向的语义不对称，这是有意的：
+
+    - ``snapshot → live``：只改字段。指纹作为「创建时基线」留着，将来做「内容更新于 xx」
+      的提示（本期不做）不用重新算；
+    - ``live → snapshot``：**以此刻内容重新冻结**——重算并覆盖 ``file_size`` /
+      ``content_sha256`` / ``file_name`` / ``file_ext`` / ``mime_type``。链接不变，
+      但从这一刻起源文件再改就又失效了。文件已不在时抛 ``FileShareTargetError``
+      （端点映射 409）：既冻不出新指纹，也不该悄悄造一条永远打不开的快照。
+
+    幂等：模式已经是目标值时直接返回，不重算也不落库——避免「连点两下切回快照」把
+    刚算好的指纹再算一遍（大文件上这是几秒的等待）。
+    """
+    row = await get_share(db, share_id)
+    if row is None or str(row.owner_user_id) != str(user_id):
+        raise FileShareNotFoundError(share_id)
+
+    # 已作废/已过期的链接不再允许切换：它已经不可达，切模式只会让所有者以为「改好了」，
+    # 而访客那边照样打不开。回 409 让界面给出「先重新分享」的动作。
+    if str(row.status) != "active":
+        raise FileShareConflictError("该分享已失效，请重新分享后再设置内容模式")
+
+    target = normalize_content_mode(content_mode)
+    if target == normalize_content_mode(getattr(row, "content_mode", None)):
+        return row
+
+    if target == "live":
+        row.content_mode = "live"
+        await db.commit()
+        await db.refresh(row)
+        return row
+
+    # live → snapshot：此刻这一版就是新的冻结依据
+    try:
+        abs_path, file_size = await _resolve_shared_file_path(db, row=row)
+    except FileShareTargetError as exc:
+        # 分享人视角的文案：他下一步要做的是「切回快照」，而「文件已不存在」是访客语义，
+        # 单看这句他不知道跟切模式有什么关系。文件读不出来（权限/磁盘）也归到这里——
+        # 两种情况下「以此刻内容冻结」都做不到，下一步动作也是一样的。
+        raise FileShareTargetError("文件已不存在，无法切回快照") from exc
+    # 实时模式下文件可以长到很大；切回快照要读全量算哈希，超限时必须先拦，
+    # 否则这个请求会跑十几秒再超时（`create_share` 有同样的上限，口径保持一致）。
+    if file_size > MAX_SHARE_FILE_BYTES:
+        raise FileShareConflictError("文件过大，无法切回快照（可在原文件上重试或直接重新分享）")
+    file_name, file_ext, mime_type = _describe_file(abs_path)
+    try:
+        digest = await asyncio.to_thread(compute_sha256, abs_path)
+    except OSError as exc:
+        raise FileShareTargetError("文件无法读取") from exc
+    row.file_size = file_size
+    row.content_sha256 = digest
+    row.file_name = file_name
+    row.file_ext = file_ext or None
+    row.mime_type = mime_type
+    row.content_mode = "snapshot"
+    await db.commit()
+    await db.refresh(row)
+    return row
+
+
 async def publish_public_meta(
     db: AsyncSession,
     share_id: str,
     *,
     viewer_user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """访客页首屏：文件名、大小、有效期；**不含磁盘路径**，因此不计数。"""
+    """访客页首屏：文件名、大小、有效期；**不含磁盘路径**，因此不计数。
+
+    ``live`` 分享会顺手 stat 一次拿当前大小：首屏要是还发「创建时的大小」，访客就得
+    先点下载才能看到真实字节数，而「实时」两个字在首屏就已经在承诺内容是最新的了。
+    这一步**不改变可达性判定**——文件被删/被移走时首屏照旧 200（页面自己提示），
+    「文件已不存在」的拦截仍然只在真正取文件的三条通路上。
+    """
     row = await _require_reachable(db, share_id)
-    meta = build_download_meta(row)
+    live_size: Optional[int] = None
+    if normalize_content_mode(getattr(row, "content_mode", None)) == "live":
+        live_size = await _probe_live_size(row=row)
+    meta = build_download_meta(row, live_size=live_size)
     meta["is_owner"] = bool(viewer_user_id) and str(viewer_user_id) == str(row.owner_user_id)
     return meta
+
+
+async def _probe_live_size(*, row: FileShare) -> Optional[int]:
+    """尽力拿一次磁盘当前大小；拿不到（文件已不在 / stat 失败）返回 ``None``。
+
+    与 ``_resolve_shared_file_path`` 的区别是**不抛异常、不比对**：这里只服务首屏的
+    展示值，不是安全边界。文件不可用时让 meta 回落到库里的基线大小即可，
+    不该因为「文件没了」把首屏也变成错误页。
+    """
+    from app.services.ai.runtime.agentscope.workspace import resolve_workspace_root
+
+    workspace_root = await resolve_workspace_root(ensure_exists=False)
+    abs_path = resolve_share_abs_path(
+        workspace_root=workspace_root,
+        workspace_key=row.workspace_key,
+        rel_path=row.rel_path,
+    )
+    if not abs_path or not os.path.isfile(abs_path):
+        # 必须是**普通文件**：``resolve_share_abs_path`` 已做过 realpath 归属复核，但路径
+        # 被换成同名目录时 ``stat`` 仍然成功，会把目录的 ``st_size``（4096 之类的块大小）
+        # 当成文件大小发给访客。``mark_source_state`` 用同样的口径判 ``source_missing``。
+        return None
+    try:
+        return os.stat(abs_path).st_size
+    except OSError:
+        return None
 
 
 async def unlock_share(
@@ -630,10 +1026,16 @@ async def resolve_inline(
 
     与 ``resolve_download`` 的区别只有计数语义与响应头（inline vs attachment）；
     路径解析、指纹复核完全相同——预览不能成为比下载更宽松的入口。
+
+    两处刻意的差异（都是产品口径，不是漏写）：
+
+    - **不调** ``assert_download_allowed``：``allow_download=false`` 关的是「存到本地」，
+      在线预览仍要能用，否则这类分享就只剩一句「未开放下载」，等于把链接变废；
+    - 不豁免 ``hide_*`` 裁剪：预览页拿到的是同一份 meta，藏了的原值一样不下发。
     """
     row = await _authorize(db, share_id=share_id, token=token, viewer_user_id=viewer_user_id)
-    abs_path = await _resolve_shared_file_path(db, row=row)
-    meta = build_download_meta(row)
+    abs_path, live_size = await _resolve_shared_file_path(db, row=row)
+    meta = build_download_meta(row, live_size=live_size)
     if count:
         await _bump_view(db, row=row)
     return abs_path, meta
@@ -654,7 +1056,7 @@ async def read_share_text(
     import asyncio
 
     row = await _authorize(db, share_id=share_id, token=token, viewer_user_id=viewer_user_id)
-    abs_path = await _resolve_shared_file_path(db, row=row)
+    abs_path, live_size = await _resolve_shared_file_path(db, row=row)
 
     def _read() -> Tuple[str, bool]:
         with open(abs_path, "rb") as fh:
@@ -666,7 +1068,7 @@ async def read_share_text(
         return raw.decode("utf-8", errors="replace"), truncated
 
     text, truncated = await asyncio.to_thread(_read)
-    meta = build_download_meta(row)
+    meta = build_download_meta(row, live_size=live_size)
     await _bump_view(db, row=row)
     return text, truncated, meta
 
@@ -684,10 +1086,20 @@ async def resolve_download(
 
     ``count=False`` 供 HEAD 探测使用：落地页要用它判断「令牌还能不能用、文件还是不是那一版」，
     这类探测不该被算成一次下载，否则打开几次页面计数就虚高。
+
+    ``assert_download_allowed`` 放在 ``_authorize`` **之后**、取文件之前。
+
+    顺序理由要说准（第一版写错了，容易让后人对"隐私"产生错误信心）：**「这条分享关没关
+    下载」不是秘密**——访客首屏的 meta 就免密下发 `viewer_ui.allow_download`，前端要靠它
+    决定画不画下载按钮（见 spec §2.6）。所以这里放在 `_authorize` 之后，理由只是
+    「未解锁的访客不该先拿到一个 403，再被要求输密码」这种交互一致性，以及
+    「放 `_resolve_shared_file_path` 之前能少一次 stat 与哈希」的省事——
+    **不是**在掩盖"关没关下载"这个事实。
     """
     row = await _authorize(db, share_id=share_id, token=token, viewer_user_id=viewer_user_id)
-    abs_path = await _resolve_shared_file_path(db, row=row)
-    meta = build_download_meta(row)
+    assert_download_allowed(row)
+    abs_path, live_size = await _resolve_shared_file_path(db, row=row)
+    meta = build_download_meta(row, live_size=live_size)
     if not count:
         return abs_path, meta
 

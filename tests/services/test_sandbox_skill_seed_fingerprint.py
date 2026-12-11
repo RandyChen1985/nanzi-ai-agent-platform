@@ -1045,8 +1045,13 @@ async def test_create_workspace_evicts_stale_sandbox_on_cache_hit(tmp_path, monk
     built: list[str] = []
     instances: list[Any] = []
 
-    async def fake_acquire(*, root, user_key, skill_paths):
-        key = ws._docker_workspace_cache_key(root, user_key, skill_paths)
+    async def fake_acquire(*, root, user_key, skill_paths, team_mounts=None):
+        key = ws._docker_workspace_cache_key(
+            root,
+            user_key,
+            skill_paths,
+            getattr(team_mounts, "signature", None),
+        )
         built.append(key)
         instance = MagicMock()
         instance.is_alive = True

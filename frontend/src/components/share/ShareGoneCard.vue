@@ -2,7 +2,7 @@
   <!-- 链接失效卡片：会话页与文件页共用，措辞统一「不区分具体原因」 -->
   <div class="w-full max-w-[460px] overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
     <div class="border-b border-gray-100 bg-[#fbfcfe]">
-      <ShareBrandBar badge="" />
+      <ShareBrandBar badge="" :hide-brand="hideBrand" />
     </div>
 
     <div class="px-5 pb-5 pt-6">
@@ -59,11 +59,14 @@ withDefaults(
     /** 可能原因列表，默认给三种最常见的。 */
     reasons?: string[]
     ownerDisplay?: string
+    /** 隐藏平台品牌（文件分享的「纯净页」；失效页同样可能被外部看到）。 */
+    hideBrand?: boolean
   }>(),
   {
     message: '',
     reasons: () => ['分享已到达有效期，被自动关闭', '分享人主动作废了这个链接', '链接在转发过程中被截断，不完整'],
     ownerDisplay: '',
+    hideBrand: false,
   },
 )
 

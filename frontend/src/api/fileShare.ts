@@ -26,6 +26,42 @@ const visitorClient = axios.create({
   withCredentials: true,
 });
 
+/** 内容模式：快照（冻结此刻内容，默认）或实时跟随（每次打开取源文件最新内容）。 */
+export type FileShareContentMode = 'snapshot' | 'live';
+
+/**
+ * 访客页展示项（7 个布尔）。
+ *
+ * 提交给创建接口的完整形态。其中 `hide_owner` / `hide_name` / `hide_meta` / `hide_expiry` /
+ * `allow_download` 由**后端裁剪或拒绝**——meta 响应里就不会出现被藏起来的值，前端只负责少画
+ * 一块，不做"假装隐藏"；`hide_brand` / `header_folded` 后端裁不掉（品牌来自前端
+ * `useBranding()`、顶栏状态是纯渲染），只能前端生效。
+ *
+ * 注意与 `FileShareViewerUi` 的区别：那一个（访客 meta 里的 `viewer_ui`）**7 项全给**，
+ * 因为它回答的是「哪一块不用画」，不是「原始值是多少」。
+ */
+export interface FileShareViewerOptions {
+  hide_owner: boolean;
+  hide_brand: boolean;
+  hide_name: boolean;
+  hide_meta: boolean;
+  hide_expiry: boolean;
+  allow_download: boolean;
+  header_folded: boolean;
+}
+
+/**
+ * 访客 meta 里的展示开关：与 `FileShareViewerOptions` **同形且 7 项齐全**。
+ *
+ * 归一后的最终值。后端已经把该置空的字段置空、该换的通用名换掉，这里只告诉前端
+ * 「哪一块不用画了」。原始值（分享人账号、真实文件名、真实大小、真实有效期）不会随它下发。
+ *
+ * 为什么开关本身要下发、且不能只给 `hide_brand` / `header_folded`：`hide_expiry` 会把
+ * `expires_at` 置空，前端若只看到 null 就会把「7 天有效期」渲染成「永久有效」——比不隐藏
+ * 更糟；`hide_meta` 同理只能靠 `file_size === 0` 反推。
+ */
+export type FileShareViewerUi = FileShareViewerOptions;
+
 export interface ShareExpiryPayload {
   mode: 'preset' | 'custom' | 'permanent';
   preset?: string;
@@ -47,10 +83,23 @@ export interface CreateFileSharePayload {
   secret?: string;
   expiry?: ShareExpiryPayload;
   watermark_enabled?: boolean;
+  /** 内容模式，缺省 snapshot（服务端同样以 snapshot 兜底）。 */
+  content_mode?: FileShareContentMode;
+  /** 访客页展示项；缺省即标准页。 */
+  viewer_options?: FileShareViewerOptions;
 }
 
 export interface FileShareItem {
   share_id: string;
+  /** 相对分享人工作区根的路径（如 `docs/报表.xlsx`）；弹窗按它拉已有分享、工作空间按它回填文件行。 */
+  rel_path?: string;
+  /** 内容模式；老数据没有该字段时按 snapshot 解释。 */
+  content_mode?: FileShareContentMode;
+  viewer_options?: FileShareViewerOptions;
+  /** 源文件大小或修改时间已变、快照可能已落后（仅提示，不做安全判定）。 */
+  source_changed?: boolean;
+  /** 源文件已删除或移出工作区。 */
+  source_missing?: boolean;
   file_name: string;
   file_ext: string;
   file_size: number;
@@ -88,6 +137,10 @@ export interface FileShareMeta {
   expires_at: string | null;
   created_at: string | null;
   owner_display: string;
+  /** 内容模式：决定页脚写「只读快照 · 冻结于 …」还是「内容跟随源文件更新」。 */
+  content_mode?: FileShareContentMode;
+  /** 纯前端渲染项（后端裁不掉的那两个）。 */
+  viewer_ui?: FileShareViewerUi;
   view_count: number;
   download_count: number;
   /**
@@ -135,7 +188,7 @@ export async function createFileShare(
 
 /** 我分享出去的文件链接（所有者）。 */
 export async function listFileShares(
-  params: { include_revoked?: boolean } = {},
+  params: { include_revoked?: boolean; rel_path?: string } = {},
   getHeaders?: AuthHeaders,
 ): Promise<FileShareListResponse> {
   const resp = await request.get<StandardResponse<FileShareListResponse>>(
@@ -156,6 +209,25 @@ export async function revokeFileShare(
     { headers: ownerHeaders(getHeaders) },
   );
   return Boolean(resp.data.data?.revoked);
+}
+
+/**
+ * 切换某条分享的内容模式。
+ *
+ * `live → snapshot` 在服务端会以**此刻**的文件内容重新冻结（重算大小与指纹），链接不变；
+ * 文件已不在时返回 409。`snapshot → live` 只改字段。
+ */
+export async function updateFileShareContentMode(
+  shareId: string,
+  contentMode: FileShareContentMode,
+  getHeaders?: AuthHeaders,
+): Promise<FileShareItem> {
+  const resp = await request.post<StandardResponse<FileShareItem>>(
+    `/api/portal/file-shares/${encodeURIComponent(shareId)}/content-mode`,
+    { content_mode: contentMode },
+    { headers: ownerHeaders(getHeaders) },
+  );
+  return resp.data.data;
 }
 
 /** 访客读取元信息：不计数，用于判断是否需要密码。 */

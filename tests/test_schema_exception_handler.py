@@ -57,3 +57,51 @@ async def test_postgres_undefined_table_is_recognised():
     )
     assert resp.status_code == 503
     assert "sys_secret_bindings" in resp.body.decode("utf-8")
+
+# ---------------------------------------------------------------------------
+# 缺列：模型加了字段、迁移还没跑
+# ---------------------------------------------------------------------------
+
+
+async def test_missing_column_points_at_the_right_migration():
+    """MySQL 1054：模型里有 content_mode、库里没有 → 必须指出跑 V234，而不是一屏 SQL 红字。"""
+    resp = await database_schema_exception_handler(
+        _Request(),
+        _missing_table_error(
+            "(1054, \"Unknown column 'ai_file_shares.content_mode' in 'field list'\")"
+        ),
+    )
+    assert resp.status_code == 503
+    body = resp.body.decode("utf-8")
+    assert "V234" in body
+    assert "pg/V132" in body
+
+
+async def test_pg_missing_column_is_not_reported_as_missing_table():
+    """PG 的缺列文本也含 "does not exist"，放在缺表判断之后就会被误报成「表不存在」。
+
+    这条是顺序契约：`column "..." of relation "..."` 必须先命中缺列分支。
+    """
+    resp = await database_schema_exception_handler(
+        _Request(),
+        _missing_table_error(
+            'column "content_mode" of relation "ai_file_shares" does not exist'
+        ),
+    )
+    assert resp.status_code == 503
+    body = resp.body.decode("utf-8")
+    assert "V234" in body
+    assert "数据表 ai_file_shares 不存在" not in body
+
+
+async def test_unknown_table_missing_column_still_raises():
+    """白名单之外的表缺列仍按原样抛出。
+
+    别的表出现 `Unknown column` 多半是代码里写错了列名，把它引导成「去跑迁移」
+    会让排查跑偏，所以不做这层包装。
+    """
+    with pytest.raises(ProgrammingError):
+        await database_schema_exception_handler(
+            _Request(),
+            _missing_table_error("(1054, \"Unknown column 'some_other_table.foo' in 'field list'\")"),
+        )

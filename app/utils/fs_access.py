@@ -16,7 +16,15 @@ logger = logging.getLogger(__name__)
 PUBLIC_DATA_SUBDIRS: tuple[str, ...] = ("branding", "skills", "docs")
 PUBLIC_RUNTIME_FILE_NAMES: tuple[str, ...] = ("FAQ.md", "README.md")
 USER_WORKSPACE_RESERVED_DIR_NAMES = frozenset(
-    {"docs", "projects", "uploads", "sandbox", ".trash", "skills", "sessions"}
+    {
+        "docs",
+        "projects",
+        "uploads",
+        "sandbox",
+        ".trash",
+        "skills",
+        "sessions",
+    }
 )
 SESSION_DIR_NAME_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -633,6 +641,31 @@ def is_team_fs_path(path: str | None) -> bool:
         return False
     root = get_team_root()
     return normalized == root or normalized.startswith(root + os.sep)
+
+
+def assert_not_reserved_team_entry_name(parent: str, name: str | None) -> None:
+    """团队目录里禁止落成与保留目录同名的条目（`.versions` / `.trash`）。
+
+    只对团队目标生效：私有工作区里叫 `.versions` 的文件只是个被列表隐藏的普通文件，
+    不值得为它改全局命名规则。而团队空间里同名**文件**会把该空间的覆盖写历史整体打死
+    （见 upload 端点里的说明），同名**目录**则会顶掉回收站/历史目录本身。
+
+    放在这里而不是端点里：写团队空间的入口现在有两处（HTTP 上传/复制、AI 工具
+    ``copy_to_team_space``），保留名是数据模型的约束，不该由入口各自抄一份。
+    """
+    if not is_team_fs_path(parent):
+        return
+    from app.utils.fs_versions import TEAM_VERSIONS_DIR_NAME
+
+    # 只比**最后一段**：上传时 `file.filename` 可能带路径前缀（`"a/.versions"`），
+    # 整串比较会被绕过——最终落盘用的却是 `basename`，于是团队目录里真的出现一个叫
+    # `.versions` 的普通文件，该空间此后每次覆盖写都在 makedirs 上 500 且删不掉。
+    normalized = os.path.basename(str(name or "").replace("\\", "/")).strip().casefold()
+    if normalized in {TEAM_TRASH_DIR_NAME.casefold(), TEAM_VERSIONS_DIR_NAME.casefold()}:
+        raise HTTPException(
+            status_code=400,
+            detail=f"「{name}」是团队空间的保留名称（回收站 / 历史副本），不能用作文件名。",
+        )
 
 
 def _team_spaces_acl(user_info: dict[str, Any] | None) -> dict[str, Any]:

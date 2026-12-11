@@ -146,6 +146,12 @@ class NotificationService:
                                        # 这样用户改邮箱后收件人自动跟随）
             "smtp_host": "",
             "smtp_port": 465,
+            # 加密方式：ssl（SSL/TLS 直连，465）/ starttls（先明文再升级，587）/
+            # none（不加密，仅内网中继）。空串 = 未显式选择，由
+            # EmailDeliveryService.infer_security 按端口推断（465 → ssl，其余 → starttls）。
+            # **默认值必须留空**：存量用户是 587/25 端口，写死 'ssl' 会让他们的
+            # 「自定义 SMTP」从可用变成必然失败。
+            "smtp_security": "",
             "smtp_user": "",
             "smtp_password": "",
             "sender_name": "AI Agent",
@@ -592,6 +598,20 @@ class NotificationService:
                 resolved_config["smtp_port"] = int(resolved_config["smtp_port"])
             except:
                 resolved_config["smtp_port"] = 465
+
+        # 加密方式只接受枚举值：脏值若落库，发信路径会在 build_custom_settings 里
+        # 抛错并按「配置不可用」处理——用户界面上一切正常，邮件却始终发不出去。
+        # 保存时就拒掉，错误能立刻显示在保存按钮旁边。
+        if channel_type == "email" and "smtp_security" in resolved_config:
+            from app.services.email_delivery_service import EmailDeliveryService
+
+            security = str(resolved_config.get("smtp_security") or "").strip().lower()
+            if security and security not in EmailDeliveryService.ALLOWED_SECURITY:
+                raise ValueError(
+                    "不支持的加密方式："
+                    f"{security}（仅允许 {'/'.join(EmailDeliveryService.ALLOWED_SECURITY)}）"
+                )
+            resolved_config["smtp_security"] = security
 
         db_record = await cls.get_config_by_type_raw(db, user_id, channel_type)
         if db_record:

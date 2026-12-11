@@ -34,6 +34,8 @@ class FakeRedis:
         self.scan_calls: list[tuple[str | None, int | None]] = []
         self.smembers_error: Exception | None = None
         self.sadd_error: Exception | None = None
+        #: smembers 返回后立刻执行（用来模拟「读到成员之后、删除之前」的并发写入）
+        self.after_smembers: object | None = None
 
     async def set(self, key, value, ex=None):
         self.store[key] = value
@@ -78,7 +80,11 @@ class FakeRedis:
     async def smembers(self, key):
         if self.smembers_error is not None:
             raise self.smembers_error
-        return set(self.sets.get(key) or ())
+        members = set(self.sets.get(key) or ())
+        hook = self.after_smembers
+        if hook is not None:
+            await hook(key)
+        return members
 
     async def expire(self, key, ttl):
         self.expires[key] = ttl
@@ -189,3 +195,26 @@ async def test_index_write_failure_keeps_snapshot_single_copy(fake):
     assert "conversation:u1:pending:req-c1" in fake.store, "快照本身必须已落盘"
     assert store._memory_fallback == {}, "索引写失败不应触发内存兜底，否则会出现双份快照"
     assert await store.pop("req-c1", user_id="u1") is not None
+
+
+@pytest.mark.asyncio
+async def test_clear_conversation_keeps_concurrently_added_index_member(fake):
+    """清理期间新登记的挂起快照不能被「删索引键」一起带走。
+
+    `SMEMBERS` 与 `DEL` 之间若有同会话的新快照 `SADD` 进来，直接 DEL 索引键会把它
+    的成员删掉，那条快照就永久失去索引（清理不到了）。
+    """
+    store = PendingAgentScopeStore()
+    await store.register(_snapshot("req-old"))
+
+    async def _add_new_member(key):
+        fake.sets.setdefault(key, set()).add("req-new")
+        fake.store["conversation:u1:pending:req-new"] = "{}"
+
+    fake.after_smembers = _add_new_member
+
+    await store.clear_conversation("u1", "c1")
+
+    index_key = "conversation:u1:c1:pending_ids"
+    assert fake.sets.get(index_key) == {"req-new"}, "并发写入的成员不该被清理带走"
+    assert "conversation:u1:pending:req-old" not in fake.store

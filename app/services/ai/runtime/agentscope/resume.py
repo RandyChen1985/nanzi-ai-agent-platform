@@ -128,13 +128,28 @@ class AgentScopeResumeHandler:
             user_id=current_user_id,
         )
         if not pending:
+            # peek 对「已作废」和「不存在/已过期」都返回 None（恢复流程本就不该拿到
+            # 作废的卡）。但对用户是两件事：前者是他自己又发了一条消息，提示必须
+            # 说清楚，否则会以为是系统故障。快照仍在（peek 不删），可按 request_id 查因。
+            superseded = False
+            try:
+                superseded = await pending_agentscope_confirmations.is_superseded_by_id(
+                    request_id, user_id=current_user_id
+                )
+            except Exception:
+                superseded = False
             yield {
                 "type": "error",
                 "status": "error",
+                "superseded": superseded,
                 "content": (
-                    "外部执行请求不存在或已过期，请重新发起本轮对话。"
-                    if is_external
-                    else "工具确认请求不存在或已过期，请重新发起本轮对话。"
+                    "你已开始新一轮对话，此前的确认已作废，请在最新一轮重新发起。"
+                    if superseded
+                    else (
+                        "外部执行请求不存在或已过期，请重新发起本轮对话。"
+                        if is_external
+                        else "工具确认请求不存在或已过期，请重新发起本轮对话。"
+                    )
                 ),
             }
             return

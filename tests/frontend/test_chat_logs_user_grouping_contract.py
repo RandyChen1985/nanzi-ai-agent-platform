@@ -91,8 +91,13 @@ def test_chat_logs_user_view_is_two_level_and_groups_by_conversation():
     # 重置筛选必须同步清空暂存的找人关键词，避免返回用户列表时冒出旧搜索词
     reset_idx = source.index("const resetFilters =")
     assert "userListKeyword.value = ''" in source[reset_idx : reset_idx + 400]
-    # 下钻看会话详情与导出会话必须透传 user_key，避免共享 conversation_id 时混入他人轮次
-    assert source.count("user_key: isUserSessionView.value ? activeUser.value?.user_key || undefined : undefined") >= 2
+    # 下钻看会话详情、补拉更早的轮次与导出会话都必须透传 user_key，避免共享
+    # conversation_id 时混入他人轮次。三处共用 fetchConversationTurnsPage 这一个入口，
+    # 所以 user_key 的口径只写一份（曾经是详情/导出各写一份，容易一处漏改）。
+    assert source.count("user_key: isUserSessionView.value ? activeUser.value?.user_key || undefined : undefined") == 1
+    assert source.count("const fetchConversationTurnsPage = async (") == 1
+    # 1 定义 + 3 调用（首屏 / 加载更早 / 导出全量）
+    assert source.count("fetchConversationTurnsPage(") == 3
 
 
 def test_chat_logs_renders_user_name_with_real_name_everywhere():

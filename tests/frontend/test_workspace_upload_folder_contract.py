@@ -199,8 +199,14 @@ def test_large_folder_costs_are_bounded():
     )
 
     backend = _read(FS_ENDPOINT)
-    assert "_UPLOAD_DIR_COUNT_TTL_SECONDS = 1.0" in backend
-    assert "def _count_files_for_limit(directory: str) -> int:" in backend
+    # 计数与短缓存已下沉到核心层（HTTP 上传/复制与 AI 工具 `copy_to_team_space` 共用），
+    # 断言跟着搬到 `app/core/upload_limits.py`，同时确认端点不再自己实现一遍。
+    limits = _read(ROOT / "app" / "core" / "upload_limits.py")
+    assert "COUNT_FILES_CACHE_TTL_SECONDS = 1.0" in limits
+    assert "def count_files_for_limit(directory: str) -> int:" in limits
+    assert "def _count_files_for_limit(directory: str) -> int:" not in backend, (
+        "计数实现只能有一份，端点里不能再留一个同样的函数"
+    )
     assert "count_files_under, parent, stop_above=MAX_FILES_PER_DIRECTORY" not in backend, (
         "每个上传请求不能再各扫一遍父目录子树"
     )

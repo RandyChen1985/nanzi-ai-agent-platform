@@ -2523,6 +2523,107 @@ def test_schema_hit_above_configured_threshold_is_accepted(data_config):
     assert state.schema_table_columns["ai_agent_scheduler_jobs"] == ["id", "job_name"]
 
 
+def test_schema_tool_result_merges_bindings_across_multiple_rounds(data_config):
+    """多表 JOIN 常分多次检索 Schema：后一次结果不得把前一次已查到的表整体冲掉。"""
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+
+    runner = DataAgentRunner(config=data_config, trace_id="trace-schema-merge", trace_buffer=[])
+    runner._schema_similarity_threshold = 0.2
+    state = _DataRunState(requires_fresh_data=True)
+
+    runner._apply_schema_tool_result(
+        state,
+        "--- [Schema:1] type=table dataset=sales table=dim_cust score=0.90 ---\n"
+        "dataset: sales\n"
+        "table_name: dim_cust\n"
+        "data_source: oracle\n"
+        "columns:\n"
+        "- name: cust_id\n"
+        "- name: cust_short_nm\n",
+    )
+    runner._apply_schema_tool_result(
+        state,
+        "--- [Schema:1] type=table dataset=sales table=fact_sales_fcst_diff_by_mtn_split score=0.88 ---\n"
+        "dataset: sales\n"
+        "table_name: fact_sales_fcst_diff_by_mtn_split\n"
+        "data_source: oracle\n"
+        "columns:\n"
+        "- name: mtn_id\n"
+        "- name: fcst_qty\n"
+        "- name: cust_id\n",
+    )
+
+    assert state.schema_completed is True
+    assert state.schema_table_columns["dim_cust"] == ["cust_id", "cust_short_nm"]
+    assert state.schema_table_columns["fact_sales_fcst_diff_by_mtn_split"] == [
+        "mtn_id",
+        "fcst_qty",
+        "cust_id",
+    ]
+    assert "dim_cust" in state.schema_output
+    assert "fact_sales_fcst_diff_by_mtn_split" in state.schema_output
+
+
+def test_schema_tool_result_prefers_latest_columns_for_same_table(data_config):
+    """同一张表再次检索到新列定义时以最新为准（权限收紧/元数据修正后不能残留旧列）。"""
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+
+    runner = DataAgentRunner(config=data_config, trace_id="trace-schema-merge-same-table", trace_buffer=[])
+    runner._schema_similarity_threshold = 0.2
+    state = _DataRunState(requires_fresh_data=True)
+
+    runner._apply_schema_tool_result(
+        state,
+        "table_name: dim_cust\n"
+        "dataset: sales\n"
+        "columns:\n"
+        "- name: cust_id\n"
+        "- name: cust_secret_level\n",
+    )
+    runner._apply_schema_tool_result(
+        state,
+        "table_name: dim_cust\n"
+        "dataset: sales\n"
+        "columns:\n"
+        "- name: cust_id\n"
+        "- name: cust_short_nm\n",
+    )
+
+    assert state.schema_table_columns["dim_cust"] == ["cust_id", "cust_short_nm"]
+
+
+def test_schema_tool_result_does_not_duplicate_scope_notice_when_merging(data_config):
+    """合并多轮 Schema 时，尾部「权限提示」跟着块搬走会造成同一句提示反复出现。"""
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+
+    runner = DataAgentRunner(config=data_config, trace_id="trace-schema-merge-notice", trace_buffer=[])
+    runner._schema_similarity_threshold = 0.2
+    state = _DataRunState(requires_fresh_data=True)
+
+    runner._apply_schema_tool_result(
+        state,
+        "--- [Schema:1] type=table dataset=sales table=dim_cust score=0.90 ---\n"
+        "dataset: sales\n"
+        "table_name: dim_cust\n"
+        "columns:\n"
+        "- name: cust_id\n"
+        "\n\n（另有 2 张与本次检索相关、但不在你授权范围内的表未展示。",
+    )
+    runner._apply_schema_tool_result(
+        state,
+        "--- [Schema:1] type=table dataset=sales table=fact_x score=0.88 ---\n"
+        "dataset: sales\n"
+        "table_name: fact_x\n"
+        "columns:\n"
+        "- name: mtn_id\n"
+        "\n\n（另有 1 张与本次检索相关、但不在你授权范围内的表未展示。",
+    )
+
+    assert state.schema_output.count("另有") == 1
+    assert "dim_cust" in state.schema_output
+    assert "fact_x" in state.schema_output
+
+
 def test_schema_binding_summary_lists_physical_tables_and_columns(data_config):
     from app.services.ai.runners.data_agent_runner import DataAgentRunner
 

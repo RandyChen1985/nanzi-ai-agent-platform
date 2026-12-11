@@ -1894,7 +1894,9 @@ def test_dir_file_count_is_cached_for_a_second(monkeypatch):
     口径不变（仍是父目录累计、不跟随软链、stop_above 提前返回），只是把「多久重算一次」
     从「每个请求」放宽到「每秒一次」；代价是刚删完大量文件后最多 1 秒内仍可能拒 413。
     """
-    from app.api.v1.endpoints import fs as fs_module
+    # 计数与短缓存已下沉到 `app/core/upload_limits.py`（HTTP 端点与 AI 工具共用），
+    # 所以这里直接对那个模块打补丁，而不是对 endpoint 模块。
+    from app.core import upload_limits as limits_module
 
     calls = []
 
@@ -1902,41 +1904,41 @@ def test_dir_file_count_is_cached_for_a_second(monkeypatch):
         calls.append(directory)
         return 7
 
-    fs_module._upload_dir_count_cache.clear()
-    monkeypatch.setattr(fs_module, "count_files_under", fake_count)
+    limits_module._count_files_cache.clear()
+    monkeypatch.setattr(limits_module, "count_files_under", fake_count)
     target = tempfile.mkdtemp(prefix="count-cache-")
     other = os.path.join(target, "sub")
     os.makedirs(other)
     try:
-        assert fs_module._count_files_for_limit(target) == 7
-        assert fs_module._count_files_for_limit(target) == 7
+        assert limits_module.count_files_for_limit(target) == 7
+        assert limits_module.count_files_for_limit(target) == 7
         assert len(calls) == 1, "同一目录 1 秒内应复用缓存，而不是每个文件重扫一遍"
 
-        assert fs_module._count_files_for_limit(other) == 7
+        assert limits_module.count_files_for_limit(other) == 7
         assert len(calls) == 2, "不同目录必须各算各的"
 
-        monkeypatch.setattr(fs_module, "_UPLOAD_DIR_COUNT_TTL_SECONDS", 0.0)
-        assert fs_module._count_files_for_limit(target) == 7
+        monkeypatch.setattr(limits_module, "COUNT_FILES_CACHE_TTL_SECONDS", 0.0)
+        assert limits_module.count_files_for_limit(target) == 7
         assert len(calls) == 3, "TTL 过期后必须重新计数（否则删完文件会一直拒上传）"
     finally:
-        fs_module._upload_dir_count_cache.clear()
+        limits_module._count_files_cache.clear()
         shutil.rmtree(target, ignore_errors=True)
 
 
 @pytest.mark.asyncio
 async def test_folder_upload_scans_dir_count_once_per_second(db_session, valid_api_key, monkeypatch):
     """端到端：文件夹上传 3 个文件只触发一次目录计数（O(N²) → O(N)）。"""
-    from app.api.v1.endpoints import fs as fs_module
+    from app.core import upload_limits as limits_module
 
     calls = []
-    real_count = fs_module.count_files_under
+    real_count = limits_module.count_files_under
 
     def counting(directory, *, stop_above=None):
         calls.append(directory)
         return real_count(directory, stop_above=stop_above)
 
-    fs_module._upload_dir_count_cache.clear()
-    monkeypatch.setattr(fs_module, "count_files_under", counting)
+    limits_module._count_files_cache.clear()
+    monkeypatch.setattr(limits_module, "count_files_under", counting)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         me_resp = await client.get(
             "/api/portal/auth/me",
@@ -1956,7 +1958,7 @@ async def test_folder_upload_scans_dir_count_once_per_second(db_session, valid_a
                 assert resp.status_code == 200, resp.text
             assert len(calls) == 1, f"同一目录被重复扫描 {len(calls)} 次（应为 1）"
         finally:
-            fs_module._upload_dir_count_cache.clear()
+            limits_module._count_files_cache.clear()
             shutil.rmtree(os.path.join(workspace_root, folder), ignore_errors=True)
 
 
@@ -1970,7 +1972,7 @@ async def test_concurrent_folder_upload_to_same_new_dir(db_session, valid_api_ke
     """
     import asyncio
 
-    from app.api.v1.endpoints import fs as fs_module
+    from app.core import upload_limits as limits_module
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         me_resp = await client.get(
@@ -1981,7 +1983,7 @@ async def test_concurrent_folder_upload_to_same_new_dir(db_session, valid_api_ke
         os.makedirs(workspace_root, exist_ok=True)
         folder = f"concurrent-{uuid.uuid4().hex[:8]}"
         names = [f"part{i}.txt" for i in range(6)]
-        fs_module._upload_dir_count_cache.clear()
+        limits_module._count_files_cache.clear()
         try:
             responses = await asyncio.gather(
                 *[
@@ -2003,5 +2005,5 @@ async def test_concurrent_folder_upload_to_same_new_dir(db_session, valid_api_ke
             landed = os.path.join(workspace_root, folder, "assets")
             assert sorted(os.listdir(landed)) == sorted(names)
         finally:
-            fs_module._upload_dir_count_cache.clear()
+            limits_module._count_files_cache.clear()
             shutil.rmtree(os.path.join(workspace_root, folder), ignore_errors=True)

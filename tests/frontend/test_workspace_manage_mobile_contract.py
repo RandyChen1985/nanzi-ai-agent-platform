@@ -75,3 +75,45 @@ def test_workspace_mobile_sticky_batch_dock_and_row_actions_sheet():
     assert "mobileSheetRef" in row_src
     assert "const onWindowScroll = (event: Event) => {" in row_src
     assert "window.innerWidth < 768" in row_src
+
+
+def test_workspace_mobile_shares_filter_and_drawer_entry():
+    """移动端要能按「已分享」过滤，也要能打开跨目录清单。
+
+    桌面那排 chips 是 `hidden md:flex`，手机上完全看不见：在补这个之前，移动端只有
+    行内「已分享 · N 条」胶囊，既没有筛选入口，也打不开「已分享 N」清单抽屉。
+    筛选/排序 Bottom Sheet 是移动端唯一的筛选入口，所以这两件事都挂在它里面。
+    """
+    src = _read(PAGE)
+    start = src.index("移动端（<768px）筛选与排序 Bottom Sheet")
+    # 这一段在本文件里是独立的一块，窗口取足够宽即可（模板里再往后就是目录树抽屉）
+    sheet = src[start : start + 12000]
+
+    assert 'v-model="onlyShared"' in sheet, "筛选抽屉里没有「只看已分享」开关"
+    assert "只看已分享" in sheet
+    # 「重置」必须把它一起复位，否则重置后列表还是一片空
+    assert "showHidden = false; onlyShared = false" in sheet
+    # 跨目录清单入口：桌面那颗「已分享 N」chip 在移动端不可见
+    assert "openAllSharesDrawer()" in sheet
+
+    # 「筛选」按钮上的生效圆点与 hasMobileFilterOrSort 都要算上这个开关，
+    # 否则用户开着过滤但按钮显示「未筛选」，会以为没生效
+    assert "(!inTrash && !isVirtualRoot && (showHidden || onlyShared))" in src
+    assert "showHidden.value || onlyShared.value" in src
+
+
+def test_workspace_mobile_header_has_shares_chip():
+    """移动端顶栏要有一颗「已分享 N」chip。
+
+    桌面那颗在 `hidden md:flex` 那一排里，手机上不渲染；只放进筛选抽屉的话，想看一眼
+    已分享清单要走「筛选 → 查看全部已分享文件」两步。这里补一颗直接的入口，
+    并且**只在有分享时出现**（没分享还占一颗胶囊，会白挤掉 375px 下的搜索框）。
+    """
+    src = _read(PAGE)
+    # 行 1 的范围：从它的注释到「行 2」注释，别用固定字符窗口——模板一长就截不到
+    row1 = src[src.index("行 1：两个下拉入口") : src.index("行 2：搜索框")]
+
+    assert 'v-if="sharedFileCount > 0"' in row1, "移动端顶栏的已分享 chip 必须按有无分享出现"
+    assert "openAllSharesDrawer()" in row1, "chip 要直接打开跨目录清单抽屉"
+    assert "已分享" in row1
+    assert "{{ sharedFileCount }}" in row1

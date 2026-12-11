@@ -1,0 +1,418 @@
+"""AI 工具 `copy_to_team_space`：把本人工作区的东西整体推进团队空间。
+
+为什么不走沙箱 Bash
+------------------
+团队目录在沙箱里是**只读 bind**（`2026-12-10-team-space-readonly-sandbox-mount-design.md`），
+`git clone` 到 `/workspace/.team/...` 一定失败；写到未挂载的新路径只会落进容器私有的
+4MB tmpfs，容器一销毁就没了（幽灵写入）。所以「整目录进团队」必须是宿主侧的一次受控写。
+
+本文件验证三件事：
+
+1. **档位**：工具注册为 ``ask``（要用用户确认），不是静默执行；
+2. **路径翻译**：沙箱路径 / 平台简写都要落到正确的宿主路径，团队侧要做 space_id → slug；
+3. **判权复用**：判权与复制口径全部走 `fs_team_copy_service`（与 HTTP 端点同一份），
+   所以「只读目录 / 同名目录 / 超限」这些拒绝在这里同样成立。
+"""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from app.core.context import AgentContext, set_agent_context
+
+pytestmark = pytest.mark.no_infrastructure
+
+SLUG = "demo"
+SPACE_ID = "sp-demo"
+
+
+@pytest.fixture
+def copy_env(tmp_path, monkeypatch):
+    """把 data 根搬到 tmp_path，造一个团队空间（reports 可写 / archive 只读）。"""
+    from app.services.ai.runtime.agentscope import workspace as workspace_module
+    from app.services.ai.tools import document_paths
+    from app.utils import fs_access, fs_trash
+
+    data_root = tmp_path / "data"
+    team_root = data_root / "team"
+    team_space = team_root / SLUG
+    reports = team_space / "reports"
+    readonly_dir = team_space / "archive"
+    reports.mkdir(parents=True)
+    readonly_dir.mkdir(parents=True)
+
+    # user_key 的规则是 `<user_name>__<user_id>`（见 resolve_workspace_user_key）；
+    # 私有工作区必须放在 `<data>/agent_workspaces` 下，否则 `normalize_fs_path()` 会把
+    # 路径判成「data 之外」而整片 403（生产结构就是这样）。
+    private_root = data_root / "agent_workspaces" / "alice__1"
+    project = private_root / "projects" / "demo"
+    project.mkdir(parents=True)
+    (project / "README.md").write_text("# demo\n", encoding="utf-8")
+    (project / "src").mkdir()
+    (project / "src" / "main.py").write_text("print(1)\n", encoding="utf-8")
+    # 点开头目录必须被跳过（git 仓库复制进团队 = 工作树快照，不是可 clone 的仓库）
+    (project / ".git").mkdir()
+    (project / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+
+    monkeypatch.setattr(document_paths, "get_data_base_dir", lambda: str(data_root))
+    monkeypatch.setattr(fs_access, "get_data_base_dir", lambda base=None: str(data_root))
+    # `fs_trash` 自己持有 data 根函数引用（回收站归属推断），也要一起搬
+    monkeypatch.setattr(fs_trash, "get_data_base_dir", lambda: str(data_root))
+    # 私有工作区根 = `default_workspace_root()/user_key`，默认指向仓库里的 `data/`；
+    # 不搬走的话源路径会被解析到真实 data 目录（测试就变成在真人工作区里操作了）。
+    monkeypatch.setattr(
+        workspace_module,
+        "default_workspace_root",
+        lambda: str(data_root / "agent_workspaces"),
+    )
+    assert fs_access.get_team_root() == str(team_root), fs_access.get_team_root()
+
+    return {
+        "data_root": data_root,
+        "team_root": team_root,
+        "team_space": team_space,
+        "reports": reports,
+        "readonly_dir": readonly_dir,
+        "private_root": private_root,
+        "project": project,
+    }
+
+
+def _set_context(
+    env,
+    *,
+    permission: str = "write",
+    with_identity: bool = True,
+    prefixes: dict[str, str] | None = None,
+) -> dict:
+    """装好工具上下文 + ACL 快照（ContextVar 只能在 async 用例体内 set）。"""
+    from app.utils.context import current_user_info
+
+    set_agent_context(
+        AgentContext(
+            agent_id="agent",
+            agent_name="Agent",
+            user_id=1,
+            conversation_id="conv-team-copy",
+        )
+    )
+    acl = {
+        "spaces": {
+            SPACE_ID: {
+                "slug": SLUG,
+                "name": "演示空间",
+                "owner": False,
+                "prefixes": prefixes or {"reports": permission, "archive": "read"},
+            }
+        }
+    }
+    info = {
+        "user_id": "1",
+        "user_name": "alice",
+        "role": "user",
+        "workspace_root": str(env["private_root"]),
+        "fs_acl": acl,
+    }
+    if with_identity:
+        current_user_info.set(info)
+    return info
+
+
+@pytest.mark.asyncio
+async def test_tool_is_registered_as_ask():
+    """注册为 ask：模型不能悄悄把文件推进全团队可见的空间。"""
+    from app.services.ai.tools.registry import ToolRegistry
+
+    specs = await ToolRegistry.get_runtime_tools(["copy_to_team_space"])
+    assert [spec.name for spec in specs] == ["copy_to_team_space"]
+    assert specs[0].permission_scope == "ask"
+    assert specs[0].is_read_only is False
+
+
+def test_workspace_source_translation(copy_env):
+    """`/workspace/...` 与相对路径都按「本人工作区根」解析。"""
+    from app.services.ai.tools.workspace_transfer_tools import resolve_workspace_source
+
+    user_info = {
+        "user_id": "1",
+        "user_name": "alice",
+        "workspace_root": str(copy_env["private_root"]),
+    }
+    expected = os.path.normpath(str(copy_env["project"]))
+    assert resolve_workspace_source("/workspace/projects/demo", user_info) == expected
+    assert resolve_workspace_source("projects/demo", user_info) == expected
+    assert resolve_workspace_source(str(copy_env["project"]), user_info) == expected
+
+
+def test_team_path_cannot_be_the_source(copy_env):
+    """团队目录是只读视图：当源既读不到容器里那份 tmpfs，也绕开人工确认。"""
+    from app.services.ai.tools.workspace_transfer_tools import resolve_workspace_source
+
+    user_info = {
+        "user_id": "1",
+        "user_name": "alice",
+        "workspace_root": str(copy_env["private_root"]),
+    }
+    for raw in (
+        f"/workspace/.team/{SPACE_ID}/reports",
+        "/workspace/.team",
+        "team/demo/reports",
+    ):
+        with pytest.raises(ValueError):
+            resolve_workspace_source(raw, user_info)
+
+
+def test_team_target_translation(copy_env):
+    """容器用 space_id、磁盘用 slug：三种写法都要翻到同一个宿主路径。"""
+    from app.services.ai.tools.workspace_transfer_tools import resolve_team_target
+
+    user_info = {
+        "user_id": "1",
+        "user_name": "alice",
+        "workspace_root": str(copy_env["private_root"]),
+        "fs_acl": {
+            "spaces": {
+                SPACE_ID: {"slug": SLUG, "name": "演示空间", "prefixes": {"reports": "write"}}
+            }
+        },
+    }
+    expected = os.path.normpath(str(copy_env["reports"]))
+    # 真实挂载根是点开头的 `/workspace/.team`（tmpfs 遮罩）；写成 `/workspace/team` 会让
+    # 模型在真机上 404，所以旧写法必须报错而不是被当成工作区子目录静默翻译。
+    assert resolve_team_target(f"/workspace/.team/{SPACE_ID}/reports", user_info) == expected
+    with pytest.raises(ValueError):
+        resolve_team_target(f"/workspace/team/{SPACE_ID}/reports", user_info)
+    assert resolve_team_target(f"team/{SPACE_ID}/reports", user_info) == expected
+    assert resolve_team_target(f"team/{SLUG}/reports", user_info) == expected
+    assert resolve_team_target(str(copy_env["reports"]), user_info) == expected
+
+
+def test_workspace_path_cannot_be_the_target(copy_env):
+    """目标是 `ask` 语义里的写：不能悄悄写回自己工作区（那是写文件工具的活）。"""
+    from app.services.ai.tools.workspace_transfer_tools import resolve_team_target
+
+    with pytest.raises(ValueError):
+        resolve_team_target("/workspace/projects/demo", {"user_id": "1"})
+
+
+@pytest.mark.asyncio
+async def test_copy_directory_into_team_space(copy_env):
+    """整目录复制：内容齐全、跳过 `.git`、源保留。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+    result = await copy_to_team_space.ainvoke(
+        {
+            "source_path": "/workspace/projects/demo",
+            "target_dir": f"team/{SPACE_ID}/reports",
+        }
+    )
+
+    assert result["status"] == "ok", result
+    assert result["is_dir"] is True
+    landed = copy_env["reports"] / "demo"
+    assert landed.is_dir()
+    assert (landed / "README.md").read_text(encoding="utf-8") == "# demo\n"
+    assert (landed / "src" / "main.py").is_file()
+    assert not (landed / ".git").exists(), "点开头目录（含 .git）必须跳过"
+    assert copy_env["project"].is_dir(), "只复制不移动：源必须保留"
+    assert result["copied_files"] == 2
+
+
+@pytest.mark.asyncio
+async def test_readonly_target_is_rejected(copy_env):
+    """只读目录 → 明确拒绝（判权来自 service，与网页端点同口径）。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="read")
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo",
+                "target_dir": f"team/{SPACE_ID}/reports",
+            }
+        )
+    assert "没有可编辑权限" in str(excinfo.value)
+    assert not (copy_env["reports"] / "demo").exists()
+
+
+@pytest.mark.asyncio
+async def test_same_name_directory_conflict_is_rejected(copy_env):
+    """目标已有同名目录 → 拒绝，不静默合并。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+    (copy_env["reports"] / "demo").mkdir()
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo",
+                "target_dir": f"team/{SPACE_ID}/reports",
+            }
+        )
+    assert "已存在同名" in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+async def test_missing_identity_fails_closed(copy_env):
+    """没有身份上下文（定时任务 / 内部自调用）→ 一律拒绝。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    current = _set_context(copy_env, with_identity=False)
+    assert current
+    from app.utils.context import current_user_info
+
+    current_user_info.set(None)
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo",
+                "target_dir": f"team/{SPACE_ID}/reports",
+            }
+        )
+    assert "缺少用户身份" in str(excinfo.value)
+
+
+# --------------------------------------------------------------------------- #
+# 行为级护栏（源码级断言锁不住这些：把逻辑挪进走不到的分支也照样绿）
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_narrowed_subdirectory_blocks_copy_and_cleans_partial_result(copy_env):
+    """「空间前缀 write + 更深子目录 read 收窄」必须逐子路径生效，且不留半成品。
+
+    这是本次改动最核心的安全承诺：只判目标目录是不够的，一次 copytree 会把
+    `reports/demo/archive` 一起写进去。
+    """
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    project = copy_env["project"]
+    (project / "archive").mkdir()
+    (project / "archive" / "secret.md").write_text("不该被写进去", encoding="utf-8")
+
+    _set_context(
+        copy_env,
+        prefixes={"reports": "write", "reports/demo/archive": "read"},
+    )
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo",
+                "target_dir": f"team/{SPACE_ID}/reports",
+            }
+        )
+    # 断言必须是**子路径**那一层拒的：顶层「目标路径在团队空间内无写权限」用的是另一个
+    # 文案，混在一句里会让「逐子路径复验被人挪走」这种情况也照样绿。
+    assert "目标子路径" in str(excinfo.value), str(excinfo.value)
+    assert not (copy_env["reports"] / "demo").exists(), "被拒时必须删掉已建的半个目录"
+
+
+@pytest.mark.asyncio
+async def test_dot_prefixed_top_level_entry_is_rejected(copy_env):
+    """顶层就是 `.git` / `.env` 时也要拒——递归里的点目录过滤管不到被复制条目本身。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    project = copy_env["project"]
+    (project / ".env").write_text("SECRET=1\\n", encoding="utf-8")
+
+    _set_context(copy_env, permission="write")
+    for hidden in (".git", ".env"):
+        with pytest.raises(ValueError) as excinfo:
+            await copy_to_team_space.ainvoke(
+                {
+                    "source_path": f"/workspace/projects/demo/{hidden}",
+                    "target_dir": f"team/{SPACE_ID}/reports",
+                }
+            )
+        assert "以点开头" in str(excinfo.value), hidden
+    assert not (copy_env["reports"] / ".git").exists()
+    assert not (copy_env["reports"] / ".env").exists()
+
+
+@pytest.mark.asyncio
+async def test_trash_source_and_versions_target_are_rejected(copy_env):
+    """回收站内容不能一步共享；目标不能是历史副本目录。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    private_root = copy_env["private_root"]
+    (private_root / ".trash").mkdir(exist_ok=True)
+    (private_root / ".trash" / "old.md").write_text("x", encoding="utf-8")
+    versions_dir = copy_env["team_space"] / ".versions"
+    versions_dir.mkdir(exist_ok=True)
+
+    _set_context(copy_env, permission="write")
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {"source_path": "/workspace/.trash/old.md", "target_dir": f"team/{SPACE_ID}/reports"}
+        )
+    assert "回收站" in str(excinfo.value)
+
+    # 目标落到 `.versions`：`assert_path_allowed` 先把它当「AI 不可见的内部目录」拒掉，
+    # 所以文案是「安全越权拦截」而不是「历史副本」。这里只断言**确实被拒且没写进去**，
+    # 不去钉死是哪一层拒的（两层拒都对，钉文案反而会随判权层调整而假红）。
+    with pytest.raises(ValueError):
+        await copy_to_team_space.ainvoke(
+            {"source_path": "/workspace/projects/demo", "target_dir": f"team/{SPACE_ID}/.versions"}
+        )
+    assert not (versions_dir / "demo").exists()
+
+
+def test_container_only_mounts_are_not_translated_as_workspace_children(copy_env):
+    """容器私有的子挂载不能按「工作区子目录」硬拼。
+
+    `/workspace/.team` 是团队只读视图、`/workspace/skills` 是 tmpfs 合并视图——两者在宿主
+    都没有等价路径，硬拼会读到另一份内容或复制一个空壳目录。
+    """
+    from app.services.ai.tools.workspace_transfer_tools import resolve_workspace_source
+
+    user_info = {
+        "user_id": "1",
+        "user_name": "alice",
+        "fs_acl": {"spaces": {SPACE_ID: {"slug": SLUG, "name": "演示空间", "prefixes": {}}}},
+    }
+    for raw in (
+        "/workspace/.team",
+        f"/workspace/.team/{SPACE_ID}/reports",
+        "/workspace/skills/any",
+        # 宿主上真实存在的空挂载点：裸拼会「成功」把空目录推进团队空间
+        "/workspace/public",
+        "/workspace/public/somefile.txt",
+        # 挂载根本身：整根复制等于一次共享全部个人技能
+        "/workspace/personal-skills",
+        # 相对写法必须与容器路径同口径（模型常写 `projects/demo` 这种相对路径）
+        "public",
+        "personal-skills",
+        "skills/any",
+    ):
+        with pytest.raises(ValueError):
+            resolve_workspace_source(raw, user_info)
+
+    # 有确定宿主对应路径的两个前缀仍要正确翻译
+    assert resolve_workspace_source(
+        "/workspace/personal-skills/my-skill", user_info
+    ) == os.path.normpath(os.path.join(str(copy_env["private_root"]), "skills", "my-skill"))
+    # 同一语义的两种写法必须落到同一位置（相对写法曾翻译到 <私有根>/personal-skills 空壳）
+    assert resolve_workspace_source(
+        "personal-skills/my-skill", user_info
+    ) == resolve_workspace_source("/workspace/personal-skills/my-skill", user_info)
+    # 必须精确等于「公共 docs 根」下的路径：只写 endswith("docs/a.md") 的话，
+    # 错译成 <工作区>/public/docs/a.md 也能通过——那正好是这条用例要防的回归。
+    assert resolve_workspace_source("/workspace/public/docs/a.md", user_info) == os.path.normpath(
+        os.path.join(str(copy_env["data_root"]), "docs", "a.md")
+    )
+
+
+def test_parent_segments_are_rejected_at_the_translation_layer(copy_env):
+    """`..` 在翻译层就拒，别把「格式错误」留成下游的「权限错误」。"""
+    from app.services.ai.tools.workspace_transfer_tools import (
+        resolve_team_target,
+        resolve_workspace_source,
+    )
+
+    user_info = {"user_id": "1", "user_name": "alice"}
+    with pytest.raises(ValueError):
+        resolve_workspace_source("/workspace/../etc/passwd", user_info)
+    with pytest.raises(ValueError):
+        resolve_team_target("team/x/../../../etc", user_info)

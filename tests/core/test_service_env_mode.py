@@ -54,12 +54,16 @@ def test_raw_value_is_preserved_for_diagnostics():
 # 业务代码不直接比较字符串
 # --------------------------------------------------------------------------- #
 def test_main_uses_normalized_flag_everywhere():
-    """四处判断（503 DB / 503 缺表 / 500 未捕获 / echo 端点）都要走 is_production。"""
+    """五处判断都要走 is_production：503 DB / 503 缺列 / 503 缺表 / 500 未捕获 / echo 端点。
+
+    这里用**精确计数**而不是 `>=`：多一处判断时必须回来同步这个数字，等于强迫作者确认
+    新分支同样走了归一化 flag（`" prod "` 这类值也能被判成生产），而不是自己拼字符串比较。
+    """
     source = (ROOT / "app/main.py").read_text(encoding="utf-8")
 
     assert 'API_SERVICE_ENV != "production"' not in source
     assert 'API_SERVICE_ENV == "production"' not in source
-    assert source.count("settings.is_production") == 4
+    assert source.count("settings.is_production") == 5
     # echo 调试端点只在非生产挂载
     assert "if not settings.is_production:" in source
 

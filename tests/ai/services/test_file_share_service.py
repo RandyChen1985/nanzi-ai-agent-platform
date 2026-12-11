@@ -4,10 +4,12 @@
 因此全部按单元测试覆盖，不依赖数据库与磁盘上的真实工作区。
 """
 
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from app.services import conversation_share_service as conv_share
 from app.services import file_share_service as svc
 
 pytestmark = pytest.mark.no_infrastructure
@@ -306,12 +308,17 @@ def _fake_root(monkeypatch, root: Path) -> None:
 
 
 def _fake_db():
-    """add 是同步的，commit / refresh 才是 await 的。"""
+    """add 是同步的，commit / refresh / execute 才是 await 的。
+
+    ``execute`` 一并给成 AsyncMock：``_bump_view`` / 下载计数走的是 ``db.execute``，
+    少了它，任何经过预览或下载计数的用例都会在 ``await MagicMock`` 上炸掉。
+    """
     from unittest.mock import AsyncMock, MagicMock
 
     db = MagicMock()
     db.commit = AsyncMock()
     db.refresh = AsyncMock()
+    db.execute = AsyncMock()
     return db
 
 
@@ -806,3 +813,655 @@ async def test_register_and_relocate_artifact_block_symlinks_and_cross_user(tmp_
             filename="target.txt",
             overwrite=False,
         )
+
+
+# ---------------------------------------------------------------------------
+# 内容模式与访客展示项（2026-12-10）：live 只放开「内容是否变化」，不放开归属
+# ---------------------------------------------------------------------------
+
+#: 固定时间戳：meta 断言里要比「除了被裁的那一项，其它字段一个都没变」，
+#: 用 ``datetime.now()`` 造行会让每次构造的时间戳微秒不同，比较必然假红。
+_FIXED_NOW = datetime(2026, 12, 10, 9, 0, 0)
+_FIXED_EXPIRES_AT = datetime(2026, 12, 17, 9, 0, 0)
+
+
+def _make_row(**overrides):
+    """造一条内存里的分享行：不落库、不碰数据库，只用于判定与 meta 裁剪。
+
+    用真实的 ``FileShare`` 模型而不是 ``SimpleNamespace``：这些用例断言的就是模型上的
+    ``content_mode`` / ``viewer_options`` 被怎么读，用假对象等于绕开被测对象本身。
+    """
+    base = {
+        "share_id": "sid-test",
+        "owner_user_id": "1",
+        "owner_username": "admin",
+        "workspace_key": _owner_key(),
+        "rel_path": "docs/report.md",
+        "file_name": "report.md",
+        "file_ext": ".md",
+        "file_size": 5,
+        "content_sha256": None,
+        "mime_type": "text/plain; charset=utf-8",
+        "access_mode": "public",
+        "watermark_enabled": True,
+        "content_mode": "snapshot",
+        "viewer_options": None,
+        "expires_at": None,
+        "status": "active",
+        "view_count": 0,
+        "download_count": 0,
+        "created_at": _FIXED_NOW,
+    }
+    base.update(overrides)
+    return svc.FileShare(**base)
+
+
+def _cropped_row(**overrides):
+    """带齐「可裁字段」的行：文件名/扩展名/大小/类型/分享人/有效期都有值。"""
+    base = {
+        "file_name": "报表.xlsx",
+        "file_ext": ".xlsx",
+        "file_size": 1024,
+        "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "owner_username": "admin",
+        "expires_at": _FIXED_EXPIRES_AT,
+    }
+    base.update(overrides)
+    return _make_row(**base)
+
+
+def _seed_shared_file(tmp_path: Path, monkeypatch, *, content: str = "hello",
+                      name: str = "docs/report.md"):
+    """在临时工作区里造一个「本人的」文件，并把 ``resolve_workspace_root`` 指过去。"""
+    root = tmp_path / "ws"
+    target = root / _owner_key() / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    _fake_root(monkeypatch, root)
+    return root, target
+
+
+def _patch_guest_gate(monkeypatch, row):
+    """替掉访客通路/所有者通路共用的两处外部依赖：按 share_id 取记录、分享人账号是否启用。"""
+
+    async def fake_get_share(_db, _share_id):
+        return row
+
+    async def fake_is_owner_active(_db, _owner_id):
+        return True
+
+    monkeypatch.setattr(svc, "get_share", fake_get_share)
+    monkeypatch.setattr(conv_share, "is_owner_active", fake_is_owner_active)
+
+
+def _statement_db():
+    """记录 ``list_shares`` 发出去的 SQL 的假 session：只关心 where 里有没有路径条件。"""
+    from unittest.mock import MagicMock
+
+    captured = {}
+
+    async def fake_execute(stmt, *_args, **_kwargs):
+        captured["sql"] = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+        return MagicMock(scalars=lambda: MagicMock(all=lambda: []))
+
+    db = _fake_db()
+    db.execute = fake_execute
+    return db, captured
+
+
+# ---- 归一函数：脏数据与老数据都不能把开关变成第三态 ---------------------------
+
+
+def test_default_viewer_options_only_allows_download():
+    assert set(svc.DEFAULT_VIEWER_OPTIONS) == {
+        "hide_owner",
+        "hide_brand",
+        "hide_name",
+        "hide_meta",
+        "hide_expiry",
+        "allow_download",
+        "header_folded",
+    }
+    assert svc.DEFAULT_VIEWER_OPTIONS["allow_download"] is True
+    assert all(
+        value is False
+        for key, value in svc.DEFAULT_VIEWER_OPTIONS.items()
+        if key != "allow_download"
+    )
+
+
+@pytest.mark.parametrize("raw", [None, "", "hide_owner:true", [], 1, ["hide_owner"]])
+def test_normalize_viewer_options_falls_back_on_non_dict(raw):
+    """历史 NULL、手工改库写成的字符串或数组，一律回到「标准页」。"""
+    assert svc.normalize_viewer_options(raw) == svc.DEFAULT_VIEWER_OPTIONS
+
+
+def test_normalize_viewer_options_fills_missing_and_drops_unknown():
+    options = svc.normalize_viewer_options({"hide_owner": True, "unknown_key": True})
+    assert options["hide_owner"] is True
+    assert options["allow_download"] is True  # 缺键取默认
+    assert "unknown_key" not in options
+    assert len(options) == len(svc.DEFAULT_VIEWER_OPTIONS)
+
+
+@pytest.mark.parametrize("bad", ["true", "false", 1, 0, "", None])
+def test_normalize_viewer_options_ignores_non_bool_values(bad):
+    """非布尔不猜：猜错 ``allow_download`` 就是把不该放出去的放出去。"""
+    options = svc.normalize_viewer_options({"allow_download": bad, "hide_name": bad})
+    assert options["allow_download"] is True
+    assert options["hide_name"] is False
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        (None, "snapshot"),
+        ("", "snapshot"),
+        ("LIVE", "live"),
+        (" live ", "live"),
+        ("liver", "snapshot"),
+        ("snapshot", "snapshot"),
+    ],
+)
+def test_normalize_content_mode_always_lands_on_a_known_mode(raw, expected):
+    assert svc.normalize_content_mode(raw) == expected
+
+
+# ---- live / snapshot 的判定差异 ----------------------------------------------
+
+
+async def test_live_skips_size_and_sha256_but_snapshot_rejects(tmp_path: Path, monkeypatch):
+    """同一份记录、同一个被改过的文件：snapshot 必须拒绝，live 必须放行并带回当前大小。"""
+    _root, target = _seed_shared_file(tmp_path, monkeypatch, content="hello")
+    row = _make_row(file_size=5, content_sha256=svc.compute_sha256(str(target)))
+
+    target.write_text("hello-v2", encoding="utf-8")  # 8 字节
+
+    with pytest.raises(svc.FileShareTargetError, match="文件已更新"):
+        await svc._resolve_shared_file_path(_fake_db(), row=row)
+
+    row.content_mode = "live"
+    abs_path, current_size = await svc._resolve_shared_file_path(_fake_db(), row=row)
+    assert abs_path == str(target.resolve())
+    assert current_size == 8
+
+
+async def test_live_still_blocks_path_escape(tmp_path: Path, monkeypatch):
+    """实时模式绝不能成为绕过归属校验的开关：符号链接指到工作区外一样失效。"""
+    root = tmp_path / "ws"
+    user_dir = root / _owner_key()
+    user_dir.mkdir(parents=True)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("top secret", encoding="utf-8")
+    (user_dir / "escape.txt").symlink_to(outside)
+    _fake_root(monkeypatch, root)
+
+    row = _make_row(rel_path="escape.txt", content_mode="live")
+    with pytest.raises(svc.FileShareTargetError, match="文件已不存在"):
+        await svc._resolve_shared_file_path(_fake_db(), row=row)
+
+
+async def test_live_still_rejects_missing_file(tmp_path: Path, monkeypatch):
+    _seed_shared_file(tmp_path, monkeypatch)
+    row = _make_row(rel_path="docs/deleted.md", content_mode="live")
+    with pytest.raises(svc.FileShareTargetError, match="文件已不存在"):
+        await svc._resolve_shared_file_path(_fake_db(), row=row)
+
+
+async def test_create_share_records_content_mode_and_viewer_options(tmp_path: Path, monkeypatch):
+    """两种模式都照常算 ``file_size`` / ``content_sha256``：live 只把它当创建时基线。"""
+    _root, target = _seed_shared_file(tmp_path, monkeypatch, content="hello")
+
+    live_row = await svc.create_share(
+        _fake_db(),
+        user_info={"user_id": 1, "username": "admin"},
+        raw_path="docs/report.md",
+        content_mode="live",
+        viewer_options={"hide_name": True, "unknown": True},
+    )
+    assert live_row.content_mode == "live"
+    assert live_row.file_size == 5
+    assert live_row.content_sha256 == svc.compute_sha256(str(target))
+    assert live_row.viewer_options["hide_name"] is True
+    assert "unknown" not in live_row.viewer_options
+
+    default_row = await svc.create_share(
+        _fake_db(), user_info={"user_id": 1, "username": "admin"}, raw_path="docs/report.md"
+    )
+    assert default_row.content_mode == "snapshot"
+    assert default_row.viewer_options == svc.DEFAULT_VIEWER_OPTIONS
+
+
+async def test_create_share_normalizes_unknown_content_mode(tmp_path: Path, monkeypatch):
+    """非法模式归一成 snapshot，而不是落一个既不冻结也不跟随的第三态。"""
+    _seed_shared_file(tmp_path, monkeypatch)
+    row = await svc.create_share(
+        _fake_db(),
+        user_info={"user_id": 1, "username": "admin"},
+        raw_path="docs/report.md",
+        content_mode="liver",
+    )
+    assert row.content_mode == "snapshot"
+
+
+# ---- meta 裁剪矩阵：7 个开关逐个断言 -----------------------------------------
+
+
+def test_meta_keeps_everything_by_default():
+    meta = svc.build_download_meta(_cropped_row())
+    assert meta["owner_display"] == "admin"
+    assert meta["file_name"] == "报表.xlsx"
+    assert meta["file_size"] == 1024
+    assert meta["mime_type"].startswith("application/vnd.openxmlformats")
+    assert meta["expires_at"] is not None
+    assert meta["preview_kind"] == "download"
+    assert meta["status"] == "active"
+    assert meta["content_mode"] == "snapshot"
+
+
+@pytest.mark.parametrize(
+    "option, expected",
+    [
+        ("hide_owner", {"owner_display": ""}),
+        ("hide_name", {"file_name": "共享文件.xlsx"}),
+        # mime_type 刻意不裁：它是 /raw 的 Content-Type 来源，裁掉会让 HTML/PDF 预览失效
+        ("hide_meta", {"file_size": 0}),
+        ("hide_expiry", {"expires_at": None}),
+    ],
+)
+def test_meta_crops_exactly_the_switched_item(option, expected):
+    base = svc.build_download_meta(_cropped_row())
+    meta = svc.build_download_meta(_cropped_row(viewer_options={option: True}))
+    for key, value in expected.items():
+        assert meta[key] == value, f"{option} 应把 {key} 裁成 {value!r}"
+    # 其余字段一个都不许跟着变：多裁一项就是少给访客一个信息
+    for key, value in base.items():
+        if key in expected or key == "viewer_ui":
+            continue
+        assert meta[key] == value, f"{option} 不该影响 {key}"
+
+
+def test_hide_meta_clears_size_but_keeps_mime_for_transport():
+    """``hide_meta`` 只藏「大小」，**不能连 `mime_type` 一起清**。
+
+    这是踩过的坑：`mime_type` 是 `/raw` 响应 `Content-Type` 的唯一来源，清空后端点只能
+    回落 `application/octet-stream`，而所有访客响应都带 `nosniff` —— HTML / PDF 的 iframe
+    内联预览直接不渲染（图片在 Firefox 下裂图）。而「纯净页」预设恰好是
+    `hide_meta + allow_download=false`，两者叠加会让访客**完全看不到内容**。
+
+    不泄露：`mime_type` 是 `file_ext` 的函数，`file_ext` 按设计必须保留（前端靠它选渲染器）。
+    「要不要显示类型」由前端读 `viewer_ui.hide_meta` 决定。
+    """
+    meta = svc.build_download_meta(_cropped_row(viewer_options={"hide_meta": True}))
+    assert meta["file_size"] == 0
+    assert meta["mime_type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    assert meta["preview_kind"] == "download"
+
+
+def test_pure_page_hides_identity_but_keeps_status_and_watermark():
+    """「纯净页」预设开满 5 个 hide_*：状态与水印不受影响（水印保护的是分享人）。"""
+    meta = svc.build_download_meta(
+        _cropped_row(
+            viewer_options={
+                "hide_owner": True,
+                "hide_brand": True,
+                "hide_name": True,
+                "hide_meta": True,
+                "hide_expiry": True,
+                "allow_download": False,
+                "header_folded": True,
+            }
+        )
+    )
+    assert meta["owner_display"] == ""
+    assert meta["file_name"] == "共享文件.xlsx"
+    assert meta["file_size"] == 0
+    assert meta["mime_type"], "纯净页也必须保留 mime：否则 /raw 退化成 octet-stream，内容打不开"
+    assert meta["expires_at"] is None
+    assert meta["status"] == "active"
+    assert meta["watermark_enabled"] is True
+    assert meta["viewer_ui"]["allow_download"] is False
+    assert meta["viewer_ui"]["hide_brand"] is True
+    assert meta["viewer_ui"]["header_folded"] is True
+
+
+def test_viewer_ui_always_carries_all_seven_switches():
+    """前端要知道「哪一项被藏了」才能正确渲染（否则 hide_expiry 会被画成永久有效）。"""
+    for options in (None, {"hide_expiry": True}):
+        meta = svc.build_download_meta(_cropped_row(viewer_options=options))
+        assert set(meta["viewer_ui"]) == set(svc.DEFAULT_VIEWER_OPTIONS)
+        assert all(isinstance(value, bool) for value in meta["viewer_ui"].values())
+
+
+def test_frontend_only_switches_do_not_change_backend_crops():
+    """``hide_brand`` / ``header_folded`` 是纯渲染项：meta 的其它字段逐字节不变。"""
+    base = svc.build_download_meta(_cropped_row())
+    meta = svc.build_download_meta(
+        _cropped_row(viewer_options={"hide_brand": True, "header_folded": True})
+    )
+    for key, value in base.items():
+        if key == "viewer_ui":
+            continue
+        assert meta[key] == value
+
+
+# ---- live 与裁剪的顺序：先算真实大小，再裁剪 ----------------------------------
+
+
+def test_meta_uses_current_disk_size_only_in_live_mode():
+    row = _cropped_row(content_mode="live", file_size=1024)
+    assert svc.build_download_meta(row, live_size=4096)["file_size"] == 4096
+    # snapshot 完全不受 live_size 影响（库里那一版才是契约）
+    snapshot_row = _cropped_row(file_size=1024)
+    assert svc.build_download_meta(snapshot_row, live_size=4096)["file_size"] == 1024
+
+
+def test_hide_meta_wins_over_live_size():
+    """顺序错了就会把「库里冻结的旧大小」当当前大小发出去。"""
+    row = _cropped_row(content_mode="live", viewer_options={"hide_meta": True})
+    assert svc.build_download_meta(row, live_size=4096)["file_size"] == 0
+
+
+# ---- allow_download：只拦下载，预览照常 --------------------------------------
+
+
+def test_assert_download_allowed_rejects_disabled_share():
+    with pytest.raises(svc.FileShareDownloadDisabledError, match="未开放下载"):
+        svc.assert_download_allowed(_make_row(viewer_options={"allow_download": False}))
+    # 默认与显式开启都能过
+    svc.assert_download_allowed(_make_row())
+    svc.assert_download_allowed(_make_row(viewer_options={"allow_download": True, "hide_name": True}))
+
+
+async def test_download_disabled_but_preview_still_works(tmp_path: Path, monkeypatch):
+    """``allow_download=false`` 关的是「存到本地」：在线预览与文本必须还能用。
+
+    下载被拒用的是独立异常（端点映射 403），不是 ``FileShareTargetError``（410）——
+    混用会让访客以为「链接坏了」，而实际是分享人故意关的。
+    """
+    _root, target = _seed_shared_file(tmp_path, monkeypatch, content="hello")
+    row = _make_row(
+        file_size=5,
+        content_sha256=svc.compute_sha256(str(target)),
+        viewer_options={"allow_download": False},
+    )
+    _patch_guest_gate(monkeypatch, row)
+    db = _fake_db()
+
+    with pytest.raises(svc.FileShareDownloadDisabledError, match="未开放下载"):
+        await svc.resolve_download(
+            db, share_id=row.share_id, token=None, viewer_user_id=None, client_ip="127.0.0.1"
+        )
+
+    abs_path, meta = await svc.resolve_inline(
+        db, share_id=row.share_id, token=None, viewer_user_id=None
+    )
+    assert abs_path == str(target.resolve())
+    assert meta["viewer_ui"]["allow_download"] is False
+
+    text, truncated, _meta = await svc.read_share_text(
+        db, share_id=row.share_id, token=None, viewer_user_id=None
+    )
+    assert (text, truncated) == ("hello", False)
+
+
+async def test_download_disabled_check_runs_after_authorize(monkeypatch):
+    """先验令牌再回答「关没关下载」：否则拿到链接的人不用密码就能问出来。"""
+    row = _make_row(access_mode="secret", viewer_options={"allow_download": False})
+    _patch_guest_gate(monkeypatch, row)
+
+    with pytest.raises(svc.FileShareAccessDeniedError):
+        await svc.resolve_download(
+            _fake_db(),
+            share_id=row.share_id,
+            token=None,
+            viewer_user_id=None,
+            client_ip="127.0.0.1",
+        )
+
+
+# ---- 模式切换：两个方向语义不对称 --------------------------------------------
+
+
+async def test_update_content_mode_live_to_snapshot_refreezes_current_content(
+    tmp_path: Path, monkeypatch
+):
+    """live → snapshot 相当于「以此刻内容重新冻结」，链接不变、指纹与描述全部覆盖。"""
+    _root, target = _seed_shared_file(tmp_path, monkeypatch, content="v1")
+    row = _make_row(
+        file_size=2,
+        content_sha256=svc.compute_sha256(str(target)),
+        content_mode="live",
+        file_ext=None,
+        mime_type="application/octet-stream",
+    )
+    _patch_guest_gate(monkeypatch, row)
+    target.write_text("v1-updated-longer", encoding="utf-8")
+    db = _fake_db()
+
+    updated = await svc.update_content_mode(
+        db, user_id="1", share_id=row.share_id, content_mode="snapshot"
+    )
+
+    assert updated.content_mode == "snapshot"
+    assert updated.file_size == len("v1-updated-longer")
+    assert updated.content_sha256 == svc.compute_sha256(str(target))
+    # file_name / file_ext / mime_type 也按此刻内容重算
+    assert updated.file_name == "report.md"
+    assert updated.file_ext == ".md"
+    assert updated.mime_type.startswith("text/plain")
+
+    # 冻好之后源文件再改，就又要「重新分享」了——这才是快照语义
+    target.write_text("v3", encoding="utf-8")
+    with pytest.raises(svc.FileShareTargetError, match="文件已更新"):
+        await svc._resolve_shared_file_path(db, row=updated)
+
+
+async def test_update_content_mode_snapshot_to_live_only_flips_the_field(
+    tmp_path: Path, monkeypatch
+):
+    """snapshot → live 只改字段：基线指纹留着，将来做「内容更新于 xx」不用重算。"""
+    _root, target = _seed_shared_file(tmp_path, monkeypatch, content="v1")
+    digest = svc.compute_sha256(str(target))
+    row = _make_row(file_size=2, content_sha256=digest, content_mode="snapshot")
+    _patch_guest_gate(monkeypatch, row)
+    target.write_text("v2-longer", encoding="utf-8")
+
+    updated = await svc.update_content_mode(
+        _fake_db(), user_id="1", share_id=row.share_id, content_mode="live"
+    )
+
+    assert updated.content_mode == "live"
+    assert updated.file_size == 2
+    assert updated.content_sha256 == digest
+
+
+async def test_update_content_mode_is_idempotent(monkeypatch):
+    row = _make_row(content_mode="live")
+    _patch_guest_gate(monkeypatch, row)
+    db = _fake_db()
+
+    updated = await svc.update_content_mode(
+        db, user_id="1", share_id=row.share_id, content_mode="live"
+    )
+    assert updated is row
+    db.commit.assert_not_awaited()
+
+
+async def test_update_content_mode_rejects_foreign_or_missing_share(monkeypatch):
+    """非本人与不存在同一响应：能区分就等于把 share_id 的归属开放给任何人探测。"""
+    row = _make_row(owner_user_id="2")
+    _patch_guest_gate(monkeypatch, row)
+
+    with pytest.raises(svc.FileShareNotFoundError):
+        await svc.update_content_mode(
+            _fake_db(), user_id="1", share_id=row.share_id, content_mode="live"
+        )
+
+    async def no_row(_db, _share_id):
+        return None
+
+    monkeypatch.setattr(svc, "get_share", no_row)
+    with pytest.raises(svc.FileShareNotFoundError):
+        await svc.update_content_mode(_fake_db(), user_id="1", share_id="nope", content_mode="live")
+
+
+async def test_update_content_mode_reports_deleted_file_when_switching_back(
+    tmp_path: Path, monkeypatch
+):
+    """切回快照时文件已不在 → 409 语义的目标异常，且模式不变（仍是 live）。"""
+    _seed_shared_file(tmp_path, monkeypatch)
+    row = _make_row(rel_path="docs/deleted.md", content_mode="live")
+    _patch_guest_gate(monkeypatch, row)
+
+    with pytest.raises(svc.FileShareTargetError, match="文件已不存在，无法切回快照"):
+        await svc.update_content_mode(
+            _fake_db(), user_id="1", share_id=row.share_id, content_mode="snapshot"
+        )
+    assert row.content_mode == "live"
+
+
+# ---- 列表：按路径过滤 + 源文件状态打标 ----------------------------------------
+
+
+async def test_list_shares_puts_rel_path_into_sql_and_never_drops_owner():
+    """``rel_path`` 只是附加条件：``owner_user_id`` 恒在 where 里。"""
+    db, captured = _statement_db()
+
+    await svc.list_shares(db, user_id="1", rel_path="./docs/报表.xlsx")
+
+    sql = captured["sql"]
+    assert "owner_user_id" in sql
+    assert "docs/报表.xlsx" in sql  # 先归一，再进 where
+    assert "status" in sql
+
+
+async def test_list_shares_without_rel_path_has_no_path_condition():
+    db, captured = _statement_db()
+
+    await svc.list_shares(db, user_id="1")
+
+    # 只看 where：SELECT 的列清单里当然有 rel_path，要比的是「有没有拿它做条件」
+    assert "ai_file_shares.rel_path =" not in captured["sql"]
+
+
+async def test_list_shares_rejects_escaping_rel_path():
+    """``..`` 这类写法在入口就断掉，免得变成「列表里什么都查不到」的哑故障。"""
+    db, _captured = _statement_db()
+    with pytest.raises(svc.FileShareTargetError):
+        await svc.list_shares(db, user_id="1", rel_path="../secret.txt")
+
+
+async def test_mark_source_state_reports_changed_and_missing(tmp_path: Path, monkeypatch):
+    """一次性判定 5 种行：没变 / 大小变了 / mtime 晚于创建时间 / 文件没了 / 是目录。"""
+    _root, target = _seed_shared_file(tmp_path, monkeypatch, content="hello")
+
+    rows = [
+        _make_row(share_id="sid-fresh", file_size=5, created_at=datetime.now()),
+        _make_row(share_id="sid-resized", file_size=999, created_at=datetime.now()),
+        # mtime 比 created_at 晚：大小没变但内容动过，也要标出来
+        _make_row(
+            share_id="sid-touched",
+            file_size=5,
+            created_at=datetime.now() - timedelta(hours=1),
+        ),
+        _make_row(share_id="sid-gone", rel_path="docs/gone.md", created_at=datetime.now()),
+        # 目录不是普通文件：同样按「源文件不存在」处理
+        _make_row(share_id="sid-dir", rel_path="docs", created_at=datetime.now()),
+    ]
+
+    states = await svc.mark_source_state(_fake_db(), rows)
+
+    assert states["sid-fresh"] == {"source_changed": False, "source_missing": False}
+    assert states["sid-resized"] == {"source_changed": True, "source_missing": False}
+    assert states["sid-touched"] == {"source_changed": True, "source_missing": False}
+    assert states["sid-gone"] == {"source_changed": False, "source_missing": True}
+    assert states["sid-dir"] == {"source_changed": False, "source_missing": True}
+    assert target.exists()  # 判定过程只读
+
+
+async def test_mark_source_state_flags_escaped_path_as_missing(tmp_path: Path, monkeypatch):
+    """符号链接指到工作区外：按「源文件不存在」打标，不去泄露外面有没有这个文件。"""
+    root = tmp_path / "ws"
+    user_dir = root / _owner_key()
+    user_dir.mkdir(parents=True)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    (user_dir / "escape.txt").symlink_to(outside)
+    _fake_root(monkeypatch, root)
+
+    states = await svc.mark_source_state(_fake_db(), [_make_row(rel_path="escape.txt")])
+    assert states["sid-test"] == {"source_changed": False, "source_missing": True}
+
+
+def test_content_mode_migrations_exist_on_both_dialects():
+    """迁移与模型必须逐项对齐：模型加了列而迁移没写，线上只会在查询时报 1054。"""
+    root = Path(__file__).resolve().parents[3]
+    mysql_sql = (
+        root / "db-prod/V234-add-file-share-content-mode-and-viewer-options.sql"
+    ).read_text(encoding="utf-8")
+    pg_sql = (
+        root / "db-prod-pg/V132-add-file-share-content-mode-and-viewer-options.sql"
+    ).read_text(encoding="utf-8")
+
+    for sql in (mysql_sql, pg_sql):
+        assert "ai_file_shares" in sql
+        assert "content_mode" in sql
+        assert "viewer_options" in sql
+    assert "DEFAULT 'snapshot'" in mysql_sql
+    assert "DEFAULT 'snapshot'" in pg_sql
+
+
+# ---------------------------------------------------------------------------
+# 端点侧只做「异常 → 状态码」与「meta → 响应头」，不另开裁剪分支
+# ---------------------------------------------------------------------------
+
+
+async def test_download_endpoint_maps_download_disabled_to_403(monkeypatch):
+    """403 与 410 必须分开：前者是「分享人关了下载」，后者是「这一版内容没了」。
+
+    历史上两者都走 410，访客会把「不许下载」读成「链接坏了、得找对方重发」。
+    """
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException, Response
+
+    from app.api.v1.endpoints import file_share as ep
+
+    async def _fake_viewer(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(ep, "_optional_viewer_user_id", _fake_viewer)
+    request = SimpleNamespace(method="GET", headers={}, client=SimpleNamespace(host="127.0.0.1"))
+
+    async def _disabled(*_args, **_kwargs):
+        raise svc.FileShareDownloadDisabledError("该分享未开放下载")
+
+    monkeypatch.setattr(ep.share_service, "resolve_download", _disabled)
+    with pytest.raises(HTTPException) as disabled:
+        await ep.download_shared_file("sid-1", request, Response(), token=None, db=None)
+    assert disabled.value.status_code == 403
+    assert "未开放下载" in str(disabled.value.detail)
+
+    async def _stale(*_args, **_kwargs):
+        raise svc.FileShareTargetError("文件已更新，请重新分享")
+
+    monkeypatch.setattr(ep.share_service, "resolve_download", _stale)
+    with pytest.raises(HTTPException) as stale:
+        await ep.download_shared_file("sid-1", request, Response(), token=None, db=None)
+    assert stale.value.status_code == 410, "既有 410 语义不能被这次改动挪走"
+
+
+def test_hide_name_generic_name_reaches_response_headers():
+    """``hide_name`` 不需要端点上另写分支：meta 里的名字已经是通用名，响应头自然跟上。"""
+    from app.api.v1.endpoints.file_share import _content_disposition, _preview_headers
+
+    meta = svc.build_download_meta(
+        _cropped_row(viewer_options={"hide_name": True, "hide_meta": True})
+    )
+    assert meta["file_name"] == "共享文件.xlsx"
+
+    disposition = _content_disposition(meta["file_name"])
+    assert "filename*=UTF-8''%E5%85%B1%E4%BA%AB%E6%96%87%E4%BB%B6.xlsx" in disposition
+    assert "报表" not in disposition  # 原文件名不得从响应头漏出去
+    assert "%E5%85%B1%E4%BA%AB" in _preview_headers(meta)["Content-Disposition"]

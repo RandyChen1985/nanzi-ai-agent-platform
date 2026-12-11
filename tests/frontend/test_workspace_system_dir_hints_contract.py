@@ -104,10 +104,13 @@ def test_projects_dir_is_consistent_across_layers():
     page = (root / "frontend/src/views/WorkspaceManage.vue").read_text(encoding="utf-8")
     # 数据源两处都要有（顶部 quickNavLinks 供移动端「我的」面板、railShortcuts 供收起态）
     assert page.count('ref: "mine/projects"') == 2, "railShortcuts 与 quickNavLinks 都要有「我的项目」"
-    # 桌面顶部胶囊要去掉与左栏重复的两项，否则同一入口出现两次
-    assert 'link.key !== "docs" && link.key !== "projects"' in page, (
-        "桌面 chips 未过滤掉「我的文档 / 我的项目」（左栏已经有了）"
-    )
+    # 桌面顶部胶囊要去掉与左栏重复的项，否则同一入口出现两次。
+    # 2026-12-10 起「上传目录 / 回收站」也一并收掉：左栏目录树里都有，顶上再摆一遍
+    # 既占高度也让人犹豫该点哪个。移动端不受影响（手机左栏是收起的）。
+    hidden_begin = page.index("const DESKTOP_HIDDEN_NAV_KEYS")
+    hidden_block = page[hidden_begin : page.index("const desktopQuickNavLinks", hidden_begin)]
+    for key in ("docs", "projects", "uploads", "trash"):
+        assert f'"{key}"' in hidden_block, f"桌面 chips 未过滤掉 {key}（左栏已经有了）"
     assert 'v-for="link in desktopQuickNavLinks"' in page, "桌面 chips 应改用过滤后的列表"
 
     # 「我的目录/我的文档/上传目录」这类入口全仓共四处，每个都要有 projects：

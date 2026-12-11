@@ -11,6 +11,7 @@
 命名空间；清理一律带 WHERE，目录只 rmdir 自己建的精确路径。
 """
 
+import base64
 import os
 
 import pytest
@@ -288,3 +289,50 @@ async def test_batch_download_accepts_refs(ref_env, valid_api_key):
         )
     assert resp.status_code == 200, resp.text
     assert resp.headers["content-type"] == "application/zip"
+
+
+async def test_preview_image_response_is_private_cacheable(ref_env, valid_api_key):
+    """图片预览要带 `private` 缓存头，文本预览不带。
+
+    缩略图与画布全靠这个端点出图，而它返回的是**原图**（环境里没有 Pillow，没有缩略图
+    接口）：generated/ 里常见 5~7MB 一张。没有 Cache-Control 时每进一次目录都是真实
+    GET——FileResponse 只带 ETag / Last-Modified，浏览器仍要逐个发条件请求，日志与磁盘
+    IO 按图片张数放大。`private` 是硬要求：内容属于某个人/某个会话，不能落进 CDN 或
+    代理的共享缓存。
+
+    文本刻意不加：它的更新语义不同（用户可能反复改同一个文件再刷新），短缓存会让
+    「改了看不到」，那是比多点几次更糟的体验。
+    """
+    headers = {"X-API-Key": valid_api_key}
+    png_name = "pytest-cache-check.png"
+    png_path = os.path.join(ref_env["private_root"], MINE_SUBDIR, png_name)
+    # 1x1 透明 PNG：只求扩展名进白名单、内容能被当图片发出去
+    with open(png_path, "wb") as handle:
+        handle.write(
+            base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+            )
+        )
+    try:
+        async with _client() as client:
+            image = await client.get(
+                PREVIEW_URL,
+                params={"ref": f"mine/{MINE_SUBDIR}/{png_name}"},
+                headers=headers,
+            )
+            text = await client.get(
+                PREVIEW_URL,
+                params={"ref": f"mine/{MINE_SUBDIR}/{MINE_FILE}"},
+                headers=headers,
+            )
+    finally:
+        try:
+            os.remove(png_path)
+        except OSError:
+            pass
+
+    assert image.status_code == 200, image.text
+    assert image.headers["content-type"].startswith("image/png")
+    assert image.headers["cache-control"] == "private, max-age=300"
+    assert text.status_code == 200, text.text
+    assert "cache-control" not in text.headers
