@@ -179,6 +179,116 @@ def extract_schema_table_bindings(schema_output: str) -> dict[str, TableBinding]
     return bindings
 
 
+def _clone_table_binding(binding: TableBinding) -> TableBinding:
+    return TableBinding(
+        physical_name=binding.physical_name,
+        dataset_name=binding.dataset_name,
+        data_source=binding.data_source,
+        columns=list(binding.columns),
+    )
+
+
+def merge_schema_table_bindings(
+    previous: dict[str, TableBinding] | None,
+    incoming: dict[str, TableBinding] | None,
+) -> dict[str, TableBinding]:
+    """合并多轮 ``get_dataset_schema`` 解析出的表绑定，避免后一轮把前一轮整体冲掉。
+
+    一次 Schema 检索只返回 top_k 个表（多表 JOIN 通常要分多次检索），若每轮都整体覆盖，
+    先前查到的表的列定义就丢了。本地预检随后看到「表在、列未知」，会把真实存在的列
+    误判成 invalid identifier。
+
+    合并规则：
+    - 本轮结果里的表：以本轮为准（列非空才替换，``dataset_name``/``data_source`` 非空才覆盖）；
+    - 只在前一轮出现过的表：原样保留；
+    - 同名物理表分属不同数据集时（元数据允许），只在数据集一致或旧值缺失时用本轮列覆盖，
+      避免用 A 数据集的同名表列去校验 B 数据集的表。
+    """
+    merged: dict[str, TableBinding] = {
+        key: _clone_table_binding(binding)
+        for key, binding in (previous or {}).items()
+    }
+    for key, incoming_binding in (incoming or {}).items():
+        current = merged.get(key)
+        if current is None:
+            merged[key] = _clone_table_binding(incoming_binding)
+            continue
+        same_dataset = (
+            not current.dataset_name
+            or not incoming_binding.dataset_name
+            or current.dataset_name == incoming_binding.dataset_name
+        )
+        if incoming_binding.columns and (same_dataset or not current.columns):
+            current.columns = list(incoming_binding.columns)
+        if incoming_binding.dataset_name and (
+            not current.dataset_name or current.dataset_name == incoming_binding.dataset_name
+        ):
+            current.dataset_name = incoming_binding.dataset_name
+        if incoming_binding.data_source and same_dataset:
+            current.data_source = incoming_binding.data_source
+        if not current.physical_name:
+            current.physical_name = incoming_binding.physical_name
+    return merged
+
+
+_SCHEMA_TRAILING_NOTICE_PREFIXES = (
+    "（另有 ",
+    "# 提示：另有 ",
+)
+
+
+def _strip_schema_trailing_notice(block: str) -> str:
+    """去掉 Schema 块尾部的「权限提示」段落。
+
+    这类提示由 ``get_dataset_schema`` 在整段输出末尾追加（被表级白名单挡掉多少张、
+    字段级收窄隐藏了多少列），跨轮合并时若跟着块一起搬走，会让同一句提示反复出现。
+    """
+    paragraphs = [part for part in str(block or "").split("\n\n")]
+    while paragraphs and paragraphs[-1].strip().startswith(_SCHEMA_TRAILING_NOTICE_PREFIXES):
+        paragraphs.pop()
+    return "\n\n".join(paragraphs).strip()
+
+
+def _split_schema_output_blocks(text: str) -> list[tuple[str, str]]:
+    """按 ``--- [Schema:n] ... ---`` 分隔头切块，返回 ``(去重键, 块文本)``。"""
+    matches = list(_SCHEMA_HEADER_RE.finditer(text or ""))
+    if not matches:
+        return []
+    blocks: list[tuple[str, str]] = []
+    for idx, match in enumerate(matches):
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        table = str(match.group(4) or "").strip().casefold()
+        dataset = str(match.group(3) or "").strip().casefold()
+        key = table or (f"{dataset}#{idx}" if dataset else f"#block{idx}")
+        blocks.append((key, _strip_schema_trailing_notice(text[match.start():end])))
+    return blocks
+
+
+def merge_schema_output(previous: str, incoming: str) -> str:
+    """按表去重合并多轮 Schema 文本：本轮在前，前几轮独有的表块追加在后。
+
+    没有分隔头（老格式 / 纯文本）时退回「以本轮为准」，保持原有覆盖语义。
+    """
+    previous_text = str(previous or "").strip()
+    incoming_text = str(incoming or "").strip()
+    if not previous_text:
+        return incoming_text
+    if not incoming_text:
+        return previous_text
+    incoming_blocks = _split_schema_output_blocks(incoming_text)
+    if not incoming_blocks:
+        return incoming_text
+    incoming_keys = {key for key, _ in incoming_blocks}
+    carried = [
+        block
+        for key, block in _split_schema_output_blocks(previous_text)
+        if key not in incoming_keys
+    ]
+    if not carried:
+        return incoming_text
+    return incoming_text + "\n\n" + "\n\n".join(carried)
+
+
 def merge_sql_tables_into_binding(
     binding: SqlQueryBinding,
     *,
@@ -564,6 +674,12 @@ async def resolve_sql_schema_preflight_with_binding(
                         f"当前项目会话未挂载数据集「{table_binding.dataset_name}」，"
                         "请先在项目会话资源范围中追加后再查询。"
                     )
+
+    if binding is not None and binding.tables:
+        # 上面把「表级物理权限放行但本轮 Schema 没有」的表从 MetaTable/MetaColumn 回填了列，
+        # 但 table_columns 是回填之前的快照 —— 不重算的话回填等于白做，预检仍按「列未知」
+        # 处理（裸列乘多表时会被误判成 invalid identifier）。
+        table_columns = binding.schema_table_columns()
 
     err = build_sql_schema_preflight_error(
         sql,

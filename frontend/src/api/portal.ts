@@ -22,6 +22,9 @@ export interface NotificationEmailConfig {
   include_self?: boolean
   smtp_host?: string
   smtp_port?: number
+  // 加密方式：ssl=SSL/TLS 直连（465）、starttls=先明文再升级（587）、
+  // none=不加密（仅内网中继，不安全）。空串/缺省 = 按端口推断（465 → ssl，其余 → starttls）。
+  smtp_security?: 'ssl' | 'starttls' | 'none' | ''
   smtp_user?: string
   smtp_password?: string
   sender_name?: string

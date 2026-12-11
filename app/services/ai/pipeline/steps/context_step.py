@@ -147,13 +147,19 @@ class ContextStep(BasePipelineStep):
             #    再回复一次。
             # 审批卡的恢复走独立的 /chat/permission/{id}/confirm 接口，不经过这条流水线，
             # 所以普通对话开头清理快照不会误伤正在等待的那张卡。
+            #
+            # 用 begin_new_turn 而不是 clear_conversation：它会先把「本会话新一轮开始」
+            # 的水位写进 Redis，再尽力清理。清理靠会话索引，索引缺成员时（升级残留 /
+            # SADD 失败 / 键被淘汰）SMEMBERS 只返回空而不报错，兜底 SCAN 不会触发；
+            # 此时正确性由水位兜住——恢复入口会把 created_at 早于水位的快照判为上一轮
+            # 残留并拒绝，用户点旧卡片不会再恢复出一轮过期上下文。
             if u_id is not None:
                 try:
                     from app.services.ai.runtime.agentscope.confirmations import (
                         pending_agentscope_confirmations,
                     )
 
-                    await pending_agentscope_confirmations.clear_conversation(
+                    await pending_agentscope_confirmations.begin_new_turn(
                         u_id, conversation_id
                     )
                 except Exception:

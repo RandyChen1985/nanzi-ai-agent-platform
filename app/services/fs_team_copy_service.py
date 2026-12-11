@@ -1,0 +1,361 @@
+"""把本人工作区的文件/目录复制到团队空间：判权 + 复制口径的单一实现。
+
+为什么单独成模块
+----------------
+这段逻辑原先整段内联在 ``app/api/v1/endpoints/fs.py`` 的 ``copy_to_team_space`` 端点的
+闭包里。现在它有两个入口：
+
+1. HTTP 端点 ``POST /fs/copy-to-team-space``（工作空间页「复制到团队空间」菜单）；
+2. AI 工具 ``copy_to_team_space``（模型把交付物目录整体推进团队空间）。
+
+工具层不能 import endpoint 模块（反向依赖 + FastAPI 依赖），所以判权与复制必须住在这里，
+两个入口共用同一份实现。**不要在任一侧另写一份判权**：团队写权限的口径（深沉前缀说了算、
+`.versions` / `.trash` 硬拒绝、逐子路径复验）一旦分裂，最容易的表现是
+「网页上点不动的东西，模型反而能推上去」。
+
+判权口径（与端点下沉前逐字一致）
+--------------------------------
+| 位置 | 判什么 |
+| --- | --- |
+| 源 | 必须能被 ``assert_path_allowed`` 放行，且**在本人私有工作区根内**（公共目录/他人目录一律拒） |
+| 源 | 不能在回收站里（回收站里的东西不该被一步「共享」出去） |
+| 目标 | 必须在团队空间内，且 ``team_path_permission == "write"`` |
+| 目标子落点 | 再判一次（防「空间根 write + 深层 read 收窄」被一次 copytree 绕过） |
+| 复制过程中 | **每个子目录、每个文件**再判一次（同上，沿途收窄） |
+
+复制口径
+--------
+- 只复制不移动，源文件保留（需要「移动」语义请调用方自己再做一步删除，那一步会单独判权）；
+- 点开头的目录/文件**一律跳过**：`.trash`、会话内部目录、以及 ``.git`` 都不带进团队空间
+  （`git clone` 出来的仓库复制进去是**工作树快照**，不是可 clone 的仓库）；
+- 软链一律跳过：`os.path.isfile` / `shutil.copy2` 都会跟随软链，用户在自己工作区里
+  `ln -s /app/.env d/leak.txt` 后整目录复制，就会把宿主密钥拷成团队空间里的普通文件；
+- 目标同名目录 → 409（静默合并会让「复制」变成不可预期的覆盖）；同名文件 → 追加短后缀；
+- 中途超限/报错要把**已建好的半个目录删掉**，否则用户/模型会以为复制成功了。
+"""
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+from dataclasses import dataclass
+from typing import Any, Dict
+
+from fastapi import HTTPException
+
+from app.core.upload_limits import (
+    MAX_FILES_PER_DIRECTORY,
+    count_files_for_limit,
+    count_files_under,
+    format_size_limit,
+    workspace_upload_max_bytes,
+)
+from app.utils.fs_access import (
+    assert_not_reserved_team_entry_name,
+    assert_path_allowed,
+    canonical_fs_path,
+    get_user_private_workspace_root,
+    is_fs_admin,
+    is_team_fs_path,
+    open_upload_storage_file,
+    sanitize_upload_storage_name,
+    team_path_permission,
+)
+from app.utils.fs_trash import is_any_trash_path
+from app.utils.fs_versions import is_versions_path
+
+logger = logging.getLogger(__name__)
+
+#: 禁止复制进团队的扩展名（高危可执行 / 服务端脚本）。
+#:
+#: 与上传黑名单 ``FORBIDDEN_UPLOAD_EXTENSIONS`` 刻意不同：公共目录（如 skills）里本身
+#: 就有大量可读的 ``.py`` / ``.sh`` 脚本，把它们一起拦掉会让「把技能模板复制到团队」直接
+#: 不可用。这里只留真正的双击即执行与可被 Web 服务直接解析的类型。
+FORBIDDEN_COPY_EXTENSIONS = {
+    ".exe",
+    ".bat",
+    ".cmd",
+    ".com",
+    ".msi",
+    ".php",
+    ".jsp",
+    ".asp",
+}
+
+#: 块拷贝的读写粒度（1MB）。
+COPY_CHUNK_BYTES = 1024 * 1024
+
+
+@dataclass(frozen=True)
+class TeamCopyResult:
+    """一次「复制到团队空间」的结果（供端点响应用）。"""
+
+    source_name: str
+    target_path: str
+    target_dir: str
+    is_dir: bool
+    copied_files: int
+    copied_bytes: int
+
+
+def copy_entry_to_team_space(
+    *,
+    source: str,
+    target_dir: str,
+    user_info: Dict[str, Any] | None,
+) -> TeamCopyResult:
+    """把 ``source``（文件或目录）复制到团队空间目录 ``target_dir`` 下。
+
+    入参是**已解析的绝对路径**（``ref`` / 别名解析留在调用方）。所有校验都会在这里再走
+    一遍——安全边界不外包给调用方，否则新入口迟早会漏掉某一条。
+
+    失败一律抛 :class:`fastapi.HTTPException`（status_code 语义与端点一致：
+    403 无权限 / 404 源不存在 / 409 目标同名目录 / 413 超限 / 500 磁盘错误）。
+    """
+    if not user_info:
+        # 没有身份上下文（定时任务 / 内部自调用）：团队文件必须有明确身份才能判定。
+        raise HTTPException(status_code=403, detail="缺少用户身份，无法写入团队空间。")
+    if not source:
+        raise HTTPException(status_code=400, detail="缺少源路径。")
+    if not target_dir:
+        raise HTTPException(status_code=400, detail="缺少目标目录。")
+
+    # 归一化 + 可见性：源必须落在当前用户可访问范围内（否则后续 private_root 判断
+    # 会在越权路径上做推断）。这里的结果会被解引用，与下面的 realpath 口径一致。
+    source_abs = assert_path_allowed(source, user_info)
+    if not os.path.exists(source_abs):
+        raise HTTPException(status_code=404, detail="源文件不存在。")
+
+    private_root = get_user_private_workspace_root(user_info)
+    if not private_root:
+        raise HTTPException(status_code=403, detail="当前账号没有私有工作区。")
+    private_norm = canonical_fs_path(private_root)
+    source_norm = canonical_fs_path(source_abs)
+    if source_norm == private_norm:
+        raise HTTPException(
+            status_code=403,
+            detail="不能整棵复制本人工作区根目录，请选择具体文件或子目录。",
+        )
+    if not source_norm.startswith(private_norm + os.sep):
+        raise HTTPException(
+            status_code=403,
+            detail="只能把本人工作区内的文件复制到团队空间；公共目录或他人目录请先复制到我的目录。",
+        )
+    # 回收站里的东西不该被一步「共享」出去：它在用户心智里是被删掉的内容
+    if is_any_trash_path(source_norm, user_info):
+        raise HTTPException(status_code=403, detail="回收站内的条目不能复制到团队空间，请先还原。")
+
+    target_norm = canonical_fs_path(assert_path_allowed(target_dir, user_info))
+    if not is_team_fs_path(target_norm):
+        raise HTTPException(status_code=400, detail="目标目录必须位于团队空间内。")
+    if team_path_permission(target_norm, user_info) != "write":
+        raise HTTPException(
+            status_code=403, detail="你在该团队空间目录没有可编辑权限（只读或未授权）。"
+        )
+    if not os.path.isdir(target_norm):
+        raise HTTPException(status_code=400, detail="目标路径不是目录。")
+    if is_versions_path(target_norm) or is_any_trash_path(target_norm, user_info):
+        raise HTTPException(status_code=403, detail="不能复制到团队空间的回收站或历史副本目录。")
+
+    source_name = sanitize_upload_storage_name(os.path.basename(source_norm))
+    assert_not_reserved_team_entry_name(target_norm, source_name)
+    # 顶层条目也要按「点开头一律不进团队」处理：递归里早就跳过 `.git` / `.env` 这类名字，
+    # 但**被复制条目本身**的名字此前没人判——`source=<工作区>/proj/.git` 或 `.env` 能整块
+    # 推进团队空间，而工具文案却告诉模型「点开头已被跳过」。团队空间是全体成员可读，
+    # `.env` 进得去就是一次凭据外泄；`.git` 进去还会让人误以为能在团队里 `git pull`。
+    if source_name.startswith("."):
+        # 刻意「一刀切」而不是只拦 `.git` / `.env` 黑名单：递归复制本来就跳过**所有**点开头
+        # 条目，若单独挑几个名字放行，同一份内容「整体复制」与「单独复制」的结果会不一致，
+        # 而「哪些点开头算凭据」是一份永远会漏的清单（`.npmrc` / `.pypirc` / `.ssh` …）。
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"「{source_name}」是以点开头的条目，团队空间不接受隐藏条目"
+                "（与整目录复制的口径一致：递归时点开头条目本就会被跳过）。"
+                "如需共享其内容，请先重命名为普通文件名再复制。"
+            ),
+        )
+    # 目标子落点也必须可写：防止目标路径命中团队空间里预配置的只读收窄子目录
+    planned_dest = os.path.normpath(os.path.join(target_norm, source_name))
+    # `is_fs_admin` 短路只是省一次判定：`team_path_permission()` 对管理员恒返回 "write"，
+    # 所以两者等价。真正拦住管理员的只有上面那条**在短路之前**的 `.versions` / `.trash`
+    # 判定——不要把那条挪到短路后面，否则管理员就能把文件灌进历史副本目录。
+    if not is_fs_admin(user_info) and team_path_permission(planned_dest, user_info) != "write":
+        raise HTTPException(
+            status_code=403, detail="目标路径在团队空间内无写权限（只读收窄或未授权）。"
+        )
+
+    is_dir = os.path.isdir(source_norm)
+    max_bytes = workspace_upload_max_bytes()
+
+    if not is_dir:
+        target_path, copied_bytes = _copy_single_file(
+            source_norm, source_name, target_norm, user_info, max_bytes
+        )
+        result = TeamCopyResult(
+            source_name=source_name,
+            target_path=target_path,
+            target_dir=target_norm,
+            is_dir=False,
+            copied_files=1,
+            copied_bytes=copied_bytes,
+        )
+    else:
+        destination, copied_files, copied_bytes = _copy_directory(
+            source_norm, source_name, target_norm, user_info, max_bytes
+        )
+        result = TeamCopyResult(
+            source_name=source_name,
+            target_path=destination,
+            target_dir=target_norm,
+            is_dir=True,
+            copied_files=copied_files,
+            copied_bytes=copied_bytes,
+        )
+
+    # 团队空间是全员可见的写入点：留一条可回溯的日志（谁、从哪、到哪、多少文件）。
+    # 不写「用量缓存失效」：`/fs/usage` 的缓存键是**本人私有工作区根**，团队路径永远
+    # 命中不到，那次 invalidation 是 no-op（老端点里那行也一样）。
+    logger.info(
+        "[fs] team copy user=%s src=%s dst=%s files=%s bytes=%s",
+        (user_info or {}).get("user_id") if isinstance(user_info, dict) else None,
+        source_norm,
+        result.target_path,
+        result.copied_files,
+        result.copied_bytes,
+    )
+    return result
+
+
+def _copy_single_file(
+    source_norm: str,
+    source_name: str,
+    target_dir: str,
+    user_info: Dict[str, Any],
+    max_bytes: int,
+) -> tuple[str, int]:
+    """复制单个文件：文件数预算 + 大小上限 + 扩展名黑名单 + 同名自动加后缀。"""
+    existing_target_files = count_files_for_limit(target_dir)
+    if existing_target_files + 1 > MAX_FILES_PER_DIRECTORY:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"目标目录文件数已达上限（{MAX_FILES_PER_DIRECTORY} 个），"
+                "请先清理不再需要的文件后再复制。"
+            ),
+        )
+    size = os.path.getsize(source_norm)
+    if size > max_bytes:
+        raise HTTPException(
+            status_code=413, detail=f"文件大小超出 {format_size_limit(max_bytes)} 上限"
+        )
+    ext = os.path.splitext(source_name)[1].lower()
+    if ext in FORBIDDEN_COPY_EXTENSIONS:
+        raise HTTPException(status_code=403, detail=f"禁止复制该类型文件: {ext}")
+    target, handle = open_upload_storage_file(target_dir, source_name)
+    try:
+        with handle:
+            with open(source_norm, "rb") as src_handle:
+                shutil.copyfileobj(src_handle, handle, length=COPY_CHUNK_BYTES)
+        return target, os.stat(target).st_size
+    except OSError:
+        try:
+            os.remove(target)
+        except OSError:
+            pass
+        raise
+
+
+def _copy_directory(
+    source_norm: str,
+    source_name: str,
+    target_dir: str,
+    user_info: Dict[str, Any],
+    max_bytes: int,
+) -> tuple[str, int, int]:
+    """整棵复制目录；返回 ``(目标路径, 文件数, 字节数)``。
+
+    目标已有同名项（含悬空软链）就 409——静默合并会让「复制」变成不可预期的覆盖。
+    """
+    existing_target_files = count_files_for_limit(target_dir)
+    destination = os.path.join(target_dir, source_name)
+    if os.path.lexists(destination):
+        raise HTTPException(
+            status_code=409,
+            detail=f"目标目录已存在同名「{source_name}」，请先改名或换一个目标目录。",
+        )
+    total_files = count_files_under(source_norm, stop_above=MAX_FILES_PER_DIRECTORY)
+    if existing_target_files + total_files > MAX_FILES_PER_DIRECTORY:
+        raise HTTPException(
+            status_code=413,
+            detail=f"复制后目标目录文件数将超过 {MAX_FILES_PER_DIRECTORY} 个上限，请分批复制。",
+        )
+    os.makedirs(destination, exist_ok=False)
+    copied = 0
+    copied_bytes = 0
+    try:
+        for root, dirs, files in os.walk(source_norm):
+            # 跳过点开头目录：`.trash` / 会话内部目录不该被带进团队空间；同时跳过软链目录
+            # （os.walk 默认不跟随，但保留在 dirs 里会被下面的 makedirs 建成空目录，语义
+            # 上反而像是「复制成功」）。注意 `.git` 也在这里被跳过——这正是
+            # 「clone 出来的仓库复制进团队 = 工作树快照」的由来。
+            dirs[:] = [
+                name
+                for name in dirs
+                if not name.startswith(".")
+                and not os.path.islink(os.path.join(root, name))
+            ]
+            relative = os.path.relpath(root, source_norm)
+            target_root = (
+                destination if relative == "." else os.path.join(destination, relative)
+            )
+            if not is_fs_admin(user_info) and team_path_permission(
+                target_root, user_info
+            ) != "write":
+                raise HTTPException(
+                    status_code=403,
+                    detail="目标子路径在团队空间内无写权限（只读收窄或未授权）。",
+                )
+            os.makedirs(target_root, exist_ok=True)
+            for name in files:
+                if name.startswith("."):
+                    continue
+                src_file = os.path.join(root, name)
+                # 软链必须跳过：`os.path.isfile` 会跟随链接、`shutil.copy2` 也跟随，
+                # 用户在自己的工作区里 `ln -s /app/.env d/leak.txt` 后整目录复制，
+                # 就会把宿主机或他人目录的正文拷成团队空间的**普通文件**。
+                if os.path.islink(src_file):
+                    continue
+                if not os.path.isfile(src_file):
+                    continue
+                clean_child_name = sanitize_upload_storage_name(name)
+                ext = os.path.splitext(clean_child_name)[1].lower()
+                if ext in FORBIDDEN_COPY_EXTENSIONS:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"目录中包含禁止复制的文件类型: {ext}（{name}）",
+                    )
+                if copied_bytes + os.path.getsize(src_file) > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"目录内容超出 {format_size_limit(max_bytes)} 上限，请分批复制。",
+                    )
+                dest_file = os.path.join(target_root, name)
+                if not is_fs_admin(user_info) and team_path_permission(
+                    dest_file, user_info
+                ) != "write":
+                    raise HTTPException(
+                        status_code=403,
+                        detail="目标子文件在团队空间内无写权限（只读收窄或未授权）。",
+                    )
+                shutil.copy2(src_file, dest_file)
+                copied += 1
+                copied_bytes += os.path.getsize(src_file)
+        return destination, copied, copied_bytes
+    except HTTPException:
+        # 限额中断时不要留下半个目录：用户会以为复制成功了
+        shutil.rmtree(destination, ignore_errors=True)
+        raise
+    except OSError:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise

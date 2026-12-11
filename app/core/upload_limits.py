@@ -9,6 +9,8 @@
 """
 
 import os
+import threading
+import time
 
 #: 技能包上传大小上限（MB）。100MB 足够装下一套带脚本、模板与少量资源的技能；
 #: 再大更适合走工作空间或 Git 仓库，而不是塞进一次表单上传。
@@ -94,3 +96,72 @@ def count_files_under(root: str, *, stop_above: int | None = None) -> int:
         except OSError:
             continue
     return count
+
+
+# ---------------------------------------------------------------------------
+# 工作空间写入上限（工作区容量与「复制到团队空间」共用）
+# ---------------------------------------------------------------------------
+
+#: 单次写入/复制的默认字节上限（`WORKSPACE_UPLOAD_MAX_MB` 缺失或非法时的回退值）。
+#: 按 `WORKSPACE_UPLOAD_MAX_MB` 配置；该键缺失或非法时才用这个数字。
+DEFAULT_UPLOAD_MAX_BYTES = 200 * 1024 * 1024
+
+#: 「判目录文件数是否已满」的短缓存 TTL（秒）。
+#:
+#: 单文件上传时每个请求扫一次 parent 子树无所谓；文件夹上传是**一个文件一个请求**，
+#: 5000 个文件的目录就会把同一棵子树遍历 5000 次（O(N²)，实测大文件夹明显变慢）。
+#: 缓存 1 秒足以覆盖一批连续请求（前端队列并发 3，单文件间隔远小于 1 秒）。
+#:
+#: 代价是「何时触发 413」最多滞后 1 秒：上限本身不变，只是刚删完大量文件后可能还拒一次。
+COUNT_FILES_CACHE_TTL_SECONDS = 1.0
+
+#: 缓存条目上限：超过就整体清空，避免长期运行后按目录无界增长。
+COUNT_FILES_CACHE_MAX_ENTRIES = 4096
+
+_count_files_cache: dict[str, tuple[float, int]] = {}
+_count_files_lock = threading.Lock()
+
+
+def workspace_upload_max_bytes() -> int:
+    """读取工作空间写入上限（字节）。配置缺失或非法时回退默认值，保证接口始终可用。"""
+    try:
+        from app.core.config import settings
+
+        megabytes = int(getattr(settings, "WORKSPACE_UPLOAD_MAX_MB", 0) or 0)
+    except Exception:  # noqa: BLE001 - 配置读取失败不该让写入链路整体不可用
+        megabytes = 0
+    if megabytes <= 0:
+        return DEFAULT_UPLOAD_MAX_BYTES
+    return megabytes * 1024 * 1024
+
+
+def format_size_limit(limit_bytes: int) -> str:
+    """把字节上限格式化成提示语里的「NMB / NGB」。"""
+    if limit_bytes >= 1024 * 1024 * 1024:
+        return f"{max(1, limit_bytes // (1024 * 1024 * 1024))}GB"
+    return f"{max(1, limit_bytes // (1024 * 1024))}MB"
+
+
+def count_files_for_limit(directory: str) -> int:
+    """判「目录文件数上限」用的计数，1 秒内同一目录复用上一次结果。
+
+    口径（父目录累计、不跟随软链）与 :func:`count_files_under` 完全一致，只是外面包了
+    一层短缓存，把一批连续上传请求摊平成接近一次遍历。
+
+    调用方必须放进线程池（本函数会做真实磁盘遍历）。
+    """
+    key = os.path.normpath(str(directory or ""))
+    if not key:
+        return 0
+    now = time.monotonic()
+    with _count_files_lock:
+        cached = _count_files_cache.get(key)
+    if cached is not None and (now - cached[0]) < COUNT_FILES_CACHE_TTL_SECONDS:
+        return cached[1]
+
+    counted = count_files_under(key, stop_above=MAX_FILES_PER_DIRECTORY)
+    with _count_files_lock:
+        if len(_count_files_cache) >= COUNT_FILES_CACHE_MAX_ENTRIES:
+            _count_files_cache.clear()
+        _count_files_cache[key] = (now, counted)
+    return counted

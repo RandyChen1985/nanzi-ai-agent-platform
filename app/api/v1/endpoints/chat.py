@@ -3973,7 +3973,11 @@ async def _clear_conversation_runtime_state(user_id: Any, conversation_id: Optio
         )
 
         await agent_state_store.delete(user_id, conversation_id)
-        await pending_agentscope_confirmations.clear_conversation(user_id, conversation_id)
+        # 截断/删除历史 ≈ 「此前一切挂起立即作废」，所以走 begin_new_turn 推进水位，
+        # 而不是只调 clear_conversation：清理只认会话索引成员，索引缺成员（升级残留 /
+        # SADD 失败 / 键被淘汰）时清不掉，而这张卡是**当前轮**产生的、created_at 晚于
+        # 任何历史水位，门禁也兜不住——旧快照里的 agent_state 会被写回刚被截断的会话。
+        await pending_agentscope_confirmations.begin_new_turn(user_id, conversation_id)
         await conversation_stream_journal.clear(user_id, conversation_id)
     except Exception as cleanup_err:
         logger.warning(

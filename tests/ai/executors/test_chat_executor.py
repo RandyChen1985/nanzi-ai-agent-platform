@@ -2317,6 +2317,9 @@ async def test_agent_service_resume_permission_returns_error_for_missing_request
         {
             "type": "error",
             "status": "error",
+            # superseded 是 9f505cc3 新增的字段：同一个「查不到」对用户是两件事——
+            # 被新一轮对话作废（另有文案）还是真不存在。不存在时该字段就是 False。
+            "superseded": False,
             "content": "工具确认请求不存在或已过期，请重新发起本轮对话。",
         }
     ]

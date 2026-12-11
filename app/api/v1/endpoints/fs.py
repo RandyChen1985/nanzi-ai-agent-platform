@@ -23,7 +23,23 @@ from app.schemas.response import StandardResponse
 from app.core.dependencies import require_api_key
 from app.core.orm import get_db_session
 from app.core.redis import get_redis
-from app.core.upload_limits import MAX_FILES_PER_DIRECTORY, count_files_under
+from app.core.upload_limits import (
+    DEFAULT_UPLOAD_MAX_BYTES,
+    MAX_FILES_PER_DIRECTORY,
+    count_files_for_limit as _count_files_for_limit,
+    format_size_limit as _format_size_limit,
+    workspace_upload_max_bytes as _workspace_upload_max_bytes,
+)
+from app.services.fs_team_copy_service import copy_entry_to_team_space
+from app.utils.fs_trash import (
+    TRASH_DIR_NAME,
+    is_any_trash_path as _is_any_trash_path,
+    is_logical_team_entry as _is_logical_team_entry,
+    is_private_trash_path as _is_trash_path,
+    logical_entry_target as _logical_entry_target,
+    resolve_owner_workspace_root as _resolve_owner_workspace_root,
+    workspaces_root_realpath as _workspaces_root_realpath,
+)
 from app.models.fs_share import SPACE_STATUS_ENABLED, TARGET_USER, FsShareGrant, FsShareSpace
 from app.services.fs_share_access import (
     hydrate_acl_snapshot,
@@ -42,6 +58,7 @@ from app.utils.fs_ref import (
 )
 from app.utils.fs_access import (
     TEAM_TRASH_DIR_NAME,
+    assert_not_reserved_team_entry_name as _assert_not_reserved_team_entry_name,
     USER_WORKSPACE_RESERVED_DIR_NAMES,
     assert_path_allowed,
     assert_path_writable,
@@ -134,7 +151,6 @@ router = APIRouter(
     dependencies=[Depends(_prime_forbidden_skill_cache), Depends(hydrate_fs_acl)]
 )
 
-TRASH_DIR_NAME = ".trash"
 TRASH_META_FILENAME = ".trash_meta.json"
 # 平台内部保留点文件/目录：即使开启 show_hidden=true 也永远不对外展示，
 # 且禁止通过新建/重命名造出同名项（大小写不敏感，兼容 macOS/Windows）。
@@ -185,18 +201,8 @@ MAX_UPLOAD_RELATIVE_DEPTH = 20
 MAX_UPLOAD_RELATIVE_PATH_LEN = 1024
 USAGE_CACHE_TTL_SECONDS = 30.0
 _workspace_usage_cache: Dict[str, tuple[float, Dict[str, Any]]] = {}
-# 写入口（上传 / 新建 / 复制）判「目录文件数已满」用的短缓存。
-#
-# 单文件上传时每个请求扫一次 parent 子树无所谓；文件夹上传是**一个文件一个请求**，
-# 5000 个文件的目录就会把同一棵子树遍历 5000 次（O(N²)，实测大文件夹明显变慢）。
-# 缓存 1 秒足以覆盖一批连续请求（前端队列并发 3，单文件间隔远小于 1 秒）。
-#
-# 代价是「何时触发 413」最多滞后 1 秒：上限本身不变，只是刚删完大量文件后可能还拒一次。
-_UPLOAD_DIR_COUNT_TTL_SECONDS = 1.0
-# 条目上限：超过就整体清空，避免长期运行后按目录无界增长
-_UPLOAD_DIR_COUNT_CACHE_MAX_ENTRIES = 4096
-_upload_dir_count_cache: Dict[str, tuple[float, int]] = {}
-_upload_dir_count_lock = threading.Lock()
+# 「目录文件数已满」的短缓存随 `count_files_for_limit` 一起下沉到 `app/core/upload_limits.py`
+# （HTTP 端点与 AI 工具共用同一份计数口径与同一条 1 秒 TTL）。
 _trash_meta_lock = threading.Lock()
 
 
@@ -285,30 +291,6 @@ def _dir_is_empty(
     return True
 
 
-def _count_files_for_limit(directory: str) -> int:
-    """判「目录文件数上限」用的计数，1 秒内同一目录复用上一次结果。
-
-    文件夹上传是「一个文件一个请求」，每个请求都全量遍历父目录子树的话，
-    N 个文件就变成 N 次遍历（O(N²)）。这里按目录做 1 秒短缓存，把一批连续请求
-    摊平成接近一次遍历；口径（父目录累计、不跟随软链）与 `count_files_under` 完全一致。
-
-    调用方必须放进线程池（本函数会做真实磁盘遍历）。
-    """
-    key = os.path.normpath(str(directory or ""))
-    if not key:
-        return 0
-    now = time.monotonic()
-    with _upload_dir_count_lock:
-        cached = _upload_dir_count_cache.get(key)
-    if cached is not None and (now - cached[0]) < _UPLOAD_DIR_COUNT_TTL_SECONDS:
-        return cached[1]
-
-    counted = count_files_under(key, stop_above=MAX_FILES_PER_DIRECTORY)
-    with _upload_dir_count_lock:
-        if len(_upload_dir_count_cache) >= _UPLOAD_DIR_COUNT_CACHE_MAX_ENTRIES:
-            _upload_dir_count_cache.clear()
-        _upload_dir_count_cache[key] = (now, counted)
-    return counted
 WORKSPACE_BROWSER_TYPE_FILTERS = frozenset({
     "all",
     "folder",
@@ -492,100 +474,6 @@ def _append_fs_entry(
         )
     except OSError:
         pass
-
-
-def _resolve_owner_workspace_root(path: str) -> Optional[str]:
-    """根据物理路径解析其归属的私有工作区根目录（agent_workspaces/<user_key>）。
-
-    管理员浏览/删除其他用户工作区内的条目时，需要据此定位原用户的 .trash，
-    避免把他人文件误丢进管理员自己的回收站。
-
-    两侧统一走 realpath：admin 的路径来自 `assert_path_allowed()`，返回值已被解引用，
-    而 agent_workspaces 前缀若按 normpath 拼（data 根或任一层是软链时）会与本函数
-    失配，导致归属推断静默失效——管理员删他人文件就又落回自己的回收站。
-    """
-    if not path:
-        return None
-    real_path = os.path.realpath(path)
-    workspaces_root = _workspaces_root_realpath()
-    if not real_path.startswith(workspaces_root + os.sep):
-        return None
-    rel = os.path.relpath(real_path, workspaces_root)
-    parts = rel.split(os.sep)
-    if not parts or parts[0] in ("", ".", ".."):
-        return None
-    return os.path.normpath(os.path.join(workspaces_root, parts[0]))
-
-
-def _workspaces_root_realpath() -> str:
-    """agent_workspaces 根的真实物理路径（与 `assert_path_allowed()` 的 realpath 口径一致）。"""
-    return os.path.normpath(os.path.realpath(os.path.join(get_base_dir(), "agent_workspaces")))
-
-
-def _is_trash_path(path: str, user_info: Dict[str, Any]) -> bool:
-    private_root = get_user_private_workspace_root(user_info)
-    if not private_root:
-        return False
-    trash = os.path.normpath(os.path.join(os.path.realpath(private_root), TRASH_DIR_NAME))
-    normalized = os.path.normpath(os.path.realpath(path)) if path else ""
-    return bool(normalized) and (normalized == trash or normalized.startswith(trash + os.sep))
-
-
-def _is_team_trash_path(path: str | None) -> bool:
-    """路径是否落在某个团队空间的 `.trash`（`<team>/<slug>/.trash`）根或其子树内。
-
-    只看相对团队根的第二段：目录名就是 slug，所以不依赖授权快照——管理员浏览
-    没有授权快照的空间时，回收站保护必须与有快照时同一口径。
-    """
-    if not path or not is_team_fs_path(path):
-        return False
-    relative = os.path.relpath(canonical_fs_path(path), canonical_fs_path(get_team_root()))
-    parts = [part for part in relative.split(os.sep) if part not in ("", ".")]
-    # 大小写不敏感：`.TRASH` 与 `.trash` 在 macOS / Windows 上是同一个目录
-    return len(parts) >= 2 and parts[1].casefold() == TRASH_DIR_NAME.casefold()
-
-
-def _logical_entry_target(path: str) -> str:
-    """获取条目逻辑归属判定所用的路径。
-
-    对于符号链接（含悬空/指向跨空间的软链），绝不能把链接本身传进会做 `realpath` 的
-    团队归属/回收站判定函数，否则私有目录内的恶意软链会被误认作指向目标所属的团队空间，
-    而团队回收站内的悬空软链则会因目标不在团队根内被拒 403。
-    统一按其所在父目录的真实路径判定归属。
-    """
-    if path and os.path.islink(path):
-        parent = os.path.dirname(os.path.normpath(path))
-        if parent:
-            return parent
-    return path
-
-
-def _is_logical_team_entry(path: str | None) -> bool:
-    """判断条目的逻辑存放位置是否位于团队空间（软链按其父目录判定）。"""
-    if not path:
-        return False
-    return is_team_fs_path(_logical_entry_target(path))
-
-
-def _is_any_trash_path(path: str, user_info: Dict[str, Any] | None = None) -> bool:
-    """判断路径是否落在本人/他人工作区或团队空间的 .trash 根目录或其子树内。"""
-    if not path:
-        return False
-    # 软链本身不是 .trash 目录，是否处于回收站内取决于其父目录，绝不跟随软链目标。
-    if os.path.islink(path):
-        parent = os.path.dirname(os.path.normpath(path))
-        return bool(parent) and _is_any_trash_path(parent, user_info)
-    normalized = os.path.normpath(os.path.realpath(path))
-    if _is_team_trash_path(normalized):
-        return True
-    if user_info and _is_trash_path(normalized, user_info):
-        return True
-    owner_root = _resolve_owner_workspace_root(normalized)
-    if owner_root:
-        owner_trash = os.path.normpath(os.path.join(owner_root, TRASH_DIR_NAME))
-        if normalized == owner_trash or normalized.startswith(owner_trash + os.sep):
-            return True
-    return False
 
 
 def _team_space_acl_entry(user_info: Dict[str, Any], space_id: str) -> Dict[str, Any]:
@@ -1626,9 +1514,17 @@ async def preview_file(
 
     ext = os.path.splitext(safe_path)[1].lower()
     if ext in IMAGE_PREVIEW_EXTENSIONS:
+        # 缩略图与画布都靠这个端点出图，而它返回的是**原图**（环境里没有 Pillow，
+        # 没有缩略图接口）：generated/ 里常见 5~7MB 一张。没有缓存头时，每进一次
+        # 目录都是一次真实 GET —— FileResponse 只带 ETag/Last-Modified，浏览器仍要
+        # 逐个发条件请求，日志与磁盘 IO 都按图片张数放大。
+        #   private：内容属于某个人/某个会话，不能落进 CDN 或代理的共享缓存；
+        #   max-age=300：短到同名文件被覆盖后 5 分钟内能看到新图（生成类文件名带
+        #   时间戳，覆盖是少数场景），长到反复进出目录时不再重复下载。
         return FileResponse(
             safe_path,
             media_type=IMAGE_MEDIA_TYPES.get(ext, "application/octet-stream"),
+            headers={"Cache-Control": "private, max-age=300"},
         )
     if _is_previewable_text_file(safe_path):
         # 声明**真实**编码而不是写死 utf-8：文件可能是 GBK（Windows 中文 Excel 另存的
@@ -1864,7 +1760,8 @@ async def write_file(
     description=(
         "源必须是本人工作区内的文件或目录；目标必须是团队空间目录，且当前用户对它有"
         "**可编辑**权限。只复制不移动，源文件保留。目标已有同名文件时按上传规则追加短后缀，"
-        "目录则要求目标不存在同名项（避免静默合并）。"
+        "目录则要求目标不存在同名项（避免静默合并）。递归复制会跳过点开头目录/文件与软链；"
+        "若**被复制的条目本身**以点开头（如 .git、.env），直接拒绝而不是静默跳过。"
     ),
 )
 async def copy_to_team_space(
@@ -1872,191 +1769,38 @@ async def copy_to_team_space(
     user_info: Dict[str, Any] = Depends(require_api_key),
     db: AsyncSession = Depends(get_db_session),
 ):
-    import shutil
-
     source_input = await _require_target_path(
         body.source_ref, body.source_path, user_info, db
     )
-    source = assert_path_allowed(source_input, user_info)
-    if not os.path.exists(source):
-        raise HTTPException(status_code=404, detail="源文件不存在。")
-
-    private_root = get_user_private_workspace_root(user_info)
-    if not private_root:
-        raise HTTPException(status_code=403, detail="当前账号没有私有工作区。")
-    private_norm = canonical_fs_path(private_root)
-    source_norm = canonical_fs_path(source)
-    if source_norm == private_norm:
-        raise HTTPException(
-            status_code=403,
-            detail="不能整棵复制本人工作区根目录，请选择具体文件或子目录。",
-        )
-    if not source_norm.startswith(private_norm + os.sep):
-        raise HTTPException(
-            status_code=403,
-            detail="只能把本人工作区内的文件复制到团队空间；公共目录或他人目录请先复制到我的目录。",
-        )
-    # 回收站里的东西不该被一步「共享」出去：它在用户心智里是被删掉的内容
-    if _is_any_trash_path(source_norm, user_info):
-        raise HTTPException(status_code=403, detail="回收站内的条目不能复制到团队空间，请先还原。")
-
     target_input = await _resolve_ref_or_path(None, body.target_dir, user_info, db)
     if not target_input:
         raise HTTPException(status_code=400, detail="缺少目标目录。")
-    target_dir = canonical_fs_path(assert_path_allowed(target_input, user_info))
-    if not is_team_fs_path(target_dir):
-        raise HTTPException(status_code=400, detail="目标目录必须位于团队空间内。")
-    if team_path_permission(target_dir, user_info) != "write":
-        raise HTTPException(
-            status_code=403, detail="你在该团队空间目录没有可编辑权限（只读或未授权）。"
-        )
-    if not os.path.isdir(target_dir):
-        raise HTTPException(status_code=400, detail="目标路径不是目录。")
 
-    from app.utils.fs_versions import is_versions_path
-
-    if is_versions_path(target_dir) or _is_any_trash_path(target_dir, user_info):
-        raise HTTPException(status_code=403, detail="不能复制到团队空间的回收站或历史副本目录。")
-
-    raw_source_name = os.path.basename(source_norm)
-    source_name = sanitize_upload_storage_name(raw_source_name)
-    _assert_not_reserved_team_entry_name(target_dir, source_name)
-    # 目标子落点也必须可写：防止目标路径命中团队空间里预配置的只读收窄子目录
-    planned_dest = os.path.normpath(os.path.join(target_dir, source_name))
-    if not is_fs_admin(user_info) and team_path_permission(planned_dest, user_info) != "write":
-        raise HTTPException(
-            status_code=403, detail="目标路径在团队空间内无写权限（只读收窄或未授权）。"
-        )
-    is_dir = os.path.isdir(source_norm)
-    max_bytes = _workspace_upload_max_bytes()
-
-    def _copy_entry_sync() -> tuple[str, int, int]:
-        """复制文件或目录；返回 (目标路径, 文件数, 字节数)。"""
-        existing_target_files = _count_files_for_limit(target_dir)
-        if not is_dir:
-            if existing_target_files + 1 > MAX_FILES_PER_DIRECTORY:
-                raise HTTPException(
-                    status_code=413,
-                    detail=(
-                        f"目标目录文件数已达上限（{MAX_FILES_PER_DIRECTORY} 个），"
-                        "请先清理不再需要的文件后再复制。"
-                    ),
-                )
-            size = os.path.getsize(source_norm)
-            if size > max_bytes:
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"文件大小超出 {_format_size_limit(max_bytes)} 上限",
-                )
-            ext = os.path.splitext(source_name)[1].lower()
-            if ext in FORBIDDEN_COPY_EXTENSIONS:
-                raise HTTPException(status_code=403, detail=f"禁止复制该类型文件: {ext}")
-            target, handle = open_upload_storage_file(target_dir, source_name)
-            try:
-                with handle:
-                    with open(source_norm, "rb") as src_handle:
-                        shutil.copyfileobj(src_handle, handle, length=UPLOAD_CHUNK_BYTES)
-                return target, 1, os.stat(target).st_size
-            except OSError:
-                try:
-                    os.remove(target)
-                except OSError:
-                    pass
-                raise
-
-        # 目录：整棵新建。目标已有同名项（含悬空软链）就拒绝——静默合并会让「复制」变成不可预期的覆盖。
-        destination = os.path.join(target_dir, source_name)
-        if os.path.lexists(destination):
-            raise HTTPException(
-                status_code=409,
-                detail=f"目标目录已存在同名「{source_name}」，请先改名或换一个目标目录。",
-            )
-        total_files = count_files_under(source_norm, stop_above=MAX_FILES_PER_DIRECTORY)
-        if existing_target_files + total_files > MAX_FILES_PER_DIRECTORY:
-            raise HTTPException(
-                status_code=413,
-                detail=f"复制后目标目录文件数将超过 {MAX_FILES_PER_DIRECTORY} 个上限，请分批复制。",
-            )
-        os.makedirs(destination, exist_ok=False)
-        copied = 0
-        copied_bytes = 0
-        try:
-            for root, dirs, files in os.walk(source_norm):
-                # 跳过点开头目录：`.trash` / 会话内部目录不该被带进团队空间；
-                # 同时跳过软链目录：os.walk 默认不跟随，但保留在 dirs 里会被下面的
-                # makedirs 建成空目录，语义上反而像是「复制成功」。
-                dirs[:] = [
-                    name
-                    for name in dirs
-                    if not name.startswith(".")
-                    and not os.path.islink(os.path.join(root, name))
-                ]
-                relative = os.path.relpath(root, source_norm)
-                target_root = destination if relative == "." else os.path.join(destination, relative)
-                if not is_fs_admin(user_info) and team_path_permission(target_root, user_info) != "write":
-                    raise HTTPException(
-                        status_code=403,
-                        detail="目标子路径在团队空间内无写权限（只读收窄或未授权）。",
-                    )
-                os.makedirs(target_root, exist_ok=True)
-                for name in files:
-                    if name.startswith("."):
-                        continue
-                    src_file = os.path.join(root, name)
-                    # 软链必须跳过：`os.path.isfile` 会跟随链接、`shutil.copy2` 也跟随，
-                    # 用户在自己的工作区里 `ln -s /app/.env d/leak.txt` 后整目录复制，
-                    # 就会把宿主机或他人目录的正文拷成团队空间的**普通文件**。
-                    if os.path.islink(src_file):
-                        continue
-                    if not os.path.isfile(src_file):
-                        continue
-                    clean_child_name = sanitize_upload_storage_name(name)
-                    ext = os.path.splitext(clean_child_name)[1].lower()
-                    if ext in FORBIDDEN_COPY_EXTENSIONS:
-                        raise HTTPException(
-                            status_code=403,
-                            detail=f"目录中包含禁止复制的文件类型: {ext}（{name}）",
-                        )
-                    if copied_bytes + os.path.getsize(src_file) > max_bytes:
-                        raise HTTPException(
-                            status_code=413,
-                            detail=f"目录内容超出 {_format_size_limit(max_bytes)} 上限，请分批复制。",
-                        )
-                    dest_file = os.path.join(target_root, name)
-                    if not is_fs_admin(user_info) and team_path_permission(dest_file, user_info) != "write":
-                        raise HTTPException(
-                            status_code=403,
-                            detail="目标子文件在团队空间内无写权限（只读收窄或未授权）。",
-                        )
-                    shutil.copy2(src_file, dest_file)
-                    copied += 1
-                    copied_bytes += os.path.getsize(src_file)
-            return destination, copied, copied_bytes
-        except HTTPException:
-            # 限额中断时不要留下半个目录：用户会以为复制成功了
-            shutil.rmtree(destination, ignore_errors=True)
-            raise
-        except OSError:
-            shutil.rmtree(destination, ignore_errors=True)
-            raise
-
+    # 判权与复制口径全在 service 里（AI 工具 copy_to_team_space 复用同一份实现）。
+    # 端点这边只负责 ref/path 解析、把 HTTPException 原样抛出、以及复制成功后的缓存失效。
     try:
-        target_path, copied_files, copied_bytes = await run_in_threadpool(_copy_entry_sync)
+        result = await run_in_threadpool(
+            copy_entry_to_team_space,
+            source=source_input,
+            target_dir=target_input,
+            user_info=user_info,
+        )
     except HTTPException:
         raise
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"复制失败: {exc}") from exc
 
-    # 团队空间用量跟着变，列表上的数字必须刷新
-    _invalidate_usage_cache(target_path)
+    # 防御性失效：`/fs/usage` 的缓存键是本人私有工作区根，团队路径命中不到它，
+    # 这一行实际是 no-op（与下沉前的端点逐行一致，保留以免行为漂移）。
+    _invalidate_usage_cache(result.target_path)
     return StandardResponse(
         data=CopyToTeamSpaceResponse(
-            source_name=source_name,
-            target_path=target_path,
-            target_dir=target_dir,
-            is_dir=is_dir,
-            copied_files=copied_files,
-            copied_bytes=copied_bytes,
+            source_name=result.source_name,
+            target_path=result.target_path,
+            target_dir=result.target_dir,
+            is_dir=result.is_dir,
+            copied_files=result.copied_files,
+            copied_bytes=result.copied_bytes,
         )
     )
 
@@ -2313,32 +2057,15 @@ async def create_fs_entry(
     )
 
 
-# 上传上限来自配置（WORKSPACE_UPLOAD_MAX_MB），默认 200MB。
-DEFAULT_UPLOAD_MAX_BYTES = 200 * 1024 * 1024
 # 分块落盘大小：避免把整个文件读进内存（旧实现一次性 read 会造成与文件等量的内存峰值）。
 UPLOAD_CHUNK_BYTES = 1024 * 1024
 FORBIDDEN_UPLOAD_EXTENSIONS = {".exe", ".bat", ".sh", ".cmd", ".com", ".msi", ".php", ".jsp", ".asp", ".py", ".pl"}
-# 公共目录（如 skills）内本身包含可读的 .py/.sh 脚本，复制进本人工作区时仅拦截高危可执行/服务端脚本扩展名
+# 公共目录（如 skills）内本身包含可读的 .py/.sh 脚本，复制进本人工作区时仅拦截高危可执行/服务端脚本扩展名。
+# 注意：这是「复制到本人工作区」的策略；「复制到团队空间」用的是 service 里的同名集合
+# （`fs_team_copy_service.FORBIDDEN_COPY_EXTENSIONS`）。两者今日同值，但**刻意各存一份**：
+# 团队侧要防的是「凭据/可执行文件进全员可读路径」，工作区侧要防的是「公共目录里的脚本被
+# 拉进个人空间」，共用同一个对象会让任一侧的增删都悄悄改掉另一侧。
 FORBIDDEN_COPY_EXTENSIONS = {".exe", ".bat", ".cmd", ".com", ".msi", ".php", ".jsp", ".asp"}
-
-
-def _workspace_upload_max_bytes() -> int:
-    """读取上传上限。配置缺失或非法时回退默认值，保证接口始终可用。"""
-    try:
-        from app.core.config import settings
-
-        megabytes = int(getattr(settings, "WORKSPACE_UPLOAD_MAX_MB", 0) or 0)
-    except Exception:
-        megabytes = 0
-    if megabytes <= 0:
-        return DEFAULT_UPLOAD_MAX_BYTES
-    return megabytes * 1024 * 1024
-
-
-def _format_size_limit(limit_bytes: int) -> str:
-    if limit_bytes >= 1024 * 1024 * 1024:
-        return f"{max(1, limit_bytes // (1024 * 1024 * 1024))}GB"
-    return f"{max(1, limit_bytes // (1024 * 1024))}MB"
 
 
 def _is_path_within(child: str, parent: str) -> bool:
@@ -2515,29 +2242,6 @@ def _assert_not_team_versions_path(path: str) -> None:
         assert_not_versions_path(path)
     except VersionsPathError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-
-
-def _assert_not_reserved_team_entry_name(parent: str, name: str | None) -> None:
-    """团队目录里禁止落成与保留目录同名的条目（`.versions` / `.trash`）。
-
-    只对团队目标生效：私有工作区里叫 `.versions` 的文件只是个被列表隐藏的普通文件，
-    不值得为它改全局命名规则。而团队空间里同名**文件**会把该空间的覆盖写历史整体打死
-    （见 upload 端点里的说明），同名**目录**则会顶掉回收站/历史目录本身。
-    """
-    if not is_team_fs_path(parent):
-        return
-    from app.utils.fs_access import TEAM_TRASH_DIR_NAME
-    from app.utils.fs_versions import TEAM_VERSIONS_DIR_NAME
-
-    # 只比**最后一段**：上传时 `file.filename` 可能带路径前缀（`"a/.versions"`），
-    # 整串比较会被绕过——最终落盘用的却是 `basename`，于是团队目录里真的出现一个叫
-    # `.versions` 的普通文件，该空间此后每次覆盖写都在 makedirs 上 500 且删不掉。
-    normalized = os.path.basename(str(name or "").replace("\\", "/")).strip().casefold()
-    if normalized in {TEAM_TRASH_DIR_NAME.casefold(), TEAM_VERSIONS_DIR_NAME.casefold()}:
-        raise HTTPException(
-            status_code=400,
-            detail=f"「{name}」是团队空间的保留名称（回收站 / 历史副本），不能用作文件名。",
-        )
 
 
 async def _assert_team_entry_mutable(

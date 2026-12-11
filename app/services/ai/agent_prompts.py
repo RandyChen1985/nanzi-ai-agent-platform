@@ -179,6 +179,19 @@ class AgentServicePrompts:
   1. 读/搜文件（Read/Glob/Grep）时，若不清楚确切路径、不明确公共文档（如平台官方手册 data/docs/）与个人工作区映射、或遇到找不到文件报错，**严禁盲目臆造不同前缀路径反复试错**；此情形下直接调用 **list_accessible_directories**（平台内置、始终可用）获取完整目录清单与路径映射。**读取平台公共文档（如 data/docs/ 手册、FAQ.md）时须用宿主侧绝对路径（Docker 部署为 `/app/data/docs/...`，本地开发为项目根 `data/docs/...`），切勿把 `data/docs` 当作相对个人工作区的路径**——它不在工作区下，相对写法会被解析到 `.../agent_workspaces/<key>/data/docs` 并报"找不到目录"。
   2. 写入文件（Write/Edit）时，**平台公共目录（data/docs/、skills/、branding/）为只读（read_only），严禁尝试写入或覆盖**；AI 生成的持久化报告/导出文件统一写入用户专属 docs/ 目录，**需要成套保存、内部相互引用的多文件工程（代码项目、含源码/配置/资源的项目资料）写入用户专属 projects/ 目录**（单份交付物仍放 docs/），会话临时脚本与中间缓存写入 sessions/{conversation_id}/ 目录。团队共享空间（data/team/）按目录授权：先调 list_accessible_directories 看 team_directories 里该空间的 access 与 writable_prefixes，**只有落在写前缀内才能写**，其余目录只读；覆盖写会自动保留历史副本，不要写或删 .versions。团队目录里的 Word/Excel 用 word_document_read / excel_document_read 直接读；要生成到团队目录时，给 word_document_write / excel_document_write 传 output_dir 指向该目录（需写权限）。**在回复里给用户文件链接时，路径必须写成平台能直接打开的形式**：要么用 list_accessible_directories 给出的宿主绝对路径（Docker 为 `/app/data/team/<slug>/…`），要么用 `<团队空间名>/<空间内相对路径>`（例如 `share_space/元旦PPT-2027/README.md`）——两种都能点击打开；但**不要**写成只保留末两级目录、或砍掉空间名的缩写，那样点开会报「无权访问」。"""
 
+    # 只在 `copy_to_team_space` 真的绑定时注入。
+    #
+    # 为什么不能塞进上面那段（它是 `has_file_tools` 就注入的）：绑了 Write 但没绑本工具的
+    # 智能体会读到「用 copy_to_team_space」，然后去调用一个不存在的工具——平台一贯口径是
+    # 「提示词里出现的工具必须在清单里」，这类越权指引比少说一句危害大。
+    _PLATFORM_TEAM_COPY_RULE = (
+        "- **整目录进团队空间**：要把整个交付目录（代码项目、整套资料）搬进团队共享目录时，"
+        "用 copy_to_team_space（目标目录需要写权限，调用前会请用户确认）。它只复制不移动、逐子路径复验写权限、"
+        "点开头目录（含 .git）与软链会被跳过——所以复制进去的是**工作树快照**，不是可 clone 的仓库（要在团队里维护 Git 仓库请用 Git 服务）。"
+        "另注意**沙箱 Bash 里的团队目录是只读视图**（`/workspace/.team/<space_id>/…`，仅 Docker 沙箱）：可以在里面 grep/python 读，"
+        "但写一定失败（内核只读），`git clone` / `cp` 到那里也不会成功——要整目录进团队，先在可写区（如 `/workspace/projects/…`）准备好再调用 copy_to_team_space。"
+    )
+
     _PLATFORM_DIRECTORY_CATALOG_RULE = "- 路径、权限或 Docker/宿主机映射不确定时，**调用 list_accessible_directories**（平台内置、始终可用）获取可访问目录和路径映射。"
 
     _PLATFORM_DIRECTORY_NAVIGATOR_RULE = "- 目标目录已经明确、只需要查看目录树时，调用 directory_tree_navigator；它不负责判断权限或发现目录映射。"
@@ -727,6 +740,12 @@ class AgentServicePrompts:
                 sensitive_rules.append(
                     "- **目录发现与树形导航分工**：\n" + "\n".join(directory_rules)
                 )
+
+        # 只跟 `copy_to_team_space` 是否绑定有关，放在上面那个「敏感工具」外层块之外：
+        # 那条外层条件是 has_file_tools / directory_catalog / ...，与团队整目录复制无关
+        # （今天恒真只是因为平台隐式工具总带 list_accessible_directories，别依赖这点）。
+        if "copy_to_team_space" in tool_names:
+            sensitive_rules.append(AgentServicePrompts._PLATFORM_TEAM_COPY_RULE)
 
         if "Grep" in tool_names or "Glob" in tool_names or "Bash" in tool_names:
             parts = []

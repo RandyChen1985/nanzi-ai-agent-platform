@@ -7,9 +7,13 @@
     分叉（「查看会话」vs「打开文件」），改一处永远会漏另一处。
   -->
   <div class="flex items-center gap-2" :class="padless ? '' : 'px-4 py-2.5'">
-    <img v-if="iconUrl" :src="iconUrl" alt="" class="h-4 w-4 shrink-0 rounded-[5px]" />
-    <span v-else class="h-4 w-4 shrink-0 rounded-[5px] bg-primary/15" aria-hidden="true"></span>
-    <span class="text-[11.5px] font-extrabold text-gray-700">{{ productName }}</span>
+    <!-- 文件分享支持「隐藏平台品牌」：分享给外部客户时，链接里不该出现我们平台的名字。
+         只隐藏 logo 与产品名，右侧动作槽（复制链接等）照常保留。 -->
+    <template v-if="!hideBrand">
+      <img v-if="iconUrl" :src="iconUrl" alt="" class="h-4 w-4 shrink-0 rounded-[5px]" />
+      <span v-else class="h-4 w-4 shrink-0 rounded-[5px] bg-primary/15" aria-hidden="true"></span>
+      <span class="text-[11.5px] font-extrabold text-gray-700">{{ productName }}</span>
+    </template>
     <span
       v-if="badge"
       class="rounded-full bg-primary/10 px-1.5 py-px text-[9.5px] font-extrabold tracking-wide text-primary"
@@ -32,8 +36,15 @@ withDefaults(
     badge?: string
     /** 由调用方自带内边距（会话页的品牌行嵌在 sticky header 的 760px 列里）。 */
     padless?: boolean
+    /**
+     * 隐藏 logo 与产品名（文件分享的「纯净页」）。
+     *
+     * 默认 false：会话分享与密码卡片仍然需要让访客知道链接来自哪个系统，
+     * 只有文件分享的分享人显式开了 `hide_brand` 才隐藏。
+     */
+    hideBrand?: boolean
   }>(),
-  { badge: '只读分享', padless: false },
+  { badge: '只读分享', padless: false, hideBrand: false },
 )
 
 const { branding, brandingReady } = useBranding()

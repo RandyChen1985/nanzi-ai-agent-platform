@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.v1.endpoints import fs as fs_module
-from app.utils import fs_access
+from app.utils import fs_access, fs_trash
 
 
 pytestmark = pytest.mark.no_infrastructure
@@ -57,9 +57,13 @@ def _setup_fake_fs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(fs_module, "get_base_dir", lambda: str(data_base))
     monkeypatch.setattr(fs_access, "get_data_base_dir", lambda: str(data_base))
+    # `agent_workspaces` 归属推断已下沉到 `app/utils/fs_trash.py`，它自己持有 data 根函数
+    # 引用，所以这条也要一起打补丁（否则会在真实 data 目录上判归属）。
+    monkeypatch.setattr(fs_trash, "get_data_base_dir", lambda: str(data_base))
     monkeypatch.setattr(fs_access, "get_platform_skills_root", lambda: str(skills_root))
     monkeypatch.setattr(fs_access, "get_user_private_workspace_root", fake_private_root)
     monkeypatch.setattr(fs_module, "get_user_private_workspace_root", fake_private_root)
+    monkeypatch.setattr(fs_trash, "get_user_private_workspace_root", fake_private_root)
 
     def fake_forbidden(path, user_info):
         return (not fs_access.is_fs_admin(user_info)) and ("secret-skill" in str(path))
@@ -536,6 +540,9 @@ async def test_owner_resolution_and_empty_trash_survive_symlinked_data_base(tmp_
     os.symlink(str(tmp_path), str(alias))
     monkeypatch.setattr(fs_module, "get_base_dir", lambda: str(alias / "data"))
     monkeypatch.setattr(fs_access, "get_data_base_dir", lambda: str(alias / "data"))
+    # 归属推断住在 `app/utils/fs_trash.py`，它自己持有 data 根函数引用；不给它一起换成
+    # 软链路径的话，本用例就测不到「data 根是软链」这个前提（会静默退化成普通路径）。
+    monkeypatch.setattr(fs_trash, "get_data_base_dir", lambda: str(alias / "data"))
 
     user_keys = {1: "u1_alice", 2: "u2_bob", 99: "u99_admin"}
 
@@ -544,6 +551,9 @@ async def test_owner_resolution_and_empty_trash_survive_symlinked_data_base(tmp_
 
     monkeypatch.setattr(fs_access, "get_user_private_workspace_root", alias_private_root)
     monkeypatch.setattr(fs_module, "get_user_private_workspace_root", alias_private_root)
+    # 回收站判定的私有根也下沉了（`fs_trash`），不打这一处，本用例的前提（data 根是软链）
+    # 会在回收站那条分支上静默退化。
+    monkeypatch.setattr(fs_trash, "get_user_private_workspace_root", alias_private_root)
 
     admin = env["admin_info"]
     alice = env["alice_info"]

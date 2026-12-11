@@ -1,0 +1,1562 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>文件分享 · 实时跟随、纯净访客页与已分享标识</title>
+<meta name="prototype-kind" content="方案对比" />
+<style>
+  :root{
+    --primary:#1677ff; --primary-h:#4096ff; --primary-a:#0958d9;
+    --ink:#111827; --ink2:#374151; --ink3:#6b7280; --ink4:#9ca3af;
+    --line:#e5e7eb; --line2:#f1f2f4; --bg:#f6f7fb;
+    --amber-bg:#fffbeb; --amber-line:#fde68a; --amber-ink:#b45309;
+    --emerald:#059669; --red:#dc2626;
+    --r:12px;
+    --shadow-lg:0 24px 60px -18px rgba(15,23,42,.28), 0 4px 14px -6px rgba(15,23,42,.12);
+    --shadow-sm:0 1px 2px rgba(15,23,42,.06);
+  }
+  *{box-sizing:border-box}
+  /* hidden 必须真的隐藏：.warn/.foldbar/.empty-hint 这些类自带 display:flex，会盖掉 UA 的 [hidden]{display:none} */
+  [hidden]{display:none!important}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--ink);
+    font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  button{font:inherit;color:inherit;cursor:pointer}
+  .muted{color:var(--ink3)}
+  .dim{color:var(--ink4)}
+  .tiny{font-size:11px}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}
+
+  /* ---------- 页面外壳 ---------- */
+  .page{max-width:1400px;margin:0 auto;padding:22px 24px 64px}
+  .head{display:flex;flex-wrap:wrap;align-items:flex-end;gap:14px;margin-bottom:16px}
+  .head h1{font-size:19px;line-height:1.35;margin:0 0 4px;font-weight:800;letter-spacing:-.01em}
+  .head p{margin:0;font-size:12.5px;color:var(--ink3);max-width:820px}
+  .badge-demo{display:inline-flex;align-items:center;gap:6px;border-radius:999px;background:#eef4ff;color:var(--primary-a);
+    padding:3px 10px;font-size:11px;font-weight:700;border:1px solid #d6e4ff}
+
+  .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 18px;border-bottom:1px solid var(--line);padding-bottom:10px}
+  .tab{border:1px solid var(--line);background:#fff;border-radius:999px;padding:7px 14px;font-size:12.5px;font-weight:700;color:var(--ink2);
+    display:inline-flex;align-items:center;gap:7px;transition:.15s}
+  .tab .n{width:17px;height:17px;border-radius:999px;background:#eef1f5;color:var(--ink3);font-size:10.5px;display:grid;place-items:center;font-weight:800}
+  .tab:hover{border-color:#cbd5e1}
+  .tab.on{background:var(--primary);border-color:var(--primary);color:#fff;box-shadow:0 6px 16px -8px rgba(22,119,255,.8)}
+  .tab.on .n{background:rgba(255,255,255,.25);color:#fff}
+
+  .view{display:none}
+  .view.on{display:block}
+  .cols{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:22px;align-items:start}
+  @media (max-width:1180px){ .cols{grid-template-columns:minmax(0,1fr)} }
+
+  .panel{background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-sm)}
+  .panel-h{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line2);font-size:12.5px;font-weight:800}
+  .panel-b{padding:16px}
+
+  /* ---------- 弹窗舞台 ---------- */
+  .stage{
+    position:relative;border-radius:18px;padding:26px 18px;min-height:860px;
+    background:
+      radial-gradient(120% 90% at 12% 0%, #e8eefb 0%, transparent 60%),
+      linear-gradient(180deg,#dfe6f2 0%, #c9d3e4 100%);
+    display:flex;justify-content:center;align-items:flex-start;overflow:hidden;
+    border:1px solid #cbd5e1;
+  }
+  /* 背景「工作空间」虚影，暗示这是从工作空间点分享弹出的 */
+  .ghost{position:absolute;inset:0;opacity:.5;pointer-events:none;filter:blur(1.6px)}
+  .ghost .gbar{height:34px;background:#fff;border-bottom:1px solid #cbd5e1;display:flex;align-items:center;gap:8px;padding:0 14px}
+  .ghost .gline{height:9px;border-radius:6px;background:#fff;margin:9px 14px}
+
+  .modal{
+    position:relative;width:520px;background:#fff;border-radius:16px;border:1px solid rgba(255,255,255,.6);
+    box-shadow:var(--shadow-lg);overflow:hidden;
+  }
+  .modal-in{max-height:none;overflow:visible}
+  .modal-in::-webkit-scrollbar{width:8px}
+  .modal-in::-webkit-scrollbar-thumb{background:#dfe3e9;border-radius:8px}
+
+  .m-head{display:flex;gap:12px;align-items:flex-start;padding:18px 20px 0}
+  .m-head h3{margin:0;font-size:15.5px;font-weight:800}
+  .m-head .fname{margin:5px 0 0;font-size:11.5px;color:var(--ink3);display:flex;gap:6px;align-items:center}
+  .m-head .fname b{color:var(--ink2);font-weight:700;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .x-btn{margin-left:auto;width:26px;height:26px;border:0;background:transparent;border-radius:7px;color:var(--ink4);display:grid;place-items:center}
+  .x-btn:hover{background:#f3f4f6;color:var(--ink2)}
+  .m-body{padding:14px 20px 0}
+  .sec-t{display:flex;align-items:center;gap:7px;margin:0 0 8px;font-size:12.5px;font-weight:800;color:var(--ink2)}
+  .sec-t .hint{font-weight:400;color:var(--ink4);font-size:11px}
+  .sec-t .new{background:#eef4ff;color:var(--primary-a);border:1px solid #d6e4ff;border-radius:5px;padding:0 5px;font-size:9.5px;font-weight:800;letter-spacing:.02em}
+  .sec-t + .sec-t{margin-top:0}
+
+  /* 单选卡 */
+  .pick{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .pick label{display:block;border:1px solid var(--line);border-radius:11px;padding:9px 11px;cursor:pointer;transition:.15s;background:#fff}
+  .pick label:hover{border-color:#cbd5e1}
+  .pick input{position:absolute;opacity:0;pointer-events:none}
+  .pick .t{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:800;color:var(--ink)}
+  .pick .dot{width:14px;height:14px;border-radius:999px;border:1.5px solid #cbd5e1;display:grid;place-items:center;flex:0 0 auto}
+  .pick .dot i{width:6px;height:6px;border-radius:999px;background:transparent}
+  .pick .d{display:block;margin:4px 0 0 21px;font-size:10.5px;line-height:1.5;color:var(--ink3)}
+  .pick input:checked + .t{color:var(--ink)}
+  .pick label:has(input:checked){border-color:var(--primary);background:#f5f9ff;box-shadow:0 0 0 1px var(--primary) inset}
+  .pick label:has(input:checked) .dot{border-color:var(--primary)}
+  .pick label:has(input:checked) .dot i{background:var(--primary)}
+
+  .field{display:flex;gap:8px;align-items:center}
+  .input{flex:1;min-width:0;border:1px solid var(--line);border-radius:10px;padding:8px 11px;font-size:12.5px;color:var(--ink);outline:none;background:#fff}
+  .input:focus{border-color:var(--primary)}
+  .input.mono{letter-spacing:.14em;font-weight:600}
+  .btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;border-radius:10px;padding:8px 12px;font-size:12px;font-weight:700;color:var(--ink2);transition:.15s}
+  .btn:hover{border-color:#cbd5e1;background:#fafafa}
+  .btn-primary{border-color:var(--primary);background:var(--primary);color:#fff;box-shadow:0 6px 14px -8px rgba(22,119,255,.9)}
+  .btn-primary:hover{background:var(--primary-h);border-color:var(--primary-h)}
+  .btn-sm{padding:6px 10px;font-size:11.5px;border-radius:9px}
+  .btn-ghost{border-color:transparent;background:transparent;color:var(--ink3)}
+  .btn-ghost:hover{background:#f3f4f6;color:var(--ink2)}
+
+  .pills{display:flex;flex-wrap:wrap;gap:6px}
+  .pill{border:1px solid var(--line);background:#fff;border-radius:9px;padding:6px 11px;font-size:12px;color:var(--ink2);font-weight:600}
+  .pill:hover{border-color:#cbd5e1}
+  .pill.on{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:800}
+  .row-flex{display:flex;gap:8px;align-items:center}
+  .custom-row{display:none}
+  .custom-row.on{display:flex}
+
+  .switchrow{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid var(--line);border-radius:11px;background:#fafbfc;padding:9px 11px}
+  .switchrow + .switchrow{margin-top:8px}
+  .switchrow .lbl{font-size:12px;font-weight:800;color:var(--ink2)}
+  .switchrow .sub{margin:2px 0 0;font-size:10.5px;line-height:1.5;color:var(--ink4)}
+  .sw{position:relative;width:36px;height:20px;border-radius:999px;background:#d1d5db;border:0;flex:0 0 auto;transition:.16s}
+  .sw::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:999px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:.16s}
+  .sw.on{background:var(--primary)}
+  .sw.on::after{transform:translateX(16px)}
+
+  .warn{display:flex;gap:8px;border:1px solid var(--amber-line);background:var(--amber-bg);color:var(--amber-ink);
+    border-radius:11px;padding:9px 11px;font-size:11.5px;line-height:1.6}
+  .warn b{font-weight:800}
+  .warn.info{border-color:#bfdbfe;background:#eff6ff;color:#1d4ed8}
+  .warn.calm{border-color:#a7f3d0;background:#ecfdf5;color:#047857}
+
+  .m-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--line2);
+    background:#fafbfc;padding:11px 20px;margin-top:14px;position:sticky;bottom:0}
+  .m-foot .hint{font-size:11px;color:var(--ink3)}
+
+  /* ---------- 访客页预览 ---------- */
+  .preview-wrap{position:sticky;top:18px}
+  .pv-tool{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line2);font-size:11.5px;font-weight:800;color:var(--ink2)}
+  .pv-tool .live{margin-left:auto;display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:700;color:var(--emerald)}
+  .pv-tool .live i{width:6px;height:6px;border-radius:999px;background:var(--emerald);display:inline-block}
+
+  .browser{margin:12px auto 0;width:378px;max-width:100%;border:1px solid #d8dee9;border-radius:14px;overflow:hidden;background:#fff;box-shadow:0 16px 34px -22px rgba(15,23,42,.4)}
+  .browser .bar{height:22px;background:#eef1f6;display:flex;align-items:center;gap:4px;padding:0 8px;border-bottom:1px solid #dde3ec}
+  .browser .bar span{width:6px;height:6px;border-radius:999px;background:#cfd6e2}
+  .browser .url{margin-left:6px;flex:1;height:12px;border-radius:6px;background:#fff;color:#94a3b8;font-size:7.5px;display:flex;align-items:center;padding:0 5px;overflow:hidden;white-space:nowrap}
+  .vp{position:relative;height:474px;overflow:hidden;background:#f6f7fb}
+
+  .vp-top{background:#fff;border-bottom:1px solid var(--line);padding:8px 10px;display:flex;align-items:center;gap:7px}
+  .vp-logo{width:16px;height:16px;border-radius:5px;background:linear-gradient(135deg,#1677ff,#69b1ff);flex:0 0 auto;display:grid;place-items:center;color:#fff;font-size:8px;font-weight:800}
+  .vp-brand{font-size:9px;font-weight:800;color:var(--ink2);white-space:nowrap;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}
+  .vp-name{flex:1;min-width:0;font-size:10.5px;font-weight:800;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .vp-btn{border:0;border-radius:7px;background:var(--primary);color:#fff;font-size:9.5px;font-weight:800;padding:4px 8px;white-space:nowrap}
+  .vp-btn.plain{background:#fff;border:1px solid var(--line);color:var(--ink3)}
+  .vp-meta{padding:0 10px 7px;background:#fff;border-bottom:1px solid var(--line2);display:flex;flex-wrap:wrap;gap:4px;font-size:8.5px;color:var(--ink4)}
+  .vp-meta > span[data-el]:not([hidden]) ~ span[data-el]:not([hidden])::before{content:"·";color:#dbe0e8;margin-right:5px}
+
+  .vp-doc{position:relative;height:calc(100% - 74px);overflow:hidden;padding:11px 11px 0}
+  .vp-card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:11px;box-shadow:var(--shadow-sm)}
+  .vp-card h4{margin:0 0 3px;font-size:11px;font-weight:800;color:var(--ink)}
+  .vp-card .sub{margin:0 0 8px;font-size:8.5px;color:var(--ink4)}
+  .vp-card p{margin:0 0 7px;font-size:9px;line-height:1.65;color:var(--ink2)}
+  table.vt{width:100%;border-collapse:collapse;font-size:8.5px}
+  table.vt th{text-align:left;color:var(--ink4);font-weight:700;border-bottom:1px solid var(--line);padding:3px 2px;background:#fafbfc}
+  table.vt td{border-bottom:1px solid var(--line2);padding:3px 2px;color:var(--ink2)}
+  table.vt td:first-child{font-weight:700;color:var(--ink)}
+  .bar-cell{display:inline-block;height:4px;border-radius:3px;background:linear-gradient(90deg,#1677ff,#91caff);vertical-align:middle}
+
+  .vp-foot{position:absolute;left:0;right:0;bottom:0;padding:6px 10px;background:#fff;border-top:1px solid var(--line2);
+    font-size:8px;color:#9ca3af;display:flex;justify-content:space-between;gap:8px}
+  .wm{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:3}
+  .wm div{position:absolute;inset:-40%;display:grid;grid-template-columns:repeat(3,1fr);gap:44px 8px;transform:rotate(-24deg);opacity:.075}
+  .wm div span{font-size:8px;font-weight:700;color:#0f172a;white-space:nowrap}
+
+  .foldbar{position:absolute;left:8px;top:8px;z-index:4;display:flex;align-items:center;gap:5px;border:1px solid rgba(0,0,0,.1);
+    background:rgba(255,255,255,.94);border-radius:9px;padding:3px 7px;box-shadow:0 8px 18px -10px rgba(15,23,42,.5);font-size:9px;font-weight:800;color:var(--ink)}
+  .foldbar .k{font-weight:600;color:var(--ink4);font-size:8px}
+  .foldbar[hidden]{display:none}
+
+  .notes{margin-top:12px;border-top:1px dashed var(--line);padding-top:10px;font-size:11px;line-height:1.75;color:var(--ink3)}
+  .notes b{color:var(--ink2)}
+  .notes ul{margin:6px 0 0;padding-left:16px}
+  .notes li{margin:2px 0}
+
+  /* ---------- 工作空间视图 ---------- */
+  .ws{background:#fff;border:1px solid var(--line);border-radius:16px;overflow:hidden;box-shadow:var(--shadow-sm);position:relative;min-height:560px;display:flex;flex-direction:column}
+  .ws-top{padding:12px 14px 10px;border-bottom:1px solid var(--line2);display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .ws-search{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:9px;padding:6px 9px;min-width:250px;flex:1;max-width:330px;background:#fafbfc}
+  .ws-search input{border:0;background:transparent;outline:none;font-size:12.5px;width:100%;color:var(--ink)}
+  .navchips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;width:100%;margin-top:2px}
+  .navchip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;border-radius:999px;padding:5px 11px;font-size:12px;color:var(--ink2)}
+  .navchip:hover{border-color:#cbd5e1}
+  .navchip.on{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:800}
+  .navchip .cnt{border:1px solid #cbd5e1;border-radius:999px;padding:0 5px;font-size:10px;font-weight:800;color:var(--ink3);line-height:15px}
+  .navchip.on .cnt{border-color:rgba(255,255,255,.55);color:#fff}
+  .navchip.share{position:relative}
+
+  .ws-list{padding:6px 8px 10px}
+  .frow{display:flex;align-items:center;gap:10px;padding:8px 8px;border-radius:10px;border:1px solid transparent}
+  .frow:hover{background:#f8fafc;border-color:var(--line2)}
+  .fico{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;flex:0 0 auto;border:1px solid var(--line);background:#fafbfc;font-size:9px;font-weight:800;color:#64748b}
+  .fico.xls{background:#ecfdf5;border-color:#bbf7d0;color:#047857}
+  .fico.csv{background:#f0fdf4;border-color:#bbf7d0;color:#15803d}
+  .fico.md{background:#eff6ff;border-color:#bfdbfe;color:#1d4ed8}
+  .fico.doc{background:#f5f3ff;border-color:#ddd6fe;color:#6d28d9}
+  .fico.dir{background:#fffbeb;border-color:#fde68a;color:#b45309}
+  .fmain{min-width:0;flex:1}
+  .fname{display:flex;align-items:center;gap:7px;min-width:0}
+  .fname .n{font-size:13px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .fsub{display:flex;align-items:center;gap:6px;margin-top:2px;font-size:11px;color:var(--ink4)}
+  .shared-chip{display:inline-flex;align-items:center;gap:5px;border:1px solid #bbf7d0;background:#ecfdf5;color:#047857;
+    border-radius:999px;padding:1px 7px;font-size:10px;font-weight:800;line-height:16px;flex:0 0 auto}
+  .shared-chip:hover{background:#d1fae5}
+  .shared-chip .mode{font-weight:700;color:#0f766e;opacity:.9}
+  .shared-chip .d{width:4px;height:4px;border-radius:999px;background:#10b981}
+  .shared-chip.live{border-color:#bfdbfe;background:#eff6ff;color:#1d4ed8}
+  .shared-chip.live .mode{color:#1d4ed8}
+  .shared-chip.live .d{background:#3b82f6}
+  .shared-chip.dim{border-color:var(--line);background:#f8fafc;color:var(--ink4);font-weight:700}
+  .frow .acts{display:flex;gap:4px;opacity:.55;transition:.15s}
+  .frow:hover .acts{opacity:1}
+  .icon-btn{width:26px;height:26px;border-radius:7px;border:0;background:transparent;color:var(--ink4);display:grid;place-items:center}
+  .icon-btn:hover{background:#eef1f6;color:var(--ink2)}
+
+  .path-tag{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:var(--ink4);background:#f6f7fb;border:1px solid var(--line2);border-radius:6px;padding:0 6px;line-height:16px}
+
+  .empty-hint{border:1px dashed var(--line);border-radius:12px;background:#fafbfc;padding:14px;margin:8px;font-size:12px;color:var(--ink3);display:flex;gap:10px;align-items:flex-start}
+  .empty-hint[hidden]{display:none}
+  .ws.dr-open .ws-list{padding-right:360px}
+  .ws.dr-open .empty-hint{margin-right:352px}
+
+  /* 抽屉 */
+  .drawer{position:absolute;top:0;right:0;bottom:0;width:352px;background:#fff;border-left:1px solid var(--line);
+    box-shadow:-18px 0 40px -24px rgba(15,23,42,.35);transform:translateX(101%);transition:transform .22s ease;display:flex;flex-direction:column;z-index:6}
+  .drawer.on{transform:translateX(0)}
+  .dr-h{display:flex;gap:8px;align-items:flex-start;padding:14px 14px 10px;border-bottom:1px solid var(--line2)}
+  .dr-h h4{margin:0;font-size:13px;font-weight:800;line-height:1.4}
+  .dr-h p{margin:3px 0 0;font-size:10.5px;color:var(--ink4)}
+  .dr-b{flex:1;overflow:auto;padding:12px 14px}
+  .dr-f{border-top:1px solid var(--line2);padding:10px 14px;display:flex;gap:8px}
+
+  .srow{border:1px solid var(--line);border-radius:12px;padding:10px 11px;background:#fff}
+  .srow + .srow{margin-top:8px}
+  .srow .top{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--ink4)}
+  .srow .mode-tag{border-radius:999px;padding:1px 7px;font-size:10px;font-weight:800;line-height:16px}
+  .mode-tag.live{border:1px solid #bfdbfe;background:#eff6ff;color:#1d4ed8}
+  .mode-tag.snap{border:1px solid var(--line);background:#f8fafc;color:var(--ink3)}
+  .srow .link{margin-top:7px;display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:9px;background:#fafbfc;padding:5px 8px}
+  .srow .link span{flex:1;min-width:0;font-size:11px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .srow .stats{margin-top:6px;display:flex;flex-wrap:wrap;gap:8px;font-size:10.5px;color:var(--ink4)}
+  .srow .ops{margin-top:8px;display:flex;flex-wrap:wrap;gap:6px}
+  .danger{color:var(--red);border-color:#fecaca}
+  .danger:hover{background:#fef2f2;border-color:#fca5a5}
+
+  /* ---------- 改动清单 ---------- */
+  .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+  @media (max-width:980px){ .grid2{grid-template-columns:minmax(0,1fr)} }
+  .card-t{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:800;margin:0 0 8px}
+  .card-t .idx{width:18px;height:18px;border-radius:6px;background:#eef4ff;color:var(--primary-a);display:grid;place-items:center;font-size:10.5px;font-weight:800}
+  table.spec{width:100%;border-collapse:collapse;font-size:11.5px}
+  table.spec th{text-align:left;font-weight:800;color:var(--ink2);background:#fafbfc;border-bottom:1px solid var(--line);padding:7px 9px;white-space:nowrap}
+  table.spec td{border-bottom:1px solid var(--line2);padding:7px 9px;vertical-align:top;color:var(--ink2);line-height:1.6}
+  table.spec td:first-child{color:var(--ink);font-weight:700;white-space:nowrap}
+  .code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10.5px;background:#f4f6f9;border:1px solid var(--line2);border-radius:5px;padding:0 4px;color:#0f172a}
+  .qa{margin:0;padding-left:18px;font-size:12px;line-height:1.9;color:var(--ink2)}
+  .qa b{color:var(--ink)}
+  .tag{display:inline-block;border:1px solid var(--line);border-radius:5px;padding:0 5px;font-size:10px;font-weight:700;color:var(--ink3);background:#fafbfc}
+  .tag.be{color:#b45309;border-color:#fde68a;background:#fffbeb}
+  .tag.fe{color:#1d4ed8;border-color:#bfdbfe;background:#eff6ff}
+  .tag.db{color:#6d28d9;border-color:#ddd6fe;background:#f5f3ff}
+
+  /* ---------- 弹窗布局方案切换器 ---------- */
+  .demo-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 10px;padding:9px 12px;
+    border:1px solid var(--line);border-radius:12px;background:#fff;box-shadow:var(--shadow-sm)}
+  .demo-bar .db-t{font-size:11.5px;font-weight:800;color:var(--ink3)}
+  .db-btn{border:1px solid var(--line);background:#fff;border-radius:8px;padding:5px 10px;font-size:11.5px;font-weight:700;color:var(--ink2)}
+  .db-btn:hover{border-color:#cbd5e1}
+  .db-btn.on{background:var(--primary);border-color:var(--primary);color:#fff}
+  .db-h{margin-left:auto;font-size:11px;color:var(--ink3)}
+  .db-h b{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--ink)}
+  .db-h .ok{color:var(--emerald)}
+  .db-h .bad{color:var(--red)}
+
+  /* ---------- 渐进披露：更多设置 ---------- */
+  .more-head{display:none;align-items:center;gap:8px;cursor:pointer;user-select:none;
+    border:1px solid var(--line);border-radius:11px;background:#fafbfc;padding:9px 11px;margin-top:14px}
+  .more-head:hover{border-color:#cbd5e1;background:#f7f9fc}
+  .more-head .mt{font-size:12px;font-weight:800;color:var(--ink2)}
+  .more-head .ms{font-size:10.5px;color:var(--ink4);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .more-head .chev{margin-left:auto;color:var(--ink4);display:flex;transition:transform .15s}
+  .more-head.open .chev{transform:rotate(180deg)}
+  #share-modal[data-layout="compact"] .more-head,
+  #share-modal[data-layout="step"] .more-head{display:flex}
+  #share-modal[data-layout="compact"] .more-body{display:none}
+  #share-modal[data-layout="compact"] .more-body.open{display:block}
+  #share-modal[data-layout="compact"] .more-head + .more-body.open{margin-top:8px}
+
+  /* ---------- 紧凑 chips ---------- */
+  .chips{display:none;flex-wrap:wrap;gap:5px}
+  .opt-chips{display:none}
+  #share-modal[data-layout="compact"] .opt-chips,
+  #share-modal[data-layout="step"] .opt-chips{display:block}
+  .chip{border:1px solid var(--line);background:#fff;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:700;color:var(--ink4);
+    transition:.14s;display:inline-flex;align-items:center;gap:5px}
+  .chip:hover{border-color:#cbd5e1;color:var(--ink2)}
+  .chip .tick{font-size:9px;opacity:.85}
+  .chip.on{border-color:var(--primary);background:#f0f7ff;color:var(--primary-a)}
+  #share-modal[data-layout="compact"] .opt-rows,
+  #share-modal[data-layout="step"] .opt-rows{display:none}
+  #share-modal[data-layout="compact"] .chips,
+  #share-modal[data-layout="step"] .chips{display:flex}
+  .chip-group{margin-top:8px}
+  .chip-group .cg-t{font-size:10.5px;color:var(--ink4);margin:0 0 5px}
+
+  /* ---------- 两步式 ---------- */
+  .step2-title{display:none}
+  #share-modal[data-layout="step"] .step2-title{display:flex}
+  #share-modal[data-layout="step"] .grp[data-step="2"]{display:none}
+  #share-modal[data-layout="step"][data-step-now="2"] .grp[data-step="1"]{display:none}
+  #share-modal[data-layout="step"][data-step-now="2"] .grp[data-step="2"]{display:block}
+  #share-modal[data-layout="step"] .grp[data-step="2"] .more-head{display:none}
+  #share-modal[data-layout="step"] .grp[data-step="2"] .more-body{display:block}
+  .step-crumb{display:none;align-items:center;gap:6px;padding:0 0 10px;font-size:11px;color:var(--ink4)}
+  #share-modal[data-layout="step"] .step-crumb{display:flex}
+  .step-crumb b{color:var(--primary);font-weight:800}
+  .step-crumb .s-dot{width:16px;height:16px;border-radius:999px;display:grid;place-items:center;font-size:9.5px;font-weight:800;
+    border:1px solid var(--line);background:#fff;color:var(--ink4)}
+  .step-crumb .s-dot.on{background:var(--primary);border-color:var(--primary);color:#fff}
+  .foot-step{display:none;gap:8px}
+  #share-modal[data-layout="step"] .foot-step{display:flex}
+  #share-modal[data-layout="step"] .foot-normal{display:none}
+
+  /* ---------- 已有分享列表态 ---------- */
+  .list-badge{display:inline-flex;align-items:center;gap:4px;border-radius:6px;padding:1px 6px;font-size:10px;font-weight:800;line-height:16px}
+  .lb-ok{background:#ecfdf5;color:#047857}
+  .lb-mode{background:#f1f5f9;color:#475569}
+  .lb-live{border:1px solid #bfdbfe;background:#eff6ff;color:#1d4ed8}
+  .lb-fresh{border:1px solid #bbf7d0;background:#f0fdf4;color:#15803d}
+  .lb-stale{border:1px solid #fde68a;background:#fffbeb;color:#b45309}
+  .lb-water{border:1px solid var(--line);background:#fafbfc;color:var(--ink3);font-weight:700}
+  .lb-clean{border:1px solid #ddd6fe;background:#f5f3ff;color:#6d28d9}
+
+  .share-card{border:1px solid var(--line);border-radius:12px;padding:10px 11px;background:#fff}
+  .share-card + .share-card{margin-top:8px}
+  .share-card.fresh{border-color:#bfdbfe;background:linear-gradient(180deg,#f5f9ff 0%,#fff 60%)}
+  .share-card .cr-top{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+  .share-card .cr-time{margin-left:auto;font-size:10px;color:var(--ink4)}
+  .share-card .cr-meta{margin:6px 0 0;font-size:10.5px;color:var(--ink3)}
+  .share-card .cr-meta b{color:var(--ink2)}
+  .link-slot{margin-top:7px;display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:9px;background:#fafbfc;padding:5px 8px}
+  .link-slot .u{flex:1;min-width:0;font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .link-slot .pw{flex:0 0 auto;border:1px solid var(--line);background:#fff;border-radius:6px;padding:1px 7px;font-family:ui-monospace,Menlo,monospace;
+    font-size:10.5px;font-weight:800;color:var(--ink);cursor:pointer}
+  .link-slot .pw:hover{border-color:var(--primary);color:var(--primary-a)}
+  .cr-ops{margin-top:8px;display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+  .cr-ops .b{border:1px solid var(--line);background:#fff;border-radius:7px;padding:3px 8px;font-size:10.5px;font-weight:700;color:var(--ink2)}
+  .cr-ops .b:hover{border-color:#cbd5e1;background:#fafbfc}
+  .cr-ops .b.prim{border-color:rgba(22,119,255,.3);background:#f0f7ff;color:var(--primary-a)}
+  .cr-ops .b.warn{border-color:#fde68a;background:#fffbeb;color:#b45309}
+  .cr-ops .b.danger{border-color:#fecaca;background:#fff;color:var(--red)}
+  .cr-ops .right{margin-left:auto;display:flex;gap:5px}
+  .stale-tip{margin-top:8px;display:flex;gap:6px;border:1px solid #fde68a;background:#fffbeb;color:#b45309;
+    border-radius:9px;padding:7px 9px;font-size:10.5px;line-height:1.6}
+  .gone-fold{margin-top:8px;font-size:10.5px;color:var(--ink4)}
+  .gone-fold summary{cursor:pointer;color:var(--ink3);font-weight:700}
+
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="head">
+    <div style="flex:1;min-width:320px">
+      <div class="badge-demo">原型 · 等待评审</div>
+      <h1 style="margin-top:8px">文件分享：内容模式、纯净访客页、已分享标识</h1>
+      <p>
+        五个诉求一次覆盖：① 分享时可选「快照 / 实时跟随」；② 访客页可隐藏平台与分享人信息，得到纯净内容；
+        ③ 工作空间能按「已分享」过滤、文件行上直接看出被分享过；④ 弹窗太高——三种布局可现场切换并实测高度；⑤ 点分享先看已有链接（照会话分享的四态骨架）。四个 tab 都能点，右侧访客页跟着开关实时变。
+      </p>
+    </div>
+  </div>
+
+  <div class="tabs" role="tablist">
+    <button class="tab on" data-tab="dialog" role="tab"><span class="n">1</span>分享弹窗 · 高度与布局</button>
+    <button class="tab" data-tab="existing" role="tab"><span class="n">2</span>已有分享 · 列表态</button>
+    <button class="tab" data-tab="workspace" role="tab"><span class="n">3</span>工作空间 · 已分享标识</button>
+    <button class="tab" data-tab="spec" role="tab"><span class="n">4</span>改动清单与待定</button>
+  </div>
+
+  <!-- ================= 视图 1：弹窗（含三种布局） ================= -->
+  <section class="view on" id="view-dialog">
+    <div class="demo-bar">
+      <span class="db-t">弹窗布局</span>
+      <button class="db-btn on" data-layout="current">① 现状：全部展开</button>
+      <button class="db-btn" data-layout="compact">② 折叠 + 紧凑 chips（推荐）</button>
+      <button class="db-btn" data-layout="step">③ 两步式</button>
+      <button class="db-btn" data-demo="sensitive" title="文件名命中 cmdb/明细/名单/合同 等敏感词时才会出现的那行提醒">模拟敏感文件名</button>
+      <span class="db-h">弹窗实测高度 <b id="modal-h">—</b><span id="modal-hint"></span></span>
+    </div>
+
+    <div class="cols">
+      <div>
+        <div class="stage">
+          <div class="ghost" aria-hidden="true">
+            <div class="gbar"><span style="width:52px;height:8px;border-radius:5px;background:#e2e8f0"></span><span style="width:34px;height:8px;border-radius:5px;background:#eef2f7"></span></div>
+            <div class="gline" style="width:60%"></div>
+            <div class="gline" style="width:46%"></div>
+            <div class="gline" style="width:72%"></div>
+            <div class="gline" style="width:38%"></div>
+          </div>
+
+          <div class="modal" id="share-modal" data-layout="current" data-step-now="1" role="dialog" aria-modal="true" aria-label="分享文件">
+            <div class="modal-in">
+              <div class="m-head">
+                <div style="min-width:0">
+                  <h3>分享文件</h3>
+                  <p class="fname">
+                    <b>2026-07-15 各智能体Token消耗贡献度分析报告.xlsx</b>
+                    <span>· 3.3 KB</span>
+                  </p>
+                </div>
+                <button class="x-btn" aria-label="关闭">✕</button>
+              </div>
+
+              <div class="m-body">
+                <div class="step-crumb">
+                  <span class="s-dot on" data-crumb="1">1</span><span>访问控制</span>
+                  <span style="color:#d1d5db">›</span>
+                  <span class="s-dot" data-crumb="2">2</span><span>页面展示</span>
+                </div>
+
+                <!-- 第 1 组：访问控制（两种布局都显示） -->
+                <div class="grp" data-step="1">
+                  <p class="sec-t">访问方式</p>
+                  <div class="pick">
+                    <label>
+                      <input type="radio" name="access" value="public">
+                      <span class="t"><span class="dot"><i></i></span>公开链接</span>
+                      <span class="d">拿到链接的人都能直接下载</span>
+                    </label>
+                    <label>
+                      <input type="radio" name="access" value="secret" checked>
+                      <span class="t"><span class="dot"><i></i></span>密钥访问</span>
+                      <span class="d">需要输入访问密码才能下载</span>
+                    </label>
+                  </div>
+
+                  <p class="sec-t" style="margin-top:13px">访问密码<span class="hint">可自动生成，也可以自己改</span></p>
+                  <div class="field">
+                    <input class="input mono" value="jb9yz3u8" aria-label="访问密码" />
+                    <button class="btn" data-reroll>换一个</button>
+                  </div>
+
+                  <p class="sec-t" style="margin-top:13px">有效期</p>
+                  <div class="pills" data-expiry>
+                    <button class="pill">1 小时</button>
+                    <button class="pill">24 小时</button>
+                    <button class="pill on">7 天</button>
+                    <button class="pill">30 天</button>
+                    <button class="pill">永久</button>
+                    <button class="pill" data-custom-toggle>自定义</button>
+                  </div>
+                  <div class="row-flex custom-row" id="custom-row" style="margin-top:7px">
+                    <input class="input" style="max-width:96px" placeholder="自定义" aria-label="自定义有效期" />
+                    <select class="input" style="max-width:84px" aria-label="单位"><option>天</option><option>小时</option></select>
+                  </div>
+
+                  <p class="sec-t" style="margin-top:14px">
+                    内容模式<span class="new">新增</span><span class="hint">决定对方打开时看到哪一版内容</span>
+                  </p>
+                  <div class="pick">
+                    <label>
+                      <input type="radio" name="cmode" value="snapshot" checked>
+                      <span class="t"><span class="dot"><i></i></span>快照（默认）</span>
+                      <span class="d">冻结此刻内容。源文件被改 / 重命名 / 删除后链接自动失效，不会把新内容暴露出去。</span>
+                    </label>
+                    <label>
+                      <input type="radio" name="cmode" value="live">
+                      <span class="t"><span class="dot"><i></i></span>实时跟随</span>
+                      <span class="d">对方每次打开都取源文件最新内容：你保存后对方刷新就能看到，不用重新分享。文件被删或移出工作区才失效。</span>
+                    </label>
+                  </div>
+
+                  <div id="sens-warn" class="warn" style="margin-top:10px;padding:7px 10px;font-size:11px;line-height:1.55" hidden>
+                    <span aria-hidden="true">⚠</span><span>文件名看着像业务数据，请确认对方可以拿到这份内容。</span>
+                  </div>
+                </div>
+
+                <!-- 第 2 组：页面展示（可折叠 / 两步式的第 2 步） -->
+                <div class="grp" data-step="2" id="grp-appearance">
+                  <div class="more-head" id="more-head" role="button" tabindex="0" aria-expanded="false">
+                    <span class="mt">更多设置</span>
+                    <span class="ms" id="more-summary">页面水印开 · 标准页</span>
+                    <span class="chev"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M6 9l6 6 6-6"/></svg></span>
+                  </div>
+
+                  <p class="sec-t step2-title" style="margin:0 0 8px">访客页面展示<span class="hint">只影响对方看到的页面，不影响内容</span></p>
+                  <div class="more-body" id="more-body">
+                    <div class="row-flex" style="margin-bottom:9px">
+                      <span class="tiny dim" style="flex:0 0 auto">预设</span>
+                      <div class="pills" data-preset>
+                        <button class="pill on" data-preset-val="standard">标准页</button>
+                        <button class="pill" data-preset-val="clean">纯净页</button>
+                        <button class="pill" data-preset-val="custom">自定义</button>
+                      </div>
+                    </div>
+
+                    <!-- 展开式：逐个开关（现状形态） -->
+                    <div class="opt-rows">
+                      <div class="switchrow">
+                        <div>
+                          <div class="lbl">页面水印</div>
+                          <p class="sub">在分享页平铺查看时间与分享人账号，防止截屏外泄</p>
+                        </div>
+                        <button class="sw on" data-sw="watermark" aria-label="页面水印"></button>
+                      </div>
+                      <div id="viewer-opts"></div>
+                    </div>
+
+                    <!-- 紧凑式：chips -->
+                    <div class="opt-chips">
+                      <div class="chip-group">
+                        <p class="cg-t">页面上显示什么（点亮 = 显示）</p>
+                        <div class="chips" id="chips-info"></div>
+                      </div>
+                      <div class="chip-group">
+                        <p class="cg-t">其他</p>
+                        <div class="chips" id="chips-extra"></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="m-foot">
+                <span class="hint">7 天后失效（2026-12-17 19:38）</span>
+                <div class="row-flex">
+                  <div class="foot-normal row-flex">
+                    <button class="btn btn-ghost">取消</button>
+                    <button class="btn btn-primary">创建分享</button>
+                  </div>
+                  <div class="foot-step">
+                    <button class="btn btn-ghost" data-step-back hidden>上一步</button>
+                    <button class="btn btn-primary" data-step-next>下一步</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel" style="margin-top:16px">
+          <div class="panel-h">三种布局怎么取舍</div>
+          <div class="panel-b" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px">
+            <div>
+              <div class="card-t"><span class="idx">①</span>全展开（现状）</div>
+              <p class="tiny muted" style="margin:0;line-height:1.8">
+                所有开关平铺。信息最全，实测高度 <b>1063px</b>，1366×768 的笔记本上底部按钮直接出屏，必须滚动才点得到「创建分享」。<br />
+                只有一种情况值得保留：用户明确要求"一屏看全所有选项"。
+              </p>
+            </div>
+            <div>
+              <div class="card-t"><span class="idx">②</span>折叠 + chips（推荐）</div>
+              <p class="tiny muted" style="margin:0;line-height:1.8">
+                核心四项（访问方式 / 密码 / 有效期 / 内容模式）留在外面；水印与访客页收进「更多设置」，标题行给一句摘要（"页面水印开 · 标准页"）。<br />
+                进去以后 7 个开关变成一行 chips，收起时 <b>575px</b>、展开也只到 <b>722px</b>。<br />
+                再叠加一层兜底：弹窗本体 <span class="code">max-height:80vh</span> + 内容区内部滚动 + 底部按钮 <span class="code">sticky</span>，
+                任何屏幕都保证「创建分享」永远点得到。<br />
+                <b>实机教训</b>：「更多设置」原先排在滚动区末尾，屏幕矮一点或表单多一行就滚出可视区，
+                用户以为没有这个功能——80vh 只保证「点得到」，管不了「看得见」。所以落地时把它
+                整块移到滚动区<b>之外</b>、常驻在底部操作栏上方（展开内容也在那里）。
+              </p>
+            </div>
+            <div>
+              <div class="card-t"><span class="idx">③</span>两步式</div>
+              <p class="tiny muted" style="margin:0;line-height:1.8">
+                第一步访问控制、第二步页面展示，每步都矮（<b>550 / 355px</b>），顶上有步骤条。<br />
+                代价是创建多一次点击；如果以后还要加"通知对方""下载限制"等分组，这个壳最能装。
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 访客页预览 -->
+      <div class="preview-wrap">
+        <div class="panel">
+          <div class="pv-tool">
+            访客打开链接看到的样子
+            <span class="live"><i></i>实时预览</span>
+          </div>
+          <div style="padding:0 12px 12px">
+            <div class="browser">
+              <div class="bar">
+                <span></span><span></span><span></span>
+                <div class="url" id="pv-url">https://ai.example.com/s/Kf3q…</div>
+              </div>
+              <div class="vp" id="vp">
+                <div class="vp-top" id="vp-top">
+                  <div class="vp-logo" data-el="brand" title="南智智能体平台">南</div>
+                  <div class="vp-name" data-el="name">2026-07-15 各智能体Token消耗贡献度分析报告.xlsx</div>
+                  <button class="vp-btn" data-el="dl">下载</button>
+                  <button class="vp-btn plain" title="更多操作">⋮</button>
+                </div>
+                <div class="vp-meta" id="vp-meta">
+                  <span data-el="meta">电子表格</span>
+                  <span data-el="meta">3.3 KB</span>
+                  <span data-el="owner">由 陈晓龙 分享</span>
+                  <span data-el="expiry">⏳ 6 天 18 小时后失效</span>
+                </div>
+
+                <div class="foldbar" id="foldbar" hidden>
+                  <span id="fold-name">2026-07-15 各智能体….xlsx</span>
+                  <span class="k" data-el="meta">· 3.3 KB</span>
+                </div>
+
+                <div class="vp-doc">
+                  <div class="vp-card">
+                    <h4>2026-07-15 各智能体 Token 消耗贡献度</h4>
+                    <p class="sub">统计口径：平台全量调用 · 按智能体聚合</p>
+                    <p>本报告统计了 7 月 15 日各智能体在平台上的 Token 消耗分布，用于核算各业务线的算力成本与配额执行情况。</p>
+                    <table class="vt">
+                      <thead><tr><th>智能体</th><th>Token</th><th style="width:76px">占比</th></tr></thead>
+                      <tbody>
+                        <tr><td>数据分析助手</td><td>1,284,220</td><td><span class="bar-cell" style="width:62px"></span> 41.2%</td></tr>
+                        <tr><td>知识库问答</td><td>903,118</td><td><span class="bar-cell" style="width:44px"></span> 29.0%</td></tr>
+                        <tr><td>代码评审官</td><td>488,075</td><td><span class="bar-cell" style="width:24px"></span> 15.7%</td></tr>
+                        <tr><td>合同比对</td><td>306,540</td><td><span class="bar-cell" style="width:15px"></span> 9.8%</td></tr>
+                      </tbody>
+                    </table>
+                    <p style="margin:9px 0 0">口径说明：Token 数含输入与输出，按调用当日快照统计；占比以全平台合计为分母，四舍五入到 0.1%。</p>
+                    <p class="sub" style="margin:0">数据来源 ai_token_usage_daily · 共 4 个智能体</p>
+                  </div>
+                </div>
+
+                <div class="wm" id="wm"><div>
+                  <span>陈晓龙 chenxiaolong</span><span>2026-12-10 19:43</span><span>陈晓龙 chenxiaolong</span>
+                  <span>2026-12-10 19:43</span><span>陈晓龙 chenxiaolong</span><span>2026-12-10 19:43</span>
+                  <span>2026-12-10 19:43</span><span>陈晓龙 chenxiaolong</span><span>2026-12-10 19:43</span>
+                  <span>陈晓龙 chenxiaolong</span><span>2026-12-10 19:43</span><span>陈晓龙 chenxiaolong</span>
+                </div></div>
+
+                <div class="vp-foot">
+                  <span id="pv-foot-mode">只读快照 · 冻结于 12-10 19:38</span>
+                  <span>只读，不能改</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-b" style="border-top:1px solid var(--line2)">
+            <div class="notes" style="border:0;margin:0;padding:0">
+              <b>三个关键取舍</b>
+              <ul>
+                <li><b>实时跟随不复制文件</b>：只取消 size/sha256 校验，下载时按磁盘当前内容算长度与类型；源文件被删或移出工作区才失效。</li>
+                <li><b>纯净页不是「什么都没有」</b>：内容区本身不变，隐藏的只是平台身份（logo、页脚署名）、分享人账号、文件名与有效期这类元信息。</li>
+                <li><b>隐藏文件名要连下载名一起改</b>：否则对方下载下来还是原名，隐藏就没意义了——后端下载响应头的文件名要同步换成通用名。</li>
+                <li><b>访客也能叉掉浮层</b>：左上的文件胶囊、右上的操作胶囊、底部页脚都能单独关掉（分享整页 HTML 报告时它们正压在内容上）。
+                  但必须留唤回路径——右下角一颗「⋯ 工具」手柄（要避开页脚，否则会压在页脚的「复制链接」上，两边都点不到），点一下全恢复，否则访客就再也找不到下载与复制入口了。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 视图 2：已有分享列表态 ================= -->
+  <section class="view" id="view-existing">
+    <div class="cols">
+      <div>
+        <div class="stage" style="min-height:auto;padding:26px 18px 30px">
+          <div class="ghost" aria-hidden="true">
+            <div class="gbar"><span style="width:52px;height:8px;border-radius:5px;background:#e2e8f0"></span><span style="width:34px;height:8px;border-radius:5px;background:#eef2f7"></span></div>
+            <div class="gline" style="width:60%"></div>
+            <div class="gline" style="width:46%"></div>
+          </div>
+
+          <div class="modal" style="width:560px" role="dialog" aria-modal="true" aria-label="分享文件">
+            <div class="modal-in">
+              <div style="display:flex;align-items:flex-start;gap:12px;padding:18px 20px 12px;border-bottom:1px solid var(--line2)">
+                <div style="min-width:0">
+                  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+                    <h3 style="margin:0;font-size:15.5px;font-weight:800">分享文件</h3>
+                    <span class="lb-ok">2 条生效中</span>
+                  </div>
+                  <p class="tiny" style="margin:5px 0 0;color:var(--ink4)">
+                    <b style="color:var(--ink2)">2026-07-15 各智能体Token消耗贡献度分析报告.xlsx</b> · 3.3 KB
+                  </p>
+                </div>
+                <button class="x-btn" style="margin-left:auto" aria-label="关闭">✕</button>
+              </div>
+
+              <div style="padding:14px 20px 16px;max-height:min(58vh,470px);overflow:auto">
+                <div class="tiny" style="display:flex;align-items:center;gap:6px;margin-bottom:10px;color:var(--ink3)">
+                  <span style="width:5px;height:5px;border-radius:99px;background:#10b981"></span>
+                  当前文件已有 <b style="color:var(--ink2)">2</b> 条生效中的分享，可直接复制复用
+                </div>
+
+                <!-- 卡片 1：实时跟随（推荐优先展示） -->
+                <div class="share-card fresh">
+                  <div class="cr-top">
+                    <span class="list-badge lb-ok">生效中</span>
+                    <span class="list-badge lb-mode">🌐 公开链接</span>
+                    <span class="list-badge lb-live" title="对方每次打开都取源文件最新内容">实时跟随</span>
+                    <span class="list-badge lb-clean" title="隐藏了平台 logo、分享人、文件名与有效期">纯净页</span>
+                    <span class="list-badge lb-water">水印</span>
+                    <span class="cr-time">12/10 19:58 创建</span>
+                  </div>
+                  <p class="cr-meta">6 天后过期 · 已打开 <b>12</b> 次 · 下载 <b>3</b> 次（最近 12/10 20:04）</p>
+                  <div class="link-slot">
+                    <span class="u">https://ai.example.com/s/Kf3qmz0aB7x…</span>
+                    <button class="pw" title="点击复制访问密码"><span style="font-family:inherit;font-size:9px;color:#9ca3af;font-weight:700">密码</span> jb9yz3u8</button>
+                  </div>
+                  <div class="cr-ops">
+                    <button class="b prim">复制分享信息</button>
+                    <button class="b">仅链接</button>
+                    <button class="b">二维码</button>
+                    <div class="right">
+                      <button class="b">打开</button>
+                      <button class="b danger">作废</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 卡片 2：快照，但源文件已更新 -->
+                <div class="share-card">
+                  <div class="cr-top">
+                    <span class="list-badge lb-ok">生效中</span>
+                    <span class="list-badge lb-mode">🔑 密钥访问</span>
+                    <span class="list-badge lb-mode">快照</span>
+                    <span class="list-badge lb-stale" title="源文件在 12-10 19:38 被改动，这条链接已取不到内容">源文件已更新</span>
+                    <span class="list-badge lb-water">水印</span>
+                    <span class="cr-time">12/08 10:02 创建</span>
+                  </div>
+                  <p class="cr-meta">5 天后过期 · 已打开 <b>41</b> 次 · 下载 <b>9</b> 次（最近 12/09 16:20）</p>
+                  <div class="link-slot">
+                    <span class="u">https://ai.example.com/s/Gd8rtY2nQ4m…</span>
+                    <button class="pw" title="点击复制访问密码"><span style="font-family:inherit;font-size:9px;color:#9ca3af;font-weight:700">密码</span> k4mzp2wd</button>
+                  </div>
+                  <div class="cr-ops">
+                    <button class="b prim">复制分享信息</button>
+                    <button class="b">仅链接</button>
+                    <button class="b warn" title="改成实时后，对方就能看到最新内容，无需重新发链接">改为实时跟随</button>
+                    <div class="right">
+                      <button class="b">打开</button>
+                      <button class="b danger">作废</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="stale-tip">
+                  <span aria-hidden="true">⚠</span>
+                  <span>有一条快照链接的源文件已被改动，对方现在打开会看到「文件已更新，请重新分享」。
+                    要么把该链接<b>改为实时跟随</b>，要么点右下角<b>新建分享</b>重新冻结一份。</span>
+                </div>
+
+                <details class="gone-fold">
+                  <summary>1 条历史链接（已过期 / 已作废）</summary>
+                  <div style="margin-top:7px;opacity:.75">
+                    <div class="share-card" style="border-style:dashed">
+                      <div class="cr-top">
+                        <span class="list-badge lb-mode" style="background:#f8fafc;color:#9ca3af">已过期</span>
+                        <span class="list-badge lb-mode">🌐 公开链接</span>
+                        <span class="list-badge lb-mode">快照</span>
+                        <span class="cr-time">11/28 08:00 创建</span>
+                      </div>
+                      <p class="cr-meta">已于 12/05 08:00 失效 · 累计打开 30 次 · 下载 30 次</p>
+                    </div>
+                  </div>
+                </details>
+              </div>
+
+              <div class="m-foot" style="margin-top:0">
+                <span class="hint">同一个文件可以有多条链接，分别用于不同对象</span>
+                <div class="row-flex">
+                  <button class="btn btn-ghost">关闭</button>
+                  <button class="btn btn-primary">＋ 新建分享</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div class="panel" style="position:sticky;top:18px">
+          <div class="panel-h">为什么要有这个列表态</div>
+          <div class="panel-b">
+            <p class="tiny muted" style="margin:0 0 10px;line-height:1.85">
+              现在点「分享文件」不管有没有分享过，都直接甩一个新建表单。用户重复点两次就得到两条链接、
+              两条密码，自己都记不清发给谁的是哪条——会话分享今年已经踩过这个坑，
+              <b>弹窗改成了 loading / list / create / result 四态</b>（打开先看已有，能复用就不新建）。
+              文件分享照同一套骨架做，只是把「落后 N 轮」换成文件语义的「源文件已更新」。
+            </p>
+            <table class="spec">
+              <thead><tr><th>会话分享</th><th>文件分享（对应物）</th></tr></thead>
+              <tbody>
+                <tr><td>含最新 N 轮</td><td>实时跟随（永远最新）</td></tr>
+                <tr><td>仅前 N 轮 · 落后 M 轮</td><td>快照 · 源文件已更新</td></tr>
+                <tr><td>快照 N 轮</td><td>快照 · 与源文件一致</td></tr>
+                <tr><td>已打开 N 次</td><td>已打开 N 次 · 下载 M 次</td></tr>
+                <tr><td>密码不可回显</td><td>同（密钥轮换后同样回显不了）</td></tr>
+              </tbody>
+            </table>
+            <div class="notes">
+              <b>「源文件已更新」怎么判（不能每条都算 sha256）</b>
+              <ul>
+                <li>列表接口对每条记录做一次 <span class="code">stat</span>：<span class="code">size</span> 变了、或 <span class="code">mtime</span> 晚于分享创建时间，就标「源文件已更新」。</li>
+                <li>这是<b>便宜且偏保守</b>的判定：宁可多标一条（点进去发现其实没变），也不要让用户以为链接还能用。</li>
+                <li>真正的判定仍在访客下载时做（sha256 全量比对）——列表只用来提示，不做安全边界。</li>
+                <li>文件已删除或移出工作区时标红「源文件已不存在」，链接仍然可以作废。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+  <!-- ================= 视图 2：工作空间 ================= -->
+  <section class="view" id="view-workspace">
+    <div class="cols">
+      <div>
+        <div class="ws">
+          <div class="ws-top">
+            <div class="ws-search">
+              <span class="dim" aria-hidden="true">🔍</span>
+              <input placeholder="搜索文件名…" aria-label="搜索文件名" />
+            </div>
+            <button class="btn btn-sm">筛选</button>
+            <button class="btn btn-sm">列表 / 卡片</button>
+            <div class="navchips">
+              <!-- 只留左栏没有的一级视图：我的文档 / 上传目录 / 回收站左栏都有，顶部不再重复 -->
+              <button class="navchip on" data-nav="all">我的目录</button>
+              <button class="navchip" data-nav="public">公共资源 <span class="dim" style="font-size:10px">只读</span></button>
+              <button class="navchip share" data-nav="shared" id="nav-shared">
+                已分享 <span class="cnt" id="nav-shared-cnt">3</span>
+              </button>
+              <span style="margin-left:auto" class="tiny dim">按分享过滤（方案 B：本目录内开关）</span>
+              <label class="navchip" style="cursor:pointer;border-style:dashed" title="只在当前目录里过滤出被分享过的文件">
+                <input type="checkbox" id="local-only-shared" style="accent-color:#1677ff" /> 已分享
+              </label>
+            </div>
+          </div>
+
+          <div class="ws-list" id="ws-list"></div>
+
+          <div class="empty-hint" id="ws-empty" hidden>
+            <span aria-hidden="true">📌</span>
+            <div>
+              <b>这个目录没有分享过的文件。</b>
+              <div class="tiny" style="margin-top:2px">「已分享」只统计状态为生效中的链接；作废与过期的链接在文件抽屉里仍能看到历史。</div>
+            </div>
+          </div>
+
+          <!-- 抽屉 -->
+          <div class="drawer" id="drawer">
+            <div class="dr-h">
+              <div style="min-width:0">
+                <h4 id="dr-title">2026-07-15 各智能体Token消耗贡献度分析报告.xlsx</h4>
+                <p id="dr-sub">docs/ · 3.3 KB · 2 条生效中的链接</p>
+              </div>
+              <button class="x-btn" id="dr-close" aria-label="关闭">✕</button>
+            </div>
+            <div class="dr-b" id="dr-body"></div>
+            <div class="dr-f">
+              <button class="btn btn-sm" style="flex:1">分享一个新的链接</button>
+              <button class="btn btn-sm btn-ghost">全部作废</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel" style="margin-top:16px">
+          <div class="panel-h">这里有两个位置可选，本原型把两个都做出来了</div>
+          <div class="panel-b" style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
+            <div>
+              <div class="card-t"><span class="idx">A</span>快捷导航加「已分享」chip（主推）</div>
+              <p class="tiny muted" style="margin:0;line-height:1.8">
+                点击进入跨目录的「已分享」视图，把全工作区里所有生效中的分享按<b>文件</b>聚合列出（一个文件多条链接合成一行）。<br />
+                好处：一眼看完「我分享出去哪些东西」，和「回收站 / 公共资源」是同一类入口，不需要用户理解目录结构。<br />
+                代价：要一个跨目录的虚拟列表接口（按 owner 查分享表 + 回填路径）。
+              </p>
+            </div>
+            <div>
+              <div class="card-t"><span class="idx">B</span>行内标签 + 本目录过滤开关</div>
+              <p class="tiny muted" style="margin:0;line-height:1.8">
+                文件名后面挂「已分享 · 2 条 · 实时」小胶囊，点它开右侧抽屉；类型筛选旁再加一个「只看已分享」开关，只在当前目录里过滤。<br />
+                好处：改动最轻，只需在现有列表接口外挂一份「路径 → 分享」索引，不动目录结构。<br />
+                代价：跨目录找分享还是得靠回忆目录。
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div class="panel" style="position:sticky;top:18px">
+          <div class="panel-h">数据从哪来（最小改动）</div>
+          <div class="panel-b">
+            <p class="tiny muted" style="margin:0 0 10px;line-height:1.8">
+              现在 <span class="code">GET /api/portal/file-shares</span> 只返回展示字段，<b>不含路径</b>，
+              所以前端无法把分享对回到文件行。补一个 <span class="code">rel_path</span>（相对工作区根）就够建索引了。
+            </p>
+            <div class="code" style="display:block;padding:10px;line-height:1.9;background:#0f172a;color:#cbd5e1;border-color:#0f172a;border-radius:9px;white-space:pre;overflow:auto">GET /api/portal/file-shares
+{
+  "share_id": "Kf3q…",
+  "file_name": "…报告.xlsx",
+  "rel_path": "docs/…报告.xlsx",  ← 新增
+  "content_mode": "live",          ← 新增
+  "status": "active",
+  "view_count": 12,
+  "download_count": 3
+}</div>
+            <p class="tiny muted" style="margin:10px 0 0;line-height:1.8">
+              前端进工作空间时拉一次（<span class="code">include_revoked=false</span>），按
+              <span class="code">rel_path</span> 建 <span class="code">Map&lt;path, shares[]&gt;</span>；
+              刚创建成功的分享由 <span class="code">@created</span> 事件就地塞进这张表，不整页刷新。
+            </p>
+            <div class="notes">
+              <b>已经有的东西别重造</b>
+              <ul>
+                <li>「我的分享」侧栏（会话侧栏里的 文件链接 tab）已经在列全部链接，<b>不必</b>再做一个独立页。</li>
+                <li>团队空间、公共资源一期不支持链接分享，这些行不显示「已分享」标签。</li>
+                <li>作废 / 过期的链接不计入计数，抽屉里折叠在「历史链接」下。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 视图 3：改动清单 ================= -->
+  <section class="view" id="view-spec">
+    <div class="grid2">
+      <div class="panel">
+        <div class="panel-h"><span class="tag db">数据</span>表结构（需新增一版迁移 SQL）</div>
+        <div class="panel-b">
+          <table class="spec">
+            <thead><tr><th>字段</th><th>类型</th><th>说明</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>content_mode</td><td>VARCHAR(16)</td>
+                <td><span class="code">snapshot</span>（默认）/ <span class="code">live</span>。历史行按 snapshot 解释，<b>不需要回填</b>。</td>
+              </tr>
+              <tr>
+                <td>viewer_options</td><td>JSON</td>
+                <td>
+                  访客页隐藏项，7 个布尔：<span class="code">hide_owner</span> / <span class="code">hide_brand</span> /
+                  <span class="code">hide_name</span> / <span class="code">hide_meta</span> / <span class="code">hide_expiry</span> /
+                  <span class="code">allow_download</span> / <span class="code">header_folded</span>。
+                  选 JSON 而不是 7 个列：这些开关只整组读、不需要 SQL 过滤，加开关时不必再改表。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="tiny dim" style="margin:10px 0 0;line-height:1.7">
+            只加两列、只新增一版迁移：MySQL 走 <span class="code">db-prod/V2xx-…sql</span>、PG 走 <span class="code">db-prod-pg/V1xx-…sql</span>，两套各写一份，不混用。
+            「快照留副本」本期不做，所以不建副本表、不存副本路径。
+          </p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-h"><span class="tag be">后端</span>语义改动（最关键的一处）</div>
+        <div class="panel-b">
+          <p class="tiny muted" style="margin:0 0 8px;line-height:1.8">
+            <span class="code">file_share_service._resolve_shared_file_path()</span> 是预览 / 文本 / 下载三条通路的唯一闸门，
+            现在它用 <b>size + sha256</b> 双重校验来冻结内容。实时模式只在这里分支，三条通路自动一致：
+          </p>
+          <table class="spec">
+            <tbody>
+              <tr><td>snapshot</td><td>保持现状：size 或 sha256 对不上 → <span class="code">文件已更新，请重新分享</span></td></tr>
+              <tr><td>live</td><td>跳过 size / sha256 校验；<b>仍校验</b> realpath 在本人工作区内。元信息里的 file_size / mime 改为按当前磁盘值返回</td></tr>
+            </tbody>
+          </table>
+          <p class="tiny muted" style="margin:10px 0 0;line-height:1.8">
+            连带要改的三处：① <span class="code">build_download_meta</span> 在 live 下不能再用库里冻的大小；
+            ② 下载响应头 <span class="code">Content-Disposition</span> 的 filename 需要跟随 <span class="code">hide_name</span>；
+            ③ 访客页文案「只读快照 · 冻结于 …」在 live 下要换成「内容跟随源文件更新」。
+          </p>
+          <p class="tiny muted" style="margin:10px 0 6px;line-height:1.8">
+            列表态要的三件事（都在<b>所有者</b>接口上，不碰访客通路）：
+          </p>
+          <table class="spec">
+            <tbody>
+              <tr>
+                <td>rel_path 过滤</td>
+                <td><span class="code">GET /api/portal/file-shares?rel_path=docs/x.xlsx</span> 精确过滤：弹窗打开时只拉这个文件的链接，不必拉全量</td>
+              </tr>
+              <tr>
+                <td>source_changed</td>
+                <td>每条 <span class="code">stat</span> 一次：size 变了、或 mtime 晚于 created_at → true。便宜且偏保守，只用于提示，不做安全判定</td>
+              </tr>
+              <tr>
+                <td>source_missing</td>
+                <td>文件已删除 / 移出工作区 → 标「源文件已不存在」，链接仍可作废、可改实时</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-h"><span class="tag fe">前端</span>要动的文件</div>
+        <div class="panel-b">
+          <table class="spec">
+            <thead><tr><th>文件</th><th>改什么</th></tr></thead>
+            <tbody>
+              <tr><td>ShareFileDialog.vue</td><td>改为 <span class="code">loading / list / create / result</span> 四态（照 ShareConversationDialog）：打开先按 <span class="code">rel_path</span> 拉已有链接，有生效中就进列表态；表单加「内容模式」单选卡 + 「更多设置」折叠（预设 + chips）；容器 <span class="code">max-height:80vh</span> + 内部滚动 + sticky footer</td></tr>
+              <tr><td>views/SharedFile.vue</td><td>按 <span class="code">viewer_options</span> 隐藏顶栏品牌 / 分享人 / 文件名 / 元信息 / 有效期 / 下载按钮；live 模式改页脚文案</td></tr>
+              <tr><td>views/WorkspaceManage.vue</td><td>行内「已分享」标签 + 「已分享」快捷导航 chip + 只看已分享开关 + 右侧分享抽屉（可直接复用 SharedLinksPanel 的行样式）</td></tr>
+              <tr><td>api/fileShare.ts</td><td>类型补 <span class="code">rel_path</span> / <span class="code">content_mode</span> / <span class="code">viewer_options</span>；创建请求带上新字段</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-h">已定的三件事 + 剩余待确认</div>
+        <div class="panel-b">
+          <div class="tiny" style="margin:0 0 10px;padding:9px 11px;border:1px solid #a7f3d0;background:#ecfdf5;color:#047857;border-radius:9px;line-height:1.8">
+            <b>已定</b>：① 默认「快照」，实时要主动勾；② 快照留副本<b>本期不做</b>（不建副本表）；
+            ③ 已分享 <b>A + B 都做</b>，共用同一份 rel_path 索引；④ 纯净页<b>不关水印</b>（水印保护分享人，与「别暴露我是谁」是两件事）；
+            ⑤ 弹窗用<b>方案② 折叠 + chips</b>，并加 <span class="code">max-height:80vh</span> + 内部滚动 + sticky footer 兜底；
+            ⑥ 点分享先进<b>列表态</b>（照会话分享四态骨架）。
+          </div>
+          <ol class="qa">
+            <li><b>「源文件已更新」的判定口径</b>：列表用 size / mtime 快速判（宁可多标），下载时仍做 sha256 全量比对。要不要把列表判定也升级成 sha256？我建议不要——单用户几十条链接，每条读全量哈希会让弹窗打开变慢。</li>
+            <li><b>列表态要不要「一键全部改为实时」</b>：多条快照都落后时，逐条点比较烦。本期我按「逐条」设计，需要批量再加。</li>
+            <li><b>实时跟随要不要「更新提醒」？</b>源文件改了之后，访客页顶栏显示「内容更新于 12-03 09:12」。本期不做，字段位保留。</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>(function () {
+  "use strict";
+
+  /* ---------------- tab 切换 ---------------- */
+  var tabs = document.querySelectorAll(".tab");
+  var views = {
+    dialog: document.getElementById("view-dialog"),
+    existing: document.getElementById("view-existing"),
+    workspace: document.getElementById("view-workspace"),
+    spec: document.getElementById("view-spec")
+  };
+  function activateTab(name) {
+    tabs.forEach(function (x) { x.classList.toggle("on", x.dataset.tab === name); });
+    Object.keys(views).forEach(function (k) {
+      if (views[k]) views[k].classList.toggle("on", k === name);
+    });
+    measure();
+  }
+  tabs.forEach(function (t) {
+    t.addEventListener("click", function () { activateTab(t.dataset.tab); });
+  });
+
+  /* ---------------- 弹窗状态 ---------------- */
+  var state = {
+    mode: "snapshot",   // snapshot | live
+    preset: "standard", // standard | clean | custom
+    watermark: true,
+    sensitive: false,
+    opts: {
+      hide_owner: false,
+      hide_brand: false,
+      hide_name: false,
+      hide_meta: false,
+      hide_expiry: false,
+      allow_download: true,
+      header_folded: false
+    }
+  };
+
+  var OPT_DEFS = [
+    { key: "hide_owner", label: "隐藏分享人账号", sub: "访客页不显示「由 陈晓龙 分享」",
+      chip: "分享人", group: "info" },
+    { key: "hide_brand", label: "隐藏平台品牌", sub: "不显示平台 logo（顶栏与折叠胶囊），浏览器标签页标题也不带平台名",
+      chip: "平台 logo", group: "info" },
+    { key: "hide_name", label: "隐藏文件名", sub: "页内显示为「共享文件」，标签页标题与下载保存的文件名同步改掉",
+      chip: "文件名", group: "info" },
+    { key: "hide_meta", label: "隐藏大小与类型", sub: "不显示 3.3 KB / 电子表格这类元信息",
+      chip: "大小/类型", group: "info" },
+    { key: "hide_expiry", label: "隐藏有效期倒计时", sub: "访客看不到还有几天失效",
+      chip: "有效期", group: "info" },
+    { key: "allow_download", label: "允许下载", sub: "关掉后只能在线预览，下载接口直接拒绝",
+      chip: "下载按钮", group: "extra", direct: true },
+    { key: "header_folded", label: "顶栏默认收起", sub: "打开即沉浸看内容，只留左上角悬浮胶囊",
+      chip: "顶栏收起", group: "extra", direct: true }
+  ];
+
+  var PRESETS = {
+    standard: { hide_owner: false, hide_brand: false, hide_name: false, hide_meta: false, hide_expiry: false, allow_download: true, header_folded: false },
+    clean: { hide_owner: true, hide_brand: true, hide_name: true, hide_meta: true, hide_expiry: true, allow_download: false, header_folded: true }
+  };
+
+  var modal = document.getElementById("share-modal");
+  var moreHead = document.getElementById("more-head");
+  var moreBody = document.getElementById("more-body");
+  var layout = "current";
+
+  /* ---------- 展开式开关（现状形态） ---------- */
+  var optsBox = document.getElementById("viewer-opts");
+  OPT_DEFS.forEach(function (def) {
+    var row = document.createElement("div");
+    row.className = "switchrow";
+    row.innerHTML =
+      '<div><div class="lbl">' + def.label + '</div><p class="sub">' + def.sub + '</p></div>' +
+      '<button class="sw" type="button" data-opt="' + def.key + '" aria-label="' + def.label + '"></button>';
+    optsBox.appendChild(row);
+  });
+
+  /* ---------- 紧凑 chips ---------- */
+  function buildChips(containerId, defs, extra) {
+    var box = document.getElementById(containerId);
+    defs.forEach(function (def) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip";
+      b.dataset.chip = def.key;
+      b.title = def.sub || def.label;
+      b.innerHTML = '<span class="tick">✓</span>' + (def.chip || def.label);
+      box.appendChild(b);
+    });
+  }
+  buildChips("chips-info", OPT_DEFS.filter(function (d) { return d.group === "info"; }));
+  buildChips("chips-extra", OPT_DEFS.filter(function (d) { return d.group === "extra"; }));
+  buildChips("chips-extra", [{ key: "watermark", label: "页面水印", chip: "页面水印", sub: "在分享页平铺查看时间与分享人账号，防止截屏外泄" }]);
+
+  document.querySelectorAll("[data-chip]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var k = b.dataset.chip;
+      if (k === "watermark") state.watermark = !state.watermark;
+      else state.opts[k] = !state.opts[k];
+      state.preset = "custom";
+      render();
+    });
+  });
+
+  /* ---------- 折叠面板 / 布局 / 步骤 ---------- */
+  function setLayout(v) {
+    layout = v;
+    modal.dataset.layout = v;
+    document.querySelectorAll(".db-btn").forEach(function (b) {
+      b.classList.toggle("on", b.dataset.layout === v);
+    });
+    if (v === "compact") {
+      moreBody.classList.remove("open");
+      moreHead.classList.remove("open");
+      moreHead.setAttribute("aria-expanded", "false");
+    } else {
+      moreBody.classList.add("open");
+      moreHead.classList.add("open");
+      moreHead.setAttribute("aria-expanded", "true");
+    }
+    if (v === "step") setStep(1);
+    measure();
+  }
+
+  function setStep(n) {
+    modal.dataset.stepNow = String(n);
+    document.querySelectorAll("[data-crumb]").forEach(function (d) {
+      d.classList.toggle("on", Number(d.dataset.crumb) === n);
+    });
+    var back = document.querySelector("[data-step-back]");
+    var next = document.querySelector("[data-step-next]");
+    if (back) back.hidden = n === 1;
+    if (next) next.textContent = n === 1 ? "下一步" : "创建分享";
+    measure();
+  }
+
+  moreHead.addEventListener("click", function () {
+    if (layout !== "compact") return;
+    var open = moreBody.classList.toggle("open");
+    moreHead.classList.toggle("open", open);
+    moreHead.setAttribute("aria-expanded", open ? "true" : "false");
+    measure();
+  });
+  moreHead.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); moreHead.click(); }
+  });
+  document.querySelectorAll(".db-btn").forEach(function (b) {
+    b.addEventListener("click", function () { setLayout(b.dataset.layout); });
+  });
+  var stepNext = document.querySelector("[data-step-next]");
+  var stepBack = document.querySelector("[data-step-back]");
+  if (stepNext) stepNext.addEventListener("click", function () {
+    if (modal.dataset.stepNow === "1") setStep(2); else setLayout("compact");
+  });
+  if (stepBack) stepBack.addEventListener("click", function () { setStep(1); });
+
+  /* ---------- 实测高度 ---------- */
+  function measure() {
+    var el = document.getElementById("modal-h");
+    var hint = document.getElementById("modal-hint");
+    if (!el || !modal) return;
+    var h = Math.round(modal.getBoundingClientRect().height);
+    if (!h) { el.textContent = "—"; return; }
+    el.textContent = h + "px";
+    // 1366×768 笔记本：浏览器可视高约 640，弹窗可用约 600
+    if (h <= 600) hint.innerHTML = ' <span class="ok">✓ 768 高屏一屏放得下</span>';
+    else if (h <= 760) hint.innerHTML = ' <span class="ok">✓ 900 高屏放得下</span> <span class="muted">· 768 屏需滚动</span>';
+    else hint.innerHTML = ' <span class="bad">几乎是整屏，768 屏底部按钮出屏</span>';
+  }
+  window.addEventListener("resize", measure);
+
+  /* ---------------- 同步控件与预览 ---------------- */
+  var vp = document.getElementById("vp");
+  var sensWarn = document.getElementById("sens-warn");
+  var footMode = document.getElementById("pv-foot-mode");
+  var moreSummary = document.getElementById("more-summary");
+
+  function syncSwitchrows() {
+    document.querySelectorAll("[data-opt]").forEach(function (b) {
+      b.classList.toggle("on", !!state.opts[b.dataset.opt]);
+    });
+    document.querySelectorAll("[data-sw]").forEach(function (b) {
+      b.classList.toggle("on", state.watermark);
+    });
+  }
+
+  function syncChips() {
+    document.querySelectorAll("[data-chip]").forEach(function (b) {
+      var k = b.dataset.chip;
+      var on;
+      if (k === "watermark") on = state.watermark;
+      else if (k === "allow_download" || k === "header_folded") on = !!state.opts[k];
+      else on = !state.opts[k];
+      b.classList.toggle("on", on);
+      var tick = b.querySelector(".tick");
+      if (tick) tick.textContent = on ? "✓" : "·";
+    });
+  }
+
+  function syncPresets() {
+    document.querySelectorAll("[data-preset] .pill").forEach(function (p) {
+      p.classList.toggle("on", p.dataset.presetVal === state.preset);
+    });
+  }
+
+  function syncSummary() {
+    var hidden = ["hide_owner", "hide_brand", "hide_name", "hide_meta", "hide_expiry"]
+      .filter(function (k) { return state.opts[k]; }).length;
+    var preset = state.preset === "clean" ? "纯净页"
+      : state.preset === "custom" ? (hidden ? "自定义 · 隐藏 " + hidden + " 项" : "自定义") : "标准页";
+    var bits = [state.watermark ? "页面水印开" : "页面水印关", preset];
+    if (!state.opts.allow_download) bits.push("不可下载");
+    if (state.opts.header_folded) bits.push("顶栏收起");
+    moreSummary.textContent = bits.join(" · ");
+  }
+
+  function renderPreview() {
+    if (!vp) return;
+    vp.querySelectorAll('[data-el="brand"]').forEach(function (el) { el.hidden = state.opts.hide_brand; });
+    vp.querySelectorAll('[data-el="owner"]').forEach(function (el) { el.hidden = state.opts.hide_owner; });
+    vp.querySelectorAll('[data-el="meta"]').forEach(function (el) { el.hidden = state.opts.hide_meta; });
+    vp.querySelectorAll('[data-el="expiry"]').forEach(function (el) { el.hidden = state.opts.hide_expiry; });
+
+    vp.querySelector('[data-el="name"]').textContent = state.opts.hide_name
+      ? "共享文件" : "2026-07-15 各智能体Token消耗贡献度分析报告.xlsx";
+    vp.querySelector('[data-el="dl"]').hidden = !state.opts.allow_download;
+    document.getElementById("wm").style.display = state.watermark ? "" : "none";
+
+    var top = document.getElementById("vp-top");
+    var meta = document.getElementById("vp-meta");
+    var foldbar = document.getElementById("foldbar");
+    var doc = vp.querySelector(".vp-doc");
+    if (state.opts.header_folded) {
+      top.style.display = "none";
+      meta.style.display = "none";
+      foldbar.hidden = false;
+      doc.style.height = "calc(100% - 14px)";
+      doc.style.paddingTop = "34px";
+    } else {
+      top.style.display = "";
+      meta.style.display = "";
+      foldbar.hidden = true;
+      doc.style.height = "";
+      doc.style.paddingTop = "";
+    }
+    foldbar.querySelector('[data-el="meta"]').hidden = state.opts.hide_meta;
+    document.getElementById("fold-name").textContent = state.opts.hide_name
+      ? "共享文件" : "2026-07-15 各智能体….xlsx";
+
+    footMode.textContent = state.mode === "live"
+      ? "内容跟随源文件更新" : "只读快照 · 冻结于 12-10 19:38";
+
+    // 常驻警告条已删除：链接如何失效由「内容模式」两张卡的说明各自讲清，不再重复一遍。
+    // 只保留原来那条与内容模式无关的提醒——文件名像业务数据时，额外确认一次。
+    if (sensWarn) sensWarn.hidden = !state.sensitive;
+  }
+
+  function render() {
+    syncSwitchrows();
+    syncChips();
+    syncPresets();
+    syncSummary();
+    renderPreview();
+    measure();
+  }
+
+  /* ---------------- 事件绑定 ---------------- */
+  document.querySelectorAll('input[name="cmode"]').forEach(function (r) {
+    r.addEventListener("change", function () { state.mode = r.value; render(); });
+  });
+  document.querySelectorAll("[data-opt]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      state.opts[b.dataset.opt] = !state.opts[b.dataset.opt];
+      state.preset = "custom";
+      render();
+    });
+  });
+  document.querySelectorAll("[data-sw]").forEach(function (b) {
+    b.addEventListener("click", function () { state.watermark = !state.watermark; render(); });
+  });
+  document.querySelectorAll("[data-preset] .pill").forEach(function (p) {
+    p.addEventListener("click", function () {
+      var v = p.dataset.presetVal;
+      state.preset = v;
+      if (v === "standard" || v === "clean") state.opts = Object.assign({}, PRESETS[v]);
+      render();
+    });
+  });
+  document.querySelectorAll("[data-expiry] .pill").forEach(function (p) {
+    p.addEventListener("click", function () {
+      document.querySelectorAll("[data-expiry] .pill").forEach(function (x) { x.classList.remove("on"); });
+      p.classList.add("on");
+      var isCustom = p.hasAttribute("data-custom-toggle");
+      document.getElementById("custom-row").classList.toggle("on", isCustom);
+      measure();
+    });
+  });
+  var demoBtn = document.querySelector('[data-demo="sensitive"]');
+  if (demoBtn) demoBtn.addEventListener("click", function () {
+    state.sensitive = !state.sensitive;
+    demoBtn.classList.toggle("on", state.sensitive);
+    render();
+  });
+  var reroll = document.querySelector("[data-reroll]");
+  if (reroll) reroll.addEventListener("click", function () {
+    var abc = "abcdefghijkmnpqrstuvwxyz23456789", s = "";
+    for (var i = 0; i < 8; i++) s += abc[Math.floor(Math.random() * abc.length)];
+    document.querySelector(".input.mono").value = s;
+  });
+
+/* ---------------- 工作空间：假数据 ---------------- */
+  var FILES = [
+    {
+      name: "2026-07-15 各智能体Token消耗贡献度分析报告.xlsx", dir: "docs/", ext: "xls", size: "3.3 KB",
+      time: "今天 19:38", shares: [
+        { mode: "live", access: "secret", expiry: "7 天后失效", views: 12, dl: 3, created: "今天 19:38" },
+        { mode: "snapshot", access: "public", expiry: "永久有效", views: 41, dl: 9, created: "12-08 10:02" }
+      ]
+    },
+    {
+      name: "Q3 客户合同台账.csv", dir: "docs/合同/", ext: "csv", size: "186 KB",
+      time: "昨天 15:12", shares: [
+        { mode: "snapshot", access: "secret", expiry: "3 天后失效", views: 6, dl: 2, created: "12-06 18:20" }
+      ]
+    },
+    {
+      name: "2026-12 架构评审纪要.docx", dir: "docs/", ext: "doc", size: "72 KB",
+      time: "12-09 09:41", shares: []
+    },
+    {
+      name: "工作周报-第 49 周.md", dir: "", ext: "md", size: "6.1 KB",
+      time: "12-09 08:10", shares: [
+        { mode: "snapshot", access: "public", expiry: "已过期", views: 30, dl: 30, created: "11-28 08:00", dead: true }
+      ]
+    },
+    { name: "生成图片", dir: "", ext: "dir", size: "—", time: "12-08 21:33", shares: [] },
+    { name: "token-stats-raw.json", dir: "", ext: "md", size: "1.4 MB", time: "12-05 11:26", shares: [] }
+  ];
+
+  var listBox = document.getElementById("ws-list");
+  var emptyBox = document.getElementById("ws-empty");
+  var navShared = document.getElementById("nav-shared");
+  var localOnly = document.getElementById("local-only-shared");
+  var currentNav = "all";
+
+  /** 生效中的分享条数（作废/过期的 dead 不算） */
+  function liveShares(f) {
+    return f.shares.filter(function (s) { return !s.dead && s.expiry !== "已过期"; });
+  }
+
+  function modeChip(f) {
+    var act = liveShares(f);
+    if (!act.length) return "";
+    var hasLive = act.some(function (s) { return s.mode === "live"; });
+    var cls = hasLive ? "shared-chip live" : "shared-chip";
+    var label = hasLive ? "实时" : "快照";
+    return '<button class="' + cls + '" data-open="' + encodeURIComponent(f.name) + '" title="查看这个文件的分享链接">' +
+      '<i class="d"></i>已分享 · ' + act.length + ' 条 · ' + label + "</button>";
+  }
+
+  function renderList() {
+    var rows = FILES.slice();
+    if (currentNav === "shared" || localOnly.checked) {
+      rows = rows.filter(function (f) { return liveShares(f).length > 0; });
+    }
+    listBox.innerHTML = rows.map(function (f) {
+      var inShared = currentNav === "shared";
+      return '' +
+        '<div class="frow">' +
+          '<div class="fico ' + f.ext + '">' + ({ xls: "XLS", csv: "CSV", md: "MD", doc: "DOC", dir: "DIR" }[f.ext] || "FILE") + "</div>" +
+          '<div class="fmain">' +
+            '<div class="fname"><span class="n">' + f.name + "</span>" + modeChip(f) + "</div>" +
+            '<div class="fsub">' +
+              (inShared && f.dir ? '<span class="path-tag">📁 ' + f.dir + "</span>" : "") +
+              "<span>" + (f.ext === "dir" ? "文件夹" : f.size) + "</span><span>·</span><span>" + f.time + "</span>" +
+            "</div>" +
+          "</div>" +
+          '<div class="acts">' +
+            '<button class="icon-btn" title="预览" data-open="' + encodeURIComponent(f.name) + '">👁</button>' +
+            '<button class="icon-btn" title="分享" data-open="' + encodeURIComponent(f.name) + '">🔗</button>' +
+            '<button class="icon-btn" title="更多">⋯</button>' +
+          "</div>" +
+        "</div>";
+    }).join("");
+
+    emptyBox.hidden = rows.length > 0;
+    listBox.style.display = rows.length ? "" : "none";
+
+    listBox.querySelectorAll("[data-open]").forEach(function (b) {
+      b.addEventListener("click", function (e) {
+        e.stopPropagation();
+        openDrawer(decodeURIComponent(b.dataset.open));
+      });
+    });
+  }
+
+  document.querySelectorAll("[data-nav]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      document.querySelectorAll("[data-nav]").forEach(function (x) { x.classList.remove("on"); });
+      b.classList.add("on");
+      currentNav = b.dataset.nav;
+      renderList();
+    });
+  });
+  localOnly.addEventListener("change", renderList);
+
+  /* ---------------- 抽屉 ---------------- */
+  var drawer = document.getElementById("drawer");
+  var drTitle = document.getElementById("dr-title");
+  var drSub = document.getElementById("dr-sub");
+  var drBody = document.getElementById("dr-body");
+
+  function openDrawer(name) {
+    var f = null;
+    FILES.forEach(function (x) { if (x.name === name) f = x; });
+    if (!f) return;
+    drTitle.textContent = f.name;
+    var act = liveShares(f);
+    var dead = f.shares.length - act.length;
+    drSub.textContent = (f.dir || "根目录") + " · " + f.size + " · " + act.length + " 条生效中" + (dead ? " · " + dead + " 条历史" : "");
+
+    var html = "";
+    if (!f.shares.length) {
+      html = '<div class="empty-hint" style="margin:0"><span>🔗</span><div><b>这个文件还没有分享过。</b>' +
+        '<div class="tiny" style="margin-top:2px">点下方「分享一个新的链接」，可在此处看到它的状态、浏览与下载次数。</div></div></div>';
+    }
+    f.shares.forEach(function (s, i) {
+      var isLive = s.mode === "live";
+      html += '' +
+        '<div class="srow">' +
+          '<div class="top">' +
+            '<span class="mode-tag ' + (isLive ? "live" : "snap") + '">' + (isLive ? "实时跟随" : "快照") + "</span>" +
+            "<span>" + (s.access === "secret" ? "🔑 密钥" : "🌐 公开") + "</span>" +
+            "<span>·</span><span>" + (s.dead || s.expiry === "已过期" ? '<b style="color:#dc2626">' + s.expiry + "</b>" : s.expiry) + "</span>" +
+          "</div>" +
+          '<div class="link"><span class="mono">/s/Kf3q' + (i + 7) + "mz" + i + '</span>' +
+            '<button class="icon-btn" title="复制链接">⧉</button></div>' +
+          '<div class="stats"><span>👁 浏览 ' + s.views + "</span><span>⬇ 下载 " + s.dl + "</span><span>" + s.created + " 创建</span></div>" +
+          '<div class="ops">' +
+            (s.dead || s.expiry === "已过期"
+              ? '<button class="btn btn-sm">重新分享</button>'
+              : '<button class="btn btn-sm">复制分享信息</button>' +
+                '<button class="btn btn-sm">' + (isLive ? "切回快照" : "改为实时") + "</button>" +
+                '<button class="btn btn-sm danger">作废</button>') +
+          "</div>" +
+        "</div>";
+    });
+    drBody.innerHTML = html;
+    drawer.classList.add("on");
+    document.querySelector(".ws").classList.add("dr-open");
+  }
+  document.getElementById("dr-close").addEventListener("click", function () {
+    drawer.classList.remove("on");
+    document.querySelector(".ws").classList.remove("dr-open");
+  });
+
+  
+
+  /* ---------------- 初始化 ---------------- */
+  var HASH = {};
+  location.hash.replace(/^#/, "").split("&").forEach(function (kv) {
+    if (!kv) return;
+    var i = kv.indexOf("=");
+    var k = decodeURIComponent(i < 0 ? kv : kv.slice(0, i));
+    var v = decodeURIComponent(i < 0 ? "" : kv.slice(i + 1));
+    HASH[k] = v;
+  });
+
+  if (HASH.mode === "live" || HASH.mode === "snapshot") {
+    state.mode = HASH.mode;
+    var radio = document.querySelector('input[name="cmode"][value="' + state.mode + '"]');
+    if (radio) radio.checked = true;
+  }
+  if (HASH.preset === "clean" || HASH.preset === "standard") {
+    state.preset = HASH.preset;
+    state.opts = Object.assign({}, PRESETS[HASH.preset]);
+  }
+
+  var navSharedCnt = document.getElementById("nav-shared-cnt");
+  if (navSharedCnt) {
+    navSharedCnt.textContent = FILES.filter(function (f) { return liveShares(f).length > 0; }).length;
+  }
+  render();
+  renderList();
+
+  if (HASH.nav) {
+    var navBtn = document.querySelector('[data-nav="' + HASH.nav + '"]');
+    if (navBtn) {
+      document.querySelectorAll("[data-nav]").forEach(function (x) { x.classList.remove("on"); });
+      navBtn.classList.add("on");
+      currentNav = HASH.nav;
+      renderList();
+    }
+  }
+
+  activateTab(HASH.tab || "dialog");
+  setLayout(HASH.layout || "current");
+  if (HASH.sens === "1") {
+    state.sensitive = true;
+    var sensBtn = document.querySelector('[data-demo="sensitive"]');
+    if (sensBtn) sensBtn.classList.add("on");
+    render();
+  }
+  if (HASH.more === "1" && layout === "compact") {
+    moreBody.classList.add("open");
+    moreHead.classList.add("open");
+    moreHead.setAttribute("aria-expanded", "true");
+    measure();
+  }
+  if (HASH.step === "2" && layout === "step") setStep(2);
+  if (HASH.drawer) openDrawer(HASH.drawer);
+  measure();
+})();
+</script>
+</body>
+</html>

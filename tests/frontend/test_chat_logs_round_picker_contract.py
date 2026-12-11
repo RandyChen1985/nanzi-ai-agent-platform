@@ -81,7 +81,8 @@ def test_picker_cards_carry_status_duration_clock_preview_and_agent():
 
     # 卡片渲染这五样
     assert 'class="w-1.5 h-1.5 rounded-full shrink-0" :class="item.meta.dotClass"' in src
-    assert "第 {{ item.index + 1 }} 轮" in src
+    # 轮次号用全局编号（真实轮次号），不能退回数组下标
+    assert "第 {{ item.number }} 轮" in src
     assert "{{ item.duration || item.meta.label }}" in src
     assert "{{ item.clock }}" in src
     assert "{{ item.preview || '(空)' }}" in src
@@ -98,7 +99,7 @@ def test_picker_supports_search_filter_first_error_and_keyboard():
     # 搜索：匹配提问摘要与轮次号
     assert 'v-model="roundPickerQuery"' in src
     assert "item.preview.toLowerCase().includes(keyword)" in src
-    assert "String(item.index + 1) === keyword" in src
+    assert "String(item.number) === keyword" in src
 
     # 状态筛选：全部 / 异常 / 已取消，计数来自 tone
     assert "const roundPickerFilterOptions = computed(" in src
@@ -140,7 +141,7 @@ def test_existing_strip_and_trace_actions_stay_intact():
     src = _src()
 
     # 原有胶囊条：轮次号 + 状态点 + 耗时，轨迹 Tab 下切轮次
-    assert "<span>第 {{ Number(idx) + 1 }} 轮</span>" in src
+    assert "<span>第 {{ turnNumberLabel(Number(idx)) }} 轮</span>" in src
     assert ':class="getChatLogStatusMeta(turn.status).dotClass"' in src
     assert '@click="activeDetailTab === \'trace\' ? switchTraceTurn(turn) : scrollToTurn(turn, Number(idx))"' in src
 

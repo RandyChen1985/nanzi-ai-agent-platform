@@ -23,6 +23,17 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from app.services.ai.runtime.agentscope.build_progress import BuildStageTimer
+from app.services.ai.runtime.agentscope.team_mounts import (
+    EMPTY_TEAM_MOUNT_PLAN,
+    TEAM_MOUNT_CONTAINER_ROOT,
+    TEAM_MOUNT_MODE,
+    TeamMountPlan,
+    cached_team_mount_plan,
+    cached_team_mount_plan_or_none,
+    plan_from_user_snapshot,
+    resolve_team_mount_plan,
+    store_team_mount_plan,
+)
 from app.services.ai.runtime.agentscope.tool_timeout import (
     apply_sandbox_gateway_timeout,
     apply_sandbox_gateway_timeout_for,
@@ -43,6 +54,16 @@ DOCKER_WORKSPACE_LOGICAL_ROOT = "/workspace"
 #: 恒判不一致、每次删旧重建，并不依赖此标签）；K8s 侧的真正判据是同一身份拼进
 #: Pod 挂载签名标签（``public_skills_identity``）。
 SANDBOX_SKILLS_MOUNT_IDENTITY_LABEL = "nanzi.ai/skills-mount-identity"
+#: 容器标签：团队只读挂载集合的签名（``TeamMountPlan.signature``）。
+#: 与 ``SANDBOX_SKILLS_MOUNT_IDENTITY_LABEL`` 同性质：**前向兼容 / 可观测元数据**，
+#: 当前没有读取方。真正的换容器判据是身份令牌里的 ``-t<hash>`` 后缀（缓存键、容器名、
+#: 只读入口的完整令牌比对都跟着它走），不要指望这个标签拦住任何东西。
+SANDBOX_TEAM_MOUNT_IDENTITY_LABEL = "nanzi.ai/team-mount-identity"
+#: 容器内团队只读挂载根（用 tmpfs 遮罩，不落盘）。挂在用户工作区下而不是另起顶层，
+#: 是为了让模型看到的路径和它的「家」在一起，且与技能直挂的既有做法一致。
+DOCKER_WORKSPACE_TEAM_PATH = TEAM_MOUNT_CONTAINER_ROOT
+#: 用 tmpfs 遮罩团队挂载根时的选项：空目录即可，够放每空间的挂载点。
+DOCKER_SANDBOX_TEAM_TMPFS_OPTIONS = "size=4m"
 DOCKER_WORKSPACE_FILE_TOOL_NAMES = frozenset(
     WORKSPACE_BUILTIN_TOOL_NAMES - {"Bash"}
 )
@@ -1758,10 +1779,133 @@ def _build_docker_workspace_mounts(
     return mounts
 
 
+#: 「遮罩形态」下每个空间最多展开多少个一级子目录。团队空间根通常是「几个模板文件 +
+#: 几个年份/项目目录」，64 足够；超出只挂前 64 个并 WARN，避免单台容器的 bind 数量失控。
+TEAM_MASK_MAX_CHILDREN = 64
+
+
+def _resolve_team_readonly_specs(
+    plan: TeamMountPlan | None,
+) -> tuple[list[tuple[str, str]], dict[str, str]]:
+    """把团队挂载计划翻译成 ``[(服务侧源路径, 容器内路径)]`` 与额外的 tmpfs 覆盖点。
+
+    两种形态（由 ``entry.mask_dot_dirs`` 决定）：
+
+    - **整根（owner）**：直接把空间根只读挂到 ``/workspace/.team/<space_id>``。
+      所有者本来就能看自己空间的 `.trash` / `.versions`，挂整根不增加越权面。
+    - **遮罩（成员整空间授权）**：先给 ``/workspace/.team/<space_id>`` 铺一层 tmpfs，
+      再把每个**非点开头的一级子目录**只读挂进去。`.trash`（别人删掉的文件）与
+      `.versions`（覆盖前历史副本）因此完全不出现在容器里——这是安全要求，不是可选优化：
+      `_team_permission` 对成员的 `.trash` 是硬拒绝，挂进来一条 `cat` 就绕过了。
+
+    为什么不能「挂整根再用 tmpfs 遮蔽点目录」：实测 runc 在只读父挂载里创建 tmpfs
+    挂载点直接失败（``mkdirat ... read-only file system``）。父 tmpfs + 子 bind 的组合
+    才是可用的（已实测）。
+
+    已知取舍：遮罩形态下**空间根下的散文件**在 Bash 里看不到（单文件 bind 在 tmpfs 父下
+    会被 Docker 建成目录，实测 ``Is a directory``）；根级散文件用宿主文件工具（Read）读。
+    另外一级子目录的增删不改变身份签名（签名只认 ACL 前缀），新增目录要等下次换台才可见。
+
+    三条规矩不变：只挂存在的目录；``data/team`` 总根永不挂；下发给 Docker 的 source 必须
+    是**宿主机**物理路径（DooD 下 `/app/data/...` 在宿主上不存在，daemon 会建空目录挂进来）。
+    """
+    if plan is None or plan.is_empty:
+        return [], {}
+    from app.utils.fs_access import get_team_root
+
+    team_root = get_team_root()
+    specs: list[tuple[str, str]] = []
+    tmpfs: dict[str, str] = {}
+    for entry in plan.entries:
+        service_source = entry.host_path(team_root)
+        if not os.path.isdir(service_source):
+            # 计划阶段已过滤过一次，走到这里说明判断与挂载之间目录被删了。
+            logger.warning(
+                "[workspace] 团队挂载源不存在，跳过：%s（space_id=%s）",
+                service_source,
+                entry.space_id,
+            )
+            continue
+        if not entry.mask_dot_dirs:
+            specs.append((service_source, entry.container_path))
+            continue
+        # 遮罩形态：父层 tmpfs（空目录）+ 逐一级子目录只读挂载。
+        tmpfs[entry.container_path] = DOCKER_SANDBOX_TEAM_TMPFS_OPTIONS
+        try:
+            children = sorted(os.listdir(service_source))
+        except OSError as exc:  # noqa: BLE001
+            logger.warning(
+                "[workspace] 读取团队空间目录失败，按空空间挂载：%s（%s）",
+                service_source,
+                exc,
+            )
+            continue
+        # 基准是**该空间根**：指向 `data/team/<其它 slug>` 的软链在团队总根口径下看着
+        # 合法，但成员没有那个空间的授权（评审 I1）。
+        root_real = os.path.realpath(service_source)
+        mounted = 0
+        for name in children:
+            if name.startswith("."):
+                continue  # .trash / .versions 以及任何点开头条目一律不进容器
+            child_source = os.path.join(service_source, name)
+            if not os.path.isdir(child_source):
+                # 根级散文件：单文件 bind 在 tmpfs 父下会被 Docker 建成目录，只能不挂。
+                continue
+            # 子目录**逐项**再做一次 realpath containment：`filter_existing_entries`
+            # 只校验了 entry 本身（空间根/授权前缀），而 Docker 对 bind source 会解析
+            # 软链——一个指向 `/etc` 的子目录软链就能把系统目录只读挂进容器。
+            child_real = os.path.realpath(child_source)
+            try:
+                inside = os.path.commonpath([root_real, child_real]) == root_real
+            except ValueError:
+                inside = False
+            if not inside:
+                logger.warning(
+                    "[workspace] 团队子目录解析到团队根之外（软链？），不挂载：%s -> %s",
+                    child_source,
+                    child_real,
+                )
+                continue
+            if mounted >= TEAM_MASK_MAX_CHILDREN:
+                logger.warning(
+                    "[workspace] 团队空间 %s 的一级子目录超过 %d 个，其余未挂载",
+                    entry.space_id,
+                    TEAM_MASK_MAX_CHILDREN,
+                )
+                break
+            # 用**未做 realpath 的服务侧路径**作为挂载源：`_resolve_docker_host_data_path`
+            # 按 `/app/data` 前缀判断要不要翻成宿主路径，若这里先 realpath（`/app/data`
+            # 万一本身是软链就会变成别的字符串），DooD 转换会失效。软链安全由上面的
+            # containment 判断保证，不需要改路径本身。
+            specs.append((child_source, f"{entry.container_path}/{name}"))
+            mounted += 1
+    return specs, tmpfs
+
+
+def _team_specs_to_bind_mounts(
+    specs: list[tuple[str, str]],
+) -> list[tuple[str, str, str]]:
+    """``[(服务侧源路径, 容器内路径)]`` → Docker bind mount（source 翻成宿主物理路径）。
+
+    单独抽出来是为了能直接单测：**下发给 Docker 的 source 必须是宿主路径**。DooD 部署
+    （平台跑在容器里、Docker 是宿主 daemon）下 `/app/data/team/...` 在宿主上不存在，
+    daemon 会就地建一个空目录挂进来，表现为「挂上了但目录是空的」。与公共 docs 口径一致。
+    """
+    return [
+        (
+            _resolve_docker_host_data_path(os.path.abspath(service_source)),
+            container_path,
+            TEAM_MOUNT_MODE,
+        )
+        for service_source, container_path in specs
+    ]
+
+
 def _build_sandbox_file_tool_mount_mappings(
     backend_workspace_root: str,
     *,
     public_docs_mounted: bool = True,
+    team_mounts: TeamMountPlan | None = None,
 ) -> list[DockerMountMapping]:
     """Build the Docker-to-backend path mapping for host file tools.
 
@@ -1773,6 +1917,10 @@ def _build_sandbox_file_tool_mount_mappings(
     to read a platform skill. The personal-skill mount, by contrast, *is* the
     user workspace's ``skills/`` directory, so it maps straight back (read-only)
     and a sandbox path can be handed to Read/Grep unchanged.
+
+    团队只读挂载**逐前缀一条映射**：容器里用 ``space_id``（``/workspace/.team/<space_id>/…``），
+    磁盘上用 ``slug``（``<data>/team/<slug>/…``），一条通用 ``/workspace/.team -> data/team``
+    翻译不了。Bash 里 ``grep`` 出来的容器路径要能直接交给 Read/Grep，反之亦然。
     """
     from app.utils.fs_paths import get_data_base_dir
 
@@ -1781,7 +1929,7 @@ def _build_sandbox_file_tool_mount_mappings(
         os.path.abspath(backend_workspace_root), "skills"
     )
 
-    return [
+    mappings: list[DockerMountMapping] = [
         (
             DOCKER_WORKSPACE_PUBLIC_DOCS_PATH,
             os.path.join(get_data_base_dir(), "docs")
@@ -1791,8 +1939,24 @@ def _build_sandbox_file_tool_mount_mappings(
         ),
         (DOCKER_WORKSPACE_PERSONAL_SKILLS_PATH, backend_personal_skills_root, "ro"),
         (DOCKER_WORKSPACE_SKILLS_PATH, backend_skills_root, "ro"),
-        (DOCKER_WORKSPACE_LOGICAL_ROOT, os.path.abspath(backend_workspace_root), "rw"),
     ]
+    if team_mounts is not None and not team_mounts.is_empty:
+        from app.utils.fs_access import get_team_root
+
+        team_root = get_team_root()
+        for entry in team_mounts.entries:
+            mappings.append(
+                (entry.container_path, entry.host_path(team_root), TEAM_MOUNT_MODE)
+            )
+        # 兜底：`/workspace/.team` 本身在容器里是 tmpfs（容器私有），绝不能落到 `_map_*`
+        # 的 `/workspace` 分支上——那会把 `Write /workspace/.team/x` 翻译成用户自己的
+        # 工作区路径并**真的写成功**，而容器里又看不到它。`None` 表示 container-only，
+        # 工具层会按「容器私有路径」报错。
+        mappings.append((DOCKER_WORKSPACE_TEAM_PATH, None, TEAM_MOUNT_MODE))
+    mappings.append(
+        (DOCKER_WORKSPACE_LOGICAL_ROOT, os.path.abspath(backend_workspace_root), "rw")
+    )
+    return mappings
 
 
 #: AgentScope 的 seed 模板目录名（对应其 ``SKILL_SEED_DIR``）。内容是
@@ -2236,8 +2400,9 @@ async def _sandbox_skills_snapshot_is_current(
     cache_key: str,
     *,
     skill_paths: list[str] | None,
+    team_signature: str | None = None,
 ) -> bool:
-    """该沙箱里的技能快照是否仍与当前技能集合 / 权限一致。
+    """该沙箱里的技能快照 / 团队只读挂载是否仍与当前身份一致。
 
     「容器还活着」≠「容器里的技能集合是对的」：缓存键只由工作区 + 用户口径技能集合
     + 策略决定（智能体白名单不参与），
@@ -2262,6 +2427,12 @@ async def _sandbox_skills_snapshot_is_current(
     if parsed is None:
         return True
     root, user_key, layout, policy = parsed
+    skill_layout, cached_team_signature = _split_identity_token(layout)
+    # 团队只读挂载集合变了（授权新增/撤销/改档、空间停用、部门成员调整）：这台容器里
+    # 现在挂着的目录已经不是「这个人该看见的」了，必须换台。`team_signature=None`
+    # 表示调用方拿不到当前集合（例如后台清理链路），此时只比技能，不误杀。
+    if team_signature is not None and cached_team_signature != str(team_signature or "").strip():
+        return False
     # 直挂模式（方案 A）：指纹存在内存字典里，只核对允许的公共技能集合与内容/inode。
     # 令牌必须与创建侧 cache_key 用同一份 skill_paths 口径比对：若公共库中存在被安全过滤
     # 掉的越界软链，用过滤后的 public_paths 比对未过滤的 layout 会导致每轮误判过期死循环。
@@ -2269,23 +2440,23 @@ async def _sandbox_skills_snapshot_is_current(
     if direct_recorded is not None:
         if skill_paths is None:
             return True
-        if _skill_paths_cache_token(skill_paths) != layout:
+        if _skill_paths_cache_token(skill_paths) != skill_layout:
             return False
         public_paths = _filter_public_skill_paths(skill_paths)
         current_direct = await asyncio.to_thread(
             _selected_public_skills_fingerprint,
             public_paths,
-            layout or None,
+            skill_layout or None,
         )
         if not current_direct:
             return True
         return current_direct == direct_recorded
 
-    if skill_paths is not None and _skill_paths_cache_token(skill_paths) != layout:
+    if skill_paths is not None and _skill_paths_cache_token(skill_paths) != skill_layout:
         return False
     # 与创建侧同口径解析路径：DooD 下必须是宿主路径，否则指纹恒读不到（判「最新」）
     host_workdir = _sandbox_skills_host_workdir(root, user_key, policy)
-    recorded = _read_sandbox_skills_fingerprint(host_workdir, layout or None)
+    recorded = _read_sandbox_skills_fingerprint(host_workdir, skill_layout or None)
     if not recorded:
         return True
     if skill_paths is None:
@@ -2296,7 +2467,7 @@ async def _sandbox_skills_snapshot_is_current(
     current = await _sandbox_skills_seed_fingerprint(
         host_workdir,
         skill_paths,
-        layout or None,
+        skill_layout or None,
     )
     if not current:
         return True
@@ -2383,14 +2554,20 @@ def collect_orphan_sandbox_skills_dir(cache_key: str) -> str | None:
     root, user_key, layout, policy = parsed
     if not layout:
         return None
+    # 技能分片目录只按技能集合分，不含团队挂载签名（见 `_sandbox_identity_token`）。
+    skill_layout = _strip_team_suffix(layout)
+    if not skill_layout:
+        return None
     prefix = f"{os.path.abspath(root)}::{user_key}::"
-    marker = f"::{layout}::"
     for key in list(_docker_workspace_cache) + list(_k8s_workspace_cache):
-        if isinstance(key, str) and key.startswith(prefix) and marker in key:
+        if not isinstance(key, str) or not key.startswith(prefix):
+            continue
+        parsed_key = _parse_sandbox_cache_key(key)
+        if parsed_key is not None and _strip_team_suffix(parsed_key[2]) == skill_layout:
             return None
     # 与创建侧同口径：DooD 下技能目录在宿主路径上，用容器路径会回收错的树
     host_workdir = _sandbox_skills_host_workdir(root, user_key, policy)
-    skills_dir = _sandbox_skills_dir(host_workdir, layout)
+    skills_dir = _sandbox_skills_dir(host_workdir, skill_layout)
     if not os.path.isdir(skills_dir):
         return None
     try:
@@ -2400,7 +2577,7 @@ def collect_orphan_sandbox_skills_dir(cache_key: str) -> str | None:
     if age < SANDBOX_SKILLS_DIR_MIN_AGE_SECONDS:
         return None
     try:
-        if not _sandbox_skills_dir_is_disposable(host_workdir, layout):
+        if not _sandbox_skills_dir_is_disposable(host_workdir, skill_layout):
             return None
     except OSError as exc:  # noqa: BLE001
         logger.debug("[workspace] skills dir inspect failed for %s: %s", skills_dir, exc)
@@ -2421,7 +2598,7 @@ def collect_orphan_sandbox_skills_dir(cache_key: str) -> str | None:
         return None
     # 指纹旁文件单独存放（在 ``sandbox/`` 下），一并清掉；账本在目录里已随目录删除
     try:
-        os.remove(_sandbox_skills_fingerprint_path(host_workdir, layout))
+        os.remove(_sandbox_skills_fingerprint_path(host_workdir, skill_layout))
     except OSError:
         pass
     logger.info("[workspace] Reclaimed orphan sandbox skills dir: %s", skills_dir)
@@ -2440,9 +2617,15 @@ def _workspace_id_parts(workspace_id: str) -> tuple[str, str] | None:
     :func:`_sandbox_user_key_prefix` 压缩过。这种情况下算出的宿主路径根本不存在，
     :func:`collect_orphan_sandbox_skills_dir` 会直接返回 ``None``——安全，不会误删。
     """
+    raw = str(workspace_id or "")
+    # 先试「带团队挂载签名」的形态：`noskills`/12 位十六进制后面再挂 `-t<12 位十六进制>`。
+    # 必须先试它——否则贪婪的 `prefix` 会把 `-t` 和签名一起吞进去，把一个带团队挂载的
+    # 沙箱拆成「用户前缀=xxx-<token>-t、技能令牌=<签名>」，进而去回收一个不存在的目录。
     match = re.match(
-        r"^(?P<prefix>.+)-(?P<token>noskills|[0-9a-f]{12})$", str(workspace_id or "")
+        r"^(?P<prefix>.+)-(?P<token>noskills|[0-9a-f]{12})-t[0-9a-f]{12}$", raw
     )
+    if match is None:
+        match = re.match(r"^(?P<prefix>.+)-(?P<token>noskills|[0-9a-f]{12})$", raw)
     if match is None:
         return None
     return match.group("prefix"), match.group("token")
@@ -2479,6 +2662,10 @@ async def _reclaim_orphan_sandbox_skills_dir_for_workspace_id(
         return None
 
 
+#: 已经告警过的「映射不出宿主路径」的路径（避免每次建容器/每个挂载都刷一条）。
+_UNMAPPED_HOST_DATA_PATHS_WARNED: set[str] = set()
+
+
 def _resolve_docker_host_data_path(service_path: str) -> str:
     """Map a platform-container data path to the Docker daemon's host path."""
     abs_path = os.path.abspath(service_path)
@@ -2495,6 +2682,21 @@ def _resolve_docker_host_data_path(service_path: str) -> str:
         return os.path.join(
             os.path.abspath(host_data_dir),
             relative if relative != "." else "",
+        )
+    # 已经是宿主路径（宿主机直跑 / 调用方自己解析过）：放行。
+    host_dir_abs = os.path.abspath(host_data_dir)
+    if abs_path == host_dir_abs or abs_path.startswith(f"{host_dir_abs}{os.sep}"):
+        return abs_path
+    # 配置了 HOST_DATA_DIR、但路径既不在 `/app/data` 也不在 HOST_DATA_DIR 下：说明这个
+    # 路径映射不出来。Docker daemon 会按原样当宿主路径解析，找不到就**静默建一个空目录**
+    # 挂进来——表现成「挂载了但目录是空的」，排查成本极高。每个路径只告警一次。
+    if abs_path not in _UNMAPPED_HOST_DATA_PATHS_WARNED:
+        _UNMAPPED_HOST_DATA_PATHS_WARNED.add(abs_path)
+        logger.warning(
+            "[workspace] 路径无法映射到宿主机数据目录（HOST_DATA_DIR=%s），将按原样下发，"
+            "Docker 可能会建空目录：%s",
+            host_data_dir,
+            abs_path,
         )
     return abs_path
 
@@ -2795,6 +2997,7 @@ async def _policy_docker_workspace(
     workspace_id: str | None = None,
     sandbox_user_key: str | None = None,
     workspace_root: str | None = None,
+    team_mounts: TeamMountPlan | None = None,
 ) -> Any:
     """Build an initialized DockerWorkspace (containerized sandbox).
 
@@ -2805,6 +3008,12 @@ async def _policy_docker_workspace(
     for read-only allowed public skills (zero-copy via tmpfs + per-skill ro
     bind mounts, with automatic fallback to ``.seed`` copy when host skills root
     cannot be mapped), read-only personal skills, and read-only public docs.
+
+    ``team_mounts``（见 :mod:`team_mounts`）非空时再挂一层**团队空间只读视图**：
+    ``/workspace/.team`` 用 tmpfs 遮罩（不在用户工作区留空目录、也不让用户自建的
+    ``team/`` 被当成容器路径），每个有读权限的前缀目录一条 ro bind。容器里只能读，
+    写团队仍走宿主文件工具。身份令牌由 ``team_mounts.signature`` 参与计算，
+    所以集合一变就是另一台容器（旧容器不被打断，空闲后回收）。
     """
     from app.services.config_service import ConfigService
     from app.services.ai.runtime.agentscope.workspace_container_mcp import (
@@ -2904,6 +3113,25 @@ async def _policy_docker_workspace(
 
     default_mcp = build_container_tool_mcp()
 
+    # 团队空间只读挂载：与技能直挂同一套路（tmpfs 遮罩父目录 + 逐前缀 ro bind）。
+    # 只挂 `plan.entries`（它已经过滤掉不存在的目录），并保证签名与实际挂载集合一致。
+    team_signature = ""
+    if team_mounts is not None and not team_mounts.is_empty:
+        team_specs, team_tmpfs = _resolve_team_readonly_specs(team_mounts)
+        # tmpfs 只按「计划非空」加，不按「本次成功挂了几条」加：计划阶段已过滤过不存在的
+        # 目录，这里再被跳过只可能是「判断与挂载之间目录被删」的极窄窗口。此时仍把
+        # `/workspace/.team` 建成空目录，保持容器形态稳定（否则同一签名会出现「有时有
+        # 这个挂载点、有时没有」两种容器，排查时极易误判）。
+        extra_bind_mounts = list(extra_bind_mounts) + _team_specs_to_bind_mounts(
+            team_specs
+        )
+        tmpfs_mounts = dict(tmpfs_mounts or {})
+        tmpfs_mounts.setdefault(
+            DOCKER_WORKSPACE_TEAM_PATH, DOCKER_SANDBOX_TEAM_TMPFS_OPTIONS
+        )
+        tmpfs_mounts.update(team_tmpfs)
+        team_signature = team_mounts.signature
+
     kwargs: dict[str, Any] = {
         "host_workdir": host_workdir,  # None => ephemeral container
         "default_mcps": [default_mcp],
@@ -2932,13 +3160,18 @@ async def _policy_docker_workspace(
         }
         if tmpfs_mounts:
             adapter_kwargs["tmpfs_mounts"] = tmpfs_mounts
+        extra_labels: dict[str, str] = {}
         if direct_mount_active and skills_mount_identity:
             # 目录版本身份写进容器标签：仅作前向兼容 / 可观测元数据。当前 aiodocker 的
             # create_or_replace 对已存在容器恒判 config 不一致、每次删旧重建，重启后本就
             # 不会复用旧容器；若将来改为按标签复用，此标签即可直接作为失配判据。
-            adapter_kwargs["extra_labels"] = {
-                SANDBOX_SKILLS_MOUNT_IDENTITY_LABEL: skills_mount_identity,
-            }
+            extra_labels[SANDBOX_SKILLS_MOUNT_IDENTITY_LABEL] = skills_mount_identity
+        if team_signature:
+            # 仅可观测元数据（排查时能一眼看出这台容器挂的是哪一套团队目录）；
+            # 拦截靠身份令牌里的 `-t<hash>`，不是这个标签。
+            extra_labels[SANDBOX_TEAM_MOUNT_IDENTITY_LABEL] = team_signature
+        if extra_labels:
+            adapter_kwargs["extra_labels"] = extra_labels
         workspace = build_docker_workspace_with_extra_binds(
             DockerWorkspace,
             **adapter_kwargs,
@@ -2957,6 +3190,11 @@ async def _policy_docker_workspace(
                 reason_code=reason_code,
             ) from exc
         await apply_sandbox_gateway_timeout(workspace)
+        # 文件工具（宿主侧 Read/Grep）要靠这份计划把 `/workspace/.team/...` 翻回磁盘路径。
+        # 挂在对象上而不是重新算：映射必须与容器里**实际挂上的**那份集合一致。
+        workspace._platform_sandbox_team_mount_plan = (
+            team_mounts or EMPTY_TEAM_MOUNT_PLAN
+        )
 
         if host_workdir and not direct_mount_active:
             # 回退模式：initialize() 里 AgentScope 已按最新 skill_paths 重新打包 seed，
@@ -3032,31 +3270,149 @@ def _skill_paths_cache_token(skill_paths: list[str] | None) -> str:
     return hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest()[:12]
 
 
-def _docker_workspace_cache_key(
-    root: str, user_key: str, skill_paths: list[str] | None
+def _sandbox_identity_token(
+    skill_paths: list[str] | None,
+    team_signature: str | None = None,
 ) -> str:
-    """Docker 沙箱缓存键（含技能集合令牌）。
+    """沙箱的**物理身份令牌** = 技能集合令牌 [+ ``-t<团队挂载签名>``]。
+
+    为什么团队集合要进身份：只读挂载撤权后，只要容器还活着，里面仍挂着旧的可读目录，
+    直到空闲回收（默认 15 分钟）。唯一能让「撤权 = 换台」的开关就是身份令牌——它一变，
+    缓存键、容器/Pod 名、只读入口的令牌比对全部跟着失效。
+
+    为什么是**后缀**而不是把它并进技能哈希：``layout``（技能目录分片名与指纹文件名）
+    也用技能令牌，并进去会让每次授权调整都复制一整份 ``sandbox/skills-<layout>``，
+    而技能目录跟团队授权毫无关系。后缀方案下技能侧一个字节都不用改。
+
+    为什么**空集合不加后缀**：零团队授权的用户容器名/缓存键与改造前逐字节一致，
+    上线不会引发一次全平台沙箱重建。
+    """
+    token = _skill_paths_cache_token(skill_paths)
+    signature = str(team_signature or "").strip()
+    if not signature:
+        return token
+    return f"{token}-t{signature}"
+
+
+_TEAM_SIGNATURE_SUFFIX_RE = re.compile(r"-t([0-9a-f]{12})$")
+
+
+def _split_identity_token(token: str | None) -> tuple[str, str]:
+    """把身份令牌拆成 ``(技能集合令牌, 团队挂载签名)``；没有后缀时签名是空串。
+
+    技能令牌本身只会是 ``noskills`` 或 12 位十六进制，永远不会以 ``-t<hash>`` 结尾，
+    所以这个后缀是可逆的。凡是「把身份令牌当技能 layout 用」的地方（技能目录名、
+    指纹文件名、令牌比对）都必须先过这里，否则团队授权一变化就会去找一个不存在的
+    ``skills-<token>-t<hash>`` 目录，表现为「技能目录莫名消失」。
+    """
+    text = str(token or "").strip()
+    match = _TEAM_SIGNATURE_SUFFIX_RE.search(text)
+    if not match:
+        return text, ""
+    return text[: match.start()], match.group(1)
+
+
+def _strip_team_suffix(token: str | None) -> str:
+    """只取技能部分（见 :func:`_split_identity_token`）。"""
+    return _split_identity_token(token)[0]
+
+
+def _expected_team_signature(
+    user_info: Mapping[str, Any] | None,
+    policy: str,
+) -> str | None:
+    """只读入口用的「当前应有的团队挂载签名」；**无法判定时返回 ``None``**。
+
+    只读入口（终端 / 状态 / exec）不能 `await` 一次 ACL 快照加载（会把并发请求的时序
+    打散），所以这里只用两种同步来源：请求入口已注入的 `fs_acl`，或进程内上一次权威
+    解析结果。两者都没有时返回 ``None`` —— 调用方据此跳过团队维度核对（不误杀），
+    与技能维度「判不了就放行」的既有取舍一致。
+
+    K8s 运行时目前不挂团队目录，期望签名恒为空串：此时任何带团队签名的容器都会被判
+    不匹配——但那本来也不该出现（P2 一起加）。
+    """
+    if policy != SANDBOX_POLICY_DOCKER:
+        return ""
+    plan = None
+    try:
+        plan = plan_from_user_snapshot(user_info)
+    except Exception:  # noqa: BLE001 - 判定不了就当无法判定
+        plan = None
+    if plan is None:
+        plan = cached_team_mount_plan_or_none(user_info)
+    if plan is None:
+        return None
+    return plan.signature
+
+
+def _extract_full_identity_token(
+    workspace_id: str | None,
+    user_key: str,
+    *,
+    policy: str = SANDBOX_POLICY_DOCKER,
+) -> str | None:
+    """从容器/Pod 名里取**完整**身份令牌（含 ``-t<团队签名>``）；格式不符返回 ``None``。
+
+    :func:`_extract_layout_token_from_workspace_id` 只取技能那一段（技能分片要用它），
+    但只读入口核对团队维度时必须比完整令牌，否则带旧团队签名的容器会被判「没问题」。
+    """
+    raw = str(workspace_id or "").strip()
+    if not raw or not user_key:
+        return None
+    if raw.startswith("as_ws_"):
+        raw = raw[len("as_ws_") :]
+    elif raw.startswith("as-ws-"):
+        raw = raw[len("as-ws-") :]
+    match = re.search(r"-((?:noskills|[0-9a-f]{12})(?:-t[0-9a-f]{12})?)$", raw)
+    if not match:
+        return None
+    token = match.group(1)
+    prefix = raw[: match.start()]
+    expected_prefix = _sandbox_user_key_prefix(user_key, len(token))
+    if prefix == expected_prefix:
+        return token
+    if policy == SANDBOX_POLICY_K8S:
+        safe_expected = re.sub(r"[^a-z0-9-]", "-", expected_prefix.lower())
+        if prefix.lower() == safe_expected:
+            return token
+    return None
+
+
+def _docker_workspace_cache_key(
+    root: str,
+    user_key: str,
+    skill_paths: list[str] | None,
+    team_signature: str | None = None,
+) -> str:
+    """Docker 沙箱缓存键（含身份令牌 = 技能集合 + 团队只读挂载签名）。
 
     获取与查询（``is_already_alive`` / 逐出 / 状态）必须用同一个函数算键：任何一处
     手写键格式都会退化成"永远未命中"，表现为沙箱状态查询失灵或 lazy 代理重复创建。
     """
     return (
         f"{os.path.abspath(root)}::{user_key}::"
-        f"{_skill_paths_cache_token(skill_paths)}::{SANDBOX_POLICY_DOCKER}"
+        f"{_sandbox_identity_token(skill_paths, team_signature)}::{SANDBOX_POLICY_DOCKER}"
     )
 
 
 def _k8s_workspace_cache_key(
-    root: str, user_key: str, skill_paths: list[str] | None
+    root: str,
+    user_key: str,
+    skill_paths: list[str] | None,
+    team_signature: str | None = None,
 ) -> str:
-    """K8s 沙箱缓存键（含技能集合令牌），语义同 Docker 版。"""
+    """K8s 沙箱缓存键（含身份令牌），语义同 Docker 版。"""
     return (
         f"{os.path.abspath(root)}::{user_key}::"
-        f"{_skill_paths_cache_token(skill_paths)}::{SANDBOX_POLICY_K8S}"
+        f"{_sandbox_identity_token(skill_paths, team_signature)}::{SANDBOX_POLICY_K8S}"
     )
 
 
-def _sandbox_workspace_id(user_key: str, skill_paths: list[str] | None) -> str:
+def _sandbox_workspace_id(
+    user_key: str,
+    skill_paths: list[str] | None,
+    team_signature: str | None = None,
+) -> str:
     """沙箱的物理标识 = 用户 + 技能集合令牌（容器名 / Pod 名 / 挂载目录共用）。
 
     AgentScope 用 ``workspace_id`` 推导容器名（``as_ws_<id>``）与 Pod 名
@@ -3067,8 +3423,12 @@ def _sandbox_workspace_id(user_key: str, skill_paths: list[str] | None) -> str:
     就撞成同一个 Pod 名（第二个 Pod 直接 AlreadyExists）。预留 ``as-ws-`` 前缀与
     分隔符的长度后压缩用户键，令牌就一定能存活；完整身份另有容器/Pod 标签
     （``agentscope.workspace.id``）承载。
+
+    ``team_signature`` 非空时令牌末尾带 ``-t<hash>``（见 :func:`_sandbox_identity_token`）：
+    团队授权一变就是另一台沙箱，正在跑旧容器任务不受影响（新容器名不同，不会
+    ``create_or_replace`` 掉旧容器）。
     """
-    token = _skill_paths_cache_token(skill_paths)
+    token = _sandbox_identity_token(skill_paths, team_signature)
     return f"{_sandbox_user_key_prefix(user_key, len(token))}-{token}"
 
 
@@ -3221,14 +3581,18 @@ def _docker_container_name(workspace_id: str) -> str:
 def _sandbox_workspace_id_pattern(user_key: str) -> str:
     """匹配某用户所有可能的 workspace_id：历史 ``<user_key>`` 或 ``<用户键前缀>-<令牌>``。
 
-    令牌只有两种长度（``noskills`` 8 位 / 12 位十六进制），所以这个模式既不会误配
-    ``a`` 与 ``a-b`` 这种前缀重合的用户，也能覆盖带令牌的新命名。用户键过长时
-    :func:`_sandbox_user_key_prefix` 会压缩它（保住令牌 + 哈希尾缀），因此这里把两种
-    令牌长度对应的前缀形态都列进候选；用户键不长时前缀就是它自身。
+    令牌形态有两类：``noskills`` / 12 位十六进制（技能集合），以及它们末尾再挂
+    ``-t<12 位十六进制>`` 的团队挂载签名变体。长度不同会让
+    :func:`_sandbox_user_key_prefix` 压出不同的用户键前缀，所以四种组合都要列进候选
+    （用户键不长时前缀就是它自身，四个变体自然收敛成同一个）。
+
+    只读入口（终端/状态）就是靠这个模式反查容器的，漏掉带团队后缀的形态会让
+    「有团队授权的用户」在终端里被告知「沙箱不存在」。
     """
-    tokens = r"(?:noskills|[0-9a-f]{12})"
+    team_suffix = r"(?:-t[0-9a-f]{12})?"
+    tokens = rf"(?:noskills|[0-9a-f]{{12}}){team_suffix}"
     variants = {re.escape(user_key)}
-    for token_len in {12, len("noskills")}:
+    for token_len in {12, len("noskills"), 12 + 14, len("noskills") + 14}:
         prefix = _sandbox_user_key_prefix(user_key, token_len)
         variants.add(rf"{re.escape(prefix)}-{tokens}")
     return rf"(?:{'|'.join(sorted(variants))})"
@@ -3490,6 +3854,7 @@ async def _acquire_docker_workspace(
     root: str,
     user_key: str,
     skill_paths: list[str] | None,
+    team_mounts: TeamMountPlan | None = None,
 ) -> tuple[Any, str]:
     """Acquire one process-local Docker workspace reference per (user, skill set).
 
@@ -3501,7 +3866,10 @@ async def _acquire_docker_workspace(
     命中缓存时按 :data:`DOCKER_WORKSPACE_ALIVE_PROBE_TTL_SECONDS` 做一次存在性探测：
     容器被外部删除后 ``is_alive`` 仍是 True，不探测就会把 404 一直抛给工具层且永不自愈。
     """
-    cache_key = _docker_workspace_cache_key(root, user_key, skill_paths)
+    team_plan = team_mounts or EMPTY_TEAM_MOUNT_PLAN
+    cache_key = _docker_workspace_cache_key(
+        root, user_key, skill_paths, team_plan.signature
+    )
     lock = _docker_workspace_locks.setdefault(cache_key, asyncio.Lock())
     stale: tuple[Any, list[Any]] | None = None
     async with lock:
@@ -3509,8 +3877,14 @@ async def _acquire_docker_workspace(
         if workspace is not None and getattr(workspace, "is_alive", True) is not False:
             # 跨会话复用旧容器时（新会话未命中 _workspace_cache，跳过外层过期核对），
             # 必须在这里同步核对技能快照指纹，防止新会话首轮仍命中旧 inode / 旧快照容器。
+            # 注意：这里的团队签名比对**恒为真**（cache_key 本就是由同一个
+            # team_plan.signature 算出来的），它只用于技能维度的核对。团队授权变化要靠
+            # `get_local_workspace` 顶层的会话缓存核对与代理侧的 `refresh_team_mounts`
+            # 拦，别把这段当成团队维度的保护。
             if not await _sandbox_skills_snapshot_is_current(
-                cache_key, skill_paths=skill_paths
+                cache_key,
+                skill_paths=skill_paths,
+                team_signature=team_plan.signature,
             ):
                 if _sandbox_active_exec_counts.get(cache_key, 0) > 0:
                     # 有进行中任务就绝不重建：Docker 侧新容器与旧容器**同名**
@@ -3561,9 +3935,12 @@ async def _acquire_docker_workspace(
         if workspace is None or getattr(workspace, "is_alive", True) is False:
             workspace = await _policy_docker_workspace(
                 skill_paths,
-                workspace_id=_sandbox_workspace_id(user_key, skill_paths),
+                workspace_id=_sandbox_workspace_id(
+                    user_key, skill_paths, team_plan.signature
+                ),
                 sandbox_user_key=user_key,
                 workspace_root=root,
+                team_mounts=team_plan,
             )
             _docker_workspace_cache[cache_key] = workspace
             _docker_workspace_refcounts[cache_key] = 0
@@ -4101,9 +4478,10 @@ def _extract_layout_token_from_workspace_id(
 ) -> str | None:
     """从沙箱 ``workspace_id`` / 容器名 / Pod 名中提取技能集合令牌。
 
-    仅当名称明确符合 ``<用户键前缀>-(noskills|[0-9a-f]{12})`` 时返回令牌；
-    历史无令牌命名（如 ``alice__1`` / ``as-ws-alice--1``）返回 ``None``，
-    避免误拦尚未迁移的旧沙箱或测试替身。
+    仅当名称明确符合 ``<用户键前缀>-(noskills|[0-9a-f]{12})[-t<12 位十六进制>]`` 时返回
+    令牌（团队挂载签名后缀不参与比对，只用来区分物理沙箱）；历史无令牌命名
+    （如 ``alice__1`` / ``as-ws-alice--1``）返回 ``None``，避免误拦尚未迁移的旧沙箱
+    或测试替身。
     """
     raw = str(workspace_id or "").strip()
     if not raw or not user_key:
@@ -4112,12 +4490,15 @@ def _extract_layout_token_from_workspace_id(
         raw = raw[len("as_ws_") :]
     elif raw.startswith("as-ws-"):
         raw = raw[len("as-ws-") :]
-    match = re.search(r"-(noskills|[0-9a-f]{12})$", raw)
+    match = re.search(r"-(noskills|[0-9a-f]{12})(-t[0-9a-f]{12})?$", raw)
     if not match:
         return None
     token = match.group(1)
+    team_suffix = match.group(2) or ""
     prefix = raw[: match.start()]
-    expected_prefix = _sandbox_user_key_prefix(user_key, len(token))
+    # 用户键前缀是按**完整身份令牌长度**压缩的（带团队后缀时更长），比对必须用全长度，
+    # 否则长用户键 + 团队授权 的组合会被误判成「不是这个用户的容器」。
+    expected_prefix = _sandbox_user_key_prefix(user_key, len(token) + len(team_suffix))
     if prefix == expected_prefix:
         return token
     if policy == SANDBOX_POLICY_K8S:
@@ -4267,6 +4648,9 @@ async def _conversation_stale_skills_snapshot(
     workdir = _conversation_workdir(root, user_key, conv_id)
     prefix = f"{workdir}::"
     suffix = f"::{policy}"
+    #: 团队维度也要核对：只读入口（终端/exec）一旦绕过，撤权后仍能在容器里 `cat` 团队
+    #: 目录直到空闲回收。同步来源算不出时是 ``None``（判不了就不误杀）。
+    expected_team_sig = _expected_team_signature(user_info, policy)
     matched_ref = False
     for workspace_key, sandbox_key in list(_workspace_sandbox_refs.items()):
         if not isinstance(workspace_key, str) or not isinstance(sandbox_key, str):
@@ -4282,18 +4666,32 @@ async def _conversation_stale_skills_snapshot(
             policy=policy,
         )
         if not await _sandbox_skills_snapshot_is_current(
-            sandbox_key, skill_paths=effective_skill_paths
+            sandbox_key,
+            skill_paths=effective_skill_paths,
+            team_signature=expected_team_sig,
         ):
             return sandbox_key, effective_skill_paths
         # 即使会话登记的 sandbox_key 本身仍是最新，如果那台容器已被外部删除导致终端回退
         # 定位到了同用户的另一台旧令牌容器，也必须按容器令牌拦住，不能因 matched_ref 短路放行。
         if container_workspace_id:
-            actual_token = _extract_layout_token_from_workspace_id(
-                container_workspace_id,
-                user_key,
-                policy=policy,
-            )
-            expected_token = _skill_paths_cache_token(effective_skill_paths)
+            if expected_team_sig is not None:
+                # 团队维度判得了：比**完整**身份令牌（技能 + 团队签名），
+                # 否则「技能没变、团队授权变了」的容器会被误判成没问题。
+                actual_token = _extract_full_identity_token(
+                    container_workspace_id,
+                    user_key,
+                    policy=policy,
+                )
+                expected_token = _sandbox_identity_token(
+                    effective_skill_paths, expected_team_sig
+                )
+            else:
+                actual_token = _extract_layout_token_from_workspace_id(
+                    container_workspace_id,
+                    user_key,
+                    policy=policy,
+                )
+                expected_token = _skill_paths_cache_token(effective_skill_paths)
             if actual_token and actual_token != expected_token:
                 actual_stale_key = (
                     f"{os.path.abspath(root)}::{user_key}::{actual_token}::{policy}"
@@ -4306,21 +4704,34 @@ async def _conversation_stale_skills_snapshot(
 
     # 兜底：内存登记表无记录（新会话 / 进程刚重启 / 热重载），但目标容器或 Pod 明确带有
     # 技能集合令牌。把容器上的旧令牌与当前会话期望令牌比对，不一致则判不匹配。
-    container_token = _extract_layout_token_from_workspace_id(
-        container_workspace_id,
-        user_key,
-        policy=policy,
-    )
+    # 先取容器上的令牌：解析不出（历史命名 / 测试替身）就直接放行，不要白跑一次技能发现。
+    if expected_team_sig is not None:
+        container_token = _extract_full_identity_token(
+            container_workspace_id,
+            user_key,
+            policy=policy,
+        )
+    else:
+        container_token = _extract_layout_token_from_workspace_id(
+            container_workspace_id,
+            user_key,
+            policy=policy,
+        )
     if not container_token:
         return None
-    # 期望令牌不再反查会话的智能体作用域：沙箱身份只由「用户 + 用户权限」决定，
-    # 掺进 agent 维度反而会与聊天链路分叉（只读入口没有 agent ctx），表现为
-    # 状态/终端对一台完全正确的沙箱报「技能集合已变更」。
     effective_skill_paths = await resolve_sandbox_skill_paths(
         user_info=user_info,
         policy=policy,
     )
-    expected_token = _skill_paths_cache_token(effective_skill_paths)
+    if expected_team_sig is not None:
+        expected_token = _sandbox_identity_token(
+            effective_skill_paths, expected_team_sig
+        )
+    else:
+        expected_token = _skill_paths_cache_token(effective_skill_paths)
+    # 期望令牌不再反查会话的智能体作用域：沙箱身份只由「用户 + 用户权限」决定，
+    # 掺进 agent 维度反而会与聊天链路分叉（只读入口没有 agent ctx），表现为
+    # 状态/终端对一台完全正确的沙箱报「技能集合已变更」。
     if container_token == expected_token:
         return None
     stale_sandbox_key = f"{os.path.abspath(root)}::{user_key}::{container_token}::{policy}"
@@ -4330,6 +4741,9 @@ async def _conversation_stale_skills_snapshot(
 _SKILL_STALE_EVICT_REASONS = frozenset(
     {
         "skill snapshot stale",
+        # 团队只读挂载集合变了（撤权/新增/改档）。与技能过期同样「有进行中任务则延后关闭」，
+        # 但它是**新容器名**，因此不存在同名重建撞车，可以立刻换台。
+        "team mounts stale",
         # 终端侧的两个原因码现在不再产出（只读入口已改为「只拒绝、不逐出」，逐出重建统一
         # 由聊天路径在锁保护下完成）。保留它们是为了兼容升级前就已入队的延后关闭条目，
         # 那些旧 Pod 仍要等活跃任务结束后按原语义关闭。
@@ -4339,21 +4753,43 @@ _SKILL_STALE_EVICT_REASONS = frozenset(
 )
 
 
+def _is_same_identity_token(
+    sandbox_cache_key: str,
+    skill_paths: list[str] | None,
+    team_signature: str | None = None,
+) -> bool:
+    """完整身份令牌（技能 + 团队签名）是否与 ``sandbox_cache_key`` 里的一致。
+
+    「暂缓重建」只能用在**完整令牌相同**的场景（技能内容/目录被替换）：那时新容器与旧
+    容器同名，重建会 ``create_or_replace`` 掉正在跑的任务。团队授权变化时新签名 = 新容器名，
+    不存在同名冲突，必须立刻换台——否则撤权要等长任务跑完才生效。
+    """
+    parsed = _parse_sandbox_cache_key(sandbox_cache_key)
+    if parsed is None or skill_paths is None:
+        return False
+    return _sandbox_identity_token(skill_paths, team_signature) == parsed[2]
+
+
 def _is_same_layout_token(
     sandbox_cache_key: str,
     skill_paths: list[str] | None,
 ) -> bool:
-    """判断当前 ``skill_paths`` 计算出的技能令牌是否与 ``sandbox_cache_key`` 相同。"""
+    """判断当前 ``skill_paths`` 计算出的技能令牌是否与 ``sandbox_cache_key`` 相同。
+
+    只比**技能**那一段：身份令牌里还可能带团队挂载签名（``-t<hash>``），它变不代表
+    技能内容变了，文案不该说「技能已更新」。
+    """
     parsed = _parse_sandbox_cache_key(sandbox_cache_key)
     if parsed is None or skill_paths is None:
         return False
     _, _, old_layout, _ = parsed
-    return _skill_paths_cache_token(skill_paths) == old_layout
+    return _skill_paths_cache_token(skill_paths) == _strip_team_suffix(old_layout)
 
 
 def _describe_stale_skill_change(
     stale_sandbox_key: str,
     expected_skill_paths: list[str] | None,
+    expected_team_signature: str | None = None,
 ) -> str:
     """说清楚「技能快照过期」到底是哪一种，供终端拒绝文案使用。
 
@@ -4361,13 +4797,25 @@ def _describe_stale_skill_change(
     只是技能正文 / inode 被改）也会判过期——用户按提示去查白名单只会白查一遍。
     现在能区分两种：令牌不同＝用户权限/平台技能库变了；令牌相同＝技能内容被更新。
     「白名单」已不参与令牌，文案里不再提它，免得用户去改一个跟沙箱无关的配置。
+
+    身份令牌里还可能带团队只读挂载的签名（``-t<hash>``）。那种情况下旧令牌与当前技能
+    令牌相同、只是挂载集合变了，文案要说「可见范围变了」而不是「技能已更新」——否则
+    用户会去查技能白名单，而真正该看的是团队授权。
     """
     parsed = _parse_sandbox_cache_key(stale_sandbox_key)
     if parsed is not None and expected_skill_paths is not None:
-        old_token = parsed[2]
+        old_token, old_team_signature = _split_identity_token(parsed[2])
+        # 只有「团队签名确实变了」才说授权变了：只判「旧签名非空」会把「团队没变、
+        # 只是技能内容变了」也归到团队授权上，把人引去查错地方。
+        if (
+            expected_team_signature is not None
+            and old_team_signature != str(expected_team_signature or "").strip()
+            and old_token == _skill_paths_cache_token(expected_skill_paths)
+        ):
+            return "该沙箱的团队空间授权已变更（可见目录集合不同），"
         if old_token == _skill_paths_cache_token(expected_skill_paths):
             return "沙箱内的技能内容已更新，"
-    return "该沙箱的技能集合已变更（技能被禁用/下架或平台技能库调整），"
+    return "该沙箱的可见内容已变更（技能集合或团队空间授权调整），"
 
 
 def _should_defer_close_when_busy(cache_key: str, reason: str) -> bool:
@@ -6189,6 +6637,7 @@ class LazySandboxWorkspaceProxy:
         cache_key: str | None = None,
         user_id: str | int | None = None,
         conversation_id: str | None = None,
+        team_mounts: TeamMountPlan | None = None,
     ) -> None:
         self.policy = policy
         self.root = root
@@ -6198,6 +6647,10 @@ class LazySandboxWorkspaceProxy:
         self.cache_key = cache_key
         self._user_id = str(user_id) if user_id is not None else None
         self._conversation_id = str(conversation_id or "").strip() or None
+        #: 团队只读挂载计划：懒加载期间容器还没起，文件工具的路径映射要靠它；
+        #: 真正拉起沙箱时用同一份传给 `_acquire_*`，保证「算键 / 挂载 / 映射」三者同源。
+        self._team_mounts: TeamMountPlan = team_mounts or EMPTY_TEAM_MOUNT_PLAN
+        self._platform_sandbox_team_mount_plan = self._team_mounts
         self._real_sandbox_ws: Any | None = None
         self._sandbox_cache_key: str | None = None
         self._owns_sandbox_ref: bool = True
@@ -6238,6 +6691,26 @@ class LazySandboxWorkspaceProxy:
         """在沙箱尚未真正拉起前同步最新技能列表，防止中间禁用/新增技能时仍按首轮旧列表启动。"""
         if self._real_sandbox_ws is None:
             self.skill_paths = list(skill_paths or [])
+
+    def refresh_team_mounts(self, plan: TeamMountPlan | None) -> bool:
+        """同步最新的团队只读挂载计划，返回「这台代理能否继续用」。
+
+        代理把计划冻结在构造时刻，而**会话级**缓存键不含团队签名（单飞键只按工作区+
+        技能+策略分组），所以撤权/新增授权不会让会话缓存失效——不刷新的话，代理将来
+        `ensure_ready()` 仍会按旧计划算容器名：
+        - 旧容器还在 → 直接复用，**已撤销的团队目录继续可读**；
+        - 旧容器已被空闲回收 → 按旧计划**重建一台挂着已撤权目录的新容器**。
+        两者都是「撤权不生效」，所以这里必须核对。
+
+        返回 ``False`` 表示「已拉起的真实沙箱挂的是旧集合、无法原地刷新」，调用方应摘掉
+        会话缓存走正常重建；未拉起时直接换计划即可（零代价）。
+        """
+        target = plan or EMPTY_TEAM_MOUNT_PLAN
+        if self._real_sandbox_ws is None:
+            self._team_mounts = target
+            self._platform_sandbox_team_mount_plan = target
+            return True
+        return target.signature == self._team_mounts.signature
 
     async def ensure_ready(
         self,
@@ -6299,6 +6772,9 @@ class LazySandboxWorkspaceProxy:
                         root=self.root,
                         user_key=self.user_key,
                         skill_paths=self.skill_paths,
+                        # 与顶层准备时算的那份计划同源：懒加载只是把「建容器」推迟，
+                        # 身份令牌与挂载集合不能因此换一份。
+                        team_mounts=self._team_mounts,
                     )
                 elif self.policy == SANDBOX_POLICY_K8S:
                     ws, s_key = await _acquire_k8s_workspace(
@@ -6327,6 +6803,11 @@ class LazySandboxWorkspaceProxy:
                                 user_root,
                                 public_docs_mounted=bool(
                                     getattr(ws, "_platform_sandbox_public_docs_mounted", False)
+                                ),
+                                # 团队只读目录也要能翻译：Bash 里 grep 出来的
+                                # `/workspace/.team/<space_id>/...` 要能直接交给 Read/Grep。
+                                team_mounts=getattr(
+                                    ws, "_platform_sandbox_team_mount_plan", None
                                 ),
                             )
                         )
@@ -6644,6 +7125,24 @@ async def get_local_workspace(
     sandbox_skill_paths = skill_paths
     prepare.mark("skills")
 
+    #: 团队空间只读挂载计划：只有 Docker 运行时支持（K8s 是 P2），其它策略恒空。
+    #: **同步**取（用请求入口已注入的 `fs_acl` 快照），因为这段代码在单飞表之外：
+    #: 在这里 `await` 一次快照加载会把并发请求的到达时序打散，`_await_workspace_build`
+    #: 的单飞就失效了（实测同一 cache_key 被建了两遍）。拿不到 `fs_acl` 时退回进程内
+    #: 上一次算出的计划，仍为空则在单飞内部 `await` 一次权威解析（见 `_build_pair`）。
+    sandbox_team_plan: TeamMountPlan = EMPTY_TEAM_MOUNT_PLAN
+    if policy == SANDBOX_POLICY_DOCKER:
+        try:
+            sandbox_team_plan = (
+                plan_from_user_snapshot(user_info)
+                or cached_team_mount_plan(user_info)
+            )
+        except Exception:  # noqa: BLE001 - 团队挂载是可选能力，不能拖垮会话准备
+            logger.warning(
+                "[workspace] 从会话快照推导团队挂载计划失败，退回进程内缓存", exc_info=True
+            )
+            sandbox_team_plan = cached_team_mount_plan(user_info)
+
     cache_key = f"{workdir}::{skills_fp}::{policy}"
 
     async def _reuse_cached(cached_pair: Any, sandbox_key: str | None) -> Any:
@@ -6747,8 +7246,25 @@ async def get_local_workspace(
             # 纯宿主策略、惰性代理，或 E2B/SSH 等无共享引用键的远端沙箱
             if isinstance(pair_sandbox, LazySandboxWorkspaceProxy):
                 pair_sandbox.refresh_skill_paths(sandbox_skill_paths)
-                return await _reuse_cached(cached, None)
-            if pair_sandbox is not None and getattr(pair_sandbox, "is_alive", True) is False:
+                if not pair_sandbox.refresh_team_mounts(sandbox_team_plan):
+                    # 代理已拉起真实沙箱、但挂的是旧的团队只读集合（授权已变）。
+                    # 收口语义与聊天路径「判过期」完全一致：先摘缓存（后续请求换台），
+                    # 容器有进行中任务则进延后关闭队列等任务结束——**不打断任务**。
+                    real_key = getattr(pair_sandbox, "_sandbox_cache_key", None)
+                    logger.info(
+                        "[workspace] 惰性代理已拉起但团队挂载集合已变更，摘除会话缓存并重建: %s",
+                        cache_key,
+                    )
+                    if real_key:
+                        await _evict_sandbox_cache_entry(
+                            real_key, reason="skill snapshot stale"
+                        )
+                    _workspace_cache.pop(cache_key, None)
+                    _workspace_prepare_traces.pop(cache_key, None)
+                    cached = None
+                else:
+                    return await _reuse_cached(cached, None)
+            elif pair_sandbox is not None and getattr(pair_sandbox, "is_alive", True) is False:
                 logger.info(
                     "[workspace] 缓存中的远端沙箱已失活，摘除并重建: %s", cache_key
                 )
@@ -6768,6 +7284,7 @@ async def get_local_workspace(
         elif await _sandbox_skills_snapshot_is_current(
             sandbox_cache_key,
             skill_paths=sandbox_skill_paths,
+            team_signature=sandbox_team_plan.signature,
         ):
             if await _probe_cached_sandbox_alive(sandbox_cache_key, pair_sandbox):
                 return await _reuse_cached(cached, sandbox_cache_key)
@@ -6790,12 +7307,17 @@ async def get_local_workspace(
                 if refreshed is not None and await _sandbox_skills_snapshot_is_current(
                     sandbox_cache_key,
                     skill_paths=sandbox_skill_paths,
+                    team_signature=sandbox_team_plan.signature,
                 ):
                     # 并发方已按当前技能集合重建完成（指纹文件已是新的）：复用。
                     return await _reuse_cached(refreshed, sandbox_cache_key)
                 if (
                     refreshed is not None
-                    and _is_same_layout_token(sandbox_cache_key, sandbox_skill_paths)
+                    and _is_same_identity_token(
+                        sandbox_cache_key,
+                        sandbox_skill_paths,
+                        sandbox_team_plan.signature,
+                    )
                     and _sandbox_active_exec_counts.get(sandbox_cache_key, 0) > 0
                 ):
                     # 同令牌说明技能集合未变（非禁/启技能，仅技能文件内容或目录被替换）：
@@ -6803,7 +7325,7 @@ async def get_local_workspace(
                     # 若是"目录被整体替换/删除"，旧容器里的只读挂载此刻已空，任务期间读技能会
                     # 失败；但指纹持续判定过期，任务结束后的下一次请求即重建恢复。
                     logger.info(
-                        "[workspace] 同令牌沙箱(%s)技能快照过期（%s），但有 %d 个进行中任务，暂缓重建；任务结束后自动重建",
+                        "[workspace] 沙箱(%s)可见内容已变更（%s），但有 %d 个进行中任务，暂缓重建；任务结束后自动重建",
                         sandbox_cache_key,
                         "目录已被替换/删除"
                         if _public_skill_dirs_replaced(
@@ -6820,7 +7342,13 @@ async def get_local_workspace(
                 # "宁可报错也不越权执行"的取舍。
                 evicted = await _evict_sandbox_cache_entry(
                     sandbox_cache_key,
-                    reason="skill snapshot stale",
+                    reason=(
+                        "skill snapshot stale"
+                        if _is_same_layout_token(
+                            sandbox_cache_key, sandbox_skill_paths
+                        )
+                        else "team mounts stale"
+                    ),
                     expected_last_used=stale_last_used,
                 )
                 if not evicted:
@@ -6831,6 +7359,7 @@ async def get_local_workspace(
                     if refreshed_now is not None and await _sandbox_skills_snapshot_is_current(
                         sandbox_cache_key,
                         skill_paths=sandbox_skill_paths,
+                        team_signature=sandbox_team_plan.signature,
                     ):
                         return await _reuse_cached(refreshed_now, sandbox_cache_key)
                     await _evict_sandbox_cache_entry(
@@ -6852,6 +7381,35 @@ async def get_local_workspace(
         （见 :func:`get_local_workspace` 的分流）：它产出的是惰性代理，不能覆盖那次
         构建的成果——真实容器就绪后必须胜出。
         """
+        # 用**局部**变量承载本次构建的计划：`_build_pair` 可能被并发调用两次
+        # （lazy fast-path 与主构建），写外层（nonlocal）变量会让两个协程互相覆盖，
+        # 出现「A 协程拿 B 协程的计划去算身份令牌」这种最难查的串台。
+        plan = sandbox_team_plan
+        # 单飞**内部**再解析一次：这里 `await` 不会打散并发请求的时序（同 key 的并发
+        # 只有第一个真正执行 builder），拿到的是权威计划（含「目录不存在」过滤与失败
+        # 降级）。顶层那份是从 `fs_acl` 同步推出来的，仅用于缓存命中时的授权核对；
+        # 两者正常情况下完全一致，不一致时以这里为准并回写进程内缓存，下一轮收敛。
+        if policy == SANDBOX_POLICY_DOCKER:
+            try:
+                # 顶层（请求快照）与「上次权威解析」一致时直接复用后者：省一次 Redis/DB
+                # 往返，也避免 fast-path 与主构建两条 `_build_pair` 各自读到不同快照、
+                # 算出两个签名各建一台容器（评审 I4）。
+                cached_plan = cached_team_mount_plan_or_none(user_info)
+                if (
+                    cached_plan is not None
+                    and cached_plan.signature == plan.signature
+                ):
+                    resolved_plan = cached_plan
+                else:
+                    resolved_plan = await resolve_team_mount_plan(user_info)
+            except Exception:  # noqa: BLE001 - 团队挂载不能拖垮会话准备
+                logger.warning(
+                    "[workspace] 团队空间挂载计划解析失败，本次不挂团队目录", exc_info=True
+                )
+                resolved_plan = cached_team_mount_plan(user_info)
+            if resolved_plan is not EMPTY_TEAM_MOUNT_PLAN:
+                store_team_mount_plan(user_info, resolved_plan)
+            plan = resolved_plan
         sandbox_ws = None
         sandbox_cache_key: str | None = None
         sandbox_user_key: str | None = None
@@ -6877,7 +7435,10 @@ async def get_local_workspace(
                     is_already_alive = False
                     if policy == SANDBOX_POLICY_DOCKER:
                         d_key = _docker_workspace_cache_key(
-                            root, sandbox_user_key, sandbox_skill_paths
+                            root,
+                            sandbox_user_key,
+                            sandbox_skill_paths,
+                            plan.signature,
                         )
                         existing_dk = _docker_workspace_cache.get(d_key)
                         # 必须「刚确认活着」且「技能快照未过期」才直接复用：否则走 eager
@@ -6890,7 +7451,9 @@ async def get_local_workspace(
                             and (
                                 not lazy_sandbox
                                 or await _sandbox_skills_snapshot_is_current(
-                                    d_key, skill_paths=sandbox_skill_paths
+                                    d_key,
+                                    skill_paths=sandbox_skill_paths,
+                                    team_signature=plan.signature,
                                 )
                             )
                         ):
@@ -6924,6 +7487,7 @@ async def get_local_workspace(
                             cache_key=cache_key,
                             user_id=resolved_uid,
                             conversation_id=conversation_id,
+                            team_mounts=plan,
                         )
                         sandbox_outcome = "lazy"
                     else:
@@ -6935,6 +7499,7 @@ async def get_local_workspace(
                                 root=root,
                                 user_key=sandbox_user_key,
                                 skill_paths=sandbox_skill_paths,
+                                team_mounts=plan,
                             )
                         else:
                             sandbox_ws, sandbox_cache_key = await _acquire_k8s_workspace(
@@ -7013,6 +7578,9 @@ async def get_local_workspace(
                         _build_sandbox_file_tool_mount_mappings(
                             local_ws.workspace_user_root,
                             public_docs_mounted=public_docs_mounted,
+                            team_mounts=getattr(
+                                sandbox_ws, "_platform_sandbox_team_mount_plan", None
+                            ),
                         )
                     )
             await local_ws.initialize()
@@ -7249,6 +7817,13 @@ async def _try_lookup_expected_docker_container(
 
     典型场景：同一用户同时有双智能体容器（全量 + 自定义白名单），或旧容器正在跑长任务、
     新容器已拉起。先按精确名字反查，避免误把已就绪的新容器/目标智能体容器判成不存在。
+
+    **已知边界（团队只读挂载上线后）**：容器名里的身份令牌可能带 ``-t<团队挂载签名>``
+    后缀，而这里只按「技能集合令牌」拼名字，对这类容器会**命中不到**。选择保持精确匹配
+    而不是模糊扫描：这条路径只在「会话未登记 + 期望令牌与当前容器不同」时兜底，主路径
+    靠 :data:`_workspace_sandbox_refs` 里的完整缓存键（含签名）精确命中；命中不到时按
+    「没有这台沙箱」处理（fail-closed），用户再发一条消息即可按需重建，不会误连别人
+    的容器，也不会读取已撤权的旧挂载。
     """
     expected_wid = _sandbox_workspace_id(user_key, skill_paths)
     expected_name = _docker_container_name(expected_wid)
@@ -7287,8 +7862,13 @@ def _resolve_exact_sandbox_cache_key_for_exec(
     target_workspace_id: str | None,
     policy: str,
 ) -> str | None:
-    """尝试从目标容器/Pod 标识反推出进程缓存中的精确 ``cache_key``，用于精准绑定心跳计数。"""
-    token = _extract_layout_token_from_workspace_id(
+    """尝试从目标容器/Pod 标识反推出进程缓存中的精确 ``cache_key``，用于精准绑定心跳计数。
+
+    必须用**完整**身份令牌（含 ``-t<团队签名>``）：只取技能那一段拼出来的键与缓存里
+    带签名的键永远不相等，会退化成「按 user_key 扫全部沙箱」的宽松口径——终端里一条长命令
+    会把该用户所有沙箱的 last_used 一起刷新，「有任务在跑就暂缓重建」的判据也变宽。
+    """
+    token = _extract_full_identity_token(
         target_workspace_id, user_key, policy=policy
     )
     if not token:
@@ -7929,7 +8509,7 @@ async def exec_docker_workspace_command(
                     "Docker sandbox skills snapshot is stale",
                     reason_code="docker_sandbox_skills_stale",
                     user_message=(
-                        f"{_describe_stale_skill_change(stale_key, expected_paths)}"
+                        f"{_describe_stale_skill_change(stale_key, expected_paths, _expected_team_signature(user_info, SANDBOX_POLICY_DOCKER))}"
                         f"{detail_msg}请先发送一条消息拉起新沙箱，再使用终端。"
                     ),
                 )

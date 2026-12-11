@@ -2,7 +2,7 @@
   <!-- 需要访问密码的分享：会话页与文件页共用同一套交互 -->
   <div class="w-full max-w-[420px] overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
     <div class="border-b border-gray-100 bg-[#fbfcfe]">
-      <ShareBrandBar :badge="badge" />
+      <ShareBrandBar :badge="badge" :hide-brand="hideBrand" />
     </div>
 
     <form class="px-5 pb-5 pt-5" @submit.prevent="submit">
@@ -82,6 +82,13 @@ const props = withDefaults(
     /** 父级回传的错误文案（密码错 / 429 / 已失效）。 */
     error?: string
     busy?: boolean
+    /**
+     * 隐藏平台品牌（文件分享的「纯净页」）。
+     *
+     * 必须在**密码卡**上生效：访客看到的第一个界面就是这张卡，如果它还带着 logo 与产品名，
+     * 「不暴露平台」这件事就已经漏了——而这恰恰是分享人开纯净页最主要的目的。
+     */
+    hideBrand?: boolean
   }>(),
   {
     title: '',
@@ -91,6 +98,7 @@ const props = withDefaults(
     badge: '需要密码',
     error: '',
     busy: false,
+    hideBrand: false,
   },
 )
 

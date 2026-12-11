@@ -1925,8 +1925,10 @@ def test_both_sandbox_adapters_receive_skills_mount_identity():
         / "app/services/ai/runtime/agentscope/workspace.py"
     ).read_text(encoding="utf-8")
 
-    assert 'adapter_kwargs["extra_labels"] = {' in src
-    assert "SANDBOX_SKILLS_MOUNT_IDENTITY_LABEL: skills_mount_identity" in src
+    # 技能标签 + 团队只读挂载标签要一起下发（团队签名是「撤权即换台」的第二道闸）
+    assert 'adapter_kwargs["extra_labels"] = extra_labels' in src
+    assert "extra_labels[SANDBOX_SKILLS_MOUNT_IDENTITY_LABEL] = skills_mount_identity" in src
+    assert "extra_labels[SANDBOX_TEAM_MOUNT_IDENTITY_LABEL] = team_signature" in src
     assert 'adapter_extra_kwargs["public_skills_identity"] = await asyncio.to_thread(' in src
     # 两处调用（Docker / K8s 各一次），不能只是定义了函数却没人用
     assert src.count("_sandbox_skills_mount_identity,") == 2

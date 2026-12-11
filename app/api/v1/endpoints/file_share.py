@@ -12,6 +12,11 @@
 **安全边界**：下载路径只来自分享记录，绝不接受请求里的路径参数。记录里的路径还要再经
 ``resolve_share_abs_path`` 复核一次是否仍在分享人目录内（防目录被换成符号链接），并对内容
 做 sha256 比对——文件一旦被改写就拒绝，这正是「不复制文件也能冻结内容」的实现方式。
+
+``content_mode = live`` 的分享**跳过**上面这一步 sha256 比对（实时跟随是它的目的），
+但归属复核、密码、有效期、作废、``allow_download`` 全部照常：实时模式换的是内容策略，
+不是权限。``viewer_options`` 的裁剪已在 service 的 ``build_download_meta`` 里完成，
+本层只做「异常 → 状态码」与「meta → 响应头」两件事，不再有任何地方读原始值。
 """
 
 from __future__ import annotations
@@ -104,6 +109,24 @@ async def unlock_share(
     return StandardResponse(data={"token": token, "expires_in": expires_in})
 
 
+def _transport_media_type(meta: Dict[str, Any]) -> str:
+    """传输用的 ``Content-Type``：**不看展示裁剪**，只要文件本身能被渲染。
+
+    为什么不能直接用 ``meta["mime_type"] or "application/octet-stream"``：`hide_meta`
+    之类展示开关一旦把 mime 裁掉（现在是裁 `file_size`，但将来可能有人加回来），
+    兜底值会让 HTML / PDF 的 iframe 在 ``nosniff`` 下不渲染——「纯净页」恰好是
+    `hide_meta + 不允许下载`，两者叠加访客就**完全看不到内容**了。
+
+    这里按扩展名重新推一次：扩展名是渲器等件的依据（`preview_kind` 就由它算），
+    用它的函数值当 Content-Type 不泄露任何新东西。
+    """
+    mime = str(meta.get("mime_type") or "")
+    if mime:
+        return mime
+    file_ext = str(meta.get("file_ext") or "")
+    return share_service.guess_mime_type(f"x{file_ext}", file_ext)
+
+
 def _ascii_filename_fallback(file_name: str) -> str:
     """生成仅含可打印 ASCII 字符的文件名兜底，过滤控制字符（如 CR/LF/NUL）与引号反斜杠。"""
     cleaned = "".join(
@@ -145,6 +168,10 @@ def _preview_headers(meta: Dict[str, Any]) -> Dict[str, str]:
     **html/svg 必须带 CSP sandbox**：这是「允许页面内的脚本运行、但拿不到平台身份」的关键。
     只靠外层 ``<iframe sandbox>`` 是不够的——访客把 iframe 地址复制到地址栏直接打开，
     属性就绕过了，而响应头依然生效。
+
+    ``file_name`` 取的是 meta 里的值：``hide_name`` 时 service 已经把它换成了
+    ``共享文件.<ext>``，所以预览页的 disposition 与落地页标题一致，不会在响应头里
+    把想藏的原文件名漏出去。
     """
     kind = meta.get("preview_kind") or "download"
     file_name = meta.get("file_name") or "file"
@@ -203,14 +230,15 @@ async def preview_shared_file(
     except share_service.FileShareTargetError as exc:
         raise HTTPException(status_code=410, detail=str(exc), headers=NOINDEX_HEADERS) from exc
 
-    media_type = meta.get("mime_type") or "application/octet-stream"
+    media_type = _transport_media_type(meta)
     headers = _preview_headers(meta)
     if is_head:
-        return Response(
-            status_code=200,
-            media_type=media_type,
-            headers={**headers, "Content-Length": str(meta.get("file_size") or 0)},
-        )
+        head_headers = dict(headers)
+        # 大小被隐藏时不带 Content-Length：给 0 既不真实也没意义（前端只用 HEAD 判状态码），
+        # 而带上真实值又等于把「藏起来的大小」还回去。
+        if meta.get("file_size"):
+            head_headers["Content-Length"] = str(meta.get("file_size"))
+        return Response(status_code=200, media_type=media_type, headers=head_headers)
 
     return FileResponse(
         abs_path,
@@ -277,7 +305,16 @@ async def download_shared_file(
     token: Optional[str] = Query(default=None, description="解锁令牌；也可用请求头 X-Share-Token"),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """读文件流：唯一会给下载计数 +1 的入口；分享人本人带登录态可免密码（同时支持 HEAD 探测）。"""
+    """读文件流：唯一会给下载计数 +1 的入口；分享人本人带登录态可免密码（同时支持 HEAD 探测）。
+
+    两类失败要分开：``FileShareTargetError`` → 410（链接还在，但那一版内容没了/变了），
+    ``FileShareDownloadDisabledError`` → **403**（分享人没开下载，是权限语义）。
+    共用 410 会让访客以为「链接坏了、得找对方重发」，而实际是对方故意关的。
+
+    ``hide_name`` 不需要在这里另开分支：``meta["file_name"]`` 在 service 侧已经被换成
+    通用名，``_content_disposition(meta["file_name"])`` 自然就是通用名——下载下来的
+    文件名与页面上看到的一致，不会一边藏一边在响应头里漏出来。
+    """
     response.headers.update(NOINDEX_HEADERS)
     is_head = request.method == "HEAD"
     try:
@@ -296,23 +333,28 @@ async def download_shared_file(
         raise HTTPException(
             status_code=401, detail="需要访问密码", headers=NOINDEX_HEADERS
         ) from exc
+    except share_service.FileShareDownloadDisabledError as exc:
+        # 必须在 FileShareTargetError 之前捕获：两者是并列的兄弟异常，顺序写错就会
+        # 让「未开放下载」落进 410 分支
+        raise HTTPException(
+            status_code=403, detail=str(exc), headers=NOINDEX_HEADERS
+        ) from exc
     except share_service.FileShareTargetError as exc:
         # 文件被删/被改写：链接本身还有效，但这版内容已经不在了
         raise HTTPException(
             status_code=410, detail=str(exc), headers=NOINDEX_HEADERS
         ) from exc
 
-    media_type = meta.get("mime_type") or "application/octet-stream"
+    media_type = _transport_media_type(meta)
     headers = {
         **NOINDEX_HEADERS,
         "Content-Disposition": _content_disposition(meta.get("file_name") or "file"),
     }
     if is_head:
-        return Response(
-            status_code=200,
-            media_type=media_type,
-            headers={**headers, "Content-Length": str(meta.get("file_size") or 0)},
-        )
+        head_headers = dict(headers)
+        if meta.get("file_size"):
+            head_headers["Content-Length"] = str(meta.get("file_size"))
+        return Response(status_code=200, media_type=media_type, headers=head_headers)
 
     return FileResponse(
         abs_path,
