@@ -8,8 +8,10 @@
 
 而 B 计划里最自然的做法「在沙箱里 ``git clone`` 到 ``/workspace/.team/...``」是行不通的：
 团队目录在容器里是**只读 bind**（见 ``docs/superpowers/specs/2026-12-10-team-space-
-readonly-sandbox-mount-design.md``），写一定失败；写进未挂载的新路径只会落进容器私有的
-4MB tmpfs 并在容器销毁时消失（幽灵写入）。
+readonly-sandbox-mount-design.md``），写入不会进团队空间；写进未挂载的新路径只会落进容器私有的
+临时层（Docker 是 4MB tmpfs、K8s 是 4Mi emptyDir）并在容器销毁时消失（幽灵写入）。
+
+容器内团队根在 Docker、K8s 两种沙箱下一致（``/workspace/.team``）。
 
 所以正确的路径是：在沙箱里把东西准备到**可写区**（``/workspace/projects/...``），
 再让这个工具整体推进团队空间。

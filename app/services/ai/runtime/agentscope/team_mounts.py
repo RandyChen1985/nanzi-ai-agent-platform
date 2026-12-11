@@ -39,6 +39,13 @@ TEAM_MOUNT_MAX_ENTRIES = 32
 #: 只读挂载档位。写挂载是一期之外的事（写团队仍走宿主文件工具）。
 TEAM_MOUNT_MODE = "ro"
 
+#: 团队空间在共享 PVC / 平台 data 根下的目录名（K8s ``subPath`` 的基准前缀）。
+#:
+#: 必须与 :data:`app.utils.fs_access.TEAM_ROOT_DIR_NAME` 一致；这里**不 import** 它，
+#: 是为了让本模块保持零依赖（`team_mounts` 不 import `fs_access`，避免循环导入）。
+#: 一致性由单测 ``test_pvc_subpath_root_matches_team_root_dir_name`` 钉住。
+TEAM_PVC_SUBPATH_ROOT = "team"
+
 #: 可读权限（写隐含读）。
 _READABLE_PERMISSIONS = frozenset({"read", "write"})
 
@@ -74,6 +81,22 @@ class TeamMountEntry:
     def host_path(self, team_root: str) -> str:
         parts = [part for part in self.rel_prefix.split("/") if part]
         return os.path.join(team_root, self.slug, *parts)
+
+    def pvc_subpath_for(self, rel_prefix: str) -> str:
+        """PVC 内相对路径（K8s ``subPath`` 用）：``team/<slug>[/<rel_prefix>]``。
+
+        ``subPath`` 必须是相对路径且不能含 ``..``：kubelet 会做路径归一化，
+        ``team/<slug>/../..`` 这类值能把父目录换成别的东西。正常写入口
+        （``normalize_rel_path``）本来就拒 ``..``，这里是纵深防御。
+        """
+        parts = [part for part in str(rel_prefix or "").split("/") if part]
+        if ".." in parts:
+            raise ValueError(f"团队挂载前缀不得包含 '..': {rel_prefix!r}")
+        return "/".join([TEAM_PVC_SUBPATH_ROOT, self.slug, *parts])
+
+    def pvc_subpath(self) -> str:
+        """整条 entry 对应的 PVC 相对路径（``rel_prefix`` 可能为空）。"""
+        return self.pvc_subpath_for(self.rel_prefix)
 
     @property
     def identity_line(self) -> str:

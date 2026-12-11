@@ -23,6 +23,9 @@ import time
 import uuid
 from typing import Any
 
+from app.services.ai.runtime.agentscope.team_mounts import (
+    TEAM_MOUNT_CONTAINER_ROOT,
+)
 from app.services.ai.runtime.sandbox_errors import SandboxUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -34,6 +37,19 @@ DEFAULT_K8S_MEMORY_REQUEST = "128Mi"
 #: 挂载布局不一致的旧 Running Pod（例如老版 ``.seed`` 挂载 vs 新版零复制直挂）。
 K8S_SKILLS_MOUNT_MODE_LABEL = "nanzi.ai/skills-mount-mode"
 K8S_SKILLS_MOUNT_HASH_LABEL = "nanzi.ai/skills-mount-hash"
+
+#: 团队只读挂载签名标签：与 Docker 侧 ``nanzi.ai/team-mount-identity`` 同义，
+#: 只作可观测元数据与复连前核对（拦截主闸仍是 Pod 名里的 ``-t<hash>``）。
+K8S_TEAM_MOUNT_HASH_LABEL = "nanzi.ai/team-mount-hash"
+
+#: 团队视图遮罩 emptyDir 的容量上限：与 Docker 侧 tmpfs ``size=4m`` 同量级。
+#:
+#: 沙箱里跑的是**不可信代码**，而遮罩用的 emptyDir 落在节点 ephemeral storage 上：
+#: 不设上限时，一条 ``dd if=/dev/zero of=/workspace/.team/x`` 就能写满节点盘，
+#: 同节点其它租户 Pod（可能包括后端）会吃 DiskPressure/驱逐。子挂载是 ro，
+#: 但空间根本身用不到，4Mi 足够；刻意不用 ``medium="Memory"``——那会算进容器的
+#: memory limit，引起 OOM 而不是"写不进去"。
+TEAM_VIEW_EMPTYDIR_SIZE_LIMIT = "4Mi"
 
 #: Namespace the platform itself is deployed in (matches ``k8s_deploy/namespace.yaml``).
 #: Kubernetes PVCs are namespace-scoped, so sharing the platform data volume with
@@ -184,12 +200,25 @@ async def detect_platform_data_pvc() -> str | None:
     if cached is not None and (now - cached[0]) < _PLATFORM_PVC_CACHE_TTL_SECONDS:
         return cached[1]
 
+    failed = False
     try:
         claim_name = await _read_own_pvc_claim(data_dir)
     except Exception as exc:  # noqa: BLE001 - detection is best-effort, never fatal
         logger.warning("[k8s_workspace] Platform data PVC auto-detection failed: %s", exc)
         claim_name = None
-    _platform_pvc_cache[data_dir] = (now, claim_name)
+        failed = True
+    if claim_name:
+        _platform_pvc_cache[data_dir] = (now, claim_name)
+    elif failed:
+        # 探测**失败**（RBAC/网络抖动）不等于「平台没有共享卷」：若把 None 也缓存 300s，
+        # 这 5 分钟里所有有团队授权的用户令牌都会翻到无 `-t`（换一台 Pod），5 分钟后再
+        # 翻回来又换一次。失败时沿用上次成功值，让缓存只承载「确定的结论」。
+        cached_ok = _platform_pvc_cache.get(data_dir)
+        if cached_ok is not None:
+            return cached_ok[1]
+    else:
+        # 正常判定「平台自身没挂 PVC」是稳定事实，可以缓存。
+        _platform_pvc_cache[data_dir] = (now, None)
     return claim_name
 
 
@@ -226,13 +255,12 @@ async def _read_own_pvc_claim(data_dir: str) -> str | None:
             core_v1 = k8s_client.CoreV1Api(api_client)
             pod = await core_v1.read_namespaced_pod(name=pod_name, namespace=namespace)
     except Exception as exc:  # noqa: BLE001 - detection is best-effort
-        logger.warning(
-            "[k8s_workspace] Failed to auto-detect platform data PVC from pod %s/%s: %s",
-            namespace,
-            pod_name,
-            exc,
-        )
-        return None
+        # **抛出去**而不是返回 None：调用方要能区分「探测失败（RBAC/网络抖动）」
+        # 与「平台确实没挂 PVC」。混为一谈会把一次瞬时报错缓存 300s，期间所有有团队
+        # 授权的用户令牌被翻一轮、Pod 重建一次，300s 后再翻回来又重建一次。
+        raise RuntimeError(
+            f"读取平台自身 Pod {namespace}/{pod_name} 失败：{exc}"
+        ) from exc
 
     claim_name = _claim_name_for_data_mount(pod, data_dir)
     if claim_name:
@@ -445,6 +473,34 @@ def ensure_k8s_public_data_subdirs() -> str:
     return data_root
 
 
+def _ensure_local_team_subpaths(team_subpaths: list[str]) -> None:
+    """在共享 PVC 根下预创建团队挂载的 subPath 目录（**best-effort**）。
+
+    kubelet 不会替我们建 ``subPath`` 目录：目标不存在时 Pod 会一直卡在
+    ``ContainerCreating`` / ``MountVolume.SetUp failed``，整台沙箱不可用。
+    这里只在「PVC 恰好挂在本机」时有效（与 :func:`_ensure_local_subpath_dirs`、
+    :func:`ensure_k8s_public_data_subdirs` 同一假设），失败只 WARN：
+    远端卷时无法预判，宁可让 Pod 报错也不要静默不挂。
+    """
+    if not team_subpaths:
+        return
+    from app.utils.fs_paths import get_data_base_dir
+
+    root = get_data_base_dir()
+    for sub_path in team_subpaths:
+        text = str(sub_path or "").strip().strip("/")
+        if not text or ".." in text.split("/"):
+            continue
+        try:
+            os.makedirs(os.path.join(root, text), exist_ok=True)
+        except (OSError, ValueError) as exc:
+            # `ValueError` 来自含 NUL 的路径（不是 OSError）；一并吃掉，避免预创建
+            # 反过来打断建 Pod。真正的失败由 kubelet 报（Pod 卡 ContainerCreating）。
+            logger.warning(
+                "[k8s_workspace] 团队 subPath 预创建失败：%s（%s）", text, exc
+            )
+
+
 def _harden_sandbox_pod(pod: Any) -> None:
     """在提交 Pod 之前补上平台级安全默认值（幂等，可重复调用）。
 
@@ -472,6 +528,8 @@ def build_k8s_workspace_with_nanzi_adapter(
     public_skill_ids: list[str] | None = None,
     public_skills_subpath: str = "skills",
     public_skills_identity: str = "",
+    team_mount_specs: list[tuple[str, str]] | None = None,
+    team_mount_identity: str = "",
     **kwargs: Any,
 ) -> Any:
     """Instantiate an AgentScope K8s workspace with NanZi storage and mount enhancements."""
@@ -489,6 +547,8 @@ def build_k8s_workspace_with_nanzi_adapter(
             public_skill_ids: list[str] | None = None,
             public_skills_subpath: str = "skills",
             public_skills_identity: str = "",
+            team_mount_specs: list[tuple[str, str]] | None = None,
+            team_mount_identity: str = "",
             **init_kwargs: Any,
         ) -> None:
             # Normalize resources: if only limits are specified, ensure sensible requests
@@ -533,6 +593,68 @@ def build_k8s_workspace_with_nanzi_adapter(
             #: 主服务重启后进程内 inode 记录已丢，只比 ID 列表会把挂着失效旧
             #: inode 的老 Pod 误判为最新并永久复用。
             self._nanzi_public_skills_identity = str(public_skills_identity or "").strip()
+            #: 团队只读挂载规格：``[(PVC 相对路径, 容器内路径)]``。
+            #: 校验在这里做一次（``..``、绝对路径、容器根之外一律丢弃），
+            #: 后面的 Pod spec 组装就不用再防御。
+            self._nanzi_team_mount_specs = self._sanitize_team_mount_specs(
+                team_mount_specs
+            )
+            #: 团队挂载签名（空串表示这台 Pod 不挂团队目录）——进标签与复连核对。
+            self._nanzi_team_mount_identity = (
+                str(team_mount_identity or "").strip()
+                if self._nanzi_team_mount_specs
+                else ""
+            )
+
+        @staticmethod
+        def _sanitize_team_mount_specs(
+            specs: list[tuple[str, str]] | None,
+        ) -> list[tuple[str, str]]:
+            """丢掉不合法的团队挂载规格；这里是 Pod spec 之前的**最后一道**护栏。
+
+            约束（对应规格 §2 不变量）：
+            - ``subPath`` 必须以 ``team/`` 开头且至少两段（``team`` 单段 = 团队总根，
+              挂上去等于把全部空间的 slug 暴露给容器，违反不变量 3）；
+            - ``subPath`` 必须相对、不含 ``..``（kubelet 会归一化，能覆盖父目录）；
+            - 容器路径必须**严格在** ``/workspace/.team`` 之下（等于根会把遮罩卷本身
+              覆盖掉，后续子挂载要在 ro 源里建目录，必然 read-only file system）。
+            """
+            from app.services.ai.runtime.agentscope.team_mounts import (
+                TEAM_MOUNT_CONTAINER_ROOT,
+                TEAM_PVC_SUBPATH_ROOT,
+            )
+
+            cleaned: list[tuple[str, str]] = []
+            for raw in specs or []:
+                try:
+                    sub_path, mount_path = raw
+                except (TypeError, ValueError):
+                    continue
+                sub = str(sub_path or "").strip().strip("/")
+                mount = str(mount_path or "").strip().rstrip("/")
+                if not sub or not mount:
+                    continue
+                sub_parts = sub.split("/")
+                if ".." in sub_parts or ".." in mount.split("/"):
+                    continue
+                if any(not part for part in sub_parts):
+                    # `team//alpha` 这类空段会被 kubelet 归一化，语义不可预期。
+                    continue
+                if sub_parts[0] != TEAM_PVC_SUBPATH_ROOT or len(sub_parts) < 2:
+                    # `team` 单段就是 data/team 总根；`agent_workspaces/x` 之类更是跨租户。
+                    continue
+                if not mount.startswith(TEAM_MOUNT_CONTAINER_ROOT + "/"):
+                    # 严格子路径：`mount == /workspace/.team` 会把遮罩卷顶掉。
+                    continue
+                cleaned.append((sub, mount))
+            cleaned.sort(key=lambda item: (item[1], item[0]))
+            return cleaned
+
+        def _expected_team_mount_labels(self) -> dict[str, str]:
+            """当前 Pod 期望的团队挂载标签；零团队挂载时为空（保持历史 Pod 形态）。"""
+            if not self._nanzi_team_mount_identity:
+                return {}
+            return {K8S_TEAM_MOUNT_HASH_LABEL: self._nanzi_team_mount_identity}
 
         def _expected_skills_mount_labels(self) -> dict[str, str]:
             """生成当前 Pod 期望的技能挂载签名标签（供创建时写入与复连前核对）。"""
@@ -566,8 +688,15 @@ def build_k8s_workspace_with_nanzi_adapter(
             先重试一次，仍失败就 fail-closed 抛不可用。否则基类会把 Running Pod 直接
             复连，而主服务重启后进程内 inode 记录已丢——挂旧目录的 Pod 会被当成最新，
             随后当前指纹被写进内存，从此永不自愈。
+
+            核对的不只是技能标签，还包含团队挂载签名（``nanzi.ai/team-mount-hash``）：
+            「撤权 = 换 Pod」靠的就是这里——现存 Pod 带团队标签而当前期望没有时，
+            同样是失配，必须删旧重建，否则用户失去授权后沙箱里仍看得见旧团队目录。
             """
-            expected = self._expected_skills_mount_labels()
+            expected = {
+                **self._expected_skills_mount_labels(),
+                **self._expected_team_mount_labels(),
+            }
             try:
                 pod = await self._v1.read_namespaced_pod(
                     self._pod_name,
@@ -611,20 +740,27 @@ def build_k8s_workspace_with_nanzi_adapter(
                 existing_labels = (
                     getattr(metadata, "labels", None) if metadata is not None else None
                 ) or {}
-                if (
-                    existing_labels.get(K8S_SKILLS_MOUNT_MODE_LABEL)
-                    != expected[K8S_SKILLS_MOUNT_MODE_LABEL]
-                    or existing_labels.get(K8S_SKILLS_MOUNT_HASH_LABEL)
-                    != expected[K8S_SKILLS_MOUNT_HASH_LABEL]
-                ):
+                mismatch = any(
+                    existing_labels.get(key) != value
+                    for key, value in expected.items()
+                ) or (
+                    # 撤权场景：现存 Pod 挂着团队目录，而当前期望零挂载。
+                    # 只比「期望的键」会漏掉这一类，于是老 Pod 带着已失效的
+                    # 团队 subPath 被永久复用（用户已失去授权，沙箱里还看得见）。
+                    K8S_TEAM_MOUNT_HASH_LABEL in existing_labels
+                    and K8S_TEAM_MOUNT_HASH_LABEL not in expected
+                )
+                if mismatch:
                     logger.info(
-                        "[k8s_workspace] Existing pod %r skills mount mismatch "
-                        "(got mode=%r hash=%r, want mode=%r hash=%r); recreating",
+                        "[k8s_workspace] Existing pod %r mount identity mismatch "
+                        "(got mode=%r hash=%r team=%r, want mode=%r hash=%r team=%r); recreating",
                         self._pod_name,
                         existing_labels.get(K8S_SKILLS_MOUNT_MODE_LABEL),
                         existing_labels.get(K8S_SKILLS_MOUNT_HASH_LABEL),
+                        existing_labels.get(K8S_TEAM_MOUNT_HASH_LABEL),
                         expected[K8S_SKILLS_MOUNT_MODE_LABEL],
                         expected[K8S_SKILLS_MOUNT_HASH_LABEL],
+                        expected.get(K8S_TEAM_MOUNT_HASH_LABEL),
                     )
                     try:
                         await self._v1.delete_namespaced_pod(
@@ -693,6 +829,7 @@ def build_k8s_workspace_with_nanzi_adapter(
                     if meta is not None:
                         labels = dict(getattr(meta, "labels", None) or {})
                         labels.update(self._expected_skills_mount_labels())
+                        labels.update(self._expected_team_mount_labels())
                         meta.labels = labels
                     return await original_create(*args, **kwargs)
 
@@ -724,6 +861,10 @@ def build_k8s_workspace_with_nanzi_adapter(
                 candidate_roots,
                 self._nanzi_skills_layout,
                 create_sandbox_skills_dir=not self._nanzi_direct_mount_public_skills,
+            )
+            # 团队挂载的 subPath 同样必须先在 PVC 内物理存在（见 _ensure_local_team_subpaths）。
+            _ensure_local_team_subpaths(
+                [sub_path for sub_path, _mount in self._nanzi_team_mount_specs]
             )
 
             from kubernetes_asyncio import client as k8s_client
@@ -827,6 +968,35 @@ def build_k8s_workspace_with_nanzi_adapter(
                     ),
                 )
 
+            if self._nanzi_team_mount_specs:
+                # 一条 emptyDir 遮住整个团队根：kubelet 建子挂载点目录时不会写回
+                # 用户工作区（否则 PVC 的 ``agent_workspaces/<user>/.team`` 会攒下空壳）。
+                # 必须带 size_limit：遮罩根对容器来说是可写的，不可信代码能往里灌数据
+                # （见 TEAM_VIEW_EMPTYDIR_SIZE_LIMIT 的说明）。
+                volume_mounts.append(
+                    k8s_client.V1VolumeMount(
+                        name="team-view",
+                        mount_path=TEAM_MOUNT_CONTAINER_ROOT,
+                    )
+                )
+                volumes.append(
+                    k8s_client.V1Volume(
+                        name="team-view",
+                        empty_dir=k8s_client.V1EmptyDirVolumeSource(
+                            size_limit=TEAM_VIEW_EMPTYDIR_SIZE_LIMIT
+                        ),
+                    )
+                )
+                for sub_path, mount_path in self._nanzi_team_mount_specs:
+                    volume_mounts.append(
+                        k8s_client.V1VolumeMount(
+                            name="shared-data",
+                            mount_path=mount_path,
+                            sub_path=sub_path,
+                            read_only=True,
+                        )
+                    )
+
             container = k8s_client.V1Container(
                 name="workspace",
                 image=self._image,
@@ -875,6 +1045,7 @@ def build_k8s_workspace_with_nanzi_adapter(
                         "agentscope.workspace": "true",
                         "agentscope.workspace.id": self.workspace_id,
                         **self._expected_skills_mount_labels(),
+                        **self._expected_team_mount_labels(),
                     },
                 ),
                 spec=k8s_client.V1PodSpec(**spec_kwargs),
@@ -923,6 +1094,10 @@ def build_k8s_workspace_with_nanzi_adapter(
         public_skill_ids=public_skill_ids,
         public_skills_subpath=public_skills_subpath,
         public_skills_identity=public_skills_identity,
+        # 团队挂载规格必须转交到实例：漏传会让 Pod 拿不到 subPath，令牌按计划带了
+        # ``-t<hash>`` 却挂不上任何团队目录（令牌说 A、挂载给 B）。
+        team_mount_specs=team_mount_specs,
+        team_mount_identity=team_mount_identity,
         **kwargs,
     )
 

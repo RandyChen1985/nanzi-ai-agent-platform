@@ -188,8 +188,8 @@ class AgentServicePrompts:
         "- **整目录进团队空间**：要把整个交付目录（代码项目、整套资料）搬进团队共享目录时，"
         "用 copy_to_team_space（目标目录需要写权限，调用前会请用户确认）。它只复制不移动、逐子路径复验写权限、"
         "点开头目录（含 .git）与软链会被跳过——所以复制进去的是**工作树快照**，不是可 clone 的仓库（要在团队里维护 Git 仓库请用 Git 服务）。"
-        "另注意**沙箱 Bash 里的团队目录是只读视图**（`/workspace/.team/<space_id>/…`，仅 Docker 沙箱）：可以在里面 grep/python 读，"
-        "但写一定失败（内核只读），`git clone` / `cp` 到那里也不会成功——要整目录进团队，先在可写区（如 `/workspace/projects/…`）准备好再调用 copy_to_team_space。"
+        "另注意**沙箱 Bash 里的团队目录是只读视图**（`/workspace/.team/<space_id>/…`，Docker 与 K8s 沙箱）：可以在里面 grep/python 读，"
+        "但**写入不会进团队空间**（授权前缀是只读挂载，写进去直接失败；遮罩形态的空间根落在沙箱私有的临时层，容器销毁即消失），`git clone` / `cp` 到那里同样白做——要整目录进团队，先在可写区（如 `/workspace/projects/…`）准备好再调用 copy_to_team_space。"
     )
 
     _PLATFORM_DIRECTORY_CATALOG_RULE = "- 路径、权限或 Docker/宿主机映射不确定时，**调用 list_accessible_directories**（平台内置、始终可用）获取可访问目录和路径映射。"
