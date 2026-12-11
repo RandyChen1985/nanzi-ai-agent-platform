@@ -1,8 +1,9 @@
-# 团队空间只读挂载进沙箱（P1：Docker）
+# 团队空间只读挂载进沙箱（P1：Docker / P2：K8s）
 
-- 状态：P1 已实现（Docker），待实机验收；P2（K8s）未开始
+- 状态：P1 已实现（Docker）；P2 已实现（K8s，subPath 形态），待集群实机验收
 - 关联规格：[`2026-12-04-team-shared-workspace-design.md`](./2026-12-04-team-shared-workspace-design.md) §14
 - 关联代码：`app/services/ai/runtime/agentscope/{workspace,team_mounts,k8s_workspace}.py`
+- P2 实施计划：[`2026-12-11-team-mount-k8s-p2.md`](../plans/2026-12-11-team-mount-k8s-p2.md)
 
 ## 1. 背景与目标
 
@@ -234,3 +235,74 @@ bind:   <data>/team/<slug>/<rel_prefix> → /workspace/.team/<space_id>/<rel_pre
 | Minor | 名字解析不出时先跑了一次技能发现（兜底段顺序） | **已修**：先取令牌，解析不出直接放行 |
 | Minor | `HOST_DATA_DIR` 配了但路径既不在 `/app/data` 也不在其下时，宿主 daemon 静默建空目录 | **已修**：`_resolve_docker_host_data_path` 对该情形打一次性 WARN（每个路径一条） |
 | Minor | 映射表刷新时机、`store_team_mount_plan` 注释契约、总 bind 数上限、只读入口措辞 | **未修**（窗口窄/影响小，记为待办；文档已如实标注） |
+
+## 14. P2 实施记录（K8s）
+
+P1 把「ACL → 挂载计划 → 签名 → 身份令牌 → 路径映射 → 撤权核对 → 提示词」全部做成了策略无关层，
+P2 只补「同一份计划在 K8s 上怎么表达」。改动面：`team_mounts.py`（PVC 相对路径）、
+`workspace.py`（展开逻辑注入 + 两条链路接线）、`k8s_workspace.py`（Pod spec）。
+
+1. **形态**：一条 emptyDir 遮罩 `/workspace/.team` + 每个可读前缀一条 `shared-data`
+   只读 `subPath` volumeMount。Docker 的「每个遮罩空间一条 tmpfs」在 K8s 上不需要——
+   一条 emptyDir 同时解决「成员空间根遮罩」与「挂载点目录不写回用户工作区（PVC 上不留空壳）」。
+2. **展开逻辑复用**：`_resolve_team_readonly_specs(plan, source_for=...)`，Docker 传默认
+   （服务侧绝对路径，后续再翻宿主路径），K8s 传 `lambda entry, rel: entry.pvc_subpath_for(rel)`。
+   **存在性判断、子目录枚举、realpath containment 仍然全部基于服务侧路径**——K8s 侧能这么做
+   的前提正是「后端 pod 挂着同一个共享 PVC」，服务侧路径与 PVC 内路径一一对应。
+3. **预创建**：`_ensure_local_team_subpaths()` 在 `get_data_base_dir()`（PVC 挂载点）下
+   `makedirs` 每条 subPath。best-effort，与 `ensure_k8s_public_data_subdirs` 同一假设；
+   失败只 WARN（远端卷无法预判，宁可让 kubelet 报真实错误）。
+4. **独立空卷降级**：`_k8s_shared_pvc_available_for_team()` 在**算身份令牌之前**判定，
+   不可用（`sandbox_k8s_existing_pvc=none` 或探测失败）时把计划置空 → Pod 名不带 `-t<hash>`、
+   也不挂载。顺序写反会得到「Pod 名宣称挂了团队目录、容器里一个都没有」的幽灵沙箱，且因签名
+   固定会被反复复用（单测用变异验证钉住了这个顺序）。
+5. **复连核对**：Pod 标签新增 `nanzi.ai/team-mount-hash`（仅可观测 + 复连前核对，主闸仍是
+   Pod 名里的签名）。`_ensure_pod` 的失配判定除「期望的每个键都相等」外，还覆盖「现存 Pod 带
+   团队标签、当前期望零挂载」——否则撤权后老 Pod 会带着已失效的 subPath 被永久复用。
+6. **实施补充（计划里漏掉的坑）**：`build_k8s_workspace_with_nanzi_adapter` 末尾
+   `return _NanZiK8sWorkspace(...)` 必须**显式转发** `team_mount_specs` / `team_mount_identity`；
+   漏了会被 `**kwargs` 吞掉，Pod 既无挂载也无标签，而调用方的令牌仍带签名。
+7. **已知取舍**（与 P1 一致，非新增）：遮罩形态下空间根散文件在 Bash 里看不到（用宿主 Read）；
+   一级子目录增删不改签名，要等下次换台才可见。`/workspace/.team` 的 emptyDir 遮罩本身
+   **不会**写回用户工作区；但 kubelet 创建该挂载点目录时，父路径 `/workspace` 已经挂在 PVC 的
+   `agent_workspaces/<user>` 上，因此仍可能留下一个点开头空壳（与 Docker 同现象，不可见、
+   无害，不主动清理；集群验收时确认一次即可）。
+
+## 15. P2 第二轮评审（并发/生命周期 + 安全/集群语义）
+
+两名独立评审（并发与生命周期视角、安全与 Kubernetes 语义视角）提的问题与处理：
+
+| 级别 | 问题 | 处理 |
+| --- | --- | --- |
+| Critical | **降级只改了取用侧**：`_acquire_k8s_workspace` 把计划降级为空、Pod 名不带 `-t`，但期望侧（会话缓存过期核对 / `_expected_team_signature` / 目录清单 `paths.bash`）仍按非空计划算 → 每轮判失配、每轮重建 Pod，终端永久被拒，模型拿到打不开的 `/workspace/.team/<sid>` | **已修**：新增进程内能力结论 `k8s_team_mounts_capability_sync()`（带 60s TTL，`None` 一律按「判不了」不降级），由 `_k8s_shared_pvc_available_for_team()` 写入；三处同步消费方（`_expected_team_signature`、`get_local_workspace` 顶层计划、目录清单 `paths.bash`）在 `False` 时对齐成空；`_build_pair` 在单飞内先探测再定计划 |
+| Critical | `team-view` emptyDir 无 `size_limit`（Docker 侧 tmpfs 有 `size=4m`）：遮罩根对容器可写，一条 `dd` 写满节点 ephemeral storage，同节点 Pod 吃 DiskPressure | **已修**：`TEAM_VIEW_EMPTYDIR_SIZE_LIMIT = "4Mi"`，Pod spec 断言钉住 |
+| Important | subPath 预创建失败（PVC 缺目录 / 后端与沙箱不同源）会让 Pod 卡 `ContainerCreating` 直到超时，签名不变 → 每次取用撞同一台起不来的 Pod | **已修（第三轮重构后）**：带团队规格启动失败时 `_policy_k8s_workspace` 抛 `K8sTeamMountDegraded`，由**拥有 cache_key 的** `_acquire_k8s_workspace` 记熔断并用空计划重建（cache_key 与 Pod 名一起去签名），close 改到 `except BaseException`；熔断按 `(user_key, signature)` 记 10 分钟（`_K8S_TEAM_MOUNT_FAILURES`），只影响该用户 |
+| Important | 共享 PVC 探测失败被负缓存 300s → 一次 RBAC/网络抖动会让所有团队用户令牌翻一轮 | **已修**：`detect_platform_data_pvc` 只在**成功**或**明确判定没有 PVC** 时写缓存，异常时沿用上次成功值 |
+| Important | `_sanitize_team_mount_specs` 自称最后一道护栏，却不校验 `team/` 前缀，也不阻止挂到团队根本身（`team` 单段 = 总根，违反不变量 3；`mount == /workspace/.team` 会顶掉遮罩） | **已修**：`sub` 必须以 `team/` 开头且 ≥2 段，`mount` 必须是团队根下的严格子路径；补负例单测 |
+| Important | 展开为空但签名不变：K8s 侧「PVC 与后端不同源 / 子目录枚举失败」都会触发，形成「令牌说挂 N 条、Pod 里 0 条」的稳定错配 | **已修**：展开抛 `ValueError` 时按 §8 跳过该条（不再打断建 Pod）；「整根」条目全部展开失败时记一次熔断，让下一轮期望侧对齐成空（遮罩形态的空空间不熔断，那是合法场景） |
+| Important | 跨前缀软链仍可读（`team/<slug>/public -> ../secret`）：containment 基准是**空间根**，只保证不跨空间、不保证不跨前缀（继承 P1，非本轮引入） | **记录为已知边界**（见 §2 不变量 2 的注记）；修它要把基准改成「该条目授权前缀」，会改变既有挂载集合，留待 P3 与「会话级 opt-in」一起做 |
+| Minor | 逐出 reason 的三元写反（技能令牌相同反而报 `skill snapshot stale`） | **已修**（P1 遗留） |
+| Minor | `pvc_subpath_for` 抛的 `ValueError` 未被兜住，一条坏前缀会让整台沙箱创建失败 | **已修**（见上） |
+| Minor | `_ensure_local_team_subpaths` 只捕 `OSError`（含 NUL 的路径抛 `ValueError`） | **已修**：放宽到 `(OSError, ValueError)` |
+| Minor | `_ensure_pod` 复连日志写 `skills mount mismatch`，团队失配时会误导 | **已修**：改 `mount identity mismatch` |
+| Minor | `_sanitize_team_mount_specs` 里冗余 re-import、契约测试用精确计数 `== 3` | 部分处理：冗余 import 删除；计数断言保留（同文件已有结构化断言兜底），记为待办 |
+| Minor | 展开后条目上限实际是 32×64=2048（`TEAM_MOUNT_MAX_ENTRIES` 只约束 plan 条目） | **未修**，记为待办（K8s 还受 Pod 对象体积与启动耗时约束，需与 Docker 统一加全局上限） |
+| Minor | 后端 WARN/错误信息里可能带 slug（Pod 创建失败会回显 subPath） | **未修**，记为待办（仅用户自己有权访问的空间，且不回显他人空间） |
+
+## 16. P2 第三轮评审（针对第二轮修复本身）
+
+第二轮修复引入了新的全局状态（能力标志、熔断表）与「就地重试」逻辑，第三轮独立评审专审这部分：
+
+| 级别 | 问题 | 处理 |
+| --- | --- | --- |
+| Critical | 就地重试时把 `workspace_id` 改回**带签名**，造出「Pod 名说挂了、容器里零挂载」的幽灵 Pod：熔断到期（10 min）到空闲回收（约 18 min）之间有 ~8 分钟窗口，它会被**稳定复用**，且标签/名字/缓存键三者自洽，没有任何核对能发现 | **已修**：责任上移。`_policy_k8s_workspace` 只抛 `K8sTeamMountDegraded`（并已 close 失败对象），`_acquire_k8s_workspace` 捕获后记熔断、用空计划**重算 cache_key / workspace_id / 新锁**再建一次——令牌与挂载在同一个函数里一起降级，不再有半改状态 |
+| Important | PVC 探测失败与「平台确实没挂 PVC」没区分：`_read_own_pvc_claim` 把所有异常都 `return None`，`detect_platform_data_pvc` 的失败分支进不去 → 一次 RBAC 抖动被当成结论缓存 300s，期间所有团队用户令牌翻一轮、Pod 重建一次，300s 后又翻回来 | **已修**：读 Pod 失败改为抛 `RuntimeError`，探测缓存只在「成功」或「明确无 PVC」时写入，失败沿用上次成功值 |
+| Important | 能力标志 TTL（60s）短于底层 PVC 探测缓存（300s）→ 必然出现「能力结论已过期（判不了、不降级）而现役 Pod 无 `-t`」的窗口，表现为每轮判过期 | **已修**：TTL 对齐 300s |
+| Important | 只读入口的「精确找期望 Pod」漏了团队签名（状态两处、终端 exec 一处）→ 带 `-t<hash>` 的 Pod 永远探不到，状态报「未启动」、终端把用户引去查技能集合 | **已修**：三处都拼 `_expected_team_signature(user_info, policy)` |
+| Important | 熔断只覆盖 `Exception`：外层 `asyncio.wait_for` 超时抛 `CancelledError` 时，close / 熔断 / 重试全部跳过 → 卡住的 Pod 留集群、下一轮重复等 2 分钟 | **已修**：`except BaseException`（先 close，再按团队规格抛降级异常）。**未修**：把 120s 等待缩短为「读 Pod events 命中 `MountVolume.SetUp failed` 立即失败」——记为待办 |
+| Important | 展开为空时只记熔断、没清 `team_plan`：对象上挂着非空计划，同轮内文件工具能读到团队文件、Bash 却看不到同一路径 | **已修**：改为抛 `K8sTeamMountDegraded`，由上层按空计划重建（与 Critical 同解） |
+| Important | 熔断键依赖「多处重算的签名完全一致」；多 worker/多副本各存一份进程内表 | **记录为已知边界**：miss 即放行（fail-open），但最坏退化成「重建一次」而非错误数据；中期把能力与熔断移 Redis |
+| Minor | sanitizer 没拒空段（`team//alpha`）、`_ensure_local_team_subpaths` 文案「4MB tmpfs」不覆盖 K8s 的 4Mi emptyDir | **已修** |
+| Minor | 源码级契约测试用精确计数（`== 3`），加一个合法调用点就变红 | **已修**：改 `>=`，真正的接线由按实参文本的结构化断言承担 |
+| Minor | `_sandbox_user_key_from_user_info` 是第二套 user_key 派生（`user_info` 有无 `user_name` 会派生出两个键） | **未修**（当前各链路来源一致），记为待办 |
+| Minor | `_build_pair` 里即使计划为空也探测一次 PVC；`detect_platform_data_pvc` 无并发去重 | **未修**（成本一次 Redis 读），记为待办 |
