@@ -40,11 +40,17 @@
     <div v-else-if="isInlinePreview" class="relative flex h-screen flex-col">
       <!-- 顶部单行条：品牌 / 文件名 / 元信息 / 下载 / 收起 / 更多；可折叠成浮层 -->
       <div
-        class="shrink-0 overflow-hidden bg-white transition-all duration-200"
+        class="shrink-0 bg-white transition-all duration-200"
         :class="
           headerFolded
-            ? 'max-h-0 border-b border-transparent opacity-0'
-            : 'max-h-[52px] border-b border-gray-200 opacity-100'
+            ? 'max-h-0 overflow-hidden border-b border-transparent opacity-0'
+            : [
+                'max-h-[52px] border-b border-gray-200 opacity-100',
+                // 「更多 ⋮」下拉是顶栏内部的 absolute top-full，展开态若继续 overflow-hidden
+                // 就会被 max-h-[52px] 裁掉，只剩上边缘一条（用户截图反馈）。菜单打开期间放行
+                // 溢出并提层，其余时间仍裁切，避免折叠/展开的高度过渡把内容漏到预览区上。
+                menuOpen ? 'relative z-40 overflow-visible' : 'overflow-hidden',
+              ]
         "
       >
         <div class="flex h-[52px] items-center gap-2.5 px-3">

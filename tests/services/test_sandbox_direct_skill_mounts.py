@@ -2078,3 +2078,68 @@ async def test_docker_extra_labels_cannot_override_framework_labels(tmp_path):
     assert labels["agentscope.workspace"] == "true"
     assert labels["agentscope.workspace.id"] == "alice__1"
     assert labels["custom.label"] == "ok"
+
+
+def _iter_acquire_k8s_call_args(code: str) -> list[str]:
+    """取出每一处 ``_acquire_k8s_workspace(`` **调用**的实参文本（跳过函数定义）。"""
+    calls: list[str] = []
+    marker = "_acquire_k8s_workspace("
+    cursor = 0
+    while True:
+        idx = code.find(marker, cursor)
+        if idx < 0:
+            break
+        cursor = idx + len(marker)
+        # 定义处形如 ``async def _acquire_k8s_workspace(``，不是调用点
+        if code[max(0, idx - 12):idx].rstrip().endswith("def"):
+            continue
+        depth = 1
+        end = cursor
+        while end < len(code) and depth:
+            if code[end] == "(":
+                depth += 1
+            elif code[end] == ")":
+                depth -= 1
+            end += 1
+        calls.append(code[cursor:end - 1])
+    return calls
+
+
+def test_team_plan_wired_for_both_sandbox_policies():
+    """接线契约：Docker 与 K8s 两条链路都必须能拿到团队挂载计划。
+
+    只放开 Docker 会让 K8s 沙箱永远零团队挂载（P1 的已知边界）；这里用源码级断言
+    钉住三处策略条件与两处 ``_acquire_k8s_workspace`` 调用点，防止重构把 K8s 落回去。
+    """
+    from pathlib import Path
+
+    src = (
+        Path(__file__).resolve().parents[2]
+        / "app/services/ai/runtime/agentscope/workspace.py"
+    ).read_text(encoding="utf-8")
+
+    assert src.count("policy in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S)") >= 2
+    # 定义 1 次 + 调用 ≥2 次（lazy proxy、主构建，以及降级重试的递归调用）。
+    # 用 >= 而不是 ==：新增一个合法调用点不该让契约测试变红，真正的接线由下面
+    # 按实参文本做的结构化断言负责。
+    assert src.count("_acquire_k8s_workspace(") >= 3
+    assert src.count("team_mounts=self._team_mounts") >= 1
+    assert src.count("team_mounts=plan") >= 2
+
+    # 上面四条计数断言在动手前**已经**成立（`team_mounts=plan` 命中的是惰性代理构造
+    # 与 Docker 取用两处），单靠计数抓不住「K8s 取用漏传计划」。下面两条结构化断言
+    # 才是本任务真正的契约：
+    # 1) 两处 `_acquire_k8s_workspace` **调用**都必须显式传 `team_mounts=`：漏传时
+    #    Pod 里零团队挂载、令牌却按计划算，正是「令牌说 A、挂载给 B」的幽灵沙箱。
+    k8s_calls = _iter_acquire_k8s_call_args(src)
+    # ≥2：lazy proxy + 主构建（降级重试会再递归一次，同样必须带 team_mounts=）
+    assert len(k8s_calls) >= 2, k8s_calls
+    for call_args in k8s_calls:
+        assert "team_mounts=" in call_args, call_args
+    # 2) `is_already_alive` 的 K8s 分支既要按签名算缓存键，也要按签名核对技能快照：
+    #    只在一边加签名，撤权后仍会命中旧 Pod 并原地复用。
+    branch_start = src.index("elif policy == SANDBOX_POLICY_K8S:")
+    branch_end = src.index("if lazy_sandbox and not is_already_alive:", branch_start)
+    k8s_alive_branch = src[branch_start:branch_end]
+    assert "plan.signature" in k8s_alive_branch, k8s_alive_branch
+    assert "team_signature=plan.signature" in k8s_alive_branch, k8s_alive_branch
