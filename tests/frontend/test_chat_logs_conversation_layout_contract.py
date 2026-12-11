@@ -61,7 +61,7 @@ def test_turn_meta_is_a_centered_divider_and_existing_controls_survive():
 
     # 居中分隔带：两条 h-px 夹住「第 N 轮 · 时间 · 状态 · 耗时」
     assert src.count('<span class="h-px flex-1 bg-gray-100" aria-hidden="true"></span>') == 2
-    assert "第 {{ Number(index) + 1 }} 轮" in src
+    assert "第 {{ turnNumberLabel(Number(index)) }} 轮" in src
     assert "formatDurationMs(turn.execution_time_ms)" in src
     # 轮次之间不再额外加 border-b（分隔带已经承担视觉分隔）
     assert 'class="scroll-mt-4 pb-6 border-b border-gray-100 last:border-b-0 transition-colors"' not in src

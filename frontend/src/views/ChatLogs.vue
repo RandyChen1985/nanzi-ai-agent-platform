@@ -577,11 +577,23 @@ type ConversationTurn = AgentExecutionHistory & {
   userQuestionText?: string
 }
 const conversationTurns = ref<ConversationTurn[]>([])
-/** 该会话的总轮数（后端 total）。详情一次只取最近 100 轮，需要据此提示用户。 */
+/** 该会话的总轮数（后端 total）。详情首屏只取最近 100 轮，更早的按需补拉。 */
 const turnsTotal = ref(0)
 const turnsLoading = ref(false)
+/** 「加载更早的轮次」进行中。与首屏 turnsLoading 分开：切换会话时首屏请求会作废旧补拉。 */
+const loadingOlderTurns = ref(false)
 const selectedTraceId = ref<string | null>(null)
 let turnsRequestVersion = 0
+/** 会话详情单页轮次上限：首屏只取最近这么多轮，其余由「加载更早的轮次」补齐。 */
+const CHAT_TURNS_PAGE_SIZE = 100
+/**
+ * 单次点击最多补拉几页。
+ *
+ * 每轮都是一整段 AI 回复（`MessageRenderer` 全量渲染），一次补到上千轮会把详情区
+ * 同时渲染的回复数量翻十倍——那正是当初只取 100 轮的顾虑。缺几十轮（107 轮这种
+ * 最常见的情况）仍是一次点击补完；缺口更大时按钮会继续显示剩余量，再点一次。
+ */
+const MAX_OLDER_PAGES_PER_CLICK = 3
 
 const selectedLog = computed(
   () => logs.value.find((l) => l.id === selectedId.value) || null,
@@ -603,6 +615,20 @@ const activeTurnIndex = computed(() => {
   }
   return conversationTurns.value.length - 1
 })
+
+/**
+ * 已载入轮次是「最近 N 轮」时，数组首项对应的真实轮次号 = 偏移 + 1。
+ *
+ * 会话超过 100 轮时详情首屏只载入最近 100 轮；若仍按下标从 1 编号，真实第 8~107 轮
+ * 会被标成「第 1~100 轮」——审计场景按轮次号对账会整体错位，比少显示几轮更隐蔽。
+ */
+const turnsIndexOffset = computed(() =>
+  Math.max(0, turnsTotal.value - conversationTurns.value.length),
+)
+/** 尚未载入的更早轮次数；> 0 说明列表顶部缺了这一段。 */
+const hasOlderTurns = computed(() => turnsIndexOffset.value > 0)
+/** 数组下标 → 真实轮次号（1 起）。模板里所有「第 N 轮」都走这里，避免再出现按下标编号。 */
+const turnNumberLabel = (index: number) => index + turnsIndexOffset.value + 1
 
 const selectedSessionParsedQuery = computed(() => {
   const firstTurn = conversationTurns.value[0]
@@ -1198,26 +1224,41 @@ const formatStepTime = (iso?: string) => {
   })
 }
 
+/**
+ * 拉取某会话的一页轮次。
+ *
+ * 后端按 `id desc` 排序，因此 `page=1` 是**最近**的一页；要更早的轮次得继续翻页。
+ * 详情首屏与「加载更早的轮次」、导出全量共用这一个入口，保证三处的
+ * `page_size` / `user_key` 口径不会各写一份（曾经只有导出翻页，详情写死 page 1，
+ * 于是同一个会话「导出拿得到 107 轮、查看只给 100 轮」）。
+ */
+const fetchConversationTurnsPage = async (conversationId: string, page: number) => {
+  const res = await historyApi.value({
+    conversation_id: conversationId,
+    user_key: isUserSessionView.value ? activeUser.value?.user_key || undefined : undefined,
+    page,
+    page_size: CHAT_TURNS_PAGE_SIZE,
+  })
+  const data = res.data.data
+  return {
+    items: (data.items || []) as AgentExecutionHistory[],
+    /** 后端未返回 total 时为 null，由调用方按本页条数兜底 */
+    total: data.total == null ? null : Number(data.total),
+  }
+}
+
 const fetchAllTurnsForExport = async (log: AgentExecutionHistory) => {
   const conversationId = log.conversation_id?.trim()
   if (!conversationId) {
     return [log]
   }
-  const batchPageSize = 100
   let batchPage = 1
   const collected: AgentExecutionHistory[] = []
-  let batchTotal = 0
   do {
-    const res = await historyApi.value({
-      conversation_id: conversationId,
-      user_key: isUserSessionView.value ? activeUser.value?.user_key || undefined : undefined,
-      page: batchPage,
-      page_size: batchPageSize,
-    })
-    const batch = res.data.data.items || []
-    batchTotal = res.data.data.total ?? batch.length
+    const { items: batch, total } = await fetchConversationTurnsPage(conversationId, batchPage)
+    const batchTotal = total ?? collected.length + batch.length
     collected.push(...batch)
-    if (collected.length >= batchTotal || batch.length < batchPageSize) break
+    if (collected.length >= batchTotal || batch.length < CHAT_TURNS_PAGE_SIZE) break
     batchPage += 1
   } while (batchPage <= 50)
 
@@ -1303,7 +1344,9 @@ const setConversationTurns = (turns: ConversationTurn[]) => {
 
 const loadConversationTurns = async (log: AgentExecutionHistory | null) => {
   const reqVer = ++turnsRequestVersion
+  loadingOlderTurns.value = false
   if (!log) {
+    turnsTotal.value = 0
     conversationTurns.value = []
     selectedTraceId.value = null
     traceDetail.value = null
@@ -1312,6 +1355,8 @@ const loadConversationTurns = async (log: AgentExecutionHistory | null) => {
 
   // 单调用模式或无 conversation_id，直接作为单轮展示
   if (viewMode.value === 'turn' || !log.conversation_id?.trim()) {
+    // 单轮展示必须把总数归零：留着上一会话的 total 会让轮次编号偏移出「第 107 轮」。
+    turnsTotal.value = 0
     setConversationTurns([log])
     selectedTraceId.value = log.trace_id
     void loadTrace(log.trace_id)
@@ -1320,15 +1365,14 @@ const loadConversationTurns = async (log: AgentExecutionHistory | null) => {
 
   turnsLoading.value = true
   try {
-    const res = await historyApi.value({
-      conversation_id: log.conversation_id.trim(),
-      user_key: isUserSessionView.value ? activeUser.value?.user_key || undefined : undefined,
-      page: 1,
-      page_size: 100,
-    })
+    // 首屏只取最近 CHAT_TURNS_PAGE_SIZE 轮：会话动辄上百轮，一次拉全会让详情
+    // 首屏变慢（每轮都带 process_timeline）。更早的轮次由 loadOlderTurns 按需补拉。
+    const { items, total } = await fetchConversationTurnsPage(
+      log.conversation_id.trim(),
+      1,
+    )
     if (reqVer !== turnsRequestVersion) return
-    const items = res.data.data.items || []
-    turnsTotal.value = res.data.data.total ?? items.length
+    turnsTotal.value = total ?? items.length
     if (items.length > 0) {
       items.sort(
         (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
@@ -1344,6 +1388,8 @@ const loadConversationTurns = async (log: AgentExecutionHistory | null) => {
         void loadTrace(log.trace_id)
       }
     } else {
+      // 后端说没有轮次（或只剩这一行）：同样归零 total，避免编号偏移沿用上一会话
+      turnsTotal.value = 0
       setConversationTurns([log])
       selectedTraceId.value = log.trace_id
       void loadTrace(log.trace_id)
@@ -1351,12 +1397,62 @@ const loadConversationTurns = async (log: AgentExecutionHistory | null) => {
   } catch (e) {
     if (reqVer !== turnsRequestVersion) return
     console.error('Failed to load conversation turns', e)
+    // 退化成单轮展示：总数必须归零，否则残留的上一会话 total 会让这一轮显示成「第 107 轮」
+    turnsTotal.value = 0
     setConversationTurns([log])
     selectedTraceId.value = log.trace_id
     void loadTrace(log.trace_id)
   } finally {
     if (reqVer === turnsRequestVersion) {
       turnsLoading.value = false
+    }
+  }
+}
+
+/**
+ * 补拉更早的轮次（首屏只载入最近 100 轮，超出部分由此补齐）。
+ *
+ * 后端按 `id desc` 分页，首屏拿的是 page 1，因此从 `已载入条数 / 页大小 + 1` 接着翻。
+ * 期间会话若继续追加轮次，分页窗口会整体下移、与已载入部分重叠——按 id/trace_id
+ * 去重即可，重复拉到的行直接丢掉。
+ */
+const loadOlderTurns = async () => {
+  const conversationId = selectedLog.value?.conversation_id?.trim()
+  if (!conversationId || !hasOlderTurns.value) return
+  if (loadingOlderTurns.value || turnsLoading.value) return
+  const reqVer = turnsRequestVersion
+  loadingOlderTurns.value = true
+  try {
+    const total = turnsTotal.value
+    const merged = [...conversationTurns.value]
+    const seen = new Set(merged.map((turn) => String(turn.id ?? turn.trace_id ?? '')))
+    let page = Math.floor(merged.length / CHAT_TURNS_PAGE_SIZE) + 1
+    const lastPage = Math.ceil(total / CHAT_TURNS_PAGE_SIZE)
+    // 单次点击最多补 MAX_OLDER_PAGES_PER_CLICK 页，剩余缺口留给下一次点击
+    const pageLimit = Math.min(lastPage, page + MAX_OLDER_PAGES_PER_CLICK - 1)
+    while (merged.length < total && page <= pageLimit) {
+      const { items } = await fetchConversationTurnsPage(conversationId, page)
+      // 拉取途中切换了会话：丢弃这批结果，且不要把新会话的 loading 关掉
+      if (reqVer !== turnsRequestVersion) return
+      if (!items.length) break
+      for (const item of items) {
+        const key = String(item.id ?? item.trace_id ?? '')
+        if (seen.has(key)) continue
+        seen.add(key)
+        merged.push(item as ConversationTurn)
+      }
+      page += 1
+    }
+    merged.sort(
+      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
+    )
+    setConversationTurns(merged)
+  } catch (e) {
+    console.error('Failed to load older conversation turns', e)
+    showToast('加载更早的轮次失败', 'error')
+  } finally {
+    if (reqVer === turnsRequestVersion) {
+      loadingOlderTurns.value = false
     }
   }
 }
@@ -1419,6 +1515,8 @@ const roundPickerAll = computed(() =>
     return {
       turn,
       index,
+      /** 真实轮次号：会话只载入最近 N 轮时不能直接用数组下标 */
+      number: turnNumberLabel(index),
       meta,
       preview: parseChatLogQuery(turn.query).displayText,
       clock: formatTurnClock(turn.created_at),
@@ -1436,8 +1534,8 @@ const roundPickerItems = computed(() => {
     if (!keyword) return true
     return (
       item.preview.toLowerCase().includes(keyword) ||
-      String(item.index + 1) === keyword ||
-      `第${item.index + 1}轮`.includes(keyword)
+      String(item.number) === keyword ||
+      `第${item.number}轮`.includes(keyword)
     )
   })
 })
@@ -2735,7 +2833,9 @@ onBeforeUnmount(() => {
               >
                 <Squares2X2Icon class="w-2.5 h-2.5" aria-hidden="true" />
                 <span>全部轮次</span>
-                <span class="font-mono text-primary">{{ conversationTurns.length }}</span>
+                <!-- 显示会话的真实总轮数（后端 total），不是已载入条数：
+                     超长会话首屏只载入最近 100 轮，若这里写 100，用户会以为这就是全部。 -->
+                <span class="font-mono text-primary">{{ turnsTotal || conversationTurns.length }}</span>
                 <ChevronDownIcon
                   class="w-3 h-3 transition-transform"
                   :class="{ 'rotate-180': roundPickerOpen }"
@@ -2760,7 +2860,7 @@ onBeforeUnmount(() => {
                   @click="activeDetailTab === 'trace' ? switchTraceTurn(turn) : scrollToTurn(turn, Number(idx))"
                 >
                   <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="getChatLogStatusMeta(turn.status).dotClass" />
-                  <span>第 {{ Number(idx) + 1 }} 轮</span>
+                  <span>第 {{ turnNumberLabel(Number(idx)) }} 轮</span>
                   <span
                     v-if="turn.execution_time_ms"
                     class="text-[10px] font-mono opacity-70 tabular-nums"
@@ -2817,7 +2917,8 @@ onBeforeUnmount(() => {
                   <div class="text-[13px] font-bold text-slate-900">
                     轮次总览
                     <span class="ml-1.5 text-[11px] font-medium text-slate-400">
-                      共 {{ conversationTurns.length }} 轮 · 当前第 {{ roundPickerActiveIndex + 1 }} 轮
+                      共 {{ turnsTotal || conversationTurns.length }} 轮<template v-if="hasOlderTurns"> · 已载入最近 {{ conversationTurns.length }} 轮</template> · 当前第
+                      {{ turnNumberLabel(roundPickerActiveIndex) }} 轮
                     </span>
                   </div>
                   <div class="ml-auto inline-flex gap-0.5 rounded-lg border border-gray-200 bg-slate-50 p-0.5">
@@ -2862,6 +2963,23 @@ onBeforeUnmount(() => {
                   ref="roundPickerGrid"
                   class="relative grid min-h-0 flex-1 grid-cols-2 gap-1.5 overflow-y-auto px-3 py-2 custom-scrollbar md:grid-cols-3"
                 >
+                  <!-- 更早的轮次尚未载入时在网格顶部给补拉入口：会话超过 100 轮时首屏
+                       只载入最近 100 轮，没有这个入口用户会以为那就是全部记录。 -->
+                  <button
+                    v-if="hasOlderTurns"
+                    type="button"
+                    class="col-span-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-amber-300 bg-amber-50/60 px-2 py-1.5 text-[11px] font-semibold text-amber-800 transition-colors hover:bg-amber-50 disabled:opacity-60"
+                    :disabled="loadingOlderTurns"
+                    @click="loadOlderTurns"
+                  >
+                    <ArrowPathIcon
+                      v-if="loadingOlderTurns"
+                      class="w-3 h-3 animate-spin"
+                      aria-hidden="true"
+                    />
+                    <ChevronUpIcon v-else class="w-3 h-3" aria-hidden="true" />
+                    {{ loadingOlderTurns ? '正在加载更早的轮次…' : `加载更早的轮次（${turnsIndexOffset} 轮未载入）` }}
+                  </button>
                   <button
                     v-for="(item, i) in roundPickerItems"
                     :key="item.turn.trace_id || item.index"
@@ -2886,7 +3004,7 @@ onBeforeUnmount(() => {
                       :class="{ 'text-primary': item.index === roundPickerActiveIndex && item.meta.tone !== 'error' }"
                     >
                       <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="item.meta.dotClass" />
-                      <span class="shrink-0">第 {{ item.index + 1 }} 轮</span>
+                      <span class="shrink-0">第 {{ item.number }} 轮</span>
                       <span class="ml-auto font-mono text-[10px] font-medium text-slate-400">
                         {{ item.duration || item.meta.label }}
                       </span>
@@ -2957,16 +3075,31 @@ onBeforeUnmount(() => {
                 </div>
               </header>
 
-              <!-- 详情一次只取最近 100 轮（后端 page_size 上限即 100），超出的会话必须明说，
-                   否则用户会以为这就是全部记录。 -->
+              <!-- 详情首屏只取最近 100 轮（多页会更早的轮次由图内补拉按钮取），
+                   超出的会话必须明说 + 给出口，否则用户会以为这就是全部记录。 -->
               <div
-                v-if="turnsTotal > conversationTurns.length"
-                class="chat-log-no-print flex items-start gap-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-amber-800"
+                v-if="hasOlderTurns"
+                class="chat-log-no-print flex flex-wrap items-center gap-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-amber-800"
               >
-                <ExclamationCircleIcon class="w-4 h-4 shrink-0 mt-0.5" />
+                <ExclamationCircleIcon class="w-4 h-4 shrink-0" aria-hidden="true" />
                 <p class="text-xs leading-relaxed">
-                  本会话共 {{ turnsTotal }} 轮，此处仅显示最近 {{ conversationTurns.length }} 轮。
+                  本会话共 {{ turnsTotal }} 轮，已载入最近 {{ conversationTurns.length }} 轮（第
+                  {{ turnsIndexOffset + 1 }}–{{ turnsTotal }} 轮）。
                 </p>
+                <button
+                  type="button"
+                  class="ml-auto inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white/70 px-2 py-1 text-[11px] font-semibold text-amber-800 transition-colors hover:bg-white disabled:opacity-60"
+                  :disabled="loadingOlderTurns"
+                  @click="loadOlderTurns"
+                >
+                  <ArrowPathIcon
+                    v-if="loadingOlderTurns"
+                    class="w-3 h-3 animate-spin"
+                    aria-hidden="true"
+                  />
+                  <ChevronUpIcon v-else class="w-3 h-3" aria-hidden="true" />
+                  {{ loadingOlderTurns ? '正在加载…' : `加载更早的轮次（${turnsIndexOffset} 轮未载入）` }}
+                </button>
               </div>
 
               <div v-if="turnsLoading && conversationTurns.length === 0" class="py-20 text-center text-sm text-slate-400">
@@ -2995,7 +3128,7 @@ onBeforeUnmount(() => {
                         ? 'bg-primary border-primary text-white'
                         : 'bg-slate-50 border-gray-200 text-slate-600'"
                     >
-                      第 {{ Number(index) + 1 }} 轮
+                      第 {{ turnNumberLabel(Number(index)) }} 轮
                     </span>
                     <span class="font-mono text-slate-400 tabular-nums">
                       {{ formatDate(turn.created_at) }}
