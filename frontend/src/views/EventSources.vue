@@ -458,7 +458,15 @@ async function retriggerEvent(row: InboundEvent) {
 }
 
 async function deleteEvent(row: InboundEvent) {
-  if (!window.confirm('确定删除该事件？删除后不可恢复。')) return
+  if (
+    !(await confirm({
+      title: '删除事件',
+      message: '确定删除该事件？删除后不可恢复。',
+      confirmText: '删除',
+    }))
+  ) {
+    return
+  }
   try {
     await eventIngressApi.deleteInboundEvent(row.id)
     showToast('已删除', 'success')
@@ -480,7 +488,14 @@ async function batchAction(action: keyof typeof BATCH_ACTION_META) {
   const ids = Array.from(selectedIds.value)
   if (!ids.length) return
   const meta = BATCH_ACTION_META[action]
-  if (meta.confirm && !window.confirm(meta.confirm.replace('{n}', String(ids.length)))) {
+  if (
+    meta.confirm &&
+    !(await confirm({
+      title: meta.label,
+      message: meta.confirm.replace('{n}', String(ids.length)),
+      confirmText: meta.label,
+    }))
+  ) {
     return
   }
   try {
