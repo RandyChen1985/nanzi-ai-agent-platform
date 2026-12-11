@@ -1,13 +1,15 @@
 """公开会话分享页（SharedConversation.vue）排版样式切换与按样式打印契约。
 
-锁住四条关键边界：
+锁住五条关键边界：
 1. 同源复用且零污染：10 套排版样式元数据复自 `chatLogReadingStyle.ts`，分享页样式表
    `shareConversationReadingThemes.css` 仅由 `SharedConversation.vue` 引入并限定在
    `.share-reading-area` 与 `@media (min-width: 768px), print` 下，不污染 AI 聊天页与聊天日志页；
-2. 移动端克制与浮层互斥：弹层按钮 `hidden md:block`，展开时临时抬高顶栏 `z-30` 避免被
-   `.toc-pill-wrap`（z-25）遮挡，且与目录浮层互斥、打印前自动收起；
+2. 入口桌面专属与浮层互斥：主题样式表整份限定在 `@media (min-width: 768px), print`，
+   移动端切了也不生效，所以按钮 `hidden md:block`（给入口等于给假功能）；展开时临时抬高
+   顶栏 `z-30` 避免被 `.toc-pill-wrap`（z-25）遮挡，且与目录浮层互斥、打印前自动收起；
 3. 纯净净化三开关同步阅读与打印：隐藏轮次序号 / 隐藏头像 / 隐藏快照页脚 + 一键极致纯净；
-4. 偏好读写零鉴权依赖且容忍隐私模式异常：通过 Node 转译真跑 `shareReadingStyle.ts` 校验。
+4. 偏好读写零鉴权依赖且容忍隐私模式异常：通过 Node 转译真跑 `shareReadingStyle.ts` 校验；
+5. 窄屏顶栏不许逐字折行：品牌行单行省略，标题与 chips 跨满整宽（用户截图反馈的挤压）。
 """
 
 import json
@@ -50,9 +52,24 @@ def test_share_reading_styles_are_isolated_from_chat_and_logs():
     assert "min-width: 0 !important;" in css
 
 
-def test_share_style_popover_is_desktop_only_and_offers_clean_toggles():
+def test_share_style_popover_stays_desktop_only_because_themes_skip_mobile():
+    """排版入口保持桌面专属——不是偷懒，是主题样式本身排除移动端。
+
+    `shareConversationReadingThemes.css` 整份包在 `@media (min-width: 768px), print` 里，
+    移动端只换了 `data-reading-style` 属性、样式规则根本不匹配：10 套排版与三个净化开关
+    在手机上都不会生效。曾试过给移动端加「图标按钮 + 贴底抽屉」，实机反馈「切了没效果」，
+    等于一个点了没反应的假功能，于是回滚。要走这条路必须先把主题的媒体查询放开，
+    而那是另一件需要重新设计移动端排版密度的事。
+    """
     popover = _read(STYLE_POPOVER)
+    css = _read(STYLE_CSS)
+
+    # 桌面专属（根节点整块在 md 以上才渲染）
     assert 'class="hidden md:block relative"' in popover
+    # 理由必须在两处都留痕，避免后来人又"顺手"给移动端加回来
+    assert "移动端" in css.split("@media (min-width: 768px), print", 1)[0]
+    assert "移动端" in popover
+
     assert "SHARE_READING_STYLES" in popover
     assert "选择分享页排版样式" in popover
     assert "隐藏轮次序号" in popover
@@ -61,6 +78,39 @@ def test_share_style_popover_is_desktop_only_and_offers_clean_toggles():
     assert "一键极致纯净" in popover
     assert "hasCustomReadingPrefs" in popover
     assert "document.addEventListener('pointerdown', handleDocumentPointerDown, true)" in popover
+
+
+def test_mobile_head_uses_grid_so_brand_and_chips_never_wrap_char_by_char():
+    """窄屏顶栏：品牌行单行省略、标题与 chips 跨满整宽。
+
+    用户截图里「晋景·智能体中心」被压成两行、「由 xx 分享」被压成三行，根因是顶栏
+    只有「左列 + 右动作区」两栏，窄屏左列仅剩 ~180px；中文可在任意字间断行，于是竖排。
+    """
+    source = _read(SHARE_PAGE)
+    brand_bar = _read(ROOT / "frontend/src/components/share/ShareBrandBar.vue")
+
+    # 第 1 行「品牌 + 动作区」，第 2/3 行标题与 chips 跨满整宽
+    assert 'class="head-inner relative mx-auto w-full max-w-[820px] px-5"' in source
+    assert ".share-head .head-inner {" in source
+    assert "grid-template-columns: minmax(0, 1fr) auto;" in source
+    assert ".share-head .hd-title {" in source
+    assert ".share-head .hd-chips {" in source
+    assert "grid-column: 1 / -1;" in source
+    # 窄屏左右内边距收紧，收起态再收一档
+    assert "@media (max-width: 767px)" in source
+    assert "padding: 10px 14px 12px;" in source
+
+    # 分享人下沉到 chips 行，并用虚线芯片与状态芯片区分
+    assert 'class="chip border-dashed"' in source
+    assert "由 {{ meta?.owner_display || '匿名用户' }} 分享" in source
+    assert "<template #meta>" not in source
+
+    # 品牌条产品名可省略，不再把整行顶成竖排
+    assert "min-w-0 truncate text-[11.5px] font-extrabold text-gray-700" in brand_bar
+
+    # 展开态拆成三块后：旧的 hd-full 包裹与其打印规则都要同步
+    assert "hd-full" not in source
+    assert ".hd-brand,\n  .hd-title,\n  .hd-chips {" in source
 
 
 def test_shared_conversation_wires_style_popover_zindex_and_print_cleanup():

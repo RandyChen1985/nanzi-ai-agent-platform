@@ -285,37 +285,23 @@
             :class="stylePopoverOpen || exportMenuOpen ? 'z-30' : 'z-20'"
             :data-head="headCollapsed ? 'collapsed' : 'expanded'"
           >
-            <div class="relative mx-auto w-full max-w-[820px] px-5" :class="headCollapsed ? 'py-2' : 'py-3'">
-              <div class="flex items-start gap-2">
-                <div class="min-w-0 flex-1">
-                  <!-- 收起态：滚过一段距离后只剩一行，把垂直空间还给正文（用 v-show + @media print 确保同步打印必出完整头） -->
-                  <div v-show="headCollapsed" class="hd-mini">
-                    <img v-if="brandIconUrl" :src="brandIconUrl" alt="" class="h-4 w-4 shrink-0 rounded-[5px]" />
-                    <span v-else class="h-4 w-4 shrink-0 rounded-[5px] bg-primary/15" aria-hidden="true"></span>
-                    <span class="hd-mini-title">{{ shareTitle }}</span>
-                  </div>
+            <!--
+              顶栏用 grid 而不是「左列 + 右动作区」两栏：窄屏下左列会被动作区挤到 ~180px，
+              品牌名与「由 xx 分享」会在任意字间断行、把顶栏撑成四五行（用户截图反馈）。
+              现在是「第 1 行品牌 + 动作」「第 2 行标题」「第 3 行 chips」，后两行跨满整宽。
+            -->
+            <div class="head-inner relative mx-auto w-full max-w-[820px] px-5" :class="headCollapsed ? 'py-2' : 'py-3'">
+              <!-- 收起态：滚过一段距离后只剩一行，把垂直空间还给正文（用 v-show + @media print 确保同步打印必出完整头） -->
+              <div v-show="headCollapsed" class="hd-mini">
+                <img v-if="brandIconUrl" :src="brandIconUrl" alt="" class="h-4 w-4 shrink-0 rounded-[5px]" />
+                <span v-else class="h-4 w-4 shrink-0 rounded-[5px] bg-primary/15" aria-hidden="true"></span>
+                <span class="hd-mini-title">{{ shareTitle }}</span>
+              </div>
 
-                  <div v-show="!headCollapsed" class="hd-full">
-                    <ShareBrandBar padless>
-                      <template #meta>
-                        <span class="text-gray-300">·</span>
-                        <span class="text-[11px] text-gray-500">
-                          由 {{ meta?.owner_display || '匿名用户' }} 分享
-                        </span>
-                      </template>
-                    </ShareBrandBar>
-
-                    <h1 class="mt-1.5 text-[17px] font-extrabold leading-snug text-gray-900">
-                      {{ shareTitle }}
-                    </h1>
-
-                    <div class="mt-2 flex flex-wrap items-center gap-1.5">
-                      <span class="chip">{{ turns.length }} 轮问答</span>
-                      <span v-if="conversationAtText" class="chip">对话时间 {{ conversationAtText }}</span>
-                      <span class="chip" :class="expirySoon ? 'chip-warn' : ''" :title="expiryTitle">{{ expiryLabel }}</span>
-                    </div>
-                  </div>
-                </div>
+              <!-- 展开态第一行左：品牌条（分享人已下沉到 chips 行，这里只留 logo + 产品名 + 只读徽标） -->
+              <div v-show="!headCollapsed" class="hd-brand">
+                <ShareBrandBar padless />
+              </div>
 
                 <!--
                   动作区固定在首行右侧：收起态也必须够得着目录，否则「目录完全收起 + 顶部收起」
@@ -323,7 +309,7 @@
                   一律走顶栏目录入口，避免悬浮胶囊压挡靠右的用户气泡。
                   「复制链接」只留在页脚——地址栏里就是这条链接，顶栏位置要留给目录与折叠。
                 -->
-                <div class="relative flex shrink-0 items-center gap-1.5 pt-0.5">
+                <div class="head-acts relative flex shrink-0 items-center gap-1.5 pt-0.5">
                   <button
                     v-if="showHeaderTocButton"
                     type="button"
@@ -334,7 +320,9 @@
                     <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
                       <path d="M2.6 4.4h10.8M2.6 8h10.8M2.6 11.6h10.8" />
                     </svg>
-                    目录（{{ turns.length }}）
+                    <!-- 窄屏去掉全角括号省 ~8px：顶栏第一行还要放 ✨ 与折叠按钮 -->
+                    <span class="hidden md:inline">目录（{{ turns.length }}）</span>
+                    <span class="md:hidden">目录 {{ turns.length }}</span>
                   </button>
                   <ShareStylePopover
                     ref="stylePopoverRef"
@@ -453,7 +441,24 @@
                     </svg>
                   </button>
                 </div>
+
+              <!--
+                展开态第二、三行：标题与 chips 跨满整宽。
+                这一步不能省——若仍把 chips 留在被动作区挤窄的左列里，加一个「由 xx 分享」
+                芯片就会各占一行，顶栏反而更高。
+              -->
+              <h1 v-show="!headCollapsed" class="hd-title mt-1.5 text-[17px] font-extrabold leading-snug text-gray-900">
+                {{ shareTitle }}
+              </h1>
+
+              <div v-show="!headCollapsed" class="hd-chips mt-2 flex flex-wrap items-center gap-1.5">
+                <span class="chip">{{ turns.length }} 轮问答</span>
+                <span v-if="conversationAtText" class="chip">对话时间 {{ conversationAtText }}</span>
+                <span class="chip" :class="expirySoon ? 'chip-warn' : ''" :title="expiryTitle">{{ expiryLabel }}</span>
+                <!-- 分享人是元信息而不是标签，用虚线芯片与上面三个状态芯片区分 -->
+                <span class="chip border-dashed">由 {{ meta?.owner_display || '匿名用户' }} 分享</span>
               </div>
+
 
               <!-- 完全收起 / 窄屏：浮层挂在顶栏动作区下方，紧贴「目录」按钮 -->
               <ShareTocPanel
@@ -1217,8 +1222,8 @@ async function printPage(): Promise<void> {
 }
 
 /**
- * 打印前先把顶部展开：配合 `@media print` 强制显示 `.hd-full`、隐藏 `.hd-mini`，
- * 无论通过按钮还是 Cmd/Ctrl+P 快捷键打印，纸上都能拿到完整标题与元信息。
+ * 打印前先把顶部展开：配合 `@media print` 强制显示 `.hd-brand / .hd-title / .hd-chips`、
+ * 隐藏 `.hd-mini`，无论通过按钮还是 Cmd/Ctrl+P 快捷键打印，纸上都能拿到完整标题与元信息。
  */
 let headCollapsedBeforePrint: boolean | null = null
 let headPinnedBeforePrint = false
@@ -1855,6 +1860,55 @@ onBeforeUnmount(() => {
   background: rgba(22, 119, 255, 0.08);
   color: #0958d9;
 }
+/*
+  顶栏骨架：第 1 行「品牌 + 动作区」，第 2 行标题、第 3 行 chips，后两行跨满整宽。
+
+  历史包袱：原来是「左列（品牌/标题/chips）+ 右侧动作区」的两栏 flex。桌面够宽看不出问题，
+  窄屏（375px）左列只剩 ~180px，中文在任意字间断行——「晋景·智能体中心」被压成两行、
+  「由 xx 分享」被压成三行，顶栏因此撑到 ~120px。把标题与 chips 提成跨列元素后，
+  它们有整宽可排，顶栏回落到 ~90px，且所有文字不再竖排。
+*/
+.share-head .head-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+}
+.share-head .hd-mini,
+.share-head .hd-brand {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+}
+.share-head .head-acts {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: start;
+}
+.share-head .hd-title {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+.share-head .hd-chips {
+  grid-column: 1 / -1;
+  grid-row: 3;
+}
+
+/* 窄屏：左右内边距 20 → 14（多出 12px 给品牌名与 chips），收起态再收一档 */
+@media (max-width: 767px) {
+  .share-head .head-inner {
+    padding: 10px 14px 12px;
+    column-gap: 6px;
+  }
+  .share-head[data-head='collapsed'] .head-inner {
+    padding: 8px 14px;
+  }
+  /* 窄屏 chips 字号略降，分享人芯片可换行到第二行 */
+  .share-head .chip {
+    padding: 2px 7px;
+    font-size: 10.5px;
+  }
+}
 .hd-mini {
   display: flex;
   align-items: center;
@@ -2060,7 +2114,10 @@ onBeforeUnmount(() => {
   .hd-mini {
     display: none !important;
   }
-  .hd-full {
+  /* 展开态被拆成「品牌行 / 标题 / chips」三块（顶栏改 grid），打印时逐个强制显示 */
+  .hd-brand,
+  .hd-title,
+  .hd-chips {
     display: block !important;
   }
   .rail-tooltip {
