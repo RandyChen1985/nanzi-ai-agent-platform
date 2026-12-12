@@ -60,6 +60,8 @@ def test_system_config_group_focus_rail_present():
     # 左侧分组导航聚焦逻辑
     assert "selectConfigCategory" in source
     assert "realizedActiveCategory" in source
-    assert "md:grid-cols-[220px_minmax(0,1fr)]" in source
+    # 左栏从 220px 放宽到 264px：放得下「全部 / 未保存 / 非默认值」三个筛选 chip，
+    # 分组名与计数也不再挤在一起（重做后与原型对齐）。断言的仍是「左窄右宽的单面板两栏」。
+    assert "md:grid-cols-[264px_minmax(0,1fr)]" in source
     # 切换分组时自动展开该组，避免看到空收起卡片
     assert "next.delete(cat)" in source

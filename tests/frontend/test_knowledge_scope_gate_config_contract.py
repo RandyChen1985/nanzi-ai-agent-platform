@@ -1,7 +1,7 @@
 """检索范围确认的配置呈现契约（系统配置页 + 智能体版本配置）。
 
 锁住四件事，任何一条退化都会让配置「看起来能改、实际没用」：
-1. 三个配置项归在同一个色块组里（否则散落在知识库分组里，看不出是一套）；
+1. 三个配置项归在同一张分区卡片里（否则散落在知识库分组里，看不出是一套）；
 2. 总开关必须走胶囊开关，不能退化成手填 true/false 的文本框；
 3. 总开关关闭时，阈值与推荐数两个子项不再渲染（关着时填它们没有任何作用）；
 4. 智能体侧四态互斥：每个选项都带一行用途说明，「仅用绑定库」是其中一个取值而不是独立开关；
@@ -16,6 +16,7 @@ pytestmark = pytest.mark.no_infrastructure
 
 ROOT = Path(__file__).resolve().parents[2]
 SYSTEM_CONFIG = ROOT / "frontend/src/views/SystemConfig.vue"
+CONFIG_SCHEMA = ROOT / "frontend/src/constants/configSchema.ts"
 AGENT_EDITOR = ROOT / "frontend/src/components/agent/AgentVersionEditorDrawer.vue"
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
 AGENT_DEBUG = ROOT / "frontend/src/views/AgentDebug.vue"
@@ -40,17 +41,38 @@ def agent_editor_source() -> str:
     return AGENT_EDITOR.read_text(encoding="utf-8")
 
 
-def test_three_keys_share_one_color_block(system_config_source):
+def test_three_keys_share_one_section_card(system_config_source):
+    """三项要成组展示。
+
+    旧实现把三行拼进 `scope-gate-config-group` 色块（逐行 rounded-t / rounded-b / !mt-0）；
+    重做后分组由 configSchema.ts 的分区声明驱动、渲染成一张分区卡片，因此断言落到分区声明上。
+    """
+    schema = CONFIG_SCHEMA.read_text(encoding="utf-8")
+    section_line = next(
+        line for line in schema.splitlines()
+        if "items:" in line and "'knowledge_scope_gate_enabled'" in line
+    )
+    ordered = re.findall(r"'([a-z0-9_]+)'", section_line.split("items:", 1)[1])
     for key in GROUP_KEYS:
-        assert f"item.key === '{key}' ? 'scope-gate-config-group" in system_config_source, (
-            f"{key} 没有加入 scope-gate-config-group 色块"
-        )
-    assert "rounded-t-xl" in system_config_source.split("knowledge_scope_gate_enabled' ? 'scope-gate-config-group", 1)[1][:200]
-    assert "rounded-b-xl" in system_config_source.split("knowledge_scope_gate_ranked_limit' ? 'scope-gate-config-group", 1)[1][:200]
+        assert f"'{key}'" in section_line, f"{key} 应与其它范围确认参数同属一个分区"
+    positions = [ordered.index(key) for key in GROUP_KEYS]
+    assert positions == sorted(positions), f"三项顺序被打乱：{ordered}"
+    # 分区标题也要真的声明出来（页面直接渲染它，不再靠模板里的插入式小标题）
+    assert "知识库检索范围确认" in section_line
+    # 分区卡片由页面统一渲染
+    assert "configSectionsFor(" in system_config_source
+    assert "data-config-section" in system_config_source
 
 
 def test_group_has_a_heading(system_config_source):
-    assert "知识库检索范围确认" in system_config_source
+    """分区标题：由 configSchema.ts 声明、页面按分区渲染（`{{ cfgSection.title }}`）。"""
+    schema = CONFIG_SCHEMA.read_text(encoding="utf-8")
+    section_line = next(
+        line for line in schema.splitlines()
+        if "items:" in line and "'knowledge_scope_gate_enabled'" in line
+    )
+    assert "知识库检索范围确认" in section_line
+    assert "{{ cfgSection.title }}" in system_config_source
 
 
 def test_enabled_key_registered_as_toggle(system_config_source):

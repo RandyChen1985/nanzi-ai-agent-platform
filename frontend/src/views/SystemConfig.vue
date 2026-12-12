@@ -12,9 +12,27 @@ import {
   normalizeRolloutPercentForSave,
 } from '../utils/promptLayout'
 import { DEFAULT_ICON_URL as DEFAULT_BRANDING_ICON } from '@/constants/branding'
+import {
+  CONFIG_DOMAINS,
+  CONFIG_GATE_REASON,
+  CONFIG_HIDDEN_KEYS,
+  CONFIG_IMPACT_LABEL,
+  CONFIG_ITEM_META,
+  CONFIG_SECTIONS,
+  configGateWanted,
+  configItemTitle,
+  type ConfigGate,
+  type ConfigSectionDef,
+} from '@/constants/configSchema'
 import { useToast } from '../composables/useToast'
 import LdapDiagnosticsDrawer from '../components/LdapDiagnosticsDrawer.vue'
 import LoginOptionsPanel from '../components/system/LoginOptionsPanel.vue'
+import ConfigChangesDrawer from '../components/system/ConfigChangesDrawer.vue'
+import {
+  buildGateSummary,
+  sectionsToRender,
+  type GateSummaryRow,
+} from '../utils/configGateSummary'
 import { useUser } from '../composables/useUser'
 import { modelApi, type AIModel } from '../api/model'
 import ModelRegistry from '../components/system/ModelRegistry.vue'
@@ -1022,9 +1040,8 @@ const selectConfigCategory = (cat: string, scrollToTop = true) => {
   nextTick(() => requestAnimationFrame(scrollConfigGroupToTop))
 }
 const changedConfigCountFor = (cat: string) => {
-  const items = configGroups.value[cat]
-  if (!items || !originalConfigs.value) return 0
-  return items.filter(it => it.value !== originalConfigs.value[it.key]).length
+  if (!originalConfigs.value) return 0
+  return effectiveItemsFor(cat).filter(it => it.value !== originalConfigs.value[it.key]).length
 }
 
 
@@ -1050,6 +1067,505 @@ const getGroupSubtitle = (cat: string) => {
   }
   return map[cat] || '系统参数集合'
 }
+
+// ── 参数页呈现层（中文标题 / 分区 / 门控占位 / 非默认值 / 审阅抽屉）───────────
+//
+// 只做「怎么展示」，不碰读取与保存：
+// - 显隐仍由 getVisibleItems() 决定；这里只把「被它挡掉的键」捞出来给占位条用；
+// - 分区顺序来自 configSchema.ts，页面按分区渲染，未登记的键落进「未归类参数」。
+
+/** 参数的中文标题；schema 里没登记的键退回键名，保证新参数也有标题 */
+const configTitleOf = (item: ConfigItem) => configItemTitle(item.key)
+
+/** 参数的展示元数据（默认值 / 影响面 / 门控） */
+const configMetaOf = (item: ConfigItem) => CONFIG_ITEM_META[item.key]
+
+/**
+ * 这个参数的 `0/1` 该读成「开/关」吗？
+ *
+ * 只有布尔白名单（0/1 存法的那几个开关）与图像总开关是开关语义；
+ * 其余 0/1 是枚举或数值——`image_max_images_per_call` 默认 `1` 是「最多 1 张」，
+ * 一律翻成「开启」会把列表和审阅抽屉的口径搞成两套。
+ */
+const isZeroOneBoolean = (item: ConfigItem) => isBooleanFlag(item) || item.key === 'image_generation_enabled'
+
+/** 默认值的可读文案：布尔说「开启/关闭」，密钥与空值不提示 */
+const configDefaultLabel = (item: ConfigItem) => {
+  const def = configMetaOf(item)?.default
+  if (def === undefined || def === '') return ''
+  if (item.is_secret) return ''
+  const raw = String(def)
+  if (raw === 'true' || raw === 'false') return raw === 'true' ? '开启' : '关闭'
+  if ((raw === '1' || raw === '0') && isZeroOneBoolean(item)) return raw === '1' ? '开启' : '关闭'
+  // 长串（白名单、JSON）不铺在行里，交给 title 展示
+  return raw.length > 32 ? raw.slice(0, 30) + '…' : raw
+}
+
+/** 当前值是否偏离出厂默认值（密钥类不参与，脱敏值永远和默认值不等） */
+const isConfigItemNonDefault = (item: ConfigItem) => {
+  const def = configMetaOf(item)?.default
+  if (def === undefined || def === '' || item.is_secret) return false
+  const current = String(item.value ?? '').trim()
+  const wanted = String(def).trim()
+  if (current === wanted) return false
+  // 数值型默认值按数值比：库里 `60.0`、界面填 `60` 是同一个值，不该标成「非默认」
+  const a = Number(current)
+  const b = Number(wanted)
+  if (current !== '' && wanted !== '' && Number.isFinite(a) && Number.isFinite(b)) return a !== b
+  return true
+}
+
+/** 影响面标签（目前只有「改后需重建向量」这一种能自证） */
+const configImpactLabelOf = (item: ConfigItem) => {
+  const impact = configMetaOf(item)?.impact
+  return impact ? CONFIG_IMPACT_LABEL[impact] : ''
+}
+
+/** 行内展开的详细说明：优先用既有的长文说明，没有就不显示「了解更多」 */
+const configHelpTextOf = (item: ConfigItem) => {
+  const tip = getCategoryTip(item.key)
+  if (tip) return tip
+  // 没有长文时，用数据库描述兜底（短说明已在行内，重复的不再展开）
+  const desc = String(item.description || '').trim()
+  const short = configShortDescriptions[item.key] || ''
+  return desc && desc !== short ? desc : ''
+}
+
+/**
+ * 仍然保留「?」弹窗的键：这些键的弹窗里有**行内说明装不下**的专属内容，
+ * 去掉入口等于把功能删了（SSH 私钥的命令助手、图像两种协议的格式对照、
+ * 默认模型与元数据来源的模式对比）。其余键的说明全部改走行内「了解更多」。
+ */
+const CONFIG_HELP_MODAL_KEYS = new Set([
+  'llm_model_name',
+  'metadata_provider',
+  'sandbox_ssh_private_key',
+  'image_api_format',
+  'image_api_format_edit',
+])
+
+const expandedConfigKeys = ref<Set<string>>(new Set())
+const toggleConfigHelp = (item: ConfigItem) => {
+  const next = new Set(expandedConfigKeys.value)
+  if (next.has(item.key)) next.delete(item.key)
+  else next.add(item.key)
+  expandedConfigKeys.value = next
+}
+
+/** 复制参数键：排障/查库时最常要的那一串 */
+const copyConfigKey = async (key: string) => {
+  try {
+    await navigator.clipboard.writeText(key)
+    showToast(`已复制参数键 ${key}`, 'success')
+  } catch {
+    showToast('复制失败，请手动选择参数键', 'warning')
+  }
+}
+
+/** 快速筛选：全部 / 未保存 / 非默认值（在当前分组内过滤） */
+type ConfigQuickFilter = 'all' | 'dirty' | 'nd'
+const configQuickFilter = ref<ConfigQuickFilter>('all')
+
+const configQuickFilterCount = (mode: ConfigQuickFilter, cat?: string) => {
+  // 必须和「实际渲染的行」同一口径：用 effectiveItemsFor（按归属）而不是库里的分组数组，
+  // 否则会出现「chip 说有 1 项非默认值，点进去却是空」——
+  // 典型场景：user_registration_enabled 还在库里的 general 分组、但已经归到登录选项渲染。
+  const items = cat ? effectiveItemsFor(cat) : Object.values(configGroups.value).flat()
+  if (mode === 'dirty') return items.filter((it) => isConfigItemModified(it.key)).length
+  if (mode === 'nd') return items.filter((it) => isConfigItemNonDefault(it)).length
+  return items.length
+}
+
+/** 左栏筛选 chips 的三档（计数口径：当前分组内） */
+const configQuickFilterChips = computed(() => [
+  { mode: 'all' as ConfigQuickFilter, label: '全部', count: null as number | null,
+    title: '不过滤，显示当前分组的所有参数' },
+  { mode: 'dirty' as ConfigQuickFilter, label: '未保存',
+    count: configQuickFilterCount('dirty', realizedActiveCategory.value),
+    title: '只看本次改过、还没保存的参数' },
+  { mode: 'nd' as ConfigQuickFilter, label: '非默认值',
+    count: configQuickFilterCount('nd', realizedActiveCategory.value),
+    title: '只看与出厂默认值不同的参数（排障时先看这些）' },
+])
+
+/** 当前筛选在「别的分组」里的命中数：本组为空时告诉用户东西在哪儿 */
+const configQuickFilterElsewhere = computed(() => {
+  if (configQuickFilter.value === 'all') return []
+  const current = realizedActiveCategory.value
+  return orderedCategories.value
+    .map(String)
+    .filter((cat) => cat !== current)
+    .map((cat) => ({ cat, label: getCategoryLabel(cat), count: configQuickFilterCount(configQuickFilter.value, cat) }))
+    .filter((row) => row.count > 0)
+})
+
+const matchesConfigQuickFilter = (item: ConfigItem) => {
+  if (configQuickFilter.value === 'all') return true
+  return configQuickFilter.value === 'dirty'
+    ? isConfigItemModified(item.key)
+    : isConfigItemNonDefault(item)
+}
+
+interface ConfigSectionRow {
+  id: string
+  title: string
+  sub?: string
+  items: ConfigItem[]
+  /** 被门控挡掉的项：渲染成占位条而不是消失 */
+  hiddenItems: ConfigItem[]
+  /** 门控原因（谁在拦），用于占位条文案 */
+  gateKey: string
+  gateTitle: string
+  gateValueText: string
+  /** 一键切到可用状态时要写的值（空表示该门控不支持一键切换） */
+  gateWanted: string
+}
+
+/**
+ * 把某个分组拆成「分区 → 行」。
+ *
+ * 行仍然来自 `getVisibleItems()`（显隐规则一处不搬），这里只负责：
+ * 1. 按 schema 的分区顺序把行摆进分区（不改任何显隐判定）；
+ * 2. 把被挡掉的键按门控归拢，交给占位条说明「为什么没有」；
+ * 3. 未登记的键（新参数 / 手工加库）落到「未归类参数」，不至于消失。
+ */
+const configSectionsFor = (cat: string): ConfigSectionRow[] => {
+  const all = configGroups.value[cat] || []
+  if (!all.length) return []
+  // login 整组由 LoginOptionsPanel 渲染，分区逻辑不介入
+  if (cat === 'login') return []
+  // 用全局索引取项：schema 声明在本组、但库里落在别的分组的键也要能渲染出来
+  const byKey = configIndex.value.byKey
+  const consumed = new Set<string>()
+  const rows: ConfigSectionRow[] = []
+
+  const buildRow = (def: ConfigSectionDef): ConfigSectionRow | null => {
+    const items: ConfigItem[] = []
+    const hiddenItems: ConfigItem[] = []
+    for (const key of def.items) {
+      const item = byKey.get(key)
+      if (!item) continue
+      consumed.add(key)
+      // 故意不渲染的键（内部状态、编辑入口在别处的）：既不算行，也不算「被门控」
+      if (CONFIG_HIDDEN_KEYS.has(key)) continue
+      if (!matchesConfigQuickFilter(item)) continue
+      // 显隐一律按「该键在库里所属分组」的规则求值：
+      // 库里归到别的分组（如 user_registration_enabled 还在 general）时也走它自己那组的可见性，
+      // 不能因为跨组就默认可见——否则别的分组里被开关隐藏的键会被搬过来显示。
+      const ownerCat = configIndex.value.dbCatOf.get(key) || cat
+      const ownerVisible = visibleKeysByCat.value.get(ownerCat)
+      if (!ownerVisible || ownerVisible.has(key)) items.push(item)
+      else hiddenItems.push(item)
+    }
+    if (!items.length && !hiddenItems.length) return null
+    // 为什么被挡：先看「分区自己的门控」（知识库/邮件/图像总开关、沙箱策略…），
+    // 分区门控满足时再看「单项门控」（SSH 密码 vs 私钥、水印样式…）。
+    // 只看单项门控会让整块被总开关挡掉的分区说不出原因、也拿不到一键开启按钮。
+    const reasonGate = configGateSatisfied(def.gate)
+      ? (hiddenItems.map((it) => configMetaOf(it)?.gate).find(Boolean) as ConfigGate | undefined)
+      : def.gate
+    const wanted = configGateWanted(reasonGate)
+    const gateKey = wanted[0]?.key || ''
+    const gateSource = gateKey ? byKey.get(gateKey) : undefined
+    return {
+      id: def.id,
+      title: def.title,
+      sub: def.sub,
+      items,
+      hiddenItems,
+      gateKey,
+      gateTitle: gateKey ? configItemTitle(gateKey) : '',
+      gateValueText: gateSource ? configValueText(gateSource) : '',
+      gateWanted: wanted[0]?.value || '',
+    }
+  }
+
+  for (const def of (CONFIG_SECTIONS[cat] || [])) {
+    const row = buildRow(def)
+    if (row) rows.push(row)
+  }
+  // schema 里没登记的键：照常渲染，别让新参数静默消失
+  const rest = all.filter((it) => !consumed.has(it.key)
+    && !CONFIG_HIDDEN_KEYS.has(it.key)
+    && displayCatOf(it.key) === cat
+    && matchesConfigQuickFilter(it))
+  if (rest.length) {
+    rows.push({
+      id: 'unclassified',
+      title: '未归类参数',
+      sub: '这些参数还没归到具体分区，仍可正常修改与保存',
+      items: rest.filter((it) => visibleKeysByCat.value.get(cat)?.has(it.key) ?? true),
+      hiddenItems: rest.filter((it) => !(visibleKeysByCat.value.get(cat)?.has(it.key) ?? true)),
+      gateKey: '',
+      gateTitle: '',
+      gateValueText: '',
+      gateWanted: '',
+    })
+  }
+  return rows
+}
+
+/**
+ * 参数键的「跨分组索引」。
+ *
+ * 为什么需要：分组归属有两份来源——库里的 `category` 字段，和 configSchema.ts 的声明。
+ * 两者会不一致：例如 `user_registration_enabled`（V162 建在 general）、
+ * `miniprogram_enabled`（V171 建在 other）本该由 V232 改到 login，但环境里可能没改到，
+ * 结果它们既不在登录面板里（面板整块退化成「缺少 N 项配置」），又掉进别的分组的「未归类」。
+ *
+ * 呈现层以 **schema 声明的分组为准**，库里归类只作兜底：这样即使迁移没跑完，参数也会出现在
+ * 它该在的那一组里；保存、撤销、未保存计数都还是同一份 ConfigItem，不受影响。
+ */
+const configIndex = computed(() => {
+  const byKey = new Map<string, ConfigItem>()
+  const dbCatOf = new Map<string, string>()
+  for (const cat in configGroups.value) {
+    for (const item of (configGroups.value[cat] || [])) {
+      byKey.set(item.key, item)
+      dbCatOf.set(item.key, cat)
+    }
+  }
+  return { byKey, dbCatOf }
+})
+
+/** 参数键 → schema 声明的分组 */
+const declaredCatOfKey = computed(() => {
+  const map = new Map<string, string>()
+  for (const cat in CONFIG_SECTIONS) {
+    for (const section of (CONFIG_SECTIONS[cat] || [])) {
+      for (const key of section.items) map.set(key, cat)
+    }
+  }
+  return map
+})
+
+/**
+ * 参数最终展示在哪个分组：schema 优先，但有两种情况必须回落到库里的分组。
+ *
+ * 1) 声明的分组在后端返回里根本不存在（典型：迁移没跑完，压根没有 login 分类）——
+ *    这时如果还按 schema 摘过去，它会「归位到一个不存在的组」，最终哪儿都不渲染；
+ * 2) 声明进 login 的键必须是登录面板**真正渲染**的键（LOGIN_PARAM_PAGE_KEYS）——
+ *    面板是手写的，多摘一个进去等于把该键从原来的组里摘掉又没人渲染。
+ */
+const displayCatOf = (key: string) => {
+  const declared = declaredCatOfKey.value.get(key)
+  const dbCat = configIndex.value.dbCatOf.get(key) || ''
+  if (!declared) return dbCat
+  if (!configGroups.value[declared]) return dbCat
+  if (declared === 'login' && !LOGIN_PARAM_PAGE_KEYS.has(key)) return dbCat
+  return declared
+}
+
+/** 某个分组「实际会渲染」的全部参数（含从别的分组归位过来的、未登记的新键） */
+const effectiveItemsFor = (cat: string): ConfigItem[] => {
+  if (cat === 'login') return loginConfigItems.value
+  const seen = new Set<string>()
+  const out: ConfigItem[] = []
+  for (const item of (configGroups.value[cat] || [])) {
+    if (displayCatOf(item.key) !== cat) continue
+    out.push(item)
+    seen.add(item.key)
+  }
+  for (const section of (CONFIG_SECTIONS[cat] || [])) {
+    for (const key of section.items) {
+      if (seen.has(key)) continue
+      const item = configIndex.value.byKey.get(key)
+      if (item) {
+        out.push(item)
+        seen.add(key)
+      }
+    }
+  }
+  return out
+}
+
+/** 登录面板用的参数：schema 声明的登录键（可能散落在库里其它分组）+ 库里归到 login 的其它键 */
+const loginConfigItems = computed<ConfigItem[]>(() => {
+  const seen = new Set<string>()
+  const out: ConfigItem[] = []
+  for (const section of (CONFIG_SECTIONS['login'] || [])) {
+    for (const key of section.items) {
+      const item = configIndex.value.byKey.get(key)
+      if (item) {
+        out.push(item)
+        seen.add(key)
+      }
+    }
+  }
+  for (const item of (configGroups.value['login'] || [])) {
+    if (!seen.has(item.key)) {
+      out.push(item)
+      seen.add(item.key)
+    }
+  }
+  // 面板 REQUIRED_ITEM_KEYS 里可能还有 schema 没登记、库里也不在 login 组的键
+  // （典型：迁移落后时 ldap_server_protocol 仍留在 general）——按白名单从全局索引借用一次，
+  // 否则面板会显示「登录选项缺少 1 项配置」，而那个键安静地躺在别的分组的「未归类」里。
+  for (const key of LOGIN_PARAM_PAGE_KEYS) {
+    if (seen.has(key)) continue
+    const item = configIndex.value.byKey.get(key)
+    if (item) {
+      out.push(item)
+      seen.add(key)
+    }
+  }
+  return out
+})
+
+/** 每个分组按既有规则（getVisibleItems）算出的可见键集合；跨组渲染时用它求值 */
+const visibleKeysByCat = computed(() => {
+  const map = new Map<string, Set<string>>()
+  for (const cat in configGroups.value) {
+    map.set(cat, new Set(getVisibleItems(configGroups.value[cat] || [], cat).map((it) => it.key)))
+  }
+  return map
+})
+
+/**
+ * 「整组被同一个开关挡住」的汇总。
+ *
+ * 不加这层的话，新装环境（沙箱=宿主机、知识库/邮件/图像默认关闭）打开参数页会看到
+ * 5~6 个黄框、几十个参数名和好几个语义互斥的「开启并配置」按钮。
+ * 这里把它们收成一行：说清「谁在拦、拦了多少项、分别是哪几个分区」。
+ * 只在**整组一个可编辑项都没有**、且被挡的分区共用同一个门控参数时才启用；
+ * 门控期望值一致时给一个按钮，不一致（如 sandbox_policy 的 4 种策略）就不给按钮——
+ * 让用户去上方的策略选择器里选，避免一键写出个用不了的策略。
+ */
+/** 汇总条上的「开启并配置」：只传门控三要素，避免模板里拼半个 ConfigSectionRow */
+const enableSummaryGate = () => {
+  const summary = activeGateSummary.value
+  if (!summary || !summary.wanted) return
+  enableConfigGate({ gateKey: summary.gateKey, gateTitle: summary.gateTitle, gateWanted: summary.wanted })
+}
+
+/**
+ * 有汇总条时只渲染「有可编辑项」的分区——装门控开关那一张必须留下，否则用户没法把它打开。
+ * （之前这里返回 []，汇总条会把总开关一起藏掉，这是评审指出的第二个坑。）
+ */
+const activeSectionsToRender = computed(() => {
+  const summary = activeGateSummary.value
+  if (!summary) return activeConfigSections.value
+  const keepIds = new Set(sectionsToRender(gateSummaryRows.value, summary).map((row) => row.id))
+  return activeConfigSections.value.filter((row) => keepIds.has(row.id))
+})
+
+/** 当前分组的分区行：模板只算一次（空态判断与渲染共用同一份结果） */
+const activeConfigSections = computed(() => configSectionsFor(realizedActiveCategory.value))
+
+/** 交给纯函数判定的最小行形状（判定逻辑在 utils/configGateSummary.ts，有 node 行为测试） */
+const gateSummaryRows = computed<GateSummaryRow[]>(() =>
+  activeConfigSections.value.map((row) => ({
+    id: row.id,
+    title: row.title,
+    gateKey: row.gateKey,
+    gateTitle: row.gateTitle,
+    gateValueText: row.gateValueText,
+    gateWanted: row.gateWanted,
+    reason: configGateReasonOf(row),
+    visibleItemCount: row.items.length,
+    itemKeys: row.items.map((item) => item.key),
+    hiddenCount: row.hiddenItems.length,
+  })))
+
+/**
+ * 整组被同一个开关挡住时收成一行汇总。
+ *
+ * 判定写在 utils/configGateSummary.ts：只有抽成纯函数才能真跑一遍。
+ * 上一版把条件写在组件里，`rows.some(items>0) → null` 与「每个受门控的组都有一张可见的
+ * 总开关分区」互相排斥，汇总条实际永远不会出现，而只断言字符串存在的测试全绿。
+ */
+const activeGateSummary = computed(() => buildGateSummary(gateSummaryRows.value))
+
+/** 按参数键取当前 ConfigItem（门控求值要读别的参数的当前值） */
+const configItemByKey = (key: string) =>
+  Object.values(configGroups.value).flat().find((it) => it.key === key)
+
+/** 门控是否已满足：`[键, 期望值]` 或 `[键1, 值1, 键2, 值2]`，数组表示其中之一即可 */
+function configGateSatisfied(gate?: ConfigGate) {
+  if (!gate) return true
+  const raw = gate as unknown as Array<string | string[]>
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const key = raw[i] as string
+    const want = raw[i + 1]
+    const current = String(configItemByKey(key)?.value ?? '')
+    const ok = Array.isArray(want) ? want.includes(current) : current === String(want)
+    if (!ok) return false
+  }
+  return true
+}
+
+/** 沙箱策略的短名（与执行策略下拉的选项同义，只用于「当前 X」这类只读文案） */
+const SANDBOX_POLICY_SHORT_LABEL: Record<string, string> = {
+  local: '宿主机本地工作区',
+  docker: 'Docker 容器',
+  k8s: 'Kubernetes Pod',
+  e2b: 'E2B 云端',
+  ssh: 'SSH 远程主机',
+}
+
+/** 门控值的可读文案（占位条要写「当前为 X」） */
+function configValueText(item: ConfigItem) {
+  const raw = String(item.value ?? '')
+  if (item.key === 'sandbox_policy' && SANDBOX_POLICY_SHORT_LABEL[raw]) return SANDBOX_POLICY_SHORT_LABEL[raw]
+  if (raw === 'true' || raw === 'false') return raw === 'true' ? '开启' : '关闭'
+  if (raw === '1' || raw === '0') return raw === '1' ? '开启' : '关闭'
+  if (item.is_secret) return raw ? '已填写' : '未填写'
+  return raw || '未填写'
+}
+
+/** 占位条上的「一键开启 / 切换」：把门控参数写到可用值，仍归保存流程管 */
+/**
+ * 门控目标值在当前环境是否**不可用**（返回原因，可用时空串）。
+ *
+ * 主要是 sandbox_policy：下拉里 docker / k8s 会按探测结果禁用（没有 daemon / 非 in-cluster），
+ * 后端 `validate_config_update()` 并不校验它，`resolve_effective_sandbox_policy()` 也只做小写归一，
+ * 所以前端这一层是唯一防线——不拦的话「一键开启」能写出一个环境根本跑不起来的策略。
+ */
+const configGateBlockedReason = (gateKey: string, gateValue: string) => {
+  if (gateKey !== 'sandbox_policy') return ''
+  const option = sandboxPolicyOptions.value.find((opt) => opt.value === gateValue)
+  if (!option) return ''
+  return option.disabled ? (option.desc || '当前环境不支持该策略') : ''
+}
+
+const enableConfigGate = (section: Pick<ConfigSectionRow, 'gateKey' | 'gateTitle' | 'gateWanted'>) => {
+  if (!section.gateKey || !section.gateWanted) return
+  const item = Object.values(configGroups.value).flat().find((it) => it.key === section.gateKey)
+  if (!item) return
+  const blocked = configGateBlockedReason(section.gateKey, section.gateWanted)
+  if (blocked) {
+    showToast(`不能切到该状态：${blocked}`, 'warning')
+    return
+  }
+  // 门控值就是库里的字面量（true/false、0/1、remote、enabled…），直接写，不经过布尔转换，
+  // 免得多写一层映射把 0/1 与 true/false 两套语义搞混。
+  item.value = section.gateWanted
+  showToast(`已把「${section.gateTitle}」切到可用状态，保存后生效`, 'success')
+}
+
+/** 门控原因文案（占位条标题） */
+const configGateReasonOf = (section: ConfigSectionRow) => {
+  const reason = CONFIG_GATE_REASON[section.gateKey]
+  if (reason) return reason
+  return section.gateTitle
+    ? `「${section.gateTitle}」当前不满足条件`
+    : '这批参数依赖其它设置，当前条件下不生效'
+}
+
+/** 左栏领域分层：12 个分组 → 4 个领域 */
+const configNavDomains = computed(() => {
+  const known = new Set(CONFIG_DOMAINS.flatMap((d) => d.cats))
+  const extra = orderedCategories.value.filter((cat) => !known.has(String(cat))).map(String)
+  const domains = CONFIG_DOMAINS.map((domain) => ({
+    name: domain.name,
+    cats: domain.cats.filter((cat) => orderedCategories.value.includes(cat)),
+  })).filter((domain) => domain.cats.length)
+  if (extra.length) domains.push({ name: '未归类', cats: extra })
+  return domains
+})
+
+/** 摊平后的分组顺序（领域 → 分组）：桌面左栏与移动端胶囊共用同一顺序 */
+const configNavFlatCats = computed(() => configNavDomains.value.flatMap((domain) => domain.cats))
 
 // 参数全局搜索
 const configSearchQuery = ref('')
@@ -1077,17 +1593,17 @@ const LOGIN_PARAM_PAGE_KEYS = new Set([
 
 /** login 分组里 LDAP 总开关的当前值（搜索过滤用，与面板内的 v-if 同源）。 */
 const ldapLoginOnInConfig = computed(() => {
-  const item = (configGroups.value['login'] || []).find((x) => x.key === 'ldap_enabled')
+  const item = configIndex.value.byKey.get('ldap_enabled')
   return (item?.value || '').trim() === 'true'
 })
 
 const totalConfigCountFor = (cat: string) => {
-  const items = configGroups.value[cat]
-  if (!items) return 0
   // login 分组由 LoginOptionsPanel 渲染，通用循环拿不到列表 ——
   // 直接返回分组键数会显示 20，而页面上只有 14 项（抽屉里那 6 项不在这里）。
   if (cat === 'login') return LOGIN_PARAM_PAGE_KEYS.size
-  return items.length
+  // 口径是「实际归属本组的参数」：库里归类落后于迁移时（某键还在 general 但应属 login），
+  // 两个分组都不能重复计数
+  return effectiveItemsFor(cat).length
 }
 const configSearchResults = computed(() => {
   const q = configSearchQuery.value.trim().toLowerCase()
@@ -1106,7 +1622,8 @@ const configSearchResults = computed(() => {
         item.key.toLowerCase().includes(q) ||
         (item.description || '').toLowerCase().includes(q) ||
         (configShortDescriptions[item.key] || '').toLowerCase().includes(q)
-      if (match) results.push({ item, category: cat })
+      // 分组按「实际归属」回填：库里归类落后时，搜索结果也要跳到它真正渲染的那一组
+      if (match) results.push({ item, category: displayCatOf(item.key) || cat })
     }
   }
   return results
@@ -1120,6 +1637,8 @@ const highlightedConfigKey = ref('')
 const selectConfigSearchResult = (result: { item: ConfigItem; category: string }) => {
   configSearchQuery.value = ''
   configSearchOpen.value = false
+  // 搜索是「跨分组定位」，不该被当前分组的快速筛选挡住：否则点了结果既滚不到行、也高亮不到
+  configQuickFilter.value = 'all'
   // 搜索场景由下面的 scrollIntoView 精确落到目标参数，跳过「滚到分组顶部」
   selectConfigCategory(result.category, false)
   // 等切换到目标分组并渲染后，滚动定位并短暂高亮该参数
@@ -1879,6 +2398,92 @@ const changedConfigsList = computed(() => {
 
 const hasUnsavedConfigChanges = computed(() => changedConfigsList.value.length > 0)
 const unsavedConfigCount = computed(() => changedConfigsList.value.length)
+
+// ── 审阅改动抽屉 ────────────────────────────────────────────────────────────
+//
+// 保存前把改动摊开：原值 → 新值 + 影响面。不改保存时序：⌘S / 吸底条「保存变更」仍然是
+// 直接保存（后台脚本与肌肉记忆都依赖它），审阅是「保存前想看一眼」时的可选入口。
+const reviewDrawerOpen = ref(false)
+
+/** 把某个键的当前/原值渲染成人话（布尔说开关、密钥只说是否填写） */
+const configValueLabel = (item: ConfigItem, value: unknown) => {
+  const raw = String(value ?? '')
+  if (item.is_secret) return raw ? '（已保存，不回显明文）' : '（空）'
+  if (raw === 'true' || raw === 'false') return raw === 'true' ? '开启' : '关闭'
+  // 0/1 语义在参数页里既可能是开关也可能是枚举，只有真布尔键才按开/关读
+  if ((raw === '1' || raw === '0') && isZeroOneBoolean(item)) return raw === '1' ? '开启' : '关闭'
+
+  if (raw === '') return '（空）'
+  return raw
+}
+
+interface ConfigReviewRowModel {
+  key: string
+  title: string
+  before: string
+  after: string
+  impact?: string
+}
+
+interface ConfigReviewGroupModel {
+  title: string
+  rows: ConfigReviewRowModel[]
+}
+
+const configReviewGroups = computed<ConfigReviewGroupModel[]>(() => {
+  const groups: ConfigReviewGroupModel[] = []
+  const byCat = new Map<string, ConfigReviewGroupModel>()
+  for (const cat in configGroups.value) {
+    for (const item of (configGroups.value[cat] || [])) {
+      if (!originalConfigs.value || item.value === originalConfigs.value[item.key]) continue
+      // 按「实际归属」分组：否则改一个归位到登录选项的键，抽屉里却把它列在常规设置下
+      const displayCat = displayCatOf(item.key) || cat
+      let bucket = byCat.get(displayCat)
+      if (!bucket) {
+        bucket = { title: getCategoryLabel(displayCat), rows: [] }
+        byCat.set(displayCat, bucket)
+        groups.push(bucket)
+      }
+      const impact = configImpactLabelOf(item)
+      bucket.rows.push({
+        key: item.key,
+        title: configTitleOf(item),
+        before: configValueLabel(item, originalConfigs.value[item.key]),
+        after: configValueLabel(item, item.value),
+        ...(impact ? { impact } : {}),
+      })
+    }
+  }
+  return groups
+})
+
+/** 抽屉里逐项撤销：复用单项回原值，撤销完还留在抽屉里继续看 */
+const revertConfigFromReview = (key: string) => {
+  const item = Object.values(configGroups.value).flat().find((it) => it.key === key)
+  if (!item) return
+  resetSingleConfigItem(key)
+  if (!changedConfigsList.value.length) reviewDrawerOpen.value = false
+}
+
+const openConfigReview = () => {
+  if (!hasUnsavedConfigChanges.value) {
+    showToast('没有检测到配置变更', 'info')
+    return
+  }
+  reviewDrawerOpen.value = true
+}
+
+// 改动被清空（保存成功 / 全部撤销 / ⌘S）时收起抽屉：留着只会显示「没有未保存的改动」
+watch(hasUnsavedConfigChanges, (hasChanges) => {
+  if (!hasChanges) reviewDrawerOpen.value = false
+})
+
+/** 抽屉里的「确认保存」：走原来的保存链路；保存失败（还有未保存项）时留在抽屉里 */
+const saveConfigsFromReview = async () => {
+  await saveConfigs()
+  if (!hasUnsavedConfigChanges.value) reviewDrawerOpen.value = false
+}
+
 
 const resetUnsavedConfigs = () => {
   for (const cat in configGroups.value) {
@@ -2843,8 +3448,14 @@ const showExplanation = (item: ConfigItem) => {
   }
 }
 
-const getCategoryTip = (key: string) => {
-  const tips: Record<string, string> = {
+/**
+ * 参数长文说明的静态表。
+ *
+ * 提到 setup 作用域常量：以前它写在 getCategoryTip() 函数体里，只在「点问号开弹窗」时调用一次，
+ * 重建成本可以忽略；现在行内「了解更多」在每次渲染时按行询问（每行还问两次），
+ * 若仍每次重建这 68 条长文本，切分组会明显卡顿。
+ */
+const CONFIG_TIPS: Record<string, string> = {
     'agent_prompt_layout_mode': `【提示词缓存优化核心原理】
 OpenAI、DeepSeek、Claude 等大模型具备 KV 提示词缓存（Prompt Cache）能力：当发给模型的 System Prompt 从第一个 Token 开始有足够长（通常需 >1024 Tokens）且完全一致的公共前缀时，命中的 Token 计费可降低 50%~90%，且首字响应延迟（TTFT）大幅缩短。
 
@@ -3245,9 +3856,12 @@ ChatBI 优质案例检索返回的条数：越多参考越充分，但注入 Pro
 
 * 案例质量比数量重要：先保证沉淀的案例正确，再考虑调大；
 * 调大后留意首字延迟与单轮成本的变化。`,
-  }
+}
+
+const getCategoryTip = (key: string) => {
+  // sandbox_policy 的说明随运行环境（宿主机 / 容器内）变化，不能进静态表
   if (key === 'sandbox_policy') return sandboxPolicyTip.value
-  return tips[key] || ''
+  return CONFIG_TIPS[key] || ''
 }
 
 const sshPrivateKeySetupCommand = computed(() => {
@@ -4031,6 +4645,9 @@ const getVisibleItems = (
 ) => {
   if (!items) return []
   let list = [...items]
+  // 注意：下面这些 order 数组现在**只影响搜索结果与旧调用方的顺序**；
+  // 参数页的渲染顺序已由 configSchema.ts 的 `items` 声明决定（见 configSectionsFor）。
+  // 新增参数时优先改 schema，别再往这里加第二份顺序。
   if (category === 'agent') {
     const layoutModeItem = list.find(x => x.key === 'agent_prompt_layout_mode')
     const layoutMode = (layoutModeItem?.value ?? 'enabled').trim()
@@ -4915,12 +5532,14 @@ onUnmounted(() => {
 
         <!-- LOGS TAB -->
        <div v-else-if="activeTab === 'logs' && userInfo?.role === 'admin'" class="space-y-4 sm:space-y-6 h-full overflow-y-auto overflow-x-hidden pb-12 custom-scrollbar">
-         <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
+         <!-- 左栏固定 264px，与「参数配置 / 系统运维」的左栏同宽：
+              三个管理页来回切时不该出现「左边一会儿宽一会儿窄」的跳动。 -->
+         <div class="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-[264px_minmax(0,1fr)] lg:gap-5">
            <!-- Left: Config -->
-           <div class="bg-white shadow rounded-lg p-4 sm:p-6 space-y-5 sm:space-y-6">
+           <div class="bg-white shadow rounded-lg p-4 space-y-5">
              <div>
-               <h3 class="text-lg font-medium text-gray-900 flex items-center">
-                 <Cog6ToothIcon class="w-5 h-5 mr-2 text-primary" />
+               <h3 class="text-[15px] font-semibold text-gray-900 flex items-center">
+                 <Cog6ToothIcon class="w-5 h-5 mr-2 shrink-0 text-primary" />
                  日志保留策略
                </h3>
                <p class="text-sm text-gray-500 mt-1">控制系统操作审计日志与 Trace 步骤的物理留存时长</p>
@@ -4972,8 +5591,9 @@ onUnmounted(() => {
              </div>
            </div>
 
-           <!-- Right: Partitions -->
-           <div class="bg-white shadow rounded-lg p-4 sm:p-6 lg:col-span-2 flex flex-col justify-between">
+           <!-- Right: Partitions（左栏固定 264px 后右栏就是剩下的那条轨道，
+                不能再写 col-span-2——两栏栅格里跨两列会让它掉到下一行、占满整宽） -->
+           <div class="min-w-0 bg-white shadow rounded-lg p-4 sm:p-6 flex flex-col justify-between">
              <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
                <div class="min-w-0">
                  <h3 class="text-base sm:text-lg font-medium text-gray-900 flex items-center">
@@ -5049,10 +5669,10 @@ onUnmounted(() => {
 
         <!-- DIAGNOSTICS TAB -->
         <div v-else-if="activeTab === 'diagnostics'" class="flex h-full min-h-0 flex-col gap-3 lg:flex-row lg:gap-4">
-          <!-- 二级导航：窄屏横排成一行页签，宽屏才恢复左侧栏。
-               固定 176px 的左栏在手机上会把右侧压到 200px 以下：卡片标题、按钮、
-               说明文字全部折成竖排字，按钮还会被裁到屏幕外。 -->
-          <aside class="flex shrink-0 lg:w-44">
+          <!-- 二级导航：窄屏横排成一行页签，宽屏才恢复左侧栏（左栏宽度在 lg 才生效，
+               否则手机上会把右侧压到 200px 以下，标题/按钮折成竖排字）。
+               宽屏取 264px，与「参数配置 / 日志管理」的左栏同宽。 -->
+          <aside class="flex shrink-0 lg:w-[264px]">
             <!-- 通高白卡：左栏只放两个页签，别让下面的版面底色露出来 -->
             <div class="flex w-full flex-col rounded-xl border border-gray-200/80 bg-white p-2 shadow-sm lg:flex-1">
               <div class="hidden px-2 pb-1.5 pt-1 text-[10.5px] font-semibold tracking-wide text-gray-400 lg:block">系统运维</div>
@@ -5816,7 +6436,7 @@ onUnmounted(() => {
              <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
          </div>
          <div v-else-if="!orderedCategories.length" class="py-10 text-center text-sm text-gray-400">暂无可用配置项</div>
-         <div v-else class="md:grid md:h-full md:min-h-0 md:grid-cols-[220px_minmax(0,1fr)] md:gap-6">
+         <div v-else class="md:grid md:h-full md:min-h-0 md:grid-cols-[264px_minmax(0,1fr)] md:gap-5">
              <!-- 移动端（<768px）：全局参数搜索框 + 横向可滚动分组胶囊（补齐原桌面左栏丢失的搜索能力） -->
              <div class="mb-2.5 space-y-2 md:hidden">
                 <div class="relative">
@@ -5862,12 +6482,36 @@ onUnmounted(() => {
                       <div v-else class="px-3 py-3 text-center text-xs text-gray-400">未找到匹配的参数</div>
                    </div>
                 </div>
+                <div class="flex min-h-[26px] items-center gap-1.5 overflow-x-auto pb-0.5 -mx-1 px-1 no-scrollbar">
+                   <button
+                      v-for="chip in configQuickFilterChips"
+                      :key="`m-${chip.mode}`"
+                      type="button"
+                      class="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors"
+                      :class="realizedActiveCategory === 'login'
+                        ? 'cursor-not-allowed border-gray-100 bg-gray-50 text-gray-300'
+                        : configQuickFilter === chip.mode
+                          ? 'cursor-pointer border-primary/40 bg-primary/10 font-semibold text-primary'
+                          : 'cursor-pointer border-gray-200 bg-white text-gray-500'"
+                      :disabled="realizedActiveCategory === 'login'"
+                      @click="configQuickFilter = chip.mode"
+                   >
+                      <span>{{ chip.label }}</span>
+                      <span
+                         v-if="chip.count !== null"
+                         class="rounded-full px-1 text-[10px] font-bold tabular-nums"
+                         :class="realizedActiveCategory === 'login'
+                           ? 'bg-gray-100 text-gray-300'
+                           : configQuickFilter === chip.mode ? 'bg-primary/15 text-primary' : 'bg-gray-100 text-gray-500'"
+                      >{{ chip.count }}</span>
+                   </button>
+                </div>
                 <div class="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1 no-scrollbar">
                 <button
-                   v-for="cat in orderedCategories"
+                   v-for="cat in configNavFlatCats"
                    :key="cat"
                    type="button"
-                   @click="selectConfigCategory(String(cat))"
+                   @click="selectConfigCategory(cat)"
                    class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
                    :class="cat === realizedActiveCategory
                      ? 'border-primary bg-primary text-white shadow-md shadow-primary/20'
@@ -5895,7 +6539,7 @@ onUnmounted(() => {
              </div>
              <!-- 桌面端：左侧组导航栏（独立滚动；nav 不再 sticky，否则超长列表的底部永远滚不到） -->
              <aside class="hidden md:block md:h-full md:min-h-0 md:overflow-y-auto custom-scrollbar">
-                <nav class="space-y-2 rounded-xl border border-gray-100 bg-gray-50/70 p-3 shadow-sm">
+                <nav class="space-y-2 rounded-2xl border border-gray-200/80 bg-white p-3 shadow-[0_1px_2px_rgba(15,23,42,0.05)]">
                    <div class="relative">
                       <div class="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 shadow-sm focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
                          <MagnifyingGlassIcon class="h-4 w-4 shrink-0 text-gray-400" />
@@ -5940,27 +6584,61 @@ onUnmounted(() => {
                          <div v-else class="px-3 py-3 text-center text-xs text-gray-400">未找到匹配的参数</div>
                       </div>
                    </div>
-                   <div class="flex items-center justify-between gap-2 px-2 pt-1 pb-1 text-xs font-bold uppercase tracking-wide text-gray-400">
+                   <!-- 快速筛选：默认值视角是排障时最缺的一层（「这台环境到底动过哪些参数」） -->
+                   <!-- 这一行常驻：以前登录选项下会消失，切分组时整列上移，看着像页面在跳 -->
+                   <div class="flex min-h-[26px] flex-wrap items-center gap-1.5 px-2 pt-1">
+                      <button
+                        v-for="chip in configQuickFilterChips"
+                        :key="chip.mode"
+                        type="button"
+                        class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors"
+                        :class="realizedActiveCategory === 'login'
+                          ? 'cursor-not-allowed border-gray-100 bg-gray-50 text-gray-300'
+                          : configQuickFilter === chip.mode
+                            ? 'cursor-pointer border-primary/40 bg-primary/10 font-semibold text-primary'
+                            : 'cursor-pointer border-gray-200 bg-white text-gray-500 hover:border-primary/30 hover:text-primary'"
+                        :disabled="realizedActiveCategory === 'login'"
+                        :title="realizedActiveCategory === 'login'
+                          ? '登录选项由专用面板渲染，暂不支持按状态筛选'
+                          : chip.title"
+                        @click="configQuickFilter = chip.mode"
+                      >
+                         <span>{{ chip.label }}</span>
+                         <span
+                           v-if="chip.count !== null"
+                           class="rounded-full px-1 text-[10px] font-bold tabular-nums"
+                           :class="realizedActiveCategory === 'login'
+                             ? 'bg-gray-100 text-gray-300'
+                             : configQuickFilter === chip.mode ? 'bg-primary/15 text-primary' : 'bg-gray-100 text-gray-500'"
+                         >{{ chip.count }}</span>
+                      </button>
+                   </div>
+                   <div class="flex items-center justify-between gap-2 px-2 pt-2 pb-1 text-xs font-bold uppercase tracking-wide text-gray-400">
                       <span>配置分组</span>
                       <span class="font-normal normal-case text-gray-300">{{ orderedCategories.length }} 组</span>
                    </div>
+                   <template v-for="domain in configNavDomains" :key="`navdom-${domain.name}`">
+                   <div
+                      v-if="configNavDomains.length > 1"
+                      class="px-2 pb-0.5 pt-2.5 text-[10px] font-bold uppercase tracking-widest text-gray-400"
+                   >{{ domain.name }}</div>
                    <button
-                      v-for="cat in orderedCategories"
+                      v-for="cat in domain.cats"
                       :key="cat"
                       type="button"
                       @click="selectConfigCategory(String(cat))"
-                      class="group flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm transition-all cursor-pointer"
+                      class="group flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-all cursor-pointer"
                       :class="cat === realizedActiveCategory
                         ? 'bg-primary font-semibold text-white shadow-md shadow-primary/20'
                         : 'text-gray-600 hover:bg-white hover:text-gray-900 hover:shadow-sm'"
                    >
                          <span
-                           class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors"
+                           class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors"
                            :class="cat === realizedActiveCategory
                              ? 'border-white/20 bg-white/15 text-white'
                              : 'border-gray-200/70 bg-white text-gray-500 group-hover:border-primary/20 group-hover:text-primary'"
                          >
-                            <component :is="getCategoryIcon(String(cat))" class="h-4 w-4" />
+                            <component :is="getCategoryIcon(String(cat))" class="h-3.5 w-3.5" />
                          </span>
                          <span class="flex-1 truncate" :title="getCategoryLabel(String(cat), false)">{{ getCategoryLabel(String(cat)) }}</span>
                          <div
@@ -5979,6 +6657,7 @@ onUnmounted(() => {
                             >{{ totalConfigCountFor(String(cat)) }}</span>
                          </div>
                    </button>
+                   </template>
                 </nav>
              </aside>
              <!-- 右侧：当前组内容（独立滚动容器 + 自己的 sticky 工具条） -->
@@ -6001,6 +6680,15 @@ onUnmounted(() => {
                <!-- 右侧：顶部常驻操作 -->
                <div class="flex shrink-0 items-center gap-2">
                  <template v-if="canSave">
+                   <button
+                     v-if="hasUnsavedConfigChanges"
+                     type="button"
+                     @click="openConfigReview"
+                     class="inline-flex items-center rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-600 shadow-sm hover:bg-gray-50 transition-colors cursor-pointer"
+                     title="逐项看原值 → 新值与影响面"
+                   >
+                     审阅
+                   </button>
                    <button
                      v-if="hasUnsavedConfigChanges"
                      type="button"
@@ -6030,13 +6718,13 @@ onUnmounted(() => {
                  </template>
                </div>
              </div>
-             <div v-for="category in [realizedActiveCategory]" :key="category" data-config-group-card class="bg-white shadow rounded-lg">
-                 <div class="flex flex-wrap items-center gap-2 bg-gray-50 px-4 py-3 sm:px-6 border-b border-gray-200 rounded-t-lg">
+             <div v-for="category in [realizedActiveCategory]" :key="category" data-config-group-card>
+                 <div class="flex flex-wrap items-center gap-2 px-1 pb-3">
                      <div class="p-1.5 mr-1 sm:mr-2 rounded-md border border-primary/15 bg-primary/10 text-primary shrink-0">
                         <component :is="getCategoryIcon(String(category))" class="h-5 w-5" />
                      </div>
                      <div class="min-w-0 flex-1">
-                        <h3 class="text-sm sm:text-base font-medium text-gray-800" :title="getCategoryLabel(String(category), false)">{{ getCategoryLabel(String(category)) }}</h3>
+                        <h3 class="text-[15px] sm:text-base font-semibold text-gray-900" :title="getCategoryLabel(String(category), false)">{{ getCategoryLabel(String(category)) }}</h3>
                         <p class="text-[11px] text-gray-500 truncate max-w-md">{{ getGroupSubtitle(String(category)) }}</p>
                      </div>
                      <span class="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-500" :title="`共 ${totalConfigCountFor(String(category))} 项配置`">{{ totalConfigCountFor(String(category)) }} 项</span>
@@ -6069,7 +6757,7 @@ onUnmounted(() => {
                  </div>
                  <div
                      id="config-group-body"
-                     class="p-4 sm:p-6 divide-y divide-gray-100"
+                     class="px-1"
                  >
                     <div v-if="category === 'agent'" class="bg-amber-50 border-l-4 border-amber-400 p-4 rounded-md text-sm text-amber-900 flex items-start space-x-2 mb-4">
                        <span class="text-amber-500 font-bold shrink-0">提示：</span>
@@ -6077,7 +6765,7 @@ onUnmounted(() => {
                           如果在此处变更了全局 <strong>Embedding 模型名</strong> 或 <strong>向量维度</strong>，已有的向量数据（包括本地元数据和经验案例集）必须进行重新向量化重建，否则无法正常进行相似度检索。保存变更后，请前往 <strong>【系统运维】</strong> 标签页执行 <strong>【重构本地向量数据】</strong> 即可。
                        </div>
                     </div>
-                    <div v-if="category === 'knowledge' && !isKnowledgeFeatureEnabled" class="bg-gray-50 border-l-4 border-gray-300 p-4 rounded-md text-sm text-gray-600 flex items-start space-x-2 mb-4">
+                    <div v-if="category === 'knowledge' && !isKnowledgeFeatureEnabled && !activeGateSummary" class="bg-gray-50 border-l-4 border-gray-300 p-4 rounded-md text-sm text-gray-600 flex items-start space-x-2 mb-4">
                        <span class="text-gray-400 font-bold shrink-0">ℹ</span>
                        <div>
                           知识库功能已<strong>关闭</strong>。开启「knowledge_base_enabled」后将显示 RAGFlow 连接与检索参数，并启用知识库管理、检索测试与智能体知识库检索工具。
@@ -6097,54 +6785,139 @@ onUnmounted(() => {
                     </div>
                     <!-- data-tour 给引导用；id 与参数搜索的 getElementById('config-item-*') 对齐，
                          并落在整行上，让「高亮、搜索滚动、引导锚点」指向同一个盒子 -->
-                    <LoginOptionsPanel
+                    <!-- 登录面板自成一套分区（登录方式 / 注册与密码 / 登录日志），套一张卡与其它分区的视觉保持一致 -->
+                    <div
                       v-if="String(category) === 'login'"
-                      :items="configGroups['login'] || []"
-                      :disabled="!canSave"
-                      :dirty="hasUnsavedConfigChanges"
-                      @diagnose="openLdapDiagnostics"
-                    />
+                      class="mb-3 rounded-xl border border-gray-200/80 bg-white px-4 py-1 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:px-5"
+                    >
+                      <LoginOptionsPanel
+                        :items="loginConfigItems"
+                        :disabled="!canSave"
+                        :dirty="hasUnsavedConfigChanges"
+                        @diagnose="openLdapDiagnostics"
+                      />
+                    </div>
 
-                    <div v-for="item in getVisibleItems(configGroups[category], String(category))" :key="item.key" :data-tour="`config-${item.key}`" :id="`config-item-${item.key}`" class="grid grid-cols-1 md:grid-cols-3 gap-6 py-5 first:pt-0 last:pb-2 transition-all duration-150" :class="[
-                      isConfigItemModified(item.key) ? 'bg-amber-50/40 rounded-xl px-4 -mx-4 border-l-4 border-amber-400 shadow-2xs' : '',
-                      item.key === 'embed_api_url' ? 'embed-config-group rounded-t-xl border-x border-t border-gray-200/80 bg-gray-50/60 px-4 pt-4 pb-3 -mx-4' : '',
-                      ['embed_api_key', 'embed_model_name'].includes(item.key) ? 'embed-config-group border-x border-gray-200/80 bg-gray-50/60 px-4 py-3 -mx-4 !mt-0' : '',
-                      ['embed_dimensions'].includes(item.key) ? 'embed-config-group rounded-b-xl border-x border-b border-gray-200/80 bg-gray-50/60 px-4 pt-3 pb-4 -mx-4 !mt-0' : '',
-                      item.key === 'ragflow_api_url' ? 'ragflow-config-group rounded-t-xl border-x border-t border-gray-200/80 bg-gray-50/60 px-4 pt-4 -mx-4' : '',
-                      item.key === 'ragflow_api_key' ? 'ragflow-config-group rounded-b-xl border-x border-b border-gray-200/80 bg-gray-50/60 px-4 pb-4 -mx-4 !mt-0' : '',
-                      item.key === 'external_sql_api_url' && sqlExecutionMode === 'remote' ? 'remote-sql-config-group rounded-t-xl border-x border-t border-gray-200/80 bg-gray-50/60 px-4 pt-4 -mx-4' : '',
-                      item.key === 'external_sql_api_key' && sqlExecutionMode === 'remote' ? 'remote-sql-config-group border-x border-gray-200/80 bg-gray-50/60 px-4 -mx-4 !mt-0' : '',
-                      item.key === 'external_sql_data_source' && sqlExecutionMode === 'remote' ? 'remote-sql-config-group rounded-b-xl border-x border-b border-gray-200/80 bg-gray-50/60 px-4 pb-4 -mx-4 !mt-0' : '',
-                      item.key === 'knowledge_scope_gate_enabled' ? 'scope-gate-config-group rounded-t-xl border-x border-t border-gray-200/80 bg-gray-50/60 px-4 pt-4 -mx-4' : '',
-                      item.key === 'knowledge_scope_gate_threshold' ? 'scope-gate-config-group border-x border-gray-200/80 bg-gray-50/60 px-4 py-3 -mx-4 !mt-0' : '',
-                      item.key === 'knowledge_scope_gate_ranked_limit' ? 'scope-gate-config-group rounded-b-xl border-x border-b border-gray-200/80 bg-gray-50/60 px-4 pt-3 pb-4 -mx-4 !mt-0' : '',
-                      highlightedConfigKey === item.key ? 'ring-2 ring-primary/60 rounded-xl shadow-lg bg-primary/5 scroll-mt-24 -mx-1 px-1' : ''
+                    <!-- 筛选后一个都不剩时给空态：否则只剩组标题，看起来像页面坏了 -->
+                    <div
+                      v-if="configQuickFilter !== 'all' && String(category) !== 'login' && !activeConfigSections.length"
+                      class="rounded-xl border border-dashed border-gray-200 bg-white/70 px-6 py-9 text-center"
+                    >
+                      <p class="text-[13px] text-gray-500">
+                        当前分组没有{{ configQuickFilter === 'dirty' ? '未保存' : '非默认值' }}的参数
+                      </p>
+                      <div v-if="configQuickFilterElsewhere.length" class="mt-2 flex flex-wrap items-center justify-center gap-1.5 text-[12px] text-gray-400">
+                        <span>其它分组还有：</span>
+                        <button
+                          v-for="row in configQuickFilterElsewhere"
+                          :key="`else-${row.cat}`"
+                          type="button"
+                          class="rounded-full border border-gray-200 bg-white px-2 py-0.5 font-medium text-primary transition-colors hover:border-primary/30 hover:bg-primary/5"
+                          @click="selectConfigCategory(row.cat)"
+                        >{{ row.label }} {{ row.count }}</button>
+                      </div>
+                      <button
+                        type="button"
+                        class="mt-2.5 text-[12px] font-medium text-primary transition-colors hover:text-primary-dark"
+                        @click="configQuickFilter = 'all'"
+                      >显示全部参数</button>
+                    </div>
+
+                    <!-- 分区：把「这一块在管什么」写在参数前面；分区级动作与门控占位都挂在分区头上。
+                         行仍然来自 getVisibleItems()（显隐规则一处不搬），这里只负责分组与摆放。 -->
+                    <!-- 整组被同一个开关挡住：收成一行，不要一墙黄框 -->
+                    <div
+                      v-if="activeGateSummary"
+                      class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-dashed border-amber-200 bg-amber-50/40 px-4 py-3"
+                    >
+                      <div class="min-w-0 flex-1">
+                        <div class="text-[12.5px] text-gray-700">
+                          <b class="font-semibold">{{ activeGateSummary.reason }}</b>
+                          <template v-if="activeGateSummary.gateValueText">（当前 {{ activeGateSummary.gateValueText }}）</template>
+                          ，本组 {{ activeGateSummary.total }} 项参数当前不生效
+                        </div>
+                        <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-gray-500">
+                          <span
+                            v-for="section in activeGateSummary.sections"
+                            :key="`sum-${section.id}`"
+                            class="rounded-full border border-amber-200/70 bg-white px-2 py-0.5"
+                          >{{ section.title }} {{ section.count }}</span>
+                        </div>
+                      </div>
+                      <button
+                        v-if="canSave && activeGateSummary.wanted && !activeGateSummary.gateSwitchVisible"
+                        type="button"
+                        class="shrink-0 rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition-colors"
+                        :class="configGateBlockedReason(activeGateSummary.gateKey, activeGateSummary.wanted)
+                          ? 'cursor-not-allowed border-gray-200 bg-gray-50 text-gray-400'
+                          : 'border-primary/30 bg-white text-primary hover:bg-primary/5'"
+                        :disabled="!!configGateBlockedReason(activeGateSummary.gateKey, activeGateSummary.wanted)"
+                        :title="configGateBlockedReason(activeGateSummary.gateKey, activeGateSummary.wanted) || `把「${activeGateSummary.gateTitle}」切到可用状态（保存后生效）`"
+                        @click="enableSummaryGate"
+                      >开启并配置</button>
+                      <span v-else-if="canSave && !activeGateSummary.wanted" class="shrink-0 text-[11.5px] text-gray-400">
+                        请在下方选择需要的策略
+                      </span>
+                    </div>
+
+                    <div
+                      v-for="cfgSection in activeSectionsToRender"
+                      :key="`cfgsec-${cfgSection.id}`"
+                      class="mb-3 divide-y divide-gray-100 rounded-xl border border-gray-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] last:mb-0"
+                      data-config-section
+                    >
+                    <div
+                      v-if="cfgSection.title"
+                      class="flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-t-xl bg-gray-50/70 px-4 py-2 sm:px-5"
+                    >
+                      <span class="text-[13px] font-semibold text-gray-800">{{ cfgSection.title }}</span>
+                      <span v-if="cfgSection.sub" class="text-[11.5px] text-gray-400">{{ cfgSection.sub }}</span>
+                      <span class="ml-auto shrink-0 text-[11px] tabular-nums text-gray-300">
+                        {{ cfgSection.items.length ? `${cfgSection.items.length} 项` : `${cfgSection.hiddenItems.length} 项未生效` }}
+                      </span>
+                    </div>
+                    <!-- 依赖未满足：不再让参数静默消失，写清「谁在拦、拦了几项、怎么打开」 -->
+                    <div
+                      v-if="!cfgSection.items.length && cfgSection.hiddenItems.length"
+                      class="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-amber-200 bg-amber-50/40 px-3.5 py-2.5"
+                    >
+                      <div class="min-w-0 flex-1">
+                        <div class="text-[12.5px] text-gray-700">
+                          <b class="font-semibold">{{ configGateReasonOf(cfgSection) }}</b>
+                          <template v-if="cfgSection.gateValueText">（当前 {{ cfgSection.gateValueText }}）</template>
+                          ，以下 {{ cfgSection.hiddenItems.length }} 项当前不生效
+                        </div>
+                        <div class="mt-0.5 break-all text-[11.5px] text-gray-400">
+                          {{ cfgSection.hiddenItems.map(h => configTitleOf(h)).join(' · ') }}
+                        </div>
+                      </div>
+                      <button
+                        v-if="canSave && cfgSection.gateWanted"
+                        type="button"
+                        class="shrink-0 rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition-colors"
+                        :class="configGateBlockedReason(cfgSection.gateKey, cfgSection.gateWanted)
+                          ? 'cursor-not-allowed border-gray-200 bg-gray-50 text-gray-400'
+                          : 'border-primary/30 bg-white text-primary hover:bg-primary/5'"
+                        :disabled="!!configGateBlockedReason(cfgSection.gateKey, cfgSection.gateWanted)"
+                        :title="configGateBlockedReason(cfgSection.gateKey, cfgSection.gateWanted)
+                          || `把「${cfgSection.gateTitle}」切到可用状态（保存后生效）`"
+                        @click="enableConfigGate(cfgSection)"
+                      >开启并配置</button>
+                    </div>
+                    <div v-for="item in cfgSection.items" :key="item.key" :data-tour="`config-${item.key}`" :id="`config-item-${item.key}`" class="grid grid-cols-1 gap-x-6 gap-y-2 px-4 py-3.5 transition-all duration-150 md:grid-cols-3 sm:px-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,380px)]" :class="[
+                      isConfigItemModified(item.key) ? 'bg-amber-50/50 border-l-4 border-amber-300' : '',
+                      highlightedConfigKey === item.key ? 'ring-2 ring-primary/60 rounded-lg bg-primary/5 scroll-mt-24' : ''
                     ]">
                       <!-- 分区标题（只对图像分组生效）：把「哪些字段两边共用、哪些只管生图 / 改图」写在字段前面 -->
                       <div
                         v-if="imageSectionOf(item.key, String(category))"
-                        class="md:col-span-3 -mb-1 flex flex-wrap items-center gap-2 border-t border-gray-100 pt-4 first:border-t-0 first:pt-0"
+                        class="md:col-span-3 xl:col-span-2 -mb-1 flex flex-wrap items-center gap-2 border-t border-gray-100 pt-4 first:border-t-0 first:pt-0"
                       >
                         <span class="text-[13px] font-semibold text-gray-800">{{ imageSectionOf(item.key, String(category))?.title }}</span>
                         <span class="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-500">{{ imageSectionOf(item.key, String(category))?.caps }}</span>
                         <span class="text-[11px] text-gray-400">{{ imageSectionOf(item.key, String(category))?.note }}</span>
                       </div>
-                      <div v-if="item.key === 'knowledge_scope_gate_enabled'" class="md:col-span-3 -mb-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold text-gray-800">
-                        <ServerIcon class="h-4 w-4 shrink-0 text-primary" />
-                        <span>知识库检索范围确认</span>
-                        <span class="text-xs font-normal text-gray-500">可检索库较多时先让用户选定范围，避免上百个库无差别联合检索</span>
-                      </div>
-                      <div v-if="item.key === 'ragflow_api_url'" class="md:col-span-3 -mb-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold text-gray-800">
-                        <ServerIcon class="h-4 w-4 shrink-0 text-primary" />
-                        <span>RAGFlow 连接配置</span>
-                        <span class="text-xs font-normal text-gray-500">配置地址与密钥后，可立即测试数据集列表接口</span>
-                      </div>
-                      <div v-if="item.key === 'external_sql_api_url' && sqlExecutionMode === 'remote'" class="md:col-span-3 -mb-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold text-emerald-800">
-                        <ServerIcon class="h-4 w-4 shrink-0 text-emerald-600" />
-                        <span>远程 SQL 执行配置</span>
-                        <span class="text-xs font-normal text-emerald-700/80">配置远程服务后，可立即测试 SELECT 1</span>
-                      </div>
-                      <div v-if="item.key === 'external_sql_api_url' && sqlExecutionMode === 'remote'" class="md:col-span-3 rounded-lg border border-emerald-200/80 bg-white/70 px-4 py-3 text-sm leading-relaxed text-emerald-950">
+                      <div v-if="item.key === 'external_sql_api_url' && sqlExecutionMode === 'remote'" class="md:col-span-3 xl:col-span-2 rounded-lg border border-emerald-200/80 bg-white/70 px-4 py-3 text-sm leading-relaxed text-emerald-950">
                         <div class="flex flex-wrap items-center justify-between gap-2">
                           <span class="font-semibold">远程 SQL 模式怎么使用？</span>
                           <span class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium">
@@ -6162,20 +6935,15 @@ onUnmounted(() => {
                           服务地址示例：<code class="font-mono">http://your-server:8000/api/v1/chatbi/sql/execute</code>；测试会执行安全的 <code class="font-mono">SELECT 1</code>。
                         </div>
                       </div>
-                       <div class="md:col-span-1 pt-1"
-                       >
-                          <label class="block text-sm font-medium text-gray-700 flex flex-wrap items-center gap-1.5">
-                             <span :class="isConfigItemModified(item.key) ? 'text-amber-800 font-semibold' : ''">{{ item.key }}</span>
-                             <button
-                                type="button"
-                                @click="showExplanation(item)"
-                                class="text-gray-400 hover:text-primary transition-colors focus:outline-none shrink-0"
-                                title="查看参数说明"
-                             >
-                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-4 h-4 inline-block">
-                                   <path stroke-linecap="round" stroke-linejoin="round" d="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827v.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 5.25h.008v.008H12v-.008Z" />
-                                </svg>
-                             </button>
+                       <div class="md:col-span-1 pt-1">
+                          <!-- 中文标题做主标题：用户扫列表时先认出「我要改的那个」，键名降级为可复制的吊牌 -->
+                          <div class="flex flex-wrap items-center gap-1.5">
+                             <span class="text-sm font-semibold text-gray-800">{{ configTitleOf(item) }}</span>
+                             <span
+                                v-if="configImpactLabelOf(item)"
+                                class="inline-flex shrink-0 items-center rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-violet-700"
+                                title="改动这个参数会影响已有数据，保存后按提示补做一次重建"
+                             >{{ configImpactLabelOf(item) }}</span>
                              <span
                                 v-if="imageScopeBadgeOf(item.key, String(category))"
                                 class="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10px] font-medium leading-none"
@@ -6185,12 +6953,52 @@ onUnmounted(() => {
                                 <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>
                                 已修改
                              </span>
-                          </label>
+                             <span
+                                v-else-if="isConfigItemNonDefault(item)"
+                                class="inline-flex shrink-0 whitespace-nowrap items-center rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-primary"
+                                title="与出厂默认值不同（排障时先看这些）"
+                             >非默认</span>
+                             <button
+                                v-if="CONFIG_HELP_MODAL_KEYS.has(item.key)"
+                                type="button"
+                                @click="showExplanation(item)"
+                                class="text-gray-400 hover:text-primary transition-colors focus:outline-none shrink-0"
+                                title="查看参数说明"
+                             >
+                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-4 h-4 inline-block">
+                                   <path stroke-linecap="round" stroke-linejoin="round" d="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827v.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 5.25h.008v.008H12v-.008Z" />
+                                </svg>
+                             </button>
+                          </div>
+                          <p class="text-xs text-gray-500 mt-1">
+                            {{ item.key === 'sandbox_policy' ? sandboxPolicyShortDesc : (configShortDescriptions[item.key] || item.description) }}
+                          </p>
+                          <!-- 键名 / 默认值 / 了解更多：排障要的那三件小事，压成一行小字 -->
+                          <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-gray-400">
+                             <button
+                                v-if="configTitleOf(item) !== item.key"
+                                type="button"
+                                class="rounded bg-gray-100 px-1 py-0.5 font-mono text-[10.5px] text-gray-500 transition-colors hover:bg-primary/10 hover:text-primary"
+                                title="点击复制参数键"
+                                @click="copyConfigKey(item.key)"
+                             >{{ item.key }}</button>
+                             <span v-if="configDefaultLabel(item)" :title="`出厂默认值：${configMetaOf(item)?.default}`">
+                                默认 <b class="font-semibold text-gray-500">{{ configDefaultLabel(item) }}</b>
+                             </span>
+                             <!-- 默认压成和「默认 X」同一档灰：每行都挂一个亮蓝链接时整屏都是蓝点，
+                                  点下去才需要醒目。虚线下划线给出「可点」的暗示，不靠颜色抢注意力。 -->
+                             <button
+                                v-if="configHelpTextOf(item)"
+                                type="button"
+                                class="text-gray-400 underline decoration-dotted decoration-gray-300 underline-offset-2 transition-colors hover:text-primary hover:decoration-primary/50"
+                                @click="toggleConfigHelp(item)"
+                             >{{ expandedConfigKeys.has(item.key) ? '收起说明' : '了解更多' }}</button>
+                          </div>
                           <button
                              v-if="isConfigItemModified(item.key)"
                              type="button"
                              @click="resetSingleConfigItem(item.key)"
-                             class="mt-1 inline-flex items-center gap-0.5 rounded border border-amber-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-amber-600 hover:bg-amber-50 transition-colors cursor-pointer"
+                             class="mt-1.5 inline-flex items-center gap-0.5 rounded border border-amber-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-amber-600 hover:bg-amber-50 transition-colors cursor-pointer"
                              title="恢复此参数为原值"
                           >
                              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-3 h-3">
@@ -6198,11 +7006,8 @@ onUnmounted(() => {
                              </svg>
                              恢复原值
                           </button>
-                          <p class="text-xs text-gray-500 mt-1">
-                            {{ item.key === 'sandbox_policy' ? sandboxPolicyShortDesc : (configShortDescriptions[item.key] || item.description) }}
-                          </p>
                        </div>
-                        <div class="md:col-span-2 relative">
+                        <div class="relative min-w-0 md:col-span-2 xl:col-span-1">
                           <div v-if="item.key === 'agent_prompt_layout_mode'">
                               <select v-model="item.value" :disabled="isConfigItemDisabled(String(category), item)" class="shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md bg-white disabled:bg-gray-100 p-2 disabled:opacity-70 disabled:cursor-not-allowed">
                                  <option value="enabled">enabled (启用优化：按灰度比例启用稳定层前置缓存布局)</option>
@@ -8315,7 +9120,36 @@ onUnmounted(() => {
                               </div>
                           </div>
                        </div>
+                       <!-- 说明面板跨整行：提示词缓存、压缩策略这类长文在 1/3 宽的列里读不动 -->
+                       <div
+                          v-if="expandedConfigKeys.has(item.key) && configHelpTextOf(item)"
+                          class="-mt-1 max-h-72 overflow-y-auto whitespace-pre-line rounded-lg border border-gray-100 bg-gray-50/80 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-gray-600 custom-scrollbar md:col-span-3 xl:col-span-2"
+                       >{{ configHelpTextOf(item) }}</div>
                    </div>
+                    <!-- 分区里「部分项被门控」时补一句：单项依赖（SSH 密码/私钥、水印样式）不该凭空消失 -->
+                    <div
+                      v-if="cfgSection.items.length && cfgSection.hiddenItems.length"
+                      class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-gray-50/80 px-3 py-1.5 text-[11.5px] text-gray-500"
+                    >
+                      <span class="shrink-0">⏸</span>
+                      <span>
+                        {{ configGateReasonOf(cfgSection) }}：
+                        <b class="font-medium text-gray-600">{{ cfgSection.hiddenItems.map(h => configTitleOf(h)).join('、') }}</b>
+                        当前不生效（已填的值会保留，不会被清空）
+                      </span>
+                      <button
+                        v-if="canSave && cfgSection.gateWanted"
+                        type="button"
+                        class="shrink-0 font-medium transition-colors"
+                        :class="configGateBlockedReason(cfgSection.gateKey, cfgSection.gateWanted)
+                          ? 'cursor-not-allowed text-gray-300'
+                          : 'text-primary hover:text-primary-dark'"
+                        :disabled="!!configGateBlockedReason(cfgSection.gateKey, cfgSection.gateWanted)"
+                        :title="configGateBlockedReason(cfgSection.gateKey, cfgSection.gateWanted) || ''"
+                        @click="enableConfigGate(cfgSection)"
+                      >切到可用状态</button>
+                    </div>
+                    </div>
 
                     <!-- 测试：走和工具完全相同的请求路径，真跑一次但不落库。
                          两个 tab 与上方「生图 / 改图」两张卡一一对应——两个结果同时闪出来
@@ -8512,6 +9346,13 @@ onUnmounted(() => {
                <button
                  type="button"
                  class="whitespace-nowrap rounded-lg bg-white/10 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/20 hover:text-white transition-colors cursor-pointer"
+                 @click="openConfigReview"
+               >
+                 审阅改动
+               </button>
+               <button
+                 type="button"
+                 class="whitespace-nowrap rounded-lg bg-white/10 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/20 hover:text-white transition-colors cursor-pointer"
                  @click="resetUnsavedConfigs"
                >
                  <span class="sm:hidden">放弃</span><span class="hidden sm:inline">放弃修改</span>
@@ -8544,6 +9385,15 @@ onUnmounted(() => {
         :include-missing="false"
         exclude-private
         @select="handleDatasetSelect"
+    />
+
+    <ConfigChangesDrawer
+      :open="reviewDrawerOpen"
+      :groups="configReviewGroups"
+      :saving="saving"
+      @close="reviewDrawerOpen = false"
+      @save="saveConfigsFromReview"
+      @revert="revertConfigFromReview"
     />
 
     <RedisKeyCleanupModal

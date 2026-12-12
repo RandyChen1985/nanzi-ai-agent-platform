@@ -38,9 +38,12 @@ def nodes() -> str:
 def test_diagnostics_subnav_stacks_above_content_on_narrow_screens(page: str) -> None:
     """二级导航在窄屏变成顶部横排页签，宽屏才回到左侧栏。"""
     assert 'class="flex h-full min-h-0 flex-col gap-3 lg:flex-row lg:gap-4"' in page
-    # 左栏宽度只在 lg 生效：固定 176px 会把右侧压到 200px 以下
-    assert '<aside class="flex shrink-0 lg:w-44">' in page
+    # 左栏宽度只在 lg 生效：窄屏不固定宽度，否则会把右侧压到 200px 以下。
+    # 宽屏宽度取 264px，与「参数配置 / 日志管理」的左栏同宽（见
+    # test_admin_tabs_left_column_contract.py），三个管理页切换时左栏不跳。
+    assert '<aside class="flex shrink-0 lg:w-[264px]">' in page
     assert '<aside class="flex w-44 shrink-0">' not in page
+    assert '<aside class="flex w-[264px] shrink-0">' not in page
 
 
 def test_diagnostics_subnav_hides_its_chrome_on_narrow_screens(page: str) -> None:
