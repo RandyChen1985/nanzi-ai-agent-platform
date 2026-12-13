@@ -8,7 +8,7 @@ import os
 sys.path.append(os.getcwd())
 
 async def test_verify_api():
-    url = "http://localhost:8001/api/portal/mcp/verify"
+    url = "http://localhost:8082/api/portal/mcp/verify"
     target_mcp = "https://mcp.api-inference.modelscope.net/1662c45d70a244/mcp"
     
     print(f"\n[API Test] Target: {url}")

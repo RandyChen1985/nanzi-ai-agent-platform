@@ -125,7 +125,7 @@ async def test_embed_check_rejects_internal_addresses_before_probing(
 
     response = await client.post(
         URL,
-        json={"url": "http://127.0.0.1:8001/api/portal/system/langfuse"},
+        json={"url": "http://127.0.0.1:8082/api/portal/system/langfuse"},
         headers={"X-API-Key": valid_api_key},
     )
 

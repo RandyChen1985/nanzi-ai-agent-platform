@@ -452,7 +452,7 @@ def test_c10_record_status_and_sandbox_helper_block_symlink_escape(tmp_path):
     # 2. write_credential_helper 必须拒绝软链目录
     with pytest.raises(OSError):
         sandbox_helper.write_credential_helper(
-            workdir, ticket="t-1", platform_url="http://127.0.0.1:8001"
+            workdir, ticket="t-1", platform_url="http://127.0.0.1:8082"
         )
     assert not (outside / sandbox_helper.HELPER_FILENAME).exists()
 

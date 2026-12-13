@@ -9,7 +9,7 @@
 ### 配置来源
 
 - `APP_PUBLIC_URL` 继续使用现有平台配置，不新增管理页面字段。
-- 配置值应为平台对外访问的 Origin，例如 `https://mcp.example.com` 或 `http://103.79.25.80:8001`。
+- 配置值应为平台对外访问的 Origin，例如 `https://mcp.example.com` 或 `http://103.79.25.80:8082`。
 - `APP_PUBLIC_URL` 配置后，后端解析其 scheme、hostname 和可选 port，生成 FastMCP 的 `allowed_hosts` 与 `allowed_origins`。
 - 未配置或为空时，不传自定义传输安全配置，让 MCP SDK 保留当前 localhost 自动白名单行为。
 

@@ -14,7 +14,7 @@ from app.utils.encryption import get_api_key_manager
 
 pytestmark = pytest.mark.no_infrastructure
 
-SAVED_URL = "http://103.79.25.80:8001/mcp/platform"
+SAVED_URL = "http://103.79.25.80:8082/mcp/platform"
 SAVED_TOKEN = "old-secret-token"
 
 

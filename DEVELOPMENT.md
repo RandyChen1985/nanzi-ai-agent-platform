@@ -51,7 +51,7 @@ vim .env
 ./start-nanzi-ai-agent.sh
 ```
 
-访问：http://localhost:8001
+访问：http://localhost:8082
 
 ---
 
@@ -71,7 +71,7 @@ vim .env
 
 1. **准备 Python 环境**：自动检测/安装 `uv`，准备 Python 3.11，创建 `.venv`，并按 `requirements.txt` 校验值安装后端依赖（仅首次或依赖变化时）。
 2. **准备前端依赖**：进入 `frontend` 目录，若 `node_modules` 不存在或 `package-lock.json` 有变更，自动执行 `npm install` 安装/更新前端依赖。
-3. **清理旧进程**：检查并停止占用 `.env` 中 `API_SERVICE_PORT` 的旧后端服务（默认 `8001`）。
+3. **清理旧进程**：检查并停止占用 `.env` 中 `API_SERVICE_PORT` 的旧后端服务（默认 `8082`）。
 4. **编译前端**：运行 `npx vite build` 编译前端静态资源。
 5. **启动后端**：使用 `.venv/bin/python` 以热重载模式（`--reload`）前台启动后端 `uvicorn` 服务，并在终端前台显示日志，极大地方便了编译与启动日志排查。
 
@@ -92,7 +92,7 @@ vim .env
 ./dev.sh stop
 ```
 
-`status` 与 `stop` 会直接读取 `.env` 中的 `API_SERVICE_PORT`（默认 `8001`），不会执行 Python 依赖准备或前端构建。端口监听探测优先使用 `lsof`，缺失时自动回退到 `ss`/`fuser`；脚本能识别以绝对/相对 `.venv` 路径或 `python3 -m uvicorn` 等形态启动的本项目 Uvicorn。脚本只会停止 PID 文件或端口探测结果能够确认属于本项目 Uvicorn 的进程；若仍无法确认归属（或确实被其他进程占用），会列出监听 PID 及命令行提示，并拒绝停止以避免误杀。
+`status` 与 `stop` 会直接读取 `.env` 中的 `API_SERVICE_PORT`（默认 `8082`），不会执行 Python 依赖准备或前端构建。端口监听探测优先使用 `lsof`，缺失时自动回退到 `ss`/`fuser`；脚本能识别以绝对/相对 `.venv` 路径或 `python3 -m uvicorn` 等形态启动的本项目 Uvicorn。脚本只会停止 PID 文件或端口探测结果能够确认属于本项目 Uvicorn 的进程；若仍无法确认归属（或确实被其他进程占用），会列出监听 PID 及命令行提示，并拒绝停止以避免误杀。
 
 #### 防掉线被杀：tmux 独立会话启动（长时间运行推荐）
 
@@ -103,7 +103,7 @@ vim .env
 ```bash
 # 启动（端口与 .env 的 API_SERVICE_PORT 保持一致；architech 目录存在时才需要该 reload-dir）
 tmux new-session -d -s nanzi-dev -c "$PWD" \
-  "exec .venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8002 \
+  "exec .venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8082 \
      --reload --reload-dir app --reload-dir architech >> server.log 2>&1"
 
 # 实时日志
@@ -169,8 +169,8 @@ $ ./dev.sh
 🧰 [1/4] 正在准备 uv、Python 3.11 和后端依赖...
 ✅ 后端依赖未变化，跳过安装
 
-🛑 [2/4] 正在检查并停止旧服务 (Port 8001)...
-✅ 端口 8001 空闲，无需停止
+🛑 [2/4] 正在检查并停止旧服务 (Port 8082)...
+✅ 端口 8082 空闲，无需停止
 
 🚀 [3/4] 正在编译前端 (Building Frontend)...
 vite v7.3.0 building client environment for production...
@@ -182,7 +182,7 @@ transforming (6423) node_modules/zrender/lib/Element.js
 提示：您将在此看到实时运行日志，按 Ctrl+C 可停止服务。
 ------------------------------------------------
 INFO:     Will watch for changes in these directories: ['/Users/chenxiaolong/资料/有孚网络/1南孜中台/yovole-nanzi-ai-agent-platform']
-INFO:     Uvicorn running on http://0.0.0.0:8001 (Press CTRL+C to quit)
+INFO:     Uvicorn running on http://0.0.0.0:8082 (Press CTRL+C to quit)
 INFO:     Started reloader process [45012] using StatReload
 INFO:     Started server process [45014]
 INFO:     Waiting for application startup.
@@ -696,7 +696,7 @@ npm run test:coverage
         "app.main:app",
         "--reload",
         "--port",
-        "8001"
+        "8082"
       ],
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
@@ -734,7 +734,7 @@ def process_data(data):
 
 #### API 调试
 
-访问 Swagger 文档：http://localhost:8001/docs
+访问 Swagger 文档：http://localhost:8082/docs
 
 ---
 
@@ -763,7 +763,7 @@ A: 确保 Redis 服务运行，配置正确的 `REDIS_HOST` 和 `REDIS_PORT`
 A: 检查请求头是否包含 `X-API-Key`:
 
 ```bash
-curl -H "X-API-Key: your_api_key" http://localhost:8001/health
+curl -H "X-API-Key: your_api_key" http://localhost:8082/health
 ```
 
 ### 前端
@@ -786,7 +786,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://localhost:8001',
+        target: 'http://localhost:8082',
         changeOrigin: true
       }
     }
@@ -872,7 +872,7 @@ MYSQL_POOL_RECYCLE=3600
 import multiprocessing
 
 workers = multiprocessing.cpu_count() * 2 + 1
-bind = "0.0.0.0:8001"
+bind = "0.0.0.0:8082"
 worker_class = "uvicorn.workers.UvicornWorker"
 worker_connections = 1000
 max_requests = 10000
@@ -930,7 +930,7 @@ LOGGING = {
 ## 技术支持
 
 - **文档**: `docs/` 目录
-- **API 文档**: http://localhost:8001/docs
+- **API 文档**: http://localhost:8082/docs
 - **架构设计**: `architech/` 目录
 - **问题反馈**: 创建 Issue
 

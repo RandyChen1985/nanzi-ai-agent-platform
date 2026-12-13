@@ -94,9 +94,9 @@ export default defineConfig(({ mode }) => {
       port: 5173,
       proxy: {
         // 开发环境：将所有 /api、/mcp、/docs、/openapi.json、/.well-known 请求代理到后端
-        // 生产环境：前后端同端口 8001，不需要代理
+        // 生产环境：前后端同端口 8082，不需要代理
         "^/(api|mcp|docs|openapi\\.json|\\.well-known)": {
-          target: "http://localhost:8001",
+          target: "http://localhost:8082",
           changeOrigin: true,
           // 长接口（drift 批量解析 / 智能收录等 300s 级）不被代理超时掐断
           proxyTimeout: 0,

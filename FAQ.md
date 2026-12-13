@@ -207,7 +207,7 @@
    - 记录 `requirements.txt` 校验值，依赖未变化时跳过重复安装；
    - 自动检测并停止占用旧端口的服务进程；
    - 自动校验 `frontend/package.json` 的校验和（Checksum），在依赖变更时自动执行 `npm install`；
-   - 动态解析 `.env` 中的 `API_SERVICE_PORT`（默认 8001），避免端口硬编码；
+   - 动态解析 `.env` 中的 `API_SERVICE_PORT`（默认 8082），避免端口硬编码；
    - 前端自动执行 `npx vite build` 产出静态资源并交由 FastAPI 统一托管；
    - 启动顶部打印 uv、Python 目标版本、虚拟环境、PyPI 镜像、`DATABASE_TYPE`、数据库地址和 Redis 地址等配置摘要；数据库和 Redis 密码不会单独打印。
 
@@ -232,7 +232,7 @@
                                            v
 +-----------------------------------------------------------------------------------+
 |                        2. 接入与服务托管层 (Gateway & Service)                     |
-|  - FastAPI (Python 3.11 异步框架，统一单端口托管，默认 8001)                      |
+|  - FastAPI (Python 3.11 异步框架，统一单端口托管，默认 8082)                      |
 |  - 静态资源路由 (自动托管 frontend/dist 编译产物，免额外 Nginx)                   |
 |  - 权限拦截与双层鉴权 (menu:* 菜单权限 + element:* 细粒度操作权限)                |
 +------------------------------------------+----------------------------------------+
@@ -256,7 +256,7 @@
 +-----------------------------+ +---------------------+ +---------------------------+
 ```
 
-1. **统一单端口托管**：开发与生产环境下，FastAPI 会自动挂载并托管前端构建生成的 `frontend/dist` 静态资源目录。用户只需访问 `http://IP:8001`（默认端口，可由 `.env` 的 `API_SERVICE_PORT` 覆盖）即可体验完整的 Web 界面与后端 API 服务，无需额外配置复杂的 Nginx 反向代理。
+1. **统一单端口托管**：开发与生产环境下，FastAPI 会自动挂载并托管前端构建生成的 `frontend/dist` 静态资源目录。用户只需访问 `http://IP:8082`（默认端口，可由 `.env` 的 `API_SERVICE_PORT` 覆盖）即可体验完整的 Web 界面与后端 API 服务，无需额外配置复杂的 Nginx 反向代理。
 2. **流式打字与协议通信**：对话采用标准的 **Server-Sent Events (SSE)** 流式长连接。后端在执行 Agent 思考、工具调用、文字输出时，实时向前端推送结构化事件流。
 
 ---
@@ -296,7 +296,7 @@
 
 ##### Q4: 启动报 `Address already in use` 端口冲突？
 
-- **排查**：脚本会自动检查并在启动前释放旧端口。若仍有外部其他服务占用了 8001 端口，可以在 `.env` 中修改 `API_SERVICE_PORT=8002`，然后重新执行 `./dev.sh`。
+- **排查**：脚本会自动检查并在启动前释放旧端口。若仍有外部其他服务占用了 8082 端口，可以在 `.env` 中修改 `API_SERVICE_PORT=8083`，然后重新执行 `./dev.sh`。
 
 ##### Q5: MySQL 部署运行或执行迁移 SQL 时，中文或 Emoji 出现乱码、报错 `1366 Incorrect string value` 怎么办？
 
@@ -3744,11 +3744,11 @@ Docker 沙箱运行依赖 AgentScope 规范的专用执行基座镜像（内置 
 
 ```bash
 # 检查当前预构建状态
-curl -X GET "http://127.0.0.1:8001/api/v1/admin/sandbox/docker/prebuild-status" \
+curl -X GET "http://127.0.0.1:8082/api/v1/admin/sandbox/docker/prebuild-status" \
      -H "X-API-Key: <ADMIN_API_KEY>"
 
 # 强制触发预构建
-curl -X POST "http://127.0.0.1:8001/api/v1/admin/sandbox/docker/prebuild?force=true" \
+curl -X POST "http://127.0.0.1:8082/api/v1/admin/sandbox/docker/prebuild?force=true" \
      -H "X-API-Key: <ADMIN_API_KEY>"
 ```
 

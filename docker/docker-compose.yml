@@ -13,9 +13,10 @@ services:
     # ⚠️ 安全风险（必读）：本服务挂载宿主机 /var/run/docker.sock（DooD 沙箱，见下方 volumes）。
     # 能调用 API 并触发沙箱 ≈ 可在宿主机上以 root 身份启动任意容器——勿与公网 0.0.0.0 暴露同时使用。
     # 生产：去掉 ports，由反向代理 / Ingress 终结 TLS 并做认证；API 仅内网或 VPN 可达。
-    # 本机开发：默认绑定 127.0.0.1，宿主机浏览器访问 http://127.0.0.1:8001 即可。
+    # 本机开发：默认绑定 127.0.0.1，宿主机浏览器访问 http://127.0.0.1:8082 即可。
+    # 端口与《Mozi与智能审批中心部署说明》一致：Mozi=8082（审批前端 8080 / API 8081）。
     ports:
-      - "127.0.0.1:8001:8001"
+      - "127.0.0.1:8082:8082"
     volumes:
       # 宿主机数据目录对齐挂载：支持通过 HOST_DATA_DIR 指定宿主机绝对路径，默认使用相对路径 ./data
       - ${HOST_DATA_DIR:-./data}:/app/data
@@ -102,7 +103,8 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis/redis-stack:latest
+    # 国内源：DaoCloud；失败可改回 redis/redis-stack:latest
+    image: docker.m.daocloud.io/redis/redis-stack:latest
     container_name: nanzi-redis
     # 禁止 0.0.0.0 映射 Redis——公网扫 6379 是常见入口。仅本机调试可保留下行；
     # 平台容器经服务名 redis:6379 访问时无需 ports。生产务必配置 requirepass，与 REDIS_PASSWORD 一致。

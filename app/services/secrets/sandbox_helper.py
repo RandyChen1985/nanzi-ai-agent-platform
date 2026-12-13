@@ -201,7 +201,7 @@ async def resolve_platform_url(*, sandboxed: bool) -> str:
     except Exception:  # noqa: BLE001 - 读不到就用推导值，不阻断命令
         pass
 
-    port = getattr(settings, "API_SERVICE_PORT", 8001) or 8001
+    port = getattr(settings, "API_SERVICE_PORT", 8082) or 8082
     host = "host.docker.internal" if sandboxed else "127.0.0.1"
     return f"http://{host}:{port}"
 

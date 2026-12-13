@@ -11,9 +11,20 @@
 #   4096 与 docker/_build_common.sh 中宿主机预构建所用的 --max-old-space-size 保持一致，
 #   避免「宿主机能过、容器内 OOM」这类两条路径行为不一致的问题。
 #   若构建机内存紧张，优先改用 PREBUILD_FRONTEND=1 在宿主机完成前端构建。
+#
+# 基础镜像默认 DaoCloud（国内可拉）；失败可改回官方：
+#   --build-arg NODE_IMAGE=node:20-slim --build-arg PYTHON_IMAGE=python:3.11-slim
+# 勿用 registry.aliyuncs.com/library/...（ACR 路径，会 insufficient_scope）。
+# pip / apt 默认走华为云：
+#   PIP_INDEX / APT_MIRROR 可用 build-arg 覆盖。
+ARG NODE_IMAGE=docker.m.daocloud.io/library/node:20-slim
+ARG PYTHON_IMAGE=docker.m.daocloud.io/library/python:3.11-slim
+ARG PIP_INDEX=https://repo.huaweicloud.com/repository/pypi/simple/
+ARG PIP_HOST=repo.huaweicloud.com
+ARG APT_MIRROR=http://repo.huaweicloud.com
 ARG PREBUILD_FRONTEND=0
 ARG APP_VERSION=dev
-FROM node:20-slim AS frontend-builder
+FROM ${NODE_IMAGE} AS frontend-builder
 ARG PREBUILD_FRONTEND
 ARG APP_VERSION
 WORKDIR /app/frontend
@@ -30,7 +41,11 @@ RUN if [ "$PREBUILD_FRONTEND" = "1" ]; then \
     fi
 
 # --- 阶段 2: Python 环境构建 ---
-FROM python:3.11-slim
+ARG PYTHON_IMAGE=docker.m.daocloud.io/library/python:3.11-slim
+FROM ${PYTHON_IMAGE}
+ARG PIP_INDEX
+ARG PIP_HOST
+ARG APT_MIRROR
 
 WORKDIR /app
 
@@ -40,10 +55,25 @@ ENV PYTHONUNBUFFERED=1
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=Asia/Shanghai
 ENV PLATFORM_TIMEZONE=Asia/Shanghai
+ENV PIP_INDEX_URL=${PIP_INDEX}
+ENV PIP_TRUSTED_HOST=${PIP_HOST}
 # 构建版本带进运行时：「系统诊断 → 实例」用它显示节点版本并与前端 __APP_VERSION__ 对齐。
 # 之前 ARG APP_VERSION 只用于前端构建，后端进程读不到，实例页就会一律显示 dev。
 ARG APP_VERSION=dev
 ENV APP_VERSION=${APP_VERSION}
+
+# 将 Debian apt 源切到华为云（bookworm 用 debian.sources；旧镜像回退 sources.list）
+RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+      sed -i \
+        -e "s@https\\?://deb.debian.org/debian@${APT_MIRROR}/debian@g" \
+        -e "s@https\\?://security.debian.org/debian-security@${APT_MIRROR}/debian-security@g" \
+        /etc/apt/sources.list.d/debian.sources; \
+    elif [ -f /etc/apt/sources.list ]; then \
+      sed -i \
+        -e "s@https\\?://deb.debian.org/debian@${APT_MIRROR}/debian@g" \
+        -e "s@https\\?://security.debian.org/debian-security@${APT_MIRROR}/debian-security@g" \
+        /etc/apt/sources.list; \
+    fi
 
 # 系统依赖：Oracle(libaio)、SQL Server(unixODBC + msodbcsql18)、时区数据
 # openssh-client + sshpass：ssh 沙箱策略（sandbox_policy=ssh）依托平台主机的
@@ -102,12 +132,16 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     pip install --upgrade pip && \
     pip install -r requirements.txt
 
-# 安装 Playwright 浏览器内核及系统依赖（Chromium headless，约 260 MiB）
+# 安装 Playwright 浏览器内核及系统依赖（Chromium headless，约 130~260 MiB）
 # 使用 --with-deps 选项，Playwright 会自动补全当前版本 Chromium 运行所需的全部底层 Linux 系统库，确保绝对完整
 # 注意：playwright 这个 CLI 本身就是用自带 driver node 跑的，它启动需要 libatomic.so.1；
 #       python:3.11-slim 不带该库，而 --with-deps 补的是 Chromium 的库、也压根跑不到那一步
 #       （报错 "libatomic.so.1: cannot open shared object file ... exit code: 127"），
 #       所以 libatomic1 必须在上面的 apt 阶段手动装好。
+# Chromium 默认走 npmmirror，避免国内直连 cdn.playwright.dev 极慢；失败可：
+#   --build-arg PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.playwright.dev
+ARG PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright
+ENV PLAYWRIGHT_DOWNLOAD_HOST=${PLAYWRIGHT_DOWNLOAD_HOST}
 RUN playwright install --with-deps chromium
 
 # 复制项目代码
@@ -116,8 +150,8 @@ COPY . .
 # 从构建阶段复制前端产物
 COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
 
-# 暴露端口
-EXPOSE 8001
+# 暴露端口（与部署说明 Mozi 端口 8082 对齐）
+EXPOSE 8082
 
 # 启动命令
 # --forwarded-allow-ips：信任哪些来源的 X-Forwarded-For / X-Real-IP。
@@ -126,4 +160,4 @@ EXPOSE 8001
 # 登录日志记不到真实来源、按 IP 限流也会因「对端是私网」被直接跳过。
 # 部署时设 FORWARDED_ALLOW_IPS="10.4.192.70"（推荐，精确到反代）
 # 或 "*"（平台不直接对外暴露、只经由反代时才可接受）。
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8001 --proxy-headers --forwarded-allow-ips=\"${FORWARDED_ALLOW_IPS:-127.0.0.1}\" ${UVICORN_EXTRA_ARGS:-}"]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8082 --proxy-headers --forwarded-allow-ips=\"${FORWARDED_ALLOW_IPS:-127.0.0.1}\" ${UVICORN_EXTRA_ARGS:-}"]

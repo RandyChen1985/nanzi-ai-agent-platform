@@ -1,4 +1,4 @@
-# 南孜智能体平台集成指南 (Architecture & Integration Guide)
+﻿# 南孜智能体平台集成指南 (Architecture & Integration Guide)
 
 本文档旨在说明南孜智能体平台（NanZi AI Agent Platform）的核心架构、接入方式以及智能体编排的工作原理。
 
@@ -259,7 +259,7 @@ Main 不会因为专家数量变化而机械地逐个调用专家。运行时会
 ### ❓ 问：查询机房 PUE 数据
 **Request**:
 ```bash
-curl -X POST http://localhost:8001/api/v1/chat/completions \
+curl -X POST http://localhost:8082/api/v1/chat/completions \
   -H "Authorization: Bearer YOUR_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{

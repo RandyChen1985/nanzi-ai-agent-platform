@@ -247,7 +247,7 @@ async def test_origin_mismatch_does_not_consume_ticket(client: AsyncClient, db_s
     bad = await client.post(
         "/api/v1/embed/tickets/exchange",
         json={"ticket": ticket},
-        headers={"Origin": "http://localhost:8001"},
+        headers={"Origin": "http://localhost:8082"},
     )
     assert bad.status_code == 403
     assert "not allowed" in bad.text.lower()

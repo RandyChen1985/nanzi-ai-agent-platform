@@ -39,7 +39,7 @@ async def test_system_http_request():
     try:
         result = await tool.ainvoke({
             "method": "GET",
-            "url": "http://localhost:8001/health"
+            "url": "http://localhost:8082/health"
         })
         if "Error executing request" in result and "restricted" in result:
             print(f"✅ Success: Localhost request blocked correctly. Msg: {result}")

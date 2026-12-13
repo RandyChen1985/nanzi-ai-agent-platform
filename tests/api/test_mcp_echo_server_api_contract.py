@@ -114,7 +114,7 @@ async def test_echo_creation_prefers_configured_app_public_url():
         mcp, "_clear_runtime_tool_cache"
     ):
         response = await mcp.create_echo_test_mcp(
-            SimpleNamespace(base_url="http://proxy.internal:8001/"),
+            SimpleNamespace(base_url="http://proxy.internal:8082/"),
             db,
             {"role": "admin"},
         )

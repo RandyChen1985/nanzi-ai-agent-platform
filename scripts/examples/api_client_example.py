@@ -8,7 +8,7 @@ import time
 """
 
 # 配置信息
-BASE_URL = "http://localhost:8001/api/v1"
+BASE_URL = "http://localhost:8082/api/v1"
 API_KEY = "your_api_key_here"  # 替换为真实的 API Key
 
 def execute_logical_query(resource, filters=None, sort_by=None, page=1, size=10):

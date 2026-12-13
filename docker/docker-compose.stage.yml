@@ -1,0 +1,155 @@
+# =============================================================================
+#  NanZi · 预发 / CentOS 单机编排（stage）
+# -----------------------------------------------------------------------------
+#  定位：一台 Linux 服务器联调/预发——API + MySQL + Redis 全部容器化（固定 MySQL，不含 PostgreSQL）。
+#  相对另外两份：
+#    · 自带 mysql / redis，默认服务名互通；端口仅绑 127.0.0.1。
+#    · Linux 补 host.docker.internal（仍可用于访问宿主机上的其它服务）。
+#    · 不默认挂 Oracle Instant Client。
+#
+#  用法（命名对齐 Mozi：compose.stage.yml + .env.stage）：
+#    cd docker
+#    # 按需改 .env.stage 中 APP_PUBLIC_URL / ENCRYPTION_KEY / 口令 / HOST_DATA_DIR
+#    mkdir -p data mysql-data redis-data
+#    docker compose --env-file .env.stage -f docker-compose.stage.yml up -d
+#    # 或：./start-stage.sh
+#    # 首次还需对 MySQL 跑 db-prod 迁移 + INIT-USER-ADMIN.sql（库空则登录不了）
+#
+#  端口：API 8082 / MySQL 3306 / Redis 6379 均仅 127.0.0.1。
+#  镜像：nanzi-ai-agent:latest 需事先 load；
+#  MySQL / Redis 默认 DaoCloud；失败可改回官方 mysql:8.0 / redis/redis-stack:latest。
+# =============================================================================
+
+version: "3.8"
+
+services:
+  ai-agent:
+    image: nanzi-ai-agent:latest
+    container_name: nanzi-ai-agent
+    env_file:
+      - .env.stage
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # ⚠️ 挂载 docker.sock = DooD 沙箱；API 仅绑 127.0.0.1，勿对公网裸露。
+    # 端口与《Mozi与智能审批中心部署说明》一致：Mozi=8082。
+    ports:
+      - "127.0.0.1:8082:8082"
+    volumes:
+      - ${HOST_DATA_DIR:-./data}:/app/data
+      - ~/.agents/skills:/app/data/skills
+      - /var/run/docker.sock:/var/run/docker.sock
+      # 需要 Oracle Thick 时取消注释，并保证宿主机路径存在；.env.stage 设 USE_ORACLE_THICK_MODE=1
+      # - ${ORACLE_INSTANTCLIENT_DIR:-/opt/oracle/instantclient}:/opt/oracle/instantclient
+    environment:
+      - API_SERVICE_ENV=${API_SERVICE_ENV:-production}
+      - API_SERVICE_LOG_LEVEL=${API_SERVICE_LOG_LEVEL:-INFO}
+      - NODE_ID=${NODE_ID:-stage-1}
+      - APP_PUBLIC_URL=${APP_PUBLIC_URL:-}
+      - TASK_SCHEDULER_ENABLED=${TASK_SCHEDULER_ENABLED:-true}
+      - HOST_DATA_DIR=${HOST_DATA_DIR:-}
+      - HOST_SKILLS_DIR=${HOST_SKILLS_DIR:-}
+      - TZ=${TZ:-Asia/Shanghai}
+      - PLATFORM_TIMEZONE=${PLATFORM_TIMEZONE:-Asia/Shanghai}
+      - BROWSER_VIEWER_ALLOWED_ORIGINS=${BROWSER_VIEWER_ALLOWED_ORIGINS:-}
+      - WORKSPACE_UPLOAD_MAX_MB=${WORKSPACE_UPLOAD_MAX_MB:-200}
+      - USE_ORACLE_THICK_MODE=${USE_ORACLE_THICK_MODE:-0}
+
+      - DATABASE_TYPE=${DATABASE_TYPE:-mysql}
+
+      # 本编排内 MySQL；勿写 localhost
+      - MYSQL_HOST=${MYSQL_HOST:-mysql}
+      - MYSQL_PORT=${MYSQL_PORT:-3306}
+      - MYSQL_DB=${MYSQL_DB:-nanzi_ai_agent_platform}
+      - MYSQL_USER=${MYSQL_USER:-root}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:-root123}
+      # stage 固定 MySQL，不注入 POSTGRES_*（无需 pgsql）
+
+      # 本编排内 Redis；勿写 localhost
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_DB=${REDIS_DB:-0}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-root123}
+      - REDIS_ENABLE=${REDIS_ENABLE:-true}
+
+      - API_SERVICE_API_KEY_HASH_ALGORITHM=${API_SERVICE_API_KEY_HASH_ALGORITHM:-sha256}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
+
+      - JIRA_URL=${JIRA_URL}
+      - JIRA_USERNAME=${JIRA_USERNAME}
+      - JIRA_PASSWORD=${JIRA_PASSWORD}
+
+      - SSO_API_URL=${SSO_API_URL:-https://yovole.net/api/v1/user/check/login}
+      - SSO_ACCESS_TOKEN=${SSO_ACCESS_TOKEN:-}
+      - SSO_REQUEST_SYSTEM=${SSO_REQUEST_SYSTEM:-NANZI_AI_AGENT_PLATFORM}
+      - SSO_REQUEST_BUSINESS=${SSO_REQUEST_BUSINESS:-USER-LOGIN}
+      - SSO_TIMEOUT=${SSO_TIMEOUT:-30}
+      - SSO_LOGIN_DEFAULT_TYPE=${SSO_LOGIN_DEFAULT_TYPE:-ad}
+      - SSO_LOGIN_AD=${SSO_LOGIN_AD:-on}
+      - SSO_LOGIN_LOCAL=${SSO_LOGIN_LOCAL:-on}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  mysql:
+    # 国内源：DaoCloud；失败可改回 mysql:8.0
+    image: docker.m.daocloud.io/library/mysql:8.0
+    container_name: nanzi-mysql
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - MYSQL_ROOT_PASSWORD=${MYSQL_PASSWORD:-root123}
+      - MYSQL_DATABASE=${MYSQL_DB:-nanzi_ai_agent_platform}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=caching_sha2_password
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - ${MYSQL_DATA_DIR:-./mysql-data}:/var/lib/mysql
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mysqladmin",
+          "ping",
+          "-h",
+          "127.0.0.1",
+          "-uroot",
+          "-p$$MYSQL_ROOT_PASSWORD",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    restart: unless-stopped
+
+  redis:
+    # 国内源：DaoCloud；失败可改回 redis/redis-stack:latest
+    image: docker.m.daocloud.io/redis/redis-stack:latest
+    container_name: nanzi-redis
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-root123}
+    command:
+      [
+        "redis-stack-server",
+        "--requirepass",
+        "${REDIS_PASSWORD:-root123}",
+      ]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - ${REDIS_DATA_DIR:-./redis-data}:/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped

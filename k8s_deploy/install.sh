@@ -950,7 +950,7 @@ CFG_PG_DB="nanzi_ai_agent_platform"
 CFG_REDIS_HOST="127.0.0.1"
 CFG_REDIS_PORT="6379"
 CFG_REDIS_DB="0"
-CFG_PUBLIC_URL="http://127.0.0.1:8001"
+CFG_PUBLIC_URL="http://127.0.0.1:8082"
 
 if [ -f "configmap.yaml" ]; then
   log_info "检测到已存在 configmap.yaml，自动读取现有参数作为默认候选值。"
@@ -1015,7 +1015,7 @@ data:
   # production 是「生产模式」的唯一正式取值：隐藏 500/503 的内部错误详情，
   # 且不挂载 /api/test/echo 调试端点。
   API_SERVICE_ENV: "production"
-  API_SERVICE_PORT: "8001"
+  API_SERVICE_PORT: "8082"
   API_SERVICE_LOG_LEVEL: "INFO"
   LOG_LEVEL: "INFO"
   TASK_SCHEDULER_ENABLED: "true"
@@ -1317,6 +1317,6 @@ else
   printf "     %b./nanzi-k8s.sh status%b\n" "${C_CYAN}" "${C_RESET}"
   printf "     %b./nanzi-k8s.sh logs%b\n\n" "${C_CYAN}" "${C_RESET}"
   printf "  3. 节点本地快速转发与访问：\n"
-  printf "     %bkubectl -n nanzi-ai-agent port-forward svc/nanzi-ai-agent 8001:80%b\n" "${C_CYAN}" "${C_RESET}"
-  printf "     随后在浏览器或终端访问: %bhttp://127.0.0.1:8001%b\n\n" "${C_GREEN}" "${C_RESET}"
+  printf "     %bkubectl -n nanzi-ai-agent port-forward svc/nanzi-ai-agent 8082:80%b\n" "${C_CYAN}" "${C_RESET}"
+  printf "     随后在浏览器或终端访问: %bhttp://127.0.0.1:8082%b\n\n" "${C_GREEN}" "${C_RESET}"
 fi

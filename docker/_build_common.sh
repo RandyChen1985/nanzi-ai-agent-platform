@@ -147,6 +147,19 @@ docker_build_args() {
   if [[ "${PREBUILD_FRONTEND:-0}" == "1" ]]; then
     DOCKER_BUILD_ARGS+=(--build-arg "PREBUILD_FRONTEND=1")
   fi
+  # 可选覆盖基础镜像，例如回退官方：
+  #   NODE_IMAGE=node:20-slim PYTHON_IMAGE=python:3.11-slim ./build_linux_x86.sh 1.0.0
+  if [[ -n "${NODE_IMAGE:-}" ]]; then
+    DOCKER_BUILD_ARGS+=(--build-arg "NODE_IMAGE=$NODE_IMAGE")
+  fi
+  if [[ -n "${PYTHON_IMAGE:-}" ]]; then
+    DOCKER_BUILD_ARGS+=(--build-arg "PYTHON_IMAGE=$PYTHON_IMAGE")
+  fi
+  # 可选覆盖 Playwright Chromium 下载源：
+  #   PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.playwright.dev ./build_linux_x86.sh 1.0.0
+  if [[ -n "${PLAYWRIGHT_DOWNLOAD_HOST:-}" ]]; then
+    DOCKER_BUILD_ARGS+=(--build-arg "PLAYWRIGHT_DOWNLOAD_HOST=$PLAYWRIGHT_DOWNLOAD_HOST")
+  fi
 }
 
 run_build() {

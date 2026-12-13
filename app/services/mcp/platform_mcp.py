@@ -199,7 +199,7 @@ def _platform_base_url() -> str:
         get_cached_public_url()
         or str(settings.APP_PUBLIC_URL or "")
     ).rstrip("/")
-    return value or "http://localhost:8001"
+    return value or "http://localhost:8082"
 
 
 def platform_mcp_resource_url() -> str:

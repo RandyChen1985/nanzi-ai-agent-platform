@@ -45,7 +45,7 @@ def convert_openapi_to_postman(openapi_schema):
         "variable": [
             {
                 "key": "base_url",
-                "value": "http://localhost:8001",
+                "value": "http://localhost:8082",
                 "type": "string"
             },
             {
@@ -134,7 +134,7 @@ def main():
     # Get OpenAPI schema
     print("\n1. 获取 OpenAPI Schema...")
     try:
-        response = requests.get("http://localhost:8001/openapi.json")
+        response = requests.get("http://localhost:8082/openapi.json")
         response.raise_for_status()
         openapi_schema = response.json()
         print(f"   ✅ 成功获取 OpenAPI 3.0 Schema")
@@ -143,7 +143,7 @@ def main():
     except Exception as e:
         print(f"   ❌ 失败: {e}")
         print("\n   请确保 API 服务正在运行：")
-        print("   uvicorn app.main:app --host 0.0.0.0 --port 8001")
+        print("   uvicorn app.main:app --host 0.0.0.0 --port 8082")
         sys.exit(1)
     
     # Convert to Postman
@@ -181,7 +181,7 @@ def main():
     print("4. 在 Collection Variables 中设置 api_key 变量")
     print("\n💡 提示：")
     print(f"   - 集合名称: {postman_collection['info']['name']}")
-    print(f"   - 默认地址: http://localhost:8001")
+    print(f"   - 默认地址: http://localhost:8082")
     print(f"   - API Key 变量: {{{{api_key}}}}")
     print("")
 

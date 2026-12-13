@@ -234,7 +234,7 @@ def test_helper_dir_is_anchored_on_pwd(tmp_path, fake_platform, monkeypatch):
         helper_dir = os.path.join(session, ".nanzi")
         ctx = _ScriptCredentialBashContext(
             jti="abc123",
-            platform_url="http://platform:8001",
+            platform_url="http://platform:8082",
             ticket_path=os.path.join(helper_dir, f"{TICKET_FILE_PREFIX}abc123"),
             workdir=session,
         )
@@ -278,7 +278,7 @@ def test_command_still_runs_when_helper_dir_missing(tmp_path):
     )
     ctx = _ScriptCredentialBashContext(
         jti="abc123",
-        platform_url="http://platform:8001",
+        platform_url="http://platform:8082",
         ticket_path=str(helper_dir / f"{TICKET_FILE_PREFIX}abc123"),
         workdir=str(session),
     )

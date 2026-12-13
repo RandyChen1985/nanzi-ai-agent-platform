@@ -163,7 +163,7 @@ class TestTicket:
 class TestHelperFiles:
     def test_writes_private_files(self, tmp_path):
         helper = write_credential_helper(
-            tmp_path, ticket="v1.payload.sig", platform_url="http://127.0.0.1:8001"
+            tmp_path, ticket="v1.payload.sig", platform_url="http://127.0.0.1:8082"
         )
         assert stat.S_IMODE(helper.directory.stat().st_mode) == 0o700
         assert stat.S_IMODE(helper.helper_path.stat().st_mode) == 0o700
