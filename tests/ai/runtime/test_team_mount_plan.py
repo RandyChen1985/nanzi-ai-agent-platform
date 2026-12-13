@@ -387,3 +387,183 @@ def test_masked_children_symlink_escape_is_skipped(tmp_path, monkeypatch):
     assert sorted(container for _src, container in specs) == [
         "/workspace/.team/sp-1/docs"
     ]
+
+
+def test_pvc_subpath_root_matches_team_root_dir_name():
+    """K8s subPath 的 ``team`` 前缀必须与 fs_access 的团队目录名一致。
+
+    两处各写一个字面量迟早会漂移：那时 K8s 挂的是 ``teams/<slug>``，而服务侧映射
+    算的是 ``data/team/<slug>``，表现为「挂上了但目录是空的」。
+    """
+    from app.utils.fs_access import TEAM_ROOT_DIR_NAME
+
+    assert tm.TEAM_PVC_SUBPATH_ROOT == TEAM_ROOT_DIR_NAME
+
+
+def test_pvc_subpath_for_entry_and_prefix():
+    entry = tm.TeamMountEntry("sp-1", "alpha", "docs/2026")
+    assert entry.pvc_subpath() == "team/alpha/docs/2026"
+    assert entry.pvc_subpath_for("") == "team/alpha"
+    assert entry.pvc_subpath_for("docs") == "team/alpha/docs"
+
+
+def test_pvc_subpath_rejects_parent_escape():
+    """``..`` 会被 kubelet 归一化，必须在这里就拒掉（同 P1 的 rel_prefix 护栏）。"""
+    entry = tm.TeamMountEntry("sp-1", "alpha", "")
+    with pytest.raises(ValueError):
+        entry.pvc_subpath_for("../other")
+
+
+def test_resolve_specs_accepts_injected_source_resolver(tmp_path, monkeypatch):
+    """K8s 用同一份展开逻辑，只是把「服务侧路径」换成「PVC 相对路径」。
+
+    存在性判断与子目录枚举必须仍然基于**服务侧**路径：K8s 侧能枚举的前提正是
+    「后端 pod 挂着同一 PVC」，用相对路径去 isdir/listdir 会永远判不存在。
+    """
+    from app.utils import fs_access
+
+    team_root = tmp_path / "team"
+    space = team_root / "alpha"
+    (space / "docs").mkdir(parents=True)
+    (space / ".trash").mkdir()
+    monkeypatch.setattr(fs_access, "get_team_root", lambda base=None: str(team_root))
+
+    plan = tm.TeamMountPlan.from_entries(
+        [
+            tm.TeamMountEntry("sp-1", "alpha", ""),
+            tm.TeamMountEntry("sp-2", "alpha", "", mask_dot_dirs=True),
+        ]
+    )
+    specs, tmpfs = ws._resolve_team_readonly_specs(
+        plan,
+        source_for=lambda entry, rel: entry.pvc_subpath_for(rel),
+    )
+
+    assert specs == [
+        ("team/alpha", "/workspace/.team/sp-1"),
+        ("team/alpha/docs", "/workspace/.team/sp-2/docs"),
+    ]
+    # tmpfs 遮罩只有 Docker 用；K8s 用一条 emptyDir 覆盖整个 `/workspace/.team`
+    assert tmpfs == {"/workspace/.team/sp-2": ws.DOCKER_SANDBOX_TEAM_TMPFS_OPTIONS}
+
+
+def test_expected_team_signature_covers_k8s(monkeypatch):
+    """K8s 也挂团队目录后，只读入口不能再把期望签名硬判成空串。
+
+    硬判空串的后果：任何带 ``-t<hash>`` 的 Pod 都会被判「不匹配」，终端/状态入口
+    对**所有**有团队授权的用户报「沙箱已过期」。
+    """
+    from app.services.ai.runtime.agentscope import team_mounts as tm
+
+    plan = tm.TeamMountPlan.from_entries([tm.TeamMountEntry("sp-1", "alpha", "")])
+    # 能力标志是模块级可变状态，别的测试文件可能已经把它探成 False；这里显式重置，
+    # 让本用例只验证「K8s 也走真实签名」这一件事。
+    monkeypatch.setattr(ws, "_K8S_TEAM_MOUNTS_CAPABILITY", None)
+    # `workspace.py` 顶层 `from ...team_mounts import plan_from_user_snapshot`，
+    # 所以必须打在 workspace 模块的属性上（打在 team_mounts 上不会生效）。
+    monkeypatch.setattr(ws, "plan_from_user_snapshot", lambda user_info, require_existing=True: plan)
+    monkeypatch.setattr(ws, "cached_team_mount_plan_or_none", lambda user_info: None)
+
+    assert ws._expected_team_signature({"user_id": 1}, "k8s") == plan.signature
+    assert ws._expected_team_signature({"user_id": 1}, "docker") == plan.signature
+
+    # 判不了时仍返回 None（不误杀），与 P1 取舍一致
+    monkeypatch.setattr(ws, "plan_from_user_snapshot", lambda user_info, require_existing=True: None)
+    assert ws._expected_team_signature({"user_id": 1}, "k8s") is None
+
+    # 无关策略（e2b/ssh/local）仍然恒为空串：改了会让那些策略的容器被判失配
+    assert ws._expected_team_signature({"user_id": 1}, "ssh") == ""
+
+
+def test_expected_team_signature_empty_when_k8s_capability_unavailable(monkeypatch):
+    """K8s 明确挂不上团队目录时，期望签名必须为空。
+
+    取用侧会把计划降级为空、Pod 名不带 ``-t``；期望侧若仍按非空计划算，两者每轮
+    判失配 → 每轮重建 Pod，终端/状态入口也会被永久判「沙箱已过期」（评审 C1）。
+    """
+    import time as _time
+
+    plan = tm.TeamMountPlan.from_entries([tm.TeamMountEntry("sp-1", "alpha", "")])
+    monkeypatch.setattr(
+        ws, "plan_from_user_snapshot", lambda user_info, require_existing=True: plan
+    )
+    monkeypatch.setattr(ws, "cached_team_mount_plan_or_none", lambda user_info: None)
+    monkeypatch.setattr(ws, "_K8S_TEAM_MOUNTS_CAPABILITY", False)
+    monkeypatch.setattr(ws, "_K8S_TEAM_MOUNTS_CAPABILITY_AT", _time.monotonic())
+
+    # K8s：能力判定为不可用 → 期望签名与降级后的键一致（空串）
+    assert ws._expected_team_signature({"user_id": 1}, "k8s") == ""
+    # Docker 不受这个 K8s 专用标志影响
+    assert ws._expected_team_signature({"user_id": 1}, "docker") == plan.signature
+
+    # 能力判定过期后回到「判不了」：不能把过期结论当不可用，否则能挂的部署被误降级
+    monkeypatch.setattr(
+        ws,
+        "_K8S_TEAM_MOUNTS_CAPABILITY_AT",
+        _time.monotonic() - (ws.K8S_TEAM_MOUNTS_CAPABILITY_TTL_SECONDS + 1),
+    )
+    assert ws.k8s_team_mounts_capability_sync() is None
+    assert ws._expected_team_signature({"user_id": 1}, "k8s") == plan.signature
+
+
+def test_k8s_capability_flag_round_trip(monkeypatch):
+    """能力标志写读一致；未知（None）必须按「判不了」处理而不是不可用。"""
+    monkeypatch.setattr(ws, "_K8S_TEAM_MOUNTS_CAPABILITY", None)
+    assert ws.k8s_team_mounts_capability_sync() is None
+
+    ws._set_k8s_team_mounts_capability(True)
+    assert ws.k8s_team_mounts_capability_sync() is True
+
+    ws._set_k8s_team_mounts_capability(False)
+    assert ws.k8s_team_mounts_capability_sync() is False
+
+    monkeypatch.setattr(ws, "_K8S_TEAM_MOUNTS_CAPABILITY", None)
+
+
+def test_expected_team_signature_empty_when_k8s_mount_in_failure_window(monkeypatch):
+    """熔断窗口内期望签名也要为空：取用侧那时不带团队目录，期待非空会每轮判过期。
+
+    这是第三轮 review 发现的 C1 同因残留——只让「引擎能力」进期望侧还不够，
+    「这个用户这套授权挂不上」的熔断同样必须两侧一致。
+    """
+    plan = tm.TeamMountPlan.from_entries([tm.TeamMountEntry("sp-1", "alpha", "")])
+    monkeypatch.setattr(
+        ws, "plan_from_user_snapshot", lambda user_info, require_existing=True: plan
+    )
+    monkeypatch.setattr(ws, "cached_team_mount_plan_or_none", lambda user_info: None)
+    monkeypatch.setattr(ws, "_K8S_TEAM_MOUNT_FAILURES", {})
+    monkeypatch.setattr(ws, "_K8S_TEAM_MOUNTS_CAPABILITY", None)
+
+    user_info = {"user_id": 7, "user_name": "tester"}
+    assert ws._expected_team_signature(user_info, "k8s") == plan.signature
+
+    user_key = ws._sandbox_user_key_from_user_info(user_info)
+    assert user_key
+    ws._mark_k8s_team_mount_failure(user_key, plan.signature)
+
+    # 熔断期内：期望签名与「取用侧降级后的 Pod 名」一致（空串）
+    assert ws._expected_team_signature(user_info, "k8s") == ""
+    # 熔断按用户隔离：另一个用户照旧
+    assert (
+        ws._expected_team_signature({"user_id": 8, "user_name": "other"}, "k8s")
+        == plan.signature
+    )
+
+
+def test_k8s_team_mount_failure_window_expires_and_cleans(monkeypatch):
+    """熔断窗口 10 分钟后必须真的失效并清掉条目（否则这份状态只增不减）。"""
+    import time as _time
+
+    monkeypatch.setattr(ws, "_K8S_TEAM_MOUNT_FAILURES", {})
+
+    ws._mark_k8s_team_mount_failure("u_expire", "sig-1")
+    assert ws._k8s_team_mount_failure_active("u_expire", "sig-1") is True
+
+    # 把到期时间拨到过去：应判失效并顺手清理
+    ws._K8S_TEAM_MOUNT_FAILURES[("u_expire", "sig-1")] = _time.monotonic() - 1
+    assert ws._k8s_team_mount_failure_active("u_expire", "sig-1") is False
+    assert ("u_expire", "sig-1") not in ws._K8S_TEAM_MOUNT_FAILURES
+
+    # 空签名不记（零团队挂载没有"签名"可熔断）
+    ws._mark_k8s_team_mount_failure("u_expire", "")
+    assert ws._K8S_TEAM_MOUNT_FAILURES == {}

@@ -1,0 +1,1773 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>系统设置 · 参数配置重做（132 个参数全覆盖 + 交互保留清单）</title>
+<meta name="prototype-kind" content="交互原型" />
+<style>
+:root{
+  --bg:#f5f7fb;--card:#fff;--s2:#f8fafc;--s3:#f1f4f9;--bd:#e4e8ef;--bd2:#cfd6e2;
+  --t1:#0f172a;--t2:#475569;--t3:#64748b;--t4:#94a3b8;
+  --p:#2563eb;--p2:#1d4ed8;--ps:#eff5ff;--pb:#bfd4fe;
+  --am:#b45309;--as:#fffbeb;--ab:#fde68a;
+  --rd:#dc2626;--rs:#fef2f2;--rb:#fecaca;
+  --gn:#047857;--gs:#ecfdf5;--gb:#a7f3d0;
+  --vi:#6d28d9;--vs:#f5f3ff;--vb:#ddd6fe;
+  --r:8px;--r2:12px;--r3:16px;
+  --sh1:0 1px 2px rgba(15,23,42,.06);
+  --sh2:0 8px 24px -6px rgba(15,23,42,.18),0 2px 6px rgba(15,23,42,.06);
+  --sh3:0 24px 60px -12px rgba(15,23,42,.28);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;overflow-x:hidden;font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;color:var(--t1);background:var(--bg);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer;background:none;border:0}
+input,select,textarea{font:inherit;color:inherit}
+code,.mono{font-family:var(--mono)}
+.hidden{display:none!important}
+
+/* ---------- 原型切换条 ---------- */
+.pbar{position:sticky;top:0;z-index:200;display:flex;align-items:center;gap:14px;
+  padding:7px 18px;background:#0b1220;color:#94a3b8;font-size:12.5px}
+.pbar b{color:#e2e8f0;font-weight:600;letter-spacing:.01em}
+.pbar .ptabs{display:flex;gap:3px;background:rgba(255,255,255,.07);padding:3px;border-radius:9px}
+.pbar .ptabs button{padding:4px 11px;border-radius:7px;color:#94a3b8;font-size:12.5px}
+.pbar .ptabs button:hover{color:#e2e8f0}
+.pbar .ptabs button.on{background:#fff;color:#0b1220;font-weight:600}
+.pbar .pnote{margin-left:auto;color:#5b6b82;font-size:11.5px;display:flex;gap:10px;align-items:center}
+.pbar .pnote kbd{font-family:var(--mono);background:rgba(255,255,255,.09);color:#cbd5e1;border-radius:4px;padding:1px 5px;font-size:11px}
+
+/* ---------- 页面外框 ---------- */
+.app{max-width:1440px;margin:0 auto;padding:14px 20px 0}
+.phead{display:flex;flex-direction:column;gap:10px;margin-bottom:12px}
+.phead h1{margin:0;font-size:19px;letter-spacing:-.01em}
+.phead .sub{color:var(--t3);font-size:12.5px;margin-top:2px}
+.sys-tabs{display:inline-flex;gap:2px;background:#e8edf5;padding:3px;border-radius:10px;overflow-x:auto;max-width:100%}
+.sys-tabs span{padding:5px 13px;border-radius:8px;font-size:12.5px;color:var(--t3);white-space:nowrap}
+.sys-tabs span.on{background:#fff;color:var(--p);font-weight:600;box-shadow:var(--sh1)}
+.sys-tabs span.dim{color:#a9b4c4}
+.ro-note{margin-left:auto;display:flex;align-items:center;gap:7px;font-size:12px;color:var(--t3);
+  background:#fff;border:1px solid var(--bd);border-radius:999px;padding:4px 10px 4px 8px}
+.ro-note i{width:7px;height:7px;border-radius:50%;background:var(--gn)}
+
+.shell{display:grid;grid-template-columns:268px minmax(0,1fr);gap:16px;
+  height:calc(100vh - 168px);min-height:520px}
+.shell > *{min-width:0}
+.nav .nlist,.nav-top,.sbox{min-width:0}
+
+/* ---------- 左栏 ---------- */
+.nav{display:flex;flex-direction:column;min-height:0;background:var(--card);border:1px solid var(--bd);
+  border-radius:var(--r3);box-shadow:var(--sh1);overflow:hidden}
+.nav-top{padding:11px 11px 9px;border-bottom:1px solid var(--bd);background:linear-gradient(#fbfcfe,#fff)}
+.sbox{display:flex;align-items:center;gap:7px;border:1px solid var(--bd2);border-radius:9px;padding:6px 9px;background:#fff;transition:.15s}
+.sbox:focus-within{border-color:var(--p);box-shadow:0 0 0 3px rgba(37,99,235,.13)}
+.sbox input{border:0;outline:0;flex:1;min-width:0;font-size:13px;background:transparent}
+.sbox kbd{font-family:var(--mono);font-size:10px;color:var(--t4);border:1px solid var(--bd);border-radius:4px;padding:0 4px}
+.sbox .clr{color:var(--t4);width:18px;height:18px;border-radius:5px;display:grid;place-items:center;font-size:13px}
+.sbox .clr:hover{background:var(--s3);color:var(--t2)}
+.chips{display:flex;gap:5px;margin-top:8px;flex-wrap:wrap}
+.chip{border:1px solid var(--bd);background:#fff;color:var(--t2);font-size:11.5px;padding:2px 8px;border-radius:999px;
+  display:inline-flex;align-items:center;gap:4px;transition:.15s}
+.chip:hover{border-color:var(--bd2);background:var(--s2)}
+.chip.on{background:var(--ps);border-color:var(--pb);color:var(--p);font-weight:600}
+.chip .n{font-size:10px;background:var(--s3);border-radius:999px;padding:0 4px;color:var(--t3);font-variant-numeric:tabular-nums}
+.chip.on .n{background:#dbeafe;color:var(--p)}
+
+.nlist{flex:1;overflow:auto;padding:4px 8px 14px;scrollbar-width:thin}
+.nlist::-webkit-scrollbar{width:8px}
+.nlist::-webkit-scrollbar-thumb{background:#dbe2ec;border-radius:8px;border:2px solid #fff}
+.dom{display:flex;align-items:center;gap:6px;font-size:10.5px;font-weight:700;letter-spacing:.06em;
+  color:var(--t4);padding:13px 8px 5px;text-transform:uppercase}
+.dom::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--bd),transparent)}
+.nitem{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border-radius:8px;color:var(--t2);
+  text-align:left;position:relative;transition:.13s;margin-bottom:1px}
+.nitem:hover{background:var(--s3);color:var(--t1)}
+.nitem.on{background:var(--ps);color:var(--p2);font-weight:600}
+.nitem.on::before{content:"";position:absolute;left:-8px;top:6px;bottom:6px;width:3px;border-radius:0 3px 3px 0;background:var(--p)}
+.nitem .ico{width:22px;height:22px;flex-shrink:0;display:grid;place-items:center;border-radius:6px;
+  background:var(--s3);color:var(--t3);transition:.13s}
+.nitem.on .ico{background:#dbeafe;color:var(--p)}
+.nitem .lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nitem .meta{display:flex;align-items:center;gap:4px;flex-shrink:0}
+.nitem .cnt{font-size:10.5px;color:var(--t4);font-variant-numeric:tabular-nums;font-weight:500}
+.nitem .off{font-size:9.5px;color:var(--t4);border:1px solid var(--bd);border-radius:4px;padding:0 3px;font-weight:500;line-height:1.5}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--am);flex-shrink:0;box-shadow:0 0 0 2px rgba(180,83,9,.13)}
+.nav-foot{padding:8px 12px;border-top:1px solid var(--bd);display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--t4)}
+.nav-foot a{color:var(--p);cursor:pointer;font-weight:600}
+
+/* ---------- 右栏 ---------- */
+.main{min-height:0;overflow:auto;position:relative;padding-bottom:96px;scroll-behavior:smooth;scrollbar-width:thin}
+.main::-webkit-scrollbar{width:9px}
+.main::-webkit-scrollbar-thumb{background:#dbe2ec;border-radius:9px;border:2px solid var(--bg)}
+.toolbar{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:10px;
+  padding:8px 2px;background:linear-gradient(var(--bg) 62%,rgba(245,247,251,.65));backdrop-filter:blur(6px)}
+.tb-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--t3);
+  background:#fff;border:1px solid var(--bd);border-radius:999px;padding:3px 10px}
+.tb-state.dirty{border-color:var(--ab);background:var(--as);color:var(--am);font-weight:600}
+.tb-state .k{font-family:var(--mono);font-size:10.5px;background:rgba(15,23,42,.05);border-radius:4px;padding:0 4px;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tb-right{margin-left:auto;display:flex;align-items:center;gap:7px}
+
+/* 分组头 */
+.ghead{display:flex;align-items:flex-start;gap:12px;margin:2px 0 12px}
+.ghead .gi{width:38px;height:38px;border-radius:11px;background:var(--ps);color:var(--p);display:grid;place-items:center;flex-shrink:0;border:1px solid #dbe7ff}
+.ghead h2{margin:0;font-size:17px;letter-spacing:-.01em;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ghead p{margin:1px 0 0;color:var(--t3);font-size:12.5px}
+.gact{margin-left:auto;display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end}
+.gstat{font-size:11.5px;color:var(--t4);display:inline-flex;align-items:center;gap:5px;background:#fff;border:1px solid var(--bd);border-radius:999px;padding:2px 9px}
+.gstat b{color:var(--t2);font-variant-numeric:tabular-nums}
+
+/* 分区卡片 */
+.sec{background:var(--card);border:1px solid var(--bd);border-radius:14px;box-shadow:var(--sh1);margin-bottom:12px}
+.sec-head{display:flex;align-items:center;gap:9px;padding:10px 16px;background:linear-gradient(#fbfcfe,#f8fafc);border-bottom:1px solid var(--bd);border-radius:13px 13px 0 0}
+.sec-head h3{margin:0;font-size:13.5px;font-weight:650}
+.sec-head .sd{font-size:11.5px;color:var(--t4);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sec-head .r{margin-left:auto;display:flex;align-items:center;gap:6px;flex-shrink:0}
+.conn{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--green,#047857)}
+.conn i{width:6px;height:6px;border-radius:50%;background:currentColor}
+.conn.bad{color:var(--rd)}
+.conn.unk{color:var(--t4)}
+
+/* 参数行 */
+.row{display:grid;grid-template-columns:minmax(0,1fr) 336px 26px;gap:18px;padding:13px 16px;
+  border-top:1px solid #f1f4f9;position:relative;transition:background .18s}
+.row:first-child{border-top:0}
+.sec > .row:last-child{border-radius:0 0 13px 13px}
+.row:hover{background:#fcfdff}
+.row.dirty{background:linear-gradient(90deg,rgba(255,251,235,.9),rgba(255,255,255,.2))}
+.row.dirty::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--am)}
+.row.gated{opacity:.62}
+.row.gated:hover{opacity:.85}
+.row.flash{animation:flash 2.2s ease-out}
+@keyframes flash{0%,32%{background:#dbeafe;box-shadow:inset 0 0 0 2px rgba(37,99,235,.5)}100%{background:transparent;box-shadow:none}}
+.r-title{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600;font-size:13.5px;color:var(--t1)}
+.r-desc{color:var(--t3);font-size:12.5px;margin-top:1px}
+.r-meta{display:flex;align-items:center;gap:8px;margin-top:4px;font-size:11.5px;color:var(--t4);flex-wrap:wrap}
+.keytag{font-family:var(--mono);font-size:11px;color:var(--t3);background:var(--s3);border-radius:5px;
+  padding:0 5px;line-height:1.7;transition:.15s}
+.keytag:hover{background:var(--ps);color:var(--p)}
+.more{color:var(--p);font-size:11.5px;font-weight:500}
+.more:hover{color:var(--p2);text-decoration:underline}
+.defv{color:var(--t4)}
+.defv b{color:var(--t2);font-weight:600;font-variant-numeric:tabular-nums}
+.hint{background:var(--s2);border:1px solid var(--bd);border-radius:9px;padding:9px 11px;margin:8px 0 0 0;
+  font-size:12.5px;color:var(--t2);white-space:pre-line;line-height:1.6;max-height:260px;overflow:auto}
+.hint b{color:var(--t1)}
+.warnline{margin-top:6px;font-size:11.5px;color:var(--am);display:flex;gap:5px;align-items:flex-start}
+.warnline.bad{color:var(--rd)}
+.warnline.good{color:var(--gn)}
+
+.tag{font-size:10.5px;font-weight:600;border-radius:5px;padding:0 5px;border:1px solid;white-space:nowrap;line-height:1.7}
+.tag.reindex{color:var(--vi);background:var(--vs);border-color:var(--vb)}
+.tag.restart{color:var(--rd);background:var(--rs);border-color:var(--rb)}
+.tag.session{color:var(--t3);background:var(--s3);border-color:var(--bd)}
+.tag.dirty{color:var(--am);background:var(--as);border-color:var(--ab)}
+.tag.nd{color:var(--p);background:var(--ps);border-color:var(--pb)}
+.tag.gate{color:var(--am);background:#fff;border-color:var(--ab)}
+.tag.scope{color:var(--t3);background:#fff;border-color:var(--bd);font-weight:500}
+.tag.ro{color:var(--t3);background:var(--s3);border-color:var(--bd);font-weight:500}
+
+/* 控件 */
+.ctl{display:flex;flex-direction:column;gap:4px;justify-content:center;min-width:0}
+.inp,.sel{width:100%;border:1px solid var(--bd2);border-radius:8px;padding:6px 9px;font-size:13px;background:#fff;
+  outline:0;transition:.15s;color:var(--t1)}
+.inp:focus,.sel:focus{border-color:var(--p);box-shadow:0 0 0 3px rgba(37,99,235,.14)}
+.inp.mono{font-family:var(--mono);font-size:12.5px}
+.inp:disabled,.sel:disabled{background:var(--s2);color:var(--t3);cursor:not-allowed}
+textarea.inp{resize:vertical;line-height:1.55}
+.sel{appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.5'><path d='M6 9l6 6 6-6'/></svg>");
+  background-repeat:no-repeat;background-position:right 9px center;padding-right:26px}
+.unit{font-size:12px;color:var(--t3);white-space:nowrap}
+
+.sw-wrap{display:flex;align-items:center;gap:9px}
+.sw{width:38px;height:21px;border-radius:999px;background:#cfd6e2;position:relative;transition:.18s;flex-shrink:0}
+.sw::after{content:"";position:absolute;left:2px;top:2px;width:17px;height:17px;border-radius:50%;background:#fff;
+  box-shadow:0 1px 2px rgba(0,0,0,.22);transition:.18s}
+.sw.on{background:var(--p)}
+.sw.on::after{left:19px}
+.sw:disabled{opacity:.5;cursor:not-allowed}
+.sw-txt{font-size:12.5px;color:var(--t3)}
+.sw-txt.on{color:var(--p);font-weight:600}
+
+.stepper{display:flex;align-items:stretch;border:1px solid var(--bd2);border-radius:8px;overflow:hidden;background:#fff;width:max-content;max-width:100%}
+.stepper button{width:28px;display:grid;place-items:center;background:var(--s2);color:var(--t2);font-size:14px;transition:.13s}
+.stepper button:hover:not(:disabled){background:var(--s3);color:var(--t1)}
+.stepper button:disabled{opacity:.35;cursor:not-allowed}
+.stepper input{border:0;outline:0;width:74px;text-align:center;font-size:13px;font-variant-numeric:tabular-nums;padding:5px 0}
+.stepper.sm input{width:58px}
+.stepper .u{padding:0 8px;display:flex;align-items:center;font-size:11.5px;color:var(--t3);background:var(--s2);border-left:1px solid var(--bd)}
+
+.rg{display:flex;align-items:center;gap:9px}
+.rg input[type=range]{flex:1;accent-color:var(--p);min-width:60px}
+.rg .val{min-width:52px;text-align:right;font-variant-numeric:tabular-nums;font-weight:600;font-size:13px}
+.rg .box{width:60px;border:1px solid var(--bd2);border-radius:7px;padding:3px 5px;text-align:center;font-size:12.5px;outline:0}
+.rg .box:focus{border-color:var(--p);box-shadow:0 0 0 3px rgba(37,99,235,.14)}
+.ticks{display:flex;justify-content:space-between;font-size:10.5px;color:var(--t4);gap:6px}
+.ticks .mid{color:var(--t3)}
+
+.seg{display:inline-flex;border:1px solid var(--bd2);border-radius:8px;overflow:hidden;background:#fff;max-width:100%}
+.seg button{padding:5px 11px;font-size:12.5px;color:var(--t2);border-left:1px solid var(--bd);white-space:nowrap;transition:.13s}
+.seg button:first-child{border-left:0}
+.seg button:hover{background:var(--s2)}
+.seg button.on{background:var(--ps);color:var(--p);font-weight:600}
+.optdesc{font-size:11.5px;color:var(--t3);line-height:1.5}
+
+.presets{display:flex;gap:5px;flex-wrap:wrap;margin-top:3px}
+.pbtn{border:1px solid var(--bd);background:#fff;border-radius:6px;padding:1px 7px;font-size:11px;color:var(--t2);transition:.13s;font-variant-numeric:tabular-nums}
+.pbtn:hover{border-color:var(--pb);color:var(--p);background:var(--ps)}
+.pbtn.on{background:var(--p);border-color:var(--p);color:#fff;font-weight:600}
+
+.secret{display:flex;gap:5px;align-items:center}
+.secret .inp{flex:1;font-family:var(--mono);font-size:12.5px;letter-spacing:.03em}
+.eye{width:30px;height:30px;flex-shrink:0;border:1px solid var(--bd2);border-radius:7px;background:#fff;display:grid;place-items:center;color:var(--t3)}
+.eye:hover{background:var(--s2);color:var(--t1)}
+
+/* 自定义下拉 */
+.dd{position:relative}
+.dd-btn{width:100%;display:flex;align-items:center;gap:8px;border:1px solid var(--bd2);border-radius:8px;
+  padding:5px 9px;background:#fff;text-align:left;transition:.15s}
+.dd-btn:hover{border-color:var(--bd2);background:#fdfefe}
+.dd-btn.open{border-color:var(--p);box-shadow:0 0 0 3px rgba(37,99,235,.14)}
+.dd-btn .cap{flex:1;min-width:0;display:flex;flex-direction:column;gap:0}
+.dd-btn .cap b{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dd-btn .cap span{font-size:11px;color:var(--t3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dd-btn .car{color:var(--t4);flex-shrink:0}
+.dd-pop{position:absolute;right:0;left:0;top:calc(100% + 4px);z-index:60;background:#fff;border:1px solid var(--bd);
+  border-radius:10px;box-shadow:var(--sh2);padding:4px;max-height:290px;overflow:auto}
+.dd-pop .it{display:flex;gap:8px;padding:6px 8px;border-radius:7px;width:100%;text-align:left;align-items:flex-start}
+.dd-pop .it:hover{background:var(--s2)}
+.dd-pop .it.on{background:var(--ps)}
+.dd-pop .it.dis{opacity:.5;cursor:not-allowed}
+.dd-pop .it.dis:hover{background:transparent}
+.dd-pop .it .ii{width:22px;height:22px;border-radius:6px;background:var(--s3);display:grid;place-items:center;flex-shrink:0;font-size:11px;color:var(--t3)}
+.dd-pop .it.on .ii{background:#dbeafe;color:var(--p)}
+.dd-pop .it .tx{min-width:0;display:flex;flex-direction:column}
+.dd-pop .it .tx b{font-size:12.5px;font-weight:600}
+.dd-pop .it .tx span{font-size:11px;color:var(--t3);line-height:1.45}
+.dd-pop .it .tx code{font-size:10.5px;color:var(--t2);background:var(--s3);border-radius:4px;padding:0 4px;margin-top:2px;display:inline-block;width:max-content}
+
+/* 尺寸白名单 chips */
+.sizes{display:flex;gap:6px;flex-wrap:wrap}
+.sz{border:1px solid var(--bd2);background:#fff;border-radius:8px;padding:3px 9px;font-size:11.5px;
+  color:var(--t2);display:inline-flex;gap:5px;align-items:center;font-variant-numeric:tabular-nums;transition:.13s}
+.sz:hover{border-color:var(--pb)}
+.sz.on{background:var(--p);border-color:var(--p);color:#fff;font-weight:600}
+.sz .rt{font-size:9.5px;opacity:.75}
+
+/* SSH 私钥编辑器 */
+.keyed{border:1px solid var(--bd);border-radius:10px;overflow:hidden;background:#fff}
+.keyed .kh{display:flex;align-items:center;gap:6px;padding:6px 8px;background:var(--s2);border-bottom:1px solid var(--bd);flex-wrap:wrap}
+.keyed .kh .nm{font-size:11.5px;font-weight:600;color:var(--t2);margin-right:auto}
+.keyed .kbar{display:flex;gap:4px;flex-wrap:wrap}
+.kbtn{border:1px solid var(--bd2);background:#fff;border-radius:6px;padding:1px 7px;font-size:11px;color:var(--t2)}
+.kbtn:hover{background:var(--s2);color:var(--t1)}
+.kbtn.pri{border-color:var(--pb);color:var(--p);background:var(--ps)}
+.keyed .kw{position:relative}
+.keyed textarea{width:100%;border:0;outline:0;padding:8px 10px;font-family:var(--mono);font-size:11.5px;
+  line-height:1.55;resize:vertical;min-height:104px;background:#fcfdff;display:block}
+.keyed .maskk{position:absolute;inset:0;display:grid;place-items:center;background:rgba(248,250,252,.86);
+  backdrop-filter:blur(3.5px);font-size:11.5px;color:var(--t3);cursor:pointer;text-align:center;padding:8px}
+.keyed .kf{display:flex;align-items:center;gap:6px;padding:5px 8px;border-top:1px solid var(--bd);font-size:11px;background:#fff;flex-wrap:wrap}
+.keyed .kf .st{display:inline-flex;align-items:center;gap:4px;font-weight:600}
+.st.ok{color:var(--gn)}.st.bad{color:var(--rd)}.st.warn{color:var(--am)}.st.mut{color:var(--t4)}
+
+/* 行菜单 */
+.rowmenu{position:relative;display:flex;align-items:flex-start;justify-content:center}
+.mbtn{width:24px;height:24px;border-radius:6px;color:var(--t4);display:grid;place-items:center;font-size:15px;line-height:1}
+.mbtn:hover{background:var(--s3);color:var(--t2)}
+.pop{position:absolute;right:0;top:26px;z-index:70;background:#fff;border:1px solid var(--bd);border-radius:10px;
+  box-shadow:var(--sh2);padding:4px;min-width:180px}
+.pop button{display:flex;width:100%;gap:6px;align-items:center;justify-content:space-between;text-align:left;
+  padding:5px 8px;border-radius:6px;font-size:12.5px;color:var(--t2)}
+.pop button:hover:not(:disabled){background:var(--s2);color:var(--t1)}
+.pop button:disabled{color:#c3ccd9;cursor:not-allowed}
+.pop button small{color:var(--t4);font-family:var(--mono);font-size:10px}
+.pop .sep{height:1px;background:var(--bd);margin:3px 4px}
+
+/* 依赖占位条 */
+.gated-strip{display:flex;align-items:center;gap:10px;padding:11px 16px;font-size:12.5px;color:var(--t3);border-radius:0 0 13px 13px;
+  background:repeating-linear-gradient(-45deg,#fbfcfe,#fbfcfe 9px,#f6f8fc 9px,#f6f8fc 18px)}
+.gated-strip .ic{width:26px;height:26px;border-radius:8px;background:#fff;border:1px solid var(--bd);
+  display:grid;place-items:center;color:var(--t4);flex-shrink:0}
+.gated-strip b{color:var(--t2)}
+.gated-strip .dz{color:var(--t4);font-size:11.5px;margin-top:1px}
+
+/* 按钮 */
+.btn{border:1px solid var(--bd2);background:#fff;color:var(--t2);border-radius:8px;padding:4px 10px;font-size:12.5px;
+  display:inline-flex;align-items:center;gap:5px;transition:.13s;white-space:nowrap}
+.btn:hover:not(:disabled){background:var(--s2);color:var(--t1);border-color:#b9c3d3}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.pri{background:var(--p);border-color:var(--p);color:#fff;font-weight:600}
+.btn.pri:hover:not(:disabled){background:var(--p2)}
+.btn.gh{color:var(--p);border-color:var(--pb);background:#fff}
+.btn.gh:hover:not(:disabled){background:var(--ps)}
+.btn.sm{padding:2px 8px;font-size:11.5px;border-radius:7px}
+.btn .bdg{background:rgba(37,99,235,.1);color:var(--p);border-radius:999px;padding:0 5px;font-size:10.5px;font-weight:700}
+.btn.pri .bdg{background:rgba(255,255,255,.22);color:#fff}
+
+/* 保存条 */
+.savebar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%) translateY(140%);opacity:0;transition:.24s cubic-bezier(.2,.8,.2,1);
+  z-index:120;background:#0b1220;color:#e2e8f0;border-radius:13px;box-shadow:var(--sh3);display:flex;align-items:center;
+  gap:12px;padding:8px 10px 8px 15px;font-size:13px;max-width:calc(100vw - 32px)}
+.savebar.show{transform:translateX(-50%);opacity:1}
+.savebar .cnt b{color:#fbbf24;font-variant-numeric:tabular-nums}
+.savebar .imp{font-size:11.5px;color:#c4b5fd;display:inline-flex;gap:8px;align-items:center}
+.savebar .imp .x{color:#fca5a5}
+.savebar .dv{width:1px;height:20px;background:rgba(255,255,255,.16)}
+.savebar .b1{border-radius:7px;padding:5px 11px;font-size:12.5px;color:#e2e8f0;background:rgba(255,255,255,.08)}
+.savebar .b1:hover{background:rgba(255,255,255,.16)}
+.savebar .b2{background:var(--p);color:#fff;border-radius:7px;padding:5px 13px;font-size:12.5px;font-weight:600}
+.savebar .b2:hover{background:var(--p2)}
+.savebar .b2.risk{background:var(--am)}
+.savebar .kbdhint{font-family:var(--mono);font-size:10.5px;opacity:.55}
+
+/* 遮罩 / 抽屉 / 弹窗 */
+.mask{position:fixed;inset:0;background:rgba(15,23,42,.38);z-index:150;opacity:0;pointer-events:none;transition:.2s;backdrop-filter:blur(1.5px)}
+.mask.show{opacity:1;pointer-events:auto}
+.drawer{position:fixed;top:34px;right:0;bottom:0;width:496px;max-width:96vw;background:#fff;z-index:190;
+  transform:translateX(102%);transition:.26s cubic-bezier(.2,.8,.2,1);display:flex;flex-direction:column;box-shadow:-10px 0 40px rgba(15,23,42,.18)}
+.drawer.show{transform:none}
+.dr-h{padding:14px 18px;border-bottom:1px solid var(--bd);display:flex;align-items:flex-start;gap:10px}
+.dr-h h3{margin:0;font-size:15.5px}
+.dr-h p{margin:2px 0 0;font-size:11.5px;color:var(--t3)}
+.dr-h .x{margin-left:auto;width:26px;height:26px;border-radius:7px;color:var(--t3);display:grid;place-items:center;font-size:17px}
+.dr-h .x:hover{background:var(--s3)}
+.dr-b{flex:1;overflow:auto;padding:14px 18px}
+.dr-f{padding:11px 18px;border-top:1px solid var(--bd);display:flex;align-items:center;gap:8px}
+.dr-f .hint2{margin-right:auto;font-size:11.5px;color:var(--t3)}
+.diffgrp{font-size:11.5px;font-weight:700;color:var(--t3);letter-spacing:.03em;margin:12px 0 6px;display:flex;align-items:center;gap:6px}
+.diffgrp:first-child{margin-top:0}
+.diff{border:1px solid var(--bd);border-radius:10px;padding:9px 11px;margin-bottom:7px;transition:.15s}
+.diff:hover{border-color:var(--bd2);box-shadow:var(--sh1)}
+.diff .dt{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.diff .dt b{font-size:12.5px}
+.diff .dt .undo{margin-left:auto;color:var(--p);font-size:11.5px}
+.diff .dv{display:grid;grid-template-columns:1fr 16px 1fr;gap:6px;align-items:center;margin-top:6px;font-size:12px}
+.diff .o{background:var(--rs);color:#991b1b;border-radius:6px;padding:2px 7px;word-break:break-all}
+.diff .a{color:var(--t4);text-align:center;font-size:11px}
+.diff .n{background:var(--gs);color:#065f46;border-radius:6px;padding:2px 7px;word-break:break-all;font-weight:600}
+.alert{display:flex;gap:8px;padding:9px 12px;border-radius:9px;font-size:12.5px;margin-bottom:10px;border:1px solid;line-height:1.55}
+.alert.warn{background:var(--vs);border-color:var(--vb);color:#5b21b6}
+.alert.info{background:var(--ps);border-color:var(--pb);color:#1e40af}
+.alert.err{background:var(--rs);border-color:var(--rb);color:#991b1b}
+.alert.good{background:var(--gs);border-color:var(--gb);color:#065f46}
+.alert b{font-weight:650}
+
+.modal{position:fixed;inset:0;z-index:170;padding-top:44px;display:grid;place-items:center;padding:24px;pointer-events:none;opacity:0;transition:.18s}
+.modal.show{opacity:1;pointer-events:auto}
+.modal .box{background:#fff;border-radius:14px;box-shadow:var(--sh3);width:100%;max-width:560px;max-height:86vh;
+  display:flex;flex-direction:column;transform:scale(.97);transition:.18s}
+.modal.show .box{transform:none}
+.modal .box.wide{max-width:880px}
+.modal .mh{padding:13px 17px;border-bottom:1px solid var(--bd);display:flex;align-items:flex-start;gap:10px}
+.modal .mh h4{margin:0;font-size:15px}
+.modal .mh p{margin:2px 0 0;font-size:11.5px;color:var(--t3)}
+.modal .mh .x{margin-left:auto;width:26px;height:26px;border-radius:7px;display:grid;place-items:center;color:var(--t3);font-size:17px}
+.modal .mh .x:hover{background:var(--s3)}
+.modal .mb{flex:1;overflow:auto;padding:14px 17px;font-size:13px}
+.modal .mf{padding:10px 17px;border-top:1px solid var(--bd);display:flex;gap:8px;justify-content:flex-end;align-items:center}
+.modal .mf .l{margin-right:auto;font-size:11.5px;color:var(--t3)}
+.tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+.tbl th{text-align:left;font-weight:600;color:var(--t3);font-size:11.5px;padding:5px 7px;border-bottom:1px solid var(--bd);background:var(--s2)}
+.tbl td{padding:6px 7px;border-bottom:1px solid #f1f4f9;vertical-align:top}
+.tbl tr:hover td{background:#fcfdff}
+.pill{font-size:11px;border-radius:999px;padding:0 7px;border:1px solid;display:inline-block;line-height:1.7}
+.pill.g{color:var(--gn);background:var(--gs);border-color:var(--gb)}
+.pill.a{color:var(--am);background:var(--as);border-color:var(--ab)}
+.pill.r{color:var(--rd);background:var(--rs);border-color:var(--rb)}
+.pill.b{color:var(--p);background:var(--ps);border-color:var(--pb)}
+.pill.m{color:var(--t3);background:var(--s3);border-color:var(--bd)}
+.kpi{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
+.kpi .c{border:1px solid var(--bd);border-radius:10px;padding:8px 10px;text-align:left}
+.kpi .c:hover{border-color:var(--pb);background:var(--ps)}
+.kpi .c b{display:block;font-size:18px;font-variant-numeric:tabular-nums}
+.kpi .c span{font-size:11px;color:var(--t3)}
+
+/* toast */
+.toast{position:fixed;top:52px;left:50%;transform:translateX(-50%) translateY(-14px);opacity:0;transition:.2s;
+  background:#0b1220;color:#fff;padding:8px 15px;border-radius:9px;font-size:12.5px;z-index:220;
+  box-shadow:var(--sh2);display:flex;align-items:center;gap:10px;max-width:calc(100vw - 40px)}
+.toast.show{opacity:1;transform:translateX(-50%)}
+.toast a{color:#93c5fd;cursor:pointer;font-weight:500}
+.toast .ic{font-size:13px}
+
+/* 搜索结果 */
+.res-head{display:flex;align-items:center;gap:8px;margin:6px 0 10px;font-size:13px;color:var(--t3)}
+.res-head b{color:var(--t1)}
+.res-cat{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;color:var(--t3);
+  letter-spacing:.03em;margin:14px 0 5px}
+mark{background:#fde68a;color:inherit;border-radius:2px;padding:0 1px}
+.empty{padding:52px 0;text-align:center;color:var(--t4);font-size:13px}
+
+/* 说明页 */
+.doc{max-width:1080px;margin:0 auto;padding:20px 22px 70px}
+.doc h2{font-size:20px;margin:26px 0 6px;letter-spacing:-.01em}
+.doc h2:first-of-type{margin-top:6px}
+.doc h3{font-size:14.5px;margin:20px 0 6px}
+.doc p{color:var(--t2);font-size:13.5px;line-height:1.7;margin:6px 0}
+.doc ul{margin:6px 0 6px 2px;padding-left:18px;color:var(--t2);font-size:13.5px;line-height:1.75}
+.doc li{margin:3px 0}
+.doc code{background:var(--s3);border-radius:4px;padding:1px 5px;font-size:12px}
+.doc .lead{color:var(--t3);font-size:13px}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:10px 0 4px}
+.card{background:#fff;border:1px solid var(--bd);border-radius:12px;padding:13px 15px;box-shadow:var(--sh1)}
+.card h4{margin:0 0 6px;font-size:13.5px;display:flex;align-items:center;gap:6px}
+.card p{font-size:12.5px;color:var(--t2);margin:0}
+.card .num{width:20px;height:20px;border-radius:6px;background:var(--rs);color:var(--rd);display:grid;place-items:center;font-size:11px;font-weight:700;flex-shrink:0}
+.card .fix{margin-top:7px;font-size:12.5px;color:#065f46;background:var(--gs);border-radius:7px;padding:6px 9px}
+.big{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:12px 0}
+.big .b{background:#fff;border:1px solid var(--bd);border-radius:12px;padding:12px 14px}
+.big .b b{display:block;font-size:24px;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.big .b span{font-size:11.5px;color:var(--t3)}
+.big .b.bad b{color:var(--rd)}
+.big .b.good b{color:var(--gn)}
+table.cmp{width:100%;border-collapse:collapse;font-size:12.5px;background:#fff;border:1px solid var(--bd);border-radius:12px;overflow:hidden}
+table.cmp th{background:var(--s2);text-align:left;font-size:11.5px;color:var(--t3);padding:7px 10px;border-bottom:1px solid var(--bd);font-weight:600}
+table.cmp td{padding:7px 10px;border-bottom:1px solid #f1f4f9;vertical-align:top}
+table.cmp tr:last-child td{border-bottom:0}
+table.cmp td.n{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+table.cmp td.no{color:var(--rd)}
+table.cmp td.yes{color:var(--gn)}
+.legend{font-size:11.5px;color:var(--t4);margin-top:6px}
+@media (max-width:1180px){
+  .shell{grid-template-columns:240px minmax(0,1fr)}
+  .row{grid-template-columns:minmax(0,1fr) 300px 26px}
+}
+@media (max-width:900px){
+  .app{padding:10px 12px 0}
+  .pbar{flex-wrap:wrap;gap:8px;padding:6px 12px}
+  .pbar .pnote{display:none}
+  .shell{grid-template-columns:1fr;height:auto;gap:10px}
+  .nav{max-height:none;overflow:visible}
+  .nav .nlist{display:flex;flex-direction:row;gap:5px;overflow-x:auto;padding:7px 8px 9px;scrollbar-width:none}
+  .nav .nlist::-webkit-scrollbar{display:none}
+  .nav .dom{display:none}
+  .nav .nitem{flex:0 0 auto;width:auto;padding:4px 10px;border-radius:999px;border:1px solid var(--bd);background:#fff}
+  .nav .nitem.on{border-color:var(--pb)}
+  .nav .nitem.on::before{display:none}
+  .nav .nitem .ico{display:none}
+  .nav .nitem .cnt{display:none}
+  .nav .nav-foot{display:none}
+  .main{overflow:visible;padding-bottom:84px}
+  .toolbar{position:static;backdrop-filter:none;background:transparent;flex-wrap:wrap}
+  .row{grid-template-columns:1fr;gap:9px;padding:12px 13px}
+  .row .rowmenu{position:absolute;right:8px;top:9px;width:auto}
+  .ctl{width:100%}
+  .ghead{flex-wrap:wrap}
+  .gact{margin-left:0;justify-content:flex-start}
+  .drawer{width:100%;top:0}
+  .cards,.big{grid-template-columns:1fr}
+  .savebar{left:12px;right:12px;transform:translateY(140%);width:auto}
+  .savebar.show{transform:none}
+  .keyed textarea{min-height:88px}
+  .row > div{min-width:0}
+  .r-title,.r-desc,.optdesc{word-break:break-word}
+  .keytag{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .phead > div{flex-wrap:wrap}
+  .ro-note{margin-left:0}
+  .gstat,.btn{max-width:100%}
+}
+
+/* 分区引言卡（远程 SQL 等上手教学） */
+.intro-card{margin:11px 16px 3px;border:1px solid var(--gb);background:linear-gradient(#f6fdfa,#f0fbf6);border-radius:11px;padding:11px 13px;font-size:12.5px;color:#065f46}
+.intro-card .ih{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.intro-card .ih b{font-size:13px;color:#065f46}
+.intro-card .ih span{margin-left:auto;display:flex;gap:10px}
+.intro-card a{color:#047857;font-size:11.5px;font-weight:600;text-decoration:underline;text-underline-offset:2px}
+.intro-card ol{margin:7px 0 0;padding-left:17px;color:#065f46;display:grid;grid-template-columns:1fr 1fr;gap:1px 14px;font-size:12px}
+.intro-card .ifoot{margin-top:7px;background:rgba(167,243,208,.35);border-radius:7px;padding:4px 8px;font-size:11.5px}
+.intro-card code{background:rgba(255,255,255,.7);border-radius:3px;padding:0 4px;font-size:11px}
+
+</style>
+</head>
+<body>
+<div class="pbar">
+  <b>系统设置 › 参数配置 · UI/UX 重做</b>
+  <div class="ptabs" id="ptabs">
+    <button data-v="doc" class="on">改动说明</button>
+    <button data-v="app">新版原型（可交互）</button>
+  </div>
+  <div class="pnote" id="pnote">
+    <span>试试：⌘K 搜索 · 改几个值看底部审阅 · 关掉「启用知识库」看依赖折叠 · 沙箱切到 SSH 看私钥编辑器</span>
+  </div>
+</div>
+
+<!-- ======================= 说明页 ======================= -->
+<div class="doc" id="doc">
+  <h2>这份原型改了什么</h2>
+  <p class="lead">基于现有实现（<code>frontend/src/views/SystemConfig.vue</code> 9293 行 + <code>LoginOptionsPanel.vue</code> 795 行 + <code>tests/frontend</code> 里 62 个锁定该页面的契约测试 + 68 条参数长文说明）重新梳理，
+  把上一版 AI 原型的缺口补齐，并把散落在长列表里的交互收回到结构里。</p>
+
+  <div class="big">
+    <div class="b"><b>132</b><span>参数页真实渲染的参数键（131 个渲染行）</span></div>
+    <div class="b bad"><b>40</b><span>上一版原型里键名正确的参数（覆盖率 30%）</span></div>
+    <div class="b bad"><b>22</b><span>上一版原型自造/拼错的键名</span></div>
+    <div class="b good"><b>12 → 44</b><span>分组 → 分区，本版把每个分区都显式声明</span></div>
+  </div>
+
+  <h2>一、上一版原型的问题（逐组对账）</h2>
+  <p>我把 <code>db-prod/*.sql</code> 里 141 个 <code>system_configs</code> 键、<code>getVisibleItems()</code> 的显隐规则、
+  模板里 54 个专属渲染分支全部读了一遍，按分组逐项对账：</p>
+
+  <table class="cmp">
+    <tr><th>分组</th><th class="n">真实</th><th class="n">原型命中</th><th>缺口</th></tr>
+    <tr><td>常规设置 general</td><td class="n">5</td><td class="n">4</td><td>少了时区、运行时注入 2 项；还把「大模型读取超时/工具超时」错放到了这里（属智能体）</td></tr>
+    <tr><td>登录选项 login</td><td class="n">15</td><td class="n">3</td><td class="no">整块 LDAP（8 项）+ SSO + 小程序 + 登录日志全缺，而这组是安全审计的重点</td></tr>
+    <tr><td>上下文管理 agent_context</td><td class="n">9</td><td class="n">5</td><td>少了 LLM 语义摘要 + 工具结果 3 个带入上限</td></tr>
+    <tr><td>智能体 agent</td><td class="n">17</td><td class="n">9</td><td class="no">执行行为 7 项全缺；<code>default_chat_model</code>、<code>image_model_name</code> 是拼错的键名</td></tr>
+    <tr><td>元数据 &amp; RAG</td><td class="n">6</td><td class="n">2</td><td class="no">键名整体错位（真实是 <code>ragflow_similarity_threshold</code> 而非 <code>metadata_similarity_threshold</code>），且没有元数据来源切换</td></tr>
+    <tr><td>智能报表 data_api</td><td class="n">10</td><td class="n">4</td><td>少了经验案例库 4 项 + 2 个超时</td></tr>
+    <tr><td>知识库 knowledge</td><td class="n">12</td><td class="n">4</td><td class="no">少了额度 2 项、召回条数、默认知识库；<code>knowledge_top_n</code> 等 3 个键名是自造的</td></tr>
+    <tr><td>安全沙箱 sandbox</td><td class="n">28</td><td class="n">1</td><td class="no">只猜中了 <code>sandbox_policy</code>：5 种策略的 27 个键（Docker/K8s/E2B/SSH）全缺，<code>sandbox_backend</code> 是自造的</td></tr>
+    <tr><td>其他参数 other</td><td class="n">5</td><td class="n">2</td><td>少了嵌入式水印 3 项</td></tr>
+    <tr><td>邮件服务 email</td><td class="n">10</td><td class="n">1</td><td class="no"><code>smtp_host / smtp_port / email_batch_size</code> 全是拼错的键名，真实前缀是 <code>email_smtp_*</code></td></tr>
+    <tr><td>凭证策略 security</td><td class="n">3</td><td class="n">2</td><td><code>secret_policy_max_inject</code> 少了后缀 <code>_per_call</code></td></tr>
+    <tr><td>图像生成 image</td><td class="n">12</td><td class="n">3</td><td class="no">「连接」三件套、分辨率白名单、改图 2 项都缺，<code>image_model_name</code> 也是错的</td></tr>
+  </table>
+  <p class="legend">口径：真实值 = 参数页实际渲染的键（含被总开关/策略折叠的从属项）；原型命中 = 键名与真实一致的个数。132 个真实键里上一版覆盖 40 个。</p>
+
+  <h2>二、现有页面本身的问题（这版要解决的）</h2>
+  <div class="cards">
+    <div class="card"><h4><span class="num">1</span>主标题是数据库键名</h4>
+      <p>每行最醒目的是 <code>agent_context_compaction_max_chars</code>，中文说明是灰色小字。管理员找一个「我要改的那个」只能靠扫 snake_case。</p>
+      <div class="fix">中文标题做主标题，键名降级为可点击复制的 mono 小标签（运维排障仍能一键拿到）。</div></div>
+    <div class="card"><h4><span class="num">2</span>长说明藏在「?」弹窗里</h4>
+      <p>68 个键有长文说明（提示词缓存那两条超过 700 字）。要点开模态框、看完关掉才能改，还挡住当前值。</p>
+      <div class="fix">行内「了解更多」原地展开，边看边改；一句话说明常驻。</div></div>
+    <div class="card"><h4><span class="num">3</span>控件类型靠 54 个 <code>item.key ===</code> 特判</h4>
+      <p>开关只登记了 3 个 0/1 键，其它 0/1、true/false 仍是裸文本框；数字、滑块、下拉各写一套。新增参数默认就是文本框。</p>
+      <div class="fix">参数 schema 声明 type/unit/range/presets/depends/impact，模板按 type 渲染，特判退化成少数 <code>render: custom</code>。</div></div>
+    <div class="card"><h4><span class="num">4</span>依赖项直接消失</h4>
+      <p>知识库关闭时 11 项整片不见、邮件关闭 9 项不见、图像关闭 11 项不见；沙箱按策略只留 1~14 项。搜索也搜不到，新人以为没这功能。</p>
+      <div class="fix">折叠为「占位条」：写明哪 N 项暂不生效 + 逐项列出标题 + 一键开启；搜索仍能命中并跳转。</div></div>
+    <div class="card"><h4><span class="num">5</span>子分区是用负 margin 硬拼的</h4>
+      <p>Embedding / RAGFlow / 远程 SQL / 范围确认 四块用 <code>rounded-t</code>/<code>!mt-0</code>/<code>-mx-4</code> 逐行拼出边框，排序一变就碎；其余分组没有分区概念。</p>
+      <div class="fix">schema 里声明 section，统一渲染为分区卡片，分区头可挂「测试连接」与连接状态。</div></div>
+    <div class="card"><h4><span class="num">6</span>保存入口三处重复，保存前看不到 diff</h4>
+      <p>sticky 工具条、卡片底部、吸底条都有「保存/重置」；改动只在长列表里靠琥珀底色找；保存前不知道会不会触发「需重建向量」。</p>
+      <div class="fix">吸底条为唯一入口；有高风险改动（需重建向量 / 需重启 / 校验失败）时先打开「审阅改动」抽屉，逐项 原值→新值。</div></div>
+    <div class="card"><h4><span class="num">7</span>没有「非默认值」视角</h4>
+      <p>只有「相对上次保存」的改动，没有「相对默认值」。想知道这台环境到底被改过哪些参数，只能逐个点开比。</p>
+      <div class="fix">行上显示「默认 X」并给非默认值打标；筛选 chip「非默认值」；行菜单「恢复默认值」。</div></div>
+    <div class="card"><h4><span class="num">8</span>12 个分组平铺，无领域层级</h4>
+      <p>220px 侧栏里 12 项平铺，图标 + 计数 + 脉冲点，信息密度高但没有分类线索；「凭证策略」和「登录选项」连副标题都是兜底的「系统参数集合」。</p>
+      <div class="fix">按领域分 4 组（平台基础 / AI 能力 / 数据与知识 / 安全与运行），总开关关闭的分组标「未启用」。</div></div>
+  </div>
+
+  <h2>三、这版原型做了什么</h2>
+  <ul>
+    <li><b>参数全量</b>：132 个键按 12 组落位（实现里共 43 个分区卡片，图像分组的「连接 / 生图 / 改图」在实现中沿用既有分段小标题），键名与真实实现逐一对齐；每项的默认值、单位、范围、预设档位、长文说明都来自代码与迁移脚本。</li>
+    <li><b>依赖不再消失</b>：整块依赖（知识库/邮件/图像/沙箱策略）折叠成占位条并给「一键开启」；单项依赖（灰度比例、摘录上限、范围确认阈值、水印文字、SSH 密码/私钥）灰显并写明「依赖谁、当前值、不会清空」。</li>
+    <li><b>影响面显式化</b>：<span class="tag reindex">改后需重建向量</span> <span class="tag restart">需重启服务</span> <span class="tag session">新会话生效</span> 三种标签贴在参数上；底部吸底条实时汇总，高风险保存自动进审阅。</li>
+    <li><b>交互一个不少</b>：沙箱运行态与容器管理、K8s RBAC 检测、Docker 镜像预构建、SSH 私钥编辑器五态校验、图像尺寸白名单联动、图像测试生成/改图、模型可搜索下拉、知识库选择器、LDAP 过滤器向导与诊断抽屉、邮件测试发送、向量重构、只读管理员模式，全部保留（点开即可试）。</li>
+    <li><b>搜索升级</b>：⌘K / <code>/</code> 聚焦，跨分组搜索且包含被折叠的项，命中后高亮定位；筛选 chip 支持「未保存」「非默认值」。</li>
+    <li><b>移动端</b>：≤900px 单列，控件落到标题下方，行尾菜单移到右上角，不再有「手机上看不到管理容器按钮」的缺口。</li>
+  </ul>
+
+  <h2>四、现有功能保留清单</h2>
+  <p>逐项对照 <code>actions-inventory</code>（205 个按钮 / 23 个弹层 / 11 个快捷键）里参数页的部分，标 ✓ 的在本原型里可点：</p>
+  <table class="cmp">
+    <tr><th>能力</th><th>现状位置</th><th>新版位置</th><th>原型</th></tr>
+    <tr><td>参数搜索（⌘K / <code>/</code>、结果下拉、命中高亮）</td><td>左栏搜索框</td><td>左栏搜索框（结果改为跨分组整页，含折叠项）</td><td class="yes">✓</td></tr>
+    <tr><td>未保存提示 + ⌘S 保存</td><td>工具条 / 吸底条 / 卡片底部（三处）</td><td>工具条状态 + 吸底条（唯一保存入口）+ ⌘S</td><td class="yes">✓</td></tr>
+    <tr><td>单项恢复原值 / 全部放弃</td><td>行内按钮 + 重置</td><td>行菜单（撤销 / 恢复默认值 / 复制键 / 复制值）+ 吸底条</td><td class="yes">✓</td></tr>
+    <tr><td>沙箱运行态概览 + 容器/Pod 管理（KPI、批量、日志抽屉、二次确认）</td><td>沙箱分组内概览条 + 弹层</td><td>分组头「管理容器」+ 概览条，弹层保留全部操作</td><td class="yes">✓</td></tr>
+    <tr><td>K8s RBAC 校验 + 授权命令复制</td><td>K8s 分区</td><td>K8s 分区头「校验集群与 RBAC」</td><td class="yes">✓</td></tr>
+    <tr><td>Docker 镜像预构建（阶段 / 日志 / 复制）</td><td>基础镜像行下方</td><td>基础镜像行 + 「预构建镜像」按钮，日志面板保留</td><td class="yes">✓</td></tr>
+    <tr><td>SSH 私钥编辑器（明文/脱敏、规范换行、示例、清空、五态校验）</td><td>私钥行</td><td>同位置，编辑器样式重做</td><td class="yes">✓</td></tr>
+    <tr><td>图像尺寸白名单（末项拦截 + 默认分辨率回拉）</td><td>分辨率白名单行</td><td>同位置，chips 化</td><td class="yes">✓</td></tr>
+    <tr><td>图像「测试生成 / 测试改图」</td><td>图像分组底部面板</td><td>分组头按钮 + 弹层</td><td class="yes">✓</td></tr>
+    <tr><td>模型可搜索下拉（默认/多模态/图像模型）</td><td>ModelSelect</td><td>同款下拉，候选来自模型管理</td><td class="yes">✓</td></tr>
+    <tr><td>知识库数据集选择器（多选 + 搜索 + 确认）</td><td>RagFlowResourceSelector</td><td>行内「选择知识库」→ 同款弹层</td><td class="yes">✓</td></tr>
+    <tr><td>邮件测试发送（仅用已保存配置）</td><td>邮件分组头</td><td>分组头 + 分区头，弹层保留提示</td><td class="yes">✓</td></tr>
+    <tr><td>LDAP：过滤器向导 / 怎么配 / 试算人数 / 测试连接 / 预览用户 / 同步状态</td><td>登录选项面板</td><td>「目录连接」「用户过滤器」两个分区 + 诊断抽屉</td><td class="yes">✓</td></tr>
+    <tr><td>本地向量重构（确认 + 进度）</td><td>元数据分组 / 系统运维</td><td>元数据「一键重构」+ 审阅抽屉的跳转提示</td><td class="yes">✓</td></tr>
+    <tr><td>预设档位（token / 条数 / 字符 / 配额 / 步进器）</td><td>各参数行</td><td>同一份档位表，统一渲染</td><td class="yes">✓</td></tr>
+    <tr><td>只读管理员（无 config_save 时隐藏保存与测试入口）</td><td><code>canSave</code> 闸门</td><td>同闸门；原型右上角可切「只读管理员」演示</td><td class="yes">✓</td></tr>
+    <tr><td>third_party_user_sync_config 只读详情</td><td>折叠详情块</td><td>「其他参数 › 第三方用户同步」展开详情</td><td class="yes">✓</td></tr>
+    <tr><td>功能引导 tour（13 步锚点）</td><td>ChatTour</td><td>工具条「功能引导」，锚点 <code>data-tour="config-*"</code> 不变</td><td class="yes">✓</td></tr>
+    <tr><td>四个分组横幅（重建向量 / 知识库关闭 / 图像工具暴露 / 邮件只认已保存配置）</td><td>分组顶部常驻</td><td>改为按需出现（有相关改动时才提示）</td><td class="yes">✓</td></tr>
+    <tr><td>移动端横向分组胶囊 + 搜索</td><td>&lt;768px</td><td>≤900px 单列布局，分组仍在左栏顶部</td><td class="yes">✓</td></tr>
+  </table>
+  <p class="legend">上表 20 行对应实现在 <code>SystemConfig.vue</code> 里的 205 个按钮中的参数页部分与 23 个弹层里的 15 个；其余弹层（Redis 清理、日志清理、品牌图标裁剪等）属其它 tab，不在本次范围。</p>
+
+  <h2>五、落地建议（分三期，别一次性重写 9000 行）</h2>
+  <div class="cards">
+    <div class="card"><h4>① 骨架（低风险，1 次 PR）</h4>
+      <p>抽出 <code>configSchema.ts</code>（132 个键的 type/unit/range/presets/section/depends/impact）+ 通用 <code>ConfigRow</code> / <code>ConfigSection</code> 两个组件，
+      先只替换「中文标题 + key 徽标 + 默认值 + 行菜单 + 行内说明」这一层。<code>data-config-group-card</code>、<code>config-item-*</code>、<code>data-tour</code> 全部保留，
+      锁定该页面的 62 个契约测试不需要改。</p></div>
+    <div class="card"><h4>② 分区与依赖（中风险）</h4>
+      <p>把 4 处负 margin 硬拼的子块改成 <code>section</code> 声明；<code>getVisibleItems</code> 保留（供搜索用），渲染层改为「满足依赖→渲染行，不满足→占位条」。
+      这一步会让 <code>test_system_config_group_layout_contract</code> 之类的结构断言需要同步更新。</p></div>
+    <div class="card"><h4>③ 保存与影响（中风险）</h4>
+      <p>吸底条收敛为唯一保存入口，加「审阅改动」抽屉；影响面标签驱动保存前的拦截。<code>⌘S</code>、吸底条文案、<code>saveConfigs</code> 的成对补推（<code>agent_prompt_layout_mode</code> + rollout）保持不变。</p></div>
+    <div class="card"><h4>不做的事</h4>
+      <p>不动后端接口与键名；不给参数页加「离开页面拦截」（现状没有，属于新增行为）；不把沙箱/登录面板塞进通用渲染（它们的自定义控件仍留在各自组件里，只是换个容器）。</p></div>
+  </div>
+
+  <h2>六、落地情况（这版原型已进代码）</h2>
+  <p>下面这段是落地后补的，用于对照「原型 vs 实现」的差异——差别都是刻意留的，不是漏做。</p>
+  <table class="cmp">
+    <tr><th>原型里的做法</th><th>实现里的做法</th><th>原因</th></tr>
+    <tr><td>「审阅并保存」替代直接保存（高风险改动强制审阅）</td><td>⌘S 与吸底条「保存变更」仍是直接保存；「审阅」是并列的可选入口</td><td>脚本与肌肉记忆依赖 ⌘S 的即时保存，改时序风险大于收益</td></tr>
+    <tr><td>行尾 ⋯ 菜单（撤销 / 恢复默认值 / 复制键 / 复制值）</td><td>行内保留「恢复原值」；键名吊牌点击即复制；未做「恢复默认值」</td><td>默认值只作展示：迁移改过默认值后写回旧值，比没有这个按钮更糟</td></tr>
+    <tr><td>搜索升级为跨分组整页结果</td><td>沿用原有搜索下拉（结果里已带分组名）</td><td>下拉已是可用的定位手段，整页结果需要另一套行渲染，收益不抵风险</td></tr>
+    <tr><td>影响面三态（重建向量 / 需重启 / 新会话生效）</td><td>只保留<span class="tag reindex">改后需重建向量</span></td><td>另外两态没有代码依据，宁可不标也不误导</td></tr>
+    <tr><td>分区卡片各带「测试连接 / 管理容器」等专属按钮</td><td>按钮仍在原来的位置（分组头 / 参数行），分区卡只承载标题与门控占位</td><td>这些按钮的门控表达式被安全类契约逐字锁定，先不动</td></tr>
+    <tr><td>图像分组拆三张卡（连接 / 生图 / 改图）</td><td>合成一张卡，内部沿用「连接 / 生图 / 改图」小标题</td><td>三段小标题是既有交互的一部分（方法级契约锁定），合并只为避免双标题</td></tr>
+  </table>
+  <p class="legend">代码位置：<code>frontend/src/constants/configSchema.ts</code>（131 键的分区与中文名 + 1 个内联键 ldap_server_protocol）、
+  <code>frontend/src/components/system/ConfigChangesDrawer.vue</code>（审阅抽屉）、
+  <code>frontend/src/views/SystemConfig.vue</code>（行框架 / 分区渲染 / 门控占位 / 筛选）。
+  这次同步改了 4 个契约测试的断言口径（从「负 margin 色块类名」改为「同属一个分区」），理由见测试内的 docstring。</p>
+
+  <h2>七、怎么玩这版原型</h2>
+  <ul>
+    <li>左上切到「新版原型」，按 <kbd>⌘K</kbd> 或 <kbd>/</kbd> 搜索「阈值」「沙箱」「超时」，点结果即定位。</li>
+    <li>「上下文管理」里把 Token 预算改成 32k、把「摘抄正文上限」改小 → 底部吸底条出现未保存计数。</li>
+    <li>「智能体」里改 Embedding 模型 → 保存按钮变琥珀色，点它是「审阅并保存」，抽屉里会提示需重建向量。</li>
+    <li>「知识库」关掉总开关 → 下方三块变成占位条，点「开启并配置」再回来；「安全沙箱」切到 SSH → 认证方式在密码/私钥间切换，私钥编辑器可看明文、规范换行、看示例。</li>
+    <li>「图像生成」里取消最后一个分辨率 → 被拦下；取消当前默认分辨率 → 默认值自动跟着变。</li>
+    <li>右上角勾「只读管理员」→ 保存与测试入口整体消失（不是置灰），与线上 <code>canSave</code> 行为一致。</li>
+  </ul>
+</div>
+
+<!-- ======================= 应用 ======================= -->
+<div class="app hidden" id="app">
+  <div class="phead">
+    <div style="display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap">
+      <div>
+        <h1>系统设置</h1>
+        <div class="sub">参数配置 · 132 个参数 / 12 个分组</div>
+      </div>
+      <label class="ro-note" for="roToggle" style="cursor:pointer">
+        <input type="checkbox" id="roToggle" style="margin:0"/> 只读管理员（无 config_save）
+      </label>
+    </div>
+    <div class="sys-tabs">
+      <span>模型管理</span><span>工具管理</span><span class="on">参数配置</span><span>品牌定制</span>
+      <span>系统运维</span><span>操作日志</span><span class="dim">Langfuse</span><span class="dim">诊断</span>
+    </div>
+  </div>
+  <div class="shell">
+    <aside class="nav">
+      <div class="nav-top">
+        <div class="sbox">
+          <span style="color:var(--t4)">⌕</span>
+          <input id="q" placeholder="搜索参数名、说明或键…" autocomplete="off"/>
+          <kbd id="qkbd">⌘K</kbd>
+        </div>
+        <div class="chips" id="chips"></div>
+      </div>
+      <div class="nlist" id="nlist"></div>
+      <div class="nav-foot">
+        <span>共 <b id="navCount" style="color:var(--t2)">131 行 / 132 个键</b></span>
+        <a onclick="document.getElementById('ptabs').querySelector('[data-v=doc]').click()">改动说明 →</a>
+      </div>
+    </aside>
+    <main class="main" id="main"></main>
+  </div>
+</div>
+
+<div class="savebar" id="savebar">
+  <span class="cnt" id="sbCnt"></span>
+  <span class="imp" id="sbImp"></span>
+  <span class="dv"></span>
+  <button class="b1" data-act="review">审阅改动</button>
+  <button class="b2" id="sbSave" data-act="save">保存变更</button>
+</div>
+
+<div class="mask" id="mask"></div>
+<div class="drawer" id="drawer">
+  <div class="dr-h">
+    <div style="min-width:0">
+      <h3 id="drawerTitle">审阅改动</h3>
+      <p id="drawerSub">保存前确认每一项 原值 → 新值，以及它带来的影响</p>
+    </div>
+    <button class="x" onclick="closeDrawer()">✕</button>
+  </div>
+  <div class="dr-b" id="drBody"></div>
+  <div class="dr-f">
+    <span class="hint2" id="drHint"></span>
+    <button class="btn" onclick="closeDrawer()">继续编辑</button>
+    <button class="btn pri" id="drSave" onclick="commitSave()">确认保存</button>
+  </div>
+</div>
+
+<div class="modal" id="modal"></div>
+<div class="toast" id="toast"></div>
+
+<script>
+window.__CFG__ = {"cats": [{"key": "general", "label": "常规设置", "sub": "平台访问地址、时区与运行时注入", "sections": [{"title": "平台访问", "sub": "下载链接、重置邮件、MCP 深链都由它拼出", "items": [{"k": "app_public_url", "t": "平台对外访问地址", "y": "url", "d": "平台对外的访问地址，下载链接、重置邮件、MCP 与通知深链都由它拼出。只填协议 + 域名（如 https://your-domain.example.com），不要填写任何路径、文件名或 token。留空时回退环境变量 APP_PUBLIC_URL。", "defv": "", "ph": "https://your-domain.example.com", "act": ["doc"], "note": "留空时回退环境变量 APP_PUBLIC_URL；填错会让邮件里的重置链接、分享链接、MCP 回调全部失效。"}, {"k": "platform_timezone", "t": "平台业务时区", "y": "select", "d": "平台业务时区（IANA），影响定时任务、当前时间与时间展示。", "help": "平台业务时区（IANA）。用于定时任务、当前时间锚点与前端时间展示。默认 Asia/Shanghai。修改后会刷新缓存并尝试重载调度器。外部数据库服务器时区不受此项控制。", "defv": "Asia/Shanghai", "opts": [["Asia/Shanghai", "Asia/Shanghai（中国标准时间，推荐）"], ["Asia/Hong_Kong", "Asia/Hong_Kong"], ["Asia/Tokyo", "Asia/Tokyo"], ["Asia/Singapore", "Asia/Singapore"], ["UTC", "UTC"], ["America/Los_Angeles", "America/Los_Angeles"], ["America/New_York", "America/New_York"], ["Europe/London", "Europe/London"]], "note": "决定定时任务 Cron「每天 08:00」的解释、下次运行时间与平台时间展示。"}]}, {"title": "运行时注入", "sub": "注入什么、多久注入一次", "items": [{"k": "agentscope_inject_runtime_state", "t": "注入运行时状态", "y": "bool", "d": "是否向 Agent 上下文注入运行时状态（当前时间、任务态、上下文占用）。", "help": "向 Agent 上下文注入运行时状态（当前时间、任务态、上下文占用等）。时区跟随「平台业务时区」。关闭后不注入 hint，不影响工具权限与 HITL。", "defv": "true", "note": "当前时间、任务态、上下文占用；关闭后工具链与 HITL 不受影响。"}, {"k": "agentscope_inject_time_interval_hours", "t": "时间重复注入间隔", "y": "float", "d": "运行时时间字段重复注入的最小间隔（小时）。", "help": "时间字段重复注入的最小间隔（小时）。仅在开启运行时状态注入时生效。默认 0.5（约 30 分钟）。", "u": "小时", "lo": 0, "hi": 24, "step": 0.1, "defv": "0.5", "gate": ["agentscope_inject_runtime_state", "true"]}]}, {"title": "资源广场", "sub": "普通用户能看到什么", "items": [{"k": "resource_square_show_datasets", "t": "资源广场展示数据集", "y": "bool", "d": "是否在「我的工作台 › 资源广场」展示数据集目录。关闭后普通用户看不到数据集卡片，只能由管理员手工授权。", "defv": "true", "note": "关闭后普通用户看不到数据集卡片，只能由管理员手工授权。"}]}]}, {"key": "login", "label": "登录选项", "sub": "谁能进来、怎么进来、目录账号怎么同步", "sections": [{"title": "登录方式", "sub": "登录页提供哪些入口", "items": [{"k": "hide_login_apikey", "t": "API Key 登录入口", "y": "bool", "d": "登录页是否提供 API Key（访问凭证）登录选项卡。", "help": "登录页是否提供 API Key（访问凭证）登录选项卡。", "defv": "false", "inverted": true, "note": "库里存的是「隐藏」；脚本与集成场景需要它时可开启。"}, {"k": "yovole_sso_enabled", "t": "SSO 统一认证", "y": "bool", "d": "启用 Yovole SSO 统一登录；关闭后登录页 SSO 与用户同步入口隐藏。", "help": "控制是否启用 Yovole SSO 统一登录。关闭后，登录页面的 SSO 登录将隐藏，且用户管理中的 SSO 同步按钮也将隐藏。", "defv": "false", "note": "关闭后登录页 SSO 与「用户管理」里的 SSO 同步按钮一起隐藏。"}, {"k": "ldap_enabled", "t": "LDAP / AD 目录登录", "y": "bool", "d": "", "defv": "false", "note": "关闭时登录接口拒绝、登录页隐藏该方式、同步入口隐藏。"}, {"k": "miniprogram_enabled", "t": "微信小程序微端", "y": "bool", "d": "开启微信小程序微端自动开户与签票。", "defv": "false", "gate": ["ldap_enabled", "true"], "note": "微端自动开户与签票，与登录页的选项卡无关。"}]}, {"title": "目录连接", "sub": "「连得上目录」所需的参数", "gate": ["ldap_enabled", "true"], "action": ["ldap-test"], "items": [{"k": "ldap_server_url", "t": "目录服务地址", "y": "url", "d": "", "defv": "", "ph": "ad.example.com:636", "act": ["ldap-proto"], "note": "可直接粘 ldaps://ad:636 整串，保存前会自动拆成协议 + 地址两个键。"}, {"k": "ldap_base_dn", "t": "用户与组织根 DN", "y": "text", "d": "", "defv": "", "ph": "OU=总部,DC=example,DC=com", "required": true}, {"k": "ldap_bind_dn", "t": "连接账号 DN", "y": "text", "d": "", "defv": "", "ph": "CN=ldap-reader,CN=ServiceAccounts,DC=…", "required": true}, {"k": "ldap_bind_password", "t": "连接账号密码", "y": "secret", "d": "", "defv": "", "required": true, "note": "框里是掩码；要改就整体输入新密码，不改就别动它。"}, {"k": "ldap_tls_verify", "t": "校验服务器证书", "y": "bool", "d": "", "defv": "false", "note": "内网自签证书需关闭，否则 TLS 握手直接失败。"}, {"k": "ldap_timeout", "t": "目录连接超时", "y": "int", "d": "", "u": "秒", "lo": 1, "hi": 60, "defv": "10"}]}, {"title": "用户过滤器", "sub": "连上之后按什么条件认人", "gate": ["ldap_enabled", "true"], "action": ["ldap-wizard"], "items": [{"k": "ldap_user_filter", "t": "用户过滤器", "y": "text", "d": "", "defv": "(&(objectClass=user)(objectCategory=person)(sAMAccountName={login}))", "act": ["ldap-wizard", "ldap-scope", "doc"], "mono": true, "note": "它同时决定三件事：登录时按什么条件找人、预览列出哪些人、同步的可建号范围。"}]}, {"title": "注册与密码", "sub": "只影响本地账号，目录账号不受此段影响", "items": [{"k": "user_registration_enabled", "t": "允许自助申请账号", "y": "bool", "d": "账号自主注册申请开关。开启后登录页显示「申请账号」入口，注册申请须管理员审核通过后才能登录。", "defv": "false", "note": "提交后为「待审核」，须管理员在用户管理里审核通过才能登录。"}, {"k": "password_expire_days", "t": "本地密码修改周期", "y": "int", "d": "密码修改有效间隔天数（天）。个人中心将依据此天数提醒用户及时更新密码。默认 30 天。", "help": "用户密码修改的有效间隔天数（天）。个人中心将根据此间隔展示距上次修改已过天数与剩余有效天数，只能输入纯数字，默认 30 天。", "u": "天", "lo": 1, "hi": 3650, "defv": "30"}]}, {"title": "登录日志", "sub": "查询入口在「用户管理 › 登录日志」", "items": [{"k": "login_log_retention_days", "t": "登录日志保留天数", "y": "int", "d": "", "u": "天", "lo": 30, "hi": 3650, "defv": "180", "step": 30, "note": "每天凌晨清理过期记录。"}]}]}, {"key": "agent_context", "label": "上下文管理", "sub": "Token 预算、历史压缩与工具结果配额", "sections": [{"title": "上下文预算", "sub": "超出后从最早的历史开始截断", "items": [{"k": "agent_context_max_tokens", "t": "上下文 Token 预算", "y": "int", "d": "上下文 Token 预算上限 (默认 64k，超过则从最早历史开始截断)。", "help": "发送给 LLM 的上下文 Token 预算上限（默认 65536 即 64k）。当历史会话上下文超过此预算时，系统优先触发早期对话压缩摘录或截断，避免超出大模型的上下文窗口限制。", "u": "tokens", "defv": "65536", "mono": true, "presets": [["16384", "16k"], ["32768", "32k"], ["65536", "64k (推荐)"], ["131072", "128k"], ["262144", "256k"], ["524288", "512k"], ["1048576", "1m"]], "note": "系统优先用当前模型配置的上下文窗口；这里只是模型没配窗口时的兜底。", "imp": "session"}, {"k": "agent_max_context_messages", "t": "历史消息条数上限", "y": "int", "d": "发送给 LLM 的最大历史消息条目数 (Token 预算优先，此处作为绝对兜底上限，默认 60)。", "help": "发送给 LLM 的最大历史消息条目数（Token 预算优先，此处作为绝对兜底上限，默认 60 条）。", "u": "条", "defv": "60", "mono": true, "presets": [["30", "30 条"], ["60", "60 条 (推荐)"], ["100", "100 条"], ["200", "200 条"]], "note": "Token 预算优先，这里是绝对兜底。", "imp": "session"}]}, {"title": "历史压缩", "sub": "对话变长后怎么留住关键信息", "items": [{"k": "agent_context_compaction_enabled", "t": "超预算时压缩历史", "y": "seg", "d": "上下文超预算时，是否把早期对话压缩为摘录注入，避免丢失关键信息。", "help": "上下文超预算时，是否把早期历史对话压缩为摘录注入上下文，保留关键信息而非直接丢弃。", "defv": "true", "opts": [["true", "开启"], ["false", "关闭"]], "note": "把早期对话拼成一条摘录注入，不额外调用模型。"}, {"k": "agent_context_compaction_max_chars", "t": "摘录正文长度上限", "y": "int", "d": "对话过长时历史摘录的正文上限（默认 4000），太小会把工具结论切在半句上。", "help": "【这个参数管什么】\n对话变长以后，模型不可能把全部历史都带上。系统会把较早的消息压缩成一条「摘录」（纯文本拼接，不额外调用模型、不花额外 token），最近的对话则原样保留。这个参数决定那条摘录正文最多占多少字符，默认 4000。\n\n【为什么不是想设多小就多小】\n* 单条消息的配额 = 总量 ÷ 8：总量 4000 → 每条约 500 字符；总量 1200 → 每条只有 150 字符。\n* 一条工具结论常见 300~800 字符，150 的配额会把结论切在半句上。实测「登记 3 项扣款…B、C 我确认一下再给你」只剩前半段，后半句连同待办线索一起消失，模型下一轮就像没听说过。\n* 摘录是**替换**被丢弃的原始消息，不是叠加，所以 4000 字符相对它换掉的历史仍然是净节省。\n\n【调大调小分别会怎样】\n* 4000 ~ 6000（推荐）：跨轮追问更容易被记住，模型少重复调工具。4000 字符约占 128K 上下文的 3%。\n* 600 ~ 1200：省地方，但早期信息丢得快，长对话容易出现「你刚才说的那个」答不上来。\n* 超过 8000 意义不大：单条配额已超过大多数工具结论的长度，继续加只会让摘录本身挤占当前对话空间，本末倒置。\n\n【和相邻参数的关系】\n* 「一轮问答的合计上限」决定压缩**发生前**能带多少工具结果；这一项决定压缩**发生后**还能记住多少。前者提到 32000 而这一项留在 1200，就会出现「近期很详细、早期只剩半句」的断层。\n* 这一项只在真的触发上下文压缩时才生效；短对话、没超预算的会话完全不受影响，调它不会改变当下的对话内容。\n\n【什么时候需要动它】\n* 用户反馈「聊久了就忘了前面说过什么」「同一个问题反复问」→ 调大。\n* 上下文成本偏高、希望每次少带历史 → 可以调小，但优先保留上面几项「工具结果上限」，因为工具结论比闲聊更容易被切坏。\n* 改了以后**下一轮对话即生效**，不需要重启服务。", "u": "字符", "defv": "4000", "mono": true, "presets": [["1200", "1200 字"], ["2000", "2000 字"], ["3000", "3000 字"], ["4000", "4000 字 (推荐)"], ["6000", "6000 字"]], "gate": ["agent_context_compaction_enabled", "true"], "note": "太小会把工具结论切在半句上。"}, {"k": "agent_context_llm_summary_enabled", "t": "LLM 语义摘要", "y": "seg", "d": "是否用当前会话模型对历史做语义摘要，失败或超时会自动降级为确定性摘录。", "help": "是否用当前会话模型对超长历史做语义摘要（LLM 智能摘要）；若模型摘要失败或超时，系统将自动降级为确定性首末尾摘录，保证对话稳定性。", "defv": "true", "opts": [["true", "开启"], ["false", "关闭"]], "note": "失败或超时自动降级为确定性摘录；改完下一轮对话即生效。", "imp": "session"}]}, {"title": "工具结果配额", "sub": "只影响「带进下一轮」的正文，不是模型能力上限", "items": [{"k": "tool_log_display_max_chars", "t": "执行过程展示上限", "y": "int", "d": "会话「执行过程」里工具输出最多显示多少字符（仅影响展示，不进模型上下文）。", "help": "【工具输出展示上限】\n会话「执行过程」面板里，单个工具的输出最多显示多少字符，默认 4000。\n\n* 只影响页面展示，**不影响模型看到的内容**——模型上下文由下面三项控制。\n* 超出部分不会丢：工具卡片会出现「查看完整输出」，可查看完整结果（审计层另存 64KB）。\n* 调小（如 1000）：执行过程更清爽，但查询类结果要频繁点开抽屉才能看全。\n* 调大（如 8000）：长输出一次看全，代价是执行过程面板更长（卡片内部滚动）。", "u": "字符", "lo": 200, "hi": 320000, "defv": "4000", "mono": true, "presets": [["2000", "2000 字"], ["4000", "4000 字 (推荐)"], ["8000", "8000 字"]], "note": "仅影响会话「执行过程」面板的展示，不进模型上下文。"}, {"k": "tool_run_text_plain_max_chars", "t": "单条工具结果带入上限", "y": "int", "d": "单个工具结果带入下一轮对话的字符上限；调大能让追问看到更完整的上一次结果。", "help": "【单个工具结果带入下一轮对话的上限】\n一个问题结束后，本轮每个工具的结果会被编进上下文，供**下一轮追问**时模型参考。这里控制单条最多保留多少字符，默认 8000。\n\n* 只影响「下一轮还能看到多少上一轮的数据」；同一轮内的多步工具推理始终是完整结果。\n* 调小：上下文更省，但模型容易「忘了上一轮查到什么」，表现为重复调工具或答「没有数据」。\n* 调大：追问更准，代价是每轮输入 token 增加（中文约 1 字符≈1 token）。\n* 单条超限或合计超限时，上下文里都会标注「输出已截断」/「另有 N 条未保留」，模型至少知道自己漏了。", "u": "字符", "lo": 200, "hi": 320000, "defv": "8000", "mono": true, "presets": [["2000", "2000 字"], ["8000", "8000 字 (推荐)"], ["16000", "16000 字"]]}, {"k": "tool_run_text_catalog_max_chars", "t": "清单类结果带入上限", "y": "int", "d": "清单类结果（技能、数据集等列表）的单条带入上限；设得过短会让模型把「没看到」当成「不存在」。", "help": "【清单类结果的单条上限】\n技能列表、数据集列表、知识库列表这类「清单型」工具返回，单独放宽到默认 8000。\n\n* 为什么单独一项：清单被截断时模型的错误不是「看不全」，而是理直气壮地说「没有这个东西」——它是靠「列表里有没有它」判断对象是否存在的。\n* 这类结果按**条目**裁剪而不是按字符硬切，裁剪后仍带 total/returned/truncated，并注明「需要未展示的条目请用 keyword 收窄」。\n* 非清单型工具走上面那一项（单个工具结果上限）。", "u": "字符", "lo": 200, "hi": 320000, "defv": "8000", "mono": true, "presets": [["3400", "3400 字"], ["8000", "8000 字 (推荐)"]], "note": "设得太短，模型会把「没看到」当成「不存在」。"}, {"k": "tool_run_text_total_max_chars", "t": "一轮工具结果合计上限", "y": "int", "d": "一轮问答里所有工具结果带入下一轮对话的合计上限；超出后靠后的结果会被整条丢弃。", "help": "【一轮问答的合计上限】\n一轮里可能调用多个工具，所有结果合计最多带多少字符进下一轮，默认 32000。\n\n* 超限时**整条**丢弃靠后的结果（不会把某条 JSON 拦腰截断），并在上下文里写明「另有 N 条工具结果因上下文长度未保留」。\n* 这不是「预留额度」：实际占用等于本轮工具结果的真实大小——纯聊天轮是 0，一两个小工具通常是 1K ~ 6K 字符，只有多个大结果撞在一起才会贴近上限。\n* 调得很大（如 32000）会更早触发历史压缩；压缩后摘录的单条只有「压缩摘录上限 ÷ 8」字符，需要同步调大上面那一项。", "u": "字符", "lo": 200, "hi": 320000, "defv": "32000", "mono": true, "presets": [["8000", "8000 字"], ["16000", "16000 字"], ["32000", "32000 字 (推荐)"]], "note": "超出后靠后的结果会被整条丢弃。"}]}]}, {"key": "agent", "label": "智能体", "sub": "默认模型、执行行为、Embedding 向量与提示词缓存", "sections": [{"title": "默认模型", "sub": "新建智能体时预选的模型", "action": ["model-help"], "items": [{"k": "llm_model_name", "t": "默认对话模型", "y": "model", "d": "", "defv": "DeepSeek-V3.2", "act": ["doc"], "note": "意图路由、兜底执行、内置辅助推理都走它。"}, {"k": "multimodal_model_name", "t": "识图兜底模型", "y": "model", "d": "当前对话模型不支持识图时，用此模型解析图片为文字。", "help": "会话当前模型不支持识图时，用该默认多模态模型解析本轮图片为文字，再交给原模型继续回答。留空则直接提示用户当前模型不支持图片理解。", "defv": "", "allow_empty": true, "note": "当前对话模型不支持识图时，用它把图片解析成文字；留空则提示用户模型不支持图片。"}, {"k": "llm_temperature", "t": "默认温度", "y": "range", "d": "", "help": "大模型温度系数，范围为 0.0 至 1.0。趋近于 0.0 表示回答更加确定、严谨和精准（适合数据查询与逻辑推理）；趋近于 1.0 表示回答更具创造力、发散性和随机性。", "lo": 0, "hi": 1, "step": 0.05, "defv": "0.0", "imp": "session", "ticks": ["0.0 更严谨", "0.5", "1.0 更发散"], "note": "0.0~0.3 事实类；0.4~0.8 平衡；0.9~1.0 创意发散。"}, {"k": "llm_request_read_timeout", "t": "大模型读取超时", "y": "range", "d": "大模型请求的读取超时（秒），指相邻两次数据到达的最大间隔，默认 180，范围 30-300。", "help": "【这个超时到底在管什么】\n它限制的是「相邻两次收到数据之间的最大间隔」，而**不是**整个请求的总耗时。\n\n举例：模型正在流式输出答案，只要 token 持续在到达，哪怕整段回答生成了 5 分钟也不会触发；但如果服务端建立连接后彻底静默（实例僵死、网关卡住），超过这个秒数就会中断并触发重试。\n\n【为什么默认 180 秒】\n改造前用的是 SDK 默认的 600 秒：单次等待 600 秒已等于后端「请求看门狗」的上限，导致模型重试根本没有机会执行，用户只能干等到超时。\n默认 180 秒可保证「重试 2 次共 360 秒」落在 600 秒看门狗预算内，让重试真正生效，同时把卡死等待时间缩短到原来的三分之一。\n\n【什么情况需要调大】\n若接入的网关会「缓冲整个响应后再一次性下发」，静默间隔可能等于完整生成时长，此时需要适当调大（上限 300 秒，再大则重试来不及执行）。\n若模型在思考阶段不输出任何中间内容（部分推理模型），也需要相应调大。", "u": "秒", "lo": 30, "hi": 300, "step": 10, "defv": "180", "ticks": ["30", "默认 180 · 再大则重试来不及执行", "300"], "imp": "restart"}]}, {"title": "执行行为", "sub": "轮数、超时与委派配额", "items": [{"k": "agent_max_iterations", "t": "最大思考轮数", "y": "int", "d": "智能体一轮里最多「思考 → 调工具」多少轮，防死循环。", "help": "【这个上限管什么】\n智能体一轮里最多「思考 → 调用工具 → 再思考」多少次，到顶就强制收尾、把已有结果交给用户。\n\n* 调小：能防死循环烧 Token，但多步任务会被中途截断（表现是「答到一半就停了」）。\n* 调大：给复杂任务留余量，代价是模型可能绕圈、白花 Token。\n\n经验区间 10-20：默认值足够跑常规多工具任务，只在确有多步长任务时才往上调。", "u": "轮", "defv": "20", "mono": true, "note": "单轮对话里模型最多思考/调工具几次，防止死循环。"}, {"k": "agent_graceful_finish_enabled", "t": "步数将尽时优雅收尾", "y": "bool", "d": "", "defv": "true", "on_text": "开启（步数将尽时让模型基于已有信息收尾）", "off_text": "关闭（达到步数上限直接中断）"}, {"k": "agent_tool_loop_global_limit", "t": "工具调用总次数上限", "y": "stepper", "d": "", "help": "单次对话所有工具调用的总次数上限，默认 50 次，范围 1-3600，用于防止工具循环空转。任务清单（todo_write）这类只记录进展、不向外取数的记账工具不占这个额度。", "u": "次", "lo": 1, "hi": 3600, "defv": "50"}, {"k": "agent_max_toolcall_timeout", "t": "单次工具调用超时", "y": "stepper", "d": "单次 Agent 工具调用的全局超时时间（秒），默认 180 秒，范围 1-3600；版本级配置优先于全局配置。", "help": "单次 Agent 工具调用的全局超时时间（秒），默认 180 秒，范围 1-3600；版本级配置优先于全局配置。", "u": "秒", "lo": 1, "hi": 3600, "defv": "180", "note": "版本级配置优先于这里的全局值。"}, {"k": "agent_chat_producer_hard_timeout_seconds", "t": "整轮对话硬超时", "y": "stepper", "d": "整轮对话的总时长兜底（秒），超时取消本轮并释放会话锁；0 表示关闭。", "u": "秒", "lo": 0, "hi": 86400, "defv": "600", "note": "整轮兜底看门狗；填 0 表示关闭。比它大的工具超时不会生效。"}, {"k": "delegation_max_batch_calls", "t": "批量委派任务上限", "y": "stepper", "d": "一次并行委派最多几个子任务（默认 4）；调大会放大并发与 token 消耗。", "u": "个", "lo": 1, "hi": 20, "defv": "4", "note": "一次并行委派最多几个子任务；调大会同步放大并发与 token 消耗。"}, {"k": "delegation_max_calls_per_agent", "t": "同一子智能体调用上限", "y": "stepper", "d": "同一轮里对同一个子智能体的调用次数上限（默认 2）。", "u": "次", "lo": 1, "hi": 10, "defv": "2", "note": "同时约束串行与批量委派；达到上限后该子任务直接返回错误。"}]}, {"title": "Embedding 向量", "sub": "会话记忆与本地元数据检索共用", "action": ["embed-load", "embed-test"], "items": [{"k": "embed_api_url", "t": "Embedding 服务地址", "y": "url", "d": "全局 Embedding 服务地址，用于本地 HNSW 元数据与案例相似度计算。", "help": "全局 Embedding 服务的 API 接口网关地址。可从上方「从模型管理加载」快捷填入；在本地模式（metadata_provider = local）下用于本地元数据与经验案例向量计算，记忆摘要向量也使用此配置。", "defv": "https://ds-api.yovole.com/v1", "imp": "reindex", "act": ["embed-load"], "note": "OpenAI 兼容的 /embeddings 接口，含版本号前缀、末尾不带斜杠。"}, {"k": "embed_api_key", "t": "Embedding API Key", "y": "secret", "d": "", "help": "用于调用全局 Embedding 服务的身份验证 Key。从模型管理加载时无法自动填入（脱敏）；若所选模型已在模型管理配置密钥，此处可留空由运行时解析。", "defv": "", "note": "可留空；供应商需要鉴权时测试会返回对应错误。"}, {"k": "embed_model_name", "t": "Embedding 模型", "y": "text", "d": "", "help": "全局 Embedding 服务的模型名称。可从「从模型管理加载」填入 model_id（例如 bge-m3）。", "defv": "bge-m3", "imp": "reindex", "note": "更换模型后已有向量将无法检索。"}, {"k": "embed_dimensions", "t": "向量维度", "y": "int", "d": "Embedding 向量维度，必须与 Redis 索引维度一致。", "help": "全局 Embedding 模型输出的特征向量维度（例如 1024 或 1536）。需与 Redis HNSW 索引维度一致；变更后请重建本地向量与记忆索引。", "u": "维", "defv": "1024", "mono": true, "imp": "reindex", "note": "必须与 Embedding 模型输出维度、Redis HNSW 索引维度一致。"}]}, {"title": "提示词缓存", "sub": "稳定层前置以提高供应商缓存命中", "items": [{"k": "agent_prompt_layout_mode", "t": "缓存布局策略", "y": "seg", "d": "提示词缓存布局策略：enabled（启用稳定前缀缓存优化，默认）、observe（仅观测命中指标）。", "help": "【提示词缓存优化核心原理】\nOpenAI、DeepSeek、Claude 等大模型具备 KV 提示词缓存（Prompt Cache）能力：当发给模型的 System Prompt 从第一个 Token 开始有足够长（通常需 >1024 Tokens）且完全一致的公共前缀时，命中的 Token 计费可降低 50%~90%，且首字响应延迟（TTFT）大幅缩短。\n\n【两种模式详细解析与排布举例】\n\n1⃣ enabled（启用稳定前缀优化模式，默认推荐）：\n* 排布举例：\n  ┌─ 稳定前缀层（命中缓存金矿，~15K Tokens 保持绝对一致）\n  │   ├── 平台固定规则与格式规范\n  │   └── 智能体发布版本 System Prompt\n  └─ 动态后缀层（后置追加，变化不打断头部缓存）\n      ├── 动态时间锚点与运行时能力清单\n      ├── 用户画像与个性化记忆\n      └── 本轮执行路由快照与委派通讯录\n* 效果举例：\n  - 第 1 轮问答：模型加载并建立稳定前缀缓存；\n  - 第 2 轮及后续追问：由于前面 15K 内容完全一致，模型瞬间命中缓存！响应大幅提速，Token 计费显著减免。\n* 灰度配合：配合下方的 rollout_percent 滑块按会话哈希百分比灰度放量（默认 100% 全量生效；如需紧急回退可拉至 0%）。\n\n2⃣ observe（仅观测基线模式）：\n* 排布举例：保持传统顺序发送，业务逻辑 0 变动。\n* 核心作用：打通并记录大模型供应商真实返回的 cached_tokens / cache_read 命中字段，在调用明细弹框与后台日志中呈现真实命中数据，作为优化前后的对照组。\n* 说明：历史环境中曾保存为 legacy 的配置会自动按 enabled（100%）生效，无需手工迁移。", "defv": "enabled", "act": ["doc"], "opts": [["enabled", "启用优化"], ["observe", "仅观测"]], "optdesc": {"enabled": "按灰度比例启用稳定层前置布局：缓存命中后 token 计费可降 50%~90%。", "observe": "保持传统布局发送，只统计供应商缓存命中指标，作为对照组。"}}, {"k": "agent_prompt_cache_rollout_percent", "t": "灰度比例", "y": "range", "d": "提示词缓存灰度生效比例（0-100%），基于会话哈希分桶控制新布局灰度。", "help": "【大白话通俗解释】\n把这个百分比想象成一个「流量阀门」：\n上面的模式是「总开关（要选为 enabled 才能开阀）」，这个百分比就是「控制放行多少水流（0% ~ 100%）」。\n它是用来控制「到底让线上多少比例的对话窗口，去体验新的提示词缓存优化」。\n\n【为什么不一下子全开？有什么好处？】\n在线上生产环境中，直接对所有用户改动提示词可能有不可预知的兼容风险。\n通过这个百分比，您可以像大厂做“灰度发布”一样：先放 10%~20% 的对话去试水，确认模型回答完全正常、速度确实加快了，再放心地把滑块拉满到 100%。\n\n【不同数值具体举例（大白话）】\n\n 设为 0%（虽然开了总关，但滴水不放）：\n* 举例：线上即使有 100 个用户在聊天，所有人的对话全都走老逻辑，新优化 0 生效。\n* 作用：即开即关的安全刹车（紧急情况下秒级熔断）。\n\n 设为 20%（小范围灰度试水，做效果对比）：\n* 举例：线上有 100 个对话窗口，系统会随机分流 20 个对话开启缓存新布局，其余 80 个对话依然走老逻辑。\n* 作用：您可以打开「调用明细指标」对比这两部分对话的耗时和命中率，验证新布局的加速效果。\n\n 设为 50%（半量放行）：\n* 举例：一半对话走新布局，一半走老逻辑，进一步扩大观察范围。\n\n 设为 100%（全量开启，推荐稳定后使用）：\n* 举例：所有用户的全部对话窗口，100% 全量享受「稳定层前置」带来的极速响应和 Token 费用大减免。\n\n【特别安心机制：同一会话绝不来回跳变】\n系统是根据每个对话窗口的唯一 ID 进行锁定的。比如用户张三开了一个窗口正在聊天，如果他的这个窗口命中了 20% 的新优化，那么无论他聊 5 轮还是 10 轮，这个窗口里的所有问答都会稳定走新优化，绝不会第 1 句走新、第 2 句突然跳回老逻辑。", "u": "%", "lo": 0, "hi": 100, "step": 5, "defv": "100", "gate": ["agent_prompt_layout_mode", "enabled"], "ticks": ["0% 全走传统", "50%", "100% 全量"], "note": "按会话 ID 哈希分流，同一会话不会来回跳变。"}]}]}, {"key": "metadata", "label": "元数据 & RAG", "sub": "表结构与字段描述的检索方式", "sections": [{"title": "元数据来源", "sub": "表/字段描述从哪来、怎么检索", "action": ["rebuild-vector"], "items": [{"k": "metadata_provider", "t": "元数据来源", "y": "seg", "d": "元数据提供者：local（本地管理）/ ragflow（语义检索）。", "help": "定义系统通过何种途径获取数据库表和字段的描述信息。local 表示直接读取本地手工填写的元数据字典，ragflow 表示通过语义检索自动从知识库获取描述。", "defv": "local", "act": ["doc", "rebuild-vector"], "opts": [["local", "本地元数据"], ["ragflow", "RAGFlow 语义检索"]], "optdesc": {"local": "直接查本地元数据字典，用本地 Redis (HNSW) 向量索引检索；无需下面两项地址与密钥。", "ragflow": "把元数据字典同步到 RAGFlow，用它做全文 + 向量混合检索。"}}]}, {"title": "RAGFlow 连接", "sub": "仅「RAGFlow 语义检索」模式需要", "gate": ["metadata_provider", "ragflow"], "action": ["ragflow-test"], "items": [{"k": "ragflow_api_url", "t": "RAGFlow 地址", "y": "url", "d": "", "help": "对接的 RAGFlow 语义检索平台后端 API 服务地址。", "defv": "", "ph": "http://your-ragflow:8001"}, {"k": "ragflow_api_key", "t": "RAGFlow API Key", "y": "secret", "d": "", "help": "用于与 RAGFlow 进行安全 API 调用的身份验证令牌（API Key）。", "defv": "", "act": ["ragflow-test"], "note": "测试用当前输入值，不会自动保存配置。"}]}, {"title": "检索参数", "sub": "混合检索的门槛与配额", "items": [{"k": "ragflow_similarity_threshold", "t": "相关度门槛", "y": "range", "d": "RAGFlow 语义检索的最低相似度（0-1），越低召回越多但越不精准。", "help": "【相似度阈值 (ragflow_similarity_threshold)】\n这个参数是一个过滤器（门槛），用来决定什么样的表/字段元数据片段“足够相关”，可以被送给大模型。\n\n在 RAGFlow（或者大多数先进的 RAG 检索系统）中，混合检索（Hybrid Search）通常结合了全文检索（Sparse Retrieval，如 BM25）和向量检索（Dense Retrieval，如 Vector Embeddings）。这个参数就是用来控制如何筛选这两种检索结果的核心阈值。\n\n* 原理：系统计算出元数据和用户提问的相似度分数（如余弦相似度）后，只有分数大于或等于该阈值的片段才会被保留，低于该分数的全部被丢弃。\n* 取值范围：0.0 到 1.0 之间。\n* 通俗解释：\n  - 0.0：没有任何门槛。系统会把检索出的相关表结构描述全部喂给大模型，不管它们是否相关。（容易引入大量不相关干扰信息，导致大模型混淆或胡说八道）。\n  - 0.9：门槛极高。只有和问题中表述极其相似、几乎一模一样的元数据描述才能通过。（极易导致大模型找不到任何参考表结构，回答“无法获取相关信息”）。\n\n 调优建议：\n* 一般推荐设置在 0.4 到 0.6 之间作为起步（平台默认建议 0.40）。\n* 如果发现大模型经常瞎编不存在的表或字段名，说明阈值太低了混入了杂音，需要调高。\n* 如果发现大模型经常明明有对应的表，却回答“找不到相关表结构”，说明门槛太高了，需要调低。", "lo": 0, "hi": 1, "step": 0.05, "defv": "0.4", "ticks": ["0.0 无门槛", "0.5", "1.0 极高门槛"], "note": "低于门槛的表/字段片段不送给模型。"}, {"k": "ragflow_vector_weight", "t": "向量权重", "y": "range", "d": "RAGFlow 混合检索里的向量权重（0-1），其余归全文检索。", "help": "【向量权重 (ragflow_vector_weight)】\n该参数决定了在进行元数据混合检索时，向量语义检索结果所占的分数权重。\n\n在 RAGFlow（或者大多数先进的 RAG 检索系统）中，混合检索（Hybrid Search）通常结合了全文检索（Sparse Retrieval，如 BM25）和向量检索（Dense Retrieval，如 Vector Embeddings）。这个参数就是用来平衡这两种检索结果的核心权重。\n\n* 原理：混合检索的最终得分通常是通过公式计算的：\n  最终得分 = (向量检索得分 * vector_weight) + (全文检索得分 * (1 - vector_weight))\n* 取值范围：0.0 到 1.0 之间。\n* 通俗解释：\n  - 1.0：只看语义相关度（向量检索），完全忽略关键词的完全匹配。\n  - 0.0：只看关键词匹配（全文检索），完全忽略同义词或相近语义的理解。\n  - 0.70 / 0.85（默认值）：代表系统更倾向于语义理解，但同时保留 15%~30% 的权重给精确的关键词/表名匹配。\n\n 调优建议：\n* 如果你的数据集多为行业术语、字母缩写、特定型号、人名或股票代码等需要精准字面匹配的场景，调低该值（如 0.3 ~ 0.4）。\n* 如果用户提问多为口语化日常表达、长句描述，或包含大量同义词（如“查找”与“搜索”），调高该值（如 0.7 ~ 0.85）。", "lo": 0, "hi": 1, "step": 0.05, "defv": "0.85", "ticks": ["0.0 只看关键词", "0.5", "1.0 只看语义"], "note": "剩余权重归全文检索。"}, {"k": "ragflow_metadata_top_k", "t": "最多召回表数", "y": "int", "d": "RAGFlow 元数据检索返回的 Top K，决定 AI 能看到多少表结构。", "help": "检索数据库表/字段描述时，最大召回的候选文档数量。值越大，召回的内容越多，但会增加 Token 消耗。", "u": "张", "defv": "8", "mono": true, "note": "控制模型一次能感知到多少张表。"}]}]}, {"key": "data_api", "label": "智能报表", "sub": "ChatBI 的 SQL 执行方式与经验案例库", "sections": [{"title": "经验案例库", "sub": "用户点赞沉淀的优质 SQL 作为参考", "action": ["chatbi-test"], "items": [{"k": "chatbi_sample_knowledge_base", "t": "经验案例库", "y": "readonly", "d": "存放点赞沉淀的优质 SQL 案例的 RAGFlow 数据集 ID。", "help": "ChatBI 经验库在 RAGFlow 中自动创建和同步对应的知识库 ID（由系统自动校验与测试连接生成，不可手动修改）。", "defv": "local-redis", "act": ["chatbi-test"], "ro": "由系统自动校验与生成，不可手填"}, {"k": "chatbi_sample_top_k", "t": "案例召回条数", "y": "int", "d": "ChatBI 优质案例检索返回的条数；越多参考越足、越费 Token。", "help": "【条数 × 注入成本】\nChatBI 优质案例检索返回的条数：越多参考越充分，但注入 Prompt 的 Token 也越多。\n\n* 案例质量比数量重要：先保证沉淀的案例正确，再考虑调大；\n* 调大后留意首字延迟与单轮成本的变化。", "u": "条", "defv": "5", "mono": true}, {"k": "chatbi_sample_similarity_threshold", "t": "案例相似度门槛", "y": "range", "d": "ChatBI 经验库的相似度阈值（0-1，建议 0.4），低于它的案例不注入。", "help": "【匹配相似度阈值 (chatbi_sample_similarity_threshold)】\n这个参数是一个过滤器（门槛），用来决定什么样的历史查数案例（Few-shot）“足够相似”，可以用来参考。\n\n在 RAGFlow（或者大多数先进的 RAG 检索系统）中，混合检索（Hybrid Search）通常结合了全文检索（Sparse Retrieval，如 BM25）和向量检索（Dense Retrieval，如 Vector Embeddings）。这个参数就是用来控制如何筛选这两种检索结果的核心阈值。\n\n* 原理：计算当前提问与历史案例的相似度后，只有相似度大于或等于该阈值的案例才会被作为 Prompt 参考样本提供给大模型。\n* 取值范围：0.0 到 1.0 之间。\n* 通俗解释：\n  - 0.0：无任何过滤。无论是否相关，最相似的几个案例都会全部作为 Few-shot 喂给大模型。（可能误导大模型套用错误模板，引入大量噪音导致大模型胡说八道）。\n  - 0.9：门槛极高。只有和历史案例极其吻合的提问才能匹配上，参考难度极大。（容易导致大模型找不到任何参考案例）。\n\n 调优建议：\n* 一般推荐设置在 0.5 到 0.7 之间作为起步（平台默认建议 0.65，在本地模式下建议 0.40）。\n* 若大模型经常乱套用历史案例的 SQL 模板，说明阈值太低了混入了杂音，需要调高。\n* 若明明有相似案例大模型却无法参考，说明门槛太高了，需要调低。", "lo": 0, "hi": 1, "step": 0.05, "defv": "0.4", "ticks": ["0.0 无门槛", "0.5", "1.0 极高门槛"]}, {"k": "chatbi_sample_vector_similarity_weight", "t": "案例向量权重", "y": "range", "d": "ChatBI 经验库检索的向量权重（0-1，建议 0.85），其余归全文检索。", "help": "【案例向量权重 (chatbi_sample_vector_similarity_weight)】\n此权重用于控制匹配 ChatBI 案例时，向量语义相似度分数的占比权重。\n\n在 RAGFlow（或者大多数先进的 RAG 检索系统）中，混合检索（Hybrid Search）通常结合了全文检索（Sparse Retrieval，如 BM25）和向量检索（Dense Retrieval，如 Vector Embeddings）。这个参数就是用来平衡这两种检索结果的核心权重。\n\n* 原理：混合检索的最终得分通常是通过公式计算的：\n  最终得分 = (向量检索得分 * vector_weight) + (全文检索得分 * (1 - vector_weight))\n* 取值范围：0.0 到 1.0 之间。\n* 通俗解释：\n  - 1.0：只以语义相似度进行案例搜索（向量检索），完全忽略关键词的精确字面匹配。\n  - 0.0：只以字面关键词匹配进行案例搜索（全文检索），完全忽略同义词或相近语义的理解。\n  - 0.85（默认值）：更倾向于语义匹配，保证在追问或同义表达时仍能稳定匹配到相应的查数案例（保留 15% 权重给关键词精确匹配）。\n\n 调优建议：\n* 如果案例中包含大量行业术语、人名、股票代码或特定型号等需要精准字面匹配的词，调低该值（如 0.3 ~ 0.5）。\n* 如果用户提问多为日常用语、描述性问题或包含大量同义词，调高该值（如 0.7 ~ 0.85）。", "lo": 0, "hi": 1, "step": 0.05, "defv": "0.85", "ticks": ["0.0 只看关键词", "0.5", "1.0 只看语义"]}]}, {"title": "SQL 执行方式", "sub": "查数请求最终在哪执行", "items": [{"k": "sql_execution_mode", "t": "SQL 执行模式", "y": "seg", "d": "remote 调用独立数据服务，local 由平台直连数据源。", "help": "当前支持两种执行模式：\n\nremote（推荐用于独立部署）：平台不直接连接业务数据库，而是把 SQL、数据源 ID 和 API Key 发送给远程 NanZi 数据服务平台执行。请先部署开源项目并配置数据源，再填写下方远程服务地址、API Key 和数据源 ID，最后点击“测试连接”。\n\nlocal（适用于同一平台可直连数据库）：平台使用本地已配置的数据源连接池直接执行 SQL，不调用远程 SQL 服务。请确保数据库连接已在本平台的数据源管理中配置完成；remote 专用的 URL、API Key 和数据源 ID 在此模式下不会生效。\n\n切换模式并保存后，新的 SQL 查询才会按对应路径执行。", "defv": "local", "act": ["doc"], "opts": [["remote", "远程数据服务"], ["local", "平台直连"]], "optdesc": {"remote": "调用独立部署的 NanZi 数据服务平台执行。", "local": "由平台直接连接数据源执行。"}}]}, {"title": "远程 SQL 服务", "sub": "填好 3 项后点「测试连接」，会执行安全的 SELECT 1", "gate": ["sql_execution_mode", "remote"], "action": ["remote-sql-test", "doc"], "intro": "<div class=\"intro-card\">\n               <div class=\"ih\"><b>远程 SQL 模式怎么用？</b>\n                 <span><a href=\"https://github.com/RandyChen1985/nanzi-api-data-platform/blob/main/HOW_TO_INSTALL.md\" target=\"_blank\" rel=\"noopener\">查看部署教程 ↗</a>\n                 <a href=\"https://github.com/RandyChen1985/nanzi-api-data-platform/blob/main/architech/api-schema/sql_execution_api_usage.md\" target=\"_blank\" rel=\"noopener\">查看 API 接入说明 ↗</a></span></div>\n               <ol><li>部署 NanZi 数据服务平台（推荐 Docker）</li><li>在数据服务平台中配置数据源</li>\n                   <li>创建或获取 API Key</li><li>填好下方 3 项后点「测试连接」</li></ol>\n               <div class=\"ifoot\">服务地址示例：<code>http://your-server:8000/api/v1/chatbi/sql/execute</code>；测试会执行安全的 <code>SELECT 1</code>。</div>\n             </div>", "items": [{"k": "external_sql_api_url", "t": "远程服务地址", "y": "url", "d": "", "help": "用于远程安全沙箱中执行生成 SQL 查询的 API 服务网关地址。直连物理执行模式（local）下此配置项将被忽略。", "defv": "", "ph": "http://your-server:8000/api/v1/chatbi/sql/execute"}, {"k": "external_sql_api_key", "t": "远程服务 API Key", "y": "secret", "d": "", "help": "用于调用远程安全 SQL 执行服务的身份验证 Token，请确保保密。", "defv": ""}, {"k": "external_sql_data_source", "t": "默认数据源 ID", "y": "text", "d": "远程 SQL 的默认数据源 ID；AI 调用工具时传入的实际 data_source 优先于此配置。", "help": "远程 SQL 服务使用的默认数据源 ID。\n\n如果 AI 调用工具时传入了实际的 data_source，会优先使用 AI 传入的 data_source；只有工具没有传入数据源时，才使用这里配置的默认值。请填写远程 NanZi 数据服务平台中已配置的数据源标识，例如 default_clickhouse、mysql_oa。", "defv": "", "ph": "如 default_clickhouse", "act": ["remote-sql-test"], "note": "工具调用时传入的 data_source 优先。"}]}, {"title": "超时", "sub": "查数与元数据获取的上限", "items": [{"k": "data_api_timeout_seconds", "t": "查数执行超时", "y": "int", "d": "调用数据查数接口等待 SQL 结果的上限（秒）。", "help": "【为什么不是越大越好】\n平台调用「数据查数接口」等待 SQL 结果的上限。\n\n* 慢查询、大表聚合、跨库联表容易超过默认值；\n* 但接口前面通常还有网关 / 反向代理，它们往往先超时——平台还在等、网关已经断了，\n  用户看到的是「查数失败」，而日志里两处超时时间对不上。\n\n调大时请把网关侧超时一起放大。", "u": "秒", "defv": "60"}, {"k": "schema_api_timeout_seconds", "t": "元数据获取超时", "y": "int", "d": "", "help": "平台抓取或读取数据库 Schema 结构信息时的超时时间，通常设为 10 秒即可。", "u": "秒", "defv": "10"}]}]}, {"key": "knowledge", "label": "知识库", "sub": "RAGFlow 连接、检索参数与用户额度", "requires": ["knowledge_base_enabled", "true"], "sections": [{"title": "总开关", "sub": "关闭后知识库管理、检索测试与智能体检索工具一起停用", "items": [{"k": "knowledge_base_enabled", "t": "启用知识库", "y": "bool", "d": "知识库总开关；关闭后管理、检索测试与智能体检索工具都不可用。", "help": "总开关：关闭后隐藏下方 RAGFlow 配置项，并禁用知识库管理、检索测试及智能体的 search_knowledge_base 工具。", "defv": "true"}]}, {"title": "RAGFlow 连接", "sub": "知识库问答检索始终使用这一节", "gate": ["knowledge_base_enabled", "true"], "action": ["knowledge-dataset"], "items": [{"k": "knowledge_ragflow_api_url", "t": "RAGFlow 地址", "y": "url", "d": "RAGFlow 服务地址；知识库问答检索始终用这一节的参数。", "help": "对接的 RAGFlow 语义检索平台后端 API 服务地址，用于常规智能体的知识库问答检索。", "defv": "", "ph": "http://your-ragflow:9380"}, {"k": "knowledge_ragflow_api_key", "t": "RAGFlow API Key", "y": "secret", "d": "", "help": "用于与 RAGFlow 知识库服务进行安全 API 调用的身份验证令牌（API Key）。", "defv": ""}, {"k": "knowledge_ragflow_dataset_ids", "t": "默认知识库", "y": "dataset", "d": "默认绑定的知识库 ID（可多选），为智能体问答召回背景文档。", "help": "当前系统关联绑定的默认知识库 ID（可多选），用于为智能体问答检索背景文档和常识参考。", "defv": "", "act": ["knowledge-dataset"], "note": "可多选；用于常规智能体的背景知识召回。"}]}, {"title": "用户额度", "sub": "填 0 表示不限", "gate": ["knowledge_base_enabled", "true"], "items": [{"k": "knowledge_quota_max_datasets_per_user", "t": "每人知识库额度", "y": "int", "d": "每个用户最多可创建的知识库数（0 或负数不限，默认 50）。", "help": "【每人可建知识库上限 (knowledge_quota_max_datasets_per_user)】\n防止一个人无限建库把平台撑成一堆空壳。默认 50。\n\n* 只统计「自己拥有」的库：被授权进来的库不占他的额度，否则共享越多越建不了库。\n* 填 0（或负数）表示不限。\n* 代码里留有同值兜底：这一项即使从配置表里被删掉，也不会变成\"无上限\"。", "u": "个", "defv": "50", "mono": true, "presets": [["20", "20"], ["50", "50 (默认)"], ["100", "100"], ["0", "不限"]], "note": "只统计自己拥有的库，被授权的库不占额度。"}, {"k": "knowledge_quota_max_documents_per_dataset", "t": "单库文档额度", "y": "int", "d": "单个知识库最多可上传多少文档（0 或负数不限，默认 2000）。", "help": "【单库文档上限 (knowledge_quota_max_documents_per_dataset)】\n防止单个库被传成垃圾场——只进不出、不解析、不整理，检索时全是噪音。默认 2000。\n\n* 只拦「新上传」：已有文档不会被删，改小上限也不会影响存量。\n* 填 0（或负数）表示不限。\n* 文档数是从 RAGFlow 实时数的；数不出来时放行上传而不是拦住——配额是防滥用，不该成为可用性的前提。", "u": "篇", "defv": "2000", "mono": true, "presets": [["500", "500"], ["2000", "2000 (默认)"], ["5000", "5000"], ["0", "不限"]]}]}, {"title": "检索参数", "sub": "召回多少、门槛多高", "gate": ["knowledge_base_enabled", "true"], "items": [{"k": "knowledge_ragflow_similarity_threshold", "t": "相关度门槛", "y": "range", "d": "常规知识库检索的相似度阈值（0-1，建议 0.20），低于它的结果被过滤。", "help": "【相似度阈值 (knowledge_ragflow_similarity_threshold)】\n这个参数是一个过滤器（门槛），用来决定什么样的知识库文档片段“足够相关”，可以被送给大模型。\n\n在 RAGFlow（或者大多数先进的 RAG 检索系统）中，混合检索（Hybrid Search）通常结合了全文检索（Sparse Retrieval，如 BM25）和向量检索（Dense Retrieval，如 Vector Embeddings）。这个参数就是用来控制如何筛选这两种检索结果的核心阈值。\n\n* 原理：系统计算出文档和用户问题的相似度分数（如余弦相似度）后，只有分数大于或等于该阈值的文档片段才会被保留，低于该分数的全部被丢弃。\n* 取值范围：0.0 到 1.0 之间。\n* 通俗解释：\n  - 0.0：没有任何门槛。系统会把检索出的所有文档段落全部喂给大模型，不管它们是否真的相关。（容易引入大量噪音，导致大模型胡说八道）。\n  - 0.9：门槛极高。只有和提问几乎一模一样的文档段落才能通过。（极易导致大模型找不到任何参考资料，回答“不知道”）。\n\n 调优建议：\n* 一般推荐设置在 0.2 到 0.4 之间作为起步（平台默认建议 0.20）。\n* 如果发现大模型经常瞎编无关事实，说明阈值太低了混入了杂音，需要调高。\n* 如果发现大模型经常明明有对应的知识，却回答“知识库中没有相关信息”，说明门槛太高了，需要调低。", "lo": 0, "hi": 1, "step": 0.05, "defv": "0.2", "ticks": ["0.0 无门槛", "0.5", "1.0 极高门槛"], "note": "低于门槛的片段被过滤，防止混入无关文档。"}, {"k": "knowledge_ragflow_vector_weight", "t": "向量权重", "y": "range", "d": "常规知识库检索里向量相似度的权重（0-1，建议 0.30），其余归关键词匹配。", "help": "【向量权重 (knowledge_ragflow_vector_weight)】\n该参数决定了在进行知识库混合检索时，向量语义检索结果所占的分数权重。\n\n在 RAGFlow（或者大多数先进的 RAG 检索系统）中，混合检索（Hybrid Search）通常结合了全文检索（Sparse Retrieval，如 BM25）和向量检索（Dense Retrieval，如 Vector Embeddings）。这个参数就是用来平衡这两种检索结果的核心权重。\n\n* 原理：混合检索的最终得分通常是通过公式计算的：\n  最终得分 = (向量检索得分 * vector_weight) + (全文检索得分 * (1 - vector_weight))\n* 取值范围：0.0 到 1.0 之间。\n* 通俗解释：\n  - 1.0：只看语义相关度（向量检索），完全忽略关键词的精确字面匹配。\n  - 0.0：只看关键词匹配（全文检索），完全忽略同义词或相近语义的理解。\n  - 0.30（默认值）：代表知识库检索更倾向于全文关键词匹配（占 70% 权重），对精准度要求较高。\n\n 调优建议：\n* 如果知识库多为技术文档、规格手册或包含大量专业代号，调低该值（如 0.2 ~ 0.3）。\n* 如果问题比较多样化、偏口语表述，调高该值（如 0.6 ~ 0.7）以强化语义召回。", "lo": 0, "hi": 1, "step": 0.05, "defv": "0.3", "ticks": ["0.0 只看关键词", "0.5", "1.0 只看语义"]}, {"k": "knowledge_ragflow_metadata_top_k", "t": "召回片段数", "y": "int", "d": "知识库问答最多召回多少条片段；越大越费 Token。", "help": "知识库问答检索时，最大召回匹配的候选文档片段数。值越大参考条数越多，但会消耗更多的模型 Token。", "u": "段", "defv": "5", "mono": true, "note": "值越大参考条数越多，Token 消耗也越高。"}]}, {"title": "检索范围确认", "sub": "可检索库较多时先让用户选定范围，避免上百个库无差别联合检索", "gate": ["knowledge_base_enabled", "true"], "items": [{"k": "knowledge_scope_gate_enabled", "t": "启用范围确认", "y": "bool", "d": "可检索库较多且用户没指定范围时，先让用户确认检索范围。", "help": "【检索范围确认 (knowledge_scope_gate_enabled)】\n当用户可检索的知识库较多、且本轮没有显式指定库时，先让用户确认检索范围，避免在几十上百个库中做无差别联合检索。\n\n* 填 true 开启，false 关闭。\n* 关闭后回到「全量检索」的旧行为，且优先级最高：即使某个智能体选了「强制开启」也会一并关闭，可以直接用来止血。\n* 智能体侧在「智能体配置」里单独选择「跟随全局 / 强制开启 / 关闭 / 仅用绑定库」（仅知识库类型智能体可见）；「强制开启」只在本开关开启时生效，含义是「该智能体不跟随后续灰度」。", "defv": "true"}, {"k": "knowledge_scope_gate_threshold", "t": "触发阈值", "y": "int", "d": "参与检索的库数超过该值才提示确认范围（默认 5）。", "help": "【触发阈值 (knowledge_scope_gate_threshold)】\n实际参与检索的知识库数量超过该值时才弹范围确认卡，默认 5。\n\n* 口径是「合并智能体绑定后真正会参与检索的库数」，不是「用户可访问的库总数」。\n* 智能体已绑定少量库时通常不会触发，避免无意义打扰。", "u": "个库", "defv": "5", "gate": ["knowledge_scope_gate_enabled", "true"], "note": "合并智能体绑定后实际参与检索的库数超过该值才提示。"}, {"k": "knowledge_scope_gate_ranked_limit", "t": "推荐候选库数", "y": "int", "d": "范围确认卡里「最相关库」展示几个（默认 3）。", "help": "【推荐库数量 (knowledge_scope_gate_ranked_limit)】\n范围确认卡里「在 N 个最相关库中检索」这一项的库数量，默认 3。\n\n* 按问题与知识库名称、描述的匹配度自动挑选。\n* 数值越大越可能包含相关库，但也越接近全量检索的效果。", "u": "个", "defv": "3", "gate": ["knowledge_scope_gate_enabled", "true"], "note": "按问题与库名称/描述的匹配度挑选。"}]}]}, {"key": "sandbox", "label": "安全沙箱", "sub": "代码执行的隔离后端、资源配额与运行态", "sections": [{"title": "执行策略", "sub": "换策略会切换下面显示的参数", "action": ["sandbox-manage"], "items": [{"k": "sandbox_policy", "t": "沙箱执行策略", "y": "policy", "d": "按部署形态选；切换后下方会换成该策略专属的参数。docker / k8s 才有运行态概览与容器管理入口。", "help": "安全沙箱执行策略：\n* local（默认）：Bash / 文件工具在宿主机扩展进程内直接执行，性能最好，但代码运行在宿主机上。\n* docker：在 Docker 容器内执行。首次使用或基础镜像变更时，系统会自动构建并启动容器；每个用户的容器工作区固定挂载到该用户自己的平台工作区目录。\n* k8s：在 Kubernetes 原生 Pod 内执行，适用于云原生分布式生产环境，支持共享 PVC 与独立动态卷隔离。\n* e2b：在 E2B 云端沙箱内执行。需在下方填写 API Key 或配置 E2B_API_KEY 环境变量。\n* ssh：在 SSH 远程主机上执行。平台所在主机通过 ssh 连接下方指定的远程主机，把远程目录作为沙箱工作区；支持密码（依赖 sshpass）与私钥两种认证。\n注意：不同策略有各自的配置项，仅在切换到对应策略时生效。", "defv": "local", "opts": [["local", "宿主机本地工作区", "默认。直接在平台后端的工作区里执行，无隔离。", ""], ["docker", "Docker 容器", "容器级隔离，自动构建并运行容器，容器内提供 Bash / 文件工具。", ""], ["k8s", "Kubernetes Pod", "原生 Pod 隔离，适合已部署 K8s 的环境。", ""], ["e2b", "E2B 云端", "第三方云沙箱，代码不出本机。", ""], ["ssh", "SSH 远程主机", "把代码执行放到一台远程机上（需 sshpass 或私钥）。", ""]], "imp": "restart"}]}, {"title": "容器通用", "sub": "docker / k8s 都生效", "gate": ["sandbox_policy", ["docker", "k8s"]], "items": [{"k": "sandbox_auto_warm", "t": "自动预热", "y": "bool", "d": "打开或新建会话时自动预热沙箱；关闭后需手动启动。", "defv": "true", "note": "打开会话后自动静默拉起沙箱，每个会话一次。"}, {"k": "sandbox_idle_time", "t": "空闲回收时长", "y": "int", "d": "沙箱空闲多久自动回收（分钟，默认 30）。", "u": "分钟", "defv": "30", "lo": 1, "note": "超过该时长无调用的容器/Pod 自动回收，改动约 1 分钟内生效。"}, {"k": "sandbox_orphan_reconcile", "t": "孤儿沙箱对账", "y": "bool", "d": "回收进程重启后遗留的孤儿沙箱；多副本部署须关闭，否则会互删在用的沙箱。", "defv": "true", "note": "每约 10 分钟按标签对账，回收不在注册表里的孤儿实例；关闭后管理弹层的「一键清理」只清僵死终态。"}]}, {"title": "Docker 容器", "sub": "镜像与资源上限", "gate": ["sandbox_policy", ["docker"]], "action": ["docker-prebuild"], "items": [{"k": "sandbox_docker_base_image", "t": "基础镜像", "y": "image-sel", "d": "docker 策略使用的容器基础镜像（留空默认使用官方标准镜像 python:3.11-slim）。", "defv": "python:3.11-slim", "opts": [["python:3.11-slim", "python:3.11-slim（官方标准，默认）"], ["python:3.11", "python:3.11（官方完整版）"], ["__custom__", "自定义镜像地址…"]], "act": ["docker-prebuild"], "imp": "restart"}, {"k": "sandbox_docker_memory_limit_mb", "t": "内存上限", "y": "int", "d": "docker 策略沙箱容器的内存上限（整数 MB，默认 2048；填 0 表示不限）。同时把 swap 上限压到与内存一致，避免内存打满后继续吃宿主机 swap。改完只对新容器生效。", "u": "MB", "defv": "2048", "note": "同时把 swap 压到与内存一致；填 0 不限。只对新容器生效。"}, {"k": "sandbox_docker_cpu_limit", "t": "CPU 上限", "y": "text", "d": "docker 策略沙箱容器的 CPU 上限（核数，可填小数如 1.5，默认 2；填 0 表示不限）。防止单个死循环打满宿主机 CPU。改完只对新容器生效。", "defv": "2", "note": "按核数写，如 2 或 0.5。"}, {"k": "sandbox_docker_pids_limit", "t": "进程数上限", "y": "int", "d": "docker 策略沙箱容器内的进程数上限（默认 512；填 0 表示不限）。用于阻断 fork bomb，同时给 pip/uv 并发编译留足余量。改完只对新容器生效。", "u": "个", "defv": "512"}]}, {"title": "Kubernetes Pod", "sub": "命名空间、镜像与资源规格", "gate": ["sandbox_policy", ["k8s"]], "action": ["k8s-rbac", "k8s-image-guide"], "items": [{"k": "sandbox_k8s_namespace", "t": "命名空间", "y": "text", "d": "k8s 策略沙箱 Pod 运行的命名空间（默认与平台同命名空间 nanzi-ai-agent；留空表示自动跟随平台命名空间）。注意：只有与平台同命名空间，沙箱才能通过 sandbox_k8s_existing_pvc 共享用户工作区（PVC 为命名空间级资源）。", "defv": "nanzi-ai-agent", "note": "默认与平台同命名空间，这是共享平台 PVC 用户工作区的前置条件。"}, {"k": "sandbox_k8s_image", "t": "Pod 基础镜像", "y": "image-sel", "d": "k8s 策略沙箱容器运行的基础镜像（默认 python:3.11-slim）。可填自动构建的“网关预置镜像” nanzi-sandbox-k8s:<版本> 加速冷启动（构建方式见下方提示）。", "defv": "python:3.11-slim", "opts": [["python:3.11-slim", "python:3.11-slim（官方精简版，默认）"], ["python:3.11-slim-bookworm", "python:3.11-slim-bookworm"], ["python:3.11-slim-bullseye", "python:3.11-slim-bullseye"], ["python:3.11", "python:3.11（官方完整版）"], ["python:3.12-slim", "python:3.12-slim（实验版）"], ["__custom__", "自定义镜像地址…"]], "act": ["k8s-image-guide"], "note": "必须包含 Python 3.10+ 环境。", "imp": "restart"}, {"k": "sandbox_k8s_existing_pvc", "t": "共享数据卷（PVC）", "y": "text", "d": "k8s 策略的共享数据卷：留空则自动探测平台自身数据卷并共享用户工作区（推荐，零配置，与 Docker 沙箱一致）；填 none 强制使用每工作区独立空卷（沙箱内看不到用户工作区）；填具体 PVC 名则显式指向该共享卷（须与平台同命名空间）。", "help": "【参数作用】\n用于决定 Kubernetes 沙箱 Pod 的 /workspace 是「共享平台数据卷中的用户工作区（推荐，与 Docker 沙箱一致）」还是「为每个工作区动态申请全新独立临时卷（相互隔离，但沙箱内看不到用户工作区）」。\n\n【可以为空吗？】\n可以为空，且**留空是推荐用法**。\n\n【留空（默认处理）时的行为】\n* 模式：自动探测共享模式。\n* 行为：平台自动读取自身 Pod 的存储配置，探测出自身数据目录（/app/data）背后的 PVC，并共享该卷中的用户工作区，因此**无需手工填写任何 PVC 名称**，也兼容自定义 PVC 名的部署。\n* 探测失败时（例如平台未运行在 Kubernetes 中、数据目录不是 PVC）：安全回退为动态独立临时卷，并在日志与「校验 K8s 集群与 RBAC 权限」结果中给出提醒。\n\n【想强制使用独立临时卷（强隔离）？】\n* 填写 none（也支持 disabled/off/false/-）：平台为每个工作区动态申请独立 PVC，会话结束按 sandbox_k8s_delete_pvc_on_close 回收；此模式下沙箱内 /workspace 看不到用户工作区。\n\n【要显式指定某个共享 PVC？】\n* 格式要求：填写 Kubernetes 集群目标命名空间（默认与平台同命名空间 nanzi-ai-agent）中【已存在的 PVC 资源名称】。\n* 填写示例：nanzi-ai-agent-data（平台主 PVC）或 my-shared-pvc。\n* [WARN] 注意：仅填写标准的 K8s 资源名（纯字母、数字、短横线），不要写成路径（例如不要加 / 或 /app/data）。\n* [WARN] 注意：PVC 是命名空间级资源，沙箱命名空间必须与平台同命名空间才能引用该 PVC；否则沙箱 Pod 会因找不到 PVC 而长期 Pending。\n\n【最终会生成和挂载什么路径？】\n1. 沙箱容器内路径：固定挂载为沙箱 Pod 内部的 /workspace。\n2. 底层 PVC 物理子路径：平台通过 Kubernetes 原生 subPath 机制，自动将卷内的相对路径 agent_workspaces/{sandbox_user_key} 映射挂入沙箱，使沙箱内 /workspace 即为该用户完整工作区（与 Docker 沙箱一致）。\n3. 安全隔离防越权：沙箱只能读写该用户自己的专属子目录，绝不会访问整块共享 PVC 的根目录或其他用户的数据；若为未认证/匿名用户，平台会前置拦截禁止挂载共享卷。\n4. 公共文档只读共享：若平台配置了公共知识库文档，底层卷内的 docs 目录会自动以只读模式（readOnly: true）挂载至沙箱内的 /workspace/public/docs。", "defv": "", "ph": "留空自动共享平台数据卷；填 none 强制独立临时卷", "note": "留空自动探测平台数据卷（推荐）；填 none/disabled/off 强制独立卷；也可填具体 PVC 名。"}, {"k": "sandbox_k8s_storage_class", "t": "存储类", "y": "text", "d": "k8s 策略动态创建独立 PVC 时的存储类名称（StorageClass，留空表示使用集群默认 StorageClass）。", "help": "【参数作用】\n指定动态创建独立专属 PVC 时所使用的 Kubernetes 存储类（StorageClass）。\n\n【生效前提】\n[WARN] 仅在沙箱回退为「动态独立卷」模式时生效：即上方 sandbox_k8s_existing_pvc 填了 none（强制独立临时卷），或留空但平台数据卷自动探测失败。若已共享平台/已有 PVC，则此配置项会被自动忽略。\n\n【可以为空吗？】\n可以为空（默认留空）。\n\n【留空（默认处理）时的行为】\n平台在向 Kubernetes API 发起创建 PVC 请求时，不指定 storageClassName；Kubernetes 集群会自动选用集群管理员标记为 (default) 的默认 StorageClass 进行存储动态供给。\n\n【不留空时，填什么格式？】\n* 格式要求：填写集群中已存在的 StorageClass 名称。可在 K8s 运维终端通过 kubectl get sc 命令查询。\n* 填写示例：\n  - 本地轻量集群：local-path、nfs-client、openebs-hostpath\n  - AWS EKS：gp3、gp2\n  - 阿里云 ACK：alicloud-disk-topology、alicloud-disk-ssd\n  - 腾讯云 TKE：cbs\n* 适用场景：集群中没有配置默认 StorageClass，或者希望沙箱使用特定高性能 SSD 磁盘池时填写。", "defv": "", "ph": "例如 local-path、gp3", "note": "仅动态创建独立卷时生效；用 kubectl get sc 查看可用存储类。"}, {"k": "sandbox_k8s_storage_size", "t": "存储申请容量", "y": "text", "d": "k8s 策略动态创建独立 PVC 时的申请容量（默认 1Gi）。", "defv": "1Gi"}, {"k": "sandbox_k8s_cpu_request", "t": "CPU 请求保障", "y": "text", "d": "k8s 策略沙箱 Pod CPU 请求保障（requests.cpu，默认 100m），留空表示不设 requests。", "defv": "100m"}, {"k": "sandbox_k8s_cpu_limit", "t": "CPU 上限", "y": "text", "d": "k8s 策略沙箱 Pod CPU 限制上限（limits.cpu，例如 1000m、2），留空表示不限。", "defv": "1000m"}, {"k": "sandbox_k8s_memory_request", "t": "内存请求保障", "y": "text", "d": "k8s 策略沙箱 Pod 内存请求保障（requests.memory，默认 128Mi），留空表示不设 requests。", "defv": "128Mi"}, {"k": "sandbox_k8s_memory_limit", "t": "内存上限", "y": "text", "d": "k8s 策略沙箱 Pod 内存限制上限（limits.memory，例如 512Mi、1Gi），留空表示不限。", "defv": "1Gi"}, {"k": "sandbox_k8s_delete_pvc_on_close", "t": "关闭时删除独立卷", "y": "seg", "d": "k8s 策略沙箱到期关闭时是否同步删除动态创建的独立专属 PVC（默认 true）。仅对动态独立卷模式生效；共享的平台/已有 PVC 受保护，绝不删除。", "defv": "true", "opts": [["true", "开启"], ["false", "关闭"]], "note": "使用已有共享 PVC 时受保护，绝不删除。"}]}, {"title": "E2B 云端", "sub": "第三方云沙箱", "gate": ["sandbox_policy", ["e2b"]], "action": ["e2b-test"], "items": [{"k": "sandbox_e2b_api_key", "t": "E2B API Key", "y": "secret", "d": "e2b 策略使用的 E2B API Key，留空则读取 E2B_API_KEY 环境变量。", "defv": ""}, {"k": "sandbox_e2b_template", "t": "E2B 模板", "y": "text", "d": "e2b 策略使用的沙箱模板名，留空使用默认模板 base。", "defv": ""}, {"k": "sandbox_e2b_timeout_seconds", "t": "E2B 超时", "y": "int", "d": "e2b 策略沙箱超时时间（秒），默认 300。", "u": "秒", "defv": "300", "act": ["e2b-test"], "note": "测试会创建临时云沙箱并消耗配额，不会保存配置。"}]}, {"title": "SSH 远程主机", "sub": "把执行放到一台远程机", "gate": ["sandbox_policy", ["ssh"]], "action": ["ssh-test"], "items": [{"k": "sandbox_ssh_host", "t": "SSH 主机", "y": "text", "d": "ssh 策略连接的远程主机地址（IP 或域名），必填。", "defv": ""}, {"k": "sandbox_ssh_port", "t": "端口", "y": "int", "d": "ssh 策略连接的远程主机端口，默认 22。", "defv": "22"}, {"k": "sandbox_ssh_user", "t": "登录用户", "y": "text", "d": "ssh 策略登录的远程用户名，可留空（SSH 默认使用当前用户）。", "defv": ""}, {"k": "sandbox_ssh_auth_type", "t": "认证方式", "y": "seg", "d": "ssh 策略认证方式：password 表示密码认证（依赖 sshpass），key 表示私钥认证。", "defv": "password", "opts": [["password", "密码认证（依赖 sshpass）"], ["key", "私钥认证（推荐）"]], "optdesc": {"password": "需要平台后端装 sshpass；未安装时测试会直接提示。", "key": "依托下方私钥免密连接，无需 sshpass。"}}, {"k": "sandbox_ssh_password", "t": "登录密码", "y": "secret", "d": "ssh 策略密码认证的登录密码（敏感信息），仅在认证方式为 password 时使用。", "defv": "", "gate": ["sandbox_ssh_auth_type", "password"]}, {"k": "sandbox_ssh_private_key", "t": "SSH 私钥内容", "y": "sshkey", "d": "ssh 策略私钥认证的私钥内容（敏感信息），仅在认证方式为 key 时使用。", "help": "【SSH 私钥认证核心原理】\n平台作为 SSH 客户端，通过密钥（ssh -i 临时受限文件）免密登录目标 Linux 服务器，在远端沙箱工作区（默认 /workspace）下执行 Agent 的各类 Bash、代码运行及排障工具。\n\n【步骤一：在本地或运维终端生成免密私钥对（推荐 Ed25519）】\n[WARN] 核心要求：沙箱连接由后台自动化批处理非交互运行，私钥必须为【无密码保护（No Passphrase）】！\n在终端执行以下命令生成专属密钥对（-N \"\" 即代表无密码）：\nssh-keygen -t ed25519 -N \"\" -f ~/.ssh/nanzi_sandbox_key\n\n执行后将在 ~/.ssh 目录下生成两个文件：\n1. nanzi_sandbox_key（私钥，需保密，配置到本平台）\n2. nanzi_sandbox_key.pub（公钥，需信任，追加到远端主机）\n\n【步骤二：配置远程目标主机（信任公钥）】\n将公钥追加到目标服务器对应用户的 ~/.ssh/authorized_keys 中（一行命令完成）：\ncat ~/.ssh/nanzi_sandbox_key.pub | ssh -p <端口> <用户名>@<主机IP> \"mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys\"\n\n【步骤三：将私钥内容配置到本平台】\n1. 在本地终端查看私钥全文（必须包含 BEGIN 和 END 首尾标记）：\n   cat ~/.ssh/nanzi_sandbox_key\n2. 将输出的完整文本（形如 -----BEGIN OPENSSH PRIVATE KEY----- ... -----END OPENSSH PRIVATE KEY-----）复制并粘贴到下方的输入框中；\n3. 点击输入框右上角的【规范换行】按钮，平台会自动展开转义字符并规整换行；\n4. 点击该分组底部的【测试连接】按钮验证连通性。\n\n【常见错误与排障提示】\n1. Load key invalid format：\n   - 常见原因 A：误把公钥（以 ssh-ed25519 或 ssh-rsa 开头）当作私钥粘贴；\n   - 常见原因 B：私钥设置了 Passphrase（密码保护），请重新生成无密码的私钥；\n   - 常见原因 C：复制时丢失了末尾换行符或缺少首尾 BEGIN/END 标识。\n2. Permission denied (publickey)：\n   - 检查远端主机对应用户的 ~/.ssh 权限是否为 700，authorized_keys 权限是否为 600；\n   - 检查远端 /etc/ssh/sshd_config 中的 PubkeyAuthentication 是否设置为 yes。", "defv": "", "gate": ["sandbox_ssh_auth_type", "key"], "act": ["ssh-key-tools"]}, {"k": "sandbox_ssh_remote_workdir", "t": "远程工作目录", "y": "text", "d": "ssh 策略远程沙箱的工作目录（默认 /workspace），由平台自动创建 data/skills/sessions 等子目录。", "defv": "", "act": ["ssh-test"], "note": "测试会检查 SSH 认证与远程工作目录，不会保存配置。"}]}]}, {"key": "other", "label": "其他参数", "sub": "嵌入式水印、日志保留与第三方同步", "sections": [{"title": "嵌入式对话水印", "sub": "嵌入页面对话区的浮水印", "items": [{"k": "embedchat_watermark_enabled", "t": "启用对话水印", "y": "bool", "d": "", "help": "开启后，将在嵌入式对话界面（EmbedChat）背景中平铺渲染防止信息截屏泄露的安全审计水印。", "defv": "false"}, {"k": "embedchat_watermark_style", "t": "水印样式", "y": "select", "d": "水印样式：用户名 + 时间戳，或自定义文字 + 时间戳。", "help": "水印的文字样式方案。可以选择【用户名 + 时间戳】或【自定义文字 + 时间戳】（两者均会自动附加当前时间戳）。", "defv": "user_time", "opts": [["user_time", "用户名 + 时间戳"], ["custom", "自定义文字 + 时间戳"]], "gate": ["embedchat_watermark_enabled", "true"]}, {"k": "embedchat_watermark_text", "t": "水印自定义文字", "y": "text", "d": "水印自定义文字（仍会自动附加当前时间戳）。", "help": "当水印样式为【自定义文字 + 时间戳】时，在对话背景中平铺显示的自定义文本，末尾会自动追加时间戳。", "defv": "南孜系统", "gate": ["embedchat_watermark_enabled", "true", "embedchat_watermark_style", "custom"], "note": "选为自定义文字时仍会自动附加当前时间戳。"}]}, {"title": "日志保留", "sub": "系统日志与步骤 Trace", "items": [{"k": "audit_log_retention_days", "t": "系统日志保留天数", "y": "int", "d": "系统日志与智能体步骤 Trace 的保留天数。", "help": "【保留期与磁盘的取舍】\n系统审计日志与智能体步骤 Trace 的保留天数，超期分区会被整月清理。\n\n* Trace 体积随时间线性增长，保留期越长占用的库越大；\n* 除合规要求外，只保留排障需要的时间窗即可。", "u": "天", "defv": "90", "step": 30}]}, {"title": "第三方用户同步", "sub": "数据源、表、字段映射与定时周期", "items": [{"k": "third_party_user_sync_config", "t": "第三方用户同步", "y": "json", "d": "", "help": "配置从外部数据源定时同步用户信息到本平台的参数。包含启用状态、连接源、表名、字段对应关系和同步周期。此配置已在【用户管理】页面统一维护，在此处仅提供只读展示。", "defv": "", "note": "配置入口在「用户管理 › 第三方同步」，这里只读汇总。", "readonly": true}]}]}, {"key": "email", "label": "邮件服务", "sub": "SMTP 发信与群发节奏", "requires": ["email_service_enabled", "true"], "sections": [{"title": "总开关", "sub": "关闭时不发送任何邮件，也不阻塞审核等主流程", "items": [{"k": "email_service_enabled", "t": "启用邮件服务", "y": "bool", "d": "平台邮件总开关；关闭后不发任何邮件，也不阻塞审核主流程。", "defv": "true"}]}, {"title": "SMTP 服务器", "sub": "「发送测试邮件」使用已保存的配置", "gate": ["email_service_enabled", "true"], "action": ["email-test"], "items": [{"k": "email_smtp_host", "t": "SMTP 主机", "y": "text", "d": "SMTP 服务器地址，如 smtp.example.com 或内网中继地址。", "defv": "smtp.exmail.qq.com", "ph": "smtp.example.com"}, {"k": "email_smtp_port", "t": "端口", "y": "int", "d": "SMTP 端口：SSL 常用 465，STARTTLS 常用 587，内网中继常用 25。", "defv": "465", "note": "SSL 常用 465，STARTTLS 常用 587。"}, {"k": "email_smtp_security", "t": "加密方式", "y": "select", "d": "加密方式：ssl（直连）/ starttls（先明文再升级）/ none（内网中继，不安全）。", "defv": "ssl", "opts": [["ssl", "SSL/TLS（常用端口 465）"], ["starttls", "STARTTLS（常用端口 587）"], ["none", "不加密（仅内网中继，不安全）"]]}, {"k": "email_smtp_user", "t": "登录账号", "y": "text", "d": "SMTP 登录账号；免认证内网中继请留空（密码也要留空）。", "defv": "noreply@nanzi-tech.com", "note": "免认证的内网中继留空，此时密码也必须留空。"}, {"k": "email_smtp_password", "t": "登录密码 / 授权码", "y": "secret", "d": "", "defv": ""}, {"k": "email_from_address", "t": "发件人地址", "y": "text", "d": "", "defv": "", "note": "留空则使用 SMTP 登录账号。"}, {"k": "email_sender_name", "t": "发件人显示名称", "y": "text", "d": "", "defv": "NanZi AI Agent", "note": "同时作为邮件主题前缀。"}]}, {"title": "群发节奏", "sub": "匹配 SMTP 服务商的发送频率限制", "gate": ["email_service_enabled", "true"], "items": [{"k": "email_broadcast_interval_ms", "t": "每封间隔", "y": "int", "d": "邮件群发每封信之间的间隔（毫秒）。服务商限速时调大，内网中继可调小或填 0。", "u": "毫秒", "lo": 0, "hi": 60000, "defv": "300", "note": "0 表示不等待。"}, {"k": "email_broadcast_max_retries", "t": "单封失败重试次数", "y": "int", "d": "邮件群发单封失败后的重试次数（0-5）。内网中继抖动多可调大，外部服务商建议 1-2。", "u": "次", "lo": 0, "hi": 5, "defv": "2", "note": "重试仍在后台任务内完成并计入失败统计。"}]}]}, {"key": "security", "label": "凭证策略", "sub": "密钥中心凭据注入的安全闸门", "sections": [{"title": "注入闸门", "sub": "关闭时是「整类拒绝」，不逐条商量", "items": [{"k": "secret_policy_allow_external_host", "t": "允许注入到外部主机", "y": "bool", "d": "是否允许凭据发往外部域名（0=只能注入平台内部接口，1=按凭据自身的域名白名单放行）。", "defv": "1", "note": "权威开关仍是每条凭据自己的 allowed_hosts，这一项是部署级兜底闸门。"}, {"k": "secret_policy_allow_script_env", "t": "允许脚本读取凭据", "y": "bool", "d": "", "defv": "0", "note": "脚本能读 os.environ 就一定能 print 出来，是所有注入场景里风险最高的一项。"}, {"k": "secret_policy_max_inject_per_call", "t": "单次注入凭据上限", "y": "stepper", "d": "", "u": "条", "lo": 1, "hi": 50, "defv": "3", "note": "防止一次请求把全部凭据一起带走。"}]}]}, {"key": "image", "label": "图像生成", "sub": "文生图 / 改图的接入与出图行为", "requires": ["image_generation_enabled", "1"], "sections": [{"title": "总开关", "sub": "关闭时 generate_image / edit_image 不下发给任何智能体", "items": [{"k": "image_generation_enabled", "t": "启用图像生成", "y": "bool", "d": "关闭后生图 / 改图工具都不会下发给智能体。", "defv": "0"}]}, {"title": "连接", "sub": "生图与改图共用", "gate": ["image_generation_enabled", "1"], "action": ["image-test"], "items": [{"k": "image_api_base_url", "t": "图像 API 地址", "y": "url", "d": "OpenAI 兼容地址（含 /v1），生图与改图共用。", "defv": "", "ph": "https://api.example.com/v1", "scope": "both", "note": "含版本号前缀、末尾不要带斜杠。"}, {"k": "image_api_key", "t": "图像 API Key", "y": "secret", "d": "按 is_secret 脱敏展示；读取侧兼容密文与历史明文。", "defv": "", "scope": "both", "note": "点进来会全选，直接输入即可整体替换；原样保存不会改动已存密钥。"}, {"k": "image_timeout_seconds", "t": "生成超时", "y": "stepper", "d": "单次请求超时（秒）；改图通常比生图慢，别设太小。", "u": "秒", "lo": 10, "hi": 600, "defv": "120", "scope": "both", "note": "覆盖整次 HTTP 往返；横版大图 6~7 秒，留足余量应对排队。"}]}, {"title": "生图", "sub": "generate_image", "gate": ["image_generation_enabled", "1"], "action": ["image-pick-model"], "items": [{"k": "image_api_format", "t": "生图接口格式", "y": "fmt", "d": "生图打到哪条端点。点「？」看两种格式的路径与差异。", "defv": "openai_images", "scope": "gen", "opts": [["openai_images", "原生 OpenAI 图像格式", "推荐", "POST {API 地址}/images/generations", "size 真实生效并回显 · 支持一次出多张 · 参数写错会明确报错"], ["openai_chat", "OpenAI 聊天格式", "", "POST {API 地址}/chat/completions", "兼容性最广 · 一次只能一张 · 尺寸格式不对会被静默忽略"]]}, {"k": "image_model", "t": "生图模型", "y": "text", "d": "必须是网关返回的模型 id；可从列表选也可手填。", "defv": "", "ph": "如 qwen-image-21-turbo", "scope": "gen", "act": ["image-pick-model"], "note": "必须与 GET {API 地址}/models 返回的 id 完全一致，手打差一个字母就 404。"}, {"k": "image_default_size", "t": "默认分辨率", "y": "select", "d": "生图默认尺寸，必须落在下面的允许列表里。", "defv": "1024x1024", "scope": "gen", "opts": [["1024x1024", "1024 × 1024（1:1）"], ["1328x1328", "1328 × 1328（1:1 大图）"], ["1664x928", "1664 × 928（16:9）"], ["928x1664", "928 × 1664（9:16）"], ["1328x1008", "1328 × 1008（4:3）"]], "note": "用户没在对话里指定比例时用它。"}, {"k": "image_allowed_sizes", "t": "分辨率白名单", "y": "sizes", "d": "可出图尺寸白名单，模型只能从中挑。", "defv": "1024x1024,1328x1328,1664x928,928x1664,1328x1008", "scope": "gen", "note": "只有这里的值会写进工具说明供模型挑选；至少要保留一项。"}, {"k": "image_max_images_per_call", "t": "单次最多张数", "y": "stepper", "d": "单次最多出图张数，每张单独计费。", "u": "张", "lo": 1, "hi": 4, "defv": "1", "scope": "gen", "note": "建议 1：每张单独计费，也最容易看清每张的耗时与失败原因。"}, {"k": "image_prompt_prefix", "t": "风格前缀", "y": "textarea", "d": "生图提示词前缀，只作用于从零画（改图不叠加）。", "defv": "", "scope": "gen", "rows": 2, "ph": "例如：企业级扁平插画，主色 #0172a2 / #2563eb，留白充足，画面内不要出现文字", "note": "非空时自动拼在用户提示词前面；留空则完全按用户描述生成。"}]}, {"title": "改图", "sub": "edit_image", "gate": ["image_generation_enabled", "1"], "action": ["image-pick-model"], "items": [{"k": "image_api_format_edit", "t": "改图接口格式", "y": "fmt", "d": "改图打到哪条端点、怎么传图。点「？」看三档格式的路径与差异。", "defv": "openai_chat", "scope": "edit", "opts": [["openai_chat", "OpenAI 聊天格式（图片塞 messages）", "默认", "POST {API 地址}/chat/completions", "图片以 base64 放进 messages[].image_url"], ["openai_images_edits", "OpenAI 原生图像格式", "", "POST {API 地址}/images/edits", "multipart 上传"], ["dashscope", "通义千问格式", "", "input.messages", "阿里云百炼兼容格式"]]}, {"k": "image_model_edit", "t": "改图模型", "y": "text", "d": "留空跟随生图模型；填了就单独用这个模型跑改图。", "defv": "", "scope": "edit", "act": ["image-pick-model"], "note": "留空表示跟随生图模型；改图模型必须能接收图片输入。"}]}]}], "domains": [{"name": "平台基础", "cats": ["general", "login", "email"]}, {"name": "AI 能力", "cats": ["agent", "agent_context", "image"]}, {"name": "数据与知识", "cats": ["metadata", "data_api", "knowledge"]}, {"name": "安全与运行", "cats": ["sandbox", "security", "other"]}], "order": ["general", "login", "agent_context", "agent", "metadata", "data_api", "knowledge", "sandbox", "other", "email", "security", "image"], "meta": {"short": {"hide_login_apikey": "登录页是否提供 API Key（访问凭证）登录选项卡。", "password_expire_days": "密码修改有效间隔天数（天）。个人中心将依据此天数提醒用户及时更新密码。默认 30 天。", "user_registration_enabled": "账号自主注册申请开关。开启后登录页显示「申请账号」入口，注册申请须管理员审核通过后才能登录。", "resource_square_show_datasets": "是否在「我的工作台 › 资源广场」展示数据集目录。关闭后普通用户看不到数据集卡片，只能由管理员手工授权。", "agentscope_inject_runtime_state": "是否向 Agent 上下文注入运行时状态（当前时间、任务态、上下文占用）。", "agentscope_inject_time_interval_hours": "运行时时间字段重复注入的最小间隔（小时）。", "app_public_url": "平台对外的访问地址，下载链接、重置邮件、MCP 与通知深链都由它拼出。只填协议 + 域名（如 https://your-domain.example.com），不要填写任何路径、文件名或 token。留空时回退环境变量 APP_PUBLIC_URL。", "multimodal_model_name": "当前对话模型不支持识图时，用此模型解析图片为文字。", "llm_request_read_timeout": "大模型请求的读取超时（秒），指相邻两次数据到达的最大间隔，默认 180，范围 30-300。", "agent_max_toolcall_timeout": "单次 Agent 工具调用的全局超时时间（秒），默认 180 秒，范围 1-3600；版本级配置优先于全局配置。", "sql_execution_mode": "remote 调用独立数据服务，local 由平台直连数据源。", "external_sql_data_source": "远程 SQL 的默认数据源 ID；AI 调用工具时传入的实际 data_source 优先于此配置。", "agent_context_max_tokens": "上下文 Token 预算上限 (默认 64k，超过则从最早历史开始截断)。", "agent_max_context_messages": "发送给 LLM 的最大历史消息条目数 (Token 预算优先，此处作为绝对兜底上限，默认 60)。", "agent_context_compaction_enabled": "上下文超预算时，是否把早期对话压缩为摘录注入，避免丢失关键信息。", "agent_context_compaction_max_chars": "对话过长时历史摘录的正文上限（默认 4000），太小会把工具结论切在半句上。", "tool_log_display_max_chars": "会话「执行过程」里工具输出最多显示多少字符（仅影响展示，不进模型上下文）。", "tool_run_text_plain_max_chars": "单个工具结果带入下一轮对话的字符上限；调大能让追问看到更完整的上一次结果。", "tool_run_text_catalog_max_chars": "清单类结果（技能、数据集等列表）的单条带入上限；设得过短会让模型把「没看到」当成「不存在」。", "tool_run_text_total_max_chars": "一轮问答里所有工具结果带入下一轮对话的合计上限；超出后靠后的结果会被整条丢弃。", "agent_context_llm_summary_enabled": "是否用当前会话模型对历史做语义摘要，失败或超时会自动降级为确定性摘录。", "sandbox_policy": "安全沙箱执行策略。local 表示在宿主机扩展进程内直接执行（当前默认）；docker 表示在自动构建的 Docker 容器内执行；e2b 表示在 E2B 云端沙箱内执行；ssh 表示在 SSH 远程主机上执行。", "sandbox_docker_base_image": "docker 策略使用的容器基础镜像（留空默认使用官方标准镜像 python:3.11-slim）。", "sandbox_docker_memory_limit_mb": "docker 策略沙箱容器的内存上限（整数 MB，默认 2048；填 0 表示不限）。同时把 swap 上限压到与内存一致，避免内存打满后继续吃宿主机 swap。改完只对新容器生效。", "sandbox_docker_cpu_limit": "docker 策略沙箱容器的 CPU 上限（核数，可填小数如 1.5，默认 2；填 0 表示不限）。防止单个死循环打满宿主机 CPU。改完只对新容器生效。", "sandbox_docker_pids_limit": "docker 策略沙箱容器内的进程数上限（默认 512；填 0 表示不限）。用于阻断 fork bomb，同时给 pip/uv 并发编译留足余量。改完只对新容器生效。", "sandbox_k8s_namespace": "k8s 策略沙箱 Pod 运行的命名空间（默认与平台同命名空间 nanzi-ai-agent；留空表示自动跟随平台命名空间）。注意：只有与平台同命名空间，沙箱才能通过 sandbox_k8s_existing_pvc 共享用户工作区（PVC 为命名空间级资源）。", "sandbox_k8s_image": "k8s 策略沙箱容器运行的基础镜像（默认 python:3.11-slim）。可填自动构建的“网关预置镜像” nanzi-sandbox-k8s:<版本> 加速冷启动（构建方式见下方提示）。", "sandbox_k8s_existing_pvc": "k8s 策略的共享数据卷：留空则自动探测平台自身数据卷并共享用户工作区（推荐，零配置，与 Docker 沙箱一致）；填 none 强制使用每工作区独立空卷（沙箱内看不到用户工作区）；填具体 PVC 名则显式指向该共享卷（须与平台同命名空间）。", "sandbox_k8s_storage_class": "k8s 策略动态创建独立 PVC 时的存储类名称（StorageClass，留空表示使用集群默认 StorageClass）。", "sandbox_k8s_storage_size": "k8s 策略动态创建独立 PVC 时的申请容量（默认 1Gi）。", "sandbox_k8s_cpu_request": "k8s 策略沙箱 Pod CPU 请求保障（requests.cpu，默认 100m），留空表示不设 requests。", "sandbox_k8s_cpu_limit": "k8s 策略沙箱 Pod CPU 限制上限（limits.cpu，例如 1000m、2），留空表示不限。", "sandbox_k8s_memory_request": "k8s 策略沙箱 Pod 内存请求保障（requests.memory，默认 128Mi），留空表示不设 requests。", "sandbox_k8s_memory_limit": "k8s 策略沙箱 Pod 内存限制上限（limits.memory，例如 512Mi、1Gi），留空表示不限。", "sandbox_k8s_delete_pvc_on_close": "k8s 策略沙箱到期关闭时是否同步删除动态创建的独立专属 PVC（默认 true）。仅对动态独立卷模式生效；共享的平台/已有 PVC 受保护，绝不删除。", "sandbox_e2b_api_key": "e2b 策略使用的 E2B API Key，留空则读取 E2B_API_KEY 环境变量。", "sandbox_e2b_template": "e2b 策略使用的沙箱模板名，留空使用默认模板 base。", "sandbox_e2b_timeout_seconds": "e2b 策略沙箱超时时间（秒），默认 300。", "sandbox_ssh_host": "ssh 策略连接的远程主机地址（IP 或域名），必填。", "sandbox_ssh_port": "ssh 策略连接的远程主机端口，默认 22。", "sandbox_ssh_user": "ssh 策略登录的远程用户名，可留空（SSH 默认使用当前用户）。", "sandbox_ssh_auth_type": "ssh 策略认证方式：password 表示密码认证（依赖 sshpass），key 表示私钥认证。", "sandbox_ssh_password": "ssh 策略密码认证的登录密码（敏感信息），仅在认证方式为 password 时使用。", "sandbox_ssh_private_key": "ssh 策略私钥认证的私钥内容（敏感信息），仅在认证方式为 key 时使用。", "sandbox_ssh_remote_workdir": "ssh 策略远程沙箱的工作目录（默认 /workspace），由平台自动创建 data/skills/sessions 等子目录。", "agent_prompt_layout_mode": "提示词缓存布局策略：enabled（启用稳定前缀缓存优化，默认）、observe（仅观测命中指标）。", "agent_prompt_cache_rollout_percent": "提示词缓存灰度生效比例（0-100%），基于会话哈希分桶控制新布局灰度。", "image_generation_enabled": "关闭后生图 / 改图工具都不会下发给智能体。", "image_api_base_url": "OpenAI 兼容地址（含 /v1），生图与改图共用。", "image_api_key": "按 is_secret 脱敏展示；读取侧兼容密文与历史明文。", "image_timeout_seconds": "单次请求超时（秒）；改图通常比生图慢，别设太小。", "image_api_format": "生图打到哪条端点。点「？」看两种格式的路径与差异。", "image_model": "必须是网关返回的模型 id；可从列表选也可手填。", "image_default_size": "生图默认尺寸，必须落在下面的允许列表里。", "image_allowed_sizes": "可出图尺寸白名单，模型只能从中挑。", "image_max_images_per_call": "单次最多出图张数，每张单独计费。", "image_prompt_prefix": "生图提示词前缀，只作用于从零画（改图不叠加）。", "image_api_format_edit": "改图打到哪条端点、怎么传图。点「？」看三档格式的路径与差异。", "image_model_edit": "留空跟随生图模型；填了就单独用这个模型跑改图。", "platform_timezone": "平台业务时区（IANA），影响定时任务、当前时间与时间展示。", "sandbox_auto_warm": "打开或新建会话时自动预热沙箱；关闭后需手动启动。", "sandbox_idle_time": "沙箱空闲多久自动回收（分钟，默认 30）。", "sandbox_orphan_reconcile": "回收进程重启后遗留的孤儿沙箱；多副本部署须关闭，否则会互删在用的沙箱。", "agent_max_iterations": "智能体一轮里最多「思考 → 调工具」多少轮，防死循环。", "agent_chat_producer_hard_timeout_seconds": "整轮对话的总时长兜底（秒），超时取消本轮并释放会话锁；0 表示关闭。", "delegation_max_batch_calls": "一次并行委派最多几个子任务（默认 4）；调大会放大并发与 token 消耗。", "delegation_max_calls_per_agent": "同一轮里对同一个子智能体的调用次数上限（默认 2）。", "intent_recognition_prompt": "意图识别阶段的系统提示词，决定路由到哪个智能体。", "router_system_prompt": "智能路由器的系统提示词，描述各候选智能体的适用场景。", "embed_api_url": "全局 Embedding 服务地址，用于本地 HNSW 元数据与案例相似度计算。", "embed_dimensions": "Embedding 向量维度，必须与 Redis 索引维度一致。", "email_service_enabled": "平台邮件总开关；关闭后不发任何邮件，也不阻塞审核主流程。", "email_smtp_host": "SMTP 服务器地址，如 smtp.example.com 或内网中继地址。", "email_smtp_port": "SMTP 端口：SSL 常用 465，STARTTLS 常用 587，内网中继常用 25。", "email_smtp_security": "加密方式：ssl（直连）/ starttls（先明文再升级）/ none（内网中继，不安全）。", "email_smtp_user": "SMTP 登录账号；免认证内网中继请留空（密码也要留空）。", "email_broadcast_interval_ms": "邮件群发每封信之间的间隔（毫秒）。服务商限速时调大，内网中继可调小或填 0。", "email_broadcast_max_retries": "邮件群发单封失败后的重试次数（0-5）。内网中继抖动多可调大，外部服务商建议 1-2。", "knowledge_base_enabled": "知识库总开关；关闭后管理、检索测试与智能体检索工具都不可用。", "knowledge_ragflow_api_url": "RAGFlow 服务地址；知识库问答检索始终用这一节的参数。", "knowledge_ragflow_dataset_ids": "默认绑定的知识库 ID（可多选），为智能体问答召回背景文档。", "knowledge_ragflow_similarity_threshold": "常规知识库检索的相似度阈值（0-1，建议 0.20），低于它的结果被过滤。", "knowledge_ragflow_vector_weight": "常规知识库检索里向量相似度的权重（0-1，建议 0.30），其余归关键词匹配。", "knowledge_ragflow_metadata_top_k": "知识库问答最多召回多少条片段；越大越费 Token。", "knowledge_scope_gate_enabled": "可检索库较多且用户没指定范围时，先让用户确认检索范围。", "knowledge_scope_gate_threshold": "参与检索的库数超过该值才提示确认范围（默认 5）。", "knowledge_scope_gate_ranked_limit": "范围确认卡里「最相关库」展示几个（默认 3）。", "knowledge_quota_max_datasets_per_user": "每个用户最多可创建的知识库数（0 或负数不限，默认 50）。", "knowledge_quota_max_documents_per_dataset": "单个知识库最多可上传多少文档（0 或负数不限，默认 2000）。", "chatbi_sample_similarity_threshold": "ChatBI 经验库的相似度阈值（0-1，建议 0.4），低于它的案例不注入。", "chatbi_sample_vector_similarity_weight": "ChatBI 经验库检索的向量权重（0-1，建议 0.85），其余归全文检索。", "chatbi_sample_top_k": "ChatBI 优质案例检索返回的条数；越多参考越足、越费 Token。", "chatbi_sample_knowledge_base": "存放点赞沉淀的优质 SQL 案例的 RAGFlow 数据集 ID。", "metadata_provider": "元数据提供者：local（本地管理）/ ragflow（语义检索）。", "ragflow_similarity_threshold": "RAGFlow 语义检索的最低相似度（0-1），越低召回越多但越不精准。", "ragflow_vector_weight": "RAGFlow 混合检索里的向量权重（0-1），其余归全文检索。", "ragflow_metadata_top_k": "RAGFlow 元数据检索返回的 Top K，决定 AI 能看到多少表结构。", "data_api_timeout_seconds": "调用数据查数接口等待 SQL 结果的上限（秒）。", "audit_log_retention_days": "系统日志与智能体步骤 Trace 的保留天数。", "yovole_sso_enabled": "启用 Yovole SSO 统一登录；关闭后登录页 SSO 与用户同步入口隐藏。", "miniprogram_enabled": "开启微信小程序微端自动开户与签票。", "embedchat_watermark_style": "水印样式：用户名 + 时间戳，或自定义文字 + 时间戳。", "embedchat_watermark_text": "水印自定义文字（仍会自动附加当前时间戳）。"}, "long": {"agent_prompt_layout_mode": "【提示词缓存优化核心原理】\nOpenAI、DeepSeek、Claude 等大模型具备 KV 提示词缓存（Prompt Cache）能力：当发给模型的 System Prompt 从第一个 Token 开始有足够长（通常需 >1024 Tokens）且完全一致的公共前缀时，命中的 Token 计费可降低 50%~90%，且首字响应延迟（TTFT）大幅缩短。\n\n【两种模式详细解析与排布举例】\n\n1⃣ enabled（启用稳定前缀优化模式，默认推荐）：\n* 排布举例：\n  ┌─ 稳定前缀层（命中缓存金矿，~15K Tokens 保持绝对一致）\n  │   ├── 平台固定规则与格式规范\n  │   └── 智能体发布版本 System Prompt\n  └─ 动态后缀层（后置追加，变化不打断头部缓存）\n      ├── 动态时间锚点与运行时能力清单\n      ├── 用户画像与个性化记忆\n      └── 本轮执行路由快照与委派通讯录\n* 效果举例：\n  - 第 1 轮问答：模型加载并建立稳定前缀缓存；\n  - 第 2 轮及后续追问：由于前面 15K 内容完全一致，模型瞬间命中缓存！响应大幅提速，Token 计费显著减免。\n* 灰度配合：配合下方的 rollout_percent 滑块按会话哈希百分比灰度放量（默认 100% 全量生效；如需紧急回退可拉至 0%）。\n\n2⃣ observe（仅观测基线模式）：\n* 排布举例：保持传统顺序发送，业务逻辑 0 变动。\n* 核心作用：打通并记录大模型供应商真实返回的 cached_tokens / cache_read 命中字段，在调用明细弹框与后台日志中呈现真实命中数据，作为优化前后的对照组。\n* 说明：历史环境中曾保存为 legacy 的配置会自动按 enabled（100%）生效，无需手工迁移。", "agent_prompt_cache_rollout_percent": "【大白话通俗解释】\n把这个百分比想象成一个「流量阀门」：\n上面的模式是「总开关（要选为 enabled 才能开阀）」，这个百分比就是「控制放行多少水流（0% ~ 100%）」。\n它是用来控制「到底让线上多少比例的对话窗口，去体验新的提示词缓存优化」。\n\n【为什么不一下子全开？有什么好处？】\n在线上生产环境中，直接对所有用户改动提示词可能有不可预知的兼容风险。\n通过这个百分比，您可以像大厂做“灰度发布”一样：先放 10%~20% 的对话去试水，确认模型回答完全正常、速度确实加快了，再放心地把滑块拉满到 100%。\n\n【不同数值具体举例（大白话）】\n\n 设为 0%（虽然开了总关，但滴水不放）：\n* 举例：线上即使有 100 个用户在聊天，所有人的对话全都走老逻辑，新优化 0 生效。\n* 作用：即开即关的安全刹车（紧急情况下秒级熔断）。\n\n 设为 20%（小范围灰度试水，做效果对比）：\n* 举例：线上有 100 个对话窗口，系统会随机分流 20 个对话开启缓存新布局，其余 80 个对话依然走老逻辑。\n* 作用：您可以打开「调用明细指标」对比这两部分对话的耗时和命中率，验证新布局的加速效果。\n\n 设为 50%（半量放行）：\n* 举例：一半对话走新布局，一半走老逻辑，进一步扩大观察范围。\n\n 设为 100%（全量开启，推荐稳定后使用）：\n* 举例：所有用户的全部对话窗口，100% 全量享受「稳定层前置」带来的极速响应和 Token 费用大减免。\n\n【特别安心机制：同一会话绝不来回跳变】\n系统是根据每个对话窗口的唯一 ID 进行锁定的。比如用户张三开了一个窗口正在聊天，如果他的这个窗口命中了 20% 的新优化，那么无论他聊 5 轮还是 10 轮，这个窗口里的所有问答都会稳定走新优化，绝不会第 1 句走新、第 2 句突然跳回老逻辑。", "llm_temperature": "大模型温度系数，范围为 0.0 至 1.0。趋近于 0.0 表示回答更加确定、严谨和精准（适合数据查询与逻辑推理）；趋近于 1.0 表示回答更具创造力、发散性和随机性。", "llm_request_read_timeout": "【这个超时到底在管什么】\n它限制的是「相邻两次收到数据之间的最大间隔」，而**不是**整个请求的总耗时。\n\n举例：模型正在流式输出答案，只要 token 持续在到达，哪怕整段回答生成了 5 分钟也不会触发；但如果服务端建立连接后彻底静默（实例僵死、网关卡住），超过这个秒数就会中断并触发重试。\n\n【为什么默认 180 秒】\n改造前用的是 SDK 默认的 600 秒：单次等待 600 秒已等于后端「请求看门狗」的上限，导致模型重试根本没有机会执行，用户只能干等到超时。\n默认 180 秒可保证「重试 2 次共 360 秒」落在 600 秒看门狗预算内，让重试真正生效，同时把卡死等待时间缩短到原来的三分之一。\n\n【什么情况需要调大】\n若接入的网关会「缓冲整个响应后再一次性下发」，静默间隔可能等于完整生成时长，此时需要适当调大（上限 300 秒，再大则重试来不及执行）。\n若模型在思考阶段不输出任何中间内容（部分推理模型），也需要相应调大。", "multimodal_model_name": "会话当前模型不支持识图时，用该默认多模态模型解析本轮图片为文字，再交给原模型继续回答。留空则直接提示用户当前模型不支持图片理解。", "agent_max_toolcall_timeout": "单次 Agent 工具调用的全局超时时间（秒），默认 180 秒，范围 1-3600；版本级配置优先于全局配置。", "agent_tool_loop_global_limit": "单次对话所有工具调用的总次数上限，默认 50 次，范围 1-3600，用于防止工具循环空转。任务清单（todo_write）这类只记录进展、不向外取数的记账工具不占这个额度。", "agent_max_context_turns": "智能体能够保留的最大历史上下文轮数。设置合理的值能防止发送给大模型的消息体过长，从而节约 Token 并加速模型响应。", "external_sql_api_url": "用于远程安全沙箱中执行生成 SQL 查询的 API 服务网关地址。直连物理执行模式（local）下此配置项将被忽略。", "external_sql_api_key": "用于调用远程安全 SQL 执行服务的身份验证 Token，请确保保密。", "external_sql_data_source": "远程 SQL 服务使用的默认数据源 ID。\n\n如果 AI 调用工具时传入了实际的 data_source，会优先使用 AI 传入的 data_source；只有工具没有传入数据源时，才使用这里配置的默认值。请填写远程 NanZi 数据服务平台中已配置的数据源标识，例如 default_clickhouse、mysql_oa。", "schema_api_timeout_seconds": "平台抓取或读取数据库 Schema 结构信息时的超时时间，通常设为 10 秒即可。", "metadata_provider": "定义系统通过何种途径获取数据库表和字段的描述信息。local 表示直接读取本地手工填写的元数据字典，ragflow 表示通过语义检索自动从知识库获取描述。", "ragflow_api_url": "对接的 RAGFlow 语义检索平台后端 API 服务地址。", "ragflow_api_key": "用于与 RAGFlow 进行安全 API 调用的身份验证令牌（API Key）。", "ragflow_dataset_ids": "与当前数据平台关联绑定的 RAGFlow 知识库 ID（可多选），用于通过语义搜索表/字段的匹配描述。", "ragflow_similarity_threshold": "【相似度阈值 (ragflow_similarity_threshold)】\n这个参数是一个过滤器（门槛），用来决定什么样的表/字段元数据片段“足够相关”，可以被送给大模型。\n\n在 RAGFlow（或者大多数先进的 RAG 检索系统）中，混合检索（Hybrid Search）通常结合了全文检索（Sparse Retrieval，如 BM25）和向量检索（Dense Retrieval，如 Vector Embeddings）。这个参数就是用来控制如何筛选这两种检索结果的核心阈值。\n\n* 原理：系统计算出元数据和用户提问的相似度分数（如余弦相似度）后，只有分数大于或等于该阈值的片段才会被保留，低于该分数的全部被丢弃。\n* 取值范围：0.0 到 1.0 之间。\n* 通俗解释：\n  - 0.0：没有任何门槛。系统会把检索出的相关表结构描述全部喂给大模型，不管它们是否相关。（容易引入大量不相关干扰信息，导致大模型混淆或胡说八道）。\n  - 0.9：门槛极高。只有和问题中表述极其相似、几乎一模一样的元数据描述才能通过。（极易导致大模型找不到任何参考表结构，回答“无法获取相关信息”）。\n\n 调优建议：\n* 一般推荐设置在 0.4 到 0.6 之间作为起步（平台默认建议 0.40）。\n* 如果发现大模型经常瞎编不存在的表或字段名，说明阈值太低了混入了杂音，需要调高。\n* 如果发现大模型经常明明有对应的表，却回答“找不到相关表结构”，说明门槛太高了，需要调低。", "ragflow_vector_weight": "【向量权重 (ragflow_vector_weight)】\n该参数决定了在进行元数据混合检索时，向量语义检索结果所占的分数权重。\n\n在 RAGFlow（或者大多数先进的 RAG 检索系统）中，混合检索（Hybrid Search）通常结合了全文检索（Sparse Retrieval，如 BM25）和向量检索（Dense Retrieval，如 Vector Embeddings）。这个参数就是用来平衡这两种检索结果的核心权重。\n\n* 原理：混合检索的最终得分通常是通过公式计算的：\n  最终得分 = (向量检索得分 * vector_weight) + (全文检索得分 * (1 - vector_weight))\n* 取值范围：0.0 到 1.0 之间。\n* 通俗解释：\n  - 1.0：只看语义相关度（向量检索），完全忽略关键词的完全匹配。\n  - 0.0：只看关键词匹配（全文检索），完全忽略同义词或相近语义的理解。\n  - 0.70 / 0.85（默认值）：代表系统更倾向于语义理解，但同时保留 15%~30% 的权重给精确的关键词/表名匹配。\n\n 调优建议：\n* 如果你的数据集多为行业术语、字母缩写、特定型号、人名或股票代码等需要精准字面匹配的场景，调低该值（如 0.3 ~ 0.4）。\n* 如果用户提问多为口语化日常表达、长句描述，或包含大量同义词（如“查找”与“搜索”），调高该值（如 0.7 ~ 0.85）。", "ragflow_metadata_top_k": "检索数据库表/字段描述时，最大召回的候选文档数量。值越大，召回的内容越多，但会增加 Token 消耗。", "sql_execution_mode": "当前支持两种执行模式：\n\nremote（推荐用于独立部署）：平台不直接连接业务数据库，而是把 SQL、数据源 ID 和 API Key 发送给远程 NanZi 数据服务平台执行。请先部署开源项目并配置数据源，再填写下方远程服务地址、API Key 和数据源 ID，最后点击“测试连接”。\n\nlocal（适用于同一平台可直连数据库）：平台使用本地已配置的数据源连接池直接执行 SQL，不调用远程 SQL 服务。请确保数据库连接已在本平台的数据源管理中配置完成；remote 专用的 URL、API Key 和数据源 ID 在此模式下不会生效。\n\n切换模式并保存后，新的 SQL 查询才会按对应路径执行。", "hide_login_apikey": "登录页是否提供 API Key（访问凭证）登录选项卡。", "password_expire_days": "用户密码修改的有效间隔天数（天）。个人中心将根据此间隔展示距上次修改已过天数与剩余有效天数，只能输入纯数字，默认 30 天。", "platform_timezone": "平台业务时区（IANA）。用于定时任务、当前时间锚点与前端时间展示。默认 Asia/Shanghai。修改后会刷新缓存并尝试重载调度器。外部数据库服务器时区不受此项控制。", "agentscope_inject_runtime_state": "向 Agent 上下文注入运行时状态（当前时间、任务态、上下文占用等）。时区跟随「平台业务时区」。关闭后不注入 hint，不影响工具权限与 HITL。", "agentscope_inject_time_interval_hours": "时间字段重复注入的最小间隔（小时）。仅在开启运行时状态注入时生效。默认 0.5（约 30 分钟）。", "chatbi_sample_knowledge_base": "ChatBI 经验库在 RAGFlow 中自动创建和同步对应的知识库 ID（由系统自动校验与测试连接生成，不可手动修改）。", "chatbi_sample_similarity_threshold": "【匹配相似度阈值 (chatbi_sample_similarity_threshold)】\n这个参数是一个过滤器（门槛），用来决定什么样的历史查数案例（Few-shot）“足够相似”，可以用来参考。\n\n在 RAGFlow（或者大多数先进的 RAG 检索系统）中，混合检索（Hybrid Search）通常结合了全文检索（Sparse Retrieval，如 BM25）和向量检索（Dense Retrieval，如 Vector Embeddings）。这个参数就是用来控制如何筛选这两种检索结果的核心阈值。\n\n* 原理：计算当前提问与历史案例的相似度后，只有相似度大于或等于该阈值的案例才会被作为 Prompt 参考样本提供给大模型。\n* 取值范围：0.0 到 1.0 之间。\n* 通俗解释：\n  - 0.0：无任何过滤。无论是否相关，最相似的几个案例都会全部作为 Few-shot 喂给大模型。（可能误导大模型套用错误模板，引入大量噪音导致大模型胡说八道）。\n  - 0.9：门槛极高。只有和历史案例极其吻合的提问才能匹配上，参考难度极大。（容易导致大模型找不到任何参考案例）。\n\n 调优建议：\n* 一般推荐设置在 0.5 到 0.7 之间作为起步（平台默认建议 0.65，在本地模式下建议 0.40）。\n* 若大模型经常乱套用历史案例的 SQL 模板，说明阈值太低了混入了杂音，需要调高。\n* 若明明有相似案例大模型却无法参考，说明门槛太高了，需要调低。", "chatbi_sample_vector_similarity_weight": "【案例向量权重 (chatbi_sample_vector_similarity_weight)】\n此权重用于控制匹配 ChatBI 案例时，向量语义相似度分数的占比权重。\n\n在 RAGFlow（或者大多数先进的 RAG 检索系统）中，混合检索（Hybrid Search）通常结合了全文检索（Sparse Retrieval，如 BM25）和向量检索（Dense Retrieval，如 Vector Embeddings）。这个参数就是用来平衡这两种检索结果的核心权重。\n\n* 原理：混合检索的最终得分通常是通过公式计算的：\n  最终得分 = (向量检索得分 * vector_weight) + (全文检索得分 * (1 - vector_weight))\n* 取值范围：0.0 到 1.0 之间。\n* 通俗解释：\n  - 1.0：只以语义相似度进行案例搜索（向量检索），完全忽略关键词的精确字面匹配。\n  - 0.0：只以字面关键词匹配进行案例搜索（全文检索），完全忽略同义词或相近语义的理解。\n  - 0.85（默认值）：更倾向于语义匹配，保证在追问或同义表达时仍能稳定匹配到相应的查数案例（保留 15% 权重给关键词精确匹配）。\n\n 调优建议：\n* 如果案例中包含大量行业术语、人名、股票代码或特定型号等需要精准字面匹配的词，调低该值（如 0.3 ~ 0.5）。\n* 如果用户提问多为日常用语、描述性问题或包含大量同义词，调高该值（如 0.7 ~ 0.85）。", "embedchat_watermark_enabled": "开启后，将在嵌入式对话界面（EmbedChat）背景中平铺渲染防止信息截屏泄露的安全审计水印。", "embedchat_watermark_style": "水印的文字样式方案。可以选择【用户名 + 时间戳】或【自定义文字 + 时间戳】（两者均会自动附加当前时间戳）。", "embedchat_watermark_text": "当水印样式为【自定义文字 + 时间戳】时，在对话背景中平铺显示的自定义文本，末尾会自动追加时间戳。", "yovole_sso_enabled": "控制是否启用 Yovole SSO 统一登录。关闭后，登录页面的 SSO 登录将隐藏，且用户管理中的 SSO 同步按钮也将隐藏。", "embed_api_url": "全局 Embedding 服务的 API 接口网关地址。可从上方「从模型管理加载」快捷填入；在本地模式（metadata_provider = local）下用于本地元数据与经验案例向量计算，记忆摘要向量也使用此配置。", "embed_api_key": "用于调用全局 Embedding 服务的身份验证 Key。从模型管理加载时无法自动填入（脱敏）；若所选模型已在模型管理配置密钥，此处可留空由运行时解析。", "embed_model_name": "全局 Embedding 服务的模型名称。可从「从模型管理加载」填入 model_id（例如 bge-m3）。", "embed_dimensions": "全局 Embedding 模型输出的特征向量维度（例如 1024 或 1536）。需与 Redis HNSW 索引维度一致；变更后请重建本地向量与记忆索引。", "knowledge_ragflow_api_url": "对接的 RAGFlow 语义检索平台后端 API 服务地址，用于常规智能体的知识库问答检索。", "knowledge_ragflow_api_key": "用于与 RAGFlow 知识库服务进行安全 API 调用的身份验证令牌（API Key）。", "knowledge_ragflow_dataset_ids": "当前系统关联绑定的默认知识库 ID（可多选），用于为智能体问答检索背景文档和常识参考。", "knowledge_quota_max_datasets_per_user": "【每人可建知识库上限 (knowledge_quota_max_datasets_per_user)】\n防止一个人无限建库把平台撑成一堆空壳。默认 50。\n\n* 只统计「自己拥有」的库：被授权进来的库不占他的额度，否则共享越多越建不了库。\n* 填 0（或负数）表示不限。\n* 代码里留有同值兜底：这一项即使从配置表里被删掉，也不会变成\"无上限\"。", "knowledge_quota_max_documents_per_dataset": "【单库文档上限 (knowledge_quota_max_documents_per_dataset)】\n防止单个库被传成垃圾场——只进不出、不解析、不整理，检索时全是噪音。默认 2000。\n\n* 只拦「新上传」：已有文档不会被删，改小上限也不会影响存量。\n* 填 0（或负数）表示不限。\n* 文档数是从 RAGFlow 实时数的；数不出来时放行上传而不是拦住——配额是防滥用，不该成为可用性的前提。", "knowledge_ragflow_similarity_threshold": "【相似度阈值 (knowledge_ragflow_similarity_threshold)】\n这个参数是一个过滤器（门槛），用来决定什么样的知识库文档片段“足够相关”，可以被送给大模型。\n\n在 RAGFlow（或者大多数先进的 RAG 检索系统）中，混合检索（Hybrid Search）通常结合了全文检索（Sparse Retrieval，如 BM25）和向量检索（Dense Retrieval，如 Vector Embeddings）。这个参数就是用来控制如何筛选这两种检索结果的核心阈值。\n\n* 原理：系统计算出文档和用户问题的相似度分数（如余弦相似度）后，只有分数大于或等于该阈值的文档片段才会被保留，低于该分数的全部被丢弃。\n* 取值范围：0.0 到 1.0 之间。\n* 通俗解释：\n  - 0.0：没有任何门槛。系统会把检索出的所有文档段落全部喂给大模型，不管它们是否真的相关。（容易引入大量噪音，导致大模型胡说八道）。\n  - 0.9：门槛极高。只有和提问几乎一模一样的文档段落才能通过。（极易导致大模型找不到任何参考资料，回答“不知道”）。\n\n 调优建议：\n* 一般推荐设置在 0.2 到 0.4 之间作为起步（平台默认建议 0.20）。\n* 如果发现大模型经常瞎编无关事实，说明阈值太低了混入了杂音，需要调高。\n* 如果发现大模型经常明明有对应的知识，却回答“知识库中没有相关信息”，说明门槛太高了，需要调低。", "knowledge_ragflow_vector_weight": "【向量权重 (knowledge_ragflow_vector_weight)】\n该参数决定了在进行知识库混合检索时，向量语义检索结果所占的分数权重。\n\n在 RAGFlow（或者大多数先进的 RAG 检索系统）中，混合检索（Hybrid Search）通常结合了全文检索（Sparse Retrieval，如 BM25）和向量检索（Dense Retrieval，如 Vector Embeddings）。这个参数就是用来平衡这两种检索结果的核心权重。\n\n* 原理：混合检索的最终得分通常是通过公式计算的：\n  最终得分 = (向量检索得分 * vector_weight) + (全文检索得分 * (1 - vector_weight))\n* 取值范围：0.0 到 1.0 之间。\n* 通俗解释：\n  - 1.0：只看语义相关度（向量检索），完全忽略关键词的精确字面匹配。\n  - 0.0：只看关键词匹配（全文检索），完全忽略同义词或相近语义的理解。\n  - 0.30（默认值）：代表知识库检索更倾向于全文关键词匹配（占 70% 权重），对精准度要求较高。\n\n 调优建议：\n* 如果知识库多为技术文档、规格手册或包含大量专业代号，调低该值（如 0.2 ~ 0.3）。\n* 如果问题比较多样化、偏口语表述，调高该值（如 0.6 ~ 0.7）以强化语义召回。", "knowledge_ragflow_metadata_top_k": "知识库问答检索时，最大召回匹配的候选文档片段数。值越大参考条数越多，但会消耗更多的模型 Token。", "knowledge_base_enabled": "总开关：关闭后隐藏下方 RAGFlow 配置项，并禁用知识库管理、检索测试及智能体的 search_knowledge_base 工具。", "knowledge_scope_gate_enabled": "【检索范围确认 (knowledge_scope_gate_enabled)】\n当用户可检索的知识库较多、且本轮没有显式指定库时，先让用户确认检索范围，避免在几十上百个库中做无差别联合检索。\n\n* 填 true 开启，false 关闭。\n* 关闭后回到「全量检索」的旧行为，且优先级最高：即使某个智能体选了「强制开启」也会一并关闭，可以直接用来止血。\n* 智能体侧在「智能体配置」里单独选择「跟随全局 / 强制开启 / 关闭 / 仅用绑定库」（仅知识库类型智能体可见）；「强制开启」只在本开关开启时生效，含义是「该智能体不跟随后续灰度」。", "knowledge_scope_gate_threshold": "【触发阈值 (knowledge_scope_gate_threshold)】\n实际参与检索的知识库数量超过该值时才弹范围确认卡，默认 5。\n\n* 口径是「合并智能体绑定后真正会参与检索的库数」，不是「用户可访问的库总数」。\n* 智能体已绑定少量库时通常不会触发，避免无意义打扰。", "knowledge_scope_gate_ranked_limit": "【推荐库数量 (knowledge_scope_gate_ranked_limit)】\n范围确认卡里「在 N 个最相关库中检索」这一项的库数量，默认 3。\n\n* 按问题与知识库名称、描述的匹配度自动挑选。\n* 数值越大越可能包含相关库，但也越接近全量检索的效果。", "third_party_user_sync_config": "配置从外部数据源定时同步用户信息到本平台的参数。包含启用状态、连接源、表名、字段对应关系和同步周期。此配置已在【用户管理】页面统一维护，在此处仅提供只读展示。", "agent_context_max_tokens": "发送给 LLM 的上下文 Token 预算上限（默认 65536 即 64k）。当历史会话上下文超过此预算时，系统优先触发早期对话压缩摘录或截断，避免超出大模型的上下文窗口限制。", "agent_max_context_messages": "发送给 LLM 的最大历史消息条目数（Token 预算优先，此处作为绝对兜底上限，默认 60 条）。", "agent_context_compaction_enabled": "上下文超预算时，是否把早期历史对话压缩为摘录注入上下文，保留关键信息而非直接丢弃。", "agent_context_compaction_max_chars": "【这个参数管什么】\n对话变长以后，模型不可能把全部历史都带上。系统会把较早的消息压缩成一条「摘录」（纯文本拼接，不额外调用模型、不花额外 token），最近的对话则原样保留。这个参数决定那条摘录正文最多占多少字符，默认 4000。\n\n【为什么不是想设多小就多小】\n* 单条消息的配额 = 总量 ÷ 8：总量 4000 → 每条约 500 字符；总量 1200 → 每条只有 150 字符。\n* 一条工具结论常见 300~800 字符，150 的配额会把结论切在半句上。实测「登记 3 项扣款…B、C 我确认一下再给你」只剩前半段，后半句连同待办线索一起消失，模型下一轮就像没听说过。\n* 摘录是**替换**被丢弃的原始消息，不是叠加，所以 4000 字符相对它换掉的历史仍然是净节省。\n\n【调大调小分别会怎样】\n* 4000 ~ 6000（推荐）：跨轮追问更容易被记住，模型少重复调工具。4000 字符约占 128K 上下文的 3%。\n* 600 ~ 1200：省地方，但早期信息丢得快，长对话容易出现「你刚才说的那个」答不上来。\n* 超过 8000 意义不大：单条配额已超过大多数工具结论的长度，继续加只会让摘录本身挤占当前对话空间，本末倒置。\n\n【和相邻参数的关系】\n* 「一轮问答的合计上限」决定压缩**发生前**能带多少工具结果；这一项决定压缩**发生后**还能记住多少。前者提到 32000 而这一项留在 1200，就会出现「近期很详细、早期只剩半句」的断层。\n* 这一项只在真的触发上下文压缩时才生效；短对话、没超预算的会话完全不受影响，调它不会改变当下的对话内容。\n\n【什么时候需要动它】\n* 用户反馈「聊久了就忘了前面说过什么」「同一个问题反复问」→ 调大。\n* 上下文成本偏高、希望每次少带历史 → 可以调小，但优先保留上面几项「工具结果上限」，因为工具结论比闲聊更容易被切坏。\n* 改了以后**下一轮对话即生效**，不需要重启服务。", "tool_log_display_max_chars": "【工具输出展示上限】\n会话「执行过程」面板里，单个工具的输出最多显示多少字符，默认 4000。\n\n* 只影响页面展示，**不影响模型看到的内容**——模型上下文由下面三项控制。\n* 超出部分不会丢：工具卡片会出现「查看完整输出」，可查看完整结果（审计层另存 64KB）。\n* 调小（如 1000）：执行过程更清爽，但查询类结果要频繁点开抽屉才能看全。\n* 调大（如 8000）：长输出一次看全，代价是执行过程面板更长（卡片内部滚动）。", "tool_run_text_plain_max_chars": "【单个工具结果带入下一轮对话的上限】\n一个问题结束后，本轮每个工具的结果会被编进上下文，供**下一轮追问**时模型参考。这里控制单条最多保留多少字符，默认 8000。\n\n* 只影响「下一轮还能看到多少上一轮的数据」；同一轮内的多步工具推理始终是完整结果。\n* 调小：上下文更省，但模型容易「忘了上一轮查到什么」，表现为重复调工具或答「没有数据」。\n* 调大：追问更准，代价是每轮输入 token 增加（中文约 1 字符≈1 token）。\n* 单条超限或合计超限时，上下文里都会标注「输出已截断」/「另有 N 条未保留」，模型至少知道自己漏了。", "tool_run_text_catalog_max_chars": "【清单类结果的单条上限】\n技能列表、数据集列表、知识库列表这类「清单型」工具返回，单独放宽到默认 8000。\n\n* 为什么单独一项：清单被截断时模型的错误不是「看不全」，而是理直气壮地说「没有这个东西」——它是靠「列表里有没有它」判断对象是否存在的。\n* 这类结果按**条目**裁剪而不是按字符硬切，裁剪后仍带 total/returned/truncated，并注明「需要未展示的条目请用 keyword 收窄」。\n* 非清单型工具走上面那一项（单个工具结果上限）。", "tool_run_text_total_max_chars": "【一轮问答的合计上限】\n一轮里可能调用多个工具，所有结果合计最多带多少字符进下一轮，默认 32000。\n\n* 超限时**整条**丢弃靠后的结果（不会把某条 JSON 拦腰截断），并在上下文里写明「另有 N 条工具结果因上下文长度未保留」。\n* 这不是「预留额度」：实际占用等于本轮工具结果的真实大小——纯聊天轮是 0，一两个小工具通常是 1K ~ 6K 字符，只有多个大结果撞在一起才会贴近上限。\n* 调得很大（如 32000）会更早触发历史压缩；压缩后摘录的单条只有「压缩摘录上限 ÷ 8」字符，需要同步调大上面那一项。", "agent_context_llm_summary_enabled": "是否用当前会话模型对超长历史做语义摘要（LLM 智能摘要）；若模型摘要失败或超时，系统将自动降级为确定性首末尾摘录，保证对话稳定性。", "sandbox_policy": "安全沙箱执行策略：\n* local（默认）：Bash / 文件工具在宿主机扩展进程内直接执行，性能最好，但代码运行在宿主机上。\n* docker：在 Docker 容器内执行。首次使用或基础镜像变更时，系统会自动构建并启动容器；每个用户的容器工作区固定挂载到该用户自己的平台工作区目录。\n* k8s：在 Kubernetes 原生 Pod 内执行，适用于云原生分布式生产环境，支持共享 PVC 与独立动态卷隔离。\n* e2b：在 E2B 云端沙箱内执行。需在下方填写 API Key 或配置 E2B_API_KEY 环境变量。\n* ssh：在 SSH 远程主机上执行。平台所在主机通过 ssh 连接下方指定的远程主机，把远程目录作为沙箱工作区；支持密码（依赖 sshpass）与私钥两种认证。\n注意：不同策略有各自的配置项，仅在切换到对应策略时生效。", "sandbox_k8s_existing_pvc": "【参数作用】\n用于决定 Kubernetes 沙箱 Pod 的 /workspace 是「共享平台数据卷中的用户工作区（推荐，与 Docker 沙箱一致）」还是「为每个工作区动态申请全新独立临时卷（相互隔离，但沙箱内看不到用户工作区）」。\n\n【可以为空吗？】\n可以为空，且**留空是推荐用法**。\n\n【留空（默认处理）时的行为】\n* 模式：自动探测共享模式。\n* 行为：平台自动读取自身 Pod 的存储配置，探测出自身数据目录（/app/data）背后的 PVC，并共享该卷中的用户工作区，因此**无需手工填写任何 PVC 名称**，也兼容自定义 PVC 名的部署。\n* 探测失败时（例如平台未运行在 Kubernetes 中、数据目录不是 PVC）：安全回退为动态独立临时卷，并在日志与「校验 K8s 集群与 RBAC 权限」结果中给出提醒。\n\n【想强制使用独立临时卷（强隔离）？】\n* 填写 none（也支持 disabled/off/false/-）：平台为每个工作区动态申请独立 PVC，会话结束按 sandbox_k8s_delete_pvc_on_close 回收；此模式下沙箱内 /workspace 看不到用户工作区。\n\n【要显式指定某个共享 PVC？】\n* 格式要求：填写 Kubernetes 集群目标命名空间（默认与平台同命名空间 nanzi-ai-agent）中【已存在的 PVC 资源名称】。\n* 填写示例：nanzi-ai-agent-data（平台主 PVC）或 my-shared-pvc。\n* [WARN] 注意：仅填写标准的 K8s 资源名（纯字母、数字、短横线），不要写成路径（例如不要加 / 或 /app/data）。\n* [WARN] 注意：PVC 是命名空间级资源，沙箱命名空间必须与平台同命名空间才能引用该 PVC；否则沙箱 Pod 会因找不到 PVC 而长期 Pending。\n\n【最终会生成和挂载什么路径？】\n1. 沙箱容器内路径：固定挂载为沙箱 Pod 内部的 /workspace。\n2. 底层 PVC 物理子路径：平台通过 Kubernetes 原生 subPath 机制，自动将卷内的相对路径 agent_workspaces/{sandbox_user_key} 映射挂入沙箱，使沙箱内 /workspace 即为该用户完整工作区（与 Docker 沙箱一致）。\n3. 安全隔离防越权：沙箱只能读写该用户自己的专属子目录，绝不会访问整块共享 PVC 的根目录或其他用户的数据；若为未认证/匿名用户，平台会前置拦截禁止挂载共享卷。\n4. 公共文档只读共享：若平台配置了公共知识库文档，底层卷内的 docs 目录会自动以只读模式（readOnly: true）挂载至沙箱内的 /workspace/public/docs。", "sandbox_k8s_storage_class": "【参数作用】\n指定动态创建独立专属 PVC 时所使用的 Kubernetes 存储类（StorageClass）。\n\n【生效前提】\n[WARN] 仅在沙箱回退为「动态独立卷」模式时生效：即上方 sandbox_k8s_existing_pvc 填了 none（强制独立临时卷），或留空但平台数据卷自动探测失败。若已共享平台/已有 PVC，则此配置项会被自动忽略。\n\n【可以为空吗？】\n可以为空（默认留空）。\n\n【留空（默认处理）时的行为】\n平台在向 Kubernetes API 发起创建 PVC 请求时，不指定 storageClassName；Kubernetes 集群会自动选用集群管理员标记为 (default) 的默认 StorageClass 进行存储动态供给。\n\n【不留空时，填什么格式？】\n* 格式要求：填写集群中已存在的 StorageClass 名称。可在 K8s 运维终端通过 kubectl get sc 命令查询。\n* 填写示例：\n  - 本地轻量集群：local-path、nfs-client、openebs-hostpath\n  - AWS EKS：gp3、gp2\n  - 阿里云 ACK：alicloud-disk-topology、alicloud-disk-ssd\n  - 腾讯云 TKE：cbs\n* 适用场景：集群中没有配置默认 StorageClass，或者希望沙箱使用特定高性能 SSD 磁盘池时填写。", "sandbox_ssh_private_key": "【SSH 私钥认证核心原理】\n平台作为 SSH 客户端，通过密钥（ssh -i 临时受限文件）免密登录目标 Linux 服务器，在远端沙箱工作区（默认 /workspace）下执行 Agent 的各类 Bash、代码运行及排障工具。\n\n【步骤一：在本地或运维终端生成免密私钥对（推荐 Ed25519）】\n[WARN] 核心要求：沙箱连接由后台自动化批处理非交互运行，私钥必须为【无密码保护（No Passphrase）】！\n在终端执行以下命令生成专属密钥对（-N \"\" 即代表无密码）：\nssh-keygen -t ed25519 -N \"\" -f ~/.ssh/nanzi_sandbox_key\n\n执行后将在 ~/.ssh 目录下生成两个文件：\n1. nanzi_sandbox_key（私钥，需保密，配置到本平台）\n2. nanzi_sandbox_key.pub（公钥，需信任，追加到远端主机）\n\n【步骤二：配置远程目标主机（信任公钥）】\n将公钥追加到目标服务器对应用户的 ~/.ssh/authorized_keys 中（一行命令完成）：\ncat ~/.ssh/nanzi_sandbox_key.pub | ssh -p <端口> <用户名>@<主机IP> \"mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys\"\n\n【步骤三：将私钥内容配置到本平台】\n1. 在本地终端查看私钥全文（必须包含 BEGIN 和 END 首尾标记）：\n   cat ~/.ssh/nanzi_sandbox_key\n2. 将输出的完整文本（形如 -----BEGIN OPENSSH PRIVATE KEY----- ... -----END OPENSSH PRIVATE KEY-----）复制并粘贴到下方的输入框中；\n3. 点击输入框右上角的【规范换行】按钮，平台会自动展开转义字符并规整换行；\n4. 点击该分组底部的【测试连接】按钮验证连通性。\n\n【常见错误与排障提示】\n1. Load key invalid format：\n   - 常见原因 A：误把公钥（以 ssh-ed25519 或 ssh-rsa 开头）当作私钥粘贴；\n   - 常见原因 B：私钥设置了 Passphrase（密码保护），请重新生成无密码的私钥；\n   - 常见原因 C：复制时丢失了末尾换行符或缺少首尾 BEGIN/END 标识。\n2. Permission denied (publickey)：\n   - 检查远端主机对应用户的 ~/.ssh 权限是否为 700，authorized_keys 权限是否为 600；\n   - 检查远端 /etc/ssh/sshd_config 中的 PubkeyAuthentication 是否设置为 yes。", "agent_max_iterations": "【这个上限管什么】\n智能体一轮里最多「思考 → 调用工具 → 再思考」多少次，到顶就强制收尾、把已有结果交给用户。\n\n* 调小：能防死循环烧 Token，但多步任务会被中途截断（表现是「答到一半就停了」）。\n* 调大：给复杂任务留余量，代价是模型可能绕圈、白花 Token。\n\n经验区间 10-20：默认值足够跑常规多工具任务，只在确有多步长任务时才往上调。", "data_api_timeout_seconds": "【为什么不是越大越好】\n平台调用「数据查数接口」等待 SQL 结果的上限。\n\n* 慢查询、大表聚合、跨库联表容易超过默认值；\n* 但接口前面通常还有网关 / 反向代理，它们往往先超时——平台还在等、网关已经断了，\n  用户看到的是「查数失败」，而日志里两处超时时间对不上。\n\n调大时请把网关侧超时一起放大。", "intent_recognition_prompt": "【改动会影响所有会话】\n意图识别阶段的系统提示词：模型据此判断「用户想干什么」，再决定路由到哪个智能体。\n\n* 改完请用几条典型问法验证路由结果，尤其是相近意图的两三个智能体；\n* 这里只描述「怎么判断意图」，各智能体的能力边界写在它们自己的提示词里。", "router_system_prompt": "【候选变了就要同步】\n智能路由器的系统提示词（泛化语义匹配版）：描述各个候选智能体分别适合什么场景。\n\n* 新增或下线智能体后要同步更新，否则新智能体可能永远选不中；\n* 描述要写「用户会怎么问」，而不是照抄智能体名称。", "audit_log_retention_days": "【保留期与磁盘的取舍】\n系统审计日志与智能体步骤 Trace 的保留天数，超期分区会被整月清理。\n\n* Trace 体积随时间线性增长，保留期越长占用的库越大；\n* 除合规要求外，只保留排障需要的时间窗即可。", "chatbi_sample_top_k": "【条数 × 注入成本】\nChatBI 优质案例检索返回的条数：越多参考越充分，但注入 Prompt 的 Token 也越多。\n\n* 案例质量比数量重要：先保证沉淀的案例正确，再考虑调大；\n* 调大后留意首字延迟与单轮成本的变化。"}}};
+</script>
+<script>
+/* =========================================================================
+   系统设置 · 参数配置 —— 新版原型交互层
+   数据来自 window.__CFG__（真实 132 个参数键，见 说明页 › 覆盖率对账）
+   ========================================================================= */
+const CFG = window.__CFG__;
+const CATS = CFG.cats, DOMAINS = CFG.domains, ORDER = CFG.order;
+
+const ITEMS = {};                       // key -> {it, cat, sec}
+const CATMAP = {};
+CATS.forEach(c => {
+  CATMAP[c.key] = c;
+  c.sections.forEach(s => s.items.forEach(it => { ITEMS[it.k] = { it, cat: c.key, sec: s }; }));
+});
+
+/* ---------------- 实例值（模拟「这台环境已经被改过几处」） ---------------- */
+const INSTANCE = {
+  app_public_url: 'https://ai.nanzi-tech.com',
+  sandbox_policy: 'docker',
+  sandbox_idle_time: '60',
+  email_service_enabled: 'true',
+  email_smtp_host: 'smtp.exmail.qq.com',
+  email_smtp_user: 'noreply@nanzi-tech.com',
+  email_smtp_password: 'abc****wxyz',
+  email_from_address: 'noreply@nanzi-tech.com',
+  image_generation_enabled: '1',
+  image_api_base_url: 'https://api.qnaigc.com/v1',
+  image_api_key: 'sk-****2f9a',
+  image_model: 'qwen-image-21-turbo',
+  agent_context_max_tokens: '131072',
+  agent_prompt_cache_rollout_percent: '100',
+  embed_api_key: 'sk-****3f9a',
+  knowledge_ragflow_api_url: 'http://10.20.1.21:9380',
+  knowledge_ragflow_api_key: 'ragflow-****9be2',
+  knowledge_ragflow_dataset_ids: 'ds_finance_docs,ds_it_sop',
+  external_sql_api_url: 'https://yunshu-api.yovole.net/api/v1/sql/execute',
+  external_sql_api_key: 'n0Tj****AkYS',
+  external_sql_data_source: 'default_clickhouse',
+  ldap_bind_password: 'Ldap****2024',
+  sandbox_ssh_private_key: '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACDq7Zk3yq0P1lB4mHh0kO0v6y9pT5x3nQm0h1zW8p2KAAAAAJj0b2Xc9G9l\nAAAAAtzc2gtZWQyNTUxOQAAACDq7Zk3yq0P1lB4mHh0kO0v6y9pT5x3nQm0h1zW8p2K\nAAAAEBj6r1yFh2rQw8S2nUuQpQ6t3Xk0n0dK9yZxK6r2m9Q4y3bG9lZGF0YS1zYW5kYm94\n-----END OPENSSH PRIVATE KEY-----',
+  third_party_user_sync_config: '{"enabled":true,"connection_config_id":"hr_db","table_name":"t_employee","field_map":{"id":"emp_no","user_name":"login_name","real_name":"cn_name"},"schedule":"daily"}',
+};
+const VALS = {}, SAVED = {};
+Object.keys(ITEMS).forEach(k => {
+  const d = ITEMS[k].it.defv ?? '';
+  VALS[k] = k in INSTANCE ? INSTANCE[k] : d;
+  SAVED[k] = VALS[k];
+});
+
+/* ---------------- 状态 ---------------- */
+const S = {
+  view: 'doc', cat: 'agent', q: '', filter: 'all',
+  open: new Set(), errors: {}, menu: null, dd: null, ddq: '',
+  dirtyFlash: null, readonly: false, sshPlain: false, drawer: false,
+  sizeOpen: false, conn: {},
+};
+
+/* ---------------- 工具 ---------------- */
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ONOF = it => (it.defv === '1' || it.defv === '0') ? ['1', '0'] : ['true', 'false'];
+const isOn = (it, v) => { const [on] = ONOF(it); const raw = (v ?? VALS[it.k]) === on; return it.inverted ? !raw : raw; };
+const isDirty = k => VALS[k] !== SAVED[k];
+const isND = k => { const it = ITEMS[k].it; return it.defv !== '' && it.defv != null && VALS[k] !== it.defv && it.y !== 'secret' && !it.readonly; };
+const dirtyKeys = () => Object.keys(ITEMS).filter(isDirty);
+const ndKeys = () => Object.keys(ITEMS).filter(isND);
+const catKeys = c => CATMAP[c].sections.flatMap(s => s.items.map(i => i.k));
+
+function gateState(g) {
+  if (!g) return { ok: true };
+  const ok = (k, v) => Array.isArray(v) ? v.includes(VALS[k]) : String(VALS[k]) === String(v);
+  if (g.length === 2) return ok(g[0], g[1]) ? { ok: true } : { ok: false, key: g[0], want: g[1] };
+  const a = ok(g[0], g[1]);
+  if (!a) return { ok: false, key: g[0], want: g[1] };
+  return ok(g[2], g[3]) ? { ok: true } : { ok: false, key: g[2], want: g[3] };
+}
+function catEnabled(c) {
+  if (!CATMAP[c].requires) return true;
+  const [k, v] = CATMAP[c].requires;
+  return String(VALS[k]) === String(v);
+}
+function visibleItems(sec) { return sec.items; }   // 新版：不再静默丢弃，全部渲染（未满足依赖 = 灰显 + 原因）
+function fmtV(it, v) {
+  if (v == null || v === '') return '（空）';
+  if (it.y === 'bool') { const [on] = ONOF(it); const raw = String(v) === on; const shown = it.inverted ? !raw : raw; return shown ? '开启' : '关闭'; }
+  if (it.y === 'seg' || it.y === 'select' || it.y === 'policy' || it.y === 'fmt' || it.y === 'image-sel') {
+    const hit = (it.opts || []).find(o => String(o[0]) === String(v));
+    return hit ? hit[1] : v;
+  }
+  if (it.y === 'secret') return String(v).includes('****') ? '••••••（已保存）' : '（已填写）';
+  if (it.y === 'json') return '已配置';
+  return v + (it.u ? ' ' + it.u : '');
+}
+function hl(s) {
+  const q = S.q.trim();
+  if (!q) return esc(s);
+  const raw = String(s ?? '');
+  const i = raw.toLowerCase().indexOf(q.toLowerCase());
+  if (i < 0) return esc(raw);
+  return esc(raw.slice(0, i)) + '<mark>' + esc(raw.slice(i, i + q.length)) + '</mark>' + esc(raw.slice(i + q.length));
+}
+const IMP = { reindex: ['reindex', '改后需重建向量'], restart: ['restart', '需重启服务'], session: ['session', '新会话生效'] };
+const impTag = k => { const i = ITEMS[k].it.imp; return i ? `<span class="tag ${IMP[i][0]}">${IMP[i][1]}</span>` : ''; };
+
+function validate(it, v) {
+  if (it.y === 'url' && v && !/^https?:\/\/\S+$/.test(v)) return '需以 http:// 或 https:// 开头';
+  if (it.k === 'app_public_url' && v && /^https?:\/\/[^/]+\/.+/.test(v)) return '只填协议 + 域名，不要带路径';
+  if (['int', 'stepper'].includes(it.y) && v !== '' && v != null) {
+    if (!/^\d+$/.test(String(v))) return '只能填正整数';
+    const n = Number(v);
+    if (it.lo != null && n < it.lo) return `不能小于 ${it.lo}`;
+    if (it.hi != null && n > it.hi) return `不能大于 ${it.hi}`;
+  }
+  if (it.y === 'sshkey' && v) {
+    const s = String(v);
+    if (!s.includes('BEGIN') || !s.includes('PRIVATE KEY')) return '缺少 BEGIN/END PRIVATE KEY 标记';
+    if (s.includes('ssh-rsa AAAA') || /^ssh-\w+ AAAA/.test(s.trim())) return '这是公钥，不是私钥';
+  }
+  return '';
+}
+function setV(k, v, rerender = true) {
+  VALS[k] = v;
+  const e = validate(ITEMS[k].it, v);
+  if (e) S.errors[k] = e; else delete S.errors[k];
+  if (rerender) render();
+  else { renderNav(); renderBar(); }
+}
+
+/* ---------------- toast / 弹窗 ---------------- */
+let tTimer;
+function toast(html, ms = 2400) {
+  const t = $('#toast');
+  t.innerHTML = html; t.classList.add('show');
+  clearTimeout(tTimer); tTimer = setTimeout(() => t.classList.remove('show'), ms);
+}
+function modal({ title, sub = '', body = '', foot = '', wide = false }) {
+  const m = $('#modal');
+  m.innerHTML = `<div class="box ${wide ? 'wide' : ''}">
+    <div class="mh"><div><h4>${title}</h4>${sub ? `<p>${sub}</p>` : ''}</div>
+      <button class="x" onclick="closeModal()">✕</button></div>
+    <div class="mb">${body}</div>
+    <div class="mf">${foot || '<button class="btn" onclick="closeModal()">关闭</button>'}</div>
+  </div>`;
+  m.classList.add('show');
+  $('#mask').classList.add('show');
+}
+function closeModal() { $('#modal').classList.remove('show'); if (!S.drawer) $('#mask').classList.remove('show'); }
+function openDrawer() {
+  S.drawer = true;
+  $('#drawerTitle').textContent = '审阅改动';
+  $('#drawerSub').textContent = '保存前确认每一项 原值 → 新值，以及它带来的影响';
+  $('#drSave').classList.remove('hidden');
+  renderDrawer(); $('#drawer').classList.add('show'); $('#mask').classList.add('show');
+}
+function closeDrawer() { S.drawer = false; $('#drawer').classList.remove('show'); $('#mask').classList.remove('show'); }
+
+/* =======================================================================
+   渲染：左栏
+   ======================================================================= */
+function renderNav() {
+  const dn = dirtyKeys().length, nn = ndKeys().length;
+  $('#chips').innerHTML = [
+    ['all', '全部', null], ['dirty', '未保存', dn], ['nd', '非默认值', nn],
+  ].map(([v, t, n]) => `<button class="chip ${S.filter === v ? 'on' : ''}" data-f="${v}">${t}${n != null ? ` <span class="n">${n}</span>` : ''}</button>`).join('');
+
+  const navc = document.getElementById('navCount');
+  if (navc) navc.textContent = Object.keys(ITEMS).length + ' 行 / ' + (Object.keys(ITEMS).length + 1) + ' 个键';
+  const active = (S.filter === 'all' && !S.q) ? S.cat : '';
+  $('#nlist').innerHTML = DOMAINS.map(d => {
+    const rows = d.cats.map(c => {
+      const cat = CATMAP[c]; if (!cat) return '';
+      const keys = catKeys(c);
+      const dirty = keys.filter(isDirty).length;
+      const on = c === active;
+      const off = !catEnabled(c);
+      return `<button class="nitem ${on ? 'on' : ''}" data-c="${c}">
+        <span class="ico">${ico(c, 14)}</span>
+        <span class="lbl">${cat.label}</span>
+        <span class="meta">
+          ${off ? '<span class="off">未启用</span>' : ''}
+          ${dirty ? `<span class="dot" title="${dirty} 项未保存"></span>` : ''}
+          <span class="cnt">${keys.length}</span>
+        </span>
+      </button>`;
+    }).join('');
+    return `<div class="dom">${d.name}</div>${rows}`;
+  }).join('');
+}
+
+/* =======================================================================
+   渲染：主区
+   ======================================================================= */
+function renderMain() {
+  const m = $('#main');
+  const q = S.q.trim().toLowerCase();
+  if (q || S.filter !== 'all') { m.innerHTML = renderResults(); return; }
+
+  const cat = CATMAP[S.cat];
+  const keys = catKeys(S.cat);
+  const dirty = keys.filter(isDirty).length;
+  const primary = S.cat === 'sandbox' && ['docker', 'k8s'].includes(VALS.sandbox_policy)
+    ? ['sandbox-manage', VALS.sandbox_policy === 'k8s' ? '管理 K8s Pod' : '管理 Docker 容器'] : null;
+  m.innerHTML = `
+    <div class="toolbar" data-tour="config-toolbar">
+      ${dirtyKeys().length
+      ? `<span class="tb-state dirty"><span class="dot" style="box-shadow:none"></span>已修改 <b>${dirtyKeys().length}</b> 项（未保存）</span>
+         <div class="tb-right">
+           <button class="btn sm" data-act="review">审阅改动</button>
+           <button class="btn sm pri" data-act="save">保存变更 <span class="kbdhint">⌘S</span></button>
+         </div>`
+      : `<span class="tb-state">参数修改后需保存生效 · <b style="color:var(--t2)">${keys.length}</b> 项参数</span>
+         <div class="tb-right"><button class="btn sm" data-act="tour">功能引导</button></div>`}
+    </div>
+
+    <div class="ghead">
+      <div class="gi">${ico(S.cat, 19)}</div>
+      <div style="min-width:0">
+        <h2>${cat.label}
+          ${!catEnabled(S.cat) ? '<span class="tag gate">依赖总开关，当前未启用</span>' : ''}
+          ${dirty ? `<span class="tag dirty">${dirty} 项未保存</span>` : ''}
+        </h2>
+        <p>${cat.sub}</p>
+      </div>
+      <div class="gact">
+        <span class="gstat">共 <b>${keys.length}</b> 项</span>
+        ${primary && !S.readonly && catEnabled(S.cat) ? `<button class="btn gh sm" data-act="${primary[0]}">${primary[1]}</button>` : ''}
+      </div>
+    </div>
+    ${cat.key === 'agent' ? (() => {
+      const hot = dirtyKeys().some(k => ['embed_model_name', 'embed_dimensions', 'embed_api_url'].includes(k));
+      return `<div class="alert ${hot ? 'warn' : 'info'}" style="margin-bottom:12px;opacity:${hot ? 1 : .8}">
+        <span>${hot ? '◆' : 'ℹ'}</span><div>${hot ? '<b>你正要改 Embedding 相关配置：保存后已有向量会失效</b>，' : '改 Embedding 模型名或向量维度后，已有向量会失效：'}
+        本地元数据与经验案例集需要重建索引 → 保存后到「系统运维 › 重构本地向量数据」。</div></div>`;
+    })() : ''}
+    ${cat.sections.map(s => renderSection(s)).join('')}`;
+}
+
+function groupActionBtn(a) {
+  const map = {
+    'sandbox-manage': ['管理 Docker 容器', S.cat === 'sandbox'],
+    'email-test': ['发送测试邮件', true],
+    'rebuild-vector': ['一键重构向量', true],
+    'k8s-rbac': ['检测 K8s 权限', true],
+    'docker-prebuild': ['预构建镜像', true],
+    'image-test': ['测试生成 / 改图', true],
+    'embed-load': ['从模型管理加载', true],
+    'knowledge-dataset': ['选择默认知识库', true],
+    'ldap-test': ['测试目录连接', true],
+    'ldap-wizard': ['过滤器向导', true],
+    'ragflow-test': ['测试 RAGFlow', true],
+    'remote-sql-test': ['测试远程 SQL', true],
+    'chatbi-test': ['测试案例库', true],
+    'e2b-test': ['测试 E2B', true],
+    'ssh-test': ['测试 SSH', true],
+    'model-help': ['', false],
+    'doc': ['', false],
+  }[a];
+  if (!map || !map[0]) return '';
+  return `<button class="btn gh sm" data-act="${a}">${map[0]}</button>`;
+}
+
+function renderSection(sec) {
+  const g = gateState(sec.gate);
+  const hidden = sec.items;
+  if (!g.ok) {
+    const gk = g.key, git = ITEMS[gk]?.it;
+    const wantOn = Array.isArray(g.want) ? g.want.join(' / ') : g.want;
+    const list = hidden.map(i => i.t).join(' · ');
+    return `<section class="sec">
+      <div class="sec-head"><h3>${sec.title}</h3>${sec.sub ? `<span class="sd">${sec.sub}</span>` : ''}
+        <div class="r"><span class="conn unk"><i></i>未启用</span></div></div>
+      <div class="gated-strip">
+        <span class="ic">⏸</span>
+        <div style="flex:1;min-width:0">
+          <div><b>${git ? '「' + git.t + '」' : '前置条件'}当前为 ${esc(git ? fmtV(git, VALS[gk]) : '')}</b>，以下 ${hidden.length} 项不生效${Array.isArray(g.want) ? `（切到 ${esc(wantOn)} 后可用）` : ''}</div>
+          <div class="dz">${esc(list)}</div>
+        </div>
+        ${git && git.y === 'bool' ? `<button class="btn gh sm" data-act="enablegate" data-k="${gk}">开启并配置</button>` : ''}
+        ${git && (git.y === 'seg' || git.y === 'policy') ? `<button class="btn gh sm" data-act="enablegate" data-k="${gk}" data-v="${Array.isArray(g.want) ? g.want[0] : g.want}">切换为 ${esc(Array.isArray(g.want) ? wantOn.split(' / ')[0] : wantOn)}</button>` : ''}
+      </div>
+    </section>`;
+  }
+  return `<section class="sec">
+    <div class="sec-head">
+      <h3>${sec.title}</h3>${sec.sub ? `<span class="sd">— ${sec.sub}</span>` : ''}
+      <div class="r">
+        ${(sec.action || []).map(a => S.conn[a] ? '<span class="conn"><i></i>连接正常 · 刚刚</span>' : '').join('')}
+        ${(sec.action || []).map(a => secActionBtn(a)).join('')}
+      </div>
+    </div>
+    ${sec.intro ? sec.intro : ''}
+    ${sec.items.map(it => renderRow(it)).join('')}
+  </section>`;
+}
+function secActionBtn(a) {
+  const map = {
+    'ldap-test': ['测试连接', 'ldap-test'], 'ldap-wizard': ['用向导配置', 'ldap-wizard'],
+    'embed-load': ['从模型管理加载', 'embed-load'], 'embed-test': ['测试 Embedding 连接', 'embed-test'],
+    'ragflow-test': ['测试连接', 'ragflow-test'],
+    'knowledge-dataset': ['测试 & 配置默认知识库', 'knowledge-dataset'],
+    'remote-sql-test': ['测试连接', 'remote-sql-test'], 'chatbi-test': ['测试', 'chatbi-test'],
+    'sandbox-manage': ['管理容器', 'sandbox-manage'], 'docker-prebuild': ['预构建镜像', 'docker-prebuild'],
+    'k8s-rbac': ['校验集群与 RBAC', 'k8s-rbac'], 'k8s-image-guide': ['如何构建镜像？', 'k8s-image-guide'],
+    'e2b-test': ['测试连接', 'e2b-test'], 'ssh-test': ['测试连接', 'ssh-test'],
+    'email-test': ['发送测试邮件', 'email-test'], 'image-test': ['测试生成 / 改图', 'image-test'],
+    'image-pick-model': ['', ''], 'rebuild-vector': ['一键重构', 'rebuild-vector'], 'doc': ['', ''],
+  }[a];
+  if (!map || !map[0]) return '';
+  return `<button class="btn sm" data-act="${map[1]}">${map[0]}</button>`;
+}
+
+function overlap(a, b) {
+  if (!a || !b) return 0;
+  const A = new Set(String(a).replace(/[\s，。；、（）()「」/]/g, ''));
+  const B = new Set(String(b).replace(/[\s，。；、（）()「」/]/g, ''));
+  let n = 0; A.forEach(ch => { if (B.has(ch)) n++; });
+  return n / Math.max(A.size, 1);
+}
+function renderRow(it) {
+  const k = it.k, g = gateState(it.gate), err = S.errors[k];
+  const dirty = isDirty(k), nd = isND(k), open = S.open.has(k);
+  const gated = !g.ok;
+  const scope = it.scope ? `<span class="tag scope">${{ both: '共用', gen: '生图', edit: '改图' }[it.scope]}</span>` : '';
+  const ro = it.readonly ? '<span class="tag ro">只读</span>' : '';
+  const defFull = fmtV(it, it.defv);
+  const defShort = String(defFull).length > 34 ? String(defFull).slice(0, 32) + '…' : defFull;
+  const defTxt = (it.defv !== '' && it.defv != null && it.y !== 'secret' && it.y !== 'json' && !it.readonly)
+    ? `<span class="defv" title="${esc(defFull)}">默认 <b>${esc(defShort)}</b></span>` : '';
+  const help = it.help ? `<button class="more" data-act="help" data-k="${k}">${open ? '收起说明' : '了解更多'}</button>` : '';
+
+  const gateChip = gated
+    ? `<span class="tag gate">依赖：${esc(ITEMS[g.key]?.it.t || g.key)} ${esc(Array.isArray(g.want) ? g.want.join('/') : fmtV(ITEMS[g.key]?.it, g.want))}</span>`
+    : '';
+  const actionBtns = (it.act || []).filter(a => a !== 'doc').map(a => inlineActionBtn(a, it)).join('');
+
+  return `<div class="row ${dirty ? 'dirty' : ''} ${gated ? 'gated' : ''}" id="row-${k}" data-tour="config-${k}">
+    <div style="min-width:0">
+      <div class="r-title">${hl(it.t)} ${impTag(k)} ${scope} ${ro}
+        ${dirty ? '<span class="tag dirty">未保存</span>' : nd ? '<span class="tag nd">非默认</span>' : ''} ${gateChip}</div>
+      ${it.d ? `<div class="r-desc">${hl(it.d)}</div>` : ''}
+      <div class="r-meta">
+        <button class="keytag" data-act="copykey" data-k="${k}" title="点击复制参数键">${hl(k)}</button>
+        ${defTxt}${help}
+      </div>
+      ${open && it.help ? `<div class="hint">${esc(it.help)}</div>` : ''}
+      ${it.note && overlap(it.note, it.d) < 0.62 && !(it.help && !open)
+        ? `<div class="warnline" style="color:var(--t3)">${esc(it.note)}</div>` : ''}
+      ${gated ? `<div class="warnline">⏸ 该参数依赖「${esc(ITEMS[g.key]?.it.t || g.key)}」，当前不生效；值仍会保留，不会被清空。</div>` : ''}
+      ${err ? `<div class="warnline bad">⚠ ${esc(err)}</div>` : ''}
+      ${dirty ? `<div class="warnline" style="color:var(--t3)">原值 ${esc(fmtV(it, SAVED[k]))} · <button class="more" data-act="revert" data-k="${k}">撤销</button></div>` : ''}
+    </div>
+    <div class="ctl">${ctrl(it, gated)}${actionBtns}</div>
+    <div class="rowmenu">
+      <button class="mbtn" data-act="menu" data-k="${k}" title="更多操作">⋯</button>
+      ${S.menu === k ? `<div class="pop">
+        <button data-act="revert" data-k="${k}" ${dirty ? '' : 'disabled'}>撤销本次修改</button>
+        <button data-act="todef" data-k="${k}" ${it.defv === '' || it.defv == null || VALS[k] === it.defv ? 'disabled' : ''}>恢复默认值 <small>${esc(String(it.defv ?? ''))}</small></button>
+        <div class="sep"></div>
+        <button data-act="copykey" data-k="${k}">复制参数键</button>
+        <button data-act="copyval" data-k="${k}">复制当前值</button>
+      </div>` : ''}
+    </div>
+  </div>`;
+}
+function inlineActionBtn(a, it) {
+  const map = {
+    'ldap-scope': ['试算可登录人数', 'ldap-scope'], 'ragflow-test': ['测试连接', 'ragflow-test'],
+    'remote-sql-test': ['测试连接', 'remote-sql-test'], 'chatbi-test': ['测试', 'chatbi-test'],
+    'knowledge-dataset': ['选择知识库', 'knowledge-dataset'], 'embed-load': ['加载配置', 'embed-load'],
+    'image-pick-model': ['从列表选择', 'image-pick-model'], 'rebuild-vector': ['一键重构', 'rebuild-vector'],
+    'docker-prebuild': ['预构建状态 / 重新构建', 'docker-prebuild'], 'k8s-image-guide': ['如何构建镜像？', 'k8s-image-guide'],
+    'e2b-test': ['测试连接', 'e2b-test'], 'ssh-test': ['测试连接', 'ssh-test'],
+    'ldap-proto': [null, null], 'ldap-wizard': ['用向导配置', 'ldap-wizard'],
+  }[a];
+  if (!map || !map[0]) return '';
+  return `<div style="margin-top:5px"><button class="btn sm gh" data-act="${map[1]}">${map[0]}</button></div>`;
+}
+
+/* =======================================================================
+   控件
+   ======================================================================= */
+function ctrl(it, gated) {
+  const k = it.k, v = VALS[k];
+  const dis = S.readonly || gated || it.readonly;
+  const d = dis ? 'disabled' : '';
+  switch (it.y) {
+    case 'bool': {
+      const on = isOn(it);
+      const txt = on
+        ? (it.on_text || '已开启')
+        : (it.off_text || '已关闭');
+      return `<div class="sw-wrap"><button class="sw ${on ? 'on' : ''}" role="switch" aria-checked="${on}"
+        ${d} data-act="toggle" data-k="${k}" title="${esc(it.t)}"></button>
+        <span class="sw-txt ${on ? 'on' : ''}">${esc(txt)}</span></div>
+        ${it.note && !it.help ? '' : ''}`;
+    }
+    case 'seg':
+      return `<div class="seg">${it.opts.map(o => `<button class="${String(v) === String(o[0]) ? 'on' : ''}" ${d}
+        data-act="seg" data-k="${k}" data-v="${o[0]}">${esc(o[1])}</button>`).join('')}</div>
+        ${it.optdesc ? `<div class="optdesc">${esc(it.optdesc[v] || '')}</div>` : ''}`;
+    case 'select':
+      return `<select class="sel" ${d} data-k="${k}">${it.opts.map(o =>
+        `<option value="${o[0]}" ${String(v) === String(o[0]) ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select>`;
+    case 'stepper': {
+      const n = Number(v);
+      return `<div class="stepper">
+        <button data-act="nudge" data-k="${k}" data-d="-1" ${dis || (it.lo != null && n <= it.lo) ? 'disabled' : ''}>−</button>
+        <input value="${esc(v)}" inputmode="numeric" ${d} data-k="${k}" data-num="1"/>
+        <button data-act="nudge" data-k="${k}" data-d="1" ${dis || (it.hi != null && n >= it.hi) ? 'disabled' : ''}>+</button>
+        ${it.u ? `<span class="u">${it.u}${it.lo != null ? `（${it.lo}-${it.hi}）` : ''}</span>` : ''}</div>`;
+    }
+    case 'int': {
+      const box = `<input class="inp mono" value="${esc(v)}" ${d} data-k="${k}" data-num="1"
+        placeholder="${esc(it.ph || '')}" style="max-width:${it.mono ? '160px' : '200px'}"/>`;
+      const pre = (it.presets || []).map(([pv, pl]) =>
+        `<button class="pbtn ${String(v) === String(pv) ? 'on' : ''}" data-act="preset" data-k="${k}" data-v="${pv}">${esc(pl)}</button>`).join('');
+      return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${box}${it.u ? `<span class="unit">${it.u}</span>` : ''}</div>
+        ${pre ? `<div class="presets">${pre}</div>` : ''}
+        ${it.note && it.help ? `<div class="optdesc">${esc(it.note)}</div>` : ''}`;
+    }
+    case 'float':
+      return `<div style="display:flex;align-items:center;gap:6px">
+        <input class="inp" value="${esc(v)}" ${d} data-k="${k}" data-num="1" style="max-width:110px;text-align:center"/>
+        <span class="unit">${it.u || ''}</span></div>`;
+    case 'range': {
+      const val = Number(v) || 0;
+      const dec = it.step < 1 ? 2 : 0;
+      return `<div class="rg">
+        <input type="range" min="${it.lo}" max="${it.hi}" step="${it.step}" value="${val}" ${d} data-k="${k}" data-range="1"/>
+        <input class="box" value="${val.toFixed(dec)}" ${d} data-k="${k}" data-num="1"/></div>
+        ${it.ticks ? `<div class="ticks">${it.ticks.map((t, i) => `<span class="${i === 1 ? 'mid' : ''}">${esc(t)}</span>`).join('')}</div>` : ''}`;
+    }
+    case 'secret': {
+      const shown = S.open.has('plain:' + k);
+      return `<div class="secret">
+        <input class="inp" type="${shown ? 'text' : 'password'}" value="${esc(shown ? String(v).replace(/\*/g, 'x') : v)}" ${d} data-k="${k}"/>
+        <button class="eye" data-act="eye" data-k="${k}" title="${shown ? '隐藏' : '显示明文'}">${shown ? '🙈' : '👁'}</button></div>
+        ${it.note ? `<div class="optdesc">${esc(it.note)}</div>` : ''}`;
+    }
+    case 'textarea':
+      return `<textarea class="inp" rows="${it.rows || 3}" ${d} data-k="${k}" placeholder="${esc(it.ph || '')}">${esc(v)}</textarea>`;
+    case 'model':
+      return dd(it, dis, () => {
+        const list = ['qwen3-235b-a22b', 'qwen3-32b', 'deepseek-v3.2', 'glm-4.6', 'gpt-4.1-mini', 'qwen2.5-vl-72b-instruct'];
+        const cur = String(v || '');
+        const items = (it.allow_empty ? [['', '（不设置）', it.k === 'multimodal_model_name' ? '不支持识图时提示用户' : '']] : [])
+          .concat(list.map(m => [m, m, m === 'qwen2.5-vl-72b-instruct' ? '多模态 · 可识图' : '']));
+        return items.filter(([mv, ml]) => !S.ddq || ml.toLowerCase().includes(S.ddq.toLowerCase()))
+          .map(([mv, ml, ms]) => `<button class="it ${cur === mv ? 'on' : ''}" data-act="pick" data-k="${k}" data-v="${mv}">
+            <span class="ii">${cur === mv ? '✓' : '·'}</span>
+            <span class="tx"><b>${esc(ml)}</b>${ms ? `<span>${esc(ms)}</span>` : ''}</span></button>`).join('') +
+          (S.ddq ? '' : `<div style="padding:6px 8px;font-size:11px;color:var(--t4)">候选来自「模型管理」里已启用的模型</div>`);
+      }, v || '未选择模型', '可从模型管理里已启用的模型中选择');
+    case 'policy':
+      return dd(it, dis, () => it.opts.map(o => `<button class="it ${String(v) === o[0] ? 'on' : ''}" data-act="pick" data-k="${k}" data-v="${o[0]}">
+        <span class="ii">${polIco(o[0])}</span>
+        <span class="tx"><b>${esc(o[1])}</b><span>${esc(o[2])}</span></span></button>`).join(''),
+        (it.opts.find(o => o[0] === v) || ['', v])[1],
+        (it.opts.find(o => o[0] === v) || ['', '', ''])[2]);
+    case 'image-sel': {
+      const isCustom = !it.opts.some(o => String(o[0]) === String(v)) || v === '__custom__';
+      return dd(it, dis, () => it.opts.map(o => `<button class="it ${String(v) === o[0] ? 'on' : ''}" data-act="pick" data-k="${k}" data-v="${o[0]}">
+        <span class="ii">🐍</span><span class="tx"><b>${esc(o[1])}</b></span></button>`).join(''),
+        (it.opts.find(o => String(o[0]) === String(v)) || ['', v])[1],
+        '预设镜像或自定义地址') +
+        (it.opts.find(o => o[0] === '__custom__') && !it.opts.some(o => String(o[0]) === String(v)) ?
+          `<input class="inp mono" style="margin-top:5px" value="${esc(v)}" ${d} data-k="${k}"
+             placeholder="registry.example.com/ai/python:3.11-slim"/>` : '');
+    }
+    case 'fmt':
+      return dd(it, dis, () => it.opts.map(o => `<button class="it ${String(v) === o[0] ? 'on' : ''}" data-act="pick" data-k="${k}" data-v="${o[0]}">
+        <span class="ii">⇄</span>
+        <span class="tx"><b>${esc(o[1])}${o[2] ? ` <span class="tag scope" style="margin-left:2px">${esc(o[2])}</span>` : ''}</b>
+        <span>${esc(o[4] || '')}</span><code>${esc(o[3])}</code></span></button>`).join(''),
+        (it.opts.find(o => o[0] === v) || ['', v])[1],
+        (it.opts.find(o => o[0] === v) || ['', '', '', ''])[3]);
+    case 'sizes': {
+      const cur = String(v).split(',').filter(Boolean);
+      const all = ['512x512', '1024x1024', '1328x1328', '1664x928', '928x1664', '1328x1008', '768x1344', '1344x768']
+        .concat(cur.filter(c => !['512x512', '1024x1024', '1328x1328', '1664x928', '928x1664', '1328x1008', '768x1344', '1344x768'].includes(c)));
+      return `<div class="sizes">${all.map(s => `<button class="sz ${cur.includes(s) ? 'on' : ''}" ${d}
+        data-act="size" data-k="${k}" data-v="${s}">${cur.includes(s) ? '✓' : ''}${esc(s)}<span class="rt">${ratioOf(s)}</span></button>`).join('')}</div>
+        <div class="optdesc">至少保留一项；取消最后一项会被拦下（后端把空白名单当成「不限尺寸」，反而更宽松）。</div>`;
+    }
+    case 'sshkey': {
+      const raw = String(v || '');
+      const lines = raw ? raw.trim().split('\n').length : 0;
+      const plain = S.sshPlain || S.open.has('sshfocus');
+      const masked = !!raw && !plain;
+      const bad = raw && validate(it, raw);
+      const st = !raw ? ['mut', '未填写']
+        : bad ? (String(bad).includes('公钥') ? ['bad', '误填公钥'] : ['bad', '格式异常']) : ['ok', `格式正确 · ${lines} 行`];
+      return `<div class="keyed">
+        <div class="kh"><span class="nm">SSH 私钥（OpenSSH / PEM）</span>
+          <div class="kbar">
+            <button class="kbtn pri" data-act="sshplain">${plain ? '脱敏保护' : '查看明文'}</button>
+            <button class="kbtn" data-act="sshnormalize" data-k="${k}">规范换行</button>
+            <button class="kbtn" data-act="sshexample">格式示例</button>
+            <button class="kbtn" data-act="sshclear" data-k="${k}">清空</button>
+          </div></div>
+        <div class="kw">
+          <textarea rows="5" ${d} data-k="${k}" data-ssh="1" placeholder="粘贴以 -----BEGIN OPENSSH PRIVATE KEY----- 开头的私钥内容">${esc(plain ? raw : '')}</textarea>
+          ${masked ? `<div class="maskk" data-act="sshplain">私钥已脱敏遮罩保护 · 点击查看明文</div>` : ''}
+        </div>
+        <div class="kf"><span class="st ${st[0]}">${st[0] === 'ok' ? '✓' : st[0] === 'bad' ? '⚠' : '○'} ${esc(st[1])}</span>
+          ${raw && raw.includes('****') ? '<span class="st mut">· 已加密保存到服务端</span>' : ''}</div>
+      </div>`;
+    }
+    case 'dataset': {
+      const cur = String(v).split(',').filter(Boolean);
+      return `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <input class="inp mono" value="${esc(v)}" ${d} data-k="${k}" placeholder="点右侧按钮选择，或手填数据集 ID" style="flex:1;min-width:120px"/>
+        <button class="btn gh sm" data-act="knowledge-dataset">选择知识库</button></div>
+        ${cur.length ? `<div class="presets">${cur.map(c => `<span class="pbtn on">${esc(c)}</span>`).join('')}</div>` : ''}`;
+    }
+    case 'readonly':
+      return `<div style="display:flex;align-items:center;gap:8px;background:var(--s2);border:1px solid var(--bd);border-radius:8px;padding:5px 9px">
+        <span class="tag ro">local-redis</span>
+        <span style="font-size:12.5px;color:var(--t2)">使用本地 Redis 向量存储 (HNSW)</span></div>
+        <div class="optdesc">${esc(it.ro || '')}</div>`;
+    case 'json': {
+      let o = {}; try { o = JSON.parse(v || '{}'); } catch (e) { o = {}; }
+      const open = S.open.has('json:' + k);
+      return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="pill ${o.enabled ? 'g' : 'm'}">${o.enabled ? '同步已开启' : '未启用'}</span>
+        <span class="pill b">${esc(o.schedule || 'off')}</span>
+        <span style="font-size:12px;color:var(--t3)">${esc(o.table_name || '未绑定表')}</span>
+        <button class="btn sm" data-act="jsontoggle" data-k="${k}">${open ? '收起详情' : '展开详情'}</button></div>
+        ${open ? `<div class="hint" style="max-height:200px">${esc(JSON.stringify(o, null, 2))}
+\n编辑入口在「用户管理 › 第三方用户同步」；这里只读。</div>` : ''}`;
+    }
+    default:
+      return `<input class="inp ${it.mono ? 'mono' : ''}" value="${esc(v)}" ${d} data-k="${k}"
+        placeholder="${esc(it.ph || '')}"/>`;
+  }
+}
+
+/* 自定义下拉 */
+function dd(it, dis, popHtmlFn, capMain, capSub) {
+  const k = it.k, open = S.dd === k;
+  return `<div class="dd">
+    <button class="dd-btn ${open ? 'open' : ''}" ${dis ? 'disabled' : ''} data-act="dd" data-k="${k}">
+      <span class="cap"><b>${esc(capMain)}</b>${capSub ? `<span>${esc(capSub)}</span>` : ''}</span>
+      <span class="car">▾</span></button>
+    ${open ? `<div class="dd-pop" id="ddpop">
+      ${it.y === 'model' ? `<input class="inp" style="margin:2px 2px 6px;width:calc(100% - 4px)" placeholder="搜索模型…" value="${esc(S.ddq)}" data-act="ddq" autofocus/>` : ''}
+      ${popHtmlFn()}</div>` : ''}
+  </div>`;
+}
+function polIco(p) { return { local: '⌂', docker: '🐳', k8s: '☸', e2b: '☁', ssh: '⇢' }[p] || '·'; }
+function ratioOf(s) {
+  const m = /^(\d+)x(\d+)$/.exec(s); if (!m) return '';
+  const w = +m[1], h = +m[2];
+  const g = (a, b) => b ? g(b, a % b) : a; const d = g(w, h);
+  return `${w / d}:${h / d}`;
+}
+
+/* =======================================================================
+   搜索结果（跨分组，含被依赖隐藏的项）
+   ======================================================================= */
+function renderResults() {
+  const q = S.q.trim().toLowerCase();
+  const hits = Object.values(ITEMS).filter(({ it, cat, sec }) => {
+    if (S.filter === 'dirty' && !isDirty(it.k)) return false;
+    if (S.filter === 'nd' && !isND(it.k)) return false;
+    if (q) {
+      const hay = [it.t, it.d, it.k, it.help, CATMAP[cat].label].filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  const label = q ? `搜索「<b>${esc(S.q)}</b>」` : S.filter === 'dirty' ? '<b>未保存的修改</b>' : '<b>偏离默认值的参数</b>';
+  let h = `<div class="res-head">${label} · 共 ${hits.length} 项
+    <button class="btn sm" style="margin-left:auto" data-act="clearquery">清除筛选</button></div>`;
+  if (!hits.length) return h + `<div class="empty">没有匹配的参数。试试搜「超时」「沙箱」「阈值」或参数键。</div>`;
+  const byCat = {};
+  hits.forEach(x => (byCat[x.cat] = byCat[x.cat] || []).push(x));
+  ORDER.filter(c => byCat[c]).forEach(c => {
+    h += `<div class="res-cat">${ico(c, 13)} ${CATMAP[c].label}
+      ${!catEnabled(c) ? '<span class="tag gate">总开关关闭</span>' : ''}</div><section class="sec" style="margin-bottom:10px">`;
+    h += byCat[c].map(({ it }) => renderRow(it)).join('');
+    h += `</section>`;
+  });
+  return h;
+}
+
+/* =======================================================================
+   图标
+   ======================================================================= */
+function ico(c, size = 16) {
+  const p = {
+    general: '<path d="M4 6h10M4 12h16M4 18h7"/><circle cx="18" cy="6" r="2"/><circle cx="14" cy="18" r="2"/>',
+    login: '<path d="M14.5 4.5a4.2 4.2 0 105.2 5.2L21 8.5V6h-2.5L14.5 4.5z" transform="translate(-1 -4)"/><path d="M11 12.5l-6.5 6.5V21h2.5l6.5-6.5"/><circle cx="16.6" cy="7.4" r="1.1"/>',
+    agent_context: '<path d="M4 7h16v10H4z"/><path d="M8 11h8M8 14h5"/>',
+    agent: '<rect x="6" y="6" width="12" height="12" rx="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
+    metadata: '<path d="M12 3l2.2 4.9 5.3.6-4 3.6 1.1 5.2-4.6-2.7-4.6 2.7 1.1-5.2-4-3.6 5.3-.6z"/>',
+    data_api: '<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/>',
+    knowledge: '<path d="M4 5.5A2.5 2.5 0 016.5 3H19v15H6.5A2.5 2.5 0 004 20.5z"/><path d="M9 7h6"/>',
+    sandbox: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M7.5 9.5l2.5 2.5-2.5 2.5M12.5 14.5h4"/>',
+    other: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
+    email: '<rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3.5 7l8.5 6 8.5-6"/>',
+    security: '<path d="M12 3l7 3v5.5c0 4.2-2.9 7.6-7 9.5-4.1-1.9-7-5.3-7-9.5V6z"/><path d="M9.2 12.2l2 2 3.6-4"/>',
+    image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="9.5" r="1.6"/><path d="M4.5 17l4.6-4.4 3.2 3 2.6-2.3 4.6 4"/>',
+  }[c] || '';
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
+}
+
+/* =======================================================================
+   保存条 + 审阅抽屉
+   ======================================================================= */
+function renderBar() {
+  const ch = dirtyKeys();
+  const bar = $('#savebar');
+  bar.classList.toggle('show', ch.length > 0 && !S.readonly && S.view === 'app');
+  if (!ch.length) return;
+  const ri = ch.filter(k => ITEMS[k].it.imp === 'reindex').length;
+  const rs = ch.filter(k => ITEMS[k].it.imp === 'restart').length;
+  const errs = Object.keys(S.errors).length;
+  $('#sbCnt').innerHTML = `有 <b>${ch.length}</b> 项未保存`;
+  $('#sbImp').innerHTML = [
+    errs ? `<span class="x">⚠ ${errs} 项校验未通过</span>` : '',
+    ri ? `◆ ${ri} 项需重建向量` : '', rs ? `◆ ${rs} 项需重启` : '',
+  ].filter(Boolean).join('<span style="opacity:.35">·</span>');
+  const risk = ri + rs > 0 || errs > 0;
+  $('#sbSave').className = 'b2' + (risk ? ' risk' : '');
+  $('#sbSave').innerHTML = risk ? `审阅并保存 <span class="kbdhint">⌘S</span>` : `保存变更 <span class="kbdhint">⌘S</span>`;
+}
+
+function renderDrawer() {
+  const ch = dirtyKeys();
+  const errs = Object.keys(S.errors);
+  const ri = ch.filter(k => ITEMS[k].it.imp === 'reindex');
+  const rs = ch.filter(k => ITEMS[k].it.imp === 'restart');
+  const ss = ch.filter(k => ITEMS[k].it.imp === 'session');
+  let h = '';
+  if (errs.length) h += `<div class="alert err"><span>⛔</span><div><b>${errs.length} 项校验未通过</b>，修正后才能保存：
+    ${errs.map(k => `<a href="javascript:void 0" onclick="goto('${ITEMS[k].cat}','${k}')" style="text-decoration:underline">${esc(ITEMS[k].it.t)}</a>`).join('、')}</div></div>`;
+  if (ri.length) h += `<div class="alert warn"><span>◆</span><div><b>保存后需要重建向量</b>：${ri.map(k => esc(ITEMS[k].it.t)).join('、')}。
+    重建前已有的元数据与经验案例无法检索。<br><a href="javascript:void 0" style="text-decoration:underline"
+    onclick="closeDrawer();prompt '系统运维 › 重构本地向量数据'">前往「系统运维 › 重构本地向量数据」→</a></div></div>`;
+  if (rs.length) h += `<div class="alert err"><span>◆</span><div><b>需重启服务才完全生效</b>：${rs.map(k => esc(ITEMS[k].it.t)).join('、')}。</div></div>`;
+  if (ss.length) h += `<div class="alert info"><span>ℹ</span><div>${ss.map(k => esc(ITEMS[k].it.t)).join('、')} 对<b>新会话</b>生效，进行中的会话不受影响。</div></div>`;
+
+  const byCat = {};
+  ch.forEach(k => (byCat[ITEMS[k].cat] = byCat[ITEMS[k].cat] || []).push(k));
+  ORDER.filter(c => byCat[c]).forEach(c => {
+    h += `<div class="diffgrp">${ico(c, 13)} ${CATMAP[c].label}<span style="color:var(--t4);font-weight:400">· ${byCat[c].length} 项</span></div>`;
+    h += byCat[c].map(k => {
+      const it = ITEMS[k].it;
+      return `<div class="diff">
+        <div class="dt"><b>${esc(it.t)}</b><code class="keytag">${esc(k)}</code>${impTag(k)}
+          <button class="undo" data-act="revert" data-k="${k}">撤销</button></div>
+        <div class="dv"><span class="o">${esc(fmtV(it, SAVED[k]))}</span><span class="a">→</span>
+          <span class="n">${esc(fmtV(it, VALS[k]))}</span></div></div>`;
+    }).join('');
+  });
+  if (!ch.length) h = `<div class="empty">没有未保存的改动</div>`;
+  $('#drBody').innerHTML = h;
+  $('#drHint').textContent = `共 ${ch.length} 项 · 涉及 ${Object.keys(byCat).length} 个分组`;
+  $('#drSave').disabled = errs.length > 0;
+  $('#drSave').textContent = errs.length ? '修正后再保存' : '确认保存';
+}
+
+/* =======================================================================
+   动作
+   ======================================================================= */
+function act(a, el) {
+  const k = el.dataset.k, v = el.dataset.v;
+  const it = k ? ITEMS[k]?.it : null;
+  switch (a) {
+    case 'toggle': {
+      const [on, off] = ONOF(it);
+      const now = isOn(it);
+      setV(k, it.inverted ? (now ? on : off) : (now ? off : on));
+      return;
+    }
+    case 'seg': setV(k, v); return;
+    case 'pick': setV(k, v); S.dd = null; S.ddq = ''; return;
+    case 'preset': setV(k, v); return;
+    case 'nudge': {
+      const step = it.y === 'float' ? (it.step || 1) : 1;
+      let n = (Number(VALS[k]) || 0) + Number(el.dataset.d) * step;
+      if (it.lo != null) n = Math.max(it.lo, n);
+      if (it.hi != null) n = Math.min(it.hi, n);
+      n = Math.round(n * 100) / 100;
+      setV(k, String(n)); return;
+    }
+    case 'size': {
+      const cur = String(VALS[k]).split(',').filter(Boolean);
+      const next = cur.includes(v) ? cur.filter(x => x !== v) : [...cur, v];
+      if (!next.length) { toast('<span class="ic">⚠</span>至少要保留一个可出图尺寸：先勾新的，再取消旧的', 3000); return; }
+      setV(k, next.join(','));
+      const dflt = VALS['image_default_size'];
+      if (!next.includes(dflt)) { setV('image_default_size', next[0]); toast(`默认分辨率已同步改为 ${next[0]}（后端要求默认值必须在白名单内）`); }
+      return;
+    }
+    case 'dd': S.dd = S.dd === k ? null : k; S.ddq = ''; render(); if (S.dd) setTimeout(() => $('#ddpop input[data-act=ddq]')?.focus(), 20); return;
+    case 'ddq': return;
+    case 'menu': S.menu = S.menu === k ? null : k; render(); return;
+    case 'help': S.open.has(k) ? S.open.delete(k) : S.open.add(k); render(); return;
+    case 'revert': setV(k, SAVED[k]); if (S.drawer) { if (dirtyKeys().length) renderDrawer(); else closeDrawer(); } return;
+    case 'todef': setV(k, it.defv); S.menu = null; toast(`「${esc(it.t)}」已恢复默认值，记得保存`); return;
+    case 'copykey': navigator.clipboard?.writeText(k); S.menu = null; render(); toast(`已复制 <code>${esc(k)}</code>`); return;
+    case 'copyval': navigator.clipboard?.writeText(String(VALS[k])); S.menu = null; render(); toast('已复制当前值'); return;
+    case 'eye': S.open.has('plain:' + k) ? S.open.delete('plain:' + k) : S.open.add('plain:' + k); render(); return;
+    case 'jsontoggle': S.open.has('json:' + k) ? S.open.delete('json:' + k) : S.open.add('json:' + k); render(); return;
+    case 'enablegate': setV(el.dataset.k, el.dataset.v || ONOF(ITEMS[el.dataset.k].it)[0]);
+      toast(`已开启「${esc(ITEMS[el.dataset.k].it.t)}」，保存后生效`); return;
+    case 'clearquery': S.q = ''; S.filter = 'all'; $('#q').value = ''; render(); return;
+    case 'review': openDrawer(); return;
+    case 'save': doSave(); return;
+    case 'tour': modal({
+      title: '系统配置引导', sub: '引导会带你过一遍最常改的 6 个参数', body:
+        `<ol style="margin:0;padding-left:18px;line-height:1.9;font-size:13px">
+        <li><b>改完要保存</b>：右上角保存（⌘S），左侧分组上的黄点表示该组有未保存的改动</li>
+        <li><b>对外访问地址</b>：常规设置 › app_public_url</li>
+        <li><b>上下文预算</b>：上下文管理 › 上下文 Token 预算</li>
+        <li><b>默认模型</b>：智能体 › 默认对话模型</li>
+        <li><b>沙箱策略</b>：安全沙箱 › 执行策略</li>
+        <li><b>系统邮件</b>：邮件服务 › 启用邮件服务</li></ol>`,
+      foot: '<button class="btn pri" onclick="closeModal()">开始引导</button>'
+    }); return;
+
+    /* —— 特殊控件 —— */
+    case 'sshplain': S.sshPlain = !S.sshPlain; render(); return;
+    case 'sshnormalize': {
+      const s = String(VALS[k] || '').replace(/\\n/g, '\n').split('\n').map(x => x.trimEnd()).join('\n').trim();
+      setV(k, s); toast('已完成私钥首尾空行与换行规整'); return;
+    }
+    case 'sshexample': modal({
+      title: 'SSH 私钥格式示例', sub: '推荐用 ed25519，无需密码即可生成', body:
+        `<pre style="background:#0b1220;color:#86efac;border-radius:9px;padding:11px;font-size:11.5px;overflow:auto">ssh-keygen -t ed25519 -N "" -f ~/.ssh/nanzi_sandbox_key
+cat ~/.ssh/nanzi_sandbox_key.pub | ssh -p 22 user@host 'mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys'</pre>
+       <p style="font-size:12.5px;color:var(--t2)">私钥必须以 <code>-----BEGIN OPENSSH PRIVATE KEY-----</code> 开头、以对应 END 行结尾。
+       填公钥是最常见的错误：公钥以 <code>ssh-ed25519 AAAA…</code> 开头，它是给服务器用的，不能拿来登录。</p>`,
+      foot: '<button class="btn" onclick="closeModal()">关闭</button>'
+    }); return;
+    case 'sshclear': setV(k, ''); toast('已清空私钥输入框'); return;
+
+    /* —— 测试 / 弹层类 —— */
+    case 'ldap-test': ldapDrawer(); return;
+    case 'ldap-wizard': modal({
+      title: '用户过滤器向导', sub: '基于当前已保存的连接配置探测目录', wide: true, body:
+        `<div class="alert info"><span>ℹ</span><div>三步生成过滤器：<b>账号类型</b> → <b>登录名比对属性</b> → <b>附加条件</b>。
+        应用后会同时把 <code>ldap_attr_map.user_name</code> 改成同一属性，避免「能搜到人、取不出登录名」。</div></div>
+       <div style="display:grid;gap:8px;font-size:12.5px">
+         <div><b>1. 账号类型</b><div style="margin-top:4px">
+           <div class="seg"><button class="on">AD 域</button><button>OpenLDAP</button><button>通用 person</button></div></div></div>
+         <div><b>2. 登录名比对属性</b><div style="margin-top:4px">
+           <input class="inp mono" value="sAMAccountName" style="max-width:260px"/></div></div>
+         <div><b>3. 附加条件</b><div style="margin-top:4px">
+           <input class="inp mono" value="(objectCategory=person)" style="max-width:360px"/></div></div>
+         <div><b>生成结果</b><pre class="mono" style="background:var(--s2);border:1px solid var(--bd);border-radius:8px;padding:8px;font-size:11.5px;margin:4px 0 0;white-space:pre-wrap">(&amp;(objectClass=user)(objectCategory=person)(sAMAccountName={login}))</pre></div>
+       </div>`,
+      foot: `<button class="btn" onclick="closeModal()">取消</button>
+        <button class="btn pri" onclick="closeModal();toast('已应用过滤器，并同步更新 login 属性映射')">应用到过滤器</button>`
+    }); return;
+    case 'ldap-scope': toast('当前范围 <b>1,284</b> 个对象，其中 <b>1,261</b> 个能登录（23 个映射不出登录名）', 4200); return;
+    case 'ldap-proto': return;
+    case 'embed-load': modal({
+      title: '从模型管理加载 Embedding 配置', sub: '会用所选模型的地址与模型名覆盖下面三项目前值', body:
+        `<div style="display:grid;gap:6px">
+        ${['bge-m3 (BAAI)', 'text-embedding-3-large (OpenAI)', 'qwen3-embedding-8b'].map((m, i) =>
+          `<label class="sec" style="margin:0;display:flex;gap:8px;align-items:center;padding:8px 12px">
+            <input type="radio" name="em" ${i === 0 ? 'checked' : ''}/><b style="font-size:12.5px">${m}</b>
+            <span style="font-size:11.5px;color:var(--t3);margin-left:auto">api_base_url 可自动填</span></label>`).join('')}
+        <div class="alert warn" style="margin:8px 0 0"><span>⚠</span><div>Key 因脱敏无法自动填入；<b>向量维度请自行核对</b>后再保存。</div></div></div>`,
+      foot: `<button class="btn" onclick="closeModal()">取消</button>
+        <button class="btn pri" onclick="closeModal();loadEmbedModel()">加载配置</button>`
+    }); return;
+    case 'embed-test': S.conn['embed-test'] = 1; toast('<span class="ic">⏳</span>正在测试 Embedding 连接…'); setTimeout(() => { toast('<span class="ic">✓</span>连接成功 · 返回 1024 维向量 · 耗时 186ms'); render(); }, 700); return;
+    case 'ragflow-test': S.conn['ragflow-test'] = 1; toast('<span class="ic">⏳</span>正在测试 RAGFlow…'); setTimeout(() => { toast('<span class="ic">✓</span>RAGFlow 连接成功 · 23 个数据集'); render(); }, 700); return;
+    case 'knowledge-dataset': pickDataset(); return;
+    case 'remote-sql-test': S.conn['remote-sql-test'] = 1; toast('<span class="ic">⏳</span>执行 SELECT 1 …'); setTimeout(() => { toast('<span class="ic">✓</span>远程 SQL 连接成功 · 数据源 default_clickhouse'); render(); }, 700); return;
+    case 'chatbi-test': S.conn['chatbi-test'] = 1; render(); toast('<span class="ic">✓</span>经验案例库可用 · 已索引 87 条优质 SQL', 700); return;
+    case 'rebuild-vector': modal({
+      title: '重构本地向量索引与数据？', body:
+        `<p style="font-size:13px;color:var(--t2)">将删除本地 Redis 中的元数据与经验案例的向量索引定义、清理已存向量，
+        随后重建索引并触发全量数据的重新向量化。如果变更了 Embedding 模型或维度，<b>必须</b>执行此操作。</p>`,
+      foot: `<button class="btn" onclick="closeModal()">取消</button>
+        <button class="btn pri" onclick="closeModal();toast('本地向量重构任务已启动 · 进度见「系统运维」')">确认重构</button>`
+    }); return;
+    case 'sandbox-manage': instances(); return;
+    case 'docker-prebuild': prebuild(); return;
+    case 'k8s-rbac': modal({
+      title: 'K8s 集群与 RBAC 权限校验', sub: '探测命名空间 nanzi-ai-agent 下的 Pod / PVC 创建权限', body:
+        `<table class="tbl"><tr><th>检查项</th><th>结果</th><th>说明</th></tr>
+        <tr><td>命名空间</td><td><span class="pill g">存在</span></td><td>nanzi-ai-agent</td></tr>
+        <tr><td>Pod 创建权限</td><td><span class="pill g">具备</span></td><td>ServiceAccount 可创建 pod</td></tr>
+        <tr><td>PVC 创建权限</td><td><span class="pill a">缺少</span></td><td>仅影响「独立卷」模式；共享平台 PVC 不需要</td></tr></table>
+        <div class="alert info" style="margin:10px 0 0"><span>ℹ</span><div>处置建议：执行
+        <code>kubectl apply -f k8s_deploy/sandbox-rbac.example.yaml</code> 后重新校验。</div></div>`,
+      foot: `<button class="btn" onclick="copyText('kubectl apply -f k8s_deploy/sandbox-rbac.example.yaml','RBAC 授权命令已复制')">复制授权命令</button>
+        <button class="btn pri" onclick="closeModal()">知道了</button>`
+    }); return;
+    case 'k8s-image-guide': modal({
+      title: '如何构建与导入 K8s 沙箱镜像', sub: '平台（Pod 内）读不到节点镜像列表，请在节点/构建机执行', body:
+        `<div class="seg" style="margin-bottom:8px"><button class="on">标准 containerd</button><button>K3s</button></div>
+        <pre class="mono" style="background:#0b1220;color:#86efac;border-radius:9px;padding:10px;font-size:11.5px;overflow:auto">ctr -n k8s.io images ls | grep nanzi-sandbox-k8s
+ctr -n k8s.io images import nanzi-sandbox-k8s_1.0.0.tar</pre>
+        <p style="font-size:12.5px;color:var(--t2)">导入后把镜像名填回本项并保存。</p>`,
+      foot: '<button class="btn pri" onclick="closeModal()">我知道了</button>'
+    }); return;
+    case 'e2b-test': toast('<span class="ic">✓</span>E2B 沙箱连接测试成功（会创建临时云沙箱并消耗配额）'); return;
+    case 'ssh-test': toast('<span class="ic">⏳</span>正在检查 SSH 认证与远程目录…'); setTimeout(() => toast('<span class="ic">✓</span>SSH 沙箱连接测试成功'), 800); return;
+    case 'email-test': modal({
+      title: '发送测试邮件', sub: '使用「已保存」的配置发送；前端只持有脱敏密码', body:
+        `<label style="font-size:12.5px;color:var(--t2)">收件人</label>
+        <input class="inp" style="margin-top:4px" placeholder="留空则发给发件人地址" value="admin@nanzi-tech.com"/>
+        <div class="alert warn" style="margin:10px 0 0"><span>⚠</span><div>当前有未保存改动时，测试用的仍是<b>已保存</b>的那份配置。</div></div>`,
+      foot: `<button class="btn" onclick="closeModal()">取消</button>
+        <button class="btn pri" onclick="closeModal();say('测试邮件已发送至 admin@nanzi-tech.com','✓')">发送</button>`
+    }); return;
+    case 'image-test': imageTest(); return;
+    case 'image-pick-model': S.ddPick = k || 'image_model'; pickImageModel(); return;
+    case 'doSaveInDrawer': return;
+    default: return;
+  }
+}
+
+/* ---------------- 保存流 ---------------- */
+function doSave() {
+  const ch = dirtyKeys();
+  if (!ch.length) { toast('没有检测到配置变更'); return; }
+  const risky = ch.some(k => ['reindex', 'restart'].includes(ITEMS[k].it.imp)) || Object.keys(S.errors).length > 0;
+  if (risky) { openDrawer(); return; }
+  commitSave();
+}
+function commitSave() {
+  const ch = dirtyKeys();
+  if (Object.keys(S.errors).length) { toast('<span class="ic">⛔</span>有参数校验未通过，请先修正'); return; }
+  ch.forEach(k => SAVED[k] = VALS[k]);
+  closeDrawer();
+  render();
+  toast(`<span class="ic">✓</span>已保存 ${ch.length} 项参数`, 3000);
+}
+
+/* ---------------- 特殊弹层 ---------------- */
+function goto(cat, key) {
+  S.q = ''; $('#q').value = ''; S.filter = 'all'; S.cat = cat; closeDrawer(); closeModal();
+  render();
+  $('#main').scrollTop = 0;
+  if (key) setTimeout(() => {
+    const r = document.getElementById('row-' + key);
+    if (r) { r.scrollIntoView({ block: 'center', behavior: 'smooth' }); r.classList.add('flash'); }
+  }, 80);
+}
+function loadEmbedModel() {
+  setV('embed_api_url', 'https://ds-api.yovole.com/v1');
+  setV('embed_model_name', 'bge-m3');
+  toast('已填入 API 地址与模型名 · Key 与向量维度请自行确认');
+}
+function pickDataset() {
+  const opts = ['ds_finance_docs', 'ds_it_sop', 'ds_hr_policy', 'ds_energy_kb', 'ds_sales_playbook'];
+  const cur = String(VALS['knowledge_ragflow_dataset_ids'] || '').split(',').filter(Boolean);
+  modal({
+    title: '选择知识库 (Datasets)', sub: '即时请求 RAGFlow，只列出你有权限的库', wide: true,
+    body: `<input class="inp" placeholder="搜索知识库名称、描述或创建人…" style="margin-bottom:8px"/>
+      <div class="chips" style="margin-bottom:10px"><span class="chip on">全部 5</span><span class="chip">可写 3</span><span class="chip">只读 2</span></div>
+      ${opts.map(o => `<label class="sec" style="margin:0 0 6px;display:flex;gap:9px;align-items:center;padding:8px 12px;cursor:pointer">
+        <input type="checkbox" data-ds="${o}" ${cur.includes(o) ? 'checked' : ''}/>
+        <b style="font-size:12.5px">${o}</b>
+        <span style="font-size:11.5px;color:var(--t3)">· 更新于 2026-12-0${opts.indexOf(o) + 1} · 可写</span></label>`).join('')}`,
+    foot: `<span class="l">已选 <b id="dsN">${cur.length}</b> 个</span>
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn pri" onclick="applyDataset()">确认选择</button>`
+  });
+}
+function applyDataset() {
+  const picked = $$('#modal input[data-ds]:checked').map(x => x.dataset.ds);
+  setV('knowledge_ragflow_dataset_ids', picked.join(','));
+  closeModal();
+  toast(`已绑定 ${picked.length} 个默认知识库`);
+}
+function pickImageModel() {
+  const models = [['qwen-image-21-turbo', 1], ['gpt-image-1', 1], ['doubao-seedream-3.0', 1], ['qwen3-235b-a22b', 0], ['bge-m3', 0]];
+  modal({
+    title: '选择图像模型', sub: '即时请求 GET {API 地址}/models，用上方已填的地址与密钥', body:
+      `<input class="inp" placeholder="搜索模型 id，例如 image" style="margin-bottom:8px"/>
+       <div class="chips" style="margin-bottom:10px"><span class="chip on">全部 ${models.length}</span><span class="chip">图像 ${models.filter(m => m[1]).length}</span><span class="chip">其他 ${models.filter(m => !m[1]).length}</span></div>
+       ${models.map(([m, ok]) => `<button class="it ${ok ? '' : 'dis'}" style="display:flex;width:100%;gap:8px;padding:7px 9px;border-radius:8px;text-align:left;align-items:center"
+          ${ok ? `onclick="pickImageModelDone('${m}')"` : 'disabled'}>
+          <span class="mono" style="font-size:12px;flex:1">${m}</span>
+          <span class="pill ${ok ? 'g' : 'm'}">${ok ? '图像生成' : '其他 · 不可选'}</span></button>`).join('')}`,
+    foot: `<span class="l">非图像模型置灰禁选（常见误选）</span><button class="btn" onclick="closeModal()">取消</button>`
+  });
+}
+function pickImageModelDone(m) {
+  const target = (S.ddPick || 'image_model');
+  setV(target, m); closeModal(); toast(`已选择模型 ${m}`);
+}
+function imageTest() {
+  modal({
+    title: '测试生成 / 测试改图', sub: '用当前填写的配置真实调一次，不落库、不计入统计', wide: true, body:
+      `<div class="seg" style="margin-bottom:10px"><button class="on">测试生成</button><button>测试改图</button></div>
+       <input class="inp" value="一只戴眼镜的橘猫，扁平插画风格，浅蓝背景"/>
+       <div style="margin-top:8px"><button class="btn pri" onclick="say('生成成功 · 1024×1024 · 4.8s · 1.2MB','✓')">生成</button>
+       <span style="font-size:11.5px;color:var(--t3);margin-left:8px">当前账号有 config_save 权限，可发起真实调用</span></div>
+       <div style="margin-top:12px;border:1px dashed var(--bd2);border-radius:10px;height:150px;display:grid;place-items:center;color:var(--t4);font-size:12.5px">
+         生成结果会显示在这里（尺寸 / 耗时 / 大小 / 模型 / 协议）</div>`,
+    foot: '<button class="btn" onclick="closeModal()">关闭</button>'
+  });
+}
+function instances() {
+  modal({
+    title: 'Docker 沙箱容器管理', sub: '15s 自动刷新 · 仅管理平台沙箱资源，宿主/PVC 用户工作区文件完整保留', wide: true, body:
+      `<div class="kpi">
+        <button class="c" onclick="void 0"><b>12</b><span>全部沙箱实例</span></button>
+        <button class="c"><b>9</b><span>进程受管 · 运行中</span></button>
+        <button class="c"><b>2</b><span>孤儿残留 · 运行中</span></button>
+        <button class="c"><b>1</b><span>僵死 · 异常终态</span></button></div>
+       <div style="display:flex;gap:6px;margin-bottom:8px;align-items:center">
+         <input class="inp" placeholder="搜索用户名、容器名、ID 或技能令牌…" style="flex:1"/>
+         <button class="btn sm">刷新</button><button class="btn sm gh">一键清理孤儿/僵死 (3)</button></div>
+       <table class="tbl"><tr><th>用户 / 容器</th><th>状态</th><th>创建时间</th><th>技能</th><th></th></tr>
+       <tr><td><b>zhangsan</b><div class="mono" style="font-size:11px;color:var(--t3)">sandbox_7f2a91</div></td>
+         <td><span class="pill g">受管运行</span></td><td>12 分钟前</td><td>18</td>
+         <td style="white-space:nowrap"><button class="btn sm" onclick="toast('打开日志抽屉（已脱敏，tail 120）')">日志/详情</button>
+         <button class="btn sm" onclick="toast('已请求重置 · 二次确认后执行')">重置</button>
+         <button class="btn sm" onclick="toast('已请求 Kill · 二次确认后执行')">Kill</button></td></tr>
+       <tr><td><b>lisi</b><div class="mono" style="font-size:11px;color:var(--t3)">sandbox_91c3ee</div></td>
+         <td><span class="pill a">孤儿残留</span></td><td>3 小时前</td><td>—</td>
+         <td style="white-space:nowrap"><button class="btn sm">日志/详情</button><button class="btn sm">Kill</button></td></tr>
+       <tr><td><b>wangwu</b><div class="mono" style="font-size:11px;color:var(--t3)">sandbox_2ad07b</div></td>
+         <td><span class="pill r">僵死异常</span></td><td>2 天前</td><td>—</td>
+         <td style="white-space:nowrap"><button class="btn sm">日志/详情</button><button class="btn sm">Kill</button></td></tr></table>`,
+    foot: `<span class="l">权限：<code>element:system:config_save</code></span><button class="btn pri" onclick="closeModal()">关闭</button>`
+  });
+}
+function prebuild() {
+  modal({
+    title: 'Docker 沙箱镜像预构建', sub: 'python:3.11-slim · 首个沙箱会话前完成可避免首轮等待', body:
+      `<div id="pbStages" style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:10px">
+        ${['检查 Docker 环境', '准备构建上下文', '检查镜像缓存', '构建镜像', '保存构建状态'].map((s, i) =>
+          `<span class="pill ${i < 2 ? 'g' : 'm'}">${i < 2 ? '✓' : '○'} ${s}</span>`).join('')}</div>
+       <pre id="pbLog" class="mono" style="background:#0b1220;color:#cbd5e1;border-radius:9px;padding:10px;font-size:11px;height:150px;overflow:auto;margin:0">[docker] daemon ok · API 1.43
+[build] context prepared (2 files)
+[build] Step 1/6 : FROM python:3.11-slim
+[build] Step 2/6 : RUN pip install --no-cache-dir ...</pre>
+       <div class="alert info" style="margin:10px 0 0"><span>ℹ</span><div>预构建状态徽章：<b>镜像已预构建</b> / <b>尚未预构建（首个会话需等待构建）</b>；过程中可展开日志、复制日志。</div></div>`,
+    foot: `<button class="btn" onclick="copyNode('pbLog','构建日志已复制')">复制日志</button>
+      <button class="btn pri" onclick="closeModal();toast('Docker 沙箱镜像预构建完成')">开始预构建</button>`
+  });
+}
+function ldapDrawer() {
+  S.drawer = true;
+  $('#drawerTitle').textContent = 'LDAP 连接诊断';
+  $('#drawerSub').textContent = '读的是「已保存」的配置 —— 改完先保存再测';
+  $('#drBody').innerHTML = `<div style="display:flex;gap:6px;margin-bottom:10px">
+      <button class="btn sm gh">测试连接</button><button class="btn sm">预览可登录用户（前 20 条）</button>
+      <button class="btn sm" style="margin-left:auto">复制完整响应</button></div>
+    <div class="alert good"><span>✓</span><div><b>Bind 成功</b> · ldaps://ad.example.com:636 · 耗时 132ms</div></div>
+    <pre class="mono" style="background:var(--s2);border:1px solid var(--bd);border-radius:9px;padding:9px;font-size:11px;white-space:pre-wrap;margin:0">1. 解析地址     ldaps://ad.example.com:636         ok
+2. 建立 TLS     证书 CN=ad.example.com（校验已关闭） ok
+3. Bind         CN=ldap-reader,...                  ok 132ms
+4. 检索用户     base=OU=总部,DC=example,DC=com      命中 1,284
+5. 登录名映射   user_name → sAMAccountName          1,261 可映射</pre>`;
+  $('#drHint').textContent = '结果含分步日志与完整响应';
+  $('#drSave').classList.add('hidden');
+  $('#drawer').classList.add('show'); $('#mask').classList.add('show');
+}
+
+/* =======================================================================
+   事件
+   ======================================================================= */
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-act],[data-c],[data-f]');
+  if (!t) {
+    if (S.menu || S.dd) { S.menu = null; S.dd = null; render(); }
+    return;
+  }
+  if (!e.target.closest('.pop') && S.menu && t.dataset.act !== 'menu') { S.menu = null; }
+  if (!e.target.closest('.dd') && S.dd && t.dataset.act !== 'dd') { S.dd = null; }
+  if (t.dataset.f) { S.filter = t.dataset.f; render(); return; }
+  if (t.dataset.c) { S.cat = t.dataset.c; S.q = ''; S.filter = 'all'; $('#q').value = ''; render(); $('#main').scrollTop = 0; return; }
+  const a = t.dataset.act;
+  if (!a) return;
+  if (a === 'ddq') return;
+  act(a, t);
+});
+document.addEventListener('input', e => {
+  const t = e.target, k = t.dataset.k;
+  if (t.dataset.act === 'ddq') {
+    S.ddq = t.value; render();
+    const inp = document.querySelector('#ddpop input[data-act=ddq]');
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    return;
+  }
+  if (!k || !ITEMS[k]) return;
+  if (t.scrollHeight > t.clientHeight) t.style.height = 'auto', t.style.height = t.scrollHeight + 'px';
+  if (t.dataset.ssh) { S.open.add('sshfocus'); setV(k, t.value, false); return; }
+  if (t.dataset.range) { setV(k, t.value, false); const box = t.parentElement.querySelector('.box'); if (box) box.value = Number(t.value).toFixed(ITEMS[k].it.step < 1 ? 2 : 0); return; }
+  if (t.dataset.num) {
+    let v = t.value.replace(/[^\d.]/g, '');
+    if (t.value !== v) t.value = v;
+    setV(k, v, false);
+    const errEl = document.querySelector(`#row-${k} .warnline.bad`);
+    return;
+  }
+  setV(k, t.value, false);
+});
+document.addEventListener('change', e => {
+  const t = e.target, k = t.dataset.k;
+  if (!k || !ITEMS[k]) return;
+  if (t.tagName === 'SELECT') { setV(k, t.value); return; }
+  render();
+});
+document.addEventListener('blur', e => {
+  const t = e.target, k = t.dataset.k;
+  if (!k || !ITEMS[k] || !t.dataset.num) return;
+  const it = ITEMS[k].it, v = String(VALS[k] || '');
+  if (v === '' && it.lo != null) { setV(k, String(it.lo)); return; }
+  if (it.lo != null && Number(v) < it.lo) { setV(k, String(it.lo)); toast(`已收敛到下限 ${it.lo}`); return; }
+  if (it.hi != null && Number(v) > it.hi) { setV(k, String(it.hi)); toast(`已收敛到上限 ${it.hi}`); return; }
+}, true);
+document.addEventListener('input', e => { if (e.target.id === 'q') { S.q = e.target.value; render(); } });
+document.addEventListener('keydown', e => {
+  const inField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName);
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#q').focus(); $('#q').select(); return; }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (!S.readonly) doSave(); return; }
+  if (e.key === '/' && !inField && S.view === 'app') { e.preventDefault(); $('#q').focus(); return; }
+  if (e.key === 'Escape') {
+    if ($('#modal').classList.contains('show')) { closeModal(); return; }
+    if (S.drawer) { closeDrawer(); return; }
+    if (S.menu || S.dd) { S.menu = null; S.dd = null; render(); return; }
+    if (S.q) { S.q = ''; $('#q').value = ''; render(); }
+  }
+});
+$('#mask').addEventListener('click', () => { closeModal(); if (S.drawer) closeDrawer(); });
+
+/* 顶部原型切换 */
+document.getElementById('ptabs').addEventListener('click', e => {
+  const v = e.target.dataset.v; if (!v) return;
+  S.view = v;
+  $$('#ptabs button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+  $('#doc').classList.toggle('hidden', v !== 'doc');
+  $('#app').classList.toggle('hidden', v === 'doc');
+  $('#pnote').classList.toggle('hidden', v === 'doc');
+  render();
+});
+$('#roToggle').addEventListener('change', e => { S.readonly = e.target.checked; render(); });
+
+/* =======================================================================
+   渲染入口
+   ======================================================================= */
+function render() {
+  const top = $('#main')?.scrollTop || 0;
+  renderNav(); renderMain(); renderBar();
+  if (S.view === 'app') $('#main').scrollTop = top;
+  if (S.drawer) renderDrawer();
+}
+window.goto = goto;
+window.closeModal = closeModal;
+window.closeDrawer = closeDrawer;
+window.toast = toast;
+window.applyDataset = applyDataset;
+window.pickImageModelDone = pickImageModelDone;
+window.loadEmbedModel = loadEmbedModel;
+window.commitSave = commitSave;
+window.copyText = (t, msg) => { navigator.clipboard?.writeText(t); toast(`已复制：<code>${esc(t)}</code>`); };
+window.copyNode = (id, msg) => { const n = document.getElementById(id); navigator.clipboard?.writeText(n ? n.textContent : ''); toast(msg || '已复制'); };
+window.say = (h, ic) => toast(`${ic ? `<span class="ic">${ic}</span>` : ''}${h}`);
+render();
+
+</script>
+</body>
+</html>

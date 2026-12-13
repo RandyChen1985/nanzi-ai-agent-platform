@@ -5,6 +5,9 @@ import { readErrorDetail } from "@/utils/httpErrorDetail";
 import {
   openWorkspaceFileInCanvas,
   isSameWorkspacePreviewPath,
+  isWorkspaceHtmlPreview,
+  computeServeRenewalDelay,
+  requestWorkspaceServeTicket,
   resolveWorkspaceScriptLanguage,
   resolveWorkspaceCanvasType,
   resolveDocumentViewerMime,
@@ -42,6 +45,79 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
   const canvasPinned = ref(false);
   const activeBlobUrl = ref("");
   let previewSeq = 0;
+  let serveRenewalTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 当前排期对应的票据上下文：画布被隐藏时定时器会清掉，重新显示要能续上。 */
+  let serveRenewalContext: {
+    path: string;
+    filename: string;
+    serveUrl: string;
+    expiresAt: number;
+  } | null = null;
+
+  /** 只清定时器、保留上下文：画布暂时隐藏时用，重新显示可以续上。 */
+  const clearServeRenewalTimer = () => {
+    if (serveRenewalTimer === null) return;
+    clearTimeout(serveRenewalTimer);
+    serveRenewalTimer = null;
+  };
+
+  /** 连上下文一起清：画布关闭/组件卸载时用。 */
+  const clearServeRenewal = () => {
+    serveRenewalContext = null;
+    clearServeRenewalTimer();
+  };
+
+  /** 画布重新显示时把续签续上：定时器在隐藏时被清掉了，不补回来就回到「10 分钟后全是 403」。 */
+  const resumeServeRenewal = () => {
+    if (serveRenewalTimer !== null) return;
+    const context = serveRenewalContext;
+    if (!context || !canvasData.value) return;
+    if (String(canvasData.value.serveUrl || "") !== context.serveUrl) return;
+    scheduleServeRenewal(context);
+  };
+
+  /**
+   * 目录预览票据到期前自动续签。
+   *
+   * 签名在路径段里，续签等于换一个 iframe 地址 —— 页面会重载一次，这是「换票」的必然
+   * 代价（不像 Cookie 那样能悄悄续）。不续的话，画布停留超过 10 分钟后，iframe 内任何
+   * 相对链接、翻页、懒加载都会撞 403 JSON，而用户没有任何恢复入口。
+   */
+  const scheduleServeRenewal = (params: {
+    path: string;
+    filename: string;
+    serveUrl: string;
+    expiresAt: number;
+  }) => {
+    clearServeRenewalTimer();
+    const delay = computeServeRenewalDelay(params.expiresAt);
+    // 桩数据/已过期（行为测试常用）不排期，避免留下一个永不过期的定时器
+    if (delay <= 0) return;
+    const stillShowing = () =>
+      canvasVisible.value &&
+      !!canvasData.value &&
+      String(canvasData.value.serveUrl || "") === params.serveUrl;
+    const timer = setTimeout(async () => {
+      serveRenewalTimer = null;
+      if (!stillShowing()) return;
+      const ticket = await requestWorkspaceServeTicket({
+        path: params.path,
+        name: params.filename,
+        conversationId: options.getConversationId(),
+      });
+      if (!ticket || !stillShowing()) return;
+      canvasData.value = {
+        ...(canvasData.value as WorkspaceCanvasPayload),
+        serveUrl: ticket.entryUrl,
+        serveExpiresAt: ticket.expiresAt,
+      };
+      scheduleServeRenewal({ ...params, serveUrl: ticket.entryUrl, expiresAt: ticket.expiresAt });
+    }, delay);
+    // node 环境（行为测试）里别让待续签的定时器把进程挂住
+    (timer as unknown as { unref?: () => void })?.unref?.();
+    serveRenewalTimer = timer;
+    serveRenewalContext = params;
+  };
 
   /**
    * 取后端错误文案。
@@ -104,8 +180,24 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
     }
   };
 
+  /** 有票据（serveUrl + 过期时间）才需要排续签；单文件 srcdoc 不需要。 */
+  const scheduleServeRenewalFor = (
+    data: WorkspaceCanvasPayload,
+    path: string,
+    filename: string,
+  ) => {
+    if (!data.serveUrl || !data.serveExpiresAt) return;
+    scheduleServeRenewal({
+      path,
+      filename,
+      serveUrl: data.serveUrl,
+      expiresAt: data.serveExpiresAt,
+    });
+  };
+
   const closeCanvas = () => {
     previewSeq += 1;
+    clearServeRenewal();
     canvasVisible.value = false;
     revokeActiveBlobUrl();
   };
@@ -127,13 +219,21 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
   };
 
   watch(canvasVisible, (visible) => {
-    if (visible) return;
+    if (visible) {
+      resumeServeRenewal();
+      return;
+    }
+    // 只停表、**不清上下文**：抽屉/浮层折叠再展开时还要靠它续签
+    clearServeRenewalTimer();
     canvasFromWorkspace.value = false;
     workspaceCanvasPreviewPath.value = null;
     revokeActiveBlobUrl();
   });
 
-  onUnmounted(revokeActiveBlobUrl);
+  onUnmounted(() => {
+    clearServeRenewal();
+    revokeActiveBlobUrl();
+  });
 
   const handleWorkspaceFilePreview = async (payload: { path: string; name: string }) => {
     if (
@@ -158,6 +258,7 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
         canvasFromWorkspace.value = true;
         workspaceCanvasPreviewPath.value = payload.path;
         canvasData.value = data as WorkspaceCanvasPayload;
+        scheduleServeRenewalFor(canvasData.value, payload.path, payload.name);
         // 工作空间侧不默认钉住：预览文件时不该把对话区占满（对话侧仍默认钉住）
         showCanvas(false);
       },
@@ -291,6 +392,16 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
             .then((response) => decodePreviewText(response.data));
           if (seq !== previewSeq) return;
           const scriptLanguage = resolveWorkspaceScriptLanguage(filename);
+          // 多文件 HTML：换目录级签名票据，让 iframe 用真实 URL 渲染。
+          // 失败只告警并回退 srcdoc —— 单文件 HTML 仍能看，不该因为一次换票失败就报错。
+          const serveTicket = isWorkspaceHtmlPreview(filename)
+            ? await requestWorkspaceServeTicket({
+                path: filePath,
+                name: filename,
+                conversationId: options.getConversationId(),
+              })
+            : null;
+          if (seq !== previewSeq) return;
           nextData = {
             type: canvasType,
             title: filename,
@@ -300,6 +411,10 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
             // 带上原文件编码：保存时要按它写回，否则 GBK 文件会被悄悄转成 UTF-8
             textEncoding: decoded.encoding,
             textDecodeLossy: decoded.lossy,
+            // 必须带上过期时间：`scheduleServeRenewalFor` 靠它排续签，漏了就 10 分钟后全 403
+            ...(serveTicket
+              ? { serveUrl: serveTicket.entryUrl, serveExpiresAt: serveTicket.expiresAt }
+              : {}),
           };
         }
         if (seq !== previewSeq) {
@@ -320,6 +435,7 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
           canvasData.value = { ...canvasData.value, sourcePath: filePath };
         }
         showCanvas();
+        if (canvasData.value) scheduleServeRenewalFor(canvasData.value, filePath, filename);
       } catch (error: any) {
         if (seq !== previewSeq) return;
         console.error("加载本地文件失败:", error);

@@ -1,0 +1,362 @@
+<!--
+  微信公众号排版 HTML — NanZi 智能体平台 v1.0.27.0
+  风格：深蓝渐变科技风（卡片式阴影、微渐变），内联 style，兼容微信图文排版
+  使用说明：
+  1. 复制下方 <section> 内全部内容，粘贴到微信公众平台编辑器「HTML」模式（或 135/秀米 等排版工具）
+  2. 封面图使用 docs/release/1.0.27/release-cover-info.md 中的提示词生成
+  3. 全文仅用内联样式，无外部资源引用
+-->
+
+<section style="box-sizing:border-box;max-width:760px;margin:0 auto;padding:0 2px;font-size:16px;color:#3f3f3f;line-height:1.8;letter-spacing:0.5px;text-align:justify;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue','PingFang SC','Hiragino Sans GB','Microsoft YaHei',Arial,sans-serif;word-break:break-word;overflow-wrap:break-word;">
+
+  <!-- 标题区 -->
+  <section style="margin:0 0 28px 0;padding:28px 18px 24px 18px;background:linear-gradient(135deg,#060c1f 0%,#0f172a 48%,#1e293b 100%);box-shadow:0 4px 24px rgba(6,182,212,0.15);border-radius:6px;text-align:left;">
+    <p style="margin:0 0 6px 0;font-size:12px;font-weight:normal;color:#38bdf8;line-height:1.4;letter-spacing:2px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">NANZI · RELEASE NOTES</p>
+    <p style="margin:0 0 10px 0;font-size:22px;font-weight:bold;color:#fafaf9;line-height:1.45;letter-spacing:0.5px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">NanZi 开源智能体平台 v1.0.27.0</p>
+    <p style="margin:0;font-size:14px;font-weight:normal;color:#cbd5e1;line-height:1.7;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">LDAP / AD 目录登录落地 · 文件分享三种形态 · 沙箱与浏览器空闲治理 · 团队空间进容器 · MCP 上下文注入</p>
+  </section>
+
+  <!-- 项目声明 -->
+  <section style="margin:0 0 22px 0;padding:0 0 18px 0;border-bottom:1px solid #e2e8f0;">
+    <p style="margin:0 0 10px 0;font-size:13px;font-weight:bold;color:#0f172a;line-height:1.5;letter-spacing:1px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">项目声明</p>
+    <p style="margin:0 0 8px 0;font-size:14px;color:#475569;line-height:1.85;text-align:justify;">
+      本项目为<strong style="color:#0f172a;">个人开源</strong>，供自由学习交流，遵循 MIT 开源协议，可自由分发与商用。
+    </p>
+    <p style="margin:0;font-size:14px;color:#475569;line-height:1.85;text-align:justify;">
+      「NanZi」取自我常用的网名「南孜」，寓「孜孜不倦」——持续学习、持续打磨生产级 AI 智能体技术栈。
+    </p>
+  </section>
+
+  <!-- 仓库链接 -->
+  <section style="margin:0 0 22px 0;padding:12px 0 12px 14px;border-left:3px solid #0284c7;background:#f0f9ff;border-radius:0 4px 4px 0;">
+    <p style="margin:0;font-size:14px;color:#0369a1;line-height:1.7;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      <strong style="color:#0c4a6e;">GitHub 仓库：</strong>
+      <a href="https://github.com/RandyChen1985/nanzi-ai-agent-platform" style="color:#0284c7;text-decoration:underline;word-break:break-all;">RandyChen1985/nanzi-ai-agent-platform</a>
+    </p>
+  </section>
+
+  <!-- 导语 -->
+  <section style="margin:0 0 24px 0;">
+    <p style="margin:0;font-size:15px;color:#1e293b;line-height:1.9;">
+      NanZi 开源智能体平台发布 <strong style="color:#0f172a;">v1.0.27.0</strong> 版本。本版的第一条主线是<strong>把「企业身份」接进来</strong>：LDAP / AD 目录登录从认证、建号、存量归位，到登录审计与同步日志，一条链路打通。第二条主线是<strong>分享的三种形态</strong>——文件分享从「只有冻结快照」变成「快照 / 实时跟随」两档可选，访客页可以裁成只剩正文的纯净页，HTML 分享开始按目录托管，<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">index.html</code> 里的 css / js 终于能加载。第三条主线是<strong>运行时资源的空闲治理</strong>：沙箱浮标第一次显示「已空闲多久 / 还剩多久」，浏览器空闲会话回收从死代码接进了应用生命周期；上一版引入的团队空间，本版以只读视图挂进容器。
+    </p>
+  </section>
+
+  <!-- 章节一：核心特性 -->
+  <section style="margin:0 0 32px 0;">
+    <p style="margin:0 0 10px 0;padding:0 0 7px 12px;border-left:4px solid #0284c7;border-bottom:1px solid #e0f2fe;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      🚀 核心特性 (Key Features)
+    </p>
+    <p style="margin:0 0 16px 0;font-size:13px;color:#64748b;line-height:1.8;">
+      十组主线改动：目录登录、文件分享、阅读排版、运行时空闲、团队挂载、MCP 注入、邮件群发、聊天链路、参数页、安全与工程。逐条修复见下一节。
+    </p>
+
+    <!-- 01 目录登录 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #0284c7;padding-left:10px;">
+        01 · LDAP / AD 目录登录：认证、建号、审计与同步
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        客户现场通常只给一个 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">ldaps://</code> 地址、一个根 OU 和一个服务账号。本版把这条链路从登录页一直打通到同步日志。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>两段 bind 认证</strong>：先用服务账号检索出用户 DN，再用用户自己的 DN 与密码 bind 一次——平台不保存目录密码，目录改密码平台立即跟随。协议与地址拆开存储，避免请求体里出现 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">ldaps://</code> 字面量被前置安全设备拦截。</li>
+        <li><strong>登录只认证、不建号</strong>：没被同步过的账号直接拒并提示联系管理员，建号只由同步负责（仅建号 / 仅更新资料 / 两者）。「离职者登不进来」与「自动禁用一次误判就全员下线」不会互相拖累。</li>
+        <li><strong>审计双日志</strong>：登录日志记录所有方式与成败，失败原因中文化，写入完全旁路；同步日志一张表同时装 LDAP 与第三方同步，<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">trigger_type</code> 记定时还是手动，保留 90 天。</li>
+        <li><strong>状态可见</strong>：参数页摘要条三态分色并给出下次运行时间；「更多 → 同步与导入」的同步项在启用且定时时直接显示周期徽章（如「每天 02:00」），桌面与移动共四处菜单同时生效。</li>
+        <li><strong>可视化过滤器向导</strong>：可勾选目录真实属性与取值，向导探测不再显示 0 人、也不会重复生成过滤器；试算支持含 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">{login}</code> 的过滤器。</li>
+        <li><strong>安全口径</strong>：空密码不 bind、<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">admin</code> 在连目录之前就被拒（AD 同名账号无法登录平台超管）、保护账号不计失败锁定、AD 停用后仍可用本地密码登录本地账号。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：登录页 LDAP 页签、参数页「登录选项」四段配置、同步日志 tab 与登录日志明细</p>
+      </section>
+    </section>
+
+    <!-- 02 文件分享 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #06b6d4;padding-left:10px;">
+        02 · 文件分享三形态：实时跟随、纯净访客页、同目录站点
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        「还在更新的报表没法分享」「分享给客户等于把账号体系一起给出去」「index.html 引用的 css 加载不出来」——三个问题对应三处改造。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>内容模式两档</strong>：<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">snapshot</code> 保持指纹冻结语义、<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">live</code> 跟随源文件最新内容，历史行默认即快照、无需回填。实时<strong>只放开内容判定</strong>，路径归属、密码、有效期、作废全部照旧。</li>
+        <li><strong>纯净访客页</strong>：品牌、分享人、文件名、大小类型、有效期、水印、下载 7 个开关由<strong>后端裁剪</strong>，隐藏项原始值根本不进响应；<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">allow_download=false</code> 时下载端点直接 403。</li>
+        <li><strong>已分享标识</strong>：工作空间行内出现「已分享 · N」胶囊，顶部 chip 打开跨目录清单抽屉，支持本目录「只看已分享」，并标出「源文件已更新 / 已不存在」。</li>
+        <li><strong>多文件 HTML 目录托管</strong>：入口页所在目录签发一次性 HMAC 票据（签名放路径段，因为相对引用会丢 query），iframe 用真实 URL 打开，相对引用交给浏览器解析；TTL 600 秒，到期前 2 分钟自动续签。</li>
+        <li><strong>分享页同目录资源</strong>：HTML 分享以目录形状渲染，同目录静态资源随相对引用加载；只对 HTML 分享开放、任何软链一律拒绝，同目录里另一条加密或已过期的分享会拦住该资源。</li>
+        <li><strong>弹窗重做</strong>：点分享若已有链接先进列表态，而不是直接甩新建表单；「更多设置」常驻底部，长表单也不会滚出可视区（高度 1190 → 575px）。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：分享弹窗四态与七项纯净设置、工作空间「已分享」胶囊、多文件 HTML 的目录预览</p>
+      </section>
+    </section>
+
+    <!-- 03 阅读排版 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #8b5cf6;padding-left:10px;">
+        03 · 阅读排版与聊天日志：十套样式、按用户聚合、真实轮次
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>十套排版预设</strong>：聊天日志与会话分享页各有一套（默认清雅 / 公文纪要 / 杂志专刊 / 极客终端等），配字号三档与三项纯净阅读偏好，偏好各自持久化、互不串味。</li>
+        <li><strong>纯净打印与导出</strong>：分享页新增导出下拉（Markdown / 复制全文 / 打印 / 带排版链接），打印只输出正文；样式严格作用域在阅读区且只对桌面与打印生效，不污染聊天页。</li>
+        <li><strong>按用户维度聚合</strong>：聊天日志新增第三视图，按 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">COALESCE(NULLIF(username,''), user_id)</code> 聚合会话数、轮次、异常与最近活跃，用户名与真实姓名同显；下钻与会话视图共用同一 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">conversation_key</code>。</li>
+        <li><strong>真实轮次</strong>：长会话详情此前只取「第一页 100 轮」且从不翻页，107 轮只能看到最近 100 轮，轮次号还是按下标编的（真实第 8~107 轮显示成 1~100）。现在按需补拉、按 id 去重、轮次号取真实编号。</li>
+        <li><strong>只读宿主的文件预览</strong>：日志页、历史弹窗、分享页、分享文件页共用同一套只读预览（PDF / Office / 图片 / HTML / CSV / 代码 / 文本），先取流再转 objectURL，避免新标签不带鉴权头。</li>
+        <li><strong>加载与移动端</strong>：分享页首屏改成与正文 1:1 的双栏骨架，异步 chunk 补 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">loadingComponent</code> 不再闪白框；移动端顶栏改 grid，排版入口<strong>刻意维持桌面专属</strong>（主题 CSS 限定桌面，放开只会得到切了没反应的假按钮）。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：十套排版微缩预览卡、聊天日志「按用户」聚合卡、分享页双栏骨架屏与移动端顶栏</p>
+      </section>
+    </section>
+
+    <!-- 04 运行时空闲 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #10b981;padding-left:10px;">
+        04 · 沙箱与浏览器：空闲可视化与回收
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>沙箱空闲快照</strong>：浮标从「运行时长 7 秒 / 空闲 30m 自动回收」升级为「已空闲多久 + 还剩多久 + 进度条」，60% 琥珀、85% 或剩余 ≤60 秒转红，并可就地「保持活跃」。</li>
+        <li><strong>回收倍数下调</strong>：会话引用倍数 2.0 → 1.2，配置 30 分钟现在生效 36 分钟（此前是 60 分钟）。倒计时归零后文案改为「约 1 分钟内回收」——回收靠定时巡检，不是秒表。</li>
+        <li><strong>浏览器空闲回收真正生效</strong>：<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">clean_idle_sessions</code> 此前是死代码（<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">app/</code> 下 0 处生产调用），空闲 Chromium 只增不减、每个约 150–300MB。现在接进生命周期，60 秒巡检一次。</li>
+        <li><strong>副行降频</strong>：默认「精简」显示（分钟进位取整，不足 60 秒才显示秒），倒计时从每秒改「每秒 / 每 30 秒」双档，气泡内可切「精简 / 仅临期 / 完整」。</li>
+        <li><strong>面板提前出现</strong>：<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">browser_open</code> 拿到会话 id 就推送面板事件，验证码页不再等 10~30 秒的视觉模型跑完才出现接管入口；同会话重复推送做幂等，不闪断重连。</li>
+        <li><strong>验证码与接管</strong>：检测补可见性、祖先透明度、尺寸与可见子帧校验；人工拖拽用 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">try/finally</code> 释放鼠标，断线补发 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">mouse.up()</code>；并补齐 UA-CH 指纹。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：沙箱浮标的空闲进度与「保持活跃」、浏览器面板空闲计时三档、验证码人工接管</p>
+      </section>
+    </section>
+
+    <!-- 05 团队挂载 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #d97706;padding-left:10px;">
+        05 · 团队空间进容器：Docker 逐前缀挂载 + K8s subPath
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        团队共享空间本身是 <strong>v1.0.26 新增的功能</strong>（目录级授权 + 向下继承、AI 读写、历史版本回滚）。本版不动授权模型本身，只让团队目录在沙箱里能像本地目录一样被命令读，并让 AI 能把工作区目录整体推进团队空间。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>只读视图</strong>：<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">/workspace/.team</code> 用容器私有 tmpfs 遮罩（不落盘、不留空目录），每个可读前缀逐条 ro bind 进去；<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">data/team</code> 总根永不挂载，上限 32 条。</li>
+        <li><strong>撤权即换台</strong>：只读挡写不挡读，所以「挂载集合变化 = 换容器」。身份令牌改为后缀 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">-t&lt;signature&gt;</code>，签名由<strong>实际挂载集合</strong>派生并与挂载同源构造；空集合不加后缀，零授权用户容器名不变。</li>
+        <li><strong>不打断任务</strong>：判定过期先摘缓存，有进行中任务走 deferred close 等任务结束再关，不打断正在跑的 Bash。</li>
+        <li><strong>成员授权要遮罩</strong>：ro 挂整根会把 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">.trash</code> / <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">.versions</code> 带进容器，一条 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">cat</code> 就能读别人删掉的文件；成员改为「tmpfs 遮罩 + 逐一级子目录 ro bind」，owner 不遮罩。</li>
+        <li><strong>K8s 侧</strong>：共享 PVC 用 subPath 表达同一套挂载，<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">team-view</code> emptyDir 遮罩并限 4Mi；启动失败按「用户 + 签名」熔断 10 分钟，避免每个请求都撞一次坏卷。</li>
+        <li><strong>口径修正</strong>：<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">copy_to_team_space</code> 与提示词改用真实常量 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">/workspace/.team</code>，不再出现「照清单传 403、照描述传 404」的错路径。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：沙箱终端里 <code style="font-size:12px;">grep</code> 团队目录、写入报 Read-only、授权变更后的容器名后缀</p>
+      </section>
+    </section>
+
+    <!-- 06 MCP 上下文 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #0284c7;padding-left:10px;">
+        06 · MCP 上下文属性注入：工具参数与出站 Header
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>参数注入</strong>：工具参数新增「上下文属性」档（独立存列、与凭据严格互斥），声明过的参数从模型可见 Schema 中移除，运行时按当前登录用户自动取值并强转类型——操作人、邮箱、工号、部门不再靠模型猜 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">&lt;USER_PROFILE&gt;</code>。</li>
+        <li><strong>出站 Header 注入</strong>：「其他 Header」同样支持 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">{user.xxx}</code>，会话池按展开值指纹分组，此类会话单独用 120 秒空闲阈值（无迁移，复用既有列）。</li>
+        <li><strong>失败口径</strong>：取不到值跳过该参数 / 该 Header 并告警，不发空串、也不把占位符原文发出去；非 ASCII 只做 percent-encoding，对接方需自行 URL-decode。</li>
+        <li><strong>前端</strong>：结构化上下文属性选择器（方案 A），参数设置页拆「单值配置 / 多值凭据」两 tab，参数芯片三色区分「模型填写 / 固定凭据 / 上下文注入」。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：上下文属性选择器、参数芯片三色、MCP Header 注入配置</p>
+      </section>
+    </section>
+
+    <!-- 07 邮件群发 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #06b6d4;padding-left:10px;">
+        07 · 管理员邮件群发：逐封投递、进度、中止与熔断
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>复用站内信记录表</strong>：两种群发的「输入」同构，差异只在结果侧，用 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">channel</code> 区分；邮件侧额外落进度、失败样本与跳过人数，否则前端无法回答「发到第几封了、谁没发出去」。</li>
+        <li><strong>跳过不是失败</strong>：没填邮箱的用户计入「跳过」，三个数（命中 / 可发 / 跳过）在预览、二次确认、进度与历史四处同显，恒有「命中 = 可发 + 跳过」。</li>
+        <li><strong>可中止、可判活、可熔断</strong>：中止用条件 UPDATE（只对排队/运行中生效）；心跳每封开头刷新并按重试预算推导判死窗口；同一原因连续失败 10 封停批，计数按原因分桶。</li>
+        <li><strong>多进程互斥</strong>：MySQL 用生成列 + 唯一索引，PostgreSQL 用部分唯一索引，多副本双活也不会各自放行同一批人。</li>
+        <li><strong>向导化</strong>：四步「收件人 → 内容 → 预览与试发 → 确认发送」，站内信与邮件各自独立；试发固定发给自己（60 秒限频）、不进历史；确认页展示「收件人实际收到的样子」，原文收进折叠区；内置 8 个场景模板。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：群发四步向导、进度条与失败样本、模板选择器、正文/预览 tab</p>
+      </section>
+    </section>
+
+    <!-- 08 聊天链路 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #8b5cf6;padding-left:10px;">
+        08 · 聊天与工具链路加固
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>工具结果长度可配</strong>：展示口径（原写死 500 字符）与跨轮上下文口径（原 800 / 3400 / 4000）全部入库可配，默认上调为 4000 / 8000 / 8000 / 32000；压缩摘录预算 1200 → 4000（只升级仍是初始默认值的环境，不覆盖管理员手工调过的值）。</li>
+        <li><strong>查看完整输出</strong>：结果被截断时时间线给出入口，按需请求日志并由抽屉展示（JSON 格式化、64KB 截断标注）。</li>
+        <li><strong>挂起审批两处性能问题</strong>：每轮对话开头不再全库 SCAN 清理快照（改按会话定向）；恢复入口按轮次水位作废上一轮残留审批，确认框不再串轮。</li>
+        <li><strong>恢复轮丢身份</strong>：工具确认 / 外部执行恢复时只重建了 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">AgentContext</code> 却漏了当前用户，导致 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">create_skills</code> 报「未检测到有效的用户身份」——默认逐次确认档位下必现、放行档不触发，属于「自己验证不出来」的隐藏 bug。</li>
+        <li><strong>历史回放 400 止血</strong>：上游畸形 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">tool_call arguments</code> 会让整个会话每轮必 400、不可恢复；改为在 formatter 层收敛，取不出对象退 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">{}</code>，异常兜住退回原入参。</li>
+        <li><strong>执行链路移动端</strong>：全屏双行头部、<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">break-all</code>、按摘要折叠、三种关闭兜底，修掉 375px 下关闭按钮被推出视口、抽屉关不掉。</li>
+        <li><strong>编码场景守则</strong>：平台提示词按 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">{Bash, Write, Edit}</code> 条件注入——先读后改、最小改动、多文件先列计划、改完必须真验证、交付说清改了哪些文件；只读工具不触发，不为改不了文件的场景付 token。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：「查看完整输出」抽屉、工具结果配置项、执行链路移动端双行头部</p>
+      </section>
+    </section>
+
+    <!-- 09 参数页 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #10b981;padding-left:10px;">
+        09 · 参数配置页分区化重做
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>三层结构</strong>：从「一列平铺的键值对」改为「领域分组 → 分区卡片 → 行」，131 个参数键有了中文名、默认值、影响面说明与 42 个分区归属；行内保留键名小字，长说明行内展开。</li>
+        <li><strong>依赖不再消失</strong>：依赖未满足的配置项改为占位条 + 整组汇总，并说明「依赖什么、为什么不可用」，不再整片消失、也搜不到。</li>
+        <li><strong>审阅改动</strong>：新增改动抽屉，逐项列出「原值 → 新值」并支持单项撤销；左栏可筛「未保存 / 非默认值」。</li>
+        <li><strong>不再写出环境不支持的值</strong>：「一键开启」不会再往库里写当前环境不支持的 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">sandbox_policy</code>；库内分类落后于代码时按 schema 归位。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：分组左栏与分区卡片、依赖占位条、改动审阅抽屉</p>
+      </section>
+    </section>
+
+    <!-- 10 安全与工程 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #dc2626;padding-left:10px;">
+        10 · 安全修复与工程门禁
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>分享 ID 大小写敏感（MySQL 专属迁移）</strong>：<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">share_id</code> 是随机串，但 MySQL 默认排序规则不区分大小写——用错误大小写也能拿到别人的分享；更严重的是解锁限流 key 按传入字符串计数，<strong>轮换大小写就能绕过密码爆破限流</strong>。改为 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">utf8mb4_bin</code> 并加应用层逐字符比对。</li>
+        <li><strong>多文件托管链路</strong>：票据绑定被签目录的<strong>物理真实路径</strong>（否则把目录换成软链即可读 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">data/</code> 下任意文件）；新增 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">safe_file_response</code> 走「O_NOFOLLOW 打开 → 按 fd 反查真实路径 → 只从该 fd 下发」，堵住「校验用路径、打开还用路径」的竞态，并给 SVG / XML 补 CSP sandbox。</li>
+        <li><strong>审计与提示</strong>：文件流端点不再抓响应体（否则每份内容副本都进审计表）；缺列时命中白名单表返回 503 并直接指出该跑哪份迁移，不再滚成一屏 SQL 红字。</li>
+        <li><strong>真实 IP</strong>：登录日志改取真实客户端 IP，代理头信任可配置；不配的后果是 IP 全是代理地址、按 IP 的限流被跳过。</li>
+        <li><strong>部署编排</strong>：k8s ConfigMap 与两份 compose 补齐必要注入（上传上限、浏览器来源、调度开关等），修正 README 里「SSO / Jira 在系统配置页维护」的错误指引。</li>
+        <li><strong>工程门禁</strong>：清理 13 条与新口径漂移的失败用例并补齐三处既有红灯的根因；PG 侧两处索引补 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">IF NOT EXISTS</code>；顺手清掉未用导入。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：缺列时的 503 迁移提示、越权访问的拦截提示、CI 门禁通过记录</p>
+      </section>
+    </section>
+  </section>
+
+  <!-- 章节二：问题修复 -->
+  <section style="margin:0 0 32px 0;">
+    <p style="margin:0 0 12px 0;padding:0 0 7px 12px;border-left:4px solid #dc2626;border-bottom:1px solid #fee2e2;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      🐛 问题修复 (Bug Fixes)
+    </p>
+    <ul style="margin:0 0 14px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+      <li><strong>登录、同步与审计</strong>：手动同步抛 NameError、<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">ldaps://</code> 被前置设备拦截、同步覆盖管理员手写备注、映射取不到登录名时静默、bind 断连误报成配置错误、登录日志脏值、第三方同步关闭态置灰点不动。</li>
+      <li><strong>分享与画布</strong>：分享页窄屏顶栏逐字竖排、「更多」菜单被顶栏裁掉、隐藏有效期把 7 天说成永久有效、隐藏元信息导致预览白屏、已分享清单分不清哪条生效、CSV 源码编辑回填格式化视图，以及多文件托管的 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">%00</code> 500 / GBK 硬写 utf-8 / <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">exp == now</code> 放行 / 保存后不刷新。</li>
+      <li><strong>工作空间与团队空间</strong>：两个空间同时高亮（选中态改路径判定）、行内看不出「谁的地盘」、徽标过显、GBK 文件乱码并写坏原文件、BOM 表头多不可见字符、抽屉双击无反应、行菜单像两个产品、目录复制软链外带与保留名绕过。</li>
+      <li><strong>沙箱、浏览器与工具</strong>：倒计时归零仍显示还剩 0 分钟、空闲副行每秒跳动、截图面板迟迟不出现、验证码验证后假失败、<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">create_skills</code> 报无有效身份、<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">copy_to_team_space</code> 掉进兜底分组、<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">browser_open</code> 重连闪断。</li>
+      <li><strong>聊天与聊天日志</strong>：长会话只显示 100 轮、日志页打不开 AI 产物文件、历史正文混入服务器绝对路径、「按用户」排序下拉文字被裁、历史回放 400、执行链路抽屉移动端关不掉。</li>
+      <li><strong>参数配置、概览与部署</strong>：参数页依赖项整片消失、概览「全部」跳到需要权限的调试页、群发历史加载失败（<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">progress_at</code> 误入已发布迁移）、群发心跳误判死、中止覆盖终态、PG 按用户聚合报 GroupingError。</li>
+      <li><strong>前端与交互</strong>：工作空间整页白屏（setup 期 TDZ）、知识库占位污染全局深色选择器、用户管理顶栏杂乱、概览与知识库移动端首屏被三块占掉三分之一。</li>
+    </ul>
+  </section>
+
+  <!-- 章节三：数据库迁移清单 -->
+  <section style="margin:0 0 32px 0;">
+    <p style="margin:0 0 12px 0;padding:0 0 7px 12px;border-left:4px solid #0284c7;border-bottom:1px solid #e0f2fe;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      🗄️ 数据库迁移清单
+    </p>
+    <p style="margin:0 0 12px 0;font-size:13.5px;color:#475569;line-height:1.8;">
+      本版新增 <strong>7 组</strong>迁移（6 组 MySQL 与 PostgreSQL 一一对应，1 组为 MySQL 专属排序规则修复），按版本号顺序执行即可。
+    </p>
+    <section style="margin:0 0 12px 0;overflow-x:auto;">
+      <table style="width:100%;min-width:660px;table-layout:fixed;border-collapse:collapse;font-size:13px;line-height:1.7;color:#334155;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <thead>
+          <tr style="background:#0f172a;">
+            <th style="width:86px;padding:10px 8px;text-align:left;color:#f8fafc;font-weight:bold;border:1px solid #1e293b;">版本号</th>
+            <th style="padding:10px 8px;text-align:left;color:#f8fafc;font-weight:bold;border:1px solid #1e293b;">变更内容</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr style="background:#f8fafc;">
+            <td style="padding:10px 8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V228</code> / <code style="font-size:12px;color:#0c4a6e;">V127</code></td>
+            <td style="padding:10px 8px;border:1px solid #e2e8f0;">工具结果长度四项配置入库（展示 / 单条 / 清单 / 整轮），压缩摘录预算 1200 → 4000（只升级仍为默认值 1200 的环境）</td>
+          </tr>
+          <tr>
+            <td style="padding:10px 8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#dc2626;">V229</code></td>
+            <td style="padding:10px 8px;border:1px solid #e2e8f0;">分享 <code style="font-size:12px;">share_id</code> 改为大小写敏感排序规则（MySQL 专属），修错误大小写命中他人分享与密码爆破限流绕过</td>
+          </tr>
+          <tr style="background:#f8fafc;">
+            <td style="padding:10px 8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V230</code> / <code style="font-size:12px;color:#0c4a6e;">V128</code></td>
+            <td style="padding:10px 8px;border:1px solid #e2e8f0;">群发记录表支持邮件群发：通道、进度、失败样本、跳过人数等列与索引，另加两个节奏配置键</td>
+          </tr>
+          <tr>
+            <td style="padding:10px 8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V231</code> / <code style="font-size:12px;color:#0c4a6e;">V129</code></td>
+            <td style="padding:10px 8px;border:1px solid #e2e8f0;">MCP 工具缓存新增 <code style="font-size:12px;">context_params</code>（参数名 → 上下文属性映射，与凭据参数严格互斥）</td>
+          </tr>
+          <tr style="background:#f8fafc;">
+            <td style="padding:10px 8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V232</code> / <code style="font-size:12px;color:#0c4a6e;">V130</code></td>
+            <td style="padding:10px 8px;border:1px solid #e2e8f0;">LDAP/AD 登录：账号表加 <code style="font-size:12px;">auth_source</code>、新建登录日志表、登录配置归入 <code style="font-size:12px;">login</code> 分组、新增 15 项配置</td>
+          </tr>
+          <tr>
+            <td style="padding:10px 8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V233</code> / <code style="font-size:12px;color:#0c4a6e;">V131</code></td>
+            <td style="padding:10px 8px;border:1px solid #e2e8f0;">同步日志表（LDAP 与第三方同步共用，<code style="font-size:12px;">trigger_type</code> 记定时/手动，保留 90 天）</td>
+          </tr>
+          <tr style="background:#f8fafc;">
+            <td style="padding:10px 8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V234</code> / <code style="font-size:12px;color:#0c4a6e;">V132</code></td>
+            <td style="padding:10px 8px;border:1px solid #e2e8f0;">文件分享新增 <code style="font-size:12px;">content_mode</code>（默认快照，历史行不回填）与 <code style="font-size:12px;">viewer_options</code>（访客页 7 项开关，NULL = 全部默认）</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+    <p style="margin:0;font-size:13px;color:#b45309;line-height:1.8;">
+      ⚠️ <code style="font-size:12px;background:#fffbeb;padding:1px 4px;border-radius:3px;color:#b45309;">V232</code> 只加列、建表、改配置分类，不刷历史数据：存量账号的 <code style="font-size:12px;background:#fffbeb;padding:1px 4px;border-radius:3px;color:#b45309;">auth_source</code> 一律为 <code style="font-size:12px;background:#fffbeb;padding:1px 4px;border-radius:3px;color:#b45309;">local</code>，由「同步归位」后续改写。
+    </p>
+  </section>
+
+  <!-- 章节四：升级指南 -->
+  <section style="margin:0 0 24px 0;">
+    <p style="margin:0 0 12px 0;padding:0 0 7px 12px;border-left:4px solid #10b981;border-bottom:1px solid #d1fae5;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      📖 平滑升级指南
+    </p>
+    <p style="margin:0 0 12px 0;font-size:13.5px;color:#475569;line-height:1.8;">
+      需要<strong>先执行迁移再启动服务</strong>；本版新增依赖 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">ldap3</code>（源码部署由 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">./dev.sh</code> 自动同步）。
+    </p>
+    <p style="margin:0 0 12px 0;font-size:13.5px;color:#b45309;line-height:1.8;">
+      ⚠️ LDAP 的<strong>登录开关</strong>（<code style="font-size:12px;background:#fffbeb;padding:1px 4px;border-radius:3px;color:#b45309;">ldap_enabled</code>）与<strong>同步开关</strong>（<code style="font-size:12px;background:#fffbeb;padding:1px 4px;border-radius:3px;color:#b45309;">ldap_sync_enabled</code>）默认都是关闭的，两个都开才会跑定时同步。
+    </p>
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">方式一：源码拉取升级（开发与虚机部署）</p>
+    <pre style="margin:0 0 16px 0;padding:14px;background:#0f172a;color:#e2e8f0;border-radius:6px;font-size:12px;line-height:1.85;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"><code>git fetch origin &amp;&amp; git checkout main &amp;&amp; git pull origin main
+bash db-prod/apply-sql.sh        # PostgreSQL: bash db-prod-pg/apply-sql.sh
+./dev.sh                        # 自动按 requirements.txt 同步依赖</code></pre>
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">方式二：Docker 容器化升级（生产环境推荐）</p>
+    <pre style="margin:0 0 16px 0;padding:14px;background:#0f172a;color:#e2e8f0;border-radius:6px;font-size:12px;line-height:1.85;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"><code>bash db-prod/apply-sql.sh
+docker load -i nanzi-ai-agent_1.0.27.0_linux-amd64_*.tar
+docker load -i nanzi-ai-agent_1.0.27.0_linux-arm64_*.tar
+./start-nanzi-ai-agent.sh</code></pre>
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">方式三：升级后自检</p>
+    <ul style="margin:0 0 0 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.85;">
+      <li>参数配置 → 登录选项：测试 LDAP 连接、跑一次同步，再用真实域账号登录一次</li>
+      <li>用户管理 → 登录日志：能查到刚才那次登录，失败原因为中文、IP 为真实客户端 IP</li>
+      <li>分享一个持续更新的文件并选「实时跟随」，改写源文件后刷新访客页，确认内容已变</li>
+      <li>分享一个含 css / js 的 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">index.html</code>，确认样式与脚本正常加载、画布也是目录预览</li>
+      <li>发一条 bash 命令，确认沙箱浮标显示「已空闲 / 还剩」并可点「保持活跃」</li>
+      <li>打开聊天日志，切「按用户」并切一套排版，确认打印只输出正文</li>
+    </ul>
+  </section>
+
+<!-- 结尾 -->
+  <section style="margin:0;padding:18px 16px;background:linear-gradient(135deg,#0f172a 0%,#1e293b 100%);border-radius:6px;text-align:center;">
+    <p style="margin:0 0 10px 0;font-size:13px;font-weight:normal;color:#38bdf8;line-height:1.4;letter-spacing:2px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">THANK YOU</p>
+    <p style="margin:0 0 10px 0;font-size:14px;color:#e2e8f0;line-height:1.9;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      感谢本版中反馈问题、参与讨论的朋友，你的截图和复现步骤让这些缺陷被真正修掉。<br />
+      使用中遇到问题或有想法，欢迎在仓库提 Issue 或 PR。
+    </p>
+    <p style="margin:0;font-size:12px;color:#94a3b8;line-height:1.7;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      NanZi AI Agent Platform · v1.0.27.0 · MIT License
+    </p>
+  </section>
+
+</section>

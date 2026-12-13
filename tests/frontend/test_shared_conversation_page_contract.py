@@ -290,7 +290,8 @@ def test_owner_bypasses_password_and_print_forces_full_header():
     """分享人本人带登录态应跳过密码页；打印时同时用 CSS 强制展开头部避免异步竞态。"""
     source = _page()
     assert "meta.value.is_owner" in source
-    assert ".hd-full {" in source or ".hd-full" in source
+    # 展开态拆成「品牌行 / 标题 / chips」三块（顶栏改 grid 修窄屏挤压），打印时逐个强制显示
+    assert ".hd-brand," in source and ".hd-title," in source and ".hd-chips {" in source
     assert "await nextTick()" in source
     # 悬浮胶囊容器必须 align-items: flex-start，防止 height:0 的 flex 拉伸把按钮压扁
     pill_wrap_block = source.split(".toc-pill-wrap {")[1].split("}")[0]

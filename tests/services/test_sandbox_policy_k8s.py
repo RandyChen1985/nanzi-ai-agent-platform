@@ -1664,3 +1664,541 @@ async def test_k8s_workspace_stop_deletes_pods_missing_from_cache(monkeypatch):
     assert deleted, "缓存里没有的 Pod 也必须真的删掉"
     assert scanned and scanned[0][1], "必须按用户标识的模式做标签反查"
     assert "alice" in scanned[0][1][0], "反查模式要限定到当前用户"
+
+
+# ---------------------------------------------------------------------------
+# Task 3：团队空间只读视图挂进沙箱 Pod（emptyDir 遮罩 + 逐前缀 ro subPath）
+# ---------------------------------------------------------------------------
+
+#: 团队挂载的容器内根，与 ``team_mounts.TEAM_MOUNT_CONTAINER_ROOT`` 同值。
+TEAM_CONTAINER_ROOT = "/workspace/.team"
+
+
+def _build_team_adapter(base_cls, **kwargs):
+    from app.services.ai.runtime.agentscope.k8s_workspace import (
+        build_k8s_workspace_with_nanzi_adapter,
+    )
+
+    return build_k8s_workspace_with_nanzi_adapter(base_cls, **kwargs)
+
+
+class _PodCapturingBase:
+    """最小可用的 K8sWorkspace 替身：只提供 `_create_pod` 需要的属性。"""
+
+    def __init__(self, **kwargs):
+        self._pod_name = "test-pod"
+        self._namespace = "nanzi-ai-agent"
+        self._image = "python:3.11-slim"
+        self._image_pull_policy = "IfNotPresent"
+        self.gateway_port = 5600
+        self.env = {}
+        self._resources = kwargs.get("resources")
+        self._node_selector = None
+        self._tolerations = None
+        self._service_account = None
+        self._image_pull_secrets = None
+        self._delete_pvc_on_close = True
+        self.workspace_id = "test-ws-id"
+        self._v1 = MagicMock()
+        self.created: list = []
+
+        async def _create(ns, pod):
+            self.created.append((ns, pod))
+
+        self._v1.create_namespaced_pod = _create
+
+    async def _ensure_pvc(self):
+        pass
+
+    async def _create_pod(self):
+        pass
+
+    async def _teardown_backend(self):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_nanzi_k8s_adapter_mounts_team_dirs_readonly(tmp_path):
+    """团队只读视图：一条 emptyDir 遮罩 `/workspace/.team` + 每个前缀一条 ro subPath。"""
+    import app.services.ai.runtime.agentscope.k8s_workspace as k8s_ws_mod
+
+    original = k8s_ws_mod._ensure_local_team_subpaths
+
+    def _noop(subpaths):
+        # 预创建另有专门用例覆盖，这里只断言被调用、且传的是 PVC 相对路径
+        _noop.seen = list(subpaths)
+
+    _noop.seen = []
+    k8s_ws_mod._ensure_local_team_subpaths = _noop
+    try:
+        ws = _build_team_adapter(
+            _PodCapturingBase,
+            existing_pvc="shared-pvc",
+            sandbox_user_key="u_team",
+            public_docs_mounted=True,
+            local_data_root=str(tmp_path),
+            team_mount_specs=[
+                ("team/alpha", TEAM_CONTAINER_ROOT + "/sp-1"),
+                ("team/alpha/docs", TEAM_CONTAINER_ROOT + "/sp-2/docs"),
+            ],
+            team_mount_identity="abcdef123456",
+        )
+        await ws._create_pod()
+    finally:
+        k8s_ws_mod._ensure_local_team_subpaths = original
+
+    assert _noop.seen == ["team/alpha", "team/alpha/docs"]
+
+    _ns, pod = ws.created[0]
+    container = pod.spec.containers[0]
+    mounts = container.volume_mounts
+
+    mask = next(m for m in mounts if m.mount_path == TEAM_CONTAINER_ROOT)
+    assert mask.sub_path in (None, "")
+    assert not mask.read_only
+
+    team_mounts = [m for m in mounts if m.mount_path.startswith(TEAM_CONTAINER_ROOT + "/")]
+    assert sorted((m.sub_path, m.mount_path) for m in team_mounts) == [
+        ("team/alpha", "/workspace/.team/sp-1"),
+        ("team/alpha/docs", "/workspace/.team/sp-2/docs"),
+    ]
+    assert all(m.read_only for m in team_mounts)
+    assert all(m.name == "shared-data" for m in team_mounts)
+
+    # emptyDir 遮罩必须存在：否则挂载点目录会写进用户工作区（PVC 上留空壳）
+    volume_names = {v.name: v for v in pod.spec.volumes}
+    assert "team-view" in volume_names
+    assert volume_names["team-view"].empty_dir is not None
+    # 遮罩根对容器来说是**可写**的（子挂载才是 ro）：必须设上限，否则一条 dd 就能
+    # 写满节点 ephemeral storage，同节点其它 Pod 吃 DiskPressure（与 Docker 的
+    # tmpfs size=4m 对齐）。
+    assert volume_names["team-view"].empty_dir.size_limit == "4Mi"
+
+    # 团队签名进 Pod 标签：排查时一眼看出这台挂的是哪套目录
+    assert pod.metadata.labels["nanzi.ai/team-mount-hash"] == "abcdef123456"
+
+
+@pytest.mark.asyncio
+async def test_nanzi_k8s_adapter_without_team_specs_keeps_history_shape(tmp_path):
+    """零团队挂载时 Pod 形态与改造前一致：不加 emptyDir、不加团队标签。"""
+    ws = _build_team_adapter(
+        _PodCapturingBase,
+        existing_pvc="shared-pvc",
+        sandbox_user_key="u_none",
+        public_docs_mounted=True,
+        local_data_root=str(tmp_path),
+    )
+    await ws._create_pod()
+    _ns, pod = ws.created[0]
+    assert all(v.name != "team-view" for v in pod.spec.volumes)
+    assert "nanzi.ai/team-mount-hash" not in pod.metadata.labels
+    assert not any(
+        m.mount_path.startswith(TEAM_CONTAINER_ROOT)
+        for m in pod.spec.containers[0].volume_mounts
+    )
+
+
+@pytest.mark.asyncio
+async def test_ensure_local_team_subpaths_creates_dirs_under_data_root(tmp_path, monkeypatch):
+    """subPath 目录必须先在 PVC 内物理存在，否则 kubelet 卡 ContainerCreating。"""
+    import app.services.ai.runtime.agentscope.k8s_workspace as k8s_ws_mod
+    from app.utils import fs_paths
+
+    monkeypatch.setattr(fs_paths, "get_data_base_dir", lambda base=None: str(tmp_path))
+
+    k8s_ws_mod._ensure_local_team_subpaths(["team/alpha", "team/alpha/docs"])
+
+    assert (tmp_path / "team" / "alpha").is_dir()
+    assert (tmp_path / "team" / "alpha" / "docs").is_dir()
+
+
+def _fake_config_value(existing_pvc: str):
+    """`_sandbox_config_value` 的替身：只固定 ``sandbox_k8s_existing_pvc``，其余走默认值。"""
+
+    async def _get(key, default, overrides=None):
+        if key == "sandbox_k8s_existing_pvc":
+            return existing_pvc
+        return default
+
+    return _get
+
+
+@pytest.mark.asyncio
+async def test_policy_k8s_passes_team_plan_to_adapter(monkeypatch, tmp_path):
+    """接线契约：团队计划必须一路传到 adapter（规格 + 签名），并回挂到 workspace 上。"""
+    import app.services.ai.runtime.agentscope.k8s_workspace as k8s_ws_mod
+    import app.services.ai.runtime.agentscope.workspace as ws_mod
+    from app.services.ai.runtime.agentscope import team_mounts as tm
+
+    seen: dict = {}
+
+    class FakeK8sWorkspace:
+        async def initialize(self):
+            return None
+
+    def fake_build(base_cls, **kwargs):
+        seen["adapter_kwargs"] = kwargs
+        fake = FakeK8sWorkspace()
+        seen["workspace"] = fake
+        return fake
+
+    monkeypatch.setattr(
+        k8s_ws_mod, "build_k8s_workspace_with_nanzi_adapter", fake_build
+    )
+    # `_policy_k8s_workspace` 在函数体内 `from ... import` 取这几个名字，
+    # 所以必须打在 k8s_workspace 模块属性上，打在 workspace 模块上无效。
+    monkeypatch.setattr(
+        k8s_ws_mod, "ensure_k8s_public_data_subdirs", lambda: str(tmp_path)
+    )
+    monkeypatch.setattr(
+        k8s_ws_mod,
+        "resolve_shared_pvc",
+        AsyncMock(return_value={"pvc": "shared-pvc", "source": "configured"}),
+    )
+    monkeypatch.setattr(ws_mod, "_sandbox_config_value", _fake_config_value("shared-pvc"))
+    monkeypatch.setattr(ws_mod, "apply_sandbox_gateway_timeout", AsyncMock())
+
+    team_root = tmp_path / "team"
+    (team_root / "alpha").mkdir(parents=True)
+    monkeypatch.setattr(
+        "app.utils.fs_access.get_team_root", lambda base=None: str(team_root)
+    )
+
+    plan = tm.TeamMountPlan.from_entries([tm.TeamMountEntry("sp-1", "alpha", "")])
+    await ws_mod._policy_k8s_workspace(
+        [],
+        None,
+        sandbox_user_key="u_team",
+        workspace_id="u_team-abcdef123456-tdeadbeef0000",
+        workspace_root=str(tmp_path),
+        team_mounts=plan,
+    )
+
+    kwargs = seen["adapter_kwargs"]
+    assert kwargs["team_mount_specs"] == [("team/alpha", "/workspace/.team/sp-1")]
+    assert kwargs["team_mount_identity"] == plan.signature
+    # 计划回挂到对象上：文件工具映射靠它把 /workspace/.team/... 翻回磁盘路径
+    assert seen["workspace"]._platform_sandbox_team_mount_plan == plan
+
+
+def _isolate_k8s_workspace_registries(monkeypatch, ws_mod):
+    """把取用链路用到的模块级字典全换成新实例，避免用例之间互相污染。
+
+    ``_acquire_k8s_workspace`` 除了读缓存/锁/探测时间，还会写引用计数与最后使用
+    时间；漏替换会让「上一个用例创建的 Pod」留在注册表里影响下一个用例。
+    """
+    monkeypatch.setattr(ws_mod, "_k8s_workspace_cache", {})
+    monkeypatch.setattr(ws_mod, "_k8s_workspace_locks", {})
+    monkeypatch.setattr(ws_mod, "_k8s_workspace_verified_at", {})
+    monkeypatch.setattr(ws_mod, "_k8s_workspace_refcounts", {})
+    monkeypatch.setattr(ws_mod, "_k8s_workspace_last_used", {})
+
+
+@pytest.mark.asyncio
+async def test_acquire_k8s_downgrades_team_plan_on_isolated_pvc(monkeypatch, tmp_path):
+    """独立空卷下必须**在算身份令牌前**降级：否则 Pod 名带签名、实际没有挂载。"""
+    import app.services.ai.runtime.agentscope.workspace as ws_mod
+    from app.services.ai.runtime.agentscope import team_mounts as tm
+
+    monkeypatch.setattr(
+        ws_mod, "_k8s_shared_pvc_available_for_team", AsyncMock(return_value=False)
+    )
+    seen: dict = {}
+
+    async def _fake_policy(skill_paths, **kwargs):
+        seen.update(kwargs)
+        ws = MagicMock()
+        ws.is_alive = True
+        return ws
+
+    monkeypatch.setattr(ws_mod, "_policy_k8s_workspace", _fake_policy)
+    _isolate_k8s_workspace_registries(monkeypatch, ws_mod)
+
+    plan = tm.TeamMountPlan.from_entries([tm.TeamMountEntry("sp-1", "alpha", "")])
+    _ws, cache_key = await ws_mod._acquire_k8s_workspace(
+        root=str(tmp_path), user_key="u_iso", skill_paths=[], team_mounts=plan
+    )
+
+    assert seen["team_mounts"] == tm.EMPTY_TEAM_MOUNT_PLAN
+    assert "-t" not in str(seen["workspace_id"])
+    # 缓存键也必须已经是降级后的：若先在原计划上算键、之后再降级，
+    # 这里会残留 ``-t<hash>``，Pod 名带签名而实际零挂载。
+    assert "-t" not in cache_key
+
+
+@pytest.mark.asyncio
+async def test_acquire_k8s_keeps_team_plan_with_shared_pvc(monkeypatch, tmp_path):
+    """共享 PVC 可用时令牌带 ``-t<hash>``，且计划原样下传。"""
+    import app.services.ai.runtime.agentscope.workspace as ws_mod
+    from app.services.ai.runtime.agentscope import team_mounts as tm
+
+    monkeypatch.setattr(
+        ws_mod, "_k8s_shared_pvc_available_for_team", AsyncMock(return_value=True)
+    )
+    seen: dict = {}
+
+    async def _fake_policy(skill_paths, **kwargs):
+        seen.update(kwargs)
+        ws = MagicMock()
+        ws.is_alive = True
+        return ws
+
+    monkeypatch.setattr(ws_mod, "_policy_k8s_workspace", _fake_policy)
+    _isolate_k8s_workspace_registries(monkeypatch, ws_mod)
+
+    plan = tm.TeamMountPlan.from_entries([tm.TeamMountEntry("sp-1", "alpha", "")])
+    await ws_mod._acquire_k8s_workspace(
+        root=str(tmp_path), user_key="u_shared", skill_paths=[], team_mounts=plan
+    )
+
+    assert seen["team_mounts"] == plan
+    assert str(seen["workspace_id"]).endswith(f"-t{plan.signature}")
+
+
+@pytest.mark.asyncio
+async def test_k8s_shared_pvc_available_for_team_fails_closed_on_error(
+    monkeypatch, caplog
+):
+    """判定失败必须 fail-closed 到「不可用」（WARN），绝不抛异常拖垮沙箱创建。"""
+    import app.services.ai.runtime.agentscope.k8s_workspace as k8s_ws_mod
+    import app.services.ai.runtime.agentscope.workspace as ws_mod
+
+    monkeypatch.setattr(ws_mod, "_sandbox_config_value", _fake_config_value(""))
+    monkeypatch.setattr(ws_mod, "_K8S_TEAM_MOUNTS_CAPABILITY", None)
+    monkeypatch.setattr(
+        k8s_ws_mod,
+        "resolve_shared_pvc",
+        AsyncMock(side_effect=RuntimeError("集群不可达")),
+    )
+
+    with caplog.at_level("WARNING"):
+        available = await ws_mod._k8s_shared_pvc_available_for_team()
+
+    assert available is False
+    assert any("共享数据卷" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_k8s_shared_pvc_available_for_team_reads_config(monkeypatch):
+    """显式共享卷 → True；显式独立空卷 → False（团队目录的唯一可挂源判定）。"""
+    import app.services.ai.runtime.agentscope.workspace as ws_mod
+
+    monkeypatch.setattr(ws_mod, "_K8S_TEAM_MOUNTS_CAPABILITY", None)
+    monkeypatch.setattr(
+        ws_mod, "_sandbox_config_value", _fake_config_value("shared-data-pvc")
+    )
+    assert await ws_mod._k8s_shared_pvc_available_for_team() is True
+
+    monkeypatch.setattr(ws_mod, "_sandbox_config_value", _fake_config_value("none"))
+    assert await ws_mod._k8s_shared_pvc_available_for_team() is False
+
+
+def test_sanitize_team_mount_specs_rejects_dangerous_entries():
+    """Pod spec 前的最后一道护栏：总根 / 跨租户 / ``..`` / 挂到团队根一律丢弃。
+
+    当前唯一生产者是 `pvc_subpath_for()`，所以这些输入今天到不了这里；但 adapter 是
+    可被其它调用方复用的工厂，一旦有人直接构造 specs，这里就是唯一能拦住
+    「把 data/team 总根挂进容器」或「跨租户 subPath」的地方（规格 §2 不变量 3）。
+    """
+    from app.services.ai.runtime.agentscope.k8s_workspace import (
+        build_k8s_workspace_with_nanzi_adapter,
+    )
+
+    class _Base:
+        def __init__(self, **kwargs):
+            self.workspace_id = "test-ws-id"
+            self._v1 = MagicMock()
+
+    ws = build_k8s_workspace_with_nanzi_adapter(
+        _Base,
+        existing_pvc="shared-pvc",
+        sandbox_user_key="u",
+        team_mount_specs=[
+            ("team", "/workspace/.team/sp-1"),                      # 团队总根
+            ("agent_workspaces/other", "/workspace/.team/sp-2"),    # 跨租户
+            ("team/alpha/../beta", "/workspace/.team/sp-3"),        # ..
+            ("/team/alpha", "/workspace/.team"),                    # 挂到团队根（顶掉遮罩）
+            ("team/alpha", "/workspace/.team/sp-4"),                # 合法
+        ],
+    )
+    assert ws._nanzi_team_mount_specs == [("team/alpha", "/workspace/.team/sp-4")]
+
+
+@pytest.mark.asyncio
+async def test_k8s_team_mount_circuit_breaker_skips_team_on_acquire(monkeypatch, tmp_path):
+    """该用户这套签名挂不上时熔断：取用侧直接降级，Pod 名不带 ``-t``。
+
+    subPath 缺失会让 Pod 卡 ContainerCreating 直到超时；签名不变就会每次撞同一台
+    起不来的 Pod，该用户的 Bash 永远不可用。熔断期内先用无团队的沙箱。
+    """
+    import app.services.ai.runtime.agentscope.workspace as ws_mod
+    from app.services.ai.runtime.agentscope import team_mounts as tm
+
+    _isolate_k8s_workspace_registries(monkeypatch, ws_mod)
+    monkeypatch.setattr(
+        ws_mod, "_k8s_shared_pvc_available_for_team", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(ws_mod, "_K8S_TEAM_MOUNT_FAILURES", {})
+    seen: dict = {}
+
+    async def _fake_policy(skill_paths, **kwargs):
+        seen.update(kwargs)
+        fake = MagicMock()
+        fake.is_alive = True
+        return fake
+
+    monkeypatch.setattr(ws_mod, "_policy_k8s_workspace", _fake_policy)
+
+    plan = tm.TeamMountPlan.from_entries([tm.TeamMountEntry("sp-1", "alpha", "")])
+    ws_mod._mark_k8s_team_mount_failure("u_break", plan.signature)
+
+    await ws_mod._acquire_k8s_workspace(
+        root=str(tmp_path), user_key="u_break", skill_paths=[], team_mounts=plan
+    )
+
+    assert seen["team_mounts"] == tm.EMPTY_TEAM_MOUNT_PLAN
+    assert "-t" not in str(seen["workspace_id"])
+
+    # 熔断只针对这个用户：另一个用户仍然照常挂载
+    await ws_mod._acquire_k8s_workspace(
+        root=str(tmp_path), user_key="u_ok", skill_paths=[], team_mounts=plan
+    )
+    assert seen["team_mounts"] == plan
+    assert str(seen["workspace_id"]).endswith(f"-t{plan.signature}")
+
+
+@pytest.mark.asyncio
+async def test_acquire_k8s_retries_without_team_on_degraded(monkeypatch, tmp_path):
+    """团队挂载降级必须由**拥有 cache_key 的一方**重试，键与 Pod 名一起去签名。
+
+    否则会出现「缓存键带签名、Pod 名不带（或反之）」的错配：前者在熔断到期后
+    会稳定复用一台零挂载的幽灵 Pod，后者会让空闲回收按同名误删别的沙箱。
+    """
+    import app.services.ai.runtime.agentscope.workspace as ws_mod
+    from app.services.ai.runtime.agentscope import team_mounts as tm
+
+    _isolate_k8s_workspace_registries(monkeypatch, ws_mod)
+    monkeypatch.setattr(
+        ws_mod, "_k8s_shared_pvc_available_for_team", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(ws_mod, "_K8S_TEAM_MOUNT_FAILURES", {})
+
+    plan = tm.TeamMountPlan.from_entries([tm.TeamMountEntry("sp-1", "alpha", "")])
+    calls: list = []
+
+    async def _fake_policy(skill_paths, **kwargs):
+        team_mounts = kwargs.get("team_mounts")
+        calls.append(team_mounts)
+        if team_mounts is not None and not team_mounts.is_empty:
+            raise ws_mod.K8sTeamMountDegraded("subPath 挂不上", signature=plan.signature)
+        fake = MagicMock()
+        fake.is_alive = True
+        return fake
+
+    monkeypatch.setattr(ws_mod, "_policy_k8s_workspace", _fake_policy)
+
+    _ws, cache_key = await ws_mod._acquire_k8s_workspace(
+        root=str(tmp_path), user_key="u_retry", skill_paths=[], team_mounts=plan
+    )
+
+    assert len(calls) == 2
+    assert calls[1] == tm.EMPTY_TEAM_MOUNT_PLAN
+    assert "-t" not in cache_key  # 重试后的键不再带团队签名
+    assert ws_mod._k8s_team_mount_failure_active("u_retry", plan.signature)
+
+
+@pytest.mark.asyncio
+async def test_detect_platform_pvc_caches_only_conclusive_results(monkeypatch):
+    """探测失败不能与「确实没有 PVC」混为一谈（一次抖动会被缓存 300s）。"""
+    import app.services.ai.runtime.agentscope.k8s_workspace as k8s_ws_mod
+
+    # 1) 探测抛错 → 不写缓存
+    monkeypatch.setattr(k8s_ws_mod, "_platform_pvc_cache", {})
+    monkeypatch.setattr(
+        k8s_ws_mod,
+        "_read_own_pvc_claim",
+        AsyncMock(side_effect=RuntimeError("rbac 抖动")),
+    )
+    assert await k8s_ws_mod.detect_platform_data_pvc() is None
+    assert k8s_ws_mod._platform_pvc_cache == {}
+
+    # 2) 明确「平台自身没挂 PVC」→ 写缓存（稳定事实）
+    monkeypatch.setattr(k8s_ws_mod, "_platform_pvc_cache", {})
+    monkeypatch.setattr(k8s_ws_mod, "_read_own_pvc_claim", AsyncMock(return_value=None))
+    assert await k8s_ws_mod.detect_platform_data_pvc() is None
+    assert k8s_ws_mod._platform_pvc_cache
+
+    # 3) 成功 → 写缓存
+    monkeypatch.setattr(k8s_ws_mod, "_platform_pvc_cache", {})
+    monkeypatch.setattr(
+        k8s_ws_mod, "_read_own_pvc_claim", AsyncMock(return_value="pvc-ok")
+    )
+    assert await k8s_ws_mod.detect_platform_data_pvc() == "pvc-ok"
+
+    # 4) 缓存过期后探测失败 → 沿用上次成功值，而不是把结论翻成 None
+    key = next(iter(k8s_ws_mod._platform_pvc_cache))
+    ts, value = k8s_ws_mod._platform_pvc_cache[key]
+    k8s_ws_mod._platform_pvc_cache[key] = (
+        ts - k8s_ws_mod._PLATFORM_PVC_CACHE_TTL_SECONDS - 1,
+        value,
+    )
+    monkeypatch.setattr(
+        k8s_ws_mod, "_read_own_pvc_claim", AsyncMock(side_effect=RuntimeError("net"))
+    )
+    assert await k8s_ws_mod.detect_platform_data_pvc() == "pvc-ok"
+
+
+@pytest.mark.asyncio
+async def test_policy_k8s_raises_degraded_and_closes_on_team_init_failure(monkeypatch, tmp_path):
+    """带团队规格初始化失败 → 先关闭失败对象、再抛降级异常交给上层重试（不漏 Pod）。"""
+    import app.services.ai.runtime.agentscope.k8s_workspace as k8s_ws_mod
+    import app.services.ai.runtime.agentscope.workspace as ws_mod
+    from app.services.ai.runtime.agentscope import team_mounts as tm
+
+    class _FakeWs:
+        async def initialize(self):
+            raise RuntimeError("MountVolume.SetUp failed for volume shared-data")
+
+    monkeypatch.setattr(
+        k8s_ws_mod,
+        "build_k8s_workspace_with_nanzi_adapter",
+        lambda base_cls, **kwargs: _FakeWs(),
+    )
+    monkeypatch.setattr(
+        k8s_ws_mod, "ensure_k8s_public_data_subdirs", lambda: str(tmp_path)
+    )
+    monkeypatch.setattr(
+        k8s_ws_mod,
+        "resolve_shared_pvc",
+        AsyncMock(return_value={"pvc": "shared-pvc", "source": "configured"}),
+    )
+    monkeypatch.setattr(ws_mod, "_sandbox_config_value", _fake_config_value("shared-pvc"))
+
+    closed: list[str] = []
+
+    async def _fake_close(ws, *, reason):
+        closed.append(reason)
+
+    monkeypatch.setattr(ws_mod, "_close_workspace_safely", _fake_close)
+
+    team_root = tmp_path / "team"
+    (team_root / "alpha").mkdir(parents=True)
+    monkeypatch.setattr(
+        "app.utils.fs_access.get_team_root", lambda base=None: str(team_root)
+    )
+
+    plan = tm.TeamMountPlan.from_entries([tm.TeamMountEntry("sp-1", "alpha", "")])
+
+    with pytest.raises(ws_mod.K8sTeamMountDegraded) as exc_info:
+        await ws_mod._policy_k8s_workspace(
+            [],
+            None,
+            sandbox_user_key="u_fail",
+            workspace_id="u_fail-abcdef123456-t123456789abc",
+            workspace_root=str(tmp_path),
+            team_mounts=plan,
+        )
+
+    assert exc_info.value.signature == plan.signature
+    # 失败对象必须关闭：否则那条卡在 MountVolume 的 Pod 会一直留在集群里
+    assert closed

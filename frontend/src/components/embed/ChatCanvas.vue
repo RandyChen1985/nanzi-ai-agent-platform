@@ -654,6 +654,36 @@ const isHtmlContent = computed(() => {
 });
 
 /**
+ * 多文件 HTML 的目录级预览地址（由 `POST /chat/fs/serve-ticket` 换来）。
+ *
+ * 有它就走真实 URL iframe：iframe 里的 `./css/style.css`、`fetch("data/v.json")` 由浏览器
+ * 按入口页所在目录解析，服务端按扩展名给真实 MIME —— 这是 `srcdoc` 永远做不到的
+ * （base URL 是父页面，且文本预览一律 `text/plain`）。
+ *
+ * 没有它（AI 直出未落盘 / 换票失败）继续走 `srcdoc` + `src`/`href` 重写，单文件 HTML 不受影响。
+ */
+const htmlServeUrl = computed(() => {
+  if (!props.data || props.data.type !== 'html') return '';
+  return String(props.data.serveUrl || '').trim();
+});
+
+/**
+ * 目录预览的重载计数。
+ *
+ * 保存后磁盘内容变了，但签名地址没变 —— 不放一个令牌，iframe 会继续显示保存前的页面。
+ * 令牌同时用作 `:key`（**重建 iframe**，这是主要目的）与查询参数（让地址变化，
+ * 顺带绕开任何中间层缓存）。签名只覆盖路径，查询参数不影响校验。
+ * 注意别在注释里承诺「后端会回 304」：`/chat/fs/serve` 的 `Cache-Control` 是 `no-cache`，
+ * 而 Starlette 的 `FileResponse` 并不处理 `If-None-Match`。
+ */
+const serveReloadToken = ref(0);
+const serveIframeSrc = computed(() => {
+  if (!htmlServeUrl.value) return '';
+  const token = serveReloadToken.value;
+  return token > 0 ? `${htmlServeUrl.value}?v=${token}` : htmlServeUrl.value;
+});
+
+/**
  * 对话里生成的内容能不能「保存到工作区」。
  *
  * 原来只放行 code / html，于是生成的表格（csv）和图表（mermaid）连手动保存都没有，
@@ -856,6 +886,9 @@ const saveWorkspaceFile = async () => {
       textEncoding: previewTextEncoding.value,
     });
     markContentSaved(effectiveSourcePath.value, editorContent.value);
+    // 目录预览读的是磁盘上的真实文件：保存后必须重建 iframe，否则页面还是保存前那份
+    // （srcdoc 模式下 `resolvedContent` 是响应式的，切过来会漏掉这一步）。
+    if (htmlServeUrl.value) serveReloadToken.value += 1;
     // CSV 的表格视图吃的是 `parseCSV` 的解析结果，保存后不重新解析就会继续显示
     // 保存前的数据——用户切回「预览」看到旧表格，会以为没保存成功而反复保存。
     if (isCsvContent.value) parseCSV(editorContent.value);
@@ -1512,6 +1545,17 @@ const overlayBackdropClass = computed(() =>
                 </svg>
                 已保存
               </button>
+              <!-- 目录预览：同目录 css / js / json 随相对引用一起加载（srcdoc 模式下没有这个徽标） -->
+              <span
+                v-if="htmlServeUrl"
+                class="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-bold bg-sky-50 text-sky-600 dark:bg-sky-900/30 dark:text-sky-300"
+                title="目录预览：iframe 按入口页所在目录解析相对引用，同目录的 css / js / json 都能加载"
+              >
+                <svg class="w-2.5 h-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                </svg>
+                目录预览
+              </span>
             </div>
           </div>
         </div>
@@ -1865,7 +1909,22 @@ const overlayBackdropClass = computed(() =>
         <template v-else-if="isHtmlContent">
           <!-- HTML Preview iframe -->
           <div v-if="activeTab === 'preview'" class="w-full h-full bg-white dark:bg-gray-950 rounded-xl overflow-hidden shadow-inner border border-gray-100 dark:border-gray-800 min-h-[500px]">
+            <!--
+              目录预览：iframe 直接用签名 URL 打开入口页。
+              刻意**不给** allow-same-origin —— 保持与 srcdoc 一致的隔离级别：
+              碰不到父页面 DOM、读不到 localStorage、也拿不到带 Cookie 的同源身份。
+              相对引用与真实 MIME 由服务端 `/chat/fs/serve/*` 保障。
+            -->
             <iframe
+              v-if="htmlServeUrl"
+              :key="serveReloadToken"
+              :src="serveIframeSrc"
+              :title="data?.title || '目录预览'"
+              sandbox="allow-scripts allow-forms allow-modals allow-popups"
+              class="w-full h-full border-none"
+            ></iframe>
+            <iframe
+              v-else
               :srcdoc="resolvedContent"
               sandbox="allow-scripts"
               class="w-full h-full border-none"

@@ -300,3 +300,26 @@ def test_html_preview_can_open_in_new_window():
     assert "window.open(" in source
     # noopener：新窗口不能通过 window.opener 反向操纵分享页
     assert "noopener" in source
+
+
+def test_header_more_menu_is_not_clipped_by_folded_header():
+    """顶栏「更多 ⋮」是顶栏**内部**的 absolute top-full 下拉，而顶栏自己带着 overflow-hidden。
+
+    展开态 `max-h-[52px]` 恰好就是按钮行的高度，于是下拉只画出上边缘一条，其余被裁掉
+    （用户截图反馈：点 ⋯ 后菜单看不到）。修法是菜单打开期间让顶栏放行溢出并提层，
+    其余时间继续裁切——否则折叠/展开的高度过渡会把顶栏内容漏到预览区上。
+
+    这里不整文件搜 `overflow-hidden`：折叠态分支本来就要它，全文匹配等于没写。
+    """
+    source = _read("frontend/src/views/SharedFile.vue")
+    start = source.index('v-else-if="isInlinePreview"')
+    end = source.index('<div class="flex h-[52px] items-center', start)
+    header = source[start:end]
+
+    assert "overflow-hidden bg-white" not in header, (
+        "顶栏根节点不能常驻 overflow-hidden，否则 ⋮ 菜单展开就被 max-h-[52px] 裁掉"
+    )
+    assert re.search(r"menuOpen\s*\?\s*'[^']*overflow-visible", header), (
+        "菜单打开时必须放行溢出（折叠态与过渡期间仍需 overflow-hidden）"
+    )
+    assert "z-40" in header, "放行溢出后顶栏要提层，才能压住下面的 iframe/滚动预览区"

@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import urllib.parse
 from typing import Any, Dict, Optional
 
@@ -33,6 +34,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.rate_limit import RateLimitUnavailableError
 from app.core.orm import get_db_session
 from app.schemas.response import StandardResponse
+from starlette.concurrency import run_in_threadpool
+
 from app.services import file_share_service as share_service
 from app.api.v1.endpoints.share import (
     GONE_DETAIL,
@@ -40,6 +43,10 @@ from app.api.v1.endpoints.share import (
     _client_ip,
     _optional_viewer_user_id,
 )
+from app.utils.safe_file_response import fd_stream_response, open_verified_file
+from app.utils.static_asset_mime import SANDBOXED_DOCUMENT_TYPES
+from app.utils.static_asset_mime import serve_mime_type as static_serve_mime_type
+from app.utils.static_asset_mime import with_charset_fd
 
 logger = logging.getLogger(__name__)
 
@@ -249,6 +256,99 @@ async def preview_shared_file(
         abs_path,
         media_type=media_type,
         headers=headers,
+    )
+
+
+@public_router.api_route(
+    "/{share_id}/site/{rel_path:path}",
+    methods=["GET", "HEAD"],
+    summary="在线预览：分享 HTML 的同目录静态资源",
+    response_class=FileResponse,
+    response_model=None,
+)
+async def preview_shared_site_asset(
+    share_id: str,
+    request: Request,
+    rel_path: str = "",
+    token: Optional[str] = Query(default=None, description="解锁令牌；也可用请求头 X-Share-Token"),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """把分享的 HTML 当「站点入口」渲染，同目录的 css / js / json / 图片一起可读。
+
+    为什么需要这条端点：``/raw`` 只回**单个文件**的字节，且它自己的地址没有目录层级，
+    ``./css/style.css`` 这类相对引用会被解析到 ``/{share_id}/css/style.css`` → 404，
+    访客看到的是一份裸 HTML（这正是「分享页样式全丢」的根因）。
+
+    授权与 ``/raw`` 完全同源（密码 / 有效期 / 作废 / 实时快照 / ``hide_*`` 裁剪都照旧），
+    差别只有两点：
+
+    - 路径来自**请求**，因此必须逐层收口：只允许入口文件所在目录子树、只允许白名单扩展名、
+      目录链上不许有软链（见 ``share_service.resolve_site_asset_path``）；
+    - **不计预览次数**：一次打开会产生几十个资源请求，按请求计数会把浏览量灌成假数据。
+
+    令牌走 query：``<iframe src>`` 与 iframe 内的相对引用都没法带自定义请求头。相对引用
+    会丢掉 query，所以**设了访问密码的分享不支持多文件渲染**（前端据此改用 ``/raw``）。
+    """
+    is_head = request.method == "HEAD"
+    try:
+        abs_path, meta, asset_root = await share_service.resolve_site_asset(
+            db,
+            share_id=share_id,
+            rel_path=rel_path,
+            token=token or request.headers.get("x-share-token"),
+            viewer_user_id=await _optional_viewer_user_id(request, db),
+            # 只有「打开页面」算一次浏览：资源请求几十个，HEAD 探测也不算
+            count=(not is_head and not rel_path),
+        )
+    except share_service.FileShareNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=GONE_DETAIL, headers=NOINDEX_HEADERS) from exc
+    except share_service.FileShareAccessDeniedError as exc:
+        raise HTTPException(status_code=401, detail="需要访问密码", headers=NOINDEX_HEADERS) from exc
+    except share_service.FileShareTargetError as exc:
+        # 越界 / 软链 / 非静态资源一律 404：不给访客从状态码差异里推理目录结构
+        raise HTTPException(status_code=404, detail=GONE_DETAIL, headers=NOINDEX_HEADERS) from exc
+
+    file_name = os.path.basename(abs_path)
+    # 入口用与 /raw 同一套 MIME 口径（meta 里的 mime/file_ext）：`preview_kind` 就是按它算的，
+    # 若这里只查静态表，部署环境的 mime.types 认得、而静态表没收录的扩展名（如 `.shtml`）
+    # 会从「渲染」退化成「下载」。资源则按静态表白名单给类型。
+    base_media_type = (
+        _transport_media_type(meta) if not rel_path else static_serve_mime_type(file_name)
+    )
+    # **先打开再核对**：避免「realpath 判定」与「按路径 open」之间的软链替换窗口。
+    # 之后只从这个 fd 读，编码探测也用同一个 fd（不再按路径 open 一次）。
+    fd, file_stat = open_verified_file(abs_path, [asset_root])
+    try:
+        media_type = await run_in_threadpool(with_charset_fd, base_media_type, fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    headers: Dict[str, str] = {
+        **NOINDEX_HEADERS,
+        # 改回 ``no-cache``：这里的常态是「改完再看一眼」，强缓存会让保存后的资源继续是旧的。
+        # 注意 **不要**在注释里承诺 304：Starlette 的 ``FileResponse`` 不处理 ``If-None-Match``
+        # （条件请求只在 ``StaticFiles`` 里），实际每次都是重新传输。
+        "Cache-Control": "private, no-cache",
+        # 分享页 iframe 同样是不透明源：模块脚本与 fetch 都以 CORS 模式发出。
+        "Access-Control-Allow-Origin": "null",
+        "Vary": "Origin",
+        # 显式钉住：Starlette 的 FileResponse 会给 text/* 自动补 charset=utf-8，
+        # 那会把编码探测的「探测不出就不声明」推翻（GBK 存盘的页面会被解错）。
+        "content-type": media_type,
+    }
+    if media_type.startswith("text/html"):
+        headers["Content-Security-Policy"] = share_service.HTML_SANDBOX_CSP
+    elif media_type.startswith("image/svg+xml"):
+        # 与 /raw 的 svg 同一策略（不许脚本）：同一份文件两条通路不该有不同的执行权限
+        headers["Content-Security-Policy"] = share_service.SVG_SANDBOX_CSP
+    elif media_type.startswith(SANDBOXED_DOCUMENT_TYPES):
+        headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
+
+    if is_head:
+        os.close(fd)
+        return Response(status_code=200, media_type=media_type, headers=headers)
+    return fd_stream_response(
+        fd, media_type=media_type, size=file_stat.st_size, headers=headers
     )
 
 

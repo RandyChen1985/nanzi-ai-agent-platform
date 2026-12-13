@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>会话分享页移动端 · 顶栏挤压修复与排版入口下沉</title>
+<style>
+  :root {
+    --blue: #1677ff;
+    --ink: #111827;
+    --muted: #6b7280;
+    --line: #e5e7eb;
+    --page-bg: #eef1f6;
+    --doc-fs: 14px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--page-bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+      "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    padding: 28px 20px 64px;
+  }
+  .page-head { max-width: 1080px; margin: 0 auto 22px; }
+  .page-head h1 { font-size: 20px; margin: 0 0 8px; letter-spacing: -0.2px; }
+  .page-head p { margin: 0 0 6px; font-size: 13px; line-height: 1.7; color: #4b5563; max-width: 860px; }
+  .page-head code {
+    background: #fff; border: 1px solid var(--line); border-radius: 5px;
+    padding: 0 5px; font-size: 12px;
+  }
+  .stage {
+    display: flex; gap: 34px; align-items: flex-start; justify-content: center;
+    flex-wrap: wrap; max-width: 1080px; margin: 0 auto;
+  }
+  .phone-col { display: flex; flex-direction: column; gap: 10px; align-items: center; }
+  .phone-label {
+    font-size: 12.5px; font-weight: 800; color: #374151; display: flex; align-items: center; gap: 8px;
+  }
+  .tag {
+    font-size: 10px; font-weight: 800; color: #067647; background: #dcfae6;
+    border: 1px solid #a6f4c5; border-radius: 999px; padding: 1px 7px;
+  }
+  .tag-bad { color: #b42318; background: #fee4e2; border-color: #fecdca; }
+  .phone-frame {
+    width: 375px; padding: 8px; background: #111827; border-radius: 38px;
+    box-shadow: 0 18px 40px -18px rgba(17, 24, 39, 0.45);
+  }
+  .phone {
+    position: relative; width: 375px; height: 726px; overflow: hidden;
+    border-radius: 30px; background: #f6f7fb;
+  }
+  .shell { display: flex; flex-direction: column; height: 100%; }
+
+  /* ---------------- 顶栏（与 SharedConversation.vue 同口径） ---------------- */
+  .share-head {
+    position: relative; flex: none; z-index: 20;
+    border-bottom: 1px solid rgba(229, 231, 235, 0.7);
+    background: rgba(246, 247, 251, 0.92);
+    backdrop-filter: blur(6px);
+  }
+  .head-inner { display: flex; align-items: flex-start; gap: 8px; padding: 12px 20px; }
+  .head-main { flex: 1 1 auto; min-width: 0; }
+  .brand { display: flex; align-items: center; gap: 8px; }
+
+  /* 现状：单行硬塞 4 段，无 truncate / nowrap —— 中文在任意字间断行 */
+  .pname { font-size: 11.5px; font-weight: 800; color: #374151; }
+  .badge {
+    flex: none; border-radius: 999px; background: rgba(22, 119, 255, 0.1);
+    color: var(--blue); font-size: 9.5px; font-weight: 800; letter-spacing: 0.02em;
+    padding: 1px 6px; white-space: nowrap;
+  }
+  .meta-dot { flex: none; color: #d1d5db; font-size: 11px; }
+  .meta { font-size: 11px; color: var(--muted); }
+  .logo {
+    flex: none; width: 16px; height: 16px; border-radius: 5px;
+    background: rgba(22, 119, 255, 0.15); color: var(--blue);
+    font-size: 9px; font-weight: 900; display: grid; place-items: center;
+  }
+  .title {
+    margin: 6px 0 0; font-size: 17px; line-height: 1.375; font-weight: 800; color: var(--ink);
+    letter-spacing: -0.2px;
+  }
+  .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2.5px 8px;
+    border: 1px solid var(--line); border-radius: 999px; background: #fff;
+    color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap;
+  }
+  .chip-warn { border-color: #fde68a; background: #fffbeb; color: #b45309; }
+  .chip-owner { border-style: dashed; }
+
+  .acts { flex: none; display: flex; align-items: center; gap: 6px; padding-top: 2px; }
+  .toc-fab {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
+    border: 1px solid var(--line); border-radius: 7px; background: #fff;
+    color: var(--muted); font-size: 10.5px; font-weight: 700; cursor: pointer;
+    white-space: nowrap;
+  }
+  .head-toggle {
+    width: 24px; height: 24px; display: grid; place-items: center; cursor: pointer;
+    border: 1px solid var(--line); border-radius: 7px; background: #fff; color: #9ca3af;
+    font-size: 10px;
+  }
+
+  /* 方案 A：品牌行单行 + 省略；动作区多一颗图标按钮 */
+  .brand--after .pname {
+    flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  /*
+    方案 A 的布局骨架：第一行「品牌 + 动作」，标题与 chips 跨满整宽。
+    只把分享人塞进 chips 是不够的——chips 仍被动作区挤在左侧窄列里，四个芯片
+    会各占一行，顶栏反而更高。跨列后 chips 有整宽可排，两行就能收住。
+  */
+  #headAfter .head-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 8px;
+    /* 窄屏把左右内边距从 20 收到 14：多出 12px 给品牌名与 chips */
+    padding: 10px 14px 12px;
+  }
+  #headAfter .brand { grid-column: 1; grid-row: 1; min-width: 0; }
+  #headAfter .acts { grid-column: 2; grid-row: 1; padding-top: 0; }
+  #headAfter .title { grid-column: 1 / -1; grid-row: 2; margin-top: 6px; }
+  #headAfter .chips { grid-column: 1 / -1; grid-row: 3; margin-top: 8px; }
+  .style-btn {
+    position: relative; width: 26px; height: 24px; display: grid; place-items: center;
+    border: 1px solid var(--line); border-radius: 7px; background: #fff;
+    color: #6b7280; font-size: 11px; cursor: pointer;
+  }
+  .style-btn:hover { border-color: var(--blue); color: var(--blue); }
+  .style-btn .dot {
+    position: absolute; right: 3px; bottom: 3px; width: 6px; height: 6px; border-radius: 50%;
+    border: 1px solid rgba(17, 24, 39, 0.15); background: var(--blue);
+  }
+  .style-btn[data-active="true"] { border-color: rgba(22, 119, 255, 0.35); background: rgba(22, 119, 255, 0.06); color: var(--blue); }
+
+  /* 标注 */
+  .annot {
+    position: absolute; width: 16px; height: 16px; border-radius: 50%;
+    background: #f04438; color: #fff; font-size: 10px; font-weight: 900;
+    display: grid; place-items: center; box-shadow: 0 2px 6px rgba(240, 68, 56, 0.4);
+    z-index: 60; pointer-events: none;
+  }
+
+  /* ---------------- 正文 ---------------- */
+  .doc { flex: 1 1 auto; overflow-y: auto; padding: 14px 16px 26px; }
+  .conv { transition: background 0.2s ease, color 0.2s ease; font-size: var(--doc-fs); }
+  .turn-mark {
+    display: flex; align-items: center; gap: 6px; margin: 0 2px 8px;
+    font-size: 10.5px; color: #9ca3af; font-weight: 700;
+  }
+  .turn-mark .no {
+    width: 15px; height: 15px; border-radius: 50%; background: #eef0f5; color: #6b7280;
+    display: grid; place-items: center; font-size: 9.5px;
+  }
+  .turn-row { display: flex; gap: 8px; margin-bottom: 10px; }
+  .turn-row.user { justify-content: flex-end; }
+  .avatar {
+    flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+    font-size: 9px; font-weight: 800;
+  }
+  .avatar-ai { background: rgba(22, 119, 255, 0.12); color: var(--blue); }
+  .avatar-user { background: #eef0f5; color: #6b7280; }
+  .bubble-user {
+    position: relative; max-width: 85%; padding: 10px 14px;
+    border-radius: 16px 16px 6px 16px; background: var(--blue); color: #fff;
+    font-size: 0.96em; line-height: 1.65;
+  }
+  .bubble-ai {
+    flex: 1 1 auto; min-width: 0; max-width: calc(100% - 34px);
+    padding: 12px 14px; border: 1px solid #eef0f5; border-radius: 14px;
+    background: #fff; line-height: 1.78; color: #1f2937;
+  }
+  .bubble-ai p { margin: 0 0 8px; }
+  .bubble-ai b { font-weight: 800; }
+  .kv { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 0.92em; color: #374151; }
+  .mini-table {
+    width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 0.86em;
+    border: 1px solid #eef0f5; border-radius: 8px; overflow: hidden;
+  }
+  .mini-table th, .mini-table td { border-bottom: 1px solid #eef0f5; padding: 4px 6px; text-align: left; }
+  .mini-table th { background: #f8fafc; color: #64748b; font-weight: 700; }
+  .share-snapshot-footer {
+    margin-top: 14px; padding-top: 10px; border-top: 1px dashed #e5e7eb;
+    font-size: 10.5px; color: #9ca3af; text-align: center;
+  }
+
+  /* 排版演示：3 套有明显差异（其余样式复用默认外形） */
+  .conv[data-style="editorial"] .bubble-ai {
+    background: #fdfbf7; border-color: #eadfd2; font-family: Georgia, "Songti SC", serif;
+    border-left: 3px solid #9f1239;
+  }
+  .conv[data-style="editorial"] .bubble-user { background: #9f1239; }
+  .conv[data-style="tech"] { background: #0b1220; }
+  .conv[data-style="tech"] .bubble-ai {
+    background: #0f172a; border-color: #1e293b; color: #cbd5e1;
+    font-family: "SFMono-Regular", ui-monospace, Menlo, monospace; font-size: 0.94em;
+    border-left: 3px solid #38bdf8;
+  }
+  .conv[data-style="tech"] .bubble-ai b { color: #7dd3fc; }
+  .conv[data-style="tech"] .mini-table th { background: #111c33; color: #94a3b8; }
+  .conv[data-style="tech"] .mini-table th,
+  .conv[data-style="tech"] .mini-table td { border-color: #1e293b; }
+  .conv[data-style="tech"] .turn-mark { color: #64748b; }
+  .conv[data-style="warm"] .bubble-ai { background: #fffaf1; border-color: #f0e2cd; }
+  .conv[data-style="warm"] .bubble-user { background: #b45309; }
+  .conv[data-size="compact"] { --doc-fs: 12.5px; }
+  .conv[data-size="comfort"] { --doc-fs: 15.5px; }
+  .conv.hide-turn-no .turn-mark { display: none; }
+  .conv.hide-avatars .avatar { display: none; }
+  .conv.hide-footer .share-snapshot-footer { display: none; }
+
+  .metric { font-size: 12px; color: #4b5563; }
+  .metric b { font-family: ui-monospace, Menlo, monospace; color: #b42318; font-size: 13px; }
+  .metric b.ok { color: #067647; }
+
+  /* ---------------- 排版抽屉（方案 A） ---------------- */
+  .sheet-mask {
+    position: absolute; inset: 0; background: rgba(15, 23, 42, 0.42);
+    opacity: 0; pointer-events: none; transition: opacity 0.18s ease; z-index: 40;
+  }
+  .sheet-mask.open { opacity: 1; pointer-events: auto; }
+  .sheet {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 50;
+    max-height: 74%; display: flex; flex-direction: column;
+    background: #fff; border-radius: 18px 18px 0 0;
+    box-shadow: 0 -18px 40px -20px rgba(15, 23, 42, 0.5);
+    transform: translateY(102%); transition: transform 0.22s cubic-bezier(0.2, 0.9, 0.25, 1);
+  }
+  .sheet.open { transform: translateY(0); }
+  .sheet-grip { width: 38px; height: 4px; border-radius: 999px; background: #e5e7eb; margin: 8px auto 4px; }
+  .sheet-head { display: flex; align-items: flex-start; gap: 8px; padding: 6px 14px 8px; }
+  .sheet-title { margin: 0; font-size: 13px; font-weight: 800; }
+  .sheet-sub { margin: 3px 0 0; font-size: 11px; color: #9ca3af; line-height: 1.5; }
+  .sheet-close {
+    margin-left: auto; width: 24px; height: 24px; flex: none; border: 0; border-radius: 7px;
+    background: #f3f4f6; color: #6b7280; font-size: 14px; cursor: pointer; line-height: 1;
+  }
+  .sheet-body { overflow-y: auto; padding: 0 14px 18px; }
+  .styles-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .style-card {
+    position: relative; text-align: left; border: 1px solid var(--line); border-radius: 12px;
+    background: #fff; padding: 6px; cursor: pointer; display: flex; flex-direction: column; gap: 5px;
+  }
+  .style-card[aria-checked="true"] { border-color: var(--blue); box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.15); }
+  .style-card .tick {
+    position: absolute; top: 5px; right: 5px; width: 14px; height: 14px; border-radius: 50%;
+    background: var(--blue); color: #fff; font-size: 9px; display: none; place-items: center;
+  }
+  .style-card[aria-checked="true"] .tick { display: grid; }
+  .thumb { height: 46px; border-radius: 8px; border: 1px solid rgba(15, 23, 42, 0.08); padding: 4px 5px; overflow: hidden; }
+  .thumb i { display: block; height: 3px; border-radius: 999px; margin-bottom: 3px; }
+  .style-card .nm { font-size: 11px; font-weight: 700; color: #374151; }
+  .sheet-row { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+  .row-label { font-size: 11.5px; font-weight: 700; color: #4b5563; flex: none; }
+  .seg { display: inline-flex; padding: 2px; border-radius: 9px; background: #f1f5f9; border: 1px solid var(--line); }
+  .seg button {
+    border: 0; background: transparent; padding: 3px 12px; border-radius: 7px;
+    font-size: 11px; font-weight: 700; color: #6b7280; cursor: pointer;
+  }
+  .seg button[aria-checked="true"] { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1); }
+  .toggles { margin-top: 12px; border-top: 1px solid #f1f5f9; padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .toggle { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: #374151; }
+  .toggle input { appearance: none; width: 30px; height: 17px; border-radius: 999px; background: #e5e7eb; position: relative; cursor: pointer; transition: background 0.15s; flex: none; }
+  .toggle input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff; transition: transform 0.15s; }
+  .toggle input:checked { background: var(--blue); }
+  .toggle input:checked::after { transform: translateX(13px); }
+  .clean-all {
+    margin-left: auto; border: 1px solid rgba(22, 119, 255, 0.3); background: rgba(22, 119, 255, 0.06);
+    color: var(--blue); border-radius: 8px; padding: 4px 9px; font-size: 11px; font-weight: 800; cursor: pointer;
+  }
+
+  /* ---------------- 说明区 ---------------- */
+  .notes { max-width: 1080px; margin: 34px auto 0; display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  .card h3 { margin: 0 0 8px; font-size: 13px; }
+  .card ul { margin: 0; padding-left: 18px; }
+  .card li { font-size: 12.5px; line-height: 1.75; color: #4b5563; margin-bottom: 4px; }
+  .card li b { color: var(--ink); }
+  .num {
+    display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 50%;
+    background: #f04438; color: #fff; font-size: 9.5px; font-weight: 900; margin-right: 4px;
+    vertical-align: 1px;
+  }
+  @media (max-width: 900px) { .stage { gap: 24px; } }
+</style>
+</head>
+<body>
+  <header class="page-head">
+    <h1>会话分享页 · 移动端顶栏与排版入口</h1>
+    <p>
+      左：<b>现状</b>（375px 真实复现截图里的挤压——品牌行里硬塞 4 段且没有省略规则，中文逐字断行，顶栏被撑高）。
+      右：<b>方案 A</b>（品牌行单行省略、分享人下沉到 chips 行、标题与 chips 跨满整宽、排版收成 ✨ 图标按钮 + 底部抽屉）。
+    </p>
+    <p>右侧可以真的点：点 <b>✨</b> 打开排版抽屉，选样式 / 字号 / 净化开关都会即时作用到正文；底部标注是顶栏实测高度。</p>
+    <p style="background:#fff7ed;border:1px solid #fed7aa;border-radius:10px;padding:10px 12px;color:#9a3412;">
+      <b>落地结论（2026-12-11 更新）：</b>本原型只落地了<b>顶栏部分</b>（品牌行单行省略、分享人下沉 chips、标题与 chips 跨满整宽、内边距与目录文案收紧）。
+      右侧的 <b>✨ 排版入口 + 抽屉已回滚</b>——实机反馈「移动端切了没效果」，根因是
+      <code>shareConversationReadingThemes.css</code> 整份包在 <code>@media (min-width: 768px), print</code> 里，
+      移动端只换 data 属性、样式规则不匹配，10 套排版与三个净化开关都不会生效，入口等于假功能。
+      要让移动端真正可选排版，需先放开该媒体查询并重新设计移动端排版密度（另立需求）。
+    </p>
+  </header>
+
+  <main class="stage">
+    <!-- ================= 现状 ================= -->
+    <section class="phone-col">
+      <div class="phone-label">现状 <span class="tag tag-bad">顶栏 2 段逐字折行</span></div>
+      <div class="phone-frame">
+        <div class="phone">
+          <div class="shell">
+            <header class="share-head" id="headBefore">
+              <div class="head-inner">
+                <div class="head-main">
+                  <div class="brand">
+                    <span class="logo">晋</span>
+                    <span class="pname">晋景·智能体中心</span>
+                    <span class="badge">只读分享</span>
+                    <span class="meta-dot">·</span>
+                    <span class="meta">由 xiaolong.chen 分享</span>
+                  </div>
+                  <h1 class="title">最近一周，看看各模型的使用统计情况</h1>
+                  <div class="chips">
+                    <span class="chip">3 轮问答</span>
+                    <span class="chip">对话时间 2026-12-11 12:20</span>
+                    <span class="chip chip-warn">6 天后过期</span>
+                  </div>
+                </div>
+                <div class="acts">
+                  <button class="toc-fab" type="button">☰ 目录（3）</button>
+                  <button class="head-toggle" type="button" aria-label="收起">⌃</button>
+                </div>
+              </div>
+            </header>
+            <div class="doc">
+              <div class="conv" data-style="default" data-size="normal">
+                <div class="turn-mark"><span class="no">1</span> 2026-12-11 12:20</div>
+                <div class="turn-row user">
+                  <div class="bubble-user">最近一周，看看各模型的使用统计情况</div>
+                  <span class="avatar avatar-user">我</span>
+                </div>
+                <div class="turn-row">
+                  <span class="avatar avatar-ai">AI</span>
+                  <div class="bubble-ai">
+                    <p><b>近 7 天各模型使用统计（全平台口径）</b></p>
+                    <p class="kv"><span>统计窗口：2026-12-05 00:00 至 2026-12-11 12:20（UTC+8）</span></p>
+                    <p>统计口径：global 全平台聚合（数据看板 /api/data/ 模型维度，小时粒度），非个人用量。</p>
+                    <p><b>总量：</b>消耗额度 763.49M ≈ ¥11,147.00；请求数 343,385 次；Token 数 28.94B；共 28 个模型有调用记录。</p>
+                    <table class="mini-table">
+                      <tr><th>排</th><th>模型</th><th>消耗额</th><th>占比</th></tr>
+                      <tr><td>1</td><td>deepseek-v4</td><td>231.4M</td><td>30.3%</td></tr>
+                      <tr><td>2</td><td>gpt-5.1</td><td>158.2M</td><td>20.7%</td></tr>
+                    </table>
+                    <div class="share-snapshot-footer">本页为只读快照 · 由 晋景·智能体中心 生成</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="metric">顶栏实测高度：<b id="mBefore">—</b></div>
+    </section>
+
+    <!-- ================= 方案 A ================= -->
+    <section class="phone-col">
+      <div class="phone-label">方案 A <span class="tag">推荐</span></div>
+      <div class="phone-frame">
+        <div class="phone" id="phoneAfter">
+          <!-- 标注 -->
+          <span class="annot" style="left: 198px; top: 10px;">1</span>
+          <span class="annot" style="left: 14px; top: 84px;">2</span>
+          <span class="annot" style="right: 50px; top: 10px;">3</span>
+
+          <div class="shell">
+            <header class="share-head" id="headAfter">
+              <div class="head-inner">
+                <div class="brand brand--after">
+                  <span class="logo">晋</span>
+                  <span class="pname">晋景·智能体中心</span>
+                  <span class="badge">只读分享</span>
+                </div>
+                <div class="acts">
+                  <button class="toc-fab" type="button">☰ 目录 3</button>
+                  <button class="style-btn" type="button" id="styleBtn" aria-haspopup="dialog" aria-expanded="false" title="切换分享页阅读与打印排版样式">
+                    ✨<i class="dot" id="styleDot"></i>
+                  </button>
+                  <button class="head-toggle" type="button" aria-label="收起">⌃</button>
+                </div>
+                <h1 class="title">最近一周，看看各模型的使用统计情况</h1>
+                <div class="chips">
+                  <span class="chip">3 轮问答</span>
+                  <span class="chip">对话时间 2026-12-11 12:20</span>
+                  <span class="chip chip-warn">6 天后过期</span>
+                  <span class="chip chip-owner">由 xiaolong.chen 分享</span>
+                </div>
+              </div>
+            </header>
+
+            <div class="doc">
+              <div class="conv" id="conv" data-style="default" data-size="normal">
+                <div class="turn-mark"><span class="no">1</span> 2026-12-11 12:20</div>
+                <div class="turn-row user">
+                  <div class="bubble-user">最近一周，看看各模型的使用统计情况</div>
+                  <span class="avatar avatar-user">我</span>
+                </div>
+                <div class="turn-row">
+                  <span class="avatar avatar-ai">AI</span>
+                  <div class="bubble-ai">
+                    <p><b>近 7 天各模型使用统计（全平台口径）</b></p>
+                    <p class="kv"><span>统计窗口：2026-12-05 00:00 至 2026-12-11 12:20（UTC+8）</span></p>
+                    <p>统计口径：global 全平台聚合（数据看板 /api/data/ 模型维度，小时粒度），非个人用量。</p>
+                    <p><b>总量：</b>消耗额度 763.49M ≈ ¥11,147.00；请求数 343,385 次；Token 数 28.94B；共 28 个模型有调用记录。</p>
+                    <table class="mini-table">
+                      <tr><th>排</th><th>模型</th><th>消耗额</th><th>占比</th></tr>
+                      <tr><td>1</td><td>deepseek-v4</td><td>231.4M</td><td>30.3%</td></tr>
+                      <tr><td>2</td><td>gpt-5.1</td><td>158.2M</td><td>20.7%</td></tr>
+                    </table>
+                    <div class="share-snapshot-footer">本页为只读快照 · 由 晋景·智能体中心 生成</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 排版抽屉 -->
+          <div class="sheet-mask" id="sheetMask"></div>
+          <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="选择分享页排版样式" aria-hidden="true">
+            <div class="sheet-grip"></div>
+            <div class="sheet-head">
+              <div>
+                <p class="sheet-title">选择分享页排版样式</p>
+                <p class="sheet-sub">即时切换阅读风格，打印或另存 PDF 时同步沿用此排版</p>
+              </div>
+              <button class="sheet-close" type="button" id="sheetClose" aria-label="关闭">×</button>
+            </div>
+            <div class="sheet-body">
+              <div class="styles-grid" id="stylesGrid"></div>
+              <div class="sheet-row">
+                <span class="row-label">字号</span>
+                <div class="seg" id="sizeSeg">
+                  <button type="button" data-size="compact" aria-checked="false">紧凑</button>
+                  <button type="button" data-size="normal" aria-checked="true">标准</button>
+                  <button type="button" data-size="comfort" aria-checked="false">舒适</button>
+                </div>
+              </div>
+              <div class="toggles">
+                <label class="toggle"><input type="checkbox" id="tgTurnNo"> 隐藏轮次序号</label>
+                <label class="toggle"><input type="checkbox" id="tgAvatars"> 隐藏头像（更纯净的文档流）</label>
+                <label class="toggle"><input type="checkbox" id="tgFooter"> 隐藏快照页脚</label>
+                <div class="sheet-row" style="margin-top: 2px;">
+                  <span class="sheet-sub" style="margin: 0;">三项全开 = 极致纯净，适合对外转发</span>
+                  <button class="clean-all" type="button" id="cleanAll">一键极致纯净</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="metric">顶栏实测高度：<b class="ok" id="mAfter">—</b></div>
+    </section>
+  </main>
+
+  <section class="notes">
+    <div class="card">
+      <h3>右侧三个标注分别改了什么</h3>
+      <ul>
+        <li><span class="num">1</span><b>品牌行单行化</b>：产品名 <code>flex:1 + nowrap + ellipsis</code>，只读徽标 <code>flex:none</code>，整行不再出现逐字竖排。</li>
+        <li><span class="num">2</span><b>分享人下沉</b>：「由 xxx 分享」从品牌行移到 chips 行（虚线芯片），与「轮问答 / 对话时间 / 过期」同层，天然换行也不别扭。</li>
+        <li><span class="num">3</span><b>排版收成图标</b>：✨ 按钮 26px（当前样式用角标色点表示），点在底部弹抽屉；桌面端仍是现在的 486px 浮层，两处共用同一份偏好。</li>
+        <li><span class="num">4</span><b>标题与 chips 跨满整宽</b>：顶栏第一行只放「品牌 + 动作」，标题、chips 各占一整行（grid）。这一步不能省——只在原左列里加分享人芯片，chips 仍被动作区挤在 ~180px 里，四个芯片各占一行，顶栏反而更高。同时窄屏左右内边距 20 → 14，目录按钮文案从「目录（3）」收成「目录 3」。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>要同步调整既有契约</h3>
+      <ul>
+        <li>现在 <code>ShareStylePopover</code> 根节点是 <code>hidden md:block</code>，契约 <code>test_shared_conversation_reading_styles_contract.py</code> 用 <code>test_share_style_popover_is_desktop_only_and_offers_clean_toggles</code> 把「移动端不显示」钉死了。</li>
+        <li>方案 A 要把它改成「移动端显示为图标按钮 + 抽屉」，该用例需连同 docstring 第 2 条一起改写：从「移动端不显示」变成「移动端只用 26px 图标，弹层走底部抽屉、不挤压顶栏」。</li>
+        <li>其余（10 套样式同源、三项净化开关、打印同步、与目录浮层互斥、Esc/遮罩关闭）全部保留。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>不动的部分</h3>
+      <ul>
+        <li>标题字号 17px、chips、气泡、只读快照页脚都不改。</li>
+        <li>「导出」在移动端仍隐藏（与本次无关的既有取舍；要的话可以以后并进同一个抽屉）。</li>
+        <li>文件分享页（<code>/s/:id</code>）也用 <code>ShareBrandBar</code>，但那里品牌行仅 logo + 产品名 + 动作槽，改 <code>truncate</code> 只增强不强改版式；会在实现时回归确认。</li>
+      </ul>
+    </div>
+  </section>
+
+  <script>
+    /* ---------------- 10 套排版样式（与 chatLogReadingStyle.ts 同源） ---------------- */
+    var STYLES = [
+      { id: 'default',   name: '默认清雅', swatch: '#1677ff', bg: '#ffffff', line: '#e2e8f0', accent: '#1677ff' },
+      { id: 'editorial', name: '公文纪要', swatch: '#9f1239', bg: '#fdfbf7', line: '#eadfd2', accent: '#9f1239' },
+      { id: 'magazine',  name: '杂志专刊', swatch: '#0f766e', bg: '#f7fbfa', line: '#d7eae7', accent: '#0f766e' },
+      { id: 'notion',    name: '极简文档', swatch: '#111827', bg: '#ffffff', line: '#eef0f3', accent: '#111827' },
+      { id: 'executive', name: '商务报告', swatch: '#1e3a8a', bg: '#f8faff', line: '#dbe3f5', accent: '#1e3a8a' },
+      { id: 'warm',      name: '暖纸护眼', swatch: '#b45309', bg: '#fffaf1', line: '#f0e2cd', accent: '#b45309' },
+      { id: 'violet',    name: '紫韵书笺', swatch: '#6d28d9', bg: '#faf8ff', line: '#e5dcf8', accent: '#6d28d9' },
+      { id: 'tech',      name: '极客终端', swatch: '#0284c7', bg: '#0f172a', line: '#1e293b', accent: '#38bdf8' },
+      { id: 'official',  name: '红头纪要', swatch: '#b91c1c', bg: '#fffafa', line: '#f6dede', accent: '#b91c1c' },
+      { id: 'sage',      name: '松林雅集', swatch: '#3f6212', bg: '#fafdf5', line: '#e2ecd2', accent: '#3f6212' }
+    ];
+
+    var conv = document.getElementById('conv');
+    var grid = document.getElementById('stylesGrid');
+    var styleBtn = document.getElementById('styleBtn');
+    var styleDot = document.getElementById('styleDot');
+    var sheet = document.getElementById('sheet');
+    var mask = document.getElementById('sheetMask');
+    var state = { styleId: 'default', size: 'normal', hideTurnNo: false, hideAvatars: false, hideFooter: false };
+
+    function renderStyleCards() {
+      grid.innerHTML = STYLES.map(function (s) {
+        var checked = state.styleId === s.id;
+        return '' +
+          '<button type="button" class="style-card" role="radio" aria-checked="' + checked + '" data-id="' + s.id + '">' +
+            '<span class="tick">✓</span>' +
+            '<div class="thumb" style="background:' + s.bg + '">' +
+              '<i style="width:54%;background:' + s.swatch + ';opacity:.9;margin-left:auto"></i>' +
+              '<i style="width:86%;background:' + s.line + '"></i>' +
+              '<i style="width:70%;background:' + s.line + '"></i>' +
+              '<i style="width:60%;background:' + s.accent + ';opacity:.55"></i>' +
+            '</div>' +
+            '<span class="nm">' + s.name + '</span>' +
+          '</button>';
+      }).join('');
+      Array.prototype.forEach.call(grid.querySelectorAll('.style-card'), function (el) {
+        el.addEventListener('click', function () {
+          state.styleId = el.getAttribute('data-id');
+          apply();
+        });
+      });
+    }
+
+    function apply() {
+      conv.setAttribute('data-style', state.styleId);
+      conv.setAttribute('data-size', state.size);
+      conv.classList.toggle('hide-turn-no', state.hideTurnNo);
+      conv.classList.toggle('hide-avatars', state.hideAvatars);
+      conv.classList.toggle('hide-footer', state.hideFooter);
+
+      var cur = STYLES.filter(function (s) { return s.id === state.styleId; })[0] || STYLES[0];
+      styleDot.style.background = cur.swatch;
+      var customized = state.styleId !== 'default' || state.size !== 'normal' ||
+        state.hideTurnNo || state.hideAvatars || state.hideFooter;
+      styleBtn.setAttribute('data-active', customized ? 'true' : 'false');
+
+      Array.prototype.forEach.call(grid.querySelectorAll('.style-card'), function (el) {
+        el.setAttribute('aria-checked', el.getAttribute('data-id') === state.styleId ? 'true' : 'false');
+      });
+      Array.prototype.forEach.call(document.querySelectorAll('#sizeSeg button'), function (el) {
+        el.setAttribute('aria-checked', el.getAttribute('data-size') === state.size ? 'true' : 'false');
+      });
+      document.getElementById('tgTurnNo').checked = state.hideTurnNo;
+      document.getElementById('tgAvatars').checked = state.hideAvatars;
+      document.getElementById('tgFooter').checked = state.hideFooter;
+    }
+
+    function openSheet() {
+      sheet.classList.add('open');
+      mask.classList.add('open');
+      sheet.setAttribute('aria-hidden', 'false');
+      styleBtn.setAttribute('aria-expanded', 'true');
+    }
+    function closeSheet() {
+      sheet.classList.remove('open');
+      mask.classList.remove('open');
+      sheet.setAttribute('aria-hidden', 'true');
+      styleBtn.setAttribute('aria-expanded', 'false');
+    }
+
+    styleBtn.addEventListener('click', function (e) { e.stopPropagation(); openSheet(); });
+    document.getElementById('sheetClose').addEventListener('click', closeSheet);
+    mask.addEventListener('click', closeSheet);
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeSheet(); });
+
+    Array.prototype.forEach.call(document.querySelectorAll('#sizeSeg button'), function (el) {
+      el.addEventListener('click', function () {
+        state.size = el.getAttribute('data-size');
+        apply();
+      });
+    });
+    Array.prototype.forEach.call([
+      ['tgTurnNo', 'hideTurnNo'], ['tgAvatars', 'hideAvatars'], ['tgFooter', 'hideFooter']
+    ], function (pair) {
+      document.getElementById(pair[0]).addEventListener('change', function (e) {
+        state[pair[1]] = e.target.checked;
+        apply();
+      });
+    });
+    document.getElementById('cleanAll').addEventListener('click', function () {
+      var next = !(state.hideTurnNo && state.hideAvatars && state.hideFooter);
+      state.hideTurnNo = next; state.hideAvatars = next; state.hideFooter = next;
+      apply();
+    });
+
+    renderStyleCards();
+    apply();
+
+    /* 顶栏实测高度：让「挤压」这件事有数字，而不是感觉 */
+    function report() {
+      var b = document.getElementById('headBefore').offsetHeight;
+      var a = document.getElementById('headAfter').offsetHeight;
+      document.getElementById('mBefore').textContent = b + 'px';
+      document.getElementById('mAfter').textContent = a + 'px';
+    }
+    window.addEventListener('load', report);
+    window.addEventListener('resize', report);
+    report();
+  </script>
+</body>
+</html>

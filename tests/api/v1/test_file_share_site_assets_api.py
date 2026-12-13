@@ -1,0 +1,197 @@
+"""分享「同目录静态资源」端点的路由级回归（ASGI 全栈）。
+
+service 的路径收口由 `tests/ai/services/test_file_share_site_assets.py` 覆盖；
+这里验证接线：路由可达（免鉴权）、响应头正确、越界/非资源统一 404。
+
+DB 只用来满足 `get_db_session` 依赖：分享记录与磁盘解析都 monkeypatch 掉，
+不往共享开发库里写任何数据。
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+
+pytestmark = pytest.mark.no_infrastructure
+
+
+def _site(tmp_path: Path) -> Path:
+    site = tmp_path / "ws" / "u1_demo" / "demo"
+    (site / "css").mkdir(parents=True)
+    (site / "index.html").write_text("<!doctype html><link rel=stylesheet href='./css/s.css'>", encoding="utf-8")
+    (site / "css" / "s.css").write_bytes('body{font-family:"微软雅黑"}'.encode("gbk"))
+    (site / "app.js").write_text("console.log(1)", encoding="utf-8")
+    (site / "README.md").write_text("# readme", encoding="utf-8")
+    return site
+
+
+def _patch_share(monkeypatch, site: Path, view_calls: list | None = None):
+    from app.services import file_share_service as svc
+
+    target = site / "index.html"
+
+    async def fake_authorize(_db, *, share_id, token, viewer_user_id):
+        return svc.FileShare(
+            share_id="sid-1",
+            owner_user_id="1",
+            owner_username="admin",
+            workspace_key="u1_demo",
+            rel_path="demo/index.html",
+            file_name="index.html",
+            file_ext=".html",
+            file_size=os.path.getsize(target),
+            content_sha256=None,
+            mime_type="text/html",
+            access_mode="public",
+            watermark_enabled=True,
+            content_mode="live",
+            viewer_options=None,
+            expires_at=None,
+            status="active",
+            view_count=0,
+            download_count=0,
+        )
+
+    async def fake_resolve(_db, *, row, verify_fingerprint=True):
+        return str(target), os.path.getsize(target)
+
+    async def fake_bump(_db, *, row):
+        if view_calls is not None:
+            view_calls.append(row.share_id)
+
+    monkeypatch.setattr(svc, "_authorize", fake_authorize)
+    monkeypatch.setattr(svc, "_resolve_shared_file_path", fake_resolve)
+    monkeypatch.setattr(svc, "_bump_view", fake_bump)
+
+
+async def _client():
+    from app.main import app
+
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
+@pytest.mark.asyncio
+async def test_site_entry_and_assets_are_served_with_correct_headers(tmp_path, monkeypatch):
+    site = _site(tmp_path)
+    _patch_share(monkeypatch, site)
+
+    async with await _client() as client:
+        entry = await client.get("/api/v1/share/file/sid-1/site/")
+        css = await client.get("/api/v1/share/file/sid-1/site/css/s.css")
+        js = await client.get("/api/v1/share/file/sid-1/site/app.js")
+
+    assert entry.status_code == 200
+    assert entry.headers["content-type"].startswith("text/html")
+    # 顶层打开也要被沙箱化（iframe 属性管不到直接打开）
+    assert "sandbox" in entry.headers["content-security-policy"]
+    assert "allow-same-origin" not in entry.headers["content-security-policy"]
+    # 访客能带 CORS 读到资源（同样是不透明源场景）
+    assert entry.headers["access-control-allow-origin"] == "null"
+    # 分享页与资源同源，XFO 保留 SAMEORIGIN：不能被第三方站点框走（与画布 /serve 的豁免不同）
+    assert entry.headers.get("x-frame-options") == "SAMEORIGIN"
+    assert entry.headers["cache-control"] == "private, no-cache"
+
+    assert css.status_code == 200
+    assert css.headers["content-type"].startswith("text/css")
+    # GBK 存盘的样式不能被硬写成 utf-8
+    assert "charset=gb18030" in css.headers["content-type"]
+
+    assert js.status_code == 200
+    assert js.headers["content-type"] == "text/javascript"
+    # 内容真的从 fd 流出来了（不是空 body / 不是 404 后回填）
+    assert js.text == "console.log(1)"
+    assert css.content.decode("gb18030").startswith("body{font-family")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "rel_path",
+    ["..%2fother.css", "%2e%2e/other.css", "README.md", ".env", "css", "%00"],
+)
+async def test_site_asset_out_of_scope_is_404(tmp_path, monkeypatch, rel_path):
+    site = _site(tmp_path)
+    _patch_share(monkeypatch, site)
+
+    async with await _client() as client:
+        resp = await client.get(f"/api/v1/share/file/sid-1/site/{rel_path}")
+
+    # 统一 404：不通过状态码差异暴露目录结构
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_unknown_share_is_404(tmp_path, monkeypatch):
+    from app.services import file_share_service as svc
+
+    async def missing(_db, *, share_id, token, viewer_user_id):
+        raise svc.FileShareNotFoundError("gone")
+
+    monkeypatch.setattr(svc, "_authorize", missing)
+
+    async with await _client() as client:
+        resp = await client.get("/api/v1/share/file/nope/site/css/s.css")
+
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_only_entry_request_counts_a_view(tmp_path, monkeypatch):
+    """浏览量语义与 /raw 一致：打开页面算一次，资源请求与 HEAD 探测都不算。"""
+    site = _site(tmp_path)
+    views: list = []
+    _patch_share(monkeypatch, site, view_calls=views)
+
+    async with await _client() as client:
+        await client.get("/api/v1/share/file/sid-1/site/")
+        await client.get("/api/v1/share/file/sid-1/site/css/s.css")
+        await client.get("/api/v1/share/file/sid-1/site/app.js")
+        await client.head("/api/v1/share/file/sid-1/site/")
+
+    assert views == ["sid-1"]
+
+
+@pytest.mark.asyncio
+async def test_non_html_share_has_no_site_entry(tmp_path, monkeypatch):
+    """只有 HTML 分享才有同目录资源；PDF/图片等走 /raw，别给 /site/ 变成下载旁路。"""
+    from app.services import file_share_service as svc
+
+    site = _site(tmp_path)
+    pdf = site / "report.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+
+    async def fake_authorize(_db, *, share_id, token, viewer_user_id):
+        return svc.FileShare(
+            share_id="sid-pdf",
+            owner_user_id="1",
+            owner_username="admin",
+            workspace_key="u1_demo",
+            rel_path="demo/report.pdf",
+            file_name="report.pdf",
+            file_ext=".pdf",
+            file_size=8,
+            content_sha256=None,
+            mime_type="application/pdf",
+            access_mode="public",
+            watermark_enabled=True,
+            content_mode="live",
+            viewer_options=None,
+            expires_at=None,
+            status="active",
+            view_count=0,
+            download_count=0,
+        )
+
+    async def fake_resolve(_db, *, row, verify_fingerprint=True):
+        return str(pdf), 8
+
+    monkeypatch.setattr(svc, "_authorize", fake_authorize)
+    monkeypatch.setattr(svc, "_resolve_shared_file_path", fake_resolve)
+
+    async with await _client() as client:
+        resp = await client.get("/api/v1/share/file/sid-pdf/site/")
+
+    assert resp.status_code == 404

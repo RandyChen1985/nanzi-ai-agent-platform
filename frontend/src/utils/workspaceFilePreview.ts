@@ -26,6 +26,74 @@ export function normalizeWorkspacePath(path: string): string {
   return String(path || '').replace(/\\/g, '/').replace(/\/+$/, '')
 }
 
+/** 是否是多文件站点的入口页（`.html` / `.htm`）。目录预览只对这两类生效。 */
+export function isWorkspaceHtmlPreview(name: string): boolean {
+  const lower = String(name || '').toLowerCase()
+  return lower.endsWith('.html') || lower.endsWith('.htm')
+}
+
+/** 目录预览票据（`POST /chat/fs/serve-ticket` 的返回）。 */
+export type WorkspaceServeTicket = {
+  /** 入口页的签名地址，直接作为 iframe src */
+  entryUrl: string
+  /** 入口页所在目录的签名地址（不含文件名） */
+  baseUrl: string
+  /** 被签目录（相对 data 根） */
+  prefix: string
+  /** 过期时间（unix 秒） */
+  expiresAt: number
+}
+
+/**
+ * 续签排期：到期前 2 分钟续一次；已过期/无效返回 0（调用方不排期）。
+ *
+ * 独立成纯函数是为了能在 node 里直接测：画布里的定时器没法用源码级契约证明对错。
+ * 下限 10s 防止「expiresAt 已过但仍在未来 2 分钟窗口内」时排出一个 0ms 的忙循环。
+ */
+export function computeServeRenewalDelay(expiresAt: number, now: number = Date.now()): number {
+  const ttlMs = Number(expiresAt) * 1000 - Number(now)
+  if (!Number.isFinite(ttlMs) || ttlMs <= 0) return 0
+  return Math.max(10_000, ttlMs - 120_000)
+}
+
+/**
+ * 换取目录预览票据。
+ *
+ * 画布 iframe 处于 opaque origin（sandbox 不含 allow-same-origin），既没有 Cookie 也发不出
+ * 自定义头，所以「已鉴权过一次」这件事必须由签名 URL 承载：签发点仍走完整 ACL。
+ *
+ * 失败一律返回 `null` 且不弹 toast：回退 srcdoc 后单文件 HTML 照样能看，
+ * 为一个「增强渲染」失败打断预览不值得。
+ */
+export async function requestWorkspaceServeTicket(options: {
+  path: string
+  name?: string
+  ref?: string | null
+  conversationId?: string | null
+}): Promise<WorkspaceServeTicket | null> {
+  const path = String(options.path || '').trim()
+  if (!path) return null
+  try {
+    const response = await axios.post('/api/v1/chat/fs/serve-ticket', {
+      path,
+      ref: options.ref || undefined,
+      conversation_id: options.conversationId || undefined,
+    })
+    const data = response.data?.data
+    const entryUrl = String(data?.entry_url || '').trim()
+    if (!entryUrl) return null
+    return {
+      entryUrl,
+      baseUrl: String(data?.base_url || ''),
+      prefix: String(data?.prefix || ''),
+      expiresAt: Number(data?.expires_at || 0),
+    }
+  } catch (error) {
+    console.warn('目录预览票据获取失败，回退单文件渲染:', error)
+    return null
+  }
+}
+
 export function isSameWorkspacePreviewPath(
   a: string | null | undefined,
   b: string | null | undefined,
@@ -328,6 +396,12 @@ export async function openWorkspaceFileInCanvas(options: OpenWorkspacePreviewOpt
     if (isStale()) return
     replaceActiveBlobUrl('')
     const scriptLanguage = resolveWorkspaceScriptLanguage(name)
+    // 多文件 HTML：换目录级签名票据，画布才能用真实 URL iframe 渲染。
+    // 拿不到票据不报错——回退 srcdoc，单文件 HTML 照旧能看（与本次改动前一致）。
+    const serveTicket = isWorkspaceHtmlPreview(name)
+      ? await requestWorkspaceServeTicket({ path, name, conversationId })
+      : null
+    if (isStale()) return
     emitOpen({
       type: payload.type,
       title: payload.title,
@@ -337,6 +411,9 @@ export async function openWorkspaceFileInCanvas(options: OpenWorkspacePreviewOpt
       // 带上原文件编码：保存时按它写回，GBK 文件不会被悄悄转成 UTF-8
       textEncoding: decoded.encoding,
       textDecodeLossy: decoded.lossy,
+      ...(serveTicket
+        ? { serveUrl: serveTicket.entryUrl, serveExpiresAt: serveTicket.expiresAt }
+        : {}),
     })
   } catch (err: any) {
     if (isStale()) return

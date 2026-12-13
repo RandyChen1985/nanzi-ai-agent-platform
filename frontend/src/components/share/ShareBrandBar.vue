@@ -6,20 +6,25 @@
     访客「这是哪个系统发出的链接」。各写一份的后果已经出现过——两页的密码卡片文案
     分叉（「查看会话」vs「打开文件」），改一处永远会漏另一处。
   -->
-  <div class="flex items-center gap-2" :class="padless ? '' : 'px-4 py-2.5'">
+  <div class="flex min-w-0 items-center gap-2" :class="padless ? '' : 'px-4 py-2.5'">
     <!-- 文件分享支持「隐藏平台品牌」：分享给外部客户时，链接里不该出现我们平台的名字。
          只隐藏 logo 与产品名，右侧动作槽（复制链接等）照常保留。 -->
     <template v-if="!hideBrand">
       <img v-if="iconUrl" :src="iconUrl" alt="" class="h-4 w-4 shrink-0 rounded-[5px]" />
       <span v-else class="h-4 w-4 shrink-0 rounded-[5px] bg-primary/15" aria-hidden="true"></span>
-      <span class="text-[11.5px] font-extrabold text-gray-700">{{ productName }}</span>
+      <!--
+        产品名必须可省略：品牌行在窄屏只拿到 ~100px，中文会在任意字间断行，
+        一个「晋景·智能体中心」就能把顶栏撑成两行竖排（用户反馈的截图）。
+        min-w-0 + truncate 让它单行收尾，而不是把整行顶高。
+      -->
+      <span class="min-w-0 truncate text-[11.5px] font-extrabold text-gray-700">{{ productName }}</span>
     </template>
     <span
       v-if="badge"
-      class="rounded-full bg-primary/10 px-1.5 py-px text-[9.5px] font-extrabold tracking-wide text-primary"
+      class="shrink-0 whitespace-nowrap rounded-full bg-primary/10 px-1.5 py-px text-[9.5px] font-extrabold tracking-wide text-primary"
     >{{ badge }}</span>
     <slot name="meta" />
-    <span v-if="$slots.actions" class="ml-auto flex items-center gap-1.5">
+    <span v-if="$slots.actions" class="ml-auto flex shrink-0 items-center gap-1.5">
       <slot name="actions" />
     </span>
   </div>

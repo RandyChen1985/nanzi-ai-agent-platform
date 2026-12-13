@@ -27,6 +27,7 @@ from app.services.ai.runtime.agentscope.team_mounts import (
     EMPTY_TEAM_MOUNT_PLAN,
     TEAM_MOUNT_CONTAINER_ROOT,
     TEAM_MOUNT_MODE,
+    TeamMountEntry,
     TeamMountPlan,
     cached_team_mount_plan,
     cached_team_mount_plan_or_none,
@@ -322,6 +323,22 @@ class DockerSandboxUnavailableError(SandboxUnavailableError):
             user_message=user_message
             or "Docker 沙箱不可用，Bash 未执行。请检查 Docker daemon、镜像和权限。",
         )
+
+
+class K8sTeamMountDegraded(RuntimeError):
+    """团队只读挂载在**本机**不可用，需要上层去掉团队目录重建。
+
+    触发面：subPath 在 PVC 里不存在（Pod 卡 MountVolume.SetUp）、展开为空、
+    带团队规格初始化失败。异常由 :func:`_policy_k8s_workspace` 抛出，交给
+    **拥有 cache_key 的** :func:`_acquire_k8s_workspace` 降级重试——只有它能同时把
+    团队签名从 ``cache_key`` 与 Pod 名里去干净。若在 ``_policy_k8s_workspace`` 里
+    自行重试，只能改一半（键带签名、名字不带，或反之），必然留下
+    「名字说挂了、容器里零挂载」的幽灵沙箱。
+    """
+
+    def __init__(self, message: str, *, signature: str = "") -> None:
+        super().__init__(message)
+        self.signature = signature
 
 
 def _docker_init_reason_code(exc: BaseException) -> str:
@@ -1784,10 +1801,22 @@ def _build_docker_workspace_mounts(
 TEAM_MASK_MAX_CHILDREN = 64
 
 
+def _entry_service_path(entry: TeamMountEntry, rel_prefix: str, team_root: str) -> str:
+    """团队条目在**服务侧**的绝对路径（``<team_root>/<slug>/<rel_prefix>``）。
+
+    存在性判断、子目录枚举、realpath containment 全部以它为准：K8s 侧能这么做的
+    前提正是「后端 pod 挂着同一个共享 PVC」，因此服务侧路径与 PVC 内路径一一对应。
+    """
+    parts = [part for part in str(rel_prefix or "").split("/") if part]
+    return os.path.join(team_root, entry.slug, *parts)
+
+
 def _resolve_team_readonly_specs(
     plan: TeamMountPlan | None,
+    *,
+    source_for: Callable[[TeamMountEntry, str], str] | None = None,
 ) -> tuple[list[tuple[str, str]], dict[str, str]]:
-    """把团队挂载计划翻译成 ``[(服务侧源路径, 容器内路径)]`` 与额外的 tmpfs 覆盖点。
+    """把团队挂载计划翻译成 ``[(挂载源, 容器内路径)]`` 与额外的 tmpfs 覆盖点。
 
     两种形态（由 ``entry.mask_dot_dirs`` 决定）：
 
@@ -1808,12 +1837,19 @@ def _resolve_team_readonly_specs(
 
     三条规矩不变：只挂存在的目录；``data/team`` 总根永不挂；下发给 Docker 的 source 必须
     是**宿主机**物理路径（DooD 下 `/app/data/...` 在宿主上不存在，daemon 会建空目录挂进来）。
+
+    ``source_for`` 让 K8s 复用同一套「展开 + 护栏」逻辑：默认返回**服务侧**绝对路径
+    （Docker 后续再由 :func:`_team_specs_to_bind_mounts` 翻成宿主路径），K8s 侧传入
+    ``lambda entry, rel: entry.pvc_subpath_for(rel)`` 得到 PVC 相对路径。
     """
     if plan is None or plan.is_empty:
         return [], {}
     from app.utils.fs_access import get_team_root
 
     team_root = get_team_root()
+    resolve_source = source_for or (
+        lambda entry, rel: _entry_service_path(entry, rel, team_root)
+    )
     specs: list[tuple[str, str]] = []
     tmpfs: dict[str, str] = {}
     for entry in plan.entries:
@@ -1827,7 +1863,12 @@ def _resolve_team_readonly_specs(
             )
             continue
         if not entry.mask_dot_dirs:
-            specs.append((service_source, entry.container_path))
+            specs.append(
+                (
+                    resolve_source(entry, entry.rel_prefix),
+                    entry.container_path,
+                )
+            )
             continue
         # 遮罩形态：父层 tmpfs（空目录）+ 逐一级子目录只读挂载。
         tmpfs[entry.container_path] = DOCKER_SANDBOX_TEAM_TMPFS_OPTIONS
@@ -1877,7 +1918,12 @@ def _resolve_team_readonly_specs(
             # 按 `/app/data` 前缀判断要不要翻成宿主路径，若这里先 realpath（`/app/data`
             # 万一本身是软链就会变成别的字符串），DooD 转换会失效。软链安全由上面的
             # containment 判断保证，不需要改路径本身。
-            specs.append((child_source, f"{entry.container_path}/{name}"))
+            # `child_source` 只用于上面这些判定；挂载源一律走 `resolve_source`
+            # （默认仍是同一条服务侧路径，K8s 侧换成 PVC 相对路径）。
+            child_rel = f"{entry.rel_prefix}/{name}" if entry.rel_prefix else name
+            specs.append(
+                (resolve_source(entry, child_rel), f"{entry.container_path}/{name}")
+            )
             mounted += 1
     return specs, tmpfs
 
@@ -3328,10 +3374,16 @@ def _expected_team_signature(
     解析结果。两者都没有时返回 ``None`` —— 调用方据此跳过团队维度核对（不误杀），
     与技能维度「判不了就放行」的既有取舍一致。
 
-    K8s 运行时目前不挂团队目录，期望签名恒为空串：此时任何带团队签名的容器都会被判
-    不匹配——但那本来也不该出现（P2 一起加）。
+    Docker 与 K8s 都挂团队目录（K8s 用 subPath，见 P2），两者口径一致：
+    判不了返回 ``None``（调用方跳过团队维度核对，不误杀），判得了返回签名。
+    其它策略（e2b/ssh/local）不挂团队目录，期望签名恒为空串。
     """
-    if policy != SANDBOX_POLICY_DOCKER:
+    if policy not in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S):
+        return ""
+    if policy == SANDBOX_POLICY_K8S and k8s_team_mounts_capability_sync() is False:
+        # 这张部署挂不上团队目录（独立空卷 / PVC 探测失败）：取用侧会把计划降级为空、
+        # Pod 名不带 `-t`，所以期望侧必须同样为空，否则每轮判失配 → 每轮重建 Pod，
+        # 终端/状态入口也会被永久判「沙箱已过期」（评审 C1）。
         return ""
     plan = None
     try:
@@ -3342,6 +3394,12 @@ def _expected_team_signature(
         plan = cached_team_mount_plan_or_none(user_info)
     if plan is None:
         return None
+    if policy == SANDBOX_POLICY_K8S:
+        user_key = _sandbox_user_key_from_user_info(user_info)
+        if user_key and _k8s_team_mount_failure_active(user_key, plan.signature):
+            # 这套团队目录上次让 Pod 起不来（熔断窗口内），取用侧会把计划降级为空、
+            # Pod 名不带 `-t`。期望侧必须同样为空，否则键与期望不一致 → 每轮判过期。
+            return ""
     return plan.signature
 
 
@@ -3393,6 +3451,130 @@ def _docker_workspace_cache_key(
         f"{os.path.abspath(root)}::{user_key}::"
         f"{_sandbox_identity_token(skill_paths, team_signature)}::{SANDBOX_POLICY_DOCKER}"
     )
+
+
+#: K8s 团队挂载能力判定的进程内结论：``None`` 未知、``True``/``False`` 上次探测结果。
+#:
+#: 为什么必须两侧同时降级：降级不能只改「取用侧」（``_acquire_k8s_workspace`` 重算
+#: cache_key / Pod 名）——期望侧（:func:`_expected_team_signature`、会话缓存的过期核对、
+#: 目录清单的 ``paths.bash``）如果还按非空计划算，就会出现「Pod 名说没挂、期望说要挂」，
+#: 于是每轮判过期、每轮重建 Pod，终端也永久被拒（评审 C1）。期望侧是同步函数不能
+#: ``await`` 探测，只能读这里上一次的结论。
+_K8S_TEAM_MOUNTS_CAPABILITY: bool | None = None
+_K8S_TEAM_MOUNTS_CAPABILITY_AT: float = 0.0
+
+#: 能力结论的有效期（秒）。**必须不短于底层 PVC 探测缓存**（``_PLATFORM_PVC_CACHE_TTL_SECONDS``
+#: = 300s）：否则会出现「能力结论已过期 → 期望侧按非空签名算」，而底层探测缓存仍返回
+#: 旧结论、现役 Pod 无 `-t` 的窗口，表现为每轮判过期。过期后重新探测即可自愈。
+K8S_TEAM_MOUNTS_CAPABILITY_TTL_SECONDS = 300.0
+
+
+def k8s_team_mounts_capability_sync() -> bool | None:
+    """**同步**读 K8s 团队挂载能力；``None`` 表示未探测或已过期（判不了就不降级）。
+
+    只有明确的 ``False`` 才意味着「这张部署挂不上团队目录」，调用方据此把期望签名
+    对齐成空串。``None`` 必须按「不确定」处理，绝不能当成不可用（否则会把能挂的部署
+    误降级，白白让所有人失去团队视图）。
+    """
+    if _K8S_TEAM_MOUNTS_CAPABILITY is None:
+        return None
+    if (
+        time.monotonic() - _K8S_TEAM_MOUNTS_CAPABILITY_AT
+    ) > K8S_TEAM_MOUNTS_CAPABILITY_TTL_SECONDS:
+        return None
+    return _K8S_TEAM_MOUNTS_CAPABILITY
+
+
+def _set_k8s_team_mounts_capability(available: bool) -> None:
+    """写入能力结论（由异步探测链路调用，供同步期望侧读取）。"""
+    global _K8S_TEAM_MOUNTS_CAPABILITY, _K8S_TEAM_MOUNTS_CAPABILITY_AT
+    _K8S_TEAM_MOUNTS_CAPABILITY = bool(available)
+    _K8S_TEAM_MOUNTS_CAPABILITY_AT = time.monotonic()
+
+
+#: 「该用户这套团队签名挂不上」的短期记忆：``{(user_key, signature): 失效时刻}``。
+#:
+#: 为什么需要：团队挂载是 subPath 挂载，PVC 里目录缺失时 Pod 会卡在
+#: ``ContainerCreating`` 直到 120s 超时——这不是「慢」，是「永远起不来」。而签名不变，
+#: 下一次取用会撞同一份坏 spec。这里的语义是**该用户、这套授权**熔断：跳过团队目录
+#: 让沙箱先可用（与 Docker「挂不上就不挂」同语义），10 分钟后重试，绝不误伤其它用户。
+_K8S_TEAM_MOUNT_FAILURES: dict[tuple[str, str], float] = {}
+
+#: 团队挂载失败熔断时长（秒）。
+K8S_TEAM_MOUNT_FAILURE_TTL_SECONDS = 600.0
+
+
+def _k8s_team_mount_failure_active(user_key: str, signature: str) -> bool:
+    """该用户这套团队签名是否处于「挂不上」熔断窗口内（过期自动清理）。"""
+    if not signature:
+        return False
+    key = (str(user_key or ""), str(signature))
+    expire_at = _K8S_TEAM_MOUNT_FAILURES.get(key)
+    if expire_at is None:
+        return False
+    if time.monotonic() >= expire_at:
+        _K8S_TEAM_MOUNT_FAILURES.pop(key, None)
+        return False
+    return True
+
+
+def _mark_k8s_team_mount_failure(user_key: str, signature: str) -> None:
+    """记录一次团队挂载失败（进入熔断窗口，期间该用户的沙箱不带团队目录）。"""
+    if not signature:
+        return
+    now = time.monotonic()
+    # 顺手清掉过期条目：这个字典的键是「用户 × 签名」，长期只增不减会缓慢泄漏。
+    if len(_K8S_TEAM_MOUNT_FAILURES) >= 256:
+        for stale_key in [
+            k for k, expire_at in _K8S_TEAM_MOUNT_FAILURES.items() if expire_at <= now
+        ]:
+            _K8S_TEAM_MOUNT_FAILURES.pop(stale_key, None)
+    _K8S_TEAM_MOUNT_FAILURES[(str(user_key or ""), str(signature))] = (
+        now + K8S_TEAM_MOUNT_FAILURE_TTL_SECONDS
+    )
+
+
+def _sandbox_user_key_from_user_info(
+    user_info: Mapping[str, Any] | None,
+) -> str | None:
+    """从 ``user_info`` 反推沙箱用户键（熔断与身份判定的同步入口共用一份口径）。"""
+    info = dict(user_info or {})
+    return _resolve_sandbox_user_key(
+        user_id=info.get("user_id") or info.get("id"),
+        user_name=info.get("user_name") or info.get("username"),
+        user_info=info,
+    )
+
+
+async def _k8s_shared_pvc_available_for_team(
+    config_overrides: Mapping[str, Any] | None = None,
+) -> bool:
+    """K8s 沙箱是否挂着**共享 PVC**（团队目录的唯一可挂源）。
+
+    独立空卷（``sandbox_k8s_existing_pvc=none``）或自动探测失败时返回 ``False``：
+    这种部署下 PVC 里没有 ``team/``，任何团队挂载都无处可来，必须整体降级。
+    判定失败按「不可用」处理（fail-closed 到零挂载），绝不猜——猜错的代价是
+    「Pod 名说挂了、实际零挂载」，比少挂一次难查得多。
+    """
+    try:
+        from app.services.ai.runtime.agentscope.k8s_workspace import resolve_shared_pvc
+
+        raw = (
+            await _sandbox_config_value(
+                "sandbox_k8s_existing_pvc", "", config_overrides
+            )
+        ).strip()
+        resolution = await resolve_shared_pvc(raw)
+        available = bool(resolution.get("pvc"))
+    except Exception:  # noqa: BLE001 - 判定不了就不挂，不能拖垮沙箱创建
+        logger.warning(
+            "[workspace] 判定 K8s 共享数据卷失败，本次不挂团队目录", exc_info=True
+        )
+        available = False
+    # 结论写进进程内缓存：同步的期望侧（`_expected_team_signature` / 目录清单）
+    # 下一轮要读到同一结论，否则会出现「键说没挂、期望说要挂」的每轮重建。
+    _set_k8s_team_mounts_capability(available)
+    return available
 
 
 def _k8s_workspace_cache_key(
@@ -4139,6 +4321,7 @@ async def _acquire_k8s_workspace(
     root: str,
     user_key: str,
     skill_paths: list[str] | None,
+    team_mounts: TeamMountPlan | None = None,
 ) -> tuple[Any, str]:
     """Acquire one process-local K8s workspace reference per (user, skill set).
 
@@ -4146,8 +4329,34 @@ async def _acquire_k8s_workspace(
     条目一一对应（否则第二个集合会 ``_ensure_pod`` 掉第一个集合正在用的 Pod）。
     命中缓存时按 :data:`K8S_WORKSPACE_ALIVE_PROBE_TTL_SECONDS` 做一次存在性与运行态
     探测，Pod 被驱逐/删除/进入 Failed 时就地逐出并重建。
+
+    与 Docker 侧同口径：``team_mounts`` 的签名进缓存键与 Pod 名，Pod 换名即换台；
+    沙箱用独立空卷时**在算令牌之前**降级为空计划，保证「令牌 = 实际挂载」。
     """
-    cache_key = _k8s_workspace_cache_key(root, user_key, skill_paths)
+    # 降级必须发生在算 cache_key / workspace_id **之前**：Pod 名里的 ``-t<hash>``
+    # 与 volumeMount 必须由同一份集合算出。顺序写反（先按原计划算键、之后再降级）
+    # 会得到「Pod 名带 -t<hash>、实际零挂载」的幽灵沙箱：令牌宣称挂了一堆团队目录，
+    # 容器里却一个都看不到，且因为签名固定，这台错配的 Pod 会被反复复用。
+    team_plan = team_mounts or EMPTY_TEAM_MOUNT_PLAN
+    if not team_plan.is_empty and not await _k8s_shared_pvc_available_for_team():
+        logger.info(
+            "[workspace] K8s 沙箱未使用共享数据卷，团队只读挂载降级为空：user=%s",
+            user_key,
+        )
+        team_plan = EMPTY_TEAM_MOUNT_PLAN
+    if not team_plan.is_empty and _k8s_team_mount_failure_active(
+        user_key, team_plan.signature
+    ):
+        # 上次这套团队目录让 Pod 卡在 MountVolume.SetUp：熔断期内先用无团队的沙箱
+        # 保证 Bash 可用，窗口过后自动重试（见 `_mark_k8s_team_mount_failure`）。
+        logger.warning(
+            "[workspace] K8s 团队挂载处于失败熔断期，本次先不带团队目录：user=%s",
+            user_key,
+        )
+        team_plan = EMPTY_TEAM_MOUNT_PLAN
+    cache_key = _k8s_workspace_cache_key(
+        root, user_key, skill_paths, team_plan.signature
+    )
     lock = _k8s_workspace_locks.setdefault(cache_key, asyncio.Lock())
     stale: tuple[Any, list[Any]] | None = None
     async with lock:
@@ -4157,7 +4366,7 @@ async def _acquire_k8s_workspace(
             # 之前先关闭同名旧 Pod（避免锁外按同名误删刚重建的新 Pod）；若同令牌 Pod
             # 正有进行中任务，暂缓本次内容刷新以避免同名替换打断任务。
             if not await _sandbox_skills_snapshot_is_current(
-                cache_key, skill_paths=skill_paths
+                cache_key, skill_paths=skill_paths, team_signature=team_plan.signature
             ):
                 if _sandbox_active_exec_counts.get(cache_key, 0) > 0:
                     # 同 Docker 侧：同名 Pod 重建同样会打断进行中的任务，有活跃任务一律暂缓。
@@ -4203,12 +4412,34 @@ async def _acquire_k8s_workspace(
                     stale = [_normalize_workspace_pair(p)[1] for p in stale_pairs]
                     workspace = None
         if workspace is None or getattr(workspace, "is_alive", True) is False:
-            workspace = await _policy_k8s_workspace(
-                skill_paths,
-                workspace_id=_sandbox_workspace_id(user_key, skill_paths),
-                sandbox_user_key=user_key,
-                workspace_root=root,
-            )
+            try:
+                workspace = await _policy_k8s_workspace(
+                    skill_paths,
+                    workspace_id=_sandbox_workspace_id(
+                        user_key, skill_paths, team_plan.signature
+                    ),
+                    sandbox_user_key=user_key,
+                    workspace_root=root,
+                    team_mounts=team_plan,
+                )
+            except K8sTeamMountDegraded as exc:
+                if team_plan.is_empty:
+                    raise
+                # 谁拥有 cache_key 谁负责重试：只有这里能同时把团队签名从 cache_key
+                # 与 Pod 名里去干净。递归调用会以「无团队」重算键与名字，本次失败的
+                # 对象已在 `_policy_k8s_workspace` 里关闭，不会留下幽灵 Pod。
+                logger.error(
+                    "[workspace] K8s 团队挂载不可用，去掉团队目录重建（user=%s）：%s",
+                    user_key,
+                    exc,
+                )
+                _mark_k8s_team_mount_failure(user_key, team_plan.signature)
+                return await _acquire_k8s_workspace(
+                    root=root,
+                    user_key=user_key,
+                    skill_paths=skill_paths,
+                    team_mounts=EMPTY_TEAM_MOUNT_PLAN,
+                )
             _k8s_workspace_cache[cache_key] = workspace
             _k8s_workspace_refcounts[cache_key] = 0
             _k8s_workspace_verified_at[cache_key] = time.monotonic()
@@ -6323,8 +6554,14 @@ async def _policy_k8s_workspace(
     sandbox_user_key: str | None = None,
     workspace_id: str | None = None,
     workspace_root: str | None = None,
+    team_mounts: TeamMountPlan | None = None,
 ) -> Any:
-    """Build an initialized K8sWorkspace (containerized sandbox on Kubernetes)."""
+    """Build an initialized K8sWorkspace (containerized sandbox on Kubernetes).
+
+    ``team_mounts`` 非空且沙箱用**共享 PVC** 时，把计划展开成
+    ``（PVC 相对路径, 容器内路径）`` 并交给 adapter（见 ``k8s_workspace.py`` 的
+    ``team_mount_specs``）；独立空卷没有 ``team/`` 可挂，恒降级为零挂载。
+    """
     from agentscope.workspace import K8sWorkspace
     from app.services.ai.runtime.agentscope.k8s_workspace import (
         build_k8s_workspace_with_nanzi_adapter,
@@ -6379,6 +6616,42 @@ async def _policy_k8s_workspace(
             "source": "isolated" if _isolation_requested else "unavailable",
         }
     existing_pvc = pvc_resolution["pvc"]
+    # 团队只读挂载：源在共享 PVC 的 ``team/`` 下，独立空卷没有源 → 恒降级。
+    # 这里是防御分支：生产链路已由 ``_acquire_k8s_workspace`` 在算身份令牌前降级，
+    # 保证「Pod 名里的签名 = 实际挂载集合」。
+    team_plan = team_mounts or EMPTY_TEAM_MOUNT_PLAN
+    team_specs: list[tuple[str, str]] = []
+    if not team_plan.is_empty:
+        if not existing_pvc:
+            logger.warning(
+                "[workspace] K8s 沙箱使用独立空卷，团队只读挂载不可用，已跳过"
+            )
+            team_plan = EMPTY_TEAM_MOUNT_PLAN
+        else:
+            try:
+                team_specs, _team_tmpfs = _resolve_team_readonly_specs(
+                    team_plan,
+                    source_for=lambda entry, rel: entry.pvc_subpath_for(rel),
+                )
+            except ValueError as exc:
+                # 单条坏前缀（含 `..`）不该让整台沙箱起不来：按 §8 口径跳过该条。
+                logger.warning(
+                    "[workspace] 团队挂载展开失败，本次不挂团队目录：%s", exc
+                )
+                team_specs = []
+            if not team_specs and any(
+                not entry.mask_dot_dirs for entry in team_plan.entries
+            ):
+                # 「整根」条目一个都没展开出来：目录在判定与挂载之间消失了，或后端与
+                # 沙箱不是同一个卷。这**不是**合法空空间（遮罩形态的空空间不在此列），
+                # 必须交给上层降级重试，否则这台 Pod 名字带签名却零挂载。
+                logger.warning("[workspace] K8s 团队挂载展开为空，按降级处理")
+                raise K8sTeamMountDegraded(
+                    "团队挂载展开为空（目录在判定与挂载之间消失或不在同一卷）",
+                    signature=team_plan.signature,
+                )
+            if not team_specs:
+                logger.warning("[workspace] K8s 团队挂载展开为空，本次无团队目录")
     if pvc_resolution["source"] == "auto":
         logger.info(
             "[workspace] K8s 沙箱自动共享平台数据卷（subPath 挂载用户工作区）：%s",
@@ -6535,6 +6808,9 @@ async def _policy_k8s_workspace(
             _sandbox_skills_mount_identity,
             public_paths,
         )
+    if team_specs:
+        adapter_extra_kwargs["team_mount_specs"] = team_specs
+        adapter_extra_kwargs["team_mount_identity"] = team_plan.signature
 
     workspace = build_k8s_workspace_with_nanzi_adapter(
         K8sWorkspace,
@@ -6548,8 +6824,24 @@ async def _policy_k8s_workspace(
     )
     try:
         await workspace.initialize()
-    except Exception:
+    except BaseException as exc:
+        # `BaseException`：外层可能用 `asyncio.wait_for` 包裹，超时抛的是
+        # `CancelledError`（不是 Exception）。不在这里 close，那条卡在
+        # MountVolume 的 Pod 会留在集群里，且熔断也不会被记上。
         await _close_workspace_safely(workspace, reason="K8s initialization failure")
+        if team_specs and sandbox_user_key:
+            # 团队 subPath 挂不上（PVC 缺目录 / 后端与沙箱不是同一个卷）会让 Pod 卡在
+            # ContainerCreating 直到超时。Docker 侧同语义是「挂不上就不挂」；这里只
+            # **上报**降级意图，真正的重试交给拥有 cache_key 的上层（见异常 docstring）。
+            logger.error(
+                "[workspace] K8s 沙箱带团队挂载启动失败，交由上层去掉团队目录重建：%s",
+                exc,
+                exc_info=isinstance(exc, Exception),
+            )
+            raise K8sTeamMountDegraded(
+                f"K8s 沙箱带团队挂载启动失败：{exc}",
+                signature=team_plan.signature,
+            ) from exc
         raise
     await apply_sandbox_gateway_timeout(workspace)
 
@@ -6559,6 +6851,9 @@ async def _policy_k8s_workspace(
     # 的 _platform_sandbox_public_docs_mounted 语义一致，供目录清单与文件工具挂载
     # 映射共同判断。
     workspace._platform_sandbox_public_docs_mounted = True
+    # 文件工具映射与提示词都要用「实际生效的那份」：K8s 与 Docker 语义一致。
+    workspace._platform_sandbox_team_mount_plan = team_plan
+    workspace._platform_sandbox_team_mount_specs = team_specs
     workspace._platform_sandbox_skills_direct_mounted = direct_mount_active
     workspace._platform_sandbox_skill_layout = "flat" if direct_mount_active else "seed"
     workspace._platform_sandbox_direct_skills_fingerprint = direct_skills_fingerprint
@@ -6781,6 +7076,9 @@ class LazySandboxWorkspaceProxy:
                         root=self.root,
                         user_key=self.user_key,
                         skill_paths=self.skill_paths,
+                        # 与顶层准备时算的那份计划同源：懒加载只是把「建 Pod」推迟，
+                        # 身份令牌与挂载集合不能因此换一份。
+                        team_mounts=self._team_mounts,
                     )
                 else:
                     raise RuntimeError(f"Unsupported lazy sandbox policy: {self.policy}")
@@ -7125,13 +7423,13 @@ async def get_local_workspace(
     sandbox_skill_paths = skill_paths
     prepare.mark("skills")
 
-    #: 团队空间只读挂载计划：只有 Docker 运行时支持（K8s 是 P2），其它策略恒空。
+    #: 团队空间只读挂载计划：Docker 与 K8s 都挂（K8s 走 subPath，见 P2），其它策略恒空。
     #: **同步**取（用请求入口已注入的 `fs_acl` 快照），因为这段代码在单飞表之外：
     #: 在这里 `await` 一次快照加载会把并发请求的到达时序打散，`_await_workspace_build`
     #: 的单飞就失效了（实测同一 cache_key 被建了两遍）。拿不到 `fs_acl` 时退回进程内
     #: 上一次算出的计划，仍为空则在单飞内部 `await` 一次权威解析（见 `_build_pair`）。
     sandbox_team_plan: TeamMountPlan = EMPTY_TEAM_MOUNT_PLAN
-    if policy == SANDBOX_POLICY_DOCKER:
+    if policy in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S):
         try:
             sandbox_team_plan = (
                 plan_from_user_snapshot(user_info)
@@ -7142,6 +7440,24 @@ async def get_local_workspace(
                 "[workspace] 从会话快照推导团队挂载计划失败，退回进程内缓存", exc_info=True
             )
             sandbox_team_plan = cached_team_mount_plan(user_info)
+        # 期望侧要与取用侧同口径降级：K8s 引擎明确挂不上团队目录时，这里不能还拿着
+        # 非空计划去核对缓存键（键里没有 `-t`，期望有签名 → 每轮判过期 → 每轮重建）。
+        if (
+            policy == SANDBOX_POLICY_K8S
+            and k8s_team_mounts_capability_sync() is False
+        ):
+            sandbox_team_plan = EMPTY_TEAM_MOUNT_PLAN
+        elif policy == SANDBOX_POLICY_K8S and not sandbox_team_plan.is_empty:
+            # 同一维度还有「该用户这套授权挂不上」的熔断：取用侧会让这台沙箱不带团队
+            # 目录、Pod 名不带 `-t`，顶层计划也必须对齐，否则缓存键带签名而期望不为空，
+            # 下一轮判过期 → 重建（与 C1 同因，评审第三轮发现）。
+            _capability_user_key = _resolve_sandbox_user_key(
+                user_id=user_id, user_name=user_name, user_info=user_info
+            )
+            if _capability_user_key and _k8s_team_mount_failure_active(
+                _capability_user_key, sandbox_team_plan.signature
+            ):
+                sandbox_team_plan = EMPTY_TEAM_MOUNT_PLAN
 
     cache_key = f"{workdir}::{skills_fp}::{policy}"
 
@@ -7343,11 +7659,13 @@ async def get_local_workspace(
                 evicted = await _evict_sandbox_cache_entry(
                     sandbox_cache_key,
                     reason=(
-                        "skill snapshot stale"
+                        # 技能令牌没变 ⇒ 变化只能来自团队签名（或技能正文内容），
+                        # reason 要指向真正的原因，否则线上排查会被带去错的维度。
+                        "team mounts stale"
                         if _is_same_layout_token(
                             sandbox_cache_key, sandbox_skill_paths
                         )
-                        else "team mounts stale"
+                        else "skill snapshot stale"
                     ),
                     expected_last_used=stale_last_used,
                 )
@@ -7389,7 +7707,9 @@ async def get_local_workspace(
         # 只有第一个真正执行 builder），拿到的是权威计划（含「目录不存在」过滤与失败
         # 降级）。顶层那份是从 `fs_acl` 同步推出来的，仅用于缓存命中时的授权核对；
         # 两者正常情况下完全一致，不一致时以这里为准并回写进程内缓存，下一轮收敛。
-        if policy == SANDBOX_POLICY_DOCKER:
+        # Docker 与 K8s 共用这一份计划：身份令牌里的 `<skills>[-t<hash>]` 对两者同义，
+        # K8s 只是把同一份计划翻译成 subPath 挂载，口径必须完全一致。
+        if policy in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S):
             try:
                 # 顶层（请求快照）与「上次权威解析」一致时直接复用后者：省一次 Redis/DB
                 # 往返，也避免 fast-path 与主构建两条 `_build_pair` 各自读到不同快照、
@@ -7410,6 +7730,31 @@ async def get_local_workspace(
             if resolved_plan is not EMPTY_TEAM_MOUNT_PLAN:
                 store_team_mount_plan(user_info, resolved_plan)
             plan = resolved_plan
+            if policy == SANDBOX_POLICY_K8S:
+                # 单飞内部允许 await：先把「这张部署到底能不能挂团队目录」问清楚再定计划。
+                # 判定结果会写进进程内能力缓存，供同步的期望侧（签名核对 / 目录清单）
+                # 下一轮读到同一个结论——两侧不同源就会每轮重建 Pod（评审 C1）。
+                if not await _k8s_shared_pvc_available_for_team():
+                    if not plan.is_empty:
+                        logger.info(
+                            "[workspace] K8s 沙箱无共享数据卷可用，团队挂载计划降级为空"
+                        )
+                    plan = EMPTY_TEAM_MOUNT_PLAN
+                    store_team_mount_plan(user_info, plan)
+                elif not plan.is_empty:
+                    # 该用户这套授权上次让 Pod 起不来（熔断窗口内）：取用侧会去团队目录，
+                    # 这里也必须去，否则这一轮仍按非空签名算键（评审第三轮）。
+                    _plan_user_key = _resolve_sandbox_user_key(
+                        user_id=user_id, user_name=user_name, user_info=user_info
+                    )
+                    if _plan_user_key and _k8s_team_mount_failure_active(
+                        _plan_user_key, plan.signature
+                    ):
+                        logger.info(
+                            "[workspace] K8s 团队挂载处于失败熔断期，本轮计划降级为空"
+                        )
+                        plan = EMPTY_TEAM_MOUNT_PLAN
+                        store_team_mount_plan(user_info, plan)
         sandbox_ws = None
         sandbox_cache_key: str | None = None
         sandbox_user_key: str | None = None
@@ -7460,7 +7805,7 @@ async def get_local_workspace(
                             is_already_alive = True
                     elif policy == SANDBOX_POLICY_K8S:
                         k_key = _k8s_workspace_cache_key(
-                            root, sandbox_user_key, sandbox_skill_paths
+                            root, sandbox_user_key, sandbox_skill_paths, plan.signature
                         )
                         existing_k8s = _k8s_workspace_cache.get(k_key)
                         # 与 Docker 侧同口径：必须刚确认 Pod 存活且技能快照未过期才直接复用。
@@ -7471,7 +7816,9 @@ async def get_local_workspace(
                             and (
                                 not lazy_sandbox
                                 or await _sandbox_skills_snapshot_is_current(
-                                    k_key, skill_paths=sandbox_skill_paths
+                                    k_key,
+                                    skill_paths=sandbox_skill_paths,
+                                    team_signature=plan.signature,
                                 )
                             )
                         ):
@@ -7506,6 +7853,7 @@ async def get_local_workspace(
                                 root=root,
                                 user_key=sandbox_user_key,
                                 skill_paths=sandbox_skill_paths,
+                                team_mounts=plan,
                             )
                 elif policy == SANDBOX_POLICY_E2B:
                     sandbox_ws = await _policy_e2b_workspace(skill_paths)
@@ -8885,7 +9233,13 @@ async def k8s_workspace_status(
                 if stale is not None:
                     _stale_key, expected_paths = stale
                     expected_pod = _k8s_pod_name(
-                        _sandbox_workspace_id(user_key, expected_paths)
+                        _sandbox_workspace_id(
+                            user_key,
+                            expected_paths,
+                            _expected_team_signature(
+                                user_info, SANDBOX_POLICY_K8S
+                            ),
+                        )
                     )
                     if expected_pod and expected_pod != probed_pod:
                         try:
@@ -8959,7 +9313,11 @@ async def k8s_workspace_status(
             )
             if not owned_by_conversation:
                 expected_pod = _k8s_pod_name(
-                    _sandbox_workspace_id(user_key, expected_paths)
+                    _sandbox_workspace_id(
+                        user_key,
+                        expected_paths,
+                        _expected_team_signature(user_info, SANDBOX_POLICY_K8S),
+                    )
                 )
                 if expected_pod and expected_pod != pod_name:
                     try:
@@ -13042,7 +13400,13 @@ async def exec_k8s_workspace_command(
         )
         switched_to_expected = False
         if not owned_by_conversation:
-            expected_wid = _sandbox_workspace_id(user_key, expected_paths)
+            # 团队签名必须一起拼：带 `-t<hash>` 的 Pod 用无签名名去反查永远探不到，
+            # 终端会因此报「沙箱未启动」并把用户引去查技能集合（评审 I3）。
+            expected_wid = _sandbox_workspace_id(
+                user_key,
+                expected_paths,
+                _expected_team_signature(user_info, SANDBOX_POLICY_K8S),
+            )
             expected_pod = _k8s_pod_name(expected_wid)
             if expected_pod and expected_pod != pod_name:
                 try:

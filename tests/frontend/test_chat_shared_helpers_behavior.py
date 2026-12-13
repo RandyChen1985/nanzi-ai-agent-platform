@@ -1150,6 +1150,10 @@ const requireModule = id => {
   };
   if (id === '@/utils/workspaceFilePreview') return {
     isSameWorkspacePreviewPath: (left, right) => left === right,
+    // 多文件 HTML 目录预览：本用例不验换票，统一回退 srcdoc（等价于票据不可用）
+    isWorkspaceHtmlPreview: name => /\.html?$/i.test(String(name || '')),
+    requestWorkspaceServeTicket: async () => null,
+    computeServeRenewalDelay: () => 0,
     shouldAttachWorkspaceSourcePath: () => true,
     resolveWorkspaceScriptLanguage: () => null,
     resolveWorkspaceCanvasType: () => 'code',
@@ -1232,6 +1236,10 @@ const requireModule = id => {
   };
   if (id === '@/utils/workspaceFilePreview') return {
     isSameWorkspacePreviewPath: (left, right) => left === right,
+    // 多文件 HTML 目录预览：本用例不验换票，统一回退 srcdoc（等价于票据不可用）
+    isWorkspaceHtmlPreview: name => /\.html?$/i.test(String(name || '')),
+    requestWorkspaceServeTicket: async () => null,
+    computeServeRenewalDelay: () => 0,
     shouldAttachWorkspaceSourcePath: () => true,
     resolveWorkspaceScriptLanguage: () => null,
     resolveWorkspaceCanvasType: () => 'code',
@@ -1298,6 +1306,10 @@ const requireModule = id => {
   };
   if (id === '@/utils/workspaceFilePreview') return {
     isSameWorkspacePreviewPath: (left, right) => left === right,
+    // 多文件 HTML 目录预览：本用例不验换票，统一回退 srcdoc（等价于票据不可用）
+    isWorkspaceHtmlPreview: name => /\.html?$/i.test(String(name || '')),
+    requestWorkspaceServeTicket: async () => null,
+    computeServeRenewalDelay: () => 0,
     shouldAttachWorkspaceSourcePath: () => true,
     openWorkspaceFileInCanvas: async options => options.onOpen({ type: 'html', title: options.name, content: '<p>x</p>' })
   };
@@ -2119,3 +2131,138 @@ def test_timeline_pending_hint_component_owns_label_and_indicator_style():
     assert "text-sky-600" not in hint, "文案已改浅灰，不得回退到强调蓝"
     assert "border-top-color: transparent" in hint, "缺口圆环靠透明上边框形成"
     assert "border-top-color: currentColor" in hint, "减弱动效时补成完整圆环，避免停在「坏掉的圆」"
+
+
+def test_workspace_canvas_html_preview_attaches_directory_serve_url():
+    """`.html` 走目录预览：换票成功带上 serveUrl，失败则不带并静默回退 srcdoc。
+
+    这是「多文件 HTML」的接线契约：`serveUrl` 缺省时画布仍按 srcdoc 单文件渲染，
+    所以换票失败**不能**弹错、也不能阻断预览。
+    """
+    result = _run_typescript(
+        "frontend/src/composables/chat/useWorkspaceCanvas.ts",
+        """
+const toasts = [];
+const canvas = api.useWorkspaceCanvas({
+  getConversationId: () => 'conv-1',
+  resolveFileUrl: value => value,
+  showToast: message => toasts.push(message)
+});
+await canvas.handleOpenCanvas({
+  type: 'html',
+  title: 'index.html',
+  content: 'canvas://file?path=' + encodeURIComponent('/workspace/demo/index.html')
+});
+const withTicket = {
+  visible: canvas.canvasVisible.value,
+  serveUrl: canvas.canvasData.value.serveUrl || null,
+  sourcePath: canvas.canvasData.value.sourcePath || null
+};
+canvas.closeCanvas();
+await canvas.handleOpenCanvas({
+  type: 'html',
+  title: 'plain.html',
+  content: 'canvas://file?path=' + encodeURIComponent('/workspace/plain.html')
+});
+const withoutTicket = {
+  visible: canvas.canvasVisible.value,
+  serveUrl: canvas.canvasData.value.serveUrl || null,
+  title: canvas.canvasData.value.title
+};
+return { withTicket, withoutTicket, toasts };
+""",
+        """
+const ref = initial => {
+  let current = initial;
+  const target = { watchers: [] };
+  Object.defineProperty(target, 'value', {
+    get: () => current,
+    set: value => { current = value; target.watchers.forEach(watcher => watcher(value)); }
+  });
+  return target;
+};
+const requireModule = id => {
+  if (id === 'vue') return { ref, watch: (target, callback) => target.watchers.push(callback), onUnmounted: () => {} };
+  if (id === '@/utils/axios') return { default: { get: async () => ({ data: '' }) } };
+  if (id === '@/utils/generatedFilePreview') return { openGeneratedFileInCanvas: async () => true };
+  if (id === '@/utils/httpErrorDetail') return { readErrorDetail: async () => undefined };
+  if (id === '@/utils/textEncoding') return {
+    decodeAxiosTextData: () => ({ text: '<!doctype html><title>x</title>', encoding: 'utf-8', lossy: false }),
+  };
+  if (id === '@/utils/workspaceFilePreview') return {
+    isSameWorkspacePreviewPath: (left, right) => left === right,
+    shouldAttachWorkspaceSourcePath: () => true,
+    shouldDownloadInsteadOfPreview: () => false,
+    downloadWorkspaceFile: async () => {},
+    resolveWorkspaceScriptLanguage: () => null,
+    resolveWorkspaceCanvasType: name => (/\\.html?$/i.test(String(name || '')) ? 'html' : 'code'),
+    resolveDocumentViewerMime: () => undefined,
+    getWorkspaceFileExtension: name => {
+      const parts = name.split('.');
+      return parts.length < 2 ? '' : '.' + parts.pop().toLowerCase();
+    },
+    OFFICE_PREVIEW_EXTENSIONS: new Set(['.docx', '.xlsx']),
+    isWorkspaceHtmlPreview: name => /\\.html?$/i.test(String(name || '')),
+    // 只有 demo 目录拿得到票据；plain.html 模拟换票失败（后端未上线 / 无权限）
+    computeServeRenewalDelay: () => 0,
+    requestWorkspaceServeTicket: async options =>
+      String(options.path).includes('/demo/')
+        ? {
+            entryUrl: '/api/v1/chat/fs/serve/sig123/1765596600/agent_workspaces/u1/demo/index.html',
+            baseUrl: '/api/v1/chat/fs/serve/sig123/1765596600/agent_workspaces/u1/demo',
+            prefix: 'agent_workspaces/u1/demo',
+            expiresAt: 1765596600
+          }
+        : null,
+    openWorkspaceFileInCanvas: async options => options.onOpen({ type: 'html', title: options.name, content: '<p>x</p>' })
+  };
+  return require(id);
+};
+""",
+    )
+
+    assert result["withTicket"] == {
+        "visible": True,
+        "serveUrl": "/api/v1/chat/fs/serve/sig123/1765596600/agent_workspaces/u1/demo/index.html",
+        "sourcePath": "/workspace/demo/index.html",
+    }
+    # 换票失败：仍然打开、只是不带 serveUrl（回退 srcdoc）
+    assert result["withoutTicket"]["visible"] is True
+    assert result["withoutTicket"]["serveUrl"] is None
+    assert result["toasts"] == []
+
+
+def test_serve_renewal_delay_is_scheduled_before_expiry():
+    """目录预览票据续签排期：过期/无效不排，临期排队至少 10s，正常情况留 2 分钟余量。"""
+    result = _run_typescript(
+        "frontend/src/utils/workspaceFilePreview.ts",
+        """
+return {
+  expired: api.computeServeRenewalDelay(100, 1_000_000),
+  zero: api.computeServeRenewalDelay(0, 1_000_000),
+  nearExpiry: api.computeServeRenewalDelay(1060, 1_000_000),
+  normal: api.computeServeRenewalDelay(1600, 1_000_000),
+};
+""",
+        """
+const requireModule = id => {
+  if (id === '@/utils/axios') return { default: { get: async () => ({ data: '' }), post: async () => ({ data: {} }) } };
+  if (id === './clipboard') return { copyToClipboard: async () => true };
+  if (id === './workspaceDownloadUrl') return { buildWorkspaceDownloadUrl: () => '' };
+  if (id === './httpErrorDetail') return { readErrorDetail: async () => undefined };
+  if (id === './textEncoding') return { decodeAxiosTextData: () => ({ text: '', encoding: 'utf-8', lossy: false }) };
+  // 只为让模块可加载：本用例只调纯函数 computeServeRenewalDelay
+  if (id === './documentPreviewFormats') return {};
+  return require(id);
+};
+""",
+    )
+
+    assert result == {
+        "expired": 0,
+        "zero": 0,
+        # ttl=60s，扣掉 2 分钟余量为负 → 走 10s 下限，不能排 0ms 忙循环
+        "nearExpiry": 10_000,
+        # ttl=600s → 480s 后（到期前 2 分钟）续签
+        "normal": 480_000,
+    }

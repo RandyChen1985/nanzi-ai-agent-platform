@@ -31,10 +31,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import mimetypes
 import os
+import posixpath
 import re
 import secrets
+import unicodedata
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -43,6 +46,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.file_share import FileShare
 from app.services import conversation_share_service as conv_share
+from app.utils.static_asset_mime import is_blocked_asset_path, is_static_asset_name
+
+logger = logging.getLogger(__name__)
 
 #: 分享链接 ID 的随机字节数，与会话分享保持一致（token_urlsafe(18) → 24 字符）
 SHARE_ID_BYTES = 18
@@ -141,6 +147,14 @@ class FileShareConflictError(Exception):
     与 ``FileShareTargetError`` 分开，是因为后者在**访客**端点映射 410（"这版内容没了"），
     而这里的两种情形只可能出现在所有者侧，且访客根本走不到——混用会让状态码语义
     在两个方向上互相污染。
+    """
+
+
+class FileShareSiteError(FileShareTargetError):
+    """同目录站点资源不可用（目录链含软链 / 越界 / 不是静态资源）。
+
+    刻意继承 ``FileShareTargetError``：端点对外的状态码与「文件已不存在」一致（404），
+    访客不该从错误文案里推理出服务器目录结构。
     """
 
 
@@ -441,10 +455,79 @@ def assert_download_allowed(row: FileShare) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _is_within(root: str, child: str) -> bool:
+    root_real = os.path.realpath(str(root or "")).rstrip(os.sep)
+    if not root_real:
+        # root 是 `/` 时 rstrip 会把前缀吃成空串，任何绝对路径都会「命中」——直接拒绝
+        return False
+    child_real = os.path.realpath(str(child or ""))
+    return child_real == root_real or child_real.startswith(root_real + os.sep)
+
+
+def resolve_site_asset_path(target_abs: str, rel_path: str) -> str:
+    """把「站点相对路径」解析成本次分享可见的磁盘文件（纯函数，不碰数据库）。
+
+    ``rel_path`` 为空表示分享入口文件本身；其余必须落在**入口文件所在目录**的子树内，
+    且是白名单内的静态资源（css/js/json/图片/字体/wasm/svg/其它 html）。
+
+    两条硬约束：
+
+    1. **目录链上不允许软链**：授权与归属复核都发生在分享创建那一刻，serve 时若跟着软链
+       走，分享人就能把「自己的目录」换成指向他人工作区的链接，把一次性分享变成任意读。
+       这与画布目录预览踩过的坑是同一个，判定方式也一样（realpath 必须等于字面路径）。
+    2. **只认白名单扩展名**：分享一个 HTML 不该顺带把同目录的 ``.env`` / ``README.md`` /
+       压缩包变成公开资源；``.secret.css`` 这类「点文件 + 资源扩展名」在名字层再挡一次。
+    """
+    target_abs = os.path.normpath(str(target_abs or ""))
+    if not target_abs:
+        raise FileShareSiteError("分享目标为空")
+    # 入口路径来自 `resolve_share_abs_path`，**已经 realpath 过**且归属复核通过；这里把它
+    # 所在的真实目录当根。不要再要求「字面路径 == realpath」：`/var -> /private/var` 这类
+    # 系统级软链（macOS 临时目录、某些挂载）会让整条站点预览 404，而它并不带来任何安全收益
+    # ——目录被人换成软链时，上游的 realpath 归属复核会先把整条分享判为不可用。
+    root = os.path.dirname(target_abs)
+    real_root = os.path.realpath(root)
+
+    rel = str(rel_path or "").replace("\\", "/").strip("/")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in rel):
+        raise FileShareSiteError("非法路径")
+    # `.` 是浏览器/手写 URL 里常见的自引用（`./css/x.css`），归一掉即可；`..` 一律拒绝。
+    segments = [segment for segment in rel.split("/") if segment and segment != "."]
+    if any(segment == ".." for segment in segments):
+        raise FileShareSiteError("非法路径")
+    # 用**归一后的段**判保留项：`./css/x.css` 里的 `.` 是自引用，不是点文件
+    if is_blocked_asset_path("/".join(segments)):
+        raise FileShareSiteError("非法路径")
+    if not segments:
+        return target_abs
+
+    candidate = os.path.normpath(os.path.join(real_root, *segments))
+    if not _is_within(real_root, candidate):
+        raise FileShareSiteError("路径越界")
+    real_file = os.path.realpath(candidate)
+    # **任何**软链都拒绝，不只是「逃出 root」的：
+    #   `style.css -> .env` 能绕过扩展名白名单（请求名是 .css，读到的是 .env）；
+    #   `assets -> .trash` 能绕过保留项黑名单（黑名单只看请求串）。
+    # 反过来，没有软链时 realpath 与字面路径必然相等，这一条不会误伤正常资源。
+    if real_file != candidate:
+        raise FileShareSiteError("资源路径包含软链")
+    if not _is_within(real_root, real_file):
+        raise FileShareSiteError("路径越界")
+    if not os.path.isfile(real_file):
+        raise FileShareSiteError("资源不存在")
+    if not is_static_asset_name(segments[-1]):
+        raise FileShareSiteError("不是可分发的静态资源")
+    # 保留项再按**真实相对路径**判一次（防御未来引入的不经 realpath 的分支）
+    if is_blocked_asset_path(os.path.relpath(real_file, real_root).replace(os.sep, "/")):
+        raise FileShareSiteError("非法路径")
+    return real_file
+
+
 async def _resolve_shared_file_path(
     db: AsyncSession,
     *,
     row: FileShare,
+    verify_fingerprint: bool = True,
 ) -> Tuple[str, int]:
     """把分享记录还原成磁盘路径；文件已变更/被删一律抛出目标异常。
 
@@ -477,6 +560,10 @@ async def _resolve_shared_file_path(
     except OSError as exc:
         raise FileShareTargetError("文件无法读取") from exc
     if normalize_content_mode(getattr(row, "content_mode", None)) == "live":
+        return abs_path, size
+    if not verify_fingerprint:
+        # 同目录资源用：兄弟文件本来就不在指纹保护范围内（快照冻结的只是入口文件），
+        # 一次页面打开几十个资源请求，每个都整文件 SHA-256 会把 CPU 放大成 N 倍。
         return abs_path, size
     if row.file_size and size != int(row.file_size):
         raise FileShareTargetError("文件已更新，请重新分享")
@@ -1039,6 +1126,93 @@ async def resolve_inline(
     if count:
         await _bump_view(db, row=row)
     return abs_path, meta
+
+
+async def _has_conflicting_share(
+    db: AsyncSession,
+    *,
+    row: FileShare,
+    rel_path: str,
+) -> bool:
+    """同目录资源是否被**另一条**分享单独管着（且那条分享不是「公开且可达」）。
+
+    为什么需要：`/site/` 只对入口那条分享做授权，之后按磁盘路径放行整个目录子树。
+    如果分享人同时把同目录的 `secret.html` 分享成「加密 + 有有效期」，`/site/secret.html`
+    会绕过那条分享的密码与有效期——这正是「我明明单独保护了这个文件」被打破的地方。
+
+    反过来说，另一条分享若是**公开且可达**，本就人人可读，不必拦。
+    查询按 owner 过滤即可：单用户分享记录只有几十条（表上刻意没建 rel_path 索引，
+    见 `app/models/file_share.py` 的 `__table_args__` 说明）。
+    """
+    stmt = select(FileShare).where(
+        FileShare.owner_user_id == row.owner_user_id,
+        FileShare.workspace_key == row.workspace_key,
+        FileShare.id != row.id,
+    )
+    try:
+        rows = (await db.execute(stmt)).scalars().all()
+    except Exception:  # noqa: BLE001 - 查询失败按「有冲突」保守处理：宁可少服务一个资源
+        logger.warning("[file-share] 同目录分享冲突检查失败，按拒绝处理", exc_info=True)
+        return True
+    # 路径比较放在 Python 里做：SQL 等值比较在「大小写不敏感的文件系统」或
+    # NFC/NFD 不同的中文名上会漏判，而漏判的后果正是「加密分享被 /site/ 绕过」。
+    target = unicodedata.normalize("NFC", str(rel_path or "")).casefold()
+    for other in rows:
+        other_rel = unicodedata.normalize("NFC", str(getattr(other, "rel_path", ""))).casefold()
+        if other_rel != target:
+            continue
+        if not conv_share.is_share_reachable(other):
+            return True
+        if str(getattr(other, "access_mode", "")) == "secret":
+            return True
+    return False
+
+
+async def resolve_site_asset(
+    db: AsyncSession,
+    *,
+    share_id: str,
+    rel_path: str,
+    token: Optional[str],
+    viewer_user_id: Optional[str],
+    count: bool = False,
+) -> Tuple[str, Dict[str, Any], str]:
+    """同目录站点资源：返回 ``(绝对路径, 元信息, 入口目录真实路径)``。
+
+    与 ``resolve_inline`` 的差别：
+
+    - **只有入口计一次浏览**（``count=True``，由端点按 ``rel_path`` 是否为空决定）：
+      一次页面打开会有几十个资源请求，按请求计数会把浏览量灌成假数据；而完全不计又会让
+      HTML 分享的浏览量永远停在 0（``/raw`` 时代的语义是「打开一次 = 一次预览」）；
+    - 只对 ``preview_kind == "html"`` 的分享开放：其它类型没有「同目录资源」语义，
+      开放了只会多一条替代下载的旁路。
+    """
+    row = await _authorize(
+        db, share_id=share_id, token=token, viewer_user_id=viewer_user_id
+    )
+    normalized_rel = str(rel_path or "").strip("/")
+    # `./` / `.` 归一后同样是入口：否则 `/site/./` 能服务入口页却不计浏览（浏览量可被伪造）
+    is_entry = not normalized_rel or posixpath.normpath(normalized_rel) == "."
+    # 只有入口要过指纹（快照冻结的是入口文件本身）；资源请求跳过，避免每个资源都整文件哈希
+    abs_path, live_size = await _resolve_shared_file_path(
+        db, row=row, verify_fingerprint=is_entry
+    )
+    meta = build_download_meta(row, live_size=live_size)
+    if meta.get("preview_kind") != "html":
+        raise FileShareSiteError("该分享不是 HTML，不提供同目录资源")
+
+    if not is_entry:
+        sibling_rel = posixpath.normpath(
+            posixpath.join(posixpath.dirname(str(row.rel_path or "")), normalized_rel)
+        )
+        if await _has_conflicting_share(db, row=row, rel_path=sibling_rel):
+            raise FileShareSiteError("该资源由另一条分享管理，不在此分享范围内")
+
+    resolved = resolve_site_asset_path(abs_path, rel_path)
+    if count:
+        await _bump_view(db, row=row)
+    # 第三个返回值是**入口文件所在目录的真实路径**：端点要用它做 fd 归属复核
+    return resolved, meta, os.path.realpath(os.path.dirname(abs_path))
 
 
 async def read_share_text(
