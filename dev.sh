@@ -89,7 +89,7 @@ parse_command_line() {
 }
 
 read_configured_port() {
-    PORT=8001
+    PORT=8082
     if [ -f ".env" ]; then
         ENV_PORT=$(grep -E "^[[:space:]]*API_SERVICE_PORT[[:space:]]*=" ".env" \
             | tail -n 1 \

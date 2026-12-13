@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-DEFAULT_PORTAL_NETLOC = "localhost:8001"
+DEFAULT_PORTAL_NETLOC = "localhost:8082"
 
 
 def portal_http_request(*, origin: str | None = f"http://{DEFAULT_PORTAL_NETLOC}", referer: str | None = None):

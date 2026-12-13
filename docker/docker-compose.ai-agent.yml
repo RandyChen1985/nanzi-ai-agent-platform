@@ -10,8 +10,9 @@ services:
     # 未注入的键会静默回退到代码默认值。同名时 environment 优先级更高。
     env_file:
       - .env
+    # 端口与《Mozi与智能审批中心部署说明》一致：Mozi=8082（审批前端 8080 / API 8081）。
     ports:
-      - "127.0.0.1:8001:8001"
+      - "127.0.0.1:8082:8082"
     volumes:
       # 请将下面的 /path/to/your/oracle/instantclient 替换为您宿主机上实际的 Oracle 客户端路径
       - /app/nanzi-aiagent/lib/instantclient_19_30:/opt/oracle/instantclient

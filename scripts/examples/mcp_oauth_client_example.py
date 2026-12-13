@@ -23,7 +23,7 @@
 
 用法
 ----
-    export NANZI_BASE_URL="http://localhost:8001"
+    export NANZI_BASE_URL="http://localhost:8082"
     export NANZI_CLIENT_ID="mcp_xxx"
     export NANZI_CLIENT_SECRET="mcp_secret_xxx"
     export NANZI_REDIRECT_URI="http://localhost:8765/oauth/callback"
@@ -47,7 +47,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 
 
-BASE_URL = os.environ.get("NANZI_BASE_URL", "http://localhost:8001").rstrip("/")
+BASE_URL = os.environ.get("NANZI_BASE_URL", "http://localhost:8082").rstrip("/")
 CLIENT_ID = os.environ.get("NANZI_CLIENT_ID", "")
 CLIENT_SECRET = os.environ.get("NANZI_CLIENT_SECRET", "")
 REDIRECT_URI = os.environ.get("NANZI_REDIRECT_URI", "http://localhost:8765/oauth/callback")

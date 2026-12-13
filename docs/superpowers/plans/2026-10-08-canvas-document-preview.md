@@ -1,4 +1,4 @@
-# 画布文档预览接入 file-viewer 实现计划
+﻿# 画布文档预览接入 file-viewer 实现计划
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -206,9 +206,9 @@ export default defineConfig(({ mode }) => {
       port: 5173,
       proxy: {
         // 开发环境：将所有 /api、/mcp、/docs、/openapi.json、/.well-known 请求代理到后端
-        // 生产环境：前后端同端口 8001，不需要代理
+        // 生产环境：前后端同端口 8082，不需要代理
         "^/(api|mcp|docs|openapi\\.json|\\.well-known)": {
-          target: "http://localhost:8001",
+          target: "http://localhost:8082",
           changeOrigin: true,
         },
       },

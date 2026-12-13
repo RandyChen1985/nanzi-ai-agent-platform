@@ -115,9 +115,9 @@ docker ps | grep nanzi-ai-agent
 docker logs -f nanzi-ai-agent
 ```
 
-- Admin UI: http://localhost:8001/
-- API docs: http://localhost:8001/docs
-- Health: http://localhost:8001/health
+- Admin UI: http://localhost:8082/
+- API docs: http://localhost:8082/docs
+- Health: http://localhost:8082/health
 
 ## Troubleshooting
 

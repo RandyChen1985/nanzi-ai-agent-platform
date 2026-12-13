@@ -60,7 +60,7 @@ async def test_platform_mcp_http_lifecycle_authenticates_and_calls_knowledge_too
             client_id="test-client",
             scopes=["knowledge:search"],
             expires_at=int(time.time()) + 300,
-            resource="http://localhost:8001/mcp/platform",
+            resource="http://localhost:8082/mcp/platform",
             subject="123",
             claims={"jti": "test-jti", "user_name": "tester"},
         )
@@ -76,7 +76,7 @@ async def test_platform_mcp_http_lifecycle_authenticates_and_calls_knowledge_too
             return [{"content": "已收到", "dataset_id": "kb-a"}]
 
     monkeypatch.setattr(platform_mcp._token_verifier, "verify_token", fake_verify_token)
-    monkeypatch.setattr(platform_mcp_module, "platform_mcp_resource_url", lambda: "http://localhost:8001/mcp/platform")
+    monkeypatch.setattr(platform_mcp_module, "platform_mcp_resource_url", lambda: "http://localhost:8082/mcp/platform")
     monkeypatch.setattr(platform_mcp_module, "is_platform_mcp_enabled", lambda: _true())
     monkeypatch.setattr(platform_mcp_module, "is_platform_mcp_capability_enabled", lambda _group: _true())
     monkeypatch.setattr(platform_mcp_module, "is_knowledge_base_enabled", lambda: _true())
@@ -91,7 +91,7 @@ async def test_platform_mcp_http_lifecycle_authenticates_and_calls_knowledge_too
     async with platform_mcp_lifespan():
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=mcp_app),
-            base_url="http://localhost:8001",
+            base_url="http://localhost:8082",
             headers={"Authorization": "Bearer test-token", "Accept": "application/json, text/event-stream"},
         ) as client:
             initialize = await client.post(

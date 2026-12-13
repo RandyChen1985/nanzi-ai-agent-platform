@@ -9,7 +9,7 @@ metadata:
 data:
   # production = 生产模式：500/503 不回显内部异常详情，且不挂载 /api/test/echo。
   API_SERVICE_ENV: "production"
-  API_SERVICE_PORT: "8001"
+  API_SERVICE_PORT: "8082"
   API_SERVICE_LOG_LEVEL: "INFO"
   LOG_LEVEL: "INFO"
   # 多节点部署时只在 scheduler 节点设为 true，其他 API 节点设为 false。

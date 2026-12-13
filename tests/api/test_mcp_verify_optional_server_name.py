@@ -21,7 +21,7 @@ from app.api.portal.endpoints import mcp
 
 pytestmark = pytest.mark.no_infrastructure
 
-VERIFY_URL = "http://127.0.0.1:8001/mcp/platform"
+VERIFY_URL = "http://127.0.0.1:8082/mcp/platform"
 
 
 def test_verify_request_accepts_missing_server_name():

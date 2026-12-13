@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     # 厂商许可证。生产环境必须是厂商签发的一行；开发环境留空即可。
     # 私钥不进仓库。缺证时进程仍监听，页面和接口说明原因。
     MOZI_LICENSE: Optional[str] = None
-    API_SERVICE_PORT: int = 8001
+    API_SERVICE_PORT: int = 8082
     LOG_LEVEL: str = "INFO"  # Aligned with .env
     # 实例 ID（多实例部署时用来区分「这条心跳是哪个节点」）。
     # 留空 = 回退 hostname（容器里通常是随机容器 ID / Pod 名，页面上一堆难分辨的名字）。

@@ -278,7 +278,7 @@ const base = '/api/v1/chat/generated-files/' + id;
 const cases = [
   [base + '?token=abc', true],
   [base + '?token=abc&download=1', true],
-  ['http://localhost:8001' + base + '?token=abc', true],
+  ['http://localhost:8082' + base + '?token=abc', true],
   // 放宽点：token 不是第一个参数时也要认出来，否则产物链接会被降级成普通下载
   [base + '?download=1&token=abc', true],
   [base, false],

@@ -3,7 +3,7 @@
 ## 背景
 
 当前平台已经通过 `docker/Dockerfile` 产出单个 HTTP 应用镜像，应用监听
-8001 端口，数据库和 Redis 通过环境变量连接外部服务。现需要补充一套不依赖
+8082 端口，数据库和 Redis 通过环境变量连接外部服务。现需要补充一套不依赖
 Helm 的 Kubernetes 基础部署资源和中文部署文档，方便在已有 K8S 集群中运行。
 
 ## 目标
@@ -56,7 +56,7 @@ overlay。多副本不作为默认值，须在共享存储、会话粘性和调�
 | `secret.example.yaml` | 数据库、Redis、加密密钥占位模板 | 否，需复制后填写 |
 | `pvc.yaml` | 持久化 `/app/data` | 是 |
 | `deployment.yaml` | 单副本应用、探针和数据卷挂载 | 是 |
-| `service.yaml` | 集群内 80 → Pod 8001 | 是 |
+| `service.yaml` | 集群内 80 → Pod 8082 | 是 |
 | `ingress.example.yaml` | NGINX Ingress、SSE/长请求超时和会话粘性示例 | 否，按环境修改 |
 | `kustomization.yaml` | 组织默认资源和镜像覆盖点 | 是 |
 

@@ -585,7 +585,7 @@ async def get_overview(
         .all()
     )
     config = await PlatformMcpConfigService.get(db)
-    public_base = (await get_app_public_url()) or "http://localhost:8001"
+    public_base = (await get_app_public_url()) or "http://localhost:8082"
     return {
         "service_name": PLATFORM_MCP_NAME,
         "mcp_endpoint": platform_mcp_resource_url(),
@@ -2049,7 +2049,7 @@ def _platform_probe_base_url() -> str:
     cached = str(get_cached_public_url() or "").strip().rstrip("/")
     if cached:
         return cached
-    return "http://localhost:8001"
+    return "http://localhost:8082"
 
 
 @router.post("/playground/test")

@@ -29,12 +29,12 @@ def test_echo_mcp_http_app_is_cached_singleton():
 
 
 def test_echo_transport_security_uses_public_url_host_and_origin():
-    security = echo_server.build_echo_transport_security("http://103.79.25.80:8001")
+    security = echo_server.build_echo_transport_security("http://103.79.25.80:8082")
 
     assert security is not None
     assert security.enable_dns_rebinding_protection is True
-    assert security.allowed_hosts == ["103.79.25.80:8001"]
-    assert security.allowed_origins == ["http://103.79.25.80:8001"]
+    assert security.allowed_hosts == ["103.79.25.80:8082"]
+    assert security.allowed_origins == ["http://103.79.25.80:8082"]
 
 
 def test_echo_transport_security_supports_https_domain_without_port():
@@ -52,13 +52,13 @@ def test_echo_transport_security_ignores_invalid_public_url(public_url):
 
 def test_echo_base_url_prefers_valid_public_url_and_falls_back_for_invalid_url():
     assert echo_server.resolve_echo_base_url(
-        "http://proxy.internal:8001/",
+        "http://proxy.internal:8082/",
         "https://mcp.example.com/",
     ) == "https://mcp.example.com"
     assert echo_server.resolve_echo_base_url(
-        "http://proxy.internal:8001/",
+        "http://proxy.internal:8082/",
         "not-a-url",
-    ) == "http://proxy.internal:8001"
+    ) == "http://proxy.internal:8082"
 
 
 def _server(**overrides):

@@ -44,6 +44,9 @@ env/
 .env
 .env.*
 !.env.example
+# stage 模板（对齐 Mozi 命名，可入库；口令/密钥部署时再改）
+!.env.stage
+!docker/.env.stage
 
 # Logs
 *.log

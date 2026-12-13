@@ -16,7 +16,7 @@ pytestmark = pytest.mark.no_infrastructure
         "http://10.20.30.40:8080/mcp",
         "http://172.16.0.8/mcp",
         "http://192.168.1.10:9000/mcp",
-        "http://127.0.0.1:8001/mcp/echo/abc",
+        "http://127.0.0.1:8082/mcp/echo/abc",
         "http://localhost:3000/mcp",
         "http://[::1]:3000/mcp",
         "http://mcp-internal:8000/mcp",
@@ -31,7 +31,7 @@ def test_private_and_loopback_addresses_are_allowed(url):
     "url",
     [
         "http://10.20.30.40:8080/mcp",
-        "http://127.0.0.1:8001/mcp/echo/abc",
+        "http://127.0.0.1:8082/mcp/echo/abc",
         "http://localhost:3000/mcp",
     ],
 )

@@ -103,7 +103,7 @@
 | `configmap.yaml` | 非敏感配置与环境变量（外部数据库/Redis 地址等）；占位地址需按实际环境修改 |
 | `pvc.yaml` | `/app/data` 持久卷（默认 20Gi、ReadWriteOnce），承载平台数据与沙箱共享数据根目录 |
 | `deployment.yaml` | 单副本应用 Deployment（容器、环境变量、PVC 挂载、`/health` 探针）；已绑定沙箱 RBAC 的 ServiceAccount |
-| `service.yaml` | ClusterIP Service，端口 80 转发到容器 8001，供 Ingress/内部调用 |
+| `service.yaml` | ClusterIP Service，端口 80 转发到容器 8082，供 Ingress/内部调用 |
 
 **配置与可选模板（默认不直接 apply）**
 
@@ -567,7 +567,7 @@ docker push registry.example.com/nanzi-ai-agent:1.2.0
 | `secret.example.yaml` | 复制后改 | 提供密码和加密密钥 | 复制为 `secret.yaml`，填写真实值；不要直接提交 |
 | `pvc.yaml` | 通常不用 | 为 `/app/data` 申请持久化磁盘 | 默认 20Gi、RWO；空间不够时只改容量 |
 | `deployment.yaml` | 通常不用 | 创建 NanZi 应用 Pod、探针和数据卷挂载 | 先保持单副本；资源不足时再调整 CPU/内存 |
-| `service.yaml` | 不用 | 让集群内部通过 80 访问应用 8001 | 保持不变 |
+| `service.yaml` | 不用 | 让集群内部通过 80 访问应用 8082 | 保持不变 |
 | `data-init-job.example.yaml` | 需要公共文档时可用 | 一次性把镜像内的公共文档同步到 PVC | 复制为 `data-init-job.yaml`，把镜像改成与 Deployment 相同后单独应用 |
 | `ingress.example.yaml` | 需要域名访问时 | 配置外部域名、TLS、SSE 超时和会话粘性 | 复制为 `ingress.yaml`，改域名和证书后单独应用 |
 | `namespace.yaml` | 通常不用 | 创建独立的 `nanzi-ai-agent` 命名空间 | 保持不变 |
@@ -722,16 +722,16 @@ kubectl -n nanzi-ai-agent logs deployment/nanzi-ai-agent --tail=200
 
 #### 没有域名时：临时本机访问
 
-保持下面命令运行，再在浏览器打开 `http://127.0.0.1:8001`：
+保持下面命令运行，再在浏览器打开 `http://127.0.0.1:8082`：
 
 ```bash
-kubectl -n nanzi-ai-agent port-forward svc/nanzi-ai-agent 8001:80
+kubectl -n nanzi-ai-agent port-forward svc/nanzi-ai-agent 8082:80
 ```
 
 健康检查可以执行：
 
 ```bash
-curl http://127.0.0.1:8001/health
+curl http://127.0.0.1:8082/health
 ```
 
 #### 有域名时：配置 Ingress
@@ -940,13 +940,13 @@ kubectl -n nanzi-ai-agent rollout status deployment/nanzi-ai-agent
 部署完成后用 K3s 本机访问最简单：
 
 ```bash
-kubectl -n nanzi-ai-agent port-forward svc/nanzi-ai-agent 8001:80
+kubectl -n nanzi-ai-agent port-forward svc/nanzi-ai-agent 8082:80
 ```
 
 另开一个终端检查：
 
 ```bash
-curl http://127.0.0.1:8001/health
+curl http://127.0.0.1:8082/health
 kubectl -n nanzi-ai-agent get pod,svc,pvc
 ```
 
@@ -1192,7 +1192,7 @@ ingress.networking.k8s.io/nanzi-ai-agent   traefik   *   10.90.10.64   80   11h
 
 ## 当前支持结论
 
-- **单副本 K8S 部署：支持作为基础方案验证。** 镜像监听 8001，应用配置通过环境变量
+- **单副本 K8S 部署：支持作为基础方案验证。** 镜像监听 8082，应用配置通过环境变量
   注入，`/app/data` 通过 PVC 保存。
 - **多副本基础设施：可以继续建设，但当前不能直接视为完整高可用。** 浏览器运行时、
   SSE/人工接管事件和部分执行状态仍有进程内注册表；调度器虽然使用数据库 JobStore

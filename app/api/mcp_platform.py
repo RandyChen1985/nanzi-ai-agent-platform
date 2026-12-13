@@ -81,7 +81,7 @@ def _base_url() -> str:
     from app.services.mcp.public_url import get_cached_public_url
 
     value = (get_cached_public_url() or str(settings.APP_PUBLIC_URL or "")).rstrip("/")
-    return value or "http://localhost:8001"
+    return value or "http://localhost:8082"
 
 
 def _form_from_body(body: bytes) -> dict[str, str]:

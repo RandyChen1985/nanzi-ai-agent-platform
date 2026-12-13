@@ -110,7 +110,7 @@ def test_origin_mismatch_is_distinguished_from_consumed_ticket():
     但 403 的真实原因是**域名白名单没配对**——改配置就能好，票也不该被消耗；
     而 400 才是真的需要重新签发。把它们混为一谈会把排查方向直接带偏：
     实测有人看到该文案后，以为「票被别人用掉了」，实际只是 `allowed_origins`
-    填的是线上域名、而当时访问的是 `http://localhost:8001`。
+    填的是线上域名、而当时访问的是 `http://localhost:8082`。
     """
     source = _source()
 

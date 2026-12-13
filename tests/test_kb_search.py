@@ -3,7 +3,7 @@ import json
 import sys
 
 def test_kb_search():
-    url = "http://localhost:8001/api/v1/chat/completions"
+    url = "http://localhost:8082/api/v1/chat/completions"
     api_key = "5BYfsKWhU_Cfx83cuo8E0kd4AtEhlUHDVlKwwR2kN-c"
     
     payload = {

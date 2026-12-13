@@ -1,4 +1,4 @@
-# Mozi · Digital Workforce Platform
+﻿# Mozi · Digital Workforce Platform
 
 [简体中文](README.md) | **English**
 
@@ -299,7 +299,7 @@ For daily local development, it is highly recommended to use the integration scr
 ```bash
 ./dev.sh
 ```
-On the first run, this script automatically detects and installs `uv`, prepares Python 3.11, creates `.venv`, and installs backend dependencies. Later runs only refresh dependencies when `requirements.txt` changes. It then terminates stale processes on the `.env`-configured `API_SERVICE_PORT` (default `8001`), compiles frontend assets (skipping type-checks for speed), and launches the FastAPI backend service in `reload` mode. You can monitor live logs directly in your active terminal.
+On the first run, this script automatically detects and installs `uv`, prepares Python 3.11, creates `.venv`, and installs backend dependencies. Later runs only refresh dependencies when `requirements.txt` changes. It then terminates stale processes on the `.env`-configured `API_SERVICE_PORT` (default `8082`), compiles frontend assets (skipping type-checks for speed), and launches the FastAPI backend service in `reload` mode. You can monitor live logs directly in your active terminal.
 
 For background development, use the lifecycle commands below:
 

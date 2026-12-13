@@ -1,4 +1,4 @@
-# NanZi 开源智能体平台部署安装指南 (HOW TO INSTALL)
+﻿# NanZi 开源智能体平台部署安装指南 (HOW TO INSTALL)
 
 本指南旨在指导开发和运维人员在本地开发环境或生产环境下完成 **NanZi 开源智能体平台 (NanZi AI Agent Platform)** 的安装部署、数据库表结构初始化以及常见问题的快速排查。
 
@@ -506,8 +506,8 @@ cp env.example .env
 🧰 [1/4] 正在准备 uv、Python 3.11 和后端依赖...
 ✅ 后端依赖未变化，跳过安装
 
-🛑 [2/4] 正在检查并停止旧服务 (Port 8001)...
-✅ 端口 8001 空闲，无需停止
+🛑 [2/4] 正在检查并停止旧服务 (Port 8082)...
+✅ 端口 8082 空闲，无需停止
 
 🚀 [3/4] 正在编译前端 (Building Frontend)...
 ✓ built in 55.83s
@@ -515,7 +515,7 @@ cp env.example .env
 
 🔥 [4/4] 正在启动后端服务 (Starting Backend in Foreground)...
 提示：您将在此看到实时运行日志，按 Ctrl+C 可停止服务。
-INFO:     Uvicorn running on http://0.0.0.0:8001 (Press CTRL+C to quit)
+INFO:     Uvicorn running on http://0.0.0.0:8082 (Press CTRL+C to quit)
 ```
 
 顶部的数据库和 Redis 信息来自当前 shell/`.env` 配置，仅用于确认脚本将采用的连接类型和
@@ -528,8 +528,8 @@ INFO:     Uvicorn running on http://0.0.0.0:8001 (Press CTRL+C to quit)
 ## 4. 登录使用 (Getting Started)
 
 当服务启动成功后，您可以通过浏览器访问管理后台：
-*   **管理后台地址**：`http://localhost:8001/`
-*   **Swagger 接口文档**：`http://localhost:8001/docs`
+*   **管理后台地址**：`http://localhost:8082/`
+*   **Swagger 接口文档**：`http://localhost:8082/docs`
 
 ### 🔑 首次登录指引
 1.  南孜系统后台默认采用 **仅 API Key 认证** 的安全规则。

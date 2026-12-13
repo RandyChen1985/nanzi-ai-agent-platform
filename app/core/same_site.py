@@ -18,7 +18,7 @@ def portal_expected_netloc() -> str:
     from app.services.mcp.public_url import get_cached_public_url
 
     value = (get_cached_public_url() or str(settings.APP_PUBLIC_URL or "")).rstrip("/")
-    base = value or "http://localhost:8001"
+    base = value or "http://localhost:8082"
     return urlsplit(base).netloc
 
 

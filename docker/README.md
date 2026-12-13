@@ -9,8 +9,13 @@
 | `Dockerfile` | API 服务的镜像构建定义 (基于 Python 3.11-slim)。包含前后端构建流程。 |
 | `docker-compose.yml` | **全栈启动配置**。包含 API 服务及其依赖组件 (Redis) 的编排。 |
 | `docker-compose.ai-agent.yml` | **独立启动配置**。仅包含 API 服务,需通过环境变量连接外部的数据库和缓存。 |
+| `docker-compose.stage.yml` | **预发 / CentOS 单机**。API + MySQL 8 + Redis Stack 全容器化；端口仅绑本机；Linux `host.docker.internal`；不强制挂 Oracle。 |
+| `.env.stage` | 预发环境变量（命名对齐 Mozi；`MYSQL_HOST=mysql` / `REDIS_HOST=redis`）；与 `docker-compose.stage.yml` 配套。 |
+| `start-stage.sh` / `stop-stage.sh` | 预发一键启停（`--env-file .env.stage`）。 |
 
-> **安全默认**：`docker-compose.yml` 将 API `8001` 与 Redis `6379` 绑定到 **127.0.0.1**（仅本机访问）；容器间仍经服务名通信。生产请去掉公网 `ports`、配置 Redis `requirepass`，且**勿在公网可达的 API 上挂载** `docker.sock`（DooD 沙箱）。
+> **安全默认**：`docker-compose.yml` 将 API `8082` 与 Redis `6379` 绑定到 **127.0.0.1**（仅本机访问）；容器间仍经服务名通信。生产请去掉公网 `ports`、配置 Redis `requirepass`，且**勿在公网可达的 API 上挂载** `docker.sock`（DooD 沙箱）。端口与《Mozi与智能审批中心部署说明》一致：Mozi=`8082`（审批前端 `8080` / 审批 API `8081`）。
+>
+> **镜像源**：与 Mozi backend 一致——Docker 基础镜像 / compose 依赖默认阿里云 `registry.aliyuncs.com`；Dockerfile 内 **pip / apt** 默认华为云 `repo.huaweicloud.com`。拉取失败时可改回官方名，或构建时覆盖：`--build-arg NODE_IMAGE=node:20-slim --build-arg PYTHON_IMAGE=python:3.11-slim`，以及 `PIP_INDEX` / `APT_MIRROR`。
 | `build_linux_x86.sh` | 构建 **x86_64** 服务器镜像 (`linux/amd64`)，需传入版本号参数，Mac / Linux 均可执行。 |
 | `build_linux_arm.sh` | 构建 **ARM64** 服务器镜像 (`linux/arm64`)，需传入版本号参数。 |
 | `build_native.sh` | 按本机 CPU 架构构建，需传入版本号参数，适合本地 `docker run` 调试。 |
@@ -206,6 +211,19 @@ docker-compose up -d
 
 > **注意**: 全栈模式不包含 MySQL，需要单独准备 MySQL 服务。
 
+**场景 C: 预发 / CentOS 单机（推荐联调机）**
+
+API + MySQL 8 + Redis Stack 全部容器化；Linux 补 `host.docker.internal`；不默认挂 Oracle Instant Client。首次启动后仍需对 MySQL 执行 `db-prod` 迁移与管理员初始化。
+
+默认项目根：`/data/opt/nanzi-agent`。`HOST_DATA_DIR`（DooD）须绝对路径：`/data/opt/nanzi-agent/docker/data`；MySQL / Redis 用相对 `docker/` 的 `./mysql-data`、`./redis-data` 即可。
+
+```bash
+# 编辑 .env.stage：APP_PUBLIC_URL、ENCRYPTION_KEY、MYSQL_PASSWORD、REDIS_PASSWORD、HOST_DATA_DIR
+mkdir -p data mysql-data redis-data
+docker compose --env-file .env.stage -f docker-compose.stage.yml up -d
+# 或：./start-stage.sh
+```
+
 ### 4. 验证服务
 
 启动后，检查服务状态：
@@ -224,7 +242,7 @@ docker logs -f nanzi-ai-agent
 正常启动后，日志应显示：
 ```
 INFO:     Application startup complete.
-INFO:     Uvicorn running on http://0.0.0.0:8001 (Press CTRL+C to quit)
+INFO:     Uvicorn running on http://0.0.0.0:8082 (Press CTRL+C to quit)
 ```
 
 ## 访问服务
@@ -233,10 +251,10 @@ INFO:     Uvicorn running on http://0.0.0.0:8001 (Press CTRL+C to quit)
 
 | 服务 | 地址 | 说明 |
 | :--- | :--- | :--- |
-| **管理后台** | http://localhost:8001/ | 前端管理界面（用户管理、API Key 管理、审计日志等） |
-| **API 文档** | http://localhost:8001/docs | Swagger UI 交互式 API 文档 |
-| **API 接口** | http://localhost:8001/api/v1/* | 数据查询接口（需要 API Key 认证） |
-| **健康检查** | http://localhost:8001/health | 服务健康状态检查 |
+| **管理后台** | http://localhost:8082/ | 前端管理界面（用户管理、API Key 管理、审计日志等） |
+| **API 文档** | http://localhost:8082/docs | Swagger UI 交互式 API 文档 |
+| **API 接口** | http://localhost:8082/api/v1/* | 数据查询接口（需要 API Key 认证） |
+| **健康检查** | http://localhost:8082/health | 服务健康状态检查 |
 
 ### 登录管理后台
 
@@ -261,12 +279,12 @@ INFO:     Uvicorn running on http://0.0.0.0:8001 (Press CTRL+C to quit)
 API 接口需要在请求头中携带 API Key：
 
 ```bash
-curl -X GET "http://localhost:8001/api/v1/query/real-metrics" \
+curl -X GET "http://localhost:8082/api/v1/query/real-metrics" \
   -H "X-API-Key: your_api_key_here" \
   -H "Content-Type: application/json"
 ```
 
-或访问 Swagger 文档进行交互式测试：http://localhost:8001/docs
+或访问 Swagger 文档进行交互式测试：http://localhost:8082/docs
 
 ## 常用命令
 
@@ -332,7 +350,7 @@ docker exec nanzi-ai-agent python -c "from app.core.database import engine; prin
 **原因**: 端口被占用或容器未正常启动
 
 **解决方法**:
-1. 检查 8001 端口是否被占用：`lsof -ti:8001`
+1. 检查 8082 端口是否被占用：`lsof -ti:8082`
 2. 检查容器状态：`docker ps | grep nanzi-ai-agent`
 3. 查看容器日志确认启动状态
 
@@ -355,7 +373,7 @@ docker exec nanzi-ai-agent python -c "from app.core.database import engine; prin
 1. 登录平台【系统配置】填写「对外访问地址」（配置键 `app_public_url`），保存后立即生效，无需重启容器；
    也可在 Docker 目录的 `.env` 中填写同名环境变量 `APP_PUBLIC_URL` 作为回退值，
    不要填写 API 路径：
-   `APP_PUBLIC_URL=http://103.79.25.80:8001` 或 `APP_PUBLIC_URL=https://your-domain.example.com`
+   `APP_PUBLIC_URL=http://103.79.25.80:8082` 或 `APP_PUBLIC_URL=https://your-domain.example.com`
 2. 确认使用的 Compose 文件包含 `APP_PUBLIC_URL=${APP_PUBLIC_URL:-}`，并重新创建 API 容器：
    `docker-compose -f docker-compose.ai-agent.yml up -d --force-recreate`
 3. 检查变量确实进入容器：`docker exec nanzi-ai-agent env | grep APP_PUBLIC_URL`

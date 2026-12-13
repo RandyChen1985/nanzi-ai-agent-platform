@@ -1,4 +1,4 @@
-# NanZi 平台 MCP · OAuth2 用户授权对接说明（临时版）
+﻿# NanZi 平台 MCP · OAuth2 用户授权对接说明（临时版）
 
 > **面向对象**：需要以「具体员工身份」调用 NanZi 平台 MCP 的 CRM / 门户 / 后台系统。
 > **文档性质**：临时对接文档，内容随实现同步更新，可直接转发给对接方开发。
@@ -96,7 +96,7 @@ Token 有效期：授权码 **5 分钟**且一次性；Access Token **3600 秒**
 
 用法
 ----
-    export NANZI_BASE_URL="http://localhost:8001"
+    export NANZI_BASE_URL="http://localhost:8082"
     export NANZI_CLIENT_ID="mcp_xxx"
     export NANZI_CLIENT_SECRET="mcp_secret_xxx"
     export NANZI_REDIRECT_URI="http://localhost:8765/oauth/callback"
@@ -120,7 +120,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 
 
-BASE_URL = os.environ.get("NANZI_BASE_URL", "http://localhost:8001").rstrip("/")
+BASE_URL = os.environ.get("NANZI_BASE_URL", "http://localhost:8082").rstrip("/")
 CLIENT_ID = os.environ.get("NANZI_CLIENT_ID", "")
 CLIENT_SECRET = os.environ.get("NANZI_CLIENT_SECRET", "")
 REDIRECT_URI = os.environ.get("NANZI_REDIRECT_URI", "http://localhost:8765/oauth/callback")

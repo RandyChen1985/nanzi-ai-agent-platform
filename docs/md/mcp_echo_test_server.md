@@ -1,4 +1,4 @@
-# MCP Echo 测试服务使用说明
+﻿# MCP Echo 测试服务使用说明
 
 NanZi 内置 Echo 测试 MCP 用来验证一条真实的智能体 MCP 调用链路：智能体是否挂载成功、原有 `Authorization: Bearer` 是否发送、开启后是否发送 `X-Nanzi-User-Assertion`、业务端是否能验签并读取用户和智能体信息。
 
@@ -17,7 +17,7 @@ Echo MCP 的固定 `Authorization: Bearer <Token>` 和 Ed25519 签名私钥均�
 Echo MCP 使用 MCP SDK 的 DNS rebinding 防护校验请求的 `Host` 和 `Origin`。生产环境必须让后端知道平台对外访问地址，推荐在 Docker Compose 的 `.env` 中配置：
 
 ```dotenv
-APP_PUBLIC_URL=http://103.79.25.80:8001
+APP_PUBLIC_URL=http://103.79.25.80:8082
 # 或：APP_PUBLIC_URL=https://your-domain.example.com
 ```
 

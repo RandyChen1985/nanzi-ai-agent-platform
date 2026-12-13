@@ -2,13 +2,13 @@
 # 工作区「下载」端到端验证：上传 zip → 下载 → 比对字节 → 对照 preview 仍拒绝。
 #
 # 用法（先由你在控制台执行 ./dev.sh 启动后端）：
-#   BASE=http://127.0.0.1:8001 KEY=<访问凭证> bash scripts/verify_workspace_download.sh
+#   BASE=http://127.0.0.1:8082 KEY=<访问凭证> bash scripts/verify_workspace_download.sh
 #
 # KEY 可在平台「个人中心 → 访问凭证（API KEY）」查看，
 # 也可用 scripts/create_key.py <用户名> 生成。
 set -euo pipefail
 
-BASE="${BASE:-http://127.0.0.1:8001}"
+BASE="${BASE:-http://127.0.0.1:8082}"
 KEY="${KEY:-}"
 if [ -z "$KEY" ]; then
   echo "缺少 KEY。用法：BASE=$BASE KEY=<访问凭证> bash $0" >&2

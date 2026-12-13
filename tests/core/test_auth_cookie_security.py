@@ -21,7 +21,7 @@ def test_direct_https_request_gets_secure_cookie():
 
 
 def test_plain_http_request_keeps_cookie_usable():
-    """纯 HTTP 部署（如 http://ip:8001）必须继续能登录，不能硬编码 Secure。"""
+    """纯 HTTP 部署（如 http://ip:8082）必须继续能登录，不能硬编码 Secure。"""
     assert _is_secure_request(_request("http")) is False
 
 

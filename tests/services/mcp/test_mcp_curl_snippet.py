@@ -21,7 +21,7 @@ from app.services.mcp.curl_snippet import build_mcp_curl_snippet
 
 pytestmark = pytest.mark.no_infrastructure
 
-URL = "http://localhost:8001/mcp/echo/3232d8b3-a10c-5354-83f2-ae1189919b0a/mcp"
+URL = "http://localhost:8082/mcp/echo/3232d8b3-a10c-5354-83f2-ae1189919b0a/mcp"
 
 
 def _server(**overrides):
@@ -95,7 +95,7 @@ def test_snippet_handles_server_without_static_auth():
 def test_snippet_quotes_tool_name_and_url_safely():
     """URL 或工具名里出现单引号时必须转义，否则复制出去就是坏命令。"""
     snippet = build_mcp_curl_snippet(
-        _server(sse_url="http://localhost:8001/mcp/it's"),
+        _server(sse_url="http://localhost:8082/mcp/it's"),
         "weird'name",
     )
 

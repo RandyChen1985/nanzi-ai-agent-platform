@@ -38,9 +38,9 @@ def echo_mcp_requires_transport_auth(settings_obj: Settings | None = None) -> bo
 def _echo_base_url() -> str:
     value = (
         str(settings.APP_PUBLIC_URL or "").strip()
-        or "http://localhost:8001"
+        or "http://localhost:8082"
     ).rstrip("/")
-    return value or "http://localhost:8001"
+    return value or "http://localhost:8082"
 
 
 def echo_mcp_resource_url() -> str:

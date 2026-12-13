@@ -83,7 +83,7 @@ async def test_probe_blocks_redirect_into_cloud_metadata():
 @pytest.mark.asyncio
 async def test_probe_blocks_redirect_into_loopback():
     def _handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(302, headers={"location": "http://127.0.0.1:8001/api/portal"})
+        return httpx.Response(302, headers={"location": "http://127.0.0.1:8082/api/portal"})
 
     transport, requested = _recording_transport(_handler)
 
@@ -97,7 +97,7 @@ async def test_probe_blocks_redirect_into_loopback():
 async def test_probe_rejects_internal_first_hop_with_exception():
     """首跳非法要显式抛错（接口层转 400），而不是伪装成「未知」。"""
     with pytest.raises(BrowserUrlBlocked):
-        await probe_embed_policy("http://127.0.0.1:8001/api/portal")
+        await probe_embed_policy("http://127.0.0.1:8082/api/portal")
 
 
 @pytest.mark.asyncio

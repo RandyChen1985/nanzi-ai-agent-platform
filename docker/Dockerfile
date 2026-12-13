@@ -11,9 +11,19 @@
 #   4096 与 docker/_build_common.sh 中宿主机预构建所用的 --max-old-space-size 保持一致，
 #   避免「宿主机能过、容器内 OOM」这类两条路径行为不一致的问题。
 #   若构建机内存紧张，优先改用 PREBUILD_FRONTEND=1 在宿主机完成前端构建。
+#
+# 基础镜像默认走阿里云（与 Mozi backend Dockerfile 一致）；拉取失败可改回官方：
+#   docker build --build-arg NODE_IMAGE=node:20-slim --build-arg PYTHON_IMAGE=python:3.11-slim ...
+# pip / apt 默认走华为云（与 Mozi backend Dockerfile 一致）：
+#   PIP_INDEX / APT_MIRROR 可用 build-arg 覆盖。
+ARG NODE_IMAGE=registry.aliyuncs.com/library/node:20-slim
+ARG PYTHON_IMAGE=registry.aliyuncs.com/library/python:3.11-slim
+ARG PIP_INDEX=https://repo.huaweicloud.com/repository/pypi/simple/
+ARG PIP_HOST=repo.huaweicloud.com
+ARG APT_MIRROR=http://repo.huaweicloud.com
 ARG PREBUILD_FRONTEND=0
 ARG APP_VERSION=dev
-FROM node:20-slim AS frontend-builder
+FROM ${NODE_IMAGE} AS frontend-builder
 ARG PREBUILD_FRONTEND
 ARG APP_VERSION
 WORKDIR /app/frontend
@@ -30,7 +40,11 @@ RUN if [ "$PREBUILD_FRONTEND" = "1" ]; then \
     fi
 
 # --- 阶段 2: Python 环境构建 ---
-FROM python:3.11-slim
+ARG PYTHON_IMAGE=registry.aliyuncs.com/library/python:3.11-slim
+FROM ${PYTHON_IMAGE}
+ARG PIP_INDEX
+ARG PIP_HOST
+ARG APT_MIRROR
 
 WORKDIR /app
 
@@ -40,10 +54,25 @@ ENV PYTHONUNBUFFERED=1
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=Asia/Shanghai
 ENV PLATFORM_TIMEZONE=Asia/Shanghai
+ENV PIP_INDEX_URL=${PIP_INDEX}
+ENV PIP_TRUSTED_HOST=${PIP_HOST}
 # 构建版本带进运行时：「系统诊断 → 实例」用它显示节点版本并与前端 __APP_VERSION__ 对齐。
 # 之前 ARG APP_VERSION 只用于前端构建，后端进程读不到，实例页就会一律显示 dev。
 ARG APP_VERSION=dev
 ENV APP_VERSION=${APP_VERSION}
+
+# 将 Debian apt 源切到华为云（bookworm 用 debian.sources；旧镜像回退 sources.list）
+RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+      sed -i \
+        -e "s@https\\?://deb.debian.org/debian@${APT_MIRROR}/debian@g" \
+        -e "s@https\\?://security.debian.org/debian-security@${APT_MIRROR}/debian-security@g" \
+        /etc/apt/sources.list.d/debian.sources; \
+    elif [ -f /etc/apt/sources.list ]; then \
+      sed -i \
+        -e "s@https\\?://deb.debian.org/debian@${APT_MIRROR}/debian@g" \
+        -e "s@https\\?://security.debian.org/debian-security@${APT_MIRROR}/debian-security@g" \
+        /etc/apt/sources.list; \
+    fi
 
 # 系统依赖：Oracle(libaio)、SQL Server(unixODBC + msodbcsql18)、时区数据
 # openssh-client + sshpass：ssh 沙箱策略（sandbox_policy=ssh）依托平台主机的
@@ -116,8 +145,8 @@ COPY . .
 # 从构建阶段复制前端产物
 COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
 
-# 暴露端口
-EXPOSE 8001
+# 暴露端口（与部署说明 Mozi 端口 8082 对齐）
+EXPOSE 8082
 
 # 启动命令
 # --forwarded-allow-ips：信任哪些来源的 X-Forwarded-For / X-Real-IP。
@@ -126,4 +155,4 @@ EXPOSE 8001
 # 登录日志记不到真实来源、按 IP 限流也会因「对端是私网」被直接跳过。
 # 部署时设 FORWARDED_ALLOW_IPS="10.4.192.70"（推荐，精确到反代）
 # 或 "*"（平台不直接对外暴露、只经由反代时才可接受）。
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8001 --proxy-headers --forwarded-allow-ips=\"${FORWARDED_ALLOW_IPS:-127.0.0.1}\" ${UVICORN_EXTRA_ARGS:-}"]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8082 --proxy-headers --forwarded-allow-ips=\"${FORWARDED_ALLOW_IPS:-127.0.0.1}\" ${UVICORN_EXTRA_ARGS:-}"]
