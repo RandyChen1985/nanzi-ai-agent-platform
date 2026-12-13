@@ -12,12 +12,13 @@
 #   避免「宿主机能过、容器内 OOM」这类两条路径行为不一致的问题。
 #   若构建机内存紧张，优先改用 PREBUILD_FRONTEND=1 在宿主机完成前端构建。
 #
-# 基础镜像默认走阿里云（与 Mozi backend Dockerfile 一致）；拉取失败可改回官方：
-#   docker build --build-arg NODE_IMAGE=node:20-slim --build-arg PYTHON_IMAGE=python:3.11-slim ...
-# pip / apt 默认走华为云（与 Mozi backend Dockerfile 一致）：
+# 基础镜像默认 DaoCloud（国内可拉）；失败可改回官方：
+#   --build-arg NODE_IMAGE=node:20-slim --build-arg PYTHON_IMAGE=python:3.11-slim
+# 勿用 registry.aliyuncs.com/library/...（ACR 路径，会 insufficient_scope）。
+# pip / apt 默认走华为云：
 #   PIP_INDEX / APT_MIRROR 可用 build-arg 覆盖。
-ARG NODE_IMAGE=registry.aliyuncs.com/library/node:20-slim
-ARG PYTHON_IMAGE=registry.aliyuncs.com/library/python:3.11-slim
+ARG NODE_IMAGE=docker.m.daocloud.io/library/node:20-slim
+ARG PYTHON_IMAGE=docker.m.daocloud.io/library/python:3.11-slim
 ARG PIP_INDEX=https://repo.huaweicloud.com/repository/pypi/simple/
 ARG PIP_HOST=repo.huaweicloud.com
 ARG APT_MIRROR=http://repo.huaweicloud.com
@@ -40,7 +41,7 @@ RUN if [ "$PREBUILD_FRONTEND" = "1" ]; then \
     fi
 
 # --- 阶段 2: Python 环境构建 ---
-ARG PYTHON_IMAGE=registry.aliyuncs.com/library/python:3.11-slim
+ARG PYTHON_IMAGE=docker.m.daocloud.io/library/python:3.11-slim
 FROM ${PYTHON_IMAGE}
 ARG PIP_INDEX
 ARG PIP_HOST

@@ -15,7 +15,7 @@
 
 > **安全默认**：`docker-compose.yml` 将 API `8082` 与 Redis `6379` 绑定到 **127.0.0.1**（仅本机访问）；容器间仍经服务名通信。生产请去掉公网 `ports`、配置 Redis `requirepass`，且**勿在公网可达的 API 上挂载** `docker.sock`（DooD 沙箱）。端口与《Mozi与智能审批中心部署说明》一致：Mozi=`8082`（审批前端 `8080` / 审批 API `8081`）。
 >
-> **镜像源**：与 Mozi backend 一致——Docker 基础镜像 / compose 依赖默认阿里云 `registry.aliyuncs.com`；Dockerfile 内 **pip / apt** 默认华为云 `repo.huaweicloud.com`。拉取失败时可改回官方名，或构建时覆盖：`--build-arg NODE_IMAGE=node:20-slim --build-arg PYTHON_IMAGE=python:3.11-slim`，以及 `PIP_INDEX` / `APT_MIRROR`。
+> **镜像源**：Docker 基础镜像 / compose 依赖默认 **DaoCloud**（`docker.m.daocloud.io`）；勿用 `registry.aliyuncs.com/library/...`（会 `insufficient_scope`）。拉取失败可改回官方名，或 `--build-arg NODE_IMAGE=... PYTHON_IMAGE=...`。Dockerfile 内 **pip / apt** 默认华为云 `repo.huaweicloud.com`。
 | `build_linux_x86.sh` | 构建 **x86_64** 服务器镜像 (`linux/amd64`)，需传入版本号参数，Mac / Linux 均可执行。 |
 | `build_linux_arm.sh` | 构建 **ARM64** 服务器镜像 (`linux/arm64`)，需传入版本号参数。 |
 | `build_native.sh` | 按本机 CPU 架构构建，需传入版本号参数，适合本地 `docker run` 调试。 |

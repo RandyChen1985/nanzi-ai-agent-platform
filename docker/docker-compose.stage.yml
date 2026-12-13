@@ -17,7 +17,7 @@
 #
 #  端口：API 8082 / MySQL 3306 / Redis 6379 均仅 127.0.0.1。
 #  镜像：nanzi-ai-agent:latest 需事先 load；
-#  MySQL / Redis 默认走阿里云（registry.aliyuncs.com，与 Mozi backend 基础镜像源一致）。
+#  MySQL / Redis 默认 DaoCloud；失败可改回官方 mysql:8.0 / redis/redis-stack:latest。
 # =============================================================================
 
 version: "3.8"
@@ -94,8 +94,8 @@ services:
     restart: unless-stopped
 
   mysql:
-    # 国内源：阿里云（与 Mozi backend 一致）；失败可改回 mysql:8.0
-    image: registry.aliyuncs.com/library/mysql:8.0
+    # 国内源：DaoCloud；失败可改回 mysql:8.0
+    image: docker.m.daocloud.io/library/mysql:8.0
     container_name: nanzi-mysql
     environment:
       - TZ=${TZ:-Asia/Shanghai}
@@ -127,8 +127,8 @@ services:
     restart: unless-stopped
 
   redis:
-    # 国内源：阿里云；失败可改回 redis/redis-stack:latest
-    image: registry.aliyuncs.com/redis/redis-stack:latest
+    # 国内源：DaoCloud；失败可改回 redis/redis-stack:latest
+    image: docker.m.daocloud.io/redis/redis-stack:latest
     container_name: nanzi-redis
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-root123}

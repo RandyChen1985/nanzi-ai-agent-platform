@@ -59,9 +59,9 @@ def test_stage_compose_is_centos_friendly_and_binds_loopback_only():
     assert "DATABASE_TYPE=${DATABASE_TYPE:-mysql}" in text
     assert "POSTGRES_HOST" not in text
     assert "POSTGRES_PORT" not in text
-    assert "image: registry.aliyuncs.com/library/mysql:8.0" in text
-    assert "image: registry.aliyuncs.com/redis/redis-stack:latest" in text
-    assert "registry.aliyuncs.com" in text
+    assert "image: docker.m.daocloud.io/library/mysql:8.0" in text
+    assert "image: docker.m.daocloud.io/redis/redis-stack:latest" in text
+    assert "registry.aliyuncs.com/library/" not in text
     assert "USE_ORACLE_THICK_MODE=${USE_ORACLE_THICK_MODE:-0}" in text
     # 预发不得默认强制挂死不存在的 Oracle Instant Client 路径
     assert "/app/nanzi-aiagent/lib/instantclient_19_30" not in text
@@ -77,14 +77,15 @@ def test_dockerfile_exposes_mozi_port_8082():
     assert re.search(r"--port\s+8082\b", text) or "API_SERVICE_PORT" in text
 
 
-def test_dockerfile_defaults_to_aliyun_base_images():
-    """与 Mozi backend 一致：基础镜像默认阿里云，可用 build-arg 回退官方。"""
+def test_dockerfile_defaults_to_daocloud_base_images():
+    """基础镜像默认 DaoCloud；勿用 registry.aliyuncs.com/library（会 insufficient_scope）。"""
     text = DOCKERFILE.read_text(encoding="utf-8")
-    assert "ARG NODE_IMAGE=registry.aliyuncs.com/library/node:20-slim" in text
-    assert "ARG PYTHON_IMAGE=registry.aliyuncs.com/library/python:3.11-slim" in text
+    assert "ARG NODE_IMAGE=docker.m.daocloud.io/library/node:20-slim" in text
+    assert "ARG PYTHON_IMAGE=docker.m.daocloud.io/library/python:3.11-slim" in text
     assert "FROM ${NODE_IMAGE}" in text
     assert "FROM ${PYTHON_IMAGE}" in text
-    assert "docker.m.daocloud.io" not in text
+    assert "ARG NODE_IMAGE=registry.aliyuncs.com/library/" not in text
+    assert "ARG PYTHON_IMAGE=registry.aliyuncs.com/library/" not in text
 
 
 def test_dockerfile_defaults_to_huawei_pip_and_apt_mirrors():

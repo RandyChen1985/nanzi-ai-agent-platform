@@ -103,8 +103,8 @@ services:
     restart: unless-stopped
 
   redis:
-    # 国内源：阿里云（与 Mozi backend 一致）；失败可改回 redis/redis-stack:latest
-    image: registry.aliyuncs.com/redis/redis-stack:latest
+    # 国内源：DaoCloud；失败可改回 redis/redis-stack:latest
+    image: docker.m.daocloud.io/redis/redis-stack:latest
     container_name: nanzi-redis
     # 禁止 0.0.0.0 映射 Redis——公网扫 6379 是常见入口。仅本机调试可保留下行；
     # 平台容器经服务名 redis:6379 访问时无需 ports。生产务必配置 requirepass，与 REDIS_PASSWORD 一致。
