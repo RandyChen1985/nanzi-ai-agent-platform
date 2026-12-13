@@ -181,7 +181,7 @@ def test_stage_env_file_targets_compose_service_names():
     assert re.search(r"^USE_ORACLE_THICK_MODE=0\s*$", text, re.MULTILINE)
     assert re.search(r"^API_SERVICE_PORT=8082\s*$", text, re.MULTILINE)
     assert re.search(
-        r"^HOST_DATA_DIR=/data/opt/nanzi-agent/docker/data\s*$",
+        r"^HOST_DATA_DIR=/data/opt/nanzi-ai-agent/docker/data\s*$",
         text,
         re.MULTILINE,
     )

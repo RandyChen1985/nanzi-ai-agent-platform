@@ -30,7 +30,7 @@ fi
 
 mkdir -p data mysql-data redis-data
 # HOST_DATA_DIR 为绝对路径时一并创建（DooD 沙箱需要）
-mkdir -p /data/opt/nanzi-agent/docker/data
+mkdir -p /data/opt/nanzi-ai-agent/docker/data
 
 compose() {
     if docker compose version >/dev/null 2>&1; then
