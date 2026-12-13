@@ -189,6 +189,7 @@ def test_stage_env_file_targets_compose_service_names():
     assert re.search(r"^DATABASE_TYPE=mysql\s*$", text, re.MULTILINE)
     assert re.search(r"^MYSQL_HOST=mysql\s*$", text, re.MULTILINE)
     assert re.search(r"^REDIS_HOST=redis\s*$", text, re.MULTILINE)
+    assert re.search(r"^API_SERVICE_ENV=development\s*$", text, re.MULTILINE)
     assert re.search(r"^NODE_ID=stage-1\s*$", text, re.MULTILINE)
     assert re.search(r"^USE_ORACLE_THICK_MODE=0\s*$", text, re.MULTILINE)
     assert re.search(r"^API_SERVICE_PORT=8082\s*$", text, re.MULTILINE)
