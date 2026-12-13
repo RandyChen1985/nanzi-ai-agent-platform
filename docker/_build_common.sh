@@ -155,6 +155,11 @@ docker_build_args() {
   if [[ -n "${PYTHON_IMAGE:-}" ]]; then
     DOCKER_BUILD_ARGS+=(--build-arg "PYTHON_IMAGE=$PYTHON_IMAGE")
   fi
+  # 可选覆盖 Playwright Chromium 下载源：
+  #   PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.playwright.dev ./build_linux_x86.sh 1.0.0
+  if [[ -n "${PLAYWRIGHT_DOWNLOAD_HOST:-}" ]]; then
+    DOCKER_BUILD_ARGS+=(--build-arg "PLAYWRIGHT_DOWNLOAD_HOST=$PLAYWRIGHT_DOWNLOAD_HOST")
+  fi
 }
 
 run_build() {

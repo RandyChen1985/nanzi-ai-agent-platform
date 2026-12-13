@@ -100,6 +100,17 @@ def test_dockerfile_defaults_to_huawei_pip_and_apt_mirrors():
     assert "${APT_MIRROR}/debian-security" in text
 
 
+def test_dockerfile_defaults_playwright_download_to_npmmirror():
+    """Playwright Chromium 默认走 npmmirror，避免国内直连官方 CDN 极慢。"""
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    assert (
+        "ARG PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright"
+        in text
+    )
+    assert "ENV PLAYWRIGHT_DOWNLOAD_HOST=${PLAYWRIGHT_DOWNLOAD_HOST}" in text
+    assert "playwright install --with-deps chromium" in text
+
+
 def test_k8s_platform_port_aligned_to_8082():
     deployment = K8S_DEPLOYMENT.read_text(encoding="utf-8")
     configmap = K8S_CONFIGMAP.read_text(encoding="utf-8")
