@@ -19,6 +19,9 @@ v1_secured.include_router(sandbox.router, tags=["V1 沙箱管理"])  # sandbox.r
 
 v1_router = APIRouter()
 v1_router.include_router(v1_secured)
+# 画布多文件 HTML 的目录级静态资源：iframe 处于 opaque origin，发不出 Cookie/头，
+# 能力只能由签名 URL 承载。签发端点仍在 v1_secured 上（走完整 ACL），这里只挂 serve。
+v1_router.include_router(fs.serve_router, prefix="/chat/fs", tags=["V1 文件系统浏览器"])
 v1_router.include_router(browser.viewer_router, prefix="/chat/browser", tags=["V1 服务端浏览器查看器"])
 v1_router.include_router(embed.public_router, prefix="/embed", tags=["V1 嵌入式组件"])
 v1_router.include_router(chat.public_router, prefix="/chat", tags=["V1 智能体对话"])

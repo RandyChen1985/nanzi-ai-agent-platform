@@ -265,6 +265,21 @@ export function sharedFileRawUrl(shareId: string, token?: string): string {
   return token ? `${base}?token=${encodeURIComponent(token)}` : base;
 }
 
+/**
+ * 分享 HTML 的「站点入口」地址：同目录的 css / js / json / 图片随相对引用一起加载。
+ *
+ * 与 `sharedFileRawUrl` 的差别只在路径形状——`/site/` 是个目录，`./css/style.css`
+ * 才会被解析成 `/site/css/style.css`；`/raw` 没有层级，相对引用一律 404（分享页样式
+ * 全丢就是这个原因）。
+ *
+ * 令牌同样只能走 query，而相对引用会丢掉 query：**设了访问密码的分享仍用 `/raw`**，
+ * 否则入口能打开、资源却全 401。
+ */
+export function sharedFileSiteUrl(shareId: string, token?: string): string {
+  const base = `/api/v1/share/file/${encodeURIComponent(shareId)}/site/`;
+  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+}
+
 /** 访客用访问密码换短期令牌（可能 401 密码错 / 429 尝试过多 / 404 已失效）。 */
 export async function unlockFileShare(
   shareId: string,

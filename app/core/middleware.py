@@ -71,6 +71,41 @@ def _decode_captured_response_body(
         return payload.decode("utf-8", errors="replace").replace("\x00", "")
     return f"<binary response: {len(payload)} bytes>"
 
+#: 会按字节回文件内容的路径前缀：**不抓响应体**、`endpoint` 里的能力签名要脱敏。
+#:
+#: 这些端点的响应体就是文件本身（一个页面打开几十个资源请求），照旧抓取会把每份内容副本
+#: 写进审计表、撑爆库；而 `/chat/fs/serve/<sig>/…` 的路径里带着能力签名，落库等于把
+#: 10 分钟有效的读权限一起存档。
+_FILE_STREAM_PATH_PREFIXES = (
+    "/api/v1/chat/fs/serve/",
+    "/api/v1/share/file/",
+)
+
+#: 审计表 `endpoint` 列宽（`app/models/audit.py`: ``String(255)``）
+_AUDIT_ENDPOINT_MAX = 255
+
+
+def _is_file_stream_path(path: str) -> bool:
+    return any(str(path or "").startswith(prefix) for prefix in _FILE_STREAM_PATH_PREFIXES)
+
+
+def _safe_endpoint_label(path: str) -> str:
+    """落库用的 endpoint：脱掉能力签名并截断到列宽。
+
+    签名出现在路径段里（相对引用会丢掉 query，签名只能放路径），不脱敏就等于把
+    「10 分钟内可读该目录」这条能力一起写进审计库。
+    """
+    clean = str(path or "")
+    marker = "/chat/fs/serve/"
+    if marker in clean:
+        head, _, tail = clean.partition(marker)
+        parts = tail.split("/")
+        if parts:
+            parts[0] = "<sig>"
+        clean = head + marker + "/".join(parts)
+    return clean[:_AUDIT_ENDPOINT_MAX]
+
+
 class AccessLogMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         # 1. Path Filtering: Only log /api/ requests
@@ -147,8 +182,11 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
                         captured_response_bytes += len(captured_chunk)
                 yield chunk
 
-        original_iterator = response.body_iterator
-        response.body_iterator = body_iterator(original_iterator)
+        # 文件流端点不抓响应体：抓了就是把文件内容副本写进审计表（且请求量按资源数放大）
+        capture_body = not _is_file_stream_path(request.url.path)
+        if capture_body:
+            original_iterator = response.body_iterator
+            response.body_iterator = body_iterator(original_iterator)
 
         # 4. Immediate async enqueue (Non-blocking)
         # We define a post-response callback to be called later
@@ -156,19 +194,22 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
             process_time = (time.time() - start_time) * 1000 # ms
             
             # Reconstruct response body
-            full_body = b"".join(response_body_chunks)
-            response_body = _decode_captured_response_body(
-                full_body,
-                content_encoding=response_content_encoding,
-                content_type=response_content_type,
-            )
+            if capture_body:
+                full_body = b"".join(response_body_chunks)
+                response_body = _decode_captured_response_body(
+                    full_body,
+                    content_encoding=response_content_encoding,
+                    content_type=response_content_type,
+                )
+            else:
+                response_body = "<skipped: file stream>"
 
             user_name = getattr(request.state, "user", {}).get("user_name") if hasattr(request.state, "user") else None
             
             await AuditService.log_request_data(
                 trace_id=trace_id,
                 user_name=user_name,
-                endpoint=request.url.path,
+                endpoint=_safe_endpoint_label(request.url.path),
                 method=request.method,
                 status_code=response.status_code,
                 process_time_ms=process_time,
@@ -201,6 +242,14 @@ CSP_EMBEDDABLE = "base-uri 'self'; object-src 'none'; frame-ancestors *"
 # 嵌入路由前缀：这些页面是被第三方 iframe 引用的，不能加框架限制。
 EMBEDDABLE_PATH_PREFIX = "/embed/"
 
+#: 画布多文件 HTML 的目录预览端点。
+#:
+#: 它同样不能加 `X-Frame-Options: SAMEORIGIN`：嵌入形态下画布 iframe 的祖先链顶端是
+#: 第三方站点（`/embed/` 页面被客户站点 iframe），按祖先逐级判定后会被浏览器拒绝，
+#: 整块预览直接白屏。该端点的安全边界由签名 URL + `Content-Security-Policy: sandbox`
+#: （opaque origin，碰不到父页面与 Cookie）承担，框架限制在这里没有收益。
+SERVE_PATH_PREFIX = "/api/v1/chat/fs/serve/"
+
 
 def _scope_requests_https(scope: dict) -> bool:
     """判断请求是否经由 HTTPS（含反向代理终止 TLS 的情况）。
@@ -231,7 +280,9 @@ class SecurityHeadersMiddleware:
             return
 
         path = scope.get("path", "")
-        is_embeddable_route = path.startswith(EMBEDDABLE_PATH_PREFIX)
+        is_embeddable_route = path.startswith(EMBEDDABLE_PATH_PREFIX) or path.startswith(
+            SERVE_PATH_PREFIX
+        )
 
         async def send_with_security_headers(message):
             if message["type"] == "http.response.start":

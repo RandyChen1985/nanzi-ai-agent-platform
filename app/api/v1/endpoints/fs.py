@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 import zipfile
+from urllib.parse import quote
 from typing import Annotated, List, Optional, Dict, Any, Literal
 from fastapi import APIRouter, HTTPException, Depends, Query, File, UploadFile
 from fastapi.responses import FileResponse
@@ -31,6 +32,16 @@ from app.core.upload_limits import (
     workspace_upload_max_bytes as _workspace_upload_max_bytes,
 )
 from app.services.fs_team_copy_service import copy_entry_to_team_space
+from app.utils.safe_file_response import fd_stream_response, open_verified_file
+from app.utils.static_asset_mime import BLOCKED_ASSET_SEGMENTS, SANDBOXED_DOCUMENT_TYPES
+from app.utils.static_asset_mime import with_charset_fd
+from app.services.fs_serve_ticket import (
+    SERVE_TICKET_TTL_SECONDS,
+    build_serve_ticket,
+    is_blocked_serve_path,
+    serve_mime_type,
+    verify_serve_ticket,
+)
 from app.utils.fs_trash import (
     TRASH_DIR_NAME,
     is_any_trash_path as _is_any_trash_path,
@@ -151,16 +162,24 @@ router = APIRouter(
     dependencies=[Depends(_prime_forbidden_skill_cache), Depends(hydrate_fs_acl)]
 )
 
+#: 目录预览的静态资源端点：**故意不挂鉴权依赖**。
+#:
+#: 画布把 HTML 放进 iframe 时，页面处于 opaque origin（sandbox 不含 allow-same-origin），
+#: 既没有 Cookie 也发不出自定义头；能力只能由签名 URL 承载。签发点在 `router` 上，
+#: 走的是与 `/preview` 完全一致的 ACL，这里只校验签名与路径归属。
+serve_router = APIRouter()
+
+#: serve 侧路径闸门：签发时只保证入口（前缀 + 文件名）≤ `MAX_REL_PATH_LENGTH`，深层子资源的
+#: 完整 rel_path 会更长，所以这里用独立的、更宽的阈值；段数上限用来兜住「上千段路径触发
+#: 上千次 HMAC」这一放大面。
+MAX_SERVE_PATH_LENGTH = 2048
+MAX_SERVE_PATH_SEGMENTS = 16
+
 TRASH_META_FILENAME = ".trash_meta.json"
 # 平台内部保留点文件/目录：即使开启 show_hidden=true 也永远不对外展示，
 # 且禁止通过新建/重命名造出同名项（大小写不敏感，兼容 macOS/Windows）。
-ALWAYS_HIDDEN_DOT_NAMES = frozenset({
-    TRASH_DIR_NAME.casefold(),
-    TRASH_META_FILENAME.casefold(),
-    ".versions",
-    ".versions_archive",
-    ".deleted",
-})
+#: 与「静态资源服务」共用同一份保留项清单：两处各写一份，迟早会在某一边漏掉新加的保留项。
+ALWAYS_HIDDEN_DOT_NAMES = frozenset(name.casefold() for name in BLOCKED_ASSET_SEGMENTS)
 
 
 def _is_always_hidden_dot_name(name: str) -> bool:
@@ -1545,6 +1564,227 @@ async def preview_file(
             filename=os.path.basename(safe_path),
         )
     raise HTTPException(status_code=400, detail="不支持预览该类型的文件。")
+
+
+def _is_path_within_root(parent: str, child: str) -> bool:
+    """`child` 是否落在 `parent` 之内（都先 realpath，软链一并解掉）。"""
+    parent_real = os.path.realpath(str(parent or ""))
+    child_real = os.path.realpath(str(child or ""))
+    if not parent_real or not child_real:
+        return False
+    parent_real = parent_real.rstrip(os.sep)
+    if not parent_real:
+        # `parent` 是 `/` 时 rstrip 会得到空串，任何绝对路径都会「命中」——直接拒绝
+        return False
+    return child_real == parent_real or child_real.startswith(parent_real + os.sep)
+
+
+def _quote_rel_path(rel_path: str) -> str:
+    """逐段 URL 编码，保留 `/` 作为层级分隔。"""
+    return "/".join(quote(part, safe="") for part in str(rel_path or "").split("/") if part)
+
+
+def _build_serve_ticket_payload(safe_path: str) -> Dict[str, Any]:
+    """把已过 ACL 的文件路径换算成「目录级签名 URL」。
+
+    票据签的是**入口文件所在目录**（见 `app/services/fs_serve_ticket.py`）：
+    单文件票据会让同目录 `./css/style.css`、`./js/app.js` 全部 403。
+
+    统一用 `realpath` 两侧比较：URL 里的层级必须是磁盘上真实存在的层级，否则
+    `data/docs/platform -> 仓库根` 这类运维软链会把「目录预览」变成「托管整个仓库」。
+    """
+    data_root = os.path.realpath(get_data_base_dir())
+    real_file = os.path.realpath(str(safe_path or ""))
+    if not real_file or not os.path.isfile(real_file):
+        raise HTTPException(status_code=400, detail="只有文件支持目录预览。")
+    if not _is_path_within_root(data_root, real_file):
+        raise HTTPException(status_code=403, detail="该文件不在可静态托管的目录内。")
+
+    real_dir = os.path.dirname(real_file)
+    if real_dir == data_root:
+        raise HTTPException(status_code=403, detail="文件位于数据根目录，不能按目录托管预览。")
+
+    rel_dir = os.path.relpath(real_dir, data_root).replace(os.sep, "/")
+    rel_file = f"{rel_dir}/{os.path.basename(real_file)}"
+    # 超过平台 rel_path 上限的深路径不做目录预览：宁可在签发点 400 让前端回退 srcdoc，
+    # 也不要签出一张 serve 侧必然 403 的 URL —— 那会在 iframe 里显示一段错误 JSON。
+    if len(rel_file) > MAX_REL_PATH_LENGTH:
+        raise HTTPException(status_code=400, detail="路径过深，暂不支持目录预览。")
+    if is_blocked_serve_path(rel_file):
+        raise HTTPException(status_code=403, detail="点文件或平台保留目录不支持目录预览。")
+
+    expires_at = int(time.time()) + SERVE_TICKET_TTL_SECONDS
+    signature = build_serve_ticket(rel_dir, expires_at)
+    base_url = f"/api/v1/chat/fs/serve/{signature}/{expires_at}/{_quote_rel_path(rel_dir)}"
+    return {
+        "base_url": base_url,
+        "entry_url": f"{base_url}/{quote(os.path.basename(real_file), safe='')}",
+        "prefix": rel_dir,
+        "expires_at": expires_at,
+    }
+
+
+class ServeTicketRequest(BaseModel):
+    path: Optional[str] = Field(None, description="文件绝对路径或工作区路径（与 ref 二选一）")
+    ref: Optional[str] = Field(None, description="资源标识，优先于 path")
+    conversation_id: Optional[str] = Field(None, description="所属会话 ID（用于解析相对路径）")
+
+
+class ServeTicketResponse(BaseModel):
+    base_url: str = Field(..., description="入口文件所在目录的签名地址（不含文件名）")
+    entry_url: str = Field(..., description="入口 HTML 的签名地址，直接作为 iframe src")
+    prefix: str = Field(..., description="被签目录（相对 data 根），同目录与子目录都在授权范围内")
+    expires_at: int = Field(..., description="票据过期时间（unix 秒）")
+
+
+def _assert_serve_dir_readable(real_dir: str, user_info: Dict[str, Any]) -> None:
+    """目录级预览要求「整个目录可读」，否则宁可回退 srcdoc 单文件预览。
+
+    团队授权允许落在**单个文件**上（`rel_path: docs/report.html`）：此时该用户只应读到
+    这一个文件，而票据签的是目录，同目录兄弟文件会被一起放开。`is_path_allowed` 对团队
+    路径是「可进入」语义（祖先目录也放行），所以还要用 `team_path_permission` 做内容判定。
+    """
+    if not is_path_allowed(real_dir, user_info):
+        raise HTTPException(status_code=403, detail="该目录不可访问，无法按目录预览。")
+    if is_team_fs_path(real_dir) and team_path_permission(real_dir, user_info) is None:
+        raise HTTPException(
+            status_code=403,
+            detail="只授权了单个文件（或更深目录），不支持按目录预览。",
+        )
+
+
+@router.post(
+    "/serve-ticket",
+    response_model=StandardResponse[ServeTicketResponse],
+    summary="换取目录预览票据（多文件 HTML 画布）",
+    description=(
+        "为工作区里的 HTML 换一张「目录级」签名票据：画布用它做 iframe src，"
+        "同目录的 css / js / json 随相对引用一起可读。\n\n"
+        "授权链与 /preview 完全一致（ref/path 寻址 → 路径归属 → ACL → 软链约束），"
+        "票据只承载「已鉴权过一次」这一事实，TTL 10 分钟。"
+    ),
+)
+async def create_serve_ticket(
+    payload: ServeTicketRequest,
+    user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+):
+    from app.services.ai.runtime.agentscope.workspace import resolve_workspace_root
+
+    target = await _require_target_path(payload.ref, payload.path, user_info, db)
+    workspace_root = await resolve_workspace_root()
+    safe_path = _resolve_fs_file_path(
+        target,
+        payload.conversation_id,
+        user_info,
+        workspace_root=workspace_root,
+        must_exist=True,
+    )
+    _assert_workspace_symlink_contained(safe_path)
+    # 目录级签名会放开整个目录：先确认「这个目录本身可读」，否则只授权单文件的团队
+    # 场景会被放大成「同目录所有文件可读」（详见 `_assert_serve_dir_readable`）。
+    _assert_serve_dir_readable(os.path.dirname(os.path.realpath(safe_path)), user_info)
+    return StandardResponse(data=ServeTicketResponse(**_build_serve_ticket_payload(safe_path)))
+
+
+@serve_router.get(
+    "/serve/{sig}/{exp}/{rel_path:path}",
+    summary="目录预览静态资源（签名即能力，免鉴权）",
+    description=(
+        "画布 iframe 的真实地址。签名与过期时间放在**路径段**里：iframe 内的相对引用"
+        "（`./css/style.css`）解析时会把 query 丢掉，放 query 会让资源全部变未授权。\n\n"
+        "只服务文件、不列目录；realpath 必须同时落在 data 根与被签目录内，"
+        "`.trash` / `.versions` 等平台保留项一律拒绝。"
+    ),
+)
+async def serve_workspace_file(
+    sig: str,
+    exp: int,
+    rel_path: str,
+):
+    # 先做长度/段数闸门再验签：未授权的超长路径不该触发逐级 HMAC 循环（URL 上限内也能塞上千段）。
+    # 阈值刻意比 `MAX_REL_PATH_LENGTH`（512，签发时限的是「前缀 + 文件名」）宽：深层子资源的
+    # 完整 rel_path 本来就是「前缀 + 子路径」，用 512 会把合法资源卡在门外。
+    if (
+        not rel_path
+        or len(rel_path) > MAX_SERVE_PATH_LENGTH
+        or rel_path.count("/") > MAX_SERVE_PATH_SEGMENTS
+    ):
+        raise HTTPException(status_code=403, detail="非法的预览路径。")
+    # 验签要逐级 realpath + HMAC（O(段数²) 的同步磁盘调用）：挪进线程池，
+    # 否则未授权请求就能把事件循环卡住（实测 64 段路径比短路径慢约 48 倍）。
+    ticket = await run_in_threadpool(verify_serve_ticket, rel_path, exp, sig)
+    if not ticket:
+        raise HTTPException(status_code=403, detail="预览链接无效或已过期，请重新打开预览。")
+
+    normalized = str(rel_path or "").replace("\\", "/").strip()
+    if normalized.startswith("/") or ".." in normalized.split("/"):
+        raise HTTPException(status_code=403, detail="非法的预览路径。")
+    # 控制字符（含 %00）必须在碰文件系统之前拦掉：`os.path.realpath("\x00…")` 抛 ValueError，
+    # 未捕获就是 500 —— 免鉴权端点不该给出一条能刷错误日志的路径。
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in normalized):
+        raise HTTPException(status_code=403, detail="非法的预览路径。")
+    if is_blocked_serve_path(normalized):
+        raise HTTPException(status_code=403, detail="点文件或平台保留目录（回收站 / 历史版本）不允许预览。")
+
+    data_root = os.path.realpath(get_data_base_dir())
+    # 词法拼接而不是 `normalize_under_base`：后者带「幻觉前缀重映射」兼容逻辑，路径里只要
+    # 出现 `agent_workspaces/` 子串就会被改写到别处，把合法目录（如
+    # `docs/agent_workspaces/site/index.html`）静默踢成 403。`..` / 绝对路径已在上面拦掉，
+    # 这里只需保证拼接结果不越出 data 根，realpath 随后再复核一次。
+    segments = [segment for segment in normalized.split("/") if segment]
+    candidate = os.path.normpath(os.path.join(data_root, *segments)) if segments else ""
+    if not _is_path_within_root(data_root, candidate or ""):
+        raise HTTPException(status_code=403, detail="预览路径越界。")
+    real_file = os.path.realpath(candidate)
+    # 用**验签返回的真实根**（签发时那份）做包含判定，不要在这里重新 realpath 前缀：
+    # 目录被换成软链时，重算出来的根会跟着链走到攻击者指定的位置。
+    if not _is_path_within_root(ticket.real_root, real_file):
+        # 票据只覆盖入口页所在子树；`../` 跨出去属于预期失败（设计文档 §5.2）
+        raise HTTPException(status_code=403, detail="该资源不在本次预览的目录范围内。")
+    # 保留项判定再跑一次**解析后的真实路径**：字符串层拦不到「软链指向 .trash」这类形态
+    real_rel = os.path.relpath(real_file, data_root).replace(os.sep, "/")
+    if is_blocked_serve_path(real_rel):
+        raise HTTPException(status_code=403, detail="点文件或平台保留目录（回收站 / 历史版本）不允许预览。")
+
+    if not os.path.isfile(real_file):
+        raise HTTPException(status_code=404, detail="文件不存在。")
+
+    # **先打开、再核对**：`realpath` 判定与真正读取之间如果按路径 open 第二次，攻击者可以
+    # 在这个窗口里把某一段换成软链，读到 `/proc/self/environ` 这类服务器密文。
+    # `open_verified_file` 用 fd 反查真实路径，并把内容固定在这个 fd 上。
+    fd, file_stat = open_verified_file(real_file, [ticket.real_root, data_root])
+    try:
+        # 按**请求的**扩展名给 MIME（与浏览器期望一致）；charset 从同一个 fd 探测，
+        # 不再按路径 open 一次（那会把刚堵上的窗口还回来）。
+        media_type = await run_in_threadpool(with_charset_fd, serve_mime_type(normalized), fd)
+
+        # `no-cache` 而不是 `max-age=300`：目录预览的常态是「改完再看一眼」，强缓存会让
+        # 保存后的 css/js 继续是旧的。别在这里承诺 304：Starlette 的 FileResponse 不处理
+        # `If-None-Match`，这条链路每次都是重新传输。
+        headers: Dict[str, str] = {
+            "Cache-Control": "private, no-cache",
+            # iframe 是 opaque origin（sandbox 无 allow-same-origin），`fetch()` 与
+            # `<script type="module">` 都以 CORS 模式发出、Origin 序列化为 `null`。
+            # 全局 CORSMiddleware 只在 `ALLOWED_ORIGINS=*` 时回显 null（收敛成真实域名后不回显），
+            # 不显式给这一条，「推荐配置」下模块与数据请求会静默失败。
+            "Access-Control-Allow-Origin": "null",
+            "Vary": "Origin",
+        }
+        if media_type.startswith(SANDBOXED_DOCUMENT_TYPES):
+            # 即使有人把签名地址直接贴进新标签页，页面同样被沙箱化（不给 allow-same-origin）。
+            # HTML / SVG / XML 都要：它们都能执行脚本，管不到顶层导航就等于给了同源 XSS 口子。
+            headers["Content-Security-Policy"] = (
+                "sandbox allow-scripts allow-forms allow-modals allow-popups"
+            )
+        if media_type == "application/octet-stream":
+            headers["Content-Disposition"] = "attachment"
+        return fd_stream_response(
+            fd, media_type=media_type, size=file_stat.st_size, headers=headers
+        )
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 @router.get(

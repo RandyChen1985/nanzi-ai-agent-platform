@@ -5518,6 +5518,11 @@ const syncCanvasOnPathAffected = (affectedPath: string, nextPath?: string, nextN
       ...canvasData.value,
       sourcePath: nextPath,
       title: nextName ? displayFileName(nextName) : canvasData.value.title,
+      // 目录预览的签名地址绑定的是**路径**：重命名/移动后旧地址会 404。
+      // 丢掉它退回 srcdoc，至少还能看到已加载的内容；重新打开会换一张新票据。
+      // 过期时间一并清掉：留着它等于留一个孤儿字段，续签逻辑看到「有 serveUrl 才有票据」也不会用它。
+      serveUrl: undefined,
+      serveExpiresAt: undefined,
     }
     return
   }

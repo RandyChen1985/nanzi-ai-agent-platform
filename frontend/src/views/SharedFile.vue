@@ -596,6 +596,7 @@ import {
   fetchFileShareMeta,
   fetchFileShareText,
   sharedFileRawUrl,
+  sharedFileSiteUrl,
   unlockFileShare,
   type FileShareMeta,
 } from '@/api/fileShare'
@@ -794,7 +795,21 @@ const previewNotice = computed(() => {
   return ''
 })
 
-const rawUrl = computed(() => sharedFileRawUrl(shareId.value, accessToken.value || undefined))
+/**
+ * HTML 走「站点入口」：`/site/` 是目录形状的地址，`./css/style.css` 才会被解析成
+ * `/site/css/style.css`；`/raw` 没有层级，相对引用一律 404（分享页样式全丢的根因）。
+ *
+ * 设了访问密码的分享**仍用 `/raw`**：令牌只能走 query，而 iframe 内的相对引用会丢掉
+ * query —— 入口打得开、资源却全 401，比只显示入口文件更迷惑。
+ */
+const usesSitePreview = computed(
+  () => kind.value === 'html' && meta.value?.access_mode !== 'secret',
+)
+const rawUrl = computed(() =>
+  usesSitePreview.value
+    ? sharedFileSiteUrl(shareId.value, accessToken.value || undefined)
+    : sharedFileRawUrl(shareId.value, accessToken.value || undefined),
+)
 
 const isMarkdown = computed(() => ['.md', '.markdown'].includes(ext()))
 const isCsv = computed(() => ['.csv', '.tsv'].includes(ext()))

@@ -37,6 +37,21 @@ export interface CanvasPanelData {
   runnable?: boolean
   compareContent?: string
   compareTitle?: string
+  /**
+   * 多文件 HTML 的**目录级**签名地址（`/api/v1/chat/fs/serve/<sig>/<exp>/<dir>/<file>`）。
+   *
+   * 有它就说明入口页已落盘在工作区：画布改用真实 URL iframe，iframe 里的
+   * `./css/style.css`、`fetch("data/v.json")` 由浏览器按目录解析，服务端按扩展名给真实 MIME。
+   * 没有它（AI 直出未落盘 / 票据失败）仍走 `srcdoc` 单文件渲染。
+   */
+  serveUrl?: string
+  /**
+   * 上面那张票据的过期时间（unix 秒）。
+   *
+   * 只有 serveUrl 存在时才有意义：画布据此在到期前续签一次（iframe 会重载），
+   * 否则 10 分钟后 iframe 内的相对链接/懒加载会撞上 403。
+   */
+  serveExpiresAt?: number
   /** document / pdf 类型的渲染元信息 */
   documentMeta?: CanvasDocumentMeta
   /** 仅用于「下载原文件」，不参与 canSaveWorkspaceFile 判定 */

@@ -130,6 +130,14 @@
                 <span class="max-w-[300px] truncate font-semibold text-gray-700">{{ fileName }}</span>
                 <span v-if="fileSizeLabel">· {{ fileSizeLabel }}</span>
               </p>
+              <!-- 披露义务：分享 HTML 时访客拿到的是「站点入口」，同目录（含子目录）的
+                   css / js / json / 其它 html 会一并可读，不写这行用户会以为只公开一个文件。 -->
+              <p
+                v-if="isHtmlFile"
+                class="mt-1 rounded-md bg-amber-50 px-2 py-1 text-[10.5px] font-semibold leading-relaxed text-amber-700"
+              >
+                HTML 页面：分享后同目录下的 css / js / json / 图片等静态资源也会对访客公开
+              </p>
             </div>
             <button class="ml-auto text-gray-400 hover:text-gray-600" aria-label="关闭" @click="close">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -460,6 +468,14 @@
               <p class="mt-1 flex items-center gap-1.5 text-[11.5px] leading-relaxed text-gray-500">
                 <span class="max-w-[300px] truncate font-semibold text-gray-700">{{ fileName }}</span>
                 <span v-if="fileSizeLabel">· {{ fileSizeLabel }}</span>
+              </p>
+              <!-- 披露义务：分享 HTML 时访客拿到的是「站点入口」，同目录（含子目录）的
+                   css / js / json / 其它 html 会一并可读，不写这行用户会以为只公开一个文件。 -->
+              <p
+                v-if="isHtmlFile"
+                class="mt-1 rounded-md bg-amber-50 px-2 py-1 text-[10.5px] font-semibold leading-relaxed text-amber-700"
+              >
+                HTML 页面：分享后同目录下的 css / js / json / 图片等静态资源也会对访客公开
               </p>
             </div>
             <button
@@ -1120,6 +1136,9 @@ const fileSizeLabel = computed(() => {
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
   return `${(size / (1024 * 1024)).toFixed(1)} MB`
 })
+
+/** 分享 HTML 会连带公开同目录静态资源（与后端 `resolve_site_asset_path` 的白名单口径一致）。 */
+const isHtmlFile = computed(() => /\.html?$/i.test(String(props.fileName || '')))
 
 /** 隐藏了几项（5 个 hide_* + 不可下载 + 顶栏收起），用于「纯净页」徽标的 title。 */
 const hiddenInfoCount = computed(

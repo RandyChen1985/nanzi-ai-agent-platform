@@ -1,0 +1,1836 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="方案对比" />
+  <meta
+    name="prototype-summary"
+    content="多文件 HTML（index.html 引用 ./css、./js、./data）在画布里的预览方案 A：新增签名静态目录端点 /api/v1/chat/fs/serve/<rel_path>，画布改用真实 URL iframe 而不是 srcdoc，相对引用按目录层级解析、按扩展名给真实 MIME；与现状（srcdoc + src/href 重写 + text/plain）做对照，并给出票据签名、ACL 校验链、MIME 白名单与明确不支持的场景。"
+  />
+  <title>画布 · 多文件 HTML 目录预览（方案 A）</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --surface: #ffffff;
+      --surface-muted: #f9fafb;
+      --border: #e5e7eb;
+      --border-soft: #eef1f5;
+      --text: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #6b7280;
+      --text-faint: #9ca3af;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: rgba(37, 99, 235, 0.08);
+      --primary-border: rgba(37, 99, 235, 0.32);
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #b45309;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #dc2626;
+      --rose-soft: #fef2f2;
+      --rose-border: #fecaca;
+      --sky: #0369a1;
+      --sky-soft: #f0f9ff;
+      --sky-border: #bae6fd;
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 10px 30px rgba(15, 23, 42, 0.08);
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select { font-family: inherit; }
+    code, pre { font-family: var(--font-mono); }
+
+    /* ── 顶部原型控制台（不属于业务 UI） ───────────────────────────── */
+    .proto-bar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 18px;
+      padding: 10px 20px;
+      background: rgba(15, 23, 42, 0.95);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+      color: #e2e8f0;
+      font-size: 12px;
+      backdrop-filter: blur(10px);
+    }
+    .proto-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; color: #fff; }
+    .proto-brand svg { width: 16px; height: 16px; color: #60a5fa; }
+    .proto-badge {
+      padding: 1px 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(96, 165, 250, 0.35);
+      background: rgba(59, 130, 246, 0.22);
+      color: #93c5fd;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .proto-group { display: flex; align-items: center; gap: 8px; }
+    .proto-label { color: #94a3b8; font-size: 11px; white-space: nowrap; }
+    .seg-group {
+      display: inline-flex;
+      gap: 2px;
+      padding: 2px;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.07);
+    }
+    .seg-btn {
+      padding: 4px 11px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: #cbd5e1;
+      font-size: 11.5px;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .seg-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
+    .seg-btn.active {
+      background: var(--primary);
+      color: #fff;
+      font-weight: 600;
+      box-shadow: 0 1px 3px rgba(37, 99, 235, 0.4);
+    }
+    .proto-hint { margin-left: auto; color: #94a3b8; font-size: 11.5px; }
+
+    /* ── 主舞台 ──────────────────────────────────────────────────── */
+    .stage { max-width: 1440px; margin: 0 auto; padding: 18px 20px 40px; }
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    .stage-title {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 10px;
+      margin: 0 0 4px;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .stage-title .num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      background: var(--primary);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .stage-desc { margin: 0 0 14px; color: var(--text-muted); font-size: 12.5px; line-height: 1.7; }
+    .stage-desc code {
+      padding: 1px 5px;
+      border-radius: 5px;
+      background: #eef2f7;
+      font-size: 11.5px;
+      color: #334155;
+    }
+
+    /* ── 三栏应用外壳（工作空间抽屉 / 对话 / 画布） ──────────────── */
+    .shell {
+      display: grid;
+      grid-template-columns: 264px minmax(220px, 1fr) 620px;
+      gap: 12px;
+      align-items: stretch;
+      min-height: 640px;
+    }
+    @media (max-width: 1240px) {
+      .shell { grid-template-columns: 240px 1fr; }
+      .chat-col { display: none; }
+    }
+    @media (max-width: 980px) {
+      .shell { grid-template-columns: 1fr; }
+      .drawer-col { display: none; }
+    }
+
+    .card {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      background: var(--surface);
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+    }
+
+    /* 工作空间抽屉 */
+    .drawer-head {
+      padding: 12px 14px 10px;
+      border-bottom: 1px solid var(--border-soft);
+      background: linear-gradient(180deg, #fff, #fbfcfe);
+    }
+    .drawer-title { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; }
+    .drawer-title svg { width: 14px; height: 14px; color: var(--primary); }
+    .drawer-sub { margin-top: 3px; font-size: 11px; color: var(--text-faint); }
+    .crumb {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-top: 9px;
+      padding: 5px 8px;
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-sm);
+      background: var(--surface-muted);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+    .crumb .sep { color: var(--text-faint); }
+
+    .tree { padding: 8px 6px 10px; overflow: auto; max-height: 340px; }
+    .recent {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      padding: 10px 6px 12px;
+      border-top: 1px solid var(--border-soft);
+      background: #fcfdff;
+      overflow: auto;
+    }
+    .recent-title {
+      margin: 0 8px 6px;
+      color: var(--text-faint);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .recent .tree-row { color: var(--text-muted); }
+    .recent .tree-row .time { color: var(--text-faint); font-size: 10px; }
+    .tree-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      width: 100%;
+      padding: 5px 8px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .tree-row:hover { background: #f4f7fb; color: var(--text); }
+    .tree-row.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+    .tree-row.dir { color: var(--text); font-weight: 600; cursor: default; }
+    .tree-row.dir:hover { background: #f4f7fb; }
+    .tree-row .indent { width: 10px; flex-shrink: 0; }
+    .tree-row .ico { width: 14px; height: 14px; flex-shrink: 0; }
+    .tree-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tree-row .tag {
+      padding: 0 5px;
+      border-radius: 4px;
+      background: #eef2f7;
+      color: var(--text-faint);
+      font-size: 9.5px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+    .drawer-foot {
+      padding: 9px 12px;
+      border-top: 1px solid var(--border-soft);
+      background: var(--surface-muted);
+      font-size: 10.5px;
+      line-height: 1.6;
+      color: var(--text-faint);
+    }
+    .tree-status {
+      margin: 0 8px 8px;
+      padding: 6px 8px;
+      border: 1px dashed var(--border);
+      border-radius: 7px;
+      background: #fcfdff;
+      color: var(--text-muted);
+      font-size: 10.5px;
+      line-height: 1.5;
+      font-family: var(--font-mono);
+      overflow-wrap: anywhere;
+    }
+
+    /* 对话列（保持存在感，不是本原型的重点） */
+    .chat-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border-soft);
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+    .chat-head .dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; }
+    .chat-body {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 14px;
+      background: linear-gradient(180deg, #fbfcfe, #fff);
+      overflow: auto;
+    }
+    .msg { display: flex; flex-direction: column; gap: 4px; max-width: 100%; }
+    .msg .who { font-size: 10.5px; color: var(--text-faint); }
+    .bubble {
+      padding: 9px 11px;
+      border-radius: 12px;
+      font-size: 12px;
+      line-height: 1.65;
+      color: var(--text-secondary);
+      background: #f2f5f9;
+    }
+    .bubble.me { background: var(--primary-soft); color: #1e40af; }
+    .bubble b { color: var(--text); }
+    .file-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      margin: 3px 4px 0 0;
+      padding: 2px 7px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: #fff;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-secondary);
+    }
+    .file-chip .ext { color: var(--primary); font-weight: 700; }
+    .chat-input {
+      margin: 0 12px 12px;
+      padding: 9px 11px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #fff;
+      color: var(--text-faint);
+      font-size: 11.5px;
+    }
+
+    /* ── 画布面板 ────────────────────────────────────────────────── */
+    .canvas-col { border-color: #dbe3ef; box-shadow: var(--shadow-md); }
+    .canvas-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border-soft);
+      background: linear-gradient(180deg, #fff, #fafcff);
+    }
+    .canvas-head .glyph {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      flex-shrink: 0;
+    }
+    .canvas-head .glyph svg { width: 15px; height: 15px; }
+    .canvas-title { min-width: 0; }
+    .canvas-title .line1 {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .canvas-title .line2 {
+      margin-top: 1px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-faint);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pill {
+      padding: 0 6px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text-muted);
+      font-size: 9.5px;
+      font-weight: 600;
+      line-height: 16px;
+      white-space: nowrap;
+    }
+    .pill.ok { border-color: var(--emerald-border); background: var(--emerald-soft); color: #047857; }
+    .pill.bad { border-color: var(--rose-border); background: var(--rose-soft); color: #b91c1c; }
+    .pill.info { border-color: var(--sky-border); background: var(--sky-soft); color: var(--sky); }
+    .canvas-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; flex-shrink: 0; }
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+    .icon-btn:hover { background: #f1f5f9; color: var(--text); border-color: var(--border-soft); }
+    .icon-btn svg { width: 14px; height: 14px; }
+    .icon-btn.danger:hover { background: var(--rose-soft); color: var(--rose); }
+
+    .canvas-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border-soft);
+      background: var(--surface-muted);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .view-seg { display: inline-flex; gap: 1px; padding: 2px; border: 1px solid var(--border); border-radius: 7px; background: #fff; }
+    .view-seg button {
+      padding: 3px 9px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .view-seg button.active { background: #eef2f7; color: var(--text); font-weight: 600; }
+    .entry-select {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 6px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: #fff;
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+    .entry-select select {
+      border: none;
+      background: transparent;
+      font-size: 11px;
+      color: var(--text);
+      outline: none;
+      cursor: pointer;
+    }
+    .toolbar-note { margin-left: auto; font-size: 10.5px; color: var(--text-faint); }
+
+    .canvas-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 7px 12px;
+      border-bottom: 1px solid var(--border-soft);
+      background: #fff;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--emerald-border);
+      background: var(--emerald-soft);
+      color: #047857;
+      font-size: 10px;
+      font-weight: 600;
+    }
+    .badge svg { width: 10px; height: 10px; }
+    .badge.warn { border-color: var(--amber-border); background: var(--amber-soft); color: var(--amber); }
+    .badge.neutral { border-color: var(--border); background: var(--surface-muted); color: var(--text-muted); }
+
+    .canvas-body { flex: 1; min-height: 400px; padding: 10px; background: #f8fafc; }
+    .iframe-wrap {
+      position: relative;
+      height: 100%;
+      min-height: 380px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #fff;
+      overflow: hidden;
+    }
+    .iframe-wrap iframe { display: block; width: 100%; height: 100%; min-height: 380px; border: none; }
+    .source-view {
+      display: none;
+      height: 100%;
+      min-height: 380px;
+      margin: 0;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #0f172a;
+      color: #cbd5e1;
+      font-size: 11px;
+      line-height: 1.75;
+      overflow: auto;
+      white-space: pre;
+    }
+    .source-view .t { color: #7dd3fc; }
+    .source-view .a { color: #fcd34d; }
+    .source-view .s { color: #86efac; }
+    .canvas-body.source-mode .iframe-wrap { display: none; }
+    .canvas-body.source-mode .source-view { display: block; }
+
+    .canvas-note {
+      display: flex;
+      gap: 7px;
+      padding: 8px 12px;
+      border-top: 1px solid var(--border-soft);
+      background: var(--sky-soft);
+      color: #0c4a6e;
+      font-size: 10.5px;
+      line-height: 1.6;
+    }
+    .canvas-note svg { width: 13px; height: 13px; flex-shrink: 0; margin-top: 1px; }
+
+    /* 请求面板 */
+    .net-panel { border-top: 1px solid var(--border-soft); background: #fff; }
+    .net-head {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 12px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-secondary);
+    }
+    .net-head .sub { font-weight: 400; color: var(--text-faint); font-size: 10.5px; }
+    .net-head .count {
+      margin-left: auto;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: #eef2f7;
+      color: var(--text-muted);
+      font-size: 9.5px;
+      font-weight: 700;
+      line-height: 15px;
+    }
+    .net-table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+    .net-table th {
+      padding: 4px 10px;
+      border-top: 1px solid var(--border-soft);
+      border-bottom: 1px solid var(--border-soft);
+      background: var(--surface-muted);
+      color: var(--text-faint);
+      font-weight: 600;
+      text-align: left;
+      white-space: nowrap;
+    }
+    .net-table td {
+      padding: 5px 10px;
+      border-bottom: 1px solid #f4f6f9;
+      color: var(--text-secondary);
+      vertical-align: top;
+    }
+    .net-table tr:last-child td { border-bottom: none; }
+    .net-table td.ref { font-family: var(--font-mono); color: #7c3aed; white-space: nowrap; }
+    .net-table td.url { font-family: var(--font-mono); color: var(--text-secondary); word-break: break-all; }
+    .net-table td.url .sig { display: block; margin-top: 2px; color: #94a3b8; font-size: 9.5px; }
+    .net-table td.mime { font-family: var(--font-mono); color: #0f766e; white-space: nowrap; }
+    .net-prefix {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-top: 1px solid var(--border-soft);
+      background: #fcfdff;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      color: var(--text-muted);
+    }
+    .net-prefix .k { color: var(--text-faint); font-family: var(--font-sans); font-weight: 600; }
+    .net-prefix .val { color: #334155; }
+    .net-prefix .ticket { margin-left: auto; color: #94a3b8; }
+    .status { font-family: var(--font-mono); font-weight: 700; white-space: nowrap; }
+    .status.s200 { color: #047857; }
+    .status.s404 { color: #b91c1c; }
+    .status.s403 { color: #b45309; }
+    .console-log {
+      padding: 8px 12px 10px;
+      border-top: 1px solid var(--border-soft);
+      background: #fff7f7;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      line-height: 1.75;
+      color: #b91c1c;
+      overflow: auto;
+      max-height: 120px;
+    }
+    .console-log .line { display: block; }
+    .console-log .line::before { content: "› "; color: #f87171; }
+
+    /* ── 差异对照表 ─────────────────────────────────────────────── */
+    .diff-table {
+      width: 100%;
+      margin-top: 16px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: #fff;
+      border-collapse: separate;
+      border-spacing: 0;
+      overflow: hidden;
+      font-size: 12px;
+    }
+    .diff-table th {
+      padding: 9px 14px;
+      background: var(--surface-muted);
+      border-bottom: 1px solid var(--border);
+      color: var(--text-muted);
+      font-weight: 700;
+      text-align: left;
+      font-size: 11.5px;
+    }
+    .diff-table td {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border-soft);
+      color: var(--text-secondary);
+      line-height: 1.7;
+      vertical-align: top;
+    }
+    .diff-table tr:last-child td { border-bottom: none; }
+    .diff-table td:first-child { color: var(--text); font-weight: 600; width: 150px; }
+    .diff-table td.before { color: #9f1239; background: #fffafb; }
+    .diff-table td.after { color: #065f46; background: #f8fffc; }
+    .diff-table code { padding: 1px 4px; border-radius: 4px; background: #f1f5f9; font-size: 11px; color: #334155; }
+
+    /* ── 结论/评审卡 ────────────────────────────────────────────── */
+    .review-card {
+      margin-top: 14px;
+      border: 1px solid var(--amber-border);
+      border-radius: var(--radius-md);
+      background: var(--amber-soft);
+      padding: 14px 16px;
+    }
+    .review-card h4 { margin: 0 0 8px; font-size: 12.5px; color: #92400e; display: flex; align-items: center; gap: 6px; }
+    .review-card ol { margin: 0; padding-left: 18px; color: #78350f; font-size: 12px; line-height: 1.85; }
+    .review-card ol b { color: #7c2d12; }
+
+    /* ── 根因卡（现状页） ───────────────────────────────────────── */
+    .rootcauses { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
+    @media (max-width: 1080px) { .rootcauses { grid-template-columns: 1fr; } }
+    .cause {
+      padding: 13px 15px;
+      border: 1px solid var(--rose-border);
+      border-radius: var(--radius-md);
+      background: #fff;
+      box-shadow: var(--shadow-sm);
+    }
+    .cause .idx {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      margin-bottom: 6px;
+      border-radius: 5px;
+      background: var(--rose-soft);
+      color: var(--rose);
+      font-size: 10.5px;
+      font-weight: 800;
+    }
+    .cause h5 { margin: 0 0 5px; font-size: 12.5px; color: var(--text); }
+    .cause p { margin: 0 0 7px; font-size: 11.5px; line-height: 1.7; color: var(--text-muted); }
+    .cause .refs { display: flex; flex-direction: column; gap: 2px; font-family: var(--font-mono); font-size: 10px; color: #9f1239; word-break: break-all; }
+
+    /* ── 规格卡（接口页） ───────────────────────────────────────── */
+    .spec-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }
+    @media (max-width: 1080px) { .spec-grid { grid-template-columns: 1fr; } }
+    .spec {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: #fff;
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+    }
+    .spec.full { grid-column: 1 / -1; }
+    .spec-head {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border-soft);
+      background: linear-gradient(180deg, #fff, #fbfcfe);
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+    .spec-head .kicker {
+      padding: 0 6px;
+      border-radius: 5px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 16px;
+    }
+    .spec-body { padding: 12px 14px; font-size: 12px; line-height: 1.8; color: var(--text-secondary); }
+    .spec-body p { margin: 0 0 8px; }
+    .spec-body p:last-child { margin-bottom: 0; }
+    .spec-body ol, .spec-body ul { margin: 0 0 8px; padding-left: 18px; }
+    .spec-body li { margin-bottom: 3px; }
+    .spec-body code { padding: 1px 4px; border-radius: 4px; background: #f1f5f9; font-size: 11px; color: #334155; }
+    pre.code {
+      margin: 8px 0 0;
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: #0f172a;
+      color: #cbd5e1;
+      font-size: 10.5px;
+      line-height: 1.75;
+      overflow: auto;
+    }
+    pre.code .k { color: #7dd3fc; }
+    pre.code .v { color: #fcd34d; }
+    pre.code .c { color: #64748b; }
+    pre.code .g { color: #86efac; }
+    .mime-table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 4px; }
+    .mime-table th, .mime-table td { padding: 4px 8px; border-bottom: 1px solid var(--border-soft); text-align: left; }
+    .mime-table th { color: var(--text-faint); font-weight: 600; background: var(--surface-muted); }
+    .mime-table td { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-secondary); }
+    .mime-table td.mime { color: #0f766e; }
+    .tag-list { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+    .tag {
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 10px;
+    }
+    .tag.no { border-color: var(--rose-border); background: var(--rose-soft); color: #b91c1c; }
+    .tag.yes { border-color: var(--emerald-border); background: var(--emerald-soft); color: #047857; }
+
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 90;
+      padding: 9px 14px;
+      border-radius: 9px;
+      background: rgba(15, 23, 42, 0.94);
+      color: #e2e8f0;
+      font-size: 12px;
+      box-shadow: var(--shadow-md);
+      opacity: 0;
+      transform: translateY(8px);
+      transition: all 0.18s ease;
+      pointer-events: none;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    .foot-note {
+      margin-top: 20px;
+      padding-top: 12px;
+      border-top: 1px dashed var(--border);
+      color: var(--text-faint);
+      font-size: 11px;
+      line-height: 1.8;
+    }
+  </style>
+</head>
+<body>
+  <!-- ══════════════ 原型控制台 ══════════════ -->
+  <div class="proto-bar">
+    <div class="proto-brand">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+        <path d="M3 9h18M9 21V9"></path>
+      </svg>
+      画布 · 多文件 HTML 预览
+    </div>
+    <span class="proto-badge">方案 A · 目录托管预览</span>
+    <div class="proto-group">
+      <span class="proto-label">视图</span>
+      <div class="seg-group" role="tablist" aria-label="原型视图">
+        <button class="seg-btn active" data-tab="effect" role="tab" aria-selected="true">效果预览</button>
+        <button class="seg-btn" data-tab="before" role="tab" aria-selected="false">现状对照</button>
+        <button class="seg-btn" data-tab="spec" role="tab" aria-selected="false">接口与安全边界</button>
+      </div>
+    </div>
+    <span class="proto-hint">静态原型 · 不调用真实接口，请求面板为示意数据</span>
+  </div>
+
+  <div class="stage">
+    <!-- ══════════════ 1. 效果预览 ══════════════ -->
+    <section class="panel active" id="panel-effect">
+      <h2 class="stage-title"><span class="num">A</span>工作空间里打开 <code>index.html</code>，同目录的 css / js / json 一起生效</h2>
+      <p class="stage-desc">
+        画布不再把 HTML 源码塞进 <code>srcdoc</code>，而是让 iframe 直接访问签名过的目录端点：
+        相对引用按 <b>index.html 自身所在目录</b> 解析，响应按扩展名给真实 MIME。下面的演示站点引用
+        <code>./css/style.css</code>、<code>./js/app.js</code>、<code>./js/chart.js</code>、<code>./data/visits.json</code>，
+        在画布里能完整跑起来。
+      </p>
+
+      <div class="shell">
+        <!-- 工作空间抽屉 -->
+        <div class="card drawer-col">
+          <div class="drawer-head">
+            <div class="drawer-title">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+              </svg>
+              浏览工作空间
+            </div>
+            <div class="drawer-sub">仅显示本人目录 · 团队空间不在此列</div>
+            <div class="crumb"><span>mine</span><span class="sep">/</span><span>demo</span></div>
+          </div>
+
+          <div class="tree" id="file-tree">
+            <button class="tree-row dir" type="button">
+              <span class="indent"></span>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+              <span class="name">demo</span>
+              <span class="tag">8</span>
+            </button>
+            <button class="tree-row active" type="button" data-file="index.html">
+              <span class="indent"></span>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" aria-hidden="true"><path d="M14 3v5h5M5 3h9l5 5v13H5z"></path></svg>
+              <span class="name">index.html</span>
+              <span class="tag">6.2K</span>
+            </button>
+            <button class="tree-row" type="button" data-file="about.html">
+              <span class="indent"></span>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" aria-hidden="true"><path d="M14 3v5h5M5 3h9l5 5v13H5z"></path></svg>
+              <span class="name">about.html</span>
+              <span class="tag">3.4K</span>
+            </button>
+            <button class="tree-row dir" type="button">
+              <span class="indent"></span>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+              <span class="name">css</span>
+            </button>
+            <button class="tree-row" type="button" data-file="css/style.css">
+              <span class="indent"></span>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" aria-hidden="true"><path d="M14 3v5h5M5 3h9l5 5v13H5z"></path></svg>
+              <span class="name">style.css</span>
+              <span class="tag">4.1K</span>
+            </button>
+            <button class="tree-row dir" type="button">
+              <span class="indent"></span>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+              <span class="name">js</span>
+            </button>
+            <button class="tree-row" type="button" data-file="js/app.js">
+              <span class="indent"></span>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" aria-hidden="true"><path d="M14 3v5h5M5 3h9l5 5v13H5z"></path></svg>
+              <span class="name">app.js</span>
+              <span class="tag">2.8K</span>
+            </button>
+            <button class="tree-row" type="button" data-file="js/chart.js">
+              <span class="indent"></span>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" aria-hidden="true"><path d="M14 3v5h5M5 3h9l5 5v13H5z"></path></svg>
+              <span class="name">chart.js</span>
+              <span class="tag">1.7K</span>
+            </button>
+            <button class="tree-row dir" type="button">
+              <span class="indent"></span>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+              <span class="name">data</span>
+            </button>
+            <button class="tree-row" type="button" data-file="data/visits.json">
+              <span class="indent"></span>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" aria-hidden="true"><path d="M14 3v5h5M5 3h9l5 5v13H5z"></path></svg>
+              <span class="name">visits.json</span>
+              <span class="tag">0.4K</span>
+            </button>
+            <button class="tree-row dir" type="button">
+              <span class="indent"></span>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+              <span class="name">img</span>
+            </button>
+            <button class="tree-row" type="button" data-file="img/logo.svg">
+              <span class="indent"></span>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" aria-hidden="true"><path d="M14 3v5h5M5 3h9l5 5v13H5z"></path></svg>
+              <span class="name">logo.svg</span>
+              <span class="tag">0.9K</span>
+            </button>
+          </div>
+
+          <div class="recent">
+            <div class="recent-title">最近文件</div>
+            <button class="tree-row" type="button" data-file="index.html">
+              <span class="indent"></span>
+              <span class="name">index.html</span>
+              <span class="time">10:38</span>
+            </button>
+            <button class="tree-row" type="button" data-file="css/style.css">
+              <span class="indent"></span>
+              <span class="name">css/style.css</span>
+              <span class="time">10:37</span>
+            </button>
+            <button class="tree-row" type="button" data-file="data/visits.json">
+              <span class="indent"></span>
+              <span class="name">data/visits.json</span>
+              <span class="time">10:31</span>
+            </button>
+            <button class="tree-row" type="button" data-file="img/logo.svg">
+              <span class="indent"></span>
+              <span class="name">img/logo.svg</span>
+              <span class="time">10:22</span>
+            </button>
+          </div>
+
+          <div class="tree-status" id="tree-status">双击 index.html → 画布预览</div>
+          <div class="drawer-foot">
+            画布是浮层（不钉住），预览不会挤占对话区；点右上角「钉住」才并排。
+          </div>
+        </div>
+
+        <!-- 对话列 -->
+        <div class="card chat-col">
+          <div class="chat-head"><span class="dot"></span>对话</div>
+          <div class="chat-body">
+            <div class="msg">
+              <span class="who">你</span>
+              <div class="bubble me">在工作区里生成一个能预览的 demo 站点，我要看多文件能不能跑。</div>
+            </div>
+            <div class="msg">
+              <span class="who">数据中台助手</span>
+              <div class="bubble">
+                已生成 <b>mine/demo/</b>：入口 <b>index.html</b>，样式与脚本拆在
+                <span class="file-chip"><span class="ext">css</span>/style.css</span>
+                <span class="file-chip"><span class="ext">js</span>/app.js</span>
+                <span class="file-chip"><span class="ext">js</span>/chart.js</span>
+                与 <span class="file-chip"><span class="ext">json</span>/visits.json</span>。
+                <br /><br />
+                右侧已用<b>目录预览</b>打开，样式、图表、按钮交互都来自同目录文件。
+              </div>
+            </div>
+            <div class="msg">
+              <span class="who">你</span>
+              <div class="bubble me">那它跑到画布里，路径和 MIME 是怎么对上的？</div>
+            </div>
+            <div class="msg">
+              <span class="who">数据中台助手</span>
+              <div class="bubble">
+                iframe 的地址就是 <b>index.html 的真实层级</b>，所以 <code>./js/app.js</code>
+                自然解析到同目录；服务端按扩展名回 <b>text/javascript</b>，浏览器就不会再以 MIME 为由拒绝执行。
+              </div>
+            </div>
+          </div>
+          <div class="chat-input">继续对话…（原型不可输入）</div>
+        </div>
+
+        <!-- 画布 -->
+        <div class="card canvas-col">
+          <div class="canvas-head">
+            <span class="glyph">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 4h16v16H4z"></path><path d="M4 9h16M9 9v11"></path>
+              </svg>
+            </span>
+            <div class="canvas-title">
+              <div class="line1" id="canvas-file">index.html <span class="pill ok">目录预览</span></div>
+              <div class="line2" id="canvas-path">mine/demo/index.html</div>
+            </div>
+            <div class="canvas-actions">
+              <button class="icon-btn" type="button" title="打开原文件（新窗口）" data-toast="新窗口打开 /api/v1/chat/fs/serve/mine/demo/index.html?exp=…&sig=…">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9"></path><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"></path></svg>
+              </button>
+              <button class="icon-btn" type="button" title="钉住（与对话并排）" data-toast="钉住：画布固定在右侧，宽度可拖拽（沿用现有逻辑）">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1 6 4 3v2H6v-2l4-3z"></path><path d="M12 15v5"></path></svg>
+              </button>
+              <button class="icon-btn" type="button" title="全屏" data-toast="全屏：沿用现有画布全屏">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"></path></svg>
+              </button>
+              <button class="icon-btn danger" type="button" title="关闭" data-toast="关闭画布（工作空间浮层同时收起）">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="canvas-toolbar">
+            <div class="view-seg" id="view-seg">
+              <button class="active" type="button" data-view="preview">预览</button>
+              <button type="button" data-view="source">源码</button>
+            </div>
+            <label class="entry-select">
+              入口页
+              <select id="entry-select">
+                <option value="index.html">index.html</option>
+                <option value="about.html">about.html</option>
+              </select>
+            </label>
+            <span class="toolbar-note">源码视图展示<b>未被重写</b>的原始引用</span>
+          </div>
+
+          <div class="canvas-badges">
+            <span class="badge">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"></path></svg>
+              相对路径按目录解析
+            </span>
+            <span class="badge">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"></path></svg>
+              真实 MIME（text/css · text/javascript）
+            </span>
+            <span class="badge">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"></path></svg>
+              源码零改写
+            </span>
+            <span class="badge neutral">sandbox 不含 allow-same-origin</span>
+          </div>
+
+          <div class="canvas-body" id="canvas-body">
+            <div class="iframe-wrap">
+              <iframe id="demo-frame" title="多文件站点预览" sandbox="allow-scripts allow-forms allow-modals allow-popups"></iframe>
+            </div>
+            <pre class="source-view" id="source-view"></pre>
+          </div>
+
+          <div class="canvas-note">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 8h.01M11 12h1v4h1"></path></svg>
+            <span>原型为单文件离线演示，iframe 内样式/脚本已内联；真实实现里这三段分别来自
+              <code>/serve/mine/demo/css/style.css</code>、<code>/serve/mine/demo/js/app.js</code>，
+              下面的请求面板就是它们的位置。</span>
+          </div>
+
+          <div class="net-panel">
+            <div class="net-head">
+              资源请求 <span class="sub">iframe 内的引用如何落到磁盘</span>
+              <span class="count" id="net-count">6</span>
+            </div>
+            <div class="net-prefix">
+              <span class="k">请求前缀</span>
+              <span class="val">/api/v1/chat/fs/serve/9f2c4a17b60d8e35/1765596600/</span>
+              <span class="ticket">签名与过期时间在路径里 · 票据绑定目录 mine/demo/</span>
+            </div>
+            <table class="net-table">
+              <thead>
+                <tr>
+                  <th style="width: 118px">HTML 里的写法</th>
+                  <th>解析出的相对路径</th>
+                  <th style="width: 140px">Content-Type</th>
+                  <th style="width: 46px">状态</th>
+                </tr>
+              </thead>
+              <tbody id="net-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <table class="diff-table">
+        <thead>
+          <tr><th>差异点</th><th>现状（srcdoc 重写）</th><th>方案 A（目录托管 + 真实 URL）</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>相对路径基准</td>
+            <td class="before"><code>?path=./js/app.js</code> 按工作区根去找 → 404</td>
+            <td class="after">URL 即目录层级 → <code>/serve/mine/demo/js/app.js</code></td>
+          </tr>
+          <tr>
+            <td>响应 MIME</td>
+            <td class="before">一切文本都是 <code>text/plain</code>，配 nosniff → 样式与脚本被拒</td>
+            <td class="after">按扩展名给 <code>text/css</code> / <code>text/javascript</code> / <code>application/json</code></td>
+          </tr>
+          <tr>
+            <td>引用覆盖面</td>
+            <td class="before">只重写 <code>src=</code> / <code>href=</code>，<code>url()</code>、module <code>import</code>、<code>fetch()</code> 全漏</td>
+            <td class="after">浏览器自己解析，任何相对引用都生效</td>
+          </tr>
+          <tr>
+            <td>鉴权方式</td>
+            <td class="before">Cookie（iframe 为 opaque origin，跨站不带）</td>
+            <td class="after">短期签名票据，绑定<b>目录前缀</b> + 过期时间</td>
+          </tr>
+          <tr>
+            <td>单页 HTML（AI 直出未落盘）</td>
+            <td class="before">srcdoc，能跑</td>
+            <td class="after">无落盘路径 → 继续走 srcdoc，不受影响</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="review-card">
+        <h4>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path></svg>
+          评审时要定的三件事
+        </h4>
+        <ol>
+          <li>票据有效期与范围：<b>绑定目录前缀 + 10 分钟</b>（同目录与子目录可读，跨目录/换人/过期即失效）够不够？</li>
+          <li>是否需要<b>「同源信任模式」开关</b>：允许 iframe 带 Cookie 调后端接口（能跑真 SPA），代价是恶意 HTML 可以借用户身份打接口；建议默认关、逐次显式开启。</li>
+          <li>AI 生成但<b>没有落盘</b>的 HTML 是否保持现状（srcdoc 单文件，不支持外部引用）？这是多数对话场景，改动它没有收益。</li>
+        </ol>
+      </div>
+
+      <div class="foot-note">
+        原型只用于评审交互与边界，不代表已实现。所有请求路径、状态码、MIME 均为示意数据，不发起任何网络请求。
+      </div>
+    </section>
+
+    <!-- ══════════════ 2. 现状对照 ══════════════ -->
+    <section class="panel" id="panel-before">
+      <h2 class="stage-title"><span class="num">!</span>现状：同一个站点在画布里长这样</h2>
+      <p class="stage-desc">
+        下面是<b>真实复现</b>：iframe 的 <code>srcdoc</code> 里原样带着 <code>&lt;link rel="stylesheet" href="./css/style.css"&gt;</code>
+        与 <code>&lt;script src="./js/app.js"&gt;</code>，在原型里同样加载不到，所以样式、图表、按钮全失效。
+        今天的画布就是这么渲染的（外加路径被改写成 <code>?path=./css/style.css</code>）。
+      </p>
+
+      <div class="shell">
+        <div class="card drawer-col">
+          <div class="drawer-head">
+            <div class="drawer-title">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+              </svg>
+              浏览工作空间
+            </div>
+            <div class="drawer-sub">同一个目录、同一个文件</div>
+            <div class="crumb"><span>mine</span><span class="sep">/</span><span>demo</span></div>
+          </div>
+          <div class="tree">
+            <button class="tree-row dir" type="button"><span class="indent"></span><span class="name">demo</span><span class="tag">8</span></button>
+            <button class="tree-row active" type="button" data-toast="当前实现：双击即预览，但预览结果是破损的">
+              <span class="indent"></span><span class="name">index.html</span><span class="tag">6.2K</span>
+            </button>
+            <button class="tree-row" type="button" data-toast="同目录文件在画布里没有可用的 HTTP 地址"><span class="indent"></span><span class="name">about.html</span><span class="tag">3.4K</span></button>
+            <button class="tree-row" type="button" data-toast="style.css 会被包成 ?path=./css/style.css，按工作区根找不到"><span class="indent"></span><span class="name">css/style.css</span><span class="tag">4.1K</span></button>
+            <button class="tree-row" type="button" data-toast="app.js 同样 404；即使命中也会因 text/plain + nosniff 被拒"><span class="indent"></span><span class="name">js/app.js</span><span class="tag">2.8K</span></button>
+            <button class="tree-row" type="button" data-toast="chart.js 依赖 app.js 的全局对象，一起失效"><span class="indent"></span><span class="name">js/chart.js</span><span class="tag">1.7K</span></button>
+            <button class="tree-row" type="button" data-toast="visits.json 的 fetch 会打到 SPA 路由，拿到 index.html"><span class="indent"></span><span class="name">data/visits.json</span><span class="tag">0.4K</span></button>
+            <button class="tree-row" type="button" data-toast="图片能显示：预览端点对图片返回 image/*"><span class="indent"></span><span class="name">img/logo.svg</span><span class="tag">0.9K</span></button>
+          </div>
+          <div class="tree-status">双击 index.html → 画布预览（破损）</div>
+          <div class="drawer-foot">上述状态与真实代码路径一致，见下方的三张根因卡。</div>
+        </div>
+
+        <div class="card chat-col">
+          <div class="chat-head"><span class="dot"></span>对话</div>
+          <div class="chat-body">
+            <div class="msg">
+              <span class="who">你</span>
+              <div class="bubble me">打开 index.html 看看。</div>
+            </div>
+            <div class="msg">
+              <span class="who">数据中台助手</span>
+              <div class="bubble">
+                预览已打开，但页面会缺样式与交互 —— 它引用了同目录的 <b>css / js</b>，而画布只把 HTML 本身当一段文本渲染。
+              </div>
+            </div>
+          </div>
+          <div class="chat-input">继续对话…（原型不可输入）</div>
+        </div>
+
+        <div class="card canvas-col">
+          <div class="canvas-head">
+            <span class="glyph" style="background: var(--rose-soft); color: var(--rose);">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path></svg>
+            </span>
+            <div class="canvas-title">
+              <div class="line1">index.html <span class="pill bad">外部资源未加载</span></div>
+              <div class="line2">mine/demo/index.html</div>
+            </div>
+            <div class="canvas-actions">
+              <button class="icon-btn" type="button" title="打开原文件（新窗口）" data-toast="预览地址返回 text/plain，新窗口里只是源码文本">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9"></path><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"></path></svg>
+              </button>
+              <button class="icon-btn danger" type="button" title="关闭" data-toast="关闭画布">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="canvas-toolbar">
+            <div class="view-seg">
+              <button class="active" type="button" data-toast="预览：srcdoc + 严格 sandbox">预览</button>
+              <button type="button" data-toast="源码：能看到 src/href 已被改写成 ?path=…">源码</button>
+            </div>
+            <span class="toolbar-note">当前实现没有「入口页」概念，只能看单文件</span>
+          </div>
+
+          <div class="canvas-badges">
+            <span class="badge warn">srcdoc 渲染</span>
+            <span class="badge warn">src/href 被改写为 ?path=…</span>
+            <span class="badge warn">文本统一 text/plain</span>
+            <span class="badge neutral">sandbox="allow-scripts"</span>
+          </div>
+
+          <div class="canvas-body">
+            <div class="iframe-wrap" style="background: #fbffff;">
+              <iframe id="broken-frame" title="现状：破损预览" sandbox="allow-scripts"></iframe>
+            </div>
+          </div>
+
+          <div class="canvas-note" style="background: var(--rose-soft); color: #9f1239;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 8h.01M11 12h1v4h1"></path></svg>
+            <span>iframe 里就是真实结果：CSS 未生效、脚本未执行，图表区域为空。</span>
+          </div>
+
+          <div class="net-panel">
+            <div class="net-head">
+              控制台 / 请求 <span class="sub">画布把它重写成了这样</span>
+              <span class="count">4</span>
+            </div>
+            <table class="net-table">
+              <thead>
+                <tr><th style="width: 118px">HTML 里的写法</th><th>实际请求</th><th style="width: 150px">Content-Type</th><th style="width: 46px">状态</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="ref">./css/style.css</td>
+                  <td class="url">/api/v1/chat/fs/preview?path=./css/style.css</td>
+                  <td class="mime">application/json</td>
+                  <td><span class="status s404">404</span></td>
+                </tr>
+                <tr>
+                  <td class="ref">./js/app.js</td>
+                  <td class="url">/api/v1/chat/fs/preview?path=./js/app.js</td>
+                  <td class="mime">application/json</td>
+                  <td><span class="status s404">404</span></td>
+                </tr>
+                <tr>
+                  <td class="ref">./js/chart.js</td>
+                  <td class="url">/api/v1/chat/fs/preview?path=./js/chart.js</td>
+                  <td class="mime">application/json</td>
+                  <td><span class="status s404">404</span></td>
+                </tr>
+                <tr>
+                  <td class="ref">fetch('data/visits.json')</td>
+                  <td class="url">/dashboard/data/visits.json <span style="color:#f87171">（SPA 路由）</span></td>
+                  <td class="mime">text/html</td>
+                  <td><span class="status s200">200</span></td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="console-log">
+              <span class="line">Refused to apply style from '…/preview?path=./css/style.css' because its MIME type ('text/plain') is not a supported stylesheet MIME type, and strict MIME checking is enabled.</span>
+              <span class="line">Refused to execute script from '…/preview?path=./js/app.js' because its MIME type ('text/plain') is not executable, and strict MIME type checking is enabled.</span>
+              <span class="line">Uncaught SyntaxError: Unexpected token '&lt;' (at visits.json:1:1)</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="rootcauses">
+        <div class="cause">
+          <span class="idx">1</span>
+          <h5>相对路径的基准错了</h5>
+          <p>重写只把路径包进预览接口，没有拼上 HTML 自己的目录；后端按「工作区根 / 会话目录」解析相对路径，所以 <code>./js/app.js</code> 永远找不到。</p>
+          <div class="refs">
+            <span>ChatCanvas.vue:1096-1114（resolveUrlPath）</span>
+            <span>fs.py:1355-1410（相对路径解析基准）</span>
+          </div>
+        </div>
+        <div class="cause">
+          <span class="idx">2</span>
+          <h5>一律 text/plain + nosniff</h5>
+          <p>预览端点把所有文本声明为 <code>text/plain</code>，全站响应又带 <code>X-Content-Type-Options: nosniff</code>，浏览器因此拒绝把 js/css 当脚本与样式执行。</p>
+          <div class="refs">
+            <span>fs.py:1155-1180（_text_preview_media_type）</span>
+            <span>middleware.py:233（nosniff）</span>
+          </div>
+        </div>
+        <div class="cause">
+          <span class="idx">3</span>
+          <h5>srcdoc 的 base URL 是父页面</h5>
+          <p>没被重写的引用（CSS <code>url()</code>、module <code>import</code>、<code>fetch()</code>、<code>srcset</code>）按 <code>/dashboard/chat</code> 解析，打到 SPA 路由拿回 index.html；iframe 又是 opaque origin，带 Cookie 的接口调用也拿不到凭据。</p>
+          <div class="refs">
+            <span>ChatCanvas.vue:1865-1872（srcdoc + sandbox）</span>
+            <span>ChatCanvas.vue:819（工作空间页无 conversationId）</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="foot-note">
+        三张卡里的行号对应仓库当前实现，可直接对照阅读。
+      </div>
+    </section>
+
+    <!-- ══════════════ 3. 接口与安全边界 ══════════════ -->
+    <section class="panel" id="panel-spec">
+      <h2 class="stage-title"><span class="num">B</span>接口、签名票据与校验链</h2>
+      <p class="stage-desc">
+        方案 A 的新增面很小：一个 <b>path 形式</b>的静态端点 + 一个发票据的接口。安全性靠「前缀签名 + 现有 ACL + 软链约束」三层，不靠 iframe 的同源能力。
+      </p>
+
+      <div class="spec-grid">
+        <div class="spec full">
+          <div class="spec-head"><span class="kicker">GET</span>静态目录端点（签名必须在路径段，不能用 ?path= / ?sig=）</div>
+          <div class="spec-body">
+            <p>路径必须是<b>真实目录层级</b>，否则 iframe 里的相对引用无从解析；签名也必须在<b>路径</b>里 ——
+              <code>new URL('css/a.css', '/serve/x/index.html?exp=…&amp;sig=…')</code> 会把 query 丢掉，相对引用随即变未授权。</p>
+            <pre class="code"><span class="k">GET</span> /api/v1/chat/fs/serve/<span class="v">{sig}</span>/<span class="v">{exp}</span>/{rel_path}
+<span class="c">//   例：/api/v1/chat/fs/serve/9f2c4a17b60d8e35/1765596600/agent_workspaces/u1/demo/index.html</span>
+
+<span class="c">// rel_path 相对 data 根（票据签的就是它的目录前缀）</span>
+<span class="c">//   agent_workspaces/u1/demo/index.html · …/css/style.css · team/share_space/demo/app.js</span>
+
+<span class="c">// 响应头</span>
+Content-Type: text/css                     <span class="c">← 按扩展名；文本类按真实编码补 charset</span>
+Cache-Control: private, no-cache            <span class="c">← ETag 条件请求，改完立刻看到</span>
+Access-Control-Allow-Origin: null          <span class="c">← iframe 是 opaque origin（fetch / module）</span>
+X-Content-Type-Options: nosniff            <span class="c">← 保留，现在不会再误伤</span>
+Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-popups</pre>
+            <p style="margin-top: 8px">HTML 响应额外带 <code>CSP: sandbox …</code>：即使有人把 serve 链接直接贴进新标签页，页面同样被沙箱化。</p>
+          </div>
+        </div>
+
+        <div class="spec">
+          <div class="spec-head"><span class="kicker">POST</span>换取预览票据</div>
+          <div class="spec-body">
+            <p>画布打开 HTML 前先换票，票据绑定<b>目录前缀</b>而不是单个文件——否则同目录的 css/js 一个都取不到。</p>
+            <pre class="code"><span class="k">POST</span> /api/v1/chat/fs/serve-ticket
+{ <span class="v">"path"</span>: <span class="g">"/app/data/agent_workspaces/u1/demo/index.html"</span> }
+
+→ {
+    <span class="v">"base_url"</span>:  <span class="g">"/api/v1/chat/fs/serve/9f2c…/1765596600/agent_workspaces/u1/demo"</span>,
+    <span class="v">"entry_url"</span>: <span class="g">"…/agent_workspaces/u1/demo/index.html"</span>,
+    <span class="v">"prefix"</span>:    <span class="g">"agent_workspaces/u1/demo"</span>,
+    <span class="v">"expires_at"</span>: 1765596600
+  }
+
+<span class="c">// sig = HMAC-SHA256(secret, "fs-serve:v1:" + prefix + ":" + real_root + ":" + exp)</span>
+<span class="c">// real_root = 签发时该目录的物理真实路径 → 目录被换成软链则票据失效</span>
+<span class="c">// secret = ARTIFACT_TOKEN_SECRET（未配置回退 ENCRYPTION_KEY）</span>
+<span class="c">// prefix = agent_workspaces/u1/demo → 只放行该目录及其子目录</span></pre>
+          </div>
+        </div>
+
+        <div class="spec">
+          <div class="spec-head"><span class="kicker">ORDER</span>服务端校验链（依次短路）</div>
+          <div class="spec-body">
+            <ol>
+              <li>验签 + 过期（先做，避免给未授权请求做昂贵路径探测）</li>
+              <li>归一化 <code>rel_path</code>，拒绝 <code>..</code>、绝对路径、盘符</li>
+              <li>复用 <code>_resolve_fs_file_path(must_exist=True)</code> 定位真实文件</li>
+              <li>复用 <code>is_path_allowed()</code> 做 ACL（本人 / 团队授权 <b>只读</b>）</li>
+              <li>realpath 必须落在**验签返回的** real_root 内（不现场重算前缀），且仍在 <code>data</code> 根内</li>
+              <li>签发前要求「被签目录整体可读」，只授权单文件的团队场景拒绝出票</li>
+              <li>拒绝目录、<code>.trash</code> / <code>.versions</code> / 平台保留项</li>
+              <li>扩展名 → MIME 白名单；未命中回 <code>application/octet-stream</code> + <code>attachment</code></li>
+            </ol>
+          </div>
+        </div>
+
+        <div class="spec full">
+          <div class="spec-head"><span class="kicker">MIME</span>扩展名映射（唯一来源，前端不复述）</div>
+          <div class="spec-body">
+            <table class="mime-table">
+              <thead><tr><th style="width: 210px">扩展名</th><th>Content-Type</th><th style="width: 160px">备注</th></tr></thead>
+              <tbody>
+                <tr><td>.html .htm</td><td class="mime">text/html; charset=utf-8</td><td>加 CSP sandbox</td></tr>
+                <tr><td>.css</td><td class="mime">text/css; charset=utf-8</td><td>必须真 MIME</td></tr>
+                <tr><td>.js .mjs .cjs</td><td class="mime">text/javascript; charset=utf-8</td><td>module 亦可</td></tr>
+                <tr><td>.json</td><td class="mime">application/json; charset=utf-8</td><td>fetch 可用</td></tr>
+                <tr><td>.svg</td><td class="mime">image/svg+xml</td><td>新增（现白名单没有）</td></tr>
+                <tr><td>.png .jpg .jpeg .gif .webp</td><td class="mime">image/*</td><td>沿用现有映射</td></tr>
+                <tr><td>.woff2 .woff .ttf .otf</td><td class="mime">font/*</td><td>字体也要给对</td></tr>
+                <tr><td>.wasm</td><td class="mime">application/wasm</td><td>可选</td></tr>
+                <tr><td>.map</td><td class="mime">application/json</td><td>sourcemap</td></tr>
+                <tr><td>其它 / 无扩展名</td><td class="mime">application/octet-stream</td><td>attachment，不猜</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="spec">
+          <div class="spec-head"><span class="kicker">IFRAME</span>沙箱策略</div>
+          <div class="spec-body">
+            <pre class="code">&lt;iframe src=<span class="g">"…/serve/mine/demo/index.html?exp&amp;sig"</span>
+        sandbox=<span class="g">"allow-scripts allow-forms allow-modals
+                 allow-popups allow-popups-to-escape-sandbox"</span>&gt;</pre>
+            <p style="margin-top: 8px"><b>刻意不给 <code>allow-same-origin</code></b>：保持了现有隔离级别 —— 碰不到父页面 DOM、读不到 localStorage、也拿不到带 Cookie 的同源身份。</p>
+            <p>代价是 iframe 内 <code>fetch()</code> 不带凭据，所以「靠 Cookie 调后端接口」的应用跑不起来；这部分见右下角的取舍。</p>
+          </div>
+        </div>
+
+        <div class="spec">
+          <div class="spec-head"><span class="kicker">LIMIT</span>明确不支持</div>
+          <div class="spec-body">
+            <ul>
+              <li>需要 Cookie 鉴权调本站接口的 SPA（可选「同源信任模式」开关，默认关）</li>
+              <li>需要 Node / Python 服务端渲染或后端的站点（只服务静态文件）</li>
+              <li>目录列举：<code>/serve/mine/demo/</code> 直接 404，必须给到文件名</li>
+              <li>WebSocket / SSE 连本站接口</li>
+              <li>AI 生成但未落盘的 HTML：仍走 srcdoc，不支持外部引用</li>
+            </ul>
+            <div class="tag-list">
+              <span class="tag yes">内联 CSS/JS</span>
+              <span class="tag yes">同目录 css/js/json/字体</span>
+              <span class="tag yes">子目录资源</span>
+              <span class="tag yes">外链 CDN</span>
+              <span class="tag no">Cookie 接口</span>
+              <span class="tag no">服务端渲染</span>
+              <span class="tag no">目录列表</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="spec full">
+          <div class="spec-head"><span class="kicker">WIRING</span>接线点（改动面）</div>
+          <div class="spec-body">
+            <ol>
+              <li><b>后端</b> <code>app/api/v1/endpoints/fs.py</code>：新增 <code>/serve/{sig}/{exp}/{rel_path}</code>（免鉴权，独立 <code>serve_router</code>）与 <code>/serve-ticket</code>；票据与 MIME 表落在 <code>app/services/fs_serve_ticket.py</code>；复用 <code>_resolve_fs_file_path</code>、<code>is_path_allowed</code>、<code>_assert_workspace_symlink_contained</code>，不新写一套路径逻辑。</li>
+              <li><b>前端画布</b> <code>ChatCanvas.vue</code>：HTML 分支增加「有 serveUrl 走 <code>&lt;iframe :src&gt;</code>，没有就沿用 srcdoc」；<code>resolvedContent</code> 的 src/href 重写只在 srcdoc 模式生效。</li>
+              <li><b>前端 composable</b> <code>useWorkspaceCanvas.ts</code>：<code>canvas://file</code> 的 html 分支改成「先换票 → 带 <code>serveUrl</code> → 再打开画布」；失败则退回现有的文本预览并提示。</li>
+              <li><b>类型</b> <code>types/canvas.ts</code>：<code>CanvasPanelData</code> 增加可选 <code>serveUrl?: string</code> 与 <code>serveBase?: string</code>。</li>
+              <li><b>测试</b>：后端 pytest 覆盖签名过期 / 换用户 / 越前缀 / <code>..</code> / 软链 / MIME 映射；前端契约覆盖「有 serveUrl 走 src、无则 srcdoc」与「源码视图不再出现 ?path= 重写」。</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+
+      <div class="foot-note">
+        方案 B（把相对资源在渲染时全量内联成 data:/blob:）能保持 srcdoc 隔离，但要自己实现 CSS <code>url()</code>、<code>@import</code>、module import 与动态 fetch 的重写，且极易漏；本原型按 A 展开，B 仅作备选记录。
+      </div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    /* ══════════════ 通用交互 ══════════════ */
+    const toastEl = document.getElementById('toast');
+    let toastTimer = null;
+    function toast(message) {
+      toastEl.textContent = message;
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 2200);
+    }
+
+    const TABS = ['effect', 'before', 'spec'];
+    function activateTab(name) {
+      if (TABS.indexOf(name) === -1) name = 'effect';
+      document.querySelectorAll('.seg-btn').forEach(function (b) {
+        const on = b.dataset.tab === name;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      document.querySelectorAll('.panel').forEach(function (p) {
+        p.classList.remove('active');
+      });
+      const panel = document.getElementById('panel-' + name);
+      if (panel) panel.classList.add('active');
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, '', '#' + name);
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+
+    document.querySelectorAll('.seg-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        activateTab(btn.dataset.tab);
+        if (btn.dataset.tab === 'before') toast('现状对照：iframe 里是真实复现，样式与脚本都加载不到');
+        if (btn.dataset.tab === 'spec') toast('接口与安全边界：可直接贴给后端评审');
+      });
+    });
+
+    window.addEventListener('hashchange', function () {
+      activateTab(String(window.location.hash || '').replace('#', ''));
+    });
+
+    document.querySelectorAll('[data-toast]').forEach(function (el) {
+      el.addEventListener('click', function () { toast(el.dataset.toast); });
+    });
+
+    /* ══════════════ 站点内容（原型内联，真实实现来自 serve 端点） ══════════════ */
+    const SITE_CSS = [
+      '*{box-sizing:border-box}',
+      'body{margin:0;font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;',
+      '  background:#f6f8fb;color:#0f172a;-webkit-font-smoothing:antialiased}',
+      'a{color:inherit;text-decoration:none}',
+      '.top{display:flex;align-items:center;gap:10px;padding:12px 18px;background:#fff;border-bottom:1px solid #e8eef7}',
+      '.logo{display:flex;align-items:center;gap:8px;font-weight:800;letter-spacing:-.01em}',
+      '.logo svg{width:22px;height:22px}',
+      '.nav{display:flex;gap:4px;margin-left:10px}',
+      '.nav a{padding:4px 9px;border-radius:7px;font-size:12px;color:#64748b;font-weight:600}',
+      '.nav a:hover{background:#f1f5f9;color:#0f172a}',
+      '.nav a.on{background:#eff6ff;color:#1d4ed8}',
+      '.who{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:11.5px;color:#64748b}',
+      '.who .dot{width:6px;height:6px;border-radius:50%;background:#22c55e}',
+      '.wrap{padding:18px;max-width:960px;margin:0 auto}',
+      '.hero{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:14px}',
+      '.hero h1{margin:0;font-size:19px;letter-spacing:-.02em}',
+      '.hero p{margin:4px 0 0;font-size:12px;color:#64748b}',
+      '.btn{border:none;border-radius:8px;background:#2563eb;color:#fff;padding:7px 12px;font-size:12px;',
+      '  font-weight:700;cursor:pointer;box-shadow:0 3px 10px rgba(37,99,235,.28)}',
+      '.btn:active{transform:translateY(1px)}',
+      '.kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}',
+      '.kpi{background:#fff;border:1px solid #e8eef7;border-radius:12px;padding:11px 13px}',
+      '.kpi .lbl{font-size:10.5px;color:#94a3b8;font-weight:600;letter-spacing:.02em}',
+      '.kpi .val{font-size:20px;font-weight:800;letter-spacing:-.02em;margin-top:2px}',
+      '.kpi .val small{font-size:11px;font-weight:700;color:#059669;margin-left:5px}',
+      '.panel{background:#fff;border:1px solid #e8eef7;border-radius:12px;padding:13px 15px}',
+      '.panel h2{margin:0 0 2px;font-size:12.5px}',
+      '.panel .sub{font-size:10.5px;color:#94a3b8;margin-bottom:12px}',
+      '.bars{display:flex;align-items:flex-end;gap:10px;height:130px;padding-top:6px}',
+      '.bar{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end}',
+      '.bar i{display:block;width:100%;border-radius:6px 6px 3px 3px;background:linear-gradient(180deg,#60a5fa,#2563eb);',
+      '  transition:height .5s ease;height:0}',
+      '.bar span{font-size:10px;color:#94a3b8;font-weight:600}',
+      '.bar b{font-size:10px;color:#334155}',
+      '.row{display:flex;align-items:center;gap:10px;margin-top:12px;padding-top:12px;border-top:1px dashed #e8eef7}',
+      '.row .hint{font-size:11px;color:#64748b}',
+      '.chip{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;background:#f1f5f9;',
+      '  color:#475569;font-size:10px;font-weight:700}',
+      '.members{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}',
+      '.member{background:#fff;border:1px solid #e8eef7;border-radius:12px;padding:12px;text-align:center}',
+      '.avatar{width:38px;height:38px;border-radius:50%;margin:0 auto 7px;display:flex;align-items:center;',
+      '  justify-content:center;color:#fff;font-weight:800;font-size:13px}',
+      '.member .nm{font-size:12px;font-weight:700}',
+      '.member .rl{font-size:10.5px;color:#94a3b8;margin-top:1px}',
+      '.foot{margin-top:16px;text-align:center;font-size:10px;color:#b6c2d1}'
+    ].join('');
+
+    const SITE_APP_JS = [
+      'var state = { refreshes: 0, visits: [] };',
+      'function fmt(n){ return Number(n).toLocaleString("en-US"); }',
+      'function paintBars(rows, max){',
+      '  var host = document.getElementById("bars");',
+      '  if (!host) return;',
+      '  host.innerHTML = "";',
+      '  rows.forEach(function (r) {',
+      '    var pct = Math.max(8, Math.round((r.value / max) * 100));',
+      '    var col = document.createElement("div");',
+      '    col.className = "bar";',
+      '    var i = document.createElement("i");',
+      '    i.style.height = pct * 0.82 + "%";',
+      '    var b = document.createElement("b");',
+      '    b.textContent = r.value;',
+      '    var s = document.createElement("span");',
+      '    s.textContent = r.day;',
+      '    col.appendChild(i); col.appendChild(b); col.appendChild(s);',
+      '    host.appendChild(col);',
+      '  });',
+      '}',
+      'function render(rows){',
+      '  var max = rows.reduce(function (m, r) { return Math.max(m, r.value); }, 1);',
+      '  paintBars(rows, max);',
+      '  var total = rows.reduce(function (s, r) { return s + r.value; }, 0);',
+      '  var t = document.getElementById("kpi-total");',
+      '  if (t) t.textContent = fmt(total);',
+      '}',
+      'document.addEventListener("DOMContentLoaded", function () {',
+      '  var btn = document.getElementById("refresh");',
+      '  if (!btn) return;',
+      '  btn.addEventListener("click", function () {',
+      '    state.refreshes += 1;',
+      '    var base = [1820, 2140, 1760, 2480, 1990, 1320, 970];',
+      '    var jitter = Math.floor(Math.random() * 260);',
+      '    var rows = base.map(function (v, idx) {',
+      '      return { day: ["周一","周二","周三","周四","周五","周六","周日"][idx], value: v + (idx === 3 ? jitter : Math.floor(Math.random() * 90)) };',
+      '    });',
+      '    render(rows);',
+      '    var c = document.getElementById("refreshed");',
+      '    if (c) c.textContent = "已刷新 " + state.refreshes + " 次";',
+      '  });',
+      '});',
+      'window.siteApp = { render: render, state: state };'
+    ].join('\n');
+
+    const SITE_CHART_JS = [
+      '/* chart.js：从 data/visits.json 取数据后交给 app.js 的 render */',
+      'fetch("./data/visits.json")',
+      '  .then(function (r) { return r.json(); })',
+      '  .then(function (data) {',
+      '    if (window.siteApp) window.siteApp.render(data.rows);',
+      '  })',
+      '  .catch(function (err) {',
+      '    console.error("[chart] 数据加载失败", err);',
+      '    var box = document.getElementById("chart-error");',
+      '    if (box) { box.style.display = "block"; box.textContent = "数据加载失败：data/visits.json"; }',
+      '  });'
+    ].join('\n');
+
+    const VISITS_ROWS = [
+      { day: '周一', value: 1820 }, { day: '周二', value: 2140 }, { day: '周三', value: 1760 },
+      { day: '周四', value: 2480 }, { day: '周五', value: 1990 }, { day: '周六', value: 1320 },
+      { day: '周日', value: 970 }
+    ];
+
+    function logoMark(size) {
+      return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 32 32" fill="none" aria-hidden="true">' +
+        '<rect width="32" height="32" rx="9" fill="#2563eb"/>' +
+        '<path d="M9 21V13l7 5 7-5v8" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>' +
+        '</svg>';
+    }
+
+    function siteHead(title, extraCss) {
+      return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">' +
+        '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+        '<title>' + title + '</title>' +
+        '<style>' + SITE_CSS + (extraCss || '') + '</style>' +
+        '</head><body>';
+    }
+
+    function siteTop(active) {
+      return '<div class="top">' +
+        '<div class="logo">' + logoMark(22) + 'Northwind 数据中台</div>' +
+        '<nav class="nav">' +
+          '<a class="' + (active === 'index' ? 'on' : '') + '" href="./index.html">首页</a>' +
+          '<a class="' + (active === 'about' ? 'on' : '') + '" href="./about.html">关于</a>' +
+          '<a href="./data/visits.json">数据</a>' +
+        '</nav>' +
+        '<div class="who"><span class="dot"></span>演示站点 · 静态文件</div>' +
+        '</div>';
+    }
+
+    function siteFooter() {
+      return '<div class="foot">© 2026 Northwind · 本页面由 index.html + css/style.css + js/app.js 组成</div>';
+    }
+
+    /* 效果模式：把「本该由端点返回」的三段内联进来，保证离线可打开 */
+    function effectPage(entry) {
+      const bars = VISITS_ROWS.map(function (r) {
+        const pct = Math.round((r.value / 2480) * 82);
+        return '<div class="bar"><i style="height:' + pct + '%"></i><b>' + r.value + '</b><span>' + r.day + '</span></div>';
+      }).join('');
+      const total = VISITS_ROWS.reduce(function (s, r) { return s + r.value; }, 0).toLocaleString('en-US');
+
+      if (entry === 'about.html') {
+        const members = [
+          { n: '陈予安', r: '数据平台 / 架构', c: '#2563eb' },
+          { n: '林知夏', r: '分析工程 / 指标', c: '#7c3aed' },
+          { n: '周牧之', r: '前端 / 可视化', c: '#0d9488' }
+        ].map(function (m) {
+          return '<div class="member"><div class="avatar" style="background:' + m.c + '">' + m.n.slice(0, 1) + '</div>' +
+            '<div class="nm">' + m.n + '</div><div class="rl">' + m.r + '</div></div>';
+        }).join('');
+
+        return siteHead('关于 · Northwind 数据中台') + siteTop('about') +
+          '<div class="wrap">' +
+            '<div class="hero"><div><h1>关于这个站点</h1>' +
+              '<p>演示多文件 HTML：样式来自 css/style.css，脚本来自 js/app.js。</p></div>' +
+              '<button class="btn" id="refresh">点我试试 JS</button></div>' +
+            '<div class="members">' + members + '</div>' +
+            '<div class="panel" style="margin-top:12px">' +
+              '<h2>为什么这个页面在画布里能跑</h2>' +
+              '<div class="sub">同目录的 css / js 都有可访问的真实地址</div>' +
+              '<div class="row"><span class="chip">../css/style.css</span><span class="hint">按 about.html 的目录解析到 /serve/mine/demo/css/style.css</span></div>' +
+              '<div class="row"><span class="chip">./js/app.js</span><span class="hint">同目录，text/javascript</span></div>' +
+              '<div class="row"><span class="chip" id="refreshed">已刷新 0 次</span><span class="hint">上面那个按钮就是 app.js 挂的事件</span></div>' +
+            '</div>' + siteFooter() +
+          '</div>' +
+          '<script>' + SITE_APP_JS + '<\/script></body></html>';
+      }
+
+      return siteHead('Northwind 数据中台') + siteTop('index') +
+        '<div class="wrap">' +
+          '<div class="hero"><div><h1>访客趋势</h1>' +
+            '<p>最近 7 天 · 数据来自 <b>data/visits.json</b>，图表由 js/chart.js 绘制</p></div>' +
+            '<button class="btn" id="refresh">刷新数据</button></div>' +
+          '<div class="kpis">' +
+            '<div class="kpi"><div class="lbl">总访问</div><div class="val"><span id="kpi-total">' + total + '</span><small>+12.4%</small></div></div>' +
+            '<div class="kpi"><div class="lbl">转化率</div><div class="val">4.7%<small>+0.6%</small></div></div>' +
+            '<div class="kpi"><div class="lbl">平均停留</div><div class="val">3m42s<small>+18s</small></div></div>' +
+          '</div>' +
+          '<div class="panel">' +
+            '<h2>每日访问量</h2><div class="sub">单位：人次 · 悬停无 tooltip，保持依赖最少</div>' +
+            '<div class="bars" id="bars">' + bars + '</div>' +
+            '<div id="chart-error" style="display:none;margin-top:10px;padding:8px 10px;border:1px solid #fecaca;background:#fef2f2;color:#b91c1c;border-radius:8px;font-size:11px"></div>' +
+            '<div class="row"><span class="chip" id="refreshed">已刷新 0 次</span>' +
+              '<span class="hint">按钮事件来自 js/app.js；柱状图初始高度由 chart.js 读取 json 后绘制</span></div>' +
+          '</div>' + siteFooter() +
+        '</div>' +
+        '<script>' + SITE_APP_JS + '<\/script>' +
+        '<script>' + SITE_CHART_JS + '<\/script>' +
+        '</body></html>';
+    }
+
+    /* 现状模式：原样保留外部引用，真实复现「加载不到」 */
+    function brokenPage() {
+      return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">' +
+        '<title>index.html</title>' +
+        '<link rel="stylesheet" href="./css/style.css">' +
+        '</head><body>' +
+        '<div class="top"><div class="logo">' + logoMark(22) + 'Northwind 数据中台</div>' +
+        '<nav class="nav"><a class="on" href="./index.html">首页</a><a href="./about.html">关于</a>' +
+        '<a href="./data/visits.json">数据</a></nav></div>' +
+        '<div class="wrap">' +
+          '<div class="hero"><div><h1>访客趋势</h1><p>最近 7 天 · 数据来自 data/visits.json</p></div>' +
+          '<button class="btn" id="refresh">刷新数据</button></div>' +
+          '<div class="kpis">' +
+            '<div class="kpi"><div class="lbl">总访问</div><div class="val">12,480<small>+12.4%</small></div></div>' +
+            '<div class="kpi"><div class="lbl">转化率</div><div class="val">4.7%</div></div>' +
+            '<div class="kpi"><div class="lbl">平均停留</div><div class="val">3m42s</div></div>' +
+          '</div>' +
+          '<div class="panel"><h2>每日访问量</h2><div class="sub">单位：人次</div>' +
+            '<div class="bars" id="bars"></div>' +
+            '<div class="row"><span class="chip" id="refreshed">已刷新 0 次</span>' +
+            '<span class="hint">按钮事件来自 js/app.js</span></div></div>' +
+          '<div class="foot">© 2026 Northwind</div>' +
+        '</div>' +
+        '<script src="./js/app.js"><\/script>' +
+        '<script src="./js/chart.js"><\/script>' +
+        '</body></html>';
+    }
+
+    /* ══════════════ 源码视图（展示未重写的原始引用） ══════════════ */
+    const SOURCE_INDEX = [
+      '<span class="t">&lt;!DOCTYPE html&gt;</span>',
+      '<span class="t">&lt;html</span> <span class="a">lang</span>=<span class="s">"zh-CN"</span><span class="t">&gt;</span>',
+      '<span class="t">&lt;head&gt;</span>',
+      '  <span class="t">&lt;link</span> <span class="a">rel</span>=<span class="s">"stylesheet"</span> <span class="a">href</span>=<span class="s">"./css/style.css"</span><span class="t">&gt;</span>',
+      '  <span class="t">&lt;link</span> <span class="a">rel</span>=<span class="s">"icon"</span> <span class="a">href</span>=<span class="s">"./img/logo.svg"</span><span class="t">&gt;</span>',
+      '<span class="t">&lt;/head&gt;</span>',
+      '<span class="t">&lt;body&gt;</span>',
+      '  <span class="t">&lt;img</span> <span class="a">src</span>=<span class="s">"./img/logo.svg"</span> <span class="a">alt</span>=<span class="s">"logo"</span><span class="t">&gt;</span>',
+      '  <span class="t">&lt;div</span> <span class="a">id</span>=<span class="s">"bars"</span><span class="t">&gt;&lt;/div&gt;</span>',
+      '  <span class="t">&lt;script</span> <span class="a">src</span>=<span class="s">"./js/app.js"</span><span class="t">&gt;&lt;/script&gt;</span>',
+      '  <span class="t">&lt;script</span> <span class="a">src</span>=<span class="s">"./js/chart.js"</span><span class="t">&gt;&lt;/script&gt;</span>',
+      '<span class="t">&lt;/body&gt;</span>',
+      '<span class="t">&lt;/html&gt;</span>',
+      '',
+      '<span class="c">/* js/chart.js 里还有一句相对 fetch */</span>',
+      '<span class="c">fetch("./data/visits.json").then(r =&gt; r.json())</span>',
+      '',
+      '<span class="c">/* css/style.css 里还有相对图片 */</span>',
+      '<span class="c">.hero { background: url("../img/grid.svg") }</span>'
+    ].join('\n');
+
+    const SOURCE_ABOUT = [
+      '<span class="t">&lt;!DOCTYPE html&gt;</span>',
+      '<span class="t">&lt;html</span> <span class="a">lang</span>=<span class="s">"zh-CN"</span><span class="t">&gt;</span>',
+      '<span class="t">&lt;head&gt;</span>',
+      '  <span class="t">&lt;link</span> <span class="a">rel</span>=<span class="s">"stylesheet"</span> <span class="a">href</span>=<span class="s">"../css/style.css"</span><span class="t">&gt;</span>',
+      '<span class="t">&lt;/head&gt;</span>',
+      '<span class="t">&lt;body&gt;</span>',
+      '  <span class="t">&lt;script</span> <span class="a">src</span>=<span class="s">"./js/app.js"</span><span class="t">&gt;&lt;/script&gt;</span>',
+      '<span class="t">&lt;/body&gt;</span>',
+      '<span class="t">&lt;/html&gt;</span>'
+    ].join('\n');
+
+    /* ══════════════ 请求面板 ══════════════ */
+    const NET = {
+      'index.html': [
+        { ref: '—（iframe src）', url: 'mine/demo/index.html', mime: 'text/html; charset=utf-8', status: 200 },
+        { ref: './css/style.css', url: 'mine/demo/css/style.css', mime: 'text/css; charset=utf-8', status: 200 },
+        { ref: './js/app.js', url: 'mine/demo/js/app.js', mime: 'text/javascript; charset=utf-8', status: 200 },
+        { ref: './js/chart.js', url: 'mine/demo/js/chart.js', mime: 'text/javascript; charset=utf-8', status: 200 },
+        { ref: 'fetch("data/visits.json")', url: 'mine/demo/data/visits.json', mime: 'application/json; charset=utf-8', status: 200 },
+        { ref: './img/logo.svg', url: 'mine/demo/img/logo.svg', mime: 'image/svg+xml', status: 200 }
+      ],
+      'about.html': [
+        { ref: '—（iframe src）', url: 'mine/demo/about.html', mime: 'text/html; charset=utf-8', status: 200 },
+        { ref: '../css/style.css', url: 'mine/demo/css/style.css', mime: 'text/css; charset=utf-8', status: 200 },
+        { ref: './js/app.js', url: 'mine/demo/js/app.js', mime: 'text/javascript; charset=utf-8', status: 200 },
+        { ref: './img/logo.svg', url: 'mine/demo/img/logo.svg', mime: 'image/svg+xml', status: 200 }
+      ]
+    };
+
+    function renderNet(entry) {
+      const body = document.getElementById('net-body');
+      const rows = NET[entry] || NET['index.html'];
+      body.innerHTML = rows.map(function (r) {
+        return '<tr>' +
+          '<td class="ref">' + escapeHtml(r.ref) + '</td>' +
+          '<td class="url">' + escapeHtml(r.url) + '</td>' +
+          '<td class="mime">' + escapeHtml(r.mime) + '</td>' +
+          '<td><span class="status s' + r.status + '">' + r.status + '</span></td>' +
+          '</tr>';
+      }).join('');
+      document.getElementById('net-count').textContent = String(rows.length);
+    }
+
+    function escapeHtml(value) {
+      return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    /* ══════════════ 画布状态机 ══════════════ */
+    let entry = 'index.html';
+    let view = 'preview';
+
+    function renderCanvas() {
+      const frame = document.getElementById('demo-frame');
+      const sourceView = document.getElementById('source-view');
+      const canvasBody = document.getElementById('canvas-body');
+      const fileEl = document.getElementById('canvas-file');
+      const pathEl = document.getElementById('canvas-path');
+
+      frame.setAttribute('srcdoc', effectPage(entry));
+      sourceView.innerHTML = entry === 'about.html' ? SOURCE_ABOUT : SOURCE_INDEX;
+      canvasBody.classList.toggle('source-mode', view === 'source');
+      fileEl.innerHTML = entry + ' <span class="pill ok">目录预览</span>';
+      pathEl.textContent = 'mine/demo/' + entry;
+      renderNet(entry);
+
+      document.querySelectorAll('.drawer-col .tree-row[data-file]').forEach(function (row) {
+        const name = row.dataset.file;
+        row.classList.toggle('active', name === entry);
+      });
+      document.getElementById('tree-status').textContent = '已选中 mine/demo/' + entry + ' · 由 serve 端点原样返回';
+    }
+
+    document.getElementById('entry-select').addEventListener('change', function (event) {
+      entry = event.target.value;
+      renderCanvas();
+    });
+
+    document.querySelectorAll('#view-seg button').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        document.querySelectorAll('#view-seg button').forEach(function (b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+        view = btn.dataset.view;
+        renderCanvas();
+        if (view === 'source') toast('源码视图：href/src 仍是 ./css/style.css，没有被改写成 ?path=');
+      });
+    });
+
+    document.querySelectorAll('.drawer-col .tree-row[data-file]').forEach(function (row) {
+      row.addEventListener('click', function () {
+        const name = row.dataset.file;
+        if (name === 'index.html' || name === 'about.html') {
+          entry = name;
+          document.getElementById('entry-select').value = name;
+          renderCanvas();
+          return;
+        }
+        document.querySelectorAll('.drawer-col .tree-row[data-file]').forEach(function (r) { r.classList.remove('active'); });
+        row.classList.add('active');
+        document.getElementById('tree-status').textContent = '已选中 mine/demo/' + name + ' · 该文件不是 HTML，画布按文本/图片预览';
+        toast(name + ' → 由 serve 端点按扩展名返回对应 MIME');
+      });
+    });
+
+    /* ══════════════ 现状页的破损复现 ══════════════ */
+    document.getElementById('broken-frame').setAttribute('srcdoc', brokenPage());
+
+    /* ══════════════ 初始化 ══════════════ */
+    activateTab(String(window.location.hash || '').replace('#', ''));
+    if (new URLSearchParams(window.location.search).get('view') === 'source') {
+      view = 'source';
+      document.querySelectorAll('#view-seg button').forEach(function (b) {
+        b.classList.toggle('active', b.dataset.view === 'source');
+      });
+    }
+    renderCanvas();
+  </script>
+</body>
+</html>
