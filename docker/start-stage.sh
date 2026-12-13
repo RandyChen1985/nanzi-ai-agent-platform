@@ -49,10 +49,13 @@ docker logs "$CONTAINER_NAME" 2>&1 | grep -E "(Connecting to|connected successfu
 echo ""
 
 if [ "$(docker ps -q -f name=${CONTAINER_NAME})" ]; then
+    # 优先展示 .env.stage 里的 APP_PUBLIC_URL
+    PUBLIC_URL="$(grep -E '^APP_PUBLIC_URL=' "$ENV_FILE" 2>/dev/null | head -n1 | cut -d= -f2-)"
+    PUBLIC_URL="${PUBLIC_URL:-http://127.0.0.1:8082}"
     echo -e "${GREEN}✓ stage 启动成功${NC}"
-    echo "  - 管理后台: http://127.0.0.1:8082/"
-    echo "  - API 文档: http://127.0.0.1:8082/docs"
-    echo "  - 健康检查: curl http://127.0.0.1:8082/health"
+    echo "  - 管理后台: ${PUBLIC_URL}/"
+    echo "  - API 文档: ${PUBLIC_URL}/docs"
+    echo "  - 健康检查: curl -sS ${PUBLIC_URL}/health 或 curl -sS http://127.0.0.1:8082/health"
     echo "  - 日志: docker logs -f ${CONTAINER_NAME}"
     echo "  - 停止: ./stop-stage.sh"
 else

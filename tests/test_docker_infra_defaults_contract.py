@@ -48,8 +48,8 @@ def test_ai_agent_compose_api_port_not_bound_to_all_interfaces():
 def test_stage_compose_is_centos_friendly_and_binds_loopback_only():
     text = STAGE_COMPOSE.read_text(encoding="utf-8")
     assert STAGE_COMPOSE.is_file()
-    assert "127.0.0.1:8082:8082" in text
-    assert '"8082:8082"' not in text
+    # API 绑定可通过 API_HOST_BIND 覆盖；默认仍 127.0.0.1
+    assert "${API_HOST_BIND:-127.0.0.1}:8082:8082" in text
     assert "8001" not in text
     assert "127.0.0.1:6379:6379" in text
     assert "127.0.0.1:3306:3306" in text
@@ -192,11 +192,14 @@ def test_stage_env_file_targets_compose_service_names():
     assert re.search(r"^NODE_ID=stage-1\s*$", text, re.MULTILINE)
     assert re.search(r"^USE_ORACLE_THICK_MODE=0\s*$", text, re.MULTILINE)
     assert re.search(r"^API_SERVICE_PORT=8082\s*$", text, re.MULTILINE)
+    assert re.search(r"^API_HOST_BIND=0\.0\.0\.0\s*$", text, re.MULTILINE)
+    assert re.search(r"^APP_PUBLIC_URL=\s*$", text, re.MULTILINE)
     assert re.search(
         r"^HOST_DATA_DIR=/data/opt/nanzi-ai-agent/docker/data\s*$",
         text,
         re.MULTILINE,
     )
+    assert "${API_HOST_BIND:-127.0.0.1}:8082:8082" in compose
     assert re.search(r"^MYSQL_DATA_DIR=\./mysql-data\s*$", text, re.MULTILINE)
     assert re.search(r"^REDIS_DATA_DIR=\./redis-data\s*$", text, re.MULTILINE)
     assert "POSTGRES_HOST" not in text

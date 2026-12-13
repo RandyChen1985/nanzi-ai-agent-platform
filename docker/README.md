@@ -215,7 +215,7 @@ docker-compose up -d
 
 API + MySQL 8 + Redis Stack 全部容器化；Linux 补 `host.docker.internal`；不默认挂 Oracle Instant Client。首次启动后仍需对 MySQL 执行 `db-prod` 迁移与管理员初始化。
 
-默认项目根：`/data/opt/nanzi-ai-agent`。`HOST_DATA_DIR`（DooD）须绝对路径：`/data/opt/nanzi-ai-agent/docker/data`；MySQL / Redis 用相对 `docker/` 的 `./mysql-data`、`./redis-data` 即可。
+默认项目根：`/data/opt/nanzi-ai-agent`。`HOST_DATA_DIR`（DooD）须绝对路径：`/data/opt/nanzi-ai-agent/docker/data`；MySQL / Redis 用相对 `docker/` 的 `./mysql-data`、`./redis-data` 即可。局域网直开时设 `API_HOST_BIND=0.0.0.0` 与 `APP_PUBLIC_URL=http://服务器IP:8082`（勿对公网裸露）。
 
 ```bash
 # 编辑 .env.stage：APP_PUBLIC_URL、ENCRYPTION_KEY、MYSQL_PASSWORD、REDIS_PASSWORD、HOST_DATA_DIR

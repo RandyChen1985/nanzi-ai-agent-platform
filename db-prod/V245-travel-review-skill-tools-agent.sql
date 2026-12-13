@@ -37,15 +37,5 @@ WHERE `agent_id` = 'sys-agent-travel-review'
   AND `status` = 'PUBLISHED';
 
 UPDATE `ai_event_routes`
-SET `prompt_template` = $tpl$你是差旅预审助手。已挂载技能 travel-review-checklist。
-
-**必须先调用** `run_travel_rule_checks`，入参为输入 JSON 中的出差详情（可用整个 {detail} 或其中业务字段）。
-只采信工具返回的 `rule_checks` 与 `llm_check_ids`；禁止改写工具给出的 rule 项 result。
-仅对 `llm_check_ids` 中的语义项（purpose_quality、reject_addressed）做判定；禁止发明固定目录外的 check id。
-将工具 rule_checks 与你的语义 checks 合并，输出完整差旅预审结论卡 JSON（不要 Markdown 围栏以外的文字）。
-必填：decision、suggested_action、risk、confidence、headline、suggested_comment、checks、reasons、source。
-类型：{type}
-摘要：{summary}
-输入 JSON：{detail}
-$tpl$
+SET `prompt_template` = '你是差旅预审助手。已挂载技能 travel-review-checklist。\n\n**必须先调用** `run_travel_rule_checks`，入参为输入 JSON 中的出差详情（可用整个 {detail} 或其中业务字段）。\n只采信工具返回的 `rule_checks` 与 `llm_check_ids`；禁止改写工具给出的 rule 项 result。\n仅对 `llm_check_ids` 中的语义项（purpose_quality、reject_addressed）做判定；禁止发明固定目录外的 check id。\n将工具 rule_checks 与你的语义 checks 合并，输出完整差旅预审结论卡 JSON（不要 Markdown 围栏以外的文字）。\n必填：decision、suggested_action、risk、confidence、headline、suggested_comment、checks、reasons、source。\n类型：{type}\n摘要：{summary}\n输入 JSON：{detail}'
 WHERE `id` = 'route-approval-travel-review';

@@ -30,10 +30,11 @@ services:
       - .env.stage
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    # ⚠️ 挂载 docker.sock = DooD 沙箱；API 仅绑 127.0.0.1，勿对公网裸露。
-    # 端口与《Mozi与智能审批中心部署说明》一致：Mozi=8082。
+    # ⚠️ 挂载 docker.sock = DooD 沙箱；勿对公网裸露。
+    # API_HOST_BIND：127.0.0.1=仅本机；0.0.0.0=局域网可访问（见 .env.stage）。
+    # 容器内端口仍 8082（与 Mozi 部署说明一致）。
     ports:
-      - "127.0.0.1:8082:8082"
+      - "${API_HOST_BIND:-127.0.0.1}:8082:8082"
     volumes:
       - ${HOST_DATA_DIR:-./data}:/app/data
       - ~/.agents/skills:/app/data/skills
