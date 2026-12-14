@@ -2676,7 +2676,7 @@ watch(() => props.agentId, () => {
   // 那些标签发出去只会变成一句没人理会的「本次出图要求」。
   resetImageParams();
   // 清空撤销快照里带着上一个智能体的改图/出图参数，切专家后必须作废，
-  // 否则 5 秒内点撤销会把旧专家的出图参数带到新专家上。
+  // 否则 3 秒内点撤销会把旧专家的出图参数带到新专家上。
   hideClearUndo();
 });
 
@@ -3402,7 +3402,7 @@ const undoClearComposer = () => {
   });
 };
 
-// 清空后 5 秒内，用户通过任意非打字路径（点推荐问题/快捷指令、从 + 挂载技能/知识库/数据集、
+// 清空后 3 秒内，用户通过任意非打字路径（点推荐问题/快捷指令、从 + 挂载技能/知识库/数据集、
 // 重选出图参数/改图、拖拽上传、启动录音）开始新输入时，立即收起撤销条。
 // uploading / recording / transcribing 必须用「false → true」边沿触发：
 // 录音中点清空时 cancelVoiceRecording() 调 mediaRecorder.stop() 是异步的，
@@ -3675,7 +3675,7 @@ defineExpose({
                 ? 'border-gray-300 dark:border-gray-600'
                 : 'border-gray-200 dark:border-gray-700 focus-within:border-gray-400 focus-within:ring-2 focus-within:ring-gray-900/5 dark:focus-within:border-gray-500 dark:focus-within:ring-gray-100/10'"
         >
-            <!-- 清空后的 5 秒撤销入口：文本与附件一起恢复，避免误清后只能重打 -->
+            <!-- 清空后的 3 秒撤销入口：文本与附件一起恢复，避免误清后只能重打 -->
             <div
               v-if="showClearUndo && !isInteractionLocked && !isUploading && !isVoiceRecording && !isVoiceTranscribing"
               data-testid="composer-clear-undo"
@@ -3807,7 +3807,7 @@ defineExpose({
                 type="button"
                 data-testid="composer-clear-btn"
                 class="group flex h-8 w-8 -my-1 shrink-0 items-center justify-center rounded-full focus:outline-none focus:ring-2 focus:ring-primary/20 sm:my-0 sm:h-[22px] sm:w-[22px]"
-                title="清空输入与附件（Ctrl / Cmd + Shift + X），5 秒内可撤销"
+                title="清空输入与附件（Ctrl / Cmd + Shift + X），3 秒内可撤销"
                 aria-label="清空输入与附件"
                 @click.stop="clearComposerContent"
               >

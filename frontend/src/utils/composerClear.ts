@@ -7,7 +7,7 @@
  */
 
 /** 清空后撤销入口保留的时长。 */
-export const CLEAR_UNDO_MS = 5000;
+export const CLEAR_UNDO_MS = 3000;
 
 /** 附件里 `knowledge_settings` 是设置项而不是文件，计数时不该算成「附件」。 */
 export function countClearableAttachments(

@@ -3,7 +3,7 @@
 用户诉求：输错一大段只能逐字删，想要一键清空；并发出了两个约束——桌面与移动端
 都要有入口、不能为了腾位置删掉输入框右上角的上下文浮标。
 
-实现口径：× 与浮标同排（浮标保持贴右）、清空范围含附件、5 秒撤销、生成中/上传中
+实现口径：× 与浮标同排（浮标保持贴右）、清空范围含附件、3 秒撤销、生成中/上传中
 不出现、快捷键只认 Ctrl/Cmd+Shift+X（避开 Firefox 控制台与 Mac Chrome 清除数据的组合）。
 """
 
@@ -84,7 +84,7 @@ def test_undo_window_and_cleanup():
 
     # 常量与撤销判定收敛到纯模块，行为由 node 探针验证
     assert "CLEAR_UNDO_MS," in source
-    assert "export const CLEAR_UNDO_MS = 5000;" in COMPOSER_CLEAR.read_text(encoding="utf-8")
+    assert "export const CLEAR_UNDO_MS = 3000;" in COMPOSER_CLEAR.read_text(encoding="utf-8")
     assert "setTimeout(hideClearUndo, CLEAR_UNDO_MS)" in source
     assert 'data-testid="composer-clear-undo"' in source
     assert 'data-testid="composer-clear-undo-btn"' in source

@@ -27,7 +27,7 @@ const eq = (name, actual, expected) => {
 };
 
 // 1. 撤销窗口
-eq('撤销窗口 5 秒', CLEAR_UNDO_MS, 5000);
+eq('撤销窗口 3 秒', CLEAR_UNDO_MS, 3000);
 
 // 2. 只有「仍然为空」才允许恢复
 eq('空输入 + 无附件 → 允许撤销', shouldRestoreClearSnapshot('', 0), true);
