@@ -254,7 +254,7 @@ def test_visitor_can_hide_floating_chrome_but_always_restore():
     因此必须有唤回手柄，且偏好按分享 id 记忆（给 A 报告关掉的，不该影响 B 报告）。
     """
     page = _read("frontend/src/views/SharedFile.vue")
-    for flag in ("hideFileChip", "hideActionChip", "hideFooterBar"):
+    for flag in ("hideFileChip", "hideActionChip"):
         assert f"const {flag} = ref(false)" in page, flag
         assert f"{flag} = true" in page, f"{flag} 缺少叉掉入口"
     # 任一被隐藏 → 出现唤回手柄；点击恢复全部
@@ -265,8 +265,8 @@ def test_visitor_can_hide_floating_chrome_but_always_restore():
     assert "file_share_chrome:" in page
     # 打印时手柄不该出现（打印是另一种"纯净"场景）
     assert "print:hidden" in page
-    # 手柄必须避让页脚：页脚还在时贴 `bottom-3` 会压在页脚右侧「复制链接」上，两边都点不到
-    assert ":class=\"hideFooterBar ? 'bottom-3' : 'bottom-14'\"" in page
+    # 已移除多余页脚栏，手柄直接贴在最底部
+    assert "fixed bottom-3 right-3" in page
 
 
 def test_visitor_headers_do_not_depend_on_cropped_mime():
