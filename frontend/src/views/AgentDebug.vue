@@ -2304,6 +2304,10 @@ const getMessageTokenTooltip = (msg: any): string => {
 };
 
 const chatInputRef = ref<any>(null);
+// 调试台切换/新建会话时作废清空撤销快照，避免把上一条调试会话的正文与附件搬进新会话
+watch(conversationId, () => {
+  chatInputRef.value?.discardClearUndo?.();
+});
 const showWorkspaceDrawer = ref(false);
 
 const readStoredBoolean = (key: string, defaultWhenUnset: boolean) => {
@@ -3746,6 +3750,7 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
 
   if (files.length === 0 && tryLocalChartOptionPatch(content)) {
     userInput.value = "";
+    chatInputRef.value?.discardClearUndo?.();
     if (chatInputRef.value) {
       chatInputRef.value.uploadedFiles = [];
     }
@@ -3755,6 +3760,7 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
 
   if (await handleSystemCommand(content)) {
     userInput.value = "";
+    chatInputRef.value?.discardClearUndo?.();
     if (chatInputRef.value) {
       chatInputRef.value.uploadedFiles = [];
     }
@@ -3773,6 +3779,7 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
   nextTick(() => scrollToBottom(true));
 
   userInput.value = "";
+  chatInputRef.value?.discardClearUndo?.();
   if (chatInputRef.value) {
     chatInputRef.value.uploadedFiles = [];
   }

@@ -1,0 +1,693 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="prototype-kind" content="方案对比">
+<title>Embed Chat 输入框一键清空 · 桌面与移动端三方案对比（2026-12-14 原型）</title>
+<style>
+  :root {
+    --primary: #1677ff;
+    --primary-soft: #e8f1ff;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --muted: #64748b;
+    --muted-2: #94a3b8;
+    --line: #e2e8f0;
+    --line-soft: #eef2f7;
+    --bg: #f1f5f9;
+    --card: #ffffff;
+    --danger: #ef4444;
+    --warn: #f59e0b;
+    --ok: #10b981;
+    --radius: 18px;
+    --radius-sm: 10px;
+    --shadow: 0 1px 2px rgba(15, 23, 42, .05), 0 8px 24px -16px rgba(15, 23, 42, .28);
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: var(--font);
+    background: var(--bg);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    padding: 28px 20px 64px;
+  }
+  .page { max-width: 1180px; margin: 0 auto; }
+  .page-head { margin-bottom: 22px; }
+  .kicker {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--primary); background: var(--primary-soft);
+    padding: 4px 9px; border-radius: 999px;
+  }
+  h1 { font-size: 26px; line-height: 1.25; margin: 12px 0 8px; letter-spacing: -.01em; }
+  .lede { margin: 0; max-width: 860px; font-size: 14px; line-height: 1.75; color: var(--ink-2); }
+  .lede code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
+    background: #e8edf4; color: #1e293b; padding: 1px 5px; border-radius: 5px;
+  }
+  .lede b { color: var(--ink); }
+
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0 18px; }
+  .tabs button {
+    appearance: none; border: 1px solid var(--line); background: var(--card);
+    color: var(--ink-2); font: inherit; font-size: 13px; font-weight: 600;
+    padding: 9px 14px; border-radius: 10px; cursor: pointer; transition: .15s;
+  }
+  .tabs button:hover { border-color: #cbd5e1; color: var(--ink); }
+  .tabs button.is-active { background: var(--ink); border-color: var(--ink); color: #fff; }
+  .tabs button .tag { font-weight: 500; opacity: .6; margin-left: 6px; }
+
+  .scheme { display: none; }
+  .scheme.is-active { display: block; animation: fade .18s ease; }
+  @keyframes fade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
+  .stage-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+  @media (max-width: 900px) { .stage-grid { grid-template-columns: 1fr; } }
+
+  .stage { margin: 0; }
+  .stage figcaption {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 12px; font-weight: 700; color: var(--muted);
+    margin: 0 0 8px 2px; letter-spacing: .01em;
+  }
+  .stage figcaption .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--primary); }
+  .stage.mobile figcaption .dot { background: #a855f7; }
+
+  .frame {
+    background: #f8fafc;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 22px;
+    box-shadow: inset 0 1px 0 #fff;
+  }
+  .frame.desktop { min-height: 250px; }
+  .frame.mobile {
+    width: 375px; max-width: 100%; margin: 0 auto; padding: 14px 12px 20px;
+    border-radius: 22px; background: #eef2f7;
+    border: 8px solid #0f172a; box-shadow: var(--shadow);
+  }
+  .mobile-top {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 10px; font-weight: 700; color: var(--muted); padding: 0 4px 10px;
+  }
+
+  /* ============ 输入框本体（尽量贴近真实组件） ============ */
+  .composer-wrap { position: relative; }
+  .composer {
+    position: relative;
+    background: var(--card);
+    border: 1px solid #dbe3ee;
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 12px 14px 8px;
+  }
+  .composer.is-locked { opacity: .72; }
+  .composer-body { position: relative; }
+  .ta {
+    display: block; width: 100%;
+    border: 0; outline: 0; resize: none; background: transparent;
+    font: inherit; font-size: 14px; line-height: 1.7; color: var(--ink);
+    min-height: 48px; padding: 0 92px 0 0;
+  }
+  .ta::placeholder { color: var(--muted-2); }
+  .mobile .ta { font-size: 13.5px; min-height: 44px; padding-right: 104px; }
+  .ta.has-clear { padding-right: 148px; }
+  .mobile .ta.has-clear { padding-right: 132px; }
+
+  .corner { position: absolute; top: 0; right: 0; display: flex; align-items: center; gap: 8px; }
+  .token-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 10.5px; font-weight: 600; color: #059669;
+    background: #ecfdf5; border: 1px solid #d1fae5;
+    padding: 2px 7px; border-radius: 999px; white-space: nowrap;
+  }
+  .token-pill i { width: 5px; height: 5px; border-radius: 50%; background: var(--ok); }
+
+  /* 方案 A：输入框右上角 × */
+  .clear-x {
+    appearance: none; border: 1px solid #e2e8f0; background: #f8fafc;
+    width: 24px; height: 24px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 14px; line-height: 1; color: #64748b;
+    cursor: pointer; transition: .15s; padding: 0;
+  }
+  .clear-x:hover { background: #fee2e2; border-color: #fecaca; color: var(--danger); }
+  /* 移动端：热区 32px、视觉只占 22px（与浮标同高），别做成一个大圆 */
+  .mobile .clear-x {
+    width: 22px; height: 22px; font-size: 13px;
+    background: #f1f5f9; border-color: #e2e8f0; color: var(--muted);
+  }
+  .mobile .clear-x-wrap {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 32px; height: 32px; margin: -5px 0;
+  }
+
+  /* 方案 B：发送键左侧 × */
+  .clear-round {
+    appearance: none; border: 1px solid #e2e8f0; background: #f8fafc;
+    width: 28px; height: 28px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 14px; color: var(--muted); cursor: pointer; transition: .15s; padding: 0;
+  }
+  .clear-round:hover { background: #fee2e2; border-color: #fecaca; color: var(--danger); }
+  .mobile .clear-round { width: 32px; height: 32px; }
+
+  /* 方案 C：工具条文字按钮 */
+  .clear-text {
+    appearance: none; border: 1px solid var(--line); background: #fff;
+    font: inherit; font-size: 12px; font-weight: 600; color: var(--muted);
+    padding: 5px 9px; border-radius: 8px; cursor: pointer; transition: .15s;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .clear-text:hover { border-color: #fecaca; color: var(--danger); background: #fef2f2; }
+  .clear-text .kbd {
+    font-family: ui-monospace, Menlo, monospace; font-size: 10px;
+    border: 1px solid #e2e8f0; border-radius: 4px; padding: 0 3px; color: var(--muted-2);
+  }
+
+  .is-hidden { display: none !important; }
+
+  .attach-row { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0 2px; }
+  .attach-chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11.5px; color: #334155; background: #f1f5f9;
+    border: 1px solid #e2e8f0; border-radius: 8px; padding: 4px 7px;
+  }
+  .attach-chip b { color: var(--muted-2); font-weight: 400; }
+  .attach-chip.is-kb { background: #f5f3ff; border-color: #ede9fe; color: #6d28d9; }
+
+  .toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding-top: 6px;
+  }
+  .tool-left, .tool-right { display: flex; align-items: center; gap: 6px; }
+  .mobile .tool-left { gap: 4px; }
+  .icon-btn {
+    appearance: none; border: 0; background: transparent; cursor: pointer;
+    width: 28px; height: 28px; border-radius: 8px; color: var(--muted);
+    display: inline-flex; align-items: center; justify-content: center; font-size: 15px;
+  }
+  .icon-btn:hover { background: #f1f5f9; color: var(--ink-2); }
+  .pill {
+    appearance: none; border: 1px solid var(--line); background: #fff;
+    font: inherit; font-size: 12px; color: var(--ink-2);
+    padding: 5px 9px; border-radius: 8px; cursor: pointer; white-space: nowrap;
+  }
+  .pill.is-on { background: var(--primary-soft); border-color: #c7ddff; color: #1d4ed8; font-weight: 600; }
+  .mobile .pill { font-size: 11px; padding: 4px 7px; }
+  .mobile .pill.is-hide { display: none; }
+  .model-chip {
+    appearance: none; border: 0; background: transparent; cursor: pointer;
+    font: inherit; font-size: 12px; font-weight: 600; color: var(--ink-2);
+    padding: 5px 6px; border-radius: 8px; white-space: nowrap;
+  }
+  .model-chip:hover { background: #f1f5f9; }
+  .send {
+    appearance: none; border: 0; cursor: pointer;
+    width: 32px; height: 32px; border-radius: 50%;
+    background: var(--primary); color: #fff; font-size: 16px; line-height: 1;
+    display: inline-flex; align-items: center; justify-content: center;
+    opacity: .45; transition: .15s;
+  }
+  .send.is-ready { opacity: 1; }
+  .mobile .send { width: 34px; height: 34px; }
+
+  /* ============ 撤销条 ============ */
+  .undo {
+    position: absolute; left: 50%; top: calc(100% + 10px); transform: translate(-50%, 6px);
+    display: flex; align-items: center; gap: 14px;
+    background: #0f172a; color: #f8fafc;
+    font-size: 12.5px; padding: 9px 10px 9px 14px; border-radius: 12px;
+    box-shadow: 0 12px 30px -12px rgba(15, 23, 42, .6);
+    opacity: 0; visibility: hidden; transition: .18s; white-space: nowrap; z-index: 5;
+  }
+  .undo.is-visible { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
+  .undo button {
+    appearance: none; border: 0; background: rgba(255, 255, 255, .12);
+    color: #fff; font: inherit; font-size: 12px; font-weight: 700;
+    padding: 5px 10px; border-radius: 8px; cursor: pointer;
+  }
+  .undo button:hover { background: rgba(255, 255, 255, .22); }
+  .mobile .undo { top: auto; bottom: calc(100% + 10px); font-size: 12px; }
+
+  /* ============ 说明区 ============ */
+  .notes {
+    margin-top: 26px; display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px;
+  }
+  @media (max-width: 900px) { .notes { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px;
+  }
+  .card h3 { margin: 0 0 10px; font-size: 13px; letter-spacing: .02em; color: var(--ink); }
+  .card ul { margin: 0; padding-left: 18px; }
+  .card li { font-size: 12.5px; line-height: 1.8; color: var(--ink-2); }
+  .card li b { color: var(--ink); }
+  .card li code {
+    font-family: ui-monospace, Menlo, monospace; font-size: 11.5px;
+    background: #eef2f7; padding: 1px 4px; border-radius: 4px;
+  }
+  .card p { margin: 0 0 8px; font-size: 12.5px; line-height: 1.8; color: var(--ink-2); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line-soft); }
+  th { color: var(--muted); font-weight: 600; font-size: 11px; letter-spacing: .02em; }
+  td { color: var(--ink-2); }
+  tr:last-child td { border-bottom: 0; }
+  .good { color: #047857; font-weight: 600; }
+  .mid { color: #b45309; font-weight: 600; }
+  .bad { color: #b91c1c; font-weight: 600; }
+
+  .verdict {
+    margin-top: 16px; border: 1px solid #c7ddff; background: #f0f7ff;
+    border-radius: 14px; padding: 14px 16px; font-size: 13px; line-height: 1.75; color: #1e3a8a;
+  }
+  .verdict b { color: #1e40af; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; font-size: 12px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend .sw { width: 10px; height: 10px; border-radius: 3px; }
+  .legend .sw.a { background: var(--primary); }
+  .legend .sw.b { background: #a855f7; }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header class="page-head">
+    <span class="kicker">Interaction Prototype</span>
+    <h1>Embed Chat 输入框 · 一键清空</h1>
+    <p class="lede">
+      现状：输入框只有 <b>Enter 发送</b>、<b>Escape 取消录音 / 关命令菜单</b>，没有任何清空入口；输错一大段只能逐字删。
+      而「输入内容」并不只有文本——还包括附件（图片 / 文件 / 知识库 chip）与未完成的 <code>@</code> / <code>/</code> 浮层，
+      所以这轮设计的重点不是「放个 × 而已」，而是：<b>清不清附件</b>、<b>误清了怎么救</b>、<b>桌面和移动端各放哪</b>。
+    </p>
+    <div class="legend">
+      <span><i class="sw a"></i>桌面端入口</span>
+      <span><i class="sw b"></i>移动端入口</span>
+      <span>点 × 可真实清空，并出现 5 秒撤销条</span>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button type="button" class="is-active" data-tab="a">方案 A · 输入框右上角 <span class="tag">推荐</span></button>
+    <button type="button" data-tab="b">方案 B · 发送键左侧</button>
+    <button type="button" data-tab="c">方案 C · 工具条「清除」</button>
+  </nav>
+
+  <!-- ================= 方案 A ================= -->
+  <section class="scheme is-active" id="scheme-a">
+    <div class="stage-grid">
+      <figure class="stage">
+        <figcaption><i class="dot"></i>桌面端 · 输入框右上角 ×（有内容才出现）</figcaption>
+        <div class="frame desktop">
+          <div class="composer-wrap">
+            <div class="composer" data-demo>
+              <div class="composer-body">
+                <textarea class="ta" rows="2" placeholder="今天帮你做些什么？ @ 选择专家或文件，/ 调用技能与指令">帮我总结一下这份季度报告的三个重点，并列出下周的行动项</textarea>
+                <div class="corner">
+                  <button type="button" class="clear-x" data-clear-btn title="清空输入与附件（Ctrl / Cmd + Shift + X）" aria-label="清空输入与附件">×</button>
+                  <span class="token-pill"><i></i>0 / 1024k</span>
+                </div>
+              </div>
+              <div class="attach-row" data-attach-row>
+                <span class="attach-chip">📄 季度报告.pdf <b>×</b></span>
+                <span class="attach-chip is-kb">📚 产品文档 <b>×</b></span>
+              </div>
+              <div class="toolbar">
+                <div class="tool-left">
+                  <button type="button" class="icon-btn" title="添加附件">＋</button>
+                  <button type="button" class="pill">⚡ 智能委派 ⌄</button>
+                  <button type="button" class="pill is-on">🛡 自动批准 ⌄</button>
+                </div>
+                <div class="tool-right">
+                  <button type="button" class="model-chip">默认模型 ⌄</button>
+                  <button type="button" class="icon-btn" title="语音转文字">🎤</button>
+                  <button type="button" class="send is-ready" data-send title="发送">↑</button>
+                </div>
+              </div>
+              <div class="undo" data-undo>已清空输入与 2 个附件<button type="button" data-undo-btn>撤销</button></div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <figure class="stage mobile">
+        <figcaption><i class="dot"></i>移动端 · 同一位置，触控区放大到 30px</figcaption>
+        <div class="frame mobile">
+          <div class="mobile-top"><span>9:41</span><span>NanZi AI Agent</span></div>
+          <div class="composer-wrap">
+            <div class="composer" data-demo>
+              <div class="composer-body">
+                <textarea class="ta" rows="3" placeholder="今天帮你做些什么？">帮我总结一下这份季度报告的三个重点，并列出下周的行动项</textarea>
+                <div class="corner">
+                  <span class="clear-x-wrap"><button type="button" class="clear-x" data-clear-btn title="清空输入与附件" aria-label="清空输入与附件">×</button></span>
+                  <span class="token-pill"><i></i>0 / 1024k</span>
+                </div>
+              </div>
+              <div class="attach-row" data-attach-row>
+                <span class="attach-chip">📄 季度报告.pdf <b>×</b></span>
+              </div>
+              <div class="toolbar">
+                <div class="tool-left">
+                  <button type="button" class="icon-btn">＋</button>
+                  <button type="button" class="pill is-on">🛡 自动批准</button>
+                </div>
+                <div class="tool-right">
+                  <button type="button" class="model-chip">默认模型</button>
+                  <button type="button" class="icon-btn">🎤</button>
+                  <button type="button" class="send is-ready" data-send>↑</button>
+                </div>
+              </div>
+              <div class="undo" data-undo>已清空输入与 1 个附件<button type="button" data-undo-btn>撤销</button></div>
+            </div>
+          </div>
+        </div>
+      </figure>
+    </div>
+
+    <div class="notes">
+      <div class="card">
+        <h3>方案 A 交互规则</h3>
+        <ul>
+          <li>× 只在<b>输入或附件非空</b>时淡入；空输入框保持干净，不常驻一个灰叉。</li>
+          <li>桌面端 × 与 token 胶囊同排，20px 视觉尺寸、hover 变红；<b>快捷键</b> <code>Ctrl / Cmd + Shift + X</code> 等价。</li>
+          <li>移动端 × 放大到 <b>32px</b>，与上下文浮标同排。真实组件里浮标移动端同样常驻（<code>composer-pills</code> 没有响应式隐藏），所以 × 只能挤在浮标左侧，不能删浮标腾位置。</li>
+          <li>清空后焦点留在输入框、placeholder 恢复；下方浮出 <b>5 秒撤销条</b>，文本与附件一起恢复。</li>
+          <li>生成中 / 上传中（<code>isInteractionLocked</code>）不显示 ×，避免把「停止生成」误触成清空。</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>优点 / 代价</h3>
+        <p><b class="good">优点</b>：位置与「要清的东西」在同一个视觉容器里，最直观；桌面快捷键与按钮互补；移动端无需另造入口。</p>
+        <p><b class="mid">代价</b>：右上角本来就有上下文浮标（开反幻觉时再加一个），× 只能与它们同排；<b>输入框右侧留白必须跟着加宽</b>——现有 <code>pr-28</code>（仅浮标）/ <code>pr-48</code>（浮标+反幻觉）是静态值，加 × 后要各提一级，否则文本会顶到按钮下面。</p>
+        <table>
+          <tr><th>维度</th><th>评价</th></tr>
+          <tr><td>可发现性</td><td class="good">高（内容一出现就在右上角）</td></tr>
+          <tr><td>误触风险</td><td class="good">低（撤销兜底 + 生成中隐藏）</td></tr>
+          <tr><td>移动端适配</td><td class="good">好（同位置放大即可）</td></tr>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 方案 B ================= -->
+  <section class="scheme" id="scheme-b">
+    <div class="stage-grid">
+      <figure class="stage">
+        <figcaption><i class="dot"></i>桌面端 · × 放在发送键左侧</figcaption>
+        <div class="frame desktop">
+          <div class="composer-wrap">
+            <div class="composer" data-demo>
+              <div class="composer-body">
+                <textarea class="ta" rows="2" placeholder="今天帮你做些什么？ @ 选择专家或文件，/ 调用技能与指令">帮我总结一下这份季度报告的三个重点，并列出下周的行动项</textarea>
+                <div class="corner">
+                  <span class="token-pill"><i></i>0 / 1024k</span>
+                </div>
+              </div>
+              <div class="attach-row" data-attach-row>
+                <span class="attach-chip">📄 季度报告.pdf <b>×</b></span>
+                <span class="attach-chip is-kb">📚 产品文档 <b>×</b></span>
+              </div>
+              <div class="toolbar">
+                <div class="tool-left">
+                  <button type="button" class="icon-btn">＋</button>
+                  <button type="button" class="pill">⚡ 智能委派 ⌄</button>
+                  <button type="button" class="pill is-on">🛡 自动批准 ⌄</button>
+                </div>
+                <div class="tool-right">
+                  <button type="button" class="model-chip">默认模型 ⌄</button>
+                  <button type="button" class="icon-btn">🎤</button>
+                  <button type="button" class="clear-round" data-clear-btn title="清空输入与附件" aria-label="清空输入与附件">×</button>
+                  <button type="button" class="send is-ready" data-send>↑</button>
+                </div>
+              </div>
+              <div class="undo" data-undo>已清空输入与 2 个附件<button type="button" data-undo-btn>撤销</button></div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <figure class="stage mobile">
+        <figcaption><i class="dot"></i>移动端 · 发送键左侧更拥挤</figcaption>
+        <div class="frame mobile">
+          <div class="mobile-top"><span>9:41</span><span>NanZi AI Agent</span></div>
+          <div class="composer-wrap">
+            <div class="composer" data-demo>
+              <div class="composer-body">
+                <textarea class="ta" rows="3" placeholder="今天帮你做些什么？">帮我总结一下这份季度报告的三个重点，并列出下周的行动项</textarea>
+              </div>
+              <div class="attach-row" data-attach-row>
+                <span class="attach-chip">📄 季度报告.pdf <b>×</b></span>
+              </div>
+              <div class="toolbar">
+                <div class="tool-left">
+                  <button type="button" class="icon-btn">＋</button>
+                  <button type="button" class="pill is-hide">🛡 自动批准</button>
+                </div>
+                <div class="tool-right">
+                  <button type="button" class="model-chip">默认模型</button>
+                  <button type="button" class="icon-btn">🎤</button>
+                  <button type="button" class="clear-round" data-clear-btn title="清空输入与附件">×</button>
+                  <button type="button" class="send is-ready" data-send>↑</button>
+                </div>
+              </div>
+              <div class="undo" data-undo>已清空输入与 1 个附件<button type="button" data-undo-btn>撤销</button></div>
+            </div>
+          </div>
+        </div>
+      </figure>
+    </div>
+
+    <div class="notes">
+      <div class="card">
+        <h3>方案 B 交互规则</h3>
+        <ul>
+          <li>× 与发送键同属「提交区」，视觉上形成「清空 → 发送」的动作序列。</li>
+          <li>桌面端 28px 圆形 ghost 按钮，hover 变红；移动端 32px。</li>
+          <li>同样 5 秒撤销；生成中隐藏。</li>
+          <li>移动端 375px 下这一排要挤下「模型 + 麦克风 + × + 发送」四个元素，间距明显变紧。</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>优点 / 代价</h3>
+        <p><b class="good">优点</b>：不占输入区，和「提交」动作同一簇，肌肉记忆强。</p>
+        <p><b class="mid">代价</b>：与发送键相邻，<b>误触代价最高</b>（发送 vs 清空只差几像素）；移动端尤其明显。切换模型/麦克风也在这排，元素过多。</p>
+        <table>
+          <tr><th>维度</th><th>评价</th></tr>
+          <tr><td>可发现性</td><td class="mid">中（在底部一排里，需要扫视）</td></tr>
+          <tr><td>误触风险</td><td class="bad">偏高（紧邻发送键）</td></tr>
+          <tr><td>移动端适配</td><td class="mid">一般（一排 4 个元素）</td></tr>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 方案 C ================= -->
+  <section class="scheme" id="scheme-c">
+    <div class="stage-grid">
+      <figure class="stage">
+        <figcaption><i class="dot"></i>桌面端 · 工具条左侧「清除」文字按钮</figcaption>
+        <div class="frame desktop">
+          <div class="composer-wrap">
+            <div class="composer" data-demo>
+              <div class="composer-body">
+                <textarea class="ta" rows="2" placeholder="今天帮你做些什么？ @ 选择专家或文件，/ 调用技能与指令">帮我总结一下这份季度报告的三个重点，并列出下周的行动项</textarea>
+                <div class="corner">
+                  <span class="token-pill"><i></i>0 / 1024k</span>
+                </div>
+              </div>
+              <div class="attach-row" data-attach-row>
+                <span class="attach-chip">📄 季度报告.pdf <b>×</b></span>
+                <span class="attach-chip is-kb">📚 产品文档 <b>×</b></span>
+              </div>
+              <div class="toolbar">
+                <div class="tool-left">
+                  <button type="button" class="icon-btn">＋</button>
+                  <button type="button" class="clear-text" data-clear-btn>清除 <span class="kbd">⌘⇧X</span></button>
+                  <button type="button" class="pill">⚡ 智能委派 ⌄</button>
+                  <button type="button" class="pill is-on">🛡 自动批准 ⌄</button>
+                </div>
+                <div class="tool-right">
+                  <button type="button" class="model-chip">默认模型 ⌄</button>
+                  <button type="button" class="icon-btn">🎤</button>
+                  <button type="button" class="send is-ready" data-send>↑</button>
+                </div>
+              </div>
+              <div class="undo" data-undo>已清空输入与 2 个附件<button type="button" data-undo-btn>撤销</button></div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <figure class="stage mobile">
+        <figcaption><i class="dot"></i>移动端 · 工具条塞不下，退回输入框右上角 ×</figcaption>
+        <div class="frame mobile">
+          <div class="mobile-top"><span>9:41</span><span>NanZi AI Agent</span></div>
+          <div class="composer-wrap">
+            <div class="composer" data-demo>
+              <div class="composer-body">
+                <textarea class="ta" rows="3" placeholder="今天帮你做些什么？">帮我总结一下这份季度报告的三个重点，并列出下周的行动项</textarea>
+                <div class="corner">
+                  <span class="clear-x-wrap"><button type="button" class="clear-x" data-clear-btn title="清空输入与附件" aria-label="清空输入与附件">×</button></span>
+                  <span class="token-pill"><i></i>0 / 1024k</span>
+                </div>
+              </div>
+              <div class="attach-row" data-attach-row>
+                <span class="attach-chip">📄 季度报告.pdf <b>×</b></span>
+              </div>
+              <div class="toolbar">
+                <div class="tool-left">
+                  <button type="button" class="icon-btn">＋</button>
+                  <button type="button" class="pill is-on">🛡 自动批准</button>
+                </div>
+                <div class="tool-right">
+                  <button type="button" class="model-chip">默认模型</button>
+                  <button type="button" class="icon-btn">🎤</button>
+                  <button type="button" class="send is-ready" data-send>↑</button>
+                </div>
+              </div>
+              <div class="undo" data-undo>已清空输入与 1 个附件<button type="button" data-undo-btn>撤销</button></div>
+            </div>
+          </div>
+        </div>
+      </figure>
+    </div>
+
+    <div class="notes">
+      <div class="card">
+        <h3>方案 C 交互规则</h3>
+        <ul>
+          <li>桌面端把「清除」放进左侧工具条（＋ 之后），带快捷键提示，空内容时隐藏。</li>
+          <li>移动端工具条已无空间，<b>退回方案 A 的输入框右上角 ×</b>——两端形态不一致。</li>
+          <li>同样 5 秒撤销；生成中隐藏。</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>优点 / 代价</h3>
+        <p><b class="good">优点</b>：桌面端不占输入区，文字按钮可发现性最好。</p>
+        <p><b class="bad">代价</b>：<b>两端形态不一致</b>，实现与文档要维护两套；移动端本质上还是方案 A，等于「A + 桌面额外多一个入口」。</p>
+        <table>
+          <tr><th>维度</th><th>评价</th></tr>
+          <tr><td>可发现性</td><td class="mid">桌面高 / 移动中</td></tr>
+          <tr><td>一致性</td><td class="bad">低（两端不同入口）</td></tr>
+          <tr><td>移动端适配</td><td class="mid">一般（退化回 A）</td></tr>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <div class="card" style="margin-top: 18px;">
+    <h3>三方案共有行为（无论选哪个都要实现）</h3>
+    <ul>
+      <li><b>清空范围</b>：文本 + 附件（图片 / 文件 / 知识库 chip / 技能挂载）+ 未完成的 <code>@</code> 提及与 <code>/</code> 命令浮层。</li>
+      <li><b>正在录音时</b>：先停止并丢弃这段录音（不转写、不上传），再清空。</li>
+      <li><b>清空后</b>：焦点回到输入框、placeholder 恢复、发送键回到不可用态；不发请求、不写历史。</li>
+      <li><b>撤销</b>：5 秒内可恢复「文本 + 附件」，撤销后再次清空会重新计时。</li>
+      <li><b>不该出现清空入口的时机</b>：生成中 / 上传中 / 交互锁（<code>isInteractionLocked</code>），避免误触把「停止生成」当清空。</li>
+      <li><b>空内容</b>：按钮隐藏（桌面与移动端一致），避免常驻灰叉。</li>
+      <li><b>上下文浮标</b>：不为了给 × 腾位置而隐藏（真实组件移动端也常驻）；× 与浮标同一行，输入框右侧动态留白同步加宽。</li>
+    </ul>
+  </div>
+
+  <div class="card" style="margin-top: 16px;">
+    <h3>快捷键候选与浏览器冲突</h3>
+    <table>
+      <tr><th>组合</th><th>冲突</th><th>结论</th></tr>
+      <tr><td><code>Ctrl / Cmd + Shift + K</code></td><td>Firefox 打开 Web 控制台</td><td class="bad">不采用</td></tr>
+      <tr><td><code>Cmd + Shift + Backspace</code></td><td>Mac Chrome 清除浏览数据</td><td class="bad">不采用</td></tr>
+      <tr><td><code>Ctrl / Cmd + Shift + X</code></td><td>未见常见冲突</td><td class="good">可选（原型已标注）</td></tr>
+      <tr><td><code>Esc</code></td><td>关闭浮层 / 取消录音已占用</td><td class="bad">不采用</td></tr>
+    </table>
+  </div>
+
+  <div class="verdict">
+    <b>推荐方案 A。</b>
+    理由：入口与「要清的内容」同一容器，桌面 / 移动端共用一个位置，只需按端调整触控尺寸；误触由 5 秒撤销兜底；
+    实现上就是在现有 <code>uploadedFiles</code> 与 <code>modelValue</code> 上做一次原子清空，不需要新交互模型。
+    方案 B 的误触风险在移动端不可接受，方案 C 会导致两端形态分叉。确认后我再改实现代码。
+  </div>
+
+</div>
+
+<script>
+  // ---- 方案切换 ----
+  const tabButtons = Array.from(document.querySelectorAll('.tabs button'));
+  const schemes = Array.from(document.querySelectorAll('.scheme'));
+  tabButtons.forEach((button) => {
+    button.addEventListener('click', () => {
+      tabButtons.forEach((item) => item.classList.toggle('is-active', item === button));
+      schemes.forEach((scheme) => {
+        scheme.classList.toggle('is-active', scheme.id === `scheme-${button.dataset.tab}`);
+      });
+    });
+  });
+
+  // ---- 每个输入框 demo：清空 + 撤销 ----
+  document.querySelectorAll('[data-demo]').forEach((root) => {
+    const textarea = root.querySelector('.ta');
+    const clearButton = root.querySelector('[data-clear-btn]');
+    const attachRow = root.querySelector('[data-attach-row]');
+    const undoBar = root.querySelector('[data-undo]');
+    const undoButton = root.querySelector('[data-undo-btn]');
+    const sendButton = root.querySelector('[data-send]');
+    let snapshot = null;
+    let timer = null;
+
+    const hasContent = () =>
+      (textarea?.value.trim().length || 0) > 0 ||
+      (attachRow ? attachRow.children.length > 0 : false);
+
+    const sync = () => {
+      if (clearButton) clearButton.classList.toggle('is-hidden', !hasContent());
+      if (sendButton) sendButton.classList.toggle('is-ready', hasContent());
+    };
+
+    const hideUndo = () => {
+      if (undoBar) undoBar.classList.remove('is-visible');
+      snapshot = null;
+      if (timer) { clearTimeout(timer); timer = null; }
+    };
+
+    clearButton?.addEventListener('click', () => {
+      if (!hasContent()) return;
+      const attachCount = attachRow ? attachRow.children.length : 0;
+      snapshot = {
+        text: textarea?.value || '',
+        attach: attachRow ? attachRow.innerHTML : '',
+      };
+      if (textarea) textarea.value = '';
+      if (attachRow) attachRow.innerHTML = '';
+      if (undoBar) {
+        const label = attachCount > 0
+          ? `已清空输入与 ${attachCount} 个附件`
+          : '已清空输入';
+        undoBar.firstChild.textContent = label;
+        undoBar.classList.add('is-visible');
+      }
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(hideUndo, 5000);
+      sync();
+      textarea?.focus();
+    });
+
+    undoButton?.addEventListener('click', () => {
+      if (!snapshot) return;
+      if (textarea) textarea.value = snapshot.text;
+      if (attachRow) attachRow.innerHTML = snapshot.attach;
+      hideUndo();
+      sync();
+      textarea?.focus();
+    });
+
+    // 只有输入框里真的出现 × 时才加宽右侧留白（对应实现里 textareaPaddingRightClass 需要多一档）
+    if (textarea && clearButton?.classList.contains('clear-x')) {
+      textarea.classList.add('has-clear');
+    }
+    textarea?.addEventListener('input', sync);
+    sync();
+  });
+</script>
+</body>
+</html>

@@ -27,6 +27,12 @@ import {
   skillScopeDisplayLabel,
   skillScopeShortTag,
 } from "@/utils/skillFlowBadges";
+import {
+  CLEAR_UNDO_MS,
+  buildClearUndoLabel,
+  countClearableAttachments,
+  shouldRestoreClearSnapshot,
+} from "@/utils/composerClear";
 import { DATASET_PORTAL_SYSTEM_COMMAND_ID, KNOWLEDGE_PORTAL_SYSTEM_COMMAND_ID } from "@/constants/datasetPortalCommand";
 import { getTemperatureGuidance } from "@/utils/temperatureGuidance";
 import { useVoiceRecorder } from "@/composables/chat/useVoiceRecorder";
@@ -222,14 +228,6 @@ const props = withDefaults(defineProps<{
   allowedKnowledgeBaseIds: null,
   sandboxWarmHintTitle: "沙箱已预热就绪",
   sandboxWarmHintSubtitle: "点这里查看运行状态",
-});
-
-const textareaPaddingRightClass = computed(() => {
-  const hasContext = Boolean(props.contextUsage && props.contextUsage.physical_window);
-  const hasGrounding = Boolean(props.enableGrounding);
-  if (hasContext && hasGrounding) return "pr-48";
-  if (hasContext || hasGrounding) return "pr-28";
-  return "";
 });
 
 const isInteractionLocked = computed(() => props.isProcessing || props.isSubmitting === true);
@@ -949,6 +947,9 @@ const handleInput = (e: Event) => {
   const target = e.target as HTMLTextAreaElement;
   const val = target.value;
   emit('update:modelValue', val);
+  // 重新开始打字就放弃这次撤销：撤销条继续挂着，既挡住输入框上方，
+  // 也让「撤销」变成可能覆盖新内容的陷阱（undo 里还有一层守卫）。
+  if (showClearUndo.value) hideClearUndo();
   if (props.activeLtmPreference && val) {
     emit('dismiss-ltm');
   }
@@ -986,6 +987,14 @@ const handleInput = (e: Event) => {
 const handleKeydown = (e: KeyboardEvent) => {
   if (isInteractionLocked.value) return;
   if (e.isComposing || isComposing.value) return;
+  // 一键清空：Ctrl / Cmd + Shift + X（排除 Alt/Option 组合，避免撞系统或输入法四键）。
+  // 不用 Ctrl+Shift+K（Firefox 打开 Web 控制台），也不用 Cmd+Shift+Backspace
+  //（Mac Chrome 的「清除浏览数据」），这两个组合会直接毁掉用户的现场。
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.key === "X" || e.key === "x")) {
+    e.preventDefault();
+    clearComposerContent();
+    return;
+  }
   if (showMentionList.value && mentionListRef.value && mentionListRef.value.handleKeydown(e)) return;
   if (showCommandMenu.value) {
     if (e.key === "ArrowUp") { e.preventDefault(); activeCommandIndex.value = (activeCommandIndex.value - 1 + filteredCommands.value.length) % filteredCommands.value.length; return; }
@@ -2666,6 +2675,9 @@ watch(() => props.agentId, () => {
   // 上一个智能体选的出图参数不该带过来：新智能体可能根本没勾 generate_image，
   // 那些标签发出去只会变成一句没人理会的「本次出图要求」。
   resetImageParams();
+  // 清空撤销快照里带着上一个智能体的改图/出图参数，切专家后必须作废，
+  // 否则 5 秒内点撤销会把旧专家的出图参数带到新专家上。
+  hideClearUndo();
 });
 
 const showDataKnowledgeCascade = ref(false);
@@ -2695,6 +2707,59 @@ const updateExpertMenuPosition = () => {
 const isUploading = ref(false);
 /** 最近一次上传失败的原因（人话），供改图页就地展示，不只靠一闪而过的 toast。 */
 const lastUploadError = ref("");
+
+/**
+ * 输入框右上角的清空入口是否出现。
+ *
+ * 生成中 / 上传中一律不出现：生成时输入区整体被锁，上传中清空会让上传完成回调
+ * 把附件重新 push 回来（等于没清），两者都是「清空必然不完整」的时机。
+ * 附件计数统一排除 `knowledge_settings`（设置项不算附件），与附件预览条/撤销文案口径一致。
+ */
+const showComposerClear = computed(() => Boolean(
+  !isInteractionLocked.value
+  && !isUploading.value
+  // 用 length 而不是 trim：纯空格也算「有内容」，否则会出现「快捷键能清、按钮不出现」的错位
+  && (props.modelValue.length > 0 || countClearableAttachments(uploadedFiles.value) > 0),
+));
+
+const activeComposerPillCount = computed(() => (
+  (props.contextUsage && props.contextUsage.physical_window ? 1 : 0)
+  + (props.enableGrounding ? 1 : 0)
+));
+
+/**
+ * 移动端（< sm）同时有「反幻觉 + 上下文用量」两个浮标时，右留白会达到 192–240px，
+ * 在 375px 手机上会把整个多行输入框压成 5 个字的窄竖条。此时移动端把浮标组抬到
+ * 输入框内部顶行（流内右对齐），只在桌面端（sm:）维持右上角叠加 + padding-right。
+ * 生成中 textarea 隐藏且顶部有跳动指示器，回落到右上角叠加避免重叠。
+ */
+const stackComposerPillsAboveInput = computed(
+  () => !isInteractionLocked.value && activeComposerPillCount.value >= 2,
+);
+
+/**
+ * 输入框右侧留白：反幻觉浮标、上下文用量浮标、清空按钮三样都要让位。
+ *
+ * Tailwind 只认完整类名，所以按「有哪几项」枚举，不拼字符串。
+ * 双浮标在移动端会退到顶部独立行，所以只给桌面端（sm:）加 pr-48 / pr-60，
+ * 避免 375px 手机上被 240px 右留白压成窄竖条。
+ */
+const textareaPaddingRightClass = computed(() => {
+  const pillCount = activeComposerPillCount.value;
+  const hasClear = showComposerClear.value;
+  if (hasClear) {
+    // 浮标宽度随 token 位数变化（「590k / 1024k」比「0 / 1024k」宽一截），
+    // 所以带 × 时不能按浮标最小宽度贴着算，要留出余量。
+    if (pillCount === 2) return "sm:pr-60";
+    if (pillCount === 1) return "pr-36";
+    // 只有 ×：移动端按钮 32px、桌面 22px
+    return "pr-14 sm:pr-12";
+  }
+  if (pillCount === 2) return "sm:pr-48";
+  if (pillCount === 1) return "pr-28";
+  return "";
+});
+
 const fileInputRef = ref<HTMLInputElement | null>(null);
 
 const attachedSkillIds = computed(() =>
@@ -3059,6 +3124,8 @@ const uploadSingleFile = async (file: File): Promise<boolean> => {
   }
 
   isUploading.value = true;
+  // 新附件开始上传即进入新输入流程：撤销旧快照会与即将返回的新附件混杂
+  hideClearUndo();
   const formData = new FormData();
   formData.append("file", file);
 
@@ -3138,6 +3205,8 @@ const addBase64Image = async (dataUrl: string, filename = 'crop_image.png') => {
 const insertTranscribedText = (text: string) => {
   const cleanText = String(text || "").trim();
   if (!cleanText) return;
+  // 转写结果会写回输入框：此时再保留「撤销清空」等于让用户把刚转好的话盖掉
+  hideClearUndo();
   const current = props.modelValue || "";
   const el = inputRef.value;
   const rawStart = el && typeof el.selectionStart === "number" ? el.selectionStart : current.length;
@@ -3203,6 +3272,7 @@ watch(
 );
 
 const handleStartVoiceRecording = () => {
+  hideClearUndo();
   showPlusMenu.value = false;
   showModelDropdown.value = false;
   showExpertSelector.value = false;
@@ -3211,7 +3281,171 @@ const handleStartVoiceRecording = () => {
   void startVoiceRecording();
 };
 
+/**
+ * 清空快照要连「隐式内容」一起存。
+ *
+ * 正文变空会触发 modelValue 的 watch（那是为「发送后重置」写的），它会顺手清掉
+ * 改图标记与尺寸/风格/张数；所以撤销只回填正文与附件是不够的，用户会觉得
+ * 「撤回来了，但参数全丢了」。
+ */
+const clearSnapshot = ref<{
+  text: string;
+  files: any[];
+  imageEditMode: boolean;
+  imageEditHasReference: boolean;
+  imageParamStyle: string;
+  imageParamSize: string;
+  imageParamCount: number;
+} | null>(null);
+const showClearUndo = ref(false);
+let clearUndoTimer: ReturnType<typeof setTimeout> | null = null;
+
+const clearUndoLabel = computed(() => {
+  // knowledge_settings 是设置项，不该被说成「附件」
+  return buildClearUndoLabel(clearSnapshot.value?.files);
+});
+
+const hideClearUndo = () => {
+  showClearUndo.value = false;
+  clearSnapshot.value = null;
+  if (clearUndoTimer) {
+    clearTimeout(clearUndoTimer);
+    clearUndoTimer = null;
+  }
+};
+
+/**
+ * 一键清空正文与附件（含知识库 chip、技能挂载）。
+ *
+ * 只改前端状态：不发请求、不写历史，撤销就是把快照原样放回去。
+ */
+const clearComposerContent = () => {
+  if (isInteractionLocked.value) return;
+  if (isUploading.value) {
+    // 按钮在上传中已经隐藏，走到这里通常是通过快捷键：静默忽略会让人以为快捷键失效
+    showToast("附件还在上传，完成后再清空", "warning");
+    return;
+  }
+  const text = props.modelValue;
+  // 排除不可见的 knowledge_settings 设置项，保持清空范围与显隐/文案口径一致
+  const files = uploadedFiles.value.filter((f) => f?.type !== "knowledge_settings");
+  if (!text.length && files.length === 0) return;
+  // 录音中先取消：否则清空后音轨还在跑，停止时会把这轮录音写回输入框
+  if (isVoiceRecording.value || isVoiceTranscribing.value) cancelVoiceRecording();
+  clearSnapshot.value = {
+    text,
+    files,
+    imageEditMode: imageEditMode.value,
+    imageEditHasReference: imageEditHasReference.value,
+    imageParamStyle: imageParamStyle.value,
+    imageParamSize: imageParamSize.value,
+    imageParamCount: imageParamCount.value,
+  };
+  emit("update:modelValue", "");
+  uploadedFiles.value = uploadedFiles.value.filter((f) => f?.type === "knowledge_settings");
+  // 改图模式依赖「输入里有哪张图」，图都被清掉后模式必须一起退，否则会留一个空壳标记
+  if (imageEditMode.value) exitImageEditMode();
+  // 尺寸/风格/张数属于「这一轮的准备」，清空就该一起清；快照已保存，撤销能原样回来
+  resetImageParams();
+  showMentionList.value = false;
+  showCommandMenu.value = false;
+  showClearUndo.value = true;
+  if (clearUndoTimer) clearTimeout(clearUndoTimer);
+  clearUndoTimer = setTimeout(hideClearUndo, CLEAR_UNDO_MS);
+  nextTick(() => inputRef.value?.focus());
+};
+
+const undoClearComposer = () => {
+  const snapshot = clearSnapshot.value;
+  if (!snapshot) return;
+  const busyWriting = Boolean(
+    isUploading.value || isVoiceRecording.value || isVoiceTranscribing.value,
+  );
+  // 清空之后用户可能已经重新打字、重新挂了附件，或正在上传新文件/语音录音：
+  // 此时撤销会覆盖新内容或造成新旧附件混杂，直接放弃这次撤销。
+  if (
+    !shouldRestoreClearSnapshot(
+      props.modelValue,
+      countClearableAttachments(uploadedFiles.value),
+      busyWriting,
+    )
+  ) {
+    showToast(
+      busyWriting ? "正在上传或语音输入，已取消撤销" : "输入框已有新内容，撤销没有覆盖它",
+      "warning",
+    );
+    hideClearUndo();
+    return;
+  }
+  emit("update:modelValue", snapshot.text);
+  uploadedFiles.value = [
+    ...uploadedFiles.value.filter((f) => f?.type === "knowledge_settings"),
+    ...snapshot.files,
+  ];
+  imageEditMode.value = snapshot.imageEditMode;
+  imageEditHasReference.value = snapshot.imageEditHasReference;
+  imageParamStyle.value = snapshot.imageParamStyle;
+  imageParamSize.value = snapshot.imageParamSize;
+  imageParamCount.value = snapshot.imageParamCount;
+  hideClearUndo();
+  nextTick(() => {
+    const el = inputRef.value;
+    if (!el) return;
+    el.focus();
+    // 清空时 modelValue watch 已把高度缩回 auto；撤销多行文本后必须重算高度，否则会塌成单行
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 120) + "px";
+    const end = el.value.length;
+    if (typeof el.setSelectionRange === "function") {
+      el.setSelectionRange(end, end);
+    }
+  });
+};
+
+// 清空后 5 秒内，用户通过任意非打字路径（点推荐问题/快捷指令、从 + 挂载技能/知识库/数据集、
+// 重选出图参数/改图、拖拽上传、启动录音）开始新输入时，立即收起撤销条。
+// uploading / recording / transcribing 必须用「false → true」边沿触发：
+// 录音中点清空时 cancelVoiceRecording() 调 mediaRecorder.stop() 是异步的，
+// 紧随其后的 modelValue 变空 flush 时 isVoiceRecording 仍为 true，电平判断会 0ms 秒杀撤销条。
+watch(
+  [
+    () => props.modelValue,
+    () => countClearableAttachments(uploadedFiles.value),
+    isUploading,
+    isVoiceRecording,
+    isVoiceTranscribing,
+    imageEditMode,
+    () => imageParamChips.value.length,
+  ],
+  (
+    [text, fileCount, uploading, recording, transcribing, editMode, paramCount],
+    [prevText, prevFileCount, prevUploading, prevRecording, prevTranscribing, prevEditMode, prevParamCount],
+  ) => {
+    if (!showClearUndo.value) return;
+    const startedBusy =
+      (!prevUploading && uploading)
+      || (!prevRecording && recording)
+      || (!prevTranscribing && transcribing);
+    const addedDraft =
+      (text.length > 0 && text !== prevText)
+      || (fileCount > 0 && fileCount > prevFileCount)
+      || (!prevEditMode && editMode)
+      || (paramCount > 0 && paramCount > prevParamCount);
+    if (startedBusy || addedDraft) {
+      hideClearUndo();
+    }
+  },
+);
+
+onUnmounted(() => {
+  hideClearUndo();
+});
+
 watch(isInteractionLocked, (locked) => {
+  if (locked) {
+    // 任意宿主进入发送/生成态后彻底作废清空快照，避免快速回复结束后旧撤销条重新闪出
+    hideClearUndo();
+  }
   if (locked && (isVoiceRecording.value || isVoiceTranscribing.value)) {
     cancelVoiceRecording();
   }
@@ -3226,6 +3460,8 @@ defineExpose({
   uploadedFiles,
   uploadSingleFile,
   addBase64Image,
+  // 会话切换/换身份/发送成功时由父组件调用：快照属于「这一次输入」，不能跨会话复用
+  discardClearUndo: hideClearUndo,
   focus,
   openCommandDrawer,
   closeCommandDrawer,
@@ -3439,6 +3675,24 @@ defineExpose({
                 ? 'border-gray-300 dark:border-gray-600'
                 : 'border-gray-200 dark:border-gray-700 focus-within:border-gray-400 focus-within:ring-2 focus-within:ring-gray-900/5 dark:focus-within:border-gray-500 dark:focus-within:ring-gray-100/10'"
         >
+            <!-- 清空后的 5 秒撤销入口：文本与附件一起恢复，避免误清后只能重打 -->
+            <div
+              v-if="showClearUndo && !isInteractionLocked && !isUploading && !isVoiceRecording && !isVoiceTranscribing"
+              data-testid="composer-clear-undo"
+              role="status"
+              aria-live="polite"
+              class="absolute bottom-full left-2 z-40 mb-2 flex items-center gap-3 rounded-xl bg-gray-900/95 px-3 py-2 text-xs text-white shadow-lg backdrop-blur dark:bg-gray-700/95"
+            >
+              <span>{{ clearUndoLabel }}</span>
+              <button
+                type="button"
+                data-testid="composer-clear-undo-btn"
+                class="rounded-md bg-white/15 px-2 py-1 font-semibold text-white transition-colors hover:bg-white/25"
+                @click.stop="undoClearComposer"
+              >
+                撤销
+              </button>
+            </div>
             <!-- 三点跳动 Loading 指示器 + 生成中跑道动画 -->
             <div v-if="isInteractionLocked" class="absolute top-3 left-3 right-3 pointer-events-none z-20">
                 <div class="flex items-center space-x-1.5">
@@ -3539,7 +3793,30 @@ defineExpose({
             ]" :placeholder="inputPlaceholder"></textarea>
 
             <!-- 输入框内部右上角状态浮标组 (反幻觉浮标 + 上下文用量胶囊，完全对齐且低饱和淡雅配色) -->
-            <div data-tour="composer-pills" class="absolute right-2 top-2 z-30 flex items-center gap-1.5 pointer-events-auto">
+            <!-- 移动端双浮标时自动升到输入区流内顶行，桌面端保持右上角叠加 -->
+            <div
+              data-tour="composer-pills"
+              class="z-30 flex items-center gap-1.5 pointer-events-auto"
+              :class="stackComposerPillsAboveInput
+                ? 'order-first relative mb-1.5 w-full justify-end sm:order-none sm:absolute sm:right-2 sm:top-2 sm:mb-0 sm:w-auto'
+                : 'absolute right-2 top-2'"
+            >
+              <!-- 一键清空：热区 32px（移动端好点），视觉只占 22px，与浮标同高 -->
+              <button
+                v-if="showComposerClear"
+                type="button"
+                data-testid="composer-clear-btn"
+                class="group flex h-8 w-8 -my-1 shrink-0 items-center justify-center rounded-full focus:outline-none focus:ring-2 focus:ring-primary/20 sm:my-0 sm:h-[22px] sm:w-[22px]"
+                title="清空输入与附件（Ctrl / Cmd + Shift + X），5 秒内可撤销"
+                aria-label="清空输入与附件"
+                @click.stop="clearComposerContent"
+              >
+                <span class="flex h-[22px] w-[22px] items-center justify-center rounded-full border border-gray-200 bg-gray-50 text-gray-500 transition-colors group-hover:border-red-200 group-hover:bg-red-50 group-hover:text-red-500 group-active:border-red-300 group-active:bg-red-100 group-active:text-red-600 dark:border-gray-600 dark:bg-gray-700/70 dark:text-gray-300 dark:group-hover:border-red-700 dark:group-hover:bg-red-900/40 dark:group-hover:text-red-300">
+                  <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true">
+                    <path stroke-linecap="round" d="M6 6l12 12M18 6L6 18" />
+                  </svg>
+                </span>
+              </button>
               <!-- 反幻觉校验浮标 (开启时呈现，极淡灰底+微绿点缀) -->
               <div
                 v-if="enableGrounding"

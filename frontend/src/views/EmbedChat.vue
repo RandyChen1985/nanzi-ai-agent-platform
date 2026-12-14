@@ -7998,6 +7998,9 @@ let welcomeMessageFromHost = "";
  * 新会话上，导致切页面回来时仍在跑的那一轮再也锁不住输入框。
  */
 const resetConversationScopedState = () => {
+  // 清空撤销快照是「上一次输入」的局部状态：切会话/换身份/新会话后必须作废，
+  // 否则在空输入框里点「撤销」会把上一个会话（甚至上一位用户）的正文搬过来。
+  chatInputRef.value?.discardClearUndo?.();
   // 先停本地在途读数：服务端 producer 不受影响，切回时靠续显补齐。不 abort 的话，全局单例
   // abortController 会在别的会话里被「停止」按钮误用，abort 掉上一个会话的流。
   if (abortController) {
@@ -9081,6 +9084,8 @@ const handleHistoryClick = async (item: any) => {
     }
 
     if (!item.conversation_id) {
+        // 直接把上次提问填回输入框：这时再留着旧的「撤销清空」会互相覆盖
+        chatInputRef.value?.discardClearUndo?.();
         if (item.query) userInput.value = item.query;
         return;
     }
@@ -14447,6 +14452,7 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
 
   if (files.length === 0 && tryLocalChartOptionPatch(content)) {
     userInput.value = "";
+    chatInputRef.value?.discardClearUndo?.();
     showCommandMenu.value = false;
     nextTick(() => scrollToBottom(true));
     return;
@@ -14461,10 +14467,13 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
 
   if (await handleSystemCommand(content)) {
     userInput.value = "";
+    chatInputRef.value?.discardClearUndo?.();
     showCommandMenu.value = false;
     return;
   }
   userInput.value = "";
+  // 已经发送出去的内容不该还能「撤销回输入框」，否则很容易二次发送
+  chatInputRef.value?.discardClearUndo?.();
   showCommandMenu.value = false;
 
   // 1. User Message（content 含 --- 分隔的隐式系统指令，气泡内分区展示）
