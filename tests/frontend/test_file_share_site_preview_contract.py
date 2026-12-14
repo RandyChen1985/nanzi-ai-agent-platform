@@ -36,6 +36,8 @@ def test_shared_page_uses_site_entry_for_html():
     assert "kind.value === 'html'" in page.split("const usesSitePreview")[1]
     # 加密分享的资源请求带不上令牌（相对引用会丢 query）→ 仍走 /raw
     assert "access_mode !== 'secret'" in page
+    # 根目录 HTML 由后端下发 site_preview_enabled=false → 前端自动回退 /raw 单文件模式
+    assert "site_preview_enabled !== false" in page
     assert "sharedFileRawUrl(" in page
 
 
@@ -72,8 +74,10 @@ def test_site_asset_path_rejects_any_symlink_and_non_assets():
 
 
 def test_share_dialog_discloses_directory_assets_for_html():
-    """分享 HTML 时同目录资源会一并公开：弹窗必须显式披露，否则用户以为只分享了一个文件。"""
+    """分享 HTML 时按是否位于工作区根目录分两态披露，防止误以为根目录也会公开整站。"""
     dialog = _source("frontend/src/components/ShareFileDialog.vue")
 
     assert "const isHtmlFile = computed(" in dialog
-    assert "同目录下的 css / js / json / 图片等静态资源也会对访客公开" in dialog
+    assert "const isWorkspaceRootFile = computed(" in dialog
+    assert "同目录（含子目录）下的 css / js / json / 图片 / 其它 html 等静态资源也会对访客公开" in dialog
+    assert "当前 HTML 位于工作区根目录，出于安全限制仅支持单文件预览" in dialog

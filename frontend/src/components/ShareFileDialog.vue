@@ -130,13 +130,17 @@
                 <span class="max-w-[300px] truncate font-semibold text-gray-700">{{ fileName }}</span>
                 <span v-if="fileSizeLabel">· {{ fileSizeLabel }}</span>
               </p>
-              <!-- 披露义务：分享 HTML 时访客拿到的是「站点入口」，同目录（含子目录）的
-                   css / js / json / 其它 html 会一并可读，不写这行用户会以为只公开一个文件。 -->
               <p
-                v-if="isHtmlFile"
+                v-if="isHtmlFile && !isWorkspaceRootFile"
                 class="mt-1 rounded-md bg-amber-50 px-2 py-1 text-[10.5px] font-semibold leading-relaxed text-amber-700"
               >
-                HTML 页面：分享后同目录下的 css / js / json / 图片等静态资源也会对访客公开
+                HTML 页面：公开分享会同时公开同目录（含子目录）下的 css / js / json / 图片 / 其它 html 等静态资源，密码分享仅单文件预览
+              </p>
+              <p
+                v-else-if="isHtmlFile && isWorkspaceRootFile"
+                class="mt-1 rounded-md bg-slate-100 px-2 py-1 text-[10.5px] font-medium leading-relaxed text-slate-600"
+              >
+                当前 HTML 位于工作区根目录，出于安全限制仅支持单文件预览（不会公开同目录其他文件）；如需整站资源预览请移入子目录后再分享
               </p>
             </div>
             <button class="ml-auto text-gray-400 hover:text-gray-600" aria-label="关闭" @click="close">
@@ -469,13 +473,23 @@
                 <span class="max-w-[300px] truncate font-semibold text-gray-700">{{ fileName }}</span>
                 <span v-if="fileSizeLabel">· {{ fileSizeLabel }}</span>
               </p>
-              <!-- 披露义务：分享 HTML 时访客拿到的是「站点入口」，同目录（含子目录）的
-                   css / js / json / 其它 html 会一并可读，不写这行用户会以为只公开一个文件。 -->
               <p
-                v-if="isHtmlFile"
+                v-if="isHtmlFile && !isWorkspaceRootFile && accessMode === 'public'"
                 class="mt-1 rounded-md bg-amber-50 px-2 py-1 text-[10.5px] font-semibold leading-relaxed text-amber-700"
               >
-                HTML 页面：分享后同目录下的 css / js / json / 图片等静态资源也会对访客公开
+                HTML 页面：分享后同目录（含子目录）下的 css / js / json / 图片 / 其它 html 等静态资源也会对访客公开
+              </p>
+              <p
+                v-else-if="isHtmlFile && !isWorkspaceRootFile && accessMode === 'secret'"
+                class="mt-1 rounded-md bg-slate-100 px-2 py-1 text-[10.5px] font-medium leading-relaxed text-slate-600"
+              >
+                密码分享仅支持单文件预览（不会公开同目录其他文件）；如需整站资源预览请切换为公开链接
+              </p>
+              <p
+                v-else-if="isHtmlFile && isWorkspaceRootFile"
+                class="mt-1 rounded-md bg-slate-100 px-2 py-1 text-[10.5px] font-medium leading-relaxed text-slate-600"
+              >
+                当前 HTML 位于工作区根目录，出于安全限制仅支持单文件预览（不会公开同目录其他文件）；如需整站资源预览请移入子目录后再分享
               </p>
             </div>
             <button
@@ -1139,6 +1153,13 @@ const fileSizeLabel = computed(() => {
 
 /** 分享 HTML 会连带公开同目录静态资源（与后端 `resolve_site_asset_path` 的白名单口径一致）。 */
 const isHtmlFile = computed(() => /\.html?$/i.test(String(props.fileName || '')))
+/** 文件是否直接放在工作区根目录（无上级子目录）；后端出于安全边界仅允许子目录 HTML 开启 `/site/` 整站预览。 */
+const isWorkspaceRootFile = computed(() => {
+  const normalized = relPath.value
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/^(?:\.\/)+/, '')
+  return Boolean(normalized) && !normalized.includes('/')
+})
 
 /** 隐藏了几项（5 个 hide_* + 不可下载 + 顶栏收起），用于「纯净页」徽标的 title。 */
 const hiddenInfoCount = computed(

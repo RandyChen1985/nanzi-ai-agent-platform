@@ -148,6 +148,8 @@ export interface FileShareMeta {
    * 两边各写一套「哪些算文本」，迟早出现「列表说能看、打开变下载」。
    */
   preview_kind: FilePreviewKind;
+  /** 是否允许开启 `/site/` 整站同目录资源预览（仅非工作区根目录 + 非加密 + HTML 为 true）。 */
+  site_preview_enabled?: boolean;
   /** 请求带有效登录态且为分享人本人时为 true，前端据此跳过密码卡片。 */
   is_owner?: boolean;
 }

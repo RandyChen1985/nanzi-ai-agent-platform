@@ -292,8 +292,8 @@ async def preview_shared_site_asset(
             rel_path=rel_path,
             token=token or request.headers.get("x-share-token"),
             viewer_user_id=await _optional_viewer_user_id(request, db),
-            # 只有「打开页面」算一次浏览：资源请求几十个，HEAD 探测也不算
-            count=(not is_head and not rel_path),
+            # 是否为入口页由 service 基于规范化真实路径判定（防止 /site/./ 绕过浏览计数）
+            count=not is_head,
         )
     except share_service.FileShareNotFoundError as exc:
         raise HTTPException(status_code=404, detail=GONE_DETAIL, headers=NOINDEX_HEADERS) from exc
@@ -304,16 +304,23 @@ async def preview_shared_site_asset(
         raise HTTPException(status_code=404, detail=GONE_DETAIL, headers=NOINDEX_HEADERS) from exc
 
     file_name = os.path.basename(abs_path)
+    is_entry_req = bool(meta.get("_is_entry"))
     # 入口用与 /raw 同一套 MIME 口径（meta 里的 mime/file_ext）：`preview_kind` 就是按它算的，
     # 若这里只查静态表，部署环境的 mime.types 认得、而静态表没收录的扩展名（如 `.shtml`）
     # 会从「渲染」退化成「下载」。资源则按静态表白名单给类型。
     base_media_type = (
-        _transport_media_type(meta) if not rel_path else static_serve_mime_type(file_name)
+        _transport_media_type(meta) if is_entry_req else static_serve_mime_type(file_name)
     )
     # **先打开再核对**：避免「realpath 判定」与「按路径 open」之间的软链替换窗口。
     # 之后只从这个 fd 读，编码探测也用同一个 fd（不再按路径 open 一次）。
     fd, file_stat = open_verified_file(abs_path, [asset_root])
     try:
+        if not is_entry_req and file_stat.st_size > share_service.MAX_SITE_ASSET_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="静态资源体积超出在线预览上限",
+                headers=NOINDEX_HEADERS,
+            )
         media_type = await run_in_threadpool(with_charset_fd, base_media_type, fd)
     except BaseException:
         os.close(fd)

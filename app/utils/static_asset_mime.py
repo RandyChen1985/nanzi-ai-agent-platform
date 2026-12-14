@@ -109,6 +109,13 @@ SANDBOXED_DOCUMENT_TYPES = (
 )
 
 
+#: 画布预览识别 MIME 但面向匿名访客 `/site/` 刻意不放行的数据/日志类扩展名。
+#:
+#: `.csv` / `.txt` / `.xml` 是工作区里高频出现的业务导出与日志文件，并非前端站点必须的
+#: 静态资源；从 `/site/` 白名单收窄掉，降低子目录内业务数据被顺带公开的面。
+SHARE_SITE_EXCLUDED_EXTENSIONS = frozenset({".csv", ".txt", ".xml"})
+
+
 def serve_mime_type(filename: str) -> str:
     """按扩展名给静态资源 MIME；未命中回 `application/octet-stream`（= 不在白名单）。"""
     suffix = os.path.splitext(str(filename or ""))[1].lower()
@@ -116,13 +123,16 @@ def serve_mime_type(filename: str) -> str:
 
 
 def is_static_asset_name(filename: str) -> bool:
-    """是否是可以按「站点资源」下发的文件。
+    """是否是可以按「分享站点资源」下发的文件。
 
-    额外排掉点文件：`.env` / `.gitignore` 这类本来就不在 MIME 表里，但
-    `.secret.css` 这种「点文件 + 资源扩展名」会被表命中，必须在名字层再挡一次。
+    额外排掉点文件与非前端数据/日志类扩展名（`.csv` / `.txt` / `.xml`）：
+    `.secret.css` 这种「点文件 + 资源扩展名」会在名字层被挡下。
     """
     basename = os.path.basename(str(filename or ""))
     if not basename or basename.startswith("."):
+        return False
+    suffix = os.path.splitext(basename)[1].lower()
+    if suffix in SHARE_SITE_EXCLUDED_EXTENSIONS:
         return False
     return serve_mime_type(basename) != "application/octet-stream"
 
