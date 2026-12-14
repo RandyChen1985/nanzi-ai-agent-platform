@@ -60,6 +60,15 @@ def test_plugin_management_view_has_tabs_and_api():
     assert 'size="max-w-2xl"' in view
     assert "更新本条" in view
     assert "暂无能力，点击「添加能力」写入" in view
+    # 能力/开放权限表：固定列宽保住「模块/名称/方法」，长路径折行；深色对比度
+    assert 'data-cap-table' in view
+    assert 'data-perm-table' in view
+    cap_table = view.split('data-cap-table', 1)[1].split("</div>", 1)[0]
+    assert "table-fixed" in cap_table
+    assert "whitespace-nowrap" in cap_table
+    assert "break-all" in cap_table
+    assert "dark:text-slate-100" in cap_table
+    assert "min-w-[52rem]" in cap_table
     api = (ROOT / "frontend/src/api/plugins.ts").read_text(encoding="utf-8")
     assert "/api/portal/plugins" in api
     assert "/probe" in api

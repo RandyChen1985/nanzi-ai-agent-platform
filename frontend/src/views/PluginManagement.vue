@@ -658,21 +658,24 @@ onMounted(async () => {
             </div>
           </div>
 
-          <div class="overflow-hidden rounded-xl border border-slate-200">
-            <table class="min-w-full text-left text-sm">
-              <thead class="bg-slate-50 text-slate-500">
+          <div
+            class="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"
+            data-cap-table
+          >
+            <table class="w-full min-w-[52rem] table-fixed text-left text-sm">
+              <thead class="bg-slate-50 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                 <tr>
-                  <th class="px-3 py-2 font-medium">模块</th>
-                  <th class="px-3 py-2 font-medium">名称</th>
-                  <th class="px-3 py-2 font-medium">方法</th>
+                  <th class="w-24 px-3 py-2 font-medium">模块</th>
+                  <th class="w-36 px-3 py-2 font-medium">名称</th>
+                  <th class="w-20 px-3 py-2 font-medium">方法</th>
                   <th class="px-3 py-2 font-medium">路径</th>
-                  <th v-if="canEdit" class="px-3 py-2 font-medium">操作</th>
+                  <th v-if="canEdit" class="w-24 px-3 py-2 font-medium">操作</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody class="text-slate-800 dark:text-slate-100">
                 <tr v-if="!capDraft.length">
                   <td
-                    class="px-3 py-8 text-center text-slate-400"
+                    class="px-3 py-8 text-center text-slate-400 dark:text-slate-500"
                     :colspan="canEdit ? 5 : 4"
                   >
                     暂无能力，点击「添加能力」写入
@@ -681,24 +684,27 @@ onMounted(async () => {
                 <tr
                   v-for="(cap, idx) in capDraft"
                   :key="`cap-${idx}`"
-                  class="border-t border-slate-100"
-                  :class="editingCapIndex === idx && capEditorOpen ? 'bg-sky-50' : ''"
+                  class="border-t border-slate-100 dark:border-slate-700"
+                  :class="editingCapIndex === idx && capEditorOpen ? 'bg-sky-50 dark:bg-sky-950/40' : ''"
                 >
-                  <td class="px-3 py-2">{{ cap.module }}</td>
-                  <td class="px-3 py-2">{{ cap.name }}</td>
-                  <td class="px-3 py-2">{{ cap.method }}</td>
-                  <td class="px-3 py-2 font-mono text-xs text-slate-600">{{ cap.path }}</td>
+                  <td class="px-3 py-2 whitespace-nowrap">{{ cap.module }}</td>
+                  <td class="px-3 py-2 whitespace-nowrap">{{ cap.name }}</td>
+                  <td class="px-3 py-2 whitespace-nowrap font-medium">{{ cap.method }}</td>
+                  <td
+                    class="px-3 py-2 font-mono text-xs break-all text-slate-600 dark:text-slate-300"
+                    :title="cap.path"
+                  >{{ cap.path }}</td>
                   <td v-if="canEdit" class="px-3 py-2 whitespace-nowrap">
                     <button
                       type="button"
-                      class="mr-2 text-sky-700 hover:underline"
+                      class="mr-2 text-sky-700 hover:underline dark:text-sky-400"
                       @click="startEditCapability(idx)"
                     >
                       编辑
                     </button>
                     <button
                       type="button"
-                      class="text-rose-600 hover:underline"
+                      class="text-rose-600 hover:underline dark:text-rose-400"
                       @click="removeCapability(idx)"
                     >
                       删除
@@ -754,21 +760,24 @@ onMounted(async () => {
             </div>
           </div>
 
-          <div class="overflow-hidden rounded-xl border border-slate-200">
-            <table class="min-w-full text-left text-sm">
-              <thead class="bg-slate-50 text-slate-500">
+          <div
+            class="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"
+            data-perm-table
+          >
+            <table class="w-full min-w-[52rem] table-fixed text-left text-sm">
+              <thead class="bg-slate-50 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                 <tr>
-                  <th class="px-3 py-2 font-medium">模块</th>
-                  <th class="px-3 py-2 font-medium">名称</th>
-                  <th class="px-3 py-2 font-medium">方法</th>
+                  <th class="w-24 px-3 py-2 font-medium">模块</th>
+                  <th class="w-36 px-3 py-2 font-medium">名称</th>
+                  <th class="w-20 px-3 py-2 font-medium">方法</th>
                   <th class="px-3 py-2 font-medium">路径</th>
-                  <th v-if="canEdit" class="px-3 py-2 font-medium">操作</th>
+                  <th v-if="canEdit" class="w-24 px-3 py-2 font-medium">操作</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody class="text-slate-800 dark:text-slate-100">
                 <tr v-if="!permDraft.length">
                   <td
-                    class="px-3 py-8 text-center text-slate-400"
+                    class="px-3 py-8 text-center text-slate-400 dark:text-slate-500"
                     :colspan="canEdit ? 5 : 4"
                   >
                     暂无开放权限，点击「添加开放权限」写入
@@ -777,24 +786,27 @@ onMounted(async () => {
                 <tr
                   v-for="(perm, idx) in permDraft"
                   :key="`perm-${idx}`"
-                  class="border-t border-slate-100"
-                  :class="editingPermIndex === idx && permEditorOpen ? 'bg-sky-50' : ''"
+                  class="border-t border-slate-100 dark:border-slate-700"
+                  :class="editingPermIndex === idx && permEditorOpen ? 'bg-sky-50 dark:bg-sky-950/40' : ''"
                 >
-                  <td class="px-3 py-2">{{ perm.module }}</td>
-                  <td class="px-3 py-2">{{ perm.name }}</td>
-                  <td class="px-3 py-2">{{ perm.method }}</td>
-                  <td class="px-3 py-2 font-mono text-xs text-slate-600">{{ perm.path }}</td>
+                  <td class="px-3 py-2 whitespace-nowrap">{{ perm.module }}</td>
+                  <td class="px-3 py-2 whitespace-nowrap">{{ perm.name }}</td>
+                  <td class="px-3 py-2 whitespace-nowrap font-medium">{{ perm.method }}</td>
+                  <td
+                    class="px-3 py-2 font-mono text-xs break-all text-slate-600 dark:text-slate-300"
+                    :title="perm.path"
+                  >{{ perm.path }}</td>
                   <td v-if="canEdit" class="px-3 py-2 whitespace-nowrap">
                     <button
                       type="button"
-                      class="mr-2 text-sky-700 hover:underline"
+                      class="mr-2 text-sky-700 hover:underline dark:text-sky-400"
                       @click="startEditPermission(idx)"
                     >
                       编辑
                     </button>
                     <button
                       type="button"
-                      class="text-rose-600 hover:underline"
+                      class="text-rose-600 hover:underline dark:text-rose-400"
                       @click="removePermission(idx)"
                     >
                       删除
