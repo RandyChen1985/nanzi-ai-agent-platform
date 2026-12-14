@@ -47,11 +47,78 @@ def test_http_failure_surfaces_provider_code_and_message():
         request_url=DASHSCOPE_CATALOG_URL,
         status_code=401,
         body='{"code": "InvalidApiKey", "message": "Invalid API-key provided."}',
+        provider="dashscope",
     )
 
     assert "InvalidApiKey" in text
     assert "Invalid API-key provided." in text
     assert "dashscope-intl.aliyuncs.com" in text
+
+
+def test_http_failure_does_not_advise_dashscope_regions_for_other_providers():
+    """第三方网关报 401 时不能再建议查 DashScope 区域，否则提示与配置完全无关。"""
+
+    text = describe_http_failure(
+        method="GET",
+        request_url="https://ds-api.example.com/v1/models",
+        status_code=401,
+        body='{"error": {"code": "new_api_error", "message": "Invalid token"}}',
+        provider="other",
+        has_api_key=True,
+    )
+
+    assert "dashscope" not in text.lower()
+    assert "同一家供应商签发" in text
+    assert "new_api_error: Invalid token" in text
+
+
+def test_http_failure_without_api_key_names_the_real_cause_first():
+    """没填 Key 的 401 要把「没填」放在第一行，而不是埋在最后一段长句里。"""
+
+    text = describe_http_failure(
+        method="GET",
+        request_url="https://ds-api.example.com/v1/models",
+        status_code=401,
+        body='{"error": {"code": "new_api_error", "message": "Invalid token"}}',
+        provider="other",
+        has_api_key=False,
+    )
+
+    first_line = text.splitlines()[0]
+    assert first_line.startswith("未填写 API Key")
+    assert "HTTP 401" in first_line
+    # 供应商原文仍然保留，便于运维比对，但不再是标题
+    assert "供应商返回：new_api_error: Invalid token" in text
+    assert "加载模型列表」不会使用系统默认密钥" in text
+    # 旧文案里的环境迁移猜测只适用于编辑已保存模型，复制新建场景是噪音
+    assert "SECRET_KEY" not in text
+    assert "dashscope" not in text.lower()
+
+
+def test_http_failure_with_api_key_does_not_claim_key_is_missing():
+    text = describe_http_failure(
+        method="GET",
+        request_url="https://ds-api.example.com/v1/models",
+        status_code=401,
+        provider="other",
+        has_api_key=True,
+    )
+
+    assert "API Key 被拒绝" in text
+    assert "未填写 API Key" not in text
+
+
+def test_http_failure_403_mentions_ip_allowlist_when_key_is_present():
+    text = describe_http_failure(
+        method="GET",
+        request_url="https://ds-api.example.com/v1/models",
+        status_code=403,
+        provider="other",
+        has_api_key=True,
+    )
+
+    assert "HTTP 403" in text
+    assert "白名单" in text
 
 
 def test_http_failure_keeps_html_body_readable():
@@ -72,7 +139,7 @@ def test_http_failure_without_body_still_returns_advice():
         status_code=401,
     )
 
-    assert text.splitlines()[0] == "供应商鉴权失败（HTTP 401）"
+    assert "供应商鉴权失败（HTTP 401）" in text.splitlines()[0]
     assert "建议：" in text
 
 

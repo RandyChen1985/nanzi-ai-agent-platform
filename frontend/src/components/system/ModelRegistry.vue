@@ -82,6 +82,13 @@ const discoveredModels = ref<AIModelOption[]>([])
 const systemDefaultModels = ref<SystemDefaultModelNames>({})
 const modelPingStatus = ref<Record<string, { ok: boolean; ms?: number; message?: string; steps?: ModelDiagnosticStep[] }>>({})
 const testedInCurrentEdit = ref(false)
+// 复制来源模型名：复制会清空 api_key（安全考虑），界面必须告诉用户「密钥没带过来」，
+// 否则用户会以为留空等于沿用原模型密钥，直接点「加载模型列表」拿到一个莫名其妙的 401。
+const clonedFromModelName = ref('')
+const apiKeyInputRef = ref<HTMLInputElement | null>(null)
+// 只有复制场景或用户真的点了「加载模型列表」才做琥珀高亮：
+// 新建表单一打开就报警会把正常填写流程变成错觉。
+const apiKeyNeedsAttention = ref(false)
 // 模型配置排障：后端回传的分步耗时 + 诊断原文都留在弹窗里，方便安装方复制给运维。
 const modalError = ref('')
 const diagnosticSteps = ref<ModelDiagnosticStep[]>([])
@@ -407,6 +414,27 @@ const canDiscoverModels = computed(() => {
     )
 })
 
+/** 只有「编辑一个已保存且确实存了 Key 的模型」时，留空才真的等价于沿用原密钥。 */
+const canReuseSavedApiKey = computed(() => Boolean(
+    isEditingModel.value
+    && modelForm.value.id
+    && modelForm.value.has_api_key
+))
+
+const apiKeyMissing = computed(() => (
+    !String(modelForm.value.api_key || '').trim() && !canReuseSavedApiKey.value
+))
+
+const apiKeyHighlighted = computed(() => (
+    apiKeyMissing.value && (Boolean(clonedFromModelName.value) || apiKeyNeedsAttention.value)
+))
+
+const apiKeyPlaceholder = computed(() => {
+    if (canReuseSavedApiKey.value) return '已配置，留空则保留原密钥'
+    if (clonedFromModelName.value) return '复制不会带出密钥，请粘贴该供应商的 API Key'
+    return '粘贴该供应商的 API Key（必填）'
+})
+
 const handleProviderChange = () => {
     const provider = String(modelForm.value.provider || '')
     const currentUrl = String(modelForm.value.api_base_url || '').trim()
@@ -510,6 +538,19 @@ const discoverProviderModels = async () => {
         showToast('Azure OpenAI 请手工填写部署名称', 'warning')
         return
     }
+    // 这条接口不会回退到系统默认密钥，空 Key 必然 401；先在表单里拦下来，
+    // 比让用户读完一整段供应商返回的 "Invalid token" 再回到第一步要快。
+    if (apiKeyMissing.value) {
+        showToast(
+            clonedFromModelName.value
+                ? '复制出来的配置没有密钥，请先填写原模型的 API Key 再加载模型列表'
+                : '请先填写 API Key 再加载模型列表（留空不会使用系统默认密钥）',
+            'warning',
+        )
+        apiKeyNeedsAttention.value = true
+        apiKeyInputRef.value?.focus()
+        return
+    }
     loadingDiscoveredModels.value = true
     showModelPicker.value = false
     clearDiagnostics()
@@ -606,6 +647,11 @@ const testCurrentModel = async () => {
         showToast('请先填写模型 ID', 'warning')
         return
     }
+    // 不阻断测试（同供应商确实可以复用系统默认密钥），但先说清这次用的是哪把 Key，
+    // 否则 401 会被当成「Key 填错了」。
+    if (apiKeyMissing.value) {
+        showToast('未填写 API Key：本次测试会退回系统默认密钥，通常与当前供应商不匹配', 'warning')
+    }
     testingFormModel.value = true
     clearDiagnostics()
     const startedAt = performance.now()
@@ -663,19 +709,27 @@ const openModelModal = (model?: AIModel, isClone = false) => {
     if (model) {
         if (isClone) {
             isEditingModel.value = false
+            clonedFromModelName.value = model.name
+            apiKeyNeedsAttention.value = false
             modelForm.value = normalizeThinkingConfiguration({
                 ...model, 
                 id: undefined, 
                 name: `${model.name} (Copy)`,
                 model_id: `${model.model_id}-copy`,
-                api_key: '' 
+                api_key: '',
+                // 复制出来的是一份新配置，原模型的密钥既没带过来也不该被当作「已配置」
+                has_api_key: false,
             })
         } else {
             isEditingModel.value = true
+            clonedFromModelName.value = ''
+            apiKeyNeedsAttention.value = false
             modelForm.value = normalizeThinkingConfiguration({ ...model, api_key: '' })
         }
     } else {
         isEditingModel.value = false
+        clonedFromModelName.value = ''
+        apiKeyNeedsAttention.value = false
         modelForm.value = normalizeThinkingConfiguration({
             name: '',
             model_id: '',
@@ -693,6 +747,12 @@ const openModelModal = (model?: AIModel, isClone = false) => {
 
 const cloneModel = (model: AIModel) => {
     openModelModal(model, true)
+    showToast({
+        type: 'warning',
+        title: '已复制配置，但 API Key 需要重新填写',
+        description: '出于安全，原模型的密钥不会带到新模型；请填入该供应商的密钥后再「测试连接」或「加载模型列表」。',
+        duration: 6000,
+    })
 }
 
 const saveModel = async () => {
@@ -745,7 +805,11 @@ const saveModel = async () => {
             showToast('更新成功', 'success')
         } else {
             await modelApi.create(payload as AIModelCreate)
-            showToast('创建成功', 'success')
+            if (apiKeyMissing.value) {
+                showToast('创建成功，但没有填写 API Key：调用时会退回系统默认密钥，可能与该供应商不匹配', 'warning')
+            } else {
+                showToast('创建成功', 'success')
+            }
         }
         showModelModal.value = false
         fetchModels()
@@ -1602,6 +1666,19 @@ onBeforeUnmount(() => {
                         <h4 class="text-[13px] font-semibold text-gray-900">1. 供应商与鉴权</h4>
                         <span class="text-[11px] text-gray-400">配置 API 接入地址与密钥</span>
                     </div>
+                    <!-- 复制模型时密钥按安全要求不会带出，必须在表单最上方说明，
+                         否则用户会以为「留空 = 沿用原模型密钥」。 -->
+                    <div
+                        v-if="clonedFromModelName"
+                        role="note"
+                        class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800"
+                    >
+                        <p class="font-semibold">这是一份复制出来的配置：API Key 不会被复制</p>
+                        <p class="mt-0.5">
+                            出于安全，原模型「{{ clonedFromModelName }}」的密钥不会带到新模型里。
+                            请重新填写该供应商的 API Key，否则「加载模型列表」与「测试连接」都会被供应商以 401 拒绝。
+                        </p>
+                    </div>
                     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
                        <label class="block text-sm font-medium text-gray-700">提供商</label>
@@ -1635,7 +1712,17 @@ onBeforeUnmount(() => {
                     <div>
                        <label class="block text-sm font-medium text-gray-700">API Key</label>
                        <div class="relative">
-                           <input v-model="modelForm.api_key" :type="showApiKey ? 'text' : 'password'" class="model-form-control mt-1" style="padding-right: 2.25rem;" :placeholder="isEditingModel && modelForm.has_api_key ? '已配置，留空则保留原密钥' : '留空则使用系统默认密钥'" />
+                            <input
+                                ref="apiKeyInputRef"
+                                v-model="modelForm.api_key"
+                                :type="showApiKey ? 'text' : 'password'"
+                                class="model-form-control mt-1"
+                                :class="{ 'model-form-control-attention': apiKeyHighlighted }"
+                                style="padding-right: 2.25rem;"
+                                :placeholder="apiKeyPlaceholder"
+                                autocomplete="new-password"
+                                @input="apiKeyNeedsAttention = false"
+                            />
                            <button
                                type="button"
                                class="absolute right-2 top-1/2 -translate-y-1/2 mt-0.5 rounded p-1 text-gray-400 transition-colors hover:bg-gray-200/70 hover:text-gray-600 cursor-pointer"
@@ -1646,6 +1733,9 @@ onBeforeUnmount(() => {
                                <EyeIcon v-else class="h-4 w-4" />
                            </button>
                        </div>
+                       <p v-if="apiKeyHighlighted" class="mt-1 text-xs text-amber-600">
+                           尚未填写密钥。留空保存后，调用会退回系统默认密钥，通常与当前供应商不匹配。
+                       </p>
                     </div>
                     </div>
                     <div>
@@ -1664,7 +1754,7 @@ onBeforeUnmount(() => {
                     <div>
                        <div class="flex items-center justify-between">
                            <label class="block text-sm font-medium text-gray-700">模型 ID (API)</label>
-                           <button type="button" class="discover-model-button" :class="{ 'discover-model-button-disabled': !canDiscoverModels }" :disabled="loadingDiscoveredModels || !canDiscoverModels" :title="canDiscoverModels ? '加载当前供应商模型列表' : (String(modelForm.provider) === 'azure' ? 'Azure OpenAI 请手工填写部署名称' : '请先填写 API Base URL')" @click.stop="discoverProviderModels">
+                            <button type="button" class="discover-model-button" :class="{ 'discover-model-button-disabled': !canDiscoverModels }" :disabled="loadingDiscoveredModels || !canDiscoverModels" :title="canDiscoverModels ? (apiKeyMissing ? '需要先填写 API Key：加载模型列表不会使用系统默认密钥' : (clonedFromModelName ? '复制不会带出密钥，填入原模型的 API Key 后即可加载' : '加载当前供应商模型列表')) : (String(modelForm.provider) === 'azure' ? 'Azure OpenAI 请手工填写部署名称' : '请先填写 API Base URL')" @click.stop="discoverProviderModels">
                                <svg v-if="loadingDiscoveredModels" class="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"/></svg>
                                <svg v-else class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16M4 12h16M4 17h16" /></svg>
                                {{ loadingDiscoveredModels ? '加载中' : '加载模型列表' }}
@@ -2097,6 +2187,17 @@ onBeforeUnmount(() => {
 .model-form-control-invalid:focus {
   border-color: rgb(248 113 113);
   box-shadow: 0 0 0 3px rgb(254 226 226);
+}
+
+/* 缺 Key 时只做琥珀色提示，不用错误红：还没提交，不该先报警。 */
+.model-form-control-attention {
+  border-color: rgb(252 211 77);
+  background: rgb(255 251 235);
+}
+
+.model-form-control-attention:focus {
+  border-color: rgb(245 158 11);
+  box-shadow: 0 0 0 3px rgb(254 243 199);
 }
 
 .provider-select-trigger {

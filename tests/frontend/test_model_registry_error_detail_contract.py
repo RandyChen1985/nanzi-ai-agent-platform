@@ -106,8 +106,18 @@ def test_diagnostics_module_redacts_secrets_and_names_exception_type():
 def test_discovery_reports_missing_api_key_separately():
     source = MODELS_ENDPOINT.read_text(encoding="utf-8")
 
-    # Key 为空时 401 很容易被误读成「Key 填错了」，要点明是没带上 Key
-    assert "本次请求没有携带 API Key" in source
+    discover = source[
+        source.index("async def discover_models") : source.index('@router.post("", response_model=AIModelResponse)')
+    ]
+
+    # Key 为空时 401 很容易被误读成「Key 填错了」：这个判断要交给
+    # describe_http_failure(has_api_key=...)，由它把「没填」写进标题。
+    assert "has_api_key=bool(api_key)" in discover
+    assert "provider=request.provider," in discover
+    # 旧的补丁式长句（还夹着 SECRET_KEY 猜测）已删除，信息并入标题与建议
+    assert "本次请求没有携带 API Key" not in discover
+    # 步骤时间线本身也要说清「留空不会用系统默认密钥」
+    assert "留空不会使用系统默认密钥" in discover
 
 
 def test_error_toast_offers_copy_affordance():
