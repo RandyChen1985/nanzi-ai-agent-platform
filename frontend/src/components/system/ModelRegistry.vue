@@ -25,8 +25,6 @@ import {
   EyeIcon,
   EyeSlashIcon,
   CubeIcon,
-  CheckIcon,
-  ExclamationTriangleIcon,
   PlusIcon,
   TableCellsIcon,
   Squares2X2Icon,
@@ -214,8 +212,6 @@ const selectedProvider = computed(() =>
 )
 const isCurrentTemperatureProvider = (reference: TemperatureReference) =>
     reference.providerKeys.includes(String(modelForm.value.provider))
-const providerMeta = (provider: string) =>
-    providerCatalog.find((item) => item.value === provider) || providerCatalog[providerCatalog.length - 1]!
 const knownProviderValues = new Set(providerCatalog.map((provider) => provider.value))
 
 const filteredModels = computed(() => {
@@ -862,13 +858,13 @@ onBeforeUnmount(() => {
                 </button>
             </div>
 
-            <!-- 桌面端（md 及以上）两行清爽分层工具栏 -->
+            <!-- 桌面端（md 及以上）方案 C：极简下划线类型 Tab + 32px 等高工具条 -->
             <div class="hidden md:flex md:flex-col md:gap-2.5">
-                <!-- 第 1 行：标题 + 类型分段切换条 + 主操作 -->
-                <div class="flex flex-wrap items-center justify-between gap-3">
-                    <div class="flex flex-wrap items-center gap-3">
-                        <h3 class="text-base font-semibold text-gray-900">AI 模型注册表</h3>
-                        <div class="inline-flex items-center gap-0.5 rounded-lg bg-gray-100 p-0.5" role="tablist" aria-label="按模型类型筛选">
+                <!-- 第 1 行：标题 + 干净下划线类型 Tab + 视图切换 + 唯一主按钮 -->
+                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-2.5">
+                    <div class="flex flex-wrap items-center gap-5">
+                        <h3 class="text-[15px] font-semibold text-gray-900">AI 模型注册表</h3>
+                        <div class="inline-flex items-center gap-4" role="tablist" aria-label="按模型类型筛选">
                             <button
                                 v-for="tab in [
                                   { value: 'all', label: '全部', count: modelTypeCounts.all },
@@ -878,26 +874,28 @@ onBeforeUnmount(() => {
                                 ]"
                                 :key="`type-seg-${tab.value}`"
                                 type="button"
-                                class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-all cursor-pointer"
+                                role="tab"
+                                :aria-selected="modelTypeFilter === tab.value"
+                                class="relative inline-flex h-8 items-center gap-1.5 px-0.5 text-[13px] transition-colors cursor-pointer"
                                 :class="modelTypeFilter === tab.value
-                                  ? 'bg-white font-semibold text-primary shadow-sm'
-                                  : 'text-gray-600 hover:text-gray-900'"
+                                  ? 'font-semibold text-gray-900 after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-full after:bg-primary'
+                                  : 'text-gray-500 hover:text-gray-800'"
                                 @click="modelTypeFilter = tab.value"
                             >
                                 <span>{{ tab.label }}</span>
                                 <span
-                                    class="rounded-full px-1.5 text-[10px] font-semibold tabular-nums"
-                                    :class="modelTypeFilter === tab.value ? 'bg-primary/10 text-primary' : 'bg-gray-200/70 text-gray-500'"
+                                    class="text-[11px] tabular-nums"
+                                    :class="modelTypeFilter === tab.value ? 'text-primary font-semibold' : 'text-gray-400'"
                                 >{{ tab.count }}</span>
                             </button>
                         </div>
                     </div>
                     <div class="flex items-center gap-2">
-                        <div class="inline-flex items-center rounded-lg border border-gray-200 bg-gray-100/80 p-0.5" role="group" aria-label="切换列表视图">
+                        <div class="inline-flex items-center rounded-md border border-gray-200 bg-white p-0.5" role="group" aria-label="切换列表视图">
                             <button
                                 type="button"
-                                class="inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer"
-                                :class="modelViewMode === 'table' ? 'bg-white text-primary shadow-sm' : 'text-gray-500 hover:text-gray-800'"
+                                class="inline-flex h-7 w-7 items-center justify-center rounded transition-colors cursor-pointer"
+                                :class="modelViewMode === 'table' ? 'bg-gray-100 text-gray-900' : 'text-gray-400 hover:text-gray-700'"
                                 title="表格视图"
                                 :aria-pressed="modelViewMode === 'table'"
                                 @click="setModelViewMode('table')"
@@ -906,8 +904,8 @@ onBeforeUnmount(() => {
                             </button>
                             <button
                                 type="button"
-                                class="inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer"
-                                :class="modelViewMode === 'card' ? 'bg-white text-primary shadow-sm' : 'text-gray-500 hover:text-gray-800'"
+                                class="inline-flex h-7 w-7 items-center justify-center rounded transition-colors cursor-pointer"
+                                :class="modelViewMode === 'card' ? 'bg-gray-100 text-gray-900' : 'text-gray-400 hover:text-gray-700'"
                                 title="卡片视图"
                                 :aria-pressed="modelViewMode === 'card'"
                                 @click="setModelViewMode('card')"
@@ -920,7 +918,7 @@ onBeforeUnmount(() => {
                             type="button"
                             @click="openModelModal()"
                             data-tour="model-add"
-                            class="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-primary-dark cursor-pointer"
+                            class="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-white shadow-sm transition-colors hover:bg-primary-dark cursor-pointer"
                         >
                             <PlusIcon class="h-3.5 w-3.5" />
                             <span>添加模型</span>
@@ -928,64 +926,57 @@ onBeforeUnmount(() => {
                     </div>
                 </div>
 
-                <!-- 第 2 行：搜索 + 供应商 + 状态胶囊 + 实时统计 -->
+                <!-- 第 2 行：32px 等高搜索 + 供应商 + 状态 + 精简统计 -->
                 <div class="flex flex-wrap items-center gap-2">
-                    <div class="relative w-64">
-                        <MagnifyingGlassIcon class="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+                    <div class="relative w-60">
+                        <MagnifyingGlassIcon class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
                         <input
                             v-model="modelSearchQuery"
                             type="search"
-                            placeholder="搜索模型名称、Model ID、供应商…"
-                            class="w-full rounded-lg border border-gray-300 bg-white py-1.5 pl-8 pr-3 text-xs text-gray-800 shadow-2xs outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                            placeholder="搜索模型名称、ID…"
+                            class="h-8 w-full rounded-md border border-gray-200 bg-white pl-8 pr-2.5 text-xs text-gray-800 outline-none transition-colors focus:border-gray-400"
                         />
                     </div>
                     <select
                         v-model="modelProviderFilter"
-                        class="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-700 shadow-2xs outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                        class="h-8 rounded-md border border-gray-200 bg-white px-2.5 text-xs text-gray-600 outline-none transition-colors focus:border-gray-400"
                         title="按供应商筛选"
                     >
-                        <option value="all">供应商：全部</option>
+                        <option value="all">全部供应商</option>
                         <option v-for="provider in providerCatalog" :key="provider.value" :value="provider.value">{{ provider.label }}</option>
                     </select>
-                    <div class="inline-flex items-center gap-1">
-                        <button
-                            v-for="opt in [
-                              { value: 'all', label: '全部状态' },
-                              { value: 'active', label: '启用' },
-                              { value: 'inactive', label: '停用' },
-                            ]"
-                            :key="`stat-pill-${opt.value}`"
-                            type="button"
-                            class="rounded-lg border px-2.5 py-1.5 text-xs transition-colors cursor-pointer"
-                            :class="modelStatusFilter === opt.value
-                              ? 'border-primary/40 bg-primary/10 font-semibold text-primary'
-                              : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'"
-                            @click="modelStatusFilter = opt.value"
-                        >{{ opt.label }}</button>
-                    </div>
-                    <div class="ml-auto flex items-center gap-3 text-xs text-gray-500">
+                    <select
+                        v-model="modelStatusFilter"
+                        class="h-8 rounded-md border border-gray-200 bg-white px-2.5 text-xs text-gray-600 outline-none transition-colors focus:border-gray-400"
+                        title="按状态筛选"
+                    >
+                        <option value="all">全部状态</option>
+                        <option value="active">仅已启用</option>
+                        <option value="inactive">仅已停用</option>
+                    </select>
+                    <div class="ml-auto flex items-center gap-3.5 text-xs text-gray-500">
                         <span class="inline-flex items-center gap-1.5">
                             <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-                            已启用 <b class="font-semibold text-gray-800 tabular-nums">{{ activeModelsCount }}</b> / {{ models.length }}
+                            已启用 <b class="font-medium text-gray-800 tabular-nums">{{ activeModelsCount }}</b> / {{ models.length }}
                         </span>
                         <span v-if="failedPingCount > 0" class="inline-flex items-center gap-1.5 text-red-600">
                             <span class="h-1.5 w-1.5 rounded-full bg-red-500"></span>
-                            连通异常 <b class="font-semibold tabular-nums">{{ failedPingCount }}</b>
+                            连通异常 <b class="font-medium tabular-nums">{{ failedPingCount }}</b>
                         </span>
                     </div>
                 </div>
 
-                <!-- 已选筛选条件 Chips -->
+                <!-- 已选筛选条件 Chips（克制浅灰） -->
                 <div v-if="activeFilterChips.length" class="flex flex-wrap items-center gap-1.5 text-[11px]">
                     <span
                         v-for="chip in activeFilterChips"
                         :key="`chip-${chip.key}`"
-                        class="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/5 px-2.5 py-0.5 font-medium text-primary"
+                        class="inline-flex items-center gap-1 rounded border border-gray-200 bg-gray-50 px-2 py-0.5 font-medium text-gray-700"
                     >
                         <span>{{ chip.label }}</span>
                         <button
                             type="button"
-                            class="text-primary/70 transition-colors hover:text-primary cursor-pointer"
+                            class="text-gray-400 transition-colors hover:text-gray-700 cursor-pointer"
                             :aria-label="`移除筛选 ${chip.label}`"
                             @click="chip.clear()"
                         >
@@ -994,7 +985,7 @@ onBeforeUnmount(() => {
                     </span>
                     <button
                         type="button"
-                        class="ml-1 text-xs text-gray-400 transition-colors hover:text-primary cursor-pointer"
+                        class="ml-1 text-xs text-gray-400 transition-colors hover:text-gray-700 cursor-pointer"
                         @click="clearModelFilters"
                     >清空全部</button>
                 </div>
@@ -1018,25 +1009,32 @@ onBeforeUnmount(() => {
             <div
                 v-for="m in filteredModels"
                 :key="`mobile-model-${m.id}`"
-                class="rounded-xl border border-gray-200/80 bg-white overflow-hidden shadow-2xs"
+                class="rounded-xl border border-gray-200/80 overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+                :class="m.is_active ? 'bg-white' : 'bg-gray-50/70'"
             >
-                <div class="p-3">
+                <div class="p-3.5">
                     <div class="flex items-start justify-between gap-2.5">
                         <div class="min-w-0 flex-1">
                             <div class="flex flex-wrap items-center gap-1.5">
-                                <span class="text-sm font-semibold text-gray-900 break-words leading-snug">{{ m.name }}</span>
+                                <span
+                                    class="text-sm font-semibold break-all leading-snug"
+                                    :class="m.is_active ? 'text-gray-900' : 'text-gray-500'"
+                                >{{ m.name }}</span>
                                 <span
                                     v-for="badge in getModelSystemRoleBadges(m, systemDefaultModels)"
                                     :key="`m-${m.id}-role-${badge.text}`"
-                                    class="rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"
-                                    :class="badge.tone === 'primary'
-                                      ? 'border border-primary/25 bg-primary/10 text-primary'
-                                      : badge.tone === 'violet'
-                                        ? 'border border-violet-200 bg-violet-50 text-violet-700'
-                                        : 'border border-emerald-200 bg-emerald-50 text-emerald-700'"
+                                    class="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-primary-dark"
                                 >{{ badge.text }}</span>
                             </div>
-                            <div class="mt-0.5 text-[11px] text-gray-500 font-mono break-all">{{ m.model_id }}</div>
+                            <div class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-gray-500">
+                                <span>{{ providerLabels[m.provider] || m.provider }}</span>
+                                <span class="text-gray-300">·</span>
+                                <span>{{ m.type === 'llm' ? 'LLM' : (m.type === 'multimodal' ? '多模态' : 'Embedding') }}</span>
+                                <template v-if="(m.name || '').trim() !== (m.model_id || '').trim()">
+                                    <span class="text-gray-300">·</span>
+                                    <span class="font-mono text-gray-400 break-all">{{ m.model_id }}</span>
+                                </template>
+                            </div>
                         </div>
                         <button
                             v-if="canSave"
@@ -1051,65 +1049,83 @@ onBeforeUnmount(() => {
                                 <span class="status-switch-knob"></span>
                             </span>
                         </button>
-                        <span v-else class="shrink-0 text-[11px] font-semibold" :class="m.is_active ? 'text-green-700' : 'text-gray-400'">
+                        <span v-else class="shrink-0 text-[11px] font-medium" :class="m.is_active ? 'text-gray-700' : 'text-gray-400'">
                             {{ m.is_active ? '启用' : '停用' }}
                         </span>
                     </div>
-                    <div class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 font-semibold rounded-full bg-primary/5 text-primary-dark">
-                            <span class="provider-mini-icon" :style="{ backgroundColor: providerMeta(m.provider).color }">{{ providerMeta(m.provider).icon }}</span>
-                            {{ providerLabels[m.provider] || m.provider }}
-                        </span>
-                        <span class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 font-medium text-slate-600">
-                            {{ m.type === 'llm' ? 'LLM' : (m.type === 'multimodal' ? 'Multimodal' : m.type) }}
-                        </span>
-                        <span v-if="m.type !== 'embedding'" class="token-limit-badge">温度 {{ normalizeTemperature(m.temperature).toFixed(2) }}</span>
-                        <span v-if="m.context_size" class="token-limit-badge">输入 {{ formatTokenSize(m.context_size) }}</span>
-                        <span v-if="m.max_output_tokens" class="token-limit-badge">输出 {{ formatTokenSize(m.max_output_tokens) }}</span>
-                        <span
-                            v-if="formatThinkingSummary(m)"
-                            class="inline-flex items-center rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[11px] font-medium leading-tight text-violet-700"
-                        >{{ formatThinkingSummary(m) }}</span>
-                        <span
-                            v-if="modelPingStatus[m.id]?.ok"
-                            class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10.5px] font-semibold text-emerald-700"
-                        >{{ modelPingStatus[m.id]?.ms }}ms</span>
-                        <button
-                            v-else-if="modelPingStatus[m.id] && !modelPingStatus[m.id]?.ok"
-                            type="button"
-                            class="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-1.5 py-0.5 text-[10.5px] font-semibold text-red-700"
-                            @click="openModelDiagnostic(m)"
-                        >失败 · 诊断</button>
+                    <div
+                        class="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-1.5 rounded-lg px-2.5 py-2 text-[11px]"
+                        :class="m.is_active ? 'bg-slate-50/90' : 'bg-gray-100/70'"
+                    >
+                        <div class="min-w-0">
+                            <span class="block text-[10px] text-gray-400">默认温度</span>
+                            <span class="mt-0.5 block font-medium tabular-nums text-gray-700">
+                                {{ m.type === 'embedding' ? '—' : normalizeTemperature(m.temperature).toFixed(2) }}
+                            </span>
+                        </div>
+                        <div class="min-w-0">
+                            <span class="block text-[10px] text-gray-400">思考能力</span>
+                            <span class="mt-0.5 block truncate font-medium text-gray-700">
+                                {{ m.type === 'embedding' ? '—' : (formatThinkingSummary(m) || '标准推理') }}
+                            </span>
+                        </div>
+                        <div class="min-w-0">
+                            <span class="block text-[10px] text-gray-400">{{ m.type === 'embedding' ? '上下文长度' : '上下文 / 输出' }}</span>
+                            <span class="mt-0.5 block truncate font-medium tabular-nums text-gray-700">
+                                <template v-if="m.type === 'embedding'">{{ m.context_size ? formatTokenSize(m.context_size) : '—' }}</template>
+                                <template v-else>{{ m.context_size ? formatTokenSize(m.context_size) : '默认' }} / {{ m.max_output_tokens ? formatTokenSize(m.max_output_tokens) : '默认' }}</template>
+                            </span>
+                        </div>
+                        <div class="min-w-0">
+                            <span class="block text-[10px] text-gray-400">最近连通</span>
+                            <span
+                                v-if="modelPingStatus[m.id]?.ok"
+                                class="mt-0.5 inline-flex items-center gap-1 font-medium tabular-nums text-gray-700"
+                            >
+                                <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+                                {{ modelPingStatus[m.id]?.ms }}ms
+                            </span>
+                            <button
+                                v-else-if="modelPingStatus[m.id] && !modelPingStatus[m.id]?.ok"
+                                type="button"
+                                class="mt-0.5 inline-flex items-center gap-1 font-medium text-red-600"
+                                @click="openModelDiagnostic(m)"
+                            >
+                                <span class="h-1.5 w-1.5 rounded-full bg-red-500"></span>
+                                失败 · 诊断
+                            </button>
+                            <span v-else class="mt-0.5 block text-gray-400">未测试</span>
+                        </div>
                     </div>
                 </div>
-                <div v-if="canSave" class="grid grid-cols-4 divide-x divide-gray-100 border-t border-gray-100 bg-gray-50/60 text-xs font-medium">
+                <div v-if="canSave" class="grid grid-cols-4 divide-x divide-gray-100 border-t border-gray-100 bg-white text-xs font-medium">
                     <button
                         type="button"
                         :disabled="testingModelId === m.id"
-                        class="flex items-center justify-center gap-1 py-2 text-primary hover:bg-primary/5 disabled:opacity-50"
+                        class="flex items-center justify-center gap-1 py-2 text-gray-600 hover:bg-gray-50 hover:text-gray-900 disabled:opacity-50"
                         @click="testModel(m)"
                     >
-                        <PlayIcon class="h-3.5 w-3.5" />
+                        <PlayIcon class="h-3.5 w-3.5 text-gray-400" />
                         <span>{{ testingModelId === m.id ? '测试中' : '测试' }}</span>
                     </button>
                     <button
                         type="button"
-                        class="flex items-center justify-center gap-1 py-2 text-gray-700 hover:bg-gray-100"
+                        class="flex items-center justify-center gap-1 py-2 text-gray-600 hover:bg-gray-50 hover:text-gray-900"
                         @click="openModelModal(m)"
                     >
-                        <PencilSquareIcon class="h-3.5 w-3.5" />
+                        <PencilSquareIcon class="h-3.5 w-3.5 text-gray-400" />
                         <span>编辑</span>
                     </button>
                     <button
                         type="button"
-                        class="flex items-center justify-center gap-1 py-2 text-gray-700 hover:bg-gray-100"
+                        class="flex items-center justify-center gap-1 py-2 text-gray-600 hover:bg-gray-50 hover:text-gray-900"
                         @click="openModelUsage(m)"
                     >
                         <span>关系</span>
                     </button>
                     <button
                         type="button"
-                        class="flex items-center justify-center gap-1 py-2 text-gray-600 hover:bg-gray-100"
+                        class="flex items-center justify-center gap-1 py-2 text-gray-500 hover:bg-gray-50 hover:text-gray-900"
                         @click="mobileActionModel = m"
                     >
                         <span>更多</span>
@@ -1119,8 +1135,8 @@ onBeforeUnmount(() => {
          </div>
 
          <div class="hidden md:block overflow-x-auto">
-         <!-- 桌面端卡片网格视图 -->
-         <div v-if="modelViewMode === 'card'" class="bg-slate-50/50 p-4">
+         <!-- 桌面端卡片网格视图（方案 C：温润单色分层卡片，零花花绿绿彩色药丸） -->
+         <div v-if="modelViewMode === 'card'" class="bg-slate-50/60 p-4">
             <div v-if="filteredModels.length === 0" class="py-12 text-center text-sm text-gray-400">
                 {{ hasModelFilters ? '暂无匹配模型' : '暂无模型配置' }}
             </div>
@@ -1128,34 +1144,39 @@ onBeforeUnmount(() => {
                 <div
                     v-for="(m, modelIndex) in filteredModels"
                     :key="`desktop-card-${m.id}`"
-                    class="group flex flex-col rounded-xl border border-gray-200/90 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-all hover:border-primary/40 hover:shadow-md"
+                    class="group flex flex-col rounded-xl border border-gray-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all hover:border-gray-300 hover:shadow-[0_4px_12px_rgba(15,23,42,0.05)]"
+                    :class="m.is_active ? 'bg-white' : 'bg-gray-50/70'"
                 >
                     <div class="flex-1 p-4">
-                        <div class="flex items-start justify-between gap-2.5">
+                        <div class="flex items-start justify-between gap-3">
                             <div class="min-w-0 flex-1">
                                 <div class="flex flex-wrap items-center gap-1.5">
-                                    <span class="text-sm font-semibold text-gray-900">{{ m.name }}</span>
+                                    <span
+                                        class="text-[14.5px] font-semibold tracking-tight break-all"
+                                        :class="m.is_active ? 'text-gray-900' : 'text-gray-500'"
+                                    >{{ m.name }}</span>
                                     <span
                                         v-for="badge in getModelSystemRoleBadges(m, systemDefaultModels)"
                                         :key="`card-${m.id}-role-${badge.text}`"
-                                        class="rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"
-                                        :class="badge.tone === 'primary'
-                                          ? 'border border-primary/25 bg-primary/10 text-primary'
-                                          : badge.tone === 'violet'
-                                            ? 'border border-violet-200 bg-violet-50 text-violet-700'
-                                            : 'border border-emerald-200 bg-emerald-50 text-emerald-700'"
+                                        class="rounded bg-primary/10 px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-primary-dark"
                                     >{{ badge.text }}</span>
-                                </div>
-                                <div class="mt-0.5 flex items-center gap-1">
-                                    <span class="truncate font-mono text-xs text-gray-500" :title="m.model_id">{{ m.model_id }}</span>
                                     <button
                                         type="button"
-                                        class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-gray-400 opacity-0 transition-all hover:bg-primary/10 hover:text-primary group-hover:opacity-100 cursor-pointer"
+                                        class="inline-flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded text-gray-400 opacity-0 transition-all hover:bg-gray-100 hover:text-gray-700 focus:opacity-100 group-hover:opacity-100 cursor-pointer"
                                         title="复制 Model ID"
                                         @click="copyModelId(m.model_id)"
                                     >
                                         <DocumentDuplicateIcon class="h-3.5 w-3.5" />
                                     </button>
+                                </div>
+                                <div class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-gray-500">
+                                    <span>{{ providerLabels[m.provider] || m.provider }}</span>
+                                    <span class="text-gray-300">·</span>
+                                    <span>{{ m.type === 'llm' ? 'LLM' : (m.type === 'multimodal' ? '多模态' : 'Embedding') }}</span>
+                                    <template v-if="(m.name || '').trim() !== (m.model_id || '').trim()">
+                                        <span class="text-gray-300">·</span>
+                                        <span class="max-w-[180px] truncate font-mono text-[11px] text-gray-400" :title="m.model_id">{{ m.model_id }}</span>
+                                    </template>
                                 </div>
                             </div>
                             <button
@@ -1163,102 +1184,98 @@ onBeforeUnmount(() => {
                                 type="button"
                                 role="switch"
                                 :aria-checked="m.is_active"
-                                :title="m.is_active ? '禁用模型' : '启用模型'"
-                                class="inline-flex shrink-0 items-center cursor-pointer"
+                                :title="m.is_active ? '点击停用' : '点击启用'"
+                                class="mt-0.5 inline-flex shrink-0 items-center cursor-pointer"
                                 @click="requestStatusChange(m)"
                             >
                                 <span class="status-switch" :class="m.is_active ? 'status-switch-on' : 'status-switch-off'">
                                     <span class="status-switch-knob"></span>
                                 </span>
                             </button>
-                            <span v-else class="shrink-0 text-xs font-semibold" :class="m.is_active ? 'text-green-700' : 'text-gray-400'">
+                            <span v-else class="shrink-0 text-xs font-medium" :class="m.is_active ? 'text-gray-700' : 'text-gray-400'">
                                 {{ m.is_active ? '启用' : '停用' }}
                             </span>
                         </div>
 
-                        <div class="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-gray-600">
-                            <span class="inline-flex items-center gap-1.5 rounded-full bg-primary/5 px-2.5 py-0.5 text-xs font-semibold text-primary-dark">
-                                <span class="provider-mini-icon" :style="{ backgroundColor: providerMeta(m.provider).color }">{{ providerMeta(m.provider).icon }}</span>
-                                {{ providerLabels[m.provider] || m.provider }}
-                            </span>
-                            <span class="inline-flex items-center gap-1 font-medium text-gray-600">
-                                <svg v-if="m.type === 'multimodal'" class="h-3.5 w-3.5 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                                </svg>
-                                <CubeIcon v-else-if="m.type === 'embedding'" class="h-3.5 w-3.5 text-emerald-600" />
-                                <svg v-else class="h-3.5 w-3.5 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
-                                </svg>
-                                <span>{{ m.type === 'llm' ? 'LLM' : (m.type === 'multimodal' ? 'Multimodal' : 'Embedding') }}</span>
-                            </span>
-                        </div>
-
-                        <div class="mt-2.5 flex min-h-[1.35rem] flex-wrap gap-1.5 text-[11px]">
-                            <span v-if="m.type !== 'embedding'" class="token-limit-badge">温度 {{ normalizeTemperature(m.temperature).toFixed(2) }}</span>
-                            <span v-if="m.context_size" class="token-limit-badge">输入 {{ formatTokenSize(m.context_size) }}</span>
-                            <span v-if="m.max_output_tokens" class="token-limit-badge">输出 {{ formatTokenSize(m.max_output_tokens) }}</span>
-                            <span
-                                v-if="formatThinkingSummary(m)"
-                                class="inline-flex items-center rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[11px] font-medium leading-tight text-violet-700"
-                            >{{ formatThinkingSummary(m) }}</span>
-                        </div>
-
-                        <div class="mt-3 flex items-center justify-between gap-2">
-                            <span
-                                v-if="modelPingStatus[m.id]?.ok"
-                                class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-700"
-                            >
-                                <CheckIcon class="h-3 w-3" />
-                                <span>{{ modelPingStatus[m.id]?.ms }}ms</span>
-                            </span>
-                            <button
-                                v-else-if="modelPingStatus[m.id] && !modelPingStatus[m.id]?.ok"
-                                type="button"
-                                class="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700 transition-colors hover:bg-red-100 cursor-pointer"
-                                @click="openModelDiagnostic(m)"
-                            >
-                                <ExclamationTriangleIcon class="h-3 w-3" />
-                                <span>失败 · 查看诊断</span>
-                            </button>
-                            <span v-else class="text-[11px] text-gray-400">未测试</span>
-
-                            <button
-                                v-if="canSave"
-                                type="button"
-                                class="inline-flex items-center gap-1 rounded-md bg-primary/5 px-2 py-0.5 text-[11.5px] font-medium text-primary-dark transition-colors hover:bg-primary/10 cursor-pointer"
-                                @click="openModelUsage(m)"
-                            >
-                                <span>查看关系</span>
-                            </button>
+                        <!-- 温润单色 2×2 规格分区块（替代杂乱的彩色小胶囊） -->
+                        <div
+                            class="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg px-3 py-2.5 text-xs"
+                            :class="m.is_active ? 'bg-slate-50/90' : 'bg-gray-100/70'"
+                        >
+                            <div class="min-w-0">
+                                <span class="block text-[11px] text-gray-400">默认温度</span>
+                                <span class="mt-0.5 block font-medium tabular-nums text-gray-700">
+                                    {{ m.type === 'embedding' ? '—' : normalizeTemperature(m.temperature).toFixed(2) }}
+                                </span>
+                            </div>
+                            <div class="min-w-0">
+                                <span class="block text-[11px] text-gray-400">思考能力</span>
+                                <span class="mt-0.5 block truncate font-medium text-gray-700">
+                                    {{ m.type === 'embedding' ? '—' : (formatThinkingSummary(m) || '标准推理') }}
+                                </span>
+                            </div>
+                            <div class="min-w-0">
+                                <span class="block text-[11px] text-gray-400">{{ m.type === 'embedding' ? '上下文长度' : '上下文 / 输出' }}</span>
+                                <span class="mt-0.5 block truncate font-medium tabular-nums text-gray-700">
+                                    <template v-if="m.type === 'embedding'">{{ m.context_size ? formatTokenSize(m.context_size) : '—' }}</template>
+                                    <template v-else>{{ m.context_size ? formatTokenSize(m.context_size) : '默认' }} / {{ m.max_output_tokens ? formatTokenSize(m.max_output_tokens) : '默认' }}</template>
+                                </span>
+                            </div>
+                            <div class="min-w-0">
+                                <span class="block text-[11px] text-gray-400">最近连通</span>
+                                <span
+                                    v-if="modelPingStatus[m.id]?.ok"
+                                    class="mt-0.5 inline-flex items-center gap-1 font-medium tabular-nums text-gray-700"
+                                >
+                                    <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+                                    {{ modelPingStatus[m.id]?.ms }}ms
+                                </span>
+                                <button
+                                    v-else-if="modelPingStatus[m.id] && !modelPingStatus[m.id]?.ok"
+                                    type="button"
+                                    class="mt-0.5 inline-flex items-center gap-1 font-medium text-red-600 hover:underline cursor-pointer"
+                                    @click="openModelDiagnostic(m)"
+                                >
+                                    <span class="h-1.5 w-1.5 rounded-full bg-red-500"></span>
+                                    失败 · 诊断
+                                </button>
+                                <span v-else class="mt-0.5 block text-gray-400">未测试</span>
+                            </div>
                         </div>
                     </div>
 
+                    <!-- 底部克制操作栏：默认中性灰，悬停显色 -->
                     <div
                         v-if="canSave"
-                        class="flex items-center justify-between gap-2 rounded-b-xl border-t border-gray-100 bg-slate-50/80 px-3.5 py-2"
+                        class="flex items-center justify-between gap-2 rounded-b-xl border-t border-gray-100 px-3.5 py-2 text-xs text-gray-500"
                         :data-tour="modelIndex === 0 ? 'model-row-actions' : undefined"
                     >
                         <button
                             type="button"
                             :disabled="testingModelId === m.id"
-                            class="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-white px-2.5 py-1 text-xs font-semibold text-primary transition-colors hover:bg-primary/5 disabled:opacity-50 cursor-pointer"
+                            class="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 disabled:opacity-50 cursor-pointer"
                             @click="testModel(m)"
                         >
-                            <svg v-if="testingModelId === m.id" class="h-3.5 w-3.5 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                            <svg v-if="testingModelId === m.id" class="h-3.5 w-3.5 animate-spin text-primary" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
                                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                             </svg>
-                            <PlayIcon v-else class="h-3.5 w-3.5" />
+                            <PlayIcon v-else class="h-3.5 w-3.5 text-gray-400" />
                             <span>{{ testingModelId === m.id ? '测试中' : '测试连接' }}</span>
                         </button>
-                        <div class="flex items-center gap-1">
-                            <button type="button" title="编辑模型" class="rounded-md p-1.5 text-primary transition-colors hover:bg-primary/10 cursor-pointer" @click="openModelModal(m)">
+                        <div class="flex items-center gap-0.5">
+                            <button
+                                type="button"
+                                class="rounded px-2 py-1 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 cursor-pointer"
+                                @click="openModelUsage(m)"
+                            >关系</button>
+                            <button type="button" title="编辑模型" class="rounded p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-800 cursor-pointer" @click="openModelModal(m)">
                                 <PencilSquareIcon class="h-4 w-4" />
                             </button>
-                            <button type="button" title="复制模型" class="rounded-md p-1.5 text-gray-600 transition-colors hover:bg-gray-200/70 cursor-pointer" @click="cloneModel(m)">
+                            <button type="button" title="复制模型" class="rounded p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-800 cursor-pointer" @click="cloneModel(m)">
                                 <DocumentDuplicateIcon class="h-4 w-4" />
                             </button>
-                            <button type="button" title="删除模型" class="rounded-md p-1.5 text-red-500 transition-colors hover:bg-red-50 cursor-pointer" @click="deleteModel(m)">
+                            <button type="button" title="删除模型" class="rounded p-1.5 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600 cursor-pointer" @click="deleteModel(m)">
                                 <TrashIcon class="h-4 w-4" />
                             </button>
                         </div>
@@ -1266,96 +1283,85 @@ onBeforeUnmount(() => {
                 </div>
             </div>
          </div>
-         <table v-else class="w-full divide-y divide-gray-200">
-            <thead class="bg-slate-50/80">
+         <table v-else class="w-full divide-y divide-gray-100">
+            <thead class="bg-slate-50/70">
                 <tr>
-                    <th class="px-5 py-2.5 text-left text-xs font-semibold text-gray-500">模型与能力规格</th>
-                    <th class="px-4 py-2.5 text-left text-xs font-semibold text-gray-500 whitespace-nowrap">提供商</th>
-                    <th class="px-4 py-2.5 text-left text-xs font-semibold text-gray-500 whitespace-nowrap">类型</th>
-                    <th class="px-4 py-2.5 text-left text-xs font-semibold text-gray-500 whitespace-nowrap">最近连通</th>
-                    <th class="px-4 py-2.5 text-left text-xs font-semibold text-gray-500 whitespace-nowrap">状态</th>
-                    <th class="px-4 py-2.5 text-left text-xs font-semibold text-gray-500 whitespace-nowrap">使用关系</th>
-                    <th class="px-5 py-2.5 text-right text-xs font-semibold text-gray-500 whitespace-nowrap">操作</th>
+                    <th class="px-5 py-2.5 text-left text-xs font-medium text-gray-400">模型</th>
+                    <th class="px-4 py-2.5 text-left text-xs font-medium text-gray-400 whitespace-nowrap">来源 / 类型</th>
+                    <th class="px-4 py-2.5 text-left text-xs font-medium text-gray-400 whitespace-nowrap">规格</th>
+                    <th class="px-4 py-2.5 text-left text-xs font-medium text-gray-400 whitespace-nowrap">最近连通</th>
+                    <th class="px-4 py-2.5 text-left text-xs font-medium text-gray-400 whitespace-nowrap">状态</th>
+                    <th class="px-5 py-2.5 text-right text-xs font-medium text-gray-400 whitespace-nowrap">操作</th>
                 </tr>
             </thead>
             <tbody class="bg-white divide-y divide-gray-100">
-                <tr v-for="(m, modelIndex) in filteredModels" :key="m.id" class="group transition-colors hover:bg-slate-50/70">
-                    <td class="px-5 py-3.5 min-w-[280px]">
-                        <div class="model-cell">
-                        <div class="flex flex-wrap items-center gap-1.5">
-                            <span class="text-sm font-semibold text-gray-900">{{ m.name }}</span>
+                <tr v-for="(m, modelIndex) in filteredModels" :key="m.id" class="group transition-colors hover:bg-slate-50/60">
+                    <td class="px-5 py-3 min-w-[220px]">
+                        <div class="flex flex-col gap-0.5">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span
+                                    class="text-[13.5px] font-semibold"
+                                    :class="m.is_active ? 'text-gray-900' : 'text-gray-500'"
+                                >{{ m.name }}</span>
+                                <span
+                                    v-for="badge in getModelSystemRoleBadges(m, systemDefaultModels)"
+                                    :key="`${m.id}-role-${badge.text}`"
+                                    class="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-primary-dark"
+                                >{{ badge.text }}</span>
+                                <button
+                                    type="button"
+                                    class="inline-flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded text-gray-400 opacity-0 transition-all hover:bg-gray-100 hover:text-gray-700 focus:opacity-100 group-hover:opacity-100 cursor-pointer"
+                                    title="复制 Model ID"
+                                    @click="copyModelId(m.model_id)"
+                                >
+                                    <DocumentDuplicateIcon class="h-3.5 w-3.5" />
+                                </button>
+                            </div>
                             <span
-                                v-for="badge in getModelSystemRoleBadges(m, systemDefaultModels)"
-                                :key="`${m.id}-role-${badge.text}`"
-                                class="rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"
-                                :class="badge.tone === 'primary'
-                                  ? 'border border-primary/25 bg-primary/10 text-primary'
-                                  : badge.tone === 'violet'
-                                    ? 'border border-violet-200 bg-violet-50 text-violet-700'
-                                    : 'border border-emerald-200 bg-emerald-50 text-emerald-700'"
-                            >{{ badge.text }}</span>
-                        </div>
-                        <div class="mt-0.5 flex items-center gap-1">
-                            <span class="text-xs text-gray-500 font-mono truncate max-w-[360px]" :title="m.model_id">{{ m.model_id }}</span>
-                            <button
-                                type="button"
-                                class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-gray-400 opacity-0 transition-all hover:bg-primary/10 hover:text-primary group-hover:opacity-100 cursor-pointer"
-                                title="复制 Model ID"
-                                @click="copyModelId(m.model_id)"
-                            >
-                                <DocumentDuplicateIcon class="h-3.5 w-3.5" />
-                            </button>
-                        </div>
-                        <div class="mt-2 flex min-h-[1.35rem] flex-wrap gap-1.5 text-[11px]">
-                            <span v-if="m.type !== 'embedding'" class="token-limit-badge">温度 {{ normalizeTemperature(m.temperature).toFixed(2) }}</span>
-                            <span v-if="m.context_size" class="token-limit-badge">输入 {{ formatTokenSize(m.context_size) }}</span>
-                            <span v-if="m.max_output_tokens" class="token-limit-badge">输出 {{ formatTokenSize(m.max_output_tokens) }}</span>
-                            <span
-                                v-if="formatThinkingSummary(m)"
-                                class="inline-flex items-center rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[11px] font-medium leading-tight text-violet-700"
-                            >{{ formatThinkingSummary(m) }}</span>
-                        </div>
+                                v-if="(m.name || '').trim() !== (m.model_id || '').trim()"
+                                class="max-w-[320px] truncate font-mono text-[11.5px] text-gray-400"
+                                :title="m.model_id"
+                            >{{ m.model_id }}</span>
                         </div>
                     </td>
-                    <td class="px-4 py-3.5 whitespace-nowrap text-xs text-gray-600">
-                        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-full bg-primary/5 text-primary-dark">
-                            <span class="provider-mini-icon" :style="{ backgroundColor: providerMeta(m.provider).color }">{{ providerMeta(m.provider).icon }}</span>
-                            {{ providerLabels[m.provider] || m.provider }}
+                    <td class="px-4 py-3 whitespace-nowrap text-xs text-gray-600">
+                        <span class="inline-flex items-center gap-1.5">
+                            <CubeIcon v-if="m.type === 'embedding'" class="h-3.5 w-3.5 text-gray-400" />
+                            <span>{{ providerLabels[m.provider] || m.provider }}</span>
+                            <span class="text-gray-300">·</span>
+                            <span class="text-gray-500">{{ m.type === 'llm' ? 'LLM' : (m.type === 'multimodal' ? '多模态' : 'Embedding') }}</span>
                         </span>
                     </td>
-                    <td class="px-4 py-3.5 whitespace-nowrap text-xs text-gray-600">
-                        <span class="inline-flex items-center space-x-1.5 select-none">
-                            <svg v-if="m.type === 'multimodal'" class="w-4 h-4 text-primary flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" title="多模态模型">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                            </svg>
-                            <CubeIcon v-else-if="m.type === 'embedding'" class="w-4 h-4 text-emerald-600 flex-shrink-0" title="向量模型" />
-                            <svg v-else class="w-4 h-4 text-primary flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" title="语言模型">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
-                            </svg>
-                            <span class="font-medium">{{ m.type === 'llm' ? 'LLM' : (m.type === 'multimodal' ? 'Multimodal' : 'Embedding') }}</span>
-                        </span>
+                    <td class="px-4 py-3 text-xs text-gray-500 tabular-nums">
+                        <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span v-if="m.type !== 'embedding'">温度 <b class="font-medium text-gray-700">{{ normalizeTemperature(m.temperature).toFixed(2) }}</b></span>
+                            <span v-if="m.context_size">输入 <b class="font-medium text-gray-700">{{ formatTokenSize(m.context_size) }}</b></span>
+                            <span v-if="m.max_output_tokens">输出 <b class="font-medium text-gray-700">{{ formatTokenSize(m.max_output_tokens) }}</b></span>
+                            <span v-if="formatThinkingSummary(m)" class="font-medium text-gray-700">{{ formatThinkingSummary(m) }}</span>
+                            <span v-if="m.type === 'embedding' && !m.context_size && !m.max_output_tokens" class="text-gray-400">默认规格</span>
+                        </div>
                     </td>
-                    <td class="px-4 py-3.5 whitespace-nowrap">
+                    <td class="px-4 py-3 whitespace-nowrap text-xs">
                         <span
                             v-if="modelPingStatus[m.id]?.ok"
-                            class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-700"
+                            class="inline-flex items-center gap-1.5 font-medium tabular-nums text-gray-700"
                         >
-                            <CheckIcon class="h-3 w-3" />
-                            <span>{{ modelPingStatus[m.id]?.ms }}ms</span>
+                            <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+                            {{ modelPingStatus[m.id]?.ms }}ms
                         </span>
                         <button
                             v-else-if="modelPingStatus[m.id] && !modelPingStatus[m.id]?.ok"
                             type="button"
-                            class="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700 transition-colors hover:bg-red-100 cursor-pointer"
+                            class="inline-flex items-center gap-1.5 font-medium text-red-600 hover:underline cursor-pointer"
                             title="点击打开编辑抽屉查看分步诊断详情"
                             @click="openModelDiagnostic(m)"
                         >
-                            <ExclamationTriangleIcon class="h-3 w-3" />
-                            <span>失败 · 查看诊断</span>
+                            <span class="h-1.5 w-1.5 rounded-full bg-red-500"></span>
+                            失败 · 诊断
                         </button>
-                        <span v-else class="text-xs text-gray-400">未测试</span>
+                        <span v-else class="text-gray-400">未测试</span>
                     </td>
-                    <td class="px-4 py-3.5 whitespace-nowrap">
+                    <td class="px-4 py-3 whitespace-nowrap">
                         <button
                             v-if="canSave"
                             type="button"
@@ -1368,65 +1374,53 @@ onBeforeUnmount(() => {
                             <span class="status-switch" :class="m.is_active ? 'status-switch-on' : 'status-switch-off'">
                                 <span class="status-switch-knob"></span>
                             </span>
-                            <span class="text-xs font-semibold" :class="m.is_active ? 'text-green-700' : 'text-gray-500'">{{ m.is_active ? '启用' : '停用' }}</span>
+                            <span class="text-xs font-medium" :class="m.is_active ? 'text-gray-700' : 'text-gray-400'">{{ m.is_active ? '启用' : '停用' }}</span>
                         </button>
-                        <span v-else class="text-xs font-semibold" :class="m.is_active ? 'text-green-700' : 'text-gray-500'">{{ m.is_active ? '启用' : '停用' }}</span>
+                        <span v-else class="text-xs font-medium" :class="m.is_active ? 'text-gray-700' : 'text-gray-400'">{{ m.is_active ? '启用' : '停用' }}</span>
                     </td>
-                    <td class="px-4 py-3.5 whitespace-nowrap">
-                        <button
-                            v-if="canSave"
-                            type="button"
-                            class="inline-flex items-center gap-1.5 rounded-md border border-transparent bg-primary/5 px-2.5 py-1 text-xs font-medium text-primary-dark transition-colors hover:border-primary/25 hover:bg-primary/10 cursor-pointer"
-                            title="查看模型使用关系"
-                            @click="openModelUsage(m)"
-                        >
-                            <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M7 7h10M7 12h10M7 17h6M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z" />
-                            </svg>
-                            查看关系
-                        </button>
-                        <span v-else class="text-xs text-gray-400">—</span>
-                    </td>
-                    <td class="px-5 py-3.5 whitespace-nowrap text-right text-sm font-medium">
-                        <div v-if="canSave" class="flex items-center justify-end gap-1.5" :data-tour="modelIndex === 0 ? 'model-row-actions' : undefined">
+                    <td class="px-5 py-3 whitespace-nowrap text-right text-xs font-medium">
+                        <div v-if="canSave" class="flex items-center justify-end gap-0.5" :data-tour="modelIndex === 0 ? 'model-row-actions' : undefined">
                             <button
                                 type="button"
                                 @click="testModel(m)"
                                 :disabled="testingModelId === m.id"
                                 title="测试连接"
-                                class="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary/5 px-2.5 py-1 text-xs font-semibold text-primary transition-colors hover:bg-primary/10 disabled:opacity-50 cursor-pointer"
+                                class="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 disabled:opacity-50 cursor-pointer"
                             >
-                                <svg v-if="testingModelId === m.id" class="animate-spin h-3.5 w-3.5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                <svg v-if="testingModelId === m.id" class="animate-spin h-3.5 w-3.5 text-primary" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
                                     <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                                     <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                                 </svg>
-                                <PlayIcon v-else class="h-3.5 w-3.5" />
+                                <PlayIcon v-else class="h-3.5 w-3.5 text-gray-400" />
                                 <span>{{ testingModelId === m.id ? '测试中' : '测试' }}</span>
                             </button>
-
+                            <button
+                                type="button"
+                                class="rounded px-2 py-1 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 cursor-pointer"
+                                title="查看模型使用关系"
+                                @click="openModelUsage(m)"
+                            >关系</button>
                             <button
                                 type="button"
                                 @click="openModelModal(m)"
                                 title="编辑模型"
-                                class="p-1.5 text-primary hover:bg-primary/10 rounded-md transition-colors cursor-pointer"
+                                class="p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-800 rounded transition-colors cursor-pointer"
                             >
                                 <PencilSquareIcon class="h-4 w-4" />
                             </button>
-
                             <button
                                 type="button"
                                 @click="cloneModel(m)"
                                 title="复制模型"
-                                class="p-1.5 text-gray-600 hover:bg-gray-100 rounded-md transition-colors cursor-pointer"
+                                class="p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-800 rounded transition-colors cursor-pointer"
                             >
                                 <DocumentDuplicateIcon class="h-4 w-4" />
                             </button>
-
                             <button
                                 type="button"
                                 @click="deleteModel(m)"
                                 title="删除模型"
-                                class="p-1.5 text-red-500 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
+                                class="p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600 rounded transition-colors cursor-pointer"
                             >
                                 <TrashIcon class="h-4 w-4" />
                             </button>
@@ -1435,7 +1429,7 @@ onBeforeUnmount(() => {
                      </td>
                 </tr>
                 <tr v-if="filteredModels.length === 0">
-                    <td colspan="7" class="px-6 py-10 text-center text-gray-400 text-sm">{{ hasModelFilters ? '暂无匹配模型' : '暂无模型配置' }}</td>
+                    <td colspan="6" class="px-6 py-10 text-center text-gray-400 text-sm">{{ hasModelFilters ? '暂无匹配模型' : '暂无模型配置' }}</td>
                 </tr>
             </tbody>
          </table>
@@ -2041,29 +2035,18 @@ onBeforeUnmount(() => {
   padding-top: 0.25rem;
 }
 
-.provider-icon,
-.provider-mini-icon {
+.provider-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  color: white;
-  font-weight: 700;
-  letter-spacing: -0.04em;
-}
-
-.provider-icon {
   width: 1.75rem;
   height: 1.75rem;
   border-radius: 0.55rem;
+  color: white;
   font-size: 0.65rem;
-}
-
-.provider-mini-icon {
-  width: 1.25rem;
-  height: 1.25rem;
-  border-radius: 0.4rem;
-  font-size: 0.5rem;
+  font-weight: 700;
+  letter-spacing: -0.04em;
 }
 
 .model-form-control {
@@ -2139,15 +2122,6 @@ onBeforeUnmount(() => {
   padding: 0.55rem 0.6rem;
   text-align: left;
   transition: background-color 150ms;
-}
-
-.token-limit-badge {
-  display: inline-flex;
-  align-items: center;
-  border-radius: 9999px;
-  background: rgb(248 250 252);
-  color: rgb(100 116 139);
-  padding: 0.15rem 0.45rem;
 }
 
 .advanced-options-toggle {
@@ -2494,8 +2468,8 @@ onBeforeUnmount(() => {
 
 .status-switch {
   display: inline-flex;
-  width: 2.25rem;
-  height: 1.25rem;
+  width: 1.95rem;
+  height: 1.1rem;
   align-items: center;
   border-radius: 9999px;
   padding: 0.125rem;
@@ -2504,20 +2478,20 @@ onBeforeUnmount(() => {
 
 .status-switch-on {
   justify-content: flex-end;
-  background: rgb(34 197 94);
+  background: rgb(22 119 255);
 }
 
 .status-switch-off {
   justify-content: flex-start;
-  background: rgb(203 213 225);
+  background: rgb(209 213 219);
 }
 
 .status-switch-knob {
   display: block;
-  width: 1rem;
-  height: 1rem;
+  width: 0.85rem;
+  height: 0.85rem;
   border-radius: 9999px;
   background: white;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.2);
 }
 </style>
