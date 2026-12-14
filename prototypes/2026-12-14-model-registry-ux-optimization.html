@@ -1,0 +1,1217 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>系统设置 · 模型管理 UI/UX 优化原型（表格/卡片 + 宽幅抽屉编辑）</title>
+<meta name="prototype-kind" content="方案对比" />
+<style>
+:root{
+  --bg:#f4f6fa; --card:#ffffff; --s2:#f8fafc; --s3:#f1f5f9;
+  --bd:#e2e8f0; --bd-soft:#eef2f7; --bd-strong:#cbd5e1;
+  --t1:#0f172a; --t2:#334155; --t3:#64748b; --t4:#94a3b8;
+  --p:#1677ff; --p-dark:#0958d9; --p-soft:#eff6ff; --p-bd:#bfdbfe;
+  --gn:#059669; --gn-soft:#ecfdf5; --gn-bd:#a7f3d0;
+  --am:#b45309; --am-soft:#fffbeb; --am-bd:#fde68a;
+  --rd:#dc2626; --rd-soft:#fef2f2; --rd-bd:#fecaca;
+  --vi:#6d28d9; --vi-soft:#f5f3ff; --vi-bd:#ddd6fe;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+  --sh1:0 1px 2px rgba(15,23,42,.04),0 1px 1px rgba(15,23,42,.02);
+  --sh2:0 12px 32px -8px rgba(15,23,42,.18),0 2px 6px rgba(15,23,42,.06);
+  --sh3:0 24px 60px -12px rgba(15,23,42,.28);
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--t1);
+  font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased; overflow:hidden;
+}
+button{font:inherit; color:inherit; background:none; border:0; cursor:pointer}
+input,select,textarea{font:inherit; color:inherit}
+code,.mono{font-family:var(--mono)}
+.hidden{display:none!important}
+.ico{display:inline-flex; align-items:center; justify-content:center; flex-shrink:0}
+.ico svg{display:block}
+
+/* ========== 顶部原型评审条 ========== */
+.pbar{
+  height:44px; padding:0 18px; background:#0f172a; color:#94a3b8;
+  display:flex; align-items:center; gap:14px; font-size:12.5px;
+  border-bottom:1px solid rgba(255,255,255,.08);
+}
+.pbar .brand{display:flex; align-items:center; gap:8px; color:#f8fafc; font-weight:600; white-space:nowrap}
+.pbar .brand .tag{
+  font-size:10.5px; font-weight:600; padding:1px 7px; border-radius:999px;
+  background:rgba(22,119,255,.28); color:#93c5fd; border:1px solid rgba(147,197,253,.28);
+}
+.ptabs{display:flex; gap:3px; background:rgba(255,255,255,.07); padding:3px; border-radius:9px}
+.ptabs button{
+  padding:4px 11px; border-radius:7px; color:#94a3b8; font-size:12px;
+  transition:.15s; white-space:nowrap; display:inline-flex; align-items:center; gap:5px;
+}
+.ptabs button:hover{color:#e2e8f0}
+.ptabs button.on{background:#fff; color:#0f172a; font-weight:600}
+.ptabs .rec{font-size:10px; padding:0 5px; border-radius:999px; background:#dbeafe; color:#1d4ed8; font-weight:600}
+.pbar-right{margin-left:auto; font-size:11.5px; color:#94a3b8}
+
+/* ========== 应用主视口 ========== */
+.viewport{height:calc(100vh - 44px); display:flex; flex-direction:column; overflow:hidden}
+.app-wrap{
+  max-width:1440px; width:100%; margin:0 auto; padding:14px 22px 0;
+  display:flex; flex-direction:column; flex:1; min-height:0;
+}
+
+.top-header{
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  margin-bottom:12px; flex-shrink:0;
+}
+.top-left{display:flex; align-items:center; gap:14px; min-width:0}
+.top-left h1{margin:0; font-size:17px; font-weight:700; white-space:nowrap}
+.sys-tabs{
+  display:inline-flex; gap:2px; background:#e7ecf4; padding:3px; border-radius:9px;
+  overflow-x:auto; max-width:100%;
+}
+.sys-tabs span{
+  padding:4px 11px; border-radius:7px; font-size:12.5px; color:var(--t3); white-space:nowrap;
+  display:inline-flex; align-items:center; gap:5px;
+}
+.sys-tabs span.on{background:#fff; color:var(--p); font-weight:600; box-shadow:var(--sh1)}
+
+/* 按钮 */
+.btn{
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  font-size:12.5px; font-weight:500; border-radius:8px; padding:6px 12px;
+  transition:.15s; white-space:nowrap; line-height:1.35;
+}
+.btn-ghost{color:var(--t2); background:#fff; border:1px solid var(--bd)}
+.btn-ghost:hover:not(:disabled){border-color:var(--bd-strong); background:var(--s2); color:var(--t1)}
+.btn-soft{color:var(--p); background:var(--p-soft); border:1px solid var(--p-bd); font-weight:600}
+.btn-soft:hover:not(:disabled){background:#dbeafe}
+.btn-primary{color:#fff; background:var(--p); border:1px solid var(--p); font-weight:600; box-shadow:0 1px 2px rgba(22,119,255,.22)}
+.btn-primary:hover:not(:disabled){background:var(--p-dark)}
+.btn-icon{
+  width:30px; height:30px; padding:0; border-radius:7px; color:var(--t3);
+  display:inline-flex; align-items:center; justify-content:center; transition:.13s;
+}
+.btn-icon:hover{background:var(--s3); color:var(--t1)}
+.btn-icon.primary:hover{background:var(--p-soft); color:var(--p)}
+.btn-icon.danger:hover{background:var(--rd-soft); color:var(--rd)}
+.btn:disabled{opacity:.48; cursor:not-allowed}
+
+/* 主卡片容器 */
+.main-scroll{flex:1; min-height:0; overflow-y:auto; padding-bottom:28px; scrollbar-width:thin}
+.main-scroll::-webkit-scrollbar{width:7px}
+.main-scroll::-webkit-scrollbar-thumb{background:#d4dce8; border-radius:7px}
+
+.registry-card{
+  background:var(--card); border:1px solid var(--bd); border-radius:16px;
+  box-shadow:var(--sh1); overflow:hidden;
+}
+
+/* 顶部增强工具栏（2 行清爽分层：第 1 行标题+类型分段+主操作；第 2 行搜索+筛选+已选 Chips） */
+.reg-head{
+  padding:14px 18px 12px; border-bottom:1px solid var(--bd-soft);
+  display:flex; flex-direction:column; gap:11px;
+  background:linear-gradient(#fcfdff,#fff);
+}
+.reg-row1{display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap}
+.reg-title-block{display:flex; align-items:center; gap:12px; flex-wrap:wrap}
+.reg-title-block h2{margin:0; font-size:16px; font-weight:700}
+
+/* 类型分段控制条 */
+.seg-tabs{
+  display:inline-flex; gap:2px; background:var(--s3); padding:3px; border-radius:9px;
+}
+.seg-tabs button{
+  padding:4px 10px; border-radius:7px; font-size:12px; color:var(--t3);
+  display:inline-flex; align-items:center; gap:5px; transition:.13s;
+}
+.seg-tabs button:hover{color:var(--t1)}
+.seg-tabs button.on{background:#fff; color:var(--p); font-weight:600; box-shadow:var(--sh1)}
+.seg-tabs .cnt{
+  font-size:10.5px; padding:0 5px; border-radius:999px; background:rgba(15,23,42,.06);
+  color:var(--t3); font-variant-numeric:tabular-nums;
+}
+.seg-tabs button.on .cnt{background:var(--p-soft); color:var(--p)}
+
+.reg-actions{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+
+/* 视图切换（表格 / 卡片） */
+.view-toggle{display:inline-flex; background:var(--s3); padding:2px; border-radius:8px; border:1px solid var(--bd-soft)}
+.view-toggle button{
+  width:30px; height:26px; border-radius:6px; display:grid; place-items:center; color:var(--t3); transition:.13s;
+}
+.view-toggle button.on{background:#fff; color:var(--p); box-shadow:var(--sh1)}
+
+/* 第二行：搜索 + 筛选 + 统计 */
+.reg-row2{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+.search-box{
+  position:relative; display:flex; align-items:center; width:260px; max-width:100%;
+}
+.search-box .s-ico{position:absolute; left:10px; color:var(--t4); pointer-events:none}
+.search-box input{
+  width:100%; height:34px; padding:0 28px 0 32px; border-radius:8px;
+  border:1px solid var(--bd-strong); background:#fff; font-size:12.5px; outline:none; transition:.15s;
+}
+.search-box input:focus{border-color:var(--p); box-shadow:0 0 0 3px rgba(22,119,255,.12)}
+.search-box .s-clr{
+  position:absolute; right:6px; width:20px; height:20px; border-radius:5px;
+  display:grid; place-items:center; color:var(--t4);
+}
+.search-box .s-clr:hover{background:var(--s3); color:var(--t2)}
+
+.sel-sm{
+  height:34px; padding:0 10px; border-radius:8px; border:1px solid var(--bd-strong);
+  background:#fff; font-size:12.5px; color:var(--t2); outline:none;
+}
+.sel-sm:focus{border-color:var(--p)}
+
+.status-pills{display:inline-flex; gap:4px}
+.status-pill{
+  height:34px; padding:0 10px; border-radius:8px; border:1px solid var(--bd);
+  background:#fff; font-size:12px; color:var(--t2); transition:.13s;
+}
+.status-pill:hover{background:var(--s2)}
+.status-pill.on{border-color:var(--p-bd); background:var(--p-soft); color:var(--p); font-weight:600}
+
+.row2-right{margin-left:auto; display:flex; align-items:center; gap:10px; font-size:12px; color:var(--t3)}
+.stat-dot{display:inline-flex; align-items:center; gap:5px}
+.stat-dot i{width:7px; height:7px; border-radius:50%}
+
+/* 已选筛选 Chips */
+.filter-chips{display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:11.5px}
+.fchip{
+  display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:999px;
+  background:var(--p-soft); border:1px solid var(--p-bd); color:var(--p); font-weight:500;
+}
+.fchip button{display:inline-flex; color:var(--p); opacity:.7}
+.fchip button:hover{opacity:1}
+
+/* ========== 方案 A：紧凑无横滑表格 ========== */
+.tbl-wrap{overflow-x:auto}
+table.mtbl{width:100%; border-collapse:collapse}
+table.mtbl thead th{
+  background:var(--s2); padding:10px 16px; text-align:left; font-size:11.5px;
+  font-weight:600; color:var(--t3); border-bottom:1px solid var(--bd); white-space:nowrap;
+}
+table.mtbl tbody td{
+  padding:13px 16px; border-bottom:1px solid var(--bd-soft); vertical-align:middle;
+}
+table.mtbl tbody tr:last-child td{border-bottom:0}
+table.mtbl tbody tr:hover{background:#fafcff}
+
+.m-name-row{display:flex; align-items:center; gap:6px; flex-wrap:wrap}
+.m-name{font-size:13.5px; font-weight:600; color:var(--t1)}
+.role-badge{
+  font-size:10px; font-weight:600; padding:1px 6px; border-radius:5px;
+  background:var(--p-soft); color:var(--p); border:1px solid var(--p-bd);
+}
+.role-badge.vision{background:var(--vi-soft); color:var(--vi); border-color:var(--vi-bd)}
+.m-id-row{display:flex; align-items:center; gap:5px; margin-top:2px}
+.m-id{font-family:var(--mono); font-size:11.5px; color:var(--t3); max-width:340px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.copy-id-btn{
+  opacity:.45; width:20px; height:20px; border-radius:5px; display:grid; place-items:center; color:var(--t3);
+  transition:.13s;
+}
+tr:hover .copy-id-btn, .mcard:hover .copy-id-btn{opacity:1}
+.copy-id-btn:hover{background:var(--p-soft); color:var(--p)}
+
+.cap-row{display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-top:6px}
+.cap-badge{
+  font-size:10.5px; padding:1px 6px; border-radius:5px;
+  background:var(--s3); color:var(--t2); border:1px solid var(--bd-soft);
+  font-variant-numeric:tabular-nums;
+}
+.cap-badge.think{background:var(--vi-soft); color:var(--vi); border-color:var(--vi-bd); font-weight:500}
+
+/* 供应商胶囊 */
+.prov-pill{
+  display:inline-flex; align-items:center; gap:7px; padding:3px 9px 3px 5px;
+  border-radius:999px; background:var(--s2); border:1px solid var(--bd-soft);
+  font-size:12px; font-weight:600; color:var(--t2); white-space:nowrap;
+}
+.prov-dot{
+  width:20px; height:20px; border-radius:6px; color:#fff; font-size:10.5px; font-weight:700;
+  display:grid; place-items:center; flex-shrink:0;
+}
+
+/* 类型标签 */
+.type-tag{
+  display:inline-flex; align-items:center; gap:5px; font-size:12px; font-weight:500; color:var(--t2);
+  white-space:nowrap;
+}
+.type-tag .ico{color:var(--p)}
+
+/* 连通测试结果内联胶囊 */
+.ping-pill{
+  display:inline-flex; align-items:center; gap:4px; font-size:11px; font-weight:600;
+  padding:2px 8px; border-radius:999px; font-variant-numeric:tabular-nums; white-space:nowrap;
+}
+.ping-pill.ok{background:var(--gn-soft); color:var(--gn); border:1px solid var(--gn-bd)}
+.ping-pill.fail{background:var(--rd-soft); color:var(--rd); border:1px solid var(--rd-bd); cursor:pointer}
+.ping-pill.fail:hover{background:#fee2e2}
+.ping-pill.none{color:var(--t4); font-weight:400; font-size:11.5px}
+
+/* 开关 */
+.sw-wrap{display:inline-flex; align-items:center; gap:7px}
+.sw{
+  width:38px; height:21px; border-radius:999px; background:#cbd5e1;
+  position:relative; transition:.18s; padding:0; flex-shrink:0;
+}
+.sw::after{
+  content:""; position:absolute; top:2.5px; left:2.5px; width:16px; height:16px;
+  border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(15,23,42,.24); transition:.18s;
+}
+.sw.on{background:var(--gn)}
+.sw.on::after{transform:translateX(17px)}
+.sw-lbl{font-size:12px; font-weight:600; color:var(--t3)}
+.sw.on + .sw-lbl{color:var(--gn)}
+
+/* 引用关系按钮 */
+.usage-btn{
+  display:inline-flex; align-items:center; gap:5px; padding:4px 9px; border-radius:7px;
+  font-size:12px; font-weight:500; color:var(--p-dark); background:var(--p-soft);
+  border:1px solid transparent; transition:.13s; white-space:nowrap;
+}
+.usage-btn:hover{border-color:var(--p-bd); background:#dbeafe}
+.usage-btn.zero{background:var(--s2); color:var(--t3)}
+.usage-btn.zero:hover{background:var(--s3); color:var(--t1)}
+.usage-cnt{
+  font-size:10.5px; font-weight:700; padding:0 5px; border-radius:999px;
+  background:#fff; color:var(--p); font-variant-numeric:tabular-nums;
+}
+.usage-btn.zero .usage-cnt{color:var(--t4)}
+
+.row-acts{display:flex; align-items:center; justify-content:flex-end; gap:4px}
+.test-mini-btn{
+  display:inline-flex; align-items:center; gap:4px; padding:4px 9px; border-radius:7px;
+  font-size:12px; font-weight:600; color:var(--p); background:var(--p-soft);
+  border:1px solid var(--p-bd); transition:.13s;
+}
+.test-mini-btn:hover:not(:disabled){background:#dbeafe}
+
+/* ========== 方案 B：卡片网格视图 ========== */
+.card-grid{
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px;
+  padding:16px 18px; background:var(--s2);
+}
+.mcard{
+  background:#fff; border:1px solid var(--bd); border-radius:14px;
+  display:flex; flex-direction:column; transition:.15s; box-shadow:var(--sh1);
+}
+.mcard:hover{border-color:var(--p-bd); box-shadow:0 8px 22px -8px rgba(22,119,255,.15)}
+.mcard-body{padding:14px 15px; flex:1}
+.mcard-top{display:flex; align-items:flex-start; justify-content:space-between; gap:10px}
+.mcard-foot{
+  padding:9px 12px; border-top:1px solid var(--bd-soft); background:var(--s2);
+  border-radius:0 0 13px 13px; display:flex; align-items:center; justify-content:space-between; gap:6px;
+}
+
+/* ========== 宽幅右侧编辑抽屉（640px） ========== */
+.drawer-mask{position:fixed; inset:0; z-index:120; background:rgba(15,23,42,.38); backdrop-filter:blur(2px)}
+.drawer{
+  position:fixed; top:0; right:0; bottom:0; z-index:130; width:min(640px,95vw);
+  background:#fff; box-shadow:var(--sh3); display:flex; flex-direction:column;
+}
+.drawer-head{
+  padding:15px 20px; border-bottom:1px solid var(--bd-soft);
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+}
+.drawer-head h3{margin:0; font-size:16px; font-weight:700}
+.drawer-head p{margin:2px 0 0; font-size:12px; color:var(--t3)}
+.drawer-body{flex:1; overflow-y:auto; padding:16px 20px; background:var(--bg); display:flex; flex-direction:column; gap:14px}
+.drawer-foot{
+  padding:12px 20px; border-top:1px solid var(--bd-soft); background:#fff;
+  display:flex; align-items:center; gap:8px;
+}
+
+/* 抽屉内分组表单卡 */
+.fsec{
+  background:#fff; border:1px solid var(--bd); border-radius:12px; padding:14px 16px;
+  display:flex; flex-direction:column; gap:12px;
+}
+.fsec-title{
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  padding-bottom:8px; border-bottom:1px solid var(--bd-soft);
+}
+.fsec-title h4{margin:0; font-size:13.5px; font-weight:700; color:var(--t1)}
+.fsec-title span{font-size:11.5px; color:var(--t4)}
+.fgrid2{display:grid; grid-template-columns:1fr 1fr; gap:12px}
+.field label{display:block; font-size:12.5px; font-weight:600; color:var(--t2); margin-bottom:5px}
+.field .hint{margin-top:4px; font-size:11.5px; color:var(--t4)}
+.inp, .sel{
+  width:100%; height:36px; padding:0 10px; border-radius:8px;
+  border:1px solid var(--bd-strong); background:#fff; font-size:13px; outline:none; transition:.15s;
+}
+.inp:focus, .sel:focus{border-color:var(--p); box-shadow:0 0 0 3px rgba(22,119,255,.12)}
+.inp-mono{font-family:var(--mono); font-size:12.5px}
+.secret-wrap{position:relative; display:flex; align-items:center}
+.secret-wrap .inp{padding-right:34px}
+.secret-eye{position:absolute; right:6px; width:24px; height:24px; border-radius:5px; display:grid; place-items:center; color:var(--t4)}
+.secret-eye:hover{background:var(--s3); color:var(--t2)}
+
+/* 带搜索的模型发现下拉 */
+.discover-pop{
+  margin-top:6px; border:1px solid var(--bd-strong); border-radius:10px;
+  background:#fff; box-shadow:var(--sh2); overflow:hidden;
+}
+.discover-search{
+  padding:8px 10px; border-bottom:1px solid var(--bd-soft); background:var(--s2);
+  display:flex; align-items:center; gap:8px;
+}
+.discover-search input{
+  flex:1; border:1px solid var(--bd); border-radius:6px; padding:4px 8px;
+  font-size:12px; background:#fff; outline:none;
+}
+.discover-list{max-height:190px; overflow-y:auto}
+.discover-item{
+  width:100%; display:flex; align-items:center; justify-content:space-between; gap:8px;
+  padding:7px 12px; font-size:12.5px; text-align:left; border-top:1px solid var(--bd-soft);
+}
+.discover-item:first-child{border-top:0}
+.discover-item:hover{background:var(--p-soft)}
+
+/* 诊断结果面板 */
+.diag-box{
+  border-radius:10px; padding:11px 13px; font-size:12px;
+  border:1px solid var(--gn-bd); background:var(--gn-soft); color:#065f46;
+}
+.diag-box.err{border-color:var(--rd-bd); background:var(--rd-soft); color:#991b1b}
+.diag-step{display:flex; align-items:center; gap:8px; font-size:11.5px; margin-top:4px}
+.diag-step .ms{margin-left:auto; font-family:var(--mono); opacity:.75}
+
+/* 思考强度选项 */
+.effort-grid{display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:6px}
+.effort-opt{
+  border:1px solid var(--bd); border-radius:9px; padding:8px 10px; cursor:pointer;
+  display:flex; align-items:center; gap:7px; font-size:12px; background:#fff;
+}
+.effort-opt.on{border-color:var(--p); background:var(--p-soft); color:var(--p); font-weight:600}
+
+.preset-row{display:flex; gap:5px; flex-wrap:wrap; margin-top:6px}
+.preset-btn{
+  font-size:11px; padding:2px 8px; border-radius:6px; border:1px solid var(--bd);
+  background:var(--s2); color:var(--t2);
+}
+.preset-btn.on{border-color:var(--p); background:var(--p-soft); color:var(--p); font-weight:600}
+
+/* 清单 Tab */
+.audit-wrap{flex:1; overflow-y:auto; padding:16px 22px 48px}
+.audit-inner{max-width:1120px; margin:0 auto}
+.audit-hero{background:#fff; border:1px solid var(--bd); border-radius:14px; padding:16px 20px; margin-bottom:14px; box-shadow:var(--sh1)}
+.audit-hero h2{margin:0; font-size:17px}
+.audit-hero p{margin:5px 0 0; font-size:12.5px; color:var(--t3)}
+.audit-table{width:100%; border-collapse:separate; border-spacing:0; background:#fff; border:1px solid var(--bd); border-radius:14px; overflow:hidden; box-shadow:var(--sh1)}
+.audit-table th{text-align:left; font-size:12px; color:var(--t3); background:var(--s2); padding:10px 14px; border-bottom:1px solid var(--bd)}
+.audit-table td{padding:11px 14px; border-bottom:1px solid var(--bd-soft); vertical-align:top; font-size:12.5px}
+.audit-table tr:last-child td{border-bottom:0}
+.prio{display:inline-block; font-size:11px; font-weight:700; padding:2px 7px; border-radius:6px}
+.prio.p0{background:var(--rd-soft); color:var(--rd)}
+.prio.p1{background:var(--am-soft); color:var(--am)}
+.prio.p2{background:var(--p-soft); color:var(--p)}
+
+/* Toast */
+.toast{
+  position:fixed; top:56px; right:20px; z-index:200;
+  background:#0f172a; color:#fff; padding:9px 14px; border-radius:10px;
+  font-size:12.5px; box-shadow:var(--sh2); transition:.2s;
+  display:flex; align-items:center; gap:8px;
+}
+.toast.hide{opacity:0; transform:translateY(-8px); pointer-events:none}
+
+@media (max-width:1120px){
+  .card-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:720px){
+  .card-grid{grid-template-columns:1fr}
+  .fgrid2{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+
+<div class="pbar">
+  <div class="brand">
+    <span>模型管理 UI/UX 优化原型</span>
+    <span class="tag">纯 SVG · 全功能保真</span>
+  </div>
+  <div class="ptabs">
+    <button type="button" class="on" data-tab="A" onclick="switchPlan('A')">方案 A · 精炼表格 + 宽幅抽屉 <span class="rec">推荐</span></button>
+    <button type="button" data-tab="B" onclick="switchPlan('B')">方案 B · 卡片网格视图</button>
+    <button type="button" data-tab="audit" onclick="switchPlan('audit')">6 项优化清单对照</button>
+  </div>
+  <div class="pbar-right">可点击：类型分段筛选 / 行内测试连接 / 失败诊断 / 查看关系 / 宽幅编辑抽屉</div>
+</div>
+
+<!-- 主工作区 -->
+<div id="workspaceView" class="viewport">
+  <div class="app-wrap">
+    <header class="top-header">
+      <div class="top-left">
+        <h1>系统配置与运维</h1>
+        <div class="sys-tabs" id="sysTabs"></div>
+      </div>
+    </header>
+
+    <div class="main-scroll">
+      <section class="registry-card">
+        <div class="reg-head">
+          <div class="reg-row1">
+            <div class="reg-title-block">
+              <h2>AI 模型注册表</h2>
+              <div class="seg-tabs" id="typeSegs"></div>
+            </div>
+            <div class="reg-actions">
+              <div class="view-toggle" title="切换表格 / 卡片视图">
+                <button type="button" id="btnViewTable" class="on" onclick="setLayout('table')"></button>
+                <button type="button" id="btnViewCard" onclick="setLayout('card')"></button>
+              </div>
+              <button type="button" class="btn btn-primary" id="btnAddModel" onclick="openEditor(null)"></button>
+            </div>
+          </div>
+
+          <div class="reg-row2">
+            <div class="search-box">
+              <span class="s-ico" id="searchIco"></span>
+              <input id="searchInput" type="text" placeholder="搜索模型名称、Model ID、供应商…" oninput="state.q=this.value;renderList()" />
+              <button type="button" id="searchClear" class="s-clr hidden" onclick="state.q='';document.getElementById('searchInput').value='';renderList()"></button>
+            </div>
+            <select id="providerSel" class="sel-sm" onchange="state.provider=this.value;renderList()"></select>
+            <div class="status-pills" id="statusPills"></div>
+            <div class="row2-right" id="statSummary"></div>
+          </div>
+
+          <div class="filter-chips hidden" id="filterChips"></div>
+        </div>
+
+        <div id="listMount"></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- 6 项优化清单对照 -->
+<div id="auditView" class="viewport hidden">
+  <div class="audit-wrap">
+    <div class="audit-inner">
+      <div class="audit-hero">
+        <h2>模型管理（ModelRegistry.vue）6 项核心 UI/UX 优化空间</h2>
+        <p>完整保留现有供应商目录、模型发现、温度参考表、思考能力配置、上下文预设、分步错误诊断、引用关系抽屉与启用/删除二次确认。</p>
+      </div>
+      <table class="audit-table">
+        <thead>
+          <tr>
+            <th style="width:76px">优先级</th>
+            <th style="width:200px">优化点</th>
+            <th>当前线上痛点</th>
+            <th>原型优化方案</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="prio p0">P0</span></td>
+            <td><b>1. 列表信息增强：思考模式 + 系统默认角色 + 连通态留痕</b></td>
+            <td>思考模式配置完在列表里完全看不见；测试连接结果 Toast 闪完就忘；看不出谁是系统默认对话/识图/向量模型；Embedding 误用聊天气泡图标。</td>
+            <td>行内展示思考模式胶囊（如 <code>思考·中</code>）、系统默认角色角标、最近测试结果（<code>186ms</code> 绿色通过 / 点击失败胶囊展开分步诊断）、Embedding 专属向量图标 + 悬停一键复制 <code>model_id</code>。</td>
+          </tr>
+          <tr>
+            <td><span class="prio p0">P0</span></td>
+            <td><b>2. 顶部工具条分层：类型分段切换 + 已选筛选 Chips</b></td>
+            <td>3 个原生 <code>&lt;select&gt;</code> 堆在一起，高频切换 LLM/多模态/Embedding 需点两次；缺少数量分布与已选条件 Chips。</td>
+            <td>第 1 行放「类型分段条（带计数）」+ 主按钮；第 2 行放搜索框 + 供应商下拉 + 状态胶囊 + 启用统计；有筛选时展示可单删 Chips。</td>
+          </tr>
+          <tr>
+            <td><span class="prio p0">P0</span></td>
+            <td><b>3. 添加/编辑模型升级为宽幅右侧抽屉（640px）</b></td>
+            <td>现有 <code>max-w-xl</code> 居中弹窗展开高级思考设置后纵向极长，底栏按钮需要滚到底才看得见；API Key 无显隐切换。</td>
+            <td>升级为右侧抽屉：顶栏与底栏（取消/测试连接/保存）固定不滚走；内部按「接入与鉴权 / 模型标识 / 推理与思考」3 张卡片分组；补齐 API Key 小眼睛显隐。</td>
+          </tr>
+          <tr>
+            <td><span class="prio p1">P1</span></td>
+            <td><b>4. 「加载模型列表」补搜索过滤 + 已存在标记</b></td>
+            <td>中转站返回几十上百个模型时，<code>discoveredModels</code> 下拉没有搜索框，只能肉眼滚着找。</td>
+            <td>下拉顶部增加实时过滤输入框，并标注已在注册表中的模型（<code>已添加</code>）防重复。</td>
+          </tr>
+          <tr>
+            <td><span class="prio p1">P1</span></td>
+            <td><b>5. 桌面表格免横滑 + 使用关系带引用数</b></td>
+            <td>表格 <code>min-w-[1080px]</code> 在 13 寸屏易横滑；「使用关系」占 150px 宽只放一个不带数字的「查看关系」按钮。</td>
+            <td>精简列宽布局在 1280px 下无需横滑；「使用关系」按钮展示引用计数胶囊（保留完整右侧 <code>ModelUsageDrawer</code>）。</td>
+          </tr>
+          <tr>
+            <td><span class="prio p2">P2</span></td>
+            <td><b>6. 表格 / 卡片双视图切换（方案 B）</b></td>
+            <td>模型较多时表格高效，模型少或侧重看能力规格时卡片更直观。</td>
+            <td>右上角提供轻量视图切换按钮，同一份筛选条件无缝切换表格与卡片网格。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- 宽幅右侧编辑抽屉 -->
+<div id="editorMask" class="drawer-mask hidden" onclick="closeEditor()"></div>
+<aside id="editorDrawer" class="drawer hidden" role="dialog" aria-label="编辑模型">
+  <div class="drawer-head">
+    <div>
+      <h3 id="editorTitle">添加新模型</h3>
+      <p id="editorSub">配置供应商接入地址、模型 ID 及思考与上下文能力</p>
+    </div>
+    <button type="button" class="btn-icon" onclick="closeEditor()" id="editorCloseBtn"></button>
+  </div>
+  <div class="drawer-body" id="editorBody"></div>
+  <div class="drawer-foot">
+    <label style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--t2);margin-right:auto;cursor:pointer">
+      <input type="checkbox" id="editorActiveChk" style="width:15px;height:15px;accent-color:var(--p)" />
+      <span>启用此模型</span>
+    </label>
+    <button type="button" class="btn btn-ghost" onclick="closeEditor()">取消</button>
+    <button type="button" class="btn btn-soft" id="editorTestBtn" onclick="runEditorTest()"></button>
+    <button type="button" class="btn btn-primary" onclick="saveEditor()">保存</button>
+  </div>
+</aside>
+
+<!-- 使用关系抽屉（保真保留 ModelUsageDrawer） -->
+<div id="usageMask" class="drawer-mask hidden" onclick="closeUsage()"></div>
+<aside id="usageDrawer" class="drawer hidden" style="width:min(520px,94vw)" role="dialog" aria-label="模型使用关系">
+  <div class="drawer-head">
+    <div>
+      <div style="font-size:11px;font-weight:700;color:var(--p);text-transform:uppercase">模型使用关系中心</div>
+      <h3 id="usageTitle" style="margin-top:2px"></h3>
+      <p id="usageModelId" class="mono"></p>
+    </div>
+    <button type="button" class="btn-icon" onclick="closeUsage()" id="usageCloseBtn"></button>
+  </div>
+  <div class="drawer-body" id="usageBody"></div>
+</aside>
+
+<div id="toast" class="toast hide"></div>
+
+<script>
+const ICONS = {
+  sparkles: '<path d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09Z"/>',
+  wrench: '<path d="M11.42 15.17 17.25 21A2.652 2.652 0 0 0 21 17.25l-5.877-5.877M11.42 15.17l2.496-3.03c.317-.384.74-.626 1.208-.766M11.42 15.17l-4.655 5.653a2.548 2.548 0 1 1-3.586-3.586l6.837-5.63"/>',
+  cog: '<path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065Z"/><path d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/>',
+  search: '<path d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z"/>',
+  plus: '<path d="M12 4.5v15m7.5-7.5h-15"/>',
+  x: '<path d="M6 18 18 6M6 6l12 12"/>',
+  play: '<path d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 0 1 0 1.972l-11.54 6.347a1.125 1.125 0 0 1-1.667-.986V5.653Z"/>',
+  edit: '<path d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0 1 15.75 21H5.25A2.25 2.25 0 0 1 3 18.75V8.25A2.25 2.25 0 0 1 5.25 6H10"/>',
+  copy: '<path d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 0 1-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 0 1 1.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 0 0-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 0 1-1.125-1.125v-9.25"/>',
+  trash: '<path d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0"/>',
+  chat: '<path d="M8.625 9.75a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Zm0 0H8.25m4.125 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Zm0 0H12m4.125 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Zm0 0h-.375m-13.5 3.01c0 1.6 1.123 2.994 2.707 3.227 1.087.16 2.185.283 3.293.369V21l4.184-4.183a1.14 1.14 0 0 1 .778-.332 48.294 48.294 0 0 0 5.83-.498c1.585-.233 2.708-1.626 2.708-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0 0 12 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018Z"/>',
+  photo: '<path d="m2.25 15.75 5.159-5.159a2.25 2.25 0 0 1 3.182 0l5.159 5.159m-1.5-1.5 1.409-1.409a2.25 2.25 0 0 1 3.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 0 0 1.5-1.5V6a1.5 1.5 0 0 0-1.5-1.5H3.75A1.5 1.5 0 0 0 2.25 6v12a1.5 1.5 0 0 0 1.5 1.5Z"/>',
+  cube: '<path d="m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"/>',
+  link: '<path d="M13.19 8.688a4.5 4.5 0 0 1 1.242 7.244l-4.5 4.5a4.5 4.5 0 0 1-6.364-6.364l1.757-1.757m13.35-.622 1.757-1.757a4.5 4.5 0 0 0-6.364-6.364l-4.5 4.5a4.5 4.5 0 0 0 1.242 7.244"/>',
+  table: '<path d="M3.375 19.5h17.25m-17.25 0a1.125 1.125 0 0 1-1.125-1.125M3.375 19.5h7.5c.621 0 1.125-.504 1.125-1.125m-9.75 0V5.625m0 12.75v-1.5c0-.621.504-1.125 1.125-1.125m18.375 2.625V5.625m0 12.75c0 .621-.504 1.125-1.125 1.125m1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125m0 3.75h-7.5A1.125 1.125 0 0 1 12 18.375m9.75-12.75c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125m19.5 0v1.5c0 .621-.504 1.125-1.125 1.125M2.25 5.625v1.5c0 .621.504 1.125 1.125 1.125m0 0h17.25"/>',
+  grid: '<path d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 2.25 0 0 1 13.5 18v-2.25Z"/>',
+  check: '<path d="m4.5 12.75 6 6 9-13.5"/>',
+  warn: '<path d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z"/>',
+  eye: '<path d="M2.036 12.322a1.012 1.012 0 0 1 0-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178Z"/><path d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/>',
+  eyeOff: '<path d="M3.98 8.223A10.477 10.477 0 0 0 1.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.451 10.451 0 0 1 12 4.5c4.756 0 8.773 3.162 10.065 7.498a10.522 10.522 0 0 1-4.293 5.774M6.228 6.228 3 3m3.228 3.228 3.65 3.65m7.894 7.894L21 21"/>',
+  list: '<path d="M8.25 6.75h12M8.25 12h12m-12 5.25h12M3.75 6.75h.007v.008H3.75V6.75Zm0 5.25h.007v.008H3.75V12Zm0 5.25h.007v.008H3.75v-.008Z"/>',
+  bolt: '<path d="m3.75 13.5 10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75Z"/>',
+};
+function svg(name, size = 15) {
+  return `<span class="ico"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg></span>`;
+}
+
+const PROVIDERS = {
+  deepseek: { label: 'DeepSeek', icon: 'DS', color: '#2563eb', base: 'https://api.deepseek.com/v1' },
+  qwen: { label: '通义千问 / DashScope', icon: 'QW', color: '#7c3aed', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+  openai: { label: 'OpenAI 兼容', icon: 'OA', color: '#0f172a', base: 'https://api.openai.com/v1' },
+  anthropic: { label: 'Anthropic Claude', icon: 'CL', color: '#c2410c', base: 'https://api.anthropic.com' },
+  gemini: { label: 'Google Gemini', icon: 'GM', color: '#0284c7', base: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+};
+
+const MODELS = [
+  { id: 1, name: 'DeepSeek-V3.2 生产主模型', model_id: 'deepseek-chat', provider: 'deepseek', type: 'llm', is_active: true, temperature: 0.2, context_size: 131072, max_output_tokens: 8192, thinking_enable: true, thinking_only: false, allow_disable_thinking: true, reasoning_effort: 'medium', supported_efforts: ['low','medium','high'], roleBadge: '默认对话', api_base_url: 'https://ds-api.yovole.com/v1', has_api_key: true, refs: [{ kind:'system_config', label:'系统默认对话模型', detail:'llm_model_name' }, { kind:'agent_version', label:'经营分析 ChatBI 助手', detail:'v12 · 主模型', status:'PUBLISHED' }, { kind:'agent_version', label:'企业知识库问答助手', detail:'v5 · 主模型', status:'PUBLISHED' }], ping: { ok: true, ms: 214 } },
+  { id: 2, name: 'DeepSeek-R1 深度推理', model_id: 'deepseek-reasoner', provider: 'deepseek', type: 'llm', is_active: true, temperature: 0.0, context_size: 65536, max_output_tokens: 16384, thinking_enable: true, thinking_only: true, allow_disable_thinking: false, reasoning_effort: 'high', supported_efforts: ['medium','high'], api_base_url: 'https://ds-api.yovole.com/v1', has_api_key: true, refs: [{ kind:'agent_version', label:'研发架构评审助手', detail:'v3 · 主模型', status:'PUBLISHED' }], ping: { ok: true, ms: 468 } },
+  { id: 3, name: 'Qwen2.5-VL-72B 视觉理解', model_id: 'qwen2.5-vl-72b-instruct', provider: 'qwen', type: 'multimodal', is_active: true, temperature: 0.1, context_size: 32768, max_output_tokens: 4096, thinking_enable: false, roleBadge: '识图兜底', api_base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', has_api_key: true, refs: [{ kind:'system_config', label:'系统识图兜底模型', detail:'multimodal_model_name' }], ping: { ok: true, ms: 312 } },
+  { id: 4, name: 'Claude Sonnet 4 编码主力', model_id: 'claude-sonnet-4-20250514', provider: 'anthropic', type: 'llm', is_active: true, temperature: 0.2, context_size: 200000, max_output_tokens: 16384, thinking_enable: true, thinking_only: false, allow_disable_thinking: true, reasoning_effort: 'medium', supported_efforts: ['low','medium','high'], api_base_url: 'https://api.anthropic.com', has_api_key: true, refs: [{ kind:'agent_version', label:'全栈研发 Agent', detail:'v8 · 主模型', status:'DRAFT' }], ping: { ok: false, msg: '401 Unauthorized: invalid x-api-key', steps: [{ name:'解析供应商地址', detail:'https://api.anthropic.com', status:'ok', ms:2 }, { name:'发起最小探测请求', detail:'POST /v1/messages (HTTP 401)', status:'fail', ms:194 }] } },
+  { id: 5, name: 'Gemini 2.5 Flash 多模态', model_id: 'gemini-2.5-flash', provider: 'gemini', type: 'multimodal', is_active: true, temperature: 0.3, context_size: 1048576, max_output_tokens: 8192, thinking_enable: true, thinking_only: false, allow_disable_thinking: true, reasoning_effort: null, supported_efforts: ['low','medium','high'], api_base_url: 'https://generativelanguage.googleapis.com/v1beta/openai', has_api_key: true, refs: [], ping: null },
+  { id: 6, name: 'BGE-M3 本地向量模型', model_id: 'bge-m3', provider: 'openai', type: 'embedding', is_active: true, temperature: 0, context_size: 8192, max_output_tokens: null, thinking_enable: false, roleBadge: '全局向量', api_base_url: 'https://ds-api.yovole.com/v1', has_api_key: true, refs: [{ kind:'system_config', label:'全局 Embedding 模型', detail:'embed_model_name' }], ping: { ok: true, ms: 89 } },
+  { id: 7, name: 'GPT-4o-mini 备用轻量', model_id: 'gpt-4o-mini', provider: 'openai', type: 'llm', is_active: false, temperature: 0.5, context_size: 128000, max_output_tokens: 4096, thinking_enable: false, api_base_url: 'https://api.openai.com/v1', has_api_key: false, refs: [], ping: null },
+];
+
+const DISCOVER_CATALOG = [
+  { name: 'DeepSeek V3.2', model_id: 'deepseek-chat' },
+  { name: 'DeepSeek R1', model_id: 'deepseek-reasoner' },
+  { name: 'Qwen3 235B A22B', model_id: 'qwen3-235b-a22b' },
+  { name: 'Qwen3 Coder Plus', model_id: 'qwen3-coder-plus' },
+  { name: 'BGE-M3 Embedding', model_id: 'bge-m3' },
+  { name: 'text-embedding-3-large', model_id: 'text-embedding-3-large' },
+];
+
+const state = {
+  plan: 'A',
+  layout: 'table', // 'table' | 'card'
+  q: '',
+  type: 'all',
+  provider: 'all',
+  status: 'all',
+  editingId: null,
+  form: null,
+  showKey: false,
+  discoverOpen: false,
+  discoverQuery: '',
+  editorDiag: null,
+};
+
+function fmtTok(n) {
+  if (!n) return '';
+  if (n >= 1000000) return `${Math.round(n / 100000) / 10}M`;
+  return `${Math.round(n / 1024)}K`;
+}
+
+function initStatic() {
+  const tabs = [['sparkles','模型管理',true],['wrench','工具管理',false],['cog','参数配置',false]];
+  document.getElementById('sysTabs').innerHTML = tabs.map(([ic,lb,on]) => `<span class="${on?'on':''}">${svg(ic,14)}<span>${lb}</span></span>`).join('');
+  document.getElementById('btnViewTable').innerHTML = svg('table', 15);
+  document.getElementById('btnViewCard').innerHTML = svg('grid', 15);
+  document.getElementById('btnAddModel').innerHTML = `${svg('plus', 14)}<span>添加模型</span>`;
+  document.getElementById('searchIco').innerHTML = svg('search', 14);
+  document.getElementById('searchClear').innerHTML = svg('x', 12);
+  document.getElementById('editorCloseBtn').innerHTML = svg('x', 16);
+  document.getElementById('usageCloseBtn').innerHTML = svg('x', 16);
+  document.getElementById('editorTestBtn').innerHTML = `${svg('bolt', 14)}<span>测试连接</span>`;
+
+  document.getElementById('providerSel').innerHTML =
+    `<option value="all">供应商：全部</option>` +
+    Object.entries(PROVIDERS).map(([k,v]) => `<option value="${k}">${v.label}</option>`).join('');
+}
+
+function switchPlan(p) {
+  state.plan = p;
+  document.querySelectorAll('.ptabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === p));
+  document.getElementById('workspaceView').classList.toggle('hidden', p === 'audit');
+  document.getElementById('auditView').classList.toggle('hidden', p !== 'audit');
+  if (p === 'A') setLayout('table');
+  else if (p === 'B') setLayout('card');
+}
+
+function setLayout(mode) {
+  state.layout = mode;
+  document.getElementById('btnViewTable').classList.toggle('on', mode === 'table');
+  document.getElementById('btnViewCard').classList.toggle('on', mode === 'card');
+  renderList();
+}
+
+function filteredModels() {
+  const q = state.q.trim().toLowerCase();
+  return MODELS.filter(m => {
+    if (state.type !== 'all' && m.type !== state.type) return false;
+    if (state.provider !== 'all' && m.provider !== state.provider) return false;
+    if (state.status === 'active' && !m.is_active) return false;
+    if (state.status === 'inactive' && m.is_active) return false;
+    if (q && !(m.name.toLowerCase().includes(q) || m.model_id.toLowerCase().includes(q) || (PROVIDERS[m.provider]?.label || '').toLowerCase().includes(q))) return false;
+    return true;
+  });
+}
+
+function renderFilters() {
+  const counts = {
+    all: MODELS.length,
+    llm: MODELS.filter(m => m.type === 'llm').length,
+    multimodal: MODELS.filter(m => m.type === 'multimodal').length,
+    embedding: MODELS.filter(m => m.type === 'embedding').length,
+  };
+  const segs = [['all','全部'], ['llm','LLM'], ['multimodal','多模态'], ['embedding','Embedding']];
+  document.getElementById('typeSegs').innerHTML = segs.map(([k, lb]) =>
+    `<button type="button" class="${state.type===k?'on':''}" onclick="state.type='${k}';renderAll()"><span>${lb}</span><span class="cnt">${counts[k]}</span></button>`
+  ).join('');
+
+  document.getElementById('statusPills').innerHTML = [['all','全部状态'],['active','启用'],['inactive','停用']].map(([k, lb]) =>
+    `<button type="button" class="status-pill ${state.status===k?'on':''}" onclick="state.status='${k}';renderAll()">${lb}</button>`
+  ).join('');
+
+  const activeCnt = MODELS.filter(m => m.is_active).length;
+  const failCnt = MODELS.filter(m => m.ping && !m.ping.ok).length;
+  document.getElementById('statSummary').innerHTML = `
+    <span class="stat-dot"><i style="background:var(--gn)"></i>已启用 <b>${activeCnt}</b>/${MODELS.length}</span>
+    ${failCnt ? `<span class="stat-dot" style="color:var(--rd)"><i style="background:var(--rd)"></i>连通异常 <b>${failCnt}</b></span>` : ''}
+  `;
+
+  document.getElementById('searchClear').classList.toggle('hidden', !state.q);
+
+  const chips = [];
+  if (state.type !== 'all') chips.push({ lb: `类型：${state.type}`, clear: () => { state.type = 'all'; } });
+  if (state.provider !== 'all') chips.push({ lb: `供应商：${PROVIDERS[state.provider].label}`, clear: () => { state.provider = 'all'; document.getElementById('providerSel').value = 'all'; } });
+  if (state.status !== 'all') chips.push({ lb: `状态：${state.status==='active'?'启用':'停用'}`, clear: () => { state.status = 'all'; } });
+  if (state.q.trim()) chips.push({ lb: `关键词：${state.q.trim()}`, clear: () => { state.q = ''; document.getElementById('searchInput').value = ''; } });
+
+  const chipEl = document.getElementById('filterChips');
+  chipEl.classList.toggle('hidden', !chips.length);
+  chipEl.innerHTML = chips.map((c, i) => `<span class="fchip"><span>${esc(c.lb)}</span><button type="button" onclick="clearChip(${i})">${svg('x',11)}</button></span>`).join('')
+    + (chips.length ? `<button type="button" style="color:var(--t3);font-size:11.5px;margin-left:4px" onclick="clearAllFilters()">清空全部</button>` : '');
+  window._chipClearers = chips.map(c => c.clear);
+}
+
+function clearChip(i) { window._chipClearers[i]?.(); renderAll(); }
+function clearAllFilters() {
+  state.type = 'all'; state.provider = 'all'; state.status = 'all'; state.q = '';
+  document.getElementById('providerSel').value = 'all';
+  document.getElementById('searchInput').value = '';
+  renderAll();
+}
+
+function thinkingBadgeHtml(m) {
+  if (!m.thinking_enable) return '';
+  const effMap = { low: '低', medium: '中', high: '高' };
+  const suffix = m.thinking_only ? '·强制' : (m.reasoning_effort ? `·${effMap[m.reasoning_effort]}` : '·可切换');
+  return `<span class="cap-badge think">思考${suffix}</span>`;
+}
+
+function typeHtml(t) {
+  if (t === 'multimodal') return `<span class="type-tag">${svg('photo', 14)}<span>Multimodal</span></span>`;
+  if (t === 'embedding') return `<span class="type-tag">${svg('cube', 14)}<span>Embedding</span></span>`;
+  return `<span class="type-tag">${svg('chat', 14)}<span>LLM</span></span>`;
+}
+
+function pingHtml(m) {
+  if (!m.ping) return `<span class="ping-pill none">未测试</span>`;
+  if (m.ping.ok) return `<span class="ping-pill ok">${svg('check', 12)}<span>${m.ping.ms}ms</span></span>`;
+  return `<button type="button" class="ping-pill fail" title="点击查看分步诊断并编辑" onclick="openEditor(${m.id}, true)">${svg('warn', 12)}<span>连通失败 · 查看诊断</span></button>`;
+}
+
+function renderList() {
+  renderFilters();
+  const list = filteredModels();
+  const mount = document.getElementById('listMount');
+  if (!list.length) {
+    mount.innerHTML = `<div style="padding:54px 20px;text-align:center;color:var(--t4);font-size:13px">暂无匹配模型</div>`;
+    return;
+  }
+
+  if (state.layout === 'card') {
+    mount.innerHTML = `
+      <div class="card-grid">
+        ${list.map(m => {
+          const p = PROVIDERS[m.provider];
+          return `
+            <div class="mcard">
+              <div class="mcard-body">
+                <div class="mcard-top">
+                  <div style="min-width:0;flex:1">
+                    <div class="m-name-row">
+                      <span class="m-name">${esc(m.name)}</span>
+                      ${m.roleBadge ? `<span class="role-badge ${m.type==='multimodal'?'vision':''}">${m.roleBadge}</span>` : ''}
+                    </div>
+                    <div class="m-id-row">
+                      <span class="m-id">${esc(m.model_id)}</span>
+                      <button type="button" class="copy-id-btn" title="复制 Model ID" onclick="copyText('${esc(m.model_id)}','已复制 ${esc(m.model_id)}')">${svg('copy',12)}</button>
+                    </div>
+                  </div>
+                  <button type="button" class="sw ${m.is_active?'on':''}" onclick="toggleActive(${m.id})" title="${m.is_active?'禁用模型':'启用模型'}"></button>
+                </div>
+                <div style="margin-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <span class="prov-pill"><span class="prov-dot" style="background:${p.color}">${p.icon}</span>${p.label}</span>
+                  ${typeHtml(m.type)}
+                </div>
+                <div class="cap-row">
+                  ${m.type!=='embedding' ? `<span class="cap-badge">温度 ${m.temperature.toFixed(2)}</span>` : ''}
+                  ${m.context_size ? `<span class="cap-badge">输入 ${fmtTok(m.context_size)}</span>` : ''}
+                  ${m.max_output_tokens ? `<span class="cap-badge">输出 ${fmtTok(m.max_output_tokens)}</span>` : ''}
+                  ${thinkingBadgeHtml(m)}
+                </div>
+                <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+                  ${pingHtml(m)}
+                  <button type="button" class="usage-btn ${m.refs.length?'':'zero'}" onclick="openUsage(${m.id})">
+                    ${svg('link', 12)}<span>引用</span><span class="usage-cnt">${m.refs.length}</span>
+                  </button>
+                </div>
+              </div>
+              <div class="mcard-foot">
+                <button type="button" class="test-mini-btn" onclick="quickTest(${m.id})">${svg('play', 12)}<span>测试连接</span></button>
+                <div style="display:flex;gap:2px">
+                  <button type="button" class="btn-icon primary" title="编辑模型" onclick="openEditor(${m.id})">${svg('edit', 15)}</button>
+                  <button type="button" class="btn-icon" title="复制模型" onclick="cloneModel(${m.id})">${svg('copy', 15)}</button>
+                  <button type="button" class="btn-icon danger" title="删除模型" onclick="deleteModel(${m.id})">${svg('trash', 15)}</button>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+    return;
+  }
+
+  mount.innerHTML = `
+    <div class="tbl-wrap">
+      <table class="mtbl">
+        <thead>
+          <tr>
+            <th>模型与能力规格</th>
+            <th>供应商</th>
+            <th>类型</th>
+            <th>最近连通</th>
+            <th>状态</th>
+            <th>使用关系</th>
+            <th style="text-align:right">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${list.map(m => {
+            const p = PROVIDERS[m.provider];
+            return `
+              <tr>
+                <td>
+                  <div class="m-name-row">
+                    <span class="m-name">${esc(m.name)}</span>
+                    ${m.roleBadge ? `<span class="role-badge ${m.type==='multimodal'?'vision':''}">${m.roleBadge}</span>` : ''}
+                  </div>
+                  <div class="m-id-row">
+                    <span class="m-id">${esc(m.model_id)}</span>
+                    <button type="button" class="copy-id-btn" title="复制 Model ID" onclick="copyText('${esc(m.model_id)}','已复制 Model ID：${esc(m.model_id)}')">${svg('copy',12)}</button>
+                  </div>
+                  <div class="cap-row">
+                    ${m.type!=='embedding' ? `<span class="cap-badge">温度 ${m.temperature.toFixed(2)}</span>` : ''}
+                    ${m.context_size ? `<span class="cap-badge">输入 ${fmtTok(m.context_size)}</span>` : ''}
+                    ${m.max_output_tokens ? `<span class="cap-badge">输出 ${fmtTok(m.max_output_tokens)}</span>` : ''}
+                    ${thinkingBadgeHtml(m)}
+                  </div>
+                </td>
+                <td><span class="prov-pill"><span class="prov-dot" style="background:${p.color}">${p.icon}</span>${p.label}</span></td>
+                <td>${typeHtml(m.type)}</td>
+                <td>${pingHtml(m)}</td>
+                <td>
+                  <div class="sw-wrap">
+                    <button type="button" class="sw ${m.is_active?'on':''}" onclick="toggleActive(${m.id})" title="${m.is_active?'禁用模型':'启用模型'}"></button>
+                    <span class="sw-lbl">${m.is_active?'启用':'停用'}</span>
+                  </div>
+                </td>
+                <td>
+                  <button type="button" class="usage-btn ${m.refs.length?'':'zero'}" onclick="openUsage(${m.id})">
+                    ${svg('link', 12)}<span>查看关系</span><span class="usage-cnt">${m.refs.length}</span>
+                  </button>
+                </td>
+                <td>
+                  <div class="row-acts">
+                    <button type="button" class="test-mini-btn" onclick="quickTest(${m.id})">${svg('play', 12)}<span>测试</span></button>
+                    <button type="button" class="btn-icon primary" title="编辑模型" onclick="openEditor(${m.id})">${svg('edit', 15)}</button>
+                    <button type="button" class="btn-icon" title="复制模型" onclick="cloneModel(${m.id})">${svg('copy', 15)}</button>
+                    <button type="button" class="btn-icon danger" title="删除模型" onclick="deleteModel(${m.id})">${svg('trash', 15)}</button>
+                  </div>
+                </td>
+              </tr>
+            `;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+// ========== 行操作 ==========
+function quickTest(id) {
+  const m = MODELS.find(x => x.id === id);
+  if (!m) return;
+  const ms = 140 + Math.floor(Math.random() * 190);
+  m.ping = { ok: true, ms };
+  renderList();
+  toast(`${m.name} 连接测试通过（${ms}ms）`);
+}
+function toggleActive(id) {
+  const m = MODELS.find(x => x.id === id);
+  if (!m) return;
+  if (m.is_active && m.refs.length) {
+    toast(`提示：${m.name} 正被 ${m.refs.length} 处配置引用，实际操作会弹二次确认`);
+  }
+  m.is_active = !m.is_active;
+  renderList();
+}
+function cloneModel(id) {
+  const m = MODELS.find(x => x.id === id);
+  if (!m) return;
+  openEditor(null, false, { ...m, id: null, name: `${m.name} 副本`, model_id: `${m.model_id}-copy` });
+  toast('已复制模型参数，请修改唯一的 Model ID 后保存');
+}
+function deleteModel(id) {
+  const m = MODELS.find(x => x.id === id);
+  if (!m) return;
+  toast(m.refs.length ? `删除确认：${m.name} 仍有 ${m.refs.length} 处引用，需先切换配置` : `删除确认：确定要删除模型 ${m.name} 吗？`);
+}
+
+// ========== 宽幅右侧编辑抽屉 ==========
+function openEditor(id, showFailDiag = false, preset = null) {
+  state.editingId = id;
+  const src = preset || (id ? MODELS.find(x => x.id === id) : null);
+  state.form = src ? JSON.parse(JSON.stringify(src)) : {
+    name: '', model_id: '', provider: 'deepseek', type: 'llm', is_active: true,
+    temperature: 0.2, context_size: 131072, max_output_tokens: 8192,
+    thinking_enable: false, thinking_only: false, allow_disable_thinking: true,
+    reasoning_effort: 'medium', supported_efforts: ['low','medium','high'],
+    api_base_url: PROVIDERS.deepseek.base, api_key: '', has_api_key: false,
+  };
+  state.showKey = false;
+  state.discoverOpen = false;
+  state.discoverQuery = '';
+  state.editorDiag = (showFailDiag && src?.ping && !src.ping.ok) ? src.ping : null;
+  document.getElementById('editorTitle').textContent = id ? '编辑模型' : '添加新模型';
+  document.getElementById('editorSub').textContent = id ? `当前标识：${state.form.model_id}` : '按「接入鉴权 → 模型标识 → 推理能力」依次填写';
+  document.getElementById('editorActiveChk').checked = !!state.form.is_active;
+  renderEditorBody();
+  document.getElementById('editorMask').classList.remove('hidden');
+  document.getElementById('editorDrawer').classList.remove('hidden');
+}
+function closeEditor() {
+  document.getElementById('editorMask').classList.add('hidden');
+  document.getElementById('editorDrawer').classList.add('hidden');
+}
+
+function renderEditorBody() {
+  const f = state.form;
+  const existingIds = new Set(MODELS.filter(m => m.id !== state.editingId).map(m => m.model_id));
+  const discMatches = DISCOVER_CATALOG.filter(x =>
+    !state.discoverQuery.trim() ||
+    x.name.toLowerCase().includes(state.discoverQuery.toLowerCase()) ||
+    x.model_id.toLowerCase().includes(state.discoverQuery.toLowerCase())
+  );
+
+  let diagHtml = '';
+  if (state.editorDiag) {
+    const isErr = !state.editorDiag.ok;
+    diagHtml = `
+      <div class="diag-box ${isErr?'err':''}">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <b>${isErr ? '连接测试失败（可一键复制给运维排查）' : `连接测试通过（耗时 ${state.editorDiag.ms}ms）`}</b>
+          <div style="display:flex;gap:8px">
+            <button type="button" style="text-decoration:underline;font-size:11.5px" onclick="copyText('诊断步骤详情','已复制分步诊断日志')">复制诊断</button>
+            <button type="button" onclick="state.editorDiag=null;renderEditorBody()">${svg('x',13)}</button>
+          </div>
+        </div>
+        ${(state.editorDiag.steps || []).map(s => `
+          <div class="diag-step">
+            <span>${svg(s.status==='ok'?'check':'x', 12)}</span>
+            <b>${s.name}</b>
+            <span>${esc(s.detail)}</span>
+            <span class="ms">${s.ms}ms</span>
+          </div>
+        `).join('')}
+        ${state.editorDiag.msg ? `<div class="mono" style="margin-top:6px;font-size:11px">${esc(state.editorDiag.msg)}</div>` : ''}
+      </div>
+    `;
+  }
+
+  document.getElementById('editorBody').innerHTML = `
+    ${diagHtml}
+    <div class="fsec">
+      <div class="fsec-title"><h4>1. 供应商与鉴权</h4><span>配置 API 接入地址与密钥</span></div>
+      <div class="fgrid2">
+        <div class="field">
+          <label>提供商</label>
+          <select class="sel" onchange="state.form.provider=this.value;state.form.api_base_url=PROVIDERS[this.value].base;renderEditorBody()">
+            ${Object.entries(PROVIDERS).map(([k,v]) => `<option value="${k}" ${f.provider===k?'selected':''}>${v.label}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field">
+          <label>API Key</label>
+          <div class="secret-wrap">
+            <input class="inp inp-mono" type="${state.showKey?'text':'password'}" value="${esc(f.api_key||'')}"
+              placeholder="${f.has_api_key?'已配置，留空则保留原密钥':'请输入 API Key'}"
+              oninput="state.form.api_key=this.value" />
+            <button type="button" class="secret-eye" onclick="state.showKey=!state.showKey;renderEditorBody()">${svg(state.showKey?'eyeOff':'eye', 14)}</button>
+          </div>
+        </div>
+      </div>
+      <div class="field">
+        <label>API Base URL</label>
+        <input class="inp inp-mono" type="text" value="${esc(f.api_base_url||'')}" oninput="state.form.api_base_url=this.value" />
+        <div class="hint">默认地址：${PROVIDERS[f.provider]?.base || '手工填写'}，支持填写私有中转站地址</div>
+      </div>
+    </div>
+
+    <div class="fsec">
+      <div class="fsec-title"><h4>2. 模型标识与类型</h4><span>Model ID 全局唯一，支持从供应商一键拉取</span></div>
+      <div class="field">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px">
+          <label style="margin:0">模型 ID (API)</label>
+          <button type="button" class="btn btn-soft" style="padding:3px 9px;font-size:11.5px" onclick="state.discoverOpen=!state.discoverOpen;renderEditorBody()">
+            ${svg('list', 13)}<span>加载模型列表</span>
+          </button>
+        </div>
+        <input class="inp inp-mono" type="text" value="${esc(f.model_id||'')}" placeholder="例如：deepseek-chat / gpt-4o" oninput="state.form.model_id=this.value" />
+        ${state.discoverOpen ? `
+          <div class="discover-pop">
+            <div class="discover-search">
+              ${svg('search', 13)}
+              <input type="text" placeholder="按名称或 ID 过滤供应商模型…" value="${esc(state.discoverQuery)}" oninput="state.discoverQuery=this.value;renderEditorBody()" />
+              <button type="button" onclick="state.discoverOpen=false;renderEditorBody()">${svg('x', 13)}</button>
+            </div>
+            <div class="discover-list">
+              ${discMatches.map(opt => `
+                <button type="button" class="discover-item" onclick="state.form.model_id='${opt.model_id}';if(!state.form.name)state.form.name='${opt.name}';state.discoverOpen=false;renderEditorBody()">
+                  <span><b>${opt.name}</b> <code style="font-size:11px;color:var(--t3);margin-left:6px">${opt.model_id}</code></span>
+                  ${existingIds.has(opt.model_id) ? `<span style="font-size:10.5px;color:var(--am);background:var(--am-soft);padding:1px 6px;border-radius:4px">已存在</span>` : `<span style="font-size:11px;color:var(--p)">选择</span>`}
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+      </div>
+      <div class="fgrid2">
+        <div class="field">
+          <label>模型名称（界面展示）</label>
+          <input class="inp" type="text" value="${esc(f.name||'')}" placeholder="例如：DeepSeek-V3.2 生产版" oninput="state.form.name=this.value" />
+        </div>
+        <div class="field">
+          <label>模型类型</label>
+          <select class="sel" onchange="state.form.type=this.value;renderEditorBody()">
+            <option value="llm" ${f.type==='llm'?'selected':''}>LLM (文本生成)</option>
+            <option value="multimodal" ${f.type==='multimodal'?'selected':''}>Multimodal (多模态)</option>
+            <option value="embedding" ${f.type==='embedding'?'selected':''}>Embedding (向量)</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    ${f.type !== 'embedding' ? `
+      <div class="fsec">
+        <div class="fsec-title">
+          <h4>3. 推理温度、思考能力与上下文</h4>
+          <button type="button" style="font-size:11.5px;color:var(--p);font-weight:600" onclick="toast('已打开「模型温度参考表」弹窗')">查看温度参考</button>
+        </div>
+        <div class="field">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <label style="margin:0">模型温度 <b style="color:var(--p)">${Number(f.temperature||0).toFixed(2)}</b></label>
+            <span style="font-size:11px;color:var(--t4)">0.00 ~ 2.00</span>
+          </div>
+          <input type="range" min="0" max="2" step="0.05" value="${f.temperature||0}" style="width:100%;accent-color:var(--p);margin-top:6px"
+            oninput="state.form.temperature=Number(this.value);renderEditorBody()" />
+        </div>
+
+        <div style="padding:10px 12px;border-radius:10px;background:var(--s2);border:1px solid var(--bd-soft)">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+            <div>
+              <div style="font-size:13px;font-weight:600">支持思考模式</div>
+              <div style="font-size:11.5px;color:var(--t3)">开启后平台会向供应商显式传递思考开关与强度</div>
+            </div>
+            <button type="button" class="sw ${f.thinking_enable?'on':''}" onclick="state.form.thinking_enable=!state.form.thinking_enable;renderEditorBody()"></button>
+          </div>
+          ${f.thinking_enable ? `
+            <div class="fgrid2" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--bd-soft)">
+              <label style="display:flex;align-items:center;justify-content:space-between;font-size:12px;background:#fff;padding:8px 10px;border-radius:8px;border:1px solid var(--bd)">
+                <span>新会话默认开启思考</span>
+                <input type="checkbox" ${f.thinking_only?'checked':''} onchange="state.form.thinking_only=this.checked;renderEditorBody()" />
+              </label>
+              <label style="display:flex;align-items:center;justify-content:space-between;font-size:12px;background:#fff;padding:8px 10px;border-radius:8px;border:1px solid var(--bd)">
+                <span>允许用户关闭思考</span>
+                <input type="checkbox" ${f.allow_disable_thinking?'checked':''} onchange="state.form.allow_disable_thinking=this.checked;renderEditorBody()" />
+              </label>
+            </div>
+            <div style="margin-top:10px">
+              <div style="font-size:12px;font-weight:600;color:var(--t2)">支持的思考强度</div>
+              <div class="effort-grid">
+                ${[['low','低（快速）'],['medium','中（均衡）'],['high','高（深度）']].map(([ev,el]) => {
+                  const on = (f.supported_efforts || []).includes(ev);
+                  return `<button type="button" class="effort-opt ${on?'on':''}" onclick="toggleEffort('${ev}')">${on?svg('check',12):''}<span>${el}</span></button>`;
+                }).join('')}
+              </div>
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="fgrid2">
+          <div class="field">
+            <label>输入上下文（可选）</label>
+            <input class="inp" type="number" value="${f.context_size||''}" placeholder="使用供应商默认值" oninput="state.form.context_size=Number(this.value)||null" />
+            <div class="preset-row">
+              ${[[32768,'32K'],[65536,'64K'],[131072,'128K'],[262144,'256K']].map(([v,l]) => `<button type="button" class="preset-btn ${f.context_size===v?'on':''}" onclick="state.form.context_size=${v};renderEditorBody()">${l}</button>`).join('')}
+            </div>
+          </div>
+          <div class="field">
+            <label>输出上限（可选）</label>
+            <input class="inp" type="number" value="${f.max_output_tokens||''}" placeholder="使用供应商默认值" oninput="state.form.max_output_tokens=Number(this.value)||null" />
+            <div class="preset-row">
+              ${[[4096,'4K'],[8192,'8K'],[16384,'16K'],[32768,'32K']].map(([v,l]) => `<button type="button" class="preset-btn ${f.max_output_tokens===v?'on':''}" onclick="state.form.max_output_tokens=${v};renderEditorBody()">${l}</button>`).join('')}
+            </div>
+          </div>
+        </div>
+      </div>
+    ` : ''}
+  `;
+}
+
+function toggleEffort(ev) {
+  const arr = state.form.supported_efforts || [];
+  if (arr.includes(ev)) {
+    if (arr.length <= 1) { toast('至少保留一个支持的思考强度'); return; }
+    state.form.supported_efforts = arr.filter(x => x !== ev);
+  } else {
+    state.form.supported_efforts = [...arr, ev];
+  }
+  renderEditorBody();
+}
+
+function runEditorTest() {
+  state.editorDiag = {
+    ok: true, ms: 196,
+    steps: [
+      { name: '校验接口地址与密钥', detail: state.form.api_base_url, status: 'ok', ms: 4 },
+      { name: '发起最小推理探活', detail: `model=${state.form.model_id || 'deepseek-chat'} (HTTP 200)`, status: 'ok', ms: 192 },
+    ],
+  };
+  renderEditorBody();
+  toast('连接测试通过（196ms）');
+}
+
+function saveEditor() {
+  state.form.is_active = document.getElementById('editorActiveChk').checked;
+  if (!state.form.model_id.trim()) { toast('请填写 Model ID'); return; }
+  if (state.editingId) {
+    const idx = MODELS.findIndex(x => x.id === state.editingId);
+    if (idx >= 0) MODELS[idx] = { ...MODELS[idx], ...state.form };
+  } else {
+    MODELS.unshift({ ...state.form, id: Date.now(), refs: [], ping: null });
+  }
+  closeEditor();
+  renderAll();
+  toast('模型配置已保存');
+}
+
+// ========== 使用关系抽屉 ==========
+function openUsage(id) {
+  const m = MODELS.find(x => x.id === id);
+  if (!m) return;
+  document.getElementById('usageTitle').textContent = m.name;
+  document.getElementById('usageModelId').textContent = m.model_id;
+  const sysRefs = m.refs.filter(r => r.kind === 'system_config');
+  const agRefs = m.refs.filter(r => r.kind === 'agent_version');
+  document.getElementById('usageBody').innerHTML = `
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
+      <div class="fsec" style="padding:10px 12px;gap:2px"><span style="font-size:11.5px;color:var(--t3)">全部关系</span><b style="font-size:18px">${m.refs.length}</b></div>
+      <div class="fsec" style="padding:10px 12px;gap:2px;background:var(--p-soft);border-color:var(--p-bd)"><span style="font-size:11.5px;color:var(--p)">智能体版本</span><b style="font-size:18px;color:var(--p-dark)">${agRefs.length}</b></div>
+      <div class="fsec" style="padding:10px 12px;gap:2px;background:var(--am-soft);border-color:var(--am-bd)"><span style="font-size:11.5px;color:var(--am)">系统配置</span><b style="font-size:18px;color:var(--am)">${sysRefs.length}</b></div>
+    </div>
+    ${!m.refs.length ? `<div class="fsec" style="text-align:center;padding:32px;color:var(--t4)">当前没有发现配置引用，可安全禁用或删除</div>` : ''}
+    ${sysRefs.length ? `<div class="fsec"><div class="fsec-title"><h4>系统配置</h4><span>${sysRefs.length} 项</span></div>${sysRefs.map(r => `<div style="padding:8px 10px;border:1px solid var(--bd-soft);border-radius:8px"><b style="font-size:13px">${r.label}</b><div class="mono" style="font-size:11.5px;color:var(--t3)">${r.detail}</div></div>`).join('')}</div>` : ''}
+    ${agRefs.length ? `<div class="fsec"><div class="fsec-title"><h4>智能体版本</h4><span>${agRefs.length} 项</span></div>${agRefs.map(r => `<div style="padding:8px 10px;border:1px solid var(--bd-soft);border-radius:8px;display:flex;justify-content:space-between;align-items:center"><div><b style="font-size:13px">${r.label}</b><div style="font-size:11.5px;color:var(--t3)">${r.detail}</div></div><span class="role-badge">${r.status==='PUBLISHED'?'已发布':'草稿'}</span></div>`).join('')}</div>` : ''}
+  `;
+  document.getElementById('usageMask').classList.remove('hidden');
+  document.getElementById('usageDrawer').classList.remove('hidden');
+}
+function closeUsage() {
+  document.getElementById('usageMask').classList.add('hidden');
+  document.getElementById('usageDrawer').classList.add('hidden');
+}
+
+function copyText(t, msg) { if (navigator.clipboard) navigator.clipboard.writeText(t).catch(() => {}); toast(msg); }
+let toastTimer = null;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.innerHTML = `${svg('check', 14)}<span>${esc(msg)}</span>`;
+  el.classList.remove('hide');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hide'), 2600);
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
+function renderAll() { renderList(); }
+
+initStatic();
+renderAll();
+</script>
+</body>
+</html>

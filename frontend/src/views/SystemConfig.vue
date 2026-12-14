@@ -6806,8 +6806,8 @@ onUnmounted(() => {
              <div class="min-w-0 pb-28 md:h-full md:min-h-0 md:overflow-y-auto custom-scrollbar">
              <!-- 跨分组聚合视图（未保存 / 非默认） -->
              <template v-if="configQuickFilter !== 'all'">
-               <div data-config-toolbar data-tour="config-toolbar" class="sticky top-0 z-10 pb-2.5 bg-slate-50/90 backdrop-blur-sm">
-                 <div class="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-gray-200/80 bg-white px-4 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+               <div data-config-toolbar data-tour="config-toolbar" class="sticky top-0 z-10 pb-2.5">
+                 <div class="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-gray-200/80 bg-white/95 px-4 py-3 shadow-[0_2px_8px_rgba(15,23,42,0.06)] backdrop-blur-md">
                    <div class="min-w-0 flex-1">
                      <div class="flex flex-wrap items-center gap-2">
                        <h3 class="text-[15px] font-semibold text-gray-900">
@@ -6932,8 +6932,8 @@ onUnmounted(() => {
 
              <!-- 常规分组视图：单层融合吸顶分组头 + 分区卡片 -->
              <div v-else v-for="category in [realizedActiveCategory]" :key="category" data-config-group-card>
-                  <div data-config-toolbar data-tour="config-toolbar" class="sticky top-0 z-10 pb-2.5 bg-slate-50/90 backdrop-blur-sm">
-                    <div class="rounded-xl border border-gray-200/80 bg-white px-3.5 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:px-4">
+                  <div data-config-toolbar data-tour="config-toolbar" class="sticky top-0 z-10 pb-2.5">
+                    <div class="rounded-xl border border-gray-200/80 bg-white/95 px-3.5 py-2.5 shadow-[0_2px_8px_rgba(15,23,42,0.06)] backdrop-blur-md sm:px-4">
                       <div class="flex flex-wrap items-center gap-2.5">
                         <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-primary/15 bg-primary/10 text-primary">
                            <component :is="getCategoryIcon(String(category))" class="h-5 w-5" />
