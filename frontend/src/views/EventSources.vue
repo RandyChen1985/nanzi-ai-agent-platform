@@ -21,6 +21,7 @@ import EventCenterFlowGuideBanner from '../components/events/EventCenterFlowGuid
 import EventCenterOpsHelpDrawer from '../components/events/EventCenterOpsHelpDrawer.vue'
 import { EVENT_SOURCE_MD_PRESETS } from '../utils/eventSourceMdTemplates'
 import { formatInPlatformTimezone } from '@/utils/platformTimezone'
+import { renderMarkdown } from '../utils/markdown'
 
 type WorkTab = 'sources' | 'inbound'
 type CreateMode = 'form' | 'markdown'
@@ -113,6 +114,22 @@ const keyword = ref('')
 const typeFilter = ref('')
 const detail = ref<InboundEvent | null>(null)
 const detailLoading = ref(false)
+
+/** 详情页预审结果：解析 dispatch.output（两键卡）→ AI总结 Markdown 渲染；非 JSON 原文直接渲染。 */
+const detailResult = computed(() => {
+  const d = detail.value
+  const raw = String((d?.dispatch as Record<string, unknown> | null)?.output || '').trim()
+  if (!raw) return null
+  try {
+    const card = JSON.parse(raw)
+    if (card && typeof card === 'object' && typeof card.AI总结 === 'string') {
+      return { html: renderMarkdown(card.AI总结), source: (card.溯源 as Record<string, string>) || null, raw }
+    }
+  } catch {
+    /* 非 JSON：按原文 Markdown 渲染 */
+  }
+  return { html: renderMarkdown(raw), source: null, raw }
+})
 const outcomeQueries = ref<OutcomeQueryLog[]>([])
 const outcomeQueriesLoading = ref(false)
 
@@ -1425,6 +1442,21 @@ onMounted(() => {
                 </tbody>
               </table>
             </div>
+          </div>
+          <div v-if="detailResult" class="rounded-xl border border-black/5 bg-white p-3 dark:border-gray-800 dark:bg-gray-900/40">
+            <div class="text-xs text-gray-500">预审结果</div>
+            <div
+              class="mt-1 max-w-none text-sm leading-relaxed text-[#1d1d1f] dark:text-gray-100"
+              v-html="detailResult.html"
+            ></div>
+            <div v-if="detailResult.source" class="mt-2 text-[11px] text-[#86868b] dark:text-gray-400">
+              溯源：{{ detailResult.source['单据编号'] || '—' }} · 流程 {{ detailResult.source['流程数字ID'] || '—' }}
+              · 工作流 {{ detailResult.source['工作流ID'] || '—' }}
+            </div>
+            <details class="mt-2">
+              <summary class="cursor-pointer text-xs text-gray-500">结果 JSON</summary>
+              <pre class="mt-1 max-h-48 overflow-auto rounded-lg bg-gray-50 p-2 font-mono text-xs dark:bg-gray-900">{{ detailResult.raw }}</pre>
+            </details>
           </div>
           <details>
             <summary class="cursor-pointer text-xs text-gray-500">技术明细</summary>
