@@ -3172,6 +3172,8 @@ const {
   voiceModelName,
   isRecording: isVoiceRecording,
   isTranscribing: isVoiceTranscribing,
+  voiceSupported,
+  voiceUnavailableHint,
   formattedDuration: voiceFormattedDuration,
   waveformLevels: voiceWaveformLevels,
   voiceError,
@@ -5820,10 +5822,10 @@ defineExpose({
                   v-if="voiceEnabled"
                   type="button"
                   data-testid="voice-input-btn"
-                  :disabled="isInteractionLocked"
+                  :disabled="isInteractionLocked || !voiceSupported"
                   class="flex-shrink-0 w-8 h-8 sm:w-7 sm:h-7 flex items-center justify-center rounded-full text-gray-500 hover:text-primary hover:bg-primary/10 dark:text-gray-400 dark:hover:text-primary dark:hover:bg-primary/20 transition-colors focus:outline-none disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-gray-400"
-                  :title="voiceModelName ? `语音转文字（${voiceModelName}）` : '语音转文字'"
-                  aria-label="语音转文字"
+                  :title="voiceSupported ? (voiceModelName ? `语音转文字（${voiceModelName}）` : '语音转文字') : voiceUnavailableHint"
+                  :aria-label="voiceSupported ? '语音转文字' : `语音不可用：${voiceUnavailableHint}`"
                   @click="handleStartVoiceRecording"
                 >
                   <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">

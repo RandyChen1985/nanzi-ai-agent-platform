@@ -1,6 +1,14 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import axios from "@/utils/axios";
 import { needsWavTranscode, transcodeToWav } from "@/utils/audioTranscode";
+import {
+  describeVoiceUnavailable,
+  detectVoiceUnavailableReason,
+  type VoiceUnavailableReason,
+} from "@/utils/voiceAvailability";
+
+export { describeVoiceUnavailable, detectVoiceUnavailableReason };
+export type { VoiceUnavailableReason };
 
 export type VoiceStatus = "idle" | "recording" | "transcribing";
 
@@ -54,10 +62,16 @@ export function useVoiceRecorder(options: {
   const recordingSeconds = ref(0);
   const voiceError = ref("");
   const waveformLevels = ref<number[]>(Array(WAVEFORM_BAR_COUNT).fill(4));
+  // 浏览器环境是否具备录音条件；按钮置灰与点击兜底共用这一份结论。
+  const voiceUnavailableReason = ref<VoiceUnavailableReason>("");
 
   const formattedDuration = computed(() => formatDuration(recordingSeconds.value));
   const isRecording = computed(() => voiceStatus.value === "recording");
   const isTranscribing = computed(() => voiceStatus.value === "transcribing");
+  const voiceSupported = computed(() => !voiceUnavailableReason.value);
+  const voiceUnavailableHint = computed(() =>
+    describeVoiceUnavailable(voiceUnavailableReason.value),
+  );
 
   let mediaStream: MediaStream | null = null;
   let mediaRecorder: MediaRecorder | null = null;
@@ -110,6 +124,7 @@ export function useVoiceRecorder(options: {
   };
 
   const refreshVoiceStatus = async () => {
+    voiceUnavailableReason.value = detectVoiceUnavailableReason();
     try {
       const res = await axios.get("/api/v1/audio/status");
       voiceEnabled.value = Boolean(res.data?.enabled);
@@ -117,6 +132,11 @@ export function useVoiceRecorder(options: {
     } catch {
       voiceEnabled.value = false;
       voiceModelName.value = null;
+    }
+    // 已经配好语音模型、但当前浏览器用不了时，进来就把原因说清楚：
+    // 按钮是灰的却不解释，用户只会以为平台坏了。
+    if (voiceEnabled.value && voiceUnavailableReason.value && !voiceError.value) {
+      voiceError.value = voiceUnavailableHint.value;
     }
   };
 
@@ -233,13 +253,10 @@ export function useVoiceRecorder(options: {
     if (!voiceEnabled.value || voiceStatus.value !== "idle" || isRequestingPermission) return;
     clearError();
 
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-      voiceError.value =
-        "当前浏览器环境无法访问麦克风（请确认使用 HTTPS 或 localhost 访问，并更新浏览器）。";
-      return;
-    }
-    if (typeof MediaRecorder === "undefined") {
-      voiceError.value = "当前浏览器不支持音频录制（MediaRecorder 不可用）。";
+    const unavailable = detectVoiceUnavailableReason();
+    voiceUnavailableReason.value = unavailable;
+    if (unavailable) {
+      voiceError.value = voiceUnavailableHint.value;
       return;
     }
 
@@ -389,6 +406,9 @@ export function useVoiceRecorder(options: {
     voiceStatus,
     isRecording,
     isTranscribing,
+    voiceSupported,
+    voiceUnavailableReason,
+    voiceUnavailableHint,
     recordingSeconds,
     formattedDuration,
     waveformLevels,
