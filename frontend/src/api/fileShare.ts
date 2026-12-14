@@ -148,6 +148,10 @@ export interface FileShareMeta {
    * 两边各写一套「哪些算文本」，迟早出现「列表说能看、打开变下载」。
    */
   preview_kind: FilePreviewKind;
+  /** 是否允许开启 `/site/` 整站同目录资源预览（仅非工作区根目录的 HTML 为 true）。 */
+  site_preview_enabled?: boolean;
+  /** 分享人本人免密码打开加密 HTML 站点时，后端签发的短期路径令牌（走 `/site-t/{token}/`）。 */
+  site_token?: string | null;
   /** 请求带有效登录态且为分享人本人时为 true，前端据此跳过密码卡片。 */
   is_owner?: boolean;
 }
@@ -268,16 +272,17 @@ export function sharedFileRawUrl(shareId: string, token?: string): string {
 /**
  * 分享 HTML 的「站点入口」地址：同目录的 css / js / json / 图片随相对引用一起加载。
  *
- * 与 `sharedFileRawUrl` 的差别只在路径形状——`/site/` 是个目录，`./css/style.css`
- * 才会被解析成 `/site/css/style.css`；`/raw` 没有层级，相对引用一律 404（分享页样式
- * 全丢就是这个原因）。
- *
- * 令牌同样只能走 query，而相对引用会丢掉 query：**设了访问密码的分享仍用 `/raw`**，
- * 否则入口能打开、资源却全 401。
+ * - 公开分享：`/api/v1/share/file/{shareId}/site/`
+ * - 加密分享（带短期令牌）：`/api/v1/share/file/{shareId}/site-t/{token}/`
+ *   把短期令牌放进路径段而不是 query，iframe 内的相对引用 `./css/style.css`、
+ *   `./js/app.js` 会自动保留令牌前缀，不再因丢 query 导致资源 401。
  */
 export function sharedFileSiteUrl(shareId: string, token?: string): string {
-  const base = `/api/v1/share/file/${encodeURIComponent(shareId)}/site/`;
-  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+  const encodedId = encodeURIComponent(shareId);
+  if (token) {
+    return `/api/v1/share/file/${encodedId}/site-t/${encodeURIComponent(token)}/`;
+  }
+  return `/api/v1/share/file/${encodedId}/site/`;
 }
 
 /** 访客用访问密码换短期令牌（可能 401 密码错 / 429 尝试过多 / 404 已失效）。 */

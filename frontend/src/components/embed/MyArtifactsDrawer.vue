@@ -12,6 +12,8 @@ const modelValue = defineModel<boolean>({ default: false })
 
 const props = withDefaults(defineProps<{
   conversationId?: string | null
+  instanceId?: string | null
+  skipReusableFetch?: boolean
   traceId?: string | null
   initialTab?: 'files' | 'reusable'
   selectedResultId?: string | null
@@ -19,6 +21,8 @@ const props = withDefaults(defineProps<{
   reusedResultId?: string | null
 }>(), {
   conversationId: null,
+  instanceId: null,
+  skipReusableFetch: false,
   traceId: null,
   initialTab: 'files',
   selectedResultId: null,
@@ -100,10 +104,15 @@ const isMobile = ref(
   typeof window !== 'undefined' && window.matchMedia('(max-width: 639px)').matches,
 )
 
+let loadSeq = 0
+
 const load = async () => {
-  if (!props.conversationId) {
+  const seq = ++loadSeq
+  if (!props.conversationId || props.skipReusableFetch) {
     items.value = []
     total.value = 0
+    error.value = ''
+    loading.value = false
     return
   }
   loading.value = true
@@ -116,14 +125,18 @@ const load = async () => {
       conversation_id: props.conversationId || undefined,
       trace_id: outputScope.value === 'message' ? props.traceId || undefined : undefined,
     })
+    if (seq !== loadSeq) return
     const data = res.data?.data
     items.value = data?.items ?? []
     total.value = data?.total ?? 0
   } catch (e: any) {
+    if (seq !== loadSeq) return
     error.value = e?.response?.data?.detail || '加载产出物失败'
     items.value = []
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -386,6 +399,8 @@ onUnmounted(() => {
               <ReusableResultList
                 v-if="activeTab === 'reusable'"
                 :conversation-id="props.conversationId || ''"
+                :instance-id="props.instanceId"
+                :skip-fetch="props.skipReusableFetch"
                 :trace-id="props.traceId"
                 :scope="outputScope"
                 :selected-result-id="props.selectedResultId"

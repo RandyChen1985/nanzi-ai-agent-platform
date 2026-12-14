@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>模型管理 · 去 AI 味极简工业风视觉重塑对比</title>
+<meta name="prototype-kind" content="方案对比" />
+<style>
+:root{
+  --bg:#fafafa; --surface:#ffffff; --subtle:#f5f5f5; --hover:#f4f4f5;
+  --line:#e5e7eb; --line-soft:#f0f1f3; --line-strong:#d4d4d8;
+  --ink:#111827; --ink-2:#374151; --ink-3:#6b7280; --ink-4:#9ca3af;
+  --accent:#1677ff; --accent-dark:#0958d9; --accent-soft:#eff6ff;
+  --ok:#15803d; --err:#b91c1c;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--ink);
+  font:13.5px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased; overflow:hidden;
+}
+button{font:inherit; color:inherit; background:none; border:0; cursor:pointer}
+input,select{font:inherit; color:inherit}
+code,.mono{font-family:var(--mono)}
+.ico{display:inline-flex; align-items:center; justify-content:center; flex-shrink:0}
+.ico svg{display:block}
+.hidden{display:none!important}
+
+/* ========== 顶部原型评审切换栏 ========== */
+.pbar{
+  height:44px; padding:0 18px; background:#111318; color:#9ca3af;
+  display:flex; align-items:center; gap:14px; font-size:12px;
+  border-bottom:1px solid rgba(255,255,255,.08);
+}
+.pbar .brand{color:#f9fafb; font-weight:600; display:flex; align-items:center; gap:8px; white-space:nowrap}
+.pbar .badge{font-size:10.5px; color:#d1d5db; background:rgba(255,255,255,.1); padding:1px 7px; border-radius:4px}
+.ptabs{display:flex; gap:3px; background:rgba(255,255,255,.06); padding:3px; border-radius:8px}
+.ptabs button{
+  padding:4px 11px; border-radius:6px; color:#9ca3af; font-size:12px; transition:.14s; white-space:nowrap;
+}
+.ptabs button:hover{color:#f3f4f6}
+.ptabs button.on{background:#fff; color:#111318; font-weight:600}
+.pbar-note{margin-left:auto; font-size:11.5px; color:#6b7280; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+
+/* ========== 主视口 ========== */
+.viewport{height:calc(100vh - 44px); overflow-y:auto; padding:20px 28px 48px}
+.container{max-width:1320px; margin:0 auto}
+
+/* 方案说明横条（一句话取舍） */
+.scheme-note{
+  display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;
+  padding:10px 14px; margin-bottom:16px; border-radius:8px;
+  background:#fff; border:1px solid var(--line); font-size:12.5px; color:var(--ink-3);
+}
+.scheme-note b{color:var(--ink); font-weight:600}
+
+/* 页面顶栏（无多余壳） */
+.page-head{display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px}
+.page-head h1{margin:0; font-size:18px; font-weight:600; letter-spacing:-.015em; color:var(--ink)}
+.sys-nav{display:inline-flex; gap:18px; border-bottom:1px solid var(--line); width:100%; margin-bottom:18px}
+.sys-nav span{
+  padding:8px 2px 10px; font-size:13px; color:var(--ink-3); position:relative; white-space:nowrap;
+}
+.sys-nav span.on{color:var(--ink); font-weight:600}
+.sys-nav span.on::after{content:""; position:absolute; left:0; right:0; bottom:-1px; height:2px; background:var(--ink)}
+
+/* ========== 极简公共工具条 ========== */
+.toolbar-wrap{margin-bottom:16px}
+.tb-top{
+  display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;
+  border-bottom:1px solid var(--line); padding-bottom:0;
+}
+.type-tabs{display:inline-flex; gap:20px}
+.type-tab{
+  padding:8px 0 10px; font-size:13px; color:var(--ink-3); position:relative;
+  display:inline-flex; align-items:center; gap:6px; transition:.13s;
+}
+.type-tab:hover{color:var(--ink)}
+.type-tab.on{color:var(--ink); font-weight:600}
+.type-tab.on::after{content:""; position:absolute; left:0; right:0; bottom:-1px; height:2px; background:var(--ink)}
+.type-tab .n{font-size:11.5px; color:var(--ink-4); font-variant-numeric:tabular-nums}
+.type-tab.on .n{color:var(--ink-2)}
+
+.tb-right{display:flex; align-items:center; gap:8px; padding-bottom:8px}
+
+.tb-filters{
+  display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding-top:12px;
+}
+.f-input{
+  position:relative; width:240px; max-width:100%; display:flex; align-items:center;
+}
+.f-input .ico{position:absolute; left:9px; color:var(--ink-4); pointer-events:none}
+.f-input input{
+  width:100%; height:32px; padding:0 10px 0 30px; border-radius:6px;
+  border:1px solid var(--line); background:#fff; font-size:12.5px; outline:none; transition:.14s;
+}
+.f-input input:focus{border-color:#9ca3af}
+.f-sel{
+  height:32px; padding:0 9px; border-radius:6px; border:1px solid var(--line);
+  background:#fff; font-size:12.5px; color:var(--ink-2); outline:none;
+}
+.f-sel:focus{border-color:#9ca3af}
+
+.btn-primary{
+  height:32px; padding:0 12px; border-radius:6px; font-size:12.5px; font-weight:500;
+  background:#111827; color:#fff; display:inline-flex; align-items:center; gap:5px; transition:.14s;
+}
+.btn-primary:hover{background:#1f2937}
+.scheme-c .btn-primary{background:var(--accent)}
+.scheme-c .btn-primary:hover{background:var(--accent-dark)}
+
+.view-sw{
+  display:inline-flex; border:1px solid var(--line); border-radius:6px; background:#fff; overflow:hidden;
+}
+.view-sw button{
+  width:30px; height:30px; display:grid; place-items:center; color:var(--ink-4); transition:.12s;
+}
+.view-sw button:hover{color:var(--ink-2)}
+.view-sw button.on{background:var(--subtle); color:var(--ink)}
+
+.meta-stat{margin-left:auto; font-size:12px; color:var(--ink-3); display:flex; align-items:center; gap:12px; font-variant-numeric:tabular-nums}
+.dot{width:6px; height:6px; border-radius:50%; display:inline-block; vertical-align:middle}
+.dot.ok{background:#16a34a}
+.dot.off{background:#d4d4d8}
+.dot.err{background:#dc2626}
+
+/* 极简开关（小巧克制，不肥大、不荧光） */
+.sw{
+  width:30px; height:17px; border-radius:999px; background:#d4d4d8;
+  position:relative; transition:.16s; padding:0; flex-shrink:0;
+}
+.sw::after{
+  content:""; position:absolute; top:2px; left:2px; width:13px; height:13px;
+  border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.18); transition:.16s;
+}
+.sw.on{background:#18181b}
+.sw.on::after{transform:translateX(13px)}
+.scheme-c .sw.on{background:var(--accent)}
+
+/* ========== 方案 1：Linear / Vercel 极简黑白灰卡片 ========== */
+.grid-1{
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px;
+}
+.card-1{
+  background:#fff; border:1px solid var(--line); border-radius:10px;
+  display:flex; flex-direction:column; transition:border-color .15s, box-shadow .15s;
+}
+.card-1:hover{border-color:#c7cbd1; box-shadow:0 2px 8px rgba(0,0,0,.04)}
+.c1-body{padding:16px 16px 14px; flex:1}
+.c1-top{display:flex; align-items:flex-start; justify-content:space-between; gap:10px}
+.c1-title-line{display:flex; align-items:center; gap:7px; flex-wrap:wrap}
+.c1-name{font-size:14.5px; font-weight:600; color:var(--ink); letter-spacing:-.01em}
+.c1-role{
+  font-size:10.5px; font-weight:500; color:var(--ink-2);
+  background:var(--subtle); border:1px solid var(--line); border-radius:4px; padding:0 5px; line-height:1.7;
+}
+.c1-sub{margin-top:3px; font-size:12px; color:var(--ink-3); display:flex; align-items:center; gap:6px; flex-wrap:wrap}
+.c1-sub .sep{color:#d1d5db}
+.c1-id{font-family:var(--mono); font-size:11.5px; color:var(--ink-4)}
+
+/* 规格单行（无便利贴胶囊堆砌！） */
+.c1-specs{
+  margin-top:14px; padding-top:11px; border-top:1px solid var(--line-soft);
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px;
+  font-size:12px; color:var(--ink-3); font-variant-numeric:tabular-nums;
+}
+.c1-specs span{display:inline-flex; align-items:center; gap:4px}
+.c1-specs b{font-weight:500; color:var(--ink-2)}
+
+/* 底部动作栏：全部低饱和灰，仅 hover 显色 */
+.c1-foot{
+  padding:9px 14px; border-top:1px solid var(--line-soft);
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  font-size:12px; color:var(--ink-3);
+}
+.c1-ping{display:inline-flex; align-items:center; gap:5px; font-size:11.5px; color:var(--ink-4); font-variant-numeric:tabular-nums}
+.c1-ping.ok{color:var(--ink-2)}
+.c1-ping.err{color:var(--err); cursor:pointer}
+.c1-ping.err:hover{text-decoration:underline}
+
+.c1-acts{display:flex; align-items:center; gap:2px}
+.act-txt{
+  padding:3px 7px; border-radius:5px; font-size:12px; color:var(--ink-3); transition:.12s;
+  display:inline-flex; align-items:center; gap:4px;
+}
+.act-txt:hover{background:var(--subtle); color:var(--ink)}
+.act-ico{
+  width:26px; height:26px; border-radius:5px; color:var(--ink-4);
+  display:grid; place-items:center; transition:.12s;
+}
+.act-ico:hover{background:var(--subtle); color:var(--ink)}
+.act-ico.del:hover{background:#fef2f2; color:var(--err)}
+
+/* ========== 方案 2：Stripe / Notion 精细印刷级表格 ========== */
+.tbl-panel{
+  background:#fff; border:1px solid var(--line); border-radius:10px; overflow:hidden;
+}
+table.min-tbl{width:100%; border-collapse:collapse}
+table.min-tbl th{
+  padding:9px 16px; text-align:left; font-size:11.5px; font-weight:500;
+  color:var(--ink-4); background:#fafafa; border-bottom:1px solid var(--line);
+  white-space:nowrap;
+}
+table.min-tbl td{
+  padding:12px 16px; border-bottom:1px solid var(--line-soft); vertical-align:middle; font-size:13px;
+}
+table.min-tbl tr:last-child td{border-bottom:0}
+table.min-tbl tbody tr:hover{background:#fafafa}
+.t-model{display:flex; flex-direction:column; gap:2px}
+.t-spec-inline{font-size:12px; color:var(--ink-3); font-variant-numeric:tabular-nums}
+
+/* ========== 方案 3：Apple / 飞书温润单一色系卡片 ========== */
+.scheme-c{--bg:#f6f7f9}
+.grid-3{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px}
+.card-3{
+  background:#fff; border:1px solid #e8eaee; border-radius:12px;
+  display:flex; flex-direction:column; box-shadow:0 1px 2px rgba(15,23,42,.03);
+  transition:.15s;
+}
+.card-3:hover{border-color:#d1d7e0; box-shadow:0 4px 12px rgba(15,23,42,.05)}
+.c3-body{padding:16px; flex:1}
+.c3-meta-row{
+  margin-top:12px; display:grid; grid-template-columns:repeat(2,1fr); gap:8px;
+  padding:10px 12px; border-radius:8px; background:#f8f9fb; font-size:12px;
+}
+.c3-kv{display:flex; flex-direction:column; gap:1px}
+.c3-kv span{font-size:11px; color:var(--ink-4)}
+.c3-kv b{font-weight:500; color:var(--ink-2); font-variant-numeric:tabular-nums}
+.c3-role-soft{
+  font-size:10.5px; font-weight:500; color:var(--accent-dark);
+  background:var(--accent-soft); padding:1px 6px; border-radius:4px;
+}
+
+/* ========== 诊断清单对照 ========== */
+.compare-grid{display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-bottom:16px}
+.cmp-card{background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px 18px}
+.cmp-card h3{margin:0 0 10px; font-size:14px; display:flex; align-items:center; gap:8px}
+.cmp-card ul{margin:0; padding-left:18px; color:var(--ink-2); font-size:13px; line-height:1.8}
+.cmp-card li b{color:var(--ink)}
+
+/* Toast */
+.toast{
+  position:fixed; bottom:22px; left:50%; transform:translateX(-50%);
+  background:#111827; color:#fff; padding:8px 14px; border-radius:8px;
+  font-size:12.5px; box-shadow:0 10px 25px rgba(0,0,0,.2); transition:.18s; z-index:99;
+}
+.toast.hide{opacity:0; transform:translate(-50%,10px); pointer-events:none}
+
+@media (max-width:1060px){
+  .grid-1,.grid-3{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .compare-grid{grid-template-columns:1fr}
+}
+@media (max-width:680px){
+  .grid-1,.grid-3{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+
+<div class="pbar">
+  <div class="brand">
+    <span>模型管理 · 去 AI 味视觉重塑</span>
+    <span class="badge">克制色系 · 0 彩色药丸堆砌</span>
+  </div>
+  <div class="ptabs">
+    <button type="button" class="on" data-s="1" onclick="setScheme('1')">方案 A · 极简黑白灰（Linear 风 · 推荐）</button>
+    <button type="button" data-s="2" onclick="setScheme('2')">方案 B · 印刷级精细表格（Stripe 风）</button>
+    <button type="button" data-s="3" onclick="setScheme('3')">方案 C · 温润单色分层卡片（飞书/Apple 风）</button>
+    <button type="button" data-s="diff" onclick="setScheme('diff')">为什么显 AI 味 · 5 点改造对照</button>
+  </div>
+  <div class="pbar-note">使用你截图中的真实模型数据直接对比</div>
+</div>
+
+<div class="viewport" id="appRoot">
+  <div class="container">
+    <div id="schemeNote" class="scheme-note"></div>
+
+    <!-- 改造对照视图 -->
+    <div id="diffView" class="hidden">
+      <div class="compare-grid">
+        <div class="cmp-card">
+          <h3 style="color:#b91c1c">现状为什么显得「花花绿绿、AI 味重」</h3>
+          <ul>
+            <li><b>五色胶囊大杂烩</b>：一张卡里同时出现荧光绿开关 + 绿框标签 + 紫框思考 + 蓝底供应商大药丸 + 蓝底查看关系 + 蓝框测试连接 + 红删除图标。</li>
+            <li><b>名称与 ID 重复印刷</b>：<code>qwen3.5-122b</code> 标题与副标题完全一样却印两遍，徒增噪音。</li>
+            <li><b>便利贴式属性框</b>：温度 / 输入 / 输出 / 思考各自套圆角底色框，整张卡碎成 8~10 个小方块。</li>
+            <li><b>常态所有操作全着色</b>：9 张卡 × 5 个彩色按钮 = 满屏 45 个高亮色块同时抢视线。</li>
+            <li><b>顶栏边框嵌套过重</b>：灰槽嵌白块、圆角套圆角、筛选按钮与主按钮视觉权重拉不开。</li>
+          </ul>
+        </div>
+        <div class="cmp-card">
+          <h3 style="color:#15803d">去 AI 味后的 5 条视觉纪律</h3>
+          <ul>
+            <li><b>95% 黑白灰 + 极克制点缀色</b>：彻底取消彩色供应商药丸与彩色思考/角色胶囊；全页只保留 1 个高权重主按钮（<code>添加模型</code>）与 6px 语义小圆点。</li>
+            <li><b>名称与 ID 自动去重</b>：两者一致时只显示一行，不同时才用安静等宽灰字补充 <code>model_id</code>。</li>
+            <li><b>规格信息去框化</b>：<code>温度 0.80 · 上下文 64K · 思考可切换</code> 单行排版，扫读速度翻倍。</li>
+            <li><b>操作默认沉静、Hover 显色</b>：测试 / 关系 / 编辑 / 删除平时统一为中性灰，仅鼠标移上时微显语义色。</li>
+            <li><b>下划线 Tab + 等高极简工具条</b>：去掉多余「全部状态/启用/停用」独立边框按钮，收敛为干净的 32px 工具条。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <!-- 真实可交互工作区 -->
+    <div id="workView">
+      <div class="page-head">
+        <h1>系统配置与运维</h1>
+      </div>
+      <div class="sys-nav">
+        <span class="on">模型管理</span>
+        <span>工具管理</span>
+        <span>参数配置</span>
+        <span>品牌个性化</span>
+        <span>系统运维</span>
+        <span>日志管理</span>
+        <span>链路追踪</span>
+      </div>
+
+      <div class="toolbar-wrap">
+        <div class="tb-top">
+          <div class="type-tabs" id="typeTabs"></div>
+          <div class="tb-right">
+            <div class="view-sw" title="切换视图">
+              <button type="button" id="vCard" onclick="setView('card')"></button>
+              <button type="button" id="vTable" onclick="setView('table')"></button>
+            </div>
+            <button type="button" class="btn-primary" id="addBtn" onclick="toast('打开宽幅右侧「添加新模型」抽屉')"></button>
+          </div>
+        </div>
+
+        <div class="tb-filters">
+          <div class="f-input">
+            <span class="ico" id="sIco"></span>
+            <input id="qInput" type="text" placeholder="搜索模型名称、ID…" oninput="state.q=this.value;render()" />
+          </div>
+          <select class="f-sel" onchange="state.provider=this.value;render()">
+            <option value="all">全部供应商</option>
+            <option value="other">其他 OpenAI 兼容服务</option>
+            <option value="deepseek">DeepSeek</option>
+          </select>
+          <select class="f-sel" onchange="state.status=this.value;render()">
+            <option value="all">全部状态</option>
+            <option value="active">仅已启用</option>
+            <option value="inactive">仅已停用</option>
+          </select>
+          <div class="meta-stat" id="metaStat"></div>
+        </div>
+      </div>
+
+      <div id="listRoot"></div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hide"></div>
+
+<script>
+const ICONS = {
+  search: '<path d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z"/>',
+  plus: '<path d="M12 4.5v15m7.5-7.5h-15"/>',
+  grid: '<path d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 2.25 0 0 1 13.5 18v-2.25Z"/>',
+  table: '<path d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5"/>',
+  play: '<path d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 0 1 0 1.972l-11.54 6.347a1.125 1.125 0 0 1-1.667-.986V5.653Z"/>',
+  edit: '<path d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Z"/>',
+  copy: '<path d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 0 1-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876"/>',
+  trash: '<path d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165"/>',
+};
+function svg(n, s = 14) {
+  return `<span class="ico"><svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${ICONS[n]||''}</svg></span>`;
+}
+
+// 直接还原用户截图中的 9 个真实模型
+const MODELS = [
+  { id: 1, name: 'bge-m3', model_id: 'bge-m3', provider: 'other', providerName: 'OpenAI 兼容', type: 'embedding', role: '全局向量', temp: null, ctx: null, out: null, think: '', active: true, ping: null },
+  { id: 2, name: 'qwen3.5-122b', model_id: 'qwen3.5-122b', provider: 'other', providerName: 'OpenAI 兼容', type: 'llm', role: '', temp: 0.80, ctx: null, out: null, think: '', active: true, ping: { ok: true, ms: 184 } },
+  { id: 3, name: 'qwen3.6-35b', model_id: 'qwen3.6-35b', provider: 'other', providerName: 'OpenAI 兼容', type: 'multimodal', role: '', temp: 0.80, ctx: null, out: null, think: '强制思考', active: true, ping: null },
+  { id: 4, name: 'gemma-4-31b', model_id: 'gemma-4-31b', provider: 'other', providerName: 'OpenAI 兼容', type: 'llm', role: '', temp: 0.80, ctx: '64K', out: '16K', think: '可切换思考', active: true, ping: { ok: true, ms: 242 } },
+  { id: 5, name: 'gpt-oss-120b', model_id: 'gpt-oss-120b', provider: 'other', providerName: 'OpenAI 兼容', type: 'llm', role: '', temp: 0.80, ctx: null, out: null, think: '可切换思考', active: true, ping: null },
+  { id: 6, name: 'qwen3.8-27b', model_id: 'qwen3.8-27b', provider: 'other', providerName: 'OpenAI 兼容', type: 'multimodal', role: '识图兜底', temp: 0.80, ctx: null, out: null, think: '强制思考', active: true, ping: null },
+  { id: 7, name: 'DeepSeek-V3.2 生产版', model_id: 'deepseek-chat', provider: 'deepseek', providerName: 'DeepSeek', type: 'llm', role: '默认对话', temp: 0.20, ctx: '128K', out: '8K', think: '思考·中', active: true, ping: { ok: true, ms: 156 } },
+  { id: 8, name: 'qwen3-vl-32b', model_id: 'qwen3-vl-32b', provider: 'other', providerName: 'OpenAI 兼容', type: 'multimodal', role: '', temp: 0.60, ctx: '64K', out: '8K', think: '', active: true, ping: { ok: false, msg: '401 Unauthorized' } },
+  { id: 9, name: 'qwen3-vl-8b-fast', model_id: 'qwen3-vl-8b-fast', provider: 'other', providerName: 'OpenAI 兼容', type: 'multimodal', role: '', temp: 0.50, ctx: '32K', out: '4K', think: '', active: true, ping: null },
+];
+
+const NOTES = {
+  '1': '<b>方案 A · 极简黑白灰（Linear / Vercel 工业风，推荐）</b>：95% 中性黑白灰阶，去掉一切荧光绿/紫/蓝药丸；相同名称与 ID 自动折叠去重；属性用极简中点行呈现；所有次要操作平时保持中性灰，悬停才浮现语义色。',
+  '2': '<b>方案 B · 印刷级精细表格（Stripe 风）</b>：默认以高信息密度、低视觉噪音的精细表格呈现，把模型规格、供应商、最近连通和状态对齐成一页可扫视的清单（仍支持一键切卡片）。',
+  '3': '<b>方案 C · 温润单色分层卡片（飞书 / Apple 风）</b>：在干净卡片内用一层极淡灰底（#f8f9fb）承载关键规格，克制保留少量品牌蓝（仅主按钮、开启态开关与默认角色轻底色），既去 AI 味又与平台蓝色体系无缝融合。',
+  'diff': '<b>诊断对照</b>：对比当前截图里“花花绿绿”的 5 个根源与去 AI 味后的 5 条视觉纪律。',
+};
+
+const state = { scheme: '1', view: 'card', type: 'all', provider: 'all', status: 'all', q: '' };
+
+function typeLabel(t) { return t === 'llm' ? 'LLM' : (t === 'multimodal' ? '多模态' : 'Embedding'); }
+
+function filtered() {
+  const q = state.q.trim().toLowerCase();
+  return MODELS.filter(m => {
+    if (state.type !== 'all' && m.type !== state.type) return false;
+    if (state.provider !== 'all' && m.provider !== state.provider) return false;
+    if (state.status === 'active' && !m.active) return false;
+    if (state.status === 'inactive' && m.active) return false;
+    if (q && !(m.name.toLowerCase().includes(q) || m.model_id.toLowerCase().includes(q))) return false;
+    return true;
+  });
+}
+
+function setScheme(s) {
+  state.scheme = s;
+  document.querySelectorAll('.ptabs button').forEach(b => b.classList.toggle('on', b.dataset.s === s));
+  document.getElementById('diffView').classList.toggle('hidden', s !== 'diff');
+  document.getElementById('workView').classList.toggle('hidden', s === 'diff');
+  document.getElementById('appRoot').classList.toggle('scheme-c', s === '3');
+  if (s === '2') state.view = 'table';
+  else if (s === '1' || s === '3') state.view = 'card';
+  render();
+}
+
+function setView(v) { state.view = v; render(); }
+
+function renderSpecs(m) {
+  const parts = [];
+  if (m.temp !== null) parts.push(`<span>温度 <b>${m.temp.toFixed(2)}</b></span>`);
+  if (m.ctx) parts.push(`<span>上下文 <b>${m.ctx}</b></span>`);
+  if (m.out) parts.push(`<span>输出 <b>${m.out}</b></span>`);
+  if (m.think) parts.push(`<span><b>${m.think}</b></span>`);
+  if (!parts.length) return `<span>默认规格</span>`;
+  return parts.join('<span style="color:#d4d4d8">·</span>');
+}
+
+function renderPing(m) {
+  if (!m.ping) return `<span class="c1-ping"><i class="dot off"></i>未测试</span>`;
+  if (m.ping.ok) return `<span class="c1-ping ok"><i class="dot ok"></i>${m.ping.ms}ms</span>`;
+  return `<button type="button" class="c1-ping err" onclick="toast('打开 ${m.name} 分步诊断：${m.ping.msg}')"><i class="dot err"></i>失败 · 诊断</button>`;
+}
+
+function render() {
+  document.getElementById('schemeNote').innerHTML = `<span>${NOTES[state.scheme]}</span>`;
+  if (state.scheme === 'diff') return;
+
+  document.getElementById('vCard').classList.toggle('on', state.view === 'card');
+  document.getElementById('vTable').classList.toggle('on', state.view === 'table');
+
+  const cnt = {
+    all: MODELS.length,
+    llm: MODELS.filter(m => m.type === 'llm').length,
+    multimodal: MODELS.filter(m => m.type === 'multimodal').length,
+    embedding: MODELS.filter(m => m.type === 'embedding').length,
+  };
+  document.getElementById('typeTabs').innerHTML = [
+    ['all','全部'], ['llm','LLM'], ['multimodal','多模态'], ['embedding','Embedding'],
+  ].map(([k, lb]) => `<button type="button" class="type-tab ${state.type===k?'on':''}" onclick="state.type='${k}';render()"><span>${lb}</span><span class="n">${cnt[k]}</span></button>`).join('');
+
+  const activeCnt = MODELS.filter(m => m.active).length;
+  document.getElementById('metaStat').innerHTML = `<span><i class="dot ok" style="margin-right:5px"></i>已启用 ${activeCnt} / ${MODELS.length}</span>`;
+
+  const list = filtered();
+  const root = document.getElementById('listRoot');
+
+  if (state.view === 'table') {
+    root.innerHTML = `
+      <div class="tbl-panel">
+        <table class="min-tbl">
+          <thead>
+            <tr>
+              <th>模型</th>
+              <th>来源 / 类型</th>
+              <th>规格</th>
+              <th>连通</th>
+              <th>状态</th>
+              <th style="text-align:right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${list.map(m => `
+              <tr>
+                <td>
+                  <div class="t-model">
+                    <div class="c1-title-line">
+                      <span class="c1-name" style="font-size:13.5px">${m.name}</span>
+                      ${m.role ? `<span class="${state.scheme==='3'?'c3-role-soft':'c1-role'}">${m.role}</span>` : ''}
+                    </div>
+                    ${m.name !== m.model_id ? `<span class="c1-id">${m.model_id}</span>` : ''}
+                  </div>
+                </td>
+                <td style="color:var(--ink-2)">${m.providerName} <span style="color:#d4d4d8">·</span> ${typeLabel(m.type)}</td>
+                <td><div class="t-spec-inline">${renderSpecs(m)}</div></td>
+                <td>${renderPing(m)}</td>
+                <td>
+                  <button type="button" class="sw ${m.active?'on':''}" onclick="toggleActive(${m.id})" title="${m.active?'停用':'启用'}"></button>
+                </td>
+                <td>
+                  <div class="c1-acts" style="justify-content:flex-end">
+                    <button type="button" class="act-txt" onclick="runTest(${m.id})">${svg('play',12)}<span>测试</span></button>
+                    <button type="button" class="act-txt" onclick="toast('打开 ${m.name} 使用关系抽屉')">关系</button>
+                    <button type="button" class="act-ico" title="编辑" onclick="toast('打开 ${m.name} 编辑抽屉')">${svg('edit',14)}</button>
+                    <button type="button" class="act-ico" title="复制" onclick="toast('已复制 ${m.name}')">${svg('copy',14)}</button>
+                    <button type="button" class="act-ico del" title="删除" onclick="toast('确认删除 ${m.name}')">${svg('trash',14)}</button>
+                  </div>
+                </td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+    return;
+  }
+
+  // 卡片视图（方案 A 极简黑白灰 vs 方案 C 温润分层）
+  if (state.scheme === '3') {
+    root.innerHTML = `
+      <div class="grid-3">
+        ${list.map(m => `
+          <div class="card-3">
+            <div class="c3-body">
+              <div class="c1-top">
+                <div style="min-width:0">
+                  <div class="c1-title-line">
+                    <span class="c1-name">${m.name}</span>
+                    ${m.role ? `<span class="c3-role-soft">${m.role}</span>` : ''}
+                  </div>
+                  <div class="c1-sub">
+                    <span>${m.providerName}</span><span class="sep">·</span><span>${typeLabel(m.type)}</span>
+                    ${m.name !== m.model_id ? `<span class="sep">·</span><span class="c1-id">${m.model_id}</span>` : ''}
+                  </div>
+                </div>
+                <button type="button" class="sw ${m.active?'on':''}" onclick="toggleActive(${m.id})"></button>
+              </div>
+              <div class="c3-meta-row">
+                <div class="c3-kv"><span>默认温度</span><b>${m.temp !== null ? m.temp.toFixed(2) : '—'}</b></div>
+                <div class="c3-kv"><span>思考能力</span><b>${m.think || '标准推理'}</b></div>
+                <div class="c3-kv"><span>上下文 / 输出</span><b>${m.ctx || '默认'} / ${m.out || '默认'}</b></div>
+                <div class="c3-kv"><span>最近连通</span><b>${m.ping ? (m.ping.ok ? `${m.ping.ms}ms` : '连接失败') : '未测试'}</b></div>
+              </div>
+            </div>
+            <div class="c1-foot">
+              <button type="button" class="act-txt" onclick="runTest(${m.id})">${svg('play',12)}<span>测试连接</span></button>
+              <div class="c1-acts">
+                <button type="button" class="act-txt" onclick="toast('查看 ${m.name} 使用关系')">关系</button>
+                <button type="button" class="act-ico" title="编辑" onclick="toast('编辑 ${m.name}')">${svg('edit',14)}</button>
+                <button type="button" class="act-ico" title="复制" onclick="toast('复制 ${m.name}')">${svg('copy',14)}</button>
+                <button type="button" class="act-ico del" title="删除" onclick="toast('删除 ${m.name}')">${svg('trash',14)}</button>
+              </div>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+    return;
+  }
+
+  // 方案 A：Linear / Vercel 极简黑白灰卡片
+  root.innerHTML = `
+    <div class="grid-1">
+      ${list.map(m => `
+        <div class="card-1">
+          <div class="c1-body">
+            <div class="c1-top">
+              <div style="min-width:0">
+                <div class="c1-title-line">
+                  <span class="c1-name">${m.name}</span>
+                  ${m.role ? `<span class="c1-role">${m.role}</span>` : ''}
+                </div>
+                <div class="c1-sub">
+                  <span>${m.providerName}</span><span class="sep">·</span><span>${typeLabel(m.type)}</span>
+                  ${m.name !== m.model_id ? `<span class="sep">·</span><span class="c1-id">${m.model_id}</span>` : ''}
+                </div>
+              </div>
+              <button type="button" class="sw ${m.active?'on':''}" onclick="toggleActive(${m.id})" title="${m.active?'点击停用':'点击启用'}"></button>
+            </div>
+            <div class="c1-specs">${renderSpecs(m)}</div>
+          </div>
+          <div class="c1-foot">
+            ${renderPing(m)}
+            <div class="c1-acts">
+              <button type="button" class="act-txt" onclick="runTest(${m.id})">${svg('play',12)}<span>测试</span></button>
+              <button type="button" class="act-txt" onclick="toast('查看 ${m.name} 使用关系')">关系</button>
+              <button type="button" class="act-ico" title="编辑" onclick="toast('打开 ${m.name} 编辑抽屉')">${svg('edit',14)}</button>
+              <button type="button" class="act-ico" title="复制" onclick="toast('复制 ${m.name}')">${svg('copy',14)}</button>
+              <button type="button" class="act-ico del" title="删除" onclick="toast('删除 ${m.name}')">${svg('trash',14)}</button>
+            </div>
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function toggleActive(id) {
+  const m = MODELS.find(x => x.id === id);
+  if (!m) return;
+  m.active = !m.active;
+  render();
+  toast(`${m.name} 已${m.active ? '启用' : '停用'}`);
+}
+function runTest(id) {
+  const m = MODELS.find(x => x.id === id);
+  if (!m) return;
+  const ms = 120 + Math.floor(Math.random() * 140);
+  m.ping = { ok: true, ms };
+  render();
+  toast(`${m.name} 连接正常（${ms}ms）`);
+}
+
+let timer = null;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.remove('hide');
+  clearTimeout(timer);
+  timer = setTimeout(() => el.classList.add('hide'), 2200);
+}
+
+document.getElementById('sIco').innerHTML = svg('search', 14);
+document.getElementById('addBtn').innerHTML = `${svg('plus', 14)}<span>添加模型</span>`;
+document.getElementById('vCard').innerHTML = svg('grid', 14);
+document.getElementById('vTable').innerHTML = svg('table', 14);
+render();
+</script>
+</body>
+</html>

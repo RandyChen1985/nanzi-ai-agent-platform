@@ -1,0 +1,2344 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="交互原型" />
+  <title>品牌个性化 · 桌面端实时预览与表单分组优化原型</title>
+  <style>
+    :root {
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --primary-ring: rgba(37, 99, 235, 0.22);
+      --bg-page: #f3f5f8;
+      --bg-card: #ffffff;
+      --border: #e5e7eb;
+      --border-soft: #f1f5f9;
+      --text-main: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #9ca3af;
+      --success: #10b981;
+      --success-bg: #ecfdf5;
+      --amber: #d97706;
+      --amber-bg: #fffbeb;
+      --radius-lg: 12px;
+      --radius-md: 8px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 4px 16px rgba(15, 23, 42, 0.06);
+      --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.1);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg-page);
+      color: var(--text-main);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* 顶部原型演示控制栏 */
+    .proto-bar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .proto-bar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .proto-badge {
+      background: rgba(59, 130, 246, 0.22);
+      color: #93c5fd;
+      border: 1px solid rgba(59, 130, 246, 0.35);
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+
+    .proto-title {
+      font-weight: 600;
+      color: #f1f5f9;
+    }
+
+    .proto-hint {
+      color: #94a3b8;
+      font-size: 12px;
+    }
+
+    .proto-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .seg-group {
+      display: inline-flex;
+      background: rgba(255, 255, 255, 0.08);
+      padding: 3px;
+      border-radius: 8px;
+      gap: 2px;
+    }
+
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: #cbd5e1;
+      padding: 5px 11px;
+      border-radius: 6px;
+      font-size: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.15s ease;
+    }
+
+    .seg-btn:hover {
+      color: #ffffff;
+    }
+
+    .seg-btn.active {
+      background: #2563eb;
+      color: #ffffff;
+      font-weight: 500;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    }
+
+    .proto-preset-btn {
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.06);
+      color: #e2e8f0;
+      padding: 5px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .proto-preset-btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+      color: #fff;
+    }
+
+    /* 视口模拟容器 */
+    .viewport-stage {
+      padding: 0;
+      min-height: calc(100vh - 48px);
+      transition: all 0.25s ease;
+    }
+
+    .viewport-stage.is-mobile {
+      padding: 24px 16px 40px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      background: #e2e8f0;
+    }
+
+    .app-shell {
+      width: 100%;
+      max-width: 1480px;
+      margin: 0 auto;
+      padding: 16px 24px 32px;
+      transition: all 0.25s ease;
+    }
+
+    .viewport-stage.is-mobile .app-shell {
+      width: 390px;
+      max-width: 100%;
+      background: var(--bg-page);
+      border-radius: 32px;
+      border: 8px solid #1e293b;
+      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.25);
+      padding: 12px 14px 20px;
+      max-height: 780px;
+      overflow-y: auto;
+      position: relative;
+    }
+
+    .mobile-notice {
+      display: none;
+      margin-bottom: 14px;
+      padding: 8px 14px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 999px;
+      font-size: 12px;
+      color: #475569;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .viewport-stage.is-mobile .mobile-notice {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* 模拟系统设置顶部 Tab 栏 */
+    .sys-tabs {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 18px;
+      overflow-x: auto;
+      padding-bottom: 4px;
+    }
+
+    .sys-tabs-list {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: nowrap;
+    }
+
+    .sys-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      color: #6b7280;
+      white-space: nowrap;
+      user-select: none;
+    }
+
+    .sys-tab.active {
+      background: #ffffff;
+      color: var(--primary);
+      font-weight: 600;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .sys-tab svg {
+      width: 15px;
+      height: 15px;
+      opacity: 0.8;
+    }
+
+    .guide-link {
+      font-size: 12px;
+      color: #9ca3af;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+
+    /* 主双栏布局 */
+    .branding-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
+      gap: 24px;
+      align-items: start;
+    }
+
+    .viewport-stage.is-mobile .branding-layout {
+      grid-template-columns: 1fr;
+      gap: 14px;
+    }
+
+    @media (max-width: 1080px) {
+      .branding-layout {
+        grid-template-columns: 1fr;
+      }
+      .preview-column {
+        display: none !important;
+      }
+    }
+
+    .viewport-stage.is-mobile .preview-column {
+      display: none !important;
+    }
+
+    /* 左侧表单列 */
+    .form-column {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      padding-bottom: 12px;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .master-card {
+      padding: 18px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .master-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .master-title {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--text-main);
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .status-pill.on {
+      background: var(--success-bg);
+      color: #059669;
+    }
+
+    .status-pill.off {
+      background: #f3f4f6;
+      color: #6b7280;
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .master-desc {
+      margin: 5px 0 0;
+      font-size: 13px;
+      color: #6b7280;
+    }
+
+    /* 分组卡片 */
+    .section-card {
+      padding: 18px 20px 20px;
+      transition: opacity 0.2s ease;
+    }
+
+    .section-card.is-disabled {
+      opacity: 0.52;
+      pointer-events: none;
+      user-select: none;
+    }
+
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    .section-header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .section-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    .section-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .section-body {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .field-row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+
+    .viewport-stage.is-mobile .field-row-2 {
+      grid-template-columns: 1fr;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .field-label-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .field-label {
+      font-size: 13px;
+      font-weight: 500;
+      color: #374151;
+    }
+
+    .field-target-tag {
+      font-size: 11px;
+      color: #64748b;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      padding: 1px 7px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .field-target-tag:hover {
+      color: var(--primary);
+      border-color: #bfdbfe;
+      background: var(--primary-soft);
+    }
+
+    .viewport-stage.is-mobile .field-target-tag {
+      display: none;
+    }
+
+    .input, .textarea {
+      width: 100%;
+      border: 1px solid #d1d5db;
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 13.5px;
+      color: var(--text-main);
+      background: #ffffff;
+      font-family: inherit;
+      transition: border-color 0.15s, box-shadow 0.15s;
+      outline: none;
+    }
+
+    .input:focus, .textarea:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px var(--primary-ring);
+    }
+
+    .textarea {
+      resize: vertical;
+      line-height: 1.55;
+    }
+
+    .textarea.mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+    }
+
+    .field-help {
+      margin: 0;
+      font-size: 12px;
+      color: #9ca3af;
+      line-height: 1.45;
+    }
+
+    /* Switch 开关 */
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 42px;
+      height: 24px;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .switch-slider {
+      position: absolute;
+      inset: 0;
+      background: #e5e7eb;
+      border-radius: 999px;
+      transition: background 0.18s ease;
+    }
+
+    .switch-slider::before {
+      content: "";
+      position: absolute;
+      width: 18px;
+      height: 18px;
+      left: 3px;
+      top: 3px;
+      background: #ffffff;
+      border-radius: 50%;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+      transition: transform 0.18s ease;
+    }
+
+    .switch input:checked + .switch-slider {
+      background: var(--primary);
+    }
+
+    .switch input:checked + .switch-slider::before {
+      transform: translateX(18px);
+    }
+
+    /* Toggle 行 */
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: #f8fafc;
+      border: 1px solid #f1f5f9;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .toggle-row:hover {
+      border-color: #e2e8f0;
+    }
+
+    .toggle-title {
+      font-size: 13.5px;
+      font-weight: 500;
+      color: #1f2937;
+      margin: 0;
+    }
+
+    .toggle-desc {
+      font-size: 12px;
+      color: #6b7280;
+      margin: 3px 0 0;
+      line-height: 1.4;
+    }
+
+    /* Logo 上传区 */
+    .logo-box {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 12px 14px;
+      border: 1px solid #e5e7eb;
+      border-radius: 10px;
+      background: #fafbfc;
+    }
+
+    .logo-thumb {
+      width: 52px;
+      height: 52px;
+      border-radius: 12px;
+      border: 1px solid #e5e7eb;
+      background: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .logo-thumb img, .logo-thumb svg {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .logo-actions-wrap {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .logo-btn-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .btn-outline {
+      border: 1px solid #d1d5db;
+      background: #ffffff;
+      color: #374151;
+      padding: 5px 11px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.15s;
+    }
+
+    .btn-outline:hover {
+      border-color: #9ca3af;
+      background: #f9fafb;
+    }
+
+    .btn-outline.primary {
+      border-color: #bfdbfe;
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+
+    .btn-outline.primary:hover {
+      background: #dbeafe;
+    }
+
+    .btn-link {
+      border: none;
+      background: transparent;
+      color: #6b7280;
+      font-size: 12px;
+      cursor: pointer;
+      padding: 2px 4px;
+    }
+
+    .btn-link:hover {
+      color: var(--primary);
+    }
+
+    .advanced-url-wrap {
+      margin-top: 2px;
+      display: none;
+    }
+
+    .advanced-url-wrap.open {
+      display: block;
+    }
+
+    /* iPhone 桌面图标紧凑卡片 */
+    .ios-icon-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border: 1px solid #e5e7eb;
+      border-radius: 10px;
+      background: #ffffff;
+      cursor: pointer;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+
+    .ios-icon-card:hover {
+      border-color: #bfdbfe;
+      box-shadow: 0 2px 8px rgba(37, 99, 235, 0.08);
+    }
+
+    .ios-icon-meta {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .ios-icon-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: #1f2937;
+      margin: 0;
+    }
+
+    .ios-icon-sub {
+      font-size: 11.5px;
+      color: #6b7280;
+      margin: 4px 0 0;
+      line-height: 1.45;
+    }
+
+    .ios-icon-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .ios-mini-app {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #1d4ed8, #4f46e5);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 5px;
+      box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28);
+    }
+
+    /* 吸底保存栏 */
+    .sticky-save-bar {
+      position: sticky;
+      bottom: 12px;
+      z-index: 20;
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(10px);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .save-status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: #6b7280;
+    }
+
+    .save-status.dirty {
+      color: #b45309;
+      font-weight: 500;
+    }
+
+    .dirty-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #d1d5db;
+    }
+
+    .save-status.dirty .dirty-dot {
+      background: #f59e0b;
+      box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
+    }
+
+    .save-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn-primary {
+      border: none;
+      background: var(--primary);
+      color: #ffffff;
+      padding: 8px 18px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s, opacity 0.15s;
+    }
+
+    .btn-primary:hover {
+      background: var(--primary-hover);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    /* ================= 右侧实时预览区 ================= */
+    .preview-column {
+      position: sticky;
+      top: 64px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .preview-shell {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: var(--shadow-md);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .preview-header {
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #fafbfc;
+    }
+
+    .preview-header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .preview-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    .live-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #eff6ff;
+      color: var(--primary);
+    }
+
+    .live-badge.is-default {
+      background: #fef3c7;
+      color: #b45309;
+    }
+
+    .auto-sync-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: #6b7280;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .auto-sync-label input {
+      accent-color: var(--primary);
+      cursor: pointer;
+    }
+
+    .preview-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 8px 12px;
+      background: #f8fafc;
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    .preview-tab {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: #64748b;
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+      white-space: nowrap;
+    }
+
+    .preview-tab:hover {
+      color: #1e293b;
+      background: rgba(15, 23, 42, 0.04);
+    }
+
+    .preview-tab.active {
+      background: #ffffff;
+      color: var(--primary);
+      font-weight: 600;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+    }
+
+    .preview-stage {
+      padding: 20px;
+      background: linear-gradient(180deg, #f1f5f9 0%, #e9eef6 100%);
+      min-height: 460px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+
+    .preview-pane {
+      display: none;
+      width: 100%;
+    }
+
+    .preview-pane.active {
+      display: block;
+      animation: fadeSlide 0.2s ease;
+    }
+
+    @keyframes fadeSlide {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* 焦点联动高亮样式 */
+    .hl-target {
+      position: relative;
+      border-radius: 8px;
+      transition: box-shadow 0.2s ease, background 0.2s ease;
+    }
+
+    .hl-target.is-highlighted {
+      box-shadow: 0 0 0 2px var(--primary), 0 0 0 6px rgba(37, 99, 235, 0.14);
+      background: rgba(37, 99, 235, 0.04);
+    }
+
+    .hl-target.is-highlighted::after {
+      content: attr(data-hl-label);
+      position: absolute;
+      top: -22px;
+      right: 0;
+      background: var(--primary);
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      white-space: nowrap;
+      pointer-events: none;
+      z-index: 10;
+      box-shadow: 0 2px 6px rgba(37, 99, 235, 0.3);
+    }
+
+    /* 1. 登录页预览 */
+    .mock-login-bg {
+      background: radial-gradient(circle at top right, #dbeafe 0%, #f8fafc 52%, #eef2ff 100%);
+      border: 1px solid #dbe4f0;
+      border-radius: 12px;
+      padding: 26px 22px 18px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-height: 420px;
+      justify-content: space-between;
+    }
+
+    .mock-login-card {
+      width: 100%;
+      max-width: 340px;
+      background: #ffffff;
+      border-radius: 14px;
+      padding: 24px 22px 20px;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+      border: 1px solid rgba(226, 232, 240, 0.9);
+      text-align: center;
+    }
+
+    .mock-login-logo {
+      width: 44px;
+      height: 44px;
+      margin: 0 auto 10px;
+      border-radius: 11px;
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      padding: 4px;
+    }
+
+    .mock-login-title {
+      font-size: 17px;
+      font-weight: 700;
+      color: #0f172a;
+      margin: 0;
+      padding: 2px 6px;
+      display: inline-block;
+    }
+
+    .mock-login-sub {
+      font-size: 12px;
+      color: #64748b;
+      margin: 4px 0 14px;
+      padding: 2px 6px;
+      display: inline-block;
+    }
+
+    .mock-login-tabs {
+      display: flex;
+      background: #f1f5f9;
+      padding: 3px;
+      border-radius: 8px;
+      margin-bottom: 14px;
+      gap: 3px;
+    }
+
+    .mock-login-tab {
+      flex: 1;
+      padding: 5px 8px;
+      font-size: 11.5px;
+      border-radius: 6px;
+      color: #64748b;
+      font-weight: 500;
+    }
+
+    .mock-login-tab.active {
+      background: #ffffff;
+      color: #0f172a;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    }
+
+    .mock-login-tab.hidden-sso {
+      display: none;
+    }
+
+    .mock-input-bar {
+      height: 32px;
+      border-radius: 7px;
+      border: 1px solid #e2e8f0;
+      background: #f8fafc;
+      margin-bottom: 9px;
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      font-size: 11.5px;
+      color: #94a3b8;
+    }
+
+    .mock-login-btn {
+      height: 34px;
+      border-radius: 8px;
+      background: var(--primary);
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 12px;
+    }
+
+    .mock-copyright {
+      margin-top: 16px;
+      font-size: 11px;
+      color: #64748b;
+      text-align: center;
+      white-space: pre-line;
+      line-height: 1.5;
+      padding: 4px 10px;
+      min-height: 22px;
+    }
+
+    .mock-copyright.empty {
+      color: #94a3b8;
+      font-style: italic;
+    }
+
+    /* 2. 工作台与浏览器标签页预览 */
+    .mock-browser {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+    }
+
+    .mock-browser-top {
+      background: #e2e8f0;
+      padding: 8px 10px 0;
+      display: flex;
+      align-items: flex-end;
+      gap: 10px;
+    }
+
+    .mac-dots {
+      display: flex;
+      gap: 5px;
+      padding-bottom: 9px;
+    }
+
+    .mac-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+    }
+
+    .mock-browser-tab {
+      background: #ffffff;
+      border-radius: 8px 8px 0 0;
+      padding: 6px 12px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      max-width: 240px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: #1e293b;
+    }
+
+    .mock-favicon {
+      width: 14px;
+      height: 14px;
+      border-radius: 3px;
+      overflow: hidden;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .mock-tab-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .mock-app-body {
+      display: grid;
+      grid-template-columns: 168px 1fr;
+      min-height: 360px;
+    }
+
+    .mock-sidebar {
+      background: #f8fafc;
+      border-right: 1px solid #e5e7eb;
+      padding: 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .mock-sidebar-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 6px;
+    }
+
+    .mock-sidebar-logo {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      border: 1px solid #e5e7eb;
+      background: #ffffff;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      padding: 2px;
+    }
+
+    .mock-sidebar-name {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #0f172a;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .mock-nav-item {
+      padding: 7px 9px;
+      border-radius: 7px;
+      font-size: 12px;
+      color: #64748b;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .mock-nav-item.active {
+      background: #eff6ff;
+      color: var(--primary);
+      font-weight: 600;
+    }
+
+    .mock-chat-area {
+      padding: 22px 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      background: #ffffff;
+    }
+
+    .mock-welcome {
+      text-align: center;
+      margin: auto 0;
+      padding: 12px;
+    }
+
+    .mock-agent-avatar {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      margin: 0 auto 10px;
+      background: var(--primary-soft);
+      border: 1px solid #dbeafe;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      padding: 5px;
+    }
+
+    .mock-agent-name {
+      font-size: 15px;
+      font-weight: 700;
+      color: #0f172a;
+      padding: 3px 8px;
+      display: inline-block;
+    }
+
+    .mock-agent-desc {
+      font-size: 12px;
+      color: #64748b;
+      margin: 4px 0 0;
+    }
+
+    .mock-chat-input {
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 12px;
+      color: #94a3b8;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    /* 3. 关于弹窗预览 */
+    .mock-about-card {
+      width: 100%;
+      max-width: 420px;
+      margin: 0 auto;
+      background: #ffffff;
+      border-radius: 14px;
+      border: 1px solid #e2e8f0;
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+      overflow: hidden;
+    }
+
+    .mock-about-head {
+      padding: 18px 20px 14px;
+      border-bottom: 1px solid #f1f5f9;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .mock-about-logo {
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      border: 1px solid #e5e7eb;
+      background: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4px;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .mock-about-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #0f172a;
+      margin: 0;
+    }
+
+    .mock-version-row {
+      margin-top: 4px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: #64748b;
+      padding: 2px 4px;
+    }
+
+    .mock-version-links {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .mock-version-links a {
+      color: var(--primary);
+      text-decoration: none;
+      font-weight: 500;
+    }
+
+    .mock-version-links.is-hidden {
+      display: none;
+    }
+
+    .mock-version-hidden-note {
+      display: none;
+      font-size: 11px;
+      color: #94a3b8;
+      background: #f1f5f9;
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+
+    .mock-version-hidden-note.show {
+      display: inline-block;
+    }
+
+    .mock-about-body {
+      padding: 16px 20px 20px;
+    }
+
+    .mock-about-section-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: #94a3b8;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 8px;
+    }
+
+    .md-preview {
+      font-size: 12.5px;
+      color: #334155;
+      line-height: 1.65;
+      padding: 10px 12px;
+      background: #f8fafc;
+      border-radius: 10px;
+      border: 1px solid #f1f5f9;
+      min-height: 120px;
+    }
+
+    .md-preview h1, .md-preview h2, .md-preview h3 {
+      margin: 6px 0 4px;
+      font-size: 13.5px;
+      color: #0f172a;
+    }
+
+    .md-preview p {
+      margin: 4px 0;
+    }
+
+    .md-preview ul {
+      margin: 4px 0;
+      padding-left: 18px;
+    }
+
+    .md-preview a {
+      color: var(--primary);
+      text-decoration: underline;
+    }
+
+    .md-preview code {
+      background: #e2e8f0;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 11.5px;
+    }
+
+    /* 4. iPhone 桌面预览 */
+    .mock-iphone-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .mock-iphone-screen {
+      width: 260px;
+      height: 360px;
+      border-radius: 30px;
+      border: 6px solid #1e293b;
+      padding: 18px 18px 20px;
+      background: linear-gradient(155deg, #0ea5e9 0%, #2563eb 50%, #4338ca 100%);
+      color: #ffffff;
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.2);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      transition: background 0.25s ease;
+    }
+
+    .mock-iphone-screen.light-wp {
+      background: linear-gradient(155deg, #e0f2fe 0%, #ede9fe 55%, #fce7f3 100%);
+      color: #0f172a;
+    }
+
+    .ios-status {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      opacity: 0.9;
+    }
+
+    .ios-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-top: 22px;
+    }
+
+    .ios-app-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .ios-app-icon {
+      width: 46px;
+      height: 46px;
+      border-radius: 11px;
+      background: rgba(255, 255, 255, 0.22);
+      backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    .ios-app-icon.ours {
+      background: linear-gradient(135deg, #1d4ed8, #4f46e5);
+      padding: 6px;
+      box-shadow: 0 6px 14px rgba(15, 23, 42, 0.28);
+    }
+
+    .ios-app-name {
+      font-size: 10px;
+      max-width: 52px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      text-align: center;
+    }
+
+    .ios-dock {
+      height: 52px;
+      border-radius: 18px;
+      background: rgba(255, 255, 255, 0.22);
+      backdrop-filter: blur(12px);
+      display: flex;
+      align-items: center;
+      justify-content: space-around;
+      padding: 0 12px;
+    }
+
+    .ios-dock-dot {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.32);
+    }
+
+    /* 预览底部影响范围说明条 */
+    .preview-footer {
+      padding: 11px 16px;
+      background: #ffffff;
+      border-top: 1px solid var(--border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+      color: #64748b;
+    }
+
+    .impact-chips {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .impact-chip {
+      background: #f1f5f9;
+      color: #475569;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      top: 64px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-10px);
+      background: #0f172a;
+      color: #ffffff;
+      padding: 9px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 500;
+      box-shadow: 0 10px 24px rgba(15, 23, 42, 0.2);
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.2s ease;
+      z-index: 100;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <!-- 原型演示控制栏 -->
+  <div class="proto-bar">
+    <div class="proto-bar-left">
+      <span class="proto-badge">UX 优化原型</span>
+      <span class="proto-title">品牌个性化 · 桌面端实时预览 + 表单分组</span>
+      <span class="proto-hint">点击或输入左侧任意配置项，右侧自动切换对应场景并高亮生效区域</span>
+    </div>
+    <div class="proto-controls">
+      <div class="seg-group" role="tablist" aria-label="视口切换">
+        <button class="seg-btn active" id="btnDesktop" type="button">桌面端（双栏实时预览）</button>
+        <button class="seg-btn" id="btnMobile" type="button">移动端（单栏无预览）</button>
+      </div>
+      <button class="proto-preset-btn" id="btnPresetDemo" type="button">加载示例品牌</button>
+      <button class="proto-preset-btn" id="btnPresetDefault" type="button">恢复默认品牌</button>
+    </div>
+  </div>
+
+  <div class="viewport-stage" id="viewportStage">
+    <div class="mobile-notice">
+      <span>移动端视口（390px）：空间有限，已自动隐藏右侧实时预览，仅展示分组表单与吸底保存栏</span>
+    </div>
+
+    <div class="app-shell">
+      <!-- 模拟系统设置顶部 Tab 栏 -->
+      <div class="sys-tabs">
+        <div class="sys-tabs-list">
+          <div class="sys-tab">模型管理</div>
+          <div class="sys-tab">工具管理</div>
+          <div class="sys-tab">参数配置</div>
+          <div class="sys-tab active">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
+            品牌个性化
+          </div>
+          <div class="sys-tab">系统运维</div>
+          <div class="sys-tab">日志管理</div>
+          <div class="sys-tab">链路追踪</div>
+        </div>
+        <div class="guide-link">引导</div>
+      </div>
+
+      <!-- 主双栏内容区 -->
+      <div class="branding-layout">
+        <!-- 左栏：配置表单 -->
+        <div class="form-column">
+          <!-- 总开关 -->
+          <div class="card master-card">
+            <div>
+              <div class="master-title-row">
+                <h2 class="master-title">品牌个性化</h2>
+                <span class="status-pill on" id="enabledPill">
+                  <span class="status-dot"></span>
+                  <span id="enabledPillText">已开启</span>
+                </span>
+              </div>
+              <p class="master-desc">开启后可自定义产品名称、登录页、图标与联系信息；关闭时恢复平台默认品牌</p>
+            </div>
+            <label class="switch" title="切换品牌个性化总开关">
+              <input type="checkbox" id="fEnabled" checked />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+
+          <!-- 分组 1：品牌标识 -->
+          <div class="card section-card" data-section="identity">
+            <div class="section-header">
+              <div class="section-header-left">
+                <span class="section-icon">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="12" cy="12" r="3"/></svg>
+                </span>
+                <div>
+                  <h3 class="section-title">品牌标识</h3>
+                </div>
+              </div>
+              <span class="section-sub">名称、图标与默认助手</span>
+            </div>
+
+            <div class="section-body">
+              <div class="field-row-2">
+                <div class="field">
+                  <div class="field-label-row">
+                    <label class="field-label" for="fProductName">产品名称</label>
+                    <span class="field-target-tag" data-jump="login" data-hl="product_name">预览位置 ↗</span>
+                  </div>
+                  <input class="input" id="fProductName" type="text" placeholder="NanZi AI Agent" data-preview="login" data-hl="product_name" />
+                  <p class="field-help">显示于浏览器标签、左侧边栏与登录页</p>
+                </div>
+
+                <div class="field">
+                  <div class="field-label-row">
+                    <label class="field-label" for="fAgentName">默认智能助手名称</label>
+                    <span class="field-target-tag" data-jump="workspace" data-hl="agent_name">预览位置 ↗</span>
+                  </div>
+                  <input class="input" id="fAgentName" type="text" placeholder="NanZi · AI" data-preview="workspace" data-hl="agent_name" />
+                  <p class="field-help">未单独指定智能体时的默认对话助手名称</p>
+                </div>
+              </div>
+
+              <!-- Logo / Favicon -->
+              <div class="field">
+                <div class="field-label-row">
+                  <label class="field-label">Logo / Favicon</label>
+                  <span class="field-target-tag" data-jump="workspace" data-hl="logo">预览位置 ↗</span>
+                </div>
+                <div class="logo-box">
+                  <div class="logo-thumb" id="formLogoThumb"></div>
+                  <div class="logo-actions-wrap">
+                    <div class="logo-btn-row">
+                      <button type="button" class="btn-outline primary" id="btnUploadLogo">上传图片</button>
+                      <button type="button" class="btn-outline" id="btnCycleLogo">切换示例图标</button>
+                      <button type="button" class="btn-link" id="btnResetLogo">还原默认</button>
+                      <button type="button" class="btn-link" id="btnToggleUrl" style="margin-left:auto;">自定义路径 ▾</button>
+                    </div>
+                    <div class="advanced-url-wrap" id="advancedUrlWrap">
+                      <input class="input" id="fIconUrl" type="text" placeholder="/favicon.svg 或 /branding/icon.png" style="font-family: ui-monospace, monospace; font-size: 12px; padding: 6px 10px;" data-preview="workspace" data-hl="logo" />
+                    </div>
+                  </div>
+                  <input type="file" id="logoFileInput" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="display:none;" />
+                </div>
+                <p class="field-help">用于登录页、侧栏左上角与浏览器标签（PNG/JPEG/WebP/SVG，最大 512KB）</p>
+              </div>
+
+              <!-- iPhone 桌面图标 -->
+              <div class="ios-icon-card" id="iosIconCard" data-preview="iphone" data-hl="ios_icon">
+                <div class="ios-icon-meta">
+                  <p class="ios-icon-title">iPhone 桌面图标（180×180 满版不透明）</p>
+                  <p class="ios-icon-sub">自定义色渐变 · 内容 72% · 已生成（点击可在右侧查看 iPhone 主屏效果）</p>
+                </div>
+                <div class="ios-icon-right">
+                  <div class="ios-mini-app" id="formIosMini"></div>
+                  <span class="status-pill on"><span class="status-dot"></span>已生成</span>
+                  <span style="color:#9ca3af; font-size:16px;">›</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 分组 2：登录页定制 -->
+          <div class="card section-card" data-section="login">
+            <div class="section-header">
+              <div class="section-header-left">
+                <span class="section-icon">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+                </span>
+                <h3 class="section-title">登录页定制</h3>
+              </div>
+              <span class="section-sub">副标题、SSO 入口与底部版权</span>
+            </div>
+
+            <div class="section-body">
+              <div class="field">
+                <div class="field-label-row">
+                  <label class="field-label" for="fSubtitle">登录页副标题</label>
+                  <span class="field-target-tag" data-jump="login" data-hl="subtitle">预览位置 ↗</span>
+                </div>
+                <input class="input" id="fSubtitle" type="text" placeholder="Your Intelligent Agent Platform" data-preview="login" data-hl="subtitle" />
+              </div>
+
+              <div class="toggle-row" data-preview="login" data-hl="sso">
+                <div>
+                  <p class="toggle-title">隐藏登录页 SSO</p>
+                  <p class="toggle-desc">开启后登录页不再显示「SSO 登录」Tab，仅保留本地账号登录</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="fHideSso" data-preview="login" data-hl="sso" />
+                  <span class="switch-slider"></span>
+                </label>
+              </div>
+
+              <div class="field">
+                <div class="field-label-row">
+                  <label class="field-label" for="fCopyright">版权信息</label>
+                  <span class="field-target-tag" data-jump="login" data-hl="copyright">预览位置 ↗</span>
+                </div>
+                <textarea class="textarea" id="fCopyright" rows="2" placeholder="© 2026 公司名称 · All Rights Reserved" data-preview="login" data-hl="copyright"></textarea>
+                <p class="field-help">显示在登录页底部（小字展示，现已支持回车换行）</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- 分组 3：关于与联系信息 -->
+          <div class="card section-card" data-section="about">
+            <div class="section-header">
+              <div class="section-header-left">
+                <span class="section-icon">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+                </span>
+                <h3 class="section-title">关于与联系信息</h3>
+              </div>
+              <span class="section-sub">账户菜单「关于」弹窗展示</span>
+            </div>
+
+            <div class="section-body">
+              <div class="toggle-row" data-preview="about" data-hl="version_link">
+                <div>
+                  <p class="toggle-title">隐藏版本号外链</p>
+                  <p class="toggle-desc">开启后「关于」中不再显示开源仓库外链、版本检测与更新日志入口</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="fHideVersion" data-preview="about" data-hl="version_link" />
+                  <span class="switch-slider"></span>
+                </label>
+              </div>
+
+              <div class="field">
+                <div class="field-label-row">
+                  <label class="field-label" for="fContactMd">联系信息（Markdown）</label>
+                  <span class="field-target-tag" data-jump="about" data-hl="contact_md">实时渲染预览 ↗</span>
+                </div>
+                <textarea class="textarea mono" id="fContactMd" rows="6" placeholder="支持 Markdown，将在「个人中心 → 关于」中展示" data-preview="about" data-hl="contact_md"></textarea>
+                <p class="field-help">支持标题、粗体、列表、链接与行内代码，右侧「关于弹窗」即时渲染效果</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- 吸底保存栏 -->
+          <div class="sticky-save-bar">
+            <div class="save-status" id="saveStatus">
+              <span class="dirty-dot"></span>
+              <span id="saveStatusText">配置已同步</span>
+            </div>
+            <div class="save-actions">
+              <button type="button" class="btn-outline" id="btnDiscard" style="display:none;">放弃更改</button>
+              <button type="button" class="btn-primary" id="btnSave">保存品牌配置</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右栏：实时预览区（仅桌面端展示） -->
+        <aside class="preview-column" aria-label="品牌实时预览">
+          <div class="preview-shell">
+            <div class="preview-header">
+              <div class="preview-header-left">
+                <span class="preview-title">实时预览</span>
+                <span class="live-badge" id="liveBadge">所见即所得</span>
+              </div>
+              <label class="auto-sync-label" title="编辑左侧字段时自动切换到对应的预览场景">
+                <input type="checkbox" id="fAutoSync" checked />
+                <span>跟随编辑项</span>
+              </label>
+            </div>
+
+            <div class="preview-tabs" role="tablist">
+              <button type="button" class="preview-tab active" data-tab="login">登录页</button>
+              <button type="button" class="preview-tab" data-tab="workspace">工作台与标签页</button>
+              <button type="button" class="preview-tab" data-tab="about">关于弹窗</button>
+              <button type="button" class="preview-tab" data-tab="iphone">iPhone 桌面</button>
+            </div>
+
+            <div class="preview-stage">
+              <!-- 场景 1：登录页 -->
+              <div class="preview-pane active" id="pane-login">
+                <div class="mock-login-bg">
+                  <div style="height: 8px;"></div>
+                  <div class="mock-login-card">
+                    <div class="mock-login-logo hl-target" data-hl-key="logo" data-hl-label="Logo" id="pvLoginLogo"></div>
+                    <div>
+                      <h4 class="mock-login-title hl-target" data-hl-key="product_name" data-hl-label="产品名称" id="pvLoginTitle"></h4>
+                    </div>
+                    <div>
+                      <p class="mock-login-sub hl-target" data-hl-key="subtitle" data-hl-label="登录页副标题" id="pvLoginSub"></p>
+                    </div>
+                    <div class="mock-login-tabs hl-target" data-hl-key="sso" data-hl-label="SSO 登录开关">
+                      <div class="mock-login-tab active">本地账号</div>
+                      <div class="mock-login-tab" id="pvSsoTab">SSO 登录</div>
+                    </div>
+                    <div class="mock-input-bar">请输入账号或邮箱</div>
+                    <div class="mock-input-bar">请输入密码</div>
+                    <div class="mock-login-btn">登 录</div>
+                  </div>
+                  <div class="mock-copyright hl-target" data-hl-key="copyright" data-hl-label="版权信息" id="pvCopyright"></div>
+                </div>
+              </div>
+
+              <!-- 场景 2：工作台与标签页 -->
+              <div class="preview-pane" id="pane-workspace">
+                <div class="mock-browser">
+                  <div class="mock-browser-top">
+                    <div class="mac-dots">
+                      <span class="mac-dot" style="background:#f87171;"></span>
+                      <span class="mac-dot" style="background:#fbbf24;"></span>
+                      <span class="mac-dot" style="background:#34d399;"></span>
+                    </div>
+                    <div class="mock-browser-tab hl-target" data-hl-key="product_name" data-hl-label="浏览器标题与 Favicon">
+                      <span class="mock-favicon" id="pvFavicon"></span>
+                      <span class="mock-tab-text" id="pvTabTitle"></span>
+                    </div>
+                  </div>
+                  <div class="mock-app-body">
+                    <div class="mock-sidebar">
+                      <div class="mock-sidebar-brand hl-target" data-hl-key="logo" data-hl-label="侧边栏 Logo 与名称">
+                        <span class="mock-sidebar-logo" id="pvSidebarLogo"></span>
+                        <span class="mock-sidebar-name" id="pvSidebarName"></span>
+                      </div>
+                      <div class="mock-nav-item active">对话工作台</div>
+                      <div class="mock-nav-item">知识库</div>
+                      <div class="mock-nav-item">智能体广场</div>
+                      <div class="mock-nav-item">系统设置</div>
+                    </div>
+                    <div class="mock-chat-area">
+                      <div class="mock-welcome">
+                        <div class="mock-agent-avatar" id="pvAgentLogo"></div>
+                        <div class="mock-agent-name hl-target" data-hl-key="agent_name" data-hl-label="默认智能助手名称" id="pvAgentName"></div>
+                        <p class="mock-agent-desc">有什么我可以帮你的？随时开始对话</p>
+                      </div>
+                      <div class="mock-chat-input">
+                        <span>给 <strong id="pvAgentPlaceholder" style="color:#475569;"></strong> 发消息...</span>
+                        <span style="color:#2563eb; font-weight:600;">发送</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 场景 3：关于弹窗 -->
+              <div class="preview-pane" id="pane-about">
+                <div class="mock-about-card">
+                  <div class="mock-about-head">
+                    <div class="mock-about-logo" id="pvAboutLogo"></div>
+                    <div style="min-width:0; flex:1;">
+                      <h4 class="mock-about-title" id="pvAboutTitle"></h4>
+                      <div class="mock-version-row hl-target" data-hl-key="version_link" data-hl-label="版本号外链开关">
+                        <span>当前版本 v2.8.4</span>
+                        <span class="mock-version-links" id="pvVersionLinks">
+                          <span>·</span>
+                          <a href="javascript:void(0)">检查更新</a>
+                          <a href="javascript:void(0)">更新日志</a>
+                          <a href="javascript:void(0)">GitHub ↗</a>
+                        </span>
+                        <span class="mock-version-hidden-note" id="pvVersionHiddenNote">外链与更新检测已隐藏</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="mock-about-body">
+                    <div class="mock-about-section-label">联系与支持信息</div>
+                    <div class="md-preview hl-target" data-hl-key="contact_md" data-hl-label="Markdown 实时渲染" id="pvContactMd"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 场景 4：iPhone 桌面 -->
+              <div class="preview-pane" id="pane-iphone">
+                <div class="mock-iphone-wrap">
+                  <div class="mock-iphone-screen" id="iosScreen">
+                    <div>
+                      <div class="ios-status">
+                        <span>10:52</span>
+                        <span>5G · 100%</span>
+                      </div>
+                      <div class="ios-grid">
+                        <div class="ios-app-item">
+                          <div class="ios-app-icon ours hl-target" data-hl-key="ios_icon" data-hl-label="iPhone 桌面图标" id="pvIosIcon"></div>
+                          <span class="ios-app-name" id="pvIosName"></span>
+                        </div>
+                        <div class="ios-app-item"><div class="ios-app-icon"></div><span class="ios-app-name">邮件</span></div>
+                        <div class="ios-app-item"><div class="ios-app-icon"></div><span class="ios-app-name">日历</span></div>
+                        <div class="ios-app-item"><div class="ios-app-icon"></div><span class="ios-app-name">备忘录</span></div>
+                        <div class="ios-app-item"><div class="ios-app-icon"></div><span class="ios-app-name">钉钉</span></div>
+                        <div class="ios-app-item"><div class="ios-app-icon"></div><span class="ios-app-name">飞书</span></div>
+                        <div class="ios-app-item"><div class="ios-app-icon"></div><span class="ios-app-name">设置</span></div>
+                        <div class="ios-app-item"><div class="ios-app-icon"></div><span class="ios-app-name">Safari</span></div>
+                      </div>
+                    </div>
+                    <div class="ios-dock">
+                      <div class="ios-dock-dot"></div>
+                      <div class="ios-dock-dot"></div>
+                      <div class="ios-dock-dot"></div>
+                      <div class="ios-dock-dot"></div>
+                    </div>
+                  </div>
+                  <button type="button" class="btn-outline" id="btnToggleWp">切换浅色 / 深色壁纸</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="preview-footer">
+              <span id="footerTip">提示：点击左侧任意输入框或开关可高亮定位生效区域</span>
+              <div class="impact-chips" id="impactChips">
+                <span class="impact-chip">登录页</span>
+                <span class="impact-chip">侧边栏</span>
+                <span class="impact-chip">标签页</span>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // 内置 3 个自包含 SVG 图标（不依赖外部资源）
+    const ICONS = [
+      {
+        name: '云翼蓝紫（示例）',
+        url: '/branding/icon.png?t=1795684518',
+        svg: `<svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <defs><linearGradient id="g1" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse"><stop stop-color="#6366F1"/><stop offset="1" stop-color="#2563EB"/></linearGradient></defs>
+          <path d="M18 38c-5 0-9-3.8-9-8.6 0-4.4 3.3-8 7.6-8.5C18.4 15.2 23.7 11 30 11c7.2 0 13.1 5.4 13.9 12.4 4.1.8 7.1 4.4 7.1 8.7 0 4.9-4 8.9-9 8.9H18z" stroke="url(#g1)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="29" cy="31" r="4.5" fill="url(#g1)"/>
+          <path d="M36 28.5c2.2 0 4 1.8 4 4" stroke="url(#g1)" stroke-width="3.2" stroke-linecap="round"/>
+        </svg>`
+      },
+      {
+        name: '平台默认图标',
+        url: '/favicon.svg',
+        svg: `<svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <rect x="6" y="6" width="52" height="52" rx="14" fill="#2563EB"/>
+          <path d="M21 43V21l22 22V21" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>`
+      },
+      {
+        name: '极光绿核（示例）',
+        url: '/branding/aurora-logo.svg',
+        svg: `<svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <rect x="6" y="6" width="52" height="52" rx="16" fill="#0F172A"/>
+          <path d="M32 14L48 32L32 50L16 32L32 14Z" stroke="#34D399" stroke-width="4" stroke-linejoin="round"/>
+          <circle cx="32" cy="32" r="6" fill="#38BDF8"/>
+        </svg>`
+      }
+    ];
+
+    const DEFAULT_BRAND = {
+      enabled: false,
+      product_name: 'NanZi AI Agent',
+      login_subtitle: 'Your Intelligent Agent Platform',
+      default_agent_name: 'NanZi · AI',
+      icon_idx: 1,
+      icon_url: '/favicon.svg',
+      custom_data_url: '',
+      hide_login_sso: false,
+      hide_version_link: false,
+      contact_markdown: '',
+      copyright_text: ''
+    };
+
+    const DEMO_BRAND = {
+      enabled: true,
+      product_name: '晋景 · 智能体平台',
+      login_subtitle: 'EVS Intelligent Agent Platform',
+      default_agent_name: 'EVS AI',
+      icon_idx: 0,
+      icon_url: '/branding/icon.png?t=1795684518',
+      custom_data_url: '',
+      hide_login_sso: false,
+      hide_version_link: false,
+      contact_markdown: `### 技术支持与服务\n- 运维邮箱：[support@evs-cloud.cn](mailto:support@evs-cloud.cn)\n- 内部工单群：钉钉搜索 **EVS-AI-Help**\n- 服务时间：工作日 \`09:00 - 18:30\``,
+      copyright_text: '© 2026 晋景智能科技 · All Rights Reserved\n内部智能体协作平台'
+    };
+
+    let savedState = { ...DEMO_BRAND };
+    let state = { ...DEMO_BRAND };
+    let activeTab = 'login';
+    let hlTimer = null;
+
+    const $ = (id) => document.getElementById(id);
+
+    // 简易安全的 Markdown 渲染（仅原型演示）
+    function renderMarkdown(md) {
+      if (!md || !md.trim()) {
+        return '<p style="color:#94a3b8; font-style:italic;">暂未填写联系信息，此处将显示平台默认说明</p>';
+      }
+      const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const lines = md.split('\n');
+      let html = '';
+      let inList = false;
+      for (const raw of lines) {
+        let line = esc(raw.trim());
+        if (!line) {
+          if (inList) { html += '</ul>'; inList = false; }
+          continue;
+        }
+        line = line
+          .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="javascript:void(0)">$1</a>')
+          .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+          .replace(/`([^`]+)`/g, '<code>$1</code>');
+        if (line.startsWith('### ')) {
+          if (inList) { html += '</ul>'; inList = false; }
+          html += `<h3>${line.slice(4)}</h3>`;
+        } else if (line.startsWith('## ')) {
+          if (inList) { html += '</ul>'; inList = false; }
+          html += `<h2>${line.slice(3)}</h2>`;
+        } else if (line.startsWith('- ') || line.startsWith('* ')) {
+          if (!inList) { html += '<ul>'; inList = true; }
+          html += `<li>${line.slice(2)}</li>`;
+        } else {
+          if (inList) { html += '</ul>'; inList = false; }
+          html += `<p>${line}</p>`;
+        }
+      }
+      if (inList) html += '</ul>';
+      return html;
+    }
+
+    function getLogoHtml(cfg) {
+      if (cfg.custom_data_url) {
+        return `<img src="${cfg.custom_data_url}" alt="Logo" style="width:100%;height:100%;object-fit:contain;" />`;
+      }
+      return ICONS[cfg.icon_idx]?.svg || ICONS[1].svg;
+    }
+
+    function syncFormFromState() {
+      $('fEnabled').checked = state.enabled;
+      $('fProductName').value = state.product_name;
+      $('fAgentName').value = state.default_agent_name;
+      $('fIconUrl').value = state.icon_url;
+      $('fSubtitle').value = state.login_subtitle;
+      $('fHideSso').checked = state.hide_login_sso;
+      $('fCopyright').value = state.copyright_text;
+      $('fHideVersion').checked = state.hide_version_link;
+      $('fContactMd').value = state.contact_markdown;
+    }
+
+    function countChanges() {
+      const keys = ['enabled', 'product_name', 'login_subtitle', 'default_agent_name', 'icon_idx', 'icon_url', 'custom_data_url', 'hide_login_sso', 'hide_version_link', 'contact_markdown', 'copyright_text'];
+      return keys.filter((k) => state[k] !== savedState[k]).length;
+    }
+
+    function render() {
+      // 总开关状态与表单禁用
+      $('enabledPill').className = 'status-pill ' + (state.enabled ? 'on' : 'off');
+      $('enabledPillText').textContent = state.enabled ? '已开启' : '未开启（使用默认品牌）';
+      document.querySelectorAll('.section-card').forEach((el) => {
+        el.classList.toggle('is-disabled', !state.enabled);
+      });
+
+      // 表单内 Logo 缩略图
+      const formLogo = getLogoHtml(state);
+      $('formLogoThumb').innerHTML = formLogo;
+      $('formIosMini').innerHTML = formLogo;
+
+      // 实时预览生效数据：关闭总开关时展示默认品牌
+      const eff = state.enabled ? state : DEFAULT_BRAND;
+      const pvLogo = getLogoHtml(eff);
+      const productName = (eff.product_name || '').trim() || DEFAULT_BRAND.product_name;
+      const subtitle = (eff.login_subtitle || '').trim() || DEFAULT_BRAND.login_subtitle;
+      const agentName = (eff.default_agent_name || '').trim() || DEFAULT_BRAND.default_agent_name;
+
+      // 预览头部徽章
+      const liveBadge = $('liveBadge');
+      if (state.enabled) {
+        liveBadge.textContent = '所见即所得';
+        liveBadge.classList.remove('is-default');
+      } else {
+        liveBadge.textContent = '总开关已关闭 · 预览默认品牌';
+        liveBadge.classList.add('is-default');
+      }
+
+      // 1. 登录页预览
+      $('pvLoginLogo').innerHTML = pvLogo;
+      $('pvLoginTitle').textContent = productName;
+      $('pvLoginSub').textContent = subtitle;
+      $('pvSsoTab').classList.toggle('hidden-sso', !!eff.hide_login_sso);
+      const cpEl = $('pvCopyright');
+      if (state.enabled && (eff.copyright_text || '').trim()) {
+        cpEl.textContent = eff.copyright_text.trim();
+        cpEl.classList.remove('empty');
+      } else {
+        cpEl.textContent = state.enabled ? '（未设置版权信息，登录页底部留空）' : '（关闭品牌个性化时不显示自定义版权）';
+        cpEl.classList.add('empty');
+      }
+
+      // 2. 工作台与标签页预览
+      $('pvFavicon').innerHTML = pvLogo;
+      $('pvTabTitle').textContent = `${productName} - 工作台`;
+      $('pvSidebarLogo').innerHTML = pvLogo;
+      $('pvSidebarName').textContent = productName;
+      $('pvAgentLogo').innerHTML = pvLogo;
+      $('pvAgentName').textContent = agentName;
+      $('pvAgentPlaceholder').textContent = agentName;
+
+      // 3. 关于弹窗预览
+      $('pvAboutLogo').innerHTML = pvLogo;
+      $('pvAboutTitle').textContent = productName;
+      $('pvVersionLinks').classList.toggle('is-hidden', !!eff.hide_version_link);
+      $('pvVersionHiddenNote').classList.toggle('show', !!eff.hide_version_link);
+      $('pvContactMd').innerHTML = renderMarkdown(eff.contact_markdown);
+
+      // 4. iPhone 桌面预览
+      $('pvIosIcon').innerHTML = pvLogo;
+      $('pvIosName').textContent = productName.split('·')[0].trim() || productName;
+
+      // 吸底保存栏状态
+      const diffCount = countChanges();
+      const saveStatus = $('saveStatus');
+      if (diffCount > 0) {
+        saveStatus.classList.add('dirty');
+        $('saveStatusText').textContent = `有 ${diffCount} 项未保存的更改`;
+        $('btnDiscard').style.display = 'inline-flex';
+      } else {
+        saveStatus.classList.remove('dirty');
+        $('saveStatusText').textContent = '当前配置已保存';
+        $('btnDiscard').style.display = 'none';
+      }
+    }
+
+    function switchPreviewTab(tabName) {
+      activeTab = tabName;
+      document.querySelectorAll('.preview-tab').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.tab === tabName);
+      });
+      document.querySelectorAll('.preview-pane').forEach((pane) => {
+        pane.classList.toggle('active', pane.id === `pane-${tabName}`);
+      });
+    }
+
+    const IMPACT_MAP = {
+      product_name: ['登录页主标题', '浏览器标签页', '左侧边栏名称', '关于弹窗'],
+      agent_name: ['对话页默认助手名称', '输入框占位提示'],
+      logo: ['登录页 Logo', '侧边栏 Logo', '浏览器 Favicon'],
+      ios_icon: ['iOS 添加到主屏幕图标'],
+      subtitle: ['登录页副标题'],
+      sso: ['登录页 SSO 登录 Tab'],
+      copyright: ['登录页底部版权区'],
+      version_link: ['关于弹窗仓库外链与更新检测'],
+      contact_md: ['个人中心 → 关于 联系信息']
+    };
+
+    function highlightPreview(tabName, hlKey, forceSwitch = false) {
+      if (forceSwitch || $('fAutoSync').checked) {
+        if (tabName) switchPreviewTab(tabName);
+      }
+      document.querySelectorAll('.hl-target.is-highlighted').forEach((el) => {
+        el.classList.remove('is-highlighted');
+      });
+      if (hlKey) {
+        const targets = document.querySelectorAll(`.hl-target[data-hl-key="${hlKey}"]`);
+        targets.forEach((el) => el.classList.add('is-highlighted'));
+        clearTimeout(hlTimer);
+        hlTimer = setTimeout(() => {
+          targets.forEach((el) => el.classList.remove('is-highlighted'));
+        }, 2600);
+
+        const chips = IMPACT_MAP[hlKey];
+        if (chips) {
+          $('footerTip').textContent = '当前字段影响范围：';
+          $('impactChips').innerHTML = chips.map((c) => `<span class="impact-chip">${c}</span>`).join('');
+        }
+      }
+    }
+
+    function showToast(msg) {
+      const t = $('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      setTimeout(() => t.classList.remove('show'), 2200);
+    }
+
+    // 绑定输入事件
+    $('fEnabled').addEventListener('change', (e) => {
+      state.enabled = e.target.checked;
+      render();
+    });
+    $('fProductName').addEventListener('input', (e) => {
+      state.product_name = e.target.value;
+      render();
+    });
+    $('fAgentName').addEventListener('input', (e) => {
+      state.default_agent_name = e.target.value;
+      render();
+    });
+    $('fIconUrl').addEventListener('input', (e) => {
+      state.icon_url = e.target.value;
+      render();
+    });
+    $('fSubtitle').addEventListener('input', (e) => {
+      state.login_subtitle = e.target.value;
+      render();
+    });
+    $('fHideSso').addEventListener('change', (e) => {
+      state.hide_login_sso = e.target.checked;
+      render();
+      highlightPreview('login', 'sso');
+    });
+    $('fCopyright').addEventListener('input', (e) => {
+      state.copyright_text = e.target.value;
+      render();
+    });
+    $('fHideVersion').addEventListener('change', (e) => {
+      state.hide_version_link = e.target.checked;
+      render();
+      highlightPreview('about', 'version_link');
+    });
+    $('fContactMd').addEventListener('input', (e) => {
+      state.contact_markdown = e.target.value;
+      render();
+    });
+
+    // 聚焦联动
+    document.querySelectorAll('[data-preview][data-hl]').forEach((el) => {
+      el.addEventListener('focus', () => {
+        highlightPreview(el.dataset.preview, el.dataset.hl);
+      });
+      if (el.classList.contains('toggle-row') || el.id === 'iosIconCard') {
+        el.addEventListener('click', () => {
+          highlightPreview(el.dataset.preview, el.dataset.hl, el.id === 'iosIconCard');
+        });
+      }
+    });
+
+    // 字段右上角「预览位置 ↗」快捷跳转
+    document.querySelectorAll('.field-target-tag').forEach((tag) => {
+      tag.addEventListener('click', () => {
+        highlightPreview(tag.dataset.jump, tag.dataset.hl, true);
+      });
+    });
+
+    // 手动切换预览 Tab
+    document.querySelectorAll('.preview-tab').forEach((btn) => {
+      btn.addEventListener('click', () => switchPreviewTab(btn.dataset.tab));
+    });
+
+    // Logo 上传 & 切换示例
+    $('btnUploadLogo').addEventListener('click', () => $('logoFileInput').click());
+    $('logoFileInput').addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        state.custom_data_url = reader.result;
+        state.icon_url = `/branding/${file.name}`;
+        $('fIconUrl').value = state.icon_url;
+        render();
+        highlightPreview('login', 'logo', true);
+        showToast(`已加载本地图片：${file.name}`);
+      };
+      reader.readAsDataURL(file);
+    });
+
+    $('btnCycleLogo').addEventListener('click', () => {
+      state.custom_data_url = '';
+      state.icon_idx = (state.icon_idx + 1) % ICONS.length;
+      state.icon_url = ICONS[state.icon_idx].url;
+      $('fIconUrl').value = state.icon_url;
+      render();
+      highlightPreview(activeTab === 'about' ? 'about' : 'login', 'logo');
+      showToast(`已切换示例图标：${ICONS[state.icon_idx].name}`);
+    });
+
+    $('btnResetLogo').addEventListener('click', () => {
+      state.custom_data_url = '';
+      state.icon_idx = 1;
+      state.icon_url = '/favicon.svg';
+      $('fIconUrl').value = state.icon_url;
+      render();
+      highlightPreview('workspace', 'logo');
+      showToast('已还原默认图标');
+    });
+
+    $('btnToggleUrl').addEventListener('click', () => {
+      const wrap = $('advancedUrlWrap');
+      const open = wrap.classList.toggle('open');
+      $('btnToggleUrl').textContent = open ? '收起路径 ▴' : '自定义路径 ▾';
+    });
+
+    // iPhone 壁纸切换
+    $('btnToggleWp').addEventListener('click', () => {
+      $('iosScreen').classList.toggle('light-wp');
+    });
+
+    // 保存与放弃
+    $('btnSave').addEventListener('click', () => {
+      const btn = $('btnSave');
+      btn.disabled = true;
+      btn.textContent = '保存中...';
+      setTimeout(() => {
+        savedState = { ...state };
+        btn.disabled = false;
+        btn.textContent = '保存品牌配置';
+        render();
+        showToast('品牌配置已保存');
+      }, 360);
+    });
+
+    $('btnDiscard').addEventListener('click', () => {
+      state = { ...savedState };
+      syncFormFromState();
+      render();
+      showToast('已放弃未保存更改');
+    });
+
+    // 原型顶部：桌面端 / 移动端切换
+    $('btnDesktop').addEventListener('click', () => {
+      $('viewportStage').classList.remove('is-mobile');
+      $('btnDesktop').classList.add('active');
+      $('btnMobile').classList.remove('active');
+    });
+
+    $('btnMobile').addEventListener('click', () => {
+      $('viewportStage').classList.add('is-mobile');
+      $('btnMobile').classList.add('active');
+      $('btnDesktop').classList.remove('active');
+    });
+
+    // 原型顶部：预设切换
+    $('btnPresetDemo').addEventListener('click', () => {
+      state = { ...DEMO_BRAND };
+      syncFormFromState();
+      render();
+      showToast('已加载示例品牌数据');
+    });
+
+    $('btnPresetDefault').addEventListener('click', () => {
+      state = { ...DEFAULT_BRAND };
+      syncFormFromState();
+      render();
+      showToast('已恢复平台默认品牌（总开关关闭）');
+    });
+
+    // 初始化
+    syncFormFromState();
+    render();
+  </script>
+</body>
+</html>

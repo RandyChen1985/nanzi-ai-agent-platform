@@ -74,7 +74,8 @@ def test_configs_logs_branding_and_redis_mobile_layouts():
     assert "mb-[env(safe-area-inset-bottom)] sm:mb-0" in src
     assert "hidden sm:inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-primary/30" in src
     assert "overflow-y-auto overflow-x-hidden custom-scrollbar md:overflow-hidden" in src
-    assert src.count('<span class="sm:hidden">{{ saving ? \'保存中...\' : \'保存变更\' }}</span>') == 2
+    # 顶部重复保存按钮已收敛至底部唯一悬浮保存条，移动端仍隐藏 (⌘S) 后缀
+    assert src.count('<span class="sm:hidden">{{ saving ? \'保存中...\' : \'保存变更\' }}</span>') == 1
 
     # 日志管理：移动端分区状态卡片化
     assert 'key="`mobile-part-${index}`"' in src

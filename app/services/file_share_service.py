@@ -56,6 +56,14 @@ SHARE_ID_BYTES = 18
 #: 单文件分享上限：超大的文件做哈希要读全量，1 GB 级会明显拖慢创建请求
 MAX_SHARE_FILE_BYTES = 512 * 1024 * 1024
 
+#: 站点同目录单个静态资源大小上限（50 MB）：防目录内超大文件被免鉴权 `/site/` 反复拉取打满带宽/IO
+MAX_SITE_ASSET_BYTES = 50 * 1024 * 1024
+
+#: 进程内快照入口指纹轻量缓存：键为 `(abs_path, st_ino, st_mtime_ns, st_size)`，仅缓存校验通过的摘要。
+#: 解决「一次页面加载几十个静态资源时，每个资源都要校验入口快照是否已变更，但又不想重复做 N 次整文件 SHA-256」的问题。
+_SNAPSHOT_FINGERPRINT_CACHE: Dict[Tuple[str, int, int, int], str] = {}
+_SNAPSHOT_FINGERPRINT_CACHE_MAX = 256
+
 #: 哈希分块大小
 _HASH_CHUNK = 1024 * 1024
 
@@ -90,13 +98,16 @@ TEXT_EXTENSIONS: Tuple[str, ...] = (
 #:   地址栏直接打开时，iframe 属性就绕过了，响应头里的 sandbox 仍然生效。
 HTML_SANDBOX_CSP = (
     "sandbox allow-scripts allow-forms; "
+    "base-uri 'self'; "
+    "object-src 'none'; "
+    "frame-ancestors 'self'; "
     "default-src 'unsafe-inline' 'unsafe-eval' data: blob: https: http:; "
     "img-src data: blob: https: http:; "
     "media-src data: blob: https: http:"
 )
 
 #: svg 只当图片看待，因此连脚本都不给
-SVG_SANDBOX_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'" 
+SVG_SANDBOX_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'" 
 
 #: 内容模式：``snapshot`` 冻结指纹（历史语义，默认），``live`` 跟随源文件最新内容。
 CONTENT_MODES: Tuple[str, ...] = ("snapshot", "live")
@@ -280,6 +291,36 @@ def guess_mime_type(file_name: str, file_ext: str) -> str:
     return "application/octet-stream"
 
 
+def is_site_share_eligible(
+    rel_path: Optional[str],
+    *,
+    preview_kind: str,
+    access_mode: Optional[str] = None,
+) -> bool:
+    """判断该分享是否允许开启「整站同目录资源」(`/site/` 或加密态 `/site-t/{token}/`)。
+
+    必须同时满足两条安全边界：
+    1. 仅限 HTML 分享；
+    2. 入口文件必须位于**非工作区根目录**的子目录中（如 `demo/index.html`）：
+       若入口直接放在工作区根目录（如 `report.html`），`dirname` 就是整个个人工作区，
+       开放站点模式会把用户全部子目录内的文件暴露给访客。
+
+    注：加密（`secret`）分享在解锁后通过路径段令牌 `/site-t/{token}/` 访问同目录资源，
+    相对引用不会丢令牌，且同样受根目录、白名单、软链与冲突分享检查约束。
+    """
+    _ = access_mode
+    if preview_kind != "html":
+        return False
+    cleaned = str(rel_path or "").replace("\\", "/").strip("/")
+    if not cleaned:
+        return False
+    norm = posixpath.normpath(cleaned)
+    if norm.startswith("..") or "/.." in norm:
+        return False
+    parent = posixpath.dirname(norm)
+    return bool(parent and parent != ".")
+
+
 def classify_preview_kind(file_ext: str, mime_type: str) -> str:
     """决定访客打开链接后怎么呈现：``html`` / ``svg`` / ``image`` / ``pdf`` / ``text`` / ``download``。
 
@@ -426,6 +467,12 @@ def build_download_meta(row: FileShare, *, live_size: Optional[int] = None) -> D
         "download_count": int(row.download_count or 0),
         # 访客页据此决定渲染方式，不在前端重复一套扩展名清单
         "preview_kind": preview_kind,
+        # 是否允许走 `/site/` 整站同目录预览（仅非工作区根目录 + 非加密 + HTML 为 True）
+        "site_preview_enabled": is_site_share_eligible(
+            getattr(row, "rel_path", None),
+            preview_kind=preview_kind,
+            access_mode=row.access_mode,
+        ),
         # 实时/快照：前端据此切换「只读快照 · 冻结于 xxx」与「内容跟随源文件更新」，
         # 不让前端靠猜（猜错就是把实时分享说成快照，或者反过来）
         "content_mode": content_mode,
@@ -528,6 +575,7 @@ async def _resolve_shared_file_path(
     *,
     row: FileShare,
     verify_fingerprint: bool = True,
+    use_fingerprint_cache: bool = False,
 ) -> Tuple[str, int]:
     """把分享记录还原成磁盘路径；文件已变更/被删一律抛出目标异常。
 
@@ -556,24 +604,32 @@ async def _resolve_shared_file_path(
     if not abs_path or not os.path.isfile(abs_path):
         raise FileShareTargetError("文件已不存在")
     try:
-        size = os.path.getsize(abs_path)
+        st = os.stat(abs_path)
+        size = st.st_size
     except OSError as exc:
         raise FileShareTargetError("文件无法读取") from exc
     if normalize_content_mode(getattr(row, "content_mode", None)) == "live":
         return abs_path, size
     if not verify_fingerprint:
-        # 同目录资源用：兄弟文件本来就不在指纹保护范围内（快照冻结的只是入口文件），
-        # 一次页面打开几十个资源请求，每个都整文件 SHA-256 会把 CPU 放大成 N 倍。
         return abs_path, size
     if row.file_size and size != int(row.file_size):
         raise FileShareTargetError("文件已更新，请重新分享")
     if row.content_sha256:
-        try:
-            digest = await asyncio.to_thread(compute_sha256, abs_path)
-        except OSError as exc:
-            raise FileShareTargetError("文件无法读取") from exc
+        cache_key = (abs_path, st.st_ino, st.st_mtime_ns, size)
+        digest: Optional[str] = (
+            _SNAPSHOT_FINGERPRINT_CACHE.get(cache_key) if use_fingerprint_cache else None
+        )
+        if digest is None:
+            try:
+                digest = await asyncio.to_thread(compute_sha256, abs_path)
+            except OSError as exc:
+                raise FileShareTargetError("文件无法读取") from exc
         if digest != row.content_sha256:
             raise FileShareTargetError("文件已更新，请重新分享")
+        if use_fingerprint_cache and cache_key not in _SNAPSHOT_FINGERPRINT_CACHE:
+            if len(_SNAPSHOT_FINGERPRINT_CACHE) >= _SNAPSHOT_FINGERPRINT_CACHE_MAX:
+                _SNAPSHOT_FINGERPRINT_CACHE.clear()
+            _SNAPSHOT_FINGERPRINT_CACHE[cache_key] = digest
     return abs_path, size
 
 
@@ -1018,7 +1074,15 @@ async def publish_public_meta(
     if normalize_content_mode(getattr(row, "content_mode", None)) == "live":
         live_size = await _probe_live_size(row=row)
     meta = build_download_meta(row, live_size=live_size)
-    meta["is_owner"] = bool(viewer_user_id) and str(viewer_user_id) == str(row.owner_user_id)
+    is_owner = bool(viewer_user_id) and str(viewer_user_id) == str(row.owner_user_id)
+    meta["is_owner"] = is_owner
+    # 分享人本人免密码打开自己的加密 HTML 站点时，沙箱 iframe（无 allow-same-origin）
+    # 发子资源请求不会携带同源 Cookie；顺带为已验明身份的本人签发一枚短期 site_token 走 `/site-t/{token}/`。
+    if is_owner and str(row.access_mode or "") == "secret" and meta.get("site_preview_enabled"):
+        site_token, _ = conv_share.issue_access_token(
+            row.share_id, row.expires_at, scope="file"
+        )
+        meta["site_token"] = site_token
     return meta
 
 
@@ -1156,9 +1220,14 @@ async def _has_conflicting_share(
         return True
     # 路径比较放在 Python 里做：SQL 等值比较在「大小写不敏感的文件系统」或
     # NFC/NFD 不同的中文名上会漏判，而漏判的后果正是「加密分享被 /site/ 绕过」。
-    target = unicodedata.normalize("NFC", str(rel_path or "")).casefold()
+    def _norm_share_rel(value: Any) -> str:
+        cleaned = str(value or "").replace("\\", "/").strip("/")
+        norm = posixpath.normpath(cleaned) if cleaned else ""
+        return unicodedata.normalize("NFC", norm).casefold()
+
+    target = _norm_share_rel(rel_path)
     for other in rows:
-        other_rel = unicodedata.normalize("NFC", str(getattr(other, "rel_path", ""))).casefold()
+        other_rel = _norm_share_rel(getattr(other, "rel_path", ""))
         if other_rel != target:
             continue
         if not conv_share.is_share_reachable(other):
@@ -1190,29 +1259,49 @@ async def resolve_site_asset(
     row = await _authorize(
         db, share_id=share_id, token=token, viewer_user_id=viewer_user_id
     )
-    normalized_rel = str(rel_path or "").strip("/")
-    # `./` / `.` 归一后同样是入口：否则 `/site/./` 能服务入口页却不计浏览（浏览量可被伪造）
-    is_entry = not normalized_rel or posixpath.normpath(normalized_rel) == "."
-    # 只有入口要过指纹（快照冻结的是入口文件本身）；资源请求跳过，避免每个资源都整文件哈希
+    # 先校验是否具备整站分享资格（仅限非工作区根目录 + 非加密 + HTML），不满足直接拒绝
+    meta_preview_kind = classify_preview_kind(row.file_ext or "", row.mime_type or "")
+    if meta_preview_kind != "html":
+        raise FileShareSiteError("该分享不是 HTML，不提供同目录资源")
+    if not is_site_share_eligible(
+        getattr(row, "rel_path", None),
+        preview_kind=meta_preview_kind,
+        access_mode=row.access_mode,
+    ):
+        raise FileShareSiteError("该分享未开启整站同目录预览（仅非工作区根目录的 HTML 支持）")
+
+    # 无论入口还是子资源都校验快照指纹（利用 (ino, mtime_ns, size) 轻量缓存，避免 50 倍重复哈希，
+    # 同时堵死「入口文件被改写使快照失效后，子资源通道依然可读」的逻辑漏洞）。
     abs_path, live_size = await _resolve_shared_file_path(
-        db, row=row, verify_fingerprint=is_entry
+        db, row=row, verify_fingerprint=True, use_fingerprint_cache=True
     )
     meta = build_download_meta(row, live_size=live_size)
     if meta.get("preview_kind") != "html":
         raise FileShareSiteError("该分享不是 HTML，不提供同目录资源")
 
+    # **先做统一路径规范化与磁盘收口**（含 `\` → `/` 归一、禁软链、白名单与保留项检查），
+    # 再基于规范化的真实相对路径判入口与做冲突分享检查，杜绝 `sub\secret.html` 类反斜杠绕过。
+    resolved = resolve_site_asset_path(abs_path, rel_path)
+    real_root = os.path.realpath(os.path.dirname(abs_path))
+    real_entry = os.path.realpath(abs_path)
+    real_resolved = os.path.realpath(resolved)
+    is_entry = real_resolved == real_entry
+    meta["_is_entry"] = is_entry
+
     if not is_entry:
-        sibling_rel = posixpath.normpath(
-            posixpath.join(posixpath.dirname(str(row.rel_path or "")), normalized_rel)
+        canonical_rel = os.path.relpath(real_resolved, real_root).replace(os.sep, "/")
+        entry_dir = posixpath.dirname(
+            posixpath.normpath(str(row.rel_path or "").replace("\\", "/").strip("/"))
         )
+        sibling_rel = posixpath.normpath(posixpath.join(entry_dir, canonical_rel))
         if await _has_conflicting_share(db, row=row, rel_path=sibling_rel):
             raise FileShareSiteError("该资源由另一条分享管理，不在此分享范围内")
+        count = False
 
-    resolved = resolve_site_asset_path(abs_path, rel_path)
     if count:
         await _bump_view(db, row=row)
     # 第三个返回值是**入口文件所在目录的真实路径**：端点要用它做 fd 归属复核
-    return resolved, meta, os.path.realpath(os.path.dirname(abs_path))
+    return resolved, meta, real_root
 
 
 async def read_share_text(
