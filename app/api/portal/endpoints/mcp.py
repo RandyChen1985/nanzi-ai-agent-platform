@@ -37,6 +37,7 @@ from app.services.mcp.curl_snippet import build_mcp_curl_snippet
 from app.services.mcp.mcp_auth_policy import (
     _check_header_context_placeholders,
     _parse_auth_headers,
+    _register_credential_for_redaction,
     apply_header_context_params,
     build_mcp_user_assertion_headers,
     encrypt_mcp_auth_headers,
@@ -792,6 +793,11 @@ def _build_verify_auth_headers(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         _set_header_case_insensitive(headers, "Authorization", f"Bearer {data.fixed_token}")
+    # 新建态或草稿 patch 新填的凭据头未经过 resolve_mcp_auth_headers，
+    # 在此一并登记进脱敏池，防止连接失败异常把远端回显的密钥打进日志。
+    for key, val in headers.items():
+        if looks_like_credential_header(key):
+            _register_credential_for_redaction(val)
     return headers
 
 
