@@ -29,6 +29,7 @@ import {
 } from "@/utils/skillFlowBadges";
 import { DATASET_PORTAL_SYSTEM_COMMAND_ID, KNOWLEDGE_PORTAL_SYSTEM_COMMAND_ID } from "@/constants/datasetPortalCommand";
 import { getTemperatureGuidance } from "@/utils/temperatureGuidance";
+import { useVoiceRecorder } from "@/composables/chat/useVoiceRecorder";
 import {
   ArchiveBoxIcon,
   ArrowPathIcon,
@@ -992,10 +993,16 @@ const handleKeydown = (e: KeyboardEvent) => {
     if (e.key === "Enter") { e.preventDefault(); selectCommand(filteredCommands.value[activeCommandIndex.value]); return; }
     if (e.key === "Escape") { showCommandMenu.value = false; return; }
   }
+  if (e.key === "Escape" && (isVoiceRecording.value || isVoiceTranscribing.value)) {
+    e.preventDefault();
+    cancelVoiceRecording();
+    return;
+  }
   if (e.key === "Enter" && !e.shiftKey) {
     // 先拦默认行为再判能不能发：否则没内容可发时浏览器会照常插入一个换行，
     // 空输入框里敲回车就多出一行空——想换行的人本来就该用 Shift+Enter。
     e.preventDefault();
+    if (isVoiceRecording.value || isVoiceTranscribing.value) return;
     if (!canSend.value) return;
     sendWithImageParams();
   }
@@ -3127,6 +3134,87 @@ const addBase64Image = async (dataUrl: string, filename = 'crop_image.png') => {
   }
 };
 
+// 语音转文字（方案 A：发送键左侧独立麦克风 + 内联录音条）
+const insertTranscribedText = (text: string) => {
+  const cleanText = String(text || "").trim();
+  if (!cleanText) return;
+  const current = props.modelValue || "";
+  const el = inputRef.value;
+  const rawStart = el && typeof el.selectionStart === "number" ? el.selectionStart : current.length;
+  const rawEnd = el && typeof el.selectionEnd === "number" ? el.selectionEnd : current.length;
+  // 输入框已有草稿但尚未被用户点入定位光标时，默认追加到末尾而非插在开头
+  const appendAtEnd =
+    current.length > 0 &&
+    rawStart === 0 &&
+    rawEnd === 0 &&
+    document.activeElement !== el;
+  const start = appendAtEnd ? current.length : rawStart;
+  const end = appendAtEnd ? current.length : rawEnd;
+  const nextValue = current.slice(0, start) + cleanText + current.slice(end);
+  emit("update:modelValue", nextValue);
+  const nextCursor = start + cleanText.length;
+  nextTick(() => {
+    const target = inputRef.value;
+    if (!target) return;
+    target.style.height = "auto";
+    target.style.height = Math.min(target.scrollHeight, 120) + "px";
+    target.focus();
+    try {
+      target.setSelectionRange(nextCursor, nextCursor);
+    } catch {
+      // 忽略部分移动浏览器光标定位异常
+    }
+  });
+};
+
+const {
+  voiceEnabled,
+  voiceModelName,
+  isRecording: isVoiceRecording,
+  isTranscribing: isVoiceTranscribing,
+  formattedDuration: voiceFormattedDuration,
+  waveformLevels: voiceWaveformLevels,
+  voiceError,
+  clearError: clearVoiceError,
+  refreshVoiceStatus,
+  startRecording: startVoiceRecording,
+  finishRecording: finishVoiceRecording,
+  cancelRecording: cancelVoiceRecording,
+} = useVoiceRecorder({
+  onTranscribed: insertTranscribedText,
+  onNotice: (msg, type) => showToast(msg, type || "info"),
+});
+
+// 嵌入聊天等场景下鉴权凭证可能晚于组件挂载就绪，登录态就绪后重新探测语音能力
+watch(
+  () =>
+    props.currentUser?.user_id ||
+    props.currentUser?.user_name ||
+    props.currentUser?.id ||
+    props.currentUser?.username ||
+    "",
+  (nextUser, prevUser) => {
+    if (nextUser && nextUser !== prevUser) {
+      void refreshVoiceStatus();
+    }
+  },
+);
+
+const handleStartVoiceRecording = () => {
+  showPlusMenu.value = false;
+  showModelDropdown.value = false;
+  showExpertSelector.value = false;
+  showApprovalMenu.value = false;
+  showCommandMenu.value = false;
+  void startVoiceRecording();
+};
+
+watch(isInteractionLocked, (locked) => {
+  if (locked && (isVoiceRecording.value || isVoiceTranscribing.value)) {
+    cancelVoiceRecording();
+  }
+});
+
 // 暴露属性给父组件
 const focus = () => {
   inputRef.value?.focus();
@@ -3315,15 +3403,39 @@ defineExpose({
             </div>
         </div>
 
+        <!-- 语音转文字异常提示条（权限拒绝、设备不可用、未识别到人声等） -->
+        <div
+          v-if="voiceError"
+          data-testid="voice-input-error"
+          class="mb-2 flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300"
+        >
+          <span class="leading-snug">{{ voiceError }}</span>
+          <button
+            type="button"
+            class="shrink-0 rounded p-0.5 text-amber-600/80 transition-colors hover:bg-amber-200/50 hover:text-amber-900 dark:text-amber-300 dark:hover:bg-amber-900/50"
+            title="关闭提示"
+            aria-label="关闭语音提示"
+            @click="clearVoiceError"
+          >
+            <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
         <!-- Input Box -->
         <div
           data-tour="composer"
           @dragover.prevent
           @drop="handleDropFile"
           class="relative flex flex-col rounded-2xl border bg-white px-3 py-2.5 transition-all duration-300 dark:bg-gray-800"
-          :class="isProcessing
-            ? 'border-gray-300 dark:border-gray-600'
-            : 'border-gray-200 dark:border-gray-700 focus-within:border-gray-400 focus-within:ring-2 focus-within:ring-gray-900/5 dark:focus-within:border-gray-500 dark:focus-within:ring-gray-100/10'"
+          :class="isVoiceRecording
+            ? 'border-red-400/70 ring-2 ring-red-500/10 dark:border-red-500/70 dark:ring-red-500/20'
+            : isVoiceTranscribing
+              ? 'border-primary/60 ring-2 ring-primary/10 dark:border-primary/60 dark:ring-primary/20'
+              : isProcessing
+                ? 'border-gray-300 dark:border-gray-600'
+                : 'border-gray-200 dark:border-gray-700 focus-within:border-gray-400 focus-within:ring-2 focus-within:ring-gray-900/5 dark:focus-within:border-gray-500 dark:focus-within:ring-gray-100/10'"
         >
             <!-- 三点跳动 Loading 指示器 + 生成中跑道动画 -->
             <div v-if="isInteractionLocked" class="absolute top-3 left-3 right-3 pointer-events-none z-20">
@@ -4030,7 +4142,71 @@ defineExpose({
               </div>
             </div>
 
+            <!-- 内联录音条（方案 A：点击麦克风后原地切换，不弹窗遮挡对话） -->
             <div
+              v-if="isVoiceRecording"
+              data-testid="voice-recording-bar"
+              class="relative z-20 mt-1 flex min-h-8 items-center gap-2.5 px-0.5"
+            >
+              <span class="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold text-red-500">
+                <span class="h-2 w-2 rounded-full bg-red-500 animate-pulse" aria-hidden="true" />
+                <span class="hidden sm:inline">正在聆听</span>
+              </span>
+              <span class="shrink-0 font-mono text-xs tabular-nums text-gray-500 dark:text-gray-400">{{ voiceFormattedDuration }}</span>
+              <div class="flex h-6 min-w-0 flex-1 items-center justify-center gap-[3px] overflow-hidden" aria-hidden="true">
+                <span
+                  v-for="(barHeight, idx) in voiceWaveformLevels"
+                  :key="`voice-wave-${idx}`"
+                  class="w-[3px] rounded-full bg-red-500/75 transition-[height] duration-100"
+                  :style="{ height: `${barHeight}px` }"
+                />
+              </div>
+              <div class="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="voice-recording-cancel"
+                  class="h-7 rounded-full border border-gray-200 bg-white px-2.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50 hover:text-gray-900 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+                  @click="cancelVoiceRecording"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  data-testid="voice-recording-finish"
+                  class="inline-flex h-7 items-center gap-1 rounded-full px-3 text-xs font-semibold text-white shadow-sm transition-opacity hover:opacity-90"
+                  :style="{ backgroundColor: 'var(--primary-color, #1677ff)' }"
+                  @click="finishVoiceRecording"
+                >
+                  <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7" />
+                  </svg>
+                  <span>完成转写</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 语音上传转写中状态条 -->
+            <div
+              v-else-if="isVoiceTranscribing"
+              data-testid="voice-transcribing-bar"
+              class="relative z-20 mt-1 flex min-h-8 items-center justify-between gap-2 px-1 text-xs font-medium text-primary"
+            >
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-primary/25 border-t-primary" aria-hidden="true" />
+                <span class="truncate">正在将语音转写为文字…</span>
+              </div>
+              <button
+                type="button"
+                data-testid="voice-transcribing-cancel"
+                class="h-7 shrink-0 rounded-full border border-gray-200 bg-white px-2.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50 hover:text-gray-900 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+                @click="cancelVoiceRecording"
+              >
+                取消
+              </button>
+            </div>
+
+            <div
+              v-else
               class="relative mt-1 flex min-h-7 flex-nowrap items-center gap-0.5 sm:gap-1.5"
               :class="showModelDropdown || showPlusMenu ? 'z-50' : 'z-20'"
             >
@@ -5638,6 +5814,22 @@ defineExpose({
                         </div>
                     </transition>
                 </div>
+
+                <!-- 语音转文字入口（方案 A：发送键左侧紧贴，仅在系统已配置且启用默认语音模型时显示） -->
+                <button
+                  v-if="voiceEnabled"
+                  type="button"
+                  data-testid="voice-input-btn"
+                  :disabled="isInteractionLocked"
+                  class="flex-shrink-0 w-8 h-8 sm:w-7 sm:h-7 flex items-center justify-center rounded-full text-gray-500 hover:text-primary hover:bg-primary/10 dark:text-gray-400 dark:hover:text-primary dark:hover:bg-primary/20 transition-colors focus:outline-none disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-gray-400"
+                  :title="voiceModelName ? `语音转文字（${voiceModelName}）` : '语音转文字'"
+                  aria-label="语音转文字"
+                  @click="handleStartVoiceRecording"
+                >
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z" />
+                  </svg>
+                </button>
 
                 <button type="button" @click="isProcessing ? emit('stop') : isSubmitting ? null : sendWithImageParams()" :disabled="!isProcessing && (isSubmitting || !canSend)" class="flex-shrink-0 w-8 h-8 flex items-center justify-center rounded-full text-white hover:opacity-90 disabled:opacity-50 transition-all shadow-sm z-10 relative" :style="{ backgroundColor: 'var(--primary-color, #1677ff)' }" :title="isProcessing ? '停止生成' : isSubmitting ? '准备发送…' : '发送'">
                     <svg v-if="isProcessing" class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><rect x="5" y="5" width="10" height="10" /></svg>

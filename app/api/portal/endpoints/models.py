@@ -468,7 +468,12 @@ async def _collect_model_references(db: AsyncSession, model: AIModel) -> list[di
 
     config_result = await db.execute(
         select(_SYSTEM_CONFIGS_TABLE.c.key, _SYSTEM_CONFIGS_TABLE.c.value).where(
-            _SYSTEM_CONFIGS_TABLE.c.key.in_(["llm_model_name", "embed_model_name", "multimodal_model_name"]),
+            _SYSTEM_CONFIGS_TABLE.c.key.in_([
+                "llm_model_name",
+                "embed_model_name",
+                "multimodal_model_name",
+                "stt_model_name",
+            ]),
             _SYSTEM_CONFIGS_TABLE.c.value.in_(identifiers),
         )
     )
@@ -476,6 +481,7 @@ async def _collect_model_references(db: AsyncSession, model: AIModel) -> list[di
         "llm_model_name": "系统默认 LLM 模型",
         "embed_model_name": "系统默认 Embedding 模型",
         "multimodal_model_name": "系统默认多模态模型",
+        "stt_model_name": "系统默认语音模型",
     }
     for key, value in config_result.all():
         references.append({
@@ -610,6 +616,27 @@ async def _test_model_connection(
             recorder.add("收到响应", detail=str(result.get("response") or ""))
             logger.info(
                 "[model.test] ok model=%s type=embedding elapsed_ms=%s",
+                model_id,
+                _elapsed_ms(started_at),
+            )
+            return {**result, "steps": recorder.snapshot()}
+
+        if model_type == "stt":
+            from app.services.ai.stt_service import test_stt_connection
+
+            recorder.add(
+                "准备语音转文字探测请求",
+                detail=redact_secrets((api_base_url or "").strip()) or "使用供应商默认地址",
+            )
+            result = await test_stt_connection(
+                provider=provider,
+                model_id=model_id,
+                api_key=api_key,
+                api_base_url=api_base_url,
+            )
+            recorder.add("收到响应", detail=str(result.get("response") or ""))
+            logger.info(
+                "[model.test] ok model=%s type=stt elapsed_ms=%s",
                 model_id,
                 _elapsed_ms(started_at),
             )

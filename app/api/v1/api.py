@@ -1,11 +1,12 @@
 from fastapi import APIRouter, Depends
 from app.core.dependencies import require_api_key, verify_v1_api_access
-from app.api.v1.endpoints import browser, chat, schema, users, tasks, chatbi, fs, fs_team, code_execution, embed, sandbox, share, file_share
+from app.api.v1.endpoints import audio, browser, chat, schema, users, tasks, chatbi, fs, fs_team, code_execution, embed, sandbox, share, file_share
 
 # API Key + `verify_v1_api_access`（`chatbi.public_router` / `embed.public_router` 单独挂在下方，不经此依赖）
 v1_secured = APIRouter(dependencies=[Depends(require_api_key), Depends(verify_v1_api_access)])
 
 v1_secured.include_router(chat.router, prefix="/chat", tags=["V1 智能体对话"])
+v1_secured.include_router(audio.router, prefix="/audio", tags=["V1 语音转文字"])
 v1_secured.include_router(users.router, prefix="/users", tags=["V1 用户服务"])
 v1_secured.include_router(embed.router, prefix="/embed", tags=["V1 嵌入式组件"])
 v1_secured.include_router(schema.router, tags=["V1 Schema服务"])  # Rename tag for clarity

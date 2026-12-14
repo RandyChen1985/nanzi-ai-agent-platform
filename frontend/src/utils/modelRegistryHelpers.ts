@@ -21,9 +21,9 @@ const EFFORT_SHORT_LABEL: Record<string, string> = {
   xhigh: '极高',
 }
 
-/** 列表行展示的思考能力短文案；Embedding 或未启用思考时返回空串。 */
+/** 列表行展示的思考能力短文案；Embedding / STT 或未启用思考时返回空串。 */
 export function formatThinkingSummary(model: ModelThinkingLike): string {
-  if (model.type === 'embedding' || !model.thinking_enable) return ''
+  if (model.type === 'embedding' || model.type === 'stt' || !model.thinking_enable) return ''
   if (model.thinking_only) return '思考·强制'
   const effort = String(model.reasoning_effort || '').trim().toLowerCase()
   if (effort && EFFORT_SHORT_LABEL[effort]) {
@@ -36,11 +36,24 @@ export interface SystemDefaultModelNames {
   llm?: string
   multimodal?: string
   embedding?: string
+  stt?: string
 }
 
 export interface ModelRoleBadge {
   text: string
-  tone: 'primary' | 'violet' | 'emerald'
+  tone: 'primary' | 'violet' | 'emerald' | 'cyan'
+}
+
+/** 角标配色：`ModelRoleBadge.tone` 到色板的唯一映射，三处列表渲染共用。
+ *
+ * 之前三处模板各自硬写 `bg-primary/10 text-primary-dark`，`tone` 字段没有任何消费者，
+ * 于是「识图兜底」「全局向量」「默认语音」全都显示成默认对话的蓝色——加了新角色也看不出来。
+ */
+export function modelRoleBadgeClass(tone: ModelRoleBadge['tone'] | undefined): string {
+  if (tone === 'violet') return 'bg-violet-50 text-violet-700'
+  if (tone === 'emerald') return 'bg-emerald-50 text-emerald-700'
+  if (tone === 'cyan') return 'bg-cyan-50 text-cyan-700'
+  return 'bg-primary/10 text-primary-dark'
 }
 
 /** 根据系统配置里的默认模型名，返回当前模型承担的系统角色角标。 */
@@ -61,7 +74,7 @@ export function getModelSystemRoleBadges(
     return Boolean(t && candidates.has(t))
   }
 
-  if (model.type !== 'embedding' && match(defaults.llm)) {
+  if (model.type !== 'embedding' && model.type !== 'stt' && match(defaults.llm)) {
     badges.push({ text: '默认对话', tone: 'primary' })
   }
   if (model.type === 'multimodal' && match(defaults.multimodal)) {
@@ -69,6 +82,9 @@ export function getModelSystemRoleBadges(
   }
   if (model.type === 'embedding' && match(defaults.embedding)) {
     badges.push({ text: '全局向量', tone: 'emerald' })
+  }
+  if (model.type === 'stt' && match(defaults.stt)) {
+    badges.push({ text: '默认语音', tone: 'cyan' })
   }
   return badges
 }

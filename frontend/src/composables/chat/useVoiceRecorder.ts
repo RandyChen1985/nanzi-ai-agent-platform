@@ -1,0 +1,402 @@
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import axios from "@/utils/axios";
+import { needsWavTranscode, transcodeToWav } from "@/utils/audioTranscode";
+
+export type VoiceStatus = "idle" | "recording" | "transcribing";
+
+/** 单次录音最长秒数（到期自动停止并转写，防止音频过大） */
+export const MAX_VOICE_RECORDING_SECONDS = 120;
+
+const WAVEFORM_BAR_COUNT = 20;
+
+function pickSupportedMimeType(): { mimeType: string; ext: string } {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+    return { mimeType: "", ext: "webm" };
+  }
+  const candidates: Array<{ mimeType: string; ext: string }> = [
+    { mimeType: "audio/webm;codecs=opus", ext: "webm" },
+    { mimeType: "audio/webm", ext: "webm" },
+    { mimeType: "audio/mp4", ext: "m4a" },
+    { mimeType: "audio/ogg;codecs=opus", ext: "ogg" },
+  ];
+  for (const item of candidates) {
+    if (MediaRecorder.isTypeSupported(item.mimeType)) {
+      return item;
+    }
+  }
+  return { mimeType: "", ext: "webm" };
+}
+
+function resolveExtFromMime(mimeType: string, fallback = "webm"): string {
+  const base = ((mimeType || "").split(";")[0] ?? "").trim().toLowerCase();
+  if (base.includes("mp4") || base.includes("m4a")) return "m4a";
+  if (base.includes("ogg")) return "ogg";
+  if (base.includes("wav")) return "wav";
+  if (base.includes("mpeg") || base.includes("mp3")) return "mp3";
+  if (base.includes("webm")) return "webm";
+  return fallback;
+}
+
+function formatDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const m = String(Math.floor(safe / 60)).padStart(2, "0");
+  const s = String(safe % 60).padStart(2, "0");
+  return `${m}:${s}`;
+}
+
+export function useVoiceRecorder(options: {
+  onTranscribed: (text: string) => void;
+  onNotice?: (message: string, type?: "info" | "success" | "warning" | "error") => void;
+}) {
+  const voiceEnabled = ref(false);
+  const voiceModelName = ref<string | null>(null);
+  const voiceStatus = ref<VoiceStatus>("idle");
+  const recordingSeconds = ref(0);
+  const voiceError = ref("");
+  const waveformLevels = ref<number[]>(Array(WAVEFORM_BAR_COUNT).fill(4));
+
+  const formattedDuration = computed(() => formatDuration(recordingSeconds.value));
+  const isRecording = computed(() => voiceStatus.value === "recording");
+  const isTranscribing = computed(() => voiceStatus.value === "transcribing");
+
+  let mediaStream: MediaStream | null = null;
+  let mediaRecorder: MediaRecorder | null = null;
+  let audioChunks: Blob[] = [];
+  let activeMimeType = "audio/webm";
+  let activeFileExt = "webm";
+  let timerHandle: ReturnType<typeof setInterval> | null = null;
+  let waveHandle: ReturnType<typeof setInterval> | null = null;
+  let audioContext: AudioContext | null = null;
+  let analyserNode: AnalyserNode | null = null;
+  let abortController: AbortController | null = null;
+  let discardOnStop = false;
+  let isDisposed = false;
+  let isRequestingPermission = false;
+
+  const clearError = () => {
+    voiceError.value = "";
+  };
+
+  const cleanupMediaResources = () => {
+    if (timerHandle) {
+      clearInterval(timerHandle);
+      timerHandle = null;
+    }
+    if (waveHandle) {
+      clearInterval(waveHandle);
+      waveHandle = null;
+    }
+    if (audioContext) {
+      try {
+        void audioContext.close();
+      } catch {
+        // 忽略关闭异常
+      }
+      audioContext = null;
+      analyserNode = null;
+    }
+    if (mediaStream) {
+      for (const track of mediaStream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // 忽略停止异常
+        }
+      }
+      mediaStream = null;
+    }
+    mediaRecorder = null;
+    waveformLevels.value = Array(WAVEFORM_BAR_COUNT).fill(4);
+  };
+
+  const refreshVoiceStatus = async () => {
+    try {
+      const res = await axios.get("/api/v1/audio/status");
+      voiceEnabled.value = Boolean(res.data?.enabled);
+      voiceModelName.value = res.data?.model_name ? String(res.data.model_name) : null;
+    } catch {
+      voiceEnabled.value = false;
+      voiceModelName.value = null;
+    }
+  };
+
+  const startWaveformSampling = (stream: MediaStream) => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        audioContext = new AudioCtx();
+        const source = audioContext.createMediaStreamSource(stream);
+        analyserNode = audioContext.createAnalyser();
+        analyserNode.fftSize = 64;
+        source.connect(analyserNode);
+      }
+    } catch {
+      audioContext = null;
+      analyserNode = null;
+    }
+
+    const freqData = analyserNode ? new Uint8Array(analyserNode.frequencyBinCount) : null;
+    waveHandle = setInterval(() => {
+      if (analyserNode && freqData) {
+        analyserNode.getByteFrequencyData(freqData);
+        const next: number[] = [];
+        for (let i = 0; i < WAVEFORM_BAR_COUNT; i++) {
+          const binIndex = Math.min(
+            freqData.length - 1,
+            Math.floor((i / WAVEFORM_BAR_COUNT) * Math.min(freqData.length, 24)),
+          );
+          const raw = freqData[binIndex] ?? 0;
+          const height = Math.max(4, Math.min(20, Math.round(4 + (raw / 255) * 16)));
+          next.push(height);
+        }
+        waveformLevels.value = next;
+      } else {
+        waveformLevels.value = Array.from({ length: WAVEFORM_BAR_COUNT }, (_, idx) => {
+          const centerWeight = 1 - Math.abs(idx - WAVEFORM_BAR_COUNT / 2) / (WAVEFORM_BAR_COUNT / 2);
+          return Math.round(4 + (Math.random() * 10 + 2) * (0.45 + centerWeight * 0.55));
+        });
+      }
+    }, 100);
+  };
+
+  /**
+   * 组装要上传的文件：浏览器默认录出的 webm 先转 16kHz 单声道 WAV，其余格式原样直传。
+   *
+   * 转码失败不阻断录音——退回原格式继续上传（老行为），让上游错误照常暴露，
+   * 总比把用户刚说的一段话直接丢掉好。
+   */
+  const prepareUploadPayload = async (
+    blob: Blob,
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const stamp = Date.now();
+    const mime = blob.type || activeMimeType || "audio/webm";
+    if (!needsWavTranscode(mime)) {
+      return { blob, filename: `voice-${stamp}.${activeFileExt}` };
+    }
+    try {
+      const wav = await transcodeToWav(blob);
+      return { blob: wav, filename: `voice-${stamp}.wav` };
+    } catch (err) {
+      console.warn("[voice] webm → WAV 转码失败，回退原始格式上传", err);
+      return { blob, filename: `voice-${stamp}.${activeFileExt}` };
+    }
+  };
+
+  const uploadAndTranscribe = async (blob: Blob) => {
+    voiceStatus.value = "transcribing";
+    // 用局部引用而非直接读模块级变量：取消时 cancelRecording 会把 abortController 置空
+    const controller = new AbortController();
+    abortController = controller;
+    try {
+      const upload = await prepareUploadPayload(blob);
+      // 转码期间用户可能已经点了取消，这时不必再发请求
+      if (controller.signal.aborted) return;
+
+      const formData = new FormData();
+      formData.append("file", upload.blob, upload.filename);
+
+      const res = await axios.post("/api/v1/audio/transcribe", formData, {
+        signal: controller.signal,
+        timeout: 65000,
+      });
+      const text = String(res.data?.text ?? "").trim();
+      if (!text) {
+        voiceError.value = "未识别到清晰人声，请靠近麦克风重试。";
+        return;
+      }
+      options.onTranscribed(text);
+    } catch (err: unknown) {
+      if (
+        err &&
+        typeof err === "object" &&
+        ((err as { code?: string }).code === "ERR_CANCELED" ||
+          (err as { name?: string }).name === "CanceledError")
+      ) {
+        return;
+      }
+      const axiosErr = err as { response?: { data?: { detail?: string } }; message?: string };
+      const detail =
+        axiosErr?.response?.data?.detail ||
+        axiosErr?.message ||
+        "语音转文字失败，请稍后重试";
+      voiceError.value = String(detail);
+      options.onNotice?.(String(detail), "error");
+    } finally {
+      if (abortController === controller) abortController = null;
+      voiceStatus.value = "idle";
+    }
+  };
+
+  const startRecording = async () => {
+    if (!voiceEnabled.value || voiceStatus.value !== "idle" || isRequestingPermission) return;
+    clearError();
+
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      voiceError.value =
+        "当前浏览器环境无法访问麦克风（请确认使用 HTTPS 或 localhost 访问，并更新浏览器）。";
+      return;
+    }
+    if (typeof MediaRecorder === "undefined") {
+      voiceError.value = "当前浏览器不支持音频录制（MediaRecorder 不可用）。";
+      return;
+    }
+
+    isRequestingPermission = true;
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      // 若等待麦克风授权期间组件已卸载，立即释放音轨，防止后台占用麦克风
+      if (isDisposed) {
+        cleanupMediaResources();
+        return;
+      }
+    } catch (err: unknown) {
+      const errName = (err as { name?: string })?.name || "";
+      if (errName === "NotAllowedError" || errName === "PermissionDeniedError") {
+        voiceError.value = "未获得麦克风权限：请在浏览器地址栏左侧允许访问麦克风后重试。";
+      } else if (errName === "NotFoundError" || errName === "DevicesNotFoundError") {
+        voiceError.value = "未检测到可用麦克风设备，请检查系统音频输入设置。";
+      } else {
+        voiceError.value = "无法启动麦克风，请检查浏览器权限与设备占用情况。";
+      }
+      cleanupMediaResources();
+      return;
+    } finally {
+      isRequestingPermission = false;
+    }
+
+    const picked = pickSupportedMimeType();
+    activeMimeType = picked.mimeType || "audio/webm";
+    activeFileExt = picked.ext || "webm";
+    audioChunks = [];
+    discardOnStop = false;
+
+    try {
+      mediaRecorder = picked.mimeType
+        ? new MediaRecorder(mediaStream, { mimeType: picked.mimeType })
+        : new MediaRecorder(mediaStream);
+    } catch {
+      try {
+        mediaRecorder = new MediaRecorder(mediaStream);
+      } catch {
+        cleanupMediaResources();
+        voiceError.value = "当前浏览器无法初始化录音器，请检查音频设备或更换浏览器后重试。";
+        return;
+      }
+    }
+
+    mediaRecorder.ondataavailable = (event: BlobEvent) => {
+      if (event.data && event.data.size > 0) {
+        audioChunks.push(event.data);
+      }
+    };
+
+    mediaRecorder.onstop = () => {
+      const shouldDiscard = discardOnStop || isDisposed;
+      const chunks = audioChunks;
+      const rawMime = mediaRecorder?.mimeType || activeMimeType || "audio/webm";
+      const cleanMime = (rawMime.split(";")[0] ?? "").trim() || "audio/webm";
+      activeFileExt = resolveExtFromMime(cleanMime, activeFileExt);
+      audioChunks = [];
+      cleanupMediaResources();
+
+      if (shouldDiscard) {
+        voiceStatus.value = "idle";
+        return;
+      }
+
+      const blob = new Blob(chunks, { type: cleanMime });
+      if (blob.size < 256) {
+        voiceStatus.value = "idle";
+        voiceError.value = "录音内容过短，请重试。";
+        return;
+      }
+      void uploadAndTranscribe(blob);
+    };
+
+    voiceStatus.value = "recording";
+    recordingSeconds.value = 0;
+    mediaRecorder.start(250);
+    startWaveformSampling(mediaStream);
+
+    timerHandle = setInterval(() => {
+      recordingSeconds.value += 1;
+      if (recordingSeconds.value >= MAX_VOICE_RECORDING_SECONDS) {
+        if (timerHandle) {
+          clearInterval(timerHandle);
+          timerHandle = null;
+        }
+        options.onNotice?.("已达单次最长录制时长，正在自动转写…", "info");
+        finishRecording();
+      }
+    }, 1000);
+  };
+
+  const finishRecording = () => {
+    if (voiceStatus.value !== "recording" || !mediaRecorder) return;
+    discardOnStop = false;
+    if (mediaRecorder.state !== "inactive") {
+      mediaRecorder.stop();
+    }
+  };
+
+  const cancelRecording = () => {
+    if (voiceStatus.value === "recording") {
+      discardOnStop = true;
+      if (mediaRecorder && mediaRecorder.state !== "inactive") {
+        mediaRecorder.stop();
+      } else {
+        cleanupMediaResources();
+        voiceStatus.value = "idle";
+      }
+      return;
+    }
+    if (voiceStatus.value === "transcribing") {
+      abortController?.abort();
+      abortController = null;
+      voiceStatus.value = "idle";
+    }
+  };
+
+  onMounted(() => {
+    void refreshVoiceStatus();
+  });
+
+  onUnmounted(() => {
+    isDisposed = true;
+    discardOnStop = true;
+    abortController?.abort();
+    if (mediaRecorder && mediaRecorder.state !== "inactive") {
+      try {
+        mediaRecorder.stop();
+      } catch {
+        // 忽略卸载停止异常
+      }
+    }
+    cleanupMediaResources();
+  });
+
+  return {
+    voiceEnabled,
+    voiceModelName,
+    voiceStatus,
+    isRecording,
+    isTranscribing,
+    recordingSeconds,
+    formattedDuration,
+    waveformLevels,
+    voiceError,
+    clearError,
+    refreshVoiceStatus,
+    startRecording,
+    finishRecording,
+    cancelRecording,
+  };
+}

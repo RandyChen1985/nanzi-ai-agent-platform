@@ -13,6 +13,7 @@ import {
   filterDiscoveredModels,
   formatThinkingSummary,
   getModelSystemRoleBadges,
+  modelRoleBadgeClass,
   type SystemDefaultModelNames,
 } from '../../utils/modelRegistryHelpers'
 import {
@@ -202,7 +203,14 @@ const providerCatalog = [
     { value: 'other', label: '其他 OpenAI 兼容服务', icon: 'API', color: '#64748b' },
 ]
 const supportedProviders = new Set(Object.keys(providerDefaultBaseUrls).concat(['azure', 'other']))
-const supportedTypes = new Set(['llm', 'embedding', 'multimodal'])
+const supportedTypes = new Set(['llm', 'embedding', 'multimodal', 'stt'])
+const formatModelTypeLabel = (type?: string) => {
+    if (type === 'llm') return 'LLM'
+    if (type === 'multimodal') return '多模态'
+    if (type === 'stt') return '语音识别'
+    return 'Embedding'
+}
+const isNonChatModelType = (type?: string) => type === 'embedding' || type === 'stt'
 // 输入上下文与输出上限共用同一组快捷值：两列按钮集合、档位、顺序完全一致，
 // 视觉上左右对齐；最高覆盖到 1M（1048576）以适配长上下文模型。
 const tokenSizePresets = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]
@@ -235,6 +243,7 @@ const modelTypeCounts = computed(() => ({
     llm: models.value.filter((m) => m.type === 'llm').length,
     multimodal: models.value.filter((m) => m.type === 'multimodal').length,
     embedding: models.value.filter((m) => m.type === 'embedding').length,
+    stt: models.value.filter((m) => m.type === 'stt').length,
 }))
 
 const activeModelsCount = computed(() => models.value.filter((m) => m.is_active).length)
@@ -253,7 +262,7 @@ const filteredDiscoveredModels = computed(() =>
 const activeFilterChips = computed(() => {
     const chips: Array<{ key: string; label: string; clear: () => void }> = []
     if (modelTypeFilter.value !== 'all') {
-        const typeMap: Record<string, string> = { llm: 'LLM', multimodal: '多模态', embedding: 'Embedding' }
+        const typeMap: Record<string, string> = { llm: 'LLM', multimodal: '多模态', embedding: 'Embedding', stt: '语音识别' }
         chips.push({ key: 'type', label: `类型：${typeMap[modelTypeFilter.value] || modelTypeFilter.value}`, clear: () => { modelTypeFilter.value = 'all' } })
     }
     if (modelProviderFilter.value !== 'all') {
@@ -336,6 +345,7 @@ const fetchGlobalTemperature = async () => {
             llm: String(byKey.get('llm_model_name') || ''),
             multimodal: String(byKey.get('multimodal_model_name') || ''),
             embedding: String(byKey.get('embed_model_name') || ''),
+            stt: String(byKey.get('stt_model_name') || ''),
         }
     } catch (error) {
         console.warn('Failed to fetch global model temperature', error)
@@ -871,6 +881,7 @@ onBeforeUnmount(() => {
                                   { value: 'llm', label: 'LLM', count: modelTypeCounts.llm },
                                   { value: 'multimodal', label: '多模态', count: modelTypeCounts.multimodal },
                                   { value: 'embedding', label: 'Embedding', count: modelTypeCounts.embedding },
+                                  { value: 'stt', label: '语音识别', count: modelTypeCounts.stt },
                                 ]"
                                 :key="`type-seg-${tab.value}`"
                                 type="button"
@@ -1023,13 +1034,13 @@ onBeforeUnmount(() => {
                                 <span
                                     v-for="badge in getModelSystemRoleBadges(m, systemDefaultModels)"
                                     :key="`m-${m.id}-role-${badge.text}`"
-                                    class="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-primary-dark"
+                                    class="rounded px-1.5 py-0.5 text-[10px] font-medium leading-none" :class="modelRoleBadgeClass(badge.tone)"
                                 >{{ badge.text }}</span>
                             </div>
                             <div class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-gray-500">
                                 <span>{{ providerLabels[m.provider] || m.provider }}</span>
                                 <span class="text-gray-300">·</span>
-                                <span>{{ m.type === 'llm' ? 'LLM' : (m.type === 'multimodal' ? '多模态' : 'Embedding') }}</span>
+                                <span>{{ formatModelTypeLabel(m.type) }}</span>
                                 <template v-if="(m.name || '').trim() !== (m.model_id || '').trim()">
                                     <span class="text-gray-300">·</span>
                                     <span class="font-mono text-gray-400 break-all">{{ m.model_id }}</span>
@@ -1060,19 +1071,20 @@ onBeforeUnmount(() => {
                         <div class="min-w-0">
                             <span class="block text-[10px] text-gray-400">默认温度</span>
                             <span class="mt-0.5 block font-medium tabular-nums text-gray-700">
-                                {{ m.type === 'embedding' ? '—' : normalizeTemperature(m.temperature).toFixed(2) }}
+                                {{ isNonChatModelType(m.type) ? '—' : normalizeTemperature(m.temperature).toFixed(2) }}
                             </span>
                         </div>
                         <div class="min-w-0">
                             <span class="block text-[10px] text-gray-400">思考能力</span>
                             <span class="mt-0.5 block truncate font-medium text-gray-700">
-                                {{ m.type === 'embedding' ? '—' : (formatThinkingSummary(m) || '标准推理') }}
+                                {{ isNonChatModelType(m.type) ? '—' : (formatThinkingSummary(m) || '标准推理') }}
                             </span>
                         </div>
                         <div class="min-w-0">
-                            <span class="block text-[10px] text-gray-400">{{ m.type === 'embedding' ? '上下文长度' : '上下文 / 输出' }}</span>
+                            <span class="block text-[10px] text-gray-400">{{ m.type === 'stt' ? '识别协议' : (m.type === 'embedding' ? '上下文长度' : '上下文 / 输出') }}</span>
                             <span class="mt-0.5 block truncate font-medium tabular-nums text-gray-700">
-                                <template v-if="m.type === 'embedding'">{{ m.context_size ? formatTokenSize(m.context_size) : '—' }}</template>
+                                <template v-if="m.type === 'stt'">/audio/transcriptions</template>
+                                <template v-else-if="m.type === 'embedding'">{{ m.context_size ? formatTokenSize(m.context_size) : '—' }}</template>
                                 <template v-else>{{ m.context_size ? formatTokenSize(m.context_size) : '默认' }} / {{ m.max_output_tokens ? formatTokenSize(m.max_output_tokens) : '默认' }}</template>
                             </span>
                         </div>
@@ -1158,7 +1170,7 @@ onBeforeUnmount(() => {
                                     <span
                                         v-for="badge in getModelSystemRoleBadges(m, systemDefaultModels)"
                                         :key="`card-${m.id}-role-${badge.text}`"
-                                        class="rounded bg-primary/10 px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-primary-dark"
+                                        class="rounded px-1.5 py-0.5 text-[10.5px] font-medium leading-none" :class="modelRoleBadgeClass(badge.tone)"
                                     >{{ badge.text }}</span>
                                     <button
                                         type="button"
@@ -1172,7 +1184,7 @@ onBeforeUnmount(() => {
                                 <div class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-gray-500">
                                     <span>{{ providerLabels[m.provider] || m.provider }}</span>
                                     <span class="text-gray-300">·</span>
-                                    <span>{{ m.type === 'llm' ? 'LLM' : (m.type === 'multimodal' ? '多模态' : 'Embedding') }}</span>
+                                    <span>{{ formatModelTypeLabel(m.type) }}</span>
                                     <template v-if="(m.name || '').trim() !== (m.model_id || '').trim()">
                                         <span class="text-gray-300">·</span>
                                         <span class="max-w-[180px] truncate font-mono text-[11px] text-gray-400" :title="m.model_id">{{ m.model_id }}</span>
@@ -1205,19 +1217,20 @@ onBeforeUnmount(() => {
                             <div class="min-w-0">
                                 <span class="block text-[11px] text-gray-400">默认温度</span>
                                 <span class="mt-0.5 block font-medium tabular-nums text-gray-700">
-                                    {{ m.type === 'embedding' ? '—' : normalizeTemperature(m.temperature).toFixed(2) }}
+                                    {{ isNonChatModelType(m.type) ? '—' : normalizeTemperature(m.temperature).toFixed(2) }}
                                 </span>
                             </div>
                             <div class="min-w-0">
                                 <span class="block text-[11px] text-gray-400">思考能力</span>
                                 <span class="mt-0.5 block truncate font-medium text-gray-700">
-                                    {{ m.type === 'embedding' ? '—' : (formatThinkingSummary(m) || '标准推理') }}
+                                    {{ isNonChatModelType(m.type) ? '—' : (formatThinkingSummary(m) || '标准推理') }}
                                 </span>
                             </div>
                             <div class="min-w-0">
-                                <span class="block text-[11px] text-gray-400">{{ m.type === 'embedding' ? '上下文长度' : '上下文 / 输出' }}</span>
+                                <span class="block text-[11px] text-gray-400">{{ m.type === 'stt' ? '识别协议' : (m.type === 'embedding' ? '上下文长度' : '上下文 / 输出') }}</span>
                                 <span class="mt-0.5 block truncate font-medium tabular-nums text-gray-700">
-                                    <template v-if="m.type === 'embedding'">{{ m.context_size ? formatTokenSize(m.context_size) : '—' }}</template>
+                                    <template v-if="m.type === 'stt'">/audio/transcriptions</template>
+                                    <template v-else-if="m.type === 'embedding'">{{ m.context_size ? formatTokenSize(m.context_size) : '—' }}</template>
                                     <template v-else>{{ m.context_size ? formatTokenSize(m.context_size) : '默认' }} / {{ m.max_output_tokens ? formatTokenSize(m.max_output_tokens) : '默认' }}</template>
                                 </span>
                             </div>
@@ -1306,7 +1319,7 @@ onBeforeUnmount(() => {
                                 <span
                                     v-for="badge in getModelSystemRoleBadges(m, systemDefaultModels)"
                                     :key="`${m.id}-role-${badge.text}`"
-                                    class="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-primary-dark"
+                                    class="rounded px-1.5 py-0.5 text-[10px] font-medium leading-none" :class="modelRoleBadgeClass(badge.tone)"
                                 >{{ badge.text }}</span>
                                 <button
                                     type="button"
@@ -1329,15 +1342,16 @@ onBeforeUnmount(() => {
                             <CubeIcon v-if="m.type === 'embedding'" class="h-3.5 w-3.5 text-gray-400" />
                             <span>{{ providerLabels[m.provider] || m.provider }}</span>
                             <span class="text-gray-300">·</span>
-                            <span class="text-gray-500">{{ m.type === 'llm' ? 'LLM' : (m.type === 'multimodal' ? '多模态' : 'Embedding') }}</span>
+                            <span class="text-gray-500">{{ formatModelTypeLabel(m.type) }}</span>
                         </span>
                     </td>
                     <td class="px-4 py-3 text-xs text-gray-500 tabular-nums">
                         <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <span v-if="m.type !== 'embedding'">温度 <b class="font-medium text-gray-700">{{ normalizeTemperature(m.temperature).toFixed(2) }}</b></span>
-                            <span v-if="m.context_size">输入 <b class="font-medium text-gray-700">{{ formatTokenSize(m.context_size) }}</b></span>
-                            <span v-if="m.max_output_tokens">输出 <b class="font-medium text-gray-700">{{ formatTokenSize(m.max_output_tokens) }}</b></span>
+                            <span v-if="!isNonChatModelType(m.type)">温度 <b class="font-medium text-gray-700">{{ normalizeTemperature(m.temperature).toFixed(2) }}</b></span>
+                            <span v-if="!isNonChatModelType(m.type) && m.context_size">输入 <b class="font-medium text-gray-700">{{ formatTokenSize(m.context_size) }}</b></span>
+                            <span v-if="!isNonChatModelType(m.type) && m.max_output_tokens">输出 <b class="font-medium text-gray-700">{{ formatTokenSize(m.max_output_tokens) }}</b></span>
                             <span v-if="formatThinkingSummary(m)" class="font-medium text-gray-700">{{ formatThinkingSummary(m) }}</span>
+                            <span v-if="m.type === 'stt'" class="text-gray-400">语音转文字</span>
                             <span v-if="m.type === 'embedding' && !m.context_size && !m.max_output_tokens" class="text-gray-400">默认规格</span>
                         </div>
                     </td>
@@ -1462,7 +1476,7 @@ onBeforeUnmount(() => {
                         <label class="block text-xs font-semibold text-gray-500 mb-1.5">类型</label>
                         <div class="flex flex-wrap gap-1.5">
                             <button
-                                v-for="opt in [{ value: 'all', label: '全部' }, { value: 'llm', label: 'LLM' }, { value: 'embedding', label: 'Embedding' }, { value: 'multimodal', label: 'Multimodal' }]"
+                                v-for="opt in [{ value: 'all', label: '全部' }, { value: 'llm', label: 'LLM' }, { value: 'embedding', label: 'Embedding' }, { value: 'multimodal', label: 'Multimodal' }, { value: 'stt', label: '语音识别' }]"
                                 :key="`mtype-${opt.value}`"
                                 type="button"
                                 class="rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
@@ -1700,18 +1714,25 @@ onBeforeUnmount(() => {
                            <option value="llm">LLM (文本生成)</option>
                            <option value="embedding">Embedding (向量)</option>
                            <option value="multimodal">Multimodal (多模态)</option>
+                           <option value="stt">语音识别 (STT · Speech-to-Text)</option>
                        </select>
                     </div>
+                    </div>
+                    <div
+                        v-if="modelForm.type === 'stt'"
+                        class="rounded-lg border border-cyan-200/80 bg-cyan-50/70 px-3 py-2 text-xs leading-relaxed text-cyan-800"
+                    >
+                        语音识别模型通过 OpenAI 兼容 <code class="font-mono">/audio/transcriptions</code> 接口调用，无需配置温度、上下文窗口与思考参数。保存后可在「系统设置 › AI 能力 › 智能体 › 默认模型」设为默认语音模型。
                     </div>
                 </section>
 
                 <!-- 分组卡 3：温度与高级设置 -->
-                <div v-if="modelForm.type !== 'embedding'" class="space-y-3 rounded-xl border border-gray-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                <div v-if="!isNonChatModelType(modelForm.type)" class="space-y-3 rounded-xl border border-gray-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                     <div class="flex items-center justify-between border-b border-gray-100 pb-2">
                         <h4 class="text-[13px] font-semibold text-gray-900">3. 推理温度、思考能力与上下文</h4>
                         <span class="text-[11px] text-gray-400">按模型单独微调默认行为</span>
                     </div>
-                    <template v-if="modelForm.type !== 'embedding'">
+                    <template v-if="!isNonChatModelType(modelForm.type)">
                         <section class="mb-3 rounded-lg border border-primary/10 bg-primary/5 p-3">
                             <div class="flex items-center justify-between gap-3">
                                 <div>
