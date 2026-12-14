@@ -43,6 +43,7 @@ import { useUser } from '../composables/useUser'
 import { modelApi, type AIModel } from '../api/model'
 import ModelRegistry from '../components/system/ModelRegistry.vue'
 import BrandingAppleTouchIcon from '../components/system/BrandingAppleTouchIcon.vue'
+import BrandingLivePreview, { type BrandingPreviewField } from '../components/system/BrandingLivePreview.vue'
 import {
   DEFAULT_APPLE_TOUCH_PARAMS,
   buildAppleTouchIconBlob,
@@ -2086,6 +2087,64 @@ const brandingConfig = ref({
 })
 const brandingIconInput = ref<HTMLInputElement | null>(null)
 const brandingIconResetting = ref(false)
+const brandingShowCustomIconUrl = ref(false)
+const brandingThumbLoadFailed = ref(false)
+const brandingPreviewField = ref<BrandingPreviewField | null>(null)
+const brandingPreviewSeq = ref(0)
+const brandingPreviewForceSwitch = ref(false)
+
+watch(
+  () => brandingConfig.value.icon_url,
+  () => {
+    brandingThumbLoadFailed.value = false
+  },
+)
+
+const brandingThumbSrc = computed(() => {
+  if (brandingThumbLoadFailed.value) return DEFAULT_BRANDING_ICON
+  return (brandingConfig.value.icon_url || '').trim() || DEFAULT_BRANDING_ICON
+})
+
+const onBrandingThumbError = () => {
+  if (brandingThumbSrc.value !== DEFAULT_BRANDING_ICON) {
+    brandingThumbLoadFailed.value = true
+  }
+}
+
+const focusBrandingPreview = (field: BrandingPreviewField, forceSwitch = false) => {
+  if (!brandingConfig.value.enabled && !forceSwitch) return
+  brandingPreviewField.value = field
+  brandingPreviewForceSwitch.value = forceSwitch
+  brandingPreviewSeq.value += 1
+}
+
+const pickBrandingTrackedFields = (cfg: typeof brandingConfig.value) => ({
+  enabled: !!cfg.enabled,
+  product_name: cfg.product_name || '',
+  login_subtitle: cfg.login_subtitle || '',
+  icon_url: cfg.icon_url || '',
+  hide_login_sso: !!cfg.hide_login_sso,
+  hide_version_link: !!cfg.hide_version_link,
+  contact_markdown: cfg.contact_markdown || '',
+  copyright_text: cfg.copyright_text || '',
+  default_agent_name: cfg.default_agent_name || '',
+})
+
+const brandingSavedSnapshot = ref(pickBrandingTrackedFields(brandingConfig.value))
+
+const brandingDirtyCount = computed(() => {
+  const curr = pickBrandingTrackedFields(brandingConfig.value)
+  const saved = brandingSavedSnapshot.value
+  return (Object.keys(curr) as Array<keyof typeof curr>).filter((k) => curr[k] !== saved[k]).length
+})
+
+const discardBrandingChanges = () => {
+  const saved = brandingSavedSnapshot.value
+  brandingConfig.value = {
+    ...brandingConfig.value,
+    ...saved,
+  }
+}
 
 const fetchBrandingConfig = async () => {
   try {
@@ -2104,6 +2163,7 @@ const fetchBrandingConfig = async () => {
       copyright_text: data.copyright_text || '',
       default_agent_name: data.default_agent_name || 'NanZi · AI',
     }
+    brandingSavedSnapshot.value = pickBrandingTrackedFields(brandingConfig.value)
   } catch {
     showToast('品牌配置加载失败', 'error')
   }
@@ -2113,6 +2173,7 @@ const saveBrandingConfig = async () => {
   brandingSaving.value = true
   try {
     await axios.put('/api/portal/system/branding', { ...brandingConfig.value })
+    brandingSavedSnapshot.value = pickBrandingTrackedFields(brandingConfig.value)
     const { loadBranding } = await import('@/composables/useBranding')
     await loadBranding(true)
     showToast('品牌配置已保存', 'success')
@@ -2207,6 +2268,9 @@ const uploadBrandingIconDirectly = async (fileOrBlob: File | Blob, filename = 'i
     }
     const res = await axios.post('/api/portal/system/branding/icon', form)
     brandingConfig.value.icon_url = res.data.icon_url
+    // 注意：POST /branding/icon 仅保存图标文件并返回 URL，不会把 icon_url 写库；
+    // 需保留 brandingSavedSnapshot.icon_url 为旧值，让吸底保存栏提示用户点「保存品牌配置」落库。
+    focusBrandingPreview('logo')
     if (res.data.apple_touch_icon_url !== undefined) {
       brandingConfig.value.apple_touch_icon_url = res.data.apple_touch_icon_url ?? null
     }
@@ -2242,6 +2306,8 @@ const executeResetBrandingIcon = async () => {
   try {
     const res = await axios.post('/api/portal/system/branding/icon/reset')
     brandingConfig.value.icon_url = res.data?.icon_url || DEFAULT_BRANDING_ICON
+    brandingSavedSnapshot.value.icon_url = brandingConfig.value.icon_url
+    focusBrandingPreview('logo')
     brandingConfig.value.apple_touch_icon_url = res.data?.apple_touch_icon_url ?? null
     if (res.data?.apple_touch_icon_params) {
       brandingConfig.value.apple_touch_icon_params = res.data.apple_touch_icon_params
@@ -6452,151 +6518,293 @@ onUnmounted(() => {
 
       <!-- BRANDING TAB -->
       <div v-else-if="activeTab === 'branding'" class="h-full overflow-y-auto overflow-x-hidden pb-8 custom-scrollbar">
-        <div class="max-w-3xl space-y-4 sm:space-y-6">
-          <div class="flex items-center justify-between gap-3 bg-white shadow rounded-lg p-4 sm:p-6">
-            <div class="min-w-0">
-              <h3 class="text-base sm:text-lg font-bold text-gray-900">品牌个性化</h3>
-              <p class="text-xs sm:text-sm text-gray-500 mt-1">开启后可自定义产品名称、登录页、图标与联系信息</p>
-            </div>
-            <Switch v-model="brandingConfig.enabled" :disabled="!canSave" />
-          </div>
-
-          <fieldset :disabled="!brandingConfig.enabled || !canSave" class="bg-white shadow rounded-lg p-4 sm:p-6 space-y-5 disabled:opacity-60">
-            <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">产品名称</label>
-              <input
-                v-model="brandingConfig.product_name"
-                type="text"
-                class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
-                placeholder="NanZi AI Agent"
-              />
-              <p class="text-xs text-gray-400 mt-1">影响浏览器标题、左侧菜单栏名称、登录页</p>
-            </div>
-
-            <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">登录页副标题</label>
-              <input
-                v-model="brandingConfig.login_subtitle"
-                type="text"
-                class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
-                placeholder="Your Intelligent Agent Platform"
-              />
+        <div class="max-w-7xl lg:grid lg:grid-cols-[minmax(0,1.04fr)_minmax(0,0.96fr)] lg:gap-6 lg:items-start">
+          <!-- 左栏：分组表单与吸底保存栏 -->
+          <div class="space-y-4">
+            <!-- 总开关 -->
+            <div class="flex items-center justify-between gap-3 bg-white shadow-sm border border-gray-200/80 rounded-xl p-4 sm:p-5">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <h3 class="text-base sm:text-lg font-bold text-gray-900">品牌个性化</h3>
+                  <span
+                    class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium"
+                    :class="brandingConfig.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-gray-500'"
+                  >
+                    <span
+                      class="w-1.5 h-1.5 rounded-full"
+                      :class="brandingConfig.enabled ? 'bg-emerald-500' : 'bg-gray-400'"
+                    />
+                    {{ brandingConfig.enabled ? '已开启' : '未开启' }}
+                  </span>
+                </div>
+                <p class="text-xs sm:text-sm text-gray-500 mt-1">开启后可自定义产品名称、登录页、图标与联系信息</p>
+              </div>
+              <Switch v-model="brandingConfig.enabled" :disabled="!canSave" />
             </div>
 
-            <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">默认智能助手名称</label>
-              <input
-                v-model="brandingConfig.default_agent_name"
-                type="text"
-                class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
-                placeholder="NanZi · AI"
-              />
-              <p class="text-xs text-gray-400 mt-1">影响未开启品牌个性化时或未指定时的智能助手默认名称（例如：Nexus AI）</p>
-            </div>
+            <fieldset :disabled="!brandingConfig.enabled || !canSave" class="space-y-4 disabled:opacity-60">
+              <!-- 分组 1：品牌标识 -->
+              <section class="bg-white shadow-sm border border-gray-200/80 rounded-xl p-4 sm:p-5 space-y-4">
+                <div class="flex items-center justify-between gap-2 pb-3 border-b border-gray-100">
+                  <h4 class="text-sm font-semibold text-gray-900">品牌标识</h4>
+                  <span class="text-xs text-gray-400">名称、图标与默认助手</span>
+                </div>
 
-            <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">Logo / Favicon</label>
-              <div class="flex items-center gap-4">
-                <img
-                  :src="brandingConfig.icon_url || '/favicon.svg'"
-                  alt="Logo 预览"
-                  class="w-12 h-12 rounded-lg border border-gray-200 object-cover bg-white"
-                />
-                <div class="flex-1 space-y-2">
-                  <input
-                    v-model="brandingConfig.icon_url"
-                    type="text"
-                    class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm font-mono"
-                    placeholder="/favicon.svg 或 /branding/icon.png"
-                  />
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                      <label class="block text-sm font-medium text-gray-700">产品名称</label>
+                      <button
+                        type="button"
+                        class="hidden lg:inline-flex items-center text-[11px] text-gray-400 hover:text-primary px-1.5 py-0.5 rounded-full border border-gray-200 hover:border-primary/40 transition-colors"
+                        @click="focusBrandingPreview('product_name', true)"
+                      >
+                        预览位置 ↗
+                      </button>
+                    </div>
+                    <input
+                      v-model="brandingConfig.product_name"
+                      type="text"
+                      class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
+                      placeholder="NanZi AI Agent"
+                      @focus="focusBrandingPreview('product_name')"
+                    />
+                    <p class="text-xs text-gray-400 mt-1">影响浏览器标题、左侧菜单栏名称、登录页</p>
+                  </div>
 
-                  <div class="flex items-center gap-4">
+                  <div>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                      <label class="block text-sm font-medium text-gray-700">默认智能助手名称</label>
+                      <button
+                        type="button"
+                        class="hidden lg:inline-flex items-center text-[11px] text-gray-400 hover:text-primary px-1.5 py-0.5 rounded-full border border-gray-200 hover:border-primary/40 transition-colors"
+                        @click="focusBrandingPreview('agent_name', true)"
+                      >
+                        预览位置 ↗
+                      </button>
+                    </div>
+                    <input
+                      v-model="brandingConfig.default_agent_name"
+                      type="text"
+                      class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
+                      placeholder="NanZi · AI"
+                      @focus="focusBrandingPreview('agent_name')"
+                    />
+                    <p class="text-xs text-gray-400 mt-1">未单独指定智能体时的默认对话助手名称（例如：Nexus AI）</p>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="flex items-center justify-between gap-2 mb-1.5">
+                    <label class="block text-sm font-medium text-gray-700">Logo / Favicon</label>
                     <button
                       type="button"
-                      class="text-sm text-primary hover:text-primary/80 disabled:opacity-50"
-                      :disabled="brandingIconUploading || !brandingConfig.enabled"
-                      @click="triggerBrandingIconUpload"
+                      class="hidden lg:inline-flex items-center text-[11px] text-gray-400 hover:text-primary px-1.5 py-0.5 rounded-full border border-gray-200 hover:border-primary/40 transition-colors"
+                      @click="focusBrandingPreview('logo', true)"
                     >
-                      {{ brandingIconUploading ? '上传中...' : '上传图片' }}
+                      预览位置 ↗
                     </button>
+                  </div>
+                  <div class="flex items-center gap-3.5 p-3 rounded-lg border border-gray-200/90 bg-gray-50/50">
+                    <img
+                      :src="brandingThumbSrc"
+                      alt="Logo 预览"
+                      class="w-12 h-12 rounded-lg border border-gray-200 object-cover bg-white shrink-0"
+                      @error="onBrandingThumbError"
+                    />
+                    <div class="flex-1 min-w-0 space-y-2">
+                      <div class="flex items-center flex-wrap gap-2.5">
+                        <button
+                          type="button"
+                          class="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-lg border border-primary/30 bg-blue-50/80 text-primary hover:bg-blue-100/70 disabled:opacity-50 transition-colors"
+                          :disabled="brandingIconUploading || !brandingConfig.enabled"
+                          @click="triggerBrandingIconUpload"
+                        >
+                          {{ brandingIconUploading ? '上传中...' : '上传图片' }}
+                        </button>
+                        <button
+                          v-if="isCustomBrandingIcon"
+                          type="button"
+                          class="text-xs text-gray-500 hover:text-gray-700 disabled:opacity-50"
+                          :disabled="brandingIconResetting"
+                          @click="resetBrandingIcon"
+                        >
+                          {{ brandingIconResetting ? '还原中...' : '还原默认' }}
+                        </button>
+                        <button
+                          type="button"
+                          class="ml-auto text-xs text-gray-400 hover:text-primary transition-colors"
+                          @click="brandingShowCustomIconUrl = !brandingShowCustomIconUrl"
+                        >
+                          {{ brandingShowCustomIconUrl ? '收起路径 ▴' : '自定义路径 ▾' }}
+                        </button>
+                      </div>
+                      <div v-show="brandingShowCustomIconUrl">
+                        <input
+                          v-model="brandingConfig.icon_url"
+                          type="text"
+                          class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-xs font-mono"
+                          placeholder="/favicon.svg 或 /branding/icon.png"
+                          @focus="focusBrandingPreview('logo')"
+                        />
+                      </div>
+                      <input
+                        ref="brandingIconInput"
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                        class="hidden"
+                        @change="onBrandingIconSelected"
+                      />
+                    </div>
+                  </div>
+                  <p class="text-xs text-gray-400 mt-1.5">用于登录页、侧栏左上角与浏览器标签（PNG/JPEG/WebP/SVG，最大 512KB）。iPhone 桌面图标是另一张自动生成的满版不透明图，在下方「iPhone 桌面图标」里预览与调整</p>
+                </div>
+
+                <div @click="focusBrandingPreview('ios_icon')">
+                  <BrandingAppleTouchIcon
+                    :icon-url="isCustomBrandingIcon ? brandingConfig.icon_url : ''"
+                    :ready-url="brandingConfig.apple_touch_icon_url"
+                    :enabled="brandingConfig.enabled"
+                    v-model="brandingConfig.apple_touch_icon_params"
+                    @saved="onAppleTouchIconSaved"
+                  />
+                </div>
+              </section>
+
+              <!-- 分组 2：登录页定制 -->
+              <section class="bg-white shadow-sm border border-gray-200/80 rounded-xl p-4 sm:p-5 space-y-4">
+                <div class="flex items-center justify-between gap-2 pb-3 border-b border-gray-100">
+                  <h4 class="text-sm font-semibold text-gray-900">登录页定制</h4>
+                  <span class="text-xs text-gray-400">副标题、SSO 入口与底部版权</span>
+                </div>
+
+                <div>
+                  <div class="flex items-center justify-between gap-2 mb-1">
+                    <label class="block text-sm font-medium text-gray-700">登录页副标题</label>
                     <button
-                      v-if="isCustomBrandingIcon"
                       type="button"
-                      class="text-sm text-gray-500 hover:text-gray-700 disabled:opacity-50"
-                      :disabled="brandingIconResetting"
-                      @click="resetBrandingIcon"
+                      class="hidden lg:inline-flex items-center text-[11px] text-gray-400 hover:text-primary px-1.5 py-0.5 rounded-full border border-gray-200 hover:border-primary/40 transition-colors"
+                      @click="focusBrandingPreview('subtitle', true)"
                     >
-                      {{ brandingIconResetting ? '还原中...' : '还原默认' }}
+                      预览位置 ↗
                     </button>
                   </div>
                   <input
-                    ref="brandingIconInput"
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                    class="hidden"
-                    @change="onBrandingIconSelected"
+                    v-model="brandingConfig.login_subtitle"
+                    type="text"
+                    class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
+                    placeholder="Your Intelligent Agent Platform"
+                    @focus="focusBrandingPreview('subtitle')"
                   />
                 </div>
+
+                <div class="flex items-center justify-between gap-3 py-2 border-t border-gray-100">
+                  <div class="min-w-0 cursor-pointer" @click="focusBrandingPreview('sso')">
+                    <p class="text-sm font-medium text-gray-700">隐藏登录页 SSO</p>
+                    <p class="text-xs text-gray-400">开启后登录页不再显示 SSO 登录 Tab</p>
+                  </div>
+                  <Switch v-model="brandingConfig.hide_login_sso" class="shrink-0" @update:model-value="focusBrandingPreview('sso')" />
+                </div>
+
+                <div class="pt-2 border-t border-gray-100">
+                  <div class="flex items-center justify-between gap-2 mb-1">
+                    <label class="block text-sm font-medium text-gray-700">版权信息</label>
+                    <button
+                      type="button"
+                      class="hidden lg:inline-flex items-center text-[11px] text-gray-400 hover:text-primary px-1.5 py-0.5 rounded-full border border-gray-200 hover:border-primary/40 transition-colors"
+                      @click="focusBrandingPreview('copyright', true)"
+                    >
+                      预览位置 ↗
+                    </button>
+                  </div>
+                  <textarea
+                    v-model="brandingConfig.copyright_text"
+                    rows="2"
+                    class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
+                    placeholder="© 2026 公司名称 · All Rights Reserved"
+                    @focus="focusBrandingPreview('copyright')"
+                  />
+                  <p class="text-xs text-gray-400 mt-1">启用品牌个性化后，显示在登录页底部（小字展示，支持换行）</p>
+                </div>
+              </section>
+
+              <!-- 分组 3：关于与联系信息 -->
+              <section class="bg-white shadow-sm border border-gray-200/80 rounded-xl p-4 sm:p-5 space-y-4">
+                <div class="flex items-center justify-between gap-2 pb-3 border-b border-gray-100">
+                  <h4 class="text-sm font-semibold text-gray-900">关于与联系信息</h4>
+                  <span class="text-xs text-gray-400">账户菜单「关于」与个人中心展示</span>
+                </div>
+
+                <div class="flex items-center justify-between gap-3 py-2 border-t border-gray-100">
+                  <div class="min-w-0 cursor-pointer" @click="focusBrandingPreview('version_link')">
+                    <p class="text-sm font-medium text-gray-700">隐藏版本号外链</p>
+                    <p class="text-xs text-gray-400">开启后账户菜单「关于」里不再显示仓库外链、版本检测与更新日志入口</p>
+                  </div>
+                  <Switch v-model="brandingConfig.hide_version_link" class="shrink-0" @update:model-value="focusBrandingPreview('version_link')" />
+                </div>
+
+                <div class="pt-2 border-t border-gray-100">
+                  <div class="flex items-center justify-between gap-2 mb-1">
+                    <label class="block text-sm font-medium text-gray-700">联系信息（Markdown）</label>
+                    <button
+                      type="button"
+                      class="hidden lg:inline-flex items-center text-[11px] text-gray-400 hover:text-primary px-1.5 py-0.5 rounded-full border border-gray-200 hover:border-primary/40 transition-colors"
+                      @click="focusBrandingPreview('contact_md', true)"
+                    >
+                      实时渲染预览 ↗
+                    </button>
+                  </div>
+                  <textarea
+                    v-model="brandingConfig.contact_markdown"
+                    rows="6"
+                    class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm font-mono"
+                    placeholder="支持 Markdown，将在「个人中心 → 我的权限 → 关于」中展示"
+                    @focus="focusBrandingPreview('contact_md')"
+                  />
+                </div>
+              </section>
+            </fieldset>
+
+            <!-- 吸底保存栏 -->
+            <div class="sticky bottom-0 z-10 bg-white/95 backdrop-blur border border-gray-200/90 rounded-xl shadow-md px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div class="flex items-center gap-2 text-xs sm:text-sm" :class="brandingDirtyCount > 0 ? 'text-amber-700 font-medium' : 'text-gray-500'">
+                <span
+                  class="w-2 h-2 rounded-full shrink-0"
+                  :class="brandingDirtyCount > 0 ? 'bg-amber-500 ring-4 ring-amber-500/20' : 'bg-gray-300'"
+                />
+                <span>{{ brandingDirtyCount > 0 ? `有 ${brandingDirtyCount} 项未保存的更改` : '当前配置已保存' }}</span>
               </div>
-              <p class="text-xs text-gray-400 mt-1">用于登录页、侧栏左上角与浏览器标签（PNG/JPEG/WebP/SVG，最大 512KB）。iPhone 桌面图标是另一张自动生成的满版不透明图，在下方「iPhone 桌面图标」里预览与调整</p>
-            </div>
-
-            <BrandingAppleTouchIcon
-              :icon-url="isCustomBrandingIcon ? brandingConfig.icon_url : ''"
-              :ready-url="brandingConfig.apple_touch_icon_url"
-              :enabled="brandingConfig.enabled"
-              v-model="brandingConfig.apple_touch_icon_params"
-              @saved="onAppleTouchIconSaved"
-            />
-
-            <div class="flex items-center justify-between gap-3 py-2 border-t border-gray-100">
-              <div class="min-w-0">
-                <p class="text-sm font-medium text-gray-700">隐藏登录页 SSO</p>
-                <p class="text-xs text-gray-400">开启后登录页不再显示 SSO 登录 Tab</p>
+              <div class="flex items-center gap-2 w-full sm:w-auto">
+                <button
+                  v-if="brandingDirtyCount > 0"
+                  type="button"
+                  :disabled="brandingSaving"
+                  class="px-3.5 py-2 text-sm font-medium rounded-lg border border-gray-300 text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-50 shrink-0"
+                  @click="discardBrandingChanges"
+                >
+                  放弃更改
+                </button>
+                <button
+                  type="button"
+                  :disabled="brandingSaving || !canSave"
+                  class="inline-flex w-full sm:w-auto items-center justify-center px-6 py-2.5 sm:py-2 text-sm font-medium rounded-lg sm:rounded-md text-white bg-primary hover:bg-primary/90 disabled:opacity-50"
+                  @click="saveBrandingConfig"
+                >
+                  {{ brandingSaving ? '保存中...' : '保存品牌配置' }}
+                </button>
               </div>
-              <Switch v-model="brandingConfig.hide_login_sso" class="shrink-0" />
             </div>
-
-            <div class="flex items-center justify-between gap-3 py-2 border-t border-gray-100">
-              <div class="min-w-0">
-                <p class="text-sm font-medium text-gray-700">隐藏版本号外链</p>
-                <p class="text-xs text-gray-400">开启后账户菜单「关于」里不再显示仓库外链、版本检测与更新日志入口</p>
-              </div>
-              <Switch v-model="brandingConfig.hide_version_link" class="shrink-0" />
-            </div>
-
-            <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">联系信息（Markdown）</label>
-              <textarea
-                v-model="brandingConfig.contact_markdown"
-                rows="8"
-                class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm font-mono"
-                placeholder="支持 Markdown，将在「个人中心 → 我的权限 → 关于」中展示"
-              />
-            </div>
-
-            <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">版权信息</label>
-              <input
-                v-model="brandingConfig.copyright_text"
-                type="text"
-                class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
-                placeholder="© 2026 公司名称 · All Rights Reserved"
-              />
-              <p class="text-xs text-gray-400 mt-1">启用品牌个性化后，显示在登录页底部（小字展示，支持换行）</p>
-            </div>
-          </fieldset>
-
-          <div class="flex justify-end">
-            <button
-              type="button"
-              :disabled="brandingSaving || !canSave"
-              class="inline-flex w-full sm:w-auto items-center justify-center px-6 py-2.5 sm:py-2 text-sm font-medium rounded-lg sm:rounded-md text-white bg-primary hover:bg-primary/90 disabled:opacity-50"
-              @click="saveBrandingConfig"
-            >
-              {{ brandingSaving ? '保存中...' : '保存品牌配置' }}
-            </button>
           </div>
+
+          <!-- 右栏：桌面端实时预览（移动端空间有限，自动隐藏） -->
+          <aside class="hidden lg:block lg:sticky lg:top-1 lg:max-h-[calc(100vh-11rem)] lg:overflow-y-auto custom-scrollbar pb-1">
+            <BrandingLivePreview
+              :config="brandingConfig"
+              :active-field="brandingPreviewField"
+              :focus-seq="brandingPreviewSeq"
+              :force-switch="brandingPreviewForceSwitch"
+            />
+          </aside>
         </div>
       </div>
 
