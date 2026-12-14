@@ -13,7 +13,10 @@ import {
   filterDiscoveredModels,
   formatThinkingSummary,
   getModelSystemRoleBadges,
+  inferModelType,
   modelRoleBadgeClass,
+  shouldAutoFillModelType,
+  type ModelTypeGuess,
   type SystemDefaultModelNames,
 } from '../../utils/modelRegistryHelpers'
 import {
@@ -58,6 +61,8 @@ const setModelViewMode = (mode: 'table' | 'card') => {
 }
 const testingModelId = ref<string | null>(null)
 const testingFormModel = ref(false)
+// 用户是否在本弹窗里手动改过「模型类型」：改过则不再被推断结果覆盖
+const typeTouched = ref(false)
 const showModelModal = ref(false)
 const isEditingModel = ref(false)
 const showDeleteConfirm = ref(false)
@@ -580,9 +585,43 @@ const selectDiscoveredModel = (option: AIModelOption) => {
     if (!String(modelForm.value.name || '').trim()) {
         modelForm.value.name = option.name || option.model_id
     }
+    // 按模型名推断后只对「不填就用不了」的类型（向量 / 语音）自动填；
+    // 多模态与 LLM 常被直接当对话模型用，只标徽章不擅自改类型。
+    const guess = inferModelType(option.model_id)
+    if (shouldAutoFillModelType(guess) && !typeTouched.value) {
+        modelForm.value.type = guess.type
+    }
     discoveredModelQuery.value = ''
     showModelPicker.value = false
 }
+
+/** 类型 → 角色角标色板；与 `modelRoleBadgeClass()` 的 tone 取值一一对应。 */
+const DISCOVERED_TYPE_TONE: Record<ModelTypeGuess, 'primary' | 'violet' | 'emerald' | 'cyan'> = {
+    llm: 'primary',
+    multimodal: 'violet',
+    embedding: 'emerald',
+    stt: 'cyan',
+}
+
+/**
+ * 发现列表的视图模型：每行只推断一次，模板直接取用。
+ *
+ * 直接在模板里调函数会让每行渲染触发 3 次正则（label / tone / title 各一次），
+ * 30+ 模型时是无谓重复。
+ */
+const discoveredModelOptions = computed(() =>
+    filteredDiscoveredModels.value.map((option) => {
+        const guess = inferModelType(option.model_id)
+        return {
+            ...option,
+            typeLabel: formatModelTypeLabel(guess.type),
+            typeTone: DISCOVERED_TYPE_TONE[guess.type],
+            typeTitle: guess.matched
+                ? `按模型名推断：${guess.reason}（可手动修改）`
+                : '未命中推断规则，按默认 LLM 处理',
+        }
+    }),
+)
 
 const testModel = async (model: AIModel) => {
     testingModelId.value = model.id
@@ -706,6 +745,7 @@ const openModelModal = (model?: AIModel, isClone = false) => {
     testedInCurrentEdit.value = false
     discoveredModels.value = []
     clearDiagnostics()
+    typeTouched.value = false
     if (model) {
         if (isClone) {
             isEditingModel.value = false
@@ -1771,20 +1811,25 @@ onBeforeUnmount(() => {
                                        placeholder="按名称或 ID 过滤供应商模型…"
                                        class="min-w-0 flex-1 rounded border border-gray-200 bg-white px-2 py-1 text-xs text-gray-700 outline-none focus:border-primary"
                                    />
-                                   <span class="shrink-0 text-[11px] tabular-nums text-gray-400">{{ filteredDiscoveredModels.length }}/{{ discoveredModels.length }}</span>
+                                   <span class="shrink-0 text-[11px] tabular-nums text-gray-400">{{ discoveredModelOptions.length }}/{{ discoveredModels.length }}</span>
                                    <button type="button" class="model-picker-close" aria-label="关闭模型列表" title="关闭" @click.stop="showModelPicker = false">×</button>
                                </div>
-                               <template v-if="filteredDiscoveredModels.length">
-                                   <button v-for="option in filteredDiscoveredModels" :key="option.model_id" type="button" class="model-picker-item" @click="selectDiscoveredModel(option)">
-                                       <span class="min-w-0 flex-1 text-left">
-                                           <span class="block truncate font-medium text-gray-800">{{ option.name }}</span>
-                                           <span class="block truncate text-xs font-mono text-gray-500">{{ option.model_id }}</span>
-                                       </span>
-                                       <span
-                                           v-if="existingModelIdSet.has(option.model_id)"
-                                           class="shrink-0 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700"
-                                       >已存在</span>
-                                   </button>
+                               <template v-if="discoveredModelOptions.length">
+                                      <button v-for="option in discoveredModelOptions" :key="option.model_id" type="button" class="model-picker-item" @click="selectDiscoveredModel(option)">
+                                          <span class="min-w-0 flex-1 text-left">
+                                              <span class="block truncate font-medium text-gray-800">{{ option.name }}</span>
+                                              <span class="block truncate text-xs font-mono text-gray-500">{{ option.model_id }}</span>
+                                          </span>
+                                          <span
+                                              class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium leading-none"
+                                              :class="modelRoleBadgeClass(option.typeTone)"
+                                              :title="option.typeTitle"
+                                          >{{ option.typeLabel }}</span>
+                                          <span
+                                              v-if="existingModelIdSet.has(option.model_id)"
+                                              class="shrink-0 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700"
+                                          >已存在</span>
+                                      </button>
                                </template>
                                <div v-else class="px-3 py-5 text-center text-xs text-gray-400">未找到匹配的候选模型</div>
                            </div>
@@ -1800,7 +1845,7 @@ onBeforeUnmount(() => {
                     </div>
                     <div>
                        <label class="block text-sm font-medium text-gray-700">模型类型</label>
-                       <select v-model="modelForm.type" class="model-form-control mt-1">
+                       <select v-model="modelForm.type" class="model-form-control mt-1" @change="typeTouched = true">
                            <option value="llm">LLM (文本生成)</option>
                            <option value="embedding">Embedding (向量)</option>
                            <option value="multimodal">Multimodal (多模态)</option>

@@ -3,6 +3,7 @@
  * - 思考能力摘要胶囊文案
  * - 系统默认角色角标（默认对话 / 识图兜底 / 全局向量）
  * - 供应商模型发现列表实时搜索过滤
+ * - 按模型名推断类型（发现列表的类型徽章 + 选中后自动填类型）
  */
 
 export interface ModelThinkingLike {
@@ -10,6 +11,80 @@ export interface ModelThinkingLike {
   thinking_enable?: boolean | null
   thinking_only?: boolean | null
   reasoning_effort?: string | null
+}
+
+/** 平台支持的模型类型（与后端 `ModelType` 字面量、模型管理下拉保持一致）。 */
+export type ModelTypeGuess = 'llm' | 'multimodal' | 'embedding' | 'stt'
+
+/** 一次类型推断的结果；`matched` 为 false 表示未命中规则、走了 LLM 兜底。 */
+export interface ModelTypeInference {
+  type: ModelTypeGuess
+  matched: boolean
+  /** 面向界面的命中说明，直接可读（未命中时为兜底说明）。 */
+  reason: string
+}
+
+/**
+ * 按模型名推断类型。**顺序即优先级**，先命中先返回。
+ *
+ * 为什么只能推断：上游 `/v1/models` 标准字段只有 `id / object / created / owned_by`，
+ * 没有类型；部分网关多给 `supported_endpoint_types`，但实测不可靠——yovole 上 30 个
+ * 模型全是 `["openai"]`（连 `bge-m3`、`qwen3-asr-1.7b` 也是），evs 上 `bge-m3` 标了
+ * `embeddings` 而 `Qwen3-Embedding-8B` 没标。所以只能按名字猜，允许误判：
+ * 徽章只做提示，用户仍可在「模型类型」里改；未命中不自动填（避免把用户的选择改错）。
+ */
+export const MODEL_TYPE_RULES: ReadonlyArray<{
+  type: Exclude<ModelTypeGuess, 'llm'>
+  reason: string
+  pattern: RegExp
+}> = [
+  {
+    type: 'stt',
+    reason: 'asr / whisper / sensevoice 等关键词',
+    pattern: /whisper|(^|[-_/])asr([-_/]|$)|sensevoice|paraformer|transcrib|speech-to-text/i,
+  },
+  {
+    type: 'embedding',
+    reason: 'bge / embedding / e5 / gte / m3e 等关键词',
+    pattern: /(^|[-_/])bge|embedding|(^|[-_/])e5([-_]|$)|(^|[-_/])gte([-_]|$)|m3e|jina-embed/i,
+  },
+  {
+    type: 'multimodal',
+    reason: '-vl / vision / omni / gpt-4o / gemini 等关键词',
+    // vision / omni 必须带边界：裸子串会把 supervision-1、visionary-x、omniscient-7b
+    // 这类名字误判成多模态，而这些多半是普通文本模型或工具库。
+    pattern: /(^|[-_])vl([-_]|$)|(^|[-_/])vision([-_/]|$)|(^|[-_/])omni([-_/]|$)|llava|internvl|gpt-4o|gpt-4\.1|gemini|claude-3/i,
+  },
+]
+
+/** 按模型名推断类型；未命中规则时兜底 LLM 且 `matched` 为 false。 */
+export function inferModelType(modelId: string | null | undefined): ModelTypeInference {
+  const name = String(modelId || '').trim()
+  if (name) {
+    for (const rule of MODEL_TYPE_RULES) {
+      if (rule.pattern.test(name)) {
+        return { type: rule.type, matched: true, reason: rule.reason }
+      }
+    }
+  }
+  return { type: 'llm', matched: false, reason: '未命中任何规则 → 兜底 LLM' }
+}
+
+/**
+ * 允许「选中即自动改写模型类型」的类型：只有不填就根本用不起来的两种。
+ *
+ * 多模态刻意排除在外——`gpt-4o` / `claude-3` / `gemini` 这类模型在平台里常被直接当
+ * 主对话模型用（`llm_model_name` 的候选本来就放行多模态），自动把它改成「多模态」
+ * 会让「我只是想选个对话模型」的人莫名其妙；这类只标徽章提示，类型仍由用户决定。
+ */
+export const MODEL_TYPE_AUTO_FILL: ReadonlySet<ModelTypeGuess> = new Set<ModelTypeGuess>([
+  'embedding',
+  'stt',
+])
+
+/** 这次推断是否应该顺手把「模型类型」填好（命中规则 + 该类型适合自动填）。 */
+export function shouldAutoFillModelType(inference: ModelTypeInference): boolean {
+  return inference.matched && MODEL_TYPE_AUTO_FILL.has(inference.type)
 }
 
 const EFFORT_SHORT_LABEL: Record<string, string> = {
