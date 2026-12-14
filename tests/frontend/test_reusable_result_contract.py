@@ -299,3 +299,26 @@ def test_embed_chat_keeps_reused_notice_when_followup_result_is_saved():
     assert "data.status === \"saved\"" in source
     assert "msg.reusableResultStatus?.status === \"reused\"" in source
     assert "return true;" in source
+
+
+def test_new_empty_conversation_skips_reusable_and_artifact_queries_and_passes_instance_id():
+    """新建空会话时可复用结果与产物数量必然为 0，必须跳过无效查询，避免与活跃会话登记竞态报 404。"""
+    embed_source = EMBED.read_text(encoding="utf-8")
+    drawer_source = DRAWER.read_text(encoding="utf-8")
+    list_source = LIST.read_text(encoding="utf-8")
+
+    assert "const knownEmptyConversationIds = reactive(new Set<string>());" in embed_source
+    assert "const isKnownEmptyConversation =" in embed_source
+    assert "if (!cid || isKnownEmptyConversation(cid))" in embed_source
+    # generateNewConversation 必须先标空会话再赋值 conversationId，确保 watch 命中跳过
+    gen_block = embed_source[embed_source.index("const generateNewConversation ="):]
+    gen_block = gen_block[: gen_block.index("loadResourceScope();")]
+    assert gen_block.index("markKnownEmptyConversation(nextCid);") < gen_block.index("conversationId.value = nextCid;")
+    # 抽屉与列表必须透传 instanceId 与 skipFetch，防多实例漏传或空会话抽屉 404，并防旧响应覆盖新空态
+    assert ':instance-id="config.instanceId || null"' in embed_source
+    assert ':skip-reusable-fetch="isKnownEmptyConversation(conversationId)"' in embed_source
+    assert ':instance-id="props.instanceId"' in drawer_source
+    assert ':skip-fetch="props.skipReusableFetch"' in drawer_source
+    assert "if (!props.conversationId || props.skipFetch)" in list_source
+    assert "if (seq !== loadSeq) return" in list_source
+    assert "artifactApi.reusableResults(props.conversationId, props.instanceId)" in list_source

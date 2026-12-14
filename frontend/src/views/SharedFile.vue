@@ -110,7 +110,7 @@
             <button
               v-if="allowDownload"
               type="button"
-              class="flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1.5 text-[11.5px] font-bold text-white"
+              class="inline-flex h-7 items-center justify-center gap-1 rounded-lg bg-primary px-2.5 text-[11.5px] font-bold leading-none text-white"
               @click="startDownload"
             >
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
@@ -120,12 +120,12 @@
             </button>
             <span
               v-else
-              class="shrink-0 rounded-lg border border-gray-200 px-2 py-1 text-[10.5px] font-bold text-gray-400"
+              class="inline-flex h-7 shrink-0 items-center justify-center rounded-lg border border-gray-200 px-2.5 text-[11px] font-bold leading-none text-gray-400"
               title="分享人未开放下载，仅可在页面内查看"
             >仅预览</span>
             <button
               type="button"
-              class="share-tool"
+              class="share-tool share-tool-icon"
               title="收起顶部栏，沉浸查看"
               aria-label="收起顶部栏"
               @click="toggleHeaderFold"
@@ -136,24 +136,28 @@
             </button>
             <button
               type="button"
-              class="share-tool"
+              class="share-tool share-tool-icon"
               title="隐藏全部工具栏，只看内容（右下角可再唤出）"
               aria-label="隐藏全部工具栏"
               @click.stop="hideAllChrome"
             >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
                 <path d="M6 6l12 12M18 6L6 18" />
               </svg>
             </button>
             <div class="relative" data-share-menu>
               <button
                 type="button"
-                class="share-tool"
+                class="share-tool share-tool-icon"
                 aria-label="更多操作"
                 aria-haspopup="menu"
                 @click.stop="menuOpen = !menuOpen"
               >
-                ⋮
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <circle cx="12" cy="5.5" r="1.6" />
+                  <circle cx="12" cy="12" r="1.6" />
+                  <circle cx="12" cy="18.5" r="1.6" />
+                </svg>
               </button>
               <div
                 v-if="menuOpen"
@@ -277,14 +281,14 @@
           <button
             v-if="allowDownload"
             type="button"
-            class="flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1.5 text-[11.5px] font-bold text-white"
+            class="inline-flex h-7 items-center justify-center gap-1 rounded-lg bg-primary px-2.5 text-[11.5px] font-bold leading-none text-white"
             @click="startDownload"
           >
             下载
           </button>
           <button
             type="button"
-            class="share-tool"
+            class="share-tool share-tool-icon"
             title="展开顶部栏"
             aria-label="展开顶部栏"
             @click="toggleHeaderFold"
@@ -417,34 +421,6 @@
           </div>
         </template>
       </div>
-
-      <div
-        v-if="!hideFooterBar"
-        class="flex shrink-0 items-center gap-2 border-t border-gray-200 bg-white px-4 py-2 text-[10.5px] text-gray-400"
-      >
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <rect x="4.5" y="10" width="15" height="10.5" rx="2.5" /><path d="M8.5 10V7a3.5 3.5 0 017 0v3" />
-        </svg>
-        <span>
-          <template v-if="isLiveContent">内容跟随源文件更新</template>
-          <template v-else>只读快照 · 冻结于 {{ shareCreatedAtLabel }}</template>
-          <template v-if="showExpiryChip && meta?.expires_at"> · 本链接将于 {{ expiryAbsoluteLabel }} 失效</template>
-        </span>
-        <span class="ml-auto flex items-center gap-1.5">
-          <button type="button" class="share-tool" @click="copyLink">{{ copied === 'link' ? '已复制' : '复制链接' }}</button>
-          <button
-            type="button"
-            class="rounded-[6px] p-0.5 text-gray-300 transition-colors hover:bg-gray-100 hover:text-gray-600"
-            title="隐藏页脚（右下角可再唤出）"
-            aria-label="隐藏页脚"
-            @click.stop="hideFooterBar = true"
-          >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6">
-              <path d="M6 6l12 12M18 6L6 18" />
-            </svg>
-          </button>
-        </span>
-      </div>
     </div>
 
     <!-- 不可预览：只给下载 -->
@@ -508,43 +484,13 @@
           <p v-if="downloadHint" class="mt-2 text-center text-[11px] font-semibold text-amber-600">{{ downloadHint }}</p>
         </div>
       </div>
-
-      <div
-        v-if="!hideFooterBar"
-        class="flex shrink-0 items-center gap-2 border-t border-gray-200 bg-white px-4 py-2 text-[10.5px] text-gray-400"
-      >
-        <span>
-          <template v-if="isLiveContent">内容跟随源文件更新</template>
-          <template v-else>只读快照 · 冻结于 {{ shareCreatedAtLabel }}</template>
-        </span>
-        <span class="ml-auto flex items-center gap-1.5">
-          <button type="button" class="share-tool" @click="copyLink">{{ copied === 'link' ? '已复制' : '复制链接' }}</button>
-          <button
-            type="button"
-            class="rounded-[6px] p-0.5 text-gray-300 transition-colors hover:bg-gray-100 hover:text-gray-600"
-            title="隐藏页脚（右下角可再唤出）"
-            aria-label="隐藏页脚"
-            @click.stop="hideFooterBar = true"
-          >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6">
-              <path d="M6 6l12 12M18 6L6 18" />
-            </svg>
-          </button>
-        </span>
-      </div>
     </div>
 
-    <!-- 唤回手柄：任何一个浮层被叉掉后出现。
-         位置要避开页脚——它原本贴在 `bottom-3`，正好压在页脚右侧那颗「复制链接」上，
-         两边都点不到（页脚不是定位元素，被 fixed 的手柄盖住了）。页脚还在时抬到
-         `bottom-14`，页脚自己被叉掉后才回到最底部（那时下面已经没东西可挡）。
-         不透明度压到 20%：纯净视图下它不该再抢注意力；鼠标移过去或键盘聚焦时恢复 100%，
-         所以「找得回」靠的是 hover/focus，而不是常驻可见。 -->
+    <!-- 唤回手柄：任何一个浮层被叉掉后出现，贴右下角不遮挡正文，hover/focus 时恢复不透明。 -->
     <button
       v-if="chromeAnyHidden"
       type="button"
-      class="fixed right-3 z-40 flex items-center gap-1 rounded-full border border-black/10 bg-white/90 px-2.5 py-1 text-[10.5px] font-bold text-gray-600 opacity-20 shadow-md backdrop-blur transition-opacity hover:opacity-100 focus-visible:opacity-100 print:hidden"
-      :class="hideFooterBar ? 'bottom-3' : 'bottom-14'"
+      class="fixed bottom-3 right-3 z-40 flex items-center gap-1 rounded-full border border-black/10 bg-white/90 px-2.5 py-1 text-[10.5px] font-bold text-gray-600 opacity-20 shadow-md backdrop-blur transition-opacity hover:opacity-100 focus-visible:opacity-100 print:hidden"
       title="显示被隐藏的工具栏"
       aria-label="显示被隐藏的工具栏"
       @click="restoreChrome"
@@ -667,25 +613,22 @@ const headerIdle = ref(false)
  */
 const hideFileChip = ref(false)
 const hideActionChip = ref(false)
-const hideFooterBar = ref(false)
 const chromePrefKey = computed(() => `file_share_chrome:${shareId.value}`)
 /** 有任一浮层被隐藏 → 显示唤回手柄（保证永远回得来） */
 const chromeAnyHidden = computed(
-  () => hideFileChip.value || hideActionChip.value || hideFooterBar.value,
+  () => hideFileChip.value || hideActionChip.value,
 )
 
 /** 读本分享的浮层偏好；存储不可用（隐私模式 / iframe 禁用 storage）时按「全显示」走。 */
 function readChromePref(): void {
   hideFileChip.value = false
   hideActionChip.value = false
-  hideFooterBar.value = false
   try {
     const raw = window.localStorage.getItem(chromePrefKey.value)
     if (!raw) return
     const parsed = JSON.parse(raw) as Record<string, unknown>
     hideFileChip.value = parsed.file === true
     hideActionChip.value = parsed.action === true
-    hideFooterBar.value = parsed.footer === true
   } catch {
     /* 读不到就当没设置过 */
   }
@@ -698,7 +641,6 @@ function persistChromePref(): void {
       JSON.stringify({
         file: hideFileChip.value,
         action: hideActionChip.value,
-        footer: hideFooterBar.value,
       }),
     )
   } catch {
@@ -723,7 +665,6 @@ function hideAllChrome(): void {
 function restoreChrome(): void {
   hideFileChip.value = false
   hideActionChip.value = false
-  hideFooterBar.value = false
 }
 
 /** 读访客本地的「顶栏是否收起」偏好；隐私模式读不到存储时按展开走。 */
@@ -796,18 +737,22 @@ const previewNotice = computed(() => {
 })
 
 /**
- * HTML 走「站点入口」：`/site/` 是目录形状的地址，`./css/style.css` 才会被解析成
- * `/site/css/style.css`；`/raw` 没有层级，相对引用一律 404（分享页样式全丢的根因）。
- *
- * 设了访问密码的分享**仍用 `/raw`**：令牌只能走 query，而 iframe 内的相对引用会丢掉
- * query —— 入口打得开、资源却全 401，比只显示入口文件更迷惑。
+ * HTML 走「站点入口」：
+ * - 公开分享：`/site/`
+ * - 加密分享：解锁后（或分享人本人自动拿到 `meta.site_token`）走 `/site-t/{token}/`，
+ *   把短期令牌放进路径段，iframe 内的相对引用 `./css/`、`./js/` 自动保留令牌不会 401。
+ * - 位于工作区根目录的 HTML：后端出于安全边界返回 `site_preview_enabled: false`，
+ *   前端回退 `/raw` 单文件沙箱预览。
  */
-const usesSitePreview = computed(
-  () => kind.value === 'html' && meta.value?.access_mode !== 'secret',
-)
+const effectiveSiteToken = computed(() => accessToken.value || meta.value?.site_token || '')
+const usesSitePreview = computed(() => {
+  if (kind.value !== 'html' || meta.value?.site_preview_enabled === false) return false
+  if (meta.value?.access_mode === 'secret') return Boolean(effectiveSiteToken.value)
+  return true
+})
 const rawUrl = computed(() =>
   usesSitePreview.value
-    ? sharedFileSiteUrl(shareId.value, accessToken.value || undefined)
+    ? sharedFileSiteUrl(shareId.value, effectiveSiteToken.value || undefined)
     : sharedFileRawUrl(shareId.value, accessToken.value || undefined),
 )
 
@@ -1236,7 +1181,7 @@ watch(
   { immediate: true },
 )
 
-watch([hideFileChip, hideActionChip, hideFooterBar], () => {
+watch([hideFileChip, hideActionChip], () => {
   persistChromePref()
   // 隐藏后要重新排一次闲置淡出：否则下一个胶囊仍按隐藏前的计时器状态显示
   armHeaderIdleGuard()
@@ -1321,14 +1266,24 @@ onBeforeUnmount(() => {
 }
 
 .share-tool {
-  padding: 2.5px 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
   border: 1px solid #e5e9f0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: #fff;
   color: #6b7280;
-  font-size: 10.5px;
-  font-weight: 700;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
   cursor: pointer;
+}
+.share-tool-icon {
+  width: 28px;
+  padding: 0;
 }
 .share-tool:hover {
   border-color: #1677ff;

@@ -65,6 +65,9 @@ def test_whitelisted_site_assets_are_served(tmp_path, rel):
         ".secret.css",  # 点文件 + 资源扩展名
         "README.md",  # 不在静态资源白名单
         "archive.zip",
+        "export.csv",  # 数据/日志类扩展名不走 /site/ 公开
+        "notes.txt",
+        "config.xml",
         "css",  # 目录不是资源
         "css/\x00.css",  # 控制字符
         ".trash/x.css",
@@ -250,5 +253,109 @@ async def test_conflicting_share_blocks_sibling_asset():
     assert not await svc._has_conflicting_share(
         _FakeDb([]), row=row, rel_path="demo/css/s.css"
     )
+
+
+def test_is_site_share_eligible_blocks_workspace_root_and_non_html():
+    """仅非工作区根目录的 HTML（公开与加密均支持）允许开启整站资源。"""
+    assert svc.is_site_share_eligible("demo/index.html", preview_kind="html", access_mode="public")
+    assert svc.is_site_share_eligible("a/b/index.html", preview_kind="html", access_mode="public")
+    assert svc.is_site_share_eligible("demo/index.html", preview_kind="html", access_mode="secret")
+    # 工作区根目录 HTML 与越界 `..` 路径必须拒绝
+    assert not svc.is_site_share_eligible("index.html", preview_kind="html", access_mode="public")
+    assert not svc.is_site_share_eligible("index.html", preview_kind="html", access_mode="secret")
+    assert not svc.is_site_share_eligible("./index.html", preview_kind="html", access_mode="public")
+    assert not svc.is_site_share_eligible("/index.html", preview_kind="html", access_mode="public")
+    assert not svc.is_site_share_eligible("../index.html", preview_kind="html", access_mode="public")
+    assert not svc.is_site_share_eligible("a/../../index.html", preview_kind="html", access_mode="public")
+    # 非 HTML 一律拒绝
+    assert not svc.is_site_share_eligible("demo/report.pdf", preview_kind="pdf", access_mode="public")
+
+
+@pytest.mark.asyncio
+async def test_backslash_cannot_bypass_conflicting_share_check(tmp_path, monkeypatch):
+    """请求 `sub\\secret.html` 必须与数据库里 `demo/sub/secret.html` 命中冲突检查。"""
+    site = _make_site(tmp_path)
+    (site / "sub").mkdir()
+    (site / "sub" / "secret.html").write_text("<html>secret</html>", encoding="utf-8")
+
+    async def fake_root(**_kwargs):
+        return str(tmp_path / "ws")
+
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.resolve_workspace_root", fake_root
+    )
+    entry_row = _row(content_mode="live")
+    secret_row = _row(
+        id=2,
+        share_id="sid-secret",
+        rel_path="demo/sub/secret.html",
+        access_mode="secret",
+    )
+    monkeypatch.setattr(svc, "_authorize", lambda *a, **kw: _async_return(entry_row))
+
+    with pytest.raises(svc.FileShareSiteError):
+        await svc.resolve_site_asset(
+            _FakeDb([secret_row]),
+            share_id="sid-1",
+            rel_path="sub\\secret.html",
+            token=None,
+            viewer_user_id=None,
+            count=False,
+        )
+
+
+@pytest.mark.asyncio
+async def test_snapshot_site_invalidates_subassets_when_entry_changes_and_caches_hash(
+    tmp_path, monkeypatch
+):
+    """快照入口被改写后子资源通道必须一并失效；入口未变时多资源请求只做一次哈希。"""
+    site = _make_site(tmp_path)
+    target = site / "index.html"
+    orig_hash = svc.compute_sha256(str(target))
+    svc._SNAPSHOT_FINGERPRINT_CACHE.clear()
+
+    async def fake_root(**_kwargs):
+        return str(tmp_path / "ws")
+
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.resolve_workspace_root", fake_root
+    )
+    real_hash = svc.compute_sha256
+    hash_calls: list[str] = []
+
+    def counting_hash(path: str) -> str:
+        hash_calls.append(path)
+        return real_hash(path)
+
+    monkeypatch.setattr(svc, "compute_sha256", counting_hash)
+    entry_row = _row(
+        file_size=target.stat().st_size,
+        content_sha256=orig_hash,
+        content_mode="snapshot",
+    )
+    monkeypatch.setattr(svc, "_authorize", lambda *a, **kw: _async_return(entry_row))
+
+    # 连续访问入口 + 两个子资源：入口未变，命中轻量缓存，仅哈希 1 次
+    await svc.resolve_site_asset(
+        _FakeDb([]), share_id="sid-1", rel_path="", token=None, viewer_user_id=None
+    )
+    await svc.resolve_site_asset(
+        _FakeDb([]), share_id="sid-1", rel_path="css/style.css", token=None, viewer_user_id=None
+    )
+    await svc.resolve_site_asset(
+        _FakeDb([]), share_id="sid-1", rel_path="js/app.js", token=None, viewer_user_id=None
+    )
+    assert len(hash_calls) == 1
+
+    # 改写入口文件（破坏快照）：再请求子资源必须立刻失效，不能绕过
+    target.write_text("<!doctype html><title>MODIFIED</title>", encoding="utf-8")
+    with pytest.raises(svc.FileShareTargetError):
+        await svc.resolve_site_asset(
+            _FakeDb([]), share_id="sid-1", rel_path="css/style.css", token=None, viewer_user_id=None
+        )
+
+
+async def _async_return(value):
+    return value
 
 

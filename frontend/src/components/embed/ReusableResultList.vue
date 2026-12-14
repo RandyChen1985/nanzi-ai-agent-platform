@@ -7,12 +7,16 @@ import {
 
 const props = withDefaults(defineProps<{
   conversationId: string
+  instanceId?: string | null
+  skipFetch?: boolean
   traceId?: string | null
   scope?: 'conversation' | 'message'
   selectedResultId?: string | null
   focusedResultId?: string | null
   reusedResultId?: string | null
 }>(), {
+  instanceId: null,
+  skipFetch: false,
   traceId: null,
   scope: 'conversation',
   selectedResultId: null,
@@ -83,23 +87,33 @@ const resultTypeLabel = (type: string) => {
   return labels[type] || type || '通用'
 }
 
+let loadSeq = 0
+
 const load = async () => {
-  if (!props.conversationId) {
+  const seq = ++loadSeq
+  if (!props.conversationId || props.skipFetch) {
     items.value = []
+    error.value = ''
+    loading.value = false
     return
   }
   loading.value = true
   error.value = ''
   try {
-    const response = await artifactApi.reusableResults(props.conversationId)
+    const response = await artifactApi.reusableResults(props.conversationId, props.instanceId)
+    if (seq !== loadSeq) return
     items.value = response.data?.data?.items || []
     await nextTick()
+    if (seq !== loadSeq) return
     focusSelectedResult()
   } catch (err: any) {
+    if (seq !== loadSeq) return
     items.value = []
     error.value = err?.response?.data?.detail || '加载可复用结果失败'
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -115,7 +129,7 @@ const selectResult = (item: ReusableResultListItem) => {
   emit('select', item)
 }
 
-watch(() => props.conversationId, () => void load())
+watch(() => [props.conversationId, props.instanceId, props.skipFetch], () => void load())
 watch(
   () => [props.focusedResultId, props.traceId, props.scope],
   () => void nextTick(focusSelectedResult),

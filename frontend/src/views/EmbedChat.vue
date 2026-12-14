@@ -1870,6 +1870,8 @@
     <MyArtifactsDrawer
       v-model="showMyArtifactsDrawer"
       :conversation-id="conversationId"
+      :instance-id="config.instanceId || null"
+      :skip-reusable-fetch="isKnownEmptyConversation(conversationId)"
       :trace-id="focusedOutputTraceId"
       :initial-tab="myArtifactsInitialTab"
       :selected-result-id="selectedReusableResultId"
@@ -5747,6 +5749,34 @@ const artifactCountByTrace = ref<Record<string, number>>({});
 const artifactCount = (traceId: string): number => artifactCountByTrace.value[traceId] || 0;
 /** 会话内可复用结果数量；只用于入口可用性，不改变当前消息角标口径。 */
 const conversationReusableResultCount = ref(0);
+/**
+ * 已知尚无任何服务端历史/产物的本地空会话集合（新建空会话或 ownership 明确返回 owned=false & foreign=false）。
+ * 使用响应式 Set 避免并发 `checkConversationAdoption` 互相覆盖；这类空会话的可复用结果与
+ * 产物数量必然为 0，直接跳过 /reusable-results 与 /artifacts/counts 无效查询，避免竞态 404。
+ */
+const knownEmptyConversationIds = reactive(new Set<string>());
+const markKnownEmptyConversation = (cid?: string | null) => {
+  const normalized = String(cid || "").trim();
+  if (!normalized) return;
+  if (knownEmptyConversationIds.size >= 32) {
+    for (const id of Array.from(knownEmptyConversationIds)) {
+      if (id !== conversationId.value) knownEmptyConversationIds.delete(id);
+    }
+  }
+  knownEmptyConversationIds.add(normalized);
+};
+const clearKnownEmptyConversation = (cid?: string | null) => {
+  const normalized = String(cid || "").trim();
+  if (normalized) knownEmptyConversationIds.delete(normalized);
+};
+const isKnownEmptyConversation = (cid?: string | null): boolean => {
+  const normalized = String(cid || "").trim();
+  return Boolean(
+    normalized
+    && knownEmptyConversationIds.has(normalized)
+    && messages.value.length === 0,
+  );
+};
 /** 会话内是否存在可复用结果；只用于入口可用性，不改变当前消息角标口径。 */
 const hasConversationReusableResult = computed(() => Boolean(
   conversationReusableResultCount.value > 0
@@ -5765,7 +5795,7 @@ const hasConversationDataFile = computed(() => Boolean(
 /** 拉取本会话可复用结果数量，保证刷新后入口仍能展示正确的查看项。 */
 const loadReusableResultAvailability = async () => {
   const cid = conversationId.value;
-  if (!cid) {
+  if (!cid || isKnownEmptyConversation(cid)) {
     conversationReusableResultCount.value = 0;
     reusableResultCountByTrace.value = {};
     return;
@@ -5792,7 +5822,7 @@ const loadReusableResultAvailability = async () => {
 /** 拉取本会话各 trace_id 的产物数量（新会话/切会话/流式结束有新增产物时调用） */
 const loadArtifactCounts = async () => {
   const cid = conversationId.value;
-  if (!cid) {
+  if (!cid || isKnownEmptyConversation(cid)) {
     artifactCountByTrace.value = {};
     return;
   }
@@ -7931,6 +7961,12 @@ const checkConversationAdoption = async (
       if (foreign && owned) {
         console.warn("[Session] Conversation also holds other users' turns; showing only my own view.");
       }
+      if (!owned && !foreign) {
+        // 全新空会话（后端明确尚无轮次与记忆），跳过后续无意义的 /reusable-results 查询
+        markKnownEmptyConversation(normalized);
+      } else {
+        clearKnownEmptyConversation(normalized);
+      }
       return 'adoptable';
     } catch (e: any) {
       if (signal?.aborted) return 'unknown';
@@ -8102,7 +8138,10 @@ const generateNewConversation = (options: { persist?: boolean } = {}) => {
   requestedConversationId = "";
   resetEmbedThinkingOverrides();
   resourceScopeLoadSequence += 1;
-  conversationId.value = createConversationId();
+  const nextCid = createConversationId();
+  // 先登记为空会话再切换 conversationId，确保 watch(conversationId) 跳过无效的可复用结果/产物查询
+  markKnownEmptyConversation(nextCid);
+  conversationId.value = nextCid;
   resourceScope.value = emptyResourceScopeState();
   Object.assign(resourceScopeDraft, { project_name: '', datasets: '', knowledge_bases: '', skills: '', mcp_tools: '' });
   // `persist: false` 用于「归属暂时判不出来」的场景：只换内存里的会话，绝不覆盖本地指针
@@ -9995,6 +10034,7 @@ const executeSavedReportWithOptions = async (reportArg?: SavedReportPayload | nu
   if (!conversationId.value) {
     generateNewConversation();
   }
+  clearKnownEmptyConversation(conversationId.value);
 
   isProcessing.value = true;
 
@@ -14704,6 +14744,7 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
       headers["Authorization"] = `Bearer ${config.token}`;
       headers["X-API-Key"] = config.token;
     }
+    clearKnownEmptyConversation(streamConversationId);
     const response = await fetch("/api/v1/chat/completions", {
       method: "POST",
       headers,

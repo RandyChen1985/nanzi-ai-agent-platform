@@ -28,6 +28,12 @@ import { useToast } from '../composables/useToast'
 import LdapDiagnosticsDrawer from '../components/LdapDiagnosticsDrawer.vue'
 import LoginOptionsPanel from '../components/system/LoginOptionsPanel.vue'
 import ConfigChangesDrawer from '../components/system/ConfigChangesDrawer.vue'
+import ConfigCommandPalette, { type CommandPaletteItem } from '../components/system/ConfigCommandPalette.vue'
+import {
+  buildNonDefaultSummaryMarkdown,
+  getBooleanFlagLabels,
+  getCategoryStatusBadge,
+} from '../utils/configUxHelpers'
 import {
   buildGateSummary,
   sectionsToRender,
@@ -37,6 +43,7 @@ import { useUser } from '../composables/useUser'
 import { modelApi, type AIModel } from '../api/model'
 import ModelRegistry from '../components/system/ModelRegistry.vue'
 import BrandingAppleTouchIcon from '../components/system/BrandingAppleTouchIcon.vue'
+import BrandingLivePreview, { type BrandingPreviewField } from '../components/system/BrandingLivePreview.vue'
 import {
   DEFAULT_APPLE_TOUCH_PARAMS,
   buildAppleTouchIconBlob,
@@ -596,6 +603,7 @@ const sandboxPolicyTip = computed(() => `安全沙箱执行策略：
 const sandboxPolicyOptions = computed(() => [
   {
     value: 'local',
+    shortLabel: 'local',
     label: runtimeEnv.value === 'docker' ? 'local（平台后端容器内）' : 'local（宿主机）',
     disabled: false,
     desc: runtimeEnv.value === 'docker'
@@ -604,6 +612,7 @@ const sandboxPolicyOptions = computed(() => [
   },
   {
     value: 'docker',
+    shortLabel: 'Docker',
     label: 'docker（Docker 容器）',
     disabled: !dockerAvailable.value,
     desc: dockerAvailable.value
@@ -614,6 +623,7 @@ const sandboxPolicyOptions = computed(() => [
   },
   {
     value: 'k8s',
+    shortLabel: 'K8s Pod',
     label: 'k8s（Kubernetes 原生 Pod）',
     disabled: !inK8sEnv.value,
     desc: inK8sEnv.value
@@ -622,12 +632,14 @@ const sandboxPolicyOptions = computed(() => [
   },
   {
     value: 'e2b',
+    shortLabel: 'E2B 云端',
     label: 'e2b（E2B 云端）',
     disabled: false,
     desc: '在 E2B 云端沙箱内执行，需配置 API Key 或 E2B_API_KEY',
   },
   {
     value: 'ssh',
+    shortLabel: 'SSH 远程',
     label: 'ssh（SSH 远程主机）',
     disabled: false,
     desc: '通过 SSH 连接远程主机执行，支持密码与私钥两种认证',
@@ -642,20 +654,10 @@ const sandboxPolicyIcons = {
 } as const
 const getSandboxPolicyIcon = (value: string) =>
   sandboxPolicyIcons[value as keyof typeof sandboxPolicyIcons] ?? ComputerDesktopIcon
-const sandboxPolicyOpen = ref(false)
-const currentSandboxPolicy = computed(() =>
-  sandboxPolicyOptions.value.find(o => o.value === (targetSandboxPolicy() || 'local'))
-    ?? sandboxPolicyOptions.value[0]
-    ?? { value: 'local', label: 'local（平台本地）', disabled: false, desc: '' },
-)
 const selectSandboxPolicy = (item: ConfigItem, value: string) => {
   if (isConfigItemDisabled(String('sandbox'), item)) return
-  if (item.value === value) {
-    sandboxPolicyOpen.value = false
-    return
-  }
+  if (item.value === value) return
   item.value = value
-  sandboxPolicyOpen.value = false
   refreshDockerPrebuildStatus(true)
 }
 
@@ -1031,6 +1033,9 @@ const scrollConfigGroupToTop = () => {
 
 const selectConfigCategory = (cat: string, scrollToTop = true) => {
   activeConfigCategory.value = cat
+  if (configQuickFilter.value !== 'all') {
+    configQuickFilter.value = 'all'
+  }
   // 聚焦即展开该组，避免切换后看到空收起卡片
   const next = new Set(collapsedConfigGroups.value)
   next.delete(cat)
@@ -1167,26 +1172,97 @@ type ConfigQuickFilter = 'all' | 'dirty' | 'nd'
 const configQuickFilter = ref<ConfigQuickFilter>('all')
 
 const configQuickFilterCount = (mode: ConfigQuickFilter, cat?: string) => {
-  // 必须和「实际渲染的行」同一口径：用 effectiveItemsFor（按归属）而不是库里的分组数组，
-  // 否则会出现「chip 说有 1 项非默认值，点进去却是空」——
-  // 典型场景：user_registration_enabled 还在库里的 general 分组、但已经归到登录选项渲染。
-  const items = cat ? effectiveItemsFor(cat) : Object.values(configGroups.value).flat()
+  // 必须和「实际渲染的行」及「跨分组聚合视图」同一口径：
+  // 按有效归属取值并排除 CONFIG_HIDDEN_KEYS（及 login 抽屉专属键），避免左栏数字与右侧列表条数不一致。
+  const items = cat
+    ? effectiveItemsFor(cat).filter((it) => !CONFIG_HIDDEN_KEYS.has(it.key))
+    : (() => {
+        const seen = new Set<string>()
+        const list: ConfigItem[] = []
+        for (const c of configNavFlatCats.value) {
+          for (const it of effectiveItemsFor(c)) {
+            if (seen.has(it.key) || CONFIG_HIDDEN_KEYS.has(it.key)) continue
+            if (c === 'login' && !LOGIN_PARAM_PAGE_KEYS.has(it.key)) continue
+            seen.add(it.key)
+            list.push(it)
+          }
+        }
+        return list
+      })()
   if (mode === 'dirty') return items.filter((it) => isConfigItemModified(it.key)).length
   if (mode === 'nd') return items.filter((it) => isConfigItemNonDefault(it)).length
   return items.length
 }
 
-/** 左栏筛选 chips 的三档（计数口径：当前分组内） */
+/** 左栏筛选 chips 的三档（计数口径：全站汇总，点击「未保存 / 非默认」切换为跨分组聚合视图） */
 const configQuickFilterChips = computed(() => [
-  { mode: 'all' as ConfigQuickFilter, label: '全部', count: null as number | null,
-    title: '不过滤，显示当前分组的所有参数' },
+  { mode: 'all' as ConfigQuickFilter, label: '分组', count: null as number | null,
+    title: '按分组查看参数' },
   { mode: 'dirty' as ConfigQuickFilter, label: '未保存',
-    count: configQuickFilterCount('dirty', realizedActiveCategory.value),
-    title: '只看本次改过、还没保存的参数' },
-  { mode: 'nd' as ConfigQuickFilter, label: '非默认值',
-    count: configQuickFilterCount('nd', realizedActiveCategory.value),
-    title: '只看与出厂默认值不同的参数（排障时先看这些）' },
+    count: configQuickFilterCount('dirty'),
+    title: '跨分组汇总本次改过、还没保存的参数' },
+  { mode: 'nd' as ConfigQuickFilter, label: '非默认',
+    count: configQuickFilterCount('nd'),
+    title: '跨分组汇总与出厂默认值不同的参数（排障时先看这些）' },
 ])
+
+/** 跨分组聚合视图数据：点击「未保存 / 非默认」时按分组列出全站所有命中项 */
+const configAggregateGroups = computed(() => {
+  if (configQuickFilter.value === 'all') return []
+  const mode = configQuickFilter.value
+  return configNavFlatCats.value
+    .map((cat) => {
+      const items = effectiveItemsFor(cat).filter((it) => {
+        if (CONFIG_HIDDEN_KEYS.has(it.key)) return false
+        return mode === 'dirty' ? isConfigItemModified(it.key) : isConfigItemNonDefault(it)
+      })
+      return {
+        cat,
+        label: getCategoryLabel(cat),
+        subtitle: getGroupSubtitle(cat),
+        items,
+      }
+    })
+    .filter((group) => group.items.length > 0)
+})
+
+/** 左栏模块状态胶囊（邮件/知识库/图像启用态、沙箱/元数据运行模式） */
+const getConfigCategoryBadge = (cat: string) =>
+  getCategoryStatusBadge(cat, (key) => String(configIndex.value.byKey.get(key)?.value ?? ''))
+
+/** 复制全站非默认参数排障摘要 */
+const copyNonDefaultSummary = async () => {
+  const entries = configNavFlatCats.value.flatMap((cat) =>
+    effectiveItemsFor(cat)
+      .filter((it) => !CONFIG_HIDDEN_KEYS.has(it.key) && isConfigItemNonDefault(it))
+      .map((it) => ({
+        categoryLabel: getCategoryLabel(cat),
+        title: configTitleOf(it),
+        key: it.key,
+        currentValue: configValueText(it),
+        defaultValue: configDefaultLabel(it) || String(configMetaOf(it)?.default ?? ''),
+        isSecret: Boolean(it.is_secret),
+      })),
+  )
+  const markdown = buildNonDefaultSummaryMarkdown(entries)
+  const ok = await copyToClipboard(markdown)
+  if (ok) {
+    showToast(`已复制 ${entries.length} 项非默认参数摘要，可直接粘贴用于排障`, 'success')
+  } else {
+    showToast('复制失败，请检查浏览器剪贴板权限', 'warning')
+  }
+}
+
+/** 顶部「快速跳转」锚点：只展示当前生效（有可见参数）的分区，避免把未生效的折叠分区列出来 */
+const activeAnchorSections = computed(() =>
+  activeSectionsToRender.value.filter((sec) => sec.items.length > 0),
+)
+
+/** 分区快捷锚点：平滑滚动到对应分区卡片 */
+const scrollToConfigSection = (sectionId: string) => {
+  const el = document.getElementById(`config-section-${sectionId}`)
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
 
 /** 当前筛选在「别的分组」里的命中数：本组为空时告诉用户东西在哪儿 */
 const configQuickFilterElsewhere = computed(() => {
@@ -1503,13 +1579,13 @@ const SANDBOX_POLICY_SHORT_LABEL: Record<string, string> = {
   ssh: 'SSH 远程主机',
 }
 
-/** 门控值的可读文案（占位条要写「当前为 X」） */
+/** 门控值与聚合摘要的可读文案（仅真布尔键才把 0/1 译为开启/关闭，避免把数字 1 张/0 天误译） */
 function configValueText(item: ConfigItem) {
   const raw = String(item.value ?? '')
+  if (item.is_secret) return raw ? '已填写' : '未填写'
   if (item.key === 'sandbox_policy' && SANDBOX_POLICY_SHORT_LABEL[raw]) return SANDBOX_POLICY_SHORT_LABEL[raw]
   if (raw === 'true' || raw === 'false') return raw === 'true' ? '开启' : '关闭'
-  if (raw === '1' || raw === '0') return raw === '1' ? '开启' : '关闭'
-  if (item.is_secret) return raw ? '已填写' : '未填写'
+  if ((raw === '1' || raw === '0') && isZeroOneBoolean(item)) return raw === '1' ? '开启' : '关闭'
   return raw || '未填写'
 }
 
@@ -1620,6 +1696,7 @@ const configSearchResults = computed(() => {
       if (cat === 'login' && !ldapLoginOnInConfig.value && LDAP_CONDITIONAL_KEYS.has(item.key)) continue
       const match =
         item.key.toLowerCase().includes(q) ||
+        configTitleOf(item).toLowerCase().includes(q) ||
         (item.description || '').toLowerCase().includes(q) ||
         (configShortDescriptions[item.key] || '').toLowerCase().includes(q)
       // 分组按「实际归属」回填：库里归类落后时，搜索结果也要跳到它真正渲染的那一组
@@ -1629,10 +1706,99 @@ const configSearchResults = computed(() => {
   return results
 })
 
-// 搜索交互状态
+// 搜索交互状态 & ⌘K 全局命令面板
 const configSearchOpen = ref(false)
+const cmdPaletteOpen = ref(false)
 const configSearchInputRef = ref<HTMLInputElement | null>(null)
 const highlightedConfigKey = ref('')
+
+/** ⌘K 全局命令面板条目：包含中文标题 + 被门控折叠的参数 */
+const commandPaletteItems = computed<CommandPaletteItem[]>(() => {
+  const out: CommandPaletteItem[] = []
+  const seen = new Set<string>()
+  for (const cat of configNavFlatCats.value) {
+    const catLabel = getCategoryLabel(cat)
+    for (const item of effectiveItemsFor(cat)) {
+      if (seen.has(item.key) || CONFIG_HIDDEN_KEYS.has(item.key)) continue
+      if (cat === 'login' && !LOGIN_PARAM_PAGE_KEYS.has(item.key)) continue
+      seen.add(item.key)
+
+      const ownerCat = configIndex.value.dbCatOf.get(item.key) || cat
+      const ownerVisible = visibleKeysByCat.value.get(ownerCat)
+      const isLoginHidden = cat === 'login' && !ldapLoginOnInConfig.value && LDAP_CONDITIONAL_KEYS.has(item.key)
+      const isVisible = !isLoginHidden && (!ownerVisible || ownerVisible.has(item.key))
+
+      let gatedHint = ''
+      let gatedActions: Array<{ key: string; title: string; value: string }> = []
+      if (!isVisible) {
+        const metaGate = configMetaOf(item)?.gate
+        const secDef = (CONFIG_SECTIONS[cat] || []).find((s) => s.items.includes(item.key))
+        const activeGate = (secDef?.gate && !configGateSatisfied(secDef.gate)) ? secDef.gate : metaGate
+        const wanted = configGateWanted(activeGate)
+        gatedActions = wanted
+          .filter((pair) => String(configIndex.value.byKey.get(pair.key)?.value ?? '') !== pair.value)
+          .map((pair) => ({
+            key: pair.key,
+            title: configItemTitle(pair.key),
+            value: pair.value,
+          }))
+        gatedHint = gatedActions.length
+          ? `需先开启「${gatedActions.map((a) => a.title).join(' + ')}」`
+          : '当前未生效'
+      }
+
+      out.push({
+        key: item.key,
+        title: configTitleOf(item),
+        description: item.key === 'sandbox_policy'
+          ? sandboxPolicyShortDesc.value
+          : (configShortDescriptions[item.key] || item.description || ''),
+        category: cat,
+        categoryLabel: catLabel,
+        gatedHint,
+        gatedActions: gatedActions.length ? gatedActions : undefined,
+        isModified: isConfigItemModified(item.key),
+        isNonDefault: isConfigItemNonDefault(item),
+      })
+    }
+  }
+  return out
+})
+
+const locateConfigKey = (key: string, category?: string) => {
+  const targetCat = category || displayCatOf(key) || realizedActiveCategory.value
+  const item = configIndex.value.byKey.get(key)
+  if (!item) return
+  reviewDrawerOpen.value = false
+  selectConfigSearchResult({ item, category: targetCat })
+}
+
+const handleCommandPaletteSelect = (entry: CommandPaletteItem) => {
+  cmdPaletteOpen.value = false
+  if (entry.gatedActions?.length) {
+    if (!canSave) {
+      selectConfigCategory(entry.category)
+      showToast(`「${entry.title}」当前被门控隐藏，只读权限无法开启前置开关`, 'info')
+      return
+    }
+    for (const act of entry.gatedActions) {
+      const blocked = configGateBlockedReason(act.key, act.value)
+      if (blocked) {
+        selectConfigCategory(entry.category)
+        showToast(`无法自动开启：${blocked}`, 'warning')
+        return
+      }
+    }
+    for (const act of entry.gatedActions) {
+      enableConfigGate({
+        gateKey: act.key,
+        gateTitle: act.title,
+        gateWanted: act.value,
+      })
+    }
+  }
+  locateConfigKey(entry.key, entry.category)
+}
 
 const selectConfigSearchResult = (result: { item: ConfigItem; category: string }) => {
   configSearchQuery.value = ''
@@ -1641,18 +1807,26 @@ const selectConfigSearchResult = (result: { item: ConfigItem; category: string }
   configQuickFilter.value = 'all'
   // 搜索场景由下面的 scrollIntoView 精确落到目标参数，跳过「滚到分组顶部」
   selectConfigCategory(result.category, false)
-  // 等切换到目标分组并渲染后，滚动定位并短暂高亮该参数
-  requestAnimationFrame(() => {
-    const el = document.getElementById(`config-item-${result.item.key}`)
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      highlightedConfigKey.value = result.item.key
-      window.setTimeout(() => { if (highlightedConfigKey.value === result.item.key) highlightedConfigKey.value = '' }, 2200)
-    }
+  // 等切换到目标分组（含刚解锁的门控行）并完成 DOM 渲染后，再滚动定位并短暂高亮
+  nextTick(() => {
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`config-item-${result.item.key}`)
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        highlightedConfigKey.value = result.item.key
+        window.setTimeout(() => { if (highlightedConfigKey.value === result.item.key) highlightedConfigKey.value = '' }, 2200)
+      } else {
+        showToast(`已切到「${getCategoryLabel(result.category)}」，该参数当前被前置开关折叠`, 'info')
+      }
+    })
   })
 }
 
 const focusConfigSearch = () => {
+  if (typeof window !== 'undefined' && window.innerWidth >= 768) {
+    cmdPaletteOpen.value = !cmdPaletteOpen.value
+    return
+  }
   configSearchInputRef.value?.focus()
 }
 
@@ -1913,6 +2087,64 @@ const brandingConfig = ref({
 })
 const brandingIconInput = ref<HTMLInputElement | null>(null)
 const brandingIconResetting = ref(false)
+const brandingShowCustomIconUrl = ref(false)
+const brandingThumbLoadFailed = ref(false)
+const brandingPreviewField = ref<BrandingPreviewField | null>(null)
+const brandingPreviewSeq = ref(0)
+const brandingPreviewForceSwitch = ref(false)
+
+watch(
+  () => brandingConfig.value.icon_url,
+  () => {
+    brandingThumbLoadFailed.value = false
+  },
+)
+
+const brandingThumbSrc = computed(() => {
+  if (brandingThumbLoadFailed.value) return DEFAULT_BRANDING_ICON
+  return (brandingConfig.value.icon_url || '').trim() || DEFAULT_BRANDING_ICON
+})
+
+const onBrandingThumbError = () => {
+  if (brandingThumbSrc.value !== DEFAULT_BRANDING_ICON) {
+    brandingThumbLoadFailed.value = true
+  }
+}
+
+const focusBrandingPreview = (field: BrandingPreviewField, forceSwitch = false) => {
+  if (!brandingConfig.value.enabled && !forceSwitch) return
+  brandingPreviewField.value = field
+  brandingPreviewForceSwitch.value = forceSwitch
+  brandingPreviewSeq.value += 1
+}
+
+const pickBrandingTrackedFields = (cfg: typeof brandingConfig.value) => ({
+  enabled: !!cfg.enabled,
+  product_name: cfg.product_name || '',
+  login_subtitle: cfg.login_subtitle || '',
+  icon_url: cfg.icon_url || '',
+  hide_login_sso: !!cfg.hide_login_sso,
+  hide_version_link: !!cfg.hide_version_link,
+  contact_markdown: cfg.contact_markdown || '',
+  copyright_text: cfg.copyright_text || '',
+  default_agent_name: cfg.default_agent_name || '',
+})
+
+const brandingSavedSnapshot = ref(pickBrandingTrackedFields(brandingConfig.value))
+
+const brandingDirtyCount = computed(() => {
+  const curr = pickBrandingTrackedFields(brandingConfig.value)
+  const saved = brandingSavedSnapshot.value
+  return (Object.keys(curr) as Array<keyof typeof curr>).filter((k) => curr[k] !== saved[k]).length
+})
+
+const discardBrandingChanges = () => {
+  const saved = brandingSavedSnapshot.value
+  brandingConfig.value = {
+    ...brandingConfig.value,
+    ...saved,
+  }
+}
 
 const fetchBrandingConfig = async () => {
   try {
@@ -1931,6 +2163,7 @@ const fetchBrandingConfig = async () => {
       copyright_text: data.copyright_text || '',
       default_agent_name: data.default_agent_name || 'Mozi',
     }
+    brandingSavedSnapshot.value = pickBrandingTrackedFields(brandingConfig.value)
   } catch {
     showToast('品牌配置加载失败', 'error')
   }
@@ -1940,6 +2173,7 @@ const saveBrandingConfig = async () => {
   brandingSaving.value = true
   try {
     await axios.put('/api/portal/system/branding', { ...brandingConfig.value })
+    brandingSavedSnapshot.value = pickBrandingTrackedFields(brandingConfig.value)
     const { loadBranding } = await import('@/composables/useBranding')
     await loadBranding(true)
     showToast('品牌配置已保存', 'success')
@@ -2034,6 +2268,9 @@ const uploadBrandingIconDirectly = async (fileOrBlob: File | Blob, filename = 'i
     }
     const res = await axios.post('/api/portal/system/branding/icon', form)
     brandingConfig.value.icon_url = res.data.icon_url
+    // 注意：POST /branding/icon 仅保存图标文件并返回 URL，不会把 icon_url 写库；
+    // 需保留 brandingSavedSnapshot.icon_url 为旧值，让吸底保存栏提示用户点「保存品牌配置」落库。
+    focusBrandingPreview('logo')
     if (res.data.apple_touch_icon_url !== undefined) {
       brandingConfig.value.apple_touch_icon_url = res.data.apple_touch_icon_url ?? null
     }
@@ -2069,6 +2306,8 @@ const executeResetBrandingIcon = async () => {
   try {
     const res = await axios.post('/api/portal/system/branding/icon/reset')
     brandingConfig.value.icon_url = res.data?.icon_url || DEFAULT_BRANDING_ICON
+    brandingSavedSnapshot.value.icon_url = brandingConfig.value.icon_url
+    focusBrandingPreview('logo')
     brandingConfig.value.apple_touch_icon_url = res.data?.apple_touch_icon_url ?? null
     if (res.data?.apple_touch_icon_params) {
       brandingConfig.value.apple_touch_icon_params = res.data.apple_touch_icon_params
@@ -6290,152 +6529,296 @@ onUnmounted(() => {
         </div>
 
       <!-- BRANDING TAB -->
-      <div v-else-if="activeTab === 'branding'" class="h-full overflow-y-auto overflow-x-hidden pb-8 custom-scrollbar">
-        <div class="max-w-3xl space-y-4 sm:space-y-6">
-          <div class="flex items-center justify-between gap-3 bg-white shadow rounded-lg p-4 sm:p-6">
-            <div class="min-w-0">
-              <h3 class="text-base sm:text-lg font-bold text-gray-900">品牌个性化</h3>
-              <p class="text-xs sm:text-sm text-gray-500 mt-1">开启后可自定义产品名称、登录页、图标与联系信息</p>
-            </div>
-            <Switch v-model="brandingConfig.enabled" :disabled="!canSave" />
-          </div>
-
-          <fieldset :disabled="!brandingConfig.enabled || !canSave" class="bg-white shadow rounded-lg p-4 sm:p-6 space-y-5 disabled:opacity-60">
-            <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">产品名称</label>
-              <input
-                v-model="brandingConfig.product_name"
-                type="text"
-                class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
-                placeholder="Mozi·数字员工平台"
-              />
-              <p class="text-xs text-gray-400 mt-1">影响浏览器标题、左侧菜单栏名称、登录页</p>
-            </div>
-
-            <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">登录页副标题</label>
-              <input
-                v-model="brandingConfig.login_subtitle"
-                type="text"
-                class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
-                placeholder="Your Intelligent Agent Platform"
-              />
+      <div v-else-if="activeTab === 'branding'" class="h-full overflow-y-auto overflow-x-hidden pb-6 custom-scrollbar lg:overflow-hidden lg:pb-0">
+        <div class="w-full lg:grid lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1.04fr)_minmax(0,0.96fr)] lg:gap-6">
+          <!-- 左栏：桌面端上方表单独立滚动、底部保存栏固定不穿帮；移动端自然流式滚动 -->
+          <div class="flex flex-col gap-4 lg:h-full lg:min-h-0 lg:gap-3">
+            <div class="space-y-4 lg:flex-1 lg:min-h-0 lg:overflow-y-auto lg:pr-1.5 lg:pb-2 custom-scrollbar">
+              <!-- 总开关 -->
+            <div class="flex items-center justify-between gap-3 bg-white shadow-sm border border-gray-200/80 rounded-xl p-4 sm:p-5">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <h3 class="text-base sm:text-lg font-bold text-gray-900">品牌个性化</h3>
+                  <span
+                    class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium"
+                    :class="brandingConfig.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-gray-500'"
+                  >
+                    <span
+                      class="w-1.5 h-1.5 rounded-full"
+                      :class="brandingConfig.enabled ? 'bg-emerald-500' : 'bg-gray-400'"
+                    />
+                    {{ brandingConfig.enabled ? '已开启' : '未开启' }}
+                  </span>
+                </div>
+                <p class="text-xs sm:text-sm text-gray-500 mt-1">开启后可自定义产品名称、登录页、图标与联系信息</p>
+              </div>
+              <Switch v-model="brandingConfig.enabled" :disabled="!canSave" />
             </div>
 
-            <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">默认智能助手名称</label>
-              <input
-                v-model="brandingConfig.default_agent_name"
-                type="text"
-                class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
-                placeholder="Mozi"
-              />
-              <p class="text-xs text-gray-400 mt-1">影响未开启品牌个性化时或未指定时的智能助手默认名称（例如：Nexus AI）</p>
-            </div>
+            <fieldset :disabled="!brandingConfig.enabled || !canSave" class="space-y-4 disabled:opacity-60">
+              <!-- 分组 1：品牌标识 -->
+              <section class="bg-white shadow-sm border border-gray-200/80 rounded-xl p-4 sm:p-5 space-y-4">
+                <div class="flex items-center justify-between gap-2 pb-3 border-b border-gray-100">
+                  <h4 class="text-sm font-semibold text-gray-900">品牌标识</h4>
+                  <span class="text-xs text-gray-400">名称、图标与默认助手</span>
+                </div>
 
-            <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">Logo / Favicon</label>
-              <div class="flex items-center gap-4">
-                <img
-                  :src="brandingConfig.icon_url || '/favicon.png'"
-                  alt="Logo 预览"
-                  class="w-12 h-12 rounded-lg border border-gray-200 object-cover bg-white"
-                />
-                <div class="flex-1 space-y-2">
-                  <input
-                    v-model="brandingConfig.icon_url"
-                    type="text"
-                    class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm font-mono"
-                    placeholder="/favicon.png 或 /branding/icon.png"
-                  />
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                      <label class="block text-sm font-medium text-gray-700">产品名称</label>
+                      <button
+                        type="button"
+                        class="hidden lg:inline-flex items-center text-[11px] text-gray-400 hover:text-primary px-1.5 py-0.5 rounded-full border border-gray-200 hover:border-primary/40 transition-colors"
+                        @click="focusBrandingPreview('product_name', true)"
+                      >
+                        预览位置 ↗
+                      </button>
+                    </div>
+                    <input
+                      v-model="brandingConfig.product_name"
+                      type="text"
+                      class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
+                      placeholder="Mozi·数字员工平台"
+                      @focus="focusBrandingPreview('product_name')"
+                    />
+                    <p class="text-xs text-gray-400 mt-1">影响浏览器标题、左侧菜单栏名称、登录页</p>
+                  </div>
 
-                  <div class="flex items-center gap-4">
+                  <div>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                      <label class="block text-sm font-medium text-gray-700">默认智能助手名称</label>
+                      <button
+                        type="button"
+                        class="hidden lg:inline-flex items-center text-[11px] text-gray-400 hover:text-primary px-1.5 py-0.5 rounded-full border border-gray-200 hover:border-primary/40 transition-colors"
+                        @click="focusBrandingPreview('agent_name', true)"
+                      >
+                        预览位置 ↗
+                      </button>
+                    </div>
+                    <input
+                      v-model="brandingConfig.default_agent_name"
+                      type="text"
+                      class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
+                      placeholder="Mozi"
+                      @focus="focusBrandingPreview('agent_name')"
+                    />
+                    <p class="text-xs text-gray-400 mt-1">未单独指定智能体时的默认对话助手名称（例如：Nexus AI）</p>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="flex items-center justify-between gap-2 mb-1.5">
+                    <label class="block text-sm font-medium text-gray-700">Logo / Favicon</label>
                     <button
                       type="button"
-                      class="text-sm text-primary hover:text-primary/80 disabled:opacity-50"
-                      :disabled="brandingIconUploading || !brandingConfig.enabled"
-                      @click="triggerBrandingIconUpload"
+                      class="hidden lg:inline-flex items-center text-[11px] text-gray-400 hover:text-primary px-1.5 py-0.5 rounded-full border border-gray-200 hover:border-primary/40 transition-colors"
+                      @click="focusBrandingPreview('logo', true)"
                     >
-                      {{ brandingIconUploading ? '上传中...' : '上传图片' }}
+                      预览位置 ↗
                     </button>
+                  </div>
+                  <div class="flex items-center gap-3.5 p-3 rounded-lg border border-gray-200/90 bg-gray-50/50">
+                    <img
+                      :src="brandingThumbSrc"
+                      alt="Logo 预览"
+                      class="w-12 h-12 rounded-lg border border-gray-200 object-cover bg-white shrink-0"
+                      @error="onBrandingThumbError"
+                    />
+                    <div class="flex-1 min-w-0 space-y-2">
+                      <div class="flex items-center flex-wrap gap-2.5">
+                        <button
+                          type="button"
+                          class="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-lg border border-primary/30 bg-blue-50/80 text-primary hover:bg-blue-100/70 disabled:opacity-50 transition-colors"
+                          :disabled="brandingIconUploading || !brandingConfig.enabled"
+                          @click="triggerBrandingIconUpload"
+                        >
+                          {{ brandingIconUploading ? '上传中...' : '上传图片' }}
+                        </button>
+                        <button
+                          v-if="isCustomBrandingIcon"
+                          type="button"
+                          class="text-xs text-gray-500 hover:text-gray-700 disabled:opacity-50"
+                          :disabled="brandingIconResetting"
+                          @click="resetBrandingIcon"
+                        >
+                          {{ brandingIconResetting ? '还原中...' : '还原默认' }}
+                        </button>
+                        <button
+                          type="button"
+                          class="ml-auto text-xs text-gray-400 hover:text-primary transition-colors"
+                          @click="brandingShowCustomIconUrl = !brandingShowCustomIconUrl"
+                        >
+                          {{ brandingShowCustomIconUrl ? '收起路径 ▴' : '自定义路径 ▾' }}
+                        </button>
+                      </div>
+                      <div v-show="brandingShowCustomIconUrl">
+                        <input
+                          v-model="brandingConfig.icon_url"
+                          type="text"
+                          class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-xs font-mono"
+                          placeholder="/favicon.svg 或 /branding/icon.png"
+                          @focus="focusBrandingPreview('logo')"
+                        />
+                      </div>
+                      <input
+                        ref="brandingIconInput"
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                        class="hidden"
+                        @change="onBrandingIconSelected"
+                      />
+                    </div>
+                  </div>
+                  <p class="text-xs text-gray-400 mt-1.5">用于登录页、侧栏左上角与浏览器标签（PNG/JPEG/WebP/SVG，最大 512KB）。iPhone 桌面图标是另一张自动生成的满版不透明图，在下方「iPhone 桌面图标」里预览与调整</p>
+                </div>
+
+                <div @click="focusBrandingPreview('ios_icon')">
+                  <BrandingAppleTouchIcon
+                    :icon-url="isCustomBrandingIcon ? brandingConfig.icon_url : ''"
+                    :ready-url="brandingConfig.apple_touch_icon_url"
+                    :enabled="brandingConfig.enabled"
+                    v-model="brandingConfig.apple_touch_icon_params"
+                    @saved="onAppleTouchIconSaved"
+                  />
+                </div>
+              </section>
+
+              <!-- 分组 2：登录页定制 -->
+              <section class="bg-white shadow-sm border border-gray-200/80 rounded-xl p-4 sm:p-5 space-y-4">
+                <div class="flex items-center justify-between gap-2 pb-3 border-b border-gray-100">
+                  <h4 class="text-sm font-semibold text-gray-900">登录页定制</h4>
+                  <span class="text-xs text-gray-400">副标题、SSO 入口与底部版权</span>
+                </div>
+
+                <div>
+                  <div class="flex items-center justify-between gap-2 mb-1">
+                    <label class="block text-sm font-medium text-gray-700">登录页副标题</label>
                     <button
-                      v-if="isCustomBrandingIcon"
                       type="button"
-                      class="text-sm text-gray-500 hover:text-gray-700 disabled:opacity-50"
-                      :disabled="brandingIconResetting"
-                      @click="resetBrandingIcon"
+                      class="hidden lg:inline-flex items-center text-[11px] text-gray-400 hover:text-primary px-1.5 py-0.5 rounded-full border border-gray-200 hover:border-primary/40 transition-colors"
+                      @click="focusBrandingPreview('subtitle', true)"
                     >
-                      {{ brandingIconResetting ? '还原中...' : '还原默认' }}
+                      预览位置 ↗
                     </button>
                   </div>
                   <input
-                    ref="brandingIconInput"
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                    class="hidden"
-                    @change="onBrandingIconSelected"
+                    v-model="brandingConfig.login_subtitle"
+                    type="text"
+                    class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
+                    placeholder="Your Intelligent Agent Platform"
+                    @focus="focusBrandingPreview('subtitle')"
                   />
                 </div>
+
+                <div class="flex items-center justify-between gap-3 py-2 border-t border-gray-100">
+                  <div class="min-w-0 cursor-pointer" @click="focusBrandingPreview('sso')">
+                    <p class="text-sm font-medium text-gray-700">隐藏登录页 SSO</p>
+                    <p class="text-xs text-gray-400">开启后登录页不再显示 SSO 登录 Tab</p>
+                  </div>
+                  <Switch v-model="brandingConfig.hide_login_sso" class="shrink-0" @update:model-value="focusBrandingPreview('sso')" />
+                </div>
+
+                <div class="pt-2 border-t border-gray-100">
+                  <div class="flex items-center justify-between gap-2 mb-1">
+                    <label class="block text-sm font-medium text-gray-700">版权信息</label>
+                    <button
+                      type="button"
+                      class="hidden lg:inline-flex items-center text-[11px] text-gray-400 hover:text-primary px-1.5 py-0.5 rounded-full border border-gray-200 hover:border-primary/40 transition-colors"
+                      @click="focusBrandingPreview('copyright', true)"
+                    >
+                      预览位置 ↗
+                    </button>
+                  </div>
+                  <textarea
+                    v-model="brandingConfig.copyright_text"
+                    rows="2"
+                    class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
+                    placeholder="© 2026 公司名称 · All Rights Reserved"
+                    @focus="focusBrandingPreview('copyright')"
+                  />
+                  <p class="text-xs text-gray-400 mt-1">启用品牌个性化后，显示在登录页底部（小字展示，支持换行）</p>
+                </div>
+              </section>
+
+              <!-- 分组 3：关于与联系信息 -->
+              <section class="bg-white shadow-sm border border-gray-200/80 rounded-xl p-4 sm:p-5 space-y-4">
+                <div class="flex items-center justify-between gap-2 pb-3 border-b border-gray-100">
+                  <h4 class="text-sm font-semibold text-gray-900">关于与联系信息</h4>
+                  <span class="text-xs text-gray-400">账户菜单「关于」与个人中心展示</span>
+                </div>
+
+                <div class="flex items-center justify-between gap-3 py-2 border-t border-gray-100">
+                  <div class="min-w-0 cursor-pointer" @click="focusBrandingPreview('version_link')">
+                    <p class="text-sm font-medium text-gray-700">隐藏版本号外链</p>
+                    <p class="text-xs text-gray-400">开启后账户菜单「关于」里不再显示仓库外链、版本检测与更新日志入口</p>
+                  </div>
+                  <Switch v-model="brandingConfig.hide_version_link" class="shrink-0" @update:model-value="focusBrandingPreview('version_link')" />
+                </div>
+
+                <div class="pt-2 border-t border-gray-100">
+                  <div class="flex items-center justify-between gap-2 mb-1">
+                    <label class="block text-sm font-medium text-gray-700">联系信息（Markdown）</label>
+                    <button
+                      type="button"
+                      class="hidden lg:inline-flex items-center text-[11px] text-gray-400 hover:text-primary px-1.5 py-0.5 rounded-full border border-gray-200 hover:border-primary/40 transition-colors"
+                      @click="focusBrandingPreview('contact_md', true)"
+                    >
+                      实时渲染预览 ↗
+                    </button>
+                  </div>
+                  <textarea
+                    v-model="brandingConfig.contact_markdown"
+                    rows="6"
+                    class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm font-mono"
+                    placeholder="支持 Markdown，将在「个人中心 → 我的权限 → 关于」中展示"
+                    @focus="focusBrandingPreview('contact_md')"
+                  />
+                </div>
+              </section>
+            </fieldset>
+            </div>
+
+            <!-- 吸底保存栏 -->
+            <div class="sticky bottom-0 z-10 lg:static shrink-0 bg-white/95 backdrop-blur border border-gray-200/90 rounded-xl shadow-md px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div class="flex items-center gap-2 text-xs sm:text-sm" :class="brandingDirtyCount > 0 ? 'text-amber-700 font-medium' : 'text-gray-500'">
+                <span
+                  class="w-2 h-2 rounded-full shrink-0"
+                  :class="brandingDirtyCount > 0 ? 'bg-amber-500 ring-4 ring-amber-500/20' : 'bg-gray-300'"
+                />
+                <span>{{ brandingDirtyCount > 0 ? `有 ${brandingDirtyCount} 项未保存的更改` : '当前配置已保存' }}</span>
               </div>
-              <p class="text-xs text-gray-400 mt-1">用于登录页、侧栏左上角与浏览器标签（PNG/JPEG/WebP/SVG，最大 512KB）。iPhone 桌面图标是另一张自动生成的满版不透明图，在下方「iPhone 桌面图标」里预览与调整</p>
-            </div>
-
-            <BrandingAppleTouchIcon
-              :icon-url="isCustomBrandingIcon ? brandingConfig.icon_url : ''"
-              :ready-url="brandingConfig.apple_touch_icon_url"
-              :enabled="brandingConfig.enabled"
-              v-model="brandingConfig.apple_touch_icon_params"
-              @saved="onAppleTouchIconSaved"
-            />
-
-            <div class="flex items-center justify-between gap-3 py-2 border-t border-gray-100">
-              <div class="min-w-0">
-                <p class="text-sm font-medium text-gray-700">隐藏登录页 SSO</p>
-                <p class="text-xs text-gray-400">开启后登录页不再显示 SSO 登录 Tab</p>
+              <div class="flex items-center gap-2 w-full sm:w-auto">
+                <button
+                  v-if="brandingDirtyCount > 0"
+                  type="button"
+                  :disabled="brandingSaving"
+                  class="px-3.5 py-2 text-sm font-medium rounded-lg border border-gray-300 text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-50 shrink-0"
+                  @click="discardBrandingChanges"
+                >
+                  放弃更改
+                </button>
+                <button
+                  type="button"
+                  :disabled="brandingSaving || !canSave"
+                  class="inline-flex w-full sm:w-auto items-center justify-center px-6 py-2.5 sm:py-2 text-sm font-medium rounded-lg sm:rounded-md text-white bg-primary hover:bg-primary/90 disabled:opacity-50"
+                  @click="saveBrandingConfig"
+                >
+                  {{ brandingSaving ? '保存中...' : '保存品牌配置' }}
+                </button>
               </div>
-              <Switch v-model="brandingConfig.hide_login_sso" class="shrink-0" />
             </div>
-
-            <div class="flex items-center justify-between gap-3 py-2 border-t border-gray-100">
-              <div class="min-w-0">
-                <p class="text-sm font-medium text-gray-700">隐藏版本号外链</p>
-                <p class="text-xs text-gray-400">开启后账户菜单「关于」里不再显示仓库外链、版本检测与更新日志入口</p>
-              </div>
-              <Switch v-model="brandingConfig.hide_version_link" class="shrink-0" />
-            </div>
-
-            <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">联系信息（Markdown）</label>
-              <textarea
-                v-model="brandingConfig.contact_markdown"
-                rows="8"
-                class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm font-mono"
-                placeholder="支持 Markdown，将在「个人中心 → 我的权限 → 关于」中展示"
-              />
-            </div>
-
-            <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">版权信息</label>
-              <input
-                v-model="brandingConfig.copyright_text"
-                type="text"
-                class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
-                placeholder="© 2026 公司名称 · All Rights Reserved"
-              />
-              <p class="text-xs text-gray-400 mt-1">启用品牌个性化后，显示在登录页底部（小字展示，支持换行）</p>
-            </div>
-          </fieldset>
-
-          <div class="flex justify-end">
-            <button
-              type="button"
-              :disabled="brandingSaving || !canSave"
-              class="inline-flex w-full sm:w-auto items-center justify-center px-6 py-2.5 sm:py-2 text-sm font-medium rounded-lg sm:rounded-md text-white bg-primary hover:bg-primary/90 disabled:opacity-50"
-              @click="saveBrandingConfig"
-            >
-              {{ brandingSaving ? '保存中...' : '保存品牌配置' }}
-            </button>
           </div>
+
+          <!-- 右栏：桌面端实时预览铺满右侧空间（移动端空间有限，自动隐藏） -->
+          <aside class="hidden lg:flex lg:flex-col lg:h-full lg:min-h-0 lg:overflow-y-auto custom-scrollbar pb-1">
+            <BrandingLivePreview
+              :config="brandingConfig"
+              :active-field="brandingPreviewField"
+              :focus-seq="brandingPreviewSeq"
+              :force-switch="brandingPreviewForceSwitch"
+            />
+          </aside>
         </div>
       </div>
 
@@ -6485,8 +6868,8 @@ onUnmounted(() => {
                            @mousedown.prevent="selectConfigSearchResult(res)"
                          >
                             <span class="min-w-0">
-                               <span class="block truncate font-mono font-medium text-gray-800">{{ res.item.key }}</span>
-                               <span class="block truncate text-[11px] text-gray-500">{{ configShortDescriptions[res.item.key] || res.item.description }}</span>
+                               <span class="block truncate font-medium text-gray-800">{{ configTitleOf(res.item) }}</span>
+                               <span class="block truncate font-mono text-[10.5px] text-gray-400">{{ res.item.key }}</span>
                             </span>
                             <span class="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-500">{{ getCategoryLabel(res.category) }}</span>
                          </div>
@@ -6499,22 +6882,17 @@ onUnmounted(() => {
                       v-for="chip in configQuickFilterChips"
                       :key="`m-${chip.mode}`"
                       type="button"
-                      class="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors"
-                      :class="realizedActiveCategory === 'login'
-                        ? 'cursor-not-allowed border-gray-100 bg-gray-50 text-gray-300'
-                        : configQuickFilter === chip.mode
-                          ? 'cursor-pointer border-primary/40 bg-primary/10 font-semibold text-primary'
-                          : 'cursor-pointer border-gray-200 bg-white text-gray-500'"
-                      :disabled="realizedActiveCategory === 'login'"
+                      class="inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer"
+                      :class="configQuickFilter === chip.mode
+                        ? 'border-primary/40 bg-primary/10 font-semibold text-primary'
+                        : 'border-gray-200 bg-white text-gray-500'"
                       @click="configQuickFilter = chip.mode"
                    >
                       <span>{{ chip.label }}</span>
                       <span
                          v-if="chip.count !== null"
                          class="rounded-full px-1 text-[10px] font-bold tabular-nums"
-                         :class="realizedActiveCategory === 'login'
-                           ? 'bg-gray-100 text-gray-300'
-                           : configQuickFilter === chip.mode ? 'bg-primary/15 text-primary' : 'bg-gray-100 text-gray-500'"
+                         :class="configQuickFilter === chip.mode ? 'bg-primary/15 text-primary' : 'bg-gray-100 text-gray-500'"
                       >{{ chip.count }}</span>
                    </button>
                 </div>
@@ -6525,7 +6903,7 @@ onUnmounted(() => {
                    type="button"
                    @click="selectConfigCategory(cat)"
                    class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-                   :class="cat === realizedActiveCategory
+                   :class="configQuickFilter === 'all' && cat === realizedActiveCategory
                      ? 'border-primary bg-primary text-white shadow-md shadow-primary/20'
                      : 'border-gray-200 bg-white text-gray-600 hover:border-primary/30 hover:text-primary'"
                 >
@@ -6549,122 +6927,96 @@ onUnmounted(() => {
                 </button>
                 </div>
              </div>
-             <!-- 桌面端：左侧组导航栏（独立滚动；nav 不再 sticky，否则超长列表的底部永远滚不到） -->
+             <!-- 桌面端：左侧组导航栏（独立滚动；⌘K 命令面板触发 + 全站视图切换 + 模块状态胶囊） -->
              <aside class="hidden md:block md:h-full md:min-h-0 md:overflow-y-auto custom-scrollbar">
                 <nav class="space-y-2 rounded-2xl border border-gray-200/80 bg-white p-3 shadow-[0_1px_2px_rgba(15,23,42,0.05)]">
-                   <div class="relative">
-                      <div class="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 shadow-sm focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
-                         <MagnifyingGlassIcon class="h-4 w-4 shrink-0 text-gray-400" />
-                         <input
-                           ref="configSearchInputRef"
-                           v-model="configSearchQuery"
-                           type="search"
-                           placeholder="搜索参数…（⌘K）"
-                           class="w-full border-0 bg-transparent p-0 text-sm text-gray-700 placeholder:text-gray-400 focus:outline-none focus:ring-0"
-                           @focus="configSearchOpen = true"
-                           @blur="closeConfigSearchLater"
-                           @click="configSearchOpen = true"
-                         />
-                         <button
-                           v-if="configSearchQuery"
-                           type="button"
-                           @click="configSearchQuery = ''"
-                           class="shrink-0 text-gray-400 hover:text-gray-600 transition-colors"
-                           title="清空搜索"
-                         >
-                           <XMarkIcon class="h-4 w-4" />
-                         </button>
-                      </div>
-                      <div
-                        v-if="configSearchOpen && configSearchQuery"
-                        class="absolute left-0 right-0 z-30 mt-1 max-h-64 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-xl custom-scrollbar"
-                      >
-                         <template v-if="configSearchResults.length">
-                            <div
-                              v-for="res in configSearchResults"
-                              :key="res.item.key"
-                              class="flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-sm hover:bg-primary/5 transition-colors"
-                              @mousedown.prevent="selectConfigSearchResult(res)"
-                            >
-                               <span class="min-w-0">
-                                  <span class="block truncate font-medium text-gray-800">{{ res.item.key }}</span>
-                                  <span class="block truncate text-[11px] text-gray-500">{{ configShortDescriptions[res.item.key] || res.item.description }}</span>
-                               </span>
-                               <span class="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-500">{{ getCategoryLabel(res.category) }}</span>
-                            </div>
-                         </template>
-                         <div v-else class="px-3 py-3 text-center text-xs text-gray-400">未找到匹配的参数</div>
-                      </div>
-                   </div>
-                   <!-- 快速筛选：默认值视角是排障时最缺的一层（「这台环境到底动过哪些参数」） -->
-                   <!-- 这一行常驻：以前登录选项下会消失，切分组时整列上移，看着像页面在跳 -->
-                   <div class="flex min-h-[26px] flex-wrap items-center gap-1.5 px-2 pt-1">
+                   <button
+                     type="button"
+                     class="flex w-full items-center gap-2 rounded-lg border border-gray-200 bg-slate-50/80 px-2.5 py-1.5 text-left text-xs text-gray-500 transition-colors hover:border-primary/40 hover:bg-white hover:text-gray-700 cursor-pointer"
+                     title="打开全局参数搜索（含中文名与被门控折叠参数）"
+                     @click="cmdPaletteOpen = true"
+                   >
+                      <MagnifyingGlassIcon class="h-4 w-4 shrink-0 text-gray-400" />
+                      <span class="min-w-0 flex-1 truncate">搜索参数（含未启用）…</span>
+                      <kbd class="shrink-0 rounded border border-gray-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-gray-400">⌘K</kbd>
+                   </button>
+                   <!-- 跨分组聚合视图切换：分组 / 未保存 / 非默认（全站口径，含登录选项） -->
+                   <div class="grid grid-cols-3 gap-1 pt-0.5">
                       <button
                         v-for="chip in configQuickFilterChips"
                         :key="chip.mode"
                         type="button"
-                        class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors"
-                        :class="realizedActiveCategory === 'login'
-                          ? 'cursor-not-allowed border-gray-100 bg-gray-50 text-gray-300'
-                          : configQuickFilter === chip.mode
-                            ? 'cursor-pointer border-primary/40 bg-primary/10 font-semibold text-primary'
-                            : 'cursor-pointer border-gray-200 bg-white text-gray-500 hover:border-primary/30 hover:text-primary'"
-                        :disabled="realizedActiveCategory === 'login'"
-                        :title="realizedActiveCategory === 'login'
-                          ? '登录选项由专用面板渲染，暂不支持按状态筛选'
-                          : chip.title"
+                        class="inline-flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[11px] transition-colors cursor-pointer"
+                        :class="configQuickFilter === chip.mode
+                          ? 'border-primary/40 bg-primary/10 font-semibold text-primary'
+                          : 'border-transparent bg-slate-50 text-gray-600 hover:bg-gray-100 hover:text-gray-900'"
+                        :title="chip.title"
                         @click="configQuickFilter = chip.mode"
                       >
                          <span>{{ chip.label }}</span>
                          <span
                            v-if="chip.count !== null"
                            class="rounded-full px-1 text-[10px] font-bold tabular-nums"
-                           :class="realizedActiveCategory === 'login'
-                             ? 'bg-gray-100 text-gray-300'
-                             : configQuickFilter === chip.mode ? 'bg-primary/15 text-primary' : 'bg-gray-100 text-gray-500'"
+                           :class="configQuickFilter === chip.mode
+                             ? 'bg-primary/15 text-primary'
+                             : chip.mode === 'dirty' && chip.count > 0
+                               ? 'bg-amber-100 text-amber-700'
+                               : 'bg-white text-gray-500'"
                          >{{ chip.count }}</span>
                       </button>
                    </div>
-                   <div class="flex items-center justify-between gap-2 px-2 pt-2 pb-1 text-xs font-bold uppercase tracking-wide text-gray-400">
+                   <div class="flex items-center justify-between gap-2 px-2 pt-2 pb-0.5 text-[11px] font-bold uppercase tracking-wide text-gray-400">
                       <span>配置分组</span>
                       <span class="font-normal normal-case text-gray-300">{{ orderedCategories.length }} 组</span>
                    </div>
                    <template v-for="domain in configNavDomains" :key="`navdom-${domain.name}`">
                    <div
                       v-if="configNavDomains.length > 1"
-                      class="px-2 pb-0.5 pt-2.5 text-[10px] font-bold uppercase tracking-widest text-gray-400"
-                   >{{ domain.name }}</div>
+                      class="flex items-center gap-1.5 px-2 pb-0.5 pt-2 text-[10px] font-bold uppercase tracking-widest text-gray-400"
+                   >
+                      <span>{{ domain.name }}</span>
+                      <span class="h-px flex-1 bg-gradient-to-r from-gray-200/80 to-transparent"></span>
+                   </div>
                    <button
                       v-for="cat in domain.cats"
                       :key="cat"
                       type="button"
                       @click="selectConfigCategory(String(cat))"
                       class="group flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-all cursor-pointer"
-                      :class="cat === realizedActiveCategory
+                      :class="configQuickFilter === 'all' && cat === realizedActiveCategory
                         ? 'bg-primary font-semibold text-white shadow-md shadow-primary/20'
-                        : 'text-gray-600 hover:bg-white hover:text-gray-900 hover:shadow-sm'"
+                        : 'text-gray-600 hover:bg-slate-50 hover:text-gray-900'"
                    >
                          <span
                            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors"
-                           :class="cat === realizedActiveCategory
+                           :class="configQuickFilter === 'all' && cat === realizedActiveCategory
                              ? 'border-white/20 bg-white/15 text-white'
                              : 'border-gray-200/70 bg-white text-gray-500 group-hover:border-primary/20 group-hover:text-primary'"
                          >
                             <component :is="getCategoryIcon(String(cat))" class="h-3.5 w-3.5" />
                          </span>
                          <span class="flex-1 truncate" :title="getCategoryLabel(String(cat), false)">{{ getCategoryLabel(String(cat)) }}</span>
-                         <div
-                           v-if="changedConfigCountFor(String(cat)) > 0 || totalConfigCountFor(String(cat)) > 0"
-                           class="flex items-center gap-1.5 shrink-0"
-                         >
+                         <div class="flex items-center gap-1.5 shrink-0">
                             <span
                               v-if="changedConfigCountFor(String(cat)) > 0"
                               class="h-2 w-2 rounded-full bg-amber-400 ring-2 ring-white/80 animate-pulse"
                               :title="`${changedConfigCountFor(String(cat))} 项未保存`"
                             ></span>
                             <span
+                              v-if="getConfigCategoryBadge(String(cat))"
+                              class="rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                              :class="configQuickFilter === 'all' && cat === realizedActiveCategory
+                                ? 'bg-white/20 text-white'
+                                : getConfigCategoryBadge(String(cat))?.tone === 'on'
+                                  ? 'border border-emerald-200 bg-emerald-50 text-emerald-700'
+                                  : getConfigCategoryBadge(String(cat))?.tone === 'off'
+                                    ? 'border border-gray-200 bg-gray-100 text-gray-400'
+                                    : 'border border-primary/20 bg-primary/10 text-primary'"
+                            >{{ getConfigCategoryBadge(String(cat))?.text }}</span>
+                            <span
+                              v-else-if="totalConfigCountFor(String(cat)) > 0"
                               class="rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums"
-                              :class="cat === realizedActiveCategory ? 'bg-white/20 text-white' : 'bg-gray-100 text-gray-500'"
+                              :class="configQuickFilter === 'all' && cat === realizedActiveCategory ? 'bg-white/20 text-white' : 'bg-gray-100 text-gray-500'"
                               :title="`共 ${totalConfigCountFor(String(cat))} 项`"
                             >{{ totalConfigCountFor(String(cat)) }}</span>
                          </div>
@@ -6672,143 +7024,255 @@ onUnmounted(() => {
                    </template>
                 </nav>
              </aside>
-             <!-- 右侧：当前组内容（独立滚动容器 + 自己的 sticky 工具条） -->
+             <!-- 右侧：单层融合吸顶分组头 + 跨分组聚合视图 / 当前组内容 -->
              <div class="min-w-0 pb-28 md:h-full md:min-h-0 md:overflow-y-auto custom-scrollbar">
-             <div data-config-toolbar data-tour="config-toolbar" class="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 sm:gap-3 rounded-lg bg-white/95 px-2.5 sm:px-1 py-2 backdrop-blur-sm">
-               <!-- 左侧：未保存状态指示 -->
-               <div class="flex min-w-0 items-center gap-2">
-                 <div
-                   v-if="hasUnsavedConfigChanges"
-                   class="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-1 text-xs font-medium text-amber-700"
-                 >
-                   <span class="h-2 w-2 shrink-0 rounded-full bg-amber-500"></span>
-                   <span>已修改 {{ unsavedConfigCount }} 项参数（未保存）</span>
-                 </div>
-                 <div v-else class="text-xs text-gray-400">
-                   参数修改后请及时保存生效
+             <!-- 跨分组聚合视图（未保存 / 非默认） -->
+             <template v-if="configQuickFilter !== 'all'">
+               <div data-config-toolbar data-tour="config-toolbar" class="sticky top-0 z-10 pb-2.5">
+                 <div class="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-gray-200/80 bg-white/95 px-4 py-3 shadow-[0_2px_8px_rgba(15,23,42,0.06)] backdrop-blur-md">
+                   <div class="min-w-0 flex-1">
+                     <div class="flex flex-wrap items-center gap-2">
+                       <h3 class="text-[15px] font-semibold text-gray-900">
+                         {{ configQuickFilter === 'dirty' ? '全局未保存修改' : '全局非默认参数（排障视图）' }}
+                       </h3>
+                       <span
+                         class="rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums"
+                         :class="configQuickFilter === 'dirty' ? 'bg-amber-100 text-amber-700' : 'bg-primary/10 text-primary'"
+                       >{{ configAggregateGroups.reduce((sum, g) => sum + g.items.length, 0) }} 项</span>
+                     </div>
+                     <p class="mt-0.5 text-xs text-gray-500">
+                       {{ configQuickFilter === 'dirty'
+                         ? '汇总本次在全部 12 个分组中改过、尚未保存的参数，可一键定位或撤销'
+                         : '汇总全站与出厂默认值不同的参数，排障时无需在 12 个分组间逐个翻找' }}
+                     </p>
+                   </div>
+                   <div class="flex shrink-0 flex-wrap items-center gap-2">
+                     <button
+                       v-if="configQuickFilter === 'nd'"
+                       type="button"
+                       class="inline-flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10 cursor-pointer"
+                       @click="copyNonDefaultSummary"
+                     >
+                       <DocumentDuplicateIcon class="h-3.5 w-3.5" />
+                       <span>复制排障摘要</span>
+                     </button>
+                     <button
+                       v-if="configQuickFilter === 'dirty' && hasUnsavedConfigChanges && canSave"
+                       type="button"
+                       class="inline-flex items-center rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10 cursor-pointer"
+                       @click="openConfigReview"
+                     >
+                       审阅改动
+                     </button>
+                     <button
+                       type="button"
+                       class="inline-flex items-center rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50 cursor-pointer"
+                       @click="configQuickFilter = 'all'"
+                     >
+                       返回分组视图
+                     </button>
+                   </div>
                  </div>
                </div>
 
-               <!-- 右侧：顶部常驻操作 -->
-               <div class="flex shrink-0 items-center gap-2">
-                 <template v-if="canSave">
-                   <button
-                     v-if="hasUnsavedConfigChanges"
-                     type="button"
-                     @click="openConfigReview"
-                     class="inline-flex items-center rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-600 shadow-sm hover:bg-gray-50 transition-colors cursor-pointer"
-                     title="逐项看原值 → 新值与影响面"
-                   >
-                     审阅
-                   </button>
-                   <button
-                     v-if="hasUnsavedConfigChanges"
-                     type="button"
-                     @click="resetUnsavedConfigs"
-                     class="inline-flex items-center rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-600 shadow-sm hover:bg-gray-50 transition-colors cursor-pointer"
-                     title="放弃未保存修改并恢复原值"
-                   >
-                     重置
-                   </button>
-                   <button
-                     type="button"
-                     :disabled="saving"
-                     @click="saveConfigs"
-                     class="inline-flex items-center gap-1.5 rounded-md px-3 sm:px-3.5 py-1.5 text-xs font-bold shadow-sm transition-all cursor-pointer"
-                     :class="hasUnsavedConfigChanges
-                       ? 'bg-primary text-white hover:bg-primary/90 shadow-primary/20 ring-2 ring-primary/20'
-                       : 'bg-gray-100 text-gray-500 hover:bg-gray-200 hover:text-gray-800'"
-                     title="保存所有已修改的参数 (快捷键: ⌘S 或 Ctrl+S)"
-                   >
-                     <svg v-if="saving" class="h-3.5 w-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
-                       <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                       <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                     </svg>
-                     <span class="sm:hidden">{{ saving ? '保存中...' : '保存变更' }}</span>
-                     <span class="hidden sm:inline">{{ saving ? '保存中...' : '保存变更 (⌘S)' }}</span>
-                   </button>
-                 </template>
-               </div>
-             </div>
-             <div v-for="category in [realizedActiveCategory]" :key="category" data-config-group-card>
-                 <div class="flex flex-wrap items-center gap-2 px-1 pb-3">
-                     <div class="p-1.5 mr-1 sm:mr-2 rounded-md border border-primary/15 bg-primary/10 text-primary shrink-0">
-                        <component :is="getCategoryIcon(String(category))" class="h-5 w-5" />
-                     </div>
-                     <div class="min-w-0 flex-1">
-                        <h3 class="text-[15px] sm:text-base font-semibold text-gray-900" :title="getCategoryLabel(String(category), false)">{{ getCategoryLabel(String(category)) }}</h3>
-                        <p class="text-[11px] text-gray-500 truncate max-w-md">{{ getGroupSubtitle(String(category)) }}</p>
-                     </div>
-                     <span class="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-500" :title="`共 ${totalConfigCountFor(String(category))} 项配置`">{{ totalConfigCountFor(String(category)) }} 项</span>
-                     <button
-                       v-if="String(category) === 'sandbox' && canSave && sandboxManageBackend"
-                       type="button"
-                       class="hidden sm:inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-primary/30 bg-white px-2.5 sm:px-3 py-1 text-xs font-medium text-primary shadow-sm transition-colors hover:bg-primary/5"
-                       @click="openSandboxInstancesModal"
-                     >
-                       <ServerStackIcon v-if="sandboxManageBackend === 'k8s'" class="h-3.5 w-3.5" />
-                       <CubeIcon v-else class="h-3.5 w-3.5" />
-                       <span>{{ sandboxManageBackend === 'k8s' ? '管理 K8s Pod' : '管理 Docker 容器' }}</span>
-                       <span
-                         v-if="sandboxInstancesSummary.backend === sandboxManageBackend && sandboxInstancesSummary.available"
-                         class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums text-primary"
-                       >{{ sandboxInstancesSummary.summary.all }}</span>
-                     </button>
-                     <button
-                       v-if="String(category) === 'email' && canSave"
-                       type="button"
-                       class="shrink-0 rounded-lg border border-primary/30 bg-white px-2.5 sm:px-3 py-1 text-xs font-medium text-primary shadow-sm transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
-                       :disabled="emailTestSending || !emailServiceEnabledSaved"
-                       :title="emailServiceEnabledSaved
-                         ? '使用已保存的配置，请先保存再测试'
-                         : '邮件服务未启用：请先打开下方「email_service_enabled」开关并保存后再测试'"
-                       @click="openEmailTestModal"
-                     >
-                       {{ emailTestSending ? '发送中...' : '发送测试邮件' }}
-                     </button>
-                 </div>
-                 <div
-                     id="config-group-body"
-                     class="px-1"
+               <div v-if="configAggregateGroups.length" class="space-y-3 px-0.5">
+                 <section
+                   v-for="group in configAggregateGroups"
+                   :key="`agg-${group.cat}`"
+                   class="overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
                  >
-                    <div v-if="category === 'agent'" class="bg-amber-50 border-l-4 border-amber-400 p-4 rounded-md text-sm text-amber-900 flex items-start space-x-2 mb-4">
-                       <span class="text-amber-500 font-bold shrink-0">提示：</span>
-                       <div>
-                          如果在此处变更了全局 <strong>Embedding 模型名</strong> 或 <strong>向量维度</strong>，已有的向量数据（包括本地元数据和经验案例集）必须进行重新向量化重建，否则无法正常进行相似度检索。保存变更后，请前往 <strong>【系统运维】</strong> 标签页执行 <strong>【重构本地向量数据】</strong> 即可。
+                   <div class="flex flex-wrap items-center gap-2 border-b border-gray-100 bg-gray-50/70 px-4 py-2.5 sm:px-5">
+                     <component :is="getCategoryIcon(group.cat)" class="h-4 w-4 shrink-0 text-primary" />
+                     <span class="text-[13px] font-semibold text-gray-800">{{ group.label }}</span>
+                     <span class="hidden text-[11.5px] text-gray-400 sm:inline">{{ group.subtitle }}</span>
+                     <div class="ml-auto flex items-center gap-2.5">
+                       <span class="text-[11px] tabular-nums text-gray-400">{{ group.items.length }} 项</span>
+                       <button
+                         type="button"
+                         class="text-xs font-medium text-primary transition-colors hover:text-primary-dark cursor-pointer"
+                         @click="selectConfigCategory(group.cat)"
+                       >进入该组 →</button>
+                     </div>
+                   </div>
+                   <div class="divide-y divide-gray-100">
+                     <div
+                       v-for="item in group.items"
+                       :key="`agg-item-${item.key}`"
+                       class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-slate-50/60 sm:px-5"
+                       :class="isConfigItemModified(item.key) ? 'border-l-4 border-amber-300 bg-amber-50/40' : ''"
+                     >
+                       <div class="min-w-0 flex-1">
+                         <div class="flex flex-wrap items-center gap-1.5">
+                           <span class="text-sm font-semibold text-gray-800">{{ configTitleOf(item) }}</span>
+                           <code class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[10.5px] text-gray-500">{{ item.key }}</code>
+                           <span
+                             v-if="configImpactLabelOf(item)"
+                             class="rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700"
+                           >{{ configImpactLabelOf(item) }}</span>
+                         </div>
+                         <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500">
+                           <span>当前：<b class="font-mono text-gray-800">{{ configValueText(item) }}</b></span>
+                           <span v-if="isConfigItemModified(item.key) && originalConfigs && (item.key in originalConfigs)">
+                             原值：<span class="font-mono text-gray-400">{{ item.is_secret ? (originalConfigs[item.key] ? '已填写' : '未填写') : (originalConfigs[item.key] || '空') }}</span>
+                           </span>
+                           <span v-if="configDefaultLabel(item)">
+                             默认：<span class="font-mono text-gray-400">{{ configDefaultLabel(item) }}</span>
+                           </span>
+                         </div>
                        </div>
-                    </div>
-                    <div v-if="category === 'knowledge' && !isKnowledgeFeatureEnabled && !activeGateSummary" class="bg-gray-50 border-l-4 border-gray-300 p-4 rounded-md text-sm text-gray-600 flex items-start space-x-2 mb-4">
-                       <span class="text-gray-400 font-bold shrink-0">ℹ</span>
-                       <div>
-                          知识库功能已<strong>关闭</strong>。开启「knowledge_base_enabled」后将显示 RAGFlow 连接与检索参数，并启用知识库管理、检索测试与智能体知识库检索工具。
+                       <div class="flex shrink-0 items-center gap-2">
+                         <button
+                           v-if="isConfigItemModified(item.key) && canSave"
+                           type="button"
+                           class="rounded-md border border-amber-200 bg-white px-2 py-1 text-xs font-medium text-amber-700 transition-colors hover:bg-amber-50 cursor-pointer"
+                           @click="resetSingleConfigItem(item.key)"
+                         >撤销</button>
+                         <button
+                           type="button"
+                           class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:border-primary/30 hover:bg-primary/5 cursor-pointer"
+                           @click="locateConfigKey(item.key, group.cat)"
+                         >定位编辑</button>
                        </div>
+                     </div>
+                   </div>
+                 </section>
+               </div>
+               <div
+                 v-else
+                 class="rounded-xl border border-dashed border-gray-200 bg-white/80 px-6 py-12 text-center"
+               >
+                 <p class="text-sm font-medium text-gray-600">
+                   {{ configQuickFilter === 'dirty' ? '目前没有未保存的参数修改' : '全站所有参数均与出厂默认值一致' }}
+                 </p>
+                 <button
+                   type="button"
+                   class="mt-3 rounded-lg border border-primary/30 bg-primary/5 px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10 cursor-pointer"
+                   @click="configQuickFilter = 'all'"
+                 >回到参数分组</button>
+               </div>
+             </template>
+
+             <!-- 常规分组视图：单层融合吸顶分组头 + 分区卡片 -->
+             <div v-else v-for="category in [realizedActiveCategory]" :key="category" data-config-group-card>
+                  <div data-config-toolbar data-tour="config-toolbar" class="sticky top-0 z-10 pb-2.5">
+                    <div class="rounded-xl border border-gray-200/80 bg-white/95 px-3.5 py-2.5 shadow-[0_2px_8px_rgba(15,23,42,0.06)] backdrop-blur-md sm:px-4">
+                      <div class="flex flex-wrap items-center gap-2.5">
+                        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-primary/15 bg-primary/10 text-primary">
+                           <component :is="getCategoryIcon(String(category))" class="h-5 w-5" />
+                        </div>
+                        <div class="min-w-0 flex-1">
+                           <div class="flex flex-wrap items-center gap-2">
+                              <h3 class="text-[15px] sm:text-base font-semibold text-gray-900" :title="getCategoryLabel(String(category), false)">{{ getCategoryLabel(String(category)) }}</h3>
+                              <span class="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-500 tabular-nums" :title="`共 ${totalConfigCountFor(String(category))} 项配置`">{{ totalConfigCountFor(String(category)) }} 项</span>
+                              <div
+                                v-if="hasUnsavedConfigChanges"
+                                class="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700"
+                              >
+                                <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"></span>
+                                <span>已修改 {{ unsavedConfigCount }} 项参数（未保存）</span>
+                              </div>
+                           </div>
+                           <p class="mt-0.5 text-[11.5px] text-gray-500 truncate">{{ getGroupSubtitle(String(category)) }}</p>
+                        </div>
+                        <div class="flex shrink-0 flex-wrap items-center gap-2">
+                          <button
+                            v-if="hasUnsavedConfigChanges && canSave"
+                            type="button"
+                            @click="openConfigReview"
+                            class="inline-flex items-center rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-100/80 cursor-pointer"
+                            title="逐项看原值 → 新值与影响面"
+                          >
+                            审阅
+                          </button>
+                          <button
+                            type="button"
+                            class="hidden sm:inline-flex shrink-0 items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50 hover:text-gray-900 cursor-pointer"
+                            title="一键复制全站非默认参数摘要，方便排障分享"
+                            @click="copyNonDefaultSummary"
+                          >
+                            <DocumentDuplicateIcon class="h-3.5 w-3.5 text-gray-400" />
+                            <span>复制非默认摘要</span>
+                          </button>
+                          <button
+                            v-if="String(category) === 'sandbox' && canSave && sandboxManageBackend"
+                            type="button"
+                            class="hidden sm:inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-primary/30 bg-white px-2.5 sm:px-3 py-1 text-xs font-medium text-primary shadow-sm transition-colors hover:bg-primary/5 cursor-pointer"
+                            @click="openSandboxInstancesModal"
+                          >
+                            <ServerStackIcon v-if="sandboxManageBackend === 'k8s'" class="h-3.5 w-3.5" />
+                            <CubeIcon v-else class="h-3.5 w-3.5" />
+                            <span>{{ sandboxManageBackend === 'k8s' ? '管理 K8s Pod' : '管理 Docker 容器' }}</span>
+                            <span
+                              v-if="sandboxInstancesSummary.backend === sandboxManageBackend && sandboxInstancesSummary.available"
+                              class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums text-primary"
+                            >{{ sandboxInstancesSummary.summary.all }}</span>
+                          </button>
+                          <button
+                            v-if="String(category) === 'email' && canSave"
+                            type="button"
+                            class="shrink-0 rounded-lg border border-primary/30 bg-white px-2.5 sm:px-3 py-1 text-xs font-medium text-primary shadow-sm transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                            :disabled="emailTestSending || !emailServiceEnabledSaved"
+                            :title="emailServiceEnabledSaved
+                              ? '使用已保存的配置，请先保存再测试'
+                              : '邮件服务未启用：请先打开下方「email_service_enabled」开关并保存后再测试'"
+                            @click="openEmailTestModal"
+                          >
+                            {{ emailTestSending ? '发送中...' : '发送测试邮件' }}
+                          </button>
+                        </div>
+                      </div>
+                      <!-- 长分组分区快捷锚点（仅展示当前生效的分区，>= 3 时自动出现） -->
+                      <div
+                        v-if="String(category) !== 'login' && activeAnchorSections.length >= 3"
+                        class="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-gray-100 pt-2"
+                      >
+                        <span class="text-[11px] text-gray-400">快速跳转：</span>
+                        <button
+                          v-for="sec in activeAnchorSections"
+                          :key="`anchor-${sec.id}`"
+                          type="button"
+                          class="rounded-full border border-gray-200/80 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-gray-600 transition-colors hover:border-primary/30 hover:bg-primary/5 hover:text-primary cursor-pointer"
+                          @click="scrollToConfigSection(sec.id)"
+                        >{{ sec.title }}</button>
+                      </div>
                     </div>
-                    <div v-if="category === 'image'" class="bg-primary/5 border-l-4 border-primary p-4 rounded-md text-sm text-primary-dark flex items-start space-x-2 mb-4">
-                       <span class="text-primary font-bold shrink-0">ℹ</span>
-                       <div>
-                          打开总开关后，平台才会把 <code class="font-mono text-xs">generate_image</code> 工具挂到<strong>已勾选该工具</strong>的智能体上；新建智能体默认不带。关闭总开关时工具完全不暴露给模型，不会出现「调了才报错」的多余一轮。
-                       </div>
-                    </div>
-                    <div v-if="category === 'email'" class="bg-primary/5 border-l-4 border-primary p-4 rounded-md text-sm text-primary-dark flex items-start space-x-2 mb-4">
-                       <span class="text-primary font-bold shrink-0">ℹ</span>
-                       <div>
-                          「发送测试邮件」<strong>使用已保存的配置</strong>，请先保存再测试。前端只持有脱敏后的密码，尚未保存的改动无法用于发信。
-                       </div>
-                    </div>
-                    <!-- data-tour 给引导用；id 与参数搜索的 getElementById('config-item-*') 对齐，
-                         并落在整行上，让「高亮、搜索滚动、引导锚点」指向同一个盒子 -->
-                    <!-- 登录面板自成一套分区（登录方式 / 注册与密码 / 登录日志），套一张卡与其它分区的视觉保持一致 -->
-                    <div
-                      v-if="String(category) === 'login'"
-                      class="mb-3 rounded-xl border border-gray-200/80 bg-white px-4 py-1 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:px-5"
-                    >
-                      <LoginOptionsPanel
-                        :items="loginConfigItems"
-                        :disabled="!canSave"
-                        :dirty="hasUnsavedConfigChanges"
-                        @diagnose="openLdapDiagnostics"
-                      />
-                    </div>
+                  </div>
+                  <div
+                      id="config-group-body"
+                      class="px-0.5"
+                  >
+                     <div v-if="category === 'agent'" class="mb-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900">
+                        <ExclamationTriangleIcon class="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                        <div>
+                           变更全局 <strong>Embedding 模型名</strong> 或 <strong>向量维度</strong> 后，已有的本地元数据与经验案例必须重新向量化重建。保存后请前往 <strong>【系统运维】</strong> 执行 <strong>【重构本地向量数据】</strong>。
+                        </div>
+                     </div>
+                     <div v-if="category === 'knowledge' && !isKnowledgeFeatureEnabled && !activeGateSummary" class="mb-3 flex items-start gap-2 rounded-xl border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-xs leading-relaxed text-gray-600">
+                        <InformationCircleIcon class="mt-0.5 h-4 w-4 shrink-0 text-gray-400" />
+                        <div>
+                           知识库功能已<strong>关闭</strong>。开启下方总开关后将显示 RAGFlow 连接与检索参数，并启用知识库管理与检索工具。
+                        </div>
+                     </div>
+                     <div v-if="category === 'email' && emailServiceEnabledSaved" class="mb-3 flex items-start gap-2 rounded-xl border border-primary/20 bg-primary/5 px-3.5 py-2 text-xs leading-relaxed text-primary-dark">
+                        <InformationCircleIcon class="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+                        <div>
+                           「发送测试邮件」<strong>使用已保存的配置</strong>；修改密码或授权码后请先保存再测。
+                        </div>
+                     </div>
+                     <!-- data-tour 给引导用；id 与参数搜索的 getElementById('config-item-*') 对齐，
+                          并落在整行上，让「高亮、搜索滚动、引导锚点」指向同一个盒子 -->
+                     <!-- 登录面板自成一套分区（登录方式 / 注册与密码 / 登录日志），套一张卡与其它分区的视觉保持一致 -->
+                     <div
+                       v-if="String(category) === 'login'"
+                       class="mb-3 rounded-xl border border-gray-200/80 bg-white px-4 py-1 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:px-5"
+                     >
+                       <LoginOptionsPanel
+                         :items="loginConfigItems"
+                         :disabled="!canSave"
+                         :dirty="hasUnsavedConfigChanges"
+                         @diagnose="openLdapDiagnostics"
+                       />
+                     </div>
 
                     <!-- 筛选后一个都不剩时给空态：否则只剩组标题，看起来像页面坏了 -->
                     <div
@@ -6875,7 +7339,13 @@ onUnmounted(() => {
                     <div
                       v-for="cfgSection in activeSectionsToRender"
                       :key="`cfgsec-${cfgSection.id}`"
-                      class="mb-3 divide-y divide-gray-100 rounded-xl border border-gray-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] last:mb-0"
+                      :id="`config-section-${cfgSection.id}`"
+                      class="mb-3 scroll-mt-28 divide-y divide-gray-100 rounded-xl border shadow-[0_1px_2px_rgba(15,23,42,0.04)] last:mb-0"
+                      :class="cfgSection.id === '总开关'
+                        ? (getConfigCategoryBadge(String(category))?.tone === 'on'
+                          ? 'border-emerald-200/90 bg-gradient-to-br from-emerald-50/50 via-white to-white'
+                          : 'border-gray-200/90 bg-gradient-to-br from-slate-50/80 via-white to-white')
+                        : 'border-gray-200/80 bg-white'"
                       data-config-section
                     >
                     <div
@@ -6916,7 +7386,8 @@ onUnmounted(() => {
                         @click="enableConfigGate(cfgSection)"
                       >开启并配置</button>
                     </div>
-                    <div v-for="item in cfgSection.items" :key="item.key" :data-tour="`config-${item.key}`" :id="`config-item-${item.key}`" class="grid grid-cols-1 gap-x-6 gap-y-2 px-4 py-3.5 transition-all duration-150 md:grid-cols-3 sm:px-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,380px)]" :class="[
+                    <div v-for="item in cfgSection.items" :key="item.key" :data-tour="`config-${item.key}`" :id="`config-item-${item.key}`" class="grid grid-cols-1 gap-x-6 gap-y-2.5 px-4 py-3.5 transition-all duration-150 sm:px-5" :class="[
+                      item.key === 'sandbox_policy' ? '' : 'md:grid-cols-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,380px)]',
                       isConfigItemModified(item.key) ? 'bg-amber-50/50 border-l-4 border-amber-300' : '',
                       highlightedConfigKey === item.key ? 'ring-2 ring-primary/60 rounded-lg bg-primary/5 scroll-mt-24' : ''
                     ]">
@@ -6947,7 +7418,7 @@ onUnmounted(() => {
                           服务地址示例：<code class="font-mono">http://your-server:8000/api/v1/chatbi/sql/execute</code>；测试会执行安全的 <code class="font-mono">SELECT 1</code>。
                         </div>
                       </div>
-                       <div class="md:col-span-1 pt-1">
+                       <div class="pt-1" :class="item.key === 'sandbox_policy' ? '' : 'md:col-span-1'">
                           <!-- 中文标题做主标题：用户扫列表时先认出「我要改的那个」，键名降级为可复制的吊牌 -->
                           <div class="flex flex-wrap items-center gap-1.5">
                              <span class="text-sm font-semibold text-gray-800">{{ configTitleOf(item) }}</span>
@@ -6982,8 +7453,8 @@ onUnmounted(() => {
                                 </svg>
                              </button>
                           </div>
-                          <p class="text-xs text-gray-500 mt-1">
-                            {{ item.key === 'sandbox_policy' ? sandboxPolicyShortDesc : (configShortDescriptions[item.key] || item.description) }}
+                          <p v-if="item.key !== 'sandbox_policy'" class="text-xs text-gray-500 mt-1">
+                            {{ configShortDescriptions[item.key] || item.description }}
                           </p>
                           <!-- 键名 / 默认值 / 了解更多：排障要的那三件小事，压成一行小字 -->
                           <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-gray-400">
@@ -7005,21 +7476,20 @@ onUnmounted(() => {
                                 class="text-gray-400 underline decoration-dotted decoration-gray-300 underline-offset-2 transition-colors hover:text-primary hover:decoration-primary/50"
                                 @click="toggleConfigHelp(item)"
                              >{{ expandedConfigKeys.has(item.key) ? '收起说明' : '了解更多' }}</button>
+                             <button
+                                v-if="item.key === 'sandbox_policy' && isConfigItemModified(item.key) && canSave"
+                                type="button"
+                                @click="resetSingleConfigItem(item.key)"
+                                class="ml-auto inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50/80 px-2 py-0.5 text-[11px] font-medium text-amber-700 transition-colors hover:bg-amber-100 cursor-pointer"
+                                title="恢复此参数为原值"
+                             >
+                                <ArrowPathIcon class="h-3 w-3" />
+                                <span>恢复原值</span>
+                             </button>
                           </div>
-                          <button
-                             v-if="isConfigItemModified(item.key)"
-                             type="button"
-                             @click="resetSingleConfigItem(item.key)"
-                             class="mt-1.5 inline-flex items-center gap-0.5 rounded border border-amber-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-amber-600 hover:bg-amber-50 transition-colors cursor-pointer"
-                             title="恢复此参数为原值"
-                          >
-                             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-3 h-3">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
-                             </svg>
-                             恢复原值
-                          </button>
                        </div>
-                        <div class="relative min-w-0 md:col-span-2 xl:col-span-1">
+                        <div class="relative flex min-w-0 items-start gap-2" :class="item.key === 'sandbox_policy' ? '' : 'md:col-span-2 xl:col-span-1'">
+                          <div class="min-w-0 flex-1">
                           <div v-if="item.key === 'agent_prompt_layout_mode'">
                               <select v-model="item.value" :disabled="isConfigItemDisabled(String(category), item)" class="shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md bg-white disabled:bg-gray-100 p-2 disabled:opacity-70 disabled:cursor-not-allowed">
                                  <option value="enabled">enabled (启用优化：按灰度比例启用稳定层前置缓存布局)</option>
@@ -7048,7 +7518,7 @@ onUnmounted(() => {
                                 class="text-xs font-medium"
                                 :class="isFlagOn(item) ? 'text-primary font-semibold' : 'text-gray-500'"
                               >
-                                {{ isFlagOn(item) ? '允许' : '不允许' }}
+                                {{ isFlagOn(item) ? getBooleanFlagLabels(item.key).on : getBooleanFlagLabels(item.key).off }}
                               </span>
                             </div>
                           </div>
@@ -7109,13 +7579,9 @@ onUnmounted(() => {
                                 class="text-xs font-medium"
                                 :class="item.value === 'true' ? 'text-primary font-semibold' : 'text-gray-500'"
                               >
-                                {{ item.value === 'true' ? '开启（步数将尽时让模型基于已有信息收尾）' : '关闭（达到步数上限直接中断）' }}
+                                {{ item.value === 'true' ? getBooleanFlagLabels(item.key).on : getBooleanFlagLabels(item.key).off }}
                               </span>
                             </div>
-                            <p
-                              v-if="item.description"
-                              class="mt-1.5 text-[11px] text-gray-500 leading-relaxed"
-                            >{{ item.description }}</p>
                           </div>
                           <div v-else-if="item.key === 'agent_prompt_cache_rollout_percent'">
                               <!-- 与 0.0-1.0 那组共用同一套对齐：数值框与滑块行等高居中 -->
@@ -7212,64 +7678,49 @@ onUnmounted(() => {
                              </select>
                           </div>
                           <div v-else-if="item.key === 'sandbox_policy'" class="relative">
-                             <button
-                               type="button"
-                               @click="!isConfigItemDisabled(String(category), item) && (sandboxPolicyOpen = !sandboxPolicyOpen)"
-                               :disabled="isConfigItemDisabled(String(category), item)"
-                               aria-haspopup="listbox"
-                               :aria-expanded="sandboxPolicyOpen"
-                               class="shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md bg-gray-100 p-2 text-left disabled:opacity-70 disabled:cursor-not-allowed"
-                             >
-                               <span class="flex min-w-0 items-center gap-2 pr-5">
-                                 <component
-                                   :is="getSandboxPolicyIcon(currentSandboxPolicy.value)"
-                                   class="h-5 w-5 shrink-0 text-primary"
-                                   aria-hidden="true"
-                                 />
-                                 <span class="min-w-0">
-                                   <span class="block font-medium text-gray-700">{{ currentSandboxPolicy.label }}</span>
-                                   <span class="block text-[11px] text-gray-500 leading-snug">{{ currentSandboxPolicy.desc }}</span>
-                                 </span>
-                               </span>
-                             </button>
-                             <ChevronDownIcon class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
-                             <div
-                               v-if="sandboxPolicyOpen"
-                               class="fixed inset-0 z-40"
-                               @click="sandboxPolicyOpen = false"
-                               @contextmenu.prevent="sandboxPolicyOpen = false"
-                             ></div>
-                             <div
-                               v-if="sandboxPolicyOpen"
-                               class="absolute z-50 mt-1 w-full rounded-lg border border-gray-200 bg-white shadow-xl overflow-hidden divide-y divide-gray-100 ring-1 ring-black/5"
-                               role="listbox"
-                             >
+                             <!-- 5 宫格通栏策略卡片直选：保留全部语义图标与环境可用性禁用逻辑 -->
+                             <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5" role="radiogroup" aria-label="沙箱执行策略">
                                <button
                                  v-for="opt in sandboxPolicyOptions"
                                  :key="opt.value"
                                  type="button"
-                                 role="option"
-                                 :aria-selected="opt.value === item.value"
+                                 role="radio"
+                                 :aria-checked="opt.value === item.value"
                                  :aria-disabled="opt.disabled ? 'true' : 'false'"
+                                 :title="opt.label"
                                  @click="selectSandboxPolicy(item, opt.value)"
                                  :disabled="isConfigItemDisabled(String(category), item) || opt.disabled"
-                                 class="flex w-full items-start gap-2.5 px-3 py-2.5 text-left hover:bg-primary/5 focus:bg-primary/5 transition-colors disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-white"
-                                 :class="opt.value === item.value ? 'bg-primary/5 font-medium' : ''"
+                                 class="flex flex-col gap-1.5 rounded-xl border p-3 text-left transition-all disabled:cursor-not-allowed disabled:opacity-50"
+                                 :class="opt.value === item.value
+                                   ? 'border-primary bg-primary/5 ring-2 ring-primary/15'
+                                   : 'border-gray-200 bg-white hover:border-primary/40 hover:bg-slate-50/70 disabled:hover:border-gray-200 disabled:hover:bg-white'"
                                >
-                                 <component
-                                   :is="getSandboxPolicyIcon(opt.value)"
-                                   class="mt-0.5 h-5 w-5 shrink-0 text-primary"
-                                   aria-hidden="true"
-                                 />
-                                 <span class="min-w-0">
-                                   <span class="block text-sm font-medium text-gray-800">{{ opt.label }}</span>
-                                   <span class="mt-0.5 block text-[11px] text-gray-500 leading-snug">{{ opt.desc }}</span>
+                                 <span class="flex items-center justify-between gap-1.5">
+                                   <span class="flex min-w-0 items-center gap-1.5">
+                                     <component
+                                       :is="getSandboxPolicyIcon(opt.value)"
+                                       class="h-4 w-4 shrink-0"
+                                       :class="opt.value === item.value ? 'text-primary' : 'text-gray-500'"
+                                       aria-hidden="true"
+                                     />
+                                     <span class="truncate text-[13px] font-semibold text-gray-900">{{ opt.shortLabel }}</span>
+                                   </span>
+                                   <span
+                                     v-if="opt.value === item.value"
+                                     class="shrink-0 rounded bg-primary px-1.5 py-0.5 text-[9.5px] font-semibold leading-none text-white"
+                                   >当前</span>
+                                   <span
+                                     v-else-if="opt.disabled"
+                                     class="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[9.5px] font-medium leading-none text-gray-400"
+                                   >不可用</span>
+                                   <span
+                                     v-else
+                                     class="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[9.5px] font-medium leading-none text-gray-400"
+                                   >切换</span>
                                  </span>
+                                 <span class="line-clamp-2 text-[11px] leading-relaxed text-gray-500">{{ opt.desc }}</span>
                                </button>
                              </div>
-                             <p class="mt-1.5 text-[11px] text-gray-500 leading-relaxed">
-                                切换策略后，沙箱 Bash / 文件工具在对应环境内执行。local 表示{{ sandboxLocalExecDesc }}；docker、k8s、e2b 与 ssh 策略的配置项在下方按需填写，仅在对应策略被选中时生效。
-                             </p>
 
                              <!-- Docker / K8s 沙箱实例运行态概览与管理弹层入口（与保存配置同权） -->
                              <div
@@ -9131,11 +9582,25 @@ onUnmounted(() => {
                                 <div><strong>填写的格式：</strong>填写集群支持的存储类标识名称（可通过运维终端命令 <code class="font-mono text-primary-dark bg-white/80 px-1 py-0.5 rounded border border-sky-200">kubectl get sc</code> 查询，例如 <code class="font-mono text-primary-dark bg-white/80 px-1 py-0.5 rounded border border-sky-200">local-path</code>、<code class="font-mono text-primary-dark bg-white/80 px-1 py-0.5 rounded border border-sky-200">nfs-client</code> 或云厂商提供的 <code class="font-mono text-primary-dark bg-white/80 px-1 py-0.5 rounded border border-sky-200">gp3</code>、<code class="font-mono text-primary-dark bg-white/80 px-1 py-0.5 rounded border border-sky-200">alicloud-disk-topology</code>）。</div>
                               </div>
                           </div>
+                          </div>
+                          <!-- 内联撤销槽位：固定宽度，修改前后行高完全不变、零跳动（通栏策略卡撤销按钮在标题行，不占此处宽度） -->
+                          <div v-if="item.key !== 'sandbox_policy'" class="w-7 shrink-0 pt-0.5">
+                            <button
+                              v-if="isConfigItemModified(item.key) && canSave"
+                              type="button"
+                              @click="resetSingleConfigItem(item.key)"
+                              class="flex h-7 w-7 items-center justify-center rounded-md border border-amber-200 bg-amber-50/80 text-amber-600 transition-colors hover:bg-amber-100 cursor-pointer"
+                              title="恢复此参数为原值"
+                            >
+                              <ArrowPathIcon class="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                        </div>
                        <!-- 说明面板跨整行：提示词缓存、压缩策略这类长文在 1/3 宽的列里读不动 -->
                        <div
                           v-if="expandedConfigKeys.has(item.key) && configHelpTextOf(item)"
-                          class="-mt-1 max-h-72 overflow-y-auto whitespace-pre-line rounded-lg border border-gray-100 bg-gray-50/80 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-gray-600 custom-scrollbar md:col-span-3 xl:col-span-2"
+                          class="-mt-1 max-h-72 overflow-y-auto whitespace-pre-line rounded-lg border border-gray-100 bg-gray-50/80 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-gray-600 custom-scrollbar"
+                          :class="item.key === 'sandbox_policy' ? '' : 'md:col-span-3 xl:col-span-2'"
                        >{{ configHelpTextOf(item) }}</div>
                    </div>
                     <!-- 分区里「部分项被门控」时补一句：单项依赖（SSH 密码/私钥、水印样式）不该凭空消失 -->
@@ -9308,16 +9773,6 @@ onUnmounted(() => {
                     </div>
                 </div>
              </div>
-              <div v-if="canSave" class="flex justify-end pt-4 pb-12">
-                 <button @click="resetUnsavedConfigs" class="mr-4 bg-white py-2 px-4 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors cursor-pointer">重置修改</button>
-                 <button @click="saveConfigs" :disabled="saving" class="inline-flex items-center gap-1.5 justify-center py-2 px-5 border border-transparent shadow-sm text-sm font-bold rounded-md text-white bg-primary hover:bg-primary/90 disabled:opacity-50 transition-all cursor-pointer">
-                   <svg v-if="saving" class="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24">
-                     <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                     <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                   </svg>
-                   <span>{{ saving ? '保存中...' : '保存变更 (⌘S)' }}</span>
-                 </button>
-              </div>
             </div><!-- /当前组内容 -->
           </div>
        </div>
@@ -9406,6 +9861,14 @@ onUnmounted(() => {
       @close="reviewDrawerOpen = false"
       @save="saveConfigsFromReview"
       @revert="revertConfigFromReview"
+      @locate="locateConfigKey"
+    />
+
+    <ConfigCommandPalette
+      :open="cmdPaletteOpen"
+      :items="commandPaletteItems"
+      @close="cmdPaletteOpen = false"
+      @select="handleCommandPaletteSelect"
     />
 
     <RedisKeyCleanupModal

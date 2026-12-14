@@ -33,6 +33,7 @@ const emit = defineEmits<{
   (e: 'close'): void
   (e: 'save'): void
   (e: 'revert', key: string): void
+  (e: 'locate', key: string): void
 }>()
 
 const totalCount = () => props.groups.reduce((sum, g) => sum + g.rows.length, 0)
@@ -119,11 +120,18 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                     v-if="row.impact"
                     class="rounded border border-violet-200 bg-violet-50 px-1 py-0.5 text-[10px] font-semibold text-violet-700"
                   >{{ row.impact }}</span>
-                  <button
-                    type="button"
-                    class="ml-auto text-[11.5px] font-medium text-primary transition-colors hover:text-primary-dark"
-                    @click="emit('revert', row.key)"
-                  >撤销</button>
+                  <div class="ml-auto flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      class="text-[11.5px] font-medium text-gray-500 transition-colors hover:text-primary"
+                      @click="emit('locate', row.key)"
+                    >定位</button>
+                    <button
+                      type="button"
+                      class="text-[11.5px] font-medium text-primary transition-colors hover:text-primary-dark"
+                      @click="emit('revert', row.key)"
+                    >撤销</button>
+                  </div>
                 </div>
                 <div class="mt-1.5 grid grid-cols-[1fr_auto_1fr] items-center gap-1.5 text-[11.5px]">
                   <span class="break-all rounded bg-rose-50 px-1.5 py-0.5 text-rose-700">{{ row.before }}</span>

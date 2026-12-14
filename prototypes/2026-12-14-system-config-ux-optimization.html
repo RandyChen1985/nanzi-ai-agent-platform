@@ -1,0 +1,2055 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>系统设置 · 参数配置 UI/UX 深度优化原型（方案 A 全功能保真）</title>
+<meta name="prototype-kind" content="交互原型" />
+<style>
+:root{
+  --bg:#f4f6fa; --card:#ffffff; --s2:#f8fafc; --s3:#f1f5f9;
+  --bd:#e2e8f0; --bd-soft:#eef2f7; --bd-strong:#cbd5e1;
+  --t1:#0f172a; --t2:#334155; --t3:#64748b; --t4:#94a3b8;
+  --p:#2563eb; --p-dark:#1d4ed8; --p-soft:#eff6ff; --p-bd:#bfdbfe;
+  --gn:#059669; --gn-soft:#ecfdf5; --gn-bd:#a7f3d0;
+  --am:#b45309; --am-soft:#fffbeb; --am-bd:#fde68a;
+  --rd:#dc2626; --rd-soft:#fef2f2; --rd-bd:#fecaca;
+  --vi:#6d28d9; --vi-soft:#f5f3ff; --vi-bd:#ddd6fe;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+  --sh1:0 1px 2px rgba(15,23,42,.04),0 1px 1px rgba(15,23,42,.02);
+  --sh2:0 12px 32px -8px rgba(15,23,42,.18),0 2px 6px rgba(15,23,42,.06);
+  --sh3:0 24px 60px -12px rgba(15,23,42,.28);
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--t1);
+  font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased; overflow:hidden;
+}
+button{font:inherit; color:inherit; background:none; border:0; cursor:pointer}
+input,select,textarea{font:inherit; color:inherit}
+code,.mono{font-family:var(--mono)}
+.hidden{display:none!important}
+.ico{display:inline-flex; align-items:center; justify-content:center; flex-shrink:0}
+.ico svg{display:block}
+
+/* ========== 顶部原型评审条 ========== */
+.pbar{
+  height:44px; padding:0 18px; background:#0f172a; color:#94a3b8;
+  display:flex; align-items:center; gap:14px; font-size:12.5px;
+  border-bottom:1px solid rgba(255,255,255,.08);
+}
+.pbar .brand{display:flex; align-items:center; gap:8px; color:#f8fafc; font-weight:600; white-space:nowrap}
+.pbar .brand .tag{
+  font-size:10.5px; font-weight:600; padding:1px 7px; border-radius:999px;
+  background:rgba(37,99,235,.28); color:#93c5fd; border:1px solid rgba(147,197,253,.28);
+}
+.ptabs{display:flex; gap:3px; background:rgba(255,255,255,.07); padding:3px; border-radius:9px}
+.ptabs button{
+  padding:4px 12px; border-radius:7px; color:#94a3b8; font-size:12px;
+  transition:.15s; white-space:nowrap; display:inline-flex; align-items:center; gap:6px;
+}
+.ptabs button:hover{color:#e2e8f0}
+.ptabs button.on{background:#fff; color:#0f172a; font-weight:600; box-shadow:0 1px 2px rgba(0,0,0,.2)}
+.pbar-right{margin-left:auto; display:flex; align-items:center; gap:10px; font-size:11.5px; color:#64748b}
+.pbar-right kbd{
+  font-family:var(--mono); font-size:10.5px; padding:1px 5px; border-radius:4px;
+  background:rgba(255,255,255,.09); color:#cbd5e1; border:1px solid rgba(255,255,255,.1);
+}
+.pbar-tip{
+  display:inline-flex; align-items:center; gap:6px; color:#cbd5e1;
+  background:rgba(255,255,255,.06); padding:3px 10px; border-radius:999px; font-size:11.5px;
+}
+
+/* ========== 应用主视口 ========== */
+.viewport{height:calc(100vh - 44px); display:flex; flex-direction:column; overflow:hidden}
+.app-wrap{
+  max-width:1440px; width:100%; margin:0 auto; padding:14px 22px 0;
+  display:flex; flex-direction:column; flex:1; min-height:0;
+}
+
+/* 顶层系统配置 Tab */
+.top-header{
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  margin-bottom:12px; flex-shrink:0;
+}
+.top-left{display:flex; align-items:center; gap:14px; min-width:0}
+.top-left h1{margin:0; font-size:17px; font-weight:700; letter-spacing:-.01em; white-space:nowrap}
+.sys-tabs{
+  display:inline-flex; gap:2px; background:#e7ecf4; padding:3px; border-radius:9px;
+  overflow-x:auto; max-width:100%;
+}
+.sys-tabs span{
+  padding:4px 11px; border-radius:7px; font-size:12.5px; color:var(--t3); white-space:nowrap;
+  display:inline-flex; align-items:center; gap:5px;
+}
+.sys-tabs span.on{background:#fff; color:var(--p); font-weight:600; box-shadow:var(--sh1)}
+.top-right{display:flex; align-items:center; gap:8px; flex-shrink:0}
+.env-pill{
+  display:inline-flex; align-items:center; gap:6px; font-size:11.5px; color:var(--t3);
+  background:#fff; border:1px solid var(--bd); border-radius:999px; padding:4px 10px;
+}
+.env-pill i{width:6px; height:6px; border-radius:50%; background:var(--gn)}
+
+/* 通用按钮体系 */
+.btn{
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  font-size:12px; font-weight:500; border-radius:8px; padding:5px 11px;
+  transition:.15s; white-space:nowrap; line-height:1.4;
+}
+.btn-ghost{color:var(--t2); background:#fff; border:1px solid var(--bd)}
+.btn-ghost:hover:not(:disabled){border-color:var(--bd-strong); background:var(--s2); color:var(--t1)}
+.btn-soft{color:var(--p); background:var(--p-soft); border:1px solid var(--p-bd); font-weight:600}
+.btn-soft:hover:not(:disabled){background:#dbeafe}
+.btn-primary{color:#fff; background:var(--p); border:1px solid var(--p); font-weight:600; box-shadow:0 1px 2px rgba(37,99,235,.22)}
+.btn-primary:hover:not(:disabled){background:var(--p-dark)}
+.btn-emerald{color:var(--gn); background:var(--gn-soft); border:1px solid var(--gn-bd); font-weight:600}
+.btn-emerald:hover:not(:disabled){background:#d1fae5}
+.btn:disabled{opacity:.48; cursor:not-allowed}
+
+/* ========== 左右双栏 ========== */
+.shell{
+  display:grid; grid-template-columns:276px minmax(0,1fr); gap:18px;
+  flex:1; min-height:0; padding-bottom:14px;
+}
+
+/* 左栏 */
+.sidebar{
+  background:var(--card); border:1px solid var(--bd); border-radius:14px;
+  box-shadow:var(--sh1); display:flex; flex-direction:column; min-height:0; overflow:hidden;
+}
+.sb-top{padding:10px 10px 9px; border-bottom:1px solid var(--bd-soft); background:linear-gradient(#fbfcfe,#fff)}
+.search-trigger{
+  width:100%; display:flex; align-items:center; gap:8px;
+  padding:7px 10px; border-radius:9px; border:1px solid var(--bd);
+  background:var(--s2); color:var(--t3); font-size:12.5px; text-align:left; transition:.15s;
+}
+.search-trigger:hover{border-color:var(--p-bd); background:#fff; color:var(--t2)}
+.search-trigger .kbd-hint{
+  margin-left:auto; font-family:var(--mono); font-size:10px; color:var(--t4);
+  background:#fff; border:1px solid var(--bd); border-radius:4px; padding:0 5px; line-height:1.6;
+}
+.view-pills{display:grid; grid-template-columns:repeat(3,1fr); gap:4px; margin-top:8px}
+.vpill{
+  display:flex; align-items:center; justify-content:center; gap:4px;
+  padding:4px 4px; border-radius:7px; font-size:11.5px; color:var(--t2);
+  border:1px solid transparent; background:var(--s2); transition:.15s;
+}
+.vpill:hover{background:var(--s3); color:var(--t1)}
+.vpill.on{background:var(--p-soft); border-color:var(--p-bd); color:var(--p); font-weight:600}
+.vpill .num{
+  font-size:10px; font-weight:700; padding:0 4px; border-radius:999px;
+  background:#fff; color:var(--t3); font-variant-numeric:tabular-nums;
+}
+.vpill.on .num{background:#dbeafe; color:var(--p)}
+.vpill.dirty-pill .num{background:var(--am-soft); color:var(--am)}
+
+.sb-list{flex:1; overflow-y:auto; padding:6px 8px 14px; scrollbar-width:thin}
+.sb-list::-webkit-scrollbar{width:6px}
+.sb-list::-webkit-scrollbar-thumb{background:#dbe2ec; border-radius:6px}
+
+.dom-label{
+  display:flex; align-items:center; gap:6px;
+  font-size:10.5px; font-weight:700; letter-spacing:.05em; color:var(--t4);
+  padding:11px 8px 4px;
+}
+.dom-label::after{content:""; flex:1; height:1px; background:linear-gradient(90deg,var(--bd-soft),transparent)}
+
+.nav-item{
+  width:100%; display:flex; align-items:center; gap:8px;
+  padding:6px 8px; border-radius:9px; color:var(--t2); text-align:left;
+  position:relative; transition:.13s; margin-bottom:2px; font-size:13px;
+}
+.nav-item:hover{background:var(--s3); color:var(--t1)}
+.nav-item.on{background:var(--p-soft); color:var(--p-dark); font-weight:600}
+.nav-item.on::before{
+  content:""; position:absolute; left:-8px; top:7px; bottom:7px; width:3px;
+  border-radius:0 3px 3px 0; background:var(--p);
+}
+.nav-ico{
+  width:26px; height:26px; border-radius:7px; flex-shrink:0;
+  display:grid; place-items:center; background:var(--s2); color:var(--t3);
+  border:1px solid var(--bd-soft); transition:.13s;
+}
+.nav-item.on .nav-ico{background:#dbeafe; border-color:#bfdbfe; color:var(--p)}
+.nav-lbl{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.nav-right{display:flex; align-items:center; gap:4px; flex-shrink:0}
+.dirty-dot{
+  width:6px; height:6px; border-radius:50%; background:#f59e0b;
+  box-shadow:0 0 0 2px rgba(245,158,11,.22);
+}
+.status-chip{
+  font-size:10px; font-weight:600; padding:1px 6px; border-radius:5px; line-height:1.45;
+  white-space:nowrap;
+}
+.status-chip.off{background:var(--s3); color:var(--t4); border:1px solid var(--bd)}
+.status-chip.on{background:var(--gn-soft); color:var(--gn); border:1px solid var(--gn-bd)}
+.status-chip.mode{background:var(--p-soft); color:var(--p); border:1px solid var(--p-bd)}
+.nav-cnt{font-size:10.5px; color:var(--t4); font-variant-numeric:tabular-nums}
+
+.sb-foot{
+  padding:8px 12px; border-top:1px solid var(--bd-soft); background:var(--s2);
+  display:flex; align-items:center; justify-content:space-between; font-size:11.5px; color:var(--t3);
+}
+.sb-foot button{color:var(--p); font-weight:600; font-size:11.5px}
+.sb-foot button:hover{text-decoration:underline}
+
+/* ========== 右栏主内容区 ========== */
+.main{
+  min-width:0; min-height:0; overflow-y:auto; padding-right:4px; padding-bottom:96px;
+  scroll-behavior:smooth; scrollbar-width:thin;
+}
+.main::-webkit-scrollbar{width:7px}
+.main::-webkit-scrollbar-thumb{background:#d4dce8; border-radius:7px}
+
+/* 单层融合吸顶分组头 */
+.sticky-head{
+  position:sticky; top:0; z-index:20;
+  background:rgba(244,246,250,.92); backdrop-filter:blur(8px);
+  padding:2px 0 10px;
+}
+.ghead-card{
+  background:var(--card); border:1px solid var(--bd); border-radius:14px;
+  padding:12px 16px; box-shadow:var(--sh1);
+}
+.ghead-top{display:flex; align-items:center; gap:12px; flex-wrap:wrap}
+.ghead-ico{
+  width:36px; height:36px; border-radius:10px; background:var(--p-soft); color:var(--p);
+  border:1px solid var(--p-bd); display:grid; place-items:center; flex-shrink:0;
+}
+.ghead-info{min-width:0; flex:1}
+.ghead-title-row{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+.ghead-info h2{margin:0; font-size:16px; font-weight:700; letter-spacing:-.01em}
+.ghead-info p{margin:1px 0 0; font-size:12px; color:var(--t3)}
+.ghead-actions{display:flex; align-items:center; gap:7px; flex-shrink:0; flex-wrap:wrap}
+
+.sec-anchors{
+  display:flex; align-items:center; gap:6px; flex-wrap:wrap;
+  margin-top:10px; padding-top:9px; border-top:1px solid var(--bd-soft);
+}
+.sec-anchors .lbl{font-size:11px; color:var(--t4); margin-right:2px}
+.anchor-pill{
+  font-size:11.5px; color:var(--t2); background:var(--s2); border:1px solid var(--bd-soft);
+  padding:2px 9px; border-radius:999px; transition:.13s;
+}
+.anchor-pill:hover{border-color:var(--p-bd); background:var(--p-soft); color:var(--p)}
+
+/* 模块总开关 Hero 主控卡 */
+.hero-gate{
+  border-radius:14px; padding:14px 16px; margin-bottom:12px;
+  border:1px solid var(--bd); background:var(--card); box-shadow:var(--sh1);
+  transition:.2s;
+}
+.hero-gate.enabled{
+  background:linear-gradient(135deg,#f0fdf4 0%,#ffffff 65%);
+  border-color:var(--gn-bd);
+}
+.hero-gate.disabled{
+  background:linear-gradient(135deg,#f8fafc 0%,#ffffff 75%);
+  border-color:var(--bd);
+}
+.hero-row{display:flex; align-items:center; gap:14px; flex-wrap:wrap}
+.hero-badge{
+  width:38px; height:38px; border-radius:10px; display:grid; place-items:center; flex-shrink:0;
+}
+.hero-gate.enabled .hero-badge{background:var(--gn-soft); color:var(--gn); border:1px solid var(--gn-bd)}
+.hero-gate.disabled .hero-badge{background:var(--s3); color:var(--t4); border:1px solid var(--bd)}
+.hero-body{flex:1; min-width:220px}
+.hero-title{display:flex; align-items:center; gap:8px; font-size:14px; font-weight:700; color:var(--t1); flex-wrap:wrap}
+.hero-desc{margin-top:2px; font-size:12px; color:var(--t3)}
+.hero-ctrl{display:flex; align-items:center; gap:10px; flex-shrink:0}
+.hero-preview{
+  margin-top:12px; padding-top:11px; border-top:1px dashed var(--bd);
+  display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:11.5px; color:var(--t3);
+}
+.preview-chip{
+  background:var(--s2); border:1px solid var(--bd); border-radius:999px;
+  padding:2px 9px; font-size:11.5px; color:var(--t2);
+}
+
+/* 温和提示条 */
+.inline-callout{
+  display:flex; align-items:flex-start; gap:8px; padding:9px 13px; border-radius:10px;
+  font-size:12px; line-height:1.55; margin-bottom:12px;
+}
+.inline-callout.warn{background:var(--am-soft); border:1px solid var(--am-bd); color:#92400e}
+.inline-callout.info{background:var(--p-soft); border:1px solid var(--p-bd); color:#1e40af}
+.inline-callout.ok{background:var(--gn-soft); border:1px solid var(--gn-bd); color:#065f46}
+
+/* 分区卡片 */
+.sec-card{
+  background:var(--card); border:1px solid var(--bd); border-radius:14px;
+  box-shadow:var(--sh1); margin-bottom:12px; overflow:hidden;
+  scroll-margin-top:112px;
+}
+.sec-head{
+  display:flex; align-items:center; gap:8px; padding:10px 16px;
+  background:linear-gradient(#fbfcfe,#f8fafc); border-bottom:1px solid var(--bd-soft); flex-wrap:wrap;
+}
+.sec-head h3{margin:0; font-size:13.5px; font-weight:700; color:var(--t1)}
+.sec-head .sub{font-size:11.5px; color:var(--t4); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.sec-head .right{margin-left:auto; display:flex; align-items:center; gap:8px; flex-shrink:0}
+.sec-cnt{font-size:11px; color:var(--t4); font-variant-numeric:tabular-nums}
+
+/* 分区内底部测试/动作栏（把原本散在输入框下方的测试按钮规整到分区脚或行内） */
+.sec-action-bar{
+  display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+  padding:10px 16px; background:var(--s2); border-top:1px solid var(--bd-soft);
+}
+.sec-action-left{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+.sec-action-note{font-size:11.5px; color:var(--t3)}
+
+/* 图像测试双 Tab 面板（完整保留生图/改图在线测试） */
+.img-test-panel{padding:14px 16px; background:#fff}
+.sub-tabs{display:inline-flex; gap:3px; background:var(--s3); padding:3px; border-radius:8px; margin-bottom:12px}
+.sub-tabs button{padding:4px 12px; border-radius:6px; font-size:12px; color:var(--t3); font-weight:500}
+.sub-tabs button.on{background:#fff; color:var(--p); font-weight:600; box-shadow:var(--sh1)}
+.img-test-grid{display:grid; grid-template-columns:minmax(0,1fr) 168px; gap:14px; align-items:start}
+.img-preview-box{
+  height:124px; border-radius:10px; border:1px dashed var(--bd-strong); background:var(--s2);
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px;
+  color:var(--t4); font-size:11.5px; text-align:center; padding:8px;
+}
+.img-preview-box.ok{border-style:solid; border-color:var(--gn-bd); background:linear-gradient(135deg,#ecfdf5,#eff6ff); color:var(--gn)}
+
+/* 单行参数 */
+.param-row{
+  display:grid; grid-template-columns:minmax(0,1fr) 372px; gap:18px;
+  padding:13px 16px; border-top:1px solid var(--bd-soft); position:relative;
+  transition:background .16s; scroll-margin-top:130px;
+}
+.param-row:first-of-type{border-top:0}
+.param-row:hover{background:#fcfdff}
+.param-row.dirty{background:linear-gradient(90deg,rgba(255,251,235,.85),rgba(255,255,255,.3) 70%)}
+.param-row.dirty::before{
+  content:""; position:absolute; left:0; top:0; bottom:0; width:3px; background:#f59e0b;
+}
+.param-row.flash{animation:rowFlash 2.2s ease-out}
+@keyframes rowFlash{
+  0%,30%{background:#dbeafe; box-shadow:inset 0 0 0 2px rgba(37,99,235,.45)}
+  100%{background:transparent; box-shadow:none}
+}
+
+.p-left{min-width:0}
+.p-title-line{display:flex; align-items:center; gap:6px; flex-wrap:wrap}
+.p-title{font-size:13.5px; font-weight:600; color:var(--t1)}
+.tag-pill{
+  font-size:10px; font-weight:600; padding:1px 6px; border-radius:999px; line-height:1.45;
+  white-space:nowrap; display:inline-flex; align-items:center; gap:3px;
+}
+.tag-pill.dirty{background:var(--am-soft); color:var(--am); border:1px solid var(--am-bd)}
+.tag-pill.nd{background:var(--p-soft); color:var(--p); border:1px solid var(--p-bd)}
+.tag-pill.impact{background:var(--vi-soft); color:var(--vi); border:1px solid var(--vi-bd)}
+.tag-pill.scope{background:var(--s3); color:var(--t3); border:1px solid var(--bd)}
+.p-desc{margin:2px 0 0; font-size:12px; color:var(--t3); line-height:1.5}
+.p-meta{
+  margin-top:5px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;
+  font-size:11px; color:var(--t4);
+}
+.key-btn{
+  font-family:var(--mono); font-size:10.5px; color:var(--t3); background:var(--s3);
+  padding:0 5px; border-radius:4px; line-height:1.7; transition:.13s;
+}
+.key-btn:hover{background:var(--p-soft); color:var(--p)}
+.def-hint b{color:var(--t2); font-weight:600; font-variant-numeric:tabular-nums}
+.more-btn{
+  color:var(--t4); text-decoration:underline; text-decoration-style:dotted;
+  text-underline-offset:2px; font-size:11px;
+}
+.more-btn:hover{color:var(--p)}
+.help-box{
+  margin-top:8px; padding:8px 11px; border-radius:8px; background:var(--s2);
+  border:1px solid var(--bd); font-size:12px; color:var(--t2); line-height:1.6;
+}
+.impact-note{
+  margin-top:6px; font-size:11.5px; color:var(--vi); display:flex; align-items:center; gap:5px;
+}
+
+/* 右侧控件区 + 内联撤销（固定槽位不跳动） */
+.p-right{display:flex; align-items:flex-start; gap:8px; min-width:0}
+.ctrl-wrap{flex:1; min-width:0}
+.revert-icon{
+  width:28px; height:34px; border-radius:7px; flex-shrink:0;
+  display:grid; place-items:center; color:var(--am); background:var(--am-soft);
+  border:1px solid var(--am-bd); transition:.13s;
+}
+.revert-icon:hover{background:#fef3c7}
+.revert-placeholder{width:28px; flex-shrink:0}
+
+/* 表单控件 */
+.inp, .sel, .txta{
+  width:100%; padding:0 10px; border-radius:8px;
+  border:1px solid var(--bd-strong); background:#fff; font-size:13px; color:var(--t1);
+  transition:border-color .15s, box-shadow .15s; outline:none;
+}
+.inp, .sel{height:34px}
+.txta{padding:7px 10px; min-height:68px; resize:vertical; font-family:var(--mono); font-size:12px}
+.inp:focus, .sel:focus, .txta:focus{border-color:var(--p); box-shadow:0 0 0 3px rgba(37,99,235,.13)}
+.inp-mono{font-family:var(--mono); font-size:12.5px}
+.inp-row{display:flex; align-items:center; gap:6px}
+.inp-row .inp, .inp-row .sel{flex:1; min-width:0}
+
+.secret-wrap{position:relative; display:flex; align-items:center}
+.secret-wrap .inp{padding-right:34px}
+.secret-eye{
+  position:absolute; right:5px; width:24px; height:24px; border-radius:5px;
+  display:grid; place-items:center; color:var(--t4);
+}
+.secret-eye:hover{background:var(--s3); color:var(--t2)}
+
+/* 常用预设条 */
+.presets-row{display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-top:6px}
+.presets-lbl{font-size:11px; color:var(--t4)}
+.preset-chip{
+  font-size:11px; padding:1px 7px; border-radius:6px; border:1px solid var(--bd);
+  background:var(--s2); color:var(--t2); transition:.12s;
+}
+.preset-chip:hover{border-color:var(--p-bd); background:var(--p-soft); color:var(--p)}
+.preset-chip.on{border-color:var(--p); background:var(--p-soft); color:var(--p); font-weight:600}
+
+/* Switch 开关 */
+.sw-row{display:flex; align-items:center; gap:10px; min-height:34px}
+.sw{
+  width:42px; height:24px; border-radius:999px; background:#cbd5e1;
+  position:relative; transition:.18s; flex-shrink:0; padding:0;
+}
+.sw::after{
+  content:""; position:absolute; top:3px; left:3px; width:18px; height:18px;
+  border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(15,23,42,.25); transition:.18s;
+}
+.sw.on{background:var(--p)}
+.sw.on::after{transform:translateX(18px)}
+.sw-txt{font-size:12.5px; color:var(--t3); font-weight:500}
+.sw.on + .sw-txt{color:var(--p); font-weight:600}
+
+/* Stepper 步进器 */
+.stepper{display:flex; align-items:center; gap:6px}
+.st-btn{
+  width:32px; height:34px; border-radius:8px; border:1px solid var(--bd-strong);
+  background:#fff; color:var(--t2); font-size:15px; display:grid; place-items:center;
+}
+.st-btn:hover{background:var(--s2); color:var(--t1)}
+.st-inp{width:88px; text-align:center; font-variant-numeric:tabular-nums}
+.st-unit{font-size:12px; color:var(--t3); white-space:nowrap}
+
+/* Range 滑块 */
+.range-row{display:flex; align-items:center; gap:10px; min-height:34px}
+.range-row input[type=range]{flex:1; accent-color:var(--p); cursor:pointer}
+.range-val{
+  min-width:52px; text-align:center; font-family:var(--mono); font-size:12.5px; font-weight:600;
+  background:var(--s2); border:1px solid var(--bd); border-radius:7px; padding:4px 6px;
+}
+.temp-scale{display:flex; justify-content:space-between; font-size:10.5px; color:var(--t4); margin-top:3px}
+
+/* 沙箱策略卡片选择器 */
+.policy-grid{display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; padding:12px 16px}
+.policy-card{
+  border:1px solid var(--bd); border-radius:10px; padding:10px; text-align:left;
+  background:#fff; transition:.15s; display:flex; flex-direction:column; gap:4px;
+}
+.policy-card:hover:not(.disabled){border-color:var(--p-bd); background:#fafcff}
+.policy-card.on{border-color:var(--p); background:var(--p-soft); box-shadow:0 0 0 2px rgba(37,99,235,.12)}
+.policy-card.disabled{opacity:.52; cursor:not-allowed; background:var(--s2)}
+.policy-card .pt{font-size:12.5px; font-weight:700; color:var(--t1); display:flex; align-items:center; justify-content:space-between; gap:4px}
+.policy-card .pd{font-size:11px; color:var(--t3); line-height:1.4}
+.policy-card .pbadge{font-size:9.5px; padding:0 5px; border-radius:4px; background:var(--s3); color:var(--t4)}
+.policy-card.on .pbadge{background:var(--p); color:#fff}
+
+/* Docker 预构建状态卡片 */
+.prebuild-box{
+  margin-top:8px; padding:9px 11px; border-radius:9px;
+  border:1px solid var(--bd); background:var(--s2); font-size:12px;
+}
+.prebuild-top{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+.prebuild-tag{font-family:var(--mono); font-size:11px; color:var(--t3); margin-top:5px}
+
+/* 同步摘要只读卡片（LDAP 同步 / 第三方用户同步） */
+.sync-summary{
+  margin:0 16px 14px; padding:11px 14px; border-radius:10px;
+  border:1px solid var(--bd); background:var(--s2);
+  display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;
+  font-size:12px;
+}
+
+/* 门控折叠条 */
+.gate-bar{
+  margin:12px 16px; padding:10px 13px; border-radius:10px;
+  border:1px dashed var(--am-bd); background:var(--am-soft);
+  display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+}
+.gate-bar .gb-text{flex:1; min-width:200px; font-size:12px; color:#92400e}
+.gate-bar .gb-items{font-size:11px; color:#b45309; opacity:.85; margin-top:2px}
+
+/* 聚合视图 */
+.agg-banner{
+  background:var(--card); border:1px solid var(--bd); border-radius:14px;
+  padding:14px 16px; margin-bottom:12px; box-shadow:var(--sh1);
+  display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+}
+.agg-banner h2{margin:0; font-size:15.5px; font-weight:700}
+.agg-banner p{margin:2px 0 0; font-size:12px; color:var(--t3)}
+.agg-empty{
+  background:var(--card); border:1px dashed var(--bd-strong); border-radius:14px;
+  padding:48px 20px; text-align:center; color:var(--t3);
+}
+
+/* 唯一底部悬浮保存条 */
+.save-bar{
+  position:fixed; bottom:18px; left:50%; transform:translateX(-50%);
+  z-index:80; display:flex; align-items:center; gap:14px;
+  background:#0f172a; color:#f8fafc; padding:9px 14px 9px 16px;
+  border-radius:14px; border:1px solid rgba(255,255,255,.12);
+  box-shadow:var(--sh3); transition:.2s;
+}
+.save-bar.hide{opacity:0; pointer-events:none; transform:translate(-50%,22px)}
+.sb-msg{display:flex; align-items:center; gap:8px; font-size:12.5px}
+.sb-msg .dot{width:7px; height:7px; border-radius:50%; background:#fbbf24}
+.sb-keys{display:flex; gap:4px}
+.sb-keys code{
+  font-size:10.5px; background:rgba(255,255,255,.1); color:#cbd5e1;
+  padding:1px 6px; border-radius:5px; max-width:130px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.sb-acts{display:flex; align-items:center; gap:7px; border-left:1px solid rgba(255,255,255,.14); padding-left:12px}
+.sb-btn{
+  padding:6px 11px; border-radius:8px; font-size:12px; font-weight:500;
+  background:rgba(255,255,255,.1); color:#e2e8f0; transition:.15s;
+}
+.sb-btn:hover{background:rgba(255,255,255,.18); color:#fff}
+.sb-btn.primary{background:var(--p); color:#fff; font-weight:600}
+.sb-btn.primary:hover{background:#3b82f6}
+
+/* ⌘K 命令面板 */
+.modal-mask{
+  position:fixed; inset:0; z-index:120; background:rgba(15,23,42,.42);
+  backdrop-filter:blur(2px); display:grid; place-items:start center; padding-top:11vh;
+}
+.cmd-box{
+  width:min(640px,92vw); background:#fff; border-radius:16px;
+  border:1px solid var(--bd); box-shadow:var(--sh3); overflow:hidden;
+}
+.cmd-input-row{
+  display:flex; align-items:center; gap:10px; padding:12px 15px;
+  border-bottom:1px solid var(--bd-soft); color:var(--t3);
+}
+.cmd-input-row input{flex:1; border:0; outline:0; font-size:14.5px; color:var(--t1); background:transparent}
+.cmd-list{max-height:390px; overflow-y:auto; padding:6px}
+.cmd-item{
+  width:100%; display:flex; align-items:center; gap:10px; padding:9px 11px;
+  border-radius:10px; text-align:left; transition:.1s;
+}
+.cmd-item:hover, .cmd-item.active{background:var(--p-soft)}
+.cmd-main{flex:1; min-width:0}
+.cmd-title{display:flex; align-items:center; gap:6px; font-size:13px; font-weight:600; color:var(--t1)}
+.cmd-sub{font-size:11.5px; color:var(--t3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.cmd-badges{display:flex; align-items:center; gap:5px; flex-shrink:0}
+.cmd-gated{
+  font-size:10px; font-weight:600; padding:1px 6px; border-radius:5px;
+  background:var(--am-soft); color:var(--am); border:1px solid var(--am-bd);
+}
+.cmd-cat{font-size:10.5px; padding:2px 7px; border-radius:6px; background:var(--s3); color:var(--t3)}
+.cmd-foot{
+  padding:8px 14px; border-top:1px solid var(--bd-soft); background:var(--s2);
+  display:flex; align-items:center; justify-content:space-between; font-size:11px; color:var(--t4);
+}
+.cmd-foot kbd{
+  font-family:var(--mono); font-size:10px; background:#fff; border:1px solid var(--bd);
+  border-radius:4px; padding:0 4px; color:var(--t2);
+}
+
+/* 审阅改动抽屉 */
+.drawer-mask{position:fixed; inset:0; z-index:130; background:rgba(15,23,42,.35); backdrop-filter:blur(1px)}
+.drawer{
+  position:fixed; top:0; right:0; bottom:0; z-index:140; width:min(460px,94vw);
+  background:#fff; box-shadow:var(--sh3); display:flex; flex-direction:column;
+}
+.drawer-head{
+  padding:14px 18px; border-bottom:1px solid var(--bd-soft);
+  display:flex; align-items:flex-start; justify-content:space-between; gap:10px;
+}
+.drawer-head h3{margin:0; font-size:15.5px; font-weight:700}
+.drawer-head p{margin:2px 0 0; font-size:12px; color:var(--t3)}
+.drawer-body{flex:1; overflow-y:auto; padding:14px 18px}
+.diff-card{border:1px solid var(--bd); border-radius:11px; padding:10px 12px; margin-bottom:9px}
+.diff-top{display:flex; align-items:center; gap:6px; flex-wrap:wrap}
+.diff-vals{
+  margin-top:7px; display:grid; grid-template-columns:1fr auto 1fr; gap:6px; align-items:center;
+  font-size:12px; font-family:var(--mono);
+}
+.diff-old{background:var(--rd-soft); color:var(--rd); padding:3px 7px; border-radius:6px; word-break:break-all}
+.diff-new{background:var(--gn-soft); color:var(--gn); padding:3px 7px; border-radius:6px; font-weight:600; word-break:break-all}
+.drawer-foot{padding:12px 18px; border-top:1px solid var(--bd-soft); display:flex; align-items:center; gap:8px}
+
+/* 清单 Tab */
+.audit-wrap{flex:1; overflow-y:auto; padding:16px 22px 48px}
+.audit-inner{max-width:1160px; margin:0 auto}
+.audit-hero{
+  background:var(--card); border:1px solid var(--bd); border-radius:16px; padding:18px 20px;
+  margin-bottom:16px; box-shadow:var(--sh1);
+}
+.audit-hero h2{margin:0; font-size:17px}
+.audit-hero p{margin:6px 0 0; font-size:13px; color:var(--t3)}
+.audit-table{
+  width:100%; border-collapse:separate; border-spacing:0; background:var(--card);
+  border:1px solid var(--bd); border-radius:14px; overflow:hidden; box-shadow:var(--sh1); margin-bottom:18px;
+}
+.audit-table th{
+  text-align:left; font-size:12px; color:var(--t3); background:var(--s2);
+  padding:10px 14px; border-bottom:1px solid var(--bd);
+}
+.audit-table td{
+  padding:11px 14px; border-bottom:1px solid var(--bd-soft); vertical-align:top; font-size:12.5px;
+}
+.audit-table tr:last-child td{border-bottom:0}
+.prio{display:inline-block; font-size:11px; font-weight:700; padding:2px 7px; border-radius:6px; white-space:nowrap}
+.prio.p0{background:var(--rd-soft); color:var(--rd)}
+.prio.p1{background:var(--am-soft); color:var(--am)}
+.prio.ok{background:var(--gn-soft); color:var(--gn)}
+
+/* Toast */
+.toast{
+  position:fixed; top:56px; right:20px; z-index:200;
+  background:#0f172a; color:#fff; padding:9px 14px; border-radius:10px;
+  font-size:12.5px; box-shadow:var(--sh2); transition:.2s;
+  display:flex; align-items:center; gap:8px;
+}
+.toast.hide{opacity:0; transform:translateY(-8px); pointer-events:none}
+
+@media (max-width:1080px){
+  .shell{grid-template-columns:240px minmax(0,1fr)}
+  .param-row{grid-template-columns:1fr; gap:10px}
+  .policy-grid{grid-template-columns:repeat(2,1fr)}
+  .img-test-grid{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+
+<!-- 顶部原型评审条 -->
+<div class="pbar">
+  <div class="brand">
+    <span>参数配置 UI/UX 优化</span>
+    <span class="tag">方案 A · 全功能保真 + 纯 SVG</span>
+  </div>
+  <div class="ptabs" role="tablist">
+    <button type="button" class="on" data-tab="app" onclick="switchTopTab('app')">
+      方案 A · 交互原型
+    </button>
+    <button type="button" data-tab="checklist" onclick="switchTopTab('checklist')">
+      功能保留核对 &amp; 优化清单
+    </button>
+  </div>
+  <div class="pbar-right">
+    <span class="pbar-tip">按 <kbd>⌘K</kbd> 试搜被折叠的「SMTP / Docker / 图像模型 / LDAP」</span>
+    <span><kbd>⌘S</kbd> 保存</span>
+  </div>
+</div>
+
+<!-- 主交互区 -->
+<div id="appView" class="viewport">
+  <div class="app-wrap">
+    <header class="top-header">
+      <div class="top-left">
+        <h1>系统配置与运维</h1>
+        <div class="sys-tabs" id="sysTabs"></div>
+      </div>
+      <div class="top-right">
+        <span class="env-pill"><i></i> 当前环境：宿主机部署</span>
+        <button type="button" class="btn btn-ghost" id="copySummaryBtn" onclick="copyNonDefaultSummary()"></button>
+      </div>
+    </header>
+
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="sb-top">
+          <button type="button" class="search-trigger" id="searchTrigger" onclick="openCmdPalette()"></button>
+          <div class="view-pills" id="viewPills"></div>
+        </div>
+        <nav class="sb-list" id="navList"></nav>
+        <div class="sb-foot">
+          <span id="navFootStat">12 个分组 · 全量测试入口已保留</span>
+          <button type="button" onclick="openCmdPalette()">全局检索</button>
+        </div>
+      </aside>
+      <main class="main" id="mainArea"></main>
+    </div>
+  </div>
+</div>
+
+<!-- 功能保留核对 & 优化清单 -->
+<div id="checklistView" class="viewport hidden">
+  <div class="audit-wrap">
+    <div class="audit-inner">
+      <div class="audit-hero">
+        <h2>现有功能 100% 保留核对表（全部 12 处测试 / 向导 / 管理动作）</h2>
+        <p>逐行核对 <code>SystemConfig.vue</code> 与 <code>LoginOptionsPanel.vue</code> 中的所有专用测试按钮、弹窗入口、快捷选择与预设项，确保优化 UI/UX 的同时不丢任何已有能力。</p>
+      </div>
+      <table class="audit-table">
+        <thead>
+          <tr>
+            <th style="width:120px">分组</th>
+            <th style="width:220px">现有功能 / 测试入口</th>
+            <th>原型中的落位与交互</th>
+            <th style="width:90px">核对</th>
+          </tr>
+        </thead>
+        <tbody id="preserveTableBody"></tbody>
+      </table>
+
+      <div class="audit-hero">
+        <h2>方案 A 核心 UI/UX 优化项（6 项高性价比改进）</h2>
+        <p>在保留上述全部功能的前提下，解决当前线上版最影响效率的 6 处体验痛点，且图标统一为线性 SVG（对齐 Heroicons）。</p>
+      </div>
+      <table class="audit-table">
+        <thead>
+          <tr>
+            <th style="width:82px">优先级</th>
+            <th style="width:200px">优化点</th>
+            <th>当前痛点</th>
+            <th>优化后体验</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="prio p0">P0</span></td>
+            <td><b>⌘K 搜索补全中文名 + 被折叠项</b></td>
+            <td>目前只搜可见项且不匹配中文标题；关闭态分组或非当前沙箱策略参数搜不到。</td>
+            <td>命令面板同时匹配中文名/键名/说明，支持键盘上下选；被折叠项标注「需先开启 XXX」，点击可一键开启并定位。</td>
+          </tr>
+          <tr>
+            <td><span class="prio p0">P0</span></td>
+            <td><b>顶部 3 层合 1 + 去除重复保存按钮</b></td>
+            <td>sticky 保存条 + 分组头 + 顶部提示框 + 底部保存按钮 + 深色悬浮条同时存在，最多 3 套重复按钮。</td>
+            <td>融合成单层紧凑吸顶分组头；常态隐去无效保存按钮，仅在有改动时出现唯一的底部悬浮保存条。</td>
+          </tr>
+          <tr>
+            <td><span class="prio p0">P0</span></td>
+            <td><b>跨分组聚合视图（非默认 / 未保存）</b></td>
+            <td>筛选局限在单分组内，排障得在 12 个分组间反复切；切到登录选项还会禁用。</td>
+            <td>左栏点击「非默认 / 未保存」直接聚合全站命中项，支持一键复制排障配置摘要。</td>
+          </tr>
+          <tr>
+            <td><span class="prio p1">P1</span></td>
+            <td><b>左栏状态胶囊 + 总开关 Hero 主控卡</b></td>
+            <td>左栏全是数字看不出开关状态；关闭态分组出现蓝框 + 总开关卡 + 黄框三连堆叠。</td>
+            <td>左栏直出状态胶囊（已启用/已关闭/Docker/本地）；总开关升格为顶部 Hero 主控卡，收拢折叠分区预览。</td>
+          </tr>
+          <tr>
+            <td><span class="prio p1">P1</span></td>
+            <td><b>分区级测试栏规范化 + 沙箱卡片化</b></td>
+            <td>测试按钮散落在不同输入框下方；沙箱 5 策略藏在下拉里；修改后「恢复原值」撑高行高。</td>
+            <td>连接类测试动作规整到对应分区底部操作栏；沙箱策略改为 5 宫格卡片直选；撤销按钮固定在控件右侧槽位不跳动。</td>
+          </tr>
+          <tr>
+            <td><span class="prio p1">P1</span></td>
+            <td><b>长分组分区快捷锚点</b></td>
+            <td>智能体、知识库、沙箱等长分组滚下去不易感知全貌。</td>
+            <td>可见分区 ≥ 3 时在吸顶头自动展示分区锚点胶囊，点击平滑滚动直达。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- 唯一底部悬浮保存条 -->
+<div id="saveBar" class="save-bar hide">
+  <div class="sb-msg">
+    <span class="dot"></span>
+    <span>有 <strong id="sbCount" style="color:#fbbf24">0</strong> 项未保存修改</span>
+    <div class="sb-keys" id="sbKeys"></div>
+  </div>
+  <div class="sb-acts">
+    <button type="button" class="sb-btn" onclick="openReviewDrawer()">审阅改动</button>
+    <button type="button" class="sb-btn" onclick="resetAllDirty()">放弃</button>
+    <button type="button" class="sb-btn primary" onclick="saveAllChanges()">保存变更 (⌘S)</button>
+  </div>
+</div>
+
+<!-- ⌘K 全局命令面板 -->
+<div id="cmdModal" class="modal-mask hidden" onclick="if(event.target===this)closeCmdPalette()">
+  <div class="cmd-box" role="dialog" aria-label="全局参数搜索">
+    <div class="cmd-input-row">
+      <span class="ico" id="cmdSearchIcon"></span>
+      <input id="cmdInput" type="text" placeholder="输入中文名、参数键、或说明（如：SMTP、Docker、图像模型、LDAP、向量）…" oninput="renderCmdResults()" onkeydown="onCmdKeydown(event)" />
+      <button type="button" class="btn btn-ghost" style="padding:2px 8px;font-size:11px" onclick="closeCmdPalette()">ESC</button>
+    </div>
+    <div class="cmd-list" id="cmdList"></div>
+    <div class="cmd-foot">
+      <span>支持搜索被总开关 / 策略折叠的参数</span>
+      <span><kbd>↑</kbd> <kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 直达</span>
+    </div>
+  </div>
+</div>
+
+<!-- 审阅改动抽屉 -->
+<div id="drawerMask" class="drawer-mask hidden" onclick="closeReviewDrawer()"></div>
+<aside id="reviewDrawer" class="drawer hidden" role="dialog" aria-label="审阅配置改动">
+  <div class="drawer-head">
+    <div>
+      <h3>审阅配置改动</h3>
+      <p>确认每一项 原值 → 新值，以及它带来的影响面</p>
+    </div>
+    <button type="button" class="btn btn-ghost" style="padding:4px 7px" onclick="closeReviewDrawer()" aria-label="关闭">
+      <span class="ico" id="drawerCloseIcon"></span>
+    </button>
+  </div>
+  <div class="drawer-body" id="drawerBody"></div>
+  <div class="drawer-foot">
+    <span id="drawerStat" style="margin-right:auto;font-size:12px;color:var(--t3)"></span>
+    <button type="button" class="btn btn-ghost" onclick="closeReviewDrawer()">继续编辑</button>
+    <button type="button" class="btn btn-primary" onclick="saveAllChanges()">确认保存</button>
+  </div>
+</aside>
+
+<!-- Toast -->
+<div id="toast" class="toast hide"></div>
+
+<script>
+// ========== 统一线性 SVG 图标库（对齐 @heroicons/vue/24/outline，零 Emoji） ==========
+const ICONS = {
+  cog: '<path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065Z"/><path d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/>',
+  key: '<path d="M15.75 5.25a3 3 0 0 1 3 3m3 0a6 6 0 0 1-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1 1 21.75 8.25Z"/>',
+  mail: '<path d="M21.75 6.75v10.5a2.25 2.25 0 0 1-2.25 2.25h-15a2.25 2.25 0 0 1-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0 0 19.5 4.5h-15a2.25 2.25 0 0 0-2.25 2.25m19.5 0v.243a2.25 2.25 0 0 1-1.07 1.916l-7.5 4.615a2.25 2.25 0 0 1-2.36 0L3.32 8.91a2.25 2.25 0 0 1-1.07-1.916V6.75"/>',
+  sparkles: '<path d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456Z"/>',
+  adjustments: '<path d="M10.5 6h9.75M10.5 6a1.5 1.5 0 1 1-3 0m3 0a1.5 1.5 0 1 0-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-9.75 0h9.75"/>',
+  photo: '<path d="m2.25 15.75 5.159-5.159a2.25 2.25 0 0 1 3.182 0l5.159 5.159m-1.5-1.5 1.409-1.409a2.25 2.25 0 0 1 3.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 0 0 1.5-1.5V6a1.5 1.5 0 0 0-1.5-1.5H3.75A1.5 1.5 0 0 0 2.25 6v12a1.5 1.5 0 0 0 1.5 1.5Zm10.5-11.25h.008v.008h-.008V8.25Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z"/>',
+  db: '<path d="M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375m16.5 0v3.75m-16.5-3.75v3.75m16.5 0v3.75C20.25 16.153 16.556 18 12 18s-8.25-1.847-8.25-4.125v-3.75"/>',
+  chart: '<path d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 0 1 3 19.875v-6.75ZM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 0 1-1.125-1.125V8.625ZM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 0 1-1.125-1.125V4.125Z"/>',
+  book: '<path d="M12 6.042A8.967 8.967 0 0 0 6 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 0 1 6 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 0 1 6-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0 0 18 18a8.967 8.967 0 0 0-6 2.292m0-14.25v14.25"/>',
+  cube: '<path d="m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"/>',
+  shield: '<path d="M9 12.75 11.25 15 15 9.75m-3-7.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285Z"/>',
+  puzzle: '<path d="M14.25 6.087c0-.355.186-.676.401-.959.221-.29.349-.634.349-1.003 0-1.036-1.007-1.875-2.25-1.875s-2.25.84-2.25 1.875c0 .369.128.713.349 1.003.215.283.401.604.401.959v0a.64.64 0 0 1-.657.643 48.39 48.39 0 0 1-4.163-.3c.186 1.613.293 3.25.315 4.907a.656.656 0 0 1-.658.663v0c-.355 0-.676-.186-.959-.401a1.647 1.647 0 0 0-1.003-.349c-1.036 0-1.875 1.007-1.875 2.25s.84 2.25 1.875 2.25c.369 0 .713-.128 1.003-.349.283-.215.604-.401.959-.401v0c.31 0 .555.26.532.57a48.039 48.039 0 0 1-.642 5.056c1.518.19 3.058.309 4.616.354a.64.64 0 0 0 .657-.643v0c0-.355-.186-.676-.401-.959a1.647 1.647 0 0 1-.349-1.003c0-1.035 1.008-1.875 2.25-1.875 1.243 0 2.25.84 2.25 1.875 0 .369-.128.713-.349 1.003-.215.283-.4.604-.4.959v0c0 .333.277.599.61.58a48.1 48.1 0 0 0 5.427-.63 48.05 48.05 0 0 0 .582-4.717.532.532 0 0 0-.533-.57v0c-.355 0-.676.186-.959.401-.29.221-.634.349-1.003.349-1.035 0-1.875-1.007-1.875-2.25s.84-2.25 1.875-2.25c.37 0 .713.128 1.003.349.283.215.604.401.96.401v0a.656.656 0 0 0 .658-.663 48.422 48.422 0 0 0-.37-5.36c-1.886.342-3.81.574-5.766.689a.578.578 0 0 1-.61-.58v0Z"/>',
+  search: '<path d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z"/>',
+  copy: '<path d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 0 1-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 0 1 1.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 0 0-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 0 1-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 0 0-3.375-3.375h-1.5a1.125 1.125 0 0 1-1.125-1.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H9.75"/>',
+  play: '<path d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 0 1 0 1.972l-11.54 6.347a1.125 1.125 0 0 1-1.667-.986V5.653Z"/>',
+  bolt: '<path d="m3.75 13.5 10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75Z"/>',
+  refresh: '<path d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99"/>',
+  undo: '<path d="M9 15 3 9m0 0 6-6M3 9h12a6 6 0 0 1 0 12h-3"/>',
+  eye: '<path d="M2.036 12.322a1.012 1.012 0 0 1 0-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178Z"/><path d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/>',
+  eyeOff: '<path d="M3.98 8.223A10.477 10.477 0 0 0 1.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.451 10.451 0 0 1 12 4.5c4.756 0 8.773 3.162 10.065 7.498a10.522 10.522 0 0 1-4.293 5.774M6.228 6.228 3 3m3.228 3.228 3.65 3.65m7.894 7.894L21 21m-3.228-3.228-3.65-3.65m0 0a3 3 0 1 0-4.243-4.243m4.242 4.242L9.88 9.88"/>',
+  check: '<path d="m4.5 12.75 6 6 9-13.5"/>',
+  power: '<path d="M5.636 5.636a9 9 0 1 0 12.728 0M12 3v9"/>',
+  warn: '<path d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z"/>',
+  info: '<path d="m11.25 11.25.041-.02a.75.75 0 0 1 1.063.852l-.708 2.836a.75.75 0 0 0 1.063.853l.041-.021M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-3.75h.008v.008H12V8.25Z"/>',
+  x: '<path d="M6 18 18 6M6 6l12 12"/>',
+  wand: '<path d="M9.53 16.122a3 3 0 0 0-5.78 1.128 2.25 2.25 0 0 1-2.4 2.245 4.5 4.5 0 0 0 8.4-2.245c0-.399-.078-.78-.22-1.128Zm0 0a15.998 15.998 0 0 0 3.388-1.62m-5.043-.025a15.994 15.994 0 0 1 1.622-3.395m3.42 3.42a15.995 15.995 0 0 0 4.764-4.648l3.876-5.814a1.151 1.151 0 0 0-1.597-1.597L14.146 6.32a15.996 15.996 0 0 0-4.649 4.763m3.42 3.42a6.776 6.776 0 0 0-3.42-3.42"/>',
+  users: '<path d="M15 19.128a9.38 9.38 0 0 0 2.625.372 9.337 9.337 0 0 0 4.121-.952 4.125 4.125 0 0 0-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 0 1 8.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0 1 11.964-3.07M12 6.375a3.375 3.375 0 1 1-6.75 0 3.375 3.375 0 0 1 6.75 0Zm8.25 2.25a2.625 2.625 0 1 1-5.25 0 2.625 2.625 0 0 1 5.25 0Z"/>',
+  server: '<path d="M5.25 14.25h13.5m-13.5 0a3 3 0 0 1-3-3m3 3a3 3 0 1 0 0 6h13.5a3 3 0 1 0 0-6m-16.5-3a3 3 0 0 1 3-3h13.5a3 3 0 0 1 3 3m-19.5 0a4.5 4.5 0 0 1 .9-2.7L5.737 5.1a3.375 3.375 0 0 1 2.7-1.35h7.126c1.062 0 2.062.5 2.7 1.35l2.587 3.45a4.5 4.5 0 0 1 .9 2.7m0 0a3 3 0 0 1-3 3m0 3h.008v.008h-.008v-.008Zm0-6h.008v.008h-.008v-.008Zm-3 6h.008v.008h-.008v-.008Zm0-6h.008v.008h-.008v-.008Z"/>',
+  wrench: '<path d="M11.42 15.17 17.25 21A2.652 2.652 0 0 0 21 17.25l-5.877-5.877M11.42 15.17l2.496-3.03c.317-.384.74-.626 1.208-.766M11.42 15.17l-4.655 5.653a2.548 2.548 0 1 1-3.586-3.586l6.837-5.63m5.108-.233c.55-.164 1.163-.188 1.743-.14a4.5 4.5 0 0 0 4.486-6.336l-3.276 3.277a3.004 3.004 0 0 1-2.25-2.25l3.276-3.276a4.5 4.5 0 0 0-6.336 4.486c.091 1.076-.071 2.264-.904 2.95l-.102.085m-1.745 1.437L5.909 7.5H4.5L2.25 3.75l1.5-1.5L7.5 4.5v1.409l4.26 4.26m-1.745 1.437 1.745-1.437m6.615 8.206L15.75 15.75M4.867 19.125h.008v.008h-.008v-.008Z"/>',
+  ext: '<path d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"/>',
+  list: '<path d="M8.25 6.75h12M8.25 12h12m-12 5.25h12M3.75 6.75h.007v.008H3.75V6.75Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0ZM3.75 12h.007v.008H3.75V12Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Zm-.375 5.25h.007v.008H3.75v-.008Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z"/>',
+};
+function svg(name, size = 15) {
+  return `<span class="ico"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg></span>`;
+}
+
+// ========== 数据模型（完整 12 分组 + 全量测试与管理动作） ==========
+const DOMAINS = [
+  { name: '平台基础', cats: ['general', 'login', 'email'] },
+  { name: 'AI 能力', cats: ['agent', 'agent_context', 'image'] },
+  { name: '数据与知识', cats: ['metadata', 'data_api', 'knowledge'] },
+  { name: '安全与运行', cats: ['sandbox', 'security', 'other'] },
+];
+
+const CATEGORIES = {
+  general: { label: '基础设置', icon: 'cog', sub: '对外访问地址、业务时区与运行时上下文注入' },
+  login: { label: '登录选项', icon: 'key', sub: '登录方式、LDAP 目录连接与密码过期策略' },
+  email: { label: '邮件服务', icon: 'mail', sub: 'SMTP 发信服务器配置与群发频率控制', heroGate: 'email_service_enabled', heroOnVal: 'true' },
+  agent: { label: '智能体设置', icon: 'sparkles', sub: '默认模型、执行轮数上限、Embedding 向量与提示词缓存' },
+  agent_context: { label: '上下文管理', icon: 'adjustments', sub: 'Token 预算、历史压缩与单轮工具输出配额' },
+  image: { label: '图像生成', icon: 'photo', sub: '生图 / 改图模型接入、分辨率白名单与在线出图测试', heroGate: 'image_generation_enabled', heroOnVal: '1' },
+  metadata: { label: '元数据检索', icon: 'db', sub: '表与字段元数据来源、本地向量重构及 RAGFlow 检索' },
+  data_api: { label: '数据查询', icon: 'chart', sub: '经验 SQL 案例库、SQL 执行方式与远程 SQL 连通测试' },
+  knowledge: { label: '知识库', icon: 'book', sub: 'RAGFlow 连接、默认知识库配置、用户额度与范围确认', heroGate: 'knowledge_base_enabled', heroOnVal: 'true' },
+  sandbox: { label: '安全沙箱', icon: 'cube', sub: '代码与 Bash 工具的隔离执行策略、镜像预构建与实例管理' },
+  security: { label: '凭据安全', icon: 'shield', sub: '工具与脚本读取平台凭据的全局安全闸门' },
+  other: { label: '其他设置', icon: 'puzzle', sub: '嵌入式对话水印、审计日志保留与第三方用户同步' },
+};
+
+const SECTIONS = {
+  general: [
+    { id: '平台访问', title: '平台访问', sub: '下载链接、重置邮件、MCP 深链都由它拼出', items: ['app_public_url', 'platform_timezone'] },
+    { id: '运行时注入', title: '运行时注入', sub: '注入什么、多久注入一次', items: ['agentscope_inject_runtime_state', 'agentscope_inject_time_interval_hours'] },
+    { id: '资源广场', title: '资源广场', sub: '普通用户能看到什么', items: ['resource_square_show_datasets'] },
+  ],
+  login: [
+    { id: '登录方式', title: '登录方式', sub: '登录页提供哪些入口', items: ['hide_login_apikey', 'yovole_sso_enabled', 'ldap_enabled', 'miniprogram_enabled'] },
+    { id: '目录连接', title: 'LDAP 目录连接与诊断', sub: '连得上目录所需的参数，底部提供直连测试与用户预览', gate: ['ldap_enabled', 'true'], items: ['ldap_server_url', 'ldap_base_dn', 'ldap_bind_dn', 'ldap_bind_password', 'ldap_tls_verify', 'ldap_timeout', 'ldap_user_filter'] },
+    { id: '注册与密码', title: '注册与密码', sub: '只影响本地账号，目录账号不受此段影响', items: ['user_registration_enabled', 'password_expire_days', 'login_log_retention_days'] },
+  ],
+  email: [
+    { id: '总开关', title: '总开关', sub: '关闭时不发送任何邮件，也不阻塞审核等主流程', items: ['email_service_enabled'] },
+    { id: 'SMTP 服务器', title: 'SMTP 服务器', sub: '「发送测试邮件」使用已保存的配置', gate: ['email_service_enabled', 'true'], items: ['email_smtp_host', 'email_smtp_port', 'email_smtp_security', 'email_smtp_user', 'email_smtp_password', 'email_from_address', 'email_sender_name'] },
+    { id: '群发节奏', title: '群发节奏', sub: '匹配 SMTP 服务商的发送频率限制', gate: ['email_service_enabled', 'true'], items: ['email_broadcast_interval_ms', 'email_broadcast_max_retries'] },
+  ],
+  agent: [
+    { id: '默认模型', title: '默认模型', sub: '新建智能体时预选的模型', items: ['llm_model_name', 'multimodal_model_name', 'llm_temperature', 'llm_request_read_timeout'] },
+    { id: '执行行为', title: '执行行为', sub: '轮数、超时与委派配额', items: ['agent_max_iterations', 'agent_graceful_finish_enabled', 'agent_tool_loop_global_limit', 'agent_max_toolcall_timeout', 'agent_chat_producer_hard_timeout_seconds', 'delegation_max_batch_calls', 'delegation_max_calls_per_agent'] },
+    { id: 'Embedding 向量', title: 'Embedding 向量', sub: '会话记忆与本地元数据检索共用', items: ['embed_api_url', 'embed_api_key', 'embed_model_name', 'embed_dimensions'] },
+    { id: '提示词缓存', title: '提示词缓存', sub: '稳定层前置以提高供应商缓存命中', items: ['agent_prompt_layout_mode', 'agent_prompt_cache_rollout_percent'] },
+  ],
+  agent_context: [
+    { id: '上下文预算', title: '上下文预算', sub: '超出后从最早的历史开始截断', items: ['agent_context_max_tokens', 'agent_max_context_messages'] },
+    { id: '历史压缩', title: '历史压缩', sub: '对话变长后怎么留住关键信息', items: ['agent_context_compaction_enabled', 'agent_context_compaction_max_chars', 'agent_context_llm_summary_enabled'] },
+    { id: '工具结果配额', title: '工具结果配额', sub: '只影响「带进下一轮」的正文，不是模型能力上限', items: ['tool_log_display_max_chars', 'tool_run_text_plain_max_chars', 'tool_run_text_catalog_max_chars', 'tool_run_text_total_max_chars'] },
+  ],
+  image: [
+    { id: '总开关', title: '总开关', sub: '关闭时 generate_image / edit_image 不下发给任何智能体', items: ['image_generation_enabled'] },
+    { id: '连接配置', title: '服务连接（生图与改图共用）', sub: 'API Base URL、密钥与超时', gate: ['image_generation_enabled', '1'], items: ['image_api_base_url', 'image_api_key', 'image_timeout_seconds'] },
+    { id: '生图参数', title: '生图参数（generate_image）', sub: '接口格式、模型、默认与允许分辨率', gate: ['image_generation_enabled', '1'], items: ['image_api_format', 'image_model', 'image_default_size', 'image_allowed_sizes', 'image_max_images_per_call', 'image_prompt_prefix'] },
+    { id: '改图参数', title: '改图参数（edit_image）', sub: '与生图格式互不影响，可单独指定模型', gate: ['image_generation_enabled', '1'], items: ['image_api_format_edit', 'image_model_edit'] },
+    { id: '在线测试', title: '在线测试（生成 / 改图）', sub: '走与工具完全相同的请求路径，真跑一次但不落库', gate: ['image_generation_enabled', '1'], items: [], custom: 'image_test' },
+  ],
+  metadata: [
+    { id: '元数据来源', title: '元数据来源', sub: '表/字段描述从哪来、怎么检索', items: ['metadata_provider'] },
+    { id: 'RAGFlow 连接', title: 'RAGFlow 连接配置', sub: '仅「RAGFlow 语义检索」模式需要', gate: ['metadata_provider', 'ragflow'], items: ['ragflow_api_url', 'ragflow_api_key'] },
+    { id: '检索参数', title: '检索参数', sub: '混合检索的门槛与配额', items: ['ragflow_similarity_threshold', 'ragflow_vector_weight', 'ragflow_metadata_top_k'] },
+  ],
+  data_api: [
+    { id: '经验案例库', title: '经验案例库', sub: '用户点赞沉淀的优质 SQL 作为参考', items: ['chatbi_sample_knowledge_base', 'chatbi_sample_top_k', 'chatbi_sample_similarity_threshold', 'chatbi_sample_vector_similarity_weight'] },
+    { id: 'SQL 执行方式', title: 'SQL 执行方式', sub: '查数请求最终在哪执行', items: ['sql_execution_mode'] },
+    { id: '远程 SQL 配置', title: '远程 SQL 执行配置', sub: '填好 3 项后点「测试连接」，会执行安全的 SELECT 1', gate: ['sql_execution_mode', 'remote'], items: ['external_sql_api_url', 'external_sql_api_key', 'external_sql_data_source'] },
+    { id: '超时', title: '超时', sub: '查数与元数据获取上限', items: ['data_api_timeout_seconds', 'schema_api_timeout_seconds'] },
+  ],
+  knowledge: [
+    { id: '总开关', title: '总开关', sub: '关闭后知识库管理、检索测试与智能体检索工具一起停用', items: ['knowledge_base_enabled'] },
+    { id: 'RAGFlow 连接', title: 'RAGFlow 连接', sub: '知识库问答检索始终使用这一节', gate: ['knowledge_base_enabled', 'true'], items: ['knowledge_ragflow_api_url', 'knowledge_ragflow_api_key', 'knowledge_ragflow_dataset_ids'] },
+    { id: '用户额度', title: '用户额度', sub: '填 0 表示不限', gate: ['knowledge_base_enabled', 'true'], items: ['knowledge_quota_max_datasets_per_user', 'knowledge_quota_max_documents_per_dataset'] },
+    { id: '检索参数', title: '检索参数', sub: '召回多少、门槛多高', gate: ['knowledge_base_enabled', 'true'], items: ['knowledge_ragflow_similarity_threshold', 'knowledge_ragflow_vector_weight', 'knowledge_ragflow_metadata_top_k'] },
+    { id: '检索范围确认', title: '知识库检索范围确认', sub: '可检索库较多时先让用户选定范围，避免上百个库无差别联合检索', gate: ['knowledge_base_enabled', 'true'], items: ['knowledge_scope_gate_enabled', 'knowledge_scope_gate_threshold', 'knowledge_scope_gate_ranked_limit'] },
+  ],
+  sandbox: [
+    { id: '执行策略', title: '执行策略', sub: '切换策略会即时展开对应参数', items: ['sandbox_policy'] },
+    { id: '容器通用', title: '容器通用', sub: 'Docker / K8s 模式共用', gate: ['sandbox_policy', ['docker', 'k8s']], items: ['sandbox_auto_warm', 'sandbox_idle_time', 'sandbox_orphan_reconcile'] },
+    { id: 'Docker 容器', title: 'Docker 容器', sub: '镜像预构建与资源上限', gate: ['sandbox_policy', ['docker']], items: ['sandbox_docker_base_image', 'sandbox_docker_memory_limit_mb', 'sandbox_docker_cpu_limit', 'sandbox_docker_pids_limit'] },
+    { id: 'Kubernetes Pod', title: 'Kubernetes Pod', sub: '命名空间、镜像与存储卷规格', gate: ['sandbox_policy', ['k8s']], items: ['sandbox_k8s_namespace', 'sandbox_k8s_image', 'sandbox_k8s_existing_pvc', 'sandbox_k8s_storage_class', 'sandbox_k8s_storage_size', 'sandbox_k8s_delete_pvc_on_close'] },
+    { id: 'E2B 云端', title: 'E2B 云端', sub: '第三方云端沙箱', gate: ['sandbox_policy', ['e2b']], items: ['sandbox_e2b_api_key', 'sandbox_e2b_template', 'sandbox_e2b_timeout_seconds'] },
+    { id: 'SSH 远程主机', title: 'SSH 远程主机', sub: '把执行放到指定远程机', gate: ['sandbox_policy', ['ssh']], items: ['sandbox_ssh_host', 'sandbox_ssh_port', 'sandbox_ssh_user', 'sandbox_ssh_auth_type', 'sandbox_ssh_password', 'sandbox_ssh_private_key', 'sandbox_ssh_remote_workdir'] },
+  ],
+  security: [
+    { id: '注入闸门', title: '凭据注入闸门', sub: '关闭时整类拒绝，不逐条商量', items: ['secret_policy_allow_external_host', 'secret_policy_allow_script_env', 'secret_policy_max_inject_per_call'] },
+  ],
+  other: [
+    { id: '嵌入式对话水印', title: '嵌入式对话水印', sub: '嵌入页面对话区的浮水印', items: ['embedchat_watermark_enabled', 'embedchat_watermark_style', 'embedchat_watermark_text'] },
+    { id: '日志保留', title: '日志保留', sub: '系统审计日志与步骤 Trace', items: ['audit_log_retention_days'] },
+    { id: '第三方用户同步', title: '第三方用户同步', sub: '数据源、表、字段映射与定时周期（只读摘要）', items: [], custom: 'third_party_sync' },
+  ],
+};
+
+const ITEMS_DEF = {
+  // general
+  app_public_url: { title: '平台对外访问地址', desc: '用于拼接文件下载链接、重置密码邮件与 MCP 回调地址', type: 'text', val: '', def: '', placeholder: 'https://ai.example.com', help: '1）文件分享与下载直链；2）忘记密码与审核通知邮件跳转；3）Echo MCP 与平台级 MCP OAuth 回调地址。' },
+  platform_timezone: { title: '平台业务时区', desc: '定时任务、报表日期与对话时间注入使用的标准时区', type: 'select', val: 'Asia/Shanghai', def: 'Asia/Shanghai', options: [['Asia/Shanghai','Asia/Shanghai (UTC+8)'],['UTC','UTC (UTC+0)'],['Asia/Tokyo','Asia/Tokyo (UTC+9)']] },
+  agentscope_inject_runtime_state: { title: '注入运行时状态', desc: '在系统提示词中动态注入当前日期时间与用户基础上下文', type: 'bool', val: 'true', def: 'true', onTxt: '已开启', offTxt: '已关闭' },
+  agentscope_inject_time_interval_hours: { title: '时间重复注入间隔', desc: '长对话中每隔多久重新同步一次当前时间，避免缓存频繁失效', type: 'stepper', val: '1', def: '0.5', min: 0.5, max: 24, step: 0.5, unit: '小时' },
+  resource_square_show_datasets: { title: '资源广场展示数据集', desc: '允许普通用户在资源广场浏览并订阅公开数据集', type: 'bool', val: 'true', def: 'true', onTxt: '展示', offTxt: '隐藏' },
+
+  // login
+  hide_login_apikey: { title: '隐藏 API Key 登录入口', desc: '开启后登录页隐藏 API Key 登录方式', type: 'bool', val: 'false', def: 'false', onTxt: '已隐藏', offTxt: '显示' },
+  yovole_sso_enabled: { title: 'SSO 统一认证', desc: '启用企业 OIDC / OAuth2 单点登录跳转', type: 'bool', val: 'false', def: 'false', onTxt: '已启用', offTxt: '未启用' },
+  ldap_enabled: { title: 'LDAP / AD 目录登录', desc: '允许员工直接使用企业域账号登录平台', type: 'bool', val: 'true', def: 'false', onTxt: '已启用', offTxt: '未启用' },
+  miniprogram_enabled: { title: '微信小程序微端', desc: '开启后允许绑定微信账号并从小程序发起对话', type: 'bool', val: 'false', def: 'false', onTxt: '已启用', offTxt: '未启用' },
+  ldap_server_url: { title: '目录服务地址', desc: 'LDAP 或 LDAPS 服务器地址与端口', type: 'text', val: 'ldaps://ad.company.local:636', def: '', placeholder: 'ldaps://ad.company.local:636' },
+  ldap_base_dn: { title: '用户与组织根 DN', desc: '搜索用户的起始目录节点', type: 'text', val: 'dc=company,dc=local', def: '', placeholder: 'dc=company,dc=local' },
+  ldap_bind_dn: { title: '连接账号 DN', desc: '用于查询目录的只读服务账号', type: 'text', val: 'cn=readonly,dc=company,dc=local', def: '' },
+  ldap_bind_password: { title: '连接账号密码', desc: '服务账号密码（保存后脱敏存储）', type: 'secret', val: '••••••••••••', def: '' },
+  ldap_tls_verify: { title: '校验服务器证书', desc: '使用 LDAPS 时是否严格校验证书链', type: 'bool', val: 'false', def: 'false', onTxt: '严格校验', offTxt: '跳过校验' },
+  ldap_timeout: { title: '目录连接超时', desc: '连接 LDAP 服务器的最大等待秒数', type: 'stepper', val: '10', def: '10', min: 3, max: 60, step: 1, unit: '秒' },
+  ldap_user_filter: { title: '用户过滤器', desc: '同时决定登录找人、预览列表与同步建号范围', type: 'ldap_filter', val: '(&(objectClass=user)(objectCategory=person)(sAMAccountName={login}))', def: '(&(objectClass=user)(objectCategory=person)(sAMAccountName={login}))' },
+  user_registration_enabled: { title: '允许自助申请账号', desc: '开启后登录页会出现注册入口', type: 'bool', val: 'false', def: 'false', onTxt: '允许自助申请', offTxt: '仅管理员创建' },
+  password_expire_days: { title: '本地密码修改周期', desc: '设为 0 表示永不过期', type: 'stepper', val: '90', def: '30', min: 0, max: 365, step: 15, unit: '天' },
+  login_log_retention_days: { title: '登录日志保留天数', desc: '超过天数的登录审计记录自动归档清理', type: 'stepper', val: '180', def: '180', min: 30, max: 730, step: 30, unit: '天' },
+
+  // email
+  email_service_enabled: { title: '启用邮件服务', desc: '关闭时不发送任何邮件，也不阻塞审核等主流程', type: 'bool', val: 'false', def: 'false', onTxt: '已启用', offTxt: '已关闭' },
+  email_smtp_host: { title: 'SMTP 主机', desc: '企业邮箱或第三方发信服务商 SMTP 地址', type: 'text', val: 'smtp.exmail.qq.com', def: '' },
+  email_smtp_port: { title: '端口', desc: 'SSL 通常为 465，STARTTLS 通常为 587', type: 'stepper', val: '465', def: '465', min: 25, max: 65535, step: 1, unit: '端口', presets: [['465','465 (SSL)'],['587','587 (TLS)'],['25','25']] },
+  email_smtp_security: { title: '加密方式', desc: '与 SMTP 端口匹配选择', type: 'select', val: 'ssl', def: 'ssl', options: [['ssl','SSL / TLS（推荐）'],['starttls','STARTTLS'],['none','不加密']] },
+  email_smtp_user: { title: '登录账号', desc: '通常为完整发件邮箱地址', type: 'text', val: 'noreply@nanzi.ai', def: '' },
+  email_smtp_password: { title: '登录密码 / 授权码', desc: 'QQ / 企业微信邮箱请填写专用授权码', type: 'secret', val: '••••••••••••', def: '' },
+  email_from_address: { title: '发件人地址', desc: '收件人看到的发件邮箱', type: 'text', val: 'noreply@nanzi.ai', def: '' },
+  email_sender_name: { title: '发件人显示名称', desc: '邮件客户端展示的发件人抬头', type: 'text', val: 'NanZi AI Agent', def: 'NanZi AI Agent' },
+  email_broadcast_interval_ms: { title: '每封间隔', desc: '匹配 SMTP 服务商的发送频率限制', type: 'stepper', val: '300', def: '300', min: 50, max: 5000, step: 50, unit: '毫秒' },
+  email_broadcast_max_retries: { title: '单封失败重试次数', desc: '网络抖动时的最大自动重试次数', type: 'stepper', val: '2', def: '2', min: 0, max: 5, step: 1, unit: '次' },
+
+  // agent
+  llm_model_name: { title: '默认对话模型', desc: '新建智能体时预选的主推理模型', type: 'select', val: 'DeepSeek-V3.2', def: 'DeepSeek-V3.2', options: [['DeepSeek-V3.2','DeepSeek-V3.2'],['Qwen3-235B','Qwen3-235B'],['Claude-Sonnet-4','Claude-Sonnet-4']] },
+  multimodal_model_name: { title: '识图兜底模型', desc: '主模型不支持图片输入时自动调用此视觉模型', type: 'select', val: 'Qwen2.5-VL-72B', def: '', options: [['','不启用兜底'],['Qwen2.5-VL-72B','Qwen2.5-VL-72B'],['Gemini-2.5-Flash','Gemini-2.5-Flash']] },
+  llm_temperature: { title: '默认温度', desc: '控制输出随机性，数据分析建议 0.0 ~ 0.2', type: 'range', val: '0.2', def: '0.0', min: 0, max: 1, step: 0.1, isTemp: true },
+  llm_request_read_timeout: { title: '大模型读取超时', desc: '等待模型流式返回单个分片的最大秒数', type: 'stepper', val: '180', def: '180', min: 30, max: 600, step: 30, unit: '秒' },
+  agent_max_iterations: { title: '最大思考轮数', desc: '单次对话中最多连续思考与调用工具的步数', type: 'stepper', val: '25', def: '20', min: 5, max: 100, step: 5, unit: '轮' },
+  agent_graceful_finish_enabled: { title: '步数将尽时优雅收尾', desc: '最后一步停止调工具，让模型基于已有信息给用户总结答复', type: 'bool', val: 'true', def: 'true', onTxt: '开启优雅收尾', offTxt: '达上限直接中断' },
+  agent_tool_loop_global_limit: { title: '工具调用总次数上限', desc: '防止异常死循环导致 Token 失控消耗', type: 'stepper', val: '50', def: '50', min: 10, max: 200, step: 10, unit: '次' },
+  agent_max_toolcall_timeout: { title: '单次工具调用超时', desc: '单次工具执行的超时上限', type: 'stepper', val: '180', def: '180', min: 15, max: 600, step: 15, unit: '秒' },
+  agent_chat_producer_hard_timeout_seconds: { title: '整轮对话硬超时', desc: '单轮任务总耗时超过此值将强制终止并释放资源', type: 'stepper', val: '600', def: '600', min: 60, max: 3600, step: 60, unit: '秒' },
+  delegation_max_batch_calls: { title: '批量委派任务上限', desc: '单次并发委派给子智能体的最大任务数', type: 'stepper', val: '4', def: '4', min: 1, max: 12, step: 1, unit: '个' },
+  delegation_max_calls_per_agent: { title: '同一子智能体调用上限', desc: '单轮对话内调用同一个子智能体的最大次数', type: 'stepper', val: '2', def: '2', min: 1, max: 10, step: 1, unit: '次' },
+  embed_api_url: { title: 'Embedding 服务地址', desc: '支持直接从模型管理选择已配置的 Embedding 模型一键填充', type: 'embed_url', val: 'https://ds-api.yovole.com/v1', def: 'https://ds-api.yovole.com/v1' },
+  embed_api_key: { title: 'Embedding API Key', desc: '可留空；若供应商需要鉴权，测试时会返回对应错误', type: 'secret', val: 'sk-embed-••••••••••', def: '' },
+  embed_model_name: { title: 'Embedding 模型', desc: '会话记忆与本地元数据检索共用的向量模型', type: 'text', val: 'bge-m3', def: 'bge-m3', impact: '改后需重建向量' },
+  embed_dimensions: { title: '向量维度', desc: '必须与 Embedding 模型实际输出维度一致', type: 'stepper', val: '1024', def: '1024', min: 256, max: 4096, step: 128, unit: '维', impact: '改后需重建向量' },
+  agent_prompt_layout_mode: { title: '缓存布局策略', desc: '将稳定的系统提示词与工具定义前置，提升 Prompt Cache 命中率', type: 'select', val: 'enabled', def: 'observe', options: [['enabled','enabled（启用优化：按灰度比例生效）'],['observe','observe（仅观测：传统布局，仅统计命中）']] },
+  agent_prompt_cache_rollout_percent: { title: '灰度比例', desc: '命中的会话将启用稳定层前置布局', type: 'range', val: '100', def: '0', min: 0, max: 100, step: 10, suffix: '%' },
+
+  // agent_context
+  agent_context_max_tokens: { title: '上下文 Token 预算', desc: '超出后从最早的历史开始截断或压缩', type: 'stepper', val: '65536', def: '65536', min: 8192, max: 262144, step: 8192, unit: 'tokens', presets: [['32768','32K'],['65536','64K'],['131072','128K']] },
+  agent_max_context_messages: { title: '历史消息条数上限', desc: '最多保留的近期对话消息条数', type: 'stepper', val: '60', def: '60', min: 10, max: 200, step: 10, unit: '条', presets: [['20','20条'],['40','40条'],['60','60条'],['100','100条']] },
+  agent_context_compaction_enabled: { title: '超预算时压缩历史', desc: '对早期对话与工具长输出进行摘要压缩', type: 'bool', val: 'true', def: 'true', onTxt: '开启压缩', offTxt: '直接截断' },
+  agent_context_compaction_max_chars: { title: '摘录正文长度上限', desc: '单条历史消息在摘要时的最大保留字符数', type: 'stepper', val: '4000', def: '4000', min: 500, max: 20000, step: 500, unit: '字符', presets: [['2000','2K'],['4000','4K'],['8000','8K']] },
+  agent_context_llm_summary_enabled: { title: 'LLM 语义摘要', desc: '使用轻量模型对被移出窗口的历史做语义归纳', type: 'bool', val: 'true', def: 'true', onTxt: '开启摘要', offTxt: '仅规则截断' },
+  tool_log_display_max_chars: { title: '执行过程展示上限', desc: '前端思考过程面板中单条工具输出展示字符数', type: 'stepper', val: '4000', def: '4000', min: 1000, max: 20000, step: 1000, unit: '字符' },
+  tool_run_text_plain_max_chars: { title: '单条工具结果带入上限', desc: '单个工具返回文本带进下一轮推理的最大字符数', type: 'stepper', val: '8000', def: '8000', min: 1000, max: 50000, step: 1000, unit: '字符' },
+  tool_run_text_catalog_max_chars: { title: '清单类结果带入上限', desc: '列表/目录类工具返回的最大保留字符数', type: 'stepper', val: '8000', def: '8000', min: 1000, max: 50000, step: 1000, unit: '字符' },
+  tool_run_text_total_max_chars: { title: '一轮工具结果合计上限', desc: '同一轮并发调用多个工具时的总正文字符预算', type: 'stepper', val: '32000', def: '32000', min: 4000, max: 120000, step: 4000, unit: '字符' },
+
+  // image
+  image_generation_enabled: { title: '启用图像生成', desc: '开启后平台才会把 generate_image / edit_image 工具下发给已勾选该能力的智能体', type: 'bool01', val: '1', def: '0', onTxt: '已启用', offTxt: '已关闭' },
+  image_api_base_url: { title: '图像 API 地址', desc: '生图与改图共用的服务 Base URL', type: 'text', val: 'https://api.openai-proxy.local/v1', def: '' },
+  image_api_key: { title: '图像 API Key', desc: '图像生成接口鉴权密钥', type: 'secret', val: 'sk-img-••••••••••', def: '' },
+  image_timeout_seconds: { title: '生成超时', desc: '单次出图或改图请求超时时间', type: 'stepper', val: '120', def: '120', min: 30, max: 300, step: 15, unit: '秒' },
+  image_api_format: { title: '生图接口格式', desc: '可在下方「在线测试」直接验证接口协议是否匹配', type: 'select', val: 'openai_images', def: 'openai_images', options: [['openai_images','OpenAI Images (/images/generations)'],['openai_chat','OpenAI Chat (/chat/completions)'],['dashscope','通义万相 / DashScope']] },
+  image_model: { title: '生图模型', desc: '文生图默认调用的模型标识，支持从列表快速选择', type: 'image_model', val: 'gpt-image-1', def: '' },
+  image_default_size: { title: '默认分辨率', desc: '用户未指定尺寸时使用的出图规格', type: 'select', val: '1024x1024', def: '1024x1024', options: [['1024x1024','1024x1024（方图）'],['1664x928','1664x928（横版）'],['928x1664','928x1664（竖版）']] },
+  image_allowed_sizes: { title: '分辨率白名单', desc: '允许智能体传入的合法尺寸列表（逗号分隔）', type: 'text', val: '1024x1024,1328x1328,1664x928,928x1664', def: '1024x1024,1328x1328,1664x928,928x1664,1328x1008' },
+  image_max_images_per_call: { title: '单次最多张数', desc: '防止单次生图调用消耗过多额度', type: 'stepper', val: '1', def: '1', min: 1, max: 4, step: 1, unit: '张' },
+  image_prompt_prefix: { title: '风格前缀', desc: '可选，自动拼接到每次生图提示词之前', type: 'text', val: '', def: '', placeholder: '例如：高清商业摄影风格，干净构图' },
+  image_api_format_edit: { title: '改图接口格式', desc: '与生图格式互不影响，按所用模型协议选择', type: 'select', val: 'openai_chat', def: 'openai_chat', options: [['openai_chat','OpenAI Chat（多模态改图）'],['openai_edits','OpenAI Edits (/images/edits)'],['dashscope_edit','DashScope 图像编辑']] },
+  image_model_edit: { title: '改图模型', desc: '留空则复用生图模型；建议用下方「测试改图」验证', type: 'image_model_edit', val: 'gemini-2.5-flash-image', def: '' },
+
+  // metadata
+  metadata_provider: { title: '元数据来源', desc: '选择数据表与字段描述的索引及检索方式', type: 'metadata_provider', val: 'local', def: 'local' },
+  ragflow_api_url: { title: 'RAGFlow 地址', desc: '元数据使用的 RAGFlow 服务地址', type: 'text', val: '', def: '', placeholder: 'http://ragflow:9380' },
+  ragflow_api_key: { title: 'RAGFlow API Key', desc: 'RAGFlow 接口密钥', type: 'secret', val: '', def: '' },
+  ragflow_similarity_threshold: { title: '相关度门槛', desc: '低于此相似度的表元数据将被过滤', type: 'range', val: '0.4', def: '0.4', min: 0, max: 1, step: 0.05 },
+  ragflow_vector_weight: { title: '向量权重', desc: '混合检索中向量语义分数的占比', type: 'range', val: '0.85', def: '0.85', min: 0, max: 1, step: 0.05 },
+  ragflow_metadata_top_k: { title: '最多召回表数', desc: '每次查数前最多向模型提供多少张候选表结构', type: 'stepper', val: '8', def: '8', min: 1, max: 30, step: 1, unit: '张' },
+
+  // data_api
+  chatbi_sample_knowledge_base: { title: '经验案例库', desc: '用户点赞沉淀的优质 SQL 案例所在知识库 ID', type: 'sample_kb', val: 'kb_chatbi_samples_prod', def: '' },
+  chatbi_sample_top_k: { title: '案例召回条数', desc: '生成 SQL 前参考的相似历史案例数', type: 'stepper', val: '5', def: '5', min: 1, max: 20, step: 1, unit: '条' },
+  chatbi_sample_similarity_threshold: { title: '案例相似度门槛', desc: '低于此门槛的参考案例不注入提示词', type: 'range', val: '0.4', def: '0.4', min: 0, max: 1, step: 0.05 },
+  chatbi_sample_vector_similarity_weight: { title: '案例向量权重', desc: '向量语义与关键词匹配的混合比例', type: 'range', val: '0.85', def: '0.85', min: 0, max: 1, step: 0.05 },
+  sql_execution_mode: { title: 'SQL 执行模式', desc: '平台直连数据源，或转发至独立的 NanZi 数据服务平台执行', type: 'select', val: 'local', def: 'local', options: [['local','平台直连数据源（默认）'],['remote','远程 SQL 执行服务']] },
+  external_sql_api_url: { title: '远程服务地址', desc: '数据服务平台 SQL 执行接口 URL', type: 'text', val: '', def: '', placeholder: 'http://your-server:8000/api/v1/chatbi/sql/execute' },
+  external_sql_api_key: { title: '远程服务 API Key', desc: '数据服务平台调用凭证', type: 'secret', val: '', def: '' },
+  external_sql_data_source: { title: '默认数据源 ID', desc: '远程执行时默认路由的数据源标识', type: 'text', val: '', def: '' },
+  data_api_timeout_seconds: { title: '查数执行超时', desc: '单条 SQL 查询允许的最长执行时间', type: 'stepper', val: '60', def: '60', min: 10, max: 300, step: 10, unit: '秒' },
+  schema_api_timeout_seconds: { title: '元数据获取超时', desc: '拉取库表结构信息的最大等待时间', type: 'stepper', val: '30', def: '30', min: 5, max: 120, step: 5, unit: '秒' },
+
+  // knowledge
+  knowledge_base_enabled: { title: '启用知识库', desc: '开启后启用知识库管理、检索测试与智能体知识库检索工具', type: 'bool', val: 'true', def: 'true', onTxt: '已启用', offTxt: '已关闭' },
+  knowledge_ragflow_api_url: { title: 'RAGFlow 地址', desc: '知识库文档解析与召回使用的 RAGFlow 实例地址', type: 'text', val: 'http://10.10.2.18:9380', def: '' },
+  knowledge_ragflow_api_key: { title: 'RAGFlow API Key', desc: '知识库服务鉴权密钥', type: 'secret', val: 'ragflow-••••••••••••', def: '' },
+  knowledge_ragflow_dataset_ids: { title: '默认知识库', desc: '新建智能体默认关联的知识库，可点击右侧按钮测试连接并选择', type: 'kb_dataset_picker', val: 'ds_product_docs,ds_hr_policy', def: '' },
+  knowledge_quota_max_datasets_per_user: { title: '每人知识库额度', desc: '填 0 表示不限制普通用户创建知识库数量', type: 'stepper', val: '50', def: '50', min: 0, max: 500, step: 10, unit: '个', presets: [['10','10'],['50','50'],['100','100'],['0','不限']] },
+  knowledge_quota_max_documents_per_dataset: { title: '单库文档额度', desc: '填 0 表示不限制单个知识库的文档总数', type: 'stepper', val: '2000', def: '2000', min: 0, max: 10000, step: 200, unit: '篇', presets: [['500','500'],['2000','2000'],['5000','5000'],['0','不限']] },
+  knowledge_ragflow_similarity_threshold: { title: '相关度门槛', desc: '低于此阈值的知识片段不召回', type: 'range', val: '0.2', def: '0.2', min: 0, max: 1, step: 0.05 },
+  knowledge_ragflow_vector_weight: { title: '向量权重', desc: '向量语义与全文检索权重比例', type: 'range', val: '0.3', def: '0.3', min: 0, max: 1, step: 0.05 },
+  knowledge_ragflow_metadata_top_k: { title: '召回片段数', desc: '每次检索最多返回的知识片段条数', type: 'stepper', val: '5', def: '5', min: 1, max: 20, step: 1, unit: '条' },
+  knowledge_scope_gate_enabled: { title: '启用范围确认', desc: '可检索库较多时先让用户选定范围，避免无差别联合检索', type: 'bool', val: 'true', def: 'true', onTxt: '开启确认', offTxt: '直接全库检索' },
+  knowledge_scope_gate_threshold: { title: '触发阈值', desc: '可检索知识库数量达到此值时触发范围确认卡片', type: 'stepper', val: '5', def: '5', min: 2, max: 50, step: 1, unit: '个库' },
+  knowledge_scope_gate_ranked_limit: { title: '推荐候选库数', desc: '范围确认卡片默认高亮推荐的最相关知识库数', type: 'stepper', val: '3', def: '3', min: 1, max: 10, step: 1, unit: '个库' },
+
+  // sandbox
+  sandbox_policy: { title: '沙箱执行策略', desc: '决定 Bash 与代码工具的隔离方式，不同策略对应不同运行参数', type: 'sandbox_policy', val: 'docker', def: 'local' },
+  sandbox_auto_warm: { title: '自动预热', desc: '用户打开会话时提前拉起空闲沙箱，降低首次执行等待', type: 'bool', val: 'true', def: 'true', onTxt: '开启预热', offTxt: '按需冷启动' },
+  sandbox_idle_time: { title: '空闲回收时长', desc: '沙箱连续无命令执行超过此时长后自动释放', type: 'stepper', val: '30', def: '30', min: 5, max: 240, step: 5, unit: '分钟' },
+  sandbox_orphan_reconcile: { title: '孤儿沙箱对账', desc: '定期巡检并清理失去主进程归属的残留容器或 Pod', type: 'bool', val: 'true', def: 'true', onTxt: '自动对账清理', offTxt: '关闭' },
+  sandbox_docker_base_image: { title: '基础镜像', desc: '作为 Dockerfile FROM 的 Python 基座，支持刷新预构建状态或一键预构建', type: 'docker_image', val: 'python:3.11-slim', def: 'python:3.11-slim' },
+  sandbox_docker_memory_limit_mb: { title: '内存上限', desc: '单个用户沙箱容器允许使用的最大内存', type: 'stepper', val: '2048', def: '2048', min: 256, max: 16384, step: 256, unit: 'MB' },
+  sandbox_docker_cpu_limit: { title: 'CPU 上限', desc: '单个容器可用的最大 CPU 核心数', type: 'stepper', val: '2', def: '2', min: 1, max: 16, step: 1, unit: '核' },
+  sandbox_docker_pids_limit: { title: '进程数上限', desc: '防止容器内 Fork 炸弹耗尽宿主机 PID', type: 'stepper', val: '512', def: '512', min: 64, max: 4096, step: 64, unit: '个' },
+  sandbox_k8s_namespace: { title: '命名空间', desc: '沙箱 Pod 运行所在的 Kubernetes Namespace', type: 'text', val: 'nanzi-ai-agent', def: 'nanzi-ai-agent' },
+  sandbox_k8s_image: { title: 'Pod 基础镜像', desc: '直接拉起沙箱 Pod 使用的容器镜像，需预先导入节点', type: 'k8s_image', val: 'python:3.11-slim', def: 'python:3.11-slim' },
+  sandbox_k8s_existing_pvc: { title: '共享数据卷（PVC）', desc: '留空自动共享平台数据卷；填 none 强制独立临时卷', type: 'text', val: '', def: '', placeholder: '留空自动共享，或填 none 强制独立卷' },
+  sandbox_k8s_storage_class: { title: '存储类', desc: '留空使用集群默认 StorageClass', type: 'text', val: '', def: '', placeholder: '例如 local-path、gp3' },
+  sandbox_k8s_storage_size: { title: '存储申请容量', desc: '独立临时 PVC 的申请容量', type: 'text', val: '1Gi', def: '1Gi' },
+  sandbox_k8s_delete_pvc_on_close: { title: '关闭时删除独立卷', desc: '会话结束且超时后自动清理动态申请的独立 PVC', type: 'bool', val: 'true', def: 'true', onTxt: '自动删除', offTxt: '保留卷' },
+  sandbox_e2b_api_key: { title: 'E2B API Key', desc: 'E2B 云端沙箱访问凭证', type: 'secret', val: '', def: '' },
+  sandbox_e2b_template: { title: 'E2B 模板', desc: '可选，自定义 E2B Sandbox Template ID', type: 'text', val: '', def: '', placeholder: '留空使用官方默认模板' },
+  sandbox_e2b_timeout_seconds: { title: 'E2B 超时', desc: '云端沙箱会话超时时间', type: 'stepper', val: '300', def: '300', min: 60, max: 1800, step: 60, unit: '秒' },
+  sandbox_ssh_host: { title: 'SSH 主机', desc: '远程沙箱服务器 IP 或域名', type: 'text', val: '', def: '', placeholder: '10.0.1.50' },
+  sandbox_ssh_port: { title: '端口', desc: '默认 22', type: 'stepper', val: '22', def: '22', min: 1, max: 65535, step: 1, unit: '端口' },
+  sandbox_ssh_user: { title: '登录用户', desc: '远程主机执行的操作系统账号', type: 'text', val: 'sandbox', def: '' },
+  sandbox_ssh_auth_type: { title: '认证方式', desc: '支持密码（需服务端安装 sshpass）或 SSH 私钥', type: 'select', val: 'password', def: 'password', options: [['password','密码认证（依赖 sshpass）'],['key','SSH 私钥认证（推荐）']] },
+  sandbox_ssh_password: { title: '登录密码', desc: 'SSH 账号密码（保存后脱敏存储）', type: 'secret', val: '', def: '' },
+  sandbox_ssh_private_key: { title: 'SSH 私钥内容', desc: 'PEM / OpenSSH 格式私钥文本', type: 'textarea', val: '', def: '', placeholder: '-----BEGIN OPENSSH PRIVATE KEY-----' },
+  sandbox_ssh_remote_workdir: { title: '远程工作目录', desc: '远程主机上用作沙箱工作区的绝对路径', type: 'text', val: '/tmp/nanzi-sandbox', def: '' },
+
+  // security
+  secret_policy_allow_external_host: { title: '允许注入到外部主机', desc: '允许 HTTP 工具将平台托管凭据注入到非内网域名请求', type: 'bool01', val: '1', def: '1', onTxt: '允许注入', offTxt: '整类拒绝' },
+  secret_policy_allow_script_env: { title: '允许脚本读取凭据', desc: '允许自定义脚本工具通过环境变量读取平台凭据（高风险）', type: 'bool01', val: '0', def: '0', onTxt: '允许读取', offTxt: '整类拒绝' },
+  secret_policy_max_inject_per_call: { title: '单次注入凭据上限', desc: '单次工具调用最多可引用的凭据条目数', type: 'stepper', val: '3', def: '3', min: 1, max: 10, step: 1, unit: '条' },
+
+  // other
+  embedchat_watermark_enabled: { title: '启用对话水印', desc: '在嵌入式对话页面背景平铺防截屏浮水印', type: 'bool', val: 'false', def: 'false', onTxt: '已启用', offTxt: '已关闭' },
+  embedchat_watermark_style: { title: '水印样式', desc: '选择水印自动拼接的字段内容', type: 'select', val: 'user_time', def: 'user_time', options: [['user_time','用户名 + 当前时间'],['user_only','仅用户名'],['custom','自定义文字']] },
+  embedchat_watermark_text: { title: '水印自定义文字', desc: '样式选择「自定义文字」时生效', type: 'text', val: '南孜系统', def: '南孜系统' },
+  audit_log_retention_days: { title: '系统日志保留天数', desc: '审计日志与智能体步骤 Trace 的保留天数', type: 'stepper', val: '90', def: '90', min: 7, max: 365, step: 15, unit: '天' },
+};
+
+const POLICY_OPTIONS = [
+  { val: 'local', title: 'local', desc: '宿主机直接执行，性能最快', disabled: false },
+  { val: 'docker', title: 'Docker', desc: '容器按用户隔离，支持预构建', disabled: false },
+  { val: 'k8s', title: 'K8s Pod', desc: '云原生集群独立 Pod 执行', disabled: false, hint: '演示可切换查看 K8s 配置' },
+  { val: 'e2b', title: 'E2B 云端', desc: '第三方托管云沙箱', disabled: false },
+  { val: 'ssh', title: 'SSH 远程', desc: '连接指定远程主机执行', disabled: false },
+];
+
+const PRESERVE_LIST = [
+  ['登录选项', 'LDAP 过滤器向导 / 匹配人数刷新 / 语法帮助', '保留在「LDAP 目录连接与诊断」分区过滤器行内', '已保留'],
+  ['登录选项', 'LDAP 测试连接 / 预览可登录用户（前 20 条）', '规整到「LDAP 目录连接与诊断」底部操作栏，含未保存提示', '已保留'],
+  ['登录选项', 'LDAP 同步状态摘要 & 前往同步抽屉', '保留在 LDAP 分区下方状态摘要条', '已保留'],
+  ['邮件服务', '发送测试邮件（使用已保存配置）', '保留在邮件分组吸顶头 & SMTP 分区底部操作栏', '已保留'],
+  ['智能体设置', '从模型管理选择 Embedding / 测试 Embedding 连接', '「从模型管理选择」保留在 URL 行内，「测试 Embedding 连接」规整在 Embedding 分区底部操作栏', '已保留'],
+  ['图像生成', '生图/改图模型列表选择 + 在线测试（测试生成 / 测试改图双 Tab）', '完整保留独立「在线测试」分区，支持切换生成/改图并模拟出图预览', '已保留'],
+  ['元数据检索', '本地模式「一键重构本地向量」/ RAGFlow 模式「测试连接」', '本地模式重构按钮保留在元数据来源行；RAGFlow 测试连接规整在 RAGFlow 分区底部', '已保留'],
+  ['数据查询', '经验案例库「选择知识库 / 测试」+ 远程 SQL「测试连接 (SELECT 1)」', '均完整保留在对应行与远程 SQL 分区底部操作栏', '已保留'],
+  ['知识库', '默认知识库「测试 & 配置默认知识库」+ 额度常用预设', '完整保留在默认知识库行内，额度保留 10/50/100/不限 快捷预设', '已保留'],
+  ['安全沙箱', '管理 Docker 容器 / K8s Pod 实例弹窗入口（带运行数）', '保留在沙箱吸顶分组头右侧，按策略自动切换文案', '已保留'],
+  ['安全沙箱', 'Docker「刷新状态 / 预构建镜像」+ K8s「如何构建镜像？」', '完整保留在基础镜像行下方预构建状态卡 & K8s 镜像行内', '已保留'],
+  ['安全沙箱 / 其他', 'E2B「测试连接」/ SSH「测试连接」/ 第三方用户同步只读摘要', 'E2B 与 SSH 测试按钮规整在对应分区底部；第三方同步保留只读状态与跳转入口', '已保留'],
+];
+
+// ========== 运行时状态 ==========
+const state = {
+  topTab: 'app',
+  viewMode: 'category', // 'category' | 'dirty' | 'non_default'
+  activeCat: 'agent',
+  values: {},
+  saved: {},
+  expandedHelp: new Set(),
+  revealedSecrets: new Set(),
+  cmdIndex: 0,
+  flashKey: '',
+  // 互动模拟状态
+  dockerPrebuilt: true,
+  dockerPrebuilding: false,
+  imgTestTab: 'gen',
+  imgTestPrompt: '一只在极简现代办公室里写代码的橘猫，柔和自然光',
+  imgTestDone: false,
+  ldapScopeCount: { total: 428, mappable: 425 },
+  testResults: {}, // key -> { ok, text }
+};
+
+Object.entries(ITEMS_DEF).forEach(([k, d]) => {
+  state.values[k] = d.val;
+  state.saved[k] = d.val;
+});
+
+const KEY_LOC = {};
+Object.entries(SECTIONS).forEach(([cat, secs]) => {
+  secs.forEach(sec => sec.items.forEach(k => { KEY_LOC[k] = { cat, sec }; }));
+});
+
+// ========== 门控 & 状态判定 ==========
+function gateSatisfied(gate) {
+  if (!gate) return true;
+  const [gKey, wanted] = gate;
+  const cur = String(state.values[gKey] ?? '');
+  return Array.isArray(wanted) ? wanted.includes(cur) : cur === String(wanted);
+}
+function itemGateOf(key) {
+  const loc = KEY_LOC[key];
+  if (!loc) return null;
+  if (loc.sec.gate && !gateSatisfied(loc.sec.gate)) return loc.sec.gate;
+  if (key === 'agent_prompt_cache_rollout_percent' && state.values.agent_prompt_layout_mode !== 'enabled') return ['agent_prompt_layout_mode', 'enabled'];
+  if (key === 'embedchat_watermark_style' && state.values.embedchat_watermark_enabled !== 'true') return ['embedchat_watermark_enabled', 'true'];
+  if (key === 'embedchat_watermark_text' && (state.values.embedchat_watermark_enabled !== 'true' || state.values.embedchat_watermark_style !== 'custom')) return ['embedchat_watermark_style', 'custom'];
+  if (key === 'sandbox_ssh_password' && state.values.sandbox_ssh_auth_type !== 'password') return ['sandbox_ssh_auth_type', 'password'];
+  if (key === 'sandbox_ssh_private_key' && state.values.sandbox_ssh_auth_type !== 'key') return ['sandbox_ssh_auth_type', 'key'];
+  return null;
+}
+function isDirty(k) { return String(state.values[k] ?? '') !== String(state.saved[k] ?? ''); }
+function isNonDefault(k) {
+  const def = ITEMS_DEF[k]?.def;
+  if (def === undefined || def === '') return false;
+  return String(state.values[k] ?? '') !== String(def);
+}
+function allDirtyKeys() { return Object.keys(ITEMS_DEF).filter(isDirty); }
+function allNonDefaultKeys() { return Object.keys(ITEMS_DEF).filter(isNonDefault); }
+function catDirtyCount(cat) { return (SECTIONS[cat] || []).flatMap(s => s.items).filter(isDirty).length; }
+function catStatusBadge(cat) {
+  if (cat === 'email') return state.values.email_service_enabled === 'true' ? { text: '已启用', cls: 'on' } : { text: '已关闭', cls: 'off' };
+  if (cat === 'knowledge') return state.values.knowledge_base_enabled === 'true' ? { text: '已启用', cls: 'on' } : { text: '已关闭', cls: 'off' };
+  if (cat === 'image') return state.values.image_generation_enabled === '1' ? { text: '已启用', cls: 'on' } : { text: '已关闭', cls: 'off' };
+  if (cat === 'sandbox') {
+    const map = { local: '本地', docker: 'Docker', k8s: 'K8s', e2b: 'E2B', ssh: 'SSH' };
+    return { text: map[state.values.sandbox_policy] || '本地', cls: 'mode' };
+  }
+  if (cat === 'metadata') return { text: state.values.metadata_provider === 'ragflow' ? 'RAGFlow' : '本地', cls: 'mode' };
+  return null;
+}
+
+// ========== 静态壳初始化 ==========
+function initStaticIcons() {
+  const tabs = [
+    ['sparkles', '模型管理', false],
+    ['wrench', '工具管理', false],
+    ['cog', '参数配置', true],
+    ['wand', '品牌个性化', false],
+    ['server', '系统运维', false],
+    ['db', '日志管理', false],
+    ['chart', '链路追踪', false],
+  ];
+  document.getElementById('sysTabs').innerHTML = tabs.map(([ic, lb, on]) =>
+    `<span class="${on ? 'on' : ''}">${svg(ic, 14)}<span>${lb}</span></span>`
+  ).join('');
+  document.getElementById('copySummaryBtn').innerHTML = `${svg('copy', 14)}<span>复制非默认摘要</span>`;
+  document.getElementById('searchTrigger').innerHTML = `${svg('search', 14)}<span>搜索中文名 / 键名（含未启用）…</span><span class="kbd-hint">⌘K</span>`;
+  document.getElementById('cmdSearchIcon').innerHTML = svg('search', 16);
+  document.getElementById('drawerCloseIcon').innerHTML = svg('x', 15);
+  document.getElementById('preserveTableBody').innerHTML = PRESERVE_LIST.map(([cat, fn, loc, st]) => `
+    <tr>
+      <td><b>${cat}</b></td>
+      <td>${fn}</td>
+      <td>${loc}</td>
+      <td><span class="prio ok">${st}</span></td>
+    </tr>
+  `).join('');
+}
+
+function switchTopTab(tab) {
+  state.topTab = tab;
+  document.querySelectorAll('.ptabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  document.getElementById('appView').classList.toggle('hidden', tab !== 'app');
+  document.getElementById('checklistView').classList.toggle('hidden', tab !== 'checklist');
+  renderSaveBar();
+}
+
+// ========== 渲染左栏 ==========
+function renderSidebar() {
+  const dirtyCnt = allDirtyKeys().length;
+  const ndCnt = allNonDefaultKeys().length;
+  document.getElementById('viewPills').innerHTML = `
+    <button type="button" class="vpill ${state.viewMode === 'category' ? 'on' : ''}" onclick="setViewMode('category')"><span>分组</span></button>
+    <button type="button" class="vpill dirty-pill ${state.viewMode === 'dirty' ? 'on' : ''}" onclick="setViewMode('dirty')"><span>未保存</span><span class="num">${dirtyCnt}</span></button>
+    <button type="button" class="vpill ${state.viewMode === 'non_default' ? 'on' : ''}" onclick="setViewMode('non_default')"><span>非默认</span><span class="num">${ndCnt}</span></button>
+  `;
+
+  let html = '';
+  DOMAINS.forEach(dom => {
+    html += `<div class="dom-label">${dom.name}</div>`;
+    dom.cats.forEach(cat => {
+      const c = CATEGORIES[cat];
+      const active = state.viewMode === 'category' && state.activeCat === cat;
+      const dCnt = catDirtyCount(cat);
+      const badge = catStatusBadge(cat);
+      const total = (SECTIONS[cat] || []).reduce((s, x) => s + x.items.length, 0);
+      html += `
+        <button type="button" class="nav-item ${active ? 'on' : ''}" onclick="selectCategory('${cat}')">
+          <span class="nav-ico">${svg(c.icon, 14)}</span>
+          <span class="nav-lbl">${c.label}</span>
+          <span class="nav-right">
+            ${dCnt ? `<span class="dirty-dot" title="${dCnt} 项未保存"></span>` : ''}
+            ${badge ? `<span class="status-chip ${badge.cls}">${badge.text}</span>` : `<span class="nav-cnt">${total}</span>`}
+          </span>
+        </button>
+      `;
+    });
+  });
+  document.getElementById('navList').innerHTML = html;
+}
+
+function setViewMode(mode) { state.viewMode = mode; renderAll(); document.getElementById('mainArea').scrollTop = 0; }
+function selectCategory(cat) { state.activeCat = cat; state.viewMode = 'category'; renderAll(); document.getElementById('mainArea').scrollTop = 0; }
+
+// ========== 渲染右侧主区 ==========
+function renderMain() {
+  const el = document.getElementById('mainArea');
+  if (state.viewMode === 'dirty' || state.viewMode === 'non_default') {
+    el.innerHTML = renderAggregateView(state.viewMode);
+    return;
+  }
+  el.innerHTML = renderCategoryView(state.activeCat);
+}
+
+function renderAggregateView(mode) {
+  const isDirtyMode = mode === 'dirty';
+  const keys = isDirtyMode ? allDirtyKeys() : allNonDefaultKeys();
+  const title = isDirtyMode ? '全局未保存修改' : '全局非默认参数（排障视图）';
+  const desc = isDirtyMode
+    ? '汇总本次在全部 12 个分组中改过、尚未保存的参数，可直接行内微调或撤销'
+    : '汇总全站与出厂默认值不同的参数，排障时无需在 12 个分组间来回翻找';
+
+  if (!keys.length) {
+    return `
+      <div class="agg-banner">
+        <div><h2>${title}</h2><p>${desc}</p></div>
+        <button type="button" class="btn btn-ghost" style="margin-left:auto" onclick="setViewMode('category')">返回分组视图</button>
+      </div>
+      <div class="agg-empty">
+        <div style="margin-bottom:8px;color:var(--t4)">${svg('check', 28)}</div>
+        <div style="font-weight:600;color:var(--t2)">${isDirtyMode ? '目前没有未保存的参数修改' : '全站所有参数均保持出厂默认值'}</div>
+        <button type="button" class="btn btn-soft" style="margin-top:12px" onclick="setViewMode('category')">回到参数分组</button>
+      </div>
+    `;
+  }
+
+  const grouped = {};
+  keys.forEach(k => { const cat = KEY_LOC[k]?.cat || 'other'; (grouped[cat] ||= []).push(k); });
+  return `
+    <div class="agg-banner">
+      <div>
+        <h2>${title} <span class="tag-pill ${isDirtyMode?'dirty':'nd'}" style="vertical-align:middle;margin-left:6px">${keys.length} 项</span></h2>
+        <p>${desc}</p>
+      </div>
+      <div style="margin-left:auto;display:flex;gap:8px">
+        ${!isDirtyMode ? `<button type="button" class="btn btn-soft" onclick="copyNonDefaultSummary()">${svg('copy',14)}<span>复制排障摘要</span></button>` : ''}
+        <button type="button" class="btn btn-ghost" onclick="setViewMode('category')">返回分组视图</button>
+      </div>
+    </div>
+    ${Object.entries(grouped).map(([cat, list]) => `
+      <section class="sec-card">
+        <div class="sec-head">
+          <span class="ico" style="color:var(--p)">${svg(CATEGORIES[cat].icon, 15)}</span>
+          <h3>${CATEGORIES[cat].label}</h3>
+          <span class="sub">${CATEGORIES[cat].sub}</span>
+          <div class="right">
+            <span class="sec-cnt">${list.length} 项</span>
+            <button type="button" class="more-btn" style="color:var(--p)" onclick="selectCategory('${cat}')">进入该组 →</button>
+          </div>
+        </div>
+        ${list.map(k => renderParamRow(k)).join('')}
+      </section>
+    `).join('')}
+  `;
+}
+
+function renderCategoryView(cat) {
+  const c = CATEGORIES[cat];
+  const secs = SECTIONS[cat] || [];
+  const hasHero = !!c.heroGate;
+  const heroOn = hasHero && String(state.values[c.heroGate]) === c.heroOnVal;
+
+  const visibleSecs = secs.filter(s => !(hasHero && s.id === '总开关') && (!s.gate || gateSatisfied(s.gate)));
+  const showAnchors = visibleSecs.length >= 3;
+
+  // 吸顶分组头右侧专属动作（完整保留现有顶部按钮）
+  let headActions = '';
+  if (cat === 'sandbox' && (state.values.sandbox_policy === 'docker' || state.values.sandbox_policy === 'k8s')) {
+    const isK8s = state.values.sandbox_policy === 'k8s';
+    headActions += `<button type="button" class="btn btn-soft" onclick="toast('已打开 ${isK8s ? 'K8s Pod' : 'Docker 容器'} 实例管理弹窗（当前运行 3 个，孤儿 0 个）')">${svg(isK8s ? 'server' : 'cube', 14)}<span>${isK8s ? '管理 K8s Pod' : '管理 Docker 容器'}</span><span style="background:#dbeafe;padding:0 5px;border-radius:999px;font-size:10.5px">3</span></button>`;
+  }
+  if (cat === 'email') {
+    const emailSavedOn = state.saved.email_service_enabled === 'true';
+    headActions += `<button type="button" class="btn btn-soft" ${!emailSavedOn ? 'disabled title="邮件服务尚未开启并保存，请先开启并保存后再测试"' : 'title="使用已保存的 SMTP 配置发送一封测试邮件"'} onclick="runActionTest('email_test','已使用已保存配置向管理员邮箱发送测试邮件')">${svg('mail', 14)}<span>发送测试邮件</span></button>`;
+  }
+
+  let html = `
+    <div class="sticky-head">
+      <div class="ghead-card">
+        <div class="ghead-top">
+          <div class="ghead-ico">${svg(c.icon, 18)}</div>
+          <div class="ghead-info">
+            <div class="ghead-title-row">
+              <h2>${c.label}</h2>
+              ${catDirtyCount(cat) ? `<span class="tag-pill dirty">${catDirtyCount(cat)} 项未保存</span>` : ''}
+            </div>
+            <p>${c.sub}</p>
+          </div>
+          <div class="ghead-actions">${headActions}</div>
+        </div>
+        ${showAnchors ? `
+          <div class="sec-anchors">
+            <span class="lbl">快速跳转：</span>
+            ${visibleSecs.map(s => `<button type="button" class="anchor-pill" onclick="scrollToSection('${s.id}')">${s.title}</button>`).join('')}
+          </div>
+        ` : ''}
+      </div>
+    </div>
+  `;
+
+  // Hero 总开关卡片（邮件 / 知识库 / 图像）
+  if (hasHero) {
+    const item = ITEMS_DEF[c.heroGate];
+    const hiddenSecs = secs.filter(s => s.id !== '总开关');
+    const hiddenTotal = hiddenSecs.reduce((sum, s) => sum + s.items.length, 0);
+    html += `
+      <div class="hero-gate ${heroOn ? 'enabled' : 'disabled'}" id="row-${c.heroGate}">
+        <div class="hero-row">
+          <div class="hero-badge">${svg(heroOn ? 'check' : 'power', 18)}</div>
+          <div class="hero-body">
+            <div class="hero-title">
+              <span>${item.title}</span>
+              <span class="status-chip ${heroOn ? 'on' : 'off'}">${heroOn ? '当前已启用' : '当前已关闭'}</span>
+              ${isDirty(c.heroGate) ? `<span class="tag-pill dirty">已修改</span>` : ''}
+            </div>
+            <div class="hero-desc">${item.desc}</div>
+          </div>
+          <div class="hero-ctrl">
+            <button type="button" class="sw ${heroOn ? 'on' : ''}" role="switch" aria-checked="${heroOn}" onclick="toggleBool('${c.heroGate}')"></button>
+            <span class="sw-txt" style="min-width:44px;color:${heroOn?'var(--gn)':'var(--t3)'}">${heroOn ? '已开启' : '已关闭'}</span>
+          </div>
+        </div>
+        ${!heroOn ? `
+          <div class="hero-preview">
+            <span>开启后可配置以下 <b>${hiddenTotal}</b> 项参数：</span>
+            ${hiddenSecs.map(s => `<span class="preview-chip">${s.title}${s.items.length ? ` (${s.items.length})` : ''}</span>`).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  // 智能体页精简向量提示
+  if (cat === 'agent') {
+    html += `
+      <div class="inline-callout warn">
+        ${svg('warn', 15)}
+        <span>修改 <b>Embedding 模型</b> 或 <b>向量维度</b> 后，需保存并前往「系统运维 › 重构本地向量数据」执行重建，否则已有元数据与经验案例无法检索。</span>
+      </div>
+    `;
+  }
+
+  // 渲染分区卡片
+  secs.forEach(sec => {
+    if (hasHero && sec.id === '总开关') return;
+    if (hasHero && !heroOn) return;
+    const satisfied = gateSatisfied(sec.gate);
+    if (cat === 'sandbox' && sec.gate && !satisfied) return;
+
+    html += `<section class="sec-card" id="sec-${sec.id}">`;
+    html += `
+      <div class="sec-head">
+        <h3>${sec.title}</h3>
+        ${sec.sub ? `<span class="sub">${sec.sub}</span>` : ''}
+        <div class="right">
+          <span class="sec-cnt">${sec.custom ? '专用面板' : (satisfied ? `${sec.items.length} 项` : `${sec.items.length} 项未生效`)}</span>
+        </div>
+      </div>
+    `;
+
+    if (!satisfied) {
+      const [gKey, wanted] = sec.gate;
+      const gTitle = ITEMS_DEF[gKey]?.title || gKey;
+      const targetVal = Array.isArray(wanted) ? wanted[0] : wanted;
+      html += `
+        <div class="gate-bar">
+          <div class="gb-text">
+            <b>当前未生效</b>：需先将「${gTitle}」切换为可用状态
+            <div class="gb-items">包含：${sec.items.map(k => ITEMS_DEF[k]?.title || k).join(' · ')}</div>
+          </div>
+          <button type="button" class="btn btn-soft" onclick="setVal('${gKey}','${targetVal}');toast('已开启「${gTitle}」，下方参数已展开')">一键开启并配置</button>
+        </div>
+      `;
+    } else if (sec.custom === 'image_test') {
+      html += renderImageTestPanel();
+    } else if (sec.custom === 'third_party_sync') {
+      html += renderThirdPartySyncCard();
+    } else if (cat === 'sandbox' && sec.id === '执行策略') {
+      html += renderSandboxPolicyCards();
+    } else {
+      // 远程 SQL 模式引导条
+      if (cat === 'data_api' && sec.id === '远程 SQL 配置') {
+        html += `
+          <div class="inline-callout ok" style="margin:12px 16px 0">
+            ${svg('info', 15)}
+            <div style="flex:1">
+              <b>远程 SQL 模式接入指引</b>：部署 NanZi 数据服务平台 → 配置数据源 → 获取 API Key → 填好下方 3 项后点「测试连接（SELECT 1）」。
+              <span style="margin-left:8px"><a href="javascript:void(0)" onclick="toast('已打开部署教程与 API 接入说明')" style="color:var(--gn);text-decoration:underline;font-weight:600">查看部署教程 / API 说明</a></span>
+            </div>
+          </div>
+        `;
+      }
+      html += sec.items.map(k => renderParamRow(k)).join('');
+      html += renderSectionActionBar(cat, sec);
+    }
+    html += `</section>`;
+  });
+
+  if (cat === 'sandbox') {
+    const otherCount = secs.filter(s => s.gate && !gateSatisfied(s.gate)).reduce((n, s) => n + s.items.length, 0);
+    if (otherCount > 0) {
+      html += `<div style="text-align:center;font-size:11.5px;color:var(--t4);padding:4px 0">其余 ${otherCount} 项其他沙箱策略参数已自动隐藏，切换上方策略卡片即可展开</div>`;
+    }
+  }
+  return html;
+}
+
+// ========== 分区底部专属测试/操作栏（把所有测试按钮完整保留并规整） ==========
+function renderSectionActionBar(cat, sec) {
+  if (cat === 'agent' && sec.id === 'Embedding 向量') {
+    const res = state.testResults.embed;
+    return `
+      <div class="sec-action-bar">
+        <div class="sec-action-left">
+          <button type="button" class="btn btn-soft" onclick="runActionTest('embed','Embedding 连通正常（bge-m3 · 实测输出 1024 维 · 延迟 142ms）')">${svg('bolt', 14)}<span>测试 Embedding 连接</span></button>
+          <span class="sec-action-note">${res ? `<b style="color:var(--gn)">${res.text}</b>` : '使用当前填写值直接发起 /embeddings 探活，不会自动保存配置'}</span>
+        </div>
+      </div>
+    `;
+  }
+  if (cat === 'login' && sec.id === '目录连接') {
+    const dirty = catDirtyCount('login') > 0;
+    const res = state.testResults.ldap;
+    return `
+      <div class="sec-action-bar">
+        <div class="sec-action-left">
+          <button type="button" class="btn btn-soft" onclick="runActionTest('ldap','LDAP 绑定成功（ldaps://ad.company.local:636 · 耗时 38ms）')">${svg('bolt', 14)}<span>测试连接</span></button>
+          <button type="button" class="btn btn-ghost" onclick="toast('已打开「预览可登录用户（前 20 条）」抽屉：共匹配 428 人，425 人可映射登录名')">${svg('users', 14)}<span>预览可登录用户（前 20 条）</span></button>
+        </div>
+        <span class="sec-action-note">${res ? `<b style="color:var(--gn)">${res.text}</b>` : (dirty ? '当前有未保存改动，测试用的是<b>已保存</b>的配置' : '读取已保存配置执行目录绑定测试')}</span>
+      </div>
+      <div class="sync-summary" style="margin:10px 16px 12px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          ${svg('refresh', 14)}
+          <b>LDAP 用户同步</b>
+          <span class="status-chip on">每日 02:00 自动同步</span>
+          <span style="color:var(--t3)">上次同步 2026-12-14 02:00 · 新增 2 / 更新 14</span>
+        </div>
+        <button type="button" class="btn btn-ghost" onclick="toast('已跳转至「用户管理 › 同步 LDAP 用户」抽屉（字段映射 / 初始状态 / 定时周期）')">${svg('ext', 13)}<span>前往同步 LDAP 用户</span></button>
+      </div>
+    `;
+  }
+  if (cat === 'email' && sec.id === 'SMTP 服务器') {
+    const emailSavedOn = state.saved.email_service_enabled === 'true';
+    const res = state.testResults.email_test;
+    return `
+      <div class="sec-action-bar">
+        <div class="sec-action-left">
+          <button type="button" class="btn btn-soft" ${!emailSavedOn ? 'disabled' : ''} onclick="runActionTest('email_test','测试邮件已投递至 admin@nanzi.ai')">${svg('mail', 14)}<span>发送测试邮件</span></button>
+          <span class="sec-action-note">${res ? `<b style="color:var(--gn)">${res.text}</b>` : (emailSavedOn ? '使用已保存的 SMTP 配置发信；改完密码请先保存再测' : '需先保存开启邮件服务后才能发起发信测试')}</span>
+        </div>
+      </div>
+    `;
+  }
+  if (cat === 'metadata' && sec.id === 'RAGFlow 连接') {
+    const res = state.testResults.ragflow;
+    return `
+      <div class="sec-action-bar">
+        <div class="sec-action-left">
+          <button type="button" class="btn btn-soft" onclick="runActionTest('ragflow','RAGFlow 连接成功（共检测到 12 个可用知识库）')">${svg('bolt', 14)}<span>测试连接</span></button>
+          <span class="sec-action-note">${res ? `<b style="color:var(--gn)">${res.text}</b>` : '仅测试连接，不会自动保存配置'}</span>
+        </div>
+      </div>
+    `;
+  }
+  if (cat === 'data_api' && sec.id === '远程 SQL 配置') {
+    const res = state.testResults.remote_sql;
+    return `
+      <div class="sec-action-bar">
+        <div class="sec-action-left">
+          <button type="button" class="btn btn-soft" onclick="runActionTest('remote_sql','SELECT 1 执行通过（数据源响应 24ms）')">${svg('bolt', 14)}<span>测试连接（SELECT 1）</span></button>
+          <span class="sec-action-note">${res ? `<b style="color:var(--gn)">${res.text}</b>` : '仅测试连接，不会自动保存配置'}</span>
+        </div>
+      </div>
+    `;
+  }
+  if (cat === 'sandbox' && sec.id === 'E2B 云端') {
+    const res = state.testResults.e2b;
+    return `
+      <div class="sec-action-bar">
+        <div class="sec-action-left">
+          <button type="button" class="btn btn-soft" onclick="runActionTest('e2b','E2B 临时云沙箱创建并执行 echo ok 通过')">${svg('bolt', 14)}<span>测试连接</span></button>
+          <span class="sec-action-note">${res ? `<b style="color:var(--gn)">${res.text}</b>` : '使用当前填写值测试，不会保存配置；E2B 会创建临时云沙箱并消耗配额'}</span>
+        </div>
+      </div>
+    `;
+  }
+  if (cat === 'sandbox' && sec.id === 'SSH 远程主机') {
+    const res = state.testResults.ssh;
+    return `
+      <div class="sec-action-bar">
+        <div class="sec-action-left">
+          <button type="button" class="btn btn-soft" onclick="runActionTest('ssh','SSH 认证通过，远程工作目录 /tmp/nanzi-sandbox 可读写')">${svg('bolt', 14)}<span>测试连接</span></button>
+          <span class="sec-action-note">${res ? `<b style="color:var(--gn)">${res.text}</b>` : '使用当前填写值测试，会检查 SSH 认证和远程工作目录'}</span>
+        </div>
+      </div>
+    `;
+  }
+  return '';
+}
+
+function renderImageTestPanel() {
+  const isGen = state.imgTestTab === 'gen';
+  return `
+    <div class="img-test-panel">
+      <div class="sub-tabs">
+        <button type="button" class="${isGen ? 'on' : ''}" onclick="state.imgTestTab='gen';state.imgTestDone=false;renderMain()">测试生成</button>
+        <button type="button" class="${!isGen ? 'on' : ''}" onclick="state.imgTestTab='edit';state.imgTestDone=false;renderMain()">测试改图</button>
+      </div>
+      <div class="img-test-grid">
+        <div>
+          <div style="font-size:12px;color:var(--t3);margin-bottom:6px">
+            ${isGen ? `当前使用生图配置：<code>${esc(state.values.image_api_format)}</code> / <code>${esc(state.values.image_model || '未填')}</code>`
+                    : `当前使用改图配置：<code>${esc(state.values.image_api_format_edit)}</code> / <code>${esc(state.values.image_model_edit || state.values.image_model || '未填')}</code>`}
+          </div>
+          <textarea class="txta" style="min-height:74px;font-family:inherit;font-size:12.5px" oninput="state.imgTestPrompt=this.value">${esc(state.imgTestPrompt)}</textarea>
+          <div style="margin-top:8px;display:flex;align-items:center;gap:8px">
+            <button type="button" class="btn btn-primary" onclick="state.imgTestDone=true;renderMain();toast('${isGen ? '测试生成通过（仅预览，未落库）' : '测试改图通过（仅预览，未落库）'}')">
+              ${svg('play', 13)}<span>${isGen ? '测试生成' : '测试改图'}</span>
+            </button>
+            <span style="font-size:11.5px;color:var(--t4)">直接用当前表单值请求，不自动保存</span>
+          </div>
+        </div>
+        <div class="img-preview-box ${state.imgTestDone ? 'ok' : ''}">
+          ${state.imgTestDone
+            ? `${svg('check', 22)}<b style="font-size:12px">${isGen ? '生图测试通过' : '改图测试通过'}</b><span style="font-size:11px;color:var(--t3)">${esc(state.values.image_default_size)} · 仅预览未落库</span>`
+            : `${svg('photo', 22)}<span>点击左侧按钮<br/>预览出图结果</span>`}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderThirdPartySyncCard() {
+  return `
+    <div style="padding:14px 16px">
+      <div class="sync-summary" style="margin:0">
+        <div style="display:flex;flex-direction:column;gap:4px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <b>第三方数据库用户同步</b>
+            <span class="status-chip off">未开启定时自动同步</span>
+          </div>
+          <div style="color:var(--t3);font-size:12px">数据源：HR_MYSQL_PROD · 目标表：<code>t_sys_employee</code> · 字段映射：工号 / 姓名 / 部门 / 邮箱</div>
+        </div>
+        <button type="button" class="btn btn-soft" onclick="toast('已跳转至「用户管理 › 第三方用户同步」配置与测试同步规则')">${svg('ext', 13)}<span>前往用户管理配置</span></button>
+      </div>
+    </div>
+  `;
+}
+
+function renderSandboxPolicyCards() {
+  const cur = state.values.sandbox_policy;
+  return `
+    <div class="policy-grid" id="row-sandbox_policy">
+      ${POLICY_OPTIONS.map(opt => {
+        const on = cur === opt.val;
+        return `
+          <button type="button" class="policy-card ${on ? 'on' : ''}" onclick="setVal('sandbox_policy','${opt.val}')">
+            <div class="pt">
+              <span>${opt.title}</span>
+              <span class="pbadge">${on ? '当前' : '切换'}</span>
+            </div>
+            <div class="pd">${opt.desc}</div>
+          </button>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+// ========== 单行参数渲染 ==========
+function renderParamRow(key) {
+  const d = ITEMS_DEF[key];
+  if (!d) return '';
+  if (key === 'agent_prompt_cache_rollout_percent' && state.values.agent_prompt_layout_mode !== 'enabled') return '';
+  if (key === 'embedchat_watermark_style' && state.values.embedchat_watermark_enabled !== 'true') return '';
+  if (key === 'embedchat_watermark_text' && (state.values.embedchat_watermark_enabled !== 'true' || state.values.embedchat_watermark_style !== 'custom')) return '';
+  if (key === 'sandbox_ssh_password' && state.values.sandbox_ssh_auth_type !== 'password') return '';
+  if (key === 'sandbox_ssh_private_key' && state.values.sandbox_ssh_auth_type !== 'key') return '';
+
+  const dirty = isDirty(key);
+  const nd = isNonDefault(key);
+  const flash = state.flashKey === key;
+  const helpOpen = state.expandedHelp.has(key);
+
+  return `
+    <div class="param-row ${dirty ? 'dirty' : ''} ${flash ? 'flash' : ''}" id="row-${key}">
+      <div class="p-left">
+        <div class="p-title-line">
+          <span class="p-title">${d.title}</span>
+          ${d.impact ? `<span class="tag-pill impact">${d.impact}</span>` : ''}
+          ${dirty ? `<span class="tag-pill dirty">已修改</span>` : (nd ? `<span class="tag-pill nd">非默认</span>` : '')}
+        </div>
+        <div class="p-desc">${d.desc}</div>
+        <div class="p-meta">
+          <button type="button" class="key-btn" title="点击复制参数键" onclick="copyText('${key}','已复制键名 ${key}')">${key}</button>
+          ${d.def !== '' && d.def !== undefined ? `<span class="def-hint">默认 <b>${esc(formatVal(key, d.def))}</b></span>` : ''}
+          ${d.help ? `<button type="button" class="more-btn" onclick="toggleHelp('${key}')">${helpOpen ? '收起说明' : '查看使用场景'}</button>` : ''}
+        </div>
+        ${helpOpen && d.help ? `<div class="help-box">${d.help}</div>` : ''}
+        ${dirty && d.impact ? `<div class="impact-note">${svg('warn', 13)}<span>保存后请前往「系统运维 › 重构本地向量数据」执行重建</span></div>` : ''}
+      </div>
+      <div class="p-right">
+        <div class="ctrl-wrap">${renderControl(key, d)}</div>
+        ${dirty
+          ? `<button type="button" class="revert-icon" title="恢复原值：${esc(formatVal(key, state.saved[key]))}" onclick="revertOne('${key}')">${svg('undo', 14)}</button>`
+          : `<span class="revert-placeholder"></span>`
+        }
+      </div>
+    </div>
+  `;
+}
+
+function renderControl(key, d) {
+  const val = state.values[key] ?? '';
+
+  // 1. 专用：Embedding URL（带从模型管理选择）
+  if (d.type === 'embed_url') {
+    return `
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <div class="inp-row">
+          <input class="inp inp-mono" type="text" value="${esc(val)}" oninput="setValSilent('${key}',this.value)" onblur="renderAll()" />
+          <button type="button" class="btn btn-ghost" title="从模型管理选择已配置的 Embedding 模型" onclick="setVal('embed_api_url','https://ds-api.yovole.com/v1');setVal('embed_model_name','bge-m3');toast('已从模型管理填入 bge-m3 连接信息')">${svg('list', 13)}<span>从模型管理选</span></button>
+        </div>
+      </div>
+    `;
+  }
+
+  // 2. 专用：元数据来源（本地模式带「一键重构本地向量」按钮）
+  if (d.type === 'metadata_provider') {
+    return `
+      <div class="inp-row">
+        <select class="sel" onchange="setVal('${key}',this.value)">
+          <option value="local" ${val === 'local' ? 'selected' : ''}>本地向量索引（Redis Stack，推荐）</option>
+          <option value="ragflow" ${val === 'ragflow' ? 'selected' : ''}>外部 RAGFlow 语义检索</option>
+        </select>
+        ${val === 'local' ? `<button type="button" class="btn btn-soft" title="重建本地 Redis 元数据与案例向量索引并全量同步" onclick="toast('已打开「重构本地向量数据」确认弹窗')">${svg('refresh', 13)}<span>一键重构</span></button>` : ''}
+      </div>
+    `;
+  }
+
+  // 3. 专用：经验案例库（选择知识库 + 测试）
+  if (d.type === 'sample_kb') {
+    return `
+      <div class="inp-row">
+        <input class="inp inp-mono" type="text" value="${esc(val)}" oninput="setValSilent('${key}',this.value)" onblur="renderAll()" />
+        <button type="button" class="btn btn-ghost" onclick="toast('已打开 RAGFlow 知识库选择器')">选择</button>
+        <button type="button" class="btn btn-soft" onclick="toast('经验案例库连通正常（共 86 条已沉淀 SQL 案例）')">${svg('bolt', 13)}<span>测试</span></button>
+      </div>
+    `;
+  }
+
+  // 4. 专用：默认知识库（测试 & 配置默认知识库）
+  if (d.type === 'kb_dataset_picker') {
+    return `
+      <div class="inp-row">
+        <input class="inp inp-mono" type="text" value="${esc(val)}" oninput="setValSilent('${key}',this.value)" onblur="renderAll()" />
+        <button type="button" class="btn btn-soft" onclick="toast('RAGFlow 连接正常，已打开默认知识库选择弹窗')">${svg('bolt', 13)}<span>测试 &amp; 配置</span></button>
+      </div>
+    `;
+  }
+
+  // 5. 专用：LDAP 用户过滤器（向导 + 匹配人数刷新 + 帮助）
+  if (d.type === 'ldap_filter') {
+    return `
+      <div>
+        <input class="inp inp-mono" type="text" value="${esc(val)}" oninput="setValSilent('${key}',this.value)" onblur="renderAll()" />
+        <div class="presets-row" style="margin-top:7px">
+          <button type="button" class="btn btn-soft" style="padding:3px 9px;font-size:11.5px" onclick="toast('已打开 LDAP 用户过滤器可视化向导')">${svg('wand', 13)}<span>用向导配置</span></button>
+          <button type="button" class="btn btn-ghost" style="padding:3px 9px;font-size:11.5px" onclick="toast('已刷新过滤范围：匹配 ${state.ldapScopeCount.total} 人，可映射登录名 ${state.ldapScopeCount.mappable} 人')">${svg('refresh', 12)}<span>匹配 ${state.ldapScopeCount.total} 人</span></button>
+          <button type="button" class="more-btn" style="margin-left:auto" onclick="toast('已打开 LDAP 过滤器语法帮助')">语法帮助</button>
+        </div>
+      </div>
+    `;
+  }
+
+  // 6. 专用：Docker 基础镜像（预设 + 刷新状态 + 预构建镜像）
+  if (d.type === 'docker_image') {
+    return `
+      <div>
+        <select class="sel" onchange="setVal('${key}',this.value)">
+          <option value="python:3.11-slim" ${val === 'python:3.11-slim' ? 'selected' : ''}>python:3.11-slim（官方标准，默认）</option>
+          <option value="python:3.11" ${val === 'python:3.11' ? 'selected' : ''}>python:3.11（官方完整版）</option>
+        </select>
+        <div class="prebuild-box">
+          <div class="prebuild-top">
+            <span class="status-chip ${state.dockerPrebuilt ? 'on' : 'off'}">${state.dockerPrebuilding ? '预构建中…' : (state.dockerPrebuilt ? '镜像已预构建' : '尚未预构建')}</span>
+            <button type="button" class="btn btn-ghost" style="padding:2px 8px;font-size:11.5px;margin-left:auto" onclick="toast('已刷新 Docker 镜像预构建状态：命中本地缓存')">${svg('refresh', 12)}<span>刷新状态</span></button>
+            <button type="button" class="btn btn-soft" style="padding:2px 9px;font-size:11.5px" onclick="triggerDockerPrebuild()">${svg('cube', 12)}<span>${state.dockerPrebuilt ? '重新预构建' : '预构建镜像'}</span></button>
+          </div>
+          <div class="prebuild-tag">Tag: nanzi-sandbox:py311-slim-mcp2x</div>
+        </div>
+      </div>
+    `;
+  }
+
+  // 7. 专用：K8s Pod 镜像（下拉 + 如何构建镜像指引）
+  if (d.type === 'k8s_image') {
+    return `
+      <div class="inp-row">
+        <select class="sel" onchange="setVal('${key}',this.value)">
+          <option value="python:3.11-slim" ${val === 'python:3.11-slim' ? 'selected' : ''}>python:3.11-slim（官方精简版，默认）</option>
+          <option value="python:3.11-slim-bookworm" ${val === 'python:3.11-slim-bookworm' ? 'selected' : ''}>python:3.11-slim-bookworm</option>
+          <option value="python:3.11" ${val === 'python:3.11' ? 'selected' : ''}>python:3.11（官方完整版）</option>
+        </select>
+        <button type="button" class="btn btn-ghost" onclick="toast('已打开 K8s 沙箱镜像构建与节点导入指引（./build-k8s-sandbox-image.sh）')">${svg('info', 13)}<span>如何构建镜像</span></button>
+      </div>
+    `;
+  }
+
+  // 8. 专用：生图 / 改图模型（从列表选择）
+  if (d.type === 'image_model' || d.type === 'image_model_edit') {
+    return `
+      <div class="inp-row">
+        <input class="inp inp-mono" type="text" value="${esc(val)}" placeholder="${d.type==='image_model_edit'?'留空则复用生图模型':'输入或从列表选择'}" oninput="setValSilent('${key}',this.value)" onblur="renderAll()" />
+        <button type="button" class="btn btn-ghost" onclick="toast('已打开当前渠道可用图像模型列表')">${svg('list', 13)}<span>从列表选</span></button>
+      </div>
+    `;
+  }
+
+  // 通用控件
+  if (d.type === 'bool' || d.type === 'bool01') {
+    const on = d.type === 'bool' ? val === 'true' : val === '1';
+    return `
+      <div class="sw-row">
+        <button type="button" class="sw ${on ? 'on' : ''}" role="switch" aria-checked="${on}" onclick="toggleBool('${key}')"></button>
+        <span class="sw-txt">${on ? (d.onTxt || '已开启') : (d.offTxt || '已关闭')}</span>
+      </div>
+    `;
+  }
+  if (d.type === 'select') {
+    return `
+      <select class="sel" onchange="setVal('${key}', this.value)">
+        ${d.options.map(([ov, ol]) => `<option value="${esc(ov)}" ${val === ov ? 'selected' : ''}>${esc(ol)}</option>`).join('')}
+      </select>
+    `;
+  }
+  if (d.type === 'stepper') {
+    return `
+      <div>
+        <div class="stepper">
+          <button type="button" class="st-btn" onclick="nudge('${key}', -1)">−</button>
+          <input class="inp st-inp" type="number" value="${esc(val)}" min="${d.min}" max="${d.max}" step="${d.step}" onchange="setVal('${key}', this.value)" />
+          <button type="button" class="st-btn" onclick="nudge('${key}', 1)">+</button>
+          <span class="st-unit">${d.unit || ''}</span>
+        </div>
+        ${d.presets ? `
+          <div class="presets-row">
+            <span class="presets-lbl">常用预设:</span>
+            ${d.presets.map(([pv, pl]) => `<button type="button" class="preset-chip ${String(val)===pv?'on':''}" onclick="setVal('${key}','${pv}')">${pl}</button>`).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+  if (d.type === 'range') {
+    return `
+      <div>
+        <div class="range-row">
+          <input type="range" min="${d.min}" max="${d.max}" step="${d.step}" value="${esc(val)}" oninput="setVal('${key}', this.value)" />
+          <span class="range-val">${esc(val)}${d.suffix || ''}</span>
+        </div>
+        ${d.isTemp ? `<div class="temp-scale"><span>0.0 严谨精准</span><span>0.5 均衡</span><span>1.0 创意发散</span></div>` : ''}
+      </div>
+    `;
+  }
+  if (d.type === 'secret') {
+    const show = state.revealedSecrets.has(key);
+    return `
+      <div class="secret-wrap">
+        <input class="inp inp-mono" type="${show ? 'text' : 'password'}" value="${esc(val)}"
+          placeholder="${val ? '' : '未配置，点击输入密钥'}"
+          oninput="setValSilent('${key}', this.value)" onblur="renderAll()" />
+        <button type="button" class="secret-eye" title="${show ? '隐藏' : '显示'}" onclick="toggleSecret('${key}')">${svg(show ? 'eyeOff' : 'eye', 14)}</button>
+      </div>
+    `;
+  }
+  if (d.type === 'textarea') {
+    return `<textarea class="txta" placeholder="${esc(d.placeholder || '')}" oninput="setValSilent('${key}',this.value)" onblur="renderAll()">${esc(val)}</textarea>`;
+  }
+  return `
+    <input class="inp ${key.includes('url') || key.includes('dn') ? 'inp-mono' : ''}" type="text"
+      value="${esc(val)}" placeholder="${esc(d.placeholder || '')}"
+      oninput="setValSilent('${key}', this.value)" onblur="renderAll()" />
+  `;
+}
+
+// ========== 交互动作 ==========
+function runActionTest(id, successText) {
+  state.testResults[id] = { ok: true, text: successText };
+  renderMain();
+  toast(successText);
+}
+function triggerDockerPrebuild() {
+  state.dockerPrebuilding = true;
+  renderMain();
+  toast('开始流式预构建 Docker 沙箱镜像…');
+  setTimeout(() => {
+    state.dockerPrebuilding = false;
+    state.dockerPrebuilt = true;
+    renderMain();
+    toast('Docker 沙箱镜像预构建完成（nanzi-sandbox:py311-slim-mcp2x）');
+  }, 900);
+}
+function setVal(key, val) { state.values[key] = String(val); renderAll(); }
+function setValSilent(key, val) { state.values[key] = String(val); renderSaveBar(); renderSidebar(); }
+function toggleBool(key) {
+  const d = ITEMS_DEF[key];
+  state.values[key] = d.type === 'bool01' ? (state.values[key] === '1' ? '0' : '1') : (state.values[key] === 'true' ? 'false' : 'true');
+  renderAll();
+}
+function nudge(key, dir) {
+  const d = ITEMS_DEF[key];
+  const next = Math.min(d.max, Math.max(d.min, +(Number(state.values[key] || 0) + dir * d.step).toFixed(2)));
+  state.values[key] = String(next);
+  renderAll();
+}
+function revertOne(key) { state.values[key] = state.saved[key]; renderAll(); toast(`已恢复「${ITEMS_DEF[key].title}」为原值`); }
+function toggleHelp(key) { state.expandedHelp.has(key) ? state.expandedHelp.delete(key) : state.expandedHelp.add(key); renderMain(); }
+function toggleSecret(key) { state.revealedSecrets.has(key) ? state.revealedSecrets.delete(key) : state.revealedSecrets.add(key); renderMain(); }
+
+function renderSaveBar() {
+  const dirty = allDirtyKeys();
+  const bar = document.getElementById('saveBar');
+  if (!dirty.length || state.topTab !== 'app') { bar.classList.add('hide'); return; }
+  bar.classList.remove('hide');
+  document.getElementById('sbCount').textContent = dirty.length;
+  document.getElementById('sbKeys').innerHTML = dirty.slice(0, 2).map(k => `<code>${ITEMS_DEF[k].title}</code>`).join('')
+    + (dirty.length > 2 ? `<code style="background:transparent;color:#94a3b8">+${dirty.length - 2}</code>` : '');
+}
+function resetAllDirty() { Object.keys(state.saved).forEach(k => { state.values[k] = state.saved[k]; }); closeReviewDrawer(); renderAll(); toast('已放弃全部未保存修改'); }
+function saveAllChanges() {
+  const dirty = allDirtyKeys();
+  if (!dirty.length) return;
+  const needReindex = dirty.some(k => ITEMS_DEF[k]?.impact);
+  Object.keys(state.values).forEach(k => { state.saved[k] = state.values[k]; });
+  closeReviewDrawer(); renderAll();
+  toast(needReindex ? `已保存 ${dirty.length} 项配置（提示：请前往系统运维重建向量）` : `已保存 ${dirty.length} 项配置`);
+}
+
+// ========== 审阅抽屉 ==========
+function openReviewDrawer() {
+  const dirty = allDirtyKeys();
+  const reindex = dirty.filter(k => ITEMS_DEF[k]?.impact);
+  const grouped = {};
+  dirty.forEach(k => { const cat = KEY_LOC[k]?.cat || 'other'; (grouped[cat] ||= []).push(k); });
+  let html = '';
+  if (reindex.length) {
+    html += `<div class="inline-callout warn" style="background:var(--vi-soft);border-color:var(--vi-bd);color:var(--vi)">${svg('warn',15)}<span><b>保存后需重建向量</b>：${reindex.map(k => ITEMS_DEF[k].title).join('、')}。</span></div>`;
+  }
+  Object.entries(grouped).forEach(([cat, keys]) => {
+    html += `<div class="dom-label" style="padding-left:0">${CATEGORIES[cat].label} · ${keys.length} 项</div>`;
+    keys.forEach(k => {
+      const d = ITEMS_DEF[k];
+      html += `
+        <div class="diff-card">
+          <div class="diff-top">
+            <b style="font-size:13px">${d.title}</b>
+            <code style="font-size:10.5px;background:var(--s3);padding:0 5px;border-radius:4px;color:var(--t3)">${k}</code>
+            ${d.impact ? `<span class="tag-pill impact">${d.impact}</span>` : ''}
+            <button type="button" class="more-btn" style="margin-left:auto;color:var(--p)" onclick="closeReviewDrawer();jumpToKey('${k}')">定位</button>
+            <button type="button" class="more-btn" style="color:var(--am)" onclick="revertOne('${k}');openReviewDrawer()">撤销</button>
+          </div>
+          <div class="diff-vals">
+            <span class="diff-old">${esc(formatVal(k, state.saved[k]))}</span>
+            <span style="color:var(--t4)">→</span>
+            <span class="diff-new">${esc(formatVal(k, state.values[k]))}</span>
+          </div>
+        </div>
+      `;
+    });
+  });
+  if (!dirty.length) html = `<div style="text-align:center;padding:48px 0;color:var(--t4)">没有未保存的改动</div>`;
+  document.getElementById('drawerBody').innerHTML = html;
+  document.getElementById('drawerStat').textContent = `共 ${dirty.length} 项 · 涉及 ${Object.keys(grouped).length} 个分组`;
+  document.getElementById('drawerMask').classList.remove('hidden');
+  document.getElementById('reviewDrawer').classList.remove('hidden');
+}
+function closeReviewDrawer() {
+  document.getElementById('drawerMask').classList.add('hidden');
+  document.getElementById('reviewDrawer').classList.add('hidden');
+}
+
+// ========== ⌘K 命令面板 ==========
+function openCmdPalette() {
+  document.getElementById('cmdModal').classList.remove('hidden');
+  const inp = document.getElementById('cmdInput');
+  inp.value = ''; state.cmdIndex = 0; renderCmdResults();
+  setTimeout(() => inp.focus(), 10);
+}
+function closeCmdPalette() { document.getElementById('cmdModal').classList.add('hidden'); }
+function getCmdMatches() {
+  const q = (document.getElementById('cmdInput')?.value || '').trim().toLowerCase();
+  const list = Object.entries(ITEMS_DEF).map(([key, d]) => ({ key, d, cat: (KEY_LOC[key] || { cat: 'other' }).cat, gate: itemGateOf(key) }));
+  if (!q) {
+    return ['email_smtp_host', 'sandbox_ssh_host', 'sandbox_docker_base_image', 'image_model_edit', 'embed_dimensions', 'ldap_user_filter', 'external_sql_api_url']
+      .map(k => list.find(x => x.key === k)).filter(Boolean);
+  }
+  return list.filter(({ key, d, cat }) =>
+    key.toLowerCase().includes(q) || d.title.toLowerCase().includes(q) || d.desc.toLowerCase().includes(q) || CATEGORIES[cat].label.toLowerCase().includes(q)
+  ).slice(0, 14);
+}
+function renderCmdResults() {
+  const matches = getCmdMatches();
+  if (state.cmdIndex >= matches.length) state.cmdIndex = 0;
+  const el = document.getElementById('cmdList');
+  if (!matches.length) { el.innerHTML = `<div style="padding:28px;text-align:center;color:var(--t4);font-size:13px">未找到匹配的参数</div>`; return; }
+  el.innerHTML = matches.map((m, idx) => {
+    const gateTitle = m.gate ? (ITEMS_DEF[m.gate[0]]?.title || m.gate[0]) : '';
+    return `
+      <button type="button" class="cmd-item ${idx === state.cmdIndex ? 'active' : ''}" onmouseenter="state.cmdIndex=${idx}" onclick="pickCmdItem('${m.key}')">
+        <div class="cmd-main">
+          <div class="cmd-title"><span>${m.d.title}</span><code style="font-size:10.5px;color:var(--t4);font-weight:400">${m.key}</code></div>
+          <div class="cmd-sub">${m.d.desc}</div>
+        </div>
+        <div class="cmd-badges">
+          ${m.gate ? `<span class="cmd-gated">需先开启「${gateTitle}」</span>` : ''}
+          <span class="cmd-cat">${CATEGORIES[m.cat].label}</span>
+        </div>
+      </button>
+    `;
+  }).join('');
+}
+function onCmdKeydown(e) {
+  const matches = getCmdMatches();
+  if (e.key === 'ArrowDown') { e.preventDefault(); state.cmdIndex = (state.cmdIndex + 1) % Math.max(1, matches.length); renderCmdResults(); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); state.cmdIndex = (state.cmdIndex - 1 + matches.length) % Math.max(1, matches.length); renderCmdResults(); }
+  else if (e.key === 'Enter' && matches[state.cmdIndex]) { e.preventDefault(); pickCmdItem(matches[state.cmdIndex].key); }
+  else if (e.key === 'Escape') { closeCmdPalette(); }
+}
+function pickCmdItem(key) {
+  closeCmdPalette();
+  const gate = itemGateOf(key);
+  if (gate) {
+    const [gKey, wanted] = gate;
+    const targetVal = Array.isArray(wanted) ? wanted[0] : wanted;
+    state.values[gKey] = String(targetVal);
+    toast(`已自动开启「${ITEMS_DEF[gKey].title}」并定位到「${ITEMS_DEF[key].title}」`);
+  }
+  jumpToKey(key);
+}
+function jumpToKey(key) {
+  const loc = KEY_LOC[key]; if (!loc) return;
+  state.activeCat = loc.cat; state.viewMode = 'category'; state.flashKey = key; renderAll();
+  requestAnimationFrame(() => {
+    const row = document.getElementById(`row-${key}`);
+    if (row) row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => { if (state.flashKey === key) state.flashKey = ''; }, 2200);
+  });
+}
+function scrollToSection(secId) {
+  const el = document.getElementById(`sec-${secId}`);
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function formatVal(key, val) {
+  const d = ITEMS_DEF[key];
+  if (!d) return String(val || '空');
+  if (d.type === 'bool') return val === 'true' ? (d.onTxt || '开启') : (d.offTxt || '关闭');
+  if (d.type === 'bool01') return val === '1' ? (d.onTxt || '开启') : (d.offTxt || '关闭');
+  if (d.type === 'secret') return val ? '已填写 (••••••)' : '未填写';
+  return val === '' ? '未填写' : String(val);
+}
+function copyNonDefaultSummary() {
+  const keys = allNonDefaultKeys();
+  const lines = keys.map(k => `- [${CATEGORIES[KEY_LOC[k].cat].label}] ${ITEMS_DEF[k].title} (${k}): ${formatVal(k, state.values[k])} (默认: ${formatVal(k, ITEMS_DEF[k].def)})`);
+  copyText(`# 非默认系统参数摘要 (${keys.length} 项)\n` + (lines.join('\n') || '无'), `已复制 ${keys.length} 项非默认参数摘要`);
+}
+function copyText(text, msg) { if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {}); toast(msg); }
+
+let toastTimer = null;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.innerHTML = `${svg('info', 14)}<span>${esc(msg)}</span>`;
+  el.classList.remove('hide');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hide'), 2800);
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
+
+window.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (state.topTab === 'app') openCmdPalette(); }
+  else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (allDirtyKeys().length) saveAllChanges(); else toast('当前没有未保存的改动'); }
+  else if (e.key === 'Escape') { closeCmdPalette(); closeReviewDrawer(); }
+});
+
+function renderAll() { renderSidebar(); renderMain(); renderSaveBar(); }
+initStaticIcons();
+renderAll();
+</script>
+</body>
+</html>
