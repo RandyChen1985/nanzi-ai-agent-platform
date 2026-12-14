@@ -220,16 +220,8 @@ async def test_dot_slash_entry_still_counts_a_view(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("rel_path", "access_mode"),
-    [
-        ("index.html", "public"),  # 工作区根目录 HTML 禁止开 /site/
-        ("demo/index.html", "secret"),  # 加密分享禁止开 /site/
-    ],
-)
-async def test_workspace_root_and_secret_shares_reject_site_route(
-    tmp_path, monkeypatch, rel_path, access_mode
-):
+async def test_workspace_root_html_rejects_site_route(tmp_path, monkeypatch):
+    """工作区根目录 HTML 无论公开还是加密均禁止开 `/site/`。"""
     from app.services import file_share_service as svc
 
     site = _site(tmp_path)
@@ -237,17 +229,17 @@ async def test_workspace_root_and_secret_shares_reject_site_route(
 
     async def fake_authorize(_db, *, share_id, token, viewer_user_id):
         return svc.FileShare(
-            share_id="sid-blocked",
+            share_id="sid-root",
             owner_user_id="1",
             owner_username="admin",
             workspace_key="u1_demo",
-            rel_path=rel_path,
+            rel_path="index.html",
             file_name="index.html",
             file_ext=".html",
             file_size=os.path.getsize(target),
             content_sha256=None,
             mime_type="text/html",
-            access_mode=access_mode,
+            access_mode="public",
             watermark_enabled=True,
             content_mode="live",
             viewer_options=None,
@@ -260,11 +252,76 @@ async def test_workspace_root_and_secret_shares_reject_site_route(
     monkeypatch.setattr(svc, "_authorize", fake_authorize)
 
     async with await _client() as client:
-        r_entry = await client.get("/api/v1/share/file/sid-blocked/site/")
-        r_asset = await client.get("/api/v1/share/file/sid-blocked/site/app.js")
+        r_entry = await client.get("/api/v1/share/file/sid-root/site/")
+        r_asset = await client.get("/api/v1/share/file/sid-root/site/app.js")
 
     assert r_entry.status_code == 404
     assert r_asset.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_secret_share_supports_path_token_site_route_and_protects_headers(
+    tmp_path, monkeypatch
+):
+    """加密 HTML 分享通过 `/site-t/{token}/` 加载入口与相对静态资源，且响应强制 no-store + no-referrer；错令牌 401。"""
+    from app.services import file_share_service as svc
+
+    site = _site(tmp_path)
+    target = site / "index.html"
+
+    async def fake_authorize(_db, *, share_id, token, viewer_user_id):
+        if token != "valid-tok":
+            raise svc.FileShareAccessDeniedError("需要访问密码")
+        return svc.FileShare(
+            share_id="sid-sec",
+            owner_user_id="1",
+            owner_username="admin",
+            workspace_key="u1_demo",
+            rel_path="demo/index.html",
+            file_name="index.html",
+            file_ext=".html",
+            file_size=os.path.getsize(target),
+            content_sha256=None,
+            mime_type="text/html",
+            access_mode="secret",
+            watermark_enabled=True,
+            content_mode="live",
+            viewer_options=None,
+            expires_at=None,
+            status="active",
+            view_count=0,
+            download_count=0,
+        )
+
+    async def fake_resolve(_db, *, row, verify_fingerprint=True, use_fingerprint_cache=False):
+        return str(target), os.path.getsize(target)
+
+    async def fake_no_conflict(_db, *, row, rel_path):
+        return False
+
+    async def fake_bump(_db, *, row):
+        return None
+
+    monkeypatch.setattr(svc, "_authorize", fake_authorize)
+    monkeypatch.setattr(svc, "_resolve_shared_file_path", fake_resolve)
+    monkeypatch.setattr(svc, "_has_conflicting_share", fake_no_conflict)
+    monkeypatch.setattr(svc, "_bump_view", fake_bump)
+
+    async with await _client() as client:
+        ok_entry = await client.get("/api/v1/share/file/sid-sec/site-t/valid-tok/")
+        ok_js = await client.get("/api/v1/share/file/sid-sec/site-t/valid-tok/app.js")
+        bad_entry = await client.get("/api/v1/share/file/sid-sec/site-t/wrong-tok/")
+        no_tok = await client.get("/api/v1/share/file/sid-sec/site/")
+
+    assert ok_entry.status_code == 200
+    assert ok_entry.headers["cache-control"] == "private, no-store"
+    assert ok_entry.headers["referrer-policy"] == "no-referrer"
+    assert ok_js.status_code == 200
+    assert ok_js.headers["content-type"] == "text/javascript"
+    assert ok_js.headers["cache-control"] == "private, no-store"
+    assert ok_js.headers["referrer-policy"] == "no-referrer"
+    assert bad_entry.status_code == 401
+    assert no_tok.status_code == 401
 
 
 @pytest.mark.asyncio

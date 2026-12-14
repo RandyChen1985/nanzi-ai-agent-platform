@@ -134,7 +134,7 @@
                 v-if="isHtmlFile && !isWorkspaceRootFile"
                 class="mt-1 rounded-md bg-amber-50 px-2 py-1 text-[10.5px] font-semibold leading-relaxed text-amber-700"
               >
-                HTML 页面：公开分享会同时公开同目录（含子目录）下的 css / js / json / 图片 / 其它 html 等静态资源，密码分享仅单文件预览
+                HTML 页面：分享后同目录（含子目录）下的 css / js / json / 图片 / 其它 html 等静态资源也会对访客公开（密码分享需先解锁）
               </p>
               <p
                 v-else-if="isHtmlFile && isWorkspaceRootFile"
@@ -474,16 +474,10 @@
                 <span v-if="fileSizeLabel">· {{ fileSizeLabel }}</span>
               </p>
               <p
-                v-if="isHtmlFile && !isWorkspaceRootFile && accessMode === 'public'"
+                v-if="isHtmlFile && !isWorkspaceRootFile"
                 class="mt-1 rounded-md bg-amber-50 px-2 py-1 text-[10.5px] font-semibold leading-relaxed text-amber-700"
               >
-                HTML 页面：分享后同目录（含子目录）下的 css / js / json / 图片 / 其它 html 等静态资源也会对访客公开
-              </p>
-              <p
-                v-else-if="isHtmlFile && !isWorkspaceRootFile && accessMode === 'secret'"
-                class="mt-1 rounded-md bg-slate-100 px-2 py-1 text-[10.5px] font-medium leading-relaxed text-slate-600"
-              >
-                密码分享仅支持单文件预览（不会公开同目录其他文件）；如需整站资源预览请切换为公开链接
+                HTML 页面：分享后同目录（含子目录）下的 css / js / json / 图片 / 其它 html 等静态资源也会对访客公开（密码分享需先解锁）
               </p>
               <p
                 v-else-if="isHtmlFile && isWorkspaceRootFile"

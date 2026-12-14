@@ -295,20 +295,21 @@ def is_site_share_eligible(
     rel_path: Optional[str],
     *,
     preview_kind: str,
-    access_mode: Optional[str],
+    access_mode: Optional[str] = None,
 ) -> bool:
-    """判断该分享是否允许开启「整站同目录资源」(`/site/`)。
+    """判断该分享是否允许开启「整站同目录资源」(`/site/` 或加密态 `/site-t/{token}/`)。
 
-    必须同时满足三条安全边界：
+    必须同时满足两条安全边界：
     1. 仅限 HTML 分享；
-    2. 仅限非加密（`public`）分享：加密分享的前端已回退 `/raw`，后端同步关闭 `/site/` 防止持 token 跨文件拖取；
-    3. 入口文件必须位于**非工作区根目录**的子目录中（如 `demo/index.html`）：
+    2. 入口文件必须位于**非工作区根目录**的子目录中（如 `demo/index.html`）：
        若入口直接放在工作区根目录（如 `report.html`），`dirname` 就是整个个人工作区，
-       开放 `/site/` 会把用户全部子目录内的文件暴露给匿名访客。
+       开放站点模式会把用户全部子目录内的文件暴露给访客。
+
+    注：加密（`secret`）分享在解锁后通过路径段令牌 `/site-t/{token}/` 访问同目录资源，
+    相对引用不会丢令牌，且同样受根目录、白名单、软链与冲突分享检查约束。
     """
+    _ = access_mode
     if preview_kind != "html":
-        return False
-    if str(access_mode or "").strip().lower() == "secret":
         return False
     cleaned = str(rel_path or "").replace("\\", "/").strip("/")
     if not cleaned:
@@ -1073,7 +1074,15 @@ async def publish_public_meta(
     if normalize_content_mode(getattr(row, "content_mode", None)) == "live":
         live_size = await _probe_live_size(row=row)
     meta = build_download_meta(row, live_size=live_size)
-    meta["is_owner"] = bool(viewer_user_id) and str(viewer_user_id) == str(row.owner_user_id)
+    is_owner = bool(viewer_user_id) and str(viewer_user_id) == str(row.owner_user_id)
+    meta["is_owner"] = is_owner
+    # 分享人本人免密码打开自己的加密 HTML 站点时，沙箱 iframe（无 allow-same-origin）
+    # 发子资源请求不会携带同源 Cookie；顺带为已验明身份的本人签发一枚短期 site_token 走 `/site-t/{token}/`。
+    if is_owner and str(row.access_mode or "") == "secret" and meta.get("site_preview_enabled"):
+        site_token, _ = conv_share.issue_access_token(
+            row.share_id, row.expires_at, scope="file"
+        )
+        meta["site_token"] = site_token
     return meta
 
 
@@ -1259,7 +1268,7 @@ async def resolve_site_asset(
         preview_kind=meta_preview_kind,
         access_mode=row.access_mode,
     ):
-        raise FileShareSiteError("该分享未开启整站同目录预览（仅非工作区根目录的公开 HTML 支持）")
+        raise FileShareSiteError("该分享未开启整站同目录预览（仅非工作区根目录的 HTML 支持）")
 
     # 无论入口还是子资源都校验快照指纹（利用 (ino, mtime_ns, size) 轻量缓存，避免 50 倍重复哈希，
     # 同时堵死「入口文件被改写使快照失效后，子资源通道依然可读」的逻辑漏洞）。

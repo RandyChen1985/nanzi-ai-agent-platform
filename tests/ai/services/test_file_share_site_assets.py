@@ -255,18 +255,19 @@ async def test_conflicting_share_blocks_sibling_asset():
     )
 
 
-def test_is_site_share_eligible_blocks_workspace_root_and_secret():
-    """仅非工作区根目录的公开 HTML 允许开启 `/site/` 整站资源。"""
+def test_is_site_share_eligible_blocks_workspace_root_and_non_html():
+    """仅非工作区根目录的 HTML（公开与加密均支持）允许开启整站资源。"""
     assert svc.is_site_share_eligible("demo/index.html", preview_kind="html", access_mode="public")
     assert svc.is_site_share_eligible("a/b/index.html", preview_kind="html", access_mode="public")
+    assert svc.is_site_share_eligible("demo/index.html", preview_kind="html", access_mode="secret")
     # 工作区根目录 HTML 与越界 `..` 路径必须拒绝
     assert not svc.is_site_share_eligible("index.html", preview_kind="html", access_mode="public")
+    assert not svc.is_site_share_eligible("index.html", preview_kind="html", access_mode="secret")
     assert not svc.is_site_share_eligible("./index.html", preview_kind="html", access_mode="public")
     assert not svc.is_site_share_eligible("/index.html", preview_kind="html", access_mode="public")
     assert not svc.is_site_share_eligible("../index.html", preview_kind="html", access_mode="public")
     assert not svc.is_site_share_eligible("a/../../index.html", preview_kind="html", access_mode="public")
-    # 加密分享与非 HTML 一律拒绝
-    assert not svc.is_site_share_eligible("demo/index.html", preview_kind="html", access_mode="secret")
+    # 非 HTML 一律拒绝
     assert not svc.is_site_share_eligible("demo/report.pdf", preview_kind="pdf", access_mode="public")
 
 

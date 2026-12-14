@@ -254,36 +254,15 @@ async def preview_shared_file(
     )
 
 
-@public_router.api_route(
-    "/{share_id}/site/{rel_path:path}",
-    methods=["GET", "HEAD"],
-    summary="在线预览：分享 HTML 的同目录静态资源",
-    response_class=FileResponse,
-    response_model=None,
-)
-async def preview_shared_site_asset(
+async def _serve_shared_site_asset(
+    *,
     share_id: str,
     request: Request,
-    rel_path: str = "",
-    token: Optional[str] = Query(default=None, description="解锁令牌；也可用请求头 X-Share-Token"),
-    db: AsyncSession = Depends(get_db_session),
+    rel_path: str,
+    token: Optional[str],
+    db: AsyncSession,
+    token_in_path: bool = False,
 ):
-    """把分享的 HTML 当「站点入口」渲染，同目录的 css / js / json / 图片一起可读。
-
-    为什么需要这条端点：``/raw`` 只回**单个文件**的字节，且它自己的地址没有目录层级，
-    ``./css/style.css`` 这类相对引用会被解析到 ``/{share_id}/css/style.css`` → 404，
-    访客看到的是一份裸 HTML（这正是「分享页样式全丢」的根因）。
-
-    授权与 ``/raw`` 完全同源（密码 / 有效期 / 作废 / 实时快照 / ``hide_*`` 裁剪都照旧），
-    差别只有两点：
-
-    - 路径来自**请求**，因此必须逐层收口：只允许入口文件所在目录子树、只允许白名单扩展名、
-      目录链上不许有软链（见 ``share_service.resolve_site_asset_path``）；
-    - **不计预览次数**：一次打开会产生几十个资源请求，按请求计数会把浏览量灌成假数据。
-
-    令牌走 query：``<iframe src>`` 与 iframe 内的相对引用都没法带自定义请求头。相对引用
-    会丢掉 query，所以**设了访问密码的分享不支持多文件渲染**（前端据此改用 ``/raw``）。
-    """
     is_head = request.method == "HEAD"
     try:
         abs_path, meta, asset_root = await share_service.resolve_site_asset(
@@ -327,10 +306,8 @@ async def preview_shared_site_asset(
         raise
     headers: Dict[str, str] = {
         **NOINDEX_HEADERS,
-        # 改回 ``no-cache``：这里的常态是「改完再看一眼」，强缓存会让保存后的资源继续是旧的。
-        # 注意 **不要**在注释里承诺 304：Starlette 的 ``FileResponse`` 不处理 ``If-None-Match``
-        # （条件请求只在 ``StaticFiles`` 里），实际每次都是重新传输。
-        "Cache-Control": "private, no-cache",
+        # 路径段携带短期令牌时禁止中间代理/磁盘缓存，并强制 no-referrer 避免向外部资源泄露令牌路径
+        "Cache-Control": "private, no-store" if token_in_path else "private, no-cache",
         # 分享页 iframe 同样是不透明源：模块脚本与 fetch 都以 CORS 模式发出。
         "Access-Control-Allow-Origin": "null",
         "Vary": "Origin",
@@ -338,6 +315,8 @@ async def preview_shared_site_asset(
         # 那会把编码探测的「探测不出就不声明」推翻（GBK 存盘的页面会被解错）。
         "content-type": media_type,
     }
+    if token_in_path:
+        headers["Referrer-Policy"] = "no-referrer"
     if media_type.startswith("text/html"):
         headers["Content-Security-Policy"] = share_service.HTML_SANDBOX_CSP
     elif media_type.startswith("image/svg+xml"):
@@ -351,6 +330,56 @@ async def preview_shared_site_asset(
         return Response(status_code=200, media_type=media_type, headers=headers)
     return fd_stream_response(
         fd, media_type=media_type, size=file_stat.st_size, headers=headers
+    )
+
+
+@public_router.api_route(
+    "/{share_id}/site/{rel_path:path}",
+    methods=["GET", "HEAD"],
+    summary="在线预览：分享 HTML 的同目录静态资源",
+    response_class=FileResponse,
+    response_model=None,
+)
+async def preview_shared_site_asset(
+    share_id: str,
+    request: Request,
+    rel_path: str = "",
+    token: Optional[str] = Query(default=None, description="解锁令牌；也可用请求头 X-Share-Token"),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """把分享的 HTML 当「站点入口」渲染，同目录的 css / js / json / 图片一起可读。"""
+    return await _serve_shared_site_asset(
+        share_id=share_id,
+        request=request,
+        rel_path=rel_path,
+        token=token,
+        db=db,
+        token_in_path=False,
+    )
+
+
+@public_router.api_route(
+    "/{share_id}/site-t/{path_token}/{rel_path:path}",
+    methods=["GET", "HEAD"],
+    summary="在线预览：加密分享 HTML 的同目录静态资源（路径段令牌）",
+    response_class=FileResponse,
+    response_model=None,
+)
+async def preview_shared_site_asset_with_token(
+    share_id: str,
+    path_token: str,
+    request: Request,
+    rel_path: str = "",
+    db: AsyncSession = Depends(get_db_session),
+):
+    """加密 HTML 分享的整站入口：把短期解锁令牌放进路径段，使相对引用 `./css/`、`./js/` 自动保留令牌。"""
+    return await _serve_shared_site_asset(
+        share_id=share_id,
+        request=request,
+        rel_path=rel_path,
+        token=path_token,
+        db=db,
+        token_in_path=True,
     )
 
 
