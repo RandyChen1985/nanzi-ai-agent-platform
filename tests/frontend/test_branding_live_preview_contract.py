@@ -28,8 +28,8 @@ def _read(path: Path) -> str:
 def test_system_config_branding_uses_desktop_split_layout_and_hides_preview_on_mobile():
     src = _read(SYS_CFG)
     assert "import BrandingLivePreview" in src
-    assert "lg:grid lg:grid-cols-[minmax(0,1.04fr)_minmax(0,0.96fr)]" in src
-    assert '<aside class="hidden lg:block lg:sticky lg:top-1 lg:max-h-[calc(100vh-11rem)] lg:overflow-y-auto custom-scrollbar pb-1">' in src
+    assert "w-full lg:grid lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1.04fr)_minmax(0,0.96fr)]" in src
+    assert '<aside class="hidden lg:flex lg:flex-col lg:h-full lg:min-h-0 lg:overflow-y-auto custom-scrollbar pb-1">' in src
     assert "<BrandingLivePreview" in src
     # POST /branding/icon 仅存文件不落库，不能把未保存的 icon_url 提前写进 brandingSavedSnapshot
     upload_fn = src[src.index("const uploadBrandingIconDirectly ="):]

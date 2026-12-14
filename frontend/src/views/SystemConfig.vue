@@ -6517,11 +6517,12 @@ onUnmounted(() => {
         </div>
 
       <!-- BRANDING TAB -->
-      <div v-else-if="activeTab === 'branding'" class="h-full overflow-y-auto overflow-x-hidden pb-8 custom-scrollbar">
-        <div class="max-w-7xl lg:grid lg:grid-cols-[minmax(0,1.04fr)_minmax(0,0.96fr)] lg:gap-6 lg:items-start">
-          <!-- 左栏：分组表单与吸底保存栏 -->
-          <div class="space-y-4">
-            <!-- 总开关 -->
+      <div v-else-if="activeTab === 'branding'" class="h-full overflow-y-auto overflow-x-hidden pb-6 custom-scrollbar lg:overflow-hidden lg:pb-0">
+        <div class="w-full lg:grid lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1.04fr)_minmax(0,0.96fr)] lg:gap-6">
+          <!-- 左栏：桌面端上方表单独立滚动、底部保存栏固定不穿帮；移动端自然流式滚动 -->
+          <div class="flex flex-col gap-4 lg:h-full lg:min-h-0 lg:gap-3">
+            <div class="space-y-4 lg:flex-1 lg:min-h-0 lg:overflow-y-auto lg:pr-1.5 lg:pb-2 custom-scrollbar">
+              <!-- 总开关 -->
             <div class="flex items-center justify-between gap-3 bg-white shadow-sm border border-gray-200/80 rounded-xl p-4 sm:p-5">
               <div class="min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
@@ -6764,9 +6765,10 @@ onUnmounted(() => {
                 </div>
               </section>
             </fieldset>
+            </div>
 
             <!-- 吸底保存栏 -->
-            <div class="sticky bottom-0 z-10 bg-white/95 backdrop-blur border border-gray-200/90 rounded-xl shadow-md px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div class="sticky bottom-0 z-10 lg:static shrink-0 bg-white/95 backdrop-blur border border-gray-200/90 rounded-xl shadow-md px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div class="flex items-center gap-2 text-xs sm:text-sm" :class="brandingDirtyCount > 0 ? 'text-amber-700 font-medium' : 'text-gray-500'">
                 <span
                   class="w-2 h-2 rounded-full shrink-0"
@@ -6796,8 +6798,8 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- 右栏：桌面端实时预览（移动端空间有限，自动隐藏） -->
-          <aside class="hidden lg:block lg:sticky lg:top-1 lg:max-h-[calc(100vh-11rem)] lg:overflow-y-auto custom-scrollbar pb-1">
+          <!-- 右栏：桌面端实时预览铺满右侧空间（移动端空间有限，自动隐藏） -->
+          <aside class="hidden lg:flex lg:flex-col lg:h-full lg:min-h-0 lg:overflow-y-auto custom-scrollbar pb-1">
             <BrandingLivePreview
               :config="brandingConfig"
               :active-field="brandingPreviewField"

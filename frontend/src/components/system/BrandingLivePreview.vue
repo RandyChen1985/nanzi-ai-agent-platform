@@ -178,7 +178,7 @@ const hlClass = (key: BrandingPreviewField) =>
 </script>
 
 <template>
-  <div class="bg-white border border-gray-200/90 rounded-xl shadow-sm overflow-hidden flex flex-col">
+  <div class="bg-white border border-gray-200/90 rounded-xl shadow-sm overflow-hidden flex flex-col lg:flex-1 lg:min-h-0">
     <!-- 顶部栏 -->
     <div class="px-4 py-3 border-b border-gray-100 bg-gray-50/70 flex items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
@@ -227,14 +227,14 @@ const hlClass = (key: BrandingPreviewField) =>
     </div>
 
     <!-- 预览舞台 -->
-    <div class="p-4 bg-gradient-to-b from-slate-100/90 to-slate-200/60 min-h-[380px] flex items-center justify-center">
+    <div class="p-4 sm:p-5 bg-gradient-to-b from-slate-100/90 to-slate-200/60 min-h-[380px] flex-1 flex items-center justify-center overflow-y-auto custom-scrollbar">
       <!-- 1. 登录页预览 -->
-      <div v-if="activeTab === 'login'" class="w-full">
+      <div v-if="activeTab === 'login'" class="w-full h-full flex">
         <div
-          class="rounded-xl border border-slate-200/90 bg-gradient-to-br from-blue-50 via-white to-indigo-50/80 p-4 min-h-[348px] flex flex-col items-center justify-between"
+          class="w-full rounded-xl border border-slate-200/90 bg-gradient-to-br from-blue-50 via-white to-indigo-50/80 p-5 min-h-[348px] flex-1 flex flex-col items-center justify-between"
         >
           <div class="h-1" />
-          <div class="w-full max-w-[320px] bg-white rounded-2xl border border-slate-200/80 shadow-md p-5 text-center">
+          <div class="w-full max-w-[360px] bg-white rounded-2xl border border-slate-200/80 shadow-md p-6 text-center">
             <div
               class="w-11 h-11 mx-auto mb-2.5 rounded-xl border border-gray-200 bg-white flex items-center justify-center overflow-hidden p-1"
               :class="hlClass('logo')"
@@ -370,7 +370,7 @@ const hlClass = (key: BrandingPreviewField) =>
 
       <!-- 3. 关于弹窗预览 -->
       <div v-else-if="activeTab === 'about'" class="w-full">
-        <div class="w-full max-w-[400px] mx-auto bg-white rounded-2xl border border-slate-200 shadow-md overflow-hidden">
+        <div class="w-full max-w-[460px] mx-auto bg-white rounded-2xl border border-slate-200 shadow-md overflow-hidden">
           <div class="px-5 py-4 border-b border-gray-100 flex items-center gap-3">
             <div class="w-10 h-10 rounded-xl border border-gray-200 bg-white p-1 flex items-center justify-center shrink-0 overflow-hidden">
               <img :src="displayIconUrl" alt="Logo" class="w-full h-full object-contain" @error="onIconError" />
