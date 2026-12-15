@@ -9248,6 +9248,8 @@ const confirmDeleteGroup = async () => {
       resetConversationScopedState();
       messages.value = [];
       generateNewConversation();
+      // 清空后模板切回欢迎页：容器节点复用会把旧 scrollTop 夹到新内容底部，回顶。
+      settleInitialScroll();
     }
 
     // 被删掉的会话若在置顶里，同步移除（否则置顶区会留下点开为空的条目）。
@@ -12525,6 +12527,8 @@ const handleSystemCommand = async (cmd: string): Promise<boolean> => {
       messages.value = [];
       config.enableGrounding = false;
       generateNewConversation();
+      // 与新建会话一致：欢迎页停在顶部，不要沿用旧会话被夹出来的底部滚动位置。
+      settleInitialScroll();
       postMessageToHost({
         type: "CONVERSATION_CHANGED",
         conversation_id: conversationId.value,
@@ -15215,6 +15219,8 @@ const settleScrollToBottom = (
   if (attempt >= 6 || messagesContainer.value !== el) return;
   requestAnimationFrame(() => {
     if (messagesContainer.value !== el) return;
+    // 空会话渲染的是欢迎页，没有「最新消息」可贴底；残留的补帧链不能把它拉回底部。
+    if (messages.value.length === 0) return;
     if (attempt > 0 && lastTop >= 0 && el.scrollTop < lastTop - BOTTOM_THRESHOLD_PX) return;
     const height = el.scrollHeight;
     el.scrollTop = height;
@@ -15227,6 +15233,16 @@ const settleScrollToBottom = (
 const runScrollToBottom = (force: boolean) => {
   const el = messagesContainer.value;
   if (!el) return;
+  // 空会话（欢迎页）没有「最新消息」可贴底。移动端欢迎页比一屏高，首屏贴底会把
+  // 问候语与首页入口推到屏外，只剩最下面的卡片。新建会话应停在顶部，先看到首页信息。
+  // 设置保护窗口：滚顶触发的 scroll 事件不能被当成用户滚到顶去加载更早历史。
+  if (messages.value.length === 0) {
+    autoScrollEnabled.value = true;
+    showNewMessageHint.value = false;
+    programmaticScrollUntil.value = Date.now() + PROGRAMMATIC_SCROLL_GUARD_MS;
+    el.scrollTop = 0;
+    return;
+  }
   if (force) {
     autoScrollEnabled.value = true;
     showNewMessageHint.value = false;
@@ -15357,7 +15373,14 @@ const jumpToLastMessage = () => {
 // 会话切换、历史加载、新消息到达都会改变「能不能滚」，但都不一定触发 scroll 事件。
 watch(
   () => messages.value.length,
-  () => {
+  (length, previousLength) => {
+    // 消息被清空后界面切回欢迎页：容器节点复用，旧 scrollTop 只会被夹到新内容底部——
+    // 移动端就表现为「新会话停在最下面的我的资源」。这里统一回顶，覆盖不经过
+    // initChat 的路径（空历史落地、换身份/实例清空等）；非空历史随后仍由
+    // settleInitialScroll 强制贴底。
+    if (length === 0 && previousLength > 0) {
+      settleInitialScroll();
+    }
     void nextTick(() => syncScrollAnchorState());
   },
 );
