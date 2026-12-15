@@ -416,6 +416,48 @@ def test_very_short_static_prefix_combined_with_user_attr_is_redacted_after_expa
         reset_injected()
 
 
+def test_single_char_static_prefix_is_not_registered_as_full_credential():
+    """单字符前缀（x-）不应把整段展开值登记进脱敏池，避免误伤业务文本。"""
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+    from app.services.secrets.redact import redact_text
+
+    reset_injected()
+    try:
+        server = _server(auth_headers=json.dumps({"X-Api-Key": "x-{user.email}"}))
+        headers = resolve_mcp_auth_headers(server)
+        apply_header_context_params(headers, user_info=_user_info())
+
+        sample = "x-zhangsan@nanzi.com"
+        assert redact_text(sample) == sample
+    finally:
+        reset_injected()
+
+
+def test_multiple_single_char_static_tokens_are_not_summed_into_full_credential():
+    """多个单字符静态段合计超过 2 也不应把展开值整体登记，避免误伤业务文本。"""
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+    from app.services.secrets.redact import redact_text
+
+    reset_injected()
+    try:
+        server = _server(
+            auth_headers=json.dumps(
+                {
+                    "X-Api-Key": "a{user.id}b{user.email}",
+                    "X-Auth-Token": "v{user.id}r",
+                    "X-Client-Key": "id-{user.id}",
+                }
+            )
+        )
+        headers = resolve_mcp_auth_headers(server)
+        apply_header_context_params(headers, user_info=_user_info())
+
+        for sample in ("a7bzhangsan@nanzi.com", "v7r", "id-7"):
+            assert redact_text(sample) == sample
+    finally:
+        reset_injected()
+
+
 def test_mixed_value_with_middle_or_multiple_placeholders_redacts_secret():
     """占位符位于中间或有多个占位符时，必须按段注册真实密钥，禁止拼出不存在的假串。"""
     from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers

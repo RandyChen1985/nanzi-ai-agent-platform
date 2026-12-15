@@ -75,7 +75,6 @@ export function useVoiceRecorder(options: {
 
   let mediaStream: MediaStream | null = null;
   let mediaRecorder: MediaRecorder | null = null;
-  let audioChunks: Blob[] = [];
   let activeMimeType = "audio/webm";
   let activeFileExt = "webm";
   let timerHandle: ReturnType<typeof setInterval> | null = null;
@@ -91,9 +90,21 @@ export function useVoiceRecorder(options: {
    * 旧请求随后返回时不得再改当前会话的录音状态或回填文本。
    */
   let voiceSessionToken = 0;
+  let serverVoiceError = "";
 
   const clearError = () => {
     voiceError.value = "";
+  };
+
+  const stopMediaStream = (stream: MediaStream | null) => {
+    if (!stream) return;
+    for (const track of stream.getTracks()) {
+      try {
+        track.stop();
+      } catch {
+        // 忽略停止异常
+      }
+    }
   };
 
   const cleanupMediaResources = () => {
@@ -115,13 +126,7 @@ export function useVoiceRecorder(options: {
       analyserNode = null;
     }
     if (mediaStream) {
-      for (const track of mediaStream.getTracks()) {
-        try {
-          track.stop();
-        } catch {
-          // 忽略停止异常
-        }
-      }
+      stopMediaStream(mediaStream);
       mediaStream = null;
     }
     mediaRecorder = null;
@@ -137,6 +142,19 @@ export function useVoiceRecorder(options: {
       const res = await axios.get("/api/v1/audio/status");
       voiceEnabled.value = Boolean(res.data?.enabled);
       voiceModelName.value = res.data?.model_name ? String(res.data.model_name) : null;
+      const serverReason = res.data?.reason ? String(res.data.reason) : "";
+      if (!voiceEnabled.value && serverReason) {
+        // 服务端原因变化时覆盖旧原因；用户手动写了别的错误时不抢提示。
+        if (!voiceError.value || voiceError.value === serverVoiceError) {
+          voiceError.value = serverReason;
+        }
+        serverVoiceError = serverReason;
+      } else {
+        if (serverVoiceError && voiceError.value === serverVoiceError) {
+          voiceError.value = "";
+        }
+        serverVoiceError = "";
+      }
     } catch {
       voiceEnabled.value = false;
       voiceModelName.value = null;
@@ -274,20 +292,26 @@ export function useVoiceRecorder(options: {
     const sessionToken = ++voiceSessionToken;
 
     isRequestingPermission = true;
+    let pendingStream: MediaStream | null = null;
     try {
-      mediaStream = await navigator.mediaDevices.getUserMedia({
+      pendingStream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
         },
       });
-      // 若等待麦克风授权期间组件已卸载，立即释放音轨，防止后台占用麦克风
-      if (isDisposed) {
-        cleanupMediaResources();
+      // 等待授权期间可能已卸载、切会话或换身份：本次启动作废，立即释放音轨
+      if (!isCurrentVoiceSession(sessionToken)) {
+        stopMediaStream(pendingStream);
         return;
       }
+      mediaStream = pendingStream;
     } catch (err: unknown) {
+      if (!isCurrentVoiceSession(sessionToken)) {
+        stopMediaStream(pendingStream);
+        return;
+      }
       const errName = (err as { name?: string })?.name || "";
       if (errName === "NotAllowedError" || errName === "PermissionDeniedError") {
         voiceError.value = "未获得麦克风权限：请在浏览器地址栏左侧允许访问麦克风后重试。";
@@ -299,14 +323,15 @@ export function useVoiceRecorder(options: {
       cleanupMediaResources();
       return;
     } finally {
-      isRequestingPermission = false;
+      // 只有当前授权请求才能清占位：旧请求不能把新请求的占位清掉。
+      if (sessionToken === voiceSessionToken) isRequestingPermission = false;
     }
 
     const picked = pickSupportedMimeType();
     activeMimeType = picked.mimeType || "audio/webm";
     activeFileExt = picked.ext || "webm";
-    audioChunks = [];
     discardOnStop = false;
+    const sessionChunks: Blob[] = [];
 
     try {
       mediaRecorder = picked.mimeType
@@ -322,19 +347,22 @@ export function useVoiceRecorder(options: {
       }
     }
 
-    mediaRecorder.ondataavailable = (event: BlobEvent) => {
+    const recorder = mediaRecorder as MediaRecorder;
+
+    recorder.ondataavailable = (event: BlobEvent) => {
       if (event.data && event.data.size > 0) {
-        audioChunks.push(event.data);
+        sessionChunks.push(event.data);
       }
     };
 
-    mediaRecorder.onstop = () => {
+    recorder.onstop = () => {
+      // 旧录制的 stop 事件可能晚于新会话到达：不得清理新录制的音轨或改新状态。
+      if (!isCurrentVoiceSession(sessionToken)) return;
       const shouldDiscard = discardOnStop || isDisposed;
-      const chunks = audioChunks;
-      const rawMime = mediaRecorder?.mimeType || activeMimeType || "audio/webm";
+      const chunks = sessionChunks;
+      const rawMime = recorder.mimeType || activeMimeType || "audio/webm";
       const cleanMime = (rawMime.split(";")[0] ?? "").trim() || "audio/webm";
       activeFileExt = resolveExtFromMime(cleanMime, activeFileExt);
-      audioChunks = [];
       cleanupMediaResources();
 
       if (shouldDiscard) {
@@ -370,6 +398,8 @@ export function useVoiceRecorder(options: {
           clearInterval(timerHandle);
           timerHandle = null;
         }
+        // 已取消的录音不要弹“正在自动转写”，其中 onstop 会按取消丢弃。
+        if (discardOnStop) return;
         options.onNotice?.("已达单次最长录制时长，正在自动转写…", "info");
         finishRecording();
       }
@@ -378,13 +408,18 @@ export function useVoiceRecorder(options: {
 
   const finishRecording = () => {
     if (voiceStatus.value !== "recording" || !mediaRecorder) return;
-    discardOnStop = false;
     if (mediaRecorder.state !== "inactive") {
       mediaRecorder.stop();
     }
   };
 
   const cancelRecording = () => {
+    if (isRequestingPermission) {
+      // 麦克风授权还没返回：推进代次，让 getUserMedia 返回后放弃本次启动。
+      voiceSessionToken += 1;
+      isRequestingPermission = false;
+      return;
+    }
     if (voiceStatus.value === "recording") {
       discardOnStop = true;
       if (mediaRecorder && mediaRecorder.state !== "inactive") {

@@ -170,6 +170,8 @@ _CREDENTIAL_EDGE_SEPARATORS = ":-_/|,;="
 _AUTH_SCHEME_WORDS = frozenset(
     {"bearer", "basic", "token", "digest", "apikey", "api-key"}
 )
+# 常见、但长度只有 2 的凭据前缀；其它 2 字符词（如 id- / no-）不按密钥前缀处理。
+_SHORT_CREDENTIAL_PREFIXES = frozenset({"sk", "pk", "rk", "ak", "tk"})
 
 
 def _literal_segments_of_header(text: str) -> list[str]:
@@ -195,8 +197,8 @@ def _has_static_secret_material(text: str) -> bool:
 
     仅含空白、分隔符（``{user.dept_code}-{user.user_name}``）或纯认证方案词
     （``Bearer {user.email}``）的值不含静态密钥，不应把展开后的用户属性送进脱敏池；
-    只要还有其它静态字符（哪怕只是 ``sk-`` 这种短前缀），展开后的完整值就应登记，
-    否则真实凭据 ``sk-{user.email}`` 会漏脱敏。
+    至少有一个静态 token 长度达到 3，或命中常见短凭据前缀（如 ``sk-``）时才登记完整展开值；
+    多个单字符静态段不累计（``x-{user.id}`` / ``a b {user.email}``），避免把正常业务文本整段打成星号。
     """
     meaningful: list[str] = []
     for seg in _literal_segments_of_header(text):
@@ -207,7 +209,10 @@ def _has_static_secret_material(text: str) -> bool:
             if cleaned.casefold() in _AUTH_SCHEME_WORDS:
                 continue
             meaningful.append(cleaned)
-    return bool(meaningful)
+    return any(
+        len(item) >= 3 or item.casefold() in _SHORT_CREDENTIAL_PREFIXES
+        for item in meaningful
+    )
 
 
 def _register_expanded_mixed_credential(template_text: str, rendered_text: str) -> None:

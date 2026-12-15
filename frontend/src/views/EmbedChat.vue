@@ -5723,6 +5723,18 @@ const onModeChange = (mode: string) => {
     }
 };
 const conversationId = ref("");
+// 初始化阶段从空会话接回已有会话不是用户切换，不能顺手取消正在进行的语音。
+let conversationInitInFlight = 0;
+let conversationInitCompleted = false;
+/**
+ * 会话 ID 变化（宿主 INIT_CONFIG 采用、实例切换、历史点击、新建会话等）统一先取消语音。
+ * 不能只依赖 resetConversationScopedState 是否被调用，否则宿主驱动切会话会漏掉旧语音。
+ */
+const cancelVoiceOnConversationSwitch = () => {
+  if (conversationInitInFlight > 0) return;
+  chatInputRef.value?.cancelVoiceRecording?.();
+};
+watch(conversationId, cancelVoiceOnConversationSwitch, { flush: "sync" });
 /**
  * 组件是否已卸载：延迟发送（如子智能体的续聊指令轮询）必须据此收手。
  *
@@ -11065,6 +11077,8 @@ const applyInitConfigPayload = (data: Record<string, any>) => {
   const instanceChanged = Boolean(incomingInstanceId) && incomingInstanceId !== config.instanceId;
   if (incomingInstanceId) config.instanceId = incomingInstanceId;
   if (instanceChanged) {
+    // 实例切换即使 conversationId 原本为空也必须取消语音，不能只依赖会话变化监听。
+    chatInputRef.value?.cancelVoiceRecording?.();
     requestedConversationId = "";
     conversationId.value = "";
     messages.value = [];
@@ -11898,6 +11912,8 @@ const validateToken = async (options?: { strict?: boolean }): Promise<boolean> =
   return false;
 };
 const initChat = async (options?: { skipAuth?: boolean }) => {
+  const isInitialInit = !conversationInitCompleted;
+  if (isInitialInit) conversationInitInFlight += 1;
   const initGeneration = conversationInitializationGeneration;
   // 骨架要一直撑到「会话确定 + 首屏历史 + 流式快照」全部落地，否则中间会闪欢迎页。
   const skeletonToken = beginThreadSkeleton();
@@ -12129,6 +12145,11 @@ const initChat = async (options?: { skipAuth?: boolean }) => {
   } catch (e) {
     console.error("Init chat failed", e);
     abortThreadSkeleton();
+  } finally {
+    if (isInitialInit) {
+      conversationInitInFlight -= 1;
+      if (conversationInitInFlight === 0) conversationInitCompleted = true;
+    }
   }
 };
 // History State

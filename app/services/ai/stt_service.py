@@ -132,6 +132,9 @@ async def resolve_default_stt_model(
         )
         models = (await db.execute(stmt)).scalars().all()
         for model in models:
+            if str(model.model_id or "") == configured_name:
+                return model
+        for model in models:
             if str(model.name or "") == configured_name:
                 return model
         return models[0] if models else None
@@ -161,7 +164,8 @@ async def is_voice_input_enabled(
     session: Optional[AsyncSession] = None,
 ) -> bool:
     """系统是否已配置并启用有效的默认语音识别模型。"""
-    return (await resolve_default_stt_model(session=session)) is not None
+    model = await resolve_default_stt_model(session=session)
+    return model is not None and stt_model_config_issue(model) is None
 
 
 def build_silent_wav_bytes(
@@ -210,7 +214,12 @@ def build_stt_request_url(
             f"语音模型缺少 API Base URL（供应商 {provider or '未指定'} 无默认地址），"
             "请联系管理员在模型管理中补齐"
         )
-    parsed = urlsplit(base_url)
+    try:
+        parsed = urlsplit(base_url)
+    except ValueError as exc:
+        raise STTMisconfiguredError(
+            "语音模型的 API Base URL 不是有效的 HTTP/HTTPS 地址，请联系管理员修正"
+        ) from exc
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise STTMisconfiguredError(
             "语音模型的 API Base URL 不是有效的 HTTP/HTTPS 地址，请联系管理员修正"

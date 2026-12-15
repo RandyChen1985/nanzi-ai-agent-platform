@@ -38,6 +38,10 @@ def test_voice_recorder_composable_guards_and_endpoints_contract():
 
     assert '"/api/v1/audio/status"' in source
     assert '"/api/v1/audio/transcribe"' in source
+    # /audio/status 返回的 reason 要显示给用户，不能静默隐藏麦克风
+    assert "res.data?.reason" in source
+    # 服务端原因变化/恢复后要能清理旧提示
+    assert "serverVoiceError" in source
     # 防双击并发授权泄漏、卸载释放音轨、兜底 MediaRecorder 异常清理
     assert "isRequestingPermission" in source
     assert "isDisposed" in source
@@ -49,6 +53,9 @@ def test_voice_recorder_composable_guards_and_endpoints_contract():
     # 达最大时长时先清计时器再结束，防重复弹窗
     assert "recordingSeconds.value >= MAX_VOICE_RECORDING_SECONDS" in source
     assert "clearInterval(timerHandle)" in source
+    timer_start = source.index("timerHandle = setInterval(")
+    timer_end = source.index("const finishRecording", timer_start)
+    assert "if (discardOnStop) return;" in source[timer_start:timer_end]
 
 
 def test_voice_recorder_transcodes_webm_to_wav_before_upload():
@@ -97,10 +104,27 @@ def test_voice_cancel_invalidates_stale_upload_and_cancels_on_session_switch():
     assert "voiceSessionToken" in recorder
     assert "isCurrentVoiceSession(sessionToken)" in recorder
     assert "voiceSessionToken += 1" in recorder
+    # 授权弹窗期间也必须能取消：取消推进代次，授权返回后旧代次直接清理退出
+    assert "if (isRequestingPermission) {" in recorder
+    assert "const stopMediaStream" in recorder
+    assert "if (sessionToken === voiceSessionToken) isRequestingPermission = false;" in recorder
+    assert "const sessionChunks: Blob[] = [];" in recorder
+    assert "if (!isCurrentVoiceSession(sessionToken)) return;" in recorder
     # 取消转写必须推进代次并中止请求
     assert "abortController?.abort();" in recorder
+    # finishRecording 不能把已经取消过的录制重新标记为可上传
+    finish_start = recorder.index("const finishRecording = () => {")
+    finish_end = recorder.index("const cancelRecording", finish_start)
+    assert "discardOnStop = false" not in recorder[finish_start:finish_end]
 
     # ChatInput 必须向宿暴露取消方法，宿在切会话/换身份时调用
     assert "cancelVoiceRecording," in chat_input
     assert "chatInputRef.value?.cancelVoiceRecording?.()" in embed_chat
     assert "chatInputRef.value?.cancelVoiceRecording?.()" in agent_debug
+    # 宿主驱动切会话（INIT_CONFIG / 实例切换 / 历史点击）也要统一取消语音
+    assert "const cancelVoiceOnConversationSwitch = () => {" in embed_chat
+    assert "watch(conversationId, cancelVoiceOnConversationSwitch" in embed_chat
+    # 初始化回填/恢复会话不应被当成用户切会话而取消正在录制的语音
+    assert "let conversationInitInFlight = 0;" in embed_chat
+    assert "if (conversationInitInFlight > 0) return;" in embed_chat
+    assert "conversationInitCompleted = true" in embed_chat

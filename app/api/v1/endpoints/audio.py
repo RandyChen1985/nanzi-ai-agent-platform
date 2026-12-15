@@ -11,9 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import require_api_key
 from app.core.orm import get_db_session
 from app.core.rate_limit import hit_rate_limit
+from app.services.config_service import ConfigService
 from app.services.ai.stt_service import (
     ALLOWED_AUDIO_EXTENSIONS,
     MAX_STT_AUDIO_BYTES,
+    STT_CONFIG_KEY,
     STTError,
     resolve_default_stt_model,
     stt_model_config_issue,
@@ -62,6 +64,13 @@ async def get_audio_stt_status(
     """返回当前平台是否已启用默认语音转文字模型（供聊天输入框控制麦克风显隐）。"""
     resolved = await resolve_default_stt_model(session=db)
     if resolved is None:
+        configured_name = str(await ConfigService.get(STT_CONFIG_KEY, "") or "").strip()
+        if configured_name:
+            return {
+                "enabled": False,
+                "model_name": None,
+                "reason": "默认语音模型未找到或已停用，请检查模型管理配置",
+            }
         return {"enabled": False, "model_name": None}
     issue = stt_model_config_issue(resolved)
     if issue:
@@ -92,13 +101,6 @@ async def transcribe_audio(
             detail="语音转文字请求过于频繁，请稍后再试",
         )
 
-    resolved = await resolve_default_stt_model(session=db)
-    if resolved is None:
-        raise HTTPException(
-            status_code=400,
-            detail="系统尚未配置或未启用默认语音模型，请联系管理员在系统设置中配置",
-        )
-
     filename = (file.filename or "recording.webm").strip() or "recording.webm"
     content_type = (file.content_type or "audio/webm").strip() or "audio/webm"
     if not _is_supported_audio_upload(filename, content_type):
@@ -116,6 +118,17 @@ async def transcribe_audio(
             status_code=413,
             detail="音频文件超过 25MB 上限，请缩短录制时长",
         )
+
+    # 先校验客户端输入，再校验模型配置：明显的非法上传不应被配置错误掩盖。
+    resolved = await resolve_default_stt_model(session=db)
+    if resolved is None:
+        raise HTTPException(
+            status_code=400,
+            detail="系统尚未配置或未启用默认语音模型，请联系管理员在系统设置中配置",
+        )
+    issue = stt_model_config_issue(resolved)
+    if issue:
+        raise HTTPException(status_code=502, detail=issue)
 
     try:
         result = await transcribe_audio_bytes(

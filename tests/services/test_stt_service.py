@@ -124,6 +124,14 @@ def test_build_stt_request_url_reports_misconfiguration_as_server_error():
     assert exc_info.value.status_code == 502
     assert "Azure" in str(exc_info.value)
 
+    # 畸形 IPv6 等地址会让 urlsplit 抛裸 ValueError；必须同样归为配置错误
+    with pytest.raises(STTMisconfiguredError) as exc_info:
+        build_stt_request_url(
+            provider="other", model_id="whisper-1", api_base_url="http://[::1"
+        )
+    assert exc_info.value.status_code == 502
+    assert "HTTP/HTTPS" in str(exc_info.value)
+
     # 仍是 ValueError 子类，模型测活链路的中文透出不受影响
     assert issubclass(STTMisconfiguredError, ValueError)
 
@@ -460,8 +468,24 @@ def test_stt_model_config_issue_detects_missing_key_and_keeps_ollama_usable():
     assert stt_model_config_issue(local) is None
 
 
+def test_stt_model_config_issue_reports_malformed_url_as_issue():
+    from app.services.ai.stt_service import stt_model_config_issue
+
+    model = ResolvedSTTModel(
+        id="m",
+        name="Broken",
+        model_id="whisper-1",
+        provider="other",
+        api_base_url="http://[::1",
+        api_key="sk-test",
+    )
+    issue = stt_model_config_issue(model)
+    assert issue is not None
+    assert "HTTP/HTTPS" in issue
+
+
 @pytest.mark.asyncio
-async def test_resolve_default_stt_model_prefers_exact_name_over_model_id_match():
+async def test_resolve_default_stt_model_prefers_exact_model_id_over_name_match():
     from app.services.ai.stt_service import resolve_default_stt_model
     from app.services.config_service import ConfigService
 
@@ -483,17 +507,17 @@ async def test_resolve_default_stt_model_prefers_exact_name_over_model_id_match(
             return _Result(
                 [
                     SimpleNamespace(
-                        id="m-other",
-                        name="Other",
-                        model_id="configured",
+                        id="m-name",
+                        name="configured",
+                        model_id="wheel",
                         provider="other",
                         api_base_url=None,
                         api_key=None,
                     ),
                     SimpleNamespace(
-                        id="m-exact",
-                        name="configured",
-                        model_id="wheel",
+                        id="m-id",
+                        name="Display",
+                        model_id="configured",
                         provider="other",
                         api_base_url=None,
                         api_key=None,
@@ -505,7 +529,7 @@ async def test_resolve_default_stt_model_prefers_exact_name_over_model_id_match(
         resolved = await resolve_default_stt_model(session=_Session())
 
     assert resolved is not None
-    assert resolved.name == "configured"
+    assert resolved.id == "m-id"
 
 
 @pytest.mark.asyncio
@@ -525,6 +549,7 @@ async def test_audio_status_and_transcribe_endpoints():
         with (
             patch("app.api.v1.endpoints.audio.hit_rate_limit", new=AsyncMock(return_value=False)),
             patch("app.api.v1.endpoints.audio.resolve_default_stt_model", new=AsyncMock(return_value=None)),
+            patch("app.api.v1.endpoints.audio.ConfigService.get", new=AsyncMock(return_value="")),
         ):
             resp_off = await client.get("/api/v1/audio/status")
             assert resp_off.status_code == 200
@@ -658,3 +683,82 @@ async def test_audio_status_reports_unavailable_model_config():
     data = response.json()
     assert data["enabled"] is False
     assert "API Key" in data["reason"]
+
+
+@pytest.mark.asyncio
+async def test_audio_status_reports_reason_when_configured_model_missing():
+    app = _build_audio_test_app()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        with (
+            patch(
+                "app.api.v1.endpoints.audio.resolve_default_stt_model",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "app.api.v1.endpoints.audio.ConfigService.get",
+                new=AsyncMock(return_value="deleted-model"),
+            ),
+        ):
+            response = await client.get("/api/v1/audio/status")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["enabled"] is False
+    assert "未找到或已停用" in data["reason"]
+
+
+@pytest.mark.asyncio
+async def test_audio_transcribe_rejects_unavailable_model_config():
+    app = _build_audio_test_app()
+    resolved = ResolvedSTTModel(
+        id="m-stt",
+        name="Whisper",
+        model_id="whisper-1",
+        provider="openai",
+        api_base_url="https://api.openai.com/v1",
+        api_key=None,
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        with (
+            patch("app.api.v1.endpoints.audio.hit_rate_limit", new=AsyncMock(return_value=False)),
+            patch(
+                "app.api.v1.endpoints.audio.resolve_default_stt_model",
+                new=AsyncMock(return_value=resolved),
+            ),
+        ):
+            response = await client.post(
+                "/api/v1/audio/transcribe",
+                files={"file": ("voice.webm", b"fake-audio-data", "audio/webm")},
+            )
+    assert response.status_code == 502
+    assert "API Key" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_audio_transcribe_validates_file_before_model_config_issue():
+    """配置错误不应掩盖明显的客户端非法上传。"""
+    app = _build_audio_test_app()
+    resolved = ResolvedSTTModel(
+        id="m-stt",
+        name="Whisper",
+        model_id="whisper-1",
+        provider="openai",
+        api_base_url="https://api.openai.com/v1",
+        api_key=None,
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        with (
+            patch("app.api.v1.endpoints.audio.hit_rate_limit", new=AsyncMock(return_value=False)),
+            patch(
+                "app.api.v1.endpoints.audio.resolve_default_stt_model",
+                new=AsyncMock(return_value=resolved),
+            ),
+        ):
+            response = await client.post(
+                "/api/v1/audio/transcribe",
+                files={"file": ("evil.exe", b"mz...", "application/octet-stream")},
+            )
+    assert response.status_code == 400
+    assert "不支持的音频格式" in response.json()["detail"]

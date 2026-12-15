@@ -105,13 +105,23 @@ def _serialize_reasoning_efforts(value: list[str]) -> str:
     )
 
 
-def _key_source_detail(key_source: str, model_type: str = "llm") -> str:
+_API_KEY_OPTIONAL_PROVIDERS = frozenset({"ollama", "other"})
+
+
+def _key_source_detail(key_source: str, model_type: str = "llm", provider: str = "") -> str:
     """说明这次测试用的是哪把 Key，避免「留空却报 401」时用户不知道用了默认密钥。"""
+
+    if key_source == "system_default":
+        provider_key = str(provider or "").strip().lower()
+        if provider_key in _API_KEY_OPTIONAL_PROVIDERS:
+            if model_type in {"embedding", "stt"}:
+                return "API Key 未配置（该供应商通常可留空，本次测试将不带鉴权头）"
+            return "API Key 未配置（该供应商通常可留空；若配置了系统默认密钥，本次测试会回退使用，否则会失败）"
 
     # STT / Embedding 测试在 api_key 为空时直接不带鉴权头，不会读取 llm_api_key；
     # 这里不能沿用 LLM 的「将使用系统默认密钥」文案。
     if key_source == "system_default" and model_type in {"embedding", "stt"}:
-        return "API Key 未配置；该模型类型不会回退到系统默认密钥，请填写该供应商的密钥"
+        return "API Key 未配置；该模型类型的测试连接不会回退到系统默认密钥，请填写该供应商的密钥"
     return {
         "form": "API Key 来自本次表单",
         "saved": "API Key 来自已保存配置",
@@ -623,7 +633,7 @@ async def _test_model_connection(
         "读取配置",
         detail=(
             f"provider={provider or '默认'}，model={model_id}，"
-            f"{_key_source_detail(key_source, model_type) if key_source else ('API Key 已配置' if api_key else 'API Key 未配置')}"
+            f"{_key_source_detail(key_source, model_type, provider or '') if key_source else ('API Key 已配置' if api_key else 'API Key 未配置')}"
         ),
     )
     logger.info(

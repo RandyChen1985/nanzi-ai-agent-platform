@@ -100,7 +100,14 @@ def test_testing_without_a_key_says_which_key_will_be_used():
 def test_missing_key_messages_are_model_type_aware():
     source = _registry_source()
 
-    assert "const modelTypeUsesSystemDefaultKey = computed(() =>" in source
-    assert "该模型类型不会回退到系统默认密钥" in source
+    assert "const modelTypeRuntimeUsesSystemDefaultKey = computed(() =>" in source
+    assert "const modelTypeTestUsesSystemDefaultKey = computed(() =>" in source
+    # Embedding 运行时回退与 STT 不回退要分开，不能两者共用一句文案
+    assert "Embedding 运行时会回退到全局 Embedding / LLM 密钥" in source
     assert "创建成功，但没有填写 API Key：该模型类型不会回退到系统默认密钥" in source
-    assert "未填写 API Key：该模型类型不会回退到系统默认密钥" in source
+    assert "本次测试不会使用系统默认密钥" in source
+    # ollama / other 无鉴权网关的提示不能还要求补 Key
+    assert "该供应商可留空（本地/无鉴权网关可不用填写）" in source
+    assert "该供应商通常可留空" in source
+    # 可选供应商上 LLM 测试仍可能走系统默认密钥，提示不能一律说“不带鉴权头”
+    assert "若配置了系统默认密钥，本次测试会回退使用" in source

@@ -607,3 +607,15 @@ def test_merge_injected_snapshot_preserves_full_mask():
         assert "1234" not in masked
     finally:
         reset_injected()
+
+
+def test_workspace_redaction_call_sites_restore_full_mask():
+    """流式/非流式两个调用点都必须把 full_mask 快照传回去，删掉参数测试也应失败。"""
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parents[2]
+        / "app/services/ai/runtime/agentscope/workspace.py"
+    ).read_text(encoding="utf-8")
+    assert source.count("injected_full_mask_values()") >= 2
+    assert source.count("merge_injected(before, full_mask_values=before_full_mask)") >= 2

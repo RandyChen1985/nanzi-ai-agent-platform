@@ -896,3 +896,21 @@ def test_key_source_detail_does_not_promise_fallback_for_non_llm_types(model_typ
     detail = _key_source_detail("system_default", model_type)
     assert "不会回退到系统默认密钥" in detail
     assert "请填写该供应商的密钥" in detail
+
+
+@pytest.mark.parametrize("provider", ["ollama", "other"])
+def test_key_source_detail_accepts_key_optional_provider(provider):
+    from app.api.portal.endpoints.models import _key_source_detail
+
+    detail = _key_source_detail("system_default", "stt", provider)
+    assert "可留空" in detail
+    assert "请填写该供应商的密钥" not in detail
+
+
+@pytest.mark.parametrize("model_type", ["llm", "multimodal"])
+def test_key_source_detail_optional_provider_llm_mentions_fallback(model_type):
+    from app.api.portal.endpoints.models import _key_source_detail
+
+    detail = _key_source_detail("system_default", model_type, "ollama")
+    assert "可留空" in detail
+    assert "回退使用" in detail

@@ -433,22 +433,40 @@ const apiKeyMissing = computed(() => (
     !String(modelForm.value.api_key || '').trim() && !canReuseSavedApiKey.value
 ))
 
-// 只有 LLM / 多模态会走 llm_api_key 的系统默认密钥回退；
-// STT 与 Embedding 在 api_key 为空时直接不带鉴权头，提示不能沿用旧文案。
-const modelTypeUsesSystemDefaultKey = computed(() => {
+const providerRequiresApiKey = computed(() => {
+    const provider = String(modelForm.value.provider || '')
+    return Boolean(provider) && !API_KEY_OPTIONAL_PROVIDERS.has(provider)
+})
+
+// 运行时：LLM / 多模态回退 llm_api_key，Embedding 回退全局 Embedding/LLM Key，STT 不回退。
+const modelTypeRuntimeUsesSystemDefaultKey = computed(() => {
+    const type = String(modelForm.value.type || 'llm')
+    return type !== 'stt'
+})
+
+// 测试连接：只有 LLM / 多模态会回退；Embedding 与 STT 的测试链路都不回退。
+const modelTypeTestUsesSystemDefaultKey = computed(() => {
     const type = String(modelForm.value.type || 'llm')
     return type !== 'embedding' && type !== 'stt'
 })
 
-const missingApiKeyHint = computed(() => (
-    modelTypeUsesSystemDefaultKey.value
-        ? '尚未填写密钥。留空保存后，调用会退回系统默认密钥，通常与当前供应商不匹配。'
-        : '尚未填写密钥。该模型类型不会回退到系统默认密钥，请填写该供应商的密钥。'
-))
-
-const providerRequiresApiKey = computed(() => {
-    const provider = String(modelForm.value.provider || '')
-    return Boolean(provider) && !API_KEY_OPTIONAL_PROVIDERS.has(provider)
+const missingApiKeyHint = computed(() => {
+    if (!providerRequiresApiKey.value) {
+        if (modelTypeRuntimeUsesSystemDefaultKey.value) {
+            const type = String(modelForm.value.type || 'llm')
+            return type === 'embedding'
+                ? '尚未填写密钥。该供应商通常可留空；但 Embedding 运行时仍依赖全局 Embedding / LLM 密钥，缺失时会调用失败。'
+                : '尚未填写密钥。该供应商通常可留空；但 LLM 调用仍依赖系统默认密钥，缺失时将无法创建模型实例。'
+        }
+        return '尚未填写密钥。该供应商可留空（本地/无鉴权网关可不用填写）。'
+    }
+    if (modelTypeRuntimeUsesSystemDefaultKey.value) {
+        const type = String(modelForm.value.type || 'llm')
+        return type === 'embedding'
+            ? '尚未填写密钥。留空保存后，Embedding 运行时会回退到全局 Embedding / LLM 密钥，可能与该供应商不匹配。'
+            : '尚未填写密钥。留空保存后，调用会退回系统默认密钥，通常与当前供应商不匹配。'
+    }
+    return '尚未填写密钥。该模型类型不会回退到系统默认密钥，请填写该供应商的密钥。'
 })
 
 const apiKeyHighlighted = computed(() => (
@@ -717,9 +735,13 @@ const testCurrentModel = async () => {
     // 否则 401 会被当成「Key 填错了」。
     if (apiKeyMissing.value) {
         showToast(
-            modelTypeUsesSystemDefaultKey.value
-                ? '未填写 API Key：本次测试会退回系统默认密钥，通常与当前供应商不匹配'
-                : '未填写 API Key：该模型类型不会回退到系统默认密钥，请填写后再测试',
+            !providerRequiresApiKey.value
+                ? modelTypeTestUsesSystemDefaultKey.value
+                    ? '未填写 API Key：该供应商通常可留空；若配置了系统默认密钥，本次测试会回退使用，否则会失败'
+                    : '未填写 API Key：该供应商通常可留空，本次测试将不带鉴权头'
+                : modelTypeTestUsesSystemDefaultKey.value
+                    ? '未填写 API Key：本次测试会退回系统默认密钥，通常与当前供应商不匹配'
+                    : '未填写 API Key：本次测试不会使用系统默认密钥，请填写后再测试',
             'warning',
         )
     }
@@ -878,10 +900,17 @@ const saveModel = async () => {
         } else {
             await modelApi.create(payload as AIModelCreate)
             if (apiKeyMissing.value) {
+                const modelType = String(modelForm.value.type || 'llm')
                 showToast(
-                    modelTypeUsesSystemDefaultKey.value
-                        ? '创建成功，但没有填写 API Key：调用时会退回系统默认密钥，可能与该供应商不匹配'
-                        : '创建成功，但没有填写 API Key：该模型类型不会回退到系统默认密钥，调用时可能失败',
+                    !providerRequiresApiKey.value
+                        ? modelTypeRuntimeUsesSystemDefaultKey.value
+                            ? '创建成功，但没有填写 API Key：该供应商通常可留空；若配置了系统默认密钥，调用会回退使用，否则会失败'
+                            : '创建成功，但没有填写 API Key：该供应商通常可留空，本地/无鉴权网关不受影响'
+                        : modelTypeRuntimeUsesSystemDefaultKey.value
+                            ? modelType === 'embedding'
+                                ? '创建成功，但没有填写 API Key：Embedding 运行时会回退到全局 Embedding / LLM 密钥，可能与该供应商不匹配'
+                                : '创建成功，但没有填写 API Key：调用时会退回系统默认密钥，可能与该供应商不匹配'
+                            : '创建成功，但没有填写 API Key：该模型类型不会回退到系统默认密钥，调用时可能失败',
                     'warning',
                 )
             } else {
