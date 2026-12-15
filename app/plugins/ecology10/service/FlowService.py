@@ -159,7 +159,13 @@ class FlowService:
         *,
         transport: httpx.BaseTransport | None = None,
     ) -> FlowListResultVo:
-        """已办列表（含未归档）。Java ``FlowService.getHandledWorkflowRequestListV1`` 同构。"""
+        """已办列表（含未归档）。Java ``FlowService.getHandledWorkflowRequestListV1`` 同构。
+
+        按 ``pageNo`` / ``pageSize`` 拉这一页单据明细（``requestid``、标题、
+        ``flowStatus`` 等），用于列表展示与翻页。与
+        ``getHandledWorkflowRequestCountV1`` 同口径；只关心第一页、不要总数时
+        可只调本方法。
+        """
         hdrs = _hdrs(headers)
         host = HostUtil.beforeRequestCheckHeaders(host, hdrs, "application/json")
         body = {
@@ -187,7 +193,12 @@ class FlowService:
         *,
         transport: httpx.BaseTransport | None = None,
     ) -> FlowResultVo:
-        """已办数量（含未归档）。Java ``FlowService.getHandledWorkflowRequestCountV1`` 同构。"""
+        """已办数量（含未归档）。Java ``FlowService.getHandledWorkflowRequestCountV1`` 同构。
+
+        只返回有多少条已办（如 ``data.count``），不带单据明细。用于角标、算总页数、
+        先看规模；与 ``getHandledWorkflowRequestListV1`` 同口径。常见用法：先 Count
+        再按页调 List。
+        """
         hdrs = _hdrs(headers)
         host = HostUtil.beforeRequestCheckHeaders(host, hdrs, "application/json")
         body = {
