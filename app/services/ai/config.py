@@ -554,10 +554,15 @@ class AgentConfigProvider:
         return content
 
     @staticmethod
-    async def refresh_dataset_menu():
+    async def refresh_dataset_menu(*, warm_up: bool = True):
         """
-        Force regenerate the dataset menu and update Redis cache.
-        Should be called when datasets or tables are modified.
+        Force invalidate the dataset menu and portal navigation caches.
+        Should be called when datasets/tables/metrics are modified.
+
+        指标等逐条保存接口会被批量导入/推荐逐条循环调用（见 SmartMetricModal、
+        SmartImportWizard），因此提供 ``warm_up=False`` 跳过门户导航预热：预热会
+        对活跃用户逐个调用 LLM，逐条触发会把一次批量保存放大成 N 次全量预热。
+        导航缓存本身仍会被清空，下一位用户打开门户时按需生成。
         """
         from app.core.redis import get_redis
         from app.services.dataset_navigation_service import DatasetNavigationService
@@ -570,9 +575,10 @@ class AgentConfigProvider:
                 await redis.delete("agent:dataset_menu")
             await DatasetNavigationService.invalidate_all_navigation_caches()
             logger.info("Dataset menu and navigation caches invalidated.")
-            # 异步启动后台预热任务，温和预热最近活跃用户的门户缓存
-            import asyncio
-            asyncio.create_task(DatasetNavigationService.warm_up_navigation_caches_background())
+            if warm_up:
+                # 异步启动后台预热任务，温和预热最近活跃用户的门户缓存
+                import asyncio
+                asyncio.create_task(DatasetNavigationService.warm_up_navigation_caches_background())
         except Exception as e:
             logger.error(f"Failed to refresh dataset menu cache: {e}")
 

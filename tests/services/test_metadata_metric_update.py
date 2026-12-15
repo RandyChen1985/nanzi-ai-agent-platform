@@ -33,6 +33,10 @@ async def test_create_metric_updates_existing_metric_without_name_error(monkeypa
         "_mark_dataset_as_modified",
         AsyncMock(),
     )
+    monkeypatch.setattr(
+        "app.services.ai.config.AgentConfigProvider.refresh_dataset_menu",
+        AsyncMock(),
+    )
 
     result = await MetadataService.create_metric(
         db,

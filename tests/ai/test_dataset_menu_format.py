@@ -212,3 +212,36 @@ def test_dataset_menu_cache_key_carries_prompt_version(monkeypatch):
     # 权限变更走 invalidate_dataset_menu_cache（内部就是 dataset_menu_cache_key），
     # 它必须和 get_dataset_menu 用的是同一个键，否则删的是历史键、新键活满 90 天
     assert AgentConfigProvider.dataset_menu_cache_key(user_id=178) in calls
+
+
+@pytest.mark.asyncio
+async def test_refresh_dataset_menu_can_skip_portal_warm_up(monkeypatch):
+    """warm_up=False 只清目录/导航缓存，不启动会对活跃用户逐个调 LLM 的门户预热。"""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from app.services.dataset_navigation_service import DatasetNavigationService
+
+    async def _fake_get_redis():
+        return None
+
+    invalidate = AsyncMock()
+    warm_up = AsyncMock()
+    monkeypatch.setattr("app.core.redis.get_redis", _fake_get_redis)
+    monkeypatch.setattr(
+        DatasetNavigationService, "invalidate_all_navigation_caches", invalidate
+    )
+    monkeypatch.setattr(
+        DatasetNavigationService, "warm_up_navigation_caches_background", warm_up
+    )
+
+    await AgentConfigProvider.refresh_dataset_menu(warm_up=False)
+    await asyncio.sleep(0.01)
+    assert invalidate.await_count == 1
+    assert warm_up.await_count == 0
+
+    # 数据集/表等原有路径保持默认行为：清缓存并预热
+    await AgentConfigProvider.refresh_dataset_menu()
+    await asyncio.sleep(0.01)
+    assert invalidate.await_count == 2
+    assert warm_up.await_count == 1
