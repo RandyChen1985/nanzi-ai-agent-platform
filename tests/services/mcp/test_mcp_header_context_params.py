@@ -338,9 +338,50 @@ def test_pure_expression_header_registers_nothing():
 
     reset_injected()
     try:
-        server = _server(auth_headers=json.dumps({"X-Token": "{user.email}"}))
-        resolve_mcp_auth_headers(server)
+        server = _server(
+            auth_headers=json.dumps(
+                {
+                    "X-Token": "{user.email}",
+                    "X-Api-Key": "{user.dept_code}",
+                    "X-Auth-Token": "{user.user_name}",
+                    "X-Secret-User": "{user.real_name}",
+                }
+            )
+        )
+        headers = resolve_mcp_auth_headers(server)
+        apply_header_context_params(headers, user_info=_user_info())
+        # 既不能登记展开值，也不能把长度 >= 8 的属性名（dept_code / user_name / real_name）登记进池
         assert injected_values() == ()
+    finally:
+        reset_injected()
+
+
+def test_separator_or_scheme_only_context_headers_do_not_redact_user_attributes():
+    """仅含分隔符或纯认证方案词（如 Bearer {user.email}）的凭据头不能把用户邮箱/用户名打码。"""
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+    from app.services.secrets.redact import redact_text
+
+    reset_injected()
+    try:
+        server = _server(
+            auth_headers=json.dumps(
+                {
+                    "X-Auth-User": "{user.dept_code}-{user.user_name}",
+                    "X-Auth-Token": "Bearer {user.email}",
+                    "X-Api-Key": "nanzi {user.email}",
+                }
+            )
+        )
+        headers = resolve_mcp_auth_headers(server)
+        apply_header_context_params(headers, user_info=_user_info())
+        pool = injected_values()
+        # 裸邮箱和纯属性拼接绝不能进脱敏池
+        assert "zhangsan@nanzi.com" not in pool
+        assert "D001-zhangsan" not in pool
+        assert "Bearer zhangsan@nanzi.com" not in pool
+        # 正常业务文本里的邮箱与部门-用户名保持原样
+        sample = "操作人 zhangsan@nanzi.com，部门账号 D001-zhangsan"
+        assert redact_text(sample) == sample
     finally:
         reset_injected()
 
@@ -354,6 +395,261 @@ def test_short_literal_prefix_is_not_registered():
         server = _server(auth_headers=json.dumps({"X-Auth-Token": "nanzi:{user.id}"}))
         resolve_mcp_auth_headers(server)
         assert "nanzi:" not in injected_values()
+    finally:
+        reset_injected()
+
+
+def test_very_short_static_prefix_combined_with_user_attr_is_redacted_after_expansion():
+    """`sk-{user.email}` 的静态前缀只有 2 个有效字符，也不能漏掉展开后的完整凭据。"""
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+    from app.services.secrets.redact import redact_text
+
+    reset_injected()
+    try:
+        server = _server(auth_headers=json.dumps({"X-Api-Key": "sk-{user.email}"}))
+        headers = resolve_mcp_auth_headers(server)
+        apply_header_context_params(headers, user_info=_user_info())
+
+        masked = redact_text("err sk-zhangsan@nanzi.com")
+        assert masked == "err ***"
+    finally:
+        reset_injected()
+
+
+def test_single_char_static_prefix_is_not_registered_as_full_credential():
+    """单字符前缀（x-）不应把整段展开值登记进脱敏池，避免误伤业务文本。"""
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+    from app.services.secrets.redact import redact_text
+
+    reset_injected()
+    try:
+        server = _server(auth_headers=json.dumps({"X-Api-Key": "x-{user.email}"}))
+        headers = resolve_mcp_auth_headers(server)
+        apply_header_context_params(headers, user_info=_user_info())
+
+        sample = "x-zhangsan@nanzi.com"
+        assert redact_text(sample) == sample
+    finally:
+        reset_injected()
+
+
+def test_multiple_single_char_static_tokens_are_not_summed_into_full_credential():
+    """多个单字符静态段合计超过 2 也不应把展开值整体登记，避免误伤业务文本。"""
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+    from app.services.secrets.redact import redact_text
+
+    reset_injected()
+    try:
+        server = _server(
+            auth_headers=json.dumps(
+                {
+                    "X-Api-Key": "a{user.id}b{user.email}",
+                    "X-Auth-Token": "v{user.id}r",
+                    "X-Client-Key": "id-{user.id}",
+                }
+            )
+        )
+        headers = resolve_mcp_auth_headers(server)
+        apply_header_context_params(headers, user_info=_user_info())
+
+        for sample in ("a7bzhangsan@nanzi.com", "v7r", "id-7"):
+            assert redact_text(sample) == sample
+    finally:
+        reset_injected()
+
+
+def test_mixed_value_with_middle_or_multiple_placeholders_redacts_secret():
+    """占位符位于中间或有多个占位符时，必须按段注册真实密钥，禁止拼出不存在的假串。"""
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+    from app.services.secrets.redact import redact_text
+
+    reset_injected()
+    try:
+        server = _server(
+            auth_headers=json.dumps(
+                {
+                    "X-Api-Key": "app-{user.id}-sk_live_9876543210",
+                    "X-Auth-Token": "{user.dept_code}:{user.id}:sk_prod_abcdef1234",
+                }
+            )
+        )
+        headers = resolve_mcp_auth_headers(server)
+        pool = injected_values()
+        # 绝不能出现拼接后的假字符串
+        assert "app--sk_live_9876543210" not in pool
+        assert "::sk_prod_abcdef1234" not in pool
+        # 真实密钥段均已登记
+        assert "sk_live_9876543210" in pool
+        assert "sk_prod_abcdef1234" in pool
+
+        expanded = apply_header_context_params(headers, user_info=_user_info())
+        assert expanded["X-Api-Key"] == "app-7-sk_live_9876543210"
+        assert expanded["X-Auth-Token"] == "D001:7:sk_prod_abcdef1234"
+
+        # 远端无论是完整回显还是拆出裸密钥回显，密钥都必须被隐藏
+        for echoed in (
+            "echo: app-7-sk_live_9876543210",
+            "echo: sk_live_9876543210",
+            "echo: D001:7:sk_prod_abcdef1234",
+            "echo: sk_prod_abcdef1234",
+        ):
+            masked = redact_text(echoed)
+            assert "sk_live_9876543210" not in masked
+            assert "sk_prod_abcdef1234" not in masked
+    finally:
+        reset_injected()
+
+
+def test_mixed_value_with_bearer_scheme_redacts_both_full_and_bare_secret():
+    """带 Bearer/Token 方案前缀的组合凭据，完整值与裸密钥回显均应脱敏。"""
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+    from app.services.secrets.redact import redact_text
+
+    reset_injected()
+    try:
+        server = _server(
+            auth_headers=json.dumps(
+                {
+                    "X-Auth-Token": "Bearer {user.id}:sk_live_abcdef1234",
+                    "X-Api-Key": "Token sk_secret_98765432:{user.id}",
+                }
+            )
+        )
+        headers = resolve_mcp_auth_headers(server)
+        apply_header_context_params(headers, user_info=_user_info())
+
+        for echoed in (
+            "Bearer 7:sk_live_abcdef1234",
+            "7:sk_live_abcdef1234",
+            "sk_live_abcdef1234",
+            "Token sk_secret_98765432:7",
+            "sk_secret_98765432",
+        ):
+            masked = redact_text(echoed)
+            assert "sk_live_abcdef1234" not in masked
+            assert "sk_secret_98765432" not in masked
+    finally:
+        reset_injected()
+
+
+def test_secret_split_into_short_segments_is_redacted_after_expansion():
+    """密钥被占位符拆成两段（每段 < 8 位）时，展开后的完整值也必须进入脱敏池并完全打码。"""
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+    from app.services.secrets.redact import redact_text
+
+    reset_injected()
+    try:
+        server = _server(
+            auth_headers=json.dumps({"X-Api-Key": "sk1234-{user.id}-567890"})
+        )
+        headers = resolve_mcp_auth_headers(server)
+        expanded = apply_header_context_params(headers, user_info=_user_info())
+        assert expanded["X-Api-Key"] == "sk1234-7-567890"
+        assert "sk1234-7-567890" in injected_values()
+        assert redact_text("received sk1234-7-567890") == "received ***"
+    finally:
+        reset_injected()
+
+
+def test_short_secret_combined_with_long_user_attr_is_fully_masked():
+    """短密钥 + 长用户属性（如邮箱）组合后总长 > 12，也不能在首尾露出 4 位密钥明文。"""
+    from contextvars import copy_context
+
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+    from app.services.secrets.redact import collect_injected_from_context, redact_text
+
+    reset_injected()
+    try:
+        server = _server(
+            auth_headers=json.dumps(
+                {
+                    "X-Api-Key": "{user.email}:1234",
+                    "X-Auth-Token": "{user.email}:abc12345",
+                    "X-App-Key": "sk-live-{user.email}",
+                }
+            )
+        )
+        # 同时验证子 Context 回收不会丢失 full_mask 标记
+        child_ctx = copy_context()
+
+        def _expand_in_child():
+            headers = resolve_mcp_auth_headers(server)
+            apply_header_context_params(headers, user_info=_user_info())
+
+        child_ctx.run(_expand_in_child)
+        collect_injected_from_context(child_ctx)
+
+        masked_pin = redact_text("err zhangsan@nanzi.com:1234")
+        assert masked_pin == "err ***"
+        assert "1234" not in masked_pin
+
+        masked_eight = redact_text("err zhangsan@nanzi.com:abc12345")
+        assert masked_eight == "err ***"
+        assert "2345" not in masked_eight
+
+        masked_prefix = redact_text("err sk-live-zhangsan@nanzi.com")
+        assert masked_prefix == "err ***"
+        assert "sk-l" not in masked_prefix
+    finally:
+        reset_injected()
+
+
+def test_extended_credential_header_names_are_recognized_and_redacted():
+    """X-Access-Key / X-App-Key / X-Client-Key / X-Private-Key 应视为凭据头并脱敏。"""
+    from app.services.mcp.mcp_auth_policy import (
+        looks_like_credential_header,
+        resolve_mcp_auth_headers,
+    )
+    from app.services.secrets.redact import redact_text
+
+    for name in ("X-Access-Key", "X-App-Key", "X-Client-Key", "X-Private-Key"):
+        assert looks_like_credential_header(name), name
+
+    reset_injected()
+    try:
+        server = _server(
+            auth_headers=json.dumps({"X-Access-Key": "ak_live_12345678-{user.id}"})
+        )
+        headers = resolve_mcp_auth_headers(server)
+        apply_header_context_params(headers, user_info=_user_info())
+        masked = redact_text("echo ak_live_12345678-7 and ak_live_12345678")
+        assert "ak_live_12345678" not in masked
+    finally:
+        reset_injected()
+
+
+def test_curl_snippet_does_not_pollute_redaction_pool():
+    """curl 片段是只读预览，不应把未实际发送的组合值写入脱敏池。"""
+    from app.services.mcp.curl_snippet import build_mcp_curl_snippet
+
+    reset_injected()
+    try:
+        server = _server(
+            sse_url="https://mcp.example.com/mcp",
+            auth_headers=json.dumps({"X-Api-Key": "sk_live_readonly12-{user.id}"}),
+        )
+        snippet = build_mcp_curl_snippet(server, "ping", {}, user_info=_user_info())
+        assert "sk_live_readonly12" not in snippet["curl"]
+        assert injected_values() == ()
+    finally:
+        reset_injected()
+
+
+def test_verify_draft_headers_register_mixed_credential_for_redaction():
+    """编辑态/新建态测试连接的草稿凭据头也要登记进脱敏池，防止失败日志泄露密钥。"""
+    from app.api.portal.endpoints.mcp import McpVerifyRequest, _build_verify_auth_headers
+    from app.services.secrets.redact import redact_text
+
+    reset_injected()
+    try:
+        req = McpVerifyRequest(
+            sse_url="https://mcp.example.com/mcp",
+            auth_headers=json.dumps({"X-Api-Key": "app-{user.id}-sk_draft_98765432"}),
+        )
+        headers = _build_verify_auth_headers(None, req)
+        apply_header_context_params(headers, user_info=_user_info())
+        masked = redact_text("upstream error: app-7-sk_draft_98765432")
+        assert "sk_draft_98765432" not in masked
     finally:
         reset_injected()
 
@@ -486,3 +782,39 @@ def test_control_characters_in_attribute_value_skip_the_header():
 
     assert headers == {"X-Tenant": "D001"}
     assert skipped == ["X-Real-Name"]
+
+
+def test_bearer_scheme_prefix_does_not_inflate_short_secret_or_leak_tail():
+    """`Bearer sk-{user.id}` 不得因 Bearer 凑够 8 位误登记；`Bearer sk-12345678-{user.email}` 静态段应全掩码不露尾 4 位。"""
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+    from app.services.secrets.redact import redact_text
+
+    reset_injected()
+    try:
+        server = _server(
+            auth_headers=json.dumps(
+                {
+                    "Authorization": "Bearer sk-{user.id}",
+                    "X-Api-Key": "Bearer sk-1234-{user.email}",
+                    "X-Auth-Token": "Bearer sk-12345678-{user.email}",
+                }
+            )
+        )
+        headers = resolve_mcp_auth_headers(server)
+        pool_before_expand = injected_values()
+        # "Bearer sk" 与 "Bearer sk-1234" 不能因方案词凑长度进静态段池
+        assert "Bearer sk" not in pool_before_expand
+        assert "Bearer sk-1234" not in pool_before_expand
+        # 裸主体 >= 8 位的静态段已进池，且必须全掩码（不露 5678）
+        masked_long_seg = redact_text("echo Bearer sk-12345678")
+        assert "5678" not in masked_long_seg
+        assert masked_long_seg == "echo ***"
+
+        apply_header_context_params(headers, user_info=_user_info())
+        # 完整展开值均以全掩码脱敏，不露后 4 位
+        assert redact_text("err Bearer sk-1234-zhangsan@nanzi.com") == "err ***"
+        assert redact_text("err Bearer sk-7") == "err ***"
+        # 正常文本中的 "Bearer sk" 不被误伤
+        assert redact_text("prefix Bearer sk ok") == "prefix Bearer sk ok"
+    finally:
+        reset_injected()

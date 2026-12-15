@@ -86,3 +86,28 @@ def normalize_embedding_endpoint(configured_url: str | None) -> str:
         new_path = f"{path}/v1/embeddings"
     return urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, ""))
 
+
+def normalize_audio_transcriptions_endpoint(configured_url: str | None) -> str:
+    """规范化 OpenAI 兼容的语音转文字（/audio/transcriptions）端点地址。
+
+    - 若已以 `/audio/transcriptions` 结尾，直接保留。
+    - 若路径以版本号结尾（如 `/v1`、`/v2`、`/v3`、`/v4`），直接拼接 `/audio/transcriptions`。
+    - 否则拼接 `/v1/audio/transcriptions`。
+    """
+    import re
+
+    raw_url = (configured_url or "").strip().rstrip("/")
+    if not raw_url:
+        return ""
+
+    parsed = urlsplit(raw_url)
+    path = parsed.path.rstrip("/")
+    if path.endswith("/audio/transcriptions"):
+        return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, ""))
+    if re.search(r"/v\d+(?:[a-zA-Z0-9_\.-]+)?$", path, re.IGNORECASE):
+        new_path = f"{path}/audio/transcriptions"
+    else:
+        new_path = f"{path}/v1/audio/transcriptions"
+    return urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, ""))
+
+

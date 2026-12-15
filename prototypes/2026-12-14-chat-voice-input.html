@@ -1,0 +1,1602 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI 聊天 · 语音转文字全链路闭环原型（模型管理 + 默认模型 + 输入框方案 A）</title>
+  <meta name="prototype-kind" content="交互原型" />
+  <style>
+    :root {
+      --bg-page: #f5f7fa;
+      --bg-card: #ffffff;
+      --bg-subtle: #f3f4f6;
+      --bg-hover: #f0f2f5;
+      --border: #e5e7eb;
+      --border-strong: #d1d5db;
+      --text-primary: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #9ca3af;
+      --primary: #1677ff;
+      --primary-hover: #4096ff;
+      --primary-soft: rgba(22, 119, 255, 0.1);
+      --cyan: #0891b2;
+      --cyan-soft: rgba(8, 145, 178, 0.12);
+      --violet: #7c3aed;
+      --violet-soft: rgba(124, 58, 237, 0.1);
+      --emerald: #059669;
+      --emerald-soft: rgba(16, 185, 129, 0.12);
+      --danger: #ef4444;
+      --danger-soft: rgba(239, 68, 68, 0.1);
+      --amber: #d97706;
+      --amber-soft: rgba(245, 158, 11, 0.12);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+      --shadow-md: 0 4px 16px rgba(15, 23, 42, 0.06);
+      --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.1);
+      --radius-xl: 16px;
+      --radius-lg: 12px;
+      --radius-full: 9999px;
+    }
+
+    body.dark {
+      --bg-page: #0f172a;
+      --bg-card: #1e293b;
+      --bg-subtle: #334155;
+      --bg-hover: #293548;
+      --border: #334155;
+      --border-strong: #475569;
+      --text-primary: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #64748b;
+      --primary-soft: rgba(22, 119, 255, 0.22);
+      --cyan-soft: rgba(34, 211, 238, 0.16);
+      --cyan: #22d3ee;
+      --violet-soft: rgba(167, 139, 250, 0.18);
+      --violet: #a78bfa;
+      --emerald-soft: rgba(52, 211, 153, 0.16);
+      --emerald: #34d399;
+      --danger-soft: rgba(239, 68, 68, 0.2);
+      --shadow-md: 0 4px 20px rgba(0, 0, 0, 0.35);
+      --shadow-lg: 0 12px 36px rgba(0, 0, 0, 0.45);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg-page);
+      color: var(--text-primary);
+      line-height: 1.5;
+      min-height: 100vh;
+      transition: background 0.2s, color 0.2s;
+    }
+
+    /* 顶部原型导航栏 */
+    .proto-header {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      box-shadow: var(--shadow-sm);
+    }
+    .proto-title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .proto-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: var(--radius-full);
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+    .proto-title { font-size: 14.5px; font-weight: 700; }
+
+    /* 主步骤 Tab */
+    .flow-tabs {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      padding: 3px;
+      border-radius: 10px;
+      gap: 3px;
+    }
+    .flow-tab {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s;
+    }
+    .flow-tab:hover { color: var(--text-primary); }
+    .flow-tab.active {
+      background: var(--bg-card);
+      color: var(--primary);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+    .step-num {
+      width: 17px;
+      height: 17px;
+      border-radius: 50%;
+      background: var(--border);
+      color: var(--text-secondary);
+      font-size: 10.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .flow-tab.active .step-num {
+      background: var(--primary);
+      color: #fff;
+    }
+
+    .toggle-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      font-size: 12px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .toggle-btn:hover { border-color: var(--border-strong); color: var(--text-primary); }
+
+    /* 实时闭环状态条 */
+    .loop-banner {
+      max-width: 1120px;
+      margin: 16px auto 0;
+      padding: 0 20px;
+    }
+    .loop-banner-inner {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 10px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12.5px;
+    }
+    .loop-status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .status-dot.on { background: var(--emerald); box-shadow: 0 0 0 3px var(--emerald-soft); }
+    .status-dot.off { background: var(--text-muted); }
+    .loop-chain {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .chain-pill {
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+    .chain-pill.ok { background: var(--emerald-soft); color: var(--emerald); font-weight: 600; }
+    .chain-pill.warn { background: var(--amber-soft); color: var(--amber); font-weight: 600; }
+
+    /* 主容器 */
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 16px 20px 48px;
+    }
+    .view-panel { display: none; }
+    .view-panel.active { display: block; animation: fadeUp 0.16s ease; }
+
+    /* 通用卡片与按钮 */
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xl);
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+    }
+    .btn {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-primary);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.15s;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--bg-hover); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+      font-weight: 600;
+    }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
+    .btn-sm { height: 26px; padding: 0 9px; font-size: 11.5px; border-radius: 6px; }
+    .btn-danger-ghost { color: var(--danger); border-color: transparent; background: transparent; }
+    .btn-danger-ghost:hover { background: var(--danger-soft); border-color: transparent; }
+
+    /* ================= 视图 1：模型管理 ================= */
+    .registry-header {
+      padding: 18px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .registry-title { font-size: 16px; font-weight: 700; }
+    .registry-sub { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+    .filter-bar {
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--bg-page);
+    }
+    .type-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .type-pill {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: var(--radius-full);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .type-pill.active {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 600;
+    }
+    .type-pill .cnt {
+      font-size: 10.5px;
+      opacity: 0.75;
+      font-family: ui-monospace, monospace;
+    }
+
+    .model-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    .model-table th {
+      text-align: left;
+      padding: 10px 16px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-card);
+    }
+    .model-table td {
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    .model-table tr:last-child td { border-bottom: none; }
+    .model-table tr:hover td { background: var(--bg-hover); }
+
+    .model-name-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-weight: 600;
+    }
+    .model-id-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      margin-top: 2px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+    .badge-llm { background: var(--primary-soft); color: var(--primary); }
+    .badge-multimodal { background: var(--violet-soft); color: var(--violet); }
+    .badge-embedding { background: var(--emerald-soft); color: var(--emerald); }
+    .badge-stt { background: var(--cyan-soft); color: var(--cyan); }
+    .badge-role-primary { background: var(--primary-soft); color: var(--primary); border: 1px solid rgba(22, 119, 255, 0.25); }
+    .badge-role-violet { background: var(--violet-soft); color: var(--violet); border: 1px solid rgba(124, 58, 237, 0.25); }
+    .badge-role-emerald { background: var(--emerald-soft); color: var(--emerald); border: 1px solid rgba(16, 185, 129, 0.25); }
+    .badge-role-cyan { background: var(--cyan-soft); color: var(--cyan); border: 1px solid rgba(8, 145, 178, 0.3); }
+
+    /* 开关 */
+    .switch {
+      width: 34px;
+      height: 19px;
+      border-radius: 99px;
+      background: var(--border-strong);
+      border: none;
+      position: relative;
+      cursor: pointer;
+      transition: background 0.18s;
+      vertical-align: middle;
+    }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #fff;
+      transition: transform 0.18s;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+    }
+    .switch.on { background: var(--primary); }
+    .switch.on::after { transform: translateX(15px); }
+
+    /* ================= 视图 2：系统设置 › 默认模型 ================= */
+    .sys-layout {
+      display: grid;
+      grid-template-columns: 220px 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 780px) {
+      .sys-layout { grid-template-columns: 1fr; }
+    }
+    .sys-nav {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 12px;
+    }
+    .sys-domain-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-muted);
+      padding: 6px 8px 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .sys-nav-item {
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 2px;
+    }
+    .sys-nav-item.active {
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 600;
+    }
+    .sys-section-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xl);
+      overflow: hidden;
+    }
+    .sys-section-head {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .sys-row {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 16px;
+      align-items: center;
+    }
+    @media (max-width: 680px) {
+      .sys-row { grid-template-columns: 1fr; }
+    }
+    .sys-row:last-child { border-bottom: none; }
+    .sys-row.highlight {
+      background: linear-gradient(90deg, var(--cyan-soft), transparent 65%);
+    }
+    .sys-key-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .sys-key-code {
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+    .sys-key-desc {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-top: 4px;
+      line-height: 1.45;
+    }
+    .form-select, .form-input {
+      width: 100%;
+      height: 36px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      color: var(--text-primary);
+      padding: 0 10px;
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+    .form-select:focus, .form-input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px var(--primary-soft);
+    }
+    .sys-hint {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 5px;
+    }
+
+    /* ================= 视图 3：AI 聊天输入框（方案 A） ================= */
+    .chat-controls {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .seg-group {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      padding: 3px;
+      border-radius: 8px;
+      gap: 2px;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .seg-btn.active {
+      background: var(--bg-card);
+      color: var(--primary);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+    }
+    .chip-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      padding: 4px 10px;
+      border-radius: var(--radius-full);
+      cursor: pointer;
+    }
+    .chip-btn.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+
+    .stage-wrap {
+      display: flex;
+      justify-content: center;
+      padding: 20px 12px;
+      background: radial-gradient(circle at 1px 1px, var(--border) 1px, transparent 0);
+      background-size: 20px 20px;
+      border-radius: var(--radius-xl);
+      border: 1px solid var(--border);
+    }
+    .chat-shell {
+      width: 100%;
+      max-width: 800px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: var(--shadow-lg);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transition: max-width 0.25s ease;
+    }
+    .chat-shell.mobile {
+      max-width: 390px;
+      border-radius: 28px;
+      border-width: 6px;
+      border-color: #1f2937;
+    }
+    body.dark .chat-shell.mobile { border-color: #475569; }
+    .chat-shell.mobile .hide-mobile { display: none !important; }
+
+    .chat-topbar {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+    }
+    .chat-messages {
+      padding: 18px 20px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-height: 210px;
+      max-height: 260px;
+      overflow-y: auto;
+    }
+    .msg { max-width: 86%; font-size: 13.5px; line-height: 1.6; }
+    .msg-user {
+      align-self: flex-end;
+      background: var(--primary);
+      color: #fff;
+      padding: 9px 14px;
+      border-radius: 16px 16px 4px 16px;
+    }
+    .msg-ai {
+      align-self: flex-start;
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+      padding: 10px 14px;
+      border-radius: 4px 16px 16px 16px;
+    }
+
+    .composer-area { padding: 8px 16px 16px; }
+    .chat-shell.mobile .composer-area { padding: 6px 10px 14px; }
+
+    .attachments-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+    .file-chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 10px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--bg-subtle);
+      font-size: 11.5px; color: var(--text-secondary);
+    }
+    .file-chip button { border: none; background: none; color: var(--text-muted); cursor: pointer; font-size: 13px; }
+
+    .voice-alert {
+      margin-bottom: 8px; padding: 8px 12px; border-radius: 10px;
+      font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      border: 1px solid rgba(245, 158, 11, 0.35); background: var(--amber-soft); color: var(--amber);
+    }
+    .voice-alert.error {
+      border-color: rgba(239, 68, 68, 0.35); background: var(--danger-soft); color: var(--danger);
+    }
+
+    .composer-box {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      padding: 10px 12px;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    .composer-box.recording {
+      border-color: rgba(239, 68, 68, 0.55);
+      box-shadow: 0 0 0 3px var(--danger-soft);
+    }
+    .composer-box.transcribing {
+      border-color: rgba(22, 119, 255, 0.55);
+      box-shadow: 0 0 0 3px var(--primary-soft);
+    }
+
+    .top-pills {
+      position: absolute; right: 8px; top: 8px;
+      display: flex; align-items: center; gap: 6px; z-index: 10;
+    }
+    .status-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      height: 22px; padding: 0 8px; border-radius: var(--radius-full);
+      border: 1px solid var(--border); background: var(--bg-subtle);
+      font-size: 10px; font-weight: 500; color: var(--text-secondary);
+    }
+    .composer-textarea {
+      width: 100%; border: none; outline: none; resize: none; background: transparent;
+      color: var(--text-primary); font-family: inherit; font-size: 14px; line-height: 1.55;
+      min-height: 46px; max-height: 128px; padding: 2px 150px 4px 0;
+    }
+    .chat-shell.mobile .composer-textarea { padding-right: 92px; font-size: 15px; }
+    .composer-textarea::placeholder { color: var(--text-muted); }
+
+    .generating-banner {
+      position: absolute; inset: 0; display: flex; align-items: center; gap: 8px;
+      font-size: 12px; color: var(--text-muted); pointer-events: none;
+    }
+
+    .toolbar { margin-top: 6px; display: flex; align-items: center; gap: 6px; min-height: 32px; }
+    .spacer { flex: 1; min-width: 4px; }
+    .icon-btn {
+      width: 30px; height: 30px; border-radius: var(--radius-full); border: none;
+      background: transparent; color: var(--text-muted);
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: all 0.15s; flex-shrink: 0;
+    }
+    .icon-btn:hover:not(:disabled) { background: var(--bg-subtle); color: var(--text-primary); }
+    .icon-btn:disabled { opacity: 0.38; cursor: not-allowed; }
+    .mic-btn { color: var(--text-secondary); }
+    .mic-btn:hover:not(:disabled) { color: var(--primary); background: var(--primary-soft); }
+
+    .capsule-btn {
+      height: 28px; padding: 0 9px; border-radius: var(--radius-full); border: none;
+      background: transparent; color: var(--text-secondary);
+      font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px;
+      cursor: pointer; white-space: nowrap; flex-shrink: 0;
+    }
+    .capsule-btn:hover:not(:disabled) { background: var(--bg-subtle); }
+    .capsule-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    .send-btn {
+      width: 32px; height: 32px; border-radius: var(--radius-full); border: none;
+      background: var(--primary); color: #fff;
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; flex-shrink: 0; box-shadow: 0 2px 6px rgba(22, 119, 255, 0.25);
+    }
+    .send-btn:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
+
+    .recording-bar {
+      margin-top: 6px; min-height: 32px; display: flex; align-items: center; gap: 10px; padding: 2px 4px;
+    }
+    .rec-indicator {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 12px; font-weight: 600; color: var(--danger); flex-shrink: 0;
+    }
+    .rec-pulse {
+      width: 8px; height: 8px; border-radius: 50%; background: var(--danger);
+      animation: pulse 1.2s infinite;
+    }
+    .rec-timer { font-variant-numeric: tabular-nums; font-family: monospace; font-size: 12px; color: var(--text-secondary); }
+    .waveform { flex: 1; height: 22px; display: flex; align-items: center; justify-content: center; gap: 3px; overflow: hidden; }
+    .wave-bar { width: 3px; border-radius: 2px; background: var(--danger); opacity: 0.75; transition: height 0.1s ease; }
+    .rec-done-btn {
+      height: 28px; padding: 0 12px; border-radius: var(--radius-full); border: none;
+      background: var(--primary); color: #fff; font-size: 12px; font-weight: 600;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+    }
+
+    .transcribing-bar {
+      margin-top: 6px; min-height: 32px; display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; padding: 2px 6px; font-size: 12px; color: var(--primary); font-weight: 500;
+    }
+    .spinner {
+      width: 14px; height: 14px; border: 2px solid var(--primary-soft); border-top-color: var(--primary);
+      border-radius: 50%; animation: spin 0.75s linear infinite;
+    }
+
+    /* 弹窗 */
+    .modal-mask {
+      position: fixed; inset: 0; z-index: 100;
+      background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(2px);
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-mask.open { display: flex; }
+    .modal-box {
+      width: 100%; max-width: 480px;
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: 16px; box-shadow: var(--shadow-lg); overflow: hidden;
+      animation: fadeUp 0.16s ease;
+    }
+    .modal-head {
+      padding: 15px 18px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 14.5px;
+    }
+    .modal-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+    .field-label { display: block; font-size: 12px; font-weight: 600; color: var(--text-secondary); margin-bottom: 5px; }
+    .modal-foot {
+      padding: 12px 18px; border-top: 1px solid var(--border);
+      display: flex; justify-content: flex-end; gap: 8px; background: var(--bg-page);
+    }
+    .info-box {
+      padding: 10px 12px; border-radius: 10px; font-size: 12px;
+      background: var(--cyan-soft); color: var(--cyan); line-height: 1.5;
+    }
+
+    .toast {
+      position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(16px);
+      background: #111827; color: #fff; padding: 8px 16px; border-radius: var(--radius-full);
+      font-size: 12.5px; opacity: 0; pointer-events: none; transition: all 0.2s; z-index: 200;
+      box-shadow: var(--shadow-lg);
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    @keyframes pulse { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.45); opacity: 0.45; } }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes fadeUp { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+  </style>
+</head>
+<body>
+  <header class="proto-header">
+    <div class="proto-title-group">
+      <span class="proto-badge">全链路闭环原型</span>
+      <span class="proto-title">语音转文字 · 模型管理 → 默认语音模型 → 聊天输入框（方案 A）</span>
+    </div>
+
+    <div class="flow-tabs" role="tablist">
+      <button class="flow-tab active" data-view="registry">
+        <span class="step-num">1</span> 模型管理
+      </button>
+      <button class="flow-tab" data-view="sysconfig">
+        <span class="step-num">2</span> 系统设置 · 默认模型
+      </button>
+      <button class="flow-tab" data-view="chat">
+        <span class="step-num">3</span> AI 聊天输入框
+      </button>
+    </div>
+
+    <button class="toggle-btn" id="btnDark">🌙 暗色</button>
+  </header>
+
+  <!-- 实时闭环状态同步条 -->
+  <div class="loop-banner">
+    <div class="loop-banner-inner">
+      <div class="loop-status">
+        <span class="status-dot on" id="loopDot"></span>
+        <span id="loopSummaryText"></span>
+      </div>
+      <div class="loop-chain" id="loopChain"></div>
+    </div>
+  </div>
+
+  <main class="container">
+    <!-- ==================== 视图 1：模型管理 ==================== -->
+    <section class="view-panel active" id="view-registry">
+      <div class="card">
+        <div class="registry-header">
+          <div>
+            <div class="registry-title">模型管理（Model Registry）</div>
+            <div class="registry-sub">新增 <code>stt</code>（语音识别）类型，支持 OpenAI 兼容 <code>/audio/transcriptions</code> 协议与一键测活</div>
+          </div>
+          <button class="btn btn-primary" id="btnOpenAddModal">+ 注册模型</button>
+        </div>
+
+        <div class="filter-bar">
+          <div class="type-pills" id="registryTypePills"></div>
+          <div style="font-size: 12px; color: var(--text-muted);">
+            提示：试着停用语音模型或新注册一个，再切到「系统设置」和「聊天输入框」看实时联动
+          </div>
+        </div>
+
+        <div style="overflow-x: auto;">
+          <table class="model-table">
+            <thead>
+              <tr>
+                <th style="width: 30%;">模型名称 / ID</th>
+                <th style="width: 13%;">类型</th>
+                <th style="width: 12%;">供应商</th>
+                <th style="width: 16%;">规格 / 推理</th>
+                <th style="width: 10%;">启用状态</th>
+                <th style="width: 19%; text-align: right;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="modelTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 视图 2：系统设置 › 默认模型 ==================== -->
+    <section class="view-panel" id="view-sysconfig">
+      <div class="sys-layout">
+        <aside class="sys-nav">
+          <div class="sys-domain-title">平台基础</div>
+          <div class="sys-nav-item">通用设置</div>
+          <div class="sys-nav-item">登录与认证</div>
+          <div class="sys-domain-title" style="margin-top: 8px;">AI 能力</div>
+          <div class="sys-nav-item active">
+            <span>智能体 · 默认模型</span>
+            <span style="font-size: 10px;">●</span>
+          </div>
+          <div class="sys-nav-item">上下文与压缩</div>
+          <div class="sys-nav-item">图像生成</div>
+          <div class="sys-domain-title" style="margin-top: 8px;">数据与知识</div>
+          <div class="sys-nav-item">元数据与检索</div>
+          <div class="sys-nav-item">知识库</div>
+        </aside>
+
+        <div class="sys-section-card">
+          <div class="sys-section-head">
+            <div>
+              <div style="font-size: 15px; font-weight: 700;">默认模型</div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
+                平台级默认对话、识图兜底与语音转文字模型；留空即关闭对应能力
+              </div>
+            </div>
+            <button class="btn btn-primary" id="btnSaveConfig">保存更改</button>
+          </div>
+
+          <div class="sys-row">
+            <div>
+              <div class="sys-key-title">默认对话模型</div>
+              <div class="sys-key-code">llm_model_name</div>
+              <div class="sys-key-desc">新建智能体或主助手未指定模型时的默认对话模型。</div>
+            </div>
+            <div>
+              <select class="form-select" id="cfgLlmSelect"></select>
+            </div>
+          </div>
+
+          <div class="sys-row">
+            <div>
+              <div class="sys-key-title">识图兜底模型</div>
+              <div class="sys-key-code">multimodal_model_name</div>
+              <div class="sys-key-desc">当前对话模型不支持识图时，用此模型解析图片为文字。留空则直接提示不支持。</div>
+            </div>
+            <div>
+              <select class="form-select" id="cfgMultimodalSelect"></select>
+            </div>
+          </div>
+
+          <div class="sys-row highlight">
+            <div>
+              <div class="sys-key-title">
+                默认语音模型
+                <span class="badge badge-stt">新增</span>
+              </div>
+              <div class="sys-key-code">stt_model_name</div>
+              <div class="sys-key-desc">
+                用于 AI 聊天输入框的语音转文字能力（支持 OpenAI 兼容 <code>/audio/transcriptions</code>）。
+                <strong>留空或所选模型被停用时，聊天输入框自动隐藏麦克风按钮。</strong>
+              </div>
+            </div>
+            <div>
+              <select class="form-select" id="cfgSttSelect"></select>
+              <div class="sys-hint" id="cfgSttHint"></div>
+            </div>
+          </div>
+
+          <div class="sys-row">
+            <div>
+              <div class="sys-key-title">默认温度</div>
+              <div class="sys-key-code">llm_temperature</div>
+              <div class="sys-key-desc">新建智能体的默认采样温度，范围 0.0 ~ 2.0。</div>
+            </div>
+            <div>
+              <input class="form-input" value="0.0" disabled style="opacity: 0.7;" />
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 视图 3：AI 聊天输入框（方案 A） ==================== -->
+    <section class="view-panel" id="view-chat">
+      <div class="chat-controls">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px;">
+          <span style="font-size: 12px; font-weight: 600; color: var(--text-secondary);">体验场景：</span>
+          <button class="chip-btn active" data-scene="normal">正常空输入</button>
+          <button class="chip-btn" data-scene="withText">已有草稿（追加语音）</button>
+          <button class="chip-btn" data-scene="withFile">已挂附件（口述指令）</button>
+          <button class="chip-btn" data-scene="denied">麦克风无权限</button>
+          <button class="chip-btn" data-scene="silent">未检测到声音</button>
+          <button class="chip-btn" data-scene="generating">AI 生成中（锁定）</button>
+        </div>
+        <div class="seg-group">
+          <button class="seg-btn active" data-viewport="desktop">桌面端</button>
+          <button class="seg-btn" data-viewport="mobile">移动端 (390px)</button>
+        </div>
+      </div>
+
+      <div class="stage-wrap">
+        <div class="chat-shell" id="chatShell">
+          <div class="chat-topbar">
+            <div style="display: flex; align-items: center; gap: 8px; font-weight: 600;">
+              <span class="status-dot on" style="width: 7px; height: 7px; box-shadow: none;"></span>
+              <span>南资 AI 助手 · 智能委派</span>
+            </div>
+            <span style="font-size: 11.5px; color: var(--text-muted);" id="chatTopVoiceMeta"></span>
+          </div>
+
+          <div class="chat-messages" id="chatMessages">
+            <div class="msg msg-user">帮我看看华东区 Q3 的营收环比为什么掉了 8%？</div>
+            <div class="msg msg-ai">
+              华东区 Q3 环比下降 8.2%，主要集中在 8 月份制造业大客户续约延迟（影响约 5.6%）与南京仓促销回落（影响约 2.6%）。需要按城市拆解明细吗？
+            </div>
+          </div>
+
+          <div class="composer-area">
+            <div class="attachments-row" id="attachmentsRow" style="display: none;">
+              <div class="file-chip">
+                <span>📊 2026_Q3_华东大客户续约明细.xlsx</span>
+                <span style="color: var(--text-muted);">184 KB</span>
+                <button type="button" id="removeFileBtn">×</button>
+              </div>
+            </div>
+
+            <div class="voice-alert" id="voiceAlert" style="display: none;">
+              <span id="voiceAlertText"></span>
+              <button type="button" style="border:none;background:none;color:inherit;cursor:pointer;" id="voiceAlertClose">×</button>
+            </div>
+
+            <div class="composer-box" id="composerBox">
+              <div class="top-pills">
+                <div class="status-pill hide-mobile">
+                  <span style="width:6px;height:6px;border-radius:50%;background:var(--emerald);"></span>
+                  <span>反幻觉</span>
+                  <span style="opacity:0.6;">(实时)</span>
+                </div>
+                <div class="status-pill">
+                  <span style="width:6px;height:6px;border-radius:50%;background:var(--emerald);"></span>
+                  <span>18.6k</span>
+                  <span style="opacity:0.65;font-family:monospace;">/ 128k</span>
+                </div>
+              </div>
+
+              <div style="position: relative; min-height: 46px;">
+                <div class="generating-banner" id="generatingBanner" style="display: none;">
+                  <span>● ● ●</span>
+                  <span>AI 正在努力生成回复中，请稍候。</span>
+                </div>
+                <textarea
+                  id="composerTextarea"
+                  class="composer-textarea"
+                  rows="2"
+                  placeholder="输入问题，按 Enter 发送，Shift+Enter 换行…"
+                ></textarea>
+              </div>
+
+              <!-- 常规工具栏（方案 A） -->
+              <div class="toolbar" id="normalToolbar">
+                <button type="button" class="icon-btn" id="btnPlus" title="添加附件或上下文">
+                  <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+                  </svg>
+                </button>
+                <button type="button" class="capsule-btn hide-mobile" id="btnRouting">
+                  <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="m3.75 13.5 10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75Z" />
+                  </svg>
+                  <span>智能委派</span>
+                </button>
+                <button type="button" class="capsule-btn" id="btnApproval">
+                  <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827v.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z" />
+                  </svg>
+                  <span>请求批准</span>
+                </button>
+
+                <div class="spacer"></div>
+
+                <button type="button" class="capsule-btn" id="btnModel">
+                  <span style="max-width: 110px; overflow: hidden; text-overflow: ellipsis;">DeepSeek-V3.2</span>
+                  <span class="badge badge-llm hide-mobile" style="font-size: 9px; padding: 1px 5px;">思考</span>
+                </button>
+
+                <!-- 方案 A 独立麦克风：仅当默认语音模型已配置且启用时显示 -->
+                <button type="button" class="icon-btn mic-btn" id="btnMic" title="语音转文字">
+                  <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z" />
+                  </svg>
+                </button>
+
+                <button type="button" class="send-btn" id="btnSend" title="发送">
+                  <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24" style="transform: rotate(-90deg);">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M13 6l6 6-6 6" />
+                  </svg>
+                </button>
+              </div>
+
+              <!-- 录音中内联条 -->
+              <div class="recording-bar" id="recordingBar" style="display: none;">
+                <div class="rec-indicator">
+                  <span class="rec-pulse"></span>
+                  <span class="hide-mobile">正在聆听</span>
+                </div>
+                <span class="rec-timer" id="recTimer">00:00</span>
+                <div class="waveform" id="waveform"></div>
+                <div style="display: flex; gap: 6px;">
+                  <button type="button" class="btn btn-sm" id="btnRecCancel">取消</button>
+                  <button type="button" class="rec-done-btn" id="btnRecDone">✓ 完成转写</button>
+                </div>
+              </div>
+
+              <!-- 录完上传转写中 -->
+              <div class="transcribing-bar" id="transcribingBar" style="display: none;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <span class="spinner"></span>
+                  <span id="transcribingText">正在调用默认语音模型转写…</span>
+                </div>
+                <button type="button" class="btn btn-sm" id="btnCancelTranscribe">取消</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 新增模型弹窗 -->
+  <div class="modal-mask" id="addModal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <span>注册模型</span>
+        <button type="button" class="icon-btn" id="btnCloseModal">×</button>
+      </div>
+      <div class="modal-body">
+        <div>
+          <label class="field-label">模型类型</label>
+          <select class="form-select" id="newModelType">
+            <option value="stt" selected>语音识别 (STT · Speech-to-Text)</option>
+            <option value="llm">大语言模型 (LLM)</option>
+            <option value="multimodal">多模态模型 (Multimodal)</option>
+            <option value="embedding">向量模型 (Embedding)</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">显示名称</label>
+          <input class="form-input" id="newModelName" value="Whisper Large V3 Turbo" placeholder="例如：SenseVoiceSmall / Whisper-1" />
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+          <div>
+            <label class="field-label">供应商</label>
+            <select class="form-select" id="newModelProvider">
+              <option value="siliconflow">硅基流动 (SiliconFlow)</option>
+              <option value="openai" selected>OpenAI 兼容</option>
+              <option value="dashscope">阿里云 DashScope</option>
+              <option value="volcengine">火山引擎</option>
+              <option value="other">本地部署 / 其他</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Model ID</label>
+            <input class="form-input" id="newModelId" value="whisper-large-v3-turbo" />
+          </div>
+        </div>
+        <div>
+          <label class="field-label">API Base URL</label>
+          <input class="form-input" id="newModelUrl" value="https://api.openai.com/v1" />
+        </div>
+
+        <div id="sttHintBox" class="info-box">
+          语音识别模型仅需配置 <strong>Base URL + API Key + Model ID</strong>，系统将自动隐藏温度、上下文窗口与思考模式等对话参数，并通过 OpenAI 兼容 <code>/audio/transcriptions</code> 接口调用。
+        </div>
+
+        <div id="llmExtraFields" style="display: none; grid-template-columns: 1fr 1fr; gap: 10px;">
+          <div>
+            <label class="field-label">上下文窗口</label>
+            <input class="form-input" value="128000" />
+          </div>
+          <div>
+            <label class="field-label">默认温度</label>
+            <input class="form-input" value="0.0" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="btnCancelModal">取消</button>
+        <button type="button" class="btn btn-primary" id="btnConfirmAdd">保存模型</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const state = {
+      view: 'registry', // registry | sysconfig | chat
+      filterType: 'all',
+      viewport: 'desktop',
+      scene: 'normal',
+      voiceStatus: 'idle',
+      hasFile: false,
+      seconds: 0,
+      timerId: null,
+      waveId: null,
+      transcribeId: null,
+      models: [
+        { id: 'm1', name: 'DeepSeek-V3.2', model_id: 'deepseek-v3.2', type: 'llm', provider: 'deepseek', spec: '128k / 思考·可切换', is_active: true },
+        { id: 'm2', name: 'Qwen2.5-VL-72B', model_id: 'qwen2.5-vl-72b-instruct', type: 'multimodal', provider: 'dashscope', spec: '32k / 标准推理', is_active: true },
+        { id: 'm3', name: 'BGE-M3', model_id: 'bge-m3', type: 'embedding', provider: 'siliconflow', spec: '8k 向量', is_active: true },
+        { id: 'm4', name: 'SenseVoiceSmall', model_id: 'FunAudioLLM/SenseVoiceSmall', type: 'stt', provider: 'siliconflow', spec: '—', is_active: true },
+      ],
+      defaults: {
+        llm_model_name: 'DeepSeek-V3.2',
+        multimodal_model_name: 'Qwen2.5-VL-72B',
+        embed_model_name: 'BGE-M3',
+        stt_model_name: 'SenseVoiceSmall',
+      }
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const TYPE_META = {
+      llm: { label: 'LLM', cls: 'badge-llm' },
+      multimodal: { label: '多模态', cls: 'badge-multimodal' },
+      embedding: { label: 'Embedding', cls: 'badge-embedding' },
+      stt: { label: '语音识别 STT', cls: 'badge-stt' },
+    };
+
+    // 初始化声波柱
+    const waveform = $('waveform');
+    for (let i = 0; i < 24; i++) {
+      const b = document.createElement('span');
+      b.className = 'wave-bar';
+      b.style.height = '4px';
+      waveform.appendChild(b);
+    }
+
+    function showToast(msg) {
+      const t = $('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      clearTimeout(t._tid);
+      t._tid = setTimeout(() => t.classList.remove('show'), 2400);
+    }
+
+    function getActiveDefaultSttModel() {
+      const name = state.defaults.stt_model_name;
+      if (!name) return null;
+      return state.models.find((m) => m.type === 'stt' && m.is_active && (m.name === name || m.model_id === name)) || null;
+    }
+
+    function renderLoopBanner() {
+      const sttModels = state.models.filter((m) => m.type === 'stt' && m.is_active);
+      const activeStt = getActiveDefaultSttModel();
+
+      $('loopDot').className = 'status-dot ' + (activeStt ? 'on' : 'off');
+      if (activeStt) {
+        $('loopSummaryText').innerHTML = `<strong>闭环已打通：</strong>聊天输入框麦克风已启用，当前默认语音模型为 <code>${activeStt.name}</code>`;
+      } else if (!state.defaults.stt_model_name) {
+        $('loopSummaryText').innerHTML = `<strong>语音输入未启用：</strong>系统设置中「默认语音模型」留空，聊天输入框将自动隐藏 🎤 按钮`;
+      } else {
+        $('loopSummaryText').innerHTML = `<strong>语音输入已暂停：</strong>默认语音模型 <code>${state.defaults.stt_model_name}</code> 已被停用，聊天输入框将自动隐藏 🎤 按钮`;
+      }
+
+      $('loopChain').innerHTML = `
+        <span class="chain-pill ${sttModels.length ? 'ok' : 'warn'}">① 语音模型 ${sttModels.length} 个可用</span>
+        <span>→</span>
+        <span class="chain-pill ${activeStt ? 'ok' : 'warn'}">② 默认语音：${activeStt ? activeStt.name : '未生效'}</span>
+        <span>→</span>
+        <span class="chain-pill ${activeStt ? 'ok' : ''}">③ 聊天框 🎤 ${activeStt ? '显示' : '隐藏'}</span>
+      `;
+    }
+
+    // ===== 视图 1：模型管理渲染 =====
+    function renderRegistry() {
+      const counts = {
+        all: state.models.length,
+        llm: state.models.filter((m) => m.type === 'llm').length,
+        multimodal: state.models.filter((m) => m.type === 'multimodal').length,
+        embedding: state.models.filter((m) => m.type === 'embedding').length,
+        stt: state.models.filter((m) => m.type === 'stt').length,
+      };
+      const tabs = [
+        { k: 'all', label: '全部' },
+        { k: 'llm', label: 'LLM' },
+        { k: 'multimodal', label: '多模态' },
+        { k: 'embedding', label: 'Embedding' },
+        { k: 'stt', label: '语音识别 STT' },
+      ];
+      $('registryTypePills').innerHTML = tabs.map((t) => `
+        <button class="type-pill ${state.filterType === t.k ? 'active' : ''}" data-filter="${t.k}">
+          ${t.label} <span class="cnt">${counts[t.k]}</span>
+        </button>
+      `).join('');
+
+      document.querySelectorAll('[data-filter]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.filterType = btn.dataset.filter;
+          renderRegistry();
+        });
+      });
+
+      const list = state.filterType === 'all'
+        ? state.models
+        : state.models.filter((m) => m.type === state.filterType);
+
+      $('modelTableBody').innerHTML = list.map((m) => {
+        const tm = TYPE_META[m.type];
+        const roles = [];
+        if (m.type === 'llm' && m.name === state.defaults.llm_model_name) roles.push('<span class="badge badge-role-primary">默认对话</span>');
+        if (m.type === 'multimodal' && m.name === state.defaults.multimodal_model_name) roles.push('<span class="badge badge-role-violet">识图兜底</span>');
+        if (m.type === 'embedding' && m.name === state.defaults.embed_model_name) roles.push('<span class="badge badge-role-emerald">全局向量</span>');
+        if (m.type === 'stt' && m.name === state.defaults.stt_model_name) roles.push('<span class="badge badge-role-cyan">默认语音</span>');
+
+        return `
+          <tr>
+            <td>
+              <div class="model-name-row">
+                <span>${m.name}</span>
+                ${roles.join('')}
+              </div>
+              <div class="model-id-sub">${m.model_id}</div>
+            </td>
+            <td><span class="badge ${tm.cls}">${tm.label}</span></td>
+            <td style="color: var(--text-secondary); font-size: 12.5px;">${m.provider}</td>
+            <td style="color: var(--text-muted); font-size: 12px;">${m.spec}</td>
+            <td>
+              <button type="button" class="switch ${m.is_active ? 'on' : ''}" data-toggle="${m.id}" title="切换启用状态"></button>
+            </td>
+            <td style="text-align: right; white-space: nowrap;">
+              <button type="button" class="btn btn-sm" data-test="${m.id}">测试连接</button>
+              <button type="button" class="btn btn-sm btn-danger-ghost" data-del="${m.id}">删除</button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+
+      document.querySelectorAll('[data-toggle]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const m = state.models.find((x) => x.id === el.dataset.toggle);
+          m.is_active = !m.is_active;
+          renderAll();
+          showToast(`${m.name} 已${m.is_active ? '启用' : '停用'}${m.type === 'stt' ? '（已同步更新聊天输入框状态）' : ''}`);
+        });
+      });
+
+      document.querySelectorAll('[data-test]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const m = state.models.find((x) => x.id === el.dataset.test);
+          el.textContent = '测试中…';
+          el.disabled = true;
+          setTimeout(() => {
+            el.textContent = '测试连接';
+            el.disabled = false;
+            if (m.type === 'stt') {
+              showToast(`✓ ${m.name} 语音接口连通（静音 WAV 探测 210ms）`);
+            } else {
+              showToast(`✓ ${m.name} 连接正常（180ms）`);
+            }
+          }, 650);
+        });
+      });
+
+      document.querySelectorAll('[data-del]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const m = state.models.find((x) => x.id === el.dataset.del);
+          if (m.type === 'stt' && m.name === state.defaults.stt_model_name) {
+            showToast('⚠️ 无法直接删除：正被「系统默认语音模型」引用，请先在系统设置解绑');
+            return;
+          }
+          if (m.name === state.defaults.llm_model_name || m.name === state.defaults.multimodal_model_name) {
+            showToast('⚠️ 无法直接删除：正被系统默认模型引用');
+            return;
+          }
+          state.models = state.models.filter((x) => x.id !== m.id);
+          renderAll();
+          showToast(`已删除模型 ${m.name}`);
+        });
+      });
+    }
+
+    // ===== 视图 2：系统设置渲染 =====
+    function renderSysConfig() {
+      const llmList = state.models.filter((m) => m.type === 'llm' && m.is_active);
+      const mmList = state.models.filter((m) => m.type === 'multimodal' && m.is_active);
+      const sttList = state.models.filter((m) => m.type === 'stt' && m.is_active);
+
+      $('cfgLlmSelect').innerHTML = llmList.map((m) =>
+        `<option value="${m.name}" ${state.defaults.llm_model_name === m.name ? 'selected' : ''}>${m.name} (${m.model_id})</option>`
+      ).join('');
+
+      $('cfgMultimodalSelect').innerHTML =
+        `<option value="">未配置（留空）</option>` +
+        mmList.map((m) => `<option value="${m.name}" ${state.defaults.multimodal_model_name === m.name ? 'selected' : ''}>${m.name} (${m.model_id})</option>`).join('');
+
+      $('cfgSttSelect').innerHTML =
+        `<option value="">未配置（关闭语音转文字）</option>` +
+        sttList.map((m) => `<option value="${m.name}" ${state.defaults.stt_model_name === m.name ? 'selected' : ''}>${m.name} (${m.model_id})</option>`).join('');
+
+      if (!sttList.length) {
+        $('cfgSttHint').innerHTML = '当前没有已启用的语音识别 (STT) 模型，请先前往「模型管理」注册或启用。';
+      } else if (state.defaults.stt_model_name && !sttList.some((m) => m.name === state.defaults.stt_model_name)) {
+        $('cfgSttHint').innerHTML = `<span style="color:var(--amber);">⚠️ 原默认模型「${state.defaults.stt_model_name}」已停用，请重新选择或去模型管理启用。</span>`;
+      } else {
+        $('cfgSttHint').textContent = '仅列出模型管理中类型为「语音识别 STT」且已启用的模型。';
+      }
+    }
+
+    $('btnSaveConfig').addEventListener('click', () => {
+      state.defaults.llm_model_name = $('cfgLlmSelect').value;
+      state.defaults.multimodal_model_name = $('cfgMultimodalSelect').value;
+      state.defaults.stt_model_name = $('cfgSttSelect').value;
+      renderAll();
+      showToast('系统默认模型已保存，已同步到模型管理与聊天输入框');
+    });
+
+    // ===== 视图 3：聊天输入框（方案 A） =====
+    function stopTimers() {
+      clearInterval(state.timerId);
+      clearInterval(state.waveId);
+      clearTimeout(state.transcribeId);
+      state.timerId = state.waveId = state.transcribeId = null;
+    }
+
+    function showAlert(msg, isError = false) {
+      $('voiceAlertText').textContent = msg;
+      $('voiceAlert').className = 'voice-alert' + (isError ? ' error' : '');
+      $('voiceAlert').style.display = 'flex';
+    }
+
+    function hideAlert() { $('voiceAlert').style.display = 'none'; }
+
+    function canSendNow() {
+      return $('composerTextarea').value.trim().length > 0 || state.hasFile;
+    }
+
+    function renderChat() {
+      const activeStt = getActiveDefaultSttModel();
+      const isGenerating = state.scene === 'generating';
+      const isRecording = state.voiceStatus === 'recording';
+      const isTranscribing = state.voiceStatus === 'transcribing';
+
+      $('chatShell').classList.toggle('mobile', state.viewport === 'mobile');
+      $('attachmentsRow').style.display = state.hasFile ? 'flex' : 'none';
+      $('composerBox').classList.toggle('recording', isRecording);
+      $('composerBox').classList.toggle('transcribing', isTranscribing);
+      $('generatingBanner').style.display = isGenerating ? 'flex' : 'none';
+      $('composerTextarea').disabled = isGenerating;
+
+      $('chatTopVoiceMeta').textContent = activeStt
+        ? `语音识别：${activeStt.name}`
+        : '语音识别：未启用（麦克风已自动隐藏）';
+
+      $('normalToolbar').style.display = (!isRecording && !isTranscribing) ? 'flex' : 'none';
+      $('recordingBar').style.display = isRecording ? 'flex' : 'none';
+      $('transcribingBar').style.display = isTranscribing ? 'flex' : 'none';
+
+      // 核心闭环控制：只有存在已启用的默认语音模型时，才显示麦克风按钮
+      $('btnMic').style.display = activeStt ? 'inline-flex' : 'none';
+      $('btnMic').title = activeStt ? `语音转文字（${activeStt.name}）` : '';
+
+      [$('btnPlus'), $('btnRouting'), $('btnApproval'), $('btnModel'), $('btnMic')].forEach((b) => {
+        b.disabled = isGenerating;
+      });
+
+      const sendBtn = $('btnSend');
+      if (isGenerating) {
+        sendBtn.disabled = false;
+        sendBtn.innerHTML = '<svg width="14" height="14" fill="currentColor" viewBox="0 0 20 20"><rect x="5" y="5" width="10" height="10" rx="1.5"/></svg>';
+      } else {
+        sendBtn.disabled = !canSendNow();
+        sendBtn.innerHTML = '<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24" style="transform: rotate(-90deg);"><path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M13 6l6 6-6 6" /></svg>';
+      }
+    }
+
+    function insertTextAtCursor(text) {
+      const ta = $('composerTextarea');
+      const start = ta.selectionStart ?? ta.value.length;
+      const end = ta.selectionEnd ?? ta.value.length;
+      ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
+      const pos = start + text.length;
+      ta.focus();
+      ta.setSelectionRange(pos, pos);
+      renderChat();
+    }
+
+    function startRecording() {
+      if (state.scene === 'generating') return;
+      hideAlert();
+      if (state.scene === 'denied') {
+        showAlert('未获得麦克风权限：请在浏览器地址栏左侧允许访问麦克风后重试。', true);
+        return;
+      }
+      state.voiceStatus = 'recording';
+      state.seconds = 0;
+      $('recTimer').textContent = '00:00';
+      renderChat();
+
+      state.timerId = setInterval(() => {
+        state.seconds += 1;
+        const m = String(Math.floor(state.seconds / 60)).padStart(2, '0');
+        const s = String(state.seconds % 60).padStart(2, '0');
+        $('recTimer').textContent = `${m}:${s}`;
+        if (state.scene === 'silent' && state.seconds === 3) {
+          cancelRecording();
+          showAlert('未检测到清晰人声，请靠近麦克风或检查输入设备后重试。', false);
+        }
+      }, 1000);
+
+      const bars = waveform.querySelectorAll('.wave-bar');
+      state.waveId = setInterval(() => {
+        bars.forEach((b, idx) => {
+          const isSilent = state.scene === 'silent';
+          const weight = 1 - Math.abs(idx - 12) / 12;
+          b.style.height = (isSilent ? 3 + Math.random() * 2 : 4 + Math.round((Math.random() * 14 + 3) * (0.45 + weight * 0.55))) + 'px';
+        });
+      }, 110);
+    }
+
+    function cancelRecording() {
+      stopTimers();
+      state.voiceStatus = 'idle';
+      renderChat();
+    }
+
+    function finishRecording() {
+      stopTimers();
+      if (state.scene === 'silent') {
+        state.voiceStatus = 'idle';
+        renderChat();
+        showAlert('未检测到清晰人声，请重试。', false);
+        return;
+      }
+      const activeStt = getActiveDefaultSttModel();
+      state.voiceStatus = 'transcribing';
+      $('transcribingText').textContent = `正在调用 ${activeStt ? activeStt.name : '语音模型'} 转写…`;
+      renderChat();
+
+      state.transcribeId = setTimeout(() => {
+        state.voiceStatus = 'idle';
+        const sample = $('composerTextarea').value.trim()
+          ? '顺便把环比跌幅超过 15% 的城市标红，整理成表格。'
+          : '请把华东区八月份流失的大客户名单按金额从高到低列出来，并给出下个月的挽回建议。';
+        insertTextAtCursor(sample);
+        showToast('转写完成，已填入输入框（可修改后按 Enter 发送）');
+      }, 950);
+    }
+
+    // 导航与弹窗事件
+    document.querySelectorAll('.flow-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        stopTimers();
+        state.voiceStatus = 'idle';
+        state.view = tab.dataset.view;
+        document.querySelectorAll('.flow-tab').forEach((t) => t.classList.toggle('active', t === tab));
+        document.querySelectorAll('.view-panel').forEach((p) => p.classList.toggle('active', p.id === 'view-' + state.view));
+        renderAll();
+      });
+    });
+
+    $('btnDark').addEventListener('click', () => {
+      document.body.classList.toggle('dark');
+      const isDark = document.body.classList.contains('dark');
+      $('btnDark').textContent = isDark ? '☀️ 浅色' : '🌙 暗色';
+    });
+
+    // 新增模型弹窗
+    $('btnOpenAddModal').addEventListener('click', () => $('addModal').classList.add('open'));
+    $('btnCloseModal').addEventListener('click', () => $('addModal').classList.remove('open'));
+    $('btnCancelModal').addEventListener('click', () => $('addModal').classList.remove('open'));
+    $('newModelType').addEventListener('change', (e) => {
+      const isStt = e.target.value === 'stt';
+      const isLlm = e.target.value === 'llm' || e.target.value === 'multimodal';
+      $('sttHintBox').style.display = isStt ? 'block' : 'none';
+      $('llmExtraFields').style.display = isLlm ? 'grid' : 'none';
+    });
+    $('btnConfirmAdd').addEventListener('click', () => {
+      const type = $('newModelType').value;
+      const name = $('newModelName').value.trim() || '未命名模型';
+      const model_id = $('newModelId').value.trim() || 'custom-model';
+      const provider = $('newModelProvider').value;
+      state.models.push({
+        id: 'm' + Date.now(),
+        name,
+        model_id,
+        type,
+        provider,
+        spec: type === 'stt' ? '—' : type === 'embedding' ? '默认规格' : '128k / 标准推理',
+        is_active: true,
+      });
+      $('addModal').classList.remove('open');
+      renderAll();
+      showToast(`已注册模型「${name}」，可前往系统设置设为默认`);
+    });
+
+    // 聊天页场景与交互
+    document.querySelectorAll('[data-viewport]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.viewport = btn.dataset.viewport;
+        document.querySelectorAll('[data-viewport]').forEach((b) => b.classList.toggle('active', b === btn));
+        renderChat();
+      });
+    });
+    document.querySelectorAll('[data-scene]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        stopTimers();
+        state.voiceStatus = 'idle';
+        hideAlert();
+        state.scene = btn.dataset.scene;
+        document.querySelectorAll('[data-scene]').forEach((b) => b.classList.toggle('active', b === btn));
+        const ta = $('composerTextarea');
+        if (state.scene === 'withText') { ta.value = '基于上面的华东区数据，'; state.hasFile = false; }
+        else if (state.scene === 'withFile') { ta.value = ''; state.hasFile = true; }
+        else { ta.value = ''; state.hasFile = false; }
+        if (state.scene === 'denied') showAlert('已模拟无麦克风权限环境，点击 🎤 查看提示。', false);
+        if (state.scene === 'silent') showAlert('已模拟环境静音，点击 🎤 约 3 秒后自动提示。', false);
+        renderChat();
+      });
+    });
+
+    $('composerTextarea').addEventListener('input', renderChat);
+    $('composerTextarea').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('btnSend').click(); }
+    });
+    $('removeFileBtn').addEventListener('click', () => { state.hasFile = false; renderChat(); });
+    $('voiceAlertClose').addEventListener('click', hideAlert);
+    $('btnMic').addEventListener('click', startRecording);
+    $('btnRecCancel').addEventListener('click', cancelRecording);
+    $('btnRecDone').addEventListener('click', finishRecording);
+    $('btnCancelTranscribe').addEventListener('click', cancelRecording);
+    $('btnSend').addEventListener('click', () => {
+      if (state.scene === 'generating') {
+        state.scene = 'normal';
+        document.querySelectorAll('[data-scene]').forEach((b) => b.classList.toggle('active', b.dataset.scene === 'normal'));
+        renderChat();
+        showToast('已停止生成');
+        return;
+      }
+      if (!canSendNow()) return;
+      const box = $('chatMessages');
+      const div = document.createElement('div');
+      div.className = 'msg msg-user';
+      div.textContent = $('composerTextarea').value.trim() || '（仅发送附件）';
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+      $('composerTextarea').value = '';
+      state.hasFile = false;
+      renderChat();
+    });
+
+    function renderAll() {
+      renderLoopBanner();
+      renderRegistry();
+      renderSysConfig();
+      renderChat();
+    }
+
+    renderAll();
+  </script>
+</body>
+</html>

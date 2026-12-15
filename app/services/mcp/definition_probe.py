@@ -282,6 +282,7 @@ async def probe_server(
             user_info=user_info,
             server_name=server_name,
             skipped=context_skipped,
+            register_redaction=False,
         )
     if context_skipped:
         logger.info(

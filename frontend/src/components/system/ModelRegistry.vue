@@ -13,6 +13,10 @@ import {
   filterDiscoveredModels,
   formatThinkingSummary,
   getModelSystemRoleBadges,
+  inferModelType,
+  modelRoleBadgeClass,
+  shouldAutoFillModelType,
+  type ModelTypeGuess,
   type SystemDefaultModelNames,
 } from '../../utils/modelRegistryHelpers'
 import {
@@ -57,6 +61,10 @@ const setModelViewMode = (mode: 'table' | 'card') => {
 }
 const testingModelId = ref<string | null>(null)
 const testingFormModel = ref(false)
+// 用户是否在本弹窗里手动改过「模型类型」：改过则不再被推断结果覆盖
+const typeTouched = ref(false)
+const initialModelType = ref('llm')
+const typeAutoFilled = ref(false)
 const showModelModal = ref(false)
 const isEditingModel = ref(false)
 const showDeleteConfirm = ref(false)
@@ -81,6 +89,13 @@ const discoveredModels = ref<AIModelOption[]>([])
 const systemDefaultModels = ref<SystemDefaultModelNames>({})
 const modelPingStatus = ref<Record<string, { ok: boolean; ms?: number; message?: string; steps?: ModelDiagnosticStep[] }>>({})
 const testedInCurrentEdit = ref(false)
+// 复制来源模型名：复制会清空 api_key（安全考虑），界面必须告诉用户「密钥没带过来」，
+// 否则用户会以为留空等于沿用原模型密钥，直接点「加载模型列表」拿到一个莫名其妙的 401。
+const clonedFromModelName = ref('')
+const apiKeyInputRef = ref<HTMLInputElement | null>(null)
+// 只有复制场景或用户真的点了「加载模型列表」才做琥珀高亮：
+// 新建表单一打开就报警会把正常填写流程变成错觉。
+const apiKeyNeedsAttention = ref(false)
 // 模型配置排障：后端回传的分步耗时 + 诊断原文都留在弹窗里，方便安装方复制给运维。
 const modalError = ref('')
 const diagnosticSteps = ref<ModelDiagnosticStep[]>([])
@@ -202,7 +217,17 @@ const providerCatalog = [
     { value: 'other', label: '其他 OpenAI 兼容服务', icon: 'API', color: '#64748b' },
 ]
 const supportedProviders = new Set(Object.keys(providerDefaultBaseUrls).concat(['azure', 'other']))
-const supportedTypes = new Set(['llm', 'embedding', 'multimodal'])
+const supportedTypes = new Set(['llm', 'embedding', 'multimodal', 'stt'])
+// Ollama 与可自定义地址的本地/无鉴权网关通常不需要 API Key；
+// 加载模型列表仍由后端按实际返回（401/200）给出诊断，不在前端一刀切拦截。
+const API_KEY_OPTIONAL_PROVIDERS = new Set(['ollama', 'other'])
+const formatModelTypeLabel = (type?: string) => {
+    if (type === 'llm') return 'LLM'
+    if (type === 'multimodal') return '多模态'
+    if (type === 'stt') return '语音识别'
+    return 'Embedding'
+}
+const isNonChatModelType = (type?: string) => type === 'embedding' || type === 'stt'
 // 输入上下文与输出上限共用同一组快捷值：两列按钮集合、档位、顺序完全一致，
 // 视觉上左右对齐；最高覆盖到 1M（1048576）以适配长上下文模型。
 const tokenSizePresets = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]
@@ -235,6 +260,7 @@ const modelTypeCounts = computed(() => ({
     llm: models.value.filter((m) => m.type === 'llm').length,
     multimodal: models.value.filter((m) => m.type === 'multimodal').length,
     embedding: models.value.filter((m) => m.type === 'embedding').length,
+    stt: models.value.filter((m) => m.type === 'stt').length,
 }))
 
 const activeModelsCount = computed(() => models.value.filter((m) => m.is_active).length)
@@ -253,7 +279,7 @@ const filteredDiscoveredModels = computed(() =>
 const activeFilterChips = computed(() => {
     const chips: Array<{ key: string; label: string; clear: () => void }> = []
     if (modelTypeFilter.value !== 'all') {
-        const typeMap: Record<string, string> = { llm: 'LLM', multimodal: '多模态', embedding: 'Embedding' }
+        const typeMap: Record<string, string> = { llm: 'LLM', multimodal: '多模态', embedding: 'Embedding', stt: '语音识别' }
         chips.push({ key: 'type', label: `类型：${typeMap[modelTypeFilter.value] || modelTypeFilter.value}`, clear: () => { modelTypeFilter.value = 'all' } })
     }
     if (modelProviderFilter.value !== 'all') {
@@ -336,6 +362,7 @@ const fetchGlobalTemperature = async () => {
             llm: String(byKey.get('llm_model_name') || ''),
             multimodal: String(byKey.get('multimodal_model_name') || ''),
             embedding: String(byKey.get('embed_model_name') || ''),
+            stt: String(byKey.get('stt_model_name') || ''),
         }
     } catch (error) {
         console.warn('Failed to fetch global model temperature', error)
@@ -395,6 +422,69 @@ const canDiscoverModels = computed(() => {
         provider !== 'azure' &&
         String(modelForm.value.api_base_url || '').trim()
     )
+})
+
+/** 只有「编辑一个已保存且确实存了 Key 的模型」时，留空才真的等价于沿用原密钥。 */
+const canReuseSavedApiKey = computed(() => Boolean(
+    isEditingModel.value
+    && modelForm.value.id
+    && modelForm.value.has_api_key
+))
+
+const apiKeyMissing = computed(() => (
+    !String(modelForm.value.api_key || '').trim() && !canReuseSavedApiKey.value
+))
+
+const providerRequiresApiKey = computed(() => {
+    const provider = String(modelForm.value.provider || '')
+    return Boolean(provider) && !API_KEY_OPTIONAL_PROVIDERS.has(provider)
+})
+
+// 运行时：LLM / 多模态回退 llm_api_key，Embedding 回退全局 Embedding/LLM Key，STT 不回退。
+const modelTypeRuntimeUsesSystemDefaultKey = computed(() => {
+    const type = String(modelForm.value.type || 'llm')
+    return type !== 'stt'
+})
+
+// 测试连接：只有 LLM / 多模态会回退；Embedding 与 STT 的测试链路都不回退。
+const modelTypeTestUsesSystemDefaultKey = computed(() => {
+    const type = String(modelForm.value.type || 'llm')
+    return type !== 'embedding' && type !== 'stt'
+})
+
+const missingApiKeyHint = computed(() => {
+    if (!providerRequiresApiKey.value) {
+        if (modelTypeRuntimeUsesSystemDefaultKey.value) {
+            const type = String(modelForm.value.type || 'llm')
+            return type === 'embedding'
+                ? '尚未填写密钥。该供应商通常可留空；但 Embedding 运行时仍依赖全局 Embedding / LLM 密钥，缺失时会调用失败。'
+                : '尚未填写密钥。该供应商通常可留空；但 LLM 调用仍依赖系统默认密钥，缺失时将无法创建模型实例。'
+        }
+        return '尚未填写密钥。该供应商可留空（本地/无鉴权网关可不用填写）。'
+    }
+    if (modelTypeRuntimeUsesSystemDefaultKey.value) {
+        const type = String(modelForm.value.type || 'llm')
+        return type === 'embedding'
+            ? '尚未填写密钥。留空保存后，Embedding 运行时会回退到全局 Embedding / LLM 密钥，可能与该供应商不匹配。'
+            : '尚未填写密钥。留空保存后，调用会退回系统默认密钥，通常与当前供应商不匹配。'
+    }
+    return '尚未填写密钥。该模型类型不会回退到系统默认密钥，请填写该供应商的密钥。'
+})
+
+const apiKeyHighlighted = computed(() => (
+    apiKeyMissing.value && (Boolean(clonedFromModelName.value) || apiKeyNeedsAttention.value)
+))
+
+const apiKeyPlaceholder = computed(() => {
+    if (canReuseSavedApiKey.value) return '已配置，留空则保留原密钥'
+    if (clonedFromModelName.value) {
+        return providerRequiresApiKey.value
+            ? '复制不会带出密钥，请粘贴该供应商的 API Key'
+            : '复制不会带出密钥，本地/无鉴权网关可留空'
+    }
+    return providerRequiresApiKey.value
+        ? '粘贴该供应商的 API Key（必填）'
+        : '粘贴该供应商的 API Key（本地/无鉴权网关可留空）'
 })
 
 const handleProviderChange = () => {
@@ -500,6 +590,19 @@ const discoverProviderModels = async () => {
         showToast('Azure OpenAI 请手工填写部署名称', 'warning')
         return
     }
+    // 这条接口不会回退到系统默认密钥；对需要 Key 的供应商，空 Key 会 401，
+    // 先在表单里拦下来，比让用户读完一整段供应商返回的 "Invalid token" 再回到第一步要快。
+    if (apiKeyMissing.value && providerRequiresApiKey.value) {
+        showToast(
+            clonedFromModelName.value
+                ? '复制出来的配置没有密钥，请先填写原模型的 API Key 再加载模型列表'
+                : '请先填写 API Key 再加载模型列表（留空不会使用系统默认密钥）',
+            'warning',
+        )
+        apiKeyNeedsAttention.value = true
+        apiKeyInputRef.value?.focus()
+        return
+    }
     loadingDiscoveredModels.value = true
     showModelPicker.value = false
     clearDiagnostics()
@@ -529,9 +632,48 @@ const selectDiscoveredModel = (option: AIModelOption) => {
     if (!String(modelForm.value.name || '').trim()) {
         modelForm.value.name = option.name || option.model_id
     }
+    // 按模型名推断后只对「不填就用不了」的类型（向量 / 语音）自动填；
+    // 多模态与 LLM 常被直接当对话模型用，只标徽章不擅自改类型。
+    const guess = inferModelType(option.model_id)
+    if (shouldAutoFillModelType(guess) && !typeTouched.value) {
+        modelForm.value.type = guess.type
+        typeAutoFilled.value = true
+    } else if (!typeTouched.value && typeAutoFilled.value) {
+        // 先误选 STT/Embedding 被自动切类型后，改选普通模型时自动恢复弹窗初始类型
+        modelForm.value.type = initialModelType.value
+        typeAutoFilled.value = false
+    }
     discoveredModelQuery.value = ''
     showModelPicker.value = false
 }
+
+/** 类型 → 角色角标色板；与 `modelRoleBadgeClass()` 的 tone 取值一一对应。 */
+const DISCOVERED_TYPE_TONE: Record<ModelTypeGuess, 'primary' | 'violet' | 'emerald' | 'cyan'> = {
+    llm: 'primary',
+    multimodal: 'violet',
+    embedding: 'emerald',
+    stt: 'cyan',
+}
+
+/**
+ * 发现列表的视图模型：每行只推断一次，模板直接取用。
+ *
+ * 直接在模板里调函数会让每行渲染触发 3 次正则（label / tone / title 各一次），
+ * 30+ 模型时是无谓重复。
+ */
+const discoveredModelOptions = computed(() =>
+    filteredDiscoveredModels.value.map((option) => {
+        const guess = inferModelType(option.model_id)
+        return {
+            ...option,
+            typeLabel: formatModelTypeLabel(guess.type),
+            typeTone: DISCOVERED_TYPE_TONE[guess.type],
+            typeTitle: guess.matched
+                ? `按模型名推断：${guess.reason}（可手动修改）`
+                : '未命中推断规则，按默认 LLM 处理',
+        }
+    }),
+)
 
 const testModel = async (model: AIModel) => {
     testingModelId.value = model.id
@@ -596,6 +738,20 @@ const testCurrentModel = async () => {
         showToast('请先填写模型 ID', 'warning')
         return
     }
+    // 不阻断测试（同供应商确实可以复用系统默认密钥），但先说清这次用的是哪把 Key，
+    // 否则 401 会被当成「Key 填错了」。
+    if (apiKeyMissing.value) {
+        showToast(
+            !providerRequiresApiKey.value
+                ? modelTypeTestUsesSystemDefaultKey.value
+                    ? '未填写 API Key：该供应商通常可留空；若配置了系统默认密钥，本次测试会回退使用，否则会失败'
+                    : '未填写 API Key：该供应商通常可留空，本次测试将不带鉴权头'
+                : modelTypeTestUsesSystemDefaultKey.value
+                    ? '未填写 API Key：本次测试会退回系统默认密钥，通常与当前供应商不匹配'
+                    : '未填写 API Key：本次测试不会使用系统默认密钥，请填写后再测试',
+            'warning',
+        )
+    }
     testingFormModel.value = true
     clearDiagnostics()
     const startedAt = performance.now()
@@ -650,22 +806,31 @@ const openModelModal = (model?: AIModel, isClone = false) => {
     testedInCurrentEdit.value = false
     discoveredModels.value = []
     clearDiagnostics()
+    typeTouched.value = false
     if (model) {
         if (isClone) {
             isEditingModel.value = false
+            clonedFromModelName.value = model.name
+            apiKeyNeedsAttention.value = false
             modelForm.value = normalizeThinkingConfiguration({
                 ...model, 
                 id: undefined, 
                 name: `${model.name} (Copy)`,
                 model_id: `${model.model_id}-copy`,
-                api_key: '' 
+                api_key: '',
+                // 复制出来的是一份新配置，原模型的密钥既没带过来也不该被当作「已配置」
+                has_api_key: false,
             })
         } else {
             isEditingModel.value = true
+            clonedFromModelName.value = ''
+            apiKeyNeedsAttention.value = false
             modelForm.value = normalizeThinkingConfiguration({ ...model, api_key: '' })
         }
     } else {
         isEditingModel.value = false
+        clonedFromModelName.value = ''
+        apiKeyNeedsAttention.value = false
         modelForm.value = normalizeThinkingConfiguration({
             name: '',
             model_id: '',
@@ -678,11 +843,19 @@ const openModelModal = (model?: AIModel, isClone = false) => {
         })
     }
     lastProvider.value = String(modelForm.value.provider || 'openai')
+    initialModelType.value = String(modelForm.value.type || 'llm')
+    typeAutoFilled.value = false
     showModelModal.value = true
 }
 
 const cloneModel = (model: AIModel) => {
     openModelModal(model, true)
+    showToast({
+        type: 'warning',
+        title: '已复制配置，但 API Key 需要重新填写',
+        description: '出于安全，原模型的密钥不会带到新模型；请填入该供应商的密钥后再「测试连接」或「加载模型列表」。',
+        duration: 6000,
+    })
 }
 
 const saveModel = async () => {
@@ -735,7 +908,25 @@ const saveModel = async () => {
             showToast('更新成功', 'success')
         } else {
             await modelApi.create(payload as AIModelCreate)
-            showToast('创建成功', 'success')
+            if (apiKeyMissing.value) {
+                const modelType = String(modelForm.value.type || 'llm')
+                showToast(
+                    !providerRequiresApiKey.value
+                        ? modelTypeRuntimeUsesSystemDefaultKey.value
+                            ? modelType === 'embedding'
+                                ? '创建成功，但没有填写 API Key：该供应商通常可留空；若配置了全局 Embedding / LLM 密钥，调用会回退使用，否则会失败'
+                                : '创建成功，但没有填写 API Key：该供应商通常可留空；若配置了系统默认密钥，调用会回退使用，否则会失败'
+                            : '创建成功，但没有填写 API Key：该供应商通常可留空，本地/无鉴权网关不受影响'
+                        : modelTypeRuntimeUsesSystemDefaultKey.value
+                            ? modelType === 'embedding'
+                                ? '创建成功，但没有填写 API Key：Embedding 运行时会回退到全局 Embedding / LLM 密钥，可能与该供应商不匹配'
+                                : '创建成功，但没有填写 API Key：调用时会退回系统默认密钥，可能与该供应商不匹配'
+                            : '创建成功，但没有填写 API Key：该模型类型不会回退到系统默认密钥，调用时可能失败',
+                    'warning',
+                )
+            } else {
+                showToast('创建成功', 'success')
+            }
         }
         showModelModal.value = false
         fetchModels()
@@ -871,6 +1062,7 @@ onBeforeUnmount(() => {
                                   { value: 'llm', label: 'LLM', count: modelTypeCounts.llm },
                                   { value: 'multimodal', label: '多模态', count: modelTypeCounts.multimodal },
                                   { value: 'embedding', label: 'Embedding', count: modelTypeCounts.embedding },
+                                  { value: 'stt', label: '语音识别', count: modelTypeCounts.stt },
                                 ]"
                                 :key="`type-seg-${tab.value}`"
                                 type="button"
@@ -1023,13 +1215,13 @@ onBeforeUnmount(() => {
                                 <span
                                     v-for="badge in getModelSystemRoleBadges(m, systemDefaultModels)"
                                     :key="`m-${m.id}-role-${badge.text}`"
-                                    class="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-primary-dark"
+                                    class="rounded px-1.5 py-0.5 text-[10px] font-medium leading-none" :class="modelRoleBadgeClass(badge.tone)"
                                 >{{ badge.text }}</span>
                             </div>
                             <div class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-gray-500">
                                 <span>{{ providerLabels[m.provider] || m.provider }}</span>
                                 <span class="text-gray-300">·</span>
-                                <span>{{ m.type === 'llm' ? 'LLM' : (m.type === 'multimodal' ? '多模态' : 'Embedding') }}</span>
+                                <span>{{ formatModelTypeLabel(m.type) }}</span>
                                 <template v-if="(m.name || '').trim() !== (m.model_id || '').trim()">
                                     <span class="text-gray-300">·</span>
                                     <span class="font-mono text-gray-400 break-all">{{ m.model_id }}</span>
@@ -1060,19 +1252,20 @@ onBeforeUnmount(() => {
                         <div class="min-w-0">
                             <span class="block text-[10px] text-gray-400">默认温度</span>
                             <span class="mt-0.5 block font-medium tabular-nums text-gray-700">
-                                {{ m.type === 'embedding' ? '—' : normalizeTemperature(m.temperature).toFixed(2) }}
+                                {{ isNonChatModelType(m.type) ? '—' : normalizeTemperature(m.temperature).toFixed(2) }}
                             </span>
                         </div>
                         <div class="min-w-0">
                             <span class="block text-[10px] text-gray-400">思考能力</span>
                             <span class="mt-0.5 block truncate font-medium text-gray-700">
-                                {{ m.type === 'embedding' ? '—' : (formatThinkingSummary(m) || '标准推理') }}
+                                {{ isNonChatModelType(m.type) ? '—' : (formatThinkingSummary(m) || '标准推理') }}
                             </span>
                         </div>
                         <div class="min-w-0">
-                            <span class="block text-[10px] text-gray-400">{{ m.type === 'embedding' ? '上下文长度' : '上下文 / 输出' }}</span>
+                            <span class="block text-[10px] text-gray-400">{{ m.type === 'stt' ? '识别协议' : (m.type === 'embedding' ? '上下文长度' : '上下文 / 输出') }}</span>
                             <span class="mt-0.5 block truncate font-medium tabular-nums text-gray-700">
-                                <template v-if="m.type === 'embedding'">{{ m.context_size ? formatTokenSize(m.context_size) : '—' }}</template>
+                                <template v-if="m.type === 'stt'">/audio/transcriptions</template>
+                                <template v-else-if="m.type === 'embedding'">{{ m.context_size ? formatTokenSize(m.context_size) : '—' }}</template>
                                 <template v-else>{{ m.context_size ? formatTokenSize(m.context_size) : '默认' }} / {{ m.max_output_tokens ? formatTokenSize(m.max_output_tokens) : '默认' }}</template>
                             </span>
                         </div>
@@ -1158,7 +1351,7 @@ onBeforeUnmount(() => {
                                     <span
                                         v-for="badge in getModelSystemRoleBadges(m, systemDefaultModels)"
                                         :key="`card-${m.id}-role-${badge.text}`"
-                                        class="rounded bg-primary/10 px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-primary-dark"
+                                        class="rounded px-1.5 py-0.5 text-[10.5px] font-medium leading-none" :class="modelRoleBadgeClass(badge.tone)"
                                     >{{ badge.text }}</span>
                                     <button
                                         type="button"
@@ -1172,7 +1365,7 @@ onBeforeUnmount(() => {
                                 <div class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-gray-500">
                                     <span>{{ providerLabels[m.provider] || m.provider }}</span>
                                     <span class="text-gray-300">·</span>
-                                    <span>{{ m.type === 'llm' ? 'LLM' : (m.type === 'multimodal' ? '多模态' : 'Embedding') }}</span>
+                                    <span>{{ formatModelTypeLabel(m.type) }}</span>
                                     <template v-if="(m.name || '').trim() !== (m.model_id || '').trim()">
                                         <span class="text-gray-300">·</span>
                                         <span class="max-w-[180px] truncate font-mono text-[11px] text-gray-400" :title="m.model_id">{{ m.model_id }}</span>
@@ -1205,19 +1398,20 @@ onBeforeUnmount(() => {
                             <div class="min-w-0">
                                 <span class="block text-[11px] text-gray-400">默认温度</span>
                                 <span class="mt-0.5 block font-medium tabular-nums text-gray-700">
-                                    {{ m.type === 'embedding' ? '—' : normalizeTemperature(m.temperature).toFixed(2) }}
+                                    {{ isNonChatModelType(m.type) ? '—' : normalizeTemperature(m.temperature).toFixed(2) }}
                                 </span>
                             </div>
                             <div class="min-w-0">
                                 <span class="block text-[11px] text-gray-400">思考能力</span>
                                 <span class="mt-0.5 block truncate font-medium text-gray-700">
-                                    {{ m.type === 'embedding' ? '—' : (formatThinkingSummary(m) || '标准推理') }}
+                                    {{ isNonChatModelType(m.type) ? '—' : (formatThinkingSummary(m) || '标准推理') }}
                                 </span>
                             </div>
                             <div class="min-w-0">
-                                <span class="block text-[11px] text-gray-400">{{ m.type === 'embedding' ? '上下文长度' : '上下文 / 输出' }}</span>
+                                <span class="block text-[11px] text-gray-400">{{ m.type === 'stt' ? '识别协议' : (m.type === 'embedding' ? '上下文长度' : '上下文 / 输出') }}</span>
                                 <span class="mt-0.5 block truncate font-medium tabular-nums text-gray-700">
-                                    <template v-if="m.type === 'embedding'">{{ m.context_size ? formatTokenSize(m.context_size) : '—' }}</template>
+                                    <template v-if="m.type === 'stt'">/audio/transcriptions</template>
+                                    <template v-else-if="m.type === 'embedding'">{{ m.context_size ? formatTokenSize(m.context_size) : '—' }}</template>
                                     <template v-else>{{ m.context_size ? formatTokenSize(m.context_size) : '默认' }} / {{ m.max_output_tokens ? formatTokenSize(m.max_output_tokens) : '默认' }}</template>
                                 </span>
                             </div>
@@ -1306,7 +1500,7 @@ onBeforeUnmount(() => {
                                 <span
                                     v-for="badge in getModelSystemRoleBadges(m, systemDefaultModels)"
                                     :key="`${m.id}-role-${badge.text}`"
-                                    class="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-primary-dark"
+                                    class="rounded px-1.5 py-0.5 text-[10px] font-medium leading-none" :class="modelRoleBadgeClass(badge.tone)"
                                 >{{ badge.text }}</span>
                                 <button
                                     type="button"
@@ -1329,15 +1523,16 @@ onBeforeUnmount(() => {
                             <CubeIcon v-if="m.type === 'embedding'" class="h-3.5 w-3.5 text-gray-400" />
                             <span>{{ providerLabels[m.provider] || m.provider }}</span>
                             <span class="text-gray-300">·</span>
-                            <span class="text-gray-500">{{ m.type === 'llm' ? 'LLM' : (m.type === 'multimodal' ? '多模态' : 'Embedding') }}</span>
+                            <span class="text-gray-500">{{ formatModelTypeLabel(m.type) }}</span>
                         </span>
                     </td>
                     <td class="px-4 py-3 text-xs text-gray-500 tabular-nums">
                         <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <span v-if="m.type !== 'embedding'">温度 <b class="font-medium text-gray-700">{{ normalizeTemperature(m.temperature).toFixed(2) }}</b></span>
-                            <span v-if="m.context_size">输入 <b class="font-medium text-gray-700">{{ formatTokenSize(m.context_size) }}</b></span>
-                            <span v-if="m.max_output_tokens">输出 <b class="font-medium text-gray-700">{{ formatTokenSize(m.max_output_tokens) }}</b></span>
+                            <span v-if="!isNonChatModelType(m.type)">温度 <b class="font-medium text-gray-700">{{ normalizeTemperature(m.temperature).toFixed(2) }}</b></span>
+                            <span v-if="m.type !== 'stt' && m.context_size">{{ m.type === 'embedding' ? '上下文' : '输入' }} <b class="font-medium text-gray-700">{{ formatTokenSize(m.context_size) }}</b></span>
+                            <span v-if="m.type !== 'stt' && m.max_output_tokens">输出 <b class="font-medium text-gray-700">{{ formatTokenSize(m.max_output_tokens) }}</b></span>
                             <span v-if="formatThinkingSummary(m)" class="font-medium text-gray-700">{{ formatThinkingSummary(m) }}</span>
+                            <span v-if="m.type === 'stt'" class="text-gray-400">语音转文字</span>
                             <span v-if="m.type === 'embedding' && !m.context_size && !m.max_output_tokens" class="text-gray-400">默认规格</span>
                         </div>
                     </td>
@@ -1462,7 +1657,7 @@ onBeforeUnmount(() => {
                         <label class="block text-xs font-semibold text-gray-500 mb-1.5">类型</label>
                         <div class="flex flex-wrap gap-1.5">
                             <button
-                                v-for="opt in [{ value: 'all', label: '全部' }, { value: 'llm', label: 'LLM' }, { value: 'embedding', label: 'Embedding' }, { value: 'multimodal', label: 'Multimodal' }]"
+                                v-for="opt in [{ value: 'all', label: '全部' }, { value: 'llm', label: 'LLM' }, { value: 'embedding', label: 'Embedding' }, { value: 'multimodal', label: 'Multimodal' }, { value: 'stt', label: '语音识别' }]"
                                 :key="`mtype-${opt.value}`"
                                 type="button"
                                 class="rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
@@ -1588,6 +1783,19 @@ onBeforeUnmount(() => {
                         <h4 class="text-[13px] font-semibold text-gray-900">1. 供应商与鉴权</h4>
                         <span class="text-[11px] text-gray-400">配置 API 接入地址与密钥</span>
                     </div>
+                    <!-- 复制模型时密钥按安全要求不会带出，必须在表单最上方说明，
+                         否则用户会以为「留空 = 沿用原模型密钥」。 -->
+                    <div
+                        v-if="clonedFromModelName"
+                        role="note"
+                        class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800"
+                    >
+                        <p class="font-semibold">这是一份复制出来的配置：API Key 不会被复制</p>
+                        <p class="mt-0.5">
+                            出于安全，原模型「{{ clonedFromModelName }}」的密钥不会带到新模型里。
+                            请重新填写该供应商的 API Key，否则「加载模型列表」与「测试连接」都会被供应商以 401 拒绝。
+                        </p>
+                    </div>
                     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
                        <label class="block text-sm font-medium text-gray-700">提供商</label>
@@ -1621,7 +1829,17 @@ onBeforeUnmount(() => {
                     <div>
                        <label class="block text-sm font-medium text-gray-700">API Key</label>
                        <div class="relative">
-                           <input v-model="modelForm.api_key" :type="showApiKey ? 'text' : 'password'" class="model-form-control mt-1" style="padding-right: 2.25rem;" :placeholder="isEditingModel && modelForm.has_api_key ? '已配置，留空则保留原密钥' : '留空则使用系统默认密钥'" />
+                            <input
+                                ref="apiKeyInputRef"
+                                v-model="modelForm.api_key"
+                                :type="showApiKey ? 'text' : 'password'"
+                                class="model-form-control mt-1"
+                                :class="{ 'model-form-control-attention': apiKeyHighlighted }"
+                                style="padding-right: 2.25rem;"
+                                :placeholder="apiKeyPlaceholder"
+                                autocomplete="new-password"
+                                @input="apiKeyNeedsAttention = false"
+                            />
                            <button
                                type="button"
                                class="absolute right-2 top-1/2 -translate-y-1/2 mt-0.5 rounded p-1 text-gray-400 transition-colors hover:bg-gray-200/70 hover:text-gray-600 cursor-pointer"
@@ -1632,6 +1850,9 @@ onBeforeUnmount(() => {
                                <EyeIcon v-else class="h-4 w-4" />
                            </button>
                        </div>
+                       <p v-if="apiKeyHighlighted" class="mt-1 text-xs text-amber-600">
+                           {{ missingApiKeyHint }}
+                       </p>
                     </div>
                     </div>
                     <div>
@@ -1650,7 +1871,7 @@ onBeforeUnmount(() => {
                     <div>
                        <div class="flex items-center justify-between">
                            <label class="block text-sm font-medium text-gray-700">模型 ID (API)</label>
-                           <button type="button" class="discover-model-button" :class="{ 'discover-model-button-disabled': !canDiscoverModels }" :disabled="loadingDiscoveredModels || !canDiscoverModels" :title="canDiscoverModels ? '加载当前供应商模型列表' : (String(modelForm.provider) === 'azure' ? 'Azure OpenAI 请手工填写部署名称' : '请先填写 API Base URL')" @click.stop="discoverProviderModels">
+                            <button type="button" class="discover-model-button" :class="{ 'discover-model-button-disabled': !canDiscoverModels }" :disabled="loadingDiscoveredModels || !canDiscoverModels" :title="canDiscoverModels ? (apiKeyMissing && providerRequiresApiKey ? (clonedFromModelName ? '复制不会带出密钥，填入原模型的 API Key 后即可加载' : '需要先填写 API Key：加载模型列表不会使用系统默认密钥') : '加载当前供应商模型列表') : (String(modelForm.provider) === 'azure' ? 'Azure OpenAI 请手工填写部署名称' : '请先填写 API Base URL')" @click.stop="discoverProviderModels">
                                <svg v-if="loadingDiscoveredModels" class="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"/></svg>
                                <svg v-else class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16M4 12h16M4 17h16" /></svg>
                                {{ loadingDiscoveredModels ? '加载中' : '加载模型列表' }}
@@ -1667,20 +1888,25 @@ onBeforeUnmount(() => {
                                        placeholder="按名称或 ID 过滤供应商模型…"
                                        class="min-w-0 flex-1 rounded border border-gray-200 bg-white px-2 py-1 text-xs text-gray-700 outline-none focus:border-primary"
                                    />
-                                   <span class="shrink-0 text-[11px] tabular-nums text-gray-400">{{ filteredDiscoveredModels.length }}/{{ discoveredModels.length }}</span>
+                                   <span class="shrink-0 text-[11px] tabular-nums text-gray-400">{{ discoveredModelOptions.length }}/{{ discoveredModels.length }}</span>
                                    <button type="button" class="model-picker-close" aria-label="关闭模型列表" title="关闭" @click.stop="showModelPicker = false">×</button>
                                </div>
-                               <template v-if="filteredDiscoveredModels.length">
-                                   <button v-for="option in filteredDiscoveredModels" :key="option.model_id" type="button" class="model-picker-item" @click="selectDiscoveredModel(option)">
-                                       <span class="min-w-0 flex-1 text-left">
-                                           <span class="block truncate font-medium text-gray-800">{{ option.name }}</span>
-                                           <span class="block truncate text-xs font-mono text-gray-500">{{ option.model_id }}</span>
-                                       </span>
-                                       <span
-                                           v-if="existingModelIdSet.has(option.model_id)"
-                                           class="shrink-0 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700"
-                                       >已存在</span>
-                                   </button>
+                               <template v-if="discoveredModelOptions.length">
+                                      <button v-for="option in discoveredModelOptions" :key="option.model_id" type="button" class="model-picker-item" @click="selectDiscoveredModel(option)">
+                                          <span class="min-w-0 flex-1 text-left">
+                                              <span class="block truncate font-medium text-gray-800">{{ option.name }}</span>
+                                              <span class="block truncate text-xs font-mono text-gray-500">{{ option.model_id }}</span>
+                                          </span>
+                                          <span
+                                              class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium leading-none"
+                                              :class="modelRoleBadgeClass(option.typeTone)"
+                                              :title="option.typeTitle"
+                                          >{{ option.typeLabel }}</span>
+                                          <span
+                                              v-if="existingModelIdSet.has(option.model_id)"
+                                              class="shrink-0 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700"
+                                          >已存在</span>
+                                      </button>
                                </template>
                                <div v-else class="px-3 py-5 text-center text-xs text-gray-400">未找到匹配的候选模型</div>
                            </div>
@@ -1696,22 +1922,29 @@ onBeforeUnmount(() => {
                     </div>
                     <div>
                        <label class="block text-sm font-medium text-gray-700">模型类型</label>
-                       <select v-model="modelForm.type" class="model-form-control mt-1">
+                       <select v-model="modelForm.type" class="model-form-control mt-1" @change="typeTouched = true">
                            <option value="llm">LLM (文本生成)</option>
                            <option value="embedding">Embedding (向量)</option>
                            <option value="multimodal">Multimodal (多模态)</option>
+                           <option value="stt">语音识别 (STT · Speech-to-Text)</option>
                        </select>
                     </div>
+                    </div>
+                    <div
+                        v-if="modelForm.type === 'stt'"
+                        class="rounded-lg border border-cyan-200/80 bg-cyan-50/70 px-3 py-2 text-xs leading-relaxed text-cyan-800"
+                    >
+                        语音识别模型通过 OpenAI 兼容 <code class="font-mono">/audio/transcriptions</code> 接口调用，无需配置温度、上下文窗口与思考参数。保存后可在「系统设置 › AI 能力 › 智能体 › 默认模型」设为默认语音模型。
                     </div>
                 </section>
 
                 <!-- 分组卡 3：温度与高级设置 -->
-                <div v-if="modelForm.type !== 'embedding'" class="space-y-3 rounded-xl border border-gray-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                <div v-if="!isNonChatModelType(modelForm.type)" class="space-y-3 rounded-xl border border-gray-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                     <div class="flex items-center justify-between border-b border-gray-100 pb-2">
                         <h4 class="text-[13px] font-semibold text-gray-900">3. 推理温度、思考能力与上下文</h4>
                         <span class="text-[11px] text-gray-400">按模型单独微调默认行为</span>
                     </div>
-                    <template v-if="modelForm.type !== 'embedding'">
+                    <template v-if="!isNonChatModelType(modelForm.type)">
                         <section class="mb-3 rounded-lg border border-primary/10 bg-primary/5 p-3">
                             <div class="flex items-center justify-between gap-3">
                                 <div>
@@ -2076,6 +2309,17 @@ onBeforeUnmount(() => {
 .model-form-control-invalid:focus {
   border-color: rgb(248 113 113);
   box-shadow: 0 0 0 3px rgb(254 226 226);
+}
+
+/* 缺 Key 时只做琥珀色提示，不用错误红：还没提交，不该先报警。 */
+.model-form-control-attention {
+  border-color: rgb(252 211 77);
+  background: rgb(255 251 235);
+}
+
+.model-form-control-attention:focus {
+  border-color: rgb(245 158 11);
+  box-shadow: 0 0 0 3px rgb(254 243 199);
 }
 
 .provider-select-trigger {

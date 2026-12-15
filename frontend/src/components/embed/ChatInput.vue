@@ -26,8 +26,15 @@ import {
   skillScopeDisplayLabel,
   skillScopeShortTag,
 } from "@/utils/skillFlowBadges";
+import {
+  CLEAR_UNDO_MS,
+  buildClearUndoLabel,
+  countClearableAttachments,
+  shouldRestoreClearSnapshot,
+} from "@/utils/composerClear";
 import { DATASET_PORTAL_SYSTEM_COMMAND_ID, KNOWLEDGE_PORTAL_SYSTEM_COMMAND_ID } from "@/constants/datasetPortalCommand";
 import { getTemperatureGuidance } from "@/utils/temperatureGuidance";
+import { useVoiceRecorder } from "@/composables/chat/useVoiceRecorder";
 import {
   ArchiveBoxIcon,
   ArrowPathIcon,
@@ -220,14 +227,6 @@ const props = withDefaults(defineProps<{
   allowedKnowledgeBaseIds: null,
   sandboxWarmHintTitle: "沙箱已预热就绪",
   sandboxWarmHintSubtitle: "点这里查看运行状态",
-});
-
-const textareaPaddingRightClass = computed(() => {
-  const hasContext = Boolean(props.contextUsage && props.contextUsage.physical_window);
-  const hasGrounding = Boolean(props.enableGrounding);
-  if (hasContext && hasGrounding) return "pr-48";
-  if (hasContext || hasGrounding) return "pr-28";
-  return "";
 });
 
 const isInteractionLocked = computed(() => props.isProcessing || props.isSubmitting === true);
@@ -947,6 +946,9 @@ const handleInput = (e: Event) => {
   const target = e.target as HTMLTextAreaElement;
   const val = target.value;
   emit('update:modelValue', val);
+  // 重新开始打字就放弃这次撤销：撤销条继续挂着，既挡住输入框上方，
+  // 也让「撤销」变成可能覆盖新内容的陷阱（undo 里还有一层守卫）。
+  if (showClearUndo.value) hideClearUndo();
   if (props.activeLtmPreference && val) {
     emit('dismiss-ltm');
   }
@@ -984,6 +986,14 @@ const handleInput = (e: Event) => {
 const handleKeydown = (e: KeyboardEvent) => {
   if (isInteractionLocked.value) return;
   if (e.isComposing || isComposing.value) return;
+  // 一键清空：Ctrl / Cmd + Shift + X（排除 Alt/Option 组合，避免撞系统或输入法四键）。
+  // 不用 Ctrl+Shift+K（Firefox 打开 Web 控制台），也不用 Cmd+Shift+Backspace
+  //（Mac Chrome 的「清除浏览数据」），这两个组合会直接毁掉用户的现场。
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.key === "X" || e.key === "x")) {
+    e.preventDefault();
+    clearComposerContent();
+    return;
+  }
   if (showMentionList.value && mentionListRef.value && mentionListRef.value.handleKeydown(e)) return;
   if (showCommandMenu.value) {
     if (e.key === "ArrowUp") { e.preventDefault(); activeCommandIndex.value = (activeCommandIndex.value - 1 + filteredCommands.value.length) % filteredCommands.value.length; return; }
@@ -991,10 +1001,16 @@ const handleKeydown = (e: KeyboardEvent) => {
     if (e.key === "Enter") { e.preventDefault(); selectCommand(filteredCommands.value[activeCommandIndex.value]); return; }
     if (e.key === "Escape") { showCommandMenu.value = false; return; }
   }
+  if (e.key === "Escape" && (isVoiceRecording.value || isVoiceTranscribing.value)) {
+    e.preventDefault();
+    cancelVoiceRecording();
+    return;
+  }
   if (e.key === "Enter" && !e.shiftKey) {
     // 先拦默认行为再判能不能发：否则没内容可发时浏览器会照常插入一个换行，
     // 空输入框里敲回车就多出一行空——想换行的人本来就该用 Shift+Enter。
     e.preventDefault();
+    if (isVoiceRecording.value || isVoiceTranscribing.value) return;
     if (!canSend.value) return;
     sendWithImageParams();
   }
@@ -2658,6 +2674,9 @@ watch(() => props.agentId, () => {
   // 上一个智能体选的出图参数不该带过来：新智能体可能根本没勾 generate_image，
   // 那些标签发出去只会变成一句没人理会的「本次出图要求」。
   resetImageParams();
+  // 清空撤销快照里带着上一个智能体的改图/出图参数，切专家后必须作废，
+  // 否则 3 秒内点撤销会把旧专家的出图参数带到新专家上。
+  hideClearUndo();
 });
 
 const showDataKnowledgeCascade = ref(false);
@@ -2687,6 +2706,59 @@ const updateExpertMenuPosition = () => {
 const isUploading = ref(false);
 /** 最近一次上传失败的原因（人话），供改图页就地展示，不只靠一闪而过的 toast。 */
 const lastUploadError = ref("");
+
+/**
+ * 输入框右上角的清空入口是否出现。
+ *
+ * 生成中 / 上传中一律不出现：生成时输入区整体被锁，上传中清空会让上传完成回调
+ * 把附件重新 push 回来（等于没清），两者都是「清空必然不完整」的时机。
+ * 附件计数统一排除 `knowledge_settings`（设置项不算附件），与附件预览条/撤销文案口径一致。
+ */
+const showComposerClear = computed(() => Boolean(
+  !isInteractionLocked.value
+  && !isUploading.value
+  // 用 length 而不是 trim：纯空格也算「有内容」，否则会出现「快捷键能清、按钮不出现」的错位
+  && (props.modelValue.length > 0 || countClearableAttachments(uploadedFiles.value) > 0),
+));
+
+const activeComposerPillCount = computed(() => (
+  (props.contextUsage && props.contextUsage.physical_window ? 1 : 0)
+  + (props.enableGrounding ? 1 : 0)
+));
+
+/**
+ * 移动端（< sm）同时有「反幻觉 + 上下文用量」两个浮标时，右留白会达到 192–240px，
+ * 在 375px 手机上会把整个多行输入框压成 5 个字的窄竖条。此时移动端把浮标组抬到
+ * 输入框内部顶行（流内右对齐），只在桌面端（sm:）维持右上角叠加 + padding-right。
+ * 生成中 textarea 隐藏且顶部有跳动指示器，回落到右上角叠加避免重叠。
+ */
+const stackComposerPillsAboveInput = computed(
+  () => !isInteractionLocked.value && activeComposerPillCount.value >= 2,
+);
+
+/**
+ * 输入框右侧留白：反幻觉浮标、上下文用量浮标、清空按钮三样都要让位。
+ *
+ * Tailwind 只认完整类名，所以按「有哪几项」枚举，不拼字符串。
+ * 双浮标在移动端会退到顶部独立行，所以只给桌面端（sm:）加 pr-48 / pr-60，
+ * 避免 375px 手机上被 240px 右留白压成窄竖条。
+ */
+const textareaPaddingRightClass = computed(() => {
+  const pillCount = activeComposerPillCount.value;
+  const hasClear = showComposerClear.value;
+  if (hasClear) {
+    // 浮标宽度随 token 位数变化（「590k / 1024k」比「0 / 1024k」宽一截），
+    // 所以带 × 时不能按浮标最小宽度贴着算，要留出余量。
+    if (pillCount === 2) return "sm:pr-60";
+    if (pillCount === 1) return "pr-36";
+    // 只有 ×：移动端按钮 32px、桌面 22px
+    return "pr-14 sm:pr-12";
+  }
+  if (pillCount === 2) return "sm:pr-48";
+  if (pillCount === 1) return "pr-28";
+  return "";
+});
+
 const fileInputRef = ref<HTMLInputElement | null>(null);
 
 const attachedSkillIds = computed(() =>
@@ -3051,6 +3123,8 @@ const uploadSingleFile = async (file: File): Promise<boolean> => {
   }
 
   isUploading.value = true;
+  // 新附件开始上传即进入新输入流程：撤销旧快照会与即将返回的新附件混杂
+  hideClearUndo();
   const formData = new FormData();
   formData.append("file", file);
 
@@ -3126,6 +3200,278 @@ const addBase64Image = async (dataUrl: string, filename = 'crop_image.png') => {
   }
 };
 
+// 语音转文字（方案 A：发送键左侧独立麦克风 + 内联录音条）
+const insertTranscribedText = (text: string) => {
+  const cleanText = String(text || "").trim();
+  if (!cleanText) return;
+  // 转写结果会写回输入框：此时再保留「撤销清空」等于让用户把刚转好的话盖掉
+  hideClearUndo();
+  const current = props.modelValue || "";
+  const el = inputRef.value;
+  const rawStart = el && typeof el.selectionStart === "number" ? el.selectionStart : current.length;
+  const rawEnd = el && typeof el.selectionEnd === "number" ? el.selectionEnd : current.length;
+  // 输入框已有草稿但尚未被用户点入定位光标时，默认追加到末尾而非插在开头
+  const appendAtEnd =
+    current.length > 0 &&
+    rawStart === 0 &&
+    rawEnd === 0 &&
+    document.activeElement !== el;
+  const start = appendAtEnd ? current.length : rawStart;
+  const end = appendAtEnd ? current.length : rawEnd;
+  const nextValue = current.slice(0, start) + cleanText + current.slice(end);
+  emit("update:modelValue", nextValue);
+  const nextCursor = start + cleanText.length;
+  nextTick(() => {
+    const target = inputRef.value;
+    if (!target) return;
+    target.style.height = "auto";
+    target.style.height = Math.min(target.scrollHeight, 120) + "px";
+    target.focus();
+    try {
+      target.setSelectionRange(nextCursor, nextCursor);
+    } catch {
+      // 忽略部分移动浏览器光标定位异常
+    }
+  });
+};
+
+const {
+  voiceEnabled,
+  voiceModelName,
+  isRecording: isVoiceRecording,
+  isTranscribing: isVoiceTranscribing,
+  voiceSupported,
+  voiceUnavailableHint,
+  formattedDuration: voiceFormattedDuration,
+  waveformLevels: voiceWaveformLevels,
+  voiceError,
+  clearError: clearVoiceError,
+  resetVoiceState,
+  refreshVoiceStatus,
+  startRecording: startVoiceRecording,
+  finishRecording: finishVoiceRecording,
+  cancelRecording: cancelVoiceRecording,
+} = useVoiceRecorder({
+  onTranscribed: insertTranscribedText,
+  onNotice: (msg, type) => showToast(msg, type || "info"),
+  // 服务端语音模型配置异常仅对管理员展示诊断条；普通聊天用户看不到麦克风时不弹常驻报错
+  showServerStatusReason: () => props.currentUser?.role === "admin",
+});
+
+// 嵌入聊天等场景下鉴权凭证可能晚于组件挂载就绪，登录态就绪后重新探测语音能力
+watch(
+  () =>
+    props.currentUser?.user_id ||
+    props.currentUser?.user_name ||
+    props.currentUser?.id ||
+    props.currentUser?.username ||
+    "",
+  (nextUser, prevUser) => {
+    if (nextUser === prevUser) return;
+    // 换身份或登出时同步作废清空撤销快照、语音状态与旧报错，避免跨身份污染
+    hideClearUndo();
+    if (!nextUser) {
+      resetVoiceState();
+      return;
+    }
+    cancelVoiceRecording();
+    clearVoiceError();
+    void refreshVoiceStatus();
+  },
+);
+
+const handleStartVoiceRecording = () => {
+  hideClearUndo();
+  showPlusMenu.value = false;
+  showModelDropdown.value = false;
+  showExpertSelector.value = false;
+  showApprovalMenu.value = false;
+  showCommandMenu.value = false;
+  void startVoiceRecording();
+};
+
+/**
+ * 清空快照要连「隐式内容」一起存。
+ *
+ * 正文变空会触发 modelValue 的 watch（那是为「发送后重置」写的），它会顺手清掉
+ * 改图标记与尺寸/风格/张数；所以撤销只回填正文与附件是不够的，用户会觉得
+ * 「撤回来了，但参数全丢了」。
+ */
+const clearSnapshot = ref<{
+  text: string;
+  files: any[];
+  imageEditMode: boolean;
+  imageEditHasReference: boolean;
+  imageParamStyle: string;
+  imageParamSize: string;
+  imageParamCount: number;
+} | null>(null);
+const showClearUndo = ref(false);
+let clearUndoTimer: ReturnType<typeof setTimeout> | null = null;
+
+const clearUndoLabel = computed(() => {
+  // knowledge_settings 是设置项，不该被说成「附件」
+  return buildClearUndoLabel(clearSnapshot.value?.files);
+});
+
+const hideClearUndo = () => {
+  showClearUndo.value = false;
+  clearSnapshot.value = null;
+  if (clearUndoTimer) {
+    clearTimeout(clearUndoTimer);
+    clearUndoTimer = null;
+  }
+};
+
+/**
+ * 一键清空正文与附件（含知识库 chip、技能挂载）。
+ *
+ * 只改前端状态：不发请求、不写历史，撤销就是把快照原样放回去。
+ */
+const clearComposerContent = () => {
+  if (isInteractionLocked.value) return;
+  if (isUploading.value) {
+    // 按钮在上传中已经隐藏，走到这里通常是通过快捷键：静默忽略会让人以为快捷键失效
+    showToast("附件还在上传，完成后再清空", "warning");
+    return;
+  }
+  const text = props.modelValue;
+  // 排除不可见的 knowledge_settings 设置项，保持清空范围与显隐/文案口径一致
+  const files = uploadedFiles.value.filter((f) => f?.type !== "knowledge_settings");
+  if (!text.length && files.length === 0) return;
+  // 等待麦克风授权/录音/转写中统一先取消：否则清空后授权通过或音轨停止仍会把录音写回输入框
+  cancelVoiceRecording();
+  clearSnapshot.value = {
+    text,
+    files,
+    imageEditMode: imageEditMode.value,
+    imageEditHasReference: imageEditHasReference.value,
+    imageParamStyle: imageParamStyle.value,
+    imageParamSize: imageParamSize.value,
+    imageParamCount: imageParamCount.value,
+  };
+  emit("update:modelValue", "");
+  uploadedFiles.value = uploadedFiles.value.filter((f) => f?.type === "knowledge_settings");
+  // 改图模式依赖「输入里有哪张图」，图都被清掉后模式必须一起退，否则会留一个空壳标记
+  if (imageEditMode.value) exitImageEditMode();
+  // 尺寸/风格/张数属于「这一轮的准备」，清空就该一起清；快照已保存，撤销能原样回来
+  resetImageParams();
+  showMentionList.value = false;
+  showCommandMenu.value = false;
+  showClearUndo.value = true;
+  if (clearUndoTimer) clearTimeout(clearUndoTimer);
+  clearUndoTimer = setTimeout(hideClearUndo, CLEAR_UNDO_MS);
+  nextTick(() => inputRef.value?.focus());
+};
+
+const undoClearComposer = () => {
+  const snapshot = clearSnapshot.value;
+  if (!snapshot) return;
+  const busyWriting = Boolean(
+    isUploading.value || isVoiceRecording.value || isVoiceTranscribing.value,
+  );
+  // 清空之后用户可能已经重新打字、重新挂了附件，或正在上传新文件/语音录音：
+  // 此时撤销会覆盖新内容或造成新旧附件混杂，直接放弃这次撤销。
+  if (
+    !shouldRestoreClearSnapshot(
+      props.modelValue,
+      countClearableAttachments(uploadedFiles.value),
+      busyWriting,
+    )
+  ) {
+    showToast(
+      busyWriting ? "正在上传或语音输入，已取消撤销" : "输入框已有新内容，撤销没有覆盖它",
+      "warning",
+    );
+    hideClearUndo();
+    return;
+  }
+  emit("update:modelValue", snapshot.text);
+  uploadedFiles.value = [
+    ...uploadedFiles.value.filter((f) => f?.type === "knowledge_settings"),
+    ...snapshot.files,
+  ];
+  imageEditMode.value = snapshot.imageEditMode;
+  imageEditHasReference.value = snapshot.imageEditHasReference;
+  imageParamStyle.value = snapshot.imageParamStyle;
+  imageParamSize.value = snapshot.imageParamSize;
+  imageParamCount.value = snapshot.imageParamCount;
+  hideClearUndo();
+  nextTick(() => {
+    const el = inputRef.value;
+    if (!el) return;
+    el.focus();
+    // 清空时 modelValue watch 已把高度缩回 auto；撤销多行文本后必须重算高度，否则会塌成单行
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 120) + "px";
+    const end = el.value.length;
+    if (typeof el.setSelectionRange === "function") {
+      el.setSelectionRange(end, end);
+    }
+  });
+};
+
+// 清空后 3 秒内，用户通过任意非打字路径（点推荐问题/快捷指令、从 + 挂载技能/知识库/数据集、
+// 重选出图参数/改图、拖拽上传、启动录音）开始新输入时，立即收起撤销条。
+// uploading / recording / transcribing 必须用「false → true」边沿触发：
+// 录音中点清空时 cancelVoiceRecording() 调 mediaRecorder.stop() 是异步的，
+// 紧随其后的 modelValue 变空 flush 时 isVoiceRecording 仍为 true，电平判断会 0ms 秒杀撤销条。
+watch(
+  [
+    () => props.modelValue,
+    () => countClearableAttachments(uploadedFiles.value),
+    isUploading,
+    isVoiceRecording,
+    isVoiceTranscribing,
+    imageEditMode,
+    () => imageParamChips.value.length,
+  ],
+  (
+    [text, fileCount, uploading, recording, transcribing, editMode, paramCount],
+    [prevText, prevFileCount, prevUploading, prevRecording, prevTranscribing, prevEditMode, prevParamCount],
+  ) => {
+    if (!showClearUndo.value) return;
+    const startedBusy =
+      (!prevUploading && uploading)
+      || (!prevRecording && recording)
+      || (!prevTranscribing && transcribing);
+    const addedDraft =
+      (text.length > 0 && text !== prevText)
+      || (fileCount > 0 && fileCount > prevFileCount)
+      || (!prevEditMode && editMode)
+      || (paramCount > 0 && paramCount > prevParamCount);
+    if (startedBusy || addedDraft) {
+      hideClearUndo();
+    }
+  },
+);
+
+// 录音/转写态下麦克风按钮会被移除导致焦点回到 body，全局监听 Escape 确保始终能一键取消
+const handleGlobalVoiceEscape = (e: KeyboardEvent) => {
+  if (e.key === "Escape" && (isVoiceRecording.value || isVoiceTranscribing.value)) {
+    e.preventDefault();
+    cancelVoiceRecording();
+  }
+};
+
+onMounted(() => {
+  window.addEventListener("keydown", handleGlobalVoiceEscape);
+});
+
+onUnmounted(() => {
+  window.removeEventListener("keydown", handleGlobalVoiceEscape);
+  hideClearUndo();
+});
+
+watch(isInteractionLocked, (locked) => {
+  if (locked) {
+    // 任意宿主进入发送/生成态后彻底作废清空快照，避免快速回复结束后旧撤销条重新闪出
+    hideClearUndo();
+    // 连同等待麦克风授权、录音、转写一并取消，避免输入框锁定后权限通过强行起录
+    cancelVoiceRecording();
+  }
+});
+
 // 暴露属性给父组件
 const focus = () => {
   inputRef.value?.focus();
@@ -3135,6 +3481,10 @@ defineExpose({
   uploadedFiles,
   uploadSingleFile,
   addBase64Image,
+  // 会话切换/换身份/发送成功时由父组件调用：快照属于「这一次输入」，不能跨会话复用
+  discardClearUndo: hideClearUndo,
+  // 会话切换/换身份时宿主必须同时停止录音与转写，避免声音文本跨会话写入
+  cancelVoiceRecording,
   focus,
   openCommandDrawer,
   closeCommandDrawer,
@@ -3314,17 +3664,59 @@ defineExpose({
             </div>
         </div>
 
+        <!-- 语音转文字异常提示条（权限拒绝、设备不可用、未识别到人声等） -->
+        <div
+          v-if="voiceError"
+          data-testid="voice-input-error"
+          class="mb-2 flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300"
+        >
+          <span class="leading-snug">{{ voiceError }}</span>
+          <button
+            type="button"
+            class="shrink-0 rounded p-0.5 text-amber-600/80 transition-colors hover:bg-amber-200/50 hover:text-amber-900 dark:text-amber-300 dark:hover:bg-amber-900/50"
+            title="关闭提示"
+            aria-label="关闭语音提示"
+            @click="clearVoiceError"
+          >
+            <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
         <!-- Input Box -->
         <div
           data-tour="composer"
           @dragover.prevent
           @drop="handleDropFile"
           class="relative flex flex-col rounded-2xl border bg-white px-3 py-2.5 transition-all duration-300 dark:bg-gray-800"
-          :class="isProcessing
-            ? 'border-gray-300 dark:border-gray-600'
-            : 'border-gray-200 dark:border-gray-700 focus-within:border-gray-400 focus-within:ring-2 focus-within:ring-gray-900/5 dark:focus-within:border-gray-500 dark:focus-within:ring-gray-100/10'"
+          :class="isVoiceRecording
+            ? 'border-red-400/70 ring-2 ring-red-500/10 dark:border-red-500/70 dark:ring-red-500/20'
+            : isVoiceTranscribing
+              ? 'border-primary/60 ring-2 ring-primary/10 dark:border-primary/60 dark:ring-primary/20'
+              : isProcessing
+                ? 'border-gray-300 dark:border-gray-600'
+                : 'border-gray-200 dark:border-gray-700 focus-within:border-gray-400 focus-within:ring-2 focus-within:ring-gray-900/5 dark:focus-within:border-gray-500 dark:focus-within:ring-gray-100/10'"
         >
-            <!-- 三点跳动 Loading 指示器（已去掉输入框内小人跑道动画） -->
+            <!-- 清空后的 3 秒撤销入口：文本与附件一起恢复，避免误清后只能重打 -->
+            <div
+              v-if="showClearUndo && !isInteractionLocked && !isUploading && !isVoiceRecording && !isVoiceTranscribing"
+              data-testid="composer-clear-undo"
+              role="status"
+              aria-live="polite"
+              class="absolute bottom-full left-2 z-40 mb-2 flex items-center gap-3 rounded-xl bg-gray-900/95 px-3 py-2 text-xs text-white shadow-lg backdrop-blur dark:bg-gray-700/95"
+            >
+              <span>{{ clearUndoLabel }}</span>
+              <button
+                type="button"
+                data-testid="composer-clear-undo-btn"
+                class="rounded-md bg-white/15 px-2 py-1 font-semibold text-white transition-colors hover:bg-white/25"
+                @click.stop="undoClearComposer"
+              >
+                撤销
+              </button>
+            </div>
+            <!-- 三点跳动 Loading 指示器 + 生成中跑道动画 -->
             <div v-if="isInteractionLocked" class="absolute top-3 left-3 right-3 pointer-events-none z-20">
                 <div class="flex items-center space-x-1.5">
                     <span class="ai-dot" style="animation-delay: 0ms"></span>
@@ -3422,7 +3814,30 @@ defineExpose({
             ]" :placeholder="inputPlaceholder"></textarea>
 
             <!-- 输入框内部右上角状态浮标组 (反幻觉浮标 + 上下文用量胶囊，完全对齐且低饱和淡雅配色) -->
-            <div data-tour="composer-pills" class="absolute right-2 top-2 z-30 flex items-center gap-1.5 pointer-events-auto">
+            <!-- 移动端双浮标时自动升到输入区流内顶行，桌面端保持右上角叠加 -->
+            <div
+              data-tour="composer-pills"
+              class="z-30 flex items-center gap-1.5 pointer-events-auto"
+              :class="stackComposerPillsAboveInput
+                ? 'order-first relative mb-1.5 w-full justify-end sm:order-none sm:absolute sm:right-2 sm:top-2 sm:mb-0 sm:w-auto'
+                : 'absolute right-2 top-2'"
+            >
+              <!-- 一键清空：热区 32px（移动端好点），视觉只占 22px，与浮标同高 -->
+              <button
+                v-if="showComposerClear"
+                type="button"
+                data-testid="composer-clear-btn"
+                class="group flex h-8 w-8 -my-1 shrink-0 items-center justify-center rounded-full focus:outline-none focus:ring-2 focus:ring-primary/20 sm:my-0 sm:h-[22px] sm:w-[22px]"
+                title="清空输入与附件（Ctrl / Cmd + Shift + X），3 秒内可撤销"
+                aria-label="清空输入与附件"
+                @click.stop="clearComposerContent"
+              >
+                <span class="flex h-[22px] w-[22px] items-center justify-center rounded-full border border-gray-200 bg-gray-50 text-gray-500 transition-colors group-hover:border-red-200 group-hover:bg-red-50 group-hover:text-red-500 group-active:border-red-300 group-active:bg-red-100 group-active:text-red-600 dark:border-gray-600 dark:bg-gray-700/70 dark:text-gray-300 dark:group-hover:border-red-700 dark:group-hover:bg-red-900/40 dark:group-hover:text-red-300">
+                  <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true">
+                    <path stroke-linecap="round" d="M6 6l12 12M18 6L6 18" />
+                  </svg>
+                </span>
+              </button>
               <!-- 反幻觉校验浮标 (开启时呈现，极淡灰底+微绿点缀) -->
               <div
                 v-if="enableGrounding"
@@ -4027,7 +4442,71 @@ defineExpose({
               </div>
             </div>
 
+            <!-- 内联录音条（方案 A：点击麦克风后原地切换，不弹窗遮挡对话） -->
             <div
+              v-if="isVoiceRecording"
+              data-testid="voice-recording-bar"
+              class="relative z-20 mt-1 flex min-h-8 items-center gap-2.5 px-0.5"
+            >
+              <span class="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold text-red-500">
+                <span class="h-2 w-2 rounded-full bg-red-500 animate-pulse" aria-hidden="true" />
+                <span class="hidden sm:inline">正在聆听</span>
+              </span>
+              <span class="shrink-0 font-mono text-xs tabular-nums text-gray-500 dark:text-gray-400">{{ voiceFormattedDuration }}</span>
+              <div class="flex h-6 min-w-0 flex-1 items-center justify-center gap-[3px] overflow-hidden" aria-hidden="true">
+                <span
+                  v-for="(barHeight, idx) in voiceWaveformLevels"
+                  :key="`voice-wave-${idx}`"
+                  class="w-[3px] rounded-full bg-red-500/75 transition-[height] duration-100"
+                  :style="{ height: `${barHeight}px` }"
+                />
+              </div>
+              <div class="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="voice-recording-cancel"
+                  class="h-7 rounded-full border border-gray-200 bg-white px-2.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50 hover:text-gray-900 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+                  @click="cancelVoiceRecording"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  data-testid="voice-recording-finish"
+                  class="inline-flex h-7 items-center gap-1 rounded-full px-3 text-xs font-semibold text-white shadow-sm transition-opacity hover:opacity-90"
+                  :style="{ backgroundColor: 'var(--primary-color, #1677ff)' }"
+                  @click="finishVoiceRecording"
+                >
+                  <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7" />
+                  </svg>
+                  <span>完成转写</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 语音上传转写中状态条 -->
+            <div
+              v-else-if="isVoiceTranscribing"
+              data-testid="voice-transcribing-bar"
+              class="relative z-20 mt-1 flex min-h-8 items-center justify-between gap-2 px-1 text-xs font-medium text-primary"
+            >
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-primary/25 border-t-primary" aria-hidden="true" />
+                <span class="truncate">正在将语音转写为文字…</span>
+              </div>
+              <button
+                type="button"
+                data-testid="voice-transcribing-cancel"
+                class="h-7 shrink-0 rounded-full border border-gray-200 bg-white px-2.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50 hover:text-gray-900 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+                @click="cancelVoiceRecording"
+              >
+                取消
+              </button>
+            </div>
+
+            <div
+              v-else
               class="relative mt-1 flex min-h-7 flex-nowrap items-center gap-0.5 sm:gap-1.5"
               :class="showModelDropdown || showPlusMenu ? 'z-50' : 'z-20'"
             >
@@ -5635,6 +6114,22 @@ defineExpose({
                         </div>
                     </transition>
                 </div>
+
+                <!-- 语音转文字入口（方案 A：发送键左侧紧贴，仅在系统已配置且启用默认语音模型时显示） -->
+                <button
+                  v-if="voiceEnabled"
+                  type="button"
+                  data-testid="voice-input-btn"
+                  :disabled="isInteractionLocked || !voiceSupported"
+                  class="flex-shrink-0 w-8 h-8 sm:w-7 sm:h-7 flex items-center justify-center rounded-full text-gray-500 hover:text-primary hover:bg-primary/10 dark:text-gray-400 dark:hover:text-primary dark:hover:bg-primary/20 transition-colors focus:outline-none disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-gray-400"
+                  :title="voiceSupported ? (voiceModelName ? `语音转文字（${voiceModelName}）` : '语音转文字') : voiceUnavailableHint"
+                  :aria-label="voiceSupported ? '语音转文字' : `语音不可用：${voiceUnavailableHint}`"
+                  @click="handleStartVoiceRecording"
+                >
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z" />
+                  </svg>
+                </button>
 
                 <button type="button" @click="isProcessing ? emit('stop') : isSubmitting ? null : sendWithImageParams()" :disabled="!isProcessing && (isSubmitting || !canSend)" class="flex-shrink-0 w-8 h-8 flex items-center justify-center rounded-full text-white hover:opacity-90 disabled:opacity-50 transition-all shadow-sm z-10 relative" :style="{ backgroundColor: 'var(--primary-color, #1677ff)' }" :title="isProcessing ? '停止生成' : isSubmitting ? '准备发送…' : '发送'">
                     <svg v-if="isProcessing" class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><rect x="5" y="5" width="10" height="10" /></svg>

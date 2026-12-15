@@ -16,7 +16,7 @@ ModelProvider = Literal[
     "ollama",
     "other",
 ]
-ModelType = Literal["llm", "embedding", "multimodal"]
+ModelType = Literal["llm", "embedding", "multimodal", "stt"]
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
 
 REASONING_EFFORT_VALUES = ("none", "minimal", "low", "medium", "high", "xhigh")
@@ -95,7 +95,7 @@ class AIModelBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=255, description="Display Name")
     model_id: str = Field(..., min_length=1, max_length=255, description="Actual Model ID for API")
     provider: ModelProvider = Field(..., description="OpenAI-compatible provider")
-    type: ModelType = Field(..., description="Type: llm, embedding, multimodal")
+    type: ModelType = Field(..., description="Type: llm, embedding, multimodal, stt")
     api_base_url: Optional[str] = None
     context_size: Optional[int] = Field(
         default=None,

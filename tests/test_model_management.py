@@ -711,7 +711,9 @@ async def test_model_discovery_reports_auth_failure_with_provider_detail(
     assert "供应商鉴权失败（HTTP 401）" in detail
     assert "InvalidApiKey" in detail
     assert "请求：GET https://api.example.com/v1/models" in detail
-    assert "没有携带 API Key" in detail
+    # 这次请求确实没带 Key：主因要写在第一行，且说明这条链路不回退系统默认密钥
+    assert detail.splitlines()[0].startswith("未填写 API Key")
+    assert "不会使用系统默认密钥" in detail
     # 失败时也要把过程步骤带回来，前端才能画出「卡在哪一步」
     steps = response.json()["data"]["steps"]
     failed_steps = [step for step in steps if step["status"] == "failed"]
@@ -721,6 +723,7 @@ async def test_model_discovery_reports_auth_failure_with_provider_detail(
         "解析请求地址",
         "请求供应商",
     ]
+    assert "留空不会使用系统默认密钥" in steps[0]["detail"]
 
 
 @pytest.mark.asyncio
@@ -866,3 +869,48 @@ async def test_model_discovery_logs_failure_reason_and_status(
     assert "elapsed_ms=" in failed[0]
     # 日志里不能出现密钥原文
     assert "sk-log-failure-test" not in failed[0]
+
+
+@pytest.mark.parametrize(
+    ("key_source", "expected"),
+    [
+        ("form", "API Key 来自本次表单"),
+        ("saved", "API Key 来自已保存配置"),
+        (
+            "system_default",
+            "API Key 未配置，将使用系统默认密钥（通常与当前供应商不匹配）",
+        ),
+        ("", "API Key 未配置"),
+    ],
+)
+def test_key_source_detail_explains_which_key_is_used(key_source, expected):
+    from app.api.portal.endpoints.models import _key_source_detail
+
+    assert _key_source_detail(key_source) == expected
+
+
+@pytest.mark.parametrize("model_type", ["embedding", "stt"])
+def test_key_source_detail_does_not_promise_fallback_for_non_llm_types(model_type):
+    from app.api.portal.endpoints.models import _key_source_detail
+
+    detail = _key_source_detail("system_default", model_type)
+    assert "不会回退到系统默认密钥" in detail
+    assert "请填写该供应商的密钥" in detail
+
+
+@pytest.mark.parametrize("provider", ["ollama", "other"])
+def test_key_source_detail_accepts_key_optional_provider(provider):
+    from app.api.portal.endpoints.models import _key_source_detail
+
+    detail = _key_source_detail("system_default", "stt", provider)
+    assert "可留空" in detail
+    assert "请填写该供应商的密钥" not in detail
+
+
+@pytest.mark.parametrize("model_type", ["llm", "multimodal"])
+def test_key_source_detail_optional_provider_llm_mentions_fallback(model_type):
+    from app.api.portal.endpoints.models import _key_source_detail
+
+    detail = _key_source_detail("system_default", model_type, "ollama")
+    assert "可留空" in detail
+    assert "回退使用" in detail

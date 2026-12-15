@@ -185,7 +185,8 @@ def test_model_registry_allows_model_discovery_without_prevalidating_api_key():
 def test_model_registry_hides_advanced_settings_for_embedding_models():
     source = MODEL_REGISTRY.read_text(encoding="utf-8")
 
-    assert 'v-if="modelForm.type !== \'embedding\'"' in source
+    assert "const isNonChatModelType = (type?: string) => type === 'embedding' || type === 'stt'" in source
+    assert 'v-if="!isNonChatModelType(modelForm.type)"' in source
 
 
 def test_model_registry_places_thinking_section_above_context_section():

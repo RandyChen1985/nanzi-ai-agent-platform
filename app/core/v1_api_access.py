@@ -135,6 +135,13 @@ def is_v1_api_whitelisted(path: str) -> bool:
     # element:system:config_save 依赖校验（admin 直通），这里不放宽任何权限。
     if path.startswith(f"{V1_API_PREFIX}/admin/sandbox/"):
         return True
+    # 聊天输入框语音转文字（能力探测与转写代理）：与 /chat 同属登录用户通用对话能力，
+    # 仍由 require_api_key 强校验登录态，且是否可用受系统默认语音模型开关控制。
+    if path in {
+        f"{V1_API_PREFIX}/audio/status",
+        f"{V1_API_PREFIX}/audio/transcribe",
+    }:
+        return True
     return False
 
 

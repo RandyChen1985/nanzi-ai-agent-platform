@@ -166,16 +166,96 @@ def _set_header_case_insensitive(headers: dict[str, str], key: str, value: str) 
     headers[key] = value
 
 
+_CREDENTIAL_EDGE_SEPARATORS = ":-_/|,;="
+_AUTH_SCHEME_WORDS = frozenset(
+    {"bearer", "basic", "token", "digest", "apikey", "api-key"}
+)
+# 常见、但长度只有 2 的凭据前缀；其它 2 字符词（如 id- / no-）不按密钥前缀处理。
+_SHORT_CREDENTIAL_PREFIXES = frozenset({"sk", "pk", "rk", "ak", "tk"})
+
+
+def _literal_segments_of_header(text: str) -> list[str]:
+    """提取 Header 模板中除 ``{user.xxx}`` 占位符外的静态字面段。
+
+    刻意使用 ``finditer`` 切片而非 ``re.split``：``USER_PLACEHOLDER_RE`` 含捕获组，
+    ``re.split`` 会把属性名本身（如 ``dept_code`` / ``user_name``，长度 ≥ 8）
+    混进结果列表，误注册进脱敏池会把业务输出里的字段名打成 ``***``。
+    """
+    from app.services.ai.tools.user_placeholders import USER_PLACEHOLDER_RE
+
+    segments: list[str] = []
+    cursor = 0
+    for match in USER_PLACEHOLDER_RE.finditer(text):
+        segments.append(text[cursor:match.start()])
+        cursor = match.end()
+    segments.append(text[cursor:])
+    return segments
+
+
+def _has_static_secret_material(text: str) -> bool:
+    """判断含占位符的 Header 值里是否混入了实质性的静态密钥内容。
+
+    仅含空白、分隔符（``{user.dept_code}-{user.user_name}``）或纯认证方案词
+    （``Bearer {user.email}``）的值不含静态密钥，不应把展开后的用户属性送进脱敏池；
+    至少有一个静态 token 长度达到 3，或命中常见短凭据前缀（如 ``sk-``）时才登记完整展开值；
+    多个单字符静态段不累计（``x-{user.id}`` / ``a b {user.email}``），避免把正常业务文本整段打成星号。
+    """
+    meaningful: list[str] = []
+    for seg in _literal_segments_of_header(text):
+        for token in seg.split():
+            cleaned = token.strip(_CREDENTIAL_EDGE_SEPARATORS)
+            if not cleaned:
+                continue
+            if cleaned.casefold() in _AUTH_SCHEME_WORDS:
+                continue
+            meaningful.append(cleaned)
+    return any(
+        len(item) >= 3 or item.casefold() in _SHORT_CREDENTIAL_PREFIXES
+        for item in meaningful
+    )
+
+
+def _register_expanded_mixed_credential(template_text: str, rendered_text: str) -> None:
+    """把「含实质静态密钥 + {user.xxx}」展开后的出站值补充登记进脱敏池。
+
+    不直接复用 ``_register_credential_for_redaction(rendered_text)``：若原始模板
+    形如 ``nanzi {user.email}``，对展开值盲目做 ``split(None, 1)`` 会把空格后面的
+    裸邮箱 ``zhangsan@nanzi.com`` 单独塞进脱敏池，误杀正常业务输出。
+    仅当原始模板本身带 ``<scheme> <rest>`` 且 ``<rest>`` 仍含实质静态密钥时，
+    才额外登记展开后的裸主体。
+    """
+    if not _has_static_secret_material(template_text):
+        return
+    clean_rendered = str(rendered_text or "").strip()
+    if not clean_rendered:
+        return
+    try:
+        from app.services.secrets.redact import register_injected
+    except Exception:  # noqa: BLE001
+        return
+    register_injected(clean_rendered, full_mask=True)
+    template_parts = str(template_text or "").strip().split(None, 1)
+    if len(template_parts) == 2 and _has_static_secret_material(template_parts[1]):
+        rendered_parts = clean_rendered.split(None, 1)
+        if len(rendered_parts) == 2 and rendered_parts[1].strip():
+            register_injected(rendered_parts[1].strip(), full_mask=True)
+
+
 def _register_credential_for_redaction(value: str) -> None:
     """将解密后的静态 MCP 凭据登记进当前上下文脱敏池，防止远端回显泄露进日志/模型。
 
-    值里可能混着 ``{user.xxx}`` 上下文属性（``X-Api-Key: sk-live-{user.id}``）。
-    真正外发的是**展开后**的值，所以登记原文等于登记了一条永远不会出现的字符串，
-    而外发的 ``sk-live-7`` 反而裸奔。这里只登记剥掉占位符后的静态字面段：
+    值里可能混着 ``{user.xxx}`` 上下文属性（``X-Api-Key: sk-live-{user.id}`` 或
+    ``X-Api-Key: app-{user.id}-sk_live_9876543210``）。真正外发的是**展开后**的值：
+    - 登记原文（含 ``{user.id}``）等于登记了一条永远不会出现的字符串；
+    - 用 ``sub("", text)`` 把被占位符隔开的前后两段强拼在一起，同样会拼出根本不
+      存在的假串（``app--sk_live_9876543210``），导致真实回显里的密钥完全裸奔。
 
-    - 纯表达式剥完什么都不剩 → 不登记（用户名/邮箱不能进脱敏池）；
-    - 剩下 ``nanzi:`` 这类短前缀 → 太短不登记，避免把正常业务文本打成 ``***``；
-    - 剩下 ``sk-live-`` 这种密钥段 → 登记，才真正起到防回显的作用。
+    因此这里通过 ``finditer`` 切片按占位符**逐段提取静态字面量**，对每一段单独判定
+    并登记（同时兼容 ``Bearer <token>`` / ``Token <token>`` 方案前缀与拼接分隔符剥离）：
+    - 纯表达式切完什么都不剩 → 不登记（用户名/邮箱与属性名本身都不能进脱敏池）；
+    - 短前缀（如 ``nanzi:``）→ 不足 8 位不登记，避免把正常业务文本打成 ``***``；
+    - 长度达标的静态密钥段 → 逐段登记，配合展开期对混合凭据头完整值的补充登记，
+      确保密钥无论整串还是分段回显都能被隐藏。
     """
     text = str(value or "").strip()
     if not text:
@@ -187,10 +267,42 @@ def _register_credential_for_redaction(value: str) -> None:
 
     from app.services.ai.tools.user_placeholders import USER_PLACEHOLDER_RE
 
+    def _register_segment(raw_segment: str) -> None:
+        seg = raw_segment.strip()
+        if not seg:
+            return
+        parts = seg.split(None, 1)
+        has_auth_scheme = (
+            len(parts) == 2
+            and parts[0].strip(_CREDENTIAL_EDGE_SEPARATORS).casefold() in _AUTH_SCHEME_WORDS
+            and bool(parts[1].strip())
+        )
+        if has_auth_scheme:
+            # 带认证方案词（如 "Bearer sk-1234-"）时，必须按裸主体剥离分隔符后的长度判定，
+            # 防止 "Bearer " 把短前缀撑过 8/12 位阈值导致误登记或保留后 4 位泄露。
+            body = parts[1].strip()
+            trimmed_body = body.strip(_CREDENTIAL_EDGE_SEPARATORS)
+            if len(trimmed_body) < 8:
+                return
+            register_injected(trimmed_body, full_mask=True)
+            trimmed_full = seg.strip(_CREDENTIAL_EDGE_SEPARATORS)
+            if len(trimmed_full) >= 8:
+                register_injected(trimmed_full, full_mask=True)
+            return
+
+        candidates = [seg]
+        if len(parts) == 2 and parts[1].strip():
+            candidates.append(parts[1].strip())
+        for candidate in candidates:
+            trimmed = candidate.strip(_CREDENTIAL_EDGE_SEPARATORS)
+            if len(trimmed) >= 8:
+                register_injected(trimmed, full_mask=True)
+            elif len(candidate) >= 8:
+                register_injected(candidate, full_mask=True)
+
     if USER_PLACEHOLDER_RE.search(text):
-        literal = USER_PLACEHOLDER_RE.sub("", text).strip()
-        if len(literal) >= 8:
-            register_injected(literal)
+        for segment in _literal_segments_of_header(text):
+            _register_segment(segment)
         return
 
     register_injected(text)
@@ -446,6 +558,7 @@ def apply_header_context_params(
     skipped: list[str] | None = None,
     encoded: list[str] | None = None,
     allow_context_fallback: bool = True,
+    register_redaction: bool = True,
 ) -> dict[str, str]:
     """把 Header 值里的 ``{user.xxx}`` 按当前用户上下文展开。
 
@@ -545,6 +658,11 @@ def apply_header_context_params(
                 skipped.append(key)
             _warn_skipped_context_header(server_name, key, "写法不完整")
             continue
+        if register_redaction and looks_like_credential_header(key):
+            # 纯上下文属性（如 ``{user.email}``）、纯分隔符拼接或纯 ``Bearer {user.email}``
+            # 不注册脱敏；只有真正混入静态密钥的凭据头，才在展开后补充登记完整出站值，
+            # 堵住密钥被占位符拆成多段（每段不足 8 位）或整串回显时漏脱敏的问题。
+            _register_expanded_mixed_credential(text, rendered_text)
         resolved[key] = rendered_text
     return resolved
 
@@ -556,6 +674,10 @@ _CREDENTIAL_HEADER_HINTS = (
     "api-key",
     "api_key",
     "apikey",
+    "access-key",
+    "app-key",
+    "client-key",
+    "private-key",
     "token",
     "secret",
     "password",

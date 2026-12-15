@@ -70,6 +70,7 @@ def _configured_header_lines(
         user_info=user_info,
         server_name=str(getattr(server, "server_name", "") or ""),
         encoded=encoded_headers,
+        register_redaction=False,
     )
     lines: List[str] = []
     notes: List[str] = []

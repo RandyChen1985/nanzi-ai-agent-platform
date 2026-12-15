@@ -1,0 +1,496 @@
+"""语音转文字（STT / Speech-to-Text）模型解析与 OpenAI 兼容转写代理服务。"""
+from __future__ import annotations
+
+import io
+import logging
+import time
+import wave
+from dataclasses import dataclass
+from typing import Any, Optional
+from urllib.parse import urlsplit
+
+import httpx
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.utils.model_providers import (
+    azure_openai_request_config,
+    normalize_audio_transcriptions_endpoint,
+    resolve_model_api_base_url,
+)
+
+logger = logging.getLogger(__name__)
+
+STT_CONFIG_KEY = "stt_model_name"
+STT_MODEL_TYPES = frozenset({"stt"})
+# 本地/自定义无鉴权网关允许不填 API Key；其它已知云供应商需要 Key。
+STT_KEY_OPTIONAL_PROVIDERS = frozenset({"ollama", "other"})
+
+# 单次语音上传限制：25MB（与 OpenAI Whisper 兼容接口上限一致）
+MAX_STT_AUDIO_BYTES = 25 * 1024 * 1024
+
+ALLOWED_AUDIO_EXTENSIONS = frozenset({
+    ".webm",
+    ".wav",
+    ".mp3",
+    ".m4a",
+    ".mp4",
+    ".ogg",
+    ".oga",
+    ".opus",
+    ".flac",
+    ".mpeg",
+    ".mpga",
+})
+
+
+class STTError(ValueError):
+    """语音转文字领域异常基类（继承 ValueError，兼容模型测活统一中文透出）。"""
+
+    status_code: int = 400
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: Optional[int] = None,
+        public_message: Optional[str] = None,
+    ) -> None:
+        super().__init__(message)
+        if status_code is not None:
+            self.status_code = status_code
+        #: 可以安全返回给普通终端用户的文案；message 保留给管理员/日志排查。
+        self.public_message = public_message or message
+
+
+class STTConfigError(STTError):
+    """配置缺失、参数不合法或客户端音频无效（400）。"""
+
+    status_code = 400
+
+
+class STTUpstreamTimeoutError(STTError):
+    """上游语音识别服务超时（504）。"""
+
+    status_code = 504
+
+
+class STTUpstreamError(STTError):
+    """上游语音识别服务不可达、鉴权拒绝、5xx 或响应异常（502）。"""
+
+    status_code = 502
+
+
+class STTMisconfiguredError(STTError):
+    """模型侧配置缺失或非法（缺 Base URL、地址格式错误、Azure 缺 Endpoint）。
+
+    属于**服务端**问题：端点返回 502 而不是 400，避免把「管理员没配好」显示成
+    「你这次请求有问题」。文案同时说明缺什么与找谁处理，管理员在模型测活页也读得懂。
+    """
+
+    status_code = 502
+
+
+@dataclass(frozen=True)
+class ResolvedSTTModel:
+    """解析后的默认语音模型运行时凭据快照。"""
+
+    id: str
+    name: str
+    model_id: str
+    provider: str
+    api_base_url: Optional[str]
+    api_key: Optional[str]
+
+
+async def resolve_default_stt_model(
+    session: Optional[AsyncSession] = None,
+) -> Optional[ResolvedSTTModel]:
+    """读取系统默认语音模型配置（stt_model_name），校验其在模型注册表中存在且已启用。"""
+    from app.models.ai_model import AIModel
+    from app.services.config_service import ConfigService
+    from app.utils.model_credentials import decrypt_model_api_key
+
+    configured_name = str(
+        await ConfigService.get(STT_CONFIG_KEY, "") or ""
+    ).strip()
+    if not configured_name:
+        return None
+
+    async def _query(db: AsyncSession) -> Optional[AIModel]:
+        stmt = (
+            select(AIModel)
+            .where(
+                AIModel.is_active.is_(True),
+                AIModel.type.in_(STT_MODEL_TYPES),
+                or_(
+                    AIModel.name == configured_name,
+                    AIModel.model_id == configured_name,
+                ),
+            )
+            .order_by(AIModel.model_id)
+        )
+        models = (await db.execute(stmt)).scalars().all()
+        for model in models:
+            if str(model.model_id or "") == configured_name:
+                return model
+        for model in models:
+            if str(model.name or "") == configured_name:
+                return model
+        return models[0] if models else None
+
+    if session is not None:
+        model = await _query(session)
+    else:
+        from app.core.orm import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as db:
+            model = await _query(db)
+
+    if model is None:
+        return None
+
+    return ResolvedSTTModel(
+        id=str(model.id),
+        name=str(model.name),
+        model_id=str(model.model_id),
+        provider=str(model.provider or "other"),
+        api_base_url=resolve_model_api_base_url(model.provider, model.api_base_url),
+        api_key=decrypt_model_api_key(model.api_key) or None,
+    )
+
+
+async def is_voice_input_enabled(
+    session: Optional[AsyncSession] = None,
+) -> bool:
+    """系统是否已配置并启用有效的默认语音识别模型。"""
+    model = await resolve_default_stt_model(session=session)
+    return model is not None and stt_model_config_issue(model) is None
+
+
+def build_silent_wav_bytes(
+    *,
+    duration_ms: int = 300,
+    sample_rate: int = 16000,
+) -> bytes:
+    """生成极小的单声道 16-bit PCM 静音 WAV，用于模型管理中的连接测试。"""
+    num_frames = max(1, int(sample_rate * duration_ms / 1000))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(sample_rate)
+        wav_file.writeframes(b"\x00\x00" * num_frames)
+    return buf.getvalue()
+
+
+def build_stt_request_url(
+    *,
+    provider: Optional[str],
+    model_id: str,
+    api_base_url: Optional[str],
+) -> tuple[str, dict[str, str]]:
+    """根据供应商类型构造 /audio/transcriptions 请求地址与特殊请求头标记。"""
+    normalized_provider = str(provider or "").strip().lower()
+    if normalized_provider == "azure":
+        try:
+            deployment_url, api_version = azure_openai_request_config(
+                api_base_url, model_id
+            )
+            parsed = urlsplit(deployment_url)
+        except ValueError as exc:
+            # 该函数文档里就写明「Azure 需要填写资源 Endpoint」；这里换成服务端口径，
+            # 否则会以 400「请填写…」回给正在聊天框里说话的用户。
+            raise STTMisconfiguredError(
+                f"语音模型的 Azure Endpoint 未配置或不可用，请联系管理员在模型管理中补齐：{exc}"
+            ) from exc
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise STTMisconfiguredError(
+                "语音模型的 Azure Endpoint 不是有效的 HTTP/HTTPS 地址，请联系管理员修正"
+            )
+        return f"{deployment_url.rstrip('/')}/audio/transcriptions", {
+            "api-key": "__azure__",
+            "x-api-version": api_version,
+        }
+
+    base_url = (resolve_model_api_base_url(provider, api_base_url) or "").strip().rstrip("/")
+    if not base_url:
+        raise STTMisconfiguredError(
+            f"语音模型缺少 API Base URL（供应商 {provider or '未指定'} 无默认地址），"
+            "请联系管理员在模型管理中补齐"
+        )
+    try:
+        parsed = urlsplit(base_url)
+    except ValueError as exc:
+        raise STTMisconfiguredError(
+            "语音模型的 API Base URL 不是有效的 HTTP/HTTPS 地址，请联系管理员修正"
+        ) from exc
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise STTMisconfiguredError(
+            "语音模型的 API Base URL 不是有效的 HTTP/HTTPS 地址，请联系管理员修正"
+        )
+
+    return normalize_audio_transcriptions_endpoint(base_url), {}
+
+
+def stt_model_config_issue(model: ResolvedSTTModel) -> Optional[str]:
+    """返回模型当前不可调用的配置原因；可调用时返回 None（不发起网络请求）。"""
+    try:
+        build_stt_request_url(
+            provider=model.provider,
+            model_id=model.model_id,
+            api_base_url=model.api_base_url,
+        )
+    except STTMisconfiguredError as exc:
+        return str(exc)
+
+    provider = str(model.provider or "").strip().lower()
+    if provider not in STT_KEY_OPTIONAL_PROVIDERS and not (model.api_key or "").strip():
+        return "语音模型未配置 API Key，请联系管理员在模型管理中补齐"
+    return None
+
+
+def _extract_error_detail(response: httpx.Response) -> str:
+    """尽量从上游错误响应中提取可读文案。"""
+    try:
+        payload = response.json()
+        if isinstance(payload, dict):
+            err = payload.get("error")
+            if isinstance(err, dict) and err.get("message"):
+                return str(err["message"])
+            if payload.get("message"):
+                return str(payload["message"])
+            if payload.get("detail"):
+                return str(payload["detail"])
+    except Exception:
+        pass
+    text = (response.text or "").strip()
+    return text[:200] if text else f"HTTP {response.status_code}"
+
+
+def _sanitize_error_detail(detail: str, api_key: Optional[str]) -> str:
+    """供应商错误体可能回显我方 API Key，进日志/管理员文案前先脱敏。"""
+    text = str(detail or "")
+    key = (api_key or "").strip()
+    if len(key) >= 4:
+        text = text.replace(key, "***")
+    try:
+        from app.utils.provider_diagnostics import redact_secrets
+
+        text = redact_secrets(text)
+    except Exception:  # noqa: BLE001
+        pass
+    return text
+
+
+def _extract_audio_seconds(payload: Any) -> Optional[float]:
+    """从响应里取上游计费用的音频时长（秒）。
+
+    多数 OpenAI 兼容网关按音频时长计费并回显 `usage: {type: "duration", seconds: N}`；
+    没有这个字段就返回 None，不要拿本地请求耗时顶上——两者含义完全不同。
+    """
+    if not isinstance(payload, dict):
+        return None
+    usage = payload.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    raw = usage.get("seconds", usage.get("duration"))
+    try:
+        seconds = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds >= 0 else None
+
+
+async def transcribe_audio_bytes(
+    *,
+    provider: Optional[str],
+    model_id: str,
+    api_key: Optional[str],
+    api_base_url: Optional[str],
+    audio_bytes: bytes,
+    filename: str = "recording.webm",
+    content_type: str = "audio/webm",
+    language: Optional[str] = None,
+    prompt: Optional[str] = None,
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """调用 OpenAI 兼容的 `/audio/transcriptions` 接口完成语音转文字。"""
+    if not audio_bytes:
+        raise STTConfigError("音频内容为空，请重新录制")
+    if len(audio_bytes) > MAX_STT_AUDIO_BYTES:
+        raise STTConfigError("音频文件超过 25MB 上限，请缩短录制时长")
+
+    request_url, special_headers = build_stt_request_url(
+        provider=provider,
+        model_id=model_id,
+        api_base_url=api_base_url,
+    )
+    headers: dict[str, str] = {}
+    if special_headers.get("api-key") == "__azure__":
+        if not (api_key or "").strip():
+            raise STTMisconfiguredError(
+                "Azure OpenAI 语音模型需要填写 API Key，请联系管理员在模型管理中补齐"
+            )
+        headers["api-key"] = api_key or ""
+        api_version = special_headers["x-api-version"]
+        separator = "&" if "?" in request_url else "?"
+        request_url = f"{request_url}{separator}api-version={api_version}"
+    elif api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    form_data: dict[str, str] = {"model": model_id}
+    if language and language.strip():
+        form_data["language"] = language.strip()
+    if prompt and prompt.strip():
+        form_data["prompt"] = prompt.strip()
+
+    # 剥离 `;codecs=opus` 等参数，避免部分 OpenAI 兼容网关做严格 MIME 匹配时返回 400
+    clean_content_type = (
+        (content_type or "audio/webm").split(";")[0].strip().lower()
+        or "audio/webm"
+    )
+    files = {
+        "file": (
+            filename or "recording.webm",
+            audio_bytes,
+            clean_content_type,
+        )
+    }
+
+    started_at = time.perf_counter()
+    try:
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            response = await client.post(
+                request_url,
+                headers=headers,
+                data=form_data,
+                files=files,
+            )
+    except httpx.TimeoutException as exc:
+        raise STTUpstreamTimeoutError(
+            "语音识别请求超时，请稍后重试或缩短录音时长"
+        ) from exc
+    except httpx.RequestError as exc:
+        raise STTUpstreamError(
+            f"无法连接语音识别服务：{_sanitize_error_detail(str(exc), api_key)}",
+            public_message="无法连接语音识别服务，请联系管理员检查模型地址或网络",
+        ) from exc
+
+    if 300 <= response.status_code < 400:
+        location = _sanitize_error_detail(
+            (response.headers.get("location") or "").strip(),
+            api_key,
+        )
+        hint = f" -> {location[:120]}" if location else ""
+        raise STTUpstreamError(
+            f"语音识别上游返回重定向（HTTP {response.status_code}{hint}），"
+            "请检查 API Base URL 是否为最终 HTTPS 地址",
+            public_message="语音识别服务地址配置异常，请联系管理员检查语音模型配置",
+        )
+    if response.status_code < 200:
+        raise STTUpstreamError(
+            f"语音识别上游返回异常状态码（HTTP {response.status_code}）",
+            public_message="语音识别服务暂时不可用，请稍后重试或联系管理员",
+        )
+
+    if response.status_code >= 400:
+        detail = _sanitize_error_detail(_extract_error_detail(response), api_key)
+        if response.status_code == 401:
+            raise STTUpstreamError(
+                f"语音模型鉴权失败（HTTP 401），请检查 API Key：{detail}",
+                public_message="语音模型鉴权失败，请联系管理员检查语音模型配置",
+            )
+        if response.status_code == 403:
+            raise STTUpstreamError(
+                f"语音模型访问被拒绝（HTTP 403），可能是无模型权限、额度受限或被网关拦截：{detail}",
+                public_message="语音模型访问被拒绝，请联系管理员检查模型权限、额度或网关配置",
+            )
+        if response.status_code == 404:
+            raise STTMisconfiguredError(
+                f"上游接口不支持 /audio/transcriptions 或模型不存在：{detail}",
+                public_message="上游语音接口不可用或模型不存在，请联系管理员检查语音模型配置",
+            )
+        if response.status_code == 413:
+            raise STTConfigError("音频文件超出上游服务限制，请缩短录音时长")
+        if response.status_code >= 500:
+            raise STTUpstreamError(
+                f"语音识别上游服务异常（HTTP {response.status_code}）：{detail}",
+                public_message="语音识别上游服务暂时不可用，请稍后重试或联系管理员",
+            )
+        raise STTUpstreamError(
+            f"语音识别服务返回异常（HTTP {response.status_code}）：{detail}",
+            public_message="语音识别服务暂时不可用，请稍后重试或联系管理员",
+        )
+
+    text = ""
+    audio_seconds: Optional[float] = None
+    raw_content_type = (response.headers.get("content-type") or "").lower()
+    if "application/json" in raw_content_type:
+        try:
+            payload = response.json()
+        except Exception:
+            fallback_text = (response.text or "").strip()
+            if not fallback_text:
+                raise STTUpstreamError("供应商返回了无法解析的语音识别响应")
+            text = fallback_text
+        else:
+            if isinstance(payload, dict):
+                if "text" in payload:
+                    text = "" if payload["text"] is None else str(payload["text"])
+                else:
+                    raise STTUpstreamError("供应商未返回有效的 text 字段")
+                audio_seconds = _extract_audio_seconds(payload)
+            elif isinstance(payload, str):
+                text = payload
+            else:
+                raise STTUpstreamError("供应商返回了无法解析的语音识别结果")
+    else:
+        # 兼容部分返回纯文本的 OpenAI 网关
+        try:
+            payload = response.json()
+            if isinstance(payload, dict) and "text" in payload:
+                text = "" if payload["text"] is None else str(payload["text"])
+                audio_seconds = _extract_audio_seconds(payload)
+            else:
+                text = response.text or ""
+        except Exception:
+            text = response.text or ""
+
+    elapsed_ms = int((time.perf_counter() - started_at) * 1000)
+    return {
+        "text": text.strip(),
+        "model_id": model_id,
+        "duration_ms": elapsed_ms,  # 本次请求耗时（不是音频时长）
+        "audio_seconds": audio_seconds,
+    }
+
+
+async def test_stt_connection(
+    *,
+    provider: Optional[str],
+    model_id: str,
+    api_key: Optional[str],
+    api_base_url: Optional[str],
+) -> dict[str, Any]:
+    """发送 300ms 静音 WAV 探测语音识别模型连通性。"""
+    wav_bytes = build_silent_wav_bytes(duration_ms=300)
+    result = await transcribe_audio_bytes(
+        provider=provider,
+        model_id=model_id,
+        api_key=api_key,
+        api_base_url=api_base_url,
+        audio_bytes=wav_bytes,
+        filename="ping.wav",
+        content_type="audio/wav",
+        timeout=15.0,
+    )
+    return {
+        "status": "success",
+        "message": "连接成功",
+        "response": f"语音接口连通（静音探测 {result['duration_ms']}ms）",
+    }

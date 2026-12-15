@@ -1,0 +1,816 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>模型下拉 · 类型徽章（推断 + 选中自动填类型）</title>
+  <meta name="prototype-kind" content="方案对比" />
+  <style>
+    :root {
+      --bg-page: #f5f7fa;
+      --bg-card: #ffffff;
+      --bg-subtle: #f3f4f6;
+      --bg-hover: #f0f2f5;
+      --border: #e5e7eb;
+      --border-strong: #d1d5db;
+      --text-primary: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #9ca3af;
+      --primary: #1677ff;
+      --primary-soft: rgba(22, 119, 255, 0.1);
+      --primary-dark: #0958d9;
+      --violet: #7c3aed;
+      --violet-soft: rgba(124, 58, 237, 0.1);
+      --emerald: #059669;
+      --emerald-soft: rgba(5, 150, 105, 0.1);
+      --cyan: #0891b2;
+      --cyan-soft: rgba(8, 145, 178, 0.1);
+      --amber: #d97706;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --danger: #ef4444;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+      --shadow-md: 0 4px 16px rgba(15, 23, 42, 0.06);
+      --shadow-lg: 0 16px 40px rgba(15, 23, 42, 0.12);
+      --radius-lg: 12px;
+      --radius-md: 8px;
+      --radius-full: 9999px;
+    }
+
+    body.dark {
+      --bg-page: #0f1115;
+      --bg-card: #171a21;
+      --bg-subtle: #1f232c;
+      --bg-hover: #262b36;
+      --border: #2b303b;
+      --border-strong: #3a4150;
+      --text-primary: #e5e7eb;
+      --text-secondary: #a1a7b3;
+      --text-muted: #6b7280;
+      --primary-soft: rgba(22, 119, 255, 0.18);
+      --violet-soft: rgba(124, 58, 237, 0.2);
+      --emerald-soft: rgba(5, 150, 105, 0.2);
+      --cyan-soft: rgba(8, 145, 178, 0.2);
+      --amber-soft: rgba(245, 158, 11, 0.2);
+      --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.4);
+      --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.5);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg-page);
+      color: var(--text-primary);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      line-height: 1.6;
+      transition: background 0.2s, color 0.2s;
+    }
+
+    /* ---------- 顶栏 ---------- */
+    .proto-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      padding: 12px 24px;
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border);
+      box-shadow: var(--shadow-sm);
+    }
+    .proto-title-group { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .proto-badge {
+      flex-shrink: 0;
+      padding: 2px 8px;
+      border-radius: var(--radius-full);
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .proto-title {
+      font-size: 15px;
+      font-weight: 650;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .flow-tabs { display: flex; gap: 4px; margin-left: auto; flex-wrap: wrap; }
+    .flow-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-full);
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .flow-tab:hover { background: var(--bg-hover); color: var(--text-primary); }
+    .flow-tab.active {
+      border-color: rgba(22, 119, 255, 0.28);
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+    .step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      border-radius: var(--radius-full);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      font-size: 10px;
+      font-weight: 700;
+    }
+    .flow-tab.active .step-num { background: var(--primary); color: #fff; }
+    .toggle-btn {
+      padding: 5px 11px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-full);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .toggle-btn:hover { background: var(--bg-hover); }
+
+    /* ---------- 说明条 ---------- */
+    .note {
+      margin: 18px 24px 0;
+      padding: 14px 16px;
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--primary);
+      border-radius: var(--radius-md);
+      background: var(--bg-card);
+      box-shadow: var(--shadow-sm);
+    }
+    .note h2 { margin: 0 0 6px; font-size: 13px; font-weight: 700; }
+    .note p { margin: 4px 0 0; font-size: 12.5px; color: var(--text-secondary); }
+    .note code {
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-subtle);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+    }
+
+    /* ---------- 主区域 ---------- */
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+      gap: 18px;
+      padding: 18px 24px 40px;
+      align-items: start;
+    }
+    @media (max-width: 1080px) {
+      .layout { grid-template-columns: minmax(0, 1fr); }
+    }
+
+    .panel {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      background: var(--bg-card);
+      box-shadow: var(--shadow-md);
+      overflow: hidden;
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .panel-head h3 { margin: 0; font-size: 13px; font-weight: 700; }
+    .panel-head .hint { font-size: 11.5px; color: var(--text-muted); }
+    .panel-body { padding: 16px; }
+
+    /* ---------- 表单控件（模拟平台内的模型编辑抽屉） ---------- */
+    .field { margin-bottom: 16px; }
+    .field:last-child { margin-bottom: 0; }
+    .field-label {
+      display: block;
+      margin-bottom: 6px;
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--text-secondary);
+    }
+    .input-row { display: flex; gap: 8px; align-items: stretch; }
+    .text-input {
+      flex: 1;
+      min-width: 0;
+      padding: 9px 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      background: var(--bg-card);
+      color: var(--text-primary);
+      font-size: 13px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .text-input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+    .load-btn {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 0 12px;
+      border: 1px solid rgba(22, 119, 255, 0.25);
+      border-radius: var(--radius-md);
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .load-btn:hover { background: rgba(22, 119, 255, 0.18); }
+    .field-tip { margin-top: 5px; font-size: 11.5px; color: var(--text-muted); }
+
+    /* ---------- 下拉浮层 ---------- */
+    .dropdown {
+      margin-top: 8px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      background: var(--bg-card);
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+    }
+    .dropdown-search {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+    .dropdown-search input {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-size: 12.5px;
+      outline: none;
+    }
+    .dropdown-count { flex-shrink: 0; font-size: 11px; color: var(--text-muted); }
+    .dropdown-list { max-height: 340px; overflow-y: auto; }
+
+    .opt {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      padding: 9px 12px;
+      border: none;
+      border-bottom: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-primary);
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.12s;
+    }
+    .opt:last-child { border-bottom: none; }
+    .opt:hover, .opt.kb-active { background: var(--bg-hover); }
+    .opt.picked { background: var(--primary-soft); }
+    .opt-main { min-width: 0; flex: 1; }
+    .opt-name {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .opt-id {
+      display: block;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .opt-tags { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+    /* ---------- 徽章 ---------- */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 7px;
+      border-radius: 5px;
+      font-size: 10.5px;
+      font-weight: 650;
+      line-height: 1.5;
+      white-space: nowrap;
+    }
+    .badge-llm { background: var(--primary-soft); color: var(--primary-dark); }
+    body.dark .badge-llm { color: #7cb0ff; }
+    .badge-multimodal { background: var(--violet-soft); color: var(--violet); }
+    .badge-embedding { background: var(--emerald-soft); color: var(--emerald); }
+    .badge-stt { background: var(--cyan-soft); color: var(--cyan); }
+    .badge-exists {
+      border: 1px solid var(--amber-soft);
+      background: var(--amber-soft);
+      color: var(--amber);
+    }
+    .badge-ghost {
+      border: 1px dashed var(--border-strong);
+      background: transparent;
+      color: var(--text-muted);
+      font-weight: 550;
+    }
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: var(--radius-full);
+      flex-shrink: 0;
+    }
+    .dot-llm { background: var(--primary); }
+    .dot-multimodal { background: var(--violet); }
+    .dot-embedding { background: var(--emerald); }
+    .dot-stt { background: var(--cyan); }
+    .tag-text { font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
+
+    /* ---------- 类型选择器 ---------- */
+    .select-wrap { position: relative; }
+    .select {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      background: var(--bg-card);
+      color: var(--text-primary);
+      font-size: 13px;
+      appearance: none;
+      cursor: pointer;
+    }
+    .select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+    .select-wrap::after {
+      content: "▾";
+      position: absolute;
+      right: 12px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--text-muted);
+      pointer-events: none;
+      font-size: 11px;
+    }
+    .select.flash { animation: flash 1.1s ease-out; }
+    @keyframes flash {
+      0% { border-color: var(--primary); box-shadow: 0 0 0 4px var(--primary-soft); }
+      100% { border-color: var(--border-strong); box-shadow: none; }
+    }
+
+    /* ---------- 状态条 ---------- */
+    .state-bar {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      margin-top: 10px;
+      padding: 9px 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-subtle);
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+    .state-bar .state-icon { flex-shrink: 0; }
+    .state-bar.on { background: var(--primary-soft); color: var(--primary-dark); }
+    body.dark .state-bar.on { color: #7cb0ff; }
+    .state-bar.locked { background: var(--amber-soft); color: var(--amber); }
+
+    /* ---------- 右侧说明 ---------- */
+    .plan-list { display: flex; flex-direction: column; gap: 12px; }
+    .plan {
+      display: none;
+      padding: 13px 14px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--bg-subtle);
+    }
+    .plan.active { display: block; }
+    .plan h4 { margin: 0 0 6px; font-size: 12.5px; font-weight: 700; }
+    .plan p { margin: 0 0 8px; font-size: 12px; color: var(--text-secondary); }
+    .plan ul { margin: 0; padding-left: 18px; font-size: 12px; color: var(--text-secondary); }
+    .plan li { margin-bottom: 3px; }
+    .plan .rec {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 0 6px;
+      border-radius: var(--radius-full);
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      font-size: 10px;
+      font-weight: 700;
+    }
+
+    table.rules { width: 100%; border-collapse: collapse; font-size: 12px; }
+    table.rules th, table.rules td {
+      padding: 7px 8px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+    table.rules th { color: var(--text-muted); font-weight: 650; font-size: 11px; }
+    table.rules td.mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      color: var(--text-primary);
+    }
+    table.rules tr.risk td { background: var(--amber-soft); }
+    .muted { color: var(--text-muted); font-size: 11.5px; }
+  </style>
+</head>
+<body>
+  <header class="proto-header">
+    <div class="proto-title-group">
+      <span class="proto-badge">方案对比</span>
+      <span class="proto-title">模型下拉 · 类型徽章（推断 + 选中自动填类型）</span>
+    </div>
+
+    <div class="flow-tabs" role="tablist">
+      <button class="flow-tab active" data-plan="a"><span class="step-num">A</span> 文字徽章</button>
+      <button class="flow-tab" data-plan="b"><span class="step-num">B</span> 图标 + 灰字</button>
+      <button class="flow-tab" data-plan="c"><span class="step-num">C</span> 徽章 + 类型筛选</button>
+    </div>
+
+    <button class="toggle-btn" id="btnDark">🌙 暗色</button>
+  </header>
+
+  <div class="note">
+    <h2>为什么只能「推断」</h2>
+    <p>
+      上游 <code>/v1/models</code> 标准字段只有 <code>id / object / created / owned_by</code>，没有类型；
+      部分网关多给一个 <code>supported_endpoint_types</code>，但实测不可靠——yovole 上 30 个模型<strong>全是</strong>
+      <code>["openai"]</code>（连 <code>bge-m3</code>、<code>qwen3-asr-1.7b</code> 也是），evs 上
+      <code>bge-m3</code> 标了 <code>embeddings</code> 而 <code>Qwen3-Embedding-8B</code> 没标。
+      所以徽章来自<strong>按模型名推断</strong>：命中规则就标，未命中兜底为 LLM，允许存在误判（下方「推断规则」列了已知局限）。
+    </p>
+  </div>
+
+  <div class="layout">
+    <!-- 左：模型编辑抽屉片段 -->
+    <section class="panel">
+      <div class="panel-head">
+        <h3>模型管理 › 编辑模型 › 「2. 模型标识与类型」</h3>
+        <span class="hint" id="planHint">方案 A · 文字徽章</span>
+      </div>
+      <div class="panel-body">
+        <div class="field">
+          <label class="field-label" for="modelIdInput">模型 ID（API）</label>
+          <div class="input-row">
+            <input class="text-input" id="modelIdInput" value="" placeholder="点击右侧「加载模型列表」选择" readonly />
+            <button class="load-btn" id="btnLoad">☰ 加载模型列表</button>
+          </div>
+          <p class="field-tip">云服务商定义的模型标识符；也可手工填写。</p>
+        </div>
+
+        <div class="dropdown" id="dropdown">
+          <div class="dropdown-search">
+            <span>🔍</span>
+            <input id="searchInput" placeholder="按名称或 ID 过滤供应商模型…" />
+            <span class="dropdown-count" id="countLabel"></span>
+          </div>
+          <div id="filterChips" class="dropdown-search" style="display: none; gap: 6px; flex-wrap: wrap;"></div>
+          <div class="dropdown-list" id="optList"></div>
+        </div>
+
+        <div class="field" style="margin-top: 16px;">
+          <label class="field-label" for="typeSelect">模型类型</label>
+          <div class="select-wrap">
+            <select class="select" id="typeSelect">
+              <option value="llm">LLM（文本生成）</option>
+              <option value="embedding">Embedding（向量）</option>
+              <option value="multimodal">Multimodal（多模态）</option>
+              <option value="stt">语音识别（STT · Speech-to-Text）</option>
+            </select>
+          </div>
+          <div class="state-bar" id="stateBar">
+            <span class="state-icon">ℹ️</span>
+            <span id="stateText">等待选择模型。选中后若命中推断规则，会自动填好类型。</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右：说明与规则 -->
+    <section class="panel">
+      <div class="panel-head">
+        <h3>三个方案</h3>
+        <span class="hint">点顶栏切换，左侧列表实时跟着变</span>
+      </div>
+      <div class="panel-body">
+        <div class="plan-list">
+          <div class="plan active" data-plan="a">
+            <h4>方案 A · 右侧文字徽章<span class="rec">推荐</span></h4>
+            <p>每行在「已存在」徽章旁显示类型短词徽章，配色沿用平台的角色角标（LLM 蓝 / 多模态紫 / 向量绿 / 语音青）。</p>
+            <ul>
+              <li>一眼看出来，不需要学习图标含义</li>
+              <li>选中时只有「向量 / 语音」会自动填类型；多模态与 LLM 只标徽章</li>
+              <li>与「已存在」徽章同排，右侧对齐不抢名称宽度</li>
+              <li>列表窄时约占 40px，多数场景够用</li>
+            </ul>
+          </div>
+          <div class="plan" data-plan="b">
+            <h4>方案 B · 左侧彩色圆点 + 右侧灰字</h4>
+            <p>名称前加一个 6px 类型色点，右侧用浅灰小字写类型，视觉更安静。</p>
+            <ul>
+              <li>占用更少，扫读时靠颜色分组</li>
+              <li>纯色点需要用户记住颜色含义，首次理解成本高</li>
+              <li>色弱用户难以区分四类</li>
+            </ul>
+          </div>
+          <div class="plan" data-plan="c">
+            <h4>方案 C · 徽章 + 顶部类型筛选</h4>
+            <p>在方案 A 基础上，搜索框下加一排类型 chips，可只看向量 / 语音模型。</p>
+            <ul>
+              <li>模型多（30+）时最省事，找向量模型不用翻</li>
+              <li>多一行高度，抽屉里更拥挤</li>
+              <li>可与 A 合并：先上 A，模型变多再加筛选</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-head" style="border-top: 1px solid var(--border);">
+        <h3>推断规则（当前列表实际命中）</h3>
+        <span class="hint">按顺序匹配，先命中先返回</span>
+      </div>
+      <div class="panel-body" style="padding-top: 10px;">
+        <table class="rules">
+          <thead>
+            <tr><th>类型</th><th>模型名</th><th>命中的规则</th></tr>
+          </thead>
+          <tbody id="ruleRows"></tbody>
+        </table>
+        <p class="muted" style="margin-top: 10px;">
+          已知误判：<code>bge-reranker-v2</code> 会被判成向量（其实是 rerank），
+          <code>rerank-*</code> 会被兜底成 LLM。反向也做了收紧：<code>vision</code> 与
+          <code>omni</code> 要求词边界，<code>supervision-1</code>、<code>visionary-model</code>
+          这类不会被误判成多模态。命中与未命中都会写明依据，用户可以在「模型类型」下拉里直接改，
+          徽章只做提示不做拦截。
+        </p>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    // ---------- 真实模型名（取自 yovole /v1/models，含易错样例） ----------
+    const MODELS = [
+      { id: 'bge-m3', exists: false },
+      { id: 'bge-reranker-v2-m3', exists: false },
+      { id: 'text-embedding-3-small', exists: false },
+      { id: 'Qwen3-Embedding-8B', exists: false },
+      { id: 'DeepSeek-R1', exists: true },
+      { id: 'DeepSeek-R1-0528-Qwen3-8B-Instruct', exists: true },
+      { id: 'DeepSeek-V3.2', exists: false },
+      { id: 'Qwen3-14B', exists: false },
+      { id: 'Qwen3-32B', exists: false },
+      { id: 'Qwen2.5-VL-32B-Instruct', exists: false },
+      { id: 'Qwen3-VL-30B-A3B-Instruct', exists: false },
+      { id: 'qwen3-asr-1.7b', exists: true },
+      { id: 'whisper-1', exists: false },
+      { id: 'FunAudioLLM/SenseVoiceSmall', exists: false },
+      { id: 'rerank-v1', exists: false },
+      { id: 'qwen-image-21-turbo', exists: false },
+    ];
+
+    const TYPE_META = {
+      llm: { label: 'LLM', cls: 'badge-llm', dot: 'dot-llm' },
+      multimodal: { label: '多模态', cls: 'badge-multimodal', dot: 'dot-multimodal' },
+      embedding: { label: '向量', cls: 'badge-embedding', dot: 'dot-embedding' },
+      stt: { label: '语音', cls: 'badge-stt', dot: 'dot-stt' },
+    };
+
+    // 顺序即优先级：语音 → 向量 → 多模态 → 兜底 LLM
+    const RULES = [
+      {
+        type: 'stt',
+        why: 'asr / whisper / sensevoice 等关键词',
+        re: /whisper|(^|[-_/])asr([-_/]|$)|sensevoice|paraformer|transcrib|speech-to-text/i,
+      },
+      {
+        type: 'embedding',
+        why: 'bge / embedding / e5 / gte / m3e 等关键词',
+        re: /(^|[-_/])bge|embedding|(^|[-_/])e5([-_]|$)|(^|[-_/])gte([-_]|$)|m3e|jina-embed/i,
+      },
+      {
+        type: 'multimodal',
+        why: '-vl / vision / omni / gpt-4o / gemini 等关键词',
+        re: /(^|[-_])vl([-_]|$)|(^|[-_/])vision([-_/]|$)|(^|[-_/])omni([-_/]|$)|llava|internvl|gpt-4o|gpt-4\.1|gemini|claude-3/i,
+      },
+    ];
+
+    /** 推断结论：命中规则给 matched=true；未命中兜底 llm（matched=false）。 */
+    function inferModelType(modelId) {
+      for (const rule of RULES) {
+        if (rule.re.test(modelId)) return { type: rule.type, matched: true, why: rule.why };
+      }
+      return { type: 'llm', matched: false, why: '未命中任何规则 → 兜底 LLM' };
+    }
+
+    // ---------- 状态 ----------
+    let plan = 'a';
+    let query = '';
+    let typeFilter = 'all';
+    let pickedId = '';
+    let typeTouched = false; // 用户在本弹窗里手动改过类型
+
+    const $ = (id) => document.getElementById(id);
+
+    function badgeFor(type) {
+      const meta = TYPE_META[type];
+      return `<span class="badge ${meta.cls}">${meta.label}</span>`;
+    }
+
+    function renderOptions() {
+      const list = $('optList');
+      const lower = query.trim().toLowerCase();
+      const rows = MODELS.filter((m) => {
+        if (lower && !m.id.toLowerCase().includes(lower)) return false;
+        if (plan === 'c' && typeFilter !== 'all' && inferModelType(m.id).type !== typeFilter) return false;
+        return true;
+      });
+
+      $('countLabel').textContent = `${rows.length}/${MODELS.length}`;
+
+      if (!rows.length) {
+        list.innerHTML = `<div class="opt" style="cursor:default;color:var(--text-muted);font-size:12.5px;">没有匹配的模型</div>`;
+        return;
+      }
+
+      list.innerHTML = rows
+        .map((m) => {
+          const inf = inferModelType(m.id);
+          const tags = [];
+          if (plan === 'a' || plan === 'c') {
+            tags.push(badgeFor(inf.type));
+          } else {
+            // 方案 B：只留右侧灰字，色点放在名称前
+            tags.push(`<span class="tag-text">${TYPE_META[inf.type].label}</span>`);
+          }
+          if (m.exists) tags.push(`<span class="badge badge-exists">已存在</span>`);
+
+          const dot = plan === 'b' ? `<span class="dot ${TYPE_META[inf.type].dot}"></span>` : '';
+          return `
+            <button class="opt ${m.id === pickedId ? 'picked' : ''}" data-id="${m.id}">
+              ${dot}
+              <span class="opt-main">
+                <span class="opt-name">${m.id}</span>
+              </span>
+              <span class="opt-tags">${tags.join('')}</span>
+            </button>`;
+        })
+        .join('');
+
+      list.querySelectorAll('.opt[data-id]').forEach((el) => {
+        el.addEventListener('click', () => selectModel(el.dataset.id));
+      });
+
+      // 选中项可能被滚出可视区：滚回最近位置，模拟真实下拉的定位行为
+      const picked = list.querySelector('.opt.picked');
+      if (picked) picked.scrollIntoView({ block: 'nearest' });
+    }
+
+    function renderRuleRows() {
+      const tbody = $('ruleRows');
+      tbody.innerHTML = MODELS.map((m) => {
+        const inf = inferModelType(m.id);
+        const risk = /reranker|rerank/i.test(m.id) ? ' class="risk"' : '';
+        return `<tr${risk}>
+          <td>${badgeFor(inf.type)}</td>
+          <td class="mono">${m.id}</td>
+          <td>${inf.matched ? inf.why : '<span class="muted">' + inf.why + '</span>'}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    function setState(text, cls) {
+      const bar = $('stateBar');
+      bar.className = 'state-bar' + (cls ? ' ' + cls : '');
+      $('stateText').textContent = text;
+    }
+
+    // 只有「不填就用不了」的类型才自动改类型；多模态常被直接当对话主模型用，只标徽章
+    const AUTO_FILL_TYPES = new Set(['embedding', 'stt']);
+
+    function selectModel(id) {
+      pickedId = id;
+      $('modelIdInput').value = id;
+      const inf = inferModelType(id);
+
+      const select = $('typeSelect');
+      const canAutoFill = inf.matched && AUTO_FILL_TYPES.has(inf.type);
+      // 守卫：用户手动改过类型就不再覆盖（避免把正确选择改成猜错的）
+      if (!typeTouched && canAutoFill) {
+        select.value = inf.type;
+        select.classList.remove('flash');
+        void select.offsetWidth;
+        select.classList.add('flash');
+        setState(
+          `已按名字推断为「${TYPE_META[inf.type].label}」（命中：${inf.why}），并自动填入「模型类型」。若不对，直接在下拉里改。`,
+          'on',
+        );
+      } else if (!typeTouched && inf.matched) {
+        // 多模态：只提示，不动类型
+        setState(
+          `已标为「${TYPE_META[inf.type].label}」（命中：${inf.why}），但不会自动改类型——` +
+            '这类模型常被直接当对话主模型用，需要的话请手动选。',
+          '',
+        );
+      } else if (!typeTouched) {
+        select.value = 'llm';
+        setState(
+          `「${id}」没有命中任何推断规则，类型保留默认 LLM。名字不规范时请手动选类型。`,
+          '',
+        );
+      } else {
+        setState(
+          `你已经手动选过「${TYPE_META[select.value].label}」，本次不再自动覆盖。`,
+          'locked',
+        );
+      }
+      renderOptions();
+    }
+
+    function renderChips() {
+      const box = $('filterChips');
+      if (plan !== 'c') {
+        box.style.display = 'none';
+        return;
+      }
+      box.style.display = 'flex';
+      const opts = [['all', '全部'], ['llm', 'LLM'], ['multimodal', '多模态'], ['embedding', '向量'], ['stt', '语音']];
+      box.innerHTML = opts
+        .map(
+          ([v, label]) =>
+            `<button class="badge ${typeFilter === v ? 'badge-llm' : 'badge-ghost'}" data-filter="${v}" style="cursor:pointer;border-width:1px;">${label}</button>`,
+        )
+        .join('');
+      box.querySelectorAll('[data-filter]').forEach((el) => {
+        el.addEventListener('click', () => {
+          typeFilter = el.dataset.filter;
+          renderChips();
+          renderOptions();
+        });
+      });
+    }
+
+    function switchPlan(next) {
+      plan = next;
+      typeFilter = 'all';
+      document.querySelectorAll('.flow-tab').forEach((t) => t.classList.toggle('active', t.dataset.plan === next));
+      document.querySelectorAll('.plan').forEach((p) => p.classList.toggle('active', p.dataset.plan === next));
+      $('planHint').textContent = {
+        a: '方案 A · 文字徽章',
+        b: '方案 B · 图标 + 灰字',
+        c: '方案 C · 徽章 + 类型筛选',
+      }[next];
+      renderChips();
+      renderOptions();
+    }
+
+    // ---------- 事件绑定 ----------
+    document.querySelectorAll('.flow-tab').forEach((btn) => {
+      btn.addEventListener('click', () => switchPlan(btn.dataset.plan));
+    });
+
+    $('btnLoad').addEventListener('click', () => {
+      $('dropdown').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      $('searchInput').focus();
+    });
+
+    $('searchInput').addEventListener('input', (e) => {
+      query = e.target.value;
+      renderOptions();
+    });
+
+    $('typeSelect').addEventListener('change', (e) => {
+      typeTouched = true;
+      setState(
+        `已手动改为「${TYPE_META[e.target.value].label}」。之后切换模型不会再自动覆盖类型，避免把你选对的改错。`,
+        'locked',
+      );
+    });
+
+    $('btnDark').addEventListener('click', () => {
+      document.body.classList.toggle('dark');
+      $('btnDark').textContent = document.body.classList.contains('dark') ? '☀️ 亮色' : '🌙 暗色';
+    });
+
+    // ---------- 初始化 ----------
+    renderChips();
+    renderOptions();
+    renderRuleRows();
+  </script>
+</body>
+</html>

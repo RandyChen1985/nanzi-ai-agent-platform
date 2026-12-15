@@ -2419,12 +2419,22 @@ async def _reject_context_header_binding(
     consumer_id: str,
     slot: str,
     allow_replace: bool = False,
+    user_info: Dict[str, Any] | None = None,
+    effective_global: bool = False,
 ) -> None:
     """同一个 Header 只能有一个值来源：``{user.xxx}`` 注入与凭据绑定严格互斥。
 
     界面上（MCP 服务注册弹窗）已经禁掉了这条路径，但「我的 MCP → 平台服务」
     面板是另一套 UI，接口层不收口就还能绑上——绑完之后表达式埋在图钉下面、
     运行期被绑定覆盖，谁看都是一条配置、谁都不知道它不生效。
+
+    当 ``allow_replace=True`` 时会直接改写 ``server.auth_headers``，因此必须严格校验
+    服务写权限与绑定生效层级：
+    - 平台公共服务（``scope == "global"``）：仅管理员且本次确实落库为全局绑定
+      （``effective_global=True``，非个人凭据降级）才允许清空公共动态请求头，
+      防止普通用户或个人绑定把公共配置清掉而影响其他用户；
+    - 个人私有服务（``scope == "personal"``）：仅管理员或服务所有者本人允许替换；
+    - 未知归属范围的服务：非管理员一律拒绝（Fail-Closed）。
     """
     if consumer_type != CONSUMER_MCP or not str(slot or "").startswith("header:"):
         return
@@ -2458,7 +2468,47 @@ async def _reject_context_header_binding(
             ),
         )
 
-    # 用户明确要换来源：把表达式从服务配置里清掉（保留头名，绑定的槽位要靠它命中）。
+    is_admin = _is_admin(user_info) if user_info else False
+    actor_user_id = _user_ctx(user_info)[0] if user_info else ""
+    server_scope = str(getattr(server, "scope", "") or "").strip().lower()
+    server_owner_id = str(getattr(server, "user_id", "") or "").strip()
+
+    if server_scope == "global":
+        if not is_admin:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"无权替换平台 MCP 服务的动态请求头 {header_name}；"
+                    "请联系管理员修改服务配置后再绑定凭据。"
+                ),
+            )
+        if not effective_global:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Header {header_name} 是平台公共的上下文属性配置，不能由个人绑定替换清空"
+                    "（否则会影响其他用户）。请绑定系统级全局凭据，或先在服务配置中修改后再绑定。"
+                ),
+            )
+    elif server_scope == "personal":
+        if not is_admin and (not actor_user_id or server_owner_id != actor_user_id):
+            raise HTTPException(
+                status_code=403,
+                detail=f"无权替换他人 MCP 服务的动态请求头 {header_name}。",
+            )
+    else:
+        if not is_admin:
+            raise HTTPException(
+                status_code=403,
+                detail=f"无权替换该 MCP 服务的动态请求头 {header_name}。",
+            )
+        if not effective_global:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Header {header_name} 的服务归属未明确，不能由个人绑定替换清空。",
+            )
+
+    # 用户明确要换来源且具备写权限：把表达式从服务配置里清掉（保留头名，绑定的槽位要靠它命中）。
     # 一次请求内完成「清表达式 + 建绑定」，中间不留「两个来源并存」的脏状态。
     from app.services.mcp.mcp_auth_policy import (
         encrypt_mcp_auth_headers,
@@ -2469,7 +2519,8 @@ async def _reject_context_header_binding(
     for key in list(headers):
         if str(key).strip().casefold() == header_name.casefold():
             headers[key] = ""
-    server.auth_headers = encrypt_mcp_auth_headers(headers)
+    # 同服务其它存量 Header 可能含历史遗留写法，此处仅清空目标头值并原样搬运其余项
+    server.auth_headers = encrypt_mcp_auth_headers(headers, check_context=False)
     # 刻意不在这里 commit：调用方（create_binding）末尾统一提交，
     # 「清表达式 + 建绑定」必须在同一个事务里，否则中间失败会留下半套状态。
 
@@ -2494,14 +2545,6 @@ async def create_binding(
         slot=payload.slot,
         name=payload.name,
     )
-    await _reject_context_header_binding(
-        db,
-        consumer_type=payload.consumer_type,
-        consumer_id=payload.consumer_id,
-        slot=slot,
-        allow_replace=bool(getattr(payload, "replace_context_header", False)),
-    )
-
     # 全局绑定的主体是空串（不是 NULL，唯一索引里 NULL 互不相等）。
     # 这个能力之前是**死代码**：`bind_secret` 只在 bound_by_user_id=None 时走全局
     # 分支，而唯一的调用点永远传 user_id——于是管理员在「MCP 服务注册」「系统工具」
@@ -2514,6 +2557,37 @@ async def create_binding(
     # 写入归属；全局只有管理员能设，由 bind_secret 按凭据作用域拒（个人凭据照常降级）。
     # 单条接口不删数据，所以不需要单独的 unbind 归属。
     bound_by: str | None = None if payload.is_global else user_id
+
+    # 判断本次绑定是否真的会落为「全局绑定」：
+    # 管理员用个人凭据绑定平台服务会被 bind_secret 降级为仅本人可见的个人绑定，
+    # 这类个人绑定不能顺手清空平台公共的动态请求头，否则会影响其他用户。
+    replace_context_header = bool(getattr(payload, "replace_context_header", False))
+    effective_global = False
+    if replace_context_header and payload.is_global and is_admin:
+        if payload.strategy == "rule":
+            effective_global = True
+        elif payload.secret_id:
+            target_secret = await db.get(UserSecret, payload.secret_id)
+            if target_secret is None:
+                # 凭据本身不存在时直接按「凭据不存在」报错，避免误报「不能由个人绑定替换清空」
+                raise HTTPException(status_code=400, detail="凭据不存在")
+            effective_global = target_secret.owner_scope == SCOPE_SYSTEM
+
+    await _reject_context_header_binding(
+        db,
+        consumer_type=payload.consumer_type,
+        consumer_id=payload.consumer_id,
+        slot=slot,
+        allow_replace=replace_context_header,
+        user_info=user_info,
+        effective_global=effective_global,
+    )
+
+    async def _rollback_if_replaced() -> None:
+        if replace_context_header:
+            rollback = getattr(db, "rollback", None)
+            if callable(rollback):
+                await rollback()
 
     # 规则绑定没有凭据可校验，走单独的函数；固定绑定保持原路径
     if payload.strategy == "rule":
@@ -2534,10 +2608,12 @@ async def create_binding(
                 commit=False,
             )
         except SecretPermissionError as exc:
+            await _rollback_if_replaced()
             if "管理员" in str(exc):
                 raise HTTPException(status_code=403, detail=str(exc))
             raise HTTPException(status_code=404, detail="凭据不存在")
         except SecretValidationError as exc:
+            await _rollback_if_replaced()
             raise _fail(exc)
 
         # 和批量接口同样的道理：管理员先在单值页用自己的个人凭据跑通（bind_secret
@@ -2607,6 +2683,7 @@ async def create_binding(
             allow_global=is_admin,
         )
     except SecretPermissionError as exc:
+        await _rollback_if_replaced()
         # 两种来源：凭据不可见（当它不存在，不能透露存在性）与
         # 「非管理员设全局」（用户能自己改，必须说真话，否则 404 会让人
         # 以为是凭据被删了，去别处找问题）。
@@ -2614,6 +2691,7 @@ async def create_binding(
             raise HTTPException(status_code=403, detail=str(exc))
         raise HTTPException(status_code=404, detail="凭据不存在")
     except SecretValidationError as exc:
+        await _rollback_if_replaced()
         raise _fail(exc)
     return {
         "code": 0,
