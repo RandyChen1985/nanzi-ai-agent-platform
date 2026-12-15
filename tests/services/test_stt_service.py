@@ -919,6 +919,7 @@ def test_stt_protocol_auto_resolution_by_provider():
     assert resolve_stt_protocol("zhipu") == "transcriptions"
     assert resolve_stt_protocol("openai") == "transcriptions"
     assert resolve_stt_protocol("kimi") == "unsupported"
+    assert resolve_stt_protocol("deepseek") == "unsupported"
 
     dashscope = build_stt_target(
         provider="dashscope",
@@ -1115,3 +1116,206 @@ async def test_chat_stt_404_reports_chat_completions_endpoint():
 
     assert "/chat/completions" in str(exc_info.value)
     assert "/audio/transcriptions" not in str(exc_info.value)
+
+
+def test_build_stt_chat_completions_url_preserves_query_string():
+    from app.services.ai.stt_service import build_stt_chat_completions_url
+
+    assert (
+        build_stt_chat_completions_url(
+            provider="dashscope",
+            api_base_url="https://gw.example.com/compatible-mode/v1?env=prod",
+        )
+        == "https://gw.example.com/compatible-mode/v1/chat/completions?env=prod"
+    )
+    assert (
+        build_stt_chat_completions_url(
+            provider="dashscope",
+            api_base_url="https://gw.example.com/compatible-mode/v1/chat/completions?env=prod",
+        )
+        == "https://gw.example.com/compatible-mode/v1/chat/completions?env=prod"
+    )
+    assert (
+        build_stt_chat_completions_url(
+            provider="dashscope",
+            api_base_url="https://gw.example.com/compatible-mode/v1?redirect=https://a/",
+        )
+        == "https://gw.example.com/compatible-mode/v1/chat/completions?redirect=https://a/"
+    )
+
+
+@pytest.mark.asyncio
+async def test_chat_stt_rejects_non_json_200_html_response():
+    """Chat Completions 返回 200 HTML（如网关/SSO 拦截页）必须报错，不得当作识别成功文本。"""
+    fake_html = httpx.Response(
+        status_code=200,
+        text="<html><body>Login required</body></html>",
+        headers={"content-type": "text/html; charset=utf-8"},
+    )
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(return_value=fake_html)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("app.services.ai.stt_service.httpx.AsyncClient", return_value=mock_client):
+        with pytest.raises(STTUpstreamError) as exc_info:
+            await transcribe_audio_bytes(
+                provider="dashscope",
+                model_id="qwen3-asr-flash",
+                api_key="sk-dash",
+                api_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+                audio_bytes=b"RIFF....WAVE",
+            )
+
+    assert "无法解析" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_chat_stt_normalizes_mime_and_forwards_prompt_and_language():
+    """百炼/火山需归一化非 audio/* MIME（如 video/mp4、octet-stream）并透传 prompt/language。"""
+    fake_response = httpx.Response(
+        status_code=200,
+        json={"choices": [{"message": {"role": "assistant", "content": "转写结果"}}]},
+        headers={"content-type": "application/json"},
+    )
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(return_value=fake_response)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("app.services.ai.stt_service.httpx.AsyncClient", return_value=mock_client):
+        await transcribe_audio_bytes(
+            provider="dashscope",
+            model_id="qwen3-asr-flash",
+            api_key="sk-dash",
+            api_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            audio_bytes=b"ftypisom",
+            filename="clip.mp4",
+            content_type="application/octet-stream",
+            language="zh",
+            prompt="专有名词：南子平台",
+        )
+        dash_payload = mock_client.post.call_args.kwargs["json"]
+        assert dash_payload["messages"][0]["role"] == "system"
+        assert "南子平台" in dash_payload["messages"][0]["content"][0]["text"]
+        assert dash_payload["messages"][1]["content"][0]["input_audio"]["data"].startswith(
+            "data:audio/mp4;base64,"
+        )
+
+        await transcribe_audio_bytes(
+            provider="volcengine",
+            model_id="doubao-seed-2-1-lite-260915",
+            api_key="sk-volc",
+            api_base_url="https://ark.cn-beijing.volces.com/api/v3",
+            audio_bytes=b"OggS...",
+            filename="clip.oga",
+            content_type="application/ogg",
+            language="zh",
+            prompt="热词：ChatBI",
+        )
+        volc_payload = mock_client.post.call_args.kwargs["json"]
+        volc_content = volc_payload["messages"][0]["content"]
+        assert volc_content[0]["input_audio"]["format"] == "ogg"
+        assert "空字符串" in volc_content[1]["text"]
+        assert "zh" in volc_content[1]["text"]
+        assert "ChatBI" in volc_content[1]["text"]
+
+
+@pytest.mark.asyncio
+async def test_dashscope_stt_rejects_audio_over_10mb():
+    from app.services.ai.stt_service import DASHSCOPE_MAX_STT_AUDIO_BYTES
+
+    with pytest.raises(STTConfigError) as exc_info:
+        await transcribe_audio_bytes(
+            provider="dashscope",
+            model_id="qwen3-asr-flash",
+            api_key="sk-dash",
+            api_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            audio_bytes=b"\x00" * (DASHSCOPE_MAX_STT_AUDIO_BYTES + 1),
+        )
+
+    assert "10MB" in str(exc_info.value)
+    assert exc_info.value.status_code == 413
+
+
+@pytest.mark.asyncio
+async def test_chat_stt_handles_null_message_content_as_empty_text():
+    """Chat Completions 在静音探测或空人声时返回 content=null，应按空文本成功返回而非报错。"""
+    fake_response = httpx.Response(
+        status_code=200,
+        json={"choices": [{"message": {"role": "assistant", "content": None}}]},
+        headers={"content-type": "application/json"},
+    )
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(return_value=fake_response)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("app.services.ai.stt_service.httpx.AsyncClient", return_value=mock_client):
+        result = await transcribe_audio_bytes(
+            provider="dashscope",
+            model_id="qwen3-asr-flash",
+            api_key="sk-dash",
+            api_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            audio_bytes=b"RIFF....WAVE",
+        )
+
+    assert result["text"] == ""
+
+
+@pytest.mark.asyncio
+async def test_stt_upstream_413_preserves_413_status_code():
+    fake_413 = httpx.Response(
+        status_code=413,
+        json={"error": {"message": "Payload too large"}},
+        headers={"content-type": "application/json"},
+    )
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(return_value=fake_413)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("app.services.ai.stt_service.httpx.AsyncClient", return_value=mock_client):
+        with pytest.raises(STTConfigError) as exc_info:
+            await transcribe_audio_bytes(
+                provider="openai",
+                model_id="whisper-1",
+                api_key="sk-test",
+                api_base_url="https://api.openai.com/v1",
+                audio_bytes=b"RIFF....WAVE",
+            )
+
+    assert exc_info.value.status_code == 413
+
+
+@pytest.mark.asyncio
+async def test_stt_strips_whitespace_api_key_before_setting_auth_header():
+    """带首尾空白或仅空白的 api_key 不得拼出脏 Authorization 头。"""
+    fake_ok = httpx.Response(
+        status_code=200,
+        json={"text": "ok"},
+        headers={"content-type": "application/json"},
+    )
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(return_value=fake_ok)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("app.services.ai.stt_service.httpx.AsyncClient", return_value=mock_client):
+        await transcribe_audio_bytes(
+            provider="openai",
+            model_id="whisper-1",
+            api_key="  sk-trimmed \n",
+            api_base_url="https://api.openai.com/v1",
+            audio_bytes=b"RIFF....WAVE",
+        )
+        assert mock_client.post.call_args.kwargs["headers"]["Authorization"] == "Bearer sk-trimmed"
+
+        await transcribe_audio_bytes(
+            provider="ollama",
+            model_id="whisper",
+            api_key="   ",
+            api_base_url="http://localhost:11434/v1",
+            audio_bytes=b"RIFF....WAVE",
+        )
+        assert "Authorization" not in mock_client.post.call_args.kwargs["headers"]

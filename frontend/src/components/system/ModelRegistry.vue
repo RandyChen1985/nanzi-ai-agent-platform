@@ -83,6 +83,15 @@ const showModelPicker = ref(false)
 /** 候选模型面板是否向上展开：避免在抽屉底部被裁切。 */
 const modelPickerOpenUp = ref(false)
 const modelPickerAnchorRef = ref<HTMLElement | null>(null)
+const modelPickerMenuRef = ref<HTMLElement | null>(null)
+/** 抽屉会话代次：开关或切换模型时递增，防止旧异步测试/发现/保存请求串台弹到新抽屉。 */
+let modalSessionSeq = 0
+/** 同抽屉内诊断操作代次（加载模型列表 / 测试连接共用）：后发操作自动作废先发慢请求的诊断展示。 */
+let diagnosticOpSeq = 0
+/** 各自独立的请求序号：确保两个操作重叠时，每个按钮的 loading 态都能在各自 finally 里准确释放。 */
+let discoverReqSeq = 0
+let testReqSeq = 0
+const savingModel = ref(false)
 const showAdvancedModelOptions = ref(false)
 const showTemperatureGuide = ref(false)
 const showApiKey = ref(false)
@@ -549,10 +558,10 @@ const modelTypeTestUsesSystemDefaultKey = computed(() => {
 
 // 语音模型：不暴露协议选择，按供应商静默自动适配（与后端 stt_service.resolve_stt_protocol 同口径）。
 // - dashscope（百炼 Qwen3-ASR）/ volcengine（方舟音频理解）→ Chat Completions + input_audio
-// - Kimi 明确不支持 ASR/TTS，提示并拦截测试/保存
+// - Kimi / DeepSeek 不支持标准语音识别，提示并拦截测试/保存
 // - 其余供应商 → OpenAI 标准 /audio/transcriptions
 const STT_CHAT_COMPLETION_PROVIDERS = new Set(['dashscope', 'volcengine', 'volces'])
-const STT_UNSUPPORTED_PROVIDERS = new Set(['kimi'])
+const STT_UNSUPPORTED_PROVIDERS = new Set(['kimi', 'deepseek'])
 const sttAutoProtocol = computed<'transcriptions' | 'chat_input_audio' | 'unsupported'>(() => {
     const provider = String(modelForm.value.provider || '').trim().toLowerCase()
     if (STT_UNSUPPORTED_PROVIDERS.has(provider)) return 'unsupported'
@@ -720,6 +729,9 @@ const discoverProviderModels = async () => {
         apiKeyInputRef.value?.focus()
         return
     }
+    const sessionSeq = modalSessionSeq
+    const opSeq = ++diagnosticOpSeq
+    const reqSeq = ++discoverReqSeq
     loadingDiscoveredModels.value = true
     showModelPicker.value = false
     clearDiagnostics()
@@ -730,6 +742,7 @@ const discoverProviderModels = async () => {
             api_key: modelForm.value.api_key,
             model_config_id: modelForm.value.id,
         })
+        if (sessionSeq !== modalSessionSeq || opSeq !== diagnosticOpSeq || !showModelModal.value) return
         discoveredModels.value = response.data.models || []
         discoveredModelQuery.value = ''
         showDiagnosticSteps(response.data.steps)
@@ -741,14 +754,18 @@ const discoverProviderModels = async () => {
         })
         showModelPicker.value = true
         await nextTick()
+        if (sessionSeq !== modalSessionSeq || opSeq !== diagnosticOpSeq || !showModelModal.value) return
         updateModelPickerPlacement()
         if (!discoveredModels.value.length) {
             showToast('供应商没有返回可用模型', 'warning')
         }
     } catch (e: any) {
+        if (sessionSeq !== modalSessionSeq || opSeq !== diagnosticOpSeq || !showModelModal.value) return
         showModalError('加载模型列表失败', providerErrorMessage(e), providerErrorSteps(e))
     } finally {
-        loadingDiscoveredModels.value = false
+        if (sessionSeq === modalSessionSeq && reqSeq === discoverReqSeq) {
+            loadingDiscoveredModels.value = false
+        }
     }
 }
 
@@ -819,6 +836,7 @@ const findScrollContainer = (el: HTMLElement | null): HTMLElement | null => {
  * 默认向下；下方放不下且上方空间更大时改为向上，避免被抽屉底部裁掉。
  */
 const updateModelPickerPlacement = () => {
+    if (!showModelPicker.value) return
     const anchor = modelPickerAnchorRef.value
     if (!anchor) return
     const rect = anchor.getBoundingClientRect()
@@ -830,6 +848,20 @@ const updateModelPickerPlacement = () => {
     const spaceAbove = rect.top - bounds.top - MODEL_PICKER_GAP
     modelPickerOpenUp.value =
         spaceBelow < MODEL_PICKER_ESTIMATED_HEIGHT && spaceAbove > spaceBelow
+}
+
+const handleWindowResize = () => {
+    if (!showModelPicker.value) return
+    updateModelPickerPlacement()
+}
+
+const handleWindowScroll = (event: Event) => {
+    if (!showModelPicker.value) return
+    const target = event.target
+    if (target instanceof Node && modelPickerMenuRef.value?.contains(target)) {
+        return
+    }
+    updateModelPickerPlacement()
 }
 
 const testModel = async (model: AIModel) => {
@@ -898,6 +930,10 @@ const normalizeOptionalInt = (val: any): number | null => {
 const testCurrentModel = async () => {
     const modelId = String(modelForm.value.model_id || '').trim()
     const modelType = String(modelForm.value.type || '')
+    if (modelType === 'stt' && sttProviderUnsupported.value) {
+        showToast('当前供应商不支持语音识别，请更换供应商后再测试', 'warning')
+        return
+    }
     if (!modelId) {
         showToast('请先填写模型 ID', 'warning')
         return
@@ -916,6 +952,9 @@ const testCurrentModel = async () => {
             'warning',
         )
     }
+    const sessionSeq = modalSessionSeq
+    const opSeq = ++diagnosticOpSeq
+    const reqSeq = ++testReqSeq
     testingFormModel.value = true
     clearDiagnostics()
     const startedAt = performance.now()
@@ -933,7 +972,13 @@ const testCurrentModel = async () => {
             model_config_id: editingId,
         })
         const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt))
+        const isCurrentOp =
+            sessionSeq === modalSessionSeq && opSeq === diagnosticOpSeq && showModelModal.value
+        if (!isCurrentOp) return
         if (response.data.status === 'success') {
+            if (editingId) {
+                modelPingStatus.value = { ...modelPingStatus.value, [editingId]: { ok: true, ms: elapsedMs } }
+            }
             showDiagnosticSteps(response.data.steps)
             const responseNote = response.data.response ? ` · ${response.data.response}` : ''
             openDiagnosticToast({
@@ -943,31 +988,52 @@ const testCurrentModel = async () => {
                 summary: `${diagnosticTotalMs(diagnosticSteps.value)}ms${responseNote}`,
             })
             testedInCurrentEdit.value = true
-            if (editingId) {
-                modelPingStatus.value = { ...modelPingStatus.value, [editingId]: { ok: true, ms: elapsedMs } }
-            }
         } else {
-            testedInCurrentEdit.value = true
             const msg = String(response.data.message || '未知原因')
             if (editingId) {
                 modelPingStatus.value = { ...modelPingStatus.value, [editingId]: { ok: false, message: msg, steps: response.data.steps || [] } }
             }
+            testedInCurrentEdit.value = true
             showModalError('测试连接失败', msg, response.data.steps)
         }
     } catch (e: any) {
-        testedInCurrentEdit.value = true
+        if (sessionSeq !== modalSessionSeq || opSeq !== diagnosticOpSeq || !showModelModal.value) return
         const msg = providerErrorMessage(e)
         const steps = providerErrorSteps(e)
         if (editingId) {
             modelPingStatus.value = { ...modelPingStatus.value, [editingId]: { ok: false, message: msg, steps } }
         }
+        testedInCurrentEdit.value = true
         showModalError('测试连接失败', msg, steps)
     } finally {
-        testingFormModel.value = false
+        if (sessionSeq === modalSessionSeq && reqSeq === testReqSeq) {
+            testingFormModel.value = false
+        }
     }
 }
 
+const closeModelModal = () => {
+    modalSessionSeq += 1
+    diagnosticOpSeq += 1
+    discoverReqSeq += 1
+    testReqSeq += 1
+    showModelModal.value = false
+    showProviderMenu.value = false
+    showModelPicker.value = false
+    loadingDiscoveredModels.value = false
+    testingFormModel.value = false
+    savingModel.value = false
+    stopDiagnosticToastTimer()
+}
+
 const openModelModal = (model?: AIModel, isClone = false) => {
+    modalSessionSeq += 1
+    diagnosticOpSeq += 1
+    discoverReqSeq += 1
+    testReqSeq += 1
+    loadingDiscoveredModels.value = false
+    testingFormModel.value = false
+    savingModel.value = false
     showProviderMenu.value = false
     showModelPicker.value = false
     showAdvancedModelOptions.value = false
@@ -1029,6 +1095,11 @@ const cloneModel = (model: AIModel) => {
 }
 
 const saveModel = async () => {
+    if (savingModel.value) return
+    if (modelForm.value.type === 'stt' && sttProviderUnsupported.value) {
+        showToast('当前供应商暂不支持语音识别，请更换供应商后再保存', 'warning')
+        return
+    }
     if (!modelForm.value.name || !modelForm.value.model_id) {
         showToast('请填写名称和模型ID', 'warning')
         return
@@ -1037,7 +1108,15 @@ const saveModel = async () => {
         showToast('模型 ID 已存在，请更换后再保存', 'warning')
         return
     }
-    
+
+    const sessionSeq = modalSessionSeq
+    const editingId = isEditingModel.value ? modelForm.value.id : undefined
+    const wasTestedInCurrentEdit = testedInCurrentEdit.value
+    const wasApiKeyMissing = apiKeyMissing.value
+    const wasProviderRequiresApiKey = providerRequiresApiKey.value
+    const wasRuntimeUsesSystemDefaultKey = modelTypeRuntimeUsesSystemDefaultKey.value
+    const savedModelType = String(modelForm.value.type || 'llm')
+    savingModel.value = true
     try {
         const payload: AIModelUpdate = {
             name: modelForm.value.name,
@@ -1067,28 +1146,27 @@ const saveModel = async () => {
             delete payload.api_key
         }
 
-        if (isEditingModel.value && modelForm.value.id) {
-            await modelApi.update(modelForm.value.id, payload)
+        if (editingId) {
+            await modelApi.update(editingId, payload)
             // 修改保存后若未在本次编辑抽屉内重测，清除旧连通状态避免残留过时结果
-            if (!testedInCurrentEdit.value && modelForm.value.id in modelPingStatus.value) {
+            if (!wasTestedInCurrentEdit && editingId in modelPingStatus.value) {
                 const nextPing = { ...modelPingStatus.value }
-                delete nextPing[modelForm.value.id]
+                delete nextPing[editingId]
                 modelPingStatus.value = nextPing
             }
             showToast('更新成功', 'success')
         } else {
             await modelApi.create(payload as AIModelCreate)
-            if (apiKeyMissing.value) {
-                const modelType = String(modelForm.value.type || 'llm')
+            if (wasApiKeyMissing) {
                 showToast(
-                    !providerRequiresApiKey.value
-                        ? modelTypeRuntimeUsesSystemDefaultKey.value
-                            ? modelType === 'embedding'
+                    !wasProviderRequiresApiKey
+                        ? wasRuntimeUsesSystemDefaultKey
+                            ? savedModelType === 'embedding'
                                 ? '创建成功，但没有填写 API Key：该供应商通常可留空；若配置了全局 Embedding / LLM 密钥，调用会回退使用，否则会失败'
                                 : '创建成功，但没有填写 API Key：该供应商通常可留空；若配置了系统默认密钥，调用会回退使用，否则会失败'
                             : '创建成功，但没有填写 API Key：该供应商通常可留空，本地/无鉴权网关不受影响'
-                        : modelTypeRuntimeUsesSystemDefaultKey.value
-                            ? modelType === 'embedding'
+                        : wasRuntimeUsesSystemDefaultKey
+                            ? savedModelType === 'embedding'
                                 ? '创建成功，但没有填写 API Key：Embedding 运行时会回退到全局 Embedding / LLM 密钥，可能与该供应商不匹配'
                                 : '创建成功，但没有填写 API Key：调用时会退回系统默认密钥，可能与该供应商不匹配'
                             : '创建成功，但没有填写 API Key：该模型类型不会回退到系统默认密钥，调用时可能失败',
@@ -1098,10 +1176,21 @@ const saveModel = async () => {
                 showToast('创建成功', 'success')
             }
         }
-        showModelModal.value = false
+        if (sessionSeq === modalSessionSeq && showModelModal.value) {
+            closeModelModal()
+        }
         fetchModels()
     } catch (e: any) {
-        showModalError('保存失败', providerErrorMessage(e))
+        const msg = providerErrorMessage(e)
+        if (sessionSeq === modalSessionSeq && showModelModal.value) {
+            showModalError('保存失败', msg)
+        } else {
+            showToast({ type: 'error', title: '保存失败', description: msg, duration: 6000 })
+        }
+    } finally {
+        if (sessionSeq === modalSessionSeq) {
+            savingModel.value = false
+        }
     }
 }
 
@@ -1168,7 +1257,7 @@ const handleRegistryKeydown = (e: KeyboardEvent) => {
   }
   if (showModelModal.value) {
     e.stopImmediatePropagation()
-    showModelModal.value = false
+    closeModelModal()
   }
 }
 
@@ -1177,15 +1266,15 @@ onMounted(() => {
   fetchGlobalTemperature()
   document.addEventListener('click', closeFloatingMenus)
   window.addEventListener('keydown', handleRegistryKeydown)
-  window.addEventListener('resize', updateModelPickerPlacement)
-  window.addEventListener('scroll', updateModelPickerPlacement, true)
+  window.addEventListener('resize', handleWindowResize)
+  window.addEventListener('scroll', handleWindowScroll, true)
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', closeFloatingMenus)
   window.removeEventListener('keydown', handleRegistryKeydown)
-  window.removeEventListener('resize', updateModelPickerPlacement)
-  window.removeEventListener('scroll', updateModelPickerPlacement, true)
+  window.removeEventListener('resize', handleWindowResize)
+  window.removeEventListener('scroll', handleWindowScroll, true)
   stopDiagnosticToastTimer()
 })
 </script>
@@ -1904,7 +1993,7 @@ onBeforeUnmount(() => {
             v-if="showModelModal"
             class="fixed inset-0 z-[100] flex justify-end bg-slate-900/40 backdrop-blur-[1px]"
             @click="showProviderMenu = false; showModelPicker = false"
-            @click.self="showModelModal = false"
+            @click.self="closeModelModal"
         >
             <aside
                 class="relative flex h-full w-full max-w-2xl flex-col bg-slate-50 text-left shadow-2xl"
@@ -1920,14 +2009,27 @@ onBeforeUnmount(() => {
                             {{ isEditingModel && modelForm.model_id ? `当前标识：${modelForm.model_id}` : '按「供应商与鉴权 → 模型标识 → 推理与高级设置」依次配置' }}
                         </p>
                     </div>
-                    <button
-                        type="button"
-                        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 cursor-pointer"
-                        aria-label="关闭抽屉"
-                        @click="showModelModal = false"
-                    >
-                        <XMarkIcon class="h-5 w-5" />
-                    </button>
+                    <div class="flex shrink-0 items-center gap-2">
+                        <!-- 最近一次诊断结果：通知收起后保留在顶栏，不遮挡下方表单 -->
+                        <button
+                            v-if="!diagnosticToastVisible && recentDiagnostic"
+                            type="button"
+                            class="model-diagnostic-pill"
+                            :title="recentDiagnosticTitle"
+                            @click.stop="reopenRecentDiagnostic"
+                        >
+                            <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full" :class="recentDiagnostic.ok ? 'bg-emerald-500' : 'bg-red-500'" />
+                            <span class="truncate">最近结果：{{ recentDiagnostic.title }}</span>
+                        </button>
+                        <button
+                            type="button"
+                            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 cursor-pointer"
+                            aria-label="关闭抽屉"
+                            @click="closeModelModal"
+                        >
+                            <XMarkIcon class="h-5 w-5" />
+                        </button>
+                    </div>
                 </header>
 
                 <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 custom-scrollbar">
@@ -2033,7 +2135,7 @@ onBeforeUnmount(() => {
                        </div>
                        <div class="relative mt-1">
                            <input ref="modelPickerAnchorRef" v-model="modelForm.model_id" :class="{ 'model-form-control-invalid': modelIdConflict }" class="model-form-control font-mono pr-3" placeholder="例如: gpt-4o" />
-                           <div v-if="showModelPicker" class="model-picker-menu" :class="{ 'model-picker-menu-up': modelPickerOpenUp }" @click.stop>
+                           <div v-if="showModelPicker" ref="modelPickerMenuRef" class="model-picker-menu" :class="{ 'model-picker-menu-up': modelPickerOpenUp }" @click.stop>
                                <div class="sticky top-0 z-10 flex items-center gap-2 border-b border-gray-100 bg-slate-50 px-3 py-2 text-xs text-gray-500">
                                    <MagnifyingGlassIcon class="h-3.5 w-3.5 shrink-0 text-gray-400" />
                                    <input
@@ -2091,7 +2193,7 @@ onBeforeUnmount(() => {
                         aria-live="polite"
                     >
                         <template v-if="sttProviderUnsupported">
-                            当前供应商不支持语音识别（TTS / ASR），请更换为 OpenAI / Azure / 智谱 / 硅基流动 / 阿里云百炼 / 火山引擎。
+                            当前供应商暂不支持语音识别（STT / ASR），请更换为 OpenAI / Azure / 智谱 / 硅基流动 / 阿里云百炼 / 火山引擎。
                         </template>
                         <template v-else-if="sttAutoProtocol === 'chat_input_audio'">
                             已自动适配该供应商的语音识别协议（Chat Completions + <code class="font-mono">input_audio</code>），无需手动选择；测试连接与转写会自动按此协议调用。保存后可在「系统设置 › AI 能力 › 智能体 › 默认模型」设为默认语音模型。
@@ -2286,7 +2388,7 @@ onBeforeUnmount(() => {
                                 >{{ diagnosticToastSummary }}</span>
                             </span>
                             <button
-                                v-if="diagnosticSteps.length"
+                                v-if="diagnosticSteps.length || modalError"
                                 type="button"
                                 class="shrink-0 text-xs font-medium text-primary hover:underline cursor-pointer"
                                 @click="toggleDiagnosticToast"
@@ -2308,7 +2410,7 @@ onBeforeUnmount(() => {
                         </div>
                         <div
                             v-if="diagnosticToastExpanded && (diagnosticSteps.length || modalError)"
-                            class="mt-2 border-t border-dashed border-gray-200 pt-2"
+                            class="mt-2 max-h-[45vh] overflow-y-auto border-t border-dashed border-gray-200 pt-2 custom-scrollbar"
                         >
                             <ol v-if="diagnosticSteps.length" class="space-y-1">
                                 <li v-for="(step, index) in diagnosticSteps" :key="`${index}-${step.name}`" class="flex items-start gap-2 text-[11px] leading-relaxed">
@@ -2324,29 +2426,17 @@ onBeforeUnmount(() => {
                     <div v-if="diagnosticToastAutoDismiss && !modalError" class="model-diagnostic-progress"></div>
                 </div>
 
-                <!-- 最近一次诊断结果：通知收起后保留回看入口 -->
-                <button
-                    v-if="!diagnosticToastVisible && recentDiagnostic"
-                    type="button"
-                    class="model-diagnostic-pill"
-                    :title="recentDiagnosticTitle"
-                    @click.stop="reopenRecentDiagnostic"
-                >
-                    <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full" :class="recentDiagnostic.ok ? 'bg-emerald-500' : 'bg-red-500'" />
-                    <span class="truncate">最近结果：{{ recentDiagnostic.title }}</span>
-                </button>
-
                 <footer class="flex shrink-0 flex-wrap items-center gap-2.5 border-t border-gray-200 bg-white px-5 py-3.5">
                     <div class="mr-auto flex items-center">
                         <input id="is_active" type="checkbox" v-model="modelForm.is_active" class="h-4 w-4 text-primary focus:ring-primary border-gray-300 rounded cursor-pointer" />
                         <label for="is_active" class="ml-2 block text-sm font-medium text-gray-800 cursor-pointer">启用此模型</label>
                     </div>
-                    <button type="button" @click="showModelModal = false" class="px-4 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 cursor-pointer">取消</button>
+                    <button type="button" @click="closeModelModal" class="px-4 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 cursor-pointer">取消</button>
                     <button type="button" @click="testCurrentModel" :disabled="testingFormModel || (modelForm.type === 'stt' && sttProviderUnsupported) || !String(modelForm.model_id || '').trim()" :title="modelForm.type === 'stt' && sttProviderUnsupported ? '当前供应商不支持语音识别，请更换供应商' : ''" class="inline-flex items-center gap-2 px-4 py-2 border border-primary/25 rounded-lg text-sm font-medium text-primary bg-primary/5 hover:bg-primary/10 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">
                         <svg v-if="testingFormModel" class="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg>
                         {{ testingFormModel ? '测试中' : '测试连接' }}
                     </button>
-                    <button type="button" @click="saveModel" :disabled="modelIdConflict || (modelForm.type === 'stt' && sttProviderUnsupported)" :title="modelForm.type === 'stt' && sttProviderUnsupported ? '当前供应商不支持语音识别，请更换供应商' : ''" class="px-5 py-2 bg-primary border border-transparent rounded-lg text-sm font-semibold text-white hover:bg-primary-dark disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">保存</button>
+                    <button type="button" @click="saveModel" :disabled="savingModel || modelIdConflict || (modelForm.type === 'stt' && sttProviderUnsupported)" :title="modelForm.type === 'stt' && sttProviderUnsupported ? '当前供应商不支持语音识别，请更换供应商' : ''" class="px-5 py-2 bg-primary border border-transparent rounded-lg text-sm font-semibold text-white hover:bg-primary-dark disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">{{ savingModel ? '保存中...' : '保存' }}</button>
                 </footer>
             </aside>
         </div>
@@ -2923,28 +3013,25 @@ onBeforeUnmount(() => {
 }
 
 .model-diagnostic-pill {
-  position: absolute;
-  top: 4.875rem;
-  right: 1rem;
-  z-index: 70;
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  max-width: min(18rem, calc(100% - 2rem));
+  min-width: 0;
+  max-width: min(14rem, 42vw);
   padding: 0.3rem 0.65rem;
   border: 1px solid rgb(226 232 240);
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  background: rgb(248 250 252);
   color: rgb(71 85 105);
   font-size: 0.7rem;
   line-height: 1.4;
   cursor: pointer;
-  transition: border-color 150ms, color 150ms;
+  transition: border-color 150ms, color 150ms, background-color 150ms;
 }
 
 .model-diagnostic-pill:hover {
   border-color: rgba(22, 119, 255, 0.35);
+  background: white;
   color: rgb(9 88 217);
 }
 

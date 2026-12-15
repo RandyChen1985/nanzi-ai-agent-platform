@@ -369,6 +369,22 @@ async def discover_models(
     )
     return {"models": options, "steps": recorder.snapshot()}
 
+def _validate_stt_provider_supported(model_type: str | None, provider: str | None) -> None:
+    """拒绝为不支持语音识别的供应商创建或启用 STT 模型配置。"""
+    if str(model_type or "").strip().lower() != "stt":
+        return
+    from app.services.ai.stt_service import resolve_stt_protocol
+
+    if resolve_stt_protocol(provider) == "unsupported":
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"供应商 {provider or '未指定'} 当前暂不支持语音识别（STT / ASR），"
+                "请更换为 OpenAI / Azure / 智谱 / 硅基流动 / 阿里云百炼 / 火山引擎"
+            ),
+        )
+
+
 @router.post("", response_model=AIModelResponse)
 async def create_model(
     model_in: AIModelCreate,
@@ -376,6 +392,7 @@ async def create_model(
     user: Dict = Depends(require_permission("element", "element:system:config_save"))
 ):
     """Create a new AI model"""
+    _validate_stt_provider_supported(model_in.type, model_in.provider)
     await _ensure_model_id_available(db, model_in.model_id)
     data = model_in.model_dump()
     data["api_base_url"] = resolve_model_api_base_url(
@@ -439,6 +456,10 @@ async def update_model(
             update_data["supported_reasoning_efforts"] = _serialize_reasoning_efforts(
                 normalized_supported
             )
+    if "provider" in update_data or "type" in update_data or update_data.get("is_active") is True:
+        effective_type = update_data.get("type", model.type)
+        effective_provider = update_data.get("provider", model.provider)
+        _validate_stt_provider_supported(effective_type, effective_provider)
     if "model_id" in update_data:
         await _ensure_model_id_available(db, update_data["model_id"], exclude_id=model_id)
     if "provider" in update_data:
@@ -666,11 +687,25 @@ async def _test_model_connection(
             return {**result, "steps": recorder.snapshot()}
 
         if model_type == "stt":
-            from app.services.ai.stt_service import test_stt_connection
+            from app.services.ai.stt_service import (
+                STT_PROTOCOL_CHAT_INPUT_AUDIO,
+                build_stt_target,
+                test_stt_connection,
+            )
 
+            target = build_stt_target(
+                provider=provider,
+                model_id=model_id,
+                api_base_url=api_base_url,
+            )
+            protocol_label = (
+                "Chat Completions + input_audio"
+                if target.protocol == STT_PROTOCOL_CHAT_INPUT_AUDIO
+                else "OpenAI /audio/transcriptions"
+            )
             recorder.add(
                 "准备语音转文字探测请求",
-                detail=redact_secrets((api_base_url or "").strip()) or "使用供应商默认地址",
+                detail=f"协议={protocol_label}，地址={redact_secrets(target.url)}",
             )
             result = await test_stt_connection(
                 provider=provider,

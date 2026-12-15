@@ -99,6 +99,27 @@ def test_success_diagnostic_auto_dismisses_and_keeps_recent_pill():
     assert 'v-if="!diagnosticToastVisible && recentDiagnostic"' in source
     assert '@click.stop="reopenRecentDiagnostic"' in source
     assert "const toggleDiagnosticToast = () => {" in source
+    # 展开区必须限高可滚动，避免超长上游错误盖住底栏操作按钮
+    assert "max-h-[45vh] overflow-y-auto" in source
+    # 无步骤但有错误原文（如保存失败）也能展开/收起
+    assert 'v-if="diagnosticSteps.length || modalError"' in source
+    # 抽屉关闭/切换必须推进代次，防止旧请求串台弹到新抽屉；两个按钮的 loading 用独立序号释放
+    assert "let modalSessionSeq = 0" in source
+    assert "let diagnosticOpSeq = 0" in source
+    assert "let discoverReqSeq = 0" in source
+    assert "let testReqSeq = 0" in source
+    assert "if (sessionSeq === modalSessionSeq && reqSeq === discoverReqSeq)" in source
+    assert "if (sessionSeq === modalSessionSeq && reqSeq === testReqSeq)" in source
+    # 过期/已取消抽屉的测试结果必须先被丢弃，不得倒退覆写列表的 modelPingStatus
+    test_body = source[source.index("const testCurrentModel = async () => {") : source.index("const closeModelModal = () => {")]
+    assert test_body.index("if (!isCurrentOp) return") < test_body.index("modelPingStatus.value =")
+    assert "const savingModel = ref(false)" in source
+    assert "const closeModelModal = () => {" in source
+    # 顶栏「最近结果」胶囊在窄屏下自适应限宽，避免挤压标题
+    assert "max-width: min(14rem, 42vw);" in source
+    # 全局 scroll 监听在面板未打开或面板内部滚动时直接跳过
+    assert "const handleWindowScroll = (event: Event) => {" in source
+    assert "modelPickerMenuRef.value?.contains(target)" in source
 
 
 def test_toast_preserves_line_breaks_from_backend_details():

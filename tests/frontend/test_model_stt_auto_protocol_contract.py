@@ -31,9 +31,9 @@ def test_frontend_and_backend_share_auto_protocol_mapping():
     backend = _stt_source()
 
     assert "const STT_CHAT_COMPLETION_PROVIDERS = new Set(['dashscope', 'volcengine', 'volces'])" in frontend
-    assert "const STT_UNSUPPORTED_PROVIDERS = new Set(['kimi'])" in frontend
+    assert "const STT_UNSUPPORTED_PROVIDERS = new Set(['kimi', 'deepseek'])" in frontend
     assert 'STT_CHAT_COMPLETION_PROVIDERS = frozenset({"dashscope", "volcengine", "volces"})' in backend
-    assert 'STT_UNSUPPORTED_PROVIDERS = frozenset({"kimi"})' in backend
+    assert 'STT_UNSUPPORTED_PROVIDERS = frozenset({"kimi", "deepseek"})' in backend
 
 
 def test_stt_form_shows_hint_without_protocol_choices():
@@ -42,7 +42,7 @@ def test_stt_form_shows_hint_without_protocol_choices():
 
     assert "已自动适配该供应商的语音识别协议（Chat Completions +" in source
     assert "无需手动选择" in source
-    assert "当前供应商不支持语音识别（TTS / ASR）" in source
+    assert "当前供应商暂不支持语音识别（STT / ASR）" in source
     # 没有新增协议选择控件
     assert "protocolSelect" not in source
     assert "protocol-cards" not in source
@@ -50,12 +50,14 @@ def test_stt_form_shows_hint_without_protocol_choices():
 
 
 def test_unsupported_stt_provider_blocks_test_and_save():
-    """Kimi 这类不支持语音的供应商：提示并禁用测试连接/保存，避免产生坏配置。"""
+    """Kimi / DeepSeek 这类不支持语音的供应商：提示并禁用测试连接/保存，且函数体内补齐守卫。"""
     source = _registry_source()
 
     disabled_guard = "modelForm.type === 'stt' && sttProviderUnsupported"
     assert source.count(disabled_guard) >= 2
     assert '当前供应商不支持语音识别，请更换供应商' in source
+    assert "if (modelForm.value.type === 'stt' && sttProviderUnsupported.value)" in source
+    assert "if (modelType === 'stt' && sttProviderUnsupported.value)" in source
 
 
 def test_model_list_protocol_label_follows_provider_auto_mapping():
