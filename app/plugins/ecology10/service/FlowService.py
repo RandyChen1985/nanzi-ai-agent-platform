@@ -152,6 +152,73 @@ class FlowService:
         return FlowResultVo.model_validate(payload)
 
     @staticmethod
+    async def getHandledWorkflowRequestListV1(
+        flowVo: FlowVo,
+        host: str,
+        headers: Optional[MutableMapping[str, str]] = None,
+        *,
+        transport: httpx.BaseTransport | None = None,
+    ) -> FlowListResultVo:
+        """已办列表（含未归档）。Java ``FlowService.getHandledWorkflowRequestListV1`` 同构。
+
+        按 ``pageNo`` / ``pageSize`` 拉这一页单据明细（``requestid``、标题、
+        ``flowStatus`` 等），用于列表展示与翻页。与
+        ``getHandledWorkflowRequestCountV1`` 同口径；只关心第一页、不要总数时
+        可只调本方法。
+        """
+        hdrs = _hdrs(headers)
+        host = HostUtil.beforeRequestCheckHeaders(host, hdrs, "application/json")
+        body = {
+            "access_token": flowVo.accessToken,
+            "userid": flowVo.userid,
+            "pageNo": flowVo.pageNo,
+            "pageSize": flowVo.pageSize,
+            "condition": flowVo.condition,
+        }
+        payload = await request_json(
+            method="POST",
+            url=f"{host}/api/workflow/list/paService/v1/getHandledWorkflowRequestList",
+            headers=hdrs,
+            json_body=body,
+            transport=transport,
+            sys_module=SM.FLOW_HANDLED_LIST,
+        )
+        return FlowListResultVo.model_validate(payload)
+
+    @staticmethod
+    async def getHandledWorkflowRequestCountV1(
+        flowVo: FlowVo,
+        host: str,
+        headers: Optional[MutableMapping[str, str]] = None,
+        *,
+        transport: httpx.BaseTransport | None = None,
+    ) -> FlowResultVo:
+        """已办数量（含未归档）。Java ``FlowService.getHandledWorkflowRequestCountV1`` 同构。
+
+        只返回有多少条已办（如 ``data.count``），不带单据明细。用于角标、算总页数、
+        先看规模；与 ``getHandledWorkflowRequestListV1`` 同口径。常见用法：先 Count
+        再按页调 List。
+        """
+        hdrs = _hdrs(headers)
+        host = HostUtil.beforeRequestCheckHeaders(host, hdrs, "application/json")
+        body = {
+            "access_token": flowVo.accessToken,
+            "userid": flowVo.userid,
+            "pageNo": flowVo.pageNo,
+            "pageSize": flowVo.pageSize,
+            "condition": flowVo.condition,
+        }
+        payload = await request_json(
+            method="POST",
+            url=f"{host}/api/workflow/list/paService/v1/getHandledWorkflowRequestCount",
+            headers=hdrs,
+            json_body=body,
+            transport=transport,
+            sys_module=SM.FLOW_HANDLED_COUNT,
+        )
+        return FlowResultVo.model_validate(payload)
+
+    @staticmethod
     async def getProcessedWorkflowRequestListV1(
         flowVo: FlowVo,
         host: str,
@@ -159,7 +226,7 @@ class FlowService:
         *,
         transport: httpx.BaseTransport | None = None,
     ) -> FlowListResultVo:
-        """已办流程列表。Java ``FlowService.getProcessedWorkflowRequestListV1`` 同构。"""
+        """已归档已办列表。Java ``FlowService.getProcessedWorkflowRequestListV1`` 同构。"""
         hdrs = _hdrs(headers)
         host = HostUtil.beforeRequestCheckHeaders(host, hdrs, "application/json")
         body = {
@@ -187,7 +254,7 @@ class FlowService:
         *,
         transport: httpx.BaseTransport | None = None,
     ) -> FlowResultVo:
-        """已办流程数量。Java ``FlowService.getProcessedWorkflowRequestCountV1`` 同构。"""
+        """已归档已办数量。Java ``FlowService.getProcessedWorkflowRequestCountV1`` 同构。"""
         hdrs = _hdrs(headers)
         host = HostUtil.beforeRequestCheckHeaders(host, hdrs, "application/json")
         body = {

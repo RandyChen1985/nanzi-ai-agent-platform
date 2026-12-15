@@ -25,8 +25,13 @@ def test_list_plugin_metas_includes_ecology10_capabilities():
     assert "/api/workflow/core/paService/v1/submitRequest" in paths
     assert "/api/workflow/v2/classify" in paths
     assert "/api/workflow/pathdef/openapi/getNodeInfoByCondition" in paths
+    assert "/api/workflow/list/paService/v1/getHandledWorkflowRequestList" in paths
+    assert "/api/workflow/list/paService/v1/getHandledWorkflowRequestCount" in paths
     assert "/api/workflow/list/paService/v1/getProcessedWorkflowRequestList" in paths
     assert "/api/workflow/list/paService/v1/getProcessedWorkflowRequestCount" in paths
+    names = {c.name for c in metas["ecology10"].capabilities}
+    assert "已办流程列表（含未归档）" in names
+    assert "已归档已办列表" in names
 
 
 def test_ecology10_open_permissions_align_deploy_doc():
@@ -67,4 +72,10 @@ def test_ecology10_open_permissions_align_deploy_doc():
     methods = {(c.name, c.method) for c in perms}
     assert ("获取accessToken信息", "POST") in methods
     assert ("待办流程列表", "POST") in methods
+    assert ("已办流程列表（含未归档）", "POST") in methods
+    assert ("已归档已办列表", "POST") in methods
     assert ("获取全部工作流类型", "GET") in methods
+    assert (
+        "/papi/openapi/api/workflow/list/paService/v1/getHandledWorkflowRequestList"
+        in paths
+    )

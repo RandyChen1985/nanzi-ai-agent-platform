@@ -262,8 +262,10 @@
       <tr><td>认证</td><td>刷新accessToken信息</td><td>POST</td><td class="path"><code>/papi/openapi/oauth2/refresh_token</code></td></tr>
       <tr><td>工作流程</td><td>待办流程列表</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/list/paService/v1/getToDoWorkflowRequestList</code></td></tr>
       <tr><td>工作流程</td><td>待办流程数量</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/list/paService/v1/getToDoWorkflowRequestCount</code></td></tr>
-      <tr><td>工作流程</td><td>已办流程列表</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/list/paService/v1/getProcessedWorkflowRequestList</code></td></tr>
-      <tr><td>工作流程</td><td>已办流程数量</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/list/paService/v1/getProcessedWorkflowRequestCount</code></td></tr>
+      <tr><td>工作流程</td><td>已办流程列表（含未归档）</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/list/paService/v1/getHandledWorkflowRequestList</code></td></tr>
+      <tr><td>工作流程</td><td>已办流程数量（含未归档）</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/list/paService/v1/getHandledWorkflowRequestCount</code></td></tr>
+      <tr><td>工作流程</td><td>已归档已办列表</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/list/paService/v1/getProcessedWorkflowRequestList</code></td></tr>
+      <tr><td>工作流程</td><td>已归档已办数量</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/list/paService/v1/getProcessedWorkflowRequestCount</code></td></tr>
       <tr><td>工作流程</td><td>获取全部工作流类型</td><td>GET</td><td class="path"><code>/papi/openapi/api/workflow/v2/classify</code></td></tr>
       <tr><td>工作流程</td><td>查询工作流信息</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/pathdef/openapi/getBaseInfoByCondition</code></td></tr>
       <tr><td>工作流程</td><td>查询工作流节点信息</td><td>POST</td><td class="path"><code>/papi/openapi/api/workflow/pathdef/openapi/getNodeInfoByCondition</code></td></tr>
