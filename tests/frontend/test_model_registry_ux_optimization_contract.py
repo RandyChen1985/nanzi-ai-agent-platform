@@ -56,6 +56,22 @@ def test_table_shows_role_badges_thinking_summary_ping_status_and_copy_id():
     assert "CubeIcon" in src
 
 
+def test_role_badges_render_through_tone_palette_not_hardcoded_primary():
+    """角色角标必须走 `modelRoleBadgeClass(badge.tone)`。
+
+    `ModelRoleBadge.tone` 曾经没有任何消费者：三处渲染各自硬写
+    `bg-primary/10 text-primary-dark`，于是「识图兜底」「全局向量」「默认语音」
+    全部和「默认对话」同色，新增角色在列表里根本看不出来。这条钉住「tone 真的被用上」。
+    """
+    src = MODEL_REGISTRY.read_text(encoding="utf-8")
+
+    assert src.count(':class="modelRoleBadgeClass(badge.tone)"') == 3
+    # 三处渲染里不得再有硬编码的角色角标配色
+    assert "rounded bg-primary/10 px-1.5 py-0.5" not in src
+    # 温度参考的「当前」胶囊是另一套语义，仍保留自己的配色
+    assert "rounded-full bg-primary/10 px-1.5 py-0.5" in src
+
+
 def test_editor_drawer_has_api_key_toggle_and_discover_search():
     src = MODEL_REGISTRY.read_text(encoding="utf-8")
 

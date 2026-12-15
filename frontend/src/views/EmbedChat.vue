@@ -5723,6 +5723,23 @@ const onModeChange = (mode: string) => {
     }
 };
 const conversationId = ref("");
+// 初始化阶段从空会话接回已有会话不是用户切换，不能顺手取消正在进行的语音。
+let conversationInitInFlight = 0;
+let conversationInitCompleted = false;
+/**
+ * 会话 ID 变化（宿主 INIT_CONFIG 采用、实例切换、历史点击、新建会话等）统一先取消语音。
+ * 不能只依赖 resetConversationScopedState 是否被调用，否则宿主驱动切会话会漏掉旧语音。
+ *
+ * 仅跳过「首次初始化期间从空会话确立首个 ID」（!prevId && nextId）；
+ * 只要原本已有会话（prevId 非空），即使处于初始化并发窗口内也必须立刻取消语音。
+ */
+const cancelVoiceOnConversationSwitch = (nextId: string, prevId: string) => {
+  if (!prevId && nextId && conversationInitInFlight > 0) return;
+  chatInputRef.value?.cancelVoiceRecording?.();
+  // 宿主驱动切会话/新建会话同样要作废清空撤销快照，避免跨会话误撤回旧正文与附件
+  chatInputRef.value?.discardClearUndo?.();
+};
+watch(conversationId, cancelVoiceOnConversationSwitch, { flush: "sync" });
 /**
  * 组件是否已卸载：延迟发送（如子智能体的续聊指令轮询）必须据此收手。
  *
@@ -7998,6 +8015,12 @@ let welcomeMessageFromHost = "";
  * 新会话上，导致切页面回来时仍在跑的那一轮再也锁不住输入框。
  */
 const resetConversationScopedState = () => {
+  // 语音也属于「这一次输入」：切会话/换身份前先停止录音与转写，
+  // 否则上一条会话的语音文本会写进新会话，麦克风也会继续占用。
+  chatInputRef.value?.cancelVoiceRecording?.();
+  // 清空撤销快照是「上一次输入」的局部状态：切会话/换身份/新会话后必须作废，
+  // 否则在空输入框里点「撤销」会把上一个会话（甚至上一位用户）的正文搬过来。
+  chatInputRef.value?.discardClearUndo?.();
   // 先停本地在途读数：服务端 producer 不受影响，切回时靠续显补齐。不 abort 的话，全局单例
   // abortController 会在别的会话里被「停止」按钮误用，abort 掉上一个会话的流。
   if (abortController) {
@@ -9081,6 +9104,8 @@ const handleHistoryClick = async (item: any) => {
     }
 
     if (!item.conversation_id) {
+        // 直接把上次提问填回输入框：这时再留着旧的「撤销清空」会互相覆盖
+        chatInputRef.value?.discardClearUndo?.();
         if (item.query) userInput.value = item.query;
         return;
     }
@@ -11057,6 +11082,9 @@ const applyInitConfigPayload = (data: Record<string, any>) => {
   const instanceChanged = Boolean(incomingInstanceId) && incomingInstanceId !== config.instanceId;
   if (incomingInstanceId) config.instanceId = incomingInstanceId;
   if (instanceChanged) {
+    // 实例切换即使 conversationId 原本为空也必须取消语音并作废清空撤销快照，不能只依赖会话变化监听。
+    chatInputRef.value?.cancelVoiceRecording?.();
+    chatInputRef.value?.discardClearUndo?.();
     requestedConversationId = "";
     conversationId.value = "";
     messages.value = [];
@@ -11415,6 +11443,39 @@ const applyTheme = (theme: string, styleVars?: Record<string, string>) => {
       root.style.setProperty(key, value);
     });
   }
+  syncParentChatTopBg(theme);
+};
+// 同源宿主（仅平台聊天页主 iframe）的移动端顶边锚点需要与 iframe 顶部底色一致：
+// 1. 仅在父页处于 `/dashboard/chat` 且非预览态时写入，避免 WidgetDebugger 等预览 iframe 污染主界面；
+// 2. 随 `config.theme` 响应式同步（含默认浅色兜底）并在卸载时清理，避免切入浅色个人中心残留黑条。
+const canSyncParentChatTopBg = (): boolean => {
+  if (isPreviewSession) return false;
+  try {
+    if (!window.parent || window.parent === window) return false;
+    const parentPath = String(window.parent.location?.pathname || "");
+    return parentPath.startsWith("/dashboard/chat");
+  } catch {
+    return false;
+  }
+};
+const syncParentChatTopBg = (theme: string) => {
+  if (!canSyncParentChatTopBg()) return;
+  try {
+    window.parent.document.documentElement.style.setProperty(
+      "--chat-iframe-top-bg",
+      theme === "dark" ? "#111827" : "#ffffff",
+    );
+  } catch {
+    // 跨域宿主不允许访问 parent document；此时宿主没有平台锚点，忽略即可。
+  }
+};
+const resetParentChatTopBg = () => {
+  if (!canSyncParentChatTopBg()) return;
+  try {
+    window.parent.document.documentElement.style.removeProperty("--chat-iframe-top-bg");
+  } catch {
+    // 忽略跨域访问异常
+  }
 };
 // 「状态 → class」的声明式兜底。
 // applyTheme 是命令式入口，而它历史上有多条调用路径（宿主 postMessage、服务端配置、
@@ -11427,9 +11488,13 @@ watch(
   () => config.theme,
   (theme) => {
     document.documentElement.classList.toggle("dark", theme === "dark");
+    syncParentChatTopBg(theme);
   },
   { immediate: true },
 );
+onUnmounted(() => {
+  resetParentChatTopBg();
+});
 const resetSession = async (newToken?: string, ticket?: string) => {
   // 生成中点「新会话」时，先把上一轮在途生成停干净：否则旧流回调会把内容写进新会话，
   // isProcessing / remoteRunBusy 残留也会让新会话的输入框一直锁着。
@@ -11878,6 +11943,9 @@ const validateToken = async (options?: { strict?: boolean }): Promise<boolean> =
   return false;
 };
 const initChat = async (options?: { skipAuth?: boolean }) => {
+  const isInitialInit = !conversationInitCompleted;
+  let initialInitEstablished = false;
+  if (isInitialInit) conversationInitInFlight += 1;
   const initGeneration = conversationInitializationGeneration;
   // 骨架要一直撑到「会话确定 + 首屏历史 + 流式快照」全部落地，否则中间会闪欢迎页。
   const skeletonToken = beginThreadSkeleton();
@@ -12078,6 +12146,7 @@ const initChat = async (options?: { skipAuth?: boolean }) => {
 
     // 7. 恢复该会话自己的专家选择（无记录时保持账号默认），再加载历史
     if (conversationId.value) {
+      initialInitEstablished = true;
       await loadConversationRouting(conversationId.value);
     }
 
@@ -12109,6 +12178,15 @@ const initChat = async (options?: { skipAuth?: boolean }) => {
   } catch (e) {
     console.error("Init chat failed", e);
     abortThreadSkeleton();
+  } finally {
+    if (isInitialInit) {
+      conversationInitInFlight = Math.max(0, conversationInitInFlight - 1);
+      // 只有本次初始化确实确立了会话才标记完成；认证失败或被新 INIT_CONFIG 抢断提前返回时，
+      // 保留首次初始化保护，避免随后真正建立会话时误取消正在进行的语音。
+      if (initialInitEstablished && conversationInitInFlight === 0) {
+        conversationInitCompleted = true;
+      }
+    }
   }
 };
 // History State
@@ -14447,6 +14525,7 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
 
   if (files.length === 0 && tryLocalChartOptionPatch(content)) {
     userInput.value = "";
+    chatInputRef.value?.discardClearUndo?.();
     showCommandMenu.value = false;
     nextTick(() => scrollToBottom(true));
     return;
@@ -14461,10 +14540,13 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
 
   if (await handleSystemCommand(content)) {
     userInput.value = "";
+    chatInputRef.value?.discardClearUndo?.();
     showCommandMenu.value = false;
     return;
   }
   userInput.value = "";
+  // 已经发送出去的内容不该还能「撤销回输入框」，否则很容易二次发送
+  chatInputRef.value?.discardClearUndo?.();
   showCommandMenu.value = false;
 
   // 1. User Message（content 含 --- 分隔的隐式系统指令，气泡内分区展示）

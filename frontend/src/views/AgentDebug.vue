@@ -2304,6 +2304,12 @@ const getMessageTokenTooltip = (msg: any): string => {
 };
 
 const chatInputRef = ref<any>(null);
+// 切换/新建会话时取消语音并作废清空撤销（首次空会话恢复跳过）
+watch(conversationId, (nextId, prevId) => {
+  if (!prevId && nextId) return;
+  chatInputRef.value?.cancelVoiceRecording?.();
+  chatInputRef.value?.discardClearUndo?.();
+});
 const showWorkspaceDrawer = ref(false);
 
 const readStoredBoolean = (key: string, defaultWhenUnset: boolean) => {
@@ -3746,6 +3752,7 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
 
   if (files.length === 0 && tryLocalChartOptionPatch(content)) {
     userInput.value = "";
+    chatInputRef.value?.discardClearUndo?.();
     if (chatInputRef.value) {
       chatInputRef.value.uploadedFiles = [];
     }
@@ -3755,6 +3762,7 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
 
   if (await handleSystemCommand(content)) {
     userInput.value = "";
+    chatInputRef.value?.discardClearUndo?.();
     if (chatInputRef.value) {
       chatInputRef.value.uploadedFiles = [];
     }
@@ -3773,6 +3781,7 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
   nextTick(() => scrollToBottom(true));
 
   userInput.value = "";
+  chatInputRef.value?.discardClearUndo?.();
   if (chatInputRef.value) {
     chatInputRef.value.uploadedFiles = [];
   }

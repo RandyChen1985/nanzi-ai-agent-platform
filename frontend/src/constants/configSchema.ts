@@ -75,7 +75,7 @@ export const CONFIG_SECTIONS: Record<string, ConfigSectionDef[]> = {
     { id: '工具结果配额', title: '工具结果配额', sub: '只影响「带进下一轮」的正文，不是模型能力上限', items: ['tool_log_display_max_chars', 'tool_run_text_plain_max_chars', 'tool_run_text_catalog_max_chars', 'tool_run_text_total_max_chars'] },
   ],
   'agent': [
-    { id: '默认模型', title: '默认模型', sub: '新建智能体时预选的模型', items: ['llm_model_name', 'multimodal_model_name', 'llm_temperature', 'llm_request_read_timeout'] },
+    { id: '默认模型', title: '默认模型', sub: '平台默认对话、识图兜底与语音转文字模型', items: ['llm_model_name', 'multimodal_model_name', 'stt_model_name', 'llm_temperature', 'llm_request_read_timeout'] },
     { id: '执行行为', title: '执行行为', sub: '轮数、超时与委派配额', items: ['agent_max_iterations', 'agent_graceful_finish_enabled', 'agent_tool_loop_global_limit', 'agent_max_toolcall_timeout', 'agent_chat_producer_hard_timeout_seconds', 'delegation_max_batch_calls', 'delegation_max_calls_per_agent'] },
     { id: 'Embedding 向量', title: 'Embedding 向量', sub: '会话记忆与本地元数据检索共用', items: ['embed_api_url', 'embed_api_key', 'embed_model_name', 'embed_dimensions'] },
     { id: '提示词缓存', title: '提示词缓存', sub: '稳定层前置以提高供应商缓存命中', items: ['agent_prompt_layout_mode', 'agent_prompt_cache_rollout_percent'] },
@@ -157,6 +157,7 @@ export const CONFIG_ITEM_META: Record<string, ConfigItemMeta> = {
   'tool_run_text_total_max_chars': { title: '一轮工具结果合计上限', default: '32000' },
   'llm_model_name': { title: '默认对话模型', default: 'DeepSeek-V3.2' },
   'multimodal_model_name': { title: '识图兜底模型' },
+  'stt_model_name': { title: '默认语音模型' },
   'llm_temperature': { title: '默认温度', default: '0.0' },
   'llm_request_read_timeout': { title: '大模型读取超时', default: '180' },
   'agent_max_iterations': { title: '最大思考轮数', default: '20' },

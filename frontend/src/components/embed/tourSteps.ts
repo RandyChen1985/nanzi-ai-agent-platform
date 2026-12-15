@@ -65,7 +65,7 @@ export const TOUR_STEPS: TourStep[] = [
     id: 'composer-pills',
     selector: '[data-tour="composer-pills"]',
     title: '状态浮标',
-    body: '反幻觉校验和上下文用量都在这里；点开用量胶囊可以看 Token 构成与压缩记录。',
+    body: '反幻觉校验和上下文用量都在这里，有输入时还会出现清空按钮（Ctrl / Cmd + Shift + X）；点开用量胶囊可以看 Token 构成与压缩记录。',
   },
   {
     id: 'sandbox-block',

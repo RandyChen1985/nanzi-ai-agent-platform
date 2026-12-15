@@ -12371,6 +12371,7 @@ class _ScriptCredentialBashNativeTool:
 
         async def _stream() -> Any:
             from app.services.secrets.redact import (
+                injected_full_mask_values,
                 injected_values,
                 merge_injected,
                 redact_text,
@@ -12380,6 +12381,7 @@ class _ScriptCredentialBashNativeTool:
             # 快照 + 恢复：这里清的是整条执行流共用的 ContextVar，直接 reset 会把
             # 同一执行流里先前登记的其它凭据值一并抹掉。
             before = injected_values()
+            before_full_mask = injected_full_mask_values()
             try:
                 async with contextlib.aclosing(agen):
                     async for chunk in agen:
@@ -12392,7 +12394,7 @@ class _ScriptCredentialBashNativeTool:
                         yield chunk
             finally:
                 reset_injected()
-                merge_injected(before)
+                merge_injected(before, full_mask_values=before_full_mask)
                 await cleanup(ctx)
 
         return _stream()
@@ -12521,6 +12523,7 @@ def _redact_chunk_inplace(chunk: Any) -> None:
 async def _redact_result(result: Any, ctx: _ScriptCredentialBashContext) -> Any:
     """非流式结果的一次性脱敏。就地改对象，尽量不改变调用方拿到的类型。"""
     from app.services.secrets.redact import (
+        injected_full_mask_values,
         injected_values,
         merge_injected,
         redact_text,
@@ -12528,6 +12531,7 @@ async def _redact_result(result: Any, ctx: _ScriptCredentialBashContext) -> Any:
     )
 
     before = injected_values()
+    before_full_mask = injected_full_mask_values()
     try:
         await _register_consumed_values(ctx)
         if isinstance(result, str):
@@ -12536,7 +12540,7 @@ async def _redact_result(result: Any, ctx: _ScriptCredentialBashContext) -> Any:
         return result
     finally:
         reset_injected()
-        merge_injected(before)
+        merge_injected(before, full_mask_values=before_full_mask)
 
 
 class _CanonicalWorkspaceNativeTool:

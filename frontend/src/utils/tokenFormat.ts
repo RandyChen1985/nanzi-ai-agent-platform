@@ -5,7 +5,10 @@
 const COMPACT_THRESHOLD = 1_000_000
 
 function trimDecimals(value: number, decimals = 2): string {
-  return value.toFixed(decimals).replace(/\.?0+$/, '')
+  const fixed = value.toFixed(decimals)
+  // 只在真有小数位时去尾零：`decimals = 0` 拿到的是 "590" 这种纯整数，
+  // 再按 `/\.?0+$/` 削一次就变成 "59"——590K 会显示成 59K（少一个数量级）。
+  return fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed
 }
 
 export function normalizeTokenCount(value: number | null | undefined): number {
@@ -18,7 +21,7 @@ export function formatTokenFull(value: number | null | undefined): string {
   return normalizeTokenCount(value).toLocaleString('zh-CN')
 }
 
-/** 紧凑展示：≥1M 用 M，≥1B 用 B，否则千分位 */
+/** 紧凑展示：≥10K 用 K（≥100K 取整）、≥1M 用 M、≥1B 用 B，否则千分位 */
 export function formatTokenCompact(value: number | null | undefined): string {
   const num = normalizeTokenCount(value)
   if (num >= 1_000_000_000) {

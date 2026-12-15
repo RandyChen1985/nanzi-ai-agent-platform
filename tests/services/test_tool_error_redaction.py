@@ -580,3 +580,42 @@ async def test_outbound_audit_redacts_current_context_even_with_empty_storage_sc
     assert SECRET not in str(row.tool_input)
     assert SECRET not in str(row.tool_output)
     assert SECRET not in (row.error_message or "")
+
+
+def test_merge_injected_snapshot_preserves_full_mask():
+    """workspace 工具的「快照 → 清空 → 回填」不能把 full_mask 降级成头尾留四位。"""
+    from app.services.secrets.redact import (
+        injected_full_mask_values,
+        injected_values,
+        merge_injected,
+        redact_text,
+        reset_injected,
+    )
+
+    value = "zhangsan@nanzi.com:1234"
+    reset_injected()
+    try:
+        register_injected(value, full_mask=True)
+        values = injected_values()
+        full_mask_values = injected_full_mask_values()
+
+        reset_injected()
+        merge_injected(values, full_mask_values=full_mask_values)
+
+        masked = redact_text("err " + value)
+        assert masked == "err ***"
+        assert "1234" not in masked
+    finally:
+        reset_injected()
+
+
+def test_workspace_redaction_call_sites_restore_full_mask():
+    """流式/非流式两个调用点都必须把 full_mask 快照传回去，删掉参数测试也应失败。"""
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parents[2]
+        / "app/services/ai/runtime/agentscope/workspace.py"
+    ).read_text(encoding="utf-8")
+    assert source.count("injected_full_mask_values()") >= 2
+    assert source.count("merge_injected(before, full_mask_values=before_full_mask)") >= 2

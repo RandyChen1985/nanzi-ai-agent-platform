@@ -108,12 +108,14 @@ def test_system_config_model_pickers_use_searchable_select():
     source = SYSTEM_CONFIG.read_text(encoding="utf-8")
 
     assert "import ModelSelect from '../components/common/ModelSelect.vue'" in source
-    # 「全局默认模型」与相邻的「多模态模型」两个下拉都换成可搜索组件
+    # 「全局默认模型」「多模态模型」「默认语音模型」三个下拉都使用可搜索组件
     assert "item.key === 'llm_model_name'" in source
     assert "item.key === 'multimodal_model_name'" in source
-    assert source.count("<ModelSelect") == 2
+    assert "item.key === 'stt_model_name'" in source
+    assert source.count("<ModelSelect") == 3
     assert ':models="llmModelsForConfig"' in source
     assert ':models="multimodalModelsForConfig"' in source
+    assert ':models="sttModelsForConfig"' in source
     # 候选仍在页面侧算好（默认大模型要放行多模态），组件只做搜索
     assert "isMultimodalModelType" in source
     # 列表外的当前值（环境变量注入 / 已停用）必须保留成置顶项，换了组件也不能丢

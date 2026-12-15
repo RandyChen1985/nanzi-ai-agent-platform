@@ -35,6 +35,26 @@ _SDK_EGRESS_HINT = (
     "注意此请求不读取 HTTP_PROXY/HTTPS_PROXY。"
 )
 
+# 鉴权类失败要分清两件事：**没有带 Key** 和 **Key 不被接受**。
+# 前者只要回表单填一行，后者才需要核对供应商、区域与权限；两者的建议
+# 不能共用，否则会出现「配的是第三方网关，却让你去查 DashScope 区域」。
+_MISSING_KEY_ADVICE = (
+    "请在「API Key」填入这个 Base URL 对应的密钥。"
+    "「加载模型列表」不会使用系统默认密钥（系统默认密钥只服务系统默认模型，"
+    "不随这里的地址生效），留空时请求会不带鉴权头，供应商因此返回 401。"
+)
+
+_DASHSCOPE_REGION_ADVICE = (
+    "请确认 API Key 与 Base URL 属于同一区域（北京 dashscope.aliyuncs.com / "
+    "新加坡 dashscope-intl.aliyuncs.com），并确认该 Key 已开通对应模型；"
+    "子业务空间的 Key 可能缺少模型权限。"
+)
+
+_GENERIC_KEY_ADVICE = (
+    "请确认这把 Key 与 Base URL 是同一家供应商签发的（第三方网关、代理站的 Key "
+    "不能跨站使用），并确认该 Key 已开通这个模型。"
+)
+
 
 def redact_secrets(text: str) -> str:
     """Mask anything that looks like an API key before the text leaves the server."""
@@ -86,18 +106,31 @@ def describe_http_failure(
     request_url: str,
     status_code: int,
     body: str | None = None,
+    provider: str | None = None,
+    has_api_key: bool = True,
 ) -> str:
-    """Describe a non-2xx provider response, including its advice for the operator."""
+    """Describe a non-2xx provider response, including its advice for the operator.
+
+    ``provider`` 与 ``has_api_key`` 决定 401/403 该怎么说：没填 Key 的用户
+    只需要回表单补一行，填了 Key 的用户才需要核对供应商、区域与权限。
+    """
 
     detail = _provider_message(body)
+    provider_key = str(provider or "").strip().lower()
 
     if status_code in {401, 403}:
-        headline = f"供应商鉴权失败（HTTP {status_code}）"
-        advice = (
-            "请确认 API Key 与 Base URL 属于同一区域（北京 dashscope.aliyuncs.com / "
-            "新加坡 dashscope-intl.aliyuncs.com），并确认该 Key 已开通对应模型；"
-            "子业务空间的 Key 可能缺少模型权限。"
-        )
+        if has_api_key:
+            headline = f"API Key 被拒绝，供应商鉴权失败（HTTP {status_code}）"
+            advice = (
+                _DASHSCOPE_REGION_ADVICE
+                if provider_key == "dashscope"
+                else _GENERIC_KEY_ADVICE
+            )
+            if status_code == 403:
+                advice = f"{advice}HTTP 403 也可能是调用方 IP 不在该 Key 的白名单内。"
+        else:
+            headline = f"未填写 API Key，供应商鉴权失败（HTTP {status_code}）"
+            advice = _MISSING_KEY_ADVICE
     elif status_code == 404:
         headline = "接口地址不存在（HTTP 404）"
         advice = (
@@ -115,8 +148,9 @@ def describe_http_failure(
         advice = "请核对 Base URL、模型 ID 与账号权限，下面附带了供应商返回的原始信息。"
 
     return _lines(
-        f"{headline}：{detail}" if detail else headline,
+        headline,
         f"请求：{method} {request_url}",
+        f"供应商返回：{detail}" if detail else "",
         f"建议：{advice}",
     )
 

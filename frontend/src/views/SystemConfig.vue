@@ -3759,6 +3759,7 @@ OpenAI、DeepSeek、Claude 等大模型具备 KV 提示词缓存（Prompt Cache�
 若接入的网关会「缓冲整个响应后再一次性下发」，静默间隔可能等于完整生成时长，此时需要适当调大（上限 300 秒，再大则重试来不及执行）。
 若模型在思考阶段不输出任何中间内容（部分推理模型），也需要相应调大。`,
     'multimodal_model_name': '会话当前模型不支持识图时，用该默认多模态模型解析本轮图片为文字，再交给原模型继续回答。留空则直接提示用户当前模型不支持图片理解。',
+    'stt_model_name': 'AI 聊天输入框语音转文字（STT）使用的默认语音识别模型（OpenAI 兼容 /audio/transcriptions 接口）。留空或所选模型被停用时，聊天输入框将自动隐藏麦克风按钮。',
     'agent_max_toolcall_timeout': '单次 Agent 工具调用的全局超时时间（秒），默认 180 秒，范围 1-3600；版本级配置优先于全局配置。',
     'agent_tool_loop_global_limit': '单次对话所有工具调用的总次数上限，默认 50 次，范围 1-3600，用于防止工具循环空转。任务清单（todo_write）这类只记录进展、不向外取数的记账工具不占这个额度。',
     'agent_max_context_turns': '智能体能够保留的最大历史上下文轮数。设置合理的值能防止发送给大模型的消息体过长，从而节约 Token 并加速模型响应。',
@@ -4191,6 +4192,9 @@ const embeddingModelsForConfig = computed(() =>
 const isMultimodalModel = (m: { type?: string }) => isMultimodalModelType(m.type)
 const multimodalModelsForConfig = computed(() =>
   models.value.filter((m) => isMultimodalModel(m) && m.is_active)
+)
+const sttModelsForConfig = computed(() =>
+  models.value.filter((m) => m.type === 'stt' && m.is_active)
 )
 /** 默认大模型候选：除 `llm` 外一并放行多模态模型。
  *
@@ -4767,6 +4771,7 @@ const configShortDescriptions: Record<string, string> = {
     + '只填协议 + 域名（如 https://your-domain.example.com），不要填写任何路径、文件名或 token。'
     + '留空时回退环境变量 APP_PUBLIC_URL。',
   multimodal_model_name: '当前对话模型不支持识图时，用此模型解析图片为文字。',
+  stt_model_name: '聊天输入框语音转文字默认模型；留空或模型停用时自动隐藏麦克风入口。',
   llm_request_read_timeout: '大模型请求的读取超时（秒），指相邻两次数据到达的最大间隔，默认 180，范围 30-300。',
   agent_max_toolcall_timeout: '单次 Agent 工具调用的全局超时时间（秒），默认 180 秒，范围 1-3600；版本级配置优先于全局配置。',
   sql_execution_mode: 'remote 调用独立数据服务，local 由平台直连数据源。',
@@ -4905,6 +4910,7 @@ const getVisibleItems = (
       'delegation_max_calls_per_agent',
       'llm_model_name',
       'multimodal_model_name',
+      'stt_model_name',
       'llm_temperature',
       'llm_request_read_timeout',
       'embed_api_url',
@@ -7627,6 +7633,20 @@ onUnmounted(() => {
                                   allow-empty
                                   empty-label="未配置（不支持识图时提示用户）"
                                   placeholder="未配置（不支持识图时提示用户）"
+                                  show-model-id
+                                  unknown-option-label="未知/未启用"
+                                  disabled-hint="该配置项当前不可修改"
+                                  @update:model-value="item.value = $event"
+                              />
+                          </div>
+                          <div v-else-if="item.key === 'stt_model_name'">
+                              <ModelSelect
+                                  :model-value="item.value"
+                                  :models="sttModelsForConfig"
+                                  :disabled="isConfigItemDisabled(String(category), item)"
+                                  allow-empty
+                                  empty-label="未配置（关闭语音转文字入口）"
+                                  placeholder="未配置（关闭语音转文字入口）"
                                   show-model-id
                                   unknown-option-label="未知/未启用"
                                   disabled-hint="该配置项当前不可修改"

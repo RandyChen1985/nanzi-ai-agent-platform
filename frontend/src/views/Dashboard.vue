@@ -275,6 +275,21 @@ const onHeaderTouchEnd = (event: TouchEvent) => {
 const showDashboardHeader = computed(
   () => !isMobile.value || !isChatRoute.value || chatChromeOpen.value,
 );
+/**
+ * iOS 顶边锚点在没有平台顶栏时（聊天页默认态）是 iframe 的可见顶部区域，
+ * 颜色必须跟随 iframe 当前主题；有平台顶栏时跟随顶栏白色。
+ */
+const mobileTopEdgeAnchorStyle = computed(() => ({
+  backgroundColor:
+    !isChatRoute.value || showDashboardHeader.value
+      ? "#ffffff"
+      : "var(--chat-iframe-top-bg, #ffffff)",
+}));
+watch(isChatRoute, (inChat) => {
+  if (!inChat && typeof document !== "undefined") {
+    document.documentElement.style.removeProperty("--chat-iframe-top-bg");
+  }
+});
 const displayVersion = computed(() => {
   const raw = (import.meta.env.VITE_APP_VERSION || "").trim();
   if (!raw || raw.toLowerCase() === "dev build" || raw.toLowerCase() === "dev" || raw.toLowerCase() === "development") {
@@ -1024,6 +1039,26 @@ onMounted(() => {
     @touchend="onEdgeSwipeEnd"
     @touchcancel="onEdgeSwipeEnd"
   >
+    <!--
+      iOS 26 Safari / 主屏 PWA 顶部渐进模糊抑制锚点（仅移动端）：
+      iOS 26（Liquid Glass）在顶层文档 top:0 缺少铺满宽度的实底 position:fixed 容器时
+      （尤其是聊天页默认收起平台顶栏、首屏直接铺全屏 iframe 时），会自动在视口顶边叠加
+      约 25–30px 的系统渐进模糊（Scroll Edge Effect），直接糊住标题栏第一行；左滑拉出
+      fixed 实底侧栏后模糊才消失。
+      在宿主文档顶边放置 ≥12px（或 safe-area-inset-top）的实底 fixed 锚点（禁加
+      backdrop-filter、pointer-events-none、z-30 低于抽屉遮罩 z-40 与侧栏 z-50），
+      有平台顶栏时用白色，聊天页顶栏收起时跟随 iframe 主题底色（由 EmbedChat 上报），
+      并让主内容列同步让出同等顶部内边距，首帧即可触发 WebKit 清晰硬边且不削切文字，
+      桌面端完全不渲染。
+    -->
+    <div
+      v-if="isMobile"
+      data-testid="mobile-top-edge-anchor"
+      aria-hidden="true"
+      class="pointer-events-none fixed inset-x-0 top-0 z-30 h-[max(12px,env(safe-area-inset-top))] bg-white"
+      :style="mobileTopEdgeAnchorStyle"
+    ></div>
+
     <!-- Mobile Overlay -->
     <div 
       v-if="isMobile && (showMobileSidebar || navSwipeProgress >= 0)" 
@@ -1306,7 +1341,10 @@ onMounted(() => {
     </aside>
 
     <!-- Main Content Area -->
-    <div class="flex-1 flex flex-col overflow-hidden min-w-0">
+    <div
+      class="flex-1 flex flex-col overflow-hidden min-w-0"
+      :class="isMobile ? 'pt-[max(12px,env(safe-area-inset-top))]' : ''"
+    >
       <!-- Top Header -->
       <header
         v-if="showDashboardHeader && (!isUserMode || isMobile)"

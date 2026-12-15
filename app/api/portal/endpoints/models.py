@@ -51,13 +51,23 @@ def _elapsed_ms(started_at: float) -> int:
     return int((time.perf_counter() - started_at) * 1000)
 
 
-def _log_reason(text: str, limit: int = 160) -> str:
-    """Collapse a multi-line diagnostic into one log line without leaking secrets."""
+def _log_reason(text: str, limit: int = 240) -> str:
+    """Collapse a multi-line diagnostic into one log line without leaking secrets.
 
-    stripped = (text or "").strip()
-    if not stripped:
+    标题通常只有「API Key 被拒绝」这类结论，把「供应商返回：」/「错误：」那一行
+    并进来，日志与步骤时间线里才留有可检索的原文（例如 InvalidApiKey）；仍然保持
+    单行、脱敏、限长。
+    """
+
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    if not lines:
         return ""
-    return redact_secrets(stripped.splitlines()[0])[:limit]
+    summary = lines[0]
+    for line in lines[1:]:
+        if line.startswith(("供应商返回：", "错误：")):
+            summary = f"{summary} {line}"
+            break
+    return redact_secrets(summary)[:limit]
 
 
 class _StepRecorder:
@@ -93,6 +103,31 @@ def _serialize_reasoning_efforts(value: list[str]) -> str:
         ensure_ascii=False,
         separators=(",", ":"),
     )
+
+
+_API_KEY_OPTIONAL_PROVIDERS = frozenset({"ollama", "other"})
+
+
+def _key_source_detail(key_source: str, model_type: str = "llm", provider: str = "") -> str:
+    """说明这次测试用的是哪把 Key，避免「留空却报 401」时用户不知道用了默认密钥。"""
+
+    if key_source == "system_default":
+        provider_key = str(provider or "").strip().lower()
+        if provider_key in _API_KEY_OPTIONAL_PROVIDERS:
+            if model_type in {"embedding", "stt"}:
+                return "API Key 未配置（该供应商通常可留空，本次测试将不带鉴权头）"
+            return "API Key 未配置（该供应商通常可留空；若配置了系统默认密钥，本次测试会回退使用，否则会失败）"
+
+    # STT / Embedding 测试在 api_key 为空时直接不带鉴权头，不会读取 llm_api_key；
+    # 这里不能沿用 LLM 的「将使用系统默认密钥」文案。
+    if key_source == "system_default" and model_type in {"embedding", "stt"}:
+        return "API Key 未配置；该模型类型的测试连接不会回退到系统默认密钥，请填写该供应商的密钥"
+    return {
+        "form": "API Key 来自本次表单",
+        "saved": "API Key 来自已保存配置",
+        "system_default": "API Key 未配置，将使用系统默认密钥（通常与当前供应商不匹配）",
+    }.get(key_source, "API Key 未配置")
+
 
 _SYSTEM_CONFIGS_TABLE = Table(
     "system_configs",
@@ -168,7 +203,16 @@ async def discover_models(
     recorder = _StepRecorder()
     recorder.add(
         "读取配置",
-        detail=f"provider={request.provider}，API Key {'已配置' if api_key else '未配置'}",
+        detail=(
+            f"provider={request.provider}，"
+            + (
+                "API Key 已配置"
+                if api_key
+                # 这条链路只认表单里的 Key 或这个模型已保存的 Key，
+                # 不会回退到系统默认密钥；不写清楚，用户会把 401 误读成「Key 填错了」。
+                else "API Key 未配置（留空不会使用系统默认密钥）"
+            )
+        ),
     )
 
     base_url = resolve_model_api_base_url(request.provider, request.api_base_url)
@@ -216,12 +260,9 @@ async def discover_models(
                     request_url=request_url,
                     status_code=response.status_code,
                     body=response.text,
+                    provider=request.provider,
+                    has_api_key=bool(api_key),
                 )
-                if not api_key and response.status_code in {401, 403}:
-                    detail_text = (
-                        f"{detail_text}\n注意：本次请求没有携带 API Key——表单留空，"
-                        "且未能从已保存的配置中解出密钥（更换过 SECRET_KEY 或迁移环境后旧密钥会失效，需要重新填写）。"
-                    )
                 recorder.add(
                     "供应商响应",
                     status="failed",
@@ -468,7 +509,12 @@ async def _collect_model_references(db: AsyncSession, model: AIModel) -> list[di
 
     config_result = await db.execute(
         select(_SYSTEM_CONFIGS_TABLE.c.key, _SYSTEM_CONFIGS_TABLE.c.value).where(
-            _SYSTEM_CONFIGS_TABLE.c.key.in_(["llm_model_name", "embed_model_name", "multimodal_model_name"]),
+            _SYSTEM_CONFIGS_TABLE.c.key.in_([
+                "llm_model_name",
+                "embed_model_name",
+                "multimodal_model_name",
+                "stt_model_name",
+            ]),
             _SYSTEM_CONFIGS_TABLE.c.value.in_(identifiers),
         )
     )
@@ -476,6 +522,7 @@ async def _collect_model_references(db: AsyncSession, model: AIModel) -> list[di
         "llm_model_name": "系统默认 LLM 模型",
         "embed_model_name": "系统默认 Embedding 模型",
         "multimodal_model_name": "系统默认多模态模型",
+        "stt_model_name": "系统默认语音模型",
     }
     for key, value in config_result.all():
         references.append({
@@ -555,15 +602,17 @@ async def test_model(
     if not model_obj:
         raise HTTPException(status_code=404, detail="Model not found")
 
+    saved_key = decrypt_model_api_key(model_obj.api_key)
     return await _test_model_connection(
         model_id=model_obj.model_id,
         model_type=model_obj.type,
         provider=model_obj.provider,
-        api_key=decrypt_model_api_key(model_obj.api_key),
+        api_key=saved_key,
         api_base_url=model_obj.api_base_url,
         context_size=model_obj.context_size,
         max_output_tokens=model_obj.max_output_tokens,
         temperature=model_obj.temperature,
+        key_source="saved" if saved_key else "system_default",
     )
 
 
@@ -577,13 +626,14 @@ async def _test_model_connection(
     context_size: int | None = None,
     max_output_tokens: int | None = None,
     temperature: float | None = None,
+    key_source: str = "",
 ):
     recorder = _StepRecorder()
     recorder.add(
         "读取配置",
         detail=(
             f"provider={provider or '默认'}，model={model_id}，"
-            f"API Key {'已配置' if api_key else '未配置'}"
+            f"{_key_source_detail(key_source, model_type, provider or '') if key_source else ('API Key 已配置' if api_key else 'API Key 未配置')}"
         ),
     )
     logger.info(
@@ -610,6 +660,27 @@ async def _test_model_connection(
             recorder.add("收到响应", detail=str(result.get("response") or ""))
             logger.info(
                 "[model.test] ok model=%s type=embedding elapsed_ms=%s",
+                model_id,
+                _elapsed_ms(started_at),
+            )
+            return {**result, "steps": recorder.snapshot()}
+
+        if model_type == "stt":
+            from app.services.ai.stt_service import test_stt_connection
+
+            recorder.add(
+                "准备语音转文字探测请求",
+                detail=redact_secrets((api_base_url or "").strip()) or "使用供应商默认地址",
+            )
+            result = await test_stt_connection(
+                provider=provider,
+                model_id=model_id,
+                api_key=api_key,
+                api_base_url=api_base_url,
+            )
+            recorder.add("收到响应", detail=str(result.get("response") or ""))
+            logger.info(
+                "[model.test] ok model=%s type=stt elapsed_ms=%s",
                 model_id,
                 _elapsed_ms(started_at),
             )
@@ -777,10 +848,15 @@ async def test_model_config(
 ):
     """Test a model configuration from the add/edit form without saving it."""
     api_key = (request.api_key or "").strip() or None
+    key_source = "form" if api_key else ""
     if not api_key and request.model_config_id:
         existing = await db.get(AIModel, request.model_config_id)
         if existing:
             api_key = decrypt_model_api_key(existing.api_key) or None
+            if api_key:
+                key_source = "saved"
+    if not api_key:
+        key_source = "system_default"
 
     return await _test_model_connection(
         model_id=request.model_id,
@@ -791,4 +867,5 @@ async def test_model_config(
         context_size=request.context_size,
         max_output_tokens=request.max_output_tokens,
         temperature=request.temperature,
+        key_source=key_source,
     )
