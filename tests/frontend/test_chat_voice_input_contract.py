@@ -43,6 +43,9 @@ def test_voice_recorder_composable_guards_and_endpoints_contract():
     assert "isDisposed" in source
     assert "cleanupMediaResources()" in source
     assert "当前浏览器无法初始化录音器" in source
+    # start() 抛异常时同样要释放音轨并回 idle，避免停在半启动状态
+    assert "mediaRecorder.start(250)" in source
+    assert "当前浏览器无法开始录音" in source
     # 达最大时长时先清计时器再结束，防重复弹窗
     assert "recordingSeconds.value >= MAX_VOICE_RECORDING_SECONDS" in source
     assert "clearInterval(timerHandle)" in source
@@ -77,3 +80,27 @@ def test_voice_recorder_transcodes_webm_to_wav_before_upload():
     assert "view.setUint16(20, 1, true)" in transcode_source
     assert "view.setUint16(22, 1, true)" in transcode_source
     assert "view.setUint16(34, 16, true)" in transcode_source
+
+
+def test_voice_cancel_invalidates_stale_upload_and_cancels_on_session_switch():
+    """取消转写后旧请求不得回写状态；切会话/换身份必须先取消语音。"""
+    recorder = VOICE_RECORDER.read_text(encoding="utf-8")
+    chat_input = CHAT_INPUT.read_text(encoding="utf-8")
+    embed_chat = (
+        ROOT / "frontend" / "src" / "views" / "EmbedChat.vue"
+    ).read_text(encoding="utf-8")
+    agent_debug = (
+        ROOT / "frontend" / "src" / "views" / "AgentDebug.vue"
+    ).read_text(encoding="utf-8")
+
+    # 每次录音/转写带代次，旧请求的 finally 不得把新会话状态改回 idle
+    assert "voiceSessionToken" in recorder
+    assert "isCurrentVoiceSession(sessionToken)" in recorder
+    assert "voiceSessionToken += 1" in recorder
+    # 取消转写必须推进代次并中止请求
+    assert "abortController?.abort();" in recorder
+
+    # ChatInput 必须向宿暴露取消方法，宿在切会话/换身份时调用
+    assert "cancelVoiceRecording," in chat_input
+    assert "chatInputRef.value?.cancelVoiceRecording?.()" in embed_chat
+    assert "chatInputRef.value?.cancelVoiceRecording?.()" in agent_debug

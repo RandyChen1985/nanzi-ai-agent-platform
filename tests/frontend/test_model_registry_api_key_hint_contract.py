@@ -69,12 +69,20 @@ def test_clone_action_toasts_immediately():
 def test_discover_refuses_to_run_without_a_key():
     source = _registry_source()
 
-    assert "if (apiKeyMissing.value) {" in source
+    assert "if (apiKeyMissing.value && providerRequiresApiKey.value) {" in source
     # 复制场景的提示要指出「复制没有密钥」，而不是笼统地让人填 Key
     assert "复制出来的配置没有密钥，请先填写原模型的 API Key 再加载模型列表" in source
     assert "请先填写 API Key 再加载模型列表（留空不会使用系统默认密钥）" in source
     # 拦下来之后把焦点送到 Key 输入框，用户不用自己找
     assert "apiKeyInputRef.value?.focus()" in source
+
+
+def test_discover_allows_keyless_ollama_and_local_gateways():
+    source = _registry_source()
+
+    assert "const API_KEY_OPTIONAL_PROVIDERS = new Set(['ollama', 'other'])" in source
+    assert "const providerRequiresApiKey = computed(() =>" in source
+    assert "粘贴该供应商的 API Key（本地/无鉴权网关可留空）" in source
 
 
 def test_saving_without_a_key_warns_about_system_default_fallback():
@@ -87,3 +95,12 @@ def test_testing_without_a_key_says_which_key_will_be_used():
     source = _registry_source()
 
     assert "未填写 API Key：本次测试会退回系统默认密钥，通常与当前供应商不匹配" in source
+
+
+def test_missing_key_messages_are_model_type_aware():
+    source = _registry_source()
+
+    assert "const modelTypeUsesSystemDefaultKey = computed(() =>" in source
+    assert "该模型类型不会回退到系统默认密钥" in source
+    assert "创建成功，但没有填写 API Key：该模型类型不会回退到系统默认密钥" in source
+    assert "未填写 API Key：该模型类型不会回退到系统默认密钥" in source

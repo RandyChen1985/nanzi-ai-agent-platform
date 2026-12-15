@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 
 STT_CONFIG_KEY = "stt_model_name"
 STT_MODEL_TYPES = frozenset({"stt"})
+# 本地/自定义无鉴权网关允许不填 API Key；其它已知云供应商需要 Key。
+STT_KEY_OPTIONAL_PROVIDERS = frozenset({"ollama", "other"})
 
 # 单次语音上传限制：25MB（与 OpenAI Whisper 兼容接口上限一致）
 MAX_STT_AUDIO_BYTES = 25 * 1024 * 1024
@@ -47,10 +49,18 @@ class STTError(ValueError):
 
     status_code: int = 400
 
-    def __init__(self, message: str, *, status_code: Optional[int] = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: Optional[int] = None,
+        public_message: Optional[str] = None,
+    ) -> None:
         super().__init__(message)
         if status_code is not None:
             self.status_code = status_code
+        #: 可以安全返回给普通终端用户的文案；message 保留给管理员/日志排查。
+        self.public_message = public_message or message
 
 
 class STTConfigError(STTError):
@@ -118,9 +128,13 @@ async def resolve_default_stt_model(
                     AIModel.model_id == configured_name,
                 ),
             )
-            .limit(1)
+            .order_by(AIModel.model_id)
         )
-        return (await db.execute(stmt)).scalar_one_or_none()
+        models = (await db.execute(stmt)).scalars().all()
+        for model in models:
+            if str(model.name or "") == configured_name:
+                return model
+        return models[0] if models else None
 
     if session is not None:
         model = await _query(session)
@@ -205,6 +219,23 @@ def build_stt_request_url(
     return normalize_audio_transcriptions_endpoint(base_url), {}
 
 
+def stt_model_config_issue(model: ResolvedSTTModel) -> Optional[str]:
+    """返回模型当前不可调用的配置原因；可调用时返回 None（不发起网络请求）。"""
+    try:
+        build_stt_request_url(
+            provider=model.provider,
+            model_id=model.model_id,
+            api_base_url=model.api_base_url,
+        )
+    except STTMisconfiguredError as exc:
+        return str(exc)
+
+    provider = str(model.provider or "").strip().lower()
+    if provider not in STT_KEY_OPTIONAL_PROVIDERS and not (model.api_key or "").strip():
+        return "语音模型未配置 API Key，请联系管理员在模型管理中补齐"
+    return None
+
+
 def _extract_error_detail(response: httpx.Response) -> str:
     """尽量从上游错误响应中提取可读文案。"""
     try:
@@ -221,6 +252,21 @@ def _extract_error_detail(response: httpx.Response) -> str:
         pass
     text = (response.text or "").strip()
     return text[:200] if text else f"HTTP {response.status_code}"
+
+
+def _sanitize_error_detail(detail: str, api_key: Optional[str]) -> str:
+    """供应商错误体可能回显我方 API Key，进日志/管理员文案前先脱敏。"""
+    text = str(detail or "")
+    key = (api_key or "").strip()
+    if len(key) >= 4:
+        text = text.replace(key, "***")
+    try:
+        from app.utils.provider_diagnostics import redact_secrets
+
+        text = redact_secrets(text)
+    except Exception:  # noqa: BLE001
+        pass
+    return text
 
 
 def _extract_audio_seconds(payload: Any) -> Optional[float]:
@@ -269,7 +315,9 @@ async def transcribe_audio_bytes(
     headers: dict[str, str] = {}
     if special_headers.get("api-key") == "__azure__":
         if not (api_key or "").strip():
-            raise STTConfigError("Azure OpenAI 语音模型需要填写 API Key")
+            raise STTMisconfiguredError(
+                "Azure OpenAI 语音模型需要填写 API Key，请联系管理员在模型管理中补齐"
+            )
         headers["api-key"] = api_key or ""
         api_version = special_headers["x-api-version"]
         separator = "&" if "?" in request_url else "?"
@@ -314,30 +362,38 @@ async def transcribe_audio_bytes(
             "语音识别请求超时，请稍后重试或缩短录音时长"
         ) from exc
     except httpx.RequestError as exc:
-        raise STTUpstreamError(f"无法连接语音识别服务：{exc}") from exc
+        raise STTUpstreamError(
+            f"无法连接语音识别服务：{_sanitize_error_detail(str(exc), api_key)}",
+            public_message="无法连接语音识别服务，请联系管理员检查模型地址或网络",
+        ) from exc
 
     if response.status_code >= 400:
-        detail = _extract_error_detail(response)
+        detail = _sanitize_error_detail(_extract_error_detail(response), api_key)
         if response.status_code == 401:
             raise STTUpstreamError(
-                f"语音模型鉴权失败（HTTP 401），请检查 API Key：{detail}"
+                f"语音模型鉴权失败（HTTP 401），请检查 API Key：{detail}",
+                public_message="语音模型鉴权失败，请联系管理员检查语音模型配置",
             )
         if response.status_code == 403:
             raise STTUpstreamError(
-                f"语音模型访问被拒绝（HTTP 403），可能是无模型权限、额度受限或被网关拦截：{detail}"
+                f"语音模型访问被拒绝（HTTP 403），可能是无模型权限、额度受限或被网关拦截：{detail}",
+                public_message="语音模型访问被拒绝，请联系管理员检查模型权限、额度或网关配置",
             )
         if response.status_code == 404:
-            raise STTConfigError(
-                f"上游接口不支持 /audio/transcriptions 或模型不存在：{detail}"
+            raise STTMisconfiguredError(
+                f"上游接口不支持 /audio/transcriptions 或模型不存在：{detail}",
+                public_message="上游语音接口不可用或模型不存在，请联系管理员检查语音模型配置",
             )
         if response.status_code == 413:
             raise STTConfigError("音频文件超出上游服务限制，请缩短录音时长")
         if response.status_code >= 500:
             raise STTUpstreamError(
-                f"语音识别上游服务异常（HTTP {response.status_code}）：{detail}"
+                f"语音识别上游服务异常（HTTP {response.status_code}）：{detail}",
+                public_message="语音识别上游服务暂时不可用，请稍后重试或联系管理员",
             )
         raise STTUpstreamError(
-            f"语音识别服务返回异常（HTTP {response.status_code}）：{detail}"
+            f"语音识别服务返回异常（HTTP {response.status_code}）：{detail}",
+            public_message="语音识别服务暂时不可用，请稍后重试或联系管理员",
         )
 
     text = ""

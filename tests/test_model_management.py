@@ -887,3 +887,12 @@ def test_key_source_detail_explains_which_key_is_used(key_source, expected):
     from app.api.portal.endpoints.models import _key_source_detail
 
     assert _key_source_detail(key_source) == expected
+
+
+@pytest.mark.parametrize("model_type", ["embedding", "stt"])
+def test_key_source_detail_does_not_promise_fallback_for_non_llm_types(model_type):
+    from app.api.portal.endpoints.models import _key_source_detail
+
+    detail = _key_source_detail("system_default", model_type)
+    assert "不会回退到系统默认密钥" in detail
+    assert "请填写该供应商的密钥" in detail

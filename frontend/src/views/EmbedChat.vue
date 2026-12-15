@@ -7998,6 +7998,9 @@ let welcomeMessageFromHost = "";
  * 新会话上，导致切页面回来时仍在跑的那一轮再也锁不住输入框。
  */
 const resetConversationScopedState = () => {
+  // 语音也属于「这一次输入」：切会话/换身份前先停止录音与转写，
+  // 否则上一条会话的语音文本会写进新会话，麦克风也会继续占用。
+  chatInputRef.value?.cancelVoiceRecording?.();
   // 清空撤销快照是「上一次输入」的局部状态：切会话/换身份/新会话后必须作废，
   // 否则在空输入框里点「撤销」会把上一个会话（甚至上一位用户）的正文搬过来。
   chatInputRef.value?.discardClearUndo?.();
@@ -11419,6 +11422,18 @@ const applyTheme = (theme: string, styleVars?: Record<string, string>) => {
     Object.entries(styleVars).forEach(([key, value]) => {
       root.style.setProperty(key, value);
     });
+  }
+  // 同源宿主（平台聊天页）的移动端顶边锚点需要与 iframe 顶部底色一致：
+  // 平台顶栏收起时锚点盖住的是 iframe 的顶边，深色主题下不能露出固定白条。
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.document.documentElement.style.setProperty(
+        "--chat-iframe-top-bg",
+        theme === "dark" ? "#111827" : "#ffffff",
+      );
+    }
+  } catch {
+    // 跨域宿主不允许访问 parent document；此时宿主没有平台锚点，忽略即可。
   }
 };
 // 「状态 → class」的声明式兜底。

@@ -2306,6 +2306,8 @@ const getMessageTokenTooltip = (msg: any): string => {
 const chatInputRef = ref<any>(null);
 // 调试台切换/新建会话时作废清空撤销快照，避免把上一条调试会话的正文与附件搬进新会话
 watch(conversationId, () => {
+  // 调试台切换/新建会话时，旧会话的录音与转写同样不能带入新会话。
+  chatInputRef.value?.cancelVoiceRecording?.();
   chatInputRef.value?.discardClearUndo?.();
 });
 const showWorkspaceDrawer = ref(false);

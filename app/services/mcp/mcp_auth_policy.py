@@ -194,7 +194,9 @@ def _has_static_secret_material(text: str) -> bool:
     """判断含占位符的 Header 值里是否混入了实质性的静态密钥内容。
 
     仅含空白、分隔符（``{user.dept_code}-{user.user_name}``）或纯认证方案词
-    （``Bearer {user.email}``）的值不含静态密钥，不应把展开后的用户属性送进脱敏池。
+    （``Bearer {user.email}``）的值不含静态密钥，不应把展开后的用户属性送进脱敏池；
+    只要还有其它静态字符（哪怕只是 ``sk-`` 这种短前缀），展开后的完整值就应登记，
+    否则真实凭据 ``sk-{user.email}`` 会漏脱敏。
     """
     meaningful: list[str] = []
     for seg in _literal_segments_of_header(text):
@@ -205,7 +207,7 @@ def _has_static_secret_material(text: str) -> bool:
             if cleaned.casefold() in _AUTH_SCHEME_WORDS:
                 continue
             meaningful.append(cleaned)
-    return sum(len(item) for item in meaningful) >= 4
+    return bool(meaningful)
 
 
 def _register_expanded_mixed_credential(template_text: str, rendered_text: str) -> None:

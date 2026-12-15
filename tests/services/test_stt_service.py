@@ -237,7 +237,9 @@ async def test_resolve_default_stt_model_runs_real_lazy_imports():
         api_key=None,  # 无密钥即可，避免测试依赖 ENCRYPTION_KEY
     )
     session = MagicMock()
-    session.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=row)))
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [row]
+    session.execute = AsyncMock(return_value=result)
 
     with patch(
         "app.services.config_service.ConfigService.get",
@@ -301,8 +303,8 @@ def _build_audio_test_app() -> FastAPI:
 
 @pytest.mark.asyncio
 async def test_transcribe_audio_bytes_distinguishes_error_semantics():
-    # 1. Azure 缺少 API Key -> 400 配置错误
-    with pytest.raises(STTConfigError, match="API Key"):
+    # 1. Azure 缺少 API Key -> 模型侧配置问题，502 而不是用户请求 400
+    with pytest.raises(STTMisconfiguredError, match="API Key") as azure_exc:
         await transcribe_audio_bytes(
             provider="azure",
             model_id="whisper-prod",
@@ -310,6 +312,7 @@ async def test_transcribe_audio_bytes_distinguishes_error_semantics():
             api_base_url="https://demo.openai.azure.com",
             audio_bytes=b"RIFF....WAVE",
         )
+    assert azure_exc.value.status_code == 502
 
     # 2. 上游超时 -> 504
     mock_timeout_client = AsyncMock()
@@ -353,6 +356,31 @@ async def test_transcribe_audio_bytes_distinguishes_error_semantics():
             assert exc_info.value.status_code == 502
             assert "upstream forbidden detail" in str(exc_info.value)
 
+    # 3.1 上游模型/接口不存在属于管理员配置问题 -> 502
+    not_found_resp = httpx.Response(
+        status_code=404,
+        text="model not found",
+        headers={"content-type": "text/plain"},
+    )
+    mock_not_found_client = AsyncMock()
+    mock_not_found_client.post = AsyncMock(return_value=not_found_resp)
+    mock_not_found_client.__aenter__ = AsyncMock(return_value=mock_not_found_client)
+    mock_not_found_client.__aexit__ = AsyncMock(return_value=None)
+    with patch(
+        "app.services.ai.stt_service.httpx.AsyncClient",
+        return_value=mock_not_found_client,
+    ):
+        with pytest.raises(STTMisconfiguredError) as not_found_exc:
+            await transcribe_audio_bytes(
+                provider="openai",
+                model_id="whisper-1",
+                api_key="sk-test",
+                api_base_url="https://api.openai.com/v1",
+                audio_bytes=b"RIFF....WAVE",
+            )
+    assert not_found_exc.value.status_code == 502
+    assert "model not found" in str(not_found_exc.value)
+
     # 4. 上游回 application/json 头但响应体是纯文本时优雅回退
     bad_json_resp = httpx.Response(
         status_code=200,
@@ -372,6 +400,112 @@ async def test_transcribe_audio_bytes_distinguishes_error_semantics():
             audio_bytes=b"RIFF....WAVE",
         )
         assert res["text"] == "纯文本降级结果"
+
+
+@pytest.mark.asyncio
+async def test_upstream_error_detail_is_redacted_and_public_message_is_generic():
+    """供应商错误体里的密钥不能进异常文本，也不能透给普通用户。"""
+    secret = "sk-live-9f3a7c1e5b2d"
+    err_resp = httpx.Response(
+        status_code=401,
+        json={"error": {"message": f"Incorrect API key provided: {secret}"}},
+        headers={"content-type": "application/json"},
+    )
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(return_value=err_resp)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("app.services.ai.stt_service.httpx.AsyncClient", return_value=mock_client):
+        with pytest.raises(STTUpstreamError) as exc_info:
+            await transcribe_audio_bytes(
+                provider="openai",
+                model_id="whisper-1",
+                api_key=secret,
+                api_base_url="https://api.openai.com/v1",
+                audio_bytes=b"RIFF....WAVE",
+            )
+
+    admin_message = str(exc_info.value)
+    public_message = exc_info.value.public_message
+    assert secret not in admin_message
+    assert secret not in public_message
+    assert "Incorrect API key" not in public_message
+    assert "请联系管理员" in public_message
+
+
+def test_stt_model_config_issue_detects_missing_key_and_keeps_ollama_usable():
+    from app.services.ai.stt_service import stt_model_config_issue
+
+    missing_key = ResolvedSTTModel(
+        id="m",
+        name="Whisper",
+        model_id="whisper-1",
+        provider="openai",
+        api_base_url="https://api.openai.com/v1",
+        api_key=None,
+    )
+    issue = stt_model_config_issue(missing_key)
+    assert issue is not None
+    assert "API Key" in issue
+
+    local = ResolvedSTTModel(
+        id="ollama",
+        name="Local Whisper",
+        model_id="whisper",
+        provider="ollama",
+        api_base_url=None,
+        api_key=None,
+    )
+    assert stt_model_config_issue(local) is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_default_stt_model_prefers_exact_name_over_model_id_match():
+    from app.services.ai.stt_service import resolve_default_stt_model
+    from app.services.config_service import ConfigService
+
+    class _Result:
+        def __init__(self, models):
+            self._models = models
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return self._models
+
+        def scalar_one_or_none(self):
+            return self._models[0] if self._models else None
+
+    class _Session:
+        async def execute(self, stmt):  # noqa: ANN001
+            return _Result(
+                [
+                    SimpleNamespace(
+                        id="m-other",
+                        name="Other",
+                        model_id="configured",
+                        provider="other",
+                        api_base_url=None,
+                        api_key=None,
+                    ),
+                    SimpleNamespace(
+                        id="m-exact",
+                        name="configured",
+                        model_id="wheel",
+                        provider="other",
+                        api_base_url=None,
+                        api_key=None,
+                    ),
+                ]
+            )
+
+    with patch.object(ConfigService, "get", new=AsyncMock(return_value="configured")):
+        resolved = await resolve_default_stt_model(session=_Session())
+
+    assert resolved is not None
+    assert resolved.name == "configured"
 
 
 @pytest.mark.asyncio
@@ -469,6 +603,30 @@ async def test_audio_status_and_transcribe_endpoints():
             assert resp_502.status_code == 502
             assert "管理员" in resp_502.json()["detail"]
 
+        # 上游错误明细只留在日志/管理员文案，透给普通用户的是通用 public_message
+        with (
+            patch("app.api.v1.endpoints.audio.hit_rate_limit", new=AsyncMock(return_value=False)),
+            patch("app.api.v1.endpoints.audio.resolve_default_stt_model", new=AsyncMock(return_value=resolved)),
+            patch(
+                "app.api.v1.endpoints.audio.transcribe_audio_bytes",
+                new=AsyncMock(
+                    side_effect=STTUpstreamError(
+                        "Incorrect API key provided: sk-secret",
+                        public_message="语音模型鉴权失败，请联系管理员检查语音模型配置",
+                    )
+                ),
+            ),
+        ):
+            resp_upstream = await client.post(
+                "/api/v1/audio/transcribe",
+                files={"file": ("voice.webm", b"fake-audio-data", "audio/webm")},
+            )
+            assert resp_upstream.status_code == 502
+            detail = resp_upstream.json()["detail"]
+            assert "sk-secret" not in detail
+            assert "Incorrect API key" not in detail
+            assert "管理员" in detail
+
         # 触发限流应返回 429
         with patch("app.api.v1.endpoints.audio.hit_rate_limit", new=AsyncMock(return_value=True)):
             resp_429 = await client.post(
@@ -476,3 +634,27 @@ async def test_audio_status_and_transcribe_endpoints():
                 files={"file": ("voice.webm", b"fake-audio-data", "audio/webm")},
             )
             assert resp_429.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_audio_status_reports_unavailable_model_config():
+    app = _build_audio_test_app()
+    resolved = ResolvedSTTModel(
+        id="m-stt",
+        name="Whisper",
+        model_id="whisper-1",
+        provider="openai",
+        api_base_url="https://api.openai.com/v1",
+        api_key=None,
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        with patch(
+            "app.api.v1.endpoints.audio.resolve_default_stt_model",
+            new=AsyncMock(return_value=resolved),
+        ):
+            response = await client.get("/api/v1/audio/status")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["enabled"] is False
+    assert "API Key" in data["reason"]

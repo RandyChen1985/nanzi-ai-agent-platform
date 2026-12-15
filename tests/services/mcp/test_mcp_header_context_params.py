@@ -399,6 +399,23 @@ def test_short_literal_prefix_is_not_registered():
         reset_injected()
 
 
+def test_very_short_static_prefix_combined_with_user_attr_is_redacted_after_expansion():
+    """`sk-{user.email}` 的静态前缀只有 2 个有效字符，也不能漏掉展开后的完整凭据。"""
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+    from app.services.secrets.redact import redact_text
+
+    reset_injected()
+    try:
+        server = _server(auth_headers=json.dumps({"X-Api-Key": "sk-{user.email}"}))
+        headers = resolve_mcp_auth_headers(server)
+        apply_header_context_params(headers, user_info=_user_info())
+
+        masked = redact_text("err sk-zhangsan@nanzi.com")
+        assert masked == "err ***"
+    finally:
+        reset_injected()
+
+
 def test_mixed_value_with_middle_or_multiple_placeholders_redacts_secret():
     """占位符位于中间或有多个占位符时，必须按段注册真实密钥，禁止拼出不存在的假串。"""
     from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers

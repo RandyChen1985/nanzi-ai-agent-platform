@@ -86,6 +86,11 @@ export function useVoiceRecorder(options: {
   let discardOnStop = false;
   let isDisposed = false;
   let isRequestingPermission = false;
+  /**
+   * 一次录音/转写会话的代次。取消转写或开始新录音都会推进它，
+   * 旧请求随后返回时不得再改当前会话的录音状态或回填文本。
+   */
+  let voiceSessionToken = 0;
 
   const clearError = () => {
     voiceError.value = "";
@@ -122,6 +127,9 @@ export function useVoiceRecorder(options: {
     mediaRecorder = null;
     waveformLevels.value = Array(WAVEFORM_BAR_COUNT).fill(4);
   };
+
+  const isCurrentVoiceSession = (sessionToken: number) =>
+    sessionToken === voiceSessionToken && !isDisposed;
 
   const refreshVoiceStatus = async () => {
     voiceUnavailableReason.value = detectVoiceUnavailableReason();
@@ -204,15 +212,16 @@ export function useVoiceRecorder(options: {
     }
   };
 
-  const uploadAndTranscribe = async (blob: Blob) => {
+  const uploadAndTranscribe = async (blob: Blob, sessionToken: number) => {
+    if (!isCurrentVoiceSession(sessionToken)) return;
     voiceStatus.value = "transcribing";
     // 用局部引用而非直接读模块级变量：取消时 cancelRecording 会把 abortController 置空
     const controller = new AbortController();
     abortController = controller;
     try {
       const upload = await prepareUploadPayload(blob);
-      // 转码期间用户可能已经点了取消，这时不必再发请求
-      if (controller.signal.aborted) return;
+      // 转码期间用户可能已经取消/切会话，这时不必再发请求
+      if (!isCurrentVoiceSession(sessionToken) || controller.signal.aborted) return;
 
       const formData = new FormData();
       formData.append("file", upload.blob, upload.filename);
@@ -221,6 +230,7 @@ export function useVoiceRecorder(options: {
         signal: controller.signal,
         timeout: 65000,
       });
+      if (!isCurrentVoiceSession(sessionToken) || controller.signal.aborted) return;
       const text = String(res.data?.text ?? "").trim();
       if (!text) {
         voiceError.value = "未识别到清晰人声，请靠近麦克风重试。";
@@ -228,6 +238,7 @@ export function useVoiceRecorder(options: {
       }
       options.onTranscribed(text);
     } catch (err: unknown) {
+      if (!isCurrentVoiceSession(sessionToken)) return;
       if (
         err &&
         typeof err === "object" &&
@@ -245,7 +256,8 @@ export function useVoiceRecorder(options: {
       options.onNotice?.(String(detail), "error");
     } finally {
       if (abortController === controller) abortController = null;
-      voiceStatus.value = "idle";
+      // 只有当前会话才能把状态改回 idle：旧请求晚到不能打掉新录音/新转写。
+      if (isCurrentVoiceSession(sessionToken)) voiceStatus.value = "idle";
     }
   };
 
@@ -259,6 +271,7 @@ export function useVoiceRecorder(options: {
       voiceError.value = voiceUnavailableHint.value;
       return;
     }
+    const sessionToken = ++voiceSessionToken;
 
     isRequestingPermission = true;
     try {
@@ -335,12 +348,19 @@ export function useVoiceRecorder(options: {
         voiceError.value = "录音内容过短，请重试。";
         return;
       }
-      void uploadAndTranscribe(blob);
+      void uploadAndTranscribe(blob, sessionToken);
     };
 
     voiceStatus.value = "recording";
     recordingSeconds.value = 0;
-    mediaRecorder.start(250);
+    try {
+      mediaRecorder.start(250);
+    } catch {
+      cleanupMediaResources();
+      voiceStatus.value = "idle";
+      voiceError.value = "当前浏览器无法开始录音，请检查音频设备或更换浏览器后重试。";
+      return;
+    }
     startWaveformSampling(mediaStream);
 
     timerHandle = setInterval(() => {
@@ -376,6 +396,7 @@ export function useVoiceRecorder(options: {
       return;
     }
     if (voiceStatus.value === "transcribing") {
+      voiceSessionToken += 1;
       abortController?.abort();
       abortController = null;
       voiceStatus.value = "idle";
@@ -388,6 +409,7 @@ export function useVoiceRecorder(options: {
 
   onUnmounted(() => {
     isDisposed = true;
+    voiceSessionToken += 1;
     discardOnStop = true;
     abortController?.abort();
     if (mediaRecorder && mediaRecorder.state !== "inactive") {

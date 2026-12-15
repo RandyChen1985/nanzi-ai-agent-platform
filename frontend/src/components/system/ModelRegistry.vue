@@ -216,6 +216,9 @@ const providerCatalog = [
 ]
 const supportedProviders = new Set(Object.keys(providerDefaultBaseUrls).concat(['azure', 'other']))
 const supportedTypes = new Set(['llm', 'embedding', 'multimodal', 'stt'])
+// Ollama 与可自定义地址的本地/无鉴权网关通常不需要 API Key；
+// 加载模型列表仍由后端按实际返回（401/200）给出诊断，不在前端一刀切拦截。
+const API_KEY_OPTIONAL_PROVIDERS = new Set(['ollama', 'other'])
 const formatModelTypeLabel = (type?: string) => {
     if (type === 'llm') return 'LLM'
     if (type === 'multimodal') return '多模态'
@@ -430,14 +433,38 @@ const apiKeyMissing = computed(() => (
     !String(modelForm.value.api_key || '').trim() && !canReuseSavedApiKey.value
 ))
 
+// 只有 LLM / 多模态会走 llm_api_key 的系统默认密钥回退；
+// STT 与 Embedding 在 api_key 为空时直接不带鉴权头，提示不能沿用旧文案。
+const modelTypeUsesSystemDefaultKey = computed(() => {
+    const type = String(modelForm.value.type || 'llm')
+    return type !== 'embedding' && type !== 'stt'
+})
+
+const missingApiKeyHint = computed(() => (
+    modelTypeUsesSystemDefaultKey.value
+        ? '尚未填写密钥。留空保存后，调用会退回系统默认密钥，通常与当前供应商不匹配。'
+        : '尚未填写密钥。该模型类型不会回退到系统默认密钥，请填写该供应商的密钥。'
+))
+
+const providerRequiresApiKey = computed(() => {
+    const provider = String(modelForm.value.provider || '')
+    return Boolean(provider) && !API_KEY_OPTIONAL_PROVIDERS.has(provider)
+})
+
 const apiKeyHighlighted = computed(() => (
     apiKeyMissing.value && (Boolean(clonedFromModelName.value) || apiKeyNeedsAttention.value)
 ))
 
 const apiKeyPlaceholder = computed(() => {
     if (canReuseSavedApiKey.value) return '已配置，留空则保留原密钥'
-    if (clonedFromModelName.value) return '复制不会带出密钥，请粘贴该供应商的 API Key'
-    return '粘贴该供应商的 API Key（必填）'
+    if (clonedFromModelName.value) {
+        return providerRequiresApiKey.value
+            ? '复制不会带出密钥，请粘贴该供应商的 API Key'
+            : '复制不会带出密钥，本地/无鉴权网关可留空'
+    }
+    return providerRequiresApiKey.value
+        ? '粘贴该供应商的 API Key（必填）'
+        : '粘贴该供应商的 API Key（本地/无鉴权网关可留空）'
 })
 
 const handleProviderChange = () => {
@@ -543,9 +570,9 @@ const discoverProviderModels = async () => {
         showToast('Azure OpenAI 请手工填写部署名称', 'warning')
         return
     }
-    // 这条接口不会回退到系统默认密钥，空 Key 必然 401；先在表单里拦下来，
-    // 比让用户读完一整段供应商返回的 "Invalid token" 再回到第一步要快。
-    if (apiKeyMissing.value) {
+    // 这条接口不会回退到系统默认密钥；对需要 Key 的供应商，空 Key 会 401，
+    // 先在表单里拦下来，比让用户读完一整段供应商返回的 "Invalid token" 再回到第一步要快。
+    if (apiKeyMissing.value && providerRequiresApiKey.value) {
         showToast(
             clonedFromModelName.value
                 ? '复制出来的配置没有密钥，请先填写原模型的 API Key 再加载模型列表'
@@ -689,7 +716,12 @@ const testCurrentModel = async () => {
     // 不阻断测试（同供应商确实可以复用系统默认密钥），但先说清这次用的是哪把 Key，
     // 否则 401 会被当成「Key 填错了」。
     if (apiKeyMissing.value) {
-        showToast('未填写 API Key：本次测试会退回系统默认密钥，通常与当前供应商不匹配', 'warning')
+        showToast(
+            modelTypeUsesSystemDefaultKey.value
+                ? '未填写 API Key：本次测试会退回系统默认密钥，通常与当前供应商不匹配'
+                : '未填写 API Key：该模型类型不会回退到系统默认密钥，请填写后再测试',
+            'warning',
+        )
     }
     testingFormModel.value = true
     clearDiagnostics()
@@ -846,7 +878,12 @@ const saveModel = async () => {
         } else {
             await modelApi.create(payload as AIModelCreate)
             if (apiKeyMissing.value) {
-                showToast('创建成功，但没有填写 API Key：调用时会退回系统默认密钥，可能与该供应商不匹配', 'warning')
+                showToast(
+                    modelTypeUsesSystemDefaultKey.value
+                        ? '创建成功，但没有填写 API Key：调用时会退回系统默认密钥，可能与该供应商不匹配'
+                        : '创建成功，但没有填写 API Key：该模型类型不会回退到系统默认密钥，调用时可能失败',
+                    'warning',
+                )
             } else {
                 showToast('创建成功', 'success')
             }
@@ -1774,7 +1811,7 @@ onBeforeUnmount(() => {
                            </button>
                        </div>
                        <p v-if="apiKeyHighlighted" class="mt-1 text-xs text-amber-600">
-                           尚未填写密钥。留空保存后，调用会退回系统默认密钥，通常与当前供应商不匹配。
+                           {{ missingApiKeyHint }}
                        </p>
                     </div>
                     </div>
@@ -1794,7 +1831,7 @@ onBeforeUnmount(() => {
                     <div>
                        <div class="flex items-center justify-between">
                            <label class="block text-sm font-medium text-gray-700">模型 ID (API)</label>
-                            <button type="button" class="discover-model-button" :class="{ 'discover-model-button-disabled': !canDiscoverModels }" :disabled="loadingDiscoveredModels || !canDiscoverModels" :title="canDiscoverModels ? (apiKeyMissing ? '需要先填写 API Key：加载模型列表不会使用系统默认密钥' : (clonedFromModelName ? '复制不会带出密钥，填入原模型的 API Key 后即可加载' : '加载当前供应商模型列表')) : (String(modelForm.provider) === 'azure' ? 'Azure OpenAI 请手工填写部署名称' : '请先填写 API Base URL')" @click.stop="discoverProviderModels">
+                            <button type="button" class="discover-model-button" :class="{ 'discover-model-button-disabled': !canDiscoverModels }" :disabled="loadingDiscoveredModels || !canDiscoverModels" :title="canDiscoverModels ? (apiKeyMissing && providerRequiresApiKey ? '需要先填写 API Key：加载模型列表不会使用系统默认密钥' : (clonedFromModelName && providerRequiresApiKey ? '复制不会带出密钥，填入原模型的 API Key 后即可加载' : '加载当前供应商模型列表')) : (String(modelForm.provider) === 'azure' ? 'Azure OpenAI 请手工填写部署名称' : '请先填写 API Base URL')" @click.stop="discoverProviderModels">
                                <svg v-if="loadingDiscoveredModels" class="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"/></svg>
                                <svg v-else class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16M4 12h16M4 17h16" /></svg>
                                {{ loadingDiscoveredModels ? '加载中' : '加载模型列表' }}

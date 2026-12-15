@@ -18,7 +18,8 @@ iOS 26 WebKit 在顶层文档 `top: 0` 缺少铺满宽度的实底 `position: fi
 1. 仅移动端（`v-if="isMobile"`）在宿主文档 `Dashboard.vue` 顶边渲染一条铺满宽度的实底
    `position: fixed; top: 0` 锚点，高度 `max(12px,env(safe-area-inset-top))`（满足 WebKit
    实底边界采样高度，同时兼容非零顶部安全区）；
-2. 锚点必须 `bg-white` 且禁止带 `backdrop-blur`（WebKit 见到 `backdrop-filter` 会退回模糊采样）；
+2. 锚点必须是不透明实底且禁止带 `backdrop-blur`（WebKit 见到 `backdrop-filter` 会退回模糊采样）；
+   平台顶栏可见时用白色，聊天页顶栏收起时跟随 iframe 上报的主题底色；
 3. 必须 `pointer-events-none` 且 `aria-hidden="true"`，绝不拦点击、双击与手势；
 4. 层级 `z-30` 必须低于移动端抽屉遮罩（`z-40`）和侧边栏（`z-50`），展开菜单时不穿帮；
 5. 主内容列同步仅在移动端增加同等 `pt-[max(12px,env(safe-area-inset-top))]`，避免削切
@@ -36,6 +37,7 @@ pytestmark = pytest.mark.no_infrastructure
 
 ROOT = Path(__file__).resolve().parents[2]
 DASHBOARD = ROOT / "frontend/src/views/Dashboard.vue"
+EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
 
 
 def _source() -> str:
@@ -88,3 +90,14 @@ def test_main_content_offsets_same_top_inset_on_mobile_only() -> None:
     assert ":class=\"isMobile ? 'pt-[max(12px,env(safe-area-inset-top))]' : ''\"" in main_col, (
         "主内容列必须在移动端同步让出同等顶部高度，避免 12px 实底锚点削切标题第一行，同时保持桌面端零偏移"
     )
+
+
+def test_mobile_top_edge_anchor_follows_chat_iframe_surface() -> None:
+    """聊天页隐藏平台顶栏时，锚点颜色必须跟随 iframe 主题，不能固定白色露白条。"""
+    dashboard = _source()
+    embed_chat = EMBED_CHAT.read_text(encoding="utf-8")
+
+    assert "const mobileTopEdgeAnchorStyle = computed(() =>" in dashboard
+    assert "var(--chat-iframe-top-bg, #ffffff)" in dashboard
+    assert "--chat-iframe-top-bg" in embed_chat
+    assert "window.parent.document.documentElement.style.setProperty" in embed_chat

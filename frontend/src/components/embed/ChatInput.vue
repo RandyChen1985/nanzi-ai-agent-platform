@@ -3265,9 +3265,10 @@ watch(
     props.currentUser?.username ||
     "",
   (nextUser, prevUser) => {
-    if (nextUser && nextUser !== prevUser) {
-      void refreshVoiceStatus();
-    }
+    if (nextUser === prevUser) return;
+    // 换身份时先把上一位用户的录音/转写作废，避免声音文本写进新身份的输入框。
+    cancelVoiceRecording();
+    if (nextUser) void refreshVoiceStatus();
   },
 );
 
@@ -3462,6 +3463,8 @@ defineExpose({
   addBase64Image,
   // 会话切换/换身份/发送成功时由父组件调用：快照属于「这一次输入」，不能跨会话复用
   discardClearUndo: hideClearUndo,
+  // 会话切换/换身份时宿主必须同时停止录音与转写，避免声音文本跨会话写入
+  cancelVoiceRecording,
   focus,
   openCommandDrawer,
   closeCommandDrawer,

@@ -85,10 +85,27 @@ def injected_values() -> tuple[str, ...]:
     return _injected.get()
 
 
-def merge_injected(values: Iterable[str]) -> None:
-    """把一组已注入明文合入当前 context（保持长度过滤、去重与上限淘汰语义）。"""
+def injected_full_mask_values() -> frozenset[str]:
+    """返回当前 context 中必须整体显示为 ``***`` 的明文集合。
+
+    与 :func:`injected_values` 一起快照/回填：只恢复值、不恢复 full_mask 标记，
+    会让组合凭据退回「保留头尾 4 位」的旧掩码。
+    """
+    return _full_mask_injected.get()
+
+
+def merge_injected(
+    values: Iterable[str],
+    *,
+    full_mask_values: Iterable[str] = (),
+) -> None:
+    """把一组已注入明文合入当前 context（保持长度过滤、去重与上限淘汰语义）。
+
+    ``full_mask_values`` 用于恢复快照时的全掩码标记；不传则按普通脱敏登记。
+    """
+    full_set = set(full_mask_values)
     for value in values:
-        register_injected(value)
+        register_injected(value, full_mask=value in full_set)
 
 
 def collect_injected_from_context(ctx: Context) -> None:

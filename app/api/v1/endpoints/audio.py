@@ -16,6 +16,7 @@ from app.services.ai.stt_service import (
     MAX_STT_AUDIO_BYTES,
     STTError,
     resolve_default_stt_model,
+    stt_model_config_issue,
     transcribe_audio_bytes,
 )
 
@@ -60,10 +61,12 @@ async def get_audio_stt_status(
 ):
     """返回当前平台是否已启用默认语音转文字模型（供聊天输入框控制麦克风显隐）。"""
     resolved = await resolve_default_stt_model(session=db)
-    return {
-        "enabled": resolved is not None,
-        "model_name": resolved.name if resolved else None,
-    }
+    if resolved is None:
+        return {"enabled": False, "model_name": None}
+    issue = stt_model_config_issue(resolved)
+    if issue:
+        return {"enabled": False, "model_name": resolved.name, "reason": issue}
+    return {"enabled": True, "model_name": resolved.name}
 
 
 @router.post("/transcribe")
@@ -134,7 +137,7 @@ async def transcribe_audio(
             exc.status_code,
             exc,
         )
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        raise HTTPException(status_code=exc.status_code, detail=exc.public_message) from exc
     except ValueError as exc:
         logger.warning(
             "[audio.transcribe] invalid user=%s model=%s reason=%s",
