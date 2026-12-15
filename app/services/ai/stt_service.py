@@ -1,6 +1,12 @@
-"""语音转文字（STT / Speech-to-Text）模型解析与 OpenAI 兼容转写代理服务。"""
+"""语音转文字（STT / Speech-to-Text）模型解析与协议自适应转写代理服务。
+
+对外统一入口不变，按供应商静默选择上游协议：
+- 大多数供应商：OpenAI 兼容 `/audio/transcriptions`（multipart 上传）
+- dashscope（Qwen3-ASR）/ volcengine（方舟音频理解）：Chat Completions + `input_audio`
+"""
 from __future__ import annotations
 
+import base64
 import io
 import logging
 import time
@@ -25,6 +31,12 @@ STT_CONFIG_KEY = "stt_model_name"
 STT_MODEL_TYPES = frozenset({"stt"})
 # 本地/自定义无鉴权网关允许不填 API Key；其它已知云供应商需要 Key。
 STT_KEY_OPTIONAL_PROVIDERS = frozenset({"ollama", "other"})
+# 走聊天补全（Chat Completions + input_audio）的供应商，无需用户手动选择协议。
+STT_CHAT_COMPLETION_PROVIDERS = frozenset({"dashscope", "volcengine", "volces"})
+# 已知不提供语音识别能力的供应商：前端提示并拦截，后端也不发无效请求。
+STT_UNSUPPORTED_PROVIDERS = frozenset({"kimi"})
+STT_PROTOCOL_TRANSCRIPTIONS = "transcriptions"
+STT_PROTOCOL_CHAT_INPUT_AUDIO = "chat_input_audio"
 
 # 单次语音上传限制：25MB（与 OpenAI Whisper 兼容接口上限一致）
 MAX_STT_AUDIO_BYTES = 25 * 1024 * 1024
@@ -101,6 +113,26 @@ class ResolvedSTTModel:
     provider: str
     api_base_url: Optional[str]
     api_key: Optional[str]
+
+
+@dataclass(frozen=True)
+class STTRequestTarget:
+    """一次语音识别请求的协议与目标地址（由供应商静默决定）。"""
+
+    protocol: str
+    url: str
+    headers: dict[str, str]
+    provider: str
+
+
+def resolve_stt_protocol(provider: Optional[str]) -> str:
+    """按供应商返回应自动使用的语音识别协议；前端提示与此口径保持一致。"""
+    key = str(provider or "").strip().lower()
+    if key in STT_UNSUPPORTED_PROVIDERS:
+        return "unsupported"
+    if key in STT_CHAT_COMPLETION_PROVIDERS:
+        return STT_PROTOCOL_CHAT_INPUT_AUDIO
+    return STT_PROTOCOL_TRANSCRIPTIONS
 
 
 async def resolve_default_stt_model(
@@ -233,10 +265,71 @@ def build_stt_request_url(
     return normalize_audio_transcriptions_endpoint(base_url), {}
 
 
+def build_stt_chat_completions_url(
+    *,
+    provider: Optional[str],
+    api_base_url: Optional[str],
+) -> str:
+    """构造聊天补全（Chat Completions）请求地址：复用 Base URL，补 `/chat/completions`。"""
+    base_url = (resolve_model_api_base_url(provider, api_base_url) or "").strip().rstrip("/")
+    if not base_url:
+        raise STTMisconfiguredError(
+            f"语音模型缺少 API Base URL（供应商 {provider or '未指定'} 无默认地址），"
+            "请联系管理员在模型管理中补齐"
+        )
+    try:
+        parsed = urlsplit(base_url)
+    except ValueError as exc:
+        raise STTMisconfiguredError(
+            "语音模型的 API Base URL 不是有效的 HTTP/HTTPS 地址，请联系管理员修正"
+        ) from exc
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise STTMisconfiguredError(
+            "语音模型的 API Base URL 不是有效的 HTTP/HTTPS 地址，请联系管理员修正"
+        )
+    if base_url.endswith("/chat/completions"):
+        return base_url
+    return f"{base_url}/chat/completions"
+
+
+def build_stt_target(
+    *,
+    provider: Optional[str],
+    model_id: str,
+    api_base_url: Optional[str],
+) -> STTRequestTarget:
+    """按供应商静默解析本次语音识别应走的协议与目标地址。"""
+    protocol = resolve_stt_protocol(provider)
+    provider_key = str(provider or "").strip().lower()
+    if protocol == "unsupported":
+        raise STTMisconfiguredError(
+            f"语音模型供应商 {provider or '未指定'} 当前不支持语音识别（TTS / ASR），"
+            "请联系管理员在模型管理中更换供应商"
+        )
+    if protocol == STT_PROTOCOL_CHAT_INPUT_AUDIO:
+        return STTRequestTarget(
+            protocol=protocol,
+            url=build_stt_chat_completions_url(provider=provider, api_base_url=api_base_url),
+            headers={},
+            provider=provider_key,
+        )
+    url, special_headers = build_stt_request_url(
+        provider=provider,
+        model_id=model_id,
+        api_base_url=api_base_url,
+    )
+    return STTRequestTarget(
+        protocol=protocol,
+        url=url,
+        headers=special_headers,
+        provider=provider_key,
+    )
+
+
 def stt_model_config_issue(model: ResolvedSTTModel) -> Optional[str]:
     """返回模型当前不可调用的配置原因；可调用时返回 None（不发起网络请求）。"""
     try:
-        build_stt_request_url(
+        build_stt_target(
             provider=model.provider,
             model_id=model.model_id,
             api_base_url=model.api_base_url,
@@ -302,6 +395,117 @@ def _extract_audio_seconds(payload: Any) -> Optional[float]:
     return seconds if seconds >= 0 else None
 
 
+_AUDIO_FORMAT_BY_MIME = {
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/ogg": "ogg",
+    "audio/opus": "opus",
+    "audio/mp4": "m4a",
+    "audio/m4a": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/aac": "aac",
+    "audio/flac": "flac",
+    "audio/x-flac": "flac",
+    "audio/webm": "webm",
+    "audio/pcm": "pcm",
+    "audio/x-pcm": "pcm",
+}
+
+
+def _audio_format_from_upload(filename: str, clean_content_type: str) -> str:
+    """从文件名 / MIME 推断音频格式（火山方舟 Chat API 的 input_audio.format 用）。"""
+    ext = ""
+    name = str(filename or "").strip().lower()
+    if "." in name:
+        ext = name.rsplit(".", 1)[-1]
+    if ext in {"wav", "mp3", "ogg", "opus", "m4a", "aac", "flac", "pcm", "webm"}:
+        return ext
+    return _AUDIO_FORMAT_BY_MIME.get(clean_content_type, "wav")
+
+
+def _build_chat_stt_payload(
+    *,
+    provider_key: str,
+    model_id: str,
+    audio_bytes: bytes,
+    clean_content_type: str,
+    filename: str,
+    language: Optional[str],
+) -> dict[str, Any]:
+    """构造 Chat Completions + input_audio 请求体（按供应商自动适配字段）。"""
+    encoded_audio = base64.b64encode(audio_bytes).decode("ascii")
+    if provider_key in {"volcengine", "volces"}:
+        # 火山方舟 Chat API：input_audio.data 直接放 Base64（不带 data: 前缀），
+        # 另用 format 指定音频格式；配合 text 提示词要求返回识别文本。
+        audio_format = _audio_format_from_upload(filename, clean_content_type)
+        return {
+            "model": model_id,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_audio",
+                            "input_audio": {
+                                "data": encoded_audio,
+                                "format": audio_format,
+                            },
+                        },
+                        {
+                            "type": "text",
+                            "text": "请识别音频中的内容，以文字形式返回识别结果。",
+                        },
+                    ],
+                }
+            ],
+        }
+
+    # 阿里云百炼 Qwen3-ASR-Flash OpenAI 兼容模式：input_audio.data 用 Data URI。
+    payload: dict[str, Any] = {
+        "model": model_id,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_audio",
+                        "input_audio": {
+                            "data": f"data:{clean_content_type};base64,{encoded_audio}"
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+    if language and language.strip():
+        payload["asr_options"] = {"language": language.strip()}
+    return payload
+
+
+def _extract_chat_completion_text(payload: Any) -> Optional[str]:
+    """从聊天补全响应中取识别文本：优先 choices[0].message.content，兼容纯 text。"""
+    if not isinstance(payload, dict):
+        return None
+    choices = payload.get("choices")
+    if isinstance(choices, list) and choices:
+        first = choices[0]
+        message = first.get("message") if isinstance(first, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts: list[str] = []
+            for item in content:
+                if isinstance(item, dict) and isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+            return "".join(parts)
+    fallback = payload.get("text")
+    return fallback if isinstance(fallback, str) else None
+
+
 async def transcribe_audio_bytes(
     *,
     provider: Optional[str],
@@ -315,48 +519,61 @@ async def transcribe_audio_bytes(
     prompt: Optional[str] = None,
     timeout: float = 60.0,
 ) -> dict[str, Any]:
-    """调用 OpenAI 兼容的 `/audio/transcriptions` 接口完成语音转文字。"""
+    """调用语音识别接口完成转文字（按供应商自动适配协议，无需调用方选择）。"""
     if not audio_bytes:
         raise STTConfigError("音频内容为空，请重新录制")
     if len(audio_bytes) > MAX_STT_AUDIO_BYTES:
         raise STTConfigError("音频文件超过 25MB 上限，请缩短录制时长")
 
-    request_url, special_headers = build_stt_request_url(
+    target = build_stt_target(
         provider=provider,
         model_id=model_id,
         api_base_url=api_base_url,
     )
+    request_url = target.url
     headers: dict[str, str] = {}
-    if special_headers.get("api-key") == "__azure__":
+    if target.headers.get("api-key") == "__azure__":
         if not (api_key or "").strip():
             raise STTMisconfiguredError(
                 "Azure OpenAI 语音模型需要填写 API Key，请联系管理员在模型管理中补齐"
             )
         headers["api-key"] = api_key or ""
-        api_version = special_headers["x-api-version"]
+        api_version = target.headers["x-api-version"]
         separator = "&" if "?" in request_url else "?"
         request_url = f"{request_url}{separator}api-version={api_version}"
     elif api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-
-    form_data: dict[str, str] = {"model": model_id}
-    if language and language.strip():
-        form_data["language"] = language.strip()
-    if prompt and prompt.strip():
-        form_data["prompt"] = prompt.strip()
 
     # 剥离 `;codecs=opus` 等参数，避免部分 OpenAI 兼容网关做严格 MIME 匹配时返回 400
     clean_content_type = (
         (content_type or "audio/webm").split(";")[0].strip().lower()
         or "audio/webm"
     )
-    files = {
-        "file": (
-            filename or "recording.webm",
-            audio_bytes,
-            clean_content_type,
+    request_kwargs: dict[str, Any]
+    if target.protocol == STT_PROTOCOL_CHAT_INPUT_AUDIO:
+        payload = _build_chat_stt_payload(
+            provider_key=target.provider,
+            model_id=model_id,
+            audio_bytes=audio_bytes,
+            clean_content_type=clean_content_type,
+            filename=filename or "recording.webm",
+            language=language,
         )
-    }
+        request_kwargs = {"json": payload}
+    else:
+        form_data: dict[str, str] = {"model": model_id}
+        if language and language.strip():
+            form_data["language"] = language.strip()
+        if prompt and prompt.strip():
+            form_data["prompt"] = prompt.strip()
+        files = {
+            "file": (
+                filename or "recording.webm",
+                audio_bytes,
+                clean_content_type,
+            )
+        }
+        request_kwargs = {"data": form_data, "files": files}
 
     started_at = time.perf_counter()
     try:
@@ -368,8 +585,7 @@ async def transcribe_audio_bytes(
             response = await client.post(
                 request_url,
                 headers=headers,
-                data=form_data,
-                files=files,
+                **request_kwargs,
             )
     except httpx.TimeoutException as exc:
         raise STTUpstreamTimeoutError(
@@ -411,8 +627,13 @@ async def transcribe_audio_bytes(
                 public_message="语音模型访问被拒绝，请联系管理员检查模型权限、额度或网关配置",
             )
         if response.status_code == 404:
+            endpoint_label = (
+                "/chat/completions"
+                if target.protocol == STT_PROTOCOL_CHAT_INPUT_AUDIO
+                else "/audio/transcriptions"
+            )
             raise STTMisconfiguredError(
-                f"上游接口不支持 /audio/transcriptions 或模型不存在：{detail}",
+                f"上游接口不支持 {endpoint_label} 或模型不存在：{detail}",
                 public_message="上游语音接口不可用或模型不存在，请联系管理员检查语音模型配置",
             )
         if response.status_code == 413:
@@ -430,7 +651,21 @@ async def transcribe_audio_bytes(
     text = ""
     audio_seconds: Optional[float] = None
     raw_content_type = (response.headers.get("content-type") or "").lower()
-    if "application/json" in raw_content_type:
+    if target.protocol == STT_PROTOCOL_CHAT_INPUT_AUDIO:
+        try:
+            payload = response.json()
+        except Exception:
+            fallback_text = (response.text or "").strip()
+            if not fallback_text:
+                raise STTUpstreamError("供应商返回了无法解析的语音识别响应")
+            text = fallback_text
+        else:
+            extracted = _extract_chat_completion_text(payload)
+            if extracted is None:
+                raise STTUpstreamError("供应商未返回有效的语音识别文本")
+            text = extracted
+            audio_seconds = _extract_audio_seconds(payload)
+    elif "application/json" in raw_content_type:
         try:
             payload = response.json()
         except Exception:
