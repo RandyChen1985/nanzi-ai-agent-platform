@@ -69,3 +69,21 @@ def test_model_list_protocol_label_follows_provider_auto_mapping():
     assert '<template v-if="m.type === \'stt\'">/audio/transcriptions</template>' not in source
     assert "return 'Chat Completions'" in source
     assert "return '不支持语音'" in source
+
+
+def test_model_changes_sync_system_config_dropdowns_without_page_reload():
+    """在模型管理新增/修改/启停/删除模型后，参数配置下拉（含默认语音模型）无需刷新页面即可选到最新模型。"""
+    registry = _registry_source()
+    system_config = (ROOT / "frontend/src/views/SystemConfig.vue").read_text(encoding="utf-8")
+
+    assert "(e: 'models-changed'): void" in registry
+    # 保存、启停、删除三处模型写操作都要发出 models-changed
+    assert registry.count("emit('models-changed')") >= 3
+    assert '<ModelRegistry @models-changed="fetchModelsForConfigs" />' in system_config
+    # 切回「参数配置」Tab 时也静默刷新，并带并发序号防旧响应覆盖与卸载写入
+    assert "watch(activeTab, (tab) => {" in system_config
+    assert "if (tab === 'configs')" in system_config
+    assert "let modelsFetchSeq = 0" in system_config
+    assert "modelsFetchSeq += 1" in system_config
+    # Embedding 模型被删除/停用后同步清理失效的 selectedEmbedModelId
+    assert "watch(embeddingModelsForConfig, (list) => {" in system_config

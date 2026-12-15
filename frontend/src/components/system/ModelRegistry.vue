@@ -59,6 +59,10 @@ const setModelViewMode = (mode: 'table' | 'card') => {
     localStorage.setItem('model_registry_layout', mode)
   } catch {}
 }
+const emit = defineEmits<{
+  (e: 'models-changed'): void
+}>()
+
 const testingModelId = ref<string | null>(null)
 const testingFormModel = ref(false)
 // 用户是否在本弹窗里手动改过「模型类型」：改过则不再被推断结果覆盖
@@ -704,6 +708,7 @@ const confirmStatusChange = async () => {
         await modelApi.update(model.id, { is_active: pendingStatusValue.value })
         showToast(pendingStatusValue.value ? '模型已启用' : '模型已禁用', 'success')
         closeStatusConfirm()
+        emit('models-changed')
         await fetchModels()
     } catch (e: any) {
         showToast(`状态更新失败: ${e.response?.data?.message || e.response?.data?.detail || e.message}`, 'error')
@@ -1179,6 +1184,7 @@ const saveModel = async () => {
         if (sessionSeq === modalSessionSeq && showModelModal.value) {
             closeModelModal()
         }
+        emit('models-changed')
         fetchModels()
     } catch (e: any) {
         const msg = providerErrorMessage(e)
@@ -1218,6 +1224,7 @@ const confirmDeleteModel = async () => {
         }
         showToast('已删除', 'success')
         closeDeleteConfirm()
+        emit('models-changed')
         fetchModels()
     } catch(e: any) {
         showToast('删除失败', 'error')
