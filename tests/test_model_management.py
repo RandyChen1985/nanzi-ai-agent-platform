@@ -914,3 +914,82 @@ def test_key_source_detail_optional_provider_llm_mentions_fallback(model_type):
     detail = _key_source_detail("system_default", model_type, "ollama")
     assert "可留空" in detail
     assert "回退使用" in detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["kimi", "deepseek"])
+async def test_create_and_update_reject_unsupported_stt_provider(
+    client: AsyncClient,
+    admin_headers,
+    provider: str,
+):
+    """后端必须拒绝将不支持语音识别的供应商保存或切换为 STT 模型。"""
+    resp = await client.post(
+        "/api/portal/models",
+        json={
+            "name": f"Bad STT {provider}",
+            "model_id": f"bad-stt-{provider}-{uuid.uuid4().hex}",
+            "provider": provider,
+            "type": "stt",
+            "api_key": "sk-test",
+        },
+        headers=admin_headers,
+    )
+    assert resp.status_code == 400
+    assert "不支持语音识别" in resp.json()["detail"]
+
+    # 先正常创建为 LLM，再试图改成 STT 也应被拒绝
+    ok = await client.post(
+        "/api/portal/models",
+        json={
+            "name": f"LLM {provider}",
+            "model_id": f"llm-{provider}-{uuid.uuid4().hex}",
+            "provider": provider,
+            "type": "llm",
+            "api_key": "sk-test",
+        },
+        headers=admin_headers,
+    )
+    assert ok.status_code == 200
+    model_db_id = ok.json()["id"]
+    try:
+        bad_update = await client.put(
+            f"/api/portal/models/{model_db_id}",
+            json={"type": "stt"},
+            headers=admin_headers,
+        )
+        assert bad_update.status_code == 400
+        assert "不支持语音识别" in bad_update.json()["detail"]
+    finally:
+        await client.delete(f"/api/portal/models/{model_db_id}", headers=admin_headers)
+
+
+@pytest.mark.asyncio
+async def test_stt_connection_test_records_resolved_protocol_and_url(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.api.portal.endpoints.models import _test_model_connection
+
+    monkeypatch.setattr(
+        "app.services.ai.stt_service.test_stt_connection",
+        AsyncMock(
+            return_value={
+                "status": "success",
+                "message": "连接成功",
+                "response": "语音接口连通（静音探测 80ms）",
+            }
+        ),
+    )
+
+    res = await _test_model_connection(
+        model_id="qwen3-asr-flash",
+        model_type="stt",
+        provider="dashscope",
+        api_key="sk-secret-key",
+        api_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        key_source="form",
+    )
+    assert res["status"] == "success"
+    prep_step = next(s for s in res["steps"] if s["name"] == "准备语音转文字探测请求")
+    assert "Chat Completions + input_audio" in (prep_step["detail"] or "")
+    assert "/compatible-mode/v1/chat/completions" in (prep_step["detail"] or "")
+    assert "sk-secret-key" not in (prep_step["detail"] or "")
