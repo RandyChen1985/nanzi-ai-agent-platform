@@ -271,17 +271,34 @@ def _register_credential_for_redaction(value: str) -> None:
         seg = raw_segment.strip()
         if not seg:
             return
-        candidates = [seg]
-        # 兼容 "Bearer <token>" / "Basic <cred>" / "Token <token>"：远端可能只回显裸令牌主体
         parts = seg.split(None, 1)
+        has_auth_scheme = (
+            len(parts) == 2
+            and parts[0].strip(_CREDENTIAL_EDGE_SEPARATORS).casefold() in _AUTH_SCHEME_WORDS
+            and bool(parts[1].strip())
+        )
+        if has_auth_scheme:
+            # 带认证方案词（如 "Bearer sk-1234-"）时，必须按裸主体剥离分隔符后的长度判定，
+            # 防止 "Bearer " 把短前缀撑过 8/12 位阈值导致误登记或保留后 4 位泄露。
+            body = parts[1].strip()
+            trimmed_body = body.strip(_CREDENTIAL_EDGE_SEPARATORS)
+            if len(trimmed_body) < 8:
+                return
+            register_injected(trimmed_body, full_mask=True)
+            trimmed_full = seg.strip(_CREDENTIAL_EDGE_SEPARATORS)
+            if len(trimmed_full) >= 8:
+                register_injected(trimmed_full, full_mask=True)
+            return
+
+        candidates = [seg]
         if len(parts) == 2 and parts[1].strip():
             candidates.append(parts[1].strip())
         for candidate in candidates:
             trimmed = candidate.strip(_CREDENTIAL_EDGE_SEPARATORS)
             if len(trimmed) >= 8:
-                register_injected(trimmed)
+                register_injected(trimmed, full_mask=True)
             elif len(candidate) >= 8:
-                register_injected(candidate)
+                register_injected(candidate, full_mask=True)
 
     if USER_PLACEHOLDER_RE.search(text):
         for segment in _literal_segments_of_header(text):

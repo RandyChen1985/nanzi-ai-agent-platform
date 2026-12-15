@@ -936,9 +936,10 @@ class MetadataService:
             
         await db.commit()
 
-        # 指标名称/描述会进 dataset_menu 的 Metrics 行，必须失效目录与门户导航缓存；
+        # 仅当目标指标确实存在并归属数据集时才失效目录与门户导航缓存；
         # 指标接口会被推荐/导入逐条循环调用，跳过门户预热避免重复触发全量 LLM 预热
-        await AgentConfigProvider.refresh_dataset_menu(warm_up=False)
+        if dataset_id:
+            await AgentConfigProvider.refresh_dataset_menu(warm_up=False)
 
         # 同步本地 Redis 向量
         if dataset_id:
@@ -990,9 +991,10 @@ class MetadataService:
 
         await db.commit()
 
-        # 指标名称/描述会进 dataset_menu 的 Metrics 行，必须失效目录与门户导航缓存；
+        # 仅当目标指标确实存在并归属数据集时才失效目录与门户导航缓存；
         # 指标接口会被推荐/导入逐条循环调用，跳过门户预热避免重复触发全量 LLM 预热
-        await AgentConfigProvider.refresh_dataset_menu(warm_up=False)
+        if dataset_id:
+            await AgentConfigProvider.refresh_dataset_menu(warm_up=False)
 
         # 同步本地 Redis 向量
         if dataset_id:
@@ -1046,9 +1048,10 @@ class MetadataService:
 
         await db.commit()
 
-        # 指标名称/描述会进 dataset_menu 的 Metrics 行，必须失效目录与门户导航缓存；
+        # 仅当实际删除了指标时才失效目录与门户导航缓存；
         # 指标接口会被推荐/导入逐条循环调用，跳过门户预热避免重复触发全量 LLM 预热
-        await AgentConfigProvider.refresh_dataset_menu(warm_up=False)
+        if old_metrics:
+            await AgentConfigProvider.refresh_dataset_menu(warm_up=False)
 
         # 同步本地 Redis 向量
         for d_id in dataset_ids:

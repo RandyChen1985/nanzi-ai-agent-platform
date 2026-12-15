@@ -297,7 +297,7 @@ async def test_transcribe_audio_bytes_rejects_empty_and_oversize():
         )
 
 
-def _build_audio_test_app() -> FastAPI:
+def _build_audio_test_app(*, role: str = "user") -> FastAPI:
     app = FastAPI()
     app.include_router(audio_router, prefix="/api/v1/audio")
 
@@ -305,7 +305,11 @@ def _build_audio_test_app() -> FastAPI:
         yield MagicMock()
 
     app.dependency_overrides[get_db_session] = _fake_db
-    app.dependency_overrides[require_api_key] = lambda: {"user_id": "u-1", "username": "alice"}
+    app.dependency_overrides[require_api_key] = lambda: {
+        "user_id": "u-1",
+        "username": "alice",
+        "role": role,
+    }
     return app
 
 
@@ -663,7 +667,6 @@ async def test_audio_status_and_transcribe_endpoints():
 
 @pytest.mark.asyncio
 async def test_audio_status_reports_unavailable_model_config():
-    app = _build_audio_test_app()
     resolved = ResolvedSTTModel(
         id="m-stt",
         name="Whisper",
@@ -672,8 +675,9 @@ async def test_audio_status_reports_unavailable_model_config():
         api_base_url="https://api.openai.com/v1",
         api_key=None,
     )
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    # 管理员可以看到具体配置原因，方便排障
+    admin_app = _build_audio_test_app(role="admin")
+    async with AsyncClient(transport=ASGITransport(app=admin_app), base_url="http://test") as client:
         with patch(
             "app.api.v1.endpoints.audio.resolve_default_stt_model",
             new=AsyncMock(return_value=resolved),
@@ -684,12 +688,22 @@ async def test_audio_status_reports_unavailable_model_config():
     assert data["enabled"] is False
     assert "API Key" in data["reason"]
 
+    # 普通聊天用户只收到 enabled=False，不暴露后台模型配置报错条
+    user_app = _build_audio_test_app(role="user")
+    async with AsyncClient(transport=ASGITransport(app=user_app), base_url="http://test") as client:
+        with patch(
+            "app.api.v1.endpoints.audio.resolve_default_stt_model",
+            new=AsyncMock(return_value=resolved),
+        ):
+            user_resp = await client.get("/api/v1/audio/status")
+    assert user_resp.status_code == 200
+    assert user_resp.json() == {"enabled": False, "model_name": None}
+
 
 @pytest.mark.asyncio
 async def test_audio_status_reports_reason_when_configured_model_missing():
-    app = _build_audio_test_app()
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    admin_app = _build_audio_test_app(role="admin")
+    async with AsyncClient(transport=ASGITransport(app=admin_app), base_url="http://test") as client:
         with (
             patch(
                 "app.api.v1.endpoints.audio.resolve_default_stt_model",
@@ -705,6 +719,23 @@ async def test_audio_status_reports_reason_when_configured_model_missing():
     data = response.json()
     assert data["enabled"] is False
     assert "未找到或已停用" in data["reason"]
+
+    # 普通用户不会看到管理员配置报错
+    user_app = _build_audio_test_app(role="user")
+    async with AsyncClient(transport=ASGITransport(app=user_app), base_url="http://test") as client:
+        with (
+            patch(
+                "app.api.v1.endpoints.audio.resolve_default_stt_model",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "app.api.v1.endpoints.audio.ConfigService.get",
+                new=AsyncMock(return_value="deleted-model"),
+            ),
+        ):
+            user_resp = await client.get("/api/v1/audio/status")
+    assert user_resp.status_code == 200
+    assert user_resp.json() == {"enabled": False, "model_name": None}
 
 
 @pytest.mark.asyncio
@@ -762,3 +793,116 @@ async def test_audio_transcribe_validates_file_before_model_config_issue():
             )
     assert response.status_code == 400
     assert "不支持的音频格式" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_audio_transcribe_rejects_unconfigured_model_before_reading_body():
+    """平台未启用默认语音模型时，应在校验完文件格式后立即拒绝，不必把 25MB 音频读入内存，且不占用 request-scope DB。"""
+    import inspect
+    from fastapi import HTTPException
+    from app.api.v1.endpoints.audio import transcribe_audio
+
+    # 长达 60s 的上游 HTTP 请求期间不能持有 request-scope DB Session
+    assert "db" not in inspect.signature(transcribe_audio).parameters
+
+    fake_file = MagicMock()
+    fake_file.filename = "voice.webm"
+    fake_file.content_type = "audio/webm"
+    fake_file.read = AsyncMock(side_effect=AssertionError("不应在模型未配置时读取音频体"))
+
+    with (
+        patch("app.api.v1.endpoints.audio.hit_rate_limit", new=AsyncMock(return_value=False)),
+        patch("app.api.v1.endpoints.audio.resolve_default_stt_model", new=AsyncMock(return_value=None)),
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await transcribe_audio(
+                file=fake_file,
+                language=None,
+                prompt=None,
+                user_info={"user_id": "u-1", "username": "alice"},
+            )
+    assert exc_info.value.status_code == 400
+    fake_file.read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_audio_transcribe_rejects_blank_mime_or_blank_filename_bypass():
+    """空 MIME + 无扩展名、空文件名 + octet-stream 不得被默认值绕过格式校验。"""
+    from fastapi import HTTPException
+    from app.api.v1.endpoints.audio import transcribe_audio
+
+    for raw_name, raw_ct in [("payload", ""), ("", "application/octet-stream")]:
+        fake_file = MagicMock()
+        fake_file.filename = raw_name
+        fake_file.content_type = raw_ct
+        fake_file.read = AsyncMock(side_effect=AssertionError("非法格式不应读取音频体"))
+        with patch("app.api.v1.endpoints.audio.hit_rate_limit", new=AsyncMock(return_value=False)):
+            with pytest.raises(HTTPException) as exc_info:
+                await transcribe_audio(
+                    file=fake_file,
+                    language=None,
+                    prompt=None,
+                    user_info={"user_id": "u-1", "username": "alice"},
+                )
+        assert exc_info.value.status_code == 400
+        assert "不支持的音频格式" in str(exc_info.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_transcribe_audio_bytes_rejects_3xx_redirect_as_upstream_error():
+    """follow_redirects=False 下收到 3xx（如 HTTP→HTTPS 或 SSO 302）必须报错，不能把响应体当成 200 转写结果。"""
+    redirect_resp = httpx.Response(
+        302,
+        headers={"location": "https://sso.internal/login?api_key=sk-secret-redirect"},
+        text="<html>Moved</html>",
+    )
+
+    class _FakeClient:
+        def __init__(self, **kwargs):  # noqa: ANN003
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):  # noqa: ANN001
+            return False
+
+        async def post(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            return redirect_resp
+
+    with patch("app.services.ai.stt_service.httpx.AsyncClient", _FakeClient):
+        with pytest.raises(STTUpstreamError) as exc_info:
+            await transcribe_audio_bytes(
+                provider="openai",
+                model_id="whisper-1",
+                api_key="sk-secret-redirect",
+                api_base_url="http://gateway.example.com/v1",
+                audio_bytes=b"fake-audio",
+            )
+    assert exc_info.value.status_code == 502
+    assert "重定向" in str(exc_info.value)
+    assert "sk-secret-redirect" not in str(exc_info.value)
+    assert "请联系管理员" in exc_info.value.public_message
+
+
+def test_azure_stt_endpoint_requires_http_scheme_and_query_endpoint_not_duplicated():
+    """Azure 缺协议头的 Endpoint 必须被配置校验拦截；带 query 的完整端点不得重复拼接路径。"""
+    from app.services.ai.stt_service import stt_model_config_issue
+    from app.utils.model_providers import normalize_audio_transcriptions_endpoint
+
+    azure_missing_scheme = ResolvedSTTModel(
+        id="m-az",
+        name="Azure Whisper",
+        model_id="whisper-prod",
+        provider="azure",
+        api_base_url="my-res.openai.azure.com",
+        api_key="az-key",
+    )
+    issue = stt_model_config_issue(azure_missing_scheme)
+    assert issue is not None
+    assert "HTTP/HTTPS" in issue
+
+    normalized = normalize_audio_transcriptions_endpoint(
+        "https://gw.example.com/v1/audio/transcriptions?route=whisper"
+    )
+    assert normalized == "https://gw.example.com/v1/audio/transcriptions?route=whisper"

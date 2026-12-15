@@ -3247,6 +3247,7 @@ const {
   waveformLevels: voiceWaveformLevels,
   voiceError,
   clearError: clearVoiceError,
+  resetVoiceState,
   refreshVoiceStatus,
   startRecording: startVoiceRecording,
   finishRecording: finishVoiceRecording,
@@ -3254,6 +3255,8 @@ const {
 } = useVoiceRecorder({
   onTranscribed: insertTranscribedText,
   onNotice: (msg, type) => showToast(msg, type || "info"),
+  // 服务端语音模型配置异常仅对管理员展示诊断条；普通聊天用户看不到麦克风时不弹常驻报错
+  showServerStatusReason: () => props.currentUser?.role === "admin",
 });
 
 // 嵌入聊天等场景下鉴权凭证可能晚于组件挂载就绪，登录态就绪后重新探测语音能力
@@ -3266,9 +3269,15 @@ watch(
     "",
   (nextUser, prevUser) => {
     if (nextUser === prevUser) return;
-    // 换身份时先把上一位用户的录音/转写作废，避免声音文本写进新身份的输入框。
+    // 换身份或登出时同步作废清空撤销快照、语音状态与旧报错，避免跨身份污染
+    hideClearUndo();
+    if (!nextUser) {
+      resetVoiceState();
+      return;
+    }
     cancelVoiceRecording();
-    if (nextUser) void refreshVoiceStatus();
+    clearVoiceError();
+    void refreshVoiceStatus();
   },
 );
 
@@ -3331,8 +3340,8 @@ const clearComposerContent = () => {
   // 排除不可见的 knowledge_settings 设置项，保持清空范围与显隐/文案口径一致
   const files = uploadedFiles.value.filter((f) => f?.type !== "knowledge_settings");
   if (!text.length && files.length === 0) return;
-  // 录音中先取消：否则清空后音轨还在跑，停止时会把这轮录音写回输入框
-  if (isVoiceRecording.value || isVoiceTranscribing.value) cancelVoiceRecording();
+  // 等待麦克风授权/录音/转写中统一先取消：否则清空后授权通过或音轨停止仍会把录音写回输入框
+  cancelVoiceRecording();
   clearSnapshot.value = {
     text,
     files,
@@ -3438,7 +3447,20 @@ watch(
   },
 );
 
+// 录音/转写态下麦克风按钮会被移除导致焦点回到 body，全局监听 Escape 确保始终能一键取消
+const handleGlobalVoiceEscape = (e: KeyboardEvent) => {
+  if (e.key === "Escape" && (isVoiceRecording.value || isVoiceTranscribing.value)) {
+    e.preventDefault();
+    cancelVoiceRecording();
+  }
+};
+
+onMounted(() => {
+  window.addEventListener("keydown", handleGlobalVoiceEscape);
+});
+
 onUnmounted(() => {
+  window.removeEventListener("keydown", handleGlobalVoiceEscape);
   hideClearUndo();
 });
 
@@ -3446,8 +3468,7 @@ watch(isInteractionLocked, (locked) => {
   if (locked) {
     // 任意宿主进入发送/生成态后彻底作废清空快照，避免快速回复结束后旧撤销条重新闪出
     hideClearUndo();
-  }
-  if (locked && (isVoiceRecording.value || isVoiceTranscribing.value)) {
+    // 连同等待麦克风授权、录音、转写一并取消，避免输入框锁定后权限通过强行起录
     cancelVoiceRecording();
   }
 });

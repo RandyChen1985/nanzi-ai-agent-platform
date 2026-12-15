@@ -101,3 +101,8 @@ def test_mobile_top_edge_anchor_follows_chat_iframe_surface() -> None:
     assert "var(--chat-iframe-top-bg, #ffffff)" in dashboard
     assert "--chat-iframe-top-bg" in embed_chat
     assert "window.parent.document.documentElement.style.setProperty" in embed_chat
+    # 仅主聊天页非预览 iframe 可写顶边锚点主题，卸载与离开聊天路由时必须清理防残留黑条
+    assert 'parentPath.startsWith("/dashboard/chat")' in embed_chat
+    assert "resetParentChatTopBg()" in embed_chat
+    assert 'removeProperty("--chat-iframe-top-bg")' in embed_chat
+    assert 'removeProperty("--chat-iframe-top-bg")' in dashboard

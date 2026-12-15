@@ -111,3 +111,7 @@ def test_missing_key_messages_are_model_type_aware():
     assert "该供应商通常可留空" in source
     # 可选供应商上 LLM 测试仍可能走系统默认密钥，提示不能一律说“不带鉴权头”
     assert "若配置了系统默认密钥，本次测试会回退使用" in source
+    # 可选供应商上创建 Embedding 模型也应区分「全局 Embedding / LLM 密钥」
+    assert "若配置了全局 Embedding / LLM 密钥，调用会回退使用，否则会失败" in source
+    # 复制模型填完 API Key 后，「加载模型列表」按钮 title 不能再误报缺密钥
+    assert "apiKeyMissing && providerRequiresApiKey ? (clonedFromModelName ?" in source

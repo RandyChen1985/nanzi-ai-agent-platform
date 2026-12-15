@@ -38,10 +38,19 @@ def test_voice_recorder_composable_guards_and_endpoints_contract():
 
     assert '"/api/v1/audio/status"' in source
     assert '"/api/v1/audio/transcribe"' in source
-    # /audio/status 返回的 reason 要显示给用户，不能静默隐藏麦克风
+    # /audio/status 返回的 reason 仅在允许展示（管理员）时写入，且异常/恢复时必须清理旧提示
     assert "res.data?.reason" in source
-    # 服务端原因变化/恢复后要能清理旧提示
     assert "serverVoiceError" in source
+    assert "clearServerVoiceError()" in source
+    assert "clearUnavailableVoiceError()" in source
+    assert "showServerStatusReason" in source
+    # 状态探测并发序号与卸载守卫：防止旧请求覆盖新身份状态
+    assert "let statusRequestSeq = 0;" in source
+    assert "if (reqSeq !== statusRequestSeq || isDisposed) return;" in source
+    # 录音器异常中断与 finishRecording 停止异常兜底，防止 UI 卡死在录音态
+    assert "recorder.onerror = () => {" in source
+    assert "closeAudioContextSafely" in source
+    assert "isStoppingForTranscribe" in source
     # 防双击并发授权泄漏、卸载释放音轨、兜底 MediaRecorder 异常清理
     assert "isRequestingPermission" in source
     assert "isDisposed" in source
@@ -112,19 +121,50 @@ def test_voice_cancel_invalidates_stale_upload_and_cancels_on_session_switch():
     assert "if (!isCurrentVoiceSession(sessionToken)) return;" in recorder
     # 取消转写必须推进代次并中止请求
     assert "abortController?.abort();" in recorder
+    # 取消录音必须同步推进代次、try/catch 保护 stop() 并立即释放资源回归 idle
+    cancel_start = recorder.index("const cancelRecording = () => {")
+    cancel_end = recorder.index("onMounted(", cancel_start)
+    cancel_body = recorder[cancel_start:cancel_end]
+    assert cancel_body.count("voiceSessionToken += 1") >= 3
+    assert "recorder.stop();" in cancel_body
+    assert "cleanupMediaResources();" in cancel_body
     # finishRecording 不能把已经取消过的录制重新标记为可上传
     finish_start = recorder.index("const finishRecording = () => {")
     finish_end = recorder.index("const cancelRecording", finish_start)
     assert "discardOnStop = false" not in recorder[finish_start:finish_end]
 
+    # ChatInput 仅向管理员展示服务端语音配置诊断条，避免干扰普通聊天用户
+    assert 'showServerStatusReason: () => props.currentUser?.role === "admin"' in chat_input
+    # 换身份或登出时同步清理撤销快照、旧报错与语音状态，且录音态全局监听 Escape 取消
+    assert "resetVoiceState();" in chat_input
+    assert "handleGlobalVoiceEscape" in chat_input
+    # 清空输入框与进入锁定态必须无条件取消语音（覆盖等待麦克风授权阶段）
+    clear_start = chat_input.index("const clearComposerContent = () => {")
+    clear_end = chat_input.index("const undoClearComposer", clear_start)
+    clear_body = chat_input[clear_start:clear_end]
+    assert "cancelVoiceRecording();" in clear_body
+    assert "if (isVoiceRecording.value || isVoiceTranscribing.value) cancelVoiceRecording();" not in clear_body
+    lock_start = chat_input.rindex("watch(isInteractionLocked,")
+    lock_end = chat_input.index("// 暴露属性给父组件", lock_start)
+    lock_body = chat_input[lock_start:lock_end]
+    assert "cancelVoiceRecording();" in lock_body
+    assert "isVoiceRecording.value || isVoiceTranscribing.value" not in lock_body
+
     # ChatInput 必须向宿暴露取消方法，宿在切会话/换身份时调用
     assert "cancelVoiceRecording," in chat_input
     assert "chatInputRef.value?.cancelVoiceRecording?.()" in embed_chat
     assert "chatInputRef.value?.cancelVoiceRecording?.()" in agent_debug
-    # 宿主驱动切会话（INIT_CONFIG / 实例切换 / 历史点击）也要统一取消语音
-    assert "const cancelVoiceOnConversationSwitch = () => {" in embed_chat
+    # 宿主驱动切会话（INIT_CONFIG / 实例切换 / 历史点击）也要统一取消语音并作废清空撤销条
+    assert "const cancelVoiceOnConversationSwitch = (nextId: string, prevId: string) => {" in embed_chat
     assert "watch(conversationId, cancelVoiceOnConversationSwitch" in embed_chat
-    # 初始化回填/恢复会话不应被当成用户切会话而取消正在录制的语音
+    switch_start = embed_chat.index("const cancelVoiceOnConversationSwitch = (nextId: string, prevId: string) => {")
+    switch_end = embed_chat.index("watch(conversationId, cancelVoiceOnConversationSwitch", switch_start)
+    assert "chatInputRef.value?.discardClearUndo?.();" in embed_chat[switch_start:switch_end]
+    # 初始化仅跳过「从空会话首次确立 ID」；已有会话切到新会话或初始化失败/被抢断不能误判
     assert "let conversationInitInFlight = 0;" in embed_chat
-    assert "if (conversationInitInFlight > 0) return;" in embed_chat
-    assert "conversationInitCompleted = true" in embed_chat
+    assert "if (!prevId && nextId && conversationInitInFlight > 0) return;" in embed_chat
+    assert "let initialInitEstablished = false;" in embed_chat
+    assert "if (initialInitEstablished && conversationInitInFlight === 0)" in embed_chat
+    # AgentDebug 同样跳过首次空会话恢复，避免初始化完成前打断语音
+    assert "watch(conversationId, (nextId, prevId) => {" in agent_debug
+    assert "if (!prevId && nextId) return;" in agent_debug

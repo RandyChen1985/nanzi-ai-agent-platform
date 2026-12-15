@@ -55,6 +55,8 @@ function formatDuration(totalSeconds: number): string {
 export function useVoiceRecorder(options: {
   onTranscribed: (text: string) => void;
   onNotice?: (message: string, type?: "info" | "success" | "warning" | "error") => void;
+  /** 是否在语音不可用时向界面展示服务端配置诊断原因（默认仅管理员可见，避免打扰普通聊天用户） */
+  showServerStatusReason?: () => boolean;
 }) {
   const voiceEnabled = ref(false);
   const voiceModelName = ref<string | null>(null);
@@ -85,15 +87,31 @@ export function useVoiceRecorder(options: {
   let discardOnStop = false;
   let isDisposed = false;
   let isRequestingPermission = false;
+  let isStoppingForTranscribe = false;
   /**
    * 一次录音/转写会话的代次。取消转写或开始新录音都会推进它，
    * 旧请求随后返回时不得再改当前会话的录音状态或回填文本。
    */
   let voiceSessionToken = 0;
+  /** `/api/v1/audio/status` 探测请求序号：防止旧响应晚到覆盖新身份/新状态。 */
+  let statusRequestSeq = 0;
   let serverVoiceError = "";
+  let unavailableVoiceError = "";
 
   const clearError = () => {
     voiceError.value = "";
+  };
+
+  const closeAudioContextSafely = (ctx: AudioContext | null) => {
+    if (!ctx) return;
+    try {
+      const closing = ctx.close();
+      if (closing && typeof closing.catch === "function") {
+        void closing.catch(() => {});
+      }
+    } catch {
+      // 忽略关闭异常
+    }
   };
 
   const stopMediaStream = (stream: MediaStream | null) => {
@@ -117,11 +135,7 @@ export function useVoiceRecorder(options: {
       waveHandle = null;
     }
     if (audioContext) {
-      try {
-        void audioContext.close();
-      } catch {
-        // 忽略关闭异常
-      }
+      closeAudioContextSafely(audioContext);
       audioContext = null;
       analyserNode = null;
     }
@@ -130,39 +144,74 @@ export function useVoiceRecorder(options: {
       mediaStream = null;
     }
     mediaRecorder = null;
+    isStoppingForTranscribe = false;
     waveformLevels.value = Array(WAVEFORM_BAR_COUNT).fill(4);
   };
 
   const isCurrentVoiceSession = (sessionToken: number) =>
     sessionToken === voiceSessionToken && !isDisposed;
 
+  const clearServerVoiceError = () => {
+    if (serverVoiceError && voiceError.value === serverVoiceError) {
+      voiceError.value = "";
+    }
+    serverVoiceError = "";
+  };
+
+  const clearUnavailableVoiceError = () => {
+    if (unavailableVoiceError && voiceError.value === unavailableVoiceError) {
+      voiceError.value = "";
+    }
+    unavailableVoiceError = "";
+  };
+
+  const resetVoiceState = () => {
+    // 身份切换或登出时递增探测序号并复位状态，防止旧响应晚到或旧身份提示残留
+    statusRequestSeq += 1;
+    cancelRecording();
+    voiceEnabled.value = false;
+    voiceModelName.value = null;
+    clearServerVoiceError();
+    clearUnavailableVoiceError();
+    voiceError.value = "";
+  };
+
   const refreshVoiceStatus = async () => {
+    const reqSeq = ++statusRequestSeq;
     voiceUnavailableReason.value = detectVoiceUnavailableReason();
     try {
       const res = await axios.get("/api/v1/audio/status");
+      if (reqSeq !== statusRequestSeq || isDisposed) return;
       voiceEnabled.value = Boolean(res.data?.enabled);
       voiceModelName.value = res.data?.model_name ? String(res.data.model_name) : null;
       const serverReason = res.data?.reason ? String(res.data.reason) : "";
-      if (!voiceEnabled.value && serverReason) {
+      const canShowServerReason = options.showServerStatusReason
+        ? options.showServerStatusReason()
+        : true;
+      if (!voiceEnabled.value && serverReason && canShowServerReason) {
         // 服务端原因变化时覆盖旧原因；用户手动写了别的错误时不抢提示。
         if (!voiceError.value || voiceError.value === serverVoiceError) {
           voiceError.value = serverReason;
         }
         serverVoiceError = serverReason;
       } else {
-        if (serverVoiceError && voiceError.value === serverVoiceError) {
-          voiceError.value = "";
-        }
-        serverVoiceError = "";
+        clearServerVoiceError();
       }
     } catch {
+      if (reqSeq !== statusRequestSeq || isDisposed) return;
       voiceEnabled.value = false;
       voiceModelName.value = null;
+      clearServerVoiceError();
+    }
+    if (reqSeq !== statusRequestSeq || isDisposed) return;
+    if (!voiceEnabled.value || !voiceUnavailableReason.value || unavailableVoiceError !== voiceUnavailableHint.value) {
+      clearUnavailableVoiceError();
     }
     // 已经配好语音模型、但当前浏览器用不了时，进来就把原因说清楚：
     // 按钮是灰的却不解释，用户只会以为平台坏了。
     if (voiceEnabled.value && voiceUnavailableReason.value && !voiceError.value) {
-      voiceError.value = voiceUnavailableHint.value;
+      unavailableVoiceError = voiceUnavailableHint.value;
+      voiceError.value = unavailableVoiceError;
     }
   };
 
@@ -179,6 +228,7 @@ export function useVoiceRecorder(options: {
         source.connect(analyserNode);
       }
     } catch {
+      closeAudioContextSafely(audioContext);
       audioContext = null;
       analyserNode = null;
     }
@@ -355,6 +405,14 @@ export function useVoiceRecorder(options: {
       }
     };
 
+    recorder.onerror = () => {
+      if (!isCurrentVoiceSession(sessionToken)) return;
+      voiceSessionToken += 1;
+      cleanupMediaResources();
+      voiceStatus.value = "idle";
+      voiceError.value = "录音过程中断，请检查麦克风设备后重试。";
+    };
+
     recorder.onstop = () => {
       // 旧录制的 stop 事件可能晚于新会话到达：不得清理新录制的音轨或改新状态。
       if (!isCurrentVoiceSession(sessionToken)) return;
@@ -392,6 +450,13 @@ export function useVoiceRecorder(options: {
     startWaveformSampling(mediaStream);
 
     timerHandle = setInterval(() => {
+      if (!isCurrentVoiceSession(sessionToken)) {
+        if (timerHandle) {
+          clearInterval(timerHandle);
+          timerHandle = null;
+        }
+        return;
+      }
       recordingSeconds.value += 1;
       if (recordingSeconds.value >= MAX_VOICE_RECORDING_SECONDS) {
         if (timerHandle) {
@@ -407,9 +472,27 @@ export function useVoiceRecorder(options: {
   };
 
   const finishRecording = () => {
-    if (voiceStatus.value !== "recording" || !mediaRecorder) return;
-    if (mediaRecorder.state !== "inactive") {
+    if (voiceStatus.value !== "recording" || !mediaRecorder || isStoppingForTranscribe) return;
+    if (timerHandle) {
+      clearInterval(timerHandle);
+      timerHandle = null;
+    }
+    if (mediaRecorder.state === "inactive") {
+      // 录音器已意外进入 inactive（如设备拔出但未触发 onstop），直接释放资源防止 UI 卡死
+      voiceSessionToken += 1;
+      cleanupMediaResources();
+      voiceStatus.value = "idle";
+      voiceError.value = "录音已中断，请检查麦克风设备后重试。";
+      return;
+    }
+    isStoppingForTranscribe = true;
+    try {
       mediaRecorder.stop();
+    } catch {
+      voiceSessionToken += 1;
+      cleanupMediaResources();
+      voiceStatus.value = "idle";
+      voiceError.value = "无法结束当前录音，请检查麦克风设备后重试。";
     }
   };
 
@@ -421,13 +504,20 @@ export function useVoiceRecorder(options: {
       return;
     }
     if (voiceStatus.value === "recording") {
+      // 立即推进代次并释放资源/复位 idle：避免等待异步 onstop 期间计时器继续走、
+      // UI 卡在录音态，或 stop() 抛异常导致状态永久卡死。
+      voiceSessionToken += 1;
       discardOnStop = true;
-      if (mediaRecorder && mediaRecorder.state !== "inactive") {
-        mediaRecorder.stop();
-      } else {
-        cleanupMediaResources();
-        voiceStatus.value = "idle";
+      const recorder = mediaRecorder;
+      if (recorder && recorder.state !== "inactive") {
+        try {
+          recorder.stop();
+        } catch {
+          // 忽略取消停止异常（如设备被系统抢占导致 InvalidStateError）
+        }
       }
+      cleanupMediaResources();
+      voiceStatus.value = "idle";
       return;
     }
     if (voiceStatus.value === "transcribing") {
@@ -471,6 +561,7 @@ export function useVoiceRecorder(options: {
     waveformLevels,
     voiceError,
     clearError,
+    resetVoiceState,
     refreshVoiceStatus,
     startRecording,
     finishRecording,

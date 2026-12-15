@@ -31,8 +31,12 @@ export function detectVoiceUnavailableReason(): VoiceUnavailableReason {
   if (typeof window === "undefined" || typeof navigator === "undefined") {
     return "unsupported_browser";
   }
-  if (!window.isSecureContext && !isLoopbackHost(window.location?.hostname || "")) {
-    return "insecure_context";
+  if (!window.isSecureContext) {
+    // 非 HTTPS 宿主页嵌入 http://localhost iframe 时，浏览器同样会置 isSecureContext=false
+    // 并隐藏 mediaDevices；仅当 loopback 且 mediaDevices 实际可用时才放行，否则归因不安全上下文。
+    if (!isLoopbackHost(window.location?.hostname || "") || !navigator.mediaDevices?.getUserMedia) {
+      return "insecure_context";
+    }
   }
   if (!navigator.mediaDevices?.getUserMedia) {
     return "unsupported_browser";

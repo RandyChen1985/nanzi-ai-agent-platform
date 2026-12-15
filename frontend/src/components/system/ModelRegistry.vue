@@ -63,6 +63,8 @@ const testingModelId = ref<string | null>(null)
 const testingFormModel = ref(false)
 // 用户是否在本弹窗里手动改过「模型类型」：改过则不再被推断结果覆盖
 const typeTouched = ref(false)
+const initialModelType = ref('llm')
+const typeAutoFilled = ref(false)
 const showModelModal = ref(false)
 const isEditingModel = ref(false)
 const showDeleteConfirm = ref(false)
@@ -635,6 +637,11 @@ const selectDiscoveredModel = (option: AIModelOption) => {
     const guess = inferModelType(option.model_id)
     if (shouldAutoFillModelType(guess) && !typeTouched.value) {
         modelForm.value.type = guess.type
+        typeAutoFilled.value = true
+    } else if (!typeTouched.value && typeAutoFilled.value) {
+        // 先误选 STT/Embedding 被自动切类型后，改选普通模型时自动恢复弹窗初始类型
+        modelForm.value.type = initialModelType.value
+        typeAutoFilled.value = false
     }
     discoveredModelQuery.value = ''
     showModelPicker.value = false
@@ -836,6 +843,8 @@ const openModelModal = (model?: AIModel, isClone = false) => {
         })
     }
     lastProvider.value = String(modelForm.value.provider || 'openai')
+    initialModelType.value = String(modelForm.value.type || 'llm')
+    typeAutoFilled.value = false
     showModelModal.value = true
 }
 
@@ -904,7 +913,9 @@ const saveModel = async () => {
                 showToast(
                     !providerRequiresApiKey.value
                         ? modelTypeRuntimeUsesSystemDefaultKey.value
-                            ? '创建成功，但没有填写 API Key：该供应商通常可留空；若配置了系统默认密钥，调用会回退使用，否则会失败'
+                            ? modelType === 'embedding'
+                                ? '创建成功，但没有填写 API Key：该供应商通常可留空；若配置了全局 Embedding / LLM 密钥，调用会回退使用，否则会失败'
+                                : '创建成功，但没有填写 API Key：该供应商通常可留空；若配置了系统默认密钥，调用会回退使用，否则会失败'
                             : '创建成功，但没有填写 API Key：该供应商通常可留空，本地/无鉴权网关不受影响'
                         : modelTypeRuntimeUsesSystemDefaultKey.value
                             ? modelType === 'embedding'
@@ -1518,8 +1529,8 @@ onBeforeUnmount(() => {
                     <td class="px-4 py-3 text-xs text-gray-500 tabular-nums">
                         <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                             <span v-if="!isNonChatModelType(m.type)">温度 <b class="font-medium text-gray-700">{{ normalizeTemperature(m.temperature).toFixed(2) }}</b></span>
-                            <span v-if="!isNonChatModelType(m.type) && m.context_size">输入 <b class="font-medium text-gray-700">{{ formatTokenSize(m.context_size) }}</b></span>
-                            <span v-if="!isNonChatModelType(m.type) && m.max_output_tokens">输出 <b class="font-medium text-gray-700">{{ formatTokenSize(m.max_output_tokens) }}</b></span>
+                            <span v-if="m.type !== 'stt' && m.context_size">{{ m.type === 'embedding' ? '上下文' : '输入' }} <b class="font-medium text-gray-700">{{ formatTokenSize(m.context_size) }}</b></span>
+                            <span v-if="m.type !== 'stt' && m.max_output_tokens">输出 <b class="font-medium text-gray-700">{{ formatTokenSize(m.max_output_tokens) }}</b></span>
                             <span v-if="formatThinkingSummary(m)" class="font-medium text-gray-700">{{ formatThinkingSummary(m) }}</span>
                             <span v-if="m.type === 'stt'" class="text-gray-400">语音转文字</span>
                             <span v-if="m.type === 'embedding' && !m.context_size && !m.max_output_tokens" class="text-gray-400">默认规格</span>
@@ -1860,7 +1871,7 @@ onBeforeUnmount(() => {
                     <div>
                        <div class="flex items-center justify-between">
                            <label class="block text-sm font-medium text-gray-700">模型 ID (API)</label>
-                            <button type="button" class="discover-model-button" :class="{ 'discover-model-button-disabled': !canDiscoverModels }" :disabled="loadingDiscoveredModels || !canDiscoverModels" :title="canDiscoverModels ? (apiKeyMissing && providerRequiresApiKey ? '需要先填写 API Key：加载模型列表不会使用系统默认密钥' : (clonedFromModelName && providerRequiresApiKey ? '复制不会带出密钥，填入原模型的 API Key 后即可加载' : '加载当前供应商模型列表')) : (String(modelForm.provider) === 'azure' ? 'Azure OpenAI 请手工填写部署名称' : '请先填写 API Base URL')" @click.stop="discoverProviderModels">
+                            <button type="button" class="discover-model-button" :class="{ 'discover-model-button-disabled': !canDiscoverModels }" :disabled="loadingDiscoveredModels || !canDiscoverModels" :title="canDiscoverModels ? (apiKeyMissing && providerRequiresApiKey ? (clonedFromModelName ? '复制不会带出密钥，填入原模型的 API Key 后即可加载' : '需要先填写 API Key：加载模型列表不会使用系统默认密钥') : '加载当前供应商模型列表') : (String(modelForm.provider) === 'azure' ? 'Azure OpenAI 请手工填写部署名称' : '请先填写 API Base URL')" @click.stop="discoverProviderModels">
                                <svg v-if="loadingDiscoveredModels" class="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"/></svg>
                                <svg v-else class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16M4 12h16M4 17h16" /></svg>
                                {{ loadingDiscoveredModels ? '加载中' : '加载模型列表' }}

@@ -191,3 +191,32 @@ async def test_batch_delete_metrics_refreshes_dataset_menu_once(refresh_events):
     assert count == 2
     # 涉及多个数据集也只清一次全量缓存
     assert events == ["commit", "refresh_dataset_menu"]
+
+
+@pytest.mark.asyncio
+async def test_noop_metric_mutations_skip_dataset_menu_refresh(refresh_events):
+    """目标指标不存在（无实际数据变更）时，不应误触发全量目录与导航缓存失效。"""
+    events = refresh_events
+
+    # 1. update_metric 目标不存在
+    db_update = _events_db(events, None)
+    db_update.execute = AsyncMock(
+        side_effect=[_result(None), SimpleNamespace(), _result(None), _result(None)]
+    )
+    assert await MetadataService.update_metric(db_update, metric_id=999, data={"display_name": "X"}) is None
+    assert events == ["commit"]
+    events.clear()
+
+    # 2. delete_metric 目标不存在
+    db_delete = _events_db(events, None)
+    db_delete.execute = AsyncMock(side_effect=[_result(None), _result(None), SimpleNamespace()])
+    await MetadataService.delete_metric(db_delete, metric_id=999)
+    assert events == ["commit"]
+    events.clear()
+
+    # 3. batch_delete_metrics 命中 0 条
+    empty_result = SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+    db_batch = _events_db(events, None)
+    db_batch.execute = AsyncMock(side_effect=[empty_result, SimpleNamespace()])
+    assert await MetadataService.batch_delete_metrics(db_batch, metric_ids=[999]) == 0
+    assert events == ["commit"]

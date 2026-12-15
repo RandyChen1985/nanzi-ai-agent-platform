@@ -72,3 +72,11 @@ def test_selecting_discovered_model_fills_type_unless_user_touched_it():
     assert '@change="typeTouched = true"' in source
     # 每次打开弹窗重置，避免上一轮编辑影响下一次
     assert source.count("typeTouched.value = false") >= 1
+    # 先选 STT/Embedding 被自动切类型后，改选普通 LLM 时应自动恢复初始类型，不能单向粘滞
+    assert "const initialModelType = ref('llm')" in source
+    assert "const typeAutoFilled = ref(false)" in source
+    assert "else if (!typeTouched.value && typeAutoFilled.value)" in source
+    assert "modelForm.value.type = initialModelType.value" in source
+    # 桌面表格视图不能把已配 context_size 的 Embedding 模型参数列隐藏成空白
+    assert "m.type !== 'stt' && m.context_size" in source
+    assert "m.type === 'embedding' ? '上下文' : '输入'" in source

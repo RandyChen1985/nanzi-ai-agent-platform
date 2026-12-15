@@ -410,3 +410,37 @@ async def test_unbinding_strategy_is_not_blocked_by_the_guard():
     guard_pos = source.index("if strategy != \"none\":")
     assert strategy_pos < guard_pos
     assert "await _reject_context_header_binding(" in source[guard_pos:]
+
+
+async def test_replace_context_header_preserves_legacy_sibling_header_without_500():
+    """同服务其它 Header 含历史半截占位符时，replace_context_header=True 重加密不应因 check_context=True 报 500。"""
+    import json
+    from app.services.mcp.mcp_auth_policy import mcp_configured_headers
+
+    server = type(
+        "ServerStub",
+        (),
+        {
+            "id": "srv-legacy",
+            "scope": "global",
+            "owner_user_id": None,
+            "auth_headers": json.dumps(
+                {"X-Tenant": "{user.dept_code}", "X-Legacy": "foo-{user."}
+            ),
+        },
+    )()
+    db = _FakeDb(server)
+
+    await _reject_context_header_binding(
+        db,
+        consumer_type="mcp_server",
+        consumer_id="srv-legacy",
+        slot="header:X-Tenant",
+        allow_replace=True,
+        user_info={"user_id": 1, "role": "admin"},
+        effective_global=True,
+    )
+
+    stored = mcp_configured_headers(server)
+    assert stored["X-Tenant"] == ""
+    assert stored["X-Legacy"] == "foo-{user."

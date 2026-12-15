@@ -99,11 +99,11 @@ def normalize_audio_transcriptions_endpoint(configured_url: str | None) -> str:
     raw_url = (configured_url or "").strip().rstrip("/")
     if not raw_url:
         return ""
-    if raw_url.endswith("/audio/transcriptions"):
-        return raw_url
 
     parsed = urlsplit(raw_url)
     path = parsed.path.rstrip("/")
+    if path.endswith("/audio/transcriptions"):
+        return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, ""))
     if re.search(r"/v\d+(?:[a-zA-Z0-9_\.-]+)?$", path, re.IGNORECASE):
         new_path = f"{path}/audio/transcriptions"
     else:

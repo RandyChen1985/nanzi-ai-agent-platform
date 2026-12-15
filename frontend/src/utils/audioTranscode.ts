@@ -92,6 +92,57 @@ export function encodeWavFromFloat32(
   return new Uint8Array(buffer)
 }
 
+async function decodeAudioBufferCompat(ctx: AudioContext, raw: ArrayBuffer): Promise<AudioBuffer> {
+  return await new Promise<AudioBuffer>((resolve, reject) => {
+    let settled = false
+    const onResolve = (buf: AudioBuffer) => {
+      if (settled) return
+      settled = true
+      resolve(buf)
+    }
+    const onReject = (err: unknown) => {
+      if (settled) return
+      settled = true
+      reject(err instanceof Error ? err : new Error(String(err || '音频解码失败')))
+    }
+    try {
+      const maybePromise = ctx.decodeAudioData(raw, onResolve, onReject)
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.then(onResolve, onReject)
+      }
+    } catch (err) {
+      onReject(err)
+    }
+  })
+}
+
+async function renderOfflineAudioCompat(offline: OfflineAudioContext): Promise<AudioBuffer> {
+  return await new Promise<AudioBuffer>((resolve, reject) => {
+    let settled = false
+    const onResolve = (buf: AudioBuffer) => {
+      if (settled) return
+      settled = true
+      resolve(buf)
+    }
+    const onReject = (err: unknown) => {
+      if (settled) return
+      settled = true
+      reject(err instanceof Error ? err : new Error(String(err || '音频重采样失败')))
+    }
+    offline.oncomplete = (event: OfflineAudioCompletionEvent) => {
+      onResolve(event.renderedBuffer)
+    }
+    try {
+      const maybePromise = offline.startRendering()
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.then(onResolve, onReject)
+      }
+    } catch (err) {
+      onReject(err)
+    }
+  })
+}
+
 /**
  * 把一段音频解码后重采样为 16kHz 单声道 WAV。
  *
@@ -103,19 +154,34 @@ export async function transcodeToWav(blob: Blob): Promise<Blob> {
   if (!Ctx || !Offline) {
     throw new Error('当前浏览器不支持音频转码（AudioContext 不可用）')
   }
+  if (!blob || blob.size === 0) {
+    throw new Error('原始音频为空，无法转码')
+  }
 
   const raw = await blob.arrayBuffer()
   const ctx = new Ctx()
   let decoded: AudioBuffer
   try {
     // decodeAudioData 会 detach 传入的 ArrayBuffer，所以每次都要新的一份
-    decoded = await ctx.decodeAudioData(raw)
+    decoded = await decodeAudioBufferCompat(ctx, raw)
   } finally {
     try {
-      void ctx.close()
+      const closing = ctx.close()
+      if (closing && typeof closing.catch === 'function') {
+        void closing.catch(() => {})
+      }
     } catch {
       // 关闭失败不影响转码结果
     }
+  }
+
+  if (
+    !decoded
+    || decoded.length <= 0
+    || !Number.isFinite(decoded.duration)
+    || decoded.duration <= 0
+  ) {
+    throw new Error('解码后的音频为空，无法转码')
   }
 
   const sampleRate = TRANSCODE_TARGET_SAMPLE_RATE
@@ -127,7 +193,7 @@ export async function transcodeToWav(blob: Blob): Promise<Blob> {
   source.connect(offline.destination)
   source.start(0)
 
-  const rendered = await offline.startRendering()
+  const rendered = await renderOfflineAudioCompat(offline)
   const pcm = rendered.getChannelData(0)
   return new Blob([encodeWavFromFloat32(pcm, sampleRate)], { type: 'audio/wav' })
 }

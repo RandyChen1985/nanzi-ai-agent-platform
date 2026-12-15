@@ -285,6 +285,11 @@ const mobileTopEdgeAnchorStyle = computed(() => ({
       ? "#ffffff"
       : "var(--chat-iframe-top-bg, #ffffff)",
 }));
+watch(isChatRoute, (inChat) => {
+  if (!inChat && typeof document !== "undefined") {
+    document.documentElement.style.removeProperty("--chat-iframe-top-bg");
+  }
+});
 const displayVersion = computed(() => {
   const raw = (import.meta.env.VITE_APP_VERSION || "").trim();
   if (!raw || raw.toLowerCase() === "dev build" || raw.toLowerCase() === "dev" || raw.toLowerCase() === "development") {

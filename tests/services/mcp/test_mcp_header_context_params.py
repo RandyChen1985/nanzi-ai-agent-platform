@@ -782,3 +782,39 @@ def test_control_characters_in_attribute_value_skip_the_header():
 
     assert headers == {"X-Tenant": "D001"}
     assert skipped == ["X-Real-Name"]
+
+
+def test_bearer_scheme_prefix_does_not_inflate_short_secret_or_leak_tail():
+    """`Bearer sk-{user.id}` 不得因 Bearer 凑够 8 位误登记；`Bearer sk-12345678-{user.email}` 静态段应全掩码不露尾 4 位。"""
+    from app.services.mcp.mcp_auth_policy import resolve_mcp_auth_headers
+    from app.services.secrets.redact import redact_text
+
+    reset_injected()
+    try:
+        server = _server(
+            auth_headers=json.dumps(
+                {
+                    "Authorization": "Bearer sk-{user.id}",
+                    "X-Api-Key": "Bearer sk-1234-{user.email}",
+                    "X-Auth-Token": "Bearer sk-12345678-{user.email}",
+                }
+            )
+        )
+        headers = resolve_mcp_auth_headers(server)
+        pool_before_expand = injected_values()
+        # "Bearer sk" 与 "Bearer sk-1234" 不能因方案词凑长度进静态段池
+        assert "Bearer sk" not in pool_before_expand
+        assert "Bearer sk-1234" not in pool_before_expand
+        # 裸主体 >= 8 位的静态段已进池，且必须全掩码（不露 5678）
+        masked_long_seg = redact_text("echo Bearer sk-12345678")
+        assert "5678" not in masked_long_seg
+        assert masked_long_seg == "echo ***"
+
+        apply_header_context_params(headers, user_info=_user_info())
+        # 完整展开值均以全掩码脱敏，不露后 4 位
+        assert redact_text("err Bearer sk-1234-zhangsan@nanzi.com") == "err ***"
+        assert redact_text("err Bearer sk-7") == "err ***"
+        # 正常文本中的 "Bearer sk" 不被误伤
+        assert redact_text("prefix Bearer sk ok") == "prefix Bearer sk ok"
+    finally:
+        reset_injected()

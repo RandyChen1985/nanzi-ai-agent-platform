@@ -62,19 +62,23 @@ async def get_audio_stt_status(
     user_info: Dict[str, Any] = Depends(require_api_key),
 ):
     """返回当前平台是否已启用默认语音转文字模型（供聊天输入框控制麦克风显隐）。"""
+    is_admin = str(user_info.get("role") or "").strip().lower() == "admin"
     resolved = await resolve_default_stt_model(session=db)
     if resolved is None:
-        configured_name = str(await ConfigService.get(STT_CONFIG_KEY, "") or "").strip()
-        if configured_name:
-            return {
-                "enabled": False,
-                "model_name": None,
-                "reason": "默认语音模型未找到或已停用，请检查模型管理配置",
-            }
+        if is_admin:
+            configured_name = str(await ConfigService.get(STT_CONFIG_KEY, "") or "").strip()
+            if configured_name:
+                return {
+                    "enabled": False,
+                    "model_name": None,
+                    "reason": "默认语音模型未找到或已停用，请检查模型管理配置",
+                }
         return {"enabled": False, "model_name": None}
     issue = stt_model_config_issue(resolved)
     if issue:
-        return {"enabled": False, "model_name": resolved.name, "reason": issue}
+        if is_admin:
+            return {"enabled": False, "model_name": resolved.name, "reason": issue}
+        return {"enabled": False, "model_name": None}
     return {"enabled": True, "model_name": resolved.name}
 
 
@@ -83,7 +87,6 @@ async def transcribe_audio(
     file: UploadFile = File(...),
     language: Optional[str] = Form(default=None),
     prompt: Optional[str] = Form(default=None),
-    db: AsyncSession = Depends(get_db_session),
     user_info: Dict[str, Any] = Depends(require_api_key),
 ):
     """使用系统默认语音模型将上传音频转写为文字。"""
@@ -101,13 +104,29 @@ async def transcribe_audio(
             detail="语音转文字请求过于频繁，请稍后再试",
         )
 
-    filename = (file.filename or "recording.webm").strip() or "recording.webm"
-    content_type = (file.content_type or "audio/webm").strip() or "audio/webm"
-    if not _is_supported_audio_upload(filename, content_type):
+    raw_filename = (file.filename or "").strip()
+    raw_content_type = (file.content_type or "").strip()
+    if not _is_supported_audio_upload(raw_filename, raw_content_type):
+        display_name = raw_filename or "未命名文件"
         raise HTTPException(
             status_code=400,
-            detail=f"不支持的音频格式（{filename}），请使用 webm / wav / mp3 / m4a / ogg 等常见音频格式",
+            detail=f"不支持的音频格式（{display_name}），请使用 webm / wav / mp3 / m4a / ogg 等常见音频格式",
         )
+    filename = raw_filename or "recording.webm"
+    content_type = raw_content_type or "audio/webm"
+
+    # 先做零成本的文件格式校验（明显的非法上传不应被配置错误掩盖），
+    # 再校验模型配置，避免平台未启用语音或配置不可用时先把最大 25MB 音频读入内存；
+    # 同时不注入 request-scope db，避免长达 60s 的上游 HTTP 请求期间持续占用数据库连接与事务。
+    resolved = await resolve_default_stt_model()
+    if resolved is None:
+        raise HTTPException(
+            status_code=400,
+            detail="系统尚未配置或未启用默认语音模型，请联系管理员在系统设置中配置",
+        )
+    issue = stt_model_config_issue(resolved)
+    if issue:
+        raise HTTPException(status_code=502, detail=issue)
 
     # 限制读取上限（多读 1 字节用于精准判定超限）
     audio_bytes = await file.read(MAX_STT_AUDIO_BYTES + 1)
@@ -118,17 +137,6 @@ async def transcribe_audio(
             status_code=413,
             detail="音频文件超过 25MB 上限，请缩短录制时长",
         )
-
-    # 先校验客户端输入，再校验模型配置：明显的非法上传不应被配置错误掩盖。
-    resolved = await resolve_default_stt_model(session=db)
-    if resolved is None:
-        raise HTTPException(
-            status_code=400,
-            detail="系统尚未配置或未启用默认语音模型，请联系管理员在系统设置中配置",
-        )
-    issue = stt_model_config_issue(resolved)
-    if issue:
-        raise HTTPException(status_code=502, detail=issue)
 
     try:
         result = await transcribe_audio_bytes(

@@ -2519,7 +2519,8 @@ async def _reject_context_header_binding(
     for key in list(headers):
         if str(key).strip().casefold() == header_name.casefold():
             headers[key] = ""
-    server.auth_headers = encrypt_mcp_auth_headers(headers)
+    # 同服务其它存量 Header 可能含历史遗留写法，此处仅清空目标头值并原样搬运其余项
+    server.auth_headers = encrypt_mcp_auth_headers(headers, check_context=False)
     # 刻意不在这里 commit：调用方（create_binding）末尾统一提交，
     # 「清表达式 + 建绑定」必须在同一个事务里，否则中间失败会留下半套状态。
 

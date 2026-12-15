@@ -80,6 +80,10 @@ check('MediaRecorder 文案点名 MediaRecorder', describeVoiceUnavailable('no_m
 setEnv({ secure: false, hostname: '10.0.0.8', mediaDevices: false });
 eq('HTTP 优先归因为不安全上下文', detectVoiceUnavailableReason(), 'insecure_context');
 
+// 非 HTTPS 宿主页嵌入 http://localhost iframe：浏览器置 isSecureContext=false 且隐藏 mediaDevices
+setEnv({ secure: false, hostname: 'localhost', mediaDevices: false });
+eq('非安全宿主嵌入 localhost iframe 归因为不安全上下文', detectVoiceUnavailableReason(), 'insecure_context');
+
 // 5. 空原因不产生误导性文案
 eq('可用时文案为空', describeVoiceUnavailable(''), '');
 

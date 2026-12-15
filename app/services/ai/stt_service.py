@@ -197,12 +197,17 @@ def build_stt_request_url(
             deployment_url, api_version = azure_openai_request_config(
                 api_base_url, model_id
             )
+            parsed = urlsplit(deployment_url)
         except ValueError as exc:
             # 该函数文档里就写明「Azure 需要填写资源 Endpoint」；这里换成服务端口径，
             # 否则会以 400「请填写…」回给正在聊天框里说话的用户。
             raise STTMisconfiguredError(
                 f"语音模型的 Azure Endpoint 未配置或不可用，请联系管理员在模型管理中补齐：{exc}"
             ) from exc
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise STTMisconfiguredError(
+                "语音模型的 Azure Endpoint 不是有效的 HTTP/HTTPS 地址，请联系管理员修正"
+            )
         return f"{deployment_url.rstrip('/')}/audio/transcriptions", {
             "api-key": "__azure__",
             "x-api-version": api_version,
@@ -375,6 +380,23 @@ async def transcribe_audio_bytes(
             f"无法连接语音识别服务：{_sanitize_error_detail(str(exc), api_key)}",
             public_message="无法连接语音识别服务，请联系管理员检查模型地址或网络",
         ) from exc
+
+    if 300 <= response.status_code < 400:
+        location = _sanitize_error_detail(
+            (response.headers.get("location") or "").strip(),
+            api_key,
+        )
+        hint = f" -> {location[:120]}" if location else ""
+        raise STTUpstreamError(
+            f"语音识别上游返回重定向（HTTP {response.status_code}{hint}），"
+            "请检查 API Base URL 是否为最终 HTTPS 地址",
+            public_message="语音识别服务地址配置异常，请联系管理员检查语音模型配置",
+        )
+    if response.status_code < 200:
+        raise STTUpstreamError(
+            f"语音识别上游返回异常状态码（HTTP {response.status_code}）",
+            public_message="语音识别服务暂时不可用，请稍后重试或联系管理员",
+        )
 
     if response.status_code >= 400:
         detail = _sanitize_error_detail(_extract_error_detail(response), api_key)
