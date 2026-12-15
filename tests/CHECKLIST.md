@@ -1,6 +1,7 @@
 # 自动化测试与交付变更清单 (Automation Test & Delivery Checklist)
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
+| E10 人员同步脚本（Init Users From E10） | 单文件 `scripts/init_users_from_e10.py`（纯函数在前、app 懒加载）：分页 `queryEmployee`+`needAccountInfo` 拉登录名，幂等建号/更新，部门挂 `e10_<id>`；契约 `tests/scripts/test_init_users_from_e10.py` | **验证**：`.venv/Scripts/python.exe -m pytest --confcutdir=tests/scripts tests/scripts/test_init_users_from_e10.py -q` → **6 passed**。**未跑全量**。 | ✅ 已改 | 2026-12-14 |
 | 插件能力表前三列可读（Plugin Cap Table Contrast） | `PluginManagement.vue`：能力/开放权限表 `table-fixed` 固定「模块/名称/方法」列宽、`whitespace-nowrap`；路径 `break-all`；补 `dark:` 文字对比度 | **验证**：`pytest --confcutdir=tests/frontend tests/frontend/test_plugin_management_contract.py -q`。**未跑全量**。 | ✅ 已改 | 2026-12-13 |
 | stage 联调免许可证（Docker Stage Dev License Bypass） | `.env.stage`：`API_SERVICE_ENV=development`，`MOZI_LICENSE` 留空，可过厂商许可页；正式预发再改 production + 真证 | **验证**：目视配置。**未跑全量**。 | ✅ 已改 | 2026-12-13 |
 | stage API 局域网绑定（Docker Stage LAN Bind） | `.env.stage`：`API_HOST_BIND=0.0.0.0`、`APP_PUBLIC_URL` 留空（不锁 IP）；compose 用 `${API_HOST_BIND}`；MySQL/Redis 仍仅本机 | **验证**：`.venv/Scripts/python.exe -m pytest tests/test_docker_infra_defaults_contract.py -q` → **22 passed**。**未跑全量**。 | ✅ 已改 | 2026-12-13 |
