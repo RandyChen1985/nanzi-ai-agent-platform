@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, computed } from 'vue'
+import { ref, onMounted, onBeforeUnmount, computed, nextTick } from 'vue'
 import { modelApi, type AIModel, type AIModelCreate, type AIModelOption, type AIModelReference, type AIModelUpdate, type ModelDiagnosticStep, type ReasoningEffort } from '../../api/model'
 import axios from '@/utils/axios'
 import { useToast } from '../../composables/useToast'
@@ -80,6 +80,9 @@ const loadingModelUsage = ref(false)
 const modelUsageError = ref('')
 const showProviderMenu = ref(false)
 const showModelPicker = ref(false)
+/** 候选模型面板是否向上展开：避免在抽屉底部被裁切。 */
+const modelPickerOpenUp = ref(false)
+const modelPickerAnchorRef = ref<HTMLElement | null>(null)
 const showAdvancedModelOptions = ref(false)
 const showTemperatureGuide = ref(false)
 const showApiKey = ref(false)
@@ -99,6 +102,15 @@ const apiKeyNeedsAttention = ref(false)
 // 模型配置排障：后端回传的分步耗时 + 诊断原文都留在弹窗里，方便安装方复制给运维。
 const modalError = ref('')
 const diagnosticSteps = ref<ModelDiagnosticStep[]>([])
+// 方案 B：诊断日志改为抽屉顶部悬浮通知（不占据滚动区文档流，避免整体下推）。
+// 成功 4 秒后自动收起并留「最近结果」胶囊回看；失败常驻，需手动关闭。
+const diagnosticToastVisible = ref(false)
+const diagnosticToastExpanded = ref(false)
+const diagnosticToastAutoDismiss = ref(false)
+const diagnosticToastTitle = ref('')
+const diagnosticToastSummary = ref('')
+const recentDiagnostic = ref<{ ok: boolean; title: string; summary: string } | null>(null)
+let diagnosticToastTimer: ReturnType<typeof setTimeout> | null = null
 
 const providerErrorMessage = (e: any): string => {
     const detail = e?.response?.data?.detail || e?.response?.data?.message || e?.message
@@ -111,14 +123,90 @@ const providerErrorSteps = (e: any): ModelDiagnosticStep[] => {
     return Array.isArray(steps) ? steps as ModelDiagnosticStep[] : []
 }
 
+const diagnosticTotalMs = (steps: ModelDiagnosticStep[]): number =>
+    steps.reduce((sum, step) => sum + (Number(step.elapsed_ms) || 0), 0)
+
+const recentDiagnosticTitle = computed(() => {
+    const recent = recentDiagnostic.value
+    if (!recent) return ''
+    return `最近结果：${recent.title}${recent.summary ? ` · ${recent.summary}` : ''}`
+})
+
+const stopDiagnosticToastTimer = () => {
+    if (diagnosticToastTimer) {
+        clearTimeout(diagnosticToastTimer)
+        diagnosticToastTimer = null
+    }
+}
+
+const openDiagnosticToast = (options: {
+    title: string
+    ok: boolean
+    autoDismiss: boolean
+    summary?: string
+    expanded?: boolean
+}) => {
+    stopDiagnosticToastTimer()
+    diagnosticToastTitle.value = options.title
+    diagnosticToastSummary.value = options.summary || ''
+    diagnosticToastExpanded.value = options.expanded ?? !options.ok
+    diagnosticToastVisible.value = true
+    diagnosticToastAutoDismiss.value = options.autoDismiss && options.ok
+    recentDiagnostic.value = {
+        ok: options.ok,
+        title: options.title,
+        summary: options.summary || '',
+    }
+    if (diagnosticToastAutoDismiss.value) {
+        diagnosticToastTimer = setTimeout(() => {
+            diagnosticToastVisible.value = false
+            diagnosticToastAutoDismiss.value = false
+            diagnosticToastTimer = null
+        }, 4000)
+    }
+}
+
+const hideDiagnosticToast = () => {
+    stopDiagnosticToastTimer()
+    diagnosticToastVisible.value = false
+    diagnosticToastAutoDismiss.value = false
+}
+
+const reopenRecentDiagnostic = () => {
+    const recent = recentDiagnostic.value
+    if (!recent) return
+    stopDiagnosticToastTimer()
+    diagnosticToastTitle.value = recent.title
+    diagnosticToastSummary.value = recent.summary
+    diagnosticToastExpanded.value = true
+    diagnosticToastVisible.value = true
+    diagnosticToastAutoDismiss.value = false
+}
+
+const toggleDiagnosticToast = () => {
+    diagnosticToastExpanded.value = !diagnosticToastExpanded.value
+    // 用户主动展开看步骤时停止自动收起，避免还没读完就消失。
+    if (diagnosticToastExpanded.value) {
+        stopDiagnosticToastTimer()
+        diagnosticToastAutoDismiss.value = false
+    }
+}
+
 const showModalError = (title: string, detail: string, steps: ModelDiagnosticStep[] = []) => {
     modalError.value = detail
     diagnosticSteps.value = steps
-    showToast({ type: 'error', title, description: detail, duration: 8000 })
+    openDiagnosticToast({
+        title,
+        ok: false,
+        autoDismiss: false,
+        summary: detail,
+        expanded: true,
+    })
 }
 
 const showDiagnosticSteps = (steps?: ModelDiagnosticStep[] | null) => {
     diagnosticSteps.value = Array.isArray(steps) ? steps : []
+    modalError.value = ''
 }
 
 const diagnosticsText = (): string => {
@@ -138,6 +226,13 @@ const diagnosticsText = (): string => {
 const clearDiagnostics = () => {
     modalError.value = ''
     diagnosticSteps.value = []
+    stopDiagnosticToastTimer()
+    diagnosticToastVisible.value = false
+    diagnosticToastExpanded.value = false
+    diagnosticToastAutoDismiss.value = false
+    diagnosticToastTitle.value = ''
+    diagnosticToastSummary.value = ''
+    recentDiagnostic.value = null
 }
 
 const copyModalError = async () => {
@@ -452,6 +547,28 @@ const modelTypeTestUsesSystemDefaultKey = computed(() => {
     return type !== 'embedding' && type !== 'stt'
 })
 
+// 语音模型：不暴露协议选择，按供应商静默自动适配（与后端 stt_service.resolve_stt_protocol 同口径）。
+// - dashscope（百炼 Qwen3-ASR）/ volcengine（方舟音频理解）→ Chat Completions + input_audio
+// - Kimi 明确不支持 ASR/TTS，提示并拦截测试/保存
+// - 其余供应商 → OpenAI 标准 /audio/transcriptions
+const STT_CHAT_COMPLETION_PROVIDERS = new Set(['dashscope', 'volcengine', 'volces'])
+const STT_UNSUPPORTED_PROVIDERS = new Set(['kimi'])
+const sttAutoProtocol = computed<'transcriptions' | 'chat_input_audio' | 'unsupported'>(() => {
+    const provider = String(modelForm.value.provider || '').trim().toLowerCase()
+    if (STT_UNSUPPORTED_PROVIDERS.has(provider)) return 'unsupported'
+    if (STT_CHAT_COMPLETION_PROVIDERS.has(provider)) return 'chat_input_audio'
+    return 'transcriptions'
+})
+const sttProviderUnsupported = computed(() => sttAutoProtocol.value === 'unsupported')
+
+/** 列表/卡片里展示的识别协议名（供老模型回显，不需要用户选择）。 */
+const sttProtocolLabelFor = (provider?: string): string => {
+    const key = String(provider || '').trim().toLowerCase()
+    if (STT_UNSUPPORTED_PROVIDERS.has(key)) return '不支持语音'
+    if (STT_CHAT_COMPLETION_PROVIDERS.has(key)) return 'Chat Completions'
+    return '/audio/transcriptions'
+}
+
 const missingApiKeyHint = computed(() => {
     if (!providerRequiresApiKey.value) {
         if (modelTypeRuntimeUsesSystemDefaultKey.value) {
@@ -616,7 +733,15 @@ const discoverProviderModels = async () => {
         discoveredModels.value = response.data.models || []
         discoveredModelQuery.value = ''
         showDiagnosticSteps(response.data.steps)
+        openDiagnosticToast({
+            title: '加载模型列表成功',
+            ok: true,
+            autoDismiss: true,
+            summary: `${discoveredModels.value.length} 个模型 · ${diagnosticTotalMs(diagnosticSteps.value)}ms`,
+        })
         showModelPicker.value = true
+        await nextTick()
+        updateModelPickerPlacement()
         if (!discoveredModels.value.length) {
             showToast('供应商没有返回可用模型', 'warning')
         }
@@ -675,6 +800,38 @@ const discoveredModelOptions = computed(() =>
     }),
 )
 
+const MODEL_PICKER_ESTIMATED_HEIGHT = 240
+const MODEL_PICKER_GAP = 8
+
+/** 找到锚点所在的滚动容器（模型抽屉的 overflow-y-auto 内容区）。 */
+const findScrollContainer = (el: HTMLElement | null): HTMLElement | null => {
+    let node = el?.parentElement || null
+    while (node) {
+        const overflowY = window.getComputedStyle(node).overflowY
+        if (overflowY === 'auto' || overflowY === 'scroll') return node
+        node = node.parentElement
+    }
+    return null
+}
+
+/**
+ * 依据可用空间决定候选模型面板的展开方向：
+ * 默认向下；下方放不下且上方空间更大时改为向上，避免被抽屉底部裁掉。
+ */
+const updateModelPickerPlacement = () => {
+    const anchor = modelPickerAnchorRef.value
+    if (!anchor) return
+    const rect = anchor.getBoundingClientRect()
+    const container = findScrollContainer(anchor)
+    const bounds = container
+        ? container.getBoundingClientRect()
+        : { top: 0, bottom: window.innerHeight }
+    const spaceBelow = bounds.bottom - rect.bottom - MODEL_PICKER_GAP
+    const spaceAbove = rect.top - bounds.top - MODEL_PICKER_GAP
+    modelPickerOpenUp.value =
+        spaceBelow < MODEL_PICKER_ESTIMATED_HEIGHT && spaceAbove > spaceBelow
+}
+
 const testModel = async (model: AIModel) => {
     testingModelId.value = model.id
     const startedAt = performance.now()
@@ -720,6 +877,13 @@ const openModelDiagnostic = (model: AIModel) => {
     if (ping && !ping.ok) {
         modalError.value = ping.message || '连接测试失败'
         diagnosticSteps.value = ping.steps || []
+        openDiagnosticToast({
+            title: `${model.name}：连接测试失败`,
+            ok: false,
+            autoDismiss: false,
+            summary: modalError.value,
+            expanded: true,
+        })
     }
 }
 
@@ -769,13 +933,19 @@ const testCurrentModel = async () => {
             model_config_id: editingId,
         })
         const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt))
-        showDiagnosticSteps(response.data.steps)
         if (response.data.status === 'success') {
+            showDiagnosticSteps(response.data.steps)
+            const responseNote = response.data.response ? ` · ${response.data.response}` : ''
+            openDiagnosticToast({
+                title: '测试连接成功',
+                ok: true,
+                autoDismiss: true,
+                summary: `${diagnosticTotalMs(diagnosticSteps.value)}ms${responseNote}`,
+            })
             testedInCurrentEdit.value = true
             if (editingId) {
                 modelPingStatus.value = { ...modelPingStatus.value, [editingId]: { ok: true, ms: elapsedMs } }
             }
-            showToast(`连接成功${response.data.response ? `：${response.data.response}` : ''}`, 'success')
         } else {
             testedInCurrentEdit.value = true
             const msg = String(response.data.message || '未知原因')
@@ -1007,11 +1177,16 @@ onMounted(() => {
   fetchGlobalTemperature()
   document.addEventListener('click', closeFloatingMenus)
   window.addEventListener('keydown', handleRegistryKeydown)
+  window.addEventListener('resize', updateModelPickerPlacement)
+  window.addEventListener('scroll', updateModelPickerPlacement, true)
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', closeFloatingMenus)
   window.removeEventListener('keydown', handleRegistryKeydown)
+  window.removeEventListener('resize', updateModelPickerPlacement)
+  window.removeEventListener('scroll', updateModelPickerPlacement, true)
+  stopDiagnosticToastTimer()
 })
 </script>
 
@@ -1264,7 +1439,7 @@ onBeforeUnmount(() => {
                         <div class="min-w-0">
                             <span class="block text-[10px] text-gray-400">{{ m.type === 'stt' ? '识别协议' : (m.type === 'embedding' ? '上下文长度' : '上下文 / 输出') }}</span>
                             <span class="mt-0.5 block truncate font-medium tabular-nums text-gray-700">
-                                <template v-if="m.type === 'stt'">/audio/transcriptions</template>
+                                <template v-if="m.type === 'stt'">{{ sttProtocolLabelFor(m.provider) }}</template>
                                 <template v-else-if="m.type === 'embedding'">{{ m.context_size ? formatTokenSize(m.context_size) : '—' }}</template>
                                 <template v-else>{{ m.context_size ? formatTokenSize(m.context_size) : '默认' }} / {{ m.max_output_tokens ? formatTokenSize(m.max_output_tokens) : '默认' }}</template>
                             </span>
@@ -1410,7 +1585,7 @@ onBeforeUnmount(() => {
                             <div class="min-w-0">
                                 <span class="block text-[11px] text-gray-400">{{ m.type === 'stt' ? '识别协议' : (m.type === 'embedding' ? '上下文长度' : '上下文 / 输出') }}</span>
                                 <span class="mt-0.5 block truncate font-medium tabular-nums text-gray-700">
-                                    <template v-if="m.type === 'stt'">/audio/transcriptions</template>
+                                    <template v-if="m.type === 'stt'">{{ sttProtocolLabelFor(m.provider) }}</template>
                                     <template v-else-if="m.type === 'embedding'">{{ m.context_size ? formatTokenSize(m.context_size) : '—' }}</template>
                                     <template v-else>{{ m.context_size ? formatTokenSize(m.context_size) : '默认' }} / {{ m.max_output_tokens ? formatTokenSize(m.max_output_tokens) : '默认' }}</template>
                                 </span>
@@ -1732,7 +1907,7 @@ onBeforeUnmount(() => {
             @click.self="showModelModal = false"
         >
             <aside
-                class="flex h-full w-full max-w-2xl flex-col bg-slate-50 text-left shadow-2xl"
+                class="relative flex h-full w-full max-w-2xl flex-col bg-slate-50 text-left shadow-2xl"
                 role="dialog"
                 aria-modal="true"
                 :aria-label="isEditingModel ? '编辑模型' : '添加新模型'"
@@ -1756,27 +1931,6 @@ onBeforeUnmount(() => {
                 </header>
 
                 <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 custom-scrollbar">
-                <div v-if="diagnosticSteps.length || modalError" class="rounded-xl border p-3.5" :class="modalError ? 'border-red-200 bg-red-50' : 'border-emerald-200 bg-emerald-50/60'">
-                    <div class="flex items-start justify-between gap-3">
-                        <p class="text-xs font-semibold" :class="modalError ? 'text-red-700' : 'text-emerald-800'">
-                            {{ modalError ? '操作失败，过程如下（可复制给运维排查）' : '测试过程（可复制）' }}
-                        </p>
-                        <div class="flex shrink-0 items-center gap-2">
-                            <button type="button" class="text-xs font-medium hover:underline cursor-pointer" :class="modalError ? 'text-red-700' : 'text-emerald-700'" @click="copyModalError">复制</button>
-                            <button type="button" class="text-base leading-none hover:text-red-600 cursor-pointer" :class="modalError ? 'text-red-400' : 'text-gray-400'" aria-label="关闭过程详情" @click="clearDiagnostics">×</button>
-                        </div>
-                    </div>
-                    <ol v-if="diagnosticSteps.length" class="mt-2 space-y-1">
-                        <li v-for="(step, index) in diagnosticSteps" :key="`${index}-${step.name}`" class="flex items-start gap-2 text-[11px] leading-relaxed">
-                            <span class="w-3 shrink-0 font-mono" :class="step.status === 'ok' ? 'text-emerald-600' : 'text-red-600'">{{ step.status === 'ok' ? '✓' : '✗' }}</span>
-                            <span class="shrink-0 font-medium text-gray-700">{{ step.name }}</span>
-                            <span class="min-w-0 flex-1 break-all text-gray-500">{{ step.detail }}</span>
-                            <span class="shrink-0 font-mono text-gray-400">{{ step.elapsed_ms ?? 0 }}ms</span>
-                        </li>
-                    </ol>
-                    <pre v-if="modalError" class="mt-2 whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-red-800">{{ modalError }}</pre>
-                </div>
-
                 <!-- 分组卡 1：供应商与鉴权 -->
                 <section class="space-y-3 rounded-xl border border-gray-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                     <div class="flex items-center justify-between border-b border-gray-100 pb-2">
@@ -1878,8 +2032,8 @@ onBeforeUnmount(() => {
                            </button>
                        </div>
                        <div class="relative mt-1">
-                           <input v-model="modelForm.model_id" :class="{ 'model-form-control-invalid': modelIdConflict }" class="model-form-control font-mono pr-3" placeholder="例如: gpt-4o" />
-                           <div v-if="showModelPicker" class="model-picker-menu" @click.stop>
+                           <input ref="modelPickerAnchorRef" v-model="modelForm.model_id" :class="{ 'model-form-control-invalid': modelIdConflict }" class="model-form-control font-mono pr-3" placeholder="例如: gpt-4o" />
+                           <div v-if="showModelPicker" class="model-picker-menu" :class="{ 'model-picker-menu-up': modelPickerOpenUp }" @click.stop>
                                <div class="sticky top-0 z-10 flex items-center gap-2 border-b border-gray-100 bg-slate-50 px-3 py-2 text-xs text-gray-500">
                                    <MagnifyingGlassIcon class="h-3.5 w-3.5 shrink-0 text-gray-400" />
                                    <input
@@ -1932,9 +2086,19 @@ onBeforeUnmount(() => {
                     </div>
                     <div
                         v-if="modelForm.type === 'stt'"
-                        class="rounded-lg border border-cyan-200/80 bg-cyan-50/70 px-3 py-2 text-xs leading-relaxed text-cyan-800"
+                        class="rounded-lg border px-3 py-2 text-xs leading-relaxed"
+                        :class="sttProviderUnsupported ? 'border-red-200 bg-red-50 text-red-700' : 'border-cyan-200/80 bg-cyan-50/70 text-cyan-800'"
+                        aria-live="polite"
                     >
-                        语音识别模型通过 OpenAI 兼容 <code class="font-mono">/audio/transcriptions</code> 接口调用，无需配置温度、上下文窗口与思考参数。保存后可在「系统设置 › AI 能力 › 智能体 › 默认模型」设为默认语音模型。
+                        <template v-if="sttProviderUnsupported">
+                            当前供应商不支持语音识别（TTS / ASR），请更换为 OpenAI / Azure / 智谱 / 硅基流动 / 阿里云百炼 / 火山引擎。
+                        </template>
+                        <template v-else-if="sttAutoProtocol === 'chat_input_audio'">
+                            已自动适配该供应商的语音识别协议（Chat Completions + <code class="font-mono">input_audio</code>），无需手动选择；测试连接与转写会自动按此协议调用。保存后可在「系统设置 › AI 能力 › 智能体 › 默认模型」设为默认语音模型。
+                        </template>
+                        <template v-else>
+                            语音识别模型通过 OpenAI 兼容 <code class="font-mono">/audio/transcriptions</code> 接口调用，无需配置温度、上下文窗口与思考参数。保存后可在「系统设置 › AI 能力 › 智能体 › 默认模型」设为默认语音模型。
+                        </template>
                     </div>
                 </section>
 
@@ -2101,17 +2265,88 @@ onBeforeUnmount(() => {
                 </div>
                 </div>
 
+                <!-- 方案 B：顶部悬浮诊断通知（绝对定位覆盖在抽屉最上方，不占据滚动区文档流） -->
+                <div
+                    v-if="diagnosticToastVisible"
+                    class="model-diagnostic-toast"
+                    :class="{ 'model-diagnostic-toast-error': modalError }"
+                    role="status"
+                    aria-live="polite"
+                    @click.stop
+                >
+                    <div class="px-3 py-2.5">
+                        <div class="flex items-center gap-2.5">
+                            <span class="inline-block h-2 w-2 shrink-0 rounded-full" :class="modalError ? 'bg-red-500' : 'bg-emerald-500'" />
+                            <span class="min-w-0 flex-1">
+                                <span class="block text-xs font-semibold text-gray-800">{{ diagnosticToastTitle || (modalError ? '操作失败' : '测试过程') }}</span>
+                                <span
+                                    v-if="diagnosticToastSummary"
+                                    class="block truncate text-[11px] text-gray-400"
+                                    :title="diagnosticToastSummary"
+                                >{{ diagnosticToastSummary }}</span>
+                            </span>
+                            <button
+                                v-if="diagnosticSteps.length"
+                                type="button"
+                                class="shrink-0 text-xs font-medium text-primary hover:underline cursor-pointer"
+                                @click="toggleDiagnosticToast"
+                            >{{ diagnosticToastExpanded ? '收起过程' : '查看过程' }}</button>
+                            <button
+                                v-if="diagnosticSteps.length || modalError"
+                                type="button"
+                                class="shrink-0 text-xs font-medium hover:underline cursor-pointer"
+                                :class="modalError ? 'text-red-700' : 'text-emerald-700'"
+                                @click="copyModalError"
+                            >复制</button>
+                            <button
+                                type="button"
+                                class="shrink-0 text-base leading-none hover:text-red-600 cursor-pointer"
+                                :class="modalError ? 'text-red-400' : 'text-gray-400'"
+                                aria-label="关闭过程详情"
+                                @click="hideDiagnosticToast"
+                            >×</button>
+                        </div>
+                        <div
+                            v-if="diagnosticToastExpanded && (diagnosticSteps.length || modalError)"
+                            class="mt-2 border-t border-dashed border-gray-200 pt-2"
+                        >
+                            <ol v-if="diagnosticSteps.length" class="space-y-1">
+                                <li v-for="(step, index) in diagnosticSteps" :key="`${index}-${step.name}`" class="flex items-start gap-2 text-[11px] leading-relaxed">
+                                    <span class="w-3 shrink-0 font-mono" :class="step.status === 'ok' ? 'text-emerald-600' : 'text-red-600'">{{ step.status === 'ok' ? '✓' : '✗' }}</span>
+                                    <span class="shrink-0 font-medium text-gray-700">{{ step.name }}</span>
+                                    <span class="min-w-0 flex-1 break-all text-gray-500">{{ step.detail }}</span>
+                                    <span class="shrink-0 font-mono text-gray-400">{{ step.elapsed_ms ?? 0 }}ms</span>
+                                </li>
+                            </ol>
+                            <pre v-if="modalError" class="mt-2 whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-red-800">{{ modalError }}</pre>
+                        </div>
+                    </div>
+                    <div v-if="diagnosticToastAutoDismiss && !modalError" class="model-diagnostic-progress"></div>
+                </div>
+
+                <!-- 最近一次诊断结果：通知收起后保留回看入口 -->
+                <button
+                    v-if="!diagnosticToastVisible && recentDiagnostic"
+                    type="button"
+                    class="model-diagnostic-pill"
+                    :title="recentDiagnosticTitle"
+                    @click.stop="reopenRecentDiagnostic"
+                >
+                    <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full" :class="recentDiagnostic.ok ? 'bg-emerald-500' : 'bg-red-500'" />
+                    <span class="truncate">最近结果：{{ recentDiagnostic.title }}</span>
+                </button>
+
                 <footer class="flex shrink-0 flex-wrap items-center gap-2.5 border-t border-gray-200 bg-white px-5 py-3.5">
                     <div class="mr-auto flex items-center">
                         <input id="is_active" type="checkbox" v-model="modelForm.is_active" class="h-4 w-4 text-primary focus:ring-primary border-gray-300 rounded cursor-pointer" />
                         <label for="is_active" class="ml-2 block text-sm font-medium text-gray-800 cursor-pointer">启用此模型</label>
                     </div>
                     <button type="button" @click="showModelModal = false" class="px-4 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 cursor-pointer">取消</button>
-                    <button type="button" @click="testCurrentModel" :disabled="testingFormModel || !String(modelForm.model_id || '').trim()" class="inline-flex items-center gap-2 px-4 py-2 border border-primary/25 rounded-lg text-sm font-medium text-primary bg-primary/5 hover:bg-primary/10 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">
+                    <button type="button" @click="testCurrentModel" :disabled="testingFormModel || (modelForm.type === 'stt' && sttProviderUnsupported) || !String(modelForm.model_id || '').trim()" :title="modelForm.type === 'stt' && sttProviderUnsupported ? '当前供应商不支持语音识别，请更换供应商' : ''" class="inline-flex items-center gap-2 px-4 py-2 border border-primary/25 rounded-lg text-sm font-medium text-primary bg-primary/5 hover:bg-primary/10 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">
                         <svg v-if="testingFormModel" class="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg>
                         {{ testingFormModel ? '测试中' : '测试连接' }}
                     </button>
-                    <button type="button" @click="saveModel" :disabled="modelIdConflict" class="px-5 py-2 bg-primary border border-transparent rounded-lg text-sm font-semibold text-white hover:bg-primary-dark disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">保存</button>
+                    <button type="button" @click="saveModel" :disabled="modelIdConflict || (modelForm.type === 'stt' && sttProviderUnsupported)" :title="modelForm.type === 'stt' && sttProviderUnsupported ? '当前供应商不支持语音识别，请更换供应商' : ''" class="px-5 py-2 bg-primary border border-transparent rounded-lg text-sm font-semibold text-white hover:bg-primary-dark disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">保存</button>
                 </footer>
             </aside>
         </div>
@@ -2659,6 +2894,70 @@ onBeforeUnmount(() => {
   top: calc(100% + 0.35rem);
   max-height: 15rem;
   overflow-y: auto;
+}
+
+/* 下方空间不足时向上展开，避免候选列表被抽屉底部裁切 */
+.model-picker-menu-up {
+  top: auto;
+  bottom: calc(100% + 0.35rem);
+  box-shadow: 0 -14px 30px rgba(15, 23, 42, 0.16);
+}
+
+/* 诊断通知：贴近抽屉最上方悬浮，不占据滚动区文档流，避免推挤下方表单 */
+.model-diagnostic-toast {
+  position: absolute;
+  top: 0.75rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 80;
+  width: min(30rem, calc(100% - 1.5rem));
+  overflow: hidden;
+  border: 1px solid rgb(226 232 240);
+  border-radius: 0.75rem;
+  background: white;
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.2);
+}
+
+.model-diagnostic-toast-error {
+  border-color: rgb(254 202 202);
+}
+
+.model-diagnostic-pill {
+  position: absolute;
+  top: 4.875rem;
+  right: 1rem;
+  z-index: 70;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: min(18rem, calc(100% - 2rem));
+  padding: 0.3rem 0.65rem;
+  border: 1px solid rgb(226 232 240);
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  color: rgb(71 85 105);
+  font-size: 0.7rem;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color 150ms, color 150ms;
+}
+
+.model-diagnostic-pill:hover {
+  border-color: rgba(22, 119, 255, 0.35);
+  color: rgb(9 88 217);
+}
+
+.model-diagnostic-progress {
+  height: 2px;
+  background: rgb(16 185 129);
+  transform-origin: left center;
+  animation: model-diagnostic-countdown 4s linear forwards;
+}
+
+@keyframes model-diagnostic-countdown {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
 }
 
 .model-picker-item {

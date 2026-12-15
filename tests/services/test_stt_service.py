@@ -906,3 +906,212 @@ def test_azure_stt_endpoint_requires_http_scheme_and_query_endpoint_not_duplicat
         "https://gw.example.com/v1/audio/transcriptions?route=whisper"
     )
     assert normalized == "https://gw.example.com/v1/audio/transcriptions?route=whisper"
+
+
+def test_stt_protocol_auto_resolution_by_provider():
+    """协议按供应商静默选择：百炼/火山走聊天补全，其余走标准转写，Kimi 不支持。"""
+    from app.services.ai.stt_service import build_stt_target, resolve_stt_protocol
+
+    assert resolve_stt_protocol("dashscope") == "chat_input_audio"
+    assert resolve_stt_protocol("volcengine") == "chat_input_audio"
+    assert resolve_stt_protocol("volces") == "chat_input_audio"
+    assert resolve_stt_protocol("siliconflow") == "transcriptions"
+    assert resolve_stt_protocol("zhipu") == "transcriptions"
+    assert resolve_stt_protocol("openai") == "transcriptions"
+    assert resolve_stt_protocol("kimi") == "unsupported"
+
+    dashscope = build_stt_target(
+        provider="dashscope",
+        model_id="qwen3-asr-flash",
+        api_base_url=None,
+    )
+    assert dashscope.protocol == "chat_input_audio"
+    assert dashscope.url == (
+        "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+    )
+
+    volcengine = build_stt_target(
+        provider="volcengine",
+        model_id="doubao-seed-2-1-lite-260915",
+        api_base_url=None,
+    )
+    assert volcengine.protocol == "chat_input_audio"
+    assert volcengine.url == (
+        "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
+    )
+
+
+def test_stt_model_config_issue_rejects_kimi_and_accepts_chat_providers():
+    from app.services.ai.stt_service import stt_model_config_issue
+
+    kimi = ResolvedSTTModel(
+        id="k",
+        name="Kimi",
+        model_id="kimi-k2",
+        provider="kimi",
+        api_base_url="https://api.moonshot.cn/v1",
+        api_key="sk-test",
+    )
+    kimi_issue = stt_model_config_issue(kimi)
+    assert kimi_issue is not None
+    assert "不支持" in kimi_issue
+
+    dashscope = ResolvedSTTModel(
+        id="d",
+        name="Qwen3-ASR",
+        model_id="qwen3-asr-flash",
+        provider="dashscope",
+        api_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        api_key="sk-test",
+    )
+    assert stt_model_config_issue(dashscope) is None
+
+    volcengine = ResolvedSTTModel(
+        id="v",
+        name="Doubao Audio",
+        model_id="doubao-seed-2-1-lite-260915",
+        provider="volcengine",
+        api_base_url="https://ark.cn-beijing.volces.com/api/v3",
+        api_key="sk-test",
+    )
+    assert stt_model_config_issue(volcengine) is None
+
+
+@pytest.mark.asyncio
+async def test_transcribe_audio_bytes_auto_uses_dashscope_chat_input_audio():
+    fake_response = httpx.Response(
+        status_code=200,
+        json={
+            "choices": [{"message": {"role": "assistant", "content": "  今天天气不错  "}}],
+            "usage": {"seconds": 2.5},
+        },
+        headers={"content-type": "application/json"},
+    )
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(return_value=fake_response)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("app.services.ai.stt_service.httpx.AsyncClient", return_value=mock_client):
+        result = await transcribe_audio_bytes(
+            provider="dashscope",
+            model_id="qwen3-asr-flash",
+            api_key="sk-dash",
+            api_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            audio_bytes=b"RIFF....WAVE",
+            filename="sample.wav",
+            content_type="audio/wav;codecs=1",
+            language="zh",
+        )
+
+    assert result["text"] == "今天天气不错"
+    assert result["audio_seconds"] == 2.5
+    call_args = mock_client.post.call_args
+    assert call_args.args[0] == (
+        "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+    )
+    kwargs = call_args.kwargs
+    assert kwargs["headers"]["Authorization"] == "Bearer sk-dash"
+    assert "files" not in kwargs and "data" not in kwargs
+    payload = kwargs["json"]
+    assert payload["model"] == "qwen3-asr-flash"
+    assert payload["asr_options"] == {"language": "zh"}
+    audio_part = payload["messages"][0]["content"][0]
+    assert audio_part["type"] == "input_audio"
+    assert audio_part["input_audio"]["data"].startswith("data:audio/wav;base64,")
+
+
+@pytest.mark.asyncio
+async def test_transcribe_audio_bytes_auto_uses_volcengine_input_audio_base64():
+    fake_response = httpx.Response(
+        status_code=200,
+        json={"choices": [{"message": {"role": "assistant", "content": "火山识别结果"}}]},
+        headers={"content-type": "application/json"},
+    )
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(return_value=fake_response)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("app.services.ai.stt_service.httpx.AsyncClient", return_value=mock_client):
+        result = await transcribe_audio_bytes(
+            provider="volcengine",
+            model_id="doubao-seed-2-1-lite-260915",
+            api_key="sk-volc",
+            api_base_url="https://ark.cn-beijing.volces.com/api/v3",
+            audio_bytes=b"RIFF....WAVE",
+            filename="sample.wav",
+            content_type="audio/wav",
+        )
+
+    assert result["text"] == "火山识别结果"
+    call_args = mock_client.post.call_args
+    assert call_args.args[0] == (
+        "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
+    )
+    kwargs = call_args.kwargs
+    assert kwargs["headers"]["Authorization"] == "Bearer sk-volc"
+    payload = kwargs["json"]
+    assert payload["model"] == "doubao-seed-2-1-lite-260915"
+    content = payload["messages"][0]["content"]
+    assert content[0]["type"] == "input_audio"
+    assert content[0]["input_audio"]["format"] == "wav"
+    assert content[0]["input_audio"]["data"]
+    assert not content[0]["input_audio"]["data"].startswith("data:")
+    assert content[1]["type"] == "text"
+    assert "识别" in content[1]["text"]
+
+
+@pytest.mark.asyncio
+async def test_test_stt_connection_auto_uses_chat_protocol_for_dashscope():
+    from app.services.ai.stt_service import test_stt_connection
+
+    fake_response = httpx.Response(
+        status_code=200,
+        json={"choices": [{"message": {"role": "assistant", "content": ""}}]},
+        headers={"content-type": "application/json"},
+    )
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(return_value=fake_response)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("app.services.ai.stt_service.httpx.AsyncClient", return_value=mock_client):
+        result = await test_stt_connection(
+            provider="dashscope",
+            model_id="qwen3-asr-flash",
+            api_key="sk-dash",
+            api_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        )
+
+    assert result["status"] == "success"
+    assert "语音接口连通" in result["response"]
+    kwargs = mock_client.post.call_args.kwargs
+    audio_part = kwargs["json"]["messages"][0]["content"][0]
+    assert audio_part["input_audio"]["data"].startswith("data:audio/wav;base64,")
+
+
+@pytest.mark.asyncio
+async def test_chat_stt_404_reports_chat_completions_endpoint():
+    mock_response = httpx.Response(
+        status_code=404,
+        json={"error": {"message": "model not found"}},
+        headers={"content-type": "application/json"},
+    )
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(return_value=mock_response)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("app.services.ai.stt_service.httpx.AsyncClient", return_value=mock_client):
+        with pytest.raises(STTMisconfiguredError) as exc_info:
+            await transcribe_audio_bytes(
+                provider="dashscope",
+                model_id="qwen3-asr-flash",
+                api_key="sk-dash",
+                api_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+                audio_bytes=b"RIFF....WAVE",
+            )
+
+    assert "/chat/completions" in str(exc_info.value)
+    assert "/audio/transcriptions" not in str(exc_info.value)

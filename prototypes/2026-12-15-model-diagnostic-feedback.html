@@ -1,0 +1,1765 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>模型管理 · 测试过程反馈防跳动优化原型</title>
+  <meta name="prototype-kind" content="方案对比" />
+  <style>
+    :root {
+      --bg-page: #eef1f6;
+      --bg-card: #ffffff;
+      --bg-subtle: #f8fafc;
+      --bg-hover: #f1f5f9;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text-primary: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #8b95a5;
+      --primary: #1677ff;
+      --primary-soft: rgba(22, 119, 255, 0.1);
+      --primary-dark: #0958d9;
+      --green: #059669;
+      --green-soft: #ecfdf5;
+      --red: #dc2626;
+      --red-soft: #fef2f2;
+      --amber: #b45309;
+      --amber-soft: #fffbeb;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-md: 0 12px 30px rgba(15, 23, 42, 0.14);
+      --shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.12);
+      --radius-lg: 14px;
+      --radius-md: 10px;
+      --radius-sm: 8px;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg-page);
+      color: var(--text-primary);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      line-height: 1.55;
+    }
+
+    button { font-family: inherit; }
+    button, input, select { font-size: inherit; }
+    .is-hidden { display: none !important; }
+
+    /* ---------- 顶栏 ---------- */
+    .proto-header {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      padding: 11px 24px;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .proto-title-group { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .proto-badge {
+      flex-shrink: 0;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 11px;
+      font-weight: 650;
+    }
+    .proto-title { font-size: 14.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .flow-tabs { display: flex; gap: 4px; margin-left: auto; flex-wrap: wrap; }
+    .flow-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: all 0.15s;
+      white-space: nowrap;
+    }
+    .flow-tab:hover { background: var(--bg-hover); color: var(--text-primary); }
+    .flow-tab.active {
+      border-color: rgba(22, 119, 255, 0.28);
+      background: var(--primary-soft);
+      color: var(--primary-dark);
+    }
+    .flow-tab .num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 17px;
+      height: 17px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.25);
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+    .flow-tab.active .num { background: var(--primary); color: #fff; }
+    .flow-tab.baseline .num { background: rgba(220, 38, 38, 0.12); color: var(--red); }
+
+    /* ---------- 页面布局 ---------- */
+    .layout {
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 22px;
+      padding: 22px 24px 48px;
+      flex-wrap: wrap;
+    }
+
+    /* ---------- 左侧说明 ---------- */
+    .notes {
+      width: 304px;
+      flex-shrink: 0;
+      position: sticky;
+      top: 70px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 18px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-sm);
+    }
+    .notes-eyebrow {
+      display: inline-flex;
+      align-self: flex-start;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary-dark);
+      font-size: 11px;
+      font-weight: 650;
+    }
+    .notes-eyebrow.baseline { background: var(--red-soft); color: var(--red); }
+    .notes h2 { margin: 0; font-size: 16px; line-height: 1.4; font-weight: 650; }
+    .notes .intro { margin: 0; font-size: 12.5px; line-height: 1.7; color: var(--text-secondary); }
+    .tradeoff {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding: 11px 12px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      font-size: 12px;
+      line-height: 1.65;
+      color: var(--text-secondary);
+    }
+    .tradeoff p { margin: 0; }
+    .tradeoff b { color: var(--text-primary); font-weight: 650; }
+    .tradeoff .good b { color: var(--green); }
+    .tradeoff .warn b { color: var(--amber); }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 9px;
+    }
+    .metric {
+      padding: 9px 11px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+    }
+    .metric .k { display: block; font-size: 10.5px; color: var(--text-muted); margin-bottom: 3px; }
+    .metric .v { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .metric .v.ok { color: var(--green); }
+    .metric .v.bad { color: var(--red); }
+    .metric .v.idle { color: var(--text-muted); font-size: 13px; font-weight: 600; }
+    .metric-note { font-size: 11px; line-height: 1.55; color: var(--text-muted); margin: -4px 0 0; }
+
+    .demo-controls {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      padding-top: 12px;
+      border-top: 1px dashed var(--border);
+    }
+    .check-line {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      user-select: none;
+    }
+    .check-line input { width: 15px; height: 15px; accent-color: var(--red); cursor: pointer; }
+    .steps-tip {
+      margin: 0;
+      padding-left: 16px;
+      font-size: 11.5px;
+      line-height: 1.75;
+      color: var(--text-muted);
+    }
+    .steps-tip b { color: var(--text-secondary); font-weight: 600; }
+    .reset-btn {
+      align-self: flex-start;
+      padding: 5px 11px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .reset-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+    /* ---------- 右侧演示舞台 ---------- */
+    .stage { flex: 1; min-width: 0; max-width: 660px; display: flex; justify-content: center; }
+    .page-mock {
+      width: 100%;
+      max-width: 640px;
+      padding: 12px;
+      border-radius: 20px;
+      border: 1px solid var(--border);
+      background:
+        radial-gradient(circle at 12% 0%, rgba(22, 119, 255, 0.08), transparent 45%),
+        linear-gradient(180deg, #f8fafc, #edf1f7);
+      box-shadow: var(--shadow-lg);
+    }
+    .page-crumb {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 6px 10px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .page-crumb b { color: var(--text-secondary); font-weight: 600; }
+
+    /* 抽屉 */
+    .drawer {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      height: 724px;
+      max-height: calc(100vh - 128px);
+      min-height: 560px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14);
+    }
+    .drawer-head {
+      flex-shrink: 0;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      background: #fff;
+      border-bottom: 1px solid var(--border);
+      position: relative;
+      z-index: 25;
+    }
+    .drawer-head h3 { margin: 0; font-size: 15px; font-weight: 700; }
+    .drawer-head p { margin: 2px 0 0; font-size: 11.5px; color: var(--text-muted); }
+    .drawer-head p b { color: var(--text-secondary); font-weight: 550; }
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
+      border: none;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 19px;
+      line-height: 1;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .icon-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+    .drawer-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      scrollbar-width: thin;
+      scrollbar-color: #cbd5e1 transparent;
+    }
+    .drawer-body::-webkit-scrollbar { width: 8px; }
+    .drawer-body::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
+
+    .card {
+      flex-shrink: 0;
+      padding: 14px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: var(--shadow-sm);
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 9px;
+      margin-bottom: 11px;
+      border-bottom: 1px solid #f1f5f9;
+    }
+    .card-head h4 { margin: 0; font-size: 13px; font-weight: 650; }
+    .card-head span { font-size: 11px; color: var(--text-muted); }
+
+    .field-label { display: block; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); margin-bottom: 5px; }
+    .form-input {
+      width: 100%;
+      height: 38px;
+      padding: 0 11px;
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      background: #fff;
+      color: var(--text-primary);
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .form-input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(22, 119, 255, 0.12); }
+    .form-input.font-mono { font-family: var(--font-mono); font-size: 12.5px; }
+    .field-hint { margin: 5px 0 0; font-size: 11px; color: var(--text-muted); }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }
+
+    .provider-pill {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      height: 38px;
+      padding: 0 11px;
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      background: #fff;
+      font-size: 13px;
+    }
+    .provider-pill .left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .provider-avatar {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: #64748b;
+      color: #fff;
+      font-size: 9px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+    .chev { color: var(--text-muted); font-size: 11px; }
+
+    .id-row { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+    .id-row .field-label { margin: 0; }
+    .id-row .spacer { flex: 1; }
+    .discover-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border: none;
+      border-radius: 7px;
+      background: #eff6ff;
+      color: #2563eb;
+      font-size: 11.5px;
+      font-weight: 650;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s;
+    }
+    .discover-btn:hover { background: #dbeafe; }
+    .discover-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .model-id-wrap { position: relative; }
+
+    /* 候选模型面板：向上展开，悬浮不占位 */
+    .model-picker {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: calc(100% + 7px);
+      z-index: 35;
+      display: flex;
+      flex-direction: column;
+      max-height: 262px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: 0 14px 30px rgba(15, 23, 42, 0.18);
+      overflow: hidden;
+    }
+    .picker-status {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 10px;
+      background: var(--green-soft);
+      border-bottom: 1px solid #d1fae5;
+      color: #047857;
+      font-size: 11.5px;
+      font-weight: 550;
+    }
+    .picker-head {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 10px;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid #f1f5f9;
+    }
+    .picker-head svg { flex-shrink: 0; color: var(--text-muted); }
+    .picker-search {
+      flex: 1;
+      min-width: 0;
+      height: 28px;
+      padding: 0 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #fff;
+      font-size: 12px;
+      outline: none;
+    }
+    .picker-search:focus { border-color: var(--primary); }
+    .picker-count { flex-shrink: 0; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+    .picker-close {
+      flex-shrink: 0;
+      width: 24px;
+      height: 24px;
+      border: none;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 17px;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .picker-close:hover { background: var(--bg-hover); color: var(--text-primary); }
+    .picker-list { overflow-y: auto; }
+    .picker-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 8px 11px;
+      border: none;
+      border-radius: 0;
+      background: #fff;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.12s;
+    }
+    .picker-item:hover { background: #eff6ff; }
+    .picker-item .names { min-width: 0; flex: 1; }
+    .picker-item .name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; color: #1f2937; }
+    .picker-item .mid { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); }
+    .type-badge {
+      flex-shrink: 0;
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 10.5px;
+      font-weight: 650;
+      line-height: 1.35;
+    }
+    .badge-llm { background: #e0edff; color: #1d4ed8; }
+    .badge-embedding { background: #d1fae5; color: #047857; }
+    .badge-multimodal { background: #ede9fe; color: #6d28d9; }
+    .badge-stt { background: #cffafe; color: #0e7490; }
+    .exists-badge {
+      flex-shrink: 0;
+      padding: 2px 6px;
+      border: 1px solid #fde68a;
+      border-radius: 5px;
+      background: #fffbeb;
+      color: #b45309;
+      font-size: 10.5px;
+      font-weight: 650;
+      line-height: 1.35;
+    }
+
+    .stt-note {
+      margin-top: 11px;
+      padding: 8px 10px;
+      border: 1px solid #a5f3fc;
+      border-radius: 9px;
+      background: rgba(236, 254, 255, 0.75);
+      color: #155e75;
+      font-size: 11.5px;
+      line-height: 1.6;
+    }
+    .stt-note code { font-family: var(--font-mono); font-size: 11px; }
+
+    .range-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+    .range-row input[type="range"] { flex: 1; accent-color: var(--primary); }
+    .range-val { font-size: 12px; color: var(--primary-dark); font-weight: 600; font-variant-numeric: tabular-nums; }
+    .mini-tip { margin: 9px 0 0; font-size: 11px; color: var(--text-muted); }
+
+    /* 抽屉底栏 */
+    .drawer-foot {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 16px;
+      background: #fff;
+      border-top: 1px solid var(--border);
+      position: relative;
+      z-index: 30;
+    }
+    .foot-check { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: #374151; cursor: pointer; }
+    .foot-check input { width: 15px; height: 15px; accent-color: var(--primary); cursor: pointer; }
+    .foot-spacer { flex: 1; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 34px;
+      padding: 0 13px;
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      background: #fff;
+      color: #374151;
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+    .btn:hover { background: var(--bg-hover); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-test {
+      border-color: rgba(22, 119, 255, 0.3);
+      background: rgba(22, 119, 255, 0.06);
+      color: var(--primary-dark);
+    }
+    .btn-test:hover { background: rgba(22, 119, 255, 0.12); }
+    .btn-primary {
+      border-color: transparent;
+      background: var(--primary);
+      color: #fff;
+      font-weight: 650;
+      padding: 0 17px;
+    }
+    .btn-primary:hover { background: var(--primary-dark); }
+    .spinner {
+      width: 12px;
+      height: 12px;
+      border: 2px solid currentColor;
+      border-top-color: transparent;
+      border-radius: 999px;
+      animation: spin 0.7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ---------- 通用：步骤列表 ---------- */
+    .steps { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+    .steps li { display: flex; align-items: flex-start; gap: 8px; font-size: 11.5px; line-height: 1.5; }
+    .steps .mark { flex-shrink: 0; width: 12px; font-weight: 700; }
+    .steps .mark.ok { color: var(--green); }
+    .steps .mark.err { color: var(--red); }
+    .steps .step-name { flex-shrink: 0; color: #374151; font-weight: 600; }
+    .steps .step-detail { flex: 1; min-width: 0; color: #64748b; word-break: break-all; }
+    .steps .step-ms { flex-shrink: 0; color: var(--text-muted); font-family: var(--font-mono); font-size: 10.5px; }
+    .steps-error {
+      margin: 7px 0 0;
+      padding: 7px 9px;
+      border-radius: 7px;
+      background: var(--red-soft);
+      color: #991b1b;
+      font-size: 11.5px;
+      line-height: 1.55;
+      word-break: break-all;
+    }
+    .link-btn {
+      border: none;
+      background: transparent;
+      padding: 0;
+      color: var(--primary-dark);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .link-btn:hover { text-decoration: underline; }
+    .link-btn.danger { color: var(--red); }
+    .link-btn.muted { color: var(--text-secondary); }
+
+    /* ---------- 方案 A：底部诊断浮条 ---------- */
+    .diag-dock {
+      position: absolute;
+      left: 14px;
+      right: 14px;
+      bottom: 62px;
+      z-index: 60;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .diag-dock > * { pointer-events: auto; }
+    .dock-bar {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 9px 11px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: var(--shadow-md);
+      font-size: 12px;
+    }
+    .dock-bar.is-error { border-color: #fecaca; background: #fffafa; }
+    .dock-detail {
+      padding: 11px 12px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: var(--shadow-md);
+      max-height: 228px;
+      overflow-y: auto;
+    }
+    .detail-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      font-weight: 650;
+      color: #374151;
+    }
+    .detail-head .grow { flex: 1; }
+    .status-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .status-dot.ok { background: var(--green); box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.14); }
+    .status-dot.err { background: var(--red); box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.14); }
+    .dock-main { min-width: 0; flex: 1; }
+    .dock-title { display: block; font-size: 12px; font-weight: 650; color: #1f2937; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dock-sub { display: block; font-size: 10.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dock-close { border: none; background: transparent; color: var(--text-muted); font-size: 16px; line-height: 1; cursor: pointer; padding: 2px 4px; border-radius: 6px; }
+    .dock-close:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+    /* ---------- 方案 B：顶部悬浮通知 ---------- */
+    .diag-toast {
+      position: absolute;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(478px, calc(100% - 28px));
+      z-index: 65;
+      overflow: hidden;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: 0 16px 40px rgba(15, 23, 42, 0.2);
+      animation: toast-in 0.18s ease-out;
+    }
+    .diag-toast.is-error { border-color: #fecaca; }
+    @keyframes toast-in {
+      from { opacity: 0; transform: translate(-50%, -6px); }
+      to { opacity: 1; transform: translate(-50%, 0); }
+    }
+    .toast-body { padding: 10px 12px; }
+    .toast-row { display: flex; align-items: center; gap: 9px; }
+    .toast-main { flex: 1; min-width: 0; }
+    .toast-title { display: block; font-size: 12.5px; font-weight: 650; color: #1f2937; }
+    .toast-sub { display: block; margin-top: 1px; font-size: 11px; color: var(--text-muted); }
+    .toast-steps { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+    .toast-progress {
+      height: 2px;
+      background: var(--green);
+      transform-origin: left center;
+      animation: toast-countdown 4s linear forwards;
+    }
+    @keyframes toast-countdown {
+      from { transform: scaleX(1); }
+      to { transform: scaleX(0); }
+    }
+    .recent-pill {
+      position: absolute;
+      top: 74px;
+      right: 14px;
+      z-index: 55;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 9px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.96);
+      box-shadow: var(--shadow-sm);
+      color: var(--text-secondary);
+      font-size: 11px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .recent-pill:hover { border-color: rgba(22, 119, 255, 0.35); color: var(--primary-dark); }
+
+    /* ---------- 方案 C：就地反馈 ---------- */
+    .inline-slot { display: inline-flex; align-items: center; }
+    .inline-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border: 1px solid #a7f3d0;
+      border-radius: 999px;
+      background: var(--green-soft);
+      color: #047857;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .inline-chip:hover { filter: brightness(0.98); }
+    .inline-chip.is-error { border-color: #fecaca; background: var(--red-soft); color: #b91c1c; }
+    .inline-chip .chip-link { text-decoration: underline; text-underline-offset: 2px; }
+    .inline-chip .inline-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; }
+    .detail-pop {
+      position: absolute;
+      right: 14px;
+      bottom: 62px;
+      width: min(424px, calc(100% - 28px));
+      z-index: 70;
+      max-height: 300px;
+      overflow-y: auto;
+      padding: 11px 12px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: 0 16px 40px rgba(15, 23, 42, 0.22);
+    }
+
+    /* ---------- 现状：被插入文档流的日志块 ---------- */
+    .baseline-diag {
+      flex-shrink: 0;
+      padding: 11px 13px;
+      border: 1px solid #a7f3d0;
+      border-radius: 12px;
+      background: rgba(236, 253, 245, 0.7);
+    }
+    .baseline-diag.is-error { border-color: #fecaca; background: #fef2f2; }
+    .baseline-diag .diag-top { display: flex; align-items: center; gap: 8px; }
+    .baseline-diag .diag-title { flex: 1; font-size: 11.5px; font-weight: 650; color: #065f46; }
+    .baseline-diag.is-error .diag-title { color: #991b1b; }
+    .baseline-diag .diag-copy { color: #047857; }
+    .baseline-diag.is-error .diag-copy { color: #b91c1c; }
+    .baseline-diag .steps { margin-top: 7px; }
+    .jump-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #fef3c7;
+      color: #92400e;
+      font-size: 10px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+
+    /* 响应式 */
+    @media (max-width: 1040px) {
+      .layout { flex-direction: column; align-items: center; }
+      .notes { width: 100%; max-width: 640px; position: static; }
+      .stage { width: 100%; }
+      .drawer { height: 700px; }
+    }
+    @media (max-width: 620px) {
+      .proto-header { padding: 10px 14px; }
+      .layout { padding: 14px 12px 36px; gap: 14px; }
+      .grid-2 { grid-template-columns: 1fr; }
+      .page-mock { padding: 8px; }
+      .drawer { height: 680px; }
+      .drawer-foot { flex-wrap: wrap; }
+      .foot-spacer { display: none; }
+      .foot-check { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <header class="proto-header">
+    <div class="proto-title-group">
+      <span class="proto-badge">方案对比</span>
+      <span class="proto-title">模型管理 · 测试过程反馈防跳动</span>
+    </div>
+    <nav class="flow-tabs" id="flowTabs" aria-label="方案切换">
+      <button type="button" class="flow-tab baseline active" data-scheme="baseline"><span class="num">!</span>现状问题</button>
+      <button type="button" class="flow-tab" data-scheme="a"><span class="num">A</span>底部诊断浮条</button>
+      <button type="button" class="flow-tab" data-scheme="b"><span class="num">B</span>顶部悬浮通知</button>
+      <button type="button" class="flow-tab" data-scheme="c"><span class="num">C</span>就地反馈 + 弹层</button>
+    </nav>
+  </header>
+
+  <main class="layout">
+    <!-- 左侧说明 -->
+    <aside class="notes">
+      <span class="notes-eyebrow baseline" id="schemeEyebrow">现状</span>
+      <h2 id="schemeTitle">现状：测试日志插在表单顶部</h2>
+      <p class="intro" id="schemeIntro"></p>
+
+      <div class="tradeoff">
+        <p class="good"><b>优点</b> <span id="schemePros"></span></p>
+        <p class="warn"><b>取舍</b> <span id="schemeCons"></span></p>
+      </div>
+
+      <div class="metrics">
+        <div class="metric">
+          <span class="k">本次操作 · 内容位移</span>
+          <span class="v idle" id="shiftValue">尚未操作</span>
+        </div>
+        <div class="metric">
+          <span class="k">顶部日志块占位</span>
+          <span class="v" id="occupyValue">—</span>
+        </div>
+      </div>
+      <p class="metric-note" id="metricNote">位移取「模型 ID」输入框在操作前后的纵坐标差值；0px 即页面不跳动。</p>
+
+      <div class="demo-controls">
+        <label class="check-line">
+          <input type="checkbox" id="simulateFail" />
+          模拟请求失败（HTTP 401）
+        </label>
+        <ol class="steps-tip">
+          <li>点 <b>测试连接</b> 看成功 / 失败结果</li>
+          <li>点 <b>加载模型列表</b> 看候选面板</li>
+          <li>候选面板可搜索、可点选回填</li>
+          <li>切换顶部方案对比位移与干扰</li>
+        </ol>
+        <button type="button" class="reset-btn" id="btnReset">重置当前演示</button>
+      </div>
+    </aside>
+
+    <!-- 右侧演示舞台 -->
+    <div class="stage">
+      <div class="page-mock">
+        <div class="page-crumb">系统配置 › <b>模型管理</b> › 编辑模型</div>
+
+        <div class="drawer" id="drawer">
+          <div class="drawer-head">
+            <div>
+              <h3>编辑模型</h3>
+              <p>当前标识：<b id="headModelId">qwen3-asr-1.7b</b></p>
+            </div>
+            <button type="button" class="icon-btn" aria-label="关闭抽屉">×</button>
+          </div>
+
+          <div class="drawer-body" id="drawerBody">
+            <!-- 现状方案专属：插入文档流的日志块 -->
+            <section class="baseline-diag is-hidden" id="baselineDiag">
+              <div class="diag-top">
+                <span class="diag-title" id="baselineTitle">测试过程（可复制）</span>
+                <span class="jump-tag" id="baselineJumpTag">插入顶部 · 下推内容</span>
+                <button type="button" class="link-btn diag-copy">复制</button>
+                <button type="button" class="icon-btn diag-close" aria-label="关闭日志" style="width:22px;height:22px;font-size:16px;">×</button>
+              </div>
+              <ol class="steps" id="baselineSteps"></ol>
+              <p class="steps-error is-hidden" id="baselineError"></p>
+            </section>
+
+            <!-- 分组卡 1 -->
+            <section class="card">
+              <div class="card-head">
+                <h4>1. 供应商与鉴权</h4>
+                <span>配置 API 接入地址与密钥</span>
+              </div>
+              <div class="grid-2">
+                <div>
+                  <label class="field-label">提供商</label>
+                  <div class="provider-pill">
+                    <span class="left">
+                      <span class="provider-avatar">API</span>
+                      <span>其他 OpenAI 兼容服务</span>
+                    </span>
+                    <span class="chev">▾</span>
+                  </div>
+                </div>
+                <div>
+                  <label class="field-label" for="apiKeyInput">API Key</label>
+                  <input id="apiKeyInput" class="form-input" value="已配置，留空则保留原密钥" />
+                </div>
+              </div>
+              <div style="margin-top: 11px;">
+                <label class="field-label" for="baseUrlInput">API Base URL</label>
+                <input id="baseUrlInput" class="form-input" value="https://ds-api.yovole.com/v1" />
+                <p class="field-hint">可填写代理或其他 OpenAI 兼容服务地址</p>
+              </div>
+            </section>
+
+            <!-- 分组卡 2 -->
+            <section class="card">
+              <div class="card-head">
+                <h4>2. 模型标识与类型</h4>
+                <span>Model ID 全局唯一，支持一键发现</span>
+              </div>
+
+              <div class="id-row">
+                <label class="field-label" for="modelIdInput">模型 ID (API)</label>
+                <span class="spacer"></span>
+                <!-- 方案 C：加载失败时的就地错误（与内容同行，不改变纵向高度） -->
+                <span class="inline-slot">
+                  <span id="discoverInlineC" class="is-hidden"></span>
+                </span>
+                <button type="button" class="discover-btn" id="btnDiscover">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+                  <span id="btnDiscoverText">加载模型列表</span>
+                </button>
+              </div>
+
+              <div class="model-id-wrap">
+                <input id="modelIdInput" class="form-input font-mono" value="qwen3-asr-1.7b" />
+                <!-- 候选模型面板（所有方案共用，向上悬浮） -->
+                <div class="model-picker is-hidden" id="modelPicker">
+                  <div class="picker-status is-hidden" id="pickerStatusC">
+                    <span class="status-dot ok"></span>
+                    <span id="pickerStatusText">已加载模型</span>
+                    <span class="spacer" style="flex:1;"></span>
+                    <button type="button" class="link-btn" id="pickerProcessBtn">查看过程</button>
+                  </div>
+                  <div class="picker-head">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                    <input id="pickerSearch" class="picker-search" type="search" placeholder="按名称或 ID 过滤供应商模型…" />
+                    <span class="picker-count" id="pickerCount">30/30</span>
+                    <button type="button" class="picker-close" id="pickerClose" aria-label="关闭模型列表">×</button>
+                  </div>
+                  <div class="picker-list" id="pickerList"></div>
+                </div>
+              </div>
+              <p class="field-hint">云服务商定义的实际模型标识符；可手工填写，也可从供应商列表选择</p>
+
+              <div class="grid-2" style="margin-top: 11px;">
+                <div>
+                  <label class="field-label" for="modelNameInput">模型名称</label>
+                  <input id="modelNameInput" class="form-input" value="qwen3-asr-1.7b" />
+                </div>
+                <div>
+                  <label class="field-label" for="modelTypeSelect">模型类型</label>
+                  <select id="modelTypeSelect" class="form-input">
+                    <option value="llm">LLM (文本生成)</option>
+                    <option value="embedding">Embedding (向量)</option>
+                    <option value="multimodal">Multimodal (多模态)</option>
+                    <option value="stt" selected>语音识别 (STT · Speech-to-Text)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="stt-note">
+                语音识别模型通过 OpenAI 兼容 <code>/audio/transcriptions</code> 接口调用，无需配置温度、上下文窗口与思考参数。
+              </div>
+            </section>
+
+            <!-- 分组卡 3 -->
+            <section class="card">
+              <div class="card-head">
+                <h4>3. 推理温度、思考能力与上下文</h4>
+                <span>按模型单独微调默认行为</span>
+              </div>
+              <div>
+                <label class="field-label">模型温度 <span class="range-val" id="tempVal">0.60</span></label>
+                <div class="range-row">
+                  <input type="range" min="0" max="2" step="0.05" value="0.6" id="tempRange" />
+                  <span class="range-val">0～2</span>
+                </div>
+                <p class="mini-tip">新建模型默认跟随全局温度，可按模型单独调整；测试连接会使用这里的值。</p>
+              </div>
+              <div class="grid-2" style="margin-top: 11px;">
+                <div>
+                  <label class="field-label">输入上下文（可选）</label>
+                  <input class="form-input" placeholder="使用供应商默认值" />
+                </div>
+                <div>
+                  <label class="field-label">输出上限（可选）</label>
+                  <input class="form-input" placeholder="使用供应商默认值" />
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- 方案 A：底部诊断浮条 -->
+          <div class="diag-dock is-hidden" id="dockA">
+            <div class="dock-detail is-hidden" id="dockADetail">
+              <div class="detail-head">
+                <span class="detail-title" id="dockATitleDetail">测试连接过程</span>
+                <span class="grow"></span>
+                <button type="button" class="link-btn copy-btn">复制</button>
+              </div>
+              <ol class="steps" id="dockASteps"></ol>
+              <p class="steps-error is-hidden" id="dockAError"></p>
+            </div>
+            <div class="dock-bar" id="dockABar">
+              <span class="status-dot ok" id="dockADot"></span>
+              <span class="dock-main">
+                <span class="dock-title" id="dockATitle">测试连接成功</span>
+                <span class="dock-sub" id="dockASub">70ms · 静音探测</span>
+              </span>
+              <button type="button" class="link-btn" id="dockAToggle">查看过程</button>
+              <button type="button" class="link-btn" id="dockACopy">复制</button>
+              <button type="button" class="dock-close" id="dockAClose" aria-label="关闭结果">×</button>
+            </div>
+          </div>
+
+          <!-- 方案 B：顶部悬浮通知 -->
+          <div class="diag-toast is-hidden" id="toastB"></div>
+          <button type="button" class="recent-pill is-hidden" id="recentPill"></button>
+
+          <!-- 方案 C：就地详情弹层 -->
+          <div class="detail-pop is-hidden" id="detailPopC"></div>
+
+          <!-- 抽屉底栏 -->
+          <div class="drawer-foot">
+            <label class="foot-check">
+              <input type="checkbox" checked />
+              启用此模型
+            </label>
+            <span class="inline-slot">
+              <span id="testInlineC" class="is-hidden"></span>
+            </span>
+            <span class="foot-spacer"></span>
+            <button type="button" class="btn">取消</button>
+            <button type="button" class="btn btn-test" id="btnTest">
+              <span id="btnTestText">测试连接</span>
+            </button>
+            <button type="button" class="btn btn-primary">保存</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+
+      /* ---------- 静态假数据 ---------- */
+      const TYPE_META = {
+        llm: { label: 'LLM', cls: 'badge-llm' },
+        embedding: { label: 'Embedding', cls: 'badge-embedding' },
+        multimodal: { label: '多模态', cls: 'badge-multimodal' },
+        stt: { label: '语音识别', cls: 'badge-stt' },
+      };
+
+      const RAW_MODELS = [
+        ['bge-m3', 'embedding', true],
+        ['DeepSeek-R1', 'llm', false],
+        ['DeepSeek-R1-0528-Qwen3-8B-Instruct', 'llm', false],
+        ['DeepSeek-V3.1', 'llm', false],
+        ['DeepSeek-V3.1-Terminus', 'llm', false],
+        ['gpt-4o', 'llm', false],
+        ['gpt-4o-mini', 'llm', false],
+        ['gpt-4.1', 'llm', false],
+        ['gpt-4.1-mini', 'llm', false],
+        ['claude-sonnet-4-20250514', 'llm', false],
+        ['claude-opus-4-1-20250805', 'llm', false],
+        ['gemini-2.5-pro', 'llm', false],
+        ['gemini-2.5-flash', 'llm', false],
+        ['qwen3-asr-1.7b', 'stt', true],
+        ['Qwen3-Embedding-8B', 'embedding', false],
+        ['Qwen3-Embedding-0.6B', 'embedding', false],
+        ['Qwen2.5-VL-72B-Instruct', 'multimodal', false],
+        ['Qwen2.5-VL-32B-Instruct', 'multimodal', false],
+        ['qwen3-235b-a22b', 'llm', false],
+        ['qwen3-32b', 'llm', false],
+        ['qwen3-14b', 'llm', false],
+        ['qwen3-8b', 'llm', false],
+        ['glm-4.5', 'llm', false],
+        ['glm-4.5-air', 'llm', false],
+        ['moonshot-v1-128k', 'llm', false],
+        ['moonshot-v1-32k', 'llm', false],
+        ['kimi-k2-0905-preview', 'llm', false],
+        ['doubao-1-5-pro-32k-250115', 'llm', false],
+        ['hunyuan-turbos-latest', 'llm', false],
+        ['whisper-1', 'stt', false],
+      ];
+      const MODELS = RAW_MODELS.map(([id, type, exists]) => ({
+        id,
+        name: id,
+        type,
+        exists: Boolean(exists),
+      }));
+
+      const DETAIL_DEFAULTS = {
+        modelId: 'qwen3-asr-1.7b',
+        modelName: 'qwen3-asr-1.7b',
+        modelType: 'stt',
+      };
+
+      /* ---------- 方案说明 ---------- */
+      const SCHEMES = {
+        baseline: {
+          eyebrow: '现状问题',
+          title: '现状：测试日志插在表单顶部',
+          intro: '点击「测试连接」或「加载模型列表」后，「测试过程」块被插入抽屉滚动区最上方，把下方所有卡片整体下推；步骤增减还会二次改变高度。成功也常驻一整块绿色日志，噪音偏大。',
+          pros: '诊断步骤最完整，始终展开、可直接复制给运维。',
+          cons: '每次操作都可能触发一次布局下移；「加载列表 + 顶部日志 + 候选面板」同时出现，注意力被分散，这正是页面跳动感的来源。',
+          occupy: '—',
+          note: '位移取「模型 ID」输入框在操作前后的纵坐标差值；现状方案下点击按钮即可看到下推。',
+        },
+        a: {
+          eyebrow: '方案 A',
+          title: '底部诊断浮条（overlay 不占位）',
+          intro: '测试日志从顶部文档流移到抽屉底部（底栏上方），以悬浮条呈现，不占表单高度。默认只显示一行摘要（成功 / 失败 + 耗时），点「查看过程」再向上浮出步骤详情，可复制、可关闭；失败时自动展开详情。',
+          pros: '零布局位移；排障细节与复制能力完整保留；不再挤占第一张配置卡。',
+          cons: '展开详情时会短暂覆盖表单底部区域（overlay，可随时收起）；成功结果需要手动关闭浮条。',
+          occupy: '不占位',
+          note: '浮条固定叠放在底栏上方，展开 / 收起只改浮层自身高度，不会推动表单。',
+        },
+        b: {
+          eyebrow: '方案 B',
+          title: '顶部悬浮通知（自动收起 + 可回看）',
+          intro: '日志改为抽屉最顶部的悬浮通知卡片（覆盖在抽屉顶栏之上、贴近顶边，不撑开文档流）。成功通知 4 秒后自动收起，右上角留下「最近结果」小胶囊可随时点开回看；失败通知常驻并默认展开步骤，需手动关闭；主动点「查看过程」时停止自动收起。',
+          pros: '贴近熟悉的 toast 心智；成功几乎无打扰且零跳动；失败时信息足够醒目。',
+          cons: '通知展开时会遮住顶栏区域；自动收起需要靠「最近结果」胶囊兜底回看，多了一个入口概念。',
+          occupy: '不占位',
+          note: '通知与「最近结果」胶囊都是绝对定位覆盖层，内容区高度不随其出现变化。',
+        },
+        c: {
+          eyebrow: '方案 C',
+          title: '就地反馈 + 详情弹层',
+          intro: '结果直接出现在动作发生处：「测试连接」成功/失败以小胶囊显示在按钮旁，点击打开「测试过程」弹层；「加载模型列表」的结果并入候选面板顶部（可展开过程），失败时以同行小胶囊提示并可点开详情。抽屉顶部不再出现任何全局日志块。',
+          pros: '反馈与动作一一对应，信息最克制；零跳动；成功态几乎不占视觉注意力。',
+          cons: '排障入口比 A/B 更深一层（需点到「过程」）；多个动作的结果分散在各自位置，不集中。',
+          occupy: '不占位',
+          note: '结果胶囊与详情弹层都不在文档流内，纵向位移恒为 0px；详情可复制步骤给运维。',
+        },
+      };
+
+      /* ---------- 工具 ---------- */
+      const $ = (id) => document.getElementById(id);
+
+      function buildTestSteps(ok) {
+        const url = 'https://ds-api.yovole.com/v1/audio/transcriptions';
+        if (ok) {
+          return [
+            { name: '读取配置', detail: 'provider=other，API Key 已配置', ms: 0 },
+            { name: '解析请求地址', detail: url, ms: 0 },
+            { name: '请求供应商', detail: 'HTTP 200', ms: 70 },
+            { name: '解析返回内容', detail: '连接成功（静音探测 70ms）', ms: 0 },
+          ];
+        }
+        return [
+          { name: '读取配置', detail: 'provider=other，API Key 已配置', ms: 0 },
+          { name: '解析请求地址', detail: url, ms: 0 },
+          { name: '请求供应商', detail: 'HTTP 401', ms: 68, failed: true },
+        ];
+      }
+
+      function buildDiscoverSteps(ok) {
+        const url = 'https://ds-api.yovole.com/v1/models';
+        if (ok) {
+          return [
+            { name: '读取配置', detail: 'provider=other，API Key 已配置', ms: 0 },
+            { name: '解析请求地址', detail: url, ms: 0 },
+            { name: '请求供应商', detail: 'HTTP 200', ms: 70 },
+            { name: '解析返回内容', detail: MODELS.length + ' 个模型', ms: 0 },
+          ];
+        }
+        return [
+          { name: '读取配置', detail: 'provider=other，API Key 已配置', ms: 0 },
+          { name: '解析请求地址', detail: url, ms: 0 },
+          { name: '请求供应商', detail: 'HTTP 401', ms: 71, failed: true },
+        ];
+      }
+
+      function buildAction(kind, ok) {
+        if (kind === 'test') {
+          return {
+            kind: 'test',
+            ok,
+            elapsed: ok ? 70 : 68,
+            steps: buildTestSteps(ok),
+            title: ok ? '测试连接成功' : '测试连接失败',
+            summary: ok ? '测试连接成功' : '测试连接失败',
+            sub: ok ? '70ms · 静音探测' : 'HTTP 401 · Invalid token',
+            short: ok ? '已连通 · 70ms' : '失败 · HTTP 401',
+            error: ok ? '' : '语音模型鉴权失败（HTTP 401），请检查 API Key：Invalid token',
+            copyTitle: '测试连接过程',
+          };
+        }
+        return {
+          kind: 'discover',
+          ok,
+          elapsed: ok ? 70 : 71,
+          steps: buildDiscoverSteps(ok),
+          title: ok ? '加载模型列表成功' : '加载模型列表失败',
+          summary: ok ? '加载模型列表成功' : '加载模型列表失败',
+          sub: ok ? MODELS.length + ' 个模型 · 70ms' : 'HTTP 401 Unauthorized',
+          short: ok ? '已加载 ' + MODELS.length + ' 个模型 · 70ms' : '加载失败 · HTTP 401',
+          error: ok ? '' : '加载模型列表失败：HTTP 401 Unauthorized（请检查 API Key 是否正确）',
+          copyTitle: '加载模型列表过程',
+        };
+      }
+
+      function stepsHtml(steps) {
+        return steps.map((s) => {
+          const failed = Boolean(s.failed);
+          return (
+            '<li>' +
+            '<span class="mark ' + (failed ? 'err' : 'ok') + '">' + (failed ? '✗' : '✓') + '</span>' +
+            '<span class="step-name">' + escapeHtml(s.name) + '</span>' +
+            '<span class="step-detail">' + escapeHtml(s.detail) + '</span>' +
+            '<span class="step-ms">' + escapeHtml(String(s.ms)) + 'ms</span>' +
+            '</li>'
+          );
+        }).join('');
+      }
+
+      function stepsPlainText(a) {
+        const lines = [a.copyTitle + '（' + a.title + '）'];
+        a.steps.forEach((s, i) => {
+          lines.push((i + 1) + '. ' + s.name + '  ' + s.detail + '  ' + s.ms + 'ms');
+        });
+        if (!a.ok && a.error) lines.push('错误：' + a.error);
+        return lines.join('\n');
+      }
+
+      function escapeHtml(v) {
+        return String(v)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function copyText(text) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+        }
+        fallbackCopy(text);
+        return Promise.resolve();
+      }
+
+      function fallbackCopy(text) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); } catch (e) {}
+        document.body.removeChild(ta);
+      }
+
+      function flashCopied(btn, defaultText) {
+        const prev = defaultText || btn.textContent;
+        btn.textContent = '已复制';
+        setTimeout(() => { btn.textContent = prev; }, 1200);
+      }
+
+      /* ---------- 状态 ---------- */
+      let scheme = 'baseline';
+      let busy = false;
+      let pickerOpen = false;
+      let pickerQuery = '';
+      let lastAction = null;
+      let toastTimer = null;
+      let currentDetail = null;
+
+      /* ---------- 元素 ---------- */
+      const els = {
+        drawer: $('drawer'),
+        drawerBody: $('drawerBody'),
+        baselineDiag: $('baselineDiag'),
+        baselineTitle: $('baselineTitle'),
+        baselineSteps: $('baselineSteps'),
+        baselineError: $('baselineError'),
+        baselineJumpTag: $('baselineJumpTag'),
+        apiKeyInput: $('apiKeyInput'),
+        modelIdInput: $('modelIdInput'),
+        modelNameInput: $('modelNameInput'),
+        modelTypeSelect: $('modelTypeSelect'),
+        headModelId: $('headModelId'),
+        btnTest: $('btnTest'),
+        btnTestText: $('btnTestText'),
+        btnDiscover: $('btnDiscover'),
+        btnDiscoverText: $('btnDiscoverText'),
+        modelPicker: $('modelPicker'),
+        pickerSearch: $('pickerSearch'),
+        pickerCount: $('pickerCount'),
+        pickerList: $('pickerList'),
+        pickerClose: $('pickerClose'),
+        pickerStatusC: $('pickerStatusC'),
+        pickerStatusText: $('pickerStatusText'),
+        pickerProcessBtn: $('pickerProcessBtn'),
+        dockA: $('dockA'),
+        dockADetail: $('dockADetail'),
+        dockABar: $('dockABar'),
+        dockADot: $('dockADot'),
+        dockATitle: $('dockATitle'),
+        dockASub: $('dockASub'),
+        dockAToggle: $('dockAToggle'),
+        dockACopy: $('dockACopy'),
+        dockAClose: $('dockAClose'),
+        dockATitleDetail: $('dockATitleDetail'),
+        dockASteps: $('dockASteps'),
+        dockAError: $('dockAError'),
+        toastB: $('toastB'),
+        recentPill: $('recentPill'),
+        detailPopC: $('detailPopC'),
+        testInlineC: $('testInlineC'),
+        discoverInlineC: $('discoverInlineC'),
+        shiftValue: $('shiftValue'),
+        occupyValue: $('occupyValue'),
+        metricNote: $('metricNote'),
+        schemeEyebrow: $('schemeEyebrow'),
+        schemeTitle: $('schemeTitle'),
+        schemeIntro: $('schemeIntro'),
+        schemePros: $('schemePros'),
+        schemeCons: $('schemeCons'),
+        simulateFail: $('simulateFail'),
+        btnReset: $('btnReset'),
+      };
+
+      /* ---------- 说明区更新 ---------- */
+      function applySchemeMeta() {
+        const meta = SCHEMES[scheme];
+        els.schemeEyebrow.textContent = meta.eyebrow;
+        els.schemeEyebrow.className = 'notes-eyebrow' + (scheme === 'baseline' ? ' baseline' : '');
+        els.schemeTitle.textContent = meta.title;
+        els.schemeIntro.textContent = meta.intro;
+        els.schemePros.textContent = meta.pros;
+        els.schemeCons.textContent = meta.cons;
+        els.metricNote.textContent = meta.note;
+        els.occupyValue.textContent = meta.occupy;
+        els.occupyValue.className = 'v' + (scheme === 'baseline' ? ' bad' : ' ok');
+      }
+
+      /* ---------- 位移指标 ---------- */
+      function setShift(value) {
+        if (value === null) {
+          els.shiftValue.textContent = '尚未操作';
+          els.shiftValue.className = 'v idle';
+          return;
+        }
+        els.shiftValue.textContent = value + 'px';
+        els.shiftValue.className = 'v ' + (value === 0 ? 'ok' : 'bad');
+        if (scheme === 'baseline') {
+          els.baselineJumpTag.textContent = value > 0 ? '下推 ' + value + 'px' : '插入顶部 · 下推内容';
+        }
+      }
+
+      /* ---------- 候选面板 ---------- */
+      function filteredModels() {
+        const q = pickerQuery.trim().toLowerCase();
+        if (!q) return MODELS;
+        return MODELS.filter((m) =>
+          m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q)
+        );
+      }
+
+      function renderPickerList() {
+        const list = filteredModels();
+        els.pickerCount.textContent = list.length + '/' + MODELS.length;
+        if (!list.length) {
+          els.pickerList.innerHTML = '<div style="padding:18px 12px;text-align:center;font-size:12px;color:#94a3b8;">未找到匹配的候选模型</div>';
+          return;
+        }
+        els.pickerList.innerHTML = list.map((m) => {
+          const meta = TYPE_META[m.type] || TYPE_META.llm;
+          return (
+            '<button type="button" class="picker-item" data-model-id="' + escapeHtml(m.id) + '">' +
+              '<span class="names">' +
+                '<span class="name">' + escapeHtml(m.name) + '</span>' +
+                '<span class="mid">' + escapeHtml(m.id) + '</span>' +
+              '</span>' +
+              '<span class="type-badge ' + meta.cls + '">' + meta.label + '</span>' +
+              (m.exists ? '<span class="exists-badge">已存在</span>' : '') +
+            '</button>'
+          );
+        }).join('');
+        els.pickerList.querySelectorAll('.picker-item').forEach((btn) => {
+          btn.addEventListener('click', () => selectModel(btn.getAttribute('data-model-id')));
+        });
+      }
+
+      function renderPickerStatus() {
+        const show = scheme === 'c' && lastAction && lastAction.kind === 'discover' && lastAction.ok;
+        els.pickerStatusC.classList.toggle('is-hidden', !show);
+        if (show) {
+          els.pickerStatusText.textContent = '已加载 ' + MODELS.length + ' 个模型 · ' + lastAction.elapsed + 'ms';
+        }
+      }
+
+      function openPicker() {
+        pickerOpen = true;
+        pickerQuery = '';
+        els.pickerSearch.value = '';
+        els.modelPicker.classList.remove('is-hidden');
+        renderPickerStatus();
+        renderPickerList();
+      }
+
+      function closePicker() {
+        pickerOpen = false;
+        els.modelPicker.classList.add('is-hidden');
+        els.pickerStatusC.classList.add('is-hidden');
+      }
+
+      function selectModel(modelId) {
+        const model = MODELS.find((m) => m.id === modelId);
+        if (!model) return;
+        els.modelIdInput.value = model.id;
+        if (!els.modelNameInput.value.trim() || els.modelNameInput.value === DETAIL_DEFAULTS.modelName) {
+          els.modelNameInput.value = model.name;
+        }
+        els.modelTypeSelect.value = model.type;
+        els.headModelId.textContent = model.id;
+        closePicker();
+      }
+
+      /* ---------- 方案 A ---------- */
+      function applyA(a) {
+        els.dockA.classList.remove('is-hidden');
+        els.dockABar.classList.toggle('is-error', !a.ok);
+        els.dockADot.className = 'status-dot ' + (a.ok ? 'ok' : 'err');
+        els.dockATitle.textContent = a.title;
+        els.dockASub.textContent = a.sub;
+        els.dockATitleDetail.textContent = a.copyTitle;
+        els.dockASteps.innerHTML = stepsHtml(a.steps);
+        els.dockAError.textContent = a.error || '';
+        els.dockAError.classList.toggle('is-hidden', a.ok);
+        const detail = els.dockADetail;
+        detail.classList.toggle('is-hidden', a.ok);
+        els.dockAToggle.textContent = a.ok ? '查看过程' : '收起过程';
+
+        els.dockAToggle.onclick = () => {
+          const hidden = detail.classList.toggle('is-hidden');
+          els.dockAToggle.textContent = hidden ? '查看过程' : '收起过程';
+        };
+        const copyBtn = detail.querySelector('.copy-btn');
+        copyBtn.onclick = () => { copyText(stepsPlainText(a)); flashCopied(copyBtn); };
+        els.dockACopy.onclick = () => { copyText(stepsPlainText(a)); flashCopied(els.dockACopy, '复制'); };
+        els.dockAClose.onclick = () => { els.dockA.classList.add('is-hidden'); };
+      }
+
+      /* ---------- 方案 B ---------- */
+      function renderToastB(a, options) {
+        const expanded = Boolean(options && options.expanded);
+        const auto = Boolean(options && options.auto);
+        els.toastB.classList.toggle('is-error', !a.ok);
+        els.toastB.innerHTML =
+          '<div class="toast-body">' +
+            '<div class="toast-row">' +
+              '<span class="status-dot ' + (a.ok ? 'ok' : 'err') + '"></span>' +
+              '<span class="toast-main">' +
+                '<span class="toast-title">' + escapeHtml(a.title) + '</span>' +
+                '<span class="toast-sub">' + escapeHtml(a.sub) + '</span>' +
+              '</span>' +
+              '<button type="button" class="link-btn" data-act="toggle">' + (expanded ? '收起过程' : '查看过程') + '</button>' +
+              '<button type="button" class="link-btn" data-act="copy">复制</button>' +
+              '<button type="button" class="dock-close" data-act="close" aria-label="关闭通知">×</button>' +
+            '</div>' +
+            '<div class="toast-steps' + (expanded ? '' : ' is-hidden') + '" data-role="steps">' +
+              (!a.ok && a.error ? '<p class="steps-error" style="margin-top:0;">' + escapeHtml(a.error) + '</p>' : '') +
+              '<ol class="steps">' + stepsHtml(a.steps) + '</ol>' +
+            '</div>' +
+          '</div>' +
+          (auto ? '<div class="toast-progress"></div>' : '');
+
+        const stepsBox = els.toastB.querySelector('[data-role="steps"]');
+        const toggleBtn = els.toastB.querySelector('[data-act="toggle"]');
+        const copyBtn = els.toastB.querySelector('[data-act="copy"]');
+        const closeBtn = els.toastB.querySelector('[data-act="close"]');
+        toggleBtn.addEventListener('click', () => {
+          const hidden = stepsBox.classList.toggle('is-hidden');
+          toggleBtn.textContent = hidden ? '查看过程' : '收起过程';
+          if (!hidden) {
+            clearTimeout(toastTimer);
+            const progress = els.toastB.querySelector('.toast-progress');
+            if (progress) progress.remove();
+          }
+        });
+        copyBtn.addEventListener('click', () => { copyText(stepsPlainText(a)); flashCopied(copyBtn); });
+        closeBtn.addEventListener('click', () => hideToastB(a));
+        els.recentPill.classList.add('is-hidden');
+      }
+
+      function showToastB(a, options) {
+        clearTimeout(toastTimer);
+        els.toastB.classList.remove('is-hidden');
+        els.recentPill.classList.add('is-hidden');
+        renderToastB(a, options);
+        if (options && options.auto) {
+          toastTimer = setTimeout(() => hideToastB(a), 4000);
+        }
+      }
+
+      function hideToastB(a) {
+        clearTimeout(toastTimer);
+        els.toastB.classList.add('is-hidden');
+        if (a) {
+          els.recentPill.innerHTML =
+            '<span class="status-dot ' + (a.ok ? 'ok' : 'err') + '"></span>' +
+            '最近结果：' + escapeHtml(a.short);
+          els.recentPill.classList.remove('is-hidden');
+          els.recentPill.onclick = () => {
+            els.recentPill.classList.add('is-hidden');
+            showToastB(a, { expanded: true, auto: false });
+          };
+        }
+      }
+
+      function applyB(a) {
+        showToastB(a, { expanded: !a.ok, auto: a.ok });
+      }
+
+      /* ---------- 方案 C ---------- */
+      function openDetailPopC(a, chipKey) {
+        currentDetail = a;
+        currentDetail.__chip = chipKey || currentDetail.__chip || null;
+        els.detailPopC.innerHTML =
+          '<div class="detail-head">' +
+            '<span class="detail-title">' + escapeHtml(a.copyTitle) + '</span>' +
+            '<span class="grow"></span>' +
+            '<button type="button" class="link-btn" data-act="copy">复制</button>' +
+            '<button type="button" class="dock-close" data-act="close" aria-label="关闭过程" style="font-size:16px;">×</button>' +
+          '</div>' +
+          (!a.ok && a.error ? '<p class="steps-error">' + escapeHtml(a.error) + '</p>' : '') +
+          '<ol class="steps">' + stepsHtml(a.steps) + '</ol>';
+        els.detailPopC.classList.remove('is-hidden');
+        const copyBtn = els.detailPopC.querySelector('[data-act="copy"]');
+        copyBtn.addEventListener('click', () => { copyText(stepsPlainText(a)); flashCopied(copyBtn); });
+        els.detailPopC.querySelector('[data-act="close"]').addEventListener('click', () => {
+          els.detailPopC.classList.add('is-hidden');
+          currentDetail = null;
+        });
+      }
+
+      function applyC(a) {
+        if (a.kind === 'test') {
+          els.testInlineC.classList.remove('is-hidden');
+          els.testInlineC.innerHTML =
+            '<button type="button" class="inline-chip' + (a.ok ? '' : ' is-error') + '">' +
+              '<span class="inline-dot"></span>' +
+              escapeHtml(a.ok ? '已连通 · 70ms' : '失败 · HTTP 401') +
+              ' <span class="chip-link">过程</span>' +
+            '</button>';
+          const btn = els.testInlineC.querySelector('.inline-chip');
+          btn.addEventListener('click', () => {
+            if (currentDetail && currentDetail.__chip === 'test') {
+              els.detailPopC.classList.add('is-hidden');
+              currentDetail = null;
+              return;
+            }
+            openDetailPopC(a, 'test');
+          });
+          if (!a.ok) openDetailPopC(a, 'test');
+        } else if (a.kind === 'discover') {
+          if (a.ok) {
+            // 打开候选面板后，顶部状态条承接结果
+            openPicker();
+          } else {
+            els.discoverInlineC.classList.remove('is-hidden');
+            els.discoverInlineC.innerHTML =
+              '<button type="button" class="inline-chip is-error">' +
+                '<span class="inline-dot"></span>' +
+                '加载失败 · HTTP 401 <span class="chip-link">过程</span>' +
+              '</button>';
+            const btn = els.discoverInlineC.querySelector('.inline-chip');
+            btn.addEventListener('click', () => {
+              if (currentDetail && currentDetail.__chip === 'discover') {
+                els.detailPopC.classList.add('is-hidden');
+                currentDetail = null;
+                return;
+              }
+              openDetailPopC(a, 'discover');
+            });
+            openDetailPopC(a, 'discover');
+          }
+        }
+      }
+
+      /* ---------- 现状 ---------- */
+      function renderBaseline(a) {
+        els.baselineDiag.classList.remove('is-hidden');
+        els.baselineDiag.classList.toggle('is-error', !a.ok);
+        els.baselineTitle.textContent = a.ok ? '测试过程（可复制）' : '操作失败，过程如下（可复制给运维排查）';
+        els.baselineSteps.innerHTML = stepsHtml(a.steps);
+        els.baselineError.textContent = a.error || '';
+        els.baselineError.classList.toggle('is-hidden', a.ok);
+        els.baselineJumpTag.textContent = '插入顶部 · 下推内容';
+
+        const copyBtn = els.baselineDiag.querySelector('.diag-copy');
+        copyBtn.onclick = () => { copyText(stepsPlainText(a)); flashCopied(copyBtn); };
+        els.baselineDiag.querySelector('.diag-close').onclick = () => {
+          els.baselineDiag.classList.add('is-hidden');
+          els.occupyValue.textContent = '0px（已关闭）';
+        };
+      }
+
+      /* ---------- 运行模拟 ---------- */
+      function clearTransientForNewRun() {
+        clearTimeout(toastTimer);
+        els.detailPopC.classList.add('is-hidden');
+        els.testInlineC.classList.add('is-hidden');
+        els.discoverInlineC.classList.add('is-hidden');
+        els.recentPill.classList.add('is-hidden');
+        els.toastB.classList.add('is-hidden');
+        els.baselineDiag.classList.add('is-hidden');
+        els.dockA.classList.add('is-hidden');
+        currentDetail = null;
+      }
+
+      function setBusy(kind, isBusy) {
+        if (kind === 'test') {
+          els.btnTest.disabled = isBusy;
+          els.btnTestText.textContent = isBusy ? '测试中…' : '测试连接';
+        } else {
+          els.btnDiscover.disabled = isBusy;
+          els.btnDiscoverText.textContent = isBusy ? '加载中…' : '加载模型列表';
+        }
+      }
+
+      function runAction(kind) {
+        if (busy) return;
+        busy = true;
+        const ok = !els.simulateFail.checked;
+        closePicker();
+        clearTransientForNewRun();
+
+        const anchor = els.modelIdInput;
+        const beforeTop = anchor.getBoundingClientRect().top;
+
+        setBusy(kind, true);
+        setShift(null);
+
+        setTimeout(() => {
+          const action = buildAction(kind, ok);
+          lastAction = action;
+
+          if (scheme === 'baseline') {
+            renderBaseline(action);
+            els.occupyValue.textContent = '约 ' + Math.round(els.baselineDiag.getBoundingClientRect().height) + 'px';
+          } else if (scheme === 'a') {
+            applyA(action);
+            els.occupyValue.textContent = '不占位';
+          } else if (scheme === 'b') {
+            applyB(action);
+            els.occupyValue.textContent = '不占位';
+          } else if (scheme === 'c') {
+            applyC(action);
+            els.occupyValue.textContent = '不占位';
+          }
+
+          // 加载模型列表成功时打开候选面板（方案 C 已在 applyC 中打开，避免重复）
+          if (action.kind === 'discover' && action.ok && scheme !== 'c') {
+            openPicker();
+          } else if (action.kind === 'discover' && action.ok && scheme === 'c') {
+            renderPickerStatus();
+          }
+
+          setBusy(kind, false);
+          busy = false;
+
+          requestAnimationFrame(() => {
+            const afterTop = anchor.getBoundingClientRect().top;
+            const shift = Math.max(0, Math.round(afterTop - beforeTop));
+            setShift(shift);
+            if (scheme === 'baseline') {
+              els.baselineJumpTag.textContent = shift > 0 ? '下推 ' + shift + 'px' : '插入顶部 · 下推内容';
+            }
+          });
+        }, 420);
+      }
+
+      /* ---------- 重置 / 切换 ---------- */
+      function resetDemo() {
+        clearTimeout(toastTimer);
+        busy = false;
+        pickerOpen = false;
+        pickerQuery = '';
+        lastAction = null;
+        currentDetail = null;
+
+        els.baselineDiag.classList.add('is-hidden');
+        els.dockA.classList.add('is-hidden');
+        els.dockADetail.classList.add('is-hidden');
+        els.toastB.classList.add('is-hidden');
+        els.recentPill.classList.add('is-hidden');
+        els.detailPopC.classList.add('is-hidden');
+        els.testInlineC.classList.add('is-hidden');
+        els.discoverInlineC.classList.add('is-hidden');
+        els.modelPicker.classList.add('is-hidden');
+        els.pickerStatusC.classList.add('is-hidden');
+
+        els.modelIdInput.value = DETAIL_DEFAULTS.modelId;
+        els.modelNameInput.value = DETAIL_DEFAULTS.modelName;
+        els.modelTypeSelect.value = DETAIL_DEFAULTS.modelType;
+        els.headModelId.textContent = DETAIL_DEFAULTS.modelId;
+        els.modelNameInput.placeholder = '';
+        els.apiKeyInput.value = '已配置，留空则保留原密钥';
+
+        els.simulateFail.checked = false;
+        els.btnTest.disabled = false;
+        els.btnTestText.textContent = '测试连接';
+        els.btnDiscover.disabled = false;
+        els.btnDiscoverText.textContent = '加载模型列表';
+
+        setShift(null);
+        applySchemeMeta();
+      }
+
+      function switchScheme(name) {
+        if (!SCHEMES[name]) return;
+        scheme = name;
+        document.querySelectorAll('.flow-tab').forEach((tab) => {
+          tab.classList.toggle('active', tab.getAttribute('data-scheme') === name);
+        });
+        resetDemo();
+        els.metricNote.textContent = SCHEMES[name].note;
+      }
+
+      /* ---------- 事件绑定 ---------- */
+      document.querySelectorAll('.flow-tab').forEach((tab) => {
+        tab.addEventListener('click', () => switchScheme(tab.getAttribute('data-scheme')));
+      });
+      els.btnTest.addEventListener('click', () => runAction('test'));
+      els.btnDiscover.addEventListener('click', () => runAction('discover'));
+      els.btnReset.addEventListener('click', resetDemo);
+
+      els.pickerSearch.addEventListener('input', () => {
+        pickerQuery = els.pickerSearch.value;
+        renderPickerList();
+      });
+      els.pickerClose.addEventListener('click', closePicker);
+      els.pickerProcessBtn.addEventListener('click', () => {
+        if (lastAction && lastAction.kind === 'discover' && lastAction.ok) {
+          openDetailPopC(lastAction);
+        }
+      });
+
+      const tempRange = $('tempRange');
+      const tempVal = $('tempVal');
+      if (tempRange && tempVal) {
+        tempRange.addEventListener('input', () => {
+          tempVal.textContent = Number(tempRange.value).toFixed(2);
+        });
+      }
+
+      // 初始
+      switchScheme('baseline');
+    })();
+  </script>
+</body>
+</html>

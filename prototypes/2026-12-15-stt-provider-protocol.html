@@ -1,0 +1,1868 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>模型管理 · 语音模型供应商与识别协议适配原型</title>
+  <meta name="prototype-kind" content="方案对比" />
+  <style>
+    :root {
+      --bg-page: #eef1f6;
+      --bg-card: #ffffff;
+      --bg-subtle: #f8fafc;
+      --bg-hover: #f1f5f9;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text-primary: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #8b95a5;
+      --primary: #1677ff;
+      --primary-soft: rgba(22, 119, 255, 0.1);
+      --primary-dark: #0958d9;
+      --green: #059669;
+      --green-soft: #ecfdf5;
+      --red: #dc2626;
+      --red-soft: #fef2f2;
+      --amber: #b45309;
+      --amber-soft: #fffbeb;
+      --cyan: #0e7490;
+      --cyan-soft: #ecfeff;
+      --purple: #6d28d9;
+      --purple-soft: #f5f3ff;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-md: 0 12px 30px rgba(15, 23, 42, 0.14);
+      --shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.12);
+      --radius-lg: 14px;
+      --radius-md: 10px;
+      --radius-sm: 8px;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg-page);
+      color: var(--text-primary);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      line-height: 1.55;
+    }
+
+    button { font-family: inherit; }
+    button, input, select { font-size: inherit; }
+    .is-hidden { display: none !important; }
+
+    /* ---------- 顶栏 ---------- */
+    .proto-header {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      padding: 11px 24px;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .proto-title-group { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .proto-badge {
+      flex-shrink: 0;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 11px;
+      font-weight: 650;
+    }
+    .proto-title { font-size: 14.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .flow-tabs { display: flex; gap: 4px; margin-left: auto; flex-wrap: wrap; }
+    .flow-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: all 0.15s;
+      white-space: nowrap;
+    }
+    .flow-tab:hover { background: var(--bg-hover); color: var(--text-primary); }
+    .flow-tab.active {
+      border-color: rgba(22, 119, 255, 0.28);
+      background: var(--primary-soft);
+      color: var(--primary-dark);
+    }
+    .flow-tab .num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 17px;
+      height: 17px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.25);
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+    .flow-tab.active .num { background: var(--primary); color: #fff; }
+    .flow-tab.baseline .num { background: rgba(220, 38, 38, 0.12); color: var(--red); }
+
+    /* ---------- 布局 ---------- */
+    .layout {
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 22px;
+      padding: 22px 24px 48px;
+      flex-wrap: wrap;
+    }
+
+    /* ---------- 左侧说明 ---------- */
+    .notes {
+      width: 320px;
+      flex-shrink: 0;
+      position: sticky;
+      top: 70px;
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+      padding: 18px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-sm);
+    }
+    .notes-eyebrow {
+      display: inline-flex;
+      align-self: flex-start;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary-dark);
+      font-size: 11px;
+      font-weight: 650;
+    }
+    .notes-eyebrow.baseline { background: var(--red-soft); color: var(--red); }
+    .notes h2 { margin: 0; font-size: 16px; line-height: 1.4; font-weight: 650; }
+    .notes .intro { margin: 0; font-size: 12.5px; line-height: 1.7; color: var(--text-secondary); }
+    .tradeoff {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding: 11px 12px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      font-size: 12px;
+      line-height: 1.65;
+      color: var(--text-secondary);
+    }
+    .tradeoff p { margin: 0; }
+    .tradeoff b { color: var(--text-primary); font-weight: 650; }
+    .tradeoff .good b { color: var(--green); }
+    .tradeoff .warn b { color: var(--amber); }
+
+    .matrix {
+      padding: 10px 11px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--bg-card);
+    }
+    .matrix-title { font-size: 11px; font-weight: 650; color: var(--text-muted); margin-bottom: 6px; }
+    .m-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 0;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+    .m-row + .m-row { border-top: 1px dashed #eef2f7; }
+
+    .steps-tip {
+      margin: 0;
+      padding: 10px 0 0 16px;
+      border-top: 1px dashed var(--border);
+      font-size: 11.5px;
+      line-height: 1.8;
+      color: var(--text-muted);
+    }
+    .steps-tip b { color: var(--text-secondary); font-weight: 600; }
+    .reset-btn {
+      align-self: flex-start;
+      padding: 5px 11px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .reset-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+    /* ---------- 右侧舞台 ---------- */
+    .stage { flex: 1; min-width: 0; max-width: 660px; display: flex; justify-content: center; }
+    .page-mock {
+      width: 100%;
+      max-width: 640px;
+      padding: 12px;
+      border-radius: 20px;
+      border: 1px solid var(--border);
+      background:
+        radial-gradient(circle at 12% 0%, rgba(22, 119, 255, 0.08), transparent 45%),
+        linear-gradient(180deg, #f8fafc, #edf1f7);
+      box-shadow: var(--shadow-lg);
+    }
+    .page-crumb {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 6px 10px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .page-crumb b { color: var(--text-secondary); font-weight: 600; }
+
+    /* 抽屉 */
+    .drawer {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      height: 748px;
+      max-height: calc(100vh - 126px);
+      min-height: 580px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14);
+    }
+    .drawer-head {
+      flex-shrink: 0;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      background: #fff;
+      border-bottom: 1px solid var(--border);
+      position: relative;
+      z-index: 25;
+    }
+    .drawer-head h3 { margin: 0; font-size: 15px; font-weight: 700; }
+    .drawer-head p { margin: 2px 0 0; font-size: 11.5px; color: var(--text-muted); }
+    .drawer-head p b { color: var(--text-secondary); font-weight: 550; }
+
+    .drawer-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      scrollbar-width: thin;
+      scrollbar-color: #cbd5e1 transparent;
+    }
+    .drawer-body::-webkit-scrollbar { width: 8px; }
+    .drawer-body::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
+
+    .card {
+      flex-shrink: 0;
+      padding: 14px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: var(--shadow-sm);
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 9px;
+      margin-bottom: 11px;
+      border-bottom: 1px solid #f1f5f9;
+    }
+    .card-head h4 { margin: 0; font-size: 13px; font-weight: 650; }
+    .card-head span { font-size: 11px; color: var(--text-muted); }
+
+    .field-label { display: block; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); margin-bottom: 5px; }
+    .form-input {
+      width: 100%;
+      height: 38px;
+      padding: 0 11px;
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      background: #fff;
+      color: var(--text-primary);
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .form-input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(22, 119, 255, 0.12); }
+    .form-input.font-mono { font-family: var(--font-mono); font-size: 12.5px; }
+    .form-input:disabled { background: #f8fafc; color: var(--text-muted); cursor: not-allowed; }
+    .field-hint { margin: 5px 0 0; font-size: 11px; color: var(--text-muted); line-height: 1.55; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }
+
+    /* 供应商下拉 */
+    .provider-select { position: relative; }
+    .provider-trigger {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      height: 40px;
+      padding: 0 11px;
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      background: #fff;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 0.15s;
+    }
+    .provider-trigger:hover { border-color: #94a3b8; }
+    .provider-trigger .left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .provider-avatar {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      color: #fff;
+      font-size: 9px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+    .provider-trigger .name { font-size: 13px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chev { color: var(--text-muted); font-size: 11px; }
+    .provider-menu {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      right: 0;
+      z-index: 50;
+      max-height: 292px;
+      overflow-y: auto;
+      padding: 5px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      box-shadow: var(--shadow-md);
+    }
+    .menu-note {
+      padding: 6px 8px;
+      margin-bottom: 4px;
+      border-radius: 7px;
+      background: var(--primary-soft);
+      color: var(--primary-dark);
+      font-size: 11px;
+    }
+    .provider-item {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      width: 100%;
+      padding: 8px 8px;
+      border: none;
+      border-radius: 8px;
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.12s;
+    }
+    .provider-item:hover { background: var(--bg-hover); }
+    .provider-item.active { background: #eff6ff; }
+    .provider-info { min-width: 0; flex: 1; }
+    .provider-name { display: block; font-size: 12.5px; font-weight: 600; color: #1f2937; }
+    .provider-base { display: block; font-size: 10.5px; color: var(--text-muted); font-family: var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .tag {
+      flex-shrink: 0;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 10px;
+      font-weight: 650;
+      line-height: 1.35;
+      white-space: nowrap;
+    }
+    .tag-ok { background: #d1fae5; color: #047857; }
+    .tag-chat { background: #fef3c7; color: #92400e; }
+    .tag-manual { background: #e0e7ff; color: #3730a3; }
+    .tag-no { background: #fee2e2; color: #b91c1c; }
+
+    /* 模型标识区 */
+    .id-row { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; margin-top: 12px; }
+    .id-row .field-label { margin: 0; }
+    .id-row .spacer { flex: 1; }
+    .discover-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border: none;
+      border-radius: 7px;
+      background: #eff6ff;
+      color: #2563eb;
+      font-size: 11.5px;
+      font-weight: 650;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s;
+    }
+    .discover-btn:hover { background: #dbeafe; }
+    .discover-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    /* 兼容性横幅 */
+    .banner {
+      display: flex;
+      gap: 8px;
+      margin-top: 12px;
+      padding: 9px 11px;
+      border-radius: 9px;
+      font-size: 11.5px;
+      line-height: 1.6;
+      border: 1px solid transparent;
+    }
+    .banner-ok { background: var(--green-soft); border-color: #a7f3d0; color: #065f46; }
+    .banner-warn { background: var(--amber-soft); border-color: #fde68a; color: #92400e; }
+    .banner-error { background: var(--red-soft); border-color: #fecaca; color: #991b1b; }
+    .banner-info { background: var(--primary-soft); border-color: rgba(22, 119, 255, 0.22); color: #1e40af; }
+    .b-icon { flex-shrink: 0; width: 16px; height: 16px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 800; background: rgba(255, 255, 255, 0.65); }
+    .banner-ok .b-icon { color: var(--green); }
+    .banner-warn .b-icon { color: var(--amber); }
+    .banner-error .b-icon { color: var(--red); }
+    .banner-info .b-icon { color: var(--primary-dark); }
+    .b-text { min-width: 0; }
+    .b-text b { display: block; font-weight: 650; color: inherit; }
+    .b-text span { display: block; opacity: 0.92; }
+    .b-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+    .b-actions button {
+      padding: 3px 8px;
+      border: 1px solid currentColor;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.72);
+      color: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .b-actions button:hover { background: #fff; }
+
+    /* 识别协议（方案 B） */
+    .protocol-field {
+      margin-top: 12px;
+      padding: 11px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--bg-subtle);
+    }
+    .protocol-field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .protocol-field-head .rec { font-size: 10.5px; color: var(--text-muted); }
+    .protocol-select {
+      width: 100%;
+      height: 36px;
+      padding: 0 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      background: #fff;
+      color: var(--text-primary);
+      outline: none;
+      font-size: 12px;
+    }
+    .protocol-select:focus { border-color: var(--primary); }
+    .protocol-select:disabled { background: #f1f5f9; color: var(--text-muted); }
+
+    /* 识别协议优先卡（方案 C） */
+    .protocol-cards { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+    .protocol-card {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      width: 100%;
+      padding: 10px 11px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #fff;
+      text-align: left;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .protocol-card:hover { border-color: #93c5fd; }
+    .protocol-card.active {
+      border-color: var(--primary);
+      background: rgba(22, 119, 255, 0.05);
+      box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.08);
+    }
+    .protocol-card.disabled { opacity: 0.6; cursor: not-allowed; background: var(--bg-subtle); }
+    .protocol-card.disabled:hover { border-color: var(--border); }
+    .radio-dot {
+      flex-shrink: 0;
+      width: 14px;
+      height: 14px;
+      margin-top: 2px;
+      border: 1.5px solid var(--border-strong);
+      border-radius: 999px;
+      background: #fff;
+      position: relative;
+    }
+    .protocol-card.active .radio-dot { border-color: var(--primary); }
+    .protocol-card.active .radio-dot::after {
+      content: '';
+      position: absolute;
+      inset: 2px;
+      border-radius: 999px;
+      background: var(--primary);
+    }
+    .protocol-card-body { min-width: 0; flex: 1; }
+    .protocol-card-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; font-weight: 650; color: #1f2937; }
+    .protocol-card-desc { display: block; margin-top: 2px; font-size: 11px; line-height: 1.55; color: var(--text-secondary); }
+    .protocol-card code { font-family: var(--font-mono); font-size: 10.5px; background: rgba(15, 23, 42, 0.05); padding: 1px 4px; border-radius: 4px; }
+
+    /* 请求预览 */
+    .preview {
+      margin-top: 12px;
+      padding: 10px 11px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #fbfdff;
+    }
+    .preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
+    .preview-title { font-size: 11.5px; font-weight: 650; color: var(--text-secondary); }
+    .preview-badge { padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 650; white-space: nowrap; }
+    .badge-ok { background: #d1fae5; color: #047857; }
+    .badge-warn { background: #fef3c7; color: #92400e; }
+    .badge-bad { background: #fee2e2; color: #b91c1c; }
+    .preview-url {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+      font-size: 11px;
+      line-height: 1.5;
+    }
+    .preview-url .method {
+      flex-shrink: 0;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: #e0edff;
+      color: #1d4ed8;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+    }
+    .preview-url code { min-width: 0; flex: 1; font-family: var(--font-mono); font-size: 10.5px; color: #334155; word-break: break-all; }
+    .preview-meta { margin-top: 3px; font-size: 10.5px; color: var(--text-muted); word-break: break-all; }
+    .preview-body {
+      margin: 7px 0 0;
+      padding: 8px 9px;
+      max-height: 172px;
+      overflow: auto;
+      border-radius: 7px;
+      background: #f8fafc;
+      border: 1px solid #eef2f7;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      line-height: 1.55;
+      color: #334155;
+      white-space: pre;
+    }
+    .preview-note { margin: 7px 0 0; font-size: 10.5px; line-height: 1.6; color: var(--text-muted); }
+
+    /* 测试结果 */
+    .result-box {
+      margin-top: 10px;
+      padding: 10px 11px;
+      border: 1px solid transparent;
+      border-radius: 10px;
+    }
+    .result-ok { background: var(--green-soft); border-color: #a7f3d0; }
+    .result-err { background: var(--red-soft); border-color: #fecaca; }
+    .result-head { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+    .result-head b { font-weight: 650; color: #1f2937; }
+    .result-sub { font-size: 11px; color: var(--text-muted); }
+    .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; }
+    .status-dot.ok { background: var(--green); }
+    .status-dot.err { background: var(--red); }
+    .steps { list-style: none; margin: 7px 0 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+    .steps li { display: flex; align-items: flex-start; gap: 7px; font-size: 11px; line-height: 1.5; }
+    .steps .mark { flex-shrink: 0; width: 11px; font-weight: 700; }
+    .steps .mark.ok { color: var(--green); }
+    .steps .mark.err { color: var(--red); }
+    .steps .step-name { flex-shrink: 0; font-weight: 600; color: #374151; }
+    .steps .step-detail { flex: 1; min-width: 0; color: #64748b; word-break: break-all; }
+    .steps .step-ms { flex-shrink: 0; font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); }
+    .result-error {
+      margin: 7px 0 0;
+      padding: 7px 9px;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.7);
+      color: #991b1b;
+      font-size: 11px;
+      line-height: 1.55;
+      word-break: break-all;
+    }
+
+    .stt-note {
+      margin-top: 11px;
+      padding: 8px 10px;
+      border: 1px solid #a5f3fc;
+      border-radius: 9px;
+      background: var(--cyan-soft);
+      color: #155e75;
+      font-size: 11.5px;
+      line-height: 1.6;
+    }
+    .stt-note code { font-family: var(--font-mono); font-size: 11px; }
+
+    .non-stt-note {
+      margin-top: 11px;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      font-size: 11.5px;
+    }
+
+    /* 底栏 */
+    .drawer-foot {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 16px;
+      background: #fff;
+      border-top: 1px solid var(--border);
+      position: relative;
+      z-index: 30;
+    }
+    .foot-check { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: #374151; cursor: pointer; }
+    .foot-check input { width: 15px; height: 15px; accent-color: var(--primary); cursor: pointer; }
+    .foot-spacer { flex: 1; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 34px;
+      padding: 0 13px;
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      background: #fff;
+      color: #374151;
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+    .btn:hover { background: var(--bg-hover); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-test {
+      border-color: rgba(22, 119, 255, 0.3);
+      background: rgba(22, 119, 255, 0.06);
+      color: var(--primary-dark);
+    }
+    .btn-test:hover { background: rgba(22, 119, 255, 0.12); }
+    .btn-primary {
+      border-color: transparent;
+      background: var(--primary);
+      color: #fff;
+      font-weight: 650;
+      padding: 0 17px;
+    }
+    .btn-primary:hover { background: var(--primary-dark); }
+
+    /* 页面提示 */
+    .proto-toast {
+      position: fixed;
+      left: 50%;
+      bottom: 28px;
+      transform: translateX(-50%);
+      z-index: 300;
+      max-width: min(560px, calc(100vw - 32px));
+      padding: 9px 14px;
+      border-radius: 10px;
+      background: #0f172a;
+      color: #fff;
+      font-size: 12px;
+      line-height: 1.5;
+      box-shadow: 0 16px 40px rgba(15, 23, 42, 0.28);
+    }
+    .proto-toast.err { background: #991b1b; }
+
+    @media (max-width: 1040px) {
+      .layout { flex-direction: column; align-items: center; }
+      .notes { width: 100%; max-width: 640px; position: static; }
+      .stage { width: 100%; }
+      .drawer { height: 720px; }
+    }
+    @media (max-width: 620px) {
+      .proto-header { padding: 10px 14px; }
+      .layout { padding: 14px 12px 36px; gap: 14px; }
+      .grid-2 { grid-template-columns: 1fr; }
+      .page-mock { padding: 8px; }
+      .drawer { height: 700px; }
+      .drawer-foot { flex-wrap: wrap; }
+      .foot-spacer { display: none; }
+      .foot-check { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <header class="proto-header">
+    <div class="proto-title-group">
+      <span class="proto-badge">方案对比</span>
+      <span class="proto-title">模型管理 · 语音模型供应商与识别协议适配</span>
+    </div>
+    <nav class="flow-tabs" id="flowTabs" aria-label="方案切换">
+      <button type="button" class="flow-tab baseline active" data-scheme="baseline"><span class="num">!</span>现状问题</button>
+      <button type="button" class="flow-tab" data-scheme="a"><span class="num">A</span>提示与拦截</button>
+      <button type="button" class="flow-tab" data-scheme="b"><span class="num">B</span>静默自动适配</button>
+    </nav>
+  </header>
+
+  <main class="layout">
+    <aside class="notes">
+      <span class="notes-eyebrow baseline" id="schemeEyebrow">现状问题</span>
+      <h2 id="schemeTitle"></h2>
+      <p class="intro" id="schemeIntro"></p>
+
+      <div class="tradeoff">
+        <p class="good"><b>优点</b> <span id="schemePros"></span></p>
+        <p class="warn"><b>取舍</b> <span id="schemeCons"></span></p>
+      </div>
+
+      <div class="matrix">
+        <div class="matrix-title">供应商语音能力速查</div>
+        <div class="m-row"><span>OpenAI / Azure</span><span class="tag tag-ok">标准转写</span></div>
+        <div class="m-row"><span>智谱 GLM-ASR</span><span class="tag tag-ok">标准转写</span></div>
+        <div class="m-row"><span>硅基流动</span><span class="tag tag-ok">标准转写</span></div>
+        <div class="m-row"><span>阿里云百炼</span><span class="tag tag-chat">聊天协议</span></div>
+        <div class="m-row"><span>火山引擎 Ark</span><span class="tag tag-chat">聊天协议</span></div>
+        <div class="m-row"><span>Kimi</span><span class="tag tag-no">不支持 ASR</span></div>
+      </div>
+
+      <ol class="steps-tip" id="schemeSteps"></ol>
+      <button type="button" class="reset-btn" id="btnReset">重置当前演示</button>
+    </aside>
+
+    <div class="stage">
+      <div class="page-mock">
+        <div class="page-crumb">系统配置 › <b>模型管理</b> › 编辑模型</div>
+
+        <div class="drawer" id="drawer">
+          <div class="drawer-head">
+            <div>
+              <h3>编辑模型</h3>
+              <p>当前标识：<b id="headModelId">qwen3-asr-flash</b></p>
+            </div>
+            <button type="button" class="icon-btn" aria-label="关闭抽屉" style="border:none;background:transparent;font-size:20px;color:#94a3b8;cursor:pointer;">×</button>
+          </div>
+
+          <div class="drawer-body" id="drawerBody">
+            <!-- 1. 供应商与鉴权 -->
+            <section class="card">
+              <div class="card-head">
+                <h4>1. 供应商与鉴权</h4>
+                <span>配置 API 接入地址与密钥</span>
+              </div>
+
+              <div>
+                <label class="field-label">提供商</label>
+                <div class="provider-select">
+                  <button type="button" class="provider-trigger" id="providerTrigger" aria-haspopup="listbox">
+                    <span class="left">
+                      <span class="provider-avatar" id="triggerAvatar" style="background:#0891b2">Q</span>
+                      <span class="name" id="triggerName">阿里云百炼</span>
+                    </span>
+                    <span class="chev">▾</span>
+                  </button>
+                  <div class="provider-menu is-hidden" id="providerMenu" role="listbox"></div>
+                </div>
+                <p class="field-hint" id="providerHint"></p>
+              </div>
+
+              <div class="grid-2" style="margin-top: 11px;">
+                <div>
+                  <label class="field-label" for="apiKeyInput">API Key</label>
+                  <input id="apiKeyInput" class="form-input" autocomplete="off" placeholder="粘贴供应商 API Key" />
+                </div>
+                <div>
+                  <label class="field-label" for="baseUrlInput">API Base URL</label>
+                  <input id="baseUrlInput" class="form-input font-mono" style="font-size:11.5px;" />
+                </div>
+              </div>
+            </section>
+
+            <!-- 2. 模型标识与类型 -->
+            <section class="card">
+              <div class="card-head">
+                <h4>2. 模型标识与类型</h4>
+                <span>Model ID 全局唯一，支持一键发现</span>
+              </div>
+
+              <div class="id-row" style="margin-top:0;">
+                <label class="field-label" for="modelIdInput">模型 ID (API)</label>
+                <span class="spacer"></span>
+                <button type="button" class="discover-btn" id="btnDiscover">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+                  加载模型列表
+                </button>
+              </div>
+              <input id="modelIdInput" class="form-input font-mono" />
+
+              <div class="grid-2" style="margin-top: 11px;">
+                <div>
+                  <label class="field-label" for="modelNameInput">模型名称</label>
+                  <input id="modelNameInput" class="form-input" />
+                </div>
+                <div>
+                  <label class="field-label" for="modelTypeSelect">模型类型</label>
+                  <select id="modelTypeSelect" class="form-input">
+                    <option value="llm">LLM (文本生成)</option>
+                    <option value="embedding">Embedding (向量)</option>
+                    <option value="multimodal">Multimodal (多模态)</option>
+                    <option value="stt" selected>语音识别 (STT · Speech-to-Text)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div id="sttOnly">
+                <!-- 方案 A 横幅 -->
+                <div id="bannerA" class="banner is-hidden"></div>
+
+                <!-- 方案 B：识别协议 -->
+                <div id="protocolFieldB" class="protocol-field is-hidden">
+                  <div class="protocol-field-head">
+                    <label class="field-label" for="protocolSelect" style="margin:0;">识别协议</label>
+                    <span class="rec" id="protocolRecommended"></span>
+                  </div>
+                  <select id="protocolSelect" class="protocol-select">
+                    <option value="transcriptions">OpenAI /audio/transcriptions（multipart 上传）</option>
+                    <option value="chat_input_audio">OpenAI Chat Completions（input_audio）</option>
+                  </select>
+                  <p class="field-hint" id="protocolHint"></p>
+                </div>
+
+                <!-- 方案 C：协议优先卡 -->
+                <div id="protocolCardsC" class="protocol-cards is-hidden">
+                  <button type="button" class="protocol-card" data-protocol="transcriptions">
+                    <span class="radio-dot"></span>
+                    <span class="protocol-card-body">
+                      <span class="protocol-card-title">标准转写 <span class="tag tag-ok">OpenAI 风格</span></span>
+                      <span class="protocol-card-desc"><code>POST /audio/transcriptions</code>，multipart 上传 file + model。适用：OpenAI、Azure、智谱 GLM-ASR、硅基流动及兼容网关。</span>
+                    </span>
+                  </button>
+                  <button type="button" class="protocol-card" data-protocol="chat_input_audio">
+                    <span class="radio-dot"></span>
+                    <span class="protocol-card-body">
+                      <span class="protocol-card-title">聊天接口 <span class="tag tag-chat">input_audio</span></span>
+                      <span class="protocol-card-desc"><code>POST /chat/completions</code>，音频以 Base64 / URL 放进 <code>input_audio</code>，结果取 <code>choices[0].message.content</code>。适用：阿里云百炼 Qwen3-ASR、火山方舟音频理解。</span>
+                    </span>
+                  </button>
+                  <button type="button" class="protocol-card disabled" data-protocol="" data-disabled="1">
+                    <span class="radio-dot"></span>
+                    <span class="protocol-card-body">
+                      <span class="protocol-card-title">专属语音协议 <span class="tag tag-manual">规划中</span></span>
+                      <span class="protocol-card-desc">豆包语音 / 腾讯云 / 讯飞等独立鉴权与 WebSocket 协议，需要单独适配，本期暂不支持。</span>
+                    </span>
+                  </button>
+                </div>
+
+                <!-- 方案 B 横幅 -->
+                <div id="bannerB" class="banner is-hidden"></div>
+
+                <!-- 请求预览 -->
+                <div id="requestPreview" class="preview"></div>
+
+                <!-- 测试结果 -->
+                <div id="testResult" class="result-box is-hidden"></div>
+
+                <div id="sttNote" class="stt-note"></div>
+              </div>
+
+              <div id="nonSttNote" class="non-stt-note is-hidden">
+                当前不是语音识别（STT）模型，不涉及语音接口协议限制；原型主要演示 STT 场景。
+              </div>
+            </section>
+          </div>
+
+          <div class="drawer-foot">
+            <label class="foot-check">
+              <input type="checkbox" checked />
+              启用此模型
+            </label>
+            <span class="foot-spacer"></span>
+            <button type="button" class="btn" id="btnCancel">取消</button>
+            <button type="button" class="btn btn-test" id="btnTest">测试连接</button>
+            <button type="button" class="btn btn-primary" id="btnSave">保存</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div class="proto-toast is-hidden" id="protoToast"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      /* ---------- 供应商能力数据 ---------- */
+      const PROVIDERS = {
+        openai: {
+          key: 'openai', label: 'OpenAI', icon: 'AI', color: '#111827',
+          base: 'https://api.openai.com/v1', status: 'ok',
+          protocols: ['transcriptions'], model: 'whisper-1',
+          note: 'OpenAI 标准转写接口：POST /v1/audio/transcriptions，multipart file + model（Whisper / gpt-4o-transcribe 等）。',
+        },
+        azure: {
+          key: 'azure', label: 'Azure OpenAI', icon: 'AZ', color: '#2563eb',
+          base: '', basePlaceholder: 'https://{resource}.openai.azure.com', status: 'ok',
+          protocols: ['transcriptions'], model: 'whisper',
+          note: 'Azure 需填写资源 Endpoint，model_id 作为 deployment 名；鉴权用 api-key 头并带 api-version。',
+        },
+        kimi: {
+          key: 'kimi', label: 'Kimi（月之暗面）', icon: 'K', color: '#7c3aed',
+          base: 'https://api.moonshot.cn/v1', status: 'no',
+          protocols: [], model: '',
+          note: 'Kimi API 官方明确当前不支持 TTS / ASR，没有可用的语音识别接口。',
+        },
+        zhipu: {
+          key: 'zhipu', label: '智谱 AI (GLM)', icon: 'GLM', color: '#0f766e',
+          base: 'https://open.bigmodel.cn/api/paas/v4', status: 'ok',
+          protocols: ['transcriptions'], model: 'glm-asr-2512',
+          note: 'GLM-ASR-2512 支持 POST /api/paas/v4/audio/transcriptions（multipart file + model，≤25MB、≤30秒，wav/mp3）。',
+        },
+        siliconflow: {
+          key: 'siliconflow', label: '硅基流动', icon: 'SF', color: '#ea580c',
+          base: 'https://api.siliconflow.cn/v1', status: 'ok',
+          protocols: ['transcriptions'], model: 'FunAudioLLM/SenseVoiceSmall',
+          note: '支持 POST /v1/audio/transcriptions（multipart file + model），例如 FunAudioLLM/SenseVoiceSmall。',
+        },
+        dashscope: {
+          key: 'dashscope', label: '阿里云百炼', icon: 'Q', color: '#0891b2',
+          base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', status: 'chat',
+          protocols: ['chat_input_audio'], model: 'qwen3-asr-flash',
+          note: 'Qwen3-ASR-Flash 的 OpenAI 兼容模式走 /chat/completions + input_audio（data 支持音频 URL 或 Base64 Data URI，≤10MB），不是 /audio/transcriptions。',
+        },
+        volcengine: {
+          key: 'volcengine', label: '火山引擎 (Ark/豆包)', icon: 'ARK', color: '#f95738',
+          base: 'https://ark.cn-beijing.volces.com/api/v3', status: 'chat',
+          protocols: ['chat_input_audio'], model: 'doubao-seed-2-1-lite-260915',
+          note: '方舟音频理解走 /chat/completions + input_audio（file_id / Base64 / URL）；豆包语音专用 ASR 是另一套 openspeech 协议。',
+        },
+        other: {
+          key: 'other', label: '其他 OpenAI 兼容服务', icon: 'API', color: '#64748b',
+          base: '', basePlaceholder: 'https://your-gateway.example.com/v1', status: 'manual',
+          protocols: ['transcriptions'], model: 'whisper-1',
+          note: '需自行确认网关实现了 /audio/transcriptions；OpenAI 兼容不等于该端点一定存在。',
+        },
+      };
+      const PROVIDER_ORDER = ['openai', 'azure', 'kimi', 'zhipu', 'siliconflow', 'dashscope', 'volcengine', 'other'];
+      const STATUS_META = {
+        ok: { tag: '标准转写', cls: 'tag-ok' },
+        chat: { tag: '聊天协议', cls: 'tag-chat' },
+        manual: { tag: '需自行确认', cls: 'tag-manual' },
+        no: { tag: '不支持语音', cls: 'tag-no' },
+      };
+      const PROTOCOL_LABELS = {
+        transcriptions: 'OpenAI /audio/transcriptions',
+        chat_input_audio: 'Chat Completions + input_audio',
+      };
+
+      /* ---------- 方案说明 ---------- */
+      const SCHEMES = {
+        baseline: {
+          eyebrow: '现状问题',
+          title: '现状：供应商随便选，协议只有一种',
+          intro: '模型类型选了「语音识别 (STT)」后，不管供应商选谁，后端都固定按 OpenAI 标准 POST {base}/audio/transcriptions 发 multipart 请求。但截图里的 Kimi、阿里云百炼、火山引擎并不提供这个端点，选了会直接测试/调用失败，界面没有任何提示。',
+          pros: 'OpenAI / Azure / 智谱 / 硅基流动这类标准接口厂商开箱即用。',
+          cons: 'Kimi 根本没有 ASR；百炼、火山实际走 chat/completions + input_audio。当前只在测试时报 404，管理员容易误以为是 Key 或地址填错。',
+          steps: [
+            '默认已选「阿里云百炼」，直接看请求预览和测试结果',
+            '切换供应商对比各自的请求地址与成败',
+            '换到智谱 / 硅基流动可看到标准接口成功',
+          ],
+        },
+        a: {
+          eyebrow: '方案 A',
+          title: '能力提示 + 拦截（最小改动）',
+          intro: '类型选语音识别时，按供应商给出兼容性横幅：支持标准转写的正常提示；百炼/火山提示「需聊天协议，当前版本未支持」并给出一键换供应商；Kimi 直接标红并禁用测试/保存。供应商下拉里同时标注能力标签。',
+          pros: '纯前端提示 + 拦截，改动最小；立刻阻止管理员把 Kimi / 百炼 / 火山配成 STT 后踩坑。',
+          cons: '百炼、火山仍然无法接入语音；用户只能换成支持标准接口的供应商。',
+          steps: [
+            '默认「阿里云百炼」会给出警示与一键切换按钮',
+            '切换 Kimi / 火山 / 智谱对比提示',
+            '不支持的供应商「测试连接 / 保存」会被禁用',
+          ],
+        },
+        b: {
+          eyebrow: '方案 B · 最终方向',
+          title: '静默自动适配：只提示，不给选择',
+          intro: '界面不出现协议下拉或协议卡片。用户仍只选提供商，类型选 STT 后仅在表单里多一行提示说明会自动使用哪种语音接口；系统按供应商静默选择协议：阿里云百炼 / 火山引擎自动走 Chat Completions + input_audio，OpenAI / Azure / 智谱 / 硅基流动自动走 /audio/transcriptions；Kimi 直接提示不支持并禁用测试/保存。',
+          pros: '用户不需要理解协议差异，也不会被一堆选项干扰；百炼 Qwen3-ASR、火山方舟音频理解可直接接入；标准接口保持兼容。',
+          cons: '需要后端内置按供应商的协议适配逻辑（不是用户配置）；新增供应商时要维护映射；百炼/火山参数差异都要在代码里适配。',
+          steps: [
+            '默认「阿里云百炼」只显示一行自动适配提示，测试可直接成功',
+            '切到智谱 / 硅基流动看标准转写提示，测试同样成功',
+            '切到火山自动走 input_audio；切到 Kimi 提示不支持并禁用测试/保存',
+          ],
+        },
+        c: {
+          eyebrow: '方案 C',
+          title: '协议优先：先选识别方式再选供应商',
+          intro: 'STT 配置第一步先选识别方式三张卡：标准转写 / 聊天接口 / 专属语音（规划中，禁用）。选定协议后，提供商下拉只展示支持该协议的供应商，从结构上杜绝不匹配组合；Kimi 等不支持语音的供应商自然被过滤。',
+          pros: '从结构上杜绝配错；新建语音模型时心智清晰。',
+          cons: '多一步选择，与现有「先选供应商」习惯不一致；专属语音扩展目前只能占位；编辑老模型时还需要补协议字段。',
+          steps: [
+            '切换两张协议卡，观察供应商下拉自动过滤',
+            '在每个协议下切换供应商查看请求预览',
+            '测试连接在合法组合下均成功',
+          ],
+        },
+      };
+
+      /* ---------- 状态 ---------- */
+      const state = {
+        scheme: 'baseline',
+        provider: 'dashscope',
+        protocol: 'transcriptions',
+        baseUrl: PROVIDERS.dashscope.base,
+        modelId: 'qwen3-asr-flash',
+        modelName: 'qwen3-asr-flash',
+        apiKey: '',
+        modelType: 'stt',
+        busy: false,
+        testResult: null,
+        menuOpen: false,
+      };
+
+      const $ = (id) => document.getElementById(id);
+      const els = {
+        headModelId: $('headModelId'),
+        providerTrigger: $('providerTrigger'),
+        triggerAvatar: $('triggerAvatar'),
+        triggerName: $('triggerName'),
+        providerMenu: $('providerMenu'),
+        providerHint: $('providerHint'),
+        apiKeyInput: $('apiKeyInput'),
+        baseUrlInput: $('baseUrlInput'),
+        modelIdInput: $('modelIdInput'),
+        modelNameInput: $('modelNameInput'),
+        modelTypeSelect: $('modelTypeSelect'),
+        sttOnly: $('sttOnly'),
+        nonSttNote: $('nonSttNote'),
+        bannerA: $('bannerA'),
+        bannerB: $('bannerB'),
+        protocolFieldB: $('protocolFieldB'),
+        protocolCardsC: $('protocolCardsC'),
+        protocolSelect: $('protocolSelect'),
+        protocolRecommended: $('protocolRecommended'),
+        protocolHint: $('protocolHint'),
+        requestPreview: $('requestPreview'),
+        testResult: $('testResult'),
+        sttNote: $('sttNote'),
+        btnDiscover: $('btnDiscover'),
+        btnTest: $('btnTest'),
+        btnSave: $('btnSave'),
+        btnCancel: $('btnCancel'),
+        btnReset: $('btnReset'),
+        schemeEyebrow: $('schemeEyebrow'),
+        schemeTitle: $('schemeTitle'),
+        schemeIntro: $('schemeIntro'),
+        schemePros: $('schemePros'),
+        schemeCons: $('schemeCons'),
+        schemeSteps: $('schemeSteps'),
+        protoToast: $('protoToast'),
+      };
+
+      let toastTimer = null;
+
+      /* ---------- 通用工具 ---------- */
+      function escapeHtml(value) {
+        return String(value == null ? '' : value)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function provider(key) {
+        return PROVIDERS[key || state.provider];
+      }
+
+      function protocolLabel(value) {
+        return PROTOCOL_LABELS[value] || value || '未知协议';
+      }
+
+      function showToast(text, isError) {
+        els.protoToast.textContent = text;
+        els.protoToast.className = 'proto-toast' + (isError ? ' err' : '');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          els.protoToast.classList.add('is-hidden');
+        }, 2800);
+      }
+
+      function normalizeTranscriptionsUrl(base, providerKey, modelId) {
+        const raw = String(base || '').trim().replace(/\/+$/, '');
+        if (!raw) return '（未填写 API Base URL）';
+        if (providerKey === 'azure') {
+          const deployment = encodeURIComponent(String(modelId || '{deployment}').trim() || '{deployment}');
+          return `${raw}/openai/deployments/${deployment}/audio/transcriptions?api-version=2024-10-21`;
+        }
+        try {
+          const url = new URL(raw);
+          let path = url.pathname.replace(/\/+$/, '');
+          if (path.endsWith('/audio/transcriptions')) {
+            // 原样保留
+          } else if (/\/v\d+(?:[a-zA-Z0-9_.-]+)?$/i.test(path)) {
+            path += '/audio/transcriptions';
+          } else {
+            path += '/v1/audio/transcriptions';
+          }
+          return `${url.origin}${path}${url.search}`;
+        } catch (err) {
+          return `${raw}/v1/audio/transcriptions`;
+        }
+      }
+
+      function chatCompletionsUrl(base) {
+        const raw = String(base || '').trim().replace(/\/+$/, '');
+        if (!raw) return '（未填写 API Base URL）';
+        if (raw.endsWith('/chat/completions')) return raw;
+        return `${raw}/chat/completions`;
+      }
+
+      function effectiveProtocol() {
+        if (state.scheme === 'b') {
+          // 静默自动适配：代理商自己决定协议，用户无需选择
+          const p = provider();
+          return p.protocols.length ? p.protocols[0] : '';
+        }
+        if (state.scheme === 'c') {
+          return state.protocol || '';
+        }
+        return 'transcriptions';
+      }
+
+      function applyProviderInputs(key) {
+        const p = PROVIDERS[key];
+        state.baseUrl = p.base || '';
+        state.modelId = p.model || '';
+        state.modelName = p.model || p.label;
+      }
+
+      /* ---------- 请求信息与预览 ---------- */
+      function buildRequestInfo() {
+        const p = provider();
+        const protocol = effectiveProtocol();
+        const base = String(state.baseUrl || '').trim();
+        const modelId = String(state.modelId || '').trim() || '{model_id}';
+
+        if (!protocol) {
+          return {
+            provider: p,
+            protocol: '',
+            url: '—',
+            auth: '—',
+            contentType: '—',
+            body: '该供应商当前没有可用的语音识别协议。',
+            note: p.note,
+            compatible: false,
+            empty: true,
+          };
+        }
+
+        if (protocol === 'transcriptions') {
+          const url = normalizeTranscriptionsUrl(base, p.key, modelId);
+          const isAzure = p.key === 'azure';
+          const auth = isAzure
+            ? 'api-key: {API Key} · api-version=2024-10-21'
+            : 'Authorization: Bearer {API Key}';
+          const body = `Content-Type: multipart/form-data\nfile: ping.wav  (300ms 静音 WAV)\nmodel: ${modelId}`;
+          const note = isAzure
+            ? 'Azure 需填写资源 Endpoint，model_id 作为 deployment 名；鉴权用 api-key 头并带 api-version。'
+            : 'multipart 上传：file（测试连接发 300ms 静音 WAV）+ model；与现有 STT 实现一致。';
+          return {
+            provider: p,
+            protocol,
+            url,
+            auth,
+            contentType: 'multipart/form-data',
+            body,
+            note,
+            compatible: p.protocols.includes('transcriptions'),
+          };
+        }
+
+        // chat_input_audio
+        const url = chatCompletionsUrl(base);
+        const auth = 'Authorization: Bearer {API Key}';
+        let body = '';
+        let note = '';
+        if (p.key === 'dashscope') {
+          body = `Content-Type: application/json\n{\n  "model": "${modelId}",\n  "messages": [\n    {\n      "role": "user",\n      "content": [\n        {\n          "type": "input_audio",\n          "input_audio": { "data": "data:audio/wav;base64,UklGR..." }\n        }\n      ]\n    }\n  ],\n  "asr_options": { "enable_itn": false }\n}`;
+          note = '阿里云百炼 Qwen3-ASR-Flash 的 OpenAI 兼容模式：input_audio.data 支持音频 URL 或 Base64 Data URI（≤10MB）；asr_options 为非标准额外参数。文档现推荐工作空间专属域名 {WorkspaceId}.cn-beijing.maas.aliyuncs.com。';
+        } else if (p.key === 'volcengine') {
+          body = `Content-Type: application/json\n{\n  "model": "${modelId}",\n  "messages": [\n    {\n      "role": "user",\n      "content": [\n        {\n          "type": "input_audio",\n          "input_audio": { "data": "UklGR...(base64)", "format": "wav" }\n        },\n        {\n          "type": "text",\n          "text": "请识别音频中的内容，以文字形式返回识别结果。"\n        }\n      ]\n    }\n  ]\n}`;
+          note = '火山方舟音频理解 Chat API：Base64 直接填 input_audio.data（不带 data: 前缀）并用 format 指定格式；也支持音频 URL（url + format）或 Files API 的 file_id。单次音频 ≤25MB 或 ≤120 分钟。';
+        } else {
+          body = `Content-Type: application/json\n{\n  "model": "${modelId}",\n  "messages": [\n    {\n      "role": "user",\n      "content": [\n        {\n          "type": "input_audio",\n          "input_audio": { "data": "data:audio/wav;base64,UklGR...", "format": "wav" }\n        }\n      ]\n    }\n  ]\n}`;
+          note = '聊天接口的具体字段以网关文档为准；部分 OpenAI 音频输入模型使用此格式，但模型本身必须支持音频输入。';
+        }
+        return {
+          provider: p,
+          protocol,
+          url,
+          auth,
+          contentType: 'application/json',
+          body,
+          note,
+          compatible: p.protocols.includes('chat_input_audio'),
+        };
+      }
+
+      function previewBadge(info) {
+        const p = info.provider;
+        if (info.empty) return { text: '无可用语音协议', cls: 'badge-bad' };
+        if (p.status === 'manual' && info.compatible) return { text: '需自行确认', cls: 'badge-warn' };
+        if (state.scheme === 'baseline' || state.scheme === 'a') {
+          if (info.compatible) return { text: '标准转写 · 端点兼容', cls: 'badge-ok' };
+          return { text: '与厂商接口不符 → 404/400', cls: 'badge-bad' };
+        }
+        if (info.compatible) return { text: '与厂商接口一致', cls: 'badge-ok' };
+        return { text: '协议不匹配 → 预计失败', cls: 'badge-bad' };
+      }
+
+      /* ---------- 渲染 ---------- */
+      function renderTabs() {
+        document.querySelectorAll('.flow-tab').forEach((tab) => {
+          tab.classList.toggle('active', tab.getAttribute('data-scheme') === state.scheme);
+        });
+      }
+
+      function renderNotes() {
+        const meta = SCHEMES[state.scheme];
+        els.schemeEyebrow.textContent = meta.eyebrow;
+        els.schemeEyebrow.className = 'notes-eyebrow' + (state.scheme === 'baseline' ? ' baseline' : '');
+        els.schemeTitle.textContent = meta.title;
+        els.schemeIntro.textContent = meta.intro;
+        els.schemePros.textContent = meta.pros;
+        els.schemeCons.textContent = meta.cons;
+        els.schemeSteps.innerHTML = meta.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join('');
+      }
+
+      function renderProviderTrigger() {
+        const p = provider();
+        els.triggerAvatar.textContent = p.icon;
+        els.triggerAvatar.style.background = p.color;
+        els.triggerName.textContent = p.label;
+        const prefix = state.scheme === 'baseline' ? '' : (
+          p.status === 'ok' ? '支持标准转写' :
+          p.status === 'chat' ? '需聊天协议' :
+          p.status === 'manual' ? '需自行确认接口' :
+          '不支持语音识别'
+        );
+        els.providerHint.textContent = prefix ? `${prefix} · ${p.base || p.basePlaceholder || ''}` : (p.base || p.basePlaceholder || '');
+      }
+
+      function renderProviderMenu() {
+        let order = PROVIDER_ORDER;
+        if (state.scheme === 'c' && state.protocol) {
+          order = PROVIDER_ORDER.filter((key) => PROVIDERS[key].protocols.includes(state.protocol));
+        }
+        const filterNote = state.scheme === 'c'
+          ? `<div class="menu-note">仅展示支持「${escapeHtml(protocolLabel(state.protocol))}」的供应商</div>`
+          : '';
+        els.providerMenu.innerHTML = filterNote + order.map((key) => {
+          const p = PROVIDERS[key];
+          const meta = STATUS_META[p.status];
+          const badge = state.scheme === 'baseline' ? '' : `<span class="tag ${meta.cls}">${meta.tag}</span>`;
+          const active = key === state.provider ? ' active' : '';
+          return (
+            `<button type="button" class="provider-item${active}" data-provider="${key}" role="option">` +
+              `<span class="provider-avatar" style="background:${p.color}">${p.icon}</span>` +
+              `<span class="provider-info">` +
+                `<span class="provider-name">${escapeHtml(p.label)}</span>` +
+                `<span class="provider-base">${escapeHtml(p.base || p.basePlaceholder || '需手工填写接口地址')}</span>` +
+              `</span>` +
+              badge +
+            `</button>`
+          );
+        }).join('');
+        els.providerMenu.querySelectorAll('.provider-item').forEach((btn) => {
+          btn.addEventListener('click', (evt) => {
+            evt.stopPropagation();
+            selectProvider(btn.getAttribute('data-provider'));
+          });
+        });
+        els.providerMenu.classList.toggle('is-hidden', !state.menuOpen);
+      }
+
+      function renderProtocolControls() {
+        const isStt = state.modelType === 'stt';
+        const p = provider();
+        // 方案 B 不向用户暴露协议选择控件；协议由供应商静默决定
+        const showB = false;
+        const showC = state.scheme === 'c' && isStt;
+        els.protocolFieldB.classList.toggle('is-hidden', !showB);
+        els.protocolCardsC.classList.toggle('is-hidden', !showC);
+
+        if (showB) {
+          const noneOption = els.protocolSelect.querySelector('option[value="__none__"]');
+          if (!p.protocols.length) {
+            if (!noneOption) {
+              const opt = document.createElement('option');
+              opt.value = '__none__';
+              opt.textContent = '该供应商无可用语音协议';
+              els.protocolSelect.prepend(opt);
+            }
+            els.protocolSelect.value = '__none__';
+            els.protocolSelect.disabled = true;
+            els.protocolRecommended.textContent = '无可用协议';
+            els.protocolHint.textContent = p.note;
+          } else {
+            if (noneOption) noneOption.remove();
+            els.protocolSelect.disabled = false;
+            els.protocolSelect.value = state.protocol || p.protocols[0];
+            const recommended = p.protocols[0];
+            els.protocolRecommended.textContent = `推荐：${protocolLabel(recommended)}`;
+            if (state.protocol === recommended) {
+              els.protocolHint.textContent = `已按 ${p.label} 自动选择推荐协议；可手动切换，切到不匹配协议时保存会被禁用。`;
+            } else {
+              els.protocolHint.textContent = `当前供应商推荐「${protocolLabel(recommended)}」，当前选择「${protocolLabel(state.protocol)}」可能不可用。`;
+            }
+          }
+        }
+
+        if (showC) {
+          els.protocolCardsC.querySelectorAll('.protocol-card').forEach((card) => {
+            const proto = card.getAttribute('data-protocol');
+            card.classList.toggle('active', proto !== '' && proto === state.protocol);
+          });
+        }
+      }
+
+      function renderBannerA() {
+        const p = provider();
+        const el = els.bannerA;
+        if (state.scheme !== 'a' || state.modelType !== 'stt') {
+          el.classList.add('is-hidden');
+          return;
+        }
+        const url = normalizeTranscriptionsUrl(state.baseUrl, p.key, state.modelId || '{model_id}');
+        let html = '';
+        if (p.status === 'ok') {
+          el.className = 'banner banner-ok';
+          html =
+            `<span class="b-icon">✓</span><div class="b-text">` +
+              `<b>${escapeHtml(p.label)} 支持 OpenAI 标准转写接口</b>` +
+              `<span>将调用 POST ${escapeHtml(url)}</span>` +
+            `</div>`;
+        } else if (p.status === 'manual') {
+          el.className = 'banner banner-info';
+          html =
+            `<span class="b-icon">ⓘ</span><div class="b-text">` +
+              `<b>自定义兼容服务</b>` +
+              `<span>请自行确认该网关实现了 /audio/transcriptions 端点。</span>` +
+            `</div>`;
+        } else if (p.status === 'chat') {
+          el.className = 'banner banner-warn';
+          html =
+            `<span class="b-icon">!</span><div class="b-text">` +
+              `<b>${escapeHtml(p.label)} 的语音识别不走 /audio/transcriptions</b>` +
+              `<span>${escapeHtml(p.note)} 当前版本未支持聊天协议，请改用支持标准转写的供应商。</span>` +
+              `<div class="b-actions"><button type="button" data-switch="zhipu">换用智谱 GLM</button><button type="button" data-switch="siliconflow">换用硅基流动</button></div>` +
+            `</div>`;
+        } else {
+          el.className = 'banner banner-error';
+          html =
+            `<span class="b-icon">✕</span><div class="b-text">` +
+              `<b>${escapeHtml(p.label)} 不支持语音识别</b>` +
+              `<span>${escapeHtml(p.note)}</span>` +
+              `<div class="b-actions"><button type="button" data-switch="zhipu">换用智谱 GLM</button><button type="button" data-switch="siliconflow">换用硅基流动</button></div>` +
+            `</div>`;
+        }
+        el.innerHTML = html;
+        el.classList.remove('is-hidden');
+        el.querySelectorAll('button[data-switch]').forEach((btn) => {
+          btn.addEventListener('click', (evt) => {
+            evt.stopPropagation();
+            selectProvider(btn.getAttribute('data-switch'));
+          });
+        });
+      }
+
+      function renderBannerB() {
+        const el = els.bannerB;
+        if (state.scheme !== 'b' || state.modelType !== 'stt') {
+          el.classList.add('is-hidden');
+          return;
+        }
+        const p = provider();
+        let cls = '';
+        let html = '';
+        if (!p.protocols.length) {
+          cls = 'banner-error';
+          html =
+            `<span class="b-icon">✕</span><div class="b-text">` +
+              `<b>${escapeHtml(p.label)} 当前不支持语音识别（TTS / ASR）</b>` +
+              `<span>${escapeHtml(p.note)} 请更换为支持语音的供应商；当前组合已禁用测试连接与保存。</span>` +
+            `</div>`;
+        } else if (p.status === 'manual') {
+          cls = 'banner-info';
+          html =
+            `<span class="b-icon">ⓘ</span><div class="b-text">` +
+              `<b>将自动按 OpenAI 标准转写接口调用</b>` +
+              `<span>请确认自定义网关实现了 /audio/transcriptions 端点；无需手动选择协议。</span>` +
+            `</div>`;
+        } else if (p.protocols[0] === 'chat_input_audio') {
+          cls = 'banner-ok';
+          html =
+            `<span class="b-icon">✓</span><div class="b-text">` +
+              `<b>已自动适配：Chat Completions + input_audio</b>` +
+              `<span>${escapeHtml(p.label)} 的语音识别会自动按该协议调用，无需手动选择协议；测试连接与转写都会自动适配。</span>` +
+            `</div>`;
+        } else {
+          cls = 'banner-ok';
+          html =
+            `<span class="b-icon">✓</span><div class="b-text">` +
+              `<b>已自动适配：OpenAI /audio/transcriptions</b>` +
+              `<span>语音识别会自动按标准转写接口调用（multipart 上传），无需手动选择协议，测试连接与转写都会自动适配。</span>` +
+            `</div>`;
+        }
+        el.className = 'banner ' + cls;
+        el.innerHTML = html;
+        el.classList.remove('is-hidden');
+      }
+
+      function renderPreview() {
+        const el = els.requestPreview;
+        if (state.modelType !== 'stt' || state.scheme === 'b') {
+          el.classList.add('is-hidden');
+          return;
+        }
+        el.classList.remove('is-hidden');
+        const info = buildRequestInfo();
+        const badge = previewBadge(info);
+        let note = info.note;
+        if (info.provider.status === 'no') {
+          note = `${info.provider.label} 当前不支持 TTS / ASR，没有可用的语音识别接口；当前实现仍会请求 /audio/transcriptions，会失败。`;
+        } else if ((state.scheme === 'baseline' || state.scheme === 'a') && !info.empty && !info.compatible) {
+          const rec = info.provider.protocols[0];
+          note = `当前实现固定走 /audio/transcriptions；但 ${info.provider.label} 实际使用「${protocolLabel(rec)}」，所以该请求会失败。`;
+        } else if (state.scheme === 'b' && !info.empty && !info.compatible) {
+          note = `当前「${protocolLabel(info.protocol)}」与 ${info.provider.label} 的推荐协议不一致，测试连接会按此请求发送并失败。`;
+        }
+        el.innerHTML =
+          `<div class="preview-head">` +
+            `<span class="preview-title">实际请求预览</span>` +
+            `<span class="preview-badge ${badge.cls}">${escapeHtml(badge.text)}</span>` +
+          `</div>` +
+          `<div class="preview-url"><span class="method">POST</span><code>${escapeHtml(info.url)}</code></div>` +
+          `<div class="preview-meta">${escapeHtml(info.auth)} · ${escapeHtml(info.contentType)}</div>` +
+          `<pre class="preview-body">${escapeHtml(info.body)}</pre>` +
+          `<div class="preview-note">${escapeHtml(note)}</div>`;
+      }
+
+      function renderSttNote() {
+        const el = els.sttNote;
+        if (state.scheme === 'b') {
+          el.classList.add('is-hidden');
+          return;
+        }
+        el.classList.remove('is-hidden');
+        if (state.scheme === 'c') {
+          if (!state.protocol) {
+            el.innerHTML = '当前供应商没有可用的语音识别协议，请更换供应商。';
+          } else if (state.protocol === 'chat_input_audio') {
+            el.innerHTML = '语音识别走聊天补全（Chat Completions + <code>input_audio</code>），音频以 Base64 / URL 放进 messages，结果取 <code>choices[0].message.content</code>；无需配置温度、上下文窗口等参数。';
+          } else {
+            el.innerHTML = '语音识别模型通过 OpenAI 兼容 <code>/audio/transcriptions</code> 接口调用（multipart 上传），无需配置温度、上下文窗口与思考参数。';
+          }
+        } else {
+          el.innerHTML = '语音识别模型通过 OpenAI 兼容 <code>/audio/transcriptions</code> 接口调用，无需配置温度、上下文窗口与思考参数。';
+        }
+      }
+
+      function renderSttExtras() {
+        const isStt = state.modelType === 'stt';
+        els.sttOnly.classList.toggle('is-hidden', !isStt);
+        els.nonSttNote.classList.toggle('is-hidden', isStt);
+        if (!isStt) {
+          els.bannerA.classList.add('is-hidden');
+          els.bannerB.classList.add('is-hidden');
+          els.requestPreview.classList.add('is-hidden');
+          els.testResult.classList.add('is-hidden');
+          return;
+        }
+        renderBannerA();
+        renderBannerB();
+        renderPreview();
+        renderSttNote();
+      }
+
+      function computeGuards() {
+        const p = provider();
+        const isStt = state.modelType === 'stt';
+        let testBlocked = false;
+        let saveBlocked = false;
+        let reason = '';
+        if (isStt) {
+          if (state.scheme === 'a' && p.status !== 'ok' && p.status !== 'manual') {
+            testBlocked = true;
+            saveBlocked = true;
+            reason = '请先切换到支持标准转写接口的供应商';
+          } else if (state.scheme === 'b') {
+            if (!p.protocols.length) {
+              testBlocked = true;
+              saveBlocked = true;
+              reason = '当前供应商不支持语音识别，请更换供应商';
+            }
+          }
+        }
+        if (state.busy) testBlocked = true;
+        return { testBlocked, saveBlocked, reason };
+      }
+
+      function renderButtons() {
+        const guards = computeGuards();
+        els.btnTest.disabled = guards.testBlocked;
+        els.btnTest.title = guards.testBlocked ? guards.reason : '';
+        els.btnTest.textContent = state.busy ? '测试中…' : '测试连接';
+        els.btnSave.disabled = guards.saveBlocked;
+        els.btnSave.title = guards.saveBlocked ? guards.reason : '';
+        els.btnDiscover.disabled = state.busy;
+      }
+
+      function renderResult() {
+        const box = els.testResult;
+        const r = state.testResult;
+        if (!r || state.modelType !== 'stt') {
+          box.classList.add('is-hidden');
+          return;
+        }
+        box.classList.remove('is-hidden');
+        box.className = 'result-box ' + (r.ok ? 'result-ok' : 'result-err');
+        const stepsHtml = (r.steps || []).map((step) => (
+          `<li>` +
+            `<span class="mark ${step.failed ? 'err' : 'ok'}">${step.failed ? '✗' : '✓'}</span>` +
+            `<span class="step-name">${escapeHtml(step.name)}</span>` +
+            `<span class="step-detail">${escapeHtml(step.detail)}</span>` +
+            `<span class="step-ms">${Number(step.ms) || 0}ms</span>` +
+          `</li>`
+        )).join('');
+        box.innerHTML =
+          `<div class="result-head">` +
+            `<span class="status-dot ${r.ok ? 'ok' : 'err'}"></span>` +
+            `<b>${escapeHtml(r.title)}</b>` +
+            `<span class="result-sub">${escapeHtml(r.summary || '')}</span>` +
+          `</div>` +
+          `<ol class="steps">${stepsHtml}</ol>` +
+          (r.error ? `<p class="result-error">${escapeHtml(r.error)}</p>` : '');
+      }
+
+      function syncInputs() {
+        const p = provider();
+        els.apiKeyInput.value = state.apiKey;
+        els.baseUrlInput.value = state.baseUrl;
+        els.baseUrlInput.placeholder = p.basePlaceholder || 'https://api.example.com/v1';
+        els.modelIdInput.value = state.modelId;
+        els.modelNameInput.value = state.modelName;
+        els.modelTypeSelect.value = state.modelType;
+      }
+
+      function renderAll(options) {
+        const opts = options || {};
+        renderTabs();
+        renderNotes();
+        renderProviderTrigger();
+        renderProviderMenu();
+        if (opts.syncInputs) syncInputs();
+        els.headModelId.textContent = state.modelId || '—';
+        renderProtocolControls();
+        renderSttExtras();
+        renderButtons();
+        renderResult();
+      }
+
+      /* ---------- 交互 ---------- */
+      function selectProvider(key) {
+        if (!PROVIDERS[key]) return;
+        const next = PROVIDERS[key];
+        state.provider = key;
+        state.menuOpen = false;
+        if (state.scheme === 'b') {
+          state.protocol = next.protocols.length ? next.protocols[0] : '';
+        }
+        applyProviderInputs(key);
+        state.testResult = null;
+        renderAll({ syncInputs: true });
+      }
+
+      function switchScheme(name) {
+        if (!SCHEMES[name]) return;
+        state.scheme = name;
+        state.menuOpen = false;
+        state.busy = false;
+        state.testResult = null;
+        state.apiKey = '';
+        state.modelType = 'stt';
+        if (name === 'baseline' || name === 'a') {
+          state.provider = 'dashscope';
+          state.protocol = 'transcriptions';
+        } else if (name === 'b') {
+          state.provider = 'dashscope';
+          state.protocol = 'chat_input_audio';
+        } else if (name === 'c') {
+          state.protocol = 'transcriptions';
+          state.provider = 'zhipu';
+        }
+        applyProviderInputs(state.provider);
+        renderAll({ syncInputs: true });
+      }
+
+      function buildTestResult() {
+        const p = provider();
+        const protocol = effectiveProtocol();
+        const info = buildRequestInfo();
+        const modelId = String(state.modelId || '').trim() || '{model_id}';
+
+        if (state.modelType !== 'stt') {
+          return { ok: true, title: '测试连接成功', summary: '70ms', steps: [], error: '' };
+        }
+
+        if (!protocol) {
+          return {
+            ok: false,
+            title: '测试连接失败',
+            summary: '无可用语音协议',
+            steps: [
+              { name: '读取配置', detail: `provider=${p.key}，API Key 已配置`, ms: 0 },
+              { name: '解析请求地址', detail: '无可用语音协议（供应商不支持 ASR）', ms: 0, failed: true },
+            ],
+            error: `${p.label} 当前不支持 TTS / ASR，没有可调用的语音识别接口。请更换供应商。`,
+          };
+        }
+
+        if (p.status === 'no') {
+          return {
+            ok: false,
+            title: '测试连接失败',
+            summary: '供应商不支持语音',
+            steps: [
+              { name: '读取配置', detail: `provider=${p.key}，API Key 已配置`, ms: 0 },
+              { name: '解析请求地址', detail: info.url, ms: 0 },
+              { name: '请求供应商', detail: 'HTTP 404', ms: 62, failed: true },
+            ],
+            error: `${p.label} 当前不支持 TTS / ASR，没有可用的语音识别接口；当前实现仍会请求 ${info.url}，会失败。请更换为支持语音的供应商。`,
+          };
+        }
+
+        if (!info.compatible) {
+          const recommended = p.protocols[0];
+          const statusCode = protocol === 'transcriptions' ? 404 : 400;
+          let error;
+          if (state.scheme === 'baseline' || state.scheme === 'a') {
+            error = `上游接口不支持 /audio/transcriptions 或模型不存在：${p.label} 的语音识别实际使用「${protocolLabel(recommended)}」（${p.note}）`;
+            if (state.scheme === 'a') {
+              error += ' 当前版本仅支持标准转写接口，请更换供应商。';
+            }
+          } else {
+            error = `协议不匹配：${p.label} 的语音识别推荐使用「${protocolLabel(recommended)}」，当前按「${protocolLabel(protocol)}」请求失败（HTTP ${statusCode}）。请切换识别协议或更换供应商。`;
+          }
+          return {
+            ok: false,
+            title: '测试连接失败',
+            summary: `HTTP ${statusCode} · 协议不匹配`,
+            steps: [
+              { name: '读取配置', detail: `provider=${p.key}，API Key 已配置`, ms: 0 },
+              { name: '解析请求地址', detail: info.url, ms: 0 },
+              { name: '请求供应商', detail: `HTTP ${statusCode}`, ms: 68, failed: true },
+            ],
+            error,
+          };
+        }
+
+        const isChat = protocol === 'chat_input_audio';
+        const parsedDetail = isChat
+          ? (p.key === 'dashscope' || p.key === 'volcengine'
+              ? 'choices[0].message.content：静音探测成功'
+              : 'choices[0].message.content：已识别')
+          : '返回 text 字段：静音探测成功';
+        return {
+          ok: true,
+          title: '测试连接成功',
+          summary: isChat ? '70ms · input_audio 静音探测' : '70ms · 静音探测 WAV',
+          steps: [
+            { name: '读取配置', detail: `provider=${p.key}，API Key 已配置`, ms: 0 },
+            { name: '解析请求地址', detail: info.url, ms: 0 },
+            { name: '请求供应商', detail: 'HTTP 200', ms: 70 },
+            { name: '解析返回内容', detail: parsedDetail, ms: 0 },
+          ],
+          error: '',
+        };
+      }
+
+      function runTest() {
+        const guards = computeGuards();
+        if (guards.testBlocked || state.busy) return;
+        if (state.modelType !== 'stt') {
+          showToast('演示：非语音模型走普通 LLM 测试接口，不受语音协议限制');
+          return;
+        }
+        state.busy = true;
+        state.testResult = null;
+        renderButtons();
+        renderResult();
+        setTimeout(() => {
+          state.busy = false;
+          state.testResult = buildTestResult();
+          renderButtons();
+          renderResult();
+        }, 460);
+      }
+
+      /* ---------- 事件绑定 ---------- */
+      document.querySelectorAll('.flow-tab').forEach((tab) => {
+        tab.addEventListener('click', () => switchScheme(tab.getAttribute('data-scheme')));
+      });
+
+      els.providerTrigger.addEventListener('click', (evt) => {
+        evt.stopPropagation();
+        state.menuOpen = !state.menuOpen;
+        renderProviderMenu();
+      });
+
+      document.addEventListener('click', (evt) => {
+        if (!state.menuOpen) return;
+        if (evt.target.closest('#providerMenu') || evt.target.closest('#providerTrigger')) return;
+        state.menuOpen = false;
+        renderProviderMenu();
+      });
+
+      els.protocolSelect.addEventListener('change', () => {
+        if (state.scheme !== 'b') return;
+        const value = els.protocolSelect.value;
+        if (!value || value === '__none__') return;
+        state.protocol = value;
+        state.testResult = null;
+        renderAll();
+      });
+
+      els.protocolCardsC.querySelectorAll('.protocol-card').forEach((card) => {
+        card.addEventListener('click', () => {
+          if (card.getAttribute('data-disabled') === '1') return;
+          if (state.scheme !== 'c') return;
+          const proto = card.getAttribute('data-protocol');
+          if (!proto || state.protocol === proto) return;
+          state.protocol = proto;
+          const defaultProvider = proto === 'chat_input_audio' ? 'dashscope' : 'zhipu';
+          state.provider = defaultProvider;
+          applyProviderInputs(defaultProvider);
+          state.testResult = null;
+          renderAll({ syncInputs: true });
+        });
+      });
+
+      els.baseUrlInput.addEventListener('input', () => {
+        state.baseUrl = els.baseUrlInput.value;
+        state.testResult = null;
+        renderSttExtras();
+        renderButtons();
+        renderResult();
+      });
+
+      els.modelIdInput.addEventListener('input', () => {
+        state.modelId = els.modelIdInput.value;
+        els.headModelId.textContent = state.modelId || '—';
+        state.testResult = null;
+        renderSttExtras();
+        renderButtons();
+        renderResult();
+      });
+
+      els.modelNameInput.addEventListener('input', () => {
+        state.modelName = els.modelNameInput.value;
+      });
+
+      els.apiKeyInput.addEventListener('input', () => {
+        state.apiKey = els.apiKeyInput.value;
+        state.testResult = null;
+        renderResult();
+      });
+
+      els.modelTypeSelect.addEventListener('change', () => {
+        state.modelType = els.modelTypeSelect.value;
+        state.testResult = null;
+        if (state.modelType === 'stt') {
+          if (state.scheme === 'b') {
+            const p = provider();
+            if (!state.protocol) state.protocol = p.protocols[0] || '';
+          }
+          if (state.scheme === 'c') {
+            const allowed = PROVIDER_ORDER.filter((key) => PROVIDERS[key].protocols.includes(state.protocol));
+            if (!allowed.includes(state.provider)) {
+              const fallback = state.protocol === 'chat_input_audio' ? 'dashscope' : 'zhipu';
+              state.provider = fallback;
+              applyProviderInputs(fallback);
+              renderAll({ syncInputs: true });
+              return;
+            }
+          }
+        }
+        renderAll();
+      });
+
+      els.btnDiscover.addEventListener('click', () => {
+        const p = provider();
+        if (p.status === 'no') {
+          showToast(`演示：${p.label} 没有可用的语音模型列表`, true);
+          return;
+        }
+        showToast(`演示：已加载 ${p.label} 的模型列表（原型不接真实接口），语音示例：${p.model || '—'}`);
+      });
+
+      els.btnTest.addEventListener('click', runTest);
+
+      els.btnSave.addEventListener('click', () => {
+        const guards = computeGuards();
+        if (guards.saveBlocked) return;
+        const protocol = effectiveProtocol();
+        if (state.scheme === 'baseline') {
+          showToast('已保存（现状：不会校验协议，调用时才会报 404）');
+        } else {
+          const p = provider();
+          const protoText = state.modelType === 'stt'
+            ? ` · ${protocolLabel(protocol)}`
+            : '';
+          showToast(`校验通过（原型演示，不真正保存）：${p.label}${protoText}`);
+        }
+      });
+
+      els.btnCancel.addEventListener('click', () => {
+        showToast('演示：取消编辑');
+      });
+
+      els.btnReset.addEventListener('click', () => switchScheme(state.scheme));
+
+      // 初始
+      switchScheme('baseline');
+    })();
+  </script>
+</body>
+</html>

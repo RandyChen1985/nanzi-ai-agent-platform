@@ -31,8 +31,11 @@ def test_model_registry_keeps_diagnostic_text_in_modal():
         in source
     )
     assert "modalError.value = detail" in source
-    # 长文本要能留在弹窗里慢慢读，而不是 3.5 秒就消失的 toast
-    assert "duration: 8000" in source
+    # 长文本要能留在弹窗里慢慢读，而不是 3.5 秒就消失的 toast：
+    # 抽屉内悬浮通知承载诊断，失败态常驻直到用户手动关闭。
+    assert "const diagnosticToastVisible = ref(false)" in source
+    assert "const openDiagnosticToast =" in source
+    assert "autoDismiss: false" in source
 
 
 def test_every_model_form_failure_routes_through_shared_handler():
@@ -66,6 +69,36 @@ def test_error_panel_is_copyable():
     assert "navigator.clipboard.writeText(text)" in source
     assert 'aria-label="关闭过程详情"' in source
     assert 'whitespace-pre-wrap break-all font-mono' in source
+
+
+def test_diagnostic_toast_is_top_overlay_not_in_flow():
+    """方案 B：诊断不再插在滚动区首部，而是抽屉最顶部的悬浮层，避免推挤表单造成跳动。"""
+    source = _registry_source()
+
+    # 旧的顶部文档流日志块已移除
+    assert ":class=\"modalError ? 'border-red-200 bg-red-50' : 'border-emerald-200 bg-emerald-50/60'\"" not in source
+    assert 'class="model-diagnostic-toast"' in source
+    assert ".model-diagnostic-toast {" in source
+    css_start = source.index(".model-diagnostic-toast {")
+    css_block = source[css_start: source.index("}", css_start)]
+    # 贴近抽屉最顶部（原型确认「再往上一些」），覆盖在顶栏之上
+    assert "position: absolute;" in css_block
+    assert "top: 0.75rem;" in css_block
+    assert "left: 50%;" in css_block
+    assert "transform: translateX(-50%);" in css_block
+    assert "z-index: 80;" in css_block
+
+
+def test_success_diagnostic_auto_dismisses_and_keeps_recent_pill():
+    """成功通知 4 秒自动收起并留「最近结果」胶囊回看；失败常驻，展开时暂停自动收起。"""
+    source = _registry_source()
+
+    assert "}, 4000)" in source
+    assert "diagnosticToastAutoDismiss.value = options.autoDismiss && options.ok" in source
+    assert "recentDiagnostic.value = {" in source
+    assert 'v-if="!diagnosticToastVisible && recentDiagnostic"' in source
+    assert '@click.stop="reopenRecentDiagnostic"' in source
+    assert "const toggleDiagnosticToast = () => {" in source
 
 
 def test_toast_preserves_line_breaks_from_backend_details():
