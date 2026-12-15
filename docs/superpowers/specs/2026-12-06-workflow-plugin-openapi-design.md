@@ -191,7 +191,9 @@ Code getAuthCode(CodeParam code, String host, Map<String,String> headers)
 
 ---
 
-### 5.2 `FlowService`（本期 6 个方法）
+### 5.2 `FlowService`（列表 / 详情 / 提交退回等方法）
+
+> 列表口径（与 Java SDK / 实机一致）：`getToDo*` = 待办；`getHandled*` = 已办（**含未归档**）；`getProcessed*` = **已归档**已办。入参字段三者相同。
 
 #### 5.2.1 `getToDoWorkflowRequestListV1` — 待办列表
 
@@ -237,6 +239,14 @@ FlowResultVo getToDoWorkflowRequestCountV1(FlowVo flowVo, String host, Map<Strin
 | `condition` | `condition` |
 
 **返回 `FlowResultVo`**（`MessageResult` 子类，含 count/列表类 data 字段，按 Java `FlowResultVo` 同构）。
+
+#### 5.2.2a `getHandledWorkflowRequestListV1` / `Count` — 已办（含未归档）
+
+与待办同构：`POST …/getHandledWorkflowRequestList`、`…/getHandledWorkflowRequestCount`；JSON body 字段同 §5.2.1（`access_token` / `userid` / `pageNo` / `pageSize` / `condition`）。返回分别为 `FlowListResultVo`、`FlowResultVo`。
+
+#### 5.2.2b `getProcessedWorkflowRequestListV1` / `Count` — 已归档已办
+
+与待办同构：`POST …/getProcessedWorkflowRequestList`、`…/getProcessedWorkflowRequestCount`；JSON body 字段同 §5.2.1。返回分别为 `FlowListResultVo`、`FlowResultVo`。
 
 #### 5.2.3 `getWorkflowRequestV1` — 流程详情
 
@@ -403,6 +413,8 @@ FileResultVo queryFileInfo(FileVo fileVo, String host, Map<String,String> header
 | --- | --- |
 | 授权 | `AuthService.getAuthAccessToken`（+ 必要时 `getAuthCode` / `refreshAccessToken`） |
 | 获取待办 | `FlowService.getToDoWorkflowRequestListV1`（+ `getToDoWorkflowRequestCountV1`） |
+| 获取已办（含未归档） | `FlowService.getHandledWorkflowRequestListV1`（+ `getHandledWorkflowRequestCountV1`） |
+| 获取已归档已办 | `FlowService.getProcessedWorkflowRequestListV1`（+ `getProcessedWorkflowRequestCountV1`） |
 | 流程详情 | `FlowService.getWorkflowRequestV1` |
 | 审批意见 | `FlowService.getRequestLogV1` |
 | 流程附件 | 详情解析 fileId → `FileService.downloadFileV2` |

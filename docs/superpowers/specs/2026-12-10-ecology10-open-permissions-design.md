@@ -45,7 +45,7 @@ Tab 顺序：**配置 → 能力 → 调用日志 → 开放权限**。
 open_permissions: List[PluginCapability]  # 复用 module/name/method/path
 ```
 
-ecology10 在 `ECOLOGY10_META.open_permissions` 写入默认清单，内容对齐部署说明第 2 节（含认证、待办/已办、工作流类型、`getBaseInfoByCondition`、节点信息、流程详情、签字意见、可退回节点、同意/退回、文件下载、部门、人员相关接口）。与 `capabilities` **分开维护，不自动同步**。
+ecology10 在 `ECOLOGY10_META.open_permissions` 写入默认清单，内容对齐部署说明第 2 节（含认证、待办、已办含未归档 `getHandled*`、已归档已办 `getProcessed*`、工作流类型、`getBaseInfoByCondition`、节点信息、流程详情、签字意见、可退回节点、同意/退回、文件下载、部门、人员相关接口）。与 `capabilities` **分开维护，不自动同步**。
 
 ### 3.2 库表
 
