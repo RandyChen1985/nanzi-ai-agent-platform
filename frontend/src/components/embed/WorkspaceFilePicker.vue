@@ -122,6 +122,7 @@ const sourceLabelOf = (item: FileItem): string | undefined => {
 
 /** 进某个团队空间：path 用 `<teamRoot>/<slug>`，目录浏览逻辑完全复用。 */
 const enterSpace = (space: TeamSpace) => {
+  spaceListSeq += 1;
   spaceListMode.value = false;
   activeSpace.value = space;
   breadcrumbs.value = [{ name: space.name, path: `${teamRoot.value}/${space.slug}` }];
@@ -277,11 +278,13 @@ const formatSize = (bytes: number) => {
  * 不能因为 `pickerLoadSeq` 已被 `runSearch` 推进而丢弃回包导致永久空白。
  */
 let pickerLoadSeq = 0;
+let spaceListSeq = 0;
 let rootLoadSeq = 0;
 const rootLoading = ref(false);
 const dirLoading = ref(false);
 
 const loadRoot = async () => {
+  spaceListSeq += 1;
   const seq = ++rootLoadSeq;
   const navSeq = ++pickerLoadSeq;
   rootLoading.value = true;
@@ -371,16 +374,27 @@ const loadDir = async (path: string) => {
 };
 
 const enterSpaceList = async () => {
+  const seq = ++spaceListSeq
+  pickerLoadSeq += 1
+  searchSeq += 1
+  dirLoading.value = false
+  loading.value = false
+  failed.value = false
   clearKeywordSilently();
   await loadTeamSpaces();
+  if (seq !== spaceListSeq || isSearching.value) return;
   spaceListMode.value = true;
   breadcrumbs.value = [];
   activeSpace.value = null;
   activeIndex.value = 0;
 };
 
-const enterDir = (row: PickerRow) => {
-  breadcrumbs.value = [...breadcrumbs.value, { name: row.name, path: row.path }];
+const enterDir = (row: PickerRow, options?: { resetBreadcrumbs?: boolean }) => {
+  spaceListSeq += 1;
+  spaceListMode.value = false;
+  breadcrumbs.value = options?.resetBreadcrumbs
+    ? [{ name: row.name, path: row.path }]
+    : [...breadcrumbs.value, { name: row.name, path: row.path }];
   clearKeywordSilently();
   void loadDir(row.path);
 };
@@ -394,6 +408,7 @@ const enterDir = (row: PickerRow) => {
 const lastCrumb = () => breadcrumbs.value[breadcrumbs.value.length - 1];
 
 const goToCrumb = (index: number) => {
+  spaceListSeq += 1;
   // index < 0 表示回到根视图（虚拟根：公共目录 + 本人工作区）
   breadcrumbs.value = index < 0 ? [] : breadcrumbs.value.slice(0, index + 1);
   clearKeywordSilently();
@@ -417,9 +432,12 @@ const goToCrumb = (index: number) => {
 
 const runSearch = async (query: string) => {
   const seq = ++searchSeq;
+  spaceListSeq += 1;
   // 两套计数器必须互相作废：目录请求回来时会写 `items`，若不把在途目录请求打掉，
-  // 搜索结果会被它整体覆盖（review P1 复核）。
+  // 搜索结果会被它整体覆盖（review P1 复核）；同时复位 dirLoading，避免原 loadDir 的
+  // finally 被跳过后 dirLoading 永久卡在 true 导致清空搜索词后死锁在「加载中…」。
   pickerLoadSeq += 1;
+  dirLoading.value = false;
   loading.value = true;
   failed.value = false;
   try {
@@ -505,13 +523,14 @@ const pickRow = (row: PickerRow) => {
     return;
   }
   if (row.isDir) {
-    // 空间列表层里的行 = 一个团队空间
-    if (spaceListMode.value) {
+    // 仅非搜索态的「空间列表层」行才代表团队空间入口；搜索态下命中的是普通目录，直接进入
+    if (spaceListMode.value && !isSearching.value) {
       const space = teamSpaces.value.find((item) => `${teamRoot.value}/${item.slug}` === row.path);
       if (space) enterSpace(space);
       return;
     }
-    enterDir(row);
+    // 搜索结果可能来自任意子树，不能盲目追加到当前子目录面包屑后面
+    enterDir(row, { resetBreadcrumbs: isSearching.value });
     return;
   }
   if (isMounted(row.path)) return;
@@ -680,7 +699,7 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
           @mouseenter="activeIndex = index"
           @click="pickRow(row)"
         >
-          <span v-if="row.teamEntry || spaceListMode" class="shrink-0 text-primary/70">
+          <span v-if="row.teamEntry || (spaceListMode && !isSearching)" class="shrink-0 text-primary/70">
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.36-1.86M17 20H7m10 0v-2c0-.66-.13-1.29-.36-1.86M7 20H2v-2a3 3 0 015.36-1.86M7 20v-2c0-.66.13-1.29.36-1.86m0 0a5 5 0 019.28 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
             </svg>
@@ -719,7 +738,7 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
             class="shrink-0 rounded-full bg-gray-100 px-1.5 text-[9px] font-semibold leading-4 text-gray-500 dark:bg-gray-700 dark:text-gray-300"
           >{{ enabledTeamSpaces.length }}</span>
           <span
-            v-else-if="spaceListMode && row.permission"
+            v-else-if="spaceListMode && !isSearching && row.permission"
             class="shrink-0 rounded-full border px-1.5 text-[9px] font-normal leading-4"
             :class="row.permission === 'write'
               ? 'border-primary/20 text-primary/70'

@@ -38,7 +38,11 @@ from app.models.fs_share import (
 from app.models.permission import Role, UserRoleRelation
 from app.models.user import USER_STATUS_ENABLED, User
 from app.schemas.response import StandardResponse
-from app.services.fs_share_access import build_acl_snapshot, invalidate_acl_snapshot
+from app.services.fs_share_access import (
+    build_acl_snapshot,
+    invalidate_acl_snapshot,
+    invalidate_user_acl_snapshots,
+)
 from app.services.fs_share_policy import (
     dept_path_covers,
     effective_permission,
@@ -614,7 +618,8 @@ async def create_space(
         # 并发创建同名 slug：先查后插之间的窗口撞唯一键，回 409 而不是 500
         await db.rollback()
         raise HTTPException(status_code=409, detail="该目录名已被占用，请换一个。") from exc
-    await invalidate_acl_snapshot([_uid(user_info)])
+    # 新建空间只影响创建者本人，精确失效创建者缓存，避免普通用户建空间触发全平台 ACL 雪崩。
+    await invalidate_user_acl_snapshots([_uid(user_info)])
 
     # 刚建的空间由当前用户独占：直接按「所有者」口径返回，不走快照（缓存刚被失效）。
     return StandardResponse(data=_space_item(space, {"owner": True}, user_info, member_count=1))

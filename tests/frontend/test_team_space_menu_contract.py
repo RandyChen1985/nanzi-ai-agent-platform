@@ -117,7 +117,7 @@ def test_api_exposes_delete_team_space():
     api = _read(API)
     assert "export async function deleteTeamSpace" in api
     assert "axios.delete" in api
-    assert "`/api/v1/chat/fs/team-spaces/${id}`" in api
+    assert "`/api/v1/chat/fs/team-spaces/${encodeURIComponent(id)}`" in api
     # 返回 `{id, slug, deleted}`：调用方不该再从信封里猜字段
     assert "DeleteTeamSpaceResult" in api
     for field in ("id: string", "slug: string", "deleted: boolean"):

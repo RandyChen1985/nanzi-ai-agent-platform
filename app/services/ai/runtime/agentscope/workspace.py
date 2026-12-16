@@ -7429,12 +7429,15 @@ async def get_local_workspace(
     #: 的单飞就失效了（实测同一 cache_key 被建了两遍）。拿不到 `fs_acl` 时退回进程内
     #: 上一次算出的计划，仍为空则在单飞内部 `await` 一次权威解析（见 `_build_pair`）。
     sandbox_team_plan: TeamMountPlan = EMPTY_TEAM_MOUNT_PLAN
+    sandbox_team_plan_from_snapshot = False
     if policy in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S):
         try:
-            sandbox_team_plan = (
-                plan_from_user_snapshot(user_info)
-                or cached_team_mount_plan(user_info)
-            )
+            snapshot_plan = plan_from_user_snapshot(user_info)
+            if snapshot_plan is not None:
+                sandbox_team_plan = snapshot_plan
+                sandbox_team_plan_from_snapshot = True
+            else:
+                sandbox_team_plan = cached_team_mount_plan(user_info)
         except Exception:  # noqa: BLE001 - 团队挂载是可选能力，不能拖垮会话准备
             logger.warning(
                 "[workspace] 从会话快照推导团队挂载计划失败，退回进程内缓存", exc_info=True
@@ -7711,12 +7714,12 @@ async def get_local_workspace(
         # K8s 只是把同一份计划翻译成 subPath 挂载，口径必须完全一致。
         if policy in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S):
             try:
-                # 顶层（请求快照）与「上次权威解析」一致时直接复用后者：省一次 Redis/DB
-                # 往返，也避免 fast-path 与主构建两条 `_build_pair` 各自读到不同快照、
-                # 算出两个签名各建一台容器（评审 I4）。
+                # 只有顶层确实拿到了新鲜的请求快照（而非从进程缓存回退）且与上次权威解析一致时
+                # 才直接复用后者：避免无 fs_acl 时「缓存与自己比签名恒等」跳过回源导致撤权延迟 600s。
                 cached_plan = cached_team_mount_plan_or_none(user_info)
                 if (
-                    cached_plan is not None
+                    sandbox_team_plan_from_snapshot
+                    and cached_plan is not None
                     and cached_plan.signature == plan.signature
                 ):
                     resolved_plan = cached_plan
@@ -10779,8 +10782,66 @@ def _assert_workspace_file_access(
         )
 
     if tool_name in {"Write", "Edit"}:
-        allowed = is_runtime_path_writable(str(target_path), user_info)
+        target_str = str(target_path)
+        allowed = is_runtime_path_writable(target_str, user_info)
         operation = "写入"
+        if allowed:
+            from app.utils.fs_access import (
+                assert_not_reserved_team_entry_name,
+                get_team_root,
+                is_team_fs_path,
+            )
+
+            if is_team_fs_path(target_str):
+                from app.core.upload_limits import (
+                    MAX_FILES_PER_DIRECTORY,
+                    count_files_for_limit,
+                    workspace_upload_max_bytes,
+                )
+                from app.services.fs_team_copy_service import FORBIDDEN_COPY_EXTENSIONS
+
+                team_root_real = os.path.realpath(get_team_root())
+                rel_team = os.path.relpath(os.path.realpath(target_str), team_root_real).replace("\\", "/")
+                rel_parts = [p for p in rel_team.split("/") if p not in ("", ".")]
+                if (rel_parts and rel_parts[0].startswith(".")) or any(
+                    part.startswith(".") for part in rel_parts[1:]
+                ):
+                    raise PermissionError(
+                        f"文件访问被拒绝：团队空间禁止写入隐藏点目录或点文件（{target_path}）。"
+                    )
+                base_name = os.path.basename(target_str)
+                try:
+                    assert_not_reserved_team_entry_name(
+                        os.path.dirname(target_str), base_name
+                    )
+                except Exception as exc:
+                    raise PermissionError(f"文件访问被拒绝：{exc}") from exc
+                ext = os.path.splitext(base_name.strip().rstrip("."))[1].lower()
+                if ext in FORBIDDEN_COPY_EXTENSIONS:
+                    raise PermissionError(
+                        f"文件访问被拒绝：团队空间禁止写入该高危类型文件（{ext}）。"
+                    )
+                max_bytes = workspace_upload_max_bytes()
+                raw_content = mapped.get("content")
+                if isinstance(raw_content, str):
+                    if len(raw_content.encode("utf-8")) > max_bytes:
+                        raise PermissionError("文件访问被拒绝：写入内容超出单文件体积上限。")
+                elif tool_name == "Edit":
+                    new_str = mapped.get("new_string")
+                    old_str = mapped.get("old_string")
+                    if isinstance(new_str, str):
+                        existing_size = os.path.getsize(target_str) if os.path.isfile(target_str) else 0
+                        delta = len(new_str.encode("utf-8")) - (
+                            len(old_str.encode("utf-8")) if isinstance(old_str, str) else 0
+                        )
+                        if max(existing_size, existing_size + delta) > max_bytes:
+                            raise PermissionError("文件访问被拒绝：编辑后文件体积超出单文件上限。")
+                if not os.path.exists(target_str):
+                    parent_dir = os.path.dirname(target_str)
+                    if os.path.isdir(parent_dir) and count_files_for_limit(parent_dir) + 1 > MAX_FILES_PER_DIRECTORY:
+                        raise PermissionError(
+                            f"文件访问被拒绝：目标目录文件数已达上限（{MAX_FILES_PER_DIRECTORY} 个）。"
+                        )
     elif tool_name in {"Glob", "Grep"}:
         # 扫描**目录**用「可进入」口径：只授权 `a/b/docs` 的成员，提示词里给的根是空间根，
         # 按严格读口径会当场 403，等于子目录授权成员用不了 Glob/Grep（review P2#10）。
@@ -11278,6 +11339,7 @@ class _WorkspaceFileAccessNativeTool:
             else 0.0
         )
         self._fs_acl_version_checked_at: float | None = None
+        self._fs_acl_refresh_failed: bool = False
         self.name = getattr(native_tool, "name", "")
 
     def __getattr__(self, attribute: str) -> Any:
@@ -11352,16 +11414,20 @@ class _WorkspaceFileAccessNativeTool:
                 await refresh_acl_snapshot_if_stale(
                     self._user_info, max_age_seconds=FS_ACL_REFRESH_TTL_SECONDS
                 )
-            except Exception:
-                logger.debug("[workspace] refreshing fs acl snapshot failed", exc_info=True)
-            finally:
+                self._fs_acl_refresh_failed = False
+                # 仅刷新成功时记录检查时间戳；失败不记，确保紧随其后的 __call__ 立刻重试
                 self._fs_acl_version_checked_at = time.monotonic()
+            except Exception:
+                self._fs_acl_refresh_failed = True
+                logger.debug("[workspace] refreshing fs acl snapshot failed", exc_info=True)
             return
         try:
             from app.services.fs_share_access import prime_acl_snapshot
 
             await prime_acl_snapshot(self._user_info)
+            self._fs_acl_refresh_failed = False
         except Exception:
+            self._fs_acl_refresh_failed = True
             logger.debug("[workspace] priming fs acl snapshot failed", exc_info=True)
             return
         self._fs_acl_refreshed_at = time.monotonic()
@@ -11387,7 +11453,7 @@ class _WorkspaceFileAccessNativeTool:
         if not target:
             return None
         try:
-            from app.utils.fs_access import is_team_fs_path
+            from app.utils.fs_access import is_fs_admin, is_team_fs_path
             from app.utils.fs_versions import (
                 VersionsIOError,
                 VersionsPathError,
@@ -11396,6 +11462,8 @@ class _WorkspaceFileAccessNativeTool:
 
             if not is_team_fs_path(str(target)):
                 return None
+            if getattr(self, "_fs_acl_refresh_failed", False) and not is_fs_admin(self._user_info):
+                return "写入失败：团队空间权限状态暂时无法核验，已中止写入以确保安全（请稍后重试）。"
             backup_team_file_before_overwrite(str(target))
         except VersionsPathError as exc:
             return f"写入失败：{exc}（本次写入已放弃）"

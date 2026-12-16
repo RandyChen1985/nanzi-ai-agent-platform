@@ -60,6 +60,7 @@ from app.utils.fs_access import (
     canonical_fs_path,
     get_team_root,
     is_team_fs_path,
+    normalize_fs_path,
     truncate_filename_utf8,
 )
 
@@ -115,7 +116,9 @@ def _space_root_for(path: str) -> Optional[str]:
     if not path or not is_team_fs_path(path):
         return None
     team_root = canonical_fs_path(get_team_root())
-    canonical = canonical_fs_path(path)
+    # 必须先走 normalize_fs_path（与 is_team_fs_path 同口径），否则传入相对路径
+    # "team/<slug>/.versions/x" 或非 Docker 下的 "/app/data/team/..." 会失配返回 None。
+    canonical = normalize_fs_path(path) or canonical_fs_path(path)
     if not canonical.startswith(team_root + os.sep):
         return None
     relative = os.path.relpath(canonical, team_root)
@@ -142,7 +145,7 @@ def is_versions_path(path: str | None) -> bool:
     # 而 `realpath` 不改大小写。判定区分大小写的话，`.VERSIONS/...` 能绕过
     # 「不可写 / 不可删」与「只由备份模块生成」两条不变量（生产 Linux 不受影响，
     # 但开发机与任何大小写不敏感部署会 100% 绕过）。
-    canonical = canonical_fs_path(path or "").casefold()
+    canonical = (normalize_fs_path(path or "") or canonical_fs_path(path or "")).casefold()
     normalized_versions_root = canonical_fs_path(versions_root).casefold()
     return canonical == normalized_versions_root or canonical.startswith(
         normalized_versions_root + os.sep

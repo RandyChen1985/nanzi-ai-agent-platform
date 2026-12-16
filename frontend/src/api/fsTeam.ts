@@ -237,7 +237,7 @@ export async function createTeamSpace(body: CreateTeamSpacePayload): Promise<Tea
 }
 
 export async function updateTeamSpace(id: string, body: UpdateTeamSpacePayload): Promise<void> {
-  await axios.patch(`/api/v1/chat/fs/team-spaces/${id}`, body)
+  await axios.patch(`/api/v1/chat/fs/team-spaces/${encodeURIComponent(id)}`, body)
 }
 
 /**
@@ -247,7 +247,7 @@ export async function updateTeamSpace(id: string, body: UpdateTeamSpacePayload):
  */
 export async function deleteTeamSpace(id: string): Promise<DeleteTeamSpaceResult> {
   const res = await axios.delete<StandardResponse<DeleteTeamSpaceResult>>(
-    `/api/v1/chat/fs/team-spaces/${id}`,
+    `/api/v1/chat/fs/team-spaces/${encodeURIComponent(id)}`,
   )
   return unwrap(res.data)
 }
@@ -255,7 +255,7 @@ export async function deleteTeamSpace(id: string): Promise<DeleteTeamSpaceResult
 /** 读某个目录的授权名单（只读该路径一层，不含父目录继承）。 */
 export async function listGrants(spaceId: string, relPath = ''): Promise<GrantItem[]> {
   const res = await axios.get<StandardResponse<{ rel_path: string; grants: GrantItem[] }>>(
-    `/api/v1/chat/fs/team-spaces/${spaceId}/grants`,
+    `/api/v1/chat/fs/team-spaces/${encodeURIComponent(spaceId)}/grants`,
     { params: { rel_path: relPath } },
   )
   return unwrap(res.data).grants ?? []
@@ -271,7 +271,7 @@ export async function listGrants(spaceId: string, relPath = ''): Promise<GrantIt
  */
 export async function getGrantCandidates(spaceId: string, q = ''): Promise<GrantCandidates> {
   const res = await axios.get<StandardResponse<GrantCandidates>>(
-    `/api/v1/chat/fs/team-spaces/${spaceId}/grant-candidates`,
+    `/api/v1/chat/fs/team-spaces/${encodeURIComponent(spaceId)}/grant-candidates`,
     { params: { q } },
   )
   const data = unwrap(res.data)
@@ -290,7 +290,7 @@ export async function saveGrants(
   relPath: string,
   grants: GrantItem[],
 ): Promise<void> {
-  await axios.put(`/api/v1/chat/fs/team-spaces/${spaceId}/grants`, {
+  await axios.put(`/api/v1/chat/fs/team-spaces/${encodeURIComponent(spaceId)}/grants`, {
     rel_path: relPath,
     grants,
   })
@@ -312,7 +312,7 @@ export async function fetchSpaceOverview(spaceId: string): Promise<SpaceOverview
 /** 某路径的生效权限 + 继承来源链：UI 用它解释「为什么我在这里能编辑 / 只能读」。 */
 export async function fetchEffective(spaceId: string, relPath = ''): Promise<EffectivePreview> {
   const res = await axios.get<StandardResponse<EffectivePreview>>(
-    `/api/v1/chat/fs/team-spaces/${spaceId}/effective`,
+    `/api/v1/chat/fs/team-spaces/${encodeURIComponent(spaceId)}/effective`,
     { params: { rel_path: relPath } },
   )
   return unwrap(res.data)

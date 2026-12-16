@@ -777,9 +777,9 @@ def _granted_prefix_ancestor(prefixes: dict[str, Any], rel: str) -> bool:
     只用于「能不能点进去看」，不用于读内容：授权 `docs` 的成员必须能列空间根、能点进
     `docs`，但空间根与兄弟目录本身并没有读权限（`effective_permission` 对它们仍是 None）。
     """
-    target = str(rel or "").strip("/")
+    target = str(rel or "").strip("/").casefold()
     for prefix in prefixes:
-        normalized_prefix = str(prefix or "").strip("/")
+        normalized_prefix = str(prefix or "").strip("/").casefold()
         if not normalized_prefix:
             # 空前缀 = 空间根授权，`_team_permission` 已经覆盖，这里不用再判
             continue
@@ -899,7 +899,14 @@ def is_path_allowed(path: str, user_info: dict[str, Any] | None) -> bool:
 
     # 0. 被禁公共技能：技能根整体是公共可读根，白名单会直接放行被禁技能的正文文件，
     #    所以这一步必须发生在白名单之前（管理员已在上面返回，不受影响）。
-    if is_forbidden_platform_skill_path(path, user_info):
+    #    必须同时校验原始 path、归一化后的 normalized 与逻辑路径 under_base：
+    #    否则传入相对路径 "skills/<被禁id>/SKILL.md" 时，_canonical_runtime_path 按 cwd 解析
+    #    会漏判，随后第 1 步用 normalized 命中公共允许根直接放行。
+    if (
+        is_forbidden_platform_skill_path(path, user_info)
+        or (normalized and is_forbidden_platform_skill_path(normalized, user_info))
+        or (under_base and is_forbidden_platform_skill_path(under_base, user_info))
+    ):
         return False
 
     # 0.5 团队空间：`data/team/<slug>` 整片必须在这里收口。绝不能落到下面的通用授权根

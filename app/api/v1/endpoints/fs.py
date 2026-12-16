@@ -7,6 +7,7 @@ import base64
 import os
 import re
 import shutil
+import stat as stat_module
 import tempfile
 import threading
 import time
@@ -1439,19 +1440,40 @@ def _resolve_fs_file_path(
             team_candidate
             and (not must_exist or os.path.isfile(team_candidate))
             and is_path_allowed(team_candidate, user_info)
+            and (
+                is_fs_admin(user_info)
+                or not is_team_fs_path(team_candidate)
+                or team_path_permission(team_candidate, user_info) is not None
+            )
         ):
             safe_path = team_candidate
 
     if not safe_path:
         candidate = normalize_under_base(raw_path) or normalize_fs_path(raw_path)
-        if candidate and (not must_exist or os.path.isfile(candidate)) and is_path_allowed(candidate, user_info):
+        if (
+            candidate
+            and (not must_exist or os.path.isfile(candidate))
+            and is_path_allowed(candidate, user_info)
+            and (
+                is_fs_admin(user_info)
+                or not is_team_fs_path(candidate)
+                or team_path_permission(candidate, user_info) is not None
+            )
+        ):
             safe_path = candidate
 
     if not safe_path:
         # 团队简写能定位到目录、但用户在该路径上没有权限（或空间已停用）：给一条能行动的
         # 提示，别让「团队成员看到团队文件的链接却打不开」被读成平台坏了。
         blocked_team = resolve_team_shorthand(raw_path, user_info)
-        if blocked_team and not is_path_allowed(blocked_team, user_info):
+        if blocked_team and (
+            not is_path_allowed(blocked_team, user_info)
+            or (
+                not is_fs_admin(user_info)
+                and is_team_fs_path(blocked_team)
+                and team_path_permission(blocked_team, user_info) is None
+            )
+        ):
             raise HTTPException(
                 status_code=403,
                 detail="你在该团队空间路径上没有访问权限（可能只授权了其它目录，或空间已停用）。",
@@ -1460,7 +1482,14 @@ def _resolve_fs_file_path(
             # 能定位、也有权限，那就是文件真的不在这个位置
             raise HTTPException(status_code=404, detail="文件不存在。")
         candidate = normalize_under_base(raw_path) or normalize_fs_path(raw_path)
-        if candidate and not is_path_allowed(candidate, user_info):
+        if candidate and (
+            not is_path_allowed(candidate, user_info)
+            or (
+                not is_fs_admin(user_info)
+                and is_team_fs_path(candidate)
+                and team_path_permission(candidate, user_info) is None
+            )
+        ):
             raise HTTPException(
                 status_code=403,
                 detail="安全越权拦截：无权访问其他用户的私有目录或非授权路径。",
@@ -1651,6 +1680,15 @@ def _assert_serve_dir_readable(real_dir: str, user_info: Dict[str, Any]) -> None
             status_code=403,
             detail="只授权了单个文件（或更深目录），不支持按目录预览。",
         )
+    # 禁止普通用户对平台技能根本身签发目录级票据：技能根包含所有公共技能子目录，
+    # 若根下存在任意非点文件，对其签目录票据会覆盖整个 skills/ 树，绕过被禁技能拦截。
+    if not is_fs_admin(user_info):
+        skills_root = get_platform_skills_root()
+        if skills_root and os.path.realpath(real_dir) == os.path.realpath(skills_root):
+            raise HTTPException(
+                status_code=403,
+                detail="平台技能根目录不支持按目录预览。",
+            )
 
 
 @router.post(
@@ -1705,27 +1743,31 @@ async def serve_workspace_file(
     # 先做长度/段数闸门再验签：未授权的超长路径不该触发逐级 HMAC 循环（URL 上限内也能塞上千段）。
     # 阈值刻意比 `MAX_REL_PATH_LENGTH`（512，签发时限的是「前缀 + 文件名」）宽：深层子资源的
     # 完整 rel_path 本来就是「前缀 + 子路径」，用 512 会把合法资源卡在门外。
+    # 先拦截原始路径长度、控制字符（含 %00 / \r / \n / \t）与反斜杠规范化后的段数：
+    # 绝不能先 `.strip()` 再检控制字符（会漏掉首尾 \r/\n/\t 且造成验签与落盘口径分裂），
+    # 也不能在 replace("\\", "/") 之前只数 "/"（`a\a\...\a` 可绕过 16 段限制触发 O(N²) DoS）。
     if (
         not rel_path
         or len(rel_path) > MAX_SERVE_PATH_LENGTH
-        or rel_path.count("/") > MAX_SERVE_PATH_SEGMENTS
+        or any(ord(char) < 0x20 or ord(char) == 0x7F for char in rel_path)
     ):
         raise HTTPException(status_code=403, detail="非法的预览路径。")
+
+    normalized = str(rel_path).replace("\\", "/")
+    if (
+        normalized.count("/") > MAX_SERVE_PATH_SEGMENTS
+        or normalized.startswith("/")
+        or ".." in normalized.split("/")
+    ):
+        raise HTTPException(status_code=403, detail="非法的预览路径。")
+    if is_blocked_serve_path(normalized):
+        raise HTTPException(status_code=403, detail="点文件或平台保留目录（回收站 / 历史版本）不允许预览。")
+
     # 验签要逐级 realpath + HMAC（O(段数²) 的同步磁盘调用）：挪进线程池，
     # 否则未授权请求就能把事件循环卡住（实测 64 段路径比短路径慢约 48 倍）。
     ticket = await run_in_threadpool(verify_serve_ticket, rel_path, exp, sig)
     if not ticket:
         raise HTTPException(status_code=403, detail="预览链接无效或已过期，请重新打开预览。")
-
-    normalized = str(rel_path or "").replace("\\", "/").strip()
-    if normalized.startswith("/") or ".." in normalized.split("/"):
-        raise HTTPException(status_code=403, detail="非法的预览路径。")
-    # 控制字符（含 %00）必须在碰文件系统之前拦掉：`os.path.realpath("\x00…")` 抛 ValueError，
-    # 未捕获就是 500 —— 免鉴权端点不该给出一条能刷错误日志的路径。
-    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in normalized):
-        raise HTTPException(status_code=403, detail="非法的预览路径。")
-    if is_blocked_serve_path(normalized):
-        raise HTTPException(status_code=403, detail="点文件或平台保留目录（回收站 / 历史版本）不允许预览。")
 
     data_root = os.path.realpath(get_data_base_dir())
     # 词法拼接而不是 `normalize_under_base`：后者带「幻觉前缀重映射」兼容逻辑，路径里只要
@@ -1751,9 +1793,20 @@ async def serve_workspace_file(
         raise HTTPException(status_code=404, detail="文件不存在。")
 
     # **先打开、再核对**：`realpath` 判定与真正读取之间如果按路径 open 第二次，攻击者可以
-    # 在这个窗口里把某一段换成软链，读到 `/proc/self/environ` 这类服务器密文。
-    # `open_verified_file` 用 fd 反查真实路径，并把内容固定在这个 fd 上。
-    fd, file_stat = open_verified_file(real_file, [ticket.real_root, data_root])
+    # 在这个窗口里把某一段换成软链，读到其他用户目录或服务器密文。
+    # `open_verified_file` 只认 `[ticket.real_root]`（绝不能混入 `data_root`，否则 `_is_within`
+    # 的 any() 会架空目录票据边界），并对 fd 反查的真实路径再次校验 `is_blocked_serve_path`。
+    def _validate_opened_serve_path(opened_real: str) -> bool:
+        if not _is_path_within_root(data_root, opened_real):
+            return False
+        opened_rel = os.path.relpath(opened_real, data_root).replace(os.sep, "/")
+        return not is_blocked_serve_path(opened_rel)
+
+    fd, file_stat = open_verified_file(
+        real_file,
+        [ticket.real_root],
+        validate_real_path=_validate_opened_serve_path,
+    )
     try:
         # 按**请求的**扩展名给 MIME（与浏览器期望一致）；charset 从同一个 fd 探测，
         # 不再按路径 open 一次（那会把刚堵上的窗口还回来）。
@@ -1955,11 +2008,40 @@ async def write_file(
             ) from exc
 
     def _write_text_sync() -> os.stat_result:
-        # 二进制写：编码已经在上面决定（可能是 GBK / 带 BOM），文本模式会把 \n 按平台
-        # 改写，还会按 UTF-8 重新编码一次
-        with open(writable_path, "wb") as handle:
-            handle.write(encoded)
-        return os.stat(writable_path)
+        # 原子覆写（同目录临时文件 + os.replace）：避免磁盘满、IO 异常或并发读时，
+        # 原地 `open(..., "wb")` 截断导致原文件永久清零或读到半截内容。
+        parent_dir = os.path.dirname(writable_path)
+        existing_mode: Optional[int] = None
+        try:
+            existing_mode = stat_module.S_IMODE(os.stat(writable_path).st_mode)
+        except OSError:
+            existing_mode = None
+        tmp_path = ""
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=parent_dir,
+                prefix=".write-",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_handle:
+                tmp_path = tmp_handle.name
+                tmp_handle.write(encoded)
+                tmp_handle.flush()
+            if existing_mode is not None:
+                try:
+                    os.chmod(tmp_path, existing_mode)
+                except OSError:
+                    pass
+            os.replace(tmp_path, writable_path)
+            tmp_path = ""
+            return os.stat(writable_path)
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     try:
         stat = await run_in_threadpool(_write_text_sync)
@@ -2157,10 +2239,21 @@ async def preview_file_version(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     except VersionsPathError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # 支持 UTF-8 / UTF-16 / GB18030 探测并结合 looks_like_binary_text 过滤，
+    # 避免不含 NUL 的纯二进制或伪 UTF-16 历史版本被误当成文本乱码预览。
+    decoded_text: Optional[str] = None
     try:
-        text = payload.decode("utf-8")
-        data: Dict[str, Any] = {"kind": "text", "content": text}
+        candidate_text, candidate_enc, lossy = decode_text_bytes(payload, truncated=False)
+        if not lossy:
+            # 严格校验原编码无替换字符才视为纯文本
+            strict_text = candidate_enc.decode(payload)
+            if strict_text == candidate_text:
+                decoded_text = strict_text
     except UnicodeDecodeError:
+        decoded_text = None
+    if decoded_text is not None:
+        data: Dict[str, Any] = {"kind": "text", "content": decoded_text}
+    else:
         data = {
             "kind": "binary",
             "content": base64.b64encode(payload).decode("ascii"),
@@ -2600,7 +2693,7 @@ async def _assert_team_entry_mutable(
                         detail="该文件在只读上级目录下同时授权给其他成员或部门，无法直接改名、移动或删除。",
                     )
 
-    if not is_dir or db is None:
+    if db is None:
         return
     scope = await _resolve_team_grant_scope(db, source, user_info)
     if not scope or not scope[1]:
@@ -2609,12 +2702,21 @@ async def _assert_team_entry_mutable(
     if my_uid and int(owner_user_id) == my_uid:
         return
     escaped = rel.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    # 目录检查自身及整棵子树，单文件同样在搬盘前预检自身是否挂有只读授权（避免先改盘再在行锁里 403 回滚）
+    rel_condition = (
+        or_(
+            FsShareGrant.rel_path == rel,
+            FsShareGrant.rel_path.like(f"{escaped}/%", escape="\\"),
+        )
+        if is_dir
+        else FsShareGrant.rel_path == rel
+    )
     readonly_rows = (
         await db.execute(
             select(FsShareGrant.rel_path)
             .where(
                 FsShareGrant.space_id == space_id,
-                FsShareGrant.rel_path.like(f"{escaped}/%", escape="\\"),
+                rel_condition,
                 FsShareGrant.permission != "write",
             )
             .limit(1)
@@ -2853,10 +2955,14 @@ def _assert_not_trash_root(path: str, user_info: Dict[str, Any]) -> str:
     else:
         safe_path = assert_path_allowed(path, user_info)
     norm_safe = os.path.normpath(safe_path)
-    if norm_safe == _trash_root_for(user_info):
+    if norm_safe.casefold() == _trash_root_for(user_info).casefold():
         raise HTTPException(status_code=400, detail="回收站目录不可重命名或删除。")
     owner_root = _resolve_owner_workspace_root(norm_safe)
-    if owner_root and norm_safe == os.path.normpath(os.path.join(owner_root, TRASH_DIR_NAME)):
+    if (
+        owner_root
+        and norm_safe.casefold()
+        == os.path.normpath(os.path.join(owner_root, TRASH_DIR_NAME)).casefold()
+    ):
         raise HTTPException(status_code=400, detail="回收站目录不可重命名或删除。")
     return safe_path
 
@@ -2906,7 +3012,7 @@ def _is_protected_root_entry(norm_path: str, user_info: Dict[str, Any]) -> bool:
     # （data 根下的 docs / skills 已由 public_roots 覆盖，这里补上 uploads / sessions / sandbox，
     #  它们在 data 根下是平台级目录，与前端 WORKSPACE_ROOT_PROTECTED_NAMES 保持同一口径）
     basename = os.path.basename(norm_path)
-    if basename in USER_WORKSPACE_RESERVED_DIR_NAMES:
+    if basename.casefold() in {name.casefold() for name in USER_WORKSPACE_RESERVED_DIR_NAMES}:
         if (
             (norm_private and parent == norm_private)
             or parent == norm_base
@@ -2926,6 +3032,20 @@ def _assert_mutable_entry_path(path: str, user_info: Dict[str, Any]) -> str:
     if _is_protected_root_entry(norm_source, user_info):
         raise HTTPException(status_code=400, detail="系统保留目录或工作区根目录不可重命名或删除。")
     return source
+
+
+def _assert_not_trash_internal_entry(norm_safe: str, trash_root: str) -> None:
+    """拦截对回收站内部元数据与归档目录（`.trash_meta.json` / `.versions_archive` 等）的还原/清除。"""
+    try:
+        rel = os.path.relpath(norm_safe, trash_root)
+    except ValueError:
+        return
+    parts = [part for part in rel.split(os.sep) if part not in ("", ".")]
+    if any(_is_always_hidden_dot_name(part) for part in parts):
+        raise HTTPException(
+            status_code=403,
+            detail="回收站内部元数据与版本归档目录不允许直接还原或删除。",
+        )
 
 
 def _resolve_trash_entry_context(path: str, user_info: Dict[str, Any]) -> tuple[str, str, str]:
@@ -2956,6 +3076,7 @@ def _resolve_trash_entry_context(path: str, user_info: Dict[str, Any]) -> tuple[
                 raise HTTPException(status_code=403, detail="团队回收站只有空间所有者或平台管理员可以操作。")
             if norm_safe == trash_root:
                 raise HTTPException(status_code=400, detail="不能对回收站目录本身执行该操作。")
+            _assert_not_trash_internal_entry(norm_safe, trash_root)
             return norm_safe, os.path.normpath(space_dir), trash_root
 
     if _is_trash_path(owner_probe, user_info):
@@ -2965,6 +3086,7 @@ def _resolve_trash_entry_context(path: str, user_info: Dict[str, Any]) -> tuple[
         trash_root = _trash_root_for(user_info)
         if norm_safe == trash_root:
             raise HTTPException(status_code=400, detail="不能对回收站目录本身执行该操作。")
+        _assert_not_trash_internal_entry(norm_safe, trash_root)
         return norm_safe, os.path.normpath(os.path.realpath(private_root)), trash_root
 
     # 管理员可操作其他用户工作区回收站内的条目，还原也落回原用户工作区
@@ -2975,6 +3097,7 @@ def _resolve_trash_entry_context(path: str, user_info: Dict[str, Any]) -> tuple[
             if norm_safe == owner_trash:
                 raise HTTPException(status_code=400, detail="不能对回收站目录本身执行该操作。")
             if norm_safe.startswith(owner_trash + os.sep):
+                _assert_not_trash_internal_entry(norm_safe, owner_trash)
                 return norm_safe, owner_root, owner_trash
 
     raise HTTPException(status_code=403, detail="只能操作回收站内的文件或文件夹。")
@@ -3160,6 +3283,8 @@ async def _migrate_team_grants_for_path_change(
     space_id: str,
     old_rel: str,
     new_rel: str,
+    *,
+    allow_readonly_change: bool = True,
 ) -> tuple[set[int], int, bool]:
     """路径变更（重命名 / 空间内移动）后同步迁移该子树的授权 `rel_path`。
 
@@ -3190,6 +3315,13 @@ async def _migrate_team_grants_for_path_change(
     ).scalars().all()
     if not old_rows:
         return set(), 0, False
+
+    # 在空间行锁内复验只读授权：防止磁盘搬移窗口内管理员新落库的只读收窄被非所有者绕过。
+    if not allow_readonly_change and any(row.permission != "write" for row in old_rows):
+        raise HTTPException(
+            status_code=403,
+            detail="该目录或其子目录存在只读授权，无法完成改名或移动；请先联系空间所有者或管理员调整授权。",
+        )
 
     planned: list[tuple[FsShareGrant, str]] = []
     for row in old_rows:
@@ -3236,6 +3368,11 @@ async def _migrate_team_grants_for_path_change(
             (target_rel.casefold(), row.target_type, int(row.target_id))
         )
         if conflict is not None and conflict.id != row.id:
+            if not allow_readonly_change and conflict.permission != "write" and row.permission == "write":
+                raise HTTPException(
+                    status_code=403,
+                    detail="目标路径存在只读授权约束，无法通过改名或移动覆盖权限；请联系空间所有者或管理员。",
+                )
             merged_perm = max_permission(row.permission, conflict.permission) or conflict.permission
             conflict.permission = merged_perm
             conflict.include_children = bool(row.include_children or conflict.include_children)
@@ -3266,14 +3403,20 @@ async def _restore_parked_grants(
     """
     if not parked or not space_id:
         return set(), 0, False
+    from app.models.department import DEPARTMENT_STATUS_ENABLED, Department
+    from app.models.fs_share import PERMISSIONS, TARGET_DEPT, TARGET_ROLE, TARGET_TYPES
+    from app.models.permission import Role
+    from app.models.user import USER_STATUS_ENABLED, User
+
     await db.execute(
         select(FsShareSpace.id).where(FsShareSpace.id == space_id).with_for_update()
     )
     old_prefix = str(old_rel or "").strip("/")
     new_prefix = str(new_rel or "").strip("/")
-    affected: set[int] = set()
-    changed_count = 0
-    has_non_user = False
+    # 先校验格式并批量查库确认目标对象仍存在且处于启用状态：
+    # 防止删用户/部门/角色后再从回收站还原目录时复活悬挂授权，破坏「防 ID 复用越权」不变量。
+    candidates: list[tuple[str, str, int, str, bool, Any]] = []
+    by_type: dict[str, set[int]] = {TARGET_USER: set(), TARGET_DEPT: set(), TARGET_ROLE: set()}
     for item in parked:
         if not isinstance(item, dict):
             continue
@@ -3293,11 +3436,63 @@ async def _restore_parked_grants(
                 f"恢复后的目录授权路径超出上限（{MAX_REL_PATH_LENGTH} 字符）: {target_rel}"
             )
         target_type = str(item.get("target_type") or "")
+        permission = str(item.get("permission") or "")
+        if target_type not in TARGET_TYPES or permission not in PERMISSIONS:
+            continue
         try:
             target_id = int(item.get("target_id") or 0)
         except (TypeError, ValueError):
             continue
-        if not target_type or target_id <= 0:
+        if target_id <= 0:
+            continue
+        candidates.append(
+            (target_rel, target_type, target_id, permission, bool(item.get("include_children")), item.get("created_by"))
+        )
+        by_type[target_type].add(target_id)
+
+    if not candidates:
+        return set(), 0, False
+
+    active_users: set[int] = set()
+    if by_type[TARGET_USER]:
+        rows = (
+            await db.execute(
+                select(User.id).where(
+                    User.id.in_(list(by_type[TARGET_USER])),
+                    User.status == USER_STATUS_ENABLED,
+                )
+            )
+        ).scalars().all()
+        active_users = {int(uid) for uid in rows}
+
+    active_depts: set[int] = set()
+    if by_type[TARGET_DEPT]:
+        rows = (
+            await db.execute(
+                select(Department.id).where(
+                    Department.id.in_(list(by_type[TARGET_DEPT])),
+                    Department.status == DEPARTMENT_STATUS_ENABLED,
+                )
+            )
+        ).scalars().all()
+        active_depts = {int(did) for did in rows}
+
+    active_roles: set[int] = set()
+    if by_type[TARGET_ROLE]:
+        rows = (
+            await db.execute(select(Role.id).where(Role.id.in_(list(by_type[TARGET_ROLE]))))
+        ).scalars().all()
+        active_roles = {int(rid) for rid in rows}
+
+    affected: set[int] = set()
+    changed_count = 0
+    has_non_user = False
+    for target_rel, target_type, target_id, permission, include_children, created_by in candidates:
+        if target_type == TARGET_USER and target_id not in active_users:
+            continue
+        if target_type == TARGET_DEPT and target_id not in active_depts:
+            continue
+        if target_type == TARGET_ROLE and target_id not in active_roles:
             continue
         exists = (
             await db.execute(
@@ -3317,9 +3512,9 @@ async def _restore_parked_grants(
                 rel_path=target_rel,
                 target_type=target_type,
                 target_id=target_id,
-                permission=str(item.get("permission") or "read"),
-                include_children=bool(item.get("include_children")),
-                created_by=item.get("created_by"),
+                permission=permission,
+                include_children=include_children,
+                created_by=created_by,
             )
         )
         changed_count += 1
@@ -3392,7 +3587,12 @@ async def rename_fs_entry(
             )
         except OSError as exc:
             try:
-                os.rename(target, source)
+                await run_in_threadpool(
+                    _move_entry_exclusive_sync,
+                    target,
+                    os.path.dirname(source),
+                    os.path.basename(source),
+                )
             except OSError:
                 logger.warning(
                     "[fs] 历史副本迁移失败后的改名回退也失败，请人工处理: %s -> %s",
@@ -3409,10 +3609,21 @@ async def rename_fs_entry(
         space_id, old_rel, owner_user_id = team_scope
         parent_rel = old_rel.rsplit("/", 1)[0] if "/" in old_rel else ""
         new_rel = f"{parent_rel}/{new_name}" if parent_rel else new_name
+        try:
+            my_uid = int(user_info.get("user_id") or user_info.get("id") or 0)
+        except (TypeError, ValueError):
+            my_uid = 0
+        allow_readonly_change = is_fs_admin(user_info) or (
+            bool(my_uid) and int(owner_user_id) == my_uid
+        )
         if old_rel:
             try:
                 affected, changed_count, has_non_user = await _migrate_team_grants_for_path_change(
-                    db, space_id, old_rel, new_rel
+                    db,
+                    space_id,
+                    old_rel,
+                    new_rel,
+                    allow_readonly_change=allow_readonly_change,
                 )
                 await db.commit()
             except Exception as exc:
@@ -3420,7 +3631,12 @@ async def rename_fs_entry(
                 # 直接失败更糟——成员看不到任何报错，只是突然失去访问。
                 await db.rollback()
                 try:
-                    os.rename(target, source)
+                    await run_in_threadpool(
+                        _move_entry_exclusive_sync,
+                        target,
+                        os.path.dirname(source),
+                        os.path.basename(source),
+                    )
                 except OSError:
                     logger.warning(
                         "[fs] 重命名回退失败，请人工处理: %s -> %s", target, source, exc_info=True
@@ -3690,7 +3906,14 @@ async def delete_fs_entry(
     parked_condition = None
     space_lock_acquired = False
     if team_scope and team_scope[1]:
-        space_id, old_rel, _owner_user_id = team_scope
+        space_id, old_rel, owner_user_id = team_scope
+        try:
+            my_uid = int(user_info.get("user_id") or user_info.get("id") or 0)
+        except (TypeError, ValueError):
+            my_uid = 0
+        can_remove_readonly = is_fs_admin(user_info) or (
+            bool(my_uid) and int(owner_user_id) == my_uid
+        )
         try:
             await db.execute(
                 select(FsShareSpace.id).where(FsShareSpace.id == space_id).with_for_update()
@@ -3711,6 +3934,16 @@ async def delete_fs_entry(
                     )
                 )
             ).scalars().all()
+            # 行锁内复验：若在搬移窗口内管理员并发新增了只读授权，非所有者/管理员必须中止并回滚，
+            # 防止借 TOCTOU 窗口把只读收窄目录连同授权一起摘除。
+            if not can_remove_readonly and any(row.permission != "write" for row in grant_rows):
+                await db.rollback()
+                space_lock_acquired = False
+                await _rollback_trashed_files()
+                raise HTTPException(
+                    status_code=403,
+                    detail="该目录或其子目录存在只读授权，无法直接删除；请先让空间所有者或管理员调整授权。",
+                )
             parked_grants = [
                 {
                     "target_type": row.target_type,
@@ -3722,6 +3955,8 @@ async def delete_fs_entry(
                 }
                 for row in grant_rows
             ]
+        except HTTPException:
+            raise
         except Exception as exc:
             await db.rollback()
             await _rollback_trashed_files()
@@ -4048,6 +4283,12 @@ async def copy_to_workspace(
         body.source_ref, body.source_path, user_info, db
     )
     source = assert_path_allowed(source_input, user_info)
+    if (
+        is_team_fs_path(source)
+        and not is_fs_admin(user_info)
+        and team_path_permission(source, user_info) is None
+    ):
+        raise HTTPException(status_code=403, detail="安全越权拦截：无权读取该团队文件。")
     # 先单独判存在：assert_path_allowed 只校验前缀归属，不校验存在性，
     # 否则不存在的路径会一路走到下面的 isfile 判断，被误报成「不能复制目录」。
     if not os.path.exists(source):
@@ -4181,6 +4422,14 @@ async def upload_to_workspace(
         if ext in FORBIDDEN_UPLOAD_EXTENSIONS:
             raise HTTPException(status_code=403, detail=f"禁止上传该类型文件: {ext}")
         _assert_not_reserved_team_entry_name(parent, os.path.basename(candidate_name))
+        base_candidate = os.path.basename(candidate_name)
+        # 拦截平台内部保留点名（含 .trash / .versions / .trash_meta.json / .versions_archive / .deleted）：
+        # 既防止新用户上传同名 .trash 普通文件打死回收站，也防止上传永久隐身无法在 UI 清理的元数据文件。
+        if _is_always_hidden_dot_name(base_candidate):
+            raise HTTPException(
+                status_code=400,
+                detail=f"「{base_candidate}」是平台内部保留文件名，禁止上传。",
+            )
 
     max_bytes = _workspace_upload_max_bytes()
     original_name = requested_name or "upload"
@@ -4344,6 +4593,12 @@ async def extract_fs_archive(
         body.archive_ref, body.archive_path, user_info, db
     )
     source = assert_path_allowed(archive_input, user_info)
+    if (
+        is_team_fs_path(source)
+        and not is_fs_admin(user_info)
+        and team_path_permission(source, user_info) is None
+    ):
+        raise HTTPException(status_code=403, detail="安全越权拦截：无权读取该团队压缩包。")
     if not os.path.isfile(source):
         raise HTTPException(status_code=404, detail="压缩包不存在或不是文件。")
 
@@ -4918,9 +5173,16 @@ async def move_fs_entry(
         source_scope = await _resolve_team_grant_scope(
             db, _logical_entry_target(source), user_info
         ) if is_symlink_entry else await _resolve_team_grant_scope(db, source, user_info)
-        target_scope = (
-            await _resolve_team_grant_scope(db, target_input, user_info)
+        # 先把相对路径归一化再查 scope（兼容管理员传相对路径 `team/<slug>/sub`），
+        # 同时保持「先判跨空间 403，再判目标写权限」的准确错误提示顺序。
+        normalized_target_probe = (
+            normalize_fs_path(target_input) or normalize_under_base(target_input) or target_input
             if target_input
+            else ""
+        )
+        target_scope = (
+            await _resolve_team_grant_scope(db, normalized_target_probe, user_info)
+            if normalized_target_probe
             else None
         )
         if (
@@ -5023,10 +5285,21 @@ async def move_fs_entry(
     if team_move_scope:
         space_id, old_rel, owner_user_id = team_move_scope
         new_rel = f"{team_target_rel}/{basename}" if team_target_rel else basename
+        try:
+            my_uid = int(user_info.get("user_id") or user_info.get("id") or 0)
+        except (TypeError, ValueError):
+            my_uid = 0
+        allow_readonly_change = is_fs_admin(user_info) or (
+            bool(my_uid) and int(owner_user_id) == my_uid
+        )
         if old_rel and new_rel != old_rel:
             try:
                 affected, changed_count, has_non_user = await _migrate_team_grants_for_path_change(
-                    db, space_id, old_rel, new_rel
+                    db,
+                    space_id,
+                    old_rel,
+                    new_rel,
+                    allow_readonly_change=allow_readonly_change,
                 )
                 await db.commit()
             except Exception as exc:

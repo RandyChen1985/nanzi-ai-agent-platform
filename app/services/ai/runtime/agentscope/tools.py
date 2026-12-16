@@ -1031,6 +1031,19 @@ class AgentScopeRuntimeTool:
                 return once_decision
             return deletion_decision
 
+        # 同步文件工具（read_file / search_text / directory_tree_navigator）内部无法 await：
+        # 在此处异步刷新团队 ACL 快照，确保长会话内撤权即时生效，不沿用开局旧快照。
+        if self.name in {"read_file", "search_text", "directory_tree_navigator"}:
+            try:
+                from app.services.fs_share_access import refresh_acl_snapshot_if_stale
+                from app.utils.context import current_user_info
+
+                user_info = current_user_info.get()
+                if isinstance(user_info, dict):
+                    await refresh_acl_snapshot_if_stale(user_info)
+            except Exception:
+                logger.debug("[RuntimeTool] refreshing fs acl snapshot failed", exc_info=True)
+
         if self.name in {
             "browser_click",
             "browser_fill",
@@ -1117,6 +1130,18 @@ class AgentScopeRuntimeTool:
     async def __call__(self, **kwargs: Any) -> Any:
         from agentscope.message import TextBlock, ToolResultState
         from agentscope.tool import ToolChunk
+
+        # 跳过 check_permissions 的直调/bypass 路径同样在执行前刷新同步文件工具的团队 ACL 快照
+        if self.name in {"read_file", "search_text", "directory_tree_navigator"}:
+            try:
+                from app.services.fs_share_access import refresh_acl_snapshot_if_stale
+                from app.utils.context import current_user_info
+
+                user_info = current_user_info.get()
+                if isinstance(user_info, dict):
+                    await refresh_acl_snapshot_if_stale(user_info)
+            except Exception:
+                logger.debug("[RuntimeTool] refreshing fs acl snapshot in __call__ failed", exc_info=True)
 
         self._check_tool_loop(kwargs)
         call_id = _new_tool_call_id(self.spec.name)

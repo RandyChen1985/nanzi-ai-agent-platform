@@ -46,10 +46,17 @@ def normalize_rel_path(raw: str | None, *, enforce_max_length: bool = True) -> s
 
 
 def rel_path_covers(prefix: str, target: str) -> bool:
-    """`prefix` 是否覆盖 `target`（空串=空间根，覆盖一切）。"""
+    """`prefix` 是否覆盖 `target`（空串=空间根，覆盖一切）。
+
+    采用大小写不敏感匹配：一方面与 MySQL `_ci` 唯一索引口径一致，另一方面防止在
+    macOS APFS / Windows / SMB 等大小写不敏感文件系统上通过改写路径大小写（如 `ARCHIVE/x`）
+    绕过深层只读收窄（`archive -> read`）。
+    """
     if prefix == "":
         return True
-    return target == prefix or target.startswith(prefix + "/")
+    p = prefix.casefold()
+    t = target.casefold()
+    return t == p or t.startswith(p + "/")
 
 
 def max_permission(left: str | None, right: str | None) -> str | None:

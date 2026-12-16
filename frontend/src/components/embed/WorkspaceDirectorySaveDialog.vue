@@ -130,6 +130,7 @@ const loadDirectory = async (path: string, expectedRoot?: string) => {
   const seq = ++loadSeq
   loading.value = true
   errorMessage.value = ''
+  nameErrorMessage.value = ''
   try {
     const response = await axios.get('/api/v1/chat/fs/list', { params: { path } })
     if (seq !== loadSeq) return
@@ -169,22 +170,25 @@ const loadDirectory = async (path: string, expectedRoot?: string) => {
   }
 }
 
-const loadRoot = async () => {
+const loadRoot = async (options?: { ignoreDefaultPath?: boolean; preserveFilename?: boolean }) => {
   const seq = ++loadSeq
   loading.value = true
   errorMessage.value = ''
+  nameErrorMessage.value = ''
   currentPath.value = ''
   parentPath.value = null
   directories.value = []
   currentDirWritable.value = true
   activeRootKey.value = 'mine'
-  filename.value = props.defaultFilename
+  if (!options?.preserveFilename) {
+    filename.value = props.defaultFilename
+  }
   const restrictedRoot = normalizePath(props.restrictRootPath || '')
+  const preferred = options?.ignoreDefaultPath ? '' : normalizePath(props.defaultPath || '')
   try {
     if (restrictedRoot) {
       // 限定根：不回退到本人工作区根（那会让团队移动「选了就 403」），优先落在
       // 调用方给的 defaultPath（仍在限定根内才认），否则直接落在限定根。
-      const preferred = normalizePath(props.defaultPath || '')
       const target = isWithinRoot(preferred, restrictedRoot) ? preferred : restrictedRoot
       await loadDirectory(target, restrictedRoot)
       return
@@ -199,7 +203,6 @@ const loadRoot = async () => {
     personalRootPath.value = resolvedRoot
     dataBaseDir.value = inferDataBaseDir(resolvedRoot)
 
-    const preferred = normalizePath(props.defaultPath || '')
     // 解压等允许选择团队空间的场景：若 defaultPath 落在某个启用且可写的团队空间内，默认定位过去
     if (preferred && selectableTeamSpaces.value.length && dataBaseDir.value) {
       const matchedSpace = selectableTeamSpaces.value.find((space) => {
@@ -228,8 +231,37 @@ const loadRoot = async () => {
   }
 }
 
+const retryLoadDirectory = () => {
+  if (currentPath.value) {
+    void loadDirectory(currentPath.value, userWorkspaceRoot.value || undefined)
+    return
+  }
+  if (activeRootKey.value !== 'mine' && activeRootKey.value) {
+    const space = selectableTeamSpaces.value.find((item) => item.id === activeRootKey.value)
+    const sRoot = space ? spaceRootFor(space) : ''
+    if (sRoot) {
+      void loadDirectory(sRoot, sRoot)
+      return
+    }
+  }
+  void loadRoot({ ignoreDefaultPath: false, preserveFilename: true })
+}
+
+const returnToRootDirectory = () => {
+  if (activeRootKey.value !== 'mine' && activeRootKey.value) {
+    const space = selectableTeamSpaces.value.find((item) => item.id === activeRootKey.value)
+    const sRoot = space ? spaceRootFor(space) : ''
+    if (sRoot) {
+      void loadDirectory(sRoot, sRoot)
+      return
+    }
+  }
+  void loadRoot({ ignoreDefaultPath: true, preserveFilename: true })
+}
+
 const switchTargetRoot = (key: string) => {
   if (loading.value || props.submitting) return
+  nameErrorMessage.value = ''
   if (key === 'mine') {
     if (!personalRootPath.value) return
     activeRootKey.value = 'mine'
@@ -273,8 +305,11 @@ const requestClose = () => {
   emit('close')
 }
 
+const nameErrorMessage = ref('')
+
 const submit = () => {
   if (props.submitting || loading.value || !currentDirWritable.value) return
+  nameErrorMessage.value = ''
   if (props.hideNameInput) {
     if (!currentPath.value) return
     emit('save', { parentPath: currentPath.value, name: '' })
@@ -282,11 +317,11 @@ const submit = () => {
   }
   const name = filename.value.trim()
   if (!name && !props.allowEmptyName) {
-    errorMessage.value = `请输入${props.nameLabel}`
+    nameErrorMessage.value = `请输入${props.nameLabel}`
     return
   }
   if (name && (name === '.' || name === '..' || /[\\/]/.test(name))) {
-    errorMessage.value = `${props.nameLabel}不能包含路径分隔符`
+    nameErrorMessage.value = `${props.nameLabel}不能包含路径分隔符`
     return
   }
   if (!currentPath.value) return
@@ -297,6 +332,7 @@ const resetState = () => {
   loadSeq += 1
   loading.value = false
   errorMessage.value = ''
+  nameErrorMessage.value = ''
   currentPath.value = ''
   parentPath.value = null
   directories.value = []
@@ -433,7 +469,21 @@ watch(
 
       <div class="mt-3 max-h-40 overflow-y-auto rounded-lg border border-gray-200 dark:border-gray-700">
         <div v-if="loading" class="px-3 py-5 text-center text-xs text-gray-400">正在读取目录…</div>
-        <div v-else-if="errorMessage" class="px-3 py-5 text-center text-xs text-rose-500">{{ errorMessage }}</div>
+        <div v-else-if="errorMessage" class="px-3 py-5 text-center text-xs text-rose-500">
+          <p>{{ errorMessage }}</p>
+          <div class="mt-2.5 flex items-center justify-center gap-2">
+            <button
+              type="button"
+              class="rounded border border-gray-300 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+              @click="retryLoadDirectory"
+            >重试</button>
+            <button
+              type="button"
+              class="rounded border border-primary/40 bg-primary/5 px-2.5 py-1 text-[11px] font-medium text-primary hover:bg-primary/10"
+              @click="returnToRootDirectory"
+            >返回根目录</button>
+          </div>
+        </div>
         <div v-else-if="!directories.length" class="px-3 py-5 text-center text-xs text-gray-400">当前目录没有子目录，可直接选择这里</div>
         <button
           v-for="directory in directories"
@@ -455,8 +505,10 @@ watch(
           class="mt-1 w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs outline-none focus:border-primary disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100"
           :placeholder="allowEmptyName ? '留空则直接解压到当前目录' : ''"
           :disabled="submitting"
+          @input="nameErrorMessage = ''"
           @keyup.enter="submit"
         />
+        <p v-if="nameErrorMessage" class="mt-1 text-[11px] font-normal text-rose-500">{{ nameErrorMessage }}</p>
       </label>
 
       <div class="mt-5 flex justify-end gap-2">

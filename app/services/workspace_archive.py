@@ -19,6 +19,22 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List
 
 from app.core.upload_limits import MAX_FILES_PER_DIRECTORY, count_files_under
+from app.utils.fs_access import MAX_FILENAME_UTF8_BYTES, _truncate_utf8_prefix
+
+#: 解压禁止落盘的高危扩展名（与复制到团队空间同口径：允许代码项目常见的 .py / .sh，
+#: 但拦截双击可执行文件与 Web 服务端脚本，避免借 zip 上传再解压绕过上传黑名单）。
+FORBIDDEN_EXTRACT_EXTENSIONS = frozenset(
+    {
+        ".exe",
+        ".bat",
+        ".cmd",
+        ".com",
+        ".msi",
+        ".php",
+        ".jsp",
+        ".asp",
+    }
+)
 
 # 解压后总字节数上限与文件个数上限的兜底默认值（路由层会用 settings 覆盖）。
 DEFAULT_MAX_TOTAL_BYTES = 1024 * 1024 * 1024
@@ -79,6 +95,7 @@ def extract_archive(
     max_entries: int = DEFAULT_MAX_ENTRIES,
     blocked_first_segments: tuple[str, ...] = (),
     can_write_path: Callable[[str], bool] | None = None,
+    forbidden_extensions: frozenset[str] = FORBIDDEN_EXTRACT_EXTENSIONS,
 ) -> ArchiveExtractResult:
     """把 ``archive_path`` 解到 ``target_dir``（或其中的 ``subdir`` 子目录）。
 
@@ -101,17 +118,22 @@ def extract_archive(
     # None = 调用方没指定，落默认同名子文件夹；空串 = 用户显式清空，直接解到目标目录。
     if subdir is None:
         # 默认子文件夹名来自压缩包文件名，用户**没有**指定过：`.backup.zip` 推导出
-        # `.backup` 会被点开头规则整包 400，而用户只是上传/解压了一个名字奇怪但合法的包
-        # （review 复核）。这里只对「推导名」做清洗回退，用户显式传入的仍严格拒绝。
+        # `.backup` 或 `public.zip` 撞保留名会被规则整包 400，而用户只是上传/解压了一个
+        # 名字奇怪但合法的包。这里只对「推导名」做清洗回退，用户显式传入的仍严格拒绝。
         try:
             desired_name = _safe_subdir_name(
                 archive_stem(source), blocked_names=blocked_first_segments
             )
         except ArchiveExtractError:
             sanitized = str(archive_stem(source) or "").strip().lstrip(".")
-            desired_name = _safe_subdir_name(
-                sanitized or "extracted", blocked_names=blocked_first_segments
-            )
+            try:
+                desired_name = _safe_subdir_name(
+                    sanitized or "extracted", blocked_names=blocked_first_segments
+                )
+            except ArchiveExtractError:
+                desired_name = _safe_subdir_name(
+                    "extracted", blocked_names=blocked_first_segments
+                )
     elif not str(subdir).strip():
         desired_name = ""
     else:
@@ -125,7 +147,17 @@ def extract_archive(
             final_dir = _next_available_dir(target_root, desired_name)
         if can_write_path is not None and not can_write_path(final_dir):
             raise ArchiveExtractError("目标目录无写入权限，已中止解压。", 403)
-        os.makedirs(final_dir, exist_ok=False)
+        try:
+            os.makedirs(final_dir, exist_ok=False)
+        except FileExistsError:
+            # 并发解压同名包时重试一次分配可用序号，仍冲突则返回 409 而非裸 500
+            final_dir = _next_available_dir(target_root, desired_name)
+            if can_write_path is not None and not can_write_path(final_dir):
+                raise ArchiveExtractError("目标目录无写入权限，已中止解压。", 403)
+            try:
+                os.makedirs(final_dir, exist_ok=False)
+            except FileExistsError as exc:
+                raise ArchiveExtractError("目标位置已存在同名目录，请重试。", 409) from exc
         created_final_dir = True
     else:
         final_dir = target_root
@@ -141,6 +173,7 @@ def extract_archive(
         existing_files=existing_files,
         blocked_first_segments=tuple(blocked_first_segments or ()),
         can_write_path=can_write_path,
+        forbidden_extensions=frozenset(ext.lower() for ext in (forbidden_extensions or ())),
         # 数到「上限+1」就早停了：多出来的部分没数，消息里只能说「超过上限」
         existing_files_truncated=existing_files > entry_limit,
     )
@@ -191,6 +224,8 @@ class _ExtractState:
     blocked_first_segments: tuple[str, ...] = ()
     #: 可选写权限回调（团队空间场景用于阻断解压进入只读收窄子目录）。
     can_write_path: Callable[[str], bool] | None = None
+    #: 禁止解压落盘的扩展名集合（小写含点）。
+    forbidden_extensions: frozenset[str] = field(default_factory=frozenset)
 
     @property
     def remaining_bytes(self) -> int:
@@ -227,6 +262,18 @@ class _ExtractState:
         if not self.can_write_path(target_path):
             raise ArchiveExtractError(
                 f"无权写入压缩包成员所在目录（只读或未授权），已中止并回滚：{member_name}",
+                403,
+            )
+
+    def assert_allowed_extension(self, target_path: str, member_name: str) -> None:
+        """拦截压缩包内的高危可执行/服务端脚本扩展名（同时防尾随空格与尾随点号绕过）。"""
+        if not self.forbidden_extensions:
+            return
+        base = os.path.basename(target_path).strip().rstrip(".")
+        ext = os.path.splitext(base)[1].lower()
+        if ext in self.forbidden_extensions:
+            raise ArchiveExtractError(
+                f"压缩包包含禁止解压的文件类型（{ext}），已中止并回滚：{member_name}",
                 403,
             )
 
@@ -280,7 +327,12 @@ def _safe_subdir_name(
 
 def _next_available_dir(root: str, name: str) -> str:
     for index in range(1, 100):
-        candidate = os.path.join(root, f"{name}_{index}")
+        # 目录名没有扩展名语义：直接按 UTF-8 字节截断前缀再追加 `_index`，
+        # 避免 `release.1.0` 被 os.path.splitext 误拆成 `release.1_1.0`，同时防止超过 255 字节触发 ENAMETOOLONG。
+        suffix = f"_{index}"
+        max_prefix_bytes = max(1, MAX_FILENAME_UTF8_BYTES - len(suffix.encode("utf-8")))
+        prefix = _truncate_utf8_prefix(name, max_prefix_bytes) or "extracted"
+        candidate = os.path.join(root, f"{prefix}{suffix}")
         if not os.path.lexists(candidate):
             return candidate
     raise ArchiveExtractError("同名目录过多，请先清理目标位置。", 409)
@@ -473,9 +525,12 @@ def _tar_member_filename(name: str) -> str:
 def _extract_zip(archive: str, state: _ExtractState) -> None:
     with zipfile.ZipFile(archive) as zf:
         infos = zf.infolist()
+        # 必须先解码成员名再判断目录：GBK 中有 118 个汉字（如 `淺`/`塡`/`奬`）第二字节为 0x5C（`\`），
+        # 在 cp437 解码前用 `info.filename.endswith("\\")` 会把合法无后缀文件误判成空目录并丢内容。
+        decoded_names = [_zip_member_filename(info) for info in infos]
         is_dir_flags = [
-            info.is_dir() or info.filename.endswith("/") or info.filename.endswith("\\")
-            for info in infos
+            info.is_dir() or decoded.endswith("/") or decoded.endswith("\\")
+            for info, decoded in zip(infos, decoded_names)
         ]
         # 文件数按累计口径校验；目录数同步受上限约束防空目录炸弹耗尽 inode
         state.ensure_entry_headroom(sum(1 for is_d in is_dir_flags if not is_d))
@@ -488,8 +543,7 @@ def _extract_zip(archive: str, state: _ExtractState) -> None:
         if declared > state.max_total_bytes:
             raise ArchiveExtractError("解压后体积超过上限，已中止并回滚。", 413)
 
-        for info, is_dir_entry in zip(infos, is_dir_flags):
-            name = _zip_member_filename(info)
+        for info, name, is_dir_entry in zip(infos, decoded_names, is_dir_flags):
             if not name:
                 continue
             # 符号链接：高 16 位是 unix mode，S_IFLNK 标记
@@ -502,13 +556,14 @@ def _extract_zip(archive: str, state: _ExtractState) -> None:
             if target is None:
                 state.skip(name, "reserved")
                 continue
-            if is_dir_entry or name.endswith("/") or name.endswith("\\"):
+            if is_dir_entry:
                 state.assert_writable(target, name)
                 state.dir_count += 1
                 state.ensure_dir_headroom(state.dir_count)
                 _ensure_dir(target, state.created_dirs)
                 state.record_created_dirs()
                 continue
+            state.assert_allowed_extension(target, name)
             state.assert_writable(target, name)
             if os.path.lexists(target):
                 state.skip(name, "exists")
@@ -572,6 +627,7 @@ def _extract_tar(archive: str, state: _ExtractState) -> None:
             if target is None:
                 state.skip(member_name, "reserved")
                 continue
+            state.assert_allowed_extension(target, member_name)
             state.assert_writable(target, member_name)
             if os.path.lexists(target):
                 state.skip(member_name, "exists")

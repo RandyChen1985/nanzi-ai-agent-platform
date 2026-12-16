@@ -39,7 +39,8 @@ def test_manage_page_fixes_card_click_empty_trash_and_preserve_search():
     assert '@click="item.is_dir ? navigate(item.path) : undefined"' in src
     # 2. 清空回收站按「当前所在回收站根」传参并回到该根，避免子目录内清空 404；
     #    传参同时保证管理员浏览他人回收站时不会误清自己的
-    empty_block = src.split("const askEmptyTrash = () => {")[1].split("const askBatchDelete = () => {")[0]
+    empty_block = src.split("const askEmptyTrash = (targetItem?: FsItem | Event) => {")[1].split("const askBatchDelete = () => {")[0]
+    assert "explicitItem ? addressOfItem(explicitItem) : activeTrashRootAddress.value" in empty_block
     assert "emptyWorkspaceTrash(trashAddress)" in empty_block
     assert "void load(trashAddress)" in empty_block
     # 3. 刷新保留当前搜索词

@@ -456,6 +456,14 @@ def store_team_mount_plan(
         _plan_cache[key] = (plan, time.monotonic())
 
 
+def evict_team_mount_plan_cache(user_ids: Iterable[int | str | None]) -> None:
+    """精确清理指定用户的进程内团队挂载计划缓存（撤权/改权限后即时收敛）。"""
+    for uid in user_ids:
+        if uid in (None, ""):
+            continue
+        _plan_cache.pop(str(uid), None)
+
+
 def reset_team_mount_plan_cache() -> None:
     """清空进程内计划缓存（单测与「空间被删除」后的收敛用）。"""
     _plan_cache.clear()

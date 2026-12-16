@@ -53,8 +53,13 @@ def _fd_realpath(fd: int, fallback_path: str) -> str:
     return os.path.realpath(fallback_path)
 
 
-def open_verified_file(path: str, roots: Iterable[str]) -> tuple[int, os.stat_result]:
-    """打开并核对；不在允许根内 / 不是普通文件一律抛 `HTTPException`。
+def open_verified_file(
+    path: str,
+    roots: Iterable[str],
+    *,
+    validate_real_path=None,
+) -> tuple[int, os.stat_result]:
+    """打开并核对；不在允许根内 / 未通过附加校验 / 不是普通文件一律抛 `HTTPException`。
 
     返回 `(fd, stat)`：调用方**必须**只在 `fd` 上读，读完后由 `fd_stream_response`
     负责关闭。核对失败时这里保证已经关闭 fd。
@@ -72,6 +77,8 @@ def open_verified_file(path: str, roots: Iterable[str]) -> tuple[int, os.stat_re
         opened_real = _fd_realpath(fd, path)
         if not _is_within(allowed, opened_real):
             raise HTTPException(status_code=403, detail="资源不在允许的目录范围内。")
+        if validate_real_path is not None and not validate_real_path(opened_real):
+            raise HTTPException(status_code=403, detail="资源路径不符合安全策略。")
         file_stat = os.fstat(fd)
         if not stat.S_ISREG(file_stat.st_mode):
             raise HTTPException(status_code=404, detail="资源不存在。")

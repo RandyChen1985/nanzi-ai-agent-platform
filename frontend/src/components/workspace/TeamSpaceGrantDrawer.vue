@@ -772,7 +772,7 @@ watch(
     deptIncludeChildren.value = false
     draftPermission.value = 'read'
     await reload()
-    if (props.open) await loadCandidates('')
+    if (props.open && !isUnmounted) await loadCandidates('')
   },
   { immediate: true },
 )
@@ -820,14 +820,19 @@ function onKeydown(event: KeyboardEvent) {
   void requestClose()
 }
 
+let isUnmounted = false
+
 onMounted(() => {
+  isUnmounted = false
   document.addEventListener('keydown', onKeydown, true)
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
   document.removeEventListener('keydown', onKeydown, true)
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = null
+  resetOwnerPicker()
 })
 
 /**
