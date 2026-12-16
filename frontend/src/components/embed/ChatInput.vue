@@ -70,21 +70,25 @@ type ApprovalMode = "ask" | "allow" | "deny";
 const APPROVAL_MODE_OPTIONS: {
   value: ApprovalMode;
   label: string;
+  shortLabel: string;
   description: string;
 }[] = [
   {
     value: "ask",
     label: "请求批准",
+    shortLabel: "请求",
     description: "写操作与需授权的工具调用，均需你确认后才会执行",
   },
   {
     value: "allow",
     label: "自动批准",
+    shortLabel: "自动",
     description: "自动执行工具调用，仅在系统判定为危险操作时拦截",
   },
   {
     value: "deny",
     label: "拒绝执行",
+    shortLabel: "拒绝",
     description: "禁止所有需确认的工具调用（只读查询仍可执行）",
   },
 ];
@@ -263,6 +267,19 @@ const contextUsagePercent = computed(() => {
   return Math.min(100, Math.max(0, Number.isFinite(usage) ? usage : 0));
 });
 
+const CONTEXT_RING_RADIUS = 9;
+const CONTEXT_RING_CIRCUMFERENCE = Number((2 * Math.PI * CONTEXT_RING_RADIUS).toFixed(2));
+
+/**
+ * 移动端极简环形进度条的 stroke-dashoffset：
+ * 0% 时保留 4% 极短起跑弧段，避免看起来像空白圆圈或加载失败；非零按比例顺时针绘制。
+ */
+const contextUsageRingDashOffset = computed(() => {
+  const pct = contextUsagePercent.value;
+  const visualPct = pct <= 0 ? 4 : Math.max(6, Math.min(100, pct));
+  return Number((CONTEXT_RING_CIRCUMFERENCE * (1 - visualPct / 100)).toFixed(2));
+});
+
 const contextUsagePercentLabel = computed(() => `${Math.round(contextUsagePercent.value)}%`);
 
 const sandboxRuntimeEnvLabel = computed(() => {
@@ -329,6 +346,7 @@ const contextUsageTone = computed(() => {
       track: "bg-red-500",
       marker: "bg-red-400",
       dot: "bg-red-400",
+      ring: "stroke-red-500 dark:stroke-red-400",
       badge: "border-red-200/70 bg-red-50/70 text-red-600 hover:bg-red-100/80 dark:border-red-900/40 dark:bg-red-950/20 dark:text-red-400 dark:hover:bg-red-950/35",
     };
   }
@@ -338,6 +356,7 @@ const contextUsageTone = computed(() => {
       track: "bg-amber-500",
       marker: "bg-amber-400",
       dot: "bg-amber-400",
+      ring: "stroke-amber-500 dark:stroke-amber-400",
       badge: "border-amber-200/70 bg-amber-50/70 text-amber-600 hover:bg-amber-100/80 dark:border-amber-900/40 dark:bg-amber-950/20 dark:text-amber-400 dark:hover:bg-amber-950/35",
     };
   }
@@ -346,6 +365,9 @@ const contextUsageTone = computed(() => {
     track: "bg-emerald-500",
     marker: "bg-rose-400",
     dot: "bg-emerald-400/80 dark:bg-emerald-400/70",
+    ring: !(current > 0)
+      ? "stroke-slate-400 dark:stroke-slate-500"
+      : "stroke-slate-600 dark:stroke-slate-300",
     badge: "border-slate-200/80 bg-slate-50/80 text-slate-600 hover:bg-slate-100 dark:border-slate-700/70 dark:bg-slate-800/70 dark:text-slate-300 dark:hover:bg-slate-700/80",
   };
 });
@@ -1498,6 +1520,11 @@ const activeApprovalMode = computed(
 const activeApprovalLabel = computed(() => {
   const option = APPROVAL_MODE_OPTIONS.find((item) => item.value === activeApprovalMode.value);
   return option?.label || "请求批准";
+});
+
+const activeApprovalShortLabel = computed(() => {
+  const option = APPROVAL_MODE_OPTIONS.find((item) => item.value === activeApprovalMode.value);
+  return option?.shortLabel || "请求";
 });
 
 const approvalTriggerToneClass = computed(() => {
@@ -2745,17 +2772,23 @@ const stackComposerPillsAboveInput = computed(
  * 避免 375px 手机上被 240px 右留白压成窄竖条。
  */
 const textareaPaddingRightClass = computed(() => {
+  const hasContextPill = Boolean(props.contextUsage && props.contextUsage.physical_window);
+  const hasGroundingPill = Boolean(props.enableGrounding);
   const pillCount = activeComposerPillCount.value;
   const hasClear = showComposerClear.value;
   if (hasClear) {
     // 浮标宽度随 token 位数变化（「590k / 1024k」比「0 / 1024k」宽一截），
     // 所以带 × 时不能按浮标最小宽度贴着算，要留出余量。
     if (pillCount === 2) return "sm:pr-60";
+    // 仅上下文用量时：移动端已收敛为 20px 圆环，只需给「× + 圆环」留 pr-20，桌面端维持 sm:pr-36
+    if (hasContextPill && !hasGroundingPill) return "pr-20 sm:pr-36";
     if (pillCount === 1) return "pr-36";
     // 只有 ×：移动端按钮 32px、桌面 22px
     return "pr-14 sm:pr-12";
   }
   if (pillCount === 2) return "sm:pr-48";
+  // 仅上下文用量时：移动端圆环只需 pr-12（相比原 pr-28 释放 64px 输入宽度），桌面端维持 sm:pr-28
+  if (hasContextPill && !hasGroundingPill) return "pr-12 sm:pr-28";
   if (pillCount === 1) return "pr-28";
   return "";
 });
@@ -3926,8 +3959,7 @@ defineExpose({
                 <button
                   type="button"
                   data-testid="context-usage-indicator"
-                  class="inline-flex h-[22px] box-border items-center gap-1 rounded-full border px-2 text-[10px] font-medium leading-none transition-colors focus:outline-none focus:ring-2 focus:ring-primary/20"
-                  :class="contextUsageTone.badge"
+                  class="group inline-flex h-8 w-8 -my-1 -mr-1 box-border shrink-0 items-center justify-center rounded-full leading-none transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 sm:my-0 sm:mr-0 sm:h-[22px] sm:w-auto"
                   :aria-expanded="showContextUsageDetails"
                   aria-haspopup="dialog"
                   aria-controls="context-usage-details"
@@ -3935,9 +3967,46 @@ defineExpose({
                   :title="contextCalibrationNote ? `${contextUsageReadingLabel} · ${contextCalibrationNote}` : contextUsageReadingLabel"
                   @click.stop="toggleContextUsageDetails"
                 >
+                  <!-- 移动端（< sm）：极简 20px 环形进度指示器，节省输入框首行空间 -->
+                  <span
+                    data-testid="context-usage-ring"
+                    aria-hidden="true"
+                    class="inline-flex h-7 w-7 items-center justify-center rounded-full transition-all group-hover:bg-slate-100/80 group-active:scale-95 dark:group-hover:bg-slate-700/70 sm:hidden"
+                    :class="showContextUsageDetails ? 'bg-primary/10 ring-1 ring-primary/30' : ''"
+                  >
+                    <svg class="h-5 w-5 -rotate-90" viewBox="0 0 24 24">
+                      <circle
+                        cx="12"
+                        cy="12"
+                        r="9"
+                        fill="none"
+                        stroke-width="2.6"
+                        class="stroke-slate-200 dark:stroke-slate-700"
+                      />
+                      <circle
+                        cx="12"
+                        cy="12"
+                        r="9"
+                        fill="none"
+                        stroke-width="2.6"
+                        stroke-linecap="round"
+                        class="transition-[stroke-dashoffset,stroke] duration-300"
+                        :class="contextUsageTone.ring"
+                        :stroke-dasharray="CONTEXT_RING_CIRCUMFERENCE"
+                        :stroke-dashoffset="contextUsageRingDashOffset"
+                      />
+                    </svg>
+                  </span>
+                  <!-- 桌面端（sm:）：保持现有文本胶囊样式完全不变 -->
+                  <span
+                    data-testid="context-usage-pill"
+                    class="hidden h-[22px] box-border items-center gap-1 rounded-full border px-2 text-[10px] font-medium leading-none transition-colors sm:inline-flex"
+                    :class="contextUsageTone.badge"
+                  >
                     <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full" :class="contextUsageTone.dot" />
                     <span>{{ formatContextTokens(contextCurrentTokens) }}</span>
                     <span class="font-mono tabular-nums opacity-70">/ {{ formatContextTokens(contextUsage.physical_window) }}</span>
+                  </span>
                 </button>
 
                 <div
@@ -5551,6 +5620,7 @@ defineExpose({
                       type="button"
                       :disabled="isInteractionLocked"
                       :title="`工具批准：${activeApprovalLabel}`"
+                      :aria-label="`工具批准：${activeApprovalLabel}`"
                       class="flex h-7 max-w-[7.25rem] sm:max-w-none items-center gap-0.5 sm:gap-1 rounded-full px-1.5 sm:px-2.5 text-[11px] sm:text-xs font-semibold leading-none transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                       :class="[
                         approvalTriggerToneClass,
@@ -5595,7 +5665,13 @@ defineExpose({
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M18.364 18.364A9 9 0 0 0 5.636 5.636m12.728 12.728A9 9 0 0 1 5.636 5.636m12.728 12.728L5.636 5.636" />
                         </svg>
                         <span
-                          class="truncate"
+                          data-testid="approval-capsule-short-label"
+                          class="truncate sm:hidden"
+                          :class="activeApprovalMode === 'ask' ? 'text-gray-700 dark:text-gray-200' : ''"
+                        >{{ activeApprovalShortLabel }}</span>
+                        <span
+                          data-testid="approval-capsule-full-label"
+                          class="hidden truncate sm:inline"
                           :class="activeApprovalMode === 'ask' ? 'text-gray-700 dark:text-gray-200' : ''"
                         >{{ approvalCapsuleLabel }}</span>
                         <svg class="hidden sm:block h-3.5 w-3.5 flex-shrink-0 opacity-70 transition-transform" :class="{ 'rotate-180': showApprovalMenu }" fill="none" stroke="currentColor" viewBox="0 0 24 24">

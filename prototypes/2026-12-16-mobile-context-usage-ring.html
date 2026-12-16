@@ -1,0 +1,1839 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>聊天输入框 · 移动端上下文用量环形指示器方案对比</title>
+  <meta name="prototype-kind" content="方案对比" />
+  <style>
+    :root {
+      --bg-page: #f3f5f8;
+      --bg-card: #ffffff;
+      --bg-subtle: #f5f7fa;
+      --bg-hover: #eef1f5;
+      --bg-phone: #f8fafc;
+      --border: #e5e7eb;
+      --border-strong: #d1d5db;
+      --text-primary: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #9ca3af;
+      --primary: #1677ff;
+      --primary-soft: rgba(22, 119, 255, 0.10);
+      --primary-border: rgba(22, 119, 255, 0.25);
+      --emerald: #10b981;
+      --emerald-text: #059669;
+      --emerald-soft: rgba(16, 185, 129, 0.12);
+      --amber: #f59e0b;
+      --amber-text: #d97706;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --amber-border: rgba(245, 158, 11, 0.35);
+      --red: #ef4444;
+      --red-text: #dc2626;
+      --red-soft: rgba(239, 68, 68, 0.12);
+      --red-border: rgba(239, 68, 68, 0.35);
+      --ring-track: #e2e8f0;
+      --ring-zero: #94a3b8;
+      --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.07);
+      --shadow-lg: 0 14px 36px rgba(15, 23, 42, 0.12);
+      --composer-bg: #ffffff;
+      --composer-border: #e2e8f0;
+    }
+
+    body.dark {
+      --bg-page: #0b1120;
+      --bg-card: #131c2e;
+      --bg-subtle: #1e293b;
+      --bg-hover: #263449;
+      --bg-phone: #0f172a;
+      --border: #253247;
+      --border-strong: #334155;
+      --text-primary: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #64748b;
+      --primary: #3b82f6;
+      --primary-soft: rgba(59, 130, 246, 0.18);
+      --primary-border: rgba(59, 130, 246, 0.38);
+      --emerald: #34d399;
+      --emerald-text: #34d399;
+      --emerald-soft: rgba(52, 211, 153, 0.16);
+      --amber: #fbbf24;
+      --amber-text: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.16);
+      --amber-border: rgba(251, 191, 36, 0.35);
+      --red: #f87171;
+      --red-text: #f87171;
+      --red-soft: rgba(248, 113, 113, 0.16);
+      --red-border: rgba(248, 113, 113, 0.35);
+      --ring-track: #334155;
+      --ring-zero: #64748b;
+      --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
+      --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.38);
+      --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.55);
+      --composer-bg: #1e293b;
+      --composer-border: #334155;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg-page);
+      color: var(--text-primary);
+      line-height: 1.5;
+      min-height: 100vh;
+      transition: background 0.2s, color 0.2s;
+    }
+    button { font-family: inherit; cursor: pointer; }
+
+    /* 顶部控制栏 */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 80;
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      box-shadow: var(--shadow-sm);
+    }
+    .topbar-row {
+      max-width: 1360px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-tag {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+    .brand-title {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .brand-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    /* 控制条 */
+    .controls-panel {
+      max-width: 1360px;
+      margin: 16px auto 0;
+      padding: 0 24px;
+    }
+    .controls-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: var(--shadow-sm);
+    }
+    .ctrl-line {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 18px;
+    }
+    .ctrl-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+    .slider-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1;
+      min-width: 220px;
+      max-width: 420px;
+    }
+    .slider-wrap input[type="range"] {
+      flex: 1;
+      accent-color: var(--primary);
+      cursor: pointer;
+    }
+    .usage-readout {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      min-width: 136px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      text-align: center;
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+    }
+    .preset-group {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .preset-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 999px;
+      transition: all 0.15s;
+    }
+    .preset-btn:hover {
+      border-color: var(--primary-border);
+      color: var(--primary);
+      background: var(--primary-soft);
+    }
+    .preset-btn.active {
+      border-color: var(--primary);
+      background: var(--primary);
+      color: #fff;
+    }
+
+    .toggles-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 14px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+    }
+    .toggle-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: var(--bg-subtle);
+      border: 1px solid transparent;
+      user-select: none;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .toggle-chip:hover { border-color: var(--border-strong); }
+    .toggle-chip input { accent-color: var(--primary); cursor: pointer; }
+    .width-pills {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      padding: 2px;
+      border-radius: 8px;
+      gap: 2px;
+      margin-left: auto;
+    }
+    .width-pill {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 6px;
+    }
+    .width-pill.active {
+      background: var(--bg-card);
+      color: var(--primary);
+      box-shadow: var(--shadow-sm);
+    }
+
+    /* 主体内容 */
+    .main {
+      max-width: 1360px;
+      margin: 18px auto 48px;
+      padding: 0 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .section-title {
+      font-size: 15px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .section-desc {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    /* 方案卡片网格 */
+    .grid-compare {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(390px, 1fr));
+      gap: 20px;
+      align-items: start;
+    }
+    .scheme-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      box-shadow: var(--shadow-sm);
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    .scheme-card.recommended {
+      border-color: var(--primary-border);
+      box-shadow: 0 0 0 1px var(--primary-soft), var(--shadow-md);
+    }
+    .scheme-card.baseline {
+      border-style: dashed;
+    }
+    .scheme-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .scheme-badges {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .scheme-code {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+    }
+    .scheme-code.primary {
+      background: var(--primary);
+      color: #fff;
+    }
+    .scheme-code.ref {
+      background: var(--amber-soft);
+      color: var(--amber-text);
+    }
+    .scheme-code.old {
+      background: var(--bg-subtle);
+      color: var(--text-muted);
+    }
+    .scheme-name {
+      font-size: 14.5px;
+      font-weight: 700;
+    }
+    .scheme-pitch {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+    .metric-pill {
+      flex-shrink: 0;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 8px;
+      background: var(--emerald-soft);
+      color: var(--emerald-text);
+      white-space: nowrap;
+    }
+    .metric-pill.warn {
+      background: var(--amber-soft);
+      color: var(--amber-text);
+    }
+    .metric-pill.muted {
+      background: var(--bg-subtle);
+      color: var(--text-muted);
+    }
+
+    /* 手机模拟框 */
+    .phone-stage {
+      display: flex;
+      justify-content: center;
+      padding: 12px 6px;
+      background: var(--bg-subtle);
+      border-radius: 12px;
+      overflow-x: auto;
+    }
+    .phone-frame {
+      width: var(--phone-width, 375px);
+      background: var(--bg-phone);
+      border: 1px solid var(--border-strong);
+      border-radius: 26px;
+      overflow: visible;
+      box-shadow: var(--shadow-md);
+      display: flex;
+      flex-direction: column;
+      transition: width 0.2s ease;
+      position: relative;
+    }
+    .phone-notch-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 18px 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-card);
+      border-radius: 25px 25px 0 0;
+    }
+    .phone-chat-area {
+      padding: 14px 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 112px;
+      justify-content: flex-end;
+    }
+    .chat-hint-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 11px;
+      border-radius: 10px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+    .chat-msg-bubble {
+      align-self: flex-start;
+      max-width: 86%;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px 12px 12px 4px;
+      padding: 7px 10px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    /* 真实还原 ChatInput 输入框卡片 */
+    .phone-composer-wrap {
+      padding: 0 10px 12px;
+      position: relative;
+    }
+    .composer-box {
+      position: relative;
+      background: var(--composer-bg);
+      border: 1px solid var(--composer-border);
+      border-radius: 18px;
+      padding: 10px 10px 8px 12px;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+      display: flex;
+      flex-direction: column;
+    }
+    .composer-input-area {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+    .composer-textarea {
+      width: 100%;
+      min-height: 44px;
+      border: none;
+      outline: none;
+      resize: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 14px;
+      line-height: 1.45;
+      padding: 2px 0;
+    }
+    .composer-textarea::placeholder { color: var(--text-muted); }
+
+    /* 右上角浮标容器 */
+    .composer-pills {
+      position: absolute;
+      right: 0;
+      top: 0;
+      z-index: 25;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .composer-pills.stacked {
+      position: relative;
+      order: -1;
+      width: 100%;
+      justify-content: flex-end;
+      margin-bottom: 6px;
+    }
+
+    /* 清空按钮 × */
+    .clear-btn {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: all 0.15s;
+    }
+    .clear-btn:hover {
+      border-color: var(--red-border);
+      background: var(--red-soft);
+      color: var(--red-text);
+    }
+
+    /* 反幻觉浮标 */
+    .grounding-pill {
+      display: inline-flex;
+      height: 22px;
+      align-items: center;
+      gap: 4px;
+      padding: 0 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      font-size: 10px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .dot-emerald {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--emerald);
+      flex-shrink: 0;
+    }
+
+    /* 旧版文本胶囊：0 / 1024k */
+    .usage-pill-old {
+      display: inline-flex;
+      height: 22px;
+      align-items: center;
+      gap: 5px;
+      padding: 0 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      font-size: 10px;
+      font-weight: 500;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+    .usage-pill-old:hover { background: var(--bg-hover); }
+    .usage-pill-old.tone-amber {
+      border-color: var(--amber-border);
+      background: var(--amber-soft);
+      color: var(--amber-text);
+    }
+    .usage-pill-old.tone-red {
+      border-color: var(--red-border);
+      background: var(--red-soft);
+      color: var(--red-text);
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* 新版：极简环形进度按钮 */
+    .usage-anchor {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+    }
+    .ring-btn {
+      position: relative;
+      width: 28px;
+      height: 28px;
+      border: none;
+      background: transparent;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      transition: background 0.15s, transform 0.12s;
+    }
+    .ring-btn:hover { background: var(--bg-hover); }
+    .ring-btn:active { transform: scale(0.94); }
+    .ring-btn.open {
+      background: var(--primary-soft);
+      box-shadow: 0 0 0 2px var(--primary-border);
+    }
+    /* 右上角场景下的紧凑定位：外热区 28px 不挤字 */
+    .ring-btn.corner-mode {
+      width: 26px;
+      height: 26px;
+    }
+
+    /* 方案 C：圆环 + 灵动短百分比胶囊 */
+    .ring-pill-c {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 24px;
+      padding: 0 6px 0 4px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 10.5px;
+      font-weight: 600;
+      transition: all 0.2s ease;
+    }
+    .ring-pill-c.compact-only {
+      padding: 0 3px;
+    }
+    .ring-pill-c:hover {
+      background: var(--bg-subtle);
+      border-color: var(--border);
+    }
+    .ring-pill-c.open {
+      background: var(--primary-soft);
+      border-color: var(--primary-border);
+    }
+    .ring-pill-c.tone-amber {
+      border-color: var(--amber-border);
+      background: var(--amber-soft);
+      color: var(--amber-text);
+    }
+    .ring-pill-c.tone-red {
+      border-color: var(--red-border);
+      background: var(--red-soft);
+      color: var(--red-text);
+    }
+
+    /* SVG 环形进度条 */
+    .ring-svg {
+      display: block;
+      transform: rotate(-90deg);
+    }
+    .ring-track {
+      fill: none;
+      stroke: var(--ring-track);
+    }
+    .ring-progress {
+      fill: none;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 0.28s cubic-bezier(0.22, 1, 0.36, 1), stroke 0.2s;
+    }
+
+    /* 底部工具栏（还原 ChatInput） */
+    .composer-toolbar {
+      margin-top: 6px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-height: 32px;
+      flex-wrap: nowrap;
+    }
+    .icon-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 999px;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: background 0.15s, color 0.15s;
+    }
+    .icon-btn:hover {
+      background: var(--bg-hover);
+      color: var(--primary);
+    }
+    .auto-approve-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 999px;
+      border: none;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .toolbar-spacer {
+      flex: 1;
+      min-width: 4px;
+    }
+    .model-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      height: 28px;
+      padding: 0 7px;
+      border-radius: 999px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 600;
+      min-width: 0;
+      max-width: 100%;
+      flex-shrink: 1;
+    }
+    .model-btn:hover { background: var(--bg-hover); }
+    .model-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .send-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 999px;
+      border: none;
+      background: var(--primary);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      box-shadow: 0 2px 6px rgba(22, 119, 255, 0.28);
+      opacity: 0.72;
+    }
+    .send-btn.ready { opacity: 1; }
+
+    /* 沙箱预热气泡 */
+    .warm-hint {
+      position: absolute;
+      bottom: calc(100% + 9px);
+      right: 0;
+      z-index: 45;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
+      border-radius: 11px;
+      background: var(--primary);
+      color: #fff;
+      padding: 7px 10px;
+      font-size: 11px;
+      box-shadow: var(--shadow-lg);
+    }
+    .warm-hint::after {
+      content: "";
+      position: absolute;
+      bottom: -5px;
+      right: 10px;
+      width: 10px;
+      height: 10px;
+      background: var(--primary);
+      transform: rotate(45deg);
+    }
+    .warm-hint-sub {
+      display: block;
+      font-size: 10px;
+      opacity: 0.85;
+      margin-top: 1px;
+    }
+
+    /* 上下文详情浮层（真实还原） */
+    .details-popover {
+      position: absolute;
+      bottom: calc(100% + 10px);
+      right: 0;
+      z-index: 60;
+      width: 276px;
+      max-width: calc(var(--phone-width, 375px) - 24px);
+      border-radius: 13px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      padding: 12px;
+      font-size: 11px;
+      box-shadow: var(--shadow-lg);
+      display: none;
+    }
+    .details-popover.visible { display: block; animation: popIn 0.14s ease-out; }
+    @keyframes popIn {
+      from { opacity: 0; transform: translateY(4px) scale(0.97); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .pop-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      color: var(--text-secondary);
+    }
+    .pop-status-tag {
+      font-size: 9.5px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+    }
+    .pop-status-tag.amber {
+      border-color: var(--amber-border);
+      background: var(--amber-soft);
+      color: var(--amber-text);
+    }
+    .pop-status-tag.red {
+      border-color: var(--red-border);
+      background: var(--red-soft);
+      color: var(--red-text);
+    }
+    .pop-bar {
+      position: relative;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+      margin: 8px 0;
+      overflow: visible;
+    }
+    .pop-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      display: flex;
+      overflow: hidden;
+      transition: width 0.25s ease;
+    }
+    .pop-bar-marker {
+      position: absolute;
+      top: -2px;
+      height: 9px;
+      width: 2px;
+      border-radius: 2px;
+      background: #fb7185;
+      left: 85%;
+    }
+    .pop-row {
+      display: flex;
+      justify-content: space-between;
+      color: var(--text-muted);
+      font-size: 10.5px;
+      margin-top: 4px;
+    }
+    .pop-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 10px;
+      color: var(--text-secondary);
+    }
+    .pop-legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .pop-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+    }
+    .pop-sandbox {
+      margin-top: 8px;
+      padding: 7px 8px;
+      border-radius: 8px;
+      background: var(--bg-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.5px;
+      color: var(--text-secondary);
+    }
+    .pop-actions {
+      margin-top: 8px;
+      display: flex;
+      gap: 6px;
+    }
+    .pop-btn {
+      flex: 1;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      border-radius: 7px;
+      padding: 5px 8px;
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+    .pop-btn.primary {
+      border-color: var(--primary-border);
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+
+    /* 优缺点列表 */
+    .pros-cons {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      background: var(--bg-subtle);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .pc-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+    }
+    .pc-icon { font-weight: 700; flex-shrink: 0; }
+    .pc-pro { color: var(--emerald-text); }
+    .pc-con { color: var(--amber-text); }
+
+    /* 圆环全档位微展示条 */
+    .ring-states-strip {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 20px;
+      box-shadow: var(--shadow-sm);
+    }
+    .ring-gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .ring-sample {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+    }
+    .ring-sample-meta {
+      display: flex;
+      flex-direction: column;
+      font-size: 11.5px;
+    }
+    .ring-sample-title { font-weight: 700; color: var(--text-primary); }
+    .ring-sample-sub { font-size: 10.5px; color: var(--text-muted); }
+
+    /* 桌面端对照框 */
+    .desktop-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px 20px;
+      box-shadow: var(--shadow-sm);
+    }
+    .desktop-stage {
+      margin-top: 12px;
+      background: var(--bg-subtle);
+      border-radius: 12px;
+      padding: 20px 28px;
+      display: flex;
+      justify-content: center;
+    }
+    .desktop-composer-shell {
+      width: 100%;
+      max-width: 760px;
+    }
+    .desktop-note {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--emerald-text);
+      background: var(--emerald-soft);
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+
+    /* 右侧留白标注线（演示释放了多少打字空间） */
+    .pad-hint {
+      margin-top: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+      padding: 0 4px;
+    }
+    .pad-hint strong { color: var(--text-secondary); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row">
+      <div class="brand">
+        <span class="brand-tag">方案对比原型</span>
+        <div>
+          <div class="brand-title">移动端上下文用量环形指示器</div>
+          <div class="brand-sub">移动端（&lt; 640px）用环形比例替代「0 / 1024k」文字胶囊；桌面端（≥ 640px）完全不变</div>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <button type="button" class="preset-btn" id="darkToggleBtn">切换深色模式</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 实时控制区 -->
+  <section class="controls-panel">
+    <div class="controls-card">
+      <div class="ctrl-line">
+        <span class="ctrl-label">模拟上下文用量：</span>
+        <div class="slider-wrap">
+          <input type="range" id="usageSlider" min="0" max="100" value="18" />
+          <span class="usage-readout mono" id="usageReadout">184k / 1024k · 18%</span>
+        </div>
+        <div class="preset-group" id="presetGroup">
+          <button type="button" class="preset-btn" data-pct="0">0% 空闲</button>
+          <button type="button" class="preset-btn active" data-pct="18">18% 轻度</button>
+          <button type="button" class="preset-btn" data-pct="62">62% 正常</button>
+          <button type="button" class="preset-btn" data-pct="92">92% 接近上限</button>
+          <button type="button" class="preset-btn" data-pct="100">100% 达上限</button>
+        </div>
+      </div>
+
+      <div class="toggles-row">
+        <label class="toggle-chip">
+          <input type="checkbox" id="toggleVoice" checked />
+          <span>显示语音麦克风</span>
+        </label>
+        <label class="toggle-chip">
+          <input type="checkbox" id="toggleGrounding" />
+          <span>同时开启「反幻觉」浮标</span>
+        </label>
+        <label class="toggle-chip">
+          <input type="checkbox" id="toggleDraft" />
+          <span>输入文字（显示 × 清空键）</span>
+        </label>
+        <label class="toggle-chip">
+          <input type="checkbox" id="toggleWarmHint" />
+          <span>显示沙箱预热气泡</span>
+        </label>
+        <div class="width-pills" id="widthPills" title="切换移动端模拟视口宽度">
+          <button type="button" class="width-pill active" data-width="375">375px 窄屏</button>
+          <button type="button" class="width-pill" data-width="390">390px 标准</button>
+          <button type="button" class="width-pill" data-width="430">430px 大屏</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <main class="main">
+    <!-- 一、核心方案并排对比 -->
+    <section>
+      <div class="section-head">
+        <div class="section-title">
+          <span>一、移动端方案对比（可直接点击每个圆环/胶囊展开上下文详情浮层）</span>
+        </div>
+        <div class="section-desc">建议重点勾选上方「显示语音麦克风」「开启反幻觉」「输入文字」，观察 375px 窄屏的真实挤压情况</div>
+      </div>
+
+      <div class="grid-compare">
+        <!-- 现状对照 -->
+        <article class="scheme-card baseline">
+          <div class="scheme-top">
+            <div>
+              <div class="scheme-badges">
+                <span class="scheme-code old">现状 · 改前</span>
+              </div>
+              <div class="scheme-name">右上角文字胶囊（● 184k / 1024k）</div>
+              <div class="scheme-pitch">宽约 96~112px，挤占首行输入区；双浮标时被迫抬高独占一整行</div>
+            </div>
+            <span class="metric-pill muted" id="metricOld">右留白 112px</span>
+          </div>
+
+          <div class="phone-stage">
+            <div class="phone-frame" data-scheme="old">
+              <div class="phone-notch-bar">
+                <span>16:37</span>
+                <span>AI 助手</span>
+                <span>5G · 92%</span>
+              </div>
+              <div class="phone-chat-area">
+                <div class="chat-hint-row">
+                  <span>打开知识库</span>
+                  <span>↗</span>
+                </div>
+                <div class="chat-msg-bubble">已为你整理好 Q3 运营数据对比，接下来需要导出表格还是生成 PPT？</div>
+              </div>
+              <div class="phone-composer-wrap">
+                <div class="composer-box">
+                  <div class="composer-input-area">
+                    <textarea class="composer-textarea" id="ta-old" rows="2" placeholder="今天帮你做些什么?"></textarea>
+                    <div class="composer-pills" id="pills-old">
+                      <button type="button" class="clear-btn js-clear" style="display:none" title="清空输入">
+                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg>
+                      </button>
+                      <span class="grounding-pill js-grounding" style="display:none">
+                        <span class="dot-emerald"></span>
+                        <span>反幻觉</span>
+                      </span>
+                      <div class="usage-anchor">
+                        <div class="warm-hint js-warm" style="display:none">
+                          <span><strong>沙箱已就绪</strong><span class="warm-hint-sub">点击查看运行状态</span></span>
+                        </div>
+                        <button type="button" class="usage-pill-old js-usage-trigger" data-pop="pop-old">
+                          <span class="dot-emerald js-old-dot"></span>
+                          <span class="mono js-old-cur">184k</span>
+                          <span class="mono" style="opacity:0.68">/ 1024k</span>
+                        </button>
+                        <div class="details-popover" id="pop-old"></div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="composer-toolbar">
+                    <button type="button" class="icon-btn" title="添加附件">
+                      <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+                    </button>
+                    <button type="button" class="auto-approve-btn">
+                      <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+                      <span>自动批准</span>
+                    </button>
+                    <div class="toolbar-spacer"></div>
+                    <button type="button" class="model-btn">
+                      <span class="model-name">DeepSeek-V4-Flash</span>
+                      <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24" style="flex-shrink:0;opacity:0.6"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+                    </button>
+                    <button type="button" class="icon-btn js-voice" title="语音转文字">
+                      <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z"/></svg>
+                    </button>
+                    <button type="button" class="send-btn js-send" title="发送">
+                      <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 19V5m0 0l-6 6m6-6l6 6"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div class="pad-hint">
+                  <span>输入框有效首行宽：<strong id="w-old">219px</strong></span>
+                  <span id="stack-old">单浮标叠加</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="pros-cons">
+            <div class="pc-item"><span class="pc-icon pc-con">!</span><span>375px 屏输入长句很快撞到右侧胶囊提前换行，带 × 清空键时右留白达 144px</span></div>
+            <div class="pc-item"><span class="pc-icon pc-con">!</span><span>同时开启「反幻觉」时，被迫抬高一整行，输入框变高占对话区域</span></div>
+          </div>
+        </article>
+
+        <!-- 方案 A（推荐）：右上角原位替换极简圆环 -->
+        <article class="scheme-card recommended">
+          <div class="scheme-top">
+            <div>
+              <div class="scheme-badges">
+                <span class="scheme-code primary">方案 A · 推荐</span>
+              </div>
+              <div class="scheme-name">右上角原位极简圆环（20px 环形）</div>
+              <div class="scheme-pitch">保留与桌面端一致的位置心智，不挤占底部模型名宽度，输入区瞬间释放 ~76px</div>
+            </div>
+            <span class="metric-pill" id="metricA">省 ~76px</span>
+          </div>
+
+          <div class="phone-stage">
+            <div class="phone-frame" data-scheme="a">
+              <div class="phone-notch-bar">
+                <span>16:37</span>
+                <span>AI 助手</span>
+                <span>5G · 92%</span>
+              </div>
+              <div class="phone-chat-area">
+                <div class="chat-hint-row">
+                  <span>打开知识库</span>
+                  <span>↗</span>
+                </div>
+                <div class="chat-msg-bubble">已为你整理好 Q3 运营数据对比，接下来需要导出表格还是生成 PPT？</div>
+              </div>
+              <div class="phone-composer-wrap">
+                <div class="composer-box">
+                  <div class="composer-input-area">
+                    <textarea class="composer-textarea" id="ta-a" rows="2" placeholder="今天帮你做些什么?"></textarea>
+                    <div class="composer-pills" id="pills-a">
+                      <button type="button" class="clear-btn js-clear" style="display:none" title="清空输入">
+                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg>
+                      </button>
+                      <span class="grounding-pill js-grounding" style="display:none">
+                        <span class="dot-emerald"></span>
+                        <span>反幻觉</span>
+                      </span>
+                      <div class="usage-anchor">
+                        <div class="warm-hint js-warm" style="display:none">
+                          <span><strong>沙箱已就绪</strong><span class="warm-hint-sub">点击圆环查看状态</span></span>
+                        </div>
+                        <button type="button" class="ring-btn corner-mode js-usage-trigger" data-pop="pop-a" aria-label="上下文使用详情" title="点击查看上下文详情">
+                          <svg class="ring-svg" width="20" height="20" viewBox="0 0 24 24">
+                            <circle class="ring-track" cx="12" cy="12" r="9" stroke-width="2.6"></circle>
+                            <circle class="ring-progress js-ring" cx="12" cy="12" r="9" stroke-width="2.6" stroke-dasharray="56.55" stroke-dashoffset="46.37"></circle>
+                          </svg>
+                        </button>
+                        <div class="details-popover" id="pop-a"></div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="composer-toolbar">
+                    <button type="button" class="icon-btn" title="添加附件">
+                      <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+                    </button>
+                    <button type="button" class="auto-approve-btn">
+                      <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+                      <span>自动批准</span>
+                    </button>
+                    <div class="toolbar-spacer"></div>
+                    <button type="button" class="model-btn">
+                      <span class="model-name">DeepSeek-V4-Flash</span>
+                      <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24" style="flex-shrink:0;opacity:0.6"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+                    </button>
+                    <button type="button" class="icon-btn js-voice" title="语音转文字">
+                      <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z"/></svg>
+                    </button>
+                    <button type="button" class="send-btn js-send" title="发送">
+                      <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 19V5m0 0l-6 6m6-6l6 6"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div class="pad-hint">
+                  <span>输入框有效首行宽：<strong id="w-a">295px</strong></span>
+                  <span id="stack-a">无需抬高整行</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="pros-cons">
+            <div class="pc-item"><span class="pc-icon pc-pro">✓</span><span>与桌面端同在右上角，DOM 只需一套，切换屏幕不挪动弹层和沙箱预热气泡</span></div>
+            <div class="pc-item"><span class="pc-icon pc-pro">✓</span><span>底部工具栏零负担，`DeepSeek-V4-Flash` + 语音麦克风完全不被挤压；录音态圆环也常驻</span></div>
+            <div class="pc-item"><span class="pc-icon pc-pro">✓</span><span>同时开「反幻觉」时总宽仅 ~92px，不用再抬高成独立顶行</span></div>
+          </div>
+        </article>
+
+        <!-- 方案 B：贴合参考图 2，下沉到底部工具栏 -->
+        <article class="scheme-card">
+          <div class="scheme-top">
+            <div>
+              <div class="scheme-badges">
+                <span class="scheme-code ref">方案 B · 贴近参考图 2</span>
+              </div>
+              <div class="scheme-name">下沉至底部栏（模型名与麦克风之间）</div>
+              <div class="scheme-pitch">与参考截图一致：输入框顶行彻底清空，圆环收进底部工具栏右侧</div>
+            </div>
+            <span class="metric-pill warn" id="metricB">底栏 -30px</span>
+          </div>
+
+          <div class="phone-stage">
+            <div class="phone-frame" data-scheme="b">
+              <div class="phone-notch-bar">
+                <span>16:37</span>
+                <span>AI 助手</span>
+                <span>5G · 92%</span>
+              </div>
+              <div class="phone-chat-area">
+                <div class="chat-hint-row">
+                  <span>打开知识库</span>
+                  <span>↗</span>
+                </div>
+                <div class="chat-msg-bubble">已为你整理好 Q3 运营数据对比，接下来需要导出表格还是生成 PPT？</div>
+              </div>
+              <div class="phone-composer-wrap">
+                <div class="composer-box">
+                  <div class="composer-input-area">
+                    <textarea class="composer-textarea" id="ta-b" rows="2" placeholder="今天帮你做些什么?"></textarea>
+                    <div class="composer-pills" id="pills-b">
+                      <button type="button" class="clear-btn js-clear" style="display:none" title="清空输入">
+                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg>
+                      </button>
+                      <span class="grounding-pill js-grounding" style="display:none">
+                        <span class="dot-emerald"></span>
+                        <span>反幻觉</span>
+                      </span>
+                    </div>
+                  </div>
+                  <div class="composer-toolbar">
+                    <button type="button" class="icon-btn" title="添加附件">
+                      <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+                    </button>
+                    <button type="button" class="auto-approve-btn">
+                      <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+                      <span>自动批准</span>
+                    </button>
+                    <div class="toolbar-spacer"></div>
+                    <button type="button" class="model-btn">
+                      <span class="model-name">DeepSeek-V4-Flash</span>
+                      <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24" style="flex-shrink:0;opacity:0.6"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+                    </button>
+                    <div class="usage-anchor" style="flex-shrink:0">
+                      <div class="warm-hint js-warm" style="display:none">
+                        <span><strong>沙箱已就绪</strong><span class="warm-hint-sub">点击圆环查看状态</span></span>
+                      </div>
+                      <button type="button" class="ring-btn js-usage-trigger" data-pop="pop-b" aria-label="上下文使用详情" title="点击查看上下文详情">
+                        <svg class="ring-svg" width="19" height="19" viewBox="0 0 24 24">
+                          <circle class="ring-track" cx="12" cy="12" r="9" stroke-width="2.6"></circle>
+                          <circle class="ring-progress js-ring" cx="12" cy="12" r="9" stroke-width="2.6" stroke-dasharray="56.55" stroke-dashoffset="46.37"></circle>
+                        </svg>
+                      </button>
+                      <div class="details-popover" id="pop-b" style="right:-54px"></div>
+                    </div>
+                    <button type="button" class="icon-btn js-voice" title="语音转文字">
+                      <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z"/></svg>
+                    </button>
+                    <button type="button" class="send-btn js-send" title="发送">
+                      <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 19V5m0 0l-6 6m6-6l6 6"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div class="pad-hint">
+                  <span>输入框有效首行宽：<strong id="w-b">331px（全宽）</strong></span>
+                  <span id="stack-b">顶行最干净</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="pros-cons">
+            <div class="pc-item"><span class="pc-icon pc-pro">✓</span><span>视觉最接近参考图 2，输入文本区完全不被遮挡，100% 满宽打字</span></div>
+            <div class="pc-item"><span class="pc-icon pc-con">!</span><span>375px 且同时开启「自动批准 + 麦克风」时，模型名可用宽度减少 ~30px，较长模型名更容易被截断</span></div>
+            <div class="pc-item"><span class="pc-icon pc-con">!</span><span>语音录音/转写切内联条时会替换整条底栏，期间圆环暂时隐藏</span></div>
+          </div>
+        </article>
+
+        <!-- 方案 C：自适应圆环（平时纯环，高水位自动露百分比） -->
+        <article class="scheme-card">
+          <div class="scheme-top">
+            <div>
+              <div class="scheme-badges">
+                <span class="scheme-code">方案 C · 渐进提醒</span>
+              </div>
+              <div class="scheme-name">右上角纯圆环 + 高水位自动露百分比</div>
+              <div class="scheme-pitch">正常态（&lt; 90%）与方案 A 一样纯圆环极简；≥ 90% 警戒时自动展开「92%」醒目提醒</div>
+            </div>
+            <span class="metric-pill" id="metricC">平时纯环</span>
+          </div>
+
+          <div class="phone-stage">
+            <div class="phone-frame" data-scheme="c">
+              <div class="phone-notch-bar">
+                <span>16:37</span>
+                <span>AI 助手</span>
+                <span>5G · 92%</span>
+              </div>
+              <div class="phone-chat-area">
+                <div class="chat-hint-row">
+                  <span>打开知识库</span>
+                  <span>↗</span>
+                </div>
+                <div class="chat-msg-bubble">已为你整理好 Q3 运营数据对比，接下来需要导出表格还是生成 PPT？</div>
+              </div>
+              <div class="phone-composer-wrap">
+                <div class="composer-box">
+                  <div class="composer-input-area">
+                    <textarea class="composer-textarea" id="ta-c" rows="2" placeholder="今天帮你做些什么?"></textarea>
+                    <div class="composer-pills" id="pills-c">
+                      <button type="button" class="clear-btn js-clear" style="display:none" title="清空输入">
+                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg>
+                      </button>
+                      <span class="grounding-pill js-grounding" style="display:none">
+                        <span class="dot-emerald"></span>
+                        <span>反幻觉</span>
+                      </span>
+                      <div class="usage-anchor">
+                        <div class="warm-hint js-warm" style="display:none">
+                          <span><strong>沙箱已就绪</strong><span class="warm-hint-sub">点击查看运行状态</span></span>
+                        </div>
+                        <button type="button" class="ring-pill-c compact-only js-usage-trigger" id="trigger-c" data-pop="pop-c" aria-label="上下文使用详情" title="点击查看上下文详情">
+                          <svg class="ring-svg" width="18" height="18" viewBox="0 0 24 24">
+                            <circle class="ring-track" cx="12" cy="12" r="9" stroke-width="2.7"></circle>
+                            <circle class="ring-progress js-ring" cx="12" cy="12" r="9" stroke-width="2.7" stroke-dasharray="56.55" stroke-dashoffset="46.37"></circle>
+                          </svg>
+                          <span class="mono" id="pct-c" style="display:none">92%</span>
+                        </button>
+                        <div class="details-popover" id="pop-c"></div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="composer-toolbar">
+                    <button type="button" class="icon-btn" title="添加附件">
+                      <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+                    </button>
+                    <button type="button" class="auto-approve-btn">
+                      <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+                      <span>自动批准</span>
+                    </button>
+                    <div class="toolbar-spacer"></div>
+                    <button type="button" class="model-btn">
+                      <span class="model-name">DeepSeek-V4-Flash</span>
+                      <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24" style="flex-shrink:0;opacity:0.6"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+                    </button>
+                    <button type="button" class="icon-btn js-voice" title="语音转文字">
+                      <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z"/></svg>
+                    </button>
+                    <button type="button" class="send-btn js-send" title="发送">
+                      <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 19V5m0 0l-6 6m6-6l6 6"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div class="pad-hint">
+                  <span>输入框有效首行宽：<strong id="w-c">295px</strong></span>
+                  <span id="stack-c">正常态纯圆环</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="pros-cons">
+            <div class="pc-item"><span class="pc-icon pc-pro">✓</span><span>结合方案 A 的极简与关键时刻的可读性：快满时不用点开就能看到明确数字预警</span></div>
+            <div class="pc-item"><span class="pc-icon pc-pro">✓</span><span>滑块拉到「92% / 100%」可直接看到微胶囊平滑展开效果</span></div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- 二、圆环各档位视觉规范一览 -->
+    <section class="ring-states-strip">
+      <div class="section-head" style="margin-bottom:4px">
+        <div class="section-title">二、圆环比例与颜色档位细览（对齐现有 3 档颜色口径）</div>
+        <div class="section-desc">0% 时保留极细起跑弧段避免被误认为「空圈加载失败」，其余按比例顺时针从 12 点方向绘制</div>
+      </div>
+      <div class="ring-gallery" id="ringGallery"></div>
+    </section>
+
+    <!-- 三、桌面端保持不变对照 -->
+    <section class="desktop-card">
+      <div class="section-head" style="margin-bottom:0">
+        <div class="section-title">
+          <span>三、桌面端对照（≥ 640px · sm: 断点及以上）</span>
+          <span class="desktop-note">保持现有样式不变</span>
+        </div>
+        <div class="section-desc">仅通过 Tailwind 响应式类（<code>sm:hidden</code> / <code>hidden sm:inline-flex</code>）区分，桌面端仍完整展示原胶囊</div>
+      </div>
+      <div class="desktop-stage">
+        <div class="desktop-composer-shell">
+          <div class="composer-box">
+            <div class="composer-input-area">
+              <textarea class="composer-textarea" id="ta-desktop" rows="2" placeholder="今天帮你做些什么？按 Enter 发送，Shift + Enter 换行" style="padding-right:126px"></textarea>
+              <div class="composer-pills">
+                <button type="button" class="clear-btn js-clear" style="display:none" title="清空输入">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg>
+                </button>
+                <span class="grounding-pill js-grounding" style="display:none">
+                  <span class="dot-emerald"></span>
+                  <span>反幻觉</span>
+                  <span style="opacity:0.6;font-size:9px">(实时)</span>
+                </span>
+                <div class="usage-anchor">
+                  <button type="button" class="usage-pill-old js-usage-trigger" data-pop="pop-desktop">
+                    <span class="dot-emerald js-old-dot"></span>
+                    <span class="mono js-old-cur">184k</span>
+                    <span class="mono" style="opacity:0.68">/ 1024k</span>
+                  </button>
+                  <div class="details-popover" id="pop-desktop" style="max-width:300px;width:296px"></div>
+                </div>
+              </div>
+            </div>
+            <div class="composer-toolbar">
+              <button type="button" class="icon-btn" title="添加附件">
+                <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+              </button>
+              <button type="button" class="auto-approve-btn">
+                <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+                <span>自动批准</span>
+              </button>
+              <div class="toolbar-spacer"></div>
+              <button type="button" class="model-btn">
+                <span class="model-name">DeepSeek-V4-Flash</span>
+                <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24" style="flex-shrink:0;opacity:0.6"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+              </button>
+              <button type="button" class="icon-btn js-voice" title="语音转文字">
+                <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z"/></svg>
+              </button>
+              <button type="button" class="send-btn js-send" title="发送">
+                <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 19V5m0 0l-6 6m6-6l6 6"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const PHYSICAL_WINDOW_K = 1024;
+      const REQUEST_BUDGET_K = 900; // 约 88%，90% 警戒线对应 ~810k
+      const CIRCUMFERENCE = 2 * Math.PI * 9; // r=9 => 56.5487
+
+      const state = {
+        pct: 18,
+        showVoice: true,
+        showGrounding: false,
+        hasDraft: false,
+        showWarmHint: false,
+        phoneWidth: 375,
+        openPopId: null
+      };
+
+      const SAMPLE_DRAFT = '帮我把第三季度华东区各门店的同比增速整理成对比表，重点标出异常波动项';
+
+      function formatK(k) {
+        if (k <= 0) return '0';
+        return `${Math.round(k)}k`;
+      }
+
+      function getTone(pct) {
+        const curK = (pct / 100) * PHYSICAL_WINDOW_K;
+        if (curK >= REQUEST_BUDGET_K || pct >= 98) {
+          return {
+            key: 'red',
+            label: '已达输入上限',
+            stroke: 'var(--red)',
+            dot: 'var(--red)',
+            text: 'var(--red-text)',
+            pillClass: 'tone-red'
+          };
+        }
+        if (curK >= REQUEST_BUDGET_K * 0.9 || pct >= 85) {
+          return {
+            key: 'amber',
+            label: '接近上限',
+            stroke: 'var(--amber)',
+            dot: 'var(--amber)',
+            text: 'var(--amber-text)',
+            pillClass: 'tone-amber'
+          };
+        }
+        return {
+          key: 'normal',
+          label: '使用正常',
+          stroke: pct === 0 ? 'var(--ring-zero)' : '#475569',
+          strokeDark: pct === 0 ? 'var(--ring-zero)' : '#cbd5e1',
+          dot: 'var(--emerald)',
+          text: 'var(--emerald-text)',
+          pillClass: ''
+        };
+      }
+
+      function getRingStroke(tone) {
+        if (tone.key === 'normal') {
+          if (state.pct === 0) return 'var(--ring-zero)';
+          return document.body.classList.contains('dark') ? '#cbd5e1' : '#475569';
+        }
+        return tone.stroke;
+      }
+
+      function calcDashOffset(pct) {
+        // 0% 时保留 4% 的极短顶部刻度，参考图 2 的干净起跑弧，避免看起来像空白圆圈
+        const visualPct = pct <= 0 ? 4 : Math.max(6, Math.min(100, pct));
+        return CIRCUMFERENCE * (1 - visualPct / 100);
+      }
+
+      function renderPopoverHtml(pct, tone) {
+        const curK = Math.round((pct / 100) * PHYSICAL_WINDOW_K);
+        const sysK = Math.min(curK, Math.round(curK * 0.16));
+        const histK = Math.min(curK - sysK, Math.round(curK * 0.56));
+        const toolK = Math.max(0, curK - sysK - histK);
+        const sysRatio = curK > 0 ? (sysK / curK) * 100 : 0;
+        const histRatio = curK > 0 ? (histK / curK) * 100 : 0;
+        const toolRatio = curK > 0 ? (toolK / curK) * 100 : 0;
+
+        return `
+          <div class="pop-head">
+            <span style="font-weight:600">上下文使用</span>
+            <span style="display:flex;align-items:center;gap:5px">
+              <span class="pop-status-tag ${tone.key === 'amber' ? 'amber' : tone.key === 'red' ? 'red' : ''}">${tone.label}</span>
+              <span class="mono" style="font-weight:700;color:${tone.text}">${formatK(curK)} / ${PHYSICAL_WINDOW_K}k · ${pct}%</span>
+            </span>
+          </div>
+          <div class="pop-bar">
+            <div class="pop-bar-fill" style="width:${pct}%">
+              <div style="width:${sysRatio}%;background:#3b82f6"></div>
+              <div style="width:${histRatio}%;background:#10b981"></div>
+              <div style="width:${toolRatio}%;background:#f59e0b"></div>
+            </div>
+            <span class="pop-bar-marker" title="请求输入上限 900k"></span>
+          </div>
+          <div class="pop-row">
+            <span>自动压缩触发线</span>
+            <span class="mono">780k</span>
+          </div>
+          <div class="pop-legend">
+            <span class="pop-legend-item"><span class="pop-dot" style="background:#3b82f6"></span>系统 ${formatK(sysK)}</span>
+            <span class="pop-legend-item"><span class="pop-dot" style="background:#10b981"></span>对话 ${formatK(histK)}</span>
+            <span class="pop-legend-item"><span class="pop-dot" style="background:#f59e0b"></span>工具 ${formatK(toolK)}</span>
+          </div>
+          <div class="pop-sandbox">
+            <span style="display:inline-flex;align-items:center;gap:5px">
+              <span class="dot-emerald"></span>
+              <span>沙箱容器 · 运行中</span>
+            </span>
+            <span class="mono" style="opacity:0.75">已运行 14m</span>
+          </div>
+          <div class="pop-actions">
+            <button type="button" class="pop-btn">压缩记录</button>
+            <button type="button" class="pop-btn primary">立即整理上下文</button>
+          </div>
+        `;
+      }
+
+      function renderGallery() {
+        const items = [
+          { pct: 0, title: '0% · 新会话', sub: '极细起跑弧，不显空白' },
+          { pct: 18, title: '18% · 轻度使用', sub: '低饱和中性灰弧（同图 2）' },
+          { pct: 62, title: '62% · 中度使用', sub: '弧度过半，一眼感知余量' },
+          { pct: 92, title: '92% · 接近上限', sub: '切换琥珀色警示弧' },
+          { pct: 100, title: '100% · 已达上限', sub: '满环红色，提示压缩' }
+        ];
+        const container = document.getElementById('ringGallery');
+        container.innerHTML = items.map((item) => {
+          const t = getTone(item.pct);
+          const stroke = item.pct === 0
+            ? 'var(--ring-zero)'
+            : (t.key === 'normal'
+              ? (document.body.classList.contains('dark') ? '#cbd5e1' : '#475569')
+              : t.stroke);
+          const offset = calcDashOffset(item.pct);
+          return `
+            <div class="ring-sample">
+              <svg class="ring-svg" width="24" height="24" viewBox="0 0 24 24" style="flex-shrink:0">
+                <circle class="ring-track" cx="12" cy="12" r="9" stroke-width="2.6"></circle>
+                <circle class="ring-progress" cx="12" cy="12" r="9" stroke-width="2.6" stroke="${stroke}" stroke-dasharray="${CIRCUMFERENCE.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"></circle>
+              </svg>
+              <div class="ring-sample-meta">
+                <span class="ring-sample-title">${item.title}</span>
+                <span class="ring-sample-sub">${item.sub}</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      function updateAll() {
+        const pct = state.pct;
+        const curK = Math.round((pct / 100) * PHYSICAL_WINDOW_K);
+        const tone = getTone(pct);
+        const stroke = getRingStroke(tone);
+        const offset = calcDashOffset(pct);
+
+        // 顶部读数
+        document.getElementById('usageReadout').textContent = `${formatK(curK)} / ${PHYSICAL_WINDOW_K}k · ${pct}%`;
+        document.querySelectorAll('#presetGroup .preset-btn').forEach((btn) => {
+          btn.classList.toggle('active', Number(btn.dataset.pct) === pct);
+        });
+
+        // 手机宽度
+        document.documentElement.style.setProperty('--phone-width', `${state.phoneWidth}px`);
+
+        // 更新所有圆环 SVG
+        document.querySelectorAll('.js-ring').forEach((el) => {
+          el.setAttribute('stroke', stroke);
+          el.setAttribute('stroke-dasharray', CIRCUMFERENCE.toFixed(2));
+          el.setAttribute('stroke-dashoffset', offset.toFixed(2));
+        });
+
+        // 更新旧版胶囊与桌面端胶囊
+        document.querySelectorAll('.js-old-cur').forEach((el) => { el.textContent = formatK(curK); });
+        document.querySelectorAll('.js-old-dot').forEach((el) => { el.style.background = tone.dot; });
+        document.querySelectorAll('.usage-pill-old').forEach((el) => {
+          el.classList.remove('tone-amber', 'tone-red');
+          if (tone.pillClass) el.classList.add(tone.pillClass);
+        });
+
+        // 方案 C 动态展开百分比（>= 85% / 警戒态显示）
+        const triggerC = document.getElementById('trigger-c');
+        const pctC = document.getElementById('pct-c');
+        const expandC = tone.key !== 'normal';
+        triggerC.classList.remove('tone-amber', 'tone-red', 'compact-only');
+        if (expandC) {
+          triggerC.classList.add(tone.pillClass);
+          pctC.style.display = 'inline';
+          pctC.textContent = `${pct}%`;
+          document.getElementById('metricC').textContent = `警戒展开 ${pct}%`;
+          document.getElementById('stack-c').textContent = `高水位自动露 ${pct}%`;
+        } else {
+          triggerC.classList.add('compact-only');
+          pctC.style.display = 'none';
+          document.getElementById('metricC').textContent = '平时纯环';
+          document.getElementById('stack-c').textContent = '正常态纯圆环';
+        }
+
+        // 语音麦克风显隐
+        document.querySelectorAll('.js-voice').forEach((el) => {
+          el.style.display = state.showVoice ? 'inline-flex' : 'none';
+        });
+
+        // 反幻觉浮标显隐
+        document.querySelectorAll('.js-grounding').forEach((el) => {
+          el.style.display = state.showGrounding ? 'inline-flex' : 'none';
+        });
+
+        // 输入草稿 + 清空按钮 + 发送键高亮
+        document.querySelectorAll('.js-clear').forEach((el) => {
+          el.style.display = state.hasDraft ? 'inline-flex' : 'none';
+        });
+        document.querySelectorAll('.js-send').forEach((el) => {
+          el.classList.toggle('ready', state.hasDraft);
+        });
+        ['ta-old', 'ta-a', 'ta-b', 'ta-c', 'ta-desktop'].forEach((id) => {
+          const ta = document.getElementById(id);
+          if (state.hasDraft && !ta.value) ta.value = SAMPLE_DRAFT;
+          if (!state.hasDraft && ta.value === SAMPLE_DRAFT) ta.value = '';
+        });
+
+        // 沙箱预热气泡
+        document.querySelectorAll('.js-warm').forEach((el) => {
+          el.style.display = state.showWarmHint ? 'flex' : 'none';
+        });
+
+        // 计算各方案 textarea 的右侧留白与有效首行宽
+        const innerW = state.phoneWidth - 44; // 减去外边距和 composer 左右 padding
+
+        // 现状：双浮标会抬高整行
+        const pillsOld = document.getElementById('pills-old');
+        const taOld = document.getElementById('ta-old');
+        if (state.showGrounding) {
+          pillsOld.classList.add('stacked');
+          taOld.style.paddingRight = '0px';
+          document.getElementById('metricOld').textContent = '抬高占 1 整行';
+          document.getElementById('w-old').textContent = `${innerW}px（但高度 +28px）`;
+          document.getElementById('stack-old').textContent = '双浮标被迫抬高整行';
+        } else {
+          pillsOld.classList.remove('stacked');
+          const prOld = state.hasDraft ? 144 : 112;
+          taOld.style.paddingRight = `${prOld}px`;
+          document.getElementById('metricOld').textContent = `右留白 ${prOld}px`;
+          document.getElementById('w-old').textContent = `${innerW - prOld}px`;
+          document.getElementById('stack-old').textContent = '单浮标挤压首行';
+        }
+
+        // 方案 A：右上角圆环，右留白大幅缩小
+        const prA = (state.showGrounding ? 66 : 0) + (state.hasDraft ? 30 : 0) + 32;
+        document.getElementById('ta-a').style.paddingRight = `${prA}px`;
+        document.getElementById('w-a').textContent = `${innerW - prA}px`;
+        document.getElementById('metricA').textContent = state.showGrounding ? '不抬高整行' : `右留白仅 ${prA}px`;
+        document.getElementById('stack-a').textContent = state.showGrounding ? '圆环+反幻觉同行无须抬高' : '比原版多释放 ~80px';
+
+        // 方案 B：下沉到底部栏，顶行彻底释放
+        const prB = (state.showGrounding ? 68 : 0) + (state.hasDraft ? 30 : 0);
+        document.getElementById('ta-b').style.paddingRight = `${prB}px`;
+        document.getElementById('w-b').textContent = prB === 0 ? `${innerW}px（全宽）` : `${innerW - prB}px`;
+        document.getElementById('metricB').textContent = state.showVoice ? '底栏较紧 (-30px)' : '底栏宽裕';
+
+        // 方案 C：平时同 A，高水位略加宽 26px
+        const prC = (state.showGrounding ? 66 : 0) + (state.hasDraft ? 30 : 0) + (expandC ? 62 : 32);
+        document.getElementById('ta-c').style.paddingRight = `${prC}px`;
+        document.getElementById('w-c').textContent = `${innerW - prC}px`;
+
+        // 桌面端右留白
+        const prDesk = (state.showGrounding ? 94 : 0) + (state.hasDraft ? 28 : 0) + 124;
+        document.getElementById('ta-desktop').style.paddingRight = `${prDesk}px`;
+
+        // 更新所有详情浮层内容
+        const popHtml = renderPopoverHtml(pct, tone);
+        ['pop-old', 'pop-a', 'pop-b', 'pop-c', 'pop-desktop'].forEach((id) => {
+          document.getElementById(id).innerHTML = popHtml;
+        });
+
+        renderGallery();
+      }
+
+      // 事件绑定
+      document.getElementById('usageSlider').addEventListener('input', (e) => {
+        state.pct = Number(e.target.value);
+        updateAll();
+      });
+
+      document.getElementById('presetGroup').addEventListener('click', (e) => {
+        const btn = e.target.closest('.preset-btn');
+        if (!btn) return;
+        state.pct = Number(btn.dataset.pct);
+        document.getElementById('usageSlider').value = String(state.pct);
+        updateAll();
+      });
+
+      document.getElementById('toggleVoice').addEventListener('change', (e) => {
+        state.showVoice = e.target.checked;
+        updateAll();
+      });
+      document.getElementById('toggleGrounding').addEventListener('change', (e) => {
+        state.showGrounding = e.target.checked;
+        updateAll();
+      });
+      document.getElementById('toggleDraft').addEventListener('change', (e) => {
+        state.hasDraft = e.target.checked;
+        updateAll();
+      });
+      document.getElementById('toggleWarmHint').addEventListener('change', (e) => {
+        state.showWarmHint = e.target.checked;
+        updateAll();
+      });
+
+      document.getElementById('widthPills').addEventListener('click', (e) => {
+        const btn = e.target.closest('.width-pill');
+        if (!btn) return;
+        state.phoneWidth = Number(btn.dataset.width);
+        document.querySelectorAll('#widthPills .width-pill').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+        });
+        updateAll();
+      });
+
+      document.getElementById('darkToggleBtn').addEventListener('click', () => {
+        document.body.classList.toggle('dark');
+        document.getElementById('darkToggleBtn').textContent =
+          document.body.classList.contains('dark') ? '切换浅色模式' : '切换深色模式';
+        updateAll();
+      });
+
+      // 点击圆环/胶囊切换详情浮层
+      document.querySelectorAll('.js-usage-trigger').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const popId = btn.dataset.pop;
+          const isSame = state.openPopId === popId;
+          closeAllPopovers();
+          if (!isSame) {
+            state.openPopId = popId;
+            document.getElementById(popId).classList.add('visible');
+            btn.classList.add('open');
+          }
+        });
+      });
+
+      document.querySelectorAll('.details-popover').forEach((pop) => {
+        pop.addEventListener('click', (e) => e.stopPropagation());
+      });
+
+      function closeAllPopovers() {
+        state.openPopId = null;
+        document.querySelectorAll('.details-popover').forEach((p) => p.classList.remove('visible'));
+        document.querySelectorAll('.js-usage-trigger').forEach((b) => b.classList.remove('open'));
+      }
+
+      document.addEventListener('click', closeAllPopovers);
+
+      updateAll();
+    })();
+  </script>
+</body>
+</html>
