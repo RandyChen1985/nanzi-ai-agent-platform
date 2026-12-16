@@ -80,6 +80,19 @@ def test_queue_and_transport_carry_relative_path():
     assert ".slice(0, -1)" in preview, (
         "传给后端的是目录部分（去掉文件名），避免与 multipart filename 打架"
     )
+    # 显式传第三个参数 file.name：webkitdirectory 选中的 File 带有 webkitRelativePath，
+    # 若省略第三参数，浏览器会把 multipart filename 设为「文件夹名/原文件名」，
+    # 后端清洗 `/` 后会落盘成「文件夹名_原文件名」。
+    assert "if (file.name) form.append('file', file, file.name)" in preview, (
+        "uploadToWorkspaceDir 必须显式传 file.name 作为 FormData 第三参数，并防御空/undefined"
+    )
+    page = _read(PAGE)
+    assert 'if (file.name) form.append("file", file, file.name)' in page, (
+        "WorkspaceManage uploadWorkspaceFile 必须显式传 file.name 作为 FormData 第三参数，并防御空/undefined"
+    )
+    assert "def _strip_matching_relative_prefix(" in _read(FS_ENDPOINT), (
+        "后端也必须兜底剥离与 relative_path 精确匹配的 webkitRelativePath 前缀"
+    )
 
 
 def test_backend_creates_nested_dirs_and_blocks_escape():

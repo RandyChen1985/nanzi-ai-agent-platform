@@ -927,14 +927,23 @@ const executeDockerPrebuild = async () => {
 
 // --- Model Data for Param Configs ---
 const models = ref<AIModel[]>([])
+let modelsFetchSeq = 0
 const fetchModelsForConfigs = async () => {
+    const seq = ++modelsFetchSeq
     try {
         const res = await modelApi.list()
+        if (seq !== modelsFetchSeq) return
         models.value = res.data
     } catch (e: any) {
         console.error('Failed to fetch models for config dropdown')
     }
 }
+
+watch(activeTab, (tab) => {
+    if (tab === 'configs') {
+        void fetchModelsForConfigs()
+    }
+})
 
 // --- Config Logic ---
 interface ConfigItem {
@@ -4187,6 +4196,11 @@ const selectedEmbedModelId = ref('')
 const embeddingModelsForConfig = computed(() =>
   models.value.filter((m) => m.type === 'embedding' && m.is_active)
 )
+watch(embeddingModelsForConfig, (list) => {
+  if (selectedEmbedModelId.value && !list.some((m) => m.id === selectedEmbedModelId.value)) {
+    selectedEmbedModelId.value = ''
+  }
+})
 /** 多模态类型标识：各供应商登记方式不一（multimodal / vision / image2text），
  *  类型清单已收敛到 utils/modelSelect（模型下拉也在用），此处不再各留一份。 */
 const isMultimodalModel = (m: { type?: string }) => isMultimodalModelType(m.type)
@@ -5664,6 +5678,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  modelsFetchSeq += 1
   window.removeEventListener('keydown', handleGlobalKeydown)
   window.removeEventListener('click', handleImageFormatOutsideClick)
   stopDockerPrebuildTimer()
@@ -5763,7 +5778,7 @@ onUnmounted(() => {
     <div class="min-h-0 flex-1 overflow-hidden">
 
       <div v-if="activeTab === 'models'" class="h-full min-h-0">
-          <ModelRegistry />
+          <ModelRegistry @models-changed="fetchModelsForConfigs" />
       </div>
 
       <div v-else-if="activeTab === 'tools'" class="h-full min-h-0">
