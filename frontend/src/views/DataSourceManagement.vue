@@ -19,6 +19,7 @@ const canDeleteDataSource = computed(() => hasPermission('element:data_sources:d
 
 // 图标不在数据里，统一交给 DbTypeIcon（官方单色 SVG，避免 emoji 跨平台造型不一致）
 const dbTypes = [
+  { id: 'dameng', name: '达梦 DM', defaultPort: 5236 },
   { id: 'mysql', name: 'MySQL', defaultPort: 3306 },
   { id: 'doris', name: 'Doris', defaultPort: 9030 },
   { id: 'clickhouse', name: 'ClickHouse', defaultPort: 9000 },
@@ -64,9 +65,9 @@ const debugResult = ref<{ columns: { name: string; type: string }[]; rows: any[]
 const form = reactive({
   name: '',
   nameSuffix: '',
-  type: 'mysql',
+  type: 'dameng',
   host: '',
-  port: 3306,
+  port: 5236,
   user: '',
   password: '',
   database: '',
@@ -108,6 +109,7 @@ const setDbType = (type: string) => {
 }
 
 const dbTypeColor = (type: string) => {
+  if (type === 'dameng' || type === 'dm' || type === 'dm8') return 'bg-sky-100 text-sky-700 border-sky-200'
   if (type === 'mysql') return 'bg-primary/10 text-primary-dark border-primary/20'
   if (type === 'doris') return 'bg-amber-100 text-amber-700 border-amber-200'
   if (type === 'clickhouse') return 'bg-cyan-100 text-cyan-700 dark:text-cyan-300 border-cyan-200'
@@ -119,13 +121,16 @@ const dbTypeColor = (type: string) => {
 
 // db_type 历史值存在 mssql / postgres / pg 等别名，统一归一化后再取图标、底色与展示名。
 const normalizeDbType = (type: string) => {
-  const raw = String(type || '').toLowerCase()
+  const rawType = String(type || '').toLowerCase()
+  // 达梦库常见别名为 dm / dm8
+  const raw = rawType === 'dm' || rawType === 'dm8' ? 'dameng' : rawType
   return raw === 'mssql' ? 'sqlserver' : raw === 'postgres' || raw === 'pg' ? 'postgresql' : raw
 }
 const dbTypeMeta = (type: string) => dbTypes.find((db) => db.id === normalizeDbType(type)) || null
 const dbTypeLabel = (type: string) => dbTypeMeta(type)?.name || String(type || '').toUpperCase()
 // 图标底色只取浅色底，避免和徽章的边框/文字色混在一起。
 const DB_TYPE_TINTS: Record<string, string> = {
+  dameng: 'bg-sky-50',
   mysql: 'bg-primary/5',
   doris: 'bg-amber-50',
   clickhouse: 'bg-cyan-50',
@@ -184,9 +189,9 @@ const resetForm = () => {
   editingId.value = null
   form.name = ''
   form.nameSuffix = ''
-  form.type = 'mysql'
+  form.type = 'dameng'
   form.host = ''
-  form.port = 3306
+  form.port = 5236
   form.user = ''
   form.password = ''
   form.database = ''
@@ -354,7 +359,7 @@ const confirmDeleteConfig = async () => {
 
 const openSqlDebug = (item: DbConnectionConfig) => {
   debugTarget.value = item
-  debugSql.value = item.db_type === 'oracle' ? 'SELECT 1 FROM DUAL' : item.db_type === 'sqlserver' || item.db_type === 'mssql' ? 'SELECT 1' : 'SELECT 1'
+  debugSql.value = item.db_type === 'oracle' || ['dameng', 'dm', 'dm8'].includes(String(item.db_type || '').toLowerCase()) ? 'SELECT 1 FROM DUAL' : item.db_type === 'sqlserver' || item.db_type === 'mssql' ? 'SELECT 1' : 'SELECT 1'
   debugLimit.value = 100
   debugError.value = ''
   debugResult.value = null
@@ -742,8 +747,8 @@ onUnmounted(() => {
             </div>
           
             <!-- Modal 主体 -->
-            <div class="p-6 space-y-4 max-h-[70vh] overflow-y-auto custom-scrollbar">
-              <div class="-mx-1 overflow-x-auto pb-1 custom-scrollbar">
+            <div class="p-6 space-y-4 max-h-[70vh] overflow-y-auto ds-form-scroll">
+              <div class="-mx-1 overflow-x-auto pb-1 ds-form-scroll">
                 <div class="flex w-max gap-2 px-1">
                 <button
                   v-for="db in dbTypes"
@@ -812,6 +817,11 @@ onUnmounted(() => {
               <div v-if="form.type === 'clickhouse'" class="p-3 bg-primary/5 border border-primary/10 rounded-xl text-[11px] text-primary-dark leading-relaxed">
                 <p class="font-bold mb-1">ClickHouse 连接提示：</p>
                 <p>原生 TCP 常用端口为 9000；如果是 HTTP 端口 8123 请改为 9000。</p>
+              </div>
+
+              <div v-if="form.type === 'dameng'" class="p-3 bg-sky-50 border border-sky-100 rounded-xl text-[11px] text-sky-800 leading-relaxed">
+                <p class="font-bold mb-1">达梦 DM 连接提示：</p>
+                <p>默认端口为 5236；「数据库/库名」填写模式名（Schema），留空则使用登录用户的默认模式。</p>
               </div>
 
               <div v-if="connError" class="p-3 bg-red-50 border border-red-100 rounded-lg text-xs text-red-600 leading-relaxed font-mono">
@@ -1452,3 +1462,52 @@ onUnmounted(() => {
     </Teleport>
 
 </template>
+
+<style scoped>
+/* 「添加数据源」弹窗内的滚动条：全局 .custom-scrollbar 默认把滑块设为透明、
+   仅滚动时闪现 600ms，在表单里几乎看不到。这里改成始终可见、加宽并提高对比度，
+   轨道也给出浅色底，用户一眼能看出还有内容可以继续滚。 */
+.ds-form-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.6) rgba(148, 163, 184, 0.18);
+}
+
+.ds-form-scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.ds-form-scroll::-webkit-scrollbar-track {
+  background: rgba(148, 163, 184, 0.18);
+  border-radius: 999px;
+}
+
+.ds-form-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.6);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.ds-form-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(71, 85, 105, 0.85);
+  background-clip: content-box;
+}
+
+:global(html.dark) .ds-form-scroll,
+:global(html[data-theme='dark']) .ds-form-scroll {
+  scrollbar-color: rgba(203, 213, 225, 0.55) rgba(148, 163, 184, 0.16);
+}
+
+:global(html.dark) .ds-form-scroll::-webkit-scrollbar-thumb,
+:global(html[data-theme='dark']) .ds-form-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(203, 213, 225, 0.55);
+  background-clip: content-box;
+}
+
+:global(html.dark) .ds-form-scroll::-webkit-scrollbar-thumb:hover,
+:global(html[data-theme='dark']) .ds-form-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(226, 232, 240, 0.75);
+  background-clip: content-box;
+}
+</style>

@@ -132,6 +132,8 @@ class DataSourcePoolManager:
                 pool = await cls._create_mysql_pool(db_config)
             elif db_type == "oracle":
                 pool = await cls._create_oracle_pool(db_config)
+            elif db_type in ("dameng", "dm", "dm8"):
+                pool = await cls._create_dameng_pool(db_config)
             elif db_type in ("sqlserver", "mssql", "tsql"):
                 pool = await cls._create_sqlserver_pool(db_config)
             elif db_type in ("postgres", "postgresql", "pg"):
@@ -244,6 +246,22 @@ class DataSourcePoolManager:
         )
         await pool.open(wait=True)
         return pool
+
+    @classmethod
+    async def _create_dameng_pool(cls, db_config: Any) -> Any:
+        """创建达梦连接池（dmPython 为同步驱动，由 DamengConnectionPool 包装为异步）。"""
+        from app.services.data_adapter.dameng import DamengConnectionPool
+
+        return DamengConnectionPool(
+            {
+                "host": db_config.host,
+                "port": db_config.port,
+                "user": db_config.db_user,
+                "password": db_config.password,
+                "database": db_config.database_name,
+            },
+            max_size=20,
+        )
 
     @classmethod
     async def _create_oracle_pool(cls, db_config: Any) -> Any:

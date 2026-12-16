@@ -168,7 +168,7 @@ class DatasetDetailResponse(DatasetResponse):
 # --- DB Import Schemas ---
 
 class DBConnectionConfig(BaseModel):
-    type: str # 'mysql', 'doris', 'clickhouse', 'oracle', 'sqlserver', 'postgresql'
+    type: str # 'dameng', 'mysql', 'doris', 'clickhouse', 'oracle', 'sqlserver', 'postgresql'
     host: str
     port: int
     user: str

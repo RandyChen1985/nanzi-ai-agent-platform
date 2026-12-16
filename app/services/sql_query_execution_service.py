@@ -19,6 +19,8 @@ from app.services.auth_service import AuthService
 from app.services.metadata_service import MetadataService
 from app.services.permission_service import PermissionService
 
+from app.services.sql_dialect import dialect_from_data_source, to_sqlglot_dialect
+
 logger = logging.getLogger(__name__)
 
 # 方言内置虚拟表：不参与数据集归属与元数据注册校验（如 Oracle 的 dual）
@@ -135,30 +137,6 @@ def _user_dims_for_rewrite(agent_context: Optional[AgentContext], user_dimension
     if agent_context is not None and agent_context.user_dimensions:
         return dict(agent_context.user_dimensions)
     return dict(user_dimensions or {})
-
-
-def to_sqlglot_dialect(dialect: str) -> str:
-    """将平台/数据源方言名映射为 sqlglot 可识别的 read 方言。"""
-    dialect_lower = str(dialect or "clickhouse").strip().lower()
-    if dialect_lower in ("sqlserver", "mssql"):
-        return "tsql"
-    if dialect_lower in ("postgres", "postgresql", "pg"):
-        return "postgres"
-    return dialect_lower or "clickhouse"
-
-
-def dialect_from_data_source(data_source: Optional[str]) -> str:
-    dialect = "clickhouse"
-    ds_lower = data_source.lower() if data_source else ""
-    if "mysql" in ds_lower or "doris" in ds_lower:
-        dialect = "mysql"
-    elif "oracle" in ds_lower:
-        dialect = "oracle"
-    elif any(token in ds_lower for token in ("sqlserver", "mssql", "tsql")):
-        dialect = "tsql"
-    elif any(token in ds_lower for token in ("postgresql", "postgres", "pg")):
-        dialect = "postgres"
-    return dialect
 
 
 def build_unbounded_count_sql(sql: str, dialect: str) -> str:
