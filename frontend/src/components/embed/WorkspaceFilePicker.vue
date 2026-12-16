@@ -438,6 +438,8 @@ const runSearch = async (query: string) => {
   // finally 被跳过后 dirLoading 永久卡在 true 导致清空搜索词后死锁在「加载中…」。
   pickerLoadSeq += 1;
   dirLoading.value = false;
+  // 搜索结果返回前不展示上一次目录/搜索的旧条目（否则加载窗口内可误点钟旧文件）
+  items.value = [];
   loading.value = true;
   failed.value = false;
   try {
@@ -482,11 +484,23 @@ watch(keyword, (value) => {
     searchSeq += 1; // 让在途搜索失效，回到目录视图
     failed.value = false;
     truncated.value = false;
+    const crumb = lastCrumb();
     const waitingRootLoad =
       breadcrumbs.value.length === 0 && !spaceListMode.value && rootLoading.value && !dirCache.has("");
     if (dirLoading.value || waitingRootLoad) {
       loading.value = true;
       items.value = [];
+    } else if (!spaceListMode.value && breadcrumbs.value.length === 0 && !dirCache.has("")) {
+      // 根目录请求在搜索期间被作废/失败：重新加载根目录，避免回到空列表且没有重试入口
+      loading.value = true;
+      items.value = [];
+      void loadRoot();
+    } else if (!spaceListMode.value && crumb && !dirCache.has(crumb.path)) {
+      // 慢目录加载被 runSearch 作废后回包被丢弃（未进 dirCache）：重新加载该目录，
+      // 避免清空搜索词时把未加载成功的目录误显示成空目录
+      loading.value = true;
+      items.value = [];
+      void loadDir(crumb.path);
     } else {
       loading.value = false;
       items.value = currentDirItems();
@@ -494,6 +508,15 @@ watch(keyword, (value) => {
     activeIndex.value = 0;
     return;
   }
+  // 输入搜索词后在防抖/请求窗口内不展示旧目录条目；runSearch 开始时会再清一次
+  // 同时作废上一轮在途搜索/目录请求，避免 250ms 防抖窗口内旧回包把 items 填回来
+  searchSeq += 1;
+  pickerLoadSeq += 1;
+  dirLoading.value = false;
+  items.value = [];
+  failed.value = false;
+  loading.value = true;
+  activeIndex.value = 0;
   searchTimer = setTimeout(() => void runSearch(query), SEARCH_DEBOUNCE_MS);
 });
 

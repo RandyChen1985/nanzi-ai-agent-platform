@@ -3,6 +3,7 @@ import { ref, computed, watch, onMounted, onUnmounted, nextTick, markRaw, type C
 import axios from '@/utils/axios'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
+import { useBodyScrollLock } from '@/composables/useBodyScrollLock'
 import {
   resolveFileTypeVisual,
   type FileTypeCategory,
@@ -592,19 +593,12 @@ const syncMobile = () => {
   if (!wasMobile && isMobile.value && pinned.value) {
     pinned.value = false
   }
-  // 移动端打开抽屉锁住页面滚动后，若旋转屏幕或拉宽至桌面，必须立即解锁，避免宿主页面永久无法滚动
-  if (wasMobile && !isMobile.value) {
-    setMobileBodyScrollLock(false)
-  }
 }
 
-const setMobileBodyScrollLock = (locked: boolean) => {
-  // 仅加锁时要求处于移动端；解锁必须无条件执行，避免视口切到桌面后残留 overflow: hidden
-  if (locked && !isMobile.value) return
-  const value = locked ? 'hidden' : ''
-  document.documentElement.style.overflow = value
-  document.body.style.overflow = value
-}
+// 移动端抽屉打开时与其它弹层共用引用计数滚动锁（同时锁 html，防 iOS 页面穿透滚动）：
+// 视口拉宽/旋转到桌面、关闭抽屉或组件卸载都会自动释放，不会覆盖或清掉其他弹层的锁。
+const mobileScrollLocked = computed(() => Boolean(modelValue.value) && isMobile.value)
+useBodyScrollLock(mobileScrollLocked, { lockDocumentElement: true })
 
 let recursiveSearchSeq = 0
 
@@ -1581,6 +1575,8 @@ const TEAM_UPLOAD_CONCURRENCY = 3
  * 是最难受的一点，所以先补最小可用的取消（review H15-②）。
  */
 let teamUploadAbort: AbortController | null = null
+/** 抽屉实例已卸载：团队上传在卸载 abort 后不再刷新目录或弹跨页 toast。 */
+let drawerUnmounted = false
 const teamUploadCanceled = ref(false)
 
 const cancelTeamUpload = () => {
@@ -1709,11 +1705,11 @@ const onTeamUploadPicked = async (event: Event) => {
     teamUploadProgress.value = { done: 0, total: 0 }
     teamUploadAbort = null
     // 仅在确有文件落盘成功且当前仍停在上传目标目录时刷新，避免取消或切目录后多余重拉
-    if (succeeded > 0 && uploadTarget && activeTeamTarget.value === uploadTarget) {
+    if (!drawerUnmounted && succeeded > 0 && uploadTarget && activeTeamTarget.value === uploadTarget) {
       await loadTeamDir(uploadTarget)
     }
   }
-  if (!uploadTarget) return
+  if (drawerUnmounted || !uploadTarget) return
   // 取消时队列里尚未出队的 pending 也要算入已取消，避免误报「已上传 N 个文件」
   const canceledCount = Math.max(canceled, files.length - succeeded - failed)
   if (failed > 0) {
@@ -2087,7 +2083,7 @@ const backToSpaceList = () => {
 let teamDirRequestSeq = 0
 
 const loadTeamDir = async (target: string) => {
-  if (!target) return false
+  if (!target || drawerUnmounted) return false
   // 进目录 / 切空间 / 刷新一律清空关键词，与「我的空间」那套 `resetSearchState()` 同口径。
   // 留着上一处的关键词会让新目录直接显示「没有匹配的文件」——用户会以为目录是空的。
   teamKeyword.value = ''
@@ -2231,7 +2227,6 @@ const teamDisplayItems = computed(() => {
 watch(
   modelValue,
   (open) => {
-    setMobileBodyScrollLock(!!open)
     if (open) {
       baseDir.value = ''
       // 抽屉关闭期间列表可能已被外部改动，重开时旧勾选没有意义
@@ -2383,6 +2378,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  drawerUnmounted = true
+  // 让在途目录刷新的回包（含错误 toast）在卸载后作废
+  teamDirRequestSeq += 1
   cancelUploadAutoDismiss()
   clearHighlightTimer()
   if (longPressTimer.value) {
@@ -2406,7 +2404,6 @@ onUnmounted(() => {
   unbindGlobalKeydown()
   window.removeEventListener('resize', syncRecentFilesMenuPosition)
   window.removeEventListener('scroll', syncRecentFilesMenuPosition, true)
-  setMobileBodyScrollLock(false)
   resetSearchState()
 })
 

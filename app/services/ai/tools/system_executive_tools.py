@@ -1066,97 +1066,10 @@ def _is_shared_file_allowed_sync(
     resolved_path: str,
     user_info: dict[str, Any] | None,
 ) -> bool:
-    """同步判定全局共享目录（data/uploads、data/generated_files）是否属于当前用户或当前会话附件。"""
-    from app.utils.fs_access import get_data_base_dir, is_fs_admin
+    """委托公共实现（平台 read_file 与 AgentScope 原生 Read 共用同一份共享归属白名单）。"""
+    from app.utils.fs_access import is_shared_file_read_allowed
 
-    if is_fs_admin(user_info):
-        return True
-    if user_info is None:
-        return False
-
-    data_base = os.path.realpath(get_data_base_dir())
-    uploads_root = os.path.realpath(os.path.join(data_base, "uploads"))
-    generated_root = os.path.realpath(os.path.join(data_base, "generated_files"))
-
-    # 1. 当前会话已授权附件白名单 & 当前会话已发布共享产物白名单
-    raw_uid = user_info.get("user_id")
-    if raw_uid in (None, ""):
-        raw_uid = user_info.get("id")
-    uid_str = str(raw_uid or "").strip()
-
-    try:
-        from app.core.context import get_current_agent_context
-
-        ctx = get_current_agent_context()
-        if ctx is not None:
-            for item in list(getattr(ctx, "authorized_attachment_paths", None) or []) + list(
-                getattr(ctx, "current_turn_attachment_paths", None) or []
-            ):
-                candidate = str(item or "").strip()
-                if not candidate:
-                    continue
-                if os.path.realpath(candidate) == resolved_path:
-                    return True
-                for prefix in ("/app/data/uploads/", "/static/uploads/"):
-                    if not candidate.startswith(prefix):
-                        continue
-                    rel = candidate[len(prefix) :].replace("\\", "/").strip("/")
-                    parts = [part for part in rel.split("/") if part not in ("", ".")]
-                    if not parts or any(part == ".." for part in parts):
-                        continue
-                    mapped = os.path.realpath(os.path.join(uploads_root, *parts))
-                    if (
-                        mapped == uploads_root or mapped.startswith(uploads_root + os.sep)
-                    ) and mapped == resolved_path:
-                        return True
-                    if len(parts) == 1:
-                        flat = os.path.realpath(os.path.join(uploads_root, parts[0]))
-                        if flat == resolved_path:
-                            return True
-            # 当前会话已发布的共享产物 `data/generated_files/<artifact_id>/<file>`（禁止读 manifest.json）
-            if (
-                (resolved_path == generated_root or resolved_path.startswith(generated_root + os.sep))
-                and os.path.basename(resolved_path).casefold() != "manifest.json"
-            ):
-                for url in list(getattr(ctx, "published_download_urls", None) or []):
-                    m = re.search(
-                        r"/api/v1/chat/generated-files/([0-9a-f]{32})(?:[/?#]|$)",
-                        str(url or ""),
-                        re.IGNORECASE,
-                    )
-                    if not m:
-                        continue
-                    art_dir = os.path.realpath(os.path.join(generated_root, m.group(1)))
-                    if resolved_path.startswith(art_dir + os.sep):
-                        return True
-    except Exception:
-        pass
-
-    # 2. 本人头像目录 `data/uploads/avatars/<uid>/...`
-    if uid_str and (resolved_path == uploads_root or resolved_path.startswith(uploads_root + os.sep)):
-        own_avatar_dir = os.path.realpath(os.path.join(uploads_root, "avatars", uid_str))
-        if resolved_path == own_avatar_dir or resolved_path.startswith(own_avatar_dir + os.sep):
-            return True
-
-    # 3. 本人生成产物目录 data/generated_files/<user_key>
-    if resolved_path == generated_root or resolved_path.startswith(generated_root + os.sep):
-        if os.path.basename(resolved_path).casefold() == "manifest.json":
-            return False
-        try:
-            from app.services.ai.runtime.agentscope.workspace import (
-                extract_workspace_identity,
-                resolve_workspace_user_key,
-            )
-
-            uid_val, uname_val = extract_workspace_identity(user_info=user_info)
-            if uid_val is not None:
-                user_key = resolve_workspace_user_key(user_id=uid_val, user_name=uname_val)
-                own_gen_dir = os.path.realpath(os.path.join(generated_root, user_key))
-                if resolved_path == own_gen_dir or resolved_path.startswith(own_gen_dir + os.sep):
-                    return True
-        except Exception:
-            pass
-    return False
+    return is_shared_file_read_allowed(resolved_path, user_info)
 
 
 @tool

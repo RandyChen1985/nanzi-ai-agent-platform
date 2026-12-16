@@ -10738,6 +10738,60 @@ def _is_team_scan_target(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
     return False
 
 
+def _count_text_occurrences_in_file(
+    path: str, needle: str, *, stop_after: int | None = None
+) -> int:
+    """流式统计 ``needle`` 在文件中的非重叠出现次数（与 ``str.replace`` 同口径）。
+
+    按 1MB 分块读取并保留跨块前缀，避免把超大文件整份读进内存；命中 ``stop_after``
+    立即返回（调用方只关心是否已超出体积上限）。解码与换行归一化口径必须与
+    AgentScope 原生 Read/Edit 一致（``errors="replace"``、CRLF/CR 归一为 LF），
+    否则含非法 UTF-8 或 CRLF 的文件会算错替换次数。``OSError`` 由调用方兜底。
+    """
+    if not needle:
+        return 0
+    needle_len = len(needle)
+    count = 0
+    remainder = ""
+    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            data = remainder + chunk
+            pos = 0
+            while True:
+                found = data.find(needle, pos)
+                if found < 0:
+                    break
+                count += 1
+                if stop_after is not None and count >= stop_after:
+                    return count
+                pos = found + needle_len
+            # 只保留尚未消费、可能与下一块拼成完整匹配的后缀
+            remainder = data[pos:]
+            if len(remainder) > needle_len - 1:
+                remainder = remainder[-(needle_len - 1) :]
+    return count
+
+
+def _normalized_text_byte_size_in_file(path: str) -> int:
+    """按原生 Read/Edit 的口径统计文件文本的 UTF-8 字节数。
+
+    原生 Edit 会先 ``decode("utf-8", errors="replace")`` 并把 CRLF/CR 归一为 LF，
+    再写回归一化后的内容。直接用 ``os.path.getsize`` 既会把 CRLF 多出的字节算进去，
+    又会在非法字节被替换成 U+FFFD 时少算，导致接近上限的文件误拒或漏报。
+    """
+    total = 0
+    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk.encode("utf-8"))
+    return total
+
+
 def _assert_workspace_file_access(
     tool_name: str,
     tool_input: Mapping[str, Any],
@@ -10780,6 +10834,30 @@ def _assert_workspace_file_access(
         raise PermissionError(
             "文件访问被拒绝：团队空间的历史副本目录（.versions）不通过文件工具读取。"
         )
+
+    # 团队空间点文件 / 回收站 / 历史副本对文件工具一律不可见：`is_runtime_path_allowed`
+    # 只按目录授权判定，会放行成员对 `team/<slug>/.env` 与所有者/管理员对
+    # `team/<slug>/.trash` 的原生 Read；平台 `read_file` 与 Grep/Glob 回退已经隐藏这些
+    # 路径，这里补齐 AgentScope 主运行时绑定的原生 Read，避免两套工具口径分裂。
+    if tool_name not in {"Write", "Edit"}:
+        from app.utils.fs_access import get_team_root, is_team_fs_path, normalize_fs_path
+
+        target_text = str(target_path)
+        # 先按平台口径归一化（含 `/app/data/...` 逻辑别名 → 真实 data 根）：非标准部署下
+        # 直接用 realpath 会保留字面 /app/data 前缀，relpath 产生 `..` 段被误判成隐藏路径。
+        normalized_target = normalize_fs_path(target_text) or os.path.realpath(target_text)
+        if is_team_fs_path(normalized_target):
+            team_root_real = os.path.realpath(get_team_root())
+            rel_team = os.path.relpath(normalized_target, team_root_real).replace("\\", "/")
+            rel_parts = [p for p in rel_team.split("/") if p not in ("", ".")]
+            if (
+                (rel_parts and rel_parts[0].startswith("."))
+                or any(part.startswith(".") for part in rel_parts[1:])
+                or any(part.casefold() == ".trash" for part in rel_parts)
+            ):
+                raise PermissionError(
+                    "文件访问被拒绝：团队空间的隐藏文件、回收站或历史副本不通过文件工具读取。"
+                )
 
     if tool_name in {"Write", "Edit"}:
         target_str = str(target_path)
@@ -10830,11 +10908,41 @@ def _assert_workspace_file_access(
                     new_str = mapped.get("new_string")
                     old_str = mapped.get("old_string")
                     if isinstance(new_str, str):
-                        existing_size = os.path.getsize(target_str) if os.path.isfile(target_str) else 0
-                        delta = len(new_str.encode("utf-8")) - (
+                        # 与原生 Edit 同口径：写回的是按 errors="replace" 解码、
+                        # 并把 CRLF/CR 归一为 LF 后的文本，不能拿原始字节数当基线。
+                        existing_size = (
+                            _normalized_text_byte_size_in_file(target_str)
+                            if os.path.isfile(target_str)
+                            else 0
+                        )
+                        old_bytes = (
                             len(old_str.encode("utf-8")) if isinstance(old_str, str) else 0
                         )
-                        if max(existing_size, existing_size + delta) > max_bytes:
+                        delta = len(new_str.encode("utf-8")) - old_bytes
+                        projected = existing_size + delta
+                        # `replace_all=true` 会替换 old_string 的**每一次**出现，只按单次替换
+                        # 估算会低估增长量（可反复突破单文件体积上限）。流式统计并提前退出，
+                        # 避免把超大文件整份读进内存 / 阻塞事件循环。
+                        if (
+                            delta > 0
+                            and mapped.get("replace_all")
+                            and isinstance(old_str, str)
+                            and old_str
+                            and os.path.isfile(target_str)
+                        ):
+                            try:
+                                max_allowed = (max_bytes - existing_size) // delta
+                                occurrences = _count_text_occurrences_in_file(
+                                    target_str, old_str, stop_after=max_allowed + 1
+                                )
+                                if occurrences == 0:
+                                    # old_string 不存在时原生 Edit 自己会报「未找到」且不改文件
+                                    projected = existing_size
+                                else:
+                                    projected = existing_size + delta * occurrences
+                            except OSError:
+                                pass
+                        if max(existing_size, projected) > max_bytes:
                             raise PermissionError("文件访问被拒绝：编辑后文件体积超出单文件上限。")
                 if not os.path.exists(target_str):
                     parent_dir = os.path.dirname(target_str)
@@ -10866,6 +10974,15 @@ def _assert_workspace_file_access(
         operation = "读取"
     else:
         allowed = is_runtime_path_allowed(str(target_path), user_info)
+        if not allowed and tool_name == "Read":
+            # 与平台 read_file 同口径：本人头像 / 当前会话附件与已发布共享产物走共享归属白名单，
+            # 否则主运行时原生 Read 读不到这些本次已明确放行的文件。
+            from app.utils.fs_access import is_fs_admin, is_shared_file_read_allowed
+
+            if not is_fs_admin(user_info):
+                allowed = is_shared_file_read_allowed(
+                    os.path.realpath(str(target_path)), user_info
+                )
         operation = "读取"
     if not allowed:
         raise PermissionError(

@@ -47,7 +47,7 @@ from app.services.fs_share_policy import (
     dept_path_covers,
     effective_permission,
     normalize_rel_path,
-    rel_path_covers,
+    rel_path_covers_exact,
 )
 from app.api.v1.endpoints.fs import hydrate_fs_acl
 from app.utils.fs_access import get_team_root, is_fs_admin
@@ -1675,7 +1675,7 @@ async def effective_grants(
             select(FsShareGrant).where(FsShareGrant.space_id == space_id)
         )
     ).scalars().all()
-    covering = [row for row in rows if rel_path_covers(row.rel_path, target)]
+    covering = [row for row in rows if rel_path_covers_exact(row.rel_path, target)]
     names = await _resolve_target_names(db, covering)
     chain = [
         EffectiveEntry(

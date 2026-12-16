@@ -94,6 +94,8 @@ const filename = ref('')
 const currentDirWritable = ref(true)
 /** 递增请求序号：切目录 / 切目标根 / 关闭重开时丢弃过期响应，避免错位覆盖。 */
 let loadSeq = 0
+/** 最近一次加载失败的目标：点「重试」重试的是失败的那个目录，而不是上一个已加载的 currentPath。 */
+const lastFailedTarget = ref<{ path: string; root?: string } | null>(null)
 
 const normalizePath = (path: string) => String(path || '').replace(/\\/g, '/').replace(/\/+$/, '')
 
@@ -148,6 +150,7 @@ const loadDirectory = async (path: string, expectedRoot?: string) => {
     }
     userWorkspaceRoot.value = root
     currentPath.value = resolvedPath
+    lastFailedTarget.value = null
     currentDirWritable.value = typeof data.writable === 'boolean' ? data.writable : true
     parentPath.value = resolvedPath === root ? null : normalizePath(data.parent_path || root)
     directories.value = (data.items || []).filter(
@@ -156,6 +159,10 @@ const loadDirectory = async (path: string, expectedRoot?: string) => {
     )
   } catch (error: any) {
     if (seq !== loadSeq) return
+    lastFailedTarget.value = {
+      path: normalizePath(path),
+      root: normalizePath(expectedRoot || props.restrictRootPath || '') || undefined,
+    }
     errorMessage.value = error?.response?.data?.detail || error?.message || '读取目录失败'
     directories.value = []
     currentDirWritable.value = false
@@ -175,6 +182,7 @@ const loadRoot = async (options?: { ignoreDefaultPath?: boolean; preserveFilenam
   loading.value = true
   errorMessage.value = ''
   nameErrorMessage.value = ''
+  lastFailedTarget.value = null
   currentPath.value = ''
   parentPath.value = null
   directories.value = []
@@ -232,6 +240,11 @@ const loadRoot = async (options?: { ignoreDefaultPath?: boolean; preserveFilenam
 }
 
 const retryLoadDirectory = () => {
+  const failed = lastFailedTarget.value
+  if (failed?.path) {
+    void loadDirectory(failed.path, failed.root || userWorkspaceRoot.value || undefined)
+    return
+  }
   if (currentPath.value) {
     void loadDirectory(currentPath.value, userWorkspaceRoot.value || undefined)
     return
@@ -333,6 +346,7 @@ const resetState = () => {
   loading.value = false
   errorMessage.value = ''
   nameErrorMessage.value = ''
+  lastFailedTarget.value = null
   currentPath.value = ''
   parentPath.value = null
   directories.value = []

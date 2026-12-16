@@ -6001,6 +6001,47 @@ const moveDefaultDir = () => {
 }
 
 /**
+ * 团队条目判定：`my_permission` 只有团队条目才下发（后端按 `team_path_permission` 给值时），
+ * 管理员浏览未授权团队空间时 `team_space_id` 与 `ref` 一样为空，但 `my_permission` 仍为
+ * `write`，因此不能只靠 `team_space_id` 识别团队条目。
+ */
+const isTeamSpaceEntry = (item: FsItem) =>
+  Boolean(item.team_space_id) || item.my_permission != null
+
+/** 从团队条目的绝对路径反推空间根（`<dataBase>/team/<slug>`），用于管理员未授权 / 停用空间兜底。 */
+const teamRootPathFromItem = (item: FsItem): string => {
+  const normItemPath = normalizeWorkspacePath(item.path)
+  const dataBase = normalizeWorkspacePath(inferDataBaseDir(userWorkspaceRoot.value))
+  if (dataBase) {
+    const teamBase = `${dataBase}/team/`
+    if (normItemPath.startsWith(teamBase)) {
+      const slug = normItemPath.slice(teamBase.length).split("/")[0]
+      if (slug) return `${teamBase}${slug}`
+    }
+  }
+  // dataBase 尚不可得时优先按已知空间 slug 精确匹配，避免 data 根里也含 `/team/` 时截错前缀
+  for (const space of teamSpaces.value) {
+    const slug = String(space.slug || "")
+    if (!slug) continue
+    const marker = `/team/${slug}`
+    const idx = normItemPath.indexOf(marker)
+    if (
+      idx >= 0 &&
+      (normItemPath.length === idx + marker.length || normItemPath.charAt(idx + marker.length) === "/")
+    ) {
+      return normItemPath.slice(0, idx + marker.length)
+    }
+  }
+  const teamMarker = "/team/"
+  const idx = normItemPath.indexOf(teamMarker)
+  if (idx >= 0) {
+    const slug = normItemPath.slice(idx + teamMarker.length).split("/")[0]
+    if (slug) return `${normItemPath.slice(0, idx + teamMarker.length)}${slug}`
+  }
+  return ""
+}
+
+/**
  * 团队条目的「移动到…」可移动范围：**只能是它所在的空间**。
  *
  * 规格 §7 写明「空间内移动走 `write`；跨空间 / 移出空间一律 403」，后端
@@ -6011,29 +6052,35 @@ const moveDefaultDir = () => {
  * 返回 `null` 表示不是团队条目，维持老行为。
  */
 const teamMoveRestrictRoot = (items: FsItem[]): string | null => {
-  const firstTeamItem = items.find((item) => Boolean(item.team_space_id))
+  const firstTeamItem = items.find((item) => isTeamSpaceEntry(item))
   if (!firstTeamItem) return null
   const firstTeamSpaceId = firstTeamItem.team_space_id
   // 管理员从 data 根全局搜索命中团队文件时 activeTeamSpace 为空，必须按 item.team_space_id 反查空间根
+  // （管理员浏览未授权空间时后端不下发 team_space_id，再按路径反推空间根）。
   const space =
-    teamSpaces.value.find((candidate) => candidate.id === firstTeamSpaceId) ??
-    activeTeamSpace.value
+    (firstTeamSpaceId
+      ? teamSpaces.value.find((candidate) => candidate.id === firstTeamSpaceId)
+      : undefined) ??
+    teamSpaces.value.find((candidate) => {
+      const candidateRoot = normalizeWorkspacePath(teamRootFor(candidate))
+      return Boolean(candidateRoot) && isWithinDirectory(firstTeamItem.path, candidateRoot)
+    }) ??
+    (activeTeamSpace.value &&
+    isWithinDirectory(firstTeamItem.path, teamRootFor(activeTeamSpace.value))
+      ? activeTeamSpace.value
+      : null)
   const root = normalizeWorkspacePath(teamRootFor(space))
   if (root) return root
   // 若空间未列在 teamSpaces 中（如停用空间），从条目路径截取 `<...>/team/<slug>` 兜底，绝不静默放开到个人目录
-  const normItemPath = normalizeWorkspacePath(firstTeamItem.path)
-  const teamMarker = "/team/"
-  const idx = normItemPath.indexOf(teamMarker)
-  if (idx >= 0) {
-    const rest = normItemPath.slice(idx + teamMarker.length)
-    const slug = rest.split("/")[0]
-    if (slug) return `${normItemPath.slice(0, idx + teamMarker.length)}${slug}`
-  }
-  return null
+  return teamRootPathFromItem(firstTeamItem) || null
 }
 
 const askMove = (item: FsItem) => {
   const restrictRootPath = teamMoveRestrictRoot([item])
+  if (isTeamSpaceEntry(item) && !restrictRootPath) {
+    showToast("无法确定该团队条目所在的空间，请从团队空间目录内重试", "warning")
+    return
+  }
   const defaultPath = restrictRootPath || moveDefaultDir()
   dirActionDialog.value = {
     mode: "move",
@@ -6057,10 +6104,18 @@ const askBatchMove = () => {
     return
   }
   // 全局搜索态下可能同时勾选多个不同团队空间或团队+个人混合条目：后端禁止跨空间移动，提前拦截提示
-  const teamIds = new Set(movable.map((entry) => entry.team_space_id || ""))
-  if (teamIds.size > 1) {
+  const teamEntries = movable.filter((entry) => isTeamSpaceEntry(entry))
+  const hasMixedEntries = teamEntries.length > 0 && teamEntries.length !== movable.length
+  if (hasMixedEntries) {
     showToast("不能跨团队空间或与个人目录混合批量移动，请分批选择", "warning")
     return
+  }
+  if (teamEntries.length > 0) {
+    const roots = new Set(teamEntries.map((entry) => teamMoveRestrictRoot([entry]) || ""))
+    if (roots.size > 1 || roots.has("")) {
+      showToast("选中的团队条目不属于同一个团队空间，请分批选择", "warning")
+      return
+    }
   }
   // 勾选是按目录来的：一个目录要么全是团队条目、要么全是个人条目，不会混。
   // 团队条目同样把目标收窄到当前空间（见 `teamMoveRestrictRoot`）。
@@ -6456,8 +6511,10 @@ const askPurge = (item: FsItem) => {
 }
 
 const askEmptyTrash = (targetItem?: FsItem | Event) => {
+  // 必须判断 path 是字符串：旧版 Chromium/WebView 的 Event 带非标准 `path: EventTarget[]`，
+  // 只看 `"path" in targetItem` 会把点击事件误当成 FsItem（明文清错回收站）。
   const explicitItem =
-    targetItem && typeof targetItem === "object" && "path" in targetItem
+    targetItem && typeof targetItem === "object" && typeof (targetItem as FsItem).path === "string"
       ? (targetItem as FsItem)
       : null
   confirmAction.value = {

@@ -375,6 +375,277 @@ def test_case_insensitive_policy_trash_and_relative_versions_path(tmp_path, monk
     assert fs_versions.is_versions_path("team/alpha/.versions/doc.md.20260101-000000") is True
 
 
+def test_case_variant_grants_do_not_expand_on_distinct_dirs():
+    """P1：大小写不敏感匹配只能收窄，不能把 docs 的授权扩给同名异大小写的 DOCS 目录。"""
+    from app.services.ai.runtime.agentscope.team_mounts import build_team_mount_entries
+    from app.utils.fs_access import _granted_prefix_ancestor
+
+    # Linux 上 docs / DOCS 是两个真实目录：只授权 docs 不得覆盖 DOCS
+    assert effective_permission({"docs": "write"}, "DOCS/secret.txt") is None
+    assert effective_permission({"docs": "read"}, "DOCS/secret.txt") is None
+    # 大小写不敏感文件系统上的「改写大小写绕过深层只读收窄」仍取更严格的 read
+    assert effective_permission({"": "write", "archive": "read"}, "ARCHIVE/secret.md") == "read"
+    # fail-closed 取舍：大小写不同的只读前缀也会收窄同名异大小写目录（宁可少给写权限）
+    assert effective_permission({"": "write", "Docs": "read"}, "docs/x") == "read"
+    # 祖先目录枚举也不能靠大小写串到另一个目录
+    assert _granted_prefix_ancestor({"docs/sub": "read"}, "DOCS") is False
+    assert _granted_prefix_ancestor({"docs/sub": "read"}, "docs") is True
+
+    # 沙箱挂载前缀合并必须大小写敏感：`Docs` 与 `docs` 共存时不能互判覆盖而整空间丢挂载
+    entries = build_team_mount_entries(
+        {
+            "spaces": {
+                "sp-1": {
+                    "slug": "alpha",
+                    "owner": False,
+                    "prefixes": {"Docs": "read", "docs": "write"},
+                }
+            }
+        }
+    )
+    assert {(entry.space_id, entry.rel_prefix) for entry in entries} == {
+        ("sp-1", "Docs"),
+        ("sp-1", "docs"),
+    }
+
+
+def _team_acl_user(owner: bool = True) -> dict:
+    return {
+        "user_id": 1,
+        "user_name": "alice",
+        "role": "user",
+        "fs_acl": {
+            "spaces": {
+                "sp-1": {
+                    "slug": "alpha",
+                    "name": "Alpha",
+                    "owner": owner,
+                    "prefixes": {"": "write"} if owner else {"": "read"},
+                }
+            }
+        },
+    }
+
+
+def _patch_fs_roots(monkeypatch, tmp_path):
+    data_base = tmp_path / "data"
+    private_root = data_base / "agent_workspaces" / "alice__1"
+    team_root = data_base / "team"
+    (data_base / "uploads" / "avatars" / "1").mkdir(parents=True, exist_ok=True)
+    (data_base / "generated_files").mkdir(parents=True, exist_ok=True)
+    private_root.mkdir(parents=True, exist_ok=True)
+    team_root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(fs_access, "get_data_base_dir", lambda: str(data_base))
+    monkeypatch.setattr(fs_access, "get_team_root", lambda base=None: str(team_root))
+    monkeypatch.setattr(
+        fs_access,
+        "get_user_private_workspace_root",
+        lambda ui=None, base=None: str(private_root),
+    )
+    return data_base, private_root, team_root
+
+
+def test_native_read_blocks_team_hidden_and_allows_shared_whitelist(tmp_path, monkeypatch):
+    """P1：AgentScope 主导的原生 Read 必须与平台 read_file 同口径（团队隐藏/回收站 + 共享白名单）。"""
+    from app.services.ai.runtime.agentscope.workspace import _assert_workspace_file_access
+
+    data_base, private_root, team_root = _patch_fs_roots(monkeypatch, tmp_path)
+    team_space = team_root / "alpha"
+    (team_space / ".trash").mkdir(parents=True)
+    (team_space / ".env").write_text("DB_PASS=1", encoding="utf-8")
+    (team_space / ".trash" / "old.md").write_text("deleted", encoding="utf-8")
+    normal = team_space / "normal.md"
+    normal.write_text("ok", encoding="utf-8")
+    own_avatar = data_base / "uploads" / "avatars" / "1" / "me.png"
+    own_avatar.write_bytes(b"png")
+    other_upload = data_base / "uploads" / "other_secret.txt"
+    other_upload.write_text("secret", encoding="utf-8")
+    monkeypatch.setattr("app.core.context.get_current_agent_context", lambda: None)
+
+    user_info = _team_acl_user(owner=True)
+    ws = str(private_root)
+
+    for blocked in (team_space / ".env", team_space / ".trash" / "old.md"):
+        with pytest.raises(PermissionError):
+            _assert_workspace_file_access(
+                "Read",
+                {"file_path": str(blocked)},
+                user_info=user_info,
+                workspace_root=ws,
+            )
+    # Glob/Grep 同样拦截指向团队隐藏目录/点文件的入口
+    with pytest.raises(PermissionError):
+        _assert_workspace_file_access(
+            "Glob",
+            {"path": str(team_space / ".trash"), "pattern": "*"},
+            user_info=user_info,
+            workspace_root=ws,
+        )
+    with pytest.raises(PermissionError):
+        _assert_workspace_file_access(
+            "Grep",
+            {"path": str(team_space / ".env"), "pattern": "x"},
+            user_info=user_info,
+            workspace_root=ws,
+        )
+    # 普通团队文件仍可读
+    mapped = _assert_workspace_file_access(
+        "Read",
+        {"file_path": str(normal)},
+        user_info=user_info,
+        workspace_root=ws,
+    )
+    assert mapped["file_path"] == os.path.realpath(str(normal))
+    # `/app/data` 逻辑别名（非 /app/data 数据根部署）下普通团队文件放行、隐藏文件拦截
+    _assert_workspace_file_access(
+        "Read",
+        {"file_path": "/app/data/team/alpha/normal.md"},
+        user_info=user_info,
+        workspace_root=ws,
+    )
+    with pytest.raises(PermissionError):
+        _assert_workspace_file_access(
+            "Read",
+            {"file_path": "/app/data/team/alpha/.env"},
+            user_info=user_info,
+            workspace_root=ws,
+        )
+    # 本人头像走共享白名单放行；他人 uploads 仍拒
+    _assert_workspace_file_access(
+        "Read",
+        {"file_path": str(own_avatar)},
+        user_info=user_info,
+        workspace_root=ws,
+    )
+    with pytest.raises(PermissionError):
+        _assert_workspace_file_access(
+            "Read",
+            {"file_path": str(other_upload)},
+            user_info=user_info,
+            workspace_root=ws,
+        )
+
+    # 管理员：任意宿主路径不得借共享白名单兜底放行；共享目录内文件仍放行
+    admin_info = {"user_id": 2, "user_name": "root", "role": "admin"}
+    outside = tmp_path / "outside_secret.txt"
+    outside.write_text("secret", encoding="utf-8")
+    with pytest.raises(PermissionError):
+        _assert_workspace_file_access(
+            "Read",
+            {"file_path": str(outside)},
+            user_info=admin_info,
+            workspace_root=ws,
+        )
+    _assert_workspace_file_access(
+        "Read",
+        {"file_path": str(own_avatar)},
+        user_info=admin_info,
+        workspace_root=ws,
+    )
+
+
+def test_native_edit_replace_all_volume_guard(tmp_path, monkeypatch):
+    """P2：原生 Edit 的 replace_all 必须按实际出现次数估算增长，不能只算一次替换。"""
+    from app.core import upload_limits
+    from app.services.ai.runtime.agentscope.workspace import _assert_workspace_file_access
+
+    data_base, private_root, team_root = _patch_fs_roots(monkeypatch, tmp_path)
+    target = team_root / "alpha" / "many.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("a" * 1000, encoding="utf-8")
+    monkeypatch.setattr(upload_limits, "workspace_upload_max_bytes", lambda: 5000)
+
+    user_info = _team_acl_user(owner=True)
+    ws = str(private_root)
+    with pytest.raises(PermissionError, match="体积"):
+        _assert_workspace_file_access(
+            "Edit",
+            {
+                "file_path": str(target),
+                "old_string": "a",
+                "new_string": "a" * 6,
+                "replace_all": True,
+            },
+            user_info=user_info,
+            workspace_root=ws,
+        )
+    # replace_all=true 但在上限内必须放行（不能只测拒绝路径）
+    mapped_all = _assert_workspace_file_access(
+        "Edit",
+        {
+            "file_path": str(target),
+            "old_string": "a",
+            "new_string": "aa",
+            "replace_all": True,
+        },
+        user_info=user_info,
+        workspace_root=ws,
+    )
+    assert mapped_all["file_path"] == os.path.realpath(str(target))
+    # 单次替换（replace_all=False）没有超出上限，不应误拒
+    mapped = _assert_workspace_file_access(
+        "Edit",
+        {
+            "file_path": str(target),
+            "old_string": "a",
+            "new_string": "a" * 6,
+            "replace_all": False,
+        },
+        user_info=user_info,
+        workspace_root=ws,
+    )
+    assert mapped["file_path"] == os.path.realpath(str(target))
+
+
+def test_native_edit_volume_guard_matches_edit_decoding_and_newlines(tmp_path, monkeypatch):
+    """体积守卫必须与原生 Edit 的解码/换行口径一致（非法 UTF-8、CRLF）。
+
+    原生 Edit 用 errors="replace" 解码并把 CRLF/CR 归一成 LF 后写回：
+    - errors="ignore" 会漏算被替换成 U+FFFD 的非法字节，replace_all 可能超限；
+    - 直接按原始字节数估算 CRLF 文件会把换行多出的字节算进去，造成误拒。
+    """
+    from app.core import upload_limits
+    from app.services.ai.runtime.agentscope.workspace import _assert_workspace_file_access
+
+    data_base, private_root, team_root = _patch_fs_roots(monkeypatch, tmp_path)
+    user_info = _team_acl_user(owner=True)
+    ws = str(private_root)
+    monkeypatch.setattr(upload_limits, "workspace_upload_max_bytes", lambda: 10)
+
+    # 非法 UTF-8：原生 Edit 会看到 U+FFFD，replace_all 后 20 字节，必须拒绝
+    bad = team_root / "alpha" / "bad.md"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_bytes(b"a\xffa")
+    with pytest.raises(PermissionError, match="体积"):
+        _assert_workspace_file_access(
+            "Edit",
+            {
+                "file_path": str(bad),
+                "old_string": "\ufffd",
+                "new_string": "\ufffd" * 6,
+                "replace_all": True,
+            },
+            user_info=user_info,
+            workspace_root=ws,
+        )
+
+    # CRLF：原生 Edit 先归一为 LF，replace_all 后仍只有 9 字节，不应误拒
+    crlf = team_root / "alpha" / "crlf.md"
+    crlf.write_bytes(b"a\r\na\r\na\r\n")
+    mapped = _assert_workspace_file_access(
+        "Edit",
+        {
+            "file_path": str(crlf),
+            "old_string": "a",
+            "new_string": "aa",
+            "replace_all": True,
+        },
+        user_info=user_info,
+        workspace_root=ws,
+    )
+    assert mapped["file_path"] == os.path.realpath(str(crlf))
+
+
 def test_evict_team_mount_plan_cache_clears_target_user_only():
     """P1：撤权失效时按 user_id 精确清理进程内沙箱挂载计划缓存。"""
     tm.reset_team_mount_plan_cache()
@@ -400,9 +671,28 @@ def test_workspace_transfer_blocks_dot_slash_and_host_abs_container_mounts(tmp_p
         "app.services.ai.tools.workspace_transfer_tools._user_workspace_root",
         lambda ui: str(ws_root),
     )
+    monkeypatch.setattr(fs_access, "get_data_base_dir", lambda base=None: str(tmp_path))
 
     with pytest.raises(ValueError, match="容器挂载点"):
         resolve_workspace_source("/workspace/./public", {"user_id": 1})
 
     with pytest.raises(ValueError, match="容器挂载点"):
         resolve_workspace_source(str(ws_root / "public"), {"user_id": 1})
+
+    # 非 /app/data 数据根部署下，/app/data/... 逻辑别名同样必须被映射后拦截
+    with pytest.raises(ValueError, match="容器挂载点"):
+        resolve_workspace_source("/app/data/agent_workspaces/alice__1/public", {"user_id": 1})
+
+    # 中间目录（agent_workspaces）为软链时，别名映射后也要能拦截空壳挂载点
+    real_parent = tmp_path / "real_ws_parent"
+    (real_parent / "alice__1" / "public").mkdir(parents=True)
+    link_data = tmp_path / "symlink_data"
+    link_data.mkdir()
+    os.symlink(real_parent, link_data / "agent_workspaces")
+    monkeypatch.setattr(fs_access, "get_data_base_dir", lambda base=None: str(link_data))
+    monkeypatch.setattr(
+        "app.services.ai.tools.workspace_transfer_tools._user_workspace_root",
+        lambda ui: str((real_parent / "alice__1").resolve()),
+    )
+    with pytest.raises(ValueError, match="容器挂载点"):
+        resolve_workspace_source("/app/data/agent_workspaces/alice__1/public", {"user_id": 1})

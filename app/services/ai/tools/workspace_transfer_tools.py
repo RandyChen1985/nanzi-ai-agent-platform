@@ -218,11 +218,29 @@ def resolve_workspace_source(
     expanded = os.path.expanduser(normalized)
     if os.path.isabs(expanded):
         resolved_abs = os.path.normpath(expanded)
+        # 兼容 `/app/data/...` 等逻辑别名：统一映射到真实 data 根后再做私有根与容器挂载点
+        # 判定，否则非标准部署（data 根不是字面 /app/data，或 /app/data 是软链）下
+        # `/app/data/agent_workspaces/<key>/public` 会绕过空壳挂载点拦截。
+        # 注意不能用 `normalize_under_base`：它带「幻觉前缀重映射」，会把任意包含
+        # `agent_workspaces/` 的宿主路径改写到别的 data 根（误伤真实临时目录/自定义根）。
+        from app.utils.fs_access import get_data_base_dir
+
+        if resolved_abs == "/app/data" or resolved_abs.startswith("/app/data/"):
+            data_base = os.path.normpath(get_data_base_dir())
+            suffix = resolved_abs[len("/app/data") :].lstrip("/")
+            resolved_abs = (
+                os.path.normpath(os.path.join(data_base, *suffix.split("/")))
+                if suffix
+                else data_base
+            )
         workspace_root = _user_workspace_root(user_info)
         if workspace_root:
-            ws_norm = os.path.normpath(workspace_root)
-            if resolved_abs.startswith(ws_norm + os.sep):
-                rel_host = os.path.relpath(resolved_abs, ws_norm).replace(os.sep, "/")
+            # 两侧都取 realpath 再比：`agent_workspaces` 等中间目录为软链时，别名映射后的
+            # 字面路径与 canonical 私有根前缀不一致，会绕过下面的空壳挂载点拦截。
+            ws_norm = os.path.normpath(os.path.realpath(workspace_root))
+            abs_norm = os.path.normpath(os.path.realpath(resolved_abs))
+            if abs_norm.startswith(ws_norm + os.sep):
+                rel_host = os.path.relpath(abs_norm, ws_norm).replace(os.sep, "/")
                 remapped = _remap_container_child(rel_host, workspace_root)
                 if remapped:
                     return remapped
