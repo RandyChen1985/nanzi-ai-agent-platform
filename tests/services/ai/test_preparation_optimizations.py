@@ -164,7 +164,7 @@ async def test_agent_runtime_config_batch_loads(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_agent_runtime_tool_result_limit_defaults_to_64k(monkeypatch):
-    """未配置该项时，工具结果上限必须是 64Ki token（与平台侧 64Ki 字符对齐）。"""
+    """未配置该项时，AgentScope 的工具结果卸载阈值保持 64Ki token（平台侧不再按 64Ki 字符预截断）。"""
     from app.services.ai.runtime.agentscope import agent_runtime as module
 
     get_many_mock = AsyncMock(return_value={})
@@ -308,4 +308,3 @@ def test_workspace_sandbox_log_warning_is_continuation_not_failure():
     # 「异常」是 error 分支的措辞，warning 绝不能沿用
     assert "异常" not in log_warning["details"]
     assert "就绪" not in log_warning["details"]
-

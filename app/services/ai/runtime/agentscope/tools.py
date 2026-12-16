@@ -24,7 +24,14 @@ from app.services.ai.runtime.agentscope.tool_timeout import (
     reset_active_tool_timeout_seconds,
     set_active_tool_timeout_seconds,
 )
-from app.services.ai.runtime.agentscope.stream_reconcile import truncate_for_context
+from app.services.ai.runtime.agentscope.stream_reconcile import (
+    DEFAULT_TOOL_OUTPUT_MAX_LEN,
+    truncate_for_context,
+)
+from app.services.ai.runtime.agentscope.tool_result_limits import (
+    HARD_MAX_MIN,
+    load_tool_result_hard_max_chars,
+)
 from app.services.ai.runtime.agentscope.tool_result import (
     IMAGE_USAGE_METADATA_KEY,
     attach_tool_call_id_metadata,
@@ -88,8 +95,14 @@ def _raise_tool_loop_fuse(reason: str) -> None:
     raise DeveloperOrientedException(message)
 
 
-def _format_runtime_tool_result(result: Any) -> str:
-    """将工具结果转换为模型可读文本，并限制进入上下文的长度。"""
+async def _format_runtime_tool_result(
+    result: Any, *, tool_name: str = "", max_len: int | None = None
+) -> str:
+    """将工具结果转换为模型可读文本；平台只在可配的绝对上限处按字符截断。
+
+    正常超长交给 AgentScope 的 tool_result_limit 按 token 卸载到工作区文件。
+    ``max_len`` 只给不跟随全局硬上限的既有路径用（如原生工具错误片）。
+    """
     if isinstance(result, str):
         text = result
     else:
@@ -97,7 +110,20 @@ def _format_runtime_tool_result(result: Any) -> str:
             text = json.dumps(result, ensure_ascii=False, default=str)
         except (TypeError, ValueError):
             text = str(result)
-    return truncate_for_context(text)
+    if max_len is None and len(text) <= HARD_MAX_MIN:
+        # 任何合法的硬上限都不会低于 HARD_MAX_MIN（200）：短结果不可能截断，
+        # 直接短路避免每次短工具返回都触发 ConfigService / Redis / DB 读取。
+        return text
+    limit = max_len if max_len is not None else await load_tool_result_hard_max_chars()
+    formatted = truncate_for_context(text, max_len=limit)
+    if len(text) > limit:
+        logger.warning(
+            "[RuntimeTool] 工具结果超过平台上限，已截断: tool=%s, %d -> %d 字符",
+            tool_name or "-",
+            len(text),
+            len(formatted),
+        )
+    return formatted
 
 
 def _split_image_usage(result: Any) -> tuple[Any, dict[str, Any] | None]:
@@ -1166,7 +1192,13 @@ class AgentScopeRuntimeTool:
             # 而且不报错。两条路径必须共用同一套摘取与元数据组装。
             clean_result, image_usage = _split_image_usage(res)
             return ToolChunk(
-                content=[TextBlock(text=_format_runtime_tool_result(clean_result))],
+                content=[
+                    TextBlock(
+                        text=await _format_runtime_tool_result(
+                            clean_result, tool_name=self.name
+                        )
+                    )
+                ],
                 state=(
                     ToolResultState.SUCCESS
                     if is_tool_execution_success(res)
@@ -1297,16 +1329,20 @@ class AgentScopeRuntimeTool:
                 arguments=arguments,
                 start=start,
             )
+            result_text = (
+                await _format_runtime_tool_result(result, tool_name=self.name)
+                if has_result
+                else ""
+            )
             yield ToolChunk(
-                content=[
-                    TextBlock(text=_format_runtime_tool_result(result) if has_result else "")
-                ],
+                content=[TextBlock(text=result_text)],
                 state=ToolResultState.SUCCESS if result_ok else ToolResultState.ERROR,
                 is_last=True,
                 metadata=_tool_chunk_metadata(call_id, image_usage),
             )
         finally:
             reset_active_tool_timeout_seconds(timeout_token)
+
 
 class AgentScopeNativeApprovalTool:
     """Apply runtime approval mode to AgentScope native tools such as Bash."""
@@ -1712,8 +1748,14 @@ class AgentScopeNativeApprovalTool:
             )
         )
         if not result_ok:
+            # 原生工具成功路径本就不经平台格式化；显式失败结果沿用既有 64Ki 上限，
+            # 本次只调整平台包装工具的运行时口径。
             return self._native_error_chunk(
-                _format_runtime_tool_result(result),
+                await _format_runtime_tool_result(
+                    result,
+                    tool_name=self.name,
+                    max_len=DEFAULT_TOOL_OUTPUT_MAX_LEN,
+                ),
                 call_id=call_id,
             )
         if result is None:

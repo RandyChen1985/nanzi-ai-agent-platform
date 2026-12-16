@@ -140,22 +140,39 @@ _IMAGE_FORMATS = frozenset({"openai_images", "openai_chat"})
 _IMAGE_EDIT_FORMATS = frozenset({"openai_chat", "openai_images_edits", "qwen_images_edits"})
 
 
-#: 工具结果长度相关的四个配置键（系统配置 → 上下文管理）
+#: 工具结果长度相关的六个配置键（系统配置 → 上下文管理）
 TOOL_RESULT_LIMIT_KEYS = frozenset(
     {
         "tool_log_display_max_chars",
         "tool_run_text_plain_max_chars",
         "tool_run_text_catalog_max_chars",
         "tool_run_text_total_max_chars",
+        "tool_result_hard_max_chars",
+        "agentscope_tool_result_limit",
     }
 )
 
 
-def _tool_result_limit_bounds() -> tuple[int, int]:
+def _tool_result_limit_bounds(key: str) -> tuple[int, int]:
     """边界值只有一处定义（运行时模块），配置校验与运行期收窄必须同口径。"""
     from app.services.ai.runtime.agentscope import tool_result_limits as limits
 
+    if key == limits.HARD_MAX_KEY:
+        return limits.HARD_MAX_MIN, limits.HARD_MAX_MAX
+    if key == limits.AGENTSCOPE_TOOL_RESULT_LIMIT_KEY:
+        return (
+            limits.AGENTSCOPE_TOOL_RESULT_LIMIT_MIN,
+            limits.AGENTSCOPE_TOOL_RESULT_LIMIT_MAX,
+        )
     return limits.LIMIT_MIN, limits.LIMIT_MAX
+
+
+def _tool_result_limit_unit(key: str) -> str:
+    from app.services.ai.runtime.agentscope import tool_result_limits as limits
+
+    if key == limits.AGENTSCOPE_TOOL_RESULT_LIMIT_KEY:
+        return "token"
+    return "字符"
 
 
 def validate_config_update(key: str, value: str) -> None:
@@ -191,18 +208,19 @@ def validate_config_update(key: str, value: str) -> None:
 
         set_max_delegation_calls_per_agent(validate_max_delegation_calls_per_agent(value))
     elif key in TOOL_RESULT_LIMIT_KEYS:
-        # 这四项决定「工具结果能留多长」，读取侧遇到非法值会回落默认/收窄边界，界面上
+        # 这六项决定「工具结果能留多长」，读取侧遇到非法值会回落默认/收窄边界，界面上
         # 却照旧显示用户填的值——先拦住，避免「保存成功但没生效」。
+        unit = _tool_result_limit_unit(key)
         raw = str(value or "").strip()
         if not raw:
-            raise ValueError(f"{key} 不能为空，必须填写正整数（单位：字符）")
+            raise ValueError(f"{key} 不能为空，必须填写正整数（单位：{unit}）")
         try:
             limit = int(raw)
         except (TypeError, ValueError) as exc:
-            raise ValueError(f"{key} 必须是正整数（单位：字符）") from exc
-        low, high = _tool_result_limit_bounds()
+            raise ValueError(f"{key} 必须是正整数（单位：{unit}）") from exc
+        low, high = _tool_result_limit_bounds(key)
         if not (low <= limit <= high):
-            raise ValueError(f"{key} 必须在 {low}-{high} 之间")
+            raise ValueError(f"{key} 必须在 {low}-{high} 之间（单位：{unit}）")
     elif key in (
         "knowledge_quota_max_datasets_per_user",
         "knowledge_quota_max_documents_per_dataset",

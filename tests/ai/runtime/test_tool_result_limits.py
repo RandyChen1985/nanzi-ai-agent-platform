@@ -15,14 +15,24 @@ import pytest
 
 from app.services.ai.runtime.agentscope.tool_result import build_final_tool_result_context
 from app.services.ai.runtime.agentscope.tool_result_limits import (
+    AGENTSCOPE_TOOL_RESULT_LIMIT_KEY,
+    AGENTSCOPE_TOOL_RESULT_LIMIT_MAX,
+    AGENTSCOPE_TOOL_RESULT_LIMIT_MIN,
     CATALOG_MAX_KEY,
+    DEFAULT_AGENTSCOPE_TOOL_RESULT_LIMIT,
     DEFAULT_CATALOG_MAX_CHARS,
     DEFAULT_DISPLAY_MAX_CHARS,
+    DEFAULT_HARD_MAX_CHARS,
     DEFAULT_PLAIN_MAX_CHARS,
     DEFAULT_TOTAL_MAX_CHARS,
     DISPLAY_MAX_KEY,
+    HARD_MAX_KEY,
+    HARD_MAX_MAX,
+    HARD_MAX_MIN,
     PLAIN_MAX_KEY,
     TOTAL_MAX_KEY,
+    coerce_agentscope_tool_result_limit,
+    load_tool_result_hard_max_chars,
     load_tool_result_limits,
 )
 
@@ -152,3 +162,124 @@ def test_plain_budget_is_applied_to_context_text():
     assert "… [输出已截断]" in narrow
     assert "… [输出已截断]" not in wide
     assert len(wide) > len(narrow)
+
+
+def _install_hard_max(monkeypatch, *, value: str | None = None, raise_error: bool = False) -> None:
+    """把 ConfigService.get 换成返回值可控的假实现（硬上限读取走它）。"""
+    from app.services import config_service as config_module
+
+    async def _get(key: str, default: str | None = None) -> str | None:
+        if key != HARD_MAX_KEY:
+            return default
+        if raise_error:
+            raise RuntimeError("config unavailable")
+        return default if value is None else value
+
+    monkeypatch.setattr(
+        config_module,
+        "ConfigService",
+        type("FakeConfigService", (), {"get": staticmethod(_get)}),
+    )
+
+
+def test_hard_max_defaults_and_bounds():
+    assert DEFAULT_HARD_MAX_CHARS == 1_000_000
+    assert HARD_MAX_MIN == 200
+    assert HARD_MAX_MAX == 10_000_000
+    assert HARD_MAX_KEY == "tool_result_hard_max_chars"
+
+
+@pytest.mark.asyncio
+async def test_hard_max_reads_configured_value(monkeypatch):
+    _install_hard_max(monkeypatch, value="123456")
+    assert await load_tool_result_hard_max_chars() == 123456
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("0", 200), ("999999999", 10_000_000), ("4k", DEFAULT_HARD_MAX_CHARS)],
+)
+async def test_hard_max_clamps_or_falls_back(monkeypatch, raw, expected):
+    _install_hard_max(monkeypatch, value=raw)
+    assert await load_tool_result_hard_max_chars() == expected
+
+
+@pytest.mark.asyncio
+async def test_hard_max_read_failure_falls_back_to_default(monkeypatch):
+    _install_hard_max(monkeypatch, raise_error=True)
+    assert await load_tool_result_hard_max_chars() == DEFAULT_HARD_MAX_CHARS
+
+
+@pytest.mark.asyncio
+async def test_hard_max_missing_value_falls_back_to_default(monkeypatch):
+    _install_hard_max(monkeypatch, value=None)
+    assert await load_tool_result_hard_max_chars() == DEFAULT_HARD_MAX_CHARS
+
+
+def test_hard_max_config_validation_uses_hard_bounds():
+    from app.services.config_service import validate_config_update
+
+    with pytest.raises(ValueError):
+        validate_config_update(HARD_MAX_KEY, "100")
+    with pytest.raises(ValueError):
+        validate_config_update(HARD_MAX_KEY, "999999999")
+    validate_config_update(HARD_MAX_KEY, "200")
+    validate_config_update(HARD_MAX_KEY, "10000000")
+    validate_config_update(HARD_MAX_KEY, "1000000")
+
+
+def test_agentscope_tool_result_limit_defaults_and_bounds():
+    assert DEFAULT_AGENTSCOPE_TOOL_RESULT_LIMIT == 65_536
+    assert AGENTSCOPE_TOOL_RESULT_LIMIT_KEY == "agentscope_tool_result_limit"
+    assert AGENTSCOPE_TOOL_RESULT_LIMIT_MIN == 1_000
+    assert AGENTSCOPE_TOOL_RESULT_LIMIT_MAX == 1_000_000
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("65536", 65_536),
+        ("0", 1_000),
+        ("999999999", 1_000_000),
+        ("4k", 65_536),
+        (None, 65_536),
+    ],
+)
+def test_agentscope_tool_result_limit_coerces_inputs(raw, expected):
+    assert coerce_agentscope_tool_result_limit(raw) == expected
+
+
+def test_agentscope_tool_result_limit_config_validation_uses_bounds():
+    from app.services.config_service import validate_config_update
+
+    with pytest.raises(ValueError):
+        validate_config_update(AGENTSCOPE_TOOL_RESULT_LIMIT_KEY, "999")
+    with pytest.raises(ValueError):
+        validate_config_update(AGENTSCOPE_TOOL_RESULT_LIMIT_KEY, "1000001")
+    validate_config_update(AGENTSCOPE_TOOL_RESULT_LIMIT_KEY, "1000")
+    validate_config_update(AGENTSCOPE_TOOL_RESULT_LIMIT_KEY, "1000000")
+
+
+@pytest.mark.asyncio
+async def test_context_config_clamps_agentscope_tool_result_limit(monkeypatch):
+    from app.services.ai.runtime.agentscope import agent_runtime as agent_runtime_module
+    from app.services import config_service as config_module
+
+    async def _get_many(defaults):
+        merged = dict(defaults)
+        merged["agentscope_tool_result_limit"] = "999999999"
+        return merged
+
+    monkeypatch.setattr(
+        config_module,
+        "ConfigService",
+        type(
+            "FakeConfigService",
+            (),
+            {"get_many": staticmethod(_get_many)},
+        ),
+    )
+
+    cfg = await agent_runtime_module.load_context_config()
+    assert cfg.tool_result_limit == AGENTSCOPE_TOOL_RESULT_LIMIT_MAX

@@ -38,6 +38,8 @@ export interface ConfigSectionDef {
   title: string
   sub?: string
   gate?: ConfigGate
+  /** 分区级常驻提示：放在标题下方，用来说明这一组参数的先后关系或使用注意 */
+  hint?: string
   /** 该分区包含的参数键（含当前被门控隐藏的键） */
   items: string[]
 }
@@ -72,7 +74,7 @@ export const CONFIG_SECTIONS: Record<string, ConfigSectionDef[]> = {
   'agent_context': [
     { id: '上下文预算', title: '上下文预算', sub: '超出后从最早的历史开始截断', items: ['agent_context_max_tokens', 'agent_max_context_messages'] },
     { id: '历史压缩', title: '历史压缩', sub: '对话变长后怎么留住关键信息', items: ['agent_context_compaction_enabled', 'agent_context_compaction_max_chars', 'agent_context_llm_summary_enabled'] },
-    { id: '工具结果配额', title: '工具结果配额', sub: '只影响「带进下一轮」的正文，不是模型能力上限', items: ['tool_log_display_max_chars', 'tool_run_text_plain_max_chars', 'tool_run_text_catalog_max_chars', 'tool_run_text_total_max_chars'] },
+    { id: '工具结果配额', title: '工具结果配额', sub: '工具结果保留长度（展示 / 带进下一轮 / token 上限 / 平台字符兜底），不是模型能力上限', hint: '当前轮的两道上限按以下顺序生效：①「平台侧工具结果字符兜底上限」先按字符截断（超出即丢弃、不写文件）；② 未超限的结果再按「AgentScope 单条工具结果 token 上限」判断是否把尾部写入工作区文件。两者单位不同、独立判断。', items: ['tool_log_display_max_chars', 'tool_run_text_plain_max_chars', 'tool_run_text_catalog_max_chars', 'tool_run_text_total_max_chars', 'agentscope_tool_result_limit', 'tool_result_hard_max_chars'] },
   ],
   'agent': [
     { id: '默认模型', title: '默认模型', sub: '平台默认对话、识图兜底与语音转文字模型', items: ['llm_model_name', 'multimodal_model_name', 'stt_model_name', 'llm_temperature', 'llm_request_read_timeout'] },
@@ -155,6 +157,8 @@ export const CONFIG_ITEM_META: Record<string, ConfigItemMeta> = {
   'tool_run_text_plain_max_chars': { title: '单条工具结果带入上限', default: '8000' },
   'tool_run_text_catalog_max_chars': { title: '清单类结果带入上限', default: '8000' },
   'tool_run_text_total_max_chars': { title: '一轮工具结果合计上限', default: '32000' },
+  'agentscope_tool_result_limit': { title: 'AgentScope 单条工具结果 token 上限', default: '65536' },
+  'tool_result_hard_max_chars': { title: '平台侧工具结果字符兜底上限', default: '1000000' },
   'llm_model_name': { title: '默认对话模型', default: 'DeepSeek-V3.2' },
   'multimodal_model_name': { title: '识图兜底模型' },
   'stt_model_name': { title: '默认语音模型' },
