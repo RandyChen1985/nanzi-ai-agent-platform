@@ -18,11 +18,21 @@ export type DbBrandIcon = {
 }
 
 export const normalizeDbType = (type: string) => {
-  const raw = String(type || '').toLowerCase()
+  const rawType = String(type || '').toLowerCase()
+  const raw = rawType === 'dm' || rawType === 'dm8' ? 'dameng' : rawType
   return raw === 'mssql' ? 'sqlserver' : raw === 'postgres' || raw === 'pg' ? 'postgresql' : raw
 }
 
 export const DB_BRAND_ICONS: Record<string, DbBrandIcon> = {
+  dameng: {
+    label: '达梦 DM（示意）',
+    color: '#1E6FD9',
+    simplified: true,
+    paths: [
+      { d: 'M12 3 21 12 12 21 3 12 12 3Zm0 3.2L6.2 12 12 17.8 17.8 12 12 6.2Z' },
+      { d: 'M12 8.4 15.6 12 12 15.6 8.4 12 12 8.4Z', fill: '#D94B3D' },
+    ],
+  },
   mysql: {
     label: 'MySQL',
     color: '#4479A1',

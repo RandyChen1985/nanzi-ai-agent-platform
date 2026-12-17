@@ -60,6 +60,34 @@ def test_post_process_scores_penalizes_temp_table_names():
     assert ignored == 1
 
 
+def test_profile_table_key_is_case_and_space_insensitive():
+    assert DbProfileService._profile_table_key("CONFIG_INFO") == "config_info"
+    assert DbProfileService._profile_table_key(" config_info ") == "config_info"
+
+
+def test_normalize_tables_info_dedupes_case_insensitive_names():
+    tables = [
+        {"name": "CONFIG_INFO", "comment": "配置表", "type": "table"},
+        {"name": "config_info", "comment": "重复", "type": "table"},
+        {"name": " V_USERS ", "comment": "", "type": "view"},
+        {"name": "", "comment": "", "type": "table"},
+    ]
+    normalized = DbProfileService._normalize_tables_info(tables)
+    assert [item["name"] for item in normalized] == ["CONFIG_INFO", "V_USERS"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_sample_data_dameng_uses_uppercase_quoted_table():
+    adapter = AsyncMock()
+    adapter.execute_sql.return_value = {
+        "columns": [{"name": "ID", "type": "NUMBER"}],
+        "items": [[1]],
+    }
+    await DbProfileService._fetch_sample_data(adapter, "dameng", "config_info")
+    executed_sql = adapter.execute_sql.await_args.args[0]
+    assert 'SELECT * FROM "CONFIG_INFO" WHERE ROWNUM <= 3' == executed_sql
+
+
 def test_is_task_stale():
     fresh = DbProfileTask(
         connection_id=1,
