@@ -80,99 +80,117 @@
             role="tabpanel"
             aria-labelledby="cmg-tab-overview"
           >
-            <!-- 双模式引导条 -->
+            <!-- 双模式引导卡：上层选模式，下层内嵌区放当前模式的子选项与说明，一眼看出主从层级 -->
             <div class="mb-3.5 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
-              <div class="flex flex-wrap items-center gap-2">
+              <!-- 上层：模式切换 + 辅助提示 / 播放控制 -->
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-2.5">
                 <div class="inline-flex shrink-0 gap-0.5 rounded-lg bg-slate-100 p-0.5" role="group" aria-label="引导模式">
                   <button
                     type="button"
-                    class="rounded-md px-2.5 py-1 text-xs font-semibold transition-all"
+                    class="rounded-md px-3 py-1 text-xs font-semibold transition-all"
                     :class="guideMode === 'trouble' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'"
+                    :aria-pressed="guideMode === 'trouble' ? 'true' : 'false'"
                     @click="setGuideMode('trouble')"
                   >
                     按遇到的问题找参数
                   </button>
                   <button
                     type="button"
-                    class="rounded-md px-2.5 py-1 text-xs font-semibold transition-all"
+                    class="rounded-md px-3 py-1 text-xs font-semibold transition-all"
                     :class="guideMode === 'story' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'"
+                    :aria-pressed="guideMode === 'story' ? 'true' : 'false'"
                     @click="setGuideMode('story')"
                   >
                     看一次会话全过程
                   </button>
                 </div>
 
-                <!-- 模式 A：按真实痛点反查 -->
-                <div v-if="guideMode === 'trouble'" class="flex flex-1 flex-wrap items-center gap-1.5">
+                <span v-if="guideMode === 'trouble'" class="text-[11.5px] text-slate-400">
+                  在下方选择一个常见现象，自动高亮对应参数
+                </span>
+
+                <div v-else class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100"
+                    @click="toggleStoryPlay"
+                  >
+                    {{ isPlaying ? '暂停' : '自动播一遍' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    :disabled="storyIndex <= 0"
+                    @click="selectStoryStep(storyIndex - 1)"
+                  >
+                    上一步
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    :disabled="storyIndex >= CONTEXT_GUIDE_STORIES.length - 1"
+                    @click="selectStoryStep(storyIndex + 1)"
+                  >
+                    下一步
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs text-slate-600 transition-colors hover:bg-slate-50"
+                    @click="replayStory"
+                  >
+                    重播
+                  </button>
+                  <span class="font-mono text-[11px] text-slate-400">{{ storyIndex + 1 }}/{{ CONTEXT_GUIDE_STORIES.length }}</span>
+                </div>
+              </div>
+
+              <!-- 下层内嵌区：当前模式的子选项 + 对应说明 -->
+              <div class="mt-2.5 rounded-lg border border-slate-200/80 bg-slate-50/80 p-2.5">
+                <!-- 模式 A 子选项：常见痛点 -->
+                <div v-if="guideMode === 'trouble'" class="flex flex-wrap items-center gap-1.5">
+                  <span class="mr-0.5 text-[11.5px] font-semibold text-slate-500">常见现象：</span>
                   <button
                     v-for="t in CONTEXT_GUIDE_TROUBLES"
                     :key="t.id"
                     type="button"
                     class="rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors"
                     :class="activeTroubleId === t.id
-                      ? 'border-slate-900 bg-slate-900 text-white'
-                      : 'border-gray-200 bg-slate-50 text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700'"
+                      ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
+                      : 'border-gray-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700'"
                     @click="applyTrouble(t.id)"
                   >
                     {{ t.label }}
                   </button>
                 </div>
 
-                <!-- 模式 B：4 幕会话情景演练 -->
-                <div v-else class="flex flex-1 flex-wrap items-center gap-1.5">
-                  <button
-                    v-for="s in CONTEXT_GUIDE_STORIES"
-                    :key="s.index"
-                    type="button"
-                    class="rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors"
-                    :class="storyIndex === s.index
-                      ? 'border-blue-600 bg-blue-600 text-white font-semibold'
-                      : 'border-gray-200 bg-slate-50 text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700'"
-                    @click="selectStoryStep(s.index)"
-                  >
-                    {{ s.pillLabel }}
-                  </button>
-                  <div class="ml-auto flex items-center gap-1.5">
+                <!-- 模式 B 子选项：4 幕步骤 -->
+                <div v-else class="flex flex-wrap items-center gap-1.5">
+                  <span class="mr-0.5 text-[11.5px] font-semibold text-slate-500">演练步骤：</span>
+                  <template v-for="(s, idx) in CONTEXT_GUIDE_STORIES" :key="s.index">
                     <button
                       type="button"
-                      class="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100"
-                      @click="toggleStoryPlay"
+                      class="rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors"
+                      :class="storyIndex === s.index
+                        ? 'border-blue-600 bg-blue-600 text-white font-semibold shadow-sm'
+                        : 'border-gray-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700'"
+                      @click="selectStoryStep(s.index)"
                     >
-                      {{ isPlaying ? '暂停' : '自动播一遍' }}
+                      {{ s.pillLabel }}
                     </button>
-                    <button
-                      type="button"
-                      class="rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                      :disabled="storyIndex <= 0"
-                      @click="selectStoryStep(storyIndex - 1)"
-                    >
-                      上一步
-                    </button>
-                    <button
-                      type="button"
-                      class="rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                      :disabled="storyIndex >= CONTEXT_GUIDE_STORIES.length - 1"
-                      @click="selectStoryStep(storyIndex + 1)"
-                    >
-                      下一步
-                    </button>
-                    <button
-                      type="button"
-                      class="rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs text-slate-600 transition-colors hover:bg-slate-50"
-                      @click="replayStory"
-                    >
-                      重播
-                    </button>
-                    <span class="font-mono text-[11px] text-slate-400">{{ storyIndex + 1 }}/{{ CONTEXT_GUIDE_STORIES.length }}</span>
-                  </div>
+                    <span
+                      v-if="idx < CONTEXT_GUIDE_STORIES.length - 1"
+                      class="text-xs font-bold text-slate-300"
+                      aria-hidden="true"
+                    >→</span>
+                  </template>
                 </div>
-              </div>
 
-              <div
-                class="mt-2 rounded-lg border-l-[3px] bg-slate-50 px-3 py-1.5 text-xs leading-relaxed text-slate-700"
-                :class="guideMode === 'trouble' ? 'border-slate-800' : 'border-blue-600'"
-              >
-                {{ activeGuideCaption }}
+                <div
+                  class="mt-2 rounded-lg border-l-[3px] bg-white px-3 py-1.5 text-xs leading-relaxed text-slate-700 shadow-sm"
+                  :class="guideMode === 'trouble' ? 'border-slate-800' : 'border-blue-600'"
+                >
+                  {{ activeGuideCaption }}
+                </div>
               </div>
             </div>
 
@@ -415,7 +433,7 @@
               <!-- 右：一屏全览（紧凑 11 项胶囊网格 + 大白话解释卡） -->
               <div class="flex flex-col gap-2.5 lg:sticky lg:top-0">
                 <div class="rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
-                  <div class="mb-2 flex items-center justify-between">
+                  <div class="mb-2 flex flex-wrap items-center justify-between gap-1">
                     <b class="text-xs font-bold text-slate-900">全部 11 项参数速选</b>
                     <span class="text-[11px] text-slate-400">点胶囊联动左图与下方说明</span>
                   </div>

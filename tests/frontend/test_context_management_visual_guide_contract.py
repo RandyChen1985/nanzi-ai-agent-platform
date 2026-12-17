@@ -97,9 +97,11 @@ def test_guide_modal_has_four_tabs_watermarks_units_and_controls():
     assert "自动压缩触发线" in modal
     assert "请求输入上限" in modal
 
-    # 痛点反查 + 4 幕情景 + 动画控制 + 定位跳转
+    # 痛点反查 + 4 幕情景 + 上下主从分层 + 动画控制 + 定位跳转
     assert "按遇到的问题找参数" in modal
     assert "看一次会话全过程" in modal
+    assert "常见现象：" in modal
+    assert "演练步骤：" in modal
     assert "自动播一遍" in modal
     assert "上一步" in modal and "下一步" in modal and "重播" in modal
     assert "去配置页定位" in modal

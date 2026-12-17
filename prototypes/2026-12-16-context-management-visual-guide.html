@@ -196,7 +196,11 @@ code{font-family:var(--mono)}
   background:#fff;border:1px solid var(--bd);border-radius:13px;padding:10px 14px;margin-bottom:13px;
   box-shadow:var(--sh1);
 }
-.gb-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.gb-top{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  padding-bottom:9px;border-bottom:1px solid var(--bd);
+}
+.gb-top-hint{font-size:11.5px;color:var(--t3)}
 .mode-switch{
   display:inline-flex;background:var(--s3);padding:3px;border-radius:9px;gap:2px;flex-shrink:0;
 }
@@ -205,25 +209,32 @@ code{font-family:var(--mono)}
 }
 .mode-btn.on{background:#fff;color:var(--t1);box-shadow:0 1px 2px rgba(15,23,42,.1)}
 
-.pills-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;flex:1}
+.gb-sub{
+  margin-top:9px;padding:9px 10px;border-radius:10px;
+  background:#f8fafc;border:1px solid #e2e8f0;
+}
+.pills-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.pills-prefix{font-size:11.5px;font-weight:600;color:var(--t3);margin-right:2px}
+.step-sep{font-size:12px;font-weight:700;color:#cbd5e1;user-select:none}
 .q-pill{
   font-size:12px;padding:5px 10px;border-radius:8px;border:1px solid var(--bd);
-  background:var(--s2);color:var(--t2);font-weight:500;transition:all .15s;
+  background:#fff;color:var(--t2);font-weight:500;transition:all .15s;
 }
 .q-pill:hover{border-color:var(--blue-b);color:var(--blue-d);background:var(--blue-s)}
 .q-pill.on{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
 .q-pill.trouble.on{background:#0f172a;border-color:#0f172a;color:#fff}
 .play-btn{
-  margin-left:auto;display:inline-flex;align-items:center;gap:5px;
+  display:inline-flex;align-items:center;gap:5px;
   padding:5px 11px;border-radius:8px;font-size:12px;font-weight:600;
   background:var(--blue-s);color:var(--blue-d);border:1px solid var(--blue-b);white-space:nowrap;
 }
 .play-btn:hover{background:#dbeafe}
 .gb-caption{
-  margin-top:8px;padding:7px 11px;border-radius:8px;background:#f8fafc;
+  margin-top:8px;padding:7px 11px;border-radius:8px;background:#fff;
   border-left:3px solid var(--blue);font-size:12px;color:var(--t2);line-height:1.55;
+  box-shadow:0 1px 2px rgba(15,23,42,.04);
 }
-.gb-caption.trouble{border-left-color:#0f172a;background:#f8fafc}
+.gb-caption.trouble{border-left-color:#0f172a;background:#fff}
 
 /* 全景主区域 */
 .ov-layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(320px,.85fr);gap:14px;align-items:start}
@@ -589,32 +600,41 @@ code{font-family:var(--mono)}
 
       <!-- ==================== TAB 1：全景一张图（全 11 项） ==================== -->
       <section class="panel" id="panel-overview" role="tabpanel">
-        <!-- 双模式紧凑引导条：按问题反查 / 看一次会话全过程 -->
+        <!-- 双模式紧凑引导条：上层父级模式切换，下层子集选项与说明 -->
         <div class="guide-bar">
           <div class="gb-top">
             <div class="mode-switch" role="group" aria-label="引导方式">
               <button type="button" class="mode-btn on" data-gmode="trouble">🔍 按遇到的问题找参数</button>
               <button type="button" class="mode-btn" data-gmode="story">🎬 看一次会话全过程</button>
             </div>
+            <span class="gb-top-hint" id="trouble-hint">在下方选择一个常见现象，自动高亮对应参数</span>
+            <button type="button" class="play-btn hidden" id="play-btn">▶ 自动播一遍</button>
+          </div>
 
-            <!-- 模式 A：按真实痛点反查 -->
+          <div class="gb-sub">
+            <!-- 模式 A 子选项：按真实痛点反查 -->
             <div class="pills-row" id="trouble-pills">
+              <span class="pills-prefix">常见现象：</span>
               <button type="button" class="q-pill trouble" data-trouble="forgot">聊久了 AI 忘掉前面规则</button>
               <button type="button" class="q-pill trouble" data-trouble="ui-cut">界面提示「日志预览已截断」</button>
               <button type="button" class="q-pill trouble" data-trouble="followup">下一轮追问总重查 / 说没数据</button>
               <button type="button" class="q-pill trouble" data-trouble="huge-tool">工具返回超大，怕撑爆或丢尾巴</button>
             </div>
 
-            <!-- 模式 B：4 幕会话情景演练 -->
+            <!-- 模式 B 子选项：4 幕会话情景演练 -->
             <div class="pills-row hidden" id="story-pills">
+              <span class="pills-prefix">演练步骤：</span>
               <button type="button" class="q-pill on" data-step="0">1. 正常聊天</button>
+              <span class="step-sep" aria-hidden="true">→</span>
               <button type="button" class="q-pill" data-step="1">2. 聊太长 → 压缩</button>
+              <span class="step-sep" aria-hidden="true">→</span>
               <button type="button" class="q-pill" data-step="2">3. 工具查出大表（当前轮）</button>
+              <span class="step-sep" aria-hidden="true">→</span>
               <button type="button" class="q-pill" data-step="3">4. 下一轮继续追问</button>
-              <button type="button" class="play-btn" id="play-btn">▶ 自动播一遍</button>
             </div>
+
+            <div class="gb-caption" id="gb-caption"></div>
           </div>
-          <div class="gb-caption" id="gb-caption"></div>
         </div>
 
         <div class="ov-layout">
@@ -1292,6 +1312,8 @@ function setGuideMode(mode) {
   stopPlay();
   guideMode = mode;
   document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('on', b.dataset.gmode === mode));
+  document.getElementById('trouble-hint').classList.toggle('hidden', mode !== 'trouble');
+  document.getElementById('play-btn').classList.toggle('hidden', mode !== 'story');
   document.getElementById('trouble-pills').classList.toggle('hidden', mode !== 'trouble');
   document.getElementById('story-pills').classList.toggle('hidden', mode !== 'story');
   const cap = document.getElementById('gb-caption');
