@@ -1,6 +1,7 @@
-# 多副本 / 多节点前置：把默认 RWO PVC 换成集群可用的 RWX（或改用对象存储后不再依赖本 PVC 共享写）。
-# 用法（示例，勿直接覆盖生产未备份的 RWO 卷）：
-#   1. 确认 StorageClass 支持 ReadWriteMany（NFS / Longhorn RWX / 云厂商文件存储等）；
+# 生产环境 / 多副本：PVC 使用 JuiceFS 等文件系统，数据存放在外部 KS3。
+# 不要用 s3fs 把桶直接挂成 /app/data。平台 Pod 和沙箱 Pod 挂同一块卷。
+# 用法（示例，勿直接覆盖生产未备份的卷）：
+#   1. 确认 StorageClass 支持 ReadWriteMany（JuiceFS CSI）；
 #   2. 新环境可直接用本文件替代 pvc.yaml 加入 kustomization；
 #   3. 已有 RWO 数据卷：先备份 → 建 RWX 卷 → 迁数据 → 再切 Deployment；禁止为扩副本直接删 PVC。
 # 与 deployment-multireplica.example.yaml 配套使用。

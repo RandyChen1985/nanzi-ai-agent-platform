@@ -540,8 +540,8 @@ docker image ls nanzi-ai-agent
 `/app/data` 会遮住镜像中的同路径内容，首次部署需要按第 7 步选择性同步公共文档。
 
 不要用 `docker build` 把某个本地 `data/` 目录单独作为额外构建上下文，也不要为了让
-容器“自带数据”而取消这些 `.dockerignore` 规则。旧环境的上传文件和工作区应通过备份、
-对象存储或受控的 PVC 迁移流程恢复。
+容器“自带数据”而取消这些 `.dockerignore` 规则。旧环境的上传文件和工作区应迁入
+外部 KS3 上的文件系统，不要继续只留在某一台机器的数据盘上。
 
 如果是远程或多节点集群，即使镜像包是从 GitHub Release 下载的，也不能只在本机执行
 `docker load`。应将镜像导入实际节点，或者更推荐先在本机导入，再重新打标签并推送到
@@ -1301,6 +1301,17 @@ PVC 不随 Deployment 回滚，回滚前应确认新版本没有改变数据格�
 
 更详细的镜像 Tag 变动/不变场景与沙箱镜像滚动等实操，请参考 [upgrade.md](./upgrade.md)。
 
+## 生产环境的数据目录
+
+生产环境不要把上传、生成文件和工作区只放在某一台机器的数据盘上。Docker 和 K8s 都把 `/app/data` 挂到外部 KS3 上的文件系统，文件内容在 KS3 里。
+
+KS3 的桶不能直接当作这个目录。平台和沙箱需要目录、改名和再次挂载。用 JuiceFS（或同等的文件系统）把 KS3 作为对象存储后端，再把挂载点接到 `/app/data`。不要用 s3fs 把桶直接挂成磁盘。
+
+- Docker：在宿主机挂载 JuiceFS，例如 `/mnt/nanzi-data`。Compose 把它挂到 `/app/data`，`HOST_DATA_DIR` 写成这个宿主机路径，沙箱才能挂到同一棵目录。
+- K8s：用 JuiceFS CSI 提供 `ReadWriteMany` 的 PVC。平台 Pod 和沙箱 Pod 都挂这块卷。节点本地盘只放临时文件，不作为保存位置。
+
+正在执行的命令可以使用一小块临时空间。要保存的文件以 KS3 上的那份为准。
+
 ## 多副本前置条件
 
 只有满足下表条件后，才应把 `deployment.yaml` 的 `replicas` 改大：
@@ -1309,7 +1320,7 @@ PVC 不随 Deployment 回滚，回滚前应确认新版本没有改变数据格�
 | --- | --- | --- |
 | 数据库 | 外部共享数据库 | 所有 Pod 使用同一主库/读写拓扑 |
 | Redis | 外部 Redis，保存缓存、状态和分布式锁 | 所有 Pod 使用同一可用 Redis；按需建设 Sentinel/Cluster |
-| 文件 | 默认单 PVC、RWO | 改为可靠的 RWX 共享存储或对象存储，并验证并发读写（见 `pvc-rwx.example.yaml`） |
+| 文件 | 默认单 PVC、RWO，只适合单机试用 | 生产改为外部 KS3 上的文件系统（JuiceFS 等）并挂成 RWX。平台和沙箱挂同一块。不要用 s3fs 把桶直接挂成磁盘 |
 | 浏览器 | Worker 和事件订阅包含进程内注册表 | Ingress 会话粘性只能缓解，仍需验证断线/重连/人工接管 |
 | 会话运行 | 部分活动运行和取消状态进程内 | 需验证跨 Pod 请求、取消和 SSE 连接行为 |
 | 调度器 | 各副本可开 `TASK_SCHEDULER_ENABLED`；Redis `lock:scheduler_leader` 选主 | 验收：仅一个 Leader 跑 APScheduler，Standby 可接管；诊断页「主节点」对齐租约 |
@@ -1337,7 +1348,7 @@ cd docker && docker compose -f docker-compose.ha.example.yml --env-file .env up 
 
 1. **先不要改默认** `deployment.yaml`（保持 `replicas: 1` + `Recreate`）。
 2. 准备共享库 / Redis（Gate 0.1 / 0.2）。
-3. 用 [`pvc-rwx.example.yaml`](./pvc-rwx.example.yaml) 规划 RWX（或对象存储），**备份后再迁**，禁止为扩副本删除现网 PVC。
+3. 用 JuiceFS CSI 把外部 KS3 挂成 RWX，再参考 [`pvc-rwx.example.yaml`](./pvc-rwx.example.yaml)。**备份后再迁**，禁止为扩副本删除现网 PVC。
 4. 对照 [`deployment-multireplica.example.yaml`](./deployment-multireplica.example.yaml)：`replicas: 2`、`RollingUpdate`、每 Pod 独立 `NODE_ID`、各副本 `TASK_SCHEDULER_ENABLED=true`。
 5. Ingress 继续参考 [`ingress.example.yaml`](./ingress.example.yaml) 的 SSE 超时与粘性注解。
 6. 扩容后立刻做 Gate 1：日志里只有一个 Leader；系统诊断「主节点」只有一个；杀 Leader 后 Standby 接管。

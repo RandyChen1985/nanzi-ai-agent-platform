@@ -146,6 +146,8 @@ environment:
   - HOST_DATA_DIR=/data/yunshu-aiagent/data
 ```
 
+生产环境不要把唯一副本放在本机数据盘。先用 JuiceFS 把外部 KS3 挂到宿主机（例如 `/mnt/nanzi-data`），再把这个挂载点挂进容器的 `/app/data`，`HOST_DATA_DIR` 也写这个宿主机路径。不要用 s3fs 把桶直接挂成磁盘。节点本地盘只放临时文件。
+
 三层路径关系如下：
 
 | 层级 | 路径 | 说明 |

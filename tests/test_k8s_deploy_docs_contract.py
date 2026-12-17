@@ -210,6 +210,14 @@ def test_k8s_multireplica_examples_stay_opt_in_and_default_remains_single_replic
     assert "deployment-multireplica.example.yaml" in docs
     assert "pvc-rwx.example.yaml" in docs
     assert "lock:scheduler_leader" in docs
+    assert "外部 KS3" in docs
+    assert "JuiceFS" in docs
+    assert "不要用 s3fs 把桶直接挂成磁盘" in docs
+    assert "外部 KS3" in rwx
+    assert "JuiceFS" in multi
+    docker_readme = (ROOT / "docker" / "README.md").read_text(encoding="utf-8")
+    assert "外部 KS3" in docker_readme
+    assert "不要用 s3fs 把桶直接挂成磁盘" in docker_readme
 
 
 def test_cluster_gate01_acceptance_spec_exists():
@@ -224,3 +232,5 @@ def test_cluster_gate01_acceptance_spec_exists():
     assert "Gate 0" in text
     assert "Gate 1" in text
     assert "deployment-multireplica.example.yaml" in text
+    assert "外部 KS3" in text
+    assert "不要用 s3fs 把桶直接挂成磁盘" in text

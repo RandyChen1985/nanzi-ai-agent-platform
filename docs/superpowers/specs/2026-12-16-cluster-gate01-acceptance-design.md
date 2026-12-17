@@ -29,7 +29,7 @@
 | --- | --- | --- | --- |
 | 0.1 | 所有 API Pod 同一主库 | 读写一致；迁移只跑一套 | 连接串 / `DATABASE_TYPE` |
 | 0.2 | 所有 Pod 同一 Redis Stack，`REDIS_DB=0` | 锁与心跳跨 Pod 可见 | `lock:scheduler_leader`、实例诊断 |
-| 0.3 | 数据目录 RWX 或对象存储 | 两 Pod 同时挂载可写，无 RWO 互踢 | PVC `ReadWriteMany` 或对象存储方案 |
+| 0.3 | 数据目录挂在外部 KS3 上的文件系统 | 两 Pod 同时挂载可写。平台与沙箱挂同一块。不要用 s3fs 把桶直接挂成磁盘 | JuiceFS CSI，PVC `ReadWriteMany` |
 | 0.4 | Deployment `RollingUpdate`，`replicas≥2` | 滚动时新旧可并存 | 使用 multireplica 示例 |
 | 0.5 | Ingress SSE 超时 + 粘性 | 长连接注解已配 | `ingress.example.yaml` |
 
