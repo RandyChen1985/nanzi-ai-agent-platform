@@ -2349,6 +2349,45 @@ def _make_write_guard(user_info: Dict[str, Any]):
     return _can_write
 
 
+def _strip_matching_relative_prefix(
+    filename: Optional[str],
+    relative_path: Optional[str],
+) -> Optional[str]:
+    """剥离浏览器 webkitdirectory 自动塞进 multipart filename 的匹配目录前缀。
+
+    通过 `<input webkitdirectory>` 上传文件夹时，若客户端 `FormData.append("file", file)`
+    未显式传第三个 `filename` 参数，浏览器会把 `Content-Disposition` 里的 `filename`
+    填成 `file.webkitRelativePath`（如 `folder/sub/a.txt`），同时 query 的 `relative_path`
+    已经是 `folder/sub`。若不做兜底，后续 `sanitize_upload_storage_name` 会把 `/` 换成 `_`，
+    落盘成 `folder/sub/folder_sub_a.txt`。
+
+    安全约束：仅当 `filename` 精确以 `<规范化后的 relative_path>/` 开头且剩余部分不含路径
+    分隔符时才剥离；不匹配或含额外路径段的输入原样交给 `sanitize_upload_storage_name`。
+    """
+    if not filename or not relative_path:
+        return filename
+    rel_parts = [
+        seg for seg in str(relative_path).replace("\\", "/").strip("/").split("/") if seg
+    ]
+    if not rel_parts:
+        return filename
+    raw_filename = str(filename)
+    # 优先按 `/` 前缀匹配：POSIX 允许文件名自身包含 `\`（如 `Q1\Q2.pdf`），
+    # 不能先全局 replace("\\", "/")，否则会把文件名里的 `\` 误判成路径分隔符导致放弃剥离。
+    posix_prefix = "/".join(rel_parts) + "/"
+    if raw_filename.startswith(posix_prefix):
+        remainder = raw_filename[len(posix_prefix) :]
+        if remainder and "/" not in remainder:
+            return remainder
+    # 兼容 Windows 反斜杠风格前缀（`folder\sub\a.txt`）
+    win_prefix = "\\".join(rel_parts) + "\\"
+    if raw_filename.startswith(win_prefix):
+        remainder = raw_filename[len(win_prefix) :]
+        if remainder and "/" not in remainder and "\\" not in remainder:
+            return remainder
+    return filename
+
+
 def _resolve_upload_target_dir(
     parent: str,
     relative_path: Optional[str],
@@ -4130,9 +4169,12 @@ async def upload_to_workspace(
     # 扩展名与文件数校验都要**早于建目录**：403 / 413 是最常见的拒绝分支，
     # 先逐级 makedirs 再拒绝会让被拒的请求在工作区里凭空留下一个空文件夹。
     #
-    # 必须先清洗并按 255 字节截断，再对「原始名」和「截断后实际落盘名」同时校验黑名单与保留名：
-    # 防止构造超长伪后缀（如 `"a"*251 + ".php." + "x"*260`）在截断后暴露 `.php` 绕过扩展名黑名单。
-    requested_name = sanitize_upload_storage_name(file.filename)
+    # 必须先剥离与 relative_path 精确匹配的目录前缀（兼容 webkitdirectory 未传 filename
+    # 第三参数的客户端），再清洗并按 255 字节截断，最后对「原始名」和「截断后实际落盘名」
+    # 同时校验黑名单与保留名：防止构造超长伪后缀（如 `"a"*251 + ".php." + "x"*260`）
+    # 在截断后暴露 `.php` 绕过扩展名黑名单。
+    raw_filename = _strip_matching_relative_prefix(file.filename, relative_path)
+    requested_name = sanitize_upload_storage_name(raw_filename)
     storage_name = truncate_filename_utf8(requested_name)
     for candidate_name in (requested_name, storage_name):
         ext = os.path.splitext(candidate_name)[1].lower()

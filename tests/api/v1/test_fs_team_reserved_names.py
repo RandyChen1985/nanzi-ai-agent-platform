@@ -79,7 +79,11 @@ def test_upload_passes_basename_to_reserved_check():
     )
     # H3：文件名必须先经清洗再参与扩展名黑名单与保留名判定，
     # 否则 `"shell.php "`（尾随空格）会以 `.php ` 绕过黑名单、落盘时又被 strip 成真正的 `.php`。
-    assert "sanitize_upload_storage_name(file.filename)" in source
-    assert source.index("sanitize_upload_storage_name(file.filename)") < source.index(
+    assert "_strip_matching_relative_prefix(file.filename, relative_path)" in source
+    assert "sanitize_upload_storage_name(raw_filename)" in source
+    assert source.index("_strip_matching_relative_prefix(file.filename, relative_path)") < source.index(
+        "sanitize_upload_storage_name(raw_filename)"
+    ), "剥离匹配的目录前缀必须早于文件名清洗"
+    assert source.index("sanitize_upload_storage_name(raw_filename)") < source.index(
         "FORBIDDEN_UPLOAD_EXTENSIONS"
     ), "清洗必须早于扩展名黑名单判定"
