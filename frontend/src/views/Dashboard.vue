@@ -1348,7 +1348,7 @@ onMounted(() => {
       <!-- Top Header -->
       <header
         v-if="showDashboardHeader && (!isUserMode || isMobile)"
-        class="relative bg-white shadow-sm h-12 flex justify-between items-center px-4 z-30 border-b border-gray-200 flex-shrink-0"
+        class="relative bg-white shadow-sm h-12 flex justify-between items-center px-4 z-[35] border-b border-gray-200 flex-shrink-0"
         @touchstart.passive="onHeaderTouchStart"
         @touchend="onHeaderTouchEnd"
       >

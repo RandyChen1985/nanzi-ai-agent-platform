@@ -383,13 +383,15 @@ def test_force_new_session_is_one_shot_and_yields_to_host_conversation() -> None
 
 
 def test_notification_panel_up_mode_overrides_top() -> None:
-    """向上展开时必须把 top 归零。
+    """向上展开时必须把 top 归零（桌面端与移动端皆然）。
 
-    面板基类带 `top-[3.25rem]`；只加 `sm:bottom-full` 会让 absolute 元素同时有 top 和
-    bottom，高度被拉到「按钮顶部到 3.25rem」之间，视觉上就是点了打不开。
+    移动端铃铛在用户模式侧栏底部，不能沿用顶栏专用的 `top-[3.25rem]`，否则面板会飞到侧栏最顶上；
+    应改为 `bottom-[4.25rem] top-auto` 紧贴底部用户卡上方展开。
     """
     bell = _read("frontend/src/components/PortalNotificationBell.vue")
-    assert "sm:top-auto sm:bottom-full sm:left-0 sm:right-auto sm:mb-2" in bell
+    assert "notification-panel fixed left-3 right-3 top-[3.25rem]" not in bell
+    assert "bottom-[4.25rem] top-auto sm:top-auto sm:bottom-full sm:left-0 sm:right-auto sm:mb-2" in bell
+    assert "'top-[3.25rem] sm:top-auto sm:mt-2'" in bell
 
 
 def test_workspace_page_matches_drawer_capabilities() -> None:

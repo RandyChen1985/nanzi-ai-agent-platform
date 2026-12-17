@@ -444,8 +444,10 @@ defineExpose({ open: openFromExternal, toggle });
     <!-- Dashboard 铃铛：下拉面板 -->
     <div
       v-if="open && !isModalVariant"
-      class="notification-panel fixed left-3 right-3 top-[3.25rem] z-50 max-h-[min(28rem,calc(100dvh-5rem))] overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-2xl sm:absolute sm:left-auto sm:right-0 sm:w-[22rem] sm:max-w-[min(22rem,calc(100vw-1.5rem))]"
-      :class="panelPlacement === 'up' ? 'sm:top-auto sm:bottom-full sm:left-0 sm:right-auto sm:mb-2' : 'sm:top-auto sm:mt-2'"
+      class="notification-panel fixed left-3 right-3 z-50 max-h-[min(28rem,calc(100dvh-5rem))] overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-2xl sm:absolute sm:left-auto sm:right-0 sm:w-[22rem] sm:max-w-[min(22rem,calc(100vw-1.5rem))]"
+      :class="panelPlacement === 'up'
+        ? 'bottom-[4.25rem] top-auto sm:top-auto sm:bottom-full sm:left-0 sm:right-auto sm:mb-2'
+        : 'top-[3.25rem] sm:top-auto sm:mt-2'"
     >
       <div class="border-b border-gray-100">
         <div class="notification-header-main flex items-start justify-between gap-3 px-4 pb-2 pt-3">
