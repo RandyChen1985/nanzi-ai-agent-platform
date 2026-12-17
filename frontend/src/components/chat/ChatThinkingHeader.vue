@@ -18,8 +18,8 @@
       </svg>
     </div>
 
-    <div class="flex min-w-0 items-center gap-1.5 overflow-hidden sm:gap-2" :class="{ 'flex-1': expanded }">
-      <span class="truncate text-xs font-semibold text-gray-700" :class="{ 'dark:text-gray-300': darkMode }">{{ title }}</span>
+    <div class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden sm:gap-2">
+      <span class="shrink-0 truncate text-xs font-semibold text-gray-700" :class="{ 'dark:text-gray-300': darkMode }">{{ title }}</span>
       <button
         v-if="showCopy"
         type="button"
@@ -56,7 +56,7 @@
       </span>
       <span
         v-if="actionSummary"
-        class="hidden sm:inline-flex items-center text-[10px] text-gray-500 dark:text-gray-400 font-normal truncate max-w-[18rem]"
+        class="hidden min-w-0 truncate text-[10px] font-normal text-gray-500 dark:text-gray-400 sm:block"
         :title="actionSummary"
       >
         · {{ actionSummary }}
@@ -78,10 +78,7 @@
       </span>
     </div>
 
-    <div
-      class="flex shrink-0 items-center gap-1.5 text-gray-400"
-      :class="expanded ? 'ml-auto sm:gap-2' : 'gap-1.5'"
-    >
+    <div class="ml-auto flex shrink-0 items-center gap-1.5 text-gray-400 sm:gap-2">
       <svg
         class="h-4 w-4 shrink-0 transform transition-transform duration-200"
         :class="{ 'rotate-180': expanded }"
