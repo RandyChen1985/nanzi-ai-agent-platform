@@ -550,7 +550,7 @@
                 <div class="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm">
                   <div class="mb-2.5 flex flex-wrap items-center gap-2">
                     <span class="cmg-num bg-blue-600 text-white">1</span>
-                    <h3 class="text-sm font-bold text-slate-900">单个聊天会话最多能装多少内容？（为什么「上下文 Token 预算」只是兜底）</h3>
+                    <h3 class="text-sm font-bold text-slate-900">单个聊天会话最多能装多少内容？（什么时候用模型窗口、什么时候用 ①）</h3>
                   </div>
                   <div class="mb-2.5 flex flex-wrap gap-1.5">
                     <button
@@ -559,7 +559,7 @@
                       :class="budgetMode === 'model' ? 'border-blue-600 bg-blue-600 text-white font-semibold' : 'border-gray-200 bg-slate-50 text-slate-700 hover:border-blue-300'"
                       @click="budgetMode = 'model'"
                     >
-                      情况 A：当前会话选用 128k 大模型（常见）
+                      情况 A：智能体显式指定 / 输入框切换了 128k 模型
                     </button>
                     <button
                       type="button"
@@ -567,7 +567,7 @@
                       :class="budgetMode === 'fallback' ? 'border-blue-600 bg-blue-600 text-white font-semibold' : 'border-gray-200 bg-slate-50 text-slate-700 hover:border-blue-300'"
                       @click="budgetMode = 'fallback'"
                     >
-                      情况 B：模型窗口未登记 / 默认回落
+                      情况 B：使用系统默认模型 / 模型窗口未登记
                     </button>
                   </div>
 
@@ -576,15 +576,15 @@
                     :class="budgetMode === 'model' ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-blue-200 bg-blue-50 text-blue-900'"
                   >
                     <template v-if="budgetMode === 'model'">
-                      <b>当前优先采用模型自带窗口（128k token）</b> —— ① <code class="font-mono">agent_context_max_tokens</code> 此时处于<b>休眠兜底</b>，不会把 128k 压小。
+                      <b>当前优先采用该模型自带窗口（128k token）</b> —— 来源为智能体显式指定或输入框切换且已登记窗口，① <code class="font-mono">agent_context_max_tokens</code> 此时休眠。
                     </template>
                     <template v-else>
-                      <b>模型窗口未登记，① <code class="font-mono">agent_context_max_tokens</code> 正式接管本会话总窗口（64k token）</b>。
+                      <b>走「系统默认模型」（即使注册表已登记窗口）或模型未登记窗口时，由 ① <code class="font-mono">agent_context_max_tokens</code> 直接生效（默认 64k token）</b>。
                     </template>
                   </div>
 
                   <div class="flex flex-wrap justify-between gap-2 text-[11.5px] text-slate-500">
-                    <span>{{ budgetMode === 'model' ? '当前会话总窗口：128k token（来自模型登记）' : '当前会话总窗口：64k token（来自 ① 兜底配置）' }}</span>
+                    <span>{{ budgetMode === 'model' ? '当前会话总窗口：128k token（来自显式指定模型的登记窗口）' : '当前会话总窗口：64k token（来自 ① 上下文 Token 预算）' }}</span>
                     <span>与聊天输入框「上下文使用」面板的红线 / 玫红虚线口径一致</span>
                   </div>
 

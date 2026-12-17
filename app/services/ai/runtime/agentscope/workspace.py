@@ -10768,10 +10768,15 @@ def _count_text_occurrences_in_file(
                 if stop_after is not None and count >= stop_after:
                     return count
                 pos = found + needle_len
-            # 只保留尚未消费、可能与下一块拼成完整匹配的后缀
-            remainder = data[pos:]
-            if len(remainder) > needle_len - 1:
-                remainder = remainder[-(needle_len - 1) :]
+            # 只保留尚未消费、可能与下一块拼成完整匹配的后缀；
+            # 单字符 needle 不可能跨块匹配，且 `needle_len - 1 == 0` 时
+            # `remainder[-0:]` 会保留整个剩余文本退化为 O(n²) 扫描。
+            if needle_len <= 1:
+                remainder = ""
+            else:
+                remainder = data[pos:]
+                if len(remainder) > needle_len - 1:
+                    remainder = remainder[-(needle_len - 1) :]
     return count
 
 
@@ -10868,9 +10873,14 @@ def _assert_workspace_file_access(
                 assert_not_reserved_team_entry_name,
                 get_team_root,
                 is_team_fs_path,
+                normalize_fs_path,
             )
 
-            if is_team_fs_path(target_str):
+            # 与读分支同口径：先按平台规则归一化（含 `/app/data/...` 逻辑别名 → 真实 data 根），
+            # 否则非标准 DATA_DIR 下直接 realpath 会保留字面 `/app/data` 前缀，relpath 算出 `..`
+            # 被误判为隐藏点目录而拒绝所有团队写入，后续体积/文件数检查也会指向错误路径。
+            normalized_target = normalize_fs_path(target_str) or os.path.realpath(target_str)
+            if is_team_fs_path(normalized_target):
                 from app.core.upload_limits import (
                     MAX_FILES_PER_DIRECTORY,
                     count_files_for_limit,
@@ -10879,7 +10889,7 @@ def _assert_workspace_file_access(
                 from app.services.fs_team_copy_service import FORBIDDEN_COPY_EXTENSIONS
 
                 team_root_real = os.path.realpath(get_team_root())
-                rel_team = os.path.relpath(os.path.realpath(target_str), team_root_real).replace("\\", "/")
+                rel_team = os.path.relpath(normalized_target, team_root_real).replace("\\", "/")
                 rel_parts = [p for p in rel_team.split("/") if p not in ("", ".")]
                 if (rel_parts and rel_parts[0].startswith(".")) or any(
                     part.startswith(".") for part in rel_parts[1:]
@@ -10887,10 +10897,10 @@ def _assert_workspace_file_access(
                     raise PermissionError(
                         f"文件访问被拒绝：团队空间禁止写入隐藏点目录或点文件（{target_path}）。"
                     )
-                base_name = os.path.basename(target_str)
+                base_name = os.path.basename(normalized_target)
                 try:
                     assert_not_reserved_team_entry_name(
-                        os.path.dirname(target_str), base_name
+                        os.path.dirname(normalized_target), base_name
                     )
                 except Exception as exc:
                     raise PermissionError(f"文件访问被拒绝：{exc}") from exc
@@ -10911,8 +10921,8 @@ def _assert_workspace_file_access(
                         # 与原生 Edit 同口径：写回的是按 errors="replace" 解码、
                         # 并把 CRLF/CR 归一为 LF 后的文本，不能拿原始字节数当基线。
                         existing_size = (
-                            _normalized_text_byte_size_in_file(target_str)
-                            if os.path.isfile(target_str)
+                            _normalized_text_byte_size_in_file(normalized_target)
+                            if os.path.isfile(normalized_target)
                             else 0
                         )
                         old_bytes = (
@@ -10928,12 +10938,12 @@ def _assert_workspace_file_access(
                             and mapped.get("replace_all")
                             and isinstance(old_str, str)
                             and old_str
-                            and os.path.isfile(target_str)
+                            and os.path.isfile(normalized_target)
                         ):
                             try:
                                 max_allowed = (max_bytes - existing_size) // delta
                                 occurrences = _count_text_occurrences_in_file(
-                                    target_str, old_str, stop_after=max_allowed + 1
+                                    normalized_target, old_str, stop_after=max_allowed + 1
                                 )
                                 if occurrences == 0:
                                     # old_string 不存在时原生 Edit 自己会报「未找到」且不改文件
@@ -10944,8 +10954,8 @@ def _assert_workspace_file_access(
                                 pass
                         if max(existing_size, projected) > max_bytes:
                             raise PermissionError("文件访问被拒绝：编辑后文件体积超出单文件上限。")
-                if not os.path.exists(target_str):
-                    parent_dir = os.path.dirname(target_str)
+                if not os.path.exists(normalized_target):
+                    parent_dir = os.path.dirname(normalized_target)
                     if os.path.isdir(parent_dir) and count_files_for_limit(parent_dir) + 1 > MAX_FILES_PER_DIRECTORY:
                         raise PermissionError(
                             f"文件访问被拒绝：目标目录文件数已达上限（{MAX_FILES_PER_DIRECTORY} 个）。"

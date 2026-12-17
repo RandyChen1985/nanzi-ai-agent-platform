@@ -325,3 +325,52 @@ async def test_confirmation_snapshot_resolves_shared_tool_call_coroutine_once():
     assert pending.snapshot.tool_call["suggested_rules"] == []
     assert pending.snapshot.agent_state["context"][0]["tool_call"]["suggested_rules"] == []
     assert tool_call.suggested_rules == []
+
+
+@pytest.mark.asyncio
+async def test_agent_state_store_save_prunes_tool_result_blocks_before_redis(monkeypatch):
+    """#2 回归：save() 写 Redis 前应先裁剪无用的 tool_result/tool_call 块，且不改动内存原 state。"""
+    saved: dict[str, str] = {}
+
+    class FakeRedis:
+        async def set(self, key, value, ex=None):
+            saved["key"] = key
+            saved["value"] = value
+
+    async def _fake_redis():
+        return FakeRedis()
+
+    monkeypatch.setattr("app.core.redis.get_redis", _fake_redis)
+    huge_output = "Z" * 100_000
+    in_memory_state = {
+        "context": [
+            {"role": "user", "content": "查一下"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_call", "id": "c1", "name": "mcp_query", "input": "{}"},
+                    {"type": "tool_result", "id": "c1", "name": "mcp_query", "output": huge_output},
+                    {"type": "text", "text": "已查完"},
+                ],
+            },
+        ]
+    }
+
+    store = AgentStateStore()
+    await store.save(
+        user_id="u1",
+        conversation_id="c1",
+        agent_name="GeneralAgent",
+        agent_version="v1",
+        tools_fingerprint="fp1",
+        model_name="gpt-test",
+        state=in_memory_state,
+    )
+
+    assert "value" in saved
+    assert huge_output not in saved["value"]
+    payload = json.loads(saved["value"])
+    assistant_blocks = payload["state"]["context"][1]["content"]
+    assert assistant_blocks == [{"type": "text", "text": "已查完"}]
+    # 内存原对象未被就地修改
+    assert len(in_memory_state["context"][1]["content"]) == 3

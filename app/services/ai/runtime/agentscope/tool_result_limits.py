@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict
 
 #: 会话时间线里工具输出的展示上限（仅页面展示，不进模型上下文）
@@ -54,6 +55,8 @@ DEFAULT_HARD_MAX_CHARS = 1_000_000
 HARD_MAX_KEY = "tool_result_hard_max_chars"
 HARD_MAX_MIN = _MIN_LIMIT
 HARD_MAX_MAX = 10_000_000
+#: 读取硬上限配置的短超时（秒）：格式化发生在工具执行超时框之外，不能因慢 DB/Redis 拖住返回。
+HARD_MAX_LOAD_TIMEOUT_SECONDS = 1.0
 
 #: AgentScope 单条工具结果的 token 上限（框架层卸载阈值）
 DEFAULT_AGENTSCOPE_TOOL_RESULT_LIMIT = 65_536
@@ -123,8 +126,11 @@ async def load_tool_result_hard_max_chars() -> int:
     try:
         from app.services.config_service import ConfigService
 
-        raw = await ConfigService.get(HARD_MAX_KEY, str(DEFAULT_HARD_MAX_CHARS))
-    except Exception:  # noqa: BLE001 - 配置读不到不能影响对话
+        raw = await asyncio.wait_for(
+            ConfigService.get(HARD_MAX_KEY, str(DEFAULT_HARD_MAX_CHARS)),
+            timeout=HARD_MAX_LOAD_TIMEOUT_SECONDS,
+        )
+    except Exception:  # noqa: BLE001 - 配置读不到或超时不能影响对话
         return DEFAULT_HARD_MAX_CHARS
     try:
         value = int(str(raw).strip())

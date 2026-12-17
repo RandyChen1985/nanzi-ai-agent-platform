@@ -3492,11 +3492,6 @@ const loadInner = async (address: FsAddress, options: LoadOptions): Promise<Load
     items.value = Array.isArray(data.items) ? data.items : []
     hiddenCount.value = typeof data.hidden_count === "number" ? data.hidden_count : 0
     thumbFailed.value = {}
-    // 仅保留仍在当前目录内的手动缩略图展开状态：切目录自动清理，同目录刷新不把用户刚点开的大图收回
-    if (thumbForced.value.size > 0) {
-      const presentPaths = new Set(items.value.map((entry) => entry.path))
-      thumbForced.value = new Set(Array.from(thumbForced.value).filter((p) => presentPaths.has(p)))
-    }
     if (data.user_workspace_root) userWorkspaceRoot.value = data.user_workspace_root
     // 预览请求要按 ref 发，但画布只回传 path：把这次响应里的 path→ref 记下来。
     rememberAddresses([
@@ -3508,6 +3503,12 @@ const loadInner = async (address: FsAddress, options: LoadOptions): Promise<Load
       searchAll.value = false
       recursiveItems.value = []
       searchTruncated.value = false
+    }
+    // 必须在 reset 搜索态之后清理：从全目录搜索切目录时 sourceItems 已回落到新目录 items.value，
+    // 而全目录搜索态 preserveSearch 刷新则跳过此处，交由随后的 runRecursiveSearch 按新结果清理
+    if (thumbForced.value.size > 0 && !(options.preserveSearch && searchMode.value === "all")) {
+      const presentPaths = new Set(sourceItems.value.map((entry) => entry.path))
+      thumbForced.value = new Set(Array.from(thumbForced.value).filter((p) => presentPaths.has(p)))
     }
     if (options.syncUrl !== false) {
       const mode = options.urlMode || (options.preferUserRoot ? "replace" : "push")
@@ -4374,6 +4375,10 @@ const runRecursiveSearch = async (kw: string): Promise<LoadOutcome> => {
     const payload = res.data?.data
     const found = payload?.items
     recursiveItems.value = Array.isArray(found) ? found : []
+    if (thumbForced.value.size > 0) {
+      const presentPaths = new Set(recursiveItems.value.map((entry) => entry.path))
+      thumbForced.value = new Set(Array.from(thumbForced.value).filter((p) => presentPaths.has(p)))
+    }
     rememberAddresses(recursiveItems.value)
     searchTruncated.value = Boolean(payload?.truncated)
     return "ok"

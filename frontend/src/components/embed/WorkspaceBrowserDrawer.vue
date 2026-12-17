@@ -2347,8 +2347,8 @@ watch(
 )
 
 const onDocumentClick = (event: MouseEvent) => {
-  // 移动端长按弹出菜单松手后会触发浏览器合成 click，短窗口内吞掉避免菜单刚弹即关
-  if (Date.now() < suppressNextClickUntil) return
+  // 移动端长按弹出菜单松手后会触发浏览器合成 click，一次性消费掉该合成 click，避免菜单刚弹即关或误吞后续真实点击
+  if (shouldSuppressSyntheticClick(event)) return
   closeActionMenu()
   const target = event.target as Node
   // 团队行菜单自己挂在 body 上，点面板外任意处都要收起（否则会跟着滚动漂在那儿）
@@ -2629,8 +2629,8 @@ const toggleMultiSelectMode = () => {
   if (!multiSelectMode.value) clearMultiSelect()
 }
 
-const onItemRowClick = (item: any) => {
-  if (Date.now() < suppressNextClickUntil) return
+const onItemRowClick = (item: any, event?: MouseEvent) => {
+  if (shouldSuppressSyntheticClick(event)) return
   if (multiSelectMode.value) {
     toggleMultiSelect(item)
   } else {
@@ -3084,9 +3084,20 @@ const submitBatchDelete = async () => {
   await fetchDirectory(currentPath.value, { preserveSearch: true })
 }
 
-/** 移动端长按弹出菜单后抑制松手时的合成 click（防止按住超过 1 秒松手瞬间关掉菜单或误跳进文件夹）。 */
+/** 移动端长按弹出菜单后抑制松手时的合成 click（一次性消费 + 短超时兜底，不吞后续真实点击）。 */
 let suppressNextClickUntil = 0
+let suppressedClickEvent: Event | null = null
 let longPressTriggered = false
+
+const shouldSuppressSyntheticClick = (event?: MouseEvent): boolean => {
+  if (event && event === suppressedClickEvent) return true
+  if (Date.now() < suppressNextClickUntil) {
+    suppressNextClickUntil = 0
+    suppressedClickEvent = event ?? null
+    return true
+  }
+  return false
+}
 
 const handleTouchStart = (event: TouchEvent, item: { path: string; name: string; is_dir: boolean }) => {
   if (!isMobile.value) return
@@ -3106,7 +3117,8 @@ const handleTouchStart = (event: TouchEvent, item: { path: string; name: string;
   longPressTimer.value = setTimeout(() => {
     longPressTimer.value = null
     longPressTriggered = true
-    suppressNextClickUntil = Date.now() + 500
+    suppressedClickEvent = null
+    suppressNextClickUntil = Date.now() + 400
     openContextMenu({ clientX: anchorX, clientY: anchorY } as MouseEvent, parentPath, item)
   }, 550)
 }
@@ -3128,7 +3140,8 @@ const handleTouchEnd = (event?: TouchEvent) => {
   if (longPressTriggered) {
     if (event?.cancelable) event.preventDefault()
     longPressTriggered = false
-    suppressNextClickUntil = Date.now() + 500
+    suppressedClickEvent = null
+    suppressNextClickUntil = Date.now() + 400
   }
 }
 
@@ -3766,7 +3779,7 @@ onUnmounted(() => {
                             ? 'bg-primary/10 dark:bg-primary/20 ring-1 ring-primary/20'
                             : 'hover:bg-gray-100/50 dark:hover:bg-gray-800/40',
                         ]"
-                        @click="onItemRowClick(item)"
+                        @click="onItemRowClick(item, $event)"
                         @dblclick="handleDoubleClick(item)"
                         @contextmenu="handleItemContextMenu($event, item)"
                         @touchstart.passive="handleTouchStart($event, item)"
@@ -3900,7 +3913,7 @@ onUnmounted(() => {
                               ? 'border-dashed border-gray-300 bg-gray-50/40 dark:border-gray-700'
                               : 'border-gray-100 dark:border-gray-800',
                         ]"
-                        @click="onItemRowClick(item)"
+                        @click="onItemRowClick(item, $event)"
                         @dblclick="handleDoubleClick(item)"
                         @contextmenu="handleItemContextMenu($event, item)"
                         @touchstart.passive="handleTouchStart($event, item)"

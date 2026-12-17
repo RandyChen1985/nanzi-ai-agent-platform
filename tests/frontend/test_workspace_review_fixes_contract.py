@@ -57,12 +57,14 @@ def test_drawer_mobile_long_press_scroll_lock_and_team_upload_guards():
     assert "lockDocumentElement?: boolean" in lock
     # 递归搜索与类型筛选刷新联动
     assert "if (options?.preserveSearch && isRecursiveListingActive.value)" in drawer
-    # 移动端长按松手防合成 mousedown/click 误关菜单/跳转
+    # 移动端长按松手防合成 mousedown/click 误关菜单/跳转（一次性消费 + 同冒泡事件去重，不吞后续真实点击）
     assert "let suppressNextClickUntil = 0" in drawer
-    assert "if (Date.now() < suppressNextClickUntil) return" in drawer
+    assert "let suppressedClickEvent: Event | null = null" in drawer
+    assert "const shouldSuppressSyntheticClick = (event?: MouseEvent): boolean => {" in drawer
+    assert "if (shouldSuppressSyntheticClick(event)) return" in drawer
     assert "if (event?.cancelable) event.preventDefault()" in drawer
     assert '@touchend="handleTouchEnd($event)"' in drawer
-    assert drawer.count('@click="onItemRowClick(item)"') == 2
+    assert drawer.count('@click="onItemRowClick(item, $event)"') == 2
     # 团队上传防重入、取消检查与重名提示
     assert "if (teamUploading.value) {" in drawer
     assert "const loaded = await loadTeamDir(rebuilt)" in drawer
@@ -74,6 +76,15 @@ def test_drawer_mobile_long_press_scroll_lock_and_team_upload_guards():
     assert "if (!target || drawerUnmounted) return false" in drawer
     # 团队回收站隐藏历史版本与复制到我的目录
     assert '<template v-if="!teamMenu.item.is_dir && !isTeamTrashView">' in drawer
+    # WorkspaceManage：全目录搜索态刷新时不得拿 items.value 误清子目录已展开的缩略图，
+    # 且切目录清理必须在重置 searchAll / recursiveItems 之后执行
+    manage = _read("frontend/src/views/WorkspaceManage.vue")
+    prune_marker = 'if (thumbForced.value.size > 0 && !(options.preserveSearch && searchMode.value === "all"))'
+    reset_marker = "if (!options.preserveSearch) {"
+    assert prune_marker in manage
+    assert manage.index(reset_marker) < manage.index(prune_marker)
+    assert "const presentPaths = new Set(sourceItems.value.map((entry) => entry.path))" in manage
+    assert "const presentPaths = new Set(recursiveItems.value.map((entry) => entry.path))" in manage
 
 
 def test_picker_save_dialog_and_grant_drawer_stability_guards():

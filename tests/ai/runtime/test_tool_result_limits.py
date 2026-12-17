@@ -212,6 +212,26 @@ async def test_hard_max_read_failure_falls_back_to_default(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_hard_max_read_timeout_falls_back_to_default(monkeypatch):
+    """#5 回归：配置读取卡死时必须在短超时内回落默认值，不得拖住工具返回。"""
+    import asyncio
+    from app.services import config_service as config_module
+    from app.services.ai.runtime.agentscope import tool_result_limits as limits_module
+
+    async def _slow_get(key: str, default: str | None = None) -> str | None:
+        await asyncio.sleep(5)
+        return "200"
+
+    monkeypatch.setattr(limits_module, "HARD_MAX_LOAD_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(
+        config_module,
+        "ConfigService",
+        type("SlowConfigService", (), {"get": staticmethod(_slow_get)}),
+    )
+    assert await load_tool_result_hard_max_chars() == DEFAULT_HARD_MAX_CHARS
+
+
+@pytest.mark.asyncio
 async def test_hard_max_missing_value_falls_back_to_default(monkeypatch):
     _install_hard_max(monkeypatch, value=None)
     assert await load_tool_result_hard_max_chars() == DEFAULT_HARD_MAX_CHARS

@@ -696,3 +696,49 @@ def test_workspace_transfer_blocks_dot_slash_and_host_abs_container_mounts(tmp_p
     )
     with pytest.raises(ValueError, match="容器挂载点"):
         resolve_workspace_source("/app/data/agent_workspaces/alice__1/public", {"user_id": 1})
+
+
+def test_native_write_team_logical_alias_allows_normal_and_blocks_dotfile(tmp_path, monkeypatch):
+    """#1 回归：非 /app/data 数据根部署下，Write 传入 /app/data/team/<slug>/... 不得误判成隐藏点目录。"""
+    from app.services.ai.runtime.agentscope.workspace import _assert_workspace_file_access
+
+    data_base = tmp_path / "custom_data"
+    team_root = data_base / "team"
+    (team_root / "alpha").mkdir(parents=True)
+    ws = str(data_base / "agent_workspaces" / "alice__1")
+    os.makedirs(ws, exist_ok=True)
+
+    monkeypatch.setattr(fs_access, "get_data_base_dir", lambda base=None: str(data_base))
+    monkeypatch.setattr(fs_access, "get_team_root", lambda base=None: str(team_root))
+    user_info = _team_acl_user(owner=True)
+
+    mapped = _assert_workspace_file_access(
+        "Write",
+        {"file_path": "/app/data/team/alpha/hello.txt", "content": "hi"},
+        user_info=user_info,
+        workspace_root=ws,
+    )
+    assert mapped["file_path"] == os.path.realpath("/app/data/team/alpha/hello.txt")
+
+    with pytest.raises(PermissionError, match="隐藏点目录或点文件"):
+        _assert_workspace_file_access(
+            "Write",
+            {"file_path": "/app/data/team/alpha/.secret.txt", "content": "hi"},
+            user_info=user_info,
+            workspace_root=ws,
+        )
+
+
+def test_count_text_occurrences_single_char_needle_is_linear(tmp_path):
+    """#6 回归：单字符 needle 不得因 remainder[-0:] 保留历史文本导致跨块二次扫描或重复计数。"""
+    from app.services.ai.runtime.agentscope.workspace import _count_text_occurrences_in_file
+
+    big = tmp_path / "multi_chunk.txt"
+    # 超过 2 个 1MB 分块，确保跨块 remainder 分支被实际执行
+    big.write_bytes(b"b" * (2 * 1024 * 1024 + 500))
+    assert _count_text_occurrences_in_file(str(big), "a") == 0
+
+    with_hits = tmp_path / "multi_chunk_hits.txt"
+    with_hits.write_bytes(b"a" + b"b" * (1024 * 1024) + b"a" + b"b" * (1024 * 1024) + b"a")
+    assert _count_text_occurrences_in_file(str(with_hits), "a") == 3
+    assert _count_text_occurrences_in_file(str(with_hits), "a", stop_after=2) == 2

@@ -752,11 +752,11 @@ code{font-family:var(--mono)}
             <div class="card">
               <div class="card-h">
                 <span class="num g-budget">1</span>
-                <h3>单个聊天会话最多能装多少内容？（为什么「上下文 Token 预算」只是兜底）</h3>
+                <h3>单个聊天会话最多能装多少内容？（什么时候用模型窗口、什么时候用 ①）</h3>
               </div>
               <div class="seg-ctrl" id="budget-mode-btns">
-                <button type="button" class="seg-btn on" data-bmode="model">情况 A：当前会话选用 128k 大模型（常见）</button>
-                <button type="button" class="seg-btn" data-bmode="fallback">情况 B：模型窗口未登记 / 默认回落</button>
+                <button type="button" class="seg-btn on" data-bmode="model">情况 A：智能体显式指定 / 输入框切换了 128k 模型</button>
+                <button type="button" class="seg-btn" data-bmode="fallback">情况 B：使用系统默认模型 / 模型窗口未登记</button>
               </div>
               <div class="source-banner active-model" id="budget-source-banner"></div>
               <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--t3);flex-wrap:wrap;gap:6px">
@@ -921,10 +921,10 @@ const PARAMS = [
     n: 1, key: 'agent_context_max_tokens', group: 'budget', groupLabel: '上下文预算',
     short: 'Token 预算', title: '上下文 Token 预算', unit: 'token', unitCls: 'token', badgeCls: 'g-budget',
     def: '65,536 (64k)', cur: '131,072', unsaved: true,
-    plain: '单个聊天会话（Session）的“记忆容量”兜底值。正常优先采用当前大模型自带的窗口（如 128k / 256k）；只有读不到模型窗口时，才用它兜底。',
-    up: '读不到模型窗口时，单次会话能装下更多历史对话（但请求费用更高）。',
-    down: '兜底容量更小，会话更早触发历史压缩或截断。',
-    myth: '常见误解：它不会把 128k / 256k 大模型强行压成 64k，模型窗口已登记时它处于休眠备用状态。'
+    plain: '单个聊天会话（Session）的“记忆容量”默认/兜底值。走「系统默认模型」或模型未登记窗口时，直接由本项生效；只有智能体显式指定了模型或输入框临时切换了模型（且已登记窗口）时，才优先采用该模型自带窗口。',
+    up: '使用系统默认模型或未登记窗口的模型时，单次会话能装下更多历史对话（但请求费用更高）。',
+    down: '使用系统默认模型或未登记窗口的模型时，会话更早触发历史压缩或截断。',
+    myth: '常见误解：只要走的是「系统默认模型」，即使注册表里填了模型窗口，依然由本项生效；只有显式指定或切换了模型才会改用模型自身窗口。'
   },
   {
     n: 2, key: 'agent_max_context_messages', group: 'budget', groupLabel: '上下文预算',

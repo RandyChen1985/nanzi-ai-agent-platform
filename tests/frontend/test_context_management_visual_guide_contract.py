@@ -138,6 +138,11 @@ def test_guide_modal_has_four_tabs_watermarks_units_and_controls():
     page = _read(SYSTEM_CONFIG)
     assert "if (contextGuideModalOpen.value) return" in page
 
+    # ① 生效口径必须对齐后端：系统默认模型仍走 agent_context_max_tokens，显式指定/切换模型才用模型窗口
+    assert "系统默认模型" in data
+    assert "系统默认模型" in modal
+    assert "智能体显式指定" in modal
+
     # 文案使用「单个聊天会话（Session）」，不再使用令人困惑的「桌面」隐喻
     assert "桌面" not in modal
     assert "桌面" not in data
