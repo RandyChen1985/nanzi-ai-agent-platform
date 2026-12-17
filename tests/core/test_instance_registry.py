@@ -6,7 +6,7 @@ Redis 命令，用一个内存版 fake 就能锁定行为，跑起来也不依�
 守住的几条约定：
 
 1. 心跳过期（超过 TTL）即判离线，但**别名不能跟着过期**——节点回来要还认得出来；
-2. 主从只来自 ``TASK_SCHEDULER_ENABLED``，出现两个主节点必须报 critical，
+2. 主从对齐调度 Leader 租约；出现两个 Leader 必须报 critical，
    这是「本地实例连到生产 Redis」最常见的事故形态；
 3. 趋势点每分钟一个、只留 24 小时，裁剪靠 ``ZREMRANGEBYSCORE``（进程常驻时
    TTL 会被不断续期，光靠 EXPIRE 永远删不掉旧点）；
@@ -277,13 +277,27 @@ def test_two_primaries_raise_critical_alert():
     multi = next(alert for alert in alerts if alert["code"] == "multi_primary")
     assert multi["level"] == "critical"
     assert set(multi["hosts"]) == {"a", "b"}
-    assert "TASK_SCHEDULER_ENABLED" in multi["message"]
+    assert "Leader" in multi["message"]
+    assert "lock:scheduler_leader" in multi["message"]
 
 
 def test_no_primary_warns():
     alerts = registry._build_alerts([_node("a", primary=False)])
     assert [alert["code"] for alert in alerts] == ["no_primary"]
     assert alerts[0]["level"] == "warning"
+
+
+def test_multiple_scheduler_enabled_standbys_without_leader_still_warn_no_primary():
+    """多副本都开调度开关但无人持有 Leader 时，应告警无 Leader（不是 multi_primary）。"""
+    nodes = [
+        {**_node("a", primary=False), "scheduler_enabled": True},
+        {**_node("b", primary=False), "scheduler_enabled": True},
+    ]
+    alerts = registry._build_alerts(nodes)
+    codes = [alert["code"] for alert in alerts]
+    assert "multi_primary" not in codes
+    assert "no_primary" in codes
+    assert "Standby" in next(a for a in alerts if a["code"] == "no_primary")["message"]
 
 
 def test_primary_offline_is_critical():

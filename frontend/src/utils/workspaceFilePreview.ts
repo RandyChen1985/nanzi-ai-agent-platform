@@ -691,7 +691,11 @@ export async function uploadToWorkspaceDir(
   options?: WorkspaceUploadTransportOptions,
 ) {
   const form = new FormData()
-  form.append('file', file)
+  // 显式传 file.name：webkitdirectory 选出的 File 带有 webkitRelativePath，
+  // 省略第三个参数时浏览器会把 multipart filename 填成「文件夹名/原文件名」，
+  // 导致后端清洗 `/` 后落盘为「文件夹名_原文件名」；同时防御 file.name 为空/undefined 时变成 "undefined"。
+  if (file.name) form.append('file', file, file.name)
+  else form.append('file', file)
   // relativePath 是「含文件名的相对路径」（队列展示用），传给后端的是它的目录部分：
   // 文件名一律以 multipart 的 filename 为准，两边不会互相覆盖。
   const relativeDir = String(options?.relativePath || '')

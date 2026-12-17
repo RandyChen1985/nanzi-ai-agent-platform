@@ -1547,6 +1547,92 @@ async def test_upload_relative_path_keeps_folder_structure(db_session, valid_api
 
 
 @pytest.mark.asyncio
+async def test_upload_relative_path_strips_webkit_relative_prefix_from_filename(
+    db_session, valid_api_key
+):
+    """兼容 webkitdirectory：multipart filename 带匹配 relative_path 前缀时不重命名为 文件夹名_原文件名。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        me_resp = await client.get(
+            "/api/portal/auth/me",
+            headers={"X-API-Key": valid_api_key},
+        )
+        workspace_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+        os.makedirs(workspace_root, exist_ok=True)
+        folder = f"webkit-folder-{uuid.uuid4().hex[:8]}"
+        try:
+            # 1) 一级文件夹：filename="folder/report.txt" + relative_path="folder"
+            resp_top = await client.post(
+                "/api/v1/chat/fs/upload",
+                params={"parent_path": workspace_root, "relative_path": folder},
+                files={"file": (f"{folder}/report.txt", b"top", "text/plain")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert resp_top.status_code == 200, resp_top.text
+            top_data = resp_top.json()["data"]
+            expected_top = os.path.join(workspace_root, folder, "report.txt")
+            assert os.path.normpath(top_data["path"]) == os.path.normpath(expected_top)
+            assert top_data["name"] == "report.txt"
+            assert top_data["stored_name"] == "report.txt"
+            assert os.path.isfile(expected_top)
+
+            # 2) 多级嵌套目录：filename="folder/sub/deep/notes.md" + relative_path="folder/sub/deep"
+            resp_nested = await client.post(
+                "/api/v1/chat/fs/upload",
+                params={"parent_path": workspace_root, "relative_path": f"{folder}/sub/deep"},
+                files={"file": (f"{folder}/sub/deep/notes.md", b"nested", "text/markdown")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert resp_nested.status_code == 200, resp_nested.text
+            nested_data = resp_nested.json()["data"]
+            expected_nested = os.path.join(workspace_root, folder, "sub", "deep", "notes.md")
+            assert os.path.normpath(nested_data["path"]) == os.path.normpath(expected_nested)
+            assert nested_data["name"] == "notes.md"
+            assert nested_data["stored_name"] == "notes.md"
+            assert os.path.isfile(expected_nested)
+
+            # 3) 前缀不匹配时保持原清洗语义（不静默丢弃不匹配路径）
+            resp_mismatch = await client.post(
+                "/api/v1/chat/fs/upload",
+                params={"parent_path": workspace_root, "relative_path": f"{folder}/sub"},
+                files={"file": ("other/raw.txt", b"mismatch", "text/plain")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert resp_mismatch.status_code == 200, resp_mismatch.text
+            assert resp_mismatch.json()["data"]["stored_name"] == "other_raw.txt"
+
+            # 4) POSIX 文件名自身含反斜杠时，仍能正确剥离 `/` 目录前缀（仅把文件名里的 `\` 清洗为 `_`）
+            resp_backslash_name = await client.post(
+                "/api/v1/chat/fs/upload",
+                params={"parent_path": workspace_root, "relative_path": f"{folder}/sub"},
+                files={"file": (f"{folder}/sub/Q1\\Q2.pdf", b"bs", "application/pdf")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert resp_backslash_name.status_code == 200, resp_backslash_name.text
+            assert resp_backslash_name.json()["data"]["stored_name"] == "Q1_Q2.pdf"
+
+            # 5) 兼容 Windows 反斜杠风格目录前缀
+            resp_win_prefix = await client.post(
+                "/api/v1/chat/fs/upload",
+                params={"parent_path": workspace_root, "relative_path": f"{folder}/sub"},
+                files={"file": (f"{folder}\\sub\\win.txt", b"win", "text/plain")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert resp_win_prefix.status_code == 200, resp_win_prefix.text
+            assert resp_win_prefix.json()["data"]["stored_name"] == "win.txt"
+
+            # 6) 剥离前缀后仍走扩展名黑名单（含尾随空格绕过防护）
+            resp_forbidden = await client.post(
+                "/api/v1/chat/fs/upload",
+                params={"parent_path": workspace_root, "relative_path": f"{folder}/sub"},
+                files={"file": (f"{folder}/sub/evil.php ", b"<?php", "text/plain")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert resp_forbidden.status_code == 403, resp_forbidden.text
+        finally:
+            shutil.rmtree(os.path.join(workspace_root, folder), ignore_errors=True)
+
+
+@pytest.mark.asyncio
 async def test_upload_relative_path_rejects_escape_symlink_and_too_deep(db_session, valid_api_key):
     """relative_path 的边界：穿越 / 绝对路径 / 隐藏目录 / 层级过深 / 软链目录一律拒绝。"""
     outside_dir = tempfile.mkdtemp(prefix="upload-escape-")

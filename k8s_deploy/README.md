@@ -1309,14 +1309,40 @@ PVC 不随 Deployment 回滚，回滚前应确认新版本没有改变数据格�
 | --- | --- | --- |
 | 数据库 | 外部共享数据库 | 所有 Pod 使用同一主库/读写拓扑 |
 | Redis | 外部 Redis，保存缓存、状态和分布式锁 | 所有 Pod 使用同一可用 Redis；按需建设 Sentinel/Cluster |
-| 文件 | 默认单 PVC、RWO | 改为可靠的 RWX 共享存储或对象存储，并验证并发读写（`pvc.yaml` 已标注 RWX 迁移指引） |
+| 文件 | 默认单 PVC、RWO | 改为可靠的 RWX 共享存储或对象存储，并验证并发读写（见 `pvc-rwx.example.yaml`） |
 | 浏览器 | Worker 和事件订阅包含进程内注册表 | Ingress 会话粘性只能缓解，仍需验证断线/重连/人工接管 |
 | 会话运行 | 部分活动运行和取消状态进程内 | 需验证跨 Pod 请求、取消和 SSE 连接行为 |
-| 调度器 | 每个应用进程启动调度器；仅部分任务使用 Redis 锁 | 需要单 Leader/独立 Scheduler 或完整分布式去重机制 |
+| 调度器 | 各副本可开 `TASK_SCHEDULER_ENABLED`；Redis `lock:scheduler_leader` 选主 | 验收：仅一个 Leader 跑 APScheduler，Standby 可接管；诊断页「主节点」对齐租约 |
 | Docker 沙箱 | Docker Compose 依赖宿主机 Socket | K8S 中需单独设计安全执行器，不能直接照搬 Socket 挂载 |
 
 因此，当前文档只把单副本作为完整功能基线；多副本属于后续架构改造和验收事项，不是
 修改一个 `replicas` 数字即可完成的部署动作。
+
+### Gate 0 / Gate 1 起步包（推荐顺序）
+
+完整验收条目见 [`docs/superpowers/specs/2026-12-16-cluster-gate01-acceptance-design.md`](../docs/superpowers/specs/2026-12-16-cluster-gate01-acceptance-design.md)。
+
+**无 K8s 运维能力时：先走 Docker / 本机双进程，不要强上集群。**
+
+```bash
+# 推荐（不依赖 nanzi 镜像；与日常 ./dev.sh 隔离 REDIS_DB=15）
+./docker/verify-ha-gate01.sh process
+
+# 已有镜像时
+cd docker && docker compose -f docker-compose.ha.example.yml --env-file .env up -d
+./verify-ha-gate01.sh docker
+```
+
+若团队后续具备 K8s 运维再做下面步骤：
+
+1. **先不要改默认** `deployment.yaml`（保持 `replicas: 1` + `Recreate`）。
+2. 准备共享库 / Redis（Gate 0.1 / 0.2）。
+3. 用 [`pvc-rwx.example.yaml`](./pvc-rwx.example.yaml) 规划 RWX（或对象存储），**备份后再迁**，禁止为扩副本删除现网 PVC。
+4. 对照 [`deployment-multireplica.example.yaml`](./deployment-multireplica.example.yaml)：`replicas: 2`、`RollingUpdate`、每 Pod 独立 `NODE_ID`、各副本 `TASK_SCHEDULER_ENABLED=true`。
+5. Ingress 继续参考 [`ingress.example.yaml`](./ingress.example.yaml) 的 SSE 超时与粘性注解。
+6. 扩容后立刻做 Gate 1：日志里只有一个 Leader；系统诊断「主节点」只有一个；杀 Leader 后 Standby 接管。
+
+未完成 Gate 0 / 1 前，不要进入 SSE / 文件 / 事件洪峰等后续 Gate。
 
 ## 本地静态验证
 

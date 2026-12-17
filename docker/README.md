@@ -10,6 +10,10 @@
 | `docker-compose.yml` | **全栈启动配置**。包含 API 服务及其依赖组件 (Redis) 的编排。 |
 | `docker-compose.ai-agent.yml` | **独立启动配置**。仅包含 API 服务,需通过环境变量连接外部的数据库和缓存。 |
 | `docker-compose.stage.yml` | **预发 / CentOS 单机**。API + MySQL 8 + Redis Stack 全容器化；端口仅绑本机；Linux `host.docker.internal`；不强制挂 Oracle。 |
+| `docker-compose.ha.example.yml` | **多 API Gate0/1 验收**（A/B/C）。同开调度，靠 Redis Leader 租约；默认不挂 docker.sock。 |
+| `verify-ha-gate01.sh` | Gate1：`process`/`process3`（本机 2/3 进程）或 `docker`/`docker3`。 |
+| `verify-ha-events.sh` | 事件中心三机冒烟：worker 全开、`REDIS_DB=15` 隔离本机队列、同一事件入队多次恰一次终态。 |
+| `verify-ha-events-pressure.sh` | 事件中心三机压测：`HA_EVENTS_N`/`DUP`/`CONCURRENCY_MAX` 可调；断言全量恰一次终态。 |
 | `.env.stage` | 预发环境变量（命名对齐 Mozi；`MYSQL_HOST=mysql` / `REDIS_HOST=redis`）；与 `docker-compose.stage.yml` 配套。 |
 | `start-stage.sh` / `stop-stage.sh` | 预发一键启停（`--env-file .env.stage`）。 |
 

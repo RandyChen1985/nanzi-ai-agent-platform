@@ -1,0 +1,22 @@
+# 多副本 / 多节点前置：把默认 RWO PVC 换成集群可用的 RWX（或改用对象存储后不再依赖本 PVC 共享写）。
+# 用法（示例，勿直接覆盖生产未备份的 RWO 卷）：
+#   1. 确认 StorageClass 支持 ReadWriteMany（NFS / Longhorn RWX / 云厂商文件存储等）；
+#   2. 新环境可直接用本文件替代 pvc.yaml 加入 kustomization；
+#   3. 已有 RWO 数据卷：先备份 → 建 RWX 卷 → 迁数据 → 再切 Deployment；禁止为扩副本直接删 PVC。
+# 与 deployment-multireplica.example.yaml 配套使用。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nanzi-ai-agent-data
+  namespace: nanzi-ai-agent
+  labels:
+    app.kubernetes.io/name: nanzi-ai-agent
+    app.kubernetes.io/component: storage
+spec:
+  accessModes:
+    - ReadWriteMany
+  # 若集群默认 StorageClass 不是 RWX，请显式指定，例如：
+  # storageClassName: nfs-client
+  resources:
+    requests:
+      storage: 20Gi

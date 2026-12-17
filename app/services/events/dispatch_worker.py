@@ -47,11 +47,16 @@ from sqlalchemy import select, update
 
 from app.core.orm import AsyncSessionLocal
 from app.models.event_ingress import EventRoute, EventSource, InboundEvent
+from app.core import redis as redis_mod
 from app.services.events.agent_output import persist_agent_output_text
 from app.services.events.dispatch_concurrency import compute_target_concurrency
 from app.services.events.dispatch_queue import dequeue_event_dispatch, dispatch_queue_length
 
 logger = logging.getLogger(__name__)
+
+#: 跨节点「正在派发」租约前缀。多实例 reclaim 只看本进程 in-flight 会误杀他节点长任务；
+#: 持有此 key 表示任一节点仍在跑，禁止回收。与队列 key 同属 ``nanzi:events:*``。
+DISPATCH_INFLIGHT_KEY_PREFIX = "nanzi:events:inflight:"
 
 # 同一次领取内：Agent 抛异常或返回 error 均计一次失败，自动再跑；满额停在 failed，可手动重放。
 # 路由缺失 / 身份无效等预检失败不进此循环（一次即 failed）。
@@ -209,6 +214,71 @@ _LOOP_IDLE_SLEEP_SEC = 0.05
 def is_event_dispatch_in_flight(event_id: str) -> bool:
     """本进程 worker 是否正在执行该事件（热重载后集合为空，僵死 dispatching 视为孤儿）。"""
     return str(event_id or "") in _in_flight_event_ids
+
+
+def _dispatch_inflight_key(event_id: str) -> str:
+    return f"{DISPATCH_INFLIGHT_KEY_PREFIX}{event_id}"
+
+
+async def mark_event_dispatch_inflight(
+    event_id: str, *, ttl_s: int | None = None
+) -> None:
+    """写入/续期跨节点 inflight 租约（Redis SET EX）。无 Redis 时静默跳过。"""
+    eid = str(event_id or "").strip()
+    if not eid:
+        return
+    client = redis_mod.redis_client
+    if client is None:
+        return
+    ttl = int(ttl_s) if ttl_s is not None else _dispatch_stale_after_s()
+    ttl = max(60, ttl)
+    token = (
+        os.environ.get("NODE_ID")
+        or os.environ.get("INSTANCE_NAME")
+        or "1"
+    ).strip() or "1"
+    try:
+        await client.set(_dispatch_inflight_key(eid), token, ex=ttl)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "event dispatch: mark inflight lease failed for %s: %s", eid, exc
+        )
+
+
+async def clear_event_dispatch_inflight(event_id: str) -> None:
+    """清除跨节点 inflight 租约。"""
+    eid = str(event_id or "").strip()
+    if not eid:
+        return
+    client = redis_mod.redis_client
+    if client is None:
+        return
+    try:
+        await client.delete(_dispatch_inflight_key(eid))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "event dispatch: clear inflight lease failed for %s: %s", eid, exc
+        )
+
+
+async def is_event_dispatch_inflight_anywhere(event_id: str) -> bool:
+    """本进程 in-flight **或** Redis 租约存在 → 任一节点仍在跑，不可回收。"""
+    eid = str(event_id or "").strip()
+    if not eid:
+        return False
+    if is_event_dispatch_in_flight(eid):
+        return True
+    client = redis_mod.redis_client
+    if client is None:
+        return False
+    try:
+        return bool(await client.exists(_dispatch_inflight_key(eid)))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "event dispatch: inflight lease probe failed for %s: %s", eid, exc
+        )
+        # 探测失败时偏保守：当作仍在飞，避免误回收导致双跑
+        return True
 
 _EVENT_PROMPT_FIELDS = (
     "id",
@@ -799,6 +869,20 @@ def _prune_in_flight() -> None:
 async def _run_one(event_id: str) -> None:
     eid = str(event_id)
     _in_flight_event_ids.add(eid)
+    await mark_event_dispatch_inflight(eid)
+    renew_stop = asyncio.Event()
+
+    async def _renew_lease() -> None:
+        # 长任务续期：TTL = stale 阈值，约每 1/3 TTL 续一次，避免他节点误回收
+        interval = max(20.0, float(_dispatch_stale_after_s()) / 3.0)
+        while not renew_stop.is_set():
+            try:
+                await asyncio.wait_for(renew_stop.wait(), timeout=interval)
+                break
+            except asyncio.TimeoutError:
+                await mark_event_dispatch_inflight(eid)
+
+    renew_task = asyncio.create_task(_renew_lease())
     try:
         await process_inbound_event(event_id)
     except asyncio.CancelledError:
@@ -842,12 +926,19 @@ async def _run_one(event_id: str) -> None:
                 persist_exc,
             )
     finally:
+        renew_stop.set()
+        renew_task.cancel()
+        try:
+            await renew_task
+        except asyncio.CancelledError:
+            pass
+        await clear_event_dispatch_inflight(eid)
         _in_flight_event_ids.discard(eid)
 
 
 #: 唯一僵死阈值配置 ``EVENT_DISPATCH_STALE_S``：``dispatching`` 超过此时长才视为确认死亡可回收（秒）。
 #: 默认 600：Agent 单次常 2–3 分钟、重试 3 次最坏约 9 分钟；回收前还会排除本进程
-#: in-flight 的任务（真在跑的不回收），阈值只兜跨进程僵死（热重载/滚动重启遗留）。
+#: in-flight **以及** Redis 跨节点租约（真在跑的不回收），阈值只兜确认死亡的僵死行。
 #: internal_precheck.public_status 的对外状态判定同读此配置，不再各自写死。
 def _dispatch_stale_after_s() -> int:
     raw = str(os.environ.get("EVENT_DISPATCH_STALE_S") or "").strip()
@@ -860,7 +951,7 @@ def _dispatch_stale_after_s() -> int:
 async def reclaim_stale_dispatching(*, stale_after_s: int | None = None) -> int:
     """唯一回收器：回收「确认死亡」的 ``dispatching``，统一动作 = 置 ``queued`` +
     清 ``dispatch`` + enqueue 补队。``updated_at`` 早于阈值才回收；``request_key``
-    占用行（内部预审）不回收；本进程 in-flight 的任务不回收（真在跑，防双跑）。
+    占用行（内部预审）不回收；本进程 in-flight / Redis 跨节点租约持有中的不回收。
     启动与 worker 空闲时都调这一个入口，避免一次入站被误二次执行。
     """
     from app.services.events.dispatch_queue import enqueue_event_dispatch
@@ -878,13 +969,13 @@ async def reclaim_stale_dispatching(*, stale_after_s: int | None = None) -> int:
             request_key = getattr(event, "request_key", None)
             if request_key is not None and str(request_key).strip():
                 continue
-            if is_event_dispatch_in_flight(str(event.id)):
+            eid = str(event.id)
+            if await is_event_dispatch_inflight_anywhere(eid):
                 continue
             updated = getattr(event, "updated_at", None)
             # 无 updated_at 视为陈旧；有则必须早于 cutoff
             if updated is not None and updated > cutoff:
                 continue
-            eid = str(event.id)
             event.status = "queued"
             event.dispatch = None
             event.updated_at = now

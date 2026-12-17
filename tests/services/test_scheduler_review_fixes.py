@@ -333,6 +333,22 @@ async def test_audit_log_maintenance_degrades_when_redis_is_none():
 # ── 6. Leader 租约锁防多启 ──────────────────────────────────────────────────────
 
 
+def test_holds_leader_lock_requires_token_and_running_scheduler():
+    svc = object.__new__(sched_mod.TaskSchedulerService)
+    svc._leader_lock_token = None
+    svc._scheduler = None
+    assert svc.holds_leader_lock() is False
+
+    fake = MagicMock()
+    fake.running = True
+    svc._scheduler = fake
+    svc._leader_lock_token = "tok"
+    assert svc.holds_leader_lock() is True
+
+    fake.running = False
+    assert svc.holds_leader_lock() is False
+
+
 @pytest.mark.asyncio
 async def test_scheduler_start_enters_standby_when_leader_lock_held_by_another_node():
     svc = object.__new__(sched_mod.TaskSchedulerService)
@@ -349,6 +365,7 @@ async def test_scheduler_start_enters_standby_when_leader_lock_held_by_another_n
 
         assert svc._scheduler is None
         assert svc._leader_lock_token is None
+        assert svc.holds_leader_lock() is False
         assert svc._standby_task is not None and not svc._standby_task.done()
     finally:
         await svc.stop()
