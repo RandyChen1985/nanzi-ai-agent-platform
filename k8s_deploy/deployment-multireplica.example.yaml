@@ -1,0 +1,94 @@
+# 多副本示例：仅在完成 Gate0（共享库/Redis + RWX/对象存储 + Ingress 粘性）后使用。
+# 默认 deployment.yaml 仍保持 replicas=1 + Recreate，作为完整功能基线。
+# 切换步骤概要：
+#   1. 应用 pvc-rwx.example.yaml（或等价 RWX/对象存储方案）并完成数据迁移；
+#   2. 用本文件内容替换/覆盖 deployment.yaml 中的 replicas 与 strategy（或经 kustomize patch）；
+#   3. 确认 ConfigMap/Secret 中各副本 TASK_SCHEDULER_ENABLED=true（靠 Redis Leader 租约互斥）；
+#   4. kubectl apply 后按 docs/superpowers/specs/2026-12-16-cluster-gate01-acceptance-design.md 跑 Gate0/1。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nanzi-ai-agent
+  namespace: nanzi-ai-agent
+  labels:
+    app.kubernetes.io/name: nanzi-ai-agent
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: nanzi-ai-agent-platform
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: nanzi-ai-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nanzi-ai-agent
+        app.kubernetes.io/component: api
+        app.kubernetes.io/part-of: nanzi-ai-agent-platform
+    spec:
+      serviceAccountName: nanzi-ai-agent-sa
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: api
+          image: nanzi-ai-agent:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8082
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: nanzi-ai-agent-config
+            - secretRef:
+                name: nanzi-ai-agent-secret
+          # 多副本时请为每个 Pod 配不同 NODE_ID（可用 Downward API 拼 hostname）
+          env:
+            - name: NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: TASK_SCHEDULER_ENABLED
+              value: "true"
+          volumeMounts:
+            - name: app-data
+              mountPath: /app/data
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+      volumes:
+        - name: app-data
+          persistentVolumeClaim:
+            claimName: nanzi-ai-agent-data

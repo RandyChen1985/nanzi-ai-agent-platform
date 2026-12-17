@@ -564,6 +564,74 @@ async def test_startup_reclaim_skips_fresh_dispatching(monkeypatch):
     session.commit.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_reclaim_skips_cross_node_redis_inflight_lease(monkeypatch):
+    """多实例：他节点仍在跑时，本机不得因 updated_at 过期误回收（防双跑）。"""
+    from datetime import datetime, timedelta
+
+    remote = _event(id="evt-remote", status="dispatching", route_hits=["route-x"])
+    remote.updated_at = datetime.utcnow() - timedelta(seconds=1200)
+    enqueued: list[str] = []
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=None)
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [remote]
+    session.execute = AsyncMock(return_value=result)
+    session.commit = AsyncMock()
+
+    monkeypatch.setattr(dw, "AsyncSessionLocal", MagicMock(return_value=session))
+    monkeypatch.setattr(
+        "app.services.events.dispatch_queue.enqueue_event_dispatch",
+        AsyncMock(side_effect=lambda eid: enqueued.append(eid)),
+    )
+    # 本进程无 in-flight，但 Redis 租约显示他节点仍在跑
+    assert not dw.is_event_dispatch_in_flight("evt-remote")
+    monkeypatch.setattr(
+        dw,
+        "is_event_dispatch_inflight_anywhere",
+        AsyncMock(return_value=True),
+    )
+
+    n = await dw.reclaim_stale_dispatching()
+    assert n == 0
+    assert remote.status == "dispatching"
+    assert enqueued == []
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_run_one_marks_and_clears_redis_inflight_lease(monkeypatch):
+    """_run_one 进出必须打/清跨节点租约，供其它实例 reclaim 可见。"""
+    marks: list[str] = []
+    clears: list[str] = []
+
+    monkeypatch.setattr(
+        dw,
+        "mark_event_dispatch_inflight",
+        AsyncMock(side_effect=lambda eid, **kw: marks.append(str(eid))),
+    )
+    monkeypatch.setattr(
+        dw,
+        "clear_event_dispatch_inflight",
+        AsyncMock(side_effect=lambda eid: clears.append(str(eid))),
+    )
+    monkeypatch.setattr(dw, "process_inbound_event", AsyncMock(return_value="failed"))
+
+    await dw._run_one("evt-lease-1")
+    assert marks == ["evt-lease-1"]
+    assert clears == ["evt-lease-1"]
+    assert not dw.is_event_dispatch_in_flight("evt-lease-1")
+
+
+def test_inflight_lease_helpers_exist():
+    assert callable(dw.mark_event_dispatch_inflight)
+    assert callable(dw.clear_event_dispatch_inflight)
+    assert callable(dw.is_event_dispatch_inflight_anywhere)
+    assert dw.DISPATCH_INFLIGHT_KEY_PREFIX.startswith("nanzi:events:")
+
+
 def test_reclaim_alias_removed():
     """收口：启动不再有独立别名回收器，只保留 reclaim_stale_dispatching 一个入口。"""
     assert not hasattr(dw, "reclaim_orphaned_dispatching_on_startup")

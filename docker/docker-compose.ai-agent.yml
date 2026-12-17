@@ -37,7 +37,7 @@ services:
       # 业务默认时区（与系统配置 platform_timezone 默认值一致）
       - TZ=${TZ:-Asia/Shanghai}
       - PLATFORM_TIMEZONE=${PLATFORM_TIMEZONE:-Asia/Shanghai}
-      # 是否在当前容器启动 APScheduler；多副本部署时只在一个实例设为 true
+      # 多实例可都设 true；真正跑 APScheduler 的靠 Redis lock:scheduler_leader
       - TASK_SCHEDULER_ENABLED=${TASK_SCHEDULER_ENABLED:-true}
       # 浏览器人工接管/查看允许的来源（逗号分隔）。留空时只放行与 Host 同源的页面；
       # 前端与平台不同域时必须填，否则人工接管页拿不到画面。

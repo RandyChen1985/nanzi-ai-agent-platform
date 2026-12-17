@@ -186,3 +186,41 @@ def test_k8s_build_sandbox_image_script_and_docs_contract():
     assert "build-k8s-sandbox-image.sh" in readme_text
     assert "网关预置镜像" in readme_text
     assert "check-sandbox-image" in readme_text
+
+
+def test_k8s_multireplica_examples_stay_opt_in_and_default_remains_single_replica():
+    """多副本示例不得进入默认 kustomization；基线仍是单副本 + Recreate + RWO。"""
+    kustomization = (K8S_DIR / "kustomization.yaml").read_text(encoding="utf-8")
+    deployment = (K8S_DIR / "deployment.yaml").read_text(encoding="utf-8")
+    pvc = (K8S_DIR / "pvc.yaml").read_text(encoding="utf-8")
+    rwx = (K8S_DIR / "pvc-rwx.example.yaml").read_text(encoding="utf-8")
+    multi = (K8S_DIR / "deployment-multireplica.example.yaml").read_text(encoding="utf-8")
+    docs = (K8S_DIR / "README.md").read_text(encoding="utf-8")
+
+    assert "pvc-rwx.example.yaml" not in kustomization
+    assert "deployment-multireplica.example.yaml" not in kustomization
+    assert "replicas: 1" in deployment
+    assert "type: Recreate" in deployment
+    assert "ReadWriteOnce" in pvc
+    assert "ReadWriteMany" in rwx
+    assert "replicas: 2" in multi
+    assert "type: RollingUpdate" in multi
+    assert "TASK_SCHEDULER_ENABLED" in multi
+    assert "Gate 0 / Gate 1" in docs
+    assert "deployment-multireplica.example.yaml" in docs
+    assert "pvc-rwx.example.yaml" in docs
+    assert "lock:scheduler_leader" in docs
+
+
+def test_cluster_gate01_acceptance_spec_exists():
+    spec = (
+        ROOT
+        / "docs"
+        / "superpowers"
+        / "specs"
+        / "2026-12-16-cluster-gate01-acceptance-design.md"
+    )
+    text = spec.read_text(encoding="utf-8")
+    assert "Gate 0" in text
+    assert "Gate 1" in text
+    assert "deployment-multireplica.example.yaml" in text

@@ -1,0 +1,86 @@
+# Docker 多 API 实例 — Gate0/1 验收用（2 或 3 台；无 K8s 团队优先走这条）
+#
+# 前提：
+#   1. 已构建 nanzi-ai-agent:latest（或设 NANZI_IMAGE）
+#   2. docker/.env 指向同一套可达的 DB + Redis（容器内常用 host.docker.internal）
+#   3. 各实例都开 TASK_SCHEDULER_ENABLED=true，靠 Redis lock:scheduler_leader 选主
+#
+# 启动：
+#   cd docker && docker compose -f docker-compose.ha.example.yml --env-file .env up -d
+# 验收：
+#   ./verify-ha-gate01.sh docker    # A+B
+#   ./verify-ha-gate01.sh docker3   # A+B+C
+#
+# 默认不挂 docker.sock：本文件只验调度 Leader / 多实例存活，与 DooD 沙箱正交。
+version: "3.8"
+
+x-ha-env: &ha-env
+  TASK_SCHEDULER_ENABLED: "true"
+  API_SERVICE_ENV: ${API_SERVICE_ENV:-production}
+  DATABASE_TYPE: ${DATABASE_TYPE:-mysql}
+  MYSQL_HOST: ${MYSQL_HOST:-host.docker.internal}
+  MYSQL_PORT: ${MYSQL_PORT:-3306}
+  MYSQL_DB: ${MYSQL_DB:-nanzi_ai_agent_platform}
+  MYSQL_USER: ${MYSQL_USER:-root}
+  MYSQL_PASSWORD: ${MYSQL_PASSWORD:-root123}
+  POSTGRES_HOST: ${POSTGRES_HOST:-host.docker.internal}
+  POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+  POSTGRES_DB: ${POSTGRES_DB:-nanzi_ai_agent_platform}
+  POSTGRES_USER: ${POSTGRES_USER:-postgres}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-your_password}
+  REDIS_HOST: ${REDIS_HOST:-host.docker.internal}
+  REDIS_PORT: ${REDIS_PORT:-6379}
+  REDIS_DB: ${REDIS_DB:-0}
+  REDIS_PASSWORD: ${REDIS_PASSWORD:-root123}
+  REDIS_ENABLE: "true"
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+  USE_ORACLE_THICK_MODE: "0"
+
+services:
+  ai-agent-a:
+    image: ${NANZI_IMAGE:-nanzi-ai-agent:latest}
+    container_name: nanzi-ai-agent-ha-a
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8082:8082"
+    volumes:
+      - ${HOST_DATA_DIR:-./data}:/app/data
+    environment:
+      <<: *ha-env
+      NODE_ID: ha-a
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  ai-agent-b:
+    image: ${NANZI_IMAGE:-nanzi-ai-agent:latest}
+    container_name: nanzi-ai-agent-ha-b
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8083:8082"
+    volumes:
+      - ${HOST_DATA_DIR:-./data}:/app/data
+    environment:
+      <<: *ha-env
+      NODE_ID: ha-b
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  ai-agent-c:
+    image: ${NANZI_IMAGE:-nanzi-ai-agent:latest}
+    container_name: nanzi-ai-agent-ha-c
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8084:8082"
+    volumes:
+      - ${HOST_DATA_DIR:-./data}:/app/data
+    environment:
+      <<: *ha-env
+      NODE_ID: ha-c
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped

@@ -2077,6 +2077,12 @@ class TaskSchedulerService:
             cls._instance = super(TaskSchedulerService, cls).__new__(cls)
         return cls._instance
 
+    def holds_leader_lock(self) -> bool:
+        """本进程是否持有调度器 Leader 租约（多副本下「真正在跑 APScheduler」的那台）。"""
+        return bool(self._leader_lock_token) and bool(
+            self._scheduler and self._scheduler.running
+        )
+
     async def _stop_standby_loop(self) -> None:
         task = self._standby_task
         self._standby_task = None

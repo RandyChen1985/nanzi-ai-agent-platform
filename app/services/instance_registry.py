@@ -14,9 +14,9 @@ Key 设计（所有实例连的是同一个 Redis）：
 ``nanzi:instance:{host}:series``   ZSET，每分钟 1 点，保留 24 小时后自动裁剪
 ``nanzi:instance:alias:{host}``    STRING，页面编辑的别名，不设 TTL
 
-「主 / 从」直接取 ``settings.TASK_SCHEDULER_ENABLED``：它决定这个进程要不要跑
-定时任务调度，页面只做展示与多主校验，不提供在线切换——那会造出「页面说是从、
-进程仍在跑调度」的假一致。
+「主 / 从」对齐调度器 Leader 租约（``lock:scheduler_leader``）：多副本下各节点
+都可以 ``TASK_SCHEDULER_ENABLED=true``，未抢到租约的进入 Standby；诊断页的
+「主节点」只标真正持有租约并在跑 APScheduler 的那台。页面不做在线切主。
 """
 
 from __future__ import annotations
@@ -37,6 +37,16 @@ from sqlalchemy import text
 from app.core.config import settings
 from app.core.redis import get_redis
 from app.core.request_metrics import loop_lag, metrics
+
+
+def _scheduler_is_leader() -> bool:
+    """本进程是否持有调度器 Leader（避免诊断页把「调度开关开着」误报成多主）。"""
+    try:
+        from app.services.ai.scheduler_service import scheduler_service
+
+        return bool(scheduler_service.holds_leader_lock())
+    except Exception:  # noqa: BLE001
+        return False
 
 logger = logging.getLogger(__name__)
 
@@ -314,7 +324,10 @@ async def _collect_snapshot(client, seq: int) -> Dict[str, str]:
         "instance_id": host,
         "hostname": real_hostname(),
         "node_id": configured_node_id(),
-        "primary": "true" if settings.TASK_SCHEDULER_ENABLED else "false",
+        # primary = 当前持有调度器 Leader 租约（多副本下各节点都可开 TASK_SCHEDULER_ENABLED，
+        # 真正跑 APScheduler 的只有 Leader；诊断页「主节点」应对齐租约，而不是 env 开关）。
+        "primary": "true" if _scheduler_is_leader() else "false",
+        "scheduler_enabled": "true" if settings.TASK_SCHEDULER_ENABLED else "false",
         "runtime_kind": _detect_runtime_kind(),
         "node_name": (os.environ.get("NODE_NAME") or real_hostname()).strip(),
         "pod_ip": _detect_pod_ip(),
@@ -517,6 +530,9 @@ def _parse_instance(host: str, raw: Dict[str, Any], alias: str, series: List[Dic
         "host": host,
         "alias": alias or "",
         "primary": _to_bool(data.get("primary")),
+        "scheduler_enabled": _to_bool(
+            data.get("scheduler_enabled", data.get("primary"))
+        ),
         "online": online,
         "heartbeat_age_seconds": age_seconds,
         "heartbeat_at": data.get("heartbeat_at", ""),
@@ -592,10 +608,10 @@ def _build_alerts(instances: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 "code": "multi_primary",
                 "hosts": [item["host"] for item in primaries],
                 "message": (
-                    f"检测到 {len(primaries)} 个主节点（"
+                    f"检测到 {len(primaries)} 个调度 Leader（"
                     + "、".join(item["alias"] or item["host"] for item in primaries)
-                    + "）：它们都会执行定时任务与调度，可能出现重复触发。"
-                    "TASK_SCHEDULER_ENABLED=true 只应在主节点上开启。"
+                    + "）：Leader 租约脑裂，定时任务可能重复触发。"
+                    "请检查 Redis 锁 lock:scheduler_leader 与各实例时钟/网络分区。"
                 ),
             }
         )
@@ -606,18 +622,30 @@ def _build_alerts(instances: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 "code": "primary_offline",
                 "hosts": [primaries[0]["host"]],
                 "message": (
-                    f"主节点 {primaries[0]['alias'] or primaries[0]['host']} 已离线："
-                    "定时任务与调度会停摆，请尽快恢复或把主节点切到其他实例。"
+                    f"调度 Leader {primaries[0]['alias'] or primaries[0]['host']} 已离线："
+                    "若 Standby 未在租约过期后接管，定时任务会停摆；请确认其他副本"
+                    " TASK_SCHEDULER_ENABLED=true 且 Redis 可用。"
                 ),
             }
         )
     if not primaries:
+        any_scheduler_enabled = any(
+            bool(item.get("scheduler_enabled", item.get("primary")))
+            for item in instances
+        )
         alerts.append(
             {
                 "level": "warning",
                 "code": "no_primary",
                 "hosts": [],
-                "message": "没有实例开启 TASK_SCHEDULER_ENABLED：定时任务与调度不会执行。",
+                "message": (
+                    "当前没有实例持有调度器 Leader 租约：定时任务不会执行。"
+                    + (
+                        "请确认至少一台 TASK_SCHEDULER_ENABLED=true，且 Redis 锁可用。"
+                        if not any_scheduler_enabled
+                        else "各节点可能都在 Standby 抢锁失败，请检查 Redis。"
+                    )
+                ),
             }
         )
 

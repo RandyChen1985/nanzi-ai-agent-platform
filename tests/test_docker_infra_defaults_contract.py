@@ -213,3 +213,46 @@ def test_stage_env_file_targets_compose_service_names():
     assert (ROOT / "docker" / "start-stage.sh").is_file()
     assert (ROOT / "docker" / "stop-stage.sh").is_file()
     assert not (ROOT / "docker" / "env.stage.example").exists()
+
+
+def test_ha_compose_example_is_multi_api_shared_deps_and_all_enable_scheduler():
+    """无 K8s 时用 Docker 多 API 验 Gate0/1：共享依赖、三 NODE_ID、全开调度。"""
+    path = ROOT / "docker" / "docker-compose.ha.example.yml"
+    text = path.read_text(encoding="utf-8")
+    assert path.is_file()
+    assert "ai-agent-a:" in text
+    assert "ai-agent-b:" in text
+    assert "ai-agent-c:" in text
+    assert "ha-a" in text and "ha-b" in text and "ha-c" in text
+    assert "TASK_SCHEDULER_ENABLED" in text
+    assert "127.0.0.1:8082:8082" in text
+    assert "127.0.0.1:8083:8082" in text
+    assert "127.0.0.1:8084:8082" in text
+    # 示例不得默认挂 docker.sock（HA 验收与沙箱正交，降低误开公网风险）
+    assert "/var/run/docker.sock" not in text
+    assert "host.docker.internal" in text
+
+
+def test_ha_gate01_verify_script_supports_process_and_docker_modes():
+    script = ROOT / "docker" / "verify-ha-gate01.sh"
+    text = script.read_text(encoding="utf-8")
+    assert script.is_file()
+    assert "process3" in text
+    assert "docker3" in text
+    assert "lock:scheduler_leader" in text or "Standby" in text
+    assert "8012" in text and "8014" in text
+    assert "exactly 1 takeover" in text or "split-brain" in text
+    assert "接管" in text or "Standby" in text
+
+
+def test_ha_events_verify_script_is_three_worker_isolated_from_dev_redis():
+    """三机事件冒烟：worker 全开、REDIS_DB=15 隔离、恰一次终态、对照 8002。"""
+    script = ROOT / "docker" / "verify-ha-events.sh"
+    text = script.read_text(encoding="utf-8")
+    assert script.is_file()
+    assert "EVENT_DISPATCH_WORKER" in text
+    assert "REDIS_DB" in text and "15" in text
+    assert "cluster-smoke" in text
+    assert "8012" in text and "8014" in text
+    assert "8002" in text
+    assert "nanzi:events:dispatch" in text
