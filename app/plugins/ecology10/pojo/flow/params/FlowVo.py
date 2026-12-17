@@ -23,3 +23,6 @@ class FlowVo(BaseModel):
     needNextNode: Optional[Any] = None
     needRejectLink: Optional[Any] = None
     nodeId: Optional[str] = None
+    workflowType: Optional[Any] = None
+    workflowName: Optional[str] = None
+    status: Optional[Any] = None

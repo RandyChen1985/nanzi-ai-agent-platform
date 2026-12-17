@@ -15,6 +15,7 @@ FLOW_GET_REQUEST = "flow.get_request"
 FLOW_GET_REQUEST_LOG = "flow.get_request_log"
 FLOW_GET_REJECT_NODES = "flow.get_reject_nodes"
 FLOW_GET_NODE_INFO = "flow.get_node_info"
+FLOW_GET_BASE_INFO = "flow.get_base_info"
 FLOW_SUBMIT = "flow.submit"
 FLOW_REJECT = "flow.reject"
 

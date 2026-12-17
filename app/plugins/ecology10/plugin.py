@@ -62,7 +62,13 @@ ECOLOGY10_META = PluginMeta(
             "工作流程",
             "获取全部工作流类型",
             "GET",
-            "/api/workflow/v2/classify",
+            "/workflow/v2/classify",
+        ),
+        PluginCapability(
+            "工作流程",
+            "查询工作流信息",
+            "POST",
+            "/api/workflow/pathdef/openapi/getBaseInfoByCondition",
         ),
         PluginCapability(
             "工作流程",
@@ -173,7 +179,7 @@ ECOLOGY10_META = PluginMeta(
             "工作流程",
             "获取全部工作流类型",
             "GET",
-            "/papi/openapi/api/workflow/v2/classify",
+            "/papi/openapi/workflow/v2/classify",
         ),
         PluginCapability(
             "工作流程",

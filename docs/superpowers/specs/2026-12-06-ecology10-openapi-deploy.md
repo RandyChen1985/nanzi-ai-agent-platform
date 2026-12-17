@@ -59,7 +59,7 @@
 | 工作流程 | 已办流程数量（含未归档） | POST | `/api/workflow/list/paService/v1/getHandledWorkflowRequestCount` |
 | 工作流程 | 已归档已办列表 | POST | `/api/workflow/list/paService/v1/getProcessedWorkflowRequestList` |
 | 工作流程 | 已归档已办数量 | POST | `/api/workflow/list/paService/v1/getProcessedWorkflowRequestCount` |
-| 工作流程 | 获取全部工作流类型 | GET | `/papi/openapi/api/workflow/v2/classify` |
+| 工作流程 | 获取全部工作流类型 | GET | `/papi/openapi/workflow/v2/classify` |
 | 工作流程 | 查询工作流信息 | POST | `/api/workflow/pathdef/openapi/getBaseInfoByCondition` |
 | 工作流程 | 查询工作流节点信息 | POST | `/api/workflow/pathdef/openapi/getNodeInfoByCondition` |
 | 工作流程 | 获取流程信息 | GET | `/api/workflow/core/paService/v1/getWorkflowRequest` |

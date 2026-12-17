@@ -28,6 +28,39 @@ def _json_transport(recorder: dict, response_json: dict):
     return httpx.MockTransport(handler)
 
 
+def _route_transport(recorder: dict, routes: dict):
+    """按 URL 后缀返回不同 JSON；recorder 记下最近一次请求。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        recorder["method"] = request.method
+        recorder["url"] = str(request.url)
+        recorder["headers"] = dict(request.headers)
+        body = request.content or b""
+        ct = request.headers.get("content-type", "")
+        if request.method == "GET":
+            recorder["params"] = dict(request.url.params)
+        elif "application/json" in ct:
+            recorder["json"] = json.loads(body.decode() or "{}")
+        else:
+            recorder["form"] = dict(httpx.QueryParams(body.decode() if body else ""))
+        url = str(request.url)
+        calls = recorder.setdefault("calls", [])
+        calls.append(
+            {
+                "method": recorder["method"],
+                "url": recorder["url"],
+                "json": recorder.get("json"),
+                "params": recorder.get("params"),
+            }
+        )
+        for suffix, payload in routes.items():
+            if suffix in url:
+                return httpx.Response(200, json=payload)
+        return httpx.Response(404, json={"message": {"errcode": "404"}})
+
+    return httpx.MockTransport(handler)
+
+
 @pytest.mark.asyncio
 async def test_classify_flow_v2_query_get():
     from app.plugins.ecology10.pojo.flow.params.FlowVo import FlowVo
@@ -47,7 +80,7 @@ async def test_classify_flow_v2_query_get():
     )
     assert recorder["method"] == "GET"
     assert recorder["url"].startswith(
-        "https://api.eteams.cn/papi/openapi/api/workflow/v2/classify"
+        "https://api.eteams.cn/papi/openapi/workflow/v2/classify"
     )
     assert recorder["params"]["access_token"] == "tok"
     assert recorder["params"]["userid"] == "u1"
@@ -90,6 +123,134 @@ async def test_get_node_info_by_condition_json_body():
     assert "nodeId" not in recorder["json"]
     assert result.startNodeId == "n0"
     assert result.nodeList[0]["nodeName"] == "发起节点"
+
+
+@pytest.mark.asyncio
+async def test_get_base_info_by_condition_json_body():
+    from app.plugins.ecology10.pojo.flow.params.FlowVo import FlowVo
+    from app.plugins.ecology10.service.FlowService import FlowService
+
+    recorder: dict = {}
+    transport = _route_transport(
+        recorder,
+        {
+            "/api/workflow/pathdef/openapi/getBaseInfoByCondition": {
+                "message": {"errcode": "0", "errmsg": "success"},
+                "baseInfoList": [
+                    {
+                        "id": "wf-9",
+                        "workflowName": "费用报销申请",
+                        "workflowDesc": "费用报销",
+                        "workflowType": "1103035116023498936",
+                        "status": "VALID",
+                        "tenantKey": "should-drop",
+                        "createTime": [2026, 12, 17, 11, 0, 0],
+                        "bridgeService": "fna",
+                    }
+                ],
+            },
+            "/workflow/v2/classify": {
+                "message": {"errcode": "0", "errmsg": "success"},
+                "formCategories": [
+                    {"id": "1103035116023498936", "name": "费用报销"},
+                    {"id": "-1", "name": "其它"},
+                ],
+            },
+        },
+    )
+    vo = FlowVo(
+        accessToken="tok",
+        userid="u1",
+        workflowType="-1",
+        workflowName="费用报销申请",
+        status="1",
+    )
+    result = await FlowService.getBaseInfoByCondition(
+        vo, "https://api.eteams.cn/papi/openapi", {}, transport=transport
+    )
+    post = next(
+        c
+        for c in recorder["calls"]
+        if c["url"].endswith("/api/workflow/pathdef/openapi/getBaseInfoByCondition")
+    )
+    assert post["method"] == "POST"
+    assert post["json"]["access_token"] == "tok"
+    assert post["json"]["userid"] == "u1"
+    assert post["json"]["workflowType"] == "-1"
+    assert post["json"]["workflowName"] == "费用报销申请"
+    assert post["json"]["status"] == "1"
+    item = result.baseInfoList[0]
+    dumped = item.model_dump() if hasattr(item, "model_dump") else dict(item)
+    assert dumped["id"] == "wf-9"
+    assert dumped["workflowName"] == "费用报销申请"
+    assert dumped["workflowDesc"] == "费用报销"
+    assert dumped["workflowType"] == "1103035116023498936"
+    assert dumped["status"] == "VALID"
+    assert dumped["workflowTypeName"] == "费用报销"
+    assert set(dumped) == {
+        "id",
+        "workflowName",
+        "workflowDesc",
+        "workflowType",
+        "workflowTypeName",
+        "status",
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_base_info_by_condition_omits_optional_filters():
+    from app.plugins.ecology10.pojo.flow.params.FlowVo import FlowVo
+    from app.plugins.ecology10.service.FlowService import FlowService
+
+    recorder: dict = {}
+    transport = _route_transport(
+        recorder,
+        {
+            "/api/workflow/pathdef/openapi/getBaseInfoByCondition": {
+                "message": {"errcode": "0"},
+                "baseInfoList": [],
+            },
+            "/workflow/v2/classify": {
+                "message": {"errcode": "0"},
+                "formCategories": [],
+            },
+        },
+    )
+    vo = FlowVo(accessToken="tok", userid="u1")
+    await FlowService.getBaseInfoByCondition(
+        vo, "https://api.eteams.cn/papi/openapi", {}, transport=transport
+    )
+    assert recorder["json"]["access_token"] == "tok"
+    assert recorder["json"]["userid"] == "u1"
+    assert "workflowType" not in recorder["json"]
+    assert "workflowName" not in recorder["json"]
+    assert recorder["json"]["status"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_get_base_info_by_condition_keeps_explicit_status():
+    from app.plugins.ecology10.pojo.flow.params.FlowVo import FlowVo
+    from app.plugins.ecology10.service.FlowService import FlowService
+
+    recorder: dict = {}
+    transport = _route_transport(
+        recorder,
+        {
+            "/api/workflow/pathdef/openapi/getBaseInfoByCondition": {
+                "message": {"errcode": "0"},
+                "baseInfoList": [],
+            },
+            "/workflow/v2/classify": {
+                "message": {"errcode": "0"},
+                "formCategories": [],
+            },
+        },
+    )
+    vo = FlowVo(accessToken="tok", userid="u1", status="5")
+    await FlowService.getBaseInfoByCondition(
+        vo, "https://api.eteams.cn/papi/openapi", {}, transport=transport
+    )
+    assert recorder["json"]["status"] == "5"
 
 
 @pytest.mark.asyncio

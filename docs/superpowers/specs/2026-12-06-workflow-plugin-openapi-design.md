@@ -248,6 +248,26 @@ FlowResultVo getToDoWorkflowRequestCountV1(FlowVo flowVo, String host, Map<Strin
 
 与待办同构：`POST …/getProcessedWorkflowRequestList`、`…/getProcessedWorkflowRequestCount`；JSON body 字段同 §5.2.1。返回分别为 `FlowListResultVo`、`FlowResultVo`。
 
+#### 5.2.2c `getBaseInfoByCondition` — 按条件查工作流基础信息（含流程名称）
+
+OpenDoc pathdef，非 Java `FlowService` 表面方法。
+
+| 项 | 值 |
+| --- | --- |
+| HTTP | `POST {host}/api/workflow/pathdef/openapi/getBaseInfoByCondition` |
+| Content-Type | `application/json` |
+| 传参方式 | **JSON body** |
+
+| JSON 字段 | 来自 `FlowVo` | 说明 |
+| --- | --- | --- |
+| `access_token` | `accessToken` | 必填 |
+| `userid` | `userid` | 必填 |
+| `workflowType` | `workflowType` | 可选；类型 id，`-1` 为「其它」 |
+| `workflowName` | `workflowName` | 可选；按名称过滤 |
+| `status` | `status` | `1` 启用 / `2` 历史版本 / `5` 停用 / `9` 模板；封装默认传 `1`（只查启用） |
+
+不传其它过滤条件时返回当前用户可见的启用工作流。返回 `BaseInfoByConditionResultVo`：`message` + `baseInfoList`。封装后每项只保留关键字段：`id`、`workflowName`、`workflowDesc`、`workflowType`、`workflowTypeName`、`status`。`workflowTypeName` 由 `classifyFlowV2`（`GET {host}/workflow/v2/classify`，返回 `formCategories[].id/name`）按类型 id 补齐；目录失败时名称留空，不阻断列表。
+
 #### 5.2.3 `getWorkflowRequestV1` — 流程详情
 
 ```text
@@ -415,6 +435,7 @@ FileResultVo queryFileInfo(FileVo fileVo, String host, Map<String,String> header
 | 获取待办 | `FlowService.getToDoWorkflowRequestListV1`（+ `getToDoWorkflowRequestCountV1`） |
 | 获取已办（含未归档） | `FlowService.getHandledWorkflowRequestListV1`（+ `getHandledWorkflowRequestCountV1`） |
 | 获取已归档已办 | `FlowService.getProcessedWorkflowRequestListV1`（+ `getProcessedWorkflowRequestCountV1`） |
+| 获取全部流程名称 | `FlowService.getBaseInfoByCondition`（`status` 默认 `1` 启用；其它过滤可不传） |
 | 流程详情 | `FlowService.getWorkflowRequestV1` |
 | 审批意见 | `FlowService.getRequestLogV1` |
 | 流程附件 | 详情解析 fileId → `FileService.downloadFileV2` |
