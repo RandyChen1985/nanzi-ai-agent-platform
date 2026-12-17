@@ -146,8 +146,9 @@ def test_write_uses_original_encoding_and_keeps_utf8_out_of_the_hot_path():
     # fail-closed：含 U+FFFD 而原文不含 → 拒写
     assert "REPLACEMENT_CHAR in body.content" in write_block
     assert "REPLACEMENT_CHAR not in original_text" in write_block
-    # 二进制写：文本模式会把 \n 按平台改写，也会按 utf-8 重编码
-    assert 'open(writable_path, "wb")' in write_block
+    # 二进制原子写：文本模式会把 \n 按平台改写，也会按 utf-8 重编码；同目录临时文件 + os.replace 防截断丢内容
+    assert 'mode="wb"' in write_block
+    assert "os.replace(tmp_path, writable_path)" in write_block
 
 
 def test_frontend_and_backend_share_the_same_encoding_whitelist():

@@ -13,6 +13,7 @@ from app.core.orm import AsyncSessionLocal
 from app.models.db_connection import MetaDbConnectionConfig, DbProfileTask, DbTableProfile
 from app.services.db_connection_service import DbConnectionService
 from app.services.db_import_service import DBImportService, DbDdlSession
+from app.services.data_adapter.dameng import get_dameng_object_name_candidates
 from app.services.ai.config import AgentConfigProvider
 from app.services.ai.runtime.agentscope.compat import SystemMessage, HumanMessage
 from app.schemas.db_connection import (
@@ -65,6 +66,82 @@ class DbProfileService:
         return func.json_length(DbTableProfile.columns_profile)
 
     @staticmethod
+    def _profile_table_key(table_name: Any, platform_dialect: str) -> str:
+        """画像表名匹配键。
+
+        MySQL 常见 utf8mb4 排序规则和唯一索引都大小写不敏感，而 Python dict 区分大小写；
+        达梦/Oracle 返回的表名通常大写，历史画像里可能是小写，直接按原字符串匹配会在
+        INSERT 时撞上 uk_conn_table 唯一键。因此只在平台主库确实不区分大小写时折叠；
+        PostgreSQL 主库的唯一索引区分大小写，必须保留 ``Foo`` / ``foo`` 两张合法表。
+        """
+        key = str(table_name or "").strip()
+        if DbProfileService._is_postgresql_dialect(platform_dialect):
+            return key
+        return key.casefold()
+
+    @staticmethod
+    def _normalize_tables_info(
+        tables_info: List[Dict[str, Any]],
+        platform_dialect: str,
+    ) -> List[Dict[str, Any]]:
+        """去掉空表名，并按平台主库的大小写语义去重。"""
+        normalized: List[Dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        for item in tables_info or []:
+            raw_name = str(item.get("name") or "").strip()
+            if not raw_name:
+                continue
+            key = DbProfileService._profile_table_key(raw_name, platform_dialect)
+            if key in seen_keys:
+                logger.warning(
+                    "[DbProfiling] Ignore duplicated table name (case-insensitive): %s",
+                    raw_name,
+                )
+                continue
+            seen_keys.add(key)
+            normalized.append({**item, "name": raw_name})
+        return normalized
+
+    @staticmethod
+    def _adopt_postgres_legacy_profiles(
+        existing_profiles: Dict[str, DbTableProfile],
+        tables_info: List[Dict[str, Any]],
+    ) -> None:
+        """兼容 PostgreSQL 主库中历史大小写不一致、但可唯一匹配的画像。
+
+        精确名优先；只有当前表没有同名画像、且大小写折叠后的历史候选恰好
+        只有一个时，才复用旧画像，避免重新插入导致 AI 结果和完成状态丢失。
+        同时已经精确命中的旧画像不能被另一张表当作候选占用。
+        """
+        by_folded_name: Dict[str, List[str]] = {}
+        for key in existing_profiles:
+            by_folded_name.setdefault(key.casefold(), []).append(key)
+
+        active_keys = {
+            DbProfileService._profile_table_key(t["name"], "postgresql")
+            for t in tables_info
+        }
+        claimed_keys = active_keys & set(existing_profiles)
+        unclaimed_active_keys = active_keys - claimed_keys
+        unclaimed_active_by_fold: Dict[str, List[str]] = {}
+        for active_key in unclaimed_active_keys:
+            unclaimed_active_by_fold.setdefault(active_key.casefold(), []).append(active_key)
+        for active_key in sorted(unclaimed_active_keys):
+            # 当前表也必须在该大小写折叠组内唯一，避免两张新表争抢一条旧画像。
+            if len(unclaimed_active_by_fold.get(active_key.casefold(), [])) != 1:
+                continue
+            candidates = [
+                key
+                for key in by_folded_name.get(active_key.casefold(), [])
+                if key in existing_profiles and key not in claimed_keys
+            ]
+            if len(candidates) != 1:
+                continue
+            previous_key = candidates[0]
+            existing_profiles[active_key] = existing_profiles.pop(previous_key)
+            claimed_keys.add(active_key)
+
+    @staticmethod
     async def trigger_profiling_task(
         db: AsyncSession,
         config_id: int,
@@ -75,6 +152,16 @@ class DbProfileService:
         触发该数据源配置下表/视图的智能分析摸排后台任务。
         full_reset=True 时全量重跑；否则仅处理未完成/失败/中断的表（断点续跑）。
         """
+        # 锁住数据源配置行，串行化同一数据源的并发触发请求；避免两次触发同时读到
+        # 空画像后各自 INSERT，撞上 db_table_profiles.uk_conn_table 唯一键。
+        lock_res = await db.execute(
+            select(MetaDbConnectionConfig.id)
+            .where(MetaDbConnectionConfig.id == config_id)
+            .with_for_update()
+        )
+        if lock_res.scalar_one_or_none() is None:
+            raise ValueError("数据源配置不存在")
+
         config = await DbConnectionService.get_config(db, config_id)
         if not config:
             raise ValueError("数据源配置不存在")
@@ -84,7 +171,8 @@ class DbProfileService:
         existing_task = res_task.scalar_one_or_none()
 
         if existing_task and existing_task.status == TASK_STATUS_RUNNING:
-            await DbProfileService.reconcile_profiling_task_status(db, config_id, commit=True)
+            # 保持本事务（及数据源配置行锁）不提交，避免校正中途释放锁后并发触发重复插入
+            await DbProfileService.reconcile_profiling_task_status(db, config_id, commit=False)
             res_task = await db.execute(stmt_task)
             existing_task = res_task.scalar_one_or_none()
 
@@ -120,12 +208,19 @@ class DbProfileService:
             tables_info = await DBImportService.get_clickhouse_tables(db_config)
         elif db_type == "oracle":
             tables_info = await DBImportService.get_oracle_tables(db_config)
+        elif db_type in DBImportService._dameng_type_aliases():
+            tables_info = await DBImportService.get_dameng_tables(db_config)
         elif db_type in DBImportService._sqlserver_type_aliases():
             tables_info = await DBImportService.get_sqlserver_tables(db_config)
         elif db_type in DBImportService._postgresql_type_aliases():
             tables_info = await DBImportService.get_postgresql_tables(db_config)
         else:
             raise ValueError(f"不支持的数据库类型: {config.db_type}")
+
+        # 达梦/Oracle 等返回的表名大小写可能和历史画像不同。去重键必须跟随平台主库
+        # 的唯一索引语义：MySQL 主库默认大小写不敏感，PostgreSQL 主库则区分大小写。
+        profile_key_dialect = DbProfileService._session_dialect_name(db)
+        tables_info = DbProfileService._normalize_tables_info(tables_info, profile_key_dialect)
 
         total_count = len(tables_info)
         completed_count = 0
@@ -161,33 +256,60 @@ class DbProfileService:
 
         stmt_sub = select(DbTableProfile).where(DbTableProfile.connection_id == config_id)
         res_sub = await db.execute(stmt_sub)
-        existing_profiles = {p.table_name: p for p in res_sub.scalars().all()}
+        existing_profiles: Dict[str, DbTableProfile] = {}
+        duplicate_profile_keys: set[str] = set()
+        for p in res_sub.scalars().all():
+            key = DbProfileService._profile_table_key(p.table_name, profile_key_dialect)
+            if key in existing_profiles:
+                # 极端历史脏数据：同一数据源存在仅大小写不同的画像行。
+                # 复用先读到的一行，避免再次插入。
+                duplicate_profile_keys.add(key)
+                logger.warning(
+                    "[DbProfiling] Found duplicated profile rows (case-insensitive): "
+                    "connection_id=%s, table_name=%s",
+                    config_id,
+                    p.table_name,
+                )
+                continue
+            existing_profiles[key] = p
 
-        active_table_names = {t["name"] for t in tables_info}
+        if DbProfileService._is_postgresql_dialect(profile_key_dialect):
+            DbProfileService._adopt_postgres_legacy_profiles(existing_profiles, tables_info)
 
-        for t_name in list(existing_profiles.keys()):
-            if t_name not in active_table_names:
-                await db.delete(existing_profiles[t_name])
-                del existing_profiles[t_name]
+        active_table_keys = {
+            DbProfileService._profile_table_key(t["name"], profile_key_dialect) for t in tables_info
+        }
+
+        for key in list(existing_profiles.keys()):
+            if key not in active_table_keys:
+                await db.delete(existing_profiles[key])
+                del existing_profiles[key]
 
         for t in tables_info:
             t_name = t["name"]
             t_type = t.get("type", "table")
-            if t_name in existing_profiles:
-                p = existing_profiles[t_name]
+            table_key = DbProfileService._profile_table_key(t_name, profile_key_dialect)
+            existing = existing_profiles.get(table_key)
+            if existing:
+                p = existing
                 if full_reset or p.status != 2:
                     p.status = 0
                     p.error_message = None
                 p.table_type = t_type
+                # 以当前数据源返回的表名为准，修正历史大小写不一致，避免后续
+                # 样例查询/元数据导入按错误大小写拼 SQL。若同一键存在历史重复行则不改名，
+                # 避免在区分大小写的唯一索引（如 PostgreSQL）上再次冲突。
+                if p.table_name != t_name and table_key not in duplicate_profile_keys:
+                    p.table_name = t_name
             else:
-                db.add(
-                    DbTableProfile(
-                        connection_id=config_id,
-                        table_name=t_name,
-                        table_type=t_type,
-                        status=0,
-                    )
+                profile = DbTableProfile(
+                    connection_id=config_id,
+                    table_name=t_name,
+                    table_type=t_type,
+                    status=0,
                 )
+                db.add(profile)
+                existing_profiles[table_key] = profile
 
         await db.commit()
         background_tasks.add_task(DbProfileService.run_profiling_loop, config_id)
@@ -926,33 +1048,54 @@ class DbProfileService:
     @staticmethod
     async def _fetch_sample_data(adapter, db_type: str, table_name: str) -> str:
         quote = "`" if db_type in ("mysql", "doris", "clickhouse") else '"'
+
+        def quoted(name: str) -> str:
+            # 标识符内的引号必须按 SQL 规则成对转义，不能直接拼进查询串。
+            return f"{quote}{str(name).replace(quote, quote * 2)}{quote}"
+
+        query_sqls: List[str] = []
         if db_type == "oracle":
-            query_sql = f'SELECT * FROM {quote}{table_name}{quote} WHERE ROWNUM <= 3'
+            query_sqls = [f"SELECT * FROM {quoted(table_name)} WHERE ROWNUM <= 3"]
+        elif db_type in DBImportService._dameng_type_aliases():
+            # 达梦兼容 Oracle 的 ROWNUM 写法。精确名优先，失败时才尝试默认的大写
+            # 对象名；带引号创建的大小写敏感对象会在第一步直接命中。
+            candidates = get_dameng_object_name_candidates(table_name) or (table_name,)
+            query_sqls = [
+                f"SELECT * FROM {quoted(candidate)} WHERE ROWNUM <= 3"
+                for candidate in candidates
+            ]
         elif db_type in ("sqlserver", "mssql") or db_type in DBImportService._sqlserver_type_aliases():
-            query_sql = f"SELECT TOP 3 * FROM {quote}{table_name}{quote}"
+            query_sqls = [f"SELECT TOP 3 * FROM {quoted(table_name)}"]
         elif db_type in DBImportService._postgresql_type_aliases():
             parts = [p.strip().strip('"').strip("`") for p in table_name.split(".")]
             qualified = ".".join(f'"{p.replace(chr(34), chr(34) * 2)}"' for p in parts if p)
-            query_sql = f"SELECT * FROM {qualified} LIMIT 3"
+            query_sqls = [f"SELECT * FROM {qualified} LIMIT 3"]
         else:
-            query_sql = f"SELECT * FROM {quote}{table_name}{quote} LIMIT 3"
+            query_sqls = [f"SELECT * FROM {quoted(table_name)} LIMIT 3"]
 
-        try:
-            sample_res = await adapter.execute_sql(query_sql)
-            rows = DbProfileService._extract_result_rows(sample_res)
-            col_names = DbProfileService._extract_column_names(sample_res.get("columns", []))
-
-            sample_dicts = []
-            for row in rows:
-                sanitized = [DbProfileService._sanitize_sample_value(v) for v in row]
-                sample_dicts.append(dict(zip(col_names, sanitized)))
-
-            return json.dumps(sample_dicts, ensure_ascii=False)
-        except Exception as ex_sample:
+        sample_res = None
+        last_error: Optional[Exception] = None
+        for query_sql in query_sqls:
+            try:
+                sample_res = await adapter.execute_sql(query_sql)
+                break
+            except Exception as ex_sample:
+                last_error = ex_sample
+        if sample_res is None:
             logger.warning(
-                "[DbProfiling] Failed to fetch sample data for %s: %s", table_name, ex_sample
+                "[DbProfiling] Failed to fetch sample data for %s: %s", table_name, last_error
             )
             return "[]"
+
+        rows = DbProfileService._extract_result_rows(sample_res)
+        col_names = DbProfileService._extract_column_names(sample_res.get("columns", []))
+
+        sample_dicts = []
+        for row in rows:
+            sanitized = [DbProfileService._sanitize_sample_value(v) for v in row]
+            sample_dicts.append(dict(zip(col_names, sanitized)))
+
+        return json.dumps(sample_dicts, ensure_ascii=False)
 
     @staticmethod
     def _truncate_ddl(ddl: str) -> str:

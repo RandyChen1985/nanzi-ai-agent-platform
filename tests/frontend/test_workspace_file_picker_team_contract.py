@@ -72,7 +72,7 @@ def test_entering_team_space_lists_space_names_not_slugs():
 
 def test_space_rows_show_permission_badge():
     src = _src()
-    assert 'v-else-if="spaceListMode && row.permission"' in src
+    assert 'v-else-if="spaceListMode && !isSearching && row.permission"' in src
     assert "可编辑" in src and "只读" in src
 
 
@@ -91,7 +91,7 @@ def test_pick_row_routes_space_entries_to_the_space_list():
     pick_body = src.split("const pickRow = (row: PickerRow) => {", 1)[1].split("\n};", 1)[0]
     assert "if (row.teamEntry) {" in pick_body
     assert "void enterSpaceList()" in pick_body
-    assert "if (spaceListMode.value) {" in pick_body
+    assert "if (spaceListMode.value && !isSearching.value) {" in pick_body
 
 
 def test_search_results_label_team_files_with_their_space_name():

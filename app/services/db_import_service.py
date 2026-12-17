@@ -375,6 +375,129 @@ class DBImportService:
                 await conn.close()
 
     @staticmethod
+    def _dameng_type_aliases() -> tuple:
+        return ("dameng", "dm", "dm8")
+
+    @staticmethod
+    async def test_dameng_connection(config: Dict[str, Any]) -> bool:
+        """测试达梦连接"""
+        from app.services.data_adapter.dameng import open_dameng_connection
+
+        def sync_op():
+            conn = open_dameng_connection(config)
+            try:
+                cursor = conn.cursor()
+                try:
+                    cursor.execute("SELECT 1 FROM DUAL")
+                    cursor.fetchone()
+                finally:
+                    try:
+                        cursor.close()
+                    except Exception:
+                        pass
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            return True
+
+        try:
+            return await asyncio.to_thread(sync_op)
+        except Exception as e:
+            logger.error(f"Dameng connection test failed: {e}")
+            raise Exception(f"达梦连接失败: {str(e)}")
+
+    @staticmethod
+    async def get_dameng_tables(config: Dict[str, Any]) -> List[Dict[str, str]]:
+        """获取当前模式下达梦表列表及其备注 (包含视图类型)"""
+        from app.services.data_adapter.dameng import (
+            get_dameng_current_schema,
+            open_dameng_connection,
+        )
+
+        def sync_op():
+            conn = open_dameng_connection(config)
+            try:
+                schema = get_dameng_current_schema(
+                    conn, config.get("database") or config.get("database_name")
+                )
+                cursor = conn.cursor()
+                try:
+                    if schema:
+                        # 必须显式按 OWNER 过滤：DBA/管理员账号下 USER_TAB_COMMENTS
+                        # 可能返回多个模式的对象，不能依赖 SET SCHEMA 的隐式过滤。
+                        cursor.execute(
+                            "SELECT TABLE_NAME, COMMENTS, TABLE_TYPE FROM ALL_TAB_COMMENTS "
+                            "WHERE OWNER = ? AND TABLE_TYPE IN ('TABLE', 'VIEW') "
+                            "ORDER BY TABLE_NAME",
+                            (schema,),
+                        )
+                    else:
+                        cursor.execute(
+                            "SELECT TABLE_NAME, COMMENTS, TABLE_TYPE FROM USER_TAB_COMMENTS "
+                            "WHERE TABLE_TYPE IN ('TABLE', 'VIEW') ORDER BY TABLE_NAME"
+                        )
+                    res = cursor.fetchall() or []
+                    return [
+                        {
+                            "name": row[0],
+                            "comment": row[1] or "",
+                            "type": "view" if str(row[2] or "").upper() == "VIEW" else "table",
+                        }
+                        for row in res
+                    ]
+                finally:
+                    try:
+                        cursor.close()
+                    except Exception:
+                        pass
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+        try:
+            return await asyncio.to_thread(sync_op)
+        except Exception as e:
+            logger.error(f"Failed to get Dameng tables: {e}")
+            raise Exception(f"获取达梦表列表失败: {str(e)}")
+
+    @staticmethod
+    async def get_dameng_ddl(config: Dict[str, Any], table_names: List[str]) -> str:
+        """获取达梦 DDL (支持 TABLE 和 VIEW)"""
+        from app.services.data_adapter.dameng import (
+            fetch_dameng_table_ddl,
+            get_dameng_current_schema,
+            open_dameng_connection,
+        )
+
+        def sync_op():
+            conn = open_dameng_connection(config)
+            try:
+                schema = get_dameng_current_schema(
+                    conn, config.get("database") or config.get("database_name")
+                )
+                ddls = []
+                for table in table_names:
+                    ddl = fetch_dameng_table_ddl(conn, table, "table", schema)
+                    if ddl:
+                        ddls.append(ddl)
+                return "\n\n".join(ddls)
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+        try:
+            return await asyncio.to_thread(sync_op)
+        except Exception as e:
+            logger.error(f"Failed to get Dameng DDL: {e}")
+            raise Exception(f"获取达梦 DDL 失败: {str(e)}")
+
+    @staticmethod
     async def _get_oracle_dsn(config: Dict[str, Any]) -> str:
         """构建 Oracle DSN"""
         return oracledb.makedsn(
@@ -670,6 +793,7 @@ class DbDdlSession:
         self._conn: Any = None
         self._oracle_table_types: Dict[str, str] = {}
         self._use_oracle_thick = os.environ.get("USE_ORACLE_THICK_MODE") == "1"
+        self._dameng_schema: Optional[str] = None
 
     async def __aenter__(self) -> "DbDdlSession":
         if self.db_type in ("mysql", "doris"):
@@ -723,6 +847,18 @@ class DbDdlSession:
 
             dsn = build_sqlserver_odbc_dsn(self.config)
             self._conn = await aioodbc.connect(dsn=dsn, timeout=10)
+        elif self.db_type in DBImportService._dameng_type_aliases():
+            from app.services.data_adapter.dameng import (
+                get_dameng_current_schema,
+                open_dameng_connection,
+            )
+
+            self._conn = await asyncio.to_thread(open_dameng_connection, self.config)
+            self._dameng_schema = await asyncio.to_thread(
+                get_dameng_current_schema,
+                self._conn,
+                self.config.get("database") or self.config.get("database_name"),
+            )
         elif self.db_type in DBImportService._postgresql_type_aliases():
             self._conn = await DBImportService._postgresql_connect(self.config)
         else:
@@ -744,6 +880,8 @@ class DbDdlSession:
                     await self._conn.close()
             elif self.db_type in DBImportService._sqlserver_type_aliases():
                 await self._conn.close()
+            elif self.db_type in DBImportService._dameng_type_aliases():
+                await asyncio.to_thread(self._conn.close)
             elif self.db_type in DBImportService._postgresql_type_aliases():
                 await self._conn.close()
         except Exception as close_err:
@@ -812,6 +950,17 @@ class DbDdlSession:
                 )
                 res = await cur.fetchone()
                 return str(res[0]).strip() if res else ""
+
+        if self.db_type in DBImportService._dameng_type_aliases():
+            from app.services.data_adapter.dameng import fetch_dameng_table_ddl
+
+            return await asyncio.to_thread(
+                fetch_dameng_table_ddl,
+                self._conn,
+                table_name,
+                table_type,
+                self._dameng_schema,
+            )
 
         if self.db_type in DBImportService._sqlserver_type_aliases():
             async with self._conn.cursor() as cur:

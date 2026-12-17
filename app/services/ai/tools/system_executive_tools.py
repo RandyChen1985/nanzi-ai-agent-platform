@@ -1062,6 +1062,16 @@ async def read_skill_instruction(skill_id: str, path: Optional[str] = None) -> s
     except Exception as e:
         return f"错误：读取技能失败，原因: {str(e)}"
 
+def _is_shared_file_allowed_sync(
+    resolved_path: str,
+    user_info: dict[str, Any] | None,
+) -> bool:
+    """委托公共实现（平台 read_file 与 AgentScope 原生 Read 共用同一份共享归属白名单）。"""
+    from app.utils.fs_access import is_shared_file_read_allowed
+
+    return is_shared_file_read_allowed(resolved_path, user_info)
+
+
 @tool
 def read_file(path: str, offset: int = 0, limit: int = 262144, tail: bool = False) -> str:
     """
@@ -1075,7 +1085,36 @@ def read_file(path: str, offset: int = 0, limit: int = 262144, tail: bool = Fals
         tail: 为 True 时，直接读取文件末尾 limit 长度的内容。
     """
     try:
+        from app.utils.fs_access import (
+            get_team_root,
+            is_runtime_path_allowed,
+            is_team_fs_path,
+        )
+        from app.utils.fs_versions import is_versions_path
+
         abs_path = validate_safe_path(path)
+        real_abs = os.path.realpath(abs_path)
+        user_info = _resolve_path_access_user_info()
+
+        if is_versions_path(real_abs):
+            return f"错误：安全拦截：禁止直接读取团队空间历史版本目录（{path}）。"
+
+        if is_team_fs_path(real_abs):
+            team_root_real = os.path.realpath(get_team_root())
+            rel_team = os.path.relpath(real_abs, team_root_real).replace("\\", "/")
+            rel_parts = [p for p in rel_team.split("/") if p not in ("", ".")]
+            if (
+                (rel_parts and rel_parts[0].startswith("."))
+                or any(part.startswith(".") for part in rel_parts[1:])
+                or any(part.casefold() == ".trash" for part in rel_parts)
+            ):
+                return f"错误：安全拦截：团队空间隐藏文件或回收站不可读（{path}）。"
+            if not is_runtime_path_allowed(real_abs, user_info):
+                return f"错误：安全拦截：无权读取该团队空间文件（{path}）。"
+        elif not is_runtime_path_allowed(real_abs, user_info):
+            if not _is_shared_file_allowed_sync(real_abs, user_info):
+                return f"错误：安全拦截：无权读取路径 {path}（仅允许读取本人工作区、授权团队目录、当前会话附件与平台公共目录）。"
+
         if not os.path.exists(abs_path):
             return f"错误：文件 {path} 不存在。"
         if os.path.isdir(abs_path):
@@ -1098,12 +1137,15 @@ def read_file(path: str, offset: int = 0, limit: int = 262144, tail: bool = Fals
         return f"读取文件失败: {str(e)}"
 
 
-async def _ensure_team_acl_snapshot(user_info: dict[str, Any] | None) -> None:
+async def _ensure_team_acl_snapshot(
+    user_info: dict[str, Any] | None,
+    *,
+    fail_closed: bool = False,
+) -> None:
     """做团队判定前确保 `user_info` 里有授权快照（Redis 优先，未命中才回源）。
 
-    `read_image` 是**异步**自调工具，可以直接补一次快照；拿不到身份或快照加载失败时
-    什么都不做，`is_team_path_allowed` 读不到 `fs_acl` 就会判拒（fail-closed）。
-    已经在 `user_info` 里的快照直接复用：调用方（如原生文件工具）刚刷新过，不再查一遍。
+    `read_image` 是**异步**自调工具，可以直接补一次快照；写路径传入 `fail_closed=True`
+    时，刷新异常必须向上抛出阻断写入，避免 Redis/DB 抖动期间沿用过期快照放行已撤权写入。
     """
     if not isinstance(user_info, dict):
         return
@@ -1114,8 +1156,10 @@ async def _ensure_team_acl_snapshot(user_info: dict[str, Any] | None) -> None:
         from app.services.fs_share_access import refresh_acl_snapshot_if_stale
 
         await refresh_acl_snapshot_if_stale(user_info)
-    except Exception:
-        logger.debug("[read_image] priming fs acl snapshot failed", exc_info=True)
+    except Exception as exc:
+        logger.debug("[acl] priming fs acl snapshot failed", exc_info=True)
+        if fail_closed:
+            raise ValueError("团队空间权限状态暂时无法核验，已中止写入（请稍后重试）。") from exc
 
 
 async def _is_shared_image_allowed_for_user(
@@ -1274,9 +1318,11 @@ async def read_image(path: str, question: str = "") -> str:
         ):
             return f"错误：无权访问图片路径 {path}（团队回收站不可读）。"
 
-        # ③ 团队空间：按刷新后的 fs_acl 快照严格收口。
+        # ③ 团队空间：按刷新后的 fs_acl 快照严格收口（按内容读口径，非管理员必须具备具体读权限）。
         if is_team_fs_path(resolved_path):
-            if not is_team_path_allowed(resolved_path, user_info):
+            from app.utils.fs_access import team_path_permission
+
+            if not is_fs_admin(user_info) and team_path_permission(resolved_path, user_info) is None:
                 logger.warning("read_image 团队空间未授权读取被拒绝: path=%s", path)
                 return f"错误：无权访问图片路径 {path}（该团队空间未授权给当前用户）。"
         # ④ 跨用户工作区与全局共享目录（data/uploads、data/generated_files）归属校验。
@@ -1397,17 +1443,52 @@ async def write_file(
         )
 
         user_info = _resolve_path_access_user_info()
+        acl_refresh_error: Exception | None = None
         if user_info is not None and not is_fs_admin(user_info):
-            await _ensure_team_acl_snapshot(user_info)
+            try:
+                await _ensure_team_acl_snapshot(user_info, fail_closed=True)
+            except Exception as exc:
+                acl_refresh_error = exc
 
         abs_path = validate_safe_path(path)
 
         backup_note = ""
         if is_team_fs_path(abs_path):
+            if acl_refresh_error is not None:
+                raise acl_refresh_error
             if not is_runtime_path_writable(abs_path, user_info):
                 raise ValueError(
                     f"安全拦截：你在团队空间里对 {path} 没有可编辑权限（只有只读，或未授权该目录）"
                 )
+            from app.core.upload_limits import (
+                MAX_FILES_PER_DIRECTORY,
+                count_files_for_limit,
+                workspace_upload_max_bytes,
+            )
+            from app.services.fs_team_copy_service import FORBIDDEN_COPY_EXTENSIONS
+            from app.utils.fs_access import assert_not_reserved_team_entry_name, get_team_root
+
+            team_root_real = os.path.realpath(get_team_root())
+            rel_team = os.path.relpath(os.path.realpath(abs_path), team_root_real).replace("\\", "/")
+            rel_parts = [p for p in rel_team.split("/") if p not in ("", ".")]
+            if (rel_parts and rel_parts[0].startswith(".")) or any(
+                part.startswith(".") for part in rel_parts[1:]
+            ):
+                raise ValueError(f"安全拦截：团队空间禁止写入隐藏点目录或点文件（{path}）")
+            base_name = os.path.basename(abs_path)
+            assert_not_reserved_team_entry_name(os.path.dirname(abs_path), base_name)
+            ext = os.path.splitext(base_name.strip().rstrip("."))[1].lower()
+            if ext in FORBIDDEN_COPY_EXTENSIONS:
+                raise ValueError(f"安全拦截：团队空间禁止写入该高危类型文件（{ext}）")
+            max_bytes = workspace_upload_max_bytes()
+            if len(content.encode("utf-8")) > max_bytes:
+                raise ValueError("安全拦截：写入内容超出单文件体积上限。")
+            if not os.path.exists(abs_path):
+                parent_dir = os.path.dirname(abs_path)
+                if os.path.isdir(parent_dir) and count_files_for_limit(parent_dir) + 1 > MAX_FILES_PER_DIRECTORY:
+                    raise ValueError(
+                        f"安全拦截：目标目录文件数已达上限（{MAX_FILES_PER_DIRECTORY} 个）"
+                    )
             # 覆盖写会永久丢掉旧内容（回收站只兜住「删除」）。团队资料影响的是整个团队，
             # 所以覆盖前先留一份历史；备份失败就**放弃这次写入**（fail-closed）——
             # 宁可让一次写入失败，也不要留下无法回滚的覆盖。

@@ -38,6 +38,10 @@ langfuse==4.15.6
 openai>=1.0.0
 atlassian-python-api>=3.41.11
 oracledb>=2.0.0
+# 达梦 DM8：PyPI 只有 Linux/Windows wheel，macOS 无官方 wheel，因此按平台 marker
+# 仅安装在 Linux x86_64/aarch64（包含 Docker 运行时），避免 macOS 本地 ./dev.sh
+# 因找不到可安装发行包而整体失败。Windows 开发环境请按达梦官方文档单独安装。
+dmPython==2.6.1; sys_platform == "linux" and (platform_machine == "x86_64" or platform_machine == "aarch64")
 aioodbc>=0.5.0
 pyodbc>=5.0.0
 APScheduler>=3.10.1

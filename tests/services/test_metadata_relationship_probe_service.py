@@ -14,6 +14,12 @@ from app.services.metadata_relationship_candidate_service import (
     MetadataRelationshipCandidateService,
     RelationshipCandidatePair,
 )
+from app.services.data_adapter.clickhouse import ClickHouseAdapter
+from app.services.data_adapter.dameng import DamengAdapter
+from app.services.data_adapter.mysql import MySQLAdapter
+from app.services.data_adapter.oracle import OracleAdapter
+from app.services.data_adapter.postgresql import PostgreSQLAdapter
+from app.services.data_adapter.sqlserver import SQLServerAdapter
 
 
 pytestmark = pytest.mark.no_infrastructure
@@ -254,6 +260,7 @@ async def test_probe_candidate_pairs_does_not_need_data_source_adapter():
         ("postgresql", "parent_ns.nspname"),
         ("sqlserver", "child_schema.name"),
         ("oracle", "c.owner || '.' || c.table_name"),
+        ("dameng", "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')"),
     ],
 )
 async def test_load_foreign_keys_preserves_schema_qualified_names(db_type, schema_marker):
@@ -272,3 +279,19 @@ async def test_load_foreign_keys_preserves_schema_qualified_names(db_type, schem
     assert evidence == []
     assert reason is None
     assert schema_marker in adapter.executed[0]
+
+
+@pytest.mark.parametrize(
+    ("adapter_class", "db_type"),
+    [
+        (MySQLAdapter, "mysql"),
+        (PostgreSQLAdapter, "postgresql"),
+        (SQLServerAdapter, "sqlserver"),
+        (OracleAdapter, "oracle"),
+        (DamengAdapter, "dameng"),
+        (ClickHouseAdapter, "clickhouse"),
+    ],
+)
+def test_adapter_exposes_canonical_db_type_for_relationship_probe(adapter_class, db_type):
+    """关系探测不能因适配器实例缺少类型标识而误报 unsupported_db_type。"""
+    assert adapter_class.db_type == db_type

@@ -192,9 +192,16 @@ def resolve_workspace_source(
         workspace_root = _user_workspace_root(user_info)
         if not workspace_root:
             raise ValueError("当前账号没有私有工作区，无法复制。")
-        relative = normalized[len(logical_root) :].lstrip("/")
-        if not relative:
+        import posixpath
+
+        raw_relative = normalized[len(logical_root) :].lstrip("/")
+        if not raw_relative:
             return workspace_root
+        relative = posixpath.normpath(raw_relative)
+        if relative in ("", "."):
+            return workspace_root
+        if relative == ".." or relative.startswith("../"):
+            raise ValueError(f"source_path 越界：{source_path}")
         # 顺序很重要：**先**翻译有宿主对应路径的子挂载，**再**拒绝纯挂载点。
         # 反过来的话 `personal-skills/my-skill`、`public/docs/x` 会被一起打死。
         remapped = _remap_container_child(relative, workspace_root)
@@ -210,7 +217,40 @@ def resolve_workspace_source(
 
     expanded = os.path.expanduser(normalized)
     if os.path.isabs(expanded):
-        return os.path.normpath(expanded)
+        resolved_abs = os.path.normpath(expanded)
+        # 兼容 `/app/data/...` 等逻辑别名：统一映射到真实 data 根后再做私有根与容器挂载点
+        # 判定，否则非标准部署（data 根不是字面 /app/data，或 /app/data 是软链）下
+        # `/app/data/agent_workspaces/<key>/public` 会绕过空壳挂载点拦截。
+        # 注意不能用 `normalize_under_base`：它带「幻觉前缀重映射」，会把任意包含
+        # `agent_workspaces/` 的宿主路径改写到别的 data 根（误伤真实临时目录/自定义根）。
+        from app.utils.fs_access import get_data_base_dir
+
+        if resolved_abs == "/app/data" or resolved_abs.startswith("/app/data/"):
+            data_base = os.path.normpath(get_data_base_dir())
+            suffix = resolved_abs[len("/app/data") :].lstrip("/")
+            resolved_abs = (
+                os.path.normpath(os.path.join(data_base, *suffix.split("/")))
+                if suffix
+                else data_base
+            )
+        workspace_root = _user_workspace_root(user_info)
+        if workspace_root:
+            # 两侧都取 realpath 再比：`agent_workspaces` 等中间目录为软链时，别名映射后的
+            # 字面路径与 canonical 私有根前缀不一致，会绕过下面的空壳挂载点拦截。
+            ws_norm = os.path.normpath(os.path.realpath(workspace_root))
+            abs_norm = os.path.normpath(os.path.realpath(resolved_abs))
+            if abs_norm.startswith(ws_norm + os.sep):
+                rel_host = os.path.relpath(abs_norm, ws_norm).replace(os.sep, "/")
+                remapped = _remap_container_child(rel_host, workspace_root)
+                if remapped:
+                    return remapped
+                head = rel_host.split("/", 1)[0]
+                if head in _CONTAINER_ONLY_PREFIXES:
+                    raise ValueError(
+                        f"source_path 指向沙箱内的 {head}/（容器挂载点：宿主侧是空壳或另一份内容），"
+                        "不能作为复制来源；要共享内容请先复制到本人 docs/ 或 projects/ 再复制进团队。"
+                    )
+        return resolved_abs
     # 相对路径：按「本人工作区根」解析（模型给 `projects/demo` 这种很常见）。
     #
     # 这里必须与上面的容器路径分支**同口径**：`personal-skills` / `public` / `skills` 作为
@@ -361,22 +401,100 @@ async def _sandbox_roots() -> tuple[str, str]:
 
 
 async def _refresh_team_acl(user_info: dict[str, Any] | None) -> None:
-    """团队判定前刷新 ACL 快照（版本号 + 短 TTL），防长会话里撤权后仍能写。"""
+    """团队判定前刷新 ACL 快照（版本号 + 短 TTL），防长会话里撤权后仍能写。
+
+    - 管理员也同步刷新，避免管理员用 `/workspace/.team/<space_id>` 等逻辑路径时因快照缺失报错；
+    - 非管理员写路径刷新异常必须 fail-closed，避免撤权后在 Redis/DB 抖动窗口仍沿用旧快照写入。
+    """
     if not isinstance(user_info, dict):
         return
-    try:
-        from app.utils.fs_access import is_fs_admin
+    from app.utils.fs_access import is_fs_admin
 
-        if is_fs_admin(user_info):
-            return
+    admin = is_fs_admin(user_info)
+    try:
         from app.services.fs_share_access import refresh_acl_snapshot_if_stale
 
         await refresh_acl_snapshot_if_stale(user_info)
-    except Exception:  # noqa: BLE001
-        # 刷新失败不阻断：本次判权按**旧快照**进行。注意这不是 fail-closed——撤权之后旧快照
-        # 仍带着已撤销的 write，所以这里兜不住「刚撤权就立刻写」的窄窗口（与 Office 工具、
-        # 原生文件工具同一口径）。真要收紧得给快照加「超过 N 秒未刷新即拒绝写」。
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[copy_to_team_space] 刷新团队 ACL 快照失败", exc_info=True)
+        if not admin:
+            raise ValueError("团队空间权限状态暂时无法核验，已中止复制（请稍后重试）。") from exc
+
+
+async def _resolve_admin_team_target_from_db(
+    target_dir: str,
+    *,
+    logical_root: str,
+    team_container_root: str,
+) -> str | None:
+    """管理员目标未命中个人 fs_acl 快照时，按 id → slug → name 严格优先级回源查询启用中的团队空间。"""
+    normalized = str(target_dir or "").strip().replace("\\", "/")
+    if not normalized:
+        return None
+    if _is_under(normalized, team_container_root):
+        rest = normalized[len(team_container_root) :].lstrip("/")
+    elif _is_under(normalized, logical_root):
+        # 绝不把个人工作区逻辑路径（如 /workspace/docs）误当成名为 workspace 的团队空间
+        return None
+    elif normalized == TEAM_LOGICAL_PREFIX or normalized.startswith(TEAM_LOGICAL_PREFIX + "/"):
+        rest = normalized[len(TEAM_LOGICAL_PREFIX) :].lstrip("/")
+    elif normalized.startswith("/"):
+        # 其它宿主绝对路径不走空间名模糊反查
+        return None
+    else:
+        rest = normalized.lstrip("/")
+    if not rest:
+        return None
+    parts = [p for p in rest.split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        return None
+    token, sub = parts[0], parts[1:]
+
+    from sqlalchemy import select
+    from app.core.orm import AsyncSessionLocal
+    from app.models.fs_share import SPACE_STATUS_ENABLED, FsShareSpace
+    from app.utils.fs_access import get_team_root
+
+    slug: str | None = None
+    try:
+        async with AsyncSessionLocal() as session:
+            # 严格优先级：id（唯一）→ slug（唯一）→ name（不唯一，命中多条直接报错防误写）
+            for col in (FsShareSpace.id, FsShareSpace.slug):
+                matched = (
+                    await session.execute(
+                        select(FsShareSpace.slug)
+                        .where(FsShareSpace.status == SPACE_STATUS_ENABLED, col == token)
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if matched:
+                    slug = str(matched)
+                    break
+            if slug is None:
+                name_rows = (
+                    await session.execute(
+                        select(FsShareSpace.slug)
+                        .where(
+                            FsShareSpace.status == SPACE_STATUS_ENABLED,
+                            FsShareSpace.name == token,
+                        )
+                        .limit(2)
+                    )
+                ).scalars().all()
+                if len(name_rows) > 1:
+                    raise ValueError(
+                        f"存在多个同名团队空间「{token}」，请改用 space_id 或 slug（如 team/<space_id>/...）指定目标。"
+                    )
+                if len(name_rows) == 1:
+                    slug = str(name_rows[0])
+    except ValueError:
+        raise
+    except Exception:
+        logger.debug("[copy_to_team_space] 管理员回源解析团队空间失败", exc_info=True)
+        return None
+    if not slug or "/" in slug or "\\" in slug or slug in (".", ".."):
+        return None
+    return os.path.normpath(os.path.join(get_team_root(), slug, *sub))
 
 
 @tool
@@ -429,9 +547,21 @@ async def copy_to_team_space(
     source = resolve_workspace_source(
         source_path, user_info, logical_root=logical_root, team_container_root=team_container_root
     )
-    target = resolve_team_target(
-        target_dir, user_info, logical_root=logical_root, team_container_root=team_container_root
-    )
+    try:
+        target = resolve_team_target(
+            target_dir, user_info, logical_root=logical_root, team_container_root=team_container_root
+        )
+    except ValueError:
+        from app.utils.fs_access import is_fs_admin
+
+        if not is_fs_admin(user_info):
+            raise
+        admin_target = await _resolve_admin_team_target_from_db(
+            target_dir, logical_root=logical_root, team_container_root=team_container_root
+        )
+        if not admin_target:
+            raise
+        target = admin_target
 
     try:
         result = await run_in_threadpool(

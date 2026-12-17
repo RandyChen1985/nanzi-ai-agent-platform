@@ -65,8 +65,8 @@ def is_private_trash_path(path: str, user_info: Dict[str, Any]) -> bool:
     private_root = get_user_private_workspace_root(user_info)
     if not private_root:
         return False
-    trash = os.path.normpath(os.path.join(os.path.realpath(private_root), TRASH_DIR_NAME))
-    normalized = os.path.normpath(os.path.realpath(path)) if path else ""
+    trash = os.path.normpath(os.path.join(os.path.realpath(private_root), TRASH_DIR_NAME)).casefold()
+    normalized = os.path.normpath(os.path.realpath(path)).casefold() if path else ""
     return bool(normalized) and (normalized == trash or normalized.startswith(trash + os.sep))
 
 
@@ -121,7 +121,8 @@ def is_any_trash_path(path: str, user_info: Dict[str, Any] | None = None) -> boo
         return True
     owner_root = resolve_owner_workspace_root(normalized)
     if owner_root:
-        owner_trash = os.path.normpath(os.path.join(owner_root, TRASH_DIR_NAME))
-        if normalized == owner_trash or normalized.startswith(owner_trash + os.sep):
+        owner_trash = os.path.normpath(os.path.join(owner_root, TRASH_DIR_NAME)).casefold()
+        normalized_cf = normalized.casefold()
+        if normalized_cf == owner_trash or normalized_cf.startswith(owner_trash + os.sep):
             return True
     return False

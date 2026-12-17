@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 
 class MySQLAdapter(DataSourceAdapter):
     """MySQL 数据库适配器：封装基于 aiomysql 连接池的物理查询、结构探测和安全限制"""
+    db_type = "mysql"  # Doris 兼容 MySQL 协议，关系探测也复用 MySQL 系统目录。
 
     def __init__(self, source_id: int):
         self.source_id = source_id

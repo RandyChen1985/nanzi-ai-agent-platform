@@ -967,7 +967,7 @@
                 @delete="askDelete"
                 @restore="handleRestore"
                 @purge="askPurge"
-                @empty-trash="askEmptyTrash"
+                @empty-trash="askEmptyTrash(item)"
               />
             </div>
           </div>
@@ -1191,7 +1191,7 @@
                   @delete="askDelete"
                   @restore="handleRestore"
                   @purge="askPurge"
-                  @empty-trash="askEmptyTrash"
+                  @empty-trash="askEmptyTrash(item)"
                 />
               </div>
             </td>
@@ -1374,7 +1374,7 @@
                 @delete="askDelete"
                 @restore="handleRestore"
                 @purge="askPurge"
-                @empty-trash="askEmptyTrash"
+                @empty-trash="askEmptyTrash(item)"
                 @open-change="(isOpen) => onCardMenuOpenChange(item.path, isOpen)"
               />
             </div>
@@ -2839,6 +2839,23 @@ const activeTrashRootAddress = computed<FsAddress>(() => {
     (currentRef.value === "mine" || currentRef.value.startsWith("mine/") ? "mine/.trash" : "")
   if (ref) return { ref, path: activeTrashRoot.value }
 
+  // 管理员停在他人工作区根或子目录（`user/<key>` / `user/<key>/docs`）时，
+  // 清空目标必须指向该用户的工作区根 `.trash`，绝不能拼到子目录或回退到管理员个人回收站。
+  if (currentRef.value.startsWith("user/")) {
+    const parts = currentRef.value.split("/")
+    if (parts.length >= 2 && parts[1]) {
+      const userTrashRef = `user/${parts[1]}/.trash`
+      let userRootPath = normalizeWorkspacePath(currentPath.value)
+      for (let depth = parts.length - 2; depth > 0 && userRootPath; depth -= 1) {
+        userRootPath = parentDirectoryOf(userRootPath)
+      }
+      return {
+        ref: userTrashRef,
+        path: userRootPath ? `${userRootPath}/.trash` : activeTrashRoot.value,
+      }
+    }
+  }
+
   // 团队空间：清空的必须是**这个空间自己的** `.trash`。
   // 不特判的话下面会回落到 `用户目录/.trash`——用户在团队空间根的 `.trash` 行点
   // 「清空回收站」，被永久清空的是他自己的个人回收站，团队回收站一条没动、
@@ -2940,12 +2957,18 @@ const shouldAutoLoadThumb = (item: FsItem) =>
   !thumbFailed.value[item.path] &&
   (!isHeavyImage(item) || thumbForced.value.has(item.path))
 
-/** 点占位块：只加载这一张，不动其它大图（避免「点一张、全目录一起拉」）。 */
+/** 点占位块：只加载这一张，不动其它大图（避免「点一张、全目录一起拉」）；支持失败后重点击重试。 */
 const forceLoadThumb = (item: FsItem) => {
-  if (thumbForced.value.has(item.path)) return
-  const next = new Set(thumbForced.value)
-  next.add(item.path)
-  thumbForced.value = next
+  if (thumbFailed.value[item.path]) {
+    const nextFailed = { ...thumbFailed.value }
+    delete nextFailed[item.path]
+    thumbFailed.value = nextFailed
+  }
+  if (!thumbForced.value.has(item.path)) {
+    const next = new Set(thumbForced.value)
+    next.add(item.path)
+    thumbForced.value = next
+  }
 }
 
 const isTrashRootItem = (item: FsItem) => {
@@ -3480,6 +3503,12 @@ const loadInner = async (address: FsAddress, options: LoadOptions): Promise<Load
       searchAll.value = false
       recursiveItems.value = []
       searchTruncated.value = false
+    }
+    // 必须在 reset 搜索态之后清理：从全目录搜索切目录时 sourceItems 已回落到新目录 items.value，
+    // 而全目录搜索态 preserveSearch 刷新则跳过此处，交由随后的 runRecursiveSearch 按新结果清理
+    if (thumbForced.value.size > 0 && !(options.preserveSearch && searchMode.value === "all")) {
+      const presentPaths = new Set(sourceItems.value.map((entry) => entry.path))
+      thumbForced.value = new Set(Array.from(thumbForced.value).filter((p) => presentPaths.has(p)))
     }
     if (options.syncUrl !== false) {
       const mode = options.urlMode || (options.preferUserRoot ? "replace" : "push")
@@ -4327,7 +4356,7 @@ const askDeleteSpace = (space: TeamSpace) => {
 }
 
 /* ---------------- 搜索 ---------------- */
-const runRecursiveSearch = async (kw: string) => {
+const runRecursiveSearch = async (kw: string): Promise<LoadOutcome> => {
   const seq = ++searchSeq
   searching.value = true
   // 搜索起点同样 ref 优先：团队空间里搜子目录时 scope=team 的硬校验靠它定位到空间根，
@@ -4342,17 +4371,23 @@ const runRecursiveSearch = async (kw: string) => {
   else if (activeSpaceId.value) params.scope = "team"
   try {
     const res = await axios.get("/api/v1/chat/fs/search", { params })
-    if (seq !== searchSeq) return
+    if (seq !== searchSeq) return "stale"
     const payload = res.data?.data
     const found = payload?.items
     recursiveItems.value = Array.isArray(found) ? found : []
+    if (thumbForced.value.size > 0) {
+      const presentPaths = new Set(recursiveItems.value.map((entry) => entry.path))
+      thumbForced.value = new Set(Array.from(thumbForced.value).filter((p) => presentPaths.has(p)))
+    }
     rememberAddresses(recursiveItems.value)
     searchTruncated.value = Boolean(payload?.truncated)
+    return "ok"
   } catch {
-    if (seq !== searchSeq) return
+    if (seq !== searchSeq) return "stale"
     recursiveItems.value = []
     searchTruncated.value = false
     showToast("搜索失败，请稍后重试", "error")
+    return "error"
   } finally {
     if (seq === searchSeq) searching.value = false
   }
@@ -4398,12 +4433,11 @@ const refreshCurrentView = (forceUsage = false) => {
  * 失败的条目还留在原处，刷新后要重新勾上，用户点一次就能重试；
  * 而 `load()` 自己会清空选择，所以必须拿到「刷新已完成」的时点。
  */
-const refreshCurrentViewAsync = async () => {
+const refreshCurrentViewAsync = async (): Promise<LoadOutcome> => {
   if (searchMode.value === "all") {
-    await runRecursiveSearch(keyword.value.trim())
-    return
+    return runRecursiveSearch(keyword.value.trim())
   }
-  await load(currentAddress.value, {
+  return load(currentAddress.value, {
     preserveSearch: true,
     syncUrl: false,
     preferPublicRoot: currentPrefer.value === "public_root",
@@ -4659,7 +4693,9 @@ const collectEntryFiles = async (
       result.skipped += 1
       return
     }
-    if (isHiddenPath(relative)) {
+    // 仅在文件夹递归展开（prefix 非空）时跳过隐藏路径：与后端「文件夹上传 relative_path 不允许点开头段」同口径；
+    // 单文件直接拖入 `.env` / `.gitignore` 时与「上传文件」按钮和后端保持一致，直接放行。
+    if (prefix && isHiddenPath(relative)) {
       result.hidden += 1
       return
     }
@@ -4745,10 +4781,6 @@ const collectDroppedFiles = async (
       result.skipped += 1
       continue
     }
-    if (isHiddenPath(file.name)) {
-      result.hidden += 1
-      continue
-    }
     result.files.push(file)
   }
   return result
@@ -4796,7 +4828,32 @@ watch(uploading, (now, before) => {
     })
     if (uploadTouchesCurrentView) {
       refreshCurrentView(true)
-      if (activeSpaceId.value) invalidateTeamSpaceTree(activeSpaceId.value)
+    } else if (doneTasks.length > 0) {
+      // 用户上传期间切走了目录：虽不刷新当前视图列表，但用量统计仍需更新
+      void refreshUsage(true)
+    }
+    // 无论当前是否还停在原团队空间，凡有任务落在某个团队空间内，都失效对应空间的左栏目录树
+    const touchedTeamSpaceIds = new Set<string>()
+    if (uploadTouchesCurrentView && activeSpaceId.value) {
+      touchedTeamSpaceIds.add(activeSpaceId.value)
+    }
+    for (const task of doneTasks) {
+      const parent = String(task.parentPath || "").trim()
+      if (!parent) continue
+      if (parent.startsWith("team/")) {
+        const spaceId = parent.split("/")[1]
+        if (spaceId) touchedTeamSpaceIds.add(spaceId)
+        continue
+      }
+      const normParent = normalizeWorkspacePath(parent)
+      const matchedSpace = teamSpaces.value.find((space) => {
+        const root = normalizeWorkspacePath(teamRootFor(space))
+        return Boolean(root) && (normParent === root || normParent.startsWith(`${root}/`))
+      })
+      if (matchedSpace) touchedTeamSpaceIds.add(matchedSpace.id)
+    }
+    for (const spaceId of touchedTeamSpaceIds) {
+      invalidateTeamSpaceTree(spaceId)
     }
     if (shouldAutoDismissUploads(snapshot.value.aggregate)) {
       // 文件夹上传时顶层目录名对用户更有意义（「已上传 34 个文件到 website/」）；
@@ -5240,7 +5297,7 @@ const runContextMenuAction = (key: ManageRowActionKey) => {
       askPurge(item)
       break
     case "empty-trash":
-      askEmptyTrash()
+      askEmptyTrash(item)
       break
     default:
       break
@@ -5718,10 +5775,13 @@ function shareChipTitle(item: { path: string }): string {
   return `${bits.join(" · ")}（点击查看）`
 }
 
+let shareIndexSeq = 0
 async function loadShareIndex(): Promise<void> {
+  const seq = ++shareIndexSeq
   shareIndexLoading.value = true
   try {
     const res = await listFileShares({ include_revoked: false })
+    if (seq !== shareIndexSeq) return
     const rows = res.items || []
     const index: Record<string, FileShareItem[]> = {}
     for (const row of rows) {
@@ -5734,11 +5794,12 @@ async function loadShareIndex(): Promise<void> {
     allShareRows.value = rows
     shareIndex.value = index
   } catch {
+    if (seq !== shareIndexSeq) return
     // 索引失败不阻断浏览：这次只是不显示「已分享」标识，下次进页面会重试
     allShareRows.value = []
     shareIndex.value = {}
   } finally {
-    shareIndexLoading.value = false
+    if (seq === shareIndexSeq) shareIndexLoading.value = false
   }
 }
 
@@ -5945,6 +6006,47 @@ const moveDefaultDir = () => {
 }
 
 /**
+ * 团队条目判定：`my_permission` 只有团队条目才下发（后端按 `team_path_permission` 给值时），
+ * 管理员浏览未授权团队空间时 `team_space_id` 与 `ref` 一样为空，但 `my_permission` 仍为
+ * `write`，因此不能只靠 `team_space_id` 识别团队条目。
+ */
+const isTeamSpaceEntry = (item: FsItem) =>
+  Boolean(item.team_space_id) || item.my_permission != null
+
+/** 从团队条目的绝对路径反推空间根（`<dataBase>/team/<slug>`），用于管理员未授权 / 停用空间兜底。 */
+const teamRootPathFromItem = (item: FsItem): string => {
+  const normItemPath = normalizeWorkspacePath(item.path)
+  const dataBase = normalizeWorkspacePath(inferDataBaseDir(userWorkspaceRoot.value))
+  if (dataBase) {
+    const teamBase = `${dataBase}/team/`
+    if (normItemPath.startsWith(teamBase)) {
+      const slug = normItemPath.slice(teamBase.length).split("/")[0]
+      if (slug) return `${teamBase}${slug}`
+    }
+  }
+  // dataBase 尚不可得时优先按已知空间 slug 精确匹配，避免 data 根里也含 `/team/` 时截错前缀
+  for (const space of teamSpaces.value) {
+    const slug = String(space.slug || "")
+    if (!slug) continue
+    const marker = `/team/${slug}`
+    const idx = normItemPath.indexOf(marker)
+    if (
+      idx >= 0 &&
+      (normItemPath.length === idx + marker.length || normItemPath.charAt(idx + marker.length) === "/")
+    ) {
+      return normItemPath.slice(0, idx + marker.length)
+    }
+  }
+  const teamMarker = "/team/"
+  const idx = normItemPath.indexOf(teamMarker)
+  if (idx >= 0) {
+    const slug = normItemPath.slice(idx + teamMarker.length).split("/")[0]
+    if (slug) return `${normItemPath.slice(0, idx + teamMarker.length)}${slug}`
+  }
+  return ""
+}
+
+/**
  * 团队条目的「移动到…」可移动范围：**只能是它所在的空间**。
  *
  * 规格 §7 写明「空间内移动走 `write`；跨空间 / 移出空间一律 403」，后端
@@ -5955,13 +6057,35 @@ const moveDefaultDir = () => {
  * 返回 `null` 表示不是团队条目，维持老行为。
  */
 const teamMoveRestrictRoot = (items: FsItem[]): string | null => {
-  if (!items.some((item) => Boolean(item.team_space_id))) return null
-  const root = normalizeWorkspacePath(teamRootFor(activeTeamSpace.value))
-  return root || null
+  const firstTeamItem = items.find((item) => isTeamSpaceEntry(item))
+  if (!firstTeamItem) return null
+  const firstTeamSpaceId = firstTeamItem.team_space_id
+  // 管理员从 data 根全局搜索命中团队文件时 activeTeamSpace 为空，必须按 item.team_space_id 反查空间根
+  // （管理员浏览未授权空间时后端不下发 team_space_id，再按路径反推空间根）。
+  const space =
+    (firstTeamSpaceId
+      ? teamSpaces.value.find((candidate) => candidate.id === firstTeamSpaceId)
+      : undefined) ??
+    teamSpaces.value.find((candidate) => {
+      const candidateRoot = normalizeWorkspacePath(teamRootFor(candidate))
+      return Boolean(candidateRoot) && isWithinDirectory(firstTeamItem.path, candidateRoot)
+    }) ??
+    (activeTeamSpace.value &&
+    isWithinDirectory(firstTeamItem.path, teamRootFor(activeTeamSpace.value))
+      ? activeTeamSpace.value
+      : null)
+  const root = normalizeWorkspacePath(teamRootFor(space))
+  if (root) return root
+  // 若空间未列在 teamSpaces 中（如停用空间），从条目路径截取 `<...>/team/<slug>` 兜底，绝不静默放开到个人目录
+  return teamRootPathFromItem(firstTeamItem) || null
 }
 
 const askMove = (item: FsItem) => {
   const restrictRootPath = teamMoveRestrictRoot([item])
+  if (isTeamSpaceEntry(item) && !restrictRootPath) {
+    showToast("无法确定该团队条目所在的空间，请从团队空间目录内重试", "warning")
+    return
+  }
   const defaultPath = restrictRootPath || moveDefaultDir()
   dirActionDialog.value = {
     mode: "move",
@@ -5983,6 +6107,20 @@ const askBatchMove = () => {
   if (!movable.length) {
     showToast("选中的项目不支持移动", "warning")
     return
+  }
+  // 全局搜索态下可能同时勾选多个不同团队空间或团队+个人混合条目：后端禁止跨空间移动，提前拦截提示
+  const teamEntries = movable.filter((entry) => isTeamSpaceEntry(entry))
+  const hasMixedEntries = teamEntries.length > 0 && teamEntries.length !== movable.length
+  if (hasMixedEntries) {
+    showToast("不能跨团队空间或与个人目录混合批量移动，请分批选择", "warning")
+    return
+  }
+  if (teamEntries.length > 0) {
+    const roots = new Set(teamEntries.map((entry) => teamMoveRestrictRoot([entry]) || ""))
+    if (roots.size > 1 || roots.has("")) {
+      showToast("选中的团队条目不属于同一个团队空间，请分批选择", "warning")
+      return
+    }
   }
   // 勾选是按目录来的：一个目录要么全是团队条目、要么全是个人条目，不会混。
   // 团队条目同样把目标收窄到当前空间（见 `teamMoveRestrictRoot`）。
@@ -6377,17 +6515,24 @@ const askPurge = (item: FsItem) => {
   }
 }
 
-const askEmptyTrash = () => {
+const askEmptyTrash = (targetItem?: FsItem | Event) => {
+  // 必须判断 path 是字符串：旧版 Chromium/WebView 的 Event 带非标准 `path: EventTarget[]`，
+  // 只看 `"path" in targetItem` 会把点击事件误当成 FsItem（明文清错回收站）。
+  const explicitItem =
+    targetItem && typeof targetItem === "object" && typeof (targetItem as FsItem).path === "string"
+      ? (targetItem as FsItem)
+      : null
   confirmAction.value = {
     title: "清空回收站",
     message: "回收站里的文件将全部永久删除，无法恢复。",
     confirmText: "清空",
     type: "danger",
     run: async () => {
-      const trashRoot = activeTrashRoot.value
-      const trashAddress = activeTrashRootAddress.value
-      // ref 优先（`mine/.trash` / `user/<key>/.trash`）：管理员浏览他人回收站时清掉的
-      // 必须是对方的回收站，ref 与 path 在这里指向同一个目录。
+      // 优先使用被右键/行菜单点击的 `.trash` 条目自身地址，避免从 currentPath/currentRef 反推误清个人回收站
+      const trashAddress = explicitItem ? addressOfItem(explicitItem) : activeTrashRootAddress.value
+      const trashRoot = explicitItem ? explicitItem.path : (trashAddress.path || activeTrashRoot.value)
+      // ref 优先（`mine/.trash` / `user/<key>/.trash` / `team/<space_id>/.trash`）：
+      // 管理员浏览他人或团队回收站时清掉的必须是对方的回收站。
       await emptyWorkspaceTrash(trashAddress)
       if (trashRoot) {
         syncCanvasOnPathAffected(trashRoot)
@@ -6468,10 +6613,15 @@ const askBatchDelete = () => {
         showToast(summary.join("，"), failedCount > 0 ? "warning" : "success")
       }
       void refreshUsage(true)
-      await refreshCurrentViewAsync()
+      const outcome = await refreshCurrentViewAsync()
       if (trashedOk > 0 && activeSpaceId.value) invalidateTeamSpaceTree(activeSpaceId.value)
-      // 失败的条目仍在原处：刷新后把勾选补回来，用户点一次就能重试
-      failedPaths.forEach((path) => selectedPaths.add(path))
+      // 失败的条目仍在原处：仅当刷新未过期（用户未切走目录）且仍在当前列表内时补回勾选
+      if (outcome !== "stale") {
+        const currentSet = new Set(selectablePaths.value)
+        failedPaths.forEach((path) => {
+          if (currentSet.has(path)) selectedPaths.add(path)
+        })
+      }
     },
   }
 }
@@ -6537,8 +6687,14 @@ const askBatchRestore = () => {
         : `已还原 ${okCount} 项`
       showToast(msg, failed.length ? "warning" : "success")
       void refreshUsage(true)
-      await refreshCurrentViewAsync()
-      failed.forEach((p) => selectedTrashPaths.add(p))
+      const outcome = await refreshCurrentViewAsync()
+      if (okCount > 0 && activeSpaceId.value) invalidateTeamSpaceTree(activeSpaceId.value)
+      if (outcome !== "stale") {
+        const currentSet = new Set(selectableTrashPaths.value)
+        failed.forEach((p) => {
+          if (currentSet.has(p)) selectedTrashPaths.add(p)
+        })
+      }
     },
   }
 }
@@ -6569,8 +6725,13 @@ const askBatchPurge = () => {
         : `已彻底删除 ${okCount} 项`
       showToast(msg, failed.length ? "warning" : "success")
       void refreshUsage(true)
-      await refreshCurrentViewAsync()
-      failed.forEach((p) => selectedTrashPaths.add(p))
+      const outcome = await refreshCurrentViewAsync()
+      if (outcome !== "stale") {
+        const currentSet = new Set(selectableTrashPaths.value)
+        failed.forEach((p) => {
+          if (currentSet.has(p)) selectedTrashPaths.add(p)
+        })
+      }
     },
   }
 }

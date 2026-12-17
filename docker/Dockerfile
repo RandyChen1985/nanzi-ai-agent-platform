@@ -110,6 +110,10 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 #       所以 libatomic1 必须在上面的 apt 阶段手动装好。
 RUN playwright install --with-deps chromium
 
+# dmPython 由 requirements.txt 的 Linux 平台 marker 统一安装，避免 Docker 与
+# 本地源码环境两份依赖版本漂移；构建期再做一次 import 校验。
+RUN python -c "import dmPython; print('dmPython version:', dmPython.version)"
+
 # 复制项目代码
 COPY . .
 

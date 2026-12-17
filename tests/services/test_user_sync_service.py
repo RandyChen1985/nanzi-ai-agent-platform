@@ -32,6 +32,48 @@ def test_build_select_sql_with_extra_data_mappings():
     assert "`dept_code` AS __extra__dept" in sql
 
 
+def test_build_select_sql_dameng_uses_double_quotes():
+    field_map = ThirdPartyUserSyncFieldMap(user_name="LOGIN_NAME", real_name="DISPLAY_NAME")
+    sql = UserSyncService._build_select_sql("USERS", field_map, "dameng")
+    assert 'FROM "USERS"' in sql
+    assert '"LOGIN_NAME" AS "user_name"' in sql
+    assert '"DISPLAY_NAME" AS "real_name"' in sql
+    assert "`" not in sql
+
+
+def test_db_type_with_surrounding_whitespace_is_normalized_for_quoting():
+    field_map = ThirdPartyUserSyncFieldMap(user_name="LOGIN_NAME")
+
+    sql = UserSyncService._build_select_sql("USERS", field_map, " dameng ")
+
+    assert 'FROM "USERS"' in sql
+    assert '"LOGIN_NAME" AS "user_name"' in sql
+    assert UserSyncService._quote_alias("user_name", " DM8 ") == '"user_name"'
+
+
+def test_normalize_external_user_accepts_uppercase_driver_aliases():
+    mapping = ThirdPartyUserSyncExtraDataMapping(json_key="dept", source_column="dept")
+    row = {
+        "USER_NAME": " alice ",
+        "REAL_NAME": "Alice",
+        "REMARK": "研发",
+        "EMAIL": "alice@example.com",
+        "DEPT_CODE": "D1",
+        "__EXTRA__DEPT": "引擎",
+    }
+
+    result = UserSyncService._normalize_external_user(row, [mapping])
+
+    assert result == {
+        "user_name": "alice",
+        "real_name": "Alice",
+        "remark": "研发",
+        "email": "alice@example.com",
+        "extra_data": '{"dept": "引擎"}',
+        "dept_code": "D1",
+    }
+
+
 def test_build_extra_data_json():
     row = {
         "user_name": "alice",

@@ -197,7 +197,8 @@ def test_team_move_target_is_restricted_to_same_space():
     helper = view.split("const teamMoveRestrictRoot = (items: FsItem[]): string | null => {", 1)[1]
     helper = helper.split("\n}\n", 1)[0]
     assert "item.team_space_id" in helper
-    assert "teamRootFor(activeTeamSpace.value)" in helper
+    assert "teamSpaces.value.find(" in helper
+    assert "teamRootFor(space)" in helper
 
     ask_move = view.split("const askMove = (item: FsItem) => {", 1)[1].split("\n}\n", 1)[0]
     assert "teamMoveRestrictRoot([item])" in ask_move

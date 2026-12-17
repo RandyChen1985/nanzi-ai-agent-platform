@@ -323,6 +323,14 @@ async def invalidate_acl_snapshot(user_ids: Iterable[int | None] | None = None) 
     2. `INCR` 全局版本号——部门 / 角色成员的 id 这里算不出来，版本一变他们的 key
        也整体失配；多实例部署下其余实例同样在下一次请求时收敛，不再等 60s TTL。
     """
+    # 先清空本进程沙箱团队挂载计划缓存（不受 Redis 不可用提前 return 影响），
+    # 避免无 Redis 或 Redis 抖动时 600s 进程内缓存仍继续挂载已撤权团队目录。
+    try:
+        from app.services.ai.runtime.agentscope.team_mounts import reset_team_mount_plan_cache
+
+        reset_team_mount_plan_cache()
+    except Exception:
+        logger.debug("[fs_acl] reset team mount plan cache failed", exc_info=True)
     try:
         redis = await get_redis()
     except Exception:
@@ -353,6 +361,13 @@ async def invalidate_user_acl_snapshots(user_ids: Iterable[int | None] | None) -
     uids = [uid for uid in (user_ids or []) if uid not in (None, "")]
     if not uids:
         return
+    # 无论 Redis 是否可用，先同步精准清理本进程受影响用户的沙箱挂载计划缓存
+    try:
+        from app.services.ai.runtime.agentscope.team_mounts import evict_team_mount_plan_cache
+
+        evict_team_mount_plan_cache(uids)
+    except Exception:
+        logger.debug("[fs_acl] evict team mount plan cache failed", exc_info=True)
     try:
         redis = await get_redis()
     except Exception:

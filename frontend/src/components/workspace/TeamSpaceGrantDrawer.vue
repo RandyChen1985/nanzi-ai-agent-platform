@@ -533,10 +533,12 @@ async function searchOwnerCandidates(keyword: string): Promise<void> {
     const result = await getGrantCandidates(spaceId, keyword)
     // 关键词或目标空间已经变了就丢弃过期响应
     if (props.spaceId !== spaceId || ownerKeyword.value.trim() !== keyword) return
+    if (isUnmounted) return
     ownerOptions.value = result.users.slice(0, 8)
     ownerSearched.value = true
   } catch {
     if (props.spaceId !== spaceId || ownerKeyword.value.trim() !== keyword) return
+    if (isUnmounted) return
     ownerOptions.value = []
     ownerSearched.value = true
     ownerError.value = '搜索成员失败，请稍后重试'
@@ -549,10 +551,12 @@ async function assignOwner(candidate: GrantCandidateUser): Promise<void> {
   ownerError.value = ''
   try {
     await updateTeamSpace(props.spaceId, { owner_user_id: candidate.id })
+    if (isUnmounted) return
     resetOwnerPicker()
     // 页面重拉列表后 props.ownerUserName 会更新成新人；emit 让左栏与 can_manage 同步
     emit('owner-changed')
   } catch (err: any) {
+    if (isUnmounted) return
     ownerError.value = err?.response?.data?.detail || '指派负责人失败，请稍后重试'
   } finally {
     ownerAssigning.value = false
@@ -613,6 +617,8 @@ let searchTimer: ReturnType<typeof setTimeout> | null = null
 let candidateRequestId = 0
 /** 同上，作用于 `reload()`：换目标 / 重开后，旧目标的响应必须丢弃。 */
 let reloadSeq = 0
+/** 组件已卸载：作废所有在途请求，避免卸载后回写状态或 emit。 */
+let isUnmounted = false
 
 const TARGET_LABELS: Record<GrantTargetType, string> = {
   user: '成员',
@@ -669,14 +675,14 @@ async function loadCandidates(keyword = searchKeyword.value) {
   candidatesError.value = ''
   try {
     const result = await getGrantCandidates(props.spaceId, trimmed)
-    if (requestId !== candidateRequestId) return
+    if (requestId !== candidateRequestId || isUnmounted) return
     candidates.value = result
   } catch (err: any) {
-    if (requestId !== candidateRequestId) return
+    if (requestId !== candidateRequestId || isUnmounted) return
     candidates.value = { users: [], depts: [], roles: [] }
     candidatesError.value = err?.response?.data?.detail || '候选对象加载失败，请稍后重试'
   } finally {
-    if (requestId === candidateRequestId) candidatesLoading.value = false
+    if (requestId === candidateRequestId && !isUnmounted) candidatesLoading.value = false
   }
 }
 
@@ -725,6 +731,7 @@ async function reload() {
   try {
     const preview = await fetchEffective(spaceId, relPath)
     if (seq !== reloadSeq) return
+    if (isUnmounted) return
     const rows: DirectGrant[] = preview.chain
       .filter((entry) => !entry.inherited)
       .map((entry) => ({
@@ -742,12 +749,13 @@ async function reload() {
     loaded.value = true
   } catch (err: any) {
     if (seq !== reloadSeq) return
+    if (isUnmounted) return
     const detail = err?.response?.data?.detail
     errorText.value = detail
       ? `${detail}；名单未加载，暂不能保存，避免误清空。请关闭抽屉后重试`
       : '授权名单加载失败：名单未加载，暂不能保存，避免误清空。请关闭抽屉后重试'
   } finally {
-    if (seq === reloadSeq) loading.value = false
+    if (seq === reloadSeq && !isUnmounted) loading.value = false
   }
 }
 
@@ -772,7 +780,7 @@ watch(
     deptIncludeChildren.value = false
     draftPermission.value = 'read'
     await reload()
-    if (props.open) await loadCandidates('')
+    if (props.open && !isUnmounted) await loadCandidates('')
   },
   { immediate: true },
 )
@@ -805,6 +813,7 @@ async function requestClose() {
       cancelText: '继续编辑',
       danger: true,
     })
+    if (isUnmounted) return
     if (confirmed) emit('close')
   } finally {
     closing.value = false
@@ -821,13 +830,19 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 onMounted(() => {
+  isUnmounted = false
   document.addEventListener('keydown', onKeydown, true)
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
+  // 让所有在途请求的序号校验必然失败，卸载后不再回写 refs / emit
+  reloadSeq += 1
+  candidateRequestId += 1
   document.removeEventListener('keydown', onKeydown, true)
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = null
+  resetOwnerPicker()
 })
 
 /**
@@ -871,9 +886,11 @@ async function save() {
   errorText.value = ''
   try {
     await saveGrants(spaceId, relPath, direct.value)
+    if (isUnmounted) return
     emit('saved')
     emit('close')
   } catch (err: any) {
+    if (isUnmounted) return
     const message = err?.response?.data?.detail || '保存失败，请稍后重试'
     errorText.value = message
     // 交给页面 toast：用户关掉抽屉后仍能看到失败原因，不会以为已经保存成功

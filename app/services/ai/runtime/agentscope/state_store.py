@@ -114,6 +114,12 @@ class AgentStateStore:
                 exc,
             )
             return
+        # 写入 Redis 前先裁剪无用块（load 阶段本来也会 prune 掉 tool_call / tool_result），
+        # 防止单条大工具结果叠加让 30 天运行态膨胀到数 MB 导致 redis.set 失败或浪费内存。
+        # 注意：只作用于已序列化出的新字典，不改动内存中的 agent.state；
+        # 待确认续跑快照（PendingAgentScopeStore）必须保留 tool_call / tool_result，不走这里。
+        if isinstance(serialized_state, dict):
+            serialized_state = prune_agent_state_context(serialized_state)
         payload = {
             "schema_version": SCHEMA_VERSION,
             "agent_name": agent_name,

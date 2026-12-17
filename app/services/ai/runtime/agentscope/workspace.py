@@ -7429,12 +7429,15 @@ async def get_local_workspace(
     #: 的单飞就失效了（实测同一 cache_key 被建了两遍）。拿不到 `fs_acl` 时退回进程内
     #: 上一次算出的计划，仍为空则在单飞内部 `await` 一次权威解析（见 `_build_pair`）。
     sandbox_team_plan: TeamMountPlan = EMPTY_TEAM_MOUNT_PLAN
+    sandbox_team_plan_from_snapshot = False
     if policy in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S):
         try:
-            sandbox_team_plan = (
-                plan_from_user_snapshot(user_info)
-                or cached_team_mount_plan(user_info)
-            )
+            snapshot_plan = plan_from_user_snapshot(user_info)
+            if snapshot_plan is not None:
+                sandbox_team_plan = snapshot_plan
+                sandbox_team_plan_from_snapshot = True
+            else:
+                sandbox_team_plan = cached_team_mount_plan(user_info)
         except Exception:  # noqa: BLE001 - 团队挂载是可选能力，不能拖垮会话准备
             logger.warning(
                 "[workspace] 从会话快照推导团队挂载计划失败，退回进程内缓存", exc_info=True
@@ -7711,12 +7714,12 @@ async def get_local_workspace(
         # K8s 只是把同一份计划翻译成 subPath 挂载，口径必须完全一致。
         if policy in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S):
             try:
-                # 顶层（请求快照）与「上次权威解析」一致时直接复用后者：省一次 Redis/DB
-                # 往返，也避免 fast-path 与主构建两条 `_build_pair` 各自读到不同快照、
-                # 算出两个签名各建一台容器（评审 I4）。
+                # 只有顶层确实拿到了新鲜的请求快照（而非从进程缓存回退）且与上次权威解析一致时
+                # 才直接复用后者：避免无 fs_acl 时「缓存与自己比签名恒等」跳过回源导致撤权延迟 600s。
                 cached_plan = cached_team_mount_plan_or_none(user_info)
                 if (
-                    cached_plan is not None
+                    sandbox_team_plan_from_snapshot
+                    and cached_plan is not None
                     and cached_plan.signature == plan.signature
                 ):
                     resolved_plan = cached_plan
@@ -10735,6 +10738,65 @@ def _is_team_scan_target(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
     return False
 
 
+def _count_text_occurrences_in_file(
+    path: str, needle: str, *, stop_after: int | None = None
+) -> int:
+    """流式统计 ``needle`` 在文件中的非重叠出现次数（与 ``str.replace`` 同口径）。
+
+    按 1MB 分块读取并保留跨块前缀，避免把超大文件整份读进内存；命中 ``stop_after``
+    立即返回（调用方只关心是否已超出体积上限）。解码与换行归一化口径必须与
+    AgentScope 原生 Read/Edit 一致（``errors="replace"``、CRLF/CR 归一为 LF），
+    否则含非法 UTF-8 或 CRLF 的文件会算错替换次数。``OSError`` 由调用方兜底。
+    """
+    if not needle:
+        return 0
+    needle_len = len(needle)
+    count = 0
+    remainder = ""
+    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            data = remainder + chunk
+            pos = 0
+            while True:
+                found = data.find(needle, pos)
+                if found < 0:
+                    break
+                count += 1
+                if stop_after is not None and count >= stop_after:
+                    return count
+                pos = found + needle_len
+            # 只保留尚未消费、可能与下一块拼成完整匹配的后缀；
+            # 单字符 needle 不可能跨块匹配，且 `needle_len - 1 == 0` 时
+            # `remainder[-0:]` 会保留整个剩余文本退化为 O(n²) 扫描。
+            if needle_len <= 1:
+                remainder = ""
+            else:
+                remainder = data[pos:]
+                if len(remainder) > needle_len - 1:
+                    remainder = remainder[-(needle_len - 1) :]
+    return count
+
+
+def _normalized_text_byte_size_in_file(path: str) -> int:
+    """按原生 Read/Edit 的口径统计文件文本的 UTF-8 字节数。
+
+    原生 Edit 会先 ``decode("utf-8", errors="replace")`` 并把 CRLF/CR 归一为 LF，
+    再写回归一化后的内容。直接用 ``os.path.getsize`` 既会把 CRLF 多出的字节算进去，
+    又会在非法字节被替换成 U+FFFD 时少算，导致接近上限的文件误拒或漏报。
+    """
+    total = 0
+    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk.encode("utf-8"))
+    return total
+
+
 def _assert_workspace_file_access(
     tool_name: str,
     tool_input: Mapping[str, Any],
@@ -10778,9 +10840,126 @@ def _assert_workspace_file_access(
             "文件访问被拒绝：团队空间的历史副本目录（.versions）不通过文件工具读取。"
         )
 
+    # 团队空间点文件 / 回收站 / 历史副本对文件工具一律不可见：`is_runtime_path_allowed`
+    # 只按目录授权判定，会放行成员对 `team/<slug>/.env` 与所有者/管理员对
+    # `team/<slug>/.trash` 的原生 Read；平台 `read_file` 与 Grep/Glob 回退已经隐藏这些
+    # 路径，这里补齐 AgentScope 主运行时绑定的原生 Read，避免两套工具口径分裂。
+    if tool_name not in {"Write", "Edit"}:
+        from app.utils.fs_access import get_team_root, is_team_fs_path, normalize_fs_path
+
+        target_text = str(target_path)
+        # 先按平台口径归一化（含 `/app/data/...` 逻辑别名 → 真实 data 根）：非标准部署下
+        # 直接用 realpath 会保留字面 /app/data 前缀，relpath 产生 `..` 段被误判成隐藏路径。
+        normalized_target = normalize_fs_path(target_text) or os.path.realpath(target_text)
+        if is_team_fs_path(normalized_target):
+            team_root_real = os.path.realpath(get_team_root())
+            rel_team = os.path.relpath(normalized_target, team_root_real).replace("\\", "/")
+            rel_parts = [p for p in rel_team.split("/") if p not in ("", ".")]
+            if (
+                (rel_parts and rel_parts[0].startswith("."))
+                or any(part.startswith(".") for part in rel_parts[1:])
+                or any(part.casefold() == ".trash" for part in rel_parts)
+            ):
+                raise PermissionError(
+                    "文件访问被拒绝：团队空间的隐藏文件、回收站或历史副本不通过文件工具读取。"
+                )
+
     if tool_name in {"Write", "Edit"}:
-        allowed = is_runtime_path_writable(str(target_path), user_info)
+        target_str = str(target_path)
+        allowed = is_runtime_path_writable(target_str, user_info)
         operation = "写入"
+        if allowed:
+            from app.utils.fs_access import (
+                assert_not_reserved_team_entry_name,
+                get_team_root,
+                is_team_fs_path,
+                normalize_fs_path,
+            )
+
+            # 与读分支同口径：先按平台规则归一化（含 `/app/data/...` 逻辑别名 → 真实 data 根），
+            # 否则非标准 DATA_DIR 下直接 realpath 会保留字面 `/app/data` 前缀，relpath 算出 `..`
+            # 被误判为隐藏点目录而拒绝所有团队写入，后续体积/文件数检查也会指向错误路径。
+            normalized_target = normalize_fs_path(target_str) or os.path.realpath(target_str)
+            if is_team_fs_path(normalized_target):
+                from app.core.upload_limits import (
+                    MAX_FILES_PER_DIRECTORY,
+                    count_files_for_limit,
+                    workspace_upload_max_bytes,
+                )
+                from app.services.fs_team_copy_service import FORBIDDEN_COPY_EXTENSIONS
+
+                team_root_real = os.path.realpath(get_team_root())
+                rel_team = os.path.relpath(normalized_target, team_root_real).replace("\\", "/")
+                rel_parts = [p for p in rel_team.split("/") if p not in ("", ".")]
+                if (rel_parts and rel_parts[0].startswith(".")) or any(
+                    part.startswith(".") for part in rel_parts[1:]
+                ):
+                    raise PermissionError(
+                        f"文件访问被拒绝：团队空间禁止写入隐藏点目录或点文件（{target_path}）。"
+                    )
+                base_name = os.path.basename(normalized_target)
+                try:
+                    assert_not_reserved_team_entry_name(
+                        os.path.dirname(normalized_target), base_name
+                    )
+                except Exception as exc:
+                    raise PermissionError(f"文件访问被拒绝：{exc}") from exc
+                ext = os.path.splitext(base_name.strip().rstrip("."))[1].lower()
+                if ext in FORBIDDEN_COPY_EXTENSIONS:
+                    raise PermissionError(
+                        f"文件访问被拒绝：团队空间禁止写入该高危类型文件（{ext}）。"
+                    )
+                max_bytes = workspace_upload_max_bytes()
+                raw_content = mapped.get("content")
+                if isinstance(raw_content, str):
+                    if len(raw_content.encode("utf-8")) > max_bytes:
+                        raise PermissionError("文件访问被拒绝：写入内容超出单文件体积上限。")
+                elif tool_name == "Edit":
+                    new_str = mapped.get("new_string")
+                    old_str = mapped.get("old_string")
+                    if isinstance(new_str, str):
+                        # 与原生 Edit 同口径：写回的是按 errors="replace" 解码、
+                        # 并把 CRLF/CR 归一为 LF 后的文本，不能拿原始字节数当基线。
+                        existing_size = (
+                            _normalized_text_byte_size_in_file(normalized_target)
+                            if os.path.isfile(normalized_target)
+                            else 0
+                        )
+                        old_bytes = (
+                            len(old_str.encode("utf-8")) if isinstance(old_str, str) else 0
+                        )
+                        delta = len(new_str.encode("utf-8")) - old_bytes
+                        projected = existing_size + delta
+                        # `replace_all=true` 会替换 old_string 的**每一次**出现，只按单次替换
+                        # 估算会低估增长量（可反复突破单文件体积上限）。流式统计并提前退出，
+                        # 避免把超大文件整份读进内存 / 阻塞事件循环。
+                        if (
+                            delta > 0
+                            and mapped.get("replace_all")
+                            and isinstance(old_str, str)
+                            and old_str
+                            and os.path.isfile(normalized_target)
+                        ):
+                            try:
+                                max_allowed = (max_bytes - existing_size) // delta
+                                occurrences = _count_text_occurrences_in_file(
+                                    normalized_target, old_str, stop_after=max_allowed + 1
+                                )
+                                if occurrences == 0:
+                                    # old_string 不存在时原生 Edit 自己会报「未找到」且不改文件
+                                    projected = existing_size
+                                else:
+                                    projected = existing_size + delta * occurrences
+                            except OSError:
+                                pass
+                        if max(existing_size, projected) > max_bytes:
+                            raise PermissionError("文件访问被拒绝：编辑后文件体积超出单文件上限。")
+                if not os.path.exists(normalized_target):
+                    parent_dir = os.path.dirname(normalized_target)
+                    if os.path.isdir(parent_dir) and count_files_for_limit(parent_dir) + 1 > MAX_FILES_PER_DIRECTORY:
+                        raise PermissionError(
+                            f"文件访问被拒绝：目标目录文件数已达上限（{MAX_FILES_PER_DIRECTORY} 个）。"
+                        )
     elif tool_name in {"Glob", "Grep"}:
         # 扫描**目录**用「可进入」口径：只授权 `a/b/docs` 的成员，提示词里给的根是空间根，
         # 按严格读口径会当场 403，等于子目录授权成员用不了 Glob/Grep（review P2#10）。
@@ -10805,6 +10984,15 @@ def _assert_workspace_file_access(
         operation = "读取"
     else:
         allowed = is_runtime_path_allowed(str(target_path), user_info)
+        if not allowed and tool_name == "Read":
+            # 与平台 read_file 同口径：本人头像 / 当前会话附件与已发布共享产物走共享归属白名单，
+            # 否则主运行时原生 Read 读不到这些本次已明确放行的文件。
+            from app.utils.fs_access import is_fs_admin, is_shared_file_read_allowed
+
+            if not is_fs_admin(user_info):
+                allowed = is_shared_file_read_allowed(
+                    os.path.realpath(str(target_path)), user_info
+                )
         operation = "读取"
     if not allowed:
         raise PermissionError(
@@ -11278,6 +11466,7 @@ class _WorkspaceFileAccessNativeTool:
             else 0.0
         )
         self._fs_acl_version_checked_at: float | None = None
+        self._fs_acl_refresh_failed: bool = False
         self.name = getattr(native_tool, "name", "")
 
     def __getattr__(self, attribute: str) -> Any:
@@ -11352,16 +11541,20 @@ class _WorkspaceFileAccessNativeTool:
                 await refresh_acl_snapshot_if_stale(
                     self._user_info, max_age_seconds=FS_ACL_REFRESH_TTL_SECONDS
                 )
-            except Exception:
-                logger.debug("[workspace] refreshing fs acl snapshot failed", exc_info=True)
-            finally:
+                self._fs_acl_refresh_failed = False
+                # 仅刷新成功时记录检查时间戳；失败不记，确保紧随其后的 __call__ 立刻重试
                 self._fs_acl_version_checked_at = time.monotonic()
+            except Exception:
+                self._fs_acl_refresh_failed = True
+                logger.debug("[workspace] refreshing fs acl snapshot failed", exc_info=True)
             return
         try:
             from app.services.fs_share_access import prime_acl_snapshot
 
             await prime_acl_snapshot(self._user_info)
+            self._fs_acl_refresh_failed = False
         except Exception:
+            self._fs_acl_refresh_failed = True
             logger.debug("[workspace] priming fs acl snapshot failed", exc_info=True)
             return
         self._fs_acl_refreshed_at = time.monotonic()
@@ -11387,7 +11580,7 @@ class _WorkspaceFileAccessNativeTool:
         if not target:
             return None
         try:
-            from app.utils.fs_access import is_team_fs_path
+            from app.utils.fs_access import is_fs_admin, is_team_fs_path
             from app.utils.fs_versions import (
                 VersionsIOError,
                 VersionsPathError,
@@ -11396,6 +11589,8 @@ class _WorkspaceFileAccessNativeTool:
 
             if not is_team_fs_path(str(target)):
                 return None
+            if getattr(self, "_fs_acl_refresh_failed", False) and not is_fs_admin(self._user_info):
+                return "写入失败：团队空间权限状态暂时无法核验，已中止写入以确保安全（请稍后重试）。"
             backup_team_file_before_overwrite(str(target))
         except VersionsPathError as exc:
             return f"写入失败：{exc}（本次写入已放弃）"

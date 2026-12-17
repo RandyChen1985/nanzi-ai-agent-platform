@@ -28,6 +28,19 @@ async def _noop(**_kwargs):
     return "ok"
 
 
+def _install_hard_max(monkeypatch, raw: str) -> None:
+    from app.services import config_service as config_module
+
+    async def _get(key: str, default: str | None = None) -> str | None:
+        return raw if key == "tool_result_hard_max_chars" else default
+
+    monkeypatch.setattr(
+        config_module,
+        "ConfigService",
+        type("FakeConfigService", (), {"get": staticmethod(_get)}),
+    )
+
+
 def test_runtime_tool_spec_has_backward_compatible_evidence_metadata():
     spec = RuntimeToolSpec(
         name="plain-tool",
@@ -254,17 +267,39 @@ async def test_runtime_tool_serializes_structured_result_as_json():
 
 
 @pytest.mark.asyncio
-async def test_runtime_tool_truncates_oversized_result_with_marker():
-    from app.services.ai.runtime.agentscope.stream_reconcile import (
-        DEFAULT_TOOL_OUTPUT_MAX_LEN,
-    )
+async def test_runtime_tool_keeps_result_over_old_64k_limit_intact(monkeypatch):
+    """旧的 64Ki 字符硬截断已移除：更大的结果完整交给 AgentScope 判断是否卸载。"""
+    _install_hard_max(monkeypatch, "1000000")
+    payload = "x" * (64 * 1024 + 1000)
 
     async def invoke(**_kwargs):
-        return {"payload": "x" * (DEFAULT_TOOL_OUTPUT_MAX_LEN + 1000)}
+        return {"payload": payload}
 
     spec = RuntimeToolSpec(
-        name="mcp-large-result",
-        description="large result",
+        name="mcp-over-old-limit",
+        description="over old limit",
+        parameters_schema={"type": "object", "properties": {}},
+        source_type="mcp",
+        callable=invoke,
+    )
+
+    result = await AgentScopeRuntimeTool(spec)()
+    text = result.content[0].text
+
+    assert "… [输出已截断]" not in text
+    assert json.loads(text)["payload"] == payload
+
+
+@pytest.mark.asyncio
+async def test_runtime_tool_truncates_only_at_configured_hard_max(monkeypatch):
+    _install_hard_max(monkeypatch, "200")
+
+    async def invoke(**_kwargs):
+        return "x" * 500
+
+    spec = RuntimeToolSpec(
+        name="mcp-over-hard-max",
+        description="over hard max",
         parameters_schema={"type": "object", "properties": {}},
         source_type="mcp",
         callable=invoke,
@@ -274,24 +309,20 @@ async def test_runtime_tool_truncates_oversized_result_with_marker():
     text = result.content[0].text
 
     assert "… [输出已截断]" in text
-    assert len(text) <= DEFAULT_TOOL_OUTPUT_MAX_LEN + len("\n… [输出已截断]")
+    assert len(text) <= 200 + len("\n… [输出已截断]")
 
 
 @pytest.mark.asyncio
-async def test_runtime_tool_keeps_result_at_upper_bound_intact():
-    """上限之内的中等规模结果不得被平台侧提前截断。"""
-    from app.services.ai.runtime.agentscope.stream_reconcile import (
-        DEFAULT_TOOL_OUTPUT_MAX_LEN,
-    )
-
-    payload = "x" * DEFAULT_TOOL_OUTPUT_MAX_LEN
+async def test_runtime_tool_keeps_result_at_hard_max_intact(monkeypatch):
+    _install_hard_max(monkeypatch, "300")
+    payload = "x" * 300
 
     async def invoke(**_kwargs):
         return payload
 
     spec = RuntimeToolSpec(
-        name="mcp-medium-result",
-        description="medium result",
+        name="mcp-at-hard-max",
+        description="at hard max",
         parameters_schema={"type": "object", "properties": {}},
         source_type="mcp",
         callable=invoke,
@@ -302,6 +333,89 @@ async def test_runtime_tool_keeps_result_at_upper_bound_intact():
 
     assert "… [输出已截断]" not in text
     assert text == payload
+
+
+@pytest.mark.asyncio
+async def test_runtime_tool_short_result_skips_hard_max_config_lookup(monkeypatch):
+    """长度不超过 HARD_MAX_MIN（200）的短结果不可能触发硬上限，不应读取配置缓存/数据库。"""
+    from app.services import config_service as config_module
+    from app.services.ai.runtime.agentscope.tool_result_limits import HARD_MAX_MIN
+
+    calls: list[str] = []
+
+    async def _fail_if_called(key: str, default: str | None = None) -> str | None:
+        calls.append(key)
+        raise AssertionError(f"短结果不应触发 ConfigService.get({key!r})")
+
+    monkeypatch.setattr(
+        config_module,
+        "ConfigService",
+        type("GuardConfigService", (), {"get": staticmethod(_fail_if_called)}),
+    )
+
+    payload = "x" * HARD_MAX_MIN
+
+    async def invoke(**_kwargs):
+        return payload
+
+    spec = RuntimeToolSpec(
+        name="mcp-short-result",
+        description="short result",
+        parameters_schema={"type": "object", "properties": {}},
+        source_type="mcp",
+        callable=invoke,
+    )
+
+    result = await AgentScopeRuntimeTool(spec)()
+    assert result.content[0].text == payload
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_streaming_runtime_tool_final_chunk_uses_configured_hard_max(monkeypatch):
+    _install_hard_max(monkeypatch, "200")
+
+    class StreamingLargeTool:
+        name = "stream_large"
+        description = "stream large"
+        is_read_only = True
+
+        async def ainvoke(self, arguments=None):
+            async def _gen():
+                yield "x" * 500
+
+            return _gen()
+
+    spec = runtime_tool_spec_from_legacy_tool(StreamingLargeTool(), source_type="mcp")
+    tool = runtime_tool_from_spec(spec)
+
+    produced = await tool()
+    items = [item async for item in produced]
+    text = items[-1].content[0].text
+
+    assert "… [输出已截断]" in text
+    assert len(text) <= 200 + len("\n… [输出已截断]")
+
+
+@pytest.mark.asyncio
+async def test_native_error_result_keeps_legacy_64k_cap(monkeypatch):
+    _install_hard_max(monkeypatch, "1000000")
+
+    class FailingNativeTool:
+        name = "failing_native"
+        description = "failing native"
+        input_schema = {"type": "object", "properties": {}}
+        is_read_only = True
+
+        async def __call__(self, **kwargs):
+            return {"success": False, "error": "x" * (64 * 1024 + 1000)}
+
+    tool = runtime_tool_from_native(FailingNativeTool())
+    result = await tool()
+    text = result.content[0].text
+
+    assert "… [输出已截断]" in text
+    assert len(text) <= 64 * 1024 + len("\n… [输出已截断]")
 
 
 @pytest.mark.asyncio

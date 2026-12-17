@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { metadataApi, type DbConnectionConfig } from '../../api/metadata'
 import { useToast } from '../../composables/useToast'
 import { useUser } from '../../composables/useUser'
+import { normalizeDbType } from '../common/dbBrandIcons'
 import { CpuChipIcon } from '@heroicons/vue/24/outline'
 
 export type ProfilingTaskInfo = {
@@ -121,9 +122,9 @@ const lastProfiledAtLabel = computed(() => {
 })
 
 const quoteTableName = (tableName: string) => {
-  const dbType = props.config?.db_type || 'mysql'
+  const dbType = normalizeDbType(props.config?.db_type || 'mysql')
   if (dbType === 'clickhouse') return tableName
-  if (dbType === 'oracle' || dbType === 'sqlserver' || dbType === 'mssql') {
+  if (dbType === 'oracle' || dbType === 'sqlserver' || dbType === 'dameng') {
     return `"${tableName.replace(/"/g, '""')}"`
   }
   return `\`${tableName.replace(/`/g, '``')}\``

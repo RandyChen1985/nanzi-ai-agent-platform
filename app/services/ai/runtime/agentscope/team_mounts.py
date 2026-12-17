@@ -190,7 +190,7 @@ def build_team_mount_entries(
     ``prefixes`` 已经是「该用户」的有效授权（所有者恒 ``"" -> write``），
     ``build_acl_snapshot`` 只会给出启用中、非回收的空间。
     """
-    from app.services.fs_share_policy import effective_permission, rel_path_covers
+    from app.services.fs_share_policy import effective_permission, rel_path_covers_exact
 
     spaces = (snapshot or {}).get("spaces") or {}
     if not isinstance(spaces, _AbcMapping):
@@ -228,11 +228,13 @@ def build_team_mount_entries(
             if effective_permission(declared, prefix) in _READABLE_PERMISSIONS
         ]
         # 前缀合并：被更短的可读前缀覆盖的深层前缀不重复挂（整空间挂一条就够）。
+        # 这里必须用大小写敏感覆盖：Linux 上 `Docs` 与 `docs` 是两个不同目录，
+        # 用 casefold 匹配会让两条前缀互判为对方的子目录而被一起过滤，整个空间挂载丢失。
         merged = [
             prefix
             for prefix in readable
             if not any(
-                other != prefix and rel_path_covers(other, prefix)
+                other != prefix and rel_path_covers_exact(other, prefix)
                 for other in readable
             )
         ]
@@ -454,6 +456,14 @@ def store_team_mount_plan(
     key = _snapshot_cache_key(user_info)
     if key:
         _plan_cache[key] = (plan, time.monotonic())
+
+
+def evict_team_mount_plan_cache(user_ids: Iterable[int | str | None]) -> None:
+    """精确清理指定用户的进程内团队挂载计划缓存（撤权/改权限后即时收敛）。"""
+    for uid in user_ids:
+        if uid in (None, ""):
+            continue
+        _plan_cache.pop(str(uid), None)
 
 
 def reset_team_mount_plan_cache() -> None:

@@ -138,10 +138,24 @@ def _join_ref(prefix: str, segments: list[str]) -> str:
 
 
 def _join_path(root: str, segments: list[str]) -> str:
-    """挂在根下的绝对路径：段已被语法层保证不含 `..`，这里再统一 canonical 口径。"""
+    """挂在根下的绝对路径：段已被语法层保证不含 `..`。
+
+    仅对根目录及父目录做 canonical，叶节点若为符号链接则**绝不解引用**，
+    保证 delete/rename/move/purge/restore 端点里的「只操作软链本身、不跟随目标」防线不被提前击穿。
+    """
+    canonical_root = fs_access.canonical_fs_path(root)
     if not segments:
-        return fs_access.canonical_fs_path(root)
-    return fs_access.canonical_fs_path(os.path.join(root, *segments))
+        return canonical_root
+    if len(segments) == 1:
+        joined = os.path.normpath(os.path.join(canonical_root, segments[0]))
+        if os.path.islink(joined):
+            return joined
+        return fs_access.canonical_fs_path(joined)
+    parent = fs_access.canonical_fs_path(os.path.join(canonical_root, *segments[:-1]))
+    joined = os.path.normpath(os.path.join(parent, segments[-1]))
+    if os.path.islink(joined):
+        return joined
+    return fs_access.canonical_fs_path(joined)
 
 
 def _workspaces_root() -> str:
@@ -250,9 +264,9 @@ async def _resolve_team(
     if slug is None:
         slug = await _lookup_enabled_space_slug(db, token)
     if not slug:
-        # 刻意不回 404：403 与 404 的差异本身就能探测「这个 id/slug 是否存在」，
-        # 与规格 §7「未授权一律 403」同口径。
-        raise FsRefError(403, f"团队空间不存在或无权访问：{token}")
+        # 刻意不回 404，且与 assert_path_allowed 保持逐字一致的 403 文案，
+        # 避免通过 403 文案差异枚举全平台启用中的团队空间 slug / space_id。
+        raise FsRefError(403, "安全越权拦截：无权访问其他用户的私有目录或非授权路径。")
     # 磁盘目录名必须是单段：slug 由建空间接口校验过，这里防的是库里被手工写入的脏数据
     # （含 `/` 或 `..` 的 slug 会把 join 引到空间根之外）。
     if slug in _FORBIDDEN_SEGMENTS or "/" in slug or "\\" in slug:
@@ -300,7 +314,18 @@ def build_ref(path: str, user_info: dict[str, Any] | None) -> str | None:
     """
     if not path:
         return None
-    canonical = fs_access.canonical_fs_path(path)
+    raw_norm = os.path.normpath(path)
+    is_leaf_symlink = os.path.islink(raw_norm)
+    if is_leaf_symlink:
+        # 叶节点是符号链接时，仅 canonicalize 父目录并保留原文件名：
+        # 绝不跟随软链目标，否则列表下发的 ref 会指向软链目标，导致删软链变成删真实文件/团队目录。
+        parent_canon = fs_access.canonical_fs_path(os.path.dirname(raw_norm))
+        leaf_name = os.path.basename(raw_norm)
+        canonical = os.path.normpath(os.path.join(parent_canon, leaf_name)) if parent_canon else ""
+    else:
+        parent_canon = ""
+        leaf_name = ""
+        canonical = fs_access.canonical_fs_path(path)
     if not canonical:
         return None
 
@@ -313,12 +338,21 @@ def build_ref(path: str, user_info: dict[str, Any] | None) -> str | None:
 
     # 2. 团队空间：快照里的 slug → space_id。没有快照（未授权 / 管理员浏览别人的空间）
     #    就只能回 None，前端按 path 处理。
-    team_hit = fs_access.split_team_path(canonical, user_info)
-    if team_hit:
-        space_id, rel = team_hit
-        rest = [part for part in rel.split("/") if part] if rel else []
-        if _is_ref_safe_segments(rest):
-            return _join_ref(REF_TEAM, [str(space_id), *rest])
+    if is_leaf_symlink:
+        team_hit = fs_access.split_team_path(parent_canon, user_info)
+        if team_hit:
+            space_id, rel = team_hit
+            rest = [part for part in rel.split("/") if part] if rel else []
+            rest.append(leaf_name)
+            if _is_ref_safe_segments(rest):
+                return _join_ref(REF_TEAM, [str(space_id), *rest])
+    else:
+        team_hit = fs_access.split_team_path(canonical, user_info)
+        if team_hit:
+            space_id, rel = team_hit
+            rest = [part for part in rel.split("/") if part] if rel else []
+            if _is_ref_safe_segments(rest):
+                return _join_ref(REF_TEAM, [str(space_id), *rest])
 
     # 3. 他人工作区：仅管理员能走到这里（普通用户连 assert_path_allowed 都过不了）。
     if fs_access.is_fs_admin(user_info):

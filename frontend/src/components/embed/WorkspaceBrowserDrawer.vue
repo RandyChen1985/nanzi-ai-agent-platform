@@ -3,6 +3,7 @@ import { ref, computed, watch, onMounted, onUnmounted, nextTick, markRaw, type C
 import axios from '@/utils/axios'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
+import { useBodyScrollLock } from '@/composables/useBodyScrollLock'
 import {
   resolveFileTypeVisual,
   type FileTypeCategory,
@@ -594,12 +595,10 @@ const syncMobile = () => {
   }
 }
 
-const setMobileBodyScrollLock = (locked: boolean) => {
-  if (!isMobile.value) return
-  const value = locked ? 'hidden' : ''
-  document.documentElement.style.overflow = value
-  document.body.style.overflow = value
-}
+// 移动端抽屉打开时与其它弹层共用引用计数滚动锁（同时锁 html，防 iOS 页面穿透滚动）：
+// 视口拉宽/旋转到桌面、关闭抽屉或组件卸载都会自动释放，不会覆盖或清掉其他弹层的锁。
+const mobileScrollLocked = computed(() => Boolean(modelValue.value) && isMobile.value)
+useBodyScrollLock(mobileScrollLocked, { lockDocumentElement: true })
 
 let recursiveSearchSeq = 0
 
@@ -890,10 +889,9 @@ watch(showHidden, () => {
     void loadTeamDir(activeTeamTarget.value)
   }
   if (currentPath.value || isRoot.value) {
+    // fetchDirectory(preserveSearch: true) 内部会在递归搜索/类型筛选激活时自动重跑 fetchRecursiveSearch，
+    // 这里不再重复调用，避免切换隐藏文件时双发 /search 请求。
     void fetchDirectory(currentPath.value, { preserveSearch: true })
-    if (isRecursiveListingActive.value) {
-      void fetchRecursiveSearch()
-    }
   }
 })
 
@@ -1112,8 +1110,8 @@ const openContextMenu = (
     : { scene: 'empty-area', canCreateHere: canCreateInPath(parentPath) }
   // 「能不能开菜单」与「菜单里有几项」用同一个判定，行内 ⋮ 和右键才不会一个能开一个不能
   if (!buildWorkspaceActionEntries(ctx).length) return
-  event.preventDefault()
-  event.stopPropagation()
+  if (typeof event.preventDefault === 'function') event.preventDefault()
+  if (typeof event.stopPropagation === 'function') event.stopPropagation()
   actionMenu.value = {
     ctx,
     anchor: { x: event.clientX, y: event.clientY },
@@ -1203,7 +1201,7 @@ const runWorkspaceAction = (key: WorkspaceActionKey) => {
       if (item) void restoreTrashItem(item)
       break
     case 'empty-trash':
-      confirmEmptyTrash()
+      confirmEmptyTrash(item?.path)
       break
     case 'create-file':
       startCreateEntry('file', parentPath)
@@ -1417,6 +1415,11 @@ const fetchDirectory = async (pathUrl: string = '', options?: { preserveSearch?:
       if (data.is_root && !baseDir.value) {
         baseDir.value = data.current_path
       }
+      // 处于类型筛选或含子目录搜索时，渲染源是 recursiveSearchResults：
+      // 删除/重命名/上传/解压等刷新必须同步重跑递归搜索，避免已删条目残留在列表里点出 404。
+      if (options?.preserveSearch && isRecursiveListingActive.value) {
+        void fetchRecursiveSearch()
+      }
     }
   } catch (error) {
     // 过期请求的失败同样不该弹提示（那是「上一次操作」的错误，用户已经走开了）
@@ -1473,13 +1476,18 @@ const activeTeamSpace = computed(
   () => teamSpaces.value.find((space) => space.id === activeTeamSpaceId.value) || null,
 )
 
+let teamSpacesLoadSeq = 0
 const loadTeamSpaces = async (force = false) => {
   if (teamSpacesLoaded.value && !force) return
+  const seq = ++teamSpacesLoadSeq
   teamLoadingSpaces.value = true
   try {
-    teamSpaces.value = await listTeamSpaces()
+    const spaces = await listTeamSpaces()
+    if (seq !== teamSpacesLoadSeq) return
+    teamSpaces.value = spaces
     teamSpacesLoaded.value = true
   } catch (error) {
+    if (seq !== teamSpacesLoadSeq) return
     console.error('Failed to load team spaces:', error)
     teamSpaces.value = []
     // 失败必须复位「已加载」标记：抽屉在 EmbedChat / AgentDebug 里是**常挂载**的
@@ -1489,7 +1497,7 @@ const loadTeamSpaces = async (force = false) => {
     teamSpacesLoaded.value = false
     showToast('团队空间列表加载失败', 'error')
   } finally {
-    teamLoadingSpaces.value = false
+    if (seq === teamSpacesLoadSeq) teamLoadingSpaces.value = false
   }
 }
 
@@ -1504,6 +1512,8 @@ const switchScope = async (tab: 'mine' | 'team') => {
   if (tab !== 'team') return
   // 强制刷新：空间可能刚被收回授权或被删除，进去时以服务端为准
   await loadTeamSpaces(true)
+  // 快速切回「我的空间」时丢弃过期回调，避免后台覆盖团队状态或弹无关错误
+  if (scopeTab.value !== 'team') return
   // 列表空了（授权被收回 / 全部停用 / 这次刷新失败）就必须退回「我的空间」：
   // tab 行由 `showScopeTabs`（= 列表长度）控制，列表一空整行 tab 会卸载；此时若
   // `scopeTab` 还停在 'team'，「我的空间」面板被 v-show 藏起来又没有 tab 可点，
@@ -1565,6 +1575,8 @@ const TEAM_UPLOAD_CONCURRENCY = 3
  * 是最难受的一点，所以先补最小可用的取消（review H15-②）。
  */
 let teamUploadAbort: AbortController | null = null
+/** 抽屉实例已卸载：团队上传在卸载 abort 后不再刷新目录或弹跨页 toast。 */
+let drawerUnmounted = false
 const teamUploadCanceled = ref(false)
 
 const cancelTeamUpload = () => {
@@ -1587,6 +1599,10 @@ const onTeamUploadPicked = async (event: Event) => {
   // 读取完立刻清空 input，避免任意 early return 后再选同一个文件不触发 change
   input.value = ''
   if (!rawFiles.length) return
+  if (teamUploading.value) {
+    showToast('当前团队目录正在上传中，请稍候或先取消当前批次', 'info')
+    return
+  }
   let files = rawFiles
   if (uploadMaxBytes.value > 0) {
     const oversized = rawFiles.filter((file) => file.size > uploadMaxBytes.value)
@@ -1599,28 +1615,7 @@ const onTeamUploadPicked = async (event: Event) => {
       if (!files.length) return
     }
   }
-  const target = teamRef.value
-  if (!target) {
-    // path 形态（管理员浏览未授权子目录、`build_ref` 返回 null）下 `teamRef` 是空串：
-    // 按当前空间 + 相对路径补回一个 ref，若仍为空则直接走 parent_path 兜底
-    const spaceId = activeTeamSpaceId.value
-    if (spaceId) {
-      const rel = teamRelPathFromView()
-      const rebuilt = rel ? `team/${spaceId}/${rel}` : `team/${spaceId}`
-      await loadTeamDir(rebuilt)
-      if (!teamWritable.value) {
-        showToast('当前目录为只读，无法上传', 'info')
-        return
-      }
-    }
-  }
-  const uploadRef = teamRef.value
-  const uploadPath = teamCurrentPath.value
-  const uploadTarget = uploadRef || uploadPath
-  if (!uploadTarget) {
-    showToast('当前位置不支持上传，请从团队空间根目录重新进入', 'warning')
-    return
-  }
+  // 提前占锁：防止在下方 await loadTeamDir(rebuilt) 期间用户再次选文件造成并发重入覆盖句柄
   teamUploading.value = true
   teamUploadProgress.value = { done: 0, total: files.length }
   teamUploadAbort = new AbortController()
@@ -1629,7 +1624,42 @@ const onTeamUploadPicked = async (event: Event) => {
   let succeeded = 0
   let failed = 0
   let canceled = 0
+  const renamed: Array<{ original: string; stored: string }> = []
+  let uploadTarget = ''
   try {
+    const target = teamRef.value
+    if (!target) {
+      // path 形态（管理员浏览未授权子目录、`build_ref` 返回 null）下 `teamRef` 是空串：
+      // 按当前空间 + 相对路径补回一个 ref，若仍为空则直接走 parent_path 兜底
+      const spaceId = activeTeamSpaceId.value
+      if (spaceId) {
+        const rel = teamRelPathFromView()
+        const rebuilt = rel ? `team/${spaceId}/${rel}` : `team/${spaceId}`
+        const expectedSeq = teamDirRequestSeq + 1
+        const loaded = await loadTeamDir(rebuilt)
+        if (signal.aborted) return
+        if (!loaded) {
+          // 仅在加载期间被用户切目录打断（teamDirRequestSeq 已推进）时提示已切换；
+          // 接口失败时 loadTeamDir 已弹出真实错误 toast，不覆盖它。
+          if (teamDirRequestSeq !== expectedSeq) {
+            showToast('当前目录已切换，上传已取消', 'info')
+          }
+          return
+        }
+        if (!teamWritable.value) {
+          showToast('当前目录为只读，无法上传', 'info')
+          return
+        }
+      }
+    }
+    if (signal.aborted) return
+    const uploadRef = teamRef.value
+    const uploadPath = teamCurrentPath.value
+    uploadTarget = uploadRef || uploadPath
+    if (!uploadTarget) {
+      showToast('当前位置不支持上传，请从团队空间根目录重新进入', 'warning')
+      return
+    }
     const pending = [...files]
     const workers = Array.from(
       { length: Math.min(TEAM_UPLOAD_CONCURRENCY, pending.length) },
@@ -1639,13 +1669,18 @@ const onTeamUploadPicked = async (event: Event) => {
           const file = pending.shift()
           if (!file) return
           const form = new FormData()
-          form.append('file', file)
+          if (file.name) form.append('file', file, file.name)
+          else form.append('file', file)
           try {
-            await axios.post('/api/v1/chat/fs/upload', form, {
+            const res = await axios.post('/api/v1/chat/fs/upload', form, {
               params: uploadRef ? { parent_ref: uploadRef } : { parent_path: uploadPath },
               signal,
               timeout: 0,
             })
+            const storedName = res.data?.data?.stored_name
+            if (typeof storedName === 'string' && storedName && storedName !== file.name) {
+              renamed.push({ original: file.name, stored: storedName })
+            }
             succeeded += 1
           } catch (error: any) {
             if (signal.aborted || error?.code === 'ERR_CANCELED') {
@@ -1669,13 +1704,12 @@ const onTeamUploadPicked = async (event: Event) => {
     teamUploading.value = false
     teamUploadProgress.value = { done: 0, total: 0 }
     teamUploadAbort = null
-    // 只在「当前仍停在上传目标目录」时刷新：上传期间用户可能已经切到别的目录/空间，
-    // 无条件 `loadTeamDir(target)` 会把他强行拉回旧目录（review H15-②，与独立页
-    // P2#12 同一原则）。目标目录变了就什么都不做——回去时列表自然会重新拉。
-    if (activeTeamTarget.value === uploadTarget) {
+    // 仅在确有文件落盘成功且当前仍停在上传目标目录时刷新，避免取消或切目录后多余重拉
+    if (!drawerUnmounted && succeeded > 0 && uploadTarget && activeTeamTarget.value === uploadTarget) {
       await loadTeamDir(uploadTarget)
     }
   }
+  if (drawerUnmounted || !uploadTarget) return
   // 取消时队列里尚未出队的 pending 也要算入已取消，避免误报「已上传 N 个文件」
   const canceledCount = Math.max(canceled, files.length - succeeded - failed)
   if (failed > 0) {
@@ -1692,7 +1726,13 @@ const onTeamUploadPicked = async (event: Event) => {
       'info',
     )
   } else if (succeeded > 0) {
-    showToast(`已上传 ${succeeded} 个文件`, 'success')
+    if (renamed.length === 1) {
+      showToast(`已上传（重名自动存为 ${renamed[0]!.stored}）`, 'success')
+    } else if (renamed.length > 1) {
+      showToast(`已上传 ${succeeded} 个文件（其中 ${renamed.length} 个重名已自动加后缀）`, 'success')
+    } else {
+      showToast(`已上传 ${succeeded} 个文件`, 'success')
+    }
   }
 }
 
@@ -2043,7 +2083,7 @@ const backToSpaceList = () => {
 let teamDirRequestSeq = 0
 
 const loadTeamDir = async (target: string) => {
-  if (!target) return false
+  if (!target || drawerUnmounted) return false
   // 进目录 / 切空间 / 刷新一律清空关键词，与「我的空间」那套 `resetSearchState()` 同口径。
   // 留着上一处的关键词会让新目录直接显示「没有匹配的文件」——用户会以为目录是空的。
   teamKeyword.value = ''
@@ -2187,16 +2227,20 @@ const teamDisplayItems = computed(() => {
 watch(
   modelValue,
   (open) => {
-    setMobileBodyScrollLock(!!open)
     if (open) {
       baseDir.value = ''
       // 抽屉关闭期间列表可能已被外部改动，重开时旧勾选没有意义
       resetBatchSelection()
       loadRecentFiles()
       fetchDirectory()
-      // 必须在这里预加载：`showScopeTabs` 依赖 `teamSpaces.length`，只在切到团队 tab 时
-      // 才拉列表的话，tab 自己永远不会出现（死锁）。首次真请求，之后命中缓存直接返回。
-      void loadTeamSpaces()
+      // 停在团队 tab 重开抽屉时主动刷新团队空间与当前目录，避免展示过期缓存；
+      // 其余场景仍预加载一次团队空间列表（避免 showScopeTabs 死锁）。
+      if (scopeTab.value === 'team') {
+        void switchScope('team')
+      }
+      if (scopeTab.value !== 'team') {
+        void loadTeamSpaces()
+      }
       void loadUploadLimit()
     } else {
       resetBatchSelection()
@@ -2303,6 +2347,8 @@ watch(
 )
 
 const onDocumentClick = (event: MouseEvent) => {
+  // 移动端长按弹出菜单松手后会触发浏览器合成 click，一次性消费掉该合成 click，避免菜单刚弹即关或误吞后续真实点击
+  if (shouldSuppressSyntheticClick(event)) return
   closeActionMenu()
   const target = event.target as Node
   // 团队行菜单自己挂在 body 上，点面板外任意处都要收起（否则会跟着滚动漂在那儿）
@@ -2332,8 +2378,17 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  drawerUnmounted = true
+  // 让在途目录刷新的回包（含错误 toast）在卸载后作废
+  teamDirRequestSeq += 1
   cancelUploadAutoDismiss()
   clearHighlightTimer()
+  if (longPressTimer.value) {
+    clearTimeout(longPressTimer.value)
+    longPressTimer.value = null
+  }
+  teamUploadAbort?.abort()
+  teamUploadAbort = null
   if (recentFilesPersistTimer) {
     clearTimeout(recentFilesPersistTimer)
     recentFilesPersistTimer = null
@@ -2349,7 +2404,6 @@ onUnmounted(() => {
   unbindGlobalKeydown()
   window.removeEventListener('resize', syncRecentFilesMenuPosition)
   window.removeEventListener('scroll', syncRecentFilesMenuPosition, true)
-  setMobileBodyScrollLock(false)
   resetSearchState()
 })
 
@@ -2573,6 +2627,15 @@ const clearMultiSelect = () => {
 const toggleMultiSelectMode = () => {
   multiSelectMode.value = !multiSelectMode.value
   if (!multiSelectMode.value) clearMultiSelect()
+}
+
+const onItemRowClick = (item: any, event?: MouseEvent) => {
+  if (shouldSuppressSyntheticClick(event)) return
+  if (multiSelectMode.value) {
+    toggleMultiSelect(item)
+  } else {
+    handleRowClick(item)
+  }
 }
 
 const handleRowClick = (item: any) => {
@@ -2854,7 +2917,12 @@ const submitPurge = async () => {
   }
 }
 
-const confirmEmptyTrash = () => {
+const emptyTrashTargetPath = ref('')
+
+const confirmEmptyTrash = (targetPath?: string | Event) => {
+  // 显式记录被点击的 `.trash` 路径：管理员停在团队空间根或他人工作区根对着 `.trash` 行点
+  // 「清空回收站」时，不能回退成未传 path（后端默认清空管理员自己的个人回收站，永久误删）。
+  emptyTrashTargetPath.value = typeof targetPath === 'string' ? targetPath : ''
   emptyTrashConfirm.value = true
   closeActionMenu()
 }
@@ -2863,13 +2931,21 @@ const submitEmptyTrash = async () => {
   if (emptyTrashSubmitting.value) return
   emptyTrashSubmitting.value = true
   try {
-    const trashRoot = activeTrashRootPath.value
+    const trashRoot = emptyTrashTargetPath.value || activeTrashRootPath.value
     const res = await emptyWorkspaceTrash(trashRoot || undefined)
     const count = res.data?.data?.deleted_count ?? 0
     showToast(count > 0 ? `已清空回收站（${count} 项）` : '回收站已是空的', 'success')
     emptyTrashConfirm.value = false
+    emptyTrashTargetPath.value = ''
     selectedItem.value = null
-    await fetchDirectory(trashRoot || currentPath.value || trashDirPath.value, { preserveSearch: true })
+    // 在回收站子目录里清空时回到回收站根（子目录已被清掉，直接刷会 404）；
+    // 停在工作区根/空间根右键 `.trash` 清空时保持在当前目录，不强行跳进 `.trash`。
+    await fetchDirectory(
+      isTrashView.value
+        ? (trashRoot || trashDirPath.value)
+        : (currentPath.value || trashRoot || trashDirPath.value),
+      { preserveSearch: true },
+    )
   } catch (error: any) {
     showToast(error?.response?.data?.detail || '清空回收站失败', 'error')
   } finally {
@@ -3008,19 +3084,65 @@ const submitBatchDelete = async () => {
   await fetchDirectory(currentPath.value, { preserveSearch: true })
 }
 
+/** 移动端长按弹出菜单后抑制松手时的合成 click（一次性消费 + 短超时兜底，不吞后续真实点击）。 */
+let suppressNextClickUntil = 0
+let suppressedClickEvent: Event | null = null
+let longPressTriggered = false
+
+const shouldSuppressSyntheticClick = (event?: MouseEvent): boolean => {
+  if (event && event === suppressedClickEvent) return true
+  if (Date.now() < suppressNextClickUntil) {
+    suppressNextClickUntil = 0
+    suppressedClickEvent = event ?? null
+    return true
+  }
+  return false
+}
+
 const handleTouchStart = (event: TouchEvent, item: { path: string; name: string; is_dir: boolean }) => {
   if (!isMobile.value) return
   const parentPath = item.is_dir ? item.path : currentPath.value
   const itemAllowed = canManageItem(item) || isTrashListItem(item) || isTrashRootItem(item)
   if (!canCreateInPath(parentPath) && !itemAllowed) return
+  longPressTriggered = false
+  if (longPressTimer.value) {
+    clearTimeout(longPressTimer.value)
+    longPressTimer.value = null
+  }
+  // 必须在事件同步阶段读取坐标，避免 550ms 后 TouchList 失效
+  const touch = event.touches[0]
+  if (!touch) return
+  const anchorX = touch.clientX
+  const anchorY = touch.clientY
   longPressTimer.value = setTimeout(() => {
-    const touch = event.touches[0]
-    if (touch) openContextMenu({ clientX: touch.clientX, clientY: touch.clientY } as MouseEvent, parentPath, item)
+    longPressTimer.value = null
+    longPressTriggered = true
+    suppressedClickEvent = null
+    suppressNextClickUntil = Date.now() + 400
+    openContextMenu({ clientX: anchorX, clientY: anchorY } as MouseEvent, parentPath, item)
   }, 550)
 }
 
-const handleTouchEnd = () => {
-  if (longPressTimer.value) clearTimeout(longPressTimer.value)
+const handleTouchMove = () => {
+  if (longPressTimer.value) {
+    clearTimeout(longPressTimer.value)
+    longPressTimer.value = null
+  }
+}
+
+const handleTouchEnd = (event?: TouchEvent) => {
+  if (longPressTimer.value) {
+    clearTimeout(longPressTimer.value)
+    longPressTimer.value = null
+  }
+  // 浏览器合成的 mousedown/click 发生在松手（touchend）之后：
+  // 长按已触发菜单时阻止默认合成鼠标事件（防 WorkspaceActionMenu 的 document mousedown 立刻关掉菜单），并刷新 click 抑制窗口
+  if (longPressTriggered) {
+    if (event?.cancelable) event.preventDefault()
+    longPressTriggered = false
+    suppressedClickEvent = null
+    suppressNextClickUntil = Date.now() + 400
+  }
 }
 
 const refreshDirectory = async (highlightPathArg?: string) => {
@@ -3657,12 +3779,13 @@ onUnmounted(() => {
                             ? 'bg-primary/10 dark:bg-primary/20 ring-1 ring-primary/20'
                             : 'hover:bg-gray-100/50 dark:hover:bg-gray-800/40',
                         ]"
-                        @click="multiSelectMode ? toggleMultiSelect(item) : handleRowClick(item)"
+                        @click="onItemRowClick(item, $event)"
                         @dblclick="handleDoubleClick(item)"
                         @contextmenu="handleItemContextMenu($event, item)"
                         @touchstart.passive="handleTouchStart($event, item)"
-                        @touchend="handleTouchEnd"
-                        @touchmove="handleTouchEnd"
+                        @touchend="handleTouchEnd($event)"
+                        @touchcancel="handleTouchEnd($event)"
+                        @touchmove="handleTouchMove"
                       >
                         <div v-if="multiSelectMode" class="col-span-1 flex items-center">
                           <input type="checkbox" class="rounded border-gray-300 text-primary" :checked="selectedPaths.has(item.path)" @click.stop="toggleMultiSelect(item)">
@@ -3790,12 +3913,13 @@ onUnmounted(() => {
                               ? 'border-dashed border-gray-300 bg-gray-50/40 dark:border-gray-700'
                               : 'border-gray-100 dark:border-gray-800',
                         ]"
-                        @click="multiSelectMode ? toggleMultiSelect(item) : handleRowClick(item)"
+                        @click="onItemRowClick(item, $event)"
                         @dblclick="handleDoubleClick(item)"
                         @contextmenu="handleItemContextMenu($event, item)"
                         @touchstart.passive="handleTouchStart($event, item)"
-                        @touchend="handleTouchEnd"
-                        @touchmove="handleTouchEnd"
+                        @touchend="handleTouchEnd($event)"
+                        @touchcancel="handleTouchEnd($event)"
+                        @touchmove="handleTouchMove"
                       >
                         <div class="flex items-start justify-between gap-1">
                           <div
@@ -4289,7 +4413,7 @@ onUnmounted(() => {
     </button>
     <!-- 把团队内容取回个人空间（读写成员都可用）：先落到本人工作区，之后随意处理。
          与上面的「预览/下载」用一条分隔线隔开——前者是查看，这条开始改变数据归属。 -->
-    <template v-if="!teamMenu.item.is_dir">
+    <template v-if="!teamMenu.item.is_dir && !isTeamTrashView">
       <div :class="ACTION_MENU_SEPARATOR_CLASS" role="separator" />
       <button
         type="button"

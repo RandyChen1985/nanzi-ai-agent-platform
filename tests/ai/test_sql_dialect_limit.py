@@ -26,6 +26,18 @@ def test_mysql_uses_limit():
     assert sql.endswith("LIMIT 5")
 
 
+def test_dm_data_mart_name_does_not_override_explicit_mysql_dialect():
+    sql = apply_dialect_row_limit(
+        "SELECT id FROM t",
+        dialect="dm_mysql_prod",
+        limit=5,
+    )
+
+    assert sql.endswith("LIMIT 5")
+    assert "ROWNUM" not in sql.upper()
+    assert dialect_limit_hint("dm_mysql_prod") == "LIMIT N"
+
+
 def test_clickhouse_uses_limit():
     sql = apply_dialect_row_limit(
         "SELECT DISTINCT gxqy FROM zf_view_resroom",
@@ -139,6 +151,16 @@ def test_trailing_comment_and_semicolon_are_stripped_before_oracle_wrap():
     assert sql.rstrip().endswith("WHERE ROWNUM <= 5")
 
 
+def test_oracle_wrap_does_not_require_sqlglot_to_parse_q_quote_literal():
+    sql = apply_dialect_row_limit(
+        "SELECT q'[it's]' AS v FROM DUAL",
+        dialect="oracle",
+        limit=5,
+    )
+    assert "q'[it's]'" in sql
+    assert sql.rstrip().endswith("WHERE ROWNUM <= 5")
+
+
 def test_oversized_outer_limit_is_clamped():
     sql = apply_dialect_row_limit(
         "SELECT id FROM t LIMIT 99999",
@@ -157,4 +179,3 @@ def test_sqlserver_inner_top_does_not_disable_outer_top():
         max_limit=1000,
     )
     assert "SELECT TOP 1000" in sql.upper()
-

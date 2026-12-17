@@ -58,8 +58,8 @@ def test_drawer_trash_uses_shared_extract_and_root_entry_helpers():
     empty_fn = src.split("const submitEmptyTrash = async () => {", 1)[1].split(
         "const isSystemProtectedDir =", 1
     )[0]
-    assert "const trashRoot = activeTrashRootPath.value" in empty_fn
-    assert "fetchDirectory(trashRoot || currentPath.value || trashDirPath.value" in empty_fn
+    assert "const trashRoot = emptyTrashTargetPath.value || activeTrashRootPath.value" in empty_fn
+    assert "isTrashView.value" in empty_fn and "trashRoot || trashDirPath.value" in empty_fn
 
 
 def test_drawer_team_upload_tracks_succeeded_canceled_resets_input_and_checks_limit():
@@ -283,7 +283,7 @@ def test_r3_4_and_5_picker_navigation_guard_and_independent_root_load_seq():
     assert "let rootLoadSeq = 0;" in picker
     assert "const rootLoading = ref(false);" in picker
 
-    enter_dir = picker.split("const enterDir = (row: PickerRow) => {", 1)[1].split(
+    enter_dir = picker.split("const enterDir = (row: PickerRow, options?: { resetBreadcrumbs?: boolean }) => {", 1)[1].split(
         "const lastCrumb =", 1
     )[0]
     assert "clearKeywordSilently();" in enter_dir

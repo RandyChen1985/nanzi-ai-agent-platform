@@ -7,7 +7,9 @@ from typing import Optional
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.errors import ParseError
+from sqlglot.errors import SqlglotError
+
+from app.services.sql_dialect import dialect_from_data_source
 
 
 def clamp_row_limit(limit: int, *, max_limit: int = 20, min_limit: int = 1) -> int:
@@ -50,10 +52,11 @@ def strip_trailing_comment_and_terminator(select_sql: str) -> str:
 
 def _read_dialect(dialect_lower: str) -> Optional[str]:
     """平台/数据源方言名 -> sqlglot read 方言；不认识的返回 None（走通用解析）。"""
-    if any(token in dialect_lower for token in ("sqlserver", "mssql", "tsql")):
-        return "tsql"
-    if "postgres" in dialect_lower or dialect_lower == "pg":
-        return "postgres"
+    # 与数据源方言判别共用同一口径，避免 ``dm_mysql_prod`` 这类
+    # “Data Mart 的 dm_ 前缀 + MySQL 内核”被判成 Oracle。
+    canonical = dialect_from_data_source(dialect_lower)
+    if canonical != "clickhouse" or "clickhouse" in dialect_lower:
+        return canonical
     for name in ("oracle", "clickhouse", "mysql", "starrocks", "doris", "hive", "spark", "sqlite"):
         if name in dialect_lower:
             return name
@@ -63,7 +66,7 @@ def _read_dialect(dialect_lower: str) -> Optional[str]:
 def _parse_outer(sql: str, read: Optional[str]) -> Optional[exp.Expression]:
     try:
         expression = sqlglot.parse_one(sql, read=read) if read else sqlglot.parse_one(sql)
-    except (ParseError, ValueError):
+    except (SqlglotError, ValueError):
         return None
     # Block 是多语句容器（末尾残留分隔符/注释时会出现），无法定位单条 SELECT
     block_type = getattr(exp, "Block", None)
@@ -109,7 +112,7 @@ def _render_with_limit(expression: exp.Expression, safe_limit: int, read: Option
     try:
         limited = expression.limit(safe_limit)
         rendered = limited.sql(dialect=read) if read else limited.sql()
-    except (ParseError, ValueError):
+    except (SqlglotError, ValueError):
         return None
     return rendered or None
 
@@ -181,17 +184,18 @@ def apply_dialect_row_limit(
     if not base:
         return base
     safe_limit = clamp_row_limit(limit, max_limit=max_limit, min_limit=min_limit)
-    dialect_lower = str(dialect or "clickhouse").lower()
+    dialect_lower = str(dialect or "clickhouse").strip().lower()
     read = _read_dialect(dialect_lower)
-    expression = _parse_outer(base, read)
 
-    if "oracle" in dialect_lower:
+    if read == "oracle":
         # 内层已有 ROWNUM/FETCH 也照样包一层：外层 ROWNUM 只会更严格，不会更宽松，
         # 而"内层有 ROWNUM 就跳过"会让外层真正无上限。
         # 右括号另起一行，万一注释没剥干净也不会把 `)` 吞掉。
         return f"SELECT * FROM (\n{base}\n) WHERE ROWNUM <= {safe_limit}"
 
-    if any(token in dialect_lower for token in ("sqlserver", "mssql", "tsql")):
+    expression = _parse_outer(base, read)
+
+    if read == "tsql":
         if expression is not None:
             if _outer_limit_node(expression) is not None:
                 return _clamp_outer_limit(base, expression, safe_limit, "tsql")
@@ -213,9 +217,10 @@ def apply_dialect_row_limit(
 
 def dialect_limit_hint(dialect: str) -> str:
     """人类可读的分页语法提示，用于 repair 文案。"""
-    dialect_lower = str(dialect or "clickhouse").lower()
-    if "oracle" in dialect_lower:
+    dialect_lower = str(dialect or "clickhouse").strip().lower()
+    read = _read_dialect(dialect_lower)
+    if read == "oracle":
         return "ROWNUM <= N 或 FETCH FIRST N ROWS ONLY"
-    if any(token in dialect_lower for token in ("sqlserver", "mssql", "tsql")):
+    if read == "tsql":
         return "TOP N"
     return "LIMIT N"

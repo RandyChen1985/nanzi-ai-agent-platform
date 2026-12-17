@@ -1,0 +1,1579 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>上下文管理 · 11项参数可视化图解原型</title>
+<meta name="prototype-kind" content="交互原型" />
+<style>
+:root{
+  --bg:#f3f5f9;
+  --card:#ffffff;
+  --s2:#f8fafc;
+  --s3:#f1f5f9;
+  --bd:#e2e8f0;
+  --bd2:#cbd5e1;
+  --t1:#0f172a;
+  --t2:#334155;
+  --t3:#64748b;
+  --t4:#94a3b8;
+
+  /* 分组色系：蓝=上下文预算，紫=历史压缩，橙=工具字符配额，青=框架 token 上限 */
+  --blue:#2563eb; --blue-d:#1d4ed8; --blue-s:#eff6ff; --blue-b:#bfdbfe;
+  --purple:#7c3aed; --purple-d:#6d28d9; --purple-s:#f5f3ff; --purple-b:#ddd6fe;
+  --orange:#ea580c; --orange-d:#c2410c; --orange-s:#fff7ed; --orange-b:#fed7aa;
+  --teal:#0d9488; --teal-d:#0f766e; --teal-s:#f0fdfa; --teal-b:#99f6e4;
+  --green:#059669; --green-s:#ecfdf5; --green-b:#a7f3d0;
+  --red:#dc2626; --red-s:#fef2f2; --red-b:#fecaca;
+  --rose:#e11d48; --rose-s:#fff1f2; --rose-b:#fecdd3;
+  --amber:#d97706; --amber-s:#fffbeb; --amber-b:#fde68a;
+
+  --mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --sh1:0 1px 3px rgba(15,23,42,.06);
+  --sh3:0 28px 64px -16px rgba(15,23,42,.32);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--t1);font:14px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+code{font-family:var(--mono)}
+.hidden{display:none!important}
+
+/* ===== 顶部评审条 ===== */
+.pbar{
+  height:42px;padding:0 18px;background:#0f172a;color:#94a3b8;
+  display:flex;align-items:center;gap:10px;font-size:12px;
+}
+.pbar b{color:#f8fafc;font-weight:600}
+.pbar .pill{
+  font-size:10.5px;padding:2px 8px;border-radius:999px;
+  background:rgba(37,99,235,.28);color:#93c5fd;border:1px solid rgba(147,197,253,.3);
+}
+.pbar .sp{margin-left:auto;display:flex;align-items:center;gap:10px;color:#64748b}
+.pbar kbd{font-family:var(--mono);font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(255,255,255,.1);color:#e2e8f0}
+
+/* ===== 背景：模拟系统配置页（含 11 项真实定位目标） ===== */
+.app{max-width:1060px;margin:24px auto 70px;padding:0 20px}
+.bg-head{display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.bg-icon{
+  width:40px;height:40px;border-radius:12px;background:var(--blue-s);border:1px solid var(--blue-b);
+  color:var(--blue);display:flex;align-items:center;justify-content:center;
+}
+.bg-head h1{margin:0;font-size:18px;font-weight:700;display:flex;align-items:center;gap:8px}
+.bg-head .cnt{font-size:11px;font-weight:600;color:var(--t3);background:#e2e8f0;border-radius:999px;padding:2px 9px}
+.bg-head .sub{margin:2px 0 0;font-size:12px;color:var(--t3)}
+.open-btn{
+  margin-left:auto;display:inline-flex;align-items:center;gap:7px;
+  background:linear-gradient(135deg,#2563eb,#4f46e5);color:#fff;
+  padding:8px 14px;border-radius:10px;font-size:13px;font-weight:600;
+  box-shadow:0 4px 12px rgba(37,99,235,.28);transition:transform .15s,box-shadow .15s;
+}
+.open-btn:hover{transform:translateY(-1px);box-shadow:0 6px 16px rgba(37,99,235,.35)}
+.bg-sec{background:#fff;border:1px solid var(--bd);border-radius:14px;margin-bottom:14px;box-shadow:var(--sh1);overflow:hidden}
+.bg-sec-h{padding:11px 16px;background:#f8fafc;border-bottom:1px solid var(--bd);display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.bg-sec-h b{font-size:13.5px;display:inline-flex;align-items:center;gap:6px}
+.bg-sec-h span{font-size:12px;color:var(--t3)}
+.bg-item{
+  display:flex;align-items:center;justify-content:space-between;gap:14px;padding:11px 16px;
+  border-bottom:1px solid var(--s3);transition:background .25s,box-shadow .25s;scroll-margin-top:80px;
+}
+.bg-item:last-child{border-bottom:0}
+.bg-item.is-located{
+  background:#eff6ff;box-shadow:inset 4px 0 0 var(--blue),0 0 0 2px rgba(37,99,235,.28);
+}
+.bg-item-l b{font-size:13px;display:inline-flex;align-items:center;gap:6px}
+.bg-item-l code{font-size:11px;color:var(--t3);background:var(--s3);padding:1px 6px;border-radius:5px;margin-left:6px}
+.bg-item-l p{margin:3px 0 0;font-size:11.5px;color:var(--t3)}
+.bg-item-r{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.bg-val{
+  font-family:var(--mono);font-size:12px;padding:5px 10px;border-radius:8px;
+  border:1px solid var(--bd2);background:#fff;min-width:110px;text-align:right;color:var(--t1);
+}
+.bg-val.unsaved{border-color:var(--amber);background:var(--amber-s)}
+.locate-toast{
+  position:fixed;bottom:22px;left:50%;transform:translateX(-50%);
+  background:#0f172a;color:#fff;padding:9px 16px;border-radius:10px;font-size:12.5px;
+  box-shadow:0 12px 30px rgba(15,23,42,.3);z-index:90;display:flex;align-items:center;gap:10px;
+}
+.locate-toast button{color:#93c5fd;font-weight:600;text-decoration:underline}
+
+/* ===== 弹层 ===== */
+.mask{
+  position:fixed;inset:0;background:rgba(15,23,42,.56);backdrop-filter:blur(3px);
+  display:flex;align-items:center;justify-content:center;padding:16px;z-index:60;
+}
+.mask[hidden]{display:none}
+.modal{
+  width:min(1200px,100%);height:min(92vh,900px);background:#fff;border-radius:18px;
+  box-shadow:var(--sh3);display:flex;flex-direction:column;overflow:hidden;
+}
+.mhead{
+  display:flex;align-items:center;gap:12px;padding:12px 20px 10px;
+  border-bottom:1px solid var(--bd);background:#fff;flex-shrink:0;
+}
+.mhead .mi{
+  width:36px;height:36px;border-radius:10px;
+  background:linear-gradient(135deg,#eff6ff,#f5f3ff);border:1px solid var(--blue-b);
+  color:var(--blue);display:flex;align-items:center;justify-content:center;flex-shrink:0;
+}
+.mhead h2{margin:0;font-size:15.5px;font-weight:700}
+.mhead p{margin:1px 0 0;font-size:12px;color:var(--t3)}
+.mclose{
+  margin-left:auto;width:32px;height:32px;border-radius:9px;color:var(--t3);
+  display:flex;align-items:center;justify-content:center;font-size:17px;
+}
+.mclose:hover{background:var(--s3);color:var(--t1)}
+
+/* 页签 */
+.tabs{
+  display:flex;gap:6px;padding:6px 20px 0;background:#fff;border-bottom:1px solid var(--bd);
+  overflow-x:auto;flex-shrink:0;
+}
+.tab{
+  display:inline-flex;align-items:center;gap:6px;
+  padding:7px 13px 9px;font-size:13px;font-weight:500;color:var(--t3);
+  border-bottom:2.5px solid transparent;margin-bottom:-1px;white-space:nowrap;
+}
+.tab:hover{color:var(--t1)}
+.tab[aria-selected="true"]{color:var(--t1);font-weight:700;border-bottom-color:var(--blue)}
+.tab .tbadge{font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:999px;background:var(--s3);color:var(--t3)}
+.tab[aria-selected="true"] .tbadge{background:var(--blue-s);color:var(--blue-d)}
+.tab[data-tab="compaction"][aria-selected="true"]{border-bottom-color:var(--purple)}
+.tab[data-tab="compaction"][aria-selected="true"] .tbadge{background:var(--purple-s);color:var(--purple-d)}
+.tab[data-tab="tools"][aria-selected="true"]{border-bottom-color:var(--orange)}
+.tab[data-tab="tools"][aria-selected="true"] .tbadge{background:var(--orange-s);color:var(--orange-d)}
+
+/* 滚动主体 */
+.body{flex:1;min-height:0;overflow:auto;background:var(--bg);padding:14px 20px 20px}
+.panel[hidden]{display:none}
+
+/* 编号徽标与单位标签 */
+.num{
+  display:inline-flex;align-items:center;justify-content:center;
+  width:19px;height:19px;border-radius:999px;font-size:10.5px;font-weight:800;
+  flex-shrink:0;line-height:1;
+}
+.num.g-budget{background:var(--blue);color:#fff}
+.num.g-compact{background:var(--purple);color:#fff}
+.num.g-tools{background:var(--orange);color:#fff}
+.num.g-tools-tk{background:var(--teal);color:#fff}
+
+.unit{font-size:10px;font-weight:700;border-radius:5px;padding:1px 6px;white-space:nowrap}
+.unit.token{background:#dbeafe;color:#1d4ed8}
+.unit.char{background:#ffedd5;color:#c2410c}
+.unit.count{background:#e2e8f0;color:#334155}
+.unit.toggle{background:#dcfce7;color:#15803d}
+.unsaved-tag{
+  font-size:10px;font-weight:700;color:var(--amber);background:var(--amber-s);
+  border:1px solid var(--amber-b);padding:0 5px;border-radius:4px;white-space:nowrap;
+}
+
+.card{background:#fff;border:1px solid var(--bd);border-radius:14px;padding:14px 16px;box-shadow:var(--sh1)}
+.card-h{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+.card-h h3{margin:0;font-size:14px;font-weight:700}
+
+/* 互动高亮 */
+[data-hl]{transition:box-shadow .2s,border-color .2s,transform .2s,opacity .2s}
+.spotlight-dim [data-hl]{opacity:.36}
+.spotlight-dim [data-hl].hl-on{opacity:1}
+.hl-on{
+  box-shadow:0 0 0 3px rgba(37,99,235,.28),0 6px 18px -6px rgba(37,99,235,.32)!important;
+  border-color:var(--blue)!important;
+  transform:translateY(-1px);
+  position:relative;z-index:3;
+}
+.hl-on.is-compact{
+  box-shadow:0 0 0 3px rgba(124,58,237,.28),0 6px 18px -6px rgba(124,58,237,.32)!important;
+  border-color:var(--purple)!important;
+}
+.hl-on.is-tools{
+  box-shadow:0 0 0 3px rgba(234,88,12,.28),0 6px 18px -6px rgba(234,88,12,.32)!important;
+  border-color:var(--orange)!important;
+}
+
+/* ===== 页签 1：顶部双模式引导条（按问题排查 / 4幕情景） ===== */
+.guide-bar{
+  background:#fff;border:1px solid var(--bd);border-radius:13px;padding:10px 14px;margin-bottom:13px;
+  box-shadow:var(--sh1);
+}
+.gb-top{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  padding-bottom:9px;border-bottom:1px solid var(--bd);
+}
+.gb-top-hint{font-size:11.5px;color:var(--t3)}
+.mode-switch{
+  display:inline-flex;background:var(--s3);padding:3px;border-radius:9px;gap:2px;flex-shrink:0;
+}
+.mode-btn{
+  padding:4px 10px;border-radius:7px;font-size:12px;font-weight:600;color:var(--t3);transition:all .15s;
+}
+.mode-btn.on{background:#fff;color:var(--t1);box-shadow:0 1px 2px rgba(15,23,42,.1)}
+
+.gb-sub{
+  margin-top:9px;padding:9px 10px;border-radius:10px;
+  background:#f8fafc;border:1px solid #e2e8f0;
+}
+.pills-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.pills-prefix{font-size:11.5px;font-weight:600;color:var(--t3);margin-right:2px}
+.step-sep{font-size:12px;font-weight:700;color:#cbd5e1;user-select:none}
+.q-pill{
+  font-size:12px;padding:5px 10px;border-radius:8px;border:1px solid var(--bd);
+  background:#fff;color:var(--t2);font-weight:500;transition:all .15s;
+}
+.q-pill:hover{border-color:var(--blue-b);color:var(--blue-d);background:var(--blue-s)}
+.q-pill.on{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+.q-pill.trouble.on{background:#0f172a;border-color:#0f172a;color:#fff}
+.play-btn{
+  display:inline-flex;align-items:center;gap:5px;
+  padding:5px 11px;border-radius:8px;font-size:12px;font-weight:600;
+  background:var(--blue-s);color:var(--blue-d);border:1px solid var(--blue-b);white-space:nowrap;
+}
+.play-btn:hover{background:#dbeafe}
+.gb-caption{
+  margin-top:8px;padding:7px 11px;border-radius:8px;background:#fff;
+  border-left:3px solid var(--blue);font-size:12px;color:var(--t2);line-height:1.55;
+  box-shadow:0 1px 2px rgba(15,23,42,.04);
+}
+.gb-caption.trouble{border-left-color:#0f172a;background:#fff}
+
+/* 全景主区域 */
+.ov-layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(320px,.85fr);gap:14px;align-items:start}
+.map-stage{display:flex;flex-direction:column;gap:11px}
+
+/* 区域 A：单个聊天会话（Session）的记忆空间 */
+.session-box{
+  border:1.5px solid var(--blue-b);border-radius:14px;
+  background:linear-gradient(180deg,#f8fbff 0%,#ffffff 42%);
+  padding:12px 14px;
+}
+.session-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:9px}
+.session-title{font-size:13.5px;font-weight:700;color:var(--blue-d);display:flex;align-items:center;gap:6px}
+.session-rulers{display:flex;gap:6px;flex-wrap:wrap}
+.ruler-tag{
+  display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:600;
+  padding:3px 9px;border-radius:8px;background:#fff;border:1px solid var(--blue-b);color:var(--t1);
+}
+.ruler-tag:hover{background:var(--blue-s)}
+
+/* 真实消息条列 */
+.msg-strip{
+  display:flex;align-items:stretch;gap:6px;overflow-x:auto;padding:8px;
+  background:var(--s2);border:1px solid var(--bd);border-radius:11px;min-height:78px;
+}
+.msg-blk{
+  flex:1;min-width:74px;border-radius:9px;padding:6px 8px;font-size:11px;
+  display:flex;flex-direction:column;justify-content:space-between;gap:3px;
+  border:1px solid var(--bd);background:#fff;transition:all .3s;
+}
+.msg-blk b{font-size:11px;color:var(--t1);display:block}
+.msg-blk small{font-size:10px;color:var(--t3);line-height:1.35}
+.msg-blk.sys{background:#f1f5f9;border-color:#cbd5e1;flex:.85}
+.msg-blk.old{background:#fff;border-color:#cbd5e1}
+.msg-blk.summary{
+  flex:1.35;background:linear-gradient(135deg,#f5f3ff,#ede9fe);
+  border:1.5px solid var(--purple);color:var(--purple-d);
+}
+.msg-blk.summary b{color:var(--purple-d)}
+.msg-blk.recent{background:#eff6ff;border-color:#93c5fd}
+.msg-blk.curr{background:#fff7ed;border:1.5px solid #fb923c;flex:1.25}
+.msg-blk.out-reserve{
+  flex:.72;background:repeating-linear-gradient(-45deg,#f8fafc,#f8fafc 6px,#eef2f7 6px,#eef2f7 12px);
+  border:1px dashed #94a3b8;color:var(--t3);
+}
+
+/* 历史压缩控制带 */
+.compact-bar{
+  margin-top:8px;display:flex;align-items:center;gap:7px;flex-wrap:wrap;
+  padding:7px 10px;border-radius:10px;background:var(--purple-s);border:1px solid var(--purple-b);
+  font-size:11.5px;color:var(--purple-d);
+}
+.compact-bar .c-pill{
+  display:inline-flex;align-items:center;gap:5px;background:#fff;border:1px solid var(--purple-b);
+  border-radius:8px;padding:3px 8px;color:var(--t1);font-weight:600;
+}
+.compact-bar .c-pill:hover{background:#ede9fe}
+
+/* 区域 B：工具结果三条路 */
+.tool-hub{
+  border:1.5px solid var(--orange-b);border-radius:14px;
+  background:linear-gradient(180deg,#fffaf5 0%,#ffffff 38%);
+  padding:12px 14px;
+}
+.hub-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:9px}
+.hub-title{font-size:13.5px;font-weight:700;color:var(--orange-d);display:flex;align-items:center;gap:6px}
+.three-ways{display:grid;grid-template-columns:1fr;gap:8px}
+.way{border:1px solid var(--bd);border-radius:11px;background:#fff;padding:9px 11px}
+.way-head{display:flex;align-items:center;gap:6px;margin-bottom:5px;flex-wrap:wrap}
+.way-tag{font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:6px}
+.way-tag.ui{background:#e0f2fe;color:#0369a1}
+.way-tag.now{background:#ffedd5;color:#c2410c}
+.way-tag.next{background:#ecfdf5;color:#047857}
+.way-head b{font-size:12.5px}
+.way-head span.desc{font-size:11.5px;color:var(--t3)}
+
+.gates-flow{display:grid;grid-template-columns:minmax(0,1fr) 20px minmax(0,1fr) 20px minmax(0,.82fr);gap:6px;align-items:stretch}
+.gbox{
+  border:1.5px solid var(--bd);border-radius:10px;padding:7px 9px;background:var(--s2);
+  font-size:11px;cursor:pointer;display:flex;flex-direction:column;gap:4px;
+}
+.gbox.g-hard{border-color:var(--orange-b);background:#fffaf5}
+.gbox.g-tok{border-color:var(--teal-b);background:#f0fdfa}
+.gbox.g-file{border-style:dashed;border-color:#94a3b8;background:#f8fafc}
+.gbox-t{display:flex;align-items:center;gap:5px;font-weight:700;color:var(--t1);font-size:11.5px}
+.gbox small{font-size:10.5px;color:var(--t3);line-height:1.38}
+.res-pill{margin-top:auto;font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px;align-self:flex-start}
+.res-pill.cut{background:var(--red-s);color:var(--red);border:1px solid var(--red-b)}
+.res-pill.file{background:var(--teal-s);color:var(--teal-d);border:1px solid var(--teal-b)}
+.arrow{display:flex;align-items:center;justify-content:center;color:var(--t4);font-weight:800;font-size:14px}
+
+.next-rulers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.nr-card{border:1px solid var(--bd);border-radius:9px;padding:7px 8px;background:var(--s2);cursor:pointer;font-size:11px}
+.nr-card .nr-top{display:flex;align-items:center;gap:5px;font-weight:700;color:var(--t1);margin-bottom:3px}
+.nr-card small{display:block;font-size:10.5px;color:var(--t3);line-height:1.38}
+
+/* ===== 右侧：一屏全览（紧凑 11 项胶囊网格 + 完整大白话解释卡） ===== */
+.side-panel{display:flex;flex-direction:column;gap:10px;position:sticky;top:0}
+
+.compact-index{
+  background:#fff;border:1px solid var(--bd);border-radius:13px;padding:10px 12px;box-shadow:var(--sh1);
+}
+.ci-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:7px}
+.ci-head b{font-size:12px;color:var(--t1)}
+.ci-head span{font-size:11px;color:var(--t4)}
+.ci-grp{margin-bottom:7px}
+.ci-grp:last-child{margin-bottom:0}
+.ci-grp-label{font-size:10.5px;font-weight:700;color:var(--t3);margin-bottom:4px;display:flex;align-items:center;gap:5px}
+.ci-chips{display:flex;flex-wrap:wrap;gap:5px}
+.ci-chip{
+  display:inline-flex;align-items:center;gap:4px;padding:3px 7px 3px 4px;border-radius:8px;
+  border:1px solid var(--bd);background:var(--s2);font-size:11.5px;color:var(--t2);transition:all .15s;
+}
+.ci-chip:hover{border-color:var(--blue-b);background:var(--blue-s);color:var(--t1)}
+.ci-chip.on{background:var(--blue-s);border-color:var(--blue);color:var(--blue-d);font-weight:700}
+.ci-chip.on.c-compact{background:var(--purple-s);border-color:var(--purple);color:var(--purple-d)}
+.ci-chip.on.c-tools{background:var(--orange-s);border-color:var(--orange);color:var(--orange-d)}
+.ci-chip .num{width:17px;height:17px;font-size:10px}
+
+.inspector{
+  background:#fff;border:1.5px solid var(--blue-b);border-radius:14px;padding:13px 14px;
+  box-shadow:var(--sh1);
+}
+.ins-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.ins-head h4{margin:0;font-size:14px;font-weight:700}
+.ins-key{display:flex;align-items:center;gap:6px;margin-top:5px;flex-wrap:wrap}
+.ins-key code{font-size:11px;background:var(--s3);padding:2px 6px;border-radius:5px;color:var(--t2)}
+.ins-vals{
+  display:flex;gap:10px;margin-top:8px;padding:6px 9px;border-radius:8px;background:var(--s2);
+  font-size:11.5px;color:var(--t3);flex-wrap:wrap;align-items:center;
+}
+.ins-vals b{color:var(--t1);font-family:var(--mono)}
+.ins-plain{margin:8px 0 0;font-size:12.5px;color:var(--t1);line-height:1.6}
+.ins-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:8px}
+.ins-effect{border-radius:8px;padding:7px 9px;font-size:11px;line-height:1.45}
+.ins-effect.up{background:var(--green-s);border:1px solid var(--green-b);color:#065f46}
+.ins-effect.down{background:var(--amber-s);border:1px solid var(--amber-b);color:#92400e}
+.ins-effect b{display:block;margin-bottom:2px;font-size:11px}
+.ins-myth{
+  margin-top:8px;padding:6px 9px;border-radius:8px;background:var(--red-s);
+  border:1px solid var(--red-b);font-size:11px;color:#991b1b;line-height:1.45;
+}
+.locate-btn{
+  margin-top:10px;width:100%;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  padding:7px 10px;border-radius:9px;font-size:12px;font-weight:600;
+  background:var(--blue-s);color:var(--blue-d);border:1px solid var(--blue-b);transition:all .15s;
+}
+.locate-btn:hover{background:#dbeafe;border-color:var(--blue)}
+
+/* 多参数协同说明卡片 */
+.multi-box-title{font-size:13.5px;font-weight:700;color:var(--t1);margin:0 0 6px;display:flex;align-items:center;gap:6px}
+.multi-box-desc{margin:0 0 10px;font-size:12px;color:var(--t2);line-height:1.6}
+.multi-list{display:flex;flex-direction:column;gap:6px}
+.multi-row{
+  width:100%;text-align:left;display:flex;align-items:flex-start;gap:7px;padding:7px 9px;
+  border-radius:9px;border:1px solid var(--bd);background:var(--s2);font-size:11.5px;transition:all .15s;
+}
+.multi-row:hover{border-color:var(--blue-b);background:var(--blue-s)}
+.multi-row b{display:block;color:var(--t1);font-size:12px}
+.multi-row small{display:block;color:var(--t3);font-size:11px;line-height:1.4;margin-top:2px}
+
+/* ===== 页签 2 / 3 / 4 互动布局 ===== */
+.lab-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(300px,.75fr);gap:15px;align-items:start}
+.seg-ctrl{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:11px}
+.seg-btn{
+  padding:6px 11px;border-radius:9px;border:1px solid var(--bd);background:var(--s2);
+  font-size:12px;font-weight:500;color:var(--t2);transition:all .15s;
+}
+.seg-btn:hover{border-color:var(--blue-b);color:var(--blue-d)}
+.seg-btn.on{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+.seg-btn.on.purple{background:var(--purple);border-color:var(--purple)}
+.seg-btn.on.orange{background:var(--orange);border-color:var(--orange)}
+
+/* Tab 2：带水位刻度线的会话容量条 */
+.win-stage{position:relative;padding:24px 0 26px}
+.win-bar{
+  height:42px;border-radius:10px;display:flex;overflow:hidden;border:1px solid var(--bd2);background:#eef2f7;
+}
+.win-seg{
+  display:flex;align-items:center;justify-content:center;font-size:11.5px;font-weight:700;
+  white-space:nowrap;overflow:hidden;padding:0 6px;transition:width .35s;
+}
+.win-seg.fixed{background:#cbd5e1;color:#334155}
+.win-seg.hist{background:linear-gradient(90deg,#60a5fa,#3b82f6);color:#fff}
+.win-seg.free{background:#eff6ff;color:#1d4ed8}
+.win-seg.out{
+  background:repeating-linear-gradient(-45deg,#e2e8f0,#e2e8f0 6px,#f1f5f9 6px,#f1f5f9 12px);
+  color:#475569;
+}
+.wmark{position:absolute;top:18px;bottom:20px;width:0;pointer-events:none}
+.wmark.trigger{border-left:2px dashed var(--rose)}
+.wmark.input-cap{border-left:2px solid var(--red)}
+.wmark span{
+  position:absolute;left:0;transform:translateX(-50%);white-space:nowrap;
+  font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:5px;
+}
+.wmark.trigger span{top:-20px;background:var(--rose-s);color:var(--rose);border:1px solid var(--rose-b)}
+.wmark.input-cap span{bottom:-22px;transform:translateX(-82%);background:var(--red-s);color:var(--red);border:1px solid var(--red-b)}
+
+.source-banner{
+  display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:10px;
+  font-size:12px;margin-bottom:8px;border:1px solid var(--bd);background:var(--s2);
+}
+.source-banner.active-model{background:var(--green-s);border-color:var(--green-b);color:#065f46}
+.source-banner.active-fallback{background:var(--blue-s);border-color:var(--blue-b);color:var(--blue-d)}
+
+.msg-wall{
+  display:flex;flex-wrap:wrap;gap:4px;padding:10px;border-radius:10px;background:var(--s2);
+  border:1px solid var(--bd);margin-top:8px;
+}
+.dot-msg{
+  width:24px;height:20px;border-radius:5px;font-size:9.5px;font-family:var(--mono);font-weight:700;
+  display:flex;align-items:center;justify-content:center;
+}
+.dot-msg.keep{background:#dbeafe;color:#1e40af;border:1px solid #93c5fd}
+.dot-msg.drop{background:#fee2e2;color:#b91c1c;border:1px dashed #fca5a5;text-decoration:line-through;opacity:.72}
+.dot-msg.warn{background:#fef3c7;color:#92400e;border:1px solid #fcd34d}
+
+/* Tab 3：左右对照聊天画板 */
+.cmp-stage{display:grid;grid-template-columns:1fr 24px 1fr;gap:8px;align-items:stretch;margin-top:8px}
+.chat-col{border:1px solid var(--bd);border-radius:12px;background:var(--s2);padding:10px;display:flex;flex-direction:column;gap:6px}
+.chat-col-h{font-size:11.5px;font-weight:700;color:var(--t2);display:flex;justify-content:space-between;align-items:center;margin-bottom:2px}
+.bubble{border-radius:9px;padding:7px 9px;font-size:11.5px;line-height:1.45;border:1px solid var(--bd);background:#fff}
+.bubble b{font-size:11px;color:var(--t2);display:block;margin-bottom:2px}
+.bubble.old-drop{background:var(--red-s);border:1px dashed var(--red-b);color:#991b1b;text-decoration:line-through;opacity:.82}
+.bubble.sum-det{background:var(--amber-s);border:1.5px solid var(--amber-b);color:#78350f}
+.bubble.sum-llm{background:var(--purple-s);border:1.5px solid var(--purple);color:#4c1d95}
+.bubble.keep-now{background:#eff6ff;border-color:#93c5fd;color:#1e3a8a}
+
+/* Tab 4：工具结果管道 */
+.sample-bar{background:var(--s2);border:1px solid var(--bd);border-radius:11px;padding:10px 12px;margin-bottom:10px}
+.bar-visual{height:28px;border-radius:8px;display:flex;overflow:hidden;border:1px solid var(--bd2);margin-top:8px;background:#fff}
+.bv-seg{display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;white-space:nowrap;overflow:hidden;padding:0 6px;transition:width .35s}
+.bv-inline{background:#3b82f6;color:#fff}
+.bv-offload{background:#0d9488;color:#fff}
+.bv-discard{background:#ef4444;color:#fff}
+.tool-footnote{
+  margin-top:8px;padding:7px 10px;border-radius:8px;background:#fff;border:1px dashed var(--bd2);
+  font-size:11px;color:var(--t3);line-height:1.5;
+}
+.ui-preview{border:1px solid var(--bd);border-radius:10px;background:#fff;padding:10px 11px;font-size:11.5px}
+.ui-preview-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-weight:600;color:var(--t2)}
+.ui-preview pre{margin:0;padding:8px;border-radius:7px;background:#f8fafc;border:1px solid var(--bd);font:11px/1.5 var(--mono);color:var(--t2);white-space:pre-wrap;word-break:break-all}
+.ui-more-btn{
+  display:inline-flex;align-items:center;gap:4px;margin-top:6px;font-size:11px;font-weight:600;
+  color:var(--blue-d);background:var(--blue-s);border:1px solid var(--blue-b);border-radius:6px;padding:2px 8px;
+}
+
+.blocks-row{display:flex;gap:7px;flex-wrap:wrap;margin-top:8px}
+.tblock{flex:1;min-width:130px;border-radius:10px;padding:8px 10px;border:1px solid var(--bd);background:#fff;font-size:11px}
+.tblock b{display:block;font-size:11.5px;margin-bottom:3px}
+.tblock.kept{border-color:var(--green-b);background:var(--green-s);color:#065f46}
+.tblock.trimmed{border-color:var(--amber-b);background:var(--amber-s);color:#92400e}
+.tblock.omitted{border:1px dashed var(--red-b);background:var(--red-s);color:#991b1b;opacity:.85}
+
+/* 分页右侧参数详情卡 */
+.param-cards{display:flex;flex-direction:column;gap:9px}
+.pcard{
+  width:100%;text-align:left;background:#fff;border:1.5px solid var(--bd);border-radius:12px;
+  padding:11px 12px;transition:all .15s;
+}
+.pcard:hover{border-color:var(--blue-b)}
+.pcard.on{border-color:var(--blue);box-shadow:0 0 0 3px rgba(37,99,235,.14)}
+.pcard-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pcard-top b{font-size:13px}
+.pcard-meta{display:flex;align-items:center;gap:6px;margin-top:5px;flex-wrap:wrap;font-size:11px;color:var(--t3)}
+.pcard-meta code{background:var(--s3);padding:1px 5px;border-radius:4px;color:var(--t2)}
+.pcard-p{margin:6px 0 0;font-size:12px;color:var(--t2);line-height:1.55}
+.pcard-tip{margin:6px 0 0;padding-top:6px;border-top:1px dashed var(--bd);font-size:11px;color:var(--t3);line-height:1.5}
+.pcard-foot{margin-top:7px;display:flex;justify-content:flex-end}
+.mini-locate{
+  font-size:11px;font-weight:600;color:var(--blue-d);background:var(--blue-s);
+  border:1px solid var(--blue-b);border-radius:7px;padding:3px 9px;
+}
+.mini-locate:hover{background:#dbeafe}
+
+.mfoot{
+  display:flex;align-items:center;gap:10px;padding:8px 20px;border-top:1px solid var(--bd);
+  background:#fff;font-size:11.5px;color:var(--t3);flex-shrink:0;flex-wrap:wrap;
+}
+.legend-inline{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.legend-inline span{display:inline-flex;align-items:center;gap:4px}
+.lg-dot{width:8px;height:8px;border-radius:999px;display:inline-block}
+
+@media (max-width:980px){
+  .ov-layout,.lab-grid{grid-template-columns:1fr}
+  .side-panel{position:static}
+  .gates-flow{grid-template-columns:1fr}
+  .arrow{transform:rotate(90deg);height:16px}
+  .next-rulers{grid-template-columns:1fr}
+  .cmp-stage{grid-template-columns:1fr}
+  .cmp-stage .arrow{transform:rotate(90deg);height:18px}
+  .mask{padding:0}
+  .modal{width:100vw;height:100dvh;border-radius:0}
+}
+@media (prefers-reduced-motion: reduce){
+  *{transition:none!important;animation:none!important}
+}
+</style>
+</head>
+<body>
+
+<div class="pbar">
+  <b>原型评审 v3</b>
+  <span class="pill">全覆盖 11 项 · 支持定位跳转</span>
+  <span>上下文管理 · 可视化图解（问题反查 + 会话情景演练 + 一屏速查）</span>
+  <span class="sp"><span>只读说明，不修改配置</span><kbd>Esc</kbd> 关闭</span>
+</div>
+
+<!-- 背景：模拟系统配置页（支持从弹层一键定位并闪烁高亮） -->
+<div class="app">
+  <div class="bg-head">
+    <span class="bg-icon" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/><path d="M12 8v4l2.5 1.5"/></svg>
+    </span>
+    <div>
+      <h1>上下文管理 <span class="cnt">共 11 项参数</span></h1>
+      <p class="sub">单个聊天会话（Session）的记忆容量、历史压缩与工具结果配额</p>
+    </div>
+    <button type="button" class="open-btn" id="open-btn">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="14" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M7 8h6M7 12h10"/></svg>
+      可视化说明（11 项全览）
+    </button>
+  </div>
+  <div id="bg-config-sections"></div>
+</div>
+
+<div class="locate-toast hidden" id="locate-toast">
+  <span id="locate-toast-text"></span>
+  <button type="button" id="reopen-from-toast">返回可视化说明</button>
+</div>
+
+<!-- 可视化说明大弹层 -->
+<div class="mask" id="mask" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="guide-title" id="guide">
+    <div class="mhead">
+      <span class="mi" aria-hidden="true">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>
+      </span>
+      <div>
+        <h2 id="guide-title">上下文管理 · 11 项参数一图看懂</h2>
+        <p>所有参数都作用于<b>单个聊天会话（Session）</b>；点任意编号、常见痛点或胶囊目录，即可看懂作用并一键定位到配置项。</p>
+      </div>
+      <button type="button" class="mclose" id="close-btn" aria-label="关闭">✕</button>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab" role="tab" data-tab="overview" aria-selected="true">
+        全景一张图 <span class="tbadge">全部 11 项</span>
+      </button>
+      <button type="button" class="tab" role="tab" data-tab="budget" aria-selected="false">
+        上下文预算 <span class="tbadge">2 项 · ①②</span>
+      </button>
+      <button type="button" class="tab" role="tab" data-tab="compaction" aria-selected="false">
+        历史压缩 <span class="tbadge">3 项 · ③④⑤</span>
+      </button>
+      <button type="button" class="tab" role="tab" data-tab="tools" aria-selected="false">
+        工具结果配额 <span class="tbadge">6 项 · ⑥~⑪</span>
+      </button>
+    </div>
+
+    <div class="body" id="modal-body">
+
+      <!-- ==================== TAB 1：全景一张图（全 11 项） ==================== -->
+      <section class="panel" id="panel-overview" role="tabpanel">
+        <!-- 双模式紧凑引导条：上层父级模式切换，下层子集选项与说明 -->
+        <div class="guide-bar">
+          <div class="gb-top">
+            <div class="mode-switch" role="group" aria-label="引导方式">
+              <button type="button" class="mode-btn on" data-gmode="trouble">🔍 按遇到的问题找参数</button>
+              <button type="button" class="mode-btn" data-gmode="story">🎬 看一次会话全过程</button>
+            </div>
+            <span class="gb-top-hint" id="trouble-hint">在下方选择一个常见现象，自动高亮对应参数</span>
+            <button type="button" class="play-btn hidden" id="play-btn">▶ 自动播一遍</button>
+          </div>
+
+          <div class="gb-sub">
+            <!-- 模式 A 子选项：按真实痛点反查 -->
+            <div class="pills-row" id="trouble-pills">
+              <span class="pills-prefix">常见现象：</span>
+              <button type="button" class="q-pill trouble" data-trouble="forgot">聊久了 AI 忘掉前面规则</button>
+              <button type="button" class="q-pill trouble" data-trouble="ui-cut">界面提示「日志预览已截断」</button>
+              <button type="button" class="q-pill trouble" data-trouble="followup">下一轮追问总重查 / 说没数据</button>
+              <button type="button" class="q-pill trouble" data-trouble="huge-tool">工具返回超大，怕撑爆或丢尾巴</button>
+            </div>
+
+            <!-- 模式 B 子选项：4 幕会话情景演练 -->
+            <div class="pills-row hidden" id="story-pills">
+              <span class="pills-prefix">演练步骤：</span>
+              <button type="button" class="q-pill on" data-step="0">1. 正常聊天</button>
+              <span class="step-sep" aria-hidden="true">→</span>
+              <button type="button" class="q-pill" data-step="1">2. 聊太长 → 压缩</button>
+              <span class="step-sep" aria-hidden="true">→</span>
+              <button type="button" class="q-pill" data-step="2">3. 工具查出大表（当前轮）</button>
+              <span class="step-sep" aria-hidden="true">→</span>
+              <button type="button" class="q-pill" data-step="3">4. 下一轮继续追问</button>
+            </div>
+
+            <div class="gb-caption" id="gb-caption"></div>
+          </div>
+        </div>
+
+        <div class="ov-layout">
+          <!-- 左：全景实景解剖图（全部 11 项编号上墙） -->
+          <div class="map-stage" id="overview-stage">
+
+            <!-- 区域 A：单个聊天会话（Session）的记忆空间 -->
+            <div class="session-box">
+              <div class="session-top">
+                <div class="session-title">💬 单个聊天会话（Session）里，AI 一次能记住的全部内容</div>
+                <div class="session-rulers">
+                  <button type="button" class="ruler-tag" data-hl="agent_context_max_tokens" data-pick="agent_context_max_tokens">
+                    <span class="num g-budget">1</span> 会话容量兜底 <span class="unit token">64k token</span>
+                  </button>
+                  <button type="button" class="ruler-tag" data-hl="agent_max_context_messages" data-pick="agent_max_context_messages">
+                    <span class="num g-budget">2</span> 最多带几条消息 <span class="unit count">60 条</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 真实会话消息排布 -->
+              <div class="msg-strip" id="ov-msg-strip"></div>
+
+              <!-- 历史压缩控制带（③ ④ ⑤） -->
+              <div class="compact-bar">
+                <b>会话装不下早期对话时：</b>
+                <button type="button" class="c-pill is-compact" data-hl="agent_context_compaction_enabled" data-pick="agent_context_compaction_enabled">
+                  <span class="num g-compact">3</span> 压缩开关：开启
+                </button>
+                <span>→</span>
+                <button type="button" class="c-pill is-compact" data-hl="agent_context_llm_summary_enabled" data-pick="agent_context_llm_summary_enabled">
+                  <span class="num g-compact">5</span> 摘要方式：LLM 语义总结
+                </button>
+                <span>→</span>
+                <button type="button" class="c-pill is-compact" data-hl="agent_context_compaction_max_chars" data-pick="agent_context_compaction_max_chars">
+                  <span class="num g-compact">4</span> 摘要卡上限：4000 字符
+                </button>
+              </div>
+            </div>
+
+            <!-- 区域 B：同一份工具结果的三条路（⑥ ⑦ ⑧ ⑨ ⑩ ⑪） -->
+            <div class="tool-hub">
+              <div class="hub-head">
+                <div class="hub-title">🔧 会话中调用工具查回结果（如 MCP 查订单表），分三条路走：</div>
+                <span style="font-size:11.5px;color:var(--t3)">页面显示 / 当前轮喂给 AI / 下一轮追问，三条路互不干扰</span>
+              </div>
+
+              <div class="three-ways">
+                <!-- 路 1 -->
+                <div class="way is-tools" data-hl="tool_log_display_max_chars" data-pick="tool_log_display_max_chars" style="cursor:pointer">
+                  <div class="way-head" style="margin-bottom:0">
+                    <span class="way-tag ui">路 1 · 给用户看</span>
+                    <span class="num g-tools">6</span>
+                    <b>执行过程展示上限</b>
+                    <span class="unit char">默认 4000 字符</span>
+                    <span class="desc">只裁聊天界面「执行过程」里显示的字数，<b>完全不影响 AI 看到的数据</b></span>
+                  </div>
+                </div>
+
+                <!-- 路 2 -->
+                <div class="way">
+                  <div class="way-head">
+                    <span class="way-tag now">路 2 · 当前轮喂给 AI</span>
+                    <b>按先后过两道安检门</b>
+                    <span class="desc">（执行顺序：<b>先 ⑪ 字符兜底 → 后 ⑩ token 上限</b>，两者独立！）</span>
+                  </div>
+                  <div class="gates-flow">
+                    <div class="gbox g-hard is-tools" data-hl="tool_result_hard_max_chars" data-pick="tool_result_hard_max_chars">
+                      <div class="gbox-t"><span class="num g-tools">11</span> 安检 1 · 平台字符兜底</div>
+                      <div><span class="unit char">默认 1000k 字符</span></div>
+                      <small>防异常超大返回撑爆内存（仅平台包装工具）</small>
+                      <span class="res-pill cut">超了直接剪掉 · 不写文件</span>
+                    </div>
+                    <div class="arrow">→</div>
+                    <div class="gbox g-tok is-tools" data-hl="agentscope_tool_result_limit" data-pick="agentscope_tool_result_limit">
+                      <div class="gbox-t"><span class="num g-tools-tk">10</span> 安检 2 · 框架 token 上限</div>
+                      <div><span class="unit token">默认 64k token</span></div>
+                      <small>未超直接进 AI 上下文；超了保留前段 + 卸载尾部</small>
+                      <span class="res-pill file">尾部存工作区文件 · 可回读</span>
+                    </div>
+                    <div class="arrow">→</div>
+                    <div class="gbox g-file is-tools" data-hl="agentscope_tool_result_limit" data-pick="agentscope_tool_result_limit">
+                      <div class="gbox-t">📄 tool_result.txt</div>
+                      <small>上下文只留路径提示，AI 需要看后面内容时自己调工具读文件。</small>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 路 3 -->
+                <div class="way">
+                  <div class="way-head">
+                    <span class="way-tag next">路 3 · 下一轮追问时</span>
+                    <b>把上一轮工具结果带进下一轮会话记忆（三把尺子）</b>
+                  </div>
+                  <div class="next-rulers">
+                    <div class="nr-card is-tools" data-hl="tool_run_text_plain_max_chars" data-pick="tool_run_text_plain_max_chars">
+                      <div class="nr-top"><span class="num g-tools">7</span> 单条普通结果</div>
+                      <span class="unit char">默认 8000 字符</span>
+                      <small>查单、SQL、API 等普通结果，每条最多带入这么多字</small>
+                    </div>
+                    <div class="nr-card is-tools" data-hl="tool_run_text_catalog_max_chars" data-pick="tool_run_text_catalog_max_chars">
+                      <div class="nr-top"><span class="num g-tools">8</span> 清单类结果</div>
+                      <span class="unit char">默认 8000 字符</span>
+                      <small>技能/数据集/知识库列表，按整条裁防 AI 误判“不存在”</small>
+                    </div>
+                    <div class="nr-card is-tools" data-hl="tool_run_text_total_max_chars" data-pick="tool_run_text_total_max_chars">
+                      <div class="nr-top"><span class="num g-tools">9</span> 一轮合计上限</div>
+                      <span class="unit char">默认 32000 字符</span>
+                      <small>一轮里所有工具加起来的总额度；超了靠后的整条跳过</small>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 右：一屏全览（紧凑 11 项胶囊网格 + 完整大白话解释卡） -->
+          <div class="side-panel">
+            <div class="compact-index">
+              <div class="ci-head">
+                <b>全部 11 项参数速选</b>
+                <span>点胶囊联动左图与下方说明</span>
+              </div>
+              <div id="compact-index-body"></div>
+            </div>
+            <div class="inspector" id="inspector"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2：上下文预算（① ②） ==================== -->
+      <section class="panel" id="panel-budget" role="tabpanel" hidden>
+        <div class="lab-grid">
+          <div style="display:flex;flex-direction:column;gap:14px">
+            <div class="card">
+              <div class="card-h">
+                <span class="num g-budget">1</span>
+                <h3>单个聊天会话最多能装多少内容？（什么时候用模型窗口、什么时候用 ①）</h3>
+              </div>
+              <div class="seg-ctrl" id="budget-mode-btns">
+                <button type="button" class="seg-btn on" data-bmode="model">情况 A：智能体显式指定 / 输入框切换了 128k 模型</button>
+                <button type="button" class="seg-btn" data-bmode="fallback">情况 B：使用系统默认模型 / 模型窗口未登记</button>
+              </div>
+              <div class="source-banner active-model" id="budget-source-banner"></div>
+              <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--t3);flex-wrap:wrap;gap:6px">
+                <span id="budget-win-label">当前会话总窗口：128k token</span>
+                <span>与聊天输入框「上下文使用」面板的红线 / 玫红虚线口径一致</span>
+              </div>
+              <div class="win-stage" data-hl="agent_context_max_tokens">
+                <div class="win-bar" id="budget-win-bar"></div>
+                <div class="wmark trigger" id="wm-trigger" style="left:72%"><span id="wm-trigger-lbl">自动压缩触发线</span></div>
+                <div class="wmark input-cap" id="wm-input" style="left:87%"><span id="wm-input-lbl">请求输入上限</span></div>
+              </div>
+              <div style="font-size:11.5px;color:var(--t3);line-height:1.6" id="budget-win-note"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-h">
+                <span class="num g-budget">2</span>
+                <h3>Token 容量与消息条数两把尺子，谁先撞线谁截断最早历史</h3>
+              </div>
+              <div class="seg-ctrl" id="wall-mode-btns">
+                <button type="button" class="seg-btn on" data-wmode="short-many">场景 A：快问快答聊了 65 条短消息</button>
+                <button type="button" class="seg-btn" data-wmode="long-few">场景 B：只聊了 12 条，但每条贴了长文档</button>
+              </div>
+              <div style="font-size:12px;color:var(--t2)" id="wall-summary"></div>
+              <div class="msg-wall" id="msg-wall" data-hl="agent_max_context_messages"></div>
+              <div style="display:flex;gap:12px;margin-top:8px;font-size:11px;color:var(--t3);flex-wrap:wrap">
+                <span>🟦 蓝色 = 本次会发给 AI 看的历史消息</span>
+                <span>🟥 红色划线 = 超出上限的早期消息（开启「历史压缩」时会转成摘要卡，而不是白白丢失）</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="param-cards" data-tab-cards="budget"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3：历史压缩（③ ④ ⑤） ==================== -->
+      <section class="panel" id="panel-compaction" role="tabpanel" hidden>
+        <div class="lab-grid">
+          <div style="display:flex;flex-direction:column;gap:14px">
+            <div class="card">
+              <div class="card-h">
+                <span class="num g-compact">3</span>
+                <span class="num g-compact">5</span>
+                <h3>会话超过预算了：切换 3 种组合，直接看 AI 眼前留住了什么</h3>
+              </div>
+              <div class="seg-ctrl" id="cmp-mode-btns">
+                <button type="button" class="seg-btn on purple" data-cmode="llm">③开 + ⑤开：AI 语义摘要（默认推荐）</button>
+                <button type="button" class="seg-btn" data-cmode="det">③开 + ⑤关：机械首尾摘录</button>
+                <button type="button" class="seg-btn" data-cmode="off">③关：不压缩，直接丢弃</button>
+              </div>
+
+              <div class="cmp-stage">
+                <div class="chat-col">
+                  <div class="chat-col-h"><span>本会话原始记录（已超预算）</span><span>共 8 轮</span></div>
+                  <div class="bubble"><b>第 1 轮 · 用户</b>查华东区 Q3 订单，排除测试账号。</div>
+                  <div class="bubble"><b>第 2 轮 · AI + 工具</b>查出 1,240 笔，异常退单集中在「星辰物流」与「海川贸易」。</div>
+                  <div class="bubble"><b>第 3~5 轮 · 讨论</b>确认星辰物流因接口重试重复下单 18 次，金额 42.6 万。</div>
+                  <div class="bubble keep-now"><b>第 6~8 轮 · 最近对话</b>现在帮我按月份出汇报表格，并标出重点跟进项。</div>
+                </div>
+                <div class="arrow" style="color:var(--purple)">→</div>
+                <div class="chat-col" id="cmp-result-col" data-hl="agent_context_compaction_enabled,agent_context_llm_summary_enabled"></div>
+              </div>
+            </div>
+
+            <div class="card" data-hl="agent_context_compaction_max_chars">
+              <div class="card-h">
+                <span class="num g-compact">4</span>
+                <h3>摘录正文长度上限（单条旧消息最多占「总额 ÷ 8」）</h3>
+              </div>
+              <div class="seg-ctrl" id="cmp-len-btns">
+                <button type="button" class="seg-btn" data-clen="1200">设为 1200 字（偏紧）</button>
+                <button type="button" class="seg-btn on purple" data-clen="4000">设为 4000 字（默认推荐）</button>
+                <button type="button" class="seg-btn" data-clen="8000">设为 8000 字（宽松）</button>
+              </div>
+              <div id="cmp-len-demo" style="font-size:12px"></div>
+            </div>
+          </div>
+
+          <div class="param-cards" data-tab-cards="compaction"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4：工具结果配额（⑥ ~ ⑪） ==================== -->
+      <section class="panel" id="panel-tools" role="tabpanel" hidden>
+        <div class="lab-grid">
+          <div style="display:flex;flex-direction:column;gap:14px">
+            <div class="card">
+              <div class="card-h">
+                <span class="num g-tools">11</span>
+                <span class="num g-tools-tk">10</span>
+                <span class="num g-tools">6</span>
+                <h3>拿同一份 MCP 工具返回值，切换大小看「当前轮」与「页面展示」怎么处理</h3>
+              </div>
+              <div class="seg-ctrl" id="tool-sample-btns">
+                <button type="button" class="seg-btn" data-tsample="small">样本 1：小结果（3,000 字）</button>
+                <button type="button" class="seg-btn on orange" data-tsample="large">样本 2：大结果（180,000 字 ≈ 90k token）</button>
+                <button type="button" class="seg-btn" data-tsample="huge">样本 3：异常超大（1,500,000 字）</button>
+              </div>
+
+              <div class="sample-bar" id="tool-sample-viz"></div>
+              <div class="ui-preview" data-hl="tool_log_display_max_chars" id="tool-ui-preview"></div>
+              <div class="tool-footnote">
+                <b>单位换算参考：</b>中文约 1.5~2 字符 ≈ 1 token，英文/JSON 约 3~4 字符 ≈ 1 token（所以 ⑪ 按字符、⑩ 按 token 是两把不同的尺子）。<br>
+                <b>适用范围提醒：</b>⑪ 平台字符兜底只对平台包装工具（MCP / API / 脚本 / 内置）生效；Read / Grep / Bash 等原生工具成功返回时跳过 ⑪，直接走 ⑩。
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-h">
+                <span class="num g-tools">7</span>
+                <span class="num g-tools">8</span>
+                <span class="num g-tools">9</span>
+                <h3>到了下一轮追问：上一轮的多个工具结果怎么带进会话记忆？</h3>
+              </div>
+              <p style="margin:0 0 8px;font-size:12px;color:var(--t3)">
+                假设上一轮 AI 调了 4 个工具，下面展示 <b>⑦ 单条上限（8000）</b>、<b>⑧ 清单上限（8000）</b>、<b>⑨ 合计上限（32000）</b> 的配合（总字数超 32000 时，第 4 个工具整条跳过，不会把 JSON 拦腰截断）：
+              </p>
+              <div class="blocks-row">
+                <div class="tblock trimmed" data-hl="tool_run_text_plain_max_chars">
+                  <b>工具 1 · 订单明细（普通）</b>
+                  原始 14,000 字 → 过 <b>⑦ 8000 字</b><br>保留前 8,000 字
+                </div>
+                <div class="tblock trimmed" data-hl="tool_run_text_catalog_max_chars">
+                  <b>工具 2 · 数据集列表（清单）</b>
+                  原始 11,000 字 → 过 <b>⑧ 8000 字</b><br>按完整条目保留 8,000 字
+                </div>
+                <div class="tblock kept" data-hl="tool_run_text_plain_max_chars">
+                  <b>工具 3 · 汇总指标（普通）</b>
+                  原始 7,500 字 → 未超 ⑦<br>完整保留 7,500 字（累计 23,500）
+                </div>
+                <div class="tblock omitted" data-hl="tool_run_text_total_max_chars">
+                  <b>工具 4 · 历史日志（普通）</b>
+                  原需 9,000 字 → 会超 <b>⑨ 合计 32,000</b><br>整条跳过（提示“另有 1 条未保留”）
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="param-cards" data-tab-cards="tools"></div>
+        </div>
+      </section>
+
+    </div>
+
+    <div class="mfoot">
+      <div class="legend-inline">
+        <span><i class="lg-dot" style="background:var(--blue)"></i>上下文预算（①②）</span>
+        <span><i class="lg-dot" style="background:var(--purple)"></i>历史压缩（③④⑤）</span>
+        <span><i class="lg-dot" style="background:var(--orange)"></i>工具字符配额（⑥⑦⑧⑨⑪）</span>
+        <span><i class="lg-dot" style="background:var(--teal)"></i>框架 token 上限（⑩）</span>
+      </div>
+      <span style="margin-left:auto">图中数字为示意，实际以当前会话模型与系统配置页已保存值为准</span>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ===== 全部 11 项参数元数据（与 configSchema.ts 100% 一致） ===== */
+const PARAMS = [
+  {
+    n: 1, key: 'agent_context_max_tokens', group: 'budget', groupLabel: '上下文预算',
+    short: 'Token 预算', title: '上下文 Token 预算', unit: 'token', unitCls: 'token', badgeCls: 'g-budget',
+    def: '65,536 (64k)', cur: '131,072', unsaved: true,
+    plain: '单个聊天会话（Session）的“记忆容量”默认/兜底值。走「系统默认模型」或模型未登记窗口时，直接由本项生效；只有智能体显式指定了模型或输入框临时切换了模型（且已登记窗口）时，才优先采用该模型自带窗口。',
+    up: '使用系统默认模型或未登记窗口的模型时，单次会话能装下更多历史对话（但请求费用更高）。',
+    down: '使用系统默认模型或未登记窗口的模型时，会话更早触发历史压缩或截断。',
+    myth: '常见误解：只要走的是「系统默认模型」，即使注册表里填了模型窗口，依然由本项生效；只有显式指定或切换了模型才会改用模型自身窗口。'
+  },
+  {
+    n: 2, key: 'agent_max_context_messages', group: 'budget', groupLabel: '上下文预算',
+    short: '条数上限', title: '历史消息条数上限', unit: '条', unitCls: 'count', badgeCls: 'g-budget',
+    def: '60 条', cur: '60 条', unsaved: false,
+    plain: '即使每句话很短、远没用完 Token，单次聊天会话最多也只带最近 60 条消息给 AI；与 Token 容量谁先到谁生效。',
+    up: '快问快答的多轮闲聊可以记住更早之前的轮次。',
+    down: '强制只看最近几十条，减少久远对话的干扰。',
+    myth: '1 轮问答至少含“用户问 + AI 答”2 条，60 条约等于 20~30 轮对话。'
+  },
+  {
+    n: 3, key: 'agent_context_compaction_enabled', group: 'compaction', groupLabel: '历史压缩',
+    short: '压缩开关', title: '超预算时压缩历史', unit: '开关', unitCls: 'toggle', badgeCls: 'g-compact',
+    def: '开启', cur: '开启', unsaved: false,
+    plain: '总开关：单个会话聊太长超预算时，是把早期对话浓缩成一张“历史摘要卡”留给 AI，还是直接扔掉。',
+    up: '开启（推荐）：长会话里 AI 不会彻底忘掉开头约定的规则和结论。',
+    down: '关闭：超出的旧消息直接丢弃，更省事但长对话容易“失忆”。',
+    myth: '关闭本项后，下面 ④ 摘录上限 和 ⑤ LLM 摘要 都不会再生效。'
+  },
+  {
+    n: 4, key: 'agent_context_compaction_max_chars', group: 'compaction', groupLabel: '历史压缩',
+    short: '摘要字数', title: '摘录正文长度上限', unit: '字符', unitCls: 'char', badgeCls: 'g-compact',
+    def: '4,000 字符', cur: '4,000 字符', unsaved: false,
+    plain: '历史压缩生成的“摘要卡”最多写多少字；每条旧消息最多分到「总额 ÷ 8」字。',
+    up: '摘要卡能完整留住早期查数结论（推荐 4000~6000）。',
+    down: '设太小（如 1200）单条仅约 150 字，工具结论常被切在半句上。',
+    myth: '摘要卡只在后台发给模型看，不会修改或删除你聊天界面里的历史记录。'
+  },
+  {
+    n: 5, key: 'agent_context_llm_summary_enabled', group: 'compaction', groupLabel: '历史压缩',
+    short: 'LLM 摘要', title: 'LLM 语义摘要', unit: '开关', unitCls: 'toggle', badgeCls: 'g-compact',
+    def: '开启', cur: '开启', unsaved: false,
+    plain: '压缩早期会话时，是让大模型读懂后“写连贯总结”，还是机械地“掐头去尾拼接”。',
+    up: '开启（推荐）：摘要质量高；即使摘要调用超时/报错，也会自动降级为机械摘录不报错。',
+    down: '关闭：零额外摘要模型调用、速度快，但摘录内容偏碎片化。',
+    myth: '只在会话真的超预算触发压缩时才调用，普通短对话零额外费用。'
+  },
+  {
+    n: 6, key: 'tool_log_display_max_chars', group: 'tools', groupLabel: '工具结果配额',
+    short: '页面展示', title: '执行过程展示上限', unit: '字符', unitCls: 'char', badgeCls: 'g-tools',
+    def: '4,000 字符', cur: '4,000 字符', unsaved: false,
+    plain: '纯前端展示参数！只决定聊天界面「执行过程」卡片里直接展示多少字，超出点「查看完整输出」看。',
+    up: '页面直接铺开更多字，但大结果会把聊天时间线拉得很长。',
+    down: '界面更清爽；完全不会减少 AI 实际看到的数据量！',
+    myth: '最常见误解：看到界面写“日志预览已截断”，以为 AI 也没看全——其实 AI 看到的是完整数据。'
+  },
+  {
+    n: 7, key: 'tool_run_text_plain_max_chars', group: 'tools', groupLabel: '工具结果配额',
+    short: '下轮单条', title: '单条工具结果带入上限', unit: '字符', unitCls: 'char', badgeCls: 'g-tools',
+    def: '8,000 字符', cur: '8,000 字符', unsaved: false,
+    plain: '你在同一个会话里发出“下一轮追问”时，上一轮单个普通工具（SQL/API/MCP）的结果最多带多少字给 AI 回顾。',
+    up: '追问上一轮明细数据时更准，不用反复重新调工具。',
+    down: '更省下一轮会话空间，但追问细节时 AI 可能需要重查。',
+    myth: '不影响“当前这一轮”内 AI 多步推理看到的内容（那是 ⑩ ⑪ 管的）。'
+  },
+  {
+    n: 8, key: 'tool_run_text_catalog_max_chars', group: 'tools', groupLabel: '工具结果配额',
+    short: '下轮清单', title: '清单类结果带入上限', unit: '字符', unitCls: 'char', badgeCls: 'g-tools',
+    def: '8,000 字符', cur: '8,000 字符', unsaved: false,
+    plain: '专管“列表型”工具结果（技能清单、数据集目录、知识库列表）带入下一轮的上限，按完整条目裁剪。',
+    up: '数据集/技能很多时，AI 下一轮能看全所有名称。',
+    down: '列表后半截被裁掉时，AI 容易理直气壮地回答“没有这个数据集”。',
+    myth: '单独给配额是为了防止列表缺项导致 AI 误判“资源不存在”。'
+  },
+  {
+    n: 9, key: 'tool_run_text_total_max_chars', group: 'tools', groupLabel: '工具结果配额',
+    short: '下轮合计', title: '一轮工具结果合计上限', unit: '字符', unitCls: 'char', badgeCls: 'g-tools',
+    def: '32,000 字符', cur: '32,000 字符', unsaved: false,
+    plain: '上一轮如果调了好几个工具，带进下一轮的总字数封顶；超了之后，靠后的工具结果会被整条跳过。',
+    up: '多工具轮次带入更全，但会更快占满会话容量、更早触发压缩。',
+    down: '防止某一轮调 10 个工具把后续会话的记忆空间全挤爆。',
+    myth: '超限时整条淘汰并告知 AI “另有 N 条未保留”，不会把某条 JSON 拦腰砍断。'
+  },
+  {
+    n: 10, key: 'agentscope_tool_result_limit', group: 'tools', groupLabel: '工具结果配额',
+    short: '框架 token', title: 'AgentScope 单条工具结果 token 上限', unit: 'token', unitCls: 'token', badgeCls: 'g-tools-tk',
+    def: '65,536 (64k)', cur: '65,536', unsaved: false,
+    plain: '【当前轮 · 第 2 道安检门】单条工具结果直接塞进 AI 上下文的 token 上限；超过的部分会自动存成工作区文件，AI 需要时自己读！',
+    up: '更多数据直接进上下文、少一次读文件，但单次 token 成本更高。',
+    down: '更早写文件卸载、更省上下文空间，但 AI 可能需要多一步读文件。',
+    myth: '单位是 token（不是字符），且只管“单条工具结果”，不是整场会话的总容量。'
+  },
+  {
+    n: 11, key: 'tool_result_hard_max_chars', group: 'tools', groupLabel: '工具结果配额',
+    short: '平台字符兜底', title: '平台侧工具结果字符兜底上限', unit: '字符', unitCls: 'char', badgeCls: 'g-tools',
+    def: '1,000,000 (1000k)', cur: '1,000,000', unsaved: false,
+    plain: '【当前轮 · 第 1 道安检门】防超大返回撑爆内存的最后防线！在 ⑩ 之前执行；超过 100 万字的部分直接丢弃，不会写入文件。',
+    up: '允许极大返回值进入下一道安检门，但内存占用也更大。',
+    down: '设太小会抢在 ⑩ 之前把尾部直接扔掉（没机会写文件），一般不建议低于默认。',
+    myth: '页面顺序 ⑩ 在 ⑪ 上方，但实际运行是 ⑪ 先执行、⑩ 后执行；且只对平台包装工具生效。'
+  }
+];
+const PARAM_MAP = Object.fromEntries(PARAMS.map(p => [p.key, p]));
+
+/* ===== 常见痛点反查数据 ===== */
+const TROUBLES = {
+  forgot: {
+    title: '排查：聊久了 AI 忘掉前面定好的规则 / 结论',
+    caption: '<b>排查方向：</b>先看 <b>③ 压缩开关</b> 和 <b>⑤ LLM 摘要</b> 是否开启，再适当调大 <b>④ 摘要字数</b>（推荐 4000~6000）；若对话特别多轮，也检查 <b>② 条数上限</b>（60 条）和 <b>① 容量兜底</b>。',
+    keys: ['agent_context_compaction_enabled', 'agent_context_llm_summary_enabled', 'agent_context_compaction_max_chars', 'agent_max_context_messages', 'agent_context_max_tokens']
+  },
+  'ui-cut': {
+    title: '说明：界面写「日志预览已截断」，AI 是不是也没看全？',
+    caption: '<b>放心，AI 看到的是完整数据！</b>这只是 <b>⑥ 执行过程展示上限</b>（默认 4000 字）把页面卡片折叠了，点卡片里的「查看完整输出」即可看全文；嫌折叠太早调大 ⑥ 即可。',
+    keys: ['tool_log_display_max_chars']
+  },
+  followup: {
+    title: '排查：下一轮追问时 AI 总重新查数 / 说“没有这个数据集”',
+    caption: '<b>排查方向：</b>这是上一轮工具结果带进下一轮时被裁短了！普通查数调大 <b>⑦ 单条上限</b>，数据集/技能列表缺失调大 <b>⑧ 清单上限</b>，一轮调了很多工具则调大 <b>⑨ 一轮合计上限</b>。',
+    keys: ['tool_run_text_plain_max_chars', 'tool_run_text_catalog_max_chars', 'tool_run_text_total_max_chars']
+  },
+  'huge-tool': {
+    title: '排查：MCP/API 返回超大结果，怕撑爆上下文或丢尾部',
+    caption: '<b>排查方向：</b>两道安检门分工明确——<b>⑪ 平台字符兜底</b>（默认 100 万字）别设太小，否则超了直接丢且不写文件；想控制上下文成本就调 <b>⑩ 框架 token 上限</b>（默认 64k），超了会自动落盘到工作区文件，AI 随时可读！',
+    keys: ['tool_result_hard_max_chars', 'agentscope_tool_result_limit']
+  }
+};
+
+/* ===== 4 幕会话情景演练（多参数协同高亮） ===== */
+const STORIES = [
+  {
+    title: '第 1 幕 · 正常聊天（未超限）',
+    caption: '<b>第 1 幕 · 正常聊天：</b>单个聊天会话刚开始，系统指令 + 前 4 轮对话轻松装进会话空间，离 <b>① Token 容量</b> 和 <b>② 60 条上限</b> 都很远，一切原样保留。',
+    keys: ['agent_context_max_tokens', 'agent_max_context_messages'],
+    msgs: [
+      { cls: 'sys', t: '系统指令', s: '角色与工具说明' },
+      { cls: 'old', t: '第 1~2 轮', s: '确认华东区口径' },
+      { cls: 'recent', t: '第 3 轮', s: '拉取异常客户' },
+      { cls: 'curr', t: '第 4 轮（当前）', s: '继续提问中…' },
+      { cls: 'out-reserve', t: '输出预留', s: '留给 AI 写回复' }
+    ]
+  },
+  {
+    title: '第 2 幕 · 聊太长 → 启动历史压缩',
+    caption: '<b>第 2 幕 · 会话装不下，触发历史压缩：</b><b>③ 压缩开关</b> + <b>⑤ LLM 语义摘要</b> 把第 1~5 轮浓缩成 1 张紫色摘要卡（长度受 <b>④ 4000 字</b> 控制），最近几轮原样保留，腾出大片空间。',
+    keys: ['agent_context_compaction_enabled', 'agent_context_llm_summary_enabled', 'agent_context_compaction_max_chars'],
+    msgs: [
+      { cls: 'sys', t: '系统指令', s: '固定开销' },
+      { cls: 'summary', t: '✨ 历史摘要卡', s: '第 1~5 轮浓缩结论（≤ ④ 4000 字）' },
+      { cls: 'recent', t: '第 6~7 轮', s: '最近对话原样留' },
+      { cls: 'curr', t: '第 8 轮（当前）', s: '会话空间瞬间宽裕' },
+      { cls: 'out-reserve', t: '输出预留', s: '留给 AI 写回复' }
+    ]
+  },
+  {
+    title: '第 3 幕 · 工具查回 18 万字大表（当前轮）',
+    caption: '<b>第 3 幕 · 大工具结果过两道安检门：</b>页面只显示前 <b>⑥ 4000 字</b>；喂给 AI 时先过 <b>⑪ 平台 100 万字兜底</b>（通过），再过 <b>⑩ 框架 64k token 上限</b>（前段进上下文 + 尾部存工作区文件，AI 需要时自己读）。',
+    keys: ['tool_log_display_max_chars', 'tool_result_hard_max_chars', 'agentscope_tool_result_limit'],
+    msgs: [
+      { cls: 'sys', t: '系统指令', s: '固定开销' },
+      { cls: 'summary', t: '✨ 历史摘要卡', s: '早期要点' },
+      { cls: 'recent', t: '第 6~7 轮', s: '近期上下文' },
+      { cls: 'curr', t: '🔧 当前工具结果', s: '前 64k token 进脑子 + 尾部文件链接' },
+      { cls: 'out-reserve', t: '输出预留', s: '留给 AI 写回复' }
+    ]
+  },
+  {
+    title: '第 4 幕 · 下一轮继续追问',
+    caption: '<b>第 4 幕 · 下一轮带入上一轮结果：</b>进入第 9 轮时，上一轮工具结果按 <b>⑦ 普通单条 8000</b> / <b>⑧ 清单单条 8000</b> / <b>⑨ 一轮合计 32000</b> 字符精简带入，既能回答追问又不撑爆会话空间。',
+    keys: ['tool_run_text_plain_max_chars', 'tool_run_text_catalog_max_chars', 'tool_run_text_total_max_chars'],
+    msgs: [
+      { cls: 'sys', t: '系统指令', s: '固定开销' },
+      { cls: 'summary', t: '✨ 历史摘要卡', s: '早期要点' },
+      { cls: 'recent', t: '第 8 轮回顾', s: '工具结论按 ⑦⑧⑨ 精简带入' },
+      { cls: 'curr', t: '第 9 轮追问', s: '“把星辰物流单独拉出来”' },
+      { cls: 'out-reserve', t: '输出预留', s: '留给 AI 写回复' }
+    ]
+  }
+];
+
+/* ===== 渲染背景仿真配置页（11 项均可定位高亮） ===== */
+function renderBackgroundConfigPage() {
+  const secs = [
+    { id: 'budget', title: '上下文预算', sub: '超出后从最早的历史开始截断', dot: 'var(--blue)' },
+    { id: 'compaction', title: '历史压缩', sub: '对话变长后怎么留住关键信息', dot: 'var(--purple)' },
+    { id: 'tools', title: '工具结果配额', sub: '工具结果保留长度（展示 / 下一轮 / 框架 token / 平台字符兜底）', dot: 'var(--orange)' },
+  ];
+  document.getElementById('bg-config-sections').innerHTML = secs.map(s => {
+    const items = PARAMS.filter(p => p.group === s.id);
+    return `<div class="bg-sec">
+      <div class="bg-sec-h"><b><i class="lg-dot" style="background:${s.dot}"></i>${s.title}</b><span>${s.sub}</span></div>
+      ${items.map(p => `
+        <div class="bg-item" id="config-item-${p.key}">
+          <div class="bg-item-l">
+            <b><span class="num ${p.badgeCls}">${p.n}</span>${p.title}</b>
+            <code>${p.key}</code>
+            ${p.unsaved ? '<span class="unsaved-tag">有未保存修改</span>' : ''}
+            <p>${p.plain}</p>
+          </div>
+          <div class="bg-item-r">
+            <span class="unit ${p.unitCls}">${p.unit}</span>
+            <div class="bg-val ${p.unsaved ? 'unsaved' : ''}">${p.cur}</div>
+          </div>
+        </div>
+      `).join('')}
+    </div>`;
+  }).join('');
+}
+
+/* ===== 状态与高亮联动（支持单参数 or 多参数协同高亮） ===== */
+let activeKeys = ['agent_context_max_tokens'];
+let activeBundleMeta = null; // { title, desc } 当处于多参数排查/情景态时展示协同说明
+let guideMode = 'trouble';
+let storyIdx = 0;
+let playTimer = null;
+
+function renderCompactIndex() {
+  const groups = [
+    { id: 'budget', name: '上下文预算（2）', dot: 'var(--blue)', cls: '' },
+    { id: 'compaction', name: '历史压缩（3）', dot: 'var(--purple)', cls: 'c-compact' },
+    { id: 'tools', name: '工具结果配额（6）', dot: 'var(--orange)', cls: 'c-tools' },
+  ];
+  document.getElementById('compact-index-body').innerHTML = groups.map(g => {
+    const items = PARAMS.filter(p => p.group === g.id);
+    return `<div class="ci-grp">
+      <div class="ci-grp-label"><i class="lg-dot" style="background:${g.dot}"></i>${g.name}</div>
+      <div class="ci-chips">${items.map(p => `
+        <button type="button" class="ci-chip ${g.cls} ${activeKeys.includes(p.key) ? 'on' : ''}" data-pick="${p.key}">
+          <span class="num ${p.badgeCls}">${p.n}</span>${p.short}
+        </button>`).join('')}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function renderInspector() {
+  const host = document.getElementById('inspector');
+  if (activeKeys.length === 1) {
+    const p = PARAM_MAP[activeKeys[0]];
+    host.innerHTML = `
+      <div class="ins-head">
+        <span class="num ${p.badgeCls}">${p.n}</span>
+        <h4>${p.title}</h4>
+        <span class="unit ${p.unitCls}">${p.unit}</span>
+      </div>
+      <div class="ins-key">
+        <code>${p.key}</code>
+        <span style="font-size:11px;color:var(--t4)">所属：${p.groupLabel}</span>
+      </div>
+      <div class="ins-vals">
+        <span>默认：<b>${p.def}</b></span>
+        <span>当前页：<b>${p.cur}</b> ${p.unsaved ? '<span class="unsaved-tag">未保存</span>' : ''}</span>
+      </div>
+      <p class="ins-plain">${p.plain}</p>
+      <div class="ins-grid">
+        <div class="ins-effect up"><b>▲ 调大 / 开启</b>${p.up}</div>
+        <div class="ins-effect down"><b>▼ 调小 / 关闭</b>${p.down}</div>
+      </div>
+      <div class="ins-myth">💡 ${p.myth}</div>
+      <button type="button" class="locate-btn" data-locate="${p.key}">
+        去配置页定位这一项 ↗
+      </button>`;
+    return;
+  }
+  if (activeKeys.length > 1) {
+    const title = activeBundleMeta ? activeBundleMeta.title : `已协同高亮 ${activeKeys.length} 项参数`;
+    const desc = activeBundleMeta ? '点击下方任意一项可查看详细调参建议，或直接跳转配置页修改：' : '';
+    host.innerHTML = `
+      <div class="multi-box-title">✨ ${title}</div>
+      <p class="multi-box-desc">${desc}</p>
+      <div class="multi-list">
+        ${activeKeys.map(k => {
+          const p = PARAM_MAP[k];
+          return `<button type="button" class="multi-row" data-pick="${p.key}">
+            <span class="num ${p.badgeCls}" style="margin-top:2px">${p.n}</span>
+            <div style="min-width:0;flex:1">
+              <b>${p.title} <span class="unit ${p.unitCls}" style="margin-left:4px">${p.def}</span></b>
+              <small>${p.plain}</small>
+            </div>
+          </button>`;
+        }).join('')}
+      </div>`;
+    return;
+  }
+  host.innerHTML = `<div style="font-size:12px;color:var(--t3);line-height:1.6">👆 点击左图任意带编号的模块，或上方 11 项胶囊按钮，这里会给出大白话说明并支持一键跳转配置项。</div>`;
+}
+
+function renderTabParamCards() {
+  document.querySelectorAll('[data-tab-cards]').forEach(host => {
+    const grp = host.dataset.tabCards;
+    const list = PARAMS.filter(p => p.group === grp);
+    host.innerHTML = `<div style="font-size:12px;font-weight:700;color:var(--t2);margin-bottom:2px">本组参数卡（点击高亮左侧对应位置）</div>` +
+      list.map(p => `
+        <div class="pcard ${activeKeys.includes(p.key) ? 'on' : ''}" data-pick="${p.key}" style="cursor:pointer">
+          <div class="pcard-top">
+            <span class="num ${p.badgeCls}">${p.n}</span>
+            <b>${p.title}</b>
+            <span class="unit ${p.unitCls}">${p.unit}</span>
+            ${p.unsaved ? '<span class="unsaved-tag">未保存</span>' : ''}
+          </div>
+          <div class="pcard-meta">
+            <code>${p.key}</code>
+            <span>默认 <b>${p.def}</b> · 当前 <b>${p.cur}</b></span>
+          </div>
+          <p class="pcard-p">${p.plain}</p>
+          <div class="pcard-tip">▲ ${p.up}<br>▼ ${p.down}</div>
+          <div class="pcard-foot">
+            <button type="button" class="mini-locate" data-locate="${p.key}">去配置页定位 ↗</button>
+          </div>
+        </div>
+      `).join('');
+  });
+}
+
+function applyHighlight() {
+  const stage = document.getElementById('overview-stage');
+  const keySet = new Set(activeKeys);
+  document.querySelectorAll('[data-hl]').forEach(el => {
+    const elKeys = el.dataset.hl.split(',');
+    el.classList.toggle('hl-on', elKeys.some(k => keySet.has(k)));
+  });
+  stage.classList.toggle('spotlight-dim', activeKeys.length > 0);
+  document.querySelectorAll('.ci-chip, .pcard').forEach(el => {
+    el.classList.toggle('on', keySet.has(el.dataset.pick));
+  });
+  renderInspector();
+}
+
+/* 跳转到背景仿真配置页并高亮闪烁 */
+let locateTimer = null;
+function locateConfigItem(key) {
+  const p = PARAM_MAP[key];
+  closeModal();
+  const row = document.getElementById(`config-item-${key}`);
+  if (!row) return;
+  document.querySelectorAll('.bg-item.is-located').forEach(el => el.classList.remove('is-located'));
+  row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  row.classList.add('is-located');
+  const toast = document.getElementById('locate-toast');
+  document.getElementById('locate-toast-text').textContent = `已定位到「${p.title}」（${p.key}）`;
+  toast.classList.remove('hidden');
+  if (locateTimer) clearTimeout(locateTimer);
+  locateTimer = setTimeout(() => {
+    row.classList.remove('is-located');
+    toast.classList.add('hidden');
+  }, 4200);
+}
+
+document.addEventListener('click', (e) => {
+  const loc = e.target.closest('[data-locate]');
+  if (loc) {
+    e.stopPropagation();
+    locateConfigItem(loc.dataset.locate);
+    return;
+  }
+  const btn = e.target.closest('[data-pick]');
+  if (!btn) return;
+  stopPlay();
+  document.querySelectorAll('#trouble-pills .q-pill').forEach(b => b.classList.remove('on'));
+  const k = btn.dataset.pick;
+  activeBundleMeta = null;
+  activeKeys = (activeKeys.length === 1 && activeKeys[0] === k) ? [] : [k];
+  applyHighlight();
+});
+
+/* ===== 顶部引导条：模式切换（按问题排查 / 4 幕情景） ===== */
+function renderOverviewMsgs(idx) {
+  const s = STORIES[idx];
+  document.getElementById('ov-msg-strip').innerHTML = s.msgs.map(m =>
+    `<div class="msg-blk ${m.cls}"><b>${m.t}</b><small>${m.s}</small></div>`
+  ).join('');
+}
+
+function setGuideMode(mode) {
+  stopPlay();
+  guideMode = mode;
+  document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('on', b.dataset.gmode === mode));
+  document.getElementById('trouble-hint').classList.toggle('hidden', mode !== 'trouble');
+  document.getElementById('play-btn').classList.toggle('hidden', mode !== 'story');
+  document.getElementById('trouble-pills').classList.toggle('hidden', mode !== 'trouble');
+  document.getElementById('story-pills').classList.toggle('hidden', mode !== 'story');
+  const cap = document.getElementById('gb-caption');
+  cap.classList.toggle('trouble', mode === 'trouble');
+  if (mode === 'trouble') {
+    applyTrouble('forgot');
+  } else {
+    applyStory(0);
+  }
+}
+
+function applyTrouble(id) {
+  const t = TROUBLES[id];
+  document.querySelectorAll('#trouble-pills .q-pill').forEach(b => b.classList.toggle('on', b.dataset.trouble === id));
+  document.getElementById('gb-caption').innerHTML = t.caption;
+  activeKeys = [...t.keys];
+  activeBundleMeta = { title: t.title };
+  // 让左侧消息条也切到最贴合该问题的画面
+  if (id === 'forgot') renderOverviewMsgs(1);
+  else if (id === 'ui-cut' || id === 'huge-tool') renderOverviewMsgs(2);
+  else renderOverviewMsgs(3);
+  applyHighlight();
+}
+
+function applyStory(i) {
+  storyIdx = i;
+  const s = STORIES[i];
+  document.getElementById('gb-caption').innerHTML = s.caption;
+  renderOverviewMsgs(i);
+  document.querySelectorAll('#story-pills .q-pill').forEach((b, idx) => b.classList.toggle('on', idx === i));
+  activeKeys = [...s.keys];
+  activeBundleMeta = { title: s.title };
+  applyHighlight();
+}
+
+function stopPlay() {
+  if (playTimer) { clearTimeout(playTimer); playTimer = null; }
+  document.getElementById('play-btn').textContent = '▶ 自动播一遍';
+}
+
+document.querySelectorAll('.mode-btn').forEach(b => b.addEventListener('click', () => setGuideMode(b.dataset.gmode)));
+document.getElementById('trouble-pills').addEventListener('click', (e) => {
+  const b = e.target.closest('.q-pill'); if (b) applyTrouble(b.dataset.trouble);
+});
+document.getElementById('story-pills').addEventListener('click', (e) => {
+  const b = e.target.closest('.q-pill');
+  if (!b) return;
+  stopPlay();
+  applyStory(Number(b.dataset.step));
+});
+document.getElementById('play-btn').addEventListener('click', () => {
+  if (playTimer) { stopPlay(); return; }
+  document.getElementById('play-btn').textContent = '⏸ 暂停';
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const stepMs = reduce ? 1800 : 3200;
+  const next = () => {
+    if (storyIdx >= STORIES.length - 1) { stopPlay(); return; }
+    applyStory(storyIdx + 1);
+    playTimer = setTimeout(next, stepMs);
+  };
+  applyStory(0);
+  playTimer = setTimeout(next, stepMs);
+});
+
+/* ===== TAB 2：上下文预算互动（含聊天面板同名水位线） ===== */
+function setBudgetMode(mode) {
+  document.querySelectorAll('#budget-mode-btns .seg-btn').forEach(b => b.classList.toggle('on', b.dataset.bmode === mode));
+  const banner = document.getElementById('budget-source-banner');
+  const bar = document.getElementById('budget-win-bar');
+  const lbl = document.getElementById('budget-win-label');
+  const note = document.getElementById('budget-win-note');
+  const trig = document.getElementById('wm-trigger');
+  const trigLbl = document.getElementById('wm-trigger-lbl');
+  const inp = document.getElementById('wm-input');
+  const inpLbl = document.getElementById('wm-input-lbl');
+  if (mode === 'model') {
+    banner.className = 'source-banner active-model';
+    banner.innerHTML = '✅ <b>当前优先采用模型自带窗口（128k token）</b> —— ① <code>agent_context_max_tokens</code> 此时处于<b>休眠兜底</b>，不会把 128k 压小！';
+    lbl.textContent = '当前会话总窗口：128k token（来自模型登记）';
+    bar.innerHTML = `
+      <div class="win-seg fixed" style="width:7%">固定 8k</div>
+      <div class="win-seg hist" style="width:52%">已用历史 66k</div>
+      <div class="win-seg free" style="width:28.5%">剩余历史 38k</div>
+      <div class="win-seg out" style="width:12.5%">输出预留 16k</div>`;
+    trig.style.left = '78%';
+    trigLbl.textContent = '自动压缩触发线 104k';
+    inp.style.left = '87.5%';
+    inpLbl.textContent = '请求输入上限 112k';
+    note.innerHTML = '<b>两条线怎么看：</b>① <b>红色实线「请求输入上限」</b>= 总窗口减去「输出预留」；② <b>玫红虚线「自动压缩触发线」</b>= 扣除固定开销（系统指令/工具定义）后的历史预算红线，对话越过它就触发「历史压缩」。';
+  } else {
+    banner.className = 'source-banner active-fallback';
+    banner.innerHTML = '🔵 <b>模型窗口未登记，① <code>agent_context_max_tokens</code> 正式接管本会话总窗口（64k token）</b>！';
+    lbl.textContent = '当前会话总窗口：64k token（来自 ① 兜底配置）';
+    bar.innerHTML = `
+      <div class="win-seg fixed" style="width:12.5%">固定 8k</div>
+      <div class="win-seg hist" style="width:55%">已用历史 35k</div>
+      <div class="win-seg free" style="width:20%">剩余 13k</div>
+      <div class="win-seg out" style="width:12.5%">输出预留 8k</div>`;
+    trig.style.left = '75%';
+    trigLbl.textContent = '自动压缩触发线 48k';
+    inp.style.left = '87.5%';
+    inpLbl.textContent = '请求输入上限 56k';
+    note.innerHTML = '说明：只有模型表未填 <code>context_size</code> 或使用系统默认兜底时，修改 ① 才会直接改变这条总窗口宽度。';
+  }
+}
+
+function setWallMode(mode) {
+  document.querySelectorAll('#wall-mode-btns .seg-btn').forEach(b => b.classList.toggle('on', b.dataset.wmode === mode));
+  const wall = document.getElementById('msg-wall');
+  const sum = document.getElementById('wall-summary');
+  if (mode === 'short-many') {
+    sum.innerHTML = '本会话已有 <b>65 条</b>短消息（Token 仅占 12%）→ 先撞上 <b>② 历史消息条数上限（60 条）</b>！最早的第 1~5 条被移出窗口：';
+    wall.innerHTML = Array.from({ length: 65 }, (_, i) => {
+      const idx = i + 1;
+      return `<span class="dot-msg ${idx <= 5 ? 'drop' : 'keep'}" title="第 ${idx} 条消息">${idx}</span>`;
+    }).join('');
+  } else {
+    sum.innerHTML = '本会话仅 <b>12 条</b>消息（远未到 ② 60 条），但每条都很长 → 先撞上 <b>Token 自动压缩触发线</b>！最早的第 1~4 条被压缩或移出：';
+    wall.innerHTML = Array.from({ length: 12 }, (_, i) => {
+      const idx = i + 1;
+      const cls = idx <= 4 ? 'drop' : (idx === 5 ? 'warn' : 'keep');
+      return `<span class="dot-msg ${cls}" style="width:54px">第${idx}条</span>`;
+    }).join('');
+  }
+}
+document.getElementById('budget-mode-btns').addEventListener('click', (e) => { const b = e.target.closest('.seg-btn'); if (b) setBudgetMode(b.dataset.bmode); });
+document.getElementById('wall-mode-btns').addEventListener('click', (e) => { const b = e.target.closest('.seg-btn'); if (b) setWallMode(b.dataset.wmode); });
+
+/* ===== TAB 3：历史压缩互动 ===== */
+function setCompactionMode(mode) {
+  document.querySelectorAll('#cmp-mode-btns .seg-btn').forEach(b => {
+    const on = b.dataset.cmode === mode;
+    b.classList.toggle('on', on); b.classList.toggle('purple', on);
+  });
+  const col = document.getElementById('cmp-result-col');
+  if (mode === 'llm') {
+    col.innerHTML = `
+      <div class="chat-col-h"><span>AI 实际看到的上下文</span><span style="color:var(--purple)">✨ 保留记忆 + 省空间</span></div>
+      <div class="bubble sum-llm">
+        <b>✨ AI 语义摘要卡（自动插入最前）</b>
+        用户排查华东区 Q3 订单（排除测试账号），共 1,240 笔；异常退单主要为「星辰物流」（接口重试重复下单 18 次，42.6 万）与「海川贸易」。
+      </div>
+      <div class="bubble keep-now"><b>第 6~8 轮 · 最近对话（原样保留）</b>现在帮我按月份出汇报表格，并标出重点跟进项。</div>
+      <div style="font-size:11px;color:var(--t3);margin-top:2px">💡 若摘要模型偶尔超时或失败，会自动降级成「机械摘录」，不会让对话报错。</div>`;
+  } else if (mode === 'det') {
+    col.innerHTML = `
+      <div class="chat-col-h"><span>AI 实际看到的上下文</span><span style="color:var(--amber)">✂️ 零额外模型成本</span></div>
+      <div class="bubble sum-det">
+        <b>✂️ 机械首尾摘录卡（不调 LLM）</b>
+        [第1轮] 查华东区 Q3 订单，排除测试账号…<br>
+        [第2轮] 查出 1,240 笔，异常退单集中在「星辰物流」…<br>
+        [第3~5轮] 已确认星辰物流因接口重试重复下单 18 次…
+      </div>
+      <div class="bubble keep-now"><b>第 6~8 轮 · 最近对话（原样保留）</b>现在帮我按月份出汇报表格，并标出重点跟进项。</div>`;
+  } else {
+    col.innerHTML = `
+      <div class="chat-col-h"><span>AI 实际看到的上下文</span><span style="color:var(--red)">🗑 早期记忆清空</span></div>
+      <div class="bubble old-drop"><b>第 1~5 轮（直接丢弃）</b>华东区口径、星辰物流 42.6 万等结论全部消失，AI 不再记得！</div>
+      <div class="bubble keep-now"><b>第 6~8 轮 · 最近对话（原样保留）</b>现在帮我按月份出汇报表格，并标出重点跟进项。</div>
+      <div style="font-size:11px;color:var(--red);margin-top:2px">⚠️ 此时 AI 可能会反问：“请问您要查哪个区域的订单？重点跟进项是什么？”</div>`;
+  }
+}
+
+function setCompactionLen(len) {
+  document.querySelectorAll('#cmp-len-btns .seg-btn').forEach(b => {
+    const on = Number(b.dataset.clen) === len;
+    b.classList.toggle('on', on); b.classList.toggle('purple', on);
+  });
+  const per = Math.floor(len / 8);
+  const host = document.getElementById('cmp-len-demo');
+  if (len === 1200) {
+    host.innerHTML = `<div class="bubble sum-det"><b>单条配额仅约 ${per} 字符（偏短！）</b>“查出 1,240 笔，异常退单集中在星辰物流，金额为 42.6 万，原因系接口重… [被截断]” — 关键结论容易切在半句上。</div>`;
+  } else if (len === 4000) {
+    host.innerHTML = `<div class="bubble sum-llm"><b>单条配额约 ${per} 字符（默认推荐）</b>完整保留背景、核心数据（1,240 笔 / 星辰物流 18 次 / 42.6 万）与后续待办，既清晰又不占过多空间。</div>`;
+  } else {
+    host.innerHTML = `<div class="bubble sum-llm"><b>单条配额约 ${per} 字符（宽松）</b>可保留更多长段落细节，适合单轮工具结论非常长的复杂排查；但超过 8000 后摘要本身也会挤占新对话空间。</div>`;
+  }
+}
+document.getElementById('cmp-mode-btns').addEventListener('click', (e) => { const b = e.target.closest('.seg-btn'); if (b) setCompactionMode(b.dataset.cmode); });
+document.getElementById('cmp-len-btns').addEventListener('click', (e) => { const b = e.target.closest('.seg-btn'); if (b) setCompactionLen(Number(b.dataset.clen)); });
+
+/* ===== TAB 4：工具结果样本互动 ===== */
+function setToolSample(type) {
+  document.querySelectorAll('#tool-sample-btns .seg-btn').forEach(b => {
+    const on = b.dataset.tsample === type;
+    b.classList.toggle('on', on); b.classList.toggle('orange', on);
+  });
+  const viz = document.getElementById('tool-sample-viz');
+  const ui = document.getElementById('tool-ui-preview');
+  if (type === 'small') {
+    viz.innerHTML = `
+      <div style="font-size:12px"><b>MCP 返回 3,000 字符（≈ 1.5k token）</b> → ⑪ 字符兜底（100 万）<b>通过</b> → ⑩ token 上限（64k）<b>通过</b>！</div>
+      <div class="bar-visual" data-hl="tool_result_hard_max_chars,agentscope_tool_result_limit">
+        <div class="bv-seg bv-inline" style="width:100%">100% 完整直接进入 AI 上下文（无需写文件）</div>
+      </div>`;
+    ui.innerHTML = `
+      <div class="ui-preview-h"><span>💻 聊天界面「执行过程」卡片（受 ⑥ 4,000 字符控制）</span><span style="color:var(--green)">完整展示</span></div>
+      <pre>{"region": "华东", "count": 42, "rows": [ ... 共 3,000 字，未超过 4,000 字，直接全部显示 ... ]}</pre>`;
+  } else if (type === 'large') {
+    viz.innerHTML = `
+      <div style="font-size:12px"><b>MCP 返回 180,000 字符（≈ 90k token）</b> → 先过 ⑪ 平台 100 万字兜底（<b>未超，完整放行！</b>）→ 再过 ⑩ AgentScope 64k token 上限（<b>超了，自动拆分！</b>）：</div>
+      <div class="bar-visual" data-hl="tool_result_hard_max_chars,agentscope_tool_result_limit">
+        <div class="bv-seg bv-inline" style="width:68%">前 64k token 直接进上下文</div>
+        <div class="bv-seg bv-offload" style="width:32%">尾部写入 tool_result.txt（AI 可回读）</div>
+      </div>`;
+    ui.innerHTML = `
+      <div class="ui-preview-h"><span>💻 聊天界面「执行过程」卡片（受 ⑥ 4,000 字符控制）</span><span style="color:var(--amber)">界面折叠展示</span></div>
+      <pre>{"region": "华东", "count": 1240, "rows": [ ... 仅展示前 4,000 字 ... ]\n… [日志预览已截断]</pre>
+      <span class="ui-more-btn">📄 查看完整输出（仅界面截断，不影响 AI 看到的 64k + 文件）</span>`;
+  } else {
+    viz.innerHTML = `
+      <div style="font-size:12px"><b>MCP 异常返回 1,500,000 字符</b> → 先撞上 <b>⑪ 平台 100 万字兜底</b>（多出的 50 万字直接剪掉丢弃、不写文件！）→ 留下的 100 万字再过 <b>⑩ 64k token 上限</b>（前段进上下文 + 尾部存文件）：</div>
+      <div class="bar-visual" data-hl="tool_result_hard_max_chars,agentscope_tool_result_limit">
+        <div class="bv-seg bv-inline" style="width:24%">前 64k token 进上下文</div>
+        <div class="bv-seg bv-offload" style="width:43%">中间存 tool_result.txt</div>
+        <div class="bv-seg bv-discard" style="width:33%">超 100 万字直接丢弃 ✂️</div>
+      </div>`;
+    ui.innerHTML = `
+      <div class="ui-preview-h"><span>💻 聊天界面「执行过程」卡片（受 ⑥ 4,000 字符控制）</span><span style="color:var(--amber)">界面折叠展示</span></div>
+      <pre>{"region": "全国全量导出", "rows": [ ... 界面依然清爽，只显示前 4,000 字 ... ]\n… [日志预览已截断]</pre>
+      <span class="ui-more-btn">📄 查看完整输出</span>`;
+  }
+}
+document.getElementById('tool-sample-btns').addEventListener('click', (e) => { const b = e.target.closest('.seg-btn'); if (b) setToolSample(b.dataset.tsample); });
+
+/* ===== 页签与弹层开关 ===== */
+const tabs = Array.from(document.querySelectorAll('.tab'));
+function switchTab(name) {
+  stopPlay();
+  tabs.forEach(t => t.setAttribute('aria-selected', t.dataset.tab === name ? 'true' : 'false'));
+  document.querySelectorAll('.panel').forEach(p => { p.hidden = p.id !== `panel-${name}`; });
+  document.getElementById('modal-body').scrollTop = 0;
+  activeBundleMeta = null;
+  if (name === 'budget') activeKeys = ['agent_context_max_tokens'];
+  else if (name === 'compaction') activeKeys = ['agent_context_compaction_enabled'];
+  else if (name === 'tools') activeKeys = ['tool_result_hard_max_chars'];
+  applyHighlight();
+}
+tabs.forEach(t => t.addEventListener('click', () => switchTab(t.dataset.tab)));
+
+const mask = document.getElementById('mask');
+function openModal() { mask.hidden = false; document.getElementById('close-btn').focus(); }
+function closeModal() { stopPlay(); mask.hidden = true; }
+document.getElementById('open-btn').addEventListener('click', openModal);
+document.getElementById('reopen-from-toast').addEventListener('click', openModal);
+document.getElementById('close-btn').addEventListener('click', closeModal);
+mask.addEventListener('click', (e) => { if (e.target === mask) closeModal(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !mask.hidden) closeModal(); });
+
+/* ===== 初始化 ===== */
+renderBackgroundConfigPage();
+renderCompactIndex();
+renderTabParamCards();
+setGuideMode('trouble');
+setBudgetMode('model');
+setWallMode('short-many');
+setCompactionMode('llm');
+setCompactionLen(4000);
+setToolSample('large');
+openModal();
+</script>
+</body>
+</html>

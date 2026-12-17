@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 class OracleAdapter(DataSourceAdapter):
     """Oracle 数据库适配器：封装基于 oracledb 连接池的物理查询、结构探测和安全限制，兼容 Thin (Async) 和 Thick (Sync) 模式"""
+    db_type = "oracle"
 
     def __init__(self, source_id: int):
         self.source_id = source_id

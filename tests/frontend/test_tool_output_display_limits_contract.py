@@ -126,3 +126,95 @@ def test_migrations_seed_the_keys(migration: Path):
     # 压缩摘录预算只在仍是初始默认值时才升级，不能覆盖管理员手工调过的值
     assert "agent_context_compaction_max_chars" in sql
     assert "'1200'" in sql
+
+
+HARD_MAX_KEY = "tool_result_hard_max_chars"
+TOKEN_LIMIT_KEY = "agentscope_tool_result_limit"
+CONFIG_SCHEMA = ROOT / "frontend" / "src" / "constants" / "configSchema.ts"
+
+
+def test_hard_max_config_is_wired_into_schema_and_page():
+    """新区必须登记到「工具结果配额」分区，并有标题、说明与专属范围。"""
+    schema = _read(CONFIG_SCHEMA)
+    assert f"'{HARD_MAX_KEY}'" in schema
+    assert "平台侧工具结果字符兜底上限" in schema
+    page = _read(SYSTEM_CONFIG)
+    assert HARD_MAX_KEY in page
+    assert f"{HARD_MAX_KEY}: [" in page
+    assert "256k 字" in page
+    assert "1000k 字 (推荐)" in page
+    assert "2000k 字" in page
+    assert "200 ~ 10000k" in page
+    assert "65536 token" in page
+    assert "不由本项控制" in page
+    assert "工作区文件" in page
+
+
+def test_hard_max_default_label_uses_k():
+    page = _read(SYSTEM_CONFIG)
+    fn = page.split("const configDefaultLabel", 1)[1].split("const isConfigItemNonDefault", 1)[0]
+    assert HARD_MAX_KEY in fn
+    assert "/ 1000" in fn
+    assert TOKEN_LIMIT_KEY in fn
+    assert "/ 1024" in fn
+
+
+RESULT_LIMITS_MYSQL = ROOT / "db-prod" / "V236-add-tool-result-hard-max.sql"
+RESULT_LIMITS_PG = ROOT / "db-prod-pg" / "V134-add-tool-result-hard-max.sql"
+
+
+@pytest.mark.parametrize(
+    ("migration", "idempotent_clause"),
+    [
+        (RESULT_LIMITS_MYSQL, "INSERT IGNORE"),
+        (RESULT_LIMITS_PG, 'ON CONFLICT ("key") DO NOTHING'),
+    ],
+)
+def test_tool_result_limit_migrations_seed_both_keys(migration: Path, idempotent_clause: str):
+    sql = _read(migration)
+    assert HARD_MAX_KEY in sql
+    assert TOKEN_LIMIT_KEY in sql
+    assert "1000000" in sql
+    assert "65536" in sql
+    assert "agent_context" in sql
+    assert idempotent_clause in sql
+
+
+def test_tool_result_limit_migrations_are_not_split_again():
+    assert not (ROOT / "db-prod" / "V237-add-agentscope-tool-result-limit.sql").exists()
+    assert not (ROOT / "db-prod-pg" / "V135-add-agentscope-tool-result-limit.sql").exists()
+
+
+def test_agentscope_token_limit_is_registered_before_platform_hard_cap():
+    schema = _read(CONFIG_SCHEMA)
+    assert f"'{TOKEN_LIMIT_KEY}'" in schema
+    assert "AgentScope 单条工具结果 token 上限" in schema
+    section = next(line for line in schema.splitlines() if "id: '工具结果配额'" in line)
+    assert section.index(TOKEN_LIMIT_KEY) < section.index(HARD_MAX_KEY)
+
+    page = _read(SYSTEM_CONFIG)
+    block = page.split("if (category === 'agent_context')", 1)[1].split(
+        "if (category === 'general')", 1
+    )[0]
+    assert f"'{TOKEN_LIMIT_KEY}'" in block
+    assert block.index(f"'{TOKEN_LIMIT_KEY}'") < block.index(f"'{HARD_MAX_KEY}'")
+
+
+def test_agentscope_token_limit_uses_token_unit_and_k_presets():
+    page = _read(SYSTEM_CONFIG)
+    assert "16k token" in page
+    assert "32k token" in page
+    assert "64k token (推荐)" in page
+    assert "1k ~ 1000k" in page
+    assert "TOOL_LIMIT_UNITS" in page
+    assert "toolLimitUnitText" in page
+
+
+def test_section_hint_explains_token_and_char_limit_order():
+    schema = _read(CONFIG_SCHEMA)
+    page = _read(SYSTEM_CONFIG)
+    assert "cfgSection.hint" in page
+    assert "先按字符截断" in schema
+    assert "再按" in schema
+    assert "平台侧工具结果字符兜底上限" in schema
+    assert "AgentScope 单条工具结果 token 上限" in schema

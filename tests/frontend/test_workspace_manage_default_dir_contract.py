@@ -99,7 +99,7 @@ def test_public_view_refresh_and_back_keep_scope():
     # 重新加载），全文件 count 会随正常增长而假失败，而这里锁的是「这两条必须带」。
     for entry in (
         "const refreshCurrentView = (forceUsage = false) => {",
-        "const refreshCurrentViewAsync = async () => {",
+        "const refreshCurrentViewAsync = async (): Promise<LoadOutcome> => {",
     ):
         start = text.index(entry)
         window = text[start : start + 1200]

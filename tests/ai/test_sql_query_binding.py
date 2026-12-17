@@ -121,6 +121,17 @@ def test_build_federated_plan_prompt_includes_table_binding_block():
     assert "HR_ds" in prompt
 
 
+def test_build_federated_plan_prompt_includes_dameng_oracle_compatibility_hint():
+    prompt = DataQueryPrompts.build_federated_plan_prompt(
+        "schema",
+        "查询达梦数据",
+        dataset_dialect_map={"dm_dataset": "dameng"},
+    )
+
+    assert "达梦 DM（兼容 Oracle" in prompt
+    assert "ROWNUM" in prompt
+
+
 @pytest.mark.asyncio
 @pytest.mark.no_infrastructure
 async def test_enforce_dataset_table_scope_uses_binding_dataset():

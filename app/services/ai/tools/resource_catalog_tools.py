@@ -785,7 +785,7 @@ async def list_accessible_directories() -> str:
             def _team_entry(space_id: str, entry: dict[str, Any]) -> dict[str, Any] | None:
                 from app.services.fs_share_policy import (
                     effective_permission,
-                    rel_path_covers,
+                    rel_path_covers_exact,
                 )
 
                 slug = str(entry.get("slug") or "").strip()
@@ -812,7 +812,7 @@ async def list_accessible_directories() -> str:
                     and any(
                         other_permission == "write"
                         and other != prefix
-                        and rel_path_covers(other, prefix)
+                        and rel_path_covers_exact(other, prefix)
                         for other, other_permission in declared.items()
                     )
                 )

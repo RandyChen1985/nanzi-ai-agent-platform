@@ -24,8 +24,9 @@ from app.services.ai.tools.system_executive_tools import read_skill_instruction
 
 pytestmark = pytest.mark.no_infrastructure
 
-# 上下文侧硬上限（app/services/ai/runtime/agentscope/stream_reconcile.py 的
-# DEFAULT_TOOL_OUTPUT_MAX_LEN = 64 * 1024）。工具返回必须低于它，否则会被再次截断。
+# 技能读取工具自身的参考上限：SKILL_READ_MAX_CHARS 需低于它，避免技能正文
+# 占用过多上下文预算。平台运行时工具结果已改用 tool_result_hard_max_chars，
+# 超出 token 阈值时由 AgentScope 卸载，不再以这里的 64Ki 作为硬截断。
 CONTEXT_OUTPUT_LIMIT = 64 * 1024
 
 

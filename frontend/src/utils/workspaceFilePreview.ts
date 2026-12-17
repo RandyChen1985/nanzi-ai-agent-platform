@@ -214,6 +214,30 @@ export function buildWorkspaceCanvasPayload(path: string, name: string) {
   }
 }
 
+const encodeUrlSegmentSafely = (segment: string): string => {
+  // 对已经 URL 编码过的路径段（如 my%20pic.png）先还原再编码，防止双重编码成 %2520 导致 404
+  try {
+    return encodeURIComponent(decodeURIComponent(segment))
+  } catch {
+    return encodeURIComponent(segment)
+  }
+}
+
+const encodeRelativeUrlPath = (rel: string): string => {
+  const cleaned = rel.replace(/^\/+/, '')
+  // 仅当 `?query` 或 `#hash` 出现在看起来像真实查询/锚点后缀（位于 `.ext` 之后）时保留原样，
+  // 避免同时误伤带 `?v=1` / `#page=2` 的 Markdown 图片链接与真实含 `#` 的文件名（如 notes#1.md）
+  const suffixMatch = cleaned.match(/(\.[a-zA-Z0-9]{1,10})([?#].*)$/)
+  const pathPart = suffixMatch ? cleaned.slice(0, cleaned.length - suffixMatch[2]!.length) : cleaned
+  const suffixPart = suffixMatch ? suffixMatch[2]! : ''
+  const encodedPath = pathPart
+    .split('/')
+    .filter(Boolean)
+    .map(encodeUrlSegmentSafely)
+    .join('/')
+  return `${encodedPath}${suffixPart}`
+}
+
 export function resolvePublicUploadsPreviewUrl(path: string): string | null {
   const normalized = path.replace(/\\/g, '/')
   if (normalized.includes('/agent_workspaces/')) return null
@@ -228,14 +252,14 @@ export function resolvePublicUploadsPreviewUrl(path: string): string | null {
   ]
   for (const prefix of prefixes) {
     if (normalized.startsWith(prefix)) {
-      return `/static/uploads/${normalized.slice(prefix.length).replace(/^\/+/, '')}`
+      return `/static/uploads/${encodeRelativeUrlPath(normalized.slice(prefix.length))}`
     }
   }
 
   const marker = '/data/uploads/'
   const markerIndex = normalized.indexOf(marker)
   if (markerIndex >= 0) {
-    return `/static/uploads/${normalized.slice(markerIndex + marker.length).replace(/^\/+/, '')}`
+    return `/static/uploads/${encodeRelativeUrlPath(normalized.slice(markerIndex + marker.length))}`
   }
   return null
 }

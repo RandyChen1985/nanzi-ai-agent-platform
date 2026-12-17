@@ -443,6 +443,111 @@ def is_runtime_path_allowed(
     )
 
 
+def is_shared_file_read_allowed(
+    resolved_path: str,
+    user_info: dict[str, Any] | None,
+) -> bool:
+    """同步判定全局共享目录（data/uploads、data/generated_files）是否属于当前用户或当前会话。
+
+    平台 ``read_file`` 与 AgentScope 主运行时原生 ``Read`` 共用这一份白名单，避免两处口径分裂：
+    管理员可读；普通用户只放行当前会话授权/当轮附件、本人头像目录、本人产物目录、
+    以及当前会话已发布的共享产物 ``data/generated_files/<32hex>/<file>``（禁读 manifest.json）。
+    """
+    data_base = os.path.realpath(get_data_base_dir())
+    uploads_root = os.path.realpath(os.path.join(data_base, "uploads"))
+    generated_root = os.path.realpath(os.path.join(data_base, "generated_files"))
+    # 只对共享目录本身生效：调用方（原生 Read）会把它当兜底放行入口，绝不能凭管理员身份
+    # 放行任意宿主路径（如 /etc/passwd）。管理员的 data 根本来已由 is_runtime_path_allowed 放行。
+    in_shared_roots = (
+        resolved_path == uploads_root
+        or resolved_path.startswith(uploads_root + os.sep)
+        or resolved_path == generated_root
+        or resolved_path.startswith(generated_root + os.sep)
+    )
+    if not in_shared_roots:
+        return False
+    if is_fs_admin(user_info):
+        return True
+    if user_info is None:
+        return False
+
+    raw_uid = user_info.get("user_id")
+    if raw_uid in (None, ""):
+        raw_uid = user_info.get("id")
+    uid_str = str(raw_uid or "").strip()
+
+    try:
+        from app.core.context import get_current_agent_context
+
+        ctx = get_current_agent_context()
+        if ctx is not None:
+            for item in list(getattr(ctx, "authorized_attachment_paths", None) or []) + list(
+                getattr(ctx, "current_turn_attachment_paths", None) or []
+            ):
+                candidate = str(item or "").strip()
+                if not candidate:
+                    continue
+                if os.path.realpath(candidate) == resolved_path:
+                    return True
+                for prefix in ("/app/data/uploads/", "/static/uploads/"):
+                    if not candidate.startswith(prefix):
+                        continue
+                    rel = candidate[len(prefix) :].replace("\\", "/").strip("/")
+                    parts = [part for part in rel.split("/") if part not in ("", ".")]
+                    if not parts or any(part == ".." for part in parts):
+                        continue
+                    mapped = os.path.realpath(os.path.join(uploads_root, *parts))
+                    if (
+                        mapped == uploads_root or mapped.startswith(uploads_root + os.sep)
+                    ) and mapped == resolved_path:
+                        return True
+                    if len(parts) == 1:
+                        flat = os.path.realpath(os.path.join(uploads_root, parts[0]))
+                        if flat == resolved_path:
+                            return True
+            if (
+                (resolved_path == generated_root or resolved_path.startswith(generated_root + os.sep))
+                and os.path.basename(resolved_path).casefold() != "manifest.json"
+            ):
+                for url in list(getattr(ctx, "published_download_urls", None) or []):
+                    m = re.search(
+                        r"/api/v1/chat/generated-files/([0-9a-f]{32})(?:[/?#]|$)",
+                        str(url or ""),
+                        re.IGNORECASE,
+                    )
+                    if not m:
+                        continue
+                    art_dir = os.path.realpath(os.path.join(generated_root, m.group(1)))
+                    if resolved_path.startswith(art_dir + os.sep):
+                        return True
+    except Exception:
+        pass
+
+    if uid_str and (resolved_path == uploads_root or resolved_path.startswith(uploads_root + os.sep)):
+        own_avatar_dir = os.path.realpath(os.path.join(uploads_root, "avatars", uid_str))
+        if resolved_path == own_avatar_dir or resolved_path.startswith(own_avatar_dir + os.sep):
+            return True
+
+    if resolved_path == generated_root or resolved_path.startswith(generated_root + os.sep):
+        if os.path.basename(resolved_path).casefold() == "manifest.json":
+            return False
+        try:
+            from app.services.ai.runtime.agentscope.workspace import (
+                extract_workspace_identity,
+                resolve_workspace_user_key,
+            )
+
+            uid_val, uname_val = extract_workspace_identity(user_info=user_info)
+            if uid_val is not None:
+                user_key = resolve_workspace_user_key(user_id=uid_val, user_name=uname_val)
+                own_gen_dir = os.path.realpath(os.path.join(generated_root, user_key))
+                if resolved_path == own_gen_dir or resolved_path.startswith(own_gen_dir + os.sep):
+                    return True
+        except Exception:
+            pass
+    return False
+
+
 def is_runtime_path_writable(
     path: str,
     user_info: dict[str, Any] | None,
@@ -777,6 +882,8 @@ def _granted_prefix_ancestor(prefixes: dict[str, Any], rel: str) -> bool:
     只用于「能不能点进去看」，不用于读内容：授权 `docs` 的成员必须能列空间根、能点进
     `docs`，但空间根与兄弟目录本身并没有读权限（`effective_permission` 对它们仍是 None）。
     """
+    # 大小写敏感：Linux 上 `docs` 与 `DOCS` 是两个真实目录，把 `docs` 的授权前缀当
+    # `DOCS` 的祖先会允许成员枚举同名异大小写目录。收窄防绕过的口径见 effective_permission。
     target = str(rel or "").strip("/")
     for prefix in prefixes:
         normalized_prefix = str(prefix or "").strip("/")
@@ -899,7 +1006,14 @@ def is_path_allowed(path: str, user_info: dict[str, Any] | None) -> bool:
 
     # 0. 被禁公共技能：技能根整体是公共可读根，白名单会直接放行被禁技能的正文文件，
     #    所以这一步必须发生在白名单之前（管理员已在上面返回，不受影响）。
-    if is_forbidden_platform_skill_path(path, user_info):
+    #    必须同时校验原始 path、归一化后的 normalized 与逻辑路径 under_base：
+    #    否则传入相对路径 "skills/<被禁id>/SKILL.md" 时，_canonical_runtime_path 按 cwd 解析
+    #    会漏判，随后第 1 步用 normalized 命中公共允许根直接放行。
+    if (
+        is_forbidden_platform_skill_path(path, user_info)
+        or (normalized and is_forbidden_platform_skill_path(normalized, user_info))
+        or (under_base and is_forbidden_platform_skill_path(under_base, user_info))
+    ):
         return False
 
     # 0.5 团队空间：`data/team/<slug>` 整片必须在这里收口。绝不能落到下面的通用授权根

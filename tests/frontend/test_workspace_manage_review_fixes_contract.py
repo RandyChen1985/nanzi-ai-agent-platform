@@ -131,10 +131,11 @@ def test_page_trash_scope_covers_subdirectories():
 
 def test_page_keeps_failed_batch_delete_selection_and_reports_load_failure():
     src = _read(PAGE)
-    # 批量删除失败的条目刷新后仍保留勾选，便于直接重试
+    # 批量删除失败的条目仅在刷新未过期（未切目录）且仍在当前列表内时补回勾选
     assert "const failedPaths: string[] = []" in src
-    assert "await refreshCurrentViewAsync()" in src
-    assert "failedPaths.forEach((path) => selectedPaths.add(path))" in src
+    assert "const outcome = await refreshCurrentViewAsync()" in src
+    assert 'if (outcome !== "stale")' in src
+    assert "if (currentSet.has(path)) selectedPaths.add(path)" in src
     # 读取目录失败时保留旧列表（currentPath 未变，清空会让旧目录看起来「空了」）
     # load 已拆成 loadInner（真实读取）+ load（并发去重包装），断言仍锁「读取失败不清列表」
     load_block = src.split("const loadInner = async (")[1].split("const navigate =")[0]

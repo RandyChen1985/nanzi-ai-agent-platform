@@ -28,7 +28,9 @@ import { useToast } from '../composables/useToast'
 import LdapDiagnosticsDrawer from '../components/LdapDiagnosticsDrawer.vue'
 import LoginOptionsPanel from '../components/system/LoginOptionsPanel.vue'
 import ConfigChangesDrawer from '../components/system/ConfigChangesDrawer.vue'
+import ContextManagementGuideModal from '../components/system/ContextManagementGuideModal.vue'
 import ConfigCommandPalette, { type CommandPaletteItem } from '../components/system/ConfigCommandPalette.vue'
+import { CONTEXT_GUIDE_PARAM_KEYS } from '@/constants/contextManagementGuide'
 import {
   buildNonDefaultSummaryMarkdown,
   getBooleanFlagLabels,
@@ -1111,6 +1113,14 @@ const configDefaultLabel = (item: ConfigItem) => {
   const raw = String(def)
   if (raw === 'true' || raw === 'false') return raw === 'true' ? '开启' : '关闭'
   if ((raw === '1' || raw === '0') && isZeroOneBoolean(item)) return raw === '1' ? '开启' : '关闭'
+  if (item.key === 'tool_result_hard_max_chars' && /^\d+$/.test(raw)) {
+    const num = Number(raw)
+    if (num >= 1000 && num % 1000 === 0) return `${num / 1000}k`
+  }
+  if (item.key === 'agentscope_tool_result_limit' && /^\d+$/.test(raw)) {
+    const num = Number(raw)
+    if (num >= 1024 && num % 1024 === 0) return `${num / 1024}k`
+  }
   // 长串（白名单、JSON）不铺在行里，交给 title 展示
   return raw.length > 32 ? raw.slice(0, 30) + '…' : raw
 }
@@ -1295,6 +1305,7 @@ interface ConfigSectionRow {
   id: string
   title: string
   sub?: string
+  hint?: string
   items: ConfigItem[]
   /** 被门控挡掉的项：渲染成占位条而不是消失 */
   hiddenItems: ConfigItem[]
@@ -1356,6 +1367,7 @@ const configSectionsFor = (cat: string): ConfigSectionRow[] => {
       id: def.id,
       title: def.title,
       sub: def.sub,
+      hint: def.hint,
       items,
       hiddenItems,
       gateKey,
@@ -2652,6 +2664,41 @@ const unsavedConfigCount = computed(() => changedConfigsList.value.length)
 // 保存前把改动摊开：原值 → 新值 + 影响面。不改保存时序：⌘S / 吸底条「保存变更」仍然是
 // 直接保存（后台脚本与肌肉记忆都依赖它），审阅是「保存前想看一眼」时的可选入口。
 const reviewDrawerOpen = ref(false)
+const contextGuideModalOpen = ref(false)
+
+/** 上下文管理可视化说明所需的当前表单态（纯只读透传，不触发任何网络请求） */
+const contextGuideValues = computed<Record<string, string | undefined>>(() => {
+  const out: Record<string, string | undefined> = {}
+  for (const key of CONTEXT_GUIDE_PARAM_KEYS) {
+    const item = configIndex.value.byKey.get(key)
+    if (item !== undefined) out[key] = item.value
+  }
+  return out
+})
+
+const contextGuideOriginalValues = computed<Record<string, string | undefined>>(() => {
+  const out: Record<string, string | undefined> = {}
+  for (const key of CONTEXT_GUIDE_PARAM_KEYS) {
+    if (originalConfigs.value && key in originalConfigs.value) {
+      out[key] = originalConfigs.value[key]
+    }
+  }
+  return out
+})
+
+const contextGuideLoadedKeys = computed<string[]>(() =>
+  CONTEXT_GUIDE_PARAM_KEYS.filter((key) => configIndex.value.byKey.has(key)),
+)
+
+const handleLocateContextGuideKey = (key: string) => {
+  contextGuideModalOpen.value = false
+  const item = configIndex.value.byKey.get(key)
+  if (!item) {
+    showToast(`参数「${configItemTitle(key)}」在当前环境尚未加载，请先确认已执行对应数据库迁移`, 'info')
+    return
+  }
+  locateConfigKey(key, 'agent_context')
+}
 
 /** 把某个键的当前/原值渲染成人话（布尔说开关、密钥只说是否填写） */
 const configValueLabel = (item: ConfigItem, value: unknown) => {
@@ -2748,6 +2795,8 @@ const resetUnsavedConfigs = () => {
 }
 
 const handleGlobalKeydown = (e: KeyboardEvent) => {
+  // 只读「上下文管理可视化说明」弹层打开期间，不让底层 ⌘S / ⌘K / / 穿透触发保存或搜索
+  if (contextGuideModalOpen.value) return
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
     if (activeTab.value === 'configs' && canSave) {
       e.preventDefault()
@@ -3986,6 +4035,32 @@ local（适用于同一平台可直连数据库）：平台使用本地已配置
 * 这不是「预留额度」：实际占用等于本轮工具结果的真实大小——纯聊天轮是 0，一两个小工具通常是 1K ~ 6K 字符，只有多个大结果撞在一起才会贴近上限。
 * 调得很大（如 32000）会更早触发历史压缩；压缩后摘录的单条只有「压缩摘录上限 ÷ 8」字符，需要同步调大上面那一项。`,
 
+    'agentscope_tool_result_limit': `【AgentScope 单条工具结果 token 上限】
+单条工具结果进入模型上下文时，最多内联保留多少 token，默认 64k（65536）。
+
+* 本项是 AgentScope 框架层的**单条工具结果**阈值，不是整段对话的上下文总上限；多个工具结果各自判断，整段上下文还受模型窗口、平台上下文预算与压缩策略约束。
+* 未超过本项：这条工具结果完整进入上下文。
+* 超过本项：保留前段，把尾部交给 offloader 写入工作区文件（需要当前会话有可用 workspace），上下文只留文件路径，模型需要时再读取。
+* 与下方「平台侧工具结果字符兜底上限」的关系（实际执行顺序）：
+  1. 工具结果先经平台字符兜底：超过该字符上限的部分直接截断、不写文件；
+  2. 未超过字符兜底的内容，再按本项 token 上限判断是否卸载写文件。
+* 本项调小（如 16k）：更早卸载、上下文更省，但模型可能更频繁读文件；调大（如 128k）：更多内容直接进上下文，token 成本与窗口压力更大。
+* 有效范围 1k ~ 1000k token（精确正整数 1000 ~ 1000000），只填正整数。`,
+
+    'tool_result_hard_max_chars': `【平台侧工具结果字符兜底上限】
+单个工具结果进入模型上下文前，平台最多保留多少字符，默认 1000k（100 万）。
+
+* 本项只控制**平台这一层的字符兜底**：工具结果转成文本后，若长度超过这里填的字符数，平台直接保留开头并标「输出已截断」，尾部丢弃，**不会写文件**。
+* 在这之后，AgentScope 还会按 **token** 再判断一次：单条工具结果超过上方配置的 token 上限（默认 65536 token）时，保留前段并把尾部写入工作区文件，上下文里给出文件路径，模型可以再读取。
+* 两道闸门相互独立、按顺序生效：
+  - 本项：平台字符兜底，先截断，默认 1000k；
+  - AgentScope：token 上限，默认 65536 token，可在上方「AgentScope 单条工具结果 token 上限」调整，**不由本项控制**（两者单位也不同）。
+* 本项只适用于平台包装的工具（MCP / API / 脚本 / 内置）；AgentScope 原生工具（如 Read / Grep / Bash）不经过这道字符兜底。
+* 默认设置下，达到 AgentScope token 阈值但不超过本项字符上限的超长结果，会由 AgentScope 保留前段并写文件保存尾部；超过本项字符上限的部分，平台先截掉且不写文件。
+* 调小（如 100k）：更容易触发平台截断、尾部丢失；一般不建议低于默认值。
+* 调大：可容纳更大的工具返回，但异常大结果在框架处理前占用的内存/状态也更大（事件流也会携带全文）。
+* 有效范围 200 ~ 10000k（精确正整数 200 ~ 10000000），只填正整数。`,
+
     'agent_context_llm_summary_enabled': '是否用当前会话模型对超长历史做语义摘要（LLM 智能摘要）；若模型摘要失败或超时，系统将自动降级为确定性首末尾摘录，保证对话稳定性。',
     'sandbox_policy': `安全沙箱执行策略：
 * local（默认）：Bash / 文件工具在宿主机扩展进程内直接执行，性能最好，但代码运行在宿主机上。
@@ -4731,8 +4806,9 @@ const handleDatasetSelect = (val: string | string[]) => {
 /**
  * 工具结果长度上限（系统配置 → 上下文管理）。
  *
- * 这四项只接受正整数：配置值是字符数，填成 "4k" 或带单位会在后端回落默认值，
- * 表现为「改了没生效」。所以输入框一律做纯数字拦截，并给常用档位减少手滑。
+ * 这些上限只接受正整数：字符类配置是字符数，token 类配置是 token 数；
+ * 填成 "4k"/"64k" 或带单位会被后端口径回落默认值或判非法，表现为「改了没生效」。
+ * 所以输入框一律做纯数字拦截，并给常用档位减少手滑。
  */
 const TOOL_LIMIT_PRESETS: Record<string, Array<{ label: string; value: string }>> = {
   tool_log_display_max_chars: [
@@ -4754,7 +4830,32 @@ const TOOL_LIMIT_PRESETS: Record<string, Array<{ label: string; value: string }>
     { label: '16000 字', value: '16000' },
     { label: '32000 字 (推荐)', value: '32000' },
   ],
+  agentscope_tool_result_limit: [
+    { label: '16k token', value: '16384' },
+    { label: '32k token', value: '32768' },
+    { label: '64k token (推荐)', value: '65536' },
+  ],
+  tool_result_hard_max_chars: [
+    { label: '256k 字', value: '256000' },
+    { label: '1000k 字 (推荐)', value: '1000000' },
+    { label: '2000k 字', value: '2000000' },
+  ],
 }
+
+const TOOL_LIMIT_RANGES: Record<string, string> = {
+  agentscope_tool_result_limit: '1k ~ 1000k',
+  tool_result_hard_max_chars: '200 ~ 10000k',
+}
+const toolLimitRangeText = (key: string): string => TOOL_LIMIT_RANGES[key] || '200 ~ 320000'
+const TOOL_LIMIT_UNITS: Record<string, string> = {
+  agentscope_tool_result_limit: 'token',
+}
+const toolLimitUnitText = (key: string): string => TOOL_LIMIT_UNITS[key] || '字符'
+const TOOL_LIMIT_PLACEHOLDERS: Record<string, string> = {
+  agentscope_tool_result_limit: '正整数，如 65536',
+  tool_result_hard_max_chars: '正整数，如 1000000',
+}
+const toolLimitPlaceholder = (key: string): string => TOOL_LIMIT_PLACEHOLDERS[key] || '正整数，如 4000'
 
 /** 纯数字输入框按键拦截：放行快捷键与功能键（退格/删除/方向/Tab/回车），避免在 Firefox 下误拦。 */
 const handleDigitsOnlyKeydown = (event: KeyboardEvent) => {
@@ -4798,6 +4899,8 @@ const configShortDescriptions: Record<string, string> = {
   tool_run_text_plain_max_chars: '单个工具结果带入下一轮对话的字符上限；调大能让追问看到更完整的上一次结果。',
   tool_run_text_catalog_max_chars: '清单类结果（技能、数据集等列表）的单条带入上限；设得过短会让模型把「没看到」当成「不存在」。',
   tool_run_text_total_max_chars: '一轮问答里所有工具结果带入下一轮对话的合计上限；超出后靠后的结果会被整条丢弃。',
+  agentscope_tool_result_limit: 'AgentScope 单条工具结果的内联 token 上限（默认 64k）；超过后框架把尾部写入工作区文件，不是整段上下文预算。',
+  tool_result_hard_max_chars: '平台侧单个工具结果的字符兜底上限（默认 1000k）；在 AgentScope 的 token 上限判断之前生效，只有超过这里才由平台直接截断。',
   agent_context_llm_summary_enabled: '是否用当前会话模型对历史做语义摘要，失败或超时会自动降级为确定性摘录。',
   sandbox_policy: '安全沙箱执行策略。local 表示在宿主机扩展进程内直接执行（当前默认）；docker 表示在自动构建的 Docker 容器内执行；e2b 表示在 E2B 云端沙箱内执行；ssh 表示在 SSH 远程主机上执行。',
   sandbox_docker_base_image: 'docker 策略使用的容器基础镜像（留空默认使用官方标准镜像 python:3.11-slim）。',
@@ -4988,7 +5091,9 @@ const getVisibleItems = (
       'tool_log_display_max_chars',
       'tool_run_text_plain_max_chars',
       'tool_run_text_catalog_max_chars',
-      'tool_run_text_total_max_chars'
+      'tool_run_text_total_max_chars',
+      'agentscope_tool_result_limit',
+      'tool_result_hard_max_chars'
     ]
     list.sort((a, b) => {
       const idxA = order.indexOf(a.key)
@@ -7185,6 +7290,19 @@ onUnmounted(() => {
                         </div>
                         <div class="flex shrink-0 flex-wrap items-center gap-2">
                           <button
+                            v-if="String(category) === 'agent_context'"
+                            type="button"
+                            class="hidden sm:inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1 text-xs font-semibold text-primary shadow-sm transition-colors hover:bg-primary/10 cursor-pointer"
+                            title="一图看懂上下文预算、历史压缩与工具结果配额全部 11 项参数"
+                            @click="contextGuideModalOpen = true"
+                          >
+                            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                              <rect x="3" y="3" width="18" height="14" rx="2" />
+                              <path d="M8 21h8M12 17v4M7 8h6M7 12h10" />
+                            </svg>
+                            <span>可视化说明</span>
+                          </button>
+                          <button
                             v-if="hasUnsavedConfigChanges && canSave"
                             type="button"
                             @click="openConfigReview"
@@ -7366,6 +7484,12 @@ onUnmounted(() => {
                       <span class="ml-auto shrink-0 text-[11px] tabular-nums text-gray-300">
                         {{ cfgSection.items.length ? `${cfgSection.items.length} 项` : `${cfgSection.hiddenItems.length} 项未生效` }}
                       </span>
+                    </div>
+                    <div
+                      v-if="cfgSection.hint"
+                      class="bg-primary/5 px-4 py-2 text-[11.5px] leading-relaxed text-gray-600 sm:px-5"
+                    >
+                      {{ cfgSection.hint }}
                     </div>
                     <!-- 依赖未满足：不再让参数静默消失，写清「谁在拦、拦了几项、怎么打开」 -->
                     <div
@@ -9136,10 +9260,10 @@ onUnmounted(() => {
                                @input="handleDigitsOnlyInput(item, $event)"
                                :disabled="isConfigItemDisabled(String(category), item)"
                                class="shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md bg-white disabled:bg-gray-100 disabled:opacity-70 disabled:cursor-not-allowed p-2 font-mono"
-                               placeholder="正整数，如 4000"
+                               :placeholder="toolLimitPlaceholder(item.key)"
                              />
                              <p class="mt-1.5 text-[11px] text-gray-400 leading-relaxed">
-                               只填正整数（单位：字符），有效范围 <span class="font-mono">200 ~ 320000</span>，留空或超出范围无法保存。
+                               只填正整数（单位：{{ toolLimitUnitText(item.key) }}），有效范围 <span class="font-mono">{{ toolLimitRangeText(item.key) }}</span>，留空或超出范围无法保存。
                              </p>
                              <div class="flex flex-wrap items-center gap-1.5 mt-2">
                                 <span class="text-[11px] text-gray-400 select-none mr-0.5">常用档位:</span>
@@ -9885,6 +10009,15 @@ onUnmounted(() => {
       @save="saveConfigsFromReview"
       @revert="revertConfigFromReview"
       @locate="locateConfigKey"
+    />
+
+    <ContextManagementGuideModal
+      :open="contextGuideModalOpen"
+      :config-values="contextGuideValues"
+      :original-values="contextGuideOriginalValues"
+      :loaded-keys="contextGuideLoadedKeys"
+      @close="contextGuideModalOpen = false"
+      @locate="handleLocateContextGuideKey"
     />
 
     <ConfigCommandPalette

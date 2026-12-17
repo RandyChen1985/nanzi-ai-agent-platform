@@ -220,15 +220,21 @@ async def load_context_config() -> Any:
     """
     from agentscope.agent import ContextConfig
     from app.services.config_service import ConfigService
+    from app.services.ai.runtime.agentscope.tool_result_limits import (
+        AGENTSCOPE_TOOL_RESULT_LIMIT_KEY,
+        DEFAULT_AGENTSCOPE_TOOL_RESULT_LIMIT,
+        coerce_agentscope_tool_result_limit,
+    )
 
     configs = await ConfigService.get_many({
         "agentscope_context_trigger_ratio": "0.8",
         "agentscope_context_reserve_ratio": "0.1",
-        # 单条工具结果的 token 上限（AgentScope 单位是 token），64Ki 与平台侧
-        # DEFAULT_TOOL_OUTPUT_MAX_LEN（64Ki 字符）对齐。原值 2000 会让中等规模的
-        # MCP 查询结果被拆成「上下文 + 落盘文件」两段，且落盘文件只含被省略的
-        # 尾部，模型据此无法还原完整结果。
-        "agentscope_tool_result_limit": "65536",
+        # 单条工具结果的 token 上限（AgentScope 单位是 token），现在在系统配置页可调，
+        # 默认 64k。平台侧不再在 64Ki 字符处预截断运行时工具结果，只保留可配的
+        # 字符绝对上限（tool_result_hard_max_chars）；超过这里由 AgentScope 卸载。
+        # 原值 2000 会让中等规模的 MCP 查询结果被拆成「上下文 + 落盘文件」两段，
+        # 且落盘文件只含被省略的尾部，模型据此无法还原完整结果。
+        AGENTSCOPE_TOOL_RESULT_LIMIT_KEY: str(DEFAULT_AGENTSCOPE_TOOL_RESULT_LIMIT),
     })
 
     def _float(val: Any, default: float) -> float:
@@ -237,15 +243,11 @@ async def load_context_config() -> Any:
         except (TypeError, ValueError):
             return default
 
-    def _int(val: Any, default: int) -> int:
-        try:
-            return int(val) if val not in (None, "") else default
-        except (TypeError, ValueError):
-            return default
-
     trigger_ratio = _float(configs.get("agentscope_context_trigger_ratio"), 0.8)
     reserve_ratio = _float(configs.get("agentscope_context_reserve_ratio"), 0.1)
-    tool_result_limit = _int(configs.get("agentscope_tool_result_limit"), 65536)
+    tool_result_limit = coerce_agentscope_tool_result_limit(
+        configs.get(AGENTSCOPE_TOOL_RESULT_LIMIT_KEY)
+    )
 
     trigger_ratio = min(max(trigger_ratio, 0.5), 0.89)
     reserve_ratio = min(max(reserve_ratio, 0.05), trigger_ratio - 0.05)
