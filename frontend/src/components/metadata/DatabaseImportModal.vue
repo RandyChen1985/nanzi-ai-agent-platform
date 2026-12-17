@@ -105,6 +105,7 @@ const fetchSavedConfigs = async () => {
 
 // ─── 数据库类型列表 ───────────────────────────────────────────────────────────
 const dbTypes = [
+  { id: 'dameng', name: '达梦 DM', icon: ServerIcon, defaultPort: 5236, disabled: false },
   { id: 'mysql', name: 'MySQL', icon: CircleStackIcon, defaultPort: 3306, disabled: false },
   { id: 'doris', name: 'Doris', icon: '/doris-icon.svg', defaultPort: 9030, disabled: false },
   { id: 'postgresql', name: 'PostgreSQL', icon: ServerIcon, defaultPort: 5432, disabled: false },

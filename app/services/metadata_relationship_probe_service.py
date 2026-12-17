@@ -60,7 +60,7 @@ class RelationshipProbeOptions:
 class MetadataRelationshipProbeService:
     """用数据库系统目录中的外键约束确认候选关系。"""
 
-    _SUPPORTED_TYPES = {"mysql", "postgresql", "sqlserver", "oracle"}
+    _SUPPORTED_TYPES = {"mysql", "postgresql", "sqlserver", "oracle", "dameng", "dm", "dm8"}
 
     @staticmethod
     async def _run_adapter_sql(adapter: Any, sql: str) -> List[Tuple[Any, ...]]:

@@ -1,5 +1,6 @@
 from .base import DataSourceAdapter
 from .clickhouse import ClickHouseAdapter
+from .dameng import DamengAdapter, normalize_dameng_type
 from .mysql import MySQLAdapter
 from .oracle import OracleAdapter
 from .sqlserver import SQLServerAdapter, normalize_sqlserver_type
@@ -36,6 +37,8 @@ async def get_adapter(data_source_name: str) -> DataSourceAdapter:
         return MySQLAdapter(db_config.id)
     elif db_type_lower == "oracle":
         return OracleAdapter(db_config.id)
+    elif normalize_dameng_type(db_config.db_type):
+        return DamengAdapter(db_config.id)
     elif normalize_sqlserver_type(db_config.db_type):
         return SQLServerAdapter(db_config.id)
     elif is_postgresql_type(db_config.db_type):

@@ -54,6 +54,8 @@ def _read_dialect(dialect_lower: str) -> Optional[str]:
         return "tsql"
     if "postgres" in dialect_lower or dialect_lower == "pg":
         return "postgres"
+    if "dameng" in dialect_lower or dialect_lower in ("dm", "dm8") or dialect_lower.startswith("dm8_"):
+        return "oracle"
     for name in ("oracle", "clickhouse", "mysql", "starrocks", "doris", "hive", "spark", "sqlite"):
         if name in dialect_lower:
             return name
@@ -185,7 +187,12 @@ def apply_dialect_row_limit(
     read = _read_dialect(dialect_lower)
     expression = _parse_outer(base, read)
 
-    if "oracle" in dialect_lower:
+    if (
+        "oracle" in dialect_lower
+        or "dameng" in dialect_lower
+        or dialect_lower in ("dm", "dm8")
+        or dialect_lower.startswith("dm8_")
+    ):
         # 内层已有 ROWNUM/FETCH 也照样包一层：外层 ROWNUM 只会更严格，不会更宽松，
         # 而"内层有 ROWNUM 就跳过"会让外层真正无上限。
         # 右括号另起一行，万一注释没剥干净也不会把 `)` 吞掉。
@@ -214,7 +221,12 @@ def apply_dialect_row_limit(
 def dialect_limit_hint(dialect: str) -> str:
     """人类可读的分页语法提示，用于 repair 文案。"""
     dialect_lower = str(dialect or "clickhouse").lower()
-    if "oracle" in dialect_lower:
+    if (
+        "oracle" in dialect_lower
+        or "dameng" in dialect_lower
+        or dialect_lower in ("dm", "dm8")
+        or dialect_lower.startswith("dm8_")
+    ):
         return "ROWNUM <= N 或 FETCH FIRST N ROWS ONLY"
     if any(token in dialect_lower for token in ("sqlserver", "mssql", "tsql")):
         return "TOP N"
