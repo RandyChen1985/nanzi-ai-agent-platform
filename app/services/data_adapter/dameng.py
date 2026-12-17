@@ -6,13 +6,16 @@ ROWNUM 分页、USER_* 元数据视图与 DBMS_METADATA 取 DDL 的写法。
 不阻塞事件循环；未安装驱动时给出明确提示，而不是导入期直接崩溃。
 """
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 import asyncio
-import inspect
 import logging
-import re
 import threading
 import time
+
+from app.services.ai.sql_dialect_limit import (
+    apply_dialect_row_limit,
+    strip_trailing_comment_and_terminator,
+)
 
 from .base import DataSourceAdapter, SQLSafetyError, materialize_db_value, standardize_items
 from .models import LogicalQuery, ResultSet
@@ -25,6 +28,19 @@ DAMENG_TYPE_ALIASES = ("dameng", "dm", "dm8")
 
 def normalize_dameng_type(db_type: str) -> bool:
     return str(db_type or "").strip().lower() in DAMENG_TYPE_ALIASES
+
+
+def get_dameng_object_name_candidates(table_name: str) -> Tuple[str, ...]:
+    """返回达梦对象名的精确匹配候选。
+
+    默认 CASE_SENSITIVE=Y 时，未加引号创建的小写表名会存成大写；带引号的
+    混合大小写对象则保留原样。查询时先精确匹配，未命中再尝试大写回退。
+    """
+    raw = str(table_name or "").strip()
+    if not raw:
+        return ()
+    upper = raw.upper()
+    return (raw,) if upper == raw else (raw, upper)
 
 
 def build_dameng_connect_kwargs(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -45,6 +61,21 @@ def _require_dm_python():
             "未安装达梦 Python 驱动 dmPython，请先按达梦客户端环境安装 dmPython 后再使用达梦数据源。"
         ) from exc
     return dmPython
+
+
+def _normalize_qmark_params(params: Any) -> Optional[Tuple[Any, ...]]:
+    """把调用方参数统一成 dmPython 的 qmark 位置参数。
+
+    dmPython 的 paramstyle 是 qmark，只支持 ``?`` 占位符和序列参数。mapping
+    的 key 与占位符没有顺序对应关系，按 values 猜测会静默错绑，因此明确拒绝。
+    """
+    if not params:
+        return None
+    if isinstance(params, Mapping):
+        raise TypeError("dmPython 只支持 qmark 位置参数，请传有序序列，不要传 mapping")
+    if isinstance(params, (str, bytes, bytearray)):
+        raise TypeError("dmPython 参数必须是 non-string 的有序序列")
+    return tuple(params)
 
 
 def _quote_identifier(name: str) -> str:
@@ -108,12 +139,16 @@ def open_dameng_connection(config: Dict[str, Any]):
     """建立一条 dmPython 同步连接，并切到配置指定的模式（若填写）。"""
     dm_python = _require_dm_python()
     conn = dm_python.connect(**build_dameng_connect_kwargs(config))
-    # dmPython 连接对象支持 autoCommit 属性；只读查询也应避免留下未结束事务。
     try:
-        conn.autoCommit = True
+        # dmPython 连接对象支持 autoCommit 属性；只读查询也应避免留下未结束事务。
+        try:
+            conn.autoCommit = True
+        except Exception:
+            pass
+        _apply_schema(conn, config.get("database") or config.get("database_name"))
     except Exception:
-        pass
-    _apply_schema(conn, config.get("database") or config.get("database_name"))
+        _safe_close_connection(conn)
+        raise
     return conn
 
 
@@ -124,12 +159,6 @@ def _safe_close_connection(conn: Any) -> None:
         pass
 
 
-def _cursor_rows(cursor: Any) -> Tuple[List[List[Any]], Any]:
-    rows = cursor.fetchall() or []
-    materialized = [[materialize_db_value(v) for v in row] for row in rows]
-    return materialized, cursor.description
-
-
 def fetch_dameng_table_ddl(
     conn: Any,
     table_name: str,
@@ -137,53 +166,77 @@ def fetch_dameng_table_ddl(
     schema: Optional[str] = None,
 ) -> str:
     """抓取指定模式内单张表/视图 DDL。优先 DBMS_METADATA，失败时按 ALL_* 视图拼装。"""
-    upper_name = str(table_name).upper()
+    # 达梦默认不区分未加引号标识符的大小写，但双引号对象会保留原始大小写。
+    # 精确名字优先；未命中时回退到默认大写对象名。
+    candidates = get_dameng_object_name_candidates(table_name) or ("",)
     owner = str(schema).strip() if schema else get_dameng_current_schema(conn)
     obj_type = "VIEW" if str(table_type).lower() == "view" else "TABLE"
     cursor = conn.cursor()
     try:
-        try:
-            if owner:
-                cursor.execute(
-                    "SELECT TABLE_TYPE FROM ALL_TAB_COMMENTS WHERE OWNER = ? AND TABLE_NAME = ?",
-                    (owner, upper_name),
-                )
-            else:
-                cursor.execute(
-                    "SELECT TABLE_TYPE FROM USER_TAB_COMMENTS WHERE TABLE_NAME = ?",
-                    (upper_name,),
-                )
-            type_row = cursor.fetchone()
-            if type_row and type_row[0]:
-                detected = str(type_row[0]).upper()
-                if detected in ("TABLE", "VIEW"):
-                    obj_type = detected
-        except Exception:
-            pass
+        matched_name: Optional[str] = None
+        for candidate in candidates:
+            try:
+                if owner:
+                    cursor.execute(
+                        "SELECT TABLE_TYPE FROM ALL_TAB_COMMENTS WHERE OWNER = ? AND TABLE_NAME = ?",
+                        (owner, candidate),
+                    )
+                else:
+                    cursor.execute(
+                        "SELECT TABLE_TYPE FROM USER_TAB_COMMENTS WHERE TABLE_NAME = ?",
+                        (candidate,),
+                    )
+                type_row = cursor.fetchone()
+            except Exception:
+                continue
+            if type_row:
+                matched_name = candidate
+                if type_row[0]:
+                    detected = str(type_row[0]).upper()
+                    if detected in ("TABLE", "VIEW"):
+                        obj_type = detected
+                break
 
-        try:
-            if owner:
-                cursor.execute(
-                    "SELECT DBMS_METADATA.GET_DDL(?, ?, ?) FROM DUAL",
-                    (obj_type, upper_name, owner),
+        ordered_names = list(candidates)
+        if matched_name:
+            ordered_names = [matched_name] + [
+                name for name in candidates if name != matched_name
+            ]
+        for object_name in ordered_names:
+            try:
+                if owner:
+                    cursor.execute(
+                        "SELECT DBMS_METADATA.GET_DDL(?, ?, ?) FROM DUAL",
+                        (obj_type, object_name, owner),
+                    )
+                else:
+                    cursor.execute(
+                        "SELECT DBMS_METADATA.GET_DDL(?, ?) FROM DUAL",
+                        (obj_type, object_name),
+                    )
+                row = cursor.fetchone()
+                if row and row[0]:
+                    return str(row[0]).strip()
+            except Exception as metadata_err:
+                logger.warning(
+                    "[Dameng] DBMS_METADATA.GET_DDL 获取 %s.%s 失败，回退手工拼装 DDL: %s",
+                    owner or "",
+                    object_name,
+                    metadata_err,
                 )
-            else:
-                cursor.execute(
-                    "SELECT DBMS_METADATA.GET_DDL(?, ?) FROM DUAL",
-                    (obj_type, upper_name),
+            try:
+                ddl = _build_dameng_ddl_fallback(cursor, object_name, obj_type, owner)
+            except Exception as fallback_err:
+                logger.warning(
+                    "[Dameng] 手工拼装 %s.%s DDL 失败: %s",
+                    owner or "",
+                    object_name,
+                    fallback_err,
                 )
-            row = cursor.fetchone()
-            if row and row[0]:
-                return str(row[0]).strip()
-        except Exception as metadata_err:
-            logger.warning(
-                "[Dameng] DBMS_METADATA.GET_DDL 获取 %s.%s 失败，回退手工拼装 DDL: %s",
-                owner or "",
-                upper_name,
-                metadata_err,
-            )
-
-        return _build_dameng_ddl_fallback(cursor, upper_name, obj_type, owner)
+                ddl = ""
+            if ddl:
+                return ddl
+        return ""
     finally:
         _close_cursor(cursor)
 
@@ -204,7 +257,7 @@ def _format_dameng_column_type(row: Tuple[Any, ...]) -> str:
 
 def _build_dameng_ddl_fallback(
     cursor: Any,
-    upper_name: str,
+    object_name: str,
     obj_type: str,
     owner: Optional[str] = None,
 ) -> str:
@@ -213,16 +266,16 @@ def _build_dameng_ddl_fallback(
             if owner:
                 cursor.execute(
                     "SELECT TEXT FROM ALL_VIEWS WHERE OWNER = ? AND VIEW_NAME = ?",
-                    (owner, upper_name),
+                    (owner, object_name),
                 )
             else:
-                cursor.execute("SELECT TEXT FROM USER_VIEWS WHERE VIEW_NAME = ?", (upper_name,))
+                cursor.execute("SELECT TEXT FROM USER_VIEWS WHERE VIEW_NAME = ?", (object_name,))
             row = cursor.fetchone()
             if row and row[0]:
-                qualified = f"{_quote_identifier(owner)}.{_quote_identifier(upper_name)}" if owner else _quote_identifier(upper_name)
+                qualified = f"{_quote_identifier(owner)}.{_quote_identifier(object_name)}" if owner else _quote_identifier(object_name)
                 return f"CREATE VIEW {qualified} AS\n{str(row[0]).strip()};"
         except Exception as exc:
-            logger.warning("[Dameng] 读取视图 %s 定义失败: %s", upper_name, exc)
+            logger.warning("[Dameng] 读取视图 %s 定义失败: %s", object_name, exc)
         return ""
 
     if owner:
@@ -234,7 +287,7 @@ def _build_dameng_ddl_fallback(
             WHERE c.OWNER = ? AND c.TABLE_NAME = ?
             ORDER BY c.COLUMN_ID
             """,
-            (owner, upper_name),
+            (owner, object_name),
         )
     else:
         cursor.execute(
@@ -245,7 +298,7 @@ def _build_dameng_ddl_fallback(
             WHERE c.TABLE_NAME = ?
             ORDER BY c.COLUMN_ID
             """,
-            (upper_name,),
+            (object_name,),
         )
     columns = cursor.fetchall() or []
     if not columns:
@@ -261,8 +314,8 @@ def _build_dameng_ddl_fallback(
             default = f" DEFAULT {str(col[6]).strip()}"
         col_defs.append(f"    {col_name} {col_type}{default}{nullable}")
     qualified_table = (
-        f"{_quote_identifier(owner)}.{_quote_identifier(upper_name)}"
-        if owner else _quote_identifier(upper_name)
+        f"{_quote_identifier(owner)}.{_quote_identifier(object_name)}"
+        if owner else _quote_identifier(object_name)
     )
     ddl_parts = [f"CREATE TABLE {qualified_table} (\n" + ",\n".join(col_defs) + "\n);"]
 
@@ -270,12 +323,12 @@ def _build_dameng_ddl_fallback(
         if owner:
             cursor.execute(
                 "SELECT COMMENTS FROM ALL_TAB_COMMENTS WHERE OWNER = ? AND TABLE_NAME = ?",
-                (owner, upper_name),
+                (owner, object_name),
             )
         else:
             cursor.execute(
                 "SELECT COMMENTS FROM USER_TAB_COMMENTS WHERE TABLE_NAME = ?",
-                (upper_name,),
+                (object_name,),
             )
         table_comment_row = cursor.fetchone()
         if table_comment_row and table_comment_row[0]:
@@ -293,7 +346,7 @@ def _build_dameng_ddl_fallback(
                 SELECT COLUMN_NAME, COMMENTS FROM ALL_COL_COMMENTS
                 WHERE OWNER = ? AND TABLE_NAME = ?
                 """,
-                (owner, upper_name),
+                (owner, object_name),
             )
         else:
             cursor.execute(
@@ -301,7 +354,7 @@ def _build_dameng_ddl_fallback(
                 SELECT COLUMN_NAME, COMMENTS FROM USER_COL_COMMENTS
                 WHERE TABLE_NAME = ?
                 """,
-                (upper_name,),
+                (object_name,),
             )
         for comment_row in cursor.fetchall() or []:
             if comment_row and len(comment_row) > 1 and comment_row[1]:
@@ -317,52 +370,152 @@ def _build_dameng_ddl_fallback(
 class DamengConnectionPool:
     """dmPython 同步驱动的轻量连接池，通过 asyncio.to_thread 暴露异步执行入口。"""
 
-    def __init__(self, config: Dict[str, Any], max_size: int = 20):
+    def __init__(
+        self,
+        config: Dict[str, Any],
+        max_size: int = 20,
+        acquire_timeout: float = 30.0,
+    ):
         self._config = dict(config)
         self._max_size = max(1, int(max_size))
+        self._acquire_timeout = max(0.01, float(acquire_timeout))
         self._idle: List[Any] = []
         self._lock = threading.Lock()
+        self._condition = threading.Condition(self._lock)
+        self._in_use = 0
         self._closed = False
 
     def _new_connection(self):
         return open_dameng_connection(self._config)
 
-    def _acquire_sync(self):
-        with self._lock:
+    def _acquire_connection_sync(self, *, skip_idle: bool = False) -> Tuple[Any, bool]:
+        deadline = time.monotonic() + self._acquire_timeout
+        with self._condition:
+            while not self._closed and self._in_use >= self._max_size:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"达梦连接池等待空闲连接超时（{self._acquire_timeout:g} 秒）"
+                    )
+                self._condition.wait(remaining)
             if self._closed:
                 raise RuntimeError("达梦连接池已关闭")
-            if self._idle:
-                return self._idle.pop()
-        return self._new_connection()
+            self._in_use += 1
+            if not skip_idle and self._idle:
+                return self._idle.pop(), True
+        try:
+            return self._new_connection(), False
+        except Exception:
+            with self._condition:
+                self._in_use -= 1
+                self._condition.notify()
+            raise
 
-    def _release_sync(self, conn: Any) -> None:
+    def _acquire_sync(self):
+        return self._acquire_connection_sync()[0]
+
+    def _release_sync(self, conn: Any, *, discard: bool = False) -> None:
         if conn is None:
             return
-        with self._lock:
-            if not self._closed and len(self._idle) < self._max_size:
+        close_after = False
+        with self._condition:
+            if not discard and not self._closed and len(self._idle) < self._max_size:
                 self._idle.append(conn)
-                return
-        _safe_close_connection(conn)
+            else:
+                close_after = True
+            self._in_use -= 1
+            self._condition.notify()
+        if close_after:
+            _safe_close_connection(conn)
+
+    @staticmethod
+    def _is_connection_error(exc: Exception) -> bool:
+        """识别可丢弃连接后重试一次的断连类错误，不重试 SQL/参数错误。"""
+        if isinstance(exc, ConnectionError):
+            return True
+        sqlstate = str(getattr(exc, "sqlstate", "") or "")
+        if sqlstate.startswith("08"):
+            return True
+        text = str(exc).lower()
+        return any(
+            token in text
+            for token in (
+                "connection reset",
+                "connection closed",
+                "connection is closed",
+                "connection lost",
+                "lost connection",
+                "connection timed out",
+                "connection timeout",
+                "connection refused",
+                "connection aborted",
+                "broken pipe",
+                "socket closed",
+                "socket is closed",
+                "socket reset",
+                "network is unreachable",
+                "network is down",
+                "network error",
+                "server closed the connection",
+                "communication link failure",
+                "通信异常",
+                "通信错误",
+                "通信失败",
+                "通信中断",
+                "网络通信错误",
+                "网络错误",
+                "网络异常",
+                "网络不可达",
+                "连接已断开",
+                "连接断开",
+                "连接已关闭",
+                "连接关闭",
+                "连接超时",
+                "连接重置",
+                "连接被重置",
+                "连接失效",
+                "连接失败",
+                "会话已关闭",
+                "会话断开",
+                "对端关闭",
+            )
+        )
+
+    def _drop_idle_connections(self) -> None:
+        """丢弃已证明失效的空闲连接，避免后续请求继续拿到同一批僵尸连接。"""
+        with self._condition:
+            conns, self._idle = self._idle, []
+        for conn in conns:
+            _safe_close_connection(conn)
 
     def _run_sync(self, fn):
-        conn = self._acquire_sync()
-        try:
-            result = fn(conn)
-        except Exception:
-            # 连接可能已损坏，直接关闭而不是还回空闲池
-            _safe_close_connection(conn)
-            raise
-        self._release_sync(conn)
-        return result
+        retried = False
+        while True:
+            conn, from_idle = self._acquire_connection_sync(skip_idle=retried)
+            try:
+                result = fn(conn)
+            except Exception as exc:
+                connection_lost = self._is_connection_error(exc)
+                # 断连类错误才丢弃连接；普通 SQL 错误不误伤健康连接。
+                self._release_sync(conn, discard=connection_lost)
+                if retried or not from_idle or not connection_lost:
+                    raise
+                retried = True
+                logger.warning("[Dameng] 连接疑似失效，丢弃后重试一次: %s", exc)
+                self._drop_idle_connections()
+                continue
+            self._release_sync(conn)
+            return result
 
     async def run(self, fn):
         """在线程里执行 fn(conn)，自动获取并归还连接。"""
         return await asyncio.to_thread(self._run_sync, fn)
 
     def close(self) -> None:
-        with self._lock:
+        with self._condition:
             self._closed = True
             conns, self._idle = self._idle, []
+            self._condition.notify_all()
         for conn in conns:
             _safe_close_connection(conn)
 
@@ -393,11 +546,12 @@ class DamengAdapter(DataSourceAdapter):
         from app.services.pool_manager import DataSourcePoolManager
 
         pool = await DataSourcePoolManager.get_pool(self.source_id)
+        params = _normalize_qmark_params(params)
 
         def op(conn):
             cursor = conn.cursor()
             try:
-                if params:
+                if params is not None:
                     cursor.execute(sql, params)
                 else:
                     cursor.execute(sql)
@@ -460,7 +614,9 @@ class DamengAdapter(DataSourceAdapter):
                 raise ValueError(str(e))
             except Exception:
                 sql = raw_sql
-            final_sql = f'SELECT * FROM ({sql}) t WHERE ROWNUM <= 0'
+            sql = strip_trailing_comment_and_terminator(sql)
+            # 换行包裹：即使 tokenizer 失败的降级路径残留了行注释，也不会吞掉右括号。
+            final_sql = f"SELECT * FROM (\n{sql}\n) t WHERE ROWNUM <= 0"
             try:
                 self._validate_sql_safety(final_sql)
             except SQLSafetyError as e:
@@ -480,9 +636,6 @@ class DamengAdapter(DataSourceAdapter):
                 WHERE c.OWNER = ? AND c.TABLE_NAME = ?
                 ORDER BY c.COLUMN_ID
             """
-            rows, _ = await self._run_query_internal(
-                sql, (schema, str(table_name or "").upper())
-            )
         else:
             sql = """
                 SELECT c.COLUMN_NAME, c.DATA_TYPE, cm.COMMENTS
@@ -492,11 +645,21 @@ class DamengAdapter(DataSourceAdapter):
                 WHERE c.TABLE_NAME = ?
                 ORDER BY c.COLUMN_ID
             """
-            rows, _ = await self._run_query_internal(sql, (str(table_name or "").upper(),))
+
+        rows: List[List[Any]] = []
+        for candidate in get_dameng_object_name_candidates(table_name):
+            params = (schema, candidate) if schema else (candidate,)
+            rows, _ = await self._run_query_internal(sql, params)
+            if rows:
+                break
         return [{"name": row[0], "type": row[1] or "String", "comment": row[2] or ""} for row in rows]
 
-    async def execute_sql(self, sql: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """执行物理只读 SQL 并返回统一结果格式。"""
+    async def execute_sql(self, sql: str, params: Optional[Any] = None) -> Dict[str, Any]:
+        """执行物理只读 SQL 并返回统一结果格式。
+
+        dmPython 使用 qmark 位置参数：params 只接受有序序列（tuple/list），
+        不接受 mapping 或 Oracle 风格的 ``:name`` 命名绑定。
+        """
         try:
             self._validate_sql_safety(sql)
         except SQLSafetyError as e:
@@ -530,26 +693,18 @@ class DamengAdapter(DataSourceAdapter):
         except Exception as e:
             raise ValueError(f"Jinja2 模板渲染失败: {e}")
 
-        clean_sql = rendered_sql.strip().rstrip(";")
-        sql_upper = clean_sql.upper()
-        rownum_match = re.search(r"\bROWNUM\s*(<=|<)\s*(\d+)", sql_upper)
-        fetch_match = re.search(r"\bFETCH\s+FIRST\s+(\d+)\s+ROWS", sql_upper)
-        if rownum_match:
-            limit_val = int(rownum_match.group(2))
-            final_sql = (
-                clean_sql[:rownum_match.start(2)] + str(min(limit_val, limit)) + clean_sql[rownum_match.end(2):]
-            )
-        elif fetch_match:
-            limit_val = int(fetch_match.group(1))
-            final_sql = (
-                clean_sql[:fetch_match.start(1)] + str(min(limit_val, limit)) + clean_sql[fetch_match.end(1):]
-            )
-        else:
-            final_sql = f"SELECT * FROM ({clean_sql}) WHERE ROWNUM <= {limit}"
+        # 不解析/改写用户 SQL 里的具体 ROWNUM/FETCH 文本：始终在最外层再套一层
+        # ROWNUM。这样字符串、注释或子查询中的“ROWNUM <= N”不会被误当成上限。
+        final_sql = apply_dialect_row_limit(
+            rendered_sql,
+            dialect="oracle",
+            limit=limit,
+            max_limit=limit,
+        )
 
         start_time = time.perf_counter()
-        execute_params = params if ":" in final_sql else None
-        rows, description = await self._run_query_internal(final_sql, execute_params)
+        # params 仅用于 Jinja 模板渲染；渲染后的 SQL 已经不含绑定占位符。
+        rows, description = await self._run_query_internal(final_sql)
         columns = [{"name": desc[0], "type": str(desc[1])} for desc in description] if description else []
 
         return {

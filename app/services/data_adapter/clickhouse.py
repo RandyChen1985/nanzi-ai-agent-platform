@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 
 class ClickHouseAdapter(DataSourceAdapter):
     """ClickHouse 适配器：封装基于 asynch 连接池的原生 TCP 物理执行、结构探测及限流控制"""
+    db_type = "clickhouse"
 
     def __init__(self, source_id: int):
         self.source_id = source_id

@@ -37,6 +37,7 @@ def normalize_sqlserver_type(db_type: str) -> bool:
 
 class SQLServerAdapter(DataSourceAdapter):
     """SQL Server 数据库适配器：封装基于 aioodbc 连接池的物理查询、结构探测和安全限制"""
+    db_type = "sqlserver"
 
     def __init__(self, source_id: int):
         self.source_id = source_id

@@ -11,6 +11,7 @@ ROOT = Path(__file__).parents[2]
 VIEW = ROOT / "frontend/src/views/DataSourceManagement.vue"
 ICONS = ROOT / "frontend/src/components/common/dbBrandIcons.ts"
 IMPORT_MODAL = ROOT / "frontend/src/components/metadata/DatabaseImportModal.vue"
+EXPLORER_MODAL = ROOT / "frontend/src/components/metadata/DbTableProfileExplorerModal.vue"
 
 
 def test_dameng_is_first_db_type_option():
@@ -42,6 +43,7 @@ def test_import_modal_exposes_dameng_option():
     source = IMPORT_MODAL.read_text(encoding="utf-8")
     assert "{ id: 'dameng', name: '达梦 DM', icon: ServerIcon, defaultPort: 5236, disabled: false }" in source
     assert source.index("id: 'dameng'") < source.index("id: 'mysql'")
+    assert "if (type === 'dameng' || type === 'dm' || type === 'dm8')" in source
 
 
 def test_add_datasource_modal_scrollbar_is_always_visible():
@@ -55,3 +57,14 @@ def test_add_datasource_modal_scrollbar_is_always_visible():
     assert ".ds-form-scroll::-webkit-scrollbar-thumb:hover" in source
     assert ".ds-form-scroll::-webkit-scrollbar-track" in source
     assert "width: 10px;" in source
+
+
+def test_dameng_table_preview_uses_double_quoted_identifier():
+    for path in (IMPORT_MODAL, EXPLORER_MODAL):
+        source = path.read_text(encoding="utf-8")
+        assert "import { normalizeDbType } from '../common/dbBrandIcons'" in source
+        start = source.index("const quoteTableName")
+        body = source[start : source.index("\n}\n", start)]
+        assert "normalizeDbType(" in body
+        assert "dbType === 'dameng'" in body
+        assert "return `\"${tableName.replace" in body

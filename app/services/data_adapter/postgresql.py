@@ -480,6 +480,7 @@ def normalize_postgresql_sql(sql_text: str) -> str:
 
 class PostgreSQLAdapter(DataSourceAdapter):
     """PostgreSQL read-only adapter backed by psycopg's async connection pool."""
+    db_type = "postgresql"
 
     def __init__(self, source_id: int):
         self.source_id = source_id

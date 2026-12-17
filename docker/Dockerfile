@@ -110,16 +110,9 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 #       所以 libatomic1 必须在上面的 apt 阶段手动装好。
 RUN playwright install --with-deps chromium
 
-# 达梦 DM Python 驱动：容器内有独立 Python 环境，宿主机安装的 dmPython 不会自动带进来，
-# 必须在镜像构建阶段安装。PyPI 的 Linux wheel 自带 libdmdpi/libcrypto，python:3.11-slim
-# 基础镜像自带 libstdc++6，无需额外系统包；这里固定版本并做一次 import 校验。
-ARG DMPYTHON_VERSION=2.6.1
-RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install "dmPython==${DMPYTHON_VERSION}" \
-        -i https://pypi.tuna.tsinghua.edu.cn/simple \
-        --retries 5 \
-        --timeout 120 \
-    && python -c "import dmPython; print('dmPython version:', dmPython.version)"
+# dmPython 由 requirements.txt 的 Linux 平台 marker 统一安装，避免 Docker 与
+# 本地源码环境两份依赖版本漂移；构建期再做一次 import 校验。
+RUN python -c "import dmPython; print('dmPython version:', dmPython.version)"
 
 # 复制项目代码
 COPY . .

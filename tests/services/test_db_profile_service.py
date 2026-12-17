@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -60,9 +61,14 @@ def test_post_process_scores_penalizes_temp_table_names():
     assert ignored == 1
 
 
-def test_profile_table_key_is_case_and_space_insensitive():
-    assert DbProfileService._profile_table_key("CONFIG_INFO") == "config_info"
-    assert DbProfileService._profile_table_key(" config_info ") == "config_info"
+def test_profile_table_key_is_case_and_space_insensitive_on_mysql():
+    assert DbProfileService._profile_table_key("CONFIG_INFO", "mysql") == "config_info"
+    assert DbProfileService._profile_table_key(" config_info ", "mysql") == "config_info"
+
+
+def test_profile_table_key_preserves_case_on_postgresql():
+    assert DbProfileService._profile_table_key("Public.Foo", "postgresql") == "Public.Foo"
+    assert DbProfileService._profile_table_key("Public.foo", "postgresql") == "Public.foo"
 
 
 def test_normalize_tables_info_dedupes_case_insensitive_names():
@@ -72,20 +78,108 @@ def test_normalize_tables_info_dedupes_case_insensitive_names():
         {"name": " V_USERS ", "comment": "", "type": "view"},
         {"name": "", "comment": "", "type": "table"},
     ]
-    normalized = DbProfileService._normalize_tables_info(tables)
+    normalized = DbProfileService._normalize_tables_info(tables, "mysql")
     assert [item["name"] for item in normalized] == ["CONFIG_INFO", "V_USERS"]
 
 
+def test_normalize_tables_info_preserves_case_distinct_names_on_postgresql():
+    tables = [
+        {"name": "public.Foo", "comment": "大写", "type": "table"},
+        {"name": "public.foo", "comment": "小写", "type": "table"},
+    ]
+    normalized = DbProfileService._normalize_tables_info(tables, "postgresql")
+    assert [item["name"] for item in normalized] == ["public.Foo", "public.foo"]
+
+
+def test_postgres_legacy_profile_reused_when_case_variant_is_unique():
+    old_profile = SimpleNamespace(table_name="config_info")
+    existing = {"config_info": old_profile}
+
+    DbProfileService._adopt_postgres_legacy_profiles(
+        existing,
+        [{"name": "CONFIG_INFO", "type": "table"}],
+    )
+
+    assert list(existing) == ["CONFIG_INFO"]
+    assert existing["CONFIG_INFO"] is old_profile
+
+
+def test_postgres_legacy_profile_not_adopted_when_multiple_case_variants_are_unclaimed():
+    old_profile = SimpleNamespace(table_name="config_info")
+    existing = {"config_info": old_profile}
+
+    DbProfileService._adopt_postgres_legacy_profiles(
+        existing,
+        [
+            {"name": "CONFIG_INFO", "type": "table"},
+            {"name": "Config_Info", "type": "table"},
+        ],
+    )
+
+    assert existing == {"config_info": old_profile}
+
+
+def test_postgres_case_variant_does_not_steal_exact_matched_profile():
+    exact_profile = SimpleNamespace(table_name="foo")
+    existing = {"foo": exact_profile}
+
+    DbProfileService._adopt_postgres_legacy_profiles(
+        existing,
+        [{"name": "Foo", "type": "table"}, {"name": "foo", "type": "table"}],
+    )
+
+    assert existing == {"foo": exact_profile}
+
+
 @pytest.mark.asyncio
-async def test_fetch_sample_data_dameng_uses_uppercase_quoted_table():
+async def test_fetch_sample_data_dameng_preserves_quoted_table_case():
     adapter = AsyncMock()
     adapter.execute_sql.return_value = {
         "columns": [{"name": "ID", "type": "NUMBER"}],
         "items": [[1]],
     }
-    await DbProfileService._fetch_sample_data(adapter, "dameng", "config_info")
+    await DbProfileService._fetch_sample_data(adapter, "dameng", "Config_Info")
     executed_sql = adapter.execute_sql.await_args.args[0]
-    assert 'SELECT * FROM "CONFIG_INFO" WHERE ROWNUM <= 3' == executed_sql
+    assert 'SELECT * FROM "Config_Info" WHERE ROWNUM <= 3' == executed_sql
+
+
+@pytest.mark.asyncio
+async def test_fetch_sample_data_dameng_falls_back_to_uppercase():
+    adapter = AsyncMock()
+    adapter.execute_sql.side_effect = [
+        RuntimeError("invalid table or view"),
+        {"columns": [{"name": "ID", "type": "NUMBER"}], "items": [[1]]},
+    ]
+
+    result = await DbProfileService._fetch_sample_data(adapter, "dameng", "config_info")
+
+    assert json.loads(result) == [{"ID": 1}]
+    executed = [call.args[0] for call in adapter.execute_sql.await_args_list]
+    assert executed == [
+        'SELECT * FROM "config_info" WHERE ROWNUM <= 3',
+        'SELECT * FROM "CONFIG_INFO" WHERE ROWNUM <= 3',
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("db_type", "table_name", "expected_sql"),
+    [
+        ("dameng", 'weird"table', 'SELECT * FROM "weird""table" WHERE ROWNUM <= 3'),
+        ("oracle", 'weird"table', 'SELECT * FROM "weird""table" WHERE ROWNUM <= 3'),
+        ("mysql", "weird`table", "SELECT * FROM `weird``table` LIMIT 3"),
+    ],
+)
+async def test_fetch_sample_data_escapes_identifier_quotes(db_type, table_name, expected_sql):
+    adapter = AsyncMock()
+    adapter.execute_sql.return_value = {
+        "columns": [{"name": "ID", "type": "NUMBER"}],
+        "items": [[1]],
+    }
+
+    await DbProfileService._fetch_sample_data(adapter, db_type, table_name)
+
+    assert adapter.execute_sql.await_args.args[0] == expected_sql
 
 
 def test_is_task_stale():

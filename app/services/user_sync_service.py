@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -90,12 +90,27 @@ class UserSyncService:
         safe = (name or "").strip()
         if not safe or not re.match(r"^[A-Za-z0-9_$.]+$", safe):
             raise ValueError(f"非法标识符: {name}")
-        db = (db_type or "mysql").lower()
+        db = str(db_type or "mysql").strip().lower()
         if db in ("sqlserver", "mssql"):
             return f"[{safe.replace(']', ']]')}]"
         if db == "oracle":
             return f'"{safe.upper()}"'
+        if db in ("dameng", "dm", "dm8"):
+            # 达梦默认使用双引号标识符；用列表返回的真实对象名，保留引号对象的大小写。
+            return f'"{safe}"'
         return f"`{safe.replace('`', '``')}`"
+
+    @staticmethod
+    def _quote_alias(alias: str, db_type: str) -> str:
+        """SQL 别名也按标识符大小写规则处理。
+
+        Oracle/DM 未加双引号的别名会把 ``user_name`` 变成 ``USER_NAME``，
+        下游按小写 key 取字段时会静默丢弃整个用户；MySQL 保留原样即可。
+        """
+        db = str(db_type or "mysql").strip().lower()
+        if db in ("oracle", "dameng", "dm", "dm8"):
+            return f'"{alias}"'
+        return alias
 
     @staticmethod
     def _extra_data_alias(json_key: str) -> str:
@@ -125,9 +140,9 @@ class UserSyncService:
             if not json_key or not source_column:
                 continue
             alias = UserSyncService._extra_data_alias(json_key)
-            if alias not in row:
+            found, raw = UserSyncService._lookup_row_value(row, alias)
+            if not found:
                 continue
-            raw = row.get(alias)
             if raw is None:
                 payload[json_key] = ""
             else:
@@ -158,8 +173,9 @@ class UserSyncService:
         }
         for alias, source_col in mapping.items():
             if source_col:
+                alias_sql = UserSyncService._quote_alias(alias, db_type)
                 selects.append(
-                    f"{UserSyncService._quote_ident(source_col, db_type)} AS {alias}"
+                    f"{UserSyncService._quote_ident(source_col, db_type)} AS {alias_sql}"
                 )
 
         for item in extra_data_mappings or []:
@@ -168,14 +184,16 @@ class UserSyncService:
             if not json_key or not source_column:
                 continue
             alias = UserSyncService._extra_data_alias(json_key)
+            alias_sql = UserSyncService._quote_alias(alias, db_type)
             selects.append(
-                f"{UserSyncService._quote_ident(source_column, db_type)} AS {alias}"
+                f"{UserSyncService._quote_ident(source_column, db_type)} AS {alias_sql}"
             )
 
         # 部门列只在启用部门同步时选：没启用就不该对来源表多一个列依赖
         if dept_sync and dept_sync.enabled and dept_sync.source_column:
+            alias_sql = UserSyncService._quote_alias("dept_code", db_type)
             selects.append(
-                f"{UserSyncService._quote_ident(dept_sync.source_column, db_type)} AS dept_code"
+                f"{UserSyncService._quote_ident(dept_sync.source_column, db_type)} AS {alias_sql}"
             )
 
         table_sql = UserSyncService._quote_ident(table_name, db_type)
@@ -280,23 +298,37 @@ class UserSyncService:
         return items
 
     @staticmethod
+    def _lookup_row_value(row: Dict[str, Any], key: str) -> Tuple[bool, Any]:
+        """按别名取值，兼容达梦 CASE_SENSITIVE=0 时返回大写列名的情况。"""
+        if key in row:
+            return True, row[key]
+        folded = key.casefold()
+        for actual_key, value in row.items():
+            if isinstance(actual_key, str) and actual_key.casefold() == folded:
+                return True, value
+        return False, None
+
+    @staticmethod
     def _normalize_external_user(
         row: Dict[str, Any],
         extra_data_mappings: Optional[List[ThirdPartyUserSyncExtraDataMapping]] = None,
     ) -> Optional[Dict[str, Any]]:
-        user_name = row.get("user_name")
+        _, user_name = UserSyncService._lookup_row_value(row, "user_name")
         if user_name is None:
             return None
         username = str(user_name).strip()
         if not username:
             return None
-        raw_dept = row.get("dept_code")
+        _, raw_dept = UserSyncService._lookup_row_value(row, "dept_code")
         dept_code = str(raw_dept).strip() if raw_dept is not None else ""
+        _, real_name = UserSyncService._lookup_row_value(row, "real_name")
+        _, remark = UserSyncService._lookup_row_value(row, "remark")
+        _, email = UserSyncService._lookup_row_value(row, "email")
         return {
             "user_name": username,
-            "real_name": (str(row.get("real_name")).strip() if row.get("real_name") is not None else None),
-            "remark": (str(row.get("remark")).strip() if row.get("remark") is not None else None),
-            "email": (str(row.get("email")).strip() if row.get("email") is not None else None),
+            "real_name": str(real_name).strip() if real_name is not None else None,
+            "remark": str(remark).strip() if remark is not None else None,
+            "email": str(email).strip() if email is not None else None,
             "extra_data": UserSyncService._build_extra_data_json(row, extra_data_mappings or []),
             "dept_code": dept_code or None,
         }

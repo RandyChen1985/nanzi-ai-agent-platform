@@ -35,6 +35,83 @@ def test_build_count_sql_uses_oracle_alias_syntax():
     assert " AS _COUNT_QUERY" not in count_sql.upper()
 
 
+def test_build_count_sql_removes_outer_rownum_limit_for_oracle_and_dameng():
+    sql = "SELECT * FROM (SELECT * FROM t WHERE status = 1) t WHERE ROWNUM <= 1000"
+
+    for dialect in ("oracle", "dameng"):
+        count_sql = sql_service.build_unbounded_count_sql(sql, dialect=dialect)
+
+        assert "ROWNUM" not in count_sql.upper()
+        assert "WHERE status = 1" in count_sql
+        assert "COUNT(*)" in count_sql.upper()
+
+
+def test_build_count_sql_removes_only_rownum_from_top_level_and_condition():
+    sql = "SELECT * FROM t WHERE ROWNUM <= 1000 AND region = 'east'"
+
+    count_sql = sql_service.build_unbounded_count_sql(sql, dialect="oracle")
+
+    assert "ROWNUM" not in count_sql.upper()
+    assert "region = 'east'" in count_sql
+
+
+def test_build_count_sql_keeps_rownum_inside_subquery():
+    sql = "SELECT * FROM (SELECT * FROM t WHERE ROWNUM <= 10) t WHERE region = 'east'"
+
+    count_sql = sql_service.build_unbounded_count_sql(sql, dialect="oracle")
+
+    assert "ROWNUM <= 10" in count_sql.upper()
+    assert "region = 'east'" in count_sql
+
+
+def test_build_count_sql_rejects_ambiguous_or_rownum_condition():
+    sql = "SELECT * FROM t WHERE region = 'east' OR ROWNUM <= 10"
+
+    with pytest.raises(ValueError, match="ROWNUM"):
+        sql_service.build_unbounded_count_sql(sql, dialect="oracle")
+
+
+@pytest.mark.parametrize(
+    "condition",
+    ("ROWNUM = 5", "ROWNUM <= 0", "ROWNUM < 1", "5 = ROWNUM", "0 >= ROWNUM", "1 > ROWNUM"),
+)
+def test_build_count_sql_rejects_always_false_rownum_conditions(condition):
+    # 这些条件在 Oracle 中永远返回 0 行，不能误当行数上限剥掉后算成全表总数。
+    with pytest.raises(ValueError, match="ROWNUM"):
+        sql_service.build_unbounded_count_sql(
+            f"SELECT * FROM t WHERE {condition}",
+            dialect="oracle",
+        )
+
+
+@pytest.mark.parametrize(
+    "condition",
+    ("ROWNUM = 1", "ROWNUM <= 1", "ROWNUM < 2", "1 = ROWNUM", "1 >= ROWNUM", "2 > ROWNUM"),
+)
+def test_build_count_sql_removes_positive_rownum_caps(condition):
+    count_sql = sql_service.build_unbounded_count_sql(
+        f"SELECT * FROM t WHERE {condition}",
+        dialect="oracle",
+    )
+
+    assert "ROWNUM" not in count_sql.upper()
+    assert "COUNT(*)" in count_sql.upper()
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected_fragment"),
+    (
+        ("SELECT * FROM t WHERE t.ROWNUM = 5", "T.ROWNUM = 5"),
+        ('SELECT * FROM t WHERE "ROWNUM" = 5', '"ROWNUM" = 5'),
+    ),
+)
+def test_build_count_sql_keeps_qualified_or_quoted_rownum_business_column(sql, expected_fragment):
+    count_sql = sql_service.build_unbounded_count_sql(sql, dialect="oracle")
+
+    assert "COUNT(*)" in count_sql.upper()
+    assert expected_fragment in count_sql.upper()
+
+
 @pytest.mark.asyncio
 async def test_local_sql_result_contains_exact_total_and_returned_count():
     adapter = MagicMock()

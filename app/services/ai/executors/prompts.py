@@ -137,6 +137,15 @@ class DataQueryPrompts:
                     dialect_note = "ClickHouse（请使用 ClickHouse 语法，例如 toDate(field) 而非 field::DATE）"
                 elif "oracle" in ds_type_lower:
                     dialect_note = "Oracle（请使用 Oracle 语法，例如 TRUNC(field) 而非 field::DATE）"
+                elif (
+                    "dameng" in ds_type_lower
+                    or ds_type_lower in ("dm", "dm8")
+                    or ds_type_lower.startswith(("dm_", "dm8_"))
+                ):
+                    dialect_note = (
+                        "达梦 DM（兼容 Oracle，请使用 Oracle 语法，例如 TRUNC(field)；"
+                        "行数限制用 ROWNUM 或 FETCH FIRST，不要使用 MySQL 的 LIMIT 或 ClickHouse 函数）"
+                    )
                 elif "postgresql" in ds_type_lower or "postgres" in ds_type_lower:
                     dialect_note = (
                         "PostgreSQL（请使用 CAST(field AS DATE/TIMESTAMP)、DATE_TRUNC、EXTRACT；"

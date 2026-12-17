@@ -3,6 +3,7 @@ import { ref, computed, onMounted, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { metadataApi, type DbConnectionConfig } from '../../api/metadata'
 import { useToast } from '../../composables/useToast'
+import { normalizeDbType } from '../common/dbBrandIcons'
 import { CircleStackIcon, ClockIcon, CpuChipIcon, ExclamationTriangleIcon, ServerIcon } from '@heroicons/vue/24/outline'
 
 const props = withDefaults(defineProps<{
@@ -263,9 +264,9 @@ const confidenceClass = (score?: number) => {
 }
 
 const quoteTableName = (tableName: string) => {
-  const dbType = lockedConfig.value?.db_type || config.value.type || 'mysql'
+  const dbType = normalizeDbType(lockedConfig.value?.db_type || config.value.type || 'mysql')
   if (dbType === 'clickhouse') return tableName
-  if (dbType === 'oracle' || dbType === 'sqlserver' || dbType === 'mssql') {
+  if (dbType === 'oracle' || dbType === 'sqlserver' || dbType === 'dameng') {
     return `"${tableName.replace(/"/g, '""')}"`
   }
   return `\`${tableName.replace(/`/g, '``')}\``
@@ -728,6 +729,7 @@ const goDataSourceManagement = () => {
 
 // db_type 标签颜色
 const dbTypeColor = (type: string) => {
+  if (type === 'dameng' || type === 'dm' || type === 'dm8') return 'bg-sky-100 text-sky-700 dark:text-sky-300'
   if (type === 'mysql') return 'bg-primary/10 text-primary-dark'
   if (type === 'clickhouse') return 'bg-cyan-100 text-cyan-700 dark:text-cyan-300'
   if (type === 'oracle') return 'bg-red-100 text-red-700'

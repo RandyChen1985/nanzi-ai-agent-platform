@@ -39,15 +39,19 @@ _SYSTEM_SCHEMA_DENYLIST: dict[str, frozenset[str]] = {
 
 
 def _is_exempt_builtin_table(table_lower: str, dialect: str, schema_lower: Optional[str] = None) -> bool:
-    dialect_lower = str(dialect or "").lower()
-    table_exemptions = _DIALECT_BUILTIN_TABLE_EXEMPTIONS.get(dialect_lower, frozenset())
+    # 带业务 schema 修饰的表（如 biz_schema.dual）不是内置虚拟表，不得跳过权限校验。
+    if schema_lower:
+        return False
+    canonical_dialect = to_sqlglot_dialect(dialect)
+    table_exemptions = _DIALECT_BUILTIN_TABLE_EXEMPTIONS.get(canonical_dialect, frozenset())
     return table_lower in table_exemptions
 
 
 def _is_system_schema(schema_lower: str, dialect: str) -> bool:
     if not schema_lower:
         return False
-    return schema_lower in _SYSTEM_SCHEMA_DENYLIST.get(str(dialect or "").lower(), frozenset())
+    canonical_dialect = to_sqlglot_dialect(dialect)
+    return schema_lower in _SYSTEM_SCHEMA_DENYLIST.get(canonical_dialect, frozenset())
 
 
 def _effective_dry_run(dry_run: Optional[bool]) -> bool:
@@ -139,18 +143,107 @@ def _user_dims_for_rewrite(agent_context: Optional[AgentContext], user_dimension
     return dict(user_dimensions or {})
 
 
+def _is_rownum_column(column: Optional[exp.Expression]) -> bool:
+    """仅认未限定的 ROWNUM 伪列，不把真实的 ``t.ROWNUM``/``"ROWNUM"`` 列当限制。"""
+    if not isinstance(column, exp.Column) or column.name.upper() != "ROWNUM":
+        return False
+    if column.table:
+        return False
+    return not getattr(column.this, "quoted", False)
+
+
+def _rownum_literal_number(node: exp.Expression) -> Optional[float]:
+    if not isinstance(node, exp.Literal) or node.is_string:
+        return None
+    try:
+        return float(node.this)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_rownum_limit_condition(condition: exp.Expression) -> bool:
+    """仅识别 Oracle 风格的 ROWNUM 上限条件，不触碰子查询内的 ROWNUM。"""
+    while isinstance(condition, exp.Paren):
+        condition = condition.this
+    if not isinstance(condition, (exp.LTE, exp.LT, exp.EQ, exp.GTE, exp.GT)):
+        return False
+
+    left = condition.this
+    right = condition.expression
+    if _is_rownum_column(left):
+        # ROWNUM = 5 / <= 0 / < 1 在 Oracle 中是恒假条件，不能按行数上限剥掉。
+        value = _rownum_literal_number(right)
+        if value is None:
+            return False
+        if isinstance(condition, exp.EQ):
+            return value == 1
+        if isinstance(condition, exp.LTE):
+            return value >= 1
+        if isinstance(condition, exp.LT):
+            return value > 1
+        return False
+    # 兼容 `1000 >= ROWNUM`、`1001 > ROWNUM` 与 `1 = ROWNUM` 的反向写法。
+    if _is_rownum_column(right):
+        value = _rownum_literal_number(left)
+        if value is None:
+            return False
+        if isinstance(condition, exp.EQ):
+            return value == 1
+        if isinstance(condition, exp.GTE):
+            return value >= 1
+        if isinstance(condition, exp.GT):
+            return value > 1
+        return False
+    return False
+
+
+def _strip_top_level_rownum_limit(condition: Optional[exp.Expression]) -> Optional[exp.Expression]:
+    """移除顶层 AND 链中的 ROWNUM 上限条件；有歧义时保留由调用方拒绝。"""
+    if condition is None:
+        return None
+    if isinstance(condition, exp.Paren):
+        inner = _strip_top_level_rownum_limit(condition.this)
+        if inner is None:
+            return None
+        return condition if inner is condition.this else exp.Paren(this=inner)
+    if isinstance(condition, exp.And):
+        left = _strip_top_level_rownum_limit(condition.this)
+        right = _strip_top_level_rownum_limit(condition.expression)
+        if left is None:
+            return right
+        if right is None:
+            return left
+        return condition if left is condition.this and right is condition.expression else exp.And(
+            this=left, expression=right
+        )
+    return None if _is_rownum_limit_condition(condition) else condition
+
+
 def build_unbounded_count_sql(sql: str, dialect: str) -> str:
     """为已完成权限改写的查询构造不带行数限制的精确 COUNT SQL。"""
     base_sql = str(sql or "").strip().rstrip(";").strip()
     if not base_sql:
         raise ValueError("SQL 为空")
 
-    expression = sqlglot.parse_one(base_sql, read=to_sqlglot_dialect(dialect))
+    read_dialect = to_sqlglot_dialect(dialect)
+    expression = sqlglot.parse_one(base_sql, read=read_dialect)
+    # Oracle/达梦适配器用外层 `WHERE ROWNUM <= N` 限流，SQLGlot 不会把它归入 limit。
+    # 只剥离最外层 AND 链里的 ROWNUM 上限，保证 include_total 不被截断数量误导。
+    if read_dialect == "oracle":
+        where = expression.args.get("where")
+        if where is not None:
+            remaining = _strip_top_level_rownum_limit(where.this)
+            if remaining is not None and any(
+                _is_rownum_column(node)
+                for node in remaining.walk()
+            ):
+                raise ValueError("无法安全移除顶层 ROWNUM 限制条件，精确总数不可用")
+            expression.set("where", exp.Where(this=remaining) if remaining is not None else None)
     expression.set("limit", None)
     expression.set("offset", None)
     expression.set("order", None)
     count_query = exp.select(exp.Count(this=exp.Star())).from_(expression.subquery("_count_query"))
-    return count_query.sql(dialect=to_sqlglot_dialect(dialect))
+    return count_query.sql(dialect=read_dialect)
 
 
 def _physical_fragment_from_table(table: exp.Table) -> str:
@@ -272,7 +365,16 @@ def _is_table_free_read(sql: str, dialect: str) -> bool:
         return False
     if not isinstance(expression, exp.Select):
         return False
-    if expression.find(exp.Table) is not None:
+    for table in expression.find_all(exp.Table):
+        table_name = _physical_fragment_from_table(table)
+        if not table_name:
+            return False
+        if _is_exempt_builtin_table(
+            table_name.lower(),
+            dialect,
+            schema_lower=_schema_fragment_from_table(table).lower(),
+        ):
+            continue
         return False
     return True
 

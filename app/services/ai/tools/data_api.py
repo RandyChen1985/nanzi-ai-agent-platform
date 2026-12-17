@@ -332,11 +332,18 @@ async def call_external_sql_api(
             strip_trailing_comment_and_terminator,
         )
         from app.services.data_adapter.oracle import OracleAdapter
+        from app.services.data_adapter.dameng import DamengAdapter
         from app.services.data_adapter.sqlserver import SQLServerAdapter
 
         row_limit = MAX_EXPORT_SQL_ROWS if for_export else MAX_LOCAL_SQL_ROWS
+        adapter_db_type = getattr(adapter, "db_type", None)
+        local_dialect = dialect_from_data_source(
+            adapter_db_type
+            if isinstance(adapter_db_type, str) and adapter_db_type.strip()
+            else data_source
+        )
 
-        if isinstance(adapter, OracleAdapter):
+        if isinstance(adapter, (OracleAdapter, DamengAdapter)):
             # 统一交给 apply_dialect_row_limit：它一律在外层套 ROWNUM，内层子查询里
             # 的 ROWNUM/FETCH 不会再被当成外层上限，从而整条跳过封顶（那会退化成
             # 全表拉取）；末尾 `--` 注释也会先剥掉，避免包装的 `)` 被注释吞掉。
@@ -359,11 +366,10 @@ async def call_external_sql_api(
             # 子查询里的 LIMIT 不再顶掉外层上限），并且会先剥掉末尾行注释、
             # 换行后再拼 LIMIT，避免被注释吞掉。
             clean_sql = strip_trailing_comment_and_terminator(sql)
-            dialect_name = dialect_from_data_source(data_source)
             try:
                 parsed_sql = sqlglot.parse_one(
                     clean_sql,
-                    read=to_sqlglot_dialect(dialect_name),
+                    read=to_sqlglot_dialect(local_dialect),
                 )
             except Exception:
                 parsed_sql = None
@@ -372,7 +378,7 @@ async def call_external_sql_api(
             ):
                 sql_limited = apply_dialect_row_limit(
                     clean_sql,
-                    dialect=dialect_name,
+                    dialect=local_dialect,
                     limit=row_limit,
                     max_limit=row_limit,
                 )
@@ -393,7 +399,7 @@ async def call_external_sql_api(
 
                 count_sql = build_unbounded_count_sql(
                     sql,
-                    dialect_from_data_source(data_source),
+                    local_dialect,
                 )
             except Exception as error:
                 count_status = "unknown"
