@@ -36,7 +36,17 @@ NanZi 开源智能体平台是企业级的多智能体编排与数据智能洞�
 *   **平台主库（二选一）**：
     *   **MySQL**（建议 v8.0+）：必须支持 `utf8mb4` 字符集，用以存放平台系统级配置、角色权限、审计日志及智能体元数据。
     *   **PostgreSQL**（建议 v14+）：作为 MySQL 的替代主库；初始化脚本使用 PostgreSQL 原生方言和幂等迁移。
-*   **Redis**：**必须使用支持向量检索的 Redis Stack 版本**（例如 `redis/redis-stack-server:latest`），用以支持平台内部高并发缓存、长期记忆（LTM）向量检索、向量搜索诊断以及任务执行期锁与状态缓存（APScheduler 配合 Redis）。
+*   **Redis（必须支持 RediSearch 向量检索）**：用以支持平台内部高并发缓存、会话与限流、任务执行期锁与状态缓存（APScheduler 配合 Redis），以及长期记忆（LTM）向量检索、向量搜索诊断。
+    *   **推荐 Redis 8.0+**：Redis 8 已将原 Redis Stack 的向量检索能力（Redis Query Engine / RediSearch）内置到开源版中，可直接使用官方镜像，无需再单独拉取 `redis-stack`：
+        ```bash
+        docker pull docker.io/library/redis:8.0
+
+        docker run -d --name nanzi-redis -p 6379:6379 \
+          -v nanzi-redis-data:/data \
+          redis:8.0 redis-server --appendonly yes
+        ```
+    *   **或使用 Redis Stack 镜像（兼容旧环境）**：例如 `redis/redis-stack-server:latest`（Redis 8 已弃用 Redis Stack，新部署推荐直接用上面的 `redis:8.0`；`docker/docker-compose.yml` 的内置 redis 服务已切换为 `docker.io/library/redis:8.0` 并开启 `appendonly` 持久化）。生产环境建议固定具体版本号，而不是使用 `latest`。
+    *   **配置要求**：无论采用 Redis 8 还是 Redis Stack，都应将 `REDIS_DB` 设为 `0`（RediSearch 向量索引只支持 db 0）；修改 `.env` 重启后端后，可在「记忆管理中心」的「Redis 向量环境检测」中确认（检测 `search` 模块并在 db 0 上实际执行一次 `FT.CREATE` HNSW 向量索引探针）。生产环境还建议挂载 volume 并开启持久化（`appendonly yes`），避免容器重建导致会话与向量索引丢失。
 *   **RAGFlow 生态（若使用知识库和 ChatBI，则为必选）**：如需接入非结构化 SOP 知识库或使用 ChatBI 数据洞察功能，必须保证 RAGFlow 服务就绪并提供相应的 API URL 与 API Key。更多信息请参考 [RAGFlow 官网](https://ragflow.io/)。
 
 ---
@@ -502,7 +512,7 @@ cp env.example .env
        ➜ PyPI 镜像: https://pypi.tuna.tsinghua.edu.cn/simple
        ➜ DATABASE_TYPE: mysql (effective: mysql)
        ➜ 数据库地址: localhost:3306/nanzi_ai_agent_platform
-       ➜ Redis 地址: localhost:6379/2
+       ➜ Redis 地址: localhost:6379/0
 
 🧰 [1/4] 正在准备 uv、Python 3.11 和后端依赖...
 ✅ 后端依赖未变化，跳过安装
@@ -624,4 +634,3 @@ INFO:     Uvicorn running on http://0.0.0.0:8001 (Press CTRL+C to quit)
 *   **结论**：平台默认使用本地 POSIX 文件系统（`./data` 或容器内 `/app/data`，K8s 下默认 RWO PVC）。若要接入金山云 KS3 等对象存储，**推荐在运维层通过 JuiceFS + KS3 挂载为完整 POSIX 共享卷，业务代码 0 改动即可上线**，同时支持 K8s 沙箱通过共享 RWX PVC 自动复用。
 *   **避坑提醒**：**切勿直接用裸 `s3fs-fuse` 或 `mountpoint-s3` 挂载 KS3 作为 `/app/data`**。平台工作区的团队历史版本快照（`.versions`）、防覆盖上传、回收站目录重命名与沙箱运行强依赖硬链接（`os.link`）、`O_EXCL`、原子目录 `rename` 及稳定 `inode`，伪 POSIX 挂载会导致功能异常。
 *   **完整运维操作手册**（含 K8s JuiceFS CSI、Docker 宿主机挂载、存量数据迁移及验收脚本）：[`docs/md/workspace_ks3_juicefs_ops_guide.md`](docs/md/workspace_ks3_juicefs_ops_guide.md)。
-

@@ -338,7 +338,7 @@ const runVectorTest = async (force = false) => {
             ok: false,
             message: detail || 'Redis 向量环境检测失败',
             hints: [
-              '请使用 Redis Stack，并将 REDIS_DB 设为 0。',
+              '请使用 Redis 8+ 或 Redis Stack，并将 REDIS_DB 设为 0。',
               '修改 .env 后重启后端，再点击重新检测。',
             ],
             checks: [],
@@ -1721,7 +1721,7 @@ onMounted(async () => {
                    </div>
                    <div class="bg-white p-5 rounded-xl border border-gray-200 shadow-sm space-y-2">
                       <h4 class="font-bold text-gray-900 text-sm flex items-center gap-1.5">
-                         <span class="w-2 h-2 rounded-full bg-primary"></span> 2. Redis Stack 密集向量索引
+                         <span class="w-2 h-2 rounded-full bg-primary"></span> 2. Redis 8+ / Redis Stack 密集向量索引
                       </h4>
                       <p class="text-gray-500 leading-relaxed">
                          摘要内容通过系统全局 Embedding 模型转化为密集向量，写入 Redis 向量索引库（<code>nanzi:idx:memory:session_summary</code>），支持极速 KNN 余弦相似度检索。
@@ -1800,7 +1800,7 @@ onMounted(async () => {
                          <p class="text-gray-600 leading-relaxed">记忆数据严格绑定 <code>user_id</code> 进行物理隔离，普通用户只能检索自己名下的历史记忆，严禁发生跨用户记忆泄露。</p>
                       </div>
                       <div class="p-3.5 bg-gray-50 rounded-xl border border-gray-200 space-y-1">
-                         <span class="font-bold text-gray-900">3. Redis Stack / RediSearch 引擎监控</span>
+                         <span class="font-bold text-gray-900">3. Redis 8+ / Redis Stack / RediSearch 引擎监控</span>
                          <p class="text-gray-600 leading-relaxed">在「服务配置」Tab 顶部实时查看 Redis 向量引擎连通状态与内存占用，支持一键「重建全部索引」修复损坏索引。</p>
                       </div>
                    </div>

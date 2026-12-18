@@ -166,6 +166,41 @@ def fake_redis(monkeypatch) -> FakeRedis:
     return client
 
 
+@pytest.mark.asyncio
+async def test_collect_redis_info_labels_redis_8_builtin_engine(monkeypatch):
+    """Redis 8+ 内置向量检索，不能仍标成 Redis Stack（8.0 已弃用 Redis Stack）。"""
+
+    class _Redis8:
+        async def info(self, section=None):
+            return {"redis_version": "8.0.2"}
+
+        async def execute_command(self, *args):
+            return [["name", "search", "ver", 80000]]
+
+    monkeypatch.setattr(registry, "_redis_info_cache", {"ts": 0.0, "value": {}})
+    info = await registry._collect_redis_info(_Redis8())
+    assert info == {
+        "redis_version": "8.0.2",
+        "redis_flavor": "Redis（内置向量）",
+    }
+
+
+@pytest.mark.asyncio
+async def test_collect_redis_info_keeps_stack_label_for_7x(monkeypatch):
+    """Redis 7.x 带 search 模块仍按 Redis Stack 展示。"""
+
+    class _RedisStack:
+        async def info(self, section=None):
+            return {"redis_version": "7.4.1"}
+
+        async def execute_command(self, *args):
+            return [["name", "search", "ver", 21020]]
+
+    monkeypatch.setattr(registry, "_redis_info_cache", {"ts": 0.0, "value": {}})
+    info = await registry._collect_redis_info(_RedisStack())
+    assert info["redis_flavor"] == "Redis Stack"
+
+
 def _snapshot(host: str, *, primary: bool = False, age_seconds: int = 3, **overrides: Any) -> Dict[str, str]:
     now = time.time()
     data: Dict[str, Any] = {

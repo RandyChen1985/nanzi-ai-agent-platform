@@ -219,7 +219,13 @@ async def _collect_redis_info(client) -> Dict[str, str]:
         modules = await client.execute_command("MODULE", "LIST")
         names = " ".join(str(item) for row in modules for item in (row if isinstance(row, (list, tuple)) else [row]))
         if "search" in names.lower():
-            flavor = "Redis Stack"
+            # Redis 8+ 把 RediSearch 内置进官方发行版（Redis Stack 已被 8.0 取代）；
+            # 只有 7.x 带 search 模块才应标为 Redis Stack。
+            try:
+                major = int(version.split(".", 1)[0])
+            except (TypeError, ValueError):
+                major = 0
+            flavor = "Redis（内置向量）" if major >= 8 else "Redis Stack"
     except Exception:  # noqa: BLE001 - 非 Stack 或权限不足时忽略
         pass
 
