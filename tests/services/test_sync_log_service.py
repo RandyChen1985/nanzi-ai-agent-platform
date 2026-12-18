@@ -51,10 +51,29 @@ async def test_record_and_list_roundtrip():
     assert row["mode"] == "create"
     # 列表不带明细（明细单独取，避免列表响应被撑爆）
     assert "detail" not in row
+    # 但列表要告诉前端「这行有明细可展开」（warnings/truncated 也算）
+    assert row["has_detail"] is True
 
     detail = await SyncLogService.get_detail(row["id"])
     assert detail is not None
     assert detail["detail"]["failures"][0]["reason"] == "email_taken"
+    await _cleanup()
+
+
+@pytest.mark.asyncio
+async def test_list_reports_has_detail_false_without_detail():
+    await _cleanup()
+    await SyncLogService.record(
+        source=SYNC_SOURCE_LDAP,
+        trigger="manual",
+        mode="both",
+        created=0,
+        operator=f"{PREFIX}nodetail",
+        detail=None,
+    )
+    data = await SyncLogService.list_logs(source=SYNC_SOURCE_LDAP, limit=50)
+    mine = [x for x in data["items"] if x["operator"] == f"{PREFIX}nodetail"]
+    assert mine and mine[0]["has_detail"] is False
     await _cleanup()
 
 

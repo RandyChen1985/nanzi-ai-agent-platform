@@ -114,6 +114,12 @@
               <strong class="text-gray-800">{{ previewResult.unsynced }}</strong> 人未在平台开通。
               下面只显示前 {{ previewList.length }} 条。
             </p>
+            <div
+              v-if="previewResult.truncated"
+              class="rounded-lg border-l-[3px] border-rose-400 bg-rose-50 px-3 py-2 text-[11.5px] leading-relaxed text-rose-700"
+            >
+              ⚠ 目录返回达 {{ previewResult.directory_limit || 5000 }} 条上限，接口只取到前 {{ previewResult.directory_limit || 5000 }} 人（本表只展示前 {{ previewList.length }} 条），上方「共 X 人」不是目录完整人数 —— 请缩小用户过滤器或根 DN 后再试。
+            </div>
             <!-- 检索到但映射不出登录名：不解释的话，这个页面显示「0 人」，
                  而参数页的「试算可登录人数」是 16 —— 两个数对不上，看不出是映射配错了 -->
             <div

@@ -1630,6 +1630,7 @@ class AuthService:
                 "account_disabled_in_dir": ("error_disabled_in_dir", "该账号已在企业目录中停用，请联系 IT"),
                 "protected_account": ("protected_account", "该账号不支持目录登录，请使用本地账号登录"),
                 "dir_unreachable": ("service_unavailable", "登录服务暂时不可用，请稍后重试或联系管理员"),
+                "dir_truncated": ("service_unavailable", "登录服务暂时不可用，请稍后重试或联系管理员"),
                 "bad_config": ("service_unavailable", "登录服务配置有误，请联系管理员"),
                 "filter_ambiguous": ("service_unavailable", "登录服务暂时不可用，请联系管理员"),
             }

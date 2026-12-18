@@ -835,7 +835,8 @@ async def ldap_count_users(
         data = await LdapService.count_by_filter(cfg, request.filter)
     except LdapError as exc:
         # 目录不可达 → 503（与其它 LDAP 接口同口径）；filter 语法问题 → 400（让人改）
-        code = 503 if exc.reason == "dir_unreachable" else 400
+        # 目录服务端截断同属服务不可用，不能归成「filter 写错」
+        code = 503 if exc.reason in ("dir_unreachable", "dir_truncated") else 400
         raise HTTPException(status_code=code, detail=f"{exc.reason}: {exc.detail or exc}") from exc
     return {"status": "success", "data": data}
 

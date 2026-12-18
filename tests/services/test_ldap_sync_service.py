@@ -49,14 +49,14 @@ def _u(name, real=None, mail=None, dept=None):
 
 @pytest.fixture
 def patch_env(monkeypatch):
-    def _apply(users, cfg=None):
+    def _apply(users, cfg=None, *, truncated=False):
         resolved_cfg = cfg or _cfg()
 
         async def fake_load():
             return resolved_cfg
 
         async def fake_list(_cfg, limit=5000):
-            return users
+            return users, truncated
 
         monkeypatch.setattr("app.services.ldap_config.load_ldap_config", fake_load)
         monkeypatch.setattr(
@@ -336,3 +336,94 @@ async def test_refresh_updates_sync_written_remark(patch_env):
     assert user.remark.startswith("LDAP Sync:")
     assert user.remark != "LDAP Sync: 旧部门"
     await _cleanup()
+
+
+@pytest.mark.asyncio
+async def test_named_sync_reports_truncated_when_directory_hits_limit(patch_env):
+    """按名单同步时目录拉取达上限也必须标 truncated。
+
+    之前只有「两侧全量」分支检查 5000 上限；手动勾选名单走的是另一条分支，
+    目录超过上限时名单里排在 5000 之后的人会被静默漏掉。
+    """
+    await _cleanup()
+    patch_env([_u(f"{PREFIX}bulk0")], truncated=True)
+
+    result = await LdapSyncService.sync(
+        create_names=[f"{PREFIX}not_in_first_page"], refresh_names=[]
+    )
+
+    assert result["truncated"] is True
+    await _cleanup()
+
+
+@pytest.mark.asyncio
+async def test_named_sync_not_truncated_when_directory_complete(patch_env):
+    """目录未被截断时不能误报：truncated 取决于目录返回是否还有下一页。"""
+    await _cleanup()
+    patch_env([_u(f"{PREFIX}bulk0")], truncated=False)
+
+    result = await LdapSyncService.sync(
+        create_names=[f"{PREFIX}not_in_first_page"], refresh_names=[]
+    )
+
+    assert result["truncated"] is False
+    await _cleanup()
+
+
+@pytest.mark.asyncio
+async def test_retag_reports_truncated_when_directory_hits_limit(patch_env):
+    """存量归位同样依赖目录列表，超上限要显式报 truncated。"""
+    await _cleanup()
+    patch_env([_u(f"{PREFIX}bulk0")], truncated=True)
+
+    result = await LdapSyncService.retag_legacy(dry_run=True)
+
+    assert result["truncated"] is True
+    await _cleanup()
+
+
+@pytest.mark.asyncio
+async def test_retag_not_truncated_when_directory_complete(patch_env):
+    await _cleanup()
+    patch_env([_u(f"{PREFIX}bulk0")], truncated=False)
+
+    result = await LdapSyncService.retag_legacy(dry_run=True)
+
+    assert result["truncated"] is False
+    await _cleanup()
+
+
+def test_sync_detail_keeps_truncated_flag():
+    """截断标记要落进同步日志明细，否则定时同步没有任何可观测出口。"""
+    from app.services.ldap_sync_service import _sync_detail_of
+
+    detail = _sync_detail_of(
+        {"truncated": True, "failed": [], "skipped": [], "warnings": []}
+    )
+    assert detail is not None
+    assert detail["truncated"] is True
+
+    assert _sync_detail_of(
+        {"truncated": False, "failed": [], "skipped": [], "warnings": []}
+    ) is None
+
+
+@pytest.mark.asyncio
+async def test_truncated_sync_records_detail_in_sync_log(patch_env, monkeypatch):
+    """同步截断时 SyncLogService.record 的 detail 必须带 truncated=True。"""
+    captured: dict = {}
+
+    async def fake_record(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(
+        "app.services.ldap_sync_service.SyncLogService.record", fake_record
+    )
+    patch_env([_u(f"{PREFIX}bulk0")], truncated=True)
+
+    await LdapSyncService.sync(
+        create_names=[f"{PREFIX}not_in_first_page"], refresh_names=[]
+    )
+
+    assert captured.get("detail") is not None
+    assert captured["detail"]["truncated"] is True

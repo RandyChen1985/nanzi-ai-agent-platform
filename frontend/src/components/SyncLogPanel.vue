@@ -170,6 +170,8 @@ interface SyncLogRow {
   duration_ms: number
   operator: string
   error_summary: string
+  /** 后端按 detail_json 是否存在给出：warnings/truncated 也要能展开 */
+  has_detail?: boolean
   created_at: string | null
 }
 
@@ -201,9 +203,9 @@ const formatMs = (ms: number) => {
 /** 整体失败时 error_summary 可能很长，列表里只留冒号前那一段 */
 const shortError = (text: string) => (text || '').split(/[：:]/)[0] || text
 
-/** 有失败明细或整体失败才可展开 */
+/** 有失败明细、整体失败，或 detail 里有 warnings / 截断标记才可展开 */
 const hasDetail = (row: SyncLogRow) =>
-  !!row.error_summary || row.failed > 0 || row.skipped > 0
+  !!row.error_summary || row.failed > 0 || row.skipped > 0 || !!row.has_detail
 
 function toggle(row: SyncLogRow) {
   detailOpen[row.id] = !detailOpen[row.id]

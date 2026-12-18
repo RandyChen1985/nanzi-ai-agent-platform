@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from sqlalchemy import func, select
 
@@ -29,7 +29,13 @@ from app.models.user import (
 from app.services.auth_service import AuthService
 from app.services.ldap_config import LdapConfig, load_ldap_config
 from app.models.sync_log import SYNC_SOURCE_LDAP
-from app.services.ldap_service import LdapError, LdapService, LdapUser, map_user_fields
+from app.services.ldap_service import (
+    LIST_USERS_LIMIT,
+    LdapError,
+    LdapService,
+    LdapUser,
+    map_user_fields,
+)
 from app.services.sync_log_service import SyncLogService
 
 logger = logging.getLogger(__name__)
@@ -70,12 +76,15 @@ def _sync_detail_of(result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         for w in (result.get("warnings") or [])
         if isinstance(w, dict)
     ]
-    if not (failures or skipped_reasons or warnings):
+    truncated = bool(result.get("truncated"))
+    if not (failures or skipped_reasons or warnings or truncated):
         return None
     return {
         "failures": failures[:200],
         "skipped_by_reason": skipped_reasons,
         "warnings": warnings,
+        # 目录超上限时不能只留在日志里：定时同步没有前端，靠这条明细可查
+        "truncated": truncated,
     }
 
 
@@ -85,18 +94,23 @@ class LdapSyncService:
     @staticmethod
     async def _load_directory(
         cfg: LdapConfig, names: Optional[Iterable[str]] = None
-    ) -> List[LdapUser]:
-        """拉目录用户。给了 names 就只保留这些登录名（大小写不敏感）。"""
-        users = await LdapService.list_users(cfg)
+    ) -> Tuple[List[LdapUser], bool]:
+        """拉目录用户。给了 names 就只保留这些登录名（大小写不敏感）。
+
+        返回 (用户列表, 是否触达单次拉取上限)。截断标志必须原样带出去 ——
+        按名单过滤后的数量看不出目录本身被截断，名单里排在 5000 之外的人
+        会被静默漏掉。
+        """
+        users, truncated = await LdapService.list_users(cfg)
         if not names:
-            return users
+            return users, truncated
         wanted = {str(n).strip().lower() for n in names if str(n).strip()}
         out: List[LdapUser] = []
         for user in users:
             mapped = map_user_fields(cfg, user)
             if mapped["user_name"] in wanted:
                 out.append(user)
-        return out
+        return out, truncated
 
     # -------------------------------------------------------------- 同步
 
@@ -126,6 +140,7 @@ class LdapSyncService:
             # 目录返回达 5000 上限时置 True：超出部分既不同步也不报错，
             # 不标出来会变成「同步成功但少了一批人」的静默事故。
             "truncated": False,
+            "directory_limit": LIST_USERS_LIMIT,
             # 配置层面的提醒（不是单条失败）：例如「目录有 N 条，但字段映射的
             # user_name 一个都没取到」—— 这种会静默空转，必须显式说出来。
             "warnings": [],
@@ -142,29 +157,38 @@ class LdapSyncService:
         allow_refresh = refresh_names is None or bool(refresh_names)
 
         targets: List[LdapUser] = []
+        truncated = False
 
         if allow_create and allow_refresh and not create_names and not refresh_names:
             # 两侧都要全量（定时任务 scope=both 的常态）：拉一次就够。
             # 分别拉会把整个目录扫两遍，5000 人的域上就是双倍目录往返。
-            targets = await LdapSyncService._load_directory(cfg, None)
-            if len(targets) >= 5000:
-                # 截断时明确告知，不要让人看到「同步成功 0 变更」还不知道为什么
-                logger.warning("LDAP 目录返回达上限 5000，超出部分不会被同步: %s", cfg.base_dn)
-                result["truncated"] = True
+            targets, truncated = await LdapSyncService._load_directory(cfg, None)
         else:
             if allow_create:
-                targets += await LdapSyncService._load_directory(
+                create_users, create_truncated = await LdapSyncService._load_directory(
                     cfg, create_names if create_names else None
                 )
+                targets += create_users
+                truncated = truncated or create_truncated
 
             if allow_refresh:
-                refresh_pool = await LdapSyncService._load_directory(
+                refresh_pool, refresh_truncated = await LdapSyncService._load_directory(
                     cfg, refresh_names if refresh_names else None
                 )
+                truncated = truncated or refresh_truncated
                 seen = {map_user_fields(cfg, u)["user_name"] for u in targets}
                 for user in refresh_pool:
                     if map_user_fields(cfg, user)["user_name"] not in seen:
                         targets.append(user)
+
+        if truncated:
+            # 截断时明确告知，不要让人看到「同步成功 0 变更」还不知道为什么
+            logger.warning(
+                "LDAP 目录返回达上限 %s，超出部分不会被同步: %s",
+                LIST_USERS_LIMIT,
+                cfg.base_dn,
+            )
+            result["truncated"] = True
 
         # 业务角色的授权对象：只收集真正建号/刷新成功、且不是保护账号的名字。
         # 之前直接拿「全部 targets」授权，只要目录里有人叫 admin、
@@ -177,7 +201,7 @@ class LdapSyncService:
         # 不解释的话，管理员只看到「同步成功、0 变更」。
         if not targets and (allow_create or allow_refresh):
             try:
-                everything = await LdapSyncService._load_directory(cfg, None)
+                everything, _ = await LdapSyncService._load_directory(cfg, None)
             except LdapError:
                 everything = []
             if everything:
@@ -404,7 +428,7 @@ class LdapSyncService:
         请禁用该本地账号。`password_hash` 保留不删，改错了能改回来。
         """
         cfg = await load_ldap_config()
-        users = await LdapService.list_users(cfg)
+        users, truncated = await LdapService.list_users(cfg)
 
         dir_names = set()
         for user in users:
@@ -443,8 +467,8 @@ class LdapSyncService:
                 await session.commit()
 
         logger.info(
-            "LDAP 存量归位: would_tag=%s protected=%s not_in_directory=%s dry_run=%s",
-            len(would_tag), len(skipped), not_in_dir, dry_run,
+            "LDAP 存量归位: would_tag=%s protected=%s not_in_directory=%s truncated=%s dry_run=%s",
+            len(would_tag), len(skipped), not_in_dir, truncated, dry_run,
         )
         return {
             "would_tag": would_tag,
@@ -452,6 +476,8 @@ class LdapSyncService:
             # 不在目录里的人只计数，不逐条返回 —— 214 人时逐条会让响应膨胀上千条，
             # 前端展示的也只是「跳过 N 人」。
             "not_in_directory": not_in_dir,
+            "truncated": truncated,
+            "directory_limit": LIST_USERS_LIMIT,
             "dry_run": dry_run,
             "tagged": 0 if dry_run else len(would_tag),
         }

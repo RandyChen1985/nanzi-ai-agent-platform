@@ -1666,9 +1666,10 @@ async def _system_ldap_user_sync_job():
             operator="system",
         )
         logger.info(
-            "✅ LDAP user sync finished. created=%s updated=%s skipped=%s failed=%s",
+            "✅ LDAP user sync finished. created=%s updated=%s skipped=%s failed=%s truncated=%s",
             result["created"], result["updated"],
             len(result["skipped"]), len(result["failed"]),
+            result.get("truncated", False),
         )
 
         # 存量归位**只干跑不落库**。
@@ -1680,6 +1681,11 @@ async def _system_ldap_user_sync_job():
         # 因此这里只统计并提示，真正归位保留给同步抽屉里的「确认标记」。
         if cfg.sync_scope in ("both", "create_only"):
             retag = await LdapSyncService.retag_legacy(dry_run=True)
+            if retag.get("truncated"):
+                logger.warning(
+                    "LDAP 存量归位干跑：目录返回达上限 %s，超出部分未纳入统计",
+                    retag.get("directory_limit") or 5000,
+                )
             pending = len(retag.get("would_tag") or [])
             if pending:
                 logger.info(
