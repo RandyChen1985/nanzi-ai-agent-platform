@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, getCurrentInstance, ref, watch } from 'vue';
+import { computed, getCurrentInstance, onBeforeUnmount, ref, watch } from 'vue';
 import { linkifyGeneratedFileUrls, resolveGeneratedFileHref } from '@/utils/generatedFileUrl';
 import { buildArtifactDownloadUrl, resolveGeneratedPreviewPlan } from '@/utils/generatedFilePreviewPlan';
 import { resolveDocumentViewerMime } from '@/utils/documentPreviewFormats';
 import { appendBrowserOpenActions, appendBrowserOpenActionsToCode, isBrowserOpenableUrl } from '@/utils/messageBrowserLinks';
-import { injectOpenLinksForPaths } from '@/utils/messageFilePathLinks';
+import { extractCandidateFilePathsFromHtml, injectOpenLinksForPaths } from '@/utils/messageFilePathLinks';
+import { checkWorkspacePathsExist, getCachedWorkspacePathExists, isWorkspacePathCheckFailed } from '@/utils/workspacePathExists';
 import { renderMarkdown } from '@/utils/markdown';
 import { enhanceMarkdownTablesForMobile } from '@/utils/markdownTableResponsive';
 import { splitStableMarkdownBlocks } from '@/utils/markdownStreaming';
@@ -80,6 +81,8 @@ const props = withDefaults(defineProps<{
    * 公开分享页不得开启：未登录访客没有工作区访问权限，不该展示指向服务器路径的打开入口。
    */
   enablePathOpen?: boolean;
+  /** 当前消息是否仍在流式输出中：从 true 切回 false 时复查尚未点亮的候选路径（覆盖工具滞后落盘） */
+  isStreaming?: boolean;
   /** 当前消息若有已验证的 ChatBI 结果，quick 链接会携带仅供路由使用的隐藏上下文 */
   quickContext?: {
     source: 'chatbi_result';
@@ -92,6 +95,7 @@ const props = withDefaults(defineProps<{
   enableBrowserOpen: false,
   readonly: false,
   enablePathOpen: false,
+  isStreaming: false,
 });
 
 const emit = defineEmits<{
@@ -189,6 +193,25 @@ interface ContentSegment {
   // 本地文件路径 →「打开」链接的识别（扩展名白名单 + 结束边界）已抽到
   // `utils/messageFilePathLinks.ts`：那里能用 node 直接跑行为测试，避免再出现
   // 「.json 被截成 .js、'on' 漏在正文里」这类只在真实渲染时才暴露的回归（#272）。
+  //
+  // 存在性校验：只有宿主接了 `@open-canvas` 且处于允许展示路径链接的模式（非公开分享页），
+  // 并且经后端 `/api/v1/chat/fs/check-exists` 确认真实存在的路径才渲染 `[打开]` 按钮，
+  // 避免代码仓库路径、技术示例路径或无画布宿主产生无效的 `canvas://file` 死链与多余请求。
+  const shouldCheckPathLinks = computed(() => canOpenCanvas && (!props.readonly || props.enablePathOpen));
+  const verifiedOpenPaths = ref<Set<string>>(new Set());
+  const verifiedOpenPathsVersion = ref(0);
+  const inFlightCandidatePaths = new Set<string>();
+  const queuedCandidatePaths = new Set<string>();
+  let pendingStreamEndRecheck = false;
+  let pathCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  let pathCheckGeneration = 0;
+  let isComponentUnmounted = false;
+
+  const isVerifiedOpenPath = (pathVal: string): boolean => {
+    if (!shouldCheckPathLinks.value) return false;
+    if (verifiedOpenPaths.value.has(pathVal)) return true;
+    return getCachedWorkspacePathExists(pathVal, props.conversationId) === true;
+  };
 
   /**
    * 产物能力链接（/api/v1/chat/generated-files/{32hex}?token=...）
@@ -285,7 +308,7 @@ interface ContentSegment {
         protectedTags.push(match);
         return `###HTML_TAG_PLACEHOLDER_${protectedTags.length - 1}###`;
       });
-      masked = injectOpenLinksForPaths(masked);
+      masked = injectOpenLinksForPaths(masked, isVerifiedOpenPath);
       let restored = masked.replace(
         /###HTML_TAG_PLACEHOLDER_(\d+)###/g,
         (_match, idx) => protectedTags[parseInt(idx, 10)] ?? "",
@@ -293,7 +316,7 @@ interface ContentSegment {
       // 先在保护已有 <a> 的前提下对 <code> 做兜底，避免 [`docs/a.md`](url) 被还原后再往 <a> 内嵌套 <a>
       restored = restored.replace(
         /<code>([^<]*)<\/code>/gi,
-        (_match, inner) => `<code>${injectOpenLinksForPaths(inner)}</code>`,
+        (_match, inner) => `<code>${injectOpenLinksForPaths(inner, isVerifiedOpenPath)}</code>`,
       );
       return restored.replace(
         /###HTML_LINK_PLACEHOLDER_(\d+)###/g,
@@ -368,11 +391,16 @@ interface ContentSegment {
     });
 
     textWithPlaceholders = linkifyGeneratedFileUrls(textWithPlaceholders);
-    textWithPlaceholders = injectOpenLinksForPaths(textWithPlaceholders);
+    textWithPlaceholders = injectOpenLinksForPaths(textWithPlaceholders, isVerifiedOpenPath);
 
     res = textWithPlaceholders.replace(/###HTML_TAG_PLACEHOLDER_(\d+)###/g, (_match, idx) => {
       return tags[parseInt(idx, 10)] ?? "";
     });
+    // 兜底：Markdown 反引号会把路径包进 <code>；放在还原 <a> 占位符之前，避免 [`docs/a.md`](url) 内嵌套 <a>
+    res = res.replace(
+      /<code>([^<]*)<\/code>/gi,
+      (_match, inner) => `<code>${injectOpenLinksForPaths(inner, isVerifiedOpenPath)}</code>`,
+    );
     res = res.replace(/###HTML_LINK_PLACEHOLDER_(\d+)###/g, (_match, idx) => {
       return links[parseInt(idx, 10)] ?? "";
     });
@@ -380,9 +408,6 @@ interface ContentSegment {
     // 产物链接后追加「下载」按钮。必须放在占位符还原**之后**：markdown 链接在上面
     // 被抽成了 ###HTML_LINK_PLACEHOLDER_n###，过早处理会漏掉它们（只剩裸 URL 那条路径）。
     res = appendGeneratedFileDownloadActions(res);
-
-    // 兜底：Markdown 反引号会把路径包进 <code>，上面占位符还原后再处理一次 code 内文本
-    res = res.replace(/<code>([^<]*)<\/code>/gi, (_match, inner) => `<code>${injectOpenLinksForPaths(inner)}</code>`);
 
     if (props.enableBrowserOpen) {
       res = appendBrowserOpenActionsToCode(res);
@@ -619,6 +644,8 @@ const handleContentClick = (event: MouseEvent) => {
 };
 
 const segments = computed<ContentSegment[]>(() => {
+  // 显式追踪后端存在性校验版本：有新确认存在的工作区路径时清缓存并重算正文 HTML。
+  void verifiedOpenPathsVersion.value;
   if (!props.content) return [];
 
   let cleanContent = props.content;
@@ -732,6 +759,219 @@ const segments = computed<ContentSegment[]>(() => {
     result.push({ type: 'text', content: renderMarkdownSegment(cleanContent.slice(lastIndex)) });
   }
   return result;
+});
+
+const resetPathCheckState = () => {
+  pathCheckGeneration += 1;
+  pendingStreamEndRecheck = false;
+  if (pathCheckTimer) {
+    clearTimeout(pathCheckTimer);
+    pathCheckTimer = null;
+  }
+  inFlightCandidatePaths.clear();
+  queuedCandidatePaths.clear();
+  if (verifiedOpenPaths.value.size > 0) {
+    verifiedOpenPaths.value = new Set();
+    markdownBlockHtmlCache.clear();
+    verifiedOpenPathsVersion.value += 1;
+  }
+};
+
+const flushQueuedPathChecks = (convId: string | undefined, generation: number) => {
+  pathCheckTimer = null;
+  if (isComponentUnmounted || generation !== pathCheckGeneration || !shouldCheckPathLinks.value) {
+    queuedCandidatePaths.clear();
+    return;
+  }
+  const batch = Array.from(queuedCandidatePaths);
+  queuedCandidatePaths.clear();
+  if (!batch.length) return;
+
+  for (const path of batch) inFlightCandidatePaths.add(path);
+
+  void checkWorkspacePathsExist(batch, convId).then((existsMap) => {
+    if (isComponentUnmounted || generation !== pathCheckGeneration) return;
+    let changed = false;
+    const nextVerified = new Set(verifiedOpenPaths.value);
+    for (const path of batch) {
+      inFlightCandidatePaths.delete(path);
+      if (existsMap[path] === true) {
+        if (!nextVerified.has(path)) {
+          nextVerified.add(path);
+          changed = true;
+        }
+      } else if (
+        existsMap[path] === false
+        && nextVerified.has(path)
+        && getCachedWorkspacePathExists(path, convId) === false
+        && !isWorkspacePathCheckFailed(path, convId)
+      ) {
+        // 仅后端明确判定不存在时才移除；网络/超时/401 抖动的短冷却不撤掉已显示的按钮
+        nextVerified.delete(path);
+        changed = true;
+      }
+    }
+    if (changed) {
+      verifiedOpenPaths.value = nextVerified;
+      markdownBlockHtmlCache.clear();
+      verifiedOpenPathsVersion.value += 1;
+    }
+    if (pendingStreamEndRecheck && inFlightCandidatePaths.size === 0 && !props.isStreaming) {
+      pendingStreamEndRecheck = false;
+      recheckUnverifiedPathsAfterStream();
+    }
+  });
+};
+
+const collectSegmentCandidatePaths = (currentSegments: ContentSegment[]): Set<string> => {
+  const candidates = new Set<string>();
+  for (const seg of currentSegments) {
+    if (seg.type !== 'text' && seg.type !== 'clarification') continue;
+    for (const candidate of extractCandidateFilePathsFromHtml(seg.content)) {
+      candidates.add(candidate);
+    }
+  }
+  return candidates;
+};
+
+const scheduleCandidatePathChecks = (currentSegments: ContentSegment[], immediateFlush: boolean) => {
+  if (isComponentUnmounted || !shouldCheckPathLinks.value) return;
+  const convId = props.conversationId;
+  const candidates = collectSegmentCandidatePaths(currentSegments);
+  if (!candidates.size) return;
+
+  let cachedChanged = false;
+  const nextVerified = new Set(verifiedOpenPaths.value);
+  let hasNewQueued = false;
+
+  for (const path of candidates) {
+    const cached = getCachedWorkspacePathExists(path, convId);
+    if (cached !== undefined) {
+      if (cached && !nextVerified.has(path)) {
+        nextVerified.add(path);
+        cachedChanged = true;
+      } else if (
+        !cached
+        && nextVerified.has(path)
+        && !isWorkspacePathCheckFailed(path, convId)
+      ) {
+        nextVerified.delete(path);
+        cachedChanged = true;
+      }
+      continue;
+    }
+    if (inFlightCandidatePaths.has(path) || queuedCandidatePaths.has(path)) {
+      continue;
+    }
+    queuedCandidatePaths.add(path);
+    hasNewQueued = true;
+  }
+
+  if (cachedChanged) {
+    verifiedOpenPaths.value = nextVerified;
+    markdownBlockHtmlCache.clear();
+    verifiedOpenPathsVersion.value += 1;
+  }
+
+  if (!hasNewQueued) return;
+
+  const generation = pathCheckGeneration;
+  if (pathCheckTimer) clearTimeout(pathCheckTimer);
+  if (immediateFlush) {
+    flushQueuedPathChecks(convId, generation);
+  } else {
+    pathCheckTimer = setTimeout(() => flushQueuedPathChecks(convId, generation), 140);
+  }
+};
+
+const recheckUnverifiedPathsAfterStream = () => {
+  if (isComponentUnmounted || !shouldCheckPathLinks.value) return;
+  const convId = props.conversationId;
+  const candidates = collectSegmentCandidatePaths(segments.value);
+  let hasInFlightUnverified = false;
+  const unverified: string[] = [];
+  for (const path of candidates) {
+    if (verifiedOpenPaths.value.has(path)) continue;
+    if (inFlightCandidatePaths.has(path)) {
+      hasInFlightUnverified = true;
+      continue;
+    }
+    unverified.push(path);
+  }
+  if (hasInFlightUnverified) {
+    // 若流式结束瞬间仍有工具落盘前发出的在途校验，待其落袋后再补查一次最新磁盘状态
+    pendingStreamEndRecheck = true;
+  }
+  if (!unverified.length) return;
+
+  const generation = pathCheckGeneration;
+  for (const path of unverified) {
+    queuedCandidatePaths.delete(path);
+    inFlightCandidatePaths.add(path);
+  }
+  if (!queuedCandidatePaths.size && pathCheckTimer) {
+    clearTimeout(pathCheckTimer);
+    pathCheckTimer = null;
+  }
+
+  void checkWorkspacePathsExist(unverified, convId, { bypassNegativeCache: true }).then((existsMap) => {
+    if (isComponentUnmounted || generation !== pathCheckGeneration) return;
+    let changed = false;
+    const nextVerified = new Set(verifiedOpenPaths.value);
+    for (const path of unverified) {
+      inFlightCandidatePaths.delete(path);
+      if (existsMap[path] === true && !nextVerified.has(path)) {
+        nextVerified.add(path);
+        changed = true;
+      }
+    }
+    if (changed) {
+      verifiedOpenPaths.value = nextVerified;
+      markdownBlockHtmlCache.clear();
+      verifiedOpenPathsVersion.value += 1;
+    }
+    if (pendingStreamEndRecheck && inFlightCandidatePaths.size === 0 && !props.isStreaming) {
+      pendingStreamEndRecheck = false;
+      recheckUnverifiedPathsAfterStream();
+    }
+  });
+};
+
+let hasMountedPathCheck = false;
+watch(
+  () => [props.conversationId, shouldCheckPathLinks.value] as const,
+  () => {
+    resetPathCheckState();
+    scheduleCandidatePathChecks(segments.value, true);
+  },
+);
+
+watch(
+  () => props.isStreaming,
+  (streaming, wasStreaming) => {
+    if (wasStreaming && !streaming) {
+      recheckUnverifiedPathsAfterStream();
+    }
+  },
+);
+
+watch(
+  segments,
+  (nextSegments) => {
+    const isInitial = !hasMountedPathCheck;
+    hasMountedPathCheck = true;
+    scheduleCandidatePathChecks(nextSegments, isInitial);
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  isComponentUnmounted = true;
+  pathCheckGeneration += 1;
+  if (pathCheckTimer) {
+    clearTimeout(pathCheckTimer);
+    pathCheckTimer = null;
+  }
 });
 
 </script>

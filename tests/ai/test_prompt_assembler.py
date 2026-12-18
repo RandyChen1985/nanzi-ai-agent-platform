@@ -474,6 +474,37 @@ def test_platform_prompt_requires_real_result_over_fabricating_verifiable_values
     assert "必须先调用合适工具获取真实结果再回答，禁止凭空报告状态、状态码或耗时等可验证数值" in prompt
 
 
+def test_platform_prompt_guides_reading_offloaded_truncated_tool_result():
+    """工具结果超限落盘后，带文件路径的截断提示要引导模型先用 Read 回读。"""
+    prompt = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        runtime_tool_names=["Read", "Bash"],
+    )
+
+    assert "## 工具结果截断与落盘回读" in prompt
+    assert "<<<TRUNCATED>>>" in prompt
+    assert "The remaining content has been omitted for limited context" in prompt
+    assert "必须先用 Read 读取提示中的完整路径" in prompt
+    assert "禁止仅凭保留的前段断言「只有这些」「不存在」「共 N 条」" in prompt
+    # 明确区分平台字符兜底截断（无落盘副本）：不要让模型找不存在的文件
+    assert "… [输出已截断]" in prompt
+    assert "没有落盘副本" in prompt
+
+
+def test_truncated_tool_result_guide_is_dynamic_and_requires_read_tool():
+    """回读引导属动态能力段：只在绑定 Read 时注入，不进固定缓存前缀。"""
+    assert "## 工具结果截断与落盘回读" not in AgentServicePrompts.platform_fixed_system_prompt()
+
+    with_read = AgentServicePrompts.platform_dynamic_capability_prompt(
+        runtime_tool_names=["Read"]
+    )
+    without_read = AgentServicePrompts.platform_dynamic_capability_prompt(
+        runtime_tool_names=["Bash", "Grep"]
+    )
+    assert "## 工具结果截断与落盘回读" in with_read
+    assert "## 工具结果截断与落盘回读" not in without_read
+
+
 def test_platform_prompt_keeps_existing_sensitive_tool_confirmation():
     prompt = AgentServicePrompts.prepend_platform_global_system_prompt(
         None,

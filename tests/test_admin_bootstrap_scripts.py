@@ -20,6 +20,22 @@ def test_admin_entrypoints_exist_for_mysql_and_postgresql():
             assert "scripts/" in wrapper.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    ("directory", "expected_type"),
+    [("db-prod", "mysql"), ("db-prod-pg", "postgresql")],
+)
+def test_admin_wrappers_force_database_type_for_their_directory(directory, expected_type):
+    """目录即数据库类型：wrapper 必须显式导出 DATABASE_TYPE，不能沿用 .env 默认值。"""
+    for name in (
+        "create-admin-user.sh",
+        "create-admin-key.sh",
+        "reset-admin-password.sh",
+    ):
+        wrapper = (ROOT / directory / name).read_text(encoding="utf-8")
+        assert f"export DATABASE_TYPE={expected_type}" in wrapper, name
+        assert 'exec "$PYTHON_BIN"' in wrapper, name
+
+
 def test_pg_baseline_wrapper_offers_admin_bootstrap_with_selected_connection():
     wrapper = (ROOT / "db-prod-pg" / "apply-sql.sh").read_text(encoding="utf-8")
 
@@ -54,6 +70,98 @@ def test_admin_scripts_use_shared_selected_database_runtime():
         assert "AsyncSessionLocal" in source
         assert "UserRoleRelation" in source
         assert "aiomysql" not in source
+
+
+def test_admin_scripts_validate_database_config_before_importing_orm():
+    """缺连接参数时先在 ORM/engine 构建前给出中文提示，不能只丢驱动层 2003 报错。"""
+    for name in ("create_admin_user.py", "create_admin_key.py", "reset_admin_password.py"):
+        source = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        ensure_idx = source.index("ensure_database_config()")
+        orm_idx = source.index("from app.core.orm import AsyncSessionLocal")
+        assert ensure_idx < orm_idx, name
+        # app.core.orm import 必须留在函数内部（模块级导入会先建 engine 再校验）
+        assert "\n    from app.core.orm import AsyncSessionLocal" in source, name
+        assert "\nfrom app.core.orm import AsyncSessionLocal" not in source, name
+
+
+def test_missing_connection_fields_lists_required_items_for_each_database_type():
+    from types import SimpleNamespace
+
+    from scripts._admin_db_bootstrap import missing_connection_fields
+
+    mysql = SimpleNamespace(
+        MYSQL_HOST="localhost",
+        MYSQL_DB="",
+        MYSQL_USER="root",
+        MYSQL_PASSWORD=None,
+    )
+    assert missing_connection_fields("mysql", mysql) == ["MYSQL_DB", "MYSQL_PASSWORD"]
+
+    assert (
+        missing_connection_fields(
+            "postgresql",
+            {
+                "POSTGRES_DB": "nanzi_demo",
+                "POSTGRES_USER": "postgres",
+                "POSTGRES_PASSWORD": "secret",
+            },
+        )
+        == []
+    )
+    assert missing_connection_fields("postgresql", {}) == [
+        "POSTGRES_DB",
+        "POSTGRES_USER",
+        "POSTGRES_PASSWORD",
+    ]
+
+
+def test_ensure_database_config_hints_missing_postgresql_env(capsys):
+    from types import SimpleNamespace
+
+    from scripts._admin_db_bootstrap import ensure_database_config
+
+    fake_settings = SimpleNamespace(
+        normalized_database_type="postgresql",
+        DATABASE_TYPE="postgresql",
+        POSTGRES_HOST="localhost",
+        POSTGRES_PORT=5432,
+        POSTGRES_DB="nanzi_demo",
+        POSTGRES_USER=None,
+        POSTGRES_PASSWORD="",
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        ensure_database_config(fake_settings)
+
+    assert exc_info.value.code == 1
+    stderr = capsys.readouterr().err
+    assert "无法连接 PostgreSQL" in stderr
+    assert "POSTGRES_USER" in stderr
+    assert "POSTGRES_PASSWORD" in stderr
+    assert "项目根 .env" in stderr
+    assert "db-prod-pg/" in stderr
+
+
+def test_ensure_database_config_reports_target_without_leaking_password(capsys):
+    from types import SimpleNamespace
+
+    from scripts._admin_db_bootstrap import ensure_database_config
+
+    fake_settings = SimpleNamespace(
+        normalized_database_type="postgresql",
+        DATABASE_TYPE="postgresql",
+        POSTGRES_HOST="db.internal",
+        POSTGRES_PORT=5432,
+        POSTGRES_DB="nanzi_demo",
+        POSTGRES_USER="postgres",
+        POSTGRES_PASSWORD="top-secret-password",
+    )
+
+    assert ensure_database_config(fake_settings) == "postgresql"
+    stdout = capsys.readouterr().out
+    assert "PostgreSQL" in stdout
+    assert "db.internal:5432/nanzi_demo" in stdout
+    assert "top-secret-password" not in stdout
 
 
 def test_reset_admin_password_validates_confirmation_and_minimum_length():

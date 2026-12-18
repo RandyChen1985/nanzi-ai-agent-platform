@@ -390,6 +390,7 @@ watch(selectedId, () => {
                 >
                   <MessageRenderer
                     :content="selectedItem.summary"
+                    :conversation-id="selectedItem.conversation_id || undefined"
                     theme="default"
                     hide-quick-buttons
                     readonly

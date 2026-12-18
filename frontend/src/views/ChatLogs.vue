@@ -3347,6 +3347,7 @@ onBeforeUnmount(() => {
                       >
                         <MessageRenderer
                           :content="turn.summary"
+                          :conversation-id="turn.conversation_id || selectedLog?.conversation_id || undefined"
                           theme="default"
                           hide-quick-buttons
                           readonly

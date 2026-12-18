@@ -232,3 +232,28 @@ offloader（assistant runner 与 ChatBI 两条链路）。但平台在工具返�
   **32 passed**；迁移工具测试（MySQL + PG）**53 passed**；
   `compile_vue_templates.cjs` **398 SFC / 0 problems**；
   `vue-tsc -b` exit 0。未跑全量，未执行 `./dev.sh`。
+
+## 11. 后续补充：模型回读引导（2026-12-18，用户追加）
+
+### 11.1 问题
+
+框架卸载只在保留段末尾追加 `<<<TRUNCATED>>>` 与
+`You can refer to the file in '<path>' for the truncated content if needed.`
+提醒，**没有任何自动回读机制**；平台提示词此前也没有对应的规则。是否用 `Read`
+读落盘文件完全靠模型自行判断，模型可能只根据保留的前段作答，甚至断言被省略的
+明细「不存在」。用户确认方案一：只用提示词约束，不做平台自动回读（自动回读等于
+把尾部重新塞回上下文，抵消卸载意义）。
+
+### 11.2 落地
+
+- `app/services/ai/agent_prompts.py` 新增
+  `_PLATFORM_TOOL_RESULT_TRUNCATION_SECTION`（「## 工具结果截断与落盘回读」）：
+  出现 `<<<TRUNCATED>>>` + 文件路径提示时，只要本轮任务需要被省略的部分，必须先用
+  `Read` 读取提示中的完整路径再作答；禁止仅凭前段断言「只有这些 / 不存在 / 共 N 条」；
+  Read 失败或无路径时如实说明截断；明确区分平台字符兜底上限的 `… [输出已截断]`
+  （无落盘副本，不要去找文件）。
+- 由动态能力段按 `"Read" in tool_names` 注入（与编码场景守则同口径）：
+  没有绑定 `Read` 的轮次不注入，避免所有智能体白付 token，也不污染固定缓存前缀。
+  仅 `<<<TRUNCATED>>>` 且带文件路径的场景命中；ChatBI 等不绑定宿主 `Read` 的执行器
+  不注入本规则。
+- 测试：`tests/ai/test_prompt_assembler.py` 新增两条（内容契约、动态段与 Read 门控）。

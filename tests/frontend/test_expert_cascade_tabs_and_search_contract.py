@@ -1,4 +1,4 @@
-"""Contract: EmbedChat ExpertCascadeMenu supports three tabs (system/custom/team) and search filtering."""
+"""Contract: EmbedChat ExpertCascadeMenu command-palette categories and always-on global search."""
 
 from pathlib import Path
 
@@ -10,37 +10,39 @@ TASK_CENTER = ROOT / "frontend/src/views/TaskCenter.vue"
 def test_expert_cascade_menu_dual_tabs_and_search_contract():
     content = EXPERT_MENU.read_text(encoding="utf-8")
 
-    # Tab state & search state（第三个 tab 是「专家团」：团主专家单独成一类）
-    assert "expertTab = ref<'system' | 'custom' | 'team'>('system')" in content
-    assert "expertSearchQuery = ref('')" in content
+    # 方案 B：统一分类胶囊状态（全部 / ★ 常用 / 系统 / 自定义 / 专家团）与常驻搜索
+    assert "type FilterCategory = 'all' | 'starred' | 'team' | 'system' | 'custom'" in content
+    assert "const activeCategory = ref<FilterCategory>('all')" in content
+    assert "const expertSearchQuery = ref('')" in content
 
-    # Computed filtered lists
-    assert "filteredSystemAgents" in content
-    assert "filteredCustomAgents" in content
-    assert "shouldShowAutoCard" in content
-
-    # Conditional search bar (> 5 items or has query)
-    assert "currentTabTotalCount" in content
-    assert "showSearchInput" in content
-    assert "currentTabTotalCount.value > 5 || !!expertSearchQuery.value.trim()" in content
-    assert 'v-if="showSearchInput"' in content
-
-    # Tabs markup & switch tab handler
-    assert '@click.stop="switchTab(\'system\')"' in content
-    assert '@click.stop="switchTab(\'custom\')"' in content
-    assert '@click.stop="switchTab(\'team\')"' in content
-    assert "系统专家" in content
-    assert "自定义专家" in content
-    assert "专家团" in content
-
-    # Search bar markup
-    assert 'placeholder="搜索专家名称、标识或说明..."' in content
+    # 列表与搜索：常驻搜索框（不再因为 <=5 条隐藏导致高度跳动）
+    assert "displayedAgents" in content
+    assert "shouldShowAutoRow" in content
+    assert 'v-if="showSearchInput"' not in content
     assert 'v-model="expertSearchQuery"' in content
-    assert "expertSearchQuery = ''" in content
+    assert 'placeholder="搜索专家名称、标识、领域或团成员..."' in content
 
-    # Empty match state
-    assert "匹配的系统专家" in content
-    assert "匹配的自定义专家" in content
+    # 分类胶囊切换入口
+    assert "@click.stop=\"switchCategory('all')\"" in content
+    assert "@click.stop=\"switchCategory('team')\"" in content
+    assert "@click.stop=\"switchCategory('system')\"" in content
+    assert "@click.stop=\"switchCategory('custom')\"" in content
+    # 胶囊展示顺序：全部 → 系统 → 自定义 → 专家团（★ 常用有星标时紧跟「全部」）
+    category_positions = [
+        content.index("switchCategory('all')"),
+        content.index("switchCategory('system')"),
+        content.index("switchCategory('custom')"),
+        content.index("switchCategory('team')"),
+    ]
+    assert category_positions == sorted(category_positions)
+    assert content.index("switchCategory('starred')") < content.index("switchCategory('system')")
+    assert "全部" in content
+    assert "专家团" in content
+    assert "系统" in content
+    assert "自定义" in content
+
+    # 清空搜索与空状态兜底
+    assert "clearSearch" in content
     assert "清空搜索条件" in content
 
 

@@ -9,7 +9,7 @@
 export const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
 
 export const TEXT_EXTENSIONS = new Set([
-  '.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.sql', '.py', '.js', '.ts',
+  '.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.jsonl', '.sql', '.py', '.js', '.ts',
   '.jsx', '.tsx', '.mjs', '.cjs', '.vue', '.sh', '.bash', '.xml', '.html', '.css',
   '.yaml', '.yml', '.ini', '.conf', '.toml', '.log', '.env', '.htm',
   '.go', '.java', '.c', '.cpp', '.h', '.hpp', '.rs', '.rb', '.diff', '.patch',
@@ -175,6 +175,7 @@ export function resolveDocumentViewerMime(name: string): string | undefined {
 const HIGHLIGHT_LANGUAGE_BY_EXTENSION: Record<string, string> = {
   // 数据与配置
   '.json': 'json',
+  '.jsonl': 'json',
   '.jsonc': 'json',
   '.json5': 'json',
   '.ipynb': 'json',

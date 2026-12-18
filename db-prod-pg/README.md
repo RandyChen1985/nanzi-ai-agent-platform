@@ -267,6 +267,12 @@ POSTGRES_PASSWORD=<password>
 如果使用自定义用户名，可将用户名作为第一个参数传给三个脚本。管理员脚本要求目标
 用户已经是 `admin` 角色，不会把普通用户静默提升为管理员。
 
+`db-prod-pg/` 下的三个管理员脚本固定按 PostgreSQL 连接（wrapper 会导出
+`DATABASE_TYPE=postgresql`），连接参数取项目根 `.env` 或环境变量中的 `POSTGRES_*`，
+不依赖 `.env` 里 `DATABASE_TYPE` 的默认值。若缺少 `POSTGRES_DB` / `POSTGRES_USER` /
+`POSTGRES_PASSWORD`，脚本会在连接前给出中文提示并指出去 `.env` 补齐，不会再误连
+默认的 MySQL。平台运行时（第八节）仍需配置 `DATABASE_TYPE=postgresql`。
+
 ## 十、数据库和安全注意事项
 
 - 生产环境执行前先备份目标数据库；

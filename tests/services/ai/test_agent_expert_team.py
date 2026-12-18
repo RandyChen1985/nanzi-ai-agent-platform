@@ -432,3 +432,61 @@ async def test_active_config_carries_team_profile_from_db():
     assert config is not None
     assert config.is_expert_team_lead is True
     assert config.team_profile == {"name": "数据分析专家团", "intro": "先确认口径再取数"}
+
+
+@pytest.mark.asyncio
+async def test_attach_team_metadata_populates_team_member_ids():
+    """/agents/allowed 走 attach_team_metadata，必须同时回填 team_member_ids 供预览区展示成员名单。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    lead = SimpleNamespace(
+        id="lead-1",
+        name="rd-team-lead",
+        display_name="研发交付专家团",
+        is_expert_team_lead=True,
+        team_profile={"name": "全栈研发交付团", "intro": "多人协同"},
+    )
+    unconfigured_lead = SimpleNamespace(
+        id="lead-2",
+        name="open-team-lead",
+        display_name="开放专家团",
+        is_expert_team_lead=True,
+        team_profile=None,
+    )
+    plain = SimpleNamespace(
+        id="plain-1",
+        name="data-bi",
+        display_name="数据智能助手",
+        is_expert_team_lead=False,
+        team_profile=None,
+    )
+
+    orig_loader = AgentManagerService._latest_published_versions_by_agent
+    AgentManagerService._latest_published_versions_by_agent = classmethod(
+        AsyncMock(
+            return_value={
+                "lead-1": SimpleNamespace(
+                    tools=[{"name": "sub_agent_call", "delegable_agent_ids": ["m1", "m2"]}]
+                ),
+                "lead-2": SimpleNamespace(tools=["execute_sql_query"]),
+            }
+        )
+    )
+    try:
+        result = await AgentManagerService.attach_team_metadata(
+            session=None, agents=[lead, unconfigured_lead, plain]
+        )
+    finally:
+        AgentManagerService._latest_published_versions_by_agent = orig_loader
+
+    assert len(result) == 3
+    assert lead.team_name == "全栈研发交付团"
+    assert lead.team_member_count == 2
+    assert lead.team_member_ids == ["m1", "m2"]
+
+    assert unconfigured_lead.team_name == "开放专家团"
+    assert unconfigured_lead.team_member_count is None
+    assert unconfigured_lead.team_member_ids is None
+
+    assert not hasattr(plain, "team_member_ids")

@@ -36,7 +36,7 @@ assert.deepEqual(resolveGeneratedPreviewPlan('a.csv'), { kind: 'blob', canvasTyp
 // --- 文本与代码：取文本；HTML 走画布 sandbox 预览 ---
 assert.deepEqual(resolveGeneratedPreviewPlan('a.html'), { kind: 'text', canvasType: 'html' }, '.html 应走 text/html')
 assert.deepEqual(resolveGeneratedPreviewPlan('a.htm'), { kind: 'text', canvasType: 'html' }, '.htm 应走 text/html')
-for (const name of ['a.md', 'a.markdown', 'a.txt', 'a.json', 'a.py', 'a.ts', 'a.sql', 'a.yaml']) {
+for (const name of ['a.md', 'a.markdown', 'a.txt', 'a.json', 'a.jsonl', 'a.py', 'a.ts', 'a.sql', 'a.yaml']) {
   assert.deepEqual(
     resolveGeneratedPreviewPlan(name),
     { kind: 'text', canvasType: 'code' },

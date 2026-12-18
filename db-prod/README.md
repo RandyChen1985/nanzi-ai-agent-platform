@@ -127,5 +127,10 @@ CREATE DATABASE IF NOT EXISTS `nanzi_ai_agent_platform` CHARACTER SET utf8mb4 CO
 
 脚本会安全地交互询问两次密码，不会把密码写入命令行或日志。
 
+`db-prod/` 下的三个管理员脚本固定按 MySQL 连接（wrapper 会导出
+`DATABASE_TYPE=mysql`），连接参数取项目根 `.env` 或环境变量中的 `MYSQL_*`；
+缺少 `MYSQL_HOST` / `MYSQL_DB` / `MYSQL_USER` / `MYSQL_PASSWORD` 时会在连接前给出
+中文提示并指出去 `.env` 补齐。
+
 ---
 ⚠️ **安全提示**：在任何生产环境执行数据库结构变更前，请务必提前备份您的数据！

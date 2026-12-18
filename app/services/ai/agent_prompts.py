@@ -109,6 +109,16 @@ class AgentServicePrompts:
 - narration 应简短、信息密度高，避免重复显而易见步骤。
 - 已有专用工具时，优先使用专用工具，不要让用户手动执行等价命令。"""
 
+    # 工具结果超限卸载（AgentScope tool_result_limit）后的回读引导。
+    # 由动态能力段按「本轮是否绑定 Read」注入：没有 Read 工具时模型也读不到落盘文件，
+    # 写进固定段只会让所有智能体（含无文件工具的 ChatBI/知识库）白付 token，
+    # 也违反固定段作为稳定缓存前缀的原则（与编码场景守则同口径）。
+    _PLATFORM_TOOL_RESULT_TRUNCATION_SECTION = """## 工具结果截断与落盘回读
+- 工具结果末尾出现 `<<<TRUNCATED>>>` 并附带 `The remaining content has been omitted for limited context. You can refer to the file in '<路径>'` 提示时，表示该结果超过单条上下文上限，被省略的尾部已落盘到提示中的工作区文件。
+- 只要本轮任务需要被省略的部分（完整明细、尾部记录、总条数、字段全集、后续代码行等），**必须先用 Read 读取提示中的完整路径**再作答；禁止仅凭保留的前段断言「只有这些」「不存在」「共 N 条」或给出残缺结论。读取后只引用与任务相关的部分，不要把整份文件重新贴进回复。
+- 提示中没有给出文件路径、或 Read 读取失败时，如实说明内容已被上下文截断且无法读取完整结果，不得猜测被省略的内容。
+- 本条只适用于 `<<<TRUNCATED>>>` 的文件提示；平台字符兜底上限触发的 `… [输出已截断]` 没有落盘副本，不要去找文件。"""
+
     _PLATFORM_CAPABILITY_GAP_SECTION = """## 任务能力缺口与临时方案
 - 先明确用户要交付的结果、输入、范围和可能的外部影响；优先使用当前已绑定的专用工具、Skill、MCP 和隐式工具。
 - 如果没有完全匹配的能力，评估当前已绑定的工具能否组合完成；在具备 Bash、文件或代码执行能力时，可以生成临时脚本、配置或辅助程序，但不得把临时程序当成已注册的平台工具。
@@ -857,6 +867,10 @@ class AgentServicePrompts:
         # 知识库）都会为这段编码规则付 token，而它们根本改不了文件。
         if tool_names & AgentServicePrompts._PLATFORM_CODING_CAPABLE_TOOLS:
             prompt_parts.append(AgentServicePrompts._PLATFORM_CODING_DISCIPLINE_SECTION)
+
+        # 工具结果超限卸载后的回读引导：只在绑定了 Read 的轮次注入（理由见常量处注释）。
+        if "Read" in tool_names:
+            prompt_parts.append(AgentServicePrompts._PLATFORM_TOOL_RESULT_TRUNCATION_SECTION)
 
         if "request_user_confirmation" in tool_names:
             prompt_parts.append(AgentServicePrompts._PLATFORM_BUSINESS_CONFIRMATION_SECTION)

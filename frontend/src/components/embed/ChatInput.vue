@@ -2722,8 +2722,9 @@ const updateExpertMenuPosition = () => {
   const el = expertSelectorRef.value;
   if (!el) return;
   const rect = el.getBoundingClientRect();
-  const menuWidth = 280;
   const gutter = 12;
+  // 与 ExpertCascadeMenu 实际桌面宽度（w-[min(29rem,calc(100vw-1.5rem))] ≈ 464px）对齐，避免窄屏右溢
+  const menuWidth = Math.min(464, window.innerWidth - gutter * 2);
   let left = rect.left;
   if (left + menuWidth > window.innerWidth - gutter) {
     left = Math.max(gutter, window.innerWidth - menuWidth - gutter);
@@ -5492,55 +5493,85 @@ defineExpose({
 
                 <!-- 智能委派胶囊 (桌面端；移动端走加号「专家中心」；URL 锁定时隐藏) -->
                 <div v-if="!isMobileViewport && !lockExpertAgent" ref="expertSelectorRef" data-tour="composer-routing" class="relative flex-shrink-0 z-30">
-                    <button
-                      type="button"
-                      :disabled="isInteractionLocked"
-                      :title="isExpertMode ? `当前专家：${expertCapsuleLabel}` : '智能委派：由主助手处理或委派其他专家'"
-                      class="flex h-8 sm:h-7 items-center gap-0.5 sm:gap-0.5 rounded-full px-1.5 sm:px-2 text-xs font-semibold leading-none transition-colors disabled:cursor-not-allowed disabled:opacity-40 max-w-[5.25rem] sm:max-w-[11rem]"
-                      :class="isExpertMode
-                        ? 'bg-primary/10 text-primary hover:bg-primary/15 dark:bg-primary/20 dark:hover:bg-primary/25'
-                        : 'text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-700/70'"
-                      :aria-expanded="showExpertSelector"
-                      aria-haspopup="listbox"
-                      @click.stop="toggleExpertSelector"
+                    <div
+                      class="inline-flex h-8 sm:h-7 items-center rounded-full transition-colors"
+                      :class="[
+                        isInteractionLocked ? 'opacity-40' : '',
+                        currentExpertIsTeamLead
+                          ? 'bg-teal-500/10 text-teal-700 dark:bg-teal-500/20 dark:text-teal-300'
+                          : isExpertMode
+                            ? 'bg-primary/10 text-primary dark:bg-primary/20'
+                            : 'text-gray-500 dark:text-gray-400',
+                      ]"
                     >
-                        <!-- 团主专家用「团队」图标；普通专家用单人图标；智能委派仍是闪电 -->
-                        <svg
-                          v-if="currentExpertIsTeamLead"
-                          class="h-3.5 w-3.5 flex-shrink-0 opacity-90"
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                          aria-hidden="true"
-                        >
-                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
+                      <button
+                        type="button"
+                        :disabled="isInteractionLocked"
+                        :title="isExpertMode ? `当前专家：${expertCapsuleLabel}（点击切换）` : '智能委派：由主助手处理或委派其他专家'"
+                        class="flex h-full items-center gap-0.5 sm:gap-1 rounded-full pl-1.5 sm:pl-2 text-xs font-semibold leading-none transition-colors disabled:cursor-not-allowed max-w-[5.25rem] sm:max-w-[10.5rem]"
+                        :class="[
+                          isExpertMode && !isInteractionLocked ? 'pr-1' : 'pr-1.5 sm:pr-2',
+                          currentExpertIsTeamLead
+                            ? 'hover:bg-teal-500/15 dark:hover:bg-teal-500/25'
+                            : isExpertMode
+                              ? 'hover:bg-primary/15 dark:hover:bg-primary/25'
+                              : 'hover:bg-gray-100 dark:hover:bg-gray-700/70',
+                        ]"
+                        :aria-expanded="showExpertSelector"
+                        aria-haspopup="listbox"
+                        @click.stop="toggleExpertSelector"
+                      >
+                          <!-- 团主专家用「团队」图标；普通专家用单人图标；智能委派仍是闪电 -->
+                          <svg
+                            v-if="currentExpertIsTeamLead"
+                            class="h-3.5 w-3.5 flex-shrink-0 opacity-90"
+                            fill="none"
+                            stroke="currentColor"
+                            viewBox="0 0 24 24"
+                            aria-hidden="true"
+                          >
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
+                          </svg>
+                          <svg
+                            v-else-if="isExpertMode"
+                            class="h-3.5 w-3.5 flex-shrink-0 opacity-90"
+                            fill="none"
+                            stroke="currentColor"
+                            viewBox="0 0 24 24"
+                            aria-hidden="true"
+                          >
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                          </svg>
+                          <BoltIcon
+                            v-else
+                            class="h-3.5 w-3.5 flex-shrink-0 opacity-90"
+                            aria-hidden="true"
+                          />
+                          <span class="truncate">{{ expertCapsuleLabel }}</span>
+                          <svg
+                            v-if="!isExpertMode"
+                            class="hidden sm:block h-3 w-3 flex-shrink-0 opacity-60 transition-transform"
+                            :class="{ 'rotate-180': showExpertSelector }"
+                            fill="none"
+                            stroke="currentColor"
+                            viewBox="0 0 24 24"
+                          >
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 9l6 6 6-6" />
+                          </svg>
+                      </button>
+                      <button
+                        v-if="isExpertMode && !isInteractionLocked"
+                        type="button"
+                        class="flex h-5 w-5 mr-1 items-center justify-center rounded-full opacity-70 hover:opacity-100 hover:bg-black/10 dark:hover:bg-white/15 transition-colors flex-shrink-0"
+                        title="恢复智能委派"
+                        aria-label="恢复智能委派"
+                        @click.stop="selectAutoRouting"
+                      >
+                        <svg class="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" d="M6 18L18 6M6 6l12 12" />
                         </svg>
-                        <svg
-                          v-else-if="isExpertMode"
-                          class="h-3.5 w-3.5 flex-shrink-0 opacity-90"
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                          aria-hidden="true"
-                        >
-                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                        </svg>
-                        <BoltIcon
-                          v-else
-                          class="h-3.5 w-3.5 flex-shrink-0 opacity-90"
-                          aria-hidden="true"
-                        />
-                        <span class="truncate">{{ expertCapsuleLabel }}</span>
-                        <svg
-                          class="hidden sm:block h-3 w-3 flex-shrink-0 opacity-60 transition-transform"
-                          :class="{ 'rotate-180': showExpertSelector }"
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                        >
-                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 9l6 6 6-6" />
-                        </svg>
-                    </button>
+                      </button>
+                    </div>
 
                     <Teleport to="body">
                       <transition

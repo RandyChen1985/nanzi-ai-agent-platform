@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 
 import {
   canPreviewWithDocumentViewer,
+  isPreviewableTextFileName,
   shouldDownloadInsteadOfPreview,
   resolveDocumentViewerMime,
   getWorkspaceFileExtension,
@@ -62,6 +63,11 @@ assert.equal(canPreviewWithDocumentViewer('a.rst'), false, '.rst 官方不支持
 assert.equal(canPreviewWithDocumentViewer('a.env'), false, '.env 官方不支持，仍走 iframe')
 
 // --- 画布语义：文本格式必须留在 'code'，只有 Office 走 'document' ---
+assert.equal(
+  isPreviewableTextFileName('a.jsonl'),
+  true,
+  '.jsonl 必须按可预览文本处理，否则只读宿主点击 [打开] 会落到「不支持内嵌预览」',
+)
 assert.equal(OFFICE_PREVIEW_EXTENSIONS.size, 6, 'OFFICE_PREVIEW_EXTENSIONS 应为 6 种')
 for (const name of ['a.docx', 'a.doc', 'a.xlsx', 'a.xls', 'a.xlsm', 'a.pptx']) {
   assert.equal(OFFICE_PREVIEW_EXTENSIONS.has(getWorkspaceFileExtension(name)), true, `${name} 应为 Office 预览`)

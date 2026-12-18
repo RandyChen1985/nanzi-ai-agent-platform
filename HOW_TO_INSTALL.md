@@ -334,6 +334,12 @@ NanZi 开源智能体平台是企业级的多智能体编排与数据智能洞�
     API Key 只在终端显示一次，请立即保存。三个脚本分别用于创建管理员、重新生成 API Key
     和重置管理员密码。
 
+    > `db-prod-pg/` 下的三个脚本固定按 PostgreSQL 连接，连接参数取项目根 `.env` 或环境变量中的
+    > `POSTGRES_HOST` / `POSTGRES_PORT` / `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD`
+    > （`db-prod/` 下对应脚本固定按 MySQL 连接，取 `MYSQL_*`），不依赖 `.env` 中 `DATABASE_TYPE`
+    > 的默认值。若 `.env` 尚未填写这些必填项，脚本会在连接前直接提示缺了哪些变量，不会再因为
+    > 默认 `DATABASE_TYPE=mysql` 而误连 MySQL。
+
 5.  **配置平台运行时**：
     在项目根目录 `.env` 中选择 PostgreSQL 主库（`POSTGRES_DB` 须与导入时的目标库名一致）：
     ```dotenv

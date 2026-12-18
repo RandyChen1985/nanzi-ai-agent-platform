@@ -648,7 +648,7 @@ app.add_middleware(
     allow_origins=resolve_cors_origins(settings.ALLOWED_ORIGINS),
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["Content-Type", "Authorization", "X-API-Key", "Accept", "Origin", "User-Agent", "DNT", "Cache-Control", "X-Requested-With"],
+    allow_headers=["Content-Type", "Authorization", "X-API-Key", "Accept", "Origin", "User-Agent", "DNT", "Cache-Control", "X-Requested-With", "X-Ignore-Auth-Redirect"],
     expose_headers=["Content-Type", "Authorization", "X-API-Key"],
 )
 

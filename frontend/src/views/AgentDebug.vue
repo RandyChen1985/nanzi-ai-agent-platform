@@ -640,6 +640,10 @@ const fetchModels = async () => {
 };
 
 const messages = ref<Message[]>([]);
+/** 最后一条智能体消息（跳过 system 分隔消息等），流式结束复查以它为准。 */
+const lastAgentMessage = computed(() =>
+  [...messages.value].reverse().find((m) => m.role === "agent"),
+);
 const displayMessages = computed(() => {
   const raw = messages.value;
   if (!raw || raw.length === 0) return [];
@@ -5067,7 +5071,7 @@ onUnmounted(() => {
                               </div>
                               <div>
                                   <div class="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1 opacity-70">智能体</div>
-                                  <div class="text-gray-600 dark:text-gray-300 text-xs sm:text-sm"><MessageRenderer :content="stripInternalContextBlocks(turn.summary || 'N/A')" @open-canvas="handleOpenCanvas" @preview-generated-file="previewGeneratedFileInCanvas" /></div>
+                                  <div class="text-gray-600 dark:text-gray-300 text-xs sm:text-sm"><MessageRenderer :content="stripInternalContextBlocks(turn.summary || 'N/A')" :conversation-id="conversationId" @open-canvas="handleOpenCanvas" @preview-generated-file="previewGeneratedFileInCanvas" /></div>
                               </div>
                           </div>
 
@@ -5377,7 +5381,7 @@ onUnmounted(() => {
               >
                 <template v-for="parts in [splitUserMessageContent(msg.content)]" :key="'user-parts'">
                   <template v-if="parts.hasContext">
-                    <MessageRenderer v-if="parts.userPart" :content="parts.userPart" @open-canvas="handleOpenCanvas" @preview-generated-file="previewGeneratedFileInCanvas" />
+                    <MessageRenderer v-if="parts.userPart" :content="parts.userPart" :conversation-id="conversationId" @open-canvas="handleOpenCanvas" @preview-generated-file="previewGeneratedFileInCanvas" />
                     <div v-if="parts.userPart" class="my-2.5 border-t border-white/30" role="separator" />
                     <details class="group/sys mt-2 text-[10px] text-white/70 select-none">
                       <summary class="cursor-pointer hover:text-white flex items-center gap-1 font-semibold focus:outline-none list-none [&::-webkit-details-marker]:hidden">
@@ -5391,7 +5395,7 @@ onUnmounted(() => {
                       </div>
                     </details>
                   </template>
-                  <MessageRenderer v-else :content="msg.content" @open-canvas="handleOpenCanvas" @preview-generated-file="previewGeneratedFileInCanvas" />
+                  <MessageRenderer v-else :content="msg.content" :conversation-id="conversationId" @open-canvas="handleOpenCanvas" @preview-generated-file="previewGeneratedFileInCanvas" />
                 </template>
 
                 <!-- Attached Files In Bubble -->
@@ -5769,6 +5773,8 @@ onUnmounted(() => {
                 <MessageRenderer
                   v-if="!msg.groundingBlocked && !msg.datasetNavigation?.groups?.length"
                   :content="visibleStreamBody(msg)"
+                  :conversation-id="conversationId"
+                  :is-streaming="isProcessing && msg.id === lastAgentMessage?.id"
                   :hide-quick-buttons="!!msg.businessConfirmation || !!msg.userQuestion"
                   @quick-question="handleQuickQuestion"
                   @show-citation="(payload) => handleShowCitation(msg, payload.id, payload.anchor)"
