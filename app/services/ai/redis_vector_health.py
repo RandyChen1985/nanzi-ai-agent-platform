@@ -1,4 +1,7 @@
-"""Redis Stack / RediSearch vector index connectivity probe for memory service."""
+"""Redis vector index connectivity probe for memory service.
+
+接受 Redis 8+（内置向量检索）或带 RediSearch 模块的 Redis Stack / Redis 7+。
+"""
 import logging
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -28,9 +31,9 @@ class RedisVectorHealthService:
             return _CACHE[1]
 
         hints: List[str] = [
-            "请使用 Redis Stack（或已加载 RediSearch 模块的 Redis 7+）。",
+            "请使用 Redis 8+（已内置向量检索）或 Redis Stack（或已加载 RediSearch 模块的 Redis 7+）。",
             "在 .env 中将 REDIS_DB 设为 0（RediSearch 索引仅支持 database 0）。",
-            "示例：docker run -d --name redis-stack -p 6379:6379 redis/redis-stack-server:latest",
+            "示例：docker run -d --name nanzi-redis -p 6379:6379 docker.io/library/redis:8.0",
             "修改配置后重启后端服务，再在本页点击「重新检测」。",
         ]
 
@@ -121,7 +124,7 @@ class RedisVectorHealthService:
                     RedisVectorHealthService._check_item(
                         "redisearch_module",
                         False,
-                        "Redis 不支持 MODULE LIST / RediSearch，请改用 Redis Stack",
+                        "Redis 不支持 MODULE LIST / RediSearch，请改用 Redis 8+ 或 Redis Stack",
                     )
                 )
             else:

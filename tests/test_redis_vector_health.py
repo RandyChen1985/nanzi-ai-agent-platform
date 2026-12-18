@@ -17,6 +17,9 @@ async def test_check_fails_when_redis_disabled():
         result = await RedisVectorHealthService.check(force=True)
     assert result["ok"] is False
     assert any(c["name"] == "redis_enabled" and not c["passed"] for c in result["checks"])
+    # 提示要覆盖 Redis 8 内置向量检索与 Redis Stack 两种可选部署
+    assert any("Redis 8" in h for h in result["hints"])
+    assert any("Redis Stack" in h for h in result["hints"])
 
 
 @pytest.mark.asyncio

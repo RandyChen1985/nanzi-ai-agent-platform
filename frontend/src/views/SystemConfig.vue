@@ -308,7 +308,7 @@ const testRedisVectorSearch = async (force = true) => {
         : {
             ok: false,
             message: detail || e.message || 'Redis 向量搜索检测失败',
-            hints: ['请确认 Redis Stack / RediSearch 模块已启用，并检查 Redis 连接配置。'],
+            hints: ['请确认使用 Redis 8+（内置向量检索）或 Redis Stack / RediSearch 模块已启用，并检查 Redis 连接配置。'],
             checks: [],
           }
     redisVectorHealth.value = data

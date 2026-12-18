@@ -2,6 +2,12 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-18 Redis 8 内置向量适配与 KS3 工作区运维文档
+
+|---|---|---|---|---|
+| Redis 8 内置向量检索适配（Compose 切换 redis:8.0 + appendonly/volume，健康检查/前端提示与实例标识同步） | 部署/文档：`docker/docker-compose.yml`（redis 镜像 `redis/redis-stack:latest` → `docker.io/library/redis:8.0`，`command: redis-server --appendonly yes`，新增命名卷 `redis_data:/data`）、`HOW_TO_INSTALL.md`（推荐 Redis 8+ 与 `docker pull docker.io/library/redis:8.0` 启动示例，保留 Redis Stack 兼容说明，示例日志 `Redis 地址` `/2` → `/0`）；后端：`app/services/ai/redis_vector_health.py`（健康检查提示与报错覆盖 Redis 8+ / Redis Stack，示例命令改 `docker.io/library/redis:8.0`）、`app/services/instance_registry.py`（检测到 `search` 模块时 8.x 标为 `Redis（内置向量）`，7.x 保持 `Redis Stack`）；前端：`frontend/src/views/MemoryManagement.vue`、`frontend/src/views/SystemConfig.vue`（向量检测提示与步骤文案同步支持 Redis 8+ / Redis Stack）；测试：`tests/test_redis_vector_health.py`、`tests/core/test_instance_registry.py` | 利用 Redis 8.0+ 已内置向量检索（原 Redis Stack 能力并入开源版）的能力，Compose 默认不再使用未锁版本的 `redis/redis-stack:latest`，并为内存/会话/向量索引补上持久化；健康检查与实例信息不再把 Redis 8 误标为 Redis Stack。 | ✅ `tests/test_redis_vector_health.py` + `tests/core/test_instance_registry.py` + `tests/core/test_instance_identity.py` **42 passed**；读取 compose 的相关测试（deploy env / docker mcp / scheduler / timezone）**21 passed**（前端子集 **11 passed**）；引用 SystemConfig/MemoryManagement 的前端契约 **645 passed / 1 skipped / 1 既有失败**（`test_form_control_border_contract.py` 的 SystemConfig 边框类名计数断言，与本次文案改动无关）；`node tests/frontend/compile_vue_templates.cjs` **399 SFC / 0 problems**；`vue-tsc -b` **exit 0**；compose YAML 解析通过；未跑后端/前端全量、未执行 `./dev.sh` | 2026-12-18 |
+| 新增工作区接入金山云 KS3 运维指南（JuiceFS 方案）并在安装/FAQ 补充入口 | 文档：`docs/md/workspace_ks3_juicefs_ops_guide.md`（新增 443 行：方案选型与 POSIX 语义对比、JuiceFS + 金山云 KS3 架构、K8s JuiceFS CSI 与 Docker 宿主机挂载、存量数据迁移、`browser-profiles` 隔离与验收脚本）、`HOW_TO_INSTALL.md`（`HOST_DATA_DIR` 说明处与 Q7 补入口）、`FAQ.md`（Q8 与 K8s 沙箱章节补入口） | 纯文档变更，无代码/数据库/依赖改动；强调不要在运维层用裸 `s3fs-fuse` / `mountpoint-s3` 挂载 KS3，推荐 JuiceFS 提供完整 POSIX 共享卷，业务代码 0 改动。 | 纯文档变更，未运行测试；未执行 `./dev.sh` | 2026-12-18 |
+
 ## 2026-12-18 LDAP 目录分页截断修复 + UI 细节修复
 
 |---|---|---|---|---|
