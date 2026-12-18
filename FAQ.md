@@ -3913,6 +3913,13 @@ sequenceDiagram
 - **预热不会为「别人正在建容器」白等**：`lazy_sandbox=True` 的调用（preflight 预热、构建段）要的是「调 Bash 时才拉起」的代理，遇到 `ensure` 正在跑的建容器任务**不 join**，直接返回代理（毫秒级）；容器由打开会话时的自动预热或首次 Bash 自己拉起，就绪后写进缓存接管。因此卡片写「待按需拉起」只是如实描述，不代表有什么没准备好。
 - **预算（10s / 60s）现在只是兜底**：它兜的是「技能发现、会话目录初始化本身卡住」这类真卡死；正常情况下预热毫秒级返回，容器构建不计入这段等待。真要缩短冷启动，仍是预构建镜像 + 用 `sandbox_idle_time` 覆盖实际提问间隔。
 
+##### Q8: 工作区目录目前是本地盘吗？想接入金山云 KS3 等对象存储怎么搞，需要改代码吗？
+
+- **现状**：平台当前的工作区与数据根目录（`/app/data`）完全基于本地 POSIX 文件系统（Docker 下映射宿主机 `HOST_DATA_DIR`，K8s 下默认挂载单副本 RWO PVC `nanzi-ai-agent-data`）。
+- **推荐做法（业务代码 0 改动）**：在运维基础设施层使用 **JuiceFS + 金山云 KS3**（元数据复用现有 MySQL / PostgreSQL，数据分块持久化至 KS3 内网桶），对外提供**完整 POSIX 兼容、支持跨节点共享（RWX）**的挂载卷。Docker 宿主机挂载后对齐 `HOST_DATA_DIR`，K8s 集群通过 JuiceFS CSI 替换平台共享 PVC 即可——沙箱容器与工作空间全部能力（上传预览、回收站、团队只读挂载、`.versions` 历史版本）无缝兼容。
+- **严禁踩坑**：不要直接用裸 `s3fs-fuse` / `mountpoint-s3` 挂载 KS3 当工作区，因其不支持硬链接（`os.link`）、目录 `rename` 非原子且 `inode` 易漂移，会破坏防覆盖上传、历史版本快照与沙箱运行。
+- **完整运维手册**（含 K8s CSI / Docker systemd 挂载配置、存量数据迁移、`browser-profiles` 隔离与验收脚本）：[`docs/md/workspace_ks3_juicefs_ops_guide.md`](docs/md/workspace_ks3_juicefs_ops_guide.md)。
+
 ---
 
 #### 7.3.6 Kubernetes 原生 Pod 安全沙箱（k8s 策略详解）
@@ -3936,6 +3943,7 @@ sequenceDiagram
   - **防误删保护**：NanZi 定制生命周期适配器在沙箱 Pod 结束或超时清理时，绝对不会误删任何共享持久卷；
 - **动态独立 PVC 方案（强隔离，需显式声明）**：把 `sandbox_k8s_existing_pvc` 填为 `none`（或 `disabled`/`off`/`false`/`-`），平台将为每个工作区动态申请专属独立 PVC（通过 `sandbox_k8s_storage_class` 与 `sandbox_k8s_storage_size` 控制），并可通过 `sandbox_k8s_delete_pvc_on_close` 开关配置沙箱关闭时是否连带销毁 PVC。**此模式下沙箱内 `/workspace` 是一块全新空卷，看不到用户工作区**（属管理员有意选择，平台不再告警）。
   - 若留空但**自动探测失败**（平台未运行在 K8s、数据目录非 PVC 等），平台会安全回退到该独立空卷模式，并在日志与 RBAC 自检结果中给出提醒。
+- **对接对象存储扩容（金山云 KS3 等）**：若需将平台数据卷从单节点 RWO 本地盘扩展为大容量跨节点共享卷（RWX），可在运维层通过 **JuiceFS CSI + 金山云 KS3** 提供 `ReadWriteMany` PVC 替换默认 `nanzi-ai-agent-data`，业务代码无需修改，沙箱自动探测与 `subPath` 共享挂载继续生效。详细配置与迁移步骤见：[`docs/md/workspace_ks3_juicefs_ops_guide.md`](docs/md/workspace_ks3_juicefs_ops_guide.md)。
 
 ##### 3. 所需权限与 RBAC 配置
 NanZi 平台 Pod 仅需在沙箱命名空间（默认与平台同命名空间 `nanzi-ai-agent`）拥有管理 Pod 与 PVC 的最小权限：

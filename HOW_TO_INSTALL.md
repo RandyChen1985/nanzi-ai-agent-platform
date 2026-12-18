@@ -433,6 +433,7 @@ NanZi 开源智能体平台是企业级的多智能体编排与数据智能洞�
               - HOST_DATA_DIR=/data/yunshu-aiagent/data
             ```
             `HOST_DATA_DIR` 不是平台容器内的 `/app/data`，而是宿主机 Docker daemon 能访问的真实目录。修改 `.env` 或 Compose 后必须重新创建平台容器，旧的用户沙箱也需要停止并重新创建才能获得新的挂载。
+            *   *扩展存储提示（金山云 KS3 / 对象存储）*：若希望将工作区数据持久化到金山云 KS3 等对象存储，**无需修改平台代码**，可在宿主机通过 **JuiceFS + KS3** 挂载为完整 POSIX 目录后将 `HOST_DATA_DIR` 指向该挂载点（K8s 环境使用 JuiceFS CSI 提供 RWX PVC）。详见：[`docs/md/workspace_ks3_juicefs_ops_guide.md`](docs/md/workspace_ks3_juicefs_ops_guide.md)。
 4.  **一键启动与停止服务**：
     平台封装了高内聚的容器启动管理脚本，能自动完成冲突校验与状态检测：
     ```bash
@@ -618,4 +619,9 @@ INFO:     Uvicorn running on http://0.0.0.0:8001 (Press CTRL+C to quit)
     ```
     *（注：将 `laplace-mysql` 替换为您实际运行的 MySQL 容器名）*
     以此方式登录后，容器环境及客户端连接均强制锁定为 `utf8mb4`，再次执行或贴入含中文的 SQL 语句就不会丢失中文了。
+
+### Q7: 工作区数据目录能否接入金山云 KS3 等对象存储？需要改代码吗？
+*   **结论**：平台默认使用本地 POSIX 文件系统（`./data` 或容器内 `/app/data`，K8s 下默认 RWO PVC）。若要接入金山云 KS3 等对象存储，**推荐在运维层通过 JuiceFS + KS3 挂载为完整 POSIX 共享卷，业务代码 0 改动即可上线**，同时支持 K8s 沙箱通过共享 RWX PVC 自动复用。
+*   **避坑提醒**：**切勿直接用裸 `s3fs-fuse` 或 `mountpoint-s3` 挂载 KS3 作为 `/app/data`**。平台工作区的团队历史版本快照（`.versions`）、防覆盖上传、回收站目录重命名与沙箱运行强依赖硬链接（`os.link`）、`O_EXCL`、原子目录 `rename` 及稳定 `inode`，伪 POSIX 挂载会导致功能异常。
+*   **完整运维操作手册**（含 K8s JuiceFS CSI、Docker 宿主机挂载、存量数据迁移及验收脚本）：[`docs/md/workspace_ks3_juicefs_ops_guide.md`](docs/md/workspace_ks3_juicefs_ops_guide.md)。
 
