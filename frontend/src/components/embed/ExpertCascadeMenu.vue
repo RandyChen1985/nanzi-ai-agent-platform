@@ -491,19 +491,6 @@ onUnmounted(() => {
       <button
         type="button"
         class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors border"
-        :class="highlightedCategory === 'team'
-          ? 'bg-teal-50 text-teal-700 border-teal-200 font-semibold dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800'
-          : 'border-transparent text-gray-500 hover:bg-gray-200/60 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-gray-700/70 dark:hover:text-gray-200'"
-        title="只看专家团：选中后由团主专家调度整团"
-        @click.stop="switchCategory('team')"
-      >
-        <span>专家团</span>
-        <span class="text-[10px] opacity-75">{{ expertTeams.length }}</span>
-      </button>
-
-      <button
-        type="button"
-        class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors border"
         :class="highlightedCategory === 'system'
           ? 'bg-primary/10 text-primary border-primary/20 font-semibold dark:bg-primary/20'
           : 'border-transparent text-gray-500 hover:bg-gray-200/60 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-gray-700/70 dark:hover:text-gray-200'"
@@ -523,6 +510,19 @@ onUnmounted(() => {
       >
         <span>自定义</span>
         <span class="text-[10px] opacity-75">{{ customAgents.length }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors border"
+        :class="highlightedCategory === 'team'
+          ? 'bg-teal-50 text-teal-700 border-teal-200 font-semibold dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800'
+          : 'border-transparent text-gray-500 hover:bg-gray-200/60 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-gray-700/70 dark:hover:text-gray-200'"
+        title="只看专家团：选中后由团主专家调度整团"
+        @click.stop="switchCategory('team')"
+      >
+        <span>专家团</span>
+        <span class="text-[10px] opacity-75">{{ expertTeams.length }}</span>
       </button>
     </div>
 
