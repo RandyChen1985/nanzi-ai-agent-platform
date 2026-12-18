@@ -42,13 +42,74 @@ const filePathRegex = new RegExp(
 /** 平台内部地址（API / 静态资源）本来就能直接打开，不追加画布链接。 */
 const INTERNAL_PATH_PATTERN = /^\/?(?:api|static|assets)\//i;
 
-const appendOpenLinkToPath = (rawPathVal: string): string => {
+/** 校验函数或允许集合：用于限定仅对后端确认存在的路径注入 `[打开]`。 */
+export type AllowedFilePathsFilter =
+  | ReadonlySet<string>
+  | ((path: string) => boolean);
+
+/** 将 HTML 文本中的 `&amp;` 实体还原为 `&`（如 `reports/R&amp;D.md` → `reports/R&D.md`）。 */
+const decodeHtmlPathEntities = (raw: string): string =>
+  raw.replace(/&amp;/gi, '&');
+
+const normalizeMatchedPath = (rawPathVal: string): string => {
   // 占位符理论上进不来（片段类排除了 `#`），保留兜底：历史版本曾把标签吃掉后残留。
-  const pathVal = rawPathVal.replace(/###HTML_TAG_PLACEHOLDER_\d+###/g, '').trim();
+  const cleaned = rawPathVal.replace(/###HTML_TAG_PLACEHOLDER_\d+###/g, '').trim();
+  if (!cleaned) return '';
+  const pathVal = decodeHtmlPathEntities(cleaned);
+  if (INTERNAL_PATH_PATTERN.test(pathVal)) return '';
+  return pathVal;
+};
+
+const isPathAllowedByFilter = (
+  pathVal: string,
+  allowedPaths?: AllowedFilePathsFilter,
+): boolean => {
+  if (!allowedPaths) return true;
+  if (typeof allowedPaths === 'function') return allowedPaths(pathVal);
+  return allowedPaths.has(pathVal);
+};
+
+const appendOpenLinkToPath = (
+  rawPathVal: string,
+  allowedPaths?: AllowedFilePathsFilter,
+): string => {
+  const pathVal = normalizeMatchedPath(rawPathVal);
   if (!pathVal) return rawPathVal;
-  if (INTERNAL_PATH_PATTERN.test(pathVal)) return rawPathVal;
+  if (!isPathAllowedByFilter(pathVal, allowedPaths)) return rawPathVal;
+  const visiblePath = rawPathVal.replace(/###HTML_TAG_PLACEHOLDER_\d+###/g, '').trim();
   const canvasUrl = `canvas://file?path=${encodeURIComponent(pathVal)}`;
-  return `${pathVal}<a href="${canvasUrl}" class="inline-flex items-center text-primary dark:text-primary hover:underline font-bold ml-1.5 text-[10.5px]" title="点击在画布中打开文件" style="cursor: pointer;">[打开]</a>`;
+  return `${visiblePath}<a href="${canvasUrl}" class="inline-flex items-center text-primary dark:text-primary hover:underline font-bold ml-1.5 text-[10.5px]" title="点击在画布中打开文件" style="cursor: pointer;">[打开]</a>`;
+};
+
+const collectCandidatePathsFromText = (text: string, sink: Set<string>): void => {
+  if (!text) return;
+  filePathRegex.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = filePathRegex.exec(text)) !== null) {
+    const pathVal = normalizeMatchedPath(match[0]);
+    if (pathVal) sink.add(pathVal);
+  }
+  filePathRegex.lastIndex = 0;
+};
+
+/**
+ * 从已渲染的 HTML 片段中提取所有可能触发 `[打开]` 链接的候选本地文件路径（去重）。
+ *
+ * 与 `MessageRenderer` 的占位符保护口径保持一致：跳过已有 `<a>...</a>` 及 HTML 标签属性，
+ * 同时覆盖正文与 `<code>...</code>` 内文本，确保提出来的候选路径集合与实际注入集合完全对齐。
+ */
+export const extractCandidateFilePathsFromHtml = (html: string): string[] => {
+  if (!html) return [];
+  const candidates = new Set<string>();
+  const withoutLinks = html.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, ' ');
+  const plainText = withoutLinks.replace(/<[^>]+>/g, ' ');
+  collectCandidatePathsFromText(plainText, candidates);
+  // 单独再扫一遍非链接内的 <code>，与 `postProcessHtml` 的 `<code>` 兜底口径保持一致
+  withoutLinks.replace(/<code>([^<]*)<\/code>/gi, (_match, inner: string) => {
+    collectCandidatePathsFromText(inner, candidates);
+    return '';
+  });
+  return Array.from(candidates);
 };
 
 /**
@@ -56,6 +117,12 @@ const appendOpenLinkToPath = (rawPathVal: string): string => {
  *
  * 传入的必须是**已渲染的 HTML 片段**（`MessageRenderer` 在标签被替换成占位符之后调用），
  * 匹配到的原文一律原样保留，只在后面追加 `<a>`——所以路径本身不会被改写。
+ *
+ * 传入 `allowedPaths` 时，仅对命中该集合/谓词的路径追加 `[打开]`（用于后端存在性校验过滤）；
+ * 省略时保持无条件追加（兼容纯正则单测与调用方）。
  */
-export const injectOpenLinksForPaths = (text: string): string =>
-  text.replace(filePathRegex, (pathVal) => appendOpenLinkToPath(pathVal));
+export const injectOpenLinksForPaths = (
+  text: string,
+  allowedPaths?: AllowedFilePathsFilter,
+): string =>
+  text.replace(filePathRegex, (pathVal) => appendOpenLinkToPath(pathVal, allowedPaths));

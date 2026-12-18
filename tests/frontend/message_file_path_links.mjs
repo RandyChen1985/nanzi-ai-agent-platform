@@ -12,7 +12,10 @@
  */
 import process from 'node:process';
 
-import { injectOpenLinksForPaths } from '../../frontend/src/utils/messageFilePathLinks.ts';
+import {
+  extractCandidateFilePathsFromHtml,
+  injectOpenLinksForPaths,
+} from '../../frontend/src/utils/messageFilePathLinks.ts';
 
 const failures = [];
 const check = (name, condition, detail = '') => {
@@ -130,6 +133,49 @@ const twiceHtml = injectOpenLinksForPaths(twice);
 check('同扩展名两次都成链', openLinkCount(twiceHtml) === 2, twiceHtml);
 check('同扩展名第一条路径完整', twiceHtml.includes('path=%2Ftmp%2Fa%2Fone.json'), twiceHtml);
 check('同扩展名第二条路径完整', twiceHtml.includes('path=%2Ftmp%2Fb%2Ftwo.json'), twiceHtml);
+
+// ---------------------------------------------------------------------------
+// 8. 按白名单（后端存在性校验结果）过滤：非工作区路径绝不追加 [打开]
+// ---------------------------------------------------------------------------
+const mixedText = '新增 docs/md/workspace_ks3_juicefs_ops_guide.md，产物 /workspace/reports/ok.md';
+const allowedSet = new Set(['/workspace/reports/ok.md']);
+const filteredHtml = injectOpenLinksForPaths(mixedText, allowedSet);
+check('非工作区路径不在白名单时不追加 [打开]', !filteredHtml.includes('workspace_ks3_juicefs_ops_guide.md<a'), filteredHtml);
+check('工作区存在路径在白名单时正常追加 [打开]', openLinkCount(filteredHtml) === 1, filteredHtml);
+check('过滤后仅保留工作区路径的打开链接', linkedPathOf(filteredHtml) === '/workspace/reports/ok.md', String(linkedPathOf(filteredHtml)));
+
+const filteredByFn = injectOpenLinksForPaths(mixedText, (p) => p.startsWith('/workspace/'));
+check('支持谓词函数过滤路径', openLinkCount(filteredByFn) === 1 && linkedPathOf(filteredByFn) === '/workspace/reports/ok.md', filteredByFn);
+
+const emptyFilterHtml = injectOpenLinksForPaths(mixedText, new Set());
+check('空白名单时所有路径均不追加 [打开]', emptyFilterHtml === mixedText, emptyFilterHtml);
+
+// ---------------------------------------------------------------------------
+// 9. HTML 候选路径提取：覆盖正文与 <code>，跳过 <a> 与平台内部路径
+// ---------------------------------------------------------------------------
+const sampleRenderedHtml = [
+  '<p>新增 <code>docs/md/workspace_ks3_juicefs_ops_guide.md</code> 与 <code>HOW_TO_INSTALL.md</code></p>',
+  '<p>外部链接 <a href="https://github.com/a/b/docs/other.md">docs/inside_link.md</a></p>',
+  '<p>内部接口 /api/v1/chat/fs/preview.json 与静态 /static/uploads/a.json</p>',
+  '<p>真实产物 /workspace/reports/ok.md 与重复 <code>/workspace/reports/ok.md</code></p>',
+].join('');
+const extracted = extractCandidateFilePathsFromHtml(sampleRenderedHtml);
+check('提取包含 code 内带目录路径', extracted.includes('docs/md/workspace_ks3_juicefs_ops_guide.md'), JSON.stringify(extracted));
+check('提取包含正文真实路径', extracted.includes('/workspace/reports/ok.md'), JSON.stringify(extracted));
+check('提取跳过已有 <a> 内的路径', !extracted.includes('docs/inside_link.md') && !extracted.some((p) => p.includes('other.md')), JSON.stringify(extracted));
+check('提取排除裸文件名与内部路径', !extracted.includes('HOW_TO_INSTALL.md') && !extracted.some((p) => p.startsWith('/api/') || p.startsWith('/static/')), JSON.stringify(extracted));
+check('提取结果自动去重', extracted.length === 2, JSON.stringify(extracted));
+
+// ---------------------------------------------------------------------------
+// 10. HTML 实体 &amp; 还原：含 & 的工作区文件名（如 reports/R&D.md）校验与链接参数一致
+// ---------------------------------------------------------------------------
+const ampRenderedHtml = '<p>报告：<code>reports/R&amp;D.md</code></p>';
+const ampExtracted = extractCandidateFilePathsFromHtml(ampRenderedHtml);
+check('HTML 实体 &amp; 还原为真实路径', ampExtracted.length === 1 && ampExtracted[0] === 'reports/R&D.md', JSON.stringify(ampExtracted));
+const ampLinked = injectOpenLinksForPaths('reports/R&amp;D.md', new Set(['reports/R&D.md']));
+check('含 & 路径命中白名单后追加 [打开]', openLinkCount(ampLinked) === 1, ampLinked);
+check('含 & 路径可见文本保留 HTML 转义不破坏 DOM', ampLinked.startsWith('reports/R&amp;D.md<a '), ampLinked);
+check('含 & 路径链接 path 参数为解码后的真实文件名', linkedPathOf(ampLinked) === 'reports/R&D.md', String(linkedPathOf(ampLinked)));
 
 if (failures.length) {
   console.error('message_file_path_links 行为测试失败：');

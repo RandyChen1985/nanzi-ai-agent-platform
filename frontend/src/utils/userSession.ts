@@ -11,6 +11,7 @@
 
 import { clearNavigationSnapshot } from '../composables/useNavigation'
 import { clearUserScopedStorage } from './sessionCleanup'
+import { clearWorkspacePathExistsCache } from './workspacePathExists'
 
 type UserInfoLike = Record<string, any>
 
@@ -46,9 +47,10 @@ export function persistUserInfo(userInfo: UserInfoLike | null | undefined): User
  * 这里也不再写 `document.cookie` 删它——那种赋值是空操作，只会误导排查者。
  */
 export function clearUserSession(): void {
-  // 先清内存：`clearNavigationSnapshot` 会作废在途的导航请求，避免旧身份迟到的响应
-  // 把菜单与快照重新写回来（只删 localStorage 挡不住它）。
+  // 先清内存：`clearNavigationSnapshot` 与 `clearWorkspacePathExistsCache` 会作废在途请求，
+  // 避免旧身份迟到的响应把菜单或工作区路径缓存重新写回来（只删 localStorage 挡不住它）。
   clearNavigationSnapshot()
+  clearWorkspacePathExistsCache()
   // 再清 localStorage / sessionStorage 中属于这个身份的所有副本，清单集中在
   // `sessionCleanup`，401 拦截器走同一个入口，避免两套清理逻辑各自漏键。
   clearUserScopedStorage()

@@ -1044,7 +1044,7 @@ async def list_files(
 
 
 TEXT_PREVIEW_EXTENSIONS = {
-    ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".sql", ".py", ".js", ".ts",
+    ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".jsonl", ".sql", ".py", ".js", ".ts",
     ".jsx", ".tsx", ".mjs", ".cjs", ".vue", ".sh", ".bash", ".xml", ".html", ".css",
     ".yaml", ".yml", ".ini", ".conf", ".toml", ".log", ".env", ".htm",
     ".go", ".java", ".c", ".cpp", ".h", ".hpp", ".rs", ".rb", ".diff", ".patch",
@@ -1593,6 +1593,93 @@ async def preview_file(
             filename=os.path.basename(safe_path),
         )
     raise HTTPException(status_code=400, detail="不支持预览该类型的文件。")
+
+
+MAX_CHECK_EXISTS_PATHS = 100
+MAX_CHECK_EXISTS_PATH_LENGTH = 1024
+
+
+class CheckExistsRequest(BaseModel):
+    paths: List[str] = Field(
+        default_factory=list,
+        max_length=MAX_CHECK_EXISTS_PATHS,
+        description="待校验的候选文件路径列表（单次最多 100 条）",
+    )
+    conversation_id: Optional[str] = Field(default=None, description="所属会话 ID")
+
+
+class CheckExistsResponse(BaseModel):
+    exists: Dict[str, bool] = Field(
+        default_factory=dict,
+        description="各候选路径在当前用户工作区/授权范围内是否真实存在且可打开",
+    )
+
+
+def _check_fs_paths_exist(
+    paths: List[str],
+    conversation_id: Optional[str],
+    user_info: Dict[str, Any],
+    *,
+    workspace_root: str,
+) -> Dict[str, bool]:
+    """批量判定候选路径是否真实存在且在当前用户授权范围内。
+
+    与 `/preview` 复用同一套 `_resolve_fs_file_path(..., must_exist=True)`（含软链越权校验）：
+    - 403 越权与 404 不存在统一折叠为 False，绝不向调用方泄漏权限差异或宿主机物理路径；
+    - 仅用于前端决定是否为消息里的候选路径渲染 `[打开]` 按钮。
+    """
+    result: Dict[str, bool] = {}
+    seen: set[str] = set()
+    for raw in paths:
+        if not isinstance(raw, str):
+            continue
+        if raw in seen:
+            continue
+        seen.add(raw)
+        cleaned = raw.strip()
+        if not cleaned or len(cleaned) > MAX_CHECK_EXISTS_PATH_LENGTH or "\x00" in cleaned:
+            result[raw] = False
+            continue
+        try:
+            _resolve_fs_file_path(
+                cleaned,
+                conversation_id,
+                user_info,
+                workspace_root=workspace_root,
+                must_exist=True,
+            )
+            result[raw] = True
+        except HTTPException:
+            result[raw] = False
+        except (OSError, ValueError):
+            result[raw] = False
+    return result
+
+
+@router.post(
+    "/check-exists",
+    response_model=StandardResponse[CheckExistsResponse],
+    summary="批量校验消息中的候选文件路径是否可打开",
+    description="复用工作区文件解析与权限校验，仅返回布尔映射，用于决定消息渲染时是否展示 [打开] 按钮。",
+)
+async def check_fs_paths_exist(
+    body: CheckExistsRequest,
+    user_info: Dict[str, Any] = Depends(require_api_key),
+):
+    if not body.paths:
+        return StandardResponse(data=CheckExistsResponse(exists={}))
+
+    from app.services.ai.runtime.agentscope.workspace import resolve_workspace_root
+
+    workspace_root = await resolve_workspace_root()
+    exists_map = await run_in_threadpool(
+        _check_fs_paths_exist,
+        body.paths,
+        body.conversation_id,
+        user_info,
+        workspace_root=workspace_root,
+    )
+    return StandardResponse(data=CheckExistsResponse(exists=exists_map))
 
 
 def _is_path_within_root(parent: str, child: str) -> bool:

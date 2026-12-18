@@ -1171,6 +1171,7 @@
                                                                   :content="visibleStreamBody(msg)"
                                                                   :theme="config.markdownTheme"
                                                                   :conversation-id="conversationId"
+                                                                  :is-streaming="isProcessing && msg.id === lastAgentMessage?.id"
                                                                   :enable-browser-open="true"
                                                                   :quick-context="quickContextForMessage(msg)"
                                                                   :hide-quick-buttons="!!msg.businessConfirmation || !!msg.userQuestion"
@@ -2950,6 +2951,7 @@ const handleShareRevoked = (_shareId: string) => {
   historySidebarRef.value?.reloadShares?.();
 };
 import MessageRenderer from "@/components/MessageRenderer.vue";
+import { clearWorkspacePathExistsCache } from "@/utils/workspacePathExists";
 import ImageGenerationPlaceholder from "@/components/chat/ImageGenerationPlaceholder.vue";
 import ToolPermissionCard from "@/components/chat/ToolPermissionCard.vue";
 import GroundingBlockedCard from "@/components/GroundingBlockedCard.vue";
@@ -11756,6 +11758,9 @@ onUnmounted(() => {
  * 这里顺带清理旧版本遗留的本地副本。
  */
 const syncValidatedCredentials = (apiKey: string) => {
+  if (config.token !== apiKey) {
+    clearWorkspacePathExistsCache();
+  }
   config.token = apiKey;
   localStorage.removeItem("api_key");
   localStorage.removeItem("yovole_token");
@@ -11797,6 +11802,11 @@ const validateToken = async (options?: { strict?: boolean }): Promise<boolean> =
 
   /** 按同源 Cookie 的身份完成认证：清掉可能属于上一位用户的本地凭据与请求头。 */
   const attachCookieIdentity = (data: Record<string, unknown>) => {
+    const prevUid = String(currentUser.value?.id ?? currentUser.value?.user_id ?? "");
+    const nextUid = String(data?.id ?? data?.user_id ?? "");
+    if (config.token || (prevUid && nextUid && prevUid !== nextUid)) {
+      clearWorkspacePathExistsCache();
+    }
     attachUser(data);
     localStorage.removeItem("api_key");
     localStorage.removeItem("yovole_token");
