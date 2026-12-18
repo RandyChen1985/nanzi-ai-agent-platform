@@ -11,14 +11,6 @@ import os
 # 添加项目路径
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.core import database
-from app.services.auth_service import AuthService
-from app.core.orm import AsyncSessionLocal
-from sqlalchemy import select
-from app.models.user import User
-# Register the association table before SQLAlchemy configures User.roles.
-from app.models.permission import UserRoleRelation  # noqa: F401
-
 
 async def create_admin_user():
     """创建管理员账号（使用新的加密机制）"""
@@ -26,6 +18,20 @@ async def create_admin_user():
     print("创建管理员账号")
     print("=" * 60)
     
+    # 先在导入 app.core.orm（导入即建 engine）之前校验连接配置并给出中文提示；
+    # 数据库类型由 db-prod / db-prod-pg 的 wrapper 导出，连接参数取 .env / 环境变量。
+    from scripts._admin_db_bootstrap import ensure_database_config
+
+    ensure_database_config()
+
+    from app.core import database
+    from app.services.auth_service import AuthService
+    from app.core.orm import AsyncSessionLocal
+    from sqlalchemy import select
+    from app.models.user import User
+    # Register the association table before SQLAlchemy configures User.roles.
+    from app.models.permission import UserRoleRelation  # noqa: F401
+
     try:
         await database.init_db()
         
