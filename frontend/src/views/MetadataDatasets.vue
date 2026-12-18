@@ -1195,7 +1195,9 @@ onMounted(async () => {
         <p class="mt-0.5 truncate text-sm text-gray-500">管理业务数据集及其表结构语义</p>
       </div>
 
-      <div class="relative z-10 flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:gap-3 lg:justify-end">
+      <!-- z-30：工具栏内的下拉菜单（新建/巡检等）必须整体压过卡片内 z-10 的 RAG 徽标与列表内容层，
+           否则与卡片同级 z-10 时按 DOM 顺序会被后面的徽标盖住一部分。仍低于 fixed 弹窗（z-[80]+）。 -->
+      <div class="relative z-30 flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:gap-3 lg:justify-end">
         <!-- 结果计数放在工具栏最前并固定宽度：搜索条件一变数字就变，
              如果跟着一起挤，搜索框会左右跳。没有筛选时显示总数，避免整块出现/消失。 -->
         <div

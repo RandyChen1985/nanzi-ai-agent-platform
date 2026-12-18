@@ -11,6 +11,11 @@
 
 | 模型使用关系抽屉交互补全：统计卡点击跳转分组 + 分组折叠 | 前端：`frontend/src/components/system/ModelUsageDrawer.vue`（顶部四格统计卡改为 button：全部关系回到顶部，智能体版本/系统配置/角色·用户白名单平滑滚动定位到对应 `#model-usage-section-*` 分组，目标折叠时先自动展开再滚动；三个大分组标题改为折叠开关 button，带 `aria-expanded` 与 chevron 旋转指示，默认展开；切换模型时重置折叠状态并回到顶部；新增 `bodyRef` / `collapsedSections` / `isSectionCollapsed` / `setSectionCollapsed` / `toggleSection` / `scrollToSection`）；测试：`tests/frontend/test_model_usage_whitelist_contract.py`（新增跳转与折叠契约） | 响应用户截图反馈：① 原型里的统计卡点击跳转分组功能落地时遗漏，本次补齐；② 系统配置 / 智能体版本 / 角色·用户白名单三个分组支持折叠展开，折叠时保留标题与计数 | ✅ 前端模型相关契约 `-k "model_usage or model_registry or model_picker or model_thinking or model_stt"` **90 passed**；`node tests/frontend/compile_vue_templates.cjs` **399 SFC / 0 problems**；`vue-tsc -b` **exit 0**；未跑后端测试（无后端改动）、未跑前端全量、未执行 `./dev.sh` | 2026-12-18 |
 
+## 2026-12-18 数据集页「新建」下拉菜单层级修复
+
+|---|---|---|---|---|
+| 数据集页「新建」下拉菜单被卡片 RAG 徽标遮挡 | 前端：`frontend/src/views/MetadataDatasets.vue`（工具栏容器 `relative z-10` → `relative z-30`，下拉菜单继承父级 stacking context 压过卡片内 `z-10` 的 RAG 徽标与列表内容层；仍低于 fixed 弹窗 `z-[80]+`）、测试：`tests/frontend/test_metadata_create_menu_layering_contract.py`（新增） | 「新建」下拉菜单所在容器与卡片内 RAG 徽标同为 `z-10`，按 DOM 顺序后面的徽标会覆盖菜单一部分。提升工具栏整体层级后菜单完整显示，点击外部关闭（根容器 `closeCardMenus`）逻辑不受影响 | ✅ 元数据相关前端契约 `-k "metadata"` **120 passed**；`node tests/frontend/compile_vue_templates.cjs` **399 SFC / 0 problems**；`vue-tsc -b` **exit 0**；未跑后端（无改动）、未跑前端全量、未执行 `./dev.sh` | 2026-12-18 |
+
 ## 2026-12-18 智能委派与专家选择器 UI/UX 重构（方案 B · 极速命令面板）
 
 |---|---|---|---|---|
