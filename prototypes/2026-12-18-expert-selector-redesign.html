@@ -1,0 +1,3361 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>专家选择器 · 智能委派与选专家 UI/UX 重构方案对比</title>
+  <meta name="prototype-kind" content="方案对比" />
+  <style>
+    :root {
+      --bg-page: #f4f6f9;
+      --bg-stage: #eef2f7;
+      --bg-card: #ffffff;
+      --bg-elevated: #ffffff;
+      --bg-subtle: #f3f5f8;
+      --bg-hover: #f1f5f9;
+      --bg-active: #eaf2ff;
+      --border: #e5e7eb;
+      --border-subtle: #eff1f5;
+      --border-strong: #d1d5db;
+      --text-primary: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #8c95a4;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: rgba(37, 99, 235, 0.09);
+      --primary-ring: rgba(37, 99, 235, 0.22);
+      --teal: #0d9488;
+      --teal-soft: rgba(13, 148, 136, 0.1);
+      --emerald: #059669;
+      --emerald-soft: rgba(5, 150, 105, 0.1);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --violet: #7c3aed;
+      --violet-soft: rgba(124, 58, 237, 0.1);
+      --rose: #e11d48;
+      --rose-soft: rgba(225, 29, 72, 0.1);
+      --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
+      --shadow-md: 0 10px 30px rgba(15, 23, 42, 0.10), 0 2px 8px rgba(15, 23, 42, 0.04);
+      --shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.16), 0 4px 12px rgba(15, 23, 42, 0.06);
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --radius-xl: 18px;
+      --radius-full: 9999px;
+    }
+
+    body.dark {
+      --bg-page: #0c0e13;
+      --bg-stage: #11141b;
+      --bg-card: #171b24;
+      --bg-elevated: #1c212c;
+      --bg-subtle: #212734;
+      --bg-hover: #262d3d;
+      --bg-active: rgba(59, 130, 246, 0.16);
+      --border: #2a3140;
+      --border-subtle: #222836;
+      --border-strong: #394256;
+      --text-primary: #f1f5f9;
+      --text-secondary: #a3aec2;
+      --text-muted: #6c778c;
+      --primary: #3b82f6;
+      --primary-hover: #60a5fa;
+      --primary-soft: rgba(59, 130, 246, 0.16);
+      --primary-ring: rgba(59, 130, 246, 0.3);
+      --teal: #2dd4bf;
+      --teal-soft: rgba(45, 212, 191, 0.15);
+      --emerald: #34d399;
+      --emerald-soft: rgba(52, 211, 153, 0.15);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.16);
+      --violet: #a78bfa;
+      --violet-soft: rgba(167, 139, 250, 0.16);
+      --rose: #fb7185;
+      --rose-soft: rgba(251, 113, 133, 0.16);
+      --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+      --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.35);
+      --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.5);
+      --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.62);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg-page);
+      color: var(--text-primary);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-size: 13.5px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    button, input {
+      font-family: inherit;
+      color: inherit;
+    }
+
+    /* Custom Scrollbar */
+    .scroll-y {
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+    }
+    .scroll-y::-webkit-scrollbar { width: 5px; height: 5px; }
+    .scroll-y::-webkit-scrollbar-track { background: transparent; }
+    .scroll-y::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.35);
+      border-radius: 99px;
+    }
+    .scroll-y::-webkit-scrollbar-thumb:hover {
+      background: rgba(148, 163, 184, 0.55);
+    }
+
+    /* ---------- 顶栏 ---------- */
+    .proto-header {
+      position: sticky;
+      top: 0;
+      z-index: 80;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 20px;
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border);
+      box-shadow: var(--shadow-xs);
+    }
+    .proto-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .proto-badge {
+      padding: 2px 8px;
+      border-radius: var(--radius-full);
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 11px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+    .proto-title {
+      font-size: 14.5px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+
+    .scheme-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: var(--bg-subtle);
+      padding: 3px;
+      border-radius: var(--radius-full);
+      border: 1px solid var(--border);
+      margin-left: 8px;
+      flex-wrap: wrap;
+    }
+    .scheme-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border: none;
+      border-radius: var(--radius-full);
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+    .scheme-tab:hover {
+      color: var(--text-primary);
+    }
+    .scheme-tab.active {
+      background: var(--bg-card);
+      color: var(--primary);
+      box-shadow: var(--shadow-xs);
+    }
+    .rec-dot {
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 99px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 650;
+    }
+
+    .proto-controls {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .ctrl-group {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-full);
+      padding: 2px;
+    }
+    .ctrl-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border: none;
+      border-radius: var(--radius-full);
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .ctrl-btn.active {
+      background: var(--bg-card);
+      color: var(--text-primary);
+      box-shadow: var(--shadow-xs);
+    }
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: var(--radius-full);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .icon-btn:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    /* ---------- 页面主容器 ---------- */
+    .main-wrap {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 18px 20px 36px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* ---------- 方案说明卡 ---------- */
+    .scheme-banner {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 16px;
+      align-items: center;
+      padding: 14px 18px;
+      border-radius: var(--radius-lg);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-xs);
+    }
+    .scheme-banner-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 15px;
+      font-weight: 650;
+      margin: 0 0 4px;
+    }
+    .scheme-banner-desc {
+      margin: 0;
+      color: var(--text-secondary);
+      font-size: 13px;
+    }
+    .scheme-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .meta-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 9px;
+      border-radius: var(--radius-full);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 500;
+      border: 1px solid var(--border-subtle);
+    }
+    .meta-pill.good {
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      border-color: transparent;
+    }
+    .meta-pill.blue {
+      background: var(--primary-soft);
+      color: var(--primary);
+      border-color: transparent;
+    }
+    .meta-pill.warn {
+      background: var(--amber-soft);
+      color: var(--amber);
+      border-color: transparent;
+    }
+
+    .quick-actions {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 6px;
+    }
+    .reopen-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--primary);
+      background: var(--primary);
+      color: #fff;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .reopen-btn:hover { background: var(--primary-hover); }
+    .hint-kbd {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    kbd {
+      display: inline-block;
+      padding: 1px 5px;
+      font-size: 10.5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--text-secondary);
+      box-shadow: 0 1px 0 var(--border);
+    }
+
+    /* ---------- 交互舞台 ---------- */
+    .stage-shell {
+      position: relative;
+      border-radius: var(--radius-xl);
+      background: var(--bg-stage);
+      border: 1px solid var(--border);
+      min-height: 670px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transition: all 0.25s ease;
+    }
+
+    /* 移动端模拟外框 */
+    .stage-shell.mobile-mode {
+      max-width: 412px;
+      width: 100%;
+      margin: 0 auto;
+      min-height: 740px;
+      border-radius: 34px;
+      border: 8px solid #1e2430;
+      box-shadow: var(--shadow-lg);
+    }
+    body.dark .stage-shell.mobile-mode {
+      border-color: #2c3445;
+    }
+
+    /* 模拟聊天顶部栏 */
+    .chat-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 11px 18px;
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border-subtle);
+      z-index: 5;
+    }
+    .chat-topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .chat-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--emerald);
+      flex-shrink: 0;
+    }
+    .chat-session-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .chat-mode-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: var(--radius-full);
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--primary-soft);
+      color: var(--primary);
+      white-space: nowrap;
+    }
+    .chat-mode-pill.team {
+      background: var(--teal-soft);
+      color: var(--teal);
+    }
+
+    /* 切换反馈条 */
+    .switch-toast {
+      position: absolute;
+      top: 46px;
+      left: 0;
+      right: 0;
+      z-index: 12;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 14px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--bg-active);
+      color: var(--primary);
+      border-bottom: 1px solid var(--primary-ring);
+      transform: translateY(-100%);
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .switch-toast.show {
+      transform: translateY(0);
+      opacity: 1;
+    }
+    .switch-toast.auto {
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      border-color: rgba(5, 150, 105, 0.2);
+    }
+    .switch-toast.team {
+      background: var(--teal-soft);
+      color: var(--teal);
+      border-color: rgba(13, 148, 136, 0.2);
+    }
+
+    /* 聊天内容背景区 */
+    .chat-canvas {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      padding: 20px 24px 20px;
+      position: relative;
+      background:
+        radial-gradient(circle at 20% 15%, rgba(37, 99, 235, 0.045), transparent 42%),
+        radial-gradient(circle at 82% 22%, rgba(13, 148, 136, 0.04), transparent 38%),
+        var(--bg-stage);
+    }
+    .stage-shell.mobile-mode .chat-canvas {
+      padding: 14px 12px 14px;
+    }
+
+    .welcome-hint {
+      position: absolute;
+      top: 56px;
+      left: 50%;
+      transform: translateX(-50%);
+      text-align: center;
+      pointer-events: none;
+      opacity: 0.52;
+      width: 90%;
+      max-width: 480px;
+    }
+    .welcome-hint h3 {
+      margin: 0 0 4px;
+      font-size: 17px;
+      font-weight: 650;
+      color: var(--text-primary);
+    }
+    .welcome-hint p {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    /* 底部输入区域容器 */
+    .composer-area {
+      position: relative;
+      width: 100%;
+      max-width: 780px;
+      margin: 0 auto;
+    }
+    .composer-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: var(--shadow-sm);
+      padding: 12px 14px 10px;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .composer-box:focus-within {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px var(--primary-soft), var(--shadow-sm);
+    }
+    .composer-input {
+      width: 100%;
+      border: none;
+      outline: none;
+      background: transparent;
+      font-size: 14px;
+      color: var(--text-primary);
+      resize: none;
+      min-height: 36px;
+      max-height: 90px;
+      line-height: 1.5;
+      padding: 0 2px;
+    }
+    .composer-input::placeholder { color: var(--text-muted); }
+
+    .composer-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .toolbar-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+    .toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .plus-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: var(--radius-full);
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .plus-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+    /* 触发按钮：智能委派 / 已选专家胶囊 */
+    .expert-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: var(--radius-full);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s ease;
+      max-width: 220px;
+    }
+    .expert-trigger:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+    .expert-trigger.open {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+    .expert-trigger.is-expert {
+      background: var(--primary-soft);
+      color: var(--primary);
+      border-color: var(--primary-ring);
+      padding-left: 6px;
+    }
+    .expert-trigger.is-team {
+      background: var(--teal-soft);
+      color: var(--teal);
+      border-color: rgba(13, 148, 136, 0.25);
+      padding-left: 6px;
+    }
+    .trigger-avatar {
+      width: 19px;
+      height: 19px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #fff;
+      flex-shrink: 0;
+    }
+    .trigger-reset {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      margin-left: 1px;
+      opacity: 0.7;
+      transition: all 0.12s;
+    }
+    .trigger-reset:hover {
+      opacity: 1;
+      background: rgba(15, 23, 42, 0.12);
+    }
+    .trigger-chevron {
+      width: 13px;
+      height: 13px;
+      opacity: 0.65;
+      transition: transform 0.18s ease;
+      flex-shrink: 0;
+    }
+    .expert-trigger.open .trigger-chevron {
+      transform: rotate(180deg);
+    }
+
+    .approval-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: var(--radius-full);
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 12px;
+      font-weight: 600;
+      border: none;
+      cursor: default;
+    }
+    .model-chip {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      padding: 0 6px;
+    }
+    .stage-shell.mobile-mode .model-chip { display: none; }
+    .send-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      border: none;
+      background: var(--primary);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      opacity: 0.9;
+    }
+
+    /* ---------- 浮层定位 ---------- */
+    .popover-anchor {
+      position: absolute;
+      bottom: calc(100% + 10px);
+      left: 0;
+      z-index: 30;
+      transform-origin: bottom left;
+      animation: popIn 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .popover-anchor.hidden {
+      display: none;
+    }
+    @keyframes popIn {
+      from { opacity: 0; transform: translateY(6px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    /* 移动端抽屉遮罩 */
+    .mobile-backdrop {
+      display: none;
+    }
+    .stage-shell.mobile-mode .mobile-backdrop.open {
+      display: block;
+      position: absolute;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      z-index: 25;
+      backdrop-filter: blur(2px);
+    }
+    .stage-shell.mobile-mode .popover-anchor {
+      position: absolute;
+      left: -12px;
+      right: -12px;
+      bottom: -14px;
+      width: auto;
+      z-index: 35;
+      animation: sheetUp 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @keyframes sheetUp {
+      from { opacity: 0; transform: translateY(28px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .sheet-handle {
+      display: none;
+    }
+    .stage-shell.mobile-mode .sheet-handle {
+      display: flex;
+      justify-content: center;
+      padding: 8px 0 4px;
+      background: var(--bg-card);
+    }
+    .stage-shell.mobile-mode .sheet-handle span {
+      width: 38px;
+      height: 4px;
+      border-radius: 99px;
+      background: var(--border-strong);
+    }
+
+    /* ---------- 通用头像与徽章 ---------- */
+    .av {
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-weight: 700;
+      flex-shrink: 0;
+      position: relative;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+    }
+    .av-sm { width: 28px; height: 28px; font-size: 12px; }
+    .av-md { width: 34px; height: 34px; font-size: 14px; }
+    .av-lg { width: 42px; height: 42px; font-size: 18px; }
+    .av-team-ring {
+      box-shadow: 0 0 0 2px var(--bg-card), 0 0 0 3.5px rgba(13, 148, 136, 0.45);
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 10.5px;
+      font-weight: 600;
+      line-height: 1.45;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .tag-main { background: var(--amber-soft); color: var(--amber); }
+    .tag-sys { background: var(--primary-soft); color: var(--primary); }
+    .tag-team { background: var(--teal-soft); color: var(--teal); }
+    .tag-custom { background: var(--emerald-soft); color: var(--emerald); }
+    .tag-cap {
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      font-weight: 500;
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+    .hl {
+      background: rgba(250, 204, 21, 0.35);
+      color: inherit;
+      border-radius: 2px;
+      padding: 0 1px;
+    }
+    body.dark .hl { background: rgba(250, 204, 21, 0.28); }
+
+    .star-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      opacity: 0;
+      transition: all 0.14s;
+      flex-shrink: 0;
+    }
+    .star-btn.starred {
+      opacity: 1;
+      color: #f59e0b;
+    }
+    .row-hoverable:hover .star-btn,
+    .row-hoverable.kbd-focus .star-btn,
+    .stage-shell.mobile-mode .star-btn {
+      opacity: 1;
+    }
+    .star-btn:hover {
+      background: var(--bg-hover);
+      color: #f59e0b;
+    }
+
+    /* =====================================================================
+       现状诊断（1:1 还原 + 痛点批注）
+       ===================================================================== */
+    .diag-layout {
+      display: grid;
+      grid-template-columns: 448px 1fr;
+      gap: 24px;
+      align-items: start;
+      width: 100%;
+    }
+    @media (max-width: 960px) {
+      .diag-layout { grid-template-columns: 1fr; }
+    }
+    .legacy-panel {
+      width: 100%;
+      max-width: 448px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+      position: relative;
+    }
+    .legacy-header {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .legacy-tabs-wrap {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .legacy-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      background: rgba(148, 163, 184, 0.22);
+      padding: 3px;
+      border-radius: 8px;
+    }
+    .legacy-tab {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 5px 6px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+    .legacy-tab.active {
+      background: var(--bg-card);
+      color: var(--primary);
+      box-shadow: var(--shadow-xs);
+    }
+    .legacy-list {
+      padding: 8px;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+    .legacy-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px;
+      border-radius: 10px;
+      position: relative;
+    }
+    .legacy-item.selected {
+      background: var(--bg-active);
+      border: 1px solid var(--primary-ring);
+    }
+    .legacy-footer {
+      padding: 8px 12px;
+      text-align: center;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      background: var(--bg-subtle);
+      border-top: 1px solid var(--border);
+    }
+    .pin-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: var(--rose);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      flex-shrink: 0;
+      box-shadow: 0 2px 6px rgba(225, 29, 72, 0.35);
+    }
+    .pin-abs {
+      position: absolute;
+      z-index: 4;
+    }
+    .diag-cards {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+    }
+    @media (max-width: 680px) {
+      .diag-cards { grid-template-columns: 1fr; }
+    }
+    .diag-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 13px 14px;
+      box-shadow: var(--shadow-xs);
+    }
+    .diag-card-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-size: 13.5px;
+      font-weight: 650;
+    }
+    .diag-card p {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.55;
+    }
+    .diag-fix {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px dashed var(--border);
+      font-size: 12px;
+      color: var(--primary);
+      font-weight: 550;
+    }
+
+    /* =====================================================================
+       方案 A：模式置顶 + 统一全局搜索 + 常用直达 + 轻卡片
+       ===================================================================== */
+    .panel-a {
+      width: 440px;
+      max-width: calc(100vw - 24px);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: var(--shadow-lg);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .stage-shell.mobile-mode .panel-a,
+    .stage-shell.mobile-mode .panel-b,
+    .stage-shell.mobile-mode .panel-c {
+      width: 100%;
+      max-width: none;
+      border-radius: 20px 20px 0 0;
+      border-left: none;
+      border-right: none;
+      border-bottom: none;
+      max-height: 580px;
+    }
+
+    .a-top {
+      padding: 10px 12px 9px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    /* 置顶智能委派策略卡 */
+    .auto-hero {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 11px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: linear-gradient(135deg, rgba(37, 99, 235, 0.045) 0%, rgba(13, 148, 136, 0.035) 100%);
+      cursor: pointer;
+      text-align: left;
+      transition: all 0.16s ease;
+    }
+    .auto-hero:hover {
+      border-color: var(--primary-ring);
+      background: linear-gradient(135deg, rgba(37, 99, 235, 0.08) 0%, rgba(13, 148, 136, 0.06) 100%);
+    }
+    .auto-hero.active {
+      border-color: var(--primary);
+      background: linear-gradient(135deg, rgba(37, 99, 235, 0.12) 0%, rgba(13, 148, 136, 0.08) 100%);
+      box-shadow: 0 0 0 2px var(--primary-soft);
+    }
+    .auto-hero-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--primary);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      box-shadow: 0 3px 10px rgba(37, 99, 235, 0.28);
+    }
+    .auto-hero-body {
+      flex: 1;
+      min-width: 0;
+    }
+    .auto-hero-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13.5px;
+      font-weight: 650;
+      color: var(--text-primary);
+    }
+    .auto-hero.active .auto-hero-title { color: var(--primary); }
+    .auto-hero-sub {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      margin-top: 1px;
+    }
+    .auto-pill-state {
+      padding: 3px 8px;
+      border-radius: var(--radius-full);
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .auto-hero.active .auto-pill-state {
+      background: var(--primary);
+      color: #fff;
+      border-color: transparent;
+    }
+
+    /* 搜索框 */
+    .search-box {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .search-icon {
+      position: absolute;
+      left: 10px;
+      width: 14px;
+      height: 14px;
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+    .search-input {
+      width: 100%;
+      height: 34px;
+      padding: 0 32px 0 31px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      font-size: 12.5px;
+      outline: none;
+      transition: all 0.15s;
+    }
+    .search-input:focus {
+      background: var(--bg-card);
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px var(--primary-soft);
+    }
+    .search-clear {
+      position: absolute;
+      right: 8px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: none;
+      background: var(--border);
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 11px;
+    }
+
+    /* 分类胶囊条 */
+    .pill-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .pill-tabs::-webkit-scrollbar { display: none; }
+    .pill-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 9px;
+      border-radius: var(--radius-full);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 550;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.14s;
+    }
+    .pill-tab:hover { background: var(--bg-hover); color: var(--text-primary); }
+    .pill-tab.active {
+      background: var(--primary-soft);
+      color: var(--primary);
+      border-color: var(--primary-ring);
+      font-weight: 650;
+    }
+    .pill-count {
+      font-size: 10.5px;
+      opacity: 0.72;
+      font-weight: 500;
+    }
+
+    /* 最近/收藏 快捷行 */
+    .recent-bar {
+      padding: 7px 12px;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .recent-bar::-webkit-scrollbar { display: none; }
+    .recent-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .recent-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px 3px 4px;
+      border-radius: var(--radius-full);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      font-size: 11.5px;
+      font-weight: 550;
+      color: var(--text-primary);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.14s;
+      flex-shrink: 0;
+    }
+    .recent-chip:hover {
+      border-color: var(--primary);
+      color: var(--primary);
+    }
+    .recent-chip.active {
+      background: var(--primary-soft);
+      border-color: var(--primary);
+      color: var(--primary);
+    }
+
+    /* 方案 A 列表区 */
+    .a-list {
+      max-height: 318px;
+      padding: 6px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .group-label {
+      padding: 6px 8px 3px;
+      font-size: 11px;
+      font-weight: 650;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .a-row {
+      width: 100%;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 8px 9px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .a-row:hover, .a-row.kbd-focus {
+      background: var(--bg-hover);
+    }
+    .a-row.selected {
+      background: var(--bg-active);
+      border-color: var(--primary-ring);
+    }
+    .a-row-body {
+      flex: 1;
+      min-width: 0;
+    }
+    .a-row-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .a-row-name {
+      font-size: 13.5px;
+      font-weight: 620;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .a-row.selected .a-row-name { color: var(--primary); }
+    .a-row-desc {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--text-secondary);
+      display: -webkit-box;
+      -webkit-line-clamp: 1;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .a-row:hover .a-row-desc,
+    .a-row.selected .a-row-desc {
+      -webkit-line-clamp: 2;
+    }
+    .a-row-caps {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 5px;
+    }
+    .team-members-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      color: var(--teal);
+      background: var(--teal-soft);
+      padding: 1px 7px;
+      border-radius: 99px;
+      font-weight: 550;
+    }
+    .a-row-right {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    .panel-footer {
+      padding: 7px 12px;
+      border-top: 1px solid var(--border-subtle);
+      background: var(--bg-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .footer-action {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 550;
+      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 6px;
+      transition: all 0.14s;
+    }
+    .footer-action:hover { background: var(--bg-hover); color: var(--primary); }
+
+    /* =====================================================================
+       方案 B：命令面板式极速选择器（Spotlight + 底部动态预览条）
+       ===================================================================== */
+    .panel-b {
+      width: 460px;
+      max-width: calc(100vw - 24px);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 15px;
+      box-shadow: var(--shadow-lg);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .b-search-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .b-search-input {
+      flex: 1;
+      border: none;
+      outline: none;
+      background: transparent;
+      font-size: 14px;
+      color: var(--text-primary);
+    }
+    .b-search-input::placeholder { color: var(--text-muted); }
+
+    .b-mode-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 12px;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .b-list {
+      max-height: 300px;
+      padding: 5px 6px;
+    }
+    .b-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 6px 9px;
+      border-radius: 8px;
+      border: none;
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.1s;
+    }
+    .b-row:hover, .b-row.kbd-focus {
+      background: var(--bg-hover);
+    }
+    .b-row.selected {
+      background: var(--bg-active);
+    }
+    .b-row-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: baseline;
+      gap: 7px;
+    }
+    .b-row-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-primary);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .b-row.selected .b-row-name { color: var(--primary); }
+    .b-row-one {
+      font-size: 12px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .b-row-meta {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+
+    /* 底部动态 Inspector 预览区 */
+    .b-inspector {
+      padding: 10px 14px;
+      background: var(--bg-subtle);
+      border-top: 1px solid var(--border);
+      min-height: 86px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .b-inspector-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .b-inspector-title {
+      font-size: 12.5px;
+      font-weight: 650;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .b-inspector-desc {
+      margin: 0;
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.48;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .b-inspector-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* =====================================================================
+       方案 C：双栏工作台浮层（左选人 · 右看专家名片 / 团编排 / 委派流）
+       ===================================================================== */
+    .panel-c {
+      width: 640px;
+      max-width: calc(100vw - 24px);
+      height: 452px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: var(--shadow-lg);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .c-body {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 286px 1fr;
+    }
+    .stage-shell.mobile-mode .panel-c {
+      height: 560px;
+    }
+    .stage-shell.mobile-mode .c-body {
+      grid-template-columns: 1fr;
+    }
+    .stage-shell.mobile-mode .c-right {
+      display: none;
+    }
+    .stage-shell.mobile-mode .panel-c.mobile-detail .c-left {
+      display: none;
+    }
+    .stage-shell.mobile-mode .panel-c.mobile-detail .c-right {
+      display: flex;
+    }
+
+    .c-left {
+      border-right: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .c-left-head {
+      padding: 10px 10px 8px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .c-list {
+      flex: 1;
+      min-height: 0;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .c-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 8px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+      transition: all 0.12s;
+    }
+    .c-item:hover { background: var(--bg-hover); }
+    .c-item.previewing {
+      background: var(--bg-hover);
+      border-color: var(--border);
+    }
+    .c-item.selected {
+      background: var(--bg-active);
+      border-color: var(--primary-ring);
+    }
+    .c-item-info {
+      flex: 1;
+      min-width: 0;
+    }
+    .c-item-name {
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .c-item.selected .c-item-name { color: var(--primary); }
+    .c-item-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .c-right {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--bg-subtle);
+    }
+    .c-detail-scroll {
+      flex: 1;
+      min-height: 0;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+    }
+    .c-detail-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .c-detail-label {
+      font-size: 11px;
+      font-weight: 650;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      margin-bottom: 7px;
+    }
+    .c-member-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .c-member-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .c-prompt-btn {
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      transition: all 0.14s;
+      margin-bottom: 6px;
+    }
+    .c-prompt-btn:last-child { margin-bottom: 0; }
+    .c-prompt-btn:hover {
+      border-color: var(--primary);
+      color: var(--primary);
+      background: var(--bg-card);
+    }
+    .c-right-foot {
+      padding: 10px 16px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-card);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .c-select-btn {
+      padding: 7px 16px;
+      border-radius: 9px;
+      border: none;
+      background: var(--primary);
+      color: #fff;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .c-select-btn:hover { background: var(--primary-hover); }
+    .c-select-btn.is-current {
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      cursor: default;
+    }
+
+    /* 自动委派示意图 */
+    .route-flow {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .route-step {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: var(--bg-subtle);
+      font-size: 12px;
+    }
+    .route-num {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 700;
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    /* ---------- 对比决策表 ---------- */
+    .compare-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px 18px;
+      box-shadow: var(--shadow-xs);
+    }
+    .compare-card h3 {
+      margin: 0 0 12px;
+      font-size: 14.5px;
+      font-weight: 650;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .compare-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    .compare-table th, .compare-table td {
+      padding: 9px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border-subtle);
+      vertical-align: top;
+    }
+    .compare-table th {
+      color: var(--text-muted);
+      font-weight: 600;
+      background: var(--bg-subtle);
+    }
+    .compare-table tr:last-child td { border-bottom: none; }
+    .compare-table tr.highlight-col td:nth-child(3) {
+      background: rgba(37, 99, 235, 0.03);
+    }
+    .empty-state {
+      padding: 28px 14px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 12.5px;
+    }
+    .empty-state button {
+      margin-top: 8px;
+      border: none;
+      background: var(--primary-soft);
+      color: var(--primary);
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <!-- 顶部导航 -->
+  <header class="proto-header">
+    <div class="proto-brand">
+      <span class="proto-badge">UX 重构原型</span>
+      <span class="proto-title">智能委派 · 专家选择器重构方案</span>
+    </div>
+
+    <div class="scheme-tabs" role="tablist">
+      <button class="scheme-tab" data-tab="diag" onclick="switchScheme('diag')">现状诊断</button>
+      <button class="scheme-tab active" data-tab="a" onclick="switchScheme('a')">
+        方案 A · 模式置顶+轻卡片 <span class="rec-dot">推荐</span>
+      </button>
+      <button class="scheme-tab" data-tab="b" onclick="switchScheme('b')">方案 B · 极速命令面板</button>
+      <button class="scheme-tab" data-tab="c" onclick="switchScheme('c')">方案 C · 双栏能力名片</button>
+    </div>
+
+    <div class="proto-controls">
+      <div class="ctrl-group" id="viewportToggle">
+        <button class="ctrl-btn active" data-vp="desktop" onclick="setViewport('desktop')">桌面浮层</button>
+        <button class="ctrl-btn" data-vp="mobile" onclick="setViewport('mobile')">移动端抽屉</button>
+      </div>
+      <button class="icon-btn" id="themeBtn" onclick="toggleTheme()" title="切换深浅色主题">
+        <span id="themeIcon">🌙</span><span id="themeText">暗色</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="main-wrap">
+    <!-- 当前方案说明 -->
+    <section class="scheme-banner" id="schemeBanner"></section>
+
+    <!-- 现状诊断视图（仅 diag 显示） -->
+    <section id="diagSection" style="display:none;"></section>
+
+    <!-- 可交互模拟舞台（A / B / C 共用） -->
+    <section class="stage-shell" id="stageShell">
+      <div class="chat-topbar">
+        <div class="chat-topbar-left">
+          <span class="chat-dot"></span>
+          <span class="chat-session-title">新对话 · 企业智能助手工作台</span>
+          <span class="chat-mode-pill" id="topModePill">⚡ 智能委派</span>
+        </div>
+        <span style="font-size:11.5px; color:var(--text-muted);" id="topSubStatus">主助手接单 · 按需自动调度 15 位专家</span>
+      </div>
+
+      <!-- 切换反馈条 -->
+      <div class="switch-toast" id="switchToast"></div>
+
+      <!-- 移动端遮罩 -->
+      <div class="mobile-backdrop" id="mobileBackdrop" onclick="closePopover()"></div>
+
+      <div class="chat-canvas" onclick="handleCanvasClick(event)">
+        <div class="welcome-hint">
+          <h3>今天帮您处理什么任务？</h3>
+          <p>点击左下角胶囊切换「智能委派」或指定专家，体验搜索、收藏、键盘上下选择与专家团预览</p>
+        </div>
+
+        <div class="composer-area" onclick="event.stopPropagation()">
+          <!-- 浮层容器 -->
+          <div class="popover-anchor" id="popoverAnchor"></div>
+
+          <!-- 真实感输入框 -->
+          <div class="composer-box">
+            <textarea
+              id="composerInput"
+              class="composer-input"
+              rows="2"
+              placeholder="输入问题，或输入 @ 呼出专家，按 Enter 发送..."
+            ></textarea>
+            <div class="composer-toolbar">
+              <div class="toolbar-left">
+                <button class="plus-btn" title="添加附件、技能或数据集">
+                  <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14"/>
+                  </svg>
+                </button>
+
+                <!-- 触发胶囊 -->
+                <button
+                  type="button"
+                  class="expert-trigger open"
+                  id="expertTrigger"
+                  onclick="togglePopover()"
+                ></button>
+
+                <span class="approval-pill">
+                  <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
+                  </svg>
+                  自动批准
+                  <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+                </span>
+              </div>
+
+              <div class="toolbar-right">
+                <span class="model-chip">Qwen3-Max</span>
+                <button class="send-btn" title="发送（示例）" onclick="simulateSend()">
+                  <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M13 5l7 7-7 7"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 方案横评决策表 -->
+    <section class="compare-card">
+      <h3>三套重构方案核心对比与选型建议</h3>
+      <div style="overflow-x:auto;">
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th style="width:14%;">维度</th>
+              <th style="width:20%;">现状问题</th>
+              <th style="width:22%;">方案 A · 模式置顶+轻卡片（推荐）</th>
+              <th style="width:22%;">方案 B · 极速命令面板</th>
+              <th style="width:22%;">方案 C · 双栏能力名片</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="highlight-col">
+              <td><strong>智能委派心智</strong></td>
+              <td>混在「系统专家」第1行，切 Tab 消失，易与主助手混淆</td>
+              <td>提级为顶部独立模式卡，任意分类下随时一键切回</td>
+              <td>搜索栏下方快捷切换条，自动/固定模式清晰分离</td>
+              <td>左栏置顶 + 右栏可视化委派流程图，最易新手理解</td>
+            </tr>
+            <tr class="highlight-col">
+              <td><strong>搜索与找人效率</strong></td>
+              <td>仅搜当前 Tab；≤5 项时搜索框消失导致界面跳动</td>
+              <td>全局跨分类常驻搜索 + 命中高亮 + 顶部常用/星标直达</td>
+              <td>打开即聚焦搜索，单行高密度一屏看 7 人，键盘流最爽</td>
+              <td>左栏全局搜索 + 分组定位，右栏免点开即看详情</td>
+            </tr>
+            <tr class="highlight-col">
+              <td><strong>信息密度与决策</strong></td>
+              <td>一屏仅 3.5 人，缺工具/知识库/子专家信息，底部计数重复</td>
+              <td>单行摘要（悬停展开2行）+ 能力微标签 + 团成员数</td>
+              <td>列表极简 + 底部动态 Inspector 实时显示完整介绍与资源</td>
+              <td>右侧独立名片：简介、绑定资源、专家团成员分工、示例提问</td>
+            </tr>
+            <tr class="highlight-col">
+              <td><strong>移动端与改造成本</strong></td>
+              <td>现有 <code>ExpertCascadeMenu.vue</code> 约 510 行</td>
+              <td><strong>低~中（1~2 天）</strong>，现有数据基本够用，桌面/移动无缝统一</td>
+              <td><strong>中（2 天）</strong>，移动端需隐藏底部预览栏改做长按/展开</td>
+              <td><strong>中~高（3~4 天）</strong>，移动端需双层钻取，需补子专家明细字段</td>
+            </tr>
+            <tr class="highlight-col">
+              <td><strong>最适合的阶段</strong></td>
+              <td>—</td>
+              <td><strong>当前 10~30 位专家的最佳平衡点</strong>，老用户零学习成本</td>
+              <td>偏重高频专业用户、键盘效率优先的产品调性</td>
+              <td>专家扩至 30+ 且重度依赖「专家团」编排的进阶形态</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    /* =====================================================================
+       真实感模拟数据：严格对应截图 15 个专家（系统 7 + 自定义 4 + 专家团 4）
+       ===================================================================== */
+    const EXPERTS = [
+      // 系统专家 (7)
+      {
+        id: 'sys-agent-chat',
+        name: 'main',
+        display_name: '主助手(Main)',
+        category: 'system',
+        is_main: true,
+        is_system: true,
+        is_expert_team_lead: false,
+        avatar_bg: 'linear-gradient(135deg, #0ea5e9, #2563eb)',
+        avatar_text: '主',
+        group_name: '通用对话',
+        description: '固定由主助手本人直接回答，不额外触发自动委派。适合日常闲聊、通用写作、代码辅助与快速问答。',
+        short_desc: '固定直连主助手，适合通用问答与日常写作',
+        caps: ['通用对话', '代码辅助'],
+        resources: { kb: 0, dataset: 0, mcp: 2, skills: 8 },
+        prompts: ['帮我润色这段周报，突出业务成果', '把这份 JSON 转成 TypeScript 类型定义']
+      },
+      {
+        id: 'sys-data-bi',
+        name: 'data-bi-assistant',
+        display_name: '数据智能助手',
+        category: 'system',
+        is_system: true,
+        is_expert_team_lead: false,
+        avatar_bg: 'linear-gradient(135deg, #6366f1, #4f46e5)',
+        avatar_text: '数',
+        group_name: '数据分析',
+        description: '专注于数据查询、SQL 生成与报表分析的智能助手。当用户询问具体指标、数据统计、或数据库 Schema 相关问题时使用。',
+        short_desc: 'SQL 生成、业务指标查询与多维报表分析',
+        caps: ['4 个数据集', 'SQL 引擎', '图表'],
+        resources: { kb: 1, dataset: 4, mcp: 3, skills: 5 },
+        prompts: ['查询本月华东区订单转化率并按周对比', '分析近 30 天高客单用户复购趋势']
+      },
+      {
+        id: 'sys-kb-helper',
+        name: 'knowledge-assistant',
+        display_name: '知识库助手',
+        category: 'system',
+        is_system: true,
+        is_expert_team_lead: false,
+        avatar_bg: 'linear-gradient(135deg, #312e81, #1e1b4b)',
+        avatar_text: '知',
+        group_name: '企业知识',
+        description: '专注于解答蔚来汽车手册、运维规范、操作文档、故障排查流程等问题。基于企业内部 Wiki 和文档库进行检索问答。',
+        short_desc: '企业内部 Wiki、手册与运维规范精准检索',
+        caps: ['12 个知识库', '引用溯源'],
+        resources: { kb: 12, dataset: 0, mcp: 1, skills: 3 },
+        prompts: ['Redis 集群主从切换的标准排查步骤是什么？', '查找最新一版差旅报销审批标准']
+      },
+      {
+        id: 'sys-code-review',
+        name: 'code-architect',
+        display_name: '代码研发助手',
+        category: 'system',
+        is_system: true,
+        is_expert_team_lead: false,
+        avatar_bg: 'linear-gradient(135deg, #0f766e, #0d9488)',
+        avatar_text: '码',
+        group_name: '研发工程',
+        description: '擅长代码审阅、架构重构、接口设计与性能瓶颈定位，内置沙箱脚本执行与 Git 仓库检视能力。',
+        short_desc: '代码审阅、性能排查与沙箱脚本验证',
+        caps: ['沙箱执行', 'Git MCP'],
+        resources: { kb: 2, dataset: 0, mcp: 5, skills: 9 },
+        prompts: ['帮我审查这段 SQLAlchemy 异步查询有没有 N+1 问题', '给这个 Vue 组件补一套 Vitest 边界用例']
+      },
+      {
+        id: 'sys-doc-writer',
+        name: 'doc-analyst',
+        display_name: '文档精读助手',
+        category: 'system',
+        is_system: true,
+        is_expert_team_lead: false,
+        avatar_bg: 'linear-gradient(135deg, #d97706, #ea580c)',
+        avatar_text: '文',
+        group_name: '办公提效',
+        description: '支持长 PDF、Word、PPT 及会议录音纪要的结构化提炼、要点对比与多版本差异分析。',
+        short_desc: '长文档摘要、PDF/Word 提炼与合同比对',
+        caps: ['PDF/DOCX', '表格提取'],
+        resources: { kb: 0, dataset: 0, mcp: 1, skills: 6 },
+        prompts: ['提炼这份 40 页招标文件的核心技术门槛', '把两版需求说明书的变更点整理成对照表']
+      },
+      {
+        id: 'sys-ops-sre',
+        name: 'sre-oncall',
+        display_name: '运维值守助手',
+        category: 'system',
+        is_system: true,
+        is_expert_team_lead: false,
+        avatar_bg: 'linear-gradient(135deg, #dc2626, #b91c1c)',
+        avatar_text: '维',
+        group_name: '运维保障',
+        description: '对接告警日志、K8s Pod 状态与链路追踪接口，辅助一线值班快速定位线上异常并生成故障复盘。',
+        short_desc: '告警根因定位、K8s 诊断与故障复盘',
+        caps: ['K8s MCP', '日志检索'],
+        resources: { kb: 5, dataset: 1, mcp: 6, skills: 4 },
+        prompts: ['排查 prod-api 最近 15 分钟 502 激增原因', '按时间线生成本次发布回滚复盘报告']
+      },
+      {
+        id: 'sys-web-research',
+        name: 'deep-research',
+        display_name: '全网调研助手',
+        category: 'system',
+        is_system: true,
+        is_expert_team_lead: false,
+        avatar_bg: 'linear-gradient(135deg, #2563eb, #7c3aed)',
+        avatar_text: '研',
+        group_name: '情报调研',
+        description: '结合实时联网检索与网页深度抓取，自动整理行业动态、竞品对比报告及来源引用。',
+        short_desc: '实时联网检索、竞品分析与多源情报汇总',
+        caps: ['联网搜索', '网页抓取'],
+        resources: { kb: 0, dataset: 0, mcp: 4, skills: 3 },
+        prompts: ['对比 2026 年主流企业 Agent 平台的权限架构设计', '汇总最近一周新能源汽车交付量公开数据']
+      },
+
+      // 自定义专家 (4)
+      {
+        id: 'cust-legal-check',
+        name: 'legal-contract-bot',
+        display_name: '法务合同初审官',
+        category: 'custom',
+        is_system: false,
+        is_expert_team_lead: false,
+        avatar_bg: 'linear-gradient(135deg, #059669, #047857)',
+        avatar_text: '法',
+        group_name: '法务合规',
+        owner: '法务合规部 · 林琳',
+        description: '内置公司最新《采购与外包合同审查红线》，自动标注违约责任、知识产权归属与付款账期风险。',
+        short_desc: '按公司红线自动筛查采购/外包合同风险条款',
+        caps: ['法务知识库', '风险清单'],
+        resources: { kb: 3, dataset: 0, mcp: 0, skills: 4 },
+        prompts: ['审查附件 SaaS 采购合同中的违约金与数据安全条款']
+      },
+      {
+        id: 'cust-hr-policy',
+        name: 'hr-companion',
+        display_name: 'HR 政策与招聘顾问',
+        category: 'custom',
+        is_system: false,
+        is_expert_team_lead: false,
+        avatar_bg: 'linear-gradient(135deg, #ec4899, #db2777)',
+        avatar_text: '人',
+        group_name: '人力资源',
+        owner: '人力效能组 · 陈默',
+        description: '解答考勤休假、晋升职级与绩效制度，支持根据岗位 JD 自动生成结构化面试题库与简历评估表。',
+        short_desc: '人事制度解答、JD 生成与候选人面试题库',
+        caps: ['HR 制度库', '面试模板'],
+        resources: { kb: 4, dataset: 0, mcp: 1, skills: 3 },
+        prompts: ['帮我出一套高级前端架构师的 45 分钟技术面试题']
+      },
+      {
+        id: 'cust-supply-erp',
+        name: 'erp-inventory-bot',
+        display_name: '供应链库存预警专员',
+        category: 'custom',
+        is_system: false,
+        is_expert_team_lead: false,
+        avatar_bg: 'linear-gradient(135deg, #0284c7, #0369a1)',
+        avatar_text: '供',
+        group_name: '供应链',
+        owner: '计划部 · 周涛',
+        description: '绑定 ERP 物料周转与供应商交付数据集，实时预警安全库存缺口并给出补货优先级建议。',
+        short_desc: 'ERP 物料周转分析与安全库存补货建议',
+        caps: ['ERP 数据集', '预警规则'],
+        resources: { kb: 1, dataset: 2, mcp: 2, skills: 2 },
+        prompts: ['列出未来 7 天可能断料的 A 类核心物料清单']
+      },
+      {
+        id: 'cust-pm-prd',
+        name: 'prd-copilot',
+        display_name: '产品 PRD 拆解助手',
+        category: 'custom',
+        is_system: false,
+        is_expert_team_lead: false,
+        avatar_bg: 'linear-gradient(135deg, #8b5cf6, #6d28d9)',
+        avatar_text: '产',
+        group_name: '产品设计',
+        owner: '产品团队 · 自己',
+        description: '按团队标准模板将模糊需求拆解为背景目标、用户故事、异常边界与验收标准，一键同步需求看板。',
+        short_desc: '按团队模板拆解需求、补全边界与验收标准',
+        caps: ['PRD 模板', 'Jira MCP'],
+        resources: { kb: 2, dataset: 0, mcp: 2, skills: 5 },
+        prompts: ['把“专家选择器重构”整理成一页可执行 PRD']
+      },
+
+      // 专家团 (4)
+      {
+        id: 'team-rd-eff',
+        name: 'rd-delivery-team',
+        display_name: '研发交付专家团',
+        category: 'team',
+        is_system: true,
+        is_expert_team_lead: true,
+        team_name: '全栈研发交付团',
+        team_member_count: 4,
+        team_members: [
+          { name: '架构评审专家', role: '方案拆解与技术选型' },
+          { name: '代码研发助手', role: '前后端代码实现与自测' },
+          { name: '数据智能助手', role: 'SQL 迁移与索引评估' },
+          { name: '测试验收专家', role: '用例生成与回归核验' }
+        ],
+        avatar_bg: 'linear-gradient(135deg, #0d9488, #0f766e)',
+        avatar_text: '研',
+        group_name: '研发工程',
+        description: '由研发团主统筹调度架构、编码、数据库与测试 4 位子专家协同推进，适合跨模块技术方案与复杂重构任务。',
+        short_desc: '全栈研发交付团 · 4 位子专家协同',
+        caps: ['4 位子专家', '多轮编排'],
+        resources: { kb: 3, dataset: 2, mcp: 7, skills: 12 },
+        prompts: ['评估并拆解“多租户权限隔离”的数据库与接口改造方案']
+      },
+      {
+        id: 'team-biz-insight',
+        name: 'biz-analysis-team',
+        display_name: '经营分析专家团',
+        category: 'team',
+        is_system: false,
+        is_expert_team_lead: true,
+        team_name: '商业经营洞察团',
+        team_member_count: 3,
+        team_members: [
+          { name: '数据智能助手', role: '指标取数与同比环比计算' },
+          { name: '全网调研助手', role: '行业基准与竞品数据对照' },
+          { name: '文档精读助手', role: '生成管理层汇报摘要' }
+        ],
+        avatar_bg: 'linear-gradient(135deg, #0891b2, #0e7490)',
+        avatar_text: '营',
+        group_name: '经营决策',
+        description: '自动串联“取数 → 对标行业 → 输出经营汇报”，适合月度复盘、异常波动归因与专题分析报告。',
+        short_desc: '商业经营洞察团 · 3 位子专家协同',
+        caps: ['3 位子专家', '报表+调研'],
+        resources: { kb: 2, dataset: 6, mcp: 4, skills: 8 },
+        prompts: ['输出 Q4 各区域营收下滑原因分析与改进建议报告']
+      },
+      {
+        id: 'team-incident-warroom',
+        name: 'incident-warroom-team',
+        display_name: '应急故障作战团',
+        category: 'team',
+        is_system: true,
+        is_expert_team_lead: true,
+        team_name: 'P0 线上应急作战团',
+        team_member_count: 3,
+        team_members: [
+          { name: '运维值守助手', role: '日志链路与容器指标抓取' },
+          { name: '知识库助手', role: '历史故障库与应急预案匹配' },
+          { name: '代码研发助手', role: '定位近期提交并给出止损补丁' }
+        ],
+        avatar_bg: 'linear-gradient(135deg, #e11d48, #be123c)',
+        avatar_text: '急',
+        group_name: '运维保障',
+        description: '面向线上 P0/P1 故障的并行诊断专家团，同步排查日志、预案与变更提交，大幅缩短 MTTR。',
+        short_desc: 'P0 线上应急作战团 · 3 位子专家协同',
+        caps: ['3 位子专家', '并行排障'],
+        resources: { kb: 6, dataset: 1, mcp: 8, skills: 6 },
+        prompts: ['支付网关超时率飙升至 18%，立即启动多维度故障排查']
+      },
+      {
+        id: 'team-bid-proposal',
+        name: 'bid-proposal-team',
+        display_name: '售前方案投标团',
+        category: 'team',
+        is_system: false,
+        is_expert_team_lead: true,
+        team_name: '政企售前应标团',
+        team_member_count: 3,
+        team_members: [
+          { name: '文档精读助手', role: '解析招标评分项与废标条款' },
+          { name: '知识库助手', role: '检索历史标书与资质案例' },
+          { name: '法务合同初审官', role: '核查商务条款与合规风险' }
+        ],
+        avatar_bg: 'linear-gradient(135deg, #4f46e5, #0d9488)',
+        avatar_text: '标',
+        group_name: '售前支持',
+        description: '协助售前团队快速解析招标文件、匹配历史成功案例并核查商务条款，一站式产出应标应答矩阵。',
+        short_desc: '政企售前应标团 · 3 位子专家协同',
+        caps: ['3 位子专家', '应标矩阵'],
+        resources: { kb: 9, dataset: 0, mcp: 2, skills: 7 },
+        prompts: ['解析这份智慧园区招标书，生成技术偏离表与案例匹配建议']
+      }
+    ];
+
+    /* =====================================================================
+       全局状态
+       ===================================================================== */
+    const state = {
+      scheme: 'a',            // 'diag' | 'a' | 'b' | 'c'
+      viewport: 'desktop',    // 'desktop' | 'mobile'
+      dark: false,
+      popoverOpen: true,
+      routingMode: 'auto',    // 'auto' | 'expert'
+      expertAgentId: '',
+      filterCat: 'all',       // 'all' | 'system' | 'custom' | 'team' | 'starred'
+      search: '',
+      recentIds: ['sys-data-bi', 'team-rd-eff', 'sys-kb-helper'],
+      starredIds: new Set(['sys-data-bi', 'team-rd-eff']),
+      focusedId: 'AUTO',      // 当前键盘高亮或悬停预览的 ID（'AUTO' 或 expert.id）
+      mobileDetailC: false,   // 方案 C 移动端是否进入右栏详情
+      legacyTab: 'system'     // 现状诊断里的交互 Tab
+    };
+
+    const SCHEME_META = {
+      diag: {
+        title: '现状诊断 · 6 个制约选专家效率的核心痛点',
+        desc: '1:1 还原当前「专家中心(15)」的交互结构，并逐项拆解用户在高频切换、跨分类找人、区分「智能委派 vs 主助手」和理解「专家团」时的摩擦点。',
+        pills: [
+          { text: '问题 1：智能委派藏在系统 Tab', cls: 'warn' },
+          { text: '问题 2：搜索仅限单 Tab 且会消失跳动', cls: 'warn' },
+          { text: '问题 3：一屏仅看 3.5 人，缺能力线索', cls: 'warn' },
+          { text: '问题 4：缺少常用/星标与键盘流', cls: 'warn' }
+        ]
+      },
+      a: {
+        title: '方案 A · 顶部独立「智能委派」模式卡 + 全局搜索 + 常用直达 + 轻卡片（推荐）',
+        desc: '将「智能委派」从专家列表中剥离提级为顶层模式开关，无论切到哪个分类都能一键回退；搜索框常驻且跨全部分类实时命中，配合常用快捷胶囊与能力微标签，改造成本最低、综合体验最稳。',
+        pills: [
+          { text: '改造成本：低~中', cls: 'good' },
+          { text: '彻底解耦「智能委派」与「系统专家」', cls: 'blue' },
+          { text: '跨分类常驻搜索 + 命中高亮', cls: 'blue' },
+          { text: '新增星标/常用与胶囊一键退回', cls: 'good' }
+        ]
+      },
+      b: {
+        title: '方案 B · 命令面板式极速选择器（Spotlight 风格 + 底部动态 Inspector）',
+        desc: '去掉沉重的标题栏与边框层级，打开即聚焦搜索框；列表采用高密度单行布局（一屏直扫 6~7 位专家），底部固定预览区随鼠标/键盘移动实时展示完整描述、绑定资源与专家团成员。',
+        pills: [
+          { text: '改造成本：中', cls: 'blue' },
+          { text: '一屏扫描效率提升 2x', cls: 'good' },
+          { text: '全程键盘 ↑↓ ↵ Esc 零鼠标操作', cls: 'blue' },
+          { text: '悬停不撑开列表，视觉极稳定', cls: 'good' }
+        ]
+      },
+      c: {
+        title: '方案 C · 双栏工作台浮层（左栏极速选人 · 右栏专家名片 / 委派流 / 团编排）',
+        desc: '针对专家数量持续增长（20~50+）及重度使用「专家团」的场景，左栏聚焦搜索与定位，右栏实时展示自动委派机制、专家挂载的知识库/数据集/MCP、专家团子成员分工及一键可点的示例提问。',
+        pills: [
+          { text: '改造成本：中~高', cls: 'warn' },
+          { text: '专家团成员分工一目了然', cls: 'good' },
+          { text: '支持「试试这样问」直接回填输入框', cls: 'blue' },
+          { text: '移动端自动降级为单栏 + 详情钻取', cls: 'blue' }
+        ]
+      }
+    };
+
+    /* =====================================================================
+       辅助方法
+       ===================================================================== */
+    function getExpert(id) {
+      return EXPERTS.find(e => e.id === id) || null;
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function highlightText(text, query) {
+      const safe = escapeHtml(text);
+      const q = (query || '').trim();
+      if (!q) return safe;
+      const escapedQ = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return safe.replace(new RegExp(`(${escapedQ})`, 'ig'), '<mark class="hl">$1</mark>');
+    }
+
+    function getFilteredExperts() {
+      const q = state.search.trim().toLowerCase();
+      return EXPERTS.filter(e => {
+        if (!q) {
+          if (state.filterCat === 'system') return e.category === 'system';
+          if (state.filterCat === 'custom') return e.category === 'custom';
+          if (state.filterCat === 'team') return e.category === 'team';
+          if (state.filterCat === 'starred') return state.starredIds.has(e.id);
+          return true;
+        }
+        // 有搜索词时：如果选择了特定分类仍按全局优先匹配，但在文案上提示跨分类结果
+        const hay = [
+          e.display_name, e.name, e.description, e.short_desc,
+          e.group_name, e.team_name, ...(e.caps || []),
+          ...(e.team_members || []).map(m => m.name + m.role)
+        ].join(' ').toLowerCase();
+        const matchQ = hay.includes(q);
+        if (!matchQ) return false;
+        if (state.filterCat === 'starred') return state.starredIds.has(e.id);
+        return true;
+      });
+    }
+
+    function getNavigableIds() {
+      const list = getFilteredExperts();
+      const ids = [];
+      const q = state.search.trim().toLowerCase();
+      if (!q || '智能委派自动路由auto'.includes(q)) {
+        ids.push('AUTO');
+      }
+      list.forEach(e => ids.push(e.id));
+      return ids;
+    }
+
+    let toastTimer = null;
+    function showToast(text, kind) {
+      const el = document.getElementById('switchToast');
+      el.className = 'switch-toast ' + (kind || '');
+      el.innerHTML = text;
+      requestAnimationFrame(() => el.classList.add('show'));
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        el.classList.remove('show');
+      }, 2400);
+    }
+
+    /* =====================================================================
+       动作处理
+       ===================================================================== */
+    function switchScheme(scheme) {
+      state.scheme = scheme;
+      state.mobileDetailC = false;
+      document.querySelectorAll('.scheme-tab').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tab === scheme);
+      });
+      if (scheme !== 'diag') {
+        state.popoverOpen = true;
+      }
+      renderAll();
+    }
+
+    function setViewport(vp) {
+      state.viewport = vp;
+      state.mobileDetailC = false;
+      document.querySelectorAll('#viewportToggle .ctrl-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.vp === vp);
+      });
+      renderAll();
+    }
+
+    function toggleTheme() {
+      state.dark = !state.dark;
+      document.body.classList.toggle('dark', state.dark);
+      document.getElementById('themeIcon').textContent = state.dark ? '☀️' : '🌙';
+      document.getElementById('themeText').textContent = state.dark ? '浅色' : '暗色';
+    }
+
+    function togglePopover() {
+      state.popoverOpen = !state.popoverOpen;
+      state.mobileDetailC = false;
+      if (state.popoverOpen) {
+        state.focusedId = state.routingMode === 'expert' && state.expertAgentId ? state.expertAgentId : 'AUTO';
+      }
+      renderStage();
+      focusSearchIfNeeded();
+    }
+
+    function openPopover() {
+      state.popoverOpen = true;
+      state.mobileDetailC = false;
+      state.focusedId = state.routingMode === 'expert' && state.expertAgentId ? state.expertAgentId : 'AUTO';
+      renderStage();
+      focusSearchIfNeeded();
+    }
+
+    function closePopover() {
+      state.popoverOpen = false;
+      renderStage();
+    }
+
+    function handleCanvasClick() {
+      if (state.popoverOpen) closePopover();
+    }
+
+    function selectAuto(ev) {
+      if (ev) ev.stopPropagation();
+      state.routingMode = 'auto';
+      state.expertAgentId = '';
+      state.focusedId = 'AUTO';
+      state.search = '';
+      state.popoverOpen = false;
+      renderStage();
+      showToast('⚡ 已切换为「智能委派」模式 · 按任务意图自动调度专家', 'auto');
+    }
+
+    function selectExpert(id, ev) {
+      if (ev) ev.stopPropagation();
+      const ex = getExpert(id);
+      if (!ex) return;
+      state.routingMode = 'expert';
+      state.expertAgentId = id;
+      state.focusedId = id;
+      state.search = '';
+      state.recentIds = [id, ...state.recentIds.filter(x => x !== id)].slice(0, 4);
+      state.popoverOpen = false;
+      renderStage();
+      if (ex.is_expert_team_lead) {
+        showToast(`👥 已切换至专家团：${escapeHtml(ex.display_name)}（${ex.team_member_count} 位子专家协同）`, 'team');
+      } else {
+        showToast(`✓ 已指定专家：${escapeHtml(ex.display_name)}`, '');
+      }
+    }
+
+    function setFilterCat(cat, ev) {
+      if (ev) ev.stopPropagation();
+      state.filterCat = cat;
+      const list = getFilteredExperts();
+      if (state.scheme === 'c' && list.length && state.focusedId !== 'AUTO' && !list.some(x => x.id === state.focusedId)) {
+        state.focusedId = list[0].id;
+      }
+      renderPopover();
+    }
+
+    function onSearchInput(val) {
+      state.search = val;
+      const ids = getNavigableIds();
+      if (!ids.includes(state.focusedId)) {
+        state.focusedId = ids[0] || 'AUTO';
+      }
+      // 保留输入框焦点与光标
+      renderPopover(true);
+    }
+
+    function clearSearch(ev) {
+      if (ev) ev.stopPropagation();
+      state.search = '';
+      renderPopover(true);
+      const inp = document.querySelector('#popoverAnchor input[type="search"], #popoverAnchor .b-search-input');
+      if (inp) inp.focus();
+    }
+
+    function toggleStar(id, ev) {
+      if (ev) ev.stopPropagation();
+      if (state.starredIds.has(id)) state.starredIds.delete(id);
+      else state.starredIds.add(id);
+      renderPopover();
+    }
+
+    function setFocusId(id) {
+      if (state.focusedId === id) return;
+      state.focusedId = id;
+      if (state.scheme === 'b') {
+        updateSchemeBInspector();
+      } else if (state.scheme === 'c') {
+        updateSchemeCRight();
+      }
+      document.querySelectorAll('#popoverAnchor [data-nav-id]').forEach(el => {
+        el.classList.toggle('kbd-focus', el.dataset.navId === id);
+        if (state.scheme === 'c') {
+          el.classList.toggle('previewing', el.dataset.navId === id);
+        }
+      });
+    }
+
+    function fillPrompt(text, ev) {
+      if (ev) ev.stopPropagation();
+      const input = document.getElementById('composerInput');
+      input.value = text;
+      input.focus();
+      // 如果当前在预览某个专家，也一并选中它
+      if (state.focusedId === 'AUTO') {
+        selectAuto();
+      } else if (state.focusedId) {
+        selectExpert(state.focusedId);
+      }
+    }
+
+    function simulateSend() {
+      const input = document.getElementById('composerInput');
+      const val = input.value.trim();
+      const cur = state.routingMode === 'expert' ? getExpert(state.expertAgentId) : null;
+      const who = cur ? cur.display_name : '智能委派';
+      showToast(`已通过「${escapeHtml(who)}」发送：${escapeHtml(val || '（示例提问已发送）')}`, cur?.is_expert_team_lead ? 'team' : (cur ? '' : 'auto'));
+      input.value = '';
+    }
+
+    function focusSearchIfNeeded() {
+      if (state.scheme === 'b' && state.popoverOpen) {
+        setTimeout(() => {
+          const inp = document.getElementById('schemeBSearch');
+          if (inp) inp.focus();
+        }, 40);
+      }
+    }
+
+    /* =====================================================================
+       渲染：顶部说明 + 现状诊断
+       ===================================================================== */
+    function renderBanner() {
+      const m = SCHEME_META[state.scheme];
+      const banner = document.getElementById('schemeBanner');
+      const pillsHtml = m.pills.map(p => `<span class="meta-pill ${p.cls}">${p.text}</span>`).join('');
+      const rightHtml = state.scheme === 'diag'
+        ? `<div class="quick-actions">
+             <button class="reopen-btn" onclick="switchScheme('a')">直接体验推荐方案 A →</button>
+             <span class="hint-kbd">支持桌面浮层与移动端抽屉对照</span>
+           </div>`
+        : `<div class="quick-actions">
+             <button class="reopen-btn" onclick="${state.popoverOpen ? 'closePopover()' : 'openPopover()'}">
+               ${state.popoverOpen ? '收起选择器看输入框' : '展开专家选择器'}
+             </button>
+             <span class="hint-kbd">支持键盘 <kbd>↑</kbd> <kbd>↓</kbd> <kbd>↵</kbd> <kbd>Esc</kbd></span>
+           </div>`;
+      banner.innerHTML = `
+        <div>
+          <h2 class="scheme-banner-title">${m.title}</h2>
+          <p class="scheme-banner-desc">${m.desc}</p>
+          <div class="scheme-pills">${pillsHtml}</div>
+        </div>
+        ${rightHtml}
+      `;
+    }
+
+    function switchLegacyTab(tab) {
+      state.legacyTab = tab;
+      renderDiag();
+    }
+
+    function renderDiag() {
+      const sec = document.getElementById('diagSection');
+      if (state.scheme !== 'diag') {
+        sec.style.display = 'none';
+        return;
+      }
+      sec.style.display = 'block';
+      const sysList = EXPERTS.filter(e => e.category === 'system');
+      const custList = EXPERTS.filter(e => e.category === 'custom');
+      const teamList = EXPERTS.filter(e => e.category === 'team');
+      const curList = state.legacyTab === 'system' ? sysList : (state.legacyTab === 'custom' ? custList : teamList);
+      const showLegacySearch = curList.length > 5; // 还原现状痛点：<=5 搜索框直接消失
+
+      const rowsHtml = curList.slice(0, 4).map((e, idx) => `
+        <div class="legacy-item">
+          <div class="av av-md" style="background:${e.avatar_bg}">${e.avatar_text}</div>
+          <div style="flex:1;min-width:0;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <strong style="font-size:13.5px;">${e.display_name}</strong>
+              ${e.is_main ? '<span class="tag tag-main">MAIN</span>' : (e.is_system && !e.is_expert_team_lead ? '<span class="tag tag-sys">SYS</span>' : '')}
+              ${e.is_expert_team_lead ? '<span class="tag tag-team">TEAM</span>' : ''}
+            </div>
+            <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">
+              ${e.is_expert_team_lead ? `${e.team_name} · ${e.team_member_count} 位子专家` : e.description}
+            </div>
+          </div>
+          ${idx === 1 && state.legacyTab === 'system' ? '<span class="pin-num pin-abs" style="right:10px;top:10px;" title="一屏信息密度低、缺能力线索">3</span>' : ''}
+        </div>
+      `).join('');
+
+      sec.innerHTML = `
+        <div class="diag-layout">
+          <div class="legacy-panel">
+            <div class="legacy-header">
+              <div style="display:flex;align-items:center;gap:7px;">
+                <span style="width:4px;height:14px;background:var(--primary);border-radius:99px;"></span>
+                <strong style="font-size:14px;">专家中心(15)</strong>
+                <span style="color:var(--text-muted);font-size:12px;">↻</span>
+              </div>
+              <span style="color:var(--text-muted);font-size:15px;">✕</span>
+            </div>
+
+            <div class="legacy-tabs-wrap" style="position:relative;">
+              <div class="legacy-tabs">
+                <button class="legacy-tab ${state.legacyTab==='system'?'active':''}" onclick="switchLegacyTab('system')">系统专家 7</button>
+                <button class="legacy-tab ${state.legacyTab==='custom'?'active':''}" onclick="switchLegacyTab('custom')">自定义专家 4</button>
+                <button class="legacy-tab ${state.legacyTab==='team'?'active':''}" onclick="switchLegacyTab('team')">专家团 4</button>
+              </div>
+              ${showLegacySearch ? `
+                <div style="position:relative;">
+                  <input disabled class="search-input" style="background:var(--bg-card);" placeholder="搜索专家名称、标识或说明..." />
+                  <span class="pin-num pin-abs" style="right:8px;top:7px;" title="切换至自定义/专家团时搜索框会消失">2</span>
+                </div>
+              ` : `
+                <div style="font-size:11.5px;color:var(--rose);padding:2px 4px;display:flex;align-items:center;gap:6px;">
+                  <span class="pin-num">2</span> 该分类 ≤5 人，搜索框消失，高度瞬间跳动，且无法跨分类搜！
+                </div>
+              `}
+            </div>
+
+            <div class="legacy-list">
+              ${state.legacyTab === 'system' ? `
+                <div class="legacy-item selected" style="margin-bottom:6px;">
+                  <div class="av av-md" style="background:var(--primary-soft);color:var(--primary);border:1px solid var(--primary-ring);">⚡</div>
+                  <div style="flex:1;min-width:0;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;">
+                      <strong style="font-size:13.5px;color:var(--primary);">智能委派</strong>
+                      <span style="color:var(--primary);font-weight:700;">✓</span>
+                    </div>
+                    <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">由主助手直接处理，或按任务需要自动委派其他专家</div>
+                  </div>
+                  <span class="pin-num pin-abs" style="right:28px;top:10px;">1</span>
+                </div>
+                <div style="height:1px;background:var(--border);margin:6px 6px 8px;"></div>
+              ` : `
+                <div style="padding:7px 10px;margin-bottom:6px;border-radius:8px;background:var(--rose-soft);color:var(--rose);font-size:11.5px;display:flex;align-items:center;gap:6px;">
+                  <span class="pin-num">1</span> 切到「${state.legacyTab==='custom'?'自定义专家':'专家团'}」后，「智能委派」入口直接消失！
+                </div>
+              `}
+              ${rowsHtml}
+            </div>
+
+            <div class="legacy-footer" style="position:relative;">
+              共 15 个专家
+              <span class="pin-num pin-abs" style="right:14px;top:7px;">5</span>
+            </div>
+          </div>
+
+          <div class="diag-cards">
+            <div class="diag-card">
+              <div class="diag-card-head"><span class="pin-num">1</span>「智能委派」层级放错，且易与主助手混淆</div>
+              <p>智能委派是<strong>路由模式</strong>，不是某一个“系统专家”。藏在系统 Tab 第 1 行后，用户切去自定义/专家团就找不到切回入口；且紧挨着「主助手(Main)」，新手很难分清两者的边界。</p>
+              <div class="diag-fix">重构建议：把「智能委派」提级为顶部常驻模式开关，并把主助手文案明确为「固定直连、不触发自动委派」。</div>
+            </div>
+
+            <div class="diag-card">
+              <div class="diag-card-head"><span class="pin-num">2</span>搜索不能跨分类，且 ≤5 项时消失跳动</div>
+              <p>点击左边「自定义专家 4」或「专家团 4」试一下：搜索框瞬间消失、面板高度跳动，切 Tab 还会清空搜索词。用户记得专家名但不记得它归哪个 Tab 时体验很割裂。</p>
+              <div class="diag-fix">重构建议：搜索框常驻，输入即跨全部分类匹配并高亮关键词，消除 Tab 记忆负担。</div>
+            </div>
+
+            <div class="diag-card">
+              <div class="diag-card-head"><span class="pin-num">3</span>一屏只看 3.5 人，且缺乏关键能力线索</div>
+              <p>两行长描述 + 冗余的 <code>SYS</code> 英文标把行高撑得很大，却看不到专家绑了什么知识库/数据集/MCP；专家团也只显示“3 位子专家”，看不到团里到底是谁干活。</p>
+              <div class="diag-fix">重构建议：收敛行高、去掉冗余英文标，用能力微标签 / 底部 Inspector / 右侧名片释放核心决策信息。</div>
+            </div>
+
+            <div class="diag-card">
+              <div class="diag-card-head"><span class="pin-num">4</span>缺少高频复用路径与键盘直达</div>
+              <p>日常 80% 对话集中在「智能委派 + 2~3 位常用专家」，每次都得打开弹窗 → 切分类 → 滚动寻找；同时完全不支持 <code>↑ / ↓ / Enter / Esc</code> 键盘流操作。</p>
+              <div class="diag-fix">重构建议：增加「常用/星标」快捷胶囊、触发器胶囊增加一键 <code>×</code> 退回智能委派，并完整支持键盘导航。</div>
+            </div>
+
+            <div class="diag-card">
+              <div class="diag-card-head"><span class="pin-num">5</span>顶部与底部结构偏重，信息重复</div>
+              <p>顶部已经写着 <code>专家中心(15)</code>，底部又单独占 36px 写 <code>共 15 个专家</code>；加粗蓝条 + 刷新键 + 大关闭按钮，让输入框附着的轻量选择器显得像一个管理后台弹窗。</p>
+              <div class="diag-fix">重构建议：移除重复底栏计数，底部替换为实用快捷键提示或动态能力预览，整体更轻盈现代。</div>
+            </div>
+
+            <div class="diag-card">
+              <div class="diag-card-head"><span class="pin-num">6</span>选中后底部胶囊反馈与回退成本</div>
+              <p>指定某个专家或专家团后，如果临时想恢复「智能委派」，必须再点开菜单 → 切回系统 Tab → 点智能委派，需要 3 步点击。</p>
+              <div class="diag-fix">重构建议：已选专家的底部胶囊直接带轻巧的 <code>×</code> 回退按钮（悬停显现），1 步回到智能委派，保留点击胶囊换人。</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /* =====================================================================
+       渲染：舞台、顶部状态栏、输入框胶囊
+       ===================================================================== */
+    function renderStage() {
+      const shell = document.getElementById('stageShell');
+      if (state.scheme === 'diag') {
+        shell.style.display = 'none';
+        return;
+      }
+      shell.style.display = 'flex';
+      shell.classList.toggle('mobile-mode', state.viewport === 'mobile');
+
+      const cur = state.routingMode === 'expert' ? getExpert(state.expertAgentId) : null;
+      const topPill = document.getElementById('topModePill');
+      const topSub = document.getElementById('topSubStatus');
+
+      if (!cur) {
+        topPill.className = 'chat-mode-pill';
+        topPill.textContent = '⚡ 智能委派';
+        topSub.textContent = '主助手接单 · 按需自动调度 15 位专家';
+      } else if (cur.is_expert_team_lead) {
+        topPill.className = 'chat-mode-pill team';
+        topPill.textContent = `👥 ${cur.display_name}`;
+        topSub.textContent = `${cur.team_name} · ${cur.team_member_count} 位子专家协同`;
+      } else {
+        topPill.className = 'chat-mode-pill';
+        topPill.textContent = `固定专家 · ${cur.display_name}`;
+        topSub.textContent = cur.short_desc;
+      }
+
+      // 渲染左下角触发胶囊
+      const trig = document.getElementById('expertTrigger');
+      let trigClass = 'expert-trigger';
+      if (state.popoverOpen) trigClass += ' open';
+      if (cur) trigClass += cur.is_expert_team_lead ? ' is-team' : ' is-expert';
+      trig.className = trigClass;
+
+      if (!cur) {
+        trig.innerHTML = `
+          <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+          </svg>
+          <span>智能委派</span>
+          <svg class="trigger-chevron" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
+          </svg>
+        `;
+      } else {
+        trig.innerHTML = `
+          <span class="trigger-avatar" style="background:${cur.avatar_bg}">${cur.avatar_text}</span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(cur.display_name)}</span>
+          <span class="trigger-reset" title="一键退回智能委派" onclick="selectAuto(event)">
+            <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+            </svg>
+          </span>
+          <svg class="trigger-chevron" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
+          </svg>
+        `;
+      }
+
+      document.getElementById('mobileBackdrop').classList.toggle('open', state.popoverOpen && state.viewport === 'mobile');
+      renderPopover();
+    }
+
+    /* =====================================================================
+       渲染：三套方案浮层本体
+       ===================================================================== */
+    function renderPopover(preserveSearchFocus) {
+      const anchor = document.getElementById('popoverAnchor');
+      if (!state.popoverOpen || state.scheme === 'diag') {
+        anchor.classList.add('hidden');
+        return;
+      }
+      anchor.classList.remove('hidden');
+
+      let selectionStart = null;
+      if (preserveSearchFocus) {
+        const activeInp = anchor.querySelector('input');
+        if (activeInp && document.activeElement === activeInp) {
+          selectionStart = activeInp.selectionStart;
+        }
+      }
+
+      if (state.scheme === 'a') anchor.innerHTML = buildSchemeA();
+      else if (state.scheme === 'b') anchor.innerHTML = buildSchemeB();
+      else if (state.scheme === 'c') anchor.innerHTML = buildSchemeC();
+
+      if (preserveSearchFocus && selectionStart !== null) {
+        const newInp = anchor.querySelector('input');
+        if (newInp) {
+          newInp.focus();
+          newInp.setSelectionRange(selectionStart, selectionStart);
+        }
+      }
+    }
+
+    function catCounts() {
+      return {
+        all: EXPERTS.length,
+        team: EXPERTS.filter(e => e.category === 'team').length,
+        system: EXPERTS.filter(e => e.category === 'system').length,
+        custom: EXPERTS.filter(e => e.category === 'custom').length,
+        starred: state.starredIds.size
+      };
+    }
+
+    function starSvg(starred) {
+      return starred
+        ? `<svg width="13" height="13" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.286 3.957a1 1 0 00.95.69h4.162c.969 0 1.371 1.24.588 1.81l-3.368 2.448a1 1 0 00-.364 1.118l1.287 3.957c.3.921-.755 1.688-1.54 1.118l-3.368-2.448a1 1 0 00-1.175 0l-3.368 2.448c-.784.57-1.838-.197-1.539-1.118l1.287-3.957a1 1 0 00-.364-1.118L2.075 9.384c-.783-.57-.38-1.81.588-1.81h4.162a1 1 0 00.95-.69l1.274-3.957z"/></svg>`
+        : `<svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z"/></svg>`;
+    }
+
+    function checkSvg() {
+      return `<svg width="15" height="15" fill="none" stroke="var(--primary)" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>`;
+    }
+
+    /* ---------------- 方案 A ---------------- */
+    function buildSchemeA() {
+      const counts = catCounts();
+      const isAuto = state.routingMode === 'auto';
+      const filtered = getFilteredExperts();
+      const q = state.search.trim();
+
+      // 常用快捷：星标优先 + 最近使用，去重取前 4
+      const quickIds = [...new Set([...state.starredIds, ...state.recentIds])].slice(0, 4);
+      const quickChipsHtml = quickIds.map(id => {
+        const ex = getExpert(id);
+        if (!ex) return '';
+        const active = !isAuto && state.expertAgentId === id;
+        return `
+          <button type="button" class="recent-chip ${active ? 'active' : ''}" onclick="selectExpert('${id}', event)">
+            <span class="trigger-avatar" style="background:${ex.avatar_bg};width:16px;height:16px;font-size:9.5px;">${ex.avatar_text}</span>
+            <span>${escapeHtml(ex.display_name)}</span>
+          </button>
+        `;
+      }).join('');
+
+      // 列表按分类渲染（全部视图或搜索态自动分组，单项分类直接展示）
+      let listHtml = '';
+      if (filtered.length === 0) {
+        listHtml = `
+          <div class="empty-state">
+            <div>未找到与「<strong>${escapeHtml(q)}</strong>」匹配的专家</div>
+            <button type="button" onclick="clearSearch(event)">清空搜索</button>
+          </div>
+        `;
+      } else {
+        const showGroups = state.filterCat === 'all' || !!q;
+        const groups = showGroups
+          ? [
+              { key: 'team', label: '专家团 · 多专家协同调度', items: filtered.filter(e => e.category === 'team') },
+              { key: 'system', label: '系统专家', items: filtered.filter(e => e.category === 'system') },
+              { key: 'custom', label: '自定义专家', items: filtered.filter(e => e.category === 'custom') }
+            ].filter(g => g.items.length > 0)
+          : [{ key: state.filterCat, label: '', items: filtered }];
+
+        listHtml = groups.map(g => `
+          ${g.label ? `<div class="group-label"><span>${g.label}</span><span>${g.items.length}</span></div>` : ''}
+          ${g.items.map(ex => {
+            const selected = !isAuto && state.expertAgentId === ex.id;
+            const starred = state.starredIds.has(ex.id);
+            const focused = state.focusedId === ex.id;
+            return `
+              <button
+                type="button"
+                class="a-row row-hoverable ${selected ? 'selected' : ''} ${focused ? 'kbd-focus' : ''}"
+                data-nav-id="${ex.id}"
+                onmouseenter="setFocusId('${ex.id}')"
+                onclick="selectExpert('${ex.id}', event)"
+              >
+                <div class="av av-md ${ex.is_expert_team_lead ? 'av-team-ring' : ''}" style="background:${ex.avatar_bg};margin-top:2px;">
+                  ${ex.avatar_text}
+                </div>
+                <div class="a-row-body">
+                  <div class="a-row-head">
+                    <span class="a-row-name">${highlightText(ex.display_name, q)}</span>
+                    ${ex.is_main ? '<span class="tag tag-main">直连兜底</span>' : ''}
+                    ${ex.is_expert_team_lead ? `<span class="tag tag-team">专家团 · ${ex.team_member_count}人</span>` : ''}
+                  </div>
+                  <p class="a-row-desc">${highlightText(ex.description, q)}</p>
+                  <div class="a-row-caps">
+                    ${ex.is_expert_team_lead
+                      ? `<span class="team-members-inline">含：${ex.team_members.slice(0, 3).map(m => m.name.replace('助手', '')).join(' / ')}${ex.team_members.length > 3 ? '…' : ''}</span>`
+                      : ex.caps.map(c => `<span class="tag-cap">${highlightText(c, q)}</span>`).join('')
+                    }
+                    ${ex.owner ? `<span class="tag-cap" style="opacity:0.85;">${escapeHtml(ex.owner.split(' · ')[0])}</span>` : ''}
+                  </div>
+                </div>
+                <div class="a-row-right">
+                  <span class="star-btn ${starred ? 'starred' : ''}" title="${starred ? '取消常用' : '星标为常用'}" onclick="toggleStar('${ex.id}', event)">
+                    ${starSvg(starred)}
+                  </span>
+                  ${selected ? checkSvg() : ''}
+                </div>
+              </button>
+            `;
+          }).join('')}
+        `).join('');
+      }
+
+      return `
+        <div class="panel-a">
+          <div class="sheet-handle"><span></span></div>
+          <div class="a-top">
+            <!-- 置顶模式卡：始终可见，一键切回智能委派 -->
+            <button
+              type="button"
+              class="auto-hero ${isAuto ? 'active' : ''} ${state.focusedId === 'AUTO' ? 'kbd-focus' : ''}"
+              data-nav-id="AUTO"
+              onmouseenter="setFocusId('AUTO')"
+              onclick="selectAuto(event)"
+            >
+              <div class="auto-hero-icon">
+                <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+                </svg>
+              </div>
+              <div class="auto-hero-body">
+                <div class="auto-hero-title">
+                  <span>智能委派</span>
+                  <span class="tag tag-sys" style="font-size:10px;">自动路由</span>
+                </div>
+                <div class="auto-hero-sub">主助手接单，按任务需要自动委派最合适的专家</div>
+              </div>
+              <span class="auto-pill-state">${isAuto ? '✓ 当前生效' : '切换'}</span>
+            </button>
+
+            <!-- 常驻全局搜索 -->
+            <div class="search-box">
+              <svg class="search-icon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+              </svg>
+              <input
+                type="search"
+                class="search-input"
+                value="${escapeHtml(state.search)}"
+                placeholder="全局搜索专家名称、能力、知识库或团成员..."
+                oninput="onSearchInput(this.value)"
+              />
+              ${q ? `<button type="button" class="search-clear" onclick="clearSearch(event)">×</button>` : ''}
+            </div>
+
+            <!-- 轻量胶囊分类 -->
+            <div class="pill-tabs">
+              <button class="pill-tab ${state.filterCat==='all'?'active':''}" onclick="setFilterCat('all', event)">全部 <span class="pill-count">${counts.all}</span></button>
+              <button class="pill-tab ${state.filterCat==='team'?'active':''}" onclick="setFilterCat('team', event)">专家团 <span class="pill-count">${counts.team}</span></button>
+              <button class="pill-tab ${state.filterCat==='system'?'active':''}" onclick="setFilterCat('system', event)">系统 <span class="pill-count">${counts.system}</span></button>
+              <button class="pill-tab ${state.filterCat==='custom'?'active':''}" onclick="setFilterCat('custom', event)">自定义 <span class="pill-count">${counts.custom}</span></button>
+              ${counts.starred > 0 ? `<button class="pill-tab ${state.filterCat==='starred'?'active':''}" onclick="setFilterCat('starred', event)">★ 常用 <span class="pill-count">${counts.starred}</span></button>` : ''}
+            </div>
+          </div>
+
+          ${!q && quickIds.length ? `
+            <div class="recent-bar">
+              <span class="recent-label">快捷</span>
+              ${quickChipsHtml}
+            </div>
+          ` : ''}
+
+          <div class="a-list scroll-y">
+            ${listHtml}
+          </div>
+
+          <div class="panel-footer">
+            <span><kbd>↑</kbd> <kbd>↓</kbd> 选择 · <kbd>↵</kbd> 确认 · <kbd>Esc</kbd> 关闭</span>
+            <button type="button" class="footer-action" onclick="showToast('已刷新可用专家列表（共 15 位）', ''); event.stopPropagation();">
+              <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+              </svg>
+              刷新
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---------------- 方案 B ---------------- */
+    function buildSchemeBInspectorHtml(id) {
+      if (id === 'AUTO' || !getExpert(id)) {
+        return `
+          <div class="b-inspector-top">
+            <span class="b-inspector-title">⚡ 智能委派 · 自动路由模式</span>
+            <span class="tag tag-sys">默认推荐</span>
+          </div>
+          <p class="b-inspector-desc">无需手动挑选，主助手先理解你的意图：简单问答直接响应，遇到 SQL、企业知识库、研发或运维任务时自动委派给对应专业专家。</p>
+          <div class="b-inspector-foot">
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              <span class="tag-cap">可自动调用 15 位专家</span>
+              <span class="tag-cap">随时可在消息中 @ 指定</span>
+            </div>
+            <span style="font-size:11px;color:var(--text-muted);"><kbd>↵</kbd> 启用</span>
+          </div>
+        `;
+      }
+      const ex = getExpert(id);
+      const resBits = [];
+      if (ex.resources.kb) resBits.push(`知识库 ${ex.resources.kb}`);
+      if (ex.resources.dataset) resBits.push(`数据集 ${ex.resources.dataset}`);
+      if (ex.resources.mcp) resBits.push(`MCP ${ex.resources.mcp}`);
+      if (ex.resources.skills) resBits.push(`Skills ${ex.resources.skills}`);
+
+      return `
+        <div class="b-inspector-top">
+          <span class="b-inspector-title">
+            <span class="trigger-avatar" style="background:${ex.avatar_bg};width:18px;height:18px;font-size:10px;">${ex.avatar_text}</span>
+            ${escapeHtml(ex.display_name)}
+            ${ex.is_expert_team_lead ? `<span class="tag tag-team">${ex.team_name} · ${ex.team_member_count}人</span>` : `<span class="tag-cap">${escapeHtml(ex.group_name)}</span>`}
+          </span>
+          <span style="font-size:11px;color:var(--text-muted);"><kbd>↵</kbd> 选中</span>
+        </div>
+        <p class="b-inspector-desc">${escapeHtml(ex.description)}</p>
+        <div class="b-inspector-foot">
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            ${ex.is_expert_team_lead
+              ? `<span class="team-members-inline">成员：${ex.team_members.map(m => m.name).join(' · ')}</span>`
+              : resBits.map(r => `<span class="tag-cap">${r}</span>`).join('')
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    function updateSchemeBInspector() {
+      const box = document.getElementById('schemeBInspector');
+      if (box) box.innerHTML = buildSchemeBInspectorHtml(state.focusedId);
+    }
+
+    function buildSchemeB() {
+      const counts = catCounts();
+      const isAuto = state.routingMode === 'auto';
+      const filtered = getFilteredExperts();
+      const q = state.search.trim();
+
+      const autoVisible = !q || '智能委派自动路由auto'.includes(q.toLowerCase());
+      const autoRow = autoVisible ? `
+        <button
+          type="button"
+          class="b-row row-hoverable ${isAuto ? 'selected' : ''} ${state.focusedId === 'AUTO' ? 'kbd-focus' : ''}"
+          data-nav-id="AUTO"
+          onmouseenter="setFocusId('AUTO')"
+          onclick="selectAuto(event)"
+        >
+          <div class="av av-sm" style="background:var(--primary);font-size:13px;">⚡</div>
+          <div class="b-row-main">
+            <span class="b-row-name">智能委派</span>
+            <span class="b-row-one">自动识别意图并按需调度专家</span>
+          </div>
+          <div class="b-row-meta">
+            <span class="tag tag-sys">自动</span>
+            ${isAuto ? checkSvg() : ''}
+          </div>
+        </button>
+        <div style="height:1px;background:var(--border-subtle);margin:4px 8px;"></div>
+      ` : '';
+
+      const rowsHtml = filtered.length === 0 && !autoVisible
+        ? `<div class="empty-state">未找到匹配「<strong>${escapeHtml(q)}</strong>」的专家<br><button type="button" onclick="clearSearch(event)">清空筛选</button></div>`
+        : filtered.map(ex => {
+            const selected = !isAuto && state.expertAgentId === ex.id;
+            const focused = state.focusedId === ex.id;
+            const starred = state.starredIds.has(ex.id);
+            const badge = ex.is_expert_team_lead
+              ? `<span class="tag tag-team">${ex.team_member_count}人团</span>`
+              : (ex.is_main ? `<span class="tag tag-main">主助手</span>` : (ex.category === 'custom' ? `<span class="tag tag-custom">自定义</span>` : ''));
+            return `
+              <button
+                type="button"
+                class="b-row row-hoverable ${selected ? 'selected' : ''} ${focused ? 'kbd-focus' : ''}"
+                data-nav-id="${ex.id}"
+                onmouseenter="setFocusId('${ex.id}')"
+                onclick="selectExpert('${ex.id}', event)"
+              >
+                <div class="av av-sm ${ex.is_expert_team_lead ? 'av-team-ring' : ''}" style="background:${ex.avatar_bg}">${ex.avatar_text}</div>
+                <div class="b-row-main">
+                  <span class="b-row-name">${highlightText(ex.display_name, q)}</span>
+                  <span class="b-row-one">${highlightText(ex.short_desc, q)}</span>
+                </div>
+                <div class="b-row-meta">
+                  ${badge}
+                  <span class="star-btn ${starred ? 'starred' : ''}" onclick="toggleStar('${ex.id}', event)">${starSvg(starred)}</span>
+                  ${selected ? checkSvg() : ''}
+                </div>
+              </button>
+            `;
+          }).join('');
+
+      return `
+        <div class="panel-b">
+          <div class="sheet-handle"><span></span></div>
+          <div class="b-search-head">
+            <svg width="16" height="16" fill="none" stroke="var(--primary)" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+            </svg>
+            <input
+              id="schemeBSearch"
+              type="text"
+              class="b-search-input"
+              value="${escapeHtml(state.search)}"
+              placeholder="输入关键词快速切换专家或专家团..."
+              oninput="onSearchInput(this.value)"
+            />
+            ${q
+              ? `<button type="button" class="footer-action" onclick="clearSearch(event)">清空</button>`
+              : `<kbd>Esc</kbd>`
+            }
+          </div>
+
+          <div class="b-mode-bar">
+            <div class="pill-tabs">
+              <button class="pill-tab ${state.filterCat==='all'?'active':''}" onclick="setFilterCat('all', event)">全部 ${counts.all}</button>
+              <button class="pill-tab ${state.filterCat==='starred'?'active':''}" onclick="setFilterCat('starred', event)">★ 常用 ${counts.starred}</button>
+              <button class="pill-tab ${state.filterCat==='team'?'active':''}" onclick="setFilterCat('team', event)">专家团 ${counts.team}</button>
+              <button class="pill-tab ${state.filterCat==='system'?'active':''}" onclick="setFilterCat('system', event)">系统 ${counts.system}</button>
+              <button class="pill-tab ${state.filterCat==='custom'?'active':''}" onclick="setFilterCat('custom', event)">自定义 ${counts.custom}</button>
+            </div>
+          </div>
+
+          <div class="b-list scroll-y">
+            ${autoRow}
+            ${rowsHtml}
+          </div>
+
+          <!-- 底部动态 Inspector 预览区 -->
+          <div class="b-inspector" id="schemeBInspector">
+            ${buildSchemeBInspectorHtml(state.focusedId)}
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---------------- 方案 C ---------------- */
+    function buildSchemeCRightHtml(id) {
+      const isAuto = state.routingMode === 'auto';
+      const backBtn = state.viewport === 'mobile'
+        ? `<button type="button" class="footer-action" style="padding:2px 0;margin-bottom:4px;" onclick="state.mobileDetailC=false;renderPopover();event.stopPropagation();">← 返回列表</button>`
+        : '';
+
+      if (id === 'AUTO' || !getExpert(id)) {
+        return `
+          <div class="c-detail-scroll scroll-y">
+            ${backBtn}
+            <div style="display:flex;align-items:center;gap:12px;">
+              <div class="auto-hero-icon" style="width:42px;height:42px;border-radius:12px;">
+                <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+                </svg>
+              </div>
+              <div>
+                <div style="font-size:15px;font-weight:700;display:flex;align-items:center;gap:6px;">
+                  智能委派 <span class="tag tag-sys">自动路由</span>
+                </div>
+                <div style="font-size:12px;color:var(--text-secondary);">不确定找谁时，交给系统自动分配</div>
+              </div>
+            </div>
+
+            <div class="c-detail-card">
+              <div class="c-detail-label">工作原理（与固定「主助手」的区别）</div>
+              <div class="route-flow">
+                <div class="route-step">
+                  <span class="route-num">1</span>
+                  <span><strong>主助手统一接单</strong>：日常闲聊与通用问答直接秒回</span>
+                </div>
+                <div class="route-step">
+                  <span class="route-num">2</span>
+                  <span><strong>识别专业意图</strong>：涉及取数、知识库、排障等自动转交对应专家</span>
+                </div>
+                <div class="route-step">
+                  <span class="route-num">3</span>
+                  <span><strong>随时人工接管</strong>：对话中仍可随时切换固定专家或输入 <code>@</code></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="c-detail-card">
+              <div class="c-detail-label">当前可调度池</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <span class="tag tag-sys">系统专家 7 位</span>
+                <span class="tag tag-custom">自定义专家 4 位</span>
+                <span class="tag tag-team">专家团 4 个</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="c-right-foot">
+            <span style="font-size:11.5px;color:var(--text-muted);">推荐作为新对话默认策略</span>
+            <button type="button" class="c-select-btn ${isAuto ? 'is-current' : ''}" onclick="${isAuto ? '' : 'selectAuto(event)'}">
+              ${isAuto ? '✓ 当前已启用' : '启用智能委派'}
+            </button>
+          </div>
+        `;
+      }
+
+      const ex = getExpert(id);
+      const isCurrent = !isAuto && state.expertAgentId === ex.id;
+      const starred = state.starredIds.has(ex.id);
+      const resItems = [
+        { label: '知识库', val: ex.resources.kb },
+        { label: '数据集', val: ex.resources.dataset },
+        { label: 'MCP 工具', val: ex.resources.mcp },
+        { label: 'Skills', val: ex.resources.skills }
+      ].filter(r => r.val > 0);
+
+      return `
+        <div class="c-detail-scroll scroll-y">
+          ${backBtn}
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
+            <div style="display:flex;align-items:center;gap:11px;min-width:0;">
+              <div class="av av-lg ${ex.is_expert_team_lead ? 'av-team-ring' : ''}" style="background:${ex.avatar_bg}">${ex.avatar_text}</div>
+              <div style="min-width:0;">
+                <div style="font-size:15px;font-weight:700;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span>${escapeHtml(ex.display_name)}</span>
+                  ${ex.is_expert_team_lead ? '<span class="tag tag-team">专家团</span>' : ''}
+                  ${ex.is_main ? '<span class="tag tag-main">主助手直连</span>' : ''}
+                </div>
+                <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
+                  ${escapeHtml(ex.group_name)}${ex.owner ? ` · ${escapeHtml(ex.owner)}` : ' · 平台内置'}
+                </div>
+              </div>
+            </div>
+            <button type="button" class="icon-btn" style="height:26px;padding:0 8px;font-size:11.5px;" onclick="toggleStar('${ex.id}', event)">
+              ${starred ? '★ 已常用' : '☆ 设常用'}
+            </button>
+          </div>
+
+          <div class="c-detail-card">
+            <div class="c-detail-label">擅长领域</div>
+            <p style="margin:0;font-size:12.5px;color:var(--text-secondary);line-height:1.58;">${escapeHtml(ex.description)}</p>
+          </div>
+
+          ${ex.is_expert_team_lead ? `
+            <div class="c-detail-card">
+              <div class="c-detail-label">团编排 · ${escapeHtml(ex.team_name)}（${ex.team_member_count} 位子专家）</div>
+              <div class="c-member-list">
+                ${ex.team_members.map((m, idx) => `
+                  <div class="c-member-row">
+                    <span class="route-num" style="background:var(--teal-soft);color:var(--teal);">${idx + 1}</span>
+                    <strong style="color:var(--text-primary);white-space:nowrap;">${escapeHtml(m.name)}</strong>
+                    <span style="color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(m.role)}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          ` : `
+            <div class="c-detail-card">
+              <div class="c-detail-label">已绑定能力与资源</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                ${resItems.map(r => `<span class="meta-pill blue">${r.label} · ${r.val}</span>`).join('')}
+                ${ex.caps.map(c => `<span class="meta-pill">${escapeHtml(c)}</span>`).join('')}
+              </div>
+            </div>
+          `}
+
+          ${ex.prompts && ex.prompts.length ? `
+            <div class="c-detail-card">
+              <div class="c-detail-label">试试这样问（点击选用并填入输入框）</div>
+              ${ex.prompts.map(p => `
+                <button type="button" class="c-prompt-btn" onclick="fillPrompt('${escapeHtml(p).replace(/'/g, "\\'")}', event)">
+                  “${escapeHtml(p)}”
+                </button>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="c-right-foot">
+          <span style="font-size:11.5px;color:var(--text-muted);">${ex.is_expert_team_lead ? '选中后由团主调度全团' : '选中后本会话锁定该专家'}</span>
+          <button type="button" class="c-select-btn ${isCurrent ? 'is-current' : ''}" onclick="${isCurrent ? '' : `selectExpert('${ex.id}', event)`}">
+            ${isCurrent ? '✓ 当前生效' : (ex.is_expert_team_lead ? '使用该专家团' : '选用此专家')}
+          </button>
+        </div>
+      `;
+    }
+
+    function updateSchemeCRight() {
+      const box = document.getElementById('schemeCRight');
+      if (box) box.innerHTML = buildSchemeCRightHtml(state.focusedId);
+    }
+
+    function onCItemClick(id, ev) {
+      if (ev) ev.stopPropagation();
+      if (state.viewport === 'mobile') {
+        state.focusedId = id;
+        state.mobileDetailC = true;
+        renderPopover();
+        return;
+      }
+      if (id === 'AUTO') selectAuto(ev);
+      else selectExpert(id, ev);
+    }
+
+    function buildSchemeC() {
+      const counts = catCounts();
+      const isAuto = state.routingMode === 'auto';
+      const filtered = getFilteredExperts();
+      const q = state.search.trim();
+
+      const rowsHtml = filtered.length === 0
+        ? `<div class="empty-state">无匹配专家<br><button type="button" onclick="clearSearch(event)">清空</button></div>`
+        : filtered.map(ex => {
+            const selected = !isAuto && state.expertAgentId === ex.id;
+            const previewing = state.focusedId === ex.id;
+            return `
+              <button
+                type="button"
+                class="c-item ${selected ? 'selected' : ''} ${previewing ? 'previewing' : ''}"
+                data-nav-id="${ex.id}"
+                onmouseenter="setFocusId('${ex.id}')"
+                onclick="onCItemClick('${ex.id}', event)"
+              >
+                <div class="av av-sm ${ex.is_expert_team_lead ? 'av-team-ring' : ''}" style="background:${ex.avatar_bg}">${ex.avatar_text}</div>
+                <div class="c-item-info">
+                  <div class="c-item-name">${highlightText(ex.display_name, q)}</div>
+                  <div class="c-item-sub">${ex.is_expert_team_lead ? `${ex.team_member_count} 位子专家` : escapeHtml(ex.group_name)}</div>
+                </div>
+                ${selected ? checkSvg() : (state.viewport === 'mobile' ? '<span style="color:var(--text-muted);font-size:12px;">›</span>' : '')}
+              </button>
+            `;
+          }).join('');
+
+      return `
+        <div class="panel-c ${state.mobileDetailC ? 'mobile-detail' : ''}">
+          <div class="sheet-handle"><span></span></div>
+          <div class="c-body">
+            <div class="c-left">
+              <div class="c-left-head">
+                <div class="search-box">
+                  <svg class="search-icon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+                  </svg>
+                  <input
+                    type="search"
+                    class="search-input"
+                    value="${escapeHtml(state.search)}"
+                    placeholder="搜索专家、团队或领域..."
+                    oninput="onSearchInput(this.value)"
+                  />
+                  ${q ? `<button type="button" class="search-clear" onclick="clearSearch(event)">×</button>` : ''}
+                </div>
+                <div class="pill-tabs">
+                  <button class="pill-tab ${state.filterCat==='all'?'active':''}" onclick="setFilterCat('all', event)">全部</button>
+                  <button class="pill-tab ${state.filterCat==='team'?'active':''}" onclick="setFilterCat('team', event)">团 ${counts.team}</button>
+                  <button class="pill-tab ${state.filterCat==='system'?'active':''}" onclick="setFilterCat('system', event)">系统 ${counts.system}</button>
+                  <button class="pill-tab ${state.filterCat==='custom'?'active':''}" onclick="setFilterCat('custom', event)">自定义 ${counts.custom}</button>
+                </div>
+              </div>
+
+              <div class="c-list scroll-y">
+                <button
+                  type="button"
+                  class="c-item ${isAuto ? 'selected' : ''} ${state.focusedId === 'AUTO' ? 'previewing' : ''}"
+                  data-nav-id="AUTO"
+                  onmouseenter="setFocusId('AUTO')"
+                  onclick="onCItemClick('AUTO', event)"
+                >
+                  <div class="av av-sm" style="background:var(--primary);font-size:13px;">⚡</div>
+                  <div class="c-item-info">
+                    <div class="c-item-name">智能委派</div>
+                    <div class="c-item-sub">自动识别意图调度</div>
+                  </div>
+                  ${isAuto ? checkSvg() : (state.viewport === 'mobile' ? '<span style="color:var(--text-muted);font-size:12px;">›</span>' : '')}
+                </button>
+                <div style="height:1px;background:var(--border-subtle);margin:4px 6px;"></div>
+                ${rowsHtml}
+              </div>
+            </div>
+
+            <div class="c-right" id="schemeCRight">
+              ${buildSchemeCRightHtml(state.focusedId)}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAll() {
+      renderBanner();
+      renderDiag();
+      renderStage();
+    }
+
+    /* =====================================================================
+       全局键盘导航（↑ / ↓ / Enter / Esc）
+       ===================================================================== */
+    document.addEventListener('keydown', (e) => {
+      if (state.scheme === 'diag' || !state.popoverOpen) return;
+      if (document.activeElement === document.getElementById('composerInput')) return;
+
+      const ids = getNavigableIds();
+      if (!ids.length) return;
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        const idx = ids.indexOf(state.focusedId);
+        const next = ids[(idx + 1 + ids.length) % ids.length];
+        setFocusId(next);
+        scrollNavItemIntoView(next);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        const idx = ids.indexOf(state.focusedId);
+        const prev = ids[(idx - 1 + ids.length) % ids.length];
+        setFocusId(prev);
+        scrollNavItemIntoView(prev);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (state.focusedId === 'AUTO') selectAuto();
+        else if (state.focusedId) selectExpert(state.focusedId);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closePopover();
+      }
+    });
+
+    function scrollNavItemIntoView(id) {
+      const el = document.querySelector(`#popoverAnchor [data-nav-id="${id}"]`);
+      if (el) el.scrollIntoView({ block: 'nearest' });
+    }
+
+    // 初始化渲染
+    renderAll();
+  </script>
+</body>
+</html>

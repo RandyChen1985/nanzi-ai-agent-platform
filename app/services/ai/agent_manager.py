@@ -1243,11 +1243,11 @@ class AgentManagerService:
         session: AsyncSession,
         agents: List[Any],
     ) -> List[Any]:
-        """给团主专家补「团名 + 子专家数」，供聊天页「专家中心」抽屉展示。
+        """给团主专家补「团名 + 子专家数 + 子专家标识」，供聊天页「专家中心」展示。
 
-        抽屉要在行里显示「xl 测试专家团 · 2 位子专家」，只给一个 👥 TEAM 徽标
-        用户还是不知道是哪个团、能不能用。团名读 ``ai_agents.team_profile`` 零查询；
-        成员数取已发布版本的调度范围，只对团主专家查一次版本，其余智能体不查。
+        抽屉与预览区要显示团名、成员数及子专家名单，只给一个 TEAM 徽标用户还是不知道
+        是哪个团、由哪些子专家协作。团名读 ``ai_agents.team_profile`` 零查询；
+        成员信息取已发布版本的调度范围，只对团主专家查一次版本，其余智能体不查。
         """
         agent_list = [agent for agent in (agents or []) if getattr(agent, "id", None)]
         if not agent_list:
@@ -1274,6 +1274,7 @@ class AgentManagerService:
         for agent in leads:
             members = cls._resolve_team_members(versions.get(agent.id))
             agent.team_member_count = None if members is None else len(members)
+            agent.team_member_ids = members
         return list(agents)
 
     @classmethod
