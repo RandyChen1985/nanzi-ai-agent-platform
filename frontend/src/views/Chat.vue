@@ -156,7 +156,7 @@
     <button
       v-if="embedView === 'chat'"
       type="button"
-      class="group fixed right-0 top-1/2 z-40 -mt-[22px] flex h-11 w-2.5 items-center justify-center before:absolute before:inset-y-0 before:-left-11 before:w-11 before:content-[''] lg:hidden"
+      class="group fixed right-0 top-1/2 z-30 -mt-[22px] flex h-11 w-2.5 items-center justify-center before:absolute before:inset-y-0 before:-left-11 before:w-11 before:content-[''] lg:hidden"
       title="我的账号"
       aria-label="我的账号"
       @click="openEmbeddedAccount"

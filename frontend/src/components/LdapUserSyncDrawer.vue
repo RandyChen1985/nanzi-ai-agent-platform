@@ -275,6 +275,9 @@
                 跳过原因：不在目录 <strong>{{ retagResult.not_in_directory ?? skippedReason('not_in_directory') }}</strong> 人 ·
                 保护账号 <strong>{{ skippedReason('protected') }}</strong> 人
               </p>
+              <p v-if="retagResult.truncated" class="text-[11px] font-semibold text-rose-700">
+                ⚠ 目录返回达 {{ retagResult.directory_limit || 5000 }} 条上限，超出部分未纳入本次归位判断。
+              </p>
               <details class="text-[11px] text-sky-800">
                 <summary class="cursor-pointer select-none">查看将标记的账号（前 50 个）</summary>
                 <div class="mt-1 max-h-32 overflow-y-auto font-mono text-[10px] leading-relaxed">
@@ -304,6 +307,13 @@
               >
                 {{ busy.load ? "刷新中…" : "刷新目录" }}
               </button>
+            </div>
+
+            <div
+              v-if="directoryTruncated"
+              class="rounded-lg border-l-[3px] border-rose-400 bg-rose-50 px-3 py-2 text-[11.5px] leading-relaxed text-rose-700"
+            >
+              ⚠ 目录返回达 {{ directoryLimit }} 条上限，列表只包含前 {{ directoryLimit }} 人 —— 超出部分未列出，请缩小「用户过滤器」或根 DN 后再同步。
             </div>
 
             <div class="inline-flex rounded-full bg-gray-100 p-1">
@@ -431,7 +441,7 @@
               </li>
             </ul>
             <p v-if="lastResult.truncated" class="mt-1 font-semibold text-rose-700">
-              ⚠ 目录返回达 5000 条上限，超出部分本次未处理 —— 请按名单分批同步。
+              ⚠ 目录返回达 {{ lastResult.directory_limit || 5000 }} 条上限，超出部分本次未处理 —— 请按名单分批同步。
             </p>
             <details v-if="(lastResult.failed || []).length" class="mt-1">
               <summary class="cursor-pointer select-none">查看失败明细</summary>
@@ -519,6 +529,10 @@ interface DirUser {
 }
 
 const directoryUsers = ref<DirUser[]>([]);
+/** 目录拉取触达上限时置 true：列表被截断，必须显式提示 */
+const directoryTruncated = ref(false);
+/** 单次拉取上限由后端返回，避免前端文案与后端常量漂移 */
+const directoryLimit = ref(5000);
 const mode = ref<"create" | "refresh">("create");
 const keyword = ref("");
 const pickedNames = ref<string[]>([]);
@@ -618,12 +632,16 @@ async function loadDirectory() {
   busy.value.load = true;
   loadError.value = "";
   actionError.value = "";
+  directoryTruncated.value = false;
   try {
     const res = await axios.get("/api/portal/management/ldap-users");
     directoryUsers.value = res.data?.data?.items || [];
+    directoryTruncated.value = Boolean(res.data?.data?.truncated);
+    directoryLimit.value = res.data?.data?.directory_limit || 5000;
     pickedNames.value = [];
   } catch (e: any) {
     directoryUsers.value = [];
+    directoryTruncated.value = false;
     // 关键：不能静默。目录不可达 / 配置不全 / 无权限都会走到这里，
     // 而界面原本只显示「没有未开通的账号」—— 管理员会转头去查 AD。
     loadError.value =

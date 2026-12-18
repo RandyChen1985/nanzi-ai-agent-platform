@@ -18,13 +18,20 @@ import logging
 import ssl
 from dataclasses import dataclass
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ldap3 import NONE, SUBTREE, Connection, Server, Tls
 from ldap3.core.exceptions import (
     LDAPException,
     LDAPSessionTerminatedByServerError,
     LDAPSocketOpenError,
+)
+from ldap3.core.results import (
+    RESULT_ADMIN_LIMIT_EXCEEDED,
+    RESULT_REFERRAL,
+    RESULT_SIZE_LIMIT_EXCEEDED,
+    RESULT_SUCCESS,
+    RESULT_TIME_LIMIT_EXCEEDED,
 )
 from ldap3.utils.conv import escape_filter_chars
 
@@ -54,13 +61,17 @@ _PROBE_ATTRS = [
 #: LDAP 分页控制 OID（AD 单次默认最多返回 1000 条）
 _PAGED_CONTROL_OID = "1.2.840.113556.1.4.319"
 
+#: 目录列表单次拉取上限。同步、目录预览与存量归位共用这一口径；
+#: 调用方靠「返回条数 >= 该值」判断目录可能被截断。
+LIST_USERS_LIMIT = 5000
+
 
 class LdapError(Exception):
     """带 reason 码的目录异常。
 
     reason 取值见设计文档 §9：bad_credential / not_provisioned / account_disabled /
     account_disabled_in_dir / dir_unreachable / bad_config / filter_ambiguous /
-    protected_account / login_disabled。
+    protected_account / login_disabled；另有检索被目录截断时的 dir_truncated。
     """
 
     def __init__(self, reason: str, message: str = "", *, detail: str = ""):
@@ -375,37 +386,145 @@ def _paged_search(
     search_filter: str,
     attributes: List[str],
     limit: int,
-) -> List[LdapUser]:
-    """分页检索，绕开 AD 默认 1000 条上限。"""
+) -> Tuple[List[LdapUser], bool]:
+    """分页检索，绕开 AD 默认 1000 条上限。
+
+    返回 (用户列表, has_more)：has_more=True 表示达到 limit 提前返回时
+    服务端还有下一页（cookie 未空），即结果被截断；正常翻到目录末尾时为
+    False（即使条数刚好等于 limit）。
+
+    除了翻页本身，这里还守着这些边界：
+      - 每次 search 后检查结果码：非 0 不能当成「目录到头了」，否则服务端
+        报权限不足 / sizeLimitExceeded 时会静默返回空列表或前几页；result
+        缺失也视为失败；
+      - sizeLimitExceeded / timeLimitExceeded / adminLimitExceeded 归为
+        `dir_truncated`：目录服务端分页控制没生效（或单页/总数限制小于 500）
+        时，客户端只能拿到被截断的结果，必须显式告诉管理员，而不是让人以为
+        「目录里就这么多人」；
+      - referral 显式报错：分页查询不能跨 referral，若静默丢弃 referral 里的
+        用户，表现就是「同步成功但少了一批人」；
+      - 达到调用方 limit 提前返回时，发一个 size=0 + 当前 cookie 的请求终止
+        服务端分页上下文，避免它悬空到超时。
+
+    另外，分页查询期间临时关闭 auto_referrals：ldap3 官方分页实现也这么做，
+    因为跨 referral 无法正确维护分页 cookie。
+    """
     out: List[LdapUser] = []
     cookie = None
-    while True:
-        try:
-            conn.search(
-                search_base=cfg.base_dn,
-                search_filter=search_filter,
-                search_scope=SUBTREE,
-                attributes=attributes,
-                paged_size=500,
-                paged_cookie=cookie,
-                time_limit=cfg.timeout,
+    has_auto_referrals = hasattr(conn, "auto_referrals")
+    previous_auto_referrals = conn.auto_referrals if has_auto_referrals else None
+    if has_auto_referrals:
+        conn.auto_referrals = False
+    try:
+        while True:
+            try:
+                conn.search(
+                    search_base=cfg.base_dn,
+                    search_filter=search_filter,
+                    search_scope=SUBTREE,
+                    attributes=attributes,
+                    paged_size=500,
+                    paged_cookie=cookie,
+                    time_limit=cfg.timeout,
+                )
+            except LDAPException as exc:
+                raise LdapError("bad_config", "目录检索异常", detail=str(exc)) from exc
+
+            result = conn.result or {}
+            code = result.get("result")
+            description = str(result.get("description") or "")
+            if code is None:
+                raise LdapError(
+                    "bad_config",
+                    "目录检索没有返回结果",
+                    detail=str(getattr(conn, "last_error", "") or "缺少 result 状态码"),
+                )
+
+            referrals = result.get("referrals") or []
+            if code == RESULT_REFERRAL or referrals:
+                raise LdapError(
+                    "bad_config",
+                    "目录检索返回 referral（跨域）",
+                    detail=(
+                        f"{description or 'referral'}（result={code}）：分页检索不跟随 "
+                        "referral，当前根 DN 可能覆盖多个域；请把根 DN 收缩到单个域 OU 后重试"
+                        + (f"；referral={referrals}" if referrals else "")
+                    ),
+                )
+
+            if code in (
+                RESULT_SIZE_LIMIT_EXCEEDED,
+                RESULT_TIME_LIMIT_EXCEEDED,
+                RESULT_ADMIN_LIMIT_EXCEEDED,
+            ):
+                raise LdapError(
+                    "dir_truncated",
+                    "目录检索被服务端截断",
+                    detail=(
+                        f"{description or 'sizeLimitExceeded'}（result={code}），"
+                        f"已完整取回 {len(out)} 条、当前页 {len(conn.entries)} 条未采用"
+                        f"（请求上限 {limit}）。"
+                        "通常是目录服务端分页控制未生效或单页/总数限制小于 500，"
+                        "请检查目录服务端配置，或缩小用户过滤器 / 根 DN"
+                    ),
+                )
+
+            if code != RESULT_SUCCESS:
+                raise LdapError(
+                    "bad_config",
+                    "目录检索失败",
+                    detail=f"result={code} {description}".strip(),
+                )
+
+            next_cookie = (
+                (result.get("controls") or {})
+                .get(_PAGED_CONTROL_OID, {})
+                .get("value", {})
+                .get("cookie")
             )
-        except LDAPException as exc:
-            raise LdapError("bad_config", "目录检索异常", detail=str(exc)) from exc
+            for entry in conn.entries:
+                out.append(
+                    LdapUser(dn=entry.entry_dn, attributes=dict(entry.entry_attributes_as_dict))
+                )
+                if len(out) >= limit:
+                    has_more = bool(next_cookie)
+                    if has_more:
+                        _abandon_paging(cfg, conn, search_filter, attributes, next_cookie)
+                    return out, has_more
 
-        for entry in conn.entries:
-            out.append(LdapUser(dn=entry.entry_dn, attributes=dict(entry.entry_attributes_as_dict)))
-            if len(out) >= limit:
-                return out
+            if not next_cookie:
+                return out, False
+            cookie = next_cookie
+    finally:
+        if has_auto_referrals:
+            conn.auto_referrals = previous_auto_referrals
 
-        cookie = (
-            ((conn.result or {}).get("controls") or {})
-            .get(_PAGED_CONTROL_OID, {})
-            .get("value", {})
-            .get("cookie")
+
+def _abandon_paging(
+    cfg: LdapConfig,
+    conn: Connection,
+    search_filter: str,
+    attributes: List[str],
+    cookie: Any,
+) -> None:
+    """提前结束分页：按 RFC2696 发 size=0 + 当前 cookie，释放服务端上下文。
+
+    尽力而为：失败不影响已经拿到的数据，也不该把正常同步变成报错。
+    """
+    if not cookie:
+        return
+    try:
+        conn.search(
+            search_base=cfg.base_dn,
+            search_filter=search_filter,
+            search_scope=SUBTREE,
+            attributes=attributes,
+            paged_size=0,
+            paged_cookie=cookie,
+            time_limit=cfg.timeout,
         )
-        if not cookie:
-            return out
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("终止 LDAP 分页失败（忽略）: %s", exc)
 
 
 class LdapService:
@@ -486,12 +605,12 @@ class LdapService:
         mark("bind", True, "服务账号绑定成功")
 
         try:
-            users = _paged_search(
+            users, _has_more = _paged_search(
                 cfg, conn, _scope_filter(cfg),
                 ["distinguishedName", "sAMAccountName"], limit=3,
             )
             mark("search", True, f"根 DN 可检索，抽样 {len(users)} 条")
-            total = LdapService._count_users(cfg, conn)
+            total = LdapService._count_users(cfg)
             mark("count", True, f"{total} 个用户对象")
             samples = [
                 {"dn": u.dn, "user_name": u.first("sAMAccountName")} for u in users
@@ -504,12 +623,19 @@ class LdapService:
             _safe_unbind(conn)
 
     @staticmethod
-    def _count_users(cfg: LdapConfig, conn: Connection) -> int:
-        users = _paged_search(
-            cfg, conn, _scope_filter(cfg),
-            ["distinguishedName"], limit=20000,
+    def _count_users(cfg: LdapConfig) -> int:
+        # 独立连接：抽样阶段达到 limit 会发终止分页请求，不能让它污染后续计数连接
+        conn = _open_connection(
+            cfg, user=cfg.bind_dn, password=cfg.bind_password, service_account=True
         )
-        return len(users)
+        try:
+            users, _has_more = _paged_search(
+                cfg, conn, _scope_filter(cfg),
+                ["distinguishedName"], limit=20000,
+            )
+            return len(users)
+        finally:
+            _safe_unbind(conn)
 
     #: 属性名只允许字母数字与连字符 / 分号（OID 形式也放行）。
     #: 属性名会进 attributes 参数（结构化，非 filter 字符串），但仍做格式校验。
@@ -535,7 +661,7 @@ class LdapService:
             cfg, user=cfg.bind_dn, password=cfg.bind_password, service_account=True
         )
         try:
-            users = _paged_search(cfg, conn, PROBE_SCOPE, [attr], limit=limit)
+            users, has_more = _paged_search(cfg, conn, PROBE_SCOPE, [attr], limit=limit)
             counts: Dict[str, int] = {}
             for user in users:
                 for value in user.values(attr):
@@ -547,7 +673,7 @@ class LdapService:
                 "attr": attr,
                 "values": [{"value": v, "count": c} for v, c in ordered],
                 "scanned": len(users),
-                "truncated": len(users) >= limit,
+                "truncated": has_more,
             }
         finally:
             _safe_unbind(conn)
@@ -570,12 +696,14 @@ class LdapService:
         try:
             # 这里必须带上 user_name 映射的属性：只数 DN 会把「检索得到但映射不出
             # 登录名」的对象也算进去，于是出现「这里 16 人、预览 0 人」的打架。
-            users = _paged_search(cfg, conn, scope, [cfg.search_attr()], limit=limit)
+            users, has_more = _paged_search(
+                cfg, conn, scope, [cfg.search_attr()], limit=limit
+            )
             mappable = sum(1 for u in users if u.first(cfg.search_attr()).strip())
             return {
                 "count": len(users),
                 "mappable": mappable,
-                "truncated": len(users) >= limit,
+                "truncated": has_more,
                 "scope": scope,
                 "search_attr": cfg.search_attr(),
             }
@@ -618,8 +746,8 @@ class LdapService:
         )
         try:
             # attributes=["1.1"] 表示不返回任何属性，只回 DN —— 计数只要条数
-            users = _paged_search(cfg, conn, text, ["1.1"], limit=limit)
-            return {"count": len(users), "truncated": len(users) >= limit}
+            users, has_more = _paged_search(cfg, conn, text, ["1.1"], limit=limit)
+            return {"count": len(users), "truncated": has_more}
         finally:
             _safe_unbind(conn)
 
@@ -664,15 +792,23 @@ class LdapService:
             # 用 PROBE_SCOPE 而不是 _scope_filter —— 与探测本身同一口径，
             # 否则会出现「探测到属性、但显示 0 人」的自相矛盾。
             try:
-                headcount = len(_paged_search(cfg, conn, PROBE_SCOPE, ["1.1"], limit=5000))
-            except LdapError:
+                users, headcount_truncated = _paged_search(
+                    cfg, conn, PROBE_SCOPE, ["1.1"], limit=LIST_USERS_LIMIT
+                )
+                headcount = len(users)
+            except LdapError as exc:
+                # 截断不能吞成 0：那会和刚刚成功探测到的样例用户自相矛盾
+                if exc.reason == "dir_truncated":
+                    raise
                 headcount = 0
+                headcount_truncated = False
             return {
                 "dn": entry.entry_dn,
                 "attributes": attrs,
                 "count": len(attrs),
                 "base_dn": cfg.base_dn,
                 "user_count": headcount,
+                "user_count_truncated": headcount_truncated,
             }
         finally:
             _safe_unbind(conn)
@@ -680,11 +816,14 @@ class LdapService:
     # -------------------------------------------------------------- 列表拉取
 
     @staticmethod
-    async def list_users(cfg: LdapConfig, limit: int = 5000) -> List[LdapUser]:
+    async def list_users(
+        cfg: LdapConfig, limit: int = LIST_USERS_LIMIT
+    ) -> Tuple[List[LdapUser], bool]:
+        """返回 (用户列表, truncated)。truncated 为 True 表示目录仍有下一页被截断。"""
         return await asyncio.to_thread(LdapService._list_users, cfg, limit)
 
     @staticmethod
-    def _list_users(cfg: LdapConfig, limit: int) -> List[LdapUser]:
+    def _list_users(cfg: LdapConfig, limit: int) -> Tuple[List[LdapUser], bool]:
         conn = _open_connection(
             cfg, user=cfg.bind_dn, password=cfg.bind_password, service_account=True
         )

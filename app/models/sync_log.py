@@ -71,6 +71,8 @@ class SyncLog(Base):
             "duration_ms": int(self.duration_ms or 0),
             "operator": self.operator or "",
             "error_summary": self.error_summary or "",
+            # 列表页据此判断该行是否值得展开（warnings/truncated 也可能只在 detail 里）
+            "has_detail": bool((self.detail_json or "").strip()),
             "created_at": self.created_at.strftime("%Y-%m-%d %H:%M:%S")
             if self.created_at
             else None,

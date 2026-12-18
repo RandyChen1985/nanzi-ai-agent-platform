@@ -77,6 +77,42 @@ async def test_count_users_rejects_unbalanced_filter(client: AsyncClient, admin_
 
 
 @pytest.mark.asyncio
+async def test_count_users_maps_directory_truncation_to_503(
+    client: AsyncClient, admin_api_key: str, monkeypatch
+):
+    """目录服务端截断属于服务不可用（503），不是用户 filter 写错（400）。"""
+    from app.services.ldap_config import LdapConfig
+    from app.services.ldap_service import LdapError
+
+    async def fake_load():
+        return LdapConfig(
+            enabled=True,
+            server_url="ldaps://h:636",
+            base_dn="DC=x,DC=cn",
+            bind_dn="CN=s,DC=x,DC=cn",
+            bind_password="p",
+        )
+
+    async def fake_count(_cfg, _filter, limit=5000):
+        raise LdapError(
+            "dir_truncated", "目录检索被服务端截断", detail="sizeLimitExceeded"
+        )
+
+    monkeypatch.setattr("app.services.ldap_config.load_ldap_config", fake_load)
+    monkeypatch.setattr(
+        "app.services.ldap_service.LdapService.count_by_filter", fake_count
+    )
+
+    resp = await client.post(
+        "/api/portal/auth/ldap/count-users",
+        json={"filter": "(objectClass=person)"},
+        headers={"X-API-Key": admin_api_key},
+    )
+    assert resp.status_code == 503, resp.text
+    assert "dir_truncated" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
 async def test_count_users_accepts_login_placeholder(client: AsyncClient, admin_api_key: str):
     """带 {login} 的过滤器要能被接受：服务端自动剥掉定位子句后按范围数人头。
 

@@ -268,7 +268,7 @@ async def list_ldap_users(
     而是列出根 OU 下所有启用的人。
     """
     from app.services.ldap_config import load_ldap_config
-    from app.services.ldap_service import LdapService, map_user_fields
+    from app.services.ldap_service import LIST_USERS_LIMIT, LdapService, map_user_fields
 
     cfg = await load_ldap_config()
     if not cfg.enabled:
@@ -277,7 +277,7 @@ async def list_ldap_users(
     from app.services.ldap_service import LdapError
 
     try:
-        users = await LdapService.list_users(cfg)
+        users, truncated = await LdapService.list_users(cfg)
     except LdapError as exc:
         raise HTTPException(
             status_code=503,
@@ -320,6 +320,8 @@ async def list_ldap_users(
             # 指向了本目录不存在的属性，需要人去看一眼
             "unmappable": unmappable,
             "scanned": len(users),
+            "truncated": truncated,
+            "directory_limit": LIST_USERS_LIMIT,
             "search_attr": cfg.search_attr(),
         },
     }

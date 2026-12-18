@@ -40,6 +40,14 @@
       >{{ w.message }}</p>
     </div>
 
+    <!-- 目录截断：超出上限的部分既不在 failures 也不在 skipped，必须单独说明 -->
+    <p
+      v-if="detail?.detail?.truncated"
+      class="rounded border-l-[3px] border-rose-400 bg-rose-50 px-2 py-1 text-[11px] text-rose-700"
+    >
+      本次同步目录返回达到单次拉取上限，超出部分未处理 —— 请缩小用户过滤器或根 DN 后重试。
+    </p>
+
     <!-- 部门挂靠（第三方同步专有） -->
     <p v-if="deptText" class="text-gray-500">{{ deptText }}</p>
 
@@ -106,7 +114,8 @@ const deptText = computed(() => {
 
 const isEmpty = computed(
   () => !failures.value.length && !skippedEntries.value.length && !warnings.value.length
-    && !detail.value?.error_summary && !deptText.value,
+    && !detail.value?.error_summary && !deptText.value
+    && !detail.value?.detail?.truncated,
 )
 
 async function load() {

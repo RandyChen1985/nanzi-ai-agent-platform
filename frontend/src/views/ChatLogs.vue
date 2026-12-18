@@ -1767,7 +1767,7 @@ onBeforeUnmount(() => {
   <div class="chat-logs-root flex flex-col h-full md:min-h-[560px] max-w-[1640px] mx-auto gap-2 md:gap-2.5">
     <!-- 单行融合工具条：桌面端合并双层页面头 + 搜索卡；移动端精简为 2 行，进入详情页后隐藏 -->
     <section
-      class="chat-log-no-print relative z-30 shrink-0 bg-white rounded-xl border border-gray-200/80 shadow-2xs"
+      class="chat-log-no-print relative z-[25] shrink-0 bg-white rounded-xl border border-gray-200/80 shadow-2xs"
       :class="mobileDetailOpen ? 'hidden md:block' : 'block'"
     >
       <div class="px-2.5 py-2 md:px-3 flex flex-wrap items-center gap-2 md:gap-2.5">

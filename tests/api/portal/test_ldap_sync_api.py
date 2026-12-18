@@ -224,6 +224,68 @@ async def test_ldap_users_reports_unmappable_count(client: AsyncClient, admin_ap
         assert data["scanned"] >= data["total"]
 
 
+def _patch_directory(monkeypatch, *, truncated: bool):
+    from app.services.ldap_config import LdapConfig
+    from app.services.ldap_service import LdapUser
+
+    async def fake_load():
+        return LdapConfig(
+            enabled=True,
+            server_url="ldaps://h:636",
+            base_dn="DC=x,DC=cn",
+            bind_dn="CN=s,DC=x,DC=cn",
+            bind_password="p",
+        )
+
+    async def fake_list(_cfg, limit=5000):
+        users = [
+            LdapUser(
+                dn=f"CN=api{i},DC=x,DC=cn",
+                attributes={"sAMAccountName": [f"ldaptest_api_bulk_{i}"]},
+            )
+            for i in range(3)
+        ]
+        return users, truncated
+
+    monkeypatch.setattr("app.services.ldap_config.load_ldap_config", fake_load)
+    monkeypatch.setattr("app.services.ldap_service.LdapService.list_users", fake_list)
+
+
+@pytest.mark.asyncio
+async def test_ldap_users_reports_directory_truncation(
+    client: AsyncClient, admin_api_key: str, monkeypatch
+):
+    """目录预览要达到单次拉取上限时必须显式回报 truncated。
+
+    否则目录超过 5000 人时预览只显示前 5000 人，管理员看不出列表被截断，
+    还会以为「目录里就这么多人」。
+    """
+    _patch_directory(monkeypatch, truncated=True)
+
+    resp = await client.get(
+        "/api/portal/management/ldap-users", headers={"X-API-Key": admin_api_key}
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["truncated"] is True
+    assert data["directory_limit"] == 5000
+
+
+@pytest.mark.asyncio
+async def test_ldap_users_not_truncated_when_directory_complete(
+    client: AsyncClient, admin_api_key: str, monkeypatch
+):
+    """目录返回完整（无下一页）时不能误报 truncated。"""
+    _patch_directory(monkeypatch, truncated=False)
+
+    resp = await client.get(
+        "/api/portal/management/ldap-users", headers={"X-API-Key": admin_api_key}
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["truncated"] is False
+
+
 @pytest.mark.asyncio
 async def test_manual_sync_records_operator(client: AsyncClient, admin_api_key: str):
     """手动同步要能真的跑起来，并把操作人写进日志。

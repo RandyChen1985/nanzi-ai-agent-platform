@@ -374,6 +374,19 @@ def test_execution_timeline_uses_readable_width_cap_instead_of_full_column():
     assert "flex space-x-3 items-start max-w-[90%]" in debug
 
 
+def test_thinking_header_keeps_chevron_pinned_right_and_truncates_action_summary():
+    header = (ROOT / "frontend/src/components/chat/ChatThinkingHeader.vue").read_text(encoding="utf-8")
+
+    # 展开/折叠时箭头不能左右跳：中间区始终 flex-1、右侧箭头区始终 ml-auto
+    assert 'class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden sm:gap-2"' in header
+    assert ":class=\"{ 'flex-1': expanded }\"" not in header
+    assert 'class="ml-auto flex shrink-0 items-center gap-1.5 text-gray-400 sm:gap-2"' in header
+    assert "expanded ? 'ml-auto" not in header
+    # actionSummary 需用 block + truncate 才能触发省略号，不能用 inline-flex 硬裁字
+    assert 'class="hidden min-w-0 truncate text-[10px] font-normal text-gray-500 dark:text-gray-400 sm:block"' in header
+    assert "sm:inline-flex items-center text-[10px]" not in header
+
+
 def test_execution_timeline_uses_compact_nested_step_spacing():
     timeline = (ROOT / "frontend/src/components/chat/ChatExecutionTimeline.vue").read_text(encoding="utf-8")
 

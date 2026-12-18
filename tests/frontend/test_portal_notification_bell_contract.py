@@ -75,6 +75,28 @@ def test_notification_panel_stays_in_viewport_on_mobile():
     assert "sm:w-[22rem]" in bell
 
 
+def test_dashboard_header_and_chat_logs_toolbar_z_index_do_not_cover_notification_panel():
+    """Dashboard 顶栏高于主内容区浮层(<=30)且低于全屏抽屉遮罩(z-40)，避免通知下拉被页面工具条/侧抽屉/把手遮挡。"""
+    dashboard = (ROOT / "frontend/src/views/Dashboard.vue").read_text(encoding="utf-8")
+    chat_logs = (ROOT / "frontend/src/views/ChatLogs.vue").read_text(encoding="utf-8")
+    kb = (ROOT / "frontend/src/views/KnowledgeBaseManagement.vue").read_text(encoding="utf-8")
+    chat = (ROOT / "frontend/src/views/Chat.vue").read_text(encoding="utf-8")
+
+    assert (
+        'class="relative bg-white shadow-sm h-12 flex justify-between items-center px-4 z-[35] border-b border-gray-200 flex-shrink-0"'
+        in dashboard
+    )
+    assert (
+        'class="chat-log-no-print relative z-[25] shrink-0 bg-white rounded-xl border border-gray-200/80 shadow-2xs"'
+        in chat_logs
+    )
+    assert "chat-log-no-print relative z-30 shrink-0" not in chat_logs
+    assert "fixed bottom-0 right-0 top-12 z-30 " in kb
+    assert "fixed bottom-0 right-0 top-12 z-40 " not in kb
+    assert "group fixed right-0 top-1/2 z-30 -mt-[22px]" in chat
+    assert "group fixed right-0 top-1/2 z-40 -mt-[22px]" not in chat
+
+
 def test_saved_report_notification_uses_runtime_open_message_without_reinitializing_chat():
     chat = (ROOT / "frontend/src/views/Chat.vue").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")

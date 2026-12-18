@@ -5907,7 +5907,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
       <transition name="drawer-slide">
       <aside
         v-if="drawerOpen"
-        class="fixed bottom-0 right-0 top-12 z-40 flex w-full flex-col overflow-hidden border-l border-gray-200 bg-white shadow-[-18px_0_44px_rgba(16,24,40,0.16)] lg:w-[402px] lg:max-w-[calc(100%-72px)]"
+        class="fixed bottom-0 right-0 top-12 z-30 flex w-full flex-col overflow-hidden border-l border-gray-200 bg-white shadow-[-18px_0_44px_rgba(16,24,40,0.16)] lg:w-[402px] lg:max-w-[calc(100%-72px)]"
       >
         <div class="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-2.5 shrink-0">
           <span class="text-xs font-semibold text-gray-500 select-none">
