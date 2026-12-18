@@ -45,9 +45,11 @@ def test_ignore_rule_only_allows_non_deletion_types():
 def test_ignored_tab_supports_filter_restore_and_batch_ops():
     drawer = _source(DRAWER)
 
-    # 三个 Tab：待处理项 / 已忽略 / 全部历史，且均为全部状态客户端筛选后的计数
+    # 三个 Tab：待处理 / 已忽略 / 全部历史，且均为全部状态客户端筛选后的计数
     assert "const activeTab = ref<'pending' | 'ignored' | 'all'>('pending')" in drawer
-    assert "已忽略 ({{ ignoredCount }})" in drawer
+    assert "{{ pendingCount }}" in drawer
+    assert "{{ ignoredCount }}" in drawer
+    assert "{{ totalAlertsCount }}" in drawer
     assert "@click=\"switchTab('ignored')\"" in drawer
     assert "if (activeTab.value === 'ignored') return alerts.value.filter(a => a.status === 2)" in drawer
 
@@ -57,12 +59,16 @@ def test_ignored_tab_supports_filter_restore_and_batch_ops():
     assert "@click=\"handleUnignore(alert)\"" in drawer
     assert "取消忽略" in drawer
 
-    # 勾选与批量操作（待处理：批量忽略所选；已忽略：批量取消忽略）
-    assert "全选可忽略 ({{ selectableAlerts.length }})" in drawer
-    assert "批量忽略所选 ({{ selectedAlerts.length }})" in drawer
-    assert "@click=\"handleBatchIgnoreSelected\"" in drawer
-    assert "取消忽略所选 ({{ selectedAlerts.length }})" in drawer
-    assert "@click=\"handleBatchUnignoreSelected\"" in drawer
+    # 勾选与批量操作（待处理：忽略所选；已忽略：取消忽略所选）
+    assert "全选可忽略" in drawer
+    ignore_btn = _button_block_by_handler(drawer, '@click="handleBatchIgnoreSelected"')
+    assert "忽略所选" in ignore_btn
+    assert "{{ selectedAlerts.length }}" in ignore_btn
+    unignore_btn = _button_block_by_handler(drawer, '@click="handleBatchUnignoreSelected"')
+    assert "取消忽略所选" in unignore_btn
+    assert "{{ selectedAlerts.length }}" in unignore_btn
+    # 待处理 / 已忽略两个 Tab 各有一个「全选」复选框
+    assert drawer.count('@change="toggleSelectAll"') == 2
     # 删除类卡片不出现勾选框（selectable 仅限可忽略类型 / 已忽略状态）
     assert ":checked=\"isAlertSelected(alert.id)\"" in drawer
     assert 'v-if="isSelectableAlert(alert)"' in drawer
@@ -96,7 +102,7 @@ def test_fetch_and_state_lifecycle_do_not_reintroduce_stale_status_filtering():
     assert "watch([activeTab, selectedTypeFilter, searchKeyword, selectedDatasetFilter]" in drawer
     assert "if (!visible || contextChanged)" in drawer
     reset_idx = drawer.find("if (!visible || contextChanged)")
-    reset_block = drawer[reset_idx:reset_idx + 600]
+    reset_block = drawer[reset_idx:reset_idx + 900]
     assert "activeTab.value = 'pending'" in reset_block
     assert "selectedDatasetFilter.value = 'all'" in reset_block
     assert "alerts.value = []" in reset_block
@@ -104,6 +110,8 @@ def test_fetch_and_state_lifecycle_do_not_reintroduce_stale_status_filtering():
     assert "loading.value = false" in reset_block
     assert "fetchError.value = ''" in reset_block
     assert "batchActionToken += 1" in reset_block
+    assert "showRulePanel.value = false" in reset_block
+    assert "batchMenuOpen.value = false" in reset_block
     # 错误态模板与重试入口，避免请求失败被渲染成「无告警」空态
     assert 'v-else-if="fetchError"' in drawer
     assert '@click="fetchAlerts()"' in drawer
@@ -157,11 +165,54 @@ def test_ignore_confirmation_and_status_copy():
     assert "type_mismatch: '已同步物理类型'" in drawer
     assert "missing_comment: '已补充备注'" in drawer
     assert "resolvedNote(alert.drift_type)" in drawer
-    # 已忽略 Tab 仅在全部历史中降低透明度，管理态保持可读
-    assert "'opacity-70': alert.status !== 0 && activeTab === 'all'" in drawer
+    # 全部历史用淡色状态标签区分待处理 / 已忽略 / 已处置，不再整行压暗
+    assert "statusBadgeClass(alert.status)" in drawer
+    assert "statusLabel(alert.status)" in drawer
+    assert "opacity-70': alert.status !== 0" not in drawer
     # 空态按 Tab 区分
     assert "当前没有已忽略的差异" in drawer
     assert "暂无 Schema 漂移告警记录" in drawer
+
+
+def test_scheme_a_restyle_semantic_colors_and_quiet_chrome():
+    """方案 A 视觉契约：低饱和语义色、操作分级、规则折叠、批量下拉、去除旧 emoji。"""
+    drawer = _source(DRAWER)
+
+    # 类型标签采用低饱和淡色（新增蓝 / 类型琥珀 / 备注青 / 字段缺失红 / 整表缺失玫红）
+    assert "const DRIFT_BADGE_CLASS" in drawer
+    for tint in (
+        "border-sky-200/70 bg-sky-50 text-sky-700",
+        "border-amber-200/70 bg-amber-50 text-amber-700",
+        "border-teal-200/70 bg-teal-50 text-teal-700",
+        "border-red-200/70 bg-red-50 text-red-700",
+        "border-rose-200/80 bg-rose-50 text-rose-700",
+    ):
+        assert tint in drawer
+    assert "const statusBadgeClass" in drawer
+    # 主操作统一品牌蓝、忽略淡琥珀、删除类红描边
+    assert "rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-white" in drawer
+    assert "border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700" in drawer
+    assert "border-rose-200 bg-white px-2.5 py-1 text-xs font-medium text-rose-700" in drawer
+
+    # 头部操作区 + 规则折叠 + 批量处理下拉 + 数据集 chip
+    assert "<template #header-extra>" in drawer
+    assert 'title="结构漂移治理"' in drawer
+    assert "重新巡检" in drawer
+    assert "showRulePanel = !showRulePanel" in drawer
+    assert "忽略规则" in drawer
+    assert "batchMenuOpen = !batchMenuOpen" in drawer
+    assert "批量处理" in drawer
+    assert "handleBatchMenuOutsideClick" in drawer
+    assert "handleBatchMenuKeydown" in drawer
+    assert "document.addEventListener('keydown', handleBatchMenuKeydown)" in drawer
+    assert "document.removeEventListener('keydown', handleBatchMenuKeydown)" in drawer
+    assert "watch(hasQuickBatchActions" in drawer
+    # 窄屏下菜单相对整条批量条定位，避免换行后从右侧裁切
+    assert "sm:left-auto sm:right-0 sm:w-60" in drawer
+    assert "inspectionMessage || '等待巡检任务输出...'" in drawer
+    assert "alertDatasetName(alert)" in drawer
+    for emoji in ("🔒", "🔕", "⚡", "🔍", "ⓘ", "✏️", "📭", "⚠️", "✅"):
+        assert emoji not in drawer
 
 
 def test_drift_api_exposes_unignore_endpoints_and_ignore_metadata():
