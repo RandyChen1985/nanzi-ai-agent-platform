@@ -50,6 +50,28 @@ def test_drawer_keeps_archived_agent_versions_hidden():
     assert "String(reference.version_status || 'DRAFT').toUpperCase() !== 'ARCHIVED'" in src
 
 
+def test_drawer_stats_jump_to_sections_and_sections_can_collapse():
+    src = DRAWER.read_text(encoding="utf-8")
+
+    # 统计卡可点击跳转到对应分组（全部关系回顶部）
+    assert "scrollToSection('all')" in src
+    assert "scrollToSection('agent')" in src
+    assert "scrollToSection('sys')" in src
+    assert "scrollToSection('perm')" in src
+    # 三个大分组标题都是折叠开关，带 aria-expanded 与滚动锚点
+    assert src.count(':aria-expanded="!isSectionCollapsed(') == 3
+    assert "toggleSection('sys')" in src
+    assert "toggleSection('agent')" in src
+    assert "toggleSection('perm')" in src
+    assert 'id="model-usage-section-sys"' in src
+    assert 'id="model-usage-section-agent"' in src
+    assert 'id="model-usage-section-perm"' in src
+    assert "collapsedSections" in src
+    # 目标分组折叠时点击统计卡先展开再滚动定位
+    assert "setSectionCollapsed(key, false)" in src
+    assert "mainEl.querySelector<HTMLElement>(`#model-usage-section-${key}`)" in src
+
+
 def test_model_reference_contract_declares_whitelist_fields():
     src = MODEL_API.read_text(encoding="utf-8")
 

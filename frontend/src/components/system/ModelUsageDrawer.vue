@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import type { AIModel, AIModelReference } from '../../api/model'
 
 const props = withDefaults(defineProps<{
@@ -39,6 +39,43 @@ const statusClass = (status?: string) => {
   if (status === 'ARCHIVED') return 'bg-gray-100 text-gray-500'
   return 'bg-amber-50 text-amber-700'
 }
+
+type UsageSectionKey = 'all' | 'sys' | 'agent' | 'perm'
+
+const bodyRef = ref<HTMLElement | null>(null)
+const collapsedSections = ref<Record<string, boolean>>({})
+
+const isSectionCollapsed = (key: string) => collapsedSections.value[key] === true
+
+const setSectionCollapsed = (key: string, collapsed: boolean) => {
+  if (isSectionCollapsed(key) === collapsed) return
+  collapsedSections.value = { ...collapsedSections.value, [key]: collapsed }
+}
+
+const toggleSection = (key: string) => setSectionCollapsed(key, !isSectionCollapsed(key))
+
+const scrollToSection = async (key: UsageSectionKey) => {
+  const mainEl = bodyRef.value
+  if (!mainEl) return
+  if (key === 'all') {
+    mainEl.scrollTo({ top: 0, behavior: 'smooth' })
+    return
+  }
+  // 目标分组处于折叠状态时先展开，再滚动定位
+  setSectionCollapsed(key, false)
+  await nextTick()
+  const target = mainEl.querySelector<HTMLElement>(`#model-usage-section-${key}`)
+  if (!target) return
+  const offset =
+    target.getBoundingClientRect().top - mainEl.getBoundingClientRect().top + mainEl.scrollTop - 12
+  mainEl.scrollTo({ top: Math.max(0, offset), behavior: 'smooth' })
+}
+
+// 切换模型时重置折叠状态并回到顶部，避免上一个模型的折叠/滚动位置带到新模型
+watch(() => props.model?.id, () => {
+  collapsedSections.value = {}
+  nextTick(() => bodyRef.value?.scrollTo({ top: 0 }))
+})
 </script>
 
 <template>
@@ -77,26 +114,50 @@ const statusClass = (status?: string) => {
         </div>
 
         <div class="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <div class="rounded-lg bg-slate-50 px-3 py-2">
-            <p class="text-xs text-slate-500">全部关系</p>
-            <p class="mt-1 text-lg font-semibold text-slate-900">{{ visibleReferences.length }}</p>
-          </div>
-          <div class="rounded-lg bg-primary/5 px-3 py-2">
-            <p class="text-xs text-primary">智能体版本</p>
-            <p class="mt-1 text-lg font-semibold text-primary-dark">{{ agentReferences.length }}</p>
-          </div>
-          <div class="rounded-lg bg-amber-50 px-3 py-2">
-            <p class="text-xs text-amber-700">系统配置</p>
-            <p class="mt-1 text-lg font-semibold text-amber-800">{{ systemReferences.length }}</p>
-          </div>
-          <div class="rounded-lg bg-cyan-50 px-3 py-2">
-            <p class="text-xs text-cyan-700">角色/用户白名单</p>
-            <p class="mt-1 text-lg font-semibold text-cyan-800">{{ whitelistReferences.length }}</p>
-          </div>
+          <button
+            type="button"
+            class="rounded-lg bg-slate-50 px-3 py-2 text-left transition hover:ring-1 hover:ring-slate-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            :class="visibleReferences.length ? '' : 'opacity-60'"
+            title="回到顶部"
+            @click="scrollToSection('all')"
+          >
+            <span class="block text-xs text-slate-500">全部关系</span>
+            <span class="mt-1 block text-lg font-semibold text-slate-900">{{ visibleReferences.length }}</span>
+          </button>
+          <button
+            type="button"
+            class="rounded-lg bg-primary/5 px-3 py-2 text-left transition hover:ring-1 hover:ring-primary/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            :class="agentReferences.length ? '' : 'opacity-60'"
+            title="跳转到智能体版本"
+            @click="scrollToSection('agent')"
+          >
+            <span class="block text-xs text-primary">智能体版本</span>
+            <span class="mt-1 block text-lg font-semibold text-primary-dark">{{ agentReferences.length }}</span>
+          </button>
+          <button
+            type="button"
+            class="rounded-lg bg-amber-50 px-3 py-2 text-left transition hover:ring-1 hover:ring-amber-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            :class="systemReferences.length ? '' : 'opacity-60'"
+            title="跳转到系统配置"
+            @click="scrollToSection('sys')"
+          >
+            <span class="block text-xs text-amber-700">系统配置</span>
+            <span class="mt-1 block text-lg font-semibold text-amber-800">{{ systemReferences.length }}</span>
+          </button>
+          <button
+            type="button"
+            class="rounded-lg bg-cyan-50 px-3 py-2 text-left transition hover:ring-1 hover:ring-cyan-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            :class="whitelistReferences.length ? '' : 'opacity-60'"
+            title="跳转到角色/用户白名单"
+            @click="scrollToSection('perm')"
+          >
+            <span class="block text-xs text-cyan-700">角色/用户白名单</span>
+            <span class="mt-1 block text-lg font-semibold text-cyan-800">{{ whitelistReferences.length }}</span>
+          </button>
         </div>
       </header>
 
-      <main class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+      <main ref="bodyRef" class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
         <div v-if="loading" class="flex min-h-48 items-center justify-center text-sm text-slate-500">
           正在读取使用关系…
         </div>
@@ -113,12 +174,30 @@ const statusClass = (status?: string) => {
           <p class="mt-1 text-xs text-slate-500">该模型暂未被系统默认配置、智能体版本或角色/用户白名单使用。</p>
         </div>
         <div v-else class="space-y-6">
-          <section v-if="systemReferences.length">
-            <div class="mb-2 flex items-center justify-between">
-              <h3 class="text-sm font-semibold text-slate-900">系统配置</h3>
-              <span class="text-xs text-slate-400">{{ systemReferences.length }} 项</span>
+          <section v-if="systemReferences.length" id="model-usage-section-sys">
+            <div class="mb-2 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                class="group flex min-w-0 flex-1 items-start gap-1.5 rounded text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                :aria-expanded="!isSectionCollapsed('sys')"
+                @click="toggleSection('sys')"
+              >
+                <svg
+                  class="mt-0.5 h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:text-slate-600"
+                  :class="!isSectionCollapsed('sys') ? 'rotate-90' : ''"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                >
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+                </svg>
+                <span class="min-w-0">
+                  <span class="block text-sm font-semibold text-slate-900">系统配置</span>
+                </span>
+              </button>
+              <span class="shrink-0 text-xs text-slate-400">{{ systemReferences.length }} 项</span>
             </div>
-            <div class="space-y-2">
+            <div v-show="!isSectionCollapsed('sys')" class="space-y-2">
               <div
                 v-for="reference in systemReferences"
                 :key="`${reference.kind}-${reference.key}`"
@@ -130,15 +209,31 @@ const statusClass = (status?: string) => {
             </div>
           </section>
 
-          <section v-if="agentReferences.length">
-            <div class="mb-2 flex items-center justify-between">
-              <div>
-                <h3 class="text-sm font-semibold text-slate-900">智能体版本</h3>
-                <p class="mt-0.5 text-xs text-slate-400">显示已发布和草稿版本，已归档版本不计入</p>
-              </div>
-              <span class="text-xs text-slate-400">{{ agentReferences.length }} 项</span>
+          <section v-if="agentReferences.length" id="model-usage-section-agent">
+            <div class="mb-2 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                class="group flex min-w-0 flex-1 items-start gap-1.5 rounded text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                :aria-expanded="!isSectionCollapsed('agent')"
+                @click="toggleSection('agent')"
+              >
+                <svg
+                  class="mt-0.5 h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:text-slate-600"
+                  :class="!isSectionCollapsed('agent') ? 'rotate-90' : ''"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                >
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+                </svg>
+                <span class="min-w-0">
+                  <span class="block text-sm font-semibold text-slate-900">智能体版本</span>
+                  <span class="mt-0.5 block text-xs text-slate-400">显示已发布和草稿版本，已归档版本不计入</span>
+                </span>
+              </button>
+              <span class="shrink-0 text-xs text-slate-400">{{ agentReferences.length }} 项</span>
             </div>
-            <div class="space-y-2">
+            <div v-show="!isSectionCollapsed('agent')" class="space-y-2">
               <div
                 v-for="reference in agentReferences"
                 :key="`${reference.version_id || reference.label}-${reference.detail}`"
@@ -165,19 +260,35 @@ const statusClass = (status?: string) => {
             </div>
           </section>
 
-          <section v-if="whitelistReferences.length">
-            <div class="mb-2 flex items-center justify-between">
-              <div>
-                <h3 class="text-sm font-semibold text-slate-900">角色 / 用户白名单</h3>
-                <p class="mt-0.5 text-xs text-slate-400">限定聊天可手动切换的模型范围，未配置 = 不限制</p>
-              </div>
-              <span class="text-xs text-slate-400">{{ whitelistReferences.length }} 项</span>
+          <section v-if="whitelistReferences.length" id="model-usage-section-perm">
+            <div class="mb-2 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                class="group flex min-w-0 flex-1 items-start gap-1.5 rounded text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                :aria-expanded="!isSectionCollapsed('perm')"
+                @click="toggleSection('perm')"
+              >
+                <svg
+                  class="mt-0.5 h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:text-slate-600"
+                  :class="!isSectionCollapsed('perm') ? 'rotate-90' : ''"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                >
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+                </svg>
+                <span class="min-w-0">
+                  <span class="block text-sm font-semibold text-slate-900">角色 / 用户白名单</span>
+                  <span class="mt-0.5 block text-xs text-slate-400">限定聊天可手动切换的模型范围，未配置 = 不限制</span>
+                </span>
+              </button>
+              <span class="shrink-0 text-xs text-slate-400">{{ whitelistReferences.length }} 项</span>
             </div>
-            <div class="mb-3 rounded-lg border border-cyan-100 bg-cyan-50 px-3 py-2 text-[11.5px] leading-5 text-cyan-800">
+            <div v-show="!isSectionCollapsed('perm')" class="mb-3 rounded-lg border border-cyan-100 bg-cyan-50 px-3 py-2 text-[11.5px] leading-5 text-cyan-800">
               未配置白名单 = 不限制；一旦角色或用户在「可用模型」里勾选了白名单，成员/用户只能在白名单（角色与用户直配取并集）内手动切换聊天模型。智能体版本自带的默认模型与管理员不受此限制。
             </div>
 
-            <div v-if="roleReferences.length" class="space-y-2">
+            <div v-if="roleReferences.length && !isSectionCollapsed('perm')" class="space-y-2">
               <div class="flex items-center justify-between">
                 <h4 class="text-xs font-semibold text-slate-700">角色白名单</h4>
                 <span class="text-xs text-slate-400">{{ roleReferences.length }} 个角色</span>
@@ -208,7 +319,7 @@ const statusClass = (status?: string) => {
               </div>
             </div>
 
-            <div v-if="userReferences.length" class="mt-4 space-y-2">
+            <div v-if="userReferences.length && !isSectionCollapsed('perm')" class="mt-4 space-y-2">
               <div class="flex items-center justify-between">
                 <h4 class="text-xs font-semibold text-slate-700">用户直配</h4>
                 <span class="text-xs text-slate-400">{{ userReferences.length }} 个用户</span>
