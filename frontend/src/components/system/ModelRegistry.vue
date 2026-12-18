@@ -630,7 +630,8 @@ const handleProviderChange = () => {
 const fetchModels = async () => {
     loadingModels.value = true
     try {
-        const res = await modelApi.list(undefined, true)
+        // 模型管理列表需要「关系」计数胶囊：一次性带回每个模型的引用总数
+        const res = await modelApi.list(undefined, true, true)
         models.value = res.data
     } catch (e: any) {
         showToast('获取模型列表失败', 'error')
@@ -688,7 +689,19 @@ const requestStatusChange = async (model: AIModel) => {
 
 const referenceWarning = (action: string) => {
     if (!pendingModelReferences.value.length) return ''
-    return `\n\n注意：${action}后仍有 ${pendingModelReferences.value.length} 个配置引用此模型，运行时将无法调用。请先切换这些配置。`
+    // 运行时配置引用与角色/用户白名单的影响不同：前者会导致运行时无法调用，
+    // 后者只是从对应成员的聊天候选中消失，分开提示避免管理员误以为要清空白名单。
+    const whitelistCount = pendingModelReferences.value.filter((reference) =>
+        reference.kind === 'role_whitelist' || reference.kind === 'user_whitelist').length
+    const configCount = pendingModelReferences.value.length - whitelistCount
+    const parts: string[] = []
+    if (configCount > 0) {
+        parts.push(`${configCount} 个运行时配置引用此模型，${action}后运行时将无法调用`)
+    }
+    if (whitelistCount > 0) {
+        parts.push(`${whitelistCount} 个角色/用户白名单包含此模型，${action}后将不再出现在对应成员的聊天候选中`)
+    }
+    return `\n\n注意：${parts.join('；')}。请先切换相关配置${whitelistCount > 0 ? '或调整角色/用户白名单' : ''}。`
 }
 
 const modelReferenceDetails = computed(() => pendingModelReferences.value.map((reference) =>
@@ -1586,6 +1599,11 @@ onBeforeUnmount(() => {
                         @click="openModelUsage(m)"
                     >
                         <span>关系</span>
+                        <span
+                            v-if="typeof m.reference_count === 'number'"
+                            class="inline-flex min-w-[1.1rem] items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-4"
+                            :class="m.reference_count > 0 ? 'bg-primary/5 text-primary-dark' : 'bg-gray-100 text-gray-400'"
+                        >{{ m.reference_count }}</span>
                     </button>
                     <button
                         type="button"
@@ -1731,9 +1749,16 @@ onBeforeUnmount(() => {
                         <div class="flex items-center gap-0.5">
                             <button
                                 type="button"
-                                class="rounded px-2 py-1 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 cursor-pointer"
+                                class="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 cursor-pointer"
                                 @click="openModelUsage(m)"
-                            >关系</button>
+                            >
+                                <span>关系</span>
+                                <span
+                                    v-if="typeof m.reference_count === 'number'"
+                                    class="inline-flex min-w-[1.1rem] items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-4"
+                                    :class="m.reference_count > 0 ? 'bg-primary/5 text-primary-dark' : 'bg-gray-100 text-gray-400'"
+                                >{{ m.reference_count }}</span>
+                            </button>
                             <button type="button" title="编辑模型" class="rounded p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-800 cursor-pointer" @click="openModelModal(m)">
                                 <PencilSquareIcon class="h-4 w-4" />
                             </button>
@@ -1862,10 +1887,17 @@ onBeforeUnmount(() => {
                             </button>
                             <button
                                 type="button"
-                                class="rounded px-2 py-1 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 cursor-pointer"
+                                class="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 cursor-pointer"
                                 title="查看模型使用关系"
                                 @click="openModelUsage(m)"
-                            >关系</button>
+                            >
+                                <span>关系</span>
+                                <span
+                                    v-if="typeof m.reference_count === 'number'"
+                                    class="inline-flex min-w-[1.1rem] items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-4"
+                                    :class="m.reference_count > 0 ? 'bg-primary/5 text-primary-dark' : 'bg-gray-100 text-gray-400'"
+                                >{{ m.reference_count }}</span>
+                            </button>
                             <button
                                 type="button"
                                 @click="openModelModal(m)"

@@ -121,6 +121,16 @@ async def test_allowed_model_ids_returns_none_for_admin():
     assert await service.get_chat_allowed_model_ids(7) is None
 
 
+async def test_allowed_model_ids_rejects_missing_user_id():
+    """缺失身份不能退化成 `== None` -> SQL IS NULL，从而把全站白名单并集放给调用方。"""
+    from app.services.permission_service import PermissionService
+
+    service = PermissionService(_QueuedSession([]))
+
+    with pytest.raises(ValueError):
+        await service.get_chat_allowed_model_ids(None)
+
+
 def test_cached_permission_key_bumped_to_v4():
     source = open("app/services/permission_service.py", encoding="utf-8").read()
 

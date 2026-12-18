@@ -290,16 +290,19 @@ class AIModelResponse(AIModelBase):
     type: str
     # We do NOT return the full api_key for security
     has_api_key: bool = False
+    # 使用关系总数（系统默认配置 + 智能体版本 + 角色/用户白名单）；
+    # 仅列表在 include_reference_counts=true 时计算，其余场景为 None。
+    reference_count: Optional[int] = None
 
     model_config = ConfigDict(from_attributes=True)
 
     @staticmethod
-    def from_orm_custom(obj):
+    def from_orm_custom(obj, reference_count: Optional[int] = None):
         """Custom converter to handle masked API key logic"""
         values = {
             field_name: getattr(obj, field_name, None)
             for field_name in AIModelResponse.model_fields
-            if field_name != "has_api_key"
+            if field_name not in {"has_api_key", "reference_count"}
         }
         values["reasoning_effort"] = normalize_legacy_reasoning_effort(
             values.get("reasoning_effort")
@@ -309,6 +312,7 @@ class AIModelResponse(AIModelBase):
         )
         data = AIModelResponse.model_validate(values)
         data.has_api_key = bool(getattr(obj, "api_key", None))
+        data.reference_count = reference_count
         # Ensure API key is never leaked in the default response if Pydantic included it
         # (Though it is not in AIModelBase, better safe)
         return data

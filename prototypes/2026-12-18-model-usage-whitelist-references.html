@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>模型管理 · 使用关系抽屉补充角色/用户白名单引用</title>
+<meta name="prototype-kind" content="交互原型" />
+<style>
+:root{
+  --bg:#f4f6fa; --card:#ffffff; --s2:#f8fafc; --s3:#f1f5f9;
+  --bd:#e2e8f0; --bd-soft:#eef2f7; --bd-strong:#cbd5e1;
+  --t1:#0f172a; --t2:#334155; --t3:#64748b; --t4:#94a3b8;
+  --p:#1677ff; --p-dark:#0958d9; --p-soft:#eff6ff; --p-bd:#bfdbfe;
+  --gn:#059669; --gn-soft:#ecfdf5; --gn-bd:#a7f3d0;
+  --am:#b45309; --am-soft:#fffbeb; --am-bd:#fde68a;
+  --rd:#dc2626; --rd-soft:#fef2f2; --rd-bd:#fecaca;
+  --vi:#6d28d9; --vi-soft:#f5f3ff; --vi-bd:#ddd6fe;
+  --tl:#0e7490; --tl-soft:#ecfeff; --tl-bd:#a5f3fc;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+  --sh1:0 1px 2px rgba(15,23,42,.04),0 1px 1px rgba(15,23,42,.02);
+  --sh2:0 12px 32px -8px rgba(15,23,42,.18),0 2px 6px rgba(15,23,42,.06);
+  --sh3:0 24px 60px -12px rgba(15,23,42,.28);
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--t1);
+  font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased; overflow:hidden;
+}
+button{font:inherit; color:inherit; background:none; border:0; cursor:pointer}
+input,select{font:inherit; color:inherit}
+code,.mono{font-family:var(--mono)}
+.hidden{display:none!important}
+.ico{display:inline-flex; align-items:center; justify-content:center; flex-shrink:0}
+.ico svg{display:block}
+
+/* ========== 顶部原型评审条 ========== */
+.pbar{
+  height:44px; padding:0 18px; background:#0f172a; color:#94a3b8;
+  display:flex; align-items:center; gap:14px; font-size:12.5px;
+  border-bottom:1px solid rgba(255,255,255,.08);
+}
+.pbar .brand{display:flex; align-items:center; gap:8px; color:#f8fafc; font-weight:600; white-space:nowrap}
+.pbar .brand .tag{
+  font-size:10.5px; font-weight:600; padding:1px 7px; border-radius:999px;
+  background:rgba(22,119,255,.28); color:#93c5fd; border:1px solid rgba(147,197,253,.28);
+}
+.ptabs{display:flex; gap:3px; background:rgba(255,255,255,.07); padding:3px; border-radius:9px}
+.ptabs button{
+  padding:4px 11px; border-radius:7px; color:#94a3b8; font-size:12px;
+  transition:.15s; white-space:nowrap; display:inline-flex; align-items:center; gap:5px;
+}
+.ptabs button:hover{color:#e2e8f0}
+.ptabs button.on{background:#fff; color:#0f172a; font-weight:600}
+.pbar-right{margin-left:auto; font-size:11.5px; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+
+/* ========== 主视口 ========== */
+.viewport{height:calc(100vh - 44px); overflow-y:auto; padding:22px 28px 60px}
+.container{max-width:1180px; margin:0 auto}
+
+.scheme-note{
+  display:flex; align-items:flex-start; gap:10px; padding:11px 14px; margin-bottom:16px;
+  border-radius:9px; background:#fff; border:1px solid var(--bd);
+  font-size:12.5px; color:var(--t3); line-height:1.65;
+}
+.scheme-note b{color:var(--t1); font-weight:600}
+.scheme-note .dot{
+  width:7px; height:7px; border-radius:50%; background:var(--p); margin-top:5px; flex-shrink:0;
+}
+.scheme-note.before .dot{background:var(--t4)}
+
+.page-head{display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px}
+.page-head h1{margin:0; font-size:18px; font-weight:700; letter-spacing:-.01em}
+.sys-nav{display:inline-flex; gap:20px; border-bottom:1px solid var(--bd); width:100%; margin-bottom:16px}
+.sys-nav span{padding:8px 2px 10px; font-size:13px; color:var(--t3); position:relative; white-space:nowrap}
+.sys-nav span.on{color:var(--t1); font-weight:600}
+.sys-nav span.on::after{content:""; position:absolute; left:0; right:0; bottom:-1px; height:2px; background:var(--t1)}
+
+.table-card{background:#fff; border:1px solid var(--bd); border-radius:13px; overflow:hidden; box-shadow:var(--sh1)}
+.tbl{width:100%; border-collapse:collapse; font-size:12.8px}
+.tbl th{
+  text-align:left; padding:10px 14px; font-size:11.5px; font-weight:600; color:var(--t3);
+  background:var(--s2); border-bottom:1px solid var(--bd-soft); white-space:nowrap;
+}
+.tbl td{padding:12px 14px; border-bottom:1px solid var(--bd-soft); vertical-align:middle}
+.tbl tr:last-child td{border-bottom:0}
+.tbl tbody tr:hover{background:#fbfdff}
+.mname{font-weight:600; color:var(--t1); display:flex; align-items:center; gap:7px}
+.mid{font-size:11.5px; color:var(--t3)}
+.badge{
+  display:inline-flex; align-items:center; gap:4px; padding:1px 8px; border-radius:999px;
+  font-size:11px; font-weight:600; white-space:nowrap;
+}
+.b-llm{background:var(--p-soft); color:var(--p-dark); border:1px solid var(--p-bd)}
+.b-multi{background:var(--vi-soft); color:var(--vi); border:1px solid var(--vi-bd)}
+.b-embed{background:var(--gn-soft); color:var(--gn); border:1px solid var(--gn-bd)}
+.b-on{background:var(--gn-soft); color:var(--gn)}
+.b-provider{background:var(--s3); color:var(--t2); border:1px solid var(--bd)}
+.usage-btn{
+  display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:7px;
+  font-size:12px; font-weight:500; color:var(--p-dark); background:var(--p-soft);
+  border:1px solid transparent; transition:.13s; white-space:nowrap;
+}
+.usage-btn:hover{border-color:var(--p-bd); background:#dbeafe}
+.usage-btn.zero{background:var(--s2); color:var(--t3)}
+.usage-btn.zero:hover{background:var(--s3); color:var(--t1)}
+.usage-cnt{
+  font-size:10.5px; font-weight:700; padding:0 5px; border-radius:999px;
+  background:#fff; color:var(--p); font-variant-numeric:tabular-nums;
+}
+.usage-btn.zero .usage-cnt{color:var(--t4)}
+.usage-cell{display:flex; align-items:center; gap:7px; flex-wrap:wrap}
+.usage-extra{font-size:11px; color:var(--t4)}
+
+/* ========== 右侧使用关系抽屉 ========== */
+.drawer-mask{position:fixed; inset:0; z-index:120; background:rgba(15,23,42,.38); backdrop-filter:blur(2px)}
+.drawer{
+  position:fixed; top:0; right:0; bottom:0; z-index:130; width:min(560px,95vw);
+  background:#fff; box-shadow:var(--sh3); display:flex; flex-direction:column;
+}
+.drawer-head{padding:16px 20px 0; border-bottom:1px solid var(--bd-soft); flex-shrink:0}
+.drawer-top{display:flex; align-items:flex-start; justify-content:space-between; gap:12px}
+.kicker{font-size:11px; font-weight:700; letter-spacing:.04em; color:var(--p); text-transform:uppercase}
+.drawer-head h3{margin:4px 0 0; font-size:17px; font-weight:700; color:var(--t1); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.drawer-head .sub{margin:2px 0 0; font-size:11.5px; color:var(--t3)}
+.close-btn{
+  width:32px; height:32px; border-radius:999px; display:grid; place-items:center;
+  color:var(--t4); transition:.13s; flex-shrink:0;
+}
+.close-btn:hover{background:var(--s3); color:var(--t2)}
+
+.stat-grid{display:grid; gap:8px; margin:14px 0 16px}
+.stat-grid.c3{grid-template-columns:repeat(3,1fr)}
+.stat-grid.c4{grid-template-columns:repeat(4,1fr)}
+.stat{
+  border-radius:10px; padding:9px 11px; background:var(--s2); border:1px solid var(--bd-soft);
+  cursor:pointer; transition:.13s; text-align:left;
+}
+.stat:hover{transform:translateY(-1px); box-shadow:var(--sh1)}
+.stat .k{font-size:11px; color:var(--t3); display:block}
+.stat .v{font-size:18px; font-weight:700; color:var(--t1); margin-top:2px; display:block; line-height:1.25}
+.stat.agent{background:var(--p-soft); border-color:var(--p-bd)}
+.stat.agent .k{color:var(--p)}
+.stat.agent .v{color:var(--p-dark)}
+.stat.sys{background:var(--am-soft); border-color:var(--am-bd)}
+.stat.sys .k{color:var(--am)}
+.stat.sys .v{color:var(--am)}
+.stat.perm{background:var(--tl-soft); border-color:var(--tl-bd)}
+.stat.perm .k{color:var(--tl)}
+.stat.perm .v{color:var(--tl)}
+.stat.empty{opacity:.55}
+
+.drawer-body{
+  flex:1; overflow-y:auto; padding:16px 20px; background:var(--bg); display:flex; flex-direction:column; gap:16px;
+}
+.drawer-foot{
+  padding:11px 20px; border-top:1px solid var(--bd-soft); background:var(--s2);
+  font-size:11.8px; line-height:1.65; color:var(--t3); flex-shrink:0;
+}
+.drawer-foot b{color:var(--t2); font-weight:600}
+
+.empty-state{
+  display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center;
+  padding:42px 16px;
+}
+.empty-state .ring{
+  width:46px; height:46px; border-radius:50%; background:var(--s3); color:var(--t4);
+  display:grid; place-items:center;
+}
+.empty-state p{margin:12px 0 0; font-size:13.5px; font-weight:600; color:var(--t2)}
+.empty-state small{margin-top:4px; font-size:11.8px; color:var(--t4); line-height:1.6}
+
+.sec{display:flex; flex-direction:column; gap:8px; scroll-margin-top:10px}
+.sec-head{display:flex; align-items:flex-start; justify-content:space-between; gap:8px}
+.sec-head .title{display:flex; align-items:center; gap:7px}
+.sec-head h4{margin:0; font-size:13px; font-weight:700; color:var(--t1)}
+.sec-head .count{font-size:11px; color:var(--t4); font-variant-numeric:tabular-nums; white-space:nowrap}
+.sec-head .desc{margin:2px 0 0; font-size:11.3px; color:var(--t4); line-height:1.55}
+.sec-icon{
+  width:22px; height:22px; border-radius:6px; display:grid; place-items:center; flex-shrink:0;
+}
+.sec-icon.i-sys{background:var(--am-soft); color:var(--am)}
+.sec-icon.i-agent{background:var(--p-soft); color:var(--p)}
+.sec-icon.i-role{background:var(--tl-soft); color:var(--tl)}
+.sec-icon.i-user{background:var(--vi-soft); color:var(--vi)}
+
+.ref-card{
+  background:#fff; border:1px solid var(--bd); border-radius:10px; padding:10px 12px;
+  transition:.13s;
+}
+.ref-card:hover{border-color:var(--bd-strong)}
+.ref-card .main{display:flex; align-items:flex-start; justify-content:space-between; gap:10px}
+.ref-card .lbl{font-size:13px; font-weight:600; color:var(--t1); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.ref-card .detail{
+  margin-top:3px; font-size:11.5px; color:var(--t3); display:flex; align-items:center; gap:6px; flex-wrap:wrap;
+}
+.ref-card .detail.mono{font-family:var(--mono); font-size:11.3px}
+.pill{
+  display:inline-flex; align-items:center; gap:4px; padding:1px 8px; border-radius:999px;
+  font-size:10.8px; font-weight:600; white-space:nowrap; flex-shrink:0;
+}
+.p-pub{background:var(--gn-soft); color:var(--gn)}
+.p-draft{background:var(--am-soft); color:var(--am)}
+.p-arch{background:var(--s3); color:var(--t4)}
+.p-slot{background:var(--p-soft); color:var(--p-dark)}
+.p-warn{background:var(--rd-soft); color:var(--rd)}
+.p-role{background:var(--tl-soft); color:var(--tl); border:1px solid var(--tl-bd)}
+.p-user{background:var(--vi-soft); color:var(--vi); border:1px solid var(--vi-bd)}
+.p-muted{background:var(--s3); color:var(--t3)}
+
+.avatar{
+  width:28px; height:28px; border-radius:50%; background:var(--vi-soft); color:var(--vi);
+  font-size:11.5px; font-weight:700; display:grid; place-items:center; flex-shrink:0;
+  border:1px solid var(--vi-bd);
+}
+.role-mark{
+  width:28px; height:28px; border-radius:8px; background:var(--tl-soft); color:var(--tl);
+  font-size:11px; font-weight:700; display:grid; place-items:center; flex-shrink:0;
+  border:1px solid var(--tl-bd);
+}
+.user-row{display:flex; align-items:center; gap:10px; min-width:0}
+.whitelist-note{
+  display:flex; gap:8px; align-items:flex-start; padding:9px 11px; border-radius:9px;
+  background:var(--tl-soft); border:1px solid var(--tl-bd); color:#155e75;
+  font-size:11.6px; line-height:1.62;
+}
+.whitelist-note b{color:#0c4a6e}
+.whitelist-note .ico{margin-top:2px; color:var(--tl)}
+.before-hint{
+  padding:10px 12px; border-radius:9px; background:var(--rd-soft); border:1px dashed var(--rd-bd);
+  color:#991b1b; font-size:11.8px; line-height:1.6;
+}
+.before-hint b{display:block; font-size:12.2px; margin-bottom:2px}
+
+/* ========== 轻提示 ========== */
+.toast{
+  position:fixed; left:50%; bottom:26px; transform:translateX(-50%); z-index:300;
+  display:flex; align-items:center; gap:7px; padding:8px 14px; border-radius:9px;
+  background:#0f172a; color:#f8fafc; font-size:12.5px; box-shadow:var(--sh2);
+  transition:opacity .2s, transform .2s; opacity:1;
+}
+.toast.hide{opacity:0; transform:translate(-50%,8px); pointer-events:none}
+
+@media (max-width:1200px){
+  .col-provider{display:none}
+}
+@media (max-width:900px){
+  .viewport{padding:16px 14px 60px}
+  .col-type,.col-status{display:none}
+}
+</style>
+</head>
+<body>
+
+<div class="pbar">
+  <div class="brand">
+    <span>模型管理 · 使用关系</span>
+    <span class="tag">交互原型</span>
+  </div>
+  <div class="ptabs" role="tablist" aria-label="改前改后切换">
+    <button type="button" id="modeBefore" data-mode="before">改前（现状）</button>
+    <button type="button" id="modeAfter" data-mode="after" class="on">改后（新增白名单）</button>
+  </div>
+  <div class="pbar-right">点击任意模型行的「关系」查看抽屉 · 可切换 4 个示例模型</div>
+</div>
+
+<div class="viewport">
+  <div class="container">
+    <div id="schemeNote" class="scheme-note">
+      <span class="dot"></span>
+      <div id="schemeNoteText"></div>
+    </div>
+
+    <div class="page-head">
+      <h1>模型管理</h1>
+    </div>
+    <div class="sys-nav">
+      <span class="on">模型管理</span>
+      <span>参数配置</span>
+      <span>安全设置</span>
+      <span>通知设置</span>
+    </div>
+
+    <div class="table-card">
+      <table class="tbl">
+        <thead>
+          <tr>
+            <th>模型</th>
+            <th class="col-type">类型</th>
+            <th class="col-provider">供应商</th>
+            <th class="col-status">状态</th>
+            <th style="text-align:right">使用关系</th>
+          </tr>
+        </thead>
+        <tbody id="modelRows"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div id="usageMask" class="drawer-mask hidden" onclick="closeUsage()"></div>
+<aside id="usageDrawer" class="drawer hidden" role="dialog" aria-modal="true" aria-labelledby="usageTitle">
+  <div class="drawer-head">
+    <div class="drawer-top">
+      <div style="min-width:0">
+        <div class="kicker">模型使用关系中心</div>
+        <h3 id="usageTitle">—</h3>
+        <p class="sub mono" id="usageModelId">—</p>
+      </div>
+      <button type="button" class="close-btn" aria-label="关闭模型使用关系" title="关闭" onclick="closeUsage()">
+        <span class="ico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 18L18 6M6 6l12 12"/></svg></span>
+      </button>
+    </div>
+    <div id="statGrid" class="stat-grid c3"></div>
+  </div>
+  <div class="drawer-body" id="usageBody"></div>
+  <div class="drawer-foot" id="usageFoot"></div>
+</aside>
+
+<div id="toast" class="toast hide"></div>
+
+<script>
+// ========== 假数据（贴近真实项目：模型、角色、用户、智能体版本） ==========
+const MODELS = [
+  {
+    id: 'm-qwen-72b',
+    name: '通义千问 2.5 72B',
+    model_id: 'qwen2.5-72b-instruct',
+    type: 'llm',
+    provider: 'dashscope',
+    active: true,
+    systemRefs: [
+      { key: 'llm_model_name', label: '系统默认 LLM 模型', detail: 'qwen2.5-72b-instruct' }
+    ],
+    agentRefs: [
+      { label: '智能体「智能客服助手」v3', detail: '主模型', status: 'PUBLISHED', versionId: 'ver_3a91f2', agentEnabled: true },
+      { label: '智能体「合同审阅助手」v2', detail: '主模型、合成模型', status: 'DRAFT', versionId: 'ver_7c20b8', agentEnabled: true }
+    ],
+    roleRefs: [
+      { name: '研发工程师', code: 'developer', members: 12, desc: '勾选 2 个模型：qwen2.5-72b-instruct、deepseek-v3' },
+      { name: '数据分析师', code: 'analyst', members: 5, desc: '仅勾选 1 个模型：qwen2.5-72b-instruct' }
+    ],
+    userRefs: [
+      { name: '张敏', username: 'zhangmin', dept: '数据平台部' },
+      { name: '李伟', username: 'liwei', dept: '客服中心' }
+    ]
+  },
+  {
+    id: 'm-deepseek-v3',
+    name: 'DeepSeek-V3',
+    model_id: 'deepseek-v3',
+    type: 'llm',
+    provider: 'deepseek',
+    active: true,
+    systemRefs: [],
+    agentRefs: [],
+    roleRefs: [
+      { name: '访客角色', code: 'guest', members: 3, desc: '仅勾选 1 个模型：deepseek-v3' }
+    ],
+    userRefs: [
+      { name: '王强', username: 'wangqiang', dept: '市场运营部' }
+    ]
+  },
+  {
+    id: 'm-gpt-4o',
+    name: 'GPT-4o 多模态',
+    model_id: 'gpt-4o',
+    type: 'multimodal',
+    provider: 'openai',
+    active: true,
+    systemRefs: [],
+    agentRefs: [
+      { label: '智能体「多模态分析助手」v1', detail: '主模型', status: 'DRAFT', versionId: 'ver_c41d0e', agentEnabled: false }
+    ],
+    roleRefs: [],
+    userRefs: []
+  },
+  {
+    id: 'm-qwen-max',
+    name: '通义千问 Max',
+    model_id: 'qwen-max',
+    type: 'llm',
+    provider: 'dashscope',
+    active: true,
+    systemRefs: [],
+    agentRefs: [],
+    roleRefs: [],
+    userRefs: []
+  }
+];
+
+let mode = 'after';
+let openModelId = 'm-qwen-72b';
+
+const TYPE_LABEL = {
+  llm: 'LLM',
+  multimodal: '多模态',
+  embedding: 'Embedding',
+  stt: '语音'
+};
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
+function icon(name, size = 14) {
+  const p = {
+    link: '<path d="M10 13a5 5 0 0 0 7.07 0l2-2a5 5 0 0 0-7.07-7.07l-1.1 1.1"/><path d="M14 11a5 5 0 0 0-7.07 0l-2 2a5 5 0 0 0 7.07 7.07l1.1-1.1"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/>',
+    shield: '<path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/>',
+    user: '<path d="M20 21a8 8 0 1 0-16 0"/><circle cx="12" cy="7" r="4"/>',
+    users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+    robot: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4"/><circle cx="9" cy="14" r="1"/><circle cx="15" cy="14" r="1"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.9 19.3a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.7 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.7 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9.06 4.6a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15.1 4.7a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9.06a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09A1.7 1.7 0 0 0 19.4 15z"/>',
+    check: '<path d="M20 6L9 17l-5-5"/>'
+  }[name] || '';
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
+}
+
+function refCounts(m) {
+  const sys = m.systemRefs.length;
+  const agent = m.agentRefs.length;
+  const role = m.roleRefs.length;
+  const user = m.userRefs.length;
+  const base = sys + agent;
+  return {
+    sys, agent, role, user,
+    base,
+    totalBefore: base,
+    totalAfter: base + role + user
+  };
+}
+
+// ========== 模型列表 ==========
+function renderRows() {
+  const rows = MODELS.map(m => {
+    const c = refCounts(m);
+    const total = mode === 'after' ? c.totalAfter : c.totalBefore;
+    const white = c.role + c.user;
+    const whiteHint = mode === 'after' && white > 0
+      ? `<span class="usage-extra">含 ${white} 项角色/用户白名单</span>`
+      : '';
+    return `
+      <tr>
+        <td>
+          <div class="mname">${esc(m.name)}</div>
+          <div class="mid mono">${esc(m.model_id)}</div>
+        </td>
+        <td class="col-type"><span class="badge ${m.type === 'multimodal' ? 'b-multi' : m.type === 'embedding' ? 'b-embed' : 'b-llm'}">${esc(TYPE_LABEL[m.type] || m.type)}</span></td>
+        <td class="col-provider"><span class="badge b-provider">${esc(m.provider)}</span></td>
+        <td class="col-status"><span class="badge b-on">已启用</span></td>
+        <td>
+          <div style="display:flex;justify-content:flex-end">
+            <div class="usage-cell">
+              ${whiteHint}
+              <button type="button" class="usage-btn ${total ? '' : 'zero'}" onclick="openUsage('${m.id}')" title="查看模型使用关系">
+                <span class="ico">${icon('link', 12)}</span>
+                <span>关系</span>
+                <span class="usage-cnt">${total}</span>
+              </button>
+            </div>
+          </div>
+        </td>
+      </tr>`;
+  }).join('');
+  document.getElementById('modelRows').innerHTML = rows;
+}
+
+// ========== 改前 / 改后切换 ==========
+function setMode(next) {
+  mode = next;
+  document.getElementById('modeBefore').classList.toggle('on', mode === 'before');
+  document.getElementById('modeAfter').classList.toggle('on', mode === 'after');
+  const note = document.getElementById('schemeNote');
+  note.classList.toggle('before', mode === 'before');
+  document.getElementById('schemeNoteText').innerHTML = mode === 'after'
+    ? '改后：<b>使用关系抽屉新增「角色白名单」「用户直配」两个分区</b>，并计入统计与列表引用数。'
+      + '模型默认全量可用，但一旦角色或用户在「可用模型」里勾选了白名单，就相当于限定了该角色/用户可手动切换的模型范围；'
+      + '这类引用此前在关系抽屉里完全看不到（如 <span class="mono">deepseek-v3</span> 会误显示「无引用」）。'
+    : '改前（当前实现）：关系抽屉只统计<b>系统配置</b>与<b>智能体版本</b>两类引用，'
+      + '不查询角色/用户的「可用模型」白名单。像 <span class="mono">deepseek-v3</span> 这样的模型虽然被角色和用户限定了访问，仍显示 0 条关系。';
+  renderRows();
+  if (openModelId) renderDrawer();
+}
+
+// ========== 使用关系抽屉 ==========
+function openUsage(id) {
+  openModelId = id;
+  document.getElementById('usageMask').classList.remove('hidden');
+  document.getElementById('usageDrawer').classList.remove('hidden');
+  renderDrawer();
+}
+
+function closeUsage() {
+  openModelId = null;
+  document.getElementById('usageMask').classList.add('hidden');
+  document.getElementById('usageDrawer').classList.add('hidden');
+}
+
+function scrollToSec(id) {
+  const el = document.getElementById(id);
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function statusPill(status) {
+  if (status === 'PUBLISHED') return '<span class="pill p-pub">已发布</span>';
+  if (status === 'ARCHIVED') return '<span class="pill p-arch">已归档</span>';
+  return '<span class="pill p-draft">草稿</span>';
+}
+
+function renderDrawer() {
+  const m = MODELS.find(x => x.id === openModelId);
+  if (!m) return;
+  const c = refCounts(m);
+
+  document.getElementById('usageTitle').textContent = m.name;
+  document.getElementById('usageModelId').textContent = m.model_id;
+
+  const showWhite = mode === 'after';
+  const statGrid = document.getElementById('statGrid');
+  statGrid.className = `stat-grid ${showWhite ? 'c4' : 'c3'}`;
+  statGrid.innerHTML = `
+    <button type="button" class="stat" onclick="document.getElementById('usageBody').scrollTo({top:0,behavior:'smooth'})">
+      <span class="k">全部关系</span>
+      <span class="v">${showWhite ? c.totalAfter : c.totalBefore}</span>
+    </button>
+    <button type="button" class="stat agent ${c.agent ? '' : 'empty'}" onclick="scrollToSec('sec-agent')">
+      <span class="k">智能体版本</span>
+      <span class="v">${c.agent}</span>
+    </button>
+    <button type="button" class="stat sys ${c.sys ? '' : 'empty'}" onclick="scrollToSec('sec-sys')">
+      <span class="k">系统配置</span>
+      <span class="v">${c.sys}</span>
+    </button>
+    ${showWhite ? `
+    <button type="button" class="stat perm ${(c.role + c.user) ? '' : 'empty'}" onclick="scrollToSec('sec-perm')">
+      <span class="k">角色/用户白名单</span>
+      <span class="v">${c.role + c.user}</span>
+    </button>` : ''}
+  `;
+
+  const total = showWhite ? c.totalAfter : c.totalBefore;
+  let body = '';
+
+  if (total === 0) {
+    body += `
+      <div class="empty-state">
+        <div class="ring"><span class="ico">${icon('info', 22)}</span></div>
+        <p>当前没有发现配置引用</p>
+        <small>该模型暂未被系统默认配置或智能体版本使用。</small>
+      </div>`;
+  } else {
+    if (c.sys) {
+      body += `
+        <section class="sec" id="sec-sys">
+          <div class="sec-head">
+            <div>
+              <div class="title">
+                <span class="sec-icon i-sys"><span class="ico">${icon('gear', 13)}</span></span>
+                <h4>系统配置</h4>
+              </div>
+              <p class="desc">系统默认模型设置指向该模型</p>
+            </div>
+            <span class="count">${c.sys} 项</span>
+          </div>
+          ${m.systemRefs.map(r => `
+            <div class="ref-card">
+              <div class="lbl">${esc(r.label)}</div>
+              <div class="detail mono">${esc(r.detail)}</div>
+            </div>`).join('')}
+        </section>`;
+    }
+
+    if (c.agent) {
+      body += `
+        <section class="sec" id="sec-agent">
+          <div class="sec-head">
+            <div>
+              <div class="title">
+                <span class="sec-icon i-agent"><span class="ico">${icon('robot', 13)}</span></span>
+                <h4>智能体版本</h4>
+              </div>
+              <p class="desc">显示已发布和草稿版本，已归档版本不计入</p>
+            </div>
+            <span class="count">${c.agent} 项</span>
+          </div>
+          ${m.agentRefs.map(r => `
+            <div class="ref-card">
+              <div class="main">
+                <div class="lbl" title="${esc(r.label)}">${esc(r.label)}</div>
+                ${statusPill(r.status)}
+              </div>
+              <div class="detail">
+                <span class="pill p-slot">${esc(r.detail)}</span>
+                ${r.agentEnabled === false ? '<span class="pill p-warn">智能体已停用</span>' : ''}
+                <span class="mono" style="color:var(--t4)">${esc(r.versionId)}</span>
+              </div>
+            </div>`).join('')}
+        </section>`;
+    }
+
+    if (showWhite && (c.role || c.user)) {
+      body += `
+        <section class="sec" id="sec-perm">
+          <div class="whitelist-note">
+            <span class="ico">${icon('shield', 14)}</span>
+            <div>
+              <b>这组引用表示「限定可手动切换的模型范围」</b>：未配置白名单 = 不限制；
+              一旦角色或用户在「可用模型」里勾选了白名单，成员/用户只能在白名单（角色与用户直配取并集）内手动切换聊天模型。
+              智能体版本自带的默认模型与管理员不受此限制。
+            </div>
+          </div>
+          ${c.role ? `
+          <div class="sec-head" style="margin-top:4px">
+            <div>
+              <div class="title">
+                <span class="sec-icon i-role"><span class="ico">${icon('users', 13)}</span></span>
+                <h4>角色白名单</h4>
+              </div>
+              <p class="desc">这些角色在「可用模型」里勾选了本模型</p>
+            </div>
+            <span class="count">${c.role} 个角色</span>
+          </div>
+          ${m.roleRefs.map(r => `
+            <div class="ref-card">
+              <div class="main">
+                <div class="role-row" style="display:flex;align-items:center;gap:10px;min-width:0">
+                  <span class="role-mark">${esc(r.name.slice(0, 1))}</span>
+                  <div style="min-width:0">
+                    <div class="lbl">${esc(r.name)}</div>
+                    <div class="detail">
+                      <span class="mono">${esc(r.code)}</span>
+                      <span>·</span>
+                      <span>${esc(r.members)} 名成员</span>
+                    </div>
+                  </div>
+                </div>
+                <span class="pill p-role">限定可切换</span>
+              </div>
+              <div class="detail" style="margin-top:6px;color:var(--t4)">${esc(r.desc)}</div>
+            </div>`).join('')}` : ''}
+
+          ${c.user ? `
+          <div class="sec-head" style="margin-top:6px">
+            <div>
+              <div class="title">
+                <span class="sec-icon i-user"><span class="ico">${icon('user', 13)}</span></span>
+                <h4>用户直配</h4>
+              </div>
+              <p class="desc">这些用户被直接勾选了本模型（与角色白名单取并集）</p>
+            </div>
+            <span class="count">${c.user} 个用户</span>
+          </div>
+          ${m.userRefs.map(u => `
+            <div class="ref-card">
+              <div class="main">
+                <div class="user-row">
+                  <span class="avatar">${esc(u.name.slice(0, 1))}</span>
+                  <div style="min-width:0">
+                    <div class="lbl">${esc(u.name)}</div>
+                    <div class="detail">
+                      <span class="mono">@${esc(u.username)}</span>
+                      <span>·</span>
+                      <span>${esc(u.dept)}</span>
+                    </div>
+                  </div>
+                </div>
+                <span class="pill p-user">用户直配</span>
+              </div>
+            </div>`).join('')}` : ''}
+        </section>`;
+    }
+
+  }
+
+  if (!showWhite && (c.role || c.user)) {
+    body += `
+      <div class="before-hint">
+        <b>当前实现遗漏了 ${c.role + c.user} 项角色/用户白名单引用</b>
+        该模型仍被 ${c.role} 个角色、${c.user} 个用户设置为「可用模型」白名单，
+        但这里没有展示。禁用或删除它时，这些角色/用户会在聊天输入框里失去该候选模型，
+        改动前无法提前看到影响范围。
+      </div>`;
+  }
+
+  document.getElementById('usageBody').innerHTML = body;
+
+  document.getElementById('usageFoot').innerHTML = showWhite
+    ? '禁用或删除模型后，上述配置与白名单仍会保留引用，但运行时将无法调用该模型；<b>白名单内的该模型会从聊天候选消失，手动切换会被拒绝</b>。请先调整相关配置。'
+    : '禁用或删除模型后，上述配置仍会保留引用，但运行时将无法调用该模型。请先切换相关配置。';
+}
+
+// ========== 轻提示 ==========
+let toastTimer = null;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.innerHTML = `<span class="ico">${icon('check', 14)}</span><span>${esc(msg)}</span>`;
+  el.classList.remove('hide');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hide'), 2400);
+}
+
+// ========== 初始化 ==========
+document.getElementById('modeBefore').addEventListener('click', () => setMode('before'));
+document.getElementById('modeAfter').addEventListener('click', () => setMode('after'));
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && openModelId) closeUsage();
+});
+
+// 支持通过 URL 参数直达某个场景：?mode=before|after&model=m-deepseek-v3
+const qs = new URLSearchParams(location.search);
+const initMode = qs.get('mode') === 'before' ? 'before' : 'after';
+const qModel = qs.get('model');
+if (qModel && MODELS.some(m => m.id === qModel)) openModelId = qModel;
+setMode(initMode);
+renderRows();
+openUsage(openModelId || 'm-qwen-72b');
+</script>
+</body>
+</html>

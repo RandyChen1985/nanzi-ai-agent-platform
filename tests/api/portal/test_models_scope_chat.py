@@ -124,3 +124,30 @@ async def test_default_scope_stays_full_list(monkeypatch):
 
     sql = str(session.statements[0].compile(compile_kwargs={"literal_binds": True}))
     assert "model_id IN" not in sql
+
+
+async def test_scope_chat_reads_user_id_from_authenticated_dict(monkeypatch):
+    """真实认证字典只有 user_id（没有 id），白名单查询必须收到这个值。
+
+    传入 None 会让 `column == None` 退化成 IS NULL，反而命中所有角色级 / 用户直配白名单行。
+    """
+    from app.api.portal.endpoints import models as models_module
+    from app.services.permission_service import PermissionService
+
+    captured: list = []
+
+    async def _fake_allowed(self, user_id):
+        captured.append(user_id)
+        return {"gpt-4o"}
+
+    monkeypatch.setattr(PermissionService, "get_chat_allowed_model_ids", _fake_allowed)
+    session = _CapturingSession([_FakeModel("gpt-4o")])
+
+    await models_module.list_models(
+        type=None, include_inactive=False, scope="chat",
+        db=session, user={"user_id": "7", "role": "user"},
+    )
+
+    assert captured == ["7"]
+    sql = str(session.statements[0].compile(compile_kwargs={"literal_binds": True}))
+    assert "model_id IN ('gpt-4o')" in sql

@@ -1732,6 +1732,13 @@ class PermissionService:
         except (TypeError, ValueError):
             parsed_uid = user_id
 
+        if parsed_uid is None or (isinstance(parsed_uid, str) and not parsed_uid.strip()):
+            # 缺失身份绝不能落入 `== None` 比较：SQLAlchemy 会把它编译成 IS NULL，
+            # 反而命中所有角色级白名单（user_id IS NULL）与用户直配行（外连接右侧
+            # IS NULL），把全站白名单并集当成该用户的允许集合。显式失败，交由调用方
+            # 修正身份来源，而不是静默放宽或错配。
+            raise ValueError("get_chat_allowed_model_ids requires a valid user id")
+
         role_stmt = select(User.role).where(User.id == parsed_uid)
         user_role = (await self.db.execute(role_stmt)).scalar_one_or_none()
         if str(user_role or "").strip() == "admin":

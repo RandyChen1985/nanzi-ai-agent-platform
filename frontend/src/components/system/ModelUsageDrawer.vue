@@ -17,13 +17,16 @@ const emit = defineEmits<{
   close: []
 }>()
 
+// 与后端口径一致：草稿 / 已发布计入，已归档仅作历史（仅兜底过滤，后端已排除归档）。
 const visibleReferences = computed(() => props.references.filter((reference) =>
   reference.kind !== 'agent_version'
-  || reference.version_status === 'PUBLISHED'
-  || reference.version_status === 'DRAFT'
+  || String(reference.version_status || 'DRAFT').toUpperCase() !== 'ARCHIVED'
 ))
 const systemReferences = computed(() => visibleReferences.value.filter((reference) => reference.kind === 'system_config'))
 const agentReferences = computed(() => visibleReferences.value.filter((reference) => reference.kind === 'agent_version'))
+const roleReferences = computed(() => visibleReferences.value.filter((reference) => reference.kind === 'role_whitelist'))
+const userReferences = computed(() => visibleReferences.value.filter((reference) => reference.kind === 'user_whitelist'))
+const whitelistReferences = computed(() => [...roleReferences.value, ...userReferences.value])
 
 const statusLabels: Record<string, string> = {
   DRAFT: '草稿',
@@ -73,7 +76,7 @@ const statusClass = (status?: string) => {
           </button>
         </div>
 
-        <div class="mt-4 grid grid-cols-3 gap-2">
+        <div class="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
           <div class="rounded-lg bg-slate-50 px-3 py-2">
             <p class="text-xs text-slate-500">全部关系</p>
             <p class="mt-1 text-lg font-semibold text-slate-900">{{ visibleReferences.length }}</p>
@@ -85,6 +88,10 @@ const statusClass = (status?: string) => {
           <div class="rounded-lg bg-amber-50 px-3 py-2">
             <p class="text-xs text-amber-700">系统配置</p>
             <p class="mt-1 text-lg font-semibold text-amber-800">{{ systemReferences.length }}</p>
+          </div>
+          <div class="rounded-lg bg-cyan-50 px-3 py-2">
+            <p class="text-xs text-cyan-700">角色/用户白名单</p>
+            <p class="mt-1 text-lg font-semibold text-cyan-800">{{ whitelistReferences.length }}</p>
           </div>
         </div>
       </header>
@@ -103,7 +110,7 @@ const statusClass = (status?: string) => {
             </svg>
           </div>
           <p class="mt-3 text-sm font-medium text-slate-700">当前没有发现配置引用</p>
-          <p class="mt-1 text-xs text-slate-500">该模型暂未被系统默认配置或智能体版本使用。</p>
+          <p class="mt-1 text-xs text-slate-500">该模型暂未被系统默认配置、智能体版本或角色/用户白名单使用。</p>
         </div>
         <div v-else class="space-y-6">
           <section v-if="systemReferences.length">
@@ -157,11 +164,85 @@ const statusClass = (status?: string) => {
               </div>
             </div>
           </section>
+
+          <section v-if="whitelistReferences.length">
+            <div class="mb-2 flex items-center justify-between">
+              <div>
+                <h3 class="text-sm font-semibold text-slate-900">角色 / 用户白名单</h3>
+                <p class="mt-0.5 text-xs text-slate-400">限定聊天可手动切换的模型范围，未配置 = 不限制</p>
+              </div>
+              <span class="text-xs text-slate-400">{{ whitelistReferences.length }} 项</span>
+            </div>
+            <div class="mb-3 rounded-lg border border-cyan-100 bg-cyan-50 px-3 py-2 text-[11.5px] leading-5 text-cyan-800">
+              未配置白名单 = 不限制；一旦角色或用户在「可用模型」里勾选了白名单，成员/用户只能在白名单（角色与用户直配取并集）内手动切换聊天模型。智能体版本自带的默认模型与管理员不受此限制。
+            </div>
+
+            <div v-if="roleReferences.length" class="space-y-2">
+              <div class="flex items-center justify-between">
+                <h4 class="text-xs font-semibold text-slate-700">角色白名单</h4>
+                <span class="text-xs text-slate-400">{{ roleReferences.length }} 个角色</span>
+              </div>
+              <div
+                v-for="reference in roleReferences"
+                :key="`role-${reference.role_id || reference.key}`"
+                class="rounded-lg border border-slate-200 bg-white px-3 py-3"
+              >
+                <div class="flex items-start justify-between gap-3">
+                  <div class="flex min-w-0 items-center gap-2.5">
+                    <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-cyan-100 bg-cyan-50 text-xs font-semibold text-cyan-700">
+                      {{ (reference.role_name || reference.label || '角').slice(0, 1) }}
+                    </span>
+                    <div class="min-w-0">
+                      <p class="truncate text-sm font-medium text-slate-800" :title="reference.role_name || reference.label">
+                        {{ reference.role_name || reference.label }}
+                      </p>
+                      <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span v-if="reference.role_code" class="font-mono">{{ reference.role_code }}</span>
+                        <span v-if="typeof reference.member_count === 'number'">{{ reference.member_count }} 名成员</span>
+                        <span v-if="typeof reference.whitelist_model_count === 'number'">白名单共 {{ reference.whitelist_model_count }} 个模型</span>
+                      </div>
+                    </div>
+                  </div>
+                  <span class="shrink-0 rounded-full border border-cyan-100 bg-cyan-50 px-2 py-0.5 text-[11px] font-medium text-cyan-700">限定可切换</span>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="userReferences.length" class="mt-4 space-y-2">
+              <div class="flex items-center justify-between">
+                <h4 class="text-xs font-semibold text-slate-700">用户直配</h4>
+                <span class="text-xs text-slate-400">{{ userReferences.length }} 个用户</span>
+              </div>
+              <div
+                v-for="reference in userReferences"
+                :key="`user-${reference.user_id || reference.key}`"
+                class="rounded-lg border border-slate-200 bg-white px-3 py-3"
+              >
+                <div class="flex items-start justify-between gap-3">
+                  <div class="flex min-w-0 items-center gap-2.5">
+                    <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-violet-100 bg-violet-50 text-xs font-semibold text-violet-700">
+                      {{ (reference.display_name || reference.username || '用').slice(0, 1) }}
+                    </span>
+                    <div class="min-w-0">
+                      <p class="truncate text-sm font-medium text-slate-800" :title="reference.display_name || reference.label">
+                        {{ reference.display_name || reference.label }}
+                      </p>
+                      <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span v-if="reference.username" class="font-mono">@{{ reference.username }}</span>
+                        <span v-if="reference.dept_name">{{ reference.dept_name }}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <span class="shrink-0 rounded-full border border-violet-100 bg-violet-50 px-2 py-0.5 text-[11px] font-medium text-violet-700">用户直配</span>
+                </div>
+              </div>
+            </div>
+          </section>
         </div>
       </main>
 
       <footer class="shrink-0 border-t border-slate-200 bg-slate-50 px-5 py-3 text-xs leading-5 text-slate-500">
-        禁用或删除模型后，上述配置仍会保留引用，但运行时将无法调用该模型。请先切换相关配置。
+        禁用或删除模型后，上述配置与白名单仍会保留引用，但运行时将无法调用该模型；白名单内的该模型也会从聊天候选消失。请先切换相关配置。
       </footer>
     </aside>
   </div>

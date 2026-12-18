@@ -18,6 +18,8 @@ export interface AIModel {
   reasoning_effort: ReasoningEffort | null
   supported_reasoning_efforts: ReasoningEffort[]
   has_api_key?: boolean
+  /** 使用关系总数：仅模型管理列表请求 include_reference_counts=true 时返回。 */
+  reference_count?: number | null
   is_active: boolean
   created_at: string
   updated_at: string
@@ -103,6 +105,15 @@ export interface AIModelReference {
   version_number?: number
   version_status?: string
   agent_enabled?: boolean
+  role_id?: string
+  role_name?: string
+  role_code?: string
+  member_count?: number
+  whitelist_model_count?: number
+  user_id?: string
+  username?: string
+  display_name?: string
+  dept_name?: string
 }
 
 export interface AIModelTestRequest {
@@ -118,8 +129,14 @@ export interface AIModelTestRequest {
 }
 
 export const modelApi = {
-  list: (type?: string, includeInactive = false) => {
-    return axios.get<AIModel[]>('/api/portal/models', { params: { type, include_inactive: includeInactive } })
+  list: (type?: string, includeInactive = false, includeReferenceCounts = false) => {
+    return axios.get<AIModel[]>('/api/portal/models', {
+      params: {
+        type,
+        include_inactive: includeInactive,
+        ...(includeReferenceCounts ? { include_reference_counts: true } : {}),
+      },
+    })
   },
 
   /** 聊天输入框专用：后端按当前用户的模型白名单收窄（未配置白名单 = 全量）。 */

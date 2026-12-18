@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from typing import List, Dict
 from urllib.parse import urlparse, urlsplit, urlunsplit
 import httpx
-from sqlalchemy import Boolean, Column, MetaData, String, Table, Text, select
+from sqlalchemy import Boolean, Column, MetaData, String, Table, Text, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
 
@@ -137,6 +137,48 @@ _SYSTEM_CONFIGS_TABLE = Table(
     Column("is_secret", Boolean),
 )
 
+# 系统默认模型配置键：引用关系与列表计数共用同一份，避免口径漂移。
+_MODEL_CONFIG_KEYS = (
+    "llm_model_name",
+    "embed_model_name",
+    "multimodal_model_name",
+    "stt_model_name",
+)
+
+
+def _normalize_model_identifier(value) -> str:
+    """模型标识归一化：去空白 + 大小写折叠。
+
+    模型名 / model_id / 配置值在 MySQL 非 binary 排序规则下是大小写不敏感匹配，
+    PostgreSQL 下则是精确匹配；Python 侧统一用折叠后的键查找，避免同一个库内
+    列表计数与逐模型引用因大小写差异出现不一致。
+    """
+
+    return str(value or "").strip().casefold()
+
+
+def _is_visible_agent_version_status(status) -> bool:
+    """草稿与已发布计入引用；已归档仅作历史，不计入。"""
+
+    return str(status or "DRAFT").upper() != "ARCHIVED"
+
+
+async def _can_read_model_reference_counts(db: AsyncSession, user: Dict) -> bool:
+    """列表引用计数与关系详情同权限口径：管理员或具备系统配置保存权限者可读。"""
+
+    if str(user.get("role") or "") == "admin":
+        return True
+    raw_user_id = user.get("user_id") or user.get("id")
+    try:
+        user_id = int(raw_user_id)
+    except (TypeError, ValueError):
+        return False
+    from app.services.permission_service import PermissionService
+
+    return await PermissionService(db).check_permission(
+        user_id, "element", "element:system:config_save"
+    )
+
 
 async def _ensure_model_id_available(
     db: AsyncSession,
@@ -156,6 +198,7 @@ async def list_models(
     type: str = None,
     include_inactive: bool = False,
     scope: str = None,
+    include_reference_counts: bool = False,
     db: AsyncSession = Depends(get_db_session),
     user: Dict = Depends(get_current_user)
 ):
@@ -163,7 +206,17 @@ async def list_models(
 
     scope=chat：聊天输入框专用，按当前用户的模型白名单收窄（未配置白名单 = 不限制）。
     不传 scope 的管理端调用保持全量，因此版本配置候选 / 系统配置页 / 模型管理页不受影响。
+    include_reference_counts=true：额外计算每个模型的使用关系总数（列表计数胶囊）。
+    与关系详情（`/{model_id}/references`）同权限口径：仅管理员或具备
+    `element:system:config_save` 权限的用户生效，且 scope=chat 一律不返回计数；
+    默认关闭，避免未用到计数的调用多跑聚合查询。
     """
+    include_reference_counts = bool(
+        include_reference_counts
+        and scope != "chat"
+        and await _can_read_model_reference_counts(db, user)
+    )
+
     query = select(AIModel)
     if not include_inactive:
         query = query.where(AIModel.is_active == True)
@@ -173,12 +226,28 @@ async def list_models(
     if scope == "chat" and str(user.get("role") or "") != "admin":
         from app.services.permission_service import PermissionService
 
-        allowed_model_ids = await PermissionService(db).get_chat_allowed_model_ids(user.get("id"))
+        # 认证字典只有 user_id（没有 id）：取错字段会让白名单查询收到 None，
+        # SQLAlchemy 把 `== None` 编译成 IS NULL，命中所有角色级与用户直配白名单行。
+        allowed_model_ids = await PermissionService(db).get_chat_allowed_model_ids(
+            user.get("user_id") or user.get("id")
+        )
         if allowed_model_ids is not None:
             query = query.where(AIModel.model_id.in_(sorted(allowed_model_ids)))
 
     result = await db.execute(query)
-    return [AIModelResponse.from_orm_custom(m) for m in result.scalars().all()]
+    models = result.scalars().all()
+    reference_counts = (
+        await _collect_model_reference_counts(db, models)
+        if include_reference_counts
+        else {}
+    )
+    return [
+        AIModelResponse.from_orm_custom(
+            model,
+            reference_count=reference_counts.get(str(model.id)),
+        )
+        for model in models
+    ]
 
 
 @router.post("/discover", response_model=AIModelDiscoverResponse)
@@ -509,7 +578,7 @@ def _build_agent_model_reference(version: AIAgentVersion, agent: AIAgent, slots:
         "agent_name": str(agent.name),
         "version_id": str(version.id),
         "version_number": version.version_number,
-        "version_status": str(version.status or "DRAFT"),
+        "version_status": str(version.status or "DRAFT").upper(),
         "agent_enabled": bool(agent.is_enabled),
     }
 
@@ -517,7 +586,293 @@ def _build_agent_model_reference(version: AIAgentVersion, agent: AIAgent, slots:
 def _should_include_agent_model_reference(version: AIAgentVersion) -> bool:
     """Keep draft and published references; archived versions are historical only."""
 
-    return str(version.status or "DRAFT").upper() != "ARCHIVED"
+    return _is_visible_agent_version_status(version.status)
+
+
+def _build_role_whitelist_reference(
+    role,
+    *,
+    member_count: int,
+    whitelist_model_count: int,
+) -> dict:
+    """Build a stable model-usage record for a role chat-model whitelist."""
+
+    return {
+        "kind": "role_whitelist",
+        "key": f"role:{role.id}",
+        "label": f"角色「{role.name}」",
+        "detail": f"白名单共 {whitelist_model_count} 个模型 · {member_count} 名成员",
+        "role_id": str(role.id),
+        "role_name": str(role.name or ""),
+        "role_code": str(role.code or ""),
+        "member_count": int(member_count),
+        "whitelist_model_count": int(whitelist_model_count),
+    }
+
+
+def _build_user_whitelist_reference(user, dept_name: str = "") -> dict:
+    """Build a stable model-usage record for a user-direct chat-model whitelist."""
+
+    display_name = str(user.real_name or "").strip() or str(user.user_name or "").strip()
+    detail_parts = [f"@{user.user_name}"]
+    if dept_name:
+        detail_parts.append(dept_name)
+    return {
+        "kind": "user_whitelist",
+        "key": f"user:{user.id}",
+        "label": f"用户「{display_name}」",
+        "detail": " · ".join(detail_parts),
+        "user_id": str(user.id),
+        "username": str(user.user_name or ""),
+        "display_name": display_name,
+        "dept_name": str(dept_name or ""),
+    }
+
+
+async def _collect_model_whitelist_references(db: AsyncSession, model: AIModel) -> list[dict]:
+    """Return role/user chat-model whitelist rows that include this model.
+
+    模型默认全局可用；一旦角色或用户在「可用模型」里勾选白名单，就限定了
+    成员/本人聊天时可手动切换的模型范围。这类引用只按 ``model_id`` 匹配
+    （与 ``scope=chat`` 过滤、聊天模型覆盖校验同一口径），并且只认全局作用域
+    （智能体级行不生效，与 ``PermissionService.get_chat_allowed_model_ids`` 一致）。
+    """
+
+    model_identifier = str(model.model_id or "").strip()
+    if not model_identifier:
+        return []
+
+    from app.models.department import Department, UserDepartment
+    from app.models.permission import ResourcePermission, Role, UserRoleRelation
+    from app.models.user import User
+    from app.services.permission_service import PermissionService
+
+    # 与权限读取共用同一份作用域判定：未迁移（无 agent_id 列）时不过滤，
+    # 已迁移时只取 agent_id IS NULL 的全局行，避免把智能体级限制误算进全局白名单。
+    global_scope = await PermissionService(db)._agent_scope_filters(None)
+    permission_rows = (
+        await db.execute(
+            select(ResourcePermission).where(
+                ResourcePermission.enabled == True,  # noqa: E712
+                ResourcePermission.resource_type == "model",
+                ResourcePermission.resource_id == model_identifier,
+                *global_scope,
+            )
+        )
+    ).scalars().all()
+    role_ids = sorted({row.role_id for row in permission_rows if row.role_id is not None})
+    user_ids = sorted({row.user_id for row in permission_rows if row.user_id is not None})
+    references: list[dict] = []
+
+    if role_ids:
+        roles = (
+            await db.execute(select(Role).where(Role.id.in_(role_ids)).order_by(Role.id))
+        ).scalars().all()
+        member_rows = (
+            await db.execute(
+                select(
+                    UserRoleRelation.role_id,
+                    func.count(func.distinct(UserRoleRelation.user_id)),
+                )
+                .where(UserRoleRelation.role_id.in_(role_ids))
+                .group_by(UserRoleRelation.role_id)
+            )
+        ).all()
+        member_counts = {row[0]: int(row[1] or 0) for row in member_rows}
+        # 顺带统计该角色白名单一共勾了几个模型，帮助管理员判断「限定」的宽严。
+        whitelist_rows = (
+            await db.execute(
+                select(ResourcePermission.role_id, ResourcePermission.resource_id).where(
+                    ResourcePermission.enabled == True,  # noqa: E712
+                    ResourcePermission.resource_type == "model",
+                    ResourcePermission.role_id.in_(role_ids),
+                    *global_scope,
+                )
+            )
+        ).all()
+        role_models: dict[int, set[str]] = {}
+        for role_id, resource_id in whitelist_rows:
+            role_models.setdefault(role_id, set()).add(str(resource_id))
+        for role in roles:
+            references.append(_build_role_whitelist_reference(
+                role,
+                member_count=member_counts.get(role.id, 0),
+                whitelist_model_count=len(role_models.get(role.id, set())),
+            ))
+
+    if user_ids:
+        users = (
+            await db.execute(select(User).where(User.id.in_(user_ids)).order_by(User.id))
+        ).scalars().all()
+        # 主部门排第一，只取每个用户的第一条作为展示标签（与其他「人看的位置」一致）。
+        # 部门表是后续迁移加入的：读不到时降级为不显示部门，不能让关系接口整体失败。
+        dept_rows = []
+        try:
+            dept_rows = (
+                await db.execute(
+                    select(UserDepartment.user_id, Department.name)
+                    .select_from(UserDepartment)
+                    .join(Department, Department.id == UserDepartment.dept_id)
+                    .where(UserDepartment.user_id.in_(user_ids))
+                    .order_by(UserDepartment.is_primary.desc(), Department.path.asc())
+                )
+            ).all()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[model.references] read user primary departments failed, degrade to empty: %s",
+                exc,
+            )
+            try:
+                await db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+        primary_dept_names: dict = {}
+        for user_id, dept_name in dept_rows:
+            primary_dept_names.setdefault(user_id, str(dept_name))
+        for user in users:
+            references.append(
+                _build_user_whitelist_reference(user, primary_dept_names.get(user.id, ""))
+            )
+
+    return references
+
+
+async def _collect_model_reference_counts(
+    db: AsyncSession, models: list[AIModel]
+) -> dict[str, int]:
+    """Batch-compute the total usage-reference count for each model.
+
+    与 ``_collect_model_references`` 同口径：系统默认配置（4 个模型键）+
+    未归档的智能体版本（主模型 / 合成模型）+ 角色白名单 + 用户直配。
+    供模型列表的「关系」计数胶囊使用，避免按模型逐个发起引用查询。
+    """
+
+    counts: dict[str, int] = {str(model.id): 0 for model in models}
+    if not models:
+        return counts
+
+    # 系统配置 / 智能体版本同时匹配 model_id 与展示名（与逐模型口径一致）；
+    # 白名单只按 model_id 匹配（与 scope=chat 过滤、聊天模型覆盖校验一致）。
+    # Python 侧查表统一用归一化键（大小写折叠），SQL 侧仍用原始值，保证 MySQL
+    # 非 binary 排序规则与 PostgreSQL 精确匹配下「计数与抽屉」同一口径。
+    raw_identifiers: set[str] = set()
+    identifier_to_model_ids: dict[str, set[str]] = {}
+    raw_model_ids: set[str] = set()
+    model_id_to_model_ids: dict[str, set[str]] = {}
+    for model in models:
+        model_key = str(model.id)
+        model_identifier = str(model.model_id or "").strip()
+        model_name = str(model.name or "").strip()
+        for identifier in {model_identifier, model_name}:
+            if identifier:
+                raw_identifiers.add(identifier)
+                identifier_to_model_ids.setdefault(
+                    _normalize_model_identifier(identifier), set()
+                ).add(model_key)
+        if model_identifier:
+            raw_model_ids.add(model_identifier)
+            model_id_to_model_ids.setdefault(
+                _normalize_model_identifier(model_identifier), set()
+            ).add(model_key)
+    if not raw_identifiers:
+        return counts
+
+    config_rows = (
+        await db.execute(
+            select(_SYSTEM_CONFIGS_TABLE.c.key, _SYSTEM_CONFIGS_TABLE.c.value).where(
+                _SYSTEM_CONFIGS_TABLE.c.key.in_(list(_MODEL_CONFIG_KEYS)),
+                _SYSTEM_CONFIGS_TABLE.c.value.in_(raw_identifiers),
+            )
+        )
+    ).all()
+    for _key, value in config_rows:
+        for model_key in identifier_to_model_ids.get(
+            _normalize_model_identifier(value), ()
+        ):
+            counts[model_key] += 1
+
+    version_rows = (
+        await db.execute(
+            select(
+                AIAgentVersion.status,
+                AIAgentVersion.model_name,
+                AIAgentVersion.synthesis_model_name,
+            )
+            .join(AIAgent, AIAgent.id == AIAgentVersion.agent_id)
+            .where(
+                (AIAgentVersion.model_name.in_(raw_identifiers))
+                | (AIAgentVersion.synthesis_model_name.in_(raw_identifiers))
+            )
+        )
+    ).all()
+    for status, model_name, synthesis_model_name in version_rows:
+        if not _is_visible_agent_version_status(status):
+            continue
+        matched: set[str] = set()
+        for slot_name in (model_name, synthesis_model_name):
+            matched.update(
+                identifier_to_model_ids.get(_normalize_model_identifier(slot_name), ())
+            )
+        # 同一版本主模型与合成模型指向同一模型时也只算 1 条（与逐模型 slots 合并一致）。
+        for model_key in matched:
+            counts[model_key] += 1
+
+    if raw_model_ids:
+        from app.models.permission import ResourcePermission, Role
+        from app.models.user import User
+        from app.services.permission_service import PermissionService
+
+        global_scope = await PermissionService(db)._agent_scope_filters(None)
+        whitelist_rows = (
+            await db.execute(
+                select(
+                    ResourcePermission.resource_id,
+                    ResourcePermission.role_id,
+                    ResourcePermission.user_id,
+                ).where(
+                    ResourcePermission.enabled == True,  # noqa: E712
+                    ResourcePermission.resource_type == "model",
+                    ResourcePermission.resource_id.in_(raw_model_ids),
+                    *global_scope,
+                )
+            )
+        ).all()
+        if whitelist_rows:
+            role_ids = {int(row[1]) for row in whitelist_rows if row[1] is not None}
+            user_ids = {int(row[2]) for row in whitelist_rows if row[2] is not None}
+            # 与逐模型口径一致：指向已删除角色/用户的悬挂行不计入（逐模型口径联表查不到）。
+            existing_roles = (
+                set(
+                    (
+                        await db.execute(select(Role.id).where(Role.id.in_(sorted(role_ids))))
+                    ).scalars().all()
+                )
+                if role_ids
+                else set()
+            )
+            existing_users = (
+                set(
+                    (
+                        await db.execute(select(User.id).where(User.id.in_(sorted(user_ids))))
+                    ).scalars().all()
+                )
+                if user_ids
+                else set()
+            )
+            subjects_by_resource: dict[str, set[tuple[str, int]]] = {}
+            for resource_id, role_id, user_id in whitelist_rows:
+                bucket = subjects_by_resource.setdefault(str(resource_id), set())
+                if role_id is not None and int(role_id) in existing_roles:
+                    bucket.add(("role", int(role_id)))
+                if user_id is not None and int(user_id) in existing_users:
+                    bucket.add(("user", int(user_id)))
+            for resource_id, subjects in subjects_by_resource.items():
+                for model_key in model_id_to_model_ids.get(
+                    _normalize_model_identifier(resource_id), ()
+                ):
+                    counts[model_key] += len(subjects)
+
+    return counts
 
 
 async def _collect_model_references(db: AsyncSession, model: AIModel) -> list[dict]:
@@ -526,16 +881,16 @@ async def _collect_model_references(db: AsyncSession, model: AIModel) -> list[di
     identifiers = {str(model.model_id).strip()}
     if model.name:
         identifiers.add(str(model.name).strip())
+    normalized_identifiers = {
+        _normalize_model_identifier(identifier)
+        for identifier in identifiers
+        if identifier
+    }
     references: list[dict[str, str]] = []
 
     config_result = await db.execute(
         select(_SYSTEM_CONFIGS_TABLE.c.key, _SYSTEM_CONFIGS_TABLE.c.value).where(
-            _SYSTEM_CONFIGS_TABLE.c.key.in_([
-                "llm_model_name",
-                "embed_model_name",
-                "multimodal_model_name",
-                "stt_model_name",
-            ]),
+            _SYSTEM_CONFIGS_TABLE.c.key.in_(list(_MODEL_CONFIG_KEYS)),
             _SYSTEM_CONFIGS_TABLE.c.value.in_(identifiers),
         )
     )
@@ -566,11 +921,16 @@ async def _collect_model_references(db: AsyncSession, model: AIModel) -> list[di
         if not _should_include_agent_model_reference(version):
             continue
         slots = []
-        if version.model_name in identifiers:
+        if _normalize_model_identifier(version.model_name) in normalized_identifiers:
             slots.append("主模型")
-        if version.synthesis_model_name in identifiers:
+        if _normalize_model_identifier(version.synthesis_model_name) in normalized_identifiers:
             slots.append("合成模型")
+        if not slots:
+            # SQL 的 IN 在 MySQL 大小写不敏感排序规则下可能命中，但两个槽位都
+            # 对不上（例如只有 collation 差异）；不产出空槽位引用，与列表计数同口径。
+            continue
         references.append(_build_agent_model_reference(version, agent, slots))
+    references.extend(await _collect_model_whitelist_references(db, model))
     return references
 
 
