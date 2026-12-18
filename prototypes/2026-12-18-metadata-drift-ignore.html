@@ -1,0 +1,1201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Schema 巡检 · 差异忽略规则与批量忽略原型</title>
+  <meta name="prototype-kind" content="交互原型" />
+  <style>
+    :root {
+      --page-bg: #eef2f7;
+      --card-bg: #ffffff;
+      --text-1: #0f172a;
+      --text-2: #475569;
+      --text-3: #94a3b8;
+      --line: #e2e8f0;
+      --line-soft: #eef2f6;
+      --primary: #1677ff;
+      --primary-dark: #0958d9;
+      --primary-soft: #eff6ff;
+      --primary-border: #bfdbfe;
+      --emerald: #059669;
+      --emerald-dark: #047857;
+      --emerald-soft: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #e11d48;
+      --rose-dark: #be123c;
+      --rose-soft: #fff1f2;
+      --rose-border: #fecdd3;
+      --sky: #0284c7;
+      --sky-soft: #f0f9ff;
+      --sky-border: #bae6fd;
+      --indigo: #4338ca;
+      --indigo-soft: #eef2ff;
+      --indigo-border: #c7d2fe;
+      --cyan: #0e7490;
+      --cyan-soft: #ecfeff;
+      --cyan-border: #a5f3fc;
+      --shadow-card: 0 14px 48px rgba(15, 23, 42, 0.11);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+
+    html, body { margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--page-bg);
+      color: var(--text-1);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .page { max-width: 1180px; margin: 0 auto; padding: 26px 20px 64px; }
+
+    .page-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 6px; }
+    .page-head h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+    .page-sub { margin: 6px 0 0; font-size: 13px; color: var(--text-2); }
+    .proto-tag {
+      display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px;
+      background: #e0e7ff; color: #3730a3; font-size: 12px; font-weight: 600; white-space: nowrap;
+    }
+
+    /* ── 抽屉卡片 ── */
+    .drawer-card {
+      background: var(--card-bg); border-radius: 16px; box-shadow: var(--shadow-card);
+      overflow: hidden; margin-top: 16px;
+    }
+    .drawer-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+      padding: 18px 22px; border-bottom: 1px solid var(--line-soft);
+    }
+    .drawer-head h2 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
+    .icon-close {
+      background: transparent; border: none; color: var(--text-3); font-size: 18px; cursor: pointer;
+      width: 30px; height: 30px; border-radius: 8px; line-height: 1;
+    }
+    .icon-close:hover { background: #f1f5f9; color: var(--text-2); }
+    .drawer-body { padding: 14px 22px 22px; display: flex; flex-direction: column; gap: 12px; }
+
+    /* ── 巡检实时流 ── */
+    .console { background: #0b1220; border-radius: 12px; overflow: hidden; color: #e2e8f0; }
+    .console-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding: 9px 14px; background: #111a2c; border-bottom: 1px solid #1e293b; font-size: 12px;
+    }
+    .console-head-left { display: flex; align-items: center; gap: 8px; color: #cbd5e1; }
+    .console-dot { width: 8px; height: 8px; border-radius: 999px; background: #34d399; display: inline-block; }
+    .console-dot.running { background: #fbbf24; animation: pulse 1s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .console-time { color: #94a3b8; font-family: var(--mono); font-size: 11px; }
+    .console-chip {
+      display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 6px;
+      font-family: var(--mono); font-size: 11px; font-weight: 600;
+    }
+    .console-chip.done { background: #0f2f2a; color: #6ee7b7; border: 1px solid #14532d; }
+    .console-chip.running { background: #2a1f0b; color: #fcd34d; border: 1px solid #78350f; }
+    .console-head-right { display: flex; align-items: center; gap: 10px; }
+    .console-pct { color: #94a3b8; font-family: var(--mono); font-size: 11px; }
+    .console-run-btn {
+      display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 7px;
+      border: 1px solid #334155; background: #172033; color: #e2e8f0; font-size: 11.5px; font-weight: 600;
+      cursor: pointer; transition: 0.15s;
+    }
+    .console-run-btn:hover:not(:disabled) { background: #1e2a42; border-color: #475569; }
+    .console-run-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .console-body {
+      padding: 12px 14px; font-family: var(--mono); font-size: 11.5px; line-height: 1.8;
+      max-height: 296px; overflow-y: auto;
+    }
+    .console-line { display: flex; gap: 8px; }
+    .console-line .prompt { color: #475569; user-select: none; flex-shrink: 0; }
+    .console-line.tone-slate { color: #cbd5e1; }
+    .console-line.tone-amber { color: #fcd34d; }
+    .console-line.tone-rose { color: #fda4af; }
+    .console-line.tone-emerald { color: #34d399; }
+    .console-line.tone-ignored { color: #a5b4fc; }
+
+    /* ── Tabs ── */
+    .tabs-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+      border-bottom: 1px solid var(--line); padding-bottom: 10px;
+    }
+    .tabs-left { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+    .tab-btn {
+      display: inline-flex; align-items: center; gap: 5px; padding: 7px 12px; border-radius: 10px;
+      border: 1px solid transparent; background: transparent; color: var(--text-2);
+      font-size: 13px; font-weight: 500; cursor: pointer; transition: 0.15s;
+      font-family: inherit;
+    }
+    .tab-btn:hover { background: #f1f5f9; }
+    .tab-count { font-size: 12px; opacity: 0.85; }
+    .tab-btn[data-tab="pending"].active { background: #fef3c7; color: #92400e; font-weight: 700; }
+    .tab-btn[data-tab="ignored"].active { background: #e2e8f0; color: #1e293b; font-weight: 700; }
+    .tab-btn[data-tab="history"].active { background: var(--primary-soft); color: var(--primary-dark); font-weight: 700; }
+    .tabs-right { font-size: 11.5px; color: var(--text-3); }
+
+    /* ── 筛选行 ── */
+    .filters-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding: 8px 10px; background: #f8fafc; border: 1px solid var(--line); border-radius: 12px;
+    }
+    .type-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .type-pill {
+      display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; border-radius: 8px;
+      border: 1px solid var(--line); background: #fff; color: var(--text-2);
+      font-size: 12px; font-weight: 500; cursor: pointer; transition: 0.15s; font-family: inherit;
+    }
+    .type-pill .count {
+      display: inline-flex; align-items: center; justify-content: center; min-width: 18px;
+      padding: 1px 5px; border-radius: 999px; font-family: var(--mono); font-size: 10.5px;
+      line-height: 1.35; background: rgba(15, 23, 42, 0.07);
+    }
+    .type-pill.tone-sky { background: var(--sky-soft); color: #075985; border-color: var(--sky-border); }
+    .type-pill.tone-amber { background: var(--amber-soft); color: #92400e; border-color: var(--amber-border); }
+    .type-pill.tone-rose { background: var(--rose-soft); color: var(--rose-dark); border-color: var(--rose-border); }
+    .type-pill.tone-indigo { background: var(--indigo-soft); color: var(--indigo); border-color: var(--indigo-border); }
+    .type-pill.tone-cyan { background: var(--cyan-soft); color: var(--cyan); border-color: var(--cyan-border); }
+    .type-pill.active { background: #0f172a; border-color: #0f172a; color: #fff; font-weight: 700; }
+    .type-pill.tone-sky.active { background: var(--sky); border-color: var(--sky); color: #fff; }
+    .type-pill.tone-amber.active { background: var(--amber); border-color: var(--amber); color: #fff; }
+    .type-pill.tone-rose.active { background: var(--rose); border-color: var(--rose); color: #fff; }
+    .type-pill.tone-indigo.active { background: #4f46e5; border-color: #4f46e5; color: #fff; }
+    .type-pill.tone-cyan.active { background: #0891b2; border-color: #0891b2; color: #fff; }
+    .type-pill.active .count { background: rgba(255, 255, 255, 0.24); color: #fff; }
+
+    .search-box { position: relative; display: flex; align-items: center; }
+    .search-box .search-icon {
+      position: absolute; left: 9px; font-size: 11px; color: var(--text-3); pointer-events: none;
+    }
+    .search-box input {
+      width: 220px; padding: 6px 28px 6px 27px; border-radius: 9px;
+      border: 1px solid #cbd5e1; background: #fff; color: var(--text-1);
+      font-size: 12px; font-family: inherit; outline: none; transition: 0.15s;
+    }
+    .search-box input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(22, 119, 255, 0.12); }
+    .search-clear {
+      position: absolute; right: 7px; border: none; background: transparent; color: var(--text-3);
+      font-size: 12px; cursor: pointer; padding: 2px 4px; display: none;
+    }
+    .search-clear.show { display: inline; }
+
+    /* ── 规则说明条 ── */
+    .rule-banner {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;
+      padding: 10px 12px; border-radius: 10px; background: #f8fafc;
+      border: 1px dashed #cbd5e1; font-size: 12px; color: var(--text-2); line-height: 1.65;
+    }
+    .rule-banner.is-pending { background: #f5f9ff; border-color: #c7ddf8; }
+    .rule-banner.is-ignored { background: #f8fafc; border-color: #cbd5e1; }
+    .rule-banner .banner-left { display: flex; gap: 8px; align-items: flex-start; flex: 1; min-width: 260px; }
+    .rule-banner .banner-icon { flex-shrink: 0; font-size: 13px; line-height: 1.5; }
+    .rule-banner b { color: var(--text-1); }
+    .link-btn {
+      border: none; background: transparent; padding: 0; cursor: pointer;
+      color: var(--primary-dark); font-size: 12px; font-weight: 600; white-space: nowrap; font-family: inherit;
+    }
+    .link-btn:hover { text-decoration: underline; }
+
+    /* ── 批量操作栏 ── */
+    .batch-bar {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding: 10px 12px; background: #f8fafc; border: 1px solid var(--line); border-radius: 12px;
+    }
+    .batch-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .batch-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .select-all-label {
+      display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600;
+      color: var(--text-2); cursor: pointer; user-select: none;
+    }
+    .select-all-label.disabled { color: var(--text-3); cursor: default; }
+    .selected-count { font-size: 11.5px; color: var(--text-3); }
+    .batch-hint { font-size: 11.5px; color: var(--text-3); }
+
+    input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px; cursor: pointer; margin: 0; }
+    input[type="checkbox"]:disabled { cursor: not-allowed; opacity: 0.5; }
+
+    /* ── 按钮 ── */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+      padding: 5px 11px; border-radius: 8px; font-size: 12px; font-weight: 600;
+      border: 1px solid transparent; cursor: pointer; transition: 0.15s; white-space: nowrap;
+      font-family: inherit; line-height: 1.55;
+    }
+    .btn.primary { background: var(--primary); color: #fff; }
+    .btn.primary:hover:not(:disabled) { background: var(--primary-dark); }
+    .btn.emerald { background: var(--emerald); color: #fff; }
+    .btn.emerald:hover:not(:disabled) { background: var(--emerald-dark); }
+    .btn.rose { background: var(--rose); color: #fff; }
+    .btn.rose:hover:not(:disabled) { background: var(--rose-dark); }
+    .btn.amber { background: #f59e0b; color: #fff; }
+    .btn.amber:hover:not(:disabled) { background: #d97706; }
+    .btn.soft { background: #f1f5f9; color: #334155; border-color: var(--line); }
+    .btn.soft:hover:not(:disabled) { background: #e2e8f0; }
+    .btn.ghost { background: #fff; color: #475569; border-color: #cbd5e1; }
+    .btn.ghost:hover:not(:disabled) { background: #f8fafc; border-color: #94a3b8; }
+    .btn:disabled { opacity: 0.42; cursor: not-allowed; }
+
+    /* ── 告警卡片 ── */
+    .alert-list { display: flex; flex-direction: column; gap: 10px; }
+    .alert-card {
+      display: flex; gap: 11px; align-items: flex-start; padding: 14px;
+      border-radius: 12px; border: 1px solid var(--line); background: #fff; transition: 0.15s;
+    }
+    .alert-card.tone-sky { background: #f6fbff; border-color: #cfe9fb; }
+    .alert-card.tone-amber { background: #fffbf2; border-color: #fde8b8; }
+    .alert-card.tone-rose { background: #fff5f6; border-color: #fbd0d6; }
+    .alert-card.tone-indigo { background: #f7f8ff; border-color: #d6dcfb; }
+    .alert-card.tone-cyan { background: #f4fdff; border-color: #c3f0f8; }
+    .alert-card.is-ignored, .alert-card.is-resolved { background: #f8fafc; border-color: #e2e8f0; }
+    .alert-card.is-selectable { cursor: default; }
+    .alert-card.is-selected { box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.28); }
+
+    .card-check { width: 16px; padding-top: 3px; flex-shrink: 0; display: flex; justify-content: center; }
+    .card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+    .card-line1 { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .card-title {
+      font-family: var(--mono); font-size: 14px; font-weight: 700; color: var(--text-1);
+      letter-spacing: -0.01em; margin-right: 2px;
+    }
+    .card-title .tbl { color: var(--text-1); }
+    .card-title .dot { color: var(--text-3); font-weight: 500; }
+    .alert-card.tone-sky .col { color: var(--sky); border-bottom: 1px dashed #7dd3fc; }
+    .alert-card.tone-amber .col { color: #b45309; border-bottom: 1px dashed #fbbf24; }
+    .alert-card.tone-rose .tbl, .alert-card.tone-rose .col { color: var(--rose-dark); }
+    .alert-card.tone-indigo .col { color: var(--indigo); border-bottom: 1px dashed #a5b4fc; }
+    .alert-card.tone-cyan .col { color: var(--cyan); border-bottom: 1px dashed #67e8f9; }
+    .alert-card.is-ignored .card-title .col, .alert-card.is-resolved .col { color: #64748b; }
+    .whole-table { color: var(--rose-dark); font-size: 12px; font-weight: 600; font-family: inherit; }
+
+    .badge {
+      display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 6px;
+      font-size: 10.5px; font-weight: 600; border: 1px solid transparent; white-space: nowrap; line-height: 1.55;
+    }
+    .badge.tone-sky { background: #e0f2fe; color: #075985; border-color: #bae6fd; }
+    .badge.tone-amber { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+    .badge.tone-rose { background: #ffe4e6; color: #9f1239; border-color: #fecdd3; }
+    .badge.tone-indigo { background: #e0e7ff; color: #3730a3; border-color: #c7d2fe; }
+    .badge.tone-cyan { background: #cffafe; color: #155e75; border-color: #a5f3fc; }
+    .badge.badge-source { background: #f1f5f9; color: #64748b; border-color: #e2e8f0; font-weight: 500; }
+    .badge.badge-pending { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+    .badge.badge-resolved { background: #d1fae5; color: #065f46; border-color: #a7f3d0; }
+    .badge.badge-ignored { background: #e2e8f0; color: #334155; border-color: #cbd5e1; }
+
+    .meta-line { font-size: 11.5px; color: var(--text-3); }
+    .meta-line .ignored-meta { color: #64748b; }
+    .ignored-tip {
+      display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: #64748b;
+      background: #eef2f7; border: 1px dashed #cbd5e1; border-radius: 7px; padding: 4px 8px;
+      align-self: flex-start;
+    }
+
+    .detail-link {
+      align-self: flex-start; border: none; background: transparent; padding: 0; cursor: pointer;
+      font-size: 11.5px; color: #64748b; text-decoration: underline; font-family: inherit;
+    }
+    .detail-link:hover { color: var(--text-1); }
+    .detail-sample {
+      margin: 4px 0 0; padding: 8px 10px; background: #0f172a; color: #e2e8f0;
+      border-radius: 8px; font-family: var(--mono); font-size: 11px; line-height: 1.65;
+      white-space: pre-wrap; word-break: break-all;
+    }
+
+    .card-actions {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
+      gap: 6px; flex-shrink: 0; max-width: 300px; padding-top: 1px;
+    }
+    .must-handle {
+      display: flex; flex-direction: column; align-items: flex-end; gap: 1px;
+      font-size: 10.5px; color: var(--text-3); line-height: 1.5; white-space: nowrap;
+    }
+    .must-handle b { color: #64748b; font-weight: 600; }
+
+    /* ── 空态 ── */
+    .empty-state { padding: 42px 16px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    .empty-icon { font-size: 28px; }
+    .empty-title { font-size: 14px; font-weight: 600; color: var(--text-1); }
+    .empty-sub { font-size: 12px; color: var(--text-3); max-width: 420px; }
+    .empty-state .btn { margin-top: 6px; }
+
+    /* ── 评审说明 ── */
+    .notes { margin-top: 24px; }
+    .notes h3 { margin: 0 0 4px; font-size: 14px; font-weight: 700; }
+    .notes-sub { margin: 0; font-size: 12px; color: var(--text-3); }
+    .notes-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 10px; }
+    .note-card {
+      background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px;
+      font-size: 12.5px; color: var(--text-2); line-height: 1.75;
+    }
+    .note-card h4 { margin: 0 0 4px; font-size: 13px; color: var(--text-1); }
+    .note-card ul { margin: 4px 0 0; padding-left: 16px; }
+    .note-card li { margin: 2px 0; }
+    .notes-foot {
+      margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: #f8fafc;
+      border: 1px dashed #cbd5e1; font-size: 12px; color: var(--text-2); line-height: 1.75;
+    }
+    .notes-foot b { color: var(--text-1); }
+
+    /* ── 确认弹窗 ── */
+    .modal-mask {
+      position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center;
+      padding: 20px; background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(2px);
+    }
+    .modal-card {
+      width: 100%; max-width: 440px; background: #fff; border-radius: 14px;
+      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28); overflow: hidden;
+    }
+    .modal-head {
+      display: flex; justify-content: space-between; align-items: center; padding: 16px 18px 10px;
+    }
+    .modal-head h3 { margin: 0; font-size: 15px; font-weight: 700; }
+    .modal-head .icon-close { width: 26px; height: 26px; font-size: 14px; }
+    .modal-body { padding: 0 18px 14px; font-size: 13px; color: var(--text-2); line-height: 1.7; }
+    .modal-body b { color: var(--text-1); }
+    .confirm-note {
+      margin-top: 9px; padding: 9px 11px; background: #f8fafc; border: 1px solid var(--line);
+      border-radius: 9px; font-size: 12px; color: var(--text-2); line-height: 1.7;
+    }
+    .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px 16px; }
+    .modal-foot .btn { padding: 7px 14px; font-size: 13px; }
+
+    /* ── Toast ── */
+    .toast {
+      position: fixed; left: 50%; bottom: 32px; transform: translateX(-50%) translateY(14px);
+      background: #0f172a; color: #f1f5f9; padding: 9px 16px; border-radius: 10px;
+      font-size: 12.5px; font-weight: 500; box-shadow: 0 12px 28px rgba(15, 23, 42, 0.3);
+      opacity: 0; pointer-events: none; transition: 0.22s; z-index: 200; max-width: calc(100vw - 40px);
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    @media (max-width: 900px) {
+      .notes-grid { grid-template-columns: 1fr; }
+      .alert-card { flex-wrap: wrap; }
+      .card-actions { max-width: none; width: 100%; justify-content: flex-start; padding-left: 27px; }
+      .must-handle { align-items: flex-start; }
+      .search-box input { width: 170px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="page-head">
+      <div>
+        <h1>Schema 巡检 · 差异忽略规则与批量忽略</h1>
+        <p class="page-sub">忽略 = 以后不再提示（删除类差异不可忽略）· 新增「已忽略」筛选与取消忽略 · 支持批量忽略</p>
+      </div>
+      <span class="proto-tag">交互原型 · 2026-12-18</span>
+    </div>
+
+    <div class="drawer-card">
+      <div class="drawer-head">
+        <h2>Schema 巡检与差异治理 - 电商数据集</h2>
+        <button type="button" class="icon-close" title="关闭" onclick="toast('原型演示：关闭抽屉')">✕</button>
+      </div>
+
+      <div class="drawer-body">
+        <!-- 巡检实时流 -->
+        <div class="console">
+          <div class="console-head">
+            <div class="console-head-left">
+              <span class="console-dot" id="consoleDot"></span>
+              <span>巡检实时流</span>
+              <span class="console-time" id="consoleTime">(0s)</span>
+              <span class="console-chip done" id="consoleChip">completed</span>
+            </div>
+            <div class="console-head-right">
+              <button type="button" class="console-run-btn" id="simulateBtn" onclick="simulateInspect()">↻ 模拟再次巡检</button>
+              <span class="console-pct">100%</span>
+            </div>
+          </div>
+          <div class="console-body" id="consoleBody"></div>
+        </div>
+
+        <!-- Tabs -->
+        <div class="tabs-row">
+          <div class="tabs-left">
+            <button type="button" class="tab-btn" data-tab="pending" onclick="switchTab('pending')">待处理项 <span class="tab-count">(6)</span></button>
+            <button type="button" class="tab-btn" data-tab="ignored" onclick="switchTab('ignored')">已忽略 <span class="tab-count">(3)</span></button>
+            <button type="button" class="tab-btn" data-tab="history" onclick="switchTab('history')">全部历史 <span class="tab-count">(10)</span></button>
+          </div>
+          <div class="tabs-right">系统检测建议 · 需管理员确认操作</div>
+        </div>
+
+        <!-- 类型筛选 + 搜索 -->
+        <div class="filters-row">
+          <div class="type-pills" id="typePills"></div>
+          <div class="search-box">
+            <span class="search-icon">🔍</span>
+            <input id="searchInput" type="search" placeholder="搜索表名、字段名..." autocomplete="off" oninput="onSearch(this.value)" />
+            <button type="button" class="search-clear" id="searchClear" title="清空搜索" onclick="clearSearch()">✕</button>
+          </div>
+        </div>
+
+        <!-- 规则说明条 -->
+        <div class="rule-banner" id="ruleBanner"></div>
+
+        <!-- 批量操作栏 -->
+        <div class="batch-bar" id="batchBar" hidden></div>
+
+        <!-- 告警卡片列表 -->
+        <div class="alert-list" id="alertList"></div>
+      </div>
+    </div>
+
+    <!-- 评审说明 -->
+    <div class="notes">
+      <h3>原型交互说明（评审确认用）</h3>
+      <p class="notes-sub">可以点击上面的 Tab、类型筛选、复选框、忽略/取消忽略、模拟再次巡检，观察各处的联动。</p>
+      <div class="notes-grid">
+        <div class="note-card">
+          <h4>① 忽略 = 以后不再提示</h4>
+          <ul>
+            <li>忽略后记住这条差异（数据集 + 表 + 字段 + 差异类型）。</li>
+            <li>后续巡检命中同一差异时<b>不再生成待处理告警</b>，不计入待处理数量与预警。</li>
+            <li>巡检汇总里单列「N 处已忽略差异不再提示」，日志标注「命中忽略记录」。</li>
+          </ul>
+        </div>
+        <div class="note-card">
+          <h4>② 删除类差异必须处理，不可忽略</h4>
+          <ul>
+            <li>可忽略：<b>物理新增字段、类型不匹配、备注缺失</b>，卡片与批量操作均提供忽略入口。</li>
+            <li>不可忽略：<b>字段缺失 / 整表缺失</b>（删除类），必须处理，<b>不提供忽略</b>，卡片标注「必须处理 · 不可忽略」。</li>
+            <li>删除会导致元数据仍引用已不存在的表 / 字段，AI 查询直接报错，因此必须显式下线处理。</li>
+          </ul>
+        </div>
+        <div class="note-card">
+          <h4>③ 已忽略可查、可恢复、可批量</h4>
+          <ul>
+            <li>新增「已忽略」Tab，可按差异类型筛选、按表名/字段名搜索。</li>
+            <li>支持<b>单条 / 批量取消忽略</b>；取消后恢复为待处理，下次巡检照常提示。</li>
+            <li>待处理页支持勾选多个可忽略差异（新增 / 类型不匹配 / 备注缺失），<b>批量忽略所选</b>。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="notes-foot">
+        <b>边界口径（待确认）：</b>
+        ① 已忽略的字段若差异消失（物理库字段被删除、或已被收录进元数据），忽略记录自动失效；
+        ② 若同名差异内容发生变化（如新增字段后续出现类型不匹配），按新的差异类型单独提示，不受原忽略影响；
+        ③ 「已忽略」记录建议保留操作人与忽略时间，便于回溯谁、什么时候忽略了什么。
+      </div>
+    </div>
+  </div>
+
+  <!-- 确认弹窗 -->
+  <div class="modal-mask" id="modalMask" hidden onclick="if (event.target === this) closeConfirm()">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="modalTitle"></h3>
+        <button type="button" class="icon-close" title="关闭" onclick="closeConfirm()">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn ghost" onclick="closeConfirm()">取消</button>
+        <button type="button" class="btn primary" id="modalConfirmBtn" onclick="doConfirm()">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const NOW = '2026-12-18 22:15:03';
+    const CURRENT_USER = '陈晓龙';
+
+    const DRIFT_META = {
+      new_in_db: {
+        label: '物理库新增字段', short: '物理新增字段', ignorable: true, tone: 'sky',
+        action: '添加到数据集',
+      },
+      missing_in_db: {
+        label: '物理库已缺失', short: '字段缺失', ignorable: false, tone: 'amber',
+        action: '下线该字段',
+      },
+      table_missing_in_db: {
+        label: '物理表已不存在', short: '物理表缺失', ignorable: false, tone: 'rose',
+        action: '下线整表',
+      },
+      type_mismatch: {
+        label: '物理类型不匹配', short: '类型不匹配', ignorable: true, tone: 'indigo',
+        action: '同步物理类型',
+      },
+      missing_comment: {
+        label: '字段备注缺失', short: '备注缺失', ignorable: true, tone: 'cyan',
+        action: '补备注',
+      },
+    };
+    const TYPE_ORDER = ['table_missing_in_db', 'missing_in_db', 'type_mismatch', 'new_in_db', 'missing_comment'];
+
+    const ALERTS = [
+      {
+        id: 1, table: 't_order_item', column: 'price', drift: 'new_in_db', status: 0,
+        created: '2026-12-18 22:07:51', physicalType: 'decimal',
+        sample: '巡检发现：物理表新增列，类型 decimal',
+      },
+      {
+        id: 2, table: 't_product', column: 'image_url', drift: 'new_in_db', status: 0,
+        created: '2026-12-18 22:07:51', physicalType: 'varchar',
+        sample: '巡检发现：物理表新增列，类型 varchar',
+      },
+      {
+        id: 3, table: 't_order_item', column: 'discount_amount', drift: 'missing_in_db', status: 0,
+        created: '2026-12-18 22:07:51',
+        sample: '巡检发现：物理表 t_order_item 中已无此字段',
+      },
+      {
+        id: 4, table: 't_order_item', column: 'amount', drift: 'type_mismatch', status: 0,
+        created: '2026-12-18 22:07:51',
+        sample: '巡检发现类型不匹配：元数据声明为 String，物理库实际为 decimal',
+      },
+      {
+        id: 5, table: 't_product', column: 'description', drift: 'missing_comment', status: 0,
+        created: '2026-12-18 22:07:51',
+        sample: '巡检发现：字段 t_product.description 的元数据备注为空或未认真填写（备注等于字段名），需要补充业务描述',
+      },
+      {
+        id: 6, table: 't_refund_record', column: '*', drift: 'table_missing_in_db', status: 0,
+        created: '2026-12-18 22:07:51',
+        sample: '巡检发现：物理数据库中已无此数据表 t_refund_record（整表缺失）',
+      },
+      {
+        id: 7, table: 't_user', column: 'referral_code', drift: 'new_in_db', status: 2,
+        created: '2026-12-16 10:02:35', physicalType: 'varchar',
+        sample: '巡检发现：物理表新增列，类型 varchar',
+        ignoredAt: '2026-12-16 10:24:11', ignoredBy: '陈晓龙',
+      },
+      {
+        id: 8, table: 't_order_item', column: 'channel_code', drift: 'new_in_db', status: 2,
+        created: '2026-12-15 17:48:10', physicalType: 'varchar',
+        sample: '巡检发现：物理表新增列，类型 varchar',
+        ignoredAt: '2026-12-15 18:02:40', ignoredBy: '林然',
+      },
+      {
+        id: 9, table: 't_order', column: 'legacy_status', drift: 'missing_in_db', status: 1,
+        created: '2026-12-14 16:31:20',
+        sample: '巡检发现：物理表 t_order 中已无此字段',
+        resolvedAt: '2026-12-14 16:40:22',
+      },
+      {
+        id: 10, table: 't_product', column: 'stock', drift: 'type_mismatch', status: 2,
+        created: '2026-12-17 09:42:18',
+        sample: '巡检发现类型不匹配：元数据声明为 String，物理库实际为 int',
+        ignoredAt: '2026-12-17 11:05:22', ignoredBy: '林然',
+      },
+    ];
+
+    const state = {
+      tab: 'pending',
+      typeFilter: 'all',
+      keyword: '',
+      selected: new Set(),
+      expanded: new Set(),
+      simulating: false,
+    };
+
+    /* ── 基础选择器 ── */
+    function tabAlerts() {
+      if (state.tab === 'pending') return ALERTS.filter(a => a.status === 0);
+      if (state.tab === 'ignored') return ALERTS.filter(a => a.status === 2);
+      return ALERTS.slice().sort((a, b) => {
+        const rank = { 0: 0, 2: 1, 1: 2 };
+        return (rank[a.status] - rank[b.status]) || a.id - b.id;
+      });
+    }
+
+    function visibleAlerts() {
+      const kw = state.keyword.trim().toLowerCase();
+      return tabAlerts().filter(a => {
+        if (state.typeFilter !== 'all' && a.drift !== state.typeFilter) return false;
+        if (!kw) return true;
+        const hay = `${a.table}.${a.column} ${a.sample || ''}`.toLowerCase();
+        return hay.includes(kw);
+      });
+    }
+
+    function isSelectable(a) {
+      if (state.tab === 'pending') return a.status === 0 && DRIFT_META[a.drift].ignorable;
+      if (state.tab === 'ignored') return a.status === 2;
+      return false;
+    }
+
+    function selectionSnapshot() {
+      const selectable = visibleAlerts().filter(isSelectable);
+      const selected = selectable.filter(a => state.selected.has(a.id));
+      return { selectable, selected };
+    }
+
+    function pruneSelection() {
+      const ids = new Set(visibleAlerts().filter(isSelectable).map(a => a.id));
+      state.selected = new Set([...state.selected].filter(id => ids.has(id)));
+    }
+
+    /* ── 渲染：Tabs ── */
+    function renderTabs() {
+      const counts = {
+        pending: ALERTS.filter(a => a.status === 0).length,
+        ignored: ALERTS.filter(a => a.status === 2).length,
+        history: ALERTS.length,
+      };
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        const tab = btn.dataset.tab;
+        btn.querySelector('.tab-count').textContent = `(${counts[tab]})`;
+        btn.classList.toggle('active', state.tab === tab);
+      });
+    }
+
+    /* ── 渲染：类型筛选 Pills ── */
+    function renderTypePills() {
+      const list = tabAlerts();
+      const counts = { all: list.length };
+      Object.keys(DRIFT_META).forEach(k => {
+        counts[k] = list.filter(a => a.drift === k).length;
+      });
+      let html = `
+        <button type="button" class="type-pill ${state.typeFilter === 'all' ? 'active' : ''}" onclick="setTypeFilter('all')">
+          <span>全部</span><span class="count">${counts.all}</span>
+        </button>`;
+      TYPE_ORDER.forEach(type => {
+        const count = counts[type] || 0;
+        if (count === 0 && state.typeFilter !== type) return;
+        const meta = DRIFT_META[type];
+        const active = state.typeFilter === type ? 'active' : '';
+        html += `
+          <button type="button" class="type-pill tone-${meta.tone} ${active}" onclick="setTypeFilter('${type}')">
+            <span>${meta.short}</span><span class="count">${count}</span>
+          </button>`;
+      });
+      document.getElementById('typePills').innerHTML = html;
+      const clearBtn = document.getElementById('searchClear');
+      clearBtn.classList.toggle('show', !!state.keyword);
+    }
+
+    /* ── 渲染：规则说明条 ── */
+    function renderRuleBanner() {
+      const el = document.getElementById('ruleBanner');
+      if (state.tab === 'history') {
+        el.hidden = true;
+        el.innerHTML = '';
+        return;
+      }
+      el.hidden = false;
+      if (state.tab === 'pending') {
+        const ignoredCount = ALERTS.filter(a => a.status === 2).length;
+        el.className = 'rule-banner is-pending';
+        el.innerHTML = `
+          <div class="banner-left">
+            <span class="banner-icon">ⓘ</span>
+            <div><b>忽略规则：</b>可忽略「物理新增字段、类型不匹配、备注缺失」，忽略后下次巡检不再提示；<b>删除类差异（字段缺失 / 整表缺失）必须处理，不可忽略</b>。</div>
+          </div>
+          ${ignoredCount > 0 ? `<button type="button" class="link-btn" onclick="switchTab('ignored')">查看已忽略 (${ignoredCount}) →</button>` : ''}`;
+      } else {
+        el.className = 'rule-banner is-ignored';
+        el.innerHTML = `
+          <div class="banner-left">
+            <span class="banner-icon">🔕</span>
+            <div><b>已忽略的差异：</b>后续巡检命中同一差异时不再提示，也不会生成待处理告警。可按类型筛选 / 搜索，随时单条或批量取消忽略。</div>
+          </div>`;
+      }
+    }
+
+    /* ── 渲染：批量操作栏 ── */
+    function renderBatchBar() {
+      const el = document.getElementById('batchBar');
+      if (state.tab === 'history') {
+        el.hidden = true;
+        el.innerHTML = '';
+        return;
+      }
+      const vis = visibleAlerts();
+      if (vis.length === 0) {
+        el.hidden = true;
+        el.innerHTML = '';
+        return;
+      }
+      el.hidden = false;
+      const { selectable, selected } = selectionSnapshot();
+
+      if (state.tab === 'pending') {
+        const pendingNewCount = ALERTS.filter(a => a.status === 0 && a.drift === 'new_in_db').length;
+        el.innerHTML = `
+          <div class="batch-left">
+            <label class="select-all-label ${selectable.length === 0 ? 'disabled' : ''}">
+              <input type="checkbox" id="selectAllBox" ${selectable.length === 0 ? 'disabled' : ''} onchange="toggleSelectAll(this.checked)" />
+              全选可忽略 (${selectable.length})
+            </label>
+            <span class="selected-count">已选 ${selected.length} 项</span>
+            ${selectable.length === 0 ? '<span class="batch-hint">当前视图没有可忽略的差异</span>' : ''}
+          </div>
+          <div class="batch-right">
+            <button type="button" class="btn soft" ${selected.length === 0 ? 'disabled' : ''} onclick="askBatchIgnore()">批量忽略所选 (${selected.length})</button>
+            ${pendingNewCount > 0 ? `<button type="button" class="btn emerald" onclick="demoExistingAction('一键收录全部新增字段')">＋ 一键收录全部新增字段 (${pendingNewCount})</button>` : ''}
+          </div>`;
+      } else {
+        el.innerHTML = `
+          <div class="batch-left">
+            <label class="select-all-label ${selectable.length === 0 ? 'disabled' : ''}">
+              <input type="checkbox" id="selectAllBox" ${selectable.length === 0 ? 'disabled' : ''} onchange="toggleSelectAll(this.checked)" />
+              全选 (${selectable.length})
+            </label>
+            <span class="selected-count">已选 ${selected.length} 项</span>
+          </div>
+          <div class="batch-right">
+            <button type="button" class="btn ghost" ${selected.length === 0 ? 'disabled' : ''} onclick="askBatchRestore()">取消忽略所选 (${selected.length})</button>
+          </div>`;
+      }
+    }
+
+    function syncSelectAllBox() {
+      const box = document.getElementById('selectAllBox');
+      if (!box) return;
+      const { selectable, selected } = selectionSnapshot();
+      box.checked = selectable.length > 0 && selected.length === selectable.length;
+      box.indeterminate = selected.length > 0 && selected.length < selectable.length;
+    }
+
+    /* ── 渲染：卡片 ── */
+    function statusBadge(a) {
+      if (a.status === 0) return '<span class="badge badge-pending">待处理</span>';
+      if (a.status === 1) return '<span class="badge badge-resolved">✓ 已处置</span>';
+      return '<span class="badge badge-ignored">已忽略</span>';
+    }
+
+    function renderCard(a) {
+      const meta = DRIFT_META[a.drift];
+      const selectable = isSelectable(a);
+      const selected = state.selected.has(a.id);
+      const ignored = a.status === 2;
+      const resolved = a.status === 1;
+      const dim = a.status !== 0 && state.tab !== 'pending';
+      const isSettled = ignored || resolved;
+
+      const classes = ['alert-card', `tone-${meta.tone}`];
+      if (dim) classes.push(ignored ? 'is-ignored' : 'is-resolved');
+      if (selectable) classes.push('is-selectable');
+      if (selected) classes.push('is-selected');
+
+      const titleHtml = a.drift === 'table_missing_in_db'
+        ? `<span class="tbl">${a.table}</span> <span class="whole-table">[整表物理缺失]</span>`
+        : `<span class="tbl">${a.table}</span><span class="dot">.</span><span class="col">${a.column}</span>`;
+
+      const checkHtml = selectable
+        ? `<input type="checkbox" ${selected ? 'checked' : ''} onchange="toggleSelect(${a.id}, this.checked)" aria-label="选择 ${a.table}.${a.column}" />`
+        : '';
+
+      let metaText = `检出时间: ${a.created}`;
+      if (ignored && a.ignoredAt) {
+        metaText += ` · <span class="ignored-meta">已忽略于 ${a.ignoredAt}（${a.ignoredBy || '管理员'}）</span>`;
+      }
+      if (resolved) {
+        metaText += ' · 已从元数据下线';
+      }
+
+      const ignoredTip = state.tab === 'ignored'
+        ? '<div class="ignored-tip">🔕 已忽略：后续巡检命中同一差异不再提示，也不会生成待处理告警</div>'
+        : '';
+
+      const expanded = state.expanded.has(a.id);
+      const sampleHtml = expanded
+        ? `<pre class="detail-sample">${a.sample || ''}</pre>`
+        : '';
+
+      let actionsHtml = '';
+      if (state.tab === 'pending' && a.status === 0) {
+        if (meta.ignorable) {
+          const primaryClass = a.drift === 'new_in_db' ? 'emerald' : 'primary';
+          actionsHtml = `
+            <button type="button" class="btn ${primaryClass}" onclick="demoExistingAction('${meta.action}')">${meta.action}</button>
+            <button type="button" class="btn soft" onclick="askIgnore(${a.id})">忽略</button>`;
+        } else if (a.drift === 'missing_in_db') {
+          actionsHtml = `
+            <button type="button" class="btn rose" onclick="demoExistingAction('下线该字段')">下线该字段</button>
+            <div class="must-handle"><b>🔒 删除类差异</b><span>必须处理 · 不可忽略</span></div>`;
+        } else {
+          actionsHtml = `
+            <button type="button" class="btn rose" onclick="demoExistingAction('下线整表')">下线整表</button>
+            <div class="must-handle"><b>🔒 删除类差异</b><span>必须处理 · 不可忽略</span></div>`;
+        }
+      } else if (state.tab === 'ignored') {
+        actionsHtml = `<button type="button" class="btn ghost" onclick="restoreIgnore(${a.id})">取消忽略</button>`;
+      }
+
+      return `
+        <div class="${classes.join(' ')}" data-alert-id="${a.id}">
+          <div class="card-check">${checkHtml}</div>
+          <div class="card-main">
+            <div class="card-line1">
+              <span class="card-title">${titleHtml}</span>
+              <span class="badge tone-${meta.tone}">${meta.label}</span>
+              <span class="badge badge-source">🔍 结构巡检发现</span>
+              ${state.tab === 'pending' ? '' : statusBadge(a)}
+            </div>
+            <div class="meta-line">${metaText}</div>
+            ${ignoredTip}
+            <button type="button" class="detail-link" onclick="toggleExpand(${a.id})">${expanded ? '▾ 收起物理报错详情' : '▸ 查看物理报错详情'}</button>
+            ${sampleHtml}
+          </div>
+          <div class="card-actions">${actionsHtml}</div>
+        </div>`;
+    }
+
+    function renderEmptyState() {
+      if (state.tab === 'pending' && !ALERTS.some(a => a.status === 0)) {
+        return `<div class="empty-state">
+          <div class="empty-icon">✅</div>
+          <div class="empty-title">太棒了！当前没有待处理的 Schema 漂移告警</div>
+          <div class="empty-sub">若底层表刚刚发生过 DDL 变更，可点击上方「模拟再次巡检」主动探测。</div>
+        </div>`;
+      }
+      if (state.tab === 'ignored' && !ALERTS.some(a => a.status === 2)) {
+        return `<div class="empty-state">
+          <div class="empty-icon">🔕</div>
+          <div class="empty-title">当前没有已忽略的差异</div>
+          <div class="empty-sub">在「待处理项」中忽略可忽略的差异后，会出现在这里，可随时取消忽略。</div>
+        </div>`;
+      }
+      return `<div class="empty-state">
+        <div class="empty-icon">🔍</div>
+        <div class="empty-title">未找到符合当前筛选条件的差异项</div>
+        <div class="empty-sub">试试更换分类，或清空搜索关键词。</div>
+        <button type="button" class="btn ghost" onclick="resetFilters()">重置筛选条件</button>
+      </div>`;
+    }
+
+    function renderList() {
+      const el = document.getElementById('alertList');
+      const vis = visibleAlerts();
+      if (vis.length === 0) {
+        el.innerHTML = renderEmptyState();
+        return;
+      }
+      el.innerHTML = vis.map(renderCard).join('');
+    }
+
+    function render() {
+      pruneSelection();
+      renderTabs();
+      renderTypePills();
+      renderRuleBanner();
+      renderBatchBar();
+      renderList();
+      syncSelectAllBox();
+    }
+
+    /* ── 巡检日志 ── */
+    function pendingLine(a) {
+      const name = a.drift === 'table_missing_in_db' ? a.table : `${a.table}.${a.column}`;
+      switch (a.drift) {
+        case 'new_in_db':
+          return { tone: 'amber', text: `ℹ️ 发现物理新增字段: ${name}（类型: ${a.physicalType || 'unknown'}）` };
+        case 'missing_in_db':
+          return { tone: 'rose', text: `⚠️ 发现物理缺失字段: ${name}（物理库已删除）` };
+        case 'type_mismatch':
+          return { tone: 'amber', text: `⚠️ 发现字段类型不一致: ${name}（元数据: String vs 物理库: decimal）` };
+        case 'missing_comment':
+          return { tone: 'amber', text: `⚠️ 发现字段备注缺失: ${name}（元数据字段备注未填写）` };
+        default:
+          return { tone: 'rose', text: `⚠️ 发现物理表已不存在: ${name}（物理数据库中已删除此表）` };
+      }
+    }
+
+    function buildInspectionLines({ simulated }) {
+      const pending = ALERTS.filter(a => a.status === 0);
+      const ignored = ALERTS.filter(a => a.status === 2);
+      const lines = [];
+
+      if (simulated) {
+        lines.push({ tone: 'slate', text: '正在连接数据源【电商数据集】物理数据库... 连接成功' });
+      }
+
+      const tableOrder = ['t_order_item', 't_order', 't_payment_record', 't_product', 't_refund_record'];
+      tableOrder.forEach((tbl, idx) => {
+        const pend = pending.filter(a => a.table === tbl);
+        if (pend.some(a => a.drift === 'table_missing_in_db')) {
+          lines.push({ tone: 'rose', text: `[表 ${idx + 1}/5] ⚠️ 发现物理表已不存在: ${tbl}（物理数据库中已删除此表）` });
+          return;
+        }
+        if (pend.length === 0) {
+          lines.push({ tone: 'emerald', text: `[表 ${idx + 1}/5] ✓ 表 ${tbl} 物理结构一致` });
+        } else {
+          lines.push({ tone: 'slate', text: `[表 ${idx + 1}/5] 对比表: ${tbl} (声明 ${tbl === 't_product' ? 8 : 6} 列)...` });
+          pend
+            .filter(a => a.drift !== 'table_missing_in_db')
+            .forEach(a => lines.push(pendingLine(a)));
+        }
+      });
+
+      if (simulated) {
+        ignored.forEach(a => {
+          const name = a.drift === 'table_missing_in_db' ? a.table : `${a.table}.${a.column}`;
+          lines.push({
+            tone: 'ignored',
+            text: `已忽略差异: ${name}（${DRIFT_META[a.drift].short}）命中忽略记录，本次不再提示`,
+          });
+        });
+      }
+
+      const parts = [];
+      if (pending.length > 0) {
+        parts.push(`检出 ${pending.length} 处差异，已汇总至待处理告警`);
+      } else {
+        parts.push(simulated ? '未发现新的漂移差异' : '物理库结构完全一致，未发现任何漂移');
+      }
+      if (ignored.length > 0) {
+        parts.push(`${ignored.length} 处已忽略差异不再提示`);
+      }
+      lines.push({
+        tone: 'emerald',
+        text: `巡检完成${simulated ? '（模拟）' : ''}！共扫描 5 张表、39 个元数据列：${parts.join('；')}。`,
+      });
+      return lines;
+    }
+
+    function consoleLineHtml(line) {
+      return `<div class="console-line tone-${line.tone}"><span class="prompt">&gt;</span><span>${line.text}</span></div>`;
+    }
+
+    function renderConsoleInitial() {
+      const body = document.getElementById('consoleBody');
+      body.innerHTML = buildInspectionLines({ simulated: false }).map(consoleLineHtml).join('');
+      body.scrollTop = 0;
+    }
+
+    function setConsoleState(mode) {
+      const dot = document.getElementById('consoleDot');
+      const time = document.getElementById('consoleTime');
+      const chip = document.getElementById('consoleChip');
+      if (mode === 'running') {
+        dot.classList.add('running');
+        time.textContent = '(模拟中)';
+        chip.textContent = 'running';
+        chip.className = 'console-chip running';
+      } else {
+        dot.classList.remove('running');
+        time.textContent = '(刚刚)';
+        chip.textContent = 'completed';
+        chip.className = 'console-chip done';
+      }
+    }
+
+    function wait(ms) {
+      return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    async function simulateInspect() {
+      if (state.simulating) return;
+      state.simulating = true;
+      const btn = document.getElementById('simulateBtn');
+      btn.disabled = true;
+      btn.textContent = '巡检中…';
+      const body = document.getElementById('consoleBody');
+      body.innerHTML = '';
+      setConsoleState('running');
+      const lines = buildInspectionLines({ simulated: true });
+      for (const line of lines) {
+        body.insertAdjacentHTML('beforeend', consoleLineHtml(line));
+        body.scrollTop = body.scrollHeight;
+        await wait(130);
+      }
+      setConsoleState('done');
+      state.simulating = false;
+      btn.disabled = false;
+      btn.textContent = '↻ 模拟再次巡检';
+      const ignoredCount = ALERTS.filter(a => a.status === 2).length;
+      toast(ignoredCount > 0
+        ? `模拟巡检完成：${ignoredCount} 处已忽略差异未再提示`
+        : '模拟巡检完成：当前没有已忽略差异');
+    }
+
+    /* ── 交互动作 ── */
+    function switchTab(tab) {
+      if (state.tab === tab) return;
+      state.tab = tab;
+      state.typeFilter = 'all';
+      state.keyword = '';
+      state.selected.clear();
+      const input = document.getElementById('searchInput');
+      if (input) input.value = '';
+      render();
+    }
+
+    function setTypeFilter(type) {
+      state.typeFilter = (state.typeFilter === type && type !== 'all') ? 'all' : type;
+      state.selected.clear();
+      render();
+    }
+
+    function onSearch(value) {
+      state.keyword = value;
+      state.selected.clear();
+      render();
+    }
+
+    function clearSearch() {
+      state.keyword = '';
+      const input = document.getElementById('searchInput');
+      if (input) input.value = '';
+      state.selected.clear();
+      render();
+    }
+
+    function resetFilters() {
+      state.typeFilter = 'all';
+      state.keyword = '';
+      state.selected.clear();
+      const input = document.getElementById('searchInput');
+      if (input) input.value = '';
+      render();
+    }
+
+    function toggleSelect(id, checked) {
+      if (checked) state.selected.add(id);
+      else state.selected.delete(id);
+      render();
+    }
+
+    function toggleSelectAll(checked) {
+      const { selectable, selected } = selectionSnapshot();
+      if (checked) {
+        selectable.forEach(a => state.selected.add(a.id));
+      } else {
+        selectable.forEach(a => state.selected.delete(a.id));
+      }
+      render();
+    }
+
+    function toggleExpand(id) {
+      if (state.expanded.has(id)) state.expanded.delete(id);
+      else state.expanded.add(id);
+      render();
+    }
+
+    function demoExistingAction(label) {
+      toast(`原型演示：${label} 走现有处置流程（本次聚焦忽略规则）`);
+    }
+
+    function askIgnore(id) {
+      const a = ALERTS.find(x => x.id === id);
+      if (!a) return;
+      const name = a.drift === 'table_missing_in_db' ? a.table : `${a.table}.${a.column}`;
+      const meta = DRIFT_META[a.drift];
+      openConfirm({
+        title: `忽略${meta.short}差异`,
+        html: `确认忽略【<b>${name}</b>】的${meta.short}差异？
+          <div class="confirm-note">忽略后，下次巡检遇到同一差异<b>不再提示</b>，也不会生成待处理告警；可随时在「已忽略」中取消忽略。</div>`,
+        confirmText: '确认忽略',
+        tone: 'amber',
+        onConfirm: () => applyIgnore([a]),
+      });
+    }
+
+    function askBatchIgnore() {
+      const items = selectionSnapshot().selected.filter(a => a.status === 0 && DRIFT_META[a.drift].ignorable);
+      if (items.length === 0) return;
+      openConfirm({
+        title: '批量忽略差异',
+        html: `确认忽略所选的 <b>${items.length}</b> 项差异？
+          <div class="confirm-note">忽略后，下次巡检命中这些差异将<b>不再提示</b>，也不会生成待处理告警；可在「已忽略」中随时单条或批量取消忽略。</div>`,
+        confirmText: `批量忽略 (${items.length})`,
+        tone: 'amber',
+        onConfirm: () => applyIgnore(items),
+      });
+    }
+
+    function applyIgnore(items) {
+      items.forEach(a => {
+        a.status = 2;
+        a.ignoredAt = NOW;
+        a.ignoredBy = CURRENT_USER;
+      });
+      state.selected.clear();
+      render();
+      if (items.length === 1) {
+        const a = items[0];
+        const name = a.drift === 'table_missing_in_db' ? a.table : `${a.table}.${a.column}`;
+        toast(`已忽略 ${name}，下次巡检不再提示`);
+      } else {
+        toast(`已忽略 ${items.length} 项差异，下次巡检不再提示`);
+      }
+    }
+
+    function restoreIgnore(id) {
+      const a = ALERTS.find(x => x.id === id);
+      if (!a) return;
+      a.status = 0;
+      delete a.ignoredAt;
+      delete a.ignoredBy;
+      state.selected.delete(id);
+      render();
+      toast('已取消忽略，已恢复为待处理项');
+    }
+
+    function askBatchRestore() {
+      const items = selectionSnapshot().selected.filter(a => a.status === 2);
+      if (items.length === 0) return;
+      openConfirm({
+        title: '批量取消忽略',
+        html: `确认取消忽略所选的 <b>${items.length}</b> 项差异？
+          <div class="confirm-note">取消后将恢复为<b>待处理项</b>，重新计入待处理数量；后续巡检也会正常提示。</div>`,
+        confirmText: `取消忽略 (${items.length})`,
+        tone: 'primary',
+        onConfirm: () => {
+          items.forEach(a => {
+            a.status = 0;
+            delete a.ignoredAt;
+            delete a.ignoredBy;
+          });
+          state.selected.clear();
+          render();
+          toast(`已取消忽略 ${items.length} 项差异，已恢复为待处理`);
+        },
+      });
+    }
+
+    /* ── 确认弹窗 ── */
+    let confirmCallback = null;
+
+    function openConfirm({ title, html, confirmText, tone, onConfirm }) {
+      confirmCallback = onConfirm;
+      document.getElementById('modalTitle').textContent = title;
+      document.getElementById('modalBody').innerHTML = html;
+      const btn = document.getElementById('modalConfirmBtn');
+      btn.textContent = confirmText || '确认';
+      btn.className = `btn ${tone || 'primary'}`;
+      document.getElementById('modalMask').hidden = false;
+    }
+
+    function closeConfirm() {
+      document.getElementById('modalMask').hidden = true;
+      confirmCallback = null;
+    }
+
+    function doConfirm() {
+      const cb = confirmCallback;
+      closeConfirm();
+      if (typeof cb === 'function') cb();
+    }
+
+    /* ── Toast ── */
+    let toastTimer = null;
+    function toast(message) {
+      const el = document.getElementById('toast');
+      el.textContent = message;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+    }
+
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') closeConfirm();
+    });
+
+    /* ── 初始化 ── */
+    renderConsoleInitial();
+    render();
+  </script>
+</body>
+</html>

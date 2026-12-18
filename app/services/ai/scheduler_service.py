@@ -906,7 +906,7 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
             start_time = time.time()
             run_conversation_id = _new_task_run_conversation_id(task_conversation_id)
             trace_id = str(uuid.uuid4())
-            ds_cnt = tbl_cnt = missing_tbl_cnt = stale_cnt = new_cnt = mismatch_cnt = drift_cnt = failed_cnt = 0
+            ds_cnt = tbl_cnt = missing_tbl_cnt = stale_cnt = new_cnt = mismatch_cnt = missing_comment_cnt = drift_cnt = failed_cnt = ignored_cnt = 0
             try:
                 from app.services.metadata_inspection_service import MetadataInspectionService
                 from app.services.metadata_sync_log_service import metadata_sync_log_service
@@ -923,10 +923,22 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
                     stale_cnt = res.get("stale_count", 0)
                     new_cnt = res.get("new_count", 0)
                     mismatch_cnt = res.get("mismatch_count", 0)
+                    missing_comment_cnt = res.get("missing_comment_count", 0)
+                    ignored_cnt = res.get("ignored_suppressed_count", 0)
                     drift_cnt = res.get("drift_datasets_count", 0)
                     failed_cnt = res.get("failed_datasets_count", 0)
-                    if missing_tbl_cnt == 0 and stale_cnt == 0 and new_cnt == 0 and mismatch_cnt == 0 and failed_cnt == 0:
-                        inspection_summary = f"元数据巡检完成：共扫描 {ds_cnt} 个开启状态数据集、{tbl_cnt} 张表，物理结构完全一致，无漂移差异。"
+                    if (
+                        missing_tbl_cnt == 0
+                        and stale_cnt == 0
+                        and new_cnt == 0
+                        and mismatch_cnt == 0
+                        and missing_comment_cnt == 0
+                        and failed_cnt == 0
+                    ):
+                        if ignored_cnt > 0:
+                            inspection_summary = f"元数据巡检完成：共扫描 {ds_cnt} 个开启状态数据集、{tbl_cnt} 张表，无待处理漂移差异（另有 {ignored_cnt} 处已忽略差异不再提示）。"
+                        else:
+                            inspection_summary = f"元数据巡检完成：共扫描 {ds_cnt} 个开启状态数据集、{tbl_cnt} 张表，物理结构完全一致，无漂移差异。"
                     else:
                         diff_parts = []
                         if missing_tbl_cnt > 0:
@@ -937,9 +949,13 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
                             diff_parts.append(f"{new_cnt} 处物理新增")
                         if mismatch_cnt > 0:
                             diff_parts.append(f"{mismatch_cnt} 处类型不一致")
+                        if missing_comment_cnt > 0:
+                            diff_parts.append(f"{missing_comment_cnt} 处备注缺失")
                         inspection_summary = f"元数据巡检完成：扫描 {ds_cnt} 个开启状态数据集、{tbl_cnt} 张表；在 {drift_cnt} 个数据集中检出 {'、'.join(diff_parts)}"
                         if failed_cnt > 0:
                             inspection_summary += f"（{failed_cnt} 个数据集连接异常）"
+                        if ignored_cnt > 0:
+                            inspection_summary += f"；另有 {ignored_cnt} 处已忽略差异不再提示"
             except Exception as e:
                 inspection_error = str(e)
                 logger.error(f"❌ [元数据定时巡检] 巡检执行异常中断: {e}", exc_info=True)
@@ -947,7 +963,7 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
             execution_time_ms = (time.time() - start_time) * 1000
             logger.info(
                 f"📊 [元数据定时巡检] 物理比对结束 | 耗时: {execution_time_ms:.1f}ms | 开启数据集: {ds_cnt} 个 | "
-                f"表: {tbl_cnt} 张 | 差异项: 表缺失 {missing_tbl_cnt}, 字段缺失 {stale_cnt}, 新增 {new_cnt}, 类型不匹配 {mismatch_cnt}, 连接失败 {failed_cnt}"
+                f"表: {tbl_cnt} 张 | 差异项: 表缺失 {missing_tbl_cnt}, 字段缺失 {stale_cnt}, 新增 {new_cnt}, 类型不匹配 {mismatch_cnt}, 备注缺失 {missing_comment_cnt}, 已忽略不再提示 {ignored_cnt}, 连接失败 {failed_cnt}"
             )
             logger.info(f"📋 [元数据定时巡检] 结论汇报: {inspection_summary or inspection_error}")
 
@@ -1036,7 +1052,8 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
                             message=inspection_summary,
                         )
 
-            # ── 触发告警通知：仅当检出漂移差异或执行错误时，向勾选渠道投递（站内信必选）──
+            # ── 触发告警通知：仅当检出结构性漂移差异或执行错误时，向勾选渠道投递（站内信必选）；
+            #    备注缺失仅计入巡检摘要与日志，不单独触发外部通知 ──
             has_drift_alert = bool(
                 inspection_error
                 or missing_tbl_cnt > 0

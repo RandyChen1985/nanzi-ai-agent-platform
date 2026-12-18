@@ -174,24 +174,30 @@ async def test_resolve_alert_drop_column():
 
 @pytest.mark.asyncio
 async def test_resolve_alert_ignore():
-    """测试人机协同处置：选择忽略告警时，保留元数据列，告警状态置为 ignored。"""
+    """测试人机协同处置：可忽略类型选择忽略时，保留元数据列，告警置为 ignored 并记录忽略人与时间。"""
     mock_db = _make_async_db_mock()
     alert = MetaSchemaDriftAlert(
         id=1,
         dataset_id=10,
         table_name="device_pue",
         column_name="cpu_power_old",
+        drift_type="new_in_db",
         status=0,
     )
     mock_alert_res = MagicMock()
     mock_alert_res.scalars.return_value.first.return_value = alert
     mock_db.execute.return_value = mock_alert_res
 
-    res = await MetadataDriftService.resolve_alert(mock_db, 1, action="ignore")
+    res = await MetadataDriftService.resolve_alert(
+        mock_db, 1, action="ignore", user_id=7, user_name="陈晓龙"
+    )
 
     assert res["status"] == 2
     assert res["column_dropped"] is False
     assert alert.status == 2
+    assert alert.ignored_at is not None
+    assert alert.ignored_by == "陈晓龙"
+    assert "后续巡检不再提示" in res["message"]
     mock_db.delete.assert_not_called()
     mock_db.commit.assert_called_once()
 
@@ -243,8 +249,8 @@ async def test_resolve_alert_add_column():
 async def test_batch_resolve_alerts():
     """测试批量处置告警。"""
     mock_db = _make_async_db_mock()
-    alert1 = MetaSchemaDriftAlert(id=1, dataset_id=10, table_name="t1", column_name="c1", status=0)
-    alert2 = MetaSchemaDriftAlert(id=2, dataset_id=10, table_name="t1", column_name="c2", status=0)
+    alert1 = MetaSchemaDriftAlert(id=1, dataset_id=10, table_name="t1", column_name="c1", drift_type="new_in_db", status=0)
+    alert2 = MetaSchemaDriftAlert(id=2, dataset_id=10, table_name="t1", column_name="c2", drift_type="new_in_db", status=0)
 
     mock_alerts_res = MagicMock()
     mock_alerts_res.scalars.return_value.all.return_value = [alert1, alert2]
@@ -257,6 +263,8 @@ async def test_batch_resolve_alerts():
     assert res["processed_count"] == 2
     assert alert1.status == 2
     assert alert2.status == 2
+    assert "成功忽略 2 项差异" in res["message"]
+    assert "后续巡检不再提示" in res["message"]
     mock_db.commit.assert_called_once()
 
 
@@ -279,7 +287,10 @@ async def test_get_all_drift_alerts():
     """测试查询跨数据集全局漂移告警列表，并附带 dataset_name。"""
     mock_db = _make_async_db_mock()
     alert1 = MetaSchemaDriftAlert(id=1, dataset_id=10, table_name="t1", column_name="c1", status=0)
-    alert2 = MetaSchemaDriftAlert(id=2, dataset_id=20, table_name="t2", column_name="c2", status=0)
+    alert2 = MetaSchemaDriftAlert(
+        id=2, dataset_id=20, table_name="t2", column_name="c2", status=2,
+        ignored_at=datetime(2026, 12, 18, 22, 15, 3), ignored_by="陈晓龙",
+    )
 
     mock_res = MagicMock()
     mock_res.all.return_value = [(alert1, "销售分析库"), (alert2, "设备运营库")]
@@ -291,14 +302,17 @@ async def test_get_all_drift_alerts():
     assert alerts[0]["dataset_name"] == "销售分析库"
     assert alerts[1]["dataset_name"] == "设备运营库"
     assert alerts[0]["column_name"] == "c1"
+    assert alerts[1]["status"] == 2
+    assert alerts[1]["ignored_at"] == datetime(2026, 12, 18, 22, 15, 3)
+    assert alerts[1]["ignored_by"] == "陈晓龙"
 
 
 @pytest.mark.asyncio
 async def test_batch_resolve_alerts_global():
     """测试跨数据集全局批量处置。"""
     mock_db = _make_async_db_mock()
-    alert1 = MetaSchemaDriftAlert(id=1, dataset_id=10, table_name="t1", column_name="c1", status=0)
-    alert2 = MetaSchemaDriftAlert(id=2, dataset_id=20, table_name="t2", column_name="c2", status=0)
+    alert1 = MetaSchemaDriftAlert(id=1, dataset_id=10, table_name="t1", column_name="c1", drift_type="new_in_db", status=0)
+    alert2 = MetaSchemaDriftAlert(id=2, dataset_id=20, table_name="t2", column_name="c2", drift_type="type_mismatch", status=0)
 
     mock_alerts_res = MagicMock()
     mock_alerts_res.scalars.return_value.all.return_value = [alert1, alert2]
@@ -319,8 +333,8 @@ async def test_batch_resolve_alerts_global():
 async def test_batch_resolve_partial_failure_counts_failed():
     """测试批量处置部分失败时，failed_count 正确统计，processed_count 保持严格成功数。"""
     mock_db = _make_async_db_mock()
-    alert1 = MetaSchemaDriftAlert(id=1, dataset_id=10, table_name="t1", column_name="c1", status=0)
-    alert2 = MetaSchemaDriftAlert(id=2, dataset_id=10, table_name="t1", column_name="c2", status=0)
+    alert1 = MetaSchemaDriftAlert(id=1, dataset_id=10, table_name="t1", column_name="c1", drift_type="new_in_db", status=0)
+    alert2 = MetaSchemaDriftAlert(id=2, dataset_id=10, table_name="t1", column_name="c2", drift_type="new_in_db", status=0)
 
     mock_alerts_res = MagicMock()
     mock_alerts_res.scalars.return_value.all.return_value = [alert1, alert2]
@@ -344,7 +358,7 @@ async def test_batch_resolve_partial_failure_counts_failed():
     assert res["failed_count"] == 1
     assert alert1.status == 2
     assert alert2.status == 0
-    assert "1 项处置失败" in res["message"]
+    assert "1 项忽略失败" in res["message"]
     mock_db.commit.assert_called_once()
 
 
@@ -946,11 +960,18 @@ def test_action_drift_type_map_guards_cross_type_actions():
     assert _is_action_allowed("new_in_db", "add_column") is True
     assert _is_action_allowed("type_mismatch", "sync_type") is True
     assert _is_action_allowed("missing_comment", "update_comment") is True
-    # ignore 永远允许
-    assert _is_action_allowed("table_missing_in_db", "ignore") is True
-    # 未知/空漂移类型向后兼容放行
+    # ignore 仅对可忽略类型开放：新增 / 类型不匹配 / 备注缺失
+    assert _is_action_allowed("new_in_db", "ignore") is True
+    assert _is_action_allowed("type_mismatch", "ignore") is True
+    assert _is_action_allowed("missing_comment", "ignore") is True
+    # 删除类必须处理，一律不允许忽略
+    assert _is_action_allowed("missing_in_db", "ignore") is False
+    assert _is_action_allowed("table_missing_in_db", "ignore") is False
+    # 未知/空漂移类型遵循常规动作向后兼容放行，但不得忽略
     assert _is_action_allowed(None, "add_column") is True
     assert _is_action_allowed("legacy_type", "add_column") is True
+    assert _is_action_allowed(None, "ignore") is False
+    assert _is_action_allowed("legacy_type", "ignore") is False
 
 
 @pytest.mark.asyncio
@@ -1086,3 +1107,396 @@ async def test_batch_resolve_uses_savepoint_per_alert():
     # 至少一次来自本服务的 savepoint（ChangelogService 自身也会开启嵌套事务）
     assert mock_db.begin_nested.call_count >= 1
     mock_db.flush.assert_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "drift_type, column_name",
+    [("missing_in_db", "cpu_power_old"), ("table_missing_in_db", "*")],
+)
+async def test_resolve_alert_ignore_rejects_deletion_types(drift_type, column_name):
+    """删除类差异（字段缺失 / 整表缺失）必须处理，忽略动作被拒绝且不落库。"""
+    mock_db = _make_async_db_mock()
+    alert = MetaSchemaDriftAlert(
+        id=11, dataset_id=10, table_name="device_pue", column_name=column_name,
+        drift_type=drift_type, status=0,
+    )
+    mock_alert_res = MagicMock()
+    mock_alert_res.scalars.return_value.first.return_value = alert
+    mock_db.execute.return_value = mock_alert_res
+
+    with pytest.raises(ValueError, match="不支持处置动作 ignore"):
+        await MetadataDriftService.resolve_alert(mock_db, 11, action="ignore")
+
+    assert alert.status == 0
+    assert alert.ignored_at is None
+    assert alert.ignored_by is None
+    mock_db.commit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_batch_resolve_ignore_skips_deletion_alerts():
+    """批量忽略遇到删除类告警时跳过（不置 ignored），仅忽略可忽略类型。"""
+    mock_db = _make_async_db_mock()
+    new_alert = MetaSchemaDriftAlert(
+        id=1, dataset_id=10, table_name="t1", column_name="c1", drift_type="new_in_db", status=0,
+    )
+    missing_alert = MetaSchemaDriftAlert(
+        id=2, dataset_id=10, table_name="t1", column_name="c2", drift_type="missing_in_db", status=0,
+    )
+    mock_alerts_res = MagicMock()
+    mock_alerts_res.scalars.return_value.all.return_value = [new_alert, missing_alert]
+    mock_db.execute.return_value = mock_alerts_res
+
+    res = await MetadataDriftService.batch_resolve_alerts(
+        mock_db, dataset_id=10, action="ignore", alert_ids=[1, 2], user_name="陈晓龙"
+    )
+
+    assert res["processed_count"] == 1
+    assert res["skipped_count"] == 1
+    assert new_alert.status == 2
+    assert new_alert.ignored_by == "陈晓龙"
+    assert missing_alert.status == 0
+    assert "成功忽略 1 项差异" in res["message"]
+    assert "不可忽略" in res["message"]
+    mock_db.commit.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_record_drift_alert_core_returns_existing_ignored_alert():
+    """同差异已存在 ignored 记录时，巡检不再新建待处理告警，直接返回忽略记录。"""
+    mock_db = _make_async_db_mock()
+    ignored_alert = MetaSchemaDriftAlert(
+        id=9, dataset_id=1, table_name="orders", column_name="extra_col",
+        drift_type="new_in_db", status=2,
+        ignored_at=datetime(2026, 12, 18, 22, 15, 3), ignored_by="陈晓龙",
+    )
+    pending_empty = MagicMock()
+    pending_empty.scalars.return_value.first.return_value = None
+    ignored_res = MagicMock()
+    ignored_res.scalars.return_value.first.return_value = ignored_alert
+    mock_db.execute.side_effect = [pending_empty, ignored_res]
+
+    alert = await MetadataDriftService.record_drift_alert_core(
+        mock_db,
+        dataset_id=1,
+        table_name="orders",
+        column_name="extra_col",
+        drift_type="new_in_db",
+        source="manual_inspection",
+    )
+
+    assert alert is ignored_alert
+    assert alert.status == 2
+    mock_db.add.assert_not_called()
+    # 忽略查询必须带上 status=2 与当前 drift_type 条件，防止误命中待处理/其它差异类型
+    ignored_compiled = mock_db.execute.call_args_list[1].args[0].compile()
+    assert 2 in ignored_compiled.params.values()
+    assert "new_in_db" in ignored_compiled.params.values()
+    # 指纹匹配与取消忽略/批量取消忽略口径一致：lower(trim(table_name/column_name))
+    ignored_sql = str(ignored_compiled).lower()
+    assert "lower(trim(meta_schema_drift_alerts.table_name))" in ignored_sql
+    assert "lower(trim(meta_schema_drift_alerts.column_name))" in ignored_sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "drift_type, column_name",
+    [("missing_in_db", "cpu_power_old"), ("table_missing_in_db", "*")],
+)
+async def test_record_drift_alert_core_not_suppressed_for_deletion_types(drift_type, column_name):
+    """删除类差异不参与忽略抑制：即使历史上存在同名 ignored 记录，也要重新生成待处理告警。"""
+    mock_db = _make_async_db_mock()
+    pending_empty = MagicMock()
+    pending_empty.scalars.return_value.first.return_value = None
+    table_res = MagicMock()
+    table_res.scalar.return_value = 101
+    mock_db.execute.side_effect = [pending_empty, table_res]
+
+    alert = await MetadataDriftService.record_drift_alert_core(
+        mock_db,
+        dataset_id=1,
+        table_name="device_pue",
+        column_name=column_name,
+        drift_type=drift_type,
+        source="manual_inspection",
+    )
+
+    assert alert is not None
+    assert alert.status == 0
+    assert alert.drift_type == drift_type
+    # 仅执行 pending 去重 + table_id 反查两次查询，没有走 ignored 查询
+    assert mock_db.execute.call_count == 2
+    mock_db.add.assert_called_once_with(alert)
+
+
+@pytest.mark.asyncio
+async def test_unignore_alert_restores_pending():
+    """取消忽略：status 2 → 0，清空忽略时间与操作人。"""
+    mock_db = _make_async_db_mock()
+    alert = MetaSchemaDriftAlert(
+        id=20, dataset_id=1, table_name="orders", column_name="extra_col",
+        drift_type="new_in_db", status=2,
+        ignored_at=datetime(2026, 12, 18, 22, 15, 3), ignored_by="陈晓龙",
+    )
+    mock_alert_res = MagicMock()
+    mock_alert_res.scalars.return_value.first.return_value = alert
+    pending_empty_res = MagicMock()
+    pending_empty_res.scalars.return_value.first.return_value = None
+    mock_db.execute.side_effect = [mock_alert_res, pending_empty_res]
+
+    res = await MetadataDriftService.unignore_alert(mock_db, 20)
+
+    assert res["status"] == 0
+    assert res["restored_count"] == 1
+    assert res["merged_count"] == 0
+    assert alert.status == 0
+    assert alert.ignored_at is None
+    assert alert.ignored_by is None
+    assert "已恢复为待处理项" in res["message"]
+    mock_db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_unignore_alert_rejects_non_ignored_state():
+    """非已忽略状态的告警不能取消忽略，避免误改 pending/resolved 状态。"""
+    mock_db = _make_async_db_mock()
+    alert = MetaSchemaDriftAlert(
+        id=21, dataset_id=1, table_name="orders", column_name="extra_col",
+        drift_type="new_in_db", status=0,
+    )
+    mock_alert_res = MagicMock()
+    mock_alert_res.scalars.return_value.first.return_value = alert
+    mock_db.execute.return_value = mock_alert_res
+
+    with pytest.raises(ValueError, match="不是已忽略状态"):
+        await MetadataDriftService.unignore_alert(mock_db, 21)
+
+    assert alert.status == 0
+    mock_db.commit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_batch_unignore_alerts_restores_only_ignored():
+    """批量取消忽略：仅把 status=2 的记录恢复为待处理。"""
+    mock_db = _make_async_db_mock()
+    alert1 = MetaSchemaDriftAlert(
+        id=31, dataset_id=1, table_name="t1", column_name="c1", drift_type="new_in_db",
+        status=2, ignored_at=datetime.now(), ignored_by="陈晓龙",
+    )
+    alert2 = MetaSchemaDriftAlert(
+        id=32, dataset_id=1, table_name="t1", column_name="c2", drift_type="type_mismatch",
+        status=2, ignored_at=datetime.now(), ignored_by="林然",
+    )
+    alerts_res = MagicMock()
+    alerts_res.scalars.return_value.all.return_value = [alert1, alert2]
+    pending_rows_res = MagicMock()
+    pending_rows_res.all.return_value = []
+    mock_db.execute.side_effect = [alerts_res, pending_rows_res]
+
+    res = await MetadataDriftService.batch_unignore_alerts(mock_db, [31, 32, 99])
+
+    assert res["processed_count"] == 2
+    assert res["restored_count"] == 2
+    assert res["merged_count"] == 0
+    assert res["skipped_count"] == 1
+    assert alert1.status == 0 and alert2.status == 0
+    assert alert1.ignored_at is None and alert2.ignored_at is None
+    assert alert1.ignored_by is None and alert2.ignored_by is None
+    assert "已取消忽略 2 项差异" in res["message"]
+    assert "1 项已不是已忽略状态，已跳过" in res["message"]
+    mock_db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_batch_unignore_alerts_empty_result_no_commit():
+    """没有可取消忽略的记录时返回 0，不触发无意义提交。"""
+    mock_db = _make_async_db_mock()
+    mock_res = MagicMock()
+    mock_res.scalars.return_value.all.return_value = []
+    mock_db.execute.return_value = mock_res
+
+    res = await MetadataDriftService.batch_unignore_alerts(mock_db, [1, 2])
+
+    assert res["processed_count"] == 0
+    assert res["restored_count"] == 0
+    assert res["merged_count"] == 0
+    assert res["skipped_count"] == 2
+    assert "没有可取消忽略" in res["message"]
+    mock_db.commit.assert_not_called()
+
+@pytest.mark.asyncio
+async def test_unignore_alert_merges_existing_pending_duplicate():
+    """同差异已存在待处理告警时，取消忽略应删除重复 ignored 记录而不是恢复出两条 pending。"""
+    mock_db = _make_async_db_mock()
+    alert = MetaSchemaDriftAlert(
+        id=22, dataset_id=1, table_name="Orders", column_name="Extra_Col",
+        drift_type="new_in_db", status=2, ignored_by="陈晓龙",
+    )
+    mock_alert_res = MagicMock()
+    mock_alert_res.scalars.return_value.first.return_value = alert
+    pending_id_res = MagicMock()
+    pending_id_res.scalars.return_value.first.return_value = 99  # 已存在待处理告警 ID
+    mock_db.execute.side_effect = [mock_alert_res, pending_id_res]
+
+    res = await MetadataDriftService.unignore_alert(mock_db, 22)
+
+    assert res["status"] == 0
+    assert res["restored_count"] == 0
+    assert res["merged_count"] == 1
+    assert "已合并去重" in res["message"]
+    mock_db.delete.assert_awaited_once_with(alert)
+    mock_db.commit.assert_awaited_once()
+    pending_sql = str(mock_db.execute.call_args_list[1].args[0].compile()).lower()
+    assert "lower(trim(meta_schema_drift_alerts.table_name))" in pending_sql
+    assert "lower(trim(meta_schema_drift_alerts.column_name))" in pending_sql
+
+
+@pytest.mark.asyncio
+async def test_batch_unignore_merges_pending_and_intra_batch_duplicates():
+    """批量取消忽略：已有同指纹 pending 或本批多条同指纹 ignored 均合并删除，避免重复待处理。"""
+    mock_db = _make_async_db_mock()
+    alert1 = MetaSchemaDriftAlert(
+        id=41, dataset_id=1, table_name="t1", column_name="c1",
+        drift_type="new_in_db", status=2,
+    )
+    alert2 = MetaSchemaDriftAlert(
+        id=42, dataset_id=1, table_name="T1", column_name="C1",
+        drift_type="new_in_db", status=2,
+    )
+    alerts_res = MagicMock()
+    alerts_res.scalars.return_value.all.return_value = [alert1, alert2]
+    pending_rows_res = MagicMock()
+    pending_rows_res.all.return_value = [(1, "t1", "c1", "new_in_db")]
+    mock_db.execute.side_effect = [alerts_res, pending_rows_res]
+
+    res = await MetadataDriftService.batch_unignore_alerts(mock_db, [41, 42, 42])
+
+    assert res["processed_count"] == 2
+    assert res["restored_count"] == 0
+    assert res["merged_count"] == 2
+    assert res["skipped_count"] == 0
+    assert "已合并去重" in res["message"]
+    assert mock_db.delete.await_count == 2
+    mock_db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_batch_unignore_dedupes_intra_batch_same_fingerprint():
+    """同一次批量取消忽略中两条同指纹 ignored（无既有 pending）：仅保留一条恢复为 pending。"""
+    mock_db = _make_async_db_mock()
+    alert1 = MetaSchemaDriftAlert(
+        id=51, dataset_id=1, table_name="t1", column_name="c1",
+        drift_type="type_mismatch", status=2,
+    )
+    alert2 = MetaSchemaDriftAlert(
+        id=52, dataset_id=1, table_name="t1", column_name="c1",
+        drift_type="type_mismatch", status=2,
+    )
+    alerts_res = MagicMock()
+    alerts_res.scalars.return_value.all.return_value = [alert1, alert2]
+    pending_rows_res = MagicMock()
+    pending_rows_res.all.return_value = []
+    mock_db.execute.side_effect = [alerts_res, pending_rows_res]
+
+    res = await MetadataDriftService.batch_unignore_alerts(mock_db, [51, 52])
+
+    assert res["processed_count"] == 2
+    assert res["restored_count"] == 1
+    assert res["merged_count"] == 1
+    assert alert1.status == 0
+    mock_db.delete.assert_awaited_once_with(alert2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, action",
+    [(1, "ignore"), (2, "ignore"), (1, "drop_column"), (2, "add_column")],
+)
+async def test_resolve_alert_rejects_non_pending_state(status, action):
+    """已处置/已忽略的告警不可再被处置（避免 resolved 被改成 ignored 形成静默抑制）。"""
+    mock_db = _make_async_db_mock()
+    alert = MetaSchemaDriftAlert(
+        id=61, dataset_id=1, table_name="t1", column_name="c1",
+        drift_type="new_in_db", status=status,
+    )
+    mock_alert_res = MagicMock()
+    mock_alert_res.scalars.return_value.first.return_value = alert
+    mock_db.execute.return_value = mock_alert_res
+
+    with pytest.raises(ValueError, match="不能重复处置"):
+        await MetadataDriftService.resolve_alert(mock_db, 61, action=action)
+
+    assert alert.status == status
+    mock_db.commit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_batch_drop_table_skips_linked_resolved_alert_without_failed_count():
+    """批量下线整表时，同表第二条 pending 告警已被前一条联动置为 resolved，应计 skipped 而非 failed。"""
+    mock_db = _make_async_db_mock()
+    alert1 = MetaSchemaDriftAlert(
+        id=71, dataset_id=1, table_name="dropped_orders", column_name="*",
+        drift_type="table_missing_in_db", status=0,
+    )
+    alert2 = MetaSchemaDriftAlert(
+        id=72, dataset_id=1, table_name="dropped_orders", column_name="*",
+        drift_type="table_missing_in_db", status=0,
+    )
+    table = MetaTable(id=20, dataset_id=1, physical_name="dropped_orders")
+
+    alerts_res = MagicMock()
+    alerts_res.scalars.return_value.all.return_value = [alert1, alert2]
+    table_res = MagicMock()
+    table_res.scalars.return_value.first.return_value = table
+    other_res = MagicMock()
+    other_res.scalars.return_value.all.return_value = [alert2]
+    mock_db.execute.side_effect = [alerts_res, table_res, other_res]
+
+    with patch.object(MetadataDriftService, "_try_sync_local_vector", new_callable=AsyncMock):
+        res = await MetadataDriftService.batch_resolve_alerts(
+            mock_db, dataset_id=1, action="drop_table", drift_type="table_missing_in_db"
+        )
+
+    assert res["processed_count"] == 1
+    assert res["failed_count"] == 0
+    assert res["skipped_count"] == 1
+    assert alert1.status == 1
+    assert alert2.status == 1
+    assert "处置失败" not in res["message"]
+
+
+@pytest.mark.asyncio
+async def test_batch_resolve_alerts_global_skips_linked_resolved_alert_without_failed_count():
+    """全局批量下线整表：同表第二条 pending 告警被联动置为 resolved 后应计 skipped 而非 failed。"""
+    mock_db = _make_async_db_mock()
+    alert1 = MetaSchemaDriftAlert(
+        id=81, dataset_id=1, table_name="dropped_orders", column_name="*",
+        drift_type="table_missing_in_db", status=0,
+    )
+    alert2 = MetaSchemaDriftAlert(
+        id=82, dataset_id=1, table_name="dropped_orders", column_name="*",
+        drift_type="table_missing_in_db", status=0,
+    )
+    table = MetaTable(id=21, dataset_id=1, physical_name="dropped_orders")
+
+    alerts_res = MagicMock()
+    alerts_res.scalars.return_value.all.return_value = [alert1, alert2]
+    table_res = MagicMock()
+    table_res.scalars.return_value.first.return_value = table
+    other_res = MagicMock()
+    other_res.scalars.return_value.all.return_value = [alert2]
+    mock_db.execute.side_effect = [alerts_res, table_res, other_res]
+
+    with patch.object(MetadataDriftService, "_try_sync_local_vector", new_callable=AsyncMock):
+        res = await MetadataDriftService.batch_resolve_alerts_global(
+            mock_db, action="drop_table", drift_type="table_missing_in_db"
+        )
+
+    assert res["processed_count"] == 1
+    assert res["failed_count"] == 0
+    assert res["skipped_count"] == 1
+    assert alert1.status == 1
+    assert alert2.status == 1
+    assert "1 项已跳过（类型不匹配或已处置）" in res["message"]
+    assert "处置失败" not in res["message"]

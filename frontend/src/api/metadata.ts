@@ -604,6 +604,10 @@ export const metadataApi = {
       auto_ai?: boolean;
     }
   ) => axios.post<any>(`${API_BASE}/drift-alerts/batch-resolve`, data),
+  unignoreDriftAlert: (alertId: number) =>
+    axios.post<any>(`${API_BASE}/drift-alerts/${alertId}/unignore`),
+  batchUnignoreDriftAlerts: (data: { alert_ids: number[] }) =>
+    axios.post<any>(`${API_BASE}/drift-alerts/batch-unignore`, data),
   analyzeNewColumn: (alertId: number, withSamples = true) =>
     axios.post<AnalyzeColumnResult>(`${API_BASE}/drift-alerts/${alertId}/analyze-new-column`, {
       with_samples: withSamples,
@@ -672,6 +676,8 @@ export interface MetaDriftAlert {
   error_sample?: string | null;
   hit_count: number;
   status: number; // 0: pending, 1: resolved, 2: ignored
+  ignored_at?: string | null;
+  ignored_by?: string | null;
   created_at?: string;
   updated_at?: string;
 }

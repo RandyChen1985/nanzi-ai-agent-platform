@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.models.metadata import MetaColumn, MetaDataset, MetaTable
+from app.models.metadata import MetaColumn, MetaDataset, MetaSchemaDriftAlert, MetaTable
 from app.services.metadata_inspection_service import MetadataInspectionService, _normalize_col_type
 
 pytestmark = pytest.mark.no_infrastructure
@@ -252,6 +252,8 @@ async def test_inspect_all_datasets_full_flow():
         assert last_publish["event"] == "completed"
         assert "1 处物理新增" in last_publish["message"]
         assert "1 处类型不一致" in last_publish["message"]
+        # 该用例中 id / created_on 均无元数据描述 → 2 处备注缺失也应纳入全库汇总
+        assert "2 处备注缺失" in last_publish["message"]
 
 
 @pytest.mark.asyncio
@@ -413,4 +415,184 @@ async def test_inspect_dataset_empty_tables_writes_quality_score():
     assert res["success"] is True
     assert dataset.quality_score == 100
     assert res["quality_score"] == 100
+    # 空数据集早返回结构与正常路径保持一致（下游可按同一 key 集合读取）
+    assert set(res.keys()) == {
+        "success",
+        "tables_scanned",
+        "columns_scanned",
+        "missing_tables_count",
+        "stale_count",
+        "new_count",
+        "mismatch_count",
+        "missing_comment_count",
+        "ignored_suppressed_count",
+        "quality_score",
+        "diff_summary",
+    }
+    assert res["columns_scanned"] == 0
     mock_db.commit.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_inspect_dataset_suppresses_ignored_diffs_and_reports_counts():
+    """巡检命中已忽略记录时不再计入待处理差异与质量扣分；删除类差异照常生成告警。"""
+    mock_db = AsyncMock()
+    col_id = MetaColumn(physical_name="id", type="bigint", description="主键")
+    col_status = MetaColumn(physical_name="status", type="varchar(20)", description="订单状态")
+    col_name = MetaColumn(physical_name="name", type="varchar(50)", description="")  # 备注缺失
+    col_legacy = MetaColumn(physical_name="legacy_col", type="int", description="历史字段")  # 物理缺失
+    table = MetaTable(physical_name="orders", columns=[col_id, col_status, col_name, col_legacy])
+    dataset = MetaDataset(id=11, name="order_ds", data_source="mysql_main", tables=[table])
+
+    mock_adapter = AsyncMock()
+    mock_adapter.get_tables.return_value = [{"name": "orders"}]
+    mock_adapter.get_columns.return_value = [
+        {"name": "id", "type": "bigint"},
+        {"name": "status", "type": "timestamp"},  # 元数据 string ↔ 物理 datetime → type_mismatch
+        {"name": "name", "type": "varchar(50)"},  # 元数据备注为空 → missing_comment
+        {"name": "extra_col", "type": "text"},    # 物理新增字段 → new_in_db
+    ]
+
+    ignored_alert = MetaSchemaDriftAlert(id=1, dataset_id=11, status=2)
+    pending_alert = MetaSchemaDriftAlert(id=2, dataset_id=11, status=0)
+
+    async def fake_record(_db, **kwargs):
+        if kwargs.get("drift_type") in ("new_in_db", "type_mismatch", "missing_comment"):
+            return ignored_alert
+        return pending_alert
+
+    with patch("app.services.metadata_service.MetadataService.get_dataset_by_id", new_callable=AsyncMock) as mock_get_ds, \
+         patch("app.services.metadata_inspection_service.get_adapter", new_callable=AsyncMock) as mock_get_adapter, \
+         patch("app.services.metadata_drift_service.MetadataDriftService.record_drift_alert_core", side_effect=fake_record) as mock_record_alert, \
+         patch("app.services.metadata_sync_log_service.metadata_sync_log_service.publish", new_callable=AsyncMock) as mock_publish:
+
+        mock_get_ds.return_value = dataset
+        mock_get_adapter.return_value = mock_adapter
+
+        res = await MetadataInspectionService.inspect_dataset(mock_db, dataset_id=11, task_id="task_ignored")
+
+    assert res["success"] is True
+    assert res["stale_count"] == 1
+    assert res["new_count"] == 0
+    assert res["mismatch_count"] == 0
+    assert res["ignored_suppressed_count"] == 3
+    assert mock_record_alert.call_count == 4
+    stale_calls = [
+        c for c in mock_record_alert.call_args_list
+        if c.kwargs.get("drift_type") == "missing_in_db"
+    ]
+    assert len(stale_calls) == 1
+    publish_text = "\n".join(c.kwargs.get("message", "") for c in mock_publish.call_args_list)
+    assert "命中忽略记录，本次不再提示" in publish_text
+    assert "（物理新增字段）" in publish_text
+    assert "（类型不匹配）" in publish_text
+    assert "（备注缺失）" in publish_text
+    completed_calls = [c for c in mock_publish.call_args_list if c.kwargs.get("event") == "completed"]
+    assert len(completed_calls) == 1
+    assert "1 处字段物理缺失" in completed_calls[0].kwargs["message"]
+    assert "另有 3 处已忽略差异不再提示" in completed_calls[0].kwargs["message"]
+    # diff_summary 仅保留待处理差异，不把已忽略的列当作待处理差异返回
+    assert res["diff_summary"] == [{
+        "table_name": "orders",
+        "stale_columns": ["legacy_col"],
+        "new_columns": [],
+        "type_mismatches": [],
+        "missing_comments": [],
+    }]
+    # 已忽略的新增/类型不匹配/备注缺失不再扣质量分，仅待处理的字段缺失计入
+    dims = {d["key"]: d for d in dataset.quality_breakdown["dimensions"]}
+    assert dims["coverage"]["problem_count"] == 1
+    assert dims["consistency"]["problem_count"] == 0
+    assert dims["documentation"]["problem_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_inspect_all_datasets_aggregates_ignored_suppressed_count():
+    """全库巡检：已忽略差异不计入新增计数，但汇总与返回结果需体现已忽略数量。"""
+    mock_db = AsyncMock()
+    col1 = MetaColumn(physical_name="id", type="bigint", description="主键")
+    table = MetaTable(physical_name="products", columns=[col1])
+    dataset = MetaDataset(id=12, name="product_ds", data_source="mysql_main", tables=[table], status=1)
+
+    dataset_result = MagicMock()
+    dataset_result.scalars.return_value.all.return_value = [dataset]
+    mock_db.execute.return_value = dataset_result
+
+    mock_adapter = AsyncMock()
+    mock_adapter.get_tables.return_value = [{"name": "products"}]
+    mock_adapter.get_columns.return_value = [
+        {"name": "id", "type": "bigint"},
+        {"name": "legacy_extra", "type": "text"},
+    ]
+
+    ignored_alert = MetaSchemaDriftAlert(id=1, dataset_id=12, status=2)
+
+    async def fake_record(_db, **kwargs):
+        return ignored_alert
+
+    with patch("app.services.metadata_service.MetadataService.get_dataset_by_id", new_callable=AsyncMock) as mock_get_ds, \
+         patch("app.services.metadata_inspection_service.get_adapter", new_callable=AsyncMock) as mock_get_adapter, \
+         patch("app.services.metadata_drift_service.MetadataDriftService.record_drift_alert_core", side_effect=fake_record), \
+         patch("app.services.metadata_sync_log_service.metadata_sync_log_service.publish", new_callable=AsyncMock) as mock_publish:
+
+        mock_get_ds.return_value = dataset
+        mock_get_adapter.return_value = mock_adapter
+
+        res = await MetadataInspectionService.inspect_all_datasets(mock_db, task_id="task_all_ignored")
+
+    assert res["success"] is True
+    assert res["new_count"] == 0
+    assert res["ignored_suppressed_count"] == 1
+    assert res["drift_datasets_count"] == 0
+    last_publish = mock_publish.call_args_list[-1].kwargs
+    assert last_publish["event"] == "completed"
+    assert "无待处理漂移差异" in last_publish["message"]
+    assert "1 处已忽略差异不再提示" in last_publish["message"]
+
+
+@pytest.mark.asyncio
+async def test_inspect_all_datasets_mixed_pending_and_ignored_summary():
+    """全库巡检：待处理与已忽略差异并存时，汇总同时体现待处理计数与已忽略数量。"""
+    mock_db = AsyncMock()
+    col_id = MetaColumn(physical_name="id", type="bigint", description="主键")
+    col_old = MetaColumn(physical_name="old_col", type="int", description="旧字段")
+    table = MetaTable(physical_name="orders", columns=[col_id, col_old])
+    dataset = MetaDataset(id=13, name="orders_ds", data_source="mysql_main", tables=[table], status=1)
+
+    dataset_result = MagicMock()
+    dataset_result.scalars.return_value.all.return_value = [dataset]
+    mock_db.execute.return_value = dataset_result
+
+    mock_adapter = AsyncMock()
+    mock_adapter.get_tables.return_value = [{"name": "orders"}]
+    mock_adapter.get_columns.return_value = [
+        {"name": "id", "type": "bigint"},
+        {"name": "extra_new", "type": "text"},
+    ]
+
+    ignored_alert = MetaSchemaDriftAlert(id=1, dataset_id=13, status=2)
+    pending_alert = MetaSchemaDriftAlert(id=2, dataset_id=13, status=0)
+
+    async def fake_record(_db, **kwargs):
+        return ignored_alert if kwargs.get("drift_type") == "new_in_db" else pending_alert
+
+    with patch("app.services.metadata_service.MetadataService.get_dataset_by_id", new_callable=AsyncMock) as mock_get_ds, \
+         patch("app.services.metadata_inspection_service.get_adapter", new_callable=AsyncMock) as mock_get_adapter, \
+         patch("app.services.metadata_drift_service.MetadataDriftService.record_drift_alert_core", side_effect=fake_record), \
+         patch("app.services.metadata_sync_log_service.metadata_sync_log_service.publish", new_callable=AsyncMock) as mock_publish:
+
+        mock_get_ds.return_value = dataset
+        mock_get_adapter.return_value = mock_adapter
+
+        res = await MetadataInspectionService.inspect_all_datasets(mock_db, task_id="task_all_mixed")
+
+    assert res["success"] is True
+    assert res["stale_count"] == 1
+    assert res["new_count"] == 0
+    assert res["ignored_suppressed_count"] == 1
+    assert res["drift_datasets_count"] == 1
+    messages = [c.kwargs.get("message", "") for c in mock_publish.call_args_list]
+    assert any("另有 1 处已忽略差异不再提示" in m for m in messages)
+    last_message = messages[-1]
+    assert "1 处字段物理缺失" in last_message
+    assert "另有 1 处已忽略差异不再提示" in last_message

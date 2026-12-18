@@ -44,6 +44,13 @@ _STR_EXACT = {"text", "string", "tinytext", "mediumtext", "longtext", "citext"}
 _BIN_PREFIXES = ("blob", "binary", "bytea", "varbinary")
 _BIN_EXACT = {"image", "raw", "tinyblob", "mediumblob", "longblob"}
 
+# 可被忽略的差异类型 → 巡检日志中的中文名（删除类差异必须处理，不参与忽略判定）
+_IGNORED_DIFF_LABELS = {
+    "new_in_db": "物理新增字段",
+    "type_mismatch": "类型不匹配",
+    "missing_comment": "备注缺失",
+}
+
 
 def _normalize_col_type(t: str) -> str:
     """提取列类型大类，剔除 (长度)、unsigned、Nullable 等修饰符，实现跨方言鲁棒比对。
@@ -126,6 +133,7 @@ class MetadataInspectionService:
                 "columns_scanned": 0,
                 "stale_count": 0,
                 "new_count": 0,
+                "ignored_suppressed_count": 0,
                 "unreadable_tables_count": 0,
                 "diff_summary": [],
             }
@@ -137,6 +145,7 @@ class MetadataInspectionService:
         total_new = 0
         total_mismatch = 0
         total_missing_comments = 0
+        total_ignored_suppressed = 0
         unreadable_tables_count = 0
         diff_summary: List[Dict[str, Any]] = []
 
@@ -269,14 +278,9 @@ class MetadataInspectionService:
                     message=f"{prefix}[表 {idx}/{total_tables}] ✓ 表 {phys_name} 物理结构一致 ({len(phys_col_names)} 列正常)",
                 )
             else:
-                table_diff: Dict[str, Any] = {
-                    "table_name": phys_name,
-                    "stale_columns": stale_cols,
-                    "new_columns": new_cols,
-                    "type_mismatches": mismatch_cols,
-                    "missing_comments": missing_comment_cols,
-                }
-                diff_summary.append(table_diff)
+                pending_new_cols: List[str] = []
+                pending_mismatch_cols: List[str] = []
+                pending_comment_cols: List[str] = []
 
                 if stale_cols:
                     total_stale += len(stale_cols)
@@ -297,16 +301,10 @@ class MetadataInspectionService:
                         )
 
                 if new_cols:
-                    total_new += len(new_cols)
                     for col in new_cols:
                         meta_info = phys_col_map.get(col, {})
                         col_type = meta_info.get("type") or "unknown"
-                        await emit(
-                            progress=pct,
-                            stage="scanning",
-                            message=f"{prefix}[表 {idx}/{total_tables}] ℹ️ 发现物理新增字段: {phys_name}.{col} (类型: {col_type})",
-                        )
-                        await MetadataDriftService.record_drift_alert_core(
+                        recorded = await MetadataDriftService.record_drift_alert_core(
                             db,
                             dataset_id=dataset.id,
                             table_name=phys_name,
@@ -315,20 +313,32 @@ class MetadataInspectionService:
                             source="manual_inspection",
                             error_sample=f"巡检发现：物理表新增列，类型 {col_type}",
                         )
+                        if getattr(recorded, "status", None) == 2:
+                            total_ignored_suppressed += 1
+                            await emit(
+                                progress=pct,
+                                stage="scanning",
+                                message=(
+                                    f"{prefix}[表 {idx}/{total_tables}] 已忽略差异: {phys_name}.{col}"
+                                    f"（{_IGNORED_DIFF_LABELS['new_in_db']}）命中忽略记录，本次不再提示"
+                                ),
+                            )
+                        else:
+                            total_new += 1
+                            pending_new_cols.append(col)
+                            await emit(
+                                progress=pct,
+                                stage="scanning",
+                                message=f"{prefix}[表 {idx}/{total_tables}] ℹ️ 发现物理新增字段: {phys_name}.{col} (类型: {col_type})",
+                            )
 
                 if mismatch_cols:
-                    total_mismatch += len(mismatch_cols)
                     for col in mismatch_cols:
                         meta_c = meta_col_objs.get(col)
                         phys_c = phys_col_map.get(col, {})
                         meta_t = str(getattr(meta_c, "type", "") or "").strip()
                         phys_t = str(phys_c.get("type") or "").strip()
-                        await emit(
-                            progress=pct,
-                            stage="scanning",
-                            message=f"{prefix}[表 {idx}/{total_tables}] ⚠️ 发现字段类型不一致: {phys_name}.{col}（元数据: {meta_t} vs 物理库: {phys_t}）",
-                        )
-                        await MetadataDriftService.record_drift_alert_core(
+                        recorded = await MetadataDriftService.record_drift_alert_core(
                             db,
                             dataset_id=dataset.id,
                             table_name=phys_name,
@@ -337,16 +347,28 @@ class MetadataInspectionService:
                             source="manual_inspection",
                             error_sample=f"巡检发现类型不匹配：元数据声明为 {meta_t}，物理库实际为 {phys_t}",
                         )
+                        if getattr(recorded, "status", None) == 2:
+                            total_ignored_suppressed += 1
+                            await emit(
+                                progress=pct,
+                                stage="scanning",
+                                message=(
+                                    f"{prefix}[表 {idx}/{total_tables}] 已忽略差异: {phys_name}.{col}"
+                                    f"（{_IGNORED_DIFF_LABELS['type_mismatch']}）命中忽略记录，本次不再提示"
+                                ),
+                            )
+                        else:
+                            total_mismatch += 1
+                            pending_mismatch_cols.append(col)
+                            await emit(
+                                progress=pct,
+                                stage="scanning",
+                                message=f"{prefix}[表 {idx}/{total_tables}] ⚠️ 发现字段类型不一致: {phys_name}.{col}（元数据: {meta_t} vs 物理库: {phys_t}）",
+                            )
 
                 if missing_comment_cols:
-                    total_missing_comments += len(missing_comment_cols)
                     for col in missing_comment_cols:
-                        await emit(
-                            progress=pct,
-                            stage="scanning",
-                            message=f"{prefix}[表 {idx}/{total_tables}] ⚠️ 发现字段备注缺失: {phys_name}.{col}（元数据字段备注未填写）",
-                        )
-                        await MetadataDriftService.record_drift_alert_core(
+                        recorded = await MetadataDriftService.record_drift_alert_core(
                             db,
                             dataset_id=dataset.id,
                             table_id=table.id,
@@ -356,6 +378,33 @@ class MetadataInspectionService:
                             source="manual_inspection",
                             error_sample=f"巡检发现：字段 {phys_name}.{col} 的元数据备注为空或未认真填写（备注等于字段名），需要补充业务描述",
                         )
+                        if getattr(recorded, "status", None) == 2:
+                            total_ignored_suppressed += 1
+                            await emit(
+                                progress=pct,
+                                stage="scanning",
+                                message=(
+                                    f"{prefix}[表 {idx}/{total_tables}] 已忽略差异: {phys_name}.{col}"
+                                    f"（{_IGNORED_DIFF_LABELS['missing_comment']}）命中忽略记录，本次不再提示"
+                                ),
+                            )
+                        else:
+                            total_missing_comments += 1
+                            pending_comment_cols.append(col)
+                            await emit(
+                                progress=pct,
+                                stage="scanning",
+                                message=f"{prefix}[表 {idx}/{total_tables}] ⚠️ 发现字段备注缺失: {phys_name}.{col}（元数据字段备注未填写）",
+                            )
+
+                if stale_cols or pending_new_cols or pending_mismatch_cols or pending_comment_cols:
+                    diff_summary.append({
+                        "table_name": phys_name,
+                        "stale_columns": stale_cols,
+                        "new_columns": pending_new_cols,
+                        "type_mismatches": pending_mismatch_cols,
+                        "missing_comments": pending_comment_cols,
+                    })
 
         return {
             "tables_scanned": total_tables,
@@ -365,6 +414,7 @@ class MetadataInspectionService:
             "new_count": total_new,
             "mismatch_count": total_mismatch,
             "missing_comment_count": total_missing_comments,
+            "ignored_suppressed_count": total_ignored_suppressed,
             "unreadable_tables_count": unreadable_tables_count,
             "diff_summary": diff_summary,
         }
@@ -471,8 +521,14 @@ class MetadataInspectionService:
             return {
                 "success": True,
                 "tables_scanned": 0,
+                "columns_scanned": 0,
+                "missing_tables_count": 0,
                 "stale_count": 0,
                 "new_count": 0,
+                "mismatch_count": 0,
+                "missing_comment_count": 0,
+                "ignored_suppressed_count": 0,
+                "diff_summary": [],
                 "quality_score": dataset.quality_score,
             }
 
@@ -499,12 +555,23 @@ class MetadataInspectionService:
         total_stale = scan_res["stale_count"]
         total_new = scan_res["new_count"]
         total_mismatch = scan_res.get("mismatch_count", 0)
+        total_missing_comments = scan_res.get("missing_comment_count", 0)
+        total_ignored_suppressed = scan_res.get("ignored_suppressed_count", 0)
 
         summary_msg = (
             f"巡检完成！共扫描 {total_tables} 张表、{total_columns_scanned} 个元数据列。"
         )
-        if total_missing_tables == 0 and total_stale == 0 and total_new == 0 and total_mismatch == 0:
-            summary_msg += " 物理库结构完全一致，未发现任何漂移。"
+        if (
+            total_missing_tables == 0
+            and total_stale == 0
+            and total_new == 0
+            and total_mismatch == 0
+            and total_missing_comments == 0
+        ):
+            if total_ignored_suppressed > 0:
+                summary_msg += f" 未发现待处理漂移差异，另有 {total_ignored_suppressed} 处已忽略差异不再提示。"
+            else:
+                summary_msg += " 物理库结构完全一致，未发现任何漂移。"
         else:
             diff_parts = []
             if total_missing_tables > 0:
@@ -515,7 +582,12 @@ class MetadataInspectionService:
                 diff_parts.append(f"{total_new} 处物理新增")
             if total_mismatch > 0:
                 diff_parts.append(f"{total_mismatch} 处类型不一致")
-            summary_msg += f" 检出 {'、'.join(diff_parts)}，已汇总至待处理告警。"
+            if total_missing_comments > 0:
+                diff_parts.append(f"{total_missing_comments} 处备注缺失")
+            summary_msg += f" 检出 {'、'.join(diff_parts)}，已汇总至待处理告警"
+            if total_ignored_suppressed > 0:
+                summary_msg += f"；另有 {total_ignored_suppressed} 处已忽略差异不再提示"
+            summary_msg += "。"
 
         await emit(
             progress=100,
@@ -532,6 +604,8 @@ class MetadataInspectionService:
             "stale_count": total_stale,
             "new_count": total_new,
             "mismatch_count": total_mismatch,
+            "missing_comment_count": total_missing_comments,
+            "ignored_suppressed_count": total_ignored_suppressed,
             "quality_score": dataset.quality_score,
             "diff_summary": scan_res["diff_summary"],
         }
@@ -603,6 +677,8 @@ class MetadataInspectionService:
         total_stale_all = 0
         total_new_all = 0
         total_mismatch_all = 0
+        total_missing_comments_all = 0
+        total_ignored_all = 0
         drift_datasets_count = 0
         failed_datasets_count = 0
 
@@ -677,6 +753,8 @@ class MetadataInspectionService:
             stale = scan_res["stale_count"]
             new = scan_res["new_count"]
             mismatch = scan_res.get("mismatch_count", 0)
+            missing_comments = scan_res.get("missing_comment_count", 0)
+            ignored_cnt = scan_res.get("ignored_suppressed_count", 0)
 
             total_tables_all += t_scanned
             total_columns_all += c_scanned
@@ -684,8 +762,10 @@ class MetadataInspectionService:
             total_stale_all += stale
             total_new_all += new
             total_mismatch_all += mismatch
+            total_missing_comments_all += missing_comments
+            total_ignored_all += ignored_cnt
 
-            if missing_tables > 0 or stale > 0 or new > 0 or mismatch > 0:
+            if missing_tables > 0 or stale > 0 or new > 0 or mismatch > 0 or missing_comments > 0:
                 drift_datasets_count += 1
                 diff_desc = []
                 if missing_tables > 0:
@@ -696,38 +776,64 @@ class MetadataInspectionService:
                     diff_desc.append(f"{new} 处新增")
                 if mismatch > 0:
                     diff_desc.append(f"{mismatch} 处类型不一致")
+                if missing_comments > 0:
+                    diff_desc.append(f"{missing_comments} 处备注缺失")
                 logger.warning(
                     f"  ⚠️ [{idx}/{total_ds}] 数据集 '{ds_name}' 检出差异: {'、'.join(diff_desc)} (表: {t_scanned}, 字段: {c_scanned})"
                 )
+                dataset_msg = f"{ds_prefix}⚠️ 巡检完毕: 检出 {'、'.join(diff_desc)}"
+                if ignored_cnt > 0:
+                    dataset_msg += f"（另有 {ignored_cnt} 处已忽略差异不再提示）"
                 await emit(
                     progress=ds_base_pct + ds_range_pct,
                     stage="scanning",
-                    message=f"{ds_prefix}⚠️ 巡检完毕: 检出 {'、'.join(diff_desc)}",
+                    message=dataset_msg,
                 )
             else:
-                logger.info(
-                    f"  ✅ [{idx}/{total_ds}] 数据集 '{ds_name}' 结构完全一致 (扫描 {t_scanned} 张表, {c_scanned} 个字段)"
-                )
-                await emit(
-                    progress=ds_base_pct + ds_range_pct,
-                    stage="scanning",
-                    message=f"{ds_prefix}✓ 巡检完毕: {t_scanned} 张表结构均与物理库一致",
-                )
+                if ignored_cnt > 0:
+                    logger.info(
+                        f"  ✅ [{idx}/{total_ds}] 数据集 '{ds_name}' 无待处理差异（{ignored_cnt} 处已忽略）(扫描 {t_scanned} 张表, {c_scanned} 个字段)"
+                    )
+                    await emit(
+                        progress=ds_base_pct + ds_range_pct,
+                        stage="scanning",
+                        message=f"{ds_prefix}✓ 巡检完毕: {t_scanned} 张表无待处理差异（{ignored_cnt} 处已忽略差异不再提示）",
+                    )
+                else:
+                    logger.info(
+                        f"  ✅ [{idx}/{total_ds}] 数据集 '{ds_name}' 结构完全一致 (扫描 {t_scanned} 张表, {c_scanned} 个字段)"
+                    )
+                    await emit(
+                        progress=ds_base_pct + ds_range_pct,
+                        stage="scanning",
+                        message=f"{ds_prefix}✓ 巡检完毕: {t_scanned} 张表结构均与物理库一致",
+                    )
 
         # 提交所有沉淀的告警记录
         await db.commit()
 
         logger.info(
             f"🏁 [元数据全库巡检] 批量比对结束: 共扫描 {total_ds} 个数据集、{total_tables_all} 张物理表、{total_columns_all} 个字段 | "
-            f"表缺失: {total_missing_tables_all} | 字段缺失: {total_stale_all} | 新增: {total_new_all} | 类型不匹配: {total_mismatch_all} | 数据源连接失败: {failed_datasets_count}"
+            f"表缺失: {total_missing_tables_all} | 字段缺失: {total_stale_all} | 新增: {total_new_all} | 类型不匹配: {total_mismatch_all} | "
+            f"备注缺失: {total_missing_comments_all} | 已忽略不再提示: {total_ignored_all} | 数据源连接失败: {failed_datasets_count}"
         )
 
         # 汇总全库巡检报告
         summary_msg = (
             f"全库批量巡检完成！共扫描 {total_ds} 个数据集、{total_tables_all} 张物理表、{total_columns_all} 个元数据列。"
         )
-        if total_missing_tables_all == 0 and total_stale_all == 0 and total_new_all == 0 and total_mismatch_all == 0 and failed_datasets_count == 0:
-            summary_msg += " 恭喜！全库物理表结构完全一致，未发现任何漂移差异。"
+        if (
+            total_missing_tables_all == 0
+            and total_stale_all == 0
+            and total_new_all == 0
+            and total_mismatch_all == 0
+            and total_missing_comments_all == 0
+            and failed_datasets_count == 0
+        ):
+            if total_ignored_all > 0:
+                summary_msg += f" 全库无待处理漂移差异，另有 {total_ignored_all} 处已忽略差异不再提示。"
+            else:
+                summary_msg += " 恭喜！全库物理表结构完全一致，未发现任何漂移差异。"
         else:
             diff_parts = []
             if total_missing_tables_all > 0:
@@ -738,13 +844,25 @@ class MetadataInspectionService:
                 diff_parts.append(f"{total_new_all} 处物理新增")
             if total_mismatch_all > 0:
                 diff_parts.append(f"{total_mismatch_all} 处类型不一致")
+            if total_missing_comments_all > 0:
+                diff_parts.append(f"{total_missing_comments_all} 处备注缺失")
 
-            summary_msg += (
-                f" 累计在 {drift_datasets_count} 个数据集中检出 {'、'.join(diff_parts)}"
-            )
-            if failed_datasets_count > 0:
-                summary_msg += f"（另有 {failed_datasets_count} 个数据集因数据源连接失败未能比对）"
-            summary_msg += "，已全部收拢至全局漂移治理大盘供人机协同处置。"
+            if diff_parts:
+                summary_msg += (
+                    f" 累计在 {drift_datasets_count} 个数据集中检出 {'、'.join(diff_parts)}"
+                )
+                if failed_datasets_count > 0:
+                    summary_msg += f"（另有 {failed_datasets_count} 个数据集因数据源连接失败未能比对）"
+                summary_msg += "，已全部收拢至全局漂移治理大盘供人机协同处置"
+            elif failed_datasets_count > 0:
+                summary_msg += (
+                    f" {failed_datasets_count} 个数据集因数据源连接失败未能比对，其余数据集无待处理漂移差异"
+                )
+            else:
+                summary_msg += " 未发现待处理漂移差异"
+            if total_ignored_all > 0:
+                summary_msg += f"；另有 {total_ignored_all} 处已忽略差异不再提示"
+            summary_msg += "。"
 
         await emit(
             progress=100,
@@ -762,7 +880,8 @@ class MetadataInspectionService:
             "stale_count": total_stale_all,
             "new_count": total_new_all,
             "mismatch_count": total_mismatch_all,
+            "missing_comment_count": total_missing_comments_all,
+            "ignored_suppressed_count": total_ignored_all,
             "drift_datasets_count": drift_datasets_count,
             "failed_datasets_count": failed_datasets_count,
         }
-
