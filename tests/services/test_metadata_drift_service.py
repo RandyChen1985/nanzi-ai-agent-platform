@@ -1500,3 +1500,156 @@ async def test_batch_resolve_alerts_global_skips_linked_resolved_alert_without_f
     assert alert2.status == 1
     assert "1 项已跳过（类型不匹配或已处置）" in res["message"]
     assert "处置失败" not in res["message"]
+
+
+def test_select_reconcile_targets_respects_scanned_scope_and_drift_type():
+    """对账目标：只处理本次成功覆盖表上未再出现的指纹；已出现的忽略/待处理均保持原状。"""
+    alerts = [
+        MetaSchemaDriftAlert(
+            id=1, dataset_id=1, table_name=" Orders ", column_name=" Extra ",
+            drift_type="new_in_db", status=2,
+        ),
+        MetaSchemaDriftAlert(
+            id=2, dataset_id=1, table_name="orders", column_name="keep_col",
+            drift_type="new_in_db", status=0,
+        ),
+        MetaSchemaDriftAlert(
+            id=3, dataset_id=1, table_name="orders", column_name="old_col",
+            drift_type="missing_in_db", status=2,
+        ),
+        MetaSchemaDriftAlert(
+            id=4, dataset_id=1, table_name="unreadable_table", column_name="anything",
+            drift_type="new_in_db", status=0,
+        ),
+        MetaSchemaDriftAlert(
+            id=5, dataset_id=1, table_name="orders", column_name="*",
+            drift_type="table_missing_in_db", status=0,
+        ),
+        MetaSchemaDriftAlert(
+            id=6, dataset_id=1, table_name="orders", column_name="gone_col",
+            drift_type="type_mismatch", status=0,
+        ),
+        MetaSchemaDriftAlert(
+            id=7, dataset_id=1, table_name="orders", column_name="extra",
+            drift_type="new_in_db", status=1,
+        ),
+        MetaSchemaDriftAlert(
+            id=8, dataset_id=1, table_name="orders", column_name="extra",
+            drift_type="type_mismatch", status=2,
+        ),
+    ]
+    scanned = {
+        "orders": {
+            ("keep_col", "new_in_db"),
+            ("old_col", "missing_in_db"),
+        }
+    }
+
+    expired_ids, closed_ids = MetadataDriftService._select_reconcile_targets(alerts, scanned)
+
+    # extra 仍存在但差异类型不同（new_in_db 已消失、type_mismatch 已忽略）→ 旧 new_in_db 忽略失效
+    assert expired_ids == [1, 8]
+    # 整表缺失告警在表恢复可读后关闭；type_mismatch 消失的待处理关闭；未覆盖表不处理
+    assert closed_ids == [5, 6]
+
+
+@pytest.mark.asyncio
+async def test_reconcile_alerts_after_scan_updates_only_unobserved_with_status_guard():
+    """对账执行：带旧状态条件的批量更新，仅更新未再出现的忽略/待处理，且不自行 commit。"""
+    mock_db = _make_async_db_mock()
+    ignored = MetaSchemaDriftAlert(
+        id=10, dataset_id=7, table_name="orders", column_name="extra",
+        drift_type="new_in_db", status=2,
+    )
+    pending = MetaSchemaDriftAlert(
+        id=11, dataset_id=7, table_name="orders", column_name="gone_col",
+        drift_type="missing_in_db", status=0,
+    )
+    kept = MetaSchemaDriftAlert(
+        id=12, dataset_id=7, table_name="orders", column_name="id",
+        drift_type="missing_in_db", status=0,
+    )
+    select_res = MagicMock()
+    select_res.scalars.return_value.all.return_value = [ignored, pending, kept]
+    expired_update_res = MagicMock(rowcount=1)
+    closed_update_res = MagicMock(rowcount=1)
+    mock_db.execute.side_effect = [select_res, expired_update_res, closed_update_res]
+
+    res = await MetadataDriftService.reconcile_alerts_after_scan(
+        mock_db, 7, {"orders": {("id", "missing_in_db")}}
+    )
+
+    assert res == {"expired_ignored_count": 1, "auto_closed_pending_count": 1}
+    assert mock_db.execute.call_count == 3
+    mock_db.commit.assert_not_called()
+
+    expired_compiled = mock_db.execute.call_args_list[1].args[0].compile()
+    assert expired_compiled.params["status"] == 3
+    assert expired_compiled.params["status_1"] == 2
+    assert expired_compiled.params["id_1"] == [10]
+
+    closed_compiled = mock_db.execute.call_args_list[2].args[0].compile()
+    assert closed_compiled.params["status"] == 4
+    assert closed_compiled.params["status_1"] == 0
+    assert closed_compiled.params["id_1"] == [11]
+
+
+@pytest.mark.asyncio
+async def test_reconcile_alerts_after_scan_skips_when_no_tables_covered():
+    """没有任何成功覆盖的表时不发起告警更新，避免把未扫描/连接失败误判为差异消失。"""
+    mock_db = _make_async_db_mock()
+
+    res = await MetadataDriftService.reconcile_alerts_after_scan(mock_db, 7, {})
+
+    assert res == {"expired_ignored_count": 0, "auto_closed_pending_count": 0}
+    mock_db.execute.assert_not_called()
+
+
+def test_select_reconcile_targets_empty_observation_and_runtime_qualified_column():
+    """已覆盖表的观察集合为空时，同指纹 pending+ignored 均应收口；runtime 限定列名需按裸列名对齐。"""
+    alerts = [
+        MetaSchemaDriftAlert(
+            id=101, dataset_id=1, table_name="orders", column_name="extra",
+            drift_type="new_in_db", status=0,
+        ),
+        MetaSchemaDriftAlert(
+            id=102, dataset_id=1, table_name="orders", column_name="extra",
+            drift_type="new_in_db", status=2,
+        ),
+        MetaSchemaDriftAlert(
+            id=103, dataset_id=1, table_name="runtime_table", column_name="t.old_col",
+            drift_type="missing_in_db", status=0, source="runtime",
+        ),
+        MetaSchemaDriftAlert(
+            id=104, dataset_id=1, table_name="runtime_table", column_name="t.fixed_col",
+            drift_type="missing_in_db", status=0, source="runtime",
+        ),
+    ]
+    scanned = {
+        "orders": set(),
+        "runtime_table": {("old_col", "missing_in_db")},
+    }
+
+    expired_ids, closed_ids = MetadataDriftService._select_reconcile_targets(alerts, scanned)
+
+    # 成功覆盖且差异全消失的 orders：pending 与 ignored 同指纹一起收口
+    assert expired_ids == [102]
+    assert closed_ids == [101, 104]
+    # 103 的 t.old_col 仍对应巡检观察到的 old_col 缺失差异，不得误关闭
+    assert 103 not in closed_ids
+
+
+@pytest.mark.asyncio
+async def test_reconcile_alerts_after_scan_isolates_db_error_with_savepoint():
+    """对账 SQL 失败时通过 SAVEPOINT 回滚并返回 0，不向巡检主流程抛异常。"""
+    mock_db = _make_async_db_mock()
+    mock_db.execute.side_effect = RuntimeError("lock wait timeout")
+
+    res = await MetadataDriftService.reconcile_alerts_after_scan(
+        mock_db, 7, {"orders": set()}
+    )
+
+    assert res == {"expired_ignored_count": 0, "auto_closed_pending_count": 0}
+    mock_db.begin_nested.assert_called_once()
+    mock_db.execute.assert_called_once()
+    mock_db.commit.assert_not_called()

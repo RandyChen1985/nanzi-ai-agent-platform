@@ -907,6 +907,7 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
             run_conversation_id = _new_task_run_conversation_id(task_conversation_id)
             trace_id = str(uuid.uuid4())
             ds_cnt = tbl_cnt = missing_tbl_cnt = stale_cnt = new_cnt = mismatch_cnt = missing_comment_cnt = drift_cnt = failed_cnt = ignored_cnt = 0
+            expired_ignored_cnt = auto_closed_cnt = 0
             try:
                 from app.services.metadata_inspection_service import MetadataInspectionService
                 from app.services.metadata_sync_log_service import metadata_sync_log_service
@@ -925,6 +926,8 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
                     mismatch_cnt = res.get("mismatch_count", 0)
                     missing_comment_cnt = res.get("missing_comment_count", 0)
                     ignored_cnt = res.get("ignored_suppressed_count", 0)
+                    expired_ignored_cnt = res.get("expired_ignored_count", 0)
+                    auto_closed_cnt = res.get("auto_closed_pending_count", 0)
                     drift_cnt = res.get("drift_datasets_count", 0)
                     failed_cnt = res.get("failed_datasets_count", 0)
                     if (
@@ -956,6 +959,16 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
                             inspection_summary += f"（{failed_cnt} 个数据集连接异常）"
                         if ignored_cnt > 0:
                             inspection_summary += f"；另有 {ignored_cnt} 处已忽略差异不再提示"
+                    if inspection_summary and (expired_ignored_cnt or auto_closed_cnt):
+                        reconcile_parts = []
+                        if expired_ignored_cnt:
+                            reconcile_parts.append(f"{expired_ignored_cnt} 条已忽略记录自动失效")
+                        if auto_closed_cnt:
+                            reconcile_parts.append(f"{auto_closed_cnt} 条待处理告警自动关闭")
+                        inspection_summary = (
+                            inspection_summary.rstrip("。")
+                            + f"；差异对账：{'、'.join(reconcile_parts)}。"
+                        )
             except Exception as e:
                 inspection_error = str(e)
                 logger.error(f"❌ [元数据定时巡检] 巡检执行异常中断: {e}", exc_info=True)
@@ -963,7 +976,7 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
             execution_time_ms = (time.time() - start_time) * 1000
             logger.info(
                 f"📊 [元数据定时巡检] 物理比对结束 | 耗时: {execution_time_ms:.1f}ms | 开启数据集: {ds_cnt} 个 | "
-                f"表: {tbl_cnt} 张 | 差异项: 表缺失 {missing_tbl_cnt}, 字段缺失 {stale_cnt}, 新增 {new_cnt}, 类型不匹配 {mismatch_cnt}, 备注缺失 {missing_comment_cnt}, 已忽略不再提示 {ignored_cnt}, 连接失败 {failed_cnt}"
+                f"表: {tbl_cnt} 张 | 差异项: 表缺失 {missing_tbl_cnt}, 字段缺失 {stale_cnt}, 新增 {new_cnt}, 类型不匹配 {mismatch_cnt}, 备注缺失 {missing_comment_cnt}, 已忽略不再提示 {ignored_cnt}, 忽略自动失效 {expired_ignored_cnt}, 待处理自动关闭 {auto_closed_cnt}, 连接失败 {failed_cnt}"
             )
             logger.info(f"📋 [元数据定时巡检] 结论汇报: {inspection_summary or inspection_error}")
 

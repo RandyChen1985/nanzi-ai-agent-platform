@@ -675,7 +675,7 @@ export interface MetaDriftAlert {
   source: 'runtime' | 'manual_inspection' | 'cron_inspection' | string;
   error_sample?: string | null;
   hit_count: number;
-  status: number; // 0: pending, 1: resolved, 2: ignored
+  status: number; // 0: pending, 1: resolved, 2: ignored, 3: ignore_expired, 4: auto_closed
   ignored_at?: string | null;
   ignored_by?: string | null;
   created_at?: string;

@@ -1336,7 +1336,9 @@ async def metadata_sync_events(dataset_id: int, task_id: str):
 )
 async def get_all_drift_alerts(
     dataset_id: Optional[int] = Query(None, description="数据集过滤"),
-    status: Optional[int] = Query(None, description="状态过滤: 0-待处理, 1-已处理, 2-已忽略"),
+    status: Optional[int] = Query(
+        None, description="状态过滤: 0-待处理, 1-已处理, 2-已忽略, 3-已失效, 4-已消失"
+    ),
     conn: AsyncSession = Depends(get_db_session),
 ):
     """获取全库或指定数据集的 Schema 漂移告警清单（大盘模式）。"""
@@ -1351,7 +1353,9 @@ async def get_all_drift_alerts(
 )
 async def get_dataset_drift_alerts(
     dataset_id: int,
-    status: Optional[int] = Query(None, description="状态过滤: 0-待处理, 1-已处理, 2-已忽略"),
+    status: Optional[int] = Query(
+        None, description="状态过滤: 0-待处理, 1-已处理, 2-已忽略, 3-已失效, 4-已消失"
+    ),
     conn: AsyncSession = Depends(get_db_session),
 ):
     """获取指定数据集下的 Schema 漂移告警清单。"""

@@ -293,6 +293,11 @@ def _inspection_result(**overrides):
             False,
         ),
         (
+            _inspection_result(expired_ignored_count=2, auto_closed_pending_count=1),
+            "差异对账：2 条已忽略记录自动失效、1 条待处理告警自动关闭",
+            False,
+        ),
+        (
             _inspection_result(failed_datasets_count=1),
             "1 个数据集连接异常",
             True,
@@ -368,4 +373,3 @@ async def test_scheduled_metadata_inspection_notification_scope(
         else:
             mock_portal_notify.assert_not_awaited()
             mock_dingtalk_notify.assert_not_awaited()
-

@@ -155,9 +155,9 @@ def test_fetch_and_state_lifecycle_do_not_reintroduce_stale_status_filtering():
 def test_ignore_confirmation_and_status_copy():
     drawer = _source(DRAWER)
 
-    # 单条 / 批量忽略确认文案必须说明「不再提示 + 可取消忽略」
-    assert "下次巡检遇到同一差异不再提示" in drawer
-    assert "下次巡检命中这些差异将不再提示" in drawer
+    # 单条 / 批量忽略确认文案必须说明「持续存在期间不再提示 + 差异消失后自动失效 + 可取消忽略」
+    assert "差异持续存在期间巡检遇到同一差异不再提示，差异消失后忽略自动失效" in drawer
+    assert "差异持续存在期间巡检命中这些差异将不再提示，差异消失后忽略自动失效" in drawer
     assert "可随时在「已忽略」中取消忽略" in drawer
     assert "可在「已忽略」中随时单条或批量取消忽略" in drawer
     # 已处置状态按差异类型展示，避免把新增收录/类型同步误写成「已从元数据下线」
@@ -213,6 +213,50 @@ def test_scheme_a_restyle_semantic_colors_and_quiet_chrome():
     assert "alertDatasetName(alert)" in drawer
     for emoji in ("🔒", "🔕", "⚡", "🔍", "ⓘ", "✏️", "📭", "⚠️", "✅"):
         assert emoji not in drawer
+
+
+def test_auto_expired_and_auto_closed_status_contract():
+    """巡检对账后的终态：忽略自动失效（3）与待处理自动关闭（4）只在全部历史展示。"""
+    drawer = _source(DRAWER)
+
+    # 状态标签映射与中性终态样式
+    assert "status === 3 ? '已失效' : status === 4 ? '已消失'" in drawer
+    assert "if (status === 3 || status === 4)" in drawer
+    # 历史详情按状态说明自动收口原因与时间
+    assert "alert.status === 2 || alert.status === 3" in drawer
+    assert "自动失效（差异已消失）" in drawer
+    assert "自动关闭（巡检确认差异已消失）" in drawer
+    assert "formatAlertTime(alert.updated_at)" in drawer
+    # 已忽略 / 全部历史只展示生效中的 ignored；终态不提供取消忽略入口
+    assert "if (activeTab.value === 'ignored') return alerts.value.filter(a => a.status === 2)" in drawer
+    assert "if (activeTab.value === 'pending') return alerts.value.filter(a => a.status === 0)" in drawer
+    assert "alert.status === 2 && activeTab === 'ignored'" in drawer
+    # 规则说明明确自动收口语义（持续存在才忽略，消失后失效，复发重新提示）
+    assert "已忽略的差异持续存在期间不再提示；差异消失后忽略自动失效，再次出现将重新提示。" in drawer
+    assert "新增字段、类型不匹配、备注缺失可忽略，差异持续存在期间不再提示；字段缺失 / 整表缺失必须处理。" in drawer
+    assert "待处理、已忽略、已处置与自动失效/关闭的全部漂移记录。" in drawer
+    assert "巡检确认差异消失后记录自动失效（转为「已失效」，保留在全部历史）" in drawer
+    assert "会自动关闭（转为「已消失」）" in drawer
+    assert "差异消失后，忽略记录与待处理告警会在成功巡检时自动收口。" in drawer
+
+
+def test_inspection_console_auto_collapses_on_completed_only():
+    """巡检成功完成后日志面板自动收起；失败/中止路径不自动收起，保留错误现场。"""
+    drawer = _source(DRAWER)
+
+    completed_idx = drawer.find("if (item.event === 'completed') {")
+    assert completed_idx != -1
+    completed_block = drawer[completed_idx:completed_idx + 500]
+    assert "showInspectionConsole.value = false" in completed_block
+
+    # 失败/异常处理分支不应关闭日志面板
+    failed_event_idx = drawer.find("if (item.event === 'completed' || item.event === 'failed') {")
+    failed_range = drawer[failed_event_idx:drawer.find("scrollInspectionToBottom()", failed_event_idx)]
+    assert failed_range.count("showInspectionConsole.value = false") == 1
+    abort_block = drawer[drawer.find("const abortInspection = () => {"):drawer.find("onUnmounted(", drawer.find("const abortInspection = () => {"))]
+    assert "showInspectionConsole.value" not in abort_block
+    error_block = drawer[drawer.find("} catch (err: any) {"):drawer.find("const abortInspection = () => {")]
+    assert "showInspectionConsole.value" not in error_block
 
 
 def test_drift_api_exposes_unignore_endpoints_and_ignore_metadata():

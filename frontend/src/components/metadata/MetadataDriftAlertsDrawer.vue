@@ -109,9 +109,11 @@ const driftBadgeClass = (driftType: string) =>
 const statusBadgeClass = (status: number) => {
   if (status === 0) return 'border-amber-200/70 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300'
   if (status === 1) return 'border-emerald-200/70 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
+  if (status === 3 || status === 4) return 'border-slate-200/80 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-400'
   return 'border-slate-200/80 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
 }
-const statusLabel = (status: number) => (status === 0 ? '待处理' : status === 1 ? '已处置' : '已忽略')
+const statusLabel = (status: number) =>
+  status === 0 ? '待处理' : status === 1 ? '已处置' : status === 2 ? '已忽略' : status === 3 ? '已失效' : status === 4 ? '已消失' : '未知'
 const sourceLabel = (alert: MetaDriftAlert) => (alert.source === 'runtime' ? '运行时反哺' : '结构巡检')
 const alertDatasetName = (alert: MetaDriftAlert) =>
   alert.dataset_name || targetDatasetName.value || `数据集 #${alert.dataset_id}`
@@ -165,9 +167,9 @@ const scopeSummary = computed(() => {
   return targetDataSource.value ? `数据源 ${targetDataSource.value}` : '单数据集巡检'
 })
 const ruleHintText = computed(() => {
-  if (activeTab.value === 'ignored') return '已忽略的差异后续巡检不再提示；取消忽略后将恢复为待处理项。'
-  if (activeTab.value === 'all') return '待处理、已忽略与已处置的全部漂移记录。'
-  return '新增字段、类型不匹配、备注缺失可忽略，忽略后下次巡检不再提示；字段缺失 / 整表缺失必须处理。'
+  if (activeTab.value === 'ignored') return '已忽略的差异持续存在期间不再提示；差异消失后忽略自动失效，再次出现将重新提示。'
+  if (activeTab.value === 'all') return '待处理、已忽略、已处置与自动失效/关闭的全部漂移记录。'
+  return '新增字段、类型不匹配、备注缺失可忽略，差异持续存在期间不再提示；字段缺失 / 整表缺失必须处理。'
 })
 
 // --- 流式巡检控制台状态 ---
@@ -281,6 +283,8 @@ const startInspection = async () => {
           isInspecting.value = false
           stopInspectionTimer()
           if (item.event === 'completed') {
+            // 巡检完成后自动收起日志面板，让差异列表回到主视区；失败/中断保留日志便于排查
+            showInspectionConsole.value = false
             showToast(isGlobalMode.value ? '全量巡检完成，已刷新全局差异大盘' : '物理巡检完成，已刷新最新差异列表', 'success')
             fetchAlerts()
             emit('resolved')
@@ -727,7 +731,7 @@ const handleResolve = (alert: MetaDriftAlert, action: 'drop_column' | 'add_colum
   } else {
     const typeLabel = driftTypeShortLabel(alert.drift_type)
     title = `忽略${typeLabel}差异`
-    message = `确认忽略【${alertTargetName(alert)}】的${typeLabel}差异？\n忽略后，下次巡检遇到同一差异不再提示，也不会生成待处理告警；可随时在「已忽略」中取消忽略。`
+    message = `确认忽略【${alertTargetName(alert)}】的${typeLabel}差异？\n忽略后，差异持续存在期间巡检遇到同一差异不再提示，差异消失后忽略自动失效；可随时在「已忽略」中取消忽略。`
     confirmText = '确认忽略'
     type = 'warning'
   }
@@ -780,7 +784,7 @@ const handleBatchIgnoreSelected = () => {
   if (items.length === 0) return
   triggerConfirm({
     title: '批量忽略差异',
-    message: `确认忽略所选的 ${items.length} 项差异？\n忽略后，下次巡检命中这些差异将不再提示，也不会生成待处理告警；可在「已忽略」中随时单条或批量取消忽略。`,
+    message: `确认忽略所选的 ${items.length} 项差异？\n忽略后，差异持续存在期间巡检命中这些差异将不再提示，差异消失后忽略自动失效；可在「已忽略」中随时单条或批量取消忽略。`,
     confirmText: `批量忽略 (${items.length})`,
     type: 'warning',
     action: async () => {
@@ -1198,15 +1202,16 @@ watch(
 
         <div v-if="showRulePanel" class="rounded-lg border border-slate-200/70 bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:border-slate-700/70 dark:bg-slate-800/50 dark:text-slate-300">
           <template v-if="activeTab === 'ignored'">
-            <p><span class="font-semibold text-slate-800 dark:text-slate-100">已忽略记录</span>按「数据集 + 表 + 字段 + 差异类型」生效：后续巡检命中同一差异时不再提示，也不计入待处理数量。</p>
-            <p class="mt-1">取消忽略后恢复为待处理项，后续巡检照常提示。历史遗留的删除类忽略记录不会抑制巡检。</p>
+            <p><span class="font-semibold text-slate-800 dark:text-slate-100">已忽略记录</span>按「数据集 + 表 + 字段 + 差异类型」生效：差异持续存在期间后续巡检命中同一差异时不再提示，也不计入待处理数量；巡检确认差异消失后记录自动失效（转为「已失效」，保留在全部历史）。</p>
+            <p class="mt-1">取消忽略后恢复为待处理项；待处理告警若在后续巡检中确认差异已消失，会自动关闭（转为「已消失」）。历史遗留的删除类忽略记录不会抑制巡检。</p>
           </template>
           <template v-else-if="activeTab === 'all'">
-            <p>全部历史包含<span class="font-semibold text-slate-800 dark:text-slate-100">待处理、已忽略与已处置</span>三种状态的记录；已处置与已忽略项不再出现在待处理列表中。</p>
+            <p>全部历史包含<span class="font-semibold text-slate-800 dark:text-slate-100">待处理、已忽略、已处置、已失效与已消失</span>五种状态的记录；非待处理项不再出现在待处理列表中。</p>
+            <p class="mt-1">「已失效」表示原已忽略的差异经巡检确认已消失；「已消失」表示待处理告警经巡检确认差异已消失后自动关闭。两者均为终态，仅保留历史追溯。</p>
           </template>
           <template v-else>
-            <p><span class="font-semibold text-slate-800 dark:text-slate-100">忽略规则：</span>可忽略「物理新增字段、类型不匹配、备注缺失」，忽略后下次巡检不再提示；<span class="font-semibold text-slate-800 dark:text-slate-100">删除类差异（字段缺失 / 整表缺失）必须处理，不可忽略</span>。</p>
-            <p class="mt-1">历史遗留的删除类忽略记录不会抑制巡检；已忽略记录可在「已忽略」中随时取消忽略。</p>
+            <p><span class="font-semibold text-slate-800 dark:text-slate-100">忽略规则：</span>可忽略「物理新增字段、类型不匹配、备注缺失」，忽略后差异持续存在期间不再提示；<span class="font-semibold text-slate-800 dark:text-slate-100">删除类差异（字段缺失 / 整表缺失）必须处理，不可忽略</span>。</p>
+            <p class="mt-1">历史遗留的删除类忽略记录不会抑制巡检；已忽略记录可在「已忽略」中随时取消忽略；差异消失后，忽略记录与待处理告警会在成功巡检时自动收口。</p>
           </template>
         </div>
       </template>
@@ -1463,9 +1468,17 @@ watch(
               <span>{{ sourceLabel(alert) }}</span>
               <span class="text-slate-300 dark:text-slate-600">·</span>
               <span>检出 {{ formatAlertTime(alert.created_at) }}</span>
-              <template v-if="alert.status === 2">
+              <template v-if="alert.status === 2 || alert.status === 3">
                 <span class="text-slate-300 dark:text-slate-600">·</span>
                 <span>已忽略于 {{ formatAlertTime(alert.ignored_at || alert.updated_at) }}<template v-if="alert.ignored_by">（{{ alert.ignored_by }}）</template></span>
+              </template>
+              <template v-if="alert.status === 3">
+                <span class="text-slate-300 dark:text-slate-600">·</span>
+                <span>于 {{ formatAlertTime(alert.updated_at) }} 自动失效（差异已消失）</span>
+              </template>
+              <template v-else-if="alert.status === 4">
+                <span class="text-slate-300 dark:text-slate-600">·</span>
+                <span>于 {{ formatAlertTime(alert.updated_at) }} 自动关闭（巡检确认差异已消失）</span>
               </template>
               <template v-else-if="alert.status === 1">
                 <span class="text-slate-300 dark:text-slate-600">·</span>

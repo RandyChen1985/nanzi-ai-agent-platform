@@ -11,9 +11,9 @@ import json
 import logging
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +25,16 @@ logger = logging.getLogger(__name__)
 # 字段缺失（missing_in_db）与整表缺失（table_missing_in_db）必须显式处理，
 # 不允许忽略，否则元数据会持续引用物理库已不存在的对象。
 IGNORABLE_DRIFT_TYPES = frozenset({"new_in_db", "type_mismatch", "missing_comment"})
+
+# 告警状态机：
+# 0 待处理 / 1 已处置（人工）/ 2 已忽略（生效中）
+# 3 已失效：已忽略的差异经巡检确认不存在，忽略自动失效
+# 4 已消失：待处理告警经巡检确认差异已不存在，自动关闭
+ALERT_STATUS_PENDING = 0
+ALERT_STATUS_RESOLVED = 1
+ALERT_STATUS_IGNORED = 2
+ALERT_STATUS_IGNORE_EXPIRED = 3
+ALERT_STATUS_AUTO_CLOSED = 4
 
 # 处置动作与漂移类型的合法组合白名单（ignore 单独由 IGNORABLE_DRIFT_TYPES 约束）。
 # 防止跨类型误处置，例如把「整表物理缺失」告警当作「新增字段」录入，
@@ -63,6 +73,10 @@ def _drift_fingerprint(alert: MetaSchemaDriftAlert) -> Tuple[int, str, str, str]
         (alert.column_name or "").lower().strip(),
         alert.drift_type or "",
     )
+
+
+def _scanned_fingerprint_part(value: Optional[str]) -> str:
+    return (value or "").lower().strip()
 
 
 def quote_identifier(name: Optional[str]) -> Optional[str]:
@@ -323,6 +337,118 @@ class MetadataDriftService:
         )
         db.add(alert)
         return alert
+
+    @staticmethod
+    def _select_reconcile_targets(
+        alerts: Iterable[MetaSchemaDriftAlert],
+        scanned_table_diffs: Mapping[str, Set[Tuple[str, str]]],
+    ) -> Tuple[List[int], List[int]]:
+        """按本次成功覆盖的表，挑出应自动失效的忽略记录与应自动关闭的待处理告警。
+
+        ``scanned_table_diffs`` 仅包含本次成功读取物理列并完成比对的表；未覆盖的表不参与。
+        指纹与忽略/告警口径一致：小写去空白后的 (表名, 字段名, 差异类型)。
+        若成功覆盖的表中不存在某指纹（差异已修复/消失），对应的 status=2 → 3、status=0 → 4。
+        """
+        expired_ids: List[int] = []
+        closed_ids: List[int] = []
+        for alert in alerts or []:
+            status = getattr(alert, "status", None)
+            if status not in (ALERT_STATUS_PENDING, ALERT_STATUS_IGNORED):
+                continue
+            table_key = _scanned_fingerprint_part(getattr(alert, "table_name", None))
+            if table_key not in scanned_table_diffs:
+                continue
+            observed = scanned_table_diffs[table_key]
+            column_key = _scanned_fingerprint_part(getattr(alert, "column_name", None))
+            drift_key = (getattr(alert, "drift_type", None) or "").strip().lower()
+            if (column_key, drift_key) in observed:
+                continue
+            # runtime 反哺可能保留表限定列名（如 t.col），与巡检裸列名对齐后再判断差异是否仍存在
+            if (
+                drift_key == "missing_in_db"
+                and (getattr(alert, "source", None) or "") == "runtime"
+                and "." in column_key
+            ):
+                bare_column = column_key.rsplit(".", 1)[-1].strip()
+                if bare_column and (bare_column, drift_key) in observed:
+                    continue
+            alert_id = getattr(alert, "id", None)
+            if alert_id is None:
+                continue
+            if status == ALERT_STATUS_IGNORED:
+                expired_ids.append(int(alert_id))
+            else:
+                closed_ids.append(int(alert_id))
+        return expired_ids, closed_ids
+
+    @staticmethod
+    async def reconcile_alerts_after_scan(
+        db: AsyncSession,
+        dataset_id: Optional[int],
+        scanned_table_diffs: Mapping[str, Set[Tuple[str, str]]],
+    ) -> Dict[str, int]:
+        """巡检成功结束后对账告警状态：差异消失的忽略记录自动失效、待处理告警自动关闭。
+
+        - 仅处理本次巡检中「成功读取物理列并完成比对」的表；
+          读取失败、整表缺失或中断的表未纳入 ``scanned_table_diffs``，其告警保持原状；
+        - 已忽略记录置为 status=3（保留 ignored_at/ignored_by 历史信息），不再抑制下次复发；
+        - 待处理告警置为 status=4，不再计入待处理数量与质量扣分；
+        - 使用带旧状态条件的批量 UPDATE，避免覆盖并发发生的取消忽略/处置操作。
+        """
+        if not dataset_id or not scanned_table_diffs:
+            return {"expired_ignored_count": 0, "auto_closed_pending_count": 0}
+
+        try:
+            # 放在 SAVEPOINT 内：对账失败只回滚本段，不污染巡检主事务（PG 语句失败会中止事务）
+            async with db.begin_nested():
+                stmt = select(MetaSchemaDriftAlert).where(
+                    MetaSchemaDriftAlert.dataset_id == dataset_id,
+                    MetaSchemaDriftAlert.status.in_((ALERT_STATUS_PENDING, ALERT_STATUS_IGNORED)),
+                )
+                alerts = (await db.execute(stmt)).scalars().all()
+                expired_ids, closed_ids = MetadataDriftService._select_reconcile_targets(
+                    alerts, scanned_table_diffs
+                )
+
+                now = datetime.now()
+                expired_count = 0
+                closed_count = 0
+                if expired_ids:
+                    result = await db.execute(
+                        update(MetaSchemaDriftAlert)
+                        .where(
+                            MetaSchemaDriftAlert.id.in_(expired_ids),
+                            MetaSchemaDriftAlert.status == ALERT_STATUS_IGNORED,
+                        )
+                        .values(status=ALERT_STATUS_IGNORE_EXPIRED, updated_at=now)
+                        .execution_options(synchronize_session=False)
+                    )
+                    rowcount = getattr(result, "rowcount", None)
+                    expired_count = (
+                        rowcount if isinstance(rowcount, int) and rowcount >= 0 else len(expired_ids)
+                    )
+                if closed_ids:
+                    result = await db.execute(
+                        update(MetaSchemaDriftAlert)
+                        .where(
+                            MetaSchemaDriftAlert.id.in_(closed_ids),
+                            MetaSchemaDriftAlert.status == ALERT_STATUS_PENDING,
+                        )
+                        .values(status=ALERT_STATUS_AUTO_CLOSED, updated_at=now)
+                        .execution_options(synchronize_session=False)
+                    )
+                    rowcount = getattr(result, "rowcount", None)
+                    closed_count = (
+                        rowcount if isinstance(rowcount, int) and rowcount >= 0 else len(closed_ids)
+                    )
+        except Exception as ex:
+            logger.warning(f"[MetadataDrift] 巡检差异对账失败，跳过自动失效/关闭: {ex}", exc_info=True)
+            return {"expired_ignored_count": 0, "auto_closed_pending_count": 0}
+
+        return {
+            "expired_ignored_count": expired_count,
+            "auto_closed_pending_count": closed_count,
+        }
 
     @staticmethod
     async def get_dataset_drift_alerts(
@@ -1168,7 +1294,7 @@ class MetadataDriftService:
             alert.ignored_at = now
             alert.ignored_by = ignored_by[:100] or None
             alert.updated_at = now
-            message = f"已忽略 {_alert_target_name(alert)} 的差异，后续巡检不再提示"
+            message = f"已忽略 {_alert_target_name(alert)} 的差异，差异持续存在期间后续巡检不再提示"
 
         else:
             raise ValueError(f"不支持的漂移处置操作: {action}")
@@ -1651,7 +1777,7 @@ class MetadataDriftService:
 
         if action == "ignore":
             if processed_count > 0:
-                message = f"成功忽略 {processed_count} 项差异，后续巡检不再提示"
+                message = f"成功忽略 {processed_count} 项差异，差异持续存在期间后续巡检不再提示"
                 if failed_count:
                     message += f"，{failed_count} 项忽略失败"
             elif failed_count:
@@ -1837,7 +1963,7 @@ class MetadataDriftService:
 
         if action == "ignore":
             if processed_count > 0:
-                message = f"成功忽略 {processed_count} 项差异，后续巡检不再提示"
+                message = f"成功忽略 {processed_count} 项差异，差异持续存在期间后续巡检不再提示"
                 if failed_count:
                     message += f"，{failed_count} 项忽略失败"
             elif failed_count:

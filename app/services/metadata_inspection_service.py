@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -131,9 +131,14 @@ class MetadataInspectionService:
             return {
                 "tables_scanned": 0,
                 "columns_scanned": 0,
+                "missing_tables_count": 0,
                 "stale_count": 0,
                 "new_count": 0,
+                "mismatch_count": 0,
+                "missing_comment_count": 0,
                 "ignored_suppressed_count": 0,
+                "expired_ignored_count": 0,
+                "auto_closed_pending_count": 0,
                 "unreadable_tables_count": 0,
                 "diff_summary": [],
             }
@@ -148,6 +153,9 @@ class MetadataInspectionService:
         total_ignored_suppressed = 0
         unreadable_tables_count = 0
         diff_summary: List[Dict[str, Any]] = []
+        # 仅记录本次成功读取物理列并完成比对的表 → 本次仍存在的差异指纹集合；
+        # 扫描结束后据此对账，自动失效已修复差异的忽略记录、自动关闭已消失的待处理告警。
+        scanned_table_diffs: Dict[str, Set[Tuple[str, str]]] = {}
 
         # 优先批量获取物理库现存表集合，实现表级缺失快速探测
         phys_tables_set: Optional[Set[str]] = None
@@ -248,6 +256,22 @@ class MetadataInspectionService:
                 str(c.get("name") or "").lower().strip(): c for c in physical_columns if c.get("name")
             }
             phys_col_names = set(phys_col_map.keys())
+            if not phys_col_names:
+                # 部分适配器查询 information_schema 时，表不存在/无权限会返回空列表而非抛错。
+                # 此时不能当成「成功读到 0 列」参与对账，否则会把整表缺失/读取异常误判为差异全部消失。
+                unreadable_tables_count += 1
+                logger.warning(
+                    f"[Schema Inspection] 表 {phys_name} 未返回任何物理字段，无法确认表结构，跳过比对"
+                )
+                await emit(
+                    progress=pct,
+                    stage="scanning",
+                    message=(
+                        f"{prefix}[表 {idx}/{total_tables}] ⚠️ 表 {phys_name} 未返回任何物理字段，"
+                        "跳过比对（可能表不存在或读取受限）"
+                    ),
+                )
+                continue
 
             stale_cols = sorted(meta_col_names - phys_col_names)
             new_cols = sorted(phys_col_names - meta_col_names)
@@ -270,6 +294,17 @@ class MetadataInspectionService:
                 meta_desc = str(getattr(meta_c, "description", "") or "").strip()
                 if not meta_desc or meta_desc.lower() == col:
                     missing_comment_cols.append(col)
+
+            observed_diffs: Set[Tuple[str, str]] = set()
+            for col in stale_cols:
+                observed_diffs.add((col, "missing_in_db"))
+            for col in new_cols:
+                observed_diffs.add((col, "new_in_db"))
+            for col in mismatch_cols:
+                observed_diffs.add((col, "type_mismatch"))
+            for col in missing_comment_cols:
+                observed_diffs.add((col, "missing_comment"))
+            scanned_table_diffs[phys_name.lower().strip()] = observed_diffs
 
             if not stale_cols and not new_cols and not mismatch_cols and not missing_comment_cols:
                 await emit(
@@ -406,6 +441,25 @@ class MetadataInspectionService:
                         "missing_comments": pending_comment_cols,
                     })
 
+        reconcile_res = await MetadataDriftService.reconcile_alerts_after_scan(
+            db, dataset.id, scanned_table_diffs
+        )
+        expired_ignored_count = int(reconcile_res.get("expired_ignored_count", 0) or 0)
+        auto_closed_pending_count = int(reconcile_res.get("auto_closed_pending_count", 0) or 0)
+        if expired_ignored_count or auto_closed_pending_count:
+            reconcile_parts = []
+            if expired_ignored_count:
+                reconcile_parts.append(f"{expired_ignored_count} 条已忽略记录随差异消失自动失效")
+            if auto_closed_pending_count:
+                reconcile_parts.append(f"{auto_closed_pending_count} 条待处理告警因差异消失自动关闭")
+            reconcile_msg = f"{prefix}差异对账完成: {'、'.join(reconcile_parts)}"
+            logger.info(f"[Schema Inspection] {reconcile_msg}")
+            await emit(
+                progress=progress_base + progress_range,
+                stage="scanning",
+                message=reconcile_msg,
+            )
+
         return {
             "tables_scanned": total_tables,
             "columns_scanned": total_columns_scanned,
@@ -415,6 +469,8 @@ class MetadataInspectionService:
             "mismatch_count": total_mismatch,
             "missing_comment_count": total_missing_comments,
             "ignored_suppressed_count": total_ignored_suppressed,
+            "expired_ignored_count": expired_ignored_count,
+            "auto_closed_pending_count": auto_closed_pending_count,
             "unreadable_tables_count": unreadable_tables_count,
             "diff_summary": diff_summary,
         }
@@ -528,6 +584,8 @@ class MetadataInspectionService:
                 "mismatch_count": 0,
                 "missing_comment_count": 0,
                 "ignored_suppressed_count": 0,
+                "expired_ignored_count": 0,
+                "auto_closed_pending_count": 0,
                 "diff_summary": [],
                 "quality_score": dataset.quality_score,
             }
@@ -557,6 +615,8 @@ class MetadataInspectionService:
         total_mismatch = scan_res.get("mismatch_count", 0)
         total_missing_comments = scan_res.get("missing_comment_count", 0)
         total_ignored_suppressed = scan_res.get("ignored_suppressed_count", 0)
+        expired_ignored_count = scan_res.get("expired_ignored_count", 0)
+        auto_closed_pending_count = scan_res.get("auto_closed_pending_count", 0)
 
         summary_msg = (
             f"巡检完成！共扫描 {total_tables} 张表、{total_columns_scanned} 个元数据列。"
@@ -589,6 +649,14 @@ class MetadataInspectionService:
                 summary_msg += f"；另有 {total_ignored_suppressed} 处已忽略差异不再提示"
             summary_msg += "。"
 
+        if expired_ignored_count or auto_closed_pending_count:
+            reconcile_parts = []
+            if expired_ignored_count:
+                reconcile_parts.append(f"{expired_ignored_count} 条已忽略记录自动失效")
+            if auto_closed_pending_count:
+                reconcile_parts.append(f"{auto_closed_pending_count} 条待处理告警自动关闭")
+            summary_msg = summary_msg.rstrip("。") + f"；差异对账：{'、'.join(reconcile_parts)}。"
+
         await emit(
             progress=100,
             event="completed",
@@ -606,6 +674,8 @@ class MetadataInspectionService:
             "mismatch_count": total_mismatch,
             "missing_comment_count": total_missing_comments,
             "ignored_suppressed_count": total_ignored_suppressed,
+            "expired_ignored_count": expired_ignored_count,
+            "auto_closed_pending_count": auto_closed_pending_count,
             "quality_score": dataset.quality_score,
             "diff_summary": scan_res["diff_summary"],
         }
@@ -679,6 +749,8 @@ class MetadataInspectionService:
         total_mismatch_all = 0
         total_missing_comments_all = 0
         total_ignored_all = 0
+        total_expired_ignored_all = 0
+        total_auto_closed_all = 0
         drift_datasets_count = 0
         failed_datasets_count = 0
 
@@ -755,6 +827,8 @@ class MetadataInspectionService:
             mismatch = scan_res.get("mismatch_count", 0)
             missing_comments = scan_res.get("missing_comment_count", 0)
             ignored_cnt = scan_res.get("ignored_suppressed_count", 0)
+            expired_ignored_cnt = scan_res.get("expired_ignored_count", 0)
+            auto_closed_cnt = scan_res.get("auto_closed_pending_count", 0)
 
             total_tables_all += t_scanned
             total_columns_all += c_scanned
@@ -764,6 +838,8 @@ class MetadataInspectionService:
             total_mismatch_all += mismatch
             total_missing_comments_all += missing_comments
             total_ignored_all += ignored_cnt
+            total_expired_ignored_all += expired_ignored_cnt
+            total_auto_closed_all += auto_closed_cnt
 
             if missing_tables > 0 or stale > 0 or new > 0 or mismatch > 0 or missing_comments > 0:
                 drift_datasets_count += 1
@@ -815,7 +891,9 @@ class MetadataInspectionService:
         logger.info(
             f"🏁 [元数据全库巡检] 批量比对结束: 共扫描 {total_ds} 个数据集、{total_tables_all} 张物理表、{total_columns_all} 个字段 | "
             f"表缺失: {total_missing_tables_all} | 字段缺失: {total_stale_all} | 新增: {total_new_all} | 类型不匹配: {total_mismatch_all} | "
-            f"备注缺失: {total_missing_comments_all} | 已忽略不再提示: {total_ignored_all} | 数据源连接失败: {failed_datasets_count}"
+            f"备注缺失: {total_missing_comments_all} | 已忽略不再提示: {total_ignored_all} | "
+            f"忽略自动失效: {total_expired_ignored_all} | 待处理自动关闭: {total_auto_closed_all} | "
+            f"数据源连接失败: {failed_datasets_count}"
         )
 
         # 汇总全库巡检报告
@@ -864,6 +942,14 @@ class MetadataInspectionService:
                 summary_msg += f"；另有 {total_ignored_all} 处已忽略差异不再提示"
             summary_msg += "。"
 
+        if total_expired_ignored_all or total_auto_closed_all:
+            reconcile_parts = []
+            if total_expired_ignored_all:
+                reconcile_parts.append(f"{total_expired_ignored_all} 条已忽略记录自动失效")
+            if total_auto_closed_all:
+                reconcile_parts.append(f"{total_auto_closed_all} 条待处理告警自动关闭")
+            summary_msg = summary_msg.rstrip("。") + f"；差异对账：{'、'.join(reconcile_parts)}。"
+
         await emit(
             progress=100,
             event="completed",
@@ -882,6 +968,8 @@ class MetadataInspectionService:
             "mismatch_count": total_mismatch_all,
             "missing_comment_count": total_missing_comments_all,
             "ignored_suppressed_count": total_ignored_all,
+            "expired_ignored_count": total_expired_ignored_all,
+            "auto_closed_pending_count": total_auto_closed_all,
             "drift_datasets_count": drift_datasets_count,
             "failed_datasets_count": failed_datasets_count,
         }
