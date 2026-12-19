@@ -259,6 +259,18 @@ def test_inspection_console_auto_collapses_on_completed_only():
     assert "showInspectionConsole.value" not in error_block
 
 
+def test_dataset_filter_select_uses_inset_custom_chevron():
+    """数据集筛选下拉框使用自绘箭头与右侧安全内边距，避免原生箭头贴边/遮住文字。"""
+    drawer = _source(DRAWER)
+
+    assert "class=\"relative inline-flex shrink-0 items-center\"" in drawer
+    assert "appearance-none truncate" in drawer
+    assert "w-[180px]" in drawer and "pr-8" in drawer
+    assert "pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-slate-400" in drawer
+    # 筛选控件之间保留明确间距
+    assert 'class="flex min-w-0 flex-wrap items-center gap-2.5 pb-2"' in drawer
+
+
 def test_drift_api_exposes_unignore_endpoints_and_ignore_metadata():
     api = _source(API)
 
