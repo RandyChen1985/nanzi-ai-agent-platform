@@ -206,8 +206,10 @@ class MetaDriftAlertResponse(BaseModel):
     source: str  # runtime, manual_inspection, cron_inspection
     error_sample: Optional[str] = None
     hit_count: int = 1
-    status: int = 0  # 0: pending, 1: resolved, 2: ignored
+    status: int = 0  # 0: pending, 1: resolved, 2: ignored, 3: ignore_expired, 4: auto_closed
     dataset_name: Optional[str] = None
+    ignored_at: Optional[datetime] = None
+    ignored_by: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -232,6 +234,12 @@ class BatchResolveDriftAlertsRequest(BaseModel):
     alert_ids: Optional[List[int]] = None
     # 批量录入（add_column）时，是否自动为物理库无注释的字段调用 AI 补全中文名与描述（缺省 True）
     auto_ai: bool = True
+
+
+class BatchUnignoreDriftAlertsRequest(BaseModel):
+    """批量取消忽略：把已忽略的漂移告警恢复为待处理。"""
+
+    alert_ids: List[int] = Field(..., min_length=1, description="要取消忽略的告警 ID 列表")
 
 
 class AnalyzeColumnRequest(BaseModel):

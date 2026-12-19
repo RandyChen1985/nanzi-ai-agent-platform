@@ -18,7 +18,7 @@ from app.schemas.metadata import (
     MetricSchema, MetricResponse, MetricRecommendRequest,
     RelationshipSchema, RelationshipResponse, RelationshipRecommendRequest,
     BatchDeleteTablesRequest, BatchDeleteMetricsRequest, BatchDeleteRelationshipsRequest,
-    MetaDriftAlertResponse, ResolveDriftAlertRequest, BatchResolveDriftAlertsRequest, DriftSummaryResponse, InspectionStartResponse,
+    MetaDriftAlertResponse, ResolveDriftAlertRequest, BatchResolveDriftAlertsRequest, BatchUnignoreDriftAlertsRequest, DriftSummaryResponse, InspectionStartResponse,
     CronInspectionConfigResponse, CronInspectionConfigRequest,
     AnalyzeColumnRequest, AnalyzeColumnResponse, AnalyzeUpdateCommentResponse,
     RecommendColumnSemanticRequest, RecommendColumnSemanticResponse,
@@ -1336,7 +1336,9 @@ async def metadata_sync_events(dataset_id: int, task_id: str):
 )
 async def get_all_drift_alerts(
     dataset_id: Optional[int] = Query(None, description="数据集过滤"),
-    status: Optional[int] = Query(None, description="状态过滤: 0-待处理, 1-已处理, 2-已忽略"),
+    status: Optional[int] = Query(
+        None, description="状态过滤: 0-待处理, 1-已处理, 2-已忽略, 3-已失效, 4-已消失"
+    ),
     conn: AsyncSession = Depends(get_db_session),
 ):
     """获取全库或指定数据集的 Schema 漂移告警清单（大盘模式）。"""
@@ -1351,7 +1353,9 @@ async def get_all_drift_alerts(
 )
 async def get_dataset_drift_alerts(
     dataset_id: int,
-    status: Optional[int] = Query(None, description="状态过滤: 0-待处理, 1-已处理, 2-已忽略"),
+    status: Optional[int] = Query(
+        None, description="状态过滤: 0-待处理, 1-已处理, 2-已忽略, 3-已失效, 4-已消失"
+    ),
     conn: AsyncSession = Depends(get_db_session),
 ):
     """获取指定数据集下的 Schema 漂移告警清单。"""
@@ -1415,6 +1419,25 @@ async def analyze_new_column(
     except Exception as e:
         logger.exception("分析新增字段语义失败")
         raise HTTPException(status_code=500, detail=f"语义分析失败: {str(e)}")
+
+
+@router.post(
+    "/drift-alerts/{alert_id}/unignore",
+    dependencies=[Depends(require_permission("element", "element:metadata:edit"))],
+)
+async def unignore_drift_alert(
+    alert_id: int,
+    conn: AsyncSession = Depends(get_db_session),
+):
+    """取消忽略：把已忽略的漂移告警恢复为待处理（后续巡检会重新提示）。"""
+    try:
+        res = await MetadataDriftService.unignore_alert(conn, alert_id)
+        return {"code": 200, "data": res, "message": res.get("message")}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.exception("取消忽略漂移告警失败")
+        raise HTTPException(status_code=500, detail=f"取消忽略失败: {str(e)}")
 
 
 @router.post(
@@ -1505,6 +1528,25 @@ async def batch_resolve_all_drift_alerts(
     except Exception as e:
         logger.exception("全局批量处置漂移告警失败")
         raise HTTPException(status_code=500, detail=f"批量处置失败: {str(e)}")
+
+
+@router.post(
+    "/drift-alerts/batch-unignore",
+    dependencies=[Depends(require_permission("element", "element:metadata:edit"))],
+)
+async def batch_unignore_drift_alerts(
+    payload: BatchUnignoreDriftAlertsRequest,
+    conn: AsyncSession = Depends(get_db_session),
+):
+    """批量取消忽略：把所选的已忽略漂移告警恢复为待处理。"""
+    try:
+        res = await MetadataDriftService.batch_unignore_alerts(conn, payload.alert_ids)
+        return {"code": 200, "data": res, "message": res.get("message")}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.exception("批量取消忽略漂移告警失败")
+        raise HTTPException(status_code=500, detail=f"批量取消忽略失败: {str(e)}")
 
 
 @router.post(

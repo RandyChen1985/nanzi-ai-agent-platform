@@ -133,7 +133,13 @@ class MetaSchemaDriftAlert(Base):
     source = Column(String(32), default="runtime", comment="runtime, manual_inspection, cron_inspection")
     error_sample = Column(Text, nullable=True)
     hit_count = Column(Integer, default=1)
-    status = Column(Integer, default=0, comment="0: pending, 1: resolved, 2: ignored")
+    status = Column(
+        Integer,
+        default=0,
+        comment="0: pending, 1: resolved, 2: ignored, 3: ignore_expired, 4: auto_closed",
+    )
+    ignored_at = Column(DateTime, nullable=True, comment="忽略时间（status=2/3 时有值）")
+    ignored_by = Column(String(100), nullable=True, comment="忽略操作人（用户名）")
 
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
