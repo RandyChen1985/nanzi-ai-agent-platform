@@ -1121,18 +1121,26 @@ watch(
             <span class="text-[11.5px] font-normal tabular-nums" :class="activeTab === 'all' ? 'text-primary-dark dark:text-primary-hover' : 'text-slate-400'">{{ totalAlertsCount }}</span>
           </button>
         </div>
-        <div class="flex min-w-0 flex-wrap items-center gap-2 pb-2">
-          <select
+        <div class="flex min-w-0 flex-wrap items-center gap-2.5 pb-2">
+          <div
             v-if="isGlobalMode && props.datasets && props.datasets.length > 0"
-            v-model="selectedDatasetFilter"
-            aria-label="筛选数据集"
-            class="h-[30px] max-w-[172px] rounded-md border border-slate-200 bg-white px-1.5 text-xs text-slate-600 outline-none transition-colors focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+            class="relative inline-flex shrink-0 items-center"
           >
-            <option value="all">全部数据集 ({{ props.datasets.length }})</option>
-            <option v-for="d in props.datasets" :key="d.id" :value="d.id">
-              {{ d.display_name || d.name }}
-            </option>
-          </select>
+            <select
+              v-model="selectedDatasetFilter"
+              aria-label="筛选数据集"
+              class="h-[30px] w-[180px] appearance-none truncate rounded-md border border-slate-200 bg-white pl-2.5 pr-8 text-xs text-slate-600 outline-none transition-colors focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:focus:border-slate-500"
+            >
+              <option value="all">全部数据集 ({{ props.datasets.length }})</option>
+              <option v-for="d in props.datasets" :key="d.id" :value="d.id">
+                {{ d.display_name || d.name }}
+              </option>
+            </select>
+            <ChevronDownIcon
+              class="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-slate-400"
+              aria-hidden="true"
+            />
+          </div>
           <div class="relative flex items-center">
             <MagnifyingGlassIcon class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
             <input
