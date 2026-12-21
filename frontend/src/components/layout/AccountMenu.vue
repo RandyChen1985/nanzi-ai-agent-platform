@@ -4,6 +4,7 @@
       v-if="visible"
       class="account-menu-layer"
       :class="mobile ? 'fixed inset-x-0 bottom-0 z-[70]' : 'absolute bottom-[76px] left-2 z-[60] w-[352px]'"
+      v-bind="$attrs"
     >
       <!-- 移动端：底部抽屉 + 遮罩；点遮罩只关菜单，不关侧栏抽屉 -->
       <div
@@ -260,7 +261,7 @@
                   type="button"
                   class="font-medium underline underline-offset-2"
                   :class="lightTheme ? 'text-primary' : 'text-primary-bright'"
-                  @click="notesOpen = true"
+                  @click="openNotes"
                 >查看更新内容</button>
                 <!-- 正文没缓存下来（上游没填发行说明 / 老缓存）时退回新标签打开仓库 -->
                 <a
@@ -299,7 +300,7 @@
                   type="button"
                   class="font-medium underline underline-offset-2"
                   :class="lightTheme ? 'text-primary' : 'text-primary-bright'"
-                  @click="notesOpen = true"
+                  @click="openNotes"
                 >查看更新内容</button>
                 <a
                   v-else
@@ -341,7 +342,7 @@
                 type="button"
                 class="font-medium underline underline-offset-2"
                 :class="lightTheme ? 'text-primary' : 'text-primary-bright'"
-                @click="notesOpen = true"
+                @click="openNotes"
               >更新日志：{{ changelogLabel }}</button>
               <a
                 v-else
@@ -371,24 +372,26 @@
           <span class="ml-auto text-[11px] opacity-70">需要重新登录</span>
         </button>
       </div>
-      <!-- 更新内容弹层：Teleport 到 body，不受菜单层级与裁剪影响 -->
-      <UpdateNotesDialog
-        :visible="notesOpen"
-        :version="updateData?.latest || ''"
-        :published-at="publishedDate"
-        :has-migrations="Boolean(updateData?.has_migrations)"
-        :body="updateData?.body || ''"
-        :release-url="updateData?.release_url || ''"
-        :github-url="updateData?.github_release_url || ''"
-        :light-theme="lightTheme"
-        @close="notesOpen = false"
-      />
     </div>
   </transition>
+  <!-- 更新内容弹层：Teleport 到 body，不受菜单层级与裁剪影响。
+       刻意放在 transition 之外——打开弹层时会收起账户菜单（visible 变 false），
+       弹层的显示只由 notesOpen 决定，不能被菜单的 v-if 连带卸载。 -->
+  <UpdateNotesDialog
+    :visible="notesOpen"
+    :version="updateData?.latest || ''"
+    :published-at="publishedDate"
+    :has-migrations="Boolean(updateData?.has_migrations)"
+    :body="updateData?.body || ''"
+    :release-url="updateData?.release_url || ''"
+    :github-url="updateData?.github_release_url || ''"
+    @close="notesOpen = false"
+  />
 </template>
 
 <script setup lang="ts">
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { useRoute } from "vue-router"
 import UpdateNotesDialog from "./UpdateNotesDialog.vue"
 import {
   checkForUpdate,
@@ -399,6 +402,10 @@ import {
   restoreUpdatePrompt,
   useUpdateCheck,
 } from "@/composables/useUpdateCheck"
+
+// 模板有多个根（transition 菜单 + 更新说明弹层），fallthrough attrs 不再自动继承；
+// 显式绑到菜单 layer 上，保持与单根时一致（父级传 class/style 不会被静默丢弃）。
+defineOptions({ inheritAttrs: false })
 
 /**
  * 账户菜单：专业模式与用户模式共用同一份内容。
@@ -674,6 +681,19 @@ const itemClass = computed(() =>
 
 const close = () => emit("close")
 const go = (path: string) => emit("navigate", path)
+const route = useRoute()
+
+/**
+ * 打开更新内容弹层，并收起账户菜单。
+ *
+ * 弹层是盖满全屏的独立浮层：菜单留在下面既多余，也容易让用户以为「菜单没关」。
+ * 收菜单不能连带关弹层——弹层渲染在 transition 之外，菜单收起（visible=false）
+ * 不再清 notesOpen，见下方 watch。
+ */
+const openNotes = () => {
+  notesOpen.value = true
+  close()
+}
 
 // 箭头图标抽成函数式组件，避免每个菜单项重复写一段 SVG
 const Chevron = () => h("svg", {
@@ -697,6 +717,7 @@ const onDocumentClick = (event: MouseEvent) => {
   // 触发按钮自己负责 toggle，这里跳过，否则「点开→document 又关掉」会闪
   if (target.closest("[data-account-trigger]")) return
   // 更新内容弹层被 Teleport 到 body，不在 rootRef 内：点它只是看文档，不该关菜单
+  // （打开弹层时菜单已主动收起，这一条是兜底，避免其它入口打开弹层时误关）
   if (target.closest("[data-update-notes]")) return
   close()
 }
@@ -707,17 +728,30 @@ watch(
     if (visible) {
       lastFocused = (document.activeElement as HTMLElement | null) ?? null
       aboutOpen.value = false
+      // 重新打开菜单时收掉可能残留的弹层，避免菜单被盖在弹层下面
+      notesOpen.value = false
       await nextTick()
       rootRef.value
         ?.querySelector<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')
         ?.focus()
     } else {
-      // 菜单关掉时弹层必须一起收：否则它被 Teleport 到 body，会孤零零留在屏幕上
-      notesOpen.value = false
+      // 菜单收起不关弹层：点「查看更新内容」会先收起菜单再留弹层在屏幕上，
+      // 弹层的生命周期只由它自己的关闭动作（关闭按钮 / 点遮罩 / Esc）决定。
       // 关闭后把焦点还给头像，键盘用户不会掉到页面顶部
       lastFocused?.focus?.()
       lastFocused = null
     }
+  },
+)
+
+// 弹层独立于菜单之后，换页不会再经过「菜单收起」这条路径；
+// 这里只看 route.path（不含 query / hash）：换页（含前进后退跨页）时收掉弹层，
+// 避免它盖在新页面上；而弹层正文里的同页锚点点击只改 hash、聊天页后台同步
+// conversation_id 只改 query，这两类都不该把正在读的弹层关掉。
+watch(
+  () => route.path,
+  () => {
+    notesOpen.value = false
   },
 )
 
