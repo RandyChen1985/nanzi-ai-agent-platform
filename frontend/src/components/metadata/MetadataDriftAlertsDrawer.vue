@@ -75,12 +75,14 @@ const handleBatchMenuOutsideClick = (event: MouseEvent) => {
   }
 }
 const handleBatchMenuKeydown = (event: KeyboardEvent) => {
-  if (event.key === 'Escape' && batchMenuOpen.value) {
-    batchMenuOpen.value = false
-  }
+  if (event.key !== 'Escape' || !batchMenuOpen.value) return
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  batchMenuOpen.value = false
 }
 onMounted(() => {
   document.addEventListener('click', handleBatchMenuOutsideClick)
+  // document 冒泡阶段早于 Modal 的 window 监听，消费 Esc + preventDefault() 防止收起批量菜单时误关底层抽屉
   document.addEventListener('keydown', handleBatchMenuKeydown)
 })
 
@@ -505,6 +507,7 @@ const switchTab = (tab: 'pending' | 'ignored' | 'all') => {
 
 const resetFilters = () => {
   selectedTypeFilter.value = 'all'
+  selectedDatasetFilter.value = 'all'
   searchKeyword.value = ''
   selectedAlertIds.value = []
 }
@@ -573,8 +576,10 @@ const addColumnCurrent = ref<AddColumnPreviewState | null>(null)
 const addColTerm = ref('')
 const addColDescription = ref('')
 const addColSynonymsInput = ref('')
+let addColumnPreviewSeq = 0
 
 const openAddColumnPreview = async (alert: MetaDriftAlert) => {
+  const seq = ++addColumnPreviewSeq
   addColumnCurrent.value = { alert, analysis: null, analyzing: true, analysisError: '' }
   addColTerm.value = ''
   addColDescription.value = ''
@@ -582,6 +587,7 @@ const openAddColumnPreview = async (alert: MetaDriftAlert) => {
   addColumnModal.value = true
   try {
     const res = await metadataApi.analyzeNewColumn(alert.id, true)
+    if (seq !== addColumnPreviewSeq || !addColumnCurrent.value || addColumnCurrent.value.alert.id !== alert.id) return
     const data = res.data
     addColumnCurrent.value.analysis = data
     addColTerm.value = data.term || ''
@@ -589,15 +595,24 @@ const openAddColumnPreview = async (alert: MetaDriftAlert) => {
     addColSynonymsInput.value = (data.synonyms || []).join('，')
     addColumnCurrent.value.analyzing = false
   } catch (e: any) {
+    if (seq !== addColumnPreviewSeq || !addColumnCurrent.value || addColumnCurrent.value.alert.id !== alert.id) return
     addColumnCurrent.value.analyzing = false
     addColumnCurrent.value.analysisError = apiErrorText(e, 'AI 语义分析失败')
   }
+}
+
+const resetAddColumnState = () => {
+  addColumnPreviewSeq += 1
+  addColumnModal.value = false
+  addColumnCurrent.value = null
 }
 
 const confirmAddColumn = async () => {
   const cur = addColumnCurrent.value
   if (!cur) return
   const alertId = cur.alert.id
+  if (processingId.value === alertId) return
+  const seq = addColumnPreviewSeq
   processingId.value = alertId
   try {
     const synonyms = addColSynonymsInput.value
@@ -610,8 +625,9 @@ const confirmAddColumn = async () => {
       synonyms,
     })
     showToast(res.data?.message || '已收录新增字段', 'success')
-    addColumnModal.value = false
-    addColumnCurrent.value = null
+    if (seq === addColumnPreviewSeq && addColumnCurrent.value?.alert.id === alertId) {
+      resetAddColumnState()
+    }
     if (isVisible.value) await fetchAlerts()
     emit('resolved')
   } catch (e: any) {
@@ -622,8 +638,9 @@ const confirmAddColumn = async () => {
 }
 
 const closeAddColumn = () => {
-  addColumnModal.value = false
-  addColumnCurrent.value = null
+  // 提交中禁止关闭，防止旧请求成功回调误关/覆盖后续打开的新弹窗
+  if (addColumnCurrent.value && processingId.value === addColumnCurrent.value.alert.id) return
+  resetAddColumnState()
 }
 
 // --- 备注缺失字段 AI 补充分析 + 可编辑预览 ---
@@ -638,29 +655,41 @@ const updateCommentModal = ref(false)
 const updateCommentCurrent = ref<UpdateCommentPreviewState | null>(null)
 const updateCommentDesc = ref('')
 const updateCommentSynonymsInput = ref('')
+let updateCommentPreviewSeq = 0
 
 const openUpdateCommentPreview = async (alert: MetaDriftAlert) => {
+  const seq = ++updateCommentPreviewSeq
   updateCommentCurrent.value = { alert, analysis: null, analyzing: true, analysisError: '' }
   updateCommentDesc.value = ''
   updateCommentSynonymsInput.value = ''
   updateCommentModal.value = true
   try {
     const res = await metadataApi.analyzeUpdateComment(alert.id, true)
+    if (seq !== updateCommentPreviewSeq || !updateCommentCurrent.value || updateCommentCurrent.value.alert.id !== alert.id) return
     const data = res.data
     updateCommentCurrent.value.analysis = data
     updateCommentDesc.value = data.description || ''
     updateCommentSynonymsInput.value = (data.synonyms || []).join('，')
     updateCommentCurrent.value.analyzing = false
   } catch (e: any) {
+    if (seq !== updateCommentPreviewSeq || !updateCommentCurrent.value || updateCommentCurrent.value.alert.id !== alert.id) return
     updateCommentCurrent.value.analyzing = false
     updateCommentCurrent.value.analysisError = apiErrorText(e, '备注补充分析失败')
   }
+}
+
+const resetUpdateCommentState = () => {
+  updateCommentPreviewSeq += 1
+  updateCommentModal.value = false
+  updateCommentCurrent.value = null
 }
 
 const confirmUpdateComment = async () => {
   const cur = updateCommentCurrent.value
   if (!cur) return
   const alertId = cur.alert.id
+  if (processingId.value === alertId) return
+  const seq = updateCommentPreviewSeq
   processingId.value = alertId
   try {
     const synonyms = updateCommentSynonymsInput.value
@@ -672,8 +701,9 @@ const confirmUpdateComment = async () => {
       synonyms,
     })
     showToast(res.data?.message || '已补充字段备注', 'success')
-    updateCommentModal.value = false
-    updateCommentCurrent.value = null
+    if (seq === updateCommentPreviewSeq && updateCommentCurrent.value?.alert.id === alertId) {
+      resetUpdateCommentState()
+    }
     if (isVisible.value) await fetchAlerts()
     emit('resolved')
   } catch (e: any) {
@@ -684,8 +714,8 @@ const confirmUpdateComment = async () => {
 }
 
 const closeUpdateComment = () => {
-  updateCommentModal.value = false
-  updateCommentCurrent.value = null
+  if (updateCommentCurrent.value && processingId.value === updateCommentCurrent.value.alert.id) return
+  resetUpdateCommentState()
 }
 
 const handleResolve = (alert: MetaDriftAlert, action: 'drop_column' | 'add_column' | 'sync_type' | 'drop_table' | 'ignore' | 'update_comment') => {
@@ -955,6 +985,8 @@ watch(
       processingId.value = null
       isBatchProcessing.value = false
       confirmModal.value = null
+      resetAddColumnState()
+      resetUpdateCommentState()
     }
     selectedAlertIds.value = []
     selectedTypeFilter.value = 'all'
@@ -967,8 +999,9 @@ watch(
 <template>
   <Modal
     :show="isVisible"
+    drawer
     title="结构漂移治理"
-    :size="isGlobalMode ? 'max-w-4xl' : 'max-w-3xl'"
+    :size="isGlobalMode ? 'max-w-3xl' : 'max-w-2xl'"
     @close="emit('close')"
   >
     <template #header-extra>
@@ -1084,12 +1117,12 @@ watch(
         </div>
       </div>
 
-      <!-- 主 Tab + 数据集筛选 + 搜索 -->
-      <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-slate-200 dark:border-slate-700/80">
-        <div class="flex items-center gap-5">
+      <!-- 主 Tab（独占一行） + 下方独立筛选/搜索条（适配右侧抽屉宽度，避免挤压截断） -->
+      <div class="space-y-2.5">
+        <div class="flex items-center gap-5 border-b border-slate-200 dark:border-slate-700/80">
           <button
             type="button"
-            class="-mb-px inline-flex items-center gap-1.5 border-b-2 px-0 py-2.5 text-[13px] transition-colors cursor-pointer"
+            class="-mb-px inline-flex items-center gap-1.5 border-b-2 px-0 py-2 text-[13px] transition-colors cursor-pointer"
             :class="activeTab === 'pending'
               ? 'border-primary font-semibold text-slate-900 dark:text-slate-100'
               : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'"
@@ -1100,7 +1133,7 @@ watch(
           </button>
           <button
             type="button"
-            class="-mb-px inline-flex items-center gap-1.5 border-b-2 px-0 py-2.5 text-[13px] transition-colors cursor-pointer"
+            class="-mb-px inline-flex items-center gap-1.5 border-b-2 px-0 py-2 text-[13px] transition-colors cursor-pointer"
             :class="activeTab === 'ignored'
               ? 'border-primary font-semibold text-slate-900 dark:text-slate-100'
               : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'"
@@ -1111,7 +1144,7 @@ watch(
           </button>
           <button
             type="button"
-            class="-mb-px inline-flex items-center gap-1.5 border-b-2 px-0 py-2.5 text-[13px] transition-colors cursor-pointer"
+            class="-mb-px inline-flex items-center gap-1.5 border-b-2 px-0 py-2 text-[13px] transition-colors cursor-pointer"
             :class="activeTab === 'all'
               ? 'border-primary font-semibold text-slate-900 dark:text-slate-100'
               : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'"
@@ -1122,32 +1155,13 @@ watch(
           </button>
         </div>
         <div class="flex min-w-0 flex-wrap items-center gap-2.5 pb-2">
-          <div
-            v-if="isGlobalMode && props.datasets && props.datasets.length > 0"
-            class="relative inline-flex shrink-0 items-center"
-          >
-            <select
-              v-model="selectedDatasetFilter"
-              aria-label="筛选数据集"
-              class="h-[30px] w-[180px] appearance-none truncate rounded-md border border-slate-200 bg-white pl-2.5 pr-8 text-xs text-slate-600 outline-none transition-colors focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:focus:border-slate-500"
-            >
-              <option value="all">全部数据集 ({{ props.datasets.length }})</option>
-              <option v-for="d in props.datasets" :key="d.id" :value="d.id">
-                {{ d.display_name || d.name }}
-              </option>
-            </select>
-            <ChevronDownIcon
-              class="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-slate-400"
-              aria-hidden="true"
-            />
-          </div>
-          <div class="relative flex items-center">
+          <div class="relative flex min-w-[200px] flex-1 items-center">
             <MagnifyingGlassIcon class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
             <input
               v-model="searchKeyword"
               type="search"
               placeholder="搜索表名、字段名、数据集"
-              class="h-[30px] w-44 rounded-md border border-slate-200 bg-white pl-7 pr-7 text-xs text-slate-700 outline-none transition-colors placeholder:text-slate-400 focus:border-slate-400 sm:w-48 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:focus:border-slate-500"
+              class="h-[32px] w-full rounded-md border border-slate-200 bg-white pl-7 pr-7 text-xs text-slate-700 outline-none transition-colors placeholder:text-slate-400 focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:focus:border-slate-500"
             />
             <button
               v-if="searchKeyword"
@@ -1158,6 +1172,25 @@ watch(
             >
               <XMarkIcon class="h-3.5 w-3.5" aria-hidden="true" />
             </button>
+          </div>
+          <div
+            v-if="isGlobalMode && props.datasets && props.datasets.length > 0"
+            class="relative inline-flex shrink-0 items-center"
+          >
+            <select
+              v-model="selectedDatasetFilter"
+              aria-label="筛选数据集"
+              class="h-[32px] w-[180px] appearance-none truncate rounded-md border border-slate-200 bg-white pl-2.5 pr-8 text-xs text-slate-600 outline-none transition-colors focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:focus:border-slate-500"
+            >
+              <option value="all">全部数据集 ({{ props.datasets.length }})</option>
+              <option v-for="d in props.datasets" :key="d.id" :value="d.id">
+                {{ d.display_name || d.name }}
+              </option>
+            </select>
+            <ChevronDownIcon
+              class="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-slate-400"
+              aria-hidden="true"
+            />
           </div>
         </div>
       </div>
@@ -1634,6 +1667,8 @@ watch(
     :show="addColumnModal"
     :title="`收录新增字段 - ${addColumnCurrent.alert.table_name}.${addColumnCurrent.alert.column_name}`"
     :size="'max-w-xl'"
+    :z-index="80"
+    close-on-esc
     @close="closeAddColumn"
   >
     <div class="space-y-4">
@@ -1746,6 +1781,8 @@ watch(
     :show="updateCommentModal"
     :title="`补充字段备注 - ${updateCommentCurrent.alert.table_name}.${updateCommentCurrent.alert.column_name}`"
     :size="'max-w-xl'"
+    :z-index="80"
+    close-on-esc
     @close="closeUpdateComment"
   >
     <div class="space-y-4">

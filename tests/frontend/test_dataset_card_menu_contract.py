@@ -88,12 +88,15 @@ def test_search_box_does_not_reflow_while_typing() -> None:
     搜索框看着像被"重新排版"了。改成 text + 自绘按钮，右侧恒定留 pr-8。
     """
     page = _datasets()
-    box_start = page.index("relative w-full shrink-0 sm:w-72")
-    box = page[box_start : box_start + 1400]
-    assert 'type="text"' in box
-    assert "pr-8" in box
-    assert "shrink-0" in box
-    assert "清空搜索" in box
+    anchor = page.index('placeholder="搜索数据集名称、ID或描述..."')
+    tag_start = page.rfind("<input", 0, anchor)
+    tag_end = page.index(">", anchor)
+    input_tag = page[tag_start : tag_end + 1]
+    assert 'type="text"' in input_tag
+    assert "pr-8" in input_tag
+    assert "w-full" in input_tag
+    assert "清空搜索" in page[tag_end : tag_end + 600]
+    assert "relative w-full shrink-0 sm:w-52" in page
 
 
 def test_list_view_actions_also_collapsed_into_menu() -> None:

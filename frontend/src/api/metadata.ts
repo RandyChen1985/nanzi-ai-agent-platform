@@ -625,11 +625,13 @@ export const metadataApi = {
       current_term?: string | null;
       current_description?: string | null;
       with_samples?: boolean;
-    }
+    },
+    config?: { signal?: AbortSignal }
   ) =>
     axios.post<RecommendColumnSemanticResult>(
       `${API_BASE}/datasets/${datasetId}/recommend-column-semantic`,
-      data
+      data,
+      config
     ),
   triggerInspection: (datasetId: number) =>
     axios.post<{ task_id: string; dataset_id: number; message: string }>(

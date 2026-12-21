@@ -7,6 +7,7 @@
  * 同时补齐分组标题、空选项与键盘导航，保持与业务无关，其它表单可直接复用。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { resolveFloatingZIndex } from '../../utils/floatingZIndex'
 
 export type SearchableSelectOption = {
   value: string | number
@@ -128,7 +129,7 @@ const updateMenuPosition = () => {
     position: 'fixed',
     left: `${Math.max(8, rect.left)}px`,
     width: `${rect.width}px`,
-    zIndex: '10100',
+    zIndex: String(resolveFloatingZIndex(el)),
     ...(openUpward
       ? { top: 'auto', bottom: `${Math.max(8, window.innerHeight - rect.top + 4)}px` }
       : { top: `${rect.bottom + 4}px`, bottom: 'auto' }),

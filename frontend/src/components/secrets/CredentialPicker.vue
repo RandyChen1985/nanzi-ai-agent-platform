@@ -24,6 +24,7 @@ import {
   normalizeCredentialQuery,
 } from '../../utils/credentialPicker'
 import type { CredentialPickerItem } from '../../utils/credentialPicker'
+import { resolveFloatingZIndex } from '../../utils/floatingZIndex'
 
 const props = withDefaults(
   defineProps<{
@@ -170,7 +171,7 @@ function updateMenuPosition() {
     left: `${Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))}px`,
     width: `${width}px`,
     maxHeight: `${maxHeight}px`,
-    zIndex: '10100',
+    zIndex: String(resolveFloatingZIndex(el)),
     ...(openUpward
       ? { top: 'auto', bottom: `${Math.max(8, window.innerHeight - rect.top + 4)}px` }
       : { top: `${rect.bottom + 4}px`, bottom: 'auto' }),

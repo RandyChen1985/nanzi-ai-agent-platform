@@ -29,9 +29,15 @@ def test_quality_score_sort_and_badge_contract():
     assert "a.quality_score ?? -1" in sort_logic
     # 排序字段类型包含 quality_score
     assert "type DatasetSortField" in SOURCE and "| 'quality_score'" in SOURCE
-    # 卡片与列表两处徽标 + 提示
-    assert SOURCE.count("qualityBadgeClass(ds.quality_score)") >= 2
-    assert SOURCE.count("qualityTooltip(ds)") >= 2
+    # 卡片（圆点质量分）与列表（徽标）两处分别展示质量分 + 提示
+    grid_start = SOURCE.index("v-else-if=\"viewMode === 'grid'\"")
+    list_start = SOURCE.index("<!-- List View", grid_start)
+    grid_section = SOURCE[grid_start:list_start]
+    list_section = SOURCE[list_start:]
+    assert "qualityDotToneClass(ds.quality_score)" in grid_section
+    assert "qualityTooltip(ds)" in grid_section
+    assert "qualityBadgeClass(ds.quality_score)" in list_section
+    assert "qualityTooltip(ds)" in list_section
     # 降级提示与评分时间（后端已写入，前端必须可见）
     assert "degraded" in SOURCE
     assert "quality_scored_at" in SOURCE

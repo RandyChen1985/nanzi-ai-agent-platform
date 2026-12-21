@@ -1,3 +1,64 @@
+<script lang="ts">
+// 模块级浮层栈：确保嵌套 Modal/Drawer 打开时只有最顶层浮层消费 Escape，防止误关底层抽屉。
+let modalInstanceSeed = 0
+interface OpenModalEntry {
+  id: number
+  getZIndex: () => number
+}
+const openModalStack: OpenModalEntry[] = []
+
+const isTopmostModal = (id: number): boolean => {
+  if (openModalStack.length === 0) return false
+  let top = openModalStack[0]
+  for (let i = 1; i < openModalStack.length; i += 1) {
+    const item = openModalStack[i]
+    if (!item || !top) continue
+    if (item.getZIndex() >= top.getZIndex()) {
+      top = item
+    }
+  }
+  return top?.id === id
+}
+
+// 抽屉模式滚动锁（引用计数）：锁住 body 与 Dashboard 主滚动容器，关闭/卸载时恢复。
+let drawerScrollLockCount = 0
+let drawerPrevBodyOverflow: string | null = null
+let drawerPrevMainOverflow: string | null = null
+let drawerMainEl: HTMLElement | null = null
+
+const acquireDrawerScrollLock = () => {
+  if (typeof document === 'undefined') return
+  if (drawerScrollLockCount === 0) {
+    const main = document.querySelector('main') as HTMLElement | null
+    drawerPrevBodyOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    drawerMainEl = main
+    if (main) {
+      drawerPrevMainOverflow = main.style.overflow
+      main.style.overflow = 'hidden'
+    }
+  }
+  drawerScrollLockCount += 1
+}
+
+const releaseDrawerScrollLock = () => {
+  if (typeof document === 'undefined') return
+  if (drawerScrollLockCount <= 0) return
+  drawerScrollLockCount -= 1
+  if (drawerScrollLockCount > 0) return
+  if (drawerPrevBodyOverflow !== null) {
+    document.body.style.overflow = drawerPrevBodyOverflow
+    drawerPrevBodyOverflow = null
+  }
+  if (drawerMainEl && drawerPrevMainOverflow !== null) {
+    drawerMainEl.style.overflow = drawerPrevMainOverflow
+  }
+  drawerMainEl = null
+  drawerPrevMainOverflow = null
+}
+
+</script>
+
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 
@@ -13,11 +74,21 @@ const props = withDefaults(defineProps<{
    * 默认关闭——不传的调用方（既有 32 处弹框）在手机上仍是居中模态，零回归。
    */
   mobileSheet?: boolean
+  /**
+   * 右侧滑出抽屉模式（贴右全高，宽度由 size 控制）。默认关闭，零影响既有弹窗。
+   */
+  drawer?: boolean
+  /**
+   * 普通模态框是否显式启用 Escape 关闭（仅在最顶层时生效）；drawer 模式默认支持 Esc 关闭。
+   */
+  closeOnEsc?: boolean
 }>(), {
   show: true,
   zIndex: 60,
   maximizable: false,
-  mobileSheet: false
+  mobileSheet: false,
+  drawer: false,
+  closeOnEsc: false
 })
 
 const emit = defineEmits(['close', 'update:modelValue'])
@@ -48,12 +119,46 @@ const close = () => {
   emit('update:modelValue', false)
 }
 
-/** 关闭即复位：每次打开都回到普通尺寸，不记忆上次状态。 */
+const modalId = ++modalInstanceSeed
+
+const numericZIndex = (): number => {
+  const n = Number(resolvedZIndex.value)
+  return Number.isFinite(n) ? n : 60
+}
+
+const handleEscapeKeydown = (e: KeyboardEvent) => {
+  if (e.key !== 'Escape') return
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return
+  if (!props.show || !(props.drawer || props.closeOnEsc)) return
+  if (!isTopmostModal(modalId)) return
+  e.preventDefault()
+  close()
+}
+
+/** 关闭即复位：每次打开登记进模块级浮层栈；drawer 或 closeOnEsc 模式仅最顶层消费 Esc（onCleanup 覆盖卸载清理）。 */
 watch(
-  () => props.show,
-  (visible) => {
+  () => [props.show, props.drawer, props.closeOnEsc] as const,
+  ([visible, isDrawer, allowEsc], _prev, onCleanup) => {
     if (!visible) isMaximized.value = false
+    if (!visible) return
+    const entry: OpenModalEntry = { id: modalId, getZIndex: numericZIndex }
+    openModalStack.push(entry)
+    const shouldListenEsc = isDrawer || allowEsc
+    if (shouldListenEsc) {
+      // 监听在 window 冒泡阶段，确保页面内部组件（如下拉菜单）在 document 上消费 Esc + preventDefault() 后不会误关底层抽屉
+      window.addEventListener('keydown', handleEscapeKeydown)
+    }
+    if (isDrawer) acquireDrawerScrollLock()
+    onCleanup(() => {
+      const idx = openModalStack.findIndex((item) => item.id === modalId)
+      if (idx !== -1) openModalStack.splice(idx, 1)
+      if (shouldListenEsc) {
+        window.removeEventListener('keydown', handleEscapeKeydown)
+      }
+      if (isDrawer) releaseDrawerScrollLock()
+    })
   },
+  { immediate: true },
 )
 
 const toggleMaximize = async () => {
@@ -69,7 +174,54 @@ const toggleMaximize = async () => {
 
 <template>
   <teleport to="body">
-    <transition name="modal">
+    <transition v-if="drawer" name="drawer">
+      <div
+        v-if="show"
+        class="fixed inset-0 flex justify-end items-stretch p-0"
+        :style="{ zIndex: resolvedZIndex }"
+      >
+        <!-- Backdrop -->
+        <div class="absolute inset-0 bg-slate-900/40 backdrop-blur-[1px]" @click="close"></div>
+
+        <!-- Right Drawer Container -->
+        <div
+          role="dialog"
+          aria-modal="true"
+          :aria-label="title"
+          class="relative flex h-full w-full flex-col overflow-hidden border-l border-gray-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+          :class="size || 'max-w-2xl'"
+        >
+          <!-- Header -->
+          <div class="shrink-0 px-4 py-3.5 sm:px-5 sm:py-4 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between bg-gray-50/80 dark:bg-slate-900">
+            <h3 class="text-base sm:text-lg font-bold text-gray-900 dark:text-slate-100 truncate pr-2">{{ title }}</h3>
+            <div class="flex items-center gap-2 sm:gap-2.5 shrink-0">
+              <slot name="header-extra"></slot>
+              <button
+                type="button"
+                @click="close"
+                class="p-1.5 hover:bg-gray-200/80 active:bg-gray-300/80 dark:hover:bg-slate-800 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                aria-label="关闭抽屉"
+              >
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Content -->
+          <div class="custom-scrollbar overscroll-contain min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+            <slot :maximized="false"></slot>
+          </div>
+
+          <!-- Footer -->
+          <div v-if="$slots.footer" class="shrink-0 border-t border-gray-100 dark:border-slate-800 bg-gray-50/90 dark:bg-slate-900 px-4 py-3 sm:px-5 sm:py-3.5">
+            <slot name="footer"></slot>
+          </div>
+        </div>
+      </div>
+    </transition>
+    <transition v-else name="modal">
       <div
         v-if="show"
         class="fixed inset-0 flex justify-center"
@@ -172,5 +324,25 @@ const toggleMaximize = async () => {
 .modal-leave-to > div:nth-child(2) {
   transform: scale(0.95) translateY(10px);
   opacity: 0;
+}
+
+.drawer-enter-active,
+.drawer-leave-active {
+  transition: opacity 0.25s ease;
+}
+
+.drawer-enter-from,
+.drawer-leave-to {
+  opacity: 0;
+}
+
+.drawer-enter-active > div:nth-child(2),
+.drawer-leave-active > div:nth-child(2) {
+  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.drawer-enter-from > div:nth-child(2),
+.drawer-leave-to > div:nth-child(2) {
+  transform: translateX(100%);
 }
 </style>

@@ -38,15 +38,14 @@ const toggleDetails = () => {
 }
 
 const handleKeydown = (e: KeyboardEvent) => {
-  if (props.loading) return
-  if (e.key === 'Enter') {
+  if (e.isComposing || e.keyCode === 229) return
+  if (e.key === 'Enter' || e.key === 'Escape') {
+    // 无论是否 loading，确认框处于顶层时必须拦截并消费 Enter/Esc，防止事件穿透到底层抽屉或弹窗
     e.preventDefault()
     e.stopPropagation()
-    emit('confirm')
-  } else if (e.key === 'Escape') {
-    e.preventDefault()
-    e.stopPropagation()
-    emit('cancel')
+    if (props.loading) return
+    if (e.key === 'Enter') emit('confirm')
+    else emit('cancel')
   }
 }
 

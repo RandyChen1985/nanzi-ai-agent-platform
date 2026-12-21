@@ -76,7 +76,8 @@ class TestFloatingLayer:
         source = PICKER.read_text(encoding="utf-8")
 
         assert "<Teleport to=\"body\">" in source, "绑定弹窗会裁掉内部浮层，必须 Teleport 到 body"
-        assert "zIndex: '10100'" in source, "浮层要压过 z-[100] 的遮罩"
+        assert "resolveFloatingZIndex(" in source, "浮层层级需按祖先弹窗动态抬升，压过高层级弹窗遮罩"
+        assert "zIndex: '10100'" not in source, "禁止写死 10100，否则在 12500 弹窗内会被遮挡"
         assert "position: 'fixed'" in source
 
     def test_long_lists_scroll_inside_a_capped_menu(self):

@@ -15,6 +15,7 @@ import {
   type ModelSelectOption,
   type SelectableModel,
 } from '../../utils/modelSelect';
+import { resolveFloatingZIndex } from '../../utils/floatingZIndex';
 
 const props = withDefaults(defineProps<{
   modelValue: string;
@@ -102,7 +103,7 @@ const updateMenuPosition = () => {
     position: 'fixed',
     left: `${Math.max(8, rect.left)}px`,
     width: `${rect.width}px`,
-    zIndex: '10100',
+    zIndex: String(resolveFloatingZIndex(el)),
     ...(openUpward
       ? { top: 'auto', bottom: `${Math.max(8, window.innerHeight - rect.top + 4)}px` }
       : { top: `${rect.bottom + 4}px`, bottom: 'auto' }),
