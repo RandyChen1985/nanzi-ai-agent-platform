@@ -38,6 +38,7 @@ from app.services.skill_rename_service import (
     rename_skill,
     validate_skill_id,
 )
+from app.services.skill_credential_audit import audit_skill_directory
 from app.services.skill_publication_service import (
     DELETED_ACTOR_NAME,
     PublicationConflictError,
@@ -586,6 +587,44 @@ async def get_skill_publication_request_file(
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+@router.get("/publication-requests/{version_id}/credential-audit", summary="对发布申请快照执行凭据规范扫描体检")
+async def audit_skill_publication_request_credentials(
+    version_id: str,
+    user: Dict = Depends(skill_publication_reviewer),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """只读静态扫描发布申请快照内的 Python/Bash 脚本并联动凭据元数据核验。
+
+    仅读取脚本静态源码与凭据元数据（绝不解密明文、不执行脚本），帮助审核员在批准前
+    拦截硬编码密钥、误用环境变量以及引用不存在/未开启脚本可用的凭据。
+    """
+    try:
+        data = await get_publication_version(session, version_id=version_id, include_snapshot=True)
+        snapshot_path = data.get("snapshot_path") or ""
+        if not snapshot_path or not os.path.isdir(snapshot_path):
+            raise HTTPException(status_code=404, detail="发布快照目录不存在")
+
+        user_id = str(user.get("user_id") or user.get("id") or "")
+        dept_code = str(user.get("dept_code") or "") or None
+        is_system_admin = str(user.get("role") or "") == "admin"
+        report = await audit_skill_directory(
+            session,
+            skill_dir=snapshot_path,
+            skill_id=str(data.get("platform_skill_id") or data.get("source_skill_id") or version_id),
+            user_id=user_id,
+            dept_code=dept_code,
+            include_all_system=is_system_admin,
+        )
+        return {"status": "success", "data": report}
+    except HTTPException:
+        raise
+    except PublicationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        logger.error("[Skills] Failed to audit publication snapshot %s: %s", version_id, exc)
+        raise HTTPException(status_code=500, detail="脚本凭据体检失败")
+
+
 @router.post("/publication-requests/{version_id}/approve", summary="通过并发布平台技能")
 async def approve_skill_publication_request(
     version_id: str,
@@ -921,6 +960,37 @@ async def get_skill_file_content(
     except Exception as e:
         logger.error(f"[Skills] Failed to read file {path} in {skill_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{skill_id}/credential-audit", summary="对平台技能脚本执行凭据规范扫描体检")
+async def audit_platform_skill_credentials(
+    skill_id: str,
+    user: Dict = Depends(require_api_key),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """只读静态扫描平台技能目录内的 Python/Bash 脚本，结合凭据元数据输出体检报告。"""
+    try:
+        skill_dir = validate_secure_skill_path(skill_id)
+        if not os.path.exists(skill_dir) or not os.path.isdir(skill_dir):
+            raise HTTPException(status_code=404, detail="技能未找到")
+
+        user_id = str(user.get("user_id") or user.get("id") or "")
+        dept_code = str(user.get("dept_code") or "") or None
+        is_system_admin = str(user.get("role") or "") == "admin"
+        report = await audit_skill_directory(
+            session,
+            skill_dir=skill_dir,
+            skill_id=skill_id,
+            user_id=user_id,
+            dept_code=dept_code,
+            include_all_system=is_system_admin,
+        )
+        return {"status": "success", "data": report}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("[Skills] Failed to audit skill %s: %s", skill_id, exc)
+        raise HTTPException(status_code=500, detail="脚本凭据体检失败")
 
 @router.get("/{skill_id}/export", summary="导出平台技能为 zip 压缩包")
 async def export_skill_archive(

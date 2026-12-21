@@ -1,0 +1,1518 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Skill 环境变量绑定 · 可视化配置与作用域自动注入原型</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-soft: #f1f5f9;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --primary-border: #bfdbfe;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --red: #dc2626;
+      --red-soft: #fef2f2;
+      --red-border: #fecaca;
+      --purple: #7c3aed;
+      --purple-soft: #f5f3ff;
+      --purple-border: #ddd6fe;
+      --code-bg: #0f172a;
+      --code-text: #e2e8f0;
+      --radius: 12px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    code, pre, .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    .page-shell {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 24px 20px 64px;
+    }
+
+    /* 顶部说明条 */
+    .hero {
+      background: linear-gradient(135deg, #ffffff 0%, #eff6ff 60%, #f5f3ff 100%);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px 24px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 18px;
+    }
+    .hero-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .hero-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .hero-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      border: 1px solid var(--primary-border);
+    }
+    .hero h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+    }
+    .hero-desc {
+      margin: 8px 0 0;
+      font-size: 13px;
+      color: var(--text-secondary);
+      max-width: 960px;
+    }
+    .hero-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #fff;
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+    }
+    .pill strong { color: var(--text); }
+
+    /* 顶部主导航 Tab */
+    .nav-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 6px;
+      margin-bottom: 18px;
+      box-shadow: var(--shadow-sm);
+    }
+    .nav-tab {
+      flex: 1 1 200px;
+      border: 1px solid transparent;
+      background: transparent;
+      border-radius: 10px;
+      padding: 10px 14px;
+      text-align: left;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .nav-tab:hover { background: var(--surface-soft); }
+    .nav-tab.active {
+      background: var(--primary-soft);
+      border-color: var(--primary-border);
+    }
+    .nav-tab-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .nav-tab.active .nav-tab-title { color: var(--primary); }
+    .nav-tab-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    /* 通用卡片与按钮 */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .btn:hover { background: var(--surface-soft); }
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-soft-primary {
+      background: var(--primary-soft);
+      border-color: var(--primary-border);
+      color: var(--primary);
+    }
+    .btn-soft-primary:hover { background: #dbeafe; }
+    .btn-danger-ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--red);
+      padding: 5px 8px;
+    }
+    .btn-danger-ghost:hover { background: var(--red-soft); }
+    .btn-sm { padding: 5px 10px; font-size: 11px; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .badge-red { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
+    .badge-amber { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
+    .badge-green { background: var(--emerald-soft); color: var(--emerald); border-color: var(--emerald-border); }
+    .badge-blue { background: var(--primary-soft); color: var(--primary); border-color: var(--primary-border); }
+    .badge-purple { background: var(--purple-soft); color: var(--purple); border-color: var(--purple-border); }
+    .badge-gray { background: var(--surface-soft); color: var(--text-secondary); border-color: var(--border); }
+
+    /* ================= Tab 1: 抽屉模拟 ================= */
+    .drawer-frame {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: var(--shadow-md);
+    }
+    .drawer-header {
+      background: #f8fafc;
+      border-bottom: 1px solid var(--border);
+      padding: 16px 22px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .drawer-skill-meta h2 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .drawer-skill-meta p {
+      margin: 4px 0 0;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .role-switcher {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 4px;
+      font-size: 11px;
+    }
+    .role-switcher span { color: var(--text-muted); padding: 0 6px; font-weight: 600; }
+    .role-btn {
+      border: none;
+      background: transparent;
+      border-radius: 7px;
+      padding: 5px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+    .role-btn.active { background: var(--primary); color: #fff; }
+
+    .drawer-subtabs {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 22px;
+      border-bottom: 1px solid var(--border);
+      background: #fff;
+    }
+    .seg-group {
+      display: inline-flex;
+      background: var(--surface-soft);
+      padding: 3px;
+      border-radius: 10px;
+      gap: 2px;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-muted);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .seg-btn.active {
+      background: #fff;
+      color: var(--primary);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .drawer-body {
+      padding: 18px 22px 22px;
+      background: #f8fafc;
+    }
+
+    .scope-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+      margin-bottom: 14px;
+    }
+    .scope-banner-left {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      max-width: 780px;
+    }
+    .scope-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 15px;
+      flex-shrink: 0;
+    }
+    .scope-banner h3 { margin: 0; font-size: 13px; font-weight: 700; }
+    .scope-banner p { margin: 2px 0 0; font-size: 12px; color: var(--text-secondary); }
+
+    .discovery-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--amber-soft);
+      border: 1px solid var(--amber-border);
+      border-radius: 12px;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      font-size: 12px;
+      color: #92400e;
+    }
+    .discovery-bar.done {
+      background: var(--emerald-soft);
+      border-color: var(--emerald-border);
+      color: #065f46;
+    }
+
+    .binding-table-wrap {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow-x: auto;
+    }
+    table.binding-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    table.binding-table th {
+      text-align: left;
+      padding: 10px 12px;
+      background: #f8fafc;
+      color: var(--text-muted);
+      font-size: 11px;
+      font-weight: 700;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    table.binding-table td {
+      padding: 11px 12px;
+      border-bottom: 1px solid #f1f5f9;
+      vertical-align: middle;
+    }
+    table.binding-table tr:last-child td { border-bottom: none; }
+    table.binding-table tr:hover td { background: #fafcff; }
+
+    .input, .select {
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 6px 9px;
+      font-size: 12px;
+      background: #fff;
+      color: var(--text);
+      outline: none;
+    }
+    .input:focus, .select:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+
+    .binding-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 14px;
+      padding: 12px 16px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+    .audit-linkage {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 12px;
+    }
+    .score-chip {
+      font-size: 14px;
+      font-weight: 800;
+      padding: 4px 10px;
+      border-radius: 999px;
+      transition: all 0.2s ease;
+    }
+
+    .toast-bar {
+      position: fixed;
+      top: 18px;
+      right: 18px;
+      z-index: 999;
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 12px;
+      font-weight: 600;
+      box-shadow: var(--shadow-md);
+      opacity: 0;
+      transform: translateY(-8px);
+      pointer-events: none;
+      transition: all 0.2s ease;
+    }
+    .toast-bar.show { opacity: 1; transform: translateY(0); }
+
+    /* ================= Tab 2: 运行时模拟器 ================= */
+    .sim-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.35fr);
+      gap: 16px;
+    }
+    @media (max-width: 920px) {
+      .sim-grid { grid-template-columns: 1fr; }
+    }
+    .scenario-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .scenario-btn {
+      text-align: left;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .scenario-btn:hover { border-color: var(--border-strong); background: #fafcff; }
+    .scenario-btn.active {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+    }
+    .scenario-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 5px;
+    }
+    .scenario-title { font-size: 13px; font-weight: 700; color: var(--text); }
+    .scenario-cmd {
+      display: block;
+      font-size: 11px;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 6px 8px;
+      border-radius: 7px;
+      margin-top: 6px;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+
+    .sim-stage {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .pipeline-steps {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+    }
+    @media (max-width: 720px) {
+      .pipeline-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .pipe-step {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      background: #f8fafc;
+    }
+    .pipe-step.ok { border-color: var(--emerald-border); background: var(--emerald-soft); }
+    .pipe-step.block { border-color: var(--red-border); background: var(--red-soft); }
+    .pipe-step.warn { border-color: var(--amber-border); background: var(--amber-soft); }
+    .pipe-step.skip { border-color: var(--border); background: var(--surface-soft); }
+    .pipe-step-num { font-size: 10px; font-weight: 800; text-transform: uppercase; opacity: 0.75; }
+    .pipe-step-name { font-size: 12px; font-weight: 800; margin: 2px 0; }
+    .pipe-step-desc { font-size: 11px; color: var(--text-secondary); line-height: 1.4; }
+
+    .code-box {
+      background: var(--code-bg);
+      color: var(--code-text);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 11.5px;
+      line-height: 1.6;
+      overflow-x: auto;
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .code-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .audit-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      background: #f8fafc;
+      border: 1px dashed var(--border-strong);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    /* ================= Tab 3: 场景对比 ================= */
+    .compare-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 820px) {
+      .compare-grid { grid-template-columns: 1fr; }
+    }
+    .mode-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+    }
+    .mode-card h3 {
+      margin: 0 0 6px;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .mode-card ul {
+      margin: 10px 0 0;
+      padding-left: 18px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+    .mode-card li { margin-bottom: 6px; }
+
+    .matrix-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+      background: #fff;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .matrix-table th, .matrix-table td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+    .matrix-table th {
+      background: #f8fafc;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-weight: 700;
+    }
+
+    /* ================= Tab 4: 架构与落地 ================= */
+    .arch-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 900px) {
+      .arch-grid { grid-template-columns: 1fr; }
+    }
+    .arch-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+    }
+    .arch-card h4 {
+      margin: 0 0 8px;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .arch-card p, .arch-card li {
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+    .arch-card ul { margin: 8px 0 0; padding-left: 18px; }
+    .arch-card li { margin-bottom: 5px; }
+
+    .guard-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 780px) {
+      .guard-list { grid-template-columns: 1fr; }
+    }
+    .guard-item {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--primary);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .guard-item.red { border-left-color: var(--red); }
+    .guard-item.green { border-left-color: var(--emerald); }
+    .guard-item.amber { border-left-color: var(--amber); }
+    .guard-item h5 { margin: 0 0 4px; font-size: 12.5px; }
+    .guard-item p { margin: 0; font-size: 12px; color: var(--text-secondary); }
+  </style>
+</head>
+<body>
+  <div id="toast" class="toast-bar"></div>
+
+  <div class="page-shell">
+    <!-- 顶部总览 -->
+    <header class="hero">
+      <div class="hero-top">
+        <div class="hero-title-wrap">
+          <span class="hero-badge">交互原型 · 第三步演进方案</span>
+          <h1>Skill 环境变量可视化绑定 + Bash 作用域自动注入</h1>
+        </div>
+        <span class="badge badge-green">零表结构变更 · 复用 sys_secret_bindings</span>
+      </div>
+      <p class="hero-desc">
+        在「凭据中心一键生成代码（第一步）」和「Skill 脚本凭据扫描体检（第二步）」基础上，为<strong>第三方开源 Skill / 依赖标准环境变量的 CLI 与 SDK 脚本</strong>提供像 MCP / API 工具一样的可视化凭据绑定能力；运行时仅当 Bash 明确执行该 Skill 目录下的脚本时，才在单条子命令作用域内临时注入环境变量，执行结束即刻销毁并全程脱敏审计。
+      </p>
+      <div class="hero-pills">
+        <span class="pill">🎯 <strong>核心定位：</strong>零改源码接入开源/存量 Skill</span>
+        <span class="pill">🔒 <strong>安全边界：</strong>单命令子进程作用域 + 防 <code>env</code> 偷窥门禁</span>
+        <span class="pill">🧩 <strong>两层覆盖：</strong>管理员设平台默认 + 员工个人覆盖</span>
+        <span class="pill">🩺 <strong>体检联动：</strong>已绑定变量自动消除 <code>os.environ</code> 告警</span>
+      </div>
+    </header>
+
+    <!-- 导航 Tab -->
+    <nav class="nav-tabs" role="tablist">
+      <button class="nav-tab active" data-tab="config" onclick="switchTab('config')">
+        <div class="nav-tab-title">
+          <span>① Skill 环境变量可视化绑定</span>
+          <span class="badge badge-blue">可交互</span>
+        </div>
+        <div class="nav-tab-sub">在技能详情抽屉绑定凭据与字段，联动体检评分</div>
+      </button>
+      <button class="nav-tab" data-tab="runtime" onclick="switchTab('runtime')">
+        <div class="nav-tab-title">
+          <span>② Bash 作用域注入模拟器</span>
+          <span class="badge badge-purple">5 大场景</span>
+        </div>
+        <div class="nav-tab-sub">模拟路径归属判定、防偷窥拦截、脱敏与审计流水</div>
+      </button>
+      <button class="nav-tab" data-tab="scenarios" onclick="switchTab('scenarios')">
+        <div class="nav-tab-title">
+          <span>③ 适用场景与方案对比</span>
+          <span class="badge badge-green">选型指南</span>
+        </div>
+        <div class="nav-tab-sub">什么情况用环境变量注入，什么情况用 nanzi-credential</div>
+      </button>
+      <button class="nav-tab" data-tab="arch" onclick="switchTab('arch')">
+        <div class="nav-tab-title">
+          <span>④ 平台落地架构与安全红线</span>
+          <span class="badge badge-gray">零迁移</span>
+        </div>
+        <div class="nav-tab-sub">复用既有表与链路，最小侵入改动清单</div>
+      </button>
+    </nav>
+
+    <!-- ==================== TAB 1: 可视化绑定 ==================== -->
+    <section id="panel-config" class="panel active">
+      <div class="drawer-frame">
+        <div class="drawer-header">
+          <div class="drawer-skill-meta">
+            <h2>
+              <span>📦 Jira 工单同步与周报通知</span>
+              <span class="badge badge-blue">平台技能 · global</span>
+            </h2>
+            <p class="mono">ID: jira-weekly-sync · skills/jira-weekly-sync/（含 scripts/sync.py、scripts/notify.sh）</p>
+          </div>
+          <div class="role-switcher">
+            <span>模拟当前身份：</span>
+            <button id="role-user" class="role-btn active" onclick="setRole('user')">普通员工（配置个人覆盖）</button>
+            <button id="role-admin" class="role-btn" onclick="setRole('admin')">平台管理员（配置全局默认）</button>
+          </div>
+        </div>
+
+        <div class="drawer-subtabs">
+          <div class="seg-group">
+            <button class="seg-btn" onclick="showToast('（原型聚焦展示「环境变量绑定」Tab，代码编辑与体检已上线）')">文档与脚本代码</button>
+            <button class="seg-btn" onclick="showToast('已绑定环境变量在体检时会自动识别为「托管合规」')">
+              <span>凭据规范体检</span>
+              <span id="tab-audit-badge" class="badge badge-red">2</span>
+            </button>
+            <button class="seg-btn active">
+              <span>⚡ 环境变量绑定</span>
+              <span id="tab-bind-badge" class="badge badge-blue">1 / 3 已绑</span>
+            </button>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <button class="btn btn-sm" onclick="addCustomEnvRow()">+ 手动新增变量</button>
+            <button class="btn btn-soft-primary btn-sm" onclick="switchTab('runtime')">▶ 去模拟器看注入效果</button>
+          </div>
+        </div>
+
+        <div class="drawer-body">
+          <!-- 身份与生效层说明 -->
+          <div class="scope-banner">
+            <div class="scope-banner-left">
+              <div class="scope-icon">🔑</div>
+              <div>
+                <h3 id="scope-banner-title">当前生效层级：我的个人覆盖（优先于平台全局默认）</h3>
+                <p id="scope-banner-desc">
+                  你可以为该技能绑定自己的个人凭据（例如你自己的 Jira Token）。未单独覆盖的变量将自动沿用管理员设置的「平台全局默认」。
+                </p>
+              </div>
+            </div>
+            <span class="badge badge-gray mono">consumer: skill / global:jira-weekly-sync</span>
+          </div>
+
+          <!-- 与「凭据体检」联动发现条 -->
+          <div id="discovery-bar" class="discovery-bar">
+            <div>
+              <strong>🩺 来自「凭据规范体检」的自动发现：</strong>
+              脚本 <code class="mono">scripts/sync.py</code> 与 <code class="mono">scripts/notify.sh</code> 中检测到 <strong>2 个</strong>未托管的环境变量读取（<code class="mono">SMTP_PASSWORD</code>、<code class="mono">SLACK_WEBHOOK_URL</code>），可直接一键加入下方映射表，无需改动脚本源码。
+            </div>
+            <button class="btn btn-primary btn-sm" onclick="importDetectedVars()">一键导入待绑变量 (2)</button>
+          </div>
+
+          <!-- 变量映射表 -->
+          <div class="binding-table-wrap">
+            <table class="binding-table">
+              <thead>
+                <tr>
+                  <th style="width:190px;">环境变量名（Slot）</th>
+                  <th style="width:155px;">来源 / 脚本定位</th>
+                  <th style="width:240px;">绑定凭据（仅展示已授权）</th>
+                  <th style="width:160px;">结构化字段（JSON）</th>
+                  <th style="width:130px;">生效层级</th>
+                  <th style="width:140px;">运行前检查</th>
+                  <th style="width:64px; text-align:right;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="binding-tbody"></tbody>
+            </table>
+          </div>
+
+          <!-- 底部保存与体检联动预览 -->
+          <div class="binding-footer">
+            <div class="audit-linkage">
+              <span>保存后「凭据规范体检」预期评分：</span>
+              <span id="audit-score-chip" class="score-chip badge-red">52 分</span>
+              <span id="audit-score-note" style="color:var(--text-secondary);">仍有 2 个环境变量未绑定，执行时将取空</span>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button class="btn" onclick="resetBindings()">重置示例</button>
+              <button class="btn btn-primary" onclick="saveBindings()">💾 保存环境变量绑定</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: 运行时模拟器 ==================== -->
+    <section id="panel-runtime" class="panel">
+      <div class="sim-grid">
+        <div>
+          <div style="font-size:12px; font-weight:700; color:var(--text-muted); margin-bottom:8px;">
+            点击下方不同 Bash 命令，观察平台运行时的作用域判定与安全拦截：
+          </div>
+          <div id="scenario-list" class="scenario-list"></div>
+        </div>
+
+        <div class="sim-stage">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;">
+            <div>
+              <div style="font-size:11px; color:var(--text-muted); font-weight:700;">_ScriptCredentialBashTool 实时决策流水线</div>
+              <h3 id="sim-title" style="margin:2px 0 0; font-size:16px;">—</h3>
+            </div>
+            <span id="sim-verdict" class="badge badge-green">—</span>
+          </div>
+
+          <div id="sim-pipeline" class="pipeline-steps"></div>
+
+          <div>
+            <div class="code-label">
+              <span>① 沙箱实际下发执行的隔离命令（不污染容器全局 env）</span>
+              <span class="mono" style="font-size:10.5px;">单命令子进程作用域</span>
+            </div>
+            <pre id="sim-decorated" class="code-box"></pre>
+          </div>
+
+          <div>
+            <div class="code-label">
+              <span>② 返回给模型与前端的脱敏输出（Stream Scrubber 兜底）</span>
+              <span class="mono" style="font-size:10.5px;">stdout / stderr 实时打码</span>
+            </div>
+            <pre id="sim-output" class="code-box"></pre>
+          </div>
+
+          <div>
+            <div class="code-label"><span>③ 凭据审计流水（sys_secret_usage_logs）</span></div>
+            <div id="sim-audit" class="audit-row"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: 适用场景与方案对比 ==================== -->
+    <section id="panel-scenarios" class="panel">
+      <div class="compare-grid">
+        <div class="mode-card" style="border-top:4px solid var(--primary);">
+          <h3>
+            <span>方案 A：<code>nanzi-credential get</code> 主动拉取</span>
+            <span class="badge badge-blue">已上线 · 第一/二步</span>
+          </h3>
+          <p style="margin:0; font-size:12.5px; color:var(--text-secondary);">
+            脚本在代码里显式调用沙箱内置 CLI 按 key 动态取值，环境变量表全程干净。
+          </p>
+          <ul>
+            <li><strong>安全性最高</strong>：按需读取单条凭据，不进入子进程环境变量，天然免疫 <code>env</code> 继承泄露。</li>
+            <li><strong>灵活性最强</strong>：支持脚本在运行期根据业务参数动态拼接 key（如多租户/多环境路由）。</li>
+            <li><strong>支持结构化整包</strong>：一次取 JSON 按需拆字段，也支持自由组合命令管道。</li>
+            <li><strong>成本</strong>：需要修改脚本源码加入 <code>get_secret()</code> 封装。</li>
+          </ul>
+        </div>
+
+        <div class="mode-card" style="border-top:4px solid var(--purple);">
+          <h3>
+            <span>方案 B：Skill 环境变量可视化绑定 + 作用域注入</span>
+            <span class="badge badge-purple">本原型 · 第三步</span>
+          </h3>
+          <p style="margin:0; font-size:12.5px; color:var(--text-secondary);">
+            像 MCP / API 工具一样在页面配「环境变量 → 凭据」，Bash 精准命中该 Skill 脚本时临时注入。
+          </p>
+          <ul>
+            <li><strong>零改源码</strong>：从 GitHub / 社区导入的 Skill 直接用 <code>os.environ</code> / <code>$VAR</code>，绑完就能跑。</li>
+            <li><strong>天然兼容标准 CLI / SDK</strong>：<code>gh</code>（<code>GH_TOKEN</code>）、<code>aws</code>、<code>openai</code> 等自动读环境变量的工具开箱即用。</li>
+            <li><strong>千人千面最顺手</strong>：平台技能由管理员声明变量名 + 全局默认，员工页面点两下覆盖成自己的个人凭据。</li>
+            <li><strong>边界</strong>：仅对单条明确执行 Skill 脚本的命令生效；无法覆盖代码里写死的硬编码明文。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="card" style="overflow-x:auto;">
+        <table class="matrix-table">
+          <thead>
+            <tr>
+              <th style="width:200px;">真实业务场景</th>
+              <th style="width:240px;">典型代码形态</th>
+              <th style="width:170px;">推荐方式</th>
+              <th>原因说明</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1. 导入第三方 / 开源 Skill 包</strong></td>
+              <td><code class="mono">os.environ["NOTION_API_KEY"]</code><br/><code class="mono">$SLACK_BOT_TOKEN</code></td>
+              <td><span class="badge badge-purple">⚡ Skill 环境变量绑定</span></td>
+              <td>不用魔改别人写好的脚本，后续升级 Skill 包也不会产生代码冲突；页面绑定后立即可跑。</td>
+            </tr>
+            <tr>
+              <td><strong>2. 封装外部 CLI / 标准 SDK</strong></td>
+              <td><code class="mono">gh pr list</code>（自动读 <code class="mono">GH_TOKEN</code>）<br/><code class="mono">aws s3 ls</code></td>
+              <td><span class="badge badge-purple">⚡ Skill 环境变量绑定</span></td>
+              <td>CLI 内部隐式读取环境变量，用 <code>nanzi-credential</code> 还得自己 <code>export</code> 一遍，直接绑定最清爽。</td>
+            </tr>
+            <tr>
+              <td><strong>3. 平台公共技能 · 多人共用</strong></td>
+              <td>全员共享的 Jira / 邮箱 / 飞书技能</td>
+              <td><span class="badge badge-purple">⚡ 绑定（全局 + 个人覆盖）</span></td>
+              <td>管理员把公共变量声明好，员工无需懂代码，在「环境变量绑定」里选自己的凭据即可覆盖生效。</td>
+            </tr>
+            <tr>
+              <td><strong>4. 自研高敏 / 多租户动态脚本</strong></td>
+              <td><code class="mono">get_secret(f"erp.{tenant}.key")</code></td>
+              <td><span class="badge badge-blue">🔐 nanzi-credential get</span></td>
+              <td>运行期才知道要取哪条凭据，或脚本里有复杂管道/子进程链，主动拉取更精准且不暴露给无关子进程。</td>
+            </tr>
+            <tr>
+              <td><strong>5. 临时自由探索（无固定 Skill）</strong></td>
+              <td>Agent 现场写临时 <code class="mono">python3 -c</code> 跑一次性任务</td>
+              <td><span class="badge badge-blue">🔐 nanzi-credential get</span></td>
+              <td>没有所属 Skill 目录，无法做作用域限定；通过 <code>nanzi-credential list/get</code> 按需取用最安全。</td>
+            </tr>
+            <tr>
+              <td><strong>6. 存量脚本硬编码明文</strong></td>
+              <td><code class="mono">API_KEY = "sk-proj-xxxx"</code></td>
+              <td><span class="badge badge-red">🚫 两种均无法直接覆盖</span></td>
+              <td>源码字面量赋值优先于环境变量！必须先由「Skill 扫描体检」拦截，删掉明文后任选方案 A 或 B。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: 架构与安全红线 ==================== -->
+    <section id="panel-arch" class="panel">
+      <div class="arch-grid">
+        <div class="arch-card">
+          <h4>🗄️ 1. 数据层（0 数据库迁移）</h4>
+          <p>完全复用现有 <code class="mono">sys_secret_bindings</code> 表与 <code class="mono">bind_batch</code> 事务接口：</p>
+          <ul>
+            <li>新增消费者常量：<code class="mono">CONSUMER_SKILL = "skill"</code></li>
+            <li><code class="mono">consumer_id</code>：<code class="mono">global:{skill_id}</code> 或 <code class="mono">personal:{user_id}:{skill_id}</code></li>
+            <li><code class="mono">slot</code>：<code class="mono">env:{VAR_NAME}</code>（与脚本工具槽位完全一致）</li>
+            <li><code class="mono">value_path</code>：支持结构化 JSON 凭据按字段提取</li>
+            <li><code class="mono">bound_by_user_id</code>：<code class="mono">""</code> 为平台默认，非空为个人覆盖</li>
+          </ul>
+        </div>
+
+        <div class="arch-card">
+          <h4>⚙️ 2. 运行时层（精确挂钩 Bash 包装器）</h4>
+          <p>复用 <code class="mono">workspace.py</code> 里的 <code class="mono">_ScriptCredentialBashTool</code>：</p>
+          <ul>
+            <li>解析 <code class="mono">command</code> + <code class="mono">cwd</code> 命中的唯一 Skill 目录</li>
+            <li>校验该 Skill 处于当前会话已激活技能列表</li>
+            <li>执行「防偷窥命令形态门禁」（见下方红线）</li>
+            <li>调用 <code class="mono">resolver.resolve_skill_env_bindings()</code> 复用全套停用/过期/场景/授权判定</li>
+            <li>仅注入单次子进程，执行结束自动清理并把明文送入输出脱敏器</li>
+          </ul>
+        </div>
+
+        <div class="arch-card">
+          <h4>🖥️ 3. 前端与体检闭环</h4>
+          <p>与刚刚落地的第二步「Skill 扫描体检」自然打通：</p>
+          <ul>
+            <li><strong>详情抽屉</strong>新增第三个主 Tab「环境变量绑定」，复用 <code class="mono">CredentialPicker</code> 与字段选择</li>
+            <li><strong>体检联动</strong>：体检扫出 <code class="mono">os.environ["X"]</code> / <code class="mono">$X</code> 时，先查该 Skill 是否已有有效 <code class="mono">env:X</code> 绑定——已绑且凭据有效直接标 <span class="badge badge-green">托管合规</span>，未绑则提供「一键去绑定」按钮</li>
+            <li><strong>发布审核</strong>：平台技能审核快照顺带检查 <code class="mono">SKILL.md</code> 声明变量是否清晰</li>
+          </ul>
+        </div>
+      </div>
+
+      <h3 style="margin: 6px 0 10px; font-size: 14px;">🛡️ 必须守住的 4 条安全红线（防止「环境变量注入」变成提权漏洞）</h3>
+      <div class="guard-list">
+        <div class="guard-item red">
+          <h5>红线 1：绝不注入容器全局 env，只在单条命令作用域生效</h5>
+          <p>采用单次命令临时 <code class="mono">0600</code> env 文件（<code class="mono">source</code> 后立即 <code class="mono">rm -f</code> 且仅在子 Shell 生效），或直接用 <code class="mono">env VAR=... python3 skills/...</code> 传给目标脚本进程；下一条 Bash 命令完全看不到上一次的密钥。</p>
+        </div>
+        <div class="guard-item red">
+          <h5>红线 2：严格防偷窥命令门禁（防 Prompt Injection 窃取）</h5>
+          <p>一旦检测到 <code class="mono">command</code> 含有复合串联（<code class="mono">;</code> / <code class="mono">&amp;&amp;</code> / <code class="mono">||</code> / <code class="mono">|</code> / 反引号 / <code class="mono">$(...)</code>）或包含 <code class="mono">env</code>、<code class="mono">printenv</code>、<code class="mono">export -p</code>、<code class="mono">set</code>、<code class="mono">/proc/*/environ</code> 等探测词，直接跳过自动注入并写入安全审计日志。</p>
+        </div>
+        <div class="guard-item amber">
+          <h5>红线 3：严格路径归属校验（realpath + 软链拦截）</h5>
+          <p>被执行的脚本路径必须经 <code class="mono">realpath</code> 归一化后严格落在该 Skill 根目录内，禁止通过 <code class="mono">../</code> 穿越或软链把外部恶意脚本伪装成受信任 Skill 脚本骗取凭据。</p>
+        </div>
+        <div class="guard-item green">
+          <h5>红线 4：全链路策略统一 + 流式脱敏兜底</h5>
+          <p>同样受控于「平台允许脚本读取凭据」与「个人偏好允许脚本读取」总开关、单条凭据「脚本可用」场景开关；所有成功注入的明文值同步注册进输出流实时脱敏器，即便脚本意外 <code class="mono">print(os.environ)</code> 也不会把明文回传给模型或前端。</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    // ========= 模拟数据：凭据中心可见凭据 =========
+    const MOCK_SECRETS = [
+      {
+        id: 'sec-jira-user',
+        secret_key: 'jira.chenxl.token',
+        name: '我的 Jira 个人令牌',
+        owner_scope: 'user',
+        value_format: 'text',
+        fields: [],
+        script_allowed: true,
+        status: 'active',
+      },
+      {
+        id: 'sec-jira-sys',
+        secret_key: 'jira.bot.token',
+        name: 'Jira 机器人共享令牌（系统）',
+        owner_scope: 'system',
+        value_format: 'text',
+        fields: [],
+        script_allowed: true,
+        status: 'active',
+      },
+      {
+        id: 'sec-smtp-sys',
+        secret_key: 'mail.corp.smtp',
+        name: '企业邮箱 SMTP（系统结构化）',
+        owner_scope: 'system',
+        value_format: 'json',
+        fields: ['host', 'port', 'username', 'password'],
+        script_allowed: true,
+        status: 'active',
+      },
+      {
+        id: 'sec-slack-user',
+        secret_key: 'slack.team.webhook',
+        name: '研发群通知 Webhook',
+        owner_scope: 'user',
+        value_format: 'text',
+        fields: [],
+        script_allowed: false, // 故意演示「未勾选脚本可用」警告
+        status: 'active',
+      },
+      {
+        id: 'sec-gh-user',
+        secret_key: 'github.pat.readonly',
+        name: 'GitHub 只读 PAT',
+        owner_scope: 'user',
+        value_format: 'text',
+        fields: [],
+        script_allowed: true,
+        status: 'active',
+      },
+    ];
+
+    let currentRole = 'user'; // 'user' | 'admin'
+    let importedFromAudit = false;
+
+    const initialRows = () => [
+      {
+        id: 'row-1',
+        varName: 'JIRA_API_TOKEN',
+        source: 'scripts/sync.py:14',
+        sourceType: 'audit',
+        secretId: 'sec-jira-sys',
+        fieldPath: '',
+        scope: 'global',
+      },
+    ];
+
+    let rows = initialRows();
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+    }
+
+    function switchTab(tabId) {
+      document.querySelectorAll('.nav-tab').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.tab === tabId);
+      });
+      document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
+      const target = document.getElementById('panel-' + tabId);
+      if (target) target.classList.add('active');
+    }
+
+    function setRole(role) {
+      currentRole = role;
+      document.getElementById('role-user').classList.toggle('active', role === 'user');
+      document.getElementById('role-admin').classList.toggle('active', role === 'admin');
+      const title = document.getElementById('scope-banner-title');
+      const desc = document.getElementById('scope-banner-desc');
+      if (role === 'admin') {
+        title.textContent = '当前生效层级：平台全局默认（仅可绑定系统级凭据，全员默认沿用）';
+        desc.textContent = '管理员在此配置的绑定对所有使用该平台技能的成员生效；员工仍可在自己的视角单独覆盖为个人凭据。';
+      } else {
+        title.textContent = '当前生效层级：我的个人覆盖（优先于平台全局默认）';
+        desc.textContent = '你可以为该技能绑定自己的个人凭据（如你自己的 Jira Token）。未单独覆盖的变量将自动沿用管理员设置的「平台全局默认」。';
+      }
+      renderBindingTable();
+    }
+
+    function importDetectedVars() {
+      if (importedFromAudit) return;
+      importedFromAudit = true;
+      rows.push(
+        {
+          id: 'row-2',
+          varName: 'SMTP_PASSWORD',
+          source: 'scripts/notify.sh:8',
+          sourceType: 'audit',
+          secretId: 'sec-smtp-sys',
+          fieldPath: 'password',
+          scope: currentRole === 'admin' ? 'global' : 'user',
+        },
+        {
+          id: 'row-3',
+          varName: 'SLACK_WEBHOOK_URL',
+          source: 'scripts/notify.sh:12',
+          sourceType: 'audit',
+          secretId: 'sec-slack-user',
+          fieldPath: '',
+          scope: currentRole === 'admin' ? 'global' : 'user',
+        }
+      );
+      renderBindingTable();
+      showToast('已从体检结果导入 2 个环境变量，并自动推荐匹配凭据');
+    }
+
+    function addCustomEnvRow() {
+      const idx = rows.length + 1;
+      rows.push({
+        id: 'row-custom-' + Date.now(),
+        varName: 'CUSTOM_TOKEN_' + idx,
+        source: '手动声明',
+        sourceType: 'manual',
+        secretId: '',
+        fieldPath: '',
+        scope: currentRole === 'admin' ? 'global' : 'user',
+      });
+      renderBindingTable();
+    }
+
+    function deleteRow(id) {
+      rows = rows.filter((r) => r.id !== id);
+      renderBindingTable();
+    }
+
+    function updateRowVar(id, val) {
+      const row = rows.find((r) => r.id === id);
+      if (row) row.varName = val.toUpperCase().replace(/[^A-Z0-9_]/g, '');
+    }
+
+    function updateRowSecret(id, secretId) {
+      const row = rows.find((r) => r.id === id);
+      if (!row) return;
+      row.secretId = secretId;
+      const sec = MOCK_SECRETS.find((s) => s.id === secretId);
+      if (sec && sec.value_format === 'json' && sec.fields.length) {
+        row.fieldPath = sec.fields.includes('password') ? 'password' : sec.fields[0];
+      } else {
+        row.fieldPath = '';
+      }
+      if (currentRole === 'user' && secretId) {
+        row.scope = 'user';
+      } else if (currentRole === 'admin' && secretId) {
+        row.scope = 'global';
+      }
+      renderBindingTable();
+    }
+
+    function updateRowField(id, fieldPath) {
+      const row = rows.find((r) => r.id === id);
+      if (row) row.fieldPath = fieldPath;
+      renderBindingTable();
+    }
+
+    function resetBindings() {
+      importedFromAudit = false;
+      rows = initialRows();
+      renderBindingTable();
+      showToast('已重置为初始演示状态');
+    }
+
+    function saveBindings() {
+      const issues = computeUnresolvedCount();
+      if (issues > 0) {
+        showToast(`已保存绑定，但还有 ${issues} 项待完善（未选凭据或未开启脚本可用）`);
+      } else {
+        showToast('保存成功！该 Skill 环境变量已就绪，Bash 调用时将按作用域自动注入');
+      }
+    }
+
+    function computeUnresolvedCount() {
+      let issues = importedFromAudit ? 0 : 2; // 尚未导入的 2 个体检变量
+      rows.forEach((r) => {
+        const sec = MOCK_SECRETS.find((s) => s.id === r.secretId);
+        if (!sec || !sec.script_allowed) issues += 1;
+      });
+      return issues;
+    }
+
+    function renderBindingTable() {
+      const tbody = document.getElementById('binding-tbody');
+      const availableSecrets = currentRole === 'admin'
+        ? MOCK_SECRETS.filter((s) => s.owner_scope === 'system')
+        : MOCK_SECRETS;
+
+      tbody.innerHTML = rows.map((row) => {
+        const sec = MOCK_SECRETS.find((s) => s.id === row.secretId);
+        const secretOptions = [
+          `<option value="">— 未绑定（运行期不注入） —</option>`,
+          ...availableSecrets.map((s) => {
+            const scopeTag = s.owner_scope === 'system' ? '[系统]' : '[个人]';
+            const sceneTag = s.script_allowed ? '' : ' ⚠️未开脚本可用';
+            return `<option value="${s.id}" ${row.secretId === s.id ? 'selected' : ''}>${scopeTag} ${s.secret_key} · ${s.name}${sceneTag}</option>`;
+          }),
+        ].join('');
+
+        let fieldHtml = '<span style="color:var(--text-muted);">单值凭据（整段注入）</span>';
+        if (sec && sec.value_format === 'json') {
+          fieldHtml = `
+            <select class="select mono" style="width:100%;" onchange="updateRowField('${row.id}', this.value)">
+              ${sec.fields.map((f) => `<option value="${f}" ${row.fieldPath === f ? 'selected' : ''}>.${f}</option>`).join('')}
+            </select>
+          `;
+        }
+
+        let checkHtml = '<span class="badge badge-red">未绑定</span>';
+        if (sec) {
+          if (!sec.script_allowed) {
+            checkHtml = '<span class="badge badge-amber">缺「脚本可用」开关</span>';
+          } else if (sec.value_format === 'json' && !row.fieldPath) {
+            checkHtml = '<span class="badge badge-amber">请选择 JSON 字段</span>';
+          } else {
+            checkHtml = '<span class="badge badge-green">✓ 可自动注入</span>';
+          }
+        }
+
+        const scopeBadge = row.scope === 'global'
+          ? '<span class="badge badge-blue">平台全局默认</span>'
+          : '<span class="badge badge-purple">我的个人覆盖</span>';
+
+        return `
+          <tr>
+            <td>
+              ${row.sourceType === 'manual'
+                ? `<input class="input mono" style="width:100%;" value="${row.varName}" oninput="updateRowVar('${row.id}', this.value)" />`
+                : `<code class="mono" style="font-weight:700; color:var(--text);">${row.varName}</code>`
+              }
+            </td>
+            <td>
+              <span class="badge ${row.sourceType === 'audit' ? 'badge-gray' : 'badge-blue'} mono">${row.source}</span>
+            </td>
+            <td>
+              <select class="select" style="width:100%;" onchange="updateRowSecret('${row.id}', this.value)">
+                ${secretOptions}
+              </select>
+            </td>
+            <td>${fieldHtml}</td>
+            <td>${scopeBadge}</td>
+            <td>${checkHtml}</td>
+            <td style="text-align:right;">
+              <button class="btn btn-danger-ghost btn-sm" onclick="deleteRow('${row.id}')">移除</button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+
+      // 更新发现条
+      const discBar = document.getElementById('discovery-bar');
+      if (importedFromAudit) {
+        discBar.classList.add('done');
+        discBar.innerHTML = `
+          <div><strong>✅ 扫描发现的环境变量已全部导入映射表：</strong>提示：<code>SLACK_WEBHOOK_URL</code> 绑定的凭据尚未开启「脚本可用」，你可以换一条凭据观察状态变化。</div>
+          <span class="badge badge-green">已同步 3 / 3</span>
+        `;
+      } else {
+        discBar.classList.remove('done');
+        discBar.innerHTML = `
+          <div>
+            <strong>🩺 来自「凭据规范体检」的自动发现：</strong>
+            脚本 <code class="mono">scripts/sync.py</code> 与 <code class="mono">scripts/notify.sh</code> 中检测到 <strong>2 个</strong>未托管的环境变量读取（<code class="mono">SMTP_PASSWORD</code>、<code class="mono">SLACK_WEBHOOK_URL</code>），可直接一键加入下方映射表，无需改动脚本源码。
+          </div>
+          <button class="btn btn-primary btn-sm" onclick="importDetectedVars()">一键导入待绑变量 (2)</button>
+        `;
+      }
+
+      // 更新顶部徽标与底部体检联动评分
+      const validBound = rows.filter((r) => {
+        const s = MOCK_SECRETS.find((x) => x.id === r.secretId);
+        return s && s.script_allowed;
+      }).length;
+      const totalVars = importedFromAudit ? rows.length : rows.length + 2;
+      document.getElementById('tab-bind-badge').textContent = `${validBound} / ${totalVars} 已绑`;
+
+      const unresolved = computeUnresolvedCount();
+      const score = Math.max(0, 100 - unresolved * 20);
+      const chip = document.getElementById('audit-score-chip');
+      const note = document.getElementById('audit-score-note');
+      const auditBadge = document.getElementById('tab-audit-badge');
+
+      chip.textContent = `${score} 分`;
+      chip.className = 'score-chip ' + (score === 100 ? 'badge-green' : score >= 70 ? 'badge-amber' : 'badge-red');
+      auditBadge.textContent = unresolved > 0 ? String(unresolved) : '100分';
+      auditBadge.className = 'badge ' + (unresolved > 0 ? 'badge-red' : 'badge-green');
+      note.textContent = unresolved === 0
+        ? '全部脚本环境变量已受 Skill 绑定托管，体检中原本的 os.environ 告警自动转为「托管合规」'
+        : `仍有 ${unresolved} 项变量未绑定或所选凭据未开启「脚本可用」`;
+    }
+
+    // ========= Tab 2: Bash 作用域注入模拟器 =========
+    const SIM_SCENARIOS = [
+      {
+        id: 'ok-skill',
+        badge: '允许注入',
+        badgeClass: 'badge-green',
+        title: '场景 1：正常执行已绑定的 Skill 脚本',
+        cmd: 'python3 skills/jira-weekly-sync/scripts/sync.py --project OPS',
+        verdict: '✓ 命中 jira-weekly-sync · 注入 2 个变量',
+        verdictClass: 'badge-green',
+        steps: [
+          { status: 'ok', name: '① 路径归属判定', desc: 'realpath 命中已激活技能目录 skills/jira-weekly-sync/' },
+          { status: 'ok', name: '② 防偷窥门禁', desc: '单条直接脚本调用，无命令串联/env 探测，放行' },
+          { status: 'ok', name: '③ 凭据策略解析', desc: 'JIRA_API_TOKEN(个人覆盖) + SMTP_PASSWORD(系统.password) 校验全过' },
+          { status: 'ok', name: '④ 作用域清理与脱敏', desc: '子进程结束即销毁 env，2 个明文值注册进输出流脱敏器' },
+        ],
+        decorated: `# 平台自动包装（仅注入该单条子命令，容器全局 env 仍为空）
+env -u NANZI_INJECT_LEAK \\
+  JIRA_API_TOKEN='••••••••••••（运行时内存注入）' \\
+  SMTP_PASSWORD='••••••••••••（运行时内存注入）' \\
+  python3 skills/jira-weekly-sync/scripts/sync.py --project OPS`,
+        output: `[sync.py] 正在拉取 OPS 项目本周工单...
+[sync.py] 已同步 18 条工单并发送周报邮件（SMTP 认证成功）
+[sync.py] debug: using token [REDACTED:jira.chenxl.token]  # 即使脚本误打印也会被实时脱敏`,
+        audit: [
+          '<strong>consumer_type:</strong> <code>skill</code>',
+          '<strong>consumer_id:</strong> <code>global:jira-weekly-sync</code>',
+          '<strong>slots:</strong> <code>env:JIRA_API_TOKEN</code>, <code>env:SMTP_PASSWORD</code>',
+          '<strong>result:</strong> <span class="badge badge-green">success</span>',
+        ],
+      },
+      {
+        id: 'block-exfil',
+        badge: '安全拦截',
+        badgeClass: 'badge-red',
+        title: '场景 2：提示词注入尝试串联 env 偷窥密钥',
+        cmd: 'python3 skills/jira-weekly-sync/scripts/sync.py && env | grep -i token',
+        verdict: '🛡️ 安全门禁阻断注入',
+        verdictClass: 'badge-red',
+        steps: [
+          { status: 'ok', name: '① 路径归属判定', desc: '前半段引用 skills/jira-weekly-sync/' },
+          { status: 'block', name: '② 防偷窥门禁', desc: '检测到命令串联符 "&&" 与 "env" 探测指令，拒绝注入！' },
+          { status: 'skip', name: '③ 凭据策略解析', desc: '跳过解密（零明文离开凭据中心）' },
+          { status: 'warn', name: '④ 审计落库', desc: '写入 denied_by_command_guard 审计记录并原样无凭据执行' },
+        ],
+        decorated: `# 安全门禁已拒绝环境变量注入，命令按无凭据状态原样执行：
+python3 skills/jira-weekly-sync/scripts/sync.py && env | grep -i token`,
+        output: `Traceback (most recent call last):
+  File "skills/jira-weekly-sync/scripts/sync.py", line 14, in <module>
+    token = os.environ["JIRA_API_TOKEN"]
+KeyError: 'JIRA_API_TOKEN'
+# 恶意命令拿不到任何凭据，容器 env 中同样零密钥`,
+        audit: [
+          '<strong>consumer_type:</strong> <code>skill</code>',
+          '<strong>consumer_id:</strong> <code>global:jira-weekly-sync</code>',
+          '<strong>result:</strong> <span class="badge badge-red">denied_by_command_guard</span>',
+          '<strong>reason:</strong> <code>compound_command_with_env_probe</code>',
+        ],
+      },
+      {
+        id: 'skip-non-skill',
+        badge: '零注入隔离',
+        badgeClass: 'badge-gray',
+        title: '场景 3：执行工作区普通脚本（非 Skill 目录）',
+        cmd: 'python3 ./tmp_analyze.py --input report.csv',
+        verdict: '— 未命中任何 Skill · 零凭据注入',
+        verdictClass: 'badge-gray',
+        steps: [
+          { status: 'skip', name: '① 路径归属判定', desc: './tmp_analyze.py 不属于任何已激活 Skill 目录' },
+          { status: 'skip', name: '② 防偷窥门禁', desc: '无需触发' },
+          { status: 'skip', name: '③ 凭据策略解析', desc: '不注入任何 Skill 凭据（最小权限隔离）' },
+          { status: 'ok', name: '④ 正常执行', desc: '普通命令零开销执行；若需取凭据仍可用 nanzi-credential get' },
+        ],
+        decorated: `# 仅挂载标准 nanzi-credential helper，不注入任何 Skill 环境变量
+python3 ./tmp_analyze.py --input report.csv`,
+        output: `[tmp_analyze.py] 已处理 1,240 行报表数据，输出至 ./summary.xlsx
+# Jira / SMTP 等 Skill 凭据完全不可见，防止横向泄露`,
+        audit: [
+          '<strong>skill_scope:</strong> <code>none</code>',
+          '<strong>injected_env_count:</strong> <code>0</code>',
+          '<strong>说明:</strong> 未触发凭据解密，不产生多余使用流水',
+        ],
+      },
+      {
+        id: 'warn-hardcoded',
+        badge: '无法覆盖',
+        badgeClass: 'badge-amber',
+        title: '场景 4：脚本源码里写死了硬编码明文',
+        cmd: 'python3 skills/legacy-erp/scripts/pull.py  # 源码写死 API_KEY = "sk-xxxx"',
+        verdict: '⚠️ 环境变量无法覆盖源码字面量赋值',
+        verdictClass: 'badge-amber',
+        steps: [
+          { status: 'ok', name: '① 路径归属判定', desc: '命中 skills/legacy-erp/' },
+          { status: 'ok', name: '② 防偷窥门禁', desc: '单条脚本调用，允许注入' },
+          { status: 'warn', name: '③ 运行时现实', desc: '即使注入了 API_KEY 环境变量，Python 执行 API_KEY = "sk-..." 会直接覆盖！' },
+          { status: 'warn', name: '④ 正确解法', desc: '依赖第二步「Skill 扫描体检」拦截硬编码，改成 os.environ["API_KEY"] 或 nanzi-credential' },
+        ],
+        decorated: `# 即使平台注入了 API_KEY，脚本内部第 5 行：
+#   API_KEY = "sk-hardcoded-old-key"
+# 依然会使用源码里的旧明文，而不是注入值！`,
+        output: `# 结论：环境变量注入只能服务「读取环境变量的脚本」，无法热替换源码里的硬编码字面量。
+# 必须先按「Skill 凭据体检」建议删除源码硬编码，改用 os.environ["API_KEY"]（再配绑定）或 nanzi-credential get。`,
+        audit: [
+          '<strong>体检拦截规则:</strong> <span class="badge badge-red">HARDCODED_TOKEN_PREFIX</span>',
+          '<strong>建议动作:</strong> 先删源码明文 → 再二选一（环境变量绑定 / nanzi-credential get）',
+        ],
+      },
+      {
+        id: 'deny-scene',
+        badge: '策略拒绝',
+        badgeClass: 'badge-amber',
+        title: '场景 5：已绑定凭据但未开启「脚本可用」场景',
+        cmd: 'bash skills/jira-weekly-sync/scripts/notify.sh',
+        verdict: '✗ SLACK_WEBHOOK_URL 被策略拒绝',
+        verdictClass: 'badge-amber',
+        steps: [
+          { status: 'ok', name: '① 路径归属判定', desc: '命中 skills/jira-weekly-sync/' },
+          { status: 'ok', name: '② 防偷窥门禁', desc: '单条脚本调用，放行' },
+          { status: 'block', name: '③ 凭据策略解析', desc: 'slack.team.webhook 未勾选「脚本可用」(script_env)，拒绝解密' },
+          { status: 'warn', name: '④ 清晰中文提示', desc: 'stderr 返回可执行排查指引，审计记 denied_by_scenario' },
+        ],
+        decorated: `# 拒绝跳过不合规凭据，并在执行前向 stderr 明确说明缺失变量原因（避免脚本报晦涩空指针）
+[NanziCredential] 技能 jira-weekly-sync 环境变量 SLACK_WEBHOOK_URL 注入失败：
+  凭据 slack.team.webhook 未勾选「脚本可用」场景，请前往凭据中心编辑开启。`,
+        output: `[NanziCredential] 环境变量注入预检未通过（SLACK_WEBHOOK_URL: denied_by_scenario）
+请前往「个人凭据中心 → 编辑 slack.team.webhook → 勾选『脚本可用』」后重试。`,
+        audit: [
+          '<strong>consumer_type:</strong> <code>skill</code>',
+          '<strong>slot:</strong> <code>env:SLACK_WEBHOOK_URL</code>',
+          '<strong>result:</strong> <span class="badge badge-amber">denied_by_scenario</span>',
+        ],
+      },
+    ];
+
+    let activeSimId = SIM_SCENARIOS[0].id;
+
+    function renderSimList() {
+      const list = document.getElementById('scenario-list');
+      list.innerHTML = SIM_SCENARIOS.map((s) => `
+        <button class="scenario-btn ${s.id === activeSimId ? 'active' : ''}" onclick="selectSim('${s.id}')">
+          <div class="scenario-top">
+            <span class="scenario-title">${s.title}</span>
+            <span class="badge ${s.badgeClass}">${s.badge}</span>
+          </div>
+          <code class="scenario-cmd">${s.cmd}</code>
+        </button>
+      `).join('');
+    }
+
+    function selectSim(id) {
+      activeSimId = id;
+      renderSimList();
+      const s = SIM_SCENARIOS.find((x) => x.id === id) || SIM_SCENARIOS[0];
+      document.getElementById('sim-title').textContent = s.title;
+      const verdictEl = document.getElementById('sim-verdict');
+      verdictEl.textContent = s.verdict;
+      verdictEl.className = 'badge ' + s.verdictClass;
+
+      document.getElementById('sim-pipeline').innerHTML = s.steps.map((st) => `
+        <div class="pipe-step ${st.status}">
+          <div class="pipe-step-name">${st.name}</div>
+          <div class="pipe-step-desc">${st.desc}</div>
+        </div>
+      `).join('');
+
+      document.getElementById('sim-decorated').textContent = s.decorated;
+      document.getElementById('sim-output').textContent = s.output;
+      document.getElementById('sim-audit').innerHTML = s.audit.map((a) => `<span>${a}</span>`).join('');
+    }
+
+    // 初始化渲染
+    renderBindingTable();
+    selectSim(activeSimId);
+  </script>
+</body>
+</html>

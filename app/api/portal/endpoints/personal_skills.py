@@ -39,6 +39,7 @@ from app.services.skill_rename_service import (
     rename_skill,
     validate_skill_id,
 )
+from app.services.skill_credential_audit import audit_skill_directory
 from app.services.skill_publication_service import (
     PublicationConflictError,
     PublicationNotFoundError,
@@ -423,6 +424,36 @@ async def get_personal_skill_detail(
     except Exception as e:
         logger.error("[PersonalSkills] Failed to fetch detail for %s: %s", skill_id, e)
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{skill_id}/credential-audit", summary="对个人技能脚本执行凭据规范扫描体检")
+async def audit_personal_skill_credentials(
+    skill_id: str,
+    user: dict = Depends(require_api_key),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """只读静态扫描当前用户个人技能目录内的 Python/Bash 脚本并联动其可见凭据元数据核验。"""
+    try:
+        skill_dir = _validate_personal_skill_path(user, skill_id)
+        if not os.path.exists(skill_dir) or not os.path.isdir(skill_dir):
+            raise HTTPException(status_code=404, detail="个人技能未找到")
+
+        user_id = str(user.get("user_id") or user.get("id") or "")
+        dept_code = str(user.get("dept_code") or "") or None
+        report = await audit_skill_directory(
+            session,
+            skill_dir=skill_dir,
+            skill_id=skill_id,
+            user_id=user_id,
+            dept_code=dept_code,
+            include_all_system=False,
+        )
+        return {"status": "success", "data": report}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("[PersonalSkills] Failed to audit skill %s: %s", skill_id, exc)
+        raise HTTPException(status_code=500, detail="脚本凭据体检失败")
 
 
 @router.put("/{skill_id}/group", summary="设置个人技能的业务分组")
