@@ -127,8 +127,11 @@ class RejectPublicationRequest(BaseModel):
 
 class SkillEnvBindingItemRequest(BaseModel):
     var_name: str
+    #: ``fixed``（固定凭据）| ``rule``（按身份规则匹配）| ``context``（上下文属性）| ``unbound``（暂不绑定）
+    strategy: str = "fixed"
     secret_id: str = ""
     value_path: str = ""
+    rule: Optional[Dict[str, Any]] = None
 
 
 class SkillEnvBindingsSaveRequest(BaseModel):

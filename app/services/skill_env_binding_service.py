@@ -13,13 +13,14 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from sqlalchemy import and_, delete, select, update
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.secret import SecretBinding, SecretUserPref, UserSecret
@@ -228,14 +229,22 @@ async def get_skill_env_bindings(
     is_personal = scope == "personal"
 
     # 只查属于当前用户或全局默认的绑定，绝不泄露其他用户的个人绑定
-    allowed_owners = [str(user_id)] if is_personal else ["", str(user_id)]
+    owner_cond = (
+        SecretBinding.bound_by_user_id == str(user_id)
+        if is_personal
+        else or_(
+            SecretBinding.bound_by_user_id.is_(None),
+            SecretBinding.bound_by_user_id == "",
+            SecretBinding.bound_by_user_id == str(user_id),
+        )
+    )
     rows = (
         await db.execute(
             select(SecretBinding)
             .where(
                 SecretBinding.consumer_type == CONSUMER_SKILL,
                 SecretBinding.consumer_id == cid,
-                SecretBinding.bound_by_user_id.in_(allowed_owners),
+                owner_cond,
             )
             .order_by(SecretBinding.slot.asc(), SecretBinding.created_at.asc())
         )
@@ -255,8 +264,8 @@ async def get_skill_env_bindings(
     )
     visible_ids = {str(r.id) for r in visible_rows}
 
-    global_items: List[Dict[str, Any]] = []
-    personal_items: List[Dict[str, Any]] = []
+    global_by_var: Dict[str, Dict[str, Any]] = {}
+    personal_by_var: Dict[str, Dict[str, Any]] = {}
 
     for b in rows:
         slot = str(b.slot or "")
@@ -266,45 +275,126 @@ async def get_skill_env_bindings(
         if not var_name:
             continue
         is_global_row = not b.bound_by_user_id
-        sec_id = str(b.secret_id or "")
-        sec_obj = secrets_by_id.get(sec_id)
-        # 若该系统凭据未授权给当前用户且非管理员，隐藏详情但提示「未授权」
-        accessible = (sec_id in visible_ids) or (
-            include_all_system and sec_obj is not None and sec_obj.owner_scope == SCOPE_SYSTEM
-        )
-        meta = await _describe_binding_secret(
-            db,
-            secret_row=sec_obj if accessible else None,
-            user_id=user_id,
-            dept_code=dept_code,
-            include_all_system=include_all_system,
-        )
-        if not accessible and sec_obj is not None:
-            meta["exists"] = True
-            meta["status"] = "unauthorized"
-            meta["name"] = "（系统默认凭据，当前账号未获授权）"
-            meta["owner_scope"] = str(sec_obj.owner_scope or SCOPE_SYSTEM)
+        strategy = str(getattr(b, "strategy", None) or "fixed").strip().lower()
+        if strategy not in {"fixed", "rule", "context"}:
+            strategy = "fixed"
 
-        item = {
-            "id": str(b.id),
-            "var_name": var_name,
-            "slot": slot,
-            "secret_id": sec_id if accessible else "",
-            "value_path": str(b.value_path or ""),
-            "is_global": is_global_row,
-            "secret": meta,
-            "ready": bool(
-                accessible
-                and meta["exists"]
-                and not meta["is_inactive"]
-                and meta["script_allowed"]
-                and (meta["value_format"] != "json" or bool(b.value_path))
-            ),
-        }
-        if is_global_row:
-            global_items.append(item)
+        rule_obj: Optional[Dict[str, Any]] = None
+        rule_summary_text = ""
+        if strategy == "rule":
+            from app.services.secrets.locator import (
+                RuleError,
+                USER_KEY_SOURCES,
+                parse_rule,
+                rule_summary,
+            )
+
+            rule_ready = False
+            if b.rule_json:
+                try:
+                    raw_rule = json.loads(b.rule_json)
+                    spec = parse_rule(raw_rule)
+                    rule_obj = {
+                        "key_source": spec.key_source,
+                        "transforms": list(spec.transforms),
+                        "templates": list(spec.templates),
+                        "target": spec.target,
+                        "match": spec.match,
+                        "on_miss": spec.on_miss,
+                        **({"value_template": spec.value_template} if spec.value_template else {}),
+                        **({"target_field": spec.target_field} if spec.target_field else {}),
+                    }
+                    rule_summary_text = rule_summary(spec)
+                    rule_ready = (
+                        spec.key_source in USER_KEY_SOURCES
+                        and spec.on_miss not in {"model", "fallback_fixed"}
+                    )
+                except (ValueError, TypeError, RuleError):
+                    rule_obj = None
+                    rule_summary_text = ""
+                    rule_ready = False
+
+            item = {
+                "id": str(b.id),
+                "var_name": var_name,
+                "slot": slot,
+                "strategy": "rule",
+                "secret_id": "",
+                "value_path": str(b.value_path or ""),
+                "rule": rule_obj,
+                "rule_summary": rule_summary_text,
+                "is_global": is_global_row,
+                "secret": None,
+                "ready": bool(rule_obj and rule_summary_text and rule_ready),
+            }
+        elif strategy == "context":
+            from app.services.ai.tools.user_placeholders import parse_single_user_placeholder
+
+            expr = str(b.value_path or "").strip()
+            valid_attr = parse_single_user_placeholder(expr)
+            item = {
+                "id": str(b.id),
+                "var_name": var_name,
+                "slot": slot,
+                "strategy": "context",
+                "secret_id": "",
+                "value_path": expr,
+                "rule": None,
+                "rule_summary": "",
+                "is_global": is_global_row,
+                "secret": None,
+                "ready": bool(valid_attr),
+            }
         else:
-            personal_items.append(item)
+            sec_id = str(b.secret_id or "")
+            sec_obj = secrets_by_id.get(sec_id)
+            # 若该系统凭据未授权给当前用户且非管理员，隐藏详情但提示「未授权」
+            accessible = (sec_id in visible_ids) or (
+                include_all_system and sec_obj is not None and sec_obj.owner_scope == SCOPE_SYSTEM
+            )
+            meta = await _describe_binding_secret(
+                db,
+                secret_row=sec_obj if accessible else None,
+                user_id=user_id,
+                dept_code=dept_code,
+                include_all_system=include_all_system,
+            )
+            if not accessible and sec_obj is not None:
+                meta["exists"] = True
+                meta["status"] = "unauthorized"
+                meta["name"] = "（系统默认凭据，当前账号未获授权）"
+                meta["owner_scope"] = str(sec_obj.owner_scope or SCOPE_SYSTEM)
+
+            item = {
+                "id": str(b.id),
+                "var_name": var_name,
+                "slot": slot,
+                "strategy": "fixed",
+                "secret_id": sec_id if accessible else "",
+                "value_path": str(b.value_path or ""),
+                "rule": None,
+                "rule_summary": "",
+                "is_global": is_global_row,
+                "secret": meta,
+                "ready": bool(
+                    accessible
+                    and meta["exists"]
+                    and not meta["is_inactive"]
+                    and meta["script_allowed"]
+                    and (meta["value_format"] != "json" or bool(b.value_path))
+                ),
+            }
+        target_map = global_by_var if is_global_row else personal_by_var
+        prev_item = target_map.get(var_name)
+        rank_map = {"fixed": 0, "context": 1, "rule": 2}
+        # 同层同变量若残留多条不同策略行，统一按 rule > context > fixed 取优（与运行时同口径）
+        if prev_item is None or rank_map.get(strategy, 0) > rank_map.get(
+            str(prev_item.get("strategy") or "fixed"), 0
+        ):
+            target_map[var_name] = item
+
+    global_items = [global_by_var[k] for k in sorted(global_by_var.keys())]
+    personal_items = [personal_by_var[k] for k in sorted(personal_by_var.keys())]
 
     # 合并出对当前用户的「实际生效视图」：个人覆盖优先于平台全局默认
     effective_by_var: Dict[str, Dict[str, Any]] = {}
@@ -411,8 +501,11 @@ async def save_skill_env_bindings(
     cid = skill_consumer_id(scope, skill_id)
     owner_key = "" if is_global else str(user_id)
 
-    # 先全量校验（变量名合法性、去重、目标凭据存在且有权绑定）
-    normalized_items: List[Dict[str, str]] = []
+    # 先全量校验（变量名合法性、去重、按 strategy 校验 fixed / rule / context）
+    from app.services.ai.tools.user_placeholders import parse_single_user_placeholder
+    from app.services.secrets.locator import RuleError, USER_KEY_SOURCES, parse_rule
+
+    normalized_items: List[Dict[str, Any]] = []
     seen_vars: Set[str] = set()
     wanted_secret_ids: Set[str] = set()
     for raw in items:
@@ -420,8 +513,34 @@ async def save_skill_env_bindings(
         if var_name in seen_vars:
             raise SkillEnvBindingError(f"环境变量「{var_name}」重复，请合并为一条")
         seen_vars.add(var_name)
+
+        strategy = str(raw.get("strategy") or "fixed").strip().lower()
+        if strategy in {"unbound", "none", ""}:
+            continue
+        if strategy not in {"fixed", "rule", "context"}:
+            raise SkillEnvBindingError(f"环境变量「{var_name}」的值来源「{strategy}」不受支持")
+
         secret_id = str(raw.get("secret_id") or "").strip()
         value_path = str(raw.get("value_path") or "").strip()
+
+        if strategy == "context":
+            if len(value_path) > 255 or not parse_single_user_placeholder(value_path):
+                raise SkillEnvBindingError(
+                    f"环境变量「{var_name}」选择了上下文属性，请填写合法的非敏感用户占位符（255 字符以内，如 {{user.email}} / {{user.user_name}}）"
+                )
+            normalized_items.append(
+                {
+                    "var_name": var_name,
+                    "slot": f"env:{var_name}",
+                    "strategy": "context",
+                    "secret_id": None,
+                    "value_path": value_path,
+                    "rule_json": None,
+                }
+            )
+            continue
+
+        # fixed / rule 的 value_path 均为 JSON 字段路径（可为空表示整段）
         if value_path:
             if len(value_path) > 255 or value_path.startswith(".") or value_path.endswith(".") or ".." in value_path:
                 raise SkillEnvBindingError(f"环境变量「{var_name}」的 JSON 字段路径「{value_path}」格式不合法")
@@ -430,6 +549,53 @@ async def save_skill_env_bindings(
                     raise SkillEnvBindingError(
                         f"环境变量「{var_name}」的 JSON 字段路径含非法字符：{seg}"
                     )
+
+        if strategy == "rule":
+            raw_rule = raw.get("rule")
+            if not raw_rule:
+                raise SkillEnvBindingError(f"环境变量「{var_name}」选择了按身份规则匹配，请先配置匹配规则")
+            try:
+                spec = parse_rule(raw_rule)
+            except RuleError as exc:
+                raise SkillEnvBindingError(f"环境变量「{var_name}」匹配规则不合法：{exc}") from exc
+            if spec.key_source not in USER_KEY_SOURCES:
+                raise SkillEnvBindingError(
+                    f"环境变量「{var_name}」仅支持按用户身份属性（{' / '.join(USER_KEY_SOURCES)}）匹配"
+                )
+            if spec.on_miss == "model":
+                raise SkillEnvBindingError(
+                    f"环境变量「{var_name}」的匹配规则不支持「交给模型挑（on_miss=model）」"
+                )
+            if spec.on_miss == "fallback_fixed":
+                raise SkillEnvBindingError(
+                    f"环境变量「{var_name}」单槽位不支持「回退到同层级固定凭据」，请将挑不到时设为「直接报错」"
+                )
+            rule_payload = json.dumps(
+                {
+                    "key_source": spec.key_source,
+                    "transforms": list(spec.transforms),
+                    "templates": list(spec.templates),
+                    "target": spec.target,
+                    "match": spec.match,
+                    "on_miss": spec.on_miss,
+                    **({"value_template": spec.value_template} if spec.value_template else {}),
+                    **({"target_field": spec.target_field} if spec.target_field else {}),
+                },
+                ensure_ascii=False,
+            )
+            normalized_items.append(
+                {
+                    "var_name": var_name,
+                    "slot": f"env:{var_name}",
+                    "strategy": "rule",
+                    "secret_id": None,
+                    "value_path": value_path,
+                    "rule_json": rule_payload,
+                }
+            )
+            continue
+
+        # strategy == "fixed"
         if not secret_id:
             # 未选凭据视为不保存/解绑该行
             continue
@@ -438,12 +604,14 @@ async def save_skill_env_bindings(
             {
                 "var_name": var_name,
                 "slot": f"env:{var_name}",
+                "strategy": "fixed",
                 "secret_id": secret_id,
                 "value_path": value_path,
+                "rule_json": None,
             }
         )
 
-    # 校验所有目标凭据的可见性与格式规则
+    # 校验所有 fixed 目标凭据的可见性与格式规则
     secrets_map: Dict[str, UserSecret] = {}
     if wanted_secret_ids:
         visible_rows = await secret_center.list_visible_secrets(
@@ -464,6 +632,8 @@ async def save_skill_env_bindings(
                 visible_by_id.setdefault(str(row.id), row)
 
         for entry in normalized_items:
+            if entry["strategy"] != "fixed":
+                continue
             sec = visible_by_id.get(entry["secret_id"])
             if sec is None:
                 raise SkillEnvPermissionError(
@@ -480,38 +650,80 @@ async def save_skill_env_bindings(
             secrets_map[str(sec.id)] = sec
 
     # 查出该层原有绑定做差异替换，放进单事务原子提交
+    # 注：唯一索引 uk_binding_slot_strategy 含 strategy 列，理论上同 slot 可能残留多条
+    # 不同 strategy 的行；全局层同时兼容历史迁移前 bound_by_user_id IS NULL 的行，
+    # 确保每个 slot 最终严格只保留 1 行且先删后改不撞唯一键。
+    owner_match = (
+        or_(
+            SecretBinding.bound_by_user_id.is_(None),
+            SecretBinding.bound_by_user_id == "",
+        )
+        if is_global
+        else (SecretBinding.bound_by_user_id == owner_key)
+    )
     existing_rows = (
         await db.execute(
             select(SecretBinding).where(
                 SecretBinding.consumer_type == CONSUMER_SKILL,
                 SecretBinding.consumer_id == cid,
-                SecretBinding.bound_by_user_id == owner_key,
+                owner_match,
             )
         )
     ).scalars().all()
-    existing_by_slot = {str(r.slot): r for r in existing_rows}
+    existing_by_slot: Dict[str, List[SecretBinding]] = {}
+    for r in existing_rows:
+        existing_by_slot.setdefault(str(r.slot), []).append(r)
     next_slots = {entry["slot"] for entry in normalized_items}
 
-    # 删除已移除的槽位
+    # 删除已移除的槽位（及其全部策略行）
     removed_slots: List[Tuple[str, Optional[str]]] = []
-    for slot, row in existing_by_slot.items():
+    need_flush_deletes = False
+    for slot, slot_rows in existing_by_slot.items():
         if slot not in next_slots:
-            removed_slots.append((slot, row.secret_id))
-            await db.delete(row)
+            for row in slot_rows:
+                removed_slots.append((slot, row.secret_id))
+                await db.delete(row)
+                need_flush_deletes = True
+
+    # 先清理保留槽位上的多余重复策略行（若存在），避免后续改写 strategy 时撞唯一索引
+    kept_row_by_slot: Dict[str, SecretBinding] = {}
+    for entry in normalized_items:
+        slot_rows = existing_by_slot.get(entry["slot"]) or []
+        if not slot_rows:
+            continue
+        # 优先复用同 strategy 的既有行；否则取第一条并清理其余多余行
+        chosen = next(
+            (r for r in slot_rows if str(r.strategy or "fixed") == entry["strategy"]),
+            slot_rows[0],
+        )
+        kept_row_by_slot[entry["slot"]] = chosen
+        for extra in slot_rows:
+            if extra is not chosen:
+                removed_slots.append((entry["slot"], extra.secret_id))
+                await db.delete(extra)
+                need_flush_deletes = True
+
+    if need_flush_deletes:
+        await db.flush()
 
     # 新增或更新槽位
-    upserted: List[Dict[str, str]] = []
+    upserted: List[Dict[str, Any]] = []
     for entry in normalized_items:
-        cur = existing_by_slot.get(entry["slot"])
+        cur = kept_row_by_slot.get(entry["slot"])
         if cur is not None:
+            # 全局层历史 NULL 行顺手规范化为空串，避免残留幽灵行
+            if is_global and cur.bound_by_user_id is None:
+                cur.bound_by_user_id = owner_key
             if (
-                str(cur.secret_id or "") != entry["secret_id"]
+                str(cur.strategy or "fixed") != entry["strategy"]
+                or (cur.secret_id or None) != entry["secret_id"]
                 or str(cur.value_path or "") != entry["value_path"]
+                or (cur.rule_json or None) != entry["rule_json"]
             ):
+                cur.strategy = entry["strategy"]
                 cur.secret_id = entry["secret_id"]
                 cur.value_path = entry["value_path"]
-                cur.strategy = "fixed"
-                cur.rule_json = None
+                cur.rule_json = entry["rule_json"]
                 upserted.append(entry)
         else:
             db.add(
@@ -522,8 +734,9 @@ async def save_skill_env_bindings(
                     consumer_id=cid,
                     slot=entry["slot"],
                     bound_by_user_id=owner_key,
-                    strategy="fixed",
+                    strategy=entry["strategy"],
                     value_path=entry["value_path"],
+                    rule_json=entry["rule_json"],
                 )
             )
             upserted.append(entry)
@@ -548,14 +761,16 @@ async def save_skill_env_bindings(
     for entry in upserted:
         await secret_center._audit(  # noqa: SLF001
             action="bind",
-            secret=secrets_map.get(entry["secret_id"]),
+            secret=secrets_map.get(entry["secret_id"]) if entry["secret_id"] else None,
             actor_id=str(user_id),
             actor_name=actor_name,
             detail={
                 "consumer_type": CONSUMER_SKILL,
                 "consumer_id": cid,
                 "slot": entry["slot"],
+                "strategy": entry["strategy"],
                 "value_path": entry["value_path"],
+                **({"rule": json.loads(entry["rule_json"])} if entry["rule_json"] else {}),
                 "global": is_global,
             },
         )

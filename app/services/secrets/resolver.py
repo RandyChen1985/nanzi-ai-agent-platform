@@ -62,6 +62,7 @@ def _preview_arg(name: str, raw: Any) -> str:
 from app.services.secrets.policy import (
     CONSUMER_SCRIPT,
     SCENE_SANDBOX_SCRIPT,
+    SCRIPT_SCENES,
     DENY_BINDING,
     DENY_GRANT,
     DENY_NOT_FOUND,
@@ -1209,6 +1210,18 @@ def _now_utc() -> datetime:
     return datetime.utcnow()
 
 
+def _scene_allows(scopes: Any, scene: str | None) -> bool:
+    """与 policy.evaluate_secret 同口径的场景判定（script_env 与 sandbox_script 等价）。"""
+    if not scene:
+        return True
+    if not isinstance(scopes, (list, tuple, set, frozenset)):
+        return False
+    allowed = {str(s) for s in scopes if s}
+    if scene in SCRIPT_SCENES:
+        return bool(allowed & set(SCRIPT_SCENES))
+    return scene in allowed
+
+
 def _record_is_candidate(row: Any, now: datetime, scene: str | None = None) -> bool:
     """这条凭据值不值得参与匹配：场景放行 + 至少有一份没过期的密文。
 
@@ -1216,12 +1229,8 @@ def _record_is_candidate(row: Any, now: datetime, scene: str | None = None) -> b
     secret_key 匹配只读元数据，跟值解不解得开无关；把密文也要求上，会让一条
     元数据完全匹配的凭据被无声跳过。
     """
-    if scene:
-        scopes = getattr(row, "allowed_scenarios", None) or []
-        if not isinstance(scopes, (list, tuple)) or scene not in [
-            str(s) for s in scopes if s
-        ]:
-            return False
+    if not _scene_allows(getattr(row, "allowed_scenarios", None), scene):
+        return False
     expires = getattr(row, "expires_at", None)
     if expires is None or expires > now:
         return True
@@ -1240,12 +1249,8 @@ def _record_is_usable(row: Any, now: datetime, scene: str | None = None) -> bool
     「凭据不可用」，完全想不到是被一条根本不该参与匹配的抢了位置。
     口径与 policy 一致：``allowed_scenarios`` 为空即不授权任何场景。
     """
-    if scene:
-        scopes = getattr(row, "allowed_scenarios", None) or []
-        if not isinstance(scopes, (list, tuple)) or scene not in [
-            str(s) for s in scopes if s
-        ]:
-            return False
+    if not _scene_allows(getattr(row, "allowed_scenarios", None), scene):
+        return False
     if getattr(row, "value_encrypted", None) and (
         getattr(row, "expires_at", None) is None or row.expires_at > now
     ):

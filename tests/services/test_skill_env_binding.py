@@ -381,8 +381,13 @@ async def test_resolve_skill_env_skips_redaction_for_variable_type():
     redact_out: list[str] = []
     with (
         patch(
-            "app.services.secrets.injection.list_bound_slots",
-            new=AsyncMock(return_value=["env:REPORT_NAME", "env:JIRA_TOKEN"]),
+            "app.services.secrets.injection._list_effective_skill_bindings",
+            new=AsyncMock(
+                return_value=[
+                    ("env:REPORT_NAME", "fixed", ""),
+                    ("env:JIRA_TOKEN", "fixed", ""),
+                ]
+            ),
         ),
         patch("app.services.secrets.injection._max_inject_per_call", new=AsyncMock(return_value=10)),
         patch("app.services.secrets.injection.secret_resolver.resolve", side_effect=_fake_resolve),
@@ -404,4 +409,639 @@ async def test_resolve_skill_env_skips_redaction_for_variable_type():
     assert "2026年Q4经营分析周报" not in redact_out
     assert "2026年Q4经营分析周报" not in injected_values()
     reset_injected()
+
+
+@pytest.mark.asyncio
+async def test_resolve_skill_env_supports_context_and_rule_strategies():
+    """验证 context（用户属性直接展开不误脱敏）与 rule（透传 user_attrs 走凭据解析）协同生效。"""
+    from app.services.secrets.injection import resolve_skill_env
+    from app.services.secrets.redact import injected_values, reset_injected
+    from app.services.secrets.resolver import ResolveResult, SensitiveValue
+
+    reset_injected()
+    captured_calls: list[dict] = []
+
+    async def _fake_resolve(**kwargs):
+        captured_calls.append(kwargs)
+        return ResolveResult(
+            ok=True,
+            secret_id="s-smtp-zhangsan",
+            secret_key="smtp.zhangsan",
+            value=SensitiveValue('{"host":"smtp.corp.local","password":"pwd-rule-12345"}'),
+            value_path="password",
+            value_format="json",
+            secret_type="credential",
+        )
+
+    redact_out: list[str] = []
+    with (
+        patch(
+            "app.services.secrets.injection._list_effective_skill_bindings",
+            new=AsyncMock(
+                return_value=[
+                    ("env:OPERATOR_EMAIL", "context", "{user.email}"),
+                    ("env:OPERATOR_DEPT", "context", "{user.dept_code}"),
+                    ("env:MISSING_CTX", "context", "{user.real_name}"),
+                    ("env:SMTP_PASSWORD", "rule", "password"),
+                ]
+            ),
+        ),
+        patch("app.services.secrets.injection._max_inject_per_call", new=AsyncMock(return_value=1)),
+        patch("app.services.secrets.injection.secret_resolver.resolve", side_effect=_fake_resolve),
+    ):
+        env_map = await resolve_skill_env(
+            scope="global",
+            skill_id="mail-sender",
+            user_info={
+                "user_id": "42",
+                "email": "zhangsan@corp.local",
+                "dept_code": "R&D",
+            },
+            redact_values_out=redact_out,
+        )
+
+    # context 不占凭据注入上限（上限=1 时 SMTP_PASSWORD 仍正常解析），空值属性静默跳过
+    assert env_map == {
+        "OPERATOR_EMAIL": "zhangsan@corp.local",
+        "OPERATOR_DEPT": "R&D",
+        "SMTP_PASSWORD": "pwd-rule-12345",
+    }
+    assert len(captured_calls) == 1
+    assert captured_calls[0]["slot"] == "env:SMTP_PASSWORD"
+    assert captured_calls[0]["user_attrs"]["email"] == "zhangsan@corp.local"
+    # 仅 rule 凭据密码进脱敏池，context 属性绝不被误脱敏
+    assert "pwd-rule-12345" in redact_out
+    assert "pwd-rule-12345" in injected_values()
+    assert "zhangsan@corp.local" not in redact_out
+    assert "zhangsan@corp.local" not in injected_values()
+    reset_injected()
+
+
+@pytest.mark.asyncio
+async def test_save_skill_env_bindings_validates_rule_and_context():
+    """验证保存接口对 context 占位符、rule 键来源/on_miss 及 unbound 策略的校验。"""
+    from app.services.skill_env_binding_service import save_skill_env_bindings
+
+    empty_res = type("_R", (), {"scalars": lambda self: type("_S", (), {"all": lambda self: []})()})()
+    added: list = []
+    fake_db = type(
+        "_FakeDB",
+        (),
+        {
+            "execute": AsyncMock(return_value=empty_res),
+            "add": lambda self, obj: added.append(obj),
+            "delete": AsyncMock(),
+            "commit": AsyncMock(),
+        },
+    )()
+
+    # 1. context 拒绝敏感属性与非法占位符
+    with pytest.raises(SkillEnvBindingError, match="上下文属性"):
+        await save_skill_env_bindings(
+            fake_db,  # type: ignore[arg-type]
+            scope="personal",
+            skill_id="demo",
+            items=[{"var_name": "BAD_CTX", "strategy": "context", "value_path": "{user.password}"}],
+            is_global=False,
+            user_id="42",
+        )
+
+    # 2. rule 拒绝 arg:* 与 on_miss=model
+    with pytest.raises(SkillEnvBindingError, match="用户身份属性"):
+        await save_skill_env_bindings(
+            fake_db,  # type: ignore[arg-type]
+            scope="personal",
+            skill_id="demo",
+            items=[
+                {
+                    "var_name": "SMTP_PASS",
+                    "strategy": "rule",
+                    "rule": {"key_source": "arg:to", "templates": ["{value}"], "on_miss": "fail"},
+                }
+            ],
+            is_global=False,
+            user_id="42",
+        )
+
+    with pytest.raises(SkillEnvBindingError, match="on_miss=model"):
+        await save_skill_env_bindings(
+            fake_db,  # type: ignore[arg-type]
+            scope="personal",
+            skill_id="demo",
+            items=[
+                {
+                    "var_name": "SMTP_PASS",
+                    "strategy": "rule",
+                    "rule": {
+                        "key_source": "user.email",
+                        "templates": ["smtp.{value}"],
+                        "on_miss": "model",
+                    },
+                }
+            ],
+            is_global=False,
+            user_id="42",
+        )
+
+    # 3. 合法的 context + rule + unbound 组合可原子落库（unbound 跳过）
+    with (
+        patch("app.services.secrets.center._audit", new=AsyncMock()),
+        patch(
+            "app.services.skill_env_binding_service.get_skill_env_bindings",
+            new=AsyncMock(return_value={"ok": True}),
+        ),
+    ):
+        res = await save_skill_env_bindings(
+            fake_db,  # type: ignore[arg-type]
+            scope="personal",
+            skill_id="demo",
+            items=[
+                {"var_name": "SKIP_ME", "strategy": "unbound"},
+                {"var_name": "OPERATOR_EMAIL", "strategy": "context", "value_path": "{user.email}"},
+                {
+                    "var_name": "SMTP_PASSWORD",
+                    "strategy": "rule",
+                    "value_path": "password",
+                    "rule": {
+                        "key_source": "user.email",
+                        "transforms": ["trim", "strip_domain", "lower"],
+                        "templates": ["smtp.{value}"],
+                        "target": "secret_key",
+                        "match": "exact_ci",
+                        "on_miss": "fail",
+                        "value_template": "smtp",
+                    },
+                },
+            ],
+            is_global=False,
+            user_id="42",
+        )
+    assert res == {"ok": True}
+    assert len(added) == 2
+    by_slot = {row.slot: row for row in added}
+    assert by_slot["env:OPERATOR_EMAIL"].strategy == "context"
+    assert by_slot["env:OPERATOR_EMAIL"].value_path == "{user.email}"
+    assert by_slot["env:OPERATOR_EMAIL"].secret_id is None
+    assert by_slot["env:SMTP_PASSWORD"].strategy == "rule"
+    assert by_slot["env:SMTP_PASSWORD"].value_path == "password"
+    assert by_slot["env:SMTP_PASSWORD"].rule_json is not None
+    assert "user.email" in by_slot["env:SMTP_PASSWORD"].rule_json
+
+
+@pytest.mark.asyncio
+async def test_save_skill_env_bindings_cleans_duplicate_strategy_rows_and_flushes():
+    """同槽位残留多策略行（uk_binding_slot_strategy 含 strategy）时先删多余行并 flush 再更新。"""
+    from app.services.skill_env_binding_service import save_skill_env_bindings
+
+    row_fixed = type(
+        "_Row",
+        (),
+        {
+            "id": "b1",
+            "slot": "env:SMTP_PASS",
+            "strategy": "fixed",
+            "secret_id": "sec-1",
+            "value_path": "",
+            "rule_json": None,
+        },
+    )()
+    row_rule = type(
+        "_Row",
+        (),
+        {
+            "id": "b2",
+            "slot": "env:SMTP_PASS",
+            "strategy": "rule",
+            "secret_id": None,
+            "value_path": "old",
+            "rule_json": '{"key_source":"user.email"}',
+        },
+    )()
+
+    existing_res = type(
+        "_R", (), {"scalars": lambda self: type("_S", (), {"all": lambda self: [row_fixed, row_rule]})()}
+    )()
+    deleted: list = []
+    flushed = {"count": 0}
+
+    async def _delete(obj):
+        deleted.append(obj)
+
+    async def _flush():
+        flushed["count"] += 1
+
+    fake_db = type(
+        "_FakeDB",
+        (),
+        {
+            "execute": AsyncMock(return_value=existing_res),
+            "add": lambda self, obj: None,
+            "delete": AsyncMock(side_effect=_delete),
+            "flush": AsyncMock(side_effect=_flush),
+            "commit": AsyncMock(),
+        },
+    )()
+
+    with (
+        patch("app.services.secrets.center._audit", new=AsyncMock()),
+        patch(
+            "app.services.skill_env_binding_service.get_skill_env_bindings",
+            new=AsyncMock(return_value={"ok": True}),
+        ),
+    ):
+        await save_skill_env_bindings(
+            fake_db,  # type: ignore[arg-type]
+            scope="personal",
+            skill_id="demo",
+            items=[{"var_name": "SMTP_PASS", "strategy": "context", "value_path": "{user.email}"}],
+            is_global=False,
+            user_id="42",
+        )
+
+    # 必须清理同 slot 多余的一条策略行并先 flush 防唯一键冲突，且仅保留一条改写为 context
+    assert len(deleted) == 1
+    assert flushed["count"] == 1
+    kept = row_fixed if deleted[0] is row_rule else row_rule
+    assert kept.strategy == "context"
+    assert kept.value_path == "{user.email}"
+    assert kept.secret_id is None
+    assert kept.rule_json is None
+
+
+@pytest.mark.asyncio
+async def test_audit_upgrades_rule_and_context_bindings(tmp_path: Path):
+    """体检联动测试：strategy=rule 与 strategy=context 就绪时均升级为 ENV_BOUND_COMPLIANT，损坏时标红。"""
+    skill_dir = tmp_path / "mail-skill"
+    (skill_dir / "scripts").mkdir(parents=True)
+    (skill_dir / "scripts" / "send.py").write_text(
+        "import os\n"
+        "pwd = os.environ['SMTP_PASSWORD']\n"
+        "sender = os.getenv('OPERATOR_EMAIL')\n"
+        "broken = os.getenv('BROKEN_RULE_VAR')\n",
+        encoding="utf-8",
+    )
+
+    mock_bound_map = {
+        "SMTP_PASSWORD": {
+            "var_name": "SMTP_PASSWORD",
+            "strategy": "rule",
+            "effective_source": "global",
+            "value_path": "password",
+            "rule_summary": "按当前用户邮箱匹配凭据标识 smtp.{value}",
+            "ready": True,
+            "secret": None,
+        },
+        "OPERATOR_EMAIL": {
+            "var_name": "OPERATOR_EMAIL",
+            "strategy": "context",
+            "effective_source": "global",
+            "value_path": "{user.email}",
+            "ready": True,
+            "secret": None,
+        },
+        "BROKEN_RULE_VAR": {
+            "var_name": "BROKEN_RULE_VAR",
+            "strategy": "rule",
+            "effective_source": "personal",
+            "value_path": "",
+            "rule_summary": "",
+            "ready": False,
+            "secret": None,
+        },
+    }
+
+    fake_db = type("_FakeDB", (), {"execute": AsyncMock()})()
+    with (
+        patch("app.services.skill_credential_audit._load_catalog", new=AsyncMock(return_value={})),
+        patch(
+            "app.services.skill_env_binding_service.get_bound_env_var_status_map",
+            new=AsyncMock(return_value=mock_bound_map),
+        ),
+    ):
+        report = await audit_skill_directory(
+            db=fake_db,  # type: ignore[arg-type]
+            skill_dir=str(skill_dir),
+            skill_id="mail-skill",
+            user_id="42",
+            scope="global",
+        )
+
+    by_env = {f["env_var"]: f for f in report["findings"]}
+    assert by_env["SMTP_PASSWORD"]["severity"] == "pass"
+    assert by_env["SMTP_PASSWORD"]["rule_code"] == "ENV_BOUND_COMPLIANT"
+    assert "身份匹配规则" in by_env["SMTP_PASSWORD"]["reason"]
+    assert by_env["OPERATOR_EMAIL"]["severity"] == "pass"
+    assert by_env["OPERATOR_EMAIL"]["rule_code"] == "ENV_BOUND_COMPLIANT"
+    assert "{user.email}" in by_env["OPERATOR_EMAIL"]["reason"]
+    assert by_env["BROKEN_RULE_VAR"]["severity"] == "error"
+    assert by_env["BROKEN_RULE_VAR"]["rule_code"] == "ENV_BINDING_NOT_READY"
+
+
+@pytest.mark.asyncio
+async def test_audit_warns_when_sensitive_var_bound_to_context(tmp_path: Path):
+    """敏感密钥类变量（如 JIRA_API_TOKEN）绑定上下文属性绝不升级为 pass，应告警提醒改用凭据。"""
+    skill_dir = tmp_path / "sec-skill"
+    (skill_dir / "scripts").mkdir(parents=True)
+    (skill_dir / "scripts" / "sync.py").write_text(
+        "import os\ntok = os.environ['JIRA_API_TOKEN']\n",
+        encoding="utf-8",
+    )
+    mock_bound_map = {
+        "JIRA_API_TOKEN": {
+            "var_name": "JIRA_API_TOKEN",
+            "strategy": "context",
+            "effective_source": "personal",
+            "value_path": "{user.email}",
+            "ready": True,
+            "secret": None,
+        },
+    }
+    fake_db = type("_FakeDB", (), {"execute": AsyncMock()})()
+    with (
+        patch("app.services.skill_credential_audit._load_catalog", new=AsyncMock(return_value={})),
+        patch(
+            "app.services.skill_env_binding_service.get_bound_env_var_status_map",
+            new=AsyncMock(return_value=mock_bound_map),
+        ),
+    ):
+        report = await audit_skill_directory(
+            db=fake_db,  # type: ignore[arg-type]
+            skill_dir=str(skill_dir),
+            skill_id="sec-skill",
+            user_id="42",
+            scope="personal",
+        )
+    by_env = {f["env_var"]: f for f in report["findings"]}
+    assert by_env["JIRA_API_TOKEN"]["severity"] == "warn"
+    assert by_env["JIRA_API_TOKEN"]["rule_code"] == "ENV_CONTEXT_ON_SENSITIVE"
+    detected_by_var = {d["var_name"]: d for d in report["detected_env_vars"]}
+    assert detected_by_var["JIRA_API_TOKEN"]["ready"] is False
+
+
+@pytest.mark.asyncio
+async def test_context_json_serialization_length_guard_and_cooldown():
+    """验证扩展属性 list/dict 按 JSON 序列化、超长 context 占位符拦截及查表失败 60s 熔断冷却。"""
+    from app.services.secrets import injection as inj
+    from app.services.skill_env_binding_service import save_skill_env_bindings
+
+    # 1. list / dict 扩展属性按合法 JSON 序列化
+    with patch(
+        "app.services.secrets.injection._list_effective_skill_bindings",
+        new=AsyncMock(
+            return_value=[
+                ("env:USER_TAGS", "context", "{user.tags}"),
+                ("env:USER_META", "context", "{user.meta}"),
+            ]
+        ),
+    ):
+        env_map = await inj.resolve_skill_env(
+            scope="personal",
+            skill_id="demo",
+            user_info={
+                "user_id": "42",
+                "extra_data": {"tags": ["dev", "ops"], "meta": {"region": "hz"}},
+            },
+        )
+    assert env_map["USER_TAGS"] == '["dev", "ops"]'
+    assert env_map["USER_META"] == '{"region": "hz"}'
+
+    # 2. 超 255 字符占位符拦截
+    fake_db = type("_DB", (), {"execute": AsyncMock()})()
+    too_long = "{user." + "a" * 260 + "}"
+    with pytest.raises(SkillEnvBindingError, match="255"):
+        await save_skill_env_bindings(
+            fake_db,  # type: ignore[arg-type]
+            scope="personal",
+            skill_id="demo",
+            items=[{"var_name": "LONG_CTX", "strategy": "context", "value_path": too_long}],
+            is_global=False,
+            user_id="42",
+        )
+
+    # 3. _list_effective_skill_bindings 查表失败后触发 60 秒冷却，冷却期内不再重复查库
+    prev_until = inj._bindings_unavailable_until
+    try:
+        inj._bindings_unavailable_until = 0.0
+        call_count = {"n": 0}
+
+        class _BrokenCtx:
+            async def __aenter__(self):
+                call_count["n"] += 1
+                raise RuntimeError("db down")
+
+            async def __aexit__(self, *args):
+                return False
+
+        with patch("app.core.orm.AsyncSessionLocal", side_effect=lambda: _BrokenCtx()):
+            r1 = await inj._list_effective_skill_bindings("global:demo", user_id="42")
+            r2 = await inj._list_effective_skill_bindings("global:demo", user_id="42")
+        assert r1 == []
+        assert r2 == []
+        assert call_count["n"] == 1
+        assert inj._bindings_unavailable_until > 0.0
+    finally:
+        inj._bindings_unavailable_until = prev_until
+
+
+def test_resolver_candidate_treats_sandbox_script_and_script_env_equivalently():
+    """回归验证：仅勾选 sandbox_script 的存量凭据在 script_env 规则匹配与试算中必须等价放行。"""
+    from datetime import datetime
+
+    from app.services.secrets.resolver import _record_is_candidate, _record_is_usable
+
+    now = datetime.utcnow()
+    row_sandbox = type(
+        "_Sec",
+        (),
+        {
+            "allowed_scenarios": ["sandbox_script"],
+            "expires_at": None,
+            "previous_expires_at": None,
+            "value_encrypted": "enc",
+            "previous_value_encrypted": None,
+        },
+    )()
+    row_mcp_only = type(
+        "_Sec",
+        (),
+        {
+            "allowed_scenarios": ["mcp"],
+            "expires_at": None,
+            "previous_expires_at": None,
+            "value_encrypted": "enc",
+            "previous_value_encrypted": None,
+        },
+    )()
+
+    assert _record_is_candidate(row_sandbox, now, "script_env") is True
+    assert _record_is_usable(row_sandbox, now, "script_env") is True
+    assert _record_is_candidate(row_mcp_only, now, "script_env") is False
+    assert _record_is_usable(row_mcp_only, now, "script_env") is False
+
+
+@pytest.mark.asyncio
+async def test_resolve_skill_env_context_supports_legacy_username_and_rejects_fallback_fixed():
+    """验证 context 兼容历史 username 键名，且 save_skill_env_bindings 拒绝 on_miss=fallback_fixed。"""
+    from app.services.secrets.injection import resolve_skill_env
+    from app.services.skill_env_binding_service import save_skill_env_bindings
+
+    with patch(
+        "app.services.secrets.injection._list_effective_skill_bindings",
+        new=AsyncMock(return_value=[("env:ACTOR", "context", "{user.user_name}")]),
+    ):
+        env_map = await resolve_skill_env(
+            scope="personal",
+            skill_id="demo",
+            user_info={"user_id": "42", "username": "legacy_alice"},
+        )
+    assert env_map == {"ACTOR": "legacy_alice"}
+
+    fake_db = type("_DB", (), {"execute": AsyncMock()})()
+    with pytest.raises(SkillEnvBindingError, match="回退到同层级固定凭据"):
+        await save_skill_env_bindings(
+            fake_db,  # type: ignore[arg-type]
+            scope="personal",
+            skill_id="demo",
+            items=[
+                {
+                    "var_name": "SMTP_PASS",
+                    "strategy": "rule",
+                    "rule": {
+                        "key_source": "user.email",
+                        "templates": ["smtp.{value}"],
+                        "on_miss": "fallback_fixed",
+                    },
+                }
+            ],
+            is_global=False,
+            user_id="42",
+        )
+
+
+@pytest.mark.asyncio
+async def test_global_null_owner_normalization_rule_defaults_and_set_scenes():
+    """验证全局层历史 NULL 行保存归一化、精简 rule_json 回显补齐默认字段及集合类型场景放行。"""
+    from app.services.secrets.resolver import _scene_allows
+    from app.services.skill_env_binding_service import (
+        get_skill_env_bindings,
+        save_skill_env_bindings,
+    )
+
+    # 1. _scene_allows 兼容 set / frozenset
+    assert _scene_allows({"sandbox_script"}, "script_env") is True
+    assert _scene_allows(frozenset({"mcp"}), "script_env") is False
+
+    # 2. get_skill_env_bindings 对精简 rule_json 归一化补齐 transforms / templates
+    minimal_rule_row = type(
+        "_Row",
+        (),
+        {
+            "id": "b-min",
+            "slot": "env:SMTP_PASS",
+            "strategy": "rule",
+            "secret_id": None,
+            "value_path": "password",
+            "rule_json": '{"key_source":"user.email"}',
+            "bound_by_user_id": None,
+        },
+    )()
+    rows_res = type(
+        "_R", (), {"scalars": lambda self: type("_S", (), {"all": lambda self: [minimal_rule_row]})()}
+    )()
+    fake_get_db = type("_GetDB", (), {"execute": AsyncMock(return_value=rows_res)})()
+    with (
+        patch("app.services.secrets.center.list_visible_secrets", new=AsyncMock(return_value=[])),
+        patch("app.services.skill_env_binding_service._load_catalog", new=AsyncMock(return_value={})),
+        patch(
+            "app.services.skill_env_binding_service._load_script_policy_flags",
+            new=AsyncMock(return_value=(True, True)),
+        ),
+    ):
+        view = await get_skill_env_bindings(
+            fake_get_db,  # type: ignore[arg-type]
+            scope="global",
+            skill_id="demo",
+            user_id="42",
+            can_edit_global=True,
+            include_all_system=True,
+        )
+    assert len(view["global_bindings"]) == 1
+    rule_data = view["global_bindings"][0]["rule"]
+    assert rule_data["transforms"] == []
+    assert rule_data["templates"] == ["{value}"]
+    assert rule_data["target"] == "secret_key"
+    assert rule_data["match"] == "exact_ci"
+    assert rule_data["on_miss"] == "fail"
+    assert view["global_bindings"][0]["ready"] is True
+
+    # 3. save_skill_env_bindings 全局层兼容历史 bound_by_user_id=None 行，复用时归一为空串且移除时可删
+    legacy_keep = type(
+        "_Row",
+        (),
+        {
+            "id": "b-keep",
+            "slot": "env:ACTOR_EMAIL",
+            "strategy": "context",
+            "secret_id": None,
+            "value_path": "{user.email}",
+            "rule_json": None,
+            "bound_by_user_id": None,
+        },
+    )()
+    legacy_drop = type(
+        "_Row",
+        (),
+        {
+            "id": "b-drop",
+            "slot": "env:OLD_VAR",
+            "strategy": "context",
+            "secret_id": None,
+            "value_path": "{user.dept_code}",
+            "rule_json": None,
+            "bound_by_user_id": None,
+        },
+    )()
+    existing_res = type(
+        "_R",
+        (),
+        {"scalars": lambda self: type("_S", (), {"all": lambda self: [legacy_keep, legacy_drop]})()},
+    )()
+    deleted: list = []
+    captured_sql: list[str] = []
+
+    async def _exec(stmt):
+        captured_sql.append(str(stmt))
+        return existing_res
+
+    fake_save_db = type(
+        "_SaveDB",
+        (),
+        {
+            "execute": AsyncMock(side_effect=_exec),
+            "add": lambda self, obj: None,
+            "delete": AsyncMock(side_effect=lambda obj: deleted.append(obj)),
+            "flush": AsyncMock(),
+            "commit": AsyncMock(),
+        },
+    )()
+    with (
+        patch("app.services.secrets.center._audit", new=AsyncMock()),
+        patch(
+            "app.services.skill_env_binding_service.get_skill_env_bindings",
+            new=AsyncMock(return_value={"ok": True}),
+        ),
+    ):
+        await save_skill_env_bindings(
+            fake_save_db,  # type: ignore[arg-type]
+            scope="global",
+            skill_id="demo",
+            items=[{"var_name": "ACTOR_EMAIL", "strategy": "context", "value_path": "{user.email}"}],
+            is_global=True,
+            user_id="1",
+            can_edit_global=True,
+            is_system_admin=True,
+        )
+    assert any("IS NULL" in sql.upper() for sql in captured_sql)
+    assert deleted == [legacy_drop]
+    assert legacy_keep.bound_by_user_id == ""
 

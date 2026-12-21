@@ -27,6 +27,8 @@ def test_backend_skill_env_binding_endpoints_and_lifecycle_cleanup():
 
     assert '@router.get("/{skill_id}/env-bindings"' in skills_api
     assert '@router.put("/{skill_id}/env-bindings"' in skills_api
+    assert 'strategy: str = "fixed"' in skills_api
+    assert "rule: Optional[Dict[str, Any]] = None" in skills_api
     assert '@router.get("/{skill_id}/env-bindings"' in personal_api
     assert '@router.put("/{skill_id}/env-bindings"' in personal_api
     assert "is_global=False" in personal_api
@@ -61,6 +63,39 @@ def test_frontend_wires_skill_env_bindings_panel_and_audit_jump():
     assert "importDetectedVars" in panel
     assert "editLayer" in panel
     assert "platform_allow_script" in panel
+    # 四选一值来源（暂不绑定 / 固定凭据 / 按身份规则匹配 / 上下文属性）与多值凭据一键展开
+    assert "SecretLocatorEditor" in panel
+    assert "ruleSummary" in panel
+    assert "BUILTIN_USER_VARIABLES" in panel
+    assert "applyMultiExpand" in panel
+    assert "暂不绑定（由用户自配/留空）" in panel
+    assert "按身份规则匹配" in panel
+    assert "上下文属性" in panel
+    assert ':allow-model-choice="false"' in panel
+    assert ':allow-fallback-fixed="false"' in panel
+    assert ':z-index="9992"' in panel
+    assert 'consumer-type="skill"' in panel
+    # Review 加固红线：保存规则必关弹窗、复用公共敏感属性校验、多值展开不跨层串用、自定义属性不弹回、实质覆盖才划线
+    assert "locatorOpen.value = false" in panel
+    assert "isSensitiveUserVariableKey" in panel
+    assert "extractUserVariableKey" in panel
+    assert "hasEffectivePersonalOverride" in panel
+    assert "multiValueSecrets.value.find(" in panel
+    assert "onContextSelectChange" in panel
+    assert "isSkillRuleSupported" in panel
+    assert "isValidValuePath" in panel
+    assert "batchUsedNames" in panel
+    assert "未选凭据（保存后沿用全局默认）" in panel
+    assert "payloadItems.length > MAX_SKILL_ENV_BINDINGS" in panel
+
+    locator = (ROOT / "frontend/src/components/secrets/SecretLocatorEditor.vue").read_text(encoding="utf-8")
+    assert "window.addEventListener('keydown', onKeydown, true)" in locator
+    assert "e.stopPropagation()" in locator
+    assert "e.defaultPrevented" in locator
+    assert "if (props.argOptions.length > 0)" in locator
+    assert "Array.isArray(props.rule.transforms)" in locator
+    assert "!props.allowModelChoice && draft.value.on_miss === 'model'" in locator
+    assert "取用字段路径格式不合法" in locator
 
     assert "bind-env" in audit
     assert "去环境变量绑定" in audit

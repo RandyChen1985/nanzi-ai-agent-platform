@@ -1499,6 +1499,7 @@ async def audit_skill_directory(
         if binding is None:
             continue
 
+        strategy = str(binding.get("strategy") or "fixed")
         sec = binding.get("secret") or {}
         sec_key = sec.get("secret_key") or sec.get("name") or "已绑定凭据"
         vpath = binding.get("value_path") or ""
@@ -1507,27 +1508,73 @@ async def audit_skill_directory(
 
         if binding.get("ready"):
             original_kind = "敏感凭据告警（高危）" if is_sensitive else "自定义环境变量提示（规范建议）"
+            # 敏感密钥类变量误绑定为非敏感上下文属性（如 {user.email}）：绝不能升级为合规通过
+            if strategy == "context" and is_sensitive:
+                detected_env_by_name[env_name]["ready"] = False
+                item.severity = "warn"
+                item.rule_code = "ENV_CONTEXT_ON_SENSITIVE"
+                item.secret_key = ""
+                item.field_path = str(vpath)
+                item.center_check = f"配置告警：敏感变量绑定了上下文属性（{vpath} · {layer}）"
+                item.title = f"敏感变量 {env_name} 不建议使用上下文属性 {vpath} 托管"
+                item.reason = (
+                    f"{env_name} 疑似敏感凭据变量，但当前在「环境变量绑定」（{layer}）中绑定了非敏感用户上下文属性 {vpath}；"
+                    "上下文属性不走凭据加密存储与输出脱敏，若误把密钥类环境变量绑到身份属性会导致运行时异常或掩盖安全风险。"
+                )
+                item.advice = "请前往「环境变量绑定」Tab 将该变量的值来源改为「固定凭据」或「按身份规则匹配」；若确认该变量仅承载普通用户身份而非密钥，可忽略此建议。"
+                for sline in item.snippet_lines:
+                    if sline.get("hit"):
+                        sline["hit"] = "warn"
+                continue
+
             item.severity = "pass"
             item.rule_code = "ENV_BOUND_COMPLIANT"
-            item.secret_key = str(sec.get("secret_key") or "")
-            item.field_path = str(vpath)
-            item.center_check = f"已由 Skill 环境变量绑定托管（{target_label} · {layer}）"
-            item.title = f"已通过 Skill 环境变量绑定托管 {env_name}（运行期单命令作用域自动注入）"
-            item.reason = (
-                f"原脚本通过环境变量读取 {env_name}，未绑定时本应触发{original_kind}；"
-                f"但检测到已在「环境变量绑定」中关联就绪凭据 {target_label}（{layer}，状态生效且已开启「脚本可用」），"
-                "运行期将按单命令作用域自动注入并脱敏，因此判定为合规通过（若取消绑定将恢复提示）。"
-            )
-            item.advice = "无需修改脚本源码；如需更换凭据、修改字段或取消绑定，可前往「环境变量绑定」Tab 调整。"
+            if strategy == "rule":
+                summary_txt = str(binding.get("rule_summary") or "按身份规则匹配")
+                field_note = f" · 取字段 {vpath}" if vpath else ""
+                item.secret_key = ""
+                item.field_path = str(vpath)
+                item.center_check = f"已通过身份规则托管（{summary_txt}{field_note} · {layer}）"
+                item.title = f"已通过身份规则托管 {env_name}（运行期按用户身份动态匹配并自动注入）"
+                item.reason = (
+                    f"原脚本通过环境变量读取 {env_name}，未绑定时本应触发{original_kind}；"
+                    f"但检测到已在「环境变量绑定」中配置身份匹配规则「{summary_txt}」{field_note}（{layer}），"
+                    "运行期将按当前执行者身份自动定位凭据并按单命令作用域注入（当前静态体检仅核验规则格式合法性，实际命中以运行时执行者的可见凭据与授权结果为准；若取消绑定将恢复提示）。"
+                )
+            elif strategy == "context":
+                item.secret_key = ""
+                item.field_path = str(vpath)
+                item.center_check = f"已通过上下文属性托管（{vpath} · {layer}）"
+                item.title = f"已通过用户上下文属性托管 {env_name}（运行期自动注入 {vpath}）"
+                item.reason = (
+                    f"原脚本通过环境变量读取 {env_name}，未绑定时本应触发{original_kind}；"
+                    f"但检测到已在「环境变量绑定」中绑定用户上下文属性 {vpath}（{layer}），"
+                    "运行期将自动展开当前用户的身份属性并注入给脚本（若取消绑定将恢复提示）。"
+                )
+            else:
+                item.secret_key = str(sec.get("secret_key") or "")
+                item.field_path = str(vpath)
+                item.center_check = f"已由 Skill 环境变量绑定托管（{target_label} · {layer}）"
+                item.title = f"已通过 Skill 环境变量绑定托管 {env_name}（运行期单命令作用域自动注入）"
+                item.reason = (
+                    f"原脚本通过环境变量读取 {env_name}，未绑定时本应触发{original_kind}；"
+                    f"但检测到已在「环境变量绑定」中关联就绪凭据 {target_label}（{layer}，状态生效且已开启「脚本可用」），"
+                    "运行期将按单命令作用域自动注入并脱敏，因此判定为合规通过（若取消绑定将恢复提示）。"
+                )
+            item.advice = "无需修改脚本源码；如需更换值来源、修改规则或取消绑定，可前往「环境变量绑定」Tab 调整。"
             for sline in item.snippet_lines:
                 if sline.get("hit"):
                     sline["hit"] = "good"
         else:
             item.severity = "error"
             item.rule_code = "ENV_BINDING_NOT_READY"
-            item.secret_key = str(sec.get("secret_key") or "")
+            item.secret_key = str(sec.get("secret_key") or "") if strategy == "fixed" else ""
             item.field_path = str(vpath)
-            if sec.get("status") == "unauthorized":
+            if strategy == "rule":
+                not_ready_reason = "配置的身份匹配规则格式无效或包含 Skill 不支持的选项，请重新编辑规则"
+            elif strategy == "context":
+                not_ready_reason = f"上下文属性占位符 {vpath or '（空）'} 不合法"
+            elif sec.get("status") == "unauthorized":
                 not_ready_reason = "平台全局默认凭据尚未授权给当前账号，请覆盖绑定你自己的凭据或联系管理员授权"
             elif sec.get("is_inactive"):
                 not_ready_reason = f"绑定的凭据 {sec_key} 已停用或已过期"
@@ -1538,9 +1585,9 @@ async def audit_skill_directory(
             else:
                 not_ready_reason = "绑定的凭据当前不可用"
             item.center_check = f"绑定未就绪：{not_ready_reason}"
-            item.title = f"环境变量 {env_name} 已绑定，但关联凭据未就绪"
+            item.title = f"环境变量 {env_name} 已绑定，但配置未就绪"
             item.reason = f"环境变量 {env_name} 已配置 Skill 绑定（{layer}），但运行时会被拒绝：{not_ready_reason}。"
-            item.advice = "请前往「环境变量绑定」Tab 更换凭据，或到凭据中心启用/勾选「脚本可用」。"
+            item.advice = "请前往「环境变量绑定」Tab 修正配置，或到凭据中心启用/勾选「脚本可用」。"
             for sline in item.snippet_lines:
                 if sline.get("hit"):
                     sline["hit"] = "warn"
