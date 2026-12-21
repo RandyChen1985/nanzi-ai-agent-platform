@@ -29,7 +29,7 @@ MIN_LENGTH = 8
 #: 超过上限时**淘汰最旧的**，而不是拒绝新的。原来的写法是 `len >= MAX` 就
 #: 直接 return，意味着「第 21 个凭据起完全得不到脱敏」——而那恰恰是当前这次
 #: 调用正在用的值。旧值对应的调用已经结束，结果早就回灌完了；新值才是需要保护的。
-MAX_VALUES = 20
+MAX_VALUES = 64
 
 _injected: ContextVar[tuple[str, ...]] = ContextVar(
     "injected_secret_values", default=()

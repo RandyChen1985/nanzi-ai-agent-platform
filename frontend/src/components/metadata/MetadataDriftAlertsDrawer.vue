@@ -970,9 +970,23 @@ watch(
   (newVals, oldVals) => {
     const [visible, dsId, globalMode] = newVals
     const [, prevDsId, prevGlobalMode] = oldVals ?? [false, 0, false]
-    const contextChanged = visible && (dsId !== prevDsId || globalMode !== prevGlobalMode)
+    // 不限 visible：关抽屉后切数据集再重开，也必须中止旧巡检 SSE 并清空控制台防串台
+    const contextChanged = dsId !== prevDsId || globalMode !== prevGlobalMode
     if (!visible || contextChanged) {
       batchActionToken += 1
+      if (contextChanged) {
+        // 切换目标数据集或单库/全局模式时中止旧巡检 SSE 并清空控制台，防止跨数据集串显日志与误刷新
+        inspectionAbortController?.abort()
+        inspectionAbortController = null
+        stopInspectionTimer()
+        isInspecting.value = false
+        showInspectionConsole.value = false
+        inspectionStatus.value = 'idle'
+        inspectionProgress.value = 0
+        inspectionStage.value = ''
+        inspectionMessage.value = ''
+        inspectionLogs.value = []
+      }
       if (!visible) {
         loading.value = false
         fetchError.value = ''
@@ -1028,7 +1042,7 @@ watch(
         中止
       </button>
       <button
-        v-else
+        v-else-if="canEdit"
         type="button"
         :title="isGlobalMode ? '对全库所有数据集逐一执行物理结构一致性巡检' : '直连物理数据库执行表结构完整巡检'"
         class="inline-flex h-7 items-center gap-1 rounded-md bg-primary px-2.5 text-xs font-medium text-white transition-colors hover:bg-primary-dark cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"

@@ -203,11 +203,13 @@ def test_plain_command_output_is_untouched(tmp_path, fake_platform, monkeypatch)
 
 
 def test_helper_dir_is_anchored_on_pwd(tmp_path, fake_platform, monkeypatch):
-    """helper 目录必须由命令自己用 ``pwd`` 定位，而不是平台算好的绝对路径。
+    """helper 目录优先由命令自己用 ``pwd`` 定位；只有本机非沙箱跨目录才用宿主兜底。
 
     平台的 workdir 是「平台侧」路径，在容器里挂到哪一层取决于部署方式（DooD 下
     还要过 HOST_DATA_DIR 映射）。推错一层，整个功能失效而现象只是
     ``command not found``——所以这里认的是「命令自己能算对」，不是「平台算得对」。
+    本机非沙箱没有容器路径换算，跨目录 cwd 时 ``pwd`` 向上找不到工作区 ``.nanzi``，
+    必须用精确宿主 helper_dir 兜底，否则 Skill 环境变量/ticket 会静默失效。
     """
     from app.services.ai.runtime.agentscope.workspace import (
         TICKET_FILE_PREFIX,
@@ -242,8 +244,13 @@ def test_helper_dir_is_anchored_on_pwd(tmp_path, fake_platform, monkeypatch):
         assert 'NANZI_H="$(pwd)/.nanzi"' in decorated
         assert f'export PATH="$NANZI_H:$PATH"' in decorated
         assert f'"$NANZI_H/{TICKET_FILE_PREFIX}abc123"' in decorated
-        # 平台侧绝对路径不该出现在命令里
-        assert session not in decorated, "宿主绝对路径不该进容器执行的命令"
+        if sandboxed:
+            # 平台侧绝对路径不该进容器执行的命令
+            assert session not in decorated, "宿主绝对路径不该进容器执行的命令"
+        else:
+            # 本机跨目录 cwd 时只能靠宿主绝对路径兜底；必须经过 shlex.quote
+            assert helper_dir in decorated
+            assert "if [ ! -d \"$NANZI_H\" ] && [ -d " in decorated
         assert decorated.rstrip().endswith("echo hi")
 
 

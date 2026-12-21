@@ -84,8 +84,9 @@ _NANZI_CMD_SH_RE = re.compile(
     r"""nanzi-credential\s+get\s+(?:--key\s+)?(?:'([^']+)'|"([^"]+)"|([A-Za-z0-9._-]+))"""
 )
 _SH_ASSIGN_RE = re.compile(
-    r"""^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$"""
+    r"""^\s*(?:(?:export|local|readonly|declare(?:\s+-[A-Za-z]+)*|typeset(?:\s+-[A-Za-z]+)*)\s+)*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$"""
 )
+_SH_HEREDOC_RE = re.compile(r"""<<-?\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))""")
 _SH_VAR_REF_RE = re.compile(r"""\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:[^}]*)\}|([A-Za-z_][A-Za-z0-9_]*))""")
 _SH_PRINT_RE = re.compile(r"""\b(?:echo|printf)\b""")
 _SH_STRICT_RE = re.compile(r"""^\s*set\s+-[A-Za-z]*e[A-Za-z]*\b""", re.MULTILINE)
@@ -258,7 +259,8 @@ def collect_skill_script_files(skill_root: str) -> Tuple[List[Tuple[str, str]], 
         return [], False
 
     collected: List[Tuple[str, str]] = []
-    truncated = False
+    hit_file_limit = False
+    skipped_oversize = False
 
     for current, dirnames, filenames in os.walk(root_real, followlinks=False):
         dirnames[:] = sorted(
@@ -278,11 +280,11 @@ def collect_skill_script_files(skill_root: str) -> Tuple[List[Tuple[str, str]], 
             except ValueError:
                 continue
             if len(collected) >= MAX_SCAN_FILES:
-                truncated = True
+                hit_file_limit = True
                 break
             try:
                 if os.path.getsize(real_file) > MAX_FILE_BYTES:
-                    truncated = True
+                    skipped_oversize = True
                     continue
                 with open(real_file, "r", encoding="utf-8", errors="ignore") as fh:
                     text = fh.read()
@@ -290,10 +292,10 @@ def collect_skill_script_files(skill_root: str) -> Tuple[List[Tuple[str, str]], 
                 continue
             rel = os.path.relpath(real_file, root_real).replace(os.sep, "/")
             collected.append((rel, text))
-        if truncated:
+        if hit_file_limit:
             break
 
-    return collected, truncated
+    return collected, (hit_file_limit or skipped_oversize)
 
 
 # ---------------------------------------------------------------------------
@@ -483,31 +485,136 @@ def _scan_python_script(
         )
         return findings
 
-    # 阶段 1：找出封装了 nanzi-credential get 的本地辅助函数
+    # 阶段 1：用 AST 精确找出封装了 nanzi-credential get 的本地辅助函数
+    # 要求：函数体内 subprocess.run/check_output 的 nanzi-credential get 第 3 参数必须是该函数的形参
+    # （而非硬编码常量字符串，也避免把注释/普通业务函数误当成 get_secret 包装函数）。
     helper_funcs: Set[str] = set()
     json_helper_funcs: Set[str] = set()
     helper_missing_timeout: Dict[str, int] = {}
 
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            src_seg = "\n".join(lines[node.lineno - 1 : (node.end_lineno or node.lineno)])
-            if "nanzi-credential" in src_seg and "get" in src_seg:
-                helper_funcs.add(node.name)
-                if "json.loads" in src_seg:
-                    json_helper_funcs.add(node.name)
-                if "timeout" not in src_seg:
-                    helper_missing_timeout[node.name] = node.lineno
+    func_defs = [
+        n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    for node in func_defs:
+        param_names = {
+            a.arg
+            for a in (
+                list(node.args.posonlyargs)
+                + list(node.args.args)
+                + list(node.args.kwonlyargs)
+            )
+        }
+        if not param_names:
+            continue
+        is_nanzi_wrapper = False
+        has_json_loads = False
+        subprocess_missing_timeout = False
+
+        def _mentions_param(expr: Optional[ast.AST]) -> bool:
+            if expr is None:
+                return False
+            return any(
+                isinstance(sub, ast.Name) and sub.id in param_names
+                for sub in ast.walk(expr)
+            )
+
+        def _is_nanzi_argv(expr: Optional[ast.AST]) -> bool:
+            if not isinstance(expr, (ast.List, ast.Tuple)) or len(expr.elts) < 3:
+                return False
+            c0 = _const_str(expr.elts[0]) or ""
+            c1 = _const_str(expr.elts[1]) or ""
+            return (
+                c0.endswith("nanzi-credential")
+                and c1 == "get"
+                and _mentions_param(expr.elts[2])
+            )
+
+        # 常见写法是先把 argv 存进局部变量再交给 subprocess；只认内联
+        # List/Tuple 会把这类规范 helper 整个漏掉（SECRET_NOT_FOUND 等都不报）。
+        argv_var_names: Set[str] = set()
+        for inner in ast.walk(node):
+            if isinstance(inner, ast.Assign) and _is_nanzi_argv(inner.value):
+                for target in inner.targets:
+                    if isinstance(target, ast.Name):
+                        argv_var_names.add(target.id)
+            elif isinstance(inner, ast.AnnAssign) and _is_nanzi_argv(inner.value):
+                if isinstance(inner.target, ast.Name):
+                    argv_var_names.add(inner.target.id)
+
+        for inner in ast.walk(node):
+            if not isinstance(inner, ast.Call):
+                continue
+            cname = _call_name(inner)
+            if cname == "json.loads":
+                has_json_loads = True
+            if cname in {
+                "subprocess.run",
+                "subprocess.check_output",
+                "run",
+                "check_output",
+                "subprocess.check_call",
+                "check_call",
+                "subprocess.Popen",
+                "Popen",
+            }:
+                cmd_arg = inner.args[0] if inner.args else None
+                if cmd_arg is None:
+                    for kw in inner.keywords:
+                        if kw.arg == "args":
+                            cmd_arg = kw.value
+                matched_param = False
+                if _is_nanzi_argv(cmd_arg):
+                    matched_param = True
+                elif (
+                    isinstance(cmd_arg, ast.Name)
+                    and cmd_arg.id in argv_var_names
+                ):
+                    matched_param = True
+                if matched_param:
+                    is_nanzi_wrapper = True
+                    if not any(kw.arg == "timeout" for kw in inner.keywords):
+                        subprocess_missing_timeout = True
+        if is_nanzi_wrapper:
+            helper_funcs.add(node.name)
+            if has_json_loads:
+                json_helper_funcs.add(node.name)
+            if subprocess_missing_timeout:
+                helper_missing_timeout[node.name] = node.lineno
 
     # 识别二层包装（如 `def get_secret_json(key): return json.loads(get_secret(key))`）
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name not in helper_funcs:
-            src_seg = "\n".join(lines[node.lineno - 1 : (node.end_lineno or node.lineno)])
-            if "json.loads" in src_seg:
-                called_helpers = [fn for fn in helper_funcs if f"{fn}(" in src_seg]
-                if called_helpers:
-                    json_helper_funcs.add(node.name)
-                    if all(fn in helper_missing_timeout for fn in called_helpers):
-                        helper_missing_timeout[node.name] = node.lineno
+    for node in func_defs:
+        if node.name in helper_funcs:
+            continue
+        param_names = {
+            a.arg
+            for a in (
+                list(node.args.posonlyargs)
+                + list(node.args.args)
+                + list(node.args.kwonlyargs)
+            )
+        }
+        if not param_names:
+            continue
+        has_json_loads = False
+        called_helpers: List[str] = []
+        for inner in ast.walk(node):
+            if not isinstance(inner, ast.Call):
+                continue
+            cname = _call_name(inner)
+            if cname == "json.loads":
+                has_json_loads = True
+            if cname in helper_funcs:
+                arg0 = inner.args[0] if inner.args else None
+                if isinstance(arg0, ast.Name) and arg0.id in param_names:
+                    called_helpers.append(cname)
+                else:
+                    for kw in inner.keywords:
+                        if kw.arg == "key" and isinstance(kw.value, ast.Name) and kw.value.id in param_names:
+                            called_helpers.append(cname)
+        if has_json_loads and called_helpers:
+            json_helper_funcs.add(node.name)
+            if all(fn in helper_missing_timeout for fn in called_helpers):
+                helper_missing_timeout[node.name] = node.lineno
 
     # 识别一层环境变量包装函数（如 `def resolve(name, cli_val, env_key, ...): os.getenv(env_key)`）
     # 记录 func_name -> List[(pos_idx, param_name)]，以便在调用点解析实参字面量
@@ -702,6 +809,100 @@ def _scan_python_script(
             )
         )
 
+    def _looks_like_non_secret_descriptor(lit: str) -> bool:
+        """过滤阶段 2.45 字典/关键字参数中的明显非密钥文本（UI 中文文案、环境变量名、字段名/凭据标识）。"""
+        text = lit.strip()
+        if not text:
+            return True
+        # 含中文字符的多为表单/Schema 提示文案（如 "请输入登录密码"）
+        if re.search(r"[\u4e00-\u9fff]", text):
+            return True
+        # 纯全大写下划线标识符多为环境变量名映射（如 {"api_key": "OPENAI_API_KEY"}）
+        if re.match(r"^[A-Z][A-Z0-9_]{2,}$", text):
+            return True
+        # 纯小写下划线/点分字段名或凭据 key（如 "smtp_pass" / "jira.prod.token"）
+        if re.match(r"^[a-z][a-z0-9_]*(?:[._-][a-z0-9_]+)+$", text):
+            return True
+        return False
+
+    def record_hardcoded(
+        var_label: str,
+        line_no: int,
+        lit: str,
+        *,
+        force_high_risk: bool = False,
+        strict_context: bool = False,
+    ) -> None:
+        high_risk_hit = force_high_risk or bool(_HIGH_RISK_LITERAL_RE.search(lit))
+        sensitive_name_hit = (
+            _is_sensitive_var_name(var_label)
+            and not _is_placeholder(lit)
+            and len(lit.strip()) >= 4
+            and (not strict_context or not _looks_like_non_secret_descriptor(lit))
+        )
+        if not (high_risk_hit or sensitive_name_hit):
+            return
+        lit_dedup = (line_no, f"hardcoded_lit:{lit[:64]}")
+        dedup_key = (line_no, f"hardcoded:{var_label}")
+        if lit_dedup in recorded_lines or dedup_key in recorded_lines:
+            return
+        recorded_lines.add(lit_dedup)
+        recorded_lines.add(dedup_key)
+        findings.append(
+            AuditFinding(
+                id=next_id(),
+                severity="critical",
+                rule_code="HARDCODED_TOKEN_PREFIX" if high_risk_hit else "HARDCODED_SECRET",
+                var_name=var_label,
+                file=rel_path,
+                line=line_no,
+                lang="python",
+                source_kind="硬编码高危前缀密钥" if high_risk_hit else "硬编码明文字面量",
+                center_check="未托管在凭据中心",
+                title=f"检测到疑似硬编码明文凭据（{var_label}），存在泄露风险",
+                reason=(
+                    "源码中直接写入了明文密钥/密码字面量。技能一旦分享、导出或发布到"
+                    "公共技能库，明文将直接暴露给所有可见成员与模型上下文。"
+                ),
+                advice="请立即删除源码中的明文值，将其录入「凭据中心」并勾选「脚本可用」，改用 nanzi-credential get 动态获取。",
+                snippet_lines=_build_snippet(
+                    lines, line_no, hit_kind="bad", redact_literals=[lit]
+                ),
+            )
+        )
+
+    def _extract_assign_target_name(tgt: ast.AST) -> Optional[str]:
+        if isinstance(tgt, ast.Name):
+            return tgt.id
+        if isinstance(tgt, ast.Attribute):
+            return tgt.attr
+        if isinstance(tgt, ast.Subscript):
+            return _const_str(tgt.slice)
+        return None
+
+    def _check_env_fallback_hardcoded(expr_node: ast.AST, var_label: str, line_no: int) -> None:
+        """检查 os.getenv('K', 'sk-...') / os.environ.get('K', '...') / (os.getenv('K') or 'sk-...') 的明文兜底。"""
+        if isinstance(expr_node, ast.Call):
+            cname = _call_name(expr_node)
+            if cname in {"os.getenv", "getenv", "os.environ.get", "environ.get", "os.environ.setdefault", "environ.setdefault"}:
+                default_node: Optional[ast.AST] = None
+                if len(expr_node.args) >= 2:
+                    default_node = expr_node.args[1]
+                else:
+                    for kw in expr_node.keywords:
+                        if kw.arg == "default":
+                            default_node = kw.value
+                lit_def = _const_str(default_node)
+                if lit_def:
+                    record_hardcoded(var_label, line_no, lit_def)
+        elif isinstance(expr_node, ast.BoolOp) and isinstance(expr_node.op, ast.Or):
+            for val in expr_node.values:
+                lit_or = _const_str(val)
+                if lit_or:
+                    record_hardcoded(var_label, line_no, lit_or)
+                else:
+                    _check_env_fallback_hardcoded(val, var_label, line_no)
+
     # 阶段 2：按源码行号顺序遍历赋值语句（ast.walk 是广度优先，嵌套块可能导致先读后定义）
     assign_nodes = [
         n for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign))
@@ -713,12 +914,14 @@ def _scan_python_script(
             target_names: List[str] = []
             if isinstance(node, ast.Assign):
                 for tgt in node.targets:
-                    if isinstance(tgt, ast.Name):
-                        target_names.append(tgt.id)
+                    tname = _extract_assign_target_name(tgt)
+                    if tname:
+                        target_names.append(tname)
                 value = node.value
             else:
-                if isinstance(node.target, ast.Name):
-                    target_names.append(node.target.id)
+                tname = _extract_assign_target_name(node.target)
+                if tname:
+                    target_names.append(tname)
                 value = node.value
             if not target_names or value is None:
                 continue
@@ -784,42 +987,78 @@ def _scan_python_script(
                 )
                 continue
 
-            # 2.3 简单赋值读取环境变量：记录直接目标变量名映射，统一在阶段 2.5 做全表达式扫描与聚合
+            # 2.3 简单赋值读取环境变量：同时检测 os.getenv(..., "sk-...") 里的明文默认值
             env_key_direct = _extract_env_var_from_expr(value)
             if env_key_direct:
                 env_assign_targets.setdefault(env_key_direct, var_name)
+                _check_env_fallback_hardcoded(value, var_name, line_no)
                 continue
 
-            # 2.4 检查硬编码明文密钥/密码
+            # 2.4 检查硬编码明文密钥/密码（支持 Name / self.attr / dict['key'] 及 BoolOp or 兜底）
             lit = _const_str(value)
             if lit is not None:
-                high_risk_hit = bool(_HIGH_RISK_LITERAL_RE.search(lit))
-                sensitive_name_hit = _is_sensitive_var_name(var_name) and not _is_placeholder(lit) and len(lit.strip()) >= 4
-                if high_risk_hit or sensitive_name_hit:
-                    if (line_no, var_name) not in recorded_lines:
-                        recorded_lines.add((line_no, var_name))
-                        findings.append(
-                            AuditFinding(
-                                id=next_id(),
-                                severity="critical",
-                                rule_code="HARDCODED_TOKEN_PREFIX" if high_risk_hit else "HARDCODED_SECRET",
-                                var_name=var_name,
-                                file=rel_path,
-                                line=line_no,
-                                lang="python",
-                                source_kind="硬编码高危前缀密钥" if high_risk_hit else "硬编码明文字面量",
-                                center_check="未托管在凭据中心",
-                                title=f"检测到疑似硬编码明文凭据（{var_name}），存在泄露风险",
-                                reason=(
-                                    "源码中直接写入了明文密钥/密码字面量。技能一旦分享、导出或发布到"
-                                    "公共技能库，明文将直接暴露给所有可见成员与模型上下文。"
-                                ),
-                                advice="请立即删除源码中的明文值，将其录入「凭据中心」并勾选「脚本可用」，改用 nanzi-credential get 动态获取。",
-                                snippet_lines=_build_snippet(
-                                    lines, line_no, hit_kind="bad", redact_literals=[lit]
-                                ),
+                record_hardcoded(var_name, line_no, lit)
+            else:
+                _check_env_fallback_hardcoded(value, var_name, line_no)
+
+    # 阶段 2.45：全表达式硬编码明文补扫（覆盖字典字面量、函数关键字参数、非赋值语句中的 os.getenv 默认值、以及全局高危前缀串）
+    _IGNORED_KWARG_CALLS = {
+        "os.getenv",
+        "getenv",
+        "os.environ.get",
+        "environ.get",
+        "os.environ.setdefault",
+        "environ.setdefault",
+        "Field",
+        "Query",
+        "Header",
+        "Body",
+        "Column",
+        "add_argument",
+    } | helper_funcs | json_helper_funcs
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Dict):
+            for k_node, v_node in zip(n.keys, n.values):
+                k_str = _const_str(k_node)
+                v_str = _const_str(v_node)
+                if k_str and v_str:
+                    record_hardcoded(
+                        k_str,
+                        int(getattr(v_node, "lineno", getattr(n, "lineno", 1))),
+                        v_str,
+                        strict_context=True,
+                    )
+        elif isinstance(n, ast.Call):
+            line_call = int(getattr(n, "lineno", 1))
+            cname_call = _call_name(n)
+            env_key_arg = _const_str(n.args[0]) if n.args else None
+            if not env_key_arg:
+                for kw in n.keywords:
+                    if kw.arg == "key":
+                        env_key_arg = _const_str(kw.value)
+                        break
+            _check_env_fallback_hardcoded(n, env_key_arg or "ENV_DEFAULT", line_call)
+            if cname_call not in _IGNORED_KWARG_CALLS and not cname_call.endswith(".add_argument"):
+                for kw in n.keywords:
+                    if kw.arg:
+                        v_str = _const_str(kw.value)
+                        if v_str:
+                            record_hardcoded(
+                                kw.arg,
+                                int(getattr(kw.value, "lineno", line_call)),
+                                v_str,
+                                strict_context=True,
                             )
-                        )
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str):
+            lit_any = n.value
+            if _HIGH_RISK_LITERAL_RE.search(lit_any):
+                line_any = int(getattr(n, "lineno", 1))
+                # 若同行尚未报过硬编码明文，兜底按高危前缀报出（脱敏）
+                if not any(
+                    f.line == line_any and f.rule_code in {"HARDCODED_TOKEN_PREFIX", "HARDCODED_SECRET"}
+                    for f in findings
+                ):
+                    record_hardcoded("LITERAL_SECRET", line_any, lit_any, force_high_risk=True)
 
     # 阶段 2.5：全表达式扫描环境变量访问（覆盖字典下标赋值、函数参数、setdefault、in os.environ 及一层包装函数）
     # 按 env_key 聚合，避免同一变量在同文件多次出现时刷屏
@@ -1042,6 +1281,45 @@ def _strip_sh_quotes(raw: str) -> str:
     return text
 
 
+def _strip_sh_single_quoted(code_line: str) -> str:
+    """将 Shell 代码行中单引号包裹的字面量替换为空白（保留引号外及双引号内可展开的 $VAR）。"""
+    out: List[str] = []
+    in_single = False
+    in_double = False
+    escaped = False
+    for ch in code_line:
+        if escaped:
+            if not in_single:
+                out.append(ch)
+            escaped = False
+            continue
+        if ch == "\\" and not in_single:
+            escaped = True
+            out.append(ch)
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            out.append("'")
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            out.append(ch)
+            continue
+        if not in_single:
+            out.append(ch)
+    return "".join(out)
+
+
+def _extract_sh_referenced_vars(expandable_line: str) -> List[str]:
+    """从已剥离行尾注释与单引号的 Shell 行中提取精确的变量引用名列表。"""
+    result: List[str] = []
+    for m_ref in _SH_VAR_REF_RE.finditer(expandable_line):
+        ref_var = m_ref.group(1) or m_ref.group(2) or ""
+        if ref_var:
+            result.append(ref_var)
+    return result
+
+
 def _scan_bash_script(
     rel_path: str,
     content: str,
@@ -1060,22 +1338,179 @@ def _scan_bash_script(
     secret_vars: Dict[str, str] = {}
     recorded_lines: Set[Tuple[int, str]] = set()
     uses_jq_with_secret = False
+    heredoc_end_tag: Optional[str] = None
 
     for idx, raw_line in enumerate(lines, start=1):
+        # 跳过 heredoc 内容块，避免把内嵌文本/Python 代码误当 Bash 行扫描
+        if heredoc_end_tag is not None:
+            # 但 heredoc 里写进磁盘的明文密钥不能一起忽略：例如
+            # `cat > .env <<'EOF'\nAPI_TOKEN=sk-...\nEOF` 是真泄露。
+            m_hr_heredoc = _HIGH_RISK_LITERAL_RE.search(raw_line)
+            if m_hr_heredoc:
+                hd_key = (idx, f"heredoc_hardcoded:{m_hr_heredoc.group(0)[:64]}")
+                if hd_key not in recorded_lines:
+                    recorded_lines.add(hd_key)
+                    findings.append(
+                        AuditFinding(
+                            id=next_id(),
+                            severity="critical",
+                            rule_code="HARDCODED_TOKEN_PREFIX",
+                            var_name="HEREDOC_LITERAL",
+                            file=rel_path,
+                            line=idx,
+                            lang="bash",
+                            source_kind="硬编码高危前缀密钥（heredoc）",
+                            center_check="未托管在凭据中心",
+                            title="检测到 heredoc 中写入疑似明文凭据，存在泄露风险",
+                            reason=(
+                                "heredoc 会把源码中的明文密钥写入文件或配置；技能分享、"
+                                "导出或发布后将直接暴露给所有可见成员。"
+                            ),
+                            advice="请删除 heredoc 中的明文值，将其存入凭据中心并改用 nanzi-credential get 动态获取。",
+                            snippet_lines=_build_snippet(
+                                lines,
+                                idx,
+                                hit_kind="bad",
+                                redact_literals=[m_hr_heredoc.group(0)],
+                            ),
+                        )
+                    )
+            if raw_line.strip() == heredoc_end_tag:
+                heredoc_end_tag = None
+            continue
+
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
 
-        # 1. 赋值语句检测
-        m_assign = _SH_ASSIGN_RE.match(raw_line)
+        code_line = _strip_sh_inline_comment(raw_line)
+        if not code_line:
+            continue
+
+        # 引号/算术感知地检测 heredoc：定位引号外、非 `<<<`、非 `$((...))` 内的 `<<`，
+        # 再直接对原始 `code_line[pos:]` 匹配（保留 `<<'EOF'` / `<<"EOF"` / `<<\EOF` 分隔符）
+        # 且确认后续行确实存在对应闭合标记，防止 `1 << SHIFT` 或引号内 `<<EOF` 误触发吞掉剩余脚本。
+        if "<<" in code_line:
+            _in_s = False
+            _in_d = False
+            _esc = False
+            _arith_depth = 0
+            _pos = 0
+            _clen = len(code_line)
+            while _pos < _clen:
+                _ch = code_line[_pos]
+                if _esc:
+                    _esc = False
+                    _pos += 1
+                    continue
+                if _ch == "\\" and not _in_s:
+                    _esc = True
+                    _pos += 1
+                    continue
+                if _ch == "'" and not _in_d:
+                    _in_s = not _in_s
+                    _pos += 1
+                    continue
+                if _ch == '"' and not _in_s:
+                    _in_d = not _in_d
+                    _pos += 1
+                    continue
+                if not _in_s and not _in_d:
+                    if code_line[_pos : _pos + 3] == "$((":
+                        _arith_depth += 1
+                        _pos += 3
+                        continue
+                    if _arith_depth > 0 and code_line[_pos : _pos + 2] == "))":
+                        _arith_depth -= 1
+                        _pos += 2
+                        continue
+                    if _arith_depth == 0 and code_line[_pos : _pos + 2] == "<<":
+                        # 跳过 here-string `<<<`
+                        if _pos + 2 < _clen and code_line[_pos + 2] == "<":
+                            _pos += 3
+                            continue
+                        m_hd = _SH_HEREDOC_RE.match(code_line[_pos:])
+                        if m_hd:
+                            candidate_tag = m_hd.group(1) or m_hd.group(2) or m_hd.group(3)
+                            if candidate_tag and any(
+                                future_line.strip() == candidate_tag for future_line in lines[idx:]
+                            ):
+                                heredoc_end_tag = candidate_tag
+                                break
+                        _pos += 2
+                        continue
+                _pos += 1
+
+        expandable_line = _strip_sh_single_quoted(code_line)
+
+        def _record_external_env_refs(scan_text: str) -> None:
+            for ref_var in _extract_sh_referenced_vars(scan_text):
+                if not ref_var or ref_var in defined_vars or ref_var in secret_vars:
+                    continue
+                if _is_system_env_var(ref_var):
+                    continue
+                if _is_sensitive_var_name(ref_var):
+                    if (0, f"sh_env:{ref_var}") not in recorded_lines:
+                        recorded_lines.add((0, f"sh_env:{ref_var}"))
+                        findings.append(
+                            AuditFinding(
+                                id=next_id(),
+                                severity="critical",
+                                rule_code="ENV_VAR_UNAVAILABLE_IN_SKILL",
+                                var_name=ref_var,
+                                file=rel_path,
+                                line=idx,
+                                lang="bash",
+                                source_kind=f"${ref_var} 外部环境变量",
+                                env_var=ref_var,
+                                center_check="Skill 通道无环境变量自动注入",
+                                title=f"Skill 脚本引用了未定义的敏感环境变量 ${ref_var}",
+                                reason=(
+                                    "Skill 里的 Shell 脚本经 Bash 执行，平台不会自动把凭据注入到环境变量中，"
+                                    f"未先通过 nanzi-credential 赋值时 ${ref_var} 运行期为空。"
+                                ),
+                                advice=f"请在脚本开头通过 `{ref_var}=$(nanzi-credential get '<标识>')` 动态获取。",
+                                snippet_lines=_build_snippet(lines, idx, hit_kind="bad"),
+                            )
+                        )
+                elif len(ref_var) >= 3 and ref_var.isupper() and (0, f"sh_env:{ref_var}") not in recorded_lines:
+                    recorded_lines.add((0, f"sh_env:{ref_var}"))
+                    findings.append(
+                        AuditFinding(
+                            id=next_id(),
+                            severity="warn",
+                            rule_code="CUSTOM_ENV_VAR_IN_SKILL",
+                            var_name=ref_var,
+                            file=rel_path,
+                            line=idx,
+                            lang="bash",
+                            source_kind=f"${ref_var} 自定义环境变量",
+                            env_var=ref_var,
+                            center_check="非敏感自定义环境变量（Skill 默认不注入）",
+                            title=f"检测到未定义的自定义环境变量 ${ref_var}（Skill 运行时默认为空）",
+                            reason=(
+                                f"Shell 脚本引用了未在脚本内赋值的环境变量 ${ref_var}，"
+                                "Skill 通道默认不会自动注入自定义环境变量。"
+                            ),
+                            advice=(
+                                f"若 {ref_var} 是需托管的业务参数，建议存入凭据中心并改用 "
+                                f"`{ref_var}=$(nanzi-credential get '<标识>')`；若仅作可选开关可配合 `${{{ref_var}:-default}}` 兜底。"
+                            ),
+                            snippet_lines=_build_snippet(lines, idx, hit_kind="warn"),
+                        )
+                    )
+
+        # 1. 赋值语句检测（支持 export / local / readonly / declare / typeset）
+        m_assign = _SH_ASSIGN_RE.match(code_line)
         if m_assign:
             var_name = m_assign.group(1)
             rhs = m_assign.group(2).strip()
-            defined_vars.add(var_name)
+            rhs_expandable = _strip_sh_single_quoted(rhs)
 
             # 1a. 规范调用：VAR=$(nanzi-credential get 'key')
             m_cmd = _NANZI_CMD_SH_RE.search(rhs)
             if m_cmd:
+                defined_vars.add(var_name)
                 secret_key = (m_cmd.group(1) or m_cmd.group(2) or m_cmd.group(3) or "").strip()
                 secret_vars[var_name] = secret_key
                 entry = catalog.get(secret_key.lower())
@@ -1177,8 +1612,10 @@ def _scan_bash_script(
                 recorded_lines.add((idx, var_name))
                 continue
 
-            # 1b. 检测是否用 jq 解析 JSON 凭据（沙箱精简镜像可能未装 jq）
-            if _SH_JQ_RE.search(rhs) and any(sv in rhs for sv in secret_vars):
+            # 1b. 检测是否用 jq 解析 JSON 凭据（按精确变量引用匹配，防 $TOKEN 误匹配 $TOKEN_LEN）
+            rhs_ref_set = set(_extract_sh_referenced_vars(rhs_expandable))
+            if _SH_JQ_RE.search(rhs_expandable) and (rhs_ref_set & set(secret_vars.keys())):
+                defined_vars.add(var_name)
                 uses_jq_with_secret = True
                 findings.append(
                     AuditFinding(
@@ -1199,8 +1636,9 @@ def _scan_bash_script(
                 )
                 continue
 
-            # 1c. 硬编码明文赋值（不含 $ 命令替换/变量引用）
-            if "$" not in rhs and "`" not in rhs:
+            # 1c. 硬编码明文赋值（含纯字面量以及自赋值 `${VAR:-sk-...}` 中的高危 fallback 明文）
+            if "$" not in rhs_expandable and "`" not in rhs_expandable:
+                defined_vars.add(var_name)
                 unquoted = _strip_sh_quotes(rhs)
                 high_risk_hit = bool(_HIGH_RISK_LITERAL_RE.search(unquoted))
                 sensitive_name_hit = (
@@ -1231,71 +1669,42 @@ def _scan_bash_script(
                     )
                 continue
 
-        # 2. 检测未定义直接引用外部环境变量（Skill 无 env 自动注入）
-        # 敏感命名报 critical，非系统内置的全大写自定义变量（长度 >= 3）报 warn，按变量名去重聚合
-        for m_ref in _SH_VAR_REF_RE.finditer(raw_line):
-            ref_var = m_ref.group(1) or m_ref.group(2) or ""
-            if not ref_var or ref_var in defined_vars or ref_var in secret_vars:
-                continue
-            if _is_system_env_var(ref_var):
-                continue
-            if _is_sensitive_var_name(ref_var):
-                if (0, f"sh_env:{ref_var}") not in recorded_lines:
-                    recorded_lines.add((0, f"sh_env:{ref_var}"))
-                    findings.append(
-                        AuditFinding(
-                            id=next_id(),
-                            severity="critical",
-                            rule_code="ENV_VAR_UNAVAILABLE_IN_SKILL",
-                            var_name=ref_var,
-                            file=rel_path,
-                            line=idx,
-                            lang="bash",
-                            source_kind=f"${ref_var} 外部环境变量",
-                            env_var=ref_var,
-                            center_check="Skill 通道无环境变量自动注入",
-                            title=f"Skill 脚本引用了未定义的敏感环境变量 ${ref_var}",
-                            reason=(
-                                "Skill 里的 Shell 脚本经 Bash 执行，平台不会自动把凭据注入到环境变量中，"
-                                f"未先通过 nanzi-credential 赋值时 ${ref_var} 运行期为空。"
-                            ),
-                            advice=f"请在脚本开头通过 `{ref_var}=$(nanzi-credential get '<标识>')` 动态获取。",
-                            snippet_lines=_build_snippet(lines, idx, hit_kind="bad"),
-                        )
-                    )
-            elif len(ref_var) >= 3 and ref_var.isupper() and (0, f"sh_env:{ref_var}") not in recorded_lines:
-                recorded_lines.add((0, f"sh_env:{ref_var}"))
+            # RHS 包含变量展开时：先扫描 RHS 外部变量引用与高危明文 fallback，再把 LHS 加入 defined_vars，
+            # 防止 `API_KEY="${API_KEY:-sk-...}"` 因提前写入 defined_vars 而双漏报。
+            m_hr_rhs = _HIGH_RISK_LITERAL_RE.search(rhs)
+            if m_hr_rhs:
+                recorded_lines.add((idx, var_name))
                 findings.append(
                     AuditFinding(
                         id=next_id(),
-                        severity="warn",
-                        rule_code="CUSTOM_ENV_VAR_IN_SKILL",
-                        var_name=ref_var,
+                        severity="critical",
+                        rule_code="HARDCODED_TOKEN_PREFIX",
+                        var_name=var_name,
                         file=rel_path,
                         line=idx,
                         lang="bash",
-                        source_kind=f"${ref_var} 自定义环境变量",
-                        env_var=ref_var,
-                        center_check="非敏感自定义环境变量（Skill 默认不注入）",
-                        title=f"检测到未定义的自定义环境变量 ${ref_var}（Skill 运行时默认为空）",
-                        reason=(
-                            f"Shell 脚本引用了未在脚本内赋值的环境变量 ${ref_var}，"
-                            "Skill 通道默认不会自动注入自定义环境变量。"
+                        source_kind="硬编码高危前缀密钥（含默认兜底值）",
+                        center_check="未托管在凭据中心",
+                        title=f"检测到疑似硬编码明文凭据（{var_name}），存在泄露风险",
+                        reason="Shell 赋值表达式或默认兜底值中直接包含高危密钥前缀明文，分享或发布后将直接暴露。",
+                        advice="请删除默认值中的明文密钥，将其存入凭据中心并改用凭据绑定或 nanzi-credential get。",
+                        snippet_lines=_build_snippet(
+                            lines, idx, hit_kind="bad", redact_literals=[m_hr_rhs.group(0)]
                         ),
-                        advice=(
-                            f"若 {ref_var} 是需托管的业务参数，建议存入凭据中心并改用 "
-                            f"`{ref_var}=$(nanzi-credential get '<标识>')`；若仅作可选开关可配合 `${{{ref_var}:-default}}` 兜底。"
-                        ),
-                        snippet_lines=_build_snippet(lines, idx, hit_kind="warn"),
                     )
                 )
+            _record_external_env_refs(rhs_expandable)
+            defined_vars.add(var_name)
+            continue
 
-        # 3. 检测 echo / printf 直接打印已获取的凭据变量到终端输出
-        # 排除把变量经 `VAR=$(printf '%s' "$SECRET_JSON" | python3/jq ...)` 管道喂给解析器的安全赋值写法
-        is_pipe_assign = bool(m_assign) and "$(" in raw_line and "|" in raw_line
-        if secret_vars and not is_pipe_assign and _SH_PRINT_RE.search(raw_line):
+        # 2. 非赋值行：检测未定义直接引用外部环境变量（已剥离行尾注释与单引号字面量）
+        _record_external_env_refs(expandable_line)
+
+        # 3. 检测 echo / printf 直接打印已获取的凭据变量到终端输出（按精确变量引用匹配）
+        if secret_vars and _SH_PRINT_RE.search(expandable_line):
+            line_refs = set(_extract_sh_referenced_vars(expandable_line))
             for sv, skey in secret_vars.items():
-                if f"${sv}" in raw_line or f"${{{sv}" in raw_line:
+                if sv in line_refs:
                     if (idx, f"echo:{sv}") not in recorded_lines:
                         recorded_lines.add((idx, f"echo:{sv}"))
                         findings.append(
@@ -1365,7 +1774,11 @@ async def _load_catalog(
         fields: Optional[List[str]] = None
         if fmt == "json":
             try:
-                if include_all_system and getattr(row, "owner_scope", None) == SCOPE_SYSTEM:
+                encrypted = getattr(row, "value_encrypted", None)
+                if encrypted:
+                    plain = secret_center.get_api_key_manager().decrypt_api_key(encrypted)
+                    fields = secret_center.extract_json_field_paths(plain)
+                elif include_all_system and getattr(row, "owner_scope", None) == SCOPE_SYSTEM:
                     struct = await secret_center.describe_value_structure(
                         db, secret_id=str(row.id)
                     )
@@ -1378,14 +1791,15 @@ async def _load_catalog(
                         dept_code=dept_code,
                     )
                     raw_fields = desc.get("fields") or []
-                    leaves = [
+                    # 字段都能取（对象/数组节点也是合法的整段值），不要只留叶子
+                    fields = [
                         str(item.get("name") or "")
                         for item in raw_fields
                         if isinstance(item, dict)
-                        and item.get("kind") not in {"object", "array"}
                         and item.get("name")
                     ]
-                    fields = leaves or _extract_skeleton_paths(desc.get("skeleton"))
+                    if not fields:
+                        fields = _extract_skeleton_paths(desc.get("skeleton"))
             except Exception:  # noqa: BLE001 - 单条结构解析失败不影响整份体检
                 fields = None
 
@@ -1401,15 +1815,24 @@ async def _load_catalog(
             value_template=getattr(row, "value_template", None),
             fields=fields,
         )
-        # 运行时 nanzi-credential get 优先命中个人凭据（owner_scope == "user"），其次系统级凭据；
-        # 同作用域内生效凭据优先于停用/过期凭据，避免系统同名凭据反覆盖个人凭据导致误报。
+        # 与运行时 SecretResolver.resolve_by_key 同口径：
+        # 优先选择「生效且允许脚本使用」的记录，其次「生效」，再次才是个人凭据优先于系统凭据，
+        # 避免停用的同名个人凭据遮蔽生效的系统凭据导致误报。
         k_lower = key.lower()
         existing = catalog.get(k_lower)
         if existing is None:
             catalog[k_lower] = entry
         else:
-            new_rank = (entry.owner_scope == "user", not entry.is_inactive)
-            old_rank = (existing.owner_scope == "user", not existing.is_inactive)
+            new_rank = (
+                not entry.is_inactive and entry.script_allowed,
+                not entry.is_inactive,
+                entry.owner_scope == "user",
+            )
+            old_rank = (
+                not existing.is_inactive and existing.script_allowed,
+                not existing.is_inactive,
+                existing.owner_scope == "user",
+            )
             if new_rank > old_rank:
                 catalog[k_lower] = entry
 
@@ -1582,6 +2005,10 @@ async def audit_skill_directory(
                 not_ready_reason = f"绑定的凭据 {sec_key} 尚未勾选「脚本可用」场景"
             elif sec.get("value_format") == "json" and not vpath:
                 not_ready_reason = f"绑定的结构化凭据 {sec_key} 未指定要提取的 JSON 字段"
+            elif binding.get("field_missing"):
+                not_ready_reason = f"绑定的结构化凭据 {sec_key} 中已不存在字段 .{vpath}，请重新选择"
+            elif sec.get("value_format") != "json" and vpath:
+                not_ready_reason = f"绑定的单值凭据 {sec_key} 不支持填写字段路径 .{vpath}"
             else:
                 not_ready_reason = "绑定的凭据当前不可用"
             item.center_check = f"绑定未就绪：{not_ready_reason}"

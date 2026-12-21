@@ -243,12 +243,15 @@ def test_dialog_restores_focus_with_trigger_fallback(dialog: str) -> None:
 
 
 def test_dialog_blocks_in_page_anchor_navigation(dialog: str) -> None:
-    """正文里的同页锚点（#xxx）没有目标标题 id，点击不该改 hash / 多出历史记录。"""
+    """正文里的同页锚点（#xxx）与站内相对路径链接，点击不该改 hash 或离开当前页。"""
 
     assert "const onBodyClick = (event: MouseEvent) => {" in dialog
     assert '@click="onBodyClick"' in dialog
-    assert "a[href^=\"#\"]" in dialog
+    assert 'node.closest("a[href]")' in dialog
+    assert 'href.startsWith("#")' in dialog
     assert "event.preventDefault()" in dialog
+    assert "z-index: 220;" in dialog
+    assert "event.isComposing" in dialog
 
 
 def test_dialog_offers_both_repo_links(dialog: str) -> None:

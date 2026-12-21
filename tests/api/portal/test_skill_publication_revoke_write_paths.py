@@ -14,6 +14,7 @@
 """
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -51,3 +52,42 @@ def test_deleting_account_marks_revoke_as_system_action():
     source = _source(MANAGEMENT)
     assert "version.reviewed_by = None" in source
     assert "作者账号已删除" in source
+
+
+@pytest.mark.asyncio
+async def test_revoke_endpoint_commits_main_state_before_cleanup():
+    """下架的 flush 必须在引用清理之前提交。
+
+    ``remove_skill_references`` 的异常分支会 ``session.rollback()``。若主状态还只在
+    同一个未提交事务里，一次子步骤失败就会把 REVOKED/下架原因一起回滚；而目录已经
+    删了。因此端点必须先落库主操作，再开始尽力而为的引用清理。
+    """
+    from app.api.portal.endpoints import skills as skills_endpoints
+
+    events: list[str] = []
+
+    async def _revoke(session, **kwargs):
+        events.append("revoke")
+        return {"platform_skill_id": "public-demo", "publication_status": "REVOKED"}
+
+    async def _cleanup(session, **kwargs):
+        events.append("cleanup")
+        return {"synced": {}, "warnings": []}
+
+    class _Session:
+        async def commit(self):
+            events.append("commit")
+
+    with (
+        patch.object(skills_endpoints, "revoke_published_version", new=_revoke),
+        patch.object(skills_endpoints, "remove_skill_references", new=_cleanup),
+    ):
+        await skills_endpoints.revoke_skill_publication(
+            "version-1",
+            skills_endpoints.RevokePublicationRequest(comment="内容不合规"),
+            {"user_id": 1, "user_name": "admin", "role": "admin"},
+            _Session(),
+        )
+
+    assert events[:2] == ["revoke", "commit"]
+    assert "cleanup" in events

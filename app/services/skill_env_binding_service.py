@@ -30,7 +30,7 @@ from app.services.secrets.policy import (
     SCOPE_SYSTEM,
     SCRIPT_SCENES,
 )
-from app.services.skill_credential_audit import _extract_skeleton_paths, _load_catalog
+from app.services.skill_credential_audit import _extract_skeleton_paths
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +143,18 @@ async def _load_script_policy_flags(
     return platform_allow, user_allow
 
 
+def _extract_json_fields_in_memory(secret_row: UserSecret) -> List[str]:
+    """内存解密后提取 JSON 可绑定字段路径（含对象/数组节点），避免循环查库（消除 N+1）。"""
+    encrypted = getattr(secret_row, "value_encrypted", None)
+    if not encrypted:
+        return []
+    try:
+        plain = secret_center.get_api_key_manager().decrypt_api_key(encrypted)
+    except Exception:  # noqa: BLE001
+        return []
+    return secret_center.extract_json_field_paths(plain)
+
+
 async def _describe_binding_secret(
     db: AsyncSession,
     *,
@@ -175,30 +187,33 @@ async def _describe_binding_secret(
     fmt = str(getattr(secret_row, "value_format", None) or "text")
     fields: List[str] = []
     if fmt == "json":
-        try:
-            if include_all_system and getattr(secret_row, "owner_scope", None) == SCOPE_SYSTEM:
-                struct = await secret_center.describe_value_structure(
-                    db, secret_id=str(secret_row.id)
-                )
-                fields = _extract_skeleton_paths(struct.get("skeleton"))
-            else:
-                desc = await secret_center.describe_value_fields(
-                    db,
-                    secret_id=str(secret_row.id),
-                    user_id=user_id,
-                    dept_code=dept_code,
-                )
-                raw_fields = desc.get("fields") or []
-                leaves = [
-                    str(item.get("name") or "")
-                    for item in raw_fields
-                    if isinstance(item, dict)
-                    and item.get("kind") not in {"object", "array"}
-                    and item.get("name")
-                ]
-                fields = leaves or _extract_skeleton_paths(desc.get("skeleton"))
-        except Exception:  # noqa: BLE001
-            fields = []
+        fields = _extract_json_fields_in_memory(secret_row)
+        # 兼容离线单测或仅 mock 了 describe_value_fields / describe_value_structure 的场景
+        if not fields and not getattr(secret_row, "value_encrypted", None):
+            try:
+                if include_all_system and getattr(secret_row, "owner_scope", None) == SCOPE_SYSTEM:
+                    struct = await secret_center.describe_value_structure(
+                        db, secret_id=str(secret_row.id)
+                    )
+                    fields = _extract_skeleton_paths(struct.get("skeleton"))
+                else:
+                    desc = await secret_center.describe_value_fields(
+                        db,
+                        secret_id=str(secret_row.id),
+                        user_id=user_id,
+                        dept_code=dept_code,
+                    )
+                    raw_fields = desc.get("fields") or []
+                    leaves = [
+                        str(item.get("name") or "")
+                        for item in raw_fields
+                        if isinstance(item, dict)
+                        and item.get("kind") not in {"object", "array"}
+                        and item.get("name")
+                    ]
+                    fields = leaves or _extract_skeleton_paths(desc.get("skeleton"))
+            except Exception:  # noqa: BLE001
+                fields = []
 
     return {
         "exists": True,
@@ -223,6 +238,7 @@ async def get_skill_env_bindings(
     dept_code: Optional[str] = None,
     can_edit_global: bool = False,
     include_all_system: bool = False,
+    include_available_secrets: bool = True,
 ) -> Dict[str, Any]:
     """查询 Skill 的环境变量绑定视图（按变量名合并个人覆盖与全局默认）。"""
     cid = skill_consumer_id(scope, skill_id)
@@ -365,13 +381,40 @@ async def get_skill_env_bindings(
                 meta["name"] = "（系统默认凭据，当前账号未获授权）"
                 meta["owner_scope"] = str(sec_obj.owner_scope or SCOPE_SYSTEM)
 
+            vpath_str = str(b.value_path or "").strip()
+            field_missing = False
+            if (
+                accessible
+                and sec_obj is not None
+                and meta["exists"]
+                and meta["value_format"] == "json"
+                and vpath_str
+            ):
+                # 复用保存侧单一真源 _ensure_value_path_exists 校验路径真实存在，
+                # 兼容合法中间对象/数组节点与深度 >= 3 的嵌套字段，不误杀。
+                if getattr(sec_obj, "value_encrypted", None):
+                    try:
+                        secret_center._ensure_value_path_exists(sec_obj, vpath_str)  # noqa: SLF001
+                    except secret_center.SecretValidationError:
+                        field_missing = True
+                else:
+                    meta_fields = meta.get("fields") or []
+                    if meta_fields and vpath_str not in meta_fields:
+                        field_missing = True
+            single_unexpected_path = bool(
+                accessible
+                and meta["exists"]
+                and meta["value_format"] != "json"
+                and vpath_str
+            )
             item = {
                 "id": str(b.id),
                 "var_name": var_name,
                 "slot": slot,
                 "strategy": "fixed",
                 "secret_id": sec_id if accessible else "",
-                "value_path": str(b.value_path or ""),
+                "value_path": vpath_str,
+                "field_missing": field_missing,
                 "rule": None,
                 "rule_summary": "",
                 "is_global": is_global_row,
@@ -381,7 +424,8 @@ async def get_skill_env_bindings(
                     and meta["exists"]
                     and not meta["is_inactive"]
                     and meta["script_allowed"]
-                    and (meta["value_format"] != "json" or bool(b.value_path))
+                    and (meta["value_format"] != "json" or (bool(vpath_str) and not field_missing))
+                    and not single_unexpected_path
                 ),
             }
         target_map = global_by_var if is_global_row else personal_by_var
@@ -407,29 +451,56 @@ async def get_skill_env_bindings(
             "overrides_global": p["var_name"] in {g["var_name"] for g in global_items},
         }
 
-    catalog = await _load_catalog(
-        db,
-        user_id=user_id,
-        dept_code=dept_code,
-        include_all_system=include_all_system,
-    )
-    available_secrets = [
-        {
-            "id": entry.id,
-            "secret_key": entry.secret_key,
-            "name": entry.name,
-            "owner_scope": entry.owner_scope,
-            "value_format": entry.value_format,
-            "value_template": entry.value_template,
-            "fields": entry.fields or [],
-            "script_allowed": entry.script_allowed,
-            "status": entry.status,
+    # 注意：available_secrets 必须按 secret.id 完整保留个人与系统级凭据，
+    # 严禁复用按 secret_key.lower() 去重的 _load_catalog，否则用户/管理员创建与系统凭据
+    # 同名的个人凭据时，系统凭据会被覆盖丢弃，导致平台全局默认层看不到/误报停用该凭据。
+    available_secrets: List[Dict[str, Any]] = []
+    if include_available_secrets:
+        avail_by_id: Dict[str, UserSecret] = {
+            str(r.id): r for r in visible_rows
         }
-        for entry in sorted(
-            catalog.values(), key=lambda e: (e.owner_scope != "user", e.secret_key)
-        )
-        if not entry.is_inactive
-    ]
+        if include_all_system:
+            all_sys_rows = (
+                await db.execute(
+                    select(UserSecret).where(UserSecret.owner_scope == SCOPE_SYSTEM)
+                )
+            ).scalars().all()
+            for r in all_sys_rows:
+                avail_by_id.setdefault(str(r.id), r)
+
+        now_utc = datetime.utcnow()
+        for sec_row in sorted(
+            avail_by_id.values(),
+            key=lambda r: (
+                str(getattr(r, "owner_scope", None) or "user") != "user",
+                str(getattr(r, "secret_key", "") or ""),
+                str(getattr(r, "id", "") or ""),
+            ),
+        ):
+            sec_status = str(getattr(sec_row, "status", None) or "active")
+            sec_exp = getattr(sec_row, "expires_at", None)
+            if sec_status != "active" or (isinstance(sec_exp, datetime) and sec_exp < now_utc):
+                continue
+            sec_meta = await _describe_binding_secret(
+                db,
+                secret_row=sec_row,
+                user_id=user_id,
+                dept_code=dept_code,
+                include_all_system=include_all_system,
+            )
+            available_secrets.append(
+                {
+                    "id": str(sec_row.id),
+                    "secret_key": sec_meta["secret_key"],
+                    "name": sec_meta["name"],
+                    "owner_scope": sec_meta["owner_scope"],
+                    "value_format": sec_meta["value_format"],
+                    "value_template": sec_meta["value_template"],
+                    "fields": sec_meta["fields"] or [],
+                    "script_allowed": sec_meta["script_allowed"],
+                    "status": sec_meta["status"],
+                }
+            )
 
     platform_allow_script, user_allow_script = await _load_script_policy_flags(
         db, user_id=user_id
@@ -471,6 +542,7 @@ async def get_bound_env_var_status_map(
         dept_code=dept_code,
         can_edit_global=False,
         include_all_system=include_all_system,
+        include_available_secrets=False,
     )
     return {item["var_name"]: item for item in data.get("effective_bindings", [])}
 
@@ -540,15 +612,14 @@ async def save_skill_env_bindings(
             )
             continue
 
-        # fixed / rule 的 value_path 均为 JSON 字段路径（可为空表示整段）
+        # fixed / rule 的 value_path 均为 JSON 字段路径（统一复用 secret_center.normalize_value_path 口径）
         if value_path:
-            if len(value_path) > 255 or value_path.startswith(".") or value_path.endswith(".") or ".." in value_path:
-                raise SkillEnvBindingError(f"环境变量「{var_name}」的 JSON 字段路径「{value_path}」格式不合法")
-            for seg in value_path.split("."):
-                if not re.match(r"^(?:[A-Za-z0-9_-]+|\d+)$", seg):
-                    raise SkillEnvBindingError(
-                        f"环境变量「{var_name}」的 JSON 字段路径含非法字符：{seg}"
-                    )
+            try:
+                value_path = secret_center.normalize_value_path(value_path)
+            except secret_center.SecretValidationError as exc:
+                raise SkillEnvBindingError(
+                    f"环境变量「{var_name}」的 JSON 字段路径不合法：{exc}"
+                ) from exc
 
         if strategy == "rule":
             raw_rule = raw.get("rule")
@@ -631,6 +702,7 @@ async def save_skill_env_bindings(
             for row in sys_rows:
                 visible_by_id.setdefault(str(row.id), row)
 
+        now_utc = datetime.utcnow()
         for entry in normalized_items:
             if entry["strategy"] != "fixed":
                 continue
@@ -639,13 +711,30 @@ async def save_skill_env_bindings(
                 raise SkillEnvPermissionError(
                     f"环境变量「{entry['var_name']}」指向的凭据不存在或无权使用"
                 )
+            sec_status = str(getattr(sec, "status", None) or "active")
+            sec_exp = getattr(sec, "expires_at", None)
+            if sec_status != "active" or (isinstance(sec_exp, datetime) and sec_exp < now_utc):
+                raise SkillEnvBindingError(
+                    f"环境变量「{entry['var_name']}」指向的凭据「{sec.name}」已停用或已过期，请更换有效凭据"
+                )
             if is_global and sec.owner_scope != SCOPE_SYSTEM:
                 raise SkillEnvBindingError(
                     f"平台全局默认绑定只允许选择系统级凭据，「{sec.name}」为个人凭据"
                 )
-            if (sec.value_format or "text") == "json" and not entry["value_path"]:
+            if (sec.value_format or "text") == "json":
+                if not entry["value_path"]:
+                    raise SkillEnvBindingError(
+                        f"「{entry['var_name']}」绑定了结构化 JSON 凭据「{sec.name}」，必须指定要提取的字段路径"
+                    )
+                try:
+                    secret_center._ensure_value_path_exists(sec, entry["value_path"])  # noqa: SLF001
+                except secret_center.SecretValidationError as exc:
+                    raise SkillEnvBindingError(
+                        f"环境变量「{entry['var_name']}」的字段路径无效：{exc}"
+                    ) from exc
+            elif entry["value_path"]:
                 raise SkillEnvBindingError(
-                    f"「{entry['var_name']}」绑定了结构化 JSON 凭据「{sec.name}」，必须指定要提取的字段路径"
+                    f"「{entry['var_name']}」绑定了单值凭据「{sec.name}」，不能填写 JSON 字段路径"
                 )
             secrets_map[str(sec.id)] = sec
 
@@ -855,13 +944,26 @@ async def rename_skill_secret_bindings(
         SecretBinding.consumer_type == CONSUMER_SKILL,
         SecretBinding.consumer_id == old_cid,
     ]
+    new_conds = [
+        SecretBinding.consumer_type == CONSUMER_SKILL,
+        SecretBinding.consumer_id == new_cid,
+    ]
     if scope == "personal":
         if owner_id is None or str(owner_id).strip() == "":
             return 0
-        conds.append(SecretBinding.bound_by_user_id == str(owner_id))
+        owner_str = str(owner_id).strip()
+        conds.append(SecretBinding.bound_by_user_id == owner_str)
+        new_conds.append(SecretBinding.bound_by_user_id == owner_str)
 
+    # 先清理目标 consumer_id 上同归属的残留冲突行，避免 UPDATE 撞唯一索引 uk_binding_slot_strategy
+    old_rows = (
+        await db.execute(select(SecretBinding).where(and_(*conds)))
+    ).scalars().all()
+    if not old_rows:
+        return 0
+    await db.execute(delete(SecretBinding).where(and_(*new_conds)))
     result = await db.execute(
         update(SecretBinding).where(and_(*conds)).values(consumer_id=new_cid)
     )
     await db.commit()
-    return int(result.rowcount or 0)
+    return int(result.rowcount or len(old_rows))

@@ -287,11 +287,15 @@ function switchMode(next: LocatorMode) {
   preview.value = null
 }
 
+let previewSeq = 0
+
 // 每次打开都按传入值重置：上一个槽位的规则不能漏到下一个槽位；
 // 同时在捕获阶段监听 Escape，仅关闭当前规则弹窗，防止事件穿透关闭底层抽屉或父弹窗。
 watch(
   () => props.open,
   (open, _prev, onCleanup) => {
+    previewSeq += 1
+    busy.value = false
     if (!open) return
     errorText.value = ''
     preview.value = null
@@ -447,6 +451,7 @@ async function runPreview() {
     errorText.value = bad
     return
   }
+  const mySeq = ++previewSeq
   errorText.value = ''
   busy.value = true
   preview.value = null
@@ -464,6 +469,7 @@ async function runPreview() {
       rule: ruleBody,
       sample_args: sampleArgs,
     })
+    if (mySeq !== previewSeq || !props.open) return
     const data = res.data?.data
     preview.value = data
       ? {
@@ -477,9 +483,12 @@ async function runPreview() {
         }
       : null
   } catch (e: any) {
+    if (mySeq !== previewSeq || !props.open) return
     errorText.value = e?.response?.data?.detail || '试算失败'
   } finally {
-    busy.value = false
+    if (mySeq === previewSeq) {
+      busy.value = false
+    }
   }
 }
 

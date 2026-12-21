@@ -221,12 +221,24 @@ const isSelected = (kind: OutlineSelectionKind, key?: string | number, field?: s
   return true
 }
 
+const isMetricSelected = (metric: Metric) => {
+  if (props.selection.kind !== 'metric') return false
+  if (props.selection.metricId != null && metric.id != null) {
+    return props.selection.metricId === metric.id
+  }
+  return Boolean(props.selection.metricName) && props.selection.metricName === metric.name
+}
+
+const clearTreeQuery = () => {
+  if (treeQuery.value.trim()) {
+    treeQuery.value = ''
+    searchExpandedOverrides.value = {}
+  }
+}
+
 const syncExpandedForTable = (tableName?: string, fieldName?: string) => {
   if (tableName) {
-    if (treeQuery.value.trim()) {
-      treeQuery.value = ''
-      searchExpandedOverrides.value = {}
-    }
+    clearTreeQuery()
     openSections.value.tables = true
     userToggledTable.value = true
     expandedTable.value = tableName
@@ -265,11 +277,7 @@ watch(
     } else if (kind === 'metrics' || kind === 'metric') {
       openSections.value.metrics = true
       if (kind === 'metric') {
-        const selectedIndex = props.metrics.findIndex(
-          (m) =>
-            (props.selection.metricId != null && m.id === props.selection.metricId) ||
-            (Boolean(props.selection.metricName) && m.name === props.selection.metricName),
-        )
+        const selectedIndex = props.metrics.findIndex((m) => isMetricSelected(m))
         if (selectedIndex >= LIST_TRUNCATE_LIMIT) showAllMetrics.value = true
       }
     } else if (kind === 'relationships' || kind === 'relationship') {
@@ -286,7 +294,7 @@ watch(
   { immediate: true },
 )
 
-defineExpose({ syncExpandedForTable, scrollSelectedIntoView })
+defineExpose({ syncExpandedForTable, clearTreeQuery, scrollSelectedIntoView })
 </script>
 
 <template>
@@ -542,9 +550,9 @@ defineExpose({ syncExpandedForTable, scrollSelectedIntoView })
             :key="m.id ?? m.name"
             type="button"
             class="w-full flex items-center gap-1.5 px-2 py-1 rounded-md text-left transition-colors"
-            :class="isSelected('metric', m.name) ? 'bg-primary/10 text-primary font-semibold' : 'text-gray-600 hover:bg-gray-50'"
-            :data-outline-selected="isSelected('metric', m.name) ? 'true' : undefined"
-            :aria-current="isSelected('metric', m.name) ? 'true' : undefined"
+            :class="isMetricSelected(m) ? 'bg-primary/10 text-primary font-semibold' : 'text-gray-600 hover:bg-gray-50'"
+            :data-outline-selected="isMetricSelected(m) ? 'true' : undefined"
+            :aria-current="isMetricSelected(m) ? 'true' : undefined"
             @click="emit('select', { kind: 'metric', metricId: m.id, metricName: m.name })"
           >
             <span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />

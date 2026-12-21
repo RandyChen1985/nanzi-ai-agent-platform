@@ -452,3 +452,104 @@ def test_bash_custom_uppercase_env_var_warn_and_builtin_ignored():
     assert findings[0].rule_code == "CUSTOM_ENV_VAR_IN_SKILL"
 
 
+def test_oversize_file_does_not_abort_subdirectory_scan(tmp_path: Path):
+    """根目录含 >512KB 脚本时仅跳过该文件并标记 truncated，绝不中断后续子目录扫描。"""
+    from app.services.skill_credential_audit import MAX_FILE_BYTES, collect_skill_script_files
+
+    (tmp_path / "big.py").write_text("#" * (MAX_FILE_BYTES + 1024), encoding="utf-8")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "leak.py").write_text(
+        'API_KEY = "sk-proj-1234567890abcdef1234567890"\n', encoding="utf-8"
+    )
+    files, truncated = collect_skill_script_files(str(tmp_path))
+    assert truncated is True
+    assert [rel for rel, _ in files] == ["scripts/leak.py"]
+
+
+def test_python_hardcoded_extended_patterns_and_ast_helper_detection():
+    """检出 os.getenv 默认值、字典、关键字参数、self.attr 硬编码，且不把普通业务函数误判为 get_secret helper。"""
+    code = '''
+import os, subprocess
+
+def run_job(job_name: str):
+    tok = subprocess.check_output(["nanzi-credential", "get", "real.token"], text=True, timeout=30)
+    return job_name, tok
+
+res = run_job("daily_report")
+KEY1 = os.getenv("OPENAI_API_KEY", "sk-proj-1234567890abcdef1234567890")
+HEADERS = {"Authorization": "Bearer sk-proj-abcdef1234567890abcdef123456"}
+
+class Client:
+    def __init__(self):
+        self.api_key = "sk-proj-9999999999abcdef1234567890"
+        self.call(api_key="sk-proj-8888888888abcdef1234567890")
+'''
+    findings = _scan_python_script("scripts/mixed.py", code, _make_catalog(), [0])
+    # 普通业务函数 run_job("daily_report") 不得被误判为 SECRET_NOT_FOUND
+    assert not any(f.rule_code == "SECRET_NOT_FOUND" and f.secret_key == "daily_report" for f in findings)
+    hardcoded_lines = {
+        f.line for f in findings if f.rule_code in {"HARDCODED_TOKEN_PREFIX", "HARDCODED_SECRET"}
+    }
+    assert len(hardcoded_lines) >= 4
+    # os.getenv("OPENAI_API_KEY", "sk-...") 需同时检出硬编码与未托管环境变量（不互遮蔽，且不双报硬编码）
+    assert sum(1 for f in findings if f.rule_code == "HARDCODED_TOKEN_PREFIX" and f.var_name == "KEY1") == 1
+    assert any(f.rule_code == "ENV_VAR_UNAVAILABLE_IN_SKILL" and f.env_var == "OPENAI_API_KEY" for f in findings)
+
+
+def test_bash_self_assign_local_comments_single_quotes_and_exact_var_match():
+    """Bash 扫描正确处理自赋值硬编码兜底、local 赋值、行尾注释/单引号/heredoc 及精确变量名匹配。"""
+    code = (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'API_KEY="${API_KEY:-sk-proj-1234567890abcdef1234567890}"\n'
+        "run_fn() {\n"
+        '  local TOKEN=$(nanzi-credential get "jira.prod.token")\n'
+        '  local TOKEN_LEN=${#TOKEN}\n'
+        '  local MASK=$((1 << 4))\n'
+        '  echo "len=$TOKEN_LEN $MASK" # ignored $OLD_API_KEY\n'
+        "  echo 'literal $SINGLE_QUOTED_SECRET'\n"
+        "  cat <<'EOF'\n"
+        "inside heredoc $HEREDOC_IGNORED_SECRET\n"
+        "EOF\n"
+        "}\n"
+    )
+    findings = _scan_bash_script("scripts/fn.sh", code, _make_catalog(), [0])
+    rules_by_var = {(f.rule_code, f.var_name) for f in findings}
+    assert ("HARDCODED_TOKEN_PREFIX", "API_KEY") in rules_by_var
+    assert ("ENV_VAR_UNAVAILABLE_IN_SKILL", "API_KEY") in rules_by_var
+    assert ("COMPLIANT", "TOKEN") in rules_by_var
+    # 行尾注释、单引号字面量、<<'EOF' heredoc 内文本、$TOKEN_LEN 子串均不得误报
+    assert not any(f.var_name == "OLD_API_KEY" for f in findings)
+    assert not any(f.var_name == "SINGLE_QUOTED_SECRET" for f in findings)
+    assert not any(f.var_name == "HEREDOC_IGNORED_SECRET" for f in findings)
+    assert not any(f.rule_code == "SECRET_LOG_EXPOSURE" for f in findings)
+
+
+def test_bash_heredoc_still_flags_high_risk_hardcoded_literal():
+    """跳过 heredoc 的 $VAR 误报，不等于连明文密钥也不扫。"""
+    code = (
+        "#!/usr/bin/env bash\n"
+        "cat > config.env <<'EOF'\n"
+        "API_TOKEN=sk-proj-1234567890abcdef1234567890\n"
+        "EOF\n"
+    )
+    findings = _scan_bash_script("scripts/x.sh", code, _make_catalog(), [0])
+    assert any(f.rule_code == "HARDCODED_TOKEN_PREFIX" for f in findings)
+
+
+def test_python_helper_detects_argv_variable_form():
+    """helper 里把 argv 放变量再传给 subprocess 是常见规范写法，不能被漏掉。"""
+    code = (
+        "import subprocess\n"
+        "def get_secret(key):\n"
+        '    cmd = ["nanzi-credential", "get", key]\n'
+        "    return subprocess.check_output(cmd, text=True, timeout=30).strip()\n"
+        'TOKEN = get_secret("unknown.service.key")\n'
+    )
+    findings = _scan_python_script("scripts/x.py", code, _make_catalog(), [0])
+    assert any(
+        f.rule_code == "SECRET_NOT_FOUND"
+        and f.secret_key == "unknown.service.key"
+        for f in findings
+    )
+

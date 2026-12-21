@@ -306,6 +306,49 @@ def build_value_skeleton(value: str) -> Any | None:
     return _skeleton_of(data)
 
 
+def extract_json_field_paths(value: str) -> list[str]:
+    """列出可绑定的 JSON 字段路径（对象/数组节点及其子项都包含）。
+
+    与 ``describe_value_fields`` 支持的范围一致，但不返回预览等值信息；用于
+    Skill 环境变量绑定面板与凭据体检，保证前端可选项、保存校验、体检判定统一。
+    """
+    try:
+        data = parse_structured_value(value)
+    except SecretValidationError:
+        return []
+
+    paths: list[str] = []
+    seen: set[str] = set()
+
+    def add(path: str) -> None:
+        if path and path not in seen and len(paths) < _MAX_FIELD_ITEMS:
+            seen.add(path)
+            paths.append(path)
+
+    def walk(node: Any, prefix: str) -> None:
+        if len(paths) >= _MAX_FIELD_ITEMS:
+            return
+        if isinstance(node, dict):
+            for key, child in node.items():
+                if len(paths) >= _MAX_FIELD_ITEMS:
+                    return
+                path = f"{prefix}.{key}" if prefix else str(key)
+                add(path)
+                if isinstance(child, (dict, list)) and child:
+                    walk(child, path)
+        elif isinstance(node, list):
+            for index, child in enumerate(node):
+                if len(paths) >= _MAX_FIELD_ITEMS:
+                    return
+                path = f"{prefix}.{index}" if prefix else str(index)
+                add(path)
+                if isinstance(child, (dict, list)) and child:
+                    walk(child, path)
+
+    walk(data, "")
+    return paths
+
+
 def _sensitive_paths(node: Any, prefix: str = "") -> list[str]:
     """把骨架里「按名字就该当敏感」的路径列出来。
 
@@ -982,6 +1025,22 @@ async def bind_secret(
             f"{consumer_type} 不支持 {prefix}: 槽位，可用的前缀："
             + " / ".join(sorted(allowed))
         )
+    if consumer_type == "skill":
+        from app.services.skill_env_binding_service import (
+            SkillEnvBindingError,
+            normalize_env_var_name,
+        )
+
+        if not (consumer_id.startswith("global:") or consumer_id.startswith("personal:")):
+            raise SecretValidationError("Skill consumer_id 必须以 global: 或 personal: 开头")
+        if consumer_id.startswith("personal:") and not (
+            bound_by_user_id and str(bound_by_user_id).strip()
+        ):
+            raise SecretValidationError("个人技能不支持设置全局绑定")
+        try:
+            normalize_env_var_name(slot_name)
+        except SkillEnvBindingError as exc:
+            raise SecretValidationError(str(exc)) from exc
 
     secret = await session.get(UserSecret, secret_id)
     if secret is None:
@@ -1230,6 +1289,22 @@ async def bind_rule(
             f"{consumer_type} 不支持 {prefix}: 槽位，可用的前缀："
             + " / ".join(sorted(allowed))
         )
+    if consumer_type == "skill":
+        from app.services.skill_env_binding_service import (
+            SkillEnvBindingError,
+            normalize_env_var_name,
+        )
+
+        if not (consumer_id.startswith("global:") or consumer_id.startswith("personal:")):
+            raise SecretValidationError("Skill consumer_id 必须以 global: 或 personal: 开头")
+        if consumer_id.startswith("personal:") and not (
+            bound_by_user_id and str(bound_by_user_id).strip()
+        ):
+            raise SecretValidationError("个人技能不支持设置全局绑定")
+        try:
+            normalize_env_var_name(slot_name)
+        except SkillEnvBindingError as exc:
+            raise SecretValidationError(str(exc)) from exc
 
     if bound_by_user_id is None and not allow_global:
         raise SecretPermissionError("只有管理员可以设置全局绑定")
@@ -1249,10 +1324,22 @@ async def bind_rule(
     # 「这次调用的入参」可以拿来比）；两个 Header 级函数不传 preferred_secret_id
     # （模型回填的编号字段是工具参数，请求头里没有地方放它）。
     if slot.startswith("env:"):
-        raise SecretValidationError(
-            "脚本环境变量不支持按规则匹配：环境变量没有「这次调用的入参」可以拿来比，"
-            "规则永远算不出候选。请改用固定凭据"
-        )
+        if consumer_type == "skill":
+            from app.services.secrets.locator import USER_KEY_SOURCES
+
+            if spec.key_source not in USER_KEY_SOURCES:
+                raise SecretValidationError(
+                    "Skill 环境变量规则绑定仅支持按用户身份属性匹配"
+                )
+            if spec.on_miss != "fail":
+                raise SecretValidationError(
+                    "Skill 环境变量规则绑定仅支持挑不到时「直接报错（on_miss=fail）」"
+                )
+        else:
+            raise SecretValidationError(
+                "脚本环境变量不支持按规则匹配：环境变量没有「这次调用的入参」可以拿来比，"
+                "规则永远算不出候选。请改用固定凭据"
+            )
     if slot.startswith("header:") and spec.on_miss == "model":
         raise SecretValidationError(
             "Header 级不支持「挑不到时让模型挑」：模型回填的编号字段是工具参数，"

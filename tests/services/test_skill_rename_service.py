@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+import app.models.user  # noqa: F401 - 独立离线跑时补齐 Role->User ORM mapper 注册
 from app.services import skill_rename_service as svc
 from app.services.conversation_resource_service import ConversationResourceService
 
@@ -322,6 +323,10 @@ async def test_rename_skill_syncs_personal_publications(skill_tree, monkeypatch)
     mounts = AsyncMock(return_value=5)
     monkeypatch.setattr(svc, "sync_publication_lineage", lineage)
     monkeypatch.setattr(svc, "sync_conversation_mounts", mounts)
+    monkeypatch.setattr(
+        "app.services.skill_env_binding_service.rename_skill_secret_bindings",
+        AsyncMock(return_value=0),
+    )
 
     report = await svc.rename_skill(
         AsyncMock(),
@@ -353,6 +358,10 @@ async def test_rename_skill_syncs_agent_bindings_for_global(skill_tree, monkeypa
     monkeypatch.setattr(svc, "sync_agent_bindings", bindings)
     monkeypatch.setattr(svc, "sync_publication_lineage", lineage)
     monkeypatch.setattr(svc, "sync_conversation_mounts", mounts)
+    monkeypatch.setattr(
+        "app.services.skill_env_binding_service.rename_skill_secret_bindings",
+        AsyncMock(return_value=0),
+    )
 
     report = await svc.rename_skill(
         AsyncMock(),
@@ -376,6 +385,10 @@ async def test_rename_skill_reports_warning_when_sync_fails(skill_tree, monkeypa
         svc, "sync_publication_lineage", AsyncMock(side_effect=RuntimeError("db down"))
     )
     monkeypatch.setattr(svc, "sync_conversation_mounts", AsyncMock(return_value=0))
+    monkeypatch.setattr(
+        "app.services.skill_env_binding_service.rename_skill_secret_bindings",
+        AsyncMock(return_value=0),
+    )
 
     report = await svc.rename_skill(
         AsyncMock(),
@@ -685,6 +698,10 @@ async def test_rename_skill_reports_permission_sync(skill_tree, monkeypatch):
         "app.services.skill_rename_service.ConversationResourceService.rewrite_skill_mounts",
         AsyncMock(return_value=0),
     )
+    monkeypatch.setattr(
+        "app.services.skill_env_binding_service.rename_skill_secret_bindings",
+        AsyncMock(return_value=0),
+    )
 
     report = await svc.rename_skill(
         AsyncMock(),
@@ -712,6 +729,10 @@ async def test_rename_skill_warns_when_permission_sync_fails(skill_tree, monkeyp
         "app.services.skill_rename_service.ConversationResourceService.rewrite_skill_mounts",
         AsyncMock(return_value=0),
     )
+    monkeypatch.setattr(
+        "app.services.skill_env_binding_service.rename_skill_secret_bindings",
+        AsyncMock(return_value=0),
+    )
 
     report = await svc.rename_skill(
         AsyncMock(),
@@ -737,6 +758,10 @@ async def test_personal_rename_does_not_touch_global_forbidden_rows(skill_tree, 
     )
     monkeypatch.setattr(
         "app.services.skill_rename_service.ConversationResourceService.rewrite_skill_mounts",
+        AsyncMock(return_value=0),
+    )
+    monkeypatch.setattr(
+        "app.services.skill_env_binding_service.rename_skill_secret_bindings",
         AsyncMock(return_value=0),
     )
 

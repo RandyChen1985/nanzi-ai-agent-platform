@@ -70,6 +70,7 @@ const showYamlModal = ref(false)
 const showEditModal = ref(false)
 const showCreateTableModal = ref(false)
 const yamlContent = ref('')
+let yamlRequestSeq = 0
 
 // AI 字段语义推荐
 const showColumnAiModal = ref(false)
@@ -332,6 +333,14 @@ const removeCreateColumn = (index: number) => {
   createFilterPinned.value = shiftPinnedIndexesAfterRemove(createFilterPinned.value, index)
 }
 
+const editPartitionDraft = ref('')
+const editIndexDraft = ref('')
+const createPartitionDraft = ref('')
+const createIndexDraft = ref('')
+
+const parseOptimizationDraft = (raw: string): string[] =>
+  raw.split(',').map((item) => item.trim()).filter(Boolean)
+
 const openCreateTableModal = () => {
   newTable.value = {
     physical_name: '',
@@ -343,13 +352,19 @@ const openCreateTableModal = () => {
   }
   createColumnFilter.value = ''
   createFilterPinned.value = new Set()
+  createPartitionDraft.value = ''
+  createIndexDraft.value = ''
   showCreateOptimization.value = false
   showCreateTableModal.value = true
 }
 
-const setOptimizationFields = (table: Table, key: 'partition_fields' | 'index_fields', event: Event) => {
-  const value = (event.target as HTMLInputElement).value
-  table[key] = value.split(',').map(item => item.trim()).filter(Boolean)
+const syncOptimizationDraft = (
+  table: Table | null,
+  key: 'partition_fields' | 'index_fields',
+  draft: string,
+) => {
+  if (!table) return
+  table[key] = parseOptimizationDraft(draft)
 }
 
 const optimizationFieldsText = (fields?: string[]) => (fields || []).join(', ')
@@ -367,10 +382,17 @@ const normalizeHierarchyOrder = (table: Table | null) => {
 }
 
 const handleCreateTable = async () => {
-  if (!newTable.value.physical_name || !newTable.value.term) {
+  if (tableSaving.value) return
+  const physicalName = String(newTable.value.physical_name || '').trim()
+  const term = String(newTable.value.term || '').trim()
+  if (!physicalName || !term) {
     showToast('请填写表物理名和业务名', 'warning')
     return
   }
+  newTable.value.physical_name = physicalName
+  newTable.value.term = term
+  newTable.value.partition_fields = parseOptimizationDraft(createPartitionDraft.value)
+  newTable.value.index_fields = parseOptimizationDraft(createIndexDraft.value)
   tableSaving.value = true
   try {
     normalizeHierarchyOrder(newTable.value)
@@ -405,7 +427,7 @@ const filteredTables = computed(() => {
 
 // Tabs / 左树深链兼容
 // 支持从外部带 ?tab= 直接落到某个模块（数据集卡片的「权限管理」等靠它直达）
-const VALID_TABS = ['tables', 'metrics', 'relationships', 'visualization', 'changelog', 'permissions']
+const VALID_TABS = ['dataset', 'tables', 'metrics', 'relationships', 'quality', 'visualization', 'changelog', 'permissions']
 
 // 左树选中态：URL 明确带了 ?tab= 时落到对应模块，否则默认展示数据集概览
 const resolveInitialOutline = (): OutlineSelection => {
@@ -447,6 +469,8 @@ const handleOutlineSelect = (sel: OutlineSelection) => {
   outlineSelection.value = sel
   if ((sel.kind === 'table' || sel.kind === 'field') && sel.table) {
     outlineTreeRef.value?.syncExpandedForTable(sel.table, sel.kind === 'field' ? sel.field : undefined)
+  } else {
+    outlineTreeRef.value?.clearTreeQuery?.()
   }
   collapseTreeOnMobile()
 }
@@ -472,13 +496,14 @@ const selectedFieldObj = computed(() => {
 
 const selectedMetricObj = computed<Metric | null>(() => {
   if (outlineSelection.value.kind !== 'metric') return null
-  return (
-    datasetMetrics.value.find(
-      (m) =>
-        (outlineSelection.value.metricId != null && m.id === outlineSelection.value.metricId) ||
-        (outlineSelection.value.metricName && m.name === outlineSelection.value.metricName),
-    ) || null
-  )
+  if (outlineSelection.value.metricId != null) {
+    const byId = datasetMetrics.value.find((m) => m.id === outlineSelection.value.metricId)
+    if (byId) return byId
+  }
+  if (outlineSelection.value.metricName) {
+    return datasetMetrics.value.find((m) => m.name === outlineSelection.value.metricName) || null
+  }
+  return null
 })
 
 const selectedRelationshipObj = computed<Relationship | null>(() => {
@@ -568,8 +593,8 @@ const startTreeResize = (event: MouseEvent) => {
   document.addEventListener('mouseup', onUp)
 }
 
-const hasBlockingOverlay = () =>
-  Boolean(
+const hasBlockingOverlay = () => {
+  if (
     showEditModal.value ||
     showCreateTableModal.value ||
     showImportModal.value ||
@@ -582,8 +607,26 @@ const hasBlockingOverlay = () =>
     showAiConfirmModal.value ||
     showFullDescription.value ||
     showBatchDeleteTableModal.value ||
-    deleteTableId.value,
-  )
+    deleteTableId.value
+  ) {
+    return true
+  }
+  // 感知右侧子组件（指标/关系/权限控制台/变更日志 Diff 等）内部打开的弹窗/抽屉，
+  // 防止按 ⌘K 穿透压在编辑表单上方并跳走销毁未保存内容；
+  // 必须先排除 display:none / visibility:hidden，避免 v-show=false 的 fixed 隐藏弹窗误拦 ⌘K
+  if (typeof document !== 'undefined') {
+    const dialogs = document.querySelectorAll('[aria-modal="true"], [role="dialog"]')
+    for (const el of dialogs) {
+      if (!(el instanceof HTMLElement)) continue
+      const style = getComputedStyle(el)
+      if (style.display === 'none' || style.visibility === 'hidden') continue
+      if (el.getClientRects().length > 0) {
+        return true
+      }
+    }
+  }
+  return false
+}
 
 const openCommandPalette = () => {
   if (hasBlockingOverlay()) return
@@ -594,7 +637,7 @@ const openCommandPalette = () => {
 }
 
 const handleGlobalKeydown = (e: KeyboardEvent) => {
-  if (e.isComposing || e.keyCode === 229 || e.repeat) return
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat) return
   if (e.key === 'Escape') {
     // 命令面板自己处理 Esc 关闭，避免重复消费
     if (showCmdPalette.value) return
@@ -647,11 +690,13 @@ const handleGlobalKeydown = (e: KeyboardEvent) => {
     }
   }
   if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
-    e.preventDefault()
     if (showCmdPalette.value) {
+      e.preventDefault()
       showCmdPalette.value = false
       return
     }
+    if (hasBlockingOverlay()) return
+    e.preventDefault()
     openCommandPalette()
   }
 }
@@ -683,7 +728,7 @@ watch(
     if (VALID_TABS.includes(tab)) {
       outlineSelection.value = { kind: tab as OutlineSelection['kind'] }
     } else if (!tab) {
-      outlineSelection.value = { kind: 'tables' }
+      outlineSelection.value = { kind: 'dataset' }
     }
   },
 )
@@ -801,6 +846,10 @@ const fetchDatasetInfo = async (options: { silent?: boolean } = {}) => {
     if (ragStatusPollDisposed) return
     dataset.value = res.data
     tables.value = res.data.tables || []
+    // 首屏进入或显式刷新时若数据集已处于同步中，自动拉起状态轮询（silent 轮询回调自身会续期，避免双重调度翻倍计数）
+    if (!silent && !syncLogOpen.value && dataset.value?.rag_sync_status === 1 && !ragStatusPollTimer) {
+      scheduleRagStatusRefresh()
+    }
 
     // 同时异步获取数据集授权关系、指标与实体关系（供左树、⌘K 与单表关联展示）
     fetchDatasetPermissions(options)
@@ -833,6 +882,42 @@ const handleSmartMetricsSaved = async () => {
 
 watch(datasetId, (nextId, prevId) => {
   if (!nextId || nextId === prevId) return
+  // 切换数据集时彻底清空旧数据集作用域状态、关闭所有业务弹窗/抽屉并中止在途请求与轮询，
+  // 防止跨数据集误保存旧表或日志串台
+  yamlRequestSeq += 1
+  syncStartSeq += 1
+  aiEnhanceSeq += 1
+  closeColumnAiModal()
+  syncingId.value = null
+  syncLogTaskId.value = null
+  enhancingDataset.value = false
+  aiGeneratedDesc.value = ''
+  aiGeneratedTags.value = []
+  if (syncLogOpen.value) {
+    syncLogOpen.value = false
+    syncLogAbortController?.abort()
+    syncLogAbortController = null
+  }
+  stopRagStatusPoll()
+  showEditModal.value = false
+  editingTable.value = null
+  showCreateTableModal.value = false
+  showImportModal.value = false
+  showMetricModal.value = false
+  showYamlModal.value = false
+  showDriftDrawer.value = false
+  showRowPolicyModal.value = false
+  showCmdPalette.value = false
+  showAiEnhanceModal.value = false
+  showAiConfirmModal.value = false
+  showFullDescription.value = false
+  showBatchDeleteTableModal.value = false
+  deleteTableId.value = null
+  dataset.value = null
+  tables.value = []
+  driftCount.value = 0
+  datasetPermissions.value = { users: [], roles: [] }
+  expandedTables.value = {}
   outlineSelection.value = resolveInitialOutline()
   selectedTableNames.value = []
   searchQuery.value = ''
@@ -852,6 +937,8 @@ const openEditModal = (table: Table) => {
   editingTable.value = copy
   editColumnFilter.value = ''
   editFilterPinned.value = new Set()
+  editPartitionDraft.value = optimizationFieldsText(copy.partition_fields)
+  editIndexDraft.value = optimizationFieldsText(copy.index_fields)
   showEditOptimization.value = Boolean(
     (copy.partition_fields && copy.partition_fields.length > 0) ||
     (copy.index_fields && copy.index_fields.length > 0),
@@ -860,7 +947,9 @@ const openEditModal = (table: Table) => {
 }
 
 const handleUpdateTable = async () => {
-  if (!editingTable.value) return
+  if (!editingTable.value || tableSaving.value) return
+  editingTable.value.partition_fields = parseOptimizationDraft(editPartitionDraft.value)
+  editingTable.value.index_fields = parseOptimizationDraft(editIndexDraft.value)
   tableSaving.value = true
   try {
     normalizeHierarchyOrder(editingTable.value)
@@ -979,8 +1068,11 @@ const removeColumn = (index: number) => {
 }
 
 const fetchYaml = async () => {
+  const targetDatasetId = datasetId.value
+  const requestSeq = ++yamlRequestSeq
   try {
-    const res = await metadataApi.getDatasetYaml(datasetId.value)
+    const res = await metadataApi.getDatasetYaml(targetDatasetId)
+    if (requestSeq !== yamlRequestSeq || targetDatasetId !== datasetId.value) return
     yamlContent.value = res.data.data
     showYamlModal.value = true
   } catch (e) {
@@ -1053,6 +1145,7 @@ const syncLogElapsedMs = ref(0)
 const syncLogMessage = ref('正在连接同步日志...')
 const syncLogEntries = ref<Array<{ event: string; stage: string; message: string; progress?: number | null; elapsed_ms?: number; error_detail?: string }>>([])
 let syncLogAbortController: AbortController | null = null
+let syncStartSeq = 0
 const ragflowConfig = ref<RagFlowConfigSummary | null>(null)
 const isLocalMode = computed(() => ragflowConfig.value?.metadata_provider === 'local')
 
@@ -1101,7 +1194,7 @@ const scheduleRagStatusRefresh = () => {
   }, delay)
 }
 
-const readSyncLog = async (taskId: string) => {
+const readSyncLog = async (taskId: string, requestDatasetId = datasetId.value) => {
   syncLogAbortController?.abort()
   const controller = new AbortController()
   syncLogAbortController = controller
@@ -1110,7 +1203,7 @@ const readSyncLog = async (taskId: string) => {
     // 凭据由同源 HttpOnly Cookie 自动携带（fetch 默认 same-origin）
     const headers: Record<string, string> = { Accept: 'text/event-stream' }
 
-    const response = await fetch(`/api/portal/metadata/datasets/${datasetId.value}/rag/sync/${taskId}/events`, {
+    const response = await fetch(`/api/portal/metadata/datasets/${requestDatasetId}/rag/sync/${taskId}/events`, {
       headers,
       credentials: 'include',
       signal: controller.signal,
@@ -1157,8 +1250,13 @@ const readSyncLog = async (taskId: string) => {
     syncLogMessage.value = error.message || '同步日志连接已断开'
   } finally {
     if (syncLogAbortController === controller) syncLogAbortController = null
-    syncingId.value = null
-    if (!terminalReceived && dataset.value?.rag_sync_status === 1) {
+    // 旧数据集被切换掉后，不能清掉新数据集刚开始同步的 syncingId
+    if (requestDatasetId === datasetId.value) syncingId.value = null
+    if (
+      !terminalReceived &&
+      requestDatasetId === datasetId.value &&
+      dataset.value?.rag_sync_status === 1
+    ) {
       scheduleRagStatusRefresh()
     }
   }
@@ -1177,10 +1275,14 @@ const handleSyncNow = async () => {
     return
   }
 
-  syncingId.value = dataset.value.id
+  const targetDatasetId = dataset.value.id
+  const requestSeq = ++syncStartSeq
+  syncingId.value = targetDatasetId
   syncLogTaskId.value = null
   try {
-    const res: any = await metadataApi.syncToRag(dataset.value.id)
+    const res: any = await metadataApi.syncToRag(targetDatasetId)
+    // 请求期间切换了数据集：响应属于旧数据集，不能写回当前页面状态。
+    if (requestSeq !== syncStartSeq || targetDatasetId !== datasetId.value) return
     if (res.data.code === 200) {
       const taskId = res.data.data?.task_id || null
       if (!taskId) {
@@ -1198,15 +1300,16 @@ const handleSyncNow = async () => {
       syncLogMessage.value = '同步任务已开始'
       syncLogEntries.value = []
       syncLogOpen.value = true
-      await readSyncLog(taskId)
+      await readSyncLog(taskId, targetDatasetId)
     } else {
       showToast(res.data.message || '同步请求失败', 'error')
     }
   } catch (e: any) {
+    if (requestSeq !== syncStartSeq || targetDatasetId !== datasetId.value) return
     const errorMsg = e.response?.data?.message || e.message || '启动同步失败'
     showToast(errorMsg, 'error')
   } finally {
-    if (!syncLogTaskId.value) syncingId.value = null
+    if (requestSeq === syncStartSeq && !syncLogTaskId.value) syncingId.value = null
   }
 }
 
@@ -1237,6 +1340,7 @@ const toggleHeaderCollapse = () => {
 
 // AI 补全描述相关状态
 const enhancingDataset = ref(false)
+let aiEnhanceSeq = 0
 const showAiConfirmModal = ref(false)
 const showAiEnhanceModal = ref(false)
 const aiGeneratedDesc = ref('')
@@ -1264,9 +1368,12 @@ const removeAiTag = (index: number) => {
 const handleAiEnhance = async () => {
   showAiConfirmModal.value = false
   if (!dataset.value?.id || enhancingDataset.value) return
+  const targetDatasetId = dataset.value.id
+  const requestSeq = ++aiEnhanceSeq
   enhancingDataset.value = true
   try {
-    const res: any = await metadataApi.enhanceDatasetMetadata(dataset.value.id)
+    const res: any = await metadataApi.enhanceDatasetMetadata(targetDatasetId)
+    if (requestSeq !== aiEnhanceSeq || targetDatasetId !== datasetId.value) return
     if (res.data?.code === 200) {
       const data = res.data.data
       aiGeneratedDesc.value = data.description || ''
@@ -1276,10 +1383,11 @@ const handleAiEnhance = async () => {
       showToast(res.data?.message || 'AI 辅助生成失败', 'error')
     }
   } catch (e: any) {
+    if (requestSeq !== aiEnhanceSeq || targetDatasetId !== datasetId.value) return
     console.error('AI enhance failed', e)
     showToast(e.response?.data?.detail || 'AI 辅助生成失败', 'error')
   } finally {
-    enhancingDataset.value = false
+    if (requestSeq === aiEnhanceSeq) enhancingDataset.value = false
   }
 }
 
@@ -2582,8 +2690,8 @@ defineExpose({ fetchMetrics })
                   <div class="space-y-1">
                     <label class="block text-xs font-medium text-gray-700">分区字段</label>
                     <input
-                      :value="optimizationFieldsText(editingTable.partition_fields)"
-                      @input="setOptimizationFields(editingTable, 'partition_fields', $event)"
+                      v-model="editPartitionDraft"
+                      @blur="syncOptimizationDraft(editingTable, 'partition_fields', editPartitionDraft)"
                       class="w-full h-8 bg-white border border-gray-200 rounded-lg px-2.5 text-xs font-mono text-gray-800 focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
                       placeholder="例如：event_date, tenant_id"
                     >
@@ -2592,8 +2700,8 @@ defineExpose({ fetchMetrics })
                   <div class="space-y-1">
                     <label class="block text-xs font-medium text-gray-700">索引字段</label>
                     <input
-                      :value="optimizationFieldsText(editingTable.index_fields)"
-                      @input="setOptimizationFields(editingTable, 'index_fields', $event)"
+                      v-model="editIndexDraft"
+                      @blur="syncOptimizationDraft(editingTable, 'index_fields', editIndexDraft)"
                       class="w-full h-8 bg-white border border-gray-200 rounded-lg px-2.5 text-xs font-mono text-gray-800 focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
                       placeholder="例如：tenant_id, user_id"
                     >
@@ -2892,8 +3000,8 @@ defineExpose({ fetchMetrics })
                   <div class="space-y-1">
                     <label class="block text-xs font-medium text-gray-700">分区字段</label>
                     <input
-                      :value="optimizationFieldsText(newTable.partition_fields)"
-                      @input="setOptimizationFields(newTable, 'partition_fields', $event)"
+                      v-model="createPartitionDraft"
+                      @blur="syncOptimizationDraft(newTable, 'partition_fields', createPartitionDraft)"
                       class="w-full h-8 bg-white border border-gray-200 rounded-lg px-2.5 text-xs font-mono text-gray-800 focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
                       placeholder="例如：event_date, tenant_id"
                     >
@@ -2902,8 +3010,8 @@ defineExpose({ fetchMetrics })
                   <div class="space-y-1">
                     <label class="block text-xs font-medium text-gray-700">索引字段</label>
                     <input
-                      :value="optimizationFieldsText(newTable.index_fields)"
-                      @input="setOptimizationFields(newTable, 'index_fields', $event)"
+                      v-model="createIndexDraft"
+                      @blur="syncOptimizationDraft(newTable, 'index_fields', createIndexDraft)"
                       class="w-full h-8 bg-white border border-gray-200 rounded-lg px-2.5 text-xs font-mono text-gray-800 focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
                       placeholder="例如：tenant_id, user_id"
                     >

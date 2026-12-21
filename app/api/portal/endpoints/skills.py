@@ -774,6 +774,11 @@ async def revoke_skill_publication(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
+    # 主操作（REVOKED / 下架原因 / current_version=None）要先落库。后面
+    # remove_skill_references 的各个「尽力而为」子步骤在失败时会 rollback 本会话，
+    # 若此时主状态还只在同一个未提交事务里，会被一起回滚而目录已经删除。
+    await session.commit()
+
     platform_skill_id = data.get("platform_skill_id")
     report = await remove_skill_references(
         session, skill_id=platform_skill_id or "", scope="global", actor=user

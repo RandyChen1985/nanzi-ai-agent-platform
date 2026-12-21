@@ -182,6 +182,7 @@ const onTriggerKeydown = (event: KeyboardEvent) => {
 };
 
 const onSearchKeydown = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'ArrowDown') {
     event.preventDefault();
     moveActive(1);

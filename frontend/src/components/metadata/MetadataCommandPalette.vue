@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
+import { useBodyScrollLock } from '@/composables/useBodyScrollLock'
 import type { Table, Metric, Relationship } from '../../api/metadata'
 import type { OutlineSelection } from './MetadataOutlineTree.vue'
 import { MagnifyingGlassIcon } from '@heroicons/vue/24/outline'
@@ -142,34 +143,9 @@ const jumpTo = (sel: OutlineSelection) => {
 }
 
 let paletteTrigger: HTMLElement | null = null
-let lockedBodyOverflow: string | null = null
-let lockedMainOverflow: string | null = null
-let lockedMainEl: HTMLElement | null = null
 
-const lockPageScroll = () => {
-  if (typeof document === 'undefined') return
-  const main = document.querySelector('main') as HTMLElement | null
-  lockedBodyOverflow = document.body.style.overflow
-  document.body.style.overflow = 'hidden'
-  if (main) {
-    lockedMainEl = main
-    lockedMainOverflow = main.style.overflow
-    main.style.overflow = 'hidden'
-  }
-}
-
-const unlockPageScroll = () => {
-  if (typeof document === 'undefined') return
-  if (lockedBodyOverflow !== null) {
-    document.body.style.overflow = lockedBodyOverflow
-    lockedBodyOverflow = null
-  }
-  if (lockedMainEl && lockedMainOverflow !== null) {
-    lockedMainEl.style.overflow = lockedMainOverflow
-  }
-  lockedMainEl = null
-  lockedMainOverflow = null
-}
+// 复用全局引用计数滚动锁，避免与侧栏/Modal 抽屉交错开关时互相覆盖 overflow
+useBodyScrollLock(() => props.show, { lockMain: true })
 
 const restoreTriggerFocus = () => {
   const target = paletteTrigger
@@ -244,7 +220,6 @@ watch(
     if (val) {
       paletteTrigger = (document.activeElement as HTMLElement | null) || null
       activeIndex.value = 0
-      lockPageScroll()
       document.addEventListener('keydown', handleEscKeydown)
       await nextTick()
       inputRef.value?.focus()
@@ -253,7 +228,6 @@ watch(
       document.removeEventListener('keydown', handleEscKeydown)
       query.value = ''
       activeIndex.value = 0
-      unlockPageScroll()
       restoreTriggerFocus()
     }
   },
@@ -262,7 +236,6 @@ watch(
 
 onUnmounted(() => {
   document.removeEventListener('keydown', handleEscKeydown)
-  unlockPageScroll()
   restoreTriggerFocus()
 })
 </script>

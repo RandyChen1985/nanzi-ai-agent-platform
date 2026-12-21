@@ -23,6 +23,7 @@ export interface ScriptSnippetSecret {
   status?: string
   expires_at?: string | null
   allowed_scenarios?: string[]
+  grant_count?: number
 }
 
 export interface SecretSnippetEntryConfig {
@@ -42,7 +43,13 @@ export interface ScriptSnippetPolicyContext {
 }
 
 export interface ScriptSnippetWarning {
-  kind: 'platform_policy_off' | 'user_pref_off' | 'missing_script_scene' | 'inactive'
+  kind:
+    | 'platform_policy_off'
+    | 'user_pref_off'
+    | 'missing_script_scene'
+    | 'inactive'
+    | 'duplicate_secret_key'
+    | 'ungranted_system_secret'
   message: string
   keys?: string[]
 }
@@ -55,6 +62,69 @@ export interface BuildSnippetOptions {
 }
 
 const SCRIPT_SCENES = new Set(['script_env', 'sandbox_script'])
+
+/** Bash 只读变量与关键运行环境变量：禁止在生成的 Bash 代码中直接覆盖赋值。 */
+const BASH_RESERVED_VARS = new Set([
+  'PATH',
+  'HOME',
+  'IFS',
+  'PWD',
+  'OLDPWD',
+  'SHELL',
+  'USER',
+  'LOGNAME',
+  'UID',
+  'EUID',
+  'PPID',
+  'BASHOPTS',
+  'SHELLOPTS',
+  'BASH_VERSION',
+  'BASH_ENV',
+  'ENV',
+  'CDPATH',
+  'GLOBIGNORE',
+  'PROMPT_COMMAND',
+  'BASH_XTRACEFD',
+  'BASH_VERSINFO',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'LD_AUDIT',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'PYTHONPATH',
+  'PYTHONHOME',
+  'PYTHONSTARTUP',
+  'PYTHONUSERBASE',
+  'NODE_OPTIONS',
+  'NODE_PATH',
+  'NODE_EXTRA_CA_CERTS',
+  'PERL5OPT',
+  'PERL5LIB',
+  'RUBYOPT',
+  'RUBYLIB',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'SSL_CERT_FILE',
+  'REQUESTS_CA_BUNDLE',
+  'CURL_CA_BUNDLE',
+  'GCONV_PATH',
+  'HOSTALIASES',
+  'GIT_SSH_COMMAND',
+  'VIRTUAL_ENV',
+  'NANZI_TICKET_FILE',
+  'NANZI_PLATFORM_URL',
+  'NANZI_CREDENTIAL_STATUS',
+])
+
+/** 清洗单行注释文本：去除换行与控制字符，防止凭据名称/标识中的换行逃逸注释引发代码注入。 */
+function safeSingleLineComment(raw: string): string {
+  return String(raw || '')
+    .replace(/[\r\n\u2028\u2029]+/g, ' ')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .trim()
+}
 
 /** 把任意字符串清洗为合法的大写脚本标识符（字母/数字/下划线，不以数字开头）。 */
 export function sanitizeVarIdentifier(raw: string, fallback = 'SECRET'): string {
@@ -234,6 +304,35 @@ export function collectSnippetWarnings(
       message: `以下凭据尚未勾选「脚本可用」场景，运行时会被拒绝：${missingSceneKeys.join('、')}（请先编辑对应凭据勾选）。`,
     })
   }
+  const keyCounts = new Map<string, number>()
+  for (const s of secrets) {
+    const k = String(s.secret_key || '').trim()
+    if (k) keyCounts.set(k, (keyCounts.get(k) || 0) + 1)
+  }
+  const dupKeys = [...keyCounts.entries()].filter(([, cnt]) => cnt > 1).map(([k]) => k)
+  if (dupKeys.length) {
+    warnings.push({
+      kind: 'duplicate_secret_key',
+      keys: dupKeys,
+      message: `已选列表存在同名标识（${dupKeys.join('、')}）：nanzi-credential get 按标识取用且个人凭据优先覆盖同名系统共享凭据，重复标识会取到同一份值。`,
+    })
+  }
+  const ungrantedSysKeys = secrets
+    .filter(
+      (s) =>
+        s.owner_scope === 'system' &&
+        typeof s.grant_count === 'number' &&
+        s.grant_count === 0 &&
+        !isSecretInactive(s, now),
+    )
+    .map((s) => s.secret_key)
+  if (ungrantedSysKeys.length) {
+    warnings.push({
+      kind: 'ungranted_system_secret',
+      keys: ungrantedSysKeys,
+      message: `以下系统凭据尚未授权给任何用户或部门，运行时会被拒绝：${ungrantedSysKeys.join('、')}（请先配置授权范围）。`,
+    })
+  }
   return warnings
 }
 
@@ -267,8 +366,11 @@ function jqPathExpr(path: string): string {
   return parts.map((p) => (ARRAY_INDEX_RE.test(p) ? `.[${p}]` : `.[${JSON.stringify(p)}]`)).join(' | ')
 }
 
-function allocUniqueVar(preferred: string, used: Set<string>): string {
-  const base = sanitizeVarIdentifier(preferred)
+function allocUniqueVar(preferred: string, used: Set<string>, avoidBashReserved = false): string {
+  let base = sanitizeVarIdentifier(preferred)
+  if (avoidBashReserved && BASH_RESERVED_VARS.has(base)) {
+    base = `${base}_VAL`
+  }
   if (!used.has(base)) {
     used.add(base)
     return base
@@ -307,7 +409,7 @@ export function generatePythonSnippet(
     lines.push('    )')
     lines.push('    if res.returncode != 0:')
     lines.push('        raise RuntimeError(res.stderr.strip() or f"取凭据失败：{key}")')
-    lines.push('    return res.stdout.strip()')
+    lines.push('    return res.stdout.rstrip("\\r\\n")')
     if (hasJson) {
       lines.push('')
       lines.push('def get_secret_json(key: str) -> dict:')
@@ -327,13 +429,13 @@ export function generatePythonSnippet(
       pickedFields: [],
     }
     const baseVar = sanitizeVarIdentifier(cfg.varName || suggestVarName(sec))
-    lines.push(`# ${sec.name}（${sec.secret_key}）`)
+    lines.push(`# ${safeSingleLineComment(sec.name)}（${safeSingleLineComment(sec.secret_key)}）`)
 
     if (sec.value_format === 'json') {
       const fetchExpr =
         style === 'helper'
           ? `get_secret_json(${pyStr(sec.secret_key)})`
-          : `json.loads(subprocess.check_output(["nanzi-credential", "get", ${pyStr(sec.secret_key)}], text=True))`
+          : `json.loads(subprocess.check_output(["nanzi-credential", "get", ${pyStr(sec.secret_key)}], text=True, timeout=30))`
 
       if (cfg.unpackMode === 'fields' && cfg.pickedFields.length > 0) {
         const rawBase = `_${baseVar.toLowerCase()}_cfg`
@@ -360,7 +462,7 @@ export function generatePythonSnippet(
       const fetchExpr =
         style === 'helper'
           ? `get_secret(${pyStr(sec.secret_key)})`
-          : `subprocess.check_output(["nanzi-credential", "get", ${pyStr(sec.secret_key)}], text=True).strip()`
+          : `subprocess.check_output(["nanzi-credential", "get", ${pyStr(sec.secret_key)}], text=True, timeout=30).rstrip("\\r\\n")`
       lines.push(`${targetVar} = ${fetchExpr}`)
       loadedVars.push(targetVar)
     }
@@ -400,18 +502,19 @@ export function generateBashSnippet(
       pickedFields: [],
     }
     const baseVar = sanitizeVarIdentifier(cfg.varName || suggestVarName(sec))
-    lines.push(`# ${sec.name}（${sec.secret_key}）`)
+    lines.push(`# ${safeSingleLineComment(sec.name)}（${safeSingleLineComment(sec.secret_key)}）`)
 
     if (sec.value_format === 'json') {
-      const rawVar = allocUniqueVar(`${baseVar}_JSON`, usedVars)
+      const rawVar = allocUniqueVar(`${baseVar}_JSON`, usedVars, true)
       lines.push(`${rawVar}=$(nanzi-credential get ${shQuote(sec.secret_key)})`)
       if (cfg.unpackMode === 'fields' && cfg.pickedFields.length > 0) {
         for (const field of cfg.pickedFields) {
-          const targetVar = allocUniqueVar(`${baseVar}_${field}`, usedVars)
+          const targetVar = allocUniqueVar(`${baseVar}_${field}`, usedVars, true)
           if (parser === 'jq') {
-            lines.push(`${targetVar}=$(jq -r ${shQuote(jqPathExpr(field))} <<< "$${rawVar}")`)
+            const jqFilter = `(${jqPathExpr(field)}) | if . == null then empty else . end`
+            lines.push(`${targetVar}=$(jq -rc ${shQuote(jqFilter)} <<< "$${rawVar}")`)
           } else {
-            const pyBody = `import json,sys; d=json.loads(sys.stdin.read()); v=${pyPathExpr('d', field)}; print("" if v is None else json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v)`
+            const pyBody = `import json,sys; d=json.loads(sys.stdin.read()); v=${pyPathExpr('d', field)}; print("" if v is None else json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list, bool)) else v)`
             lines.push(`${targetVar}=$(python3 -c ${shQuote(pyBody)} <<< "$${rawVar}")`)
           }
           loadedVars.push(targetVar)
@@ -420,7 +523,7 @@ export function generateBashSnippet(
         loadedVars.push(rawVar)
       }
     } else {
-      const targetVar = allocUniqueVar(baseVar, usedVars)
+      const targetVar = allocUniqueVar(baseVar, usedVars, true)
       lines.push(`${targetVar}=$(nanzi-credential get ${shQuote(sec.secret_key)})`)
       loadedVars.push(targetVar)
     }

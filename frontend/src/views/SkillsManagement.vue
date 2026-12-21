@@ -719,6 +719,8 @@ const mobileToolsSheetOpen = ref(false)
 const mobileCreateSheetOpen = ref(false)
 const mobileDrawerTab = ref<'editor' | 'files'>('editor')
 const drawerMainTab = ref<'code' | 'audit' | 'env'>('code')
+const drawerEnvTabMounted = ref(false)
+const skillEnvBindingsPanelRef = ref<InstanceType<typeof SkillEnvBindingsPanel> | null>(null)
 const drawerAuditSummary = ref<AuditSummaryPayload | null>(null)
 const drawerEnvBindingCount = ref<number | null>(null)
 const pendingBindEnvVar = ref('')
@@ -781,6 +783,17 @@ watch(mobileDrawerTab, (tab) => {
 })
 
 watch(drawerMainTab, (tab) => {
+  if (tab === 'env' && showDrawer.value) {
+    if (!drawerEnvTabMounted.value) {
+      drawerEnvTabMounted.value = true
+    } else if (
+      !skillEnvBindingsPanelRef.value?.hasUnsavedChanges?.() &&
+      !skillEnvBindingsPanelRef.value?.isBusy?.()
+    ) {
+      // 切回环境变量 Tab 且无未保存草稿、无在途保存/加载时刷新最新绑定与脚本扫描结果
+      void skillEnvBindingsPanelRef.value?.loadAll?.()
+    }
+  }
   if (tab === 'code' && showDrawer.value) {
     void nextTick(() => {
       if (activeSkill30DayTotal.value > 0 || activeSkillAllTimeTotal.value > 0) {
@@ -1908,6 +1921,7 @@ const openSkillDetail = async (skillId: string) => {
   editorMode.value = 'preview'
   mobileDrawerTab.value = 'editor'
   drawerMainTab.value = 'code'
+  drawerEnvTabMounted.value = false
   drawerAuditSummary.value = null
   drawerEnvBindingCount.value = null
   pendingBindEnvVar.value = ''
@@ -4367,6 +4381,10 @@ onUnmounted(() => {
                   :class="drawerAuditSummary.critical > 0 ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'"
                 >{{ drawerAuditSummary.critical + drawerAuditSummary.error }}</span>
                 <span
+                  v-else-if="drawerAuditSummary && drawerAuditSummary.truncated"
+                  class="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700"
+                >未全量</span>
+                <span
                   v-else-if="drawerAuditSummary && drawerAuditSummary.scanned_files > 0"
                   class="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700"
                 >{{ drawerAuditSummary.score }}分</span>
@@ -4429,13 +4447,15 @@ onUnmounted(() => {
             />
           </div>
 
-          <!-- 环境变量可视化绑定视图 -->
+          <!-- 环境变量可视化绑定视图：首次点开懒挂载，后续用 v-show 保留未保存草稿；无草稿切回自动刷新 -->
           <div
-            v-if="drawerMainTab === 'env'"
+            v-if="drawerEnvTabMounted"
+            v-show="drawerMainTab === 'env'"
             class="flex-1 overflow-y-auto bg-slate-50 p-3.5 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-5"
           >
             <SkillEnvBindingsPanel
               v-if="drawerEnvBindingsEndpoint"
+              ref="skillEnvBindingsPanelRef"
               :bindings-endpoint="drawerEnvBindingsEndpoint"
               :audit-endpoint="drawerCredentialAuditEndpoint"
               :skill-name="activeSkillName"

@@ -61,6 +61,7 @@ def _preview_arg(name: str, raw: Any) -> str:
     return text if len(text) <= 64 else text[:61] + "…"
 from app.services.secrets.policy import (
     CONSUMER_SCRIPT,
+    CONSUMER_SKILL,
     SCENE_SANDBOX_SCRIPT,
     SCRIPT_SCENES,
     DENY_BINDING,
@@ -949,17 +950,28 @@ class SecretResolver:
         user_id: str,
     ) -> list[SecretBinding]:
         """取该槽位的全部候选绑定（本人的 + 全局的），个人优先、规则优先。"""
+        # 个人技能（consumer_type='skill' 且 consumer_id='personal:...'）严格仅取本人绑定，
+        # 绝不读取 bound_by_user_id='' / NULL 的全局行，防止跨用户静默注入。
+        is_personal_skill = (
+            consumer_type == CONSUMER_SKILL
+            and str(consumer_id or "").startswith("personal:")
+        )
+        owner_cond = (
+            SecretBinding.bound_by_user_id == user_id
+            if is_personal_skill
+            else or_(
+                SecretBinding.bound_by_user_id.is_(None),
+                SecretBinding.bound_by_user_id == "",
+                SecretBinding.bound_by_user_id == user_id,
+            )
+        )
         stmt = (
             select(SecretBinding)
             .where(
                 SecretBinding.consumer_type == consumer_type,
                 SecretBinding.consumer_id == consumer_id,
                 SecretBinding.slot == slot,
-                or_(
-                    SecretBinding.bound_by_user_id.is_(None),
-                    SecretBinding.bound_by_user_id == "",
-                    SecretBinding.bound_by_user_id == user_id,
-                ),
+                owner_cond,
             )
             .order_by(
                 and_(

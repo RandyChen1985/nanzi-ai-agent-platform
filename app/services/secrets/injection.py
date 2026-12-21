@@ -685,6 +685,7 @@ def _apply_value_path(
     denials: dict[str, str] | None = None,
     value_format: str = "",
     typed: bool = False,
+    register: bool = True,
 ) -> Any:
     """按绑定声明的字段路径从明文里取出子字段。
 
@@ -716,8 +717,10 @@ def _apply_value_path(
         _record(denials, slot, exc.kind)
         return _MISSING
     as_text = stringify_field_value(picked)
-    # 脱敏池只收字符串：比对时按文本出现，非字符串先序列化
-    register_injected(as_text)
+    # 脱敏池只收字符串：比对时按文本出现，非字符串先序列化；
+    # 对非敏感的 variable 类型或由调用方统一管理脱敏作用域的链路，允许传 register=False。
+    if register:
+        register_injected(as_text)
     return picked if typed else as_text
 
 
@@ -1732,6 +1735,16 @@ async def _list_effective_skill_bindings(
     if time.monotonic() < _bindings_unavailable_until:
         return []
 
+    is_personal_skill = consumer_id.startswith("personal:")
+    owner_cond = (
+        SecretBinding.bound_by_user_id == str(user_id)
+        if is_personal_skill
+        else or_(
+            SecretBinding.bound_by_user_id.is_(None),
+            SecretBinding.bound_by_user_id == "",
+            SecretBinding.bound_by_user_id == str(user_id),
+        )
+    )
     try:
         async with AsyncSessionLocal() as session:
             rows = (
@@ -1744,11 +1757,7 @@ async def _list_effective_skill_bindings(
                     ).where(
                         SecretBinding.consumer_type == CONSUMER_SKILL,
                         SecretBinding.consumer_id == consumer_id,
-                        or_(
-                            SecretBinding.bound_by_user_id.is_(None),
-                            SecretBinding.bound_by_user_id == "",
-                            SecretBinding.bound_by_user_id == str(user_id),
-                        ),
+                        owner_cond,
                     )
                 )
             ).all()
@@ -1878,15 +1887,9 @@ async def resolve_skill_env(
     conv_id = str(conversation_id or "").strip() or _current_conversation_id()
 
     limit = await _max_inject_per_call()
-    if len(secret_slots) > limit:
-        logger.warning(
-            "[SecretInject] 技能 %s 绑了 %s 个凭据环境变量，超过单次注入上限 %s，只注入前 %s 个",
-            cid,
-            len(secret_slots),
-            limit,
-            limit,
-        )
-        secret_slots = secret_slots[:limit]
+    # 限流按「去重后实际取用的不同凭据条数」统计：同一条结构化多值凭据展开出多个环境变量
+    # （例如 SMTP 的 5 个字段）共享 1 条凭据配额，避免默认 limit=3 时截断第 4/5 个字段。
+    distinct_secret_ids: set[str] = set()
 
     for slot, _strat, _vpath in secret_slots:
         name = slot.partition(":")[2]
@@ -1910,16 +1913,35 @@ async def resolve_skill_env(
             logger.warning("[SecretInject] 技能 %s 的 %s 解析失败", cid, slot, exc_info=True)
             continue
         if result.ok and result.value is not None:
+            resolved_secret_id = str(getattr(result, "secret_id", "") or "") or slot
+            if resolved_secret_id not in distinct_secret_ids and len(distinct_secret_ids) >= limit:
+                logger.warning(
+                    "[SecretInject] 技能 %s 注入凭据条数超过单次上限 %s，跳过 %s",
+                    cid,
+                    limit,
+                    slot,
+                )
+                await secret_resolver.mark_usage_failed(
+                    getattr(result, "usage_id", None),
+                    "max_inject_exceeded",
+                )
+                _record(
+                    denials,
+                    slot,
+                    "max_inject_exceeded",
+                    detail=f"单次最多注入 {limit} 条不同凭据",
+                    details=denial_details,
+                )
+                continue
             plain = result.value.reveal()
             should_redact = getattr(result, "secret_type", "credential") != TYPE_VARIABLE
-            if should_redact:
-                register_injected(plain)
             picked = _apply_value_path(
                 plain,
                 getattr(result, "value_path", ""),
                 slot=slot,
                 denials=denials,
                 value_format=getattr(result, "value_format", ""),
+                register=False,
             )
             if picked is _MISSING:
                 await secret_resolver.mark_usage_failed(
@@ -1927,10 +1949,12 @@ async def resolve_skill_env(
                     (denials or {}).get(slot) or "reference_unresolved",
                 )
                 continue
+            distinct_secret_ids.add(resolved_secret_id)
             if should_redact and picked:
-                register_injected(picked)
                 if redact_values_out is not None:
                     redact_values_out.append(picked)
+                else:
+                    register_injected(picked)
             resolved[name] = picked
         else:
             _record(

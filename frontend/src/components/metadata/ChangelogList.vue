@@ -497,7 +497,7 @@ onMounted(() => {
 
     <!-- 变更详情弹窗 -->
     <Teleport to="body">
-      <div v-if="showDiffModal && selectedChange" class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+      <div v-if="showDiffModal && selectedChange" role="dialog" aria-modal="true" class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
         <div class="bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[85vh] overflow-hidden flex flex-col border border-gray-200">
           <!-- 头部 -->
           <div class="px-6 py-4 border-b border-gray-200 flex justify-between items-center bg-gray-50/80">

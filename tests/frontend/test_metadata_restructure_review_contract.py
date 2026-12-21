@@ -284,7 +284,9 @@ def test_tables_sync_disabled_permissions_and_overlay_guards() -> None:
     # 4.2 同步状态恢复与删除/AI 弹窗守卫
     assert "let ragStatusPollTimer: ReturnType<typeof setTimeout> | null = null" in text
     assert "const scheduleRagStatusRefresh = () =>" in text
-    assert "if (!terminalReceived && dataset.value?.rag_sync_status === 1)" in text
+    # 截断/切库后不能清掉新数据集的 syncing 状态，也不能续旧数据集的轮询
+    assert "requestDatasetId === datasetId.value &&" in text
+    assert "if (requestDatasetId === datasetId.value) syncingId.value = null" in text
     assert "if (!taskId) {" in text
     assert "const deletingTable = ref(false)" in text
     assert "const name = deleteTableId.value" in text
@@ -359,11 +361,8 @@ def test_modal_stack_and_drift_drawer_nested_escape_contract() -> None:
     # 批量菜单在 document 消费 Esc 并 preventDefault，Modal 在 window 冒泡阶段跳过已消费事件；关闭抽屉清理子弹窗
     assert "window.addEventListener('keydown', handleEscapeKeydown)" in modal_text
     assert "window.removeEventListener('keydown', handleEscapeKeydown)" in modal_text
-    # Drawer 滚动锁与无障碍语义
-    assert "const acquireDrawerScrollLock = () =>" in modal_text
-    assert "const releaseDrawerScrollLock = () =>" in modal_text
-    assert "if (isDrawer) acquireDrawerScrollLock()" in modal_text
-    assert "if (isDrawer) releaseDrawerScrollLock()" in modal_text
+    # Drawer 滚动锁复用公共引用计数 composable + 无障碍语义
+    assert "useBodyScrollLock(() => Boolean(props.show && props.drawer), { lockMain: true })" in modal_text
     assert 'aria-modal="true"' in modal_text
     assert "document.addEventListener('keydown', handleBatchMenuKeydown)" in drawer_text
     batch_kd = drawer_text[drawer_text.index("const handleBatchMenuKeydown") : drawer_text.index("onMounted(")]
@@ -404,16 +403,17 @@ def test_outline_tree_and_command_palette_interaction_guards() -> None:
     assert "props.canEdit ? props.permissionCount : undefined" in tree_text
     assert ":class=\"(canEditTable || canDeleteTable) ? 'group-hover:hidden group-focus-within:hidden max-lg:hidden' : ''\"" in tree_text
     assert "loading ? '加载中...'" in tree_text
-    sync_fn = tree_text[tree_text.index("const syncExpandedForTable") : tree_text.index("defineExpose")]
-    assert "treeQuery.value = ''" in sync_fn
-    assert "if (colIdx >= FIELD_TRUNCATE_LIMIT)" in sync_fn
-    assert "expandedAllFields.value[tableName] = true" in sync_fn
+    clear_fn = tree_text[tree_text.index("const clearTreeQuery") : tree_text.index("defineExpose")]
+    assert "treeQuery.value = ''" in clear_fn
+    assert "clearTreeQuery()" in clear_fn
+    assert "if (colIdx >= FIELD_TRUNCATE_LIMIT)" in clear_fn
+    assert "expandedAllFields.value[tableName] = true" in clear_fn
     # 树内选中滚动定位与键盘/ARIA
     assert "const scrollRef = ref<HTMLElement | null>(null)" in tree_text
     assert "[data-outline-selected=\"true\"]" in tree_text
     assert "scrollIntoView({ block: 'nearest' })" in tree_text
     assert "const scrollSelectedIntoView = async () => {" in tree_text
-    assert "defineExpose({ syncExpandedForTable, scrollSelectedIntoView })" in tree_text
+    assert "defineExpose({ syncExpandedForTable, clearTreeQuery, scrollSelectedIntoView })" in tree_text
     assert 'role="button"' not in tree_text
     assert "aria-expanded" in tree_text
     assert "lg:group-focus-within:opacity-100" in tree_text
@@ -433,9 +433,9 @@ def test_outline_tree_and_command_palette_interaction_guards() -> None:
     assert "fieldHitsAll.length" in palette_text
     assert '@mousedown.self="emit(\'close\')"' in palette_text
     assert "query.value = ''" in palette_text
-    # 焦点陷阱/焦点恢复/背景滚动锁/搜索预索引
+    # 焦点陷阱/焦点恢复/背景滚动锁（复用全局引用计数）/搜索预索引
     assert "const fieldSearchIndex = computed<FieldSearchRow[]>" in palette_text
-    assert "const lockPageScroll = () =>" in palette_text
+    assert "useBodyScrollLock(() => props.show, { lockMain: true })" in palette_text
     assert "const restoreTriggerFocus = () =>" in palette_text
     assert "e.key === 'Tab'" in palette_text
     assert 'ref="panelRef"' in palette_text
@@ -463,3 +463,14 @@ def test_table_edit_and_create_modal_alignment_contract() -> None:
     assert "w-full h-8 py-0 bg-white border border-gray-200 rounded-md" in text
     assert "h-7 min-w-[86px] py-0 pl-2 pr-6 rounded-md" in text
     assert "!['String', 'Int64', 'Float64', 'DateTime', 'Boolean', 'JSON'].includes(col.type)" in text
+
+
+def test_dataset_switch_guards_unguarded_metadata_requests() -> None:
+    """切数据集后，AI 补全/同步启动/YAML 的旧响应不能写回新的 dataset 页面状态。"""
+    text = _read(TABLES_VUE)
+    assert "if (requestSeq !== aiEnhanceSeq || targetDatasetId !== datasetId.value) return" in text
+    assert "if (requestSeq !== syncStartSeq || targetDatasetId !== datasetId.value) return" in text
+    assert "if (requestSeq !== yamlRequestSeq || targetDatasetId !== datasetId.value) return" in text
+    # 切库时也要清掉卡住按钮的 syncing / enhancing 状态
+    assert "enhancingDataset.value = false" in text
+    assert "syncingId.value = null" in text

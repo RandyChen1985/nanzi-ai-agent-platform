@@ -3096,6 +3096,7 @@ async def _policy_docker_workspace(
     #: 让主服务重启后仍能识别「同 ID 发布了新版、目录已被 os.replace 换掉」。
     skills_mount_identity: str | None = None
     direct_mount_active = False
+    public_skill_ids: list[str] = []
     effective_skill_paths: list[str] | None = skill_paths
     #: 技能集合令牌 = 这一台沙箱的身份（目录 / 指纹 / 容器名同源）。缺省即单份历史布局。
     layout = _skill_paths_cache_token(skill_paths)
@@ -3138,6 +3139,8 @@ async def _policy_docker_workspace(
             )
         else:
             # 回退路径（无法映射宿主机公共技能路径时沿用旧版 .seed 复制）
+            public_entries = _extract_public_skill_entries(skill_paths)
+            public_skill_ids = [sid for sid, _ in public_entries]
             async with _sandbox_host_prepare_lock(host_workdir):
                 _migrate_legacy_sandbox_skills_dir(host_workdir, layout)
                 os.makedirs(_sandbox_skills_dir(host_workdir, layout), exist_ok=True)
@@ -3258,6 +3261,12 @@ async def _policy_docker_workspace(
         workspace._platform_execution_backend = SANDBOX_POLICY_DOCKER
         workspace._platform_sandbox_public_docs_mounted = public_docs_source is not None
         workspace._platform_sandbox_skills_direct_mounted = direct_mount_active
+        workspace._platform_sandbox_allowed_public_skill_ids = frozenset(public_skill_ids)
+        workspace._platform_sandbox_seed_skills_dir = (
+            _sandbox_skills_dir(host_workdir, layout)
+            if (host_workdir and not direct_mount_active)
+            else None
+        )
         workspace._platform_sandbox_skill_layout = "flat" if direct_mount_active else "seed"
         workspace._platform_sandbox_direct_skills_fingerprint = direct_skills_fingerprint
         workspace._platform_workspace_id = workspace_id or getattr(
@@ -6786,6 +6795,8 @@ async def _policy_k8s_workspace(
 
     if k8s_host_workdir and not direct_mount_active:
         # 回退路径（独立 PVC 或公共技能不在共享 PVC 根下）：沿用旧版 .seed 治理。
+        public_entries = _extract_public_skill_entries(skill_paths)
+        public_skill_ids = [sid for sid, _ in public_entries]
         async with _sandbox_host_prepare_lock(k8s_host_workdir):
             _migrate_legacy_sandbox_skills_dir(k8s_host_workdir, layout)
             os.makedirs(_sandbox_skills_dir(k8s_host_workdir, layout), exist_ok=True)
@@ -6855,6 +6866,12 @@ async def _policy_k8s_workspace(
     workspace._platform_sandbox_team_mount_plan = team_plan
     workspace._platform_sandbox_team_mount_specs = team_specs
     workspace._platform_sandbox_skills_direct_mounted = direct_mount_active
+    workspace._platform_sandbox_allowed_public_skill_ids = frozenset(public_skill_ids)
+    workspace._platform_sandbox_seed_skills_dir = (
+        _sandbox_skills_dir(k8s_host_workdir, layout)
+        if (k8s_host_workdir and not direct_mount_active)
+        else None
+    )
     workspace._platform_sandbox_skill_layout = "flat" if direct_mount_active else "seed"
     workspace._platform_sandbox_direct_skills_fingerprint = direct_skills_fingerprint
     if k8s_host_workdir and not direct_mount_active:
@@ -12291,6 +12308,7 @@ class _ScriptCredentialBashNativeTool:
         sandboxed: bool,
         user_info: Any,
         conversation_id: str | None,
+        sandbox_ws: Any = None,
     ) -> None:
         self._native_tool = native_tool
         self._workdir = workdir
@@ -12298,6 +12316,7 @@ class _ScriptCredentialBashNativeTool:
         self._sandboxed = sandboxed
         self._user_info = user_info
         self._conversation_id = conversation_id
+        self._sandbox_ws = sandbox_ws
         self.name = getattr(native_tool, "name", "")
 
     def __getattr__(self, attribute: str) -> Any:
@@ -12482,6 +12501,13 @@ class _ScriptCredentialBashNativeTool:
                     f'if [ ! -d "$NANZI_H" ] && [ -d {shlex.quote(view_dir)} ]; then '
                     f"NANZI_H={shlex.quote(view_dir)}; fi; "
                 )
+        elif helper_dir:
+            # 本机非沙箱模式下若命令指定跨目录 cwd（如 /tmp 或技能目录），
+            # `$(pwd)` 向上回溯找不到工作区 .nanzi，必须用精确宿主 helper_dir 兜底。
+            fallback_view = (
+                f'if [ ! -d "$NANZI_H" ] && [ -d {shlex.quote(helper_dir)} ]; then '
+                f"NANZI_H={shlex.quote(helper_dir)}; fi; "
+            )
         # 全部用 if/then/fi，不用 `[ -d x ] || { ...; }`：后者在候选都不存在时
         # 返回非零，用户脚本若带 `set -e` 会被这行前缀直接打断。取凭据找不到
         # helper 只该让 helper 报错，不该让本来无关的命令失败。
@@ -12557,6 +12583,63 @@ class _ScriptCredentialBashNativeTool:
         else:
             effective_cwd = raw_cwd
 
+        # 沙箱模式下先用命令视角重写一次宿主路径（仅用于识别归属，不改动原 command），
+        # 避免外层按宿主机路径判为个人技能、内层 _SandboxSessionBashNativeTool 再重写成
+        # `/workspace/skills/...`（直挂平台技能）导致跨作用域错位。
+        inspect_command = command
+        if self._sandboxed and self._host_root:
+            inspect_command, _ = rewrite_host_workspace_paths_to_sandbox(
+                command,
+                host_root=self._host_root,
+                logical_root=DOCKER_WORKSPACE_LOGICAL_ROOT,
+            )
+
+        # 读取沙箱直挂状态与本次会话允许的公共技能白名单：
+        # 1. 直挂模式下 `/workspace/skills/<id>` 仅对白名单内且只读挂载的平台技能放行全局注入；
+        # 2. 回退 `.seed` 可写模式下，若宿主机可访问 `.seed` 副本目录则按「白名单 + SHA256 与宿主源文件一致」
+        #    防篡改放行（兼顾本地/独立环境可用性与防篡改安全）；若无法访问副本目录则 fail-closed 禁止全局注入。
+        direct_mount_public_skills = False
+        allowed_public_skill_ids: frozenset[str] | None = None
+        allow_global_injection = True
+        seed_skills_copy_root: str | None = None
+        if self._sandboxed and self._sandbox_ws is not None:
+            real_ws = getattr(self._sandbox_ws, "_real_sandbox_ws", None) or self._sandbox_ws
+            # 懒加载沙箱尚未实例化容器前，如果本条命令涉及技能路径，先 ensure_ready() 拉起容器
+            # （下微秒反正就要进容器执行此 Bash），直接读取真实挂载属性与已同步完成的 .seed 目录，
+            # 避免两套策略推导漂移或首次调用绕过防篡改。
+            if (
+                isinstance(self._sandbox_ws, LazySandboxWorkspaceProxy)
+                and getattr(self._sandbox_ws, "_real_sandbox_ws", None) is None
+                and ("skills" in inspect_command or "skills" in effective_cwd)
+            ):
+                try:
+                    real_ws = await self._sandbox_ws.ensure_ready()
+                except Exception:  # noqa: BLE001 - 拉起失败时 fail-closed，交给后续工具报错
+                    allow_global_injection = False
+                    real_ws = self._sandbox_ws
+
+            has_direct_flag = hasattr(real_ws, "_platform_sandbox_skills_direct_mounted")
+            if has_direct_flag:
+                direct_mount_public_skills = bool(
+                    getattr(real_ws, "_platform_sandbox_skills_direct_mounted", False)
+                )
+                raw_allowed = getattr(
+                    real_ws, "_platform_sandbox_allowed_public_skill_ids", None
+                )
+                allowed_public_skill_ids = (
+                    frozenset(raw_allowed) if raw_allowed is not None else frozenset()
+                )
+                if not direct_mount_public_skills:
+                    seed_dir = getattr(real_ws, "_platform_sandbox_seed_skills_dir", None)
+                    if seed_dir and os.path.isdir(str(seed_dir)):
+                        seed_skills_copy_root = str(seed_dir)
+                    else:
+                        # 无法校验 `.seed` 副本防篡改（如独立远程 PVC），fail-closed 拒绝全局自动注入
+                        allow_global_injection = False
+            elif isinstance(self._sandbox_ws, LazySandboxWorkspaceProxy):
+                # 非技能命令或拉起失败时 fail-closed
+                allow_global_injection = False
+
         personal_root = get_user_personal_skills_dir(self._user_info) or None
         platform_root = getattr(settings, "SKILLS_DIR", None) or None
 
@@ -12569,12 +12652,16 @@ class _ScriptCredentialBashNativeTool:
             return bool(_resolve_personal_dir(sid))
 
         inspection = inspect_skill_bash_command(
-            command,
+            inspect_command,
             cwd=effective_cwd,
             personal_skills_host_root=personal_root,
             platform_skills_host_root=platform_root,
             personal_skill_exists_fn=_personal_exists,
             resolve_personal_dir_fn=_resolve_personal_dir,
+            allowed_public_skill_ids=allowed_public_skill_ids,
+            direct_mount_public_skills=direct_mount_public_skills,
+            allow_global_injection=allow_global_injection,
+            seed_skills_copy_root=seed_skills_copy_root,
         )
 
         # 命中了 Skill 目录但被安全门禁拦截（如串联 `&& env`）：记安全审计并跳过注入
@@ -13613,6 +13700,7 @@ async def bind_configured_tools_to_workspace(
                     getattr(local_ws, "conversation_id", None)
                     or getattr(workspace, "conversation_id", None)
                 ),
+                sandbox_ws=sandbox_ws,
             )
         if (
             native_name == "Bash"

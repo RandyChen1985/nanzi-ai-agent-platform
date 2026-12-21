@@ -1238,7 +1238,31 @@ async def get_bindings(
             SecretBinding.consumer_id == consumer_id,
         )
     rows = (await db.execute(stmt)).all()
-    user_id, _ = _user_ctx(user_info)
+    user_id, dept_code = _user_ctx(user_info)
+    is_admin = _is_admin(user_info)
+
+    # 非管理员查询时，过滤/脱敏未授权给当前用户的系统级凭据元数据，
+    # 防止直调 `/bindings?consumer_type=skill&consumer_id=global:...` 泄露未授权系统凭据名称与结构。
+    visible_secret_ids: set[str] | None = None
+    if not is_admin:
+        has_system_secret = any(
+            sec is not None and getattr(sec, "owner_scope", None) == "system"
+            for _b, sec in rows
+        )
+        if has_system_secret:
+            visible_rows = await center.list_visible_secrets(
+                db, user_id=user_id, dept_code=dept_code, only_active=False
+            )
+            visible_secret_ids = {str(item.id) for item in visible_rows}
+
+    def _can_see_secret(sec: Any) -> bool:
+        if sec is None:
+            return False
+        if is_admin:
+            return True
+        if getattr(sec, "owner_scope", None) != "system":
+            return str(getattr(sec, "owner_id", "") or "") == user_id
+        return visible_secret_ids is None or str(sec.id) in visible_secret_ids
 
     # 槽位只有工具短名（``arg:send_mail:host``），光看它分不出是哪台 MCP 服务——
     # 同一个工具名可能出现在多台服务下，用户看到「MCP 服务 · arg:send_mail:host」
@@ -1282,36 +1306,55 @@ async def get_bindings(
     # 组大小要按整批结果统计，先数一遍；否则每行都扫全量 rows 是 O(n²)
     group_sizes = _count_groups(rows)
 
-    return {
-        "code": 0,
-        "data": [
+    data_items = []
+    for binding, secret in rows:
+        # 全局绑定迁移后是空串，迁移前是 NULL，两种都算「可见」；个人技能不展示全局行
+        if binding.consumer_type == "skill" and str(binding.consumer_id or "").startswith("personal:"):
+            if binding.bound_by_user_id != user_id:
+                continue
+        elif binding.bound_by_user_id and binding.bound_by_user_id != user_id:
+            continue
+        sec_visible = _can_see_secret(secret)
+        data_items.append(
             {
                 "id": binding.id,
                 "slot": binding.slot,
                 # fixed / rule：界面据此决定显示「凭据名」还是「规则摘要」
                 "strategy": getattr(binding, "strategy", None) or "fixed",
-                "secret_id": binding.secret_id,
-                "secret_key": secret.secret_key if secret else None,
-                "secret_name": secret.name if secret else None,
+                "secret_id": binding.secret_id if sec_visible else None,
+                "secret_key": secret.secret_key if (secret and sec_visible) else None,
+                "secret_name": (
+                    secret.name
+                    if (secret and sec_visible)
+                    else ("（系统默认凭据，当前账号未获授权）" if secret else None)
+                ),
                 "owner_scope": secret.owner_scope if secret else None,
                 # 绑定还在，但凭据可能已被停用/过期——界面要能标出来，
                 # 否则用户看到「已绑定」却调不通，只能去翻日志
-                "secret_status": secret.status if secret else None,
+                "secret_status": (
+                    secret.status
+                    if (secret and sec_visible)
+                    else ("unauthorized" if secret else None)
+                ),
                 # 值形态：列表里要标出「结构化 · 模板名」——结构化凭据绑定还带着
                 # 「取哪个字段」，只说标识等于把最关键的一半藏起来了
-                "value_format": (secret.value_format or "text") if secret else None,
-                "value_template": (secret.value_template or None) if secret else None,
+                "value_format": ((secret.value_format or "text") if (secret and sec_visible) else None),
+                "value_template": ((secret.value_template or None) if (secret and sec_visible) else None),
                 "secret_expires_at": (
                     secret.expires_at.isoformat()
-                    if secret and secret.expires_at
+                    if secret and sec_visible and secret.expires_at
                     else None
                 ),
                 # 规则行原样回给前端（编辑时要回填），另给一句人话摘要
                 "rule": _rule_payload(binding),
                 "rule_summary": _rule_summary_of(binding),
-                # 取了哪一部分。空串=整段。界面上「取用字段」列直接显示它，
-                # 用户才能一眼看出这条绑定会不会把整段 JSON 注进去。
-                "value_path": getattr(binding, "value_path", "") or "",
+                # 取了哪一部分。空串=整段。仅在「存在凭据但当前用户无权查看」时脱敏，
+                # rule / context 绑定本身无 secret_id（secret is None），必须原样保留 value_path。
+                "value_path": (
+                    ""
+                    if (secret is not None and not sec_visible)
+                    else (getattr(binding, "value_path", "") or "")
+                ),
                 "consumer_type": binding.consumer_type,
                 "consumer_id": binding.consumer_id,
                 # 绑定到哪台服务/哪个工具的名字。没有它，界面只能显示
@@ -1345,11 +1388,9 @@ async def get_bindings(
                 "binding_group_id": getattr(binding, "binding_group_id", None),
                 "binding_group_size": _group_size_of(binding, group_sizes),
             }
-            for binding, secret in rows
-            # 全局绑定迁移后是空串，迁移前是 NULL，两种都算「可见」
-            if not binding.bound_by_user_id or binding.bound_by_user_id == user_id
-        ],
-    }
+        )
+
+    return {"code": 0, "data": data_items}
 
 
 class CheckBindingRequest(BaseModel):
@@ -1423,7 +1464,8 @@ async def list_platform_credential_targets(
     from app.services.ai.tools.tool_credentials import is_credential_placeholder
     from app.services.secrets.injection import is_header_value_unfilled
 
-    user_id, _ = _user_ctx(user_info)
+    user_id, dept_code = _user_ctx(user_info)
+    is_admin = _is_admin(user_info)
 
     # 分页：工具数量可能上百，一次全量返回既慢又白渲染。两类各自分页，
     # ``kind`` 让「我的 MCP」只取 MCP 那部分时不必白拉一遍工具。
@@ -1472,6 +1514,30 @@ async def list_platform_credential_targets(
     ).all()
     # 先遍历全局绑定再遍历个人绑定，确保同一槽位同时存在全局与个人条目时由个人绑定覆盖全局绑定
     rows = sorted(rows, key=lambda pair: 0 if not pair[0].bound_by_user_id else 1)
+    # 与 GET /bindings 同一口径：非管理员若看到全局固定绑定指向自己无权查看的
+    # 系统凭据，只能知道「有一条未授权绑定」，不能拿到 secret_key / name / value_path。
+    # 否则只修 /bindings，普通用户换个接口照样能读到这些元数据。
+    visible_secret_ids: set[str] | None = None
+    if not is_admin:
+        has_system_secret = any(
+            sec is not None and getattr(sec, "owner_scope", None) == "system"
+            for _b, sec in rows
+        )
+        if has_system_secret:
+            visible_rows = await center.list_visible_secrets(
+                db, user_id=user_id, dept_code=dept_code, only_active=False
+            )
+            visible_secret_ids = {str(item.id) for item in visible_rows}
+
+    def _can_see_secret(sec: Any) -> bool:
+        if sec is None:
+            return False
+        if is_admin:
+            return True
+        if getattr(sec, "owner_scope", None) != "system":
+            return str(getattr(sec, "owner_id", "") or "") == user_id
+        return visible_secret_ids is None or str(sec.id) in visible_secret_ids
+
     # 固定与规则分开两个 map：同一个 key（消费者+槽位）现在可能两条都在，
     # 塞进同一个 dict 必然互相覆盖。
     bindings: Dict[str, Dict[str, Any]] = {}
@@ -1493,6 +1559,20 @@ async def list_platform_credential_targets(
             continue
         if secret is None:
             # 理论上不会发生（fixed 必填 secret_id），真发生了也别让整页 500
+            continue
+        if not _can_see_secret(secret):
+            bindings[key] = {
+                "secret_id": None,
+                "secret_key": None,
+                "secret_name": "（系统默认凭据，当前账号未获授权）",
+                "owner_scope": secret.owner_scope,
+                "secret_status": "unauthorized",
+                "value_path": "",
+                "value_format": None,
+                "value_template": None,
+                "secret_expires_at": None,
+                "bound_by_me": binding.bound_by_user_id == user_id,
+            }
             continue
         bindings[key] = {
             "secret_id": secret.id,

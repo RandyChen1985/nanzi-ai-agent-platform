@@ -251,11 +251,18 @@ function clearChecked() {
   if (filterKind.value === 'checked') filterKind.value = 'all'
 }
 
-// 处于「已勾选（跨页）」筛选时，点顶部「我的凭据 / 系统共享」应退回该页全量视图，
-// 否则列表不随 scope 变化，看起来像顶部页签点不动。
+// 处于「已勾选（跨页）」筛选时，点顶部「我的凭据 / 系统共享」或勾选被清空时自动退回全量视图
 watch(scope, () => {
   if (filterKind.value === 'checked') filterKind.value = 'all'
 })
+watch(
+  () => checkedItems.value.length,
+  (len) => {
+    if (len === 0 && filterKind.value === 'checked') {
+      filterKind.value = 'all'
+    }
+  },
+)
 
 function openSnippetGenerator(lang: ScriptSnippetLang = 'python', singleId?: string) {
   snippetOverrideIds.value = singleId ? [singleId] : null
@@ -2832,20 +2839,22 @@ onMounted(() => {
       mode="user"
       :platform-allow-script="policyLoaded ? policy.allow_script_env : null"
       :user-allow-script="policyLoaded ? prefs.allow_script_env : null"
-      @close="snippetModalOpen = false"
+      @close="snippetModalOpen = false; snippetOverrideIds = null"
       @remove="removeFromSnippetModal"
       @copied="onSnippetCopied"
     />
 
-    <!-- Toast -->
-    <div v-if="toast" class="pointer-events-none fixed bottom-6 left-1/2 z-[60] -translate-x-1/2">
-      <div
-        class="rounded-xl px-4 py-2 text-sm text-white shadow-lg"
-        :class="toast.type === 'err' ? 'bg-rose-600' : 'bg-gray-900'"
-      >
-        {{ toast.text }}
+    <!-- Toast（Teleport 到 body 且 z-[200]，避免被 z-[120] 弹窗遮罩压住） -->
+    <Teleport to="body">
+      <div v-if="toast" class="pointer-events-none fixed bottom-6 left-1/2 z-[200] -translate-x-1/2">
+        <div
+          class="rounded-xl px-4 py-2 text-sm text-white shadow-lg"
+          :class="toast.type === 'err' ? 'bg-rose-600' : 'bg-gray-900'"
+        >
+          {{ toast.text }}
+        </div>
       </div>
-    </div>
+    </Teleport>
   </div>
 </template>
 

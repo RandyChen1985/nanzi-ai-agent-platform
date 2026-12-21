@@ -596,6 +596,10 @@ const fetchDatasets = async (options: { silent?: boolean } = {}) => {
     }
     // 卡片要显示「这个数据集授给了谁」，跟着列表一起刷，避免多一次手动刷新
     void fetchPermissionSummary()
+    // 首屏进入或显式刷新时若存在同步中的数据集，自动启动状态轮询（silent 轮询回调自身会续期，避免双重调度翻倍计数）
+    if (!silent && !syncLogOpen.value && datasets.value.some((d) => d.rag_sync_status === 1) && !syncStatusPollTimer) {
+      scheduleSyncStatusRefresh()
+    }
     return true
   } catch (e: any) {
     if (seq !== fetchDatasetsSeq || datasetsPageDisposed) return false
@@ -617,9 +621,11 @@ const permissionSummary = ref<Record<string, any>>({})
 const canSeePermissionSummary = computed(
   () => isAdmin.value || hasPermission('element:metadata:edit'),
 )
+let permissionSummarySeq = 0
 const fetchPermissionSummary = async () => {
   if (!canSeePermissionSummary.value) return
   const ids = datasets.value.map((d) => d.id).filter((id) => Boolean(id))
+  const seq = ++permissionSummarySeq
   if (!ids.length) {
     permissionSummary.value = {}
     return
@@ -628,6 +634,7 @@ const fetchPermissionSummary = async () => {
     const res = await axios.get('/api/portal/metadata/datasets/permission-summary', {
       params: { ids: ids.join(',') },
     })
+    if (seq !== permissionSummarySeq || datasetsPageDisposed) return
     permissionSummary.value = res.data?.data || {}
   } catch (e) {
     console.error('获取数据集授权摘要失败', e)
@@ -686,11 +693,14 @@ const handleCreate = async () => {
       }
     }
 
-    // If data_source is empty, use the system default
-    if (!newDataset.value.data_source) {
-        newDataset.value.data_source = defaultDataSource.value
+    // 构造提交副本，不直接改写表单 data_source，避免创建失败时表单被悄悄改成具体数据源
+    const submitPayload = {
+      ...newDataset.value,
+      name: physicalName,
+      data_source: newDataset.value.data_source || defaultDataSource.value,
+      group_name: normalizeGroupName(newDataset.value.group_name),
     }
-    await metadataApi.createDataset({ ...newDataset.value, name: physicalName, group_name: normalizeGroupName(newDataset.value.group_name) })
+    await metadataApi.createDataset(submitPayload)
     showCreateModal.value = false
     showToast('数据集已创建，默认为禁用状态，请在列表中审核后手动启用', 'success', 5000)
     newDataset.value = { name: '', display_name: '', description: '', data_source: '', enable_data_perm: false, row_filter_config: null, tags: [], group_name: '' }
@@ -759,8 +769,9 @@ const handleUpdateDataset = async () => {
     showEditDatasetModal.value = false
     editingDataset.value = null
     fetchDatasets()
-  } catch (e) {
+  } catch (e: any) {
     console.error('Update failed', e)
+    showToast(e?.response?.data?.detail || e?.response?.data?.message || '更新数据集失败', 'error')
   }
 }
 
@@ -2628,7 +2639,7 @@ onMounted(async () => {
                             支持摸排画像免推理导入、库表直读或 DDL 粘贴。大模型自动提取中文业务名、字段语义、枚举字典与主键标记，并在前端提供向导式审查与保存。
                          </p>
                       </div>
-                      <div class="mt-4 pt-3 border-t border-gray-100 flex justify-end">
+                      <div v-if="hasPermission('element:metadata:import')" class="mt-4 pt-3 border-t border-gray-100 flex justify-end">
                          <button
                             type="button"
                             @click="showSpecModal = false; showImportModal = true"

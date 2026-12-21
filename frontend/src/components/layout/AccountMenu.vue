@@ -737,8 +737,11 @@ watch(
     } else {
       // 菜单收起不关弹层：点「查看更新内容」会先收起菜单再留弹层在屏幕上，
       // 弹层的生命周期只由它自己的关闭动作（关闭按钮 / 点遮罩 / Esc）决定。
-      // 关闭后把焦点还给头像，键盘用户不会掉到页面顶部
-      lastFocused?.focus?.()
+      // 打开更新内容弹层时不抢焦点回头像，避免多余的同步焦点跳动；
+      // 仅普通关闭菜单时把焦点还给头像，键盘用户不会掉到页面顶部。
+      if (!notesOpen.value) {
+        lastFocused?.focus?.({ preventScroll: true })
+      }
       lastFocused = null
     }
   },

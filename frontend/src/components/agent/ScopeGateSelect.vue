@@ -130,8 +130,12 @@ const onViewportChange = () => {
 }
 
 const onKeydown = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === 'Escape') {
-    closeMenu()
+    if (open.value) {
+      event.preventDefault()
+      closeMenu()
+    }
     return
   }
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return

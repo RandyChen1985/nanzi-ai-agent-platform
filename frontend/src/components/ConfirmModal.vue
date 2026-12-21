@@ -28,6 +28,7 @@ const emit = defineEmits<{
   (e: 'cancel'): void
 }>()
 
+const dialogRef = ref<HTMLElement | null>(null)
 const confirmButtonRef = ref<HTMLButtonElement | null>(null)
 const showAllDetails = ref(false)
 const visibleDetails = computed(() => props.details?.slice(0, props.detailsLimit) || [])
@@ -39,13 +40,34 @@ const toggleDetails = () => {
 
 const handleKeydown = (e: KeyboardEvent) => {
   if (e.isComposing || e.keyCode === 229) return
-  if (e.key === 'Enter' || e.key === 'Escape') {
-    // 无论是否 loading，确认框处于顶层时必须拦截并消费 Enter/Esc，防止事件穿透到底层抽屉或弹窗
+  if (e.key === 'Escape') {
+    // 无论是否 loading，确认框处于顶层时必须拦截并消费 Esc，防止事件穿透到底层抽屉或弹窗
     e.preventDefault()
     e.stopPropagation()
     if (props.loading) return
-    if (e.key === 'Enter') emit('confirm')
-    else emit('cancel')
+    emit('cancel')
+    return
+  }
+  if (e.key === 'Enter') {
+    const active = document.activeElement as HTMLElement | null
+    // 仅当焦点位于当前确认框内部且落在「取消 / 展开查看」等非确认按钮的交互元素（或插槽表单控件）上时，
+    // 非 loading 时放行原生行为；焦点已逃逸到确认框外部（如 Shift+Tab）时仍阻断，防止穿透点击底层页面！
+    const isOtherInteractiveInside =
+      active !== null &&
+      Boolean(dialogRef.value?.contains(active)) &&
+      active !== confirmButtonRef.value &&
+      Boolean(active.closest('button, a[href], input, textarea, select'))
+    if (isOtherInteractiveInside) {
+      if (props.loading) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+      return
+    }
+    e.preventDefault()
+    e.stopPropagation()
+    if (props.loading) return
+    emit('confirm')
   }
 }
 
@@ -71,6 +93,7 @@ onUnmounted(() => {
       <!-- 限高可滚：文案较长（多段说明）时小屏会把按钮挤出视口，整体可滚比裁掉按钮更安全
            （数据集弹窗当年就踩过「看不到确定按钮」这个坑） -->
       <div
+        ref="dialogRef"
         class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-lg flex flex-col overflow-hidden max-h-[calc(var(--app-height,100dvh)-2rem)] scale-100 transition-transform duration-200"
       >
         <div class="min-h-0 flex-1 overflow-y-auto p-6 text-center">

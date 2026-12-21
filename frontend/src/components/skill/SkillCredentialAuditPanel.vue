@@ -175,6 +175,7 @@ const SEVERITY_META: Record<
 
 const scoreColor = computed(() => {
   const s = report.value?.score ?? 100
+  if (report.value?.summary.truncated && s >= 85) return '#d97706'
   if (s >= 85) return '#059669'
   if (s >= 60) return '#d97706'
   return '#dc2626'
@@ -183,9 +184,10 @@ const scoreColor = computed(() => {
 const scoreLabel = computed(() => {
   const sum = report.value?.summary
   if (!sum) return '等待体检'
-  if (sum.scanned_files === 0) return '无可执行脚本'
+  if (sum.scanned_files === 0) return sum.truncated ? '存在未扫描脚本' : '无可执行脚本'
   if (sum.critical > 0) return '存在高危明文或泄露风险'
   if (sum.error > 0) return '存在凭据配置或调用异常'
+  if (sum.truncated) return '存在未扫描脚本，结果不完整'
   if (sum.warn > 0) return '整体可用，有健壮性建议'
   return '脚本凭据取用完全合规'
 })
@@ -459,8 +461,15 @@ function buildMarkdownReport(): string {
     `- **问题分布**：高危拦截 ${rep.summary.critical} · 凭据异常 ${rep.summary.error} · 规范建议 ${rep.summary.warn} · 合规通过 ${rep.summary.pass}`,
     '',
   ]
+  if (rep.summary.truncated) {
+    lines.push('- **扫描完整性**：存在未扫描脚本（超过 512KB 或数量超限），本报告未覆盖全量。')
+  }
   if (rep.findings.length === 0) {
-    lines.push('未检测到疑似凭据变量或明文风险。')
+    lines.push(
+      rep.summary.truncated
+        ? '本次仅扫描了部分脚本，仍存在未扫描脚本，不能仅凭此报告判定通过。'
+        : '未检测到疑似凭据变量或明文风险。',
+    )
     return lines.join('\n')
   }
   lines.push('| 级别 | 文件:行号 | 变量名 | 获取方式 | 凭据中心核验 | 诊断结论 |')
@@ -533,7 +542,7 @@ defineExpose({
           :class="
             report && report.summary.critical > 0
               ? 'bg-red-50 text-red-600'
-              : report && report.summary.error > 0
+              : report && (report.summary.error > 0 || report.summary.truncated)
                 ? 'bg-amber-50 text-amber-600'
                 : 'bg-primary/10 text-primary'
           "
@@ -556,12 +565,17 @@ defineExpose({
               :class="
                 report.summary.critical > 0
                   ? 'border-red-200 bg-red-50 text-red-700'
-                  : report.summary.error > 0
+                  : report.summary.error > 0 || report.summary.truncated
                     ? 'border-amber-200 bg-amber-50 text-amber-700'
                     : 'border-emerald-200 bg-emerald-50 text-emerald-700'
               "
             >
-              {{ report.score }} 分 · {{ report.summary.scanned_files }} 个脚本
+              <template v-if="report.summary.truncated">
+                {{ report.score }} 分 · {{ report.summary.scanned_files }} 个脚本 · 存在未扫描脚本
+              </template>
+              <template v-else>
+                {{ report.score }} 分 · {{ report.summary.scanned_files }} 个脚本
+              </template>
             </span>
           </div>
           <p class="truncate text-[11px] text-gray-500">
@@ -645,7 +659,7 @@ defineExpose({
         :class="
           report.summary.critical > 0
             ? 'border-red-200 bg-red-50 text-red-800'
-            : report.summary.error > 0
+            : report.summary.error > 0 || report.summary.truncated
               ? 'border-amber-200 bg-amber-50 text-amber-800'
               : 'border-emerald-200 bg-emerald-50 text-emerald-800'
         "
@@ -656,6 +670,9 @@ defineExpose({
           </template>
           <template v-else-if="report.summary.error > 0">
             <strong>发布门禁提醒：</strong>检测到 {{ report.summary.error }} 处凭据配置或调用异常，批准后可能影响用户执行，建议核实后再通过。
+          </template>
+          <template v-else-if="report.summary.truncated">
+            <strong>发布门禁提醒：</strong>存在未扫描脚本（超过 512KB 或超过单次扫描数量上限），本次体检未覆盖全量，请人工核查后再决定是否放行。
           </template>
           <template v-else-if="report.summary.scanned_files === 0">
             <strong>扫描完成：</strong>该技能快照中未包含可执行脚本（.py / .sh），无脚本凭据泄露风险。
@@ -674,15 +691,30 @@ defineExpose({
         </button>
       </div>
 
-      <!-- 无脚本文件空态 -->
+      <!-- 无脚本文件或因超限跳过告警态 -->
       <div
         v-if="report.summary.scanned_files === 0"
-        class="rounded-xl border border-dashed border-gray-200 bg-white px-5 py-8 text-center"
+        class="rounded-xl border px-5 py-8 text-center"
+        :class="
+          report.summary.truncated
+            ? 'border-amber-300 bg-amber-50'
+            : 'border-dashed border-gray-200 bg-white'
+        "
       >
-        <p class="text-sm font-semibold text-gray-700">当前技能包内没有 .py / .sh / .bash 脚本文件</p>
-        <p class="mt-1 text-xs text-gray-500">
-          纯提示词或文档型技能无需脚本凭据体检；若后续新增可执行脚本，可随时点击「重新扫描」。
-        </p>
+        <template v-if="report.summary.truncated">
+          <p class="text-sm font-bold text-amber-800">
+            存在超过单文件大小上限（512KB）的脚本被跳过，未能完成凭据体检
+          </p>
+          <p class="mt-1 text-xs text-amber-700">
+            请先人工检查技能包内的超大脚本文件是否包含硬编码明文凭据，切勿直接绿灯放行。
+          </p>
+        </template>
+        <template v-else>
+          <p class="text-sm font-semibold text-gray-700">当前技能包内没有 .py / .sh / .bash 脚本文件</p>
+          <p class="mt-1 text-xs text-gray-500">
+            纯提示词或文档型技能无需脚本凭据体检；若后续新增可执行脚本，可随时点击「重新扫描」。
+          </p>
+        </template>
       </div>
 
       <!-- 有脚本文件：评分摘要 + 4 格 KPI + 双视图 -->
@@ -709,7 +741,7 @@ defineExpose({
                 含 {{ envBoundPassCount }} 项因「环境变量绑定」已托管而合规
               </div>
               <div v-if="report.summary.truncated" class="mt-0.5 text-[10px] text-amber-600">
-                已达单次扫描上限，仅展示前 {{ report.summary.scanned_files }} 个脚本
+                存在未扫描脚本（超大文件或数量超限），仅展示前 {{ report.summary.scanned_files }} 个脚本
               </div>
             </div>
           </div>
@@ -863,7 +895,7 @@ defineExpose({
                 </div>
                 <div v-if="!reviewMode" class="flex shrink-0 items-center gap-1.5">
                   <button
-                    v-if="['ENV_VAR_UNAVAILABLE_IN_SKILL', 'CUSTOM_ENV_VAR_IN_SKILL', 'ENV_BINDING_NOT_READY', 'ENV_BOUND_COMPLIANT'].includes(selectedFinding.rule_code)"
+                    v-if="['ENV_VAR_UNAVAILABLE_IN_SKILL', 'CUSTOM_ENV_VAR_IN_SKILL', 'ENV_BINDING_NOT_READY', 'ENV_BOUND_COMPLIANT', 'ENV_CONTEXT_ON_SENSITIVE'].includes(selectedFinding.rule_code)"
                     type="button"
                     class="rounded-lg border px-2.5 py-1 text-[11px] font-bold"
                     :class="

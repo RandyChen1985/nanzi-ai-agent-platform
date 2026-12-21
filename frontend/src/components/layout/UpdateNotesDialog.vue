@@ -123,22 +123,28 @@ const restoreFocus = () => {
 }
 
 /**
- * 正文里 markdown 渲染出的同页锚点（`<a href="#xxx">`）没有目标标题 id，
- * 点击只会把 hash 写进地址栏、多出一条历史记录——弹层是临时查看，不改 URL。
- * 这里拦掉同一文档内的 `#` 链接；外链（已 target=_blank）与相对链接不受影响。
+ * 拦截弹层正文里的非外链点击：
+ * - 同页锚点（`#xxx`）没有目标标题 id，点击会污染地址栏 hash；
+ * - 相对路径链接（如 `CHANGELOG.md`、`/org/repo/issues/123`）点击会在当前标签页导航跳走并 404；
+ * 仅放行 `http(s)://`（已 target=_blank）与 `mailto:`。
  */
 const onBodyClick = (event: MouseEvent) => {
   const node = event.target
   if (!(node instanceof Element)) return
-  const anchor = node.closest('a[href^="#"]')
+  const anchor = node.closest("a[href]")
   if (!anchor || !bodyRef.value?.contains(anchor)) return
-  event.preventDefault()
+  const href = (anchor.getAttribute("href") || "").trim()
+  if (!href || href.startsWith("#") || !/^(?:https?:\/\/|mailto:)/i.test(href)) {
+    event.preventDefault()
+  }
 }
 
 const onKeydown = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === "Escape" && props.visible) {
     // 捕获阶段处理：菜单自己也监听 Esc，这里先一步收掉弹层，
     // 不能让「关弹层」顺带把整个账户菜单关掉
+    event.preventDefault()
     event.stopPropagation()
     emit("close")
   }
@@ -169,7 +175,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true))
 .update-notes-layer {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 220;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -188,6 +194,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true))
   border-radius: 14px;
   border: 1px solid var(--notes-line);
   box-shadow: 0 28px 70px -24px rgba(2, 6, 23, 0.7);
+  color-scheme: light;
   /* 更新说明弹层始终亮色：正文是长文文档，不跟随页面深浅主题。
      深色主题下暗底长文阅读密度明显更差，且这层是临时查看的浮层，固定亮色更稳。 */
   --notes-bg: #ffffff;
@@ -296,13 +303,17 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true))
 }
 
 .update-notes-primary:hover {
-  filter: brightness(1.06);
+  background: rgba(15, 23, 42, 0.11);
 }
 
 /* 正文排版：只覆盖必要的间距与层级，其余交给 markdown-body 的现有样式 */
 .update-notes-body :deep(.markdown-body) {
   color: var(--notes-fg);
   font-size: 13px;
+}
+
+.update-notes-body :deep(img) {
+  cursor: default;
 }
 
 .update-notes-body :deep(h1) {

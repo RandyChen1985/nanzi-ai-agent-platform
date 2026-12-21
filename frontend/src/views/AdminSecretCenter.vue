@@ -516,10 +516,20 @@ const STATUS_FILTERS = computed(() => {
 async function load() {
   loading.value = true
   try {
-    const res = await axios.get('/api/portal/secrets/admin')
+    const [res, policyRes] = await Promise.all([
+      axios.get('/api/portal/secrets/admin'),
+      axios.get('/api/portal/secrets/policy').catch(() => null),
+    ])
     items.value = res.data?.data || []
     const alive = new Set(items.value.map((it) => it.id))
     checkedIds.value = checkedIds.value.filter((id) => alive.has(id))
+    if (snippetOverrideIds.value) {
+      snippetOverrideIds.value = snippetOverrideIds.value.filter((id) => alive.has(id))
+    }
+    const policyData = policyRes?.data?.data
+    if (policyData && typeof policyData.allow_script_env === 'boolean') {
+      platformAllowScript.value = policyData.allow_script_env
+    }
   } catch (e: any) {
     showToast(e?.response?.data?.detail || '加载失败', 'err')
   } finally {
@@ -528,6 +538,7 @@ async function load() {
 }
 
 // ── 多选勾选 & 一键生成脚本获取代码 ─────────────────────────────────
+const platformAllowScript = ref<boolean | null>(null)
 const checkedIds = ref<string[]>([])
 const snippetModalOpen = ref(false)
 const snippetInitialLang = ref<ScriptSnippetLang>('python')
@@ -2705,19 +2716,22 @@ onMounted(load)
       :secrets="snippetTargetSecrets"
       :initial-lang="snippetInitialLang"
       mode="admin"
-      @close="snippetModalOpen = false"
+      :platform-allow-script="platformAllowScript"
+      @close="snippetModalOpen = false; snippetOverrideIds = null"
       @remove="removeFromSnippetModal"
       @copied="onSnippetCopied"
     />
 
-    <div v-if="toast" class="pointer-events-none fixed bottom-6 left-1/2 z-[60] -translate-x-1/2">
-      <div
-        class="rounded-xl px-4 py-2 text-sm text-white shadow-lg"
-        :class="toast.type === 'err' ? 'bg-rose-600' : 'bg-gray-900'"
-      >
-        {{ toast.text }}
+    <Teleport to="body">
+      <div v-if="toast" class="pointer-events-none fixed bottom-6 left-1/2 z-[200] -translate-x-1/2">
+        <div
+          class="rounded-xl px-4 py-2 text-sm text-white shadow-lg"
+          :class="toast.type === 'err' ? 'bg-rose-600' : 'bg-gray-900'"
+        >
+          {{ toast.text }}
+        </div>
       </div>
-    </div>
+    </Teleport>
   </div>
 </template>
 

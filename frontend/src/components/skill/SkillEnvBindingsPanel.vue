@@ -157,6 +157,7 @@ const locatorTitle = ref('按身份规则匹配凭据')
 const locatorSlot = ref('')
 
 let requestSeq = 0
+let saveSeq = 0
 let rowSeed = 0
 
 const nextUid = () => `env-row-${++rowSeed}`
@@ -316,6 +317,25 @@ function hydrateRowsFromLayer() {
 function applyPendingImportVar() {
   const target = (props.pendingImportVar || '').trim()
   if (!target) return
+  // 若目标变量已在平台全局默认绑定且当前停在个人层：
+  // - 管理员直接切到「平台全局默认」层查看/编辑，不往个人覆盖层塞空白脏行；
+  // - 普通用户若全局默认已就绪，保持个人层干净（可在上方全局默认卡片按需点「覆盖」），
+  //   仅在未绑定或全局未就绪时预填一条个人覆盖行。
+  if (editLayer.value === 'personal' && !rows.value.some((r) => r.var_name.trim() === target)) {
+    const globalItem = globalByVar.value[target]
+    if (globalItem) {
+      if (data.value?.can_edit_global && !dirty.value) {
+        editLayer.value = 'global'
+        hydrateRowsFromLayer()
+        return
+      }
+      if (globalItem.ready) {
+        showToast(`环境变量「${target}」已由平台全局默认托管；如需个人覆盖请在上方全局默认栏点击「覆盖」`, 'info')
+        emit('consume-import-var')
+        return
+      }
+    }
+  }
   const exists = rows.value.some((r) => r.var_name.trim() === target)
   if (!exists) {
     const rec = suggestSecretForVar(target)
@@ -376,6 +396,8 @@ watch(
   () => props.bindingsEndpoint,
   (next, prev) => {
     if (next !== prev) {
+      saveSeq += 1
+      saving.value = false
       data.value = null
       rows.value = []
       detectedVars.value = []
@@ -393,7 +415,8 @@ watch(
 watch(
   () => props.pendingImportVar,
   (val) => {
-    if (val && data.value) {
+    // 正在 loadAll() 刷新时不抢先消费 pendingImportVar，待响应落地后由 hydrateRowsFromLayer() 统一处理
+    if (val && data.value && !loading.value) {
       applyPendingImportVar()
     }
   },
@@ -406,7 +429,7 @@ onMounted(() => {
 })
 
 function switchLayer(layer: 'personal' | 'global') {
-  if (editLayer.value === layer) return
+  if (editLayer.value === layer || saving.value) return
   if (dirty.value) {
     showToast('当前层级有未保存的修改，请先点击保存或重置后再切换层级', 'warning')
     return
@@ -701,7 +724,9 @@ function validateRow(row: EditableRow): string {
     return '所选凭据不可用'
   }
   if (!sec.script_allowed) return '未开启「脚本可用」场景'
-  if (sec.value_format === 'json' && !row.value_path) return '请选择 JSON 字段'
+  if (sec.value_format === 'json') {
+    if (!row.value_path) return '请选择 JSON 字段'
+  }
   return ''
 }
 
@@ -728,7 +753,7 @@ function hasEffectivePersonalOverride(varName: string): boolean {
 }
 
 async function handleSave() {
-  if (!props.bindingsEndpoint || saving.value) return
+  if (!props.bindingsEndpoint || saving.value || loading.value) return
   const seen = new Set<string>()
   const payloadItems: Array<{
     var_name: string
@@ -813,15 +838,26 @@ async function handleSave() {
       continue
     }
     const sec = secretById.value[row.secret_id]
-    if (sec && sec.value_format === 'json' && !row.value_path) {
-      showToast(`「${name}」绑定了结构化凭据，请选择要提取的 JSON 字段`, 'error')
+    if (!sec) {
+      showToast(
+        row.bound_secret_meta?.is_inactive
+          ? `「${name}」指向的凭据已停用或已过期，请更换有效凭据后再保存`
+          : `「${name}」指向的凭据不可用，请更换凭据或移除该行后再保存`,
+        'error',
+      )
       return
+    }
+    if (sec.value_format === 'json') {
+      if (!row.value_path) {
+        showToast(`「${name}」绑定了结构化凭据，请选择要提取的 JSON 字段`, 'error')
+        return
+      }
     }
     payloadItems.push({
       var_name: name,
       strategy: 'fixed',
       secret_id: row.secret_id,
-      value_path: row.value_path || '',
+      value_path: sec.value_format === 'json' ? (row.value_path || '') : '',
       rule: null,
     })
   }
@@ -831,32 +867,43 @@ async function handleSave() {
     return
   }
 
+  const targetEndpoint = props.bindingsEndpoint
+  const targetLayer = editLayer.value
+  const mySaveSeq = ++saveSeq
+  const myLoadSeq = ++requestSeq
   saving.value = true
   try {
-    const res = await axios.put(props.bindingsEndpoint, {
-      is_global: editLayer.value === 'global',
+    const res = await axios.put(targetEndpoint, {
+      is_global: targetLayer === 'global',
       items: payloadItems,
     })
+    if (mySaveSeq !== saveSeq || props.bindingsEndpoint !== targetEndpoint) return
+    if (myLoadSeq !== requestSeq) return
     const nextData: SkillEnvBindingsResponse = res.data?.data ?? res.data
     data.value = nextData
     hydrateRowsFromLayer()
     const effCount = nextData.effective_bindings?.length ?? 0
     emit('saved', effCount)
     showToast(
-      editLayer.value === 'global'
+      targetLayer === 'global'
         ? '已保存平台全局默认环境变量绑定'
         : '已保存环境变量绑定，Bash 执行本技能脚本时将按作用域自动注入',
       'success',
     )
   } catch (err: any) {
+    if (mySaveSeq !== saveSeq || props.bindingsEndpoint !== targetEndpoint) return
     showToast(err?.response?.data?.detail || err?.message || '保存绑定失败', 'error')
   } finally {
-    saving.value = false
+    if (mySaveSeq === saveSeq) {
+      saving.value = false
+    }
   }
 }
 
 defineExpose({
   loadAll,
+  hasUnsavedChanges: () => dirty.value,
+  isBusy: () => loading.value || saving.value,
 })
 </script>
 
@@ -1189,6 +1236,15 @@ defineExpose({
                     @change="dirty = true"
                   >
                     <option value="">— 选择字段 —</option>
+                    <option
+                      v-if="
+                        row.value_path &&
+                        !(secretById[row.secret_id]?.fields || []).includes(row.value_path)
+                      "
+                      :value="row.value_path"
+                    >
+                      .{{ row.value_path }}
+                    </option>
                     <option
                       v-for="fld in secretById[row.secret_id]?.fields || []"
                       :key="fld"

@@ -1035,6 +1035,8 @@ onUnmounted(() => {
     <Teleport to="body">
       <div
         v-if="showModal"
+        role="dialog"
+        aria-modal="true"
         class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
         @click.self="showModal = false"
       >
@@ -1214,6 +1216,8 @@ onUnmounted(() => {
     <Teleport to="body">
       <div
         v-if="deleteId"
+        role="dialog"
+        aria-modal="true"
         class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
         @click.self="deleteId = null"
       >
@@ -1264,6 +1268,8 @@ onUnmounted(() => {
     <Teleport to="body">
       <div
         v-if="showBatchDeleteModal"
+        role="dialog"
+        aria-modal="true"
         class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
         @click.self="showBatchDeleteModal = false"
       >

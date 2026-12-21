@@ -19,48 +19,11 @@ const isTopmostModal = (id: number): boolean => {
   }
   return top?.id === id
 }
-
-// 抽屉模式滚动锁（引用计数）：锁住 body 与 Dashboard 主滚动容器，关闭/卸载时恢复。
-let drawerScrollLockCount = 0
-let drawerPrevBodyOverflow: string | null = null
-let drawerPrevMainOverflow: string | null = null
-let drawerMainEl: HTMLElement | null = null
-
-const acquireDrawerScrollLock = () => {
-  if (typeof document === 'undefined') return
-  if (drawerScrollLockCount === 0) {
-    const main = document.querySelector('main') as HTMLElement | null
-    drawerPrevBodyOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    drawerMainEl = main
-    if (main) {
-      drawerPrevMainOverflow = main.style.overflow
-      main.style.overflow = 'hidden'
-    }
-  }
-  drawerScrollLockCount += 1
-}
-
-const releaseDrawerScrollLock = () => {
-  if (typeof document === 'undefined') return
-  if (drawerScrollLockCount <= 0) return
-  drawerScrollLockCount -= 1
-  if (drawerScrollLockCount > 0) return
-  if (drawerPrevBodyOverflow !== null) {
-    document.body.style.overflow = drawerPrevBodyOverflow
-    drawerPrevBodyOverflow = null
-  }
-  if (drawerMainEl && drawerPrevMainOverflow !== null) {
-    drawerMainEl.style.overflow = drawerPrevMainOverflow
-  }
-  drawerMainEl = null
-  drawerPrevMainOverflow = null
-}
-
 </script>
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { useBodyScrollLock } from '@/composables/useBodyScrollLock'
 
 const props = withDefaults(defineProps<{
   title: string
@@ -135,6 +98,9 @@ const handleEscapeKeydown = (e: KeyboardEvent) => {
   close()
 }
 
+// 抽屉模式复用全局引用计数滚动锁，避免与其它抽屉/命令面板交错开关时把 overflow 永久锁死
+useBodyScrollLock(() => Boolean(props.show && props.drawer), { lockMain: true })
+
 /** 关闭即复位：每次打开登记进模块级浮层栈；drawer 或 closeOnEsc 模式仅最顶层消费 Esc（onCleanup 覆盖卸载清理）。 */
 watch(
   () => [props.show, props.drawer, props.closeOnEsc] as const,
@@ -148,14 +114,12 @@ watch(
       // 监听在 window 冒泡阶段，确保页面内部组件（如下拉菜单）在 document 上消费 Esc + preventDefault() 后不会误关底层抽屉
       window.addEventListener('keydown', handleEscapeKeydown)
     }
-    if (isDrawer) acquireDrawerScrollLock()
     onCleanup(() => {
       const idx = openModalStack.findIndex((item) => item.id === modalId)
       if (idx !== -1) openModalStack.splice(idx, 1)
       if (shouldListenEsc) {
         window.removeEventListener('keydown', handleEscapeKeydown)
       }
-      if (isDrawer) releaseDrawerScrollLock()
     })
   },
   { immediate: true },
@@ -232,7 +196,10 @@ const toggleMaximize = async () => {
         <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" @click="close"></div>
         
         <!-- Modal Container -->
-        <div 
+        <div
+          role="dialog"
+          aria-modal="true"
+          :aria-label="title"
           class="relative flex w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl transition-all duration-300"
           :class="[
             isMaximized

@@ -64,6 +64,9 @@ const fieldsBySecretId = ref<Record<string, string[]>>({})
 const fieldsLoading = ref<Record<string, boolean>>({})
 const configs = ref<Record<string, SecretSnippetEntryConfig>>({})
 const copiedHint = ref(false)
+const copyError = ref('')
+/** 记录本轮已尝试拉取过字段的结构化凭据 ID（含空对象与失败项），避免移除其它条目时重复刷请求 */
+const fetchedFieldIds = new Set<string>()
 
 let loadSeq = 0
 let copyTimer: number | null = null
@@ -77,7 +80,7 @@ async function loadFieldsForStructured(list: ScriptSnippetSecret[], force = fals
 
   await Promise.all(
     structured.map(async (item) => {
-      if (!force && Array.isArray(fieldsBySecretId.value[item.id]) && fieldsBySecretId.value[item.id]!.length > 0) {
+      if (!force && fetchedFieldIds.has(item.id)) {
         return
       }
       fieldsLoading.value = { ...fieldsLoading.value, [item.id]: true }
@@ -90,6 +93,9 @@ async function loadFieldsForStructured(list: ScriptSnippetSecret[], force = fals
         if (seq !== loadSeq) return
         const paths = extractFieldPathsFromResponse(res.data?.data)
         fieldsBySecretId.value = { ...fieldsBySecretId.value, [item.id]: paths }
+        // 成功拿到字段后才记「这一轮已拉过」；失败或已被新一轮作废的请求不能留下假缓存，
+        // 否则下次触发 needsFetch 会跳过它，字段选择器永久空白。
+        fetchedFieldIds.add(item.id)
         const existing = configs.value[item.id]
         if (existing && paths.length > 0 && existing.pickedFields.length === 0) {
           configs.value = {
@@ -139,18 +145,30 @@ watch(
     const wasOpen = prev?.[0] ?? false
     if (!open) {
       if (wasOpen) {
-        // 关闭时使在途请求失效并清空 loading，同时卸掉 Esc 监听
+        // 关闭时使在途请求失效并清空 loading、定时器，同时卸掉 Esc 监听
         loadSeq += 1
         fieldsLoading.value = {}
+        copyError.value = ''
+        copiedHint.value = false
+        if (copyTimer !== null) {
+          window.clearTimeout(copyTimer)
+          copyTimer = null
+        }
         window.removeEventListener('keydown', onGlobalKeydown)
       }
+      return
+    }
+    if (props.secrets.length === 0) {
+      emit('close')
       return
     }
     if (!wasOpen) {
       window.addEventListener('keydown', onGlobalKeydown)
       lang.value = props.initialLang || 'python'
       copiedHint.value = false
+      copyError.value = ''
       // 每次重新打开都刷新结构化字段，避免凭据轮换后仍显示旧字段或上次失败被缓存
+      fetchedFieldIds.clear()
       fieldsBySecretId.value = {}
       configs.value = buildDefaultEntryConfigs(props.secrets, {})
       void loadFieldsForStructured(props.secrets, true)
@@ -159,7 +177,7 @@ watch(
     // 弹窗打开状态下移除或调整了凭据：保留已有自定义配置，只为新出现的条目补拉字段
     syncConfigs(props.secrets)
     const needsFetch = props.secrets.some(
-      (s) => s.value_format === 'json' && !fieldsBySecretId.value[s.id]?.length,
+      (s) => s.value_format === 'json' && !fetchedFieldIds.has(s.id),
     )
     if (needsFetch) {
       void loadFieldsForStructured(props.secrets, false)
@@ -239,8 +257,13 @@ function toggleField(secretId: string, fieldName: string, checked: boolean) {
 }
 
 async function copyCode() {
+  if (!props.secrets.length) return
+  copyError.value = ''
   const ok = await copyToClipboard(generatedCode.value)
-  if (!ok) return
+  if (!ok) {
+    copyError.value = '自动复制失败（当前环境剪贴板受限），请手动选中上方代码复制'
+    return
+  }
   copiedHint.value = true
   emit('copied', lang.value)
   if (copyTimer !== null) window.clearTimeout(copyTimer)
@@ -480,7 +503,8 @@ async function copyCode() {
                 <span class="truncate font-mono">{{ codeCaption }}</span>
                 <button
                   type="button"
-                  class="shrink-0 rounded-md border border-slate-600 bg-slate-700/70 px-2.5 py-1 text-[11px] font-medium text-slate-100 hover:bg-slate-700"
+                  :disabled="!secrets.length"
+                  class="shrink-0 rounded-md border border-slate-600 bg-slate-700/70 px-2.5 py-1 text-[11px] font-medium text-slate-100 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
                   @click="copyCode"
                 >
                   {{ copiedHint ? '已复制 ✓' : '复制代码' }}
@@ -493,7 +517,10 @@ async function copyCode() {
 
         <!-- 底部 -->
         <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-gray-100 bg-gray-50 px-5 py-3">
-          <p class="text-[11px] text-gray-500">
+          <p v-if="copyError" class="text-[11.5px] font-medium text-rose-600">
+            {{ copyError }}
+          </p>
+          <p v-else class="text-[11px] text-gray-500">
             提示：依赖平台在会话沙箱 Bash 中自动准备的 <code class="font-mono">nanzi-credential</code> 与短效票据，不可脱离平台在本地运行。
           </p>
           <div class="flex items-center gap-2">
@@ -506,7 +533,8 @@ async function copyCode() {
             </button>
             <button
               type="button"
-              class="rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-dark"
+              :disabled="!secrets.length"
+              class="rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-50"
               @click="copyCode"
             >
               {{ copiedHint ? '已复制 ✓' : '一键复制代码' }}

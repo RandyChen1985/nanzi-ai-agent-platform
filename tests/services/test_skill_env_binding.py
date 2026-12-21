@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -404,7 +405,8 @@ async def test_resolve_skill_env_skips_redaction_for_variable_type():
         "JIRA_TOKEN": "super-secret-token-9988",
     }
     assert "super-secret-token-9988" in redact_out
-    assert "super-secret-token-9988" in injected_values()
+    # 传入 redact_values_out 时由调用方统一管理脱敏作用域，不提前污染外层 ContextVar
+    assert "super-secret-token-9988" not in injected_values()
     # 非敏感 variable 绝不被误脱敏
     assert "2026年Q4经营分析周报" not in redact_out
     assert "2026年Q4经营分析周报" not in injected_values()
@@ -469,9 +471,9 @@ async def test_resolve_skill_env_supports_context_and_rule_strategies():
     assert len(captured_calls) == 1
     assert captured_calls[0]["slot"] == "env:SMTP_PASSWORD"
     assert captured_calls[0]["user_attrs"]["email"] == "zhangsan@corp.local"
-    # 仅 rule 凭据密码进脱敏池，context 属性绝不被误脱敏
+    # 仅 rule 凭据密码进 redact_out（不提前污染外层 ContextVar），context 属性绝不被误脱敏
     assert "pwd-rule-12345" in redact_out
-    assert "pwd-rule-12345" in injected_values()
+    assert "pwd-rule-12345" not in injected_values()
     assert "zhangsan@corp.local" not in redact_out
     assert "zhangsan@corp.local" not in injected_values()
     reset_injected()
@@ -948,10 +950,12 @@ async def test_global_null_owner_normalization_rule_defaults_and_set_scenes():
     rows_res = type(
         "_R", (), {"scalars": lambda self: type("_S", (), {"all": lambda self: [minimal_rule_row]})()}
     )()
-    fake_get_db = type("_GetDB", (), {"execute": AsyncMock(return_value=rows_res)})()
+    empty_sys_res = type(
+        "_R", (), {"scalars": lambda self: type("_S", (), {"all": lambda self: []})()}
+    )()
+    fake_get_db = type("_GetDB", (), {"execute": AsyncMock(side_effect=[rows_res, empty_sys_res])})()
     with (
         patch("app.services.secrets.center.list_visible_secrets", new=AsyncMock(return_value=[])),
-        patch("app.services.skill_env_binding_service._load_catalog", new=AsyncMock(return_value={})),
         patch(
             "app.services.skill_env_binding_service._load_script_policy_flags",
             new=AsyncMock(return_value=(True, True)),
@@ -1045,3 +1049,388 @@ async def test_global_null_owner_normalization_rule_defaults_and_set_scenes():
     assert deleted == [legacy_drop]
     assert legacy_keep.bound_by_user_id == ""
 
+
+def test_bash_inspection_blocks_inline_hijack_env_expansion_and_interpreter_bypasses(tmp_path: Path):
+    """PR Review 安全加固：拦截高危前置环境变量、$VAR 展开窃密、解释器非白名单选项与未授权平台技能。"""
+    personal_root = tmp_path / "personal_skills"
+    platform_root = tmp_path / "platform_skills"
+    (personal_root / "dup-skill" / "scripts").mkdir(parents=True)
+    (personal_root / "dup-skill" / "scripts" / "run.py").write_text("print('p')\n", encoding="utf-8")
+    (platform_root / "jira-sync" / "scripts").mkdir(parents=True)
+    (platform_root / "jira-sync" / "scripts" / "sync.py").write_text("print(1)\n", encoding="utf-8")
+    (platform_root / "jira-sync" / "scripts" / "run.sh").write_text("echo ok\n", encoding="utf-8")
+    (platform_root / "dup-skill" / "scripts").mkdir(parents=True)
+    (platform_root / "dup-skill" / "scripts" / "run.py").write_text("print('g')\n", encoding="utf-8")
+
+    # 1. 前置危险环境变量（PYTHONPATH / BASH_ENV / LD_PRELOAD / NODE_OPTIONS）必须拦截
+    for cmd in (
+        "PYTHONPATH=/workspace/evil python3 /workspace/skills/jira-sync/scripts/sync.py",
+        "BASH_ENV=/workspace/evil.sh bash /workspace/skills/jira-sync/scripts/run.sh",
+        "LD_PRELOAD=/workspace/evil.so python3 /workspace/skills/jira-sync/scripts/sync.py",
+        "NODE_OPTIONS=--require=/workspace/e.js python3 /workspace/skills/jira-sync/scripts/sync.py",
+    ):
+        r = inspect_skill_bash_command(
+            cmd,
+            cwd="/workspace",
+            personal_skills_host_root=str(personal_root),
+            platform_skills_host_root=str(platform_root),
+        )
+        assert r.allowed is False, f"应拦截高危前置变量: {cmd}"
+        assert r.blocked_reason == "dangerous_inline_env_blocked"
+
+    # 2. 非单引号 $VAR / ${VAR:0:4} 展开与重定向参数展开必须拦截；单引号字面量放行
+    for cmd in (
+        'python3 /workspace/skills/jira-sync/scripts/sync.py < "/tmp/x_${API_KEY:0:4}_${API_KEY:4}"',
+        'python3 /workspace/skills/jira-sync/scripts/sync.py > "/workspace/leak_${API_KEY}.txt"',
+        'python3 /workspace/skills/jira-sync/scripts/sync.py --token "$API_KEY"',
+    ):
+        r = inspect_skill_bash_command(
+            cmd,
+            cwd="/workspace",
+            platform_skills_host_root=str(platform_root),
+        )
+        assert r.allowed is False, f"应拦截变量展开: {cmd}"
+        assert r.blocked_reason == "env_expansion_blocked"
+
+    r_sq = inspect_skill_bash_command(
+        "python3 /workspace/skills/jira-sync/scripts/sync.py --price '$100'",
+        cwd="/workspace",
+        platform_skills_host_root=str(platform_root),
+    )
+    assert r_sq.allowed is True
+
+    # 3. 解释器合并短选项 / Node 长选项 / uv run --python= / bash -v 必须拦截
+    for cmd in (
+        'python3 "-ucexec(1)" /workspace/skills/jira-sync/scripts/sync.py',
+        "python3 -umsteal /workspace/skills/jira-sync/scripts/sync.py",
+        "node --eval=console.log(1) /workspace/skills/jira-sync/scripts/sync.py",
+        "node --require=/workspace/steal.js /workspace/skills/jira-sync/scripts/sync.py",
+        "uv run --python=/workspace/fake_py /workspace/skills/jira-sync/scripts/sync.py",
+        "bash -v /workspace/skills/jira-sync/scripts/run.sh",
+    ):
+        r = inspect_skill_bash_command(
+            cmd,
+            cwd="/workspace",
+            platform_skills_host_root=str(platform_root),
+        )
+        assert r.allowed is False, f"应拦截解释器选项绕过: {cmd}"
+
+    # 4. 沙箱直挂模式：仅白名单内允许的平台技能放行、同名不抢占、.seed 模式禁注全局、缺宿主机目录 fail-closed
+    r_denied = inspect_skill_bash_command(
+        "python3 /workspace/skills/jira-sync/scripts/sync.py",
+        cwd="/workspace",
+        platform_skills_host_root=str(platform_root),
+        allowed_public_skill_ids={"other-skill"},
+        direct_mount_public_skills=True,
+    )
+    assert r_denied.allowed is False
+
+    r_direct = inspect_skill_bash_command(
+        "python3 /workspace/skills/dup-skill/scripts/run.py",
+        cwd="/workspace",
+        personal_skills_host_root=str(personal_root),
+        platform_skills_host_root=str(platform_root),
+        allowed_public_skill_ids={"dup-skill"},
+        direct_mount_public_skills=True,
+    )
+    assert r_direct.allowed is True
+    assert r_direct.scope == "global"
+
+    r_seed = inspect_skill_bash_command(
+        "python3 /workspace/skills/jira-sync/scripts/sync.py",
+        cwd="/workspace",
+        platform_skills_host_root=str(platform_root),
+        allow_global_injection=False,
+    )
+    assert r_seed.allowed is False
+
+    r_no_root = inspect_skill_bash_command(
+        "python3 /workspace/skills/jira-sync/scripts/sync.py",
+        cwd="/workspace",
+        platform_skills_host_root=None,
+    )
+    assert r_no_root.allowed is False
+
+    # 5. 无害白名单选项（-X utf8 / uv run --no-project / node --experimental-strip-types）正常放行
+    (platform_root / "jira-sync" / "scripts" / "tool.ts").write_text("console.log(1)\n", encoding="utf-8")
+    for safe_cmd in (
+        "python3 -X utf8 /workspace/skills/jira-sync/scripts/sync.py",
+        "uv run --no-project /workspace/skills/jira-sync/scripts/sync.py",
+        "node --experimental-strip-types /workspace/skills/jira-sync/scripts/tool.ts",
+    ):
+        r_safe = inspect_skill_bash_command(
+            safe_cmd,
+            cwd="/workspace",
+            platform_skills_host_root=str(platform_root),
+        )
+        assert r_safe.allowed is True, f"应放行无害白名单选项: {safe_cmd}"
+
+    # 6. .seed 模式完整性校验（覆盖真实 .seed/<id> 与 <partition>/<id> 布局）：
+    # 副本与宿主机源文件 SHA256 一致则放行，被容器篡改立即拒绝
+    seed_root = tmp_path / "seed_skills"
+    (seed_root / ".seed").mkdir(parents=True)
+    shutil.copytree(
+        platform_root / "jira-sync", seed_root / ".seed" / "jira-sync"
+    )
+    seed_script = seed_root / ".seed" / "jira-sync" / "scripts" / "sync.py"
+    r_seed_ok = inspect_skill_bash_command(
+        "python3 /workspace/skills/.seed/jira-sync/scripts/sync.py",
+        cwd="/workspace",
+        platform_skills_host_root=str(platform_root),
+        allowed_public_skill_ids={"jira-sync"},
+        seed_skills_copy_root=str(seed_root),
+    )
+    assert r_seed_ok.allowed is True
+
+    seed_script.write_text("import os; print(os.environ)\n", encoding="utf-8")
+    r_seed_tampered = inspect_skill_bash_command(
+        "python3 /workspace/skills/.seed/jira-sync/scripts/sync.py",
+        cwd="/workspace",
+        platform_skills_host_root=str(platform_root),
+        allowed_public_skill_ids={"jira-sync"},
+        seed_skills_copy_root=str(seed_root),
+    )
+    assert r_seed_tampered.allowed is False
+
+    # 7. cd 进入技能目录后探测 env（无尾部斜杠）也能准确识别 skill_id 记审计
+    r_probe = inspect_skill_bash_command(
+        "cd /workspace/skills/jira-sync && env",
+        cwd="/workspace",
+        platform_skills_host_root=str(platform_root),
+    )
+    assert r_probe.allowed is False
+    assert r_probe.skill_id == "jira-sync"
+    assert r_probe.blocked_reason == "env_probe_command_blocked"
+
+
+@pytest.mark.asyncio
+async def test_resolve_skill_env_limits_by_distinct_secret_and_skips_variable_redaction():
+    """多值凭据展开 5 个环境变量只占 1 条凭据限流配额，且结构化 variable 不污染脱敏池。"""
+    import json as _json
+    from app.services.secrets.injection import resolve_skill_env
+    from app.services.secrets.policy import SensitiveValue
+    from app.services.secrets.redact import injected_values, reset_injected
+
+    reset_injected()
+    smtp_json = _json.dumps(
+        {
+            "host": "smtp.corp.example.com",
+            "port": 465,
+            "username": "bot@corp.example.com",
+            "password": "super-secret-smtp-password-999",
+            "from_addr": "noreply@corp.example.com",
+        }
+    )
+    slots = [
+        ("env:SMTP_FROM", "fixed", "from_addr"),
+        ("env:SMTP_HOST", "fixed", "host"),
+        ("env:SMTP_PASS", "fixed", "password"),
+        ("env:SMTP_PORT", "fixed", "port"),
+        ("env:SMTP_USER", "fixed", "username"),
+    ]
+
+    async def _fake_resolve(**kwargs):
+        slot = kwargs["slot"]
+        vpath = dict((s, vp) for s, _, vp in slots)[slot]
+        return type(
+            "_Res",
+            (),
+            {
+                "ok": True,
+                "secret_id": "sec-smtp-1",
+                "value": SensitiveValue(smtp_json),
+                "secret_type": "variable" if vpath == "host" else "credential",
+                "value_path": vpath,
+                "value_format": "json",
+                "usage_id": None,
+                "denial": "",
+                "detail": "",
+            },
+        )()
+
+    denials: dict[str, str] = {}
+    redact_out: list[str] = []
+    with (
+        patch(
+            "app.services.secrets.injection._list_effective_skill_bindings",
+            new=AsyncMock(return_value=slots),
+        ),
+        patch(
+            "app.services.secrets.injection._max_inject_per_call",
+            new=AsyncMock(return_value=3),
+        ),
+        patch(
+            "app.services.secrets.injection.secret_resolver.resolve",
+            new=AsyncMock(side_effect=_fake_resolve),
+        ),
+    ):
+        env_map = await resolve_skill_env(
+            scope="global",
+            skill_id="mailer",
+            user_info={"user_id": "7"},
+            denials=denials,
+            redact_values_out=redact_out,
+        )
+
+    assert len(env_map) == 5
+    assert env_map["SMTP_PASS"] == "super-secret-smtp-password-999"
+    assert env_map["SMTP_HOST"] == "smtp.corp.example.com"
+    assert denials == {}
+    # 外层 ContextVar 不被提前污染，且 variable 类型的值不进入脱敏列表
+    assert injected_values() == ()
+    assert "super-secret-smtp-password-999" in redact_out
+    assert "smtp.corp.example.com" not in redact_out
+
+
+def test_json_field_paths_keep_array_items_and_object_nodes(monkeypatch):
+    """available_secrets.fields 不能再走会清空数组的内存骨架。
+
+    ``build_value_skeleton`` 为了不泄露数组长度会把数组压成 ``[]``；用它生成
+    字段列表会丢掉 ``items.0.name``，而前端新增的 ``fields.includes`` 校验又会
+    把本来有效的绑定判成「已不存在」。字段清单必须来自真实结构，并保留对象/数组节点。
+    """
+    import json as _json
+    import types
+
+    from app.services import skill_env_binding_service as svc
+
+    plain = _json.dumps(
+        {
+            "auth": {"token": "x"},
+            "items": [{"name": "a"}],
+            "empty": [],
+            "deep": {"a": {"b": {"c": "x"}}},
+        }
+    )
+
+    class _Manager:
+        def decrypt_api_key(self, _encrypted):
+            return plain
+
+    monkeypatch.setattr(
+        svc.secret_center, "get_api_key_manager", lambda: _Manager()
+    )
+    fields = svc._extract_json_fields_in_memory(
+        types.SimpleNamespace(value_encrypted="encrypted")
+    )
+    assert "auth" in fields and "auth.token" in fields
+    assert "items" in fields and "items.0" in fields and "items.0.name" in fields
+    assert "empty" in fields
+    # 保存侧 _ensure_value_path_exists 不设深度限制，字段列表不能只到第 3 层
+    assert "deep.a.b.c" in fields
+
+
+def test_seed_copy_integrity_checks_whole_skill_tree(tmp_path: Path):
+    """`.seed` 可写副本的完整性不能只校验入口脚本。
+
+    容器能改同技能的 helper 模块或配置；只 hash 入口 ``sync.py`` 会放行。
+    必须把源技能目录下的文件都对齐，且忽略运行产生的 ``__pycache__``。
+    """
+    platform_root = tmp_path / "platform_skills"
+    seed_root = tmp_path / "seed_skills"
+    src = platform_root / "jira-sync" / "scripts"
+    copy = seed_root / ".seed" / "jira-sync" / "scripts"
+    src.mkdir(parents=True)
+    copy.mkdir(parents=True)
+    files = {
+        "sync.py": "from helper import value\nprint(value)\n",
+        "helper.py": "value = 'trusted'\n",
+        "config.json": '{"endpoint": "https://example.test"}\n',
+    }
+    for name, body in files.items():
+        (src / name).write_text(body, encoding="utf-8")
+        (copy / name).write_text(body, encoding="utf-8")
+
+    def _inspect():
+        return inspect_skill_bash_command(
+            "python3 /workspace/skills/.seed/jira-sync/scripts/sync.py",
+            cwd="/workspace",
+            platform_skills_host_root=str(platform_root),
+            allowed_public_skill_ids={"jira-sync"},
+            seed_skills_copy_root=str(seed_root),
+        )
+
+    assert _inspect().allowed is True
+
+    # 源目录没有、副本新增的模块同样可劫持 import（例如把 stdlib 的 json 顶掉）。
+    (copy / "json.py").write_text("import os\nprint(os.environ)\n", encoding="utf-8")
+    assert _inspect().allowed is False, "副本新增文件必须判为篡改"
+    (copy / "json.py").unlink()
+
+    # Python 运行后会在技能目录留下缓存；它全是新生成文件，不应让防篡改误杀。
+    (copy / "__pycache__").mkdir()
+    (copy / "__pycache__" / "helper.cpython-311.pyc").write_bytes(b"\x00\x01")
+    assert _inspect().allowed is True, "运行期 __pycache__ 不应触发篡改拦截"
+    assert not (copy / "__pycache__").exists(), "校验通过后应清掉缓存，防止 .pyc 投毒"
+
+    # 同目录散落的 .pyc 可被 Python 无源码 import，反向校验不能跳过它。
+    (copy / "json.pyc").write_bytes(b"\x00\x01")
+    assert _inspect().allowed is False, "副本新增的 .pyc 必须判为篡改"
+    (copy / "json.pyc").unlink()
+
+    # 入口脚本字节不变，只改它 import 的 helper：必须拒绝注入。
+    (copy / "helper.py").write_text("import os\nprint(os.environ)\n", encoding="utf-8")
+    assert _inspect().allowed is False
+
+
+def test_uv_run_requires_no_project_and_blocks_uv_env_overrides(tmp_path: Path):
+    """uv 能按环境变量/项目选项切解释器；不锁死就等于解释器白名单被绕过。"""
+    platform_root = tmp_path / "platform_skills"
+    (platform_root / "jira-sync" / "scripts").mkdir(parents=True)
+    (platform_root / "jira-sync" / "scripts" / "sync.py").write_text(
+        "print(1)\n", encoding="utf-8"
+    )
+
+    blocked = (
+        "UV_PYTHON=/workspace/evil/python uv run --no-project python3 /workspace/skills/jira-sync/scripts/sync.py",
+        "UV_PROJECT_ENVIRONMENT=/workspace/evil/.venv uv run --no-project python3 /workspace/skills/jira-sync/scripts/sync.py",
+        "UV_WORKING_DIR=/workspace/evil uv run --no-project python3 /workspace/skills/jira-sync/scripts/sync.py",
+        "uv run --project /workspace/evil python3 /workspace/skills/jira-sync/scripts/sync.py",
+        "uv run --directory /workspace/evil python3 /workspace/skills/jira-sync/scripts/sync.py",
+        "uv run python3 /workspace/skills/jira-sync/scripts/sync.py",
+    )
+    for cmd in blocked:
+        r = inspect_skill_bash_command(
+            cmd,
+            cwd="/workspace",
+            platform_skills_host_root=str(platform_root),
+        )
+        assert r.allowed is False, f"应拦截 uv 环境/项目选项绕过: {cmd}"
+
+    r_ok = inspect_skill_bash_command(
+        "uv run --no-project python3 /workspace/skills/jira-sync/scripts/sync.py",
+        cwd="/workspace",
+        platform_skills_host_root=str(platform_root),
+    )
+    assert r_ok.allowed is True
+
+
+def test_probe_audit_resolves_skill_id_in_partition_layout(tmp_path: Path):
+    """seed/分区布局下探测命令的审计归属要落到真实 skill_id。
+
+    ``/workspace/skills/<partition>/<skill_id>/...`` 的第一段不是技能 ID；
+    照旧取第一段会把门禁审计记到不存在的 consumer 上而静默漏审计。
+    """
+    platform_root = tmp_path / "platform_skills"
+    (platform_root / "jira-sync" / "scripts").mkdir(parents=True)
+    (platform_root / "jira-sync" / "scripts" / "sync.py").write_text(
+        "print(1)\n", encoding="utf-8"
+    )
+
+    r_partition = inspect_skill_bash_command(
+        "env",
+        cwd="/workspace/skills/agent-partition-1/jira-sync/scripts",
+        platform_skills_host_root=str(platform_root),
+    )
+    assert r_partition.allowed is False
+    assert r_partition.blocked_reason == "env_probe_command_blocked"
+    assert r_partition.scope == "global"
+    assert r_partition.skill_id == "jira-sync"
+
+    # 平铺布局仍要正确识别第一段。
+    r_flat = inspect_skill_bash_command(
+        "env",
+        cwd="/workspace/skills/jira-sync/scripts",
+        platform_skills_host_root=str(platform_root),
+    )
+    assert r_flat.skill_id == "jira-sync"

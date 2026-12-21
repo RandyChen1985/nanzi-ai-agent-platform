@@ -90,3 +90,18 @@ def test_admin_secret_center_wires_multiselect_in_card_and_list_views() -> None:
     assert "z-[55]" in source
     assert "pb-20" in source
     assert "生成脚本代码" in actions
+
+
+def test_modal_only_marks_structured_fields_fetched_after_success() -> None:
+    """字段拉取失败后不能留一个「已拉过」的假缓存。
+
+    ``fetchedFieldIds`` 必须在请求成功后再登记；否则一次网络失败后，同一弹窗
+    生命周期内不会再重试，而且并发再拉时会因旧请求被 seq 作废、又无人补拉，
+    字段选择器会永久空白。
+    """
+    source = MODAL.read_text(encoding="utf-8")
+
+    fetched_at = source.index("fetchedFieldIds.add(item.id)")
+    request_at = source.index("const res = await axios.get(url)")
+    assert fetched_at > request_at
+    assert "fieldsBySecretId.value = { ...fieldsBySecretId.value, [item.id]: paths }" in source

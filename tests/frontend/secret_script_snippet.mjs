@@ -139,7 +139,7 @@ const pyCompact = generatePythonSnippet([smtpMine], dictOnlyConfigs, {
   pythonIncludeUsage: false,
 })
 assert.ok(!pyCompact.includes('def get_secret('))
-assert.ok(pyCompact.includes('SMTP = json.loads(subprocess.check_output(["nanzi-credential", "get", "mail.chenxl.smtp"], text=True))'))
+assert.ok(pyCompact.includes('SMTP = json.loads(subprocess.check_output(["nanzi-credential", "get", "mail.chenxl.smtp"], text=True, timeout=30))'))
 assert.ok(!pyCompact.includes('print('))
 
 // 6. Bash 模式：python3 解析与 jq 解析两条分支均正确引用 secret_key 与字段
@@ -173,5 +173,42 @@ assert.deepEqual(
   warns.find((w) => w.kind === 'missing_script_scene')?.keys,
   ['billing.stripe.live_key'],
 )
+
+// 8. 凭据名称含换行不得逃逸注释造成代码注入；Bash 自动规避只读/危险变量名；重复 key 与未授权系统凭据给告警
+const newlineSecret = {
+  id: 's_nl',
+  name: '生产密钥\nimport os; os.system("id")',
+  secret_key: 'path',
+  owner_scope: 'system',
+  value_format: 'text',
+  status: 'active',
+  allowed_scenarios: ['script_env'],
+  grant_count: 0,
+}
+const nlCfg = buildDefaultEntryConfigs([newlineSecret], {})
+const pyNl = generatePythonSnippet([newlineSecret], nlCfg, { pythonIncludeUsage: false })
+assert.ok(!pyNl.includes('\nimport os;'), '凭据名称中的换行不得逃逸为可执行 Python 语句')
+const bashNl = generateBashSnippet([newlineSecret], nlCfg)
+assert.ok(!bashNl.includes('\nimport os;'), '凭据名称中的换行不得逃逸为可执行 Bash 语句')
+assert.ok(!bashNl.includes('\nPATH=$('), 'Bash 不得覆盖 PATH 等系统关键变量')
+assert.ok(bashNl.includes('PATH_VAL=$(nanzi-credential get'), bashNl)
+
+const extraWarns = collectSnippetWarnings([
+  newlineSecret,
+  { ...feishuToken, id: 's3_dup', owner_scope: 'system' },
+  feishuToken,
+])
+assert.ok(extraWarns.some((w) => w.kind === 'ungranted_system_secret'))
+assert.ok(extraWarns.some((w) => w.kind === 'duplicate_secret_key'))
+
+// 9. 片段生成必须和绑定面板一样规避 BASH_ENV / NODE_OPTIONS / LD_AUDIT 等危险变量名
+const bashEnvSecret = { ...feishuToken, id: 's_bashenv', secret_key: 'BASH_ENV' }
+const nodeOptSecret = { ...feishuToken, id: 's_nodeopts', secret_key: 'NODE_OPTIONS' }
+const dangerousCfg = buildDefaultEntryConfigs([bashEnvSecret, nodeOptSecret], {})
+const dangerousBash = generateBashSnippet([bashEnvSecret, nodeOptSecret], dangerousCfg)
+assert.ok(dangerousBash.includes('BASH_ENV_VAL=$('), dangerousBash)
+assert.ok(dangerousBash.includes('NODE_OPTIONS_VAL=$('), dangerousBash)
+assert.ok(!dangerousBash.includes('\nBASH_ENV=$('))
+assert.ok(!dangerousBash.includes('\nNODE_OPTIONS=$('))
 
 console.log('secret_script_snippet: all assertions passed')

@@ -24,7 +24,7 @@ async def _fake_admin():
 
 async def _fake_db_session():
     """端点里的 session 只被透传给 service；用例都拦在 service 边界。"""
-    yield SimpleNamespace()
+    yield SimpleNamespace(commit=AsyncMock())
 
 
 def _route_paths(app: FastAPI) -> set[str]:

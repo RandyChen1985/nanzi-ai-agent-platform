@@ -353,6 +353,26 @@ def _actor_user_id(actor: Any) -> int | None:
     return _coerce_user_id(raw)
 
 
+def _actor_user_id_str(actor: Any) -> str | None:
+    """提取字符串形式的用户 ID（不强转 int，兼容 VARCHAR(64) 的 bound_by_user_id）。"""
+    if isinstance(actor, dict):
+        raw = actor.get("user_id") or actor.get("id")
+        if raw is not None:
+            text = str(raw).strip()
+            if text:
+                return text
+    return None
+
+
+async def _safe_rollback(session: AsyncSession | None) -> None:
+    """数据库异常后安全回滚事务，避免 PostgreSQL 进入 InFailedSqlTransaction 污染后续语句。"""
+    if session is not None and hasattr(session, "rollback"):
+        try:
+            await session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 async def remove_skill_references(
     session: AsyncSession | None,
     *,
@@ -386,6 +406,7 @@ async def remove_skill_references(
                 session, skill_id=skill_id
             )
         except Exception as exc:  # noqa: BLE001
+            await _safe_rollback(session)
             logger.warning("[SkillRename] 智能体绑定清理失败: %s", exc)
             report["warnings"].append("部分智能体的技能白名单未能同步，请在智能体配置里重新勾选")
         try:
@@ -397,6 +418,7 @@ async def remove_skill_references(
                 session, platform_skill_id=skill_id, actor_user_id=_actor_user_id(actor)
             )
         except Exception as exc:  # noqa: BLE001
+            await _safe_rollback(session)
             logger.warning("[SkillRename] 发布血缘标记失败: %s", exc)
             report["warnings"].append("发布记录未能标记为已下架，请到技能发布列表人工核对")
     else:
@@ -411,6 +433,7 @@ async def remove_skill_references(
                     session, user_id=user_id, skill_id=skill_id
                 )
             except Exception as exc:  # noqa: BLE001
+                await _safe_rollback(session)
                 logger.warning("[SkillRename] 平台副本查询失败: %s", exc)
                 active = []
             if active:
@@ -430,10 +453,11 @@ async def remove_skill_references(
                 session,
                 skill_id=skill_id,
                 scope=scope,
-                owner_id=_actor_user_id(actor) if scope == "personal" else None,
-                actor_id=_actor_user_id(actor),
+                owner_id=_actor_user_id_str(actor) if scope == "personal" else None,
+                actor_id=_actor_user_id_str(actor),
             )
         except Exception as exc:  # noqa: BLE001
+            await _safe_rollback(session)
             logger.warning("[SkillRename] 技能凭据环境变量绑定清理失败: %s", exc)
             report["warnings"].append("该技能关联的凭据环境变量绑定未能自动清理，请到凭据中心核对")
 
@@ -516,6 +540,7 @@ async def rename_skill(
             owner_id=_actor_user_id(actor) if scope == "personal" else None,
         )
     except Exception as exc:  # noqa: BLE001
+        await _safe_rollback(session)
         logger.warning("[SkillRename] 发布谱系同步失败: %s", exc)
         report["warnings"].append(
             (
@@ -532,6 +557,7 @@ async def rename_skill(
                 session, old_skill_id=old_skill_id, new_skill_id=new_skill_id
             )
         except Exception as exc:  # noqa: BLE001
+            await _safe_rollback(session)
             logger.warning("[SkillRename] 智能体绑定同步失败: %s", exc)
             report["warnings"].append("部分智能体的技能白名单未能同步，请在智能体配置里重新勾选")
 
@@ -540,6 +566,7 @@ async def rename_skill(
                 session, old_skill_id=old_skill_id, new_skill_id=new_skill_id
             )
         except Exception as exc:  # noqa: BLE001
+            await _safe_rollback(session)
             logger.warning("[SkillRename] 禁用技能权限行同步失败: %s", exc)
             report["warnings"].append(
                 "「禁用技能」权限行未能同步（技能已改名）：旧 ID 的禁用规则会失配，"
@@ -556,9 +583,10 @@ async def rename_skill(
             old_skill_id=old_skill_id,
             new_skill_id=new_skill_id,
             scope=scope,
-            owner_id=_actor_user_id(actor) if scope == "personal" else None,
+            owner_id=_actor_user_id_str(actor) if scope == "personal" else None,
         )
     except Exception as exc:  # noqa: BLE001
+        await _safe_rollback(session)
         logger.warning("[SkillRename] 技能凭据环境变量绑定重命名同步失败: %s", exc)
         report["warnings"].append("该技能的凭据环境变量绑定未能同步到新 ID，请打开技能详情重新绑定")
 

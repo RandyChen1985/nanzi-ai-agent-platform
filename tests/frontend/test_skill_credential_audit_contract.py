@@ -64,3 +64,26 @@ def test_skills_management_mounts_audit_panel_in_drawer_and_review():
     assert 'v-show="drawerMainTab === \'code\'"' in src
     assert "watch(drawerMainTab" in src
     assert "drawerAuditSummary.value = null" in src
+
+
+def test_audit_panel_warns_whenever_any_script_was_not_scanned():
+    """边界不是只有「全部被跳过」才算不完整。
+
+    ``truncated`` 现在也包含「单个脚本 >512KB 被跳过」。只要它非空，评分就不
+    能显示绿色 100 分，文案也不能错说成「已达单次扫描上限」。之前只处理
+    ``scanned_files===0`` 的极端情况，1 个正常 + 1 个超大脚本仍然绿灯。
+    """
+    src = AUDIT_PANEL.read_text(encoding="utf-8")
+
+    # 两种告警色判断都必须把 truncated 作为独立条件，而不是只跟 scanned_files===0 绑定
+    assert "report.summary.error > 0 || report.summary.truncated" in src
+    assert "scanned_files === 0 && report.summary.truncated" not in src
+    # 计数上限与被跳过超大文件混在同一个布尔里，文案不能只提数量上限
+    assert "已达单次扫描上限" not in src
+    assert "存在未扫描脚本" in src
+    # 评分/复制报告/列表徽标也不能在截断时继续呈「完整合规」
+    assert "存在未扫描脚本，结果不完整" in src
+    assert "扫描完整性" in src
+    skills_src = SKILLS_VIEW.read_text(encoding="utf-8")
+    assert "drawerAuditSummary.truncated" in skills_src
+    assert "未全量" in skills_src

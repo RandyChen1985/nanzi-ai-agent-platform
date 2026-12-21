@@ -128,8 +128,13 @@ def test_delete_platform_skill_syncs_agent_and_conversation_references(global_sk
     body = response.json()
     assert "物理彻底移除" in body["message"]
     assert not (global_skills_dir / "demo-skill").exists(), "目录必须真的被删掉"
-    # 三处引用都要出现在 synced 里（这里的 DB 查询返回空，所以数量是 0/[]，但链路必须跑到）
-    assert set(body["data"]["synced"]) == {"agents", "publications", "conversations"}
+    # 四处引用都要出现在 synced 里（这里的 DB 查询返回空，所以数量是 0/[]，但链路必须跑到）
+    assert set(body["data"]["synced"]) == {
+        "agents",
+        "publications",
+        "conversations",
+        "secret_bindings",
+    }
     assert body["data"]["synced"]["conversations"] == 1
     assert body["data"]["warnings"] == []
 
