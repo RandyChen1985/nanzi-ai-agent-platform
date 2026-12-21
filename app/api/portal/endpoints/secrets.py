@@ -484,6 +484,10 @@ async def _audit_readable(
             ).all()
             for row_id, row_name in named:
                 target_names[(consumer_type, str(row_id))] = str(row_name or "")
+        for skill_cid in consumer_want.get("skill") or set():
+            from app.services.skill_env_binding_service import format_skill_consumer_label
+
+            target_names[("skill", str(skill_cid))] = format_skill_consumer_label(str(skill_cid))
 
     user_labels: Dict[str, str] = {}
     if user_want:
@@ -1268,6 +1272,10 @@ async def get_bindings(
             ).all()
             for row_id, row_name in named:
                 names[(consumer_type, str(row_id))] = str(row_name or "")
+        for skill_cid in ids_by_type.get("skill") or set():
+            from app.services.skill_env_binding_service import format_skill_consumer_label
+
+            names[("skill", str(skill_cid))] = format_skill_consumer_label(str(skill_cid))
 
     rule_on_miss = await _rule_shadow_map(db, [binding for binding, _secret in rows])
 
@@ -2850,6 +2858,10 @@ async def admin_list(
             ).all()
             for row_id, row_name in rows_named:
                 names[(consumer_type, str(row_id))] = str(row_name or "")
+        for skill_cid in ids_by_type.get("skill") or set():
+            from app.services.skill_env_binding_service import format_skill_consumer_label
+
+            names[("skill", str(skill_cid))] = format_skill_consumer_label(str(skill_cid))
 
     # 「授权范围」原先渲染成「用户 · 62」——管理员拿这个数字判断不了是谁，
     # 得先去用户表反查，而这一栏问的恰恰是「这条凭据给了谁」。所以 owners 在这里
@@ -3336,6 +3348,7 @@ _CONSUMER_SCENE = {
     "mcp_server": "mcp",
     "api_tool": "api_tool",
     "script_tool": "script_env",
+    "skill": "script_env",
     "agent": "agent",
 }
 

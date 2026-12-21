@@ -40,6 +40,7 @@ export interface AuditFinding {
   source_kind: string
   secret_key?: string | null
   field_path?: string | null
+  env_var?: string | null
   center_check: string
   title: string
   reason: string
@@ -110,6 +111,7 @@ const emit = defineEmits<{
   (e: 'fill-reject-comment', text: string): void
   (e: 'loaded', summary: AuditSummaryPayload): void
   (e: 'open-file', path: string): void
+  (e: 'bind-env', varName: string): void
 }>()
 
 const { showToast } = useToast()
@@ -187,6 +189,22 @@ const scoreLabel = computed(() => {
   if (sum.warn > 0) return '整体可用，有健壮性建议'
   return '脚本凭据取用完全合规'
 })
+
+const envBoundPassCount = computed(() => {
+  return (report.value?.findings ?? []).filter(
+    (item) => item.rule_code === 'ENV_BOUND_COMPLIANT',
+  ).length
+})
+
+function findingBadgeLabel(item: AuditFinding): string {
+  if (item.rule_code === 'ENV_BOUND_COMPLIANT') return '已绑定托管 · 合规'
+  return SEVERITY_META[item.severity].label
+}
+
+function findingShortLabel(item: AuditFinding): string {
+  if (item.rule_code === 'ENV_BOUND_COMPLIANT') return '绑定合规'
+  return SEVERITY_META[item.severity].shortLabel
+}
 
 const filteredFindings = computed<AuditFinding[]>(() => {
   const list = report.value?.findings ?? []
@@ -687,6 +705,9 @@ defineExpose({
               <div class="mt-0.5 truncate text-[11px] text-gray-500">
                 共扫 {{ report.summary.scanned_files }} 个脚本 · {{ report.summary.total }} 条提取项
               </div>
+              <div v-if="envBoundPassCount > 0" class="mt-0.5 truncate text-[10px] font-medium text-emerald-700">
+                含 {{ envBoundPassCount }} 项因「环境变量绑定」已托管而合规
+              </div>
               <div v-if="report.summary.truncated" class="mt-0.5 text-[10px] text-amber-600">
                 已达单次扫描上限，仅展示前 {{ report.summary.scanned_files }} 个脚本
               </div>
@@ -796,7 +817,7 @@ defineExpose({
                     :class="SEVERITY_META[item.severity].badgeClass"
                   >
                     <span class="h-1.5 w-1.5 rounded-full" :class="SEVERITY_META[item.severity].dotClass" />
-                    {{ SEVERITY_META[item.severity].label }}
+                    {{ findingBadgeLabel(item) }}
                   </span>
                   <span class="truncate font-mono text-[10px] text-gray-400">
                     {{ item.file }}:{{ item.line }}
@@ -829,7 +850,7 @@ defineExpose({
                       class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold"
                       :class="SEVERITY_META[selectedFinding.severity].badgeClass"
                     >
-                      {{ SEVERITY_META[selectedFinding.severity].label }}
+                      {{ findingBadgeLabel(selectedFinding) }}
                     </span>
                     <span class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[10px] text-gray-600">
                       {{ selectedFinding.rule_code }}
@@ -840,14 +861,36 @@ defineExpose({
                   </div>
                   <h4 class="mt-1.5 text-sm font-bold text-gray-900">{{ selectedFinding.title }}</h4>
                 </div>
-                <button
-                  v-if="!reviewMode"
-                  type="button"
-                  class="shrink-0 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-100"
-                  @click="emit('open-file', selectedFinding.file)"
-                >
-                  打开脚本文件
-                </button>
+                <div v-if="!reviewMode" class="flex shrink-0 items-center gap-1.5">
+                  <button
+                    v-if="['ENV_VAR_UNAVAILABLE_IN_SKILL', 'CUSTOM_ENV_VAR_IN_SKILL', 'ENV_BINDING_NOT_READY', 'ENV_BOUND_COMPLIANT'].includes(selectedFinding.rule_code)"
+                    type="button"
+                    class="rounded-lg border px-2.5 py-1 text-[11px] font-bold"
+                    :class="
+                      selectedFinding.rule_code === 'ENV_BOUND_COMPLIANT'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                        : 'border-primary/30 bg-primary/5 text-primary hover:bg-primary/10'
+                    "
+                    @click="emit('bind-env', selectedFinding.env_var || selectedFinding.var_name)"
+                  >
+                    {{ selectedFinding.rule_code === 'ENV_BOUND_COMPLIANT' ? '管理环境变量绑定' : '⚡ 去环境变量绑定' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-100"
+                    @click="emit('open-file', selectedFinding.file)"
+                  >
+                    打开脚本文件
+                  </button>
+                </div>
+              </div>
+
+              <!-- 绑定托管专属说明条：明确告知是因环境变量绑定才判定为绿色合规 -->
+              <div
+                v-if="selectedFinding.rule_code === 'ENV_BOUND_COMPLIANT'"
+                class="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] leading-relaxed text-emerald-800"
+              >
+                <strong>合规说明：</strong>该变量通过环境变量读取，未配置绑定时本会提示未托管；由于你已在「环境变量绑定」中关联就绪凭据，运行期将按单命令作用域自动注入，故判定为绿色合规（移除绑定后将恢复提示）。
               </div>
 
               <!-- 诊断说明与凭据中心核验 -->
@@ -998,7 +1041,7 @@ defineExpose({
                       class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold"
                       :class="SEVERITY_META[item.severity].badgeClass"
                     >
-                      {{ SEVERITY_META[item.severity].shortLabel }}
+                      {{ findingShortLabel(item) }}
                     </span>
                   </td>
                   <td class="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-gray-600">

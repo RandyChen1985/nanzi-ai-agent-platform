@@ -56,6 +56,7 @@ SCRIPT_SCENES: frozenset[str] = frozenset({SCENE_SCRIPT_ENV, SCENE_SANDBOX_SCRIP
 CONSUMER_MCP = "mcp_server"
 CONSUMER_API_TOOL = "api_tool"
 CONSUMER_SCRIPT = "script_tool"
+CONSUMER_SKILL = "skill"
 CONSUMER_AGENT = "agent"
 
 # ── 拒绝原因（会落进 sys_secret_usage_logs.result）───────────────────────
@@ -73,6 +74,8 @@ DENY_RULE_MISS = "rule_miss"
 #: 当前用户的可见集合里。和「没有绑定」分开记，否则脚本报错时看不出是名字写错
 #: 还是权限不够——前者改脚本，后者改授权，处理方式完全不同。
 DENY_NOT_FOUND = "not_found"
+#: Skill Bash 作用域注入门禁拒绝（如复合串联命令夹带 env/printenv 探测）
+DENY_COMMAND_GUARD = "denied_by_command_guard"
 
 # ── 类型常量 ────────────────────────────────────────────────────────────
 TYPE_CREDENTIAL = "credential"

@@ -555,7 +555,12 @@ async def test_remove_skill_references_cleans_all_three_places(monkeypatch):
         _FakeDbSession(), skill_id="public-demo-12345678", scope="global", actor={"user_id": 1}
     )
 
-    assert report["synced"] == {"agents": ["agent-1"], "publications": 1, "conversations": 2}
+    assert report["synced"] == {
+        "agents": ["agent-1"],
+        "publications": 1,
+        "secret_bindings": 0,
+        "conversations": 2,
+    }
     assert report["warnings"] == []
     # 平台技能必须扫全库，因此**不能**带用户边界（owner_id=None）
     mounts.assert_awaited_once_with(

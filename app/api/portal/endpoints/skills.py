@@ -39,6 +39,12 @@ from app.services.skill_rename_service import (
     validate_skill_id,
 )
 from app.services.skill_credential_audit import audit_skill_directory
+from app.services.skill_env_binding_service import (
+    SkillEnvBindingError,
+    SkillEnvPermissionError,
+    get_skill_env_bindings,
+    save_skill_env_bindings,
+)
 from app.services.skill_publication_service import (
     DELETED_ACTOR_NAME,
     PublicationConflictError,
@@ -117,6 +123,17 @@ class SkillAssetCreateRequest(BaseModel):
 
 class RejectPublicationRequest(BaseModel):
     comment: str
+
+
+class SkillEnvBindingItemRequest(BaseModel):
+    var_name: str
+    secret_id: str = ""
+    value_path: str = ""
+
+
+class SkillEnvBindingsSaveRequest(BaseModel):
+    is_global: bool = False
+    items: List[SkillEnvBindingItemRequest] = []
 
 
 class RevokePublicationRequest(BaseModel):
@@ -984,6 +1001,7 @@ async def audit_platform_skill_credentials(
             user_id=user_id,
             dept_code=dept_code,
             include_all_system=is_system_admin,
+            scope="global",
         )
         return {"status": "success", "data": report}
     except HTTPException:
@@ -991,6 +1009,89 @@ async def audit_platform_skill_credentials(
     except Exception as exc:
         logger.error("[Skills] Failed to audit skill %s: %s", skill_id, exc)
         raise HTTPException(status_code=500, detail="脚本凭据体检失败")
+
+
+def _can_manage_platform_skill_global_env(user: Dict[str, Any]) -> bool:
+    """仅系统管理员（role == 'admin'）可维护平台技能的全局默认凭据绑定。
+
+    与凭据中心（secrets.py `_is_admin`）及 MCP / API / 脚本工具全局绑定口径保持
+    100% 一致：全局默认绑定动的是系统级凭据，若放开给非系统管理员，在存在未授权
+    系统凭据时整表保存会造成静默误删。
+    """
+    return str(user.get("role") or "") == "admin"
+
+
+@router.get("/{skill_id}/env-bindings", summary="获取平台技能的环境变量凭据绑定")
+async def get_platform_skill_env_bindings(
+    skill_id: str,
+    user: Dict = Depends(require_api_key),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """查询平台技能的全局默认绑定 + 当前用户的个人覆盖绑定（绝不返回凭据明文）。"""
+    try:
+        skill_dir = validate_secure_skill_path(skill_id)
+        if not os.path.exists(skill_dir) or not os.path.isdir(skill_dir):
+            raise HTTPException(status_code=404, detail="技能未找到")
+
+        user_id = str(user.get("user_id") or user.get("id") or "")
+        dept_code = str(user.get("dept_code") or "") or None
+        is_system_admin = _can_manage_platform_skill_global_env(user)
+        data = await get_skill_env_bindings(
+            session,
+            scope="global",
+            skill_id=skill_id,
+            user_id=user_id,
+            dept_code=dept_code,
+            can_edit_global=is_system_admin,
+            include_all_system=is_system_admin,
+        )
+        return {"status": "success", "data": data}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("[Skills] Failed to load env bindings for %s: %s", skill_id, exc)
+        raise HTTPException(status_code=500, detail="加载技能环境变量绑定失败")
+
+
+@router.put("/{skill_id}/env-bindings", summary="保存平台技能的环境变量凭据绑定")
+async def update_platform_skill_env_bindings(
+    skill_id: str,
+    req: SkillEnvBindingsSaveRequest,
+    user: Dict = Depends(require_api_key),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """整表原子保存平台技能的个人覆盖绑定或管理员全局默认绑定。"""
+    try:
+        skill_dir = validate_secure_skill_path(skill_id)
+        if not os.path.exists(skill_dir) or not os.path.isdir(skill_dir):
+            raise HTTPException(status_code=404, detail="技能未找到")
+
+        user_id = str(user.get("user_id") or user.get("id") or "")
+        dept_code = str(user.get("dept_code") or "") or None
+        actor_name = str(user.get("real_name") or user.get("user_name") or user.get("username") or "") or None
+        is_system_admin = _can_manage_platform_skill_global_env(user)
+        data = await save_skill_env_bindings(
+            session,
+            scope="global",
+            skill_id=skill_id,
+            items=[item.model_dump() for item in req.items],
+            is_global=bool(req.is_global),
+            user_id=user_id,
+            actor_name=actor_name,
+            dept_code=dept_code,
+            can_edit_global=is_system_admin,
+            is_system_admin=is_system_admin,
+        )
+        return {"status": "success", "data": data, "message": "技能环境变量绑定已保存"}
+    except SkillEnvPermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except SkillEnvBindingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("[Skills] Failed to save env bindings for %s: %s", skill_id, exc)
+        raise HTTPException(status_code=500, detail="保存技能环境变量绑定失败")
 
 @router.get("/{skill_id}/export", summary="导出平台技能为 zip 压缩包")
 async def export_skill_archive(

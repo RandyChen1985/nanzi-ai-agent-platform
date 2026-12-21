@@ -86,6 +86,8 @@ DENIAL_REASONS = {
     "type_mismatch": "凭据里这个字段的值转不成参数声明的类型",
     # 调用方没有收集拒绝原因时的兜底：至少别把它记成成功
     "reference_unresolved": "凭据取到了，但没取出要注入的值",
+    # Skill Bash 作用域注入安全门禁拦截（防止命令串联探测 env）
+    "denied_by_command_guard": "命令包含串联或环境变量探测指令，安全门禁拒绝自动注入",
 }
 
 
@@ -123,6 +125,10 @@ DENIAL_HINTS = {
     # 只有先重试；仍然失败时，最可能是绑定指向的字段在凭据里是空值。
     "reference_unresolved": (
         "先重试一次（这条是没拿到具体原因时的兜底）；仍失败请核对该槽位绑定的凭据字段是否为空值"
+    ),
+    "denied_by_command_guard": (
+        "请以单条直接执行脚本的方式调用 Skill（例如 `python3 skills/<id>/scripts/run.py`），"
+        "不要在同条命令中串联 `&&` / `;` / `|` 或执行 `env` / `printenv`"
     ),
 }
 
@@ -1696,6 +1702,115 @@ async def apply_script_env_bindings(
         else:
             _record(
                 denials, slot, result.denial,
+                detail=getattr(result, "detail", "") or "",
+                details=denial_details,
+            )
+    return resolved
+
+
+async def resolve_skill_env(
+    *,
+    scope: str,
+    skill_id: str,
+    user_info: Any,
+    denials: dict[str, str] | None = None,
+    denial_details: dict[str, str] | None = None,
+    conversation_id: str | None = None,
+    redact_values_out: list[str] | None = None,
+) -> dict[str, str]:
+    """解析指定 Skill 要注入给单次 Bash 子进程的环境变量，返回 ``{变量名: 值}``。
+
+    复用与 ``resolve_script_env`` 完全一致的策略闸门（平台总开关 + 用户偏好开关 +
+    凭据状态/有效期/``script_env`` 场景/授权 + 单次注入上限 + 实时输出脱敏登记）。
+    仅对 ``credential``（密钥类）登记脱敏，``variable``（如报告名/输出文件名）不误打码。
+    """
+    if denials is None:
+        denials = {}
+
+    from app.services.secrets.policy import CONSUMER_SKILL, SCENE_SCRIPT_ENV, TYPE_VARIABLE
+    from app.services.skill_env_binding_service import (
+        FORBIDDEN_BIND_ENV_VARS,
+        skill_consumer_id,
+    )
+
+    user_id, dept_code = _current_user(user_info)
+    user_attrs = _current_user_attrs(user_info)
+    if not user_id or not skill_id:
+        return {}
+
+    cid = skill_consumer_id(scope, skill_id)
+    slots = await list_bound_slots(
+        CONSUMER_SKILL, cid, prefix="env:", user_id=user_id
+    )
+    if not slots:
+        return {}
+
+    plain_cache: dict[str, str] = {}
+    visible_cache: dict[tuple[str, str], list] = {}
+    trace_id = _current_trace_id()
+    conv_id = str(conversation_id or "").strip() or _current_conversation_id()
+
+    resolved: dict[str, str] = {}
+    limit = await _max_inject_per_call()
+    if len(slots) > limit:
+        logger.warning(
+            "[SecretInject] 技能 %s 绑了 %s 个环境变量，超过单次注入上限 %s，只注入前 %s 个",
+            cid,
+            len(slots),
+            limit,
+            limit,
+        )
+        slots = slots[:limit]
+
+    for slot in slots:
+        name = slot.partition(":")[2]
+        if not name or name.upper() in FORBIDDEN_BIND_ENV_VARS:
+            continue
+        try:
+            result = await secret_resolver.resolve(
+                user_id=user_id,
+                scene=SCENE_SCRIPT_ENV,
+                consumer_type=CONSUMER_SKILL,
+                consumer_id=cid,
+                slot=slot,
+                trace_id=trace_id,
+                conversation_id=conv_id,
+                dept_code=dept_code,
+                user_attrs=user_attrs,
+                plain_cache=plain_cache,
+                visible_cache=visible_cache,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("[SecretInject] 技能 %s 的 %s 解析失败", cid, slot, exc_info=True)
+            continue
+        if result.ok and result.value is not None:
+            plain = result.value.reveal()
+            should_redact = getattr(result, "secret_type", "credential") != TYPE_VARIABLE
+            if should_redact:
+                register_injected(plain)
+            picked = _apply_value_path(
+                plain,
+                getattr(result, "value_path", ""),
+                slot=slot,
+                denials=denials,
+                value_format=getattr(result, "value_format", ""),
+            )
+            if picked is _MISSING:
+                await secret_resolver.mark_usage_failed(
+                    getattr(result, "usage_id", None),
+                    (denials or {}).get(slot) or "reference_unresolved",
+                )
+                continue
+            if should_redact and picked:
+                register_injected(picked)
+                if redact_values_out is not None:
+                    redact_values_out.append(picked)
+            resolved[name] = picked
+        else:
+            _record(
+                denials,
+                slot,
+                result.denial,
                 detail=getattr(result, "detail", "") or "",
                 details=denial_details,
             )

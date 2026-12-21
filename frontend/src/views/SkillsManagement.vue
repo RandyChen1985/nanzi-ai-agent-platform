@@ -8,6 +8,7 @@ import SkillPublicationHistoryDrawer from '../components/skill/SkillPublicationH
 import SkillCredentialAuditPanel, {
   type AuditSummaryPayload,
 } from '../components/skill/SkillCredentialAuditPanel.vue'
+import SkillEnvBindingsPanel from '../components/skill/SkillEnvBindingsPanel.vue'
 import {
   PUBLICATION_STATUS_LABELS,
   availablePublisherNames,
@@ -717,16 +718,32 @@ const refreshSkillLists = async () => {
 const mobileToolsSheetOpen = ref(false)
 const mobileCreateSheetOpen = ref(false)
 const mobileDrawerTab = ref<'editor' | 'files'>('editor')
-const drawerMainTab = ref<'code' | 'audit'>('code')
+const drawerMainTab = ref<'code' | 'audit' | 'env'>('code')
 const drawerAuditSummary = ref<AuditSummaryPayload | null>(null)
+const drawerEnvBindingCount = ref<number | null>(null)
+const pendingBindEnvVar = ref('')
 const drawerCredentialAuditEndpoint = computed(() => {
   if (!activeSkillId.value) return ''
   const apiPrefix = resolveSkillApiPrefix(activeSkillId.value, activeSkillScope.value)
   return `${apiPrefix}/${encodeURIComponent(activeSkillId.value)}/credential-audit`
 })
+const drawerEnvBindingsEndpoint = computed(() => {
+  if (!activeSkillId.value) return ''
+  const apiPrefix = resolveSkillApiPrefix(activeSkillId.value, activeSkillScope.value)
+  return `${apiPrefix}/${encodeURIComponent(activeSkillId.value)}/env-bindings`
+})
 const openFileFromAudit = async (path: string) => {
   drawerMainTab.value = 'code'
   await selectFileForEdit(path)
+}
+const openEnvBindingsFromAudit = (varName: string) => {
+  pendingBindEnvVar.value = varName
+  drawerMainTab.value = 'env'
+}
+const handleEnvBindingsSaved = (count: number) => {
+  drawerEnvBindingCount.value = count
+  // 环境变量绑定变更会影响凭据体检结果，清掉旧徽标让下次切体检自动按最新绑定重算
+  drawerAuditSummary.value = null
 }
 
 const resetMobileOverlays = () => {
@@ -1892,6 +1909,8 @@ const openSkillDetail = async (skillId: string) => {
   mobileDrawerTab.value = 'editor'
   drawerMainTab.value = 'code'
   drawerAuditSummary.value = null
+  drawerEnvBindingCount.value = null
+  pendingBindEnvVar.value = ''
   showDrawer.value = true
   disposeSkillDrawerChart()
   await Promise.all([fetchSkillDetail(skillId), loadSkillDrawerStats()])
@@ -4326,9 +4345,9 @@ onUnmounted(() => {
             </button>
           </div>
 
-          <!-- 抽屉主视图切换条：文档与脚本代码 / 凭据规范体检 -->
+          <!-- 抽屉主视图切换条：文档与脚本代码 / 凭据规范体检 / 环境变量绑定 -->
           <div class="flex shrink-0 items-center justify-between gap-2 border-b border-gray-200 bg-white px-3.5 py-2 sm:px-6">
-            <div class="inline-flex rounded-xl bg-gray-100 p-0.5 text-xs">
+            <div class="inline-flex flex-wrap rounded-xl bg-gray-100 p-0.5 text-xs">
               <button
                 type="button"
                 class="rounded-lg px-3 py-1.5 font-bold transition-all"
@@ -4352,9 +4371,27 @@ onUnmounted(() => {
                   class="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700"
                 >{{ drawerAuditSummary.score }}分</span>
               </button>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition-all"
+                :class="drawerMainTab === 'env' ? 'bg-white text-primary shadow-2xs' : 'text-gray-500 hover:text-gray-800'"
+                @click="drawerMainTab = 'env'"
+              >
+                <span>环境变量绑定</span>
+                <span
+                  v-if="drawerEnvBindingCount !== null && drawerEnvBindingCount > 0"
+                  class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-bold text-primary"
+                >{{ drawerEnvBindingCount }}</span>
+              </button>
             </div>
             <span class="hidden text-[11px] text-gray-400 sm:inline">
-              {{ drawerMainTab === 'audit' ? '静态检查 .py / .sh 是否规范使用 nanzi-credential get' : '在线编辑或预览技能文档与脚本资产' }}
+              {{
+                drawerMainTab === 'audit'
+                  ? '静态检查 .py / .sh 是否规范使用 nanzi-credential get 或已托管环境变量'
+                  : drawerMainTab === 'env'
+                    ? '可视化绑定环境变量，Bash 执行本技能脚本时按单命令作用域自动注入'
+                    : '在线编辑或预览技能文档与脚本资产'
+              }}
             </span>
           </div>
 
@@ -4388,6 +4425,27 @@ onUnmounted(() => {
               :skill-id="activeSkillId"
               @loaded="drawerAuditSummary = $event"
               @open-file="openFileFromAudit"
+              @bind-env="openEnvBindingsFromAudit"
+            />
+          </div>
+
+          <!-- 环境变量可视化绑定视图 -->
+          <div
+            v-if="drawerMainTab === 'env'"
+            class="flex-1 overflow-y-auto bg-slate-50 p-3.5 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-5"
+          >
+            <SkillEnvBindingsPanel
+              v-if="drawerEnvBindingsEndpoint"
+              :bindings-endpoint="drawerEnvBindingsEndpoint"
+              :audit-endpoint="drawerCredentialAuditEndpoint"
+              :skill-name="activeSkillName"
+              :skill-id="activeSkillId"
+              :scope="activeSkillScope"
+              :pending-import-var="pendingBindEnvVar"
+              @loaded="drawerEnvBindingCount = $event"
+              @saved="handleEnvBindingsSaved"
+              @go-audit="drawerMainTab = 'audit'"
+              @consume-import-var="pendingBindEnvVar = ''"
             />
           </div>
 

@@ -132,6 +132,7 @@ class AuditFinding:
     source_kind: str
     secret_key: str = ""
     field_path: str = ""
+    env_var: str = ""
     center_check: str = ""
     title: str = ""
     reason: str = ""
@@ -150,6 +151,7 @@ class AuditFinding:
             "source_kind": self.source_kind,
             "secret_key": self.secret_key,
             "field_path": self.field_path,
+            "env_var": self.env_var,
             "center_check": self.center_check,
             "title": self.title,
             "reason": self.reason,
@@ -899,6 +901,7 @@ def _scan_python_script(
                         line=first_line,
                         lang="python",
                         source_kind=f"{kinds_str} 环境变量",
+                        env_var=env_key,
                         center_check="Skill 通道无环境变量自动注入",
                         title=f"Skill 脚本误用环境变量 {env_key} 读取凭据（运行时必取空或报 KeyError）",
                         reason=(
@@ -924,6 +927,7 @@ def _scan_python_script(
                         line=first_line,
                         lang="python",
                         source_kind=f"{kinds_str} 环境变量",
+                        env_var=env_key,
                         center_check="非敏感自定义环境变量（Skill 默认不注入）",
                         title=f"检测到自定义环境变量 {env_key}（Skill 运行时默认为空或走默认值）",
                         reason=(
@@ -1248,6 +1252,7 @@ def _scan_bash_script(
                             line=idx,
                             lang="bash",
                             source_kind=f"${ref_var} 外部环境变量",
+                            env_var=ref_var,
                             center_check="Skill 通道无环境变量自动注入",
                             title=f"Skill 脚本引用了未定义的敏感环境变量 ${ref_var}",
                             reason=(
@@ -1270,6 +1275,7 @@ def _scan_bash_script(
                         line=idx,
                         lang="bash",
                         source_kind=f"${ref_var} 自定义环境变量",
+                        env_var=ref_var,
                         center_check="非敏感自定义环境变量（Skill 默认不注入）",
                         title=f"检测到未定义的自定义环境变量 ${ref_var}（Skill 运行时默认为空）",
                         reason=(
@@ -1428,8 +1434,14 @@ async def audit_skill_directory(
     user_id: str,
     dept_code: Optional[str] = None,
     include_all_system: bool = False,
+    scope: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """对技能目录（或审核快照目录）执行完整凭据规范扫描体检。"""
+    """对技能目录（或审核快照目录）执行完整凭据规范扫描体检。
+
+    当传入 ``scope``（``"global"`` / ``"personal"``）且存在有效数据库会话时，会联动查询该
+    Skill 的环境变量绑定：已被有效绑定托管的环境变量读取自动升级为「托管合规（pass）」，
+    并返回 ``detected_env_vars`` 供前端「环境变量绑定」面板一键导入。
+    """
     files, truncated = await asyncio.to_thread(collect_skill_script_files, skill_dir)
     catalog = await _load_catalog(
         db,
@@ -1437,6 +1449,23 @@ async def audit_skill_directory(
         dept_code=dept_code,
         include_all_system=include_all_system,
     )
+
+    bound_env_map: Dict[str, Dict[str, Any]] = {}
+    if scope in {"global", "personal"} and db is not None and hasattr(db, "execute"):
+        try:
+            from app.services.skill_env_binding_service import get_bound_env_var_status_map
+
+            bound_env_map = await get_bound_env_var_status_map(
+                db,
+                scope=scope,
+                skill_id=skill_id,
+                user_id=user_id,
+                dept_code=dept_code,
+                include_all_system=include_all_system,
+            )
+        except Exception as exc:  # noqa: BLE001 - 绑定查询失败不阻断体检主体
+            logger.warning("[SkillAudit] 加载 Skill 环境变量绑定状态失败: %s", exc)
+            bound_env_map = {}
 
     findings: List[AuditFinding] = []
     seed = [0]
@@ -1446,6 +1475,75 @@ async def audit_skill_directory(
             findings.extend(_scan_python_script(rel_path, content, catalog, seed))
         else:
             findings.extend(_scan_bash_script(rel_path, content, catalog, seed))
+
+    # 收集脚本中发现的全部自定义/敏感环境变量，并与 Skill 环境变量绑定对账
+    detected_env_by_name: Dict[str, Dict[str, Any]] = {}
+    for item in findings:
+        if item.rule_code not in {"ENV_VAR_UNAVAILABLE_IN_SKILL", "CUSTOM_ENV_VAR_IN_SKILL"}:
+            continue
+        env_name = item.env_var or item.var_name
+        is_sensitive = item.rule_code == "ENV_VAR_UNAVAILABLE_IN_SKILL"
+        binding = bound_env_map.get(env_name)
+        if env_name not in detected_env_by_name:
+            detected_env_by_name[env_name] = {
+                "var_name": env_name,
+                "file": item.file,
+                "line": item.line,
+                "sensitive": is_sensitive,
+                "bound": binding is not None,
+                "ready": bool(binding and binding.get("ready")),
+            }
+        elif is_sensitive:
+            detected_env_by_name[env_name]["sensitive"] = True
+
+        if binding is None:
+            continue
+
+        sec = binding.get("secret") or {}
+        sec_key = sec.get("secret_key") or sec.get("name") or "已绑定凭据"
+        vpath = binding.get("value_path") or ""
+        layer = "平台全局默认" if binding.get("effective_source") == "global" else "个人覆盖"
+        target_label = f"{sec_key}.{vpath}" if vpath else sec_key
+
+        if binding.get("ready"):
+            original_kind = "敏感凭据告警（高危）" if is_sensitive else "自定义环境变量提示（规范建议）"
+            item.severity = "pass"
+            item.rule_code = "ENV_BOUND_COMPLIANT"
+            item.secret_key = str(sec.get("secret_key") or "")
+            item.field_path = str(vpath)
+            item.center_check = f"已由 Skill 环境变量绑定托管（{target_label} · {layer}）"
+            item.title = f"已通过 Skill 环境变量绑定托管 {env_name}（运行期单命令作用域自动注入）"
+            item.reason = (
+                f"原脚本通过环境变量读取 {env_name}，未绑定时本应触发{original_kind}；"
+                f"但检测到已在「环境变量绑定」中关联就绪凭据 {target_label}（{layer}，状态生效且已开启「脚本可用」），"
+                "运行期将按单命令作用域自动注入并脱敏，因此判定为合规通过（若取消绑定将恢复提示）。"
+            )
+            item.advice = "无需修改脚本源码；如需更换凭据、修改字段或取消绑定，可前往「环境变量绑定」Tab 调整。"
+            for sline in item.snippet_lines:
+                if sline.get("hit"):
+                    sline["hit"] = "good"
+        else:
+            item.severity = "error"
+            item.rule_code = "ENV_BINDING_NOT_READY"
+            item.secret_key = str(sec.get("secret_key") or "")
+            item.field_path = str(vpath)
+            if sec.get("status") == "unauthorized":
+                not_ready_reason = "平台全局默认凭据尚未授权给当前账号，请覆盖绑定你自己的凭据或联系管理员授权"
+            elif sec.get("is_inactive"):
+                not_ready_reason = f"绑定的凭据 {sec_key} 已停用或已过期"
+            elif not sec.get("script_allowed"):
+                not_ready_reason = f"绑定的凭据 {sec_key} 尚未勾选「脚本可用」场景"
+            elif sec.get("value_format") == "json" and not vpath:
+                not_ready_reason = f"绑定的结构化凭据 {sec_key} 未指定要提取的 JSON 字段"
+            else:
+                not_ready_reason = "绑定的凭据当前不可用"
+            item.center_check = f"绑定未就绪：{not_ready_reason}"
+            item.title = f"环境变量 {env_name} 已绑定，但关联凭据未就绪"
+            item.reason = f"环境变量 {env_name} 已配置 Skill 绑定（{layer}），但运行时会被拒绝：{not_ready_reason}。"
+            item.advice = "请前往「环境变量绑定」Tab 更换凭据，或到凭据中心启用/勾选「脚本可用」。"
+            for sline in item.snippet_lines:
+                if sline.get("hit"):
+                    sline["hit"] = "warn"
 
     # 严重级别排序：高危拦截 → 凭据异常 → 规范建议 → 合规通过
     order = {"critical": 0, "error": 1, "warn": 2, "pass": 3}
@@ -1484,5 +1582,6 @@ async def audit_skill_directory(
         },
         "scanned_files": [rel for rel, _ in files],
         "findings": [item.to_dict() for item in findings],
+        "detected_env_vars": list(detected_env_by_name.values()),
         "available_secrets": available_secrets,
     }

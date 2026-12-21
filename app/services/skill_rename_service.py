@@ -420,6 +420,23 @@ async def remove_skill_references(
                     + "）：删除个人副本不会下架平台技能，如需下架请到技能管理端执行下架"
                 )
 
+    if db_available:
+        try:
+            from app.services.skill_env_binding_service import (
+                remove_skill_secret_bindings,
+            )
+
+            report["synced"]["secret_bindings"] = await remove_skill_secret_bindings(
+                session,
+                skill_id=skill_id,
+                scope=scope,
+                owner_id=_actor_user_id(actor) if scope == "personal" else None,
+                actor_id=_actor_user_id(actor),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[SkillRename] 技能凭据环境变量绑定清理失败: %s", exc)
+            report["warnings"].append("该技能关联的凭据环境变量绑定未能自动清理，请到凭据中心核对")
+
     try:
         report["synced"]["conversations"] = await remove_conversation_mounts(
             skill_id=skill_id,
@@ -528,6 +545,22 @@ async def rename_skill(
                 "「禁用技能」权限行未能同步（技能已改名）：旧 ID 的禁用规则会失配，"
                 "请到权限配置里重新勾选"
             )
+
+    try:
+        from app.services.skill_env_binding_service import (
+            rename_skill_secret_bindings,
+        )
+
+        report["synced"]["secret_bindings"] = await rename_skill_secret_bindings(
+            session,
+            old_skill_id=old_skill_id,
+            new_skill_id=new_skill_id,
+            scope=scope,
+            owner_id=_actor_user_id(actor) if scope == "personal" else None,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[SkillRename] 技能凭据环境变量绑定重命名同步失败: %s", exc)
+        report["warnings"].append("该技能的凭据环境变量绑定未能同步到新 ID，请打开技能详情重新绑定")
 
     report["synced"]["conversations"] = await sync_conversation_mounts(
         old_skill_id=old_skill_id,

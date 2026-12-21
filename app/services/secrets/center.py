@@ -53,7 +53,7 @@ ROTATION_OVERLAP_DAYS = 7
 
 VALID_SCOPES = frozenset({SCOPE_USER, SCOPE_SYSTEM})
 VALID_TYPES = frozenset({TYPE_CREDENTIAL, TYPE_VARIABLE})
-VALID_CONSUMER_TYPES = frozenset({"mcp_server", "api_tool", "script_tool", "agent"})
+VALID_CONSUMER_TYPES = frozenset({"mcp_server", "api_tool", "script_tool", "skill", "agent"})
 
 
 def _to_naive_utc(value: datetime | None) -> datetime | None:
@@ -125,6 +125,7 @@ ALLOWED_SLOT_PREFIXES = {
     # 里的 applicant 是 path 参数，绑到 body 上永远不会生效。
     "api_tool": frozenset({"header", "path", "query", "body"}),
     "script_tool": frozenset({"env"}),
+    "skill": frozenset({"env"}),
     "agent": frozenset({"header", "query", "body"}),
 }
 

@@ -40,6 +40,12 @@ from app.services.skill_rename_service import (
     validate_skill_id,
 )
 from app.services.skill_credential_audit import audit_skill_directory
+from app.services.skill_env_binding_service import (
+    SkillEnvBindingError,
+    SkillEnvPermissionError,
+    get_skill_env_bindings,
+    save_skill_env_bindings,
+)
 from app.services.skill_publication_service import (
     PublicationConflictError,
     PublicationNotFoundError,
@@ -66,6 +72,7 @@ from app.services.skill_share_service import (
 # 复用平台技能中的辅助函数
 from app.api.portal.endpoints.skills import (
     SkillCreateRequest,
+    SkillEnvBindingsSaveRequest,
     FileEditRequest,
     SkillAssetCreateRequest,
     EDITABLE_TEXT_EXTENSIONS,
@@ -447,6 +454,7 @@ async def audit_personal_skill_credentials(
             user_id=user_id,
             dept_code=dept_code,
             include_all_system=False,
+            scope="personal",
         )
         return {"status": "success", "data": report}
     except HTTPException:
@@ -454,6 +462,77 @@ async def audit_personal_skill_credentials(
     except Exception as exc:
         logger.error("[PersonalSkills] Failed to audit skill %s: %s", skill_id, exc)
         raise HTTPException(status_code=500, detail="脚本凭据体检失败")
+
+
+@router.get("/{skill_id}/env-bindings", summary="获取个人技能的环境变量凭据绑定")
+async def get_personal_skill_env_bindings(
+    skill_id: str,
+    user: dict = Depends(require_api_key),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """查询当前用户个人技能的环境变量凭据绑定（绝不返回凭据明文）。"""
+    try:
+        skill_dir = _validate_personal_skill_path(user, skill_id)
+        if not os.path.exists(skill_dir) or not os.path.isdir(skill_dir):
+            raise HTTPException(status_code=404, detail="个人技能未找到")
+
+        user_id = str(user.get("user_id") or user.get("id") or "")
+        dept_code = str(user.get("dept_code") or "") or None
+        data = await get_skill_env_bindings(
+            session,
+            scope="personal",
+            skill_id=skill_id,
+            user_id=user_id,
+            dept_code=dept_code,
+            can_edit_global=False,
+            include_all_system=False,
+        )
+        return {"status": "success", "data": data}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("[PersonalSkills] Failed to load env bindings for %s: %s", skill_id, exc)
+        raise HTTPException(status_code=500, detail="加载技能环境变量绑定失败")
+
+
+@router.put("/{skill_id}/env-bindings", summary="保存个人技能的环境变量凭据绑定")
+async def update_personal_skill_env_bindings(
+    skill_id: str,
+    req: SkillEnvBindingsSaveRequest,
+    user: dict = Depends(require_api_key),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """整表原子保存当前用户个人技能的环境变量凭据绑定。"""
+    try:
+        skill_dir = _validate_personal_skill_path(user, skill_id)
+        if not os.path.exists(skill_dir) or not os.path.isdir(skill_dir):
+            raise HTTPException(status_code=404, detail="个人技能未找到")
+
+        user_id = str(user.get("user_id") or user.get("id") or "")
+        dept_code = str(user.get("dept_code") or "") or None
+        actor_name = str(user.get("real_name") or user.get("user_name") or user.get("username") or "") or None
+        data = await save_skill_env_bindings(
+            session,
+            scope="personal",
+            skill_id=skill_id,
+            items=[item.model_dump() for item in req.items],
+            is_global=False,
+            user_id=user_id,
+            actor_name=actor_name,
+            dept_code=dept_code,
+            can_edit_global=False,
+            is_system_admin=False,
+        )
+        return {"status": "success", "data": data, "message": "技能环境变量绑定已保存"}
+    except SkillEnvPermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except SkillEnvBindingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("[PersonalSkills] Failed to save env bindings for %s: %s", skill_id, exc)
+        raise HTTPException(status_code=500, detail="保存技能环境变量绑定失败")
 
 
 @router.put("/{skill_id}/group", summary="设置个人技能的业务分组")

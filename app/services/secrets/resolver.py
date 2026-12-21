@@ -104,6 +104,8 @@ class ResolveResult:
     value_format: str = ""
     #: 规则声明「命中的凭据都得是这个模板」；空串 = 不限。
     value_template: str = ""
+    #: ``credential``（密钥，须脱敏）| ``variable``（非敏感配置变量，不误打码）
+    secret_type: str = "credential"
     #: 本次写下的使用流水 id；注入失败时调用方据此把那条流水改成失败。
     usage_id: str | None = None
 
@@ -352,6 +354,7 @@ class SecretResolver:
                     value_template=(
                         getattr(located, "value_template", "") or ""
                     ),
+                    secret_type=record.secret_type,
                     usage_id=usage_id,
                 )
         except Exception as exc:  # noqa: BLE001 - 见模块 docstring 的 fail-closed 说明
