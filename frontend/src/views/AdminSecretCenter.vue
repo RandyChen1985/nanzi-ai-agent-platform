@@ -20,6 +20,8 @@ import SecretFormatBadge from '../components/secrets/SecretFormatBadge.vue'
 import { credentialTemplateLabel } from '../utils/credentialTemplates'
 import SecretRowActions from '../components/secrets/SecretRowActions.vue'
 import SecretKeyChip from '../components/secrets/SecretKeyChip.vue'
+import SecretScriptSnippetModal from '../components/secrets/SecretScriptSnippetModal.vue'
+import type { ScriptSnippetLang } from '../utils/secretScriptSnippet'
 import { resultLabel } from '../utils/secretLabels'
 // 变更记录的「动作」文案与配色是共享模块提供的：模板里直接用 secretActionLabel /
 // secretActionStyle，漏了这行 import 不会在构建期报错，只会在打开弹框、真的要渲染
@@ -516,11 +518,91 @@ async function load() {
   try {
     const res = await axios.get('/api/portal/secrets/admin')
     items.value = res.data?.data || []
+    const alive = new Set(items.value.map((it) => it.id))
+    checkedIds.value = checkedIds.value.filter((id) => alive.has(id))
   } catch (e: any) {
     showToast(e?.response?.data?.detail || '加载失败', 'err')
   } finally {
     loading.value = false
   }
+}
+
+// ── 多选勾选 & 一键生成脚本获取代码 ─────────────────────────────────
+const checkedIds = ref<string[]>([])
+const snippetModalOpen = ref(false)
+const snippetInitialLang = ref<ScriptSnippetLang>('python')
+const snippetOverrideIds = ref<string[] | null>(null)
+
+const checkedSet = computed(() => new Set(checkedIds.value))
+const checkedItems = computed(() => {
+  const byId = new Map(items.value.map((it) => [it.id, it]))
+  return checkedIds.value
+    .map((id) => byId.get(id))
+    .filter((it): it is SystemSecret => Boolean(it))
+})
+const snippetTargetSecrets = computed(() => {
+  if (snippetOverrideIds.value) {
+    const byId = new Map(items.value.map((it) => [it.id, it]))
+    return snippetOverrideIds.value
+      .map((id) => byId.get(id))
+      .filter((it): it is SystemSecret => Boolean(it))
+  }
+  return checkedItems.value
+})
+
+const allVisibleChecked = computed(
+  () => filtered.value.length > 0 && filtered.value.every((it) => checkedSet.value.has(it.id)),
+)
+const someVisibleChecked = computed(
+  () => !allVisibleChecked.value && filtered.value.some((it) => checkedSet.value.has(it.id)),
+)
+
+function toggleChecked(id: string, checked: boolean) {
+  if (checked) {
+    if (!checkedIds.value.includes(id)) checkedIds.value = [...checkedIds.value, id]
+  } else {
+    checkedIds.value = checkedIds.value.filter((x) => x !== id)
+  }
+}
+
+function toggleAllVisibleChecked(checked: boolean) {
+  const visibleIds = filtered.value.map((it) => it.id)
+  if (checked) {
+    const next = new Set(checkedIds.value)
+    for (const id of visibleIds) next.add(id)
+    checkedIds.value = [...next]
+  } else {
+    const drop = new Set(visibleIds)
+    checkedIds.value = checkedIds.value.filter((id) => !drop.has(id))
+  }
+}
+
+function clearChecked() {
+  checkedIds.value = []
+}
+
+function openSnippetGenerator(lang: ScriptSnippetLang = 'python', singleId?: string) {
+  snippetOverrideIds.value = singleId ? [singleId] : null
+  if (!singleId && !checkedItems.value.length) {
+    showToast('请先勾选至少一条凭据', 'err')
+    return
+  }
+  snippetInitialLang.value = lang
+  snippetModalOpen.value = true
+}
+
+function removeFromSnippetModal(secretId: string) {
+  if (snippetOverrideIds.value) {
+    snippetOverrideIds.value = snippetOverrideIds.value.filter((id) => id !== secretId)
+    if (!snippetOverrideIds.value.length) snippetModalOpen.value = false
+    return
+  }
+  checkedIds.value = checkedIds.value.filter((id) => id !== secretId)
+  if (!checkedItems.value.length) snippetModalOpen.value = false
+}
+
+function onSnippetCopied(lang: ScriptSnippetLang) {
+  showToast(`已复制 ${lang === 'python' ? 'Python' : 'Bash'} 脚本示例代码`, 'ok')
 }
 
 // ── 新建系统级凭据 ────────────────────────────────────────────────────
@@ -1119,7 +1201,7 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="space-y-4">
+  <div class="space-y-4" :class="checkedItems.length > 0 ? 'pb-20' : ''">
     <!-- 统计：四个数字原来全靠文字区分，扫一眼只看到「4 / 4 / 4 / 0」。
          加图标是为了靠形状就能分出「总量 / 可用 / 授权对象 / 待处理」，底色跟着
          语义走（琥珀 = 需要注意）；副标题说的是**口径**，省得每次都要口头解释。 -->
@@ -1309,6 +1391,19 @@ onMounted(load)
         class="rounded-full px-2 py-1 text-[11.5px] text-gray-400 hover:text-gray-700"
         @click="statusFilter = 'all'"
       >清除筛选</button>
+      <div v-if="filtered.length" class="ml-auto flex items-center gap-2">
+        <label class="inline-flex cursor-pointer select-none items-center gap-1.5 text-[11.5px] text-gray-500 hover:text-gray-800">
+          <input
+            type="checkbox"
+            class="h-3.5 w-3.5 cursor-pointer rounded border-gray-300 text-primary focus:ring-0"
+            :checked="allVisibleChecked"
+            :indeterminate="someVisibleChecked"
+            aria-label="全选当前筛选的系统凭据"
+            @change="toggleAllVisibleChecked(($event.target as HTMLInputElement).checked)"
+          />
+          <span>全选当前（{{ filtered.length }}）</span>
+        </label>
+      </div>
     </div>
 
     <!-- 列表 -->
@@ -1329,10 +1424,18 @@ onMounted(load)
       <div
         v-for="item in filtered"
         :key="item.id"
-        class="rounded-xl border border-gray-200 bg-white p-3.5 transition-shadow hover:shadow-md"
+        :data-checked="checkedSet.has(item.id)"
+        class="rounded-xl border border-gray-200 bg-white p-3.5 transition-shadow hover:shadow-md data-[checked=true]:border-primary/40 data-[checked=true]:ring-1 data-[checked=true]:ring-primary/20"
         :class="['border-l-4', cardAccent(item)]"
       >
         <div class="flex items-start gap-2">
+          <input
+            type="checkbox"
+            class="mt-1 h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-gray-300 text-primary focus:ring-0"
+            :checked="checkedSet.has(item.id)"
+            :aria-label="`勾选系统凭据 ${item.name}`"
+            @change="toggleChecked(item.id, ($event.target as HTMLInputElement).checked)"
+          />
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-1.5">
               <span class="truncate font-medium text-gray-900" :title="item.name">{{ item.name }}</span>
@@ -1385,6 +1488,7 @@ onMounted(load)
             <SecretRowActions
               :active="item.status === 'active'"
               :name="item.name"
+              @snippet="openSnippetGenerator('python', item.id)"
               @usage="openUsage(item.id)"
               @audit="openAudit(item.id, item.secret_key)"
               @edit="openEdit(item)"
@@ -1525,6 +1629,16 @@ onMounted(load)
       <table class="w-full min-w-[920px] border-collapse text-sm">
         <thead>
           <tr class="border-b border-gray-100 bg-gray-50/70 text-left text-[11px] font-medium text-gray-500">
+            <th class="w-9 px-3 py-2">
+              <input
+                type="checkbox"
+                class="h-3.5 w-3.5 cursor-pointer rounded border-gray-300 text-primary focus:ring-0"
+                :checked="allVisibleChecked"
+                :indeterminate="someVisibleChecked"
+                aria-label="全选当前列表的系统凭据"
+                @change="toggleAllVisibleChecked(($event.target as HTMLInputElement).checked)"
+              />
+            </th>
             <th class="px-3 py-2">名称</th>
             <th class="w-20 px-3 py-2">状态</th>
             <th class="px-3 py-2">场景</th>
@@ -1535,7 +1649,20 @@ onMounted(load)
           </tr>
         </thead>
         <tbody class="divide-y divide-gray-100">
-          <tr v-for="item in filtered" :key="item.id" class="hover:bg-gray-50/70">
+          <tr
+            v-for="item in filtered"
+            :key="item.id"
+            :class="checkedSet.has(item.id) ? 'bg-primary/[0.04] hover:bg-primary/[0.06]' : 'hover:bg-gray-50/70'"
+          >
+            <td class="px-3 py-2.5">
+              <input
+                type="checkbox"
+                class="h-3.5 w-3.5 cursor-pointer rounded border-gray-300 text-primary focus:ring-0"
+                :checked="checkedSet.has(item.id)"
+                :aria-label="`勾选系统凭据 ${item.name}`"
+                @change="toggleChecked(item.id, ($event.target as HTMLInputElement).checked)"
+              />
+            </td>
             <td class="px-3 py-2.5">
               <div class="flex flex-wrap items-center gap-1.5">
                 <span class="font-medium text-gray-900">{{ item.name }}</span>
@@ -1608,6 +1735,7 @@ onMounted(load)
               <SecretRowActions
                 :active="item.status === 'active'"
                 :name="item.name"
+                @snippet="openSnippetGenerator('python', item.id)"
                 @usage="openUsage(item.id)"
                 @audit="openAudit(item.id, item.secret_key)"
                 @edit="openEdit(item)"
@@ -2523,6 +2651,64 @@ onMounted(load)
         </div>
       </div>
     </Teleport>
+
+    <!-- 底部多选悬浮条：勾选 ≥ 1 条系统凭据出现，层级低于页面弹窗(z-100)与 Toast(z-60) -->
+    <Teleport to="body">
+      <div
+        v-if="checkedItems.length > 0"
+        class="fixed bottom-4 left-1/2 z-[55] flex max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-slate-700 bg-slate-900/95 px-4 py-2.5 text-white shadow-2xl backdrop-blur"
+      >
+        <span class="rounded-md bg-primary px-2 py-0.5 text-xs font-semibold text-white">
+          已选 {{ checkedItems.length }} 条
+        </span>
+        <div class="hidden max-w-md flex-wrap items-center gap-1.5 sm:flex">
+          <span
+            v-for="item in checkedItems.slice(0, 4)"
+            :key="item.id"
+            class="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/10 px-2 py-0.5 font-mono text-[11px] text-slate-100"
+          >
+            {{ item.secret_key }}
+            <button
+              type="button"
+              class="text-slate-400 hover:text-white"
+              :aria-label="`移出 ${item.secret_key}`"
+              @click="toggleChecked(item.id, false)"
+            >×</button>
+          </span>
+          <span v-if="checkedItems.length > 4" class="text-[11px] text-slate-400">
+            +{{ checkedItems.length - 4 }}
+          </span>
+        </div>
+        <div class="ml-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            class="rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/20"
+            @click="clearChecked"
+          >清空</button>
+          <button
+            type="button"
+            class="rounded-lg bg-primary px-3 py-1 text-xs font-semibold text-white hover:bg-primary-dark"
+            @click="openSnippetGenerator('python')"
+          >生成 Python 示例</button>
+          <button
+            type="button"
+            class="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+            @click="openSnippetGenerator('bash')"
+          >生成 Bash 示例</button>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 生成脚本取用代码弹窗（管理员模式：结构化字段走 /admin/{id}/structure） -->
+    <SecretScriptSnippetModal
+      :show="snippetModalOpen"
+      :secrets="snippetTargetSecrets"
+      :initial-lang="snippetInitialLang"
+      mode="admin"
+      @close="snippetModalOpen = false"
+      @remove="removeFromSnippetModal"
+      @copied="onSnippetCopied"
+    />
 
     <div v-if="toast" class="pointer-events-none fixed bottom-6 left-1/2 z-[60] -translate-x-1/2">
       <div

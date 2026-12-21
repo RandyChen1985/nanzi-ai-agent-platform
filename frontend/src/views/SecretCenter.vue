@@ -19,7 +19,9 @@ import SecretUsageStats from '../components/secrets/SecretUsageStats.vue'
 import CredentialValueEditor from '../components/secrets/CredentialValueEditor.vue'
 import SecretFormatBadge from '../components/secrets/SecretFormatBadge.vue'
 import SecretKeyChip from '../components/secrets/SecretKeyChip.vue'
+import SecretScriptSnippetModal from '../components/secrets/SecretScriptSnippetModal.vue'
 import { credentialTemplateLabel } from '../utils/credentialTemplates'
+import type { ScriptSnippetLang } from '../utils/secretScriptSnippet'
 import { RESULT_LABEL } from '../utils/secretLabels'
 import {
   SECRET_ACTION_LABEL,
@@ -185,11 +187,99 @@ function showToast(text: string, type: 'ok' | 'err' = 'ok') {
 // 原型里「待配置」指的是「团队工具需要你的个人密钥，你还没填」。我们没有
 // 「消费者声明需要凭据」这张表，硬造一个只会是假的；换成本模型里真实存在、
 // 同样需要用户动手的那件事：**建好了却没绑到任何地方**——它同样不会生效。
-type FilterKind = 'all' | 'unbound' | 'expired' | 'unused90' | 'multibound' | 'category'
+type FilterKind = 'all' | 'unbound' | 'expired' | 'unused90' | 'multibound' | 'category' | 'checked'
 
 const filterKind = ref<FilterKind>('all')
 const activeCategory = ref('')
 const selectedId = ref('')
+
+// ── 多选勾选 & 一键生成脚本获取代码 ─────────────────────────────────
+// 支持跨「我的凭据」与「系统共享」累加勾选：一个脚本常同时用到系统共享的 OSS
+// 与个人邮箱/Token，切页签时不清空勾选，方便一次拼齐再生成代码。
+const checkedIds = ref<string[]>([])
+const snippetModalOpen = ref(false)
+const snippetInitialLang = ref<ScriptSnippetLang>('python')
+/** 非空时表示从右侧详情触发的「仅本条」模式，不动底部多选清单 */
+const snippetOverrideIds = ref<string[] | null>(null)
+
+const checkedSet = computed(() => new Set(checkedIds.value))
+const checkedItems = computed(() => {
+  const byId = new Map(items.value.map((it) => [it.id, it]))
+  return checkedIds.value
+    .map((id) => byId.get(id))
+    .filter((it): it is SecretItem => Boolean(it))
+})
+const snippetTargetSecrets = computed(() => {
+  if (snippetOverrideIds.value) {
+    const byId = new Map(items.value.map((it) => [it.id, it]))
+    return snippetOverrideIds.value
+      .map((id) => byId.get(id))
+      .filter((it): it is SecretItem => Boolean(it))
+  }
+  return checkedItems.value
+})
+
+function toggleChecked(id: string, checked: boolean) {
+  if (checked) {
+    if (!checkedIds.value.includes(id)) checkedIds.value = [...checkedIds.value, id]
+  } else {
+    checkedIds.value = checkedIds.value.filter((x) => x !== id)
+  }
+}
+
+const allVisibleChecked = computed(
+  () => filtered.value.length > 0 && filtered.value.every((it) => checkedSet.value.has(it.id)),
+)
+const someVisibleChecked = computed(
+  () => !allVisibleChecked.value && filtered.value.some((it) => checkedSet.value.has(it.id)),
+)
+
+function toggleAllVisibleChecked(checked: boolean) {
+  const visibleIds = filtered.value.map((it) => it.id)
+  if (checked) {
+    const next = new Set(checkedIds.value)
+    for (const id of visibleIds) next.add(id)
+    checkedIds.value = [...next]
+  } else {
+    const drop = new Set(visibleIds)
+    checkedIds.value = checkedIds.value.filter((id) => !drop.has(id))
+  }
+}
+
+function clearChecked() {
+  checkedIds.value = []
+  if (filterKind.value === 'checked') filterKind.value = 'all'
+}
+
+// 处于「已勾选（跨页）」筛选时，点顶部「我的凭据 / 系统共享」应退回该页全量视图，
+// 否则列表不随 scope 变化，看起来像顶部页签点不动。
+watch(scope, () => {
+  if (filterKind.value === 'checked') filterKind.value = 'all'
+})
+
+function openSnippetGenerator(lang: ScriptSnippetLang = 'python', singleId?: string) {
+  snippetOverrideIds.value = singleId ? [singleId] : null
+  if (!singleId && !checkedItems.value.length) {
+    showToast('请先在列表中勾选至少一条凭据', 'err')
+    return
+  }
+  snippetInitialLang.value = lang
+  snippetModalOpen.value = true
+}
+
+function removeFromSnippetModal(secretId: string) {
+  if (snippetOverrideIds.value) {
+    snippetOverrideIds.value = snippetOverrideIds.value.filter((id) => id !== secretId)
+    if (!snippetOverrideIds.value.length) snippetModalOpen.value = false
+    return
+  }
+  checkedIds.value = checkedIds.value.filter((id) => id !== secretId)
+  if (!checkedItems.value.length) snippetModalOpen.value = false
+}
+
+function onSnippetCopied(lang: ScriptSnippetLang) {
+  showToast(`已复制 ${lang === 'python' ? 'Python' : 'Bash'} 脚本示例代码`, 'ok')
+}
 
 const scopedItems = computed(() =>
   items.value.filter((item) =>
@@ -238,7 +328,7 @@ function resetFilters() {
 }
 
 const filtered = computed(() => {
-  let source = scopedItems.value
+  let source = filterKind.value === 'checked' ? checkedItems.value : scopedItems.value
 
   if (filterKind.value === 'unbound') source = source.filter((i) => (i.binding_count || 0) === 0)
   else if (filterKind.value === 'expired') source = source.filter(isExpired)
@@ -278,6 +368,9 @@ async function load() {
   try {
     const res = await axios.get('/api/portal/secrets', { params: { scope: 'all' } })
     items.value = res.data?.data?.items || []
+    // 清理已被删除的勾选 ID，避免顶部/底部计数失真
+    const alive = new Set(items.value.map((it) => it.id))
+    checkedIds.value = checkedIds.value.filter((id) => alive.has(id))
   } catch (e: any) {
     showToast(e?.response?.data?.detail || '加载凭据失败', 'err')
   } finally {
@@ -1000,7 +1093,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="space-y-4">
+  <div class="space-y-4" :class="checkedItems.length > 0 ? 'pb-20' : ''">
     <!-- 工具栏：scope 切换 + 搜索 + 新建 -->
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="inline-flex rounded-xl bg-gray-100 p-1">
@@ -1316,11 +1409,33 @@ onMounted(() => {
           <span class="flex-1">被多处绑定</span>
           <span class="text-[11px] text-gray-400">{{ multiboundCount }}</span>
         </button>
+        <button
+          type="button"
+          class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors"
+          :class="filterKind === 'checked' ? 'bg-primary/5 font-medium text-primary-dark' : 'text-gray-600 hover:bg-gray-50'"
+          title="查看跨「我的凭据 / 系统共享」已勾选的凭据"
+          @click="filterKind = 'checked'"
+        >
+          <span class="flex-1">已勾选（跨页）</span>
+          <span
+            class="text-[11px]"
+            :class="checkedItems.length ? 'font-semibold text-primary-dark' : 'text-gray-400'"
+          >{{ checkedItems.length }}</span>
+        </button>
       </aside>
 
       <!-- 中：列表 -->
       <div class="min-w-0 overflow-hidden rounded-xl border border-gray-200">
-        <div class="grid grid-cols-[minmax(0,1fr)_84px_56px_84px] gap-2 border-b border-gray-100 bg-gray-50 px-3 py-2 text-[11px] font-medium text-gray-500">
+        <div class="grid grid-cols-[20px_minmax(0,1fr)_64px_40px_64px] items-center gap-2 border-b border-gray-100 bg-gray-50 px-3 py-2 text-[11px] font-medium text-gray-500 sm:grid-cols-[24px_minmax(0,1fr)_84px_56px_84px]">
+          <input
+            type="checkbox"
+            class="h-3.5 w-3.5 cursor-pointer rounded border-gray-300 text-primary focus:ring-0"
+            :checked="allVisibleChecked"
+            :indeterminate="someVisibleChecked"
+            title="全选 / 取消全选当前列表（用于生成脚本示例代码）"
+            aria-label="全选当前列表凭据"
+            @change="toggleAllVisibleChecked(($event.target as HTMLInputElement).checked)"
+          />
           <span>名称 / 标识</span>
           <span>状态</span>
           <span class="text-center">绑定</span>
@@ -1339,14 +1454,25 @@ onMounted(() => {
         </div>
 
         <template v-else>
-          <button
+          <div
             v-for="item in filtered"
             :key="item.id"
-            type="button"
-            class="grid w-full grid-cols-[minmax(0,1fr)_84px_56px_84px] items-center gap-2 border-b border-gray-50 px-3 py-2.5 text-left transition-colors last:border-b-0"
-            :class="selected?.id === item.id ? 'bg-primary/5' : 'hover:bg-gray-50'"
+            role="button"
+            tabindex="0"
+            class="grid w-full cursor-pointer grid-cols-[20px_minmax(0,1fr)_64px_40px_64px] items-center gap-2 border-b border-gray-50 px-3 py-2.5 text-left transition-colors last:border-b-0 sm:grid-cols-[24px_minmax(0,1fr)_84px_56px_84px]"
+            :class="selected?.id === item.id ? 'bg-primary/5' : checkedSet.has(item.id) ? 'bg-primary/[0.03] hover:bg-primary/5' : 'hover:bg-gray-50'"
             @click="selectSecret(item)"
+            @keydown.enter.self.prevent="selectSecret(item)"
+            @keydown.space.self.prevent="selectSecret(item)"
           >
+          <input
+            type="checkbox"
+            class="h-3.5 w-3.5 cursor-pointer rounded border-gray-300 text-primary focus:ring-0"
+            :checked="checkedSet.has(item.id)"
+            :aria-label="`勾选凭据 ${item.name}`"
+            @click.stop
+            @change="toggleChecked(item.id, ($event.target as HTMLInputElement).checked)"
+          />
           <div class="flex min-w-0 items-center gap-2">
             <span
               class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[11px] font-semibold"
@@ -1374,7 +1500,7 @@ onMounted(() => {
             {{ item.binding_count || 0 }}
           </span>
           <span class="text-right text-[11px] text-gray-400">{{ shortTime(item.last_used_at) }}</span>
-          </button>
+          </div>
         </template>
       </div>
 
@@ -1649,6 +1775,12 @@ onMounted(() => {
             class="rounded-lg border border-gray-300 px-2 py-1 text-[11px] text-gray-700 hover:bg-gray-50"
             @click="toggleStatus(selected)"
           >{{ isDisabled(selected) ? '启用' : '停用' }}</button>
+          <button
+            type="button"
+            class="rounded-lg border border-primary/30 bg-primary/5 px-2 py-1 text-[11px] font-medium text-primary-dark hover:bg-primary/10"
+            title="生成在 Python / Bash 脚本中获取本条凭据的示例代码"
+            @click="openSnippetGenerator('python', selected.id)"
+          >脚本代码</button>
           <button
             type="button"
             class="rounded-lg border border-gray-300 px-2 py-1 text-[11px] text-gray-700 hover:bg-gray-50"
@@ -2644,6 +2776,66 @@ onMounted(() => {
             </div>
           </div>
     </Teleport>
+
+    <!-- 底部多选悬浮条：勾选 ≥ 1 条出现，层级低于页面弹窗(z-100)与 Toast(z-60) -->
+    <Teleport to="body">
+      <div
+        v-if="checkedItems.length > 0"
+        class="fixed bottom-4 left-1/2 z-[55] flex max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-slate-700 bg-slate-900/95 px-4 py-2.5 text-white shadow-2xl backdrop-blur"
+      >
+        <span class="rounded-md bg-primary px-2 py-0.5 text-xs font-semibold text-white">
+          已选 {{ checkedItems.length }} 条
+        </span>
+        <div class="hidden max-w-md flex-wrap items-center gap-1.5 sm:flex">
+          <span
+            v-for="item in checkedItems.slice(0, 4)"
+            :key="item.id"
+            class="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/10 px-2 py-0.5 font-mono text-[11px] text-slate-100"
+          >
+            {{ item.secret_key }}
+            <button
+              type="button"
+              class="text-slate-400 hover:text-white"
+              :aria-label="`移出 ${item.secret_key}`"
+              @click="toggleChecked(item.id, false)"
+            >×</button>
+          </span>
+          <span v-if="checkedItems.length > 4" class="text-[11px] text-slate-400">
+            +{{ checkedItems.length - 4 }}
+          </span>
+        </div>
+        <div class="ml-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            class="rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/20"
+            @click="clearChecked"
+          >清空</button>
+          <button
+            type="button"
+            class="rounded-lg bg-primary px-3 py-1 text-xs font-semibold text-white hover:bg-primary-dark"
+            @click="openSnippetGenerator('python')"
+          >生成 Python 示例</button>
+          <button
+            type="button"
+            class="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+            @click="openSnippetGenerator('bash')"
+          >生成 Bash 示例</button>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 生成脚本取用代码弹窗 -->
+    <SecretScriptSnippetModal
+      :show="snippetModalOpen"
+      :secrets="snippetTargetSecrets"
+      :initial-lang="snippetInitialLang"
+      mode="user"
+      :platform-allow-script="policyLoaded ? policy.allow_script_env : null"
+      :user-allow-script="policyLoaded ? prefs.allow_script_env : null"
+      @close="snippetModalOpen = false"
+      @remove="removeFromSnippetModal"
+      @copied="onSnippetCopied"
+    />
 
     <!-- Toast -->
     <div v-if="toast" class="pointer-events-none fixed bottom-6 left-1/2 z-[60] -translate-x-1/2">
