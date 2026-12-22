@@ -54,6 +54,9 @@ def test_table_shows_role_badges_thinking_summary_ping_status_and_copy_id():
     assert "openModelDiagnostic(" in src
     assert "copyModelId(" in src
     assert "CubeIcon" in src
+    # 点击测试（测试 ↔ 测试中）及连通状态切换（未测试 → 179ms / 失败 · 诊断）时表格列宽稳定不抖动
+    assert "w-[72px] shrink-0 items-center justify-center" in src
+    assert "w-[120px] min-w-[120px] px-4 py-2.5" in src
 
 
 def test_role_badges_render_through_tone_palette_not_hardcoded_primary():
@@ -75,7 +78,7 @@ def test_role_badges_render_through_tone_palette_not_hardcoded_primary():
 def test_editor_drawer_has_api_key_toggle_and_discover_search():
     src = MODEL_REGISTRY.read_text(encoding="utf-8")
 
-    assert "max-w-2xl flex-col bg-slate-50" in src
+    assert "max-w-[584px] flex-col bg-white" in src
     assert "showApiKey" in src
     assert "discoveredModelQuery" in src
     assert "filteredDiscoveredModels" in src

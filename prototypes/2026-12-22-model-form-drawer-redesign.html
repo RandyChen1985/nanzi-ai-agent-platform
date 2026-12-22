@@ -1,0 +1,2327 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>模型管理 · 添加/编辑模型表单抽屉重构方案对比</title>
+<meta name="prototype-kind" content="方案对比" />
+<style>
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --subtle: #f8fafc;
+  --hover: #f1f5f9;
+  --line: #e5e7eb;
+  --line-soft: #f0f2f5;
+  --line-input: #d5dce5;
+  --line-input-hover: #aeb9c9;
+  --ink: #0f172a;
+  --ink-2: #334155;
+  --ink-3: #64748b;
+  --ink-4: #94a3b8;
+  --primary: #1677ff;
+  --primary-dark: #0958d9;
+  --primary-soft: #eff6ff;
+  --primary-ring: rgba(22, 119, 255, 0.14);
+  --ok: #15803d;
+  --ok-bg: #ecfdf5;
+  --ok-bd: #a7f3d0;
+  --warn: #b45309;
+  --warn-bg: #fffbeb;
+  --warn-bd: #fde68a;
+  --err: #dc2626;
+  --err-bg: #fef2f2;
+  --err-bd: #fecaca;
+  --cyan: #0e7490;
+  --cyan-bg: #ecfeff;
+  --cyan-bd: #a5f3fc;
+  --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  font: 13px/1.5 var(--sans);
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+button, input, select { font: inherit; color: inherit; }
+button { background: none; border: 0; cursor: pointer; padding: 0; }
+code, .mono { font-family: var(--mono); }
+.hidden { display: none !important; }
+
+/* ===================== 顶部原型评审控制条 ===================== */
+.pbar {
+  height: 46px;
+  padding: 0 16px;
+  background: #11141a;
+  color: #9ca3af;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  position: relative;
+  z-index: 200;
+}
+.pbar-brand {
+  color: #f8fafc;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.pbar-dot {
+  width: 8px; height: 8px; border-radius: 99px; background: var(--primary);
+  box-shadow: 0 0 0 3px rgba(22, 119, 255, 0.28);
+}
+.pbar-sep { width: 1px; height: 18px; background: rgba(255, 255, 255, 0.12); flex-shrink: 0; }
+.ptabs {
+  display: inline-flex;
+  gap: 2px;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 3px;
+  border-radius: 8px;
+}
+.ptabs button {
+  padding: 4px 10px;
+  border-radius: 6px;
+  color: #9ca3af;
+  font-size: 12px;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ptabs button:hover { color: #f1f5f9; }
+.ptabs button.on { background: #ffffff; color: #0f172a; font-weight: 600; }
+.ptabs .rec-tag {
+  font-size: 10px; padding: 0 5px; border-radius: 4px;
+  background: rgba(22, 119, 255, 0.16); color: #60a5fa; font-weight: 600;
+}
+.ptabs button.on .rec-tag { background: #eff6ff; color: var(--primary); }
+
+.pscenes {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pscenes-label { color: #6b7280; font-size: 11px; margin-right: 2px; white-space: nowrap; }
+.pscenes button {
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: #9ca3af;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  transition: 0.14s;
+  white-space: nowrap;
+}
+.pscenes button:hover { color: #e5e7eb; border-color: rgba(255, 255, 255, 0.25); }
+.pscenes button.on { background: rgba(22, 119, 255, 0.22); border-color: rgba(96, 165, 250, 0.55); color: #dbeafe; font-weight: 500; }
+
+.pbar-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.pbar-toggle {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border-radius: 6px;
+  font-size: 11.5px; color: #cbd5e1;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  transition: 0.14s;
+}
+.pbar-toggle:hover { background: rgba(255, 255, 255, 0.08); }
+.pbar-toggle.on { background: #fef2f2; color: #b91c1c; border-color: #fca5a5; font-weight: 600; }
+
+/* ===================== 背景真实宿主页面（模型注册表） ===================== */
+.stage {
+  position: relative;
+  height: calc(100vh - 46px);
+  display: flex;
+  overflow: hidden;
+}
+
+.host-page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: #f5f7fa;
+  padding: 16px 24px;
+  overflow: hidden;
+}
+.host-crumbs {
+  display: flex; align-items: center; gap: 18px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 14px;
+  font-size: 13px; color: var(--ink-3);
+}
+.host-crumbs span { padding: 6px 2px 9px; position: relative; }
+.host-crumbs span.on { color: var(--ink); font-weight: 600; }
+.host-crumbs span.on::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -1px;
+  height: 2px; background: var(--primary); border-radius: 2px;
+}
+
+/* 方案取舍说明条（悬浮在背景左侧可视区，抽屉打开时也一眼可见） */
+.design-brief {
+  width: min(460px, 42vw);
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+  position: relative;
+  z-index: 120;
+}
+.design-brief-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 8px;
+}
+.design-brief-title {
+  font-size: 13.5px; font-weight: 700; color: var(--ink);
+  display: flex; align-items: center; gap: 6px;
+}
+.design-brief-pill {
+  font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 99px;
+  background: var(--primary-soft); color: var(--primary);
+}
+.design-brief-pill.warn { background: #fef2f2; color: #dc2626; }
+.design-brief-summary {
+  font-size: 12px; color: var(--ink-2); line-height: 1.55; margin: 0 0 10px;
+}
+.spec-grid {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+  margin-bottom: 10px;
+}
+.spec-chip {
+  background: #f8fafc; border: 1px solid #edf0f4; border-radius: 7px;
+  padding: 6px 8px;
+}
+.spec-chip-k { font-size: 10.5px; color: var(--ink-4); display: block; }
+.spec-chip-v { font-size: 12px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.spec-chip.bad { background: #fef2f2; border-color: #fecaca; }
+.spec-chip.bad .spec-chip-v { color: #b91c1c; }
+.brief-bullets {
+  margin: 0; padding: 0; list-style: none;
+  display: flex; flex-direction: column; gap: 4px;
+  font-size: 11.5px; color: var(--ink-3);
+}
+.brief-bullets li { display: flex; gap: 6px; align-items: baseline; }
+.brief-bullets li::before {
+  content: "•"; color: var(--primary); font-weight: 700; flex-shrink: 0;
+}
+.brief-bullets.bad li::before { color: #dc2626; }
+
+/* 背景列表卡片 */
+.host-card {
+  flex: 1;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+.host-tb {
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line-soft);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.host-tb-left { display: flex; align-items: center; gap: 18px; }
+.host-tb-title { font-size: 14.5px; font-weight: 600; color: var(--ink); }
+.host-tabs { display: inline-flex; gap: 14px; font-size: 12.5px; color: var(--ink-3); }
+.host-tabs span.on { color: var(--ink); font-weight: 600; }
+.host-btn {
+  height: 30px; padding: 0 11px; border-radius: 6px;
+  background: var(--primary); color: #fff; font-size: 12px; font-weight: 500;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.host-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.host-table th {
+  text-align: left; padding: 9px 16px; font-size: 11.5px; font-weight: 500;
+  color: var(--ink-4); background: #fafbfc; border-bottom: 1px solid var(--line-soft);
+}
+.host-table td {
+  padding: 11px 16px; border-bottom: 1px solid var(--line-soft); color: var(--ink-2);
+}
+.host-row-name { font-weight: 600; color: var(--ink); }
+.host-row-id { font-size: 11.5px; color: var(--ink-4); font-family: var(--mono); }
+.host-badge {
+  display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 5px;
+  font-size: 11px; font-weight: 500; background: #f1f5f9; color: #475569;
+}
+.host-badge.ok { background: #ecfdf5; color: #15803d; }
+
+/* ===================== 抽屉遮罩 & 公共容器 ===================== */
+.drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.34);
+  backdrop-filter: blur(1px);
+  display: flex;
+  justify-content: flex-end;
+  z-index: 100;
+  transition: opacity 0.18s ease;
+}
+.drawer-backdrop.closed { opacity: 0; pointer-events: none; }
+
+.drawer-shell {
+  position: relative;
+  height: 100%;
+  background: #ffffff;
+  box-shadow: -12px 0 36px rgba(15, 23, 42, 0.14);
+  display: flex;
+  flex-direction: column;
+  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s;
+  overflow: hidden;
+}
+
+/* 方案尺寸定义 */
+.scheme-a .drawer-shell { width: min(584px, 94vw); background: #ffffff; }
+.scheme-b .drawer-shell { width: min(716px, 95vw); background: #ffffff; }
+.scheme-c .drawer-shell { width: min(616px, 94vw); background: #f5f7fa; }
+.scheme-legacy .drawer-shell { width: min(672px, 95vw); background: #f8fafc; }
+
+/* ===================== 方案 A / B / C 共用：精致化基础体系 ===================== */
+.d-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  background: #ffffff;
+  border-bottom: 1px solid var(--line);
+}
+.d-head-title-row { display: flex; align-items: center; gap: 8px; }
+.d-head h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); letter-spacing: -0.01em; }
+.d-mode-tag {
+  font-size: 11px; font-weight: 500; padding: 1px 7px; border-radius: 5px;
+  background: #f1f5f9; color: #475569;
+}
+.d-mode-tag.edit { background: #eff6ff; color: var(--primary); }
+.d-mode-tag.clone { background: #fffbeb; color: #b45309; }
+.d-head-sub {
+  margin: 2px 0 0; font-size: 12px; color: var(--ink-3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 420px;
+}
+.d-head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.d-close {
+  width: 28px; height: 28px; border-radius: 6px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--ink-4); transition: 0.14s;
+}
+.d-close:hover { background: #f1f5f9; color: var(--ink); }
+
+.diag-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 26px; padding: 0 9px; border-radius: 99px;
+  border: 1px solid var(--line); background: #f8fafc;
+  font-size: 11.5px; color: var(--ink-2); transition: 0.14s;
+}
+.diag-pill:hover { border-color: rgba(22, 119, 255, 0.4); color: var(--primary); background: #fff; }
+.diag-dot { width: 6px; height: 6px; border-radius: 99px; background: #10b981; }
+.diag-dot.err { background: #ef4444; }
+
+/* 主体布局：方案 B 启用左右双栏 */
+.d-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+/* 方案 B 左侧导览栏 */
+.d-rail {
+  width: 156px;
+  flex-shrink: 0;
+  background: #fafbfc;
+  border-right: 1px solid var(--line-soft);
+  padding: 14px 10px;
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+}
+.scheme-b .d-rail { display: flex; }
+
+.rail-item {
+  width: 100%;
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 9px; border-radius: 7px;
+  font-size: 12px; color: var(--ink-3); text-align: left;
+  transition: 0.14s; position: relative;
+}
+.rail-item:hover { background: #f1f5f9; color: var(--ink); }
+.rail-item.on { background: #ffffff; color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(15,23,42,0.06); }
+.rail-num {
+  width: 17px; height: 17px; border-radius: 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+  background: #eef2f6; color: var(--ink-3); flex-shrink: 0;
+}
+.rail-item.on .rail-num { background: var(--primary); color: #fff; }
+.rail-state {
+  margin-left: auto; width: 6px; height: 6px; border-radius: 99px; background: #cbd5e1;
+}
+.rail-state.ok { background: #10b981; }
+.rail-state.warn { background: #f59e0b; }
+
+.rail-summary {
+  margin-top: auto;
+  padding: 10px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid var(--line-soft);
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.rail-summary-title { font-size: 10.5px; font-weight: 600; color: var(--ink-4); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 6px; }
+.rail-kv { display: flex; justify-content: space-between; gap: 6px; padding: 2px 0; }
+.rail-kv b { color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 78px; }
+
+/* 表单滚动区 */
+.d-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scroll-behavior: smooth;
+}
+.d-body::-webkit-scrollbar { width: 6px; }
+.d-body::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 99px; }
+.d-body::-webkit-scrollbar-track { background: transparent; }
+
+.scheme-a .d-body { padding: 18px 22px 24px; }
+.scheme-b .d-body { padding: 18px 22px 24px; }
+.scheme-c .d-body { padding: 14px 18px 22px; display: flex; flex-direction: column; gap: 12px; }
+
+/* ===================== 分组区块样式（随方案切换） ===================== */
+.f-section { position: relative; }
+
+/* 方案 A & B：通栏纯净分区（去套娃白卡） */
+.scheme-a .f-section,
+.scheme-b .f-section {
+  padding-bottom: 18px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.scheme-a .f-section:last-child,
+.scheme-b .f-section:last-child {
+  border-bottom: 0;
+  margin-bottom: 0;
+  padding-bottom: 4px;
+}
+
+/* 方案 C：轻量紧凑白卡 */
+.scheme-c .f-section {
+  background: #ffffff;
+  border: 1px solid #e6ebf2;
+  border-radius: 10px;
+  padding: 14px 16px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.025);
+}
+
+.sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.scheme-c .sec-head {
+  padding-bottom: 9px;
+  border-bottom: 1px solid #f1f5f9;
+}
+.sec-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 0;
+}
+.sec-idx {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 5px;
+  background: #f1f5f9; color: #475569;
+  font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.scheme-a .sec-idx, .scheme-b .sec-idx { background: #eff6ff; color: var(--primary); }
+.sec-desc { font-size: 11.5px; color: var(--ink-4); }
+
+/* ===================== 表单网格 & 字段排版（重构核心） ===================== */
+.f-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.f-stack { display: flex; flex-direction: column; gap: 12px; }
+
+.field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+.field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.req-mark { color: #ef4444; font-weight: 600; }
+.field-meta { font-size: 11px; color: var(--ink-4); }
+.field-hint {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  line-height: 1.45;
+  margin: 0;
+}
+.field-hint.err { color: var(--err); }
+.field-hint.warn { color: var(--warn); }
+
+/* ===================== 统一精密输入控件 ===================== */
+/* 方案 A / B：34px 精密紧凑；方案 C：36px 舒适均衡 */
+.ctrl {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--ink);
+  background: #ffffff;
+  border: 1px solid var(--line-input);
+  border-radius: 7px;
+  outline: none;
+  transition: border-color 0.14s, box-shadow 0.14s, background-color 0.14s;
+}
+.scheme-c .ctrl { height: 36px; border-radius: 8px; padding: 0 11px; }
+
+.ctrl::placeholder { color: var(--ink-4); font-size: 12.5px; }
+.ctrl:hover { border-color: var(--line-input-hover); }
+.ctrl:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2.5px var(--primary-ring);
+}
+.ctrl.ctrl-warn { border-color: #f59e0b; background: #fffdf5; }
+.ctrl.ctrl-warn:focus { border-color: #d97706; box-shadow: 0 0 0 2.5px rgba(245, 158, 11, 0.18); }
+.ctrl.ctrl-err { border-color: #ef4444; }
+.ctrl.ctrl-err:focus { border-color: #dc2626; box-shadow: 0 0 0 2.5px rgba(239, 68, 68, 0.16); }
+
+select.ctrl {
+  appearance: none;
+  padding-right: 28px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' fill='none' stroke='%2364748b' stroke-width='2' viewBox='0 0 24 24'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' d='M19 9l-7 7-7-7'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  cursor: pointer;
+}
+
+/* 提供商选择触发器（与输入框严格等高） */
+.provider-wrap { position: relative; }
+.provider-trigger {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  text-align: left; cursor: pointer;
+}
+.provider-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.prov-badge {
+  width: 19px; height: 19px; border-radius: 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: #fff; font-size: 9px; font-weight: 700; letter-spacing: -0.03em; flex-shrink: 0;
+}
+.provider-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+
+.dropdown-menu {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px);
+  z-index: 60;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+  padding: 4px;
+  max-height: 248px;
+  overflow-y: auto;
+}
+.dropdown-item {
+  width: 100%; display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border-radius: 6px; text-align: left;
+  transition: background-color 0.12s;
+}
+.dropdown-item:hover { background: #f1f5f9; }
+.dropdown-item.on { background: #eff6ff; color: var(--primary-dark); }
+.dropdown-item-main { min-width: 0; flex: 1; }
+.dropdown-item-title { display: block; font-size: 12.5px; font-weight: 500; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dropdown-item.on .dropdown-item-title { color: var(--primary-dark); font-weight: 600; }
+.dropdown-item-sub { display: block; font-size: 11px; color: var(--ink-4); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 行内紧凑分段器（用于 API Key 来源切换，直接嵌入标签行右侧） */
+.seg-inline {
+  display: inline-flex;
+  align-items: center;
+  background: #f1f5f9;
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+.seg-inline button {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4.5px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  display: inline-flex; align-items: center; gap: 4px;
+  transition: 0.14s;
+}
+.seg-inline button:hover { color: var(--ink); }
+.seg-inline button.on {
+  background: #ffffff;
+  color: var(--primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+/* 输入框内右侧操作按钮（如 API Key 眼睛图标） */
+.input-rel { position: relative; }
+.input-icon-btn {
+  position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
+  width: 24px; height: 24px; border-radius: 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--ink-4); transition: 0.12s;
+}
+.input-icon-btn:hover { background: #f1f5f9; color: var(--ink-2); }
+
+/* 组合控件：模型 ID + 一体化「发现模型」按钮 */
+.combo-group {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  border: 1px solid var(--line-input);
+  border-radius: 7px;
+  background: #ffffff;
+  transition: border-color 0.14s, box-shadow 0.14s;
+  overflow: hidden;
+}
+.scheme-c .combo-group { border-radius: 8px; }
+.combo-group:hover { border-color: var(--line-input-hover); }
+.combo-group:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2.5px var(--primary-ring);
+}
+.combo-group.err { border-color: #ef4444; }
+.combo-group.err:focus-within { box-shadow: 0 0 0 2.5px rgba(239, 68, 68, 0.16); }
+.combo-input {
+  flex: 1; min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 0; outline: none; background: transparent;
+  font-size: 13px; color: var(--ink);
+}
+.scheme-c .combo-input { height: 34px; }
+.combo-input::placeholder { color: var(--ink-4); font-size: 12.5px; }
+.combo-action {
+  flex-shrink: 0;
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 0 11px;
+  border-left: 1px solid #e6ebf2;
+  background: #f8fafc;
+  color: var(--primary);
+  font-size: 12px; font-weight: 500;
+  transition: background-color 0.14s, color 0.14s;
+}
+.combo-action:hover:not(:disabled) { background: #eff6ff; color: var(--primary-dark); }
+.combo-action:disabled { opacity: 0.45; cursor: not-allowed; color: var(--ink-4); }
+
+/* 发现模型浮层 */
+.picker-menu {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 65;
+  background: #fff; border: 1px solid var(--line); border-radius: 9px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
+  overflow: hidden;
+}
+.picker-search-bar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 7px 10px; background: #f8fafc; border-bottom: 1px solid var(--line-soft);
+}
+.picker-search-bar input {
+  flex: 1; height: 26px; padding: 0 8px; font-size: 12px;
+  border: 1px solid var(--line); border-radius: 5px; background: #fff; outline: none;
+}
+.picker-search-bar input:focus { border-color: var(--primary); }
+.picker-list { max-height: 210px; overflow-y: auto; padding: 4px; }
+.picker-item {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 8px; border-radius: 6px; text-align: left; transition: 0.12s;
+}
+.picker-item:hover { background: #eff6ff; }
+.picker-tag {
+  font-size: 10.5px; font-weight: 500; padding: 1px 6px; border-radius: 4px;
+  background: #f1f5f9; color: #475569; flex-shrink: 0;
+}
+.picker-tag.llm { background: #eff6ff; color: #1d4ed8; }
+.picker-tag.mm { background: #f3e8ff; color: #7e22ce; }
+.picker-tag.emb { background: #ecfdf5; color: #047857; }
+.picker-tag.stt { background: #ecfeff; color: #0e7490; }
+.picker-tag.dup { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
+
+/* 模型类型：紧凑 4 选 1 卡片分段器 */
+.type-seg {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.type-pill {
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--line-input);
+  border-radius: 7px;
+  background: #ffffff;
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  font-size: 12px; font-weight: 500; color: var(--ink-2);
+  transition: all 0.14s;
+  white-space: nowrap;
+}
+.scheme-c .type-pill { height: 36px; border-radius: 8px; }
+.type-pill:hover { border-color: var(--line-input-hover); background: #fafbfc; }
+.type-pill.on {
+  border-color: var(--primary);
+  background: #eff6ff;
+  color: var(--primary-dark);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px rgba(22, 119, 255, 0.12);
+}
+.type-pill svg { width: 13px; height: 13px; flex-shrink: 0; opacity: 0.78; }
+.type-pill.on svg { opacity: 1; color: var(--primary); }
+
+/* 提示横幅（更克制紧凑） */
+.notice {
+  border-radius: 7px;
+  padding: 8px 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+.notice svg { width: 14px; height: 14px; flex-shrink: 0; margin-top: 1px; }
+.notice.warn { background: var(--warn-bg); border: 1px solid var(--warn-bd); color: #92400e; }
+.notice.ok { background: var(--ok-bg); border: 1px solid var(--ok-bd); color: #065f46; }
+.notice.err { background: var(--err-bg); border: 1px solid var(--err-bd); color: #991b1b; }
+.notice.cyan { background: var(--cyan-bg); border: 1px solid var(--cyan-bd); color: #155e75; }
+.notice b { font-weight: 600; }
+
+/* ===================== 温度控制区（轻盈紧凑仪表条） ===================== */
+.temp-box {
+  background: #f8fafc;
+  border: 1px solid #e8edf4;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.temp-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-bottom: 8px;
+}
+.temp-title { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--ink-2); }
+.temp-val {
+  font-family: var(--mono); font-size: 12px; font-weight: 700;
+  color: var(--primary); background: #eff6ff; padding: 1px 6px; border-radius: 4px;
+}
+.help-dot {
+  width: 16px; height: 16px; border-radius: 99px;
+  border: 1px solid rgba(22, 119, 255, 0.35); color: var(--primary);
+  font-size: 10px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
+  transition: 0.14s;
+}
+.help-dot:hover { background: var(--primary); color: #fff; }
+.temp-range-wrap { display: flex; align-items: center; gap: 10px; }
+.temp-slider {
+  flex: 1; height: 4px; border-radius: 99px;
+  accent-color: var(--primary); cursor: pointer;
+}
+.temp-scale { font-size: 11px; color: var(--ink-4); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.temp-guide { margin: 6px 0 0; font-size: 11.5px; color: var(--ink-3); }
+
+/* ===================== 高级设置折叠区（统一开关 & 网格） ===================== */
+.adv-bar {
+  width: 100%;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: #f8fafc;
+  border: 1px solid #e8edf4;
+  font-size: 12.5px; font-weight: 600; color: var(--ink-2);
+  transition: 0.14s;
+}
+.adv-bar:hover { border-color: #cbd5e1; color: var(--ink); }
+.adv-bar-left { display: inline-flex; align-items: center; gap: 6px; }
+.adv-chevron { width: 14px; height: 14px; color: var(--ink-4); transition: transform 0.16s; }
+.adv-bar.open .adv-chevron { transform: rotate(90deg); color: var(--primary); }
+.adv-badge {
+  font-size: 11px; font-weight: 500; padding: 1px 7px; border-radius: 99px;
+  background: #eff6ff; color: var(--primary);
+}
+.adv-panel {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid #e8edf4;
+  background: #fafbfd;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* 统一小巧 Switch 开关（替代肥大绿胶囊） */
+.sw {
+  display: inline-flex; align-items: center; gap: 7px; cursor: pointer; user-select: none;
+}
+.sw input { position: absolute; opacity: 0; width: 0; height: 0; }
+.sw-track {
+  width: 32px; height: 18px; border-radius: 99px;
+  background: #cbd5e1; padding: 2px;
+  display: inline-flex; align-items: center; transition: background-color 0.16s;
+  flex-shrink: 0;
+}
+.sw-thumb {
+  width: 14px; height: 14px; border-radius: 99px; background: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.22);
+  transition: transform 0.16s;
+}
+.sw input:checked + .sw-track { background: var(--primary); }
+.sw input:checked + .sw-track .sw-thumb { transform: translateX(14px); }
+.sw-text { font-size: 12px; font-weight: 500; color: var(--ink-2); }
+
+.sub-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.sub-title { font-size: 12.5px; font-weight: 600; color: var(--ink); margin: 0; }
+.sub-desc { font-size: 11.5px; color: var(--ink-3); margin: 2px 0 0; }
+
+.think-toggle-row {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+}
+.think-card {
+  background: #fff; border: 1px solid #e5eaf1; border-radius: 7px;
+  padding: 9px 10px;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+}
+.think-card-title { font-size: 12px; font-weight: 500; color: var(--ink); display: block; }
+.think-card-sub { font-size: 11px; color: var(--ink-3); line-height: 1.4; margin-top: 2px; display: block; }
+
+.effort-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px;
+}
+.effort-chip {
+  display: flex; align-items: flex-start; gap: 6px;
+  padding: 7px 8px; border-radius: 7px;
+  border: 1px solid #e2e8f0; background: #fff;
+  cursor: pointer; transition: 0.14s;
+}
+.effort-chip:hover { border-color: #93c5fd; }
+.effort-chip.on { border-color: #60a5fa; background: #eff6ff; }
+.effort-chip input { margin-top: 2px; accent-color: var(--primary); }
+.effort-name { display: block; font-size: 12px; font-weight: 600; color: var(--ink); line-height: 1.25; }
+.effort-desc { display: block; font-size: 10.5px; color: var(--ink-3); line-height: 1.3; margin-top: 2px; }
+
+.preset-row {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin-top: 5px;
+}
+.preset-btn {
+  height: 22px; border-radius: 5px; font-size: 11px; color: var(--ink-3);
+  border: 1px solid transparent; background: #eef2f6;
+  transition: 0.12s; font-variant-numeric: tabular-nums;
+}
+.preset-btn:hover { background: #e2e8f0; color: var(--ink); }
+.preset-btn.on { background: #ffffff; border-color: var(--primary); color: var(--primary); font-weight: 600; }
+
+/* ===================== 抽屉底栏（与表单控件严格协调） ===================== */
+.d-foot {
+  flex-shrink: 0;
+  display: flex; align-items: center; gap: 8px;
+  padding: 11px 20px;
+  background: #ffffff;
+  border-top: 1px solid var(--line);
+}
+.d-foot-left { margin-right: auto; display: flex; align-items: center; gap: 10px; }
+
+.btn {
+  height: 32px; padding: 0 13px; border-radius: 7px;
+  font-size: 12.5px; font-weight: 500;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  transition: all 0.14s; white-space: nowrap;
+}
+.btn-ghost { border: 1px solid var(--line-input); color: var(--ink-2); background: #fff; }
+.btn-ghost:hover { background: #f8fafc; border-color: #aeb9c9; color: var(--ink); }
+.btn-soft { border: 1px solid rgba(22, 119, 255, 0.28); background: #eff6ff; color: var(--primary); }
+.btn-soft:hover:not(:disabled) { background: #dbeafe; }
+.btn-primary { background: var(--primary); color: #fff; font-weight: 600; padding: 0 16px; }
+.btn-primary:hover:not(:disabled) { background: var(--primary-dark); }
+.btn:disabled { opacity: 0.48; cursor: not-allowed; }
+
+/* ===================== 顶部悬浮诊断通知 ===================== */
+.diag-toast {
+  position: absolute;
+  top: 10px; left: 50%; transform: translateX(-50%);
+  z-index: 90;
+  width: min(440px, calc(100% - 24px));
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.18);
+  overflow: hidden;
+}
+.diag-toast.err { border-color: var(--err-bd); }
+.diag-toast-head {
+  display: flex; align-items: center; gap: 8px; padding: 9px 12px;
+}
+.diag-toast-body {
+  padding: 0 12px 10px; border-top: 1px dashed var(--line);
+  font-size: 11.5px; color: var(--ink-2);
+}
+.diag-step { display: flex; align-items: center; gap: 7px; padding: 3px 0; }
+
+/* ===================== 现状对照（1:1 还原截图里的旧版样式） ===================== */
+.legacy-wrap { display: none; height: 100%; flex-direction: column; }
+.scheme-legacy .modern-wrap { display: none; }
+.scheme-legacy .legacy-wrap { display: flex; }
+
+.legacy-head {
+  padding: 16px 20px; background: #fff; border-bottom: 1px solid #e5e7eb;
+  display: flex; align-items: center; justify-content: space-between;
+}
+.legacy-head h2 { margin: 0; font-size: 16px; font-weight: 700; color: #111827; }
+.legacy-head p { margin: 2px 0 0; font-size: 12px; color: #6b7280; }
+.legacy-body {
+  flex: 1; overflow-y: auto; padding: 16px 20px; background: #f8fafc;
+  display: flex; flex-direction: column; gap: 16px;
+}
+.legacy-card {
+  background: #fff; border: 1px solid rgba(229, 231, 235, 0.8);
+  border-radius: 12px; padding: 16px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+.legacy-card-head {
+  display: flex; align-items: center; justify-content: space-between;
+  border-bottom: 1px solid #f3f4f6; padding-bottom: 8px; margin-bottom: 12px;
+}
+.legacy-card-head h4 { margin: 0; font-size: 13px; font-weight: 600; color: #111827; }
+.legacy-card-head span { font-size: 11px; color: #9ca3af; }
+.legacy-label { display: block; font-size: 14px; font-weight: 500; color: #374151; margin-bottom: 4px; }
+.legacy-control {
+  display: flex; align-items: center; justify-content: space-between;
+  width: 100%; min-height: 44px;
+  border: 1.5px solid #cbd5e1; border-radius: 10px;
+  background: #f8fafc; padding: 10.4px 12.8px;
+  font-size: 16px; color: #1e293b;
+}
+.legacy-prov-icon {
+  width: 28px; height: 28px; border-radius: 9px;
+  background: #111827; color: #fff; font-size: 10.5px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.legacy-seg {
+  display: inline-flex; border-radius: 8px; border: 1px solid #e5e7eb;
+  background: #f1f5f9; padding: 2px; margin: 8px 0 8px;
+}
+.legacy-seg span { padding: 6px 12px; border-radius: 6px; font-size: 12px; color: #6b7280; }
+.legacy-seg span.on { background: #fff; color: #0958d9; font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+.legacy-discover {
+  display: inline-flex; align-items: center; gap: 5px;
+  min-width: 124px; justify-content: center;
+  border-radius: 7px; background: #eff6ff; padding: 6px 9px;
+  color: #2563eb; font-size: 12px; font-weight: 600;
+}
+.legacy-foot {
+  padding: 14px 20px; background: #fff; border-top: 1px solid #e5e7eb;
+  display: flex; align-items: center; gap: 10px;
+}
+.legacy-btn {
+  padding: 8px 16px; border-radius: 8px; font-size: 14px; font-weight: 500;
+  border: 1px solid #d1d5db; color: #374151; background: #fff;
+}
+.legacy-btn.soft { border-color: rgba(22,119,255,0.25); background: rgba(22,119,255,0.05); color: #1677ff; opacity: 0.55; }
+.legacy-btn.pri { background: #1677ff; border-color: transparent; color: #fff; font-weight: 600; padding: 8px 20px; }
+
+/* 红线标注层（开启「尺寸标注」时显示） */
+.anno {
+  display: none;
+  position: absolute;
+  z-index: 30;
+  pointer-events: none;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #dc2626;
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(220, 38, 38, 0.35);
+  white-space: nowrap;
+}
+.anno.good { background: #059669; box-shadow: 0 2px 6px rgba(5, 150, 105, 0.32); }
+.show-annos .anno { display: inline-flex; align-items: center; gap: 4px; }
+.show-annos .anno-ring-bad { outline: 1.5px dashed #ef4444; outline-offset: 2px; border-radius: 8px; }
+.show-annos .anno-ring-good { outline: 1.5px dashed #10b981; outline-offset: 2px; border-radius: 8px; }
+
+/* 温度参考弹窗 */
+.modal-overlay {
+  position: fixed; inset: 0; z-index: 300;
+  background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(2px);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.modal-card {
+  width: min(760px, 94vw); background: #fff; border-radius: 14px;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22); overflow: hidden;
+}
+.modal-card table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.modal-card th { text-align: left; padding: 8px 12px; background: #f8fafc; color: var(--ink-3); border-bottom: 1px solid var(--line); }
+.modal-card td { padding: 8px 12px; border-bottom: 1px solid var(--line-soft); color: var(--ink-2); }
+
+/* 轻提示 */
+.toast-msg {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+  z-index: 400; background: #111827; color: #fff;
+  padding: 8px 14px; border-radius: 8px; font-size: 12.5px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.25);
+  transition: opacity 0.2s, transform 0.2s;
+}
+.toast-msg.hide { opacity: 0; transform: translate(-50%, 8px); pointer-events: none; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+.spin { animation: spin 0.8s linear infinite; }
+
+@media (max-width: 960px) {
+  .design-brief { display: none; }
+}
+@media (max-width: 640px) {
+  .f-grid-2, .type-seg, .think-toggle-row, .effort-grid { grid-template-columns: 1fr; }
+  .d-rail { display: none !important; }
+}
+</style>
+</head>
+<body class="scheme-a">
+
+<!-- ===================== 顶部原型评审切换栏 ===================== -->
+<header class="pbar">
+  <div class="pbar-brand">
+    <span class="pbar-dot"></span>
+    <span>模型管理 · 表单抽屉重构</span>
+  </div>
+  <div class="pbar-sep"></div>
+  <div class="ptabs" role="tablist" aria-label="方案切换">
+    <button type="button" class="on" data-scheme="a">方案 A · 极简线性 <span class="rec-tag">推荐</span></button>
+    <button type="button" data-scheme="b">方案 B · 左导工作台</button>
+    <button type="button" data-scheme="c">方案 C · 轻卡精修</button>
+    <button type="button" data-scheme="legacy">现状对照（改造前）</button>
+  </div>
+  <div class="pbar-sep"></div>
+  <div class="pscenes" aria-label="业务场景预设">
+    <span class="pscenes-label">场景:</span>
+    <button type="button" class="on" data-scene="create">新建模型</button>
+    <button type="button" data-scene="edit">编辑 + 高级</button>
+    <button type="button" data-scene="credential">凭据绑定</button>
+    <button type="button" data-scene="clone">复制模型</button>
+    <button type="button" data-scene="stt">语音 STT</button>
+  </div>
+  <div class="pbar-right">
+    <button type="button" id="btn-anno" class="pbar-toggle">尺寸/问题标注</button>
+    <button type="button" id="btn-toggle-drawer" class="pbar-toggle">收起抽屉</button>
+  </div>
+</header>
+
+<!-- ===================== 主舞台：背景列表 + 右侧抽屉 ===================== -->
+<div class="stage">
+  <!-- 背景页面：与现有 AI 模型注册表保持视觉一致 -->
+  <main class="host-page">
+    <div class="host-crumbs">
+      <span>基础配置</span>
+      <span>AI 能力</span>
+      <span class="on">模型管理</span>
+      <span>凭据中心</span>
+      <span>审计日志</span>
+    </div>
+
+    <!-- 左侧悬浮设计取舍卡片（抽屉打开时正好露在左侧，方便一边看一边比对） -->
+    <section class="design-brief" id="design-brief"></section>
+
+    <div class="host-card">
+      <div class="host-tb">
+        <div class="host-tb-left">
+          <span class="host-tb-title">AI 模型注册表</span>
+          <div class="host-tabs">
+            <span class="on">全部 8</span>
+            <span>LLM 4</span>
+            <span>多模态 2</span>
+            <span>Embedding 1</span>
+            <span>语音识别 1</span>
+          </div>
+        </div>
+        <button type="button" class="host-btn" id="btn-open-drawer">
+          <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14"/></svg>
+          添加模型
+        </button>
+      </div>
+      <table class="host-table">
+        <thead>
+          <tr>
+            <th>模型名称 / ID</th>
+            <th>来源 / 类型</th>
+            <th>默认参数</th>
+            <th>状态</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr style="cursor:pointer" data-open-edit="gpt4o">
+            <td>
+              <div class="host-row-name">GPT-4o 生产版</div>
+              <div class="host-row-id">gpt-4o</div>
+            </td>
+            <td><span class="host-badge">OpenAI · 多模态</span></td>
+            <td>温度 0.20 · 128K</td>
+            <td><span class="host-badge ok">已启用</span></td>
+          </tr>
+          <tr style="cursor:pointer" data-open-edit="deepseek">
+            <td>
+              <div class="host-row-name">DeepSeek-R1 深度推理</div>
+              <div class="host-row-id">deepseek-reasoner</div>
+            </td>
+            <td><span class="host-badge">DeepSeek · LLM</span></td>
+            <td>思考默认开 · 64K</td>
+            <td><span class="host-badge ok">已启用</span></td>
+          </tr>
+          <tr style="cursor:pointer" data-open-edit="qwen-asr">
+            <td>
+              <div class="host-row-name">通义千问 ASR 语音转写</div>
+              <div class="host-row-id">qwen3-asr-flash</div>
+            </td>
+            <td><span class="host-badge">阿里云百炼 · 语音识别</span></td>
+            <td>Chat Completions</td>
+            <td><span class="host-badge ok">已启用</span></td>
+          </tr>
+          <tr style="cursor:pointer" data-open-edit="bge">
+            <td>
+              <div class="host-row-name">BGE-M3 中文向量</div>
+              <div class="host-row-id">BAAI/bge-m3</div>
+            </td>
+            <td><span class="host-badge">硅基流动 · Embedding</span></td>
+            <td>—</td>
+            <td><span class="host-badge ok">已启用</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <!-- ===================== 右侧表单抽屉 ===================== -->
+  <div class="drawer-backdrop" id="drawer-backdrop">
+    <aside class="drawer-shell" role="dialog" aria-modal="true" aria-label="模型配置抽屉">
+
+      <!-- 顶部悬浮诊断 Toast -->
+      <div class="diag-toast hidden" id="diag-toast">
+        <div class="diag-toast-head">
+          <span class="diag-dot" id="diag-toast-dot"></span>
+          <div style="min-width:0;flex:1">
+            <div style="font-size:12px;font-weight:600;color:var(--ink)" id="diag-toast-title">连接测试成功</div>
+            <div style="font-size:11px;color:var(--ink-4);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" id="diag-toast-sub">耗时 412ms · 握手与对话补全均正常</div>
+          </div>
+          <button type="button" id="diag-toggle-btn" style="font-size:11.5px;color:var(--primary);font-weight:500">收起过程</button>
+          <button type="button" id="diag-close-btn" style="font-size:15px;color:var(--ink-4);padding:0 4px">×</button>
+        </div>
+        <div class="diag-toast-body" id="diag-toast-steps">
+          <div class="diag-step"><span style="color:#16a34a" class="mono">✓</span><b>解析接入地址</b><span style="color:var(--ink-3);flex:1">https://api.openai.com/v1</span><span class="mono" style="color:var(--ink-4)">12ms</span></div>
+          <div class="diag-step"><span style="color:#16a34a" class="mono">✓</span><b>校验 API 鉴权</b><span style="color:var(--ink-3);flex:1">Bearer 密钥有效</span><span class="mono" style="color:var(--ink-4)">145ms</span></div>
+          <div class="diag-step"><span style="color:#16a34a" class="mono">✓</span><b>发起最小推理</b><span style="color:var(--ink-3);flex:1">HTTP 200 · 首字返回正常</span><span class="mono" style="color:var(--ink-4)">255ms</span></div>
+        </div>
+      </div>
+
+      <!-- ==================== 重构版（方案 A / B / C 共用 DOM） ==================== -->
+      <div class="modern-wrap" style="display:flex;flex-direction:column;height:100%;min-height:0">
+        <!-- 抽屉顶栏 -->
+        <header class="d-head">
+          <div style="min-width:0">
+            <div class="d-head-title-row">
+              <h2 id="drawer-title">添加新模型</h2>
+              <span class="d-mode-tag" id="drawer-mode-tag">新建</span>
+            </div>
+            <p class="d-head-sub" id="drawer-sub">连接鉴权 → 模型标识 → 推理与上下文设置</p>
+          </div>
+          <div class="d-head-actions">
+            <button type="button" class="diag-pill hidden" id="recent-diag-pill">
+              <span class="diag-dot"></span>
+              <span id="recent-diag-text">最近：测试成功 (412ms)</span>
+            </button>
+            <button type="button" class="d-close" id="btn-close-modern" aria-label="关闭">
+              <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- 中间工作区（方案 B 自动显示左导轨） -->
+        <div class="d-workspace">
+          <nav class="d-rail" aria-label="表单分节导航">
+            <button type="button" class="rail-item on" data-jump="sec-provider">
+              <span class="rail-num">1</span>
+              <span>供应商与鉴权</span>
+              <span class="rail-state" id="rail-st-1"></span>
+            </button>
+            <button type="button" class="rail-item" data-jump="sec-identity">
+              <span class="rail-num">2</span>
+              <span>模型标识</span>
+              <span class="rail-state" id="rail-st-2"></span>
+            </button>
+            <button type="button" class="rail-item" data-jump="sec-runtime" id="rail-btn-3">
+              <span class="rail-num">3</span>
+              <span>温度与高级</span>
+              <span class="rail-state ok" id="rail-st-3"></span>
+            </button>
+
+            <div class="rail-summary">
+              <div class="rail-summary-title">当前配置摘要</div>
+              <div class="rail-kv"><span>供应商</span><b id="sum-provider">OpenAI</b></div>
+              <div class="rail-kv"><span>密钥来源</span><b id="sum-key">手动输入</b></div>
+              <div class="rail-kv"><span>模型类型</span><b id="sum-type">LLM</b></div>
+              <div class="rail-kv"><span>推理温度</span><b id="sum-temp">0.00</b></div>
+              <div class="rail-kv"><span>思考模式</span><b id="sum-think">关闭</b></div>
+            </div>
+          </nav>
+
+          <div class="d-body" id="modern-scroll">
+            <!-- 复制提示横幅 -->
+            <div class="notice warn hidden" id="clone-notice" style="margin-bottom:14px">
+              <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z"/></svg>
+              <div>
+                <b>这是一份复制出来的配置：API Key 不会被复制</b><br>
+                出于安全，原模型「GPT-4o 生产版」的密钥不会带到新模型中，请重新填写或绑定凭据。
+              </div>
+            </div>
+
+            <!-- Section 1: 供应商与鉴权 -->
+            <section class="f-section" id="sec-provider">
+              <div class="sec-head">
+                <h3 class="sec-title"><span class="sec-idx">1</span>供应商与鉴权</h3>
+                <span class="sec-desc">API 接入地址与密钥来源</span>
+              </div>
+
+              <div class="f-stack">
+                <div class="f-grid-2">
+                  <!-- 提供商 -->
+                  <div class="field">
+                    <div class="field-head">
+                      <label class="field-label">提供商 <span class="req-mark">*</span></label>
+                    </div>
+                    <div class="provider-wrap anno-ring-good" style="position:relative">
+                      <span class="anno good" style="top:-18px;right:0">34px · 13px · 1px 细边</span>
+                      <button type="button" class="ctrl provider-trigger" id="provider-trigger">
+                        <span class="provider-left">
+                          <span class="prov-badge" id="prov-badge" style="background:#111827">AI</span>
+                          <span class="provider-name" id="prov-label">OpenAI</span>
+                        </span>
+                        <svg width="14" height="14" fill="none" stroke="#64748b" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+                      </button>
+                      <div class="dropdown-menu hidden" id="provider-menu"></div>
+                    </div>
+                  </div>
+
+                  <!-- API Base URL -->
+                  <div class="field">
+                    <div class="field-head">
+                      <label class="field-label" for="inp-url">API Base URL</label>
+                      <span class="field-meta" id="url-default-tag">已填默认地址</span>
+                    </div>
+                    <input id="inp-url" class="ctrl mono" style="font-size:12.5px" value="https://api.openai.com/v1" placeholder="https://api.openai.com/v1" />
+                  </div>
+                </div>
+
+                <!-- API Key（行内集成来源切换） -->
+                <div class="field">
+                  <div class="field-head anno-ring-good" style="position:relative">
+                    <span class="anno good" style="top:-18px;right:165px">来源切换内联到标题行，省 1 行高度</span>
+                    <label class="field-label" for="inp-key">
+                      API Key
+                      <span class="field-meta" style="font-weight:400;margin-left:4px">二选一 · 仅当前来源生效</span>
+                    </label>
+                    <div class="seg-inline" role="tablist" aria-label="API Key 来源">
+                      <button type="button" class="on" data-keysrc="manual">
+                        <svg width="11.5" height="11.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z"/></svg>
+                        手动输入
+                      </button>
+                      <button type="button" data-keysrc="credential">
+                        <svg width="11.5" height="11.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 5.25a3 3 0 013 3m3 0a6 6 0 01-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1121.75 8.25z"/></svg>
+                        从凭据选择
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- 手动输入态 -->
+                  <div id="key-manual-box">
+                    <div class="input-rel">
+                      <input id="inp-key" type="password" class="ctrl mono" style="padding-right:34px;font-size:12.5px" placeholder="粘贴该供应商的 API Key（必填）" />
+                      <button type="button" class="input-icon-btn" id="btn-eye" title="显示/隐藏密钥">
+                        <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- 从凭据选择态 -->
+                  <div id="key-cred-box" class="hidden" style="display:flex;flex-direction:column;gap:7px">
+                    <div class="provider-wrap">
+                      <button type="button" class="ctrl provider-trigger" id="cred-trigger">
+                        <span class="provider-left">
+                          <svg width="14" height="14" fill="none" stroke="#1677ff" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 5.25a3 3 0 013 3m3 0a6 6 0 01-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1121.75 8.25z"/></svg>
+                          <span id="cred-label" style="color:var(--ink-4)">选择一条系统共享凭据…</span>
+                        </span>
+                        <svg width="14" height="14" fill="none" stroke="#64748b" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+                      </button>
+                      <div class="dropdown-menu hidden" id="cred-menu"></div>
+                    </div>
+                    <div class="notice ok hidden" id="cred-ok-note">
+                      <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z"/></svg>
+                      <div><b>引用不复制密钥</b> · 系统共享凭据轮换后自动生效，模型配置无需再次修改。</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Section 2: 模型标识与类型 -->
+            <section class="f-section" id="sec-identity">
+              <div class="sec-head">
+                <h3 class="sec-title"><span class="sec-idx">2</span>模型标识与类型</h3>
+                <span class="sec-desc">Model ID 全局唯一，支持一键拉取列表</span>
+              </div>
+
+              <div class="f-stack">
+                <!-- 模型 ID + 贴合式拉取按钮 -->
+                <div class="field">
+                  <div class="field-head">
+                    <label class="field-label" for="inp-model-id">模型 ID (API) <span class="req-mark">*</span></label>
+                    <span class="field-meta">云服务商实际标识符</span>
+                  </div>
+                  <div style="position:relative" class="anno-ring-good">
+                    <span class="anno good" style="top:-18px;right:0">输入框与「发现模型」合体，操作路径更短</span>
+                    <div class="combo-group" id="model-id-group">
+                      <input id="inp-model-id" class="combo-input mono" placeholder="例如: gpt-4o 或 deepseek-reasoner" />
+                      <button type="button" class="combo-action" id="btn-discover">
+                        <svg id="discover-icon" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25H12"/></svg>
+                        <span id="discover-text">拉取列表</span>
+                      </button>
+                    </div>
+                    <!-- 发现列表浮层 -->
+                    <div class="picker-menu hidden" id="picker-menu">
+                      <div class="picker-search-bar">
+                        <svg width="13" height="13" fill="none" stroke="#94a3b8" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 105.25 5.25a7.5 7.5 0 0011.4 11.4z"/></svg>
+                        <input id="picker-query" type="search" placeholder="过滤模型名称或 ID…" />
+                        <span style="font-size:11px;color:var(--ink-4)" id="picker-count">6/6</span>
+                        <button type="button" id="picker-close" style="color:var(--ink-4);font-size:15px;padding:0 3px">×</button>
+                      </div>
+                      <div class="picker-list" id="picker-list"></div>
+                    </div>
+                  </div>
+                  <p class="field-hint err hidden" id="id-conflict-err">该 Model ID 已存在，模型 ID 必须全局唯一</p>
+                </div>
+
+                <!-- 模型名称 -->
+                <div class="field">
+                  <div class="field-head">
+                    <label class="field-label" for="inp-name">显示名称 <span class="req-mark">*</span></label>
+                    <span class="field-meta">仅界面展示，不影响 API 调用</span>
+                  </div>
+                  <input id="inp-name" class="ctrl" placeholder="例如: GPT-4o 生产版" />
+                </div>
+
+                <!-- 模型类型（4选1 紧凑分段卡片） -->
+                <div class="field">
+                  <div class="field-head">
+                    <label class="field-label">模型类型</label>
+                    <span class="field-meta" id="type-auto-hint">选择后自动匹配对应参数项</span>
+                  </div>
+                  <div class="type-seg anno-ring-good" role="radiogroup" aria-label="模型类型" style="position:relative">
+                    <span class="anno good" style="top:-18px;right:0">4 选项直出平铺，省去一次下拉展开</span>
+                    <button type="button" class="type-pill on" data-type="llm">
+                      <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z"/></svg>
+                      LLM
+                    </button>
+                    <button type="button" class="type-pill" data-type="multimodal">
+                      <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909M3.75 21h16.5A2.25 2.25 0 0022.5 18.75V5.25A2.25 2.25 0 0020.25 3H3.75A2.25 2.25 0 001.5 5.25v13.5A2.25 2.25 0 003.75 21z"/></svg>
+                      多模态
+                    </button>
+                    <button type="button" class="type-pill" data-type="embedding">
+                      <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"/></svg>
+                      向量
+                    </button>
+                    <button type="button" class="type-pill" data-type="stt">
+                      <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z"/></svg>
+                      语音识别
+                    </button>
+                  </div>
+                </div>
+
+                <!-- STT 协议提示 -->
+                <div class="notice cyan hidden" id="stt-notice">
+                  <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z"/></svg>
+                  <div id="stt-notice-text">语音识别模型通过 OpenAI 兼容 <code>/audio/transcriptions</code> 调用，无需配置温度、上下文与思考参数。</div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Section 3: 推理温度、思考能力与上下文 -->
+            <section class="f-section" id="sec-runtime">
+              <div class="sec-head">
+                <h3 class="sec-title"><span class="sec-idx">3</span>推理温度与高级设置</h3>
+                <span class="sec-desc">按模型单独微调默认行为</span>
+              </div>
+
+              <div class="f-stack">
+                <!-- 温度控制 -->
+                <div class="temp-box">
+                  <div class="temp-top">
+                    <span class="temp-title">
+                      模型温度
+                      <span class="temp-val" id="temp-val">0.00</span>
+                      <button type="button" class="help-dot" id="btn-temp-guide" title="查看各家模型温度参考">?</button>
+                    </span>
+                    <span class="temp-scale">默认跟随全局 · 范围 0 ~ 2</span>
+                  </div>
+                  <div class="temp-range-wrap">
+                    <span class="temp-scale">0</span>
+                    <input id="inp-temp" type="range" min="0" max="2" step="0.05" value="0" class="temp-slider" />
+                    <span class="temp-scale">2</span>
+                  </div>
+                  <p class="temp-guide" id="temp-guide">确定性最高，适合代码生成、数据提取、精准问答</p>
+                </div>
+
+                <!-- 高级设置折叠条 -->
+                <div>
+                  <button type="button" class="adv-bar" id="btn-adv">
+                    <span class="adv-bar-left">
+                      <svg class="adv-chevron" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
+                      <span>思考能力与上下文窗口</span>
+                    </span>
+                    <span class="adv-badge" id="adv-badge">可选配置</span>
+                  </button>
+
+                  <div class="adv-panel hidden" id="adv-panel">
+                    <!-- 思考能力 -->
+                    <div style="display:flex;flex-direction:column;gap:10px">
+                      <div class="sub-head">
+                        <div>
+                          <h4 class="sub-title">思考能力控制</h4>
+                          <p class="sub-desc">开启后向供应商显式传递思考开关，并允许在会话内控制强度</p>
+                        </div>
+                        <label class="sw">
+                          <input type="checkbox" id="chk-think-enable" />
+                          <span class="sw-track"><span class="sw-thumb"></span></span>
+                          <span class="sw-text" id="lbl-think-enable">未开启</span>
+                        </label>
+                      </div>
+
+                      <div id="think-details" class="hidden" style="display:flex;flex-direction:column;gap:10px">
+                        <div class="think-toggle-row">
+                          <div class="think-card">
+                            <div>
+                              <span class="think-card-title">新会话默认开启</span>
+                              <span class="think-card-sub">关闭则新会话默认直出，按需开启</span>
+                            </div>
+                            <label class="sw">
+                              <input type="checkbox" id="chk-think-only" />
+                              <span class="sw-track"><span class="sw-thumb"></span></span>
+                            </label>
+                          </div>
+                          <div class="think-card">
+                            <div>
+                              <span class="think-card-title">允许用户关闭</span>
+                              <span class="think-card-sub">关闭后会话中不可切换为非思考</span>
+                            </div>
+                            <label class="sw">
+                              <input type="checkbox" id="chk-allow-disable" checked />
+                              <span class="sw-track"><span class="sw-thumb"></span></span>
+                            </label>
+                          </div>
+                        </div>
+
+                        <div class="field" style="max-width:260px">
+                          <div class="field-head">
+                            <label class="field-label" for="sel-effort">默认思考强度</label>
+                          </div>
+                          <select id="sel-effort" class="ctrl">
+                            <option value="">自动（使用请求层默认值）</option>
+                            <option value="none">无（none）</option>
+                            <option value="minimal">极简（minimal）</option>
+                            <option value="low">低（low）</option>
+                            <option value="medium" selected>中（medium）</option>
+                            <option value="high">高（high）</option>
+                            <option value="xhigh">极高（xhigh）</option>
+                          </select>
+                        </div>
+
+                        <div class="field">
+                          <div class="field-head">
+                            <span class="field-label">支持的思考强度</span>
+                            <span class="field-meta">至少保留 1 项</span>
+                          </div>
+                          <div class="effort-grid" id="effort-grid"></div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style="border-top:1px solid #e6ebf2"></div>
+
+                    <!-- 上下文与输出 -->
+                    <div style="display:flex;flex-direction:column;gap:10px">
+                      <div>
+                        <h4 class="sub-title">上下文与输出上限</h4>
+                        <p class="sub-desc">留空使用供应商/运行时默认值，支持快捷档位一键填入</p>
+                      </div>
+                      <div class="f-grid-2">
+                        <div class="field">
+                          <div class="field-head">
+                            <label class="field-label" for="inp-ctx">输入上下文</label>
+                            <span class="field-meta">Tokens</span>
+                          </div>
+                          <input id="inp-ctx" type="number" class="ctrl mono" placeholder="默认（供应商）" />
+                          <div class="preset-row" data-preset-target="inp-ctx"></div>
+                        </div>
+                        <div class="field">
+                          <div class="field-head">
+                            <label class="field-label" for="inp-max-out">输出上限</label>
+                            <span class="field-meta">Tokens</span>
+                          </div>
+                          <input id="inp-max-out" type="number" class="ctrl mono" placeholder="默认（供应商）" />
+                          <div class="preset-row" data-preset-target="inp-max-out"></div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <!-- 抽屉底栏 -->
+        <footer class="d-foot">
+          <div class="d-foot-left">
+            <label class="sw">
+              <input type="checkbox" id="chk-active" checked />
+              <span class="sw-track"><span class="sw-thumb"></span></span>
+              <span class="sw-text">启用此模型</span>
+            </label>
+          </div>
+          <button type="button" class="btn btn-ghost" id="btn-cancel">取消</button>
+          <button type="button" class="btn btn-soft" id="btn-test">
+            <svg id="test-spin" class="hidden spin" width="13" height="13" fill="none" viewBox="0 0 24 24"><circle opacity="0.25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3.5"/><path opacity="0.8" fill="currentColor" d="M4 12a8 8 0 018-8v3.5a4.5 4.5 0 00-4.5 4.5H4z"/></svg>
+            <span id="btn-test-text">测试连接</span>
+          </button>
+          <button type="button" class="btn btn-primary" id="btn-save">保存配置</button>
+        </footer>
+      </div>
+
+      <!-- ==================== 现状对照（1:1 还原截图痛点） ==================== -->
+      <div class="legacy-wrap">
+        <header class="legacy-head">
+          <div>
+            <h2>添加新模型</h2>
+            <p>按「供应商与鉴权 → 模型标识 → 推理与高级设置」依次配置</p>
+          </div>
+          <button type="button" class="d-close" id="btn-close-legacy" aria-label="关闭">
+            <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+          </button>
+        </header>
+
+        <div class="legacy-body">
+          <section class="legacy-card">
+            <div class="legacy-card-head" style="position:relative">
+              <h4 class="anno-ring-bad">1. 供应商与鉴权</h4>
+              <span class="anno" style="top:-18px;left:0">标题 13px 比下面字段标签 14px 还小</span>
+              <span>配置 API 接入地址与密钥</span>
+            </div>
+            <div class="f-grid-2" style="gap:12px">
+              <div style="position:relative">
+                <label class="legacy-label">提供商</label>
+                <div class="legacy-control anno-ring-bad" style="font-size:14px">
+                  <span style="display:flex;align-items:center;gap:8px">
+                    <span class="legacy-prov-icon">AI</span>
+                    <span>OpenAI</span>
+                  </span>
+                  <svg width="16" height="16" fill="none" stroke="#9ca3af" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+                </div>
+                <span class="anno" style="bottom:-17px;left:0">46px 巨高 · 28px 笨重方块</span>
+              </div>
+              <div style="position:relative">
+                <label class="legacy-label">API Base URL</label>
+                <div class="legacy-control anno-ring-bad">https://api.openai.com/v1</div>
+                <span class="anno" style="top:4px;right:0">未设字号继承 16px · 1.5px 粗灰框</span>
+                <p style="font-size:12px;color:#6b7280;margin:4px 0 0;min-height:40px">已提供默认地址：https://api.openai.com/v1，也可以手工覆盖</p>
+              </div>
+            </div>
+
+            <div style="margin-top:12px;position:relative">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <label class="legacy-label" style="margin:0">API Key</label>
+                <span style="font-size:11px;color:#9ca3af">来源二选一 · 保存时只生效当前来源</span>
+              </div>
+              <div class="legacy-seg anno-ring-bad">
+                <span class="on">✎ 手动输入</span>
+                <span>⚷ 从凭据选择</span>
+              </div>
+              <span class="anno" style="top:24px;left:195px">独立占一整行，拉长整张卡片</span>
+              <div class="legacy-control anno-ring-bad" style="color:#94a3b8">
+                <span>粘贴该供应商的 API Key（必填）</span>
+                <svg width="16" height="16" fill="none" stroke="#9ca3af" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+              </div>
+            </div>
+          </section>
+
+          <section class="legacy-card">
+            <div class="legacy-card-head">
+              <h4>2. 模型标识与类型</h4>
+              <span>Model ID 全局唯一，支持一键发现</span>
+            </div>
+            <div style="position:relative">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
+                <label class="legacy-label" style="margin:0">模型 ID (API)</label>
+                <span class="legacy-discover anno-ring-bad">☰ 加载模型列表</span>
+                <span class="anno" style="top:-18px;right:0">按钮飘在标签行，与下方输入框割裂</span>
+              </div>
+              <div class="legacy-control mono" style="color:#94a3b8">例如: gpt-4o</div>
+              <p style="font-size:12px;color:#6b7280;margin:4px 0 16px">云服务商定义的实际模型标识符；可手工填写，也可从供应商列表选择</p>
+            </div>
+            <div class="f-grid-2">
+              <div>
+                <label class="legacy-label">模型名称</label>
+                <div class="legacy-control" style="color:#94a3b8">例如: GPT-4o 生产版</div>
+              </div>
+              <div>
+                <label class="legacy-label">模型类型</label>
+                <div class="legacy-control">LLM (文本生成)</div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <footer class="legacy-foot">
+          <div style="margin-right:auto;display:flex;align-items:center;gap:8px;font-size:14px;font-weight:500">
+            <input type="checkbox" checked style="width:16px;height:16px;accent-color:#1677ff" />
+            <span>启用此模型</span>
+          </div>
+          <button type="button" class="legacy-btn">取消</button>
+          <button type="button" class="legacy-btn soft">测试连接</button>
+          <button type="button" class="legacy-btn pri">保存</button>
+        </footer>
+      </div>
+
+    </aside>
+  </div>
+</div>
+
+<!-- 温度参考弹窗 -->
+<div class="modal-overlay hidden" id="temp-modal">
+  <div class="modal-card">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line)">
+      <div>
+        <div style="font-size:14.5px;font-weight:700;color:var(--ink)">各家模型温度参考</div>
+        <div style="font-size:11.5px;color:var(--ink-3);margin-top:2px">温度越低输出越稳定确定，越高表达越发散。具体上限以官方文档为准。</div>
+      </div>
+      <button type="button" id="btn-close-temp" class="d-close">×</button>
+    </div>
+    <div style="padding:14px 18px">
+      <table>
+        <thead>
+          <tr><th>供应商</th><th>官方范围</th><th>常用推荐</th><th>典型场景</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><b>OpenAI</b></td><td class="mono">0.0 ~ 2.0</td><td>0.0 ~ 1.0（推理模型固定默认）</td><td>0.2 代码/结构化；0.7 通用对话</td></tr>
+          <tr><td><b>DeepSeek</b></td><td class="mono">0.0 ~ 2.0</td><td>0.0 代码；1.0 数据分析；1.3 通用</td><td>Reasoner 推理模式忽略温度</td></tr>
+          <tr><td><b>阿里云百炼 (Qwen)</b></td><td class="mono">0.0 ~ 2.0</td><td>0.7 默认；0.1~0.3 严谨输出</td><td>企业问答、SQL 与工具调用</td></tr>
+          <tr><td><b>智谱 AI (GLM)</b></td><td class="mono">0.0 ~ 1.0</td><td>0.1~0.3 稳定；0.75~0.95 创作</td><td>超过 1.0 部分接口会报错</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div class="toast-msg hide" id="toast-msg"></div>
+
+<script>
+const PROVIDERS = [
+  { value: 'openai', label: 'OpenAI', icon: 'AI', color: '#111827', url: 'https://api.openai.com/v1' },
+  { value: 'azure', label: 'Azure OpenAI', icon: 'AZ', color: '#2563eb', url: '' },
+  { value: 'deepseek', label: 'DeepSeek', icon: 'DS', color: '#2563eb', url: 'https://api.deepseek.com' },
+  { value: 'kimi', label: 'Kimi（月之暗面）', icon: 'K', color: '#7c3aed', url: 'https://api.moonshot.cn/v1' },
+  { value: 'zhipu', label: '智谱 AI (GLM)', icon: 'GLM', color: '#0f766e', url: 'https://open.bigmodel.cn/api/paas/v4' },
+  { value: 'siliconflow', label: '硅基流动', icon: 'SF', color: '#ea580c', url: 'https://api.siliconflow.cn/v1' },
+  { value: 'dashscope', label: '阿里云百炼', icon: 'Q', color: '#0891b2', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+  { value: 'volcengine', label: '火山引擎 (Ark)', icon: 'ARK', color: '#f95738', url: 'https://ark.cn-beijing.volces.com/api/v3' },
+  { value: 'ollama', label: 'Ollama (Local)', icon: 'OL', color: '#374151', url: 'http://localhost:11434/v1' },
+  { value: 'other', label: '其他 OpenAI 兼容', icon: 'API', color: '#64748b', url: '' },
+];
+
+const CREDENTIALS = [
+  { id: 'cred-1', name: 'OpenAI 生产主密钥', key: 'OPENAI_PROD_KEY', meta: '系统共享 · 模型管理' },
+  { id: 'cred-2', name: 'DeepSeek 企业网关 Key', key: 'DEEPSEEK_CORP_KEY', meta: '系统共享 · 模型管理' },
+  { id: 'cred-3', name: '阿里云百炼统一 Key', key: 'DASHSCOPE_KEY', meta: '系统共享 · 模型管理' },
+  { id: 'cred-4', name: '硅基流动 Embedding 专用', key: 'SILICONFLOW_EMB_KEY', meta: '系统共享 · 模型管理' },
+];
+
+const DISCOVER_CATALOG = {
+  openai: [
+    { id: 'gpt-4o', name: 'GPT-4o', type: 'multimodal', tag: '多模态', cls: 'mm', dup: true },
+    { id: 'gpt-4.1', name: 'GPT-4.1', type: 'llm', tag: 'LLM', cls: 'llm', dup: false },
+    { id: 'o3-mini', name: 'o3-mini', type: 'llm', tag: 'LLM', cls: 'llm', dup: false },
+    { id: 'text-embedding-3-large', name: 'Text Embedding 3 Large', type: 'embedding', tag: '向量', cls: 'emb', dup: false },
+    { id: 'gpt-4o-mini-transcribe', name: 'GPT-4o Mini Transcribe', type: 'stt', tag: '语音识别', cls: 'stt', dup: false },
+  ],
+  deepseek: [
+    { id: 'deepseek-chat', name: 'DeepSeek-V3.2', type: 'llm', tag: 'LLM', cls: 'llm', dup: false },
+    { id: 'deepseek-reasoner', name: 'DeepSeek-R1', type: 'llm', tag: 'LLM', cls: 'llm', dup: true },
+  ],
+  dashscope: [
+    { id: 'qwen-max', name: '通义千问 Max', type: 'llm', tag: 'LLM', cls: 'llm', dup: false },
+    { id: 'qwen-vl-max', name: '通义千问 VL Max', type: 'multimodal', tag: '多模态', cls: 'mm', dup: false },
+    { id: 'qwen3-asr-flash', name: 'Qwen3-ASR Flash', type: 'stt', tag: '语音识别', cls: 'stt', dup: true },
+    { id: 'text-embedding-v3', name: 'Text Embedding v3', type: 'embedding', tag: '向量', cls: 'emb', dup: false },
+  ],
+};
+
+const EFFORTS = [
+  { v: 'none', label: '无 (none)', desc: '问答、摘要' },
+  { v: 'minimal', label: '极简', desc: '轻量判断' },
+  { v: 'low', label: '低 (low)', desc: '常规代码' },
+  { v: 'medium', label: '中 (medium)', desc: '多步分析' },
+  { v: 'high', label: '高 (high)', desc: 'Debug / SQL' },
+  { v: 'xhigh', label: '极高', desc: '长任务 Agent' },
+];
+
+const TOKEN_PRESETS = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
+
+const SCHEME_BRIEFS = {
+  a: {
+    title: '方案 A · 极简线性紧凑风',
+    pill: '推荐 · 与列表页同源',
+    pillClass: '',
+    summary: '彻底取消「灰底套白卡套灰框」三层嵌套，改用纯净白底 + 细分割线，并把全表单控件统一收紧为 34px 高 / 13px 字号 / 1px 细边框，与新版 32px 模型列表工具条风格完全一致。',
+    specs: [
+      { k: '控件高度', v: '34px 统一' },
+      { k: '输入字号', v: '13px / 1px 边' },
+      { k: '抽屉宽度', v: '584px 精炼' },
+    ],
+    bullets: [
+      '排版层级理顺：小节标题 13px 加粗 > 字段标签 12px > 提示 11.5px',
+      'API Key 来源切换内联至标签行右侧，单卡高度直接省去 ~42px',
+      '「模型 ID + 拉取列表」合体为组合框，模型类型直出 4 选 1 分段',
+      '思考开关与底栏统一为精致 32×18px Switch，彻底告别肥大绿胶囊',
+    ],
+  },
+  b: {
+    title: '方案 B · 左侧导轨工作台',
+    pill: '高信息密度 · 零迷失',
+    pillClass: '',
+    summary: '在方案 A 的 34px 精密控件体系基础上，左侧增加 156px 固定导轨：一键跳转分节、绿点校验状态、底部实时摘要卡，适合高频配置「思考模式 / 上下文上限」的管理员。',
+    specs: [
+      { k: '控件高度', v: '34px 统一' },
+      { k: '左侧导轨', v: '156px 锚点+摘要' },
+      { k: '抽屉宽度', v: '716px 宽幅' },
+    ],
+    bullets: [
+      '展开「高级设置」后表单很长，左侧导轨让你随时定位并回看已配项',
+      '底部实时配置摘要卡（供应商 / 密钥 / 类型 / 温度 / 思考）一眼核对',
+      '取舍：抽屉宽度增加约 130px，窄屏笔记本（≤1280px）占比会略高',
+    ],
+  },
+  c: {
+    title: '方案 C · 轻量卡片精修',
+    pill: '保守迭代 · 最小改动面',
+    pillClass: '',
+    summary: '保留现有「浅灰底 + 三张白卡」结构，只做核心比例瘦身：控件从 44px+ 降到 36px，修复 16px 未设字号、1.5px 粗灰框、标签比标题大、三套分裂样式等视觉失调问题。',
+    specs: [
+      { k: '控件高度', v: '36px 舒适' },
+      { k: '分组容器', v: '轻白卡保留' },
+      { k: '抽屉宽度', v: '616px 均衡' },
+    ],
+    bullets: [
+      '保留熟悉的三卡片视觉边界，老用户零学习成本',
+      '同步应用内联来源切换、一体化发现组合框与统一 Switch 开关',
+      '取舍：垂直空间利用率略逊于方案 A，一屏展示字段数略少 1~2 项',
+    ],
+  },
+  legacy: {
+    title: '现状对照 · 当前线上样式痛点',
+    pill: '改造前还原',
+    pillClass: 'warn',
+    summary: '1:1 还原截图中的线上表单抽屉。点右上角「尺寸/问题标注」可直接高亮红线，对比看出为什么控件感觉又大又笨重、上下不协调。',
+    specs: [
+      { k: '控件高度', v: '44~48px 过肥', bad: true },
+      { k: '输入字号', v: '未设→16px 过大', bad: true },
+      { k: '边框/样式', v: '1.5px 灰框 · 3套分裂', bad: true },
+    ],
+    bullets: [
+      '层级倒挂：区块标题 13px，下面的表单 Label 反而 14px，输入框文字 16px',
+      '多套分裂：前两卡用 44px 灰框，高级设置里的数字/下拉又退回原生小框',
+      '无效留白：URL 提示写死 40px 最小高、ID 下方空占位、来源切换独占一行',
+      '交互割裂：「加载模型列表」飘在右上角，思考开关用 72px 肥绿胶囊',
+    ],
+    bad: true,
+  },
+};
+
+const state = {
+  scheme: 'a',
+  scene: 'create',
+  provider: 'openai',
+  url: 'https://api.openai.com/v1',
+  keySource: 'manual',
+  apiKey: '',
+  credId: null,
+  modelId: '',
+  name: '',
+  type: 'llm',
+  temp: 0,
+  advOpen: false,
+  thinkEnable: false,
+  thinkOnly: false,
+  allowDisable: true,
+  effort: 'medium',
+  supportedEfforts: new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']),
+  ctx: '',
+  maxOut: '',
+  active: true,
+  showKey: false,
+  cloneFrom: '',
+  editing: false,
+  annos: false,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function showToast(msg) {
+  const el = $('toast-msg');
+  el.textContent = msg;
+  el.classList.remove('hide');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.add('hide'), 2200);
+}
+
+function formatToken(v) {
+  if (v >= 1048576) return (v / 1048576) + 'M';
+  return (v / 1024) + 'K';
+}
+
+function tempGuidance(t) {
+  if (t <= 0.1) return '确定性最高，适合代码生成、SQL、数据提取与严谨问答';
+  if (t <= 0.5) return '稳定偏严谨，适合常规分析、文档总结与工具调用';
+  if (t <= 1.0) return '均衡自然，适合通用对话、方案撰写与日常辅助';
+  return '⚠ 温度大于 1，表达极度发散；请确认目标模型支持该范围（部分模型会报错）';
+}
+
+function renderBrief() {
+  const b = SCHEME_BRIEFS[state.scheme];
+  $('design-brief').innerHTML = `
+    <div class="design-brief-head">
+      <div class="design-brief-title">${b.title}</div>
+      <span class="design-brief-pill ${b.pillClass}">${b.pill}</span>
+    </div>
+    <p class="design-brief-summary">${b.summary}</p>
+    <div class="spec-grid">
+      ${b.specs.map(s => `<div class="spec-chip ${s.bad ? 'bad' : ''}"><span class="spec-chip-k">${s.k}</span><span class="spec-chip-v">${s.v}</span></div>`).join('')}
+    </div>
+    <ul class="brief-bullets ${b.bad ? 'bad' : ''}">
+      ${b.bullets.map(t => `<li>${t}</li>`).join('')}
+    </ul>
+  `;
+}
+
+function renderProviders() {
+  const cur = PROVIDERS.find(p => p.value === state.provider) || PROVIDERS[0];
+  $('prov-badge').textContent = cur.icon;
+  $('prov-badge').style.background = cur.color;
+  $('prov-label').textContent = cur.label;
+  $('sum-provider').textContent = cur.label.replace(/（.*）/, '');
+
+  $('provider-menu').innerHTML = PROVIDERS.map(p => `
+    <button type="button" class="dropdown-item ${p.value === state.provider ? 'on' : ''}" data-prov="${p.value}">
+      <span class="prov-badge" style="background:${p.color}">${p.icon}</span>
+      <span class="dropdown-item-main">
+        <span class="dropdown-item-title">${p.label}</span>
+        <span class="dropdown-item-sub">${p.url || '需手工填写专属接口地址'}</span>
+      </span>
+      ${p.value === state.provider ? '<svg width="14" height="14" fill="none" stroke="var(--primary)" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>' : ''}
+    </button>
+  `).join('');
+
+  $('url-default-tag').textContent = cur.url ? (state.url === cur.url ? '已填默认地址' : '自定义地址') : '需手工填写';
+  $('btn-discover').disabled = cur.value === 'azure' || !state.url.trim();
+}
+
+function renderCredentials() {
+  const cur = CREDENTIALS.find(c => c.id === state.credId);
+  const lbl = $('cred-label');
+  if (cur) {
+    lbl.textContent = `${cur.name} (${cur.key})`;
+    lbl.style.color = 'var(--ink)';
+    lbl.style.fontWeight = '500';
+    $('cred-ok-note').classList.remove('hidden');
+  } else {
+    lbl.textContent = '选择一条系统共享凭据…';
+    lbl.style.color = 'var(--ink-4)';
+    lbl.style.fontWeight = '400';
+    $('cred-ok-note').classList.add('hidden');
+  }
+
+  $('cred-menu').innerHTML = CREDENTIALS.map(c => `
+    <button type="button" class="dropdown-item ${c.id === state.credId ? 'on' : ''}" data-cred="${c.id}">
+      <span class="dropdown-item-main">
+        <span class="dropdown-item-title">${c.name}</span>
+        <span class="dropdown-item-sub mono">${c.key} · ${c.meta}</span>
+      </span>
+      ${c.id === state.credId ? '<svg width="14" height="14" fill="none" stroke="var(--primary)" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>' : ''}
+    </button>
+  `).join('');
+}
+
+function renderEfforts() {
+  $('effort-grid').innerHTML = EFFORTS.map(e => {
+    const on = state.supportedEfforts.has(e.v);
+    return `
+      <label class="effort-chip ${on ? 'on' : ''}">
+        <input type="checkbox" data-effort="${e.v}" ${on ? 'checked' : ''} />
+        <div>
+          <span class="effort-name">${e.label}</span>
+          <span class="effort-desc">${e.desc}</span>
+        </div>
+      </label>
+    `;
+  }).join('');
+}
+
+function renderPresets() {
+  document.querySelectorAll('.preset-row').forEach(row => {
+    const target = row.dataset.presetTarget;
+    const val = Number($(target).value || 0);
+    row.innerHTML = TOKEN_PRESETS.map(size => `
+      <button type="button" class="preset-btn ${val === size ? 'on' : ''}" data-size="${size}" data-target="${target}">${formatToken(size)}</button>
+    `).join('');
+  });
+}
+
+function renderPickerList() {
+  const list = DISCOVER_CATALOG[state.provider] || DISCOVER_CATALOG.openai;
+  const q = $('picker-query').value.trim().toLowerCase();
+  const matched = list.filter(item => !q || item.id.toLowerCase().includes(q) || item.name.toLowerCase().includes(q));
+  $('picker-count').textContent = `${matched.length}/${list.length}`;
+  if (!matched.length) {
+    $('picker-list').innerHTML = `<div style="padding:18px;text-align:center;font-size:12px;color:var(--ink-4)">未找到匹配的候选模型</div>`;
+    return;
+  }
+  $('picker-list').innerHTML = matched.map(item => `
+    <button type="button" class="picker-item" data-pick-id="${item.id}" data-pick-name="${item.name}" data-pick-type="${item.type}">
+      <div style="min-width:0;flex:1">
+        <div style="font-size:12.5px;font-weight:500;color:var(--ink)">${item.name}</div>
+        <div class="mono" style="font-size:11px;color:var(--ink-4)">${item.id}</div>
+      </div>
+      <span class="picker-tag ${item.cls}">${item.tag}</span>
+      ${item.dup ? '<span class="picker-tag dup">已存在</span>' : ''}
+    </button>
+  `).join('');
+}
+
+function syncUI() {
+  // 标题与模式
+  $('drawer-title').textContent = state.editing ? '编辑模型' : '添加新模型';
+  const mtag = $('drawer-mode-tag');
+  if (state.cloneFrom) {
+    mtag.textContent = '复制创建';
+    mtag.className = 'd-mode-tag clone';
+    $('clone-notice').classList.remove('hidden');
+  } else if (state.editing) {
+    mtag.textContent = '编辑中';
+    mtag.className = 'd-mode-tag edit';
+    $('clone-notice').classList.add('hidden');
+  } else {
+    mtag.textContent = '新建';
+    mtag.className = 'd-mode-tag';
+    $('clone-notice').classList.add('hidden');
+  }
+  $('drawer-sub').textContent = state.editing && state.modelId
+    ? `当前标识：${state.modelId}`
+    : '连接鉴权 → 模型标识 → 推理与上下文设置';
+
+  // 提供商 & URL
+  $('inp-url').value = state.url;
+  renderProviders();
+
+  // API Key 来源
+  document.querySelectorAll('[data-keysrc]').forEach(btn => {
+    btn.classList.toggle('on', btn.dataset.keysrc === state.keySource);
+  });
+  $('key-manual-box').classList.toggle('hidden', state.keySource !== 'manual');
+  $('key-cred-box').classList.toggle('hidden', state.keySource !== 'credential');
+  $('inp-key').value = state.apiKey;
+  $('inp-key').type = state.showKey ? 'text' : 'password';
+  $('inp-key').placeholder = state.editing
+    ? '已配置，留空则保留原密钥'
+    : (state.cloneFrom ? '复制不会带出密钥，请重新粘贴 API Key' : '粘贴该供应商的 API Key（必填）');
+  $('inp-key').classList.toggle('ctrl-warn', Boolean(state.cloneFrom && !state.apiKey && state.keySource === 'manual'));
+  $('sum-key').textContent = state.keySource === 'credential'
+    ? (state.credId ? '共享凭据' : '未选凭据')
+    : (state.apiKey || state.editing ? '手动已填' : '待填写');
+  renderCredentials();
+
+  // 模型标识
+  $('inp-model-id').value = state.modelId;
+  $('inp-name').value = state.name;
+  const dup = !state.editing && state.modelId.trim() === 'gpt-4o';
+  $('model-id-group').classList.toggle('err', dup);
+  $('id-conflict-err').classList.toggle('hidden', !dup);
+
+  // 模型类型
+  document.querySelectorAll('[data-type]').forEach(btn => {
+    btn.classList.toggle('on', btn.dataset.type === state.type);
+  });
+  const typeNames = { llm: 'LLM', multimodal: '多模态', embedding: '向量', stt: '语音识别' };
+  $('sum-type').textContent = typeNames[state.type] || 'LLM';
+
+  // STT / Embedding 联动
+  const nonChat = state.type === 'embedding' || state.type === 'stt';
+  $('sec-runtime').classList.toggle('hidden', nonChat);
+  $('rail-btn-3').classList.toggle('hidden', nonChat);
+  const sttBox = $('stt-notice');
+  if (state.type === 'stt') {
+    sttBox.classList.remove('hidden');
+    if (state.provider === 'deepseek' || state.provider === 'kimi') {
+      sttBox.className = 'notice err';
+      $('stt-notice-text').innerHTML = '<b>当前供应商不支持语音识别（STT）</b>，请更换为 OpenAI / 阿里云百炼 / 火山引擎 / 硅基流动。';
+    } else if (state.provider === 'dashscope' || state.provider === 'volcengine') {
+      sttBox.className = 'notice cyan';
+      $('stt-notice-text').innerHTML = '已自动适配该供应商的语音识别协议（Chat Completions + <code>input_audio</code>），无需手动选择。';
+    } else {
+      sttBox.className = 'notice cyan';
+      $('stt-notice-text').innerHTML = '通过 OpenAI 兼容 <code>/audio/transcriptions</code> 接口调用，无需配置温度、上下文与思考参数。';
+    }
+  } else {
+    sttBox.classList.add('hidden');
+  }
+
+  // 温度
+  $('inp-temp').value = state.temp;
+  $('temp-val').textContent = Number(state.temp).toFixed(2);
+  $('sum-temp').textContent = nonChat ? '—' : Number(state.temp).toFixed(2);
+  const tg = $('temp-guide');
+  tg.textContent = tempGuidance(Number(state.temp));
+  tg.style.color = Number(state.temp) > 1 ? 'var(--warn)' : 'var(--ink-3)';
+
+  // 高级设置
+  $('btn-adv').classList.toggle('open', state.advOpen);
+  $('adv-panel').classList.toggle('hidden', !state.advOpen);
+  const hasAdv = state.thinkEnable || state.ctx || state.maxOut;
+  $('adv-badge').textContent = hasAdv ? '已自定义' : '可选配置';
+  $('chk-think-enable').checked = state.thinkEnable;
+  $('lbl-think-enable').textContent = state.thinkEnable ? '已开启' : '未开启';
+  $('think-details').classList.toggle('hidden', !state.thinkEnable);
+  $('chk-think-only').checked = state.thinkOnly;
+  $('chk-allow-disable').checked = state.allowDisable;
+  $('sel-effort').value = state.effort;
+  $('sum-think').textContent = nonChat ? '—' : (state.thinkEnable ? (state.thinkOnly ? '默认开启' : '按需开启') : '关闭');
+  renderEfforts();
+
+  $('inp-ctx').value = state.ctx;
+  $('inp-max-out').value = state.maxOut;
+  renderPresets();
+
+  // 底栏状态与左侧导轨圆点
+  $('chk-active').checked = state.active;
+  const sttBad = state.type === 'stt' && (state.provider === 'deepseek' || state.provider === 'kimi');
+  $('btn-test').disabled = !state.modelId.trim() || sttBad;
+  $('btn-save').disabled = dup || sttBad;
+
+  const keyReady = state.keySource === 'credential'
+    ? Boolean(state.credId)
+    : Boolean(state.apiKey.trim() || state.editing || state.provider === 'ollama');
+  $('rail-st-1').className = 'rail-state ' + (keyReady && state.url.trim() ? 'ok' : 'warn');
+  $('rail-st-2').className = 'rail-state ' + (state.modelId.trim() && state.name.trim() && !dup ? 'ok' : '');
+}
+
+function applyScene(scene) {
+  state.scene = scene;
+  document.querySelectorAll('[data-scene]').forEach(b => b.classList.toggle('on', b.dataset.scene === scene));
+  $('recent-diag-pill').classList.add('hidden');
+  $('diag-toast').classList.add('hidden');
+
+  if (scene === 'create') {
+    Object.assign(state, {
+      provider: 'openai', url: 'https://api.openai.com/v1',
+      keySource: 'manual', apiKey: '', credId: null,
+      modelId: '', name: '', type: 'llm', temp: 0,
+      advOpen: false, thinkEnable: false, thinkOnly: false, allowDisable: true,
+      effort: 'medium', ctx: '', maxOut: '', active: true, cloneFrom: '', editing: false,
+    });
+  } else if (scene === 'edit') {
+    Object.assign(state, {
+      provider: 'deepseek', url: 'https://api.deepseek.com',
+      keySource: 'manual', apiKey: '', credId: null,
+      modelId: 'deepseek-reasoner', name: 'DeepSeek-R1 深度推理', type: 'llm', temp: 0.2,
+      advOpen: true, thinkEnable: true, thinkOnly: true, allowDisable: true,
+      effort: 'high', ctx: 65536, maxOut: 16384, active: true, cloneFrom: '', editing: true,
+    });
+  } else if (scene === 'credential') {
+    Object.assign(state, {
+      provider: 'openai', url: 'https://api.openai.com/v1',
+      keySource: 'credential', apiKey: '', credId: 'cred-1',
+      modelId: 'gpt-4.1', name: 'GPT-4.1 生产通用', type: 'multimodal', temp: 0.3,
+      advOpen: false, thinkEnable: false, ctx: 131072, maxOut: 16384, active: true, cloneFrom: '', editing: true,
+    });
+  } else if (scene === 'clone') {
+    Object.assign(state, {
+      provider: 'openai', url: 'https://api.openai.com/v1',
+      keySource: 'manual', apiKey: '', credId: null,
+      modelId: 'gpt-4o-copy', name: 'GPT-4o 生产版（副本）', type: 'multimodal', temp: 0.2,
+      advOpen: false, thinkEnable: false, ctx: 131072, maxOut: 16384, active: true, cloneFrom: 'GPT-4o 生产版', editing: false,
+    });
+  } else if (scene === 'stt') {
+    Object.assign(state, {
+      provider: 'dashscope', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      keySource: 'credential', apiKey: '', credId: 'cred-3',
+      modelId: 'qwen3-asr-flash', name: '通义千问 ASR 语音转写', type: 'stt', temp: 0,
+      advOpen: false, thinkEnable: false, ctx: '', maxOut: '', active: true, cloneFrom: '', editing: false,
+    });
+  }
+  syncUI();
+}
+
+function setScheme(sc) {
+  state.scheme = sc;
+  document.body.className = `scheme-${sc}` + (state.annos ? ' show-annos' : '');
+  document.querySelectorAll('[data-scheme]').forEach(b => b.classList.toggle('on', b.dataset.scheme === sc));
+  renderBrief();
+}
+
+// ==================== 事件绑定 ====================
+document.querySelectorAll('[data-scheme]').forEach(btn => {
+  btn.addEventListener('click', () => setScheme(btn.dataset.scheme));
+});
+
+document.querySelectorAll('[data-scene]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    if (state.scheme === 'legacy') setScheme('a');
+    applyScene(btn.dataset.scene);
+  });
+});
+
+$('btn-anno').addEventListener('click', () => {
+  state.annos = !state.annos;
+  $('btn-anno').classList.toggle('on', state.annos);
+  document.body.classList.toggle('show-annos', state.annos);
+});
+
+const toggleDrawer = (open) => {
+  $('drawer-backdrop').classList.toggle('closed', !open);
+  $('btn-toggle-drawer').textContent = open ? '收起抽屉' : '展开抽屉';
+};
+$('btn-toggle-drawer').addEventListener('click', () => toggleDrawer($('drawer-backdrop').classList.contains('closed')));
+$('btn-open-drawer').addEventListener('click', () => { applyScene('create'); toggleDrawer(true); });
+$('btn-close-modern').addEventListener('click', () => toggleDrawer(false));
+$('btn-close-legacy').addEventListener('click', () => toggleDrawer(false));
+$('btn-cancel').addEventListener('click', () => toggleDrawer(false));
+
+document.querySelectorAll('[data-open-edit]').forEach(tr => {
+  tr.addEventListener('click', () => {
+    const id = tr.dataset.openEdit;
+    applyScene(id === 'qwen-asr' ? 'stt' : 'edit');
+    toggleDrawer(true);
+  });
+});
+
+// 提供商菜单
+$('provider-trigger').addEventListener('click', (e) => {
+  e.stopPropagation();
+  $('provider-menu').classList.toggle('hidden');
+  $('cred-menu').classList.add('hidden');
+  $('picker-menu').classList.add('hidden');
+});
+$('provider-menu').addEventListener('click', (e) => {
+  const item = e.target.closest('[data-prov]');
+  if (!item) return;
+  const prov = PROVIDERS.find(p => p.value === item.dataset.prov);
+  if (prov) {
+    state.provider = prov.value;
+    state.url = prov.url;
+    $('provider-menu').classList.add('hidden');
+    syncUI();
+  }
+});
+
+// 凭据菜单
+$('cred-trigger').addEventListener('click', (e) => {
+  e.stopPropagation();
+  $('cred-menu').classList.toggle('hidden');
+  $('provider-menu').classList.add('hidden');
+});
+$('cred-menu').addEventListener('click', (e) => {
+  const item = e.target.closest('[data-cred]');
+  if (!item) return;
+  state.credId = item.dataset.cred;
+  $('cred-menu').classList.add('hidden');
+  syncUI();
+});
+
+// API Key 来源切换 & 显隐
+document.querySelectorAll('[data-keysrc]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    state.keySource = btn.dataset.keysrc;
+    syncUI();
+  });
+});
+$('btn-eye').addEventListener('click', () => { state.showKey = !state.showKey; syncUI(); });
+$('inp-url').addEventListener('input', (e) => { state.url = e.target.value; renderProviders(); });
+$('inp-key').addEventListener('input', (e) => { state.apiKey = e.target.value; syncUI(); });
+$('inp-model-id').addEventListener('input', (e) => { state.modelId = e.target.value; syncUI(); });
+$('inp-name').addEventListener('input', (e) => { state.name = e.target.value; syncUI(); });
+
+// 拉取模型列表
+$('btn-discover').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const btn = $('btn-discover');
+  const txt = $('discover-text');
+  btn.disabled = true;
+  txt.textContent = '拉取中…';
+  setTimeout(() => {
+    btn.disabled = false;
+    txt.textContent = '拉取列表';
+    $('picker-query').value = '';
+    renderPickerList();
+    $('picker-menu').classList.remove('hidden');
+    $('picker-query').focus();
+  }, 420);
+});
+$('picker-query').addEventListener('input', renderPickerList);
+$('picker-close').addEventListener('click', () => $('picker-menu').classList.add('hidden'));
+$('picker-list').addEventListener('click', (e) => {
+  const item = e.target.closest('[data-pick-id]');
+  if (!item) return;
+  state.modelId = item.dataset.pickId;
+  if (!state.name.trim() || !state.editing) state.name = item.dataset.pickName;
+  state.type = item.dataset.pickType;
+  $('picker-menu').classList.add('hidden');
+  syncUI();
+  showToast(`已填入 ${item.dataset.pickId}（自动识别为 ${item.dataset.pickType.toUpperCase()}）`);
+});
+
+// 模型类型
+document.querySelectorAll('[data-type]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    state.type = btn.dataset.type;
+    syncUI();
+  });
+});
+
+// 温度 & 参考弹窗
+$('inp-temp').addEventListener('input', (e) => { state.temp = Number(e.target.value); syncUI(); });
+$('btn-temp-guide').addEventListener('click', () => $('temp-modal').classList.remove('hidden'));
+$('btn-close-temp').addEventListener('click', () => $('temp-modal').classList.add('hidden'));
+$('temp-modal').addEventListener('click', (e) => { if (e.target === $('temp-modal')) $('temp-modal').classList.add('hidden'); });
+
+// 高级设置
+$('btn-adv').addEventListener('click', () => { state.advOpen = !state.advOpen; syncUI(); });
+$('chk-think-enable').addEventListener('change', (e) => { state.thinkEnable = e.target.checked; syncUI(); });
+$('chk-think-only').addEventListener('change', (e) => { state.thinkOnly = e.target.checked; syncUI(); });
+$('chk-allow-disable').addEventListener('change', (e) => { state.allowDisable = e.target.checked; syncUI(); });
+$('sel-effort').addEventListener('change', (e) => { state.effort = e.target.value; });
+$('effort-grid').addEventListener('change', (e) => {
+  const v = e.target.dataset.effort;
+  if (!v) return;
+  if (e.target.checked) state.supportedEfforts.add(v);
+  else {
+    if (state.supportedEfforts.size <= 1) {
+      e.target.checked = true;
+      showToast('至少保留一个支持的思考强度');
+      return;
+    }
+    state.supportedEfforts.delete(v);
+  }
+  renderEfforts();
+});
+$('inp-ctx').addEventListener('input', (e) => { state.ctx = e.target.value; renderPresets(); });
+$('inp-max-out').addEventListener('input', (e) => { state.maxOut = e.target.value; renderPresets(); });
+document.addEventListener('click', (e) => {
+  const pbtn = e.target.closest('.preset-btn');
+  if (pbtn) {
+    const t = pbtn.dataset.target;
+    const size = Number(pbtn.dataset.size);
+    if (t === 'inp-ctx') state.ctx = size;
+    else state.maxOut = size;
+    syncUI();
+    return;
+  }
+  if (!e.target.closest('.provider-wrap')) {
+    $('provider-menu').classList.add('hidden');
+    $('cred-menu').classList.add('hidden');
+  }
+  if (!e.target.closest('#model-id-group') && !e.target.closest('#picker-menu')) {
+    $('picker-menu').classList.add('hidden');
+  }
+});
+
+// 方案 B 左导轨跳转
+document.querySelectorAll('[data-jump]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('[data-jump]').forEach(b => b.classList.remove('on'));
+    btn.classList.add('on');
+    const sec = $(btn.dataset.jump);
+    if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+});
+
+// 测试连接 & 诊断悬浮通知
+$('btn-test').addEventListener('click', () => {
+  $('test-spin').classList.remove('hidden');
+  $('btn-test-text').textContent = '测试中…';
+  $('btn-test').disabled = true;
+  setTimeout(() => {
+    $('test-spin').classList.add('hidden');
+    $('btn-test-text').textContent = '测试连接';
+    $('btn-test').disabled = false;
+    $('diag-toast').classList.remove('hidden');
+    $('diag-toast-steps').classList.remove('hidden');
+    $('diag-toggle-btn').textContent = '收起过程';
+    $('recent-diag-pill').classList.add('hidden');
+  }, 620);
+});
+$('diag-toggle-btn').addEventListener('click', () => {
+  const hidden = $('diag-toast-steps').classList.toggle('hidden');
+  $('diag-toggle-btn').textContent = hidden ? '查看过程' : '收起过程';
+});
+$('diag-close-btn').addEventListener('click', () => {
+  $('diag-toast').classList.add('hidden');
+  $('recent-diag-pill').classList.remove('hidden');
+});
+$('recent-diag-pill').addEventListener('click', () => {
+  $('diag-toast').classList.remove('hidden');
+  $('recent-diag-pill').classList.add('hidden');
+});
+
+$('btn-save').addEventListener('click', () => {
+  if (!state.modelId.trim() || !state.name.trim()) {
+    showToast('请填写模型 ID 与显示名称');
+    return;
+  }
+  showToast(`已保存模型配置：${state.name} (${state.modelId})`);
+});
+
+// 初始化
+renderBrief();
+applyScene('create');
+</script>
+</body>
+</html>

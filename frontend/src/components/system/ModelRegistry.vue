@@ -343,6 +343,12 @@ const providerCatalog = [
 ]
 const supportedProviders = new Set(Object.keys(providerDefaultBaseUrls).concat(['azure', 'other']))
 const supportedTypes = new Set(['llm', 'embedding', 'multimodal', 'stt'])
+const modelTypeOptions = [
+    { value: 'llm', label: 'LLM', title: 'LLM (文本生成)' },
+    { value: 'multimodal', label: '多模态', title: 'Multimodal (多模态)' },
+    { value: 'embedding', label: 'Embedding', title: 'Embedding (向量)' },
+    { value: 'stt', label: '语音识别', title: '语音识别 (STT · Speech-to-Text)' },
+] as const
 // Ollama 与可自定义地址的本地/无鉴权网关通常不需要 API Key；
 // 加载模型列表仍由后端按实际返回（401/200）给出诊断，不在前端一刀切拦截。
 const API_KEY_OPTIONAL_PROVIDERS = new Set(['ollama', 'other'])
@@ -872,6 +878,7 @@ const discoverProviderModels = async () => {
     const opSeq = ++diagnosticOpSeq
     const reqSeq = ++discoverReqSeq
     loadingDiscoveredModels.value = true
+    showProviderMenu.value = false
     showModelPicker.value = false
     clearDiagnostics()
     try {
@@ -1459,6 +1466,12 @@ const handleRegistryKeydown = (e: KeyboardEvent) => {
     showTemperatureGuide.value = false
     return
   }
+  if (showModelPicker.value || showProviderMenu.value) {
+    e.stopImmediatePropagation()
+    showModelPicker.value = false
+    showProviderMenu.value = false
+    return
+  }
   if (showModelModal.value) {
     e.stopImmediatePropagation()
     closeModelModal()
@@ -1940,7 +1953,7 @@ onBeforeUnmount(() => {
                         <button
                             type="button"
                             :disabled="testingModelId === m.id"
-                            class="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 disabled:opacity-50 cursor-pointer"
+                            class="inline-flex min-w-[84px] items-center justify-center gap-1 rounded px-2 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 disabled:opacity-50 cursor-pointer"
                             @click="testModel(m)"
                         >
                             <svg v-if="testingModelId === m.id" class="h-3.5 w-3.5 animate-spin text-primary" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
@@ -1983,9 +1996,9 @@ onBeforeUnmount(() => {
                     <th class="px-5 py-2.5 text-left text-xs font-medium text-gray-400">模型</th>
                     <th class="px-4 py-2.5 text-left text-xs font-medium text-gray-400 whitespace-nowrap">来源 / 类型</th>
                     <th class="px-4 py-2.5 text-left text-xs font-medium text-gray-400 whitespace-nowrap">规格</th>
-                    <th class="px-4 py-2.5 text-left text-xs font-medium text-gray-400 whitespace-nowrap">最近连通</th>
-                    <th class="px-4 py-2.5 text-left text-xs font-medium text-gray-400 whitespace-nowrap">状态</th>
-                    <th class="px-5 py-2.5 text-right text-xs font-medium text-gray-400 whitespace-nowrap">操作</th>
+                    <th class="w-[120px] min-w-[120px] px-4 py-2.5 text-left text-xs font-medium text-gray-400 whitespace-nowrap">最近连通</th>
+                    <th class="w-[104px] min-w-[104px] px-4 py-2.5 text-left text-xs font-medium text-gray-400 whitespace-nowrap">状态</th>
+                    <th class="min-w-[248px] px-5 py-2.5 text-right text-xs font-medium text-gray-400 whitespace-nowrap">操作</th>
                 </tr>
             </thead>
             <tbody class="bg-white divide-y divide-gray-100">
@@ -2046,7 +2059,7 @@ onBeforeUnmount(() => {
                             <span v-if="m.type === 'embedding' && !m.context_size && !m.max_output_tokens" class="text-gray-400">默认规格</span>
                         </div>
                     </td>
-                    <td class="px-4 py-3 whitespace-nowrap text-xs">
+                    <td class="w-[120px] min-w-[120px] px-4 py-3 whitespace-nowrap text-xs">
                         <span
                             v-if="modelPingStatus[m.id]?.ok"
                             class="inline-flex items-center gap-1.5 font-medium tabular-nums text-gray-700"
@@ -2066,7 +2079,7 @@ onBeforeUnmount(() => {
                         </button>
                         <span v-else class="text-gray-400">未测试</span>
                     </td>
-                    <td class="px-4 py-3 whitespace-nowrap">
+                    <td class="w-[104px] min-w-[104px] px-4 py-3 whitespace-nowrap">
                         <button
                             v-if="canSave"
                             type="button"
@@ -2090,7 +2103,7 @@ onBeforeUnmount(() => {
                                 @click="testModel(m)"
                                 :disabled="testingModelId === m.id"
                                 title="测试连接"
-                                class="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 disabled:opacity-50 cursor-pointer"
+                                class="inline-flex w-[72px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded px-2 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 disabled:opacity-50 cursor-pointer"
                             >
                                 <svg v-if="testingModelId === m.id" class="animate-spin h-3.5 w-3.5 text-primary" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
                                     <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -2240,25 +2253,31 @@ onBeforeUnmount(() => {
         </div>
       </Teleport>
 
-      <!-- Model Drawer（宽幅右侧抽屉：顶栏/底栏吸顶吸底 + 分组表单卡 + 发现列表搜索 + API Key 显隐） -->
+      <!-- Model Drawer（方案 A 极简线性紧凑风：白底通栏分区 + 统一 34px 精密控件 + 顶/底栏吸顶吸底） -->
       <Teleport to="body">
         <div
             v-if="showModelModal"
-            class="fixed inset-0 z-[100] flex justify-end bg-slate-900/40 backdrop-blur-[1px]"
+            class="fixed inset-0 z-[100] flex justify-end bg-slate-900/35 backdrop-blur-[1px]"
             @click="showProviderMenu = false; showModelPicker = false"
             @click.self="closeModelModal"
         >
             <aside
-                class="relative flex h-full w-full max-w-2xl flex-col bg-slate-50 text-left shadow-2xl"
+                class="relative flex h-full w-full max-w-[584px] flex-col bg-white text-left shadow-2xl"
                 role="dialog"
                 aria-modal="true"
                 :aria-label="isEditingModel ? '编辑模型' : '添加新模型'"
                 @click.stop="showProviderMenu = false; showModelPicker = false"
             >
-                <header class="flex shrink-0 items-center justify-between gap-3 border-b border-gray-200 bg-white px-5 py-4">
+                <header class="flex shrink-0 items-center justify-between gap-3 border-b border-gray-200 bg-white px-5 py-3.5">
                     <div class="min-w-0">
-                        <h3 class="text-base font-bold text-gray-900">{{ isEditingModel ? '编辑模型' : '添加新模型' }}</h3>
-                        <p class="mt-0.5 truncate text-xs text-gray-500">
+                        <div class="flex items-center gap-2">
+                            <h3 class="text-[15px] font-semibold tracking-[-0.01em] text-slate-900">{{ isEditingModel ? '编辑模型' : '添加新模型' }}</h3>
+                            <span
+                                class="rounded px-1.5 py-0.5 text-[11px] font-medium leading-none"
+                                :class="clonedFromModelName ? 'bg-amber-50 text-amber-700' : (isEditingModel ? 'bg-primary/10 text-primary' : 'bg-slate-100 text-slate-600')"
+                            >{{ clonedFromModelName ? '复制创建' : (isEditingModel ? '编辑中' : '新建') }}</span>
+                        </div>
+                        <p class="mt-0.5 truncate text-xs text-slate-500">
                             {{ isEditingModel && modelForm.model_id ? `当前标识：${modelForm.model_id}` : '按「供应商与鉴权 → 模型标识 → 推理与高级设置」依次配置' }}
                         </p>
                     </div>
@@ -2276,418 +2295,510 @@ onBeforeUnmount(() => {
                         </button>
                         <button
                             type="button"
-                            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 cursor-pointer"
+                            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
                             aria-label="关闭抽屉"
                             @click="closeModelModal"
                         >
-                            <XMarkIcon class="h-5 w-5" />
+                            <XMarkIcon class="h-4 w-4" />
                         </button>
                     </div>
                 </header>
 
-                <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 custom-scrollbar">
-                <!-- 分组卡 1：供应商与鉴权 -->
-                <section class="space-y-3 rounded-xl border border-gray-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-                    <div class="flex items-center justify-between border-b border-gray-100 pb-2">
-                        <h4 class="text-[13px] font-semibold text-gray-900">1. 供应商与鉴权</h4>
-                        <span class="text-[11px] text-gray-400">配置 API 接入地址与密钥</span>
-                    </div>
-                    <!-- 复制模型时密钥按安全要求不会带出，必须在表单最上方说明，
-                         否则用户会以为「留空 = 沿用原模型密钥」。 -->
-                    <div
-                        v-if="clonedFromModelName"
-                        role="note"
-                        class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800"
-                    >
-                        <template v-if="apiKeyCredentialId">
-                            <p class="font-semibold">这是一份复制出来的配置：凭据引用会一并保留</p>
-                            <p class="mt-0.5">
-                                原模型「{{ clonedFromModelName }}」引用的是系统共享凭据「{{ modelForm.api_key_credential_name || '已选凭据' }}」，
-                                新模型会继续引用它；手填 API Key 仍不会带出。需要时可在下方重新选择，或改为手动输入。
-                            </p>
-                        </template>
-                        <template v-else>
-                            <p class="font-semibold">这是一份复制出来的配置：API Key 不会被复制</p>
-                            <p class="mt-0.5">
-                                出于安全，原模型「{{ clonedFromModelName }}」的密钥不会带到新模型里。
-                                请重新填写该供应商的 API Key，否则「加载模型列表」与「测试连接」都会被供应商以 401 拒绝。
-                            </p>
-                        </template>
-                    </div>
-                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                       <label class="block text-sm font-medium text-gray-700">提供商</label>
-                       <div class="relative mt-1">
-                           <button type="button" class="provider-select-trigger model-form-control" @click.stop="showProviderMenu = !showProviderMenu; showModelPicker = false">
-                               <span class="flex items-center gap-2 min-w-0">
-                                   <span class="provider-icon" :style="{ backgroundColor: selectedProvider.color }">{{ selectedProvider.icon }}</span>
-                                   <span class="truncate">{{ selectedProvider.label }}</span>
-                               </span>
-                               <svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
-                           </button>
-                           <div v-if="showProviderMenu" class="provider-menu" @click.stop>
-                               <button
-                                   v-for="provider in providerCatalog"
-                                   :key="provider.value"
-                                   type="button"
-                                   class="provider-menu-item"
-                                   :class="String(modelForm.provider) === provider.value ? 'provider-menu-item-active' : ''"
-                                   @click="modelForm.provider = provider.value; handleProviderChange(); showProviderMenu = false"
-                               >
-                                   <span class="provider-icon" :style="{ backgroundColor: provider.color }">{{ provider.icon }}</span>
-                                   <span class="text-left min-w-0">
-                                       <span class="block truncate font-medium">{{ provider.label }}</span>
-                                       <span class="block truncate text-[11px] text-gray-400">{{ providerDefaultBaseUrls[provider.value] || '需要手工填写接口地址' }}</span>
-                                   </span>
-                                   <svg v-if="String(modelForm.provider) === provider.value" class="w-4 h-4 ml-auto text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg>
-                               </button>
-                           </div>
-                       </div>
-                    </div>
-                    <div>
-                       <label class="block text-sm font-medium text-gray-700">API Base URL</label>
-                       <input v-model="modelForm.api_base_url" class="model-form-control mt-1" :placeholder="providerBaseUrlHint" />
-                       <p class="provider-url-hint text-xs text-gray-500 mt-1">{{ providerBaseUrlHint }}</p>
-                    </div>
+                <div class="min-h-0 flex-1 overflow-y-auto px-[22px] py-[18px] custom-scrollbar">
+                <!-- 复制模型时密钥按安全要求不会带出，必须在表单最上方说明，
+                     否则用户会以为「留空 = 沿用原模型密钥」。 -->
+                <div
+                    v-if="clonedFromModelName"
+                    role="note"
+                    class="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11.5px] leading-relaxed text-amber-800"
+                >
+                    <template v-if="apiKeyCredentialId">
+                        <p class="font-semibold">这是一份复制出来的配置：凭据引用会一并保留</p>
+                        <p class="mt-0.5">
+                            原模型「{{ clonedFromModelName }}」引用的是系统共享凭据「{{ modelForm.api_key_credential_name || '已选凭据' }}」，
+                            新模型会继续引用它；手填 API Key 仍不会带出。需要时可在下方重新选择，或改为手动输入。
+                        </p>
+                    </template>
+                    <template v-else>
+                        <p class="font-semibold">这是一份复制出来的配置：API Key 不会被复制</p>
+                        <p class="mt-0.5">
+                            出于安全，原模型「{{ clonedFromModelName }}」的密钥不会带到新模型里。
+                            请重新填写该供应商的 API Key，否则「加载模型列表」与「测试连接」都会被供应商以 401 拒绝。
+                        </p>
+                    </template>
+                </div>
+
+                <!-- 分区 1：供应商与鉴权 -->
+                <section class="model-drawer-section">
+                    <div class="model-section-head">
+                        <h4 class="model-section-title">
+                            <span class="model-section-idx">1</span>
+                            <span>供应商与鉴权</span>
+                        </h4>
+                        <span class="text-[11.5px] text-slate-400">配置 API 接入地址与密钥</span>
                     </div>
 
-                    <div class="mt-3">
-                       <div class="flex flex-wrap items-center justify-between gap-2">
-                           <label class="block text-sm font-medium text-gray-700">API Key</label>
-                           <span class="text-[11px] text-gray-400">来源二选一 · 保存时只生效当前来源</span>
-                       </div>
-                       <div class="mt-2 inline-flex rounded-lg border border-gray-200 bg-slate-100 p-0.5" role="tablist" aria-label="API Key 来源">
-                           <button
-                               type="button"
-                               role="tab"
-                               :aria-selected="apiKeySource === 'manual'"
-                               class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs transition-colors cursor-pointer"
-                               :class="apiKeySource === 'manual' ? 'bg-white text-primary-dark shadow-sm font-semibold' : 'text-gray-500 hover:text-gray-700'"
-                               @click="setApiKeySource('manual')"
-                           >
-                               <PencilSquareIcon class="h-3.5 w-3.5" /> 手动输入
-                           </button>
-                           <button
-                               type="button"
-                               role="tab"
-                               :aria-selected="apiKeySource === 'credential'"
-                               class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs transition-colors cursor-pointer"
-                               :class="apiKeySource === 'credential' ? 'bg-white text-primary-dark shadow-sm font-semibold' : 'text-gray-500 hover:text-gray-700'"
-                               @click="setApiKeySource('credential')"
-                           >
-                               <KeyIcon class="h-3.5 w-3.5" /> 从凭据选择
-                           </button>
-                       </div>
-
-                       <div v-if="apiKeySource === 'manual'" class="mt-2">
-                           <div v-if="apiKeyCredentialToManualWarning" class="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800" role="note">
-                               <span class="font-semibold">保存后会解除当前凭据引用。</span>
-                               此模型当前引用凭据「{{ modelForm.api_key_credential_name || '已选凭据' }}」。{{ providerRequiresApiKey ? '改用手动输入并保存前，需要填写新的 API Key。' : '改用手动输入并保存后将解除此凭据引用。' }}
-                           </div>
-                           <div class="relative">
-                                <input
-                                    ref="apiKeyInputRef"
-                                    v-model="modelForm.api_key"
-                                    :type="showApiKey ? 'text' : 'password'"
-                                    class="model-form-control mt-1"
-                                    :class="{ 'model-form-control-attention': apiKeyHighlighted }"
-                                    style="padding-right: 2.25rem;"
-                                    :placeholder="apiKeyPlaceholder"
-                                    autocomplete="new-password"
-                                    @input="apiKeyNeedsAttention = false"
-                                />
-                               <button
-                                   type="button"
-                                   class="absolute right-2 top-1/2 -translate-y-1/2 mt-0.5 rounded p-1 text-gray-400 transition-colors hover:bg-gray-200/70 hover:text-gray-600 cursor-pointer"
-                                   :title="showApiKey ? '隐藏密钥' : '显示密钥'"
-                                   @click="showApiKey = !showApiKey"
-                               >
-                                   <EyeSlashIcon v-if="showApiKey" class="h-4 w-4" />
-                                   <EyeIcon v-else class="h-4 w-4" />
-                               </button>
-                           </div>
-                       </div>
-
-                       <div v-else class="mt-2 space-y-2">
-                           <div v-if="isEditingModel && modelForm.has_api_key" class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800" role="note">
-                               <span class="font-semibold">保存后会清空原手填密钥。</span>
-                               此模型目前保存着手动输入的 API Key；改选凭据并保存后，原手填密钥会被清除（不可恢复），之后由所选凭据提供。
-                           </div>
-                           <div v-if="apiKeyCredentialInvalidReason" class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-700" role="alert">
-                               <p class="font-semibold">所选凭据不可用：{{ apiKeyCredentialInvalidReason }}</p>
-                               <p class="mt-0.5">模型调用时会因取不到密钥而失败。请重新选择一条可用凭据，或改为手动输入。</p>
-                               <button type="button" class="mt-1 font-semibold underline underline-offset-2 cursor-pointer" @click="setApiKeySource('manual')">改为手动输入</button>
-                           </div>
-                           <CredentialPicker
-                               v-model="modelForm.api_key_credential_id"
-                               scene="model"
-                               picker-endpoint="/api/portal/models/credential-options"
-                               :item-filter="isModelCredentialEligible"
-                               :placeholder="apiKeyCredentialPickerPlaceholder"
-                               empty-hint="还没有可用于模型的系统共享凭据。请到「系统设置 › 凭据中心」新建并勾选「模型管理」场景。"
-                               :disabled="savingModel"
-                               @picked="onModelCredentialPicked"
-                           />
-                           <div v-if="apiKeyCredentialId && !apiKeyCredentialInvalidReason" class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-relaxed text-emerald-800">
-                               <p class="flex items-center gap-1.5 font-semibold"><ShieldCheckIcon class="h-4 w-4 text-emerald-600" /> 引用，不复制密钥</p>
-                               <p class="mt-0.5">保存后模型只记录这条凭据的引用，不保存明文；凭据轮换或更新时自动生效，模型无需再改。</p>
-                               <p class="mt-1 text-[11px] text-emerald-700">系统共享 · 全平台可用 · 场景：模型管理</p>
-                           </div>
-                       </div>
-
-                       <p v-if="apiKeyHighlighted" class="mt-1 text-xs text-amber-600">
-                           {{ missingApiKeyHint }}
-                       </p>
-                    </div>
-                </section>
-
-                <!-- 分组卡 2：模型标识与类型 -->
-                <section class="space-y-3 rounded-xl border border-gray-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-                    <div class="flex items-center justify-between border-b border-gray-100 pb-2">
-                        <h4 class="text-[13px] font-semibold text-gray-900">2. 模型标识与类型</h4>
-                        <span class="text-[11px] text-gray-400">Model ID 全局唯一，支持一键发现</span>
-                    </div>
-                    <div>
-                       <div class="flex items-center justify-between">
-                           <label class="block text-sm font-medium text-gray-700">模型 ID (API)</label>
-                            <button type="button" class="discover-model-button" :class="{ 'discover-model-button-disabled': !canDiscoverModels }" :disabled="loadingDiscoveredModels || !canDiscoverModels" :title="canDiscoverModels ? (apiKeySource === 'credential' ? (apiKeyCredentialId ? (apiKeyCredentialInvalidReason ? '凭据已失效，请重新选择凭据后再加载模型列表' : '加载当前供应商模型列表') : '请先选择凭据再加载模型列表') : apiKeyMissing && providerRequiresApiKey ? (clonedFromModelName ? '复制不会带出密钥，填入原模型的 API Key 后即可加载' : '需要先填写 API Key：加载模型列表不会使用系统默认密钥') : '加载当前供应商模型列表') : (String(modelForm.provider) === 'azure' ? 'Azure OpenAI 请手工填写部署名称' : '请先填写 API Base URL')" @click.stop="discoverProviderModels">
-                               <svg v-if="loadingDiscoveredModels" class="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"/></svg>
-                               <svg v-else class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16M4 12h16M4 17h16" /></svg>
-                               {{ loadingDiscoveredModels ? '加载中' : '加载模型列表' }}
-                           </button>
-                       </div>
-                       <div class="relative mt-1">
-                           <input ref="modelPickerAnchorRef" v-model="modelForm.model_id" :class="{ 'model-form-control-invalid': modelIdConflict }" class="model-form-control font-mono pr-3" placeholder="例如: gpt-4o" />
-                           <div v-if="showModelPicker" ref="modelPickerMenuRef" class="model-picker-menu" :class="{ 'model-picker-menu-up': modelPickerOpenUp }" @click.stop>
-                               <div class="sticky top-0 z-10 flex items-center gap-2 border-b border-gray-100 bg-slate-50 px-3 py-2 text-xs text-gray-500">
-                                   <MagnifyingGlassIcon class="h-3.5 w-3.5 shrink-0 text-gray-400" />
-                                   <input
-                                       v-model="discoveredModelQuery"
-                                       type="search"
-                                       placeholder="按名称或 ID 过滤供应商模型…"
-                                       class="min-w-0 flex-1 rounded border border-gray-200 bg-white px-2 py-1 text-xs text-gray-700 outline-none focus:border-primary"
-                                   />
-                                   <span class="shrink-0 text-[11px] tabular-nums text-gray-400">{{ discoveredModelOptions.length }}/{{ discoveredModels.length }}</span>
-                                   <button type="button" class="model-picker-close" aria-label="关闭模型列表" title="关闭" @click.stop="showModelPicker = false">×</button>
-                               </div>
-                               <template v-if="discoveredModelOptions.length">
-                                      <button v-for="option in discoveredModelOptions" :key="option.model_id" type="button" class="model-picker-item" @click="selectDiscoveredModel(option)">
-                                          <span class="min-w-0 flex-1 text-left">
-                                              <span class="block truncate font-medium text-gray-800">{{ option.name }}</span>
-                                              <span class="block truncate text-xs font-mono text-gray-500">{{ option.model_id }}</span>
-                                          </span>
-                                          <span
-                                              class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium leading-none"
-                                              :class="modelRoleBadgeClass(option.typeTone)"
-                                              :title="option.typeTitle"
-                                          >{{ option.typeLabel }}</span>
-                                          <span
-                                              v-if="existingModelIdSet.has(option.model_id)"
-                                              class="shrink-0 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700"
-                                          >已存在</span>
-                                      </button>
-                               </template>
-                               <div v-else class="px-3 py-5 text-center text-xs text-gray-400">未找到匹配的候选模型</div>
-                           </div>
-                       </div>
-                       <p class="text-xs text-gray-500 mt-1">云服务商定义的实际模型标识符；可手工填写，也可从供应商列表选择</p>
-                       <p class="text-xs mt-1 min-h-[1rem]" :class="modelIdConflict ? 'text-red-600' : 'invisible'" aria-live="polite">该 model_id 已存在，模型 ID 必须全局唯一</p>
-                    </div>
-                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                       <label class="block text-sm font-medium text-gray-700">模型名称</label>
-                       <input v-model="modelForm.name" class="model-form-control mt-1" placeholder="例如: GPT-4o 生产版" />
-                       <p class="text-xs text-gray-500 mt-1">用于系统界面展示，不影响实际 API 调用</p>
-                    </div>
-                    <div>
-                       <label class="block text-sm font-medium text-gray-700">模型类型</label>
-                       <select v-model="modelForm.type" class="model-form-control mt-1" @change="typeTouched = true">
-                           <option value="llm">LLM (文本生成)</option>
-                           <option value="embedding">Embedding (向量)</option>
-                           <option value="multimodal">Multimodal (多模态)</option>
-                           <option value="stt">语音识别 (STT · Speech-to-Text)</option>
-                       </select>
-                    </div>
-                    </div>
-                    <div
-                        v-if="modelForm.type === 'stt'"
-                        class="rounded-lg border px-3 py-2 text-xs leading-relaxed"
-                        :class="sttProviderUnsupported ? 'border-red-200 bg-red-50 text-red-700' : 'border-cyan-200/80 bg-cyan-50/70 text-cyan-800'"
-                        aria-live="polite"
-                    >
-                        <template v-if="sttProviderUnsupported">
-                            当前供应商暂不支持语音识别（STT / ASR），请更换为 OpenAI / Azure / 智谱 / 硅基流动 / 阿里云百炼 / 火山引擎。
-                        </template>
-                        <template v-else-if="sttAutoProtocol === 'chat_input_audio'">
-                            已自动适配该供应商的语音识别协议（Chat Completions + <code class="font-mono">input_audio</code>），无需手动选择；测试连接与转写会自动按此协议调用。保存后可在「系统设置 › AI 能力 › 智能体 › 默认模型」设为默认语音模型。
-                        </template>
-                        <template v-else>
-                            语音识别模型通过 OpenAI 兼容 <code class="font-mono">/audio/transcriptions</code> 接口调用，无需配置温度、上下文窗口与思考参数。保存后可在「系统设置 › AI 能力 › 智能体 › 默认模型」设为默认语音模型。
-                        </template>
-                    </div>
-                </section>
-
-                <!-- 分组卡 3：温度与高级设置 -->
-                <div v-if="!isNonChatModelType(modelForm.type)" class="space-y-3 rounded-xl border border-gray-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-                    <div class="flex items-center justify-between border-b border-gray-100 pb-2">
-                        <h4 class="text-[13px] font-semibold text-gray-900">3. 推理温度、思考能力与上下文</h4>
-                        <span class="text-[11px] text-gray-400">按模型单独微调默认行为</span>
-                    </div>
-                    <template v-if="!isNonChatModelType(modelForm.type)">
-                        <section class="mb-3 rounded-lg border border-primary/10 bg-primary/5 p-3">
-                            <div class="flex items-center justify-between gap-3">
-                                <div>
-                                    <div class="flex items-center gap-1.5">
-                                        <label class="block text-sm font-medium text-gray-700">模型温度 {{ normalizeTemperature(modelForm.temperature).toFixed(2) }}</label>
-                                        <button
-                                            type="button"
-                                            class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-primary/25 text-[10px] font-bold leading-none text-primary hover:bg-primary/10"
-                                            aria-label="查看温度参考"
-                                            title="查看各家模型温度参考"
-                                            @click="showTemperatureGuide = true"
-                                        >?</button>
-                                    </div>
-                                    <p class="mt-1 text-xs text-gray-500">新建模型默认跟随全局温度，可按模型单独调整；测试连接会使用这里的值。</p>
+                    <div class="space-y-3">
+                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <div class="min-w-0">
+                                <div class="model-field-head">
+                                    <label class="model-field-label">提供商 <span class="text-rose-500">*</span></label>
                                 </div>
-                                <span class="shrink-0 text-xs text-primary">0～2</span>
+                                <div class="relative">
+                                    <button type="button" class="provider-select-trigger model-form-control" @click.stop="showProviderMenu = !showProviderMenu; showModelPicker = false">
+                                        <span class="flex min-w-0 items-center gap-2">
+                                            <span class="provider-icon" :style="{ backgroundColor: selectedProvider.color }">{{ selectedProvider.icon }}</span>
+                                            <span class="truncate font-medium text-slate-900">{{ selectedProvider.label }}</span>
+                                        </span>
+                                        <svg class="h-3.5 w-3.5 shrink-0 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
+                                    </button>
+                                    <div v-if="showProviderMenu" class="provider-menu" @click.stop>
+                                        <button
+                                            v-for="provider in providerCatalog"
+                                            :key="provider.value"
+                                            type="button"
+                                            class="provider-menu-item"
+                                            :class="String(modelForm.provider) === provider.value ? 'provider-menu-item-active' : ''"
+                                            @click="modelForm.provider = provider.value; handleProviderChange(); showProviderMenu = false"
+                                        >
+                                            <span class="provider-icon" :style="{ backgroundColor: provider.color }">{{ provider.icon }}</span>
+                                            <span class="min-w-0 flex-1 text-left">
+                                                <span class="block truncate text-[12.5px] font-medium">{{ provider.label }}</span>
+                                                <span class="block truncate text-[11px] text-slate-400">{{ providerDefaultBaseUrls[provider.value] || '需要手工填写接口地址' }}</span>
+                                            </span>
+                                            <svg v-if="String(modelForm.provider) === provider.value" class="ml-auto h-3.5 w-3.5 shrink-0 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M5 13l4 4L19 7" /></svg>
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
-                            <input
-                                v-model.number="modelForm.temperature"
-                                type="range"
-                                min="0"
-                                max="2"
-                                step="0.05"
-                                class="mt-3 h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-primary/10 accent-primary"
-                            />
-                            <p class="mt-2 text-[11px] leading-4 text-gray-500">
+                            <div class="min-w-0">
+                                <div class="model-field-head">
+                                    <label class="model-field-label">API Base URL</label>
+                                    <span class="shrink-0 text-[11px] text-slate-400" :title="providerBaseUrlHint">
+                                        {{
+                                            providerDefaultBaseUrls[String(modelForm.provider || '')]
+                                                ? (!String(modelForm.api_base_url || '').trim()
+                                                    ? '未填写'
+                                                    : (String(modelForm.api_base_url || '').trim() === providerDefaultBaseUrls[String(modelForm.provider || '')] ? '已填默认地址' : '已自定义'))
+                                                : '需手工填写'
+                                        }}
+                                    </span>
+                                </div>
+                                <input v-model="modelForm.api_base_url" class="model-form-control model-form-control-mono font-mono" :placeholder="providerDefaultBaseUrls[String(modelForm.provider || '')] || providerBaseUrlHint" />
+                                <p v-if="!providerDefaultBaseUrls[String(modelForm.provider || '')]" class="model-field-hint">{{ providerBaseUrlHint }}</p>
+                            </div>
+                        </div>
+
+                        <div>
+                            <div class="model-field-head flex-wrap">
+                                <div class="flex min-w-0 items-center gap-1.5">
+                                    <label class="model-field-label shrink-0">API Key</label>
+                                    <span class="hidden truncate text-[11px] text-slate-400 sm:inline">二选一 · 仅当前来源生效</span>
+                                </div>
+                                <div class="model-seg-inline" role="tablist" aria-label="API Key 来源">
+                                    <button
+                                        type="button"
+                                        role="tab"
+                                        :aria-selected="apiKeySource === 'manual'"
+                                        class="model-seg-inline-btn"
+                                        :class="apiKeySource === 'manual' ? 'model-seg-inline-btn-active' : ''"
+                                        @click="setApiKeySource('manual')"
+                                    >
+                                        <PencilSquareIcon class="h-3 w-3" /> 手动输入
+                                    </button>
+                                    <button
+                                        type="button"
+                                        role="tab"
+                                        :aria-selected="apiKeySource === 'credential'"
+                                        class="model-seg-inline-btn"
+                                        :class="apiKeySource === 'credential' ? 'model-seg-inline-btn-active' : ''"
+                                        @click="setApiKeySource('credential')"
+                                    >
+                                        <KeyIcon class="h-3 w-3" /> 从凭据选择
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div v-if="apiKeySource === 'manual'">
+                                <div v-if="apiKeyCredentialToManualWarning" class="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-800" role="note">
+                                    <span class="font-semibold">保存后会解除当前凭据引用。</span>
+                                    此模型当前引用凭据「{{ modelForm.api_key_credential_name || '已选凭据' }}」。{{ providerRequiresApiKey ? '改用手动输入并保存前，需要填写新的 API Key。' : '改用手动输入并保存后将解除此凭据引用。' }}
+                                </div>
+                                <div class="relative">
+                                    <input
+                                        ref="apiKeyInputRef"
+                                        v-model="modelForm.api_key"
+                                        :type="showApiKey ? 'text' : 'password'"
+                                        class="model-form-control model-form-control-mono model-form-control-has-suffix font-mono"
+                                        :class="{ 'model-form-control-attention': apiKeyHighlighted }"
+                                        :placeholder="apiKeyPlaceholder"
+                                        autocomplete="new-password"
+                                        @input="apiKeyNeedsAttention = false"
+                                    />
+                                    <button
+                                        type="button"
+                                        class="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 cursor-pointer"
+                                        :title="showApiKey ? '隐藏密钥' : '显示密钥'"
+                                        @click="showApiKey = !showApiKey"
+                                    >
+                                        <EyeSlashIcon v-if="showApiKey" class="h-3.5 w-3.5" />
+                                        <EyeIcon v-else class="h-3.5 w-3.5" />
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div v-else class="space-y-2">
+                                <div v-if="isEditingModel && modelForm.has_api_key" class="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-800" role="note">
+                                    <span class="font-semibold">保存后会清空原手填密钥。</span>
+                                    此模型目前保存着手动输入的 API Key；改选凭据并保存后，原手填密钥会被清除（不可恢复），之后由所选凭据提供。
+                                </div>
+                                <div v-if="apiKeyCredentialInvalidReason" class="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11.5px] leading-relaxed text-rose-700" role="alert">
+                                    <p class="font-semibold">所选凭据不可用：{{ apiKeyCredentialInvalidReason }}</p>
+                                    <p class="mt-0.5">模型调用时会因取不到密钥而失败。请重新选择一条可用凭据，或改为手动输入。</p>
+                                    <button type="button" class="mt-1 font-semibold underline underline-offset-2 cursor-pointer" @click="setApiKeySource('manual')">改为手动输入</button>
+                                </div>
+                                <div class="model-drawer-cred-picker" :class="{ 'model-drawer-cred-picker-attention': apiKeyHighlighted }">
+                                    <CredentialPicker
+                                        v-model="modelForm.api_key_credential_id"
+                                        scene="model"
+                                        picker-endpoint="/api/portal/models/credential-options"
+                                        :item-filter="isModelCredentialEligible"
+                                        :placeholder="apiKeyCredentialPickerPlaceholder"
+                                        empty-hint="还没有可用于模型的系统共享凭据。请到「系统设置 › 凭据中心」新建并勾选「模型管理」场景。"
+                                        :disabled="savingModel"
+                                        @picked="onModelCredentialPicked"
+                                    />
+                                </div>
+                                <div v-if="apiKeyCredentialId && !apiKeyCredentialInvalidReason" class="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11.5px] leading-relaxed text-emerald-800">
+                                    <p class="flex items-center gap-1.5 font-semibold"><ShieldCheckIcon class="h-3.5 w-3.5 text-emerald-600" /> 引用，不复制密钥</p>
+                                    <p class="mt-0.5">保存后模型只记录这条凭据的引用，不保存明文；凭据轮换或更新时自动生效，模型无需再改。</p>
+                                    <p class="mt-0.5 text-[11px] text-emerald-700">系统共享 · 全平台可用 · 场景：模型管理</p>
+                                </div>
+                            </div>
+
+                            <p v-if="apiKeyHighlighted" class="model-field-hint model-field-hint-warn">
+                                {{ missingApiKeyHint }}
+                            </p>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 分区 2：模型标识与类型 -->
+                <section class="model-drawer-section" :class="{ 'model-drawer-section-last': isNonChatModelType(modelForm.type) }">
+                    <div class="model-section-head">
+                        <h4 class="model-section-title">
+                            <span class="model-section-idx">2</span>
+                            <span>模型标识与类型</span>
+                        </h4>
+                        <span class="text-[11.5px] text-slate-400">Model ID 全局唯一，支持一键拉取</span>
+                    </div>
+
+                    <div class="space-y-3">
+                        <div>
+                            <div class="model-field-head">
+                                <label class="model-field-label">模型 ID (API) <span class="text-rose-500">*</span></label>
+                                <span class="text-[11px] text-slate-400">云服务商定义的实际标识符</span>
+                            </div>
+                            <div class="relative">
+                                <div class="model-id-combo" :class="{ 'model-form-control-invalid': modelIdConflict }">
+                                    <input
+                                        ref="modelPickerAnchorRef"
+                                        v-model="modelForm.model_id"
+                                        class="model-id-combo-input font-mono"
+                                        placeholder="例如: gpt-4o"
+                                    />
+                                    <button
+                                        type="button"
+                                        class="discover-model-button"
+                                        :class="{ 'discover-model-button-disabled': !canDiscoverModels }"
+                                        :disabled="loadingDiscoveredModels || !canDiscoverModels"
+                                        :title="canDiscoverModels ? (apiKeySource === 'credential' ? (apiKeyCredentialId ? (apiKeyCredentialInvalidReason ? '凭据已失效，请重新选择凭据后再加载模型列表' : '加载当前供应商模型列表') : '请先选择凭据再加载模型列表') : apiKeyMissing && providerRequiresApiKey ? (clonedFromModelName ? '复制不会带出密钥，填入原模型的 API Key 后即可加载' : '需要先填写 API Key：加载模型列表不会使用系统默认密钥') : '加载当前供应商模型列表') : (String(modelForm.provider) === 'azure' ? 'Azure OpenAI 请手工填写部署名称' : '请先填写 API Base URL')"
+                                        @click.stop="discoverProviderModels"
+                                    >
+                                        <svg v-if="loadingDiscoveredModels" class="h-3.5 w-3.5 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"/></svg>
+                                        <svg v-else class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16M4 12h16M4 17h12" /></svg>
+                                        <span>{{ loadingDiscoveredModels ? '加载中' : '加载模型列表' }}</span>
+                                    </button>
+                                </div>
+                                <div v-if="showModelPicker" ref="modelPickerMenuRef" class="model-picker-menu" :class="{ 'model-picker-menu-up': modelPickerOpenUp }" @click.stop>
+                                    <div class="sticky top-0 z-10 flex items-center gap-2 border-b border-gray-100 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-500">
+                                        <MagnifyingGlassIcon class="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                        <input
+                                            v-model="discoveredModelQuery"
+                                            type="search"
+                                            placeholder="按名称或 ID 过滤供应商模型…"
+                                            class="h-[26px] min-w-0 flex-1 rounded border border-gray-200 bg-white px-2 py-0 text-xs text-slate-700 outline-none focus:border-primary"
+                                        />
+                                        <span class="shrink-0 text-[11px] tabular-nums text-slate-400">{{ discoveredModelOptions.length }}/{{ discoveredModels.length }}</span>
+                                        <button type="button" class="model-picker-close" aria-label="关闭模型列表" title="关闭" @click.stop="showModelPicker = false">×</button>
+                                    </div>
+                                    <template v-if="discoveredModelOptions.length">
+                                        <button v-for="option in discoveredModelOptions" :key="option.model_id" type="button" class="model-picker-item" @click="selectDiscoveredModel(option)">
+                                            <span class="min-w-0 flex-1 text-left">
+                                                <span class="block truncate text-[12.5px] font-medium text-slate-800">{{ option.name }}</span>
+                                                <span class="block truncate font-mono text-[11px] text-slate-500">{{ option.model_id }}</span>
+                                            </span>
+                                            <span
+                                                class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium leading-none"
+                                                :class="modelRoleBadgeClass(option.typeTone)"
+                                                :title="option.typeTitle"
+                                            >{{ option.typeLabel }}</span>
+                                            <span
+                                                v-if="existingModelIdSet.has(option.model_id)"
+                                                class="shrink-0 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700"
+                                            >已存在</span>
+                                        </button>
+                                    </template>
+                                    <div v-else class="px-3 py-5 text-center text-xs text-slate-400">未找到匹配的候选模型</div>
+                                </div>
+                            </div>
+                            <p v-if="modelIdConflict" class="model-field-hint model-field-hint-error" aria-live="polite">该 model_id 已存在，模型 ID 必须全局唯一</p>
+                        </div>
+
+                        <div>
+                            <div class="model-field-head">
+                                <label class="model-field-label">模型名称 <span class="text-rose-500">*</span></label>
+                                <span class="text-[11px] text-slate-400">用于系统界面展示，不影响实际 API 调用</span>
+                            </div>
+                            <input v-model="modelForm.name" class="model-form-control" placeholder="例如: GPT-4o 生产版" />
+                        </div>
+
+                        <div>
+                            <div class="model-field-head">
+                                <label class="model-field-label">模型类型</label>
+                                <span class="text-[11px] text-slate-400">按类型自动匹配对应参数项</span>
+                            </div>
+                            <div class="model-type-seg" role="radiogroup" aria-label="模型类型">
+                                <label
+                                    v-for="opt in modelTypeOptions"
+                                    :key="opt.value"
+                                    class="model-type-pill"
+                                    :class="modelForm.type === opt.value ? 'model-type-pill-active' : ''"
+                                    :title="opt.title"
+                                >
+                                    <input
+                                        v-model="modelForm.type"
+                                        type="radio"
+                                        name="model-registry-type"
+                                        class="sr-only"
+                                        :value="opt.value"
+                                        @change="typeTouched = true"
+                                    />
+                                    <svg v-if="opt.value === 'llm'" class="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z" /></svg>
+                                    <svg v-else-if="opt.value === 'multimodal'" class="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909M3.75 21h16.5A2.25 2.25 0 0022.5 18.75V5.25A2.25 2.25 0 0020.25 3H3.75A2.25 2.25 0 001.5 5.25v13.5A2.25 2.25 0 003.75 21z" /></svg>
+                                    <svg v-else-if="opt.value === 'embedding'" class="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" /></svg>
+                                    <svg v-else class="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" /></svg>
+                                    <span>{{ opt.label }}</span>
+                                </label>
+                            </div>
+                        </div>
+
+                        <div
+                            v-if="modelForm.type === 'stt'"
+                            class="rounded-lg border px-3 py-2 text-[11.5px] leading-relaxed"
+                            :class="sttProviderUnsupported ? 'border-red-200 bg-red-50 text-red-700' : 'border-cyan-200/80 bg-cyan-50/70 text-cyan-800'"
+                            aria-live="polite"
+                        >
+                            <template v-if="sttProviderUnsupported">
+                                当前供应商暂不支持语音识别（STT / ASR），请更换为 OpenAI / Azure / 智谱 / 硅基流动 / 阿里云百炼 / 火山引擎。
+                            </template>
+                            <template v-else-if="sttAutoProtocol === 'chat_input_audio'">
+                                已自动适配该供应商的语音识别协议（Chat Completions + <code class="font-mono">input_audio</code>），无需手动选择；测试连接与转写会自动按此协议调用。保存后可在「系统设置 › AI 能力 › 智能体 › 默认模型」设为默认语音模型。
+                            </template>
+                            <template v-else>
+                                语音识别模型通过 OpenAI 兼容 <code class="font-mono">/audio/transcriptions</code> 接口调用，无需配置温度、上下文窗口与思考参数。保存后可在「系统设置 › AI 能力 › 智能体 › 默认模型」设为默认语音模型。
+                            </template>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 分区 3：温度与高级设置 -->
+                <section v-if="!isNonChatModelType(modelForm.type)" class="model-drawer-section model-drawer-section-last">
+                    <div class="model-section-head">
+                        <h4 class="model-section-title">
+                            <span class="model-section-idx">3</span>
+                            <span>推理温度、思考能力与上下文</span>
+                        </h4>
+                        <span class="text-[11.5px] text-slate-400">按模型单独微调默认行为</span>
+                    </div>
+
+                    <div class="space-y-3">
+                        <section class="rounded-lg border border-slate-200/80 bg-slate-50/90 px-3 py-2.5">
+                            <div class="flex items-center justify-between gap-3">
+                                <div class="flex items-center gap-1.5">
+                                    <label class="text-xs font-medium text-slate-700">模型温度</label>
+                                    <span class="rounded-md bg-blue-50 px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums text-primary">{{ normalizeTemperature(modelForm.temperature).toFixed(2) }}</span>
+                                    <button
+                                        type="button"
+                                        class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-primary/30 text-[10px] font-bold leading-none text-primary transition-colors hover:bg-primary hover:text-white cursor-pointer"
+                                        aria-label="查看温度参考"
+                                        title="查看各家模型温度参考"
+                                        @click="showTemperatureGuide = true"
+                                    >?</button>
+                                </div>
+                                <span class="shrink-0 text-[11px] text-slate-400">默认跟随全局 · 0～2</span>
+                            </div>
+                            <div class="mt-2 flex items-center gap-2.5">
+                                <span class="text-[11px] tabular-nums text-slate-400">0</span>
+                                <input
+                                    v-model.number="modelForm.temperature"
+                                    type="range"
+                                    min="0"
+                                    max="2"
+                                    step="0.05"
+                                    class="h-1.5 flex-1 cursor-pointer appearance-none rounded-lg bg-slate-200 accent-primary"
+                                />
+                                <span class="text-[11px] tabular-nums text-slate-400">2</span>
+                            </div>
+                            <p class="mt-1.5 text-[11.5px] leading-4 text-slate-500">
                                 当前 {{ normalizeTemperature(modelForm.temperature).toFixed(2) }}：{{ getTemperatureGuidance(modelForm.temperature) }}
                             </p>
-                            <p v-if="normalizeTemperature(modelForm.temperature) > 1" class="mt-2 text-[11px] leading-4 text-amber-600">
+                            <p v-if="normalizeTemperature(modelForm.temperature) > 1" class="mt-1.5 text-[11.5px] leading-4 text-amber-600">
                                 温度大于 1，请确认官方模型文档是否支持该范围；部分模型可能不支持或忽略该参数。
                             </p>
                         </section>
-                        <button type="button" class="advanced-options-toggle" :aria-expanded="showAdvancedModelOptions" @click="showAdvancedModelOptions = !showAdvancedModelOptions">
-                            <span class="flex items-center gap-2">
-                                <svg class="w-4 h-4 transition-transform" :class="showAdvancedModelOptions ? 'rotate-90' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" /></svg>
-                                <span>高级设置</span>
-                            </span>
-                            <span class="text-xs text-gray-400" :class="{ invisible: !(modelForm.context_size || modelForm.max_output_tokens || hasConfiguredThinking) }">已配置</span>
-                        </button>
-                        <div
-                            class="advanced-options-panel"
-                            :class="{ 'advanced-options-panel-open': showAdvancedModelOptions }"
-                            :inert="!showAdvancedModelOptions"
-                            :aria-hidden="!showAdvancedModelOptions"
-                        >
-                            <div class="advanced-options-panel-inner">
-                                <section class="thinking-mode-section">
-                                    <div class="advanced-section-heading">
-                                        <div>
-                                            <h4 class="advanced-section-title">思考能力与默认设置</h4>
-                                            <p class="advanced-section-description">配置该模型是否支持思考控制，以及新会话的默认行为。</p>
-                                        </div>
-                                        <label class="thinking-mode-capsule thinking-mode-capsule-primary" :class="{ 'thinking-mode-capsule-on': modelForm.thinking_enable }">
-                                            <input v-model="modelForm.thinking_enable" type="checkbox" class="sr-only" />
-                                            <span class="thinking-mode-capsule-label">支持思考模式</span>
-                                            <span class="thinking-mode-capsule-track">
-                                                <span class="thinking-mode-capsule-thumb"></span>
-                                                <span>{{ modelForm.thinking_enable ? '开启' : '关闭' }}</span>
-                                            </span>
-                                        </label>
-                                    </div>
-                                    <div class="thinking-provider-tip" role="note">
-                                        <span class="thinking-provider-tip-label">配置建议</span>
-                                        <span>开启“支持思考模式”后，平台会向供应商显式传递思考开关。若供应商默认开启思考，请保持此项开启，再关闭“新会话默认开启思考”。</span>
-                                    </div>
-                                    <div v-if="modelForm.thinking_enable">
-                                        <div class="thinking-options-grid">
-                                            <div class="thinking-option-card">
-                                                <span>
-                                                    <span class="block text-sm font-medium text-gray-700">{{ modelForm.thinking_only ? '新会话默认开启思考' : '新会话默认关闭思考' }}</span>
-                                                    <span class="mt-1 block text-xs text-gray-500">{{ modelForm.thinking_only ? '新会话会默认进入思考模式；用户是否可以关闭，由右侧设置决定。' : '新会话会默认使用非思考模式；需要时，用户仍可在会话中手动开启。' }}</span>
-                                                </span>
-                                                <label class="thinking-mode-capsule" :class="{ 'thinking-mode-capsule-on': modelForm.thinking_only }">
-                                                    <input v-model="modelForm.thinking_only" type="checkbox" class="sr-only" />
+
+                        <div>
+                            <button type="button" class="advanced-options-toggle" :class="{ 'advanced-options-toggle-open': showAdvancedModelOptions }" :aria-expanded="showAdvancedModelOptions" @click="showAdvancedModelOptions = !showAdvancedModelOptions">
+                                <span class="flex items-center gap-1.5">
+                                    <svg class="h-3.5 w-3.5 text-slate-400 transition-transform" :class="showAdvancedModelOptions ? 'rotate-90 text-primary' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M9 5l7 7-7 7" /></svg>
+                                    <span>高级设置</span>
+                                    <span class="text-[11px] font-normal text-slate-400">思考能力与上下文窗口</span>
+                                </span>
+                                <span
+                                    class="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                                    :class="modelForm.context_size || modelForm.max_output_tokens || hasConfiguredThinking ? 'bg-primary/10 text-primary' : 'text-slate-400'"
+                                >{{ modelForm.context_size || modelForm.max_output_tokens || hasConfiguredThinking ? '已配置' : '可选' }}</span>
+                            </button>
+                            <div
+                                class="advanced-options-panel"
+                                :class="{ 'advanced-options-panel-open': showAdvancedModelOptions }"
+                                :inert="!showAdvancedModelOptions"
+                                :aria-hidden="!showAdvancedModelOptions"
+                            >
+                                <div class="advanced-options-panel-inner">
+                                    <div class="advanced-options-box">
+                                        <section class="thinking-mode-section">
+                                            <div class="advanced-section-heading">
+                                                <div>
+                                                    <h4 class="advanced-section-title">思考能力与默认设置</h4>
+                                                    <p class="advanced-section-description">配置该模型是否支持思考控制，以及新会话的默认行为。</p>
+                                                </div>
+                                                <label class="thinking-mode-capsule thinking-mode-capsule-primary" :class="{ 'thinking-mode-capsule-on': modelForm.thinking_enable }">
+                                                    <input v-model="modelForm.thinking_enable" type="checkbox" class="sr-only" />
+                                                    <span class="thinking-mode-capsule-label">支持思考模式</span>
                                                     <span class="thinking-mode-capsule-track">
                                                         <span class="thinking-mode-capsule-thumb"></span>
-                                                        <span>{{ modelForm.thinking_only ? '开启' : '关闭' }}</span>
                                                     </span>
+                                                    <span class="thinking-mode-capsule-state">{{ modelForm.thinking_enable ? '开启' : '关闭' }}</span>
                                                 </label>
                                             </div>
-                                            <div class="thinking-option-card">
-                                                <span>
-                                                    <span class="block text-sm font-medium text-gray-700">{{ modelForm.allow_disable_thinking ? '允许用户关闭思考' : '禁止用户关闭思考' }}</span>
-                                                    <span class="mt-1 block text-xs text-gray-500">{{ modelForm.allow_disable_thinking ? '用户可以在当前会话中关闭思考；默认开启时仍可手动切换。' : '开启后，用户无法在本次会话中再关闭思考；默认关闭时仍可按需开启。' }}</span>
-                                                </span>
-                                                <label class="thinking-mode-capsule" :class="{ 'thinking-mode-capsule-on': modelForm.allow_disable_thinking }">
-                                                    <input v-model="modelForm.allow_disable_thinking" type="checkbox" class="sr-only" />
-                                                    <span class="thinking-mode-capsule-track">
-                                                        <span class="thinking-mode-capsule-thumb"></span>
-                                                        <span>{{ modelForm.allow_disable_thinking ? '开启' : '关闭' }}</span>
-                                                    </span>
-                                                </label>
+                                            <div class="thinking-provider-tip" role="note">
+                                                <span class="thinking-provider-tip-label">配置建议</span>
+                                                <span>开启“支持思考模式”后，平台会向供应商显式传递思考开关。若供应商默认开启思考，请保持此项开启，再关闭“新会话默认开启思考”。</span>
                                             </div>
-                                        </div>
-                                        <div class="default-reasoning-effort-row">
-                                            <div class="default-reasoning-effort-field">
-                                                <label class="block text-sm font-medium text-gray-700">默认思考强度</label>
-                                                <select v-model="modelForm.reasoning_effort" class="default-reasoning-effort-select mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm">
-                                                    <option :value="null">自动（使用请求层默认值）</option>
-                                                    <option v-for="option in reasoningEffortOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-                                                </select>
-                                                <p class="mt-1 text-xs text-gray-500">选择“自动”仅表示不指定思考强度，不代表关闭思考。</p>
+                                            <div v-if="modelForm.thinking_enable" class="mt-2.5">
+                                                <div class="thinking-options-grid">
+                                                    <div class="thinking-option-card">
+                                                        <span class="min-w-0">
+                                                            <span class="block text-xs font-medium text-slate-800">{{ modelForm.thinking_only ? '新会话默认开启思考' : '新会话默认关闭思考' }}</span>
+                                                            <span class="mt-0.5 block text-[11px] leading-snug text-slate-500">{{ modelForm.thinking_only ? '新会话会默认进入思考模式；用户是否可以关闭，由右侧设置决定。' : '新会话会默认使用非思考模式；需要时，用户仍可在会话中手动开启。' }}</span>
+                                                        </span>
+                                                        <label class="thinking-mode-capsule" :class="{ 'thinking-mode-capsule-on': modelForm.thinking_only }">
+                                                            <input v-model="modelForm.thinking_only" type="checkbox" class="sr-only" />
+                                                            <span class="thinking-mode-capsule-track">
+                                                                <span class="thinking-mode-capsule-thumb"></span>
+                                                            </span>
+                                                            <span class="sr-only">{{ modelForm.thinking_only ? '开启' : '关闭' }}</span>
+                                                        </label>
+                                                    </div>
+                                                    <div class="thinking-option-card">
+                                                        <span class="min-w-0">
+                                                            <span class="block text-xs font-medium text-slate-800">{{ modelForm.allow_disable_thinking ? '允许用户关闭思考' : '禁止用户关闭思考' }}</span>
+                                                            <span class="mt-0.5 block text-[11px] leading-snug text-slate-500">{{ modelForm.allow_disable_thinking ? '用户可以在当前会话中关闭思考；默认开启时仍可手动切换。' : '开启后，用户无法在本次会话中再关闭思考；默认关闭时仍可按需开启。' }}</span>
+                                                        </span>
+                                                        <label class="thinking-mode-capsule" :class="{ 'thinking-mode-capsule-on': modelForm.allow_disable_thinking }">
+                                                            <input v-model="modelForm.allow_disable_thinking" type="checkbox" class="sr-only" />
+                                                            <span class="thinking-mode-capsule-track">
+                                                                <span class="thinking-mode-capsule-thumb"></span>
+                                                            </span>
+                                                            <span class="sr-only">{{ modelForm.allow_disable_thinking ? '开启' : '关闭' }}</span>
+                                                        </label>
+                                                    </div>
+                                                </div>
+                                                <div class="default-reasoning-effort-row">
+                                                    <div class="default-reasoning-effort-field">
+                                                        <div class="model-field-head">
+                                                            <label class="model-field-label">默认思考强度</label>
+                                                        </div>
+                                                        <select v-model="modelForm.reasoning_effort" class="model-form-control default-reasoning-effort-select">
+                                                            <option :value="null">自动（使用请求层默认值）</option>
+                                                            <option v-for="option in reasoningEffortOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+                                                        </select>
+                                                        <p class="model-field-hint">选择“自动”仅表示不指定思考强度，不代表关闭思考。</p>
+                                                    </div>
+                                                </div>
+                                                <div class="supported-reasoning-section">
+                                                    <div class="model-field-head">
+                                                        <span class="model-field-label">支持的思考强度</span>
+                                                        <span class="text-[11px] text-slate-400">至少保留一项</span>
+                                                    </div>
+                                                    <div class="thinking-effort-options">
+                                                        <label v-for="option in reasoningEffortOptions" :key="option.value" class="thinking-effort-option" :class="{ 'thinking-effort-option-selected': isReasoningEffortSupported(option.value) }">
+                                                            <input
+                                                                type="checkbox"
+                                                                class="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-gray-300 accent-primary focus:ring-primary"
+                                                                :checked="isReasoningEffortSupported(option.value)"
+                                                                @change="handleReasoningEffortChange(option.value, $event)"
+                                                            />
+                                                            <span class="thinking-effort-label">
+                                                                <span class="text-xs font-medium leading-tight text-slate-800">{{ option.label }}</span>
+                                                                <span class="thinking-effort-description">{{ option.description }}</span>
+                                                            </span>
+                                                        </label>
+                                                    </div>
+                                                    <p class="model-field-hint">至少保留一个强度；默认值为自动时不要求勾选自动。</p>
+                                                </div>
                                             </div>
-                                        </div>
-                                        <div class="supported-reasoning-section">
-                                            <span class="block text-sm font-medium text-gray-700">支持的思考强度</span>
-                                            <div class="thinking-effort-options">
-                                                <label v-for="option in reasoningEffortOptions" :key="option.value" class="thinking-effort-option" :class="{ 'thinking-effort-option-selected': isReasoningEffortSupported(option.value) }">
-                                                    <input
-                                                        type="checkbox"
-                                                        class="h-4 w-4 text-primary focus:ring-primary border-gray-300 rounded"
-                                                        :checked="isReasoningEffortSupported(option.value)"
-                                                        @change="handleReasoningEffortChange(option.value, $event)"
-                                                    />
-                                                    <span class="thinking-effort-label">
-                                                        <span>{{ option.label }}</span>
-                                                        <span class="thinking-effort-description">{{ option.description }}</span>
-                                                    </span>
-                                                </label>
+                                        </section>
+                                        <section class="advanced-context-section">
+                                            <div class="advanced-section-heading">
+                                                <div>
+                                                    <h4 class="advanced-section-title">上下文与输出</h4>
+                                                    <p class="advanced-section-description">配置上下文窗口和单次请求的输出上限，留空使用供应商默认值。</p>
+                                                </div>
                                             </div>
-                                            <p class="mt-1 text-xs text-gray-500">至少保留一个强度；默认值为自动时不要求勾选自动。</p>
-                                        </div>
+                                            <div class="mt-2.5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                                <div>
+                                                    <div class="model-field-head">
+                                                        <label class="model-field-label">输入上下文（可选）</label>
+                                                        <span class="text-[11px] text-slate-400">Tokens</span>
+                                                    </div>
+                                                    <input v-model.number="modelForm.context_size" type="number" min="1" step="1" class="model-form-control model-form-control-mono font-mono" placeholder="使用供应商默认值" />
+                                                    <div class="token-preset-row">
+                                                        <button v-for="size in tokenSizePresets" :key="size" type="button" class="token-preset-button" :class="modelForm.context_size === size ? 'token-preset-button-active' : ''" @click="modelForm.context_size = size">{{ formatTokenSize(size) }}</button>
+                                                    </div>
+                                                    <p class="model-field-hint">用于上下文压缩；留空使用运行时默认值</p>
+                                                </div>
+                                                <div>
+                                                    <div class="model-field-head">
+                                                        <label class="model-field-label">输出上限（可选）</label>
+                                                        <span class="text-[11px] text-slate-400">Tokens</span>
+                                                    </div>
+                                                    <input v-model.number="modelForm.max_output_tokens" type="number" min="1" step="1" class="model-form-control model-form-control-mono font-mono" placeholder="使用供应商默认值" />
+                                                    <div class="token-preset-row">
+                                                        <button v-for="size in tokenSizePresets" :key="size" type="button" class="token-preset-button" :class="modelForm.max_output_tokens === size ? 'token-preset-button-active' : ''" @click="modelForm.max_output_tokens = size">{{ formatTokenSize(size) }}</button>
+                                                    </div>
+                                                    <p class="model-field-hint">发送为 API 的最大输出 token；留空使用供应商默认值</p>
+                                                </div>
+                                            </div>
+                                        </section>
                                     </div>
-                                </section>
-                                <section class="advanced-context-section">
-                                    <div class="advanced-section-heading">
-                                        <div>
-                                            <h4 class="advanced-section-title">上下文与输出</h4>
-                                            <p class="advanced-section-description">配置上下文窗口和单次请求的输出上限，留空使用供应商默认值。</p>
-                                        </div>
-                                    </div>
-                                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                                        <div>
-                                            <label class="block text-sm font-medium text-gray-700">输入上下文（可选）</label>
-                                            <input v-model.number="modelForm.context_size" type="number" min="1" step="1" class="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm" placeholder="使用供应商默认值" />
-                                            <div class="token-preset-row">
-                                                <button v-for="size in tokenSizePresets" :key="size" type="button" class="token-preset-button" :class="modelForm.context_size === size ? 'token-preset-button-active' : ''" @click="modelForm.context_size = size">{{ formatTokenSize(size) }}</button>
-                                            </div>
-                                            <p class="text-xs text-gray-500 mt-1">用于上下文压缩；留空使用运行时默认值</p>
-                                        </div>
-                                        <div>
-                                            <label class="block text-sm font-medium text-gray-700">输出上限（可选）</label>
-                                            <input v-model.number="modelForm.max_output_tokens" type="number" min="1" step="1" class="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm" placeholder="使用供应商默认值" />
-                                            <div class="token-preset-row">
-                                                <button v-for="size in tokenSizePresets" :key="size" type="button" class="token-preset-button" :class="modelForm.max_output_tokens === size ? 'token-preset-button-active' : ''" @click="modelForm.max_output_tokens = size">{{ formatTokenSize(size) }}</button>
-                                            </div>
-                                            <p class="text-xs text-gray-500 mt-1">发送为 API 的最大输出 token；留空使用供应商默认值</p>
-                                        </div>
-                                    </div>
-                                </section>
+                                </div>
                             </div>
                         </div>
-                    </template>
-                </div>
+                    </div>
+                </section>
                 </div>
 
                 <!-- 方案 B：顶部悬浮诊断通知（绝对定位覆盖在抽屉最上方，不占据滚动区文档流） -->
@@ -2749,17 +2860,20 @@ onBeforeUnmount(() => {
                     <div v-if="diagnosticToastAutoDismiss && !modalError" class="model-diagnostic-progress"></div>
                 </div>
 
-                <footer class="flex shrink-0 flex-wrap items-center gap-2.5 border-t border-gray-200 bg-white px-5 py-3.5">
-                    <div class="mr-auto flex items-center">
-                        <input id="is_active" type="checkbox" v-model="modelForm.is_active" class="h-4 w-4 text-primary focus:ring-primary border-gray-300 rounded cursor-pointer" />
-                        <label for="is_active" class="ml-2 block text-sm font-medium text-gray-800 cursor-pointer">启用此模型</label>
-                    </div>
-                    <button type="button" @click="closeModelModal" class="px-4 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 cursor-pointer">取消</button>
-                    <button type="button" @click="testCurrentModel" :disabled="testingFormModel || (modelForm.type === 'stt' && sttProviderUnsupported) || !String(modelForm.model_id || '').trim()" :title="modelForm.type === 'stt' && sttProviderUnsupported ? '当前供应商不支持语音识别，请更换供应商' : ''" class="inline-flex items-center gap-2 px-4 py-2 border border-primary/25 rounded-lg text-sm font-medium text-primary bg-primary/5 hover:bg-primary/10 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">
-                        <svg v-if="testingFormModel" class="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg>
+                <footer class="flex shrink-0 flex-wrap items-center gap-2 border-t border-gray-200 bg-white px-5 py-3">
+                    <label for="is_active" class="relative mr-auto inline-flex cursor-pointer select-none items-center gap-2">
+                        <input id="is_active" type="checkbox" v-model="modelForm.is_active" class="sr-only" />
+                        <span class="model-form-switch" :class="modelForm.is_active ? 'model-form-switch-on' : ''">
+                            <span class="model-form-switch-thumb"></span>
+                        </span>
+                        <span class="text-xs font-medium text-slate-700">启用此模型</span>
+                    </label>
+                    <button type="button" @click="closeModelModal" class="h-8 rounded-[7px] border border-[#d5dce5] bg-white px-3.5 text-[12.5px] font-medium text-slate-700 transition-colors hover:border-[#aeb9c9] hover:bg-slate-50 cursor-pointer">取消</button>
+                    <button type="button" @click="testCurrentModel" :disabled="testingFormModel || (modelForm.type === 'stt' && sttProviderUnsupported) || !String(modelForm.model_id || '').trim()" :title="modelForm.type === 'stt' && sttProviderUnsupported ? '当前供应商不支持语音识别，请更换供应商' : ''" class="inline-flex h-8 min-w-[88px] items-center justify-center gap-1.5 rounded-[7px] border border-primary/30 bg-primary/5 px-3.5 text-[12.5px] font-medium text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer">
+                        <svg v-if="testingFormModel" class="h-3.5 w-3.5 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg>
                         {{ testingFormModel ? '测试中' : '测试连接' }}
                     </button>
-                    <button type="button" @click="saveModel()" :disabled="savingModel || modelIdConflict || (modelForm.type === 'stt' && sttProviderUnsupported)" :title="modelForm.type === 'stt' && sttProviderUnsupported ? '当前供应商不支持语音识别，请更换供应商' : ''" class="px-5 py-2 bg-primary border border-transparent rounded-lg text-sm font-semibold text-white hover:bg-primary-dark disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">{{ savingModel ? '保存中...' : '保存' }}</button>
+                    <button type="button" @click="saveModel()" :disabled="savingModel || modelIdConflict || (modelForm.type === 'stt' && sttProviderUnsupported)" :title="modelForm.type === 'stt' && sttProviderUnsupported ? '当前供应商不支持语音识别，请更换供应商' : ''" class="h-8 rounded-[7px] border border-transparent bg-primary px-4 text-[12.5px] font-semibold text-white transition-colors hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer">{{ savingModel ? '保存中...' : '保存' }}</button>
                 </footer>
             </aside>
         </div>
@@ -2909,8 +3023,143 @@ onBeforeUnmount(() => {
   min-height: 4.25rem;
 }
 
-.provider-url-hint {
-  min-height: 2.5rem;
+/* 方案 A：抽屉通栏分区 + 统一 34px / 13px 精密控件体系 */
+.model-drawer-section {
+  padding-bottom: 1.125rem;
+  margin-bottom: 1.125rem;
+  border-bottom: 1px solid rgb(241 245 249);
+}
+
+.model-drawer-section-last {
+  padding-bottom: 0.25rem;
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+
+.model-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.model-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: rgb(15 23 42);
+}
+
+.model-section-idx {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: 0.3125rem;
+  background: rgb(239 246 255);
+  color: rgb(22 119 255);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.model-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 1.25rem;
+  margin-bottom: 0.3125rem;
+}
+
+.model-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: rgb(51 65 85);
+}
+
+.model-field-hint {
+  margin-top: 0.3125rem;
+  font-size: 0.71875rem;
+  line-height: 1.45;
+  color: rgb(100 116 139);
+}
+
+.model-field-hint-warn {
+  color: rgb(217 119 6);
+}
+
+.model-field-hint-error {
+  color: rgb(220 38 38);
+}
+
+.model-seg-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 6px;
+  background: rgb(241 245 249);
+  padding: 2px;
+  flex-shrink: 0;
+}
+
+.model-seg-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 22px;
+  border-radius: 4.5px;
+  padding: 0 0.5rem;
+  font-size: 0.71875rem;
+  color: rgb(100 116 139);
+  cursor: pointer;
+  transition: color 140ms, background-color 140ms, box-shadow 140ms;
+}
+
+.model-seg-inline-btn:hover {
+  color: rgb(15 23 42);
+}
+
+.model-seg-inline-btn-active {
+  background: white;
+  color: rgb(22 119 255);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.model-drawer-cred-picker :deep(button[role="combobox"]) {
+  height: 34px;
+  padding: 0 0.625rem;
+  border-radius: 7px;
+  border-color: #d5dce5;
+  font-size: 0.8125rem;
+}
+
+.model-drawer-cred-picker :deep(button[role="combobox"]:hover) {
+  border-color: #aeb9c9;
+}
+
+.model-drawer-cred-picker :deep(button[role="combobox"]:focus) {
+  border-color: rgb(22 119 255);
+  box-shadow: 0 0 0 2.5px rgba(22, 119, 255, 0.14);
+}
+
+.model-drawer-cred-picker-attention :deep(button[role="combobox"]) {
+  border-color: rgb(245 158 11);
+  background: #fffdf5;
+}
+
+.model-drawer-cred-picker-attention :deep(button[role="combobox"]:hover),
+.model-drawer-cred-picker-attention :deep(button[role="combobox"]:focus) {
+  border-color: rgb(217 119 6);
+  box-shadow: 0 0 0 2.5px rgba(245, 158, 11, 0.18);
 }
 
 .advanced-options-panel {
@@ -2926,7 +3175,14 @@ onBeforeUnmount(() => {
 .advanced-options-panel-inner {
   min-height: 0;
   overflow: hidden;
-  padding-top: 0.25rem;
+}
+
+.advanced-options-box {
+  margin-top: 0.625rem;
+  border: 1px solid #e8edf4;
+  border-radius: 8px;
+  background: #fafbfd;
+  padding: 0.75rem;
 }
 
 .provider-icon {
@@ -2934,11 +3190,11 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 1.75rem;
-  height: 1.75rem;
-  border-radius: 0.55rem;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 0.3125rem;
   color: white;
-  font-size: 0.65rem;
+  font-size: 0.5625rem;
   font-weight: 700;
   letter-spacing: -0.04em;
 }
@@ -2946,55 +3202,162 @@ onBeforeUnmount(() => {
 .model-form-control {
   display: block;
   width: 100%;
-  min-height: 2.75rem;
-  border: 1.5px solid rgb(203 213 225);
-  border-radius: 0.625rem;
-  background: rgb(248 250 252);
-  padding: 0.65rem 0.8rem;
-  color: rgb(30 41 59);
+  height: 34px;
+  border: 1px solid #d5dce5;
+  border-radius: 7px;
+  background: white;
+  padding: 0 0.625rem;
+  font-size: 0.8125rem;
+  line-height: 1.25;
+  color: rgb(15 23 42);
   outline: none;
-  transition: border-color 150ms, background-color 150ms, box-shadow 150ms;
+  transition: border-color 140ms, background-color 140ms, box-shadow 140ms;
+}
+
+.model-form-control-mono {
+  font-size: 0.78125rem;
+}
+
+.model-form-control-has-suffix {
+  padding-right: 2.125rem;
 }
 
 .model-form-control::placeholder {
   color: rgb(148 163 184);
+  font-size: 0.78125rem;
+}
+
+.model-form-control:hover {
+  border-color: #aeb9c9;
 }
 
 .model-form-control:focus {
-  border-color: rgb(96 165 250);
+  border-color: rgb(22 119 255);
   background: white;
-  box-shadow: 0 0 0 3px rgb(219 234 254), 0 1px 2px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 0 0 2.5px rgba(22, 119, 255, 0.14);
 }
 
-.model-form-control-invalid,
-.model-form-control-invalid:focus {
-  border-color: rgb(248 113 113);
-  box-shadow: 0 0 0 3px rgb(254 226 226);
+select.model-form-control {
+  appearance: none;
+  padding-right: 1.75rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' fill='none' stroke='%2364748b' stroke-width='2' viewBox='0 0 24 24'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' d='M19 9l-7 7-7-7'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.55rem center;
+  cursor: pointer;
 }
 
 /* 缺 Key 时只做琥珀色提示，不用错误红：还没提交，不该先报警。 */
 .model-form-control-attention {
-  border-color: rgb(252 211 77);
-  background: rgb(255 251 235);
+  border-color: rgb(245 158 11);
+  background: #fffdf5;
+}
+
+.model-form-control-attention:hover {
+  border-color: rgb(217 119 6);
 }
 
 .model-form-control-attention:focus {
-  border-color: rgb(245 158 11);
-  box-shadow: 0 0 0 3px rgb(254 243 199);
+  border-color: rgb(217 119 6);
+  box-shadow: 0 0 0 2.5px rgba(245, 158, 11, 0.18);
+}
+
+.model-id-combo {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  height: 34px;
+  border: 1px solid #d5dce5;
+  border-radius: 7px;
+  background: white;
+  overflow: hidden;
+  transition: border-color 140ms, box-shadow 140ms;
+}
+
+.model-id-combo:hover {
+  border-color: #aeb9c9;
+}
+
+.model-id-combo:focus-within {
+  border-color: rgb(22 119 255);
+  box-shadow: 0 0 0 2.5px rgba(22, 119, 255, 0.14);
+}
+
+/* 放在 .model-id-combo 之后，并覆盖 hover/focus-within，确保冲突红框不被默认边框压掉 */
+.model-form-control-invalid,
+.model-form-control-invalid:hover,
+.model-form-control-invalid:focus,
+.model-form-control-invalid:focus-within {
+  border-color: rgb(239 68 68);
+  box-shadow: 0 0 0 2.5px rgba(239, 68, 68, 0.15);
+}
+
+.model-id-combo-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  padding: 0 0.625rem;
+  font-size: 0.78125rem;
+  line-height: 1.25;
+  color: rgb(15 23 42);
+  outline: none;
+}
+
+.model-id-combo-input::placeholder {
+  color: rgb(148 163 184);
+  font-size: 0.78125rem;
+}
+
+.model-type-seg {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.375rem;
+}
+
+.model-type-pill {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  height: 34px;
+  padding: 0 0.5rem;
+  border: 1px solid #d5dce5;
+  border-radius: 7px;
+  background: white;
+  color: rgb(51 65 85);
+  font-size: 0.75rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms, background-color 140ms, color 140ms, box-shadow 140ms;
+}
+
+.model-type-pill:hover {
+  border-color: #aeb9c9;
+  background: rgb(248 250 252);
+}
+
+.model-type-pill-active {
+  border-color: rgb(22 119 255);
+  background: rgb(239 246 255);
+  color: rgb(9 88 217);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px rgba(22, 119, 255, 0.12);
+}
+
+.model-type-pill:focus-within {
+  border-color: rgb(22 119 255);
+  box-shadow: 0 0 0 2.5px rgba(22, 119, 255, 0.18);
 }
 
 .provider-select-trigger {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  font-size: 0.875rem;
-  color: rgb(31 41 55);
-}
-
-.provider-select-trigger:hover {
-  border-color: rgb(148 163 184);
-  background: white;
+  gap: 0.5rem;
+  cursor: pointer;
 }
 
 .provider-menu,
@@ -3003,18 +3366,18 @@ onBeforeUnmount(() => {
   z-index: 60;
   overflow: hidden;
   border: 1px solid rgb(226 232 240);
-  border-radius: 0.75rem;
+  border-radius: 9px;
   background: white;
-  box-shadow: 0 14px 30px rgba(15, 23, 42, 0.16);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
 }
 
 .provider-menu {
   left: 0;
   right: 0;
-  top: calc(100% + 0.35rem);
-  max-height: 18rem;
+  top: calc(100% + 4px);
+  max-height: 16rem;
   overflow-y: auto;
-  padding: 0.3rem;
+  padding: 0.25rem;
 }
 
 .provider-menu-item,
@@ -3022,11 +3385,12 @@ onBeforeUnmount(() => {
   display: flex;
   width: 100%;
   align-items: center;
-  gap: 0.65rem;
-  border-radius: 0.55rem;
-  padding: 0.55rem 0.6rem;
+  gap: 0.5rem;
+  border-radius: 6px;
+  padding: 0.4rem 0.5rem;
   text-align: left;
-  transition: background-color 150ms;
+  cursor: pointer;
+  transition: background-color 140ms;
 }
 
 .advanced-options-toggle {
@@ -3034,16 +3398,22 @@ onBeforeUnmount(() => {
   width: 100%;
   align-items: center;
   justify-content: space-between;
-  border-top: 1px solid rgb(226 232 240);
-  padding-top: 0.75rem;
+  border: 1px solid #e8edf4;
+  border-radius: 7px;
+  background: rgb(248 250 252);
+  padding: 0.5rem 0.625rem;
   color: rgb(51 65 85);
-  font-size: 0.875rem;
+  font-size: 0.78125rem;
   font-weight: 600;
   text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms, color 140ms, background-color 140ms;
 }
 
-.advanced-options-toggle:hover {
-  color: rgb(37 99 235);
+.advanced-options-toggle:hover,
+.advanced-options-toggle-open {
+  border-color: rgb(203 213 225);
+  color: rgb(15 23 42);
 }
 
 .token-preset-row {
@@ -3052,128 +3422,176 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.25rem;
-  margin-top: 0.4rem;
+  margin-top: 0.35rem;
 }
 
 .token-preset-button {
+  height: 22px;
   border: 1px solid transparent;
-  border-radius: 0.375rem;
-  padding: 0.1rem 0.2rem;
+  border-radius: 5px;
+  background: rgb(238 242 246);
+  padding: 0 0.2rem;
   color: rgb(71 85 105);
   font-size: 0.6875rem;
-  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
   text-align: center;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color 120ms, border-color 120ms, color 120ms;
 }
 
-.token-preset-button:hover,
+.token-preset-button:hover {
+  background: rgb(226 232 240);
+  color: rgb(15 23 42);
+}
+
 .token-preset-button-active {
-  border-color: rgb(203 213 225);
+  border-color: rgb(22 119 255);
   background: white;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  color: rgb(22 119 255);
+  font-weight: 600;
 }
 
 .thinking-mode-section {
-  padding-bottom: 1rem;
+  padding-bottom: 0.875rem;
 }
 
 .advanced-context-section {
-  border-top: 1px solid rgb(226 232 240);
-  padding-top: 1rem;
+  border-top: 1px solid #e6ebf2;
+  padding-top: 0.875rem;
 }
 
 .advanced-section-heading {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.75rem;
 }
 
 .advanced-section-title {
-  color: rgb(51 65 85);
-  font-size: 1rem;
-  font-weight: 700;
+  color: rgb(15 23 42);
+  font-size: 0.78125rem;
+  font-weight: 600;
 }
 
 .advanced-section-description {
-  margin-top: 0.25rem;
+  margin-top: 0.125rem;
   color: rgb(100 116 139);
-  font-size: 0.8125rem;
+  font-size: 0.71875rem;
 }
 
 .thinking-mode-capsule {
+  position: relative;
   display: inline-flex;
   cursor: pointer;
   align-items: center;
+  gap: 0.375rem;
+  user-select: none;
 }
 
 .thinking-mode-capsule-primary {
   flex-shrink: 0;
-  gap: 0.5rem;
   white-space: nowrap;
 }
 
 .thinking-mode-capsule-label {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: rgb(51 65 85);
   white-space: nowrap;
 }
 
-.thinking-mode-capsule-primary .thinking-mode-capsule-track {
-  min-width: 3.85rem;
+.thinking-mode-capsule-state {
+  font-size: 0.71875rem;
+  font-weight: 500;
+  color: rgb(100 116 139);
+  white-space: nowrap;
+}
+
+.thinking-mode-capsule-on .thinking-mode-capsule-state {
+  color: rgb(22 163 74);
 }
 
 .thinking-mode-capsule-track {
   position: relative;
   display: inline-flex;
   align-items: center;
-  justify-content: flex-end;
-  min-width: 4.5rem;
-  min-height: 1.625rem;
+  width: 32px;
+  height: 18px;
   border-radius: 9999px;
-  background: rgb(226 232 240);
-  padding: 0.15rem 0.4rem 0.15rem 1.75rem;
-  color: rgb(71 85 105);
-  font-size: 0.6875rem;
-  font-weight: 600;
-  line-height: 1;
-  transition: background-color 150ms, color 150ms;
+  background: rgb(203 213 225);
+  padding: 2px;
+  flex-shrink: 0;
+  transition: background-color 150ms;
 }
 
 .thinking-mode-capsule-thumb {
-  position: absolute;
-  left: 0.1875rem;
-  width: 1.25rem;
-  height: 1.25rem;
+  width: 14px;
+  height: 14px;
   border-radius: 9999px;
   background: white;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.2);
-  transition: left 150ms;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.22);
+  transition: transform 150ms;
 }
 
 .thinking-mode-capsule-on .thinking-mode-capsule-track {
   background: rgb(22 163 74);
-  color: white;
-  justify-content: flex-start;
-  padding-right: 1.75rem;
-  padding-left: 0.4rem;
 }
 
 .thinking-mode-capsule-on .thinking-mode-capsule-thumb {
-  left: calc(100% - 1.4375rem);
+  transform: translateX(14px);
+}
+
+.thinking-mode-capsule input:focus-visible ~ .thinking-mode-capsule-track {
+  box-shadow: 0 0 0 2.5px rgba(22, 119, 255, 0.28);
+}
+
+.model-form-switch {
+  display: inline-flex;
+  align-items: center;
+  width: 32px;
+  height: 18px;
+  border-radius: 9999px;
+  background: rgb(203 213 225);
+  padding: 2px;
+  transition: background-color 150ms, box-shadow 150ms;
+}
+
+input:focus-visible + .model-form-switch {
+  box-shadow: 0 0 0 2.5px rgba(22, 119, 255, 0.28);
+}
+
+.model-form-switch-on {
+  background: rgb(22 119 255);
+}
+
+.model-form-switch-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: white;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.22);
+  transition: transform 150ms;
+}
+
+.model-form-switch-on .model-form-switch-thumb {
+  transform: translateX(14px);
 }
 
 .thinking-provider-tip {
   display: flex;
   align-items: flex-start;
-  gap: 0.5rem;
-  margin-top: 0.75rem;
+  gap: 0.45rem;
+  margin-top: 0.625rem;
   border: 1px solid rgb(191 219 254);
-  border-radius: 0.75rem;
+  border-radius: 7px;
   background: rgb(239 246 255);
-  padding: 0.65rem 0.75rem;
+  padding: 0.5rem 0.625rem;
   color: rgb(30 64 175);
-  font-size: 0.75rem;
+  font-size: 0.71875rem;
   line-height: 1.45;
 }
 
@@ -3181,92 +3599,71 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   border-radius: 9999px;
   background: rgb(219 234 254);
-  padding: 0.15rem 0.45rem;
+  padding: 0.1rem 0.4rem;
   color: rgb(30 64 175);
-  font-size: 0.6875rem;
+  font-size: 0.65625rem;
   font-weight: 700;
-  line-height: 1.2;
+  line-height: 1.3;
   white-space: nowrap;
-}
-
-.thinking-option-card .thinking-mode-capsule-track {
-  min-width: 3.85rem;
-  min-height: 1.375rem;
-  padding: 0.125rem 0.32rem 0.125rem 1.45rem;
-  font-size: 0.625rem;
-}
-
-.thinking-option-card .thinking-mode-capsule-thumb {
-  left: 0.15rem;
-  width: 1.05rem;
-  height: 1.05rem;
-}
-
-.thinking-option-card .thinking-mode-capsule-on .thinking-mode-capsule-track {
-  padding-right: 1.45rem;
-  padding-left: 0.32rem;
-}
-
-.thinking-option-card .thinking-mode-capsule-on .thinking-mode-capsule-thumb {
-  left: calc(100% - 1.2rem);
 }
 
 .thinking-options-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem;
+  gap: 0.5rem;
 }
 
 .default-reasoning-effort-row,
 .supported-reasoning-section {
-  border-top: 1px solid rgb(226 232 240);
-  margin-top: 1rem;
-  padding-top: 1rem;
+  border-top: 1px solid #e6ebf2;
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
 }
 
 .default-reasoning-effort-field {
-  max-width: 28rem;
+  max-width: 18rem;
 }
 
 .default-reasoning-effort-select {
-  min-height: 2.5rem;
+  width: 100%;
 }
 
 .thinking-option-card {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 0.75rem;
-  border: 1px solid rgb(226 232 240);
-  border-radius: 0.75rem;
+  gap: 0.5rem;
+  border: 1px solid #e5eaf1;
+  border-radius: 7px;
   background: white;
-  padding: 0.75rem 0.85rem;
+  padding: 0.55rem 0.65rem;
 }
 
 .thinking-option-card .thinking-mode-capsule {
   flex-shrink: 0;
+  margin-top: 1px;
 }
 
 .thinking-effort-options {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.75rem;
-  margin-top: 0.65rem;
+  gap: 0.4rem;
+  margin-top: 0.4rem;
 }
 
 .thinking-effort-option {
   display: flex;
   align-items: flex-start;
-  gap: 0.35rem;
+  gap: 0.4rem;
   min-width: 0;
-  min-height: 4.5rem;
   border: 1px solid rgb(226 232 240);
-  border-radius: 0.65rem;
+  border-radius: 7px;
   background: white;
-  padding: 0.7rem;
+  padding: 0.45rem 0.5rem;
   color: rgb(51 65 85);
-  font-size: 0.875rem;
-  transition: border-color 150ms, background-color 150ms, box-shadow 150ms;
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: border-color 140ms, background-color 140ms;
 }
 
 .thinking-effort-option:hover {
@@ -3276,26 +3673,29 @@ onBeforeUnmount(() => {
 .thinking-effort-option-selected {
   border-color: rgb(96 165 250);
   background: rgb(239 246 255);
-  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.08);
 }
 
 .thinking-effort-label {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 0.15rem;
+  gap: 0.1rem;
 }
 
 .thinking-effort-description {
   color: rgb(100 116 139);
-  font-size: 0.75rem;
-  line-height: 1.35;
+  font-size: 0.65625rem;
+  line-height: 1.3;
 }
 
 @media (max-width: 640px) {
   .thinking-provider-tip {
     flex-direction: column;
     gap: 0.35rem;
+  }
+
+  .model-type-seg {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .thinking-options-grid,
@@ -3317,16 +3717,16 @@ onBeforeUnmount(() => {
 .model-picker-menu {
   left: 0;
   right: 0;
-  top: calc(100% + 0.35rem);
-  max-height: 15rem;
+  top: calc(100% + 4px);
+  max-height: 14rem;
   overflow-y: auto;
 }
 
 /* 下方空间不足时向上展开，避免候选列表被抽屉底部裁切 */
 .model-picker-menu-up {
   top: auto;
-  bottom: calc(100% + 0.35rem);
-  box-shadow: 0 -14px 30px rgba(15, 23, 42, 0.16);
+  bottom: calc(100% + 4px);
+  box-shadow: 0 -12px 28px rgba(15, 23, 42, 0.14);
 }
 
 /* 诊断通知：贴近抽屉最上方悬浮，不占据滚动区文档流，避免推挤下方表单 */
@@ -3336,12 +3736,12 @@ onBeforeUnmount(() => {
   left: 50%;
   transform: translateX(-50%);
   z-index: 80;
-  width: min(30rem, calc(100% - 1.5rem));
+  width: min(28rem, calc(100% - 1.5rem));
   overflow: hidden;
   border: 1px solid rgb(226 232 240);
-  border-radius: 0.75rem;
+  border-radius: 10px;
   background: white;
-  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.2);
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.18);
 }
 
 .model-diagnostic-toast-error {
@@ -3354,7 +3754,7 @@ onBeforeUnmount(() => {
   gap: 0.375rem;
   min-width: 0;
   max-width: min(14rem, 42vw);
-  padding: 0.3rem 0.65rem;
+  padding: 0.25rem 0.6rem;
   border: 1px solid rgb(226 232 240);
   border-radius: 9999px;
   background: rgb(248 250 252);
@@ -3389,19 +3789,20 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 0.5rem;
   border-radius: 0;
-  padding: 0.6rem 0.75rem;
+  padding: 0.45rem 0.7rem;
 }
 
 .model-picker-close {
   display: inline-flex;
-  width: 1.5rem;
-  height: 1.5rem;
+  width: 1.375rem;
+  height: 1.375rem;
   align-items: center;
   justify-content: center;
   border-radius: 9999px;
   color: rgb(100 116 139);
-  font-size: 1.25rem;
+  font-size: 1.125rem;
   line-height: 1;
+  cursor: pointer;
 }
 
 .model-picker-close:hover {
@@ -3411,25 +3812,30 @@ onBeforeUnmount(() => {
 
 .discover-model-button {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   gap: 0.3rem;
-  min-width: 7.75rem;
-  border-radius: 0.45rem;
-  background: rgb(239 246 255);
-  padding: 0.35rem 0.55rem;
-  color: rgb(37 99 235);
+  border-left: 1px solid #e6ebf2;
+  background: rgb(248 250 252);
+  padding: 0 0.7rem;
+  color: rgb(22 119 255);
   font-size: 0.75rem;
-  font-weight: 600;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms, color 140ms;
 }
 
-.discover-model-button:hover {
-  background: rgb(219 234 254);
+.discover-model-button:hover:not(:disabled) {
+  background: rgb(239 246 255);
+  color: rgb(9 88 217);
 }
 
 .discover-model-button:disabled {
   cursor: not-allowed;
-  opacity: 0.5;
+  opacity: 0.48;
+  color: rgb(148 163 184);
 }
 
 .status-switch {
