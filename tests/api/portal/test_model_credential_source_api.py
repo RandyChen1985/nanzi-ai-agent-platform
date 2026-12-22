@@ -1,0 +1,411 @@
+"""模型 API Key 来源二选一：接口层的保存/返回口径。
+
+不连数据库：用最小 fake session 验证「写进模型的来源互斥」「切换来源会清掉另一份」
+「失效凭据不能保存」「列表会带展示元信息」「候选只出可用系统凭据」。
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException
+
+from app.api.portal.endpoints import models as models_module
+from app.models.ai_model import AIModel
+from app.schemas.ai_model import AIModelCreate, AIModelTestRequest, AIModelUpdate
+
+pytestmark = pytest.mark.no_infrastructure
+
+
+class _Result:
+    def __init__(self, rows):
+        self._rows = list(rows)
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return self._rows
+
+    def first(self):
+        return self._rows[0] if self._rows else None
+
+
+class _FakeSession:
+    def __init__(self, execute_results=None, secrets=None):
+        self._execute_results = [list(r) for r in (execute_results or [])]
+        self._secrets = {s.id: s for s in (secrets or [])}
+        self.added = []
+        self.commit_count = 0
+
+    async def execute(self, _stmt):
+        return _Result(self._execute_results.pop(0) if self._execute_results else [])
+
+    async def get(self, model_cls, key):
+        if model_cls.__name__ == "UserSecret":
+            return self._secrets.get(key)
+        return None
+
+    def add(self, row):
+        self.added.append(row)
+
+    async def commit(self):
+        self.commit_count += 1
+
+    async def rollback(self):
+        pass
+
+    async def refresh(self, row):
+        if getattr(row, "created_at", None) is None:
+            row.created_at = datetime.utcnow()
+        if getattr(row, "updated_at", None) is None:
+            row.updated_at = datetime.utcnow()
+
+
+def _secret(**overrides):
+    data = dict(
+        id="sec-1",
+        secret_key="zhipu_prod",
+        name="智谱 · 生产 Key",
+        secret_type="credential",
+        category="AI 模型",
+        status="active",
+        owner_scope="system",
+        allowed_scenarios=["model"],
+        value_format="text",
+        value_template=None,
+        value_encrypted="cipher",
+        expires_at=None,
+        previous_expires_at=None,
+        value_preview=None,
+        value_summary=None,
+    )
+    data.update(overrides)
+    return SimpleNamespace(**data)
+
+
+def _model(**overrides):
+    now = datetime.utcnow()
+    data = dict(
+        id="model-1",
+        name="GLM 4",
+        model_id="glm-4",
+        provider="zhipu",
+        type="llm",
+        api_base_url="https://open.bigmodel.cn/api/paas/v4",
+        api_key=None,
+        api_key_credential_id=None,
+        context_size=None,
+        max_output_tokens=None,
+        temperature=None,
+        thinking_enable=False,
+        thinking_only=False,
+        allow_disable_thinking=True,
+        reasoning_effort=None,
+        supported_reasoning_efforts=json.dumps(["low", "high"]),
+        is_active=True,
+        created_at=now,
+        updated_at=now,
+    )
+    data.update(overrides)
+    return AIModel(**data)
+
+
+async def test_create_with_credential_stores_reference_not_manual_key():
+    session = _FakeSession(
+        execute_results=[[], [_secret()]],
+        secrets=[_secret()],
+    )
+    response = await models_module.create_model(
+        AIModelCreate(
+            name="GLM 4",
+            model_id="glm-4",
+            provider="zhipu",
+            type="llm",
+            api_key_credential_id="sec-1",
+        ),
+        db=session,
+        user={"role": "admin"},
+    )
+
+    saved = session.added[0]
+    assert saved.api_key is None
+    assert saved.api_key_credential_id == "sec-1"
+    assert response.api_key_credential_id == "sec-1"
+    assert response.api_key_credential_name == "智谱 · 生产 Key"
+    assert response.api_key_credential_status == "active"
+    assert response.has_api_key is False
+
+
+async def test_create_rejects_manual_key_and_credential_together():
+    session = _FakeSession(execute_results=[[]])
+    with pytest.raises(HTTPException) as error:
+        await models_module.create_model(
+            AIModelCreate(
+                name="GLM 4",
+                model_id="glm-4",
+                provider="zhipu",
+                type="llm",
+                api_key="sk-manual",
+                api_key_credential_id="sec-1",
+            ),
+            db=session,
+            user={"role": "admin"},
+        )
+    assert error.value.status_code == 400
+    assert "二选一" in error.value.detail
+
+
+async def test_create_rejects_unavailable_credential_with_reason():
+    session = _FakeSession(
+        execute_results=[[]],
+        secrets=[_secret(status="disabled")],
+    )
+    with pytest.raises(HTTPException) as error:
+        await models_module.create_model(
+            AIModelCreate(
+                name="GLM 4",
+                model_id="glm-4",
+                provider="zhipu",
+                type="llm",
+                api_key_credential_id="sec-1",
+            ),
+            db=session,
+            user={"role": "admin"},
+        )
+    assert error.value.status_code == 400
+    assert "已停用" in error.value.detail
+
+
+async def test_update_to_credential_clears_the_old_manual_key():
+    model = _model(api_key="modelkey:v1:old-cipher")
+    session = _FakeSession(
+        execute_results=[[model], [_secret()]],
+        secrets=[_secret()],
+    )
+    response = await models_module.update_model(
+        "m-1",
+        AIModelUpdate(api_key_credential_id="sec-1"),
+        db=session,
+        user={"role": "admin"},
+    )
+
+    assert model.api_key is None
+    assert model.api_key_credential_id == "sec-1"
+    assert response.api_key_credential_id == "sec-1"
+    assert response.api_key_credential_status == "active"
+
+
+async def test_update_to_manual_clears_the_credential_reference():
+    model = _model(api_key_credential_id="sec-1")
+    session = _FakeSession(execute_results=[[model]])
+    response = await models_module.update_model(
+        "m-1",
+        AIModelUpdate(api_key="sk-new-manual"),
+        db=session,
+        user={"role": "admin"},
+    )
+
+    assert model.api_key_credential_id is None
+    assert model.api_key is not None
+    assert model.api_key != "sk-new-manual"  # 落库是密文，不是明文
+    assert response.api_key_credential_id is None
+    assert response.has_api_key is True
+
+
+async def test_update_rejects_both_sources():
+    model = _model()
+    session = _FakeSession(execute_results=[[model]])
+    with pytest.raises(HTTPException) as error:
+        await models_module.update_model(
+            "m-1",
+            AIModelUpdate(api_key="sk-new", api_key_credential_id="sec-1"),
+            db=session,
+            user={"role": "admin"},
+        )
+    assert error.value.status_code == 400
+    assert "二选一" in error.value.detail
+
+
+async def test_partial_update_does_not_touch_the_existing_source():
+    model = _model(api_key_credential_id="sec-1")
+    session = _FakeSession(execute_results=[[model]])
+    await models_module.update_model(
+        "m-1",
+        AIModelUpdate(is_active=False),
+        db=session,
+        user={"role": "admin"},
+    )
+    assert model.api_key_credential_id == "sec-1"
+    assert model.is_active is False
+
+
+async def test_credential_meta_map_explains_missing_rows():
+    session = _FakeSession(execute_results=[[]])
+    meta = await models_module._model_credential_meta_map(
+        session, [_model(api_key_credential_id="missing-id")]
+    )
+    assert meta["missing-id"]["status"] == "unavailable"
+    assert "已删除" in meta["missing-id"]["reason"]
+
+
+async def test_credential_options_only_returns_usable_system_credentials():
+    rows = [
+        _secret(id="ok", name="可用", allowed_scenarios=["model"]),
+        _secret(id="disabled", status="disabled"),
+        _secret(id="wrong-scene", allowed_scenarios=["mcp"]),
+        _secret(id="structured", value_format="json"),
+        _secret(id="user-owned", owner_scope="user"),
+        _secret(id="variable", secret_type="variable"),
+        _secret(id="expired", expires_at=datetime.utcnow() - timedelta(hours=1)),
+    ]
+    session = _FakeSession(execute_results=[rows])
+    payload = await models_module.model_credential_options(db=session, user={})
+
+    shared = payload["data"]["groups"]["shared"]
+    assert [item["id"] for item in shared] == ["ok"]
+    assert shared[0]["secret_key"] == "zhipu_prod"
+    assert shared[0]["owner_scope"] == "system"
+    assert all("value_encrypted" not in item and "value" not in item for item in shared)
+    assert payload["data"]["groups"]["mine"] == []
+
+
+async def test_test_config_uses_the_selected_credential_value(monkeypatch):
+    session = _FakeSession(secrets=[_secret()])
+    captured = {}
+
+    async def fake_resolve(credential_id, *, session=None):
+        captured["credential_id"] = credential_id
+        return "sk-from-credential"
+
+    async def fake_test(**kwargs):
+        captured.update(kwargs)
+        return {"status": "success"}
+
+    monkeypatch.setattr(models_module, "resolve_model_credential_value", fake_resolve)
+    monkeypatch.setattr(models_module, "_test_model_connection", fake_test)
+
+    result = await models_module.test_model_config(
+        AIModelTestRequest(
+            provider="zhipu",
+            type="llm",
+            model_id="glm-4",
+            api_key_credential_id="sec-1",
+        ),
+        db=session,
+        user={"role": "admin"},
+    )
+
+    assert result["status"] == "success"
+    assert captured["credential_id"] == "sec-1"
+    assert captured["api_key"] == "sk-from-credential"
+    assert captured["credential_name"] == "智谱 · 生产 Key"
+
+
+async def test_test_config_rejects_both_key_sources():
+    with pytest.raises(HTTPException) as error:
+        await models_module.test_model_config(
+            AIModelTestRequest(
+                provider="zhipu",
+                type="llm",
+                model_id="glm-4",
+                api_key="sk-new",
+                api_key_credential_id="sec-1",
+            ),
+            db=_FakeSession(),
+            user={"role": "admin"},
+        )
+    assert error.value.status_code == 400
+    assert "二选一" in error.value.detail
+
+
+async def test_test_model_reports_unavailable_credential_without_calling_provider(monkeypatch):
+    model = _model(api_key_credential_id="sec-1")
+    session = _FakeSession(secrets=[_secret(status="disabled")])
+    session._execute_results = [[model]]
+    called = {}
+
+    async def fake_connection(**kwargs):
+        called["hit"] = True
+        return {"status": "success"}
+
+    monkeypatch.setattr(models_module, "_test_model_connection", fake_connection)
+
+    result = await models_module.test_model("m-1", db=session, user={"role": "admin"})
+
+    assert result["status"] == "error"
+    assert "已停用" in result["message"]
+    assert result["steps"][0]["name"] == "读取配置"
+    assert result["steps"][0]["status"] == "failed"
+    assert called == {}
+
+
+async def test_test_config_reports_unavailable_credential_as_readable_error():
+    session = _FakeSession(secrets=[_secret(status="disabled")])
+
+    with pytest.raises(HTTPException) as error:
+        await models_module.test_model_config(
+            AIModelTestRequest(
+                provider="zhipu",
+                type="llm",
+                model_id="glm-4",
+                api_key_credential_id="sec-1",
+            ),
+            db=session,
+            user={"role": "admin"},
+        )
+
+    assert error.value.status_code == 400
+    assert "已停用" in error.value.detail
+
+
+async def test_list_models_hides_credential_meta_for_chat_scope_and_non_admin(monkeypatch):
+    """chat 作用域和无配置权限的普通用户不能拿到系统凭据 id/名称/状态，也不应多查凭据表。"""
+    model = _model(api_key_credential_id="sec-1")
+
+    # 1) scope=chat 即使是管理员也不返回凭据元信息
+    chat_session = _FakeSession(execute_results=[[model]])
+    chat_rows = await models_module.list_models(
+        scope="chat",
+        db=chat_session,
+        user={"role": "admin", "user_id": "u-admin"},
+    )
+    assert len(chat_rows) == 1
+    assert chat_rows[0].api_key_credential_id is None
+    assert chat_rows[0].api_key_credential_name is None
+    assert chat_rows[0].api_key_credential_status is None
+
+    # 2) 普通用户无 element:system:config_save 权限也不返回凭据元信息
+    monkeypatch.setattr(
+        models_module,
+        "_can_read_model_reference_counts",
+        AsyncMock(return_value=False),
+    )
+    user_session = _FakeSession(execute_results=[[model]])
+    user_rows = await models_module.list_models(
+        db=user_session,
+        user={"role": "user", "user_id": "u-normal"},
+    )
+    assert len(user_rows) == 1
+    assert user_rows[0].api_key_credential_id is None
+    assert user_rows[0].api_key_credential_name is None
+
+    # 3) 管理端列表（有权限且非 chat）正常返回凭据元信息
+    monkeypatch.setattr(
+        models_module,
+        "_can_read_model_reference_counts",
+        AsyncMock(return_value=True),
+    )
+    admin_session = _FakeSession(execute_results=[[model], [_secret()]])
+    admin_rows = await models_module.list_models(
+        db=admin_session,
+        user={"role": "admin", "user_id": "u-admin"},
+    )
+    assert len(admin_rows) == 1
+    assert admin_rows[0].api_key_credential_id == "sec-1"
+    assert admin_rows[0].api_key_credential_name == "智谱 · 生产 Key"
+    assert admin_rows[0].api_key_credential_status == "active"

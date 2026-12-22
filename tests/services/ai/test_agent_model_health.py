@@ -24,6 +24,7 @@ class _Row:
     name: str
     is_active: bool = True
     api_key: str | None = "sk-test"
+    api_key_credential_id: str | None = None
 
 
 def _snapshot(*rows: _Row) -> ModelRegistrySnapshot:
@@ -136,7 +137,44 @@ def test_model_with_key_passes():
     ) is None
 
 
-@pytest.mark.parametrize("code", ["missing", "unregistered", "disabled", "missing_api_key"])
+def test_credential_reference_counts_as_configured_api_key():
+    """凭据来源的模型没有 api_key 明文，不能因此被误报成「未配置 API Key」。"""
+
+    registry = _snapshot(
+        _Row(model_id="qwen3.6-35b", name="Qwen3.6 35B", api_key=None, api_key_credential_id="sec-1")
+    )
+
+    assert evaluate_model_issue(
+        "qwen3.6-35b", registry=registry, has_global_api_key=False
+    ) is None
+
+
+def test_unavailable_credential_is_flagged_with_its_reason():
+    registry = ModelRegistrySnapshot.from_rows(
+        [
+            _Row(
+                model_id="qwen3.6-35b",
+                name="Qwen3.6 35B",
+                api_key=None,
+                api_key_credential_id="sec-1",
+            )
+        ],
+        credential_issues={"sec-1": "已停用"},
+    )
+
+    issue = evaluate_model_issue(
+        "qwen3.6-35b", registry=registry, has_global_api_key=True
+    )
+
+    assert issue is not None
+    assert issue.code == "credential_unavailable"
+    assert "已停用" in issue.message
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["missing", "unregistered", "disabled", "missing_api_key", "credential_unavailable"],
+)
 def test_every_issue_code_has_a_message(code):
     """告警文案必须能直接展示给用户，不能是空串。"""
     from app.services.ai.agent_model_health import MODEL_ISSUE_LABELS

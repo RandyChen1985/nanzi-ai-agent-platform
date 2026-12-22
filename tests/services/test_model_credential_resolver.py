@@ -1,0 +1,193 @@
+"""模型 API Key 的凭据引用：校验口径与解析入口。
+
+这里锁的是最容易再退回去的几条边界：
+
+* 只有「系统共享 + 凭据类型 + 单值 + 启用 model 场景 + 启用且未过期」的凭据可用；
+* 有凭据引用就只解析凭据——失败抛 ``ModelCredentialError``，不能静默回落手填 key；
+* 没有凭据引用时，仍走原来的 ``decrypt_model_api_key``；
+* 轮换过渡期（新值过期但旧值仍在双写窗口）沿用凭据中心既有的过期语义。
+"""
+
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from app.services.ai import model_credential_resolver as resolver
+
+pytestmark = pytest.mark.no_infrastructure
+
+
+def _secret(**overrides):
+    data = dict(
+        id="sec-1",
+        name="阿里云百炼 · 生产 Key",
+        owner_scope="system",
+        status="active",
+        secret_type="credential",
+        value_format="text",
+        allowed_scenarios=["model"],
+        expires_at=None,
+        previous_expires_at=None,
+        value_encrypted="cipher-current",
+        previous_value_encrypted=None,
+    )
+    data.update(overrides)
+    return SimpleNamespace(**data)
+
+
+class _Session:
+    def __init__(self, row):
+        self.row = row
+        self.requested = []
+
+    async def get(self, model_cls, key):
+        self.requested.append(key)
+        return self.row
+
+
+def test_usable_system_credential_passes_validation():
+    assert resolver.model_credential_issue(_secret()) is None
+    assert resolver.describe_model_credential(_secret()) == {
+        "name": "阿里云百炼 · 生产 Key",
+        "status": "active",
+        "reason": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("overrides", "needle"),
+    [
+        ({"status": "disabled"}, "已停用"),
+        ({"owner_scope": "user"}, "系统共享"),
+        ({"secret_type": "variable"}, "凭据"),
+        ({"value_format": "json"}, "单值"),
+        ({"allowed_scenarios": ["mcp"]}, "模型管理"),
+        ({"value_encrypted": ""}, "没有可用"),
+    ],
+)
+def test_unavailable_credentials_explain_the_reason(overrides, needle):
+    issue = resolver.model_credential_issue(_secret(**overrides))
+    assert issue is not None
+    assert needle in issue
+    meta = resolver.describe_model_credential(_secret(**overrides))
+    assert meta["status"] == "unavailable"
+    assert meta["reason"] == issue
+
+
+def test_missing_credential_is_unavailable_not_usable():
+    assert "已删除" in resolver.model_credential_issue(None)
+    assert resolver.describe_model_credential(None)["status"] == "unavailable"
+
+
+def test_expired_credential_without_rotation_window_is_unavailable():
+    past = datetime.utcnow() - timedelta(minutes=1)
+    assert resolver.model_credential_issue(_secret(expires_at=past)) == "已过期"
+
+
+def test_rotated_previous_value_keeps_the_credential_live_in_window():
+    now = datetime.utcnow()
+    row = _secret(
+        expires_at=now - timedelta(minutes=1),
+        previous_expires_at=now + timedelta(minutes=10),
+        previous_value_encrypted="cipher-previous",
+    )
+    assert resolver.model_credential_issue(row) is None
+    assert resolver._pick_ciphertext(row, now) == "cipher-previous"
+
+
+@pytest.mark.asyncio
+async def test_resolve_uses_referenced_credential_value(monkeypatch):
+    session = _Session(_secret())
+    seen = []
+
+    def fake_decrypt(ciphertext):
+        seen.append(ciphertext)
+        return "sk-from-credential"
+
+    monkeypatch.setattr(resolver, "_decrypt_ciphertext", fake_decrypt)
+    model = SimpleNamespace(api_key="old-manual", api_key_credential_id="sec-1")
+
+    value = await resolver.resolve_model_api_key(model, session=session)
+
+    assert value == "sk-from-credential"
+    assert seen == ["cipher-current"]
+    assert session.requested == ["sec-1"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_raises_instead_of_falling_back_to_manual_key(monkeypatch):
+    session = _Session(_secret(status="disabled"))
+    monkeypatch.setattr(resolver, "_decrypt_ciphertext", lambda _: "should-not-run")
+    model = SimpleNamespace(api_key="old-manual", api_key_credential_id="sec-1")
+
+    with pytest.raises(resolver.ModelCredentialError) as error:
+        await resolver.resolve_model_api_key(model, session=session)
+
+    assert "已停用" in str(error.value)
+    assert "阿里云百炼" in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_resolve_without_reference_keeps_manual_key_path(monkeypatch):
+    monkeypatch.setattr(
+        resolver,
+        "decrypt_model_api_key",
+        lambda stored: f"manual:{stored}",
+    )
+    model = SimpleNamespace(api_key="encrypted-manual", api_key_credential_id=None)
+
+    value = await resolver.resolve_model_api_key(model, session=_Session(None))
+
+    assert value == "manual:encrypted-manual"
+
+
+@pytest.mark.asyncio
+async def test_decrypt_failure_is_a_credential_error_not_a_silent_empty_key(monkeypatch):
+    session = _Session(_secret())
+
+    def boom(_ciphertext):
+        raise ValueError("bad cipher")
+
+    monkeypatch.setattr(resolver, "_decrypt_ciphertext", boom)
+    model = SimpleNamespace(api_key=None, api_key_credential_id="sec-1")
+
+    with pytest.raises(resolver.ModelCredentialError) as error:
+        await resolver.resolve_model_api_key(model, session=session)
+
+    assert "解密失败" in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_blank_plaintext_from_credential_is_rejected(monkeypatch):
+    session = _Session(_secret())
+    monkeypatch.setattr(resolver, "_decrypt_ciphertext", lambda _: "   ")
+
+    with pytest.raises(resolver.ModelCredentialError) as error:
+        await resolver.resolve_model_credential_value("sec-1", session=session)
+
+    assert "没有可用" in str(error.value)
+
+
+def test_credential_error_is_the_shared_credential_exception_type():
+    """手填 Key 解密失败（utils 抛的也是 ModelCredentialError）要被同一处 except 兜住。"""
+
+    from app.utils.model_credentials import ModelCredentialError as LegacyModelCredentialError
+
+    assert resolver.ModelCredentialError is LegacyModelCredentialError
+
+
+@pytest.mark.asyncio
+async def test_manual_decrypt_failure_is_the_same_error_type(monkeypatch):
+    from app.utils.model_credentials import ModelCredentialError as LegacyModelCredentialError
+
+    def boom(_stored):
+        raise LegacyModelCredentialError(
+            "模型 API Key 密文无法解密，请检查 ENCRYPTION_KEY 或重新录入密钥"
+        )
+
+    monkeypatch.setattr(resolver, "decrypt_model_api_key", boom)
+    model = SimpleNamespace(api_key="modelkey:v1:broken", api_key_credential_id=None)
+
+    with pytest.raises(resolver.ModelCredentialError):
+        await resolver.resolve_model_api_key(model)

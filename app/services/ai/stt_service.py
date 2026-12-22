@@ -115,6 +115,8 @@ class ResolvedSTTModel:
     provider: str
     api_base_url: Optional[str]
     api_key: Optional[str]
+    # 模型 API Key 来自凭据引用且解析失败时的原因；非空时 stt_model_config_issue 直接报它。
+    credential_error: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -143,7 +145,10 @@ async def resolve_default_stt_model(
     """读取系统默认语音模型配置（stt_model_name），校验其在模型注册表中存在且已启用。"""
     from app.models.ai_model import AIModel
     from app.services.config_service import ConfigService
-    from app.utils.model_credentials import decrypt_model_api_key
+    from app.services.ai.model_credential_resolver import (
+        ModelCredentialError,
+        resolve_model_api_key,
+    )
 
     configured_name = str(
         await ConfigService.get(STT_CONFIG_KEY, "") or ""
@@ -184,13 +189,23 @@ async def resolve_default_stt_model(
     if model is None:
         return None
 
+    api_key = None
+    credential_error = None
+    try:
+        api_key = await resolve_model_api_key(model, session=session)
+    except ModelCredentialError as exc:
+        # 不在这里抛：语音状态/转写接口需要把「凭据不可用」当作配置问题提示给管理员，
+        # 而不是让 /audio/status 直接 500、前端静默隐藏麦克风。
+        credential_error = str(exc)
+
     return ResolvedSTTModel(
         id=str(model.id),
         name=str(model.name),
         model_id=str(model.model_id),
         provider=str(model.provider or "other"),
         api_base_url=resolve_model_api_base_url(model.provider, model.api_base_url),
-        api_key=decrypt_model_api_key(model.api_key) or None,
+        api_key=api_key or None,
+        credential_error=credential_error,
     )
 
 
@@ -339,6 +354,9 @@ def stt_model_config_issue(model: ResolvedSTTModel) -> Optional[str]:
         )
     except STTMisconfiguredError as exc:
         return str(exc)
+
+    if getattr(model, "credential_error", None):
+        return f"语音模型引用的凭据不可用：{model.credential_error}"
 
     provider = str(model.provider or "").strip().lower()
     if provider not in STT_KEY_OPTIONAL_PROVIDERS and not (model.api_key or "").strip():

@@ -25,6 +25,10 @@ from typing import Any, Iterable
 SCENE_MCP = "mcp"
 SCENE_API_TOOL = "api_tool"
 SCENE_SCRIPT_ENV = "script_env"
+#: 模型管理中「API Key 从凭据选择」引用的系统共享凭据。模型注册表把这条凭据的
+#: 引用写在 ai_models.api_key_credential_id；运行时只在当前凭据仍启用、未过期且
+#: 勾了这一场景时解析——场景是管理员对「这条凭据给模型用」的明确授权。
+SCENE_MODEL = "model"
 #: 脚本自己发请求时「按 key 取值」用的场景（`nanzi-credential` helper）。
 #:
 #: 授权上**与 script_env 等价**：用户只需要理解一件事「这条凭据允不允许脚本用」，
@@ -42,6 +46,7 @@ ALL_SCENES: frozenset[str] = frozenset(
         SCENE_MCP,
         SCENE_API_TOOL,
         SCENE_SCRIPT_ENV,
+        SCENE_MODEL,
         SCENE_SANDBOX_SCRIPT,
         SCENE_SCHEDULED_TASK,
         SCENE_AGENT,

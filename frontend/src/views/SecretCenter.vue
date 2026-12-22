@@ -97,6 +97,7 @@ const SCENES = [
   { key: 'mcp', label: 'MCP 服务', hint: '出站请求头', desc: '作为连接头的值，在建立 MCP 连接时注入', wired: true },
   { key: 'api_tool', label: 'API 工具', hint: '请求头 / 参数', desc: '填进工具的请求头，只补没填的位置；手填了真实值的不覆盖', wired: true },
   { key: 'script_env', label: '脚本可用', hint: '默认关，需平台 + 个人都开', desc: '两条通道：平台脚本工具读环境变量；skill 里的脚本用 nanzi-credential 取值。值会离开平台——脚本能打印、能外发，平台只留调用记录', wired: true },
+  { key: 'model', label: '模型管理', hint: '仅系统共享凭据', desc: '模型管理的 API Key 凭据候选：只接受系统共享的单值凭据，个人凭据勾选后也不会出现在模型里', wired: true },
   { key: 'agent', label: '智能体', hint: '暂未接入，勾了也不会注入', desc: '暂未接入，勾了也不会注入', wired: false },
 ]
 

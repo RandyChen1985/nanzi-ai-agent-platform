@@ -1592,6 +1592,7 @@ const MODEL_ISSUE_HINT: Record<string, string> = {
   unregistered: '请先在「模型管理」新增该模型，或在「版本配置 → 模型」改选已有模型',
   disabled: '请在「模型管理」中启用该模型',
   missing_api_key: '请在「模型管理」中为该模型填写 API Key',
+  credential_unavailable: '请在「模型管理」中为该模型重新选择可用凭据，或改为手动输入 API Key',
 }
 
 const modelIssueHint = (code?: string) =>

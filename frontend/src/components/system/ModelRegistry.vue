@@ -6,6 +6,15 @@ import { useToast } from '../../composables/useToast'
 import { useUser } from '../../composables/useUser'
 import ConfirmModal from '../ConfirmModal.vue'
 import ModelUsageDrawer from './ModelUsageDrawer.vue'
+import CredentialPicker from '../secrets/CredentialPicker.vue'
+import type { CredentialPickerItem } from '../../utils/credentialPicker'
+import {
+  isModelCredentialEligible,
+  modelApiKeySourceLabel,
+  modelApiKeySourceTitle,
+  resolveApiKeySource,
+  type ModelApiKeySource,
+} from '../../utils/modelCredentialSource'
 import { getTemperatureGuidance } from '../../utils/temperatureGuidance'
 import { temperatureReference, type TemperatureReference } from '../../utils/temperatureReference'
 import { copyToClipboard } from '../../utils/clipboard'
@@ -32,6 +41,8 @@ import {
   PlusIcon,
   TableCellsIcon,
   Squares2X2Icon,
+  KeyIcon,
+  ShieldCheckIcon,
 } from '@heroicons/vue/24/outline'
 
 const { showToast } = useToast()
@@ -99,6 +110,12 @@ const savingModel = ref(false)
 const showAdvancedModelOptions = ref(false)
 const showTemperatureGuide = ref(false)
 const showApiKey = ref(false)
+/** API Key 来源二选一：手动输入 / 从凭据选择。默认手动（保持现状）。 */
+const apiKeySource = ref<ModelApiKeySource>('manual')
+/** 打开抽屉时的来源：用于提示「保存会解除原凭据引用」等切换影响。 */
+const apiKeySourceBeforeEdit = ref<ModelApiKeySource>('manual')
+/** 手动 Key 已保存的模型切到凭据时，保存前先确认再清空原 Key。 */
+const showClearManualKeyConfirm = ref(false)
 const discoveredModelQuery = ref('')
 const loadingDiscoveredModels = ref(false)
 const discoveredModels = ref<AIModelOption[]>([])
@@ -267,7 +284,7 @@ const reasoningEffortOptions: Array<{ value: ReasoningEffort; label: string; des
   { value: 'xhigh', label: '极高（xhigh）', description: '极难 Coding Agent、长任务' },
 ]
 const defaultSupportedReasoningEfforts: ReasoningEffort[] = reasoningEffortOptions.map((option) => option.value)
-type ModelForm = Partial<AIModelCreate> & Pick<Partial<AIModel>, 'id' | 'has_api_key'>
+type ModelForm = Partial<AIModelCreate> & Pick<Partial<AIModel>, 'id' | 'has_api_key' | 'api_key_credential_name' | 'api_key_credential_status' | 'api_key_credential_reason'>
 const modelForm = ref<ModelForm>({
   name: '',
   model_id: '',
@@ -334,6 +351,15 @@ const formatModelTypeLabel = (type?: string) => {
     if (type === 'multimodal') return '多模态'
     if (type === 'stt') return '语音识别'
     return 'Embedding'
+}
+/** 列表「来源 / 类型」下方新增的密钥来源徽标：手动输入 / 凭据 · 名称 / 凭据已失效。 */
+const keySourceBadgeClass = (model: AIModel) => {
+    if (model.api_key_credential_id) {
+        return model.api_key_credential_status === 'active'
+            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+            : 'border-rose-200 bg-rose-50 text-rose-600'
+    }
+    return 'border-gray-200 bg-gray-50 text-gray-500'
 }
 const isNonChatModelType = (type?: string) => type === 'embedding' || type === 'stt'
 // 输入上下文与输出上限共用同一组快捷值：两列按钮集合、档位、顺序完全一致，
@@ -539,14 +565,61 @@ const canReuseSavedApiKey = computed(() => Boolean(
     && modelForm.value.has_api_key
 ))
 
-const apiKeyMissing = computed(() => (
-    !String(modelForm.value.api_key || '').trim() && !canReuseSavedApiKey.value
+const apiKeyCredentialId = computed(() => String(modelForm.value.api_key_credential_id || '').trim())
+
+const apiKeyCredentialInvalidReason = computed(() => {
+    if (!apiKeyCredentialId.value) return ''
+    if (modelForm.value.api_key_credential_status === 'unavailable') {
+        return String(modelForm.value.api_key_credential_reason || '').trim()
+            || '所选凭据不可用，请重新选择，或改为手动输入'
+    }
+    return ''
+})
+
+const apiKeyCredentialUsable = computed(() => (
+    Boolean(apiKeyCredentialId.value) && !apiKeyCredentialInvalidReason.value
 ))
+
+const apiKeyMissing = computed(() => (
+    apiKeySource.value === 'credential'
+        ? !apiKeyCredentialUsable.value
+        : !String(modelForm.value.api_key || '').trim() && !canReuseSavedApiKey.value
+))
+
+const apiKeyCredentialPickerPlaceholder = computed(() => {
+    if (!apiKeyCredentialId.value) return '选择一条系统共享凭据'
+    if (apiKeyCredentialInvalidReason.value) return '当前凭据不可用，请重新选择'
+    return '更换凭据'
+})
 
 const providerRequiresApiKey = computed(() => {
     const provider = String(modelForm.value.provider || '')
     return Boolean(provider) && !API_KEY_OPTIONAL_PROVIDERS.has(provider)
 })
+
+/**
+ * 已保存模型从凭据来源切回「手动输入」。
+ *
+ * 此时数据库里仍留着 api_key_credential_id：测试/发现时不能再传 model_config_id，
+ * 避免后端照旧解析那条凭据；对于需要 API Key 的供应商，还必须在保存/测试/发现前
+ * 要求用户填写新的 Key（Ollama / Other 等免 Key 供应商允许留空解除凭据）。
+ */
+const switchedFromCredentialToManual = computed(() => (
+    apiKeySource.value === 'manual'
+    && apiKeySourceBeforeEdit.value === 'credential'
+))
+
+const apiKeyCredentialToManualWarning = computed(() => (
+    isEditingModel.value && switchedFromCredentialToManual.value
+))
+
+const manualKeyRequiredAfterCredentialSwitch = computed(() => (
+    isEditingModel.value
+    && switchedFromCredentialToManual.value
+    && providerRequiresApiKey.value
+    && !String(modelForm.value.api_key || '').trim()
+    && !canReuseSavedApiKey.value
+))
 
 // 运行时：LLM / 多模态回退 llm_api_key，Embedding 回退全局 Embedding/LLM Key，STT 不回退。
 const modelTypeRuntimeUsesSystemDefaultKey = computed(() => {
@@ -583,6 +656,10 @@ const sttProtocolLabelFor = (provider?: string): string => {
 }
 
 const missingApiKeyHint = computed(() => {
+    if (apiKeySource.value === 'credential') {
+        if (!apiKeyCredentialId.value) return '请选择一条系统共享凭据；或者切回「手动输入」。'
+        return `所选凭据不可用：${apiKeyCredentialInvalidReason.value || '请重新选择'}。请重新选择，或改为手动输入。`
+    }
     if (!providerRequiresApiKey.value) {
         if (modelTypeRuntimeUsesSystemDefaultKey.value) {
             const type = String(modelForm.value.type || 'llm')
@@ -616,6 +693,43 @@ const apiKeyPlaceholder = computed(() => {
         ? '粘贴该供应商的 API Key（必填）'
         : '粘贴该供应商的 API Key（本地/无鉴权网关可留空）'
 })
+
+const setApiKeySource = (source: ModelApiKeySource) => {
+    if (apiKeySource.value === source) return
+    apiKeySource.value = source
+    apiKeyNeedsAttention.value = false
+}
+
+const onModelCredentialPicked = (item: CredentialPickerItem | null) => {
+    if (item) {
+        modelForm.value.api_key_credential_id = item.id
+        modelForm.value.api_key_credential_name = item.name
+        modelForm.value.api_key_credential_status = 'active'
+        modelForm.value.api_key_credential_reason = null
+    } else {
+        modelForm.value.api_key_credential_id = null
+        modelForm.value.api_key_credential_name = null
+        modelForm.value.api_key_credential_status = null
+        modelForm.value.api_key_credential_reason = null
+    }
+    apiKeyNeedsAttention.value = false
+}
+
+/** 凭据来源的同步前置检查：没选或已失效就不允许测试/发现/保存。 */
+const ensureApiKeySourceReady = (): boolean => {
+    if (apiKeySource.value !== 'credential') return true
+    if (!apiKeyCredentialId.value) {
+        apiKeyNeedsAttention.value = true
+        showToast('请选择一条用于模型的凭据，或切回「手动输入」', 'warning')
+        return false
+    }
+    if (!apiKeyCredentialUsable.value) {
+        apiKeyNeedsAttention.value = true
+        showToast(apiKeyCredentialInvalidReason.value || '所选凭据不可用，请重新选择', 'warning')
+        return false
+    }
+    return true
+}
 
 const handleProviderChange = () => {
     const provider = String(modelForm.value.provider || '')
@@ -736,7 +850,14 @@ const discoverProviderModels = async () => {
     }
     // 这条接口不会回退到系统默认密钥；对需要 Key 的供应商，空 Key 会 401，
     // 先在表单里拦下来，比让用户读完一整段供应商返回的 "Invalid token" 再回到第一步要快。
-    if (apiKeyMissing.value && providerRequiresApiKey.value) {
+    if (apiKeySource.value === 'credential') {
+        if (!ensureApiKeySourceReady()) return
+    } else if (manualKeyRequiredAfterCredentialSwitch.value) {
+        showToast('已解除凭据引用，请填写新的 API Key 再加载模型列表', 'warning')
+        apiKeyNeedsAttention.value = true
+        apiKeyInputRef.value?.focus()
+        return
+    } else if (apiKeyMissing.value && providerRequiresApiKey.value) {
         showToast(
             clonedFromModelName.value
                 ? '复制出来的配置没有密钥，请先填写原模型的 API Key 再加载模型列表'
@@ -757,8 +878,9 @@ const discoverProviderModels = async () => {
         const response = await modelApi.discover({
             provider,
             api_base_url: modelForm.value.api_base_url,
-            api_key: modelForm.value.api_key,
-            model_config_id: modelForm.value.id,
+            api_key: apiKeySource.value === 'manual' ? modelForm.value.api_key : undefined,
+            api_key_credential_id: apiKeySource.value === 'credential' ? apiKeyCredentialId.value : undefined,
+            model_config_id: switchedFromCredentialToManual.value ? undefined : modelForm.value.id,
         })
         if (sessionSeq !== modalSessionSeq || opSeq !== diagnosticOpSeq || !showModelModal.value) return
         discoveredModels.value = response.data.models || []
@@ -958,7 +1080,12 @@ const testCurrentModel = async () => {
     }
     // 不阻断测试（同供应商确实可以复用系统默认密钥），但先说清这次用的是哪把 Key，
     // 否则 401 会被当成「Key 填错了」。
-    if (apiKeyMissing.value) {
+    if (apiKeySource.value === 'credential') {
+        if (!ensureApiKeySourceReady()) return
+    } else if (manualKeyRequiredAfterCredentialSwitch.value) {
+        showToast('已解除凭据引用，请填写新的 API Key 再测试', 'warning')
+        return
+    } else if (apiKeyMissing.value) {
         showToast(
             !providerRequiresApiKey.value
                 ? modelTypeTestUsesSystemDefaultKey.value
@@ -983,11 +1110,12 @@ const testCurrentModel = async () => {
             type: modelType,
             model_id: modelId,
             api_base_url: modelForm.value.api_base_url,
-            api_key: modelForm.value.api_key,
+            api_key: apiKeySource.value === 'manual' ? modelForm.value.api_key : undefined,
+            api_key_credential_id: apiKeySource.value === 'credential' ? apiKeyCredentialId.value : undefined,
             context_size: normalizeOptionalInt(modelForm.value.context_size),
             max_output_tokens: normalizeOptionalInt(modelForm.value.max_output_tokens),
             temperature: normalizeTemperature(modelForm.value.temperature),
-            model_config_id: editingId,
+            model_config_id: switchedFromCredentialToManual.value ? undefined : editingId,
         })
         const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt))
         const isCurrentOp =
@@ -1041,6 +1169,7 @@ const closeModelModal = () => {
     loadingDiscoveredModels.value = false
     testingFormModel.value = false
     savingModel.value = false
+    showClearManualKeyConfirm.value = false
     stopDiagnosticToastTimer()
 }
 
@@ -1098,12 +1227,34 @@ const openModelModal = (model?: AIModel, isClone = false) => {
     }
     lastProvider.value = String(modelForm.value.provider || 'openai')
     initialModelType.value = String(modelForm.value.type || 'llm')
+    apiKeySource.value = resolveApiKeySource(modelForm.value)
+    apiKeySourceBeforeEdit.value = apiKeySource.value
+    showClearManualKeyConfirm.value = false
     typeAutoFilled.value = false
     showModelModal.value = true
 }
 
 const cloneModel = (model: AIModel) => {
+    const keepsCredential = Boolean(String(model.api_key_credential_id || '').trim())
     openModelModal(model, true)
+    if (keepsCredential) {
+        if (model.api_key_credential_status === 'unavailable') {
+            showToast({
+                type: 'warning',
+                title: '已复制配置，但原凭据已失效',
+                description: `原模型「${model.name}」引用的凭据不可用（${model.api_key_credential_reason || '请到模型管理重新选择'}）。新模型会保留这条引用，请重新选择凭据，或改为手动输入后再保存。`,
+                duration: 6000,
+            })
+            return
+        }
+        showToast({
+            type: 'success',
+            title: '已复制配置，凭据引用一并保留',
+            description: `原模型引用的系统共享凭据「${model.api_key_credential_name || model.api_key_credential_id}」会继续被新模型引用；手填 API Key 仍不会带过去。`,
+            duration: 6000,
+        })
+        return
+    }
     showToast({
         type: 'warning',
         title: '已复制配置，但 API Key 需要重新填写',
@@ -1112,7 +1263,7 @@ const cloneModel = (model: AIModel) => {
     })
 }
 
-const saveModel = async () => {
+const saveModel = async (skipManualKeyConfirm = false) => {
     if (savingModel.value) return
     if (modelForm.value.type === 'stt' && sttProviderUnsupported.value) {
         showToast('当前供应商暂不支持语音识别，请更换供应商后再保存', 'warning')
@@ -1124,6 +1275,24 @@ const saveModel = async () => {
     }
     if (modelIdConflict.value) {
         showToast('模型 ID 已存在，请更换后再保存', 'warning')
+        return
+    }
+    if (apiKeySource.value === 'credential' && !ensureApiKeySourceReady()) return
+    if (manualKeyRequiredAfterCredentialSwitch.value) {
+        // 从凭据切回手动输入时不回显任何密钥：必须重新填写，避免「以为还在用凭据」。
+        showToast('已解除凭据引用，请填写新的 API Key 再保存', 'warning')
+        return
+    }
+    if (
+        !skipManualKeyConfirm
+        && apiKeySource.value === 'credential'
+        && apiKeyCredentialUsable.value
+        && isEditingModel.value
+        && modelForm.value.has_api_key
+    ) {
+        // 原模型的手填 Key 还在库里。后端切到凭据来源时会自动清空它，
+        // 但这是不可恢复的——保存前必须让用户明确确认一次。
+        showClearManualKeyConfirm.value = true
         return
     }
 
@@ -1148,8 +1317,14 @@ const saveModel = async () => {
             allow_disable_thinking: modelForm.value.allow_disable_thinking,
             reasoning_effort: modelForm.value.reasoning_effort,
             supported_reasoning_efforts: modelForm.value.supported_reasoning_efforts,
-            api_key: modelForm.value.api_key,
             is_active: modelForm.value.is_active,
+        }
+        if (apiKeySource.value === 'credential') {
+            payload.api_key_credential_id = apiKeyCredentialId.value
+        } else {
+            payload.api_key = modelForm.value.api_key
+            // 切回手动输入时要显式解除凭据引用；只传 api_key 不清引用会让后端保留两份来源。
+            payload.api_key_credential_id = null
         }
         // Legacy rows may contain provider/type values that are no longer
         // supported. Omit unchanged legacy values so a harmless name edit can
@@ -1217,6 +1392,15 @@ const deleteModel = async (model: AIModel) => {
     pendingDeleteModel.value = model
     await loadModelReferences(model)
     showDeleteConfirm.value = true
+}
+
+const cancelClearManualKeyConfirm = () => {
+    showClearManualKeyConfirm.value = false
+}
+
+const confirmClearManualKeySave = () => {
+    showClearManualKeyConfirm.value = false
+    void saveModel(true)
 }
 
 const closeDeleteConfirm = () => {
@@ -1511,6 +1695,16 @@ onBeforeUnmount(() => {
                                     <span class="font-mono text-gray-400 break-all">{{ m.model_id }}</span>
                                 </template>
                             </div>
+                            <div class="mt-1.5">
+                                <span
+                                    class="inline-flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium leading-tight"
+                                    :class="keySourceBadgeClass(m)"
+                                    :title="modelApiKeySourceTitle(m)"
+                                >
+                                    <KeyIcon class="h-3 w-3 shrink-0" />
+                                    <span class="truncate">{{ modelApiKeySourceLabel(m) }}</span>
+                                </span>
+                            </div>
                         </div>
                         <button
                             v-if="canSave"
@@ -1659,6 +1853,16 @@ onBeforeUnmount(() => {
                                         <span class="text-gray-300">·</span>
                                         <span class="max-w-[180px] truncate font-mono text-[11px] text-gray-400" :title="m.model_id">{{ m.model_id }}</span>
                                     </template>
+                                </div>
+                                <div class="mt-1.5">
+                                    <span
+                                        class="inline-flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium leading-tight"
+                                        :class="keySourceBadgeClass(m)"
+                                        :title="modelApiKeySourceTitle(m)"
+                                    >
+                                        <KeyIcon class="h-3 w-3 shrink-0" />
+                                        <span class="truncate">{{ modelApiKeySourceLabel(m) }}</span>
+                                    </span>
                                 </div>
                             </div>
                             <button
@@ -1821,6 +2025,16 @@ onBeforeUnmount(() => {
                             <span class="text-gray-300">·</span>
                             <span class="text-gray-500">{{ formatModelTypeLabel(m.type) }}</span>
                         </span>
+                        <div class="mt-1">
+                            <span
+                                class="inline-flex max-w-[230px] items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium leading-tight"
+                                :class="keySourceBadgeClass(m)"
+                                :title="modelApiKeySourceTitle(m)"
+                            >
+                                <KeyIcon class="h-3 w-3 shrink-0" />
+                                <span class="truncate">{{ modelApiKeySourceLabel(m) }}</span>
+                            </span>
+                        </div>
                     </td>
                     <td class="px-4 py-3 text-xs text-gray-500 tabular-nums">
                         <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -2085,11 +2299,20 @@ onBeforeUnmount(() => {
                         role="note"
                         class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800"
                     >
-                        <p class="font-semibold">这是一份复制出来的配置：API Key 不会被复制</p>
-                        <p class="mt-0.5">
-                            出于安全，原模型「{{ clonedFromModelName }}」的密钥不会带到新模型里。
-                            请重新填写该供应商的 API Key，否则「加载模型列表」与「测试连接」都会被供应商以 401 拒绝。
-                        </p>
+                        <template v-if="apiKeyCredentialId">
+                            <p class="font-semibold">这是一份复制出来的配置：凭据引用会一并保留</p>
+                            <p class="mt-0.5">
+                                原模型「{{ clonedFromModelName }}」引用的是系统共享凭据「{{ modelForm.api_key_credential_name || '已选凭据' }}」，
+                                新模型会继续引用它；手填 API Key 仍不会带出。需要时可在下方重新选择，或改为手动输入。
+                            </p>
+                        </template>
+                        <template v-else>
+                            <p class="font-semibold">这是一份复制出来的配置：API Key 不会被复制</p>
+                            <p class="mt-0.5">
+                                出于安全，原模型「{{ clonedFromModelName }}」的密钥不会带到新模型里。
+                                请重新填写该供应商的 API Key，否则「加载模型列表」与「测试连接」都会被供应商以 401 拒绝。
+                            </p>
+                        </template>
                     </div>
                     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
@@ -2122,38 +2345,99 @@ onBeforeUnmount(() => {
                        </div>
                     </div>
                     <div>
-                       <label class="block text-sm font-medium text-gray-700">API Key</label>
-                       <div class="relative">
-                            <input
-                                ref="apiKeyInputRef"
-                                v-model="modelForm.api_key"
-                                :type="showApiKey ? 'text' : 'password'"
-                                class="model-form-control mt-1"
-                                :class="{ 'model-form-control-attention': apiKeyHighlighted }"
-                                style="padding-right: 2.25rem;"
-                                :placeholder="apiKeyPlaceholder"
-                                autocomplete="new-password"
-                                @input="apiKeyNeedsAttention = false"
-                            />
-                           <button
-                               type="button"
-                               class="absolute right-2 top-1/2 -translate-y-1/2 mt-0.5 rounded p-1 text-gray-400 transition-colors hover:bg-gray-200/70 hover:text-gray-600 cursor-pointer"
-                               :title="showApiKey ? '隐藏密钥' : '显示密钥'"
-                               @click="showApiKey = !showApiKey"
-                           >
-                               <EyeSlashIcon v-if="showApiKey" class="h-4 w-4" />
-                               <EyeIcon v-else class="h-4 w-4" />
-                           </button>
-                       </div>
-                       <p v-if="apiKeyHighlighted" class="mt-1 text-xs text-amber-600">
-                           {{ missingApiKeyHint }}
-                       </p>
-                    </div>
-                    </div>
-                    <div>
                        <label class="block text-sm font-medium text-gray-700">API Base URL</label>
                        <input v-model="modelForm.api_base_url" class="model-form-control mt-1" :placeholder="providerBaseUrlHint" />
                        <p class="provider-url-hint text-xs text-gray-500 mt-1">{{ providerBaseUrlHint }}</p>
+                    </div>
+                    </div>
+
+                    <div class="mt-3">
+                       <div class="flex flex-wrap items-center justify-between gap-2">
+                           <label class="block text-sm font-medium text-gray-700">API Key</label>
+                           <span class="text-[11px] text-gray-400">来源二选一 · 保存时只生效当前来源</span>
+                       </div>
+                       <div class="mt-2 inline-flex rounded-lg border border-gray-200 bg-slate-100 p-0.5" role="tablist" aria-label="API Key 来源">
+                           <button
+                               type="button"
+                               role="tab"
+                               :aria-selected="apiKeySource === 'manual'"
+                               class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs transition-colors cursor-pointer"
+                               :class="apiKeySource === 'manual' ? 'bg-white text-primary-dark shadow-sm font-semibold' : 'text-gray-500 hover:text-gray-700'"
+                               @click="setApiKeySource('manual')"
+                           >
+                               <PencilSquareIcon class="h-3.5 w-3.5" /> 手动输入
+                           </button>
+                           <button
+                               type="button"
+                               role="tab"
+                               :aria-selected="apiKeySource === 'credential'"
+                               class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs transition-colors cursor-pointer"
+                               :class="apiKeySource === 'credential' ? 'bg-white text-primary-dark shadow-sm font-semibold' : 'text-gray-500 hover:text-gray-700'"
+                               @click="setApiKeySource('credential')"
+                           >
+                               <KeyIcon class="h-3.5 w-3.5" /> 从凭据选择
+                           </button>
+                       </div>
+
+                       <div v-if="apiKeySource === 'manual'" class="mt-2">
+                           <div v-if="apiKeyCredentialToManualWarning" class="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800" role="note">
+                               <span class="font-semibold">保存后会解除当前凭据引用。</span>
+                               此模型当前引用凭据「{{ modelForm.api_key_credential_name || '已选凭据' }}」。{{ providerRequiresApiKey ? '改用手动输入并保存前，需要填写新的 API Key。' : '改用手动输入并保存后将解除此凭据引用。' }}
+                           </div>
+                           <div class="relative">
+                                <input
+                                    ref="apiKeyInputRef"
+                                    v-model="modelForm.api_key"
+                                    :type="showApiKey ? 'text' : 'password'"
+                                    class="model-form-control mt-1"
+                                    :class="{ 'model-form-control-attention': apiKeyHighlighted }"
+                                    style="padding-right: 2.25rem;"
+                                    :placeholder="apiKeyPlaceholder"
+                                    autocomplete="new-password"
+                                    @input="apiKeyNeedsAttention = false"
+                                />
+                               <button
+                                   type="button"
+                                   class="absolute right-2 top-1/2 -translate-y-1/2 mt-0.5 rounded p-1 text-gray-400 transition-colors hover:bg-gray-200/70 hover:text-gray-600 cursor-pointer"
+                                   :title="showApiKey ? '隐藏密钥' : '显示密钥'"
+                                   @click="showApiKey = !showApiKey"
+                               >
+                                   <EyeSlashIcon v-if="showApiKey" class="h-4 w-4" />
+                                   <EyeIcon v-else class="h-4 w-4" />
+                               </button>
+                           </div>
+                       </div>
+
+                       <div v-else class="mt-2 space-y-2">
+                           <div v-if="isEditingModel && modelForm.has_api_key" class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800" role="note">
+                               <span class="font-semibold">保存后会清空原手填密钥。</span>
+                               此模型目前保存着手动输入的 API Key；改选凭据并保存后，原手填密钥会被清除（不可恢复），之后由所选凭据提供。
+                           </div>
+                           <div v-if="apiKeyCredentialInvalidReason" class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-700" role="alert">
+                               <p class="font-semibold">所选凭据不可用：{{ apiKeyCredentialInvalidReason }}</p>
+                               <p class="mt-0.5">模型调用时会因取不到密钥而失败。请重新选择一条可用凭据，或改为手动输入。</p>
+                               <button type="button" class="mt-1 font-semibold underline underline-offset-2 cursor-pointer" @click="setApiKeySource('manual')">改为手动输入</button>
+                           </div>
+                           <CredentialPicker
+                               v-model="modelForm.api_key_credential_id"
+                               scene="model"
+                               picker-endpoint="/api/portal/models/credential-options"
+                               :item-filter="isModelCredentialEligible"
+                               :placeholder="apiKeyCredentialPickerPlaceholder"
+                               empty-hint="还没有可用于模型的系统共享凭据。请到「系统设置 › 凭据中心」新建并勾选「模型管理」场景。"
+                               :disabled="savingModel"
+                               @picked="onModelCredentialPicked"
+                           />
+                           <div v-if="apiKeyCredentialId && !apiKeyCredentialInvalidReason" class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-relaxed text-emerald-800">
+                               <p class="flex items-center gap-1.5 font-semibold"><ShieldCheckIcon class="h-4 w-4 text-emerald-600" /> 引用，不复制密钥</p>
+                               <p class="mt-0.5">保存后模型只记录这条凭据的引用，不保存明文；凭据轮换或更新时自动生效，模型无需再改。</p>
+                               <p class="mt-1 text-[11px] text-emerald-700">系统共享 · 全平台可用 · 场景：模型管理</p>
+                           </div>
+                       </div>
+
+                       <p v-if="apiKeyHighlighted" class="mt-1 text-xs text-amber-600">
+                           {{ missingApiKeyHint }}
+                       </p>
                     </div>
                 </section>
 
@@ -2166,7 +2450,7 @@ onBeforeUnmount(() => {
                     <div>
                        <div class="flex items-center justify-between">
                            <label class="block text-sm font-medium text-gray-700">模型 ID (API)</label>
-                            <button type="button" class="discover-model-button" :class="{ 'discover-model-button-disabled': !canDiscoverModels }" :disabled="loadingDiscoveredModels || !canDiscoverModels" :title="canDiscoverModels ? (apiKeyMissing && providerRequiresApiKey ? (clonedFromModelName ? '复制不会带出密钥，填入原模型的 API Key 后即可加载' : '需要先填写 API Key：加载模型列表不会使用系统默认密钥') : '加载当前供应商模型列表') : (String(modelForm.provider) === 'azure' ? 'Azure OpenAI 请手工填写部署名称' : '请先填写 API Base URL')" @click.stop="discoverProviderModels">
+                            <button type="button" class="discover-model-button" :class="{ 'discover-model-button-disabled': !canDiscoverModels }" :disabled="loadingDiscoveredModels || !canDiscoverModels" :title="canDiscoverModels ? (apiKeySource === 'credential' ? (apiKeyCredentialId ? (apiKeyCredentialInvalidReason ? '凭据已失效，请重新选择凭据后再加载模型列表' : '加载当前供应商模型列表') : '请先选择凭据再加载模型列表') : apiKeyMissing && providerRequiresApiKey ? (clonedFromModelName ? '复制不会带出密钥，填入原模型的 API Key 后即可加载' : '需要先填写 API Key：加载模型列表不会使用系统默认密钥') : '加载当前供应商模型列表') : (String(modelForm.provider) === 'azure' ? 'Azure OpenAI 请手工填写部署名称' : '请先填写 API Base URL')" @click.stop="discoverProviderModels">
                                <svg v-if="loadingDiscoveredModels" class="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"/></svg>
                                <svg v-else class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16M4 12h16M4 17h16" /></svg>
                                {{ loadingDiscoveredModels ? '加载中' : '加载模型列表' }}
@@ -2475,7 +2759,7 @@ onBeforeUnmount(() => {
                         <svg v-if="testingFormModel" class="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg>
                         {{ testingFormModel ? '测试中' : '测试连接' }}
                     </button>
-                    <button type="button" @click="saveModel" :disabled="savingModel || modelIdConflict || (modelForm.type === 'stt' && sttProviderUnsupported)" :title="modelForm.type === 'stt' && sttProviderUnsupported ? '当前供应商不支持语音识别，请更换供应商' : ''" class="px-5 py-2 bg-primary border border-transparent rounded-lg text-sm font-semibold text-white hover:bg-primary-dark disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">{{ savingModel ? '保存中...' : '保存' }}</button>
+                    <button type="button" @click="saveModel()" :disabled="savingModel || modelIdConflict || (modelForm.type === 'stt' && sttProviderUnsupported)" :title="modelForm.type === 'stt' && sttProviderUnsupported ? '当前供应商不支持语音识别，请更换供应商' : ''" class="px-5 py-2 bg-primary border border-transparent rounded-lg text-sm font-semibold text-white hover:bg-primary-dark disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">{{ savingModel ? '保存中...' : '保存' }}</button>
                 </footer>
             </aside>
         </div>
@@ -2574,6 +2858,19 @@ onBeforeUnmount(() => {
         type="danger"
         @confirm="confirmDeleteModel"
         @cancel="closeDeleteConfirm"
+      />
+
+      <ConfirmModal
+        v-if="showClearManualKeyConfirm"
+        title="清空原 API Key 并改用凭据？"
+        :message="`模型「${modelForm.name}」目前保存了一份手动输入的 API Key。保存后会清空这份原手填 Key（不可恢复），并改为引用凭据「${modelForm.api_key_credential_name || '已选凭据'}」的当前值。凭据本身和其他模型的引用不受影响。`"
+        :details="['清空该模型原手填 API Key（不可恢复）', '之后由所选凭据的当前值提供 API Key', '凭据本身不会被删除或修改']"
+        details-label="保存后"
+        confirm-text="清空原 Key 并保存"
+        cancel-text="取消"
+        type="danger"
+        @confirm="confirmClearManualKeySave"
+        @cancel="cancelClearManualKeyConfirm"
       />
 
       <ModelUsageDrawer

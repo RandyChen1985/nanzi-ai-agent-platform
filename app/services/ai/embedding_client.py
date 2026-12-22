@@ -36,8 +36,11 @@ class EmbeddingClient:
         base_url, api_key, model = await EmbeddingClient._resolve_credentials(use_global)
         provider = None
         try:
+            from app.services.ai.model_credential_resolver import (
+                ModelCredentialError,
+                resolve_model_api_key,
+            )
             from app.services.ai.model_registry import ModelRegistryError, lookup_registered_model
-            from app.utils.model_credentials import decrypt_model_api_key
 
             registered = await lookup_registered_model(model)
             if registered is not None:
@@ -46,8 +49,8 @@ class EmbeddingClient:
                 model = str(getattr(registered, "model_id", model))
                 provider = getattr(registered, "provider", None)
                 base_url = (getattr(registered, "api_base_url", None) or base_url).strip()
-                api_key = decrypt_model_api_key(getattr(registered, "api_key", None)) or api_key
-        except ModelRegistryError:
+                api_key = await resolve_model_api_key(registered) or api_key
+        except (ModelRegistryError, ModelCredentialError):
             raise
         except Exception as exc:
             # Registry lookup is additive for legacy global settings;

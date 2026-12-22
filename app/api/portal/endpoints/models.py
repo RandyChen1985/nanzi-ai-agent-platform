@@ -3,7 +3,7 @@ import logging
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
-from typing import List, Dict
+from typing import List, Dict, Optional
 from urllib.parse import urlparse, urlsplit, urlunsplit
 import httpx
 from sqlalchemy import Boolean, Column, MetaData, String, Table, Text, func, select
@@ -14,6 +14,7 @@ from app.core.dependencies import require_admin, get_current_user, require_permi
 from app.core.orm import get_db_session
 from app.models.ai_model import AIModel
 from app.models.agent import AIAgent, AIAgentVersion
+from app.models.secret import UserSecret
 from app.schemas.ai_model import (
     AIModelCreate,
     AIModelDiscoverRequest,
@@ -28,7 +29,14 @@ from app.schemas.ai_model import (
     normalize_legacy_supported_reasoning_efforts,
     validate_reasoning_configuration,
 )
-from app.utils.model_credentials import encrypt_model_api_key, decrypt_model_api_key
+from app.utils.model_credentials import encrypt_model_api_key
+from app.services.ai.model_credential_resolver import (
+    ModelCredentialError,
+    describe_model_credential,
+    model_credential_issue,
+    resolve_model_api_key,
+    resolve_model_credential_value,
+)
 from app.utils.model_providers import (
     azure_openai_request_config,
     default_model_api_base_url,
@@ -106,6 +114,51 @@ def _serialize_reasoning_efforts(value: list[str]) -> str:
 
 
 _API_KEY_OPTIONAL_PROVIDERS = frozenset({"ollama", "other"})
+
+_CREDENTIAL_MASK = "••••••••••••"
+
+
+async def _model_credential_meta_map(
+    db: AsyncSession, models: list[AIModel]
+) -> dict[str, dict]:
+    """批量取模型引用的凭据元信息（name/status/reason），绝不返回明文。"""
+
+    credential_ids = {
+        str(model.api_key_credential_id)
+        for model in models
+        if getattr(model, "api_key_credential_id", None)
+    }
+    if not credential_ids:
+        return {}
+    rows = (
+        await db.execute(select(UserSecret).where(UserSecret.id.in_(credential_ids)))
+    ).scalars().all()
+    by_id = {str(row.id): row for row in rows}
+    return {
+        credential_id: describe_model_credential(by_id.get(credential_id))
+        for credential_id in credential_ids
+    }
+
+
+async def _validate_model_credential_reference(
+    db: AsyncSession, credential_id: str
+) -> UserSecret:
+    """保存模型前校验所选凭据可用于模型；错误文案直接能展示。"""
+
+    credential_id = str(credential_id or "").strip()
+    secret = await db.get(UserSecret, credential_id)
+    if secret is None:
+        raise HTTPException(status_code=400, detail="所选凭据不存在或已被删除")
+    issue = model_credential_issue(secret)
+    if issue:
+        raise HTTPException(status_code=400, detail=f"所选凭据不可用：{issue}")
+    return secret
+
+
+def _credential_name_of(secret: Optional[UserSecret]) -> Optional[str]:
+    if secret is None:
+        return None
+    return str(getattr(secret, "name", "") or "") or None
 
 
 def _key_source_detail(key_source: str, model_type: str = "llm", provider: str = "") -> str:
@@ -211,12 +264,6 @@ async def list_models(
     `element:system:config_save` 权限的用户生效，且 scope=chat 一律不返回计数；
     默认关闭，避免未用到计数的调用多跑聚合查询。
     """
-    include_reference_counts = bool(
-        include_reference_counts
-        and scope != "chat"
-        and await _can_read_model_reference_counts(db, user)
-    )
-
     query = select(AIModel)
     if not include_inactive:
         query = query.where(AIModel.is_active == True)
@@ -236,18 +283,89 @@ async def list_models(
 
     result = await db.execute(query)
     models = result.scalars().all()
+    has_credential_refs = any(
+        getattr(model, "api_key_credential_id", None) for model in models
+    )
+    can_read_admin_meta = (
+        await _can_read_model_reference_counts(db, user)
+        if scope != "chat" and (include_reference_counts or has_credential_refs)
+        else False
+    )
+    include_reference_counts = bool(include_reference_counts and can_read_admin_meta)
     reference_counts = (
         await _collect_model_reference_counts(db, models)
         if include_reference_counts
+        else {}
+    )
+    credential_meta = (
+        await _model_credential_meta_map(db, list(models))
+        if can_read_admin_meta and has_credential_refs
         else {}
     )
     return [
         AIModelResponse.from_orm_custom(
             model,
             reference_count=reference_counts.get(str(model.id)),
+            credential_meta=(
+                credential_meta.get(
+                    str(getattr(model, "api_key_credential_id", None) or "")
+                )
+                if can_read_admin_meta
+                else None
+            ),
+            include_credential_info=can_read_admin_meta,
         )
         for model in models
     ]
+
+
+@router.get("/credential-options")
+async def model_credential_options(
+    db: AsyncSession = Depends(get_db_session),
+    user: Dict = Depends(require_permission("element", "element:system:config_save")),
+):
+    """模型管理「从凭据选择」的候选：全部可用于模型的系统共享凭据。
+
+    这里刻意不复用 ``/secrets/picker``：那个接口按调用者的 SecretGrant 过滤，
+    管理员在模型管理页未必被逐条授权。模型凭据引用一旦保存就按平台级解析，
+    候选范围因此是「系统共享 + model 场景 + 单值 + 启用未过期」的全部系统凭据。
+    只返回展示元信息，永远不含值。
+    """
+
+    rows = (
+        await db.execute(
+            select(UserSecret)
+            .where(UserSecret.owner_scope == "system")
+            .order_by(UserSecret.secret_key, UserSecret.id)
+        )
+    ).scalars().all()
+    shared: list[dict] = []
+    for row in rows:
+        if model_credential_issue(row) is not None:
+            continue
+        shared.append(
+            {
+                "id": row.id,
+                "secret_key": row.secret_key,
+                "name": row.name,
+                "secret_type": row.secret_type,
+                "category": row.category,
+                "status": row.status,
+                "owner_scope": row.owner_scope,
+                "allowed_scenarios": list(row.allowed_scenarios or []),
+                "value_masked": _CREDENTIAL_MASK,
+                "value_format": row.value_format or "text",
+                "value_template": row.value_template or "",
+            }
+        )
+    return {
+        "code": 0,
+        "data": {
+            "groups": {"mine": [], "shared": shared},
+            "counts": {"mine": 0, "shared": len(shared)},
+            "scenes": ["model"],
+        },
+    }
 
 
 @router.post("/discover", response_model=AIModelDiscoverResponse)
@@ -264,10 +382,27 @@ async def discover_models(
         )
 
     api_key = (request.api_key or "").strip()
-    if not api_key and request.model_config_id:
+    credential_id = str(request.api_key_credential_id or "").strip()
+    if api_key and credential_id:
+        raise HTTPException(status_code=400, detail="API Key 与凭据引用只能二选一")
+    credential_name = ""
+    if not api_key and credential_id:
+        try:
+            api_key = await resolve_model_credential_value(credential_id, session=db)
+        except ModelCredentialError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        credential_name = _credential_name_of(await db.get(UserSecret, credential_id)) or ""
+    elif not api_key and request.model_config_id:
         existing = await db.get(AIModel, request.model_config_id)
         if existing:
-            api_key = decrypt_model_api_key(existing.api_key) or ""
+            try:
+                api_key = await resolve_model_api_key(existing, session=db) or ""
+            except ModelCredentialError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if getattr(existing, "api_key_credential_id", None):
+                credential_name = _credential_name_of(
+                    await db.get(UserSecret, str(existing.api_key_credential_id))
+                ) or ""
 
     recorder = _StepRecorder()
     recorder.add(
@@ -275,7 +410,7 @@ async def discover_models(
         detail=(
             f"provider={request.provider}，"
             + (
-                "API Key 已配置"
+                (f"API Key 已配置（凭据「{credential_name}」）" if credential_name else "API Key 已配置")
                 if api_key
                 # 这条链路只认表单里的 Key 或这个模型已保存的 Key，
                 # 不会回退到系统默认密钥；不写清楚，用户会把 401 误读成「Key 填错了」。
@@ -467,8 +602,16 @@ async def create_model(
     data["api_base_url"] = resolve_model_api_base_url(
         data.get("provider"), data.get("api_base_url")
     )
-    api_key = data.pop("api_key", None)
-    if api_key is not None:
+    api_key = str(data.pop("api_key", None) or "").strip()
+    credential_id = str(data.pop("api_key_credential_id", None) or "").strip()
+    if api_key and credential_id:
+        raise HTTPException(status_code=400, detail="API Key 与凭据引用只能二选一")
+    if credential_id:
+        await _validate_model_credential_reference(db, credential_id)
+        data["api_key_credential_id"] = credential_id
+        data["api_key"] = None
+    else:
+        data["api_key_credential_id"] = None
         data["api_key"] = encrypt_model_api_key(api_key)
     data["supported_reasoning_efforts"] = _serialize_reasoning_efforts(
         data["supported_reasoning_efforts"]
@@ -487,7 +630,11 @@ async def create_model(
             raise HTTPException(status_code=409, detail=f"model_id 已存在：{model_in.model_id}") from exc
         raise
     await db.refresh(new_model)
-    return AIModelResponse.from_orm_custom(new_model)
+    credential_meta = await _model_credential_meta_map(db, [new_model])
+    return AIModelResponse.from_orm_custom(
+        new_model,
+        credential_meta=credential_meta.get(credential_id or ""),
+    )
 
 @router.put("/{model_id}", response_model=AIModelResponse)
 async def update_model(
@@ -549,8 +696,35 @@ async def update_model(
         update_data["api_base_url"] = resolve_model_api_base_url(
             model.provider, update_data["api_base_url"]
         )
-    if "api_key" in update_data:
-        update_data["api_key"] = encrypt_model_api_key(update_data["api_key"])
+    # API Key 来源二选一：非空凭据 id 与非空 api_key 不能同时提交；
+    # 一旦切换到某个来源，就清掉另一份来源（「保存时只生效当前来源」）。
+    credential_provided = "api_key_credential_id" in update_data
+    api_key_provided = "api_key" in update_data
+    incoming_credential_id = (
+        str(update_data.get("api_key_credential_id") or "").strip()
+        if credential_provided
+        else ""
+    )
+    incoming_api_key = (
+        str(update_data.get("api_key") or "").strip() if api_key_provided else ""
+    )
+    if incoming_credential_id and incoming_api_key:
+        raise HTTPException(status_code=400, detail="API Key 与凭据引用只能二选一")
+    if incoming_credential_id:
+        await _validate_model_credential_reference(db, incoming_credential_id)
+        update_data["api_key_credential_id"] = incoming_credential_id
+        # 切到凭据引用后，模型里原手填的 api_key 必须清掉，避免两份密钥并存。
+        update_data["api_key"] = None
+    elif incoming_api_key:
+        update_data["api_key"] = encrypt_model_api_key(incoming_api_key)
+        update_data["api_key_credential_id"] = None
+    elif credential_provided:
+        # 显式传空值 = 解除凭据引用；若同时传了空 api_key，也会把旧值清空。
+        update_data["api_key_credential_id"] = None
+        if api_key_provided:
+            update_data["api_key"] = encrypt_model_api_key(incoming_api_key)
+    elif api_key_provided:
+        update_data["api_key"] = encrypt_model_api_key(incoming_api_key)
 
     for field, value in update_data.items():
         setattr(model, field, value)
@@ -563,7 +737,13 @@ async def update_model(
             raise HTTPException(status_code=409, detail=f"model_id 已存在：{model_in.model_id}") from exc
         raise
     await db.refresh(model)
-    return AIModelResponse.from_orm_custom(model)
+    credential_meta = await _model_credential_meta_map(db, [model])
+    return AIModelResponse.from_orm_custom(
+        model,
+        credential_meta=credential_meta.get(
+            str(getattr(model, "api_key_credential_id", None) or "")
+        ),
+    )
 
 
 def _build_agent_model_reference(version: AIAgentVersion, agent: AIAgent, slots: list[str]) -> dict:
@@ -983,7 +1163,17 @@ async def test_model(
     if not model_obj:
         raise HTTPException(status_code=404, detail="Model not found")
 
-    saved_key = decrypt_model_api_key(model_obj.api_key)
+    credential_name = None
+    if getattr(model_obj, "api_key_credential_id", None):
+        credential_name = _credential_name_of(
+            await db.get(UserSecret, str(model_obj.api_key_credential_id))
+        )
+    try:
+        saved_key = await resolve_model_api_key(model_obj, session=db)
+    except ModelCredentialError as exc:
+        recorder = _StepRecorder()
+        recorder.add("读取配置", status="failed", detail=str(exc))
+        return {"status": "error", "message": str(exc), "steps": recorder.snapshot()}
     return await _test_model_connection(
         model_id=model_obj.model_id,
         model_type=model_obj.type,
@@ -994,6 +1184,7 @@ async def test_model(
         max_output_tokens=model_obj.max_output_tokens,
         temperature=model_obj.temperature,
         key_source="saved" if saved_key else "system_default",
+        credential_name=credential_name,
     )
 
 
@@ -1008,14 +1199,18 @@ async def _test_model_connection(
     max_output_tokens: int | None = None,
     temperature: float | None = None,
     key_source: str = "",
+    credential_name: str | None = None,
 ):
     recorder = _StepRecorder()
+    if credential_name:
+        key_detail = f"API Key 来自凭据「{credential_name}」"
+    elif key_source:
+        key_detail = _key_source_detail(key_source, model_type, provider or "")
+    else:
+        key_detail = "API Key 已配置" if api_key else "API Key 未配置"
     recorder.add(
         "读取配置",
-        detail=(
-            f"provider={provider or '默认'}，model={model_id}，"
-            f"{_key_source_detail(key_source, model_type, provider or '') if key_source else ('API Key 已配置' if api_key else 'API Key 未配置')}"
-        ),
+        detail=f"provider={provider or '默认'}，model={model_id}，{key_detail}",
     )
     logger.info(
         "[model.test] start model=%s type=%s provider=%s base_url=%s key=%s",
@@ -1243,13 +1438,31 @@ async def test_model_config(
 ):
     """Test a model configuration from the add/edit form without saving it."""
     api_key = (request.api_key or "").strip() or None
+    credential_id = str(request.api_key_credential_id or "").strip()
+    if api_key and credential_id:
+        raise HTTPException(status_code=400, detail="API Key 与凭据引用只能二选一")
     key_source = "form" if api_key else ""
-    if not api_key and request.model_config_id:
+    credential_name = None
+    if not api_key and credential_id:
+        try:
+            api_key = await resolve_model_credential_value(credential_id, session=db)
+        except ModelCredentialError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        key_source = "credential"
+        credential_name = _credential_name_of(await db.get(UserSecret, credential_id))
+    elif not api_key and request.model_config_id:
         existing = await db.get(AIModel, request.model_config_id)
         if existing:
-            api_key = decrypt_model_api_key(existing.api_key) or None
+            try:
+                api_key = await resolve_model_api_key(existing, session=db) or None
+            except ModelCredentialError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             if api_key:
                 key_source = "saved"
+            if getattr(existing, "api_key_credential_id", None):
+                credential_name = _credential_name_of(
+                    await db.get(UserSecret, str(existing.api_key_credential_id))
+                )
     if not api_key:
         key_source = "system_default"
 
@@ -1263,4 +1476,5 @@ async def test_model_config(
         max_output_tokens=request.max_output_tokens,
         temperature=request.temperature,
         key_source=key_source,
+        credential_name=credential_name,
     )

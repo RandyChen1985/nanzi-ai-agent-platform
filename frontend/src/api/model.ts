@@ -18,6 +18,12 @@ export interface AIModel {
   reasoning_effort: ReasoningEffort | null
   supported_reasoning_efforts: ReasoningEffort[]
   has_api_key?: boolean
+  /** API Key 来自凭据中心时的引用 id；与手填 api_key 二选一。 */
+  api_key_credential_id?: string | null
+  api_key_credential_name?: string | null
+  /** 有引用时为 active / unavailable；无引用为 null。 */
+  api_key_credential_status?: 'active' | 'unavailable' | null
+  api_key_credential_reason?: string | null
   /** 使用关系总数：仅模型管理列表请求 include_reference_counts=true 时返回。 */
   reference_count?: number | null
   is_active: boolean
@@ -40,6 +46,7 @@ export interface AIModelCreate {
   reasoning_effort?: ReasoningEffort | null
   supported_reasoning_efforts?: ReasoningEffort[]
   api_key?: string
+  api_key_credential_id?: string | null
   is_active?: boolean
 }
 
@@ -58,6 +65,7 @@ export interface AIModelUpdate {
   reasoning_effort?: ReasoningEffort | null
   supported_reasoning_efforts?: ReasoningEffort[]
   api_key?: string
+  api_key_credential_id?: string | null
   is_active?: boolean
 }
 
@@ -65,6 +73,7 @@ export interface AIModelDiscoverRequest {
   provider: string
   api_base_url?: string
   api_key?: string
+  api_key_credential_id?: string
   model_config_id?: string
 }
 
@@ -122,6 +131,7 @@ export interface AIModelTestRequest {
   model_id: string
   api_base_url?: string | null
   api_key?: string | null
+  api_key_credential_id?: string | null
   context_size?: number | null
   max_output_tokens?: number | null
   temperature?: number | null

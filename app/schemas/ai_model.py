@@ -160,6 +160,8 @@ class AIModelBase(BaseModel):
 
 class AIModelCreate(AIModelBase):
     api_key: Optional[str] = None
+    # 「从凭据选择」来源：系统共享凭据的引用 id，与 api_key 互斥。
+    api_key_credential_id: Optional[str] = None
 
 class AIModelUpdate(BaseModel):
     name: Optional[str] = Field(default=None, max_length=255)
@@ -176,6 +178,7 @@ class AIModelUpdate(BaseModel):
     reasoning_effort: Optional[ReasoningEffort] = None
     supported_reasoning_efforts: Optional[list[ReasoningEffort]] = None
     api_key: Optional[str] = None
+    api_key_credential_id: Optional[str] = None
     is_active: Optional[bool] = None
 
     @field_validator("context_size", "max_output_tokens", mode="before")
@@ -222,6 +225,7 @@ class AIModelDiscoverRequest(BaseModel):
     provider: ModelProvider
     api_base_url: Optional[str] = None
     api_key: Optional[str] = None
+    api_key_credential_id: Optional[str] = None
     model_config_id: Optional[str] = None
 
 
@@ -244,6 +248,7 @@ class AIModelTestRequest(BaseModel):
     model_id: str = Field(..., min_length=1, max_length=255)
     api_base_url: Optional[str] = None
     api_key: Optional[str] = None
+    api_key_credential_id: Optional[str] = None
     context_size: Optional[int] = Field(default=None, gt=0, le=10_000_000)
     max_output_tokens: Optional[int] = Field(default=None, gt=0, le=10_000_000)
     temperature: Optional[float] = Field(default=None, ge=0, le=2)
@@ -290,6 +295,12 @@ class AIModelResponse(AIModelBase):
     type: str
     # We do NOT return the full api_key for security
     has_api_key: bool = False
+    # 「从凭据选择」的来源 id 与展示用元信息（永远不含凭据值/明文）。
+    # status: active / unavailable；无引用时为 None。reason 为中文不可用原因。
+    api_key_credential_id: Optional[str] = None
+    api_key_credential_name: Optional[str] = None
+    api_key_credential_status: Optional[str] = None
+    api_key_credential_reason: Optional[str] = None
     # 使用关系总数（系统默认配置 + 智能体版本 + 角色/用户白名单）；
     # 仅列表在 include_reference_counts=true 时计算，其余场景为 None。
     reference_count: Optional[int] = None
@@ -297,7 +308,12 @@ class AIModelResponse(AIModelBase):
     model_config = ConfigDict(from_attributes=True)
 
     @staticmethod
-    def from_orm_custom(obj, reference_count: Optional[int] = None):
+    def from_orm_custom(
+        obj,
+        reference_count: Optional[int] = None,
+        credential_meta: Optional[dict] = None,
+        include_credential_info: bool = True,
+    ):
         """Custom converter to handle masked API key logic"""
         values = {
             field_name: getattr(obj, field_name, None)
@@ -313,6 +329,17 @@ class AIModelResponse(AIModelBase):
         data = AIModelResponse.model_validate(values)
         data.has_api_key = bool(getattr(obj, "api_key", None))
         data.reference_count = reference_count
+        if include_credential_info:
+            data.api_key_credential_id = getattr(obj, "api_key_credential_id", None)
+            if credential_meta is not None:
+                data.api_key_credential_name = credential_meta.get("name")
+                data.api_key_credential_status = credential_meta.get("status")
+                data.api_key_credential_reason = credential_meta.get("reason")
+        else:
+            data.api_key_credential_id = None
+            data.api_key_credential_name = None
+            data.api_key_credential_status = None
+            data.api_key_credential_reason = None
         # Ensure API key is never leaked in the default response if Pydantic included it
         # (Though it is not in AIModelBase, better safe)
         return data

@@ -92,6 +92,8 @@ interface SystemSecret {
   // 后端 admin_list 一次带出来的聚合：绑到哪、用过没有
   bindings: SecretBindingRef[]
   binding_count: number
+  /** 模型管理里引用这条凭据的模型数量（api_key_credential_id），与绑定槽位分开计。 */
+  model_ref_count?: number
   usage_7d: number
   failed_7d: number
   last_used_at: string | null
@@ -101,6 +103,7 @@ const SCENE_LABEL: Record<string, string> = {
   mcp: 'MCP',
   api_tool: 'API 工具',
   script_env: '脚本',
+  model: '模型管理',
   // 历史数据里可能还有这个取值，标签留着才能正常显示老记录
   scheduled_task: '定时任务（历史）',
   agent: '智能体',
@@ -231,6 +234,7 @@ const CREATE_SCENES = [
   { key: 'mcp', label: 'MCP 服务', desc: '作为连接头的值，在建立 MCP 连接时注入', wired: true },
   { key: 'api_tool', label: 'API 工具', desc: '填进工具的请求头，或声明为「来自凭据」的参数位', wired: true },
   { key: 'script_env', label: '脚本环境变量', desc: '以环境变量形式进子进程；平台与个人两层开关都开才生效', wired: true },
+  { key: 'model', label: '模型管理', desc: '作为模型 API Key 的候选凭据：仅系统共享、单值凭据会被模型引用', wired: true },
   { key: 'agent', label: '智能体', desc: '暂未接入，勾了也不会注入', wired: false },
 ]
 
@@ -322,7 +326,7 @@ function matchesStatus(item: SystemSecret, filter: StatusFilter): boolean {
       return item.status !== 'active'
     case 'unbound':
       // 「未绑定」比「未授权」更接近故障现场：没有消费者用它，就永远不会被调用
-      return item.binding_count === 0
+      return item.binding_count === 0 && !(item.model_ref_count || 0)
     case 'expiring':
       return expiryBadge(item) !== ''
     case 'failing':
@@ -443,16 +447,21 @@ function grantTitle(item: SystemSecret): string {
 
 /** 绑定明细在列表里放不下，收进 title —— 但「绑到哪」恰恰是排错第一步 */
 function bindingTitle(item: SystemSecret): string {
-  if (!item.bindings.length) return '还没有绑到任何地方：建了但不会被任何调用用到'
-  return groupBindings(item.bindings)
-    .map(
-      (group) =>
-        `${group.label}：` +
-        group.items
-          .map((binding) => `${binding.consumer_name || binding.consumer_id} → ${slotLabel(binding)}`)
-          .join('、'),
-    )
-    .join('\n')
+  const modelRefCount = item.model_ref_count || 0
+  if (!item.bindings.length && !modelRefCount) {
+    return '还没有绑到任何地方：建了但不会被任何调用用到'
+  }
+  const lines = groupBindings(item.bindings).map(
+    (group) =>
+      `${group.label}：` +
+      group.items
+        .map((binding) => `${binding.consumer_name || binding.consumer_id} → ${slotLabel(binding)}`)
+        .join('、'),
+  )
+  if (modelRefCount) {
+    lines.push(`模型管理：${modelRefCount} 个模型将 API Key 指向此凭据`)
+  }
+  return lines.join('\n')
 }
 
 const stats = computed(() => {
@@ -473,7 +482,7 @@ const stats = computed(() => {
     }
   }
   const noGrant = items.value.filter((i) => i.grant_count === 0 && i.status === 'active').length
-  const unbound = items.value.filter((i) => i.binding_count === 0 && i.status === 'active').length
+  const unbound = items.value.filter((i) => i.binding_count === 0 && !(i.model_ref_count || 0) && i.status === 'active').length
   const expiring = items.value.filter((i) => i.status === 'active' && expiryBadge(i) !== '').length
   const failing = items.value.filter((i) => i.failed_7d > 0).length
   // 第 4 格合成「需要注意」：分开数两个数字，管理员还得自己做加法才知道要不要动手
@@ -1599,7 +1608,7 @@ onMounted(load)
         <!-- 没绑定时给的是下一步，而不是一句「已绑定 0 处」：后者只是陈述，
              后果要用户自己推断——而后果是「这条凭据当前不会被任何调用用到」。 -->
         <p
-          v-if="!(item.binding_count || 0)"
+          v-if="!(item.binding_count || 0) && !(item.model_ref_count || 0)"
           class="mt-2 flex items-start gap-1 text-[11px] text-amber-700"
         >
           <svg class="mt-[2px] h-3 w-3 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -1621,6 +1630,9 @@ onMounted(load)
               {{ item.binding_count || 0 }}
             </b>
             处
+            <template v-if="item.model_ref_count">
+              · 模型引用 <b class="font-medium text-gray-700">{{ item.model_ref_count }}</b>
+            </template>
           </span>
           <span>
             近 7 天调用 <b class="font-medium text-gray-700">{{ item.usage_7d || 0 }}</b> 次
@@ -1654,7 +1666,7 @@ onMounted(load)
             <th class="w-20 px-3 py-2">状态</th>
             <th class="px-3 py-2">场景</th>
             <th class="w-28 px-3 py-2">授权范围</th>
-            <th class="w-20 px-3 py-2">绑定</th>
+            <th class="w-28 px-3 py-2">绑定</th>
             <th class="w-36 px-3 py-2">近 7 天</th>
             <th class="w-12 px-3 py-2 text-right">操作</th>
           </tr>
@@ -1730,12 +1742,15 @@ onMounted(load)
                 :title="grantTitle(item)"
               >{{ grantSummary(item) }}</span>
             </td>
-            <td class="px-3 py-2.5">
+            <td class="whitespace-nowrap px-3 py-2.5">
               <span
                 class="text-[11.5px]"
-                :class="item.binding_count ? 'text-gray-700' : 'text-amber-600'"
+                :class="(item.binding_count || item.model_ref_count) ? 'text-gray-700' : 'text-amber-600'"
                 :title="bindingTitle(item)"
               >{{ item.binding_count || 0 }} 处</span>
+              <span v-if="item.model_ref_count" class="ml-1 text-[10px] text-gray-400" title="模型管理里把 API Key 来自这条凭据的模型数量">
+                模型 {{ item.model_ref_count }}
+              </span>
             </td>
             <td class="px-3 py-2.5 text-[11.5px] text-gray-600">
               <span>{{ item.usage_7d || 0 }} 次</span>
@@ -2113,7 +2128,11 @@ onMounted(load)
             <div class="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl">
               <h3 class="text-base font-semibold text-gray-900">强制停用？</h3>
               <p class="mt-1 text-xs leading-relaxed text-gray-500">
-                <code>{{ disableTarget.secret_key }}</code> 会立即对所有使用者失效；<strong>可以恢复</strong>，恢复后原有授权与绑定继续有效。
+                <code>{{ disableTarget.secret_key }}</code> 会立即对所有使用者失效；
+                <template v-if="disableTarget.model_ref_count">
+                  当前有 <b class="text-rose-600">{{ disableTarget.model_ref_count }}</b> 个模型正在引用它（API Key 来自凭据），停用后这些模型会立刻调用失败；
+                </template>
+                <strong>可以恢复</strong>，恢复后原有授权与绑定继续有效。
                 这是疑似泄漏时的止损手段；正常轮换请让创建者操作。
               </p>
               <div class="mt-4 flex justify-end gap-2">
@@ -2149,6 +2168,9 @@ onMounted(load)
                 </template>
                 <template v-if="deleteTarget.binding_count">
                   它当前绑在 <b class="text-rose-600">{{ deleteTarget.binding_count }}</b> 个地方，这些绑定会一并清除，相关调用立刻开始失败；
+                </template>
+                <template v-if="deleteTarget.model_ref_count">
+                  有 <b class="text-rose-600">{{ deleteTarget.model_ref_count }}</b> 个模型正在引用它（API Key 来自凭据），删除后这些模型会显示「凭据已失效」，需要重新选择；
                 </template>
                 使用记录与变更记录会保留，能查到「谁在什么时候删了它」。
               </p>

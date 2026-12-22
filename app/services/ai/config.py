@@ -5,9 +5,12 @@ from typing import Optional, Dict
 from app.schemas.agent import ChatConfig
 from app.core.llm.client import get_llm
 from app.services.config_service import ConfigService
-from app.utils.model_credentials import decrypt_model_api_key
 from app.schemas.ai_model import normalize_legacy_supported_reasoning_efforts
 from app.services.ai.model_registry import ModelRegistryError, lookup_registered_model
+from app.services.ai.model_credential_resolver import (
+    ModelCredentialError,
+    resolve_model_api_key,
+)
 from app.services.ai.reasoning import UNSET, resolve_reasoning_settings
 from app.services.ai.temperature import resolve_effective_temperature
 from app.services.ai.runtime.agentscope.request_timeout import (
@@ -49,6 +52,9 @@ class RuntimeModelInfo:
     thinking_only: bool = False
     allow_disable_thinking: bool = True
     supported_reasoning_efforts: tuple[str, ...] = ()
+    # 模型引用的凭据不可用时的原因；非空时调用方不得退回系统默认 api_key。
+    # 不进 public_dict（密钥来源错误只给调用方，不随可观测性数据外发）。
+    credential_error: str | None = None
 
     def public_dict(self) -> Dict[str, object]:
         payload: Dict[str, object] = {
@@ -152,6 +158,19 @@ async def resolve_runtime_model_info(
             )
             for key in ("thinking_enable", "reasoning_effort")
         }
+        credential_error: str | None = None
+        try:
+            resolved_api_key = await resolve_model_api_key(registered)
+        except ModelCredentialError as exc:
+            # 凭据引用失败不能悄悄回退到手填 api_key / 系统默认密钥。把原因挂在
+            # RuntimeModelInfo 上，由真正要创建 LLM 的 get_configured_llm 统一抛出。
+            resolved_api_key = None
+            credential_error = str(exc)
+            logger.warning(
+                "Model credential unavailable model=%s: %s",
+                configured_model,
+                credential_error,
+            )
         thinking_capable = bool(getattr(registered, "thinking_enable", False))
         reasoning_defaults = resolve_reasoning_settings(
             thinking_enable=thinking_capable,
@@ -168,7 +187,8 @@ async def resolve_runtime_model_info(
             phase=phase,
             is_fallback=is_fallback,
             resolution_status="registry_resolved",
-            api_key=decrypt_model_api_key(getattr(registered, "api_key", None)),
+            api_key=resolved_api_key,
+            credential_error=credential_error,
             base_url=getattr(registered, "api_base_url", None),
             context_size=getattr(registered, "context_size", None),
             max_output_tokens=getattr(registered, "max_output_tokens", None),
@@ -226,6 +246,11 @@ class AgentConfigProvider:
             config=config,
             model_override=model_override,
         )
+        if getattr(runtime_model_info, "credential_error", None):
+            raise ModelCredentialError(
+                f"模型「{runtime_model_info.configured_model}」引用的凭据不可用："
+                f"{runtime_model_info.credential_error}"
+            )
 
         # Check Execution Options Context Overrides
         from app.core.context import get_execution_option

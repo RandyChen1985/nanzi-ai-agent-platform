@@ -13,7 +13,7 @@ from app.services.ai.runtime.agentscope.request_timeout import (
     parse_llm_request_read_timeout,
 )
 from app.services.ai.runtime.agentscope.stream_idle_guard import guard_model_stream_idle
-from app.utils.model_credentials import decrypt_model_api_key
+from app.services.ai.model_credential_resolver import resolve_model_api_key
 from app.core.context import get_execution_option
 from app.services.ai.reasoning import UNSET, resolve_reasoning_settings
 from app.services.ai.temperature import session_temperature_override
@@ -214,7 +214,9 @@ async def get_llm_async(streaming: bool = False, **kwargs) -> Optional[AgentScop
     lookup_result = _lookup_ai_model_record(model)
     ai_model = await lookup_result if inspect.isawaitable(lookup_result) else lookup_result
     if ai_model:
-        api_key = api_key or decrypt_model_api_key(getattr(ai_model, "api_key", None))
+        if not api_key:
+            # 凭据引用失败会抛 ModelCredentialError —— 绝不能回退到系统默认 Key。
+            api_key = await resolve_model_api_key(ai_model)
         base_url = base_url or getattr(ai_model, "api_base_url", None)
         model = getattr(ai_model, "model_id", model)
         provider = provider or getattr(ai_model, "provider", None)
