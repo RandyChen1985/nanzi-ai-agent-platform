@@ -114,7 +114,20 @@ class TestCenterUiShape:
         assert "scheduled_task" not in block, "scheduled_task 不该出现在可勾选场景里"
 
         # 但它必须被登记成「已废弃」，否则历史数据会原样露在界面上
-        assert "DEPRECATED_SCENES = new Set(['scheduled_task'])" in source
+        assert "DEPRECATED_SCENES = new Set(['scheduled_task', 'agent'])" in source
+
+    def test_agent_scene_is_removed_from_selectable_scenes(self):
+        """「智能体」场景没有注入实现，不再作为可勾选项展示，历史值一并隐藏。"""
+        for path, anchor in (
+            (SECRET_CENTER, "const SCENES = ["),
+            (ADMIN_CENTER, "const CREATE_SCENES = ["),
+        ):
+            source = _read(path)
+            start = source.index(anchor)
+            block = source[start : source.index("]", start)]
+            assert "'agent'" not in block, path.name
+
+        assert "勾了目前没有任何效果" not in _read(SECRET_CENTER)
 
 
 class TestAdminCreateWizard:
@@ -140,10 +153,9 @@ class TestAdminCreateWizard:
         scenes = scenes[: scenes.index("]")]
         for key in ("mcp", "api_tool", "script_env"):
             assert f"'{key}'" in scenes
-        # 定时任务不再是独立场景；agent 没有注入点
+        # 定时任务不再是独立场景；agent 没有注入点，也不再作为可选项
         assert "'scheduled_task'" not in scenes
-        agent_line = next(ln for ln in scenes.splitlines() if "'agent'" in ln)
-        assert "wired: false" in agent_line
+        assert "'agent'" not in scenes
 
 
 class TestPlatformMcpCredentialEntry:
@@ -308,7 +320,6 @@ class TestSecretCenterUsageHelp:
         """定时任务不是单独的注入点，它跑的就是内部那个工具/MCP 的通道。"""
         source = _read(self.CENTER)
         assert "沿用同一套判定" in source
-        assert "暂未实现" in source
 
     def test_help_overlay_follows_portal_contract(self):
         """弹层必须是 Teleport + z-[100]，否则会被页面元素盖住。"""
@@ -1615,6 +1626,24 @@ class TestCreateFlow:
             assert source.count("allowed_hosts: '*',") >= 2, path.name
             assert "allowed_hosts: '*'," in create_reset, path.name
             assert 'v-model="form.allowed_hosts"' in source, path.name
+
+    def test_create_identity_fields_share_one_row(self):
+        """凭据标识与名称用同一行左右两列，节省新建弹窗的纵向空间。"""
+        for path in (SECRET_CENTER, ADMIN_SECRET_CENTER):
+            source = _read(path)
+            start = source.index('v-model="form.secret_key"')
+            identity_block = source[start - 500 : start + 1500]
+
+            assert "grid grid-cols-1 gap-3 sm:grid-cols-2" in identity_block, path.name
+            assert 'v-model="form.name"' in identity_block, path.name
+
+    def test_detail_actions_use_balanced_grid_groups(self):
+        """个人凭据详情底部操作按钮按 3+4 的等宽栅格分组，避免参差折行。"""
+        source = _read(SECRET_CENTER)
+
+        assert "flex flex-wrap items-center gap-1.5 border-t border-gray-100 p-3" not in source
+        assert "grid grid-cols-3 gap-1.5" in source
+        assert "grid-cols-4" in source
 
     def test_rotation_mentions_overlap_window(self):
         source = _read(SECRET_CENTER)

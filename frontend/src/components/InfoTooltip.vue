@@ -26,14 +26,20 @@
     <span
       v-if="visible"
       role="tooltip"
-      class="absolute bottom-full z-[60] mb-2 w-64 rounded-lg px-3 py-2 text-left text-[11px] font-normal leading-relaxed shadow-lg"
-      :class="align === 'left' ? 'left-0' : 'right-0'"
+      class="absolute z-[60] w-64 rounded-lg px-3 py-2 text-left text-[11px] font-normal leading-relaxed shadow-lg"
+      :class="[
+        placement === 'bottom' ? 'top-full mt-2' : 'bottom-full mb-2',
+        align === 'left' ? 'left-0' : 'right-0',
+      ]"
     >
       <span class="absolute inset-0 rounded-lg bg-gray-900 opacity-95 dark:bg-gray-700"></span>
       <span class="relative block text-white">{{ text }}</span>
       <span
-        class="absolute -bottom-1 h-2 w-2 rotate-45 bg-gray-900 dark:bg-gray-700"
-        :class="align === 'left' ? 'left-3' : 'right-3'"
+        class="absolute h-2 w-2 rotate-45 bg-gray-900 dark:bg-gray-700"
+        :class="[
+          placement === 'bottom' ? '-top-1' : '-bottom-1',
+          align === 'left' ? 'left-3' : 'right-3',
+        ]"
       ></span>
     </span>
   </span>
@@ -59,8 +65,10 @@ const props = withDefaults(
     label?: string
     /** 气泡对齐：靠近右边界时用 right，避免横向溢出 */
     align?: 'left' | 'right'
+    /** 气泡方向：默认向上；放在 overflow 容器内的表头等场景用 bottom，避免被裁切 */
+    placement?: 'top' | 'bottom'
   }>(),
-  { label: '', align: 'right' }
+  { label: '', align: 'right', placement: 'top' }
 )
 
 const hovered = ref(false)

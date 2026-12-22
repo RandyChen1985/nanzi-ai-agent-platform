@@ -30,6 +30,7 @@ import { SECRET_ACTION_LABEL, secretActionLabel, secretActionStyle } from '../ut
 import UserDeptPicker from '../components/common/UserDeptPicker.vue'
 import { useDismissible } from '../utils/dismissible'
 import axios from '../utils/axios'
+import InfoTooltip from '../components/InfoTooltip.vue'
 import { shortTime } from '../utils/date'
 import {
   formatLocalDateTimeSummary,
@@ -226,16 +227,15 @@ function shownBindingItems(itemId: string, group: BindingGroup): SecretBindingRe
     : group.items.slice(0, BINDING_PREVIEW_COUNT)
 }
 
-const DEPRECATED_SCENES = new Set(['scheduled_task'])
+const DEPRECATED_SCENES = new Set(['scheduled_task', 'agent'])
 const visibleScenarios = (keys: string[]) => keys.filter((key) => !DEPRECATED_SCENES.has(key))
 
-// 与个人中心同一套口径：真接通的才能勾，`agent` 没有注入点。
+// 与个人中心同一套口径：真接通的才能勾。
 const CREATE_SCENES = [
   { key: 'mcp', label: 'MCP 服务', desc: '作为连接头的值，在建立 MCP 连接时注入', wired: true },
   { key: 'api_tool', label: 'API 工具', desc: '填进工具的请求头，或声明为「来自凭据」的参数位', wired: true },
   { key: 'script_env', label: '脚本环境变量', desc: '以环境变量形式进子进程；平台与个人两层开关都开才生效', wired: true },
   { key: 'model', label: '模型管理', desc: '作为模型 API Key 的候选凭据：仅系统共享、单值凭据会被模型引用', wired: true },
-  { key: 'agent', label: '智能体', desc: '暂未接入，勾了也不会注入', wired: false },
 ]
 
 const sceneDescOf = (key: string) => CREATE_SCENES.find((scene) => scene.key === key)?.desc || ''
@@ -444,6 +444,10 @@ function grantTitle(item: SystemSecret): string {
   if (!item.grants.length) return '尚未授权给任何人，除管理员外不可见'
   return item.grants.map((grant) => grantLabel(grant)).join('\n')
 }
+
+/** 「授权范围」列只统计 SecretGrant，模型管理引用是另一条链路，必须在悬停时讲清楚 */
+const grantScopeHint =
+  '这里统计的是凭据中心授权给用户/部门的范围（SecretGrant），决定他们能否在凭据选择器里看到这条凭据；管理员不受此限制。模型管理是平台级绑定：绑定到模型后，使用该模型的调用共享凭据，不按用户逐次授权；因此显示「未授权」也可能正被模型引用，模型引用数见「绑定」列。'
 
 /** 绑定明细在列表里放不下，收进 title —— 但「绑到哪」恰恰是排错第一步 */
 function bindingTitle(item: SystemSecret): string {
@@ -1301,7 +1305,7 @@ onMounted(load)
       class="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-800"
     >
       <p class="min-w-0 flex-1">
-        有 <strong>{{ stats.noGrant }}</strong> 条系统级凭据处于「生效中但没有任何授权」。它们对除管理员外的所有人不可见，也不会有任何调用能用到它们。
+        有 <strong>{{ stats.noGrant }}</strong> 条系统级凭据处于「生效中但没有任何用户/部门授权」。非管理员不会在凭据选择器中看到它们；模型管理引用不受此列限制，请看「绑定」列。
       </p>
       <button
         type="button"
@@ -1524,6 +1528,7 @@ onMounted(load)
         <!-- 授权范围 -->
         <div class="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-gray-100 pt-2.5">
           <span class="text-[11px] text-gray-400">授权范围</span>
+          <InfoTooltip class="text-gray-400" align="left" :text="grantScopeHint" />
           <span v-if="!item.grants.length" class="text-[11px] text-amber-600">尚未授权给任何人</span>
           <span
             v-for="grant in visibleGrants(item)"
@@ -1665,7 +1670,12 @@ onMounted(load)
             <th class="px-3 py-2">名称</th>
             <th class="w-20 px-3 py-2">状态</th>
             <th class="px-3 py-2">场景</th>
-            <th class="w-28 px-3 py-2">授权范围</th>
+            <th class="w-28 px-3 py-2">
+              <span class="inline-flex items-center gap-1">
+                授权范围
+                <InfoTooltip class="text-gray-400" align="left" placement="bottom" :text="grantScopeHint" />
+              </span>
+            </th>
             <th class="w-28 px-3 py-2">绑定</th>
             <th class="w-36 px-3 py-2">近 7 天</th>
             <th class="w-12 px-3 py-2 text-right">操作</th>
@@ -1847,25 +1857,27 @@ onMounted(load)
           <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
             <!-- 步骤 1 -->
             <div v-if="createStep === 1" class="space-y-3">
-              <label class="block">
-                <span class="text-xs font-medium text-gray-700">凭据标识 <span class="text-rose-500">*</span></span>
-                <input
-                  v-model="form.secret_key"
-                  placeholder="corp.wecom.secret"
-                  class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm focus:border-slate-500 focus:outline-none"
-                />
-                <span class="mt-1 block text-[11px] text-gray-400">
-                  授权对象看到的就是这个标识；小写字母、数字、点、下划线、连字符
-                </span>
-              </label>
-              <label class="block">
-                <span class="text-xs font-medium text-gray-700">名称</span>
-                <input
-                  v-model="form.name"
-                  placeholder="留空则用标识"
-                  class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
-                />
-              </label>
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label class="block min-w-0">
+                  <span class="text-xs font-medium text-gray-700">凭据标识 <span class="text-rose-500">*</span></span>
+                  <input
+                    v-model="form.secret_key"
+                    placeholder="corp.wecom.secret"
+                    class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm focus:border-slate-500 focus:outline-none"
+                  />
+                  <span class="mt-1 block text-[11px] text-gray-400">
+                    授权对象看到的就是这个标识；小写字母、数字、点、下划线、连字符
+                  </span>
+                </label>
+                <label class="block min-w-0">
+                  <span class="text-xs font-medium text-gray-700">名称</span>
+                  <input
+                    v-model="form.name"
+                    placeholder="留空则用标识"
+                    class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                  />
+                </label>
+              </div>
               <div>
                 <span class="text-xs font-medium text-gray-700">类型</span>
                 <div class="mt-1 grid grid-cols-2 gap-2">
