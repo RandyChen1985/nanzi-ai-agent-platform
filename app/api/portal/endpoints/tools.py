@@ -397,7 +397,42 @@ async def list_tools(
     """列出系统 HTTP/API 工具（任意持有有效 API Key 的登录用户可读，供智能体配置勾选）。"""
     query = select(SysApiTool).order_by(SysApiTool.created_at.desc())
     result = await db.execute(query)
-    return result.scalars().all()
+    tools = list(result.scalars().all())
+    if not tools:
+        return []
+
+    from app.models.secret import SecretBinding
+
+    tool_ids = [str(tool.id) for tool in tools if getattr(tool, "id", None)]
+    user_id = str(user.get("user_id") or user.get("id") or "")
+    # 与 GET /secrets/bindings 相同口径：当前用户的个人绑定 + 全局绑定。
+    # 一次查询把列表徽标需要的状态全部取回，避免前端按工具逐个查（N+1）。
+    rows = (
+        await db.execute(
+            select(SecretBinding.consumer_id, SecretBinding.slot).where(
+                SecretBinding.consumer_type == "api_tool",
+                SecretBinding.consumer_id.in_(tool_ids),
+                SecretBinding.slot.like("header:%"),
+                or_(
+                    SecretBinding.bound_by_user_id.is_(None),
+                    SecretBinding.bound_by_user_id == "",
+                    SecretBinding.bound_by_user_id == user_id,
+                ),
+            )
+        )
+    ).all()
+    bound_headers: Dict[str, set[str]] = {}
+    for consumer_id, slot in rows:
+        name = str(slot or "")[len("header:"):]
+        if name:
+            bound_headers.setdefault(str(consumer_id), set()).add(name)
+
+    return [
+        SysApiToolResponse.model_validate(tool).model_copy(
+            update={"bound_header_names": sorted(bound_headers.get(str(tool.id), ()))}
+        )
+        for tool in tools
+    ]
 
 @router.post("", response_model=SysApiToolResponse)
 async def create_tool(
@@ -494,9 +529,16 @@ async def update_tool(
     # URL / method 决定了参数落在 path、query 还是 body。改了配置之后旧槽位就是
     # 孤儿——界面按参数名查还显示「已绑定」，运行时按新槽位查却取不到。
     try:
-        from app.services.secrets.center import migrate_api_tool_param_slots
+        from app.services.secrets.center import (
+            migrate_api_tool_param_slots,
+            prune_api_tool_orphan_bindings,
+        )
 
         await migrate_api_tool_param_slots(db, tool)
+        # 迁移先把因 URL / 方法变化而挪位的有效绑定搬到新槽位；随后再清理真正
+        # 没了的 Header / 系统级参数绑定，不能把已经挪好的有效绑定误删。
+        actor_id = str(user.get("user_id") or user.get("id") or "") or None
+        await prune_api_tool_orphan_bindings(db, tool, actor_id=actor_id)
     except Exception:  # noqa: BLE001
         # 迁移失败不该让「保存工具」整体失败：绑定还在，用户重新选一次即可。
         logger.warning("迁移 API 工具 %s 的参数绑定槽位失败", tool.id, exc_info=True)

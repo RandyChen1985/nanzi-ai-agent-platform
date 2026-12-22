@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -77,21 +78,56 @@ def test_outdated_block_offers_three_actions(menu: str) -> None:
 def test_changelog_opens_in_app_dialog_with_link_fallback(menu: str) -> None:
     """更新内容在平台内居中弹层里看；正文没缓存下来时才退回新标签打开仓库。"""
 
-    assert '@click="notesOpen = true"' in menu
+    assert '@click="openNotes"' in menu
+    # 旧的内联写法（只开弹层不收菜单）不能残留
+    assert "notesOpen = true" not in menu
+    # 三个入口都绑到 openNotes：两处「查看更新内容」+ 关于里的「更新日志」
+    assert len(re.findall(r'@click="openNotes"\s*>查看更新内容</button>', menu)) == 2
+    assert re.search(r'@click="openNotes"\s*>更新日志：\{\{ changelogLabel \}\}</button>', menu)
     assert "查看更新内容 ↗" in menu  # 回退分支仍保留外链
     assert "v-if=\"updateData.body\"" in menu
     assert "<UpdateNotesDialog" in menu
     assert ':visible="notesOpen"' in menu
 
 
+def test_opening_notes_closes_menu_but_keeps_dialog(menu: str) -> None:
+    """点「查看更新内容」时账户菜单收起，只留弹层——弹层不能被菜单的 v-if 连带卸掉。
+
+    回归：此前只把 `notesOpen` 置 true、菜单面板留在弹层背后，用户看到「弹框出来了，
+    但菜单还开着」。现在统一走 `openNotes()`：开弹层 + 收菜单；同时把弹层渲染到
+    `</transition>` 之外，菜单收起（`visible=false`）不再清 `notesOpen`。
+    """
+
+    assert menu.count('@click="openNotes"') == 3
+    # 打开弹层的同时收起菜单
+    open_fn = menu.split("const openNotes = () => {", 1)[1].split("}", 1)[0]
+    assert "notesOpen.value = true" in open_fn
+    assert "close()" in open_fn
+    # 弹层在 transition 之外，菜单收起不会连带卸载弹层
+    assert menu.index("<UpdateNotesDialog") > menu.index("</transition>")
+    # 菜单可见性变化的 watch：取最后一个（焦点 / notesOpen 那个），别和上面 ensureUpdateChecked 的混在一起
+    visible_watch = menu.rsplit("watch(\n  () => props.visible,", 1)[1].split("// 弹层独立于菜单之后", 1)[0]
+    open_block, else_block = visible_watch.split("} else {", 1)
+    # 重新打开菜单时收掉残留弹层，避免菜单被盖在弹层下面
+    assert "notesOpen.value = false" in open_block
+    # 收起菜单分支不关弹层（否则点开弹层时菜单一收弹层就没了）
+    assert "notesOpen.value = false" not in else_block
+    # 换页（前进后退 / 跨页跳转）不经过菜单收起路径：单独监听路由 path 并收掉弹层。
+    # 只看 path：同页锚点只改 hash、后台会话同步只改 query，都不该把弹层关掉。
+    route_watch = menu.split("() => route.path", 1)[1].split("}", 1)[0]
+    assert "notesOpen.value = false" in route_watch
+    assert "() => route.fullPath" not in menu
+
+
 def test_dialog_does_not_close_the_menu(menu: str) -> None:
-    """弹层被 Teleport 到 body，不在菜单 rootRef 内：点它不该把菜单关掉。"""
+    """兜底：弹层被 Teleport 到 body，不在菜单 rootRef 内，点它不该把菜单关掉。"""
 
     assert 'target.closest("[data-update-notes]")' in menu
-    # Esc 先收弹层，用户再按一次才收菜单
-    assert "if (notesOpen.value) {" in menu
-    # 菜单关闭时弹层必须一起收，否则它会被落在屏幕上
-    assert "notesOpen.value = false" in menu
+    # Esc 兜底分支：弹层若还开着先收弹层、再按一次才收菜单
+    esc_handler = menu.split("const onDocumentKeydown", 1)[1].split("onMounted(", 1)[0]
+    assert "if (notesOpen.value) {" in esc_handler
+    notes_branch = esc_handler.split("if (notesOpen.value) {", 1)[1].split("}", 1)[0]
+    assert "notesOpen.value = false" in notes_branch
 
 
 def test_ignored_state_is_recoverable(menu: str) -> None:
@@ -171,10 +207,51 @@ def test_dialog_is_a_modal_with_its_own_scroll(dialog: str) -> None:
     assert "overflow-y: auto" in dialog
 
 
+def test_dialog_is_always_light(dialog: str, menu: str) -> None:
+    """更新说明弹层始终亮色：不跟随页面深浅主题。
+
+    正文是长文文档、且这层只是临时查看的浮层——深色主题下暗底长文的阅读密度更差，
+    所以不再在弹层上按 `lightTheme` 切换 `is-light` / `is-dark`，卡片固定使用亮色变量。
+    """
+
+    assert "--notes-bg: #ffffff" in dialog
+    assert "--notes-bg: #171d27" not in dialog  # 旧的暗色底变量已移除
+    assert "is-dark" not in dialog
+    assert "lightTheme" not in dialog
+    # 调用方也不再向弹层传主题开关
+    assert ":light-theme=" not in menu
+
+
 def test_dialog_closes_on_escape_and_backdrop(dialog: str) -> None:
     assert 'event.key === "Escape"' in dialog
     assert "event.stopPropagation()" in dialog
+    # 必须在捕获阶段监听：否则 Esc 会先冒泡到账户菜单 / Dashboard 的 keydown 处理
+    assert 'document.addEventListener("keydown", onKeydown, true)' in dialog
+    assert 'document.removeEventListener("keydown", onKeydown, true)' in dialog
     assert '@click.self="emit(\'close\')"' in dialog
+
+
+def test_dialog_restores_focus_with_trigger_fallback(dialog: str) -> None:
+    """关闭弹层归还焦点时，记录的元素若已被卸载则回退到账户菜单触发器。"""
+
+    assert "const restoreFocus = () => {" in dialog
+    assert "document.body.contains(lastFocused)" in dialog
+    assert '[data-account-trigger]' in dialog
+    assert "restoreFocus()" in dialog
+    # 归还焦点不该带动底层容器滚动
+    assert "preventScroll: true" in dialog
+
+
+def test_dialog_blocks_in_page_anchor_navigation(dialog: str) -> None:
+    """正文里的同页锚点（#xxx）与站内相对路径链接，点击不该改 hash 或离开当前页。"""
+
+    assert "const onBodyClick = (event: MouseEvent) => {" in dialog
+    assert '@click="onBodyClick"' in dialog
+    assert 'node.closest("a[href]")' in dialog
+    assert 'href.startsWith("#")' in dialog
+    assert "event.preventDefault()" in dialog
+    assert "z-index: 220;" in dialog
+    assert "event.isComposing" in dialog
 
 
 def test_dialog_offers_both_repo_links(dialog: str) -> None:

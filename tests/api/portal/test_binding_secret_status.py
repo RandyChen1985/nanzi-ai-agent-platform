@@ -8,18 +8,23 @@
 from __future__ import annotations
 
 import inspect
+import re
 
 import pytest
 
 
 pytestmark = pytest.mark.no_infrastructure
 
+_SECRET_STATUS_PROJECTION_RE = re.compile(
+    r'"secret_status"\s*:\s*\(?\s*secret\.status\b'
+)
+
 
 def test_get_bindings_returns_secret_status():
     from app.api.portal.endpoints import secrets as secrets_endpoints
 
     source = inspect.getsource(secrets_endpoints.get_bindings)
-    assert '"secret_status": secret.status' in source
+    assert _SECRET_STATUS_PROJECTION_RE.search(source)
 
 
 def test_platform_targets_returns_secret_status():
@@ -28,7 +33,7 @@ def test_platform_targets_returns_secret_status():
 
     source = inspect.getsource(secrets_endpoints)
     # 两处绑定投影都带上了
-    assert source.count('"secret_status": secret.status') >= 2
+    assert len(_SECRET_STATUS_PROJECTION_RE.findall(source)) >= 2
 
 
 def test_status_is_the_authoritative_field():

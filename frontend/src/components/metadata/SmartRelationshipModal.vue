@@ -725,6 +725,8 @@ const handleBackToConfig = () => {
   <Teleport to="body">
     <div 
       v-if="show" 
+      role="dialog"
+      aria-modal="true"
       class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 animate-fade-in"
       @click.self="emit('close')"
     >
@@ -1313,6 +1315,8 @@ const handleBackToConfig = () => {
   <Teleport to="body">
     <div 
       v-if="showHelpModal" 
+      role="dialog"
+      aria-modal="true"
       class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 animate-fade-in"
       @click.self="showHelpModal = false"
     >

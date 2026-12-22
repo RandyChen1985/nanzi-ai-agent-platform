@@ -65,7 +65,9 @@ export function ruleSummary(rule: LocatorRule | null | undefined): string {
   const source = rule.key_source.startsWith('arg:')
     ? `入参 ${rule.key_source.slice(4)}`
     : USER_KEY_LABEL[rule.key_source] || rule.key_source
-  return `${target} = ${rule.templates[0] || '{value}'}（取${source}）`
+  const firstTemplate =
+    Array.isArray(rule.templates) && rule.templates.length ? rule.templates[0] : '{value}'
+  return `${target} = ${firstTemplate || '{value}'}（取${source}）`
 }
 
 </script>
@@ -142,6 +144,14 @@ const props = withDefaults(
      * 用户已经填完一整张规则表——选项在这里就不该出现。
      */
     allowModelChoice?: boolean
+    /**
+     * 是否允许「挑不到时回退到同层级固定凭据（fallback_fixed）」。
+     *
+     * Skill 环境变量绑定等「每槽位仅存单一策略」的入口传 false，避免展示无效的回退项。
+     */
+    allowFallbackFixed?: boolean
+    /** 可选覆盖弹窗遮罩 z-index（如嵌套在 z-[9950] 抽屉内时传入 9992）；留空默认走 z-[120]。 */
+    zIndex?: number
   }>(),
   {
     rule: null,
@@ -152,6 +162,8 @@ const props = withDefaults(
     showValuePath: true,
     showValueTemplate: true,
     allowModelChoice: true,
+    allowFallbackFixed: true,
+    zIndex: undefined,
   },
 )
 
@@ -275,34 +287,77 @@ function switchMode(next: LocatorMode) {
   preview.value = null
 }
 
-// 每次打开都按传入值重置：上一个槽位的规则不能漏到下一个槽位
+let previewSeq = 0
+
+// 每次打开都按传入值重置：上一个槽位的规则不能漏到下一个槽位；
+// 同时在捕获阶段监听 Escape，仅关闭当前规则弹窗，防止事件穿透关闭底层抽屉或父弹窗。
 watch(
   () => props.open,
-  (open) => {
+  (open, _prev, onCleanup) => {
+    previewSeq += 1
+    busy.value = false
     if (!open) return
     errorText.value = ''
     preview.value = null
-    draft.value = props.rule ? { ...props.rule, transforms: [...props.rule.transforms], templates: [...props.rule.templates] } : blankRule()
+    if (props.rule) {
+      const base = blankRule()
+      draft.value = {
+        ...base,
+        ...props.rule,
+        transforms: Array.isArray(props.rule.transforms) ? [...props.rule.transforms] : [...base.transforms],
+        templates:
+          Array.isArray(props.rule.templates) && props.rule.templates.length
+            ? [...props.rule.templates]
+            : [...base.templates],
+      }
+    } else {
+      draft.value = blankRule()
+    }
+    if (!props.allowFallbackFixed && draft.value.on_miss === 'fallback_fixed') {
+      draft.value.on_miss = 'fail'
+    }
+    if (!props.allowModelChoice && draft.value.on_miss === 'model') {
+      draft.value.on_miss = 'fail'
+      if (!draft.value.key_source) {
+        draft.value.key_source = props.argOptions.length ? `arg:${props.argOptions[0]}` : 'user.email'
+      }
+    }
+    if (!props.argOptions.length && draft.value.key_source.startsWith('arg:')) {
+      draft.value.key_source = 'user.email'
+    }
     sampleValue.value = ''
     const first = draft.value.key_source.startsWith('arg:') ? draft.value.key_source.slice(4) : ''
     sampleArg.value = first
+
+    const onKeydown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.key !== 'Escape' || e.isComposing) return
+      e.preventDefault()
+      e.stopPropagation()
+      close()
+    }
+    window.addEventListener('keydown', onKeydown, true)
+    onCleanup(() => window.removeEventListener('keydown', onKeydown, true))
   },
 )
 
 const isArgKey = computed(() => draft.value.key_source.startsWith('arg:'))
 const argName = computed(() => (isArgKey.value ? draft.value.key_source.slice(4) : ''))
 
-/** 身份字段下拉 + 该工具的参数列表，分组展示 */
-const keyOptions = computed(() => [
-  {
-    label: '这次调用的入参',
-    options: props.argOptions.map((name) => ({ value: `arg:${name}`, label: `入参 ${name}` })),
-  },
-  {
-    label: '我的身份（补充项：入参里没有可匹配的值时用）',
+/** 身份字段下拉 + 该工具的参数列表，分组展示；无入参候选时隐藏空「这次调用的入参」分组 */
+const keyOptions = computed(() => {
+  const groups: Array<{ label: string; options: Array<{ value: string; label: string }> }> = []
+  if (props.argOptions.length > 0) {
+    groups.push({
+      label: '这次调用的入参',
+      options: props.argOptions.map((name) => ({ value: `arg:${name}`, label: `入参 ${name}` })),
+    })
+  }
+  groups.push({
+    label: props.argOptions.length > 0 ? '我的身份（补充项：入参里没有可匹配的值时用）' : '我的身份',
     options: USER_KEYS,
-  },
-])
+  })
+  return groups
+})
 
 const sampleArg = ref('')
 const sampleValue = ref('')
@@ -379,6 +434,14 @@ function validate(): string {
       return '字段名只能用字母、数字、下划线、点和短横线，并以字母或下划线开头'
     }
   }
+  if (props.showValuePath) {
+    const vpath = (r.value_path || '').trim()
+    if (vpath) {
+      if (vpath.length > 255 || !/^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*$/.test(vpath)) {
+        return '取用字段路径格式不合法（请直接填字段名，如 password、auth.token 或 list.0.id，不要带前导点）'
+      }
+    }
+  }
   return ''
 }
 
@@ -388,6 +451,7 @@ async function runPreview() {
     errorText.value = bad
     return
   }
+  const mySeq = ++previewSeq
   errorText.value = ''
   busy.value = true
   preview.value = null
@@ -405,6 +469,7 @@ async function runPreview() {
       rule: ruleBody,
       sample_args: sampleArgs,
     })
+    if (mySeq !== previewSeq || !props.open) return
     const data = res.data?.data
     preview.value = data
       ? {
@@ -418,9 +483,12 @@ async function runPreview() {
         }
       : null
   } catch (e: any) {
+    if (mySeq !== previewSeq || !props.open) return
     errorText.value = e?.response?.data?.detail || '试算失败'
   } finally {
-    busy.value = false
+    if (mySeq === previewSeq) {
+      busy.value = false
+    }
   }
 }
 
@@ -439,6 +507,7 @@ function normalizeForSubmit() {
   if (rule.target !== 'field') rule.target_field = ''
   rule.templates = rule.templates.map((t) => t.trim()).filter(Boolean)
   rule.value_path = props.showValuePath ? rule.value_path : ''
+  if (rule.value_path) rule.value_path = rule.value_path.trim()
   // `value_template` **不能**这么清。它决定字段集合，是规则本身的一部分；
   // 多值页把控件藏起来（模板改在映射表那里选），藏起来不等于要把值抹掉——
   // 抹掉之后保存规则会静默地把用户选的模板清空，字段下拉随即退回手输。
@@ -470,6 +539,7 @@ function save() {
     <div
       v-if="open"
       class="fixed inset-0 z-[120] flex items-start justify-center overflow-y-auto bg-gray-900/40 p-4 sm:items-center"
+      :style="zIndex ? { zIndex } : undefined"
       @click.self="close"
     >
       <div class="w-full max-w-3xl rounded-xl bg-white shadow-2xl">
@@ -559,7 +629,12 @@ function save() {
                 </optgroup>
               </select>
               <p class="mt-1 text-[11px] leading-relaxed text-gray-400">
-                只列得出模型可见的参数——凭据参数本身不会出现，否则就成了「用一条凭据决定另一条凭据」。
+                <template v-if="argOptions.length > 0">
+                  只列得出模型可见的参数——凭据参数本身不会出现，否则就成了「用一条凭据决定另一条凭据」。
+                </template>
+                <template v-else>
+                  当前场景按执行者的用户身份属性（邮箱、账号名、姓名、部门或用户 ID）动态匹配凭据。
+                </template>
               </p>
             </div>
           </div>
@@ -710,7 +785,7 @@ function save() {
                 class="w-full rounded-md border-gray-300 text-xs shadow-sm focus:border-primary focus:ring-primary"
               >
                 <option value="fail">直接报错，这次调用失败</option>
-                <option value="fallback_fixed">回退到同一层级的固定凭据</option>
+                <option v-if="allowFallbackFixed" value="fallback_fixed">回退到同一层级的固定凭据</option>
                 <option v-if="allowModelChoice" value="model">让模型在可见候选里挑一条</option>
               </select>
               <p

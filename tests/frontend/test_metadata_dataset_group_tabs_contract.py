@@ -149,9 +149,11 @@ def test_tabs_and_card_badge_share_group_filter(view: str) -> None:
 
 
 def test_group_badge_hidden_while_locked(view: str) -> None:
-    """锁定某一组时不再逐条显示分组（每条都是这个组，纯重复信息）；列表视图同理。"""
-    assert '<div v-if="groupFilter === \'all\'" class="mt-1.5 flex items-center gap-1">' in view
-    assert 'v-if="groupFilter === \'all\' && toolGroupName(ds)"' in view
+    """锁定某一组时不再逐条显示分组（每条都是这个组，纯重复信息）；卡片与列表视图均分别遵循。"""
+    grid_start = view.index("v-else-if=\"viewMode === 'grid'\"")
+    list_start = view.index("<!-- List View", grid_start)
+    assert 'v-if="groupFilter === \'all\' && toolGroupName(ds)"' in view[grid_start:list_start]
+    assert 'v-if="groupFilter === \'all\' && toolGroupName(ds)"' in view[list_start:]
 
 
 def test_display_list_applies_group_filter(view: str) -> None:

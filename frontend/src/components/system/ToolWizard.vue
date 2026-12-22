@@ -13,8 +13,16 @@
 import { computed, ref, watch } from 'vue'
 import { CheckIcon } from '@heroicons/vue/24/outline'
 import { isParsedRequest, parseRequestInput, type ParsedRequest } from '../../utils/toolImport'
-import { buildLocationMap, buildDraftParams, buildDraftSchema, type DraftParam } from '../../utils/toolDraft'
+import {
+    buildLocationMap,
+    buildDraftParams,
+    buildDraftSchema,
+    hydrateWizardFromForm,
+    parseOverwriteWarning,
+    type DraftParam,
+} from '../../utils/toolDraft'
 import { parseToolSchema } from '../../utils/toolSchema'
+import { useConfirm } from '@/composables/useConfirm'
 import ToolParamEditor from './ToolParamEditor.vue'
 import ApiToolTester from './ApiToolTester.vue'
 import ToolSigningEditor from './ToolSigningEditor.vue'
@@ -45,7 +53,9 @@ const hasUnsavedMapping = (): boolean =>
 
 defineExpose({ flushPending, hasUnsavedMapping })
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
+    /** 编辑器当前是否停在向导页。父组件用 v-show 保活，所以靠它触发「切到向导时回读表单」。 */
+    active?: boolean
     toolForm: {
         id?: string
         name: string
@@ -62,7 +72,11 @@ const props = defineProps<{
         is_active: boolean
         group_name: string
     }
-}>()
+}>(), {
+    active: true,
+})
+
+const { confirm } = useConfirm()
 
 const STEPS = [
     { id: 1, title: '粘贴请求', hint: '从接口文档复制一条 curl 或 URL' },
@@ -81,6 +95,10 @@ const draftParams = ref<DraftParam[]>([])
 const staleParams = ref(false)
 /** 解析成功时所依据的那段文本：用来区分「真的改了」与「只是被程序重新赋值」 */
 const parsedFromText = ref('')
+/** 由表单回填时的输入文本；dirty 判断不能把程序回填误算成用户输入。 */
+const hydratedPasteText = ref<string | null>(null)
+let hydratedOnce = false
+let lastSyncedRequest = ''
 
 /** 一键填示例：接口文档里最常见的那种 curl，路径参数 / 请求头 / 请求体都占全了。 */
 const EXAMPLE_CURL = `curl -X POST 'https://api.example.com/v1/orders/{order_id}/refund' \\
@@ -98,6 +116,50 @@ const writeDraftParams = (params: DraftParam[]) => {
     staleParams.value = false
 }
 
+/** 只追踪请求定义本身。名字、描述、业务分组的改动不会让向导快照失效。 */
+const requestSnapshot = (): string => JSON.stringify([
+    props.toolForm.method,
+    props.toolForm.url_template,
+    props.toolForm.headers_str,
+    props.toolForm.parameter_schema_str,
+])
+
+/**
+ * 编辑已有工具时，向导要从共享的 toolForm 反读，而不是只认第 1 步的粘贴框。
+ *
+ * 只拷贝到向导自己的「展示快照」，不回写、不重排参数定义：因此手工写的描述、
+ * 类型与系统级参数都会原样保留。再次切入向导且表单未变时不会重跑，保留向导进度。
+ */
+const hydrateFromForm = () => {
+    hydratedOnce = true
+    lastSyncedRequest = requestSnapshot()
+    const hydration = hydrateWizardFromForm(props.toolForm)
+    if (!hydration) {
+        hydratedPasteText.value = null
+        pasteText.value = ''
+        parsed.value = null
+        draftParams.value = []
+        warnings.value = []
+        parseError.value = ''
+        parsedFromText.value = ''
+        staleParams.value = false
+        emit('dirty-change', false)
+        step.value = Math.min(step.value, maxStep.value)
+        return
+    }
+    const text = String(props.toolForm.url_template || '').trim()
+    hydratedPasteText.value = text
+    pasteText.value = text
+    parsed.value = hydration.parsed
+    draftParams.value = hydration.draftParams
+    warnings.value = hydration.parsed.warnings
+    parseError.value = ''
+    parsedFromText.value = text
+    staleParams.value = false
+    emit('dirty-change', false)
+    step.value = Math.min(step.value, maxStep.value)
+}
+
 /** 唯一会覆盖参数的操作：由按钮点击触发（解析成功后的首次生成走 writeDraftParams）。 */
 const regenerateParams = () => {
     if (!parsed.value) return
@@ -113,10 +175,12 @@ const applyParsed = (result: ParsedRequest) => {
     props.toolForm.headers_str = JSON.stringify(result.headers, null, 2)
     writeDraftParams(buildDraftParams(result))
     parsedFromText.value = pasteText.value
+    hydratedOnce = true
+    lastSyncedRequest = requestSnapshot()
     step.value = 2
 }
 
-const parsePasted = () => {
+const parsePasted = async () => {
     const result = parseRequestInput(pasteText.value)
     if (!isParsedRequest(result)) {
         parseError.value = result.error
@@ -124,24 +188,38 @@ const parsePasted = () => {
         warnings.value = []
         return
     }
+    const warning = parseOverwriteWarning(props.toolForm, result)
+    if (warning) {
+        const ok = await confirm({
+            title: '解析会覆盖当前配置',
+            message: `${warning}。继续会用这条请求重新生成请求头和普通参数，原内容将被替换且无法撤销。`,
+            confirmText: '覆盖并继续',
+            cancelText: '保留当前配置',
+            danger: true,
+        })
+        if (!ok) return
+    }
     applyParsed(result)
 }
 
 /** 插入示例后顺手解析掉——这是给「想立刻看看效果」的人用的 */
-const insertExample = () => {
+const insertExample = async () => {
     pasteText.value = EXAMPLE_CURL
-    parsePasted()
+    await parsePasted()
 }
 
 watch(pasteText, (value) => {
     // 只标记「可能过期」，且只在内容**真的变了**时标记：这里若自动重算，
     // 用户在第 3 步手改过的描述/默认值就被悄悄抹掉了。
     if (parsed.value && value !== parsedFromText.value) staleParams.value = true
-})
-
-// 向导内部的粘贴文本不属于 toolForm；单独上报，父组件的未保存保护才能覆盖它。
-watch(pasteText, (value) => {
-    emit('dirty-change', Boolean(value.trim()) || step.value > 1)
+    // 向导内部的粘贴文本不属于 toolForm；单独上报，父组件的未保存保护才能覆盖它。
+    // 从表单回填的文本是干净基线，不能把「程序回填」当用户输入而误报未保存。
+    emit(
+        'dirty-change',
+        hydratedPasteText.value !== null
+            ? value !== hydratedPasteText.value
+            : Boolean(value.trim()) || step.value > 1,
+    )
 })
 
 const locationMap = computed(() => buildLocationMap(draftParams.value))
@@ -184,6 +262,17 @@ const maxStep = computed(() => {
     }
     return STEPS.length
 })
+
+// 父组件从表单切到向导时，若 toolForm 在这次切换前改过，就重新回填快照。
+// 从向导切回表单前先记下当前快照，避免把用户在向导里未提交的粘贴内容冲掉。
+// 必须放在 maxStep 之后：immediate 首次执行时 hydrate 会按当前门禁收敛步骤。
+watch(() => props.active, (active) => {
+    if (!active) {
+        if (hydratedOnce) lastSyncedRequest = requestSnapshot()
+        return
+    }
+    if (!hydratedOnce || requestSnapshot() !== lastSyncedRequest) hydrateFromForm()
+}, { immediate: true })
 
 const currentBlocker = computed(() => stepBlockers.value[step.value] || '')
 /** 回退与停留永远允许；向前只能走到「全部前序都已通过」的位置 */

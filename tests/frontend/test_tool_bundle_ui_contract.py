@@ -96,7 +96,7 @@ def test_api_rows_show_pending_credential_badge():
     source = _source(REGISTRY)
     assert "待补凭据" in source
     assert "toolPendingCredentials(t)" in source
-    assert "pendingCredentialHeaders(tool.headers)" in source
+    assert "pendingCredentialHeaders(tool.headers, tool.bound_header_names || [])" in source
 
 
 def test_script_tab_has_export_and_import_buttons():

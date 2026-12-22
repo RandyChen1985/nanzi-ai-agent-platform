@@ -23,6 +23,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  (e: 'snippet'): void
   (e: 'usage'): void
   (e: 'audit'): void
   (e: 'edit'): void
@@ -33,7 +34,7 @@ const emit = defineEmits<{
   (e: 'delete'): void
 }>()
 
-type Action = 'usage' | 'audit' | 'edit' | 'rotate' | 'grant' | 'disable' | 'enable' | 'delete'
+type Action = 'snippet' | 'usage' | 'audit' | 'edit' | 'rotate' | 'grant' | 'disable' | 'enable' | 'delete'
 
 const open = ref(false)
 const menuStyle = ref<Record<string, string>>({})
@@ -41,9 +42,9 @@ const menuRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLElement | null>(null)
 
 const MENU_WIDTH = 160
-//: 六到七项（使用记录 / 变更记录 / 编辑 / 轮换 / 授权 / 停用或恢复 / 删除）约 262px。
+//: 七到八项（生成脚本代码 / 使用记录 / 变更记录 / 编辑 / 轮换 / 授权 / 停用或恢复 / 删除）约 294px。
 //: 只用于展开第一帧的落点，`toggle()` 随后按实测高度再摆一次。
-const ESTIMATED_HEIGHT = 262
+const ESTIMATED_HEIGHT = 294
 const GAP = 6
 
 function place(rect: DOMRect | undefined, height: number) {
@@ -89,7 +90,8 @@ function fire(action: Action) {
   open.value = false
   // 逐个分发而不是 `emit(action)`：defineEmits 生成的是重载签名，
   // 传联合类型过不了类型检查（每个重载都要求精确的参数类型）。
-  if (action === 'usage') emit('usage')
+  if (action === 'snippet') emit('snippet')
+  else if (action === 'usage') emit('usage')
   else if (action === 'audit') emit('audit')
   else if (action === 'edit') emit('edit')
   else if (action === 'rotate') emit('rotate')
@@ -159,6 +161,7 @@ const itemClass =
   <Teleport to="body">
     <div v-if="open" class="fixed inset-0 z-[320]" role="presentation" @click="open = false">
       <div ref="menuRef" class="rounded-xl border border-gray-200 bg-white p-1 shadow-2xl" :style="menuStyle" role="menu" @click.stop>
+        <button type="button" :class="itemClass" role="menuitem" @click="fire('snippet')">生成脚本代码</button>
         <button type="button" :class="itemClass" role="menuitem" @click="fire('usage')">使用记录</button>
         <button type="button" :class="itemClass" role="menuitem" @click="fire('audit')">变更记录</button>
         <button type="button" :class="itemClass" role="menuitem" @click="fire('edit')">编辑</button>

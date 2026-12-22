@@ -895,7 +895,7 @@ onUnmounted(() => {
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
               </button>
               <button 
-                v-if="hasPermission('element:metadata:delete_table')"
+                v-if="hasPermission('element:metadata:edit')"
                 @click="deleteId = r.id!"
                 class="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
                 title="删除关系"
@@ -1003,7 +1003,7 @@ onUnmounted(() => {
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
                   </button>
                   <button 
-                    v-if="hasPermission('element:metadata:delete_table')"
+                    v-if="hasPermission('element:metadata:edit')"
                     @click="deleteId = r.id!"
                     class="p-1 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
                     title="删除关系"
@@ -1035,6 +1035,8 @@ onUnmounted(() => {
     <Teleport to="body">
       <div
         v-if="showModal"
+        role="dialog"
+        aria-modal="true"
         class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
         @click.self="showModal = false"
       >
@@ -1214,6 +1216,8 @@ onUnmounted(() => {
     <Teleport to="body">
       <div
         v-if="deleteId"
+        role="dialog"
+        aria-modal="true"
         class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
         @click.self="deleteId = null"
       >
@@ -1264,6 +1268,8 @@ onUnmounted(() => {
     <Teleport to="body">
       <div
         v-if="showBatchDeleteModal"
+        role="dialog"
+        aria-modal="true"
         class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
         @click.self="showBatchDeleteModal = false"
       >

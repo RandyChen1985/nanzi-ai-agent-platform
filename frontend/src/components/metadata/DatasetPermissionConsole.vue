@@ -1365,6 +1365,8 @@ const subjectBadgeClass = (kind: SubjectKind) =>
     <Teleport to="body">
       <div
         v-if="drawerOpen"
+        role="dialog"
+        aria-modal="true"
         class="fixed inset-0 z-[100] flex justify-end bg-black/40 backdrop-blur-sm"
         @click.self="closeDrawer"
       >
@@ -1716,6 +1718,8 @@ const subjectBadgeClass = (kind: SubjectKind) =>
     <Teleport to="body">
       <div
         v-if="scopeHelp"
+        role="dialog"
+        aria-modal="true"
         class="fixed inset-0 z-[110] flex items-start justify-center overflow-y-auto bg-black/40 p-4 backdrop-blur-sm sm:p-8"
         @click.self="scopeHelpKey = null"
       >
@@ -1782,6 +1786,8 @@ const subjectBadgeClass = (kind: SubjectKind) =>
     <Teleport to="body">
       <div
         v-if="simModalOpen"
+        role="dialog"
+        aria-modal="true"
         class="fixed inset-0 z-[110] flex items-start justify-center overflow-y-auto bg-black/40 p-4 backdrop-blur-sm sm:p-8"
         @click.self="closeSimModal"
       >

@@ -5,6 +5,10 @@ import SkillFlowGuideBanner from '../components/skill/SkillFlowGuideBanner.vue'
 import SkillPersonalMenu from '../components/skill/SkillPersonalMenu.vue'
 import SkillShareDialog from '../components/skill/SkillShareDialog.vue'
 import SkillPublicationHistoryDrawer from '../components/skill/SkillPublicationHistoryDrawer.vue'
+import SkillCredentialAuditPanel, {
+  type AuditSummaryPayload,
+} from '../components/skill/SkillCredentialAuditPanel.vue'
+import SkillEnvBindingsPanel from '../components/skill/SkillEnvBindingsPanel.vue'
 import {
   PUBLICATION_STATUS_LABELS,
   availablePublisherNames,
@@ -714,6 +718,35 @@ const refreshSkillLists = async () => {
 const mobileToolsSheetOpen = ref(false)
 const mobileCreateSheetOpen = ref(false)
 const mobileDrawerTab = ref<'editor' | 'files'>('editor')
+const drawerMainTab = ref<'code' | 'audit' | 'env'>('code')
+const drawerEnvTabMounted = ref(false)
+const skillEnvBindingsPanelRef = ref<InstanceType<typeof SkillEnvBindingsPanel> | null>(null)
+const drawerAuditSummary = ref<AuditSummaryPayload | null>(null)
+const drawerEnvBindingCount = ref<number | null>(null)
+const pendingBindEnvVar = ref('')
+const drawerCredentialAuditEndpoint = computed(() => {
+  if (!activeSkillId.value) return ''
+  const apiPrefix = resolveSkillApiPrefix(activeSkillId.value, activeSkillScope.value)
+  return `${apiPrefix}/${encodeURIComponent(activeSkillId.value)}/credential-audit`
+})
+const drawerEnvBindingsEndpoint = computed(() => {
+  if (!activeSkillId.value) return ''
+  const apiPrefix = resolveSkillApiPrefix(activeSkillId.value, activeSkillScope.value)
+  return `${apiPrefix}/${encodeURIComponent(activeSkillId.value)}/env-bindings`
+})
+const openFileFromAudit = async (path: string) => {
+  drawerMainTab.value = 'code'
+  await selectFileForEdit(path)
+}
+const openEnvBindingsFromAudit = (varName: string) => {
+  pendingBindEnvVar.value = varName
+  drawerMainTab.value = 'env'
+}
+const handleEnvBindingsSaved = (count: number) => {
+  drawerEnvBindingCount.value = count
+  // 环境变量绑定变更会影响凭据体检结果，清掉旧徽标让下次切体检自动按最新绑定重算
+  drawerAuditSummary.value = null
+}
 
 const resetMobileOverlays = () => {
   mobileToolsSheetOpen.value = false
@@ -740,6 +773,28 @@ const onMobileBreakpointChange = () => {
 
 watch(mobileDrawerTab, (tab) => {
   if (tab === 'files' && showDrawer.value) {
+    void nextTick(() => {
+      if (activeSkill30DayTotal.value > 0 || activeSkillAllTimeTotal.value > 0) {
+        renderSkillDrawerChart()
+        skillDrawerChartInstance?.resize()
+      }
+    })
+  }
+})
+
+watch(drawerMainTab, (tab) => {
+  if (tab === 'env' && showDrawer.value) {
+    if (!drawerEnvTabMounted.value) {
+      drawerEnvTabMounted.value = true
+    } else if (
+      !skillEnvBindingsPanelRef.value?.hasUnsavedChanges?.() &&
+      !skillEnvBindingsPanelRef.value?.isBusy?.()
+    ) {
+      // 切回环境变量 Tab 且无未保存草稿、无在途保存/加载时刷新最新绑定与脚本扫描结果
+      void skillEnvBindingsPanelRef.value?.loadAll?.()
+    }
+  }
+  if (tab === 'code' && showDrawer.value) {
     void nextTick(() => {
       if (activeSkill30DayTotal.value > 0 || activeSkillAllTimeTotal.value > 0) {
         renderSkillDrawerChart()
@@ -1865,6 +1920,11 @@ const openSkillDetail = async (skillId: string) => {
   selectedDirectoryPath.value = ''
   editorMode.value = 'preview'
   mobileDrawerTab.value = 'editor'
+  drawerMainTab.value = 'code'
+  drawerEnvTabMounted.value = false
+  drawerAuditSummary.value = null
+  drawerEnvBindingCount.value = null
+  pendingBindEnvVar.value = ''
   showDrawer.value = true
   disposeSkillDrawerChart()
   await Promise.all([fetchSkillDetail(skillId), loadSkillDrawerStats()])
@@ -2148,6 +2208,8 @@ const saveFileContent = async () => {
     if (response.data && response.data.status === 'success') {
       showToast('文件保存成功', 'success')
       originalContent.value = editingContent.value
+      // 脚本内容可能已修改，清掉旧的体检徽标分数，切回体检 Tab 时自动重新扫描最新代码
+      drawerAuditSummary.value = null
       // 重新获取详情以更新文件树大小
       await fetchSkillDetail(activeSkillId.value)
     }
@@ -2958,6 +3020,16 @@ onUnmounted(() => {
               </div>
               <pre class="max-h-64 overflow-auto rounded-lg bg-slate-900 p-3 text-[11px] leading-relaxed text-slate-100 sm:max-h-72">{{ publicationReviewFileContent || '（该文件为空或不可预览）' }}</pre>
             </div>
+          </div>
+          <!-- 发布快照脚本凭据体检门禁：只读扫描 .py / .sh，提醒明文密钥与凭据规范问题 -->
+          <div class="mt-3">
+            <SkillCredentialAuditPanel
+              :endpoint="`/api/portal/skills/publication-requests/${activePublicationReview.version_id}/credential-audit`"
+              :skill-name="activePublicationReview.name"
+              :skill-id="activePublicationReview.platform_skill_id || activePublicationReview.skill_id"
+              :review-mode="true"
+              @fill-reject-comment="publicationReviewComment = $event"
+            />
           </div>
           <textarea
             v-model="publicationReviewComment"
@@ -4287,8 +4359,62 @@ onUnmounted(() => {
             </button>
           </div>
 
+          <!-- 抽屉主视图切换条：文档与脚本代码 / 凭据规范体检 / 环境变量绑定 -->
+          <div class="flex shrink-0 items-center justify-between gap-2 border-b border-gray-200 bg-white px-3.5 py-2 sm:px-6">
+            <div class="inline-flex flex-wrap rounded-xl bg-gray-100 p-0.5 text-xs">
+              <button
+                type="button"
+                class="rounded-lg px-3 py-1.5 font-bold transition-all"
+                :class="drawerMainTab === 'code' ? 'bg-white text-primary shadow-2xs' : 'text-gray-500 hover:text-gray-800'"
+                @click="drawerMainTab = 'code'"
+              >文档与脚本代码</button>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition-all"
+                :class="drawerMainTab === 'audit' ? 'bg-white text-primary shadow-2xs' : 'text-gray-500 hover:text-gray-800'"
+                @click="drawerMainTab = 'audit'"
+              >
+                <span>凭据规范体检</span>
+                <span
+                  v-if="drawerAuditSummary && (drawerAuditSummary.critical + drawerAuditSummary.error) > 0"
+                  class="rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                  :class="drawerAuditSummary.critical > 0 ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'"
+                >{{ drawerAuditSummary.critical + drawerAuditSummary.error }}</span>
+                <span
+                  v-else-if="drawerAuditSummary && drawerAuditSummary.truncated"
+                  class="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700"
+                >未全量</span>
+                <span
+                  v-else-if="drawerAuditSummary && drawerAuditSummary.scanned_files > 0"
+                  class="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700"
+                >{{ drawerAuditSummary.score }}分</span>
+              </button>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition-all"
+                :class="drawerMainTab === 'env' ? 'bg-white text-primary shadow-2xs' : 'text-gray-500 hover:text-gray-800'"
+                @click="drawerMainTab = 'env'"
+              >
+                <span>环境变量绑定</span>
+                <span
+                  v-if="drawerEnvBindingCount !== null && drawerEnvBindingCount > 0"
+                  class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-bold text-primary"
+                >{{ drawerEnvBindingCount }}</span>
+              </button>
+            </div>
+            <span class="hidden text-[11px] text-gray-400 sm:inline">
+              {{
+                drawerMainTab === 'audit'
+                  ? '静态检查 .py / .sh 是否规范使用 nanzi-credential get 或已托管环境变量'
+                  : drawerMainTab === 'env'
+                    ? '可视化绑定环境变量，Bash 执行本技能脚本时按单命令作用域自动注入'
+                    : '在线编辑或预览技能文档与脚本资产'
+              }}
+            </span>
+          </div>
+
           <!-- 移动端（<lg）双 Tab 切屏条：告别 60vh/40vh 上下硬劈双重滚动 -->
-          <div class="shrink-0 border-b border-gray-200 bg-white px-3.5 py-2 lg:hidden">
+          <div v-if="drawerMainTab === 'code'" class="shrink-0 border-b border-gray-200 bg-white px-3.5 py-2 lg:hidden">
             <div class="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 p-1">
               <button
                 type="button"
@@ -4305,8 +4431,46 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- 抽屉主要内容：移动端全屏切屏单栏，桌面端 lg 及以上左右双栏 -->
-          <div class="flex-1 flex flex-col lg:flex-row overflow-hidden min-h-0 bg-slate-50 dark:bg-gray-900">
+          <!-- 凭据体检视图 -->
+          <div
+            v-if="drawerMainTab === 'audit'"
+            class="flex-1 overflow-y-auto bg-slate-50 p-3.5 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-5"
+          >
+            <SkillCredentialAuditPanel
+              v-if="drawerCredentialAuditEndpoint"
+              :endpoint="drawerCredentialAuditEndpoint"
+              :skill-name="activeSkillName"
+              :skill-id="activeSkillId"
+              @loaded="drawerAuditSummary = $event"
+              @open-file="openFileFromAudit"
+              @bind-env="openEnvBindingsFromAudit"
+            />
+          </div>
+
+          <!-- 环境变量可视化绑定视图：首次点开懒挂载，后续用 v-show 保留未保存草稿；无草稿切回自动刷新 -->
+          <div
+            v-if="drawerEnvTabMounted"
+            v-show="drawerMainTab === 'env'"
+            class="flex-1 overflow-y-auto bg-slate-50 p-3.5 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-5"
+          >
+            <SkillEnvBindingsPanel
+              v-if="drawerEnvBindingsEndpoint"
+              ref="skillEnvBindingsPanelRef"
+              :bindings-endpoint="drawerEnvBindingsEndpoint"
+              :audit-endpoint="drawerCredentialAuditEndpoint"
+              :skill-name="activeSkillName"
+              :skill-id="activeSkillId"
+              :scope="activeSkillScope"
+              :pending-import-var="pendingBindEnvVar"
+              @loaded="drawerEnvBindingCount = $event"
+              @saved="handleEnvBindingsSaved"
+              @go-audit="drawerMainTab = 'audit'"
+              @consume-import-var="pendingBindEnvVar = ''"
+            />
+          </div>
+
+          <!-- 抽屉主要内容：用 v-show 保留编辑器滚动位置与右侧 ECharts DOM，切回时无需重建 -->
+          <div v-show="drawerMainTab === 'code'" class="flex-1 flex flex-col lg:flex-row overflow-hidden min-h-0 bg-slate-50 dark:bg-gray-900">
             <!-- 左侧：在线编辑器 -->
             <div
               class="flex-1 lg:flex-[1.8] flex-col border-gray-200 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:p-5 lg:border-r bg-white dark:bg-gray-800 overflow-hidden min-h-0"

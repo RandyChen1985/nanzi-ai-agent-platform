@@ -3096,6 +3096,7 @@ async def _policy_docker_workspace(
     #: 让主服务重启后仍能识别「同 ID 发布了新版、目录已被 os.replace 换掉」。
     skills_mount_identity: str | None = None
     direct_mount_active = False
+    public_skill_ids: list[str] = []
     effective_skill_paths: list[str] | None = skill_paths
     #: 技能集合令牌 = 这一台沙箱的身份（目录 / 指纹 / 容器名同源）。缺省即单份历史布局。
     layout = _skill_paths_cache_token(skill_paths)
@@ -3138,6 +3139,8 @@ async def _policy_docker_workspace(
             )
         else:
             # 回退路径（无法映射宿主机公共技能路径时沿用旧版 .seed 复制）
+            public_entries = _extract_public_skill_entries(skill_paths)
+            public_skill_ids = [sid for sid, _ in public_entries]
             async with _sandbox_host_prepare_lock(host_workdir):
                 _migrate_legacy_sandbox_skills_dir(host_workdir, layout)
                 os.makedirs(_sandbox_skills_dir(host_workdir, layout), exist_ok=True)
@@ -3258,6 +3261,12 @@ async def _policy_docker_workspace(
         workspace._platform_execution_backend = SANDBOX_POLICY_DOCKER
         workspace._platform_sandbox_public_docs_mounted = public_docs_source is not None
         workspace._platform_sandbox_skills_direct_mounted = direct_mount_active
+        workspace._platform_sandbox_allowed_public_skill_ids = frozenset(public_skill_ids)
+        workspace._platform_sandbox_seed_skills_dir = (
+            _sandbox_skills_dir(host_workdir, layout)
+            if (host_workdir and not direct_mount_active)
+            else None
+        )
         workspace._platform_sandbox_skill_layout = "flat" if direct_mount_active else "seed"
         workspace._platform_sandbox_direct_skills_fingerprint = direct_skills_fingerprint
         workspace._platform_workspace_id = workspace_id or getattr(
@@ -6786,6 +6795,8 @@ async def _policy_k8s_workspace(
 
     if k8s_host_workdir and not direct_mount_active:
         # 回退路径（独立 PVC 或公共技能不在共享 PVC 根下）：沿用旧版 .seed 治理。
+        public_entries = _extract_public_skill_entries(skill_paths)
+        public_skill_ids = [sid for sid, _ in public_entries]
         async with _sandbox_host_prepare_lock(k8s_host_workdir):
             _migrate_legacy_sandbox_skills_dir(k8s_host_workdir, layout)
             os.makedirs(_sandbox_skills_dir(k8s_host_workdir, layout), exist_ok=True)
@@ -6855,6 +6866,12 @@ async def _policy_k8s_workspace(
     workspace._platform_sandbox_team_mount_plan = team_plan
     workspace._platform_sandbox_team_mount_specs = team_specs
     workspace._platform_sandbox_skills_direct_mounted = direct_mount_active
+    workspace._platform_sandbox_allowed_public_skill_ids = frozenset(public_skill_ids)
+    workspace._platform_sandbox_seed_skills_dir = (
+        _sandbox_skills_dir(k8s_host_workdir, layout)
+        if (k8s_host_workdir and not direct_mount_active)
+        else None
+    )
     workspace._platform_sandbox_skill_layout = "flat" if direct_mount_active else "seed"
     workspace._platform_sandbox_direct_skills_fingerprint = direct_skills_fingerprint
     if k8s_host_workdir and not direct_mount_active:
@@ -12236,6 +12253,10 @@ class _ScriptCredentialBashContext:
         "workdir",
         "registered",
         "peek_broken",
+        "skill_env_host_path",
+        "skill_env_filename",
+        "skill_env_values",
+        "skill_env_registered",
     )
 
     def __init__(
@@ -12250,6 +12271,11 @@ class _ScriptCredentialBashContext:
         #: Redis 读失败过一次就不再逐 chunk 重试：输出有多少块就会刷多少条告警，
         #: 而脱敏本来也拿不到值了，重复尝试没有收益。
         self.peek_broken = False
+        #: Skill 单命令作用域注入的一次性环境变量文件（宿主路径与文件名）及明文值（仅用于输出脱敏）
+        self.skill_env_host_path: str = ""
+        self.skill_env_filename: str = ""
+        self.skill_env_values: tuple[str, ...] = ()
+        self.skill_env_registered: bool = False
 
 
 class _ScriptCredentialBashNativeTool:
@@ -12282,6 +12308,7 @@ class _ScriptCredentialBashNativeTool:
         sandboxed: bool,
         user_info: Any,
         conversation_id: str | None,
+        sandbox_ws: Any = None,
     ) -> None:
         self._native_tool = native_tool
         self._workdir = workdir
@@ -12289,6 +12316,7 @@ class _ScriptCredentialBashNativeTool:
         self._sandboxed = sandboxed
         self._user_info = user_info
         self._conversation_id = conversation_id
+        self._sandbox_ws = sandbox_ws
         self.name = getattr(native_tool, "name", "")
 
     def __getattr__(self, attribute: str) -> Any:
@@ -12473,6 +12501,13 @@ class _ScriptCredentialBashNativeTool:
                     f'if [ ! -d "$NANZI_H" ] && [ -d {shlex.quote(view_dir)} ]; then '
                     f"NANZI_H={shlex.quote(view_dir)}; fi; "
                 )
+        elif helper_dir:
+            # 本机非沙箱模式下若命令指定跨目录 cwd（如 /tmp 或技能目录），
+            # `$(pwd)` 向上回溯找不到工作区 .nanzi，必须用精确宿主 helper_dir 兜底。
+            fallback_view = (
+                f'if [ ! -d "$NANZI_H" ] && [ -d {shlex.quote(helper_dir)} ]; then '
+                f"NANZI_H={shlex.quote(helper_dir)}; fi; "
+            )
         # 全部用 if/then/fi，不用 `[ -d x ] || { ...; }`：后者在候选都不存在时
         # 返回非零，用户脚本若带 `set -e` 会被这行前缀直接打断。取凭据找不到
         # helper 只该让 helper 报错，不该让本来无关的命令失败。
@@ -12487,10 +12522,240 @@ class _ScriptCredentialBashNativeTool:
             f'export NANZI_TICKET_FILE="$NANZI_H/{TICKET_FILE_PREFIX}{ctx.jti}"; '
             'export PATH="$NANZI_H:$PATH";'
         )
-        return f"{prelude}\n{command}"
+        body = command
+        if ctx.skill_env_filename:
+            from app.services.secrets.skill_bash_env import wrap_command_with_skill_env
+
+            body = wrap_command_with_skill_env(command, env_filename=ctx.skill_env_filename)
+        return f"{prelude}\n{body}"
+
+    async def _prepare_skill_env(
+        self,
+        command: str,
+        kwargs: Mapping[str, Any],
+        ctx: _ScriptCredentialBashContext,
+        identity: tuple[str, str, str],
+    ) -> str:
+        """若本次命令命中已绑定环境变量的 Skill，写入单次 0600 瞬时文件并返回清洗后命令。"""
+        import posixpath
+
+        from app.core.config import settings
+        from app.services.ai.skill_resolver import (
+            get_user_personal_skills_dir,
+            resolve_personal_skill_dir,
+        )
+        from app.services.secrets.injection import denial_text, list_bound_slots, resolve_skill_env
+        from app.services.secrets.policy import CONSUMER_SKILL, DENY_COMMAND_GUARD, SCENE_SCRIPT_ENV
+        from app.services.secrets.skill_bash_env import (
+            inspect_skill_bash_command,
+            strip_conflicting_inline_env,
+            write_skill_env_file,
+        )
+        from app.services.skill_env_binding_service import skill_consumer_id
+
+        user_id, conversation_id, _dept_code = identity
+        # 计算与 _SandboxSessionBashNativeTool 一致的命令视角默认工作目录
+        if self._sandboxed:
+            helper_view = self._helper_dir_in_command_view()
+            session_view_cwd = (
+                posixpath.dirname(helper_view)
+                if helper_view
+                else DOCKER_WORKSPACE_LOGICAL_ROOT
+            )
+        else:
+            session_view_cwd = self._workdir or "."
+
+        raw_cwd = str(kwargs.get("cwd") or "").strip()
+        if not raw_cwd:
+            effective_cwd = session_view_cwd
+        elif self._sandboxed:
+            mapped_cwd, _ = rewrite_host_workspace_paths_to_sandbox(
+                raw_cwd,
+                host_root=self._host_root or "",
+                logical_root=DOCKER_WORKSPACE_LOGICAL_ROOT,
+            ) if self._host_root else (raw_cwd, False)
+            if mapped_cwd.startswith("/"):
+                effective_cwd = posixpath.normpath(mapped_cwd)
+            else:
+                effective_cwd = posixpath.normpath(
+                    posixpath.join(DOCKER_WORKSPACE_LOGICAL_ROOT, mapped_cwd)
+                )
+        else:
+            effective_cwd = raw_cwd
+
+        # 沙箱模式下先用命令视角重写一次宿主路径（仅用于识别归属，不改动原 command），
+        # 避免外层按宿主机路径判为个人技能、内层 _SandboxSessionBashNativeTool 再重写成
+        # `/workspace/skills/...`（直挂平台技能）导致跨作用域错位。
+        inspect_command = command
+        if self._sandboxed and self._host_root:
+            inspect_command, _ = rewrite_host_workspace_paths_to_sandbox(
+                command,
+                host_root=self._host_root,
+                logical_root=DOCKER_WORKSPACE_LOGICAL_ROOT,
+            )
+
+        # 读取沙箱直挂状态与本次会话允许的公共技能白名单：
+        # 1. 直挂模式下 `/workspace/skills/<id>` 仅对白名单内且只读挂载的平台技能放行全局注入；
+        # 2. 回退 `.seed` 可写模式下，若宿主机可访问 `.seed` 副本目录则按「白名单 + SHA256 与宿主源文件一致」
+        #    防篡改放行（兼顾本地/独立环境可用性与防篡改安全）；若无法访问副本目录则 fail-closed 禁止全局注入。
+        direct_mount_public_skills = False
+        allowed_public_skill_ids: frozenset[str] | None = None
+        allow_global_injection = True
+        seed_skills_copy_root: str | None = None
+        if self._sandboxed and self._sandbox_ws is not None:
+            real_ws = getattr(self._sandbox_ws, "_real_sandbox_ws", None) or self._sandbox_ws
+            # 懒加载沙箱尚未实例化容器前，如果本条命令涉及技能路径，先 ensure_ready() 拉起容器
+            # （下微秒反正就要进容器执行此 Bash），直接读取真实挂载属性与已同步完成的 .seed 目录，
+            # 避免两套策略推导漂移或首次调用绕过防篡改。
+            if (
+                isinstance(self._sandbox_ws, LazySandboxWorkspaceProxy)
+                and getattr(self._sandbox_ws, "_real_sandbox_ws", None) is None
+                and ("skills" in inspect_command or "skills" in effective_cwd)
+            ):
+                try:
+                    real_ws = await self._sandbox_ws.ensure_ready()
+                except Exception:  # noqa: BLE001 - 拉起失败时 fail-closed，交给后续工具报错
+                    allow_global_injection = False
+                    real_ws = self._sandbox_ws
+
+            has_direct_flag = hasattr(real_ws, "_platform_sandbox_skills_direct_mounted")
+            if has_direct_flag:
+                direct_mount_public_skills = bool(
+                    getattr(real_ws, "_platform_sandbox_skills_direct_mounted", False)
+                )
+                raw_allowed = getattr(
+                    real_ws, "_platform_sandbox_allowed_public_skill_ids", None
+                )
+                allowed_public_skill_ids = (
+                    frozenset(raw_allowed) if raw_allowed is not None else frozenset()
+                )
+                if not direct_mount_public_skills:
+                    seed_dir = getattr(real_ws, "_platform_sandbox_seed_skills_dir", None)
+                    if seed_dir and os.path.isdir(str(seed_dir)):
+                        seed_skills_copy_root = str(seed_dir)
+                    else:
+                        # 无法校验 `.seed` 副本防篡改（如独立远程 PVC），fail-closed 拒绝全局自动注入
+                        allow_global_injection = False
+            elif isinstance(self._sandbox_ws, LazySandboxWorkspaceProxy):
+                # 非技能命令或拉起失败时 fail-closed
+                allow_global_injection = False
+
+        personal_root = get_user_personal_skills_dir(self._user_info) or None
+        platform_root = getattr(settings, "SKILLS_DIR", None) or None
+
+        def _resolve_personal_dir(sid: str) -> str | None:
+            if not personal_root:
+                return None
+            return resolve_personal_skill_dir(personal_root, sid)
+
+        def _personal_exists(sid: str) -> bool:
+            return bool(_resolve_personal_dir(sid))
+
+        inspection = inspect_skill_bash_command(
+            inspect_command,
+            cwd=effective_cwd,
+            personal_skills_host_root=personal_root,
+            platform_skills_host_root=platform_root,
+            personal_skill_exists_fn=_personal_exists,
+            resolve_personal_dir_fn=_resolve_personal_dir,
+            allowed_public_skill_ids=allowed_public_skill_ids,
+            direct_mount_public_skills=direct_mount_public_skills,
+            allow_global_injection=allow_global_injection,
+            seed_skills_copy_root=seed_skills_copy_root,
+        )
+
+        # 命中了 Skill 目录但被安全门禁拦截（如串联 `&& env`）：记安全审计并跳过注入
+        if inspection.blocked_reason and inspection.scope and inspection.skill_id:
+            cid = skill_consumer_id(inspection.scope, inspection.skill_id)
+            try:
+                bound_slots = await list_bound_slots(
+                    CONSUMER_SKILL, cid, prefix="env:", user_id=user_id
+                )
+            except Exception:  # noqa: BLE001
+                bound_slots = []
+            if bound_slots:
+                logger.warning(
+                    "[SkillEnvInject] 安全门禁拦截 Skill=%s 命令注入: reason=%s",
+                    cid,
+                    inspection.blocked_reason,
+                )
+                try:
+                    import uuid as _uuid
+                    from app.core.orm import AsyncSessionLocal
+                    from app.models.secret import SecretUsageLog
+
+                    async with AsyncSessionLocal() as log_db:
+                        log_db.add(
+                            SecretUsageLog(
+                                id=str(_uuid.uuid4()),
+                                secret_id=None,
+                                secret_key_snapshot=None,
+                                owner_scope=None,
+                                conversation_id=conversation_id or None,
+                                user_id=user_id,
+                                scene=SCENE_SCRIPT_ENV,
+                                consumer_type=CONSUMER_SKILL,
+                                consumer_id=cid,
+                                slot=f"guard:{inspection.blocked_reason}"[:128],
+                                result=DENY_COMMAND_GUARD,
+                            )
+                        )
+                        await log_db.commit()
+                except Exception:  # noqa: BLE001
+                    logger.debug("[SkillEnvInject] 记录门禁拦截审计失败", exc_info=True)
+            return command
+
+        if not inspection.allowed or not inspection.scope or not inspection.skill_id:
+            return command
+
+        denials: dict[str, str] = {}
+        redact_values: list[str] = []
+        try:
+            env_map = await resolve_skill_env(
+                scope=inspection.scope,
+                skill_id=inspection.skill_id,
+                user_info=self._user_info,
+                denials=denials,
+                conversation_id=conversation_id,
+                redact_values_out=redact_values,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[SkillEnvInject] 解析 Skill %s:%s 环境变量失败，跳过注入: %s",
+                inspection.scope,
+                inspection.skill_id,
+                exc,
+            )
+            return command
+
+        if denials:
+            detail = "；".join(f"{k}（{denial_text(v)}）" for k, v in denials.items())
+            logger.warning(
+                "[SkillEnvInject] Skill %s:%s 部分环境变量未注入: %s",
+                inspection.scope,
+                inspection.skill_id,
+                detail,
+            )
+
+        if not env_map:
+            return command
+
+        try:
+            written = write_skill_env_file(ctx.workdir, jti=ctx.jti, env_map=env_map)
+        except OSError as exc:
+            logger.warning("[SkillEnvInject] 写入一次性 Skill env 文件失败: %s", exc)
+            return command
+
+        if written is not None:
+            host_path, filename = written
+            ctx.skill_env_host_path = host_path
+            ctx.skill_env_filename = filename
+            ctx.skill_env_values = tuple(v for v in redact_values if v)
+            return strip_conflicting_inline_env(command, list(env_map.keys()))
+        return command
 
     async def _cleanup(self, ctx: _ScriptCredentialBashContext) -> None:
-        """删票 + 清掉这次执行在 Redis 里留下的取用记录。
+        """删票 + 删一次性 Skill env 文件 + 清掉这次执行在 Redis 里留下的取用记录。
 
         异常只记日志：命令结果比清理更要紧。记录里只有 key 名、没有值，即便删失败
         也只是留 900 秒的 TTL，不构成泄漏；但不清会让「本次执行取过什么」在 Redis
@@ -12498,7 +12763,9 @@ class _ScriptCredentialBashNativeTool:
         """
         from app.services.secrets.sandbox_helper import remove_ticket_file
         from app.services.secrets.sandbox_ticket import take_consumed_keys
+        from app.services.secrets.skill_bash_env import remove_skill_env_file
 
+        remove_skill_env_file(ctx.skill_env_host_path)
         try:
             remove_ticket_file(ctx.ticket_path)
         except OSError as exc:  # noqa: BLE001
@@ -12533,8 +12800,9 @@ class _ScriptCredentialBashNativeTool:
             self._record_status(reason)
             return await self._invoke_plain(_with_credential_status(kwargs, reason))
 
+        effective_command = await self._prepare_skill_env(command, kwargs, ctx, identity)
         decorated = dict(kwargs)
-        decorated["command"] = self._decorate(command, helper_dir, ctx)
+        decorated["command"] = self._decorate(effective_command, helper_dir, ctx)
 
         try:
             result = self._native_tool(**decorated)
@@ -12623,6 +12891,12 @@ async def _register_consumed_values(ctx: _ScriptCredentialBashContext) -> None:
     """
     from app.services.secrets.redact import register_injected
     from app.services.secrets.sandbox_ticket import peek_consumed_keys
+
+    # 先登记本次单命令作用域注入的 Skill 环境变量明文值（流式生成器切换 ContextVar 后也要保底生效）
+    if ctx.skill_env_values and not ctx.skill_env_registered:
+        for val in ctx.skill_env_values:
+            register_injected(val)
+        ctx.skill_env_registered = True
 
     if ctx.peek_broken:
         return
@@ -13426,6 +13700,7 @@ async def bind_configured_tools_to_workspace(
                     getattr(local_ws, "conversation_id", None)
                     or getattr(workspace, "conversation_id", None)
                 ),
+                sandbox_ws=sandbox_ws,
             )
         if (
             native_name == "Bash"

@@ -87,9 +87,9 @@ class SecretBinding(Base):
     # 级联删除改由 ``center.delete_secret`` 显式清理。
     #: ``strategy='fixed'`` 时必填；``strategy='rule'`` 时为空——规则落在 rule_json。
     secret_id = Column(String(36), nullable=True)
-    #: ``mcp_server`` / ``api_tool`` / ``script_tool`` / ``agent``
+    #: ``mcp_server`` / ``api_tool`` / ``script_tool`` / ``skill`` / ``agent``
     consumer_type = Column(String(24), nullable=False)
-    consumer_id = Column(String(36), nullable=False)
+    consumer_id = Column(String(160), nullable=False)
     #: ``header:X-Api-Key`` / ``query:token`` / ``body:password`` / ``env:DB_PASSWORD``
     slot = Column(String(128), nullable=False)
     #: 空串 = 管理员全局绑定（对所有调用者生效）；否则只对绑定者生效。
@@ -142,7 +142,7 @@ class SecretUsageLog(Base):
     #: ``mcp`` / ``api_tool`` / ``script_env`` / ``scheduled_task`` / ``agent``
     scene = Column(String(24), nullable=False)
     consumer_type = Column(String(24), nullable=True)
-    consumer_id = Column(String(36), nullable=True)
+    consumer_id = Column(String(160), nullable=True)
     slot = Column(String(128), nullable=True)
     target_host = Column(String(255), nullable=True)
     #: 成功为 ``success``，其余是拒绝原因

@@ -145,3 +145,18 @@ def test_check_binding_never_returns_the_value():
 
     assert ".reveal()" not in source
     assert "value" not in source.split("return")[-1]
+
+
+def test_unauthorized_system_secret_metadata_is_redacted():
+    """普通用户不能通过 platform-targets 窥探未授权系统凭据。
+
+    之前只修了 ``/bindings``：本接口也会把全局绑定的 ``secret_key`` /
+    ``secret_name`` / ``value_path`` 原样回给任何登录用户，等于换条路泄露。
+    它必须和 ``/bindings`` 使用同一套可见性投影。
+    """
+    source = _targets_source()
+
+    assert "center.list_visible_secrets" in source
+    assert "_can_see_secret" in source
+    assert '"secret_status": "unauthorized"' in source
+    assert "（系统默认凭据，当前账号未获授权）" in source

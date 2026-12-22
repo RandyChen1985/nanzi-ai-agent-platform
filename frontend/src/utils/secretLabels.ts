@@ -40,6 +40,8 @@ export const RESULT_LABEL: Record<string, string> = {
   credential_unbound: '这个请求头里的凭据占位符没有绑定',
   structured_without_path: '这条凭据是结构化的，但没指定取哪个字段',
   reference_unresolved: '凭据取到了，但没取出要注入的值',
+  // Skill Bash 安全门禁拒绝自动注入（命令含串联/环境变量探测）
+  denied_by_command_guard: '命令门禁拦截自动注入',
   // 历史流水里出现过不带前缀的写法，留着才能正常显示老记录
   disabled: '已停用',
   expired: '已过期',

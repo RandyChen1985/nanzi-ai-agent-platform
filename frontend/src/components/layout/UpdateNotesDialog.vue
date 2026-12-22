@@ -8,7 +8,6 @@
     >
       <div
         class="update-notes-card"
-        :class="lightTheme ? 'is-light' : 'is-dark'"
         role="dialog"
         aria-modal="true"
         aria-labelledby="update-notes-title"
@@ -32,7 +31,7 @@
           </button>
         </header>
 
-        <div ref="bodyRef" class="update-notes-body" tabindex="-1">
+        <div ref="bodyRef" class="update-notes-body" tabindex="-1" @click="onBodyClick">
           <!-- 正文来自 Gitee 发行说明，已在 renderMarkdown 里做过 sanitize -->
           <div v-if="renderedHtml" class="markdown-body" v-html="renderedHtml" />
           <p v-else class="update-notes-empty">这次发行没有填写说明，可以到仓库发行版页查看历史版本。</p>
@@ -73,7 +72,7 @@
  * 这也是它比「新标签打开仓库」更好的地方：打不打得开 Gitee 都不影响阅读。
  *
  * 交互约定：
- * - 点遮罩或按 Esc 关闭；打开时焦点落在关闭按钮，关闭后还给触发者；
+ * - 点遮罩或按 Esc 关闭；打开时焦点落在正文区（可直接滚动），关闭后还给触发者；
  * - 正文区独立滚动，头部与底部动作常驻，长文不会把按钮顶出屏幕；
  * - 不改 URL、不叠路由——它是菜单里的一次临时查看，不是页面。
  */
@@ -89,7 +88,6 @@ const props = withDefaults(
     body?: string
     releaseUrl?: string
     githubUrl?: string
-    lightTheme?: boolean
   }>(),
   {
     version: "",
@@ -98,7 +96,6 @@ const props = withDefaults(
     body: "",
     releaseUrl: "",
     githubUrl: "",
-    lightTheme: false,
   },
 )
 
@@ -110,10 +107,44 @@ const renderedHtml = computed(() => (props.body ? renderMarkdown(props.body) : "
 
 let lastFocused: HTMLElement | null = null
 
+/**
+ * 关闭弹层时归还焦点。
+ *
+ * 记录下来的元素可能已经被卸载（例如打开弹层时焦点在账户菜单的按钮上、菜单随即收起，
+ * 按钮在 leave 动画结束后从 DOM 移除）——这时 focus() 是空操作，焦点会掉到 body。
+ * 退回到账户菜单触发器（头像按钮），保证键盘用户还能接着操作。
+ */
+const restoreFocus = () => {
+  if (lastFocused && lastFocused !== document.body && document.body.contains(lastFocused)) {
+    lastFocused.focus?.({ preventScroll: true })
+  } else {
+    document.querySelector<HTMLElement>("[data-account-trigger]")?.focus?.({ preventScroll: true })
+  }
+}
+
+/**
+ * 拦截弹层正文里的非外链点击：
+ * - 同页锚点（`#xxx`）没有目标标题 id，点击会污染地址栏 hash；
+ * - 相对路径链接（如 `CHANGELOG.md`、`/org/repo/issues/123`）点击会在当前标签页导航跳走并 404；
+ * 仅放行 `http(s)://`（已 target=_blank）与 `mailto:`。
+ */
+const onBodyClick = (event: MouseEvent) => {
+  const node = event.target
+  if (!(node instanceof Element)) return
+  const anchor = node.closest("a[href]")
+  if (!anchor || !bodyRef.value?.contains(anchor)) return
+  const href = (anchor.getAttribute("href") || "").trim()
+  if (!href || href.startsWith("#") || !/^(?:https?:\/\/|mailto:)/i.test(href)) {
+    event.preventDefault()
+  }
+}
+
 const onKeydown = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === "Escape" && props.visible) {
     // 捕获阶段处理：菜单自己也监听 Esc，这里先一步收掉弹层，
     // 不能让「关弹层」顺带把整个账户菜单关掉
+    event.preventDefault()
     event.stopPropagation()
     emit("close")
   }
@@ -132,7 +163,7 @@ watch(
       return
     }
     document.removeEventListener("keydown", onKeydown, true)
-    lastFocused?.focus?.()
+    restoreFocus()
     lastFocused = null
   },
 )
@@ -144,7 +175,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true))
 .update-notes-layer {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 220;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -161,32 +192,19 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true))
   flex-direction: column;
   overflow: hidden;
   border-radius: 14px;
-  border: 1px solid transparent;
+  border: 1px solid var(--notes-line);
   box-shadow: 0 28px 70px -24px rgba(2, 6, 23, 0.7);
-}
-
-.update-notes-card.is-dark {
-  --notes-bg: #171d27;
-  --notes-fg: #e2e8f0;
-  --notes-muted: #94a3b8;
-  --notes-line: rgba(255, 255, 255, 0.1);
-  --notes-accent: #93c5fd;
-  --notes-code-bg: rgba(255, 255, 255, 0.07);
-}
-
-.update-notes-card.is-light {
+  color-scheme: light;
+  /* 更新说明弹层始终亮色：正文是长文文档，不跟随页面深浅主题。
+     深色主题下暗底长文阅读密度明显更差，且这层是临时查看的浮层，固定亮色更稳。 */
   --notes-bg: #ffffff;
   --notes-fg: #1f2937;
   --notes-muted: #6b7280;
   --notes-line: rgba(15, 23, 42, 0.1);
   --notes-accent: #1677ff;
   --notes-code-bg: rgba(15, 23, 42, 0.06);
-}
-
-.update-notes-card {
   background: var(--notes-bg);
   color: var(--notes-fg);
-  border-color: var(--notes-line);
 }
 
 .update-notes-head {
@@ -285,13 +303,17 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true))
 }
 
 .update-notes-primary:hover {
-  filter: brightness(1.06);
+  background: rgba(15, 23, 42, 0.11);
 }
 
 /* 正文排版：只覆盖必要的间距与层级，其余交给 markdown-body 的现有样式 */
 .update-notes-body :deep(.markdown-body) {
   color: var(--notes-fg);
   font-size: 13px;
+}
+
+.update-notes-body :deep(img) {
+  cursor: default;
 }
 
 .update-notes-body :deep(h1) {

@@ -10,6 +10,7 @@
  * 就地展开会被裁掉。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { resolveFloatingZIndex } from '../../utils/floatingZIndex'
 
 export type ScopeGateMode = 'inherit' | 'on' | 'off' | 'bound_only'
 
@@ -92,7 +93,7 @@ const updateMenuPosition = () => {
     position: 'fixed',
     left: `${Math.max(8, rect.left)}px`,
     width: `${Math.max(280, rect.width)}px`,
-    zIndex: '10100',
+    zIndex: String(resolveFloatingZIndex(el)),
     ...(openUpward
       ? { top: 'auto', bottom: `${Math.max(8, window.innerHeight - rect.top + 4)}px` }
       : { top: `${rect.bottom + 4}px`, bottom: 'auto' }),
@@ -129,8 +130,12 @@ const onViewportChange = () => {
 }
 
 const onKeydown = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === 'Escape') {
-    closeMenu()
+    if (open.value) {
+      event.preventDefault()
+      closeMenu()
+    }
     return
   }
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return

@@ -53,7 +53,7 @@ ROTATION_OVERLAP_DAYS = 7
 
 VALID_SCOPES = frozenset({SCOPE_USER, SCOPE_SYSTEM})
 VALID_TYPES = frozenset({TYPE_CREDENTIAL, TYPE_VARIABLE})
-VALID_CONSUMER_TYPES = frozenset({"mcp_server", "api_tool", "script_tool", "agent"})
+VALID_CONSUMER_TYPES = frozenset({"mcp_server", "api_tool", "script_tool", "skill", "agent"})
 
 
 def _to_naive_utc(value: datetime | None) -> datetime | None:
@@ -125,6 +125,7 @@ ALLOWED_SLOT_PREFIXES = {
     # 里的 applicant 是 path 参数，绑到 body 上永远不会生效。
     "api_tool": frozenset({"header", "path", "query", "body"}),
     "script_tool": frozenset({"env"}),
+    "skill": frozenset({"env"}),
     "agent": frozenset({"header", "query", "body"}),
 }
 
@@ -303,6 +304,49 @@ def build_value_skeleton(value: str) -> Any | None:
     if not isinstance(data, dict):
         return None
     return _skeleton_of(data)
+
+
+def extract_json_field_paths(value: str) -> list[str]:
+    """列出可绑定的 JSON 字段路径（对象/数组节点及其子项都包含）。
+
+    与 ``describe_value_fields`` 支持的范围一致，但不返回预览等值信息；用于
+    Skill 环境变量绑定面板与凭据体检，保证前端可选项、保存校验、体检判定统一。
+    """
+    try:
+        data = parse_structured_value(value)
+    except SecretValidationError:
+        return []
+
+    paths: list[str] = []
+    seen: set[str] = set()
+
+    def add(path: str) -> None:
+        if path and path not in seen and len(paths) < _MAX_FIELD_ITEMS:
+            seen.add(path)
+            paths.append(path)
+
+    def walk(node: Any, prefix: str) -> None:
+        if len(paths) >= _MAX_FIELD_ITEMS:
+            return
+        if isinstance(node, dict):
+            for key, child in node.items():
+                if len(paths) >= _MAX_FIELD_ITEMS:
+                    return
+                path = f"{prefix}.{key}" if prefix else str(key)
+                add(path)
+                if isinstance(child, (dict, list)) and child:
+                    walk(child, path)
+        elif isinstance(node, list):
+            for index, child in enumerate(node):
+                if len(paths) >= _MAX_FIELD_ITEMS:
+                    return
+                path = f"{prefix}.{index}" if prefix else str(index)
+                add(path)
+                if isinstance(child, (dict, list)) and child:
+                    walk(child, path)
+
+    walk(data, "")
+    return paths
 
 
 def _sensitive_paths(node: Any, prefix: str = "") -> list[str]:
@@ -981,6 +1025,22 @@ async def bind_secret(
             f"{consumer_type} 不支持 {prefix}: 槽位，可用的前缀："
             + " / ".join(sorted(allowed))
         )
+    if consumer_type == "skill":
+        from app.services.skill_env_binding_service import (
+            SkillEnvBindingError,
+            normalize_env_var_name,
+        )
+
+        if not (consumer_id.startswith("global:") or consumer_id.startswith("personal:")):
+            raise SecretValidationError("Skill consumer_id 必须以 global: 或 personal: 开头")
+        if consumer_id.startswith("personal:") and not (
+            bound_by_user_id and str(bound_by_user_id).strip()
+        ):
+            raise SecretValidationError("个人技能不支持设置全局绑定")
+        try:
+            normalize_env_var_name(slot_name)
+        except SkillEnvBindingError as exc:
+            raise SecretValidationError(str(exc)) from exc
 
     secret = await session.get(UserSecret, secret_id)
     if secret is None:
@@ -1229,6 +1289,22 @@ async def bind_rule(
             f"{consumer_type} 不支持 {prefix}: 槽位，可用的前缀："
             + " / ".join(sorted(allowed))
         )
+    if consumer_type == "skill":
+        from app.services.skill_env_binding_service import (
+            SkillEnvBindingError,
+            normalize_env_var_name,
+        )
+
+        if not (consumer_id.startswith("global:") or consumer_id.startswith("personal:")):
+            raise SecretValidationError("Skill consumer_id 必须以 global: 或 personal: 开头")
+        if consumer_id.startswith("personal:") and not (
+            bound_by_user_id and str(bound_by_user_id).strip()
+        ):
+            raise SecretValidationError("个人技能不支持设置全局绑定")
+        try:
+            normalize_env_var_name(slot_name)
+        except SkillEnvBindingError as exc:
+            raise SecretValidationError(str(exc)) from exc
 
     if bound_by_user_id is None and not allow_global:
         raise SecretPermissionError("只有管理员可以设置全局绑定")
@@ -1248,10 +1324,22 @@ async def bind_rule(
     # 「这次调用的入参」可以拿来比）；两个 Header 级函数不传 preferred_secret_id
     # （模型回填的编号字段是工具参数，请求头里没有地方放它）。
     if slot.startswith("env:"):
-        raise SecretValidationError(
-            "脚本环境变量不支持按规则匹配：环境变量没有「这次调用的入参」可以拿来比，"
-            "规则永远算不出候选。请改用固定凭据"
-        )
+        if consumer_type == "skill":
+            from app.services.secrets.locator import USER_KEY_SOURCES
+
+            if spec.key_source not in USER_KEY_SOURCES:
+                raise SecretValidationError(
+                    "Skill 环境变量规则绑定仅支持按用户身份属性匹配"
+                )
+            if spec.on_miss != "fail":
+                raise SecretValidationError(
+                    "Skill 环境变量规则绑定仅支持挑不到时「直接报错（on_miss=fail）」"
+                )
+        else:
+            raise SecretValidationError(
+                "脚本环境变量不支持按规则匹配：环境变量没有「这次调用的入参」可以拿来比，"
+                "规则永远算不出候选。请改用固定凭据"
+            )
     if slot.startswith("header:") and spec.on_miss == "model":
         raise SecretValidationError(
             "Header 级不支持「挑不到时让模型挑」：模型回填的编号字段是工具参数，"
@@ -1359,7 +1447,12 @@ async def bind_rule(
     return binding
 
 
-async def migrate_api_tool_param_slots(session, tool: Any) -> int:
+async def migrate_api_tool_param_slots(
+    session,
+    tool: Any,
+    *,
+    commit: bool = True,
+) -> int:
     """URL 或 HTTP 方法改了之后，把参数绑定的槽位重算一遍。返回改动的条数。
 
     槽位编码的是「这个参数落在哪」：``POST /refund/{applicant}`` 是 ``path:``、
@@ -1417,8 +1510,146 @@ async def migrate_api_tool_param_slots(session, tool: Any) -> int:
         moved += 1
 
     if moved:
-        await session.commit()
+        if commit:
+            await session.commit()
+        else:
+            await session.flush()
     return moved
+
+
+async def prune_api_tool_orphan_bindings(
+    session,
+    tool: Any,
+    *,
+    commit: bool = True,
+    actor_id: str | None = None,
+    audit: bool = True,
+    audit_drafts: list[dict] | None = None,
+) -> int:
+    """删除 API 工具中已经不再存在的 Header / 凭据参数绑定。
+
+    表间没有外键，删掉工具配置里的 Header 或 ``source`` 为凭据的系统级参数时，
+    对应 ``sys_secret_bindings`` 不会自动消失。只靠迁移槽位不够：迁移只处理
+    仍声明为凭据来源、且名称还存在的参数；被删除的条目会被直接跳过，留下
+    「实际没了，凭据中心却显示已绑定 N 处」的假数据。
+
+    应在槽位迁移成功之后调用——先按新 URL / 方法把有效绑定的槽位搬好，再删除
+    真正没有归宿的槽位，避免 URL/方法改变时误删仍有效的绑定。返回清理条数。
+
+    ``commit=False`` 时只把审计草稿放进 ``audit_drafts``；调用方必须在外部事务
+    提交成功后调用 :func:`flush_binding_prune_audits`，避免回滚后留下不存在的删除记录。
+    """
+    from app.services.ai.tools.system_params import credential_param_names
+    from app.services.secrets.injection import is_header_value_unfilled
+    from app.services.secrets.policy import resolve_api_tool_slot
+
+    tool_id = str(getattr(tool, "id", "") or "")
+    if not tool_id:
+        return 0
+
+    names = set(credential_param_names(getattr(tool, "parameter_schema", None)))
+    method = getattr(tool, "method", None)
+    url_template = getattr(tool, "url_template", None)
+    valid_slots = {
+        resolve_api_tool_slot(name=name, method=method, url_template=url_template)
+        for name in names
+    }
+    valid_slots.discard("")
+
+    raw_headers = getattr(tool, "headers", None)
+    headers: Any = raw_headers
+    if isinstance(raw_headers, str):
+        try:
+            headers = json.loads(raw_headers or "{}")
+        except (TypeError, ValueError):
+            headers = {}
+    if isinstance(headers, dict):
+        for name, value in headers.items():
+            if str(name).strip() and is_header_value_unfilled(value):
+                valid_slots.add(f"header:{name}")
+
+    rows = (await session.execute(
+        select(SecretBinding).where(
+            SecretBinding.consumer_type == CONSUMER_API_TOOL,
+            SecretBinding.consumer_id == tool_id,
+        )
+    )).scalars().all()
+
+    removed_rows = []
+    for row in rows:
+        if str(row.slot or "") in valid_slots:
+            continue
+        removed_rows.append(row)
+        await session.delete(row)
+    removed = len(removed_rows)
+
+    drafts: list[dict] = []
+    if audit and removed_rows:
+        secret_ids = {
+            str(row.secret_id) for row in removed_rows if getattr(row, "secret_id", None)
+        }
+        secrets_by_id: dict[str, UserSecret] = {}
+        if secret_ids:
+            secret_rows = (await session.execute(
+                select(UserSecret).where(UserSecret.id.in_(secret_ids))
+            )).scalars().all()
+            secrets_by_id = {str(secret.id): secret for secret in secret_rows}
+        for row in removed_rows:
+            secret = secrets_by_id.get(str(getattr(row, "secret_id", "") or ""))
+            if secret is None:
+                continue
+            strategy = getattr(row, "strategy", None) or "fixed"
+            owner = str(getattr(row, "bound_by_user_id", "") or "")
+            drafts.append({
+                "secret_id": secret.id,
+                "secret_key": secret.secret_key,
+                "owner_scope": secret.owner_scope,
+                "detail": {
+                    "consumer_type": CONSUMER_API_TOOL,
+                    "consumer_id": tool_id,
+                    "slot": str(row.slot or ""),
+                    "strategy": strategy,
+                    "removed": 1,
+                    "reason": "config_cleanup",
+                    "global": not bool(owner),
+                },
+            })
+
+    if removed:
+        if commit:
+            await session.commit()
+            if drafts:
+                await flush_binding_prune_audits(drafts, actor_id=actor_id)
+        else:
+            await session.flush()
+            if audit_drafts is not None:
+                audit_drafts.extend(drafts)
+    return removed
+
+
+async def flush_binding_prune_audits(
+    drafts: Sequence[dict],
+    *,
+    actor_id: str | None = None,
+) -> None:
+    """把清理产生的解绑审计写入凭据审计表。
+
+    只能在外层业务事务**提交成功之后**调用；``_audit`` 自带独立 session 且吞掉异常，
+    所以审计失败不会把已经成功的保存回滚。
+    """
+    from types import SimpleNamespace
+
+    for draft in drafts or []:
+        await _audit(
+            action="unbind",
+            secret=SimpleNamespace(
+                id=draft.get("secret_id"),
+                secret_key=draft.get("secret_key"),
+                owner_scope=draft.get("owner_scope"),
+            ),
+            actor_id=actor_id,
+            detail=draft.get("detail"),
+        )
 
 
 async def unbind_slot(

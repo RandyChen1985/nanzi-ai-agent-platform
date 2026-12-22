@@ -402,7 +402,7 @@ defineExpose({ fetchMetrics })
 
     <!-- Modal -->
     <Teleport to="body">
-      <div v-if="showModal" class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" @click.self="showModal = false">
+      <div v-if="showModal" role="dialog" aria-modal="true" class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" @click.self="showModal = false">
          <div class="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden border border-gray-100 animate-fade-in-up">
             <div class="p-6 border-b border-gray-100 flex justify-between items-center bg-amber-50">
                <h3 class="font-bold text-gray-900">{{ editingId ? '编辑指标' : '新建指标' }}</h3>
@@ -460,7 +460,7 @@ defineExpose({ fetchMetrics })
     </Teleport>
     <!-- Delete Modal -->
     <Teleport to="body">
-      <div v-if="deleteId" class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" @click.self="deleteId = null">
+      <div v-if="deleteId" role="dialog" aria-modal="true" class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" @click.self="deleteId = null">
          <div class="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden border border-gray-100 transform transition-all animate-fade-in-up">
             <div class="p-6 text-center">
                <div class="w-16 h-16 bg-red-50 rounded-full flex items-center justify-center mx-auto mb-4 border border-red-100">
@@ -480,7 +480,7 @@ defineExpose({ fetchMetrics })
     </Teleport>
     <!-- Batch Delete Modal -->
     <Teleport to="body">
-      <div v-if="showBatchDeleteModal" class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" @click.self="showBatchDeleteModal = false">
+      <div v-if="showBatchDeleteModal" role="dialog" aria-modal="true" class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" @click.self="showBatchDeleteModal = false">
          <div class="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden border border-gray-100 transform transition-all animate-fade-in-up">
             <div class="p-6 text-center">
                <div class="w-16 h-16 bg-red-50 rounded-full flex items-center justify-center mx-auto mb-4 border border-red-100">

@@ -419,15 +419,18 @@ const clearToolFilters = () => {
     groupFilter.value = 'all'
 }
 
+let fetchToolsSeq = 0
 const fetchTools = async () => {
+    const seq = ++fetchToolsSeq
     loading.value = true
     try {
         const res = await toolApi.list()
+        if (seq !== fetchToolsSeq) return
         tools.value = res.data
     } catch (e: any) {
-        showToast('获取工具列表失败', 'error')
+        if (seq === fetchToolsSeq) showToast('获取工具列表失败', 'error')
     } finally {
-        loading.value = false
+        if (seq === fetchToolsSeq) loading.value = false
     }
 }
 
@@ -459,7 +462,15 @@ const handleBundleImported = async () => {
 }
 
 /** 行内「待补凭据」：headers 里还是 ${CREDENTIAL:...} 占位符 */
-const toolPendingCredentials = (tool: SysApiTool) => pendingCredentialHeaders(tool.headers)
+const toolPendingCredentials = (tool: SysApiTool) =>
+    pendingCredentialHeaders(tool.headers, tool.bound_header_names || [])
+
+// 钥匙按钮的 POST / DELETE 是即时落库的，不依赖「保存工具」。
+// 用户绑定后直接取消/关闭弹窗时，也要重新拉绑定状态，否则列表徽标会停在旧结论。
+// 保存路径也统一走这个入口：saveTool 关闭弹窗后由这里刷新，避免重复请求。
+watch(showModal, (open) => {
+    if (!open) void fetchTools()
+})
 
 // 弹窗内的两种填写方式：表单模式是全字段平铺（原有交互），向导模式是 4 步引导。
 // 两者**共用同一份 toolForm**——向导只是填它的另一种交互，所以切 tab 不丢内容，
@@ -804,7 +815,6 @@ const saveTool = async () => {
         initialFormSnapshot.value = snapshotForm()
         wizardDirty.value = false
         showModal.value = false
-        fetchTools()
     } catch (e: any) {
         formError.value = '保存失败: ' + (e.response?.data?.detail || e.message)
         showToast(formError.value, 'error')
@@ -1613,6 +1623,7 @@ onBeforeUnmount(() => {
                 <ToolWizard
                     v-show="editorMode === 'wizard'"
                     ref="wizardRef"
+                    :active="editorMode === 'wizard'"
                     :tool-form="toolForm"
                     @dirty-change="wizardDirty = $event"
                     @unbound-changed="onWizardUnboundChanged"

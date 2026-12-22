@@ -66,15 +66,20 @@ def test_every_injection_site_registers_for_redaction():
     source = (ROOT / "app/services/secrets/injection.py").read_text(encoding="utf-8")
 
     reveals = source.count(".reveal()")
-    assert reveals == 5, f"注入点数量变了（{reveals}），确认是否需要同步调整契约"
+    assert reveals == 6, f"注入点数量变了（{reveals}），确认是否需要同步调整契约"
 
     problems: list[str] = []
     lines = source.splitlines()
     for index, line in enumerate(lines):
         if ".reveal()" not in line or line.strip().startswith("#"):
             continue
-        # 同一行紧跟，或紧接着的几行里登记（够覆盖「先取值再处理」的写法）
-        window = "\n".join(lines[index : index + 4])
+        # 同一行紧跟，或在当前函数体紧接着的几行里登记（覆盖「先判断类型/解析 value_path 再登记」的写法）
+        end_index = min(len(lines), index + 25)
+        for next_idx in range(index + 1, end_index):
+            if lines[next_idx].startswith(("def ", "async def ")):
+                end_index = next_idx
+                break
+        window = "\n".join(lines[index:end_index])
         if "register_injected(" not in window:
             problems.append(f"app/services/secrets/injection.py:{index + 1}: {line.strip()[:70]}")
 

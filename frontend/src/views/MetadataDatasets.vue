@@ -33,6 +33,7 @@ const datasets = ref<Dataset[]>([])
 const loading = ref(true)
 const showCreateModal = ref(false)
 const showCreateMenu = ref(false)
+const showGovernanceMenu = ref(false)
 const showImportModal = ref(false)
 // 复制新建：向导里自己拉详情，这里只记住源数据集
 const showCopyWizard = ref(false)
@@ -252,6 +253,14 @@ const compareDatasets = (a: Dataset, b: Dataset): number => {
     default:
       return 0
   }
+}
+
+const qualityDotToneClass = (score?: number | null): string => {
+  if (score === undefined || score === null) return 'text-gray-400'
+  if (score >= 90) return 'text-emerald-600'
+  if (score >= 75) return 'text-primary'
+  if (score >= 60) return 'text-amber-600'
+  return 'text-rose-600'
 }
 
 const qualityBadgeClass = (score?: number | null): string => {
@@ -569,10 +578,16 @@ const fetchSystemConfig = async () => {
   }
 }
 
-const fetchDatasets = async () => {
-  loading.value = true
+let fetchDatasetsSeq = 0
+let datasetsPageDisposed = false
+
+const fetchDatasets = async (options: { silent?: boolean } = {}) => {
+  const silent = Boolean(options.silent)
+  const seq = ++fetchDatasetsSeq
+  if (!silent) loading.value = true
   try {
     const res = await metadataApi.getDatasets()
+    if (seq !== fetchDatasetsSeq || datasetsPageDisposed) return false
     datasets.value = res.data
     // 列表刷新后把已经不存在的 id 从选中集合里摘掉
     if (selectedDatasetIds.value.length) {
@@ -581,13 +596,23 @@ const fetchDatasets = async () => {
     }
     // 卡片要显示「这个数据集授给了谁」，跟着列表一起刷，避免多一次手动刷新
     void fetchPermissionSummary()
+    // 首屏进入或显式刷新时若存在同步中的数据集，自动启动状态轮询（silent 轮询回调自身会续期，避免双重调度翻倍计数）
+    if (!silent && !syncLogOpen.value && datasets.value.some((d) => d.rag_sync_status === 1) && !syncStatusPollTimer) {
+      scheduleSyncStatusRefresh()
+    }
+    return true
   } catch (e: any) {
+    if (seq !== fetchDatasetsSeq || datasetsPageDisposed) return false
     console.error('Failed to fetch datasets', e)
-    const errorMessage = e.response?.data?.detail || e.message || '获取数据集列表失败'
-    showToast(errorMessage, "error")
-    datasets.value = []
+    // 后台轮询失败不能清空当前列表，也不能打断轮询；让调用方按旧状态继续重试
+    if (!silent) {
+      const errorMessage = e.response?.data?.detail || e.message || '获取数据集列表失败'
+      showToast(errorMessage, "error")
+      datasets.value = []
+    }
+    return false
   } finally {
-    loading.value = false
+    if (seq === fetchDatasetsSeq) loading.value = false
   }
 }
 
@@ -596,9 +621,11 @@ const permissionSummary = ref<Record<string, any>>({})
 const canSeePermissionSummary = computed(
   () => isAdmin.value || hasPermission('element:metadata:edit'),
 )
+let permissionSummarySeq = 0
 const fetchPermissionSummary = async () => {
   if (!canSeePermissionSummary.value) return
   const ids = datasets.value.map((d) => d.id).filter((id) => Boolean(id))
+  const seq = ++permissionSummarySeq
   if (!ids.length) {
     permissionSummary.value = {}
     return
@@ -607,6 +634,7 @@ const fetchPermissionSummary = async () => {
     const res = await axios.get('/api/portal/metadata/datasets/permission-summary', {
       params: { ids: ids.join(',') },
     })
+    if (seq !== permissionSummarySeq || datasetsPageDisposed) return
     permissionSummary.value = res.data?.data || {}
   } catch (e) {
     console.error('获取数据集授权摘要失败', e)
@@ -649,6 +677,11 @@ const columnScopeTooltip = (ds: Dataset) => {
 }
 
 const handleCreate = async () => {
+  const physicalName = String(newDataset.value.name || '').trim()
+  if (!physicalName) {
+    showToast('请填写数据集物理名称', 'warning')
+    return
+  }
   try {
     // Parse JSON
     if (rowFilterConfigStr.value.trim()) {
@@ -660,18 +693,22 @@ const handleCreate = async () => {
       }
     }
 
-    // If data_source is empty, use the system default
-    if (!newDataset.value.data_source) {
-        newDataset.value.data_source = defaultDataSource.value
+    // 构造提交副本，不直接改写表单 data_source，避免创建失败时表单被悄悄改成具体数据源
+    const submitPayload = {
+      ...newDataset.value,
+      name: physicalName,
+      data_source: newDataset.value.data_source || defaultDataSource.value,
+      group_name: normalizeGroupName(newDataset.value.group_name),
     }
-    await metadataApi.createDataset({ ...newDataset.value, group_name: normalizeGroupName(newDataset.value.group_name) })
+    await metadataApi.createDataset(submitPayload)
     showCreateModal.value = false
     showToast('数据集已创建，默认为禁用状态，请在列表中审核后手动启用', 'success', 5000)
     newDataset.value = { name: '', display_name: '', description: '', data_source: '', enable_data_perm: false, row_filter_config: null, tags: [], group_name: '' }
     rowFilterConfigStr.value = ''
     fetchDatasets()
-  } catch (e) {
+  } catch (e: any) {
     console.error('Create failed', e)
+    showToast(e?.response?.data?.detail || e?.response?.data?.message || '创建数据集失败', 'error')
   }
 }
 
@@ -732,12 +769,14 @@ const handleUpdateDataset = async () => {
     showEditDatasetModal.value = false
     editingDataset.value = null
     fetchDatasets()
-  } catch (e) {
+  } catch (e: any) {
     console.error('Update failed', e)
+    showToast(e?.response?.data?.detail || e?.response?.data?.message || '更新数据集失败', 'error')
   }
 }
 
 const toggleStatus = async (ds: any) => {
+  if (!isAdmin.value && !hasPermission('element:metadata:edit')) return
   try {
     const newStatus = ds.status === 1 ? 0 : 1
     // Optimistic update
@@ -799,21 +838,55 @@ const confirmDelete = async () => {
 }
 
 const openSyncModal = (ds: any) => {
-  if (syncingId.value) return
+  if (syncingId.value || ds?.rag_sync_status === 1) return
   syncingDataset.value = ds
   showSyncConfirmModal.value = true
 }
 
+let syncStatusPollTimer: ReturnType<typeof setTimeout> | null = null
+let syncStatusPollAttempts = 0
+const stopSyncStatusPoll = () => {
+  if (syncStatusPollTimer) {
+    clearTimeout(syncStatusPollTimer)
+    syncStatusPollTimer = null
+  }
+  syncStatusPollAttempts = 0
+}
+const scheduleSyncStatusRefresh = () => {
+  if (datasetsPageDisposed) return
+  if (syncStatusPollTimer) {
+    clearTimeout(syncStatusPollTimer)
+    syncStatusPollTimer = null
+  }
+  // 前 60 次按 5s 跟进；长同步降频到 30s 继续检测，不设硬上限，避免本地状态永久卡在「同步中」
+  const delay = syncStatusPollAttempts < 60 ? 5000 : 30000
+  syncStatusPollAttempts += 1
+  syncStatusPollTimer = setTimeout(async () => {
+    syncStatusPollTimer = null
+    if (datasetsPageDisposed) return
+    await fetchDatasets({ silent: true })
+    if (datasetsPageDisposed) return
+    if (datasets.value.some((d) => d.rag_sync_status === 1)) scheduleSyncStatusRefresh()
+    else syncStatusPollAttempts = 0
+  }, delay)
+}
+
 const closeSyncLog = () => {
+  const shouldRefresh = syncLogOpen.value && datasets.value.some((d) => d.rag_sync_status === 1)
   syncLogOpen.value = false
   syncLogAbortController?.abort()
   syncLogAbortController = null
+  if (shouldRefresh) {
+    void fetchDatasets({ silent: true })
+    scheduleSyncStatusRefresh()
+  }
 }
 
 const readSyncLog = async (datasetId: number, taskId: string) => {
   syncLogAbortController?.abort()
   const controller = new AbortController()
   syncLogAbortController = controller
+  let terminalReceived = false
   try {
     // 凭据由同源 HttpOnly Cookie 自动携带（fetch 默认 same-origin）
     const headers: Record<string, string> = { Accept: 'text/event-stream' }
@@ -829,7 +902,6 @@ const readSyncLog = async (datasetId: number, taskId: string) => {
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     const parser = createSseLineParser()
-    let terminalReceived = false
     const applyEvent = (dataStr: string) => {
       if (!dataStr || dataStr === '[DONE]') return
       const item = JSON.parse(dataStr)
@@ -858,7 +930,10 @@ const readSyncLog = async (datasetId: number, taskId: string) => {
       syncLogStatus.value = 'disconnected'
       syncLogMessage.value = '同步日志连接已断开'
     }
-    if (terminalReceived) await fetchDatasets()
+    if (terminalReceived) {
+      stopSyncStatusPoll()
+      await fetchDatasets()
+    }
   } catch (error: any) {
     if (controller.signal.aborted) return
     syncLogStatus.value = 'disconnected'
@@ -866,6 +941,9 @@ const readSyncLog = async (datasetId: number, taskId: string) => {
   } finally {
     if (syncLogAbortController === controller) syncLogAbortController = null
     syncingId.value = null
+    if (!terminalReceived && datasets.value.some((d) => d.rag_sync_status === 1)) {
+      scheduleSyncStatusRefresh()
+    }
   }
 }
 
@@ -873,14 +951,18 @@ const confirmSync = async () => {
   if (!syncingDataset.value) return
   const ds = syncingDataset.value
   showSyncConfirmModal.value = false
-  
+  syncLogTaskId.value = null
   syncingId.value = ds.id
+  let taskId: string | null = null
   try {
     const res: any = await metadataApi.syncToRag(ds.id)
     if (res.data.code === 200) {
+      taskId = res.data.data?.task_id || null
+      if (!taskId) throw new Error('同步接口未返回任务编号')
+      stopSyncStatusPoll()
       ds.rag_sync_status = 1
       syncLogDataset.value = ds
-      syncLogTaskId.value = res.data.data?.task_id || null
+      syncLogTaskId.value = taskId
       syncLogStatus.value = 'running'
       syncLogStage.value = 'queued'
       syncLogProgress.value = 0
@@ -890,8 +972,7 @@ const confirmSync = async () => {
       syncLogMessage.value = '同步任务已开始'
       syncLogEntries.value = []
       syncLogOpen.value = true
-      if (syncLogTaskId.value) await readSyncLog(ds.id, syncLogTaskId.value)
-      else throw new Error('同步接口未返回任务编号')
+      await readSyncLog(ds.id, taskId)
     } else {
       showToast(res.data.message || '同步失败', 'error')
     }
@@ -900,7 +981,7 @@ const confirmSync = async () => {
     showToast('启动同步失败: ' + (e.response?.data?.message || e.message), 'error')
   } finally {
     syncingDataset.value = null
-    if (!syncLogTaskId.value) syncingId.value = null
+    if (!taskId) syncingId.value = null
   }
 }
 
@@ -909,11 +990,14 @@ const openCardMenuId = ref<number | null>(null)
 const toggleCardMenu = (datasetId: number, e?: Event) => {
   e?.stopPropagation()
   closeRowMenu()
+  showCreateMenu.value = false
+  showGovernanceMenu.value = false
   openCardMenuId.value = openCardMenuId.value === datasetId ? null : datasetId
 }
 const closeCardMenus = () => {
   openCardMenuId.value = null
   showCreateMenu.value = false
+  showGovernanceMenu.value = false
 }
 const handleCardMenuEnter = (datasetId: number, e?: Event) => {
   e?.stopPropagation()
@@ -922,15 +1006,16 @@ const handleCardMenuEnter = (datasetId: number, e?: Event) => {
 }
 const openPermissionOverview = () => {
   showCreateMenu.value = false
+  showGovernanceMenu.value = false
   router.push('/dashboard/metadata-permissions')
 }
 // 列表视图的「…」菜单：表格容器是 overflow-x-auto，绝对定位会被裁掉，
 // 所以整块 Teleport 到 body 并按按钮位置摆（fixed），滚动或点外部即关闭。
 const openRowMenuId = ref<number | null>(null)
 const rowMenuDataset = ref<Dataset | null>(null)
-const rowMenuPos = ref<{ top: number; left: number }>({ top: 0, left: 0 })
+const rowMenuPos = ref<{ top?: number; bottom?: number; left: number; maxHeight?: number }>({ left: 0 })
 const ROW_MENU_WIDTH = 208
-const ROW_MENU_HEIGHT = 330
+const ROW_MENU_HEIGHT = 304
 
 const closeRowMenu = () => {
   openRowMenuId.value = null
@@ -945,22 +1030,54 @@ const formatUpdatedAt = (value: string | null | undefined) => {
   return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 
+const formatRelativeUpdatedAt = (value: string | null | undefined) => {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const diffMs = Date.now() - date.getTime()
+  if (diffMs < 60_000) return '刚刚'
+  const mins = Math.floor(diffMs / 60_000)
+  if (mins < 60) return `${mins} 分钟前`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return `${hours} 小时前`
+  const days = Math.floor(hours / 24)
+  if (days === 1) return '昨天'
+  if (days < 30) return `${days} 天前`
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const nowYear = new Date().getFullYear()
+  if (date.getFullYear() !== nowYear) {
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  }
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
 const toggleRowMenu = (ds: Dataset, event: MouseEvent) => {
   event.stopPropagation()
   openCardMenuId.value = null
+  showCreateMenu.value = false
+  showGovernanceMenu.value = false
   if (openRowMenuId.value === ds.id) {
     closeRowMenu()
     return
   }
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const left = Math.max(8, Math.min(rect.right - ROW_MENU_WIDTH, window.innerWidth - ROW_MENU_WIDTH - 8))
-  // 下方放不下就往上弹（列表最后一行很常见）
+  // 下方放不下时改为 bottom 锚定在按钮上沿 6px，避免因菜单实际高度小于估算值而出现大块悬空缝隙
   const spaceBelow = window.innerHeight - rect.bottom
-  const top =
-    spaceBelow > ROW_MENU_HEIGHT
-      ? rect.bottom + 6
-      : Math.max(8, rect.top - ROW_MENU_HEIGHT - 6)
-  rowMenuPos.value = { top, left }
+  const spaceAbove = rect.top
+  if (spaceBelow >= ROW_MENU_HEIGHT || spaceBelow >= spaceAbove) {
+    rowMenuPos.value = {
+      top: rect.bottom + 6,
+      left,
+      maxHeight: Math.max(120, Math.min(ROW_MENU_HEIGHT, spaceBelow - 14)),
+    }
+  } else {
+    rowMenuPos.value = {
+      bottom: window.innerHeight - rect.top + 6,
+      left,
+      maxHeight: Math.max(120, Math.min(ROW_MENU_HEIGHT, spaceAbove - 14)),
+    }
+  }
   openRowMenuId.value = ds.id
   rowMenuDataset.value = ds
 }
@@ -979,12 +1096,16 @@ const openPermissionTab = (datasetId: number, view?: 'rows') => {
   })
 }
 const openSyncFromMenu = (ds: Dataset) => {
-  if (!isEngineReady.value || ds.status !== 1 || isLocalMode.value) return
+  if (!isEngineReady.value || ds.status !== 1 || isLocalMode.value || ds.rag_sync_status === 1) return
   closeCardMenus()
   openSyncModal(ds)
 }
 
-onUnmounted(() => syncLogAbortController?.abort())
+onUnmounted(() => {
+  datasetsPageDisposed = true
+  syncLogAbortController?.abort()
+  stopSyncStatusPoll()
+})
 
 const handleTestRetrieval = async () => {
   if (!testQuery.value.trim()) return
@@ -1119,12 +1240,12 @@ onMounted(async () => {
 
 <template>
   <div class="space-y-5" @click="closeCardMenus">
-    <!-- Header：窄屏压缩工具栏；列表视图移动端可横滑查看。卡片底部是字段矩阵剪影 -->
-    <div class="hero-surface flex flex-col gap-3 rounded-2xl border border-gray-200/80 p-4 shadow-sm lg:flex-row lg:items-center lg:justify-between lg:p-5">
+    <!-- Header：窄屏上下排布，桌面端标题绝不折行、工具栏单行紧凑排布。卡片底部是字段矩阵剪影 -->
+    <div class="hero-surface flex flex-col gap-3 rounded-2xl border border-gray-200/80 p-4 shadow-sm xl:flex-row xl:items-center xl:justify-between lg:p-5">
       <HeroSilhouette variant="fields" :height="40" />
-      <div class="relative z-10 min-w-0">
+      <div class="relative min-w-0 shrink-0">
         <div class="flex items-center gap-2">
-          <h1 class="text-2xl font-bold tracking-normal text-gray-900">元数据管理</h1>
+          <h1 class="whitespace-nowrap text-xl font-bold tracking-normal text-gray-900 sm:text-2xl">元数据管理</h1>
           <button
             type="button"
             class="hidden sm:flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-300 cursor-pointer"
@@ -1145,11 +1266,10 @@ onMounted(async () => {
             <span class="whitespace-nowrap">显示指引</span>
           </button>
 
-          <!-- 引擎连接状态：正常态只留一个小圆点（hover 出地址 / Key），
-               检测中和断连才补文字，否则「一个黄点」信息量为零。
-               它属于页面级运行前提，锚在标题行 —— 放工具栏里会随筛选条件左右漂移。 -->
+          <!-- 引擎连接状态：仅圆点及其悬浮 Tooltip 设 z-[32]（压过工具栏 z-30 搜索框，
+               同时低于卡片更多菜单 z-[33] 与 Dashboard 顶栏 z-[35]，避免拦截菜单点击或穿透通知面板）。 -->
           <div
-            class="group relative flex shrink-0 items-center gap-1.5"
+            class="group relative z-[32] flex shrink-0 items-center gap-1.5"
             :class="[canRetryEngine ? 'cursor-pointer' : 'cursor-help', { 'ml-2': !showFlowGuide }]"
             tabindex="0"
             role="status"
@@ -1192,28 +1312,28 @@ onMounted(async () => {
             </span>
           </div>
         </div>
-        <p class="mt-0.5 truncate text-sm text-gray-500">管理业务数据集及其表结构语义</p>
+        <div class="mt-0.5 flex items-center gap-2 text-xs text-gray-500 sm:text-sm">
+          <p class="truncate">管理业务数据集及其表结构语义</p>
+          <span class="text-gray-300">·</span>
+          <span
+            class="shrink-0 whitespace-nowrap text-xs tabular-nums text-gray-400"
+            :title="hasActiveFilters ? '当前筛选结果 / 全部数据集' : '全部数据集'"
+          >
+            <template v-if="hasActiveFilters">
+              <span class="font-semibold text-gray-700">{{ displayDatasets.length }}</span>
+              <span class="text-gray-400"> / {{ datasets.length }}</span>
+            </template>
+            <template v-else>
+              共 <span class="font-semibold text-gray-700">{{ datasets.length }}</span> 个
+            </template>
+          </span>
+        </div>
       </div>
 
-      <!-- z-30：工具栏内的下拉菜单（新建/巡检等）必须整体压过卡片内 z-10 的 RAG 徽标与列表内容层，
+      <!-- z-30：工具栏内的下拉菜单（新建/治理等）必须整体压过卡片内 z-10 的 RAG 徽标与列表内容层，
            否则与卡片同级 z-10 时按 DOM 顺序会被后面的徽标盖住一部分。仍低于 fixed 弹窗（z-[80]+）。 -->
-      <div class="relative z-30 flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:gap-3 lg:justify-end">
-        <!-- 结果计数放在工具栏最前并固定宽度：搜索条件一变数字就变，
-             如果跟着一起挤，搜索框会左右跳。没有筛选时显示总数，避免整块出现/消失。 -->
-        <div
-          class="hidden w-24 shrink-0 whitespace-nowrap text-right text-xs tabular-nums text-gray-400 sm:block"
-          :title="hasActiveFilters ? '当前筛选结果 / 全部数据集' : '全部数据集'"
-        >
-          <template v-if="hasActiveFilters">
-            <span class="font-semibold text-gray-700">{{ displayDatasets.length }}</span>
-            <span class="text-gray-400"> / {{ datasets.length }}</span>
-          </template>
-          <template v-else>
-            共 <span class="font-semibold text-gray-700">{{ datasets.length }}</span> 个
-          </template>
-        </div>
-
-        <div class="relative w-full shrink-0 sm:w-72">
+      <div class="relative z-30 flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:gap-2 xl:flex-nowrap xl:justify-end">
+        <div class="relative w-full shrink-0 sm:w-52 2xl:w-64">
           <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
             <svg class="h-4 w-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
@@ -1224,7 +1344,7 @@ onMounted(async () => {
             type="text"
             data-search-no-clear
             placeholder="搜索数据集名称、ID或描述..."
-            class="w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-8 text-sm shadow-sm transition-all focus:outline-none focus:ring-2 focus:ring-primary"
+            class="h-9 w-full rounded-lg border border-gray-300 bg-white pl-9 pr-8 text-sm shadow-sm transition-all focus:outline-none focus:ring-2 focus:ring-primary"
           />
           <!-- 自绘清空按钮：type="search" 的原生 ✕ 会挤掉右侧文字区，
                这里右边恒定留 pr-8，有没有按钮都不影响排版 -->
@@ -1243,18 +1363,18 @@ onMounted(async () => {
 
         <select
           v-model="statusFilter"
-          class="w-full shrink-0 rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-primary sm:w-auto"
+          class="h-9 w-full shrink-0 rounded-lg border border-gray-300 bg-white px-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-primary sm:w-auto"
         >
           <option value="all">状态：全部</option>
           <option value="active">已启用</option>
           <option value="inactive">已禁用</option>
         </select>
 
-        <div class="flex items-center gap-2">
-          <div class="flex shrink-0 select-none items-center gap-0.5 rounded-lg border border-gray-300 bg-gray-200/60 p-0.5">
+        <div class="flex items-center gap-2 shrink-0">
+          <div class="flex h-9 shrink-0 select-none items-center gap-0.5 rounded-lg border border-gray-300 bg-gray-200/60 p-0.5">
             <button
               type="button"
-              class="flex items-center justify-center rounded-md p-1.5 transition-all duration-200"
+              class="flex h-full items-center justify-center rounded-md px-1.5 transition-all duration-200"
               :class="viewMode === 'grid' ? 'border border-gray-200 bg-white text-primary shadow-sm' : 'text-gray-500 hover:text-gray-800'"
               title="卡片视图"
               @click="viewMode = 'grid'"
@@ -1265,7 +1385,7 @@ onMounted(async () => {
             </button>
             <button
               type="button"
-              class="flex items-center justify-center rounded-md p-1.5 transition-all duration-200"
+              class="flex h-full items-center justify-center rounded-md px-1.5 transition-all duration-200"
               :class="viewMode === 'list' ? 'border border-gray-200 bg-white text-primary shadow-sm' : 'text-gray-500 hover:text-gray-800'"
               title="列表视图"
               @click="viewMode = 'list'"
@@ -1278,14 +1398,85 @@ onMounted(async () => {
 
           <button
             type="button"
-            class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-700 shadow-sm transition-all hover:bg-gray-50 active:scale-95"
-            title="检索测试"
+            class="inline-flex h-9 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-gray-300 bg-white px-2.5 text-sm font-medium text-gray-700 shadow-sm transition-all hover:bg-gray-50 active:scale-95"
+            title="Schema 检索测试"
             @click="showTestModal = true"
           >
             <svg class="h-4 w-4 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
+            <span>检索</span>
           </button>
+
+          <!-- 治理下拉：独立承载权限总览、全局巡检、定时巡检（保持与原新建下拉一致的权限门禁，只读用户不可触发全库巡检） -->
+          <div
+            v-if="isAdmin || hasPermission('element:metadata:edit') || hasPermission('element:metadata:import')"
+            class="relative shrink-0"
+            @click.stop
+          >
+            <button
+              type="button"
+              class="inline-flex h-9 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-gray-300 bg-white px-2.5 text-sm font-medium text-gray-700 shadow-sm transition-all hover:bg-gray-50 active:scale-95"
+              :title="hasPermission('element:metadata:edit') || isAdmin ? '权限总览、全局巡检与定时巡检' : '全局巡检'"
+              @click="openCardMenuId = null; closeRowMenu(); showGovernanceMenu = !showGovernanceMenu; showCreateMenu = false"
+            >
+              <span>治理</span>
+              <span
+                v-if="totalPendingDriftCount > 0"
+                class="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white"
+              >
+                {{ totalPendingDriftCount }}
+              </span>
+              <svg class="h-3.5 w-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+              </svg>
+            </button>
+            <div
+              v-if="showGovernanceMenu"
+              class="absolute right-0 z-20 mt-1.5 w-48 rounded-xl border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800"
+            >
+              <button
+                v-if="hasPermission('element:metadata:edit')"
+                type="button"
+                class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700 transition-colors cursor-pointer"
+                @click="openPermissionOverview()"
+              >
+                <svg class="h-4 w-4 shrink-0 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                </svg>
+                <span>权限总览</span>
+              </button>
+              <button
+                type="button"
+                class="flex w-full items-center justify-between px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700 transition-colors cursor-pointer"
+                @click="showGovernanceMenu = false; openGlobalDriftDrawer()"
+              >
+                <div class="flex items-center gap-2">
+                  <svg class="h-4 w-4 text-amber-500 dark:text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12h4l3-6 4 12 3-6h4" />
+                  </svg>
+                  <span>全局巡检</span>
+                </div>
+                <span
+                  v-if="totalPendingDriftCount > 0"
+                  class="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-rose-500 text-white leading-none"
+                >
+                  {{ totalPendingDriftCount }}
+                </span>
+              </button>
+              <button
+                v-if="isAdmin"
+                type="button"
+                class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700 transition-colors cursor-pointer"
+                @click="showGovernanceMenu = false; showCronInspectionModal = true"
+              >
+                <svg class="h-4 w-4 text-gray-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                <span>定时巡检</span>
+              </button>
+            </div>
+          </div>
         </div>
 
         <div
@@ -1293,13 +1484,13 @@ onMounted(async () => {
           class="relative w-full shrink-0 sm:w-auto"
           @click.stop
         >
-          <div class="flex w-full items-stretch overflow-hidden rounded-lg shadow-sm sm:w-auto">
+          <div class="flex h-9 w-full items-stretch overflow-hidden rounded-lg shadow-sm sm:w-auto">
             <button
               v-if="hasPermission('element:metadata:edit')"
               type="button"
-              class="flex flex-1 items-center justify-center gap-2 bg-primary px-4 py-2 text-sm font-medium text-white transition-all hover:bg-primary-dark active:scale-[0.98] sm:flex-none"
+              class="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap bg-primary px-3 text-sm font-medium text-white transition-all hover:bg-primary-dark active:scale-[0.98] sm:flex-none"
               title="新建数据集"
-              @click="showCreateModal = true; showCreateMenu = false"
+              @click="showCreateModal = true; showCreateMenu = false; showGovernanceMenu = false"
             >
               <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
@@ -1310,8 +1501,8 @@ onMounted(async () => {
               v-else
               v-has-perm="'element:metadata:import'"
               type="button"
-              class="flex flex-1 items-center justify-center gap-2 bg-primary px-4 py-2 text-sm font-medium text-white transition-all hover:bg-primary-dark active:scale-[0.98] sm:flex-none"
-              @click="showImportModal = true; showCreateMenu = false"
+              class="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap bg-primary px-3 text-sm font-medium text-white transition-all hover:bg-primary-dark active:scale-[0.98] sm:flex-none"
+              @click="showImportModal = true; showCreateMenu = false; showGovernanceMenu = false"
             >
               <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
@@ -1322,8 +1513,8 @@ onMounted(async () => {
               v-if="hasPermission('element:metadata:edit') && hasPermission('element:metadata:import')"
               type="button"
               class="border-l border-primary bg-primary px-2 text-white transition-colors hover:bg-primary-dark"
-              title="更多操作与创建方式"
-              @click="showCreateMenu = !showCreateMenu"
+              title="更多创建方式"
+              @click="openCardMenuId = null; closeRowMenu(); showCreateMenu = !showCreateMenu; showGovernanceMenu = false"
             >
               <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
@@ -1355,48 +1546,6 @@ onMounted(async () => {
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
               </svg>
               智能导入 (DDL)
-            </button>
-            <div class="my-1 border-t border-gray-100 dark:border-gray-700"></div>
-            <button
-              v-if="hasPermission('element:metadata:edit')"
-              type="button"
-              class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700 transition-colors cursor-pointer"
-              @click="openPermissionOverview()"
-            >
-              <svg class="h-4 w-4 shrink-0 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-              </svg>
-              <span>权限总览</span>
-            </button>
-            <div class="my-1 border-t border-gray-100 dark:border-gray-700"></div>
-            <button
-              type="button"
-              class="flex w-full items-center justify-between px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700 transition-colors cursor-pointer"
-              @click="showCreateMenu = false; openGlobalDriftDrawer()"
-            >
-              <div class="flex items-center gap-2">
-                <svg class="h-4 w-4 text-amber-500 dark:text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12h4l3-6 4 12 3-6h4" />
-                </svg>
-                <span>全局巡检</span>
-              </div>
-              <span
-                v-if="totalPendingDriftCount > 0"
-                class="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-rose-500 text-white leading-none"
-              >
-                {{ totalPendingDriftCount }}
-              </span>
-            </button>
-            <button
-              v-if="isAdmin"
-              type="button"
-              class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700 transition-colors cursor-pointer"
-              @click="showCreateMenu = false; showCronInspectionModal = true"
-            >
-              <svg class="h-4 w-4 text-gray-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              <span>定时巡检</span>
             </button>
           </div>
         </div>
@@ -1527,161 +1676,147 @@ onMounted(async () => {
         class="bg-white rounded-xl border border-gray-200 hover:border-primary/25 hover:shadow-md transition-all duration-200 cursor-pointer group flex flex-col relative"
         @click="goToTables(ds.id)"
       >
-        <!-- RAG Sync Badge -->
-        <div 
-          v-if="!isLocalMode && ds.rag_sync_status !== undefined && ds.rag_sync_status !== 0"
-          class="absolute top-3 right-3 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider border shadow-sm z-10"
+        <!-- RAG Sync Badge：保留低干扰「已同步」确认态以区分从未同步(0)与已同步(2)，与列表视图口径对齐 -->
+        <div
+          v-if="!isLocalMode && ds.rag_sync_status !== undefined && ds.rag_sync_status !== 0 && ds.status === 1"
+          class="absolute top-3 right-3 px-1.5 py-0.5 rounded-full text-[10px] font-semibold border shadow-sm z-10"
           :class="{
-            'bg-green-50 text-green-600 border-green-200': ds.rag_sync_status === 2,
+            'bg-emerald-50/80 text-emerald-700 border-emerald-200/80': ds.rag_sync_status === 2,
             'bg-primary/5 text-primary border-primary/20 animate-pulse': ds.rag_sync_status === 1,
             'bg-red-50 text-red-600 border-red-200': ds.rag_sync_status === -1,
-            'bg-amber-50 text-amber-600 border-amber-200': ds.rag_sync_status === 3
+            'bg-amber-50 text-amber-700 border-amber-200': ds.rag_sync_status === 3
           }"
           :title="ds.rag_sync_status === 3 ? '元数据已变更，建议重新同步' : (ds.rag_sync_notes || (ds.rag_synced_at ? `Last synced: ${new Date(ds.rag_synced_at).toLocaleString()}` : ''))"
         >
-          {{ ds.rag_sync_status === 3 ? 'Pending' : 'RAG' }}
+          {{ ds.rag_sync_status === 2 ? '已同步' : (ds.rag_sync_status === 3 ? '待同步' : (ds.rag_sync_status === 1 ? '同步中' : '同步失败')) }}
         </div>
 
-        <div class="p-4 flex-1 min-w-0">
-          <div class="flex items-start gap-3 pr-10">
-            <div class="w-9 h-9 rounded-lg bg-gray-50 flex-shrink-0 flex items-center justify-center text-lg border border-gray-100">
+        <div class="p-4 flex-1 min-w-0 flex flex-col gap-2.5">
+          <div class="flex items-start gap-2.5" :class="{ 'pr-14': !isLocalMode && ds.rag_sync_status !== undefined && ds.rag_sync_status !== 0 && ds.status === 1 }">
+            <div class="w-9 h-9 rounded-xl bg-primary/5 flex-shrink-0 flex items-center justify-center border border-primary/10">
               <component :is="getDatasetIcon(ds.name)" class="w-5 h-5 text-primary" />
             </div>
             <div class="flex-1 min-w-0">
-              <div class="flex items-center gap-1.5 min-w-0">
+              <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
                 <h3 class="text-sm font-bold text-gray-900 group-hover:text-primary transition-colors truncate">
                   {{ ds.display_name }}
                 </h3>
-                <span 
+                <!-- 业务分组：空分组不占位；全部视图下点击直接按分组收窄 -->
+                <button
+                  v-if="groupFilter === 'all' && toolGroupName(ds)"
+                  type="button"
+                  class="inline-flex items-center rounded-full border border-gray-200 bg-gray-50 px-2 py-0.5 text-[10px] font-medium text-gray-600 transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-primary shrink-0"
+                  :title="`只看「${toolGroupName(ds)}」分组的数据集`"
+                  @click.stop="groupFilter = toolGroupName(ds)"
+                >
+                  {{ toolGroupName(ds) }}
+                </button>
+                <span
                   v-if="driftSummary[ds.id]"
                   @click.stop="openDriftAlerts(ds)"
-                  class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-600 border border-amber-200 hover:bg-amber-100 cursor-pointer shadow-2xs shrink-0"
+                  class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 cursor-pointer shrink-0"
                   title="存在待处理的 Schema 漂移异常，点击查看"
                 >
                   <svg class="w-3 h-3 text-amber-500 animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
-                  {{ driftSummary[ds.id] }}
+                  {{ driftSummary[ds.id] }} 处异常
                 </span>
               </div>
-              <div class="mt-1 flex items-center gap-1.5 min-w-0 flex-wrap">
-                <span class="text-[11px] font-mono text-gray-400 truncate">#{{ ds.name }}</span>
-                <span
-                  v-if="ds.data_source"
-                  class="inline-flex items-center px-1.5 py-0.5 bg-gray-50 text-gray-500 rounded text-[9px] border border-gray-200 max-w-[9rem] truncate"
-                  :title="ds.data_source"
-                >
-                  {{ ds.data_source }}
-                </span>
+              <div class="mt-0.5 flex items-center gap-1.5 min-w-0 text-[11px] font-mono text-gray-400">
+                <span class="truncate">#{{ ds.name }}</span>
+                <span v-if="ds.data_source" class="shrink-0 text-gray-300">·</span>
+                <span v-if="ds.data_source" class="truncate" :title="ds.data_source">{{ ds.data_source }}</span>
               </div>
             </div>
           </div>
 
-          <!-- 统计：行内芯片，替代三块大色块 -->
-          <div class="mt-3 flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary/5 text-primary-dark border border-primary/10 font-medium">
-              表 <b>{{ ds.table_count || 0 }}</b>
-            </span>
-            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-100 font-medium">
-              指标 <b>{{ ds.metric_count || 0 }}</b>
-            </span>
-            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary/5 text-primary-dark border border-primary/10 font-medium">
-              关系 <b>{{ ds.relationship_count || 0 }}</b>
-            </span>
-            <span
-              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium"
-              :class="qualityBadgeClass(ds.quality_score)"
-              :title="qualityTooltip(ds)"
-            >
-              质量分 <b>{{ ds.quality_score ?? '—' }}</b>
-              <span v-if="ds.quality_breakdown?.degraded" class="inline-flex text-amber-500" title="本次巡检未完整比对，分数仅供参考"><ExclamationTriangleIcon class="h-3.5 w-3.5" aria-hidden="true" /></span>
-            </span>
-            <span
-              v-if="canSeePermissionSummary"
-              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium"
-              :class="permissionToneClass(ds)"
-              :title="permissionTooltip(ds)"
-            >
-              <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
-              权限 <b>{{ permissionText(ds) }}</b>
-            </span>
-            <span
-              v-if="canSeePermissionSummary && permissionItem(ds)?.column_rules"
-              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary/5 text-primary-dark border border-primary/10 font-medium"
-              :title="columnScopeTooltip(ds)"
-            >
-              <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17V7m0 10a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h2a2 2 0 012 2m0 10a2 2 0 002 2h2a2 2 0 002-2M9 7a2 2 0 012-2h2a2 2 0 012 2m0 10V7m0 10a2 2 0 002 2h2a2 2 0 002-2V7a2 2 0 00-2-2h-2a2 2 0 00-2 2"/></svg>
-              字段 <b>{{ permissionItem(ds)?.column_tables }}</b> 表
-            </span>
-          </div>
-
-          <p class="mt-2.5 text-xs text-gray-500 line-clamp-2 leading-relaxed min-h-[2.5rem]">
+          <p class="text-xs text-gray-600 line-clamp-2 leading-relaxed min-h-[2.4rem]">
             {{ ds.description || '暂无描述' }}
           </p>
 
-          <!--
-            业务分组徽标：锁定某一组时不显示（此时每条都属于该组，纯重复信息）。
-            点徽标 = 直接按这个分组收窄，省一次去顶部找页签。
-          -->
-          <div v-if="groupFilter === 'all'" class="mt-1.5 flex items-center gap-1">
-            <button
-              v-if="toolGroupName(ds)"
-              type="button"
-              class="inline-flex items-center gap-1 rounded-full border border-primary/10 bg-primary/5 px-2 py-0.5 text-[10px] font-semibold text-primary-dark transition-colors hover:bg-primary/10"
-              :title="`只看「${toolGroupName(ds)}」分组的数据集`"
-              @click.stop="groupFilter = toolGroupName(ds)"
-            >
-              <svg class="h-2.5 w-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h10" /></svg>
-              {{ toolGroupName(ds) }}
-            </button>
+          <!-- 统计合并为单行：X 表 · Y 指标 · Z 关系 + 右对齐质量分圆点 -->
+          <div class="flex items-center gap-1.5 text-xs text-gray-500 flex-wrap">
+            <span><b class="font-semibold text-gray-900 tabular-nums">{{ ds.table_count || 0 }}</b> 表</span>
+            <span class="text-gray-300">·</span>
+            <span><b class="font-semibold text-gray-900 tabular-nums">{{ ds.metric_count || 0 }}</b> 指标</span>
+            <span class="text-gray-300">·</span>
+            <span><b class="font-semibold text-gray-900 tabular-nums">{{ ds.relationship_count || 0 }}</b> 关系</span>
             <span
-              v-else
-              class="inline-flex items-center rounded-full border border-dashed border-gray-200 px-2 py-0.5 text-[10px] text-gray-400"
-              title="未设置业务分组"
+              class="ml-auto inline-flex items-center gap-1 text-[11.5px] font-semibold tabular-nums whitespace-nowrap"
+              :class="qualityDotToneClass(ds.quality_score)"
+              :title="qualityTooltip(ds)"
             >
-              未分组
+              <span class="h-1.5 w-1.5 rounded-full bg-current"></span>
+              <span>{{ ds.quality_score !== undefined && ds.quality_score !== null ? `质量 ${ds.quality_score}` : '未巡检' }}</span>
+              <span v-if="ds.quality_breakdown?.degraded" class="inline-flex text-amber-500" title="本次巡检未完整比对，分数仅供参考"><ExclamationTriangleIcon class="h-3.5 w-3.5" aria-hidden="true" /></span>
             </span>
           </div>
 
-          <div class="mt-2.5 flex items-center justify-between gap-2 text-[10px] text-gray-400">
-            <span v-if="ds.updated_at" class="inline-flex items-center gap-1 truncate">
-              <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-              {{ formatUpdatedAt(ds.updated_at) }}
+          <!-- 权限摘要独立一行（仅 edit/admin 可见） -->
+          <div
+            v-if="canSeePermissionSummary"
+            class="flex items-center gap-1.5 text-[11.5px] text-gray-500 flex-wrap"
+          >
+            <span
+              class="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium"
+              :class="permissionToneClass(ds)"
+              :title="permissionTooltip(ds)"
+            >
+              <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+              权限 {{ permissionText(ds) }}
             </span>
-            <span v-else />
-            <div v-if="ds.tags?.length" class="flex flex-wrap justify-end gap-1 min-w-0">
-              <span
-                v-for="tag in ds.tags.slice(0, 2)"
-                :key="tag"
-                class="px-1.5 py-0.5 bg-primary/5 text-primary rounded font-medium border border-primary/10 truncate max-w-[5.5rem]"
-              >
-                {{ tag }}
-              </span>
-              <span
-                v-if="ds.tags.length > 2"
-                class="px-1.5 py-0.5 bg-gray-50 text-gray-400 rounded border border-gray-100"
-              >
-                +{{ ds.tags.length - 2 }}
-              </span>
-            </div>
+            <span
+              v-if="canSeePermissionSummary && permissionItem(ds)?.column_rules"
+              class="inline-flex items-center gap-1 text-[11px] text-gray-500"
+              :title="columnScopeTooltip(ds)"
+            >
+              · 字段 <b>{{ permissionItem(ds)?.column_tables }}</b> 表
+            </span>
+          </div>
+
+          <!-- 标签行：空数组不占位 -->
+          <div v-if="ds.tags?.length" class="flex flex-wrap gap-1">
+            <span
+              v-for="tag in ds.tags.slice(0, 4)"
+              :key="tag"
+              class="px-1.5 py-0.5 bg-gray-50 text-gray-500 rounded text-[10.5px] border border-gray-100 truncate max-w-[6.5rem]"
+            >
+              {{ tag }}
+            </span>
+            <span
+              v-if="ds.tags.length > 4"
+              class="px-1.5 py-0.5 bg-gray-50 text-gray-400 rounded text-[10.5px] border border-gray-100"
+            >
+              +{{ ds.tags.length - 4 }}
+            </span>
           </div>
         </div>
-        
+
         <div class="px-4 py-2.5 border-t border-gray-100 flex justify-between items-center bg-gray-50/60 rounded-b-xl">
-          <div 
-            class="flex items-center gap-2" 
-            :class="isAdmin || hasPermission('element:metadata:sync') ? 'cursor-pointer' : 'cursor-default opacity-80'"
-            @click.stop="(isAdmin || hasPermission('element:metadata:sync')) && toggleStatus(ds)"
-          >
-            <div 
-              class="relative inline-flex h-4 w-7 items-center rounded-full transition-colors duration-200 ease-in-out"
-              :class="ds.status === 1 ? 'bg-green-500' : 'bg-gray-300'"
+          <div class="flex items-center gap-3 min-w-0">
+            <div
+              class="flex items-center gap-2 shrink-0"
+              :class="isAdmin || hasPermission('element:metadata:edit') ? 'cursor-pointer' : 'cursor-default opacity-80'"
+              @click.stop="(isAdmin || hasPermission('element:metadata:edit')) && toggleStatus(ds)"
             >
-              <span
-                class="inline-block h-3 w-3 transform rounded-full bg-white transition-transform duration-200 ease-in-out shadow"
-                :class="ds.status === 1 ? 'translate-x-3.5' : 'translate-x-0.5'"
-              />
+              <div
+                class="relative inline-flex h-4 w-7 items-center rounded-full transition-colors duration-200 ease-in-out"
+                :class="ds.status === 1 ? 'bg-green-500' : 'bg-gray-300'"
+              >
+                <span
+                  class="inline-block h-3 w-3 transform rounded-full bg-white transition-transform duration-200 ease-in-out shadow"
+                  :class="ds.status === 1 ? 'translate-x-3.5' : 'translate-x-0.5'"
+                />
+              </div>
+              <span class="text-[11px] font-semibold" :class="ds.status === 1 ? 'text-green-600' : 'text-gray-400'">
+                {{ ds.status === 1 ? '已启用' : '已禁用' }}
+              </span>
             </div>
-            <span class="text-[10px] font-semibold" :class="ds.status === 1 ? 'text-green-600' : 'text-gray-400'">
-              {{ ds.status === 1 ? '已启用' : '已禁用' }}
+            <span
+              v-if="ds.updated_at"
+              class="text-[11px] text-gray-400 truncate"
+              :title="formatUpdatedAt(ds.updated_at)"
+            >
+              {{ formatRelativeUpdatedAt(ds.updated_at) }}更新
             </span>
           </div>
           <!-- 底部操作收进「更多」菜单：一行挤 6 个图标会让命中区只有 24px，
@@ -1699,7 +1834,7 @@ onMounted(async () => {
             </button>
             <div
               v-if="openCardMenuId === ds.id"
-              class="absolute right-0 bottom-full z-30 mb-1 w-52 max-h-[19rem] overflow-y-auto rounded-xl border border-gray-100 bg-white py-1 shadow-xl"
+              class="absolute right-0 bottom-full z-[33] mb-1 w-52 max-h-[19rem] overflow-y-auto rounded-xl border border-gray-100 bg-white py-1 shadow-xl"
             >
               <button
                 type="button"
@@ -1916,8 +2051,8 @@ onMounted(async () => {
              <div class="col-span-2">
                 <div 
                   class="flex items-center gap-2" 
-                  :class="isAdmin || hasPermission('element:metadata:sync') ? 'cursor-pointer' : 'cursor-default opacity-80'"
-                  @click.stop="(isAdmin || hasPermission('element:metadata:sync')) && toggleStatus(ds)"
+                  :class="isAdmin || hasPermission('element:metadata:edit') ? 'cursor-pointer' : 'cursor-default opacity-80'"
+                  @click.stop="(isAdmin || hasPermission('element:metadata:edit')) && toggleStatus(ds)"
                 >
                   <div 
                     class="relative inline-flex h-4 w-8 items-center rounded-full transition-colors duration-200 ease-in-out shadow-inner"
@@ -1961,8 +2096,9 @@ onMounted(async () => {
              <!-- RAG Status -->
              <div class="col-span-1">
                 <span 
-                   v-if="!isLocalMode && ds.rag_sync_status !== undefined && ds.rag_sync_status !== 0"
+                   v-if="!isLocalMode && ds.rag_sync_status !== undefined && ds.rag_sync_status !== 0 && ds.status === 1"
                    class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-medium border"
+                   :title="ds.rag_sync_status === 3 ? '元数据已变更，建议重新同步' : (ds.rag_sync_notes || (ds.rag_synced_at ? `Last synced: ${new Date(ds.rag_synced_at).toLocaleString()}` : ''))"
                    :class="{
                       'bg-emerald-50 text-emerald-700 border-emerald-200': ds.rag_sync_status === 2,
                       'bg-primary/10 text-primary border-primary/20': ds.rag_sync_status === 1,
@@ -1970,7 +2106,7 @@ onMounted(async () => {
                       'bg-amber-50 text-amber-700 border-amber-200': ds.rag_sync_status === 3
                    }"
                 >
-                   {{ ds.rag_sync_status === 2 ? '已同步' : (ds.rag_sync_status === 1 ? '同步中' : (ds.rag_sync_status === 3 ? '待同步' : '失败')) }}
+                   {{ ds.rag_sync_status === 2 ? '已同步' : (ds.rag_sync_status === 1 ? '同步中' : (ds.rag_sync_status === 3 ? '待同步' : '同步失败')) }}
                 </span>
                 <span v-else class="text-[10px] text-gray-300">-</span>
              </div>
@@ -2009,8 +2145,13 @@ onMounted(async () => {
         @touchmove.passive="closeRowMenu"
       >
         <div
-          class="absolute w-52 max-h-[19rem] overflow-y-auto rounded-xl border border-gray-100 bg-white py-1 shadow-xl"
-          :style="{ top: `${rowMenuPos.top}px`, left: `${rowMenuPos.left}px` }"
+          class="absolute w-52 overflow-y-auto rounded-xl border border-gray-100 bg-white py-1 shadow-xl"
+          :style="{
+            left: `${rowMenuPos.left}px`,
+            ...(rowMenuPos.top !== undefined ? { top: `${rowMenuPos.top}px` } : {}),
+            ...(rowMenuPos.bottom !== undefined ? { bottom: `${rowMenuPos.bottom}px` } : {}),
+            ...(rowMenuPos.maxHeight !== undefined ? { maxHeight: `${rowMenuPos.maxHeight}px` } : {}),
+          }"
           @click.stop
         >
           <button
@@ -2033,8 +2174,9 @@ onMounted(async () => {
             v-if="hasPermission('element:metadata:sync')"
             type="button"
             class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-            :class="(rowMenuDataset.status === 1 && isEngineReady && !isLocalMode) ? 'text-gray-700' : 'text-gray-300'"
-            :disabled="!isEngineReady || rowMenuDataset.status !== 1 || isLocalMode || syncingId === rowMenuDataset.id"
+            :class="(rowMenuDataset.status === 1 && isEngineReady && !isLocalMode && rowMenuDataset.rag_sync_status !== 1) ? 'text-gray-700' : 'text-gray-300'"
+            :disabled="!isEngineReady || rowMenuDataset.status !== 1 || isLocalMode || syncingId === rowMenuDataset.id || rowMenuDataset.rag_sync_status === 1"
+            :title="rowMenuDataset.rag_sync_status === 1 ? '正在同步中，请稍候' : '同步到 RAGFlow'"
             @click="withRowMenu((d) => openSyncFromMenu(d))"
           >
             <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 16.5V9.75m0 0 3 3m-3-3-3 3M6.75 19.5a4.5 4.5 0 0 1-1.41-8.775 5.25 5.25 0 0 1 10.233-2.33 3 3 0 0 1 3.758 3.848A3.752 3.752 0 0 1 18 19.5H6.75Z" /></svg>
@@ -2497,7 +2639,7 @@ onMounted(async () => {
                             支持摸排画像免推理导入、库表直读或 DDL 粘贴。大模型自动提取中文业务名、字段语义、枚举字典与主键标记，并在前端提供向导式审查与保存。
                          </p>
                       </div>
-                      <div class="mt-4 pt-3 border-t border-gray-100 flex justify-end">
+                      <div v-if="hasPermission('element:metadata:import')" class="mt-4 pt-3 border-t border-gray-100 flex justify-end">
                          <button
                             type="button"
                             @click="showSpecModal = false; showImportModal = true"
@@ -2752,8 +2894,9 @@ onMounted(async () => {
             <!-- 能并排的字段就别各占一行：弹窗高度直接决定「看得到看不到保存按钮」 -->
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label class="block text-sm font-medium text-gray-700 mb-1">物理名称 (Unique Name)</label>
+                <label class="block text-sm font-medium text-gray-700 mb-1">物理名称 (Unique Name) <span class="text-rose-500">*</span></label>
                 <input v-model="newDataset.name" type="text" class="w-full border border-gray-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-primary" placeholder="e.g. nanzi_resources">
+                <p class="mt-1 text-xs text-gray-400">唯一英文标识，创建后不可修改；新建后默认禁用，导入表结构后可启用。</p>
               </div>
               <div>
                 <label class="block text-sm font-medium text-gray-700 mb-1">显示名称 (Display Name)</label>
@@ -2967,56 +3110,58 @@ onMounted(async () => {
       @saved="handleRowPolicySaved"
     />
 
-    <!-- 当前元数据同步实时日志 -->
-    <Transition name="sync-log-drawer">
-      <aside
-        v-if="syncLogOpen"
-        class="fixed inset-y-0 right-0 z-[110] w-full max-w-md bg-white shadow-2xl border-l border-gray-200 flex flex-col"
-        aria-label="元数据同步日志"
-      >
-        <div class="px-5 py-4 border-b border-gray-100 flex items-start justify-between">
-          <div>
-            <h3 class="text-base font-bold text-gray-900">同步日志</h3>
-            <p class="mt-1 text-xs text-gray-500 truncate max-w-[280px]">{{ syncLogDataset?.display_name || syncLogDataset?.name }}</p>
-          </div>
-          <button class="text-gray-400 hover:text-gray-700 text-xl leading-none" aria-label="关闭同步日志" @click="closeSyncLog">&times;</button>
-        </div>
-        <div class="px-5 py-4 border-b border-gray-100 space-y-3">
-          <div class="flex items-center justify-between text-xs">
-            <span class="text-gray-500">状态</span>
-            <span :class="syncLogStatus === 'completed' ? 'text-emerald-600' : syncLogStatus === 'failed' ? 'text-red-600' : syncLogStatus === 'disconnected' ? 'text-amber-600' : 'text-primary'" class="font-semibold">
-              {{ syncLogStatus === 'completed' ? '已完成' : syncLogStatus === 'failed' ? '失败' : syncLogStatus === 'disconnected' ? '连接中断' : '同步中' }}
-            </span>
-          </div>
-          <div class="flex items-center justify-between text-xs">
-            <span class="text-gray-500">当前阶段</span>
-            <span class="text-gray-800 font-medium">{{ syncLogStage }}</span>
-          </div>
-          <div v-if="syncLogTotalDocuments !== null" class="flex items-center justify-between text-xs">
-            <span class="text-gray-500">文档进度</span>
-            <span class="text-gray-800 font-semibold">已完成 {{ syncLogCompletedDocuments ?? 0 }} / {{ syncLogTotalDocuments }} 个文档</span>
-          </div>
-          <div class="h-2 rounded-full bg-gray-100 overflow-hidden">
-            <div class="h-full bg-primary transition-all duration-300" :style="{ width: `${syncLogProgress ?? 0}%` }"></div>
-          </div>
-          <div class="flex justify-between text-[11px] text-gray-400 gap-3">
-            <span class="truncate">{{ syncLogMessage }}</span>
-            <span class="shrink-0">{{ syncLogElapsedMs }} ms</span>
-          </div>
-        </div>
-        <div class="flex-1 overflow-y-auto px-5 py-4 space-y-3">
-          <div v-for="(entry, index) in syncLogEntries" :key="`${entry.stage}-${index}`" class="relative pl-4 border-l-2" :class="entry.event === 'failed' ? 'border-red-300' : entry.event === 'completed' ? 'border-emerald-300' : 'border-primary/20'">
-            <div class="text-xs font-medium text-gray-800">{{ entry.message }}</div>
-            <div class="mt-1 text-[11px] text-gray-400 flex justify-between gap-2">
-              <span>{{ entry.stage }}</span><span>{{ entry.elapsed_ms ?? 0 }} ms</span>
+    <!-- 当前元数据同步实时日志（Teleport 到 body 消除顶部缝隙；z-[55] 高于顶栏 z-[35] 但低于漂移抽屉 z-60 与业务弹窗 z-[100]） -->
+    <Teleport to="body">
+      <Transition name="sync-log-drawer">
+        <aside
+          v-if="syncLogOpen"
+          class="fixed inset-y-0 right-0 z-[55] m-0 w-full max-w-md bg-white shadow-2xl border-l border-gray-200 flex flex-col"
+          aria-label="元数据同步日志"
+        >
+          <div class="px-5 py-4 border-b border-gray-100 flex items-start justify-between">
+            <div>
+              <h3 class="text-base font-bold text-gray-900">同步日志</h3>
+              <p class="mt-1 text-xs text-gray-500 truncate max-w-[280px]">{{ syncLogDataset?.display_name || syncLogDataset?.name }}</p>
             </div>
-            <div v-if="entry.error_detail" class="mt-1 text-[11px] text-red-600 break-words">{{ entry.error_detail }}</div>
+            <button class="text-gray-400 hover:text-gray-700 text-xl leading-none" aria-label="关闭同步日志" @click="closeSyncLog">&times;</button>
           </div>
-          <p v-if="syncLogEntries.length === 0" class="text-xs text-gray-400">正在等待同步日志...</p>
-        </div>
-        <div class="px-5 py-3 border-t border-gray-100 text-[11px] text-gray-400">关闭窗口不会取消后台同步任务</div>
-      </aside>
-    </Transition>
+          <div class="px-5 py-4 border-b border-gray-100 space-y-3">
+            <div class="flex items-center justify-between text-xs">
+              <span class="text-gray-500">状态</span>
+              <span :class="syncLogStatus === 'completed' ? 'text-emerald-600' : syncLogStatus === 'failed' ? 'text-red-600' : syncLogStatus === 'disconnected' ? 'text-amber-600' : 'text-primary'" class="font-semibold">
+                {{ syncLogStatus === 'completed' ? '已完成' : syncLogStatus === 'failed' ? '失败' : syncLogStatus === 'disconnected' ? '连接中断' : '同步中' }}
+              </span>
+            </div>
+            <div class="flex items-center justify-between text-xs">
+              <span class="text-gray-500">当前阶段</span>
+              <span class="text-gray-800 font-medium">{{ syncLogStage }}</span>
+            </div>
+            <div v-if="syncLogTotalDocuments !== null" class="flex items-center justify-between text-xs">
+              <span class="text-gray-500">文档进度</span>
+              <span class="text-gray-800 font-semibold">已完成 {{ syncLogCompletedDocuments ?? 0 }} / {{ syncLogTotalDocuments }} 个文档</span>
+            </div>
+            <div class="h-2 rounded-full bg-gray-100 overflow-hidden">
+              <div class="h-full bg-primary transition-all duration-300" :style="{ width: `${syncLogProgress ?? 0}%` }"></div>
+            </div>
+            <div class="flex justify-between text-[11px] text-gray-400 gap-3">
+              <span class="truncate">{{ syncLogMessage }}</span>
+              <span class="shrink-0">{{ syncLogElapsedMs }} ms</span>
+            </div>
+          </div>
+          <div class="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+            <div v-for="(entry, index) in syncLogEntries" :key="`${entry.stage}-${index}`" class="relative pl-4 border-l-2" :class="entry.event === 'failed' ? 'border-red-300' : entry.event === 'completed' ? 'border-emerald-300' : 'border-primary/20'">
+              <div class="text-xs font-medium text-gray-800">{{ entry.message }}</div>
+              <div class="mt-1 text-[11px] text-gray-400 flex justify-between gap-2">
+                <span>{{ entry.stage }}</span><span>{{ entry.elapsed_ms ?? 0 }} ms</span>
+              </div>
+              <div v-if="entry.error_detail" class="mt-1 text-[11px] text-red-600 break-words">{{ entry.error_detail }}</div>
+            </div>
+            <p v-if="syncLogEntries.length === 0" class="text-xs text-gray-400">正在等待同步日志...</p>
+          </div>
+          <div class="px-5 py-3 border-t border-gray-100 text-[11px] text-gray-400">关闭窗口不会取消后台同步任务</div>
+        </aside>
+      </Transition>
+    </Teleport>
 
     <!-- Schema 漂移异常待处理抽屉（支持单库模式与全量大盘模式） -->
     <MetadataDriftAlertsDrawer

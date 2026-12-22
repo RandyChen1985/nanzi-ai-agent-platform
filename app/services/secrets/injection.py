@@ -86,6 +86,8 @@ DENIAL_REASONS = {
     "type_mismatch": "凭据里这个字段的值转不成参数声明的类型",
     # 调用方没有收集拒绝原因时的兜底：至少别把它记成成功
     "reference_unresolved": "凭据取到了，但没取出要注入的值",
+    # Skill Bash 作用域注入安全门禁拦截（防止命令串联探测 env）
+    "denied_by_command_guard": "命令包含串联或环境变量探测指令，安全门禁拒绝自动注入",
 }
 
 
@@ -123,6 +125,10 @@ DENIAL_HINTS = {
     # 只有先重试；仍然失败时，最可能是绑定指向的字段在凭据里是空值。
     "reference_unresolved": (
         "先重试一次（这条是没拿到具体原因时的兜底）；仍失败请核对该槽位绑定的凭据字段是否为空值"
+    ),
+    "denied_by_command_guard": (
+        "请以单条直接执行脚本的方式调用 Skill（例如 `python3 skills/<id>/scripts/run.py`），"
+        "不要在同条命令中串联 `&&` / `;` / `|` 或执行 `env` / `printenv`"
     ),
 }
 
@@ -679,6 +685,7 @@ def _apply_value_path(
     denials: dict[str, str] | None = None,
     value_format: str = "",
     typed: bool = False,
+    register: bool = True,
 ) -> Any:
     """按绑定声明的字段路径从明文里取出子字段。
 
@@ -710,8 +717,10 @@ def _apply_value_path(
         _record(denials, slot, exc.kind)
         return _MISSING
     as_text = stringify_field_value(picked)
-    # 脱敏池只收字符串：比对时按文本出现，非字符串先序列化
-    register_injected(as_text)
+    # 脱敏池只收字符串：比对时按文本出现，非字符串先序列化；
+    # 对非敏感的 variable 类型或由调用方统一管理脱敏作用域的链路，允许传 register=False。
+    if register:
+        register_injected(as_text)
     return picked if typed else as_text
 
 
@@ -1696,6 +1705,262 @@ async def apply_script_env_bindings(
         else:
             _record(
                 denials, slot, result.denial,
+                detail=getattr(result, "detail", "") or "",
+                details=denial_details,
+            )
+    return resolved
+
+
+_SKILL_STRATEGY_RANK = {"fixed": 0, "context": 1, "rule": 2}
+
+
+async def _list_effective_skill_bindings(
+    consumer_id: str, *, user_id: str
+) -> list[tuple[str, str, str]]:
+    """列出指定 Skill 对当前用户实际生效的槽位策略，返回 ``[(slot, strategy, value_path)]``。
+
+    同槽位个人覆盖层（``bound_by_user_id == user_id``）优先于平台全局默认层（``""``/``NULL``）；
+    同层若残留多条不同策略脏数据，统一按 ``rule > context > fixed`` 稳定取优；
+    查表失败时复用 ``_bindings_unavailable_until`` 60 秒冷却熔断，避免刷屏日志。
+    """
+    from sqlalchemy import or_, select
+    from app.core.orm import AsyncSessionLocal
+    from app.models.secret import SecretBinding
+    from app.services.secrets.policy import CONSUMER_SKILL
+
+    global _bindings_unavailable_until
+
+    if not consumer_id or not user_id:
+        return []
+    if time.monotonic() < _bindings_unavailable_until:
+        return []
+
+    is_personal_skill = consumer_id.startswith("personal:")
+    owner_cond = (
+        SecretBinding.bound_by_user_id == str(user_id)
+        if is_personal_skill
+        else or_(
+            SecretBinding.bound_by_user_id.is_(None),
+            SecretBinding.bound_by_user_id == "",
+            SecretBinding.bound_by_user_id == str(user_id),
+        )
+    )
+    try:
+        async with AsyncSessionLocal() as session:
+            rows = (
+                await session.execute(
+                    select(
+                        SecretBinding.slot,
+                        SecretBinding.strategy,
+                        SecretBinding.value_path,
+                        SecretBinding.bound_by_user_id,
+                    ).where(
+                        SecretBinding.consumer_type == CONSUMER_SKILL,
+                        SecretBinding.consumer_id == consumer_id,
+                        owner_cond,
+                    )
+                )
+            ).all()
+    except Exception:  # noqa: BLE001 - 表不存在/库抖动一律熔断冷却，按无绑定处理
+        _bindings_unavailable_until = time.monotonic() + _BINDINGS_COOLDOWN_SECONDS
+        logger.warning(
+            "[SecretInject] 读取 Skill 环境变量绑定失败，%d 秒内不再重试: %s",
+            int(_BINDINGS_COOLDOWN_SECONDS),
+            consumer_id,
+            exc_info=True,
+        )
+        return []
+
+    # (strategy, value_path, is_personal, rank)
+    by_slot: dict[str, tuple[str, str, bool, int]] = {}
+    for slot, strategy, value_path, owner in rows:
+        slot_str = str(slot or "")
+        if not slot_str.startswith("env:"):
+            continue
+        is_personal = bool(owner)
+        strat = str(strategy or "fixed").strip().lower()
+        vpath = str(value_path or "").strip()
+        rank = _SKILL_STRATEGY_RANK.get(strat, 0)
+        prev = by_slot.get(slot_str)
+        if prev is None:
+            by_slot[slot_str] = (strat, vpath, is_personal, rank)
+        elif is_personal and not prev[2]:
+            by_slot[slot_str] = (strat, vpath, is_personal, rank)
+        elif is_personal == prev[2] and rank > prev[3]:
+            by_slot[slot_str] = (strat, vpath, is_personal, rank)
+
+    return [(slot, info[0], info[1]) for slot, info in sorted(by_slot.items())]
+
+
+async def resolve_skill_env(
+    *,
+    scope: str,
+    skill_id: str,
+    user_info: Any,
+    denials: dict[str, str] | None = None,
+    denial_details: dict[str, str] | None = None,
+    conversation_id: str | None = None,
+    redact_values_out: list[str] | None = None,
+) -> dict[str, str]:
+    """解析指定 Skill 要注入给单次 Bash 子进程的环境变量，返回 ``{变量名: 值}``。
+
+    支持三种生效策略：
+    - ``fixed``（固定凭据，含单值与结构化 JSON 取字段）；
+    - ``rule``（按用户身份规则动态定位凭据，经 ``secret_resolver.resolve`` 走全套闸门）；
+    - ``context``（用户上下文属性如 ``{user.email}`` / ``{user.dept_code}``，直接展开注入且不误脱敏）。
+
+    仅对 ``credential``（密钥类）登记实时脱敏，``variable`` 与 ``context`` 不误打码。
+    """
+    if denials is None:
+        denials = {}
+
+    from app.services.ai.tools.user_placeholders import (
+        current_user_variables,
+        parse_single_user_placeholder,
+        resolve_user_variables,
+    )
+    from app.services.secrets.policy import CONSUMER_SKILL, SCENE_SCRIPT_ENV, TYPE_VARIABLE
+    from app.services.skill_env_binding_service import (
+        FORBIDDEN_BIND_ENV_VARS,
+        skill_consumer_id,
+    )
+
+    user_id, dept_code = _current_user(user_info)
+    user_attrs = _current_user_attrs(user_info)
+    if not user_id or not skill_id:
+        return {}
+
+    cid = skill_consumer_id(scope, skill_id)
+    effective_slots = await _list_effective_skill_bindings(cid, user_id=user_id)
+    if not effective_slots:
+        return {}
+
+    resolved: dict[str, str] = {}
+    context_slots = [entry for entry in effective_slots if entry[1] == "context"]
+    secret_slots = [entry for entry in effective_slots if entry[1] != "context"]
+
+    # 1. 解析上下文属性（非敏感用户身份维度，不涉凭据解密、不占凭据注入上限、不进脱敏集合）
+    if context_slots:
+        ctx_vars = resolve_user_variables(user_info)
+        # 若未跨用户，补齐 AgentContext.user_dimensions 中可能已展平的 extra_data 维度
+        fallback_vars = current_user_variables()
+        if fallback_vars:
+            fb_uid = fallback_vars.get("user_id") or fallback_vars.get("id")
+            if fb_uid is None or str(fb_uid) == str(user_id):
+                for k, v in fallback_vars.items():
+                    if k not in ctx_vars and v not in (None, ""):
+                        ctx_vars[k] = v
+        # 兼容历史 user_info 用 username 而非 user_name 的链路，与 _current_user_attrs 同口径
+        if "user_name" not in ctx_vars and user_attrs.get("user_name"):
+            ctx_vars["user_name"] = user_attrs["user_name"]
+
+        for slot, _strat, expr in context_slots:
+            name = slot.partition(":")[2]
+            if not name or name.upper() in FORBIDDEN_BIND_ENV_VARS:
+                continue
+            attr_key = parse_single_user_placeholder(expr)
+            if not attr_key:
+                continue
+            val = ctx_vars.get(attr_key)
+            if val is None or val == "":
+                logger.info(
+                    "[SecretInject] 技能 %s 的上下文属性环境变量 %s（%s）当前用户无值，跳过注入",
+                    cid,
+                    name,
+                    expr,
+                )
+                continue
+            if isinstance(val, (dict, list)):
+                import json as _json
+
+                resolved[name] = _json.dumps(val, ensure_ascii=False)
+            else:
+                resolved[name] = str(val)
+
+    # 2. 解析固定凭据（fixed）与按身份规则匹配（rule）
+    if not secret_slots:
+        return resolved
+
+    plain_cache: dict[str, str] = {}
+    visible_cache: dict[tuple[str, str], list] = {}
+    trace_id = _current_trace_id()
+    conv_id = str(conversation_id or "").strip() or _current_conversation_id()
+
+    limit = await _max_inject_per_call()
+    # 限流按「去重后实际取用的不同凭据条数」统计：同一条结构化多值凭据展开出多个环境变量
+    # （例如 SMTP 的 5 个字段）共享 1 条凭据配额，避免默认 limit=3 时截断第 4/5 个字段。
+    distinct_secret_ids: set[str] = set()
+
+    for slot, _strat, _vpath in secret_slots:
+        name = slot.partition(":")[2]
+        if not name or name.upper() in FORBIDDEN_BIND_ENV_VARS:
+            continue
+        try:
+            result = await secret_resolver.resolve(
+                user_id=user_id,
+                scene=SCENE_SCRIPT_ENV,
+                consumer_type=CONSUMER_SKILL,
+                consumer_id=cid,
+                slot=slot,
+                trace_id=trace_id,
+                conversation_id=conv_id,
+                dept_code=dept_code,
+                user_attrs=user_attrs,
+                plain_cache=plain_cache,
+                visible_cache=visible_cache,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("[SecretInject] 技能 %s 的 %s 解析失败", cid, slot, exc_info=True)
+            continue
+        if result.ok and result.value is not None:
+            resolved_secret_id = str(getattr(result, "secret_id", "") or "") or slot
+            if resolved_secret_id not in distinct_secret_ids and len(distinct_secret_ids) >= limit:
+                logger.warning(
+                    "[SecretInject] 技能 %s 注入凭据条数超过单次上限 %s，跳过 %s",
+                    cid,
+                    limit,
+                    slot,
+                )
+                await secret_resolver.mark_usage_failed(
+                    getattr(result, "usage_id", None),
+                    "max_inject_exceeded",
+                )
+                _record(
+                    denials,
+                    slot,
+                    "max_inject_exceeded",
+                    detail=f"单次最多注入 {limit} 条不同凭据",
+                    details=denial_details,
+                )
+                continue
+            plain = result.value.reveal()
+            should_redact = getattr(result, "secret_type", "credential") != TYPE_VARIABLE
+            picked = _apply_value_path(
+                plain,
+                getattr(result, "value_path", ""),
+                slot=slot,
+                denials=denials,
+                value_format=getattr(result, "value_format", ""),
+                register=False,
+            )
+            if picked is _MISSING:
+                await secret_resolver.mark_usage_failed(
+                    getattr(result, "usage_id", None),
+                    (denials or {}).get(slot) or "reference_unresolved",
+                )
+                continue
+            distinct_secret_ids.add(resolved_secret_id)
+            if should_redact and picked:
+                if redact_values_out is not None:
+                    redact_values_out.append(picked)
+                else:
+                    register_injected(picked)
+            resolved[name] = picked
+        else:
+            _record(
+                denials,
+                slot,
+                result.denial,
                 detail=getattr(result, "detail", "") or "",
                 details=denial_details,
             )
