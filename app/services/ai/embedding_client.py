@@ -3,13 +3,15 @@
 Uses system-wide embed_* config for all callers (memory, metadata, examples).
 """
 import logging
-from typing import List
+from typing import List, Optional
 
 import httpx
 
 from app.services.config_service import ConfigService
 
 logger = logging.getLogger(__name__)
+
+EMBED_KEY_OPTIONAL_PROVIDERS = frozenset({"ollama", "other"})
 
 
 class EmbeddingClient:
@@ -32,32 +34,135 @@ class EmbeddingClient:
         return base_url.rstrip("/"), api_key, model
 
     @staticmethod
-    async def embed_text(text: str, use_global: bool = True) -> List[float]:
-        base_url, api_key, model = await EmbeddingClient._resolve_credentials(use_global)
-        provider = None
-        try:
-            from app.services.ai.model_credential_resolver import (
-                ModelCredentialError,
-                resolve_model_api_key,
-            )
-            from app.services.ai.model_registry import ModelRegistryError, lookup_registered_model
+    async def _lookup_registered_embedding_model(
+        *,
+        model_ref: str = "",
+        model_record_id: Optional[str] = None,
+    ):
+        """按记录主键（可选）或 model_id/名称查找已启用的模型管理记录。"""
+        from app.services.ai.model_registry import (
+            ModelDisabledError,
+            lookup_registered_model,
+        )
 
-            registered = await lookup_registered_model(model)
-            if registered is not None:
-                if getattr(registered, "type", None) != "embedding":
-                    raise RuntimeError(f"模型不是 Embedding 类型：{model}")
-                model = str(getattr(registered, "model_id", model))
-                provider = getattr(registered, "provider", None)
-                base_url = (getattr(registered, "api_base_url", None) or base_url).strip()
-                api_key = await resolve_model_api_key(registered) or api_key
+        record_id = str(model_record_id or "").strip()
+        if record_id:
+            from sqlalchemy import select
+
+            from app.core.orm import AsyncSessionLocal
+            from app.models.ai_model import AIModel
+
+            async with AsyncSessionLocal() as session:
+                result = await session.execute(
+                    select(AIModel).where(AIModel.id == record_id)
+                )
+                record = result.scalars().first()
+            if record is not None:
+                if not bool(getattr(record, "is_active", False)):
+                    raise ModelDisabledError(
+                        str(getattr(record, "model_id", "") or getattr(record, "name", "") or record_id)
+                    )
+                return record
+            # 若主键没查到，继续按 model_ref 回退查找
+
+        if model_ref:
+            return await lookup_registered_model(model_ref)
+        return None
+
+    @staticmethod
+    async def resolve_registry_connection(
+        *,
+        model_ref: str = "",
+        model_record_id: Optional[str] = None,
+        fallback_url: str = "",
+        fallback_key: str = "",
+        strict: bool = False,
+    ) -> tuple[str, str, str, Optional[str]]:
+        """解析模型管理中的 Embedding 模型接入地址与密钥（支持凭据中心）。
+
+        ``strict=True`` 用于显式 ``embed_source='registry'``：找不到模型时直接报错，
+        不会悄悄退回手填配置；凭据失效（``ModelCredentialError``）在任何模式下都直接抛出。
+        """
+        from app.services.ai.model_credential_resolver import (
+            ModelCredentialError,
+            resolve_model_api_key,
+        )
+        from app.services.ai.model_registry import ModelRegistryError
+        from app.utils.model_providers import default_model_api_base_url
+
+        registered = None
+        try:
+            registered = await EmbeddingClient._lookup_registered_embedding_model(
+                model_ref=model_ref,
+                model_record_id=model_record_id,
+            )
         except (ModelRegistryError, ModelCredentialError):
             raise
         except Exception as exc:
+            if strict:
+                raise RuntimeError(f"读取模型管理 Embedding 配置失败：{exc}") from exc
             # Registry lookup is additive for legacy global settings;
             # an unavailable registry must not break those existing settings.
             logger.debug("Embedding model registry lookup unavailable: %s", exc)
+            return fallback_url, fallback_key, model_ref, None
 
-        if not base_url or not api_key:
+        if registered is None:
+            if strict:
+                raise RuntimeError(
+                    f"未在模型管理中找到已启用的 Embedding 模型：{model_ref or model_record_id or '未选择'}"
+                )
+            return fallback_url, fallback_key, model_ref, None
+
+        if getattr(registered, "type", None) != "embedding":
+            raise RuntimeError(f"模型不是 Embedding 类型：{model_ref or getattr(registered, 'model_id', '')}")
+
+        resolved_model = str(getattr(registered, "model_id", model_ref) or model_ref).strip()
+        provider = getattr(registered, "provider", None)
+        provider_default_url = default_model_api_base_url(provider) or ""
+        resolved_url = (
+            getattr(registered, "api_base_url", None)
+            or provider_default_url
+            or fallback_url
+            or ""
+        ).strip().rstrip("/")
+        try:
+            resolved_key = await resolve_model_api_key(registered)
+        except (ModelRegistryError, ModelCredentialError):
+            raise
+        if not resolved_key and not strict:
+            resolved_key = fallback_key
+        return resolved_url, (resolved_key or "").strip(), resolved_model, provider
+
+    @staticmethod
+    async def embed_text(text: str, use_global: bool = True) -> List[float]:
+        embed_source = str(await ConfigService.get("embed_source") or "").strip().lower()
+        provider = None
+
+        # registry：严格走模型管理与凭据解析，且不把空的 embed_model_name 悄悄兜底成 bge-m3；
+        # manual：严格使用手填的 embed_*（不回退 llm_base_url/llm_api_key，允许无鉴权本地网关留空 Key）；
+        # 空串（存量环境）：沿用兼容行为，先尝试匹配模型管理再回退全局/LLM 配置。
+        if embed_source == "registry":
+            configured_model = (await ConfigService.get("embed_model_name") or "").strip()
+            base_url, api_key, model, provider = await EmbeddingClient.resolve_registry_connection(
+                model_ref=configured_model,
+                strict=True,
+            )
+        elif embed_source == "manual":
+            base_url = (await ConfigService.get("embed_api_url") or "").strip().rstrip("/")
+            api_key = (await ConfigService.get("embed_api_key") or "").strip()
+            model = (await ConfigService.get("embed_model_name") or "").strip() or "bge-m3"
+        else:
+            base_url, api_key, model = await EmbeddingClient._resolve_credentials(use_global)
+            base_url, api_key, model, provider = await EmbeddingClient.resolve_registry_connection(
+                model_ref=model,
+                fallback_url=base_url,
+                fallback_key=api_key,
+                strict=False,
+            )
+
+        provider_key = str(provider or "").strip().lower()
+        key_optional = embed_source == "manual" or provider_key in EMBED_KEY_OPTIONAL_PROVIDERS
+        if not base_url or (not api_key and not key_optional):
             raise RuntimeError(
                 "Embedding API 未配置：请在系统配置中配置全局 Embedding URL 与 Key"
             )
@@ -67,16 +172,19 @@ class EmbeddingClient:
         url = normalize_embedding_endpoint(base_url)
 
         payload = {"model": model, "input": text}
-        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
         request_url = url
-        if str(provider or "").strip().lower() == "azure":
+        if provider_key == "azure":
             from app.utils.model_providers import azure_openai_request_config
 
             chat_url, api_version = azure_openai_request_config(base_url, model)
             request_url = f"{chat_url.rstrip('/')}/embeddings"
             request_url = f"{request_url}?api-version={api_version}"
             headers.pop("Authorization", None)
-            headers["api-key"] = api_key
+            if api_key:
+                headers["api-key"] = api_key
 
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(request_url, json=payload, headers=headers)

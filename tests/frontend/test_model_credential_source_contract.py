@@ -217,9 +217,13 @@ class TestRegistrySourceSwitch:
 
     def test_system_config_embed_shortcut_understands_credential_source(self):
         source = _text(ROOT / "frontend/src/views/SystemConfig.vue")
-        assert "model.api_key_credential_id" in source
-        assert "引用的凭据已失效" in source
-        assert "API Key 来自凭据引用" in source
+        helper = _text(ROOT / "frontend/src/utils/embedConfigSource.ts")
+        assert "describeEmbedModelAuth" in source
+        assert "所选模型引用的凭据不可用" in source
+        assert "model.api_key_credential_id" in helper
+        assert "api_key_credential_status === 'unavailable'" in helper
+        assert "凭据已失效" in helper
+        assert "引用凭据" in helper
 
     def test_list_shows_key_source_badge(self):
         source = _text(REGISTRY)

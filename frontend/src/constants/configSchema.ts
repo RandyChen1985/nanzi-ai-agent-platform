@@ -171,6 +171,7 @@ export const CONFIG_ITEM_META: Record<string, ConfigItemMeta> = {
   'agent_chat_producer_hard_timeout_seconds': { title: '整轮对话硬超时', default: '600' },
   'delegation_max_batch_calls': { title: '批量委派任务上限', default: '4' },
   'delegation_max_calls_per_agent': { title: '同一子智能体调用上限', default: '2' },
+  'embed_source': { title: 'Embedding 配置来源' },
   'embed_api_url': { title: 'Embedding 服务地址', default: 'https://ds-api.yovole.com/v1' },
   'embed_api_key': { title: 'Embedding API Key' },
   'embed_model_name': { title: 'Embedding 模型', default: 'bge-m3', impact: 'reindex' },
@@ -276,6 +277,8 @@ export const CONFIG_HIDDEN_KEYS: ReadonlySet<string> = new Set([
   'sandbox_docker_prebuild_done', 'sandbox_runtime_env', 'sandbox_runtime_in_k8s',
   'sandbox_docker_available', 'sandbox_ssh_has_sshpass', 'sandbox_ssh_has_ssh_cli',
   'sandbox_docker_host_workdir', 'sandbox_docker_manual_image_url',
+  // agent：Embedding 来源二选一由「Embedding 向量」分区头部分段器控制，不单独占行
+  'embed_source',
   // login：协议拆在 ldap_server_url 那一行里；其余 6 项的编辑入口在「同步 LDAP 用户」抽屉
   'ldap_server_protocol', 'ldap_attr_map', 'ldap_initial_status',
   'ldap_default_business_roles', 'ldap_sync_schedule', 'ldap_sync_scope', 'ldap_sync_enabled',

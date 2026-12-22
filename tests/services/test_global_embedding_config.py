@@ -144,7 +144,224 @@ async def test_global_embed_connection_api():
         )
         assert res.status == "success"
         assert "Embedding connection test successful" in res.message
+        assert res.dimensions == 4
         assert any("length: 4" in log for log in res.logs)
+
+
+@pytest.mark.asyncio
+async def test_global_embed_connection_registry_source_resolves_credential_and_returns_dimensions():
+    """模型管理来源下，测试连接应通过模型管理与凭据解析器取 URL 与 Key，并返回实测维度。"""
+    payload = EmbedConnectionTestPayload(
+        embed_source="registry",
+        embed_model_id="m-emb-1",
+        embed_model_name="bge-m3",
+    )
+
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json = MagicMock(return_value={
+        "data": [{"embedding": [0.1] * 1024}]
+    })
+    mock_client = MagicMock()
+    mock_client.post = AsyncMock(return_value=mock_resp)
+
+    class MockClientContext:
+        async def __aenter__(self):
+            return mock_client
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    with patch("httpx.AsyncClient", return_value=MockClientContext()), \
+         patch(
+             "app.services.ai.embedding_client.EmbeddingClient.resolve_registry_connection",
+             new_callable=AsyncMock,
+             return_value=("https://api.siliconflow.cn/v1", "cred-secret-key", "BAAI/bge-m3", "siliconflow"),
+         ) as mock_resolve:
+        res = await system_test_connection(
+            component="global_embed",
+            payload=payload,
+            user={"username": "admin"},
+        )
+
+    assert res.status == "success"
+    assert res.dimensions == 1024
+    mock_resolve.assert_awaited_once_with(
+        model_ref="bge-m3",
+        model_record_id="m-emb-1",
+        strict=True,
+    )
+    assert mock_client.post.call_args.kwargs["headers"]["Authorization"] == "Bearer cred-secret-key"
+    assert mock_client.post.call_args.kwargs["json"]["model"] == "BAAI/bge-m3"
+
+
+@pytest.mark.asyncio
+async def test_embed_text_manual_source_does_not_get_overridden_by_same_name_registry_model():
+    """embed_source='manual' 时必须使用手填地址与密钥，不得被模型管理里同名模型覆盖。"""
+    async def mock_config_get(key, default=None):
+        return {
+            "embed_source": "manual",
+            "embed_api_url": "https://private-embed.corp/v1",
+            "embed_api_key": "manual-only-key",
+            "embed_model_name": "bge-m3",
+        }.get(key, default)
+
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json = MagicMock(return_value={"data": [{"embedding": [0.5, 0.6]}]})
+    mock_client = MagicMock()
+    mock_client.post = AsyncMock(return_value=mock_resp)
+
+    class MockClientContext:
+        async def __aenter__(self):
+            return mock_client
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    with patch("app.services.ai.embedding_client.ConfigService.get", side_effect=mock_config_get), \
+         patch("httpx.AsyncClient", return_value=MockClientContext()), \
+         patch(
+             "app.services.ai.embedding_client.EmbeddingClient.resolve_registry_connection",
+             new_callable=AsyncMock,
+         ) as mock_registry:
+        vec = await EmbeddingClient.embed_text("hello")
+
+    assert vec == [0.5, 0.6]
+    mock_registry.assert_not_awaited()
+    assert mock_client.post.call_args.args[0] == "https://private-embed.corp/v1/embeddings"
+    assert mock_client.post.call_args.kwargs["headers"]["Authorization"] == "Bearer manual-only-key"
+
+
+def test_validate_embed_source_config_values():
+    from app.services.config_service import validate_config_update
+
+    for valid in ("", "registry", "manual", "REGISTRY"):
+        validate_config_update("embed_source", valid)
+    with pytest.raises(ValueError, match="embed_source"):
+        validate_config_update("embed_source", "invalid_mode")
+
+
+@pytest.mark.asyncio
+async def test_global_embed_connection_manual_explicit_empty_key_does_not_fallback_to_saved_key():
+    """manual 模式下前端显式清空 API Key（无鉴权本地网关）时，不得回退读取库里的旧 Key 或 llm_api_key。"""
+    payload = EmbedConnectionTestPayload(
+        embed_source="manual",
+        embed_api_url="http://ollama.local/v1",
+        embed_api_key="",
+        embed_model_name="nomic-embed-text",
+    )
+
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json = MagicMock(return_value={"data": [{"embedding": [0.1, 0.2, 0.3]}]})
+    mock_client = MagicMock()
+    mock_client.post = AsyncMock(return_value=mock_resp)
+
+    class MockClientContext:
+        async def __aenter__(self):
+            return mock_client
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    async def mock_config_get(key, default=None):
+        return {
+            "embed_api_url": "https://old.example/v1",
+            "embed_api_key": "stale-old-key",
+            "llm_api_key": "stale-llm-key",
+            "embed_model_name": "bge-m3",
+        }.get(key, default)
+
+    with patch("httpx.AsyncClient", return_value=MockClientContext()), \
+         patch("app.api.portal.endpoints.system.ConfigService.get", side_effect=mock_config_get):
+        res = await system_test_connection(
+            component="global_embed",
+            payload=payload,
+            user={"username": "admin"},
+        )
+
+    assert res.status == "success"
+    assert res.dimensions == 3
+    assert mock_client.post.call_args.kwargs["headers"] == {"Content-Type": "application/json"}
+
+
+@pytest.mark.asyncio
+async def test_embed_text_registry_source_empty_model_name_raises_instead_of_bge_fallback():
+    """embed_source='registry' 且未选模型时直接报明确错误，不静默兜底查 bge-m3。"""
+    async def mock_config_get(key, default=None):
+        return {
+            "embed_source": "registry",
+            "embed_model_name": "",
+        }.get(key, default)
+
+    with patch("app.services.ai.embedding_client.ConfigService.get", side_effect=mock_config_get), \
+         patch(
+             "app.services.ai.embedding_client.EmbeddingClient._lookup_registered_embedding_model",
+             new_callable=AsyncMock,
+             return_value=None,
+         ) as mock_lookup:
+        with pytest.raises(RuntimeError, match="未在模型管理中找到已启用的 Embedding 模型"):
+            await EmbeddingClient.embed_text("hello")
+        mock_lookup.assert_awaited_once_with(model_ref="", model_record_id=None)
+
+
+@pytest.mark.asyncio
+async def test_embed_text_manual_source_allows_empty_key_without_leaking_llm_api_key():
+    """embed_source='manual' 且留空 Key（如本地 Ollama）时，运行时应正常发出无鉴权请求且绝不泄漏 llm_api_key。"""
+    async def mock_config_get(key, default=None):
+        return {
+            "embed_source": "manual",
+            "embed_api_url": "http://localhost:11434/v1",
+            "embed_api_key": "",
+            "embed_model_name": "nomic-embed-text",
+            "llm_base_url": "https://api.openai.com/v1",
+            "llm_api_key": "sk-must-not-leak-to-ollama",
+        }.get(key, default)
+
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json = MagicMock(return_value={"data": [{"embedding": [0.1, 0.2]}]})
+    mock_client = MagicMock()
+    mock_client.post = AsyncMock(return_value=mock_resp)
+
+    class MockClientContext:
+        async def __aenter__(self):
+            return mock_client
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    with patch("app.services.ai.embedding_client.ConfigService.get", side_effect=mock_config_get), \
+         patch("httpx.AsyncClient", return_value=MockClientContext()):
+        vec = await EmbeddingClient.embed_text("hello")
+
+    assert vec == [0.1, 0.2]
+    assert mock_client.post.call_args.args[0] == "http://localhost:11434/v1/embeddings"
+    assert mock_client.post.call_args.kwargs["headers"] == {"Content-Type": "application/json"}
+
+
+@pytest.mark.asyncio
+async def test_global_embed_connection_manual_explicit_empty_url_fails_without_fallback():
+    """manual 模式下显式清空 URL 点测试应直接报 URL 为空，不得回退去测旧 URL 或 llm_base_url。"""
+    payload = EmbedConnectionTestPayload(
+        embed_source="manual",
+        embed_api_url="",
+        embed_api_key="",
+        embed_model_name="bge-m3",
+    )
+
+    async def mock_config_get(key, default=None):
+        return {
+            "embed_api_url": "https://old.example/v1",
+            "llm_base_url": "https://llm.example/v1",
+        }.get(key, default)
+
+    with patch("app.api.portal.endpoints.system.ConfigService.get", side_effect=mock_config_get):
+        res = await system_test_connection(
+            component="global_embed",
+            payload=payload,
+            user={"username": "admin"},
+        )
+
+    assert res.status == "error"
+    assert "Embedding API URL 为空" in res.message
 
 
 @pytest.mark.asyncio
