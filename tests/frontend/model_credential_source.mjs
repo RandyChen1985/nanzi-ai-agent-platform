@@ -35,9 +35,14 @@ assert.equal(resolveApiKeySource({ api_key_credential_id: '  ' }), 'manual')
 assert.equal(resolveApiKeySource({}), 'manual')
 assert.equal(resolveApiKeySource(null), 'manual')
 
-// 3. 列表徽标：手动 / 凭据 · 名称 / 凭据已失效 / 未配置
+// 3. 列表徽标：手动 / 凭据 · 名称 / 凭据已失效 / 只读引用凭据 / 未配置
 assert.equal(modelApiKeySourceLabel({ has_api_key: true }), '手动输入')
 assert.equal(modelApiKeySourceLabel({ has_api_key: false }), '未配置')
+assert.equal(modelApiKeySourceLabel({ has_api_key: false, has_credential_ref: true }), '引用凭据')
+assert.equal(
+  modelApiKeySourceTitle({ has_api_key: false, has_credential_ref: true }),
+  'API Key 引用系统共享凭据（当前账号无权查看凭据详情）',
+)
 assert.equal(
   modelApiKeySourceLabel({
     api_key_credential_id: 'sec-1',

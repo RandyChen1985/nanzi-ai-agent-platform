@@ -2312,7 +2312,7 @@ onBeforeUnmount(() => {
                     role="note"
                     class="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11.5px] leading-relaxed text-amber-800"
                 >
-                    <template v-if="apiKeyCredentialId">
+                    <template v-if="apiKeySource === 'credential' && apiKeyCredentialId">
                         <p class="font-semibold">这是一份复制出来的配置：凭据引用会一并保留</p>
                         <p class="mt-0.5">
                             原模型「{{ clonedFromModelName }}」引用的是系统共享凭据「{{ modelForm.api_key_credential_name || '已选凭据' }}」，

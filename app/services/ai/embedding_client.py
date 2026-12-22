@@ -137,7 +137,11 @@ class EmbeddingClient:
                 or ""
             ).strip().rstrip("/")
         try:
-            resolved_key = await resolve_model_api_key(registered)
+            resolved_key = await resolve_model_api_key(
+                registered,
+                target_url=resolved_url or None,
+                expose_credential_name=False,
+            )
         except (ModelRegistryError, ModelCredentialError):
             raise
         if not resolved_key and not strict:

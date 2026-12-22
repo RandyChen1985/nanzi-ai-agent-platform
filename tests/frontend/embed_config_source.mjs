@@ -211,13 +211,60 @@ assert.equal(matchRegisteredEmbedModel(MODELS, 'bge-m3')?.id, 'm-bge')
 assert.equal(matchRegisteredEmbedModel(MODELS, 'Ollama 本地向量')?.id, 'm-ollama')
 assert.equal(matchRegisteredEmbedModel(MODELS, 'unknown'), null)
 
-// 6. 鉴权状态描述：正常凭据 / 失效凭据（阻断）/ 本地免 Key
+// 6. 鉴权状态描述：正常凭据 / 失效凭据（阻断）/ 本地免 Key / 显式 registry 无 Key（阻断）与只读 has_credential_ref
 assert.equal(describeEmbedModelAuth(MODELS[0]).tone, 'ok')
 assert.equal(describeEmbedModelAuth(MODELS[0]).blocked, false)
 assert.equal(describeEmbedModelAuth(MODELS[1]).tone, 'err')
 assert.equal(describeEmbedModelAuth(MODELS[1]).blocked, true)
 assert.equal(describeEmbedModelAuth(MODELS[2]).tone, 'warn')
 assert.equal(describeEmbedModelAuth(MODELS[2]).blocked, false)
+
+const NO_KEY_CLOUD_MODEL = {
+  id: 'm-openai-nokey',
+  name: 'OpenAI 无 Key 模型',
+  model_id: 'text-embedding-3-small',
+  provider: 'openai',
+  api_base_url: 'https://api.openai.com/v1',
+  has_api_key: false,
+}
+assert.equal(describeEmbedModelAuth(NO_KEY_CLOUD_MODEL, { strict: true }).tone, 'err')
+assert.equal(describeEmbedModelAuth(NO_KEY_CLOUD_MODEL, { strict: true }).blocked, true)
+assert.equal(describeEmbedModelAuth(NO_KEY_CLOUD_MODEL, { strict: false }).tone, 'warn')
+assert.equal(describeEmbedModelAuth(NO_KEY_CLOUD_MODEL, { strict: false }).blocked, false)
+
+// 只读用户拿到 has_credential_ref=true 但隐藏了 api_key_credential_id 时，不误判为未配置
+assert.equal(
+  describeEmbedModelAuth({ ...NO_KEY_CLOUD_MODEL, has_credential_ref: true }).tone,
+  'ok',
+)
+assert.equal(
+  describeEmbedModelAuth({ ...NO_KEY_CLOUD_MODEL, has_credential_ref: true }).blocked,
+  false,
+)
+
+// 7. 绑定了凭据的模型（无论 active 还是 unavailable），即使 api_base_url 为空且库里有旧 embed_api_url，均归 registry
+const BROKEN_NO_URL = { ...MODELS[1], id: 'm-broken-nourl', api_base_url: '' }
+assert.deepEqual(
+  resolveInitialEmbedSource({
+    storedSource: '',
+    embedModelName: 'text-embedding-v3',
+    embedApiUrl: 'https://old-gateway.example/v1',
+    embedApiKey: 'sk-old',
+    models: [BROKEN_NO_URL],
+  }),
+  { source: 'registry', matchedModelId: 'm-broken-nourl' },
+)
+const ACTIVE_CRED_NO_URL = { ...MODELS[0], id: 'm-active-nourl', api_base_url: '' }
+assert.deepEqual(
+  resolveInitialEmbedSource({
+    storedSource: '',
+    embedModelName: 'bge-m3',
+    embedApiUrl: 'https://old-gateway.example/v1',
+    embedApiKey: '',
+    models: [ACTIVE_CRED_NO_URL],
+  }),
+  { source: 'registry', matchedModelId: 'm-active-nourl' },
+)
 
 assert.deepEqual([...EMBED_DIMENSION_PRESETS], [512, 768, 1024, 1536, 3072])
 assert.equal(EMBED_MANUAL_ONLY_KEYS.has('embed_api_url'), true)

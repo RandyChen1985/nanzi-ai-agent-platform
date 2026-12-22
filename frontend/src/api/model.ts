@@ -18,6 +18,8 @@ export interface AIModel {
   reasoning_effort: ReasoningEffort | null
   supported_reasoning_efforts: ReasoningEffort[]
   has_api_key?: boolean
+  /** 不含敏感信息的凭据引用标记，供无配置管理权限的只读视图区分「引用凭据」与「未配置」。 */
+  has_credential_ref?: boolean
   /** API Key 来自凭据中心时的引用 id；与手填 api_key 二选一。 */
   api_key_credential_id?: string | null
   api_key_credential_name?: string | null

@@ -398,7 +398,7 @@ const form = ref({
   value: '',
   secret_type: 'credential' as 'credential' | 'variable',
   allowed_scenarios: ['mcp', 'script_env'] as string[],
-  allowed_hosts: '',
+  allowed_hosts: '*',
   category: '',
   remark: '',
   expires_at: '',
@@ -418,7 +418,7 @@ function openCreate() {
     value: '',
     secret_type: 'credential',
     allowed_scenarios: ['mcp', 'script_env'],
-    allowed_hosts: '',
+    allowed_hosts: '*',
     category: '',
     remark: '',
     expires_at: '',
@@ -2519,7 +2519,7 @@ onMounted(() => {
                   class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm focus:border-primary focus:outline-none"
                 />
                 <span class="mt-1 block text-[11px] text-gray-400">
-                  逗号分隔，支持 <code>*.</code> 通配子域。留空 = 只允许平台内部目标。这条是防「凭据被拼进任意 URL 带走」的闸门。
+                  逗号分隔，支持 <code>*.</code> 通配子域。填 <code>*</code> 表示不限制域名；留空 = 只允许平台内部目标。这条是防「凭据被拼进任意 URL 带走」的闸门。
                 </span>
               </label>
 

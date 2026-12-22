@@ -159,8 +159,23 @@ async def resolve_runtime_model_info(
             for key in ("thinking_enable", "reasoning_effort")
         }
         credential_error: str | None = None
+        from app.utils.model_providers import resolve_model_api_base_url
+
+        effective_base_url = resolve_model_api_base_url(
+            getattr(registered, "provider", None),
+            getattr(registered, "api_base_url", None),
+        )
+        if not effective_base_url and getattr(registered, "api_key_credential_id", None):
+            try:
+                effective_base_url = str(await ConfigService.get("llm_base_url") or "").strip() or None
+            except Exception:
+                effective_base_url = None
         try:
-            resolved_api_key = await resolve_model_api_key(registered)
+            resolved_api_key = await resolve_model_api_key(
+                registered,
+                target_url=effective_base_url,
+                expose_credential_name=False,
+            )
         except ModelCredentialError as exc:
             # 凭据引用失败不能悄悄回退到手填 api_key / 系统默认密钥。把原因挂在
             # RuntimeModelInfo 上，由真正要创建 LLM 的 get_configured_llm 统一抛出。

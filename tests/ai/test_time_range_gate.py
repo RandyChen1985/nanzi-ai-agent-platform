@@ -740,6 +740,60 @@ def test_cte_column_rename_aggregation_formatting_and_star_preserve_upstream_dat
         assert res.blocked is True, sql
 
 
+def test_exists_subquery_column_does_not_pollute_outer_ambiguous_columns():
+    """EXISTS 子查询中的同名表限定列不得污染外层歧义列判定，避免外层 AND 被拆散成并集。"""
+    sql = (
+        "SELECT * FROM t WHERE t.dt >= '2025-01-01' AND dt < '2026-01-01' "
+        "AND EXISTS (SELECT 1 FROM x WHERE x.dt = '2025-01-01')"
+    )
+    res = evaluate_time_range_gate(
+        "统计本月销售额",
+        sql,
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="mysql",
+    )
+    assert res.blocked is True
+    assert res.actual_intervals == ((date(2025, 1, 1), date(2025, 12, 31)),)
+
+
+def test_long_boolean_or_chain_does_not_raise_recursion_error():
+    """超长 OR 布尔链（如 1200 个分支）改迭代求值，不得抛出 RecursionError。"""
+    sql = "SELECT * FROM t WHERE " + " OR ".join(["d = '2025-01-01'"] * 1200)
+    res = evaluate_time_range_gate(
+        "统计本月销售额",
+        sql,
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="mysql",
+    )
+    assert res.blocked is True
+    assert res.actual_intervals == ((date(2025, 1, 1), date(2025, 1, 1)),)
+
+
+def test_pure_date_subject_gte_and_eq_nonzero_timestamp_exclude_same_day():
+    """纯 DATE 主体（00:00:00）遇 >= / = 当天非零时刻均不含当天。"""
+    gte_res = evaluate_time_range_gate(
+        "今天的销售额",
+        "SELECT * FROM t WHERE DATE(dt) >= '2026-12-22 12:00:00'",
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="mysql",
+    )
+    assert gte_res.blocked is True
+    assert gte_res.actual_intervals == ((date(2026, 12, 23), None),)
+
+    eq_res = evaluate_time_range_gate(
+        "今天的销售额",
+        "SELECT * FROM t WHERE DATE(dt) = '2026-12-22 12:00:00'",
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="mysql",
+    )
+    assert eq_res.blocked is True
+    assert eq_res.actual_intervals == ()
+
+
 def test_non_date_functions_and_subquery_subjects_do_not_trigger_false_block():
     """非日期返回函数（YEAR/EXTRACT/VARCHAR Cast/REGEXP_REPLACE）及子查询主体 BETWEEN/IN/LIKE 不得误拦。"""
     for sql in (

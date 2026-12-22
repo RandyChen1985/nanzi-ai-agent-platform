@@ -975,8 +975,15 @@ def _date_interval_for_operator(
     lo_day = value.day
     hi_day = value.hi_day
     if op == "eq":
+        # 纯 DATE 主体（00:00:00）与非零时刻（如 '2026-12-22 12:00:00'）相等恒为假（空区间）。
+        if subject_is_pure_date and value.has_nonzero_time:
+            return ()
         return ((lo_day, hi_day),)
     if op == "gte":
+        # 纯 DATE 主体 >= 非零时刻（如 DATE(dt) >= '2026-12-22 12:00:00'）不含当天，从次日开始。
+        if subject_is_pure_date and value.has_nonzero_time:
+            shifted = _shift_sql_day(lo_day, 1)
+            return ((shifted, None),) if shifted is not None else None
         return ((lo_day, None),)
     if op == "lte":
         return ((None, hi_day),)
@@ -997,13 +1004,24 @@ def _date_interval_for_operator(
 
 
 def _collect_ambiguous_columns(expr: sg_exp.Expression) -> set[str]:
-    """找出同一谓词作用域内被多个不同表别名限定的同名列，避免 JOIN 同名列错误合并。"""
+    """找出同一谓词作用域内被多个不同表别名限定的同名列，避免 JOIN 同名列错误合并；
+    显式跳过 EXISTS / Subquery / Select 子树，防止子查询里的列污染外层歧义列集合。
+    """
     col_tables: dict[str, set[str]] = {}
-    for col in expr.find_all(sg_exp.Column):
-        name = str(col.name or "").lower()
-        table = str(col.table or "").lower()
-        if name and table:
-            col_tables.setdefault(name, set()).add(table)
+    stack: list[sg_exp.Expression] = [expr]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, (sg_exp.Subquery, sg_exp.Select, sg_exp.Exists)):
+            continue
+        if isinstance(cur, sg_exp.Column):
+            name = str(cur.name or "").lower()
+            table = str(cur.table or "").lower()
+            if name and table:
+                col_tables.setdefault(name, set()).add(table)
+            continue
+        for child in cur.iter_expressions():
+            if isinstance(child, sg_exp.Expression):
+                stack.append(child)
     return {name for name, tables in col_tables.items() if len(tables) > 1}
 
 
@@ -1227,33 +1245,56 @@ def _eval_static_scalar(node: sg_exp.Expression | None) -> int | float | str | b
     return None
 
 
+def _flatten_binary_chain(
+    node: sg_exp.Expression,
+    op_cls: type[sg_exp.Expression],
+) -> list[sg_exp.Expression]:
+    """迭代摊平左深/右深 And 或 Or 链，消除超长布尔链的 RecursionError 与平方级重复求值。"""
+    items: list[sg_exp.Expression] = []
+    stack: list[sg_exp.Expression] = [node]
+    while stack:
+        cur = stack.pop()
+        while isinstance(cur, sg_exp.Paren) and cur.this is not None:
+            cur = cur.this
+        if isinstance(cur, op_cls):
+            if cur.expression is not None:
+                stack.append(cur.expression)
+            if cur.this is not None:
+                stack.append(cur.this)
+        else:
+            items.append(cur)
+    return items
+
+
 def _eval_static_bool(node: sg_exp.Expression | None) -> bool | None:
     """折叠常见常量布尔表达式（如 1=0、1=1、FALSE、NOT TRUE），跨类型或无法静态确定返回 None。"""
     if node is None:
         return None
-    if isinstance(node, sg_exp.Paren):
-        return _eval_static_bool(node.this)
+    while isinstance(node, sg_exp.Paren) and node.this is not None:
+        node = node.this
     if isinstance(node, sg_exp.Boolean):
         return bool(node.this)
     if isinstance(node, sg_exp.Not):
         inner = _eval_static_bool(node.this)
         return (not inner) if inner is not None else None
     if isinstance(node, sg_exp.And):
-        left = _eval_static_bool(node.this)
-        right = _eval_static_bool(node.expression)
-        if left is False or right is False:
-            return False
-        if left is True and right is True:
-            return True
-        return None
+        all_true = True
+        for branch in _flatten_binary_chain(node, sg_exp.And):
+            val = _eval_static_bool(branch)
+            if val is False:
+                return False
+            if val is not True:
+                all_true = False
+        return True if all_true else None
     if isinstance(node, sg_exp.Or):
-        left = _eval_static_bool(node.this)
-        right = _eval_static_bool(node.expression)
-        if left is True or right is True:
-            return True
-        if left is False and right is False:
-            return False
-        return None
+        all_false = True
+        for branch in _flatten_binary_chain(node, sg_exp.Or):
+            val = _eval_static_bool(branch)
+            if val is True:
+                return True
+            if val is not False:
+                all_false = False
+        return False if all_false else None
     if isinstance(node, (sg_exp.EQ, sg_exp.NEQ, sg_exp.LT, sg_exp.LTE, sg_exp.GT, sg_exp.GTE)):
         lv = _eval_static_scalar(node.this)
         rv = _eval_static_scalar(node.expression)
@@ -1287,12 +1328,14 @@ def _is_null_only_branch(node: sg_exp.Expression | None) -> bool:
     """判断分支是否只匹配空值（如 dt IS NULL 或其合取），不应视作覆盖任意非空日期。"""
     if node is None:
         return False
-    if isinstance(node, sg_exp.Paren):
-        return _is_null_only_branch(node.this)
+    while isinstance(node, sg_exp.Paren) and node.this is not None:
+        node = node.this
     if isinstance(node, sg_exp.Is) and isinstance(node.expression, sg_exp.Null):
         return True
     if isinstance(node, sg_exp.And):
-        return _is_null_only_branch(node.this) or _is_null_only_branch(node.expression)
+        for branch in _flatten_binary_chain(node, sg_exp.And):
+            if _is_null_only_branch(branch):
+                return True
     return False
 
 
@@ -1304,40 +1347,41 @@ def _eval_constraint_expression(
 ) -> dict[str, DateIntervalSet]:
     if node is None:
         return {}
-    if isinstance(node, sg_exp.Paren):
-        return _eval_constraint_expression(node.this, now_date, ambiguous_columns, fallback_used)
+    while isinstance(node, sg_exp.Paren) and node.this is not None:
+        node = node.this
     if isinstance(node, sg_exp.And):
-        left = _eval_constraint_expression(node.this, now_date, ambiguous_columns, fallback_used)
-        right = _eval_constraint_expression(node.expression, now_date, ambiguous_columns, fallback_used)
-        merged = dict(left)
-        for key, intervals in right.items():
-            if key in merged:
-                merged[key] = _intersect_interval_sets(merged[key], intervals)
-            else:
-                merged[key] = intervals
+        merged: dict[str, DateIntervalSet] = {}
+        for branch in _flatten_binary_chain(node, sg_exp.And):
+            part = _eval_constraint_expression(branch, now_date, ambiguous_columns, fallback_used)
+            for key, intervals in part.items():
+                if key in merged:
+                    merged[key] = _intersect_interval_sets(merged[key], intervals)
+                else:
+                    merged[key] = intervals
         return merged
     if isinstance(node, sg_exp.Or):
-        left_static = _eval_static_bool(node.this)
-        right_static = _eval_static_bool(node.expression)
-        if left_static is False:
-            return _eval_constraint_expression(node.expression, now_date, ambiguous_columns, fallback_used)
-        if right_static is False:
-            return _eval_constraint_expression(node.this, now_date, ambiguous_columns, fallback_used)
-        left = _eval_constraint_expression(node.this, now_date, ambiguous_columns, fallback_used)
-        right = _eval_constraint_expression(node.expression, now_date, ambiguous_columns, fallback_used)
-        # 一侧仅是 IS NULL（如 dt = '2025-01-01' OR dt IS NULL）不覆盖任何有效日期区间，
-        # 不能将另一侧已知日期条件扩成无界 (-∞, +∞)。
-        if not left and _is_null_only_branch(node.this):
-            return right
-        if not right and _is_null_only_branch(node.expression):
-            return left
-        merged: dict[str, DateIntervalSet] = {}
-        for key in set(left) | set(right):
-            if key in left and key in right:
-                merged[key] = _union_interval_sets(left[key], right[key])
-            else:
-                # 另一个分支没有日期约束，不能据此证明该分支排除了期望区间。
-                merged[key] = _ANY_DATE
+        effective_parts: list[dict[str, DateIntervalSet]] = []
+        for branch in _flatten_binary_chain(node, sg_exp.Or):
+            if _eval_static_bool(branch) is False:
+                continue
+            part = _eval_constraint_expression(branch, now_date, ambiguous_columns, fallback_used)
+            # 仅是 IS NULL（如 dt = '2025-01-01' OR dt IS NULL）不覆盖任何有效日期区间，
+            # 不能将另一侧已知日期条件扩成无界 (-∞, +∞)。
+            if not part and _is_null_only_branch(branch):
+                continue
+            effective_parts.append(part)
+        if not effective_parts:
+            return {}
+        merged = dict(effective_parts[0])
+        for part in effective_parts[1:]:
+            next_merged: dict[str, DateIntervalSet] = {}
+            for key in set(merged) | set(part):
+                if key in merged and key in part:
+                    next_merged[key] = _union_interval_sets(merged[key], part[key])
+                else:
+                    # 另一个分支没有日期约束，不能据此证明该分支排除了期望区间。
+                    next_merged[key] = _ANY_DATE
+            merged = next_merged
         return merged
     atom = _atom_date_constraint(node, now_date, ambiguous_columns, fallback_used)
     if atom is None:
@@ -1815,11 +1859,14 @@ def evaluate_time_range_gate(
         return TimeRangeGateResult()
 
     now_date = _resolve_now(tz_name, now).date()
-    parsed_evidence = _extract_sql_predicate_date_evidence(
-        sql,
-        now_date=now_date,
-        dialect=dialect,
-    )
+    try:
+        parsed_evidence = _extract_sql_predicate_date_evidence(
+            sql,
+            now_date=now_date,
+            dialect=dialect,
+        )
+    except RecursionError:
+        parsed_evidence = None
     if parsed_evidence is None:
         sql_dates = extract_sql_date_literals(sql)
         if not sql_dates:

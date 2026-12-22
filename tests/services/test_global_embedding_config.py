@@ -649,3 +649,63 @@ async def test_global_embed_connection_legacy_registry_match_without_key_falls_b
     assert mock_client.post.call_args.args[0] == "https://registry-embed.example/v1/embeddings"
     assert mock_client.post.call_args.kwargs["headers"]["Authorization"] == "Bearer llm-fallback-key"
     assert mock_client.post.call_args.kwargs["json"]["model"] == "BAAI/bge-m3"
+
+
+@pytest.mark.asyncio
+async def test_global_embed_connection_manual_explicit_empty_model_uses_default_bge_not_old_saved():
+    """manual 模式下显式清空 embed_model_name='' 点测试应走默认 bge-m3（与运行时一致），不回退旧模型。"""
+    payload = EmbedConnectionTestPayload(
+        embed_source="manual",
+        embed_api_url="https://manual.example/v1",
+        embed_api_key="sk-manual",
+        embed_model_name="",
+    )
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json = MagicMock(return_value={"data": [{"embedding": [0.1] * 1024}]})
+    mock_client = MagicMock()
+    mock_client.post = AsyncMock(return_value=mock_resp)
+
+    class MockClientContext:
+        async def __aenter__(self):
+            return mock_client
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    async def mock_config_get(key, default=None):
+        return {"embed_model_name": "old-saved-model-1536"}.get(key, default)
+
+    with patch("httpx.AsyncClient", return_value=MockClientContext()), \
+         patch("app.api.portal.endpoints.system.ConfigService.get", side_effect=mock_config_get):
+        res = await system_test_connection(
+            component="global_embed",
+            payload=payload,
+            user={"username": "admin"},
+        )
+
+    assert res.status == "success"
+    assert mock_client.post.call_args.kwargs["json"]["model"] == "bge-m3"
+
+
+@pytest.mark.asyncio
+async def test_global_embed_connection_registry_without_key_for_non_optional_provider_fails():
+    """显式 registry 模式选中无 Key 的非免 Key 供应商模型，测试连接应报错，与运行时一致。"""
+    payload = EmbedConnectionTestPayload(
+        embed_source="registry",
+        embed_model_id="m-no-key",
+        embed_model_name="text-embedding-3-small",
+    )
+
+    with patch(
+        "app.services.ai.embedding_client.EmbeddingClient.resolve_registry_connection",
+        new_callable=AsyncMock,
+        return_value=("https://api.openai.com/v1", "", "text-embedding-3-small", "openai"),
+    ):
+        res = await system_test_connection(
+            component="global_embed",
+            payload=payload,
+            user={"username": "admin"},
+        )
+
+    assert res.status == "error"
+    assert "API Key" in res.message

@@ -295,6 +295,8 @@ class AIModelResponse(AIModelBase):
     type: str
     # We do NOT return the full api_key for security
     has_api_key: bool = False
+    # 不含凭据 ID/名称的只读安全标记，让无配置管理权限视图也能区分「引用凭据」与「未配置」
+    has_credential_ref: bool = False
     # 「从凭据选择」的来源 id 与展示用元信息（永远不含凭据值/明文）。
     # status: active / unavailable；无引用时为 None。reason 为中文不可用原因。
     api_key_credential_id: Optional[str] = None
@@ -318,7 +320,7 @@ class AIModelResponse(AIModelBase):
         values = {
             field_name: getattr(obj, field_name, None)
             for field_name in AIModelResponse.model_fields
-            if field_name not in {"has_api_key", "reference_count"}
+            if field_name not in {"has_api_key", "has_credential_ref", "reference_count"}
         }
         values["reasoning_effort"] = normalize_legacy_reasoning_effort(
             values.get("reasoning_effort")
@@ -328,6 +330,7 @@ class AIModelResponse(AIModelBase):
         )
         data = AIModelResponse.model_validate(values)
         data.has_api_key = bool(getattr(obj, "api_key", None))
+        data.has_credential_ref = bool(getattr(obj, "api_key_credential_id", None))
         data.reference_count = reference_count
         if include_credential_info:
             data.api_key_credential_id = getattr(obj, "api_key_credential_id", None)

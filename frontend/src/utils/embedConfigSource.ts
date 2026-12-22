@@ -25,6 +25,7 @@ export interface EmbedRegistryCandidate {
   provider: string
   api_base_url?: string | null
   has_api_key?: boolean
+  has_credential_ref?: boolean
   api_key_credential_id?: string | null
   api_key_credential_name?: string | null
   api_key_credential_status?: 'active' | 'unavailable' | null
@@ -74,7 +75,7 @@ export function matchRegisteredEmbedModel<T extends EmbedRegistryCandidate>(
  */
 export function hasRegistryModelAuthBinding(model: EmbedRegistryCandidate): boolean {
   const credId = String(model.api_key_credential_id || '').trim()
-  if (credId) {
+  if (credId || model.has_credential_ref) {
     return true
   }
   return Boolean(model.has_api_key)
@@ -112,6 +113,14 @@ export function resolveInitialEmbedSource(input: {
 
   const manualKeyFilled = String(input.embedApiKey || '').trim().length > 0
   if (matched) {
+    // 命中绑定了凭据引用（无论 active 或 unavailable）的模型时，无论其是否单独配置 api_base_url，
+    // 运行时都会使用该凭据（失效时直接抛 ModelCredentialError）；必须归到 registry 清晰展示凭据状态。
+    const hasCredentialBinding =
+      Boolean(String(matched.api_key_credential_id || '').trim())
+      || Boolean(matched.has_credential_ref)
+    if (hasCredentialBinding) {
+      return { source: 'registry', matchedModelId: matched.id }
+    }
     const configuredUrl = normalizeEmbedUrl(input.embedApiUrl)
     const modelUrl = normalizeEmbedUrl(matched.api_base_url)
     const urlControlledByRegistry = Boolean(modelUrl) || !configuredUrl
@@ -160,8 +169,16 @@ export function shouldPersistEmbedSourceOnSave(input: {
 
 /**
  * 描述所选模型管理 Embedding 模型的鉴权状态（用于摘要卡徽标与保存/测试门控）。
+ *
+ * ``strict=true``（默认，对应显式选择「从模型管理选择」）：非免 Key 供应商且未配置密钥/凭据时
+ * 直接阻断（``blocked: true``），与运行时 ``embed_source='registry'`` 必报未配置保持一致；
+ * ``strict=false``（存量 ``embed_source=''`` 隐式态）：保持告警不阻断，允许沿用历史 ``llm_*`` 回退。
  */
-export function describeEmbedModelAuth(model: EmbedRegistryCandidate): EmbedModelAuthDisplay {
+export function describeEmbedModelAuth(
+  model: EmbedRegistryCandidate,
+  options?: { strict?: boolean },
+): EmbedModelAuthDisplay {
+  const strict = options?.strict !== false
   const credId = String(model.api_key_credential_id || '').trim()
   if (credId) {
     const credName = String(model.api_key_credential_name || '系统共享凭据').trim()
@@ -175,6 +192,13 @@ export function describeEmbedModelAuth(model: EmbedRegistryCandidate): EmbedMode
     return {
       tone: 'ok',
       label: `引用凭据 · ${credName}（自动同步）`,
+      blocked: false,
+    }
+  }
+  if (model.has_credential_ref) {
+    return {
+      tone: 'ok',
+      label: '模型管理已引用系统凭据（运行时自动解析）',
       blocked: false,
     }
   }
@@ -193,9 +217,16 @@ export function describeEmbedModelAuth(model: EmbedRegistryCandidate): EmbedMode
       blocked: false,
     }
   }
+  if (strict) {
+    return {
+      tone: 'err',
+      label: '模型管理未配置密钥（请先补充 API Key 或凭据）',
+      blocked: true,
+    }
+  }
   return {
     tone: 'warn',
-    label: '模型管理未配置密钥（运行时可能回退系统默认 Key）',
+    label: '模型管理未配置密钥（存量模式将回退系统默认 Key）',
     blocked: false,
   }
 }

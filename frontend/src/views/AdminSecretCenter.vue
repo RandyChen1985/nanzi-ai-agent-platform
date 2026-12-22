@@ -635,7 +635,7 @@ const form = ref({
   value: '',
   secret_type: 'credential' as 'credential' | 'variable',
   allowed_scenarios: ['mcp'] as string[],
-  allowed_hosts: '',
+  allowed_hosts: '*',
   expires_at: '',
   // 值形态与模板标识：只在「结构化」档下写库，单值档一律回落 text
   value_format: 'text' as 'text' | 'json',
@@ -1009,7 +1009,7 @@ function openCreate() {
     value: '',
     secret_type: 'credential',
     allowed_scenarios: ['mcp'],
-    allowed_hosts: '',
+    allowed_hosts: '*',
     expires_at: '',
     value_format: 'text',
     value_template: null,
@@ -1939,7 +1939,7 @@ onMounted(load)
                   class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm focus:border-slate-500 focus:outline-none"
                 />
                 <span class="mt-1 block text-[11px] text-gray-400">
-                  逗号分隔，支持 <code>*.</code> 通配子域。留空 = 只允许平台内部目标。
+                  逗号分隔，支持 <code>*.</code> 通配子域。填 <code>*</code> 表示不限制域名；留空 = 只允许平台内部目标。
                 </span>
               </label>
               <div>

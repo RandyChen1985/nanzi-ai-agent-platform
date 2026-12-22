@@ -107,15 +107,15 @@ async def test_get_llm_async_uses_the_resolver_for_registered_credentials(monkey
     )
     seen = []
 
-    async def fake_resolve(model):
-        seen.append(getattr(model, "api_key_credential_id", None))
+    async def fake_resolve(model, *, target_url=None, expose_credential_name=True):
+        seen.append((getattr(model, "api_key_credential_id", None), target_url, expose_credential_name))
         return "sk-from-credential"
 
     monkeypatch.setattr(client, "resolve_model_api_key", fake_resolve)
 
     await client.get_llm_async(streaming=True)
 
-    assert seen == ["sec-1"]
+    assert seen == [("sec-1", "https://model.example/v1", False)]
     assert captured["api_key"] == "sk-from-credential"
 
 
@@ -138,7 +138,7 @@ async def test_get_llm_async_does_not_swallow_credential_errors(monkeypatch):
         ),
     )
 
-    async def fail(_model):
+    async def fail(_model, **_kwargs):
         raise ModelCredentialError("凭据已停用")
 
     monkeypatch.setattr(client, "resolve_model_api_key", fail)
@@ -189,7 +189,7 @@ async def test_resolve_default_stt_model_records_credential_error(monkeypatch):
         AsyncMock(return_value="qwen3-asr"),
     )
 
-    async def fail(_model, *, session=None):
+    async def fail(_model, *, session=None, **_kwargs):
         raise ModelCredentialError("凭据「ASR Key」已停用")
 
     monkeypatch.setattr(

@@ -118,10 +118,43 @@ _API_KEY_OPTIONAL_PROVIDERS = frozenset({"ollama", "other"})
 _CREDENTIAL_MASK = "••••••••••••"
 
 
+def _is_admin_user(user: Optional[Dict]) -> bool:
+    if not isinstance(user, dict):
+        return False
+    return str(user.get("role") or "").strip().lower() == "admin" or bool(user.get("is_admin"))
+
+
+async def _ensure_credential_visible_to_user(
+    db: AsyncSession,
+    credential_id: str,
+    user: Optional[Dict],
+) -> None:
+    """非管理员仅能绑定/测试自己有可见授权（SecretGrant）的系统共享凭据。"""
+    if user is None or _is_admin_user(user):
+        return
+    from app.services.secrets.center import list_visible_secrets
+
+    user_id = str(user.get("id") or user.get("user_id") or "").strip()
+    dept_code = str(user.get("dept_code") or "").strip() or None
+    visible = await list_visible_secrets(
+        db,
+        user_id=user_id,
+        dept_code=dept_code,
+        include_system=True,
+        only_active=False,
+    )
+    visible_ids = {str(getattr(row, "id", "") or "") for row in visible}
+    if credential_id not in visible_ids:
+        raise HTTPException(
+            status_code=403,
+            detail="无权使用该系统共享凭据（请联系管理员在凭据中心授权）",
+        )
+
+
 async def _model_credential_meta_map(
     db: AsyncSession, models: list[AIModel]
 ) -> dict[str, dict]:
-    """批量取模型引用的凭据元信息（name/status/reason），绝不返回明文。"""
+    """批量取模型引用的凭据元信息（name/status/reason），按模型实际目标地址校验域名白名单，绝不返回明文。"""
 
     credential_ids = {
         str(model.api_key_credential_id)
@@ -134,22 +167,52 @@ async def _model_credential_meta_map(
         await db.execute(select(UserSecret).where(UserSecret.id.in_(credential_ids)))
     ).scalars().all()
     by_id = {str(row.id): row for row in rows}
-    return {
-        credential_id: describe_model_credential(by_id.get(credential_id))
-        for credential_id in credential_ids
-    }
+    from app.services.ai.model_credential_resolver import _read_allow_external_host
+
+    allow_external = await _read_allow_external_host()
+    result: dict[str, dict] = {}
+    for model in models:
+        cid = str(getattr(model, "api_key_credential_id", None) or "").strip()
+        if not cid:
+            continue
+        target_url = resolve_model_api_base_url(
+            getattr(model, "provider", None),
+            getattr(model, "api_base_url", None),
+        )
+        meta = describe_model_credential(
+            by_id.get(cid),
+            target_url=target_url or None,
+            allow_external_host=allow_external,
+        )
+        # 兼容按 model.id（精确按模型 URL 校验）与按 credential_id（历史单测直接查 credential_id）
+        result[str(getattr(model, "id", "") or cid)] = meta
+        result.setdefault(cid, meta)
+    return result
 
 
 async def _validate_model_credential_reference(
-    db: AsyncSession, credential_id: str
+    db: AsyncSession,
+    credential_id: str,
+    *,
+    target_url: Optional[str] = None,
+    user: Optional[Dict] = None,
 ) -> UserSecret:
-    """保存模型前校验所选凭据可用于模型；错误文案直接能展示。"""
+    """保存模型前校验所选凭据对当前操作者可见且可用于该模型目标地址；错误文案直接能展示。"""
 
     credential_id = str(credential_id or "").strip()
+    await _ensure_credential_visible_to_user(db, credential_id, user)
     secret = await db.get(UserSecret, credential_id)
     if secret is None:
         raise HTTPException(status_code=400, detail="所选凭据不存在或已被删除")
-    issue = model_credential_issue(secret)
+    from app.services.ai.model_credential_resolver import _read_allow_external_host
+
+    allow_external = await _read_allow_external_host()
+    issue = model_credential_issue(
+        secret,
+        target_url=target_url or None,
+        allow_external_host=allow_external,
+        check_host=True,
+    )
     if issue:
         raise HTTPException(status_code=400, detail=f"所选凭据不可用：{issue}")
     return secret
@@ -307,7 +370,8 @@ async def list_models(
             model,
             reference_count=reference_counts.get(str(model.id)),
             credential_meta=(
-                credential_meta.get(
+                credential_meta.get(str(model.id))
+                or credential_meta.get(
                     str(getattr(model, "api_key_credential_id", None) or "")
                 )
                 if can_read_admin_meta
@@ -324,21 +388,37 @@ async def model_credential_options(
     db: AsyncSession = Depends(get_db_session),
     user: Dict = Depends(require_permission("element", "element:system:config_save")),
 ):
-    """模型管理「从凭据选择」的候选：全部可用于模型的系统共享凭据。
+    """模型管理「从凭据选择」的候选：当前操作者可见且可用于模型的系统共享凭据。
 
-    这里刻意不复用 ``/secrets/picker``：那个接口按调用者的 SecretGrant 过滤，
-    管理员在模型管理页未必被逐条授权。模型凭据引用一旦保存就按平台级解析，
-    候选范围因此是「系统共享 + model 场景 + 单值 + 启用未过期」的全部系统凭据。
-    只返回展示元信息，永远不含值。
+    管理员可见全部系统共享凭据；非管理员按 SecretGrant 可见范围过滤，
+    防止拥有 config_save 的非管理员枚举未授权系统凭据。只返回展示元信息，永远不含值。
     """
 
-    rows = (
-        await db.execute(
-            select(UserSecret)
-            .where(UserSecret.owner_scope == "system")
-            .order_by(UserSecret.secret_key, UserSecret.id)
+    if _is_admin_user(user):
+        rows = (
+            await db.execute(
+                select(UserSecret)
+                .where(UserSecret.owner_scope == "system")
+                .order_by(UserSecret.secret_key, UserSecret.id)
+            )
+        ).scalars().all()
+    else:
+        from app.services.secrets.center import list_visible_secrets
+
+        user_id = str(user.get("id") or user.get("user_id") or "").strip()
+        dept_code = str(user.get("dept_code") or "").strip() or None
+        visible_rows = await list_visible_secrets(
+            db,
+            user_id=user_id,
+            dept_code=dept_code,
+            include_system=True,
+            only_active=True,
         )
-    ).scalars().all()
+        rows = [
+            row
+            for row in visible_rows
+            if str(getattr(row, "owner_scope", "") or "") == "system"
+        ]
     shared: list[dict] = []
     for row in rows:
         if model_credential_issue(row) is not None:
@@ -385,10 +465,17 @@ async def discover_models(
     credential_id = str(request.api_key_credential_id or "").strip()
     if api_key and credential_id:
         raise HTTPException(status_code=400, detail="API Key 与凭据引用只能二选一")
+    base_url = resolve_model_api_base_url(request.provider, request.api_base_url)
     credential_name = ""
     if not api_key and credential_id:
+        await _ensure_credential_visible_to_user(db, credential_id, user)
         try:
-            api_key = await resolve_model_credential_value(credential_id, session=db)
+            api_key = await resolve_model_credential_value(
+                credential_id,
+                session=db,
+                target_url=base_url or None,
+                model_ref=f"discover:{request.provider}",
+            )
         except ModelCredentialError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         credential_name = _credential_name_of(await db.get(UserSecret, credential_id)) or ""
@@ -396,7 +483,11 @@ async def discover_models(
         existing = await db.get(AIModel, request.model_config_id)
         if existing:
             try:
-                api_key = await resolve_model_api_key(existing, session=db) or ""
+                api_key = await resolve_model_api_key(
+                    existing,
+                    session=db,
+                    target_url=base_url or None,
+                ) or ""
             except ModelCredentialError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             if getattr(existing, "api_key_credential_id", None):
@@ -607,7 +698,12 @@ async def create_model(
     if api_key and credential_id:
         raise HTTPException(status_code=400, detail="API Key 与凭据引用只能二选一")
     if credential_id:
-        await _validate_model_credential_reference(db, credential_id)
+        await _validate_model_credential_reference(
+            db,
+            credential_id,
+            target_url=data.get("api_base_url"),
+            user=user,
+        )
         data["api_key_credential_id"] = credential_id
         data["api_key"] = None
     else:
@@ -710,8 +806,20 @@ async def update_model(
     )
     if incoming_credential_id and incoming_api_key:
         raise HTTPException(status_code=400, detail="API Key 与凭据引用只能二选一")
+    effective_target_url = update_data.get(
+        "api_base_url",
+        resolve_model_api_base_url(
+            update_data.get("provider", model.provider),
+            model.api_base_url,
+        ),
+    )
     if incoming_credential_id:
-        await _validate_model_credential_reference(db, incoming_credential_id)
+        await _validate_model_credential_reference(
+            db,
+            incoming_credential_id,
+            target_url=effective_target_url,
+            user=user,
+        )
         update_data["api_key_credential_id"] = incoming_credential_id
         # 切到凭据引用后，模型里原手填的 api_key 必须清掉，避免两份密钥并存。
         update_data["api_key"] = None
@@ -725,6 +833,18 @@ async def update_model(
             update_data["api_key"] = encrypt_model_api_key(incoming_api_key)
     elif api_key_provided:
         update_data["api_key"] = encrypt_model_api_key(incoming_api_key)
+    elif (
+        getattr(model, "api_key_credential_id", None)
+        and ("api_base_url" in update_data or "provider" in update_data)
+    ):
+        # 模型已绑定凭据引用且本次修改了目标地址/供应商时，必须按新目标地址复检域名白名单，
+        # 防止先用合法 URL 绑定凭据再改 URL 绕过 allowed_hosts。
+        await _validate_model_credential_reference(
+            db,
+            str(model.api_key_credential_id),
+            target_url=effective_target_url,
+            user=None,
+        )
 
     for field, value in update_data.items():
         setattr(model, field, value)
@@ -1441,11 +1561,18 @@ async def test_model_config(
     credential_id = str(request.api_key_credential_id or "").strip()
     if api_key and credential_id:
         raise HTTPException(status_code=400, detail="API Key 与凭据引用只能二选一")
+    resolved_base_url = resolve_model_api_base_url(request.provider, request.api_base_url)
     key_source = "form" if api_key else ""
     credential_name = None
     if not api_key and credential_id:
+        await _ensure_credential_visible_to_user(db, credential_id, user)
         try:
-            api_key = await resolve_model_credential_value(credential_id, session=db)
+            api_key = await resolve_model_credential_value(
+                credential_id,
+                session=db,
+                target_url=resolved_base_url or None,
+                model_ref=f"test-config:{request.model_id}",
+            )
         except ModelCredentialError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         key_source = "credential"
@@ -1454,7 +1581,11 @@ async def test_model_config(
         existing = await db.get(AIModel, request.model_config_id)
         if existing:
             try:
-                api_key = await resolve_model_api_key(existing, session=db) or None
+                api_key = await resolve_model_api_key(
+                    existing,
+                    session=db,
+                    target_url=resolved_base_url or None,
+                ) or None
             except ModelCredentialError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             if api_key:
@@ -1471,7 +1602,7 @@ async def test_model_config(
         model_type=request.type,
         provider=request.provider,
         api_key=api_key,
-        api_base_url=resolve_model_api_base_url(request.provider, request.api_base_url),
+        api_base_url=resolved_base_url,
         context_size=request.context_size,
         max_output_tokens=request.max_output_tokens,
         temperature=request.temperature,

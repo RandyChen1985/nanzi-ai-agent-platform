@@ -17,6 +17,7 @@ export interface ModelCredentialView {
   api_key_credential_status?: 'active' | 'unavailable' | null
   api_key_credential_reason?: string | null
   has_api_key?: boolean
+  has_credential_ref?: boolean
 }
 
 /** 凭据中心 ›「模型管理」场景的 key，与后端 SCENE_MODEL 对齐。 */
@@ -49,6 +50,9 @@ export function modelApiKeySourceLabel(model: ModelCredentialView | null | undef
     }
     return '凭据已失效'
   }
+  if (model.has_credential_ref) {
+    return '引用凭据'
+  }
   return model.has_api_key ? '手动输入' : '未配置'
 }
 
@@ -60,6 +64,9 @@ export function modelApiKeySourceTitle(model: ModelCredentialView | null | undef
       return `API Key 引用系统共享凭据「${model.api_key_credential_name || model.api_key_credential_id}」的当前值`
     }
     return `引用的凭据不可用：${model.api_key_credential_reason || '请到编辑模型重新选择'}`
+  }
+  if (model.has_credential_ref) {
+    return 'API Key 引用系统共享凭据（当前账号无权查看凭据详情）'
   }
   return model.has_api_key ? 'API Key 为模型里手动填写的密钥（已加密保存）' : '尚未配置 API Key'
 }

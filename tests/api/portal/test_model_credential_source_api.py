@@ -76,6 +76,7 @@ def _secret(**overrides):
         status="active",
         owner_scope="system",
         allowed_scenarios=["model"],
+        allowed_hosts=["*"],
         value_format="text",
         value_template=None,
         value_encrypted="cipher",
@@ -264,7 +265,7 @@ async def test_credential_options_only_returns_usable_system_credentials():
         _secret(id="expired", expires_at=datetime.utcnow() - timedelta(hours=1)),
     ]
     session = _FakeSession(execute_results=[rows])
-    payload = await models_module.model_credential_options(db=session, user={})
+    payload = await models_module.model_credential_options(db=session, user={"role": "admin"})
 
     shared = payload["data"]["groups"]["shared"]
     assert [item["id"] for item in shared] == ["ok"]
@@ -274,12 +275,97 @@ async def test_credential_options_only_returns_usable_system_credentials():
     assert payload["data"]["groups"]["mine"] == []
 
 
+async def test_credential_options_and_save_filter_by_visibility_for_non_admin(monkeypatch):
+    """非管理员仅能看到并绑定 SecretGrant 可见的系统共享凭据。"""
+    visible_sec = _secret(id="sec-visible", name="已授权凭据")
+    hidden_sec = _secret(id="sec-hidden", name="未授权凭据")
+
+    monkeypatch.setattr(
+        "app.services.secrets.center.list_visible_secrets",
+        AsyncMock(return_value=[visible_sec]),
+    )
+    opt_payload = await models_module.model_credential_options(
+        db=_FakeSession(),
+        user={"role": "operator", "id": "u-op"},
+    )
+    assert [item["id"] for item in opt_payload["data"]["groups"]["shared"]] == ["sec-visible"]
+
+    # 尝试绑定未授权凭据必须被 403 拒绝
+    with pytest.raises(HTTPException) as err:
+        await models_module.create_model(
+            AIModelCreate(
+                name="GLM 4",
+                model_id="glm-4",
+                provider="zhipu",
+                type="llm",
+                api_key_credential_id="sec-hidden",
+            ),
+            db=_FakeSession(execute_results=[[]], secrets=[hidden_sec]),
+            user={"role": "operator", "id": "u-op"},
+        )
+    assert err.value.status_code == 403
+
+
+async def test_test_config_and_update_reject_credential_exfiltration_to_disallowed_host():
+    """allowed_hosts=['api.openai.com'] 的凭据不得被 test-config 或改 URL 带往 evil.example。"""
+    scoped_secret = _secret(id="sec-openai", allowed_hosts=["api.openai.com"])
+
+    # 1) POST /models/test-config 传第三方 URL 必须被 400 拦截
+    with pytest.raises(HTTPException) as err1:
+        await models_module.test_model_config(
+            AIModelTestRequest(
+                provider="other",
+                type="llm",
+                model_id="gpt-4o",
+                api_base_url="https://evil.example/v1",
+                api_key_credential_id="sec-openai",
+            ),
+            db=_FakeSession(secrets=[scoped_secret]),
+            user={"role": "admin"},
+        )
+    assert err1.value.status_code == 400
+    assert "白名单" in err1.value.detail
+
+    # 2) 已绑定凭据的模型通过 PUT 修改 api_base_url 为 evil.example 也必须被 400 拦截
+    existing = _model(
+        provider="openai",
+        api_base_url="https://api.openai.com/v1",
+        api_key_credential_id="sec-openai",
+    )
+    with pytest.raises(HTTPException) as err2:
+        await models_module.update_model(
+            "model-1",
+            AIModelUpdate(api_base_url="https://evil.example/v1"),
+            db=_FakeSession(execute_results=[[existing]], secrets=[scoped_secret]),
+            user={"role": "admin"},
+        )
+    assert err2.value.status_code == 400
+    assert "白名单" in err2.value.detail
+
+    # 3) provider="other" 且未填 api_base_url 时，test-config 同样不得绕过域名校验返回明文
+    with pytest.raises(HTTPException) as err3:
+        await models_module.test_model_config(
+            AIModelTestRequest(
+                provider="other",
+                type="llm",
+                model_id="gpt-4o",
+                api_base_url="",
+                api_key_credential_id="sec-openai",
+            ),
+            db=_FakeSession(secrets=[scoped_secret]),
+            user={"role": "admin"},
+        )
+    assert err3.value.status_code == 400
+    assert "未确定请求目标地址" in err3.value.detail
+
+
 async def test_test_config_uses_the_selected_credential_value(monkeypatch):
     session = _FakeSession(secrets=[_secret()])
     captured = {}
 
-    async def fake_resolve(credential_id, *, session=None):
+    async def fake_resolve(credential_id, *, session=None, target_url=None, **_kwargs):
         captured["credential_id"] = credential_id
+        captured["target_url"] = target_url
         return "sk-from-credential"
 
     async def fake_test(**kwargs):
@@ -393,6 +479,8 @@ async def test_list_models_hides_credential_meta_for_chat_scope_and_non_admin(mo
     assert len(user_rows) == 1
     assert user_rows[0].api_key_credential_id is None
     assert user_rows[0].api_key_credential_name is None
+    # 只读用户隐藏敏感凭据元信息，但保留无敏感信息的 has_credential_ref 避免界面误显示「未配置」
+    assert user_rows[0].has_credential_ref is True
 
     # 3) 管理端列表（有权限且非 chat）正常返回凭据元信息
     monkeypatch.setattr(

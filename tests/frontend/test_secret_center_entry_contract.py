@@ -1605,6 +1605,17 @@ class TestCreateFlow:
         # 空白名单 = 只允许内部目标，界面必须讲清楚
         assert "只允许平台内部目标" in source
 
+    def test_new_secret_forms_default_allowed_hosts_to_wildcard(self):
+        """新建凭据时域名白名单默认填 *（可由用户改），打开弹窗时重置也保持 *。"""
+        for path in (SECRET_CENTER, ADMIN_SECRET_CENTER):
+            source = _read(path)
+            create_start = source.index("function openCreate()")
+            create_reset = source[create_start : create_start + 500]
+
+            assert source.count("allowed_hosts: '*',") >= 2, path.name
+            assert "allowed_hosts: '*'," in create_reset, path.name
+            assert 'v-model="form.allowed_hosts"' in source, path.name
+
     def test_rotation_mentions_overlap_window(self):
         source = _read(SECRET_CENTER)
 

@@ -27,6 +27,7 @@ def _secret(**overrides):
         secret_type="credential",
         value_format="text",
         allowed_scenarios=["model"],
+        allowed_hosts=["*"],
         expires_at=None,
         previous_expires_at=None,
         value_encrypted="cipher-current",
@@ -106,9 +107,16 @@ async def test_resolve_uses_referenced_credential_value(monkeypatch):
         return "sk-from-credential"
 
     monkeypatch.setattr(resolver, "_decrypt_ciphertext", fake_decrypt)
-    model = SimpleNamespace(api_key="old-manual", api_key_credential_id="sec-1")
+    model = SimpleNamespace(
+        api_key="old-manual",
+        api_key_credential_id="sec-1",
+        provider="openai",
+        api_base_url="https://api.openai.com/v1",
+    )
 
-    value = await resolver.resolve_model_api_key(model, session=session)
+    value = await resolver.resolve_model_api_key(
+        model, session=session, allow_external_host=True
+    )
 
     assert value == "sk-from-credential"
     assert seen == ["cipher-current"]
@@ -150,12 +158,86 @@ async def test_decrypt_failure_is_a_credential_error_not_a_silent_empty_key(monk
         raise ValueError("bad cipher")
 
     monkeypatch.setattr(resolver, "_decrypt_ciphertext", boom)
-    model = SimpleNamespace(api_key=None, api_key_credential_id="sec-1")
+    model = SimpleNamespace(
+        api_key=None,
+        api_key_credential_id="sec-1",
+        provider="openai",
+        api_base_url="https://api.openai.com/v1",
+    )
 
     with pytest.raises(resolver.ModelCredentialError) as error:
-        await resolver.resolve_model_api_key(model, session=session)
+        await resolver.resolve_model_api_key(
+            model, session=session, allow_external_host=True
+        )
 
     assert "解密失败" in str(error.value)
+
+
+def test_allowed_hosts_and_external_host_policy_are_enforced():
+    # 白名单限定 api.openai.com：同域放行，任意第三方域名拒绝
+    scoped = _secret(allowed_hosts=["api.openai.com"])
+    assert resolver.model_credential_issue(scoped, target_url="https://api.openai.com/v1") is None
+    evil_issue = resolver.model_credential_issue(scoped, target_url="https://evil.example/v1")
+    assert evil_issue is not None
+    assert "白名单" in evil_issue
+
+    # 白名单为空：只允许内部地址，禁止公网
+    internal_only = _secret(allowed_hosts=[])
+    assert resolver.model_credential_issue(internal_only, target_url="http://localhost:11434/v1") is None
+    pub_issue = resolver.model_credential_issue(internal_only, target_url="https://api.openai.com/v1")
+    assert pub_issue is not None
+    assert "白名单" in pub_issue
+
+    # 平台关闭外部域名策略时，即使白名单写 * 也禁止外部域名
+    ext_blocked = resolver.model_credential_issue(
+        _secret(allowed_hosts=["*"]),
+        target_url="https://api.openai.com/v1",
+        allow_external_host=False,
+    )
+    assert ext_blocked is not None
+    assert "外部域名" in ext_blocked
+
+
+@pytest.mark.asyncio
+async def test_resolve_runtime_hides_credential_name_when_expose_false():
+    session = _Session(_secret(status="disabled", name="核心生产私钥"))
+    model = SimpleNamespace(
+        api_key=None,
+        api_key_credential_id="sec-1",
+        provider="openai",
+        api_base_url="https://api.openai.com/v1",
+    )
+    with pytest.raises(resolver.ModelCredentialError) as error:
+        await resolver.resolve_model_api_key(model, session=session, expose_credential_name=False)
+
+    assert "核心生产私钥" not in str(error.value)
+    assert "已停用" in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_resolve_rejects_empty_target_url_and_fails_closed_on_policy_error(monkeypatch):
+    # 1) provider="other" 且 api_base_url 为空时不得跳过 allowed_hosts 直接返回明文
+    session = _Session(_secret(allowed_hosts=["api.openai.com"]))
+    monkeypatch.setattr(resolver, "_decrypt_ciphertext", lambda _: "sk-secret")
+    model_no_url = SimpleNamespace(
+        api_key=None,
+        api_key_credential_id="sec-1",
+        provider="other",
+        api_base_url="",
+    )
+    with pytest.raises(resolver.ModelCredentialError) as err:
+        await resolver.resolve_model_api_key(model_no_url, session=session)
+    assert "未确定请求目标地址" in str(err.value)
+
+    # 2) 读取平台外部域名策略抛异常时必须 fail-closed 返回 False
+    async def boom_flags():
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(
+        "app.services.secrets.resolver.SecretResolver._platform_flags",
+        staticmethod(boom_flags),
+    )
+    assert await resolver._read_allow_external_host() is False
 
 
 @pytest.mark.asyncio
@@ -164,7 +246,12 @@ async def test_blank_plaintext_from_credential_is_rejected(monkeypatch):
     monkeypatch.setattr(resolver, "_decrypt_ciphertext", lambda _: "   ")
 
     with pytest.raises(resolver.ModelCredentialError) as error:
-        await resolver.resolve_model_credential_value("sec-1", session=session)
+        await resolver.resolve_model_credential_value(
+            "sec-1",
+            session=session,
+            target_url="https://api.openai.com/v1",
+            allow_external_host=True,
+        )
 
     assert "没有可用" in str(error.value)
 

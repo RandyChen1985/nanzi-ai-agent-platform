@@ -2616,9 +2616,9 @@ const saveConfigs = async () => {
           saving.value = false
           return
         }
-        const auth = describeEmbedModelAuth(model)
+        const auth = describeEmbedModelAuth(model, { strict: true })
         if (auth.blocked) {
-          showToast(`所选模型「${model.name}」的凭据不可用，请先到模型管理更换凭据或改用手动填写`, 'warning')
+          showToast(`所选模型「${model.name}」鉴权不可用（${auth.label}），请先到模型管理补充或改用手动填写`, 'warning')
           saving.value = false
           return
         }
@@ -4373,8 +4373,20 @@ const embeddingModelsForConfig = computed(() =>
 const selectedEmbedModel = computed(
   () => embeddingModelsForConfig.value.find((m) => m.id === selectedEmbedModelId.value) || null,
 )
+const isCurrentEmbedLegacyImplicit = computed(() => {
+  const modifiedEmbedKeys = [EMBED_SOURCE_CONFIG_KEY, 'embed_api_url', 'embed_api_key', 'embed_model_name'].filter(
+    (k) => isConfigItemModified(k),
+  )
+  return isLegacyImplicitEmbedSource({
+    storedSource: originalConfigs.value[EMBED_SOURCE_CONFIG_KEY],
+    embedSourceTouched: embedSourceTouched.value,
+    modifiedKeys: modifiedEmbedKeys,
+  })
+})
 const selectedEmbedModelAuth = computed(() =>
-  selectedEmbedModel.value ? describeEmbedModelAuth(selectedEmbedModel.value) : null,
+  selectedEmbedModel.value
+    ? describeEmbedModelAuth(selectedEmbedModel.value, { strict: !isCurrentEmbedLegacyImplicit.value })
+    : null,
 )
 const EMBED_PROVIDER_LABELS: Record<string, { label: string; badge: string; color: string }> = {
   openai: { label: 'OpenAI', badge: 'AI', color: '#111827' },
@@ -7883,8 +7895,11 @@ onUnmounted(() => {
                           <div class="mt-2 grid grid-cols-1 gap-1.5 text-[11.5px] sm:grid-cols-2">
                             <div class="min-w-0">
                               <span class="block text-[10.5px] text-slate-400">接入地址（自动同步）</span>
-                              <span class="block truncate font-mono text-[11.5px] text-slate-700" :title="selectedEmbedModel.api_base_url || '使用供应商默认地址'">
-                                {{ selectedEmbedModel.api_base_url || '使用供应商默认地址' }}
+                              <span
+                                class="block truncate font-mono text-[11.5px] text-slate-700"
+                                :title="selectedEmbedModel.api_base_url || (isCurrentEmbedLegacyImplicit ? '未单独配置（存量模式回退全局/LLM 地址）' : '使用供应商默认地址')"
+                              >
+                                {{ selectedEmbedModel.api_base_url || (isCurrentEmbedLegacyImplicit ? '未单独配置（存量模式回退全局/LLM 地址）' : '使用供应商默认地址') }}
                               </span>
                             </div>
                             <div class="min-w-0">

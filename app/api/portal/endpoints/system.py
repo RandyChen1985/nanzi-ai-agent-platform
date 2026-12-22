@@ -269,6 +269,7 @@ async def test_connection(
                 # 清洗掩码参数（如果包含 '*' 或者是全 '.'，说明是前端脱敏展示的伪密钥，不能用于真实测试，需降级读取数据库）
                 raw_url_supplied = payload is not None and payload.embed_api_url is not None
                 raw_key_supplied = payload is not None and payload.embed_api_key is not None
+                raw_model_supplied = payload is not None and payload.embed_model_name is not None
                 key_is_masked = bool(test_key and ("*" in test_key or all(c == "." for c in test_key)))
                 if key_is_masked:
                     test_key = None
@@ -285,11 +286,20 @@ async def test_connection(
                     and not key_is_masked
                     and str(payload.embed_api_key or "").strip() == ""
                 )
+                # manual 模式下前端显式清空模型名时，与运行时 embed_text 保持一致（兜底默认 bge-m3），
+                # 不得回退读取数据库里已保存的旧模型名。
+                explicit_empty_manual_model = (
+                    embed_source == "manual"
+                    and raw_model_supplied
+                    and str(payload.embed_model_name or "").strip() == ""
+                )
 
                 # 如果没有显式传入，从数据库拉取
                 if not test_url and not explicit_empty_manual_url:
                     test_url = await ConfigService.get("embed_api_url")
-                if not test_model:
+                if explicit_empty_manual_model:
+                    test_model = "bge-m3"
+                elif not test_model:
                     test_model = await ConfigService.get("embed_model_name", default="bge-m3")
                 if not test_key and not explicit_empty_manual_key:
                     test_key = await ConfigService.get("embed_api_key")
@@ -320,6 +330,13 @@ async def test_connection(
 
             if not test_url:
                 raise Exception("Embedding API URL 为空，未完成配置。")
+
+            from app.services.ai.embedding_client import EMBED_KEY_OPTIONAL_PROVIDERS
+
+            provider_key = str(provider or "").strip().lower()
+            key_optional = embed_source == "manual" or provider_key in EMBED_KEY_OPTIONAL_PROVIDERS
+            if embed_source == "registry" and not test_key and not key_optional:
+                raise Exception("所选模型未配置 API Key，请先到模型管理补充密钥或凭据。")
 
             from app.utils.model_providers import normalize_embedding_endpoint
 

@@ -92,8 +92,10 @@ class TestResolverIsSingleSourceOfTruth:
         assert "api_key_credential_id" in source
         assert "ModelCredentialError" in source
         assert "return decrypt_model_api_key(getattr(model, \"api_key\", None))" in source
-        # 凭据分支失败必须抛错（抛错后不会走到手工解密）
-        assert "resolve_model_credential_value(credential_id, session=session)" in source
+        # 凭据分支失败必须抛错（抛错后不会走到手工解密），并透传 target_url 校验 allowed_hosts
+        assert "resolve_model_credential_value(" in source
+        assert "host_allowed(" in source
+        assert "has_credential_ref" in _text(ROOT / "app/schemas/ai_model.py")
 
     def test_model_endpoints_do_not_decrypt_ai_model_api_key_directly(self):
         source = _text(MODELS_ENDPOINT)

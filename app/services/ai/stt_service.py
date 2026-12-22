@@ -191,8 +191,14 @@ async def resolve_default_stt_model(
 
     api_key = None
     credential_error = None
+    effective_base_url = resolve_model_api_base_url(model.provider, model.api_base_url)
     try:
-        api_key = await resolve_model_api_key(model, session=session)
+        api_key = await resolve_model_api_key(
+            model,
+            session=session,
+            target_url=effective_base_url or None,
+            expose_credential_name=False,
+        )
     except ModelCredentialError as exc:
         # 不在这里抛：语音状态/转写接口需要把「凭据不可用」当作配置问题提示给管理员，
         # 而不是让 /audio/status 直接 500、前端静默隐藏麦克风。
@@ -203,7 +209,7 @@ async def resolve_default_stt_model(
         name=str(model.name),
         model_id=str(model.model_id),
         provider=str(model.provider or "other"),
-        api_base_url=resolve_model_api_base_url(model.provider, model.api_base_url),
+        api_base_url=effective_base_url,
         api_key=api_key or None,
         credential_error=credential_error,
     )
