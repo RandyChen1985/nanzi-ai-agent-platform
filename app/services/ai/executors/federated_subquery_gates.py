@@ -64,7 +64,11 @@ async def validate_federated_subquery_before_execute(
     if preflight_error:
         return preflight_error
 
-    time_range_risk = detect_time_range_mismatch(user_question, sql_text)
+    time_range_risk = detect_time_range_mismatch(
+        user_question,
+        sql_text,
+        dialect=dialect,
+    )
     if time_range_risk:
         return build_time_range_gate_message(time_range_risk)
 

@@ -950,7 +950,11 @@ class FederatedQueryExecutor:
                                 )
                             if join_col_error:
                                 raise ValueError(join_col_error)
-                        join_time_risk = detect_time_range_mismatch(original_user_question, join_sql)
+                        join_time_risk = detect_time_range_mismatch(
+                            original_user_question,
+                            join_sql,
+                            dialect="duckdb",
+                        )
                         if join_time_risk:
                             raise ValueError(build_time_range_gate_message(join_time_risk))
                         duck_res = duckdb_conn.execute(join_sql)

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import calendar
 import os
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from functools import lru_cache
@@ -9,9 +11,17 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytz
+import sqlglot
+from sqlglot import exp as sg_exp
+
+from app.services.sql_dialect import to_sqlglot_dialect
 
 _WEEKDAYS_CN = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
 TIME_RANGE_GATE_PREFIX = "[TIME_RANGE_GATE]"
+
+DateInterval = tuple[date | None, date | None]
+DateIntervalSet = tuple[DateInterval, ...]
+_ANY_DATE: DateIntervalSet = ((None, None),)
 
 
 @lru_cache(maxsize=1)
@@ -165,6 +175,18 @@ class RelativeTimeExpectation:
     label: str
     start: date
     end: date
+
+
+@dataclass(frozen=True)
+class TimeRangeGateResult:
+    """一次时间范围门禁的结构化结果。"""
+
+    blocked: bool = False
+    reason: str = ""
+    expectations: tuple[RelativeTimeExpectation, ...] = ()
+    actual_intervals: DateIntervalSet = ()
+    evidence: tuple[str, ...] = ()
+    used_fallback: bool = False
 
 
 _EXPLICIT_ABSOLUTE_TIME_PATTERNS = (
@@ -388,6 +410,129 @@ def append_time_anchor_for_user_question(
     return f"{base}\n\n{anchor_body}".strip("\n")
 
 
+def _expectation_for_relative_match(
+    kind: str,
+    match: re.Match[str],
+    cal: dict[str, date],
+) -> RelativeTimeExpectation | None:
+    if kind in {"recent_days", "near_days"}:
+        days = max(int(match.group(1)), 1)
+        start = cal["today"] - timedelta(days=days - 1)
+        label = f"近{days}天" if kind == "near_days" else f"最近{days}天"
+        return RelativeTimeExpectation(label=label, start=start, end=cal["today"])
+    if kind == "today":
+        return RelativeTimeExpectation(label="今天", start=cal["today"], end=cal["today"])
+    if kind == "tomorrow":
+        day = cal["tomorrow"]
+        return RelativeTimeExpectation(label="明天", start=day, end=day)
+    if kind == "day_after_tomorrow":
+        day = cal["day_after_tomorrow"]
+        return RelativeTimeExpectation(label="后天", start=day, end=day)
+    if kind == "day_after_after_tomorrow":
+        day = cal["day_after_after_tomorrow"]
+        return RelativeTimeExpectation(label="大后天", start=day, end=day)
+    if kind == "yesterday":
+        return RelativeTimeExpectation(label="昨天", start=cal["yesterday"], end=cal["yesterday"])
+    if kind == "day_before_yesterday":
+        day = cal["day_before_yesterday"]
+        return RelativeTimeExpectation(label="前天", start=day, end=day)
+    if kind == "last_week":
+        return RelativeTimeExpectation(
+            label="上周",
+            start=cal["last_week_start"],
+            end=cal["last_week_end"],
+        )
+    if kind == "this_week":
+        return RelativeTimeExpectation(
+            label="本周",
+            start=cal["week_start"],
+            end=cal["today"],
+        )
+    if kind == "next_week":
+        return RelativeTimeExpectation(
+            label="下周",
+            start=cal["next_week_start"],
+            end=cal["next_week_end"],
+        )
+    if kind == "last_month":
+        return RelativeTimeExpectation(
+            label="上月",
+            start=cal["last_month_start"],
+            end=cal["last_month_end"],
+        )
+    if kind == "this_month":
+        return RelativeTimeExpectation(
+            label="本月",
+            start=cal["month_start"],
+            end=cal["today"],
+        )
+    if kind == "last_year":
+        return RelativeTimeExpectation(
+            label="去年",
+            start=cal["last_year_start"],
+            end=cal["last_year_end"],
+        )
+    if kind == "this_year":
+        return RelativeTimeExpectation(
+            label="今年",
+            start=cal["year_start"],
+            end=cal["today"],
+        )
+    return None
+
+
+def resolve_relative_time_expectations(
+    user_question: str,
+    *,
+    timezone: str | None = None,
+    now: datetime | None = None,
+) -> list[RelativeTimeExpectation]:
+    """解析问题中所有不重叠的相对时间区间，按出现位置排序并去重。"""
+    q = str(user_question or "").strip()
+    if not q:
+        return []
+    if has_explicit_absolute_time(q) and not mentions_relative_time_language(q):
+        return []
+
+    cal = _anchor_calendar(timezone, now)
+    candidates: list[tuple[int, int, int, RelativeTimeExpectation]] = []
+    for order, (pattern, kind) in enumerate(_RELATIVE_TIME_RULES):
+        for match in pattern.finditer(q):
+            expectation = _expectation_for_relative_match(kind, match, cal)
+            if expectation is not None:
+                candidates.append((match.start(), match.end(), order, expectation))
+    for match in _THIS_OR_NEXT_WEEKDAY.finditer(q):
+        wd_char = match.group("wd")
+        weekday_index = _WEEKDAY_CN_TO_INDEX.get(wd_char)
+        if weekday_index is None:
+            continue
+        prefix = match.group("prefix")
+        anchor = cal["week_start"] if prefix in {"本", "这"} else cal["next_week_start"]
+        target = _weekday_on_or_after(anchor, weekday_index)
+        expectation = RelativeTimeExpectation(
+            label=f"{prefix}{wd_char}",
+            start=target,
+            end=target,
+        )
+        candidates.append((match.start(), match.end(), len(_RELATIVE_TIME_RULES), expectation))
+
+    # 同一位置优先最长候选（例如「大后天」不能被「后天」抢占）。
+    candidates.sort(key=lambda item: (item[0], -(item[1] - item[0]), item[2]))
+    selected: list[RelativeTimeExpectation] = []
+    seen: set[tuple[str, date, date]] = set()
+    last_end = -1
+    for start, end, _, expectation in candidates:
+        if start < last_end:
+            continue
+        last_end = end
+        key = (expectation.label, expectation.start, expectation.end)
+        if key in seen:
+            continue
+        seen.add(key)
+        selected.append(expectation)
+    return selected
+
+
 def resolve_relative_time_expectation(
     user_question: str,
     *,
@@ -395,85 +540,12 @@ def resolve_relative_time_expectation(
     now: datetime | None = None,
 ) -> RelativeTimeExpectation | None:
     """从用户问题解析最主要的相对时间期望区间；无相对词或仅有绝对日期时返回 None。"""
-    q = str(user_question or "").strip()
-    if not q:
-        return None
-    if has_explicit_absolute_time(q) and not mentions_relative_time_language(q):
-        return None
-
-    weekday_exp = _resolve_this_or_next_weekday(q, timezone=timezone, now=now)
-    if weekday_exp:
-        return weekday_exp
-
-    cal = _anchor_calendar(timezone, now)
-    for pattern, kind in _RELATIVE_TIME_RULES:
-        match = pattern.search(q)
-        if not match:
-            continue
-        if kind in {"recent_days", "near_days"}:
-            days = max(int(match.group(1)), 1)
-            start = cal["today"] - timedelta(days=days - 1)
-            label = f"近{days}天" if kind == "near_days" else f"最近{days}天"
-            return RelativeTimeExpectation(label=label, start=start, end=cal["today"])
-        if kind == "today":
-            return RelativeTimeExpectation(label="今天", start=cal["today"], end=cal["today"])
-        if kind == "tomorrow":
-            day = cal["tomorrow"]
-            return RelativeTimeExpectation(label="明天", start=day, end=day)
-        if kind == "day_after_tomorrow":
-            day = cal["day_after_tomorrow"]
-            return RelativeTimeExpectation(label="后天", start=day, end=day)
-        if kind == "day_after_after_tomorrow":
-            day = cal["day_after_after_tomorrow"]
-            return RelativeTimeExpectation(label="大后天", start=day, end=day)
-        if kind == "yesterday":
-            return RelativeTimeExpectation(label="昨天", start=cal["yesterday"], end=cal["yesterday"])
-        if kind == "day_before_yesterday":
-            day = cal["day_before_yesterday"]
-            return RelativeTimeExpectation(label="前天", start=day, end=day)
-        if kind == "last_week":
-            return RelativeTimeExpectation(
-                label="上周",
-                start=cal["last_week_start"],
-                end=cal["last_week_end"],
-            )
-        if kind == "this_week":
-            return RelativeTimeExpectation(
-                label="本周",
-                start=cal["week_start"],
-                end=cal["today"],
-            )
-        if kind == "next_week":
-            return RelativeTimeExpectation(
-                label="下周",
-                start=cal["next_week_start"],
-                end=cal["next_week_end"],
-            )
-        if kind == "last_month":
-            return RelativeTimeExpectation(
-                label="上月",
-                start=cal["last_month_start"],
-                end=cal["last_month_end"],
-            )
-        if kind == "this_month":
-            return RelativeTimeExpectation(
-                label="本月",
-                start=cal["month_start"],
-                end=cal["today"],
-            )
-        if kind == "last_year":
-            return RelativeTimeExpectation(
-                label="去年",
-                start=cal["last_year_start"],
-                end=cal["last_year_end"],
-            )
-        if kind == "this_year":
-            return RelativeTimeExpectation(
-                label="今年",
-                start=cal["year_start"],
-                end=cal["today"],
-            )
-    return None
+    expectations = resolve_relative_time_expectations(
+        user_question,
+        timezone=timezone,
+        now=now,
+    )
+    return expectations[0] if expectations else None
 
 
 def resolve_relative_date_phrases(
@@ -524,46 +596,731 @@ def extract_sql_date_literals(sql: str) -> list[date]:
     return dates
 
 
+@dataclass(frozen=True)
+class _SqlDateValue:
+    """SQL 日期求值结果。
+
+    - ``day`` / ``end_day``：单日值 ``end_day`` 为空；月粒度（``YYYY-MM``）覆盖整月首尾两天。
+    - ``has_time_part``：字面量或表达式带时间部分（哪怕是 ``00:00:00``，``>`` 仍覆盖当天）。
+    - ``has_nonzero_time``：落在当天非零时刻（``<`` 仍可能落在当天，不能按整日收缩）。
+    """
+
+    day: date
+    end_day: date | None = None
+    has_time_part: bool = False
+    has_nonzero_time: bool = False
+
+    @property
+    def hi_day(self) -> date:
+        return self.end_day or self.day
+
+
+def _parse_sql_date_literal(raw: str) -> _SqlDateValue | None:
+    """解析 SQL 日期/日期时间或 YYYY-MM 字符串，并保留时间精度标记。"""
+    text = str(raw or "").strip()
+    match = re.match(
+        r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T].*)?$",
+        text,
+    )
+    if match:
+        try:
+            day = date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        except ValueError:
+            return None
+        time_match = re.search(
+            r"[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?",
+            text,
+        )
+        has_time_part = bool(time_match)
+        has_nonzero_time = bool(time_match) and any(int(part or 0) for part in time_match.groups())
+        return _SqlDateValue(
+            day=day,
+            has_time_part=has_time_part,
+            has_nonzero_time=has_nonzero_time,
+        )
+    month_match = re.match(r"^(\d{4})[-/](\d{1,2})$", text)
+    if month_match:
+        year = int(month_match.group(1))
+        month = int(month_match.group(2))
+        if 1 <= month <= 12 and 1 <= year <= 9999:
+            start = date(year, month, 1)
+            end = date(year, month, calendar.monthrange(year, month)[1])
+            return _SqlDateValue(day=start, end_day=end)
+    return None
+
+
+def _max_lower_bound(a: date | None, b: date | None) -> date | None:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return max(a, b)
+
+
+def _min_upper_bound(a: date | None, b: date | None) -> date | None:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return min(a, b)
+
+
+def _normalize_intervals(intervals: Iterable[DateInterval]) -> DateIntervalSet:
+    values = [
+        (lo, hi)
+        for lo, hi in intervals
+        if lo is None or hi is None or lo <= hi
+    ]
+    values.sort(key=lambda pair: (pair[0] is not None, pair[0] or date.min))
+    merged: list[DateInterval] = []
+    for lo, hi in values:
+        if not merged:
+            merged.append((lo, hi))
+            continue
+        prev_lo, prev_hi = merged[-1]
+        if prev_hi is None or lo is None or lo.toordinal() <= prev_hi.toordinal() + 1:
+            if prev_hi is None or hi is None:
+                merged[-1] = (prev_lo, None)
+            else:
+                merged[-1] = (prev_lo, max(prev_hi, hi))
+        else:
+            merged.append((lo, hi))
+    return tuple(merged)
+
+
+def _intersect_interval_sets(a: DateIntervalSet, b: DateIntervalSet) -> DateIntervalSet:
+    parts: list[DateInterval] = []
+    for alo, ahi in a:
+        for blo, bhi in b:
+            lo = _max_lower_bound(alo, blo)
+            hi = _min_upper_bound(ahi, bhi)
+            if lo is not None and hi is not None and lo > hi:
+                continue
+            parts.append((lo, hi))
+    return _normalize_intervals(parts)
+
+
+def _union_interval_sets(a: DateIntervalSet, b: DateIntervalSet) -> DateIntervalSet:
+    return _normalize_intervals([*a, *b])
+
+
+def _shift_sql_day(day: date, days: int) -> date | None:
+    try:
+        return date.fromordinal(day.toordinal() + days)
+    except (OverflowError, ValueError):
+        return None
+
+
+def _add_sql_months(day: date, months: int) -> date | None:
+    month_index = day.year * 12 + (day.month - 1) + months
+    year, month_index = divmod(month_index, 12)
+    month = month_index + 1
+    if year < 1 or year > 9999:
+        return None
+    return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
+
+
+def _shift_sql_date(day: date, amount: int, unit: str) -> date | None:
+    if unit in {"DAY", "DAYS", "DD", "D"}:
+        return _shift_sql_day(day, amount)
+    if unit in {"WEEK", "WEEKS", "WK", "W"}:
+        return _shift_sql_day(day, amount * 7)
+    if unit in {"MONTH", "MONTHS", "MON", "MM"}:
+        return _add_sql_months(day, amount)
+    if unit in {"YEAR", "YEARS", "YYYY", "YY"}:
+        return _add_sql_months(day, amount * 12)
+    return None
+
+
+def _eval_sql_date_amount(node: sg_exp.Expression | None) -> int | None:
+    if node is None:
+        return None
+    if isinstance(node, sg_exp.Paren):
+        return _eval_sql_date_amount(node.this)
+    if isinstance(node, sg_exp.Neg):
+        inner = _eval_sql_date_amount(node.this)
+        return -inner if inner is not None else None
+    try:
+        if isinstance(node, sg_exp.Literal):
+            return int(str(node.this).strip("'\""))
+        return int(str(node.name).strip("'\""))
+    except (TypeError, ValueError):
+        return None
+
+
+def _eval_sql_date_unit(node: sg_exp.Expression | None) -> str | None:
+    if node is None:
+        return None
+    text = str(getattr(node, "name", "") or node.sql()).strip("'\"").upper()
+    return text or None
+
+
+def _eval_sql_date_expr(
+    node: sg_exp.Expression | None,
+    now_date: date,
+) -> _SqlDateValue | None:
+    """对 SQL 中可确定求值的日期表达式求值；含列引用/不支持表达式时返回 None。"""
+    if node is None:
+        return None
+    if isinstance(node, sg_exp.Paren):
+        return _eval_sql_date_expr(node.this, now_date)
+    if isinstance(node, sg_exp.Literal):
+        return _parse_sql_date_literal(node.this) if node.is_string else None
+    if isinstance(node, sg_exp.Cast):
+        to = node.args.get("to")
+        target = str(to.sql()).upper() if to is not None and hasattr(to, "sql") else str(to or "").upper()
+        if "DATE" not in target and "TIME" not in target:
+            return None
+        value = _eval_sql_date_expr(node.this, now_date)
+        if value is None:
+            return None
+        if "DATE" in target and "TIME" not in target:
+            return _SqlDateValue(day=value.day, end_day=value.end_day)
+        return value
+    if isinstance(node, sg_exp.CurrentDate):
+        return _SqlDateValue(day=now_date)
+    if isinstance(node, sg_exp.CurrentTimestamp):
+        return _SqlDateValue(day=now_date, has_time_part=True, has_nonzero_time=True)
+    if isinstance(node, (sg_exp.DateAdd, sg_exp.DateSub)):
+        base = _eval_sql_date_expr(node.this, now_date)
+        amount_node = node.expression
+        unit_node = node.args.get("unit")
+        if isinstance(amount_node, sg_exp.Interval):
+            unit_node = amount_node.args.get("unit") or unit_node
+            amount_node = amount_node.this
+        amount = _eval_sql_date_amount(amount_node)
+        unit = _eval_sql_date_unit(unit_node)
+        if base is None or amount is None or unit is None:
+            return None
+        signed_amount = amount if isinstance(node, sg_exp.DateAdd) else -amount
+        shifted = _shift_sql_date(base.day, signed_amount, unit)
+        return (
+            _SqlDateValue(
+                day=shifted,
+                has_time_part=base.has_time_part,
+                has_nonzero_time=base.has_nonzero_time,
+            )
+            if shifted is not None
+            else None
+        )
+    if isinstance(node, sg_exp.Interval):
+        return None
+    if isinstance(node, (sg_exp.DateTrunc, sg_exp.TimestampTrunc)):
+        base = _eval_sql_date_expr(node.this, now_date)
+        unit = _eval_sql_date_unit(node.args.get("unit"))
+        if base is None or unit is None:
+            return None
+        if unit in {"MONTH", "MONTHS", "MON", "MM"}:
+            return _SqlDateValue(day=base.day.replace(day=1))
+        if unit in {"YEAR", "YEARS", "YYYY", "YY"}:
+            return _SqlDateValue(day=base.day.replace(month=1, day=1))
+        if unit in {"DAY", "DAYS", "DD", "D"}:
+            return _SqlDateValue(day=base.day)
+        return None
+    if isinstance(node, (sg_exp.Add, sg_exp.Sub)):
+        base = _eval_sql_date_expr(node.this, now_date)
+        interval = node.expression
+        if base is None or not isinstance(interval, sg_exp.Interval):
+            return None
+        amount = _eval_sql_date_amount(interval.this)
+        unit = _eval_sql_date_unit(interval.args.get("unit"))
+        if amount is None or unit is None:
+            return None
+        signed_amount = amount if isinstance(node, sg_exp.Add) else -amount
+        shifted = _shift_sql_date(base.day, signed_amount, unit)
+        return (
+            _SqlDateValue(
+                day=shifted,
+                has_time_part=base.has_time_part,
+                has_nonzero_time=base.has_nonzero_time,
+            )
+            if shifted is not None
+            else None
+        )
+    if isinstance(node, sg_exp.StrToDate):
+        return _eval_sql_date_expr(node.this, now_date)
+    if isinstance(node, (sg_exp.TsOrDsToDate, sg_exp.Date)):
+        value = _eval_sql_date_expr(node.this, now_date)
+        if value is None:
+            return None
+        return _SqlDateValue(day=value.day, end_day=value.end_day)
+    if isinstance(node, sg_exp.Anonymous):
+        name = str(node.name or "").upper().replace("_", "")
+        args = list(node.expressions or [])
+        if name in {"NOW", "CURRENTTIMESTAMP", "SYSDATE"}:
+            return _SqlDateValue(day=now_date, has_time_part=True, has_nonzero_time=True)
+        if name in {"CURDATE", "CURRENTDATE", "TODAY"}:
+            return _SqlDateValue(day=now_date)
+        if name in {"TODATE", "DATE"} and args:
+            value = _eval_sql_date_expr(args[0], now_date)
+            if value is None:
+                return None
+            return _SqlDateValue(day=value.day, end_day=value.end_day)
+        if name == "STRTODATE" and args:
+            return _eval_sql_date_expr(args[0], now_date)
+        if name in {"DATEADD", "DATESUB"} and len(args) >= 2:
+            base = _eval_sql_date_expr(args[0], now_date)
+            amount = _eval_sql_date_amount(args[1])
+            if base is None or amount is None:
+                return None
+            unit = _eval_sql_date_unit(args[2]) if len(args) >= 3 else "DAY"
+            if unit is None:
+                return None
+            shifted = _shift_sql_date(
+                base.day,
+                amount if name == "DATEADD" else -amount,
+                unit,
+            )
+            return (
+                _SqlDateValue(
+                    day=shifted,
+                    has_time_part=base.has_time_part,
+                    has_nonzero_time=base.has_nonzero_time,
+                )
+                if shifted is not None
+                else None
+            )
+        return None
+    return None
+
+
+_SQL_COMPARISON_OP = {
+    sg_exp.EQ: "eq",
+    sg_exp.GT: "gt",
+    sg_exp.GTE: "gte",
+    sg_exp.LT: "lt",
+    sg_exp.LTE: "lte",
+}
+_SQL_COMPARISON_REVERSED = {
+    "eq": "eq",
+    "gt": "lt",
+    "gte": "lte",
+    "lt": "gt",
+    "lte": "gte",
+}
+
+
+def _date_interval_for_operator(op: str, value: _SqlDateValue) -> DateIntervalSet | None:
+    lo_day = value.day
+    hi_day = value.hi_day
+    if op == "eq":
+        return ((lo_day, hi_day),)
+    if op == "gte":
+        return ((lo_day, None),)
+    if op == "lte":
+        return ((None, hi_day),)
+    if op == "gt":
+        # 带时间部分的字面量（即使 00:00:00）做 '>' 仍覆盖当天 00:00:01~23:59:59，不能收缩到次日。
+        shifted = hi_day if value.has_time_part else _shift_sql_day(hi_day, 1)
+        return ((shifted, None),) if shifted is not None else None
+    if op == "lt":
+        # '< YYYY-MM-DD 00:00:00' 与 '< YYYY-MM-DD' 均不包含当天，只有非零时刻才覆盖当天。
+        shifted = lo_day if value.has_nonzero_time else _shift_sql_day(lo_day, -1)
+        return ((None, shifted),) if shifted is not None else None
+    return None
+
+
+def _collect_ambiguous_columns(expr: sg_exp.Expression) -> set[str]:
+    """找出同一谓词作用域内被多个不同表别名限定的同名列，避免 JOIN 同名列错误合并。"""
+    col_tables: dict[str, set[str]] = {}
+    for col in expr.find_all(sg_exp.Column):
+        name = str(col.name or "").lower()
+        table = str(col.table or "").lower()
+        if name and table:
+            col_tables.setdefault(name, set()).add(table)
+    return {name for name, tables in col_tables.items() if len(tables) > 1}
+
+
+def _subject_key(
+    expr: sg_exp.Expression,
+    ambiguous_columns: set[str] | None = None,
+) -> str:
+    if isinstance(expr, sg_exp.Column):
+        name = str(expr.name).lower()
+        table = str(expr.table or "").lower()
+        if table and ambiguous_columns and name in ambiguous_columns:
+            return f"{table}.{name}"
+        return name
+    if isinstance(expr, (sg_exp.TsOrDsToDate, sg_exp.Date)):
+        return _subject_key(expr.this, ambiguous_columns)
+    if isinstance(expr, sg_exp.Cast):
+        return _subject_key(expr.this, ambiguous_columns)
+    if isinstance(expr, sg_exp.Anonymous):
+        name = str(expr.name or "").upper().replace("_", "")
+        args = list(expr.expressions or [])
+        if name in {"DATE", "TODATE"} and args:
+            return _subject_key(args[0], ambiguous_columns)
+    try:
+        return str(expr.sql()).lower()
+    except Exception:
+        return str(expr).lower()
+
+
+def _atom_date_constraint(
+    node: sg_exp.Expression,
+    now_date: date,
+    ambiguous_columns: set[str] | None = None,
+) -> tuple[str, DateIntervalSet] | None:
+    if isinstance(node, sg_exp.Between):
+        low = _eval_sql_date_expr(node.args.get("low"), now_date)
+        high = _eval_sql_date_expr(node.args.get("high"), now_date)
+        if low is None or high is None:
+            return None
+        if low.day > high.hi_day:
+            return _subject_key(node.this, ambiguous_columns), ()
+        return _subject_key(node.this, ambiguous_columns), _normalize_intervals([(low.day, high.hi_day)])
+    if isinstance(node, sg_exp.In):
+        expressions = list(node.expressions or [])
+        if not expressions:
+            return None
+        parsed = [_eval_sql_date_expr(expr, now_date) for expr in expressions]
+        if any(day is None for day in parsed):
+            return None
+        return (
+            _subject_key(node.this, ambiguous_columns),
+            _normalize_intervals((value.day, value.hi_day) for value in parsed if value is not None),
+        )
+    if isinstance(node, (sg_exp.Like, sg_exp.ILike)):
+        # sqlglot 在全方言下将 NOT LIKE / NOT ILIKE 表示为 negate=True（而非外层 Not），
+        # 取反语义不能当成正向范围。
+        if node.args.get("negate"):
+            return None
+        pattern_node = node.expression
+        if isinstance(pattern_node, sg_exp.Literal) and pattern_node.is_string:
+            raw_pattern = str(pattern_node.this or "").strip()
+            if raw_pattern.endswith("%") and "%" not in raw_pattern[:-1] and "_" not in raw_pattern:
+                raw_prefix = raw_pattern[:-1]
+                # 仅接受定长补零的整月/整日前缀，避免把 '2026-1%' 误判为 1 月、'2026-12-2%' 误判为 2 日。
+                if re.match(r"^\d{4}[-/]\d{2}[-/]?$", raw_prefix) or re.match(
+                    r"^\d{4}[-/]\d{2}[-/]\d{2}(?:[ T].*)?$", raw_prefix
+                ):
+                    parsed_prefix = _parse_sql_date_literal(raw_prefix.rstrip("-/"))
+                    if parsed_prefix is not None:
+                        return (
+                            _subject_key(node.this, ambiguous_columns),
+                            ((parsed_prefix.day, parsed_prefix.hi_day),),
+                        )
+        return None
+    op = _SQL_COMPARISON_OP.get(type(node))
+    if op is None:
+        return None
+    left_value = _eval_sql_date_expr(node.this, now_date)
+    right_value = _eval_sql_date_expr(node.expression, now_date)
+    if left_value is None and right_value is None:
+        return None
+    if left_value is not None and right_value is not None:
+        # 两侧都是常量，不是过滤条件。
+        return None
+    if right_value is not None:
+        subject = node.this
+        value = right_value
+    else:
+        subject = node.expression
+        value = left_value
+        op = _SQL_COMPARISON_REVERSED[op]
+    if value is None:
+        return None
+    intervals = _date_interval_for_operator(op, value)
+    if intervals is None:
+        return None
+    return _subject_key(subject, ambiguous_columns), intervals
+
+
+def _eval_constraint_expression(
+    node: sg_exp.Expression | None,
+    now_date: date,
+    ambiguous_columns: set[str] | None = None,
+) -> dict[str, DateIntervalSet]:
+    if node is None:
+        return {}
+    if isinstance(node, sg_exp.Paren):
+        return _eval_constraint_expression(node.this, now_date, ambiguous_columns)
+    if isinstance(node, sg_exp.And):
+        left = _eval_constraint_expression(node.this, now_date, ambiguous_columns)
+        right = _eval_constraint_expression(node.expression, now_date, ambiguous_columns)
+        merged = dict(left)
+        for key, intervals in right.items():
+            if key in merged:
+                merged[key] = _intersect_interval_sets(merged[key], intervals)
+            else:
+                merged[key] = intervals
+        return merged
+    if isinstance(node, sg_exp.Or):
+        left = _eval_constraint_expression(node.this, now_date, ambiguous_columns)
+        right = _eval_constraint_expression(node.expression, now_date, ambiguous_columns)
+        merged: dict[str, DateIntervalSet] = {}
+        for key in set(left) | set(right):
+            if key in left and key in right:
+                merged[key] = _union_interval_sets(left[key], right[key])
+            else:
+                # 另一个分支没有日期约束，不能据此证明该分支排除了期望区间。
+                merged[key] = _ANY_DATE
+        return merged
+    atom = _atom_date_constraint(node, now_date, ambiguous_columns)
+    if atom is None:
+        return {}
+    key, intervals = atom
+    return {key: intervals}
+
+
+def _merge_and_constraints(
+    base: dict[str, DateIntervalSet],
+    extra: dict[str, DateIntervalSet],
+) -> dict[str, DateIntervalSet]:
+    merged = dict(base)
+    for key, intervals in extra.items():
+        if key in merged:
+            merged[key] = _intersect_interval_sets(merged[key], intervals)
+        else:
+            merged[key] = intervals
+    return merged
+
+
+def _single_derived_subquery(select_node: sg_exp.Select) -> sg_exp.Select | None:
+    """若当前 SELECT 无 JOIN 且唯一 FROM 来源是简单子查询 SELECT，返回内层 SELECT。"""
+    if select_node.args.get("joins"):
+        return None
+    from_clause = select_node.args.get("from") or select_node.args.get("from_")
+    if not isinstance(from_clause, sg_exp.From):
+        return None
+    source = from_clause.this
+    if isinstance(source, sg_exp.Subquery) and isinstance(source.this, sg_exp.Select):
+        return source.this
+    return None
+
+
+def _extract_sql_predicate_date_evidence(
+    sql: str,
+    *,
+    now_date: date,
+    dialect: str | None = None,
+) -> tuple[DateIntervalSet, tuple[str, ...], bool] | None:
+    """从 WHERE/HAVING 日期谓词推导证据区间；sqlglot 解析失败返回 None。
+
+    返回 ``(actual_intervals, evidence, has_date_constraints)``：
+    ``has_date_constraints=True`` 且 ``actual_intervals=()`` 表示存在日期过滤条件
+    但彼此矛盾（空区间），不能当作「无日期条件」放行。
+    """
+    text = str(sql or "").strip()
+    if not text:
+        return (), (), False
+    read = to_sqlglot_dialect(dialect) if dialect else None
+    try:
+        root = sqlglot.parse_one(text, read=read)
+    except Exception:
+        return None
+
+    select_constraints: dict[int, dict[str, DateIntervalSet]] = {}
+    evidence: list[str] = []
+    has_date_constraints = False
+
+    for select_node in root.find_all(sg_exp.Select):
+        combined: dict[str, DateIntervalSet] = {}
+        for clause in (select_node.args.get("where"), select_node.args.get("having")):
+            if clause is None or clause.this is None:
+                continue
+            ambiguous = _collect_ambiguous_columns(clause.this)
+            clause_constraints = _eval_constraint_expression(clause.this, now_date, ambiguous)
+            if not clause_constraints:
+                continue
+            has_date_constraints = True
+            combined = _merge_and_constraints(combined, clause_constraints)
+            snippet = str(clause.this.sql()).strip()
+            if snippet:
+                evidence.append(snippet[:240])
+        if combined:
+            select_constraints[id(select_node)] = combined
+
+    # 兜底处理非 Select 根节点（如独立 WHERE 片段或 UPDATE/DELETE）
+    covered_clauses = {
+        id(clause)
+        for select_node in root.find_all(sg_exp.Select)
+        for clause in (select_node.args.get("where"), select_node.args.get("having"))
+        if clause is not None
+    }
+    standalone_intervals: list[DateInterval] = []
+    for scope in list(root.find_all(sg_exp.Where)) + list(root.find_all(sg_exp.Having)):
+        if id(scope) in covered_clauses or scope.this is None:
+            continue
+        ambiguous = _collect_ambiguous_columns(scope.this)
+        constraints = _eval_constraint_expression(scope.this, now_date, ambiguous)
+        if not constraints:
+            continue
+        has_date_constraints = True
+        if not any(not values for values in constraints.values()):
+            standalone_intervals.extend(
+                interval for values in constraints.values() for interval in values
+            )
+        snippet = str(scope.this.sql()).strip()
+        if snippet:
+            evidence.append(snippet[:240])
+
+    # 单源派生表嵌套（SELECT ... FROM (SELECT ... WHERE ...) s WHERE ...）内外两层对同一结果集过滤，
+    # 同名列应按交集收窄，避免把拆在两层的上下界并成 (-∞, +∞)。
+    absorbed_inner_ids: set[int] = set()
+    select_nodes_by_id = {id(node): node for node in root.find_all(sg_exp.Select)}
+    for select_id, outer_constraints in list(select_constraints.items()):
+        cur = select_nodes_by_id.get(select_id)
+        merged = dict(outer_constraints)
+        while cur is not None:
+            inner = _single_derived_subquery(cur)
+            if inner is None:
+                break
+            inner_id = id(inner)
+            if inner_id in select_constraints:
+                merged = _merge_and_constraints(merged, select_constraints[inner_id])
+                absorbed_inner_ids.add(inner_id)
+            cur = inner
+        select_constraints[select_id] = merged
+
+    intervals: list[DateInterval] = list(standalone_intervals)
+    for select_id, constraints in select_constraints.items():
+        if select_id in absorbed_inner_ids:
+            continue
+        # 同一 SELECT 的合取条件中若任意一列日期约束为空集（恒假），整条 SELECT 必然返回 0 行。
+        if any(not values for values in constraints.values()):
+            continue
+        intervals.extend(interval for values in constraints.values() for interval in values)
+
+    return _normalize_intervals(intervals), tuple(dict.fromkeys(evidence)), has_date_constraints
+
+
+def _format_date_interval(interval: DateInterval) -> str:
+    lo, hi = interval
+    if lo is None and hi is None:
+        return "任意日期"
+    if lo is None:
+        return f"≤ {hi.isoformat()}"
+    if hi is None:
+        return f"≥ {lo.isoformat()}"
+    if lo == hi:
+        return lo.isoformat()
+    return f"{lo.isoformat()} 至 {hi.isoformat()}"
+
+
+def _build_time_range_mismatch_reason(
+    expectations: tuple[RelativeTimeExpectation, ...],
+    actual_intervals: DateIntervalSet,
+    evidence: tuple[str, ...],
+) -> str:
+    expected_text = "；".join(
+        f"「{exp.label}」{exp.start.isoformat()} 至 {exp.end.isoformat()}"
+        for exp in expectations
+    )
+    actual_text = (
+        "、".join(_format_date_interval(interval) for interval in actual_intervals)
+        if actual_intervals
+        else "空区间（日期条件互相矛盾）"
+    )
+    reason = (
+        f"用户问题含相对时间 {expected_text}；按当前时间锚点，SQL 中日期过滤条件"
+        f"本应落在上述区间之一，但由 SQL 日期条件推导出的区间为 {actual_text}，与之无交集。"
+    )
+    if evidence:
+        reason += "\nSQL 时间条件：" + "；".join(
+            snippet.replace("\n", " ")[:240] for snippet in evidence[:3]
+        )
+    return reason
+
+
+def _any_expected_intersects(
+    expectations: tuple[RelativeTimeExpectation, ...],
+    actual_intervals: DateIntervalSet,
+) -> bool:
+    for exp in expectations:
+        if _intersect_interval_sets(actual_intervals, ((exp.start, exp.end),)):
+            return True
+    return False
+
+
+def evaluate_time_range_gate(
+    user_question: str,
+    sql: str,
+    *,
+    timezone: str | None = None,
+    now: datetime | None = None,
+    dialect: str | None = None,
+) -> TimeRangeGateResult:
+    """按用户相对时间校验 SQL 日期过滤条件，返回结构化结果。
+
+    ``blocked=False`` 表示通过或未校验；只有解析到期望区间和 SQL 日期证据且无交集时才拦截。
+    sqlglot 解析失败时回退旧的全文日期字面量 min/max 逻辑。
+    """
+    tz_name = _coalesce_timezone(timezone)
+    expectations = tuple(
+        resolve_relative_time_expectations(
+            user_question,
+            timezone=tz_name,
+            now=now,
+        )
+    )
+    if not expectations:
+        return TimeRangeGateResult()
+
+    now_date = _resolve_now(tz_name, now).date()
+    parsed_evidence = _extract_sql_predicate_date_evidence(
+        sql,
+        now_date=now_date,
+        dialect=dialect,
+    )
+    if parsed_evidence is None:
+        sql_dates = extract_sql_date_literals(sql)
+        if not sql_dates:
+            return TimeRangeGateResult(expectations=expectations, used_fallback=True)
+        actual_intervals = _normalize_intervals([(min(sql_dates), max(sql_dates))])
+        if _any_expected_intersects(expectations, actual_intervals):
+            return TimeRangeGateResult(
+                expectations=expectations,
+                actual_intervals=actual_intervals,
+                used_fallback=True,
+            )
+        return TimeRangeGateResult(
+            blocked=True,
+            reason=_build_time_range_mismatch_reason(expectations, actual_intervals, ()),
+            expectations=expectations,
+            actual_intervals=actual_intervals,
+            used_fallback=True,
+        )
+
+    actual_intervals, evidence, has_date_constraints = parsed_evidence
+    if not has_date_constraints:
+        return TimeRangeGateResult(expectations=expectations)
+    if actual_intervals and _any_expected_intersects(expectations, actual_intervals):
+        return TimeRangeGateResult(
+            expectations=expectations,
+            actual_intervals=actual_intervals,
+            evidence=evidence,
+            used_fallback=False,
+        )
+    return TimeRangeGateResult(
+        blocked=True,
+        reason=_build_time_range_mismatch_reason(expectations, actual_intervals, evidence),
+        expectations=expectations,
+        actual_intervals=actual_intervals,
+        evidence=evidence,
+        used_fallback=False,
+    )
+
+
 def detect_time_range_mismatch(
     user_question: str,
     sql: str,
     *,
     timezone: str | None = None,
     now: datetime | None = None,
+    dialect: str | None = None,
 ) -> str:
     """
     检测 SQL 时间过滤是否与用户相对时间 + 当前时间锚点不一致。
     返回非空字符串表示应拦截并进入 repair；空字符串表示通过或未校验。
     """
-    tz_name = _coalesce_timezone(timezone)
-    expectation = resolve_relative_time_expectation(
+    return evaluate_time_range_gate(
         user_question,
-        timezone=tz_name,
+        sql,
+        timezone=timezone,
         now=now,
-    )
-    if expectation is None:
-        return ""
-
-    sql_dates = extract_sql_date_literals(sql)
-    if not sql_dates:
-        return ""
-
-    sql_min = min(sql_dates)
-    sql_max = max(sql_dates)
-    if sql_max >= expectation.start and sql_min <= expectation.end:
-        return ""
-
-    expected_range = f"{expectation.start.isoformat()} 至 {expectation.end.isoformat()}"
-    actual_range = f"{sql_min.isoformat()} 至 {sql_max.isoformat()}"
-    if sql_min.year != expectation.start.year and sql_max.year != expectation.end.year:
-        return (
-            f"用户问题含相对时间「{expectation.label}」，按当前时间锚点应为 {expected_range}，"
-            f"但 SQL 中日期字面量为 {actual_range}，年份与锚点不一致（常见错误：把「上月/本月」写成去年同月）。"
-        )
-    return (
-        f"用户问题含相对时间「{expectation.label}」，按当前时间锚点应为 {expected_range}，"
-        f"但 SQL 中日期字面量 {actual_range} 与该区间无交集。"
-    )
+        dialect=dialect,
+    ).reason
 
 
 def build_time_range_gate_message(reason: str) -> str:

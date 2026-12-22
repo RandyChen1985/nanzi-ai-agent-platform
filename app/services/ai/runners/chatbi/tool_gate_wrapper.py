@@ -221,7 +221,11 @@ def wrap_tools_with_schema_gate(runner: Any, tools: list[RuntimeToolSpec], state
             )
             if preflight_error:
                 return preflight_error
-            time_range_risk = detect_time_range_mismatch(runner._standalone_query or "", current_sql)
+            time_range_risk = detect_time_range_mismatch(
+                runner._standalone_query or "",
+                current_sql,
+                dialect=dialect,
+            )
             if time_range_risk:
                 state.time_range_anomaly = True
                 state.time_range_anomaly_reason = time_range_risk
