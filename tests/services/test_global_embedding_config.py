@@ -499,3 +499,153 @@ async def test_search_examples_top_k_resolution():
             authorized_dataset_ids=[1],
             top_k=8
         )
+
+
+@pytest.mark.asyncio
+async def test_legacy_embed_source_empty_keeps_fallback_url_over_provider_default():
+    """存量 embed_source=''（strict=False）下模型记录 api_base_url 为空时，
+    应保留自定义 fallback_url，不被供应商默认地址覆盖；显式 registry（strict=True）仍走默认地址。
+    """
+    registered = MagicMock()
+    registered.type = "embedding"
+    registered.model_id = "BAAI/bge-m3"
+    registered.provider = "siliconflow"
+    registered.api_base_url = ""
+
+    with patch(
+        "app.services.ai.embedding_client.EmbeddingClient._lookup_registered_embedding_model",
+        new_callable=AsyncMock,
+        return_value=registered,
+    ), patch(
+        "app.services.ai.model_credential_resolver.resolve_model_api_key",
+        new_callable=AsyncMock,
+        return_value="reg-key",
+    ):
+        legacy_url, legacy_key, legacy_model, _ = await EmbeddingClient.resolve_registry_connection(
+            model_ref="BAAI/bge-m3",
+            fallback_url="https://custom-gateway.corp/v1",
+            fallback_key="manual-key",
+            strict=False,
+        )
+        assert legacy_url == "https://custom-gateway.corp/v1"
+        assert legacy_key == "reg-key"
+        assert legacy_model == "BAAI/bge-m3"
+
+        strict_url, _, _, _ = await EmbeddingClient.resolve_registry_connection(
+            model_ref="BAAI/bge-m3",
+            fallback_url="https://custom-gateway.corp/v1",
+            fallback_key="manual-key",
+            strict=True,
+        )
+        assert strict_url == "https://api.siliconflow.cn/v1"
+
+
+@pytest.mark.asyncio
+async def test_global_embed_connection_legacy_empty_source_falls_back_to_llm_config():
+    """存量 embed_source='' 且前端未改动连接三要素直接点测试时，后端应继续回退 llm_base_url/llm_api_key。"""
+    payload = EmbedConnectionTestPayload(
+        embed_source="",
+        embed_api_url=None,
+        embed_api_key=None,
+        embed_model_name="custom-embed",
+    )
+
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json = MagicMock(return_value={"data": [{"embedding": [0.1, 0.2, 0.3]}]})
+    mock_client = MagicMock()
+    mock_client.post = AsyncMock(return_value=mock_resp)
+
+    class MockClientContext:
+        async def __aenter__(self):
+            return mock_client
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    async def mock_config_get(key, default=None):
+        return {
+            "embed_source": "",
+            "embed_api_url": "",
+            "embed_api_key": "",
+            "embed_model_name": "custom-embed",
+            "llm_base_url": "https://llm-fallback.example/v1",
+            "llm_api_key": "llm-fallback-key",
+        }.get(key, default)
+
+    with patch("httpx.AsyncClient", return_value=MockClientContext()), \
+         patch("app.api.portal.endpoints.system.ConfigService.get", side_effect=mock_config_get):
+        res = await system_test_connection(
+            component="global_embed",
+            payload=payload,
+            user={"username": "admin"},
+        )
+
+    assert res.status == "success"
+    assert res.dimensions == 3
+    assert mock_client.post.call_args.args[0] == "https://llm-fallback.example/v1/embeddings"
+    assert mock_client.post.call_args.kwargs["headers"]["Authorization"] == "Bearer llm-fallback-key"
+
+
+@pytest.mark.asyncio
+async def test_global_embed_connection_legacy_registry_match_without_key_falls_back_to_llm_key():
+    """存量 embed_source='' 下命中模型管理中无 Key 的活跃模型时，测试连接应走 strict=False，
+    使用模型管理地址并回退 llm_api_key，与运行时行为完全一致。
+    """
+    payload = EmbedConnectionTestPayload(
+        embed_source="",
+        embed_api_url=None,
+        embed_api_key=None,
+        embed_model_name="bge-m3",
+    )
+
+    registered = MagicMock()
+    registered.type = "embedding"
+    registered.model_id = "BAAI/bge-m3"
+    registered.provider = "siliconflow"
+    registered.api_base_url = "https://registry-embed.example/v1"
+
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json = MagicMock(return_value={"data": [{"embedding": [0.1, 0.2]}]})
+    mock_client = MagicMock()
+    mock_client.post = AsyncMock(return_value=mock_resp)
+
+    class MockClientContext:
+        async def __aenter__(self):
+            return mock_client
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    async def mock_config_get(key, default=None):
+        return {
+            "embed_source": "",
+            "embed_api_url": "https://old-unused-url.example/v1",
+            "embed_api_key": "",
+            "embed_model_name": "bge-m3",
+            "llm_base_url": "https://llm-fallback.example/v1",
+            "llm_api_key": "llm-fallback-key",
+        }.get(key, default)
+
+    with patch("httpx.AsyncClient", return_value=MockClientContext()), \
+         patch("app.api.portal.endpoints.system.ConfigService.get", side_effect=mock_config_get), \
+         patch(
+             "app.services.ai.embedding_client.EmbeddingClient._lookup_registered_embedding_model",
+             new_callable=AsyncMock,
+             return_value=registered,
+         ), \
+         patch(
+             "app.services.ai.model_credential_resolver.resolve_model_api_key",
+             new_callable=AsyncMock,
+             return_value="",
+         ):
+        res = await system_test_connection(
+            component="global_embed",
+            payload=payload,
+            user={"username": "admin"},
+        )
+
+    assert res.status == "success"
+    assert res.dimensions == 2
+    assert mock_client.post.call_args.args[0] == "https://registry-embed.example/v1/embeddings"
+    assert mock_client.post.call_args.kwargs["headers"]["Authorization"] == "Bearer llm-fallback-key"
+    assert mock_client.post.call_args.kwargs["json"]["model"] == "BAAI/bge-m3"

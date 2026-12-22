@@ -119,12 +119,23 @@ class EmbeddingClient:
         resolved_model = str(getattr(registered, "model_id", model_ref) or model_ref).strip()
         provider = getattr(registered, "provider", None)
         provider_default_url = default_model_api_base_url(provider) or ""
-        resolved_url = (
-            getattr(registered, "api_base_url", None)
-            or provider_default_url
-            or fallback_url
-            or ""
-        ).strip().rstrip("/")
+        if strict:
+            resolved_url = (
+                getattr(registered, "api_base_url", None)
+                or provider_default_url
+                or fallback_url
+                or ""
+            ).strip().rstrip("/")
+        else:
+            # 存量未指定来源（embed_source=''）保留既有优先级：
+            # 模型管理显式 api_base_url > 全局手填/LLM fallback_url > 供应商默认地址，
+            # 防止模型管理留空 URL 时供应商默认地址覆盖掉自定义网关。
+            resolved_url = (
+                getattr(registered, "api_base_url", None)
+                or fallback_url
+                or provider_default_url
+                or ""
+            ).strip().rstrip("/")
         try:
             resolved_key = await resolve_model_api_key(registered)
         except (ModelRegistryError, ModelCredentialError):

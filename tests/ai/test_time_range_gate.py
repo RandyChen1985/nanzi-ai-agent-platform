@@ -105,8 +105,11 @@ def test_half_open_upper_bound_excludes_current_month():
 
 
 def test_or_union_of_non_overlapping_ranges_does_not_cover_current_month():
-    sql = "SELECT * FROM t WHERE dt < '2026-12-01' OR dt > '2026-12-22'"
+    # 右界从 12-23 起与本月（12-01..12-22）无交集；同时验证 DATE(dt) > '2026-12-22' 严格次日语义
+    sql = "SELECT * FROM t WHERE dt < '2026-12-01' OR dt > '2026-12-23'"
     assert detect_time_range_mismatch("统计本月销售额", sql, timezone=TZ_NAME, now=DEC_NOW)
+    date_wrapped_sql = "SELECT * FROM t WHERE DATE(dt) < '2026-12-01' OR DATE(dt) > '2026-12-22'"
+    assert detect_time_range_mismatch("统计本月销售额", date_wrapped_sql, timezone=TZ_NAME, now=DEC_NOW)
 
 
 def test_recognizes_timestamp_date_literals():
@@ -413,3 +416,348 @@ def test_nested_single_source_subquery_intersects_date_bounds():
     )
     assert result.blocked is True
     assert result.actual_intervals == ((date(2025, 1, 1), date(2025, 12, 31)),)
+
+
+def test_oracle_date_literal_and_dialect_timestamp_wrappers_are_blocked():
+    """Oracle/达梦 DATE '...'、ClickHouse toDateTime、Postgres to_timestamp 及未知日期包装函数不能漏拦。"""
+    oracle_res = evaluate_time_range_gate(
+        "查询上个月拜访记录",
+        "SELECT * FROM visits WHERE d >= DATE '2025-05-01' AND d < DATE '2025-06-01'",
+        timezone=TZ_NAME,
+        now=NOW,
+        dialect="oracle",
+    )
+    assert oracle_res.blocked is True
+    assert oracle_res.used_fallback is False
+    assert oracle_res.actual_intervals == ((date(2025, 5, 1), date(2025, 5, 31)),)
+
+    ch_res = evaluate_time_range_gate(
+        "查询上个月拜访记录",
+        "SELECT * FROM visits WHERE d >= toDateTime('2025-05-01 00:00:00') AND d < toDateTime('2025-06-01 00:00:00')",
+        timezone=TZ_NAME,
+        now=NOW,
+        dialect="clickhouse",
+    )
+    assert ch_res.blocked is True
+    assert ch_res.actual_intervals == ((date(2025, 5, 1), date(2025, 5, 31)),)
+
+    pg_res = evaluate_time_range_gate(
+        "查询上个月拜访记录",
+        "SELECT * FROM visits WHERE d >= to_timestamp('2025-05-01', 'YYYY-MM-DD') AND d < to_timestamp('2025-06-01', 'YYYY-MM-DD')",
+        timezone=TZ_NAME,
+        now=NOW,
+        dialect="postgres",
+    )
+    assert pg_res.blocked is True
+    assert pg_res.actual_intervals == ((date(2025, 5, 1), date(2025, 5, 31)),)
+
+    unknown_wrapper_res = evaluate_time_range_gate(
+        "查询上个月拜访记录",
+        "SELECT * FROM visits WHERE d >= custom_parse_dt('2025-05-01') AND d < custom_parse_dt('2025-06-01')",
+        timezone=TZ_NAME,
+        now=NOW,
+        dialect="postgres",
+    )
+    assert unknown_wrapper_res.blocked is True
+    assert unknown_wrapper_res.used_fallback is True
+
+
+def test_gt_bare_date_current_date_and_date_trunc_do_not_false_block_today():
+    """未知列类型下 created_at > 裸日期 / CURRENT_DATE / DATE_TRUNC('day', CURRENT_TIMESTAMP) 保守包含当天。"""
+    for sql in (
+        "SELECT SUM(amt) FROM orders WHERE created_at > '2026-12-22'",
+        "SELECT SUM(amt) FROM orders WHERE created_at > CURRENT_DATE",
+        "SELECT SUM(amt) FROM orders WHERE created_at > DATE_TRUNC('day', CURRENT_TIMESTAMP)",
+    ):
+        res = evaluate_time_range_gate(
+            "今天的销售额",
+            sql,
+            timezone=TZ_NAME,
+            now=DEC_NOW,
+            dialect="postgres",
+        )
+        assert res.blocked is False, sql
+        assert res.actual_intervals == ((date(2026, 12, 22), None),), sql
+
+
+def test_unused_cte_and_exists_subquery_do_not_mask_outer_wrong_dates():
+    """未被引用的 CTE 与 EXISTS 存在性子查询中的日期条件不得掩盖主查询的错误过滤。"""
+    unused_cte = evaluate_time_range_gate(
+        "统计本月销售额",
+        "WITH ignored AS (SELECT 1 FROM x WHERE d = '2026-12-01') "
+        "SELECT * FROM t WHERE dt BETWEEN '2025-01-01' AND '2025-01-31'",
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="mysql",
+    )
+    assert unused_cte.blocked is True
+    assert unused_cte.actual_intervals == ((date(2025, 1, 1), date(2025, 1, 31)),)
+
+    exists_sql = evaluate_time_range_gate(
+        "统计本月销售额",
+        "SELECT * FROM t WHERE dt BETWEEN '2025-01-01' AND '2025-01-31' "
+        "AND EXISTS (SELECT 1 FROM x WHERE d BETWEEN '2026-12-01' AND '2026-12-31')",
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="mysql",
+    )
+    assert exists_sql.blocked is True
+    assert exists_sql.actual_intervals == ((date(2025, 1, 1), date(2025, 1, 31)),)
+
+    # 真正被引用的链式 CTE 仍应正常生效
+    used_cte = evaluate_time_range_gate(
+        "统计本月销售额",
+        "WITH a AS (SELECT * FROM t WHERE dt BETWEEN '2026-12-01' AND '2026-12-22'), "
+        "b AS (SELECT * FROM a) SELECT * FROM b",
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="mysql",
+    )
+    assert used_cte.blocked is False
+
+
+def test_or_false_constant_and_is_null_do_not_widen_wrong_date_to_unbounded():
+    """OR 1=0 / OR FALSE / OR dt IS NULL 不得把已知错误日期放宽成任意日期。"""
+    for sql in (
+        "SELECT * FROM t WHERE dt = '2025-01-01' OR 1=0",
+        "SELECT * FROM t WHERE dt = '2025-01-01' OR FALSE",
+        "SELECT * FROM t WHERE dt = '2025-01-01' OR dt IS NULL",
+        "SELECT * FROM t WHERE dt = '2025-01-01' OR (dt IS NULL AND status = 1)",
+    ):
+        res = evaluate_time_range_gate(
+            "统计本月销售额",
+            sql,
+            timezone=TZ_NAME,
+            now=DEC_NOW,
+            dialect="mysql",
+        )
+        assert res.blocked is True, sql
+        assert res.actual_intervals == ((date(2025, 1, 1), date(2025, 1, 1)),), sql
+
+    # IS NOT NULL 覆盖非空行，仍应保守放行
+    not_null_res = evaluate_time_range_gate(
+        "统计本月销售额",
+        "SELECT * FROM t WHERE dt = '2025-01-01' OR dt IS NOT NULL",
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="mysql",
+    )
+    assert not_null_res.blocked is False
+
+    # 跨类型比较（如 MySQL 1='1'）不得被 Python 严格类型比较误折叠成恒假
+    mixed_type_res = evaluate_time_range_gate(
+        "统计本月销售额",
+        "SELECT * FROM t WHERE dt = '2025-01-01' OR 1 = '1'",
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="mysql",
+    )
+    assert mixed_type_res.blocked is False
+
+
+def test_fallback_preserves_operator_direction_skips_subqueries_and_coexists_with_ast():
+    """未知日期包装兜底必须保留比较方向、不扫子查询、且与同 WHERE 中已解析约束共存。"""
+    # #1: ClickHouse 未知包装函数单边下界 >= 2025-01-01 包含本月，不得压缩成单天误拦
+    lower_bound_res = evaluate_time_range_gate(
+        "统计本月销售额",
+        "SELECT * FROM t WHERE parseDateTimeBestEffort(created_at) >= parseDateTimeBestEffort('2025-01-01')",
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="clickhouse",
+    )
+    assert lower_bound_res.blocked is False
+    assert lower_bound_res.used_fallback is True
+    assert lower_bound_res.actual_intervals == ((date(2025, 1, 1), None),)
+
+    # #2: 比较或 IN 右侧是子查询时不得扫描子查询内部的日期字面量
+    for sql in (
+        "SELECT * FROM t WHERE d >= (SELECT MIN(d) FROM x WHERE d='2025-01-01')",
+        "SELECT * FROM t WHERE id IN (SELECT id FROM x WHERE day='2025-01-01')",
+    ):
+        res = evaluate_time_range_gate(
+            "统计本月销售额",
+            sql,
+            timezone=TZ_NAME,
+            now=DEC_NOW,
+            dialect="mysql",
+        )
+        assert res.blocked is False, sql
+        assert res.actual_intervals == (), sql
+
+    # #7: 同一 WHERE 中已解析列与未知包装函数列并存时，两列证据均生效
+    coexist_res = evaluate_time_range_gate(
+        "统计本月销售额",
+        "SELECT * FROM t WHERE dt BETWEEN '2025-01-01' AND '2025-01-31' "
+        "AND custom_parse_dt(ts) = custom_parse_dt('2026-12-01')",
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="postgres",
+    )
+    assert coexist_res.blocked is False
+    assert coexist_res.used_fallback is True
+
+
+def test_lateral_and_single_source_cte_intersection_are_enforced():
+    """LATERAL 派生表日期条件不丢失，且单源引用 CTE 与外层 WHERE 同名列按交集收窄。"""
+    lateral_res = evaluate_time_range_gate(
+        "统计本月销售额",
+        "SELECT * FROM t, LATERAL (SELECT * FROM x WHERE d BETWEEN '2025-01-01' AND '2025-01-31') s "
+        "WHERE t.status = 'ok'",
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="postgres",
+    )
+    assert lateral_res.blocked is True
+    assert lateral_res.actual_intervals == ((date(2025, 1, 1), date(2025, 1, 31)),)
+
+    cte_intersect_res = evaluate_time_range_gate(
+        "统计本月销售额",
+        "WITH c AS (SELECT * FROM x WHERE d >= '2025-01-01') "
+        "SELECT * FROM c WHERE d < '2026-01-01'",
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="postgres",
+    )
+    assert cte_intersect_res.blocked is True
+    assert cte_intersect_res.actual_intervals == ((date(2025, 1, 1), date(2025, 12, 31)),)
+
+
+def test_pure_date_subject_gt_timestamp_and_str_to_date_advance_to_next_day():
+    """DATE(dt) > timestamp / CURRENT_TIMESTAMP 与纯日期 STR_TO_DATE 均不含当天，应拦截。"""
+    for sql in (
+        "SELECT * FROM t WHERE DATE(dt) > '2026-12-22 00:00:00'",
+        "SELECT * FROM t WHERE DATE(dt) > CURRENT_TIMESTAMP",
+        "SELECT * FROM t WHERE STR_TO_DATE(dt, '%Y-%m-%d') > '2026-12-22'",
+    ):
+        res = evaluate_time_range_gate(
+            "今天的销售额",
+            sql,
+            timezone=TZ_NAME,
+            now=DEC_NOW,
+            dialect="mysql",
+        )
+        assert res.blocked is True, sql
+        assert res.actual_intervals == ((date(2026, 12, 23), None),), sql
+
+    # 带时间格式的 STR_TO_DATE 不是纯 DATE，仍按 timestamp 保守放行
+    dt_str_to_date = evaluate_time_range_gate(
+        "今天的销售额",
+        "SELECT * FROM t WHERE STR_TO_DATE(dt, '%Y-%m-%d %H:%i:%s') > '2026-12-22'",
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="mysql",
+    )
+    assert dt_str_to_date.blocked is False
+
+
+def test_cte_reused_by_union_and_projected_date_transform_do_not_false_block():
+    """CTE 被 UNION 无条件分支复用时不得丢区间；CTE 投影变换同名列时不得误求交为空。"""
+    union_cte = evaluate_time_range_gate(
+        "统计本月销售额",
+        "WITH c AS (SELECT * FROM t WHERE d >= '2025-01-01') "
+        "SELECT * FROM c UNION ALL SELECT * FROM c WHERE d < '2026-01-01'",
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="postgres",
+    )
+    assert union_cte.blocked is False
+    assert union_cte.actual_intervals == ((date(2025, 1, 1), None),)
+
+    jan_now = TZ.localize(datetime(2026, 1, 1, 10, 0, 0))
+    # 1) 单层 CTE 投影变换 + 外层过滤
+    # 2) 多级 CTE 中间层无 WHERE 的投影变换（累计传递）
+    # 3) CTE 列名列表 WITH c(dt)
+    # 4) 派生表列名列表 (...) AS x(dt)
+    # 5) 投影变换后无外层过滤，不把原列 WHERE 当输出日期证据
+    for dialect, sql in (
+        (
+            "mysql",
+            "WITH c AS (SELECT DATE_ADD(dt, INTERVAL 1 DAY) AS dt FROM t WHERE dt <= '2025-12-31') "
+            "SELECT * FROM c WHERE dt >= '2026-01-01'",
+        ),
+        (
+            "mysql",
+            "WITH c1 AS (SELECT * FROM t WHERE dt <= '2025-12-31'), "
+            "c2 AS (SELECT DATE_ADD(dt, INTERVAL 1 DAY) AS dt FROM c1) "
+            "SELECT * FROM c2 WHERE dt >= '2026-01-01'",
+        ),
+        (
+            "mysql",
+            "WITH c(dt) AS (SELECT DATE_ADD(dt, INTERVAL 1 DAY) FROM t WHERE dt <= '2025-12-31') "
+            "SELECT * FROM c WHERE dt >= '2026-01-01'",
+        ),
+        (
+            "postgres",
+            "SELECT * FROM (SELECT dt + INTERVAL '1 day' FROM t WHERE dt <= '2025-12-31') AS x(dt) "
+            "WHERE dt >= '2026-01-01'",
+        ),
+        (
+            "mysql",
+            "WITH c AS (SELECT DATE_ADD(dt, INTERVAL 1 DAY) AS dt FROM t WHERE dt <= '2025-12-31') "
+            "SELECT * FROM c",
+        ),
+    ):
+        res = evaluate_time_range_gate(
+            "统计本月销售额",
+            sql,
+            timezone=TZ_NAME,
+            now=jan_now,
+            dialect=dialect,
+        )
+        assert res.blocked is False, sql
+
+    # 6) 投影变换后外层本身是错年，不得把上游原列并成无界掩盖错年
+    wrong_year_after_transform = evaluate_time_range_gate(
+        "统计本月销售额",
+        "WITH c AS (SELECT DATE_ADD(dt, INTERVAL 1 DAY) AS dt FROM t WHERE dt >= '2025-01-01') "
+        "SELECT * FROM c WHERE dt < '2026-01-01'",
+        timezone=TZ_NAME,
+        now=DEC_NOW,
+        dialect="mysql",
+    )
+    assert wrong_year_after_transform.blocked is True
+    assert wrong_year_after_transform.actual_intervals == ((None, date(2025, 12, 31)),)
+
+
+def test_cte_column_rename_aggregation_formatting_and_star_preserve_upstream_date_gate():
+    """纯列改名、聚合（MAX/COUNT）、格式化（DATE_FORMAT/DATE_TRUNC）及 SELECT * + 列名表的 CTE 必须继续拦截错误日期。"""
+    for dialect, sql in (
+        ("mysql", "WITH c AS (SELECT dt AS order_date FROM t WHERE dt = '2025-01-01') SELECT * FROM c"),
+        ("mysql", "WITH c AS (SELECT dt AS order_date FROM t WHERE dt >= '2025-01-01') SELECT * FROM c WHERE order_date < '2026-01-01'"),
+        ("mysql", "WITH c AS (SELECT DATE_FORMAT(dt, '%Y-%m') AS month FROM t WHERE dt = '2025-01-01') SELECT * FROM c"),
+        ("mysql", "WITH c AS (SELECT MAX(dt) AS max_dt FROM t WHERE dt BETWEEN '2025-01-01' AND '2025-01-31') SELECT * FROM c"),
+        ("mysql", "WITH c AS (SELECT COUNT(dt) AS n FROM t WHERE dt = '2025-01-01') SELECT * FROM c"),
+        ("postgres", "WITH c AS (SELECT DATE_TRUNC('month', dt) AS month FROM t WHERE dt = '2025-01-01') SELECT * FROM c"),
+        ("mysql", "WITH c(dt) AS (SELECT * FROM t WHERE dt = '2025-01-01') SELECT * FROM c"),
+    ):
+        res = evaluate_time_range_gate(
+            "统计本月销售额",
+            sql,
+            timezone=TZ_NAME,
+            now=DEC_NOW,
+            dialect=dialect,
+        )
+        assert res.blocked is True, sql
+
+
+def test_non_date_functions_and_subquery_subjects_do_not_trigger_false_block():
+    """非日期返回函数（YEAR/EXTRACT/VARCHAR Cast/REGEXP_REPLACE）及子查询主体 BETWEEN/IN/LIKE 不得误拦。"""
+    for sql in (
+        "SELECT * FROM t WHERE YEAR(dt) = YEAR('2025-01-01')",
+        "SELECT * FROM t WHERE year_col <= YEAR('2025-01-01')",
+        "SELECT * FROM t WHERE y = EXTRACT(YEAR FROM '2025-01-01')",
+        "SELECT * FROM t WHERE s = CAST('2025-01-01' AS VARCHAR)",
+        "SELECT * FROM t WHERE s = REGEXP_REPLACE('2025-01-01', '-', '')",
+        "SELECT * FROM t WHERE (SELECT MAX(d) FROM x) BETWEEN '2025-01-01' AND '2025-12-31'",
+        "SELECT * FROM t WHERE (SELECT MAX(d) FROM x) IN ('2025-01-01')",
+        "SELECT * FROM t WHERE (SELECT MAX(d) FROM x) LIKE '2025-01%'",
+    ):
+        res = evaluate_time_range_gate(
+            "统计本月销售额",
+            sql,
+            timezone=TZ_NAME,
+            now=DEC_NOW,
+            dialect="mysql",
+        )
+        assert res.blocked is False, sql
+        assert res.actual_intervals == (), sql

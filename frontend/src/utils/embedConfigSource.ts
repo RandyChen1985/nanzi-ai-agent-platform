@@ -67,11 +67,31 @@ export function matchRegisteredEmbedModel<T extends EmbedRegistryCandidate>(
 }
 
 /**
+ * 判断模型管理里的 Embedding 模型是否自身绑定了鉴权配置（凭据引用或手填 API Key）。
+ * 存量环境（embed_source=''）下，只要模型绑定了凭据引用（即使凭据已失效 `unavailable`）
+ * 或配置了 API Key，运行时就会走模型管理解析（凭据失效直接抛 ModelCredentialError，
+ * 绝不回退旧 `embed_api_key`）；仅当模型既无凭据引用也无 API Key 时才会回退读取手填 Key。
+ */
+export function hasRegistryModelAuthBinding(model: EmbedRegistryCandidate): boolean {
+  const credId = String(model.api_key_credential_id || '').trim()
+  if (credId) {
+    return true
+  }
+  return Boolean(model.has_api_key)
+}
+
+/**
  * 推导初始展示的 Embedding 配置来源与预选模型：
  * 1. 库里已有显式 `embed_source`（registry / manual）时严格尊重；
- * 2. 存量老环境没有 `embed_source` 时：只有当 `embed_model_name` 精确命中模型管理里已启用的
- *    Embedding 模型、且未填写独立手填 Key、且地址为空或与模型管理地址一致时，才默认落到「从模型管理选择」；
- *    其余情况默认落在「手动填写」，确保存量手填配置不会被意外清空或覆盖。
+ * 2. 存量老环境没有 `embed_source` 时，推导优先级与旧运行时保持严格一致：
+ *    旧运行时命中活跃模型管理记录后，URL 优先级为 `registered.api_base_url || fallback_url`，
+ *    Key 优先级为 `resolve_model_api_key(registered) || fallback_key`（凭据失效直接报错，不回退）。
+ *    因此命中活跃模型且满足：
+ *    - URL 由模型管理接管（模型本身配置了 `api_base_url`，或库里未填 `embed_api_url`）；
+ *    - 鉴权由模型管理接管（模型绑定了凭据引用或 API Key，或库里未填 `embed_api_key`）
+ *    时展示在 `registry`（凭据失效时界面直接暴露红色阻断告警）；
+ *    其余（模型缺地址而靠自定义 `embed_api_url`、或模型无鉴权绑定而靠手填 `embed_api_key`）
+ *    展示在 `manual`（保持三态「未指定」，不自动落库覆盖）。
  */
 export function resolveInitialEmbedSource(input: {
   storedSource?: string | null
@@ -91,14 +111,51 @@ export function resolveInitialEmbedSource(input: {
   }
 
   const manualKeyFilled = String(input.embedApiKey || '').trim().length > 0
-  if (matched && !manualKeyFilled) {
+  if (matched) {
     const configuredUrl = normalizeEmbedUrl(input.embedApiUrl)
     const modelUrl = normalizeEmbedUrl(matched.api_base_url)
-    if (!configuredUrl || !modelUrl || configuredUrl === modelUrl) {
+    const urlControlledByRegistry = Boolean(modelUrl) || !configuredUrl
+    const keyControlledByRegistry = hasRegistryModelAuthBinding(matched) || !manualKeyFilled
+    if (urlControlledByRegistry && keyControlledByRegistry) {
       return { source: 'registry', matchedModelId: matched.id }
     }
   }
   return { source: 'manual', matchedModelId: matched?.id || '' }
+}
+
+/**
+ * 判断当前是否仍处于「存量未显式指定来源（embed_source=''）」且用户未改动来源或连接三要素的状态。
+ * 在此状态下：
+ * - 只改 `embed_dimensions`（或采纳实测维度）保存时，不得把 `embed_source` 固化为 `manual`；
+ * - 直接点「测试 Embedding 连接」时，应沿用 `embed_source=''` 让后端保持 `embed_* -> llm_*` 兼容回退。
+ */
+export function isLegacyImplicitEmbedSource(input: {
+  storedSource?: string | null
+  embedSourceTouched: boolean
+  modifiedKeys: ReadonlyArray<string>
+}): boolean {
+  if (normalizeStoredEmbedSource(input.storedSource)) return false
+  if (input.embedSourceTouched) return false
+  return !input.modifiedKeys.some(
+    (k) => k === EMBED_SOURCE_CONFIG_KEY || EMBED_MANUAL_ONLY_KEYS.has(k),
+  )
+}
+
+/**
+ * 保存系统配置时，决定是否应把原本为空串的 `embed_source` 显式固化落库：
+ * 仅当用户显式切换来源或改动了连接三要素（URL / Key / 模型名）时落库；
+ * 仅修改向量维度（embed_dimensions）不触碰来源，保留存量回退语义。
+ */
+export function shouldPersistEmbedSourceOnSave(input: {
+  storedSource?: string | null
+  embedSourceTouched: boolean
+  changedKeys: ReadonlyArray<string>
+}): boolean {
+  if (normalizeStoredEmbedSource(input.storedSource)) return false
+  if (input.embedSourceTouched) return true
+  return input.changedKeys.some(
+    (k) => k === EMBED_SOURCE_CONFIG_KEY || EMBED_MANUAL_ONLY_KEYS.has(k),
+  )
 }
 
 /**

@@ -8,8 +8,10 @@ import {
   EMBED_MANUAL_ONLY_KEYS,
   EMBED_SOURCE_CONFIG_KEY,
   describeEmbedModelAuth,
+  isLegacyImplicitEmbedSource,
   matchRegisteredEmbedModel,
   resolveInitialEmbedSource,
+  shouldPersistEmbedSourceOnSave,
   type EmbedConfigSource,
 } from '../utils/embedConfigSource'
 import {
@@ -2599,11 +2601,14 @@ const saveConfigs = async () => {
   try {
     normalizeImageSizeItems()
     normalizePromptLayoutItems()
-    const embedItemKeys = new Set([EMBED_SOURCE_CONFIG_KEY, 'embed_api_url', 'embed_api_key', 'embed_model_name', 'embed_dimensions'])
-    const hasEmbedDraftChange = Object.values(configGroups.value).flat().some(
-      (item) => embedItemKeys.has(item.key) && item.value !== originalConfigs.value[item.key],
-    )
-    if (hasEmbedDraftChange) {
+    const changedConfigKeys = Object.values(configGroups.value)
+      .flat()
+      .filter((item) => item.value !== originalConfigs.value[item.key])
+      .map((item) => item.key)
+    const hasEmbedSourceRelatedChange = changedConfigKeys.some(
+      (key) => key === EMBED_SOURCE_CONFIG_KEY || EMBED_MANUAL_ONLY_KEYS.has(key),
+    ) || embedSourceTouched.value
+    if (hasEmbedSourceRelatedChange) {
       if (embedSource.value === 'registry') {
         const model = selectedEmbedModel.value
         if (!model) {
@@ -2618,10 +2623,18 @@ const saveConfigs = async () => {
           return
         }
       }
-      // 无论 registry 还是 manual，只要用户改动了 Embedding 配置，都把当前来源显式落库，
-      // 防止老环境 embed_source 仍为空串导致手动配置的同名模型被模型管理覆盖。
+      // 仅当用户显式切换了来源或修改了连接三要素（URL/Key/模型名）时，才把原本为空的
+      // embed_source 固化落库；仅改 embed_dimensions 不动 embed_source，避免破坏存量环境
+      // 对 llm_base_url/llm_api_key 的回退语义。
       const sourceItem = findConfigItemByKey(EMBED_SOURCE_CONFIG_KEY)
-      if (sourceItem && !sourceItem.value) {
+      if (
+        sourceItem
+        && shouldPersistEmbedSourceOnSave({
+          storedSource: originalConfigs.value[EMBED_SOURCE_CONFIG_KEY],
+          embedSourceTouched: embedSourceTouched.value,
+          changedKeys: changedConfigKeys,
+        })
+      ) {
         sourceItem.value = embedSource.value
       }
     }
@@ -4966,18 +4979,35 @@ const testGlobalEmbed = async () => {
     if (mItem) model = mItem.value
   }
   try {
-    const requestBody = embedSource.value === 'registry'
+    const modifiedEmbedKeys = [EMBED_SOURCE_CONFIG_KEY, 'embed_api_url', 'embed_api_key', 'embed_model_name'].filter(
+      (k) => isConfigItemModified(k),
+    )
+    const legacyImplicit = isLegacyImplicitEmbedSource({
+      storedSource: originalConfigs.value[EMBED_SOURCE_CONFIG_KEY],
+      embedSourceTouched: embedSourceTouched.value,
+      modifiedKeys: modifiedEmbedKeys,
+    })
+    const requestBody = legacyImplicit
       ? {
-          embed_source: 'registry',
-          embed_model_id: selectedEmbedModelId.value,
-          embed_model_name: selectedEmbedModel.value?.model_id || model,
+          // 存量未指定来源且未修改连接三要素时，无论页面推导为 registry 还是 manual，
+          // 均透传 embed_source=''，由后端与运行时同路径走 embed_* -> llm_* 兜底 + 非严格模型解析。
+          embed_source: '',
+          embed_api_url: url.trim() || undefined,
+          embed_api_key: key.trim() || undefined,
+          embed_model_name: model.trim() || undefined,
         }
-      : {
-          embed_source: 'manual',
-          embed_api_url: url,
-          embed_api_key: key,
-          embed_model_name: model,
-        }
+      : embedSource.value === 'registry'
+        ? {
+            embed_source: 'registry',
+            embed_model_id: selectedEmbedModelId.value,
+            embed_model_name: selectedEmbedModel.value?.model_id || model,
+          }
+        : {
+            embed_source: 'manual',
+            embed_api_url: url,
+            embed_api_key: key,
+            embed_model_name: model,
+          }
     const response = await axios.post(`/api/portal/system/test-connection/global_embed`, requestBody)
     const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt))
     const data = response.data

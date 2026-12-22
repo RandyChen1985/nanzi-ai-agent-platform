@@ -776,7 +776,12 @@ def _eval_sql_date_expr(
             return None
         if "DATE" in target and "TIME" not in target:
             return _SqlDateValue(day=value.day, end_day=value.end_day)
-        return value
+        return _SqlDateValue(
+            day=value.day,
+            end_day=value.end_day,
+            has_time_part=True,
+            has_nonzero_time=value.has_nonzero_time,
+        )
     if isinstance(node, sg_exp.CurrentDate):
         return _SqlDateValue(day=now_date)
     if isinstance(node, sg_exp.CurrentTimestamp):
@@ -810,12 +815,17 @@ def _eval_sql_date_expr(
         unit = _eval_sql_date_unit(node.args.get("unit"))
         if base is None or unit is None:
             return None
+        # DATE_TRUNC/TIMESTAMP_TRUNC 对时间戳截断到当天 00:00:00，结果仍保留 timestamp 语义
+        # （has_time_part=base.has_time_part，has_nonzero_time=False）。
         if unit in {"MONTH", "MONTHS", "MON", "MM"}:
-            return _SqlDateValue(day=base.day.replace(day=1))
+            return _SqlDateValue(day=base.day.replace(day=1), has_time_part=base.has_time_part)
         if unit in {"YEAR", "YEARS", "YYYY", "YY"}:
-            return _SqlDateValue(day=base.day.replace(month=1, day=1))
+            return _SqlDateValue(
+                day=base.day.replace(month=1, day=1),
+                has_time_part=base.has_time_part,
+            )
         if unit in {"DAY", "DAYS", "DD", "D"}:
-            return _SqlDateValue(day=base.day)
+            return _SqlDateValue(day=base.day, has_time_part=base.has_time_part)
         return None
     if isinstance(node, (sg_exp.Add, sg_exp.Sub)):
         base = _eval_sql_date_expr(node.this, now_date)
@@ -839,11 +849,24 @@ def _eval_sql_date_expr(
         )
     if isinstance(node, sg_exp.StrToDate):
         return _eval_sql_date_expr(node.this, now_date)
-    if isinstance(node, (sg_exp.TsOrDsToDate, sg_exp.Date)):
+    if isinstance(node, (sg_exp.TsOrDsToDate, sg_exp.Date, sg_exp.DateStrToDate)):
         value = _eval_sql_date_expr(node.this, now_date)
         if value is None:
             return None
         return _SqlDateValue(day=value.day, end_day=value.end_day)
+    if isinstance(
+        node,
+        (sg_exp.StrToTime, sg_exp.Timestamp, sg_exp.TimeStrToTime, sg_exp.TsOrDsToTimestamp),
+    ):
+        value = _eval_sql_date_expr(node.this, now_date)
+        if value is None:
+            return None
+        return _SqlDateValue(
+            day=value.day,
+            end_day=value.end_day,
+            has_time_part=True,
+            has_nonzero_time=value.has_nonzero_time,
+        )
     if isinstance(node, sg_exp.Anonymous):
         name = str(node.name or "").upper().replace("_", "")
         args = list(node.expressions or [])
@@ -856,6 +879,16 @@ def _eval_sql_date_expr(
             if value is None:
                 return None
             return _SqlDateValue(day=value.day, end_day=value.end_day)
+        if name in {"TODATETIME", "TODATETIME64", "TOTIMESTAMP", "TIMESTAMP"} and args:
+            value = _eval_sql_date_expr(args[0], now_date)
+            if value is None:
+                return None
+            return _SqlDateValue(
+                day=value.day,
+                end_day=value.end_day,
+                has_time_part=True,
+                has_nonzero_time=value.has_nonzero_time,
+            )
         if name == "STRTODATE" and args:
             return _eval_sql_date_expr(args[0], now_date)
         if name in {"DATEADD", "DATESUB"} and len(args) >= 2:
@@ -900,7 +933,45 @@ _SQL_COMPARISON_REVERSED = {
 }
 
 
-def _date_interval_for_operator(op: str, value: _SqlDateValue) -> DateIntervalSet | None:
+_TIME_FORMAT_TOKEN_RE = re.compile(r"(?:%[HkhiIsSTr]|HH|MI|SS)", re.IGNORECASE)
+
+
+def _format_arg_has_time(fmt_node: sg_exp.Expression | None) -> bool:
+    if fmt_node is None:
+        return False
+    if isinstance(fmt_node, sg_exp.Literal) and fmt_node.is_string:
+        return bool(_TIME_FORMAT_TOKEN_RE.search(str(fmt_node.this or "")))
+    return False
+
+
+def _is_pure_date_subject(expr: sg_exp.Expression) -> bool:
+    """判断比较主体是否显式转成了纯 DATE 类型（如 DATE(col)、CAST(col AS DATE)、无时间格式 STR_TO_DATE）。"""
+    while isinstance(expr, sg_exp.Paren) and expr.this is not None:
+        expr = expr.this
+    if isinstance(expr, (sg_exp.TsOrDsToDate, sg_exp.Date, sg_exp.DateStrToDate)):
+        return True
+    if isinstance(expr, sg_exp.StrToDate):
+        return not _format_arg_has_time(expr.args.get("format"))
+    if isinstance(expr, sg_exp.Cast):
+        to = expr.args.get("to")
+        target = str(to.sql()).upper() if to is not None and hasattr(to, "sql") else str(to or "").upper()
+        return "DATE" in target and "TIME" not in target
+    if isinstance(expr, sg_exp.Anonymous):
+        name = str(expr.name or "").upper().replace("_", "")
+        if name in {"DATE", "TODATE"}:
+            return True
+        if name == "STRTODATE":
+            args = list(expr.expressions or [])
+            return not _format_arg_has_time(args[1] if len(args) >= 2 else None)
+    return False
+
+
+def _date_interval_for_operator(
+    op: str,
+    value: _SqlDateValue,
+    *,
+    subject_is_pure_date: bool = False,
+) -> DateIntervalSet | None:
     lo_day = value.day
     hi_day = value.hi_day
     if op == "eq":
@@ -910,8 +981,13 @@ def _date_interval_for_operator(op: str, value: _SqlDateValue) -> DateIntervalSe
     if op == "lte":
         return ((None, hi_day),)
     if op == "gt":
-        # 带时间部分的字面量（即使 00:00:00）做 '>' 仍覆盖当天 00:00:01~23:59:59，不能收缩到次日。
-        shifted = hi_day if value.has_time_part else _shift_sql_day(hi_day, 1)
+        # 主体明确是纯 DATE（如 DATE(col) / STR_TO_DATE(col, '%Y-%m-%d')）时，
+        # DATE 值按当日 00:00:00 参与比较，无论右值是裸日期还是带时间/CURRENT_TIMESTAMP 均不含当天，
+        # 严格从次日开始；裸列无 schema 时可能是 TIMESTAMP，按当天保守处理避免误拦。
+        if subject_is_pure_date:
+            shifted = _shift_sql_day(hi_day, 1)
+        else:
+            shifted = hi_day
         return ((shifted, None),) if shifted is not None else None
     if op == "lt":
         # '< YYYY-MM-DD 00:00:00' 与 '< YYYY-MM-DD' 均不包含当天，只有非零时刻才覆盖当天。
@@ -956,24 +1032,116 @@ def _subject_key(
         return str(expr).lower()
 
 
+_FALLBACK_NON_DATE_FUNC_RE = re.compile(
+    r"(?:year|month|day|quarter|week|hour|minute|second|extract|datepart|datediff|timestampdiff|"
+    r"dateformat|tochar|format|regexp|replace|substr|substring|concat|lower|upper|length|charlen|"
+    r"trim|ltrim|rtrim|coalesce|ifnull|nullif|count|sum|avg|min|max|instr|position|left|right|split)",
+    re.IGNORECASE,
+)
+_FALLBACK_DATE_CTOR_RE = re.compile(
+    r"(?:^(?:to|parse|tryto|tryparse|strto|from|make|as|get|cast|convert|custom).*(?:date|time|dt|ts)|"
+    r"^(?:date|time|timestamp|datetime)parse)",
+    re.IGNORECASE,
+)
+
+
+def _is_fallback_date_constructor(node: sg_exp.Expression) -> bool:
+    """仅允许明确具有日期/时间戳构造或解析语义的函数/Cast 节点走兜底求值，
+    严格排除 YEAR/EXTRACT/DATE_FORMAT/CAST(... AS VARCHAR)/REGEXP_REPLACE 等非日期返回表达式。
+    """
+    if isinstance(node, (sg_exp.Cast, sg_exp.TryCast)):
+        to = node.args.get("to")
+        target = str(to.sql()).upper() if to is not None and hasattr(to, "sql") else str(to or "").upper()
+        return "DATE" in target or "TIME" in target
+    if isinstance(node, sg_exp.Anonymous):
+        raw_name = str(node.name or "")
+    elif isinstance(node, sg_exp.Func):
+        raw_name = str(node.sql_name() or type(node).__name__)
+    else:
+        return False
+    norm = re.sub(r"[^a-z0-9]", "", raw_name.lower())
+    if not norm:
+        return False
+    if _FALLBACK_NON_DATE_FUNC_RE.search(norm):
+        return False
+    return bool(_FALLBACK_DATE_CTOR_RE.search(norm))
+
+
+def _eval_fallback_date_expr(node: sg_exp.Expression | None) -> _SqlDateValue | None:
+    """对未知方言日期包装函数（如 parseDateTimeBestEffort('2025-01-01') / custom_parse_dt('2025-05-01')）
+    做严格安全兜底求值：
+    - 节点（去括号后）必须具备日期/时间构造解析语义（拒绝 YEAR/EXTRACT/VARCHAR Cast/REGEXP_REPLACE 等）；
+    - 子树不得含列引用、子查询、SELECT、EXISTS 或星号（绝不误扫子查询或列侧函数）；
+    - 字符串字面量中仅解析出唯一一个日期值时才采用，多值或模糊时保守返回 None。
+    """
+    if node is None:
+        return None
+    unwrapped = node
+    while isinstance(unwrapped, sg_exp.Paren) and unwrapped.this is not None:
+        unwrapped = unwrapped.this
+    if not _is_fallback_date_constructor(unwrapped):
+        return None
+    for forbidden in (sg_exp.Column, sg_exp.Select, sg_exp.Subquery, sg_exp.Exists, sg_exp.Star):
+        if unwrapped.find(forbidden) is not None:
+            return None
+    parsed: list[_SqlDateValue] = []
+    for lit in unwrapped.find_all(sg_exp.Literal):
+        if not lit.is_string:
+            continue
+        val = _parse_sql_date_literal(lit.this)
+        if val is not None:
+            parsed.append(val)
+    if len(parsed) != 1:
+        return None
+    return parsed[0]
+
+
+def _subject_has_subquery(expr: sg_exp.Expression | None) -> bool:
+    if expr is None:
+        return False
+    return any(
+        expr.find(cls) is not None
+        for cls in (sg_exp.Subquery, sg_exp.Select, sg_exp.Exists)
+    )
+
+
+def _eval_sql_date_expr_with_fallback(
+    node: sg_exp.Expression | None,
+    now_date: date,
+    fallback_used: list[bool] | None = None,
+) -> _SqlDateValue | None:
+    val = _eval_sql_date_expr(node, now_date)
+    if val is not None:
+        return val
+    fb = _eval_fallback_date_expr(node)
+    if fb is not None and fallback_used is not None:
+        fallback_used[0] = True
+    return fb
+
+
 def _atom_date_constraint(
     node: sg_exp.Expression,
     now_date: date,
     ambiguous_columns: set[str] | None = None,
+    fallback_used: list[bool] | None = None,
 ) -> tuple[str, DateIntervalSet] | None:
     if isinstance(node, sg_exp.Between):
-        low = _eval_sql_date_expr(node.args.get("low"), now_date)
-        high = _eval_sql_date_expr(node.args.get("high"), now_date)
+        if _subject_has_subquery(node.this):
+            return None
+        low = _eval_sql_date_expr_with_fallback(node.args.get("low"), now_date, fallback_used)
+        high = _eval_sql_date_expr_with_fallback(node.args.get("high"), now_date, fallback_used)
         if low is None or high is None:
             return None
         if low.day > high.hi_day:
             return _subject_key(node.this, ambiguous_columns), ()
         return _subject_key(node.this, ambiguous_columns), _normalize_intervals([(low.day, high.hi_day)])
     if isinstance(node, sg_exp.In):
+        if _subject_has_subquery(node.this):
+            return None
         expressions = list(node.expressions or [])
         if not expressions:
             return None
-        parsed = [_eval_sql_date_expr(expr, now_date) for expr in expressions]
+        parsed = [_eval_sql_date_expr_with_fallback(expr, now_date, fallback_used) for expr in expressions]
         if any(day is None for day in parsed):
             return None
         return (
@@ -983,7 +1151,7 @@ def _atom_date_constraint(
     if isinstance(node, (sg_exp.Like, sg_exp.ILike)):
         # sqlglot 在全方言下将 NOT LIKE / NOT ILIKE 表示为 negate=True（而非外层 Not），
         # 取反语义不能当成正向范围。
-        if node.args.get("negate"):
+        if node.args.get("negate") or _subject_has_subquery(node.this):
             return None
         pattern_node = node.expression
         if isinstance(pattern_node, sg_exp.Literal) and pattern_node.is_string:
@@ -1004,8 +1172,8 @@ def _atom_date_constraint(
     op = _SQL_COMPARISON_OP.get(type(node))
     if op is None:
         return None
-    left_value = _eval_sql_date_expr(node.this, now_date)
-    right_value = _eval_sql_date_expr(node.expression, now_date)
+    left_value = _eval_sql_date_expr_with_fallback(node.this, now_date, fallback_used)
+    right_value = _eval_sql_date_expr_with_fallback(node.expression, now_date, fallback_used)
     if left_value is None and right_value is None:
         return None
     if left_value is not None and right_value is not None:
@@ -1020,24 +1188,127 @@ def _atom_date_constraint(
         op = _SQL_COMPARISON_REVERSED[op]
     if value is None:
         return None
-    intervals = _date_interval_for_operator(op, value)
+    # 主体侧含子查询（如 (SELECT MAX(d) FROM x) >= ...）不作为简单列日期约束，避免误判
+    if _subject_has_subquery(subject):
+        return None
+    intervals = _date_interval_for_operator(
+        op,
+        value,
+        subject_is_pure_date=_is_pure_date_subject(subject),
+    )
     if intervals is None:
         return None
     return _subject_key(subject, ambiguous_columns), intervals
+
+
+def _eval_static_scalar(node: sg_exp.Expression | None) -> int | float | str | bool | None:
+    if node is None:
+        return None
+    if isinstance(node, sg_exp.Paren):
+        return _eval_static_scalar(node.this)
+    if isinstance(node, sg_exp.Boolean):
+        return bool(node.this)
+    if isinstance(node, sg_exp.Neg):
+        inner = _eval_static_scalar(node.this)
+        if isinstance(inner, (int, float)) and not isinstance(inner, bool):
+            return -inner
+        return None
+    if isinstance(node, sg_exp.Literal):
+        if node.is_string:
+            return str(node.this)
+        raw = str(node.this)
+        try:
+            return int(raw)
+        except ValueError:
+            try:
+                return float(raw)
+            except ValueError:
+                return None
+    return None
+
+
+def _eval_static_bool(node: sg_exp.Expression | None) -> bool | None:
+    """折叠常见常量布尔表达式（如 1=0、1=1、FALSE、NOT TRUE），跨类型或无法静态确定返回 None。"""
+    if node is None:
+        return None
+    if isinstance(node, sg_exp.Paren):
+        return _eval_static_bool(node.this)
+    if isinstance(node, sg_exp.Boolean):
+        return bool(node.this)
+    if isinstance(node, sg_exp.Not):
+        inner = _eval_static_bool(node.this)
+        return (not inner) if inner is not None else None
+    if isinstance(node, sg_exp.And):
+        left = _eval_static_bool(node.this)
+        right = _eval_static_bool(node.expression)
+        if left is False or right is False:
+            return False
+        if left is True and right is True:
+            return True
+        return None
+    if isinstance(node, sg_exp.Or):
+        left = _eval_static_bool(node.this)
+        right = _eval_static_bool(node.expression)
+        if left is True or right is True:
+            return True
+        if left is False and right is False:
+            return False
+        return None
+    if isinstance(node, (sg_exp.EQ, sg_exp.NEQ, sg_exp.LT, sg_exp.LTE, sg_exp.GT, sg_exp.GTE)):
+        lv = _eval_static_scalar(node.this)
+        rv = _eval_static_scalar(node.expression)
+        if lv is None or rv is None:
+            return None
+        # EQ/NEQ 也做同类型或纯数值兼容保护，避免 Python `1 == '1'` 为 False 误折叠 MySQL 真值
+        same_kind = type(lv) is type(rv) or (
+            isinstance(lv, (int, float))
+            and isinstance(rv, (int, float))
+            and not isinstance(lv, bool)
+            and not isinstance(rv, bool)
+        )
+        if not same_kind:
+            return None
+        if isinstance(node, sg_exp.EQ):
+            return lv == rv
+        if isinstance(node, sg_exp.NEQ):
+            return lv != rv
+        if isinstance(node, sg_exp.LT):
+            return lv < rv  # type: ignore[operator]
+        if isinstance(node, sg_exp.LTE):
+            return lv <= rv  # type: ignore[operator]
+        if isinstance(node, sg_exp.GT):
+            return lv > rv  # type: ignore[operator]
+        if isinstance(node, sg_exp.GTE):
+            return lv >= rv  # type: ignore[operator]
+    return None
+
+
+def _is_null_only_branch(node: sg_exp.Expression | None) -> bool:
+    """判断分支是否只匹配空值（如 dt IS NULL 或其合取），不应视作覆盖任意非空日期。"""
+    if node is None:
+        return False
+    if isinstance(node, sg_exp.Paren):
+        return _is_null_only_branch(node.this)
+    if isinstance(node, sg_exp.Is) and isinstance(node.expression, sg_exp.Null):
+        return True
+    if isinstance(node, sg_exp.And):
+        return _is_null_only_branch(node.this) or _is_null_only_branch(node.expression)
+    return False
 
 
 def _eval_constraint_expression(
     node: sg_exp.Expression | None,
     now_date: date,
     ambiguous_columns: set[str] | None = None,
+    fallback_used: list[bool] | None = None,
 ) -> dict[str, DateIntervalSet]:
     if node is None:
         return {}
     if isinstance(node, sg_exp.Paren):
-        return _eval_constraint_expression(node.this, now_date, ambiguous_columns)
+        return _eval_constraint_expression(node.this, now_date, ambiguous_columns, fallback_used)
     if isinstance(node, sg_exp.And):
-        left = _eval_constraint_expression(node.this, now_date, ambiguous_columns)
-        right = _eval_constraint_expression(node.expression, now_date, ambiguous_columns)
+        left = _eval_constraint_expression(node.this, now_date, ambiguous_columns, fallback_used)
+        right = _eval_constraint_expression(node.expression, now_date, ambiguous_columns, fallback_used)
         merged = dict(left)
         for key, intervals in right.items():
             if key in merged:
@@ -1046,8 +1317,20 @@ def _eval_constraint_expression(
                 merged[key] = intervals
         return merged
     if isinstance(node, sg_exp.Or):
-        left = _eval_constraint_expression(node.this, now_date, ambiguous_columns)
-        right = _eval_constraint_expression(node.expression, now_date, ambiguous_columns)
+        left_static = _eval_static_bool(node.this)
+        right_static = _eval_static_bool(node.expression)
+        if left_static is False:
+            return _eval_constraint_expression(node.expression, now_date, ambiguous_columns, fallback_used)
+        if right_static is False:
+            return _eval_constraint_expression(node.this, now_date, ambiguous_columns, fallback_used)
+        left = _eval_constraint_expression(node.this, now_date, ambiguous_columns, fallback_used)
+        right = _eval_constraint_expression(node.expression, now_date, ambiguous_columns, fallback_used)
+        # 一侧仅是 IS NULL（如 dt = '2025-01-01' OR dt IS NULL）不覆盖任何有效日期区间，
+        # 不能将另一侧已知日期条件扩成无界 (-∞, +∞)。
+        if not left and _is_null_only_branch(node.this):
+            return right
+        if not right and _is_null_only_branch(node.expression):
+            return left
         merged: dict[str, DateIntervalSet] = {}
         for key in set(left) | set(right):
             if key in left and key in right:
@@ -1056,7 +1339,7 @@ def _eval_constraint_expression(
                 # 另一个分支没有日期约束，不能据此证明该分支排除了期望区间。
                 merged[key] = _ANY_DATE
         return merged
-    atom = _atom_date_constraint(node, now_date, ambiguous_columns)
+    atom = _atom_date_constraint(node, now_date, ambiguous_columns, fallback_used)
     if atom is None:
         return {}
     key, intervals = atom
@@ -1076,17 +1359,241 @@ def _merge_and_constraints(
     return merged
 
 
-def _single_derived_subquery(select_node: sg_exp.Select) -> sg_exp.Select | None:
-    """若当前 SELECT 无 JOIN 且唯一 FROM 来源是简单子查询 SELECT，返回内层 SELECT。"""
+def _unwrap_select(expr: sg_exp.Expression | None) -> sg_exp.Select | None:
+    cur = expr
+    while isinstance(cur, sg_exp.Subquery) and cur.this is not None:
+        cur = cur.this
+    return cur if isinstance(cur, sg_exp.Select) else None
+
+
+def _extract_alias_columns(node: sg_exp.Expression | None) -> tuple[str, ...]:
+    if node is None:
+        return ()
+    alias_node = node.args.get("alias")
+    if isinstance(alias_node, sg_exp.TableAlias):
+        cols = [
+            str(col.name or "").strip().lower()
+            for col in (alias_node.columns or ())
+            if str(col.name or "").strip()
+        ]
+        return tuple(cols)
+    return ()
+
+
+def _single_upstream_select(
+    select_node: sg_exp.Select,
+    visible_ctes: dict[str, tuple[sg_exp.Expression, tuple[str, ...]]],
+) -> tuple[sg_exp.Select, tuple[str, ...]] | None:
+    """若当前 SELECT 无 JOIN 且唯一 FROM 来源是简单派生表或简单 CTE，
+    返回 ``(上游 SELECT, 外部列别名列表)``。
+    """
     if select_node.args.get("joins"):
         return None
     from_clause = select_node.args.get("from") or select_node.args.get("from_")
     if not isinstance(from_clause, sg_exp.From):
         return None
     source = from_clause.this
-    if isinstance(source, sg_exp.Subquery) and isinstance(source.this, sg_exp.Select):
-        return source.this
+    while isinstance(source, sg_exp.Lateral) and source.this is not None:
+        source = source.this
+    if isinstance(source, sg_exp.Subquery):
+        inner = _unwrap_select(source.this)
+        if inner is None:
+            return None
+        return inner, _extract_alias_columns(source)
+    if isinstance(source, sg_exp.Table) and not source.db and not source.catalog:
+        table_name = str(source.name or "").strip().lower()
+        if table_name and table_name in visible_ctes:
+            cte_query, cte_cols = visible_ctes[table_name]
+            inner = _unwrap_select(cte_query)
+            if inner is None:
+                return None
+            # 若 FROM c AS x(dt) 表引用本身也声明了列名表，以表引用为准并合并 CTE 列名表
+            ref_cols = _extract_alias_columns(source)
+            return inner, (ref_cols or cte_cols)
     return None
+
+
+def _is_date_shift_expr(expr: sg_exp.Expression) -> bool:
+    """判断表达式是否包含日期加减偏移（如 DATE_ADD/DATE_SUB 或 ± INTERVAL）。"""
+    if expr.find(sg_exp.DateAdd) is not None or expr.find(sg_exp.DateSub) is not None:
+        return True
+    for op_node in list(expr.find_all(sg_exp.Add)) + list(expr.find_all(sg_exp.Sub)):
+        if isinstance(op_node.expression, sg_exp.Interval) or isinstance(op_node.this, sg_exp.Interval):
+            return True
+    for fn in expr.find_all(sg_exp.Anonymous):
+        name = str(fn.name or "").upper().replace("_", "")
+        if name in {"DATEADD", "DATESUB", "ADDDATE", "SUBDATE", "TIMESTAMPADD"}:
+            return True
+    return False
+
+
+def _analyze_projection_lineage(
+    select_node: sg_exp.Select,
+    alias_columns: tuple[str, ...] = (),
+) -> tuple[dict[str, str], set[str], set[str]]:
+    """分析单层 SELECT 投影的列血缘（含 AS 别名与 CTE/派生表列名列表）：
+    返回 ``(rename_map, transformed_outputs, shifted_outputs)``：
+    - ``rename_map``：纯列改名 ``源列名 -> 输出列名``（如 ``dt AS order_date``，值未变，直通映射）；
+    - ``transformed_outputs``：由非裸列表达式产出的输出列名（如 ``DATE_ADD(dt, 1) AS dt``），
+      仅避免外层过滤同名输出列时与内层原列误求交，不丢弃上游普通的分组/聚合/格式化 WHERE；
+    - ``shifted_outputs``：由日期加减偏移产出的输出列名，外层无过滤时也跳过该偏移列的原列边界。
+    """
+    expressions = list(select_node.expressions or ())
+    has_star = any(isinstance(expr, sg_exp.Star) for expr in expressions)
+    rename_map: dict[str, str] = {}
+    transformed_outputs: set[str] = set()
+    shifted_outputs: set[str] = set()
+
+    def _record_mapping(out_col: str, raw_expr: sg_exp.Expression) -> None:
+        inner = raw_expr.this if isinstance(raw_expr, sg_exp.Alias) else raw_expr
+        while isinstance(inner, sg_exp.Paren) and inner.this is not None:
+            inner = inner.this
+        if isinstance(inner, sg_exp.Column):
+            src_name = str(inner.name or "").strip().lower()
+            if src_name and src_name != out_col:
+                rename_map[src_name] = out_col
+            return
+        transformed_outputs.add(out_col)
+        if _is_date_shift_expr(inner):
+            shifted_outputs.add(out_col)
+
+    if alias_columns and not has_star and len(expressions) == len(alias_columns):
+        for out_col, expr in zip(alias_columns, expressions):
+            if out_col:
+                _record_mapping(out_col, expr)
+        return rename_map, transformed_outputs, shifted_outputs
+
+    for expr in expressions:
+        if isinstance(expr, sg_exp.Alias):
+            alias = str(expr.alias or "").strip().lower()
+            if alias:
+                _record_mapping(alias, expr)
+    return rename_map, transformed_outputs, shifted_outputs
+
+
+def _merge_upstream_constraints(
+    outer: dict[str, DateIntervalSet],
+    upstream: dict[str, DateIntervalSet],
+    *,
+    col_to_outer: dict[str, str],
+    transformed_outputs: set[str],
+    shifted_outputs: set[str],
+) -> dict[str, DateIntervalSet]:
+    """将单源上游约束合并进外层：
+    - 纯列改名按 ``col_to_outer`` 映射到外层列名，保留约束并支持外层求交；
+    - 仅当外层已过滤某被表达式变换的输出列（``transformed_outputs``），或某列经过日期加减偏移
+      （``shifted_outputs``）时，跳过该列的上游原列约束；普通分组/聚合/格式化 CTE 的上游 WHERE 一律保留。
+    """
+    merged = dict(outer)
+    for key, intervals in upstream.items():
+        bare = key.split(".")[-1]
+        mapped_bare = col_to_outer.get(bare, bare)
+        target_key = mapped_bare if mapped_bare != bare else key
+        if target_key in merged and mapped_bare in transformed_outputs:
+            continue
+        if target_key not in merged and mapped_bare in shifted_outputs:
+            continue
+        if target_key in merged:
+            merged[target_key] = _intersect_interval_sets(merged[target_key], intervals)
+        else:
+            merged[target_key] = intervals
+    return merged
+
+
+def _collect_active_result_selects(
+    root: sg_exp.Expression,
+) -> tuple[
+    list[sg_exp.Select],
+    dict[int, dict[str, tuple[sg_exp.Expression, tuple[str, ...]]]],
+    set[int],
+    set[int],
+]:
+    """仅收集主查询结果集链路中真正生效的 SELECT：
+    - 顶层 SELECT 及 UNION/INTERSECT/EXCEPT 分支；
+    - FROM / JOIN 中的派生表与 LATERAL 子查询；
+    - 被上述 FROM / JOIN 实际引用的可达 CTE（支持链式 CTE）。
+    跳过未被引用的 CTE、EXISTS 以及 WHERE/HAVING/SELECT 投影中的标量子查询。
+    同时返回：
+    - 每个活跃 SELECT 可见的 CTE 映射（名称 -> (查询体, CTE 列名列表)）；
+    - 被单源下游消费过的上游 SELECT ID 集合；
+    - 被含 JOIN 的多源下游直接消费过的上游 SELECT ID 集合。
+    """
+    active: list[sg_exp.Select] = []
+    select_visible_ctes: dict[int, dict[str, tuple[sg_exp.Expression, tuple[str, ...]]]] = {}
+    single_source_consumed_ids: set[int] = set()
+    multi_source_consumed_ids: set[int] = set()
+    seen_nodes: set[int] = set()
+
+    def _visit_query(
+        query: sg_exp.Expression | None,
+        visible_ctes: dict[str, tuple[sg_exp.Expression, tuple[str, ...]]],
+    ) -> None:
+        if query is None:
+            return
+        while isinstance(query, sg_exp.Subquery) and query.this is not None:
+            query = query.this
+        node_id = id(query)
+        if node_id in seen_nodes:
+            return
+        seen_nodes.add(node_id)
+
+        local_ctes = dict(visible_ctes)
+        with_clause = query.args.get("with_") or query.args.get("with")
+        if isinstance(with_clause, sg_exp.With):
+            for cte in with_clause.expressions or ():
+                if isinstance(cte, sg_exp.CTE) and cte.this is not None:
+                    alias = str(cte.alias_or_name or "").strip().lower()
+                    if alias:
+                        local_ctes[alias] = (cte.this, _extract_alias_columns(cte))
+
+        if isinstance(query, (sg_exp.Union, sg_exp.Intersect, sg_exp.Except)):
+            _visit_query(query.this, local_ctes)
+            _visit_query(query.expression, local_ctes)
+            return
+
+        if not isinstance(query, sg_exp.Select):
+            return
+
+        active.append(query)
+        select_visible_ctes[id(query)] = local_ctes
+
+        sources: list[sg_exp.Expression] = []
+        from_clause = query.args.get("from") or query.args.get("from_")
+        if isinstance(from_clause, sg_exp.From) and from_clause.this is not None:
+            sources.append(from_clause.this)
+        for join in query.args.get("joins") or ():
+            if isinstance(join, sg_exp.Join) and join.this is not None:
+                sources.append(join.this)
+        has_joins = bool(query.args.get("joins"))
+
+        for src in sources:
+            while isinstance(src, sg_exp.Lateral) and src.this is not None:
+                src = src.this
+            if isinstance(src, sg_exp.Subquery):
+                target = src.this
+                inner_sel = _unwrap_select(target)
+                if inner_sel is not None:
+                    if has_joins:
+                        multi_source_consumed_ids.add(id(inner_sel))
+                    else:
+                        single_source_consumed_ids.add(id(inner_sel))
+                _visit_query(target, local_ctes)
+            elif isinstance(src, sg_exp.Table):
+                # 无 schema/db 限定的表名才可能是 CTE 引用
+                if not src.db and not src.catalog:
+                    table_name = str(src.name or "").strip().lower()
+                    if table_name and table_name in local_ctes:
+                        target, _ = local_ctes[table_name]
+                        cte_sel = _unwrap_select(target)
+                        if cte_sel is not None:
+                            if has_joins:
+                                multi_source_consumed_ids.add(id(cte_sel))
+                            else:
+                                single_source_consumed_ids.add(id(cte_sel))
+                        _visit_query(target, local_ctes)
+
+    _visit_query(root, {})
+    return active, select_visible_ctes, single_source_consumed_ids, multi_source_consumed_ids
 
 
 def _extract_sql_predicate_date_evidence(
@@ -1094,44 +1601,54 @@ def _extract_sql_predicate_date_evidence(
     *,
     now_date: date,
     dialect: str | None = None,
-) -> tuple[DateIntervalSet, tuple[str, ...], bool] | None:
+) -> tuple[DateIntervalSet, tuple[str, ...], bool, bool] | None:
     """从 WHERE/HAVING 日期谓词推导证据区间；sqlglot 解析失败返回 None。
 
-    返回 ``(actual_intervals, evidence, has_date_constraints)``：
+    返回 ``(actual_intervals, evidence, has_date_constraints, used_fallback)``：
     ``has_date_constraints=True`` 且 ``actual_intervals=()`` 表示存在日期过滤条件
-    但彼此矛盾（空区间），不能当作「无日期条件」放行。
+    但彼此矛盾（空区间），不能当作「无日期条件」放行；
+    ``used_fallback=True`` 表示至少有一条日期原子通过未知日期包装函数兜底求值。
     """
     text = str(sql or "").strip()
     if not text:
-        return (), (), False
+        return (), (), False, False
     read = to_sqlglot_dialect(dialect) if dialect else None
     try:
         root = sqlglot.parse_one(text, read=read)
     except Exception:
         return None
 
-    select_constraints: dict[int, dict[str, DateIntervalSet]] = {}
+    (
+        active_selects,
+        select_visible_ctes,
+        single_source_consumed_ids,
+        multi_source_consumed_ids,
+    ) = _collect_active_result_selects(root)
+    own_constraints: dict[int, dict[str, DateIntervalSet]] = {}
     evidence: list[str] = []
-    has_date_constraints = False
+    has_standalone_constraints = False
+    fallback_used = [False]
 
-    for select_node in root.find_all(sg_exp.Select):
+    for select_node in active_selects:
         combined: dict[str, DateIntervalSet] = {}
         for clause in (select_node.args.get("where"), select_node.args.get("having")):
             if clause is None or clause.this is None:
                 continue
             ambiguous = _collect_ambiguous_columns(clause.this)
-            clause_constraints = _eval_constraint_expression(clause.this, now_date, ambiguous)
+            clause_constraints = _eval_constraint_expression(
+                clause.this, now_date, ambiguous, fallback_used
+            )
             if not clause_constraints:
                 continue
-            has_date_constraints = True
             combined = _merge_and_constraints(combined, clause_constraints)
             snippet = str(clause.this.sql()).strip()
             if snippet:
                 evidence.append(snippet[:240])
         if combined:
-            select_constraints[id(select_node)] = combined
+            own_constraints[id(select_node)] = combined
 
-    # 兜底处理非 Select 根节点（如独立 WHERE 片段或 UPDATE/DELETE）
+    # 兜底处理非 Select 根节点（如独立 WHERE 片段或 UPDATE/DELETE）；
+    # 排除所有 Select（含被跳过的未引用 CTE / EXISTS）自带的 WHERE/HAVING，防止已排除子查询回流。
     covered_clauses = {
         id(clause)
         for select_node in root.find_all(sg_exp.Select)
@@ -1143,10 +1660,10 @@ def _extract_sql_predicate_date_evidence(
         if id(scope) in covered_clauses or scope.this is None:
             continue
         ambiguous = _collect_ambiguous_columns(scope.this)
-        constraints = _eval_constraint_expression(scope.this, now_date, ambiguous)
+        constraints = _eval_constraint_expression(scope.this, now_date, ambiguous, fallback_used)
         if not constraints:
             continue
-        has_date_constraints = True
+        has_standalone_constraints = True
         if not any(not values for values in constraints.values()):
             standalone_intervals.extend(
                 interval for values in constraints.values() for interval in values
@@ -1155,34 +1672,74 @@ def _extract_sql_predicate_date_evidence(
         if snippet:
             evidence.append(snippet[:240])
 
-    # 单源派生表嵌套（SELECT ... FROM (SELECT ... WHERE ...) s WHERE ...）内外两层对同一结果集过滤，
-    # 同名列应按交集收窄，避免把拆在两层的上下界并成 (-∞, +∞)。
-    absorbed_inner_ids: set[int] = set()
-    select_nodes_by_id = {id(node): node for node in root.find_all(sg_exp.Select)}
-    for select_id, outer_constraints in list(select_constraints.items()):
-        cur = select_nodes_by_id.get(select_id)
-        merged = dict(outer_constraints)
+    # 向每一个活跃 SELECT（包含自身无 WHERE 但单源来自 CTE/派生表的 UNION 分支等）
+    # 沿单源上游链累计列改名映射与投影变换列，并合并上游约束：
+    # - 纯列改名直通映射（dt AS order_date）；
+    # - 任意中间跳（无论该层有无 WHERE）对输出列做了表达式变换时，外层已过滤同名列则跳过上游；
+    # - 日期加减偏移列在外层无过滤时也跳过原列边界，普通分组/聚合/格式化 CTE 上游 WHERE 完整保留。
+    effective_constraints: dict[int, dict[str, DateIntervalSet]] = {}
+    for select_node in active_selects:
+        select_id = id(select_node)
+        merged = dict(own_constraints.get(select_id, {}))
+        cur: sg_exp.Select | None = select_node
+        visited_chain: set[int] = {select_id}
+        # col_to_outer: 当前所处上游层的输出列名 -> 最外层 select_node 视角的列名
+        col_to_outer: dict[str, str] = {}
+        cumulative_transformed: set[str] = set()
+        cumulative_shifted: set[str] = set()
         while cur is not None:
-            inner = _single_derived_subquery(cur)
-            if inner is None:
+            upstream_step = _single_upstream_select(cur, select_visible_ctes.get(id(cur), {}))
+            if upstream_step is None:
                 break
+            inner, alias_cols = upstream_step
             inner_id = id(inner)
-            if inner_id in select_constraints:
-                merged = _merge_and_constraints(merged, select_constraints[inner_id])
-                absorbed_inner_ids.add(inner_id)
+            if inner_id in visited_chain:
+                break
+            visited_chain.add(inner_id)
+            rename_map, step_transformed, step_shifted = _analyze_projection_lineage(inner, alias_cols)
+            for out_col in step_transformed:
+                cumulative_transformed.add(col_to_outer.get(out_col, out_col))
+            for out_col in step_shifted:
+                cumulative_shifted.add(col_to_outer.get(out_col, out_col))
+            # 将当前层 rename_map（src -> out）复合到 col_to_outer（out -> outermost）
+            next_col_to_outer = dict(col_to_outer)
+            for src_col, out_col in rename_map.items():
+                next_col_to_outer[src_col] = col_to_outer.get(out_col, out_col)
+            col_to_outer = next_col_to_outer
+            if inner_id in own_constraints:
+                merged = _merge_upstream_constraints(
+                    merged,
+                    own_constraints[inner_id],
+                    col_to_outer=col_to_outer,
+                    transformed_outputs=cumulative_transformed,
+                    shifted_outputs=cumulative_shifted,
+                )
             cur = inner
-        select_constraints[select_id] = merged
+        if merged:
+            effective_constraints[select_id] = merged
 
+    # 仅输出「非纯单源中间节点」的有效约束：
+    # - 叶子输出 SELECT（含 UNION 各分支）均不在 single_source_consumed_ids，全部保留；
+    # - 被 JOIN 直接引用的上游 SELECT 在 multi_source_consumed_ids，保留其有效约束；
+    # - 仅被单源下游消费的中间 CTE/派生表，其约束已完整继承到所有下游消费者，不重复输出。
     intervals: list[DateInterval] = list(standalone_intervals)
-    for select_id, constraints in select_constraints.items():
-        if select_id in absorbed_inner_ids:
+    has_retained_select_constraints = False
+    for select_id, constraints in effective_constraints.items():
+        if select_id in single_source_consumed_ids and select_id not in multi_source_consumed_ids:
             continue
+        has_retained_select_constraints = True
         # 同一 SELECT 的合取条件中若任意一列日期约束为空集（恒假），整条 SELECT 必然返回 0 行。
         if any(not values for values in constraints.values()):
             continue
         intervals.extend(interval for values in constraints.values() for interval in values)
 
-    return _normalize_intervals(intervals), tuple(dict.fromkeys(evidence)), has_date_constraints
+    has_date_constraints = has_standalone_constraints or has_retained_select_constraints
+    return (
+        _normalize_intervals(intervals),
+        tuple(dict.fromkeys(evidence)),
+        has_date_constraints,
+        fallback_used[0],
+    )
 
 
 def _format_date_interval(interval: DateInterval) -> str:
@@ -1282,7 +1839,7 @@ def evaluate_time_range_gate(
             used_fallback=True,
         )
 
-    actual_intervals, evidence, has_date_constraints = parsed_evidence
+    actual_intervals, evidence, has_date_constraints, used_fallback = parsed_evidence
     if not has_date_constraints:
         return TimeRangeGateResult(expectations=expectations)
     if actual_intervals and _any_expected_intersects(expectations, actual_intervals):
@@ -1290,7 +1847,7 @@ def evaluate_time_range_gate(
             expectations=expectations,
             actual_intervals=actual_intervals,
             evidence=evidence,
-            used_fallback=False,
+            used_fallback=used_fallback,
         )
     return TimeRangeGateResult(
         blocked=True,
@@ -1298,7 +1855,7 @@ def evaluate_time_range_gate(
         expectations=expectations,
         actual_intervals=actual_intervals,
         evidence=evidence,
-        used_fallback=False,
+        used_fallback=used_fallback,
     )
 
 

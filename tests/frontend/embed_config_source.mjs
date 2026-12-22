@@ -3,8 +3,11 @@ import {
   EMBED_DIMENSION_PRESETS,
   EMBED_MANUAL_ONLY_KEYS,
   describeEmbedModelAuth,
+  hasRegistryModelAuthBinding,
+  isLegacyImplicitEmbedSource,
   matchRegisteredEmbedModel,
   resolveInitialEmbedSource,
+  shouldPersistEmbedSourceOnSave,
 } from '../../frontend/src/utils/embedConfigSource.ts'
 
 const MODELS = [
@@ -38,6 +41,14 @@ const MODELS = [
     provider: 'ollama',
     api_base_url: 'http://localhost:11434/v1',
     has_api_key: false,
+  },
+  {
+    id: 'm-no-url',
+    name: '无地址模型',
+    model_id: 'custom-no-url-embed',
+    provider: 'siliconflow',
+    api_base_url: '',
+    has_api_key: true,
   },
 ]
 
@@ -75,7 +86,9 @@ assert.deepEqual(
   { source: 'registry', matchedModelId: 'm-bge' },
 )
 
-// 3. 存量老环境：有手填独立 Key（含脱敏掩码）→ 留在 manual，防止静默清空原手填 Key
+// 3. 存量老环境：推导优先级与旧运行时一致
+// 3a. 命中模型管理且模型自身已具备可用凭据/Key（旧运行时优先走模型管理），即使残留手填 Key 掩码也应落到 registry
+assert.equal(hasRegistryModelAuthBinding(MODELS[0]), true)
 assert.deepEqual(
   resolveInitialEmbedSource({
     storedSource: '',
@@ -84,10 +97,35 @@ assert.deepEqual(
     embedApiKey: 'sk-12****89',
     models: MODELS,
   }),
-  { source: 'manual', matchedModelId: 'm-bge' },
+  { source: 'registry', matchedModelId: 'm-bge' },
+)
+// 3b. 命中模型管理但模型自身无凭据引用也无 API Key，而库里填了独立 Key（旧运行时实际靠手填 Key 鉴权）→ 留在 manual
+assert.equal(hasRegistryModelAuthBinding(MODELS[2]), false)
+assert.deepEqual(
+  resolveInitialEmbedSource({
+    storedSource: '',
+    embedModelName: 'nomic-embed-text',
+    embedApiUrl: 'http://localhost:11434/v1',
+    embedApiKey: 'sk-12****89',
+    models: MODELS,
+  }),
+  { source: 'manual', matchedModelId: 'm-ollama' },
+)
+// 3c. 命中模型管理且绑定了已失效凭据：运行时会直接抛 ModelCredentialError 不会回退旧 Key → 落到 registry 暴露失效阻断提示
+assert.equal(hasRegistryModelAuthBinding(MODELS[1]), true)
+assert.deepEqual(
+  resolveInitialEmbedSource({
+    storedSource: '',
+    embedModelName: 'text-embedding-v3',
+    embedApiUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    embedApiKey: 'sk-12****89',
+    models: MODELS,
+  }),
+  { source: 'registry', matchedModelId: 'm-broken' },
 )
 
-// 4. 存量老环境：同名模型但填了私有网关 URL → 留在 manual
+// 4. 存量老环境 URL 优先级与旧运行时一致：
+// 4a. 模型管理已配置 api_base_url 且具可用凭据时，旧运行时实际优先走模型地址（无视库里旧 embed_api_url）→ 归 registry
 assert.deepEqual(
   resolveInitialEmbedSource({
     storedSource: '',
@@ -96,7 +134,76 @@ assert.deepEqual(
     embedApiKey: '',
     models: MODELS,
   }),
-  { source: 'manual', matchedModelId: 'm-bge' },
+  { source: 'registry', matchedModelId: 'm-bge' },
+)
+// 4b. 模型管理未配置 api_base_url 而库里填了自定义网关 → 旧运行时实际走 embed_api_url → 留在 manual
+assert.deepEqual(
+  resolveInitialEmbedSource({
+    storedSource: '',
+    embedModelName: 'custom-no-url-embed',
+    embedApiUrl: 'https://private.corp.local/v1',
+    embedApiKey: '',
+    models: MODELS,
+  }),
+  { source: 'manual', matchedModelId: 'm-no-url' },
+)
+
+// 5. 存量三态保护：embed_source='' 且未切来源/未改连接三要素时，只改维度不落库 embed_source，测试连接保持兼容态
+assert.equal(
+  shouldPersistEmbedSourceOnSave({
+    storedSource: '',
+    embedSourceTouched: false,
+    changedKeys: ['embed_dimensions'],
+  }),
+  false,
+)
+assert.equal(
+  shouldPersistEmbedSourceOnSave({
+    storedSource: '',
+    embedSourceTouched: false,
+    changedKeys: ['embed_api_url'],
+  }),
+  true,
+)
+assert.equal(
+  shouldPersistEmbedSourceOnSave({
+    storedSource: '',
+    embedSourceTouched: true,
+    changedKeys: ['embed_dimensions'],
+  }),
+  true,
+)
+assert.equal(
+  shouldPersistEmbedSourceOnSave({
+    storedSource: 'manual',
+    embedSourceTouched: false,
+    changedKeys: ['embed_api_url'],
+  }),
+  false,
+)
+assert.equal(
+  isLegacyImplicitEmbedSource({
+    storedSource: '',
+    embedSourceTouched: false,
+    modifiedKeys: ['embed_dimensions'],
+  }),
+  true,
+)
+assert.equal(
+  isLegacyImplicitEmbedSource({
+    storedSource: '',
+    embedSourceTouched: false,
+    modifiedKeys: ['embed_api_key'],
+  }),
+  false,
+)
+assert.equal(
+  isLegacyImplicitEmbedSource({
+    storedSource: 'manual',
+    embedSourceTouched: false,
+    modifiedKeys: [],
+  }),
+  false,
 )
 
 // 5. matchRegisteredEmbedModel：按 model_id / id / name 匹配

@@ -74,9 +74,11 @@ def test_system_config_places_embed_test_below_optional_api_key_with_dimension_a
     assert test_button > source.index("item.key === 'embed_dimensions'")
     assert "API Key 可留空" in source
     assert source.count('@click="testGlobalEmbed"') == 1
-    # 测试连接按来源透传参数，并支持实测维度一键采用
+    # 测试连接按来源透传参数，存量隐式态保留 embed_source='' 兼容回退，并支持实测维度一键采用
     assert "embed_source: 'registry'" in source
     assert "embed_source: 'manual'" in source
+    assert "isLegacyImplicitEmbedSource" in source
+    assert "shouldPersistEmbedSourceOnSave" in source
     assert "adoptMeasuredEmbedDimensions" in source
     assert "EMBED_DIMENSION_PRESETS" in source
 

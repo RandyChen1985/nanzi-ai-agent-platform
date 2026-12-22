@@ -294,12 +294,20 @@ async def test_connection(
                 if not test_key and not explicit_empty_manual_key:
                     test_key = await ConfigService.get("embed_api_key")
 
-                # 仅存量未指定来源时降级读取 LLM 底座配置；显式 manual 模式绝不串用 llm_*
+                # 仅存量未指定来源时降级读取 LLM 底座配置，并与运行时 embed_text 同口径
+                # 走一次非严格模型管理解析（strict=False），避免「运行时能回退/走模型管理，
+                # 点测试却丢失回退或测到不同地址」；显式 manual 模式绝不查模型管理也不串用 llm_*。
                 if embed_source != "manual":
                     if not test_url:
                         test_url = await ConfigService.get("llm_base_url")
                     if not test_key:
                         test_key = await ConfigService.get("llm_api_key")
+                    test_url, test_key, test_model, provider = await EmbeddingClient.resolve_registry_connection(
+                        model_ref=str(test_model or "").strip(),
+                        fallback_url=str(test_url or "").strip(),
+                        fallback_key=str(test_key or "").strip(),
+                        strict=False,
+                    )
 
             test_url = (test_url or "").strip()
             test_key = (test_key or "").strip()
