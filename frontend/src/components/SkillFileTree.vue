@@ -127,7 +127,7 @@ const getFileIcon = (name: string, isDir: boolean) => {
               <path fill-rule="evenodd" d="M2 6a2 2 0 012-2h4l2 2h4a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" clip-rule="evenodd" />
             </svg>
             <span class="font-medium truncate">{{ node.name }}</span>
-            <span v-if="formatModifiedAt(node.modified_at)" class="text-[10px] text-gray-400 font-normal shrink-0">
+            <span v-if="formatModifiedAt(node.modified_at)" class="text-[10px] text-gray-400 font-normal shrink-0 whitespace-nowrap">
               {{ formatModifiedAt(node.modified_at) }}
             </span>
           </div>
@@ -195,8 +195,8 @@ const getFileIcon = (name: string, isDir: boolean) => {
             </svg>
             
             <span class="truncate" :title="node.name">{{ node.name }}</span>
-            <span class="text-[10px] text-gray-400 font-normal">({{ formatSize(node.size) }})</span>
-            <span v-if="formatModifiedAt(node.modified_at)" class="text-[10px] text-gray-400 font-normal shrink-0">
+            <span class="text-[10px] text-gray-400 font-normal shrink-0 whitespace-nowrap">({{ formatSize(node.size) }})</span>
+            <span v-if="formatModifiedAt(node.modified_at)" class="text-[10px] text-gray-400 font-normal shrink-0 whitespace-nowrap">
               {{ formatModifiedAt(node.modified_at) }}
             </span>
           </div>

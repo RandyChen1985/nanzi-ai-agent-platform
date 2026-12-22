@@ -261,7 +261,19 @@ async def seed_data():
             except Exception as e:
                 await session.rollback()
                 print(f"Warning: Unexpected error seeding {uname}: {e}")
-        
+
+    # 我们刚把这两个 API Key 的 api_key_hash 重写到了（可能已被删过重建的）用户行上，
+    # 但 Redis 里旧的鉴权缓存仍可能指向重建前的 user_id。不清掉它，后续用固定 Key
+    # 的用例会拿到不存在的旧 id（典型受害者：test_api_tool_list_binding_status）。
+    try:
+        redis_client = await redis.get_redis()
+        if redis_client:
+            await redis_client.delete(
+                f"auth:api_key:{admin_hash}", f"auth:api_key:{user_hash}"
+            )
+    except Exception as e:
+        print(f"Warning: Failed to clear auth cache after seeding: {e}")
+
     yield
     # No cleanup here to prevent interfering with other concurrent tests in shared DB environment.
     # The data is small and static (test_admin/test_user), so leaving it is safer than deleting it while others use it.

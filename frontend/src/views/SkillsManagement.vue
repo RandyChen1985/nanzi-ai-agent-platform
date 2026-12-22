@@ -4313,7 +4313,7 @@ onUnmounted(() => {
         role="dialog"
         aria-modal="true"
         aria-labelledby="skill-drawer-title"
-        class="w-screen max-w-6xl bg-white shadow-2xl flex flex-col h-full border-l border-gray-200 animate-slide-in"
+        class="w-screen max-w-7xl bg-white shadow-2xl flex flex-col h-full border-l border-gray-200 animate-slide-in"
       >
           <!-- 抽屉头部（移动端补安全区留白与返回按钮） -->
           <div class="flex items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 px-3.5 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] sm:px-6 sm:py-4">
@@ -4471,9 +4471,9 @@ onUnmounted(() => {
 
           <!-- 抽屉主要内容：用 v-show 保留编辑器滚动位置与右侧 ECharts DOM，切回时无需重建 -->
           <div v-show="drawerMainTab === 'code'" class="flex-1 flex flex-col lg:flex-row overflow-hidden min-h-0 bg-slate-50 dark:bg-gray-900">
-            <!-- 左侧：在线编辑器 -->
+            <!-- 左侧：在线编辑器（桌面约占 57%，把更多宽度留给右侧文件树） -->
             <div
-              class="flex-1 lg:flex-[1.8] flex-col border-gray-200 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:p-5 lg:border-r bg-white dark:bg-gray-800 overflow-hidden min-h-0"
+              class="flex-1 lg:flex-[1.35] flex-col border-gray-200 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:p-5 lg:border-r bg-white dark:bg-gray-800 overflow-hidden min-h-0 min-w-0"
               :class="mobileDrawerTab === 'editor' ? 'flex' : 'hidden lg:flex'"
             >
               <div v-if="fetchingDetail" class="flex-1 flex flex-col items-center justify-center py-20">
@@ -4589,9 +4589,9 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <!-- 右侧：文件资产与脚本上传 (移动端切屏全屏，桌面占据 35%) -->
+            <!-- 右侧：文件资产与脚本上传 (移动端切屏全屏，桌面约占 43%) -->
             <div
-              class="flex-1 flex-col p-3.5 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-6 overflow-y-auto bg-white dark:bg-gray-800 min-h-0"
+              class="flex-1 flex-col p-3.5 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-6 overflow-y-auto bg-white dark:bg-gray-800 min-h-0 min-w-0"
               :class="mobileDrawerTab === 'files' ? 'flex' : 'hidden lg:flex'"
             >
               <!-- 隐藏的物理资产上传接收器 -->

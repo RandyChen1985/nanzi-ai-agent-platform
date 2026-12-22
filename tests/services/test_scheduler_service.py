@@ -22,6 +22,28 @@ from app.services.ai.scheduler_service import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _ignore_foreign_scheduler_leader_lease(monkeypatch):
+    """别让本机另一个存活节点（如 dev uvicorn）持有的 scheduler leader 租约挡住这几个用例。
+
+    它们验证的是本进程 start/stop/upsert 的调度器行为。本机开着 dev 服务时 Redis 的
+    ``lock:scheduler_leader`` 会被持续续租，``start()`` 于是进入 Standby、``_scheduler``
+    保持 None，用例随机失败。这里只把 leader 租约的获取降级为「无锁单实例」；
+    其它执行锁仍走真实实现。
+    """
+
+    from app.services.ai import scheduler_service as scheduler_module
+
+    original_acquire = scheduler_module._acquire_redis_lock
+
+    async def fake_acquire(lock_key, ttl_sec, *, label):
+        if lock_key == scheduler_module._SCHEDULER_LEADER_LOCK_KEY:
+            return ""
+        return await original_acquire(lock_key, ttl_sec, label=label)
+
+    monkeypatch.setattr(scheduler_module, "_acquire_redis_lock", fake_acquire)
+
+
 @pytest.mark.no_infrastructure
 def test_task_permission_options_auto_allow_runtime_tools():
     assert _task_permission_options() == {"approval_mode": "allow"}
