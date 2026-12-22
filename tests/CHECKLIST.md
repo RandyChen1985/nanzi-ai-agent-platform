@@ -2,6 +2,11 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-22 API 工具配置与凭据绑定联动修复
+
+|---|---|---|---|---|
+| API 工具表单/向导、保存与工具包覆盖导入、列表徽标与试跑提示的配置/凭据绑定联动修复 | 后端：`app/services/secrets/center.py`（新增 `prune_api_tool_orphan_bindings` / `flush_binding_prune_audits`：清理被删除 Header/系统参数对应的孤儿绑定并补写解绑审计）、`app/api/portal/endpoints/tools.py`（`GET /api/portal/tools` 一次批量返回当前用户可见的 `bound_header_names`，列表徽标不再逐工具查询；保存工具后迁移槽位并清理孤儿绑定）、`app/schemas/tool.py`（`SysApiToolResponse` 新增 `bound_header_names`）、`app/api/portal/endpoints/tool_bundles.py`（导入事务提交成功后再写解绑审计）、`app/services/tool_bundle_service.py`（工具包覆盖导入复用槽位迁移+孤儿清理，随导入事务回滚）；前端：`frontend/src/utils/toolDraft.ts`（新增 `hydrateWizardFromForm` / `parseOverwriteWarning` 等表单↔向导回填与覆盖判断纯函数）、`frontend/src/components/system/ToolWizard.vue`（编辑已有工具时从共享 `toolForm` 反读回填；解析覆盖已有配置前先确认，回填不误报未保存）、`frontend/src/components/system/ToolRegistry.vue`（列表徽标按 `bound_header_names` 排除已绑定占位符；补请求序号防慢响应覆盖；关闭弹窗即刷新绑定状态）、`frontend/src/components/system/ApiToolTester.vue`（补齐 `missing_credential` / `invalid_url` / `connection` 错误提示文案）、`frontend/src/utils/toolBundle.ts`（`isCredentialPlaceholder` 兼容 Bearer 前缀与 `${secret:...}` 引用，`pendingCredentialHeaders` 支持已绑定过滤）、`frontend/src/api/tool.ts`（新增 `bound_header_names` 与 `missing_credential`）；测试：新增 `tests/core/test_api_tool_binding_prune.py`（8）、`tests/api/portal/test_api_tool_list_binding_status.py`（2）、`tests/frontend/test_api_tool_wizard_sync_contract.py` 等 4 个前端契约，新增 2 个 Node 行为探针并同步 `tests/frontend/test_tool_bundle_ui_contract.py` | 解决 API 工具在表单/向导切换时配置不同步、解析覆盖无确认、保存/覆盖导入后凭据绑定槽位错位或残留、列表已绑定仍显示「待补凭据」、试跑缺少凭据提示不明确等问题 | ✅ 后端定向：`tests/core/test_api_tool_binding_prune.py` **8 passed**；`tests/api/portal/test_api_tool_list_binding_status.py` + `test_tool_bundle_integration.py` **6 passed**；前端定向 4 文件 **31 passed**；`node tests/frontend/tool_wizard_sync_probe.mjs` 与 `tool_credential_badge_probe.mjs` 通过；`vue-tsc -b` **exit 0**；`compile_vue_templates.cjs` **404 SFC / 0 problems**；未跑后端/前端全量、未执行 `./dev.sh` | 2026-12-22 |
+
 ## 2026-12-21 待 PR 批次全量深度 Review 安全与缺陷收口（6 Commit 覆盖）
 
 |---|---|---|---|---|
