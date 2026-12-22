@@ -9,18 +9,35 @@ import type { ToolBundle } from '@/api/tool'
 
 /** 与后端 ``tool_credentials.CREDENTIAL_PLACEHOLDER_PREFIX`` 逐字一致 */
 export const CREDENTIAL_PLACEHOLDER_PREFIX = '${CREDENTIAL:'
+/** 与后端 tool_credentials.is_credential_placeholder 同口径：允许 Bearer 前缀与字段引用。 */
+const CREDENTIAL_REFERENCE_RE = /\$\{CREDENTIAL:[^{}]*\}/i
+const SECRET_REFERENCE_RE = /\$\{secret:[^{}\s]+\}/
 
 export const BUNDLE_SCHEMA = 'nanzi.tool.bundle'
 export const BUNDLE_SCHEMA_VERSION = 1
 
 export function isCredentialPlaceholder(value: unknown): boolean {
-  return typeof value === 'string' && value.trim().startsWith(CREDENTIAL_PLACEHOLDER_PREFIX)
+  if (typeof value !== 'string') return false
+  const text = value.trim()
+  return text.startsWith(CREDENTIAL_PLACEHOLDER_PREFIX)
+    || CREDENTIAL_REFERENCE_RE.test(text)
+    || SECRET_REFERENCE_RE.test(text)
 }
 
-/** 行内「待补凭据」徽标用：哪些 header 还是占位符 */
-export function pendingCredentialHeaders(headers?: Record<string, string> | null): string[] {
+/**
+ * 行内「待补凭据」徽标用：哪些 header 还是占位符。
+ *
+ * 只检查占位符还不够——给占位符绑上凭据后，占位符仍留在配置里供注入层渲染。
+ * 调用方拿到实际绑定的 Header 名后要传 `boundHeaderNames`，否则已绑定的工具也会
+ * 一直显示「待补凭据」。
+ */
+export function pendingCredentialHeaders(
+  headers?: Record<string, string> | null,
+  boundHeaderNames?: Iterable<string>,
+): string[] {
+  const bound = new Set(boundHeaderNames || [])
   return Object.entries(headers || {})
-    .filter(([, value]) => isCredentialPlaceholder(value))
+    .filter(([name, value]) => isCredentialPlaceholder(value) && !bound.has(name))
     .map(([name]) => name)
 }
 

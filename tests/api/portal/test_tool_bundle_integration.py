@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy import delete, select
 
 from app.core.orm import AsyncSessionLocal
+from app.models.secret import SecretBinding
 from app.models.script_tool import SysScriptTool
 from app.models.tool import SysApiTool
 from app.services.tool_bundle_service import (
@@ -38,6 +39,16 @@ def _name(tag: str) -> str:
 
 async def _cleanup() -> None:
     async with AsyncSessionLocal() as db:
+        tool_ids = (
+            await db.execute(select(SysApiTool.id).where(SysApiTool.name.like(f"{PREFIX}%")))
+        ).scalars().all()
+        if tool_ids:
+            await db.execute(
+                delete(SecretBinding).where(
+                    SecretBinding.consumer_type == "api_tool",
+                    SecretBinding.consumer_id.in_(tool_ids),
+                )
+            )
         await db.execute(delete(SysApiTool).where(SysApiTool.name.like(f"{PREFIX}%")))
         await db.execute(delete(SysScriptTool).where(SysScriptTool.name.like(f"{PREFIX}%")))
         await db.commit()
@@ -219,3 +230,80 @@ async def test_create_import_writes_row_and_reports_pending_credential():
         ).scalars().first()
         assert row is not None
         assert json.loads(row.headers)["Authorization"] == "${CREDENTIAL:authorization}"
+
+
+async def test_overwrite_import_reconciles_credential_bindings():
+    """覆盖导入删除 Header/参数或改 URL 时，绑定也要跟着清理/迁移。"""
+    name = _name("overwrite_bindings")
+    async with AsyncSessionLocal() as db:
+        existing = SysApiTool(
+            id=str(uuid.uuid4()),
+            name=name,
+            description="旧工具",
+            method="GET",
+            url_template="https://api.example.com/x",
+            headers=json.dumps({"X-Api-Key": "${CREDENTIAL:x-api-key}"}, ensure_ascii=False),
+            parameter_schema=json.dumps({
+                "type": "object",
+                "properties": {},
+                "x-nanzi-system-params": [
+                    {"name": "default", "type": "string", "source": "credential"},
+                ],
+            }),
+            is_active=True,
+        )
+        db.add(existing)
+        await db.commit()
+        binding_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+        db.add_all([
+            SecretBinding(
+                id=binding_ids[0], secret_id="bundle-test-secret",
+                consumer_type="api_tool", consumer_id=existing.id,
+                slot="header:X-Api-Key", bound_by_user_id="", strategy="fixed",
+            ),
+            SecretBinding(
+                id=binding_ids[1], secret_id="bundle-test-secret",
+                consumer_type="api_tool", consumer_id=existing.id,
+                slot="query:default", bound_by_user_id="", strategy="fixed",
+            ),
+        ])
+        await db.commit()
+
+        parsed = parse_bundle(
+            build_bundle(
+                api_rows=[
+                    SysApiTool(
+                        id="incoming",
+                        name=name,
+                        description="新工具",
+                        method="POST",
+                        url_template="https://api.example.com/{default}",
+                        headers="{}",
+                        parameter_schema=json.dumps({
+                            "type": "object",
+                            "properties": {},
+                            "x-nanzi-system-params": [
+                                {"name": "default", "type": "string", "source": "credential"},
+                            ],
+                        }),
+                        is_active=True,
+                    )
+                ]
+            )
+        )
+        checks = await precheck_bundle(db, parsed)
+        assert checks[0].status == "conflict" and checks[0].can_overwrite is True
+        plan = plan_import(parsed, checks, normalize_decisions([{"index": 0, "action": "overwrite"}]))
+        await validate_plan_names(db, plan)
+        result = await apply_bundle_import(db, parsed, plan)
+        assert result["updated"] == 1
+        await db.commit()
+
+    async with AsyncSessionLocal() as db:
+        rows = (
+            await db.execute(
+                select(SecretBinding.slot).where(SecretBinding.id.in_(binding_ids))
+            )
+        ).scalars().all()
+        # 被删 Header 的绑定清掉；仍声明为凭据参数的那条跟着方法/URL 迁到 path。
+        assert list(rows) == ["path:default"]

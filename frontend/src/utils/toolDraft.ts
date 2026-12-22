@@ -16,7 +16,7 @@
  * 「全部可选」（空数组是 falsy，运行时掉回默认必填分支）。
  */
 import type { ParsedRequest } from './toolImport.ts'
-import { serializeToolSchema, type SystemParam } from './toolSchema.ts'
+import { parseToolSchema, serializeToolSchema, type SystemParam } from './toolSchema.ts'
 
 export type ParamLocation = 'path' | 'query' | 'body'
 
@@ -119,4 +119,138 @@ export const buildLocationMap = (params: DraftParam[]): Record<string, ParamLoca
         if (param.name) map[param.name] = param.location
     }
     return map
+}
+
+/** 向导回填只看请求相关字段：名字 / 描述等由 toolForm 直接共享，不需要复制。 */
+export type WizardRequestForm = {
+    method?: string | null
+    url_template?: string | null
+    headers_str?: string | null
+    parameter_schema_str?: string | null
+}
+
+export type WizardHydration = {
+    parsed: ParsedRequest
+    draftParams: DraftParam[]
+}
+
+const parseHeaderText = (text?: string | null): Record<string, string> => {
+    try {
+        const raw = JSON.parse(text || '{}')
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+        return Object.fromEntries(
+            Object.entries(raw).map(([key, value]) => [
+                key,
+                typeof value === 'string' ? value : String(value),
+            ]),
+        )
+    } catch {
+        return {}
+    }
+}
+
+/**
+ * 从表单里的请求配置生成向导快照，供「编辑已有工具 → 切到向导」使用。
+ *
+ * 这里只读 ``toolForm``，不重新解析、也不改写它。普通参数保留原有描述与类型；
+ * 向导里第 3 步的手工修改仍写回同一个 ``parameter_schema_str``。
+ */
+export const hydrateWizardFromForm = (form: WizardRequestForm): WizardHydration | null => {
+    const urlTemplate = String(form.url_template || '').trim()
+    if (!urlTemplate) return null
+
+    const method = String(form.method || 'GET').trim().toUpperCase() || 'GET'
+    const schema = parseToolSchema(String(form.parameter_schema_str || '{}'))
+    const draftParams: DraftParam[] = (schema?.params || [])
+        .filter((param) => param.name.trim())
+        .map((param) => {
+            const name = param.name.trim()
+            return {
+                name,
+                type: param.type,
+                required: param.required,
+                description: param.description,
+                defaultValue: param.defaultValue,
+                location: resolveParamLocation(method, urlTemplate, name),
+                reason: '来自当前工具配置，未重新解析',
+            }
+        })
+
+    const parsed: ParsedRequest = {
+        method,
+        urlTemplate,
+        pathParams: draftParams.filter((param) => param.location === 'path').map((param) => param.name),
+        queryParams: draftParams
+            .filter((param) => param.location === 'query')
+            .map((param) => ({ name: param.name, value: param.defaultValue })),
+        bodyParams: draftParams
+            .filter((param) => param.location === 'body')
+            .map((param) => ({
+                name: param.name,
+                value: param.defaultValue,
+                type: param.type,
+            })),
+        headers: parseHeaderText(form.headers_str),
+        warnings: [],
+    }
+
+    return { parsed, draftParams }
+}
+
+const normalizedHeaders = (headers: Record<string, string>): string =>
+    JSON.stringify(Object.entries(headers).sort(([left], [right]) => left.localeCompare(right)))
+
+const normalizedParams = (schema: ReturnType<typeof parseToolSchema>): string =>
+    JSON.stringify((schema?.params || []).map((param) => ({
+        name: param.name,
+        type: param.type,
+        required: param.required,
+        description: param.description,
+        defaultValue: param.defaultValue,
+        extra: param.extra,
+    })))
+
+/**
+ * 解析前的破坏性提示：只关心「当前已有的内容会不会被覆盖或删掉」。
+ *
+ * 必须由用户点「解析这条请求」时调用一次；不能因为文本 watcher 变化就自动调用。
+ * 返回空串表示不会丢已有配置，不需要弹确认。
+ */
+export const parseOverwriteWarning = (
+    form: WizardRequestForm,
+    parsed: ParsedRequest,
+): string => {
+    const currentMethod = String(form.method || 'GET').trim().toUpperCase() || 'GET'
+    const nextMethod = String(parsed.method || 'GET').trim().toUpperCase() || 'GET'
+    const currentHeaders = parseHeaderText(form.headers_str)
+    const nextHeaders = parsed.headers || {}
+    const headersChanged = normalizedHeaders(currentHeaders) !== normalizedHeaders(nextHeaders)
+
+    const currentSchema = parseToolSchema(String(form.parameter_schema_str || '{}'))
+    const nextSchema = parseToolSchema(
+        buildDraftSchema(buildDraftParams(parsed), currentSchema?.systemParams || []),
+    )
+    const currentParams = currentSchema?.params || []
+    const paramsChanged = normalizedParams(currentSchema) !== normalizedParams(nextSchema)
+    // 解析流程请固定用 buildDraftSchema 重建扁平 schema；原定义若是 JSON Schema
+    // 或带 x-nanzi-* 这类顶层扩展，重建会把它们抹掉。不能只比普通参数本身。
+    const structureChanged = !!currentSchema && (
+        currentSchema.shape !== nextSchema?.shape
+        || JSON.stringify(currentSchema.rest) !== JSON.stringify(nextSchema?.rest || {})
+    )
+
+    const changed: string[] = []
+    if (currentMethod !== nextMethod) {
+        changed.push(`请求方法（${currentMethod} → ${nextMethod}）`)
+    }
+    if (headersChanged && Object.keys(currentHeaders).length > 0) {
+        changed.push(`${Object.keys(currentHeaders).length} 个请求头`)
+    }
+    if (paramsChanged && currentParams.length > 0) {
+        changed.push(`${currentParams.length} 个普通参数`)
+    }
+    if (structureChanged) {
+        changed.push('参数结构或扩展定义')
+    }
+    return changed.length > 0 ? `继续解析会覆盖当前的${changed.join('、')}` : ''
 }

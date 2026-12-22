@@ -17,6 +17,8 @@ export interface SysApiTool {
   is_active: boolean
   /** 业务分组名：智能体配置的「工具能力」步骤按它归组；为空表示未分组 */
   group_name?: string | null
+  /** 当前用户可见的 Header 凭据绑定（global 或自己的），列表徽标据此去掉「待补凭据」 */
+  bound_header_names?: string[]
   created_at: string
   updated_at: string
 }
@@ -69,6 +71,7 @@ export interface SysApiToolPreviewPayload {
 export type PreviewErrorKind =
   | 'http_error'
   | 'connection'
+  | 'missing_credential'
   | 'timeout'
   | 'invalid_url'
   | 'unsupported_method'

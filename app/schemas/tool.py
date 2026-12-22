@@ -91,6 +91,9 @@ class SysApiToolBatchGroupRequest(BaseModel):
 class SysApiToolResponse(SysApiToolBase):
     id: str
     signing_secret_configured: bool = False
+    #: 当前用户可见的 Header 绑定（global 或自己的）。只给列表徽标判断「待补凭据」，
+    #: 不算机密——Header 名本来就在 tool.headers 里。
+    bound_header_names: List[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 

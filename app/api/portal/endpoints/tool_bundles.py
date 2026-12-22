@@ -170,6 +170,15 @@ async def import_tools(
         plan = plan_import(parsed, checks, decisions)
         await validate_plan_names(db, plan)
         result = await apply_bundle_import(db, parsed, plan)
+        pending_audits = result.pop("_pending_binding_audits", None)
+        if pending_audits:
+            # 导入本身仍是单事务；只有真正提交成功后才能写独立 session 的审计，
+            # 否则回滚时会在审计里留下从未发生的解绑。
+            await db.commit()
+            from app.services.secrets.center import flush_binding_prune_audits
+
+            actor_id = str(user.get("user_id") or user.get("id") or "") or None
+            await flush_binding_prune_audits(pending_audits, actor_id=actor_id)
     except ToolBundleError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except HTTPException:

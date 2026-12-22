@@ -408,6 +408,15 @@ const curlCommand = computed(() => {
                     <span v-else-if="result.error_kind === 'timeout'">
                       根本没连上目标接口：请求在 30 秒内没有响应。确认地址、端口与网络可达性。
                     </span>
+                    <span v-else-if="result.error_kind === 'invalid_url'">
+                      {{ result.message }} 请检查 URL 模板里的协议、主机名和参数占位符。
+                    </span>
+                    <span v-else-if="result.error_kind === 'connection'">
+                      {{ result.message }}
+                    </span>
+                    <span v-else-if="result.error_kind === 'missing_credential'">
+                      缺少请求凭据，请求尚未发出。请回到「编辑工具」，检查「请求头」或「系统级参数」里对应项的凭据绑定。{{ result.message }}
+                    </span>
                     <span v-else-if="result.error_kind === 'missing_param'">
                       {{ result.message }}
                     </span>
@@ -427,7 +436,7 @@ const curlCommand = computed(() => {
                       根本没连上目标接口（DNS 解析失败、连接被拒或证书问题）。这类问题与「接口拒绝请求」的排查方向不同。
                     </span>
                   </p>
-                  <p v-if="result.message && !result.ok && result.error_kind !== 'missing_param' && result.error_kind !== 'unsupported_method' && result.error_kind !== 'missing_user_variable' && result.error_kind !== 'invalid_parameter_schema' && result.error_kind !== 'invalid_signing_config'" class="px-3 pb-2 text-[11px] text-gray-500">
+                  <p v-if="result.message && !result.ok && result.error_kind !== 'missing_credential' && result.error_kind !== 'invalid_url' && result.error_kind !== 'connection' && result.error_kind !== 'missing_param' && result.error_kind !== 'unsupported_method' && result.error_kind !== 'missing_user_variable' && result.error_kind !== 'invalid_parameter_schema' && result.error_kind !== 'invalid_signing_config'" class="px-3 pb-2 text-[11px] text-gray-500">
                     {{ result.message }}
                   </p>
 

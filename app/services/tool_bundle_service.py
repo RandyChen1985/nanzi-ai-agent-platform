@@ -674,6 +674,7 @@ async def apply_bundle_import(
     """执行导入。**不 commit**：由 ``get_db_session`` 统一提交/回滚，保证一条不落。"""
     created: List[Dict[str, Any]] = []
     updated: List[Dict[str, Any]] = []
+    overwritten_api: List[SysApiTool] = []
     skipped = len(parsed.items) - len(plan)
     pending_credentials: Dict[str, List[str]] = {}
 
@@ -688,6 +689,7 @@ async def apply_bundle_import(
                 if pending:
                     pending_credentials[item.name] = pending
                 db.add(row)
+                overwritten_api.append(row)
                 updated.append({"index": item.index, "kind": "api", "name": row.name})
             else:
                 name = decision.rename_to or payload.name
@@ -714,10 +716,24 @@ async def apply_bundle_import(
                 created.append({"index": item.index, "kind": "script", "name": name})
 
     await db.flush()
+    audit_drafts: list[dict] = []
+    if overwritten_api:
+        # 覆盖导入也可能删 Header、改参数或改 URL/方法；与编辑保存走同一套
+        # 槽位迁移 + 孤儿清理。这里不能 commit（导入声明单事务）：传 commit=False，
+        # 任何一步失败都会随整个导入一起回滚。
+        from app.services.secrets.center import (
+            migrate_api_tool_param_slots,
+            prune_api_tool_orphan_bindings,
+        )
+        for row in overwritten_api:
+            await migrate_api_tool_param_slots(db, row, commit=False)
+            await prune_api_tool_orphan_bindings(
+                db, row, commit=False, audit_drafts=audit_drafts,
+            )
     if created or updated:
         ToolRegistry.clear_db_tool_cache()
 
-    return {
+    result = {
         "ok": True,
         "created": len(created),
         "updated": len(updated),
@@ -726,3 +742,7 @@ async def apply_bundle_import(
         "updated_items": updated,
         "pending_credentials": pending_credentials,
     }
+    if audit_drafts:
+        # 由路由在 commit 成功之后弹出并写审计；不把内部草稿暴露到响应。
+        result["_pending_binding_audits"] = audit_drafts
+    return result
