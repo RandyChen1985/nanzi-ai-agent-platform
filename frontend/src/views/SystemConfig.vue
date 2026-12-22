@@ -59,6 +59,7 @@ import InstanceNodesPanel from '../components/system/InstanceNodesPanel.vue'
 import SystemBroadcastPanel from '../components/system/SystemBroadcastPanel.vue'
 import EmailBroadcastPanel from '../components/system/EmailBroadcastPanel.vue'
 import LangfuseConfig from '../components/system/LangfuseConfig.vue'
+import AdminSecretCenter from './AdminSecretCenter.vue'
 import RagFlowResourceSelector from '../components/RagFlowResourceSelector.vue'
 import ConfirmModal from '../components/ConfirmModal.vue'
 import TaskProgressDrawer from '../components/common/TaskProgressDrawer.vue'
@@ -113,7 +114,7 @@ const route = useRoute()
 const { hasPermission, userInfo } = useUser()
 const canSave = hasPermission('element:system:config_save')
 
-const activeTab = ref<'diagnostics' | 'configs' | 'models' | 'tools' | 'logs' | 'branding' | 'langfuse'>('configs')
+const activeTab = ref<'diagnostics' | 'configs' | 'models' | 'tools' | 'logs' | 'branding' | 'langfuse' | 'secrets'>('configs')
 const diagSubTab = ref<'console' | 'redis'>('console')
 // 系统运维内部的二级左栏：诊断（原有内容）/ 实例（多节点心跳）/ 站内信群发 / 邮件群发（仅 admin）
 const diagSection = ref<'diag' | 'instances' | 'broadcast' | 'email_broadcast'>('diag')
@@ -4753,7 +4754,19 @@ const loadEmbedConfigFromModel = () => {
   if (nameItem) {
     nameItem.value = model.model_id
   }
-  if (model.has_api_key) {
+  if (model.api_key_credential_id) {
+    if (model.api_key_credential_status === 'unavailable') {
+      showToast(
+        `已填入 API 地址与模型名。但该模型引用的凭据已失效（${model.api_key_credential_reason || '请到模型管理重新选择'}），请先到模型管理重新选择凭据，或在此手动填写 API Key。`,
+        'warning'
+      )
+    } else {
+      showToast(
+        '已填入 API 地址与模型名。该模型的 API Key 来自凭据引用，此处无需填写，运行时会自动解析。请核对向量维度后保存。',
+        'success'
+      )
+    }
+  } else if (model.has_api_key) {
     showToast(
       '已填入 API 地址与模型名。Key 因脱敏无法自动填入；模型管理已有 Key 时可留空，运行时会自动解析。请核对向量维度后保存。',
       'success'
@@ -5752,7 +5765,7 @@ onMounted(async () => {
     return
   }
   const requestedTab = route.query.tab
-  if (requestedTab === 'models' || requestedTab === 'tools' || requestedTab === 'configs' || requestedTab === 'branding' || requestedTab === 'diagnostics' || requestedTab === 'logs') {
+  if (requestedTab === 'models' || requestedTab === 'tools' || requestedTab === 'configs' || requestedTab === 'branding' || requestedTab === 'diagnostics' || requestedTab === 'logs' || (requestedTab === 'secrets' && userInfo.value?.role === 'admin')) {
     activeTab.value = requestedTab
   }
   await fetchConfigs()
@@ -5826,6 +5839,17 @@ onUnmounted(() => {
             <Cog6ToothIcon class="mr-1.5 h-4 w-4 shrink-0" />
             参数配置
           </button>
+          <!-- 与左侧菜单的「系统管理 → 凭据中心」同一页，这里只是第二个入口（仅管理员） -->
+          <button
+            v-if="isAdmin"
+            type="button"
+            @click="activeTab = 'secrets'"
+            class="inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-3 py-2 text-xs font-medium transition-all duration-200 sm:px-4 sm:text-sm"
+            :class="activeTab === 'secrets' ? 'bg-white text-primary shadow' : 'text-gray-500 hover:text-gray-700'"
+          >
+            <KeyIcon class="mr-1.5 h-4 w-4 shrink-0" />
+            凭证中心
+          </button>
           <button
             type="button"
             @click="activeTab = 'branding'"
@@ -5888,6 +5912,11 @@ onUnmounted(() => {
 
       <div v-else-if="activeTab === 'tools'" class="h-full min-h-0">
           <ToolRegistry />
+      </div>
+
+      <!-- 凭证中心 TAB：复用「系统管理 → 凭据中心」同一个 AdminSecretCenter 页面 -->
+      <div v-else-if="activeTab === 'secrets' && isAdmin" class="h-full min-h-0 overflow-y-auto overflow-x-hidden pb-12 custom-scrollbar">
+          <AdminSecretCenter />
       </div>
 
       <!-- LANGFUSE TAB：独立表 + 独立组件，与「参数配置」的键值表格无关 -->
