@@ -3639,11 +3639,12 @@ async def test_data_agent_runner_sql_repeat_gate_updates_state_completed(data_co
 
 def test_data_agent_runner_tool_loop_fuse_triggers_on_repeated_same_tool_args(data_config):
     from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+    from app.services.ai.runners.chatbi.constants import TOOL_LOOP_FUSE_THRESHOLD
 
     runner = DataAgentRunner(config=data_config, trace_id="trace-tool-loop-fuse", trace_buffer=[])
     state = _DataRunState()
 
-    for _ in range(2):
+    for _ in range(TOOL_LOOP_FUSE_THRESHOLD - 1):
         runner._record_tool_call_signature(state, "get_dataset_schema", {"keywords": "机房"})
         assert state.tool_loop_fuse_triggered is False
 
@@ -3687,18 +3688,18 @@ def test_tool_loop_fuse_does_not_trigger_after_schema_progress(data_config):
 
 def test_data_agent_runner_tool_loop_fuse_triggers_on_ping_pong(data_config):
     from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+    from app.services.ai.runtime.tool_loop_detector import DEFAULT_PING_PONG_THRESHOLD
 
     runner = DataAgentRunner(config=data_config, trace_id="trace-tool-loop-ping-pong", trace_buffer=[])
     state = _DataRunState()
 
-    for tool_name, tool_args in (
-        ("get_dataset_schema", {"keywords": "机房"}),
-        ("execute_sql_query", {"sql": "select count(*) from room"}),
-        ("get_dataset_schema", {"keywords": "机房 资源"}),
-        ("execute_sql_query", {"sql": "select count(*) from room where status = 1"}),
-        ("get_dataset_schema", {"keywords": "机房 状态"}),
-        ("execute_sql_query", {"sql": "select status, count(*) from room group by status"}),
-    ):
+    for index in range(DEFAULT_PING_PONG_THRESHOLD):
+        if index % 2 == 0:
+            tool_name = "get_dataset_schema"
+            tool_args = {"keywords": f"机房 {index}"}
+        else:
+            tool_name = "execute_sql_query"
+            tool_args = {"sql": f"select count(*) from room where id = {index}"}
         runner._record_tool_call_signature(state, tool_name, tool_args)
 
     assert state.tool_loop_fuse_triggered is True
