@@ -111,25 +111,31 @@ export function resolveInitialEmbedSource(input: {
     return { source: 'manual', matchedModelId: matched?.id || '' }
   }
 
+  // 后端 legacy 分支未显式配置 embed_model_name 时按 bge-m3 查找；
+  // 前端必须复用同一默认名，否则会把本可由模型管理接管的配置误判成 manual。
+  const legacyMatched = matchRegisteredEmbedModel(
+    input.models,
+    String(input.embedModelName || '').trim() || 'bge-m3',
+  )
   const manualKeyFilled = String(input.embedApiKey || '').trim().length > 0
-  if (matched) {
+  if (legacyMatched) {
     // 命中绑定了凭据引用（无论 active 或 unavailable）的模型时，无论其是否单独配置 api_base_url，
     // 运行时都会使用该凭据（失效时直接抛 ModelCredentialError）；必须归到 registry 清晰展示凭据状态。
     const hasCredentialBinding =
-      Boolean(String(matched.api_key_credential_id || '').trim())
-      || Boolean(matched.has_credential_ref)
+      Boolean(String(legacyMatched.api_key_credential_id || '').trim())
+      || Boolean(legacyMatched.has_credential_ref)
     if (hasCredentialBinding) {
-      return { source: 'registry', matchedModelId: matched.id }
+      return { source: 'registry', matchedModelId: legacyMatched.id }
     }
     const configuredUrl = normalizeEmbedUrl(input.embedApiUrl)
-    const modelUrl = normalizeEmbedUrl(matched.api_base_url)
+    const modelUrl = normalizeEmbedUrl(legacyMatched.api_base_url)
     const urlControlledByRegistry = Boolean(modelUrl) || !configuredUrl
-    const keyControlledByRegistry = hasRegistryModelAuthBinding(matched) || !manualKeyFilled
+    const keyControlledByRegistry = hasRegistryModelAuthBinding(legacyMatched) || !manualKeyFilled
     if (urlControlledByRegistry && keyControlledByRegistry) {
-      return { source: 'registry', matchedModelId: matched.id }
+      return { source: 'registry', matchedModelId: legacyMatched.id }
     }
   }
-  return { source: 'manual', matchedModelId: matched?.id || '' }
+  return { source: 'manual', matchedModelId: legacyMatched?.id || '' }
 }
 
 /**
@@ -152,8 +158,8 @@ export function isLegacyImplicitEmbedSource(input: {
 
 /**
  * 保存系统配置时，决定是否应把原本为空串的 `embed_source` 显式固化落库：
- * 仅当用户显式切换来源或改动了连接三要素（URL / Key / 模型名）时落库；
- * 仅修改向量维度（embed_dimensions）不触碰来源，保留存量回退语义。
+ * 只有用户明确点选过来源 tab 才落库。仅修改连接三要素或向量维度不得替用户
+ * 把存量的混合来源拍平为 manual/registry，否则会静默改变真实运行配置。
  */
 export function shouldPersistEmbedSourceOnSave(input: {
   storedSource?: string | null
@@ -161,10 +167,7 @@ export function shouldPersistEmbedSourceOnSave(input: {
   changedKeys: ReadonlyArray<string>
 }): boolean {
   if (normalizeStoredEmbedSource(input.storedSource)) return false
-  if (input.embedSourceTouched) return true
-  return input.changedKeys.some(
-    (k) => k === EMBED_SOURCE_CONFIG_KEY || EMBED_MANUAL_ONLY_KEYS.has(k),
-  )
+  return input.embedSourceTouched
 }
 
 /**

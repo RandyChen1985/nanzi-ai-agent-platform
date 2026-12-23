@@ -148,6 +148,25 @@ assert.deepEqual(
   { source: 'manual', matchedModelId: 'm-no-url' },
 )
 
+// 4c. 存量 embed_model_name 为空时，后端按 bge-m3 查找模型；前端不能因此误判 manual。
+const PLAIN_BGE = {
+  ...MODELS[0],
+  id: 'm-bge-plain',
+  has_api_key: false,
+  api_key_credential_id: null,
+  has_credential_ref: false,
+}
+assert.deepEqual(
+  resolveInitialEmbedSource({
+    storedSource: '',
+    embedModelName: '',
+    embedApiUrl: 'https://api.siliconflow.cn/v1',
+    embedApiKey: '',
+    models: [PLAIN_BGE],
+  }),
+  { source: 'registry', matchedModelId: 'm-bge-plain' },
+)
+
 // 5. 存量三态保护：embed_source='' 且未切来源/未改连接三要素时，只改维度不落库 embed_source，测试连接保持兼容态
 assert.equal(
   shouldPersistEmbedSourceOnSave({
@@ -163,7 +182,7 @@ assert.equal(
     embedSourceTouched: false,
     changedKeys: ['embed_api_url'],
   }),
-  true,
+  false,
 )
 assert.equal(
   shouldPersistEmbedSourceOnSave({

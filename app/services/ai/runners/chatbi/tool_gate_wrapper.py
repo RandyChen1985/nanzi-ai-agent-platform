@@ -14,7 +14,7 @@ from app.services.ai.runners.chatbi.constants import (
     SQL_STATIC_GATE_PREFIX,
 )
 from app.services.ai.runners.chatbi.run_state import DataRunState
-from app.services.ai.time_anchor import build_time_range_gate_message, detect_time_range_mismatch
+from app.services.ai.time_range_gate import build_time_range_gate_message, detect_time_range_mismatch
 
 
 def wrap_tools_with_schema_gate(runner: Any, tools: list[RuntimeToolSpec], state: DataRunState) -> list[RuntimeToolSpec]:

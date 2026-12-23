@@ -114,6 +114,9 @@ async def test_get_dimensions_global_fallback_default():
 async def test_global_embed_connection_api():
     # Test connection endpoint logic for global_embed
     payload = EmbedConnectionTestPayload(
+        # 这个旧用例模拟存量兼容模式：显式传空串才走 payload+llm 回退；
+        # 省略 source 的语义是继承库里的显式配置，见下方新增用例。
+        embed_source="",
         embed_api_url="https://test-conn-embed.yovole.com",
         embed_api_key="test-conn-key",
         embed_model_name="test-conn-model"
@@ -281,6 +284,50 @@ async def test_global_embed_connection_manual_explicit_empty_key_does_not_fallba
     assert res.status == "success"
     assert res.dimensions == 3
     assert mock_client.post.call_args.kwargs["headers"] == {"Content-Type": "application/json"}
+
+
+@pytest.mark.asyncio
+async def test_global_embed_connection_omitted_source_respects_db_manual_source():
+    """请求省略 embed_source 时不能因为带了其他连接字段就绕过库里显式 manual。"""
+    payload = EmbedConnectionTestPayload(embed_model_name="bge-m3")
+
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json = MagicMock(return_value={"data": [{"embedding": [0.1, 0.2]}]})
+    mock_client = MagicMock()
+    mock_client.post = AsyncMock(return_value=mock_resp)
+
+    class MockClientContext:
+        async def __aenter__(self):
+            return mock_client
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    async def mock_config_get(key, default=None):
+        return {
+            "embed_source": "manual",
+            "embed_api_url": "https://private-embed.corp/v1",
+            "embed_api_key": "manual-only-key",
+            "embed_model_name": "bge-m3",
+        }.get(key, default)
+
+    with patch("httpx.AsyncClient", return_value=MockClientContext()), \
+         patch("app.api.portal.endpoints.system.ConfigService.get", side_effect=mock_config_get), \
+         patch(
+             "app.services.ai.embedding_client.EmbeddingClient.resolve_registry_connection",
+             new_callable=AsyncMock,
+             return_value=("https://registry.example/v1", "registry-key", "bge-m3", "openai"),
+         ) as mock_registry:
+        res = await system_test_connection(
+            component="global_embed",
+            payload=payload,
+            user={"username": "admin"},
+        )
+
+    assert res.status == "success"
+    assert mock_registry.await_count == 0
+    assert mock_client.post.call_args.args[0] == "https://private-embed.corp/v1/embeddings"
+    assert mock_client.post.call_args.kwargs["headers"]["Authorization"] == "Bearer manual-only-key"
 
 
 @pytest.mark.asyncio

@@ -33,6 +33,8 @@ from app.utils.model_credentials import encrypt_model_api_key
 from app.services.ai.model_credential_resolver import (
     ModelCredentialError,
     describe_model_credential,
+    get_embedding_legacy_fallback_base_url,
+    get_system_llm_base_url,
     model_credential_issue,
     resolve_model_api_key,
     resolve_model_credential_value,
@@ -41,6 +43,8 @@ from app.utils.model_providers import (
     azure_openai_request_config,
     default_model_api_base_url,
     resolve_model_api_base_url,
+    resolve_effective_base_url_for_model,
+    resolve_effective_base_url_after_model_save,
 )
 from app.utils.provider_diagnostics import (
     describe_http_failure,
@@ -124,17 +128,16 @@ def _is_admin_user(user: Optional[Dict]) -> bool:
     return str(user.get("role") or "").strip().lower() == "admin" or bool(user.get("is_admin"))
 
 
-async def _ensure_credential_visible_to_user(
+async def _visible_system_credential_ids(
     db: AsyncSession,
-    credential_id: str,
     user: Optional[Dict],
-) -> None:
-    """非管理员仅能绑定/测试自己有可见授权（SecretGrant）的系统共享凭据。"""
+) -> set[str] | None:
+    """返回非管理员可见的系统共享凭据 id；管理员返回 None 表示不受限。"""
     if user is None or _is_admin_user(user):
-        return
+        return None
     from app.services.secrets.center import list_visible_secrets
 
-    user_id = str(user.get("id") or user.get("user_id") or "").strip()
+    user_id = str(user.get("user_id") or user.get("id") or "").strip()
     dept_code = str(user.get("dept_code") or "").strip() or None
     visible = await list_visible_secrets(
         db,
@@ -143,8 +146,21 @@ async def _ensure_credential_visible_to_user(
         include_system=True,
         only_active=False,
     )
-    visible_ids = {str(getattr(row, "id", "") or "") for row in visible}
-    if credential_id not in visible_ids:
+    return {
+        str(getattr(row, "id", "") or "")
+        for row in visible
+        if str(getattr(row, "owner_scope", "") or "") == "system"
+    }
+
+
+async def _ensure_credential_visible_to_user(
+    db: AsyncSession,
+    credential_id: str,
+    user: Optional[Dict],
+) -> None:
+    """非管理员仅能绑定/测试自己有可见授权（SecretGrant）的系统共享凭据。"""
+    visible_ids = await _visible_system_credential_ids(db, user)
+    if visible_ids is not None and credential_id not in visible_ids:
         raise HTTPException(
             status_code=403,
             detail="无权使用该系统共享凭据（请联系管理员在凭据中心授权）",
@@ -170,24 +186,49 @@ async def _model_credential_meta_map(
     from app.services.ai.model_credential_resolver import _read_allow_external_host
 
     allow_external = await _read_allow_external_host()
+    system_base_url = await get_system_llm_base_url()
+    embedding_fallback_url = await get_embedding_legacy_fallback_base_url()
     result: dict[str, dict] = {}
     for model in models:
         cid = str(getattr(model, "api_key_credential_id", None) or "").strip()
         if not cid:
             continue
-        target_url = resolve_model_api_base_url(
+        target_url = resolve_effective_base_url_for_model(
+            getattr(model, "type", None),
             getattr(model, "provider", None),
             getattr(model, "api_base_url", None),
+            system_base_url,
+            embedding_fallback_url=embedding_fallback_url,
         )
         meta = describe_model_credential(
             by_id.get(cid),
             target_url=target_url or None,
             allow_external_host=allow_external,
+            check_host=True,
         )
         # 兼容按 model.id（精确按模型 URL 校验）与按 credential_id（历史单测直接查 credential_id）
         result[str(getattr(model, "id", "") or cid)] = meta
         result.setdefault(cid, meta)
     return result
+
+
+async def _credential_meta_for_model_response(
+    db: AsyncSession,
+    model: AIModel,
+    user: Optional[Dict],
+) -> tuple[Optional[dict], bool]:
+    """写接口的凭据元信息边界：保留 id 供编辑链路，详情需 SecretGrant。"""
+    credential_id = str(getattr(model, "api_key_credential_id", None) or "").strip()
+    if not credential_id:
+        return None, True
+    visible_ids = await _visible_system_credential_ids(db, user)
+    if visible_ids is not None and credential_id not in visible_ids:
+        return None, True
+    meta = await _model_credential_meta_map(db, [model])
+    return (
+        meta.get(str(getattr(model, "id", "") or "")) or meta.get(credential_id),
+        True,
+    )
 
 
 async def _validate_model_credential_reference(
@@ -354,6 +395,11 @@ async def list_models(
         if scope != "chat" and (include_reference_counts or has_credential_refs)
         else False
     )
+    visible_credential_ids = (
+        await _visible_system_credential_ids(db, user)
+        if can_read_admin_meta and has_credential_refs
+        else None
+    )
     include_reference_counts = bool(include_reference_counts and can_read_admin_meta)
     reference_counts = (
         await _collect_model_reference_counts(db, models)
@@ -365,26 +411,36 @@ async def list_models(
         if can_read_admin_meta and has_credential_refs
         else {}
     )
-    return [
-        AIModelResponse.from_orm_custom(
+    def _response_for(model):
+        credential_id = str(getattr(model, "api_key_credential_id", None) or "")
+        include_credential_id = bool(can_read_admin_meta and credential_id)
+        credential_info_allowed = bool(
+            include_credential_id
+            and (visible_credential_ids is None or credential_id in visible_credential_ids)
+        )
+        meta = None
+        if credential_info_allowed:
+            meta = (
+                credential_meta.get(str(model.id))
+                or credential_meta.get(credential_id)
+            )
+        return AIModelResponse.from_orm_custom(
             model,
             reference_count=reference_counts.get(str(model.id)),
-            credential_meta=(
-                credential_meta.get(str(model.id))
-                or credential_meta.get(
-                    str(getattr(model, "api_key_credential_id", None) or "")
-                )
-                if can_read_admin_meta
-                else None
-            ),
-            include_credential_info=can_read_admin_meta,
+            credential_meta=meta,
+            # 有配置管理权限时保留凭据 id，前端编辑时要靠它保持引用；
+            # 但 name/status/reason 只发给有 SecretGrant 的用户。
+            include_credential_info=include_credential_id,
         )
-        for model in models
-    ]
+
+    return [_response_for(model) for model in models]
 
 
 @router.get("/credential-options")
 async def model_credential_options(
+    provider: Optional[str] = None,
+    api_base_url: Optional[str] = None,
+    model_type: Optional[str] = None,
     db: AsyncSession = Depends(get_db_session),
     user: Dict = Depends(require_permission("element", "element:system:config_save")),
 ):
@@ -405,7 +461,7 @@ async def model_credential_options(
     else:
         from app.services.secrets.center import list_visible_secrets
 
-        user_id = str(user.get("id") or user.get("user_id") or "").strip()
+        user_id = str(user.get("user_id") or user.get("id") or "").strip()
         dept_code = str(user.get("dept_code") or "").strip() or None
         visible_rows = await list_visible_secrets(
             db,
@@ -419,9 +475,41 @@ async def model_credential_options(
             for row in visible_rows
             if str(getattr(row, "owner_scope", "") or "") == "system"
         ]
+    target_url: str | None = None
+    target_required = provider is not None or str(api_base_url or "").strip()
+    if provider is not None or str(api_base_url or "").strip():
+        configured_url = str(api_base_url or "").strip()
+        if configured_url:
+            target_url = configured_url
+        else:
+            target_url = resolve_effective_base_url_after_model_save(
+                model_type,
+                provider,
+                None,
+                await get_system_llm_base_url(),
+                embedding_fallback_url=await get_embedding_legacy_fallback_base_url(),
+            )
+    if target_required and not target_url:
+        # 保存时 _validate_model_credential_reference(..., check_host=True) 会以
+        # “未确定请求目标地址”拒绝；这里不能退化成不做 host 校验而返回全部候选。
+        rows = []
+    allow_external_host = True
+    if target_url:
+        from app.services.ai.model_credential_resolver import _read_allow_external_host
+
+        allow_external_host = await _read_allow_external_host()
     shared: list[dict] = []
     for row in rows:
-        if model_credential_issue(row) is not None:
+        issue = (
+            model_credential_issue(
+                row,
+                target_url=target_url,
+                allow_external_host=allow_external_host,
+            )
+            if target_url
+            else model_credential_issue(row)
+        )
+        if issue is not None:
             continue
         shared.append(
             {
@@ -465,7 +553,13 @@ async def discover_models(
     credential_id = str(request.api_key_credential_id or "").strip()
     if api_key and credential_id:
         raise HTTPException(status_code=400, detail="API Key 与凭据引用只能二选一")
-    base_url = resolve_model_api_base_url(request.provider, request.api_base_url)
+    base_url = resolve_effective_base_url_after_model_save(
+        request.type,
+        request.provider,
+        request.api_base_url,
+        await get_system_llm_base_url(),
+        embedding_fallback_url=await get_embedding_legacy_fallback_base_url(),
+    )
     credential_name = ""
     if not api_key and credential_id:
         await _ensure_credential_visible_to_user(db, credential_id, user)
@@ -482,6 +576,10 @@ async def discover_models(
     elif not api_key and request.model_config_id:
         existing = await db.get(AIModel, request.model_config_id)
         if existing:
+            if getattr(existing, "api_key_credential_id", None):
+                await _ensure_credential_visible_to_user(
+                    db, str(existing.api_key_credential_id), user
+                )
             try:
                 api_key = await resolve_model_api_key(
                     existing,
@@ -510,7 +608,6 @@ async def discover_models(
         ),
     )
 
-    base_url = resolve_model_api_base_url(request.provider, request.api_base_url)
     if not base_url:
         raise HTTPException(status_code=400, detail="请填写 API Base URL")
 
@@ -698,10 +795,17 @@ async def create_model(
     if api_key and credential_id:
         raise HTTPException(status_code=400, detail="API Key 与凭据引用只能二选一")
     if credential_id:
+        effective_target_url = resolve_effective_base_url_for_model(
+            data.get("type"),
+            data.get("provider"),
+            data.get("api_base_url"),
+            await get_system_llm_base_url(),
+            embedding_fallback_url=await get_embedding_legacy_fallback_base_url(),
+        )
         await _validate_model_credential_reference(
             db,
             credential_id,
-            target_url=data.get("api_base_url"),
+            target_url=effective_target_url,
             user=user,
         )
         data["api_key_credential_id"] = credential_id
@@ -726,10 +830,13 @@ async def create_model(
             raise HTTPException(status_code=409, detail=f"model_id 已存在：{model_in.model_id}") from exc
         raise
     await db.refresh(new_model)
-    credential_meta = await _model_credential_meta_map(db, [new_model])
+    credential_meta, include_credential_info = await _credential_meta_for_model_response(
+        db, new_model, user
+    )
     return AIModelResponse.from_orm_custom(
         new_model,
-        credential_meta=credential_meta.get(credential_id or ""),
+        credential_meta=credential_meta,
+        include_credential_info=include_credential_info,
     )
 
 @router.put("/{model_id}", response_model=AIModelResponse)
@@ -806,20 +913,39 @@ async def update_model(
     )
     if incoming_credential_id and incoming_api_key:
         raise HTTPException(status_code=400, detail="API Key 与凭据引用只能二选一")
-    effective_target_url = update_data.get(
-        "api_base_url",
-        resolve_model_api_base_url(
-            update_data.get("provider", model.provider),
-            model.api_base_url,
-        ),
+    system_base_url = await get_system_llm_base_url()
+    embedding_fallback_url = await get_embedding_legacy_fallback_base_url()
+    effective_target_url = resolve_effective_base_url_for_model(
+        update_data.get("type", model.type),
+        update_data.get("provider", model.provider),
+        update_data.get("api_base_url", model.api_base_url),
+        system_base_url,
+        embedding_fallback_url=embedding_fallback_url,
+    )
+    previous_target_url = resolve_effective_base_url_for_model(
+        model.type,
+        model.provider,
+        model.api_base_url,
+        system_base_url,
+        embedding_fallback_url=embedding_fallback_url,
+    )
+    target_unchanged = (
+        str(previous_target_url or "").strip().rstrip("/")
+        == str(effective_target_url or "").strip().rstrip("/")
     )
     if incoming_credential_id:
-        await _validate_model_credential_reference(
-            db,
-            incoming_credential_id,
-            target_url=effective_target_url,
-            user=user,
+        same_existing_credential = (
+            incoming_credential_id
+            == str(getattr(model, "api_key_credential_id", None) or "").strip()
         )
+        # 仅改名/改模型参数时保留原引用需要放行；改地址/供应商/类型则必须重新校验。
+        if not (same_existing_credential and target_unchanged):
+            await _validate_model_credential_reference(
+                db,
+                incoming_credential_id,
+                target_url=effective_target_url,
+                user=user,
+            )
         update_data["api_key_credential_id"] = incoming_credential_id
         # 切到凭据引用后，模型里原手填的 api_key 必须清掉，避免两份密钥并存。
         update_data["api_key"] = None
@@ -833,17 +959,26 @@ async def update_model(
             update_data["api_key"] = encrypt_model_api_key(incoming_api_key)
     elif api_key_provided:
         update_data["api_key"] = encrypt_model_api_key(incoming_api_key)
-    elif (
+
+    # 独立校验：若本次更新后仍保留原模型已绑定的凭据（未被新凭据、新 api_key 或显式空
+    # credential_id 替换），且目标地址/供应商/类型发生变化，必须按新目标地址复检域名白名单
+    # 与操作者授权——防止同时传空串 api_key="" 走上面分支绕过校验。
+    keeps_existing_credential = bool(
         getattr(model, "api_key_credential_id", None)
-        and ("api_base_url" in update_data or "provider" in update_data)
+        and not incoming_credential_id
+        and not incoming_api_key
+        and not credential_provided
+    )
+    if (
+        keeps_existing_credential
+        and any(field in update_data for field in ("api_base_url", "provider", "type"))
+        and not target_unchanged
     ):
-        # 模型已绑定凭据引用且本次修改了目标地址/供应商时，必须按新目标地址复检域名白名单，
-        # 防止先用合法 URL 绑定凭据再改 URL 绕过 allowed_hosts。
         await _validate_model_credential_reference(
             db,
             str(model.api_key_credential_id),
             target_url=effective_target_url,
-            user=None,
+            user=user,
         )
 
     for field, value in update_data.items():
@@ -857,12 +992,13 @@ async def update_model(
             raise HTTPException(status_code=409, detail=f"model_id 已存在：{model_in.model_id}") from exc
         raise
     await db.refresh(model)
-    credential_meta = await _model_credential_meta_map(db, [model])
+    credential_meta, include_credential_info = await _credential_meta_for_model_response(
+        db, model, user
+    )
     return AIModelResponse.from_orm_custom(
         model,
-        credential_meta=credential_meta.get(
-            str(getattr(model, "api_key_credential_id", None) or "")
-        ),
+        credential_meta=credential_meta,
+        include_credential_info=include_credential_info,
     )
 
 
@@ -1283,13 +1419,28 @@ async def test_model(
     if not model_obj:
         raise HTTPException(status_code=404, detail="Model not found")
 
+    if getattr(model_obj, "api_key_credential_id", None):
+        await _ensure_credential_visible_to_user(
+            db, str(model_obj.api_key_credential_id), user
+        )
     credential_name = None
     if getattr(model_obj, "api_key_credential_id", None):
         credential_name = _credential_name_of(
             await db.get(UserSecret, str(model_obj.api_key_credential_id))
         )
+    effective_base_url = resolve_effective_base_url_for_model(
+        getattr(model_obj, "type", None),
+        getattr(model_obj, "provider", None),
+        getattr(model_obj, "api_base_url", None),
+        await get_system_llm_base_url(),
+        embedding_fallback_url=await get_embedding_legacy_fallback_base_url(),
+    )
     try:
-        saved_key = await resolve_model_api_key(model_obj, session=db)
+        saved_key = await resolve_model_api_key(
+            model_obj,
+            session=db,
+            target_url=effective_base_url,
+        )
     except ModelCredentialError as exc:
         recorder = _StepRecorder()
         recorder.add("读取配置", status="failed", detail=str(exc))
@@ -1299,7 +1450,7 @@ async def test_model(
         model_type=model_obj.type,
         provider=model_obj.provider,
         api_key=saved_key,
-        api_base_url=model_obj.api_base_url,
+        api_base_url=effective_base_url,
         context_size=model_obj.context_size,
         max_output_tokens=model_obj.max_output_tokens,
         temperature=model_obj.temperature,
@@ -1561,7 +1712,13 @@ async def test_model_config(
     credential_id = str(request.api_key_credential_id or "").strip()
     if api_key and credential_id:
         raise HTTPException(status_code=400, detail="API Key 与凭据引用只能二选一")
-    resolved_base_url = resolve_model_api_base_url(request.provider, request.api_base_url)
+    resolved_base_url = resolve_effective_base_url_after_model_save(
+        request.type,
+        request.provider,
+        request.api_base_url,
+        await get_system_llm_base_url(),
+        embedding_fallback_url=await get_embedding_legacy_fallback_base_url(),
+    )
     key_source = "form" if api_key else ""
     credential_name = None
     if not api_key and credential_id:
@@ -1580,6 +1737,10 @@ async def test_model_config(
     elif not api_key and request.model_config_id:
         existing = await db.get(AIModel, request.model_config_id)
         if existing:
+            if getattr(existing, "api_key_credential_id", None):
+                await _ensure_credential_visible_to_user(
+                    db, str(existing.api_key_credential_id), user
+                )
             try:
                 api_key = await resolve_model_api_key(
                     existing,

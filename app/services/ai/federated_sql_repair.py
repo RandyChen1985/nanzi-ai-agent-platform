@@ -12,7 +12,8 @@ from typing import Any, Tuple
 
 from app.services.ai.executors.prompts import DataQueryPrompts
 from app.services.sql_query_execution_service import to_sqlglot_dialect
-from app.services.ai.time_anchor import TIME_RANGE_GATE_PREFIX, build_data_query_time_anchor_block
+from app.services.ai.time_anchor import build_data_query_time_anchor_block
+from app.services.ai.time_range_gate import TIME_RANGE_GATE_PREFIX
 
 SCHEMA_GATE_PREFIX = "[SCHEMA_GATE]"
 SQL_PLAN_GATE_PREFIX = "[SQL_PLAN_GATE]"

@@ -147,6 +147,80 @@ async def test_get_llm_async_does_not_swallow_credential_errors(monkeypatch):
         await client.get_llm_async(streaming=True)
 
 
+@pytest.mark.asyncio
+async def test_runtime_info_validates_against_actual_system_base_when_model_base_blank(monkeypatch):
+    registered = _registered()
+    registered.api_base_url = None
+    monkeypatch.setattr(
+        config_module,
+        "_lookup_registered_model",
+        AsyncMock(return_value=registered),
+    )
+    monkeypatch.setattr(
+        config_module.ConfigService,
+        "get_all_from_db",
+        AsyncMock(return_value={"llm_base_url": {"value": "https://gateway.example/v1"}}),
+    )
+    seen = []
+
+    async def fake_resolve(model, *, target_url=None, expose_credential_name=True):
+        seen.append(target_url)
+        return "sk-credential"
+
+    monkeypatch.setattr(config_module, "resolve_model_api_key", fake_resolve)
+
+    info = await config_module.resolve_runtime_model_info(
+        config=SimpleNamespace(model_name="GLM 4")
+    )
+
+    assert seen == ["https://gateway.example/v1"]
+    assert info.base_url == "https://gateway.example/v1"
+    assert info.api_key == "sk-credential"
+
+
+@pytest.mark.asyncio
+async def test_get_llm_async_validates_against_actual_system_base_when_model_base_blank(monkeypatch):
+    from app.core.llm import client
+
+    async def fake_config_get(key):
+        return {
+            "llm_model_name": "glm-4",
+            "llm_base_url": "https://gateway.example/v1",
+            "llm_api_key": "system-default-key",
+        }.get(key)
+
+    monkeypatch.setattr(client.ConfigServiceProxy, "get", staticmethod(fake_config_get))
+    monkeypatch.setattr(
+        client,
+        "_lookup_ai_model_record",
+        lambda model: SimpleNamespace(
+            api_key=None,
+            api_key_credential_id="sec-1",
+            api_base_url=None,
+            provider="zhipu",
+            model_id="glm-4",
+        ),
+    )
+    captured = {}
+    monkeypatch.setattr(
+        client.LLMFactory,
+        "get_chat_model",
+        staticmethod(lambda **kwargs: captured.update(kwargs) or SimpleNamespace(model_name=kwargs["model"])),
+    )
+    seen = []
+
+    async def fake_resolve(model, *, target_url=None, expose_credential_name=True):
+        seen.append(target_url)
+        return "sk-credential"
+
+    monkeypatch.setattr(client, "resolve_model_api_key", fake_resolve)
+
+    await client.get_llm_async(streaming=True)
+
+    assert seen == ["https://gateway.example/v1"]
+    assert captured["base_url"] == "https://gateway.example/v1"
+
+
 def test_stt_issue_mentions_credential_failure_before_missing_key():
     from app.services.ai.stt_service import ResolvedSTTModel, stt_model_config_issue
 

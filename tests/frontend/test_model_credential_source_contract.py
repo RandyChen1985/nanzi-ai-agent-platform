@@ -155,7 +155,8 @@ class TestPickerReuse:
         assert "itemFilter?: (item: CredentialPickerItem) => boolean" in source
         assert "emptyHint?: string" in source
         assert "pickerEndpoint?: string" in source
-        assert "await axios.get(props.pickerEndpoint)" in source
+        assert "pickerParams?: Record<string, string | number | boolean | null | undefined>" in source
+        assert "await axios.get(props.pickerEndpoint, { params: props.pickerParams })" in source
         # 过滤必须同时作用于 rows 与计数分母
         assert "mineSceneAll = computed" in source and "sharedSceneAll = computed" in source
         assert ".filter(passesItemFilter)" in source
@@ -167,6 +168,23 @@ class TestPickerReuse:
         assert 'scene="model"' in source
         assert ':item-filter="isModelCredentialEligible"' in source
         assert 'empty-hint=' in source
+
+    def test_model_registry_passes_target_context_and_ignores_stale_host_status(self):
+        picker_source = _text(PICKER)
+        registry_source = _text(REGISTRY)
+        assert "watch(\n  () => props.pickerParams," in picker_source
+        assert ":picker-params=\"modelCredentialTargetParams\"" in registry_source
+        assert "const modelCredentialTargetParams = computed" in registry_source
+        assert "credentialStatusContextKey" in registry_source
+        assert "apiKeyCredentialNeedsRecheck" in registry_source
+        assert "credentialStatusContextKey.value !== currentCredentialTargetKey.value" in registry_source
+        assert "model_type: String(modelForm.value.type || '')" in registry_source
+        assert "type: modelForm.value.type," in registry_source
+        target_key_block = registry_source[
+            registry_source.index("const currentCredentialTargetKey = computed"):
+            registry_source.index("const credentialStatusContextKey = ref")
+        ]
+        assert "modelForm.value.type" in target_key_block
 
 
 class TestRegistrySourceSwitch:

@@ -690,6 +690,7 @@ const statsSecretId = computed(() =>
 // 得在几万条调用里翻。
 type RecordTab = 'usage' | 'stats' | 'audit'
 const recordTab = ref<RecordTab>('usage')
+const recordScrollRef = ref<HTMLElement | null>(null)
 type AuditRow = {
   id: string
   secret_key: string | null
@@ -726,9 +727,17 @@ function toggleUsageExpand(row: { id: string }) {
     : [...expandedUsageKeys.value, key]
 }
 
+let recordRequestSeq = 0
 async function loadRecords(tab: RecordTab) {
+  const requestSeq = ++recordRequestSeq
+  // 范围切换、审计搜索/动作筛选、统计 tab 都在查询前回到顶部，
+  // 避免只有 switchRecordTab 复位、其余入口停在旧滚动位置。
+  if (recordScrollRef.value) recordScrollRef.value.scrollTop = 0
   // 统计面板自己拉数据（`:secret-id` 变了会重新加载），这里不代劳
-  if (tab === 'stats') return
+  if (tab === 'stats') {
+    usageLoading.value = false
+    return
+  }
   usageLoading.value = true
   try {
     const url = tab === 'usage' ? '/api/portal/secrets/usage' : '/api/portal/secrets/audit'
@@ -746,20 +755,23 @@ async function loadRecords(tab: RecordTab) {
       if (auditActions.value.length) params.action = auditActions.value.join(',')
     }
     const res = await axios.get(url, { params })
+    if (requestSeq !== recordRequestSeq) return
     if (tab === 'usage') {
       usageRows.value = res.data?.data || []
       expandedUsageKeys.value = []
     }
     else auditRows.value = res.data?.data || []
   } catch (e: any) {
+    if (requestSeq !== recordRequestSeq) return
     showToast(e?.response?.data?.detail || '加载记录失败', 'err')
   } finally {
-    usageLoading.value = false
+    if (requestSeq === recordRequestSeq) usageLoading.value = false
   }
 }
 
 async function openUsage() {
   // 入口是「这条凭据的使用记录」，就按这条查。左栏没有选中项时才退回全部。
+  clearAuditSearchTimer()
   usageSecretId.value = selected.value?.id || ''
   usageScope.value = usageSecretId.value ? 'secret' : 'all'
   usageOpen.value = true
@@ -774,6 +786,7 @@ async function openUsage() {
  * 卡片上问的是「这条谁改过」，不该让用户进去之后再自己切页签、自己选范围。
  */
 async function openAudit() {
+  clearAuditSearchTimer()
   usageSecretId.value = selected.value?.id || ''
   usageScope.value = usageSecretId.value ? 'secret' : 'all'
   auditKeyword.value = ''
@@ -785,21 +798,34 @@ async function openAudit() {
 
 async function setUsageScope(scope: RecordScope) {
   if (usageScope.value === scope) return
+  clearAuditSearchTimer()
   usageScope.value = scope
   // 统计 tab 不用重拉：`:secret-id` 变了组件自己会加载
   await loadRecords(recordTab.value)
 }
 
 async function switchRecordTab(tab: RecordTab) {
+  clearAuditSearchTimer()
   recordTab.value = tab
+  if (recordScrollRef.value) recordScrollRef.value.scrollTop = 0
   await loadRecords(tab)
 }
 
 let auditTimer: ReturnType<typeof setTimeout> | null = null
+function clearAuditSearchTimer() {
+  if (auditTimer) {
+    clearTimeout(auditTimer)
+    auditTimer = null
+  }
+}
 /** 输入即搜要防抖：每敲一个字打一次请求，滚动时会明显卡 */
 function scheduleAuditSearch() {
-  if (auditTimer) clearTimeout(auditTimer)
-  auditTimer = setTimeout(() => void loadRecords('audit'), 250)
+  clearAuditSearchTimer()
+  auditTimer = setTimeout(() => {
+    auditTimer = null
+    if (!usageOpen.value || recordTab.value !== 'audit') return
+    void loadRecords('audit')
+  }, 250)
 }
 
 function toggleAuditAction(action: string) {
@@ -2112,7 +2138,7 @@ onMounted(() => {
         class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4"
         @click.self="usageOpen = false"
       >
-        <div class="flex max-h-[calc(100vh-120px)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div class="flex h-[min(84dvh,820px)] max-h-[calc(100dvh-2rem)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
           <div class="flex items-start justify-between border-b border-gray-100 px-5 py-3">
             <div>
               <h3 class="flex flex-wrap items-center gap-2 text-base font-semibold text-gray-900">
@@ -2169,7 +2195,7 @@ onMounted(() => {
             </div>
           </div>
 
-          <div class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+          <div ref="recordScrollRef" class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
             <!-- 统计面板自己管加载态，不受明细的 usageLoading 影响 -->
             <!-- 统计跟着弹窗上的范围开关走：明细在看「这条」，统计却在算全部，
                  两个 tab 互相打脸 -->

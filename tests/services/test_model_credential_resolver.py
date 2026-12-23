@@ -18,6 +18,96 @@ from app.services.ai import model_credential_resolver as resolver
 pytestmark = pytest.mark.no_infrastructure
 
 
+def test_effective_base_url_respects_model_type_runtime_precedence():
+    from app.utils.model_providers import resolve_effective_base_url_for_model
+
+    assert resolve_effective_base_url_for_model(
+        "llm", "openai", None, "https://gateway.example/v1"
+    ) == "https://gateway.example/v1"
+    assert resolve_effective_base_url_for_model(
+        "multimodal", "openai", None, "https://gateway.example/v1"
+    ) == "https://gateway.example/v1"
+    # Embedding strict registry 与 STT 不使用 LLM 的 system 回退，仍按模型地址/provider 默认。
+    assert resolve_effective_base_url_for_model(
+        "embedding", "openai", None, "https://gateway.example/v1"
+    ) == "https://api.openai.com/v1"
+    assert resolve_effective_base_url_for_model(
+        "stt", "openai", None, "https://gateway.example/v1"
+    ) == "https://api.openai.com/v1"
+    assert resolve_effective_base_url_for_model(
+        "embedding", "openai", "https://custom.example/v1", "https://gateway.example/v1"
+    ) == "https://custom.example/v1"
+
+
+def test_draft_effective_url_matches_what_save_persists():
+    from app.utils.model_providers import resolve_effective_base_url_after_model_save
+
+    assert resolve_effective_base_url_after_model_save(
+        "llm", "openai", None, "https://gateway.example/v1"
+    ) == "https://api.openai.com/v1"
+    # 无 provider 默认值的 provider 才会回退到系统 llm_base_url。
+    assert resolve_effective_base_url_after_model_save(
+        "llm", "other", "", "https://gateway.example/v1"
+    ) == "https://gateway.example/v1"
+
+
+def test_embedding_legacy_fallback_url_overrides_provider_default():
+    from app.utils.model_providers import resolve_effective_base_url_for_model
+
+    assert resolve_effective_base_url_for_model(
+        "embedding",
+        "siliconflow",
+        None,
+        "https://gateway.example/v1",
+        embedding_fallback_url="https://custom-gateway.corp/v1",
+    ) == "https://custom-gateway.corp/v1"
+    # 模型显式 URL 仍然优先于 legacy fallback。
+    assert resolve_effective_base_url_for_model(
+        "embedding",
+        "siliconflow",
+        "https://model.example/v1",
+        "https://gateway.example/v1",
+        embedding_fallback_url="https://custom-gateway.corp/v1",
+    ) == "https://model.example/v1"
+
+
+@pytest.mark.asyncio
+async def test_embedding_legacy_fallback_is_read_only_for_empty_embed_source(monkeypatch):
+    from app.services.config_service import ConfigService
+
+    async def fake_get(key, default=None):
+        values = {
+            "embed_source": "",
+            "embed_api_url": "https://custom-gateway.corp/v1",
+            "llm_base_url": "https://gateway.example/v1",
+        }
+        return values.get(key, default)
+
+    monkeypatch.setattr(ConfigService, "get", fake_get)
+    assert (
+        await resolver.get_embedding_legacy_fallback_base_url()
+        == "https://custom-gateway.corp/v1"
+    )
+
+    async def registry_get(key, default=None):
+        values = {
+            "embed_source": "registry",
+            "embed_api_url": "https://custom-gateway.corp/v1",
+            "llm_base_url": "https://gateway.example/v1",
+        }
+        return values.get(key, default)
+
+    monkeypatch.setattr(ConfigService, "get", registry_get)
+    assert await resolver.get_embedding_legacy_fallback_base_url() == ""
+
+    async def llm_fallback_get(key, default=None):
+        values = {"embed_source": "", "embed_api_url": "", "llm_base_url": "https://gateway.example/v1"}
+        return values.get(key, default)
+
+    monkeypatch.setattr(ConfigService, "get", llm_fallback_get)
+    assert await resolver.get_embedding_legacy_fallback_base_url() == "https://gateway.example/v1"
+
+
 def _secret(**overrides):
     data = dict(
         id="sec-1",
@@ -196,6 +286,22 @@ def test_allowed_hosts_and_external_host_policy_are_enforced():
     )
     assert ext_blocked is not None
     assert "外部域名" in ext_blocked
+
+
+def test_allowed_hosts_uses_real_url_hostname_not_query_or_userinfo():
+    """候选/保存/运行时共用的 resolver 必须按真实 hostname 校验白名单。"""
+    wildcard = _secret(allowed_hosts=["*.trusted.example"])
+    assert resolver.model_credential_issue(
+        wildcard,
+        target_url="https://evil.example?x=.trusted.example",
+        check_host=True,
+    ) is not None
+    exact = _secret(allowed_hosts=["allowed.example"])
+    assert resolver.model_credential_issue(
+        exact,
+        target_url="https://allowed.example:443@evil.example/v1",
+        check_host=True,
+    ) is not None
 
 
 @pytest.mark.asyncio

@@ -40,7 +40,7 @@ from app.services.secrets.policy import (
     normalize_host,
 )
 from app.utils.model_credentials import ModelCredentialError, decrypt_model_api_key
-from app.utils.model_providers import resolve_model_api_base_url
+from app.utils.model_providers import resolve_effective_base_url_for_model
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +137,7 @@ def describe_model_credential(
     *,
     target_url: Optional[str] = None,
     allow_external_host: bool = True,
+    check_host: bool = False,
 ) -> dict:
     """模型列表/详情响应里的凭据元信息（不含值，也不含掩码之外的任何内容）。"""
 
@@ -145,6 +146,7 @@ def describe_model_credential(
         secret,
         target_url=target_url,
         allow_external_host=allow_external_host,
+        check_host=check_host,
     )
     return {
         "name": name,
@@ -242,6 +244,60 @@ async def _load_secret(credential_id: str, session=None):
 
     async with AsyncSessionLocal() as own_session:
         return await own_session.get(UserSecret, credential_id)
+
+
+async def get_system_llm_base_url() -> str:
+    """读取系统级 LLM 底座地址（DB → env），供凭据目标地址判定共用。"""
+    try:
+        from app.services.config_service import ConfigService
+
+        configured = str(await ConfigService.get("llm_base_url") or "").strip()
+        if configured:
+            return configured
+    except Exception:
+        pass
+    try:
+        from app.core.config import settings
+
+        return str(getattr(settings, "LLM_BASE_URL", None) or "").strip()
+    except Exception:
+        return ""
+
+
+async def get_embedding_legacy_fallback_base_url() -> str:
+    """Embedding 非 strict 路径的全局 fallback：``embed_api_url → llm_base_url``。
+
+    仅当 ``embed_source`` 为空（存量兼容模式）时生效；显式 registry/manual 不使用。
+    与 EmbeddingClient._resolve_credentials + resolve_registry_connection 的顺序保持一致。
+    """
+    try:
+        from app.services.config_service import ConfigService
+
+        source = str(await ConfigService.get("embed_source") or "").strip().lower()
+        if source:
+            return ""
+        fallback = str(await ConfigService.get("embed_api_url") or "").strip()
+        if fallback:
+            return fallback
+        return str(await ConfigService.get("llm_base_url") or "").strip()
+    except Exception:
+        return ""
+
+
+async def resolve_effective_model_base_url(model) -> str | None:
+    """按模型类型解析实际会请求的 base URL。"""
+    configured_url = str(getattr(model, "api_base_url", None) or "").strip()
+    if configured_url:
+        return configured_url
+    system_base_url = await get_system_llm_base_url()
+    embedding_fallback_url = await get_embedding_legacy_fallback_base_url()
+    return resolve_effective_base_url_for_model(
+        getattr(model, "type", None),
+        getattr(model, "provider", None),
+        configured_url,
+        system_base_url,
+        embedding_fallback_url=embedding_fallback_url,
+    )
 
 
 async def resolve_model_credential_value(
@@ -354,10 +410,9 @@ async def resolve_model_api_key(
 
     credential_id = str(getattr(model, "api_key_credential_id", "") or "").strip()
     if credential_id:
-        effective_url = target_url or resolve_model_api_base_url(
-            getattr(model, "provider", None),
-            getattr(model, "api_base_url", None),
-        )
+        effective_url = str(target_url or "").strip()
+        if not effective_url:
+            effective_url = await resolve_effective_model_base_url(model) or ""
         model_ref = str(getattr(model, "model_id", None) or getattr(model, "id", None) or "")
         return await resolve_model_credential_value(
             credential_id,

@@ -35,7 +35,9 @@ const loading = ref(false)
 const error = ref('')
 const stats = ref<Stats | null>(null)
 
+let statsRequestSeq = 0
 async function load() {
+  const requestSeq = ++statsRequestSeq
   loading.value = true
   error.value = ''
   try {
@@ -45,12 +47,14 @@ async function load() {
         ...(props.secretId ? { secret_id: props.secretId } : {}),
       },
     })
+    if (requestSeq !== statsRequestSeq) return
     stats.value = res.data?.data || null
   } catch (e: any) {
+    if (requestSeq !== statsRequestSeq) return
     error.value = e?.response?.data?.detail || '加载统计失败'
     stats.value = null
   } finally {
-    loading.value = false
+    if (requestSeq === statsRequestSeq) loading.value = false
   }
 }
 

@@ -48,7 +48,7 @@ from app.services.ai.where_condition_sample_diagnostic import (
     try_automatic_where_condition_repair,
 )
 from app.services.sql_query_execution_service import dialect_from_data_source, to_sqlglot_dialect
-from app.services.ai.time_anchor import (
+from app.services.ai.time_range_gate import (
     build_time_range_gate_message,
     detect_time_range_mismatch,
 )

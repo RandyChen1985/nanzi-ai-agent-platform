@@ -73,6 +73,7 @@ export interface AIModelUpdate {
 
 export interface AIModelDiscoverRequest {
   provider: string
+  type?: string
   api_base_url?: string
   api_key?: string
   api_key_credential_id?: string

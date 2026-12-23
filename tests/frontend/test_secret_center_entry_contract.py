@@ -825,6 +825,41 @@ class TestAdminSecretCenterUsage:
         assert "/api/portal/secrets/usage" in source
         assert "/api/portal/secrets/audit" in source
 
+    def test_record_dialogs_share_a_fixed_size_and_reset_scroll(self):
+        """管理员端两个记录弹窗同宽同高，切明细/统计或重开时不跳。"""
+        source = _read(ROOT / self.ADMIN)
+        for marker in ("auditOpen", "usageOpen"):
+            idx = source.index(f'v-if="{marker}"')
+            segment = source[idx : idx + 600]
+            assert "h-[min(84dvh,820px)]" in segment
+            assert "max-h-[calc(100dvh-2rem)]" in segment
+            assert "max-w-3xl" in segment
+            assert "max-w-2xl" not in segment
+
+        assert "const auditScrollRef = ref<HTMLElement | null>(null)" in source
+        assert "const usageScrollRef = ref<HTMLElement | null>(null)" in source
+        assert 'ref="auditScrollRef"' in source
+        assert 'ref="usageScrollRef"' in source
+
+        start = source.find("function switchUsageTab(")
+        body = source[start : source.find("\n}", start)]
+        assert "usageScrollRef.value.scrollTop = 0" in body
+
+        start = source.find("async function loadAudit(")
+        body = source[start : source.find("\n}", start)]
+        assert "auditScrollRef.value.scrollTop = 0" in body
+        assert "const requestSeq = ++auditRequestSeq" in body
+        assert "if (requestSeq !== auditRequestSeq) return" in body
+
+        start = source.find("async function loadUsageDetail(")
+        body = source[start : source.find("\n}", start)]
+        assert "const requestSeq = ++usageDetailRequestSeq" in body
+        assert "if (requestSeq !== usageDetailRequestSeq) return" in body
+
+        start = source.find("function changeUsageSecret(")
+        body = source[start : source.find("\n}", start)]
+        assert "usageScrollRef.value.scrollTop = 0" in body
+
     def test_denial_reasons_are_translated(self):
         """`result` 落库是 `denied_by_*`，直接摊给用户等于没说。
 
@@ -1066,6 +1101,31 @@ class TestPersonalUsageScope:
         source = _read(SECRET_CENTER)
         assert "usageScopeLabel" in source
         assert "只看 ${usageScopeLabel}" in source
+
+    def test_record_dialog_has_fixed_height_and_resets_scroll_between_tabs(self):
+        """记录弹窗固定高度，切 tab 不因内容高低变化把整窗顶上去再落回来。"""
+        source = _read(SECRET_CENTER)
+        usage_idx = source.index('v-if="usageOpen"')
+        dialog = source[usage_idx : usage_idx + 700]
+        assert "h-[min(84dvh,820px)]" in dialog
+        assert "max-h-[calc(100dvh-2rem)]" in dialog
+
+        assert "const recordScrollRef = ref<HTMLElement | null>(null)" in source
+        assert 'ref="recordScrollRef"' in source
+        start = source.find("async function switchRecordTab(")
+        body = source[start : source.find("\n}", start)]
+        assert "recordScrollRef.value.scrollTop = 0" in body
+
+    def test_record_load_resets_scroll_for_scope_and_filter_changes(self):
+        """同一 tab 内换范围/审计搜索/切换动作筛选也走 loadRecords，必须统一复位。"""
+        source = _read(SECRET_CENTER)
+        start = source.find("async function loadRecords(")
+        body = source[start : source.find("\n}", start)]
+        assert "recordScrollRef.value.scrollTop = 0" in body
+        # 统计 tab 也要经过复位，早退必须在 reset 之后。
+        assert body.index("recordScrollRef.value.scrollTop = 0") < body.index("if (tab === 'stats') {")
+        assert "const requestSeq = ++recordRequestSeq" in body
+        assert "if (requestSeq !== recordRequestSeq) return" in body
 
 
 class TestBindingsGroupedByType:
@@ -2479,7 +2539,8 @@ class TestAuditSearchAndScope:
         source = _read(ADMIN_CENTER)
 
         assert "function scheduleAuditSearch" in source
-        assert "setTimeout(() => void loadAudit(), 250)" in source
+        assert "auditTimer = setTimeout(() => {" in source
+        assert "if (!auditOpen.value) return" in source
 
     def test_action_filter_options_come_from_the_label_table(self):
         """筛选项直接用文案表的键，避免文案加了一个动作、筛选少一个。"""
@@ -2809,3 +2870,25 @@ class TestRotatePrefillsOriginalStructure:
             source = _read(path)
             assert "sensitive_fields" in source
             assert "rotateSecretFields.value = sensitive" in source
+
+
+def test_record_timers_and_stats_requests_are_guarded_against_stale_responses():
+    personal = _read(SECRET_CENTER)
+    assert "function clearAuditSearchTimer()" in personal
+    assert "clearAuditSearchTimer()" in personal[
+        personal.index("async function switchRecordTab("):
+        personal.index("let auditTimer:")
+    ]
+    schedule = personal[personal.index("function scheduleAuditSearch()"):]
+    assert "if (!usageOpen.value || recordTab.value !== 'audit') return" in schedule
+
+    admin = _read(ADMIN_CENTER)
+    assert "if (!usageOpen.value || usageTab.value !== 'detail') return" in admin
+    switch_usage = admin[admin.index("function switchUsageTab("):admin.index("function changeUsageSecret(")]
+    assert "clearTimeout(usageSearchTimer)" in switch_usage
+
+    stats = _read(ROOT / "frontend/src/components/secrets/SecretUsageStats.vue")
+    assert "let statsRequestSeq = 0" in stats
+    assert "const requestSeq = ++statsRequestSeq" in stats
+    assert "if (requestSeq !== statsRequestSeq) return" in stats
+    assert "if (requestSeq === statsRequestSeq) loading.value = false" in stats

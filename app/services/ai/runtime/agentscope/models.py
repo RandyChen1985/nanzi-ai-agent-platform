@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
 from dataclasses import dataclass
 from typing import Any
+
+import httpx
 
 from app.services.ai.runtime.agentscope.request_timeout import (
     build_llm_request_timeout,
@@ -18,6 +21,36 @@ from app.services.ai.runtime.agentscope.tool_schema_sanitize import (
 
 
 logger = logging.getLogger(__name__)
+
+
+_CLOSING_ASYNC_HTTPX_CLIENT_CLASS: Any = None
+
+
+def _build_async_http_client(**kwargs: Any) -> httpx.AsyncClient:
+    """Create the explicit SDK http client without losing GC-time cleanup."""
+    global _CLOSING_ASYNC_HTTPX_CLIENT_CLASS
+    if _CLOSING_ASYNC_HTTPX_CLIENT_CLASS is None:
+        try:
+            from openai import DefaultAsyncHttpxClient as base_client
+        except ImportError:  # pragma: no cover - 兼容较老 openai 版本
+            base_client = httpx.AsyncClient  # type: ignore[assignment]
+
+        class _ClosingAsyncHttpxClient(base_client):  # type: ignore[misc, valid-type]
+            def __del__(self) -> None:
+                # DefaultAsyncHttpxClient itself has no __del__; mirror OpenAI's
+                # internal wrapper so an explicit http_client still gets closed
+                # when the owning model/client is garbage-collected.
+                try:
+                    # __init__ 可能中途抛错，此时 _state 尚未建立，不能直接访问 is_closed。
+                    if self.is_closed:
+                        return
+                    asyncio.get_running_loop().create_task(self.aclose())
+                except Exception:
+                    pass
+
+        _CLOSING_ASYNC_HTTPX_CLIENT_CLASS = _ClosingAsyncHttpxClient
+
+    return _CLOSING_ASYNC_HTTPX_CLIENT_CLASS(**kwargs)
 
 
 #: ``agentscope`` 按需导入（见 ``create_openai_chat_model``），因此净化 formatter 的
@@ -499,8 +532,22 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
     # AgentScope 拥有重试预算，SDK 自身重试会与之相乘，因此关闭。
     # timeout 必须显式给全四项：httpx 的 Timeout 在「无默认值且未给全」时会抛
     # ValueError，而 SDK 默认的 600s read timeout 会让业务层重试来不及执行。
-    client_kwargs: dict[str, Any] = {"max_retries": 0}
+    # OpenAI SDK 默认跟随重定向。Azure 模式把凭据放在自定义 ``api-key`` 头里，
+    # httpx 跨域重定向只会移除 Authorization，仍会把 api-key 发给白名单外域名。
+    # 显式禁用重定向，让 3xx 直接暴露为配置/网络错误。
     request_timeout = build_llm_request_timeout(config.read_timeout)
+    # 自定义 http_client 必须自己带 timeout；OpenAI client 的 timeout 属性
+    # 不会写回外部传入的 http_client，实际请求使用的是后者。
+    http_client_kwargs: dict[str, Any] = {"follow_redirects": False}
+    if request_timeout is not None:
+        http_client_kwargs["timeout"] = request_timeout
+    # 自己补回 SDK 默认客户端的 GC 关闭钩子，避免生产路径每次创建模型
+    # 都遗留一个未关闭的 httpx.AsyncClient。
+    http_client = _build_async_http_client(**http_client_kwargs)
+    client_kwargs: dict[str, Any] = {
+        "max_retries": 0,
+        "http_client": http_client,
+    }
     if request_timeout is not None:
         client_kwargs["timeout"] = request_timeout
 

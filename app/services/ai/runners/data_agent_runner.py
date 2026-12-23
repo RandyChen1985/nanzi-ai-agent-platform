@@ -28,7 +28,12 @@ from app.services.ai.grounding.policy import (
     contains_grounding_fact_signal,
 )
 from app.services.ai.grounding.service import GroundingAuditResult, GroundingService
-from app.services.ai.time_anchor import TIME_RANGE_GATE_PREFIX, build_data_query_time_anchor_block, build_time_range_gate_message, detect_time_range_mismatch
+from app.services.ai.time_anchor import build_data_query_time_anchor_block
+from app.services.ai.time_range_gate import (
+    TIME_RANGE_GATE_PREFIX,
+    build_time_range_gate_message,
+    detect_time_range_mismatch,
+)
 from app.services.ai.multimodal_support import resolve_gate_model_names, run_multimodal_gate
 from app.services.ai.runtime.agentscope.chat import chat_client_from_handle
 from app.services.ai.runtime.agentscope.messages import RuntimeContentBlock, RuntimeMessage, system_user_prompt_messages

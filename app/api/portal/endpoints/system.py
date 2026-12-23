@@ -245,15 +245,22 @@ async def test_connection(
             log("Target: Global Embedding Service (local-redis backend)")
             from app.services.ai.embedding_client import EmbeddingClient
 
-            embed_source = str((payload.embed_source if payload else None) or "").strip().lower()
+            payload_fields_set = getattr(payload, "model_fields_set", set()) if payload else set()
+            if (
+                payload is not None
+                and "embed_source" in payload_fields_set
+                and payload.embed_source is not None
+            ):
+                embed_source = str(payload.embed_source or "").strip().lower()
+            else:
+                # 省略 source 与显式传空串不同：前者应继承数据库配置，只有显式 ''
+                # 才表示存量兼容模式（走 embed_* -> llm_* 的非严格回退）。
+                embed_source = str(await ConfigService.get("embed_source") or "").strip().lower()
             embed_model_id = str((payload.embed_model_id if payload else None) or "").strip()
             test_url = payload.embed_api_url if payload else None
             test_key = payload.embed_api_key if payload else None
             test_model = payload.embed_model_name if payload else None
             provider: Optional[str] = None
-
-            if not embed_source and not (test_url or test_key or test_model):
-                embed_source = str(await ConfigService.get("embed_source") or "").strip().lower()
 
             if embed_source == "registry":
                 log("Source: Model Registry (with credential resolver)")

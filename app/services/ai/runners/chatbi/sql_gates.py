@@ -15,7 +15,7 @@ from app.services.ai.runners.chatbi.constants import (
     SQL_REPEAT_GATE_PREFIX,
     SQL_STATIC_GATE_PREFIX,
 )
-from app.services.ai.time_anchor import TIME_RANGE_GATE_PREFIX
+from app.services.ai.time_range_gate import TIME_RANGE_GATE_PREFIX
 
 
 def is_schema_gate_block(output: Any) -> bool:

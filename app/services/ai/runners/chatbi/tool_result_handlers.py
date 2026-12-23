@@ -19,7 +19,7 @@ from app.services.ai.runners.chatbi.schema_stale_correction import (
     build_stale_repair_hint,
     is_stale_driver_error,
 )
-from app.services.ai.time_anchor import TIME_RANGE_GATE_PREFIX
+from app.services.ai.time_range_gate import TIME_RANGE_GATE_PREFIX
 
 
 def format_sql_result_for_display(runner: Any, output: Any, *, max_rows: int = _SQL_RESULT_DISPLAY_MAX_ROWS) -> str:

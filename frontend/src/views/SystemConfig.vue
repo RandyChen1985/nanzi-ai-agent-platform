@@ -10,6 +10,7 @@ import {
   describeEmbedModelAuth,
   isLegacyImplicitEmbedSource,
   matchRegisteredEmbedModel,
+  normalizeStoredEmbedSource,
   resolveInitialEmbedSource,
   shouldPersistEmbedSourceOnSave,
   type EmbedConfigSource,
@@ -942,15 +943,26 @@ const executeDockerPrebuild = async () => {
 // --- Model Data for Param Configs ---
 const models = ref<AIModel[]>([])
 let modelsFetchSeq = 0
+const embeddingModelsLoaded = ref(false)
+const embeddingModelsLoading = ref(false)
+const embeddingModelsLoadError = ref('')
 const fetchModelsForConfigs = async () => {
     const seq = ++modelsFetchSeq
+    embeddingModelsLoading.value = true
     try {
         const res = await modelApi.list()
         if (seq !== modelsFetchSeq) return
         models.value = res.data
+        embeddingModelsLoaded.value = true
+        embeddingModelsLoadError.value = ''
         syncEmbedSourceFromLoaded()
     } catch (e: any) {
+        if (seq !== modelsFetchSeq) return
+        embeddingModelsLoaded.value = false
+        embeddingModelsLoadError.value = e?.response?.data?.detail || e?.message || '请稍后重试'
         console.error('Failed to fetch models for config dropdown')
+    } finally {
+        if (seq === modelsFetchSeq) embeddingModelsLoading.value = false
     }
 }
 
@@ -1894,7 +1906,9 @@ const resetSingleConfigItem = (key: string) => {
   if (group) {
     group.value = originalConfigs.value[key] ?? ''
     if (key === EMBED_SOURCE_CONFIG_KEY || EMBED_MANUAL_ONLY_KEYS.has(key)) {
-      embedSourceTouched.value = false
+      // 仅撤销 embed_source 本身才算撤销“已确认来源”；撤销连接字段时必须保留
+      // 用户刚才的来源确认，否则 legacy 守卫会把保存误判成尚未确认来源。
+      if (key === EMBED_SOURCE_CONFIG_KEY) embedSourceTouched.value = false
       globalEmbedTestResult.value = null
       syncEmbedSourceFromLoaded()
     }
@@ -2609,6 +2623,16 @@ const saveConfigs = async () => {
       (key) => key === EMBED_SOURCE_CONFIG_KEY || EMBED_MANUAL_ONLY_KEYS.has(key),
     ) || embedSourceTouched.value
     if (hasEmbedSourceRelatedChange) {
+      if (legacyEmbedConnectionEdited.value) {
+        showToast('当前 Embedding 是存量兼容配置。请先点击「从模型管理选择」或「手动填写」确认来源，再保存连接参数', 'warning')
+        saving.value = false
+        return
+      }
+      if (embedSource.value === 'registry' && embeddingModelsLoadError.value) {
+        showToast('Embedding 模型列表加载失败，无法确认所选模型。请先重试加载模型列表', 'warning')
+        saving.value = false
+        return
+      }
       if (embedSource.value === 'registry') {
         const model = selectedEmbedModel.value
         if (!model) {
@@ -2621,6 +2645,18 @@ const saveConfigs = async () => {
           showToast(`所选模型「${model.name}」鉴权不可用（${auth.label}），请先到模型管理补充或改用手动填写`, 'warning')
           saving.value = false
           return
+        }
+        // 兜底同步：确认切入严格 registry（含存量空 embed_model_name 按 bge-m3 推导命中的场景）
+        // 保存时必须把所选模型的 model_id / api_base_url 落库并清空旧手填密钥，避免运行时报未选择模型。
+        if (
+          shouldPersistEmbedSourceOnSave({
+            storedSource: originalConfigs.value[EMBED_SOURCE_CONFIG_KEY],
+            embedSourceTouched: embedSourceTouched.value,
+            changedKeys: changedConfigKeys,
+          })
+          || normalizeStoredEmbedSource(findConfigItemByKey(EMBED_SOURCE_CONFIG_KEY)?.value) === 'registry'
+        ) {
+          applyEmbedRegistryModelToConfig(model)
         }
       }
       // 仅当用户显式切换了来源或修改了连接三要素（URL/Key/模型名）时，才把原本为空的
@@ -4365,6 +4401,11 @@ const globalEmbedTestResult = ref<{
 } | null>(null)
 const embedSource = ref<EmbedConfigSource>('registry')
 const embedSourceTouched = ref(false)
+const embedSourceUnresolved = computed(
+  () =>
+    !embeddingModelsLoaded.value
+    && !normalizeStoredEmbedSource(originalConfigs.value?.[EMBED_SOURCE_CONFIG_KEY]),
+)
 const selectedEmbedModelId = ref('')
 const manualEmbedDraft = ref<{ url: string; key: string; model: string } | null>(null)
 const embeddingModelsForConfig = computed(() =>
@@ -4410,6 +4451,9 @@ const syncEmbedSourceFromLoaded = () => {
   const keyItem = findConfigItemByKey('embed_api_key')
   const modelItem = findConfigItemByKey('embed_model_name')
   if (!urlItem && !modelItem) return
+  const storedSource = normalizeStoredEmbedSource(sourceItem?.value)
+  // 模型列表还没加载成功时不能当作“一个模型都没有”，否则 legacy 会被误推成 manual。
+  if (!embeddingModelsLoaded.value && !storedSource) return
   const resolved = resolveInitialEmbedSource({
     storedSource: sourceItem?.value,
     embedModelName: modelItem?.value,
@@ -4457,6 +4501,61 @@ const findConfigItemByKey = (key: string): ConfigItem | null => {
   }
   return null
 }
+
+const legacyEmbedConnectionEdited = computed(() => {
+  if (embedSourceTouched.value) return false
+  if (normalizeStoredEmbedSource(originalConfigs.value[EMBED_SOURCE_CONFIG_KEY])) return false
+  return [EMBED_SOURCE_CONFIG_KEY, ...EMBED_MANUAL_ONLY_KEYS].some((key) =>
+    isConfigItemModified(key),
+  )
+})
+
+/**
+ * 测试结果只在与当前表单连接上下文一致时有效。
+ * 修改 URL / Key / 模型名 / 来源，或模型管理里的凭据状态变化，都必须立即让结果失效，
+ * 否则旧实测维度仍可被“采用”进 embed_dimensions。
+ */
+const embedTestConnectionSignature = computed(() => JSON.stringify({
+  source: embedSource.value,
+  legacyImplicit: isCurrentEmbedLegacyImplicit.value,
+  modelId: selectedEmbedModelId.value,
+  url: String(findConfigItemByKey('embed_api_url')?.value || '').trim(),
+  key: String(findConfigItemByKey('embed_api_key')?.value || '').trim(),
+  modelName: String(findConfigItemByKey('embed_model_name')?.value || '').trim(),
+  registryModel: selectedEmbedModel.value
+    ? {
+        id: selectedEmbedModel.value.id,
+        model_id: selectedEmbedModel.value.model_id,
+        provider: selectedEmbedModel.value.provider || '',
+        type: selectedEmbedModel.value.type || '',
+        api_base_url: selectedEmbedModel.value.api_base_url || '',
+        has_api_key: Boolean(selectedEmbedModel.value.has_api_key),
+        api_key_credential_id: selectedEmbedModel.value.api_key_credential_id || '',
+        api_key_credential_status: selectedEmbedModel.value.api_key_credential_status || '',
+        has_credential_ref: Boolean(selectedEmbedModel.value.has_credential_ref),
+      }
+    : null,
+}))
+let embedTestRequestSeq = 0
+watch(embedTestConnectionSignature, () => {
+  embedTestRequestSeq += 1
+  if (globalEmbedTesting.value) globalEmbedTesting.value = false
+  if (globalEmbedTestResult.value) globalEmbedTestResult.value = null
+}, { flush: 'sync' })
+
+// 手动模型名被改掉后，之前的 registry 选择 id 就不再代表当前输入；切回模型管理时必须按当前名称重选。
+watch(
+  () => findConfigItemByKey('embed_model_name')?.value,
+  (next, previous) => {
+    if (
+      next !== previous
+      && embedSource.value === 'manual'
+      && (embedSourceTouched.value || isConfigItemModified('embed_model_name'))
+    ) {
+      selectedEmbedModelId.value = ''
+    }
+  },
+)
 
 type RagflowConnectionResult = {
   status: 'success' | 'error'
@@ -4917,7 +5016,35 @@ const onSelectEmbedRegistryModel = (modelId: string) => {
 }
 
 const switchEmbedSource = (next: EmbedConfigSource) => {
-  if (!canSave || embedSource.value === next) return
+  if (!canSave) return
+  if (next === 'registry' && embedSourceUnresolved.value) {
+    showToast('Embedding 模型列表尚未加载成功，暂不能把当前配置确认为「从模型管理选择」', 'warning')
+    return
+  }
+  if (embedSource.value === next) {
+    // 存量空 source 下页面只是“推导”到了当前来源；用户点一次已激活的 tab
+    // 也代表明确确认，必须允许之后保存连接字段时把来源显式固化。
+    if (!normalizeStoredEmbedSource(originalConfigs.value[EMBED_SOURCE_CONFIG_KEY]) && !embedSourceTouched.value) {
+      embedSourceTouched.value = true
+      const sourceItem = findConfigItemByKey(EMBED_SOURCE_CONFIG_KEY)
+      if (sourceItem) sourceItem.value = next
+      if (next === 'registry' && selectedEmbedModel.value) {
+        const urlItem = findConfigItemByKey('embed_api_url')
+        const keyItem = findConfigItemByKey('embed_api_key')
+        const nameItem = findConfigItemByKey('embed_model_name')
+        manualEmbedDraft.value = {
+          url: urlItem?.value || '',
+          key: keyItem?.value || '',
+          model: nameItem?.value || '',
+        }
+        // 存量空 embed_model_name 可能靠 bge-m3 推导命中模型管理，确认切入严格 registry
+        // 时同步写入 model_id 与模型地址并清空旧手填密钥，避免落库成空模型名导致运行时报错。
+        applyEmbedRegistryModelToConfig(selectedEmbedModel.value)
+      }
+      globalEmbedTestResult.value = null
+    }
+    return
+  }
   const sourceItem = findConfigItemByKey(EMBED_SOURCE_CONFIG_KEY)
   const urlItem = findConfigItemByKey('embed_api_url')
   const keyItem = findConfigItemByKey('embed_api_key')
@@ -4934,8 +5061,8 @@ const switchEmbedSource = (next: EmbedConfigSource) => {
     globalEmbedTestResult.value = null
     if (sourceItem) sourceItem.value = 'registry'
     const matched =
-      embeddingModelsForConfig.value.find((m) => m.id === selectedEmbedModelId.value)
-      || matchRegisteredEmbedModel(embeddingModelsForConfig.value, nameItem?.value)
+      matchRegisteredEmbedModel(embeddingModelsForConfig.value, nameItem?.value)
+      || embeddingModelsForConfig.value.find((m) => m.id === selectedEmbedModelId.value)
       || embeddingModelsForConfig.value[0]
       || null
     if (matched) {
@@ -4959,6 +5086,7 @@ const switchEmbedSource = (next: EmbedConfigSource) => {
 }
 
 const adoptMeasuredEmbedDimensions = (dim: number) => {
+  if (!globalEmbedTestResult.value?.ok || globalEmbedTestResult.value.dimensions !== dim) return
   const dimItem = findConfigItemByKey('embed_dimensions')
   if (!dimItem) return
   dimItem.value = String(dim)
@@ -4968,6 +5096,7 @@ const adoptMeasuredEmbedDimensions = (dim: number) => {
 const globalEmbedTestDisabled = computed(() => {
   if (!canSave || globalEmbedTesting.value) return true
   if (embedSource.value === 'registry') {
+    if (embeddingModelsLoading.value || embeddingModelsLoadError.value) return true
     if (!selectedEmbedModel.value) return true
     if (selectedEmbedModelAuth.value?.blocked) return true
   }
@@ -4976,6 +5105,8 @@ const globalEmbedTestDisabled = computed(() => {
 
 const testGlobalEmbed = async () => {
   if (globalEmbedTestDisabled.value) return
+  const requestSeq = ++embedTestRequestSeq
+  const requestSignature = embedTestConnectionSignature.value
   globalEmbedTesting.value = true
   globalEmbedTestResult.value = null
   const startedAt = performance.now()
@@ -5021,6 +5152,7 @@ const testGlobalEmbed = async () => {
             embed_model_name: model,
           }
     const response = await axios.post(`/api/portal/system/test-connection/global_embed`, requestBody)
+    if (requestSeq !== embedTestRequestSeq || requestSignature !== embedTestConnectionSignature.value) return
     const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt))
     const data = response.data
     if (data.status === 'success') {
@@ -5035,12 +5167,13 @@ const testGlobalEmbed = async () => {
       showToast(`测试连接失败: ${data.message}`, 'error')
     }
   } catch (error: any) {
+    if (requestSeq !== embedTestRequestSeq || requestSignature !== embedTestConnectionSignature.value) return
     const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt))
     const msg = error.response?.data?.detail || error.message
     globalEmbedTestResult.value = { ok: false, ms: elapsedMs, message: msg }
     showToast(`测试请求失败: ${msg}`, 'error')
   } finally {
-    globalEmbedTesting.value = false
+    if (requestSeq === embedTestRequestSeq) globalEmbedTesting.value = false
   }
 }
 
@@ -7756,7 +7889,8 @@ onUnmounted(() => {
                           type="button"
                           role="tab"
                           :aria-selected="embedSource === 'registry'"
-                          :disabled="!canSave"
+                          :disabled="!canSave || embedSourceUnresolved"
+                          :title="embedSourceUnresolved ? '模型列表尚未加载成功，请先重试或切换为手动填写' : ''"
                           class="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
                           :class="embedSource === 'registry' ? 'bg-white font-semibold text-primary-dark shadow-sm' : 'font-medium text-gray-500 hover:text-gray-800'"
                           @click="switchEmbedSource('registry')"
@@ -7785,6 +7919,14 @@ onUnmounted(() => {
                       class="bg-primary/5 px-4 py-2 text-[11.5px] leading-relaxed text-gray-600 sm:px-5"
                     >
                       {{ cfgSection.hint }}
+                    </div>
+                    <div
+                      v-if="cfgSection.id === 'Embedding 向量' && legacyEmbedConnectionEdited"
+                      class="mx-4 mt-3 rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-2 text-[11.5px] leading-relaxed text-amber-800 sm:mx-5"
+                      role="note"
+                    >
+                      当前是存量兼容配置（<code>embed_source</code> 为空），真实运行地址/密钥可能来自模型管理与手填字段的组合。
+                      修改连接字段后，请先点选上方「从模型管理选择」或「手动填写」确认来源，再保存。
                     </div>
                     <!-- 依赖未满足：不再让参数静默消失，写清「谁在拦、拦了几项、怎么打开」 -->
                     <div
@@ -7851,21 +7993,29 @@ onUnmounted(() => {
                       <div class="md:col-span-2 xl:col-span-1">
                         <select
                           v-model="selectedEmbedModelId"
-                          :disabled="!canSave || embeddingModelsForConfig.length === 0"
+                          :disabled="!canSave || embeddingModelsLoading || Boolean(embeddingModelsLoadError) || embeddingModelsForConfig.length === 0"
                           class="block h-9 w-full rounded-lg border border-gray-300 bg-white px-2.5 text-[13px] text-gray-800 shadow-sm outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400"
                           aria-label="从模型管理选择 Embedding 模型"
                           @change="onSelectEmbedRegistryModel(selectedEmbedModelId)"
                         >
                           <option value="" disabled>
-                            {{ embeddingModelsForConfig.length === 0 ? '暂无可用 Embedding 模型（请先在模型管理添加）' : '请选择模型管理中的 Embedding 模型…' }}
+                            {{ embeddingModelsLoading ? '正在加载 Embedding 模型…' : embeddingModelsLoadError ? 'Embedding 模型列表加载失败' : embeddingModelsForConfig.length === 0 ? '暂无可用 Embedding 模型（请先在模型管理添加）' : '请选择模型管理中的 Embedding 模型…' }}
                           </option>
                           <option v-for="m in embeddingModelsForConfig" :key="m.id" :value="m.id">
                             {{ m.name }} ({{ m.model_id }}){{ m.api_key_credential_status === 'unavailable' ? ' [凭据失效]' : '' }}
                           </option>
                         </select>
 
+                        <div v-if="embeddingModelsLoadError" class="mt-2.5 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50/90 px-3 py-2 text-[11.5px] leading-relaxed text-rose-800" role="alert">
+                          <ExclamationTriangleIcon class="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                          <div class="min-w-0 flex-1">
+                            加载 Embedding 模型列表失败：{{ embeddingModelsLoadError }}。
+                            <button type="button" class="font-semibold underline underline-offset-2 cursor-pointer" @click="fetchModelsForConfigs">重试</button>
+                          </div>
+                        </div>
+
                         <!-- 模型管理为空时的引导 -->
-                        <div v-if="embeddingModelsForConfig.length === 0" class="mt-2.5 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-2 text-[11.5px] leading-relaxed text-amber-800">
+                        <div v-else-if="embeddingModelsForConfig.length === 0" class="mt-2.5 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-2 text-[11.5px] leading-relaxed text-amber-800">
                           <ExclamationTriangleIcon class="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                           <div>
                             模型管理中暂无已启用的 Embedding 模型。可先

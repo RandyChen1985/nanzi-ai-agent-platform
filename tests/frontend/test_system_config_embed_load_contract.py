@@ -83,6 +83,49 @@ def test_system_config_places_embed_test_below_optional_api_key_with_dimension_a
     assert "EMBED_DIMENSION_PRESETS" in source
 
 
+def test_system_config_embed_test_result_is_invalidated_by_connection_changes():
+    source = SYSTEM_CONFIG.read_text(encoding="utf-8")
+    assert "const embedTestConnectionSignature = computed" in source
+    assert "watch(embedTestConnectionSignature" in source
+    assert "let embedTestRequestSeq = 0" in source
+    assert "embedTestRequestSeq += 1" in source
+    assert "if (requestSeq !== embedTestRequestSeq || requestSignature !== embedTestConnectionSignature.value) return" in source
+    assert "const embeddingModelsLoadError = ref('')" in source
+    assert "const embeddingModelsLoading = ref(false)" in source
+    assert "const legacyEmbedConnectionEdited = computed" in source
+    assert "provider: selectedEmbedModel.value.provider || ''" in source
+    assert "type: selectedEmbedModel.value.type || ''" in source
+    # 点已激活来源 tab 也意味着用户明确确认了 legacy 来源，不能因为 source 相同就 early-return。
+    assert "if (!normalizeStoredEmbedSource(originalConfigs.value[EMBED_SOURCE_CONFIG_KEY]) && !embedSourceTouched.value)" in source
+
+
+def test_embed_source_cannot_be_confirmed_from_legacy_before_models_load():
+    source = SYSTEM_CONFIG.read_text(encoding="utf-8")
+    assert "const embedSourceUnresolved = computed" in source
+    assert "if (next === 'registry' && embedSourceUnresolved.value)" in source
+    assert ':disabled="!canSave || embedSourceUnresolved"' in source
+    reset_block = source[source.index("const resetSingleConfigItem"):source.index("const metadataProvider")]
+    assert "if (key === EMBED_SOURCE_CONFIG_KEY) embedSourceTouched.value = false" in reset_block
+
+
+def test_confirming_legacy_registry_syncs_selected_model_id_before_save():
+    source = SYSTEM_CONFIG.read_text(encoding="utf-8")
+    switch_block = source[source.index("const switchEmbedSource"):source.index("const adoptMeasuredEmbedDimensions")]
+    same_tab_block = switch_block[:switch_block.index("const sourceItem = findConfigItemByKey(EMBED_SOURCE_CONFIG_KEY)\n  const urlItem")]
+    assert "if (next === 'registry' && selectedEmbedModel.value)" in same_tab_block
+    assert "applyEmbedRegistryModelToConfig(selectedEmbedModel.value)" in same_tab_block
+    save_block = source[source.index("const saveConfigs = async () =>"):source.index("const changedConfigsList = computed")]
+    assert "applyEmbedRegistryModelToConfig(model)" in save_block
+
+
+def test_switching_from_manual_to_registry_prefers_current_model_name():
+    source = SYSTEM_CONFIG.read_text(encoding="utf-8")
+    block = source[source.index("if (next === 'registry')"):source.index("embedSource.value = 'manual'")]
+    assert block.index("matchRegisteredEmbedModel(embeddingModelsForConfig.value, nameItem?.value)") < block.index(
+        "embeddingModelsForConfig.value.find((m) => m.id === selectedEmbedModelId.value)"
+    )
+
+
 def test_system_config_preserves_embedding_schema_order_and_migrations():
     source = SYSTEM_CONFIG.read_text(encoding="utf-8")
     schema = CONFIG_SCHEMA.read_text(encoding="utf-8")

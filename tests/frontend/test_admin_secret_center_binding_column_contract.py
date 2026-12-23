@@ -39,6 +39,16 @@ def test_grant_scope_has_question_mark_explainer():
     assert "也不会有任何调用能用到它们" not in source
 
 
+def test_grant_scope_tooltip_escapes_horizontal_scroll_clipping():
+    """表头在 overflow-x-auto 容器里，absolute 气泡会被 1-2 行表格裁掉。"""
+    source = ADMIN_SECRET_CENTER.read_text(encoding="utf-8")
+    marker = '<InfoTooltip class="text-gray-400" align="left" placement="bottom" :text="grantScopeHint"'
+    assert marker + " use-fixed" in source
+    tooltip = INFO_TOOLTIP.read_text(encoding="utf-8")
+    assert "useFixed" in tooltip
+    assert "position: fixed" in tooltip
+
+
 def test_grant_scope_tooltip_opens_downward_inside_scroll_container():
     """表头包在 overflow-x-auto 里，气泡向上会被容器裁掉；表头这个入口必须向下弹。"""
     source = ADMIN_SECRET_CENTER.read_text(encoding="utf-8")

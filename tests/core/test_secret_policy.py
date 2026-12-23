@@ -61,6 +61,9 @@ class TestNormalizeHost:
             ("api.example.com:8443", "api.example.com"),
             ("  example.com.  ", "example.com"),
             ("http://localhost:8080/x", "localhost"),
+            ("https://allowed.example:443@evil.example/v1", "evil.example"),
+            ("https://evil.example?x=.trusted.example", "evil.example"),
+            ("https://evil.example#@trusted.example/v1", "evil.example"),
             ("", ""),
             (None, ""),
         ],
@@ -119,6 +122,17 @@ class TestHostAllowed:
         """混着写时 `*` 直接短路，其余模式不影响结果。"""
         assert host_allowed("a.example.com", ("api.github.com", "*")) is True
         assert host_allowed("b.example.com", ("api.github.com",)) is False
+
+    def test_url_query_and_userinfo_do_not_bypass_wildcard(self):
+        """完整 URL 的 query/userinfo 不是 hostname，不能借它匹配通配白名单。"""
+        assert host_allowed(
+            normalize_host("https://evil.example?x=.trusted.example/v1"),
+            ("*.trusted.example",),
+        ) is False
+        assert host_allowed(
+            normalize_host("https://allowed.example:443@evil.example/v1"),
+            ("allowed.example",),
+        ) is False
 
 
 class TestEvaluateSecret:

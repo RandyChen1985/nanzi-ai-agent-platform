@@ -654,6 +654,7 @@ const valueValid = ref(false)
 // 与「使用记录」分开：一个记「谁用了」，一个记「谁改了」。管理员最常问的后一个
 // 问题——「这条 token 谁轮换过」——以前一条都答不上。
 const auditOpen = ref(false)
+const auditScrollRef = ref<HTMLElement | null>(null)
 const auditLoading = ref(false)
 type AuditRow = {
   id: string
@@ -692,6 +693,7 @@ const AUDIT_ACTIONS = Object.keys(SECRET_ACTION_LABEL)
 // 「近 7 天调用 N 次」只给了个数字，查不到是谁、在哪个场景、成没成功。
 // 排查「某个用户说用不了」时，这两个问题才是关键。
 const usageOpen = ref(false)
+const usageScrollRef = ref<HTMLElement | null>(null)
 const usageLoading = ref(false)
 type UsageRow = {
   id: string
@@ -751,7 +753,10 @@ function usageUserTitle(row: UsageRow): string {
 const usageSecretId = ref<string | null>(null)
 const usageTab = ref<'detail' | 'stats'>('detail')
 
+let usageDetailRequestSeq = 0
 async function loadUsageDetail() {
+  const requestSeq = ++usageDetailRequestSeq
+  if (usageScrollRef.value) usageScrollRef.value.scrollTop = 0
   usageLoading.value = true
   try {
     const res = await axios.get('/api/portal/secrets/usage', {
@@ -765,11 +770,13 @@ async function loadUsageDetail() {
           : {}),
       },
     })
+    if (requestSeq !== usageDetailRequestSeq) return
     usageRows.value = res.data?.data || []
   } catch (e: any) {
+    if (requestSeq !== usageDetailRequestSeq) return
     showToast(e?.response?.data?.detail || '加载使用记录失败', 'err')
   } finally {
-    usageLoading.value = false
+    if (requestSeq === usageDetailRequestSeq) usageLoading.value = false
   }
 }
 
@@ -778,22 +785,41 @@ function scheduleUsageSearch() {
   if (usageSearchTimer) clearTimeout(usageSearchTimer)
   usageSearchTimer = setTimeout(() => {
     usageSearchTimer = null
+    if (!usageOpen.value || usageTab.value !== 'detail') return
     void loadUsageDetail()
   }, 300)
 }
 
 function switchUsageTab(tab: 'detail' | 'stats') {
+  if (usageSearchTimer) {
+    clearTimeout(usageSearchTimer)
+    usageSearchTimer = null
+  }
   usageTab.value = tab
+  if (usageScrollRef.value) usageScrollRef.value.scrollTop = 0
   // 统计面板自己拉数据（`:secret-id` 变了会重新加载），这里只管明细
   if (tab === 'detail') void loadUsageDetail()
+  else {
+    usageDetailRequestSeq += 1
+    usageLoading.value = false
+  }
 }
 
 function changeUsageSecret() {
+  if (usageSearchTimer) {
+    clearTimeout(usageSearchTimer)
+    usageSearchTimer = null
+  }
+  if (usageScrollRef.value) usageScrollRef.value.scrollTop = 0
   if (usageTab.value === 'detail') void loadUsageDetail()
 }
 
 /** 不传 id 就是全局；卡片上的「使用记录」会传自己那条 */
 async function openUsage(secretId: string | null = null) {
+  if (usageSearchTimer) {
+    clearTimeout(usageSearchTimer)
+    usageSearchTimer = null
+  }
   usageOpen.value = true
   usageSecretId.value = secretId
   usageTab.value = 'detail'
@@ -957,6 +983,10 @@ async function submitRotate() {
 }
 
 async function openAudit(secretId = '', secretKey = '') {
+  if (auditTimer) {
+    clearTimeout(auditTimer)
+    auditTimer = null
+  }
   auditSecretId.value = secretId
   auditSecretKey.value = secretKey
   auditKeyword.value = ''
@@ -969,7 +999,11 @@ let auditTimer: ReturnType<typeof setTimeout> | null = null
 /** 输入即搜要防抖：每敲一个字打一次请求，滚动时会明显卡 */
 function scheduleAuditSearch() {
   if (auditTimer) clearTimeout(auditTimer)
-  auditTimer = setTimeout(() => void loadAudit(), 250)
+  auditTimer = setTimeout(() => {
+    auditTimer = null
+    if (!auditOpen.value) return
+    void loadAudit()
+  }, 250)
 }
 
 function toggleAuditAction(action: string) {
@@ -988,7 +1022,10 @@ function clearAuditScope() {
   void loadAudit()
 }
 
+let auditRequestSeq = 0
 async function loadAudit() {
+  const requestSeq = ++auditRequestSeq
+  if (auditScrollRef.value) auditScrollRef.value.scrollTop = 0
   auditLoading.value = true
   try {
     const params: Record<string, unknown> = { limit: 100 }
@@ -998,11 +1035,13 @@ async function loadAudit() {
     // 逗号分隔而不是数组：axios 默认发 action[]=，FastAPI 的 List 查询只认重复键
     if (auditActions.value.length) params.action = auditActions.value.join(',')
     const res = await axios.get('/api/portal/secrets/audit', { params })
+    if (requestSeq !== auditRequestSeq) return
     auditRows.value = res.data?.data || []
   } catch (e: any) {
+    if (requestSeq !== auditRequestSeq) return
     showToast(e?.response?.data?.detail || '加载变更记录失败', 'err')
   } finally {
-    auditLoading.value = false
+    if (requestSeq === auditRequestSeq) auditLoading.value = false
   }
 }
 
@@ -1673,7 +1712,7 @@ onMounted(load)
             <th class="w-28 px-3 py-2">
               <span class="inline-flex items-center gap-1">
                 授权范围
-                <InfoTooltip class="text-gray-400" align="left" placement="bottom" :text="grantScopeHint" />
+                <InfoTooltip class="text-gray-400" align="left" placement="bottom" :text="grantScopeHint" use-fixed />
               </span>
             </th>
             <th class="w-28 px-3 py-2">绑定</th>
@@ -2213,7 +2252,7 @@ onMounted(load)
         class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4"
         @click.self="auditOpen = false"
       >
-        <div class="flex max-h-[calc(100vh-120px)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div class="flex h-[min(84dvh,820px)] max-h-[calc(100dvh-2rem)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
           <div class="border-b border-gray-100 px-5 py-3">
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0">
@@ -2286,7 +2325,7 @@ onMounted(load)
             </div>
           </div>
 
-          <div class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+          <div ref="auditScrollRef" class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
             <p v-if="auditLoading" class="py-8 text-center text-xs text-gray-400">加载中…</p>
             <p v-else-if="!auditRows.length" class="py-8 text-center text-xs text-gray-400">
               <template v-if="auditFiltered">
@@ -2545,7 +2584,7 @@ onMounted(load)
         class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4"
         @click.self="usageOpen = false"
       >
-        <div class="flex max-h-[calc(100vh-120px)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div class="flex h-[min(84dvh,820px)] max-h-[calc(100dvh-2rem)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
           <div class="flex items-start justify-between border-b border-gray-100 px-5 py-3">
             <div>
               <h3 class="text-base font-semibold text-gray-900">使用记录</h3>
@@ -2594,7 +2633,7 @@ onMounted(load)
             <span v-if="usageTab === 'stats'" class="text-[11px] text-gray-400">近 7 天</span>
           </div>
 
-          <div class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+          <div ref="usageScrollRef" class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
             <p v-if="usageLoading" class="py-8 text-center text-xs text-gray-400">加载中…</p>
 
             <!-- 统计：与管理端/个人端共用同一个组件，避免两边口径分叉 -->

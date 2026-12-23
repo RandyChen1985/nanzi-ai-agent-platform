@@ -142,6 +142,9 @@ def test_azure_chat_model_uses_deployment_endpoint_and_api_version():
     # 其余键保持全等比较以确保 azure 分支没有多写参数。
     client_kwargs = dict(model.client_kwargs)
     timeout = client_kwargs.pop("timeout", None)
+    http_client = client_kwargs.pop("http_client", None)
+    assert http_client is not None
+    assert http_client.follow_redirects is False
     assert client_kwargs == {
         "max_retries": 0,
         "default_headers": {"api-key": "azure-key"},

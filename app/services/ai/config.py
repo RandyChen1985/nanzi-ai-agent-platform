@@ -159,17 +159,21 @@ async def resolve_runtime_model_info(
             for key in ("thinking_enable", "reasoning_effort")
         }
         credential_error: str | None = None
-        from app.utils.model_providers import resolve_model_api_base_url
+        from app.utils.model_providers import resolve_effective_llm_base_url
 
-        effective_base_url = resolve_model_api_base_url(
+        system_base_url = str(get_val("llm_base_url", None) or "").strip()
+        if not system_base_url:
+            try:
+                from app.core.config import settings
+
+                system_base_url = str(getattr(settings, "LLM_BASE_URL", None) or "").strip()
+            except Exception:
+                system_base_url = ""
+        effective_base_url = resolve_effective_llm_base_url(
             getattr(registered, "provider", None),
             getattr(registered, "api_base_url", None),
+            system_base_url,
         )
-        if not effective_base_url and getattr(registered, "api_key_credential_id", None):
-            try:
-                effective_base_url = str(await ConfigService.get("llm_base_url") or "").strip() or None
-            except Exception:
-                effective_base_url = None
         try:
             resolved_api_key = await resolve_model_api_key(
                 registered,
@@ -204,7 +208,7 @@ async def resolve_runtime_model_info(
             resolution_status="registry_resolved",
             api_key=resolved_api_key,
             credential_error=credential_error,
-            base_url=getattr(registered, "api_base_url", None),
+            base_url=effective_base_url,
             context_size=getattr(registered, "context_size", None),
             max_output_tokens=getattr(registered, "max_output_tokens", None),
             provider=getattr(registered, "provider", None),

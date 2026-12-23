@@ -20,6 +20,7 @@ import fnmatch
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Iterable
+from urllib.parse import urlsplit
 
 # ── 场景常量 ────────────────────────────────────────────────────────────
 SCENE_MCP = "mcp"
@@ -236,15 +237,25 @@ def normalize_host(host: str | None) -> str:
     """归一化域名：小写、去端口、去协议前缀、去首尾点。"""
     if not host:
         return ""
-    candidate = host.strip().lower()
-    for prefix in ("https://", "http://"):
-        if candidate.startswith(prefix):
-            candidate = candidate[len(prefix):]
-    candidate = candidate.split("/", 1)[0]
-    # 只去端口，不要动 IPv6 里的冒号
-    if candidate.count(":") == 1:
-        candidate = candidate.split(":", 1)[0]
-    return candidate.strip(".")
+    candidate = str(host).strip()
+    if "://" in candidate:
+        try:
+            # 必须按 URL 语义取 hostname；不能只做字符串切割，否则
+            # ``https://allowed.example:443@evil.example`` 的用户信息或 query
+            # 会参与通配白名单匹配，真实请求却发往 evil.example。
+            candidate = urlsplit(candidate).hostname or ""
+        except ValueError:
+            return ""
+    else:
+        for separator in ("/", "?", "#"):
+            candidate = candidate.split(separator, 1)[0]
+        if "@" in candidate:
+            candidate = candidate.rsplit("@", 1)[1]
+        if candidate.startswith("["):
+            candidate = candidate[1:].split("]", 1)[0]
+        elif candidate.count(":") == 1:
+            candidate = candidate.split(":", 1)[0]
+    return candidate.lower().strip(".")
 
 
 def host_allowed(target_host: str | None, allowed_hosts: Iterable[str]) -> bool:

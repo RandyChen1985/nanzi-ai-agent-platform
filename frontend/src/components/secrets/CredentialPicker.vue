@@ -39,6 +39,8 @@ const props = withDefaults(
     emptyHint?: string
     /** 数据来源；默认是绑定入口共用的 `/secrets/picker`。 */
     pickerEndpoint?: string
+    /** 传给候选接口的查询参数（如模型当前 provider / api_base_url）。 */
+    pickerParams?: Record<string, string | number | boolean | null | undefined>
   }>(),
   {
     modelValue: null,
@@ -48,6 +50,7 @@ const props = withDefaults(
     itemFilter: undefined,
     emptyHint: '',
     pickerEndpoint: '/api/portal/secrets/picker',
+    pickerParams: () => ({}),
   },
 )
 
@@ -158,17 +161,20 @@ const emptyText = computed(() => {
   return '没有可选的凭据。先到「个人中心 → 我的凭据」建一条，或确认它启用了当前使用场景。'
 })
 
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   try {
-    const res = await axios.get(props.pickerEndpoint)
+    const res = await axios.get(props.pickerEndpoint, { params: props.pickerParams })
+    if (seq !== loadSeq) return
     const groups = res.data?.data?.groups || {}
     mine.value = groups.mine || []
     shared.value = groups.shared || []
   } catch (e) {
-    console.error('加载凭据列表失败', e)
+    if (seq === loadSeq) console.error('加载凭据列表失败', e)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -218,6 +224,8 @@ async function openMenu() {
   activeIndex.value = flatFiltered.value.length ? 0 : -1
   open.value = true
   updateMenuPosition()
+  // 模型表单的 provider / 地址可能在两次打开之间变化，不能沿用上次的候选集合。
+  void load()
   await nextTick()
   updateMenuPosition()
   searchRef.value?.focus()
@@ -313,6 +321,14 @@ watch(
   (value) => {
     if (value && open.value) close()
   },
+)
+
+watch(
+  () => props.pickerParams,
+  () => {
+    if (open.value) void load()
+  },
+  { deep: true },
 )
 
 onMounted(() => {

@@ -223,6 +223,9 @@ class AIModelUpdate(BaseModel):
 
 class AIModelDiscoverRequest(BaseModel):
     provider: ModelProvider
+    # 只用于选择地址口径；存量模型可能带 vision/image2text 等旧 type，
+    # 不能因为枚举校验把原本可用的「加载模型列表」变成 422。
+    type: Optional[str] = None
     api_base_url: Optional[str] = None
     api_key: Optional[str] = None
     api_key_credential_id: Optional[str] = None

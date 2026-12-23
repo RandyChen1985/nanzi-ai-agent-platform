@@ -573,13 +573,49 @@ const canReuseSavedApiKey = computed(() => Boolean(
 
 const apiKeyCredentialId = computed(() => String(modelForm.value.api_key_credential_id || '').trim())
 
+const currentCredentialTargetKey = computed(() => (
+  `${String(modelForm.value.provider || '').trim().toLowerCase()}|${String(modelForm.value.type || '').trim().toLowerCase()}|${String(modelForm.value.api_base_url || '').trim().toLowerCase()}`
+))
+/** 后台回传的凭据状态是在保存时的目标地址上算出来的；地址改了就必须等新校验。 */
+const credentialStatusContextKey = ref('')
+const modelCredentialTargetParams = computed(() => ({
+    provider: String(modelForm.value.provider || ''),
+    api_base_url: String(modelForm.value.api_base_url || ''),
+    model_type: String(modelForm.value.type || ''),
+}))
+
 const apiKeyCredentialInvalidReason = computed(() => {
     if (!apiKeyCredentialId.value) return ''
+    if (credentialStatusContextKey.value !== currentCredentialTargetKey.value) return ''
     if (modelForm.value.api_key_credential_status === 'unavailable') {
         return String(modelForm.value.api_key_credential_reason || '').trim()
             || '所选凭据不可用，请重新选择，或改为手动输入'
     }
     return ''
+})
+
+const apiKeyCredentialNeedsRecheck = computed(() => (
+    Boolean(apiKeyCredentialId.value)
+    && credentialStatusContextKey.value !== currentCredentialTargetKey.value
+))
+
+/** 非管理员无该凭据的 SecretGrant 时，后端仅下发引用 id、隐藏名称与状态。 */
+const apiKeyCredentialMetaHidden = computed(() => (
+    Boolean(apiKeyCredentialId.value)
+    && !modelForm.value.api_key_credential_status
+    && !String(modelForm.value.api_key_credential_name || '').trim()
+))
+
+const apiKeyCredentialEmptyHint = computed(() => {
+    const provider = String(modelForm.value.provider || '').trim().toLowerCase()
+    const hasConfiguredOrPresetUrl = Boolean(
+        String(modelForm.value.api_base_url || '').trim()
+        || (provider && providerDefaultBaseUrls[provider])
+    )
+    if (!hasConfiguredOrPresetUrl) {
+        return '请先填写 API Base URL（或确认系统已配置全局地址），候选凭据将按目标域名自动过滤。'
+    }
+    return '还没有可用于模型的系统共享凭据。请到「系统设置 › 凭据中心」新建并勾选「模型管理」场景。'
 })
 
 const apiKeyCredentialUsable = computed(() => (
@@ -718,6 +754,7 @@ const onModelCredentialPicked = (item: CredentialPickerItem | null) => {
         modelForm.value.api_key_credential_status = null
         modelForm.value.api_key_credential_reason = null
     }
+    if (item) credentialStatusContextKey.value = currentCredentialTargetKey.value
     apiKeyNeedsAttention.value = false
 }
 
@@ -884,6 +921,7 @@ const discoverProviderModels = async () => {
     try {
         const response = await modelApi.discover({
             provider,
+            type: modelForm.value.type,
             api_base_url: modelForm.value.api_base_url,
             api_key: apiKeySource.value === 'manual' ? modelForm.value.api_key : undefined,
             api_key_credential_id: apiKeySource.value === 'credential' ? apiKeyCredentialId.value : undefined,
@@ -1236,6 +1274,7 @@ const openModelModal = (model?: AIModel, isClone = false) => {
     initialModelType.value = String(modelForm.value.type || 'llm')
     apiKeySource.value = resolveApiKeySource(modelForm.value)
     apiKeySourceBeforeEdit.value = apiKeySource.value
+    credentialStatusContextKey.value = currentCredentialTargetKey.value
     showClearManualKeyConfirm.value = false
     typeAutoFilled.value = false
     showModelModal.value = true
@@ -2462,14 +2501,23 @@ onBeforeUnmount(() => {
                                         v-model="modelForm.api_key_credential_id"
                                         scene="model"
                                         picker-endpoint="/api/portal/models/credential-options"
+                                        :picker-params="modelCredentialTargetParams"
                                         :item-filter="isModelCredentialEligible"
                                         :placeholder="apiKeyCredentialPickerPlaceholder"
-                                        empty-hint="还没有可用于模型的系统共享凭据。请到「系统设置 › 凭据中心」新建并勾选「模型管理」场景。"
+                                        :empty-hint="apiKeyCredentialEmptyHint"
                                         :disabled="savingModel"
                                         @picked="onModelCredentialPicked"
                                     />
                                 </div>
-                                <div v-if="apiKeyCredentialId && !apiKeyCredentialInvalidReason" class="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11.5px] leading-relaxed text-emerald-800">
+                                <div v-if="apiKeyCredentialNeedsRecheck" class="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-800" role="note">
+                                    <p class="font-semibold">模型地址已修改，需要按新目标地址重新校验凭据域名。</p>
+                                    <p class="mt-0.5">保存或测试连接时会重新校验；若当前凭据不允许该域名，请重新选择凭据或修改地址。</p>
+                                </div>
+                                <div v-else-if="apiKeyCredentialMetaHidden && !apiKeyCredentialInvalidReason" class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11.5px] leading-relaxed text-slate-700" role="note">
+                                    <p class="font-semibold">已绑定系统共享凭据（详情受授权范围保护）</p>
+                                    <p class="mt-0.5">当前账号暂无该凭据的查看/使用授权，修改模型名称等普通参数时会保留原有引用；如需测试连接或改用新地址，请联系管理员授权或重新选择凭据。</p>
+                                </div>
+                                <div v-if="apiKeyCredentialId && !apiKeyCredentialInvalidReason && !apiKeyCredentialNeedsRecheck && !apiKeyCredentialMetaHidden" class="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11.5px] leading-relaxed text-emerald-800">
                                     <p class="flex items-center gap-1.5 font-semibold"><ShieldCheckIcon class="h-3.5 w-3.5 text-emerald-600" /> 引用，不复制密钥</p>
                                     <p class="mt-0.5">保存后模型只记录这条凭据的引用，不保存明文；凭据轮换或更新时自动生效，模型无需再改。</p>
                                     <p class="mt-0.5 text-[11px] text-emerald-700">系统共享 · 全平台可用 · 场景：模型管理</p>

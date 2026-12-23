@@ -216,22 +216,27 @@ async def get_llm_async(streaming: bool = False, **kwargs) -> Optional[AgentScop
     if ai_model:
         base_url = base_url or getattr(ai_model, "api_base_url", None)
         provider = provider or getattr(ai_model, "provider", None)
+        from app.utils.model_providers import resolve_effective_llm_base_url
+
+        system_base_url = str(await ConfigServiceProxy.get("llm_base_url") or "").strip()
+        if not system_base_url:
+            system_base_url = str(getattr(settings, "LLM_BASE_URL", None) or "").strip()
+        effective_target_url = resolve_effective_llm_base_url(
+            provider,
+            base_url,
+            system_base_url,
+        )
+        if effective_target_url and not base_url:
+            base_url = effective_target_url
         if not api_key:
             # 凭据引用失败会抛 ModelCredentialError —— 绝不能回退到系统默认 Key；
             # 先推导出最终实际请求地址（含 provider 默认地址或系统 llm_base_url 回退），
             # 确保白名单校验的目标域名与实际发起请求的域名完全一致。
-            from app.utils.model_providers import resolve_model_api_base_url
-
-            effective_target_url = resolve_model_api_base_url(provider, base_url)
-            if not effective_target_url:
-                effective_target_url = str(await ConfigServiceProxy.get("llm_base_url") or "").strip() or None
             api_key = await resolve_model_api_key(
                 ai_model,
                 target_url=effective_target_url,
                 expose_credential_name=False,
             )
-            if effective_target_url and not base_url:
-                base_url = effective_target_url
         model = getattr(ai_model, "model_id", model)
         context_size = (
             context_size
