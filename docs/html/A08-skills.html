@@ -516,7 +516,7 @@ enabled: true<br/>
       每轮把当前智能体 / 当前用户可用的技能目录（<code>skill_id</code> + 名称 + 截断后的 description）注入 system prompt 的 <code>[Available Skills Catalog]</code> 动态段；模型按用户问题语义判断是否有明显适用的技能，选中后再用 <code>read_skill_instruction</code> 读全文。原来的 <code>skill_auto_scan_enabled</code> / <code>skill_auto_scan_min_score</code> / <code>skill_auto_scan_max_results</code> 词法自动扫描已移除。
     </p>
     <p style="margin:0;font-size:13px;color:#374151;line-height:1.85;">
-      目录有预算：<code>skill_catalog_max_chars=4000</code> / <code>skill_catalog_desc_chars=100</code> / <code>skill_catalog_max_entries=50</code>；超限时先保 name + skill_id，再截断或舍弃描述，并提示用 <code>list_available_skills(keyword=...)</code> 搜索（未列出≠不存在）。目录只来自白名单 + forbidden_skills + enabled 过滤后的可用集合；显式挂载 / 口头点名 / 追问延续仍走 <code>[Active Skills Loaded]</code>。
+      目录有预算：<code>skill_catalog_max_chars=4000</code> / <code>skill_catalog_desc_chars=100</code> / <code>skill_catalog_max_entries=50</code>，可在「系统配置 → 参数配置 → 上下文管理 → 技能目录」调整（范围 800–20000 / 20–500 / 1–200）；超限时先保 name + skill_id，再截断或舍弃描述，并提示用 <code>list_available_skills(keyword=...)</code> 搜索（未列出≠不存在）。目录只来自白名单 + forbidden_skills + enabled 过滤后的可用集合；显式挂载 / 口头点名 / 追问延续仍走 <code>[Active Skills Loaded]</code>。
     </p>
   </section>
 

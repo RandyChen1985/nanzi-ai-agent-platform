@@ -1,9 +1,11 @@
 /**
  * 上下文管理 · 可视化说明（数据与场景定义）
  *
- * 与 `configSchema.ts` 中 `agent_context` 分组的全部 11 项配置一一对应：
+ * 与 `configSchema.ts` 中 `agent_context` 分组的全部 14 项配置一一对应：
  *   - 上下文预算（2 项）：① agent_context_max_tokens / ② agent_max_context_messages
  *   - 历史压缩（3 项）：③ agent_context_compaction_enabled / ④ agent_context_compaction_max_chars / ⑤ agent_context_llm_summary_enabled
+ *   - 技能目录（3 项）：⑫ skill_catalog_max_chars / ⑬ skill_catalog_desc_chars /
+ *     ⑭ skill_catalog_max_entries
  *   - 工具结果配额（6 项）：⑥ tool_log_display_max_chars / ⑦ tool_run_text_plain_max_chars /
  *     ⑧ tool_run_text_catalog_max_chars / ⑨ tool_run_text_total_max_chars /
  *     ⑩ agentscope_tool_result_limit / ⑪ tool_result_hard_max_chars
@@ -13,12 +15,12 @@
 
 import { CONFIG_ITEM_META, CONFIG_SECTIONS } from './configSchema'
 
-export type ContextGuideTabId = 'overview' | 'budget' | 'compaction' | 'tools'
-export type ContextGuideGroupId = 'budget' | 'compaction' | 'tools'
+export type ContextGuideTabId = 'overview' | 'budget' | 'compaction' | 'tools' | 'skills'
+export type ContextGuideGroupId = 'budget' | 'compaction' | 'tools' | 'skills'
 export type ContextGuideUnitType = 'token' | 'char' | 'count' | 'toggle'
 
 export interface ContextGuideParamDef {
-  /** 图中编号（1~11） */
+  /** 图中编号（1~14） */
   num: number
   /** 系统配置键 */
   key: string
@@ -33,7 +35,7 @@ export interface ContextGuideParamDef {
   unit: string
   unitType: ContextGuideUnitType
   /** 编号圆点色系 */
-  badgeTone: 'budget' | 'compaction' | 'tools' | 'tools-token'
+  badgeTone: 'budget' | 'compaction' | 'tools' | 'tools-token' | 'skills'
   /** 展示用默认值 */
   defaultDisplay: string
   /** 大白话说明 */
@@ -78,10 +80,11 @@ export interface ContextGuideStoryDef {
 }
 
 export const CONTEXT_GUIDE_TABS: ContextGuideTabDef[] = [
-  { id: 'overview', label: '全景一张图', badge: '全部 11 项' },
+  { id: 'overview', label: '全景一张图', badge: '全部 14 项' },
   { id: 'budget', label: '上下文预算', badge: '2 项 · ①②' },
   { id: 'compaction', label: '历史压缩', badge: '3 项 · ③④⑤' },
   { id: 'tools', label: '工具结果配额', badge: '6 项 · ⑥~⑪' },
+  { id: 'skills', label: '技能目录', badge: '3 项 · ⑫~⑭' },
 ]
 
 export const CONTEXT_GUIDE_GROUPS: Array<{
@@ -93,6 +96,7 @@ export const CONTEXT_GUIDE_GROUPS: Array<{
   { id: 'budget', label: '上下文预算（2 项）', compactLabel: '上下文预算（2）', dotClass: 'bg-blue-600' },
   { id: 'compaction', label: '历史压缩（3 项）', compactLabel: '历史压缩（3）', dotClass: 'bg-violet-600' },
   { id: 'tools', label: '工具结果配额（6 项）', compactLabel: '工具结果配额（6）', dotClass: 'bg-orange-600' },
+  { id: 'skills', label: '技能目录（3 项）', compactLabel: '技能目录（3）', dotClass: 'bg-cyan-600' },
 ]
 
 export const CONTEXT_GUIDE_PARAMS: ContextGuideParamDef[] = [
@@ -282,6 +286,57 @@ export const CONTEXT_GUIDE_PARAMS: ContextGuideParamDef[] = [
     tuneUp: '允许极大返回值进入下一道安检门，但内存占用也更大。',
     tuneDown: '设太小会抢在 ⑩ 之前把尾部直接扔掉（没机会写文件），一般不建议低于默认。',
     myth: '页面顺序 ⑩ 在 ⑪ 上方，但实际运行是 ⑪ 先执行、⑩ 后执行；且只对平台包装工具生效。',
+  },
+  {
+    num: 12,
+    key: 'skill_catalog_max_chars',
+    group: 'skills',
+    groupLabel: '技能目录',
+    shortLabel: '目录总预算',
+    title: CONFIG_ITEM_META['skill_catalog_max_chars']?.title || '技能目录总字符预算',
+    unit: '字符',
+    unitType: 'char',
+    badgeTone: 'skills',
+    defaultDisplay: '4,000 字符',
+    plain:
+      '每轮 system prompt 里的 [Available Skills Catalog] 整个文本的硬上限，默认 4000 字符，含标题、条目与末尾提示。',
+    tuneUp: '目录能多列技能或多留描述，但会占用上下文预算、增加首轮 token。',
+    tuneDown: '目录更短、更省 token，但更多技能会只留名称或落到「未列出」提示里。',
+    myth: '它不是单条描述上限（那是 ⑬），也不改变 SKILL.md 正文；未列出的技能仍可用 list_available_skills 搜。',
+  },
+  {
+    num: 13,
+    key: 'skill_catalog_desc_chars',
+    group: 'skills',
+    groupLabel: '技能目录',
+    shortLabel: '单条描述',
+    title: CONFIG_ITEM_META['skill_catalog_desc_chars']?.title || '单条描述上限',
+    unit: '字符',
+    unitType: 'char',
+    badgeTone: 'skills',
+    defaultDisplay: '100 字符',
+    plain:
+      '目录里每条技能 description 最多保留多少字符，默认 100（上限包含末尾的省略号）。',
+    tuneUp: '模型更能判断技能是否相关，但描述也会吃 ⑫ 的总字符预算。',
+    tuneDown: '目录更紧凑，但描述可能只剩半句，模型更可能把可用技能误判为无关。',
+    myth: '只截目录里的展示描述，不改技能名称与 skill_id，也不缩短 read_skill_instruction 读到的全文。',
+  },
+  {
+    num: 14,
+    key: 'skill_catalog_max_entries',
+    group: 'skills',
+    groupLabel: '技能目录',
+    shortLabel: '最多条数',
+    title: CONFIG_ITEM_META['skill_catalog_max_entries']?.title || '最多列出条数',
+    unit: '条',
+    unitType: 'count',
+    badgeTone: 'skills',
+    defaultDisplay: '50 条',
+    plain:
+      '目录最多列出多少条技能，默认 50。超出的部分会显示「另有 N 个未列出」，并提示模型用 list_available_skills(keyword=...) 搜索。',
+    tuneUp: '更多技能能直接看到，但通常先在 ⑫ 的总字符预算下压缩单条描述。',
+    tuneDown: '目录更短，但排在后面的技能会落到未列出提示里。',
+    myth: '未列出 ≠ 不存在；实际可列条数还受 ⑫ 总字符预算约束，两个上限谁先到谁生效。',
   },
 ]
 

@@ -74,6 +74,7 @@ export const CONFIG_SECTIONS: Record<string, ConfigSectionDef[]> = {
   'agent_context': [
     { id: '上下文预算', title: '上下文预算', sub: '超出后从最早的历史开始截断', items: ['agent_context_max_tokens', 'agent_max_context_messages'] },
     { id: '历史压缩', title: '历史压缩', sub: '对话变长后怎么留住关键信息', items: ['agent_context_compaction_enabled', 'agent_context_compaction_max_chars', 'agent_context_llm_summary_enabled'] },
+    { id: '技能目录', title: '技能目录', sub: '每轮 system prompt 的技能目录：模型能看到哪些技能、看多细', hint: '每轮把可用技能目录拼进 system prompt；整个目录文本含标题、条目与末尾提示。预算不足时先保证「名称 + skill_id」，再用剩余字符回填 description；仍放不下的条目会提示模型用 list_available_skills(keyword=...) 搜索。', items: ['skill_catalog_max_chars', 'skill_catalog_desc_chars', 'skill_catalog_max_entries'] },
     { id: '工具结果配额', title: '工具结果配额', sub: '工具结果保留长度（展示 / 带进下一轮 / token 上限 / 平台字符兜底），不是模型能力上限', hint: '当前轮的两道上限按以下顺序生效：①「平台侧工具结果字符兜底上限」先按字符截断（超出即丢弃、不写文件）；② 未超限的结果再按「AgentScope 单条工具结果 token 上限」判断是否把尾部写入工作区文件。两者单位不同、独立判断。', items: ['tool_log_display_max_chars', 'tool_run_text_plain_max_chars', 'tool_run_text_catalog_max_chars', 'tool_run_text_total_max_chars', 'agentscope_tool_result_limit', 'tool_result_hard_max_chars'] },
   ],
   'agent': [
@@ -153,6 +154,9 @@ export const CONFIG_ITEM_META: Record<string, ConfigItemMeta> = {
   'agent_context_compaction_enabled': { title: '超预算时压缩历史', default: 'true' },
   'agent_context_compaction_max_chars': { title: '摘录正文长度上限', default: '4000' },
   'agent_context_llm_summary_enabled': { title: 'LLM 语义摘要', default: 'true' },
+  'skill_catalog_max_chars': { title: '技能目录总字符预算', default: '4000' },
+  'skill_catalog_desc_chars': { title: '单条描述上限', default: '100' },
+  'skill_catalog_max_entries': { title: '最多列出条数', default: '50' },
   'tool_log_display_max_chars': { title: '执行过程展示上限', default: '4000' },
   'tool_run_text_plain_max_chars': { title: '单条工具结果带入上限', default: '8000' },
   'tool_run_text_catalog_max_chars': { title: '清单类结果带入上限', default: '8000' },

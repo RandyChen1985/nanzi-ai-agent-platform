@@ -24,7 +24,7 @@
           </div>
           <div class="min-w-0 flex-1">
             <h2 id="context-guide-modal-title" class="text-[15.5px] font-bold text-slate-900">
-              上下文管理 · 11 项参数一图看懂
+              上下文管理 · 14 项参数一图看懂
             </h2>
             <p class="mt-0.5 text-xs text-slate-500">
               所有参数都作用于<strong class="font-semibold text-slate-700">单个聊天会话（Session）</strong>；点任意编号、常见痛点或胶囊目录，即可看懂作用并一键定位到配置项。
@@ -196,7 +196,7 @@
 
             <!-- 主体两栏 -->
             <div class="grid grid-cols-1 items-start gap-3.5 lg:grid-cols-[minmax(0,1.35fr)_minmax(310px,0.85fr)]">
-              <!-- 左：全景解剖图（全部 11 项上墙） -->
+              <!-- 左：全景解剖图（全部 14 项上墙） -->
               <div class="flex flex-col gap-3" :class="{ 'cmg-spotlight-dim': activeKeys.length > 0 }">
                 <!-- 区域 A：单个聊天会话（Session）的记忆空间 -->
                 <div class="rounded-2xl border-[1.5px] border-blue-200 bg-gradient-to-b from-blue-50/60 via-white to-white p-3.5">
@@ -414,9 +414,38 @@
                   </div>
                 </div>
 
+                <!-- 区域 C：技能目录（⑫~⑭） -->
+                <div class="rounded-2xl border-[1.5px] border-cyan-200 bg-gradient-to-b from-cyan-50/60 via-white to-white p-3.5">
+                  <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div class="text-[13.5px] font-bold text-cyan-800">
+                      每轮 system prompt 里的可用技能目录（[Available Skills Catalog]）
+                    </div>
+                    <span class="text-[11.5px] text-slate-500">先保名称 + skill_id，再用余量补描述</span>
+                  </div>
+                  <div class="flex flex-wrap gap-1.5">
+                    <button
+                      v-for="p in paramsByGroup('skills')"
+                      :key="p.key"
+                      type="button"
+                      class="cmg-hl-target inline-flex items-center gap-1.5 rounded-lg border border-cyan-200 bg-white px-2.5 py-1 text-[11.5px] font-semibold text-slate-800 hover:bg-cyan-50"
+                      :class="hlClass([p.key], 'skills')"
+                      :aria-current="isKeyActive(p.key) ? 'true' : undefined"
+                      @click="toggleSingleKey(p.key)"
+                    >
+                      <span class="cmg-num text-white" :class="badgeBgClass(p.badgeTone)">{{ p.num }}</span>
+                      <span>{{ p.shortLabel }}：{{ displayValueOf(p.key) }}</span>
+                    </button>
+                  </div>
+                  <p class="mt-2 px-0.5 text-[11px] leading-relaxed text-slate-500">
+                    两遍预算：先放「名称 + skill_id」的最小行，再按顺序用剩余预算回填 description；仍放不下的条目会提示模型用
+                    <code class="rounded bg-white/80 px-1 text-[10.5px]">list_available_skills(keyword=...)</code>
+                    搜索。未列出 ≠ 不存在。
+                  </p>
+                </div>
+
                 <!-- 进阶小字 -->
                 <p class="px-1 text-[11px] leading-relaxed text-slate-400">
-                  补充：AgentScope 框架内部另有默认约 80% 模型窗口的上下文压缩触发线，不在本页配置；本页 11 项控制平台侧历史预算、摘要与工具结果配额。
+                  补充：AgentScope 框架内部另有默认约 80% 模型窗口的上下文压缩触发线，不在本页配置；本页 14 项控制平台侧历史预算、摘要、技能目录与工具结果配额。
                 </p>
 
                 <!-- 未知键兜底（若 configSchema.ts 未来新增尚未补充图解的键） -->
@@ -430,11 +459,11 @@
                 </div>
               </div>
 
-              <!-- 右：一屏全览（紧凑 11 项胶囊网格 + 大白话解释卡） -->
+              <!-- 右：一屏全览（紧凑 14 项胶囊网格 + 大白话解释卡） -->
               <div class="flex flex-col gap-2.5 lg:sticky lg:top-0">
                 <div class="rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
                   <div class="mb-2 flex flex-wrap items-center justify-between gap-1">
-                    <b class="text-xs font-bold text-slate-900">全部 11 项参数速选</b>
+                    <b class="text-xs font-bold text-slate-900">全部 14 项参数速选</b>
                     <span class="text-[11px] text-slate-400">点胶囊联动左图与下方说明</span>
                   </div>
                   <div class="flex flex-col gap-2">
@@ -548,7 +577,7 @@
                   </template>
 
                   <div v-else class="text-xs leading-relaxed text-slate-500">
-                    点击左图任意带编号的模块，或上方 11 项胶囊按钮，这里会用大白话告诉你它管什么、调大调小会怎样，并支持一键定位到对应配置项。
+                    点击左图任意带编号的模块，或上方 14 项胶囊按钮，这里会用大白话告诉你它管什么、调大调小会怎样，并支持一键定位到对应配置项。
                   </div>
                 </div>
               </div>
@@ -1156,6 +1185,130 @@
               </div>
             </div>
           </section>
+
+          <!-- ==================== TAB 5：技能目录 ==================== -->
+          <section
+            v-show="activeTab === 'skills'"
+            id="cmg-panel-skills"
+            role="tabpanel"
+            aria-labelledby="cmg-tab-skills"
+          >
+            <div class="grid grid-cols-1 items-start gap-3.5 lg:grid-cols-[minmax(0,1.35fr)_minmax(310px,0.85fr)]">
+              <div class="flex flex-col gap-3">
+                <div class="rounded-2xl border-[1.5px] border-cyan-200 bg-gradient-to-b from-cyan-50/60 via-white to-white p-3.5">
+                  <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div class="text-[13.5px] font-bold text-cyan-800">
+                      每轮 system prompt 的技能目录：两遍预算怎么裁
+                    </div>
+                    <span class="text-[11.5px] text-slate-500">先保名字 + skill_id → 再回填 description → 超出提示搜索</span>
+                  </div>
+
+                  <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      class="cmg-hl-target rounded-xl border border-cyan-200 bg-white p-2.5 text-left hover:border-cyan-400"
+                      :class="hlClass(['skill_catalog_max_chars'], 'skills')"
+                      :aria-current="isKeyActive('skill_catalog_max_chars') ? 'true' : undefined"
+                      @click="toggleSingleKey('skill_catalog_max_chars')"
+                    >
+                      <div class="mb-1 flex flex-wrap items-center gap-1.5 text-[11.5px] font-bold text-slate-900">
+                        <span class="cmg-num text-white" :class="badgeBgClass('skills')">12</span>
+                        <span>Pass A · 先保最小行</span>
+                      </div>
+                      <div class="text-[11.5px] leading-relaxed text-slate-600">
+                        每条只放 <code class="rounded bg-slate-100 px-1 text-[10.5px]">- 名称（skill_id: id，scope）</code>；
+                        整个目录含标题、条目与末尾提示，上限是
+                        <b class="font-mono text-slate-800">{{ displayValueOf('skill_catalog_max_chars') }}</b>。
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="cmg-hl-target rounded-xl border border-cyan-200 bg-white p-2.5 text-left hover:border-cyan-400"
+                      :class="hlClass(['skill_catalog_desc_chars'], 'skills')"
+                      :aria-current="isKeyActive('skill_catalog_desc_chars') ? 'true' : undefined"
+                      @click="toggleSingleKey('skill_catalog_desc_chars')"
+                    >
+                      <div class="mb-1 flex flex-wrap items-center gap-1.5 text-[11.5px] font-bold text-slate-900">
+                        <span class="cmg-num text-white" :class="badgeBgClass('skills')">13</span>
+                        <span>Pass B · 再用余量回填描述</span>
+                      </div>
+                      <div class="text-[11.5px] leading-relaxed text-slate-600">
+                        按顺序给已保住的条目补 description，单条最多
+                        <b class="font-mono text-slate-800">{{ displayValueOf('skill_catalog_desc_chars') }}</b>；
+                        放不下就保留仅名称 + skill_id，不会丢技能名。
+                      </div>
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    class="cmg-hl-target mt-2 w-full rounded-xl border border-cyan-200 bg-white p-2.5 text-left hover:border-cyan-400"
+                    :class="hlClass(['skill_catalog_max_entries'], 'skills')"
+                    :aria-current="isKeyActive('skill_catalog_max_entries') ? 'true' : undefined"
+                    @click="toggleSingleKey('skill_catalog_max_entries')"
+                  >
+                    <div class="mb-1 flex flex-wrap items-center gap-1.5 text-[11.5px] font-bold text-slate-900">
+                      <span class="cmg-num text-white" :class="badgeBgClass('skills')">14</span>
+                      <span>条数上限 · 最多让模型看到多少条</span>
+                    </div>
+                    <div class="text-[11.5px] leading-relaxed text-slate-600">
+                      最多列 <b class="font-mono text-slate-800">{{ displayValueOf('skill_catalog_max_entries') }}</b>；
+                      超出的条目会显示「另有 N 个未列出」，并提示模型用
+                      <code class="rounded bg-slate-100 px-1 text-[10.5px]">list_available_skills(keyword=...)</code>
+                      搜索。未列出 ≠ 不存在，实际条数还受 ⑫ 总预算约束。
+                    </div>
+                  </button>
+                </div>
+
+                <p class="px-1 text-[11px] leading-relaxed text-slate-400">
+                  技能目录只是「目录」，不把每份 SKILL.md 全文塞进 system prompt；模型选中后仍要调用
+                  <code>read_skill_instruction(skill_id)</code> 读全文。配置从下一轮对话起生效，无需重启。
+                </p>
+              </div>
+
+              <div class="flex flex-col gap-2.5">
+                <div class="text-xs font-bold text-slate-600">本组参数卡（点击高亮左侧对应位置）</div>
+                <div
+                  v-for="p in paramsByGroup('skills')"
+                  :key="p.key"
+                  role="button"
+                  tabindex="0"
+                  :aria-pressed="isKeyActive(p.key) ? 'true' : 'false'"
+                  class="cursor-pointer rounded-xl border-[1.5px] bg-white p-3 transition-all focus:outline-none focus:ring-2 focus:ring-cyan-500/35"
+                  :class="isKeyActive(p.key) ? 'border-cyan-500 ring-2 ring-cyan-500/15' : 'border-gray-200 hover:border-cyan-300'"
+                  @click="toggleSingleKey(p.key)"
+                  @keydown.enter.self="toggleSingleKey(p.key)"
+                  @keydown.space.self.prevent="toggleSingleKey(p.key)"
+                >
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="cmg-num text-white" :class="badgeBgClass(p.badgeTone)">{{ p.num }}</span>
+                    <b class="text-[13px] text-slate-900">{{ p.title }}</b>
+                    <span class="cmg-unit" :class="unitBadgeClass(p.unitType)">{{ p.unit }}</span>
+                    <span v-if="isKeyUnsaved(p.key)" class="rounded border border-amber-200 bg-amber-50 px-1 text-[10px] font-bold text-amber-700">未保存</span>
+                    <span v-else-if="!isKeyLoaded(p.key)" class="rounded border border-gray-200 bg-gray-100 px-1 text-[10px] font-semibold text-gray-500">未加载</span>
+                  </div>
+                  <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                    <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-700">{{ p.key }}</code>
+                    <span>默认 <b class="font-mono text-slate-800">{{ p.defaultDisplay }}</b> · 当前 <b class="font-mono text-slate-800">{{ displayValueOf(p.key) }}</b></span>
+                  </div>
+                  <p class="mt-1.5 text-xs leading-relaxed text-slate-700">{{ p.plain }}</p>
+                  <div class="mt-1.5 border-t border-dashed border-gray-200 pt-1.5 text-[11px] leading-snug text-slate-500">
+                    ▲ {{ p.tuneUp }}<br />▼ {{ p.tuneDown }}
+                  </div>
+                  <div class="mt-2 flex justify-end">
+                    <button
+                      type="button"
+                      class="rounded-md border border-cyan-200 bg-cyan-50 px-2.5 py-0.5 text-[11px] font-semibold text-cyan-700 hover:bg-cyan-100"
+                      @click.stop="handleLocate(p.key)"
+                    >
+                      去配置页定位 ↗
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
         </div>
 
         <!-- 底部图例与口径声明 -->
@@ -1165,6 +1318,7 @@
             <span class="inline-flex items-center gap-1.5"><i class="h-2 w-2 rounded-full bg-violet-600" />历史压缩（③④⑤）</span>
             <span class="inline-flex items-center gap-1.5"><i class="h-2 w-2 rounded-full bg-orange-600" />工具字符配额（⑥⑦⑧⑨⑪）</span>
             <span class="inline-flex items-center gap-1.5"><i class="h-2 w-2 rounded-full bg-teal-600" />框架 token 上限（⑩）</span>
+            <span class="inline-flex items-center gap-1.5"><i class="h-2 w-2 rounded-full bg-cyan-600" />技能目录（⑫⑬⑭）</span>
           </div>
           <span class="ml-auto text-[11px] text-slate-400">图中数值为示意；实际运行时窗口/水位线以当前会话模型和运行时为准（弹层只读）</span>
         </div>
@@ -1306,11 +1460,12 @@ const displayShortState = (key: string): string => {
 
 const isKeyActive = (key: string): boolean => activeKeys.value.includes(key)
 
-const hlClass = (keys: string[], tone: 'budget' | 'compaction' | 'tools') => {
+const hlClass = (keys: string[], tone: 'budget' | 'compaction' | 'tools' | 'skills') => {
   const matched = keys.some((k) => activeKeys.value.includes(k))
   if (!matched) return ''
   if (tone === 'compaction') return 'cmg-hl-on cmg-hl-compaction'
   if (tone === 'tools') return 'cmg-hl-on cmg-hl-tools'
+  if (tone === 'skills') return 'cmg-hl-on cmg-hl-skills'
   return 'cmg-hl-on cmg-hl-budget'
 }
 
@@ -1318,6 +1473,7 @@ const badgeBgClass = (tone: ContextGuideParamDef['badgeTone']) => {
   if (tone === 'compaction') return 'bg-violet-600'
   if (tone === 'tools') return 'bg-orange-600'
   if (tone === 'tools-token') return 'bg-teal-600'
+  if (tone === 'skills') return 'bg-cyan-600'
   return 'bg-blue-600'
 }
 
@@ -1334,6 +1490,7 @@ const tabButtonClass = (id: ContextGuideTabId) => {
   }
   if (id === 'compaction') return 'border-violet-600 font-bold text-slate-900'
   if (id === 'tools') return 'border-orange-600 font-bold text-slate-900'
+  if (id === 'skills') return 'border-cyan-600 font-bold text-slate-900'
   return 'border-blue-600 font-bold text-slate-900'
 }
 
@@ -1341,6 +1498,7 @@ const tabBadgeClass = (id: ContextGuideTabId) => {
   if (activeTab.value !== id) return 'bg-slate-100 text-slate-500'
   if (id === 'compaction') return 'bg-violet-100 text-violet-700'
   if (id === 'tools') return 'bg-orange-100 text-orange-700'
+  if (id === 'skills') return 'bg-cyan-100 text-cyan-700'
   return 'bg-blue-100 text-blue-700'
 }
 
@@ -1350,6 +1508,7 @@ const chipClass = (p: ContextGuideParamDef) => {
   }
   if (p.group === 'compaction') return 'border-violet-600 bg-violet-50 font-semibold text-violet-800'
   if (p.group === 'tools') return 'border-orange-600 bg-orange-50 font-semibold text-orange-800'
+  if (p.group === 'skills') return 'border-cyan-600 bg-cyan-50 font-semibold text-cyan-800'
   return 'border-blue-600 bg-blue-50 font-semibold text-blue-800'
 }
 
@@ -1465,6 +1624,7 @@ const switchTab = (tab: ContextGuideTabId) => {
   if (tab === 'budget') activeKeys.value = ['agent_context_max_tokens']
   else if (tab === 'compaction') activeKeys.value = ['agent_context_compaction_enabled']
   else if (tab === 'tools') activeKeys.value = ['tool_result_hard_max_chars']
+  else if (tab === 'skills') activeKeys.value = ['skill_catalog_max_chars']
   else if (guideMode.value === 'trouble') applyTrouble(activeTroubleId.value || 'forgot')
   else applyStory(storyIndex.value)
 }
@@ -1648,6 +1808,11 @@ onUnmounted(() => {
 .cmg-hl-tools {
   border-color: #ea580c !important;
   box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.25);
+}
+
+.cmg-hl-skills {
+  border-color: #0891b2 !important;
+  box-shadow: 0 0 0 3px rgba(8, 145, 178, 0.25);
 }
 
 @media (prefers-reduced-motion: reduce) {

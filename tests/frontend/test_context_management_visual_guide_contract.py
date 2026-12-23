@@ -5,7 +5,7 @@
    里全部有对应图解定义（双向相等，防止后续新增配置项漏加图解）；
 2. 入口按钮只在 `agent_context` 分组出现，且在移动端隐藏（`hidden sm:inline-flex`）；
 3. 弹层严格只读，不引入 `axios`、不产生任何配置写请求；
-4. 保留 4 个页签、聊天端同名水位线（自动压缩触发线 / 请求输入上限）、痛点反查、
+4. 保留原有 4 个页签并新增「技能目录」页签、聊天端同名水位线（自动压缩触发线 / 请求输入上限）、痛点反查、
    4 幕情景控制、`prefers-reduced-motion`、无障碍语义与一键定位跳转接线。
 """
 
@@ -53,7 +53,7 @@ def test_guide_covers_every_agent_context_key_without_drift():
     """agent_context 分组的全部配置键必须与图解数据严格一致（零遗漏、零孤儿键）。"""
     schema_keys = _extract_agent_context_keys_from_schema(_read(CONFIG_SCHEMA))
     guide_keys = _extract_guide_param_keys(_read(GUIDE_DATA))
-    assert len(schema_keys) == 11
+    assert len(schema_keys) == 14
     assert set(guide_keys) == set(schema_keys), (
         f"图解键与 configSchema.agent_context 不一致："
         f"缺少={set(schema_keys) - set(guide_keys)}, 多余={set(guide_keys) - set(schema_keys)}"
@@ -90,7 +90,7 @@ def test_guide_modal_has_four_tabs_watermarks_units_and_controls():
     data = _read(GUIDE_DATA)
     modal = _read(GUIDE_MODAL)
 
-    for label in ("全景一张图", "上下文预算", "历史压缩", "工具结果配额"):
+    for label in ("全景一张图", "上下文预算", "历史压缩", "技能目录", "工具结果配额"):
         assert label in data
 
     # 水位线与聊天面板同名

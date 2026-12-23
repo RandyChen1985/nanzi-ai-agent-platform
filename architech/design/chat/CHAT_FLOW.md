@@ -644,9 +644,9 @@ ChatBI 流式正文中的 `<sql_plan>{...}</sql_plan>` 由前端 `MessageRendere
 | `agent_max_context_messages` | `20` | 发给 LLM 的历史消息条数上限 |
 | `llm_model_name` | `DeepSeek-V3.2` | Main/Assistant 默认模型名 |
 | `agent_tool_preflight_mode` | `soft` | 主助手工具预检：`off` / `soft` / `hard` |
-| `skill_catalog_max_chars` | `4000` | 每轮常驻技能目录的总字符预算 |
-| `skill_catalog_desc_chars` | `100` | 目录单条描述最大字符数 |
-| `skill_catalog_max_entries` | `50` | 目录最多列出的技能条数 |
+| `skill_catalog_max_chars` | `4000` | 每轮常驻技能目录的总字符预算（系统配置 → 上下文管理 → 技能目录，800–20000） |
+| `skill_catalog_desc_chars` | `100` | 目录单条描述最大字符数（同上，20–500） |
+| `skill_catalog_max_entries` | `50` | 目录最多列出的技能条数（同上，1–200） |
 | `SKILLS_DIR` | 见 `app/core/config.py` | 技能物理目录 |
 
 ---

@@ -2,6 +2,16 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-24 技能目录配置 · 分区折叠补齐
+
+|---|---|---|---|---|
+| 参数配置页的分区支持折叠/展开（补上原型中分区头的 +/− 开关）：整条分区标题栏可点击切换，`+/−` 按钮保留给键盘与读屏；标题行内 Embedding 来源切换按钮阻止冒泡、不会误触折叠；所有 `cfgSection` 都可折叠；按 `category::sectionId` 隔离状态、默认展开；折叠只隐藏正文并保留标题行、参数计数与 Embedding 来源分段器；快速跳转、跨组搜索、可视化说明定位到折叠分区里的参数时自动展开后再滚动；配置引导（含重播）的 config-* 步骤也会展开所在分区，锚点等待改为要求 getClientRects() 可见，避免引导打空 | `frontend/src/views/SystemConfig.vue`；测试：`tests/frontend/test_system_config_section_collapse_contract.py`（新增 7 条）；`tests/CHECKLIST.md` | 用户截图指出「原型中，分组支持折叠的，你落地实现呢」 | ✅ 新折叠契约 **7 passed**；`tests/frontend -k "config or context or skill"` **747 passed / 1 skipped**；`compile_vue_templates.cjs` 404 SFC / 0 problems；`vue-tsc -b` exit 0；`git diff --check` 通过；未跑前端全量 / 后端测试（本轮无后端改动） | 2026-12-24 |
+
+## 2026-12-24 技能目录常驻参数可配置（上下文管理）
+
+|---|---|---|---|---|
+| 系统配置 › 上下文管理 › 技能目录：技能目录常驻的 3 个预算参数可配置。在「历史压缩」和「工具结果配额」之间新增分区，三个键沿用现有参数行与未保存 / 审阅链路；后端写入侧拒绝非法值，迁移幂等新增配置行；上下文管理可视化说明同步 14 项并新增「技能目录」页签 | 数据库迁移：`db-prod/V241-add-skill-catalog-configs.sql`、`db-prod-pg/V139-add-skill-catalog-configs.sql`；后端：`app/services/ai/skills/catalog.py`（抽 `SKILL_CATALOG_SETTING_BOUNDS` + `validate_skill_catalog_setting`，读取侧复用同一边界）、`app/services/config_service.py`（三键写入校验）；前端：`frontend/src/constants/configSchema.ts`（新增「技能目录」分区 + 三项元信息）、`frontend/src/views/SystemConfig.vue`（数字输入 / 预设 / 范围提示 / 长说明 / 分组副标题）、`frontend/src/constants/contextManagementGuide.ts` + `frontend/src/components/system/ContextManagementGuideModal.vue`（11→14 项，新增技能目录页签与总览块）；文档：`FAQ.md`、`docs/html/A08-skills.html`、`architech/design/chat/CHAT_FLOW.md`、`docs/superpowers/plans/2026-12-24-skill-catalog-config.md`；原型：`prototypes/2026-12-24-skill-catalog-settings.html`、`prototypes/index.html`；测试：`tests/test_skill_catalog_config_validation.py`（新增，34 条）、`tests/test_skill_catalog_config_migration_contract.py`（新增，3 条）、`tests/frontend/test_skill_catalog_config_ui_contract.py`（新增，6 条）、`tests/frontend/test_context_management_visual_guide_contract.py`（11→14 守卫） | 用户说「还不能配置吧，放在上下文管理的分组里面，搞一个原型我看看」，确认原型后说「可以，落地开发」 | ✅ `tests/test_skill_catalog_config_validation.py` + `tests/test_skill_catalog_config_migration_contract.py` + `tests/services/ai/test_skill_catalog.py` **57 passed**；`tests/test_image_edit_configs_migration_contract.py` + 迁移契约 **9 passed**；放大 `tests/services/ai tests/ai -k skill` **307 passed**；定向前端契约 **120 passed**，放大 `-k "config or context or skill"` **740 passed / 1 skipped**；`compile_vue_templates.cjs` 404 SFC / 0 problems；`vue-tsc -b` exit 0；`git diff --check` 通过。**未执行**：迁移 SQL、`./dev.sh`、后端全量、前端全量 | 2026-12-24 |
+
 ## 2026-12-23 技能目录第四轮 Review 修复（resume 事件队列 / nudge 判定 / 文档同步）
 
 |---|---|---|---|---|
