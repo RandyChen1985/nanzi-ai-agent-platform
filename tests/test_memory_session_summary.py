@@ -1,4 +1,5 @@
 """Session summary debounce and memory_search user isolation."""
+import asyncio
 import json
 import time
 from unittest.mock import AsyncMock, patch
@@ -77,6 +78,208 @@ async def test_should_run_after_enough_turns():
     ):
         ok = await SessionSummaryService.should_run("u1", "conv1", "assistant reply long enough")
         assert ok is True
+
+
+class _FakeDebounceRedis:
+    def __init__(self, data):
+        self.data = dict(data)
+
+    async def get(self, key):
+        return self.data.get(key)
+
+    async def set(self, key, value, ex=None):
+        self.data[key] = value
+        return True
+
+
+async def _summary_config_get_int(key, default=0):
+    return {
+        "memory_summarize_min_assistant_chars": 10,
+        "memory_summarize_debounce_seconds": 300,
+        "memory_summarize_debounce_turns": 3,
+    }.get(key, default)
+
+
+def _summary_merge_patches(redis):
+    from contextlib import ExitStack
+
+    stack = ExitStack()
+    stack.enter_context(
+        patch.object(
+            SessionSummaryService, "is_enabled", new_callable=AsyncMock, return_value=True
+        )
+    )
+    stack.enter_context(
+        patch(
+            "app.services.ai.session_summary_service.get_redis",
+            new_callable=AsyncMock,
+            return_value=redis,
+        )
+    )
+    stack.enter_context(
+        patch(
+            "app.services.ai.session_summary_service.memory_service.get_history",
+            new_callable=AsyncMock,
+            return_value=[
+                {"role": "user", "content": "q1", "seq": 1},
+                {"role": "assistant", "content": "a1", "seq": 2},
+            ],
+        )
+    )
+    stack.enter_context(
+        patch(
+            "app.services.ai.session_summary_service.MemoryConfigService.get_int",
+            side_effect=_summary_config_get_int,
+        )
+    )
+    stack.enter_context(
+        patch(
+            "app.services.ai.session_summary_service.EmbeddingClient.embed_text",
+            new_callable=AsyncMock,
+            return_value=[0.1],
+        )
+    )
+    stack.enter_context(
+        patch(
+            "app.services.ai.session_summary_service.MemoryIndexService.list_summaries",
+            new_callable=AsyncMock,
+            return_value=[],
+        )
+    )
+    stack.enter_context(
+        patch(
+            "app.services.ai.session_summary_service.DailySummaryService.refresh_for_date",
+            new_callable=AsyncMock,
+        )
+    )
+    return stack
+
+
+def _seed_debounce_redis():
+    return _FakeDebounceRedis(
+        {
+            "memory:debounce:u:c": json.dumps(
+                {"last_run": 0, "pending_turns": 2, "synced_len": 0, "synced_seq": 0}
+            ),
+            "conversation:u:c:seq_counter": "2",
+            "conversation:u:c:context_revision": "0",
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_stale_snapshot_rolls_back_debounce_trigger_for_next_turn():
+    """摘要生成期间来新消息→旧快照被拒，不能把触发进度（last_run/pending）吞掉。"""
+    redis = _seed_debounce_redis()
+
+    async def _lose_race(_synthetic):
+        redis.data["conversation:u:c:seq_counter"] = "3"
+        return {"title": "t", "summary": "s", "memory_type": "general"}
+
+    with _summary_merge_patches(redis):
+        with patch.object(
+            SessionSummaryService, "_schedule_summary_retry"
+        ) as mock_schedule, patch(
+            "app.services.ai.session_summary_service.ConversationSummarizer.summarize",
+            new_callable=AsyncMock,
+            side_effect=_lose_race,
+        ), patch(
+            "app.services.ai.session_summary_service.MemoryIndexService.upsert_summary",
+            new_callable=AsyncMock,
+        ) as mock_upsert:
+            await SessionSummaryService.merge_session_summary("u", "c", "assistant reply long enough")
+
+            assert mock_upsert.await_count == 0
+            state = json.loads(redis.data["memory:debounce:u:c"])
+            assert state["pending_turns"] == 2
+            assert state["last_run"] == 0
+            mock_schedule.assert_called_once()
+            assert mock_schedule.call_args.args[:2] == ("u", "c")
+            assert mock_schedule.call_args.args[3] == 300
+            # 下一条消息到来时（pending 2→3）必须还能再次触发，而不是被吞掉。
+            assert await SessionSummaryService.should_run("u", "c", "assistant reply long enough") is True
+
+
+@pytest.mark.asyncio
+async def test_summarize_exception_rolls_back_debounce_trigger():
+    redis = _seed_debounce_redis()
+    with _summary_merge_patches(redis):
+        with patch.object(
+            SessionSummaryService, "_schedule_summary_retry"
+        ) as mock_schedule, patch(
+            "app.services.ai.session_summary_service.ConversationSummarizer.summarize",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("model down"),
+        ):
+            await SessionSummaryService.merge_session_summary("u", "c", "assistant reply long enough")
+
+    state = json.loads(redis.data["memory:debounce:u:c"])
+    assert state["pending_turns"] == 2
+    assert state["last_run"] == 0
+    mock_schedule.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_successful_summary_keeps_consumed_debounce_state():
+    redis = _seed_debounce_redis()
+    with _summary_merge_patches(redis):
+        with patch.object(
+            SessionSummaryService, "_cancel_summary_retry"
+        ) as mock_cancel, patch(
+            "app.services.ai.session_summary_service.ConversationSummarizer.summarize",
+            new_callable=AsyncMock,
+            return_value={"title": "t", "summary": "s", "memory_type": "general"},
+        ), patch(
+            "app.services.ai.session_summary_service.MemoryIndexService.upsert_summary",
+            new_callable=AsyncMock,
+            return_value=True,
+        ):
+            await SessionSummaryService.merge_session_summary("u", "c", "assistant reply long enough")
+
+    state = json.loads(redis.data["memory:debounce:u:c"])
+    assert state["pending_turns"] == 0
+    assert state["last_run"] > 0
+    assert state["synced_seq"] == 2
+    mock_cancel.assert_called_once_with("u", "c")
+
+
+@pytest.mark.asyncio
+async def test_scheduled_summary_retry_runs_merge_after_delay():
+    from app.services.ai import session_summary_service as summary_module
+
+    with patch.object(
+        SessionSummaryService, "merge_session_summary", new_callable=AsyncMock
+    ) as mock_merge:
+        SessionSummaryService._schedule_summary_retry("u", "c", "assistant reply", 0.05)
+        assert ("u", "c") in summary_module._SUMMARY_RETRY_TASKS
+        await asyncio.sleep(0.2)
+
+        assert mock_merge.await_count == 1
+        assert mock_merge.call_args.args[:2] == ("u", "c")
+        assert ("u", "c") not in summary_module._SUMMARY_RETRY_TASKS
+
+
+@pytest.mark.asyncio
+async def test_rejected_conditional_summary_write_rolls_back_debounce_trigger():
+    redis = _seed_debounce_redis()
+    with _summary_merge_patches(redis):
+        with patch.object(
+            SessionSummaryService, "_schedule_summary_retry"
+        ) as mock_schedule, patch(
+            "app.services.ai.session_summary_service.ConversationSummarizer.summarize",
+            new_callable=AsyncMock,
+            return_value={"title": "t", "summary": "s", "memory_type": "general"},
+        ), patch(
+            "app.services.ai.session_summary_service.MemoryIndexService.upsert_summary",
+            new_callable=AsyncMock,
+            return_value=False,
+        ):
+            await SessionSummaryService.merge_session_summary("u", "c", "assistant reply long enough")
+
+    state = json.loads(redis.data["memory:debounce:u:c"])
+    assert state["pending_turns"] == 2
+    mock_schedule.assert_called_once()
+    assert state["last_run"] == 0
 
 
 @pytest.mark.asyncio

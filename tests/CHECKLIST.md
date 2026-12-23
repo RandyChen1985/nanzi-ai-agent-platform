@@ -2,6 +2,11 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-23 会话摘要防抖失败回滚（触发进度不再被吞）
+
+|---|---|---|---|---|
+| 修复会话摘要生成失败/快照失效时 debounce 触发进度被提前消费、摘要长期缺失 | `app/services/ai/session_summary_service.py`：`merge_session_summary` 在 `should_run` 前快照 debounce 状态；`_merge_session_summary_unlocked` 返回 bool；快照失效（生成期间有新消息）、条件写被拒、模型异常等未写成时回滚 `last_run` / `pending_turns`，下一条消息可重新触发；失败回滚后还会按 `memory_summarize_debounce_seconds` 安排一次 `spawn_detached` 延迟重试（成功时取消、同会话去重），补齐用户停聊且不触发 finalize 时没有定时重试的空档；`force` 路径不变 | 复现：`pending_turns=2` → should_run 触发清零并 `last_run=now` → 生成期间 seq 2→3 → stale 拒绝（upsert 0 次）但状态已被消费，后续触发不了；回滚后 pending 恢复 2，下一条消息可再触发 | ✅ `tests/test_memory_session_summary.py` 新增 5 条（stale 回滚、模型异常回滚、条件写被拒回滚、成功仍消费并取消重试、延迟重试到点触发）；相关 memory 测试 71 passed，引用摘要服务的其余测试 43 passed | 2026-12-23 |
+
 ## 2026-12-23 ChatBI 最终 SQL 门禁改显式 query_role（防误拦 + probe 参考回答）
 
 |---|---|---|---|---|
