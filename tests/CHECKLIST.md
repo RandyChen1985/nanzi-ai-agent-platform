@@ -5,7 +5,7 @@
 ## 2026-12-23 会话摘要防抖失败回滚（触发进度不再被吞）
 
 |---|---|---|---|---|
-| 修复会话摘要生成失败/快照失效时 debounce 触发进度被提前消费、摘要长期缺失 | `app/services/ai/session_summary_service.py`：`merge_session_summary` 在 `should_run` 前快照 debounce 状态；`_merge_session_summary_unlocked` 返回 bool；快照失效（生成期间有新消息）、条件写被拒、模型异常等未写成时回滚 `last_run` / `pending_turns`，下一条消息可重新触发；失败回滚后还会按 `memory_summarize_debounce_seconds` 安排一次 `spawn_detached` 延迟重试（成功时取消、同会话去重），补齐用户停聊且不触发 finalize 时没有定时重试的空档；`force` 路径不变 | 复现：`pending_turns=2` → should_run 触发清零并 `last_run=now` → 生成期间 seq 2→3 → stale 拒绝（upsert 0 次）但状态已被消费，后续触发不了；回滚后 pending 恢复 2，下一条消息可再触发 | ✅ `tests/test_memory_session_summary.py` 新增 5 条（stale 回滚、模型异常回滚、条件写被拒回滚、成功仍消费并取消重试、延迟重试到点触发）；相关 memory 测试 71 passed，引用摘要服务的其余测试 43 passed | 2026-12-23 |
+| 修复会话摘要生成失败/快照失效时 debounce 触发进度被提前消费、摘要长期缺失 | `app/services/ai/session_summary_service.py`：`merge_session_summary` 在 `should_run` 前快照 debounce 状态；`_merge_session_summary_unlocked` 返回 bool；快照失效（生成期间有新消息）、条件写被拒、模型异常等未写成时回滚 `last_run` / `pending_turns`，下一条消息可重新触发；失败回滚后按 `memory_summarize_debounce_seconds` × 重试轮次退避安排 `spawn_detached` 延迟重试（最多 3 次；成功时取消、同会话去重；debounce<=0 不排以防热循环），补齐用户停聊且不触发 finalize 时没有定时重试的空档；摘要 upsert 成功后先推进 `synced_seq`；若此时快照已变旧或每日刷新失败，仍回滚触发并重试（下一轮只增量、不再重跑同快照 LLM）；`should_run` 等所有 debounce 状态 TTL 统一为 max(600, debounce×8) 覆盖退避；`force` 路径不变 | 复现：`pending_turns=2` → should_run 触发清零并 `last_run=now` → 生成期间 seq 2→3 → stale 拒绝（upsert 0 次）但状态已被消费，后续触发不了；回滚后 pending 恢复 2，下一条消息可再触发 | ✅ `tests/test_memory_session_summary.py` 新增 9 条（stale 回滚、模型异常回滚、条件写被拒回滚、成功仍消费并取消重试、延迟重试到点触发、退避与次数上限、debounce=0 不排重试、写后 stale 推进游标并重试、写后维护失败增量重试）；相关 memory 测试 75 passed，引用摘要服务的其余测试 43 passed | 2026-12-23 |
 
 ## 2026-12-23 ChatBI 最终 SQL 门禁改显式 query_role（防误拦 + probe 参考回答）
 

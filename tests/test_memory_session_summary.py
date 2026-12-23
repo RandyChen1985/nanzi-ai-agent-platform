@@ -250,13 +250,110 @@ async def test_scheduled_summary_retry_runs_merge_after_delay():
     with patch.object(
         SessionSummaryService, "merge_session_summary", new_callable=AsyncMock
     ) as mock_merge:
-        SessionSummaryService._schedule_summary_retry("u", "c", "assistant reply", 0.05)
-        assert ("u", "c") in summary_module._SUMMARY_RETRY_TASKS
+        SessionSummaryService._schedule_summary_retry("u-delay", "c-delay", "assistant reply", 0.05)
+        assert ("u-delay", "c-delay") in summary_module._SUMMARY_RETRY_TASKS
+        assert summary_module._SUMMARY_RETRY_ATTEMPTS[("u-delay", "c-delay")] == 1
         await asyncio.sleep(0.2)
 
         assert mock_merge.await_count == 1
-        assert mock_merge.call_args.args[:2] == ("u", "c")
-        assert ("u", "c") not in summary_module._SUMMARY_RETRY_TASKS
+        assert mock_merge.call_args.args[:2] == ("u-delay", "c-delay")
+        assert ("u-delay", "c-delay") not in summary_module._SUMMARY_RETRY_TASKS
+        summary_module._SUMMARY_RETRY_ATTEMPTS.pop(("u-delay", "c-delay"), None)
+
+
+@pytest.mark.asyncio
+async def test_summary_retry_backoff_and_attempt_limit():
+    from app.services.ai import session_summary_service as summary_module
+
+    key = ("u-backoff", "c-backoff")
+    summary_module._SUMMARY_RETRY_ATTEMPTS[key] = 1
+    try:
+        with patch.object(
+            SessionSummaryService, "merge_session_summary", new_callable=AsyncMock
+        ) as mock_merge:
+            SessionSummaryService._schedule_summary_retry(*key, "assistant reply", 0.02)
+            assert summary_module._SUMMARY_RETRY_ATTEMPTS[key] == 2
+            await asyncio.sleep(0.15)
+            assert mock_merge.await_count == 1
+
+            summary_module._SUMMARY_RETRY_ATTEMPTS[key] = summary_module._SUMMARY_RETRY_MAX_ATTEMPTS
+            SessionSummaryService._schedule_summary_retry(*key, "assistant reply", 0.02)
+            assert key not in summary_module._SUMMARY_RETRY_TASKS
+    finally:
+        summary_module._SUMMARY_RETRY_ATTEMPTS.pop(key, None)
+
+
+@pytest.mark.asyncio
+async def test_summary_written_then_stale_advances_cursor_and_retries():
+    """摘要已 upsert 成功后快照才变旧：推进游标 + 回滚触发进度，下一轮只增量。"""
+    redis = _seed_debounce_redis()
+    with _summary_merge_patches(redis):
+        with patch.object(
+            SessionSummaryService, "_schedule_summary_retry"
+        ) as mock_schedule, patch.object(
+            SessionSummaryService, "_cancel_summary_retry"
+        ) as mock_cancel, patch.object(
+            SessionSummaryService,
+            "_snapshot_is_current",
+            new_callable=AsyncMock,
+            side_effect=[True, True, False],
+        ), patch(
+            "app.services.ai.session_summary_service.ConversationSummarizer.summarize",
+            new_callable=AsyncMock,
+            return_value={"title": "t", "summary": "s", "memory_type": "general"},
+        ), patch(
+            "app.services.ai.session_summary_service.MemoryIndexService.upsert_summary",
+            new_callable=AsyncMock,
+        ) as mock_upsert:
+            await SessionSummaryService.merge_session_summary("u", "c", "assistant reply long enough")
+            assert mock_upsert.await_count == 1
+            assert mock_schedule.call_count == 1
+            assert mock_cancel.call_count == 0
+            state = json.loads(redis.data["memory:debounce:u:c"])
+            assert state["pending_turns"] == 2
+            assert state["last_run"] == 0
+            # 已写成的摘要覆盖到 seq=2，游标推进后重试不会重跑同一快照的 LLM。
+            assert state["synced_seq"] == 2
+            assert state["synced_len"] == 2
+
+
+@pytest.mark.asyncio
+async def test_zero_debounce_does_not_schedule_tight_retry_loop():
+    from app.services.ai import session_summary_service as summary_module
+
+    SessionSummaryService._schedule_summary_retry("u-zero", "c-zero", "assistant reply", 0)
+    assert ("u-zero", "c-zero") not in summary_module._SUMMARY_RETRY_TASKS
+
+
+@pytest.mark.asyncio
+async def test_post_write_maintenance_failure_advances_cursor_and_retries():
+    redis = _seed_debounce_redis()
+    with _summary_merge_patches(redis):
+        with patch.object(
+            SessionSummaryService, "_schedule_summary_retry"
+        ) as mock_schedule, patch.object(
+            SessionSummaryService,
+            "_snapshot_is_current",
+            new_callable=AsyncMock,
+            return_value=True,
+        ), patch(
+            "app.services.ai.session_summary_service.ConversationSummarizer.summarize",
+            new_callable=AsyncMock,
+            return_value={"title": "t", "summary": "s", "memory_type": "general"},
+        ), patch(
+            "app.services.ai.session_summary_service.MemoryIndexService.upsert_summary",
+            new_callable=AsyncMock,
+        ) as mock_upsert, patch(
+            "app.services.ai.session_summary_service.DailySummaryService.refresh_for_date",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("daily down"),
+        ):
+            await SessionSummaryService.merge_session_summary("u", "c", "assistant reply long enough")
+            assert mock_upsert.await_count == 1
+            assert mock_schedule.call_count == 1
+            state = json.loads(redis.data["memory:debounce:u:c"])
+            assert state["pending_turns"] == 2
+            assert state["synced_seq"] == 2
 
 
 @pytest.mark.asyncio
