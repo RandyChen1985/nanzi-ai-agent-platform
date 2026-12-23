@@ -2,6 +2,11 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-23 模型选择器名称 + ID 展示（方案 A 已落地）
+
+|---|---|---|---|---|
+| 模型选择器按「模型名称」主显示、model_id 小号辅助（方案 A：菜单名称主标题 + 类型/思考标签 + 小号等宽 ID；版本配置触发器名称 + 小号 ID 同行；对话输入框触发器只显示名称；名称与 ID 相同不重复、名称为空回退 ID、搜索名称或 ID 命中高亮） | 原型：`prototypes/2026-12-23-model-selector-name-id.html`、`prototypes/index.html`（`python3 prototypes/build_index.py` 重新生成）；前端：`frontend/src/utils/modelSelect.ts`（新增 `modelDisplayInfo` / `highlightMatchSegments`，`buildModelOptions` 附带 displayName / modelId / meta / multimodal）、`frontend/src/components/common/ModelSelect.vue`（`showModelId` 改为富展示：菜单逐行展示名称 / 类型 / ID，触发器名称 + 小号 ID）、`frontend/src/components/embed/ChatInput.vue`（模型菜单显示小号 model_id、类型 / 深度思考标签与搜索高亮；触发器仍只显示名称）、`frontend/src/components/agent/AgentVersionEditorDrawer.vue`（编排 / 合成两个 ModelSelect 传 `show-model-id`）；测试：`tests/frontend/test_model_select_behavior.py`（+4 纯函数行为）、`tests/frontend/test_model_selector_name_id_contract.py`（新增 3 条）、`tests/frontend/model_select_ssr.cjs` 与 `tests/frontend/test_model_select_contract.py`（旧「名称 (ID)」断言更新为分离展示） | **需求来源（用户截图 + 提问）**：版本配置与对话输入框的模型下拉当前显示 `name || model_id`，模型管理里的 name 恰好等于 id 时只剩 id，希望按「模型管理 › 模型名称」主显示并带小号 ID 便于核对。**用户确认**：三方案原型后选方案 A，并按反馈把对话输入框触发器收窄为只显示名称。**实现口径**：选中值 / 保存字段仍为 `model_id`，不改后端、接口与数据；名称取模型管理的 name，空则回退 ID，name === id 时不再重复；菜单保留类型（文本 / 多模态 / 语音识别 / Embedding）与深度思考标签；搜索名称或 ID 命中高亮；`showModelId` 控制富展示，版本配置与系统配置均已开启（系统配置三处 ModelSelect 同步采用新展示）。**Review 加固**：① 菜单改为按视口可用空间动态定高、决定上/下展开（新增 `resolveModelMenuPlacement` 行为用例），修掉新增第三行后固定阈值导致底部选项被裁的固有缺陷；② 搜索高亮改用原始字符串上的大小写不敏感正则，避免 `toLowerCase()` 改变 UTF-16 长度后 slice 错位；③ 小号 model_id 的 `text-gray-400` 提为 `text-gray-500` 改善对比度；④ ChatInput 菜单列表高度 280→360 是为容纳新增 ID 行，非误改；⑤ 搜索词变化时重置键盘高亮到首个模型候选（无匹配则 -1，避免回车误选空选项），修掉筛选后回车无反应（新增 `resolveModelSearchActiveIndex` 行为用例）。 | ✅ 定向前端契约：模型选择 / 展示相关 62 文件 **633 passed**；SystemConfig 相关 73 文件 **755 passed / 1 skipped**；`vue-tsc -b` exit 0；`node tests/frontend/compile_vue_templates.cjs` **404 SFC / 0 problems**；`node tests/frontend/vue_sfc_build_check.cjs` **404 / 404**；原型无头 Chrome 验证通过。**未跑**：后端全量、前端全量、`./dev.sh`、`git commit` | 2026-12-23 |
+
 ## 2026-12-22 待提交批次 Review 缺陷补修（ChatBI 相对时间门禁 + 模型凭据来源）
 
 |---|---|---|---|---|

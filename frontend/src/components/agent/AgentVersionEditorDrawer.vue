@@ -1078,6 +1078,7 @@ const externalCreationMissingFields = computed(() => {
                 <ModelSelect
                   :model-value="versionForm.model_name || ''"
                   :models="llmModels()"
+                  show-model-id
                   :disabled="!canEditVersion"
                   placeholder="选择编排模型..."
                   disabled-hint="当前版本不可编辑，无法切换模型"
@@ -1122,6 +1123,7 @@ const externalCreationMissingFields = computed(() => {
                 <ModelSelect
                   :model-value="versionForm.synthesis_model_name || ''"
                   :models="llmModels()"
+                  show-model-id
                   :disabled="!canEditVersion"
                   allow-empty
                   empty-label="跟随编排模型"

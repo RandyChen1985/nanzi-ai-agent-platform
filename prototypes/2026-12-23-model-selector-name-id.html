@@ -1,0 +1,796 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="方案对比" />
+<title>模型选择器 · 名称主显示 + 小号模型 ID 原型</title>
+<style>
+  :root {
+    --bg: #f2f4f8;
+    --surface: #ffffff;
+    --line: #e3e7ee;
+    --line-soft: #eef1f5;
+    --ink: #0f172a;
+    --ink-2: #475569;
+    --ink-3: #64748b;
+    --ink-4: #98a2b3;
+    --primary: #1677ff;
+    --primary-soft: #eff6ff;
+    --primary-line: #bfdbfe;
+    --emerald: #059669;
+    --emerald-soft: #ecfdf5;
+    --emerald-line: #a7f3d0;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, .05);
+    --shadow-md: 0 10px 30px rgba(15, 23, 42, .07);
+    --shadow-menu: 0 18px 44px rgba(15, 23, 42, .16), 0 2px 6px rgba(15, 23, 42, .05);
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font: 13px/1.55 var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input { font: inherit; }
+
+  /* ============ 原型控制条 ============ */
+  .proto-bar {
+    position: sticky;
+    top: 0;
+    z-index: 60;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 18px;
+    padding: 9px 20px;
+    background: #0f172a;
+    color: #e2e8f0;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, .06);
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 650; letter-spacing: .01em; white-space: nowrap; }
+  .brand-mark {
+    display: inline-grid;
+    place-items: center;
+    width: 22px; height: 22px;
+    border-radius: 6px;
+    background: linear-gradient(135deg, #60a5fa, #1677ff);
+    color: #fff;
+    font-size: 11px; font-weight: 800;
+  }
+  .bar-group { display: flex; align-items: center; gap: 7px; }
+  .bar-label { font-size: 11px; color: #94a3b8; white-space: nowrap; }
+  .seg { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: rgba(255, 255, 255, .08); }
+  .seg button {
+    display: inline-flex; align-items: center; gap: 3px;
+    padding: 4px 10px;
+    border: 0; border-radius: 7px;
+    background: transparent; color: #cbd5e1;
+    font-size: 12px; font-weight: 500;
+    white-space: nowrap; cursor: pointer;
+    transition: background .12s, color .12s;
+  }
+  .seg button:hover { color: #fff; }
+  .seg button.on { background: #fff; color: #0f172a; font-weight: 650; }
+  .seg button em {
+    font-style: normal; font-size: 10px; line-height: 1.4;
+    padding: 0 4px; border-radius: 999px;
+    background: rgba(22, 119, 255, .14); color: #1d4ed8;
+  }
+  .seg button.on em { background: #dbeafe; }
+
+  /* ============ 页面 ============ */
+  .page { max-width: 1160px; margin: 0 auto; padding: 22px 20px 64px; }
+  .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+  .page-head h1 { margin: 0; font-size: 21px; line-height: 1.35; letter-spacing: -.01em; }
+  .page-head p { margin: 6px 0 0; font-size: 12.5px; color: var(--ink-3); }
+  .page-head p b { color: var(--ink-2); font-weight: 600; }
+  .rule-chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 999px; background: #fff; color: var(--ink-3); font-size: 11px; white-space: nowrap; }
+  .chip b { color: var(--ink); font-weight: 650; }
+
+  .variant-note {
+    display: block;
+    margin-bottom: 12px;
+    padding: 9px 12px;
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--primary);
+    border-radius: 10px;
+    background: #fff;
+    color: var(--ink-2);
+    font-size: 12px;
+    line-height: 1.6;
+  }
+  .variant-note strong { color: var(--ink); }
+
+  /* ============ 模拟界面外壳 ============ */
+  .mock-window {
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: #fff;
+    box-shadow: var(--shadow-md);
+  }
+
+  /* ============ 版本配置 ============ */
+  .agent { padding: 0; }
+  .wizard-top { padding: 20px 26px 14px; border-bottom: 1px solid var(--line-soft); }
+  .wizard-title { font-size: 21px; font-weight: 750; letter-spacing: -.01em; }
+  .new-badge { display: inline-block; margin-left: 6px; padding: 1px 7px; border: 1px solid var(--primary-line); border-radius: 999px; background: var(--primary-soft); color: #1d4ed8; font-size: 10.5px; font-weight: 650; vertical-align: 3px; }
+  .wizard-sub { margin-top: 3px; font-size: 12px; color: var(--ink-3); }
+  .wizard-body { padding: 16px 26px 22px; }
+  .step-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+  .step { display: inline-flex; align-items: center; gap: 6px; color: #8a96a8; white-space: nowrap; }
+  .step i { display: inline-grid; place-items: center; width: 22px; height: 22px; border: 1px solid #dbe1ea; border-radius: 50%; font-style: normal; font-size: 11px; }
+  .step.active { padding: 4px 11px 4px 5px; border-radius: 9px; background: var(--primary); color: #fff; font-weight: 650; }
+  .step.active i { border-color: rgba(255, 255, 255, .55); background: rgba(255, 255, 255, .16); }
+  .step-sep { color: #c1c9d6; font-size: 14px; }
+  .step-meta { margin-top: 8px; font-size: 11px; color: #97a2b2; }
+  .section-desc { margin: 18px 0 14px; font-size: 13.5px; color: var(--ink-2); }
+  .model-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+  @media (max-width: 880px) { .model-grid { grid-template-columns: 1fr; } }
+
+  .model-card {
+    position: relative;
+    padding: 16px 18px 15px;
+    border: 1px solid var(--line);
+    border-left: 4px solid #3b82f6;
+    border-radius: 12px;
+    background: #fff;
+  }
+  .model-card.card-emerald { border-left-color: #10b981; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .card-title { font-size: 14.5px; font-weight: 750; color: #111827; }
+  .card-title .en { font-weight: 500; font-size: 12.5px; color: var(--ink-3); }
+  .card-optional { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; color: var(--ink-4); font-size: 10px; }
+  .card-desc { margin: 3px 0 10px; font-size: 11px; color: var(--ink-4); }
+
+  .field { position: relative; }
+
+  .trigger {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    width: 100%; min-height: 42px;
+    padding: 7px 11px;
+    border: 1px solid #d8dee8;
+    border-radius: 10px;
+    background: #fff;
+    color: var(--ink);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color .12s, box-shadow .12s;
+  }
+  .trigger:hover { border-color: #c3cbd9; }
+  .trigger.is-open.accent-blue { border-color: #7fb3ff; box-shadow: 0 0 0 3px rgba(22, 119, 255, .12); }
+  .trigger.is-open.accent-emerald { border-color: #52c79a; box-shadow: 0 0 0 3px rgba(5, 150, 105, .11); }
+  .trigger.is-placeholder .trg-name { color: var(--ink-4); font-weight: 500; }
+  .trg-main { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow: hidden; flex: 1; }
+  .trg-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: #0f172a; }
+  .trg-id { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 10.5px; line-height: 1.3; color: #9aa5b7; }
+  .chev { width: 15px; height: 15px; flex: 0 0 auto; color: #a3adbd; transition: transform .18s ease; }
+  .trigger.is-open .chev { transform: rotate(180deg); }
+
+  .temp-wrap { margin-top: 12px; }
+  .temp-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--ink-2); }
+  .temp-row b { font-weight: 650; color: #334155; }
+  .temp-presets { display: flex; gap: 4px; }
+  .temp-preset { padding: 1px 8px; border: 1px solid var(--line); border-radius: 5px; background: #fff; color: var(--ink-3); font-size: 10.5px; cursor: pointer; }
+  .temp-preset:hover { background: #f8fafc; }
+  .temp-range { width: 100%; height: 4px; margin: 12px 0 8px; accent-color: #1677ff; cursor: pointer; }
+  .card-emerald .temp-range { accent-color: #059669; }
+  .temp-hint { font-size: 11px; color: var(--ink-3); }
+
+  .strategy-line { margin-top: 16px; padding: 10px 12px; border: 1px solid #e8edf5; border-radius: 10px; background: #f8fafc; color: var(--ink-2); font-size: 12px; line-height: 1.75; }
+  .strategy-line .strat-id { margin-left: 5px; font-family: var(--font-mono); font-size: 10.5px; color: #99a4b6; }
+  .strategy-line .arrow { margin: 0 6px; color: #aeb7c5; }
+
+  /* ============ 模型下拉菜单 ============ */
+  .menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 30;
+    width: 100%;
+    overflow: hidden;
+    border: 1px solid #dde3ec;
+    border-radius: 12px;
+    background: #fff;
+    box-shadow: var(--shadow-menu);
+    text-align: left;
+  }
+  .menu--up { top: auto; bottom: calc(100% + 10px); left: auto; right: 0; width: min(390px, calc(100vw - 48px)); }
+
+  .menu-head { padding: 8px; border-bottom: 1px solid var(--line-soft); }
+  .search { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px; border: 1px solid #dde3ec; border-radius: 8px; background: #fff; }
+  .search:focus-within { border-color: #8ebcff; box-shadow: 0 0 0 3px rgba(22, 119, 255, .1); }
+  .search svg { width: 13px; height: 13px; flex: 0 0 auto; color: #9aa5b7; }
+  .search input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 12px; }
+  .search input::placeholder { color: #a2acba; }
+  .menu-meta { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; padding: 0 1px; font-size: 10px; color: #9aa5b7; }
+  .menu-meta .kbd-hint { white-space: nowrap; }
+  .menu-list { max-height: 356px; overflow-y: auto; overscroll-behavior: contain; padding: 6px; }
+  .menu--up .menu-list { max-height: 340px; }
+
+  .opt {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    width: 100%;
+    padding: 8px 10px;
+    border: 0; border-radius: 9px;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background .12s;
+  }
+  .opt:hover { background: #f6f9fd; }
+  .opt.is-active { background: #f1f7ff; }
+  .opt.is-selected { background: var(--primary-soft); }
+  .opt.is-selected .opt-name { color: #0f68e2; }
+  .opt-body { min-width: 0; flex: 1; }
+  .opt-name-row { display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .opt-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; line-height: 1.35; color: #0f172a; }
+  .opt-check { display: inline-flex; flex: 0 0 auto; color: var(--primary); }
+  .opt-check svg { width: 14px; height: 14px; }
+  .opt-id-inline { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 10.5px; color: #98a3b5; }
+  .opt-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 2px; font-size: 11px; line-height: 1.4; color: #7c8798; }
+  .opt-meta .type { display: inline-flex; align-items: center; gap: 3px; }
+  .opt-meta svg { width: 11px; height: 11px; flex: 0 0 auto; color: #9aa5b7; }
+  .opt-meta .dot { color: #c3cbd9; }
+  .opt-id { display: block; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 10.5px; line-height: 1.5; color: #98a3b5; }
+  .opt-side { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+  .pill { display: inline-flex; align-items: center; gap: 1px; padding: 3px 7px; border-radius: 999px; background: #f2f4f7; color: #4c586a; font-size: 11px; line-height: 1.3; white-space: nowrap; }
+  .pill svg { width: 10px; height: 10px; color: #8a96a8; }
+  .opt.is-selected .pill { background: #dcebff; color: #1d62c8; }
+  .opt.is-pin { margin-bottom: 2px; }
+  .opt.is-pin .opt-name { color: #0f172a; }
+
+  mark { padding: 0 1px; border-radius: 2px; background: #dbeafe; color: #0b4aa8; }
+
+  .empty { padding: 20px 8px 16px; text-align: center; color: #8491a4; font-size: 12px; }
+  .empty span { display: block; margin-top: 3px; font-size: 10.5px; color: #a4adbb; }
+
+  /* ============ 对话输入框 ============ */
+  .chat-mock { max-width: 860px; margin: 0 auto; border-radius: 16px; background: #f8fafc; }
+  .chat-head { display: flex; align-items: center; gap: 10px; padding: 13px 18px; border-bottom: 1px solid var(--line); border-radius: 16px 16px 0 0; background: #fff; }
+  .chat-avatar { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, #93c5fd, #3b82f6); color: #fff; font-size: 12px; font-weight: 700; }
+  .chat-name { font-size: 12.5px; font-weight: 650; }
+  .chat-status { font-size: 10.5px; color: #93a0b2; margin-top: 1px; }
+  .chat-body { display: flex; flex-direction: column; gap: 14px; min-height: 250px; padding: 24px 22px; }
+  .msg { display: flex; }
+  .msg.user { justify-content: flex-end; }
+  .bubble { max-width: 74%; padding: 9px 13px; border-radius: 14px; font-size: 12.5px; line-height: 1.65; }
+  .msg.user .bubble { border-bottom-right-radius: 4px; background: var(--primary); color: #fff; }
+  .msg.ai .bubble { border: 1px solid var(--line); border-bottom-left-radius: 4px; background: #fff; color: #334155; }
+  .composer-wrap { padding: 14px 18px 18px; border-top: 1px solid var(--line); background: #fff; border-radius: 0 0 16px 16px; }
+  .composer { padding: 12px 12px 10px; border: 1px solid #dce3ed; border-radius: 14px; background: #fff; box-shadow: var(--shadow-sm); }
+  .composer-placeholder { padding: 2px 4px 14px; color: #b1bac8; font-size: 12.5px; }
+  .composer-tools { display: flex; align-items: center; gap: 8px; }
+  .composer-tip { color: #a0abb9; font-size: 10.5px; white-space: nowrap; }
+  .composer-spacer { flex: 1; }
+  .chat-model-anchor { position: relative; min-width: 0; }
+  .trigger-chat { display: inline-flex; align-items: center; gap: 5px; max-width: min(330px, 46vw); height: 28px; padding: 0 7px; border: 0; border-radius: 999px; background: transparent; color: #334155; cursor: pointer; transition: background .12s; }
+  .trigger-chat:hover { background: #f1f5f9; }
+  .trigger-chat .trg-main { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+  .trigger-chat .trg-name { font-size: 11.5px; font-weight: 650; }
+  .trigger-chat .chev { width: 13px; height: 13px; }
+  .trigger-chat.is-placeholder .trg-name { color: #94a3b8; }
+  .send-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; flex: 0 0 auto; border: 0; border-radius: 50%; background: #8db4ff; color: #fff; font-size: 17px; line-height: 1; cursor: pointer; }
+  .send-btn:hover { background: #6ea2ff; }
+
+  /* ============ 说明 ============ */
+  .notes { margin-top: 20px; }
+  .note-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 880px) { .note-grid { grid-template-columns: 1fr; } }
+  .note-card { padding: 13px 14px; border: 1px solid var(--line); border-radius: 12px; background: #fff; transition: border-color .15s, box-shadow .15s; }
+  .note-card.is-current { border-color: var(--primary-line); box-shadow: 0 0 0 3px rgba(22, 119, 255, .06); }
+  .note-card h3 { margin: 0 0 4px; font-size: 12.5px; font-weight: 700; }
+  .note-card h3 span { margin-left: 4px; font-size: 10.5px; font-weight: 600; color: #8b98ab; }
+  .note-card p { margin: 0; font-size: 11.5px; line-height: 1.65; color: var(--ink-3); }
+  .note-card .recommend { display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 999px; background: #dbeafe; color: #1d4ed8; font-size: 10px; font-weight: 650; vertical-align: 1px; }
+
+  .rules { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin-top: 14px; border: 1px solid var(--line); border-radius: 12px; background: #fff; overflow: hidden; }
+  @media (max-width: 880px) { .rules { grid-template-columns: 1fr 1fr; } }
+  .rule { padding: 12px 14px; border-left: 1px solid var(--line-soft); }
+  .rule:first-child { border-left: 0; }
+  @media (max-width: 880px) { .rule:nth-child(3) { border-left: 0; } .rule:nth-child(n+3) { border-top: 1px solid var(--line-soft); } }
+  .rule-k { display: block; margin-bottom: 3px; font-size: 10.5px; font-weight: 650; color: #8d99ab; letter-spacing: .03em; }
+  .rule p { margin: 0; font-size: 11.5px; line-height: 1.65; color: var(--ink-2); }
+  .rule code { font-family: var(--font-mono); font-size: 10.5px; color: #566377; }
+</style>
+</head>
+<body>
+
+<header class="proto-bar">
+  <div class="brand"><span class="brand-mark">原</span><span>模型选择器 · 名称 + ID 展示</span></div>
+  <div class="bar-group">
+    <span class="bar-label">方案</span>
+    <div class="seg" role="group" aria-label="展示方案">
+      <button type="button" data-variant="A">A · 双行<em>推荐</em></button>
+      <button type="button" data-variant="B">B · 同行紧凑</button>
+      <button type="button" data-variant="C">C · 仅菜单</button>
+    </div>
+  </div>
+  <div class="bar-group">
+    <span class="bar-label">场景</span>
+    <div class="seg" role="group" aria-label="展示场景">
+      <button type="button" data-scene="agent">版本配置</button>
+      <button type="button" data-scene="chat">对话输入框</button>
+    </div>
+  </div>
+</header>
+
+<main class="page">
+  <div class="page-head">
+    <div>
+      <h1>模型下拉：模型名称做主显示，ID 收小做辅助</h1>
+      <p>点开任意下拉，试试搜索 <b>V4</b>、<b>通义</b> 或 <b>qwen3.6</b>；也可以切换方案 A / B / C 对比。</p>
+    </div>
+    <div class="rule-chips">
+      <span class="chip"><b>主</b> 模型名称</span>
+      <span class="chip"><b>次</b> model_id</span>
+      <span class="chip">名称 = ID 时不重复</span>
+    </div>
+  </div>
+
+  <div class="variant-note" id="variant-note"></div>
+  <div id="stage"></div>
+
+  <section class="notes">
+    <div class="note-grid">
+      <article class="note-card" data-note="A">
+        <h3>方案 A · 双行 <span class="recommend">推荐</span></h3>
+        <p>菜单第一行是名称，下面一行小号等宽 ID，再带类型 / 思考标签；版本配置触发器保留小号 ID，对话输入框触发器只显示名称。</p>
+      </article>
+      <article class="note-card" data-note="B">
+        <h3>方案 B · 同行紧凑</h3>
+        <p>ID 紧跟名称、同一行显示，菜单行高最省；ID 长的时候，名称和 ID 会互相挤压。触发器同样只在对话输入框里隐藏 ID。</p>
+      </article>
+      <article class="note-card" data-note="C">
+        <h3>方案 C · 仅菜单</h3>
+        <p>下拉菜单里展示 ID，版本配置与对话输入框的触发器都只显示名称，鼠标悬停 title 看完整 ID；界面最干净，但选中后看不到 ID。</p>
+      </article>
+    </div>
+    <div class="rules">
+      <div class="rule">
+        <span class="rule-k">不改数据</span>
+        <p>选中值、保存字段仍然是 <code>model_id</code>；名称只用于展示，接口不用改。</p>
+      </div>
+      <div class="rule">
+        <span class="rule-k">名称从哪来</span>
+        <p>模型管理里的「模型名称」；为空时回退 ID，名称与 ID 相同只显示一次。</p>
+      </div>
+      <div class="rule">
+        <span class="rule-k">搜索</span>
+        <p>名称和 ID 都能搜（不区分大小写），命中片段高亮；placeholder 改为「搜索模型名称或 ID…」。</p>
+      </div>
+      <div class="rule">
+        <span class="rule-k">覆盖范围</span>
+        <p>版本配置的编排 / 合成模型与对话输入框；都复用同一套「名称 + ID」渲染规则。</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+  /* ================= 数据 ================= */
+  // 真实字段：name 来自「模型管理 › 模型名称」，model_id 是调用时的模型标识。
+  // Qwen3-VL-Plus 故意设成名称 = ID，用来演示「相同时不重复显示 ID」。
+  const MODELS = [
+    { id: 'gpt-oss-120b', name: 'GPT-OSS 120B', kind: 'text', thinking: false },
+    { id: 'DeepSeek-V4-Pro', name: 'DeepSeek V4 Pro', kind: 'multimodal', thinking: true },
+    { id: 'qwen3.6-35b', name: '通义千问 3.6 35B', kind: 'multimodal', thinking: false },
+    { id: 'DeepSeek-V4-Flash', name: 'DeepSeek V4 Flash', kind: 'multimodal', thinking: false },
+    { id: 'qwen3.8-27b', name: '通义千问 3.8 27B', kind: 'multimodal', thinking: true },
+    { id: 'Qwen3-VL-Plus', name: 'Qwen3-VL-Plus', kind: 'multimodal', thinking: false },
+  ];
+
+  const VARIANTS = {
+    A: '方案 A（推荐）：<strong>菜单里名称做主标题，model_id 用 10.5px 等宽小字单独一行</strong>；版本配置的宽触发器保留「名称 + 小号 ID」同行，<strong>对话输入框的触发器只显示名称</strong>，避免底栏挤成一长串。层级清楚，长 ID 也不挤名称。',
+    B: '方案 B：<strong>model_id 紧跟名称同行显示</strong>，菜单行高更紧凑；名称和 ID 都很长时两者会互相挤压。版本配置触发器保留小号 ID，对话输入框触发器只显示名称。',
+    C: '方案 C：<strong>菜单内保留小字 ID，所有触发器只显示名称</strong>（悬停 title 查看 ID）。界面最干净，但选中后不能一眼核对 ID。',
+  };
+
+  const state = {
+    variant: 'A',
+    scene: 'agent',
+    open: null,              // 'orch' | 'synth' | 'chat'
+    query: '',
+    active: 0,
+    selected: { orch: 'DeepSeek-V4-Pro', synth: '', chat: 'DeepSeek-V4-Flash' },
+  };
+
+  /* ================= 图标 ================= */
+  const ICON_CHEV = '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  const ICON_CHEV_SM = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>';
+  const ICON_CHECK = '<span class="opt-check" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 13 4 4L19 7"/></svg></span>';
+  const ICON_IMG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.4"/><path d="m21 15-5-5L5 21"/></svg>';
+  const ICON_TEXT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h14M12 6v13"/></svg>';
+  const ICON_SEARCH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>';
+
+  /* ================= 工具函数 ================= */
+  function esc(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function modelName(m) { return String(m.name || '').trim() || m.id; }
+  function idDiffers(m) { return modelName(m) !== m.id; }
+  function findById(id) { return MODELS.find((m) => m.id === id) || null; }
+  function selectedModel(kind) { return findById(state.selected[kind]); }
+
+  function highlight(text, q) {
+    const raw = String(text || '');
+    const k = String(q || '').trim();
+    if (!k) return esc(raw);
+    const lower = raw.toLowerCase();
+    const needle = k.toLowerCase();
+    let out = '';
+    let pos = 0;
+    let hit = lower.indexOf(needle, pos);
+    if (hit < 0) return esc(raw);
+    while (hit >= 0) {
+      out += esc(raw.slice(pos, hit)) + '<mark>' + esc(raw.slice(hit, hit + k.length)) + '</mark>';
+      pos = hit + k.length;
+      hit = lower.indexOf(needle, pos);
+    }
+    return out + esc(raw.slice(pos));
+  }
+
+  function filteredModels() {
+    const q = state.query.trim().toLowerCase();
+    if (!q) return MODELS.slice();
+    return MODELS.filter((m) => modelName(m).toLowerCase().includes(q) || m.id.toLowerCase().includes(q));
+  }
+
+  function pinFor(kind) {
+    if (kind === 'synth') return [{ value: '', name: '跟随编排模型', desc: '合成模型不单独配置，跟随编排模型' }];
+    if (kind === 'chat') return [{ value: '', name: '使用默认模型', desc: '按平台全局策略智能调度' }];
+    return [];
+  }
+
+  function visibleItems(kind) {
+    return [
+      ...pinFor(kind).map((p) => ({ pin: true, ...p })),
+      ...filteredModels().map((m) => ({ pin: false, m })),
+    ];
+  }
+
+  /* ================= 渲染：选项 ================= */
+  function metaHtml(m, q) {
+    const type = m.kind === 'multimodal'
+      ? '<span class="type">' + ICON_IMG + '多模态</span>'
+      : '<span class="type">' + ICON_TEXT + '文本</span>';
+    const think = m.thinking
+      ? '<span class="dot">·</span><span>深度思考</span>'
+      : '';
+    return '<div class="opt-meta">' + type + think + '</div>';
+  }
+
+  function modelOptionHtml(m, index, selected) {
+    const q = state.query;
+    const q2 = q.trim();
+    const active = state.active === index;
+    let body = '';
+    body += '<div class="opt-name-row"><span class="opt-name">' + highlight(modelName(m), q2) + '</span>';
+    if (state.variant === 'B' && idDiffers(m)) {
+      body += '<span class="opt-id-inline">' + highlight(m.id, q2) + '</span>';
+    }
+    if (selected) body += ICON_CHECK;
+    body += '</div>';
+    body += metaHtml(m, q2);
+    if (state.variant !== 'B' && idDiffers(m)) body += '<span class="opt-id">' + highlight(m.id, q2) + '</span>';
+    const cls = 'opt' + (selected ? ' is-selected' : '') + (active ? ' is-active' : '');
+    return '<button type="button" role="option" aria-selected="' + (selected ? 'true' : 'false') +
+      '" class="' + cls + '" data-pick="' + esc(m.id) + '" data-index="' + index + '">' +
+      '<div class="opt-body">' + body + '</div>' +
+      '<div class="opt-side"><span class="pill">' + (m.thinking ? '思考' : '参数') + ICON_CHEV_SM + '</span></div>' +
+      '</button>';
+  }
+
+  function pinOptionHtml(item, index, selected) {
+    const active = state.active === index;
+    const cls = 'opt is-pin' + (selected ? ' is-selected' : '') + (active ? ' is-active' : '');
+    return '<button type="button" role="option" aria-selected="' + (selected ? 'true' : 'false') +
+      '" class="' + cls + '" data-pick="' + esc(item.value) + '" data-index="' + index + '">' +
+      '<div class="opt-body">' +
+        '<div class="opt-name-row"><span class="opt-name">' + esc(item.name) + '</span>' + (selected ? ICON_CHECK : '') + '</div>' +
+        '<div class="opt-meta">' + esc(item.desc) + '</div>' +
+      '</div>' +
+      '<div class="opt-side"><span class="pill">' + ICON_CHEV_SM + '</span></div>' +
+      '</button>';
+  }
+
+  function listHtml(kind) {
+    const items = visibleItems(kind);
+    const pinsCount = pinFor(kind).length;
+    let out = '';
+    items.forEach((it, i) => {
+      if (it.pin) out += pinOptionHtml(it, i, state.selected[kind] === it.value);
+      else out += modelOptionHtml(it.m, i, state.selected[kind] === it.m.id);
+    });
+    const matched = items.length - pinsCount;
+    if (!matched) {
+      out += '<div class="empty">没有匹配「' + esc(state.query.trim()) + '」的模型<span>试试搜索模型名称或 ID 的另一部分</span></div>';
+    }
+    return out;
+  }
+
+  function countText(kind) {
+    const items = visibleItems(kind);
+    const pins = pinFor(kind).length;
+    const matched = items.length - pins;
+    if (state.query.trim()) return '匹配 ' + matched + ' / ' + MODELS.length + ' 个模型';
+    return '共 ' + MODELS.length + ' 个可用模型';
+  }
+
+  /* ================= 渲染：下拉浮层 ================= */
+  function dropdownHtml(kind, up) {
+    return (
+      '<div class="menu' + (up ? ' menu--up' : '') + '">' +
+        '<div class="menu-head">' +
+          '<div class="search">' + ICON_SEARCH +
+            '<input id="model-search" type="search" autocomplete="off" spellcheck="false" aria-label="搜索模型名称或 ID" placeholder="搜索模型名称或 ID…" value="' + esc(state.query) + '" />' +
+          '</div>' +
+          '<div class="menu-meta"><span id="match-count">' + countText(kind) + '</span><span class="kbd-hint">↑↓ 选择 · ↵ 确认 · Esc 关闭</span></div>' +
+        '</div>' +
+        '<div class="menu-list" id="menu-list" role="listbox" aria-label="模型列表">' + listHtml(kind) + '</div>' +
+      '</div>'
+    );
+  }
+
+  /* ================= 渲染：触发器 ================= */
+  function triggerHtml(kind) {
+    const m = selectedModel(kind);
+    const open = state.open === kind;
+    const variants = state.variant;
+    let name = '';
+    let idPart = '';
+    let placeholder = false;
+    if (m) {
+      name = modelName(m);
+      if (variants !== 'C' && kind !== 'chat' && idDiffers(m)) idPart = '<span class="trg-id">' + esc(m.id) + '</span>';
+    } else {
+      name = kind === 'chat' ? '默认模型' : '跟随编排模型';
+      placeholder = true;
+    }
+    const title = m ? name + ' · ' + m.id : name;
+    const isChat = kind === 'chat';
+    const cls = 'trigger ' + (isChat ? 'trigger-chat' : ('accent-' + (kind === 'synth' ? 'emerald' : 'blue'))) +
+      (open ? ' is-open' : '') + (placeholder ? ' is-placeholder' : '');
+    return '<button type="button" class="' + cls + '" data-trigger="' + kind + '" aria-haspopup="listbox" aria-expanded="' + (open ? 'true' : 'false') + '" title="' + esc(title) + '">' +
+      '<span class="trg-main"><span class="trg-name">' + esc(name) + '</span>' + idPart + '</span>' +
+      ICON_CHEV +
+      '</button>';
+  }
+
+  /* ================= 渲染：场景一 · 版本配置 ================= */
+  function strategyText() {
+    const o = selectedModel('orch');
+    const s = selectedModel('synth');
+    const oName = o ? modelName(o) : '未选择';
+    const oId = o ? '<span class="strat-id">' + esc(o.id) + '</span>' : '';
+    const synth = s
+      ? modelName(s) + '<span class="strat-id">' + esc(s.id) + '</span> @ ' + (s.thinking ? '0.3' : '0.7')
+      : '跟随编排模型';
+    return oName + oId + ' @ 0.00 <span class="arrow">→</span> ' + synth;
+  }
+
+  function renderAgent() {
+    const stateOpen = state.open;
+    return (
+      '<div class="mock-window agent">' +
+        '<div class="wizard-top">' +
+          '<div class="wizard-title">版本配置 · VNew <span class="new-badge">新建</span></div>' +
+          '<div class="wizard-sub">主助手 (Main)</div>' +
+        '</div>' +
+        '<div class="wizard-body">' +
+          '<div class="step-row">' +
+            '<span class="step active"><i>1</i>模型策略</span><span class="step-sep">›</span>' +
+            '<span class="step"><i>2</i>工具能力</span><span class="step-sep">›</span>' +
+            '<span class="step"><i>3</i>系统提示词</span><span class="step-sep">›</span>' +
+            '<span class="step"><i>4</i>欢迎语设置</span><span class="step-sep">›</span>' +
+            '<span class="step"><i>5</i>确认保存</span>' +
+          '</div>' +
+          '<div class="step-meta">配置完成度 4 / 4（模型策略 · 工具能力 · 系统提示词 · 欢迎语设置）</div>' +
+          '<div class="section-desc">配置编排与合成模型。编排负责推理与工具调用，合成负责整合结果并组织回复。</div>' +
+          '<div class="model-grid">' +
+            '<div class="model-card">' +
+              '<div class="card-head"><div class="card-title">编排模型 <span class="en">(Orchestrator)</span></div></div>' +
+              '<div class="card-desc">负责任务拆解、逻辑推理及工具调用</div>' +
+              '<div class="field" data-menu-root>' +
+                triggerHtml('orch') +
+                (stateOpen === 'orch' ? dropdownHtml('orch', false) : '') +
+              '</div>' +
+              '<div class="temp-wrap">' +
+                '<div class="temp-row"><span>采样温度 <b>0.00</b></span><span class="temp-presets"><button type="button" class="temp-preset">精确</button><button type="button" class="temp-preset">平衡</button><button type="button" class="temp-preset">灵活</button></span></div>' +
+                '<input class="temp-range" type="range" min="0" max="2" step="0.1" value="0" aria-label="编排模型采样温度" />' +
+                '<div class="temp-hint">当前 0.00：更稳定严谨，适合查数、代码和规则问答。</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="model-card card-emerald">' +
+              '<div class="card-head"><div class="card-title">合成模型 <span class="en">(Synthesizer)</span></div><span class="card-optional">可选</span></div>' +
+              '<div class="card-desc">负责整合工具结果并组织语言回复，留空则跟随编排模型</div>' +
+              '<div class="field" data-menu-root>' +
+                triggerHtml('synth') +
+                (stateOpen === 'synth' ? dropdownHtml('synth', false) : '') +
+              '</div>' +
+              '<div class="temp-wrap">' +
+                '<div class="temp-row"><span>采样温度 <b>0.30</b></span><span class="temp-presets"><button type="button" class="temp-preset">严谨</button><button type="button" class="temp-preset">平衡</button><button type="button" class="temp-preset">发散</button></span></div>' +
+                '<input class="temp-range" type="range" min="0" max="2" step="0.1" value="0.3" aria-label="合成模型采样温度" />' +
+                '<div class="temp-hint">当前 0.30：语气平和，兼顾准确与自然。</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="strategy-line"><span style="font-weight:650;color:#334155;">当前策略：</span>' + strategyText() + '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  /* ================= 渲染：场景二 · 对话输入框 ================= */
+  function renderChat() {
+    return (
+      '<div class="mock-window chat-mock">' +
+        '<div class="chat-head">' +
+          '<span class="chat-avatar">主</span>' +
+          '<div><div class="chat-name">主助手</div><div class="chat-status">在线 · 随时可聊</div></div>' +
+        '</div>' +
+        '<div class="chat-body">' +
+          '<div class="msg user"><div class="bubble">帮我看一下这份合同的付款条款，有哪些风险？</div></div>' +
+          '<div class="msg ai"><div class="bubble">我先提取付款节点、验收条件和逾期责任，再按风险等级逐条列给你…</div></div>' +
+        '</div>' +
+        '<div class="composer-wrap">' +
+          '<div class="composer">' +
+            '<div class="composer-placeholder">输入消息，Enter 发送…</div>' +
+            '<div class="composer-tools">' +
+              '<span class="composer-tip">仅本次会话生效</span>' +
+              '<span class="composer-spacer"></span>' +
+              '<div class="chat-model-anchor" data-menu-root>' +
+                triggerHtml('chat') +
+                (state.open === 'chat' ? dropdownHtml('chat', true) : '') +
+              '</div>' +
+              '<button type="button" class="send-btn" aria-label="发送">↑</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  /* ================= 交互与刷新 ================= */
+  function syncChrome() {
+    document.querySelectorAll('[data-variant]').forEach((b) => {
+      const on = b.dataset.variant === state.variant;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    document.querySelectorAll('[data-scene]').forEach((b) => {
+      const on = b.dataset.scene === state.scene;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    document.querySelectorAll('[data-note]').forEach((el) => {
+      el.classList.toggle('is-current', el.dataset.note === state.variant);
+    });
+    const note = document.getElementById('variant-note');
+    if (note) note.innerHTML = VARIANTS[state.variant];
+  }
+
+  function render() {
+    document.getElementById('stage').innerHTML = state.scene === 'agent' ? renderAgent() : renderChat();
+    syncChrome();
+  }
+
+  function refreshList() {
+    if (!state.open) return;
+    const list = document.getElementById('menu-list');
+    if (list) list.innerHTML = listHtml(state.open);
+    const count = document.getElementById('match-count');
+    if (count) count.textContent = countText(state.open);
+  }
+
+  function closeMenu() {
+    state.open = null;
+    state.query = '';
+    state.active = 0;
+    render();
+  }
+
+  function openMenu(kind) {
+    state.open = kind;
+    state.query = '';
+    const items = visibleItems(kind);
+    const idx = items.findIndex((it) => (it.pin ? it.value === state.selected[kind] : it.m.id === state.selected[kind]));
+    state.active = idx >= 0 ? idx : 0;
+    render();
+    const input = document.getElementById('model-search');
+    if (input) input.focus();
+  }
+
+  function pickValue(kind, value) {
+    state.selected[kind] = value;
+    state.open = null;
+    state.query = '';
+    state.active = 0;
+    render();
+  }
+
+  function scrollActiveIntoView() {
+    const el = document.querySelector('#menu-list [data-index="' + state.active + '"]');
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+  }
+
+  document.addEventListener('click', (event) => {
+    const target = event.target;
+    if (target.closest('[data-variant]')) {
+      const v = target.closest('[data-variant]').dataset.variant;
+      if (v !== state.variant) { state.variant = v; state.query = ''; render(); if (state.open) document.getElementById('model-search')?.focus(); }
+      return;
+    }
+    if (target.closest('[data-scene]')) {
+      const s = target.closest('[data-scene]').dataset.scene;
+      if (s !== state.scene) { state.scene = s; state.open = null; state.query = ''; state.active = 0; render(); }
+      return;
+    }
+    const pick = target.closest('[data-pick]');
+    if (pick && state.open) { pickValue(state.open, pick.getAttribute('data-pick') || ''); return; }
+    const trigger = target.closest('[data-trigger]');
+    if (trigger) {
+      const kind = trigger.dataset.trigger;
+      if (state.open === kind) closeMenu(); else openMenu(kind);
+      return;
+    }
+    if (state.open && !target.closest('[data-menu-root]')) closeMenu();
+  });
+
+  document.addEventListener('input', (event) => {
+    if (event.target && event.target.id === 'model-search') {
+      state.query = event.target.value;
+      state.active = 0;
+      refreshList();
+    }
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (!state.open) return;
+    if (event.target && event.target.id === 'model-search') {
+      if (event.key === 'Escape') { event.preventDefault(); closeMenu(); return; }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const total = visibleItems(state.open).length;
+        if (!total) return;
+        state.active = (state.active + (event.key === 'ArrowDown' ? 1 : -1) + total) % total;
+        refreshList();
+        scrollActiveIntoView();
+        return;
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        const items = visibleItems(state.open);
+        const it = items[state.active];
+        if (it) pickValue(state.open, it.pin ? it.value : it.m.id);
+        return;
+      }
+    }
+  });
+
+  document.addEventListener('mousemove', (event) => {
+    if (!state.open) return;
+    const opt = event.target.closest && event.target.closest('#menu-list [data-index]');
+    if (!opt) return;
+    const idx = Number(opt.dataset.index);
+    if (!Number.isNaN(idx) && idx !== state.active) {
+      state.active = idx;
+      document.querySelectorAll('#menu-list [data-index]').forEach((el) => {
+        el.classList.toggle('is-active', Number(el.dataset.index) === idx);
+      });
+    }
+  });
+
+  render();
+</script>
+</body>
+</html>
