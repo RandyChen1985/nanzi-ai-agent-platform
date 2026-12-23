@@ -19,6 +19,7 @@ from app.services.ai.runners.chatbi.schema_stale_correction import (
     build_stale_repair_hint,
     is_stale_driver_error,
 )
+from app.services.ai.runners.chatbi.sql_gates import normalize_query_role
 from app.services.ai.time_range_gate import TIME_RANGE_GATE_PREFIX
 
 
@@ -392,10 +393,13 @@ def apply_sql_tool_result(
     sql_text = ""
     if isinstance(tool_args, dict):
         sql_text = str(tool_args.get("sql") or tool_args.get("query") or "")
-    is_diag = (
-        not state.next_sql_is_final_business_query
-        and runner._is_diagnostic_sql(sql_text)
+    # 只用模型显式声明的 query_role 做硬门禁，不再用 SQL 文本形态猜意图。
+    # 缺省按 final 放行；但显式传入 probe 必须始终按 probe 处理，修复轮也不能
+    # 被 next_sql_is_final_business_query 静默升格（否则错误路径仍能“洗白”）。
+    query_role = normalize_query_role(
+        tool_args.get("query_role") if isinstance(tool_args, dict) else None
     )
+    is_diag = query_role == "probe"
 
     state.sql_error, state.sql_error_message = runner._detect_sql_error(output)
     if state.sql_error and runner._is_sql_fatal_error(state.sql_error_message):
@@ -502,35 +506,53 @@ def apply_sql_tool_result(
                 return parsed_output, False
             state.empty_sql_reason = ""
             state.empty_sql_result = False
+            state.empty_sql_from_probe = False
             state.last_successful_sql_output = output
             state.expecting_final_sql_after_diagnostic = False
             state.diagnostic_sql_pending_final = False
             state.next_sql_is_final_business_query = False
+            state.probe_result_unfinalized = False
+            state.last_probe_sql_output = None
+            state.last_probe_sql_args = {}
             return parsed_output, True
-        if runner._is_trusted_empty_result(sql_text, state):
+        if runner._is_trusted_empty_result(sql_text, state, query_role=query_role):
             state.empty_sql_reason = ""
             state.empty_sql_result = False
+            state.empty_sql_from_probe = False
             state.last_successful_sql_output = output
             state.diagnostic_sql_pending_final = False
+            state.probe_result_unfinalized = False
+            state.last_probe_sql_output = None
+            state.last_probe_sql_args = {}
         else:
             state.empty_sql_reason = empty_reason
             state.empty_sql_result = True
             state.empty_sql_text = sql_text or ""
+            state.empty_sql_from_probe = bool(is_diag)
         return parsed_output, False
 
     state.empty_sql_reason = ""
     state.empty_sql_result = False
+    state.empty_sql_from_probe = False
     if is_diag:
         if runner._result_has_data_rows(parsed_output):
             # Diagnostic SQL only samples candidate values; never treat it as the final answer.
+            state.last_probe_sql_output = output
+            state.last_probe_sql_args = dict(tool_args) if isinstance(tool_args, dict) else {}
             state.diagnostic_sql_pending_final = True
             state.expecting_final_sql_after_diagnostic = True
+            state.probe_result_unfinalized = True
             return parsed_output, False
         # Empty diagnostic probe: keep exploring instead of marking business SQL complete.
+        # 上方已默认置 sql_completed=True，无数据行的探查必须复位，避免 ready_to_answer 误放行。
+        state.sql_completed = False
         return parsed_output, False
 
     state.expecting_final_sql_after_diagnostic = False
     state.diagnostic_sql_pending_final = False
+    state.probe_result_unfinalized = False
+    state.last_probe_sql_output = None
+    state.last_probe_sql_args = {}
     state.sql_static_risk = False
     state.sql_static_risk_reason = ""
     state.time_range_anomaly = False

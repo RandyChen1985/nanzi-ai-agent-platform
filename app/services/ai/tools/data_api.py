@@ -784,7 +784,12 @@ async def _ensure_dataset_in_mounted_scope(
 
 
 @tool
-async def execute_sql_query(sql: str, data_source: str, dataset_name: str) -> str:
+async def execute_sql_query(
+    sql: str,
+    data_source: str,
+    dataset_name: str,
+    query_role: str = "final",
+) -> str:
     """
     针对指定的数据源执行只读的 SQL SELECT 查询，并在指定的数据集权限范围内进行校验。
 
@@ -792,6 +797,9 @@ async def execute_sql_query(sql: str, data_source: str, dataset_name: str) -> st
         sql: 要执行的 SQL SELECT 查询语句。
         data_source: 数据源标识符（如 'mysql_oa'），用于决定数据库连接和 SQL 方言。
         dataset_name: 数据集名称（如 'energy_usage'），用于权限校验。
+        query_role: 查询角色。'final'（默认）表示用于回答的最终业务查询；
+            'probe' 表示仅用于取候选值、验证筛选条件或分段定位的诊断查询，
+            其结果不能直接作为最终结论。
     """
     from app.core.context import get_current_agent_context
     from app.core.orm import AsyncSessionLocal
@@ -841,7 +849,12 @@ async def execute_sql_query(sql: str, data_source: str, dataset_name: str) -> st
             event_type="tool_call",
             span_name="execute_sql_query",
             tool_name="execute_sql_query",
-            tool_input={"sql": sql, "data_source": data_source, "dataset_name": dataset_name}
+            tool_input={
+                "sql": sql,
+                "data_source": data_source,
+                "dataset_name": dataset_name,
+                "query_role": query_role,
+            }
         ) as span:
             async with AsyncSessionLocal() as session:
                 res = await _run_query(session)

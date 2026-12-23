@@ -45,9 +45,19 @@ class DataRunState:
     empty_filter_diagnostics: list[dict[str, Any]] = field(default_factory=list)
     empty_filter_diagnostic_summary: str = ""
     empty_filter_auto_retry_sql: str = ""
+    # 这份 empty_sql_result 是否来自显式 query_role=probe 的空结果。
+    # 用于 repair reset 时决定能否借用「expecting final」把下一条 final 空结果直接放行。
+    empty_sql_from_probe: bool = False
     expecting_final_sql_after_diagnostic: bool = False
     diagnostic_sql_pending_final: bool = False
+    # 历史一次性 final 角色标记：仅保留状态序列化兼容，新门禁只认显式 query_role。
     next_sql_is_final_business_query: bool = False
+    # 显式 query_role=probe 的成功结果：用于修复预算耗尽后的带限定参考回答。
+    last_probe_sql_output: Any = None
+    last_probe_sql_args: dict[str, Any] = field(default_factory=dict)
+    # probe 已返回非空结果、但尚未被成功的 final 查询最终确认。
+    # 跨 repair reset 保留（pending 会被 reset 清零，该标记不能丢）。
+    probe_result_unfinalized: bool = False
     sql_error: bool = False
     sql_error_message: str = ""
     sql_fatal_error: bool = False

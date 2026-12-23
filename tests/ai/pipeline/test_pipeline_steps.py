@@ -744,6 +744,42 @@ async def test_execution_step_writes_partial_content_before_next_chunk():
 
 
 @pytest.mark.asyncio
+async def test_execution_step_reusable_fallback_clears_previous_saved_result():
+    from app.services.ai.pipeline.steps.execution_step import ExecutionStep
+
+    class DummyAgentConfig:
+        name = "sql_bot"
+        agent_name = "sql_bot"
+        agent_display_name = "SQL小助手"
+        system_prompt = "SQL Helper"
+        engine_type = "LOCAL"
+        model_name = "gpt-4o"
+
+    class DummyExecutor:
+        async def execute(self, messages):
+            yield {
+                "type": "reusable_result_status",
+                "status": "saved",
+                "result_id": "old-final-result",
+            }
+            yield {"type": "reusable_result_status", "status": "fallback"}
+            yield {"content": "探查参考回答"}
+
+    service = MagicMock()
+    service._dispatch_executor = AsyncMock(return_value=DummyExecutor())
+    context = PipelineContext(
+        messages=[{"role": "user", "content": "按房间看出货数量"}],
+        user_info={"user_id": 123},
+    )
+    context.shared_state["agent_config"] = DummyAgentConfig()
+
+    chunks = [chunk async for chunk in ExecutionStep(service).run(context)]
+
+    assert "reusable_result_status" not in context.shared_state
+    assert any(chunk.get("type") == "reusable_result_status" for chunk in chunks)
+
+
+@pytest.mark.asyncio
 async def test_pipeline_runner_full_chain():
     """Verify that PipelineRunner runs sequentially and executes cleanly."""
     from app.services.ai.pipeline.runner import PipelineRunner

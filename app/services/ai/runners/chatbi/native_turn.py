@@ -25,6 +25,7 @@ from app.services.ai.runners.chatbi.repair_controller import ChatBIRepairControl
 from app.services.ai.runners.chatbi.insight_meta import take_chatbi_insight_meta_event
 from app.services.ai.runners.chatbi.sql_result_compact import (
     mark_deferred_continue_query,
+    mark_successful_nonempty_sql,
     should_force_deferred_continue_query,
     should_rescue_contradictory_empty_reply,
     should_rescue_deferred_sql_reply,
@@ -400,7 +401,11 @@ async def run_native_agent_turn(
             yield chunk
         return
 
-    if state.platform_auto_retry_ready and state.last_successful_sql_output is not None:
+    if (
+        state.platform_auto_retry_ready
+        and state.last_successful_sql_output is not None
+        and not state.diagnostic_sql_pending_final
+    ):
         if state.full_content:
             async for chunk in runner._retract_provisional_content_before_repair(
                 state,
@@ -431,7 +436,11 @@ async def run_native_agent_turn(
         )
         return
 
-    if state.sql_repeat_gate_block and state.last_successful_sql_output is not None:
+    if (
+        state.sql_repeat_gate_block
+        and state.last_successful_sql_output is not None
+        and not state.diagnostic_sql_pending_final
+    ):
         async for chunk in runner._synthesize_from_cached_sql_result(
             runtime_messages=runtime_messages,
             system_prompt=system_content,
@@ -623,7 +632,11 @@ async def run_native_agent_turn(
             ):
                 yield chunk
             return
-        if state.platform_auto_retry_ready and state.last_successful_sql_output is not None:
+        if (
+            state.platform_auto_retry_ready
+            and state.last_successful_sql_output is not None
+            and not state.diagnostic_sql_pending_final
+        ):
             if state.full_content:
                 async for chunk in runner._retract_provisional_content_before_repair(
                     state,
@@ -664,7 +677,11 @@ async def run_native_agent_turn(
             ):
                 yield chunk
             return
-        if state.sql_repeat_gate_block and state.last_successful_sql_output is not None:
+        if (
+            state.sql_repeat_gate_block
+            and state.last_successful_sql_output is not None
+            and not state.diagnostic_sql_pending_final
+        ):
             async for chunk in runner._synthesize_from_cached_sql_result(
                 runtime_messages=runtime_messages,
                 system_prompt=system_content,
@@ -688,7 +705,11 @@ async def run_native_agent_turn(
             return
 
     # Soft tip：时长疑似异常且预算用尽时，优先基于已缓存结果合成回答，避免硬拦截无答。
-    if state.duration_anomaly and state.last_successful_sql_output is not None:
+    if (
+        state.duration_anomaly
+        and state.last_successful_sql_output is not None
+        and not state.diagnostic_sql_pending_final
+    ):
         tip = (
             "【系统提示】时延/时长字段可能异常（未硬拦截）："
             f"{state.duration_anomaly_reason or '请核对时间字段方向、时区与单位'}。"
@@ -715,6 +736,82 @@ async def run_native_agent_turn(
         )
         if insight_event is not None:
             yield insight_event
+        if not interrupted:
+            await _persist_agent_state(
+                runner,
+                agent_name=agent_name,
+                tools_fingerprint=tools_fingerprint,
+                model_name=model_name,
+                agent=agent,
+            )
+        return
+
+    # 最终 SQL 修复轮已结束（预算耗尽或墙钟到期）：仍有可用的探查结果时，不再只给红色兜底，
+    # 改为基于该结果生成带「探查结果、非最终口径」限定的参考回答。
+    # 注意用 probe_result_unfinalized（跨 repair reset 保留）而不是
+    # diagnostic_sql_pending_final：进入 repair reset 时 pending 会被清零。
+    if (
+        state.probe_result_unfinalized
+        and state.last_probe_sql_output is not None
+        # 只允许「已无其它待修复项」的终态：probe 待 final、只回文本阻塞后的 missing_sql、
+        # 或无 repair 项。其它 kind（schema_ambiguous / sql_plan_missing / schema_miss 等）
+        # 的预算耗尽仍应走它们自己的门禁，不能被带限定的参考回答抢跑。
+        and runner._current_repair_kind(state)
+        in {"", "missing_sql", "diagnostic_sql_pending_final"}
+        and not state.sql_error
+        and not state.empty_sql_result
+        and not state.sql_static_risk
+        and not state.time_range_anomaly
+        and not state.sql_sandbox_blocked
+        and not state.failed_sql_repeat_gate_block
+        and not state.tool_loop_fuse_triggered
+        and not state.sql_fatal_error
+        and not runner._is_schema_fatal(state)
+    ):
+        yield {
+            "type": "log",
+            "id": f"diagnostic_probe_fallback_{uuid.uuid4().hex[:8]}",
+            "title": "基于探查结果生成参考回答",
+            "details": (
+                "最终业务 SQL 复核未完成。以下基于最近一次 query_role=probe 的探查结果"
+                "生成参考回答，不代表最终业务口径。"
+            ),
+            "status": "warning",
+        }
+        if state.full_content:
+            async for chunk in runner._retract_provisional_content_before_repair(
+                state,
+                reason="diagnostic probe best-effort answer supersedes provisional reply",
+            ):
+                yield chunk
+        state.last_successful_sql_output = state.last_probe_sql_output
+        state.last_successful_sql_args = dict(state.last_probe_sql_args or {})
+        state.diagnostic_sql_pending_final = False
+        state.probe_result_unfinalized = False
+        state.expecting_final_sql_after_diagnostic = False
+        state.next_sql_is_final_business_query = False
+        # 这是一份 probe 参考回答，不得发布“成功/最终 SQL”语义的 insight meta，
+        # 也要清掉上一轮 final 的 result_id，避免 id 与当前 table/final_sql 错配。
+        had_saved_reusable_result = bool(
+            state.current_result_id or state.followup_data_saved
+        )
+        state.current_result_id = ""
+        state.followup_data_saved = False
+        if had_saved_reusable_result:
+            # 之前同一轮已经发过 reusable_result_status(saved)；清内存后必须再发
+            # 一条 fallback 状态，让前端和 pipeline shared_state 同步撤销旧结果入口。
+            from app.services.ai.reusable_result import build_reusable_result_status_event
+
+            yield build_reusable_result_status_event(status="fallback")
+        mark_successful_nonempty_sql(state, tool_name="execute_sql_query")
+        async for chunk in runner._synthesize_from_cached_sql_result(
+            runtime_messages=runtime_messages,
+            system_prompt=system_content,
+            user_question=user_question,
+            state=state,
+            reason="diagnostic_probe_best_effort",
+        ):
+            yield chunk
         if not interrupted:
             await _persist_agent_state(
                 runner,

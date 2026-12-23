@@ -1093,13 +1093,18 @@ class ToolRegistry:
                     sql = kwargs.get("query")
                 if isinstance(sql, str):
                     sql = sql.strip()
+                payload = {
+                    "sql": sql,
+                    "data_source": kwargs.get("data_source"),
+                    "dataset_name": kwargs.get("dataset_name"),
+                }
+                # 仅为显式传入时透传；缺省交给工具函数默认值 final，兼容只实现
+                # 旧三参签名的调用方与测试替身。
+                if kwargs.get("query_role") is not None:
+                    payload["query_role"] = kwargs["query_role"]
                 return await cls._invoke_registry_entry(
                     tool,
-                    {
-                        "sql": sql,
-                        "data_source": kwargs.get("data_source"),
-                        "dataset_name": kwargs.get("dataset_name"),
-                    },
+                    payload,
                 )
 
             return RuntimeToolSpec(
@@ -1123,12 +1128,28 @@ class ToolRegistry:
                             "type": "string",
                             "description": "Authorized dataset name used for permission validation.",
                         },
+                        "query_role": {
+                            "type": "string",
+                            "enum": ["final", "probe"],
+                            "default": "final",
+                            "description": (
+                                "Declare this query's role. final (default): the final "
+                                "business query that supports your answer. probe: a "
+                                "diagnostic query only for sampling candidate values or "
+                                "validating filters; its result must not be used as the "
+                                "final conclusion."
+                            ),
+                        },
                     },
                     "required": ["sql", "data_source", "dataset_name"],
                 },
                 source_type="static",
                 callable=invoke_sql,
                 permission_scope="read",
+                # execute_sql_query 会写共享的 DataRunState（pending full output 等），
+                # 同一批并发调用会互相覆盖（新增 query_role 后还可能把 probe 结果
+                # 标成 final）。让 AgentScope 把 SQL 调用按顺序单独成批执行。
+                is_concurrency_safe=False,
             )
 
         async def invoke_dashboard_context(**kwargs):

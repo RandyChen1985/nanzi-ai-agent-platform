@@ -26,6 +26,28 @@ from app.services.ai.runners.chatbi.synthesis_stream import (
 logger = logging.getLogger(__name__)
 
 
+_DIAGNOSTIC_PROBE_CAVEAT = (
+    "> ⚠️ 以下为基于探查结果的参考回答：尚未完成最终业务 SQL 复核，"
+    "不代表最终业务口径，结果可能不完整或未按最终统计口径聚合。\n\n"
+)
+_DIAGNOSTIC_PROBE_CAVEAT_MARKERS = (
+    "尚未完成最终业务 SQL 复核",
+    "不代表最终业务口径",
+)
+
+
+def ensure_diagnostic_probe_caveat(content: str) -> str:
+    """probe 参考回答必须有平台兜底的限定语，不能只靠模型自觉。"""
+    text = str(content or "")
+    if not text.strip():
+        return text
+    # 只看开头一段：容忍模型自己写出的近似措辞（少个 emoji/空格等），避免叠两份警告。
+    head = text.lstrip()[:200]
+    if all(marker in head for marker in _DIAGNOSTIC_PROBE_CAVEAT_MARKERS):
+        return text
+    return _DIAGNOSTIC_PROBE_CAVEAT + text.lstrip()
+
+
 def _chatbi_grounding_events(
     runner: Any,
     *,
@@ -387,6 +409,20 @@ async def synthesize_from_cached_sql_result(
             "- 随后模型只输出过程性叙述而未给出实质汇总，平台已撤回并复用查询结果。"
         )
         reused_flag = "reused_process_only_after_sql"
+    elif reason == "diagnostic_probe_best_effort":
+        log_title = "基于探查结果生成参考回答"
+        log_details = (
+            "最终业务 SQL 复核未完成，平台基于最近一次 query_role=probe 的探查结果"
+            "生成参考回答，并在回答中明确标注这不是最终业务口径。"
+        )
+        review_reason = (
+            "- 已成功执行 SQL 并获得非空结果，但该查询被标记为 query_role=probe（诊断/探查），"
+            "尚未完成最终业务 SQL 复核。\n"
+            "- 平台会在回答最前面统一加上「基于探查结果的参考」限定语，请不要自行重复这条限定语，"
+            "直接输出对探查结果的参考性分析即可。\n"
+            "- 禁止把该结果表述为经最终业务查询确认的结论，并在末尾建议用户补充或调整问题后重新查询最终结果。"
+        )
+        reused_flag = "reused_diagnostic_probe_result"
     else:
         log_title = "复用已执行 SQL 结果"
         log_details = (
@@ -398,13 +434,16 @@ async def synthesize_from_cached_sql_result(
         )
         reused_flag = "reused_repeated_sql_result"
 
-    yield {
-        "type": "log",
-        "id": f"repeat_sql_{uuid.uuid4().hex[:8]}",
-        "title": log_title,
-        "details": log_details,
-        "status": "success",
-    }
+    if reason != "diagnostic_probe_best_effort":
+        # probe 参考回答走本函数前，native_turn 已发过同标题的 warning 日志；
+        # 这里不再补一条 success 同标题日志（会重复卡片且状态误导）。
+        yield {
+            "type": "log",
+            "id": f"repeat_sql_{uuid.uuid4().hex[:8]}",
+            "title": log_title,
+            "details": log_details,
+            "status": "success",
+        }
 
     raw_result = state.last_successful_sql_output
     parsed_result = runner._try_parse_json_output(raw_result)
@@ -438,17 +477,34 @@ async def synthesize_from_cached_sql_result(
     )
 
     stream_state = SynthesisStreamState()
+    stream_kwargs: Dict[str, Any] = {
+        "start_title": "✨ 开始生成回复",
+        "complete_title": "✨ 生成回复完成",
+        "error_title": "⚠️ 总结生成失败",
+        "fallback": DataQueryPrompts.SYNTHESIS_FAILED_FALLBACK,
+        "dedupe_warning_context": "[DataAgentRunner] Collapsed duplicated cached SQL synthesis output",
+    }
+    if reason == "diagnostic_probe_best_effort":
+        # 在首个非空正文 delta 到达时前置输出限定语，避免流末尾必发 retraction 导致前端闪屏
+        # 并把 observability 的 ttft_ms 复位为 None；下方 ensure_diagnostic_probe_caveat 仅作兜底。
+        stream_kwargs["content_prefix"] = _DIAGNOSTIC_PROBE_CAVEAT
     async for chunk in stream_synthesis_llm_chunks(
         runner,
         synthesis_messages,
         stream_state,
-        start_title="✨ 开始生成回复",
-        complete_title="✨ 生成回复完成",
-        error_title="⚠️ 总结生成失败",
-        fallback=DataQueryPrompts.SYNTHESIS_FAILED_FALLBACK,
-        dedupe_warning_context="[DataAgentRunner] Collapsed duplicated cached SQL synthesis output",
+        **stream_kwargs,
     ):
         yield chunk
+
+    if reason == "diagnostic_probe_best_effort":
+        guarded_content = stream_state.full_content
+        # 合成已经失败（异常兜底文案）时不要给它强行加限定语。
+        if guarded_content.strip() and guarded_content != DataQueryPrompts.SYNTHESIS_FAILED_FALLBACK:
+            guarded_content = ensure_diagnostic_probe_caveat(guarded_content)
+        if guarded_content != stream_state.full_content:
+            stream_state.full_content = guarded_content
+            # 模型没有按要求带限定语时，用已有的 retraction 协议整体替换正文。
+            yield {"type": "retraction", "content": guarded_content}
 
     for event in _chatbi_grounding_events(
         runner,

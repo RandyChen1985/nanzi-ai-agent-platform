@@ -21,6 +21,7 @@ from app.services.ai.runners.chatbi.sql_gates import (
     is_sql_schema_preflight_error,
     is_where_condition_sql_error,
     mask_sql_literals_and_comments,
+    normalize_query_role,
     normalize_sql_text,
     should_require_sql_plan,
 )
@@ -136,6 +137,20 @@ def test_is_diagnostic_sql_allows_aggregate_summary_and_filtered_count():
         "SELECT COUNT(*) AS cnt FROM orders WHERE status = 'ACTIVE'"
     )
     assert is_diagnostic_sql("SELECT COUNT(*) FROM orders")
+
+
+def test_normalize_query_role_defaults_to_final_and_accepts_probe_aliases():
+    assert normalize_query_role(None) == "final"
+    assert normalize_query_role("") == "probe"
+    assert normalize_query_role("   ") == "probe"
+    assert normalize_query_role("final") == "final"
+    assert normalize_query_role("FINAL") == "final"
+    assert normalize_query_role("probe") == "probe"
+    assert normalize_query_role("  diagnostic ") == "probe"
+    assert normalize_query_role("诊断查询") == "probe"
+    assert normalize_query_role("unknown") == "probe"
+    assert normalize_query_role("not_final") == "probe"
+    assert normalize_query_role("非最终查询") == "probe"
 
 
 # --- Schema 预检：列/表 ---

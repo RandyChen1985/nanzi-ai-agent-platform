@@ -1136,8 +1136,14 @@ class DataAgentRunner(BaseExecutor):
     def _detect_sql_error(self, output: Any) -> tuple[bool, str]:
         return chatbi_sql_result.detect_sql_error(output)
 
-    def _is_trusted_empty_result(self, sql: str, state: _DataRunState) -> bool:
-        return chatbi_sql_result.is_trusted_empty_result(sql, state)
+    def _is_trusted_empty_result(
+        self,
+        sql: str,
+        state: _DataRunState,
+        *,
+        query_role: str | None = None,
+    ) -> bool:
+        return chatbi_sql_result.is_trusted_empty_result(sql, state, query_role=query_role)
 
     @staticmethod
     def _is_sql_fatal_error(text: str) -> bool:

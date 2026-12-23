@@ -2824,7 +2824,7 @@ def test_diagnostic_sql_success_requires_final_sql_before_answer(data_config):
 
     runner._apply_sql_tool_result(
         state,
-        tool_args={"sql": "SELECT DISTINCT room_name FROM demo LIMIT 10"},
+        tool_args={"sql": "SELECT DISTINCT room_name FROM demo LIMIT 10", "query_role": "probe"},
         output=parsed,
     )
 
@@ -2833,11 +2833,15 @@ def test_diagnostic_sql_success_requires_final_sql_before_answer(data_config):
     assert state.expecting_final_sql_after_diagnostic is True
     assert state.ready_to_answer is False
     assert runner._current_repair_kind(state) == "diagnostic_sql_pending_final"
-    assert "诊断 SQL" in runner._build_repair_message(state)
+    assert "query_role=probe" in runner._build_repair_message(state)
+    assert "query_role=final" in runner._build_repair_message(state)
 
     runner._apply_sql_tool_result(
         state,
-        tool_args={"sql": "SELECT room_name, count(*) AS total_count FROM demo GROUP BY room_name LIMIT 100"},
+        tool_args={
+            "sql": "SELECT room_name, count(*) AS total_count FROM demo GROUP BY room_name LIMIT 100",
+            "query_role": "final",
+        },
         output={"rows": [{"room_name": "A101", "total_count": 3}]},
     )
 
@@ -2852,7 +2856,7 @@ def test_first_turn_diagnostic_sql_with_data_blocks_answer(data_config):
     state = _DataRunState(requires_fresh_data=True, schema_completed=True)
     parsed, should_save = runner._apply_sql_tool_result(
         state,
-        tool_args={"sql": "SELECT DISTINCT months_diff FROM contracts LIMIT 20"},
+        tool_args={"sql": "SELECT DISTINCT months_diff FROM contracts LIMIT 20", "query_role": "probe"},
         output={"rows": [{"months_diff": "0"}, {"months_diff": "3"}]},
     )
 
@@ -2861,6 +2865,244 @@ def test_first_turn_diagnostic_sql_with_data_blocks_answer(data_config):
     assert state.expecting_final_sql_after_diagnostic is True
     assert state.ready_to_answer is False
     assert runner._current_repair_kind(state) == "diagnostic_sql_pending_final"
+
+
+def test_diagnostic_repair_does_not_upgrade_explicit_probe_role_on_next_sql(data_config):
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+
+    runner = DataAgentRunner(config=data_config, trace_id="trace-probe-override", trace_buffer=[])
+    state = _DataRunState(
+        requires_fresh_data=True,
+        schema_completed=True,
+        sql_completed=True,
+        diagnostic_sql_pending_final=True,
+    )
+
+    runner._reset_state_for_repair(state)
+    parsed, should_save = runner._apply_sql_tool_result(
+        state,
+        tool_args={
+            "sql": "SELECT room_name, COUNT(*) AS cnt FROM demo GROUP BY room_name",
+            "query_role": "probe",
+        },
+        output={"rows": [{"room_name": "A101", "cnt": 3}]},
+    )
+
+    assert parsed["rows"][0]["room_name"] == "A101"
+    assert should_save is False
+    assert state.diagnostic_sql_pending_final is True
+    assert state.ready_to_answer is False
+
+
+def test_stale_final_flag_does_not_upgrade_explicit_probe_after_sql_error(data_config):
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+
+    runner = DataAgentRunner(config=data_config, trace_id="trace-probe-after-error", trace_buffer=[])
+    state = _DataRunState(
+        requires_fresh_data=True,
+        schema_completed=True,
+        sql_completed=True,
+        diagnostic_sql_pending_final=True,
+    )
+
+    runner._reset_state_for_repair(state)
+    assert state.next_sql_is_final_business_query is True
+    _, should_save = runner._apply_sql_tool_result(
+        state,
+        tool_args={"sql": "SELECT missing_col FROM demo", "query_role": "final"},
+        output="[TOOL_ERROR] Unknown column 'missing_col'",
+    )
+    assert should_save is False
+    assert state.sql_error is True
+
+    runner._reset_state_for_repair(state)
+    _, should_save = runner._apply_sql_tool_result(
+        state,
+        tool_args={
+            "sql": "SELECT DISTINCT room_name FROM demo LIMIT 20",
+            "query_role": "probe",
+        },
+        output={"rows": [{"room_name": "A101"}]},
+    )
+
+    assert should_save is False
+    assert state.diagnostic_sql_pending_final is True
+    assert state.ready_to_answer is False
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT DISTINCT room_name FROM demo LIMIT 20",
+        "SELECT COUNT(*) AS row_count FROM demo",
+        "SELECT id FROM demo WHERE name IS NOT NULL LIMIT 5",
+        "SHOW TABLES",
+    ],
+)
+def test_explicit_final_query_role_not_blocked_by_diagnostic_sql_shape(data_config, sql):
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+
+    runner = DataAgentRunner(config=data_config, trace_id="trace-final-role-shape", trace_buffer=[])
+    state = _DataRunState(requires_fresh_data=True, schema_completed=True)
+    _, should_save = runner._apply_sql_tool_result(
+        state,
+        tool_args={"sql": sql, "query_role": "final"},
+        output={"rows": [{"room_name": "A101"}]},
+    )
+
+    assert should_save is True
+    assert state.diagnostic_sql_pending_final is False
+    assert state.ready_to_answer is True
+
+
+def test_missing_query_role_defaults_to_final_so_legacy_shapes_are_not_blocked(data_config):
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+
+    runner = DataAgentRunner(config=data_config, trace_id="trace-role-default", trace_buffer=[])
+    state = _DataRunState(requires_fresh_data=True, schema_completed=True)
+    _, should_save = runner._apply_sql_tool_result(
+        state,
+        tool_args={"sql": "SELECT DISTINCT room_name FROM demo LIMIT 20"},
+        output={"rows": [{"room_name": "A101"}]},
+    )
+
+    assert should_save is True
+    assert state.diagnostic_sql_pending_final is False
+    assert state.ready_to_answer is True
+
+
+@pytest.mark.parametrize("bad_role", ["", "   ", "unknown"])
+def test_explicit_invalid_or_empty_query_role_is_conservative_probe(data_config, bad_role):
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+
+    runner = DataAgentRunner(config=data_config, trace_id="trace-role-invalid", trace_buffer=[])
+    state = _DataRunState(requires_fresh_data=True, schema_completed=True)
+    _, should_save = runner._apply_sql_tool_result(
+        state,
+        tool_args={
+            "sql": "SELECT room_name, COUNT(*) AS cnt FROM demo GROUP BY room_name",
+            "query_role": bad_role,
+        },
+        output={"rows": [{"room_name": "A101", "cnt": 3}]},
+    )
+
+    assert should_save is False
+    assert state.diagnostic_sql_pending_final is True
+    assert state.ready_to_answer is False
+
+
+def test_explicit_probe_role_blocks_even_final_shaped_sql(data_config):
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+
+    runner = DataAgentRunner(config=data_config, trace_id="trace-probe-role", trace_buffer=[])
+    state = _DataRunState(requires_fresh_data=True, schema_completed=True)
+    parsed, should_save = runner._apply_sql_tool_result(
+        state,
+        tool_args={
+            "sql": "SELECT room_name, COUNT(*) AS cnt FROM demo GROUP BY room_name",
+            "query_role": "probe",
+        },
+        output={"rows": [{"room_name": "A101", "cnt": 3}]},
+    )
+
+    assert parsed["rows"][0]["room_name"] == "A101"
+    assert should_save is False
+    assert state.diagnostic_sql_pending_final is True
+    assert state.last_probe_sql_output is not None
+    assert state.ready_to_answer is False
+
+
+def test_probe_result_unfinalized_flag_survives_repair_reset_until_final_success(data_config):
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+
+    runner = DataAgentRunner(config=data_config, trace_id="trace-probe-flag", trace_buffer=[])
+    state = _DataRunState(requires_fresh_data=True, schema_completed=True)
+    runner._apply_sql_tool_result(
+        state,
+        tool_args={
+            "sql": "SELECT room_name, COUNT(*) AS cnt FROM demo GROUP BY room_name",
+            "query_role": "probe",
+        },
+        output={"rows": [{"room_name": "A101", "cnt": 3}]},
+    )
+    assert state.probe_result_unfinalized is True
+    state.model_result_scope = {
+        "mode": "sample",
+        "total_row_count": 600,
+        "model_row_count": 50,
+        "user_notice": "旧的 probe scope",
+    }
+
+    runner._reset_state_for_repair(state)
+    assert state.diagnostic_sql_pending_final is False
+    # 待最终 SQL 的语义不能因进入 repair reset 丢掉，否则后续只能给通用错误兜底。
+    assert state.probe_result_unfinalized is True
+    assert state.model_result_scope is None
+
+    runner._apply_sql_tool_result(
+        state,
+        tool_args={
+            "sql": "SELECT room_name, COUNT(*) AS cnt FROM demo GROUP BY room_name",
+            "query_role": "final",
+        },
+        output={"rows": [{"room_name": "A101", "cnt": 3}]},
+    )
+    assert state.probe_result_unfinalized is False
+    assert state.ready_to_answer is True
+
+
+@pytest.mark.asyncio
+async def test_execute_sql_query_runtime_spec_exposes_and_forwards_query_role(monkeypatch):
+    from app.services.ai.tools.registry import ToolRegistry
+
+    captured = {}
+
+    async def fake_sql(**kwargs):
+        captured.update(kwargs)
+        return "ok"
+
+    monkeypatch.setitem(ToolRegistry._registry, "execute_sql_query", fake_sql)
+    spec = ToolRegistry._create_chatbi_runtime_tool_spec("execute_sql_query")
+
+    assert spec is not None
+    assert spec.parameters_schema["properties"]["query_role"]["enum"] == ["final", "probe"]
+    assert spec.parameters_schema["properties"]["query_role"]["default"] == "final"
+    # SQL 调用会写共享 DataRunState，必须串行：并发会让 pending 完整结果错配 tool_call。
+    assert spec.is_concurrency_safe is False
+    assert spec.concurrency_safe is False
+
+    await spec.callable(
+        sql="SELECT COUNT(*) FROM demo",
+        data_source="ds",
+        dataset_name="demo",
+        query_role="probe",
+    )
+    assert captured["query_role"] == "probe"
+
+    captured.clear()
+    await spec.callable(
+        sql="SELECT COUNT(*) FROM demo",
+        data_source="ds",
+        dataset_name="demo",
+    )
+    assert "query_role" not in captured
+
+
+def test_explicit_probe_cross_dataset_error_does_not_auto_upgrade_to_federated(data_config):
+    from app.services.ai.runners.chatbi.react_stream import should_attempt_federated_upgrade
+    from app.services.ai.runners.data_agent_runner import _DataRunState
+
+    state = _DataRunState(
+        sql_error=True,
+        sql_error_message=(
+            "[Validation Failed] 表 'hr' 不属于当前指定的数据集 'user_ds'，严禁跨数据集或凭空猜表。"
+        ),
+    )
+    # 显式 probe 不能走联邦升级的 success 路径（会发 success chatbi_insight_meta）。
+    assert should_attempt_federated_upgrade(state, explicit_probe=True) is False
+    assert should_attempt_federated_upgrade(state, explicit_probe=False) is True
+    state.sql_error = False
+    assert should_attempt_federated_upgrade(state, explicit_probe=False) is False
 
 
 def test_aggregate_summary_sql_is_final_business_query(data_config):
@@ -2892,13 +3134,86 @@ def test_empty_diagnostic_sql_does_not_mark_business_sql_complete(data_config):
     state = _DataRunState(requires_fresh_data=True, schema_completed=True)
     parsed, should_save = runner._apply_sql_tool_result(
         state,
-        tool_args={"sql": "SELECT DISTINCT months_diff FROM contracts LIMIT 20"},
+        tool_args={"sql": "SELECT DISTINCT months_diff FROM contracts LIMIT 20", "query_role": "probe"},
         output={"columns": [{"name": "months_diff"}], "items": []},
     )
 
     assert should_save is False
     assert state.diagnostic_sql_pending_final is False
     assert state.empty_sql_result is True
+    assert state.ready_to_answer is False
+
+
+def test_probe_empty_result_repair_does_not_allow_final_empty_to_skip_checks(data_config):
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+
+    runner = DataAgentRunner(config=data_config, trace_id="trace-probe-empty-repair", trace_buffer=[])
+    state = _DataRunState(requires_fresh_data=True, schema_completed=True)
+    runner._apply_sql_tool_result(
+        state,
+        tool_args={"sql": "SELECT DISTINCT months_diff FROM contracts LIMIT 20", "query_role": "probe"},
+        output={"columns": [{"name": "months_diff"}], "items": []},
+    )
+    assert state.empty_sql_result is True
+    assert state.empty_sql_from_probe is True
+
+    runner._reset_state_for_repair(state)
+    assert state.expecting_final_sql_after_diagnostic is False
+    assert state.empty_sql_from_probe is False
+
+    parsed, should_save = runner._apply_sql_tool_result(
+        state,
+        tool_args={
+            "sql": (
+                "SELECT DATE(created_at) AS reg_date, COUNT(*) AS reg_count FROM users "
+                "GROUP BY DATE(created_at)"
+            ),
+            "query_role": "final",
+        },
+        output={"columns": [{"name": "reg_date"}, {"name": "reg_count"}], "items": []},
+    )
+    # 不能借 expecting 放行：GROUP BY 空结果仍不可信，要继续走空结果复核/自动重试。
+    assert should_save is False
+    assert state.empty_sql_result is True
+
+
+def test_non_probe_empty_sql_repair_keeps_expecting_final_behavior(data_config):
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+
+    runner = DataAgentRunner(config=data_config, trace_id="trace-final-empty-repair", trace_buffer=[])
+    state = _DataRunState(requires_fresh_data=True, schema_completed=True)
+    runner._apply_sql_tool_result(
+        state,
+        tool_args={
+            "sql": (
+                "SELECT DATE(created_at) AS reg_date, COUNT(*) AS reg_count FROM users "
+                "GROUP BY DATE(created_at)"
+            )
+        },
+        output={"columns": [{"name": "reg_date"}, {"name": "reg_count"}], "items": []},
+    )
+    assert state.empty_sql_result is True
+    assert state.empty_sql_from_probe is False
+
+    runner._reset_state_for_repair(state)
+    assert state.expecting_final_sql_after_diagnostic is True
+
+
+@pytest.mark.parametrize("raw_output", ["", "{}", {"status": "ok"}])
+def test_unstructured_empty_probe_does_not_mark_business_sql_complete(data_config, raw_output):
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+
+    runner = DataAgentRunner(config=data_config, trace_id="trace-unstructured-probe", trace_buffer=[])
+    state = _DataRunState(requires_fresh_data=True, schema_completed=True)
+    _, should_save = runner._apply_sql_tool_result(
+        state,
+        tool_args={"sql": "SELECT DISTINCT months_diff FROM contracts LIMIT 20", "query_role": "probe"},
+        output=raw_output,
+    )
+
+    assert should_save is False
+    assert state.sql_completed is False
+    assert state.diagnostic_sql_pending_final is False
     assert state.ready_to_answer is False
 
 
@@ -3562,6 +3877,99 @@ async def test_data_agent_runner_sql_repeat_gate_blocks_second_sql(data_config):
 
     assert call_count == 0
     assert "[SQL_REPEAT_GATE]" in str(result)
+
+
+@pytest.mark.asyncio
+async def test_probe_sql_query_is_isolated_from_successful_sql_cache(data_config):
+    """probe 不读写成功缓存：否则 final 用 query_role 重跑同 SQL 会被 repeat gate 拦住。"""
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+    from app.services.ai.runtime.agentscope.tools import RuntimeToolSpec
+
+    call_count = 0
+
+    async def fake_sql(**kwargs):
+        nonlocal call_count
+        call_count += 1
+        return '{"columns": [{"name": "id"}], "items": [[1]]}'
+
+    spec = RuntimeToolSpec(
+        name="execute_sql_query",
+        description="sql",
+        parameters_schema={"type": "object", "properties": {}},
+        source_type="static",
+        callable=fake_sql,
+        permission_scope="read",
+    )
+    state = _DataRunState(
+        requires_fresh_data=True,
+        schema_completed=True,
+        sql_completed=True,
+    )
+    runner = DataAgentRunner(config=data_config, trace_id="trace-probe-cache-isolation", trace_buffer=[])
+    wrapped = runner._wrap_tools_with_schema_gate([spec], state)[0]
+    args = {
+        "sql": "SELECT id FROM demo LIMIT 10",
+        "data_source": "mysql_aiagent",
+        "dataset_name": "demo",
+    }
+
+    probe_result = await wrapped.invoke({**args, "query_role": "probe"})
+    assert call_count == 1
+    assert "[SQL_REPEAT_GATE]" not in str(probe_result)
+    assert state.successful_sqls == {}
+    assert state.last_successful_sql_output is None
+    assert state.model_result_scope is None
+
+    # 同一条 SQL 用 final 重跑必须真正执行，不能被 probe 留下的缓存挡住。
+    final_result = await wrapped.invoke({**args, "query_role": "final"})
+    assert call_count == 2
+    assert "[SQL_REPEAT_GATE]" not in str(final_result)
+    assert state.successful_sqls
+    assert state.last_successful_sql_output is not None
+    assert state.model_result_scope is not None
+
+
+@pytest.mark.asyncio
+async def test_probe_sql_query_does_not_consume_existing_repeat_cache(data_config):
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner, _DataRunState
+    from app.services.ai.runtime.agentscope.tools import RuntimeToolSpec
+
+    call_count = 0
+
+    async def fake_sql(**kwargs):
+        nonlocal call_count
+        call_count += 1
+        return '{"columns": [{"name": "id"}], "items": [[1]]}'
+
+    spec = RuntimeToolSpec(
+        name="execute_sql_query",
+        description="sql",
+        parameters_schema={"type": "object", "properties": {}},
+        source_type="static",
+        callable=fake_sql,
+        permission_scope="read",
+    )
+    state = _DataRunState(
+        requires_fresh_data=True,
+        schema_completed=True,
+        sql_completed=True,
+    )
+    runner = DataAgentRunner(config=data_config, trace_id="trace-probe-cache-read", trace_buffer=[])
+    sql = "SELECT id FROM demo LIMIT 10"
+    state.successful_sqls[runner._normalize_sql_text(sql)] = '{"columns": [{"name": "id"}], "items": [[1]]}'
+    wrapped = runner._wrap_tools_with_schema_gate([spec], state)[0]
+
+    result = await wrapped.invoke(
+        {
+            "sql": sql,
+            "data_source": "mysql_aiagent",
+            "dataset_name": "demo",
+            "query_role": "probe",
+        }
+    )
+
+    assert call_count == 1
+    assert "[SQL_REPEAT_GATE]" not in str(result)
 
 
 @pytest.mark.asyncio
@@ -4945,6 +5353,121 @@ async def test_data_agent_runner_blocks_string_filter_empty_sql_result_for_reche
     assert runner._last_run_state.empty_sql_result is True
     assert not any(event.get("content") == "没有数据" for event in events if isinstance(event, dict))
     mock_diag.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_explicit_probe_empty_sql_skips_platform_empty_filter_auto_retry(data_config):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner
+
+    async def fake_events():
+        yield SimpleNamespace(
+            type="TOOL_CALL_START",
+            tool_call_id="call_schema",
+            tool_call_name="get_dataset_schema",
+        )
+        yield SimpleNamespace(
+            type="TOOL_RESULT_TEXT_DELTA",
+            tool_call_id="call_schema",
+            delta="table_name: demo\ncolumns: gxqy, room_name",
+        )
+        yield SimpleNamespace(type="TOOL_RESULT_END", tool_call_id="call_schema")
+        yield SimpleNamespace(
+            type="TOOL_CALL_START",
+            tool_call_id="call_sql",
+            tool_call_name="execute_sql_query",
+        )
+        yield SimpleNamespace(
+            type="TOOL_CALL_DELTA",
+            tool_call_id="call_sql",
+            delta=(
+                '{"sql": "SELECT room_name FROM demo WHERE gxqy = \'上海\'", '
+                '"data_source": "mysql_aiagent", "dataset_name": "demo", '
+                '"query_role": "probe"}'
+            ),
+        )
+        yield SimpleNamespace(
+            type="TOOL_RESULT_TEXT_DELTA",
+            tool_call_id="call_sql",
+            delta='{"items": [], "total": 0}',
+        )
+        yield SimpleNamespace(type="TOOL_RESULT_END", tool_call_id="call_sql")
+
+    runner = DataAgentRunner(config=data_config, trace_id="trace-probe-empty-block", trace_buffer=[])
+    with patch.object(
+        DataAgentRunner,
+        "_maybe_run_empty_filter_diagnostics",
+        new=AsyncMock(return_value=None),
+    ) as mock_diag:
+        async for _chunk in runner._stream_agentscope_events(
+            event_stream=fake_events(),
+            tools=[],
+            native_model=SimpleNamespace(model="fake-native-data", formatter=_FAKE_FORMATTER),
+            emit_final_guard=False,
+        ):
+            pass
+
+    assert runner._last_run_state.empty_sql_result is True
+    mock_diag.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_explicit_probe_sql_error_skips_platform_where_auto_retry(data_config):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from app.services.ai.runners.data_agent_runner import DataAgentRunner
+
+    async def fake_events():
+        yield SimpleNamespace(
+            type="TOOL_CALL_START",
+            tool_call_id="call_schema",
+            tool_call_name="get_dataset_schema",
+        )
+        yield SimpleNamespace(
+            type="TOOL_RESULT_TEXT_DELTA",
+            tool_call_id="call_schema",
+            delta="table_name: demo\ncolumns: id, room_name",
+        )
+        yield SimpleNamespace(type="TOOL_RESULT_END", tool_call_id="call_schema")
+        yield SimpleNamespace(
+            type="TOOL_CALL_START",
+            tool_call_id="call_sql",
+            tool_call_name="execute_sql_query",
+        )
+        yield SimpleNamespace(
+            type="TOOL_CALL_DELTA",
+            tool_call_id="call_sql",
+            delta=(
+                '{"sql": "SELECT missing_col FROM demo", "data_source": "mysql_aiagent", '
+                '"dataset_name": "demo", "query_role": "probe"}'
+            ),
+        )
+        yield SimpleNamespace(
+            type="TOOL_RESULT_TEXT_DELTA",
+            tool_call_id="call_sql",
+            delta="[TOOL_ERROR] Unknown column 'missing_col'",
+        )
+        yield SimpleNamespace(type="TOOL_RESULT_END", tool_call_id="call_sql")
+
+    runner = DataAgentRunner(config=data_config, trace_id="trace-probe-error-block", trace_buffer=[])
+    with patch.object(
+        DataAgentRunner,
+        "_maybe_run_where_condition_diagnostics",
+        new=AsyncMock(return_value=None),
+    ) as mock_where:
+        async for _chunk in runner._stream_agentscope_events(
+            event_stream=fake_events(),
+            tools=[],
+            native_model=SimpleNamespace(model="fake-native-data", formatter=_FAKE_FORMATTER),
+            emit_final_guard=False,
+        ):
+            pass
+
+    assert runner._last_run_state.sql_error is True
+    mock_where.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -6488,5 +7011,24 @@ def test_is_trusted_empty_result_rejects_diagnostic_probe_sql(data_config):
     assert runner._is_trusted_empty_result("SELECT room_name FROM demo WHERE id = 1", state) is True
     assert (
         runner._is_trusted_empty_result("SELECT room_name FROM demo WHERE region = '上海'", state)
+        is False
+    )
+
+    # 显式 query_role 替代文本形态：probe 一律不可信空，final 不再因形态被拒。
+    for diagnostic_sql in (
+        "SELECT DISTINCT room_name FROM demo LIMIT 20",
+        "SELECT COUNT(*) FROM demo",
+        "SELECT id FROM demo WHERE name IS NOT NULL LIMIT 5",
+    ):
+        assert (
+            runner._is_trusted_empty_result(diagnostic_sql, state, query_role="probe") is False
+        ), diagnostic_sql
+        assert (
+            runner._is_trusted_empty_result(diagnostic_sql, state, query_role="final") is True
+        ), diagnostic_sql
+    assert (
+        runner._is_trusted_empty_result(
+            "SELECT room_name FROM demo WHERE id = 1", state, query_role="probe"
+        )
         is False
     )

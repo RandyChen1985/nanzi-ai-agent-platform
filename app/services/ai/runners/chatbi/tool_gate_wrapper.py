@@ -14,6 +14,7 @@ from app.services.ai.runners.chatbi.constants import (
     SQL_STATIC_GATE_PREFIX,
 )
 from app.services.ai.runners.chatbi.run_state import DataRunState
+from app.services.ai.runners.chatbi.sql_gates import normalize_query_role
 from app.services.ai.time_range_gate import build_time_range_gate_message, detect_time_range_mismatch
 
 
@@ -149,6 +150,10 @@ def wrap_tools_with_schema_gate(runner: Any, tools: list[RuntimeToolSpec], state
         original_callable = spec.callable
 
         async def invoke_sql_gated(*, _original=original_callable, **kwargs: Any) -> Any:
+            # probe 是探路查询：既不消费「同 SQL 已成功」缓存，也不往成功缓存里写。
+            # 否则模型按提示用 query_role=final 重跑同一条 SQL 时会命中 repeat gate，
+            # 而且 probe 结果会污染 last_successful_sql_output。
+            is_probe = normalize_query_role(kwargs.get("query_role")) == "probe"
             if state.schema_ambiguous:
                 return (
                     f"{SCHEMA_GATE_PREFIX} 当前 Schema 检索返回多个高置信度候选，"
@@ -240,7 +245,11 @@ def wrap_tools_with_schema_gate(runner: Any, tools: list[RuntimeToolSpec], state
                     f"{SQL_STATIC_GATE_PREFIX} SQL 存在高风险执行特征，已阻止执行：{static_risk}\n"
                     "请收窄时间范围、补充 LIMIT，或修正 JOIN 条件后重新调用 execute_sql_query。"
                 )
-            if current_sql_normalized and current_sql_normalized in state.successful_sqls:
+            if (
+                not is_probe
+                and current_sql_normalized
+                and current_sql_normalized in state.successful_sqls
+            ):
                 from app.services.ai.runners.chatbi.sql_result_compact import (
                     build_model_result_scope,
                     compact_sql_result_for_model,
@@ -282,11 +291,14 @@ def wrap_tools_with_schema_gate(runner: Any, tools: list[RuntimeToolSpec], state
                         sql_error, _ = runner._detect_sql_error(result)
                         # Soft tip：时长疑似异常仍缓存结果，避免硬拦截导致无可用数据。
                         if not sql_error and not empty_reason:
-                            if current_sql_normalized:
-                                state.successful_sqls[current_sql_normalized] = result
-                            state.last_successful_sql_output = result
                             state.pending_sql_tool_full_output = result
-                            state.model_result_scope = build_model_result_scope(runner, result)
+                            if not is_probe:
+                                # probe 的 scope 不能留给后续 final（例如平台自动重试/可信空
+                                # 结果这类不经过本成功分支的路径）的 insight_meta 复用。
+                                state.model_result_scope = build_model_result_scope(runner, result)
+                                if current_sql_normalized:
+                                    state.successful_sqls[current_sql_normalized] = result
+                                state.last_successful_sql_output = result
                             compacted = compact_sql_result_for_model(runner, result)
                             if compacted is not None:
                                 return compacted

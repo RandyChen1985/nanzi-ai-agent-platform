@@ -326,9 +326,10 @@ def build_repair_message(
         )
     if state.diagnostic_sql_pending_final:
         return (
-            "【最终 SQL 执行要求】上一轮 execute_sql_query 是诊断 SQL，只能用于定位候选值、"
-            "时间范围、子查询或 JOIN 问题，不能作为最终业务结论。"
-            "请基于诊断证据修正原查询，并立即调用 execute_sql_query 执行最终 SQL；"
+            "【最终 SQL 执行要求】上一轮 execute_sql_query 的 query_role=probe（诊断/探查），"
+            "只能用于定位候选值、时间范围、子查询或 JOIN 问题，不能作为最终业务结论。"
+            "请基于诊断证据修正原查询，并立即调用 execute_sql_query 且传 query_role=final 执行最终 SQL；"
+            "若这次探查结果已经足以回答，请用 query_role=final 重新执行同一条 SQL。"
             "最终 SQL 成功前禁止直接回答用户。"
         )
     if (
@@ -407,13 +408,20 @@ def reset_state_for_repair(state: DataRunState) -> None:
     state.time_range_anomaly_reason = ""
     state.sql_sandbox_blocked = False
     state.sql_sandbox_blocked_reason = ""
+    state.sql_repeat_gate_block = False
     state.failed_sql_repeat_gate_block = False
     state.preflight_fail_signatures = {}
     # 平台自动 SQL 重试是整轮预算，不能每修复轮清零：否则 34 轮修复 × 5 次
     # 自动重试会把外部 SQL 调用放大到上百次，并与 600s 看门狗直接冲突。
     # 保留 state.platform_auto_sql_attempts 的累计值。
     if repair_kind in {"empty_sql_result", "duration_anomaly"}:
-        state.expecting_final_sql_after_diagnostic = True
+        if repair_kind == "empty_sql_result" and state.empty_sql_from_probe:
+            # probe 的空结果没有跑过平台空结果诊断：不能借「expecting final」把
+            # 下一条 final 空结果直接放行当作无数据，需继续走 trusted 判断与自动重试。
+            state.expecting_final_sql_after_diagnostic = False
+        else:
+            state.expecting_final_sql_after_diagnostic = True
+    state.empty_sql_from_probe = False
     state.diagnostic_sql_pending_final = False
     # Soft duration tip / 继续细化查数：保留已成功结果，便于失败回退或预算用尽后合成。
     preserved_sql_output = (
@@ -430,6 +438,8 @@ def reset_state_for_repair(state: DataRunState) -> None:
     state.duration_anomaly_reason = ""
     state.last_successful_sql_output = preserved_sql_output
     state.last_successful_sql_args = preserved_sql_args
+    # 成功缓存/输出已被清空时，旧的 probe scope 不能再被 insight_meta 复用。
+    state.model_result_scope = None
     state.successful_sqls = {}
     state.sql_citation_counter = 0
     state.emitted_sql_citation_signatures = []
