@@ -20,11 +20,16 @@ import fnmatch
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Iterable
+from urllib.parse import urlsplit
 
 # ── 场景常量 ────────────────────────────────────────────────────────────
 SCENE_MCP = "mcp"
 SCENE_API_TOOL = "api_tool"
 SCENE_SCRIPT_ENV = "script_env"
+#: 模型管理中「API Key 从凭据选择」引用的系统共享凭据。模型注册表把这条凭据的
+#: 引用写在 ai_models.api_key_credential_id；运行时只在当前凭据仍启用、未过期且
+#: 勾了这一场景时解析——场景是管理员对「这条凭据给模型用」的明确授权。
+SCENE_MODEL = "model"
 #: 脚本自己发请求时「按 key 取值」用的场景（`nanzi-credential` helper）。
 #:
 #: 授权上**与 script_env 等价**：用户只需要理解一件事「这条凭据允不允许脚本用」，
@@ -42,6 +47,7 @@ ALL_SCENES: frozenset[str] = frozenset(
         SCENE_MCP,
         SCENE_API_TOOL,
         SCENE_SCRIPT_ENV,
+        SCENE_MODEL,
         SCENE_SANDBOX_SCRIPT,
         SCENE_SCHEDULED_TASK,
         SCENE_AGENT,
@@ -231,15 +237,25 @@ def normalize_host(host: str | None) -> str:
     """归一化域名：小写、去端口、去协议前缀、去首尾点。"""
     if not host:
         return ""
-    candidate = host.strip().lower()
-    for prefix in ("https://", "http://"):
-        if candidate.startswith(prefix):
-            candidate = candidate[len(prefix):]
-    candidate = candidate.split("/", 1)[0]
-    # 只去端口，不要动 IPv6 里的冒号
-    if candidate.count(":") == 1:
-        candidate = candidate.split(":", 1)[0]
-    return candidate.strip(".")
+    candidate = str(host).strip()
+    if "://" in candidate:
+        try:
+            # 必须按 URL 语义取 hostname；不能只做字符串切割，否则
+            # ``https://allowed.example:443@evil.example`` 的用户信息或 query
+            # 会参与通配白名单匹配，真实请求却发往 evil.example。
+            candidate = urlsplit(candidate).hostname or ""
+        except ValueError:
+            return ""
+    else:
+        for separator in ("/", "?", "#"):
+            candidate = candidate.split(separator, 1)[0]
+        if "@" in candidate:
+            candidate = candidate.rsplit("@", 1)[1]
+        if candidate.startswith("["):
+            candidate = candidate[1:].split("]", 1)[0]
+        elif candidate.count(":") == 1:
+            candidate = candidate.split(":", 1)[0]
+    return candidate.lower().strip(".")
 
 
 def host_allowed(target_host: str | None, allowed_hosts: Iterable[str]) -> bool:

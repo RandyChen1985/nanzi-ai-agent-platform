@@ -30,6 +30,7 @@ import { SECRET_ACTION_LABEL, secretActionLabel, secretActionStyle } from '../ut
 import UserDeptPicker from '../components/common/UserDeptPicker.vue'
 import { useDismissible } from '../utils/dismissible'
 import axios from '../utils/axios'
+import InfoTooltip from '../components/InfoTooltip.vue'
 import { shortTime } from '../utils/date'
 import {
   formatLocalDateTimeSummary,
@@ -92,6 +93,8 @@ interface SystemSecret {
   // 后端 admin_list 一次带出来的聚合：绑到哪、用过没有
   bindings: SecretBindingRef[]
   binding_count: number
+  /** 模型管理里引用这条凭据的模型数量（api_key_credential_id），与绑定槽位分开计。 */
+  model_ref_count?: number
   usage_7d: number
   failed_7d: number
   last_used_at: string | null
@@ -101,6 +104,7 @@ const SCENE_LABEL: Record<string, string> = {
   mcp: 'MCP',
   api_tool: 'API 工具',
   script_env: '脚本',
+  model: '模型管理',
   // 历史数据里可能还有这个取值，标签留着才能正常显示老记录
   scheduled_task: '定时任务（历史）',
   agent: '智能体',
@@ -223,15 +227,15 @@ function shownBindingItems(itemId: string, group: BindingGroup): SecretBindingRe
     : group.items.slice(0, BINDING_PREVIEW_COUNT)
 }
 
-const DEPRECATED_SCENES = new Set(['scheduled_task'])
+const DEPRECATED_SCENES = new Set(['scheduled_task', 'agent'])
 const visibleScenarios = (keys: string[]) => keys.filter((key) => !DEPRECATED_SCENES.has(key))
 
-// 与个人中心同一套口径：真接通的才能勾，`agent` 没有注入点。
+// 与个人中心同一套口径：真接通的才能勾。
 const CREATE_SCENES = [
   { key: 'mcp', label: 'MCP 服务', desc: '作为连接头的值，在建立 MCP 连接时注入', wired: true },
   { key: 'api_tool', label: 'API 工具', desc: '填进工具的请求头，或声明为「来自凭据」的参数位', wired: true },
   { key: 'script_env', label: '脚本环境变量', desc: '以环境变量形式进子进程；平台与个人两层开关都开才生效', wired: true },
-  { key: 'agent', label: '智能体', desc: '暂未接入，勾了也不会注入', wired: false },
+  { key: 'model', label: '模型管理', desc: '作为模型 API Key 的候选凭据：仅系统共享、单值凭据会被模型引用', wired: true },
 ]
 
 const sceneDescOf = (key: string) => CREATE_SCENES.find((scene) => scene.key === key)?.desc || ''
@@ -322,7 +326,7 @@ function matchesStatus(item: SystemSecret, filter: StatusFilter): boolean {
       return item.status !== 'active'
     case 'unbound':
       // 「未绑定」比「未授权」更接近故障现场：没有消费者用它，就永远不会被调用
-      return item.binding_count === 0
+      return item.binding_count === 0 && !(item.model_ref_count || 0)
     case 'expiring':
       return expiryBadge(item) !== ''
     case 'failing':
@@ -441,18 +445,27 @@ function grantTitle(item: SystemSecret): string {
   return item.grants.map((grant) => grantLabel(grant)).join('\n')
 }
 
+/** 「授权范围」列只统计 SecretGrant，模型管理引用是另一条链路，必须在悬停时讲清楚 */
+const grantScopeHint =
+  '这里统计的是凭据中心授权给用户/部门的范围（SecretGrant），决定他们能否在凭据选择器里看到这条凭据；管理员不受此限制。模型管理是平台级绑定：绑定到模型后，使用该模型的调用共享凭据，不按用户逐次授权；因此显示「未授权」也可能正被模型引用，模型引用数见「绑定」列。'
+
 /** 绑定明细在列表里放不下，收进 title —— 但「绑到哪」恰恰是排错第一步 */
 function bindingTitle(item: SystemSecret): string {
-  if (!item.bindings.length) return '还没有绑到任何地方：建了但不会被任何调用用到'
-  return groupBindings(item.bindings)
-    .map(
-      (group) =>
-        `${group.label}：` +
-        group.items
-          .map((binding) => `${binding.consumer_name || binding.consumer_id} → ${slotLabel(binding)}`)
-          .join('、'),
-    )
-    .join('\n')
+  const modelRefCount = item.model_ref_count || 0
+  if (!item.bindings.length && !modelRefCount) {
+    return '还没有绑到任何地方：建了但不会被任何调用用到'
+  }
+  const lines = groupBindings(item.bindings).map(
+    (group) =>
+      `${group.label}：` +
+      group.items
+        .map((binding) => `${binding.consumer_name || binding.consumer_id} → ${slotLabel(binding)}`)
+        .join('、'),
+  )
+  if (modelRefCount) {
+    lines.push(`模型管理：${modelRefCount} 个模型将 API Key 指向此凭据`)
+  }
+  return lines.join('\n')
 }
 
 const stats = computed(() => {
@@ -473,7 +486,7 @@ const stats = computed(() => {
     }
   }
   const noGrant = items.value.filter((i) => i.grant_count === 0 && i.status === 'active').length
-  const unbound = items.value.filter((i) => i.binding_count === 0 && i.status === 'active').length
+  const unbound = items.value.filter((i) => i.binding_count === 0 && !(i.model_ref_count || 0) && i.status === 'active').length
   const expiring = items.value.filter((i) => i.status === 'active' && expiryBadge(i) !== '').length
   const failing = items.value.filter((i) => i.failed_7d > 0).length
   // 第 4 格合成「需要注意」：分开数两个数字，管理员还得自己做加法才知道要不要动手
@@ -626,7 +639,7 @@ const form = ref({
   value: '',
   secret_type: 'credential' as 'credential' | 'variable',
   allowed_scenarios: ['mcp'] as string[],
-  allowed_hosts: '',
+  allowed_hosts: '*',
   expires_at: '',
   // 值形态与模板标识：只在「结构化」档下写库，单值档一律回落 text
   value_format: 'text' as 'text' | 'json',
@@ -641,6 +654,7 @@ const valueValid = ref(false)
 // 与「使用记录」分开：一个记「谁用了」，一个记「谁改了」。管理员最常问的后一个
 // 问题——「这条 token 谁轮换过」——以前一条都答不上。
 const auditOpen = ref(false)
+const auditScrollRef = ref<HTMLElement | null>(null)
 const auditLoading = ref(false)
 type AuditRow = {
   id: string
@@ -679,6 +693,7 @@ const AUDIT_ACTIONS = Object.keys(SECRET_ACTION_LABEL)
 // 「近 7 天调用 N 次」只给了个数字，查不到是谁、在哪个场景、成没成功。
 // 排查「某个用户说用不了」时，这两个问题才是关键。
 const usageOpen = ref(false)
+const usageScrollRef = ref<HTMLElement | null>(null)
 const usageLoading = ref(false)
 type UsageRow = {
   id: string
@@ -738,7 +753,10 @@ function usageUserTitle(row: UsageRow): string {
 const usageSecretId = ref<string | null>(null)
 const usageTab = ref<'detail' | 'stats'>('detail')
 
+let usageDetailRequestSeq = 0
 async function loadUsageDetail() {
+  const requestSeq = ++usageDetailRequestSeq
+  if (usageScrollRef.value) usageScrollRef.value.scrollTop = 0
   usageLoading.value = true
   try {
     const res = await axios.get('/api/portal/secrets/usage', {
@@ -752,11 +770,13 @@ async function loadUsageDetail() {
           : {}),
       },
     })
+    if (requestSeq !== usageDetailRequestSeq) return
     usageRows.value = res.data?.data || []
   } catch (e: any) {
+    if (requestSeq !== usageDetailRequestSeq) return
     showToast(e?.response?.data?.detail || '加载使用记录失败', 'err')
   } finally {
-    usageLoading.value = false
+    if (requestSeq === usageDetailRequestSeq) usageLoading.value = false
   }
 }
 
@@ -765,22 +785,41 @@ function scheduleUsageSearch() {
   if (usageSearchTimer) clearTimeout(usageSearchTimer)
   usageSearchTimer = setTimeout(() => {
     usageSearchTimer = null
+    if (!usageOpen.value || usageTab.value !== 'detail') return
     void loadUsageDetail()
   }, 300)
 }
 
 function switchUsageTab(tab: 'detail' | 'stats') {
+  if (usageSearchTimer) {
+    clearTimeout(usageSearchTimer)
+    usageSearchTimer = null
+  }
   usageTab.value = tab
+  if (usageScrollRef.value) usageScrollRef.value.scrollTop = 0
   // 统计面板自己拉数据（`:secret-id` 变了会重新加载），这里只管明细
   if (tab === 'detail') void loadUsageDetail()
+  else {
+    usageDetailRequestSeq += 1
+    usageLoading.value = false
+  }
 }
 
 function changeUsageSecret() {
+  if (usageSearchTimer) {
+    clearTimeout(usageSearchTimer)
+    usageSearchTimer = null
+  }
+  if (usageScrollRef.value) usageScrollRef.value.scrollTop = 0
   if (usageTab.value === 'detail') void loadUsageDetail()
 }
 
 /** 不传 id 就是全局；卡片上的「使用记录」会传自己那条 */
 async function openUsage(secretId: string | null = null) {
+  if (usageSearchTimer) {
+    clearTimeout(usageSearchTimer)
+    usageSearchTimer = null
+  }
   usageOpen.value = true
   usageSecretId.value = secretId
   usageTab.value = 'detail'
@@ -944,6 +983,10 @@ async function submitRotate() {
 }
 
 async function openAudit(secretId = '', secretKey = '') {
+  if (auditTimer) {
+    clearTimeout(auditTimer)
+    auditTimer = null
+  }
   auditSecretId.value = secretId
   auditSecretKey.value = secretKey
   auditKeyword.value = ''
@@ -956,7 +999,11 @@ let auditTimer: ReturnType<typeof setTimeout> | null = null
 /** 输入即搜要防抖：每敲一个字打一次请求，滚动时会明显卡 */
 function scheduleAuditSearch() {
   if (auditTimer) clearTimeout(auditTimer)
-  auditTimer = setTimeout(() => void loadAudit(), 250)
+  auditTimer = setTimeout(() => {
+    auditTimer = null
+    if (!auditOpen.value) return
+    void loadAudit()
+  }, 250)
 }
 
 function toggleAuditAction(action: string) {
@@ -975,7 +1022,10 @@ function clearAuditScope() {
   void loadAudit()
 }
 
+let auditRequestSeq = 0
 async function loadAudit() {
+  const requestSeq = ++auditRequestSeq
+  if (auditScrollRef.value) auditScrollRef.value.scrollTop = 0
   auditLoading.value = true
   try {
     const params: Record<string, unknown> = { limit: 100 }
@@ -985,11 +1035,13 @@ async function loadAudit() {
     // 逗号分隔而不是数组：axios 默认发 action[]=，FastAPI 的 List 查询只认重复键
     if (auditActions.value.length) params.action = auditActions.value.join(',')
     const res = await axios.get('/api/portal/secrets/audit', { params })
+    if (requestSeq !== auditRequestSeq) return
     auditRows.value = res.data?.data || []
   } catch (e: any) {
+    if (requestSeq !== auditRequestSeq) return
     showToast(e?.response?.data?.detail || '加载变更记录失败', 'err')
   } finally {
-    auditLoading.value = false
+    if (requestSeq === auditRequestSeq) auditLoading.value = false
   }
 }
 
@@ -1000,7 +1052,7 @@ function openCreate() {
     value: '',
     secret_type: 'credential',
     allowed_scenarios: ['mcp'],
-    allowed_hosts: '',
+    allowed_hosts: '*',
     expires_at: '',
     value_format: 'text',
     value_template: null,
@@ -1292,7 +1344,7 @@ onMounted(load)
       class="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-800"
     >
       <p class="min-w-0 flex-1">
-        有 <strong>{{ stats.noGrant }}</strong> 条系统级凭据处于「生效中但没有任何授权」。它们对除管理员外的所有人不可见，也不会有任何调用能用到它们。
+        有 <strong>{{ stats.noGrant }}</strong> 条系统级凭据处于「生效中但没有任何用户/部门授权」。非管理员不会在凭据选择器中看到它们；模型管理引用不受此列限制，请看「绑定」列。
       </p>
       <button
         type="button"
@@ -1515,6 +1567,7 @@ onMounted(load)
         <!-- 授权范围 -->
         <div class="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-gray-100 pt-2.5">
           <span class="text-[11px] text-gray-400">授权范围</span>
+          <InfoTooltip class="text-gray-400" align="left" :text="grantScopeHint" />
           <span v-if="!item.grants.length" class="text-[11px] text-amber-600">尚未授权给任何人</span>
           <span
             v-for="grant in visibleGrants(item)"
@@ -1599,7 +1652,7 @@ onMounted(load)
         <!-- 没绑定时给的是下一步，而不是一句「已绑定 0 处」：后者只是陈述，
              后果要用户自己推断——而后果是「这条凭据当前不会被任何调用用到」。 -->
         <p
-          v-if="!(item.binding_count || 0)"
+          v-if="!(item.binding_count || 0) && !(item.model_ref_count || 0)"
           class="mt-2 flex items-start gap-1 text-[11px] text-amber-700"
         >
           <svg class="mt-[2px] h-3 w-3 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -1621,6 +1674,9 @@ onMounted(load)
               {{ item.binding_count || 0 }}
             </b>
             处
+            <template v-if="item.model_ref_count">
+              · 模型引用 <b class="font-medium text-gray-700">{{ item.model_ref_count }}</b>
+            </template>
           </span>
           <span>
             近 7 天调用 <b class="font-medium text-gray-700">{{ item.usage_7d || 0 }}</b> 次
@@ -1653,8 +1709,13 @@ onMounted(load)
             <th class="px-3 py-2">名称</th>
             <th class="w-20 px-3 py-2">状态</th>
             <th class="px-3 py-2">场景</th>
-            <th class="w-28 px-3 py-2">授权范围</th>
-            <th class="w-20 px-3 py-2">绑定</th>
+            <th class="w-28 px-3 py-2">
+              <span class="inline-flex items-center gap-1">
+                授权范围
+                <InfoTooltip class="text-gray-400" align="left" placement="bottom" :text="grantScopeHint" use-fixed />
+              </span>
+            </th>
+            <th class="w-28 px-3 py-2">绑定</th>
             <th class="w-36 px-3 py-2">近 7 天</th>
             <th class="w-12 px-3 py-2 text-right">操作</th>
           </tr>
@@ -1730,12 +1791,15 @@ onMounted(load)
                 :title="grantTitle(item)"
               >{{ grantSummary(item) }}</span>
             </td>
-            <td class="px-3 py-2.5">
+            <td class="whitespace-nowrap px-3 py-2.5">
               <span
                 class="text-[11.5px]"
-                :class="item.binding_count ? 'text-gray-700' : 'text-amber-600'"
+                :class="(item.binding_count || item.model_ref_count) ? 'text-gray-700' : 'text-amber-600'"
                 :title="bindingTitle(item)"
               >{{ item.binding_count || 0 }} 处</span>
+              <span v-if="item.model_ref_count" class="ml-1 text-[10px] text-gray-400" title="模型管理里把 API Key 来自这条凭据的模型数量">
+                模型 {{ item.model_ref_count }}
+              </span>
             </td>
             <td class="px-3 py-2.5 text-[11.5px] text-gray-600">
               <span>{{ item.usage_7d || 0 }} 次</span>
@@ -1832,25 +1896,27 @@ onMounted(load)
           <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
             <!-- 步骤 1 -->
             <div v-if="createStep === 1" class="space-y-3">
-              <label class="block">
-                <span class="text-xs font-medium text-gray-700">凭据标识 <span class="text-rose-500">*</span></span>
-                <input
-                  v-model="form.secret_key"
-                  placeholder="corp.wecom.secret"
-                  class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm focus:border-slate-500 focus:outline-none"
-                />
-                <span class="mt-1 block text-[11px] text-gray-400">
-                  授权对象看到的就是这个标识；小写字母、数字、点、下划线、连字符
-                </span>
-              </label>
-              <label class="block">
-                <span class="text-xs font-medium text-gray-700">名称</span>
-                <input
-                  v-model="form.name"
-                  placeholder="留空则用标识"
-                  class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
-                />
-              </label>
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label class="block min-w-0">
+                  <span class="text-xs font-medium text-gray-700">凭据标识 <span class="text-rose-500">*</span></span>
+                  <input
+                    v-model="form.secret_key"
+                    placeholder="corp.wecom.secret"
+                    class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm focus:border-slate-500 focus:outline-none"
+                  />
+                  <span class="mt-1 block text-[11px] text-gray-400">
+                    授权对象看到的就是这个标识；小写字母、数字、点、下划线、连字符
+                  </span>
+                </label>
+                <label class="block min-w-0">
+                  <span class="text-xs font-medium text-gray-700">名称</span>
+                  <input
+                    v-model="form.name"
+                    placeholder="留空则用标识"
+                    class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                  />
+                </label>
+              </div>
               <div>
                 <span class="text-xs font-medium text-gray-700">类型</span>
                 <div class="mt-1 grid grid-cols-2 gap-2">
@@ -1924,7 +1990,7 @@ onMounted(load)
                   class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm focus:border-slate-500 focus:outline-none"
                 />
                 <span class="mt-1 block text-[11px] text-gray-400">
-                  逗号分隔，支持 <code>*.</code> 通配子域。留空 = 只允许平台内部目标。
+                  逗号分隔，支持 <code>*.</code> 通配子域。填 <code>*</code> 表示不限制域名；留空 = 只允许平台内部目标。
                 </span>
               </label>
               <div>
@@ -2113,7 +2179,11 @@ onMounted(load)
             <div class="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl">
               <h3 class="text-base font-semibold text-gray-900">强制停用？</h3>
               <p class="mt-1 text-xs leading-relaxed text-gray-500">
-                <code>{{ disableTarget.secret_key }}</code> 会立即对所有使用者失效；<strong>可以恢复</strong>，恢复后原有授权与绑定继续有效。
+                <code>{{ disableTarget.secret_key }}</code> 会立即对所有使用者失效；
+                <template v-if="disableTarget.model_ref_count">
+                  当前有 <b class="text-rose-600">{{ disableTarget.model_ref_count }}</b> 个模型正在引用它（API Key 来自凭据），停用后这些模型会立刻调用失败；
+                </template>
+                <strong>可以恢复</strong>，恢复后原有授权与绑定继续有效。
                 这是疑似泄漏时的止损手段；正常轮换请让创建者操作。
               </p>
               <div class="mt-4 flex justify-end gap-2">
@@ -2150,6 +2220,9 @@ onMounted(load)
                 <template v-if="deleteTarget.binding_count">
                   它当前绑在 <b class="text-rose-600">{{ deleteTarget.binding_count }}</b> 个地方，这些绑定会一并清除，相关调用立刻开始失败；
                 </template>
+                <template v-if="deleteTarget.model_ref_count">
+                  有 <b class="text-rose-600">{{ deleteTarget.model_ref_count }}</b> 个模型正在引用它（API Key 来自凭据），删除后这些模型会显示「凭据已失效」，需要重新选择；
+                </template>
                 使用记录与变更记录会保留，能查到「谁在什么时候删了它」。
               </p>
               <p class="mt-2 rounded-lg bg-amber-50 px-2.5 py-2 text-[11px] leading-relaxed text-amber-700">
@@ -2179,7 +2252,7 @@ onMounted(load)
         class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4"
         @click.self="auditOpen = false"
       >
-        <div class="flex max-h-[calc(100vh-120px)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div class="flex h-[min(84dvh,820px)] max-h-[calc(100dvh-2rem)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
           <div class="border-b border-gray-100 px-5 py-3">
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0">
@@ -2252,7 +2325,7 @@ onMounted(load)
             </div>
           </div>
 
-          <div class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+          <div ref="auditScrollRef" class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
             <p v-if="auditLoading" class="py-8 text-center text-xs text-gray-400">加载中…</p>
             <p v-else-if="!auditRows.length" class="py-8 text-center text-xs text-gray-400">
               <template v-if="auditFiltered">
@@ -2511,7 +2584,7 @@ onMounted(load)
         class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4"
         @click.self="usageOpen = false"
       >
-        <div class="flex max-h-[calc(100vh-120px)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div class="flex h-[min(84dvh,820px)] max-h-[calc(100dvh-2rem)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
           <div class="flex items-start justify-between border-b border-gray-100 px-5 py-3">
             <div>
               <h3 class="text-base font-semibold text-gray-900">使用记录</h3>
@@ -2560,7 +2633,7 @@ onMounted(load)
             <span v-if="usageTab === 'stats'" class="text-[11px] text-gray-400">近 7 天</span>
           </div>
 
-          <div class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+          <div ref="usageScrollRef" class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
             <p v-if="usageLoading" class="py-8 text-center text-xs text-gray-400">加载中…</p>
 
             <!-- 统计：与管理端/个人端共用同一个组件，避免两边口径分叉 -->

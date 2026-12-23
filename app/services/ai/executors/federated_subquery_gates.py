@@ -6,7 +6,7 @@ from typing import Any
 
 from app.services.ai.runners.chatbi.constants import SQL_STATIC_GATE_PREFIX
 from app.services.ai.runners.chatbi.sql_gates import detect_sql_static_risk
-from app.services.ai.time_anchor import build_time_range_gate_message, detect_time_range_mismatch
+from app.services.ai.time_range_gate import build_time_range_gate_message, detect_time_range_mismatch
 from app.services.sql_query_execution_service import dialect_from_data_source
 
 FAILED_FEDERATED_SQL_REPEAT_PREFIX = "[FAILED_SQL_REPEAT_GATE]"
@@ -64,7 +64,11 @@ async def validate_federated_subquery_before_execute(
     if preflight_error:
         return preflight_error
 
-    time_range_risk = detect_time_range_mismatch(user_question, sql_text)
+    time_range_risk = detect_time_range_mismatch(
+        user_question,
+        sql_text,
+        dialect=dialect,
+    )
     if time_range_risk:
         return build_time_range_gate_message(time_range_risk)
 

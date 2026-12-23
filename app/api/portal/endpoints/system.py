@@ -89,8 +89,11 @@ class ConnectionTestResponse(BaseModel):
     message: str
     logs: List[str]
     dataset_count: Optional[int] = None
+    dimensions: Optional[int] = None
 
 class EmbedConnectionTestPayload(BaseModel):
+    embed_source: Optional[str] = None
+    embed_model_id: Optional[str] = None
     embed_api_url: Optional[str] = None
     embed_api_key: Optional[str] = None
     embed_model_name: Optional[str] = None
@@ -119,6 +122,7 @@ async def test_connection(
     status = "failed"
     message = ""
     dataset_count: Optional[int] = None
+    dimensions: Optional[int] = None
     sensitive_values: List[str] = []
 
     def log(msg: str):
@@ -239,64 +243,141 @@ async def test_connection(
 
         elif component == "global_embed":
             log("Target: Global Embedding Service (local-redis backend)")
-            
-            # 优先读取 Payload 中的临时测试参数
+            from app.services.ai.embedding_client import EmbeddingClient
+
+            payload_fields_set = getattr(payload, "model_fields_set", set()) if payload else set()
+            if (
+                payload is not None
+                and "embed_source" in payload_fields_set
+                and payload.embed_source is not None
+            ):
+                embed_source = str(payload.embed_source or "").strip().lower()
+            else:
+                # 省略 source 与显式传空串不同：前者应继承数据库配置，只有显式 ''
+                # 才表示存量兼容模式（走 embed_* -> llm_* 的非严格回退）。
+                embed_source = str(await ConfigService.get("embed_source") or "").strip().lower()
+            embed_model_id = str((payload.embed_model_id if payload else None) or "").strip()
             test_url = payload.embed_api_url if payload else None
             test_key = payload.embed_api_key if payload else None
             test_model = payload.embed_model_name if payload else None
-            
-            # 清洗掩码参数（如果包含 '*' 或者是全 '.'，说明是前端脱敏展示的伪密钥，不能用于真实测试，需降级读取数据库）
-            if test_key and ("*" in test_key or all(c == "." for c in test_key)):
-                test_key = None
-                
-            # 如果没有，从数据库拉取
-            if not test_url:
-                test_url = await ConfigService.get("embed_api_url")
-            if not test_key:
-                test_key = await ConfigService.get("embed_api_key")
-            if not test_model:
-                test_model = await ConfigService.get("embed_model_name", default="bge-m3")
+            provider: Optional[str] = None
 
-            # 降级：LLM 底座配置
-            if not test_url:
-                test_url = await ConfigService.get("llm_base_url")
-            if not test_key:
-                test_key = await ConfigService.get("llm_api_key")
-                
+            if embed_source == "registry":
+                log("Source: Model Registry (with credential resolver)")
+                if not test_model and not embed_model_id:
+                    test_model = await ConfigService.get("embed_model_name", default="")
+                test_url, test_key, test_model, provider = await EmbeddingClient.resolve_registry_connection(
+                    model_ref=str(test_model or "").strip(),
+                    model_record_id=embed_model_id or None,
+                    strict=True,
+                )
+            else:
+                # manual 或存量未指定来源：优先使用 Payload 中的临时测试参数
+                # 清洗掩码参数（如果包含 '*' 或者是全 '.'，说明是前端脱敏展示的伪密钥，不能用于真实测试，需降级读取数据库）
+                raw_url_supplied = payload is not None and payload.embed_api_url is not None
+                raw_key_supplied = payload is not None and payload.embed_api_key is not None
+                raw_model_supplied = payload is not None and payload.embed_model_name is not None
+                key_is_masked = bool(test_key and ("*" in test_key or all(c == "." for c in test_key)))
+                if key_is_masked:
+                    test_key = None
+
+                explicit_empty_manual_url = (
+                    embed_source == "manual"
+                    and raw_url_supplied
+                    and str(payload.embed_api_url or "").strip() == ""
+                )
+                # manual 模式下前端显式传了空串 "" 表示测试无鉴权本地网关，不得回退读旧 Key / llm_api_key
+                explicit_empty_manual_key = (
+                    embed_source == "manual"
+                    and raw_key_supplied
+                    and not key_is_masked
+                    and str(payload.embed_api_key or "").strip() == ""
+                )
+                # manual 模式下前端显式清空模型名时，与运行时 embed_text 保持一致（兜底默认 bge-m3），
+                # 不得回退读取数据库里已保存的旧模型名。
+                explicit_empty_manual_model = (
+                    embed_source == "manual"
+                    and raw_model_supplied
+                    and str(payload.embed_model_name or "").strip() == ""
+                )
+
+                # 如果没有显式传入，从数据库拉取
+                if not test_url and not explicit_empty_manual_url:
+                    test_url = await ConfigService.get("embed_api_url")
+                if explicit_empty_manual_model:
+                    test_model = "bge-m3"
+                elif not test_model:
+                    test_model = await ConfigService.get("embed_model_name", default="bge-m3")
+                if not test_key and not explicit_empty_manual_key:
+                    test_key = await ConfigService.get("embed_api_key")
+
+                # 仅存量未指定来源时降级读取 LLM 底座配置，并与运行时 embed_text 同口径
+                # 走一次非严格模型管理解析（strict=False），避免「运行时能回退/走模型管理，
+                # 点测试却丢失回退或测到不同地址」；显式 manual 模式绝不查模型管理也不串用 llm_*。
+                if embed_source != "manual":
+                    if not test_url:
+                        test_url = await ConfigService.get("llm_base_url")
+                    if not test_key:
+                        test_key = await ConfigService.get("llm_api_key")
+                    test_url, test_key, test_model, provider = await EmbeddingClient.resolve_registry_connection(
+                        model_ref=str(test_model or "").strip(),
+                        fallback_url=str(test_url or "").strip(),
+                        fallback_key=str(test_key or "").strip(),
+                        strict=False,
+                    )
+
             test_url = (test_url or "").strip()
             test_key = (test_key or "").strip()
             test_model = (test_model or "").strip()
-            
+            if test_key:
+                sensitive_values.append(test_key)
+
             log(f"API URL: {test_url}")
             log(f"Model Name: {test_model}")
-            
+
             if not test_url:
                 raise Exception("Embedding API URL 为空，未完成配置。")
+
+            from app.services.ai.embedding_client import EMBED_KEY_OPTIONAL_PROVIDERS
+
+            provider_key = str(provider or "").strip().lower()
+            key_optional = embed_source == "manual" or provider_key in EMBED_KEY_OPTIONAL_PROVIDERS
+            if embed_source == "registry" and not test_key and not key_optional:
+                raise Exception("所选模型未配置 API Key，请先到模型管理补充密钥或凭据。")
 
             from app.utils.model_providers import normalize_embedding_endpoint
 
             url = normalize_embedding_endpoint(test_url)
-                
-            log(f"Sending test vector request to: {url}")
-            
             headers = {"Content-Type": "application/json"}
             if test_key:
                 headers["Authorization"] = f"Bearer {test_key}"
+            request_url = url
+            if str(provider or "").strip().lower() == "azure":
+                from app.utils.model_providers import azure_openai_request_config
+
+                chat_url, api_version = azure_openai_request_config(test_url, test_model)
+                request_url = f"{chat_url.rstrip('/')}/embeddings?api-version={api_version}"
+                headers.pop("Authorization", None)
+                if test_key:
+                    headers["api-key"] = test_key
+
+            log(f"Sending test vector request to: {request_url}")
             payload_data = {"model": test_model, "input": "hello"}
-            
+
             async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(url, json=payload_data, headers=headers)
+                resp = await client.post(request_url, json=payload_data, headers=headers)
                 resp.raise_for_status()
                 data = resp.json()
-                
+
             items = data.get("data") or []
             if not items:
                 raise Exception("Embedding API 返回空 data")
             emb = items[0].get("embedding")
             if not emb:
                 raise Exception("Embedding API 返回结果无 embedding 字段")
-                
-            log(f"Successfully generated embedding vector of length: {len(emb)}")
+
+            dimensions = len(emb)
+            log(f"Successfully generated embedding vector of length: {dimensions}")
             status = "success"
             message = "Embedding connection test successful."
 
@@ -325,6 +406,7 @@ async def test_connection(
         message=message,
         logs=logs,
         dataset_count=dataset_count,
+        dimensions=dimensions,
     )
 
 class RedisKeysResponse(BaseModel):

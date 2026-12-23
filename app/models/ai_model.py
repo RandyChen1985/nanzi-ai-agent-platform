@@ -16,6 +16,10 @@ class AIModel(Base):
     
     api_base_url = Column(String(512), nullable=True)
     api_key = Column(Text, nullable=True)
+    # 「从凭据选择」来源：只存系统共享凭据的引用 id，不存明文。有值时优先于 api_key；
+    # 两者互斥（保存接口会清掉另一份来源）。刻意不声明外键——凭据被删时模型保留
+    # 引用并显示「凭据失效」，由管理员重新选择，而不是连带删掉模型。
+    api_key_credential_id = Column(String(36), nullable=True)
     context_size = Column(Integer, nullable=True)  # Model context window in tokens
     max_output_tokens = Column(Integer, nullable=True)  # Per-request output cap in tokens
     temperature = Column(Float, nullable=True)  # Model test/default temperature; NULL follows global config

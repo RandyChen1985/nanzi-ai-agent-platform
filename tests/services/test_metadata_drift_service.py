@@ -515,7 +515,9 @@ async def test_resolve_alert_drop_table():
         mock_other_alerts_res,
     ]
 
-    with patch.object(MetadataDriftService, "_try_sync_local_vector", new_callable=AsyncMock) as mock_sync_vec:
+    with patch.object(MetadataDriftService, "_try_sync_local_vector", new_callable=AsyncMock) as mock_sync_vec, \
+            patch("app.services.changelog_service.ChangelogService.log_change", new_callable=AsyncMock), \
+            patch("app.services.metadata_service.MetadataService._mark_dataset_as_modified", new_callable=AsyncMock):
         res = await MetadataDriftService.resolve_alert(mock_db, alert_id=88, action="drop_table")
 
     assert res["table_dropped"] is True
@@ -1453,7 +1455,9 @@ async def test_batch_drop_table_skips_linked_resolved_alert_without_failed_count
     other_res.scalars.return_value.all.return_value = [alert2]
     mock_db.execute.side_effect = [alerts_res, table_res, other_res]
 
-    with patch.object(MetadataDriftService, "_try_sync_local_vector", new_callable=AsyncMock):
+    with patch.object(MetadataDriftService, "_try_sync_local_vector", new_callable=AsyncMock), \
+            patch("app.services.changelog_service.ChangelogService.log_change", new_callable=AsyncMock), \
+            patch("app.services.metadata_service.MetadataService._mark_dataset_as_modified", new_callable=AsyncMock):
         res = await MetadataDriftService.batch_resolve_alerts(
             mock_db, dataset_id=1, action="drop_table", drift_type="table_missing_in_db"
         )
@@ -1488,7 +1492,9 @@ async def test_batch_resolve_alerts_global_skips_linked_resolved_alert_without_f
     other_res.scalars.return_value.all.return_value = [alert2]
     mock_db.execute.side_effect = [alerts_res, table_res, other_res]
 
-    with patch.object(MetadataDriftService, "_try_sync_local_vector", new_callable=AsyncMock):
+    with patch.object(MetadataDriftService, "_try_sync_local_vector", new_callable=AsyncMock), \
+            patch("app.services.changelog_service.ChangelogService.log_change", new_callable=AsyncMock), \
+            patch("app.services.metadata_service.MetadataService._mark_dataset_as_modified", new_callable=AsyncMock):
         res = await MetadataDriftService.batch_resolve_alerts_global(
             mock_db, action="drop_table", drift_type="table_missing_in_db"
         )

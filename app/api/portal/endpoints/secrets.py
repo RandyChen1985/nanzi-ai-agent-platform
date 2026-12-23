@@ -2972,6 +2972,27 @@ async def admin_list(
 
     dept_names = await _dept_grantee_names(db, grants)
 
+    # 模型管理「API Key 从凭据选择」的引用数：不进 binding_count（那些是
+    # sys_secret_bindings 的注入槽位），单独展示，删除前也能看到影响范围。
+    from sqlalchemy import func as sa_func
+
+    from app.models.ai_model import AIModel
+
+    model_ref_counts: Dict[str, int] = {}
+    if secret_ids:
+        ref_rows = (
+            await db.execute(
+                select(AIModel.api_key_credential_id, sa_func.count(AIModel.id))
+                .where(AIModel.api_key_credential_id.in_(secret_ids))
+                .group_by(AIModel.api_key_credential_id)
+            )
+        ).all()
+        model_ref_counts = {
+            str(credential_id): int(count or 0)
+            for credential_id, count in ref_rows
+            if credential_id
+        }
+
     return {
         "code": 0,
         "data": [
@@ -3028,6 +3049,7 @@ async def admin_list(
                     for g in by_secret.get(row.id, [])
                 ],
                 "grant_count": len(by_secret.get(row.id, [])),
+                "model_ref_count": model_ref_counts.get(str(row.id), 0),
             }
             for row in rows
         ],

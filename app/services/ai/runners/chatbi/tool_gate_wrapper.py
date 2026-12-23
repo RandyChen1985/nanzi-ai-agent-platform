@@ -14,7 +14,7 @@ from app.services.ai.runners.chatbi.constants import (
     SQL_STATIC_GATE_PREFIX,
 )
 from app.services.ai.runners.chatbi.run_state import DataRunState
-from app.services.ai.time_anchor import build_time_range_gate_message, detect_time_range_mismatch
+from app.services.ai.time_range_gate import build_time_range_gate_message, detect_time_range_mismatch
 
 
 def wrap_tools_with_schema_gate(runner: Any, tools: list[RuntimeToolSpec], state: DataRunState) -> list[RuntimeToolSpec]:
@@ -221,7 +221,11 @@ def wrap_tools_with_schema_gate(runner: Any, tools: list[RuntimeToolSpec], state
             )
             if preflight_error:
                 return preflight_error
-            time_range_risk = detect_time_range_mismatch(runner._standalone_query or "", current_sql)
+            time_range_risk = detect_time_range_mismatch(
+                runner._standalone_query or "",
+                current_sql,
+                dialect=dialect,
+            )
             if time_range_risk:
                 state.time_range_anomaly = True
                 state.time_range_anomaly_reason = time_range_risk

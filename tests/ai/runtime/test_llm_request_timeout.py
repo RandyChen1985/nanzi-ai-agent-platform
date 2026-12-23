@@ -5,11 +5,16 @@
 2. 超时**确实注入到了 SDK 客户端**，且覆盖了 OpenAI SDK 默认的 600s。
 """
 
+import asyncio
+import gc
+import weakref
+
 import openai
 import pytest
 
 from app.services.ai.runtime.agentscope.models import (
     AgentScopeModelConfig,
+    _build_async_http_client,
     create_openai_chat_model,
 )
 from app.services.ai.runtime.agentscope.request_timeout import (
@@ -140,6 +145,10 @@ async def test_model_client_receives_configured_read_timeout():
     try:
         assert model.client.timeout.read == 90.0
         assert model.client.timeout.connect == DEFAULT_LLM_REQUEST_CONNECT_TIMEOUT
+        # 自定义 http_client 的 timeout 独立于 OpenAI client 的 timeout 属性，
+        # 实际 HTTP 请求使用的是前者。
+        assert model.client._client.timeout.read == 90.0
+        assert model.client._client.timeout.connect == DEFAULT_LLM_REQUEST_CONNECT_TIMEOUT
     finally:
         await model.client.close()
 
@@ -150,6 +159,7 @@ async def test_model_client_overrides_sdk_default_timeout():
     try:
         assert model.client.timeout.read == DEFAULT_LLM_REQUEST_READ_TIMEOUT
         assert model.client.timeout.read != openai.DEFAULT_TIMEOUT.read
+        assert model.client._client.timeout.read == DEFAULT_LLM_REQUEST_READ_TIMEOUT
     finally:
         await model.client.close()
 
@@ -162,6 +172,54 @@ async def test_model_client_sdk_retries_still_disabled():
         assert model.client.max_retries == 0
     finally:
         await model.client.close()
+
+
+async def test_model_client_does_not_follow_redirects():
+    """凭据只允许发往白名单目标；3xx 自动跟随会把 Azure api-key 带到别的域名。"""
+    model = create_openai_chat_model(_config())
+    try:
+        assert model.client._client.follow_redirects is False
+    finally:
+        await model.client.close()
+
+
+async def test_model_client_closes_custom_http_client_on_gc():
+    """传入自定义 http_client 后仍要保留 SDK 默认的 GC 关闭行为。"""
+    model = create_openai_chat_model(_config())
+    http_client = model.client._client
+    http_client_ref = weakref.ref(http_client)
+    assert "__del__" in type(http_client).__dict__
+    assert not http_client.is_closed
+    del http_client
+    del model
+    gc.collect()
+    assert http_client_ref() is not None
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert http_client_ref() is None
+
+
+@pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")
+async def test_partial_http_client_construction_does_not_emit_unraisable(capsys):
+    """构造中途抛错后 __del__ 也不能在半初始化对象上二次抛异常。"""
+    with pytest.raises(TypeError):
+        _build_async_http_client(not_a_real_option=1)
+    gc.collect()
+    await asyncio.sleep(0)
+    captured = capsys.readouterr()
+    assert "Exception ignored" not in captured.err
+    assert "AttributeError" not in captured.err
+
+
+async def test_build_async_http_client_reuses_cached_class():
+    """重复创建客户端应复用同一个类对象，不每次动态新建 class。"""
+    c1 = _build_async_http_client(follow_redirects=False)
+    c2 = _build_async_http_client(follow_redirects=False)
+    try:
+        assert type(c1) is type(c2)
+    finally:
+        await c1.aclose()
+        await c2.aclose()
 
 
 # --------------------------------------------------------------------------

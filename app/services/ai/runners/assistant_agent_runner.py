@@ -2501,7 +2501,7 @@ class AssistantAgentRunner(BaseExecutor):
             global_limit_raw,
         ) = await asyncio.gather(
             ConfigService.get("agent_tool_loop_detection_enabled", "true"),
-            ConfigService.get("agent_tool_loop_fuse_threshold", "3"),
+            ConfigService.get("agent_tool_loop_fuse_threshold", "8"),
             ConfigService.get(
                 "agent_tool_loop_ping_pong_threshold",
                 str(DEFAULT_PING_PONG_THRESHOLD),
@@ -2515,7 +2515,7 @@ class AssistantAgentRunner(BaseExecutor):
         try:
             threshold = max(1, int(threshold_raw))
         except (TypeError, ValueError):
-            threshold = 3
+            threshold = 8
         try:
             ping_pong_threshold = max(0, int(ping_pong_raw))
         except (TypeError, ValueError):

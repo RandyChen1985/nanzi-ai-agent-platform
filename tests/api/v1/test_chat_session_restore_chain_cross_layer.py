@@ -105,9 +105,10 @@ const moduleRef = {{ exports: {{}} }};
 let calls = 0;
 const axios = {{ get: async () => {{ calls += 1; return {{ data: {payload_js} }}; }} }};
 const consoleStub = {{ warn: () => {{}}, log: () => {{}}, error: () => {{}} }};
-new Function('module', 'exports', 'require', 'axios', 'console', 'activeConversationRequestParams', 'embedAuthHeaders', code)(
+new Function('module', 'exports', 'require', 'axios', 'console', 'activeConversationRequestParams', 'embedAuthHeaders', 'markKnownEmptyConversation', 'clearKnownEmptyConversation', code)(
   moduleRef, moduleRef.exports, require, axios, consoleStub,
-  () => ({{ instance_id: 'probe-inst' }}), () => ({{}})
+  () => ({{ instance_id: 'probe-inst' }}), () => ({{}}),
+  () => {{}}, () => {{}}
 );
 const decision = await moduleRef.exports.checkConversationAdoption('conv-probe');
 process.stdout.write(JSON.stringify({{ decision, calls }}));

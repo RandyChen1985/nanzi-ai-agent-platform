@@ -114,7 +114,20 @@ class TestCenterUiShape:
         assert "scheduled_task" not in block, "scheduled_task 不该出现在可勾选场景里"
 
         # 但它必须被登记成「已废弃」，否则历史数据会原样露在界面上
-        assert "DEPRECATED_SCENES = new Set(['scheduled_task'])" in source
+        assert "DEPRECATED_SCENES = new Set(['scheduled_task', 'agent'])" in source
+
+    def test_agent_scene_is_removed_from_selectable_scenes(self):
+        """「智能体」场景没有注入实现，不再作为可勾选项展示，历史值一并隐藏。"""
+        for path, anchor in (
+            (SECRET_CENTER, "const SCENES = ["),
+            (ADMIN_CENTER, "const CREATE_SCENES = ["),
+        ):
+            source = _read(path)
+            start = source.index(anchor)
+            block = source[start : source.index("]", start)]
+            assert "'agent'" not in block, path.name
+
+        assert "勾了目前没有任何效果" not in _read(SECRET_CENTER)
 
 
 class TestAdminCreateWizard:
@@ -140,10 +153,9 @@ class TestAdminCreateWizard:
         scenes = scenes[: scenes.index("]")]
         for key in ("mcp", "api_tool", "script_env"):
             assert f"'{key}'" in scenes
-        # 定时任务不再是独立场景；agent 没有注入点
+        # 定时任务不再是独立场景；agent 没有注入点，也不再作为可选项
         assert "'scheduled_task'" not in scenes
-        agent_line = next(ln for ln in scenes.splitlines() if "'agent'" in ln)
-        assert "wired: false" in agent_line
+        assert "'agent'" not in scenes
 
 
 class TestPlatformMcpCredentialEntry:
@@ -308,7 +320,6 @@ class TestSecretCenterUsageHelp:
         """定时任务不是单独的注入点，它跑的就是内部那个工具/MCP 的通道。"""
         source = _read(self.CENTER)
         assert "沿用同一套判定" in source
-        assert "暂未实现" in source
 
     def test_help_overlay_follows_portal_contract(self):
         """弹层必须是 Teleport + z-[100]，否则会被页面元素盖住。"""
@@ -814,6 +825,41 @@ class TestAdminSecretCenterUsage:
         assert "/api/portal/secrets/usage" in source
         assert "/api/portal/secrets/audit" in source
 
+    def test_record_dialogs_share_a_fixed_size_and_reset_scroll(self):
+        """管理员端两个记录弹窗同宽同高，切明细/统计或重开时不跳。"""
+        source = _read(ROOT / self.ADMIN)
+        for marker in ("auditOpen", "usageOpen"):
+            idx = source.index(f'v-if="{marker}"')
+            segment = source[idx : idx + 600]
+            assert "h-[min(84dvh,820px)]" in segment
+            assert "max-h-[calc(100dvh-2rem)]" in segment
+            assert "max-w-3xl" in segment
+            assert "max-w-2xl" not in segment
+
+        assert "const auditScrollRef = ref<HTMLElement | null>(null)" in source
+        assert "const usageScrollRef = ref<HTMLElement | null>(null)" in source
+        assert 'ref="auditScrollRef"' in source
+        assert 'ref="usageScrollRef"' in source
+
+        start = source.find("function switchUsageTab(")
+        body = source[start : source.find("\n}", start)]
+        assert "usageScrollRef.value.scrollTop = 0" in body
+
+        start = source.find("async function loadAudit(")
+        body = source[start : source.find("\n}", start)]
+        assert "auditScrollRef.value.scrollTop = 0" in body
+        assert "const requestSeq = ++auditRequestSeq" in body
+        assert "if (requestSeq !== auditRequestSeq) return" in body
+
+        start = source.find("async function loadUsageDetail(")
+        body = source[start : source.find("\n}", start)]
+        assert "const requestSeq = ++usageDetailRequestSeq" in body
+        assert "if (requestSeq !== usageDetailRequestSeq) return" in body
+
+        start = source.find("function changeUsageSecret(")
+        body = source[start : source.find("\n}", start)]
+        assert "usageScrollRef.value.scrollTop = 0" in body
+
     def test_denial_reasons_are_translated(self):
         """`result` 落库是 `denied_by_*`，直接摊给用户等于没说。
 
@@ -1055,6 +1101,31 @@ class TestPersonalUsageScope:
         source = _read(SECRET_CENTER)
         assert "usageScopeLabel" in source
         assert "只看 ${usageScopeLabel}" in source
+
+    def test_record_dialog_has_fixed_height_and_resets_scroll_between_tabs(self):
+        """记录弹窗固定高度，切 tab 不因内容高低变化把整窗顶上去再落回来。"""
+        source = _read(SECRET_CENTER)
+        usage_idx = source.index('v-if="usageOpen"')
+        dialog = source[usage_idx : usage_idx + 700]
+        assert "h-[min(84dvh,820px)]" in dialog
+        assert "max-h-[calc(100dvh-2rem)]" in dialog
+
+        assert "const recordScrollRef = ref<HTMLElement | null>(null)" in source
+        assert 'ref="recordScrollRef"' in source
+        start = source.find("async function switchRecordTab(")
+        body = source[start : source.find("\n}", start)]
+        assert "recordScrollRef.value.scrollTop = 0" in body
+
+    def test_record_load_resets_scroll_for_scope_and_filter_changes(self):
+        """同一 tab 内换范围/审计搜索/切换动作筛选也走 loadRecords，必须统一复位。"""
+        source = _read(SECRET_CENTER)
+        start = source.find("async function loadRecords(")
+        body = source[start : source.find("\n}", start)]
+        assert "recordScrollRef.value.scrollTop = 0" in body
+        # 统计 tab 也要经过复位，早退必须在 reset 之后。
+        assert body.index("recordScrollRef.value.scrollTop = 0") < body.index("if (tab === 'stats') {")
+        assert "const requestSeq = ++recordRequestSeq" in body
+        assert "if (requestSeq !== recordRequestSeq) return" in body
 
 
 class TestBindingsGroupedByType:
@@ -1604,6 +1675,35 @@ class TestCreateFlow:
         assert "allowed_hosts" in source
         # 空白名单 = 只允许内部目标，界面必须讲清楚
         assert "只允许平台内部目标" in source
+
+    def test_new_secret_forms_default_allowed_hosts_to_wildcard(self):
+        """新建凭据时域名白名单默认填 *（可由用户改），打开弹窗时重置也保持 *。"""
+        for path in (SECRET_CENTER, ADMIN_SECRET_CENTER):
+            source = _read(path)
+            create_start = source.index("function openCreate()")
+            create_reset = source[create_start : create_start + 500]
+
+            assert source.count("allowed_hosts: '*',") >= 2, path.name
+            assert "allowed_hosts: '*'," in create_reset, path.name
+            assert 'v-model="form.allowed_hosts"' in source, path.name
+
+    def test_create_identity_fields_share_one_row(self):
+        """凭据标识与名称用同一行左右两列，节省新建弹窗的纵向空间。"""
+        for path in (SECRET_CENTER, ADMIN_SECRET_CENTER):
+            source = _read(path)
+            start = source.index('v-model="form.secret_key"')
+            identity_block = source[start - 500 : start + 1500]
+
+            assert "grid grid-cols-1 gap-3 sm:grid-cols-2" in identity_block, path.name
+            assert 'v-model="form.name"' in identity_block, path.name
+
+    def test_detail_actions_use_balanced_grid_groups(self):
+        """个人凭据详情底部操作按钮按 3+4 的等宽栅格分组，避免参差折行。"""
+        source = _read(SECRET_CENTER)
+
+        assert "flex flex-wrap items-center gap-1.5 border-t border-gray-100 p-3" not in source
+        assert "grid grid-cols-3 gap-1.5" in source
+        assert "grid-cols-4" in source
 
     def test_rotation_mentions_overlap_window(self):
         source = _read(SECRET_CENTER)
@@ -2439,7 +2539,8 @@ class TestAuditSearchAndScope:
         source = _read(ADMIN_CENTER)
 
         assert "function scheduleAuditSearch" in source
-        assert "setTimeout(() => void loadAudit(), 250)" in source
+        assert "auditTimer = setTimeout(() => {" in source
+        assert "if (!auditOpen.value) return" in source
 
     def test_action_filter_options_come_from_the_label_table(self):
         """筛选项直接用文案表的键，避免文案加了一个动作、筛选少一个。"""
@@ -2769,3 +2870,25 @@ class TestRotatePrefillsOriginalStructure:
             source = _read(path)
             assert "sensitive_fields" in source
             assert "rotateSecretFields.value = sensitive" in source
+
+
+def test_record_timers_and_stats_requests_are_guarded_against_stale_responses():
+    personal = _read(SECRET_CENTER)
+    assert "function clearAuditSearchTimer()" in personal
+    assert "clearAuditSearchTimer()" in personal[
+        personal.index("async function switchRecordTab("):
+        personal.index("let auditTimer:")
+    ]
+    schedule = personal[personal.index("function scheduleAuditSearch()"):]
+    assert "if (!usageOpen.value || recordTab.value !== 'audit') return" in schedule
+
+    admin = _read(ADMIN_CENTER)
+    assert "if (!usageOpen.value || usageTab.value !== 'detail') return" in admin
+    switch_usage = admin[admin.index("function switchUsageTab("):admin.index("function changeUsageSecret(")]
+    assert "clearTimeout(usageSearchTimer)" in switch_usage
+
+    stats = _read(ROOT / "frontend/src/components/secrets/SecretUsageStats.vue")
+    assert "let statsRequestSeq = 0" in stats
+    assert "const requestSeq = ++statsRequestSeq" in stats
+    assert "if (requestSeq !== statsRequestSeq) return" in stats
+    assert "if (requestSeq === statsRequestSeq) loading.value = false" in stats

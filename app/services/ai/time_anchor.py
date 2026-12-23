@@ -1,3 +1,9 @@
+"""平台业务时区、当前时间锚点 Prompt 构建与相对时间词解析。
+
+SQL 相对时间范围门禁已独立拆分至 ``app.services.ai.time_range_gate``；
+本模块仅负责基础时区与时间锚点，并在文件末尾保留门禁公开符号的向后兼容 re-export。
+"""
+
 from __future__ import annotations
 
 import os
@@ -11,7 +17,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import pytz
 
 _WEEKDAYS_CN = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
-TIME_RANGE_GATE_PREFIX = "[TIME_RANGE_GATE]"
 
 
 @lru_cache(maxsize=1)
@@ -218,14 +223,6 @@ _THIS_OR_NEXT_WEEKDAY = re.compile(
     r"(?P<prefix>本|这|下)(?:周|星期)(?P<wd>[一二三四五六日天])"
 )
 
-_SQL_DATE_LITERAL_PATTERNS = (
-    re.compile(r"DATE\s+'(\d{4})-(\d{2})-(\d{2})'", re.IGNORECASE),
-    re.compile(r"TO_DATE\s*\(\s*'(\d{4})-(\d{2})-(\d{2})'", re.IGNORECASE),
-    re.compile(r"TO_DATE\s*\(\s*'(\d{4})/(\d{2})/(\d{2})'", re.IGNORECASE),
-    re.compile(r"'(\d{4})-(\d{2})-(\d{2})'"),
-    re.compile(r"'(\d{4})/(\d{2})/(\d{2})'"),
-)
-
 
 def has_explicit_absolute_time(text: str) -> bool:
     """用户问题是否已给出明确绝对年月日（此时不做相对时间门禁）。"""
@@ -388,6 +385,129 @@ def append_time_anchor_for_user_question(
     return f"{base}\n\n{anchor_body}".strip("\n")
 
 
+def _expectation_for_relative_match(
+    kind: str,
+    match: re.Match[str],
+    cal: dict[str, date],
+) -> RelativeTimeExpectation | None:
+    if kind in {"recent_days", "near_days"}:
+        days = max(int(match.group(1)), 1)
+        start = cal["today"] - timedelta(days=days - 1)
+        label = f"近{days}天" if kind == "near_days" else f"最近{days}天"
+        return RelativeTimeExpectation(label=label, start=start, end=cal["today"])
+    if kind == "today":
+        return RelativeTimeExpectation(label="今天", start=cal["today"], end=cal["today"])
+    if kind == "tomorrow":
+        day = cal["tomorrow"]
+        return RelativeTimeExpectation(label="明天", start=day, end=day)
+    if kind == "day_after_tomorrow":
+        day = cal["day_after_tomorrow"]
+        return RelativeTimeExpectation(label="后天", start=day, end=day)
+    if kind == "day_after_after_tomorrow":
+        day = cal["day_after_after_tomorrow"]
+        return RelativeTimeExpectation(label="大后天", start=day, end=day)
+    if kind == "yesterday":
+        return RelativeTimeExpectation(label="昨天", start=cal["yesterday"], end=cal["yesterday"])
+    if kind == "day_before_yesterday":
+        day = cal["day_before_yesterday"]
+        return RelativeTimeExpectation(label="前天", start=day, end=day)
+    if kind == "last_week":
+        return RelativeTimeExpectation(
+            label="上周",
+            start=cal["last_week_start"],
+            end=cal["last_week_end"],
+        )
+    if kind == "this_week":
+        return RelativeTimeExpectation(
+            label="本周",
+            start=cal["week_start"],
+            end=cal["today"],
+        )
+    if kind == "next_week":
+        return RelativeTimeExpectation(
+            label="下周",
+            start=cal["next_week_start"],
+            end=cal["next_week_end"],
+        )
+    if kind == "last_month":
+        return RelativeTimeExpectation(
+            label="上月",
+            start=cal["last_month_start"],
+            end=cal["last_month_end"],
+        )
+    if kind == "this_month":
+        return RelativeTimeExpectation(
+            label="本月",
+            start=cal["month_start"],
+            end=cal["today"],
+        )
+    if kind == "last_year":
+        return RelativeTimeExpectation(
+            label="去年",
+            start=cal["last_year_start"],
+            end=cal["last_year_end"],
+        )
+    if kind == "this_year":
+        return RelativeTimeExpectation(
+            label="今年",
+            start=cal["year_start"],
+            end=cal["today"],
+        )
+    return None
+
+
+def resolve_relative_time_expectations(
+    user_question: str,
+    *,
+    timezone: str | None = None,
+    now: datetime | None = None,
+) -> list[RelativeTimeExpectation]:
+    """解析问题中所有不重叠的相对时间区间，按出现位置排序并去重。"""
+    q = str(user_question or "").strip()
+    if not q:
+        return []
+    if has_explicit_absolute_time(q) and not mentions_relative_time_language(q):
+        return []
+
+    cal = _anchor_calendar(timezone, now)
+    candidates: list[tuple[int, int, int, RelativeTimeExpectation]] = []
+    for order, (pattern, kind) in enumerate(_RELATIVE_TIME_RULES):
+        for match in pattern.finditer(q):
+            expectation = _expectation_for_relative_match(kind, match, cal)
+            if expectation is not None:
+                candidates.append((match.start(), match.end(), order, expectation))
+    for match in _THIS_OR_NEXT_WEEKDAY.finditer(q):
+        wd_char = match.group("wd")
+        weekday_index = _WEEKDAY_CN_TO_INDEX.get(wd_char)
+        if weekday_index is None:
+            continue
+        prefix = match.group("prefix")
+        anchor = cal["week_start"] if prefix in {"本", "这"} else cal["next_week_start"]
+        target = _weekday_on_or_after(anchor, weekday_index)
+        expectation = RelativeTimeExpectation(
+            label=f"{prefix}{wd_char}",
+            start=target,
+            end=target,
+        )
+        candidates.append((match.start(), match.end(), len(_RELATIVE_TIME_RULES), expectation))
+
+    # 同一位置优先最长候选（例如「大后天」不能被「后天」抢占）。
+    candidates.sort(key=lambda item: (item[0], -(item[1] - item[0]), item[2]))
+    selected: list[RelativeTimeExpectation] = []
+    seen: set[tuple[str, date, date]] = set()
+    last_end = -1
+    for start, end, _, expectation in candidates:
+        if start < last_end:
+            continue
+        last_end = end
+        key = (expectation.label, expectation.start, expectation.end)
+        if key in seen:
+            continue
+        seen.add(key)
+        selected.append(expectation)
+    return selected
+
+
 def resolve_relative_time_expectation(
     user_question: str,
     *,
@@ -395,85 +515,12 @@ def resolve_relative_time_expectation(
     now: datetime | None = None,
 ) -> RelativeTimeExpectation | None:
     """从用户问题解析最主要的相对时间期望区间；无相对词或仅有绝对日期时返回 None。"""
-    q = str(user_question or "").strip()
-    if not q:
-        return None
-    if has_explicit_absolute_time(q) and not mentions_relative_time_language(q):
-        return None
-
-    weekday_exp = _resolve_this_or_next_weekday(q, timezone=timezone, now=now)
-    if weekday_exp:
-        return weekday_exp
-
-    cal = _anchor_calendar(timezone, now)
-    for pattern, kind in _RELATIVE_TIME_RULES:
-        match = pattern.search(q)
-        if not match:
-            continue
-        if kind in {"recent_days", "near_days"}:
-            days = max(int(match.group(1)), 1)
-            start = cal["today"] - timedelta(days=days - 1)
-            label = f"近{days}天" if kind == "near_days" else f"最近{days}天"
-            return RelativeTimeExpectation(label=label, start=start, end=cal["today"])
-        if kind == "today":
-            return RelativeTimeExpectation(label="今天", start=cal["today"], end=cal["today"])
-        if kind == "tomorrow":
-            day = cal["tomorrow"]
-            return RelativeTimeExpectation(label="明天", start=day, end=day)
-        if kind == "day_after_tomorrow":
-            day = cal["day_after_tomorrow"]
-            return RelativeTimeExpectation(label="后天", start=day, end=day)
-        if kind == "day_after_after_tomorrow":
-            day = cal["day_after_after_tomorrow"]
-            return RelativeTimeExpectation(label="大后天", start=day, end=day)
-        if kind == "yesterday":
-            return RelativeTimeExpectation(label="昨天", start=cal["yesterday"], end=cal["yesterday"])
-        if kind == "day_before_yesterday":
-            day = cal["day_before_yesterday"]
-            return RelativeTimeExpectation(label="前天", start=day, end=day)
-        if kind == "last_week":
-            return RelativeTimeExpectation(
-                label="上周",
-                start=cal["last_week_start"],
-                end=cal["last_week_end"],
-            )
-        if kind == "this_week":
-            return RelativeTimeExpectation(
-                label="本周",
-                start=cal["week_start"],
-                end=cal["today"],
-            )
-        if kind == "next_week":
-            return RelativeTimeExpectation(
-                label="下周",
-                start=cal["next_week_start"],
-                end=cal["next_week_end"],
-            )
-        if kind == "last_month":
-            return RelativeTimeExpectation(
-                label="上月",
-                start=cal["last_month_start"],
-                end=cal["last_month_end"],
-            )
-        if kind == "this_month":
-            return RelativeTimeExpectation(
-                label="本月",
-                start=cal["month_start"],
-                end=cal["today"],
-            )
-        if kind == "last_year":
-            return RelativeTimeExpectation(
-                label="去年",
-                start=cal["last_year_start"],
-                end=cal["last_year_end"],
-            )
-        if kind == "this_year":
-            return RelativeTimeExpectation(
-                label="今年",
-                start=cal["year_start"],
-                end=cal["today"],
-            )
-    return None
+    expectations = resolve_relative_time_expectations(
+        user_question,
+        timezone=timezone,
+        now=now,
+    )
+    return expectations[0] if expectations else None
 
 
 def resolve_relative_date_phrases(
@@ -504,72 +551,24 @@ def resolve_relative_date_phrases(
     return results
 
 
-def extract_sql_date_literals(sql: str) -> list[date]:
-    """从 SQL 文本中提取 YYYY-MM-DD / YYYY/MM/DD 字面量（忽略字符串内注释需 mask，此处用正则粗提取）。"""
-    text = str(sql or "")
-    if not text.strip():
-        return []
-
-    dates: list[date] = []
-    seen: set[date] = set()
-    for pattern in _SQL_DATE_LITERAL_PATTERNS:
-        for match in pattern.finditer(text):
-            try:
-                parsed = date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
-            except ValueError:
-                continue
-            if parsed not in seen:
-                seen.add(parsed)
-                dates.append(parsed)
-    return dates
+# ── 向后兼容延迟 re-export（新代码请直接从 app.services.ai.time_range_gate 导入）──
+_TIME_RANGE_GATE_EXPORTS = frozenset(
+    {
+        "TIME_RANGE_GATE_PREFIX",
+        "DateInterval",
+        "DateIntervalSet",
+        "TimeRangeGateResult",
+        "build_time_range_gate_message",
+        "detect_time_range_mismatch",
+        "evaluate_time_range_gate",
+        "extract_sql_date_literals",
+    }
+)
 
 
-def detect_time_range_mismatch(
-    user_question: str,
-    sql: str,
-    *,
-    timezone: str | None = None,
-    now: datetime | None = None,
-) -> str:
-    """
-    检测 SQL 时间过滤是否与用户相对时间 + 当前时间锚点不一致。
-    返回非空字符串表示应拦截并进入 repair；空字符串表示通过或未校验。
-    """
-    tz_name = _coalesce_timezone(timezone)
-    expectation = resolve_relative_time_expectation(
-        user_question,
-        timezone=tz_name,
-        now=now,
-    )
-    if expectation is None:
-        return ""
+def __getattr__(name: str):
+    if name in _TIME_RANGE_GATE_EXPORTS:
+        from app.services.ai import time_range_gate
 
-    sql_dates = extract_sql_date_literals(sql)
-    if not sql_dates:
-        return ""
-
-    sql_min = min(sql_dates)
-    sql_max = max(sql_dates)
-    if sql_max >= expectation.start and sql_min <= expectation.end:
-        return ""
-
-    expected_range = f"{expectation.start.isoformat()} 至 {expectation.end.isoformat()}"
-    actual_range = f"{sql_min.isoformat()} 至 {sql_max.isoformat()}"
-    if sql_min.year != expectation.start.year and sql_max.year != expectation.end.year:
-        return (
-            f"用户问题含相对时间「{expectation.label}」，按当前时间锚点应为 {expected_range}，"
-            f"但 SQL 中日期字面量为 {actual_range}，年份与锚点不一致（常见错误：把「上月/本月」写成去年同月）。"
-        )
-    return (
-        f"用户问题含相对时间「{expectation.label}」，按当前时间锚点应为 {expected_range}，"
-        f"但 SQL 中日期字面量 {actual_range} 与该区间无交集。"
-    )
-
-
-def build_time_range_gate_message(reason: str) -> str:
-    """构造统一的相对时间范围拦截消息（单源/联邦共用）。"""
-    text = str(reason or "").strip()
-    return (
-        f"{TIME_RANGE_GATE_PREFIX} SQL 时间范围与用户相对时间不一致，已阻止执行：{text}\n"
-        "请严格按【当前时间锚点】重写 WHERE 中的日期起止条件后再执行查询。"
-    )
+        return getattr(time_range_gate, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

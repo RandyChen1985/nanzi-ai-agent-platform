@@ -822,7 +822,8 @@ async def test_register_and_relocate_artifact_block_symlinks_and_cross_user(tmp_
 #: 固定时间戳：meta 断言里要比「除了被裁的那一项，其它字段一个都没变」，
 #: 用 ``datetime.now()`` 造行会让每次构造的时间戳微秒不同，比较必然假红。
 _FIXED_NOW = datetime(2026, 12, 10, 9, 0, 0)
-_FIXED_EXPIRES_AT = datetime(2026, 12, 17, 9, 0, 0)
+# 相对当前时间往后取，避免写死的日期到期后把「未过期」样本变成 expired。
+_FIXED_EXPIRES_AT = datetime.now() + timedelta(days=30)
 
 
 def _make_row(**overrides):

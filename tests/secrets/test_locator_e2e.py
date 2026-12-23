@@ -530,5 +530,5 @@ class TestVisibleCacheIsPerCallOnly:
     def test_injection_entries_share_one_cache_per_call(self):
         src = (Path(__file__).resolve().parents[2] / "app/services/secrets/injection.py").read_text(encoding="utf-8")
         # 每个注入入口各声明一份（单次调用作用域），并且都传给 resolve
-        assert src.count("visible_cache: dict[tuple[str, str], list] = {}") == 5
-        assert src.count("visible_cache=visible_cache") == 5
+        assert src.count("visible_cache: dict[tuple[str, str], list] = {}") == 6
+        assert src.count("visible_cache=visible_cache") == 6

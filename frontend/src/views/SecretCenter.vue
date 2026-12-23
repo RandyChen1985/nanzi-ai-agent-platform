@@ -91,18 +91,17 @@ interface UsageRow {
   created_at: string | null
 }
 
-// `wired` 表示这条链路上真的有注入代码。`agent` 目前只有常量，
-// 勾了也不会发生任何事——界面上必须把这件事说出来，否则用户会以为配好了。
+// `wired` 表示这条链路上真的有注入代码，未接通的场景不列出来。
 const SCENES = [
   { key: 'mcp', label: 'MCP 服务', hint: '出站请求头', desc: '作为连接头的值，在建立 MCP 连接时注入', wired: true },
   { key: 'api_tool', label: 'API 工具', hint: '请求头 / 参数', desc: '填进工具的请求头，只补没填的位置；手填了真实值的不覆盖', wired: true },
   { key: 'script_env', label: '脚本可用', hint: '默认关，需平台 + 个人都开', desc: '两条通道：平台脚本工具读环境变量；skill 里的脚本用 nanzi-credential 取值。值会离开平台——脚本能打印、能外发，平台只留调用记录', wired: true },
-  { key: 'agent', label: '智能体', hint: '暂未接入，勾了也不会注入', desc: '暂未接入，勾了也不会注入', wired: false },
+  { key: 'model', label: '模型管理', hint: '仅系统共享凭据', desc: '模型管理的 API Key 凭据候选：只接受系统共享的单值凭据，个人凭据勾选后也不会出现在模型里', wired: true },
 ]
 
 // 已废弃的场景：后端常量还留着（历史数据里有这个值），但代码里早就不参与任何
 // 判断了。继续显示会让人以为「勾了就生效」——所以展示层统一过滤掉。
-const DEPRECATED_SCENES = new Set(['scheduled_task'])
+const DEPRECATED_SCENES = new Set(['scheduled_task', 'agent'])
 
 
 // ── 编辑元数据 ──────────────────────────────────────────────────────
@@ -397,7 +396,7 @@ const form = ref({
   value: '',
   secret_type: 'credential' as 'credential' | 'variable',
   allowed_scenarios: ['mcp', 'script_env'] as string[],
-  allowed_hosts: '',
+  allowed_hosts: '*',
   category: '',
   remark: '',
   expires_at: '',
@@ -417,7 +416,7 @@ function openCreate() {
     value: '',
     secret_type: 'credential',
     allowed_scenarios: ['mcp', 'script_env'],
-    allowed_hosts: '',
+    allowed_hosts: '*',
     category: '',
     remark: '',
     expires_at: '',
@@ -691,6 +690,7 @@ const statsSecretId = computed(() =>
 // 得在几万条调用里翻。
 type RecordTab = 'usage' | 'stats' | 'audit'
 const recordTab = ref<RecordTab>('usage')
+const recordScrollRef = ref<HTMLElement | null>(null)
 type AuditRow = {
   id: string
   secret_key: string | null
@@ -727,9 +727,17 @@ function toggleUsageExpand(row: { id: string }) {
     : [...expandedUsageKeys.value, key]
 }
 
+let recordRequestSeq = 0
 async function loadRecords(tab: RecordTab) {
+  const requestSeq = ++recordRequestSeq
+  // 范围切换、审计搜索/动作筛选、统计 tab 都在查询前回到顶部，
+  // 避免只有 switchRecordTab 复位、其余入口停在旧滚动位置。
+  if (recordScrollRef.value) recordScrollRef.value.scrollTop = 0
   // 统计面板自己拉数据（`:secret-id` 变了会重新加载），这里不代劳
-  if (tab === 'stats') return
+  if (tab === 'stats') {
+    usageLoading.value = false
+    return
+  }
   usageLoading.value = true
   try {
     const url = tab === 'usage' ? '/api/portal/secrets/usage' : '/api/portal/secrets/audit'
@@ -747,20 +755,23 @@ async function loadRecords(tab: RecordTab) {
       if (auditActions.value.length) params.action = auditActions.value.join(',')
     }
     const res = await axios.get(url, { params })
+    if (requestSeq !== recordRequestSeq) return
     if (tab === 'usage') {
       usageRows.value = res.data?.data || []
       expandedUsageKeys.value = []
     }
     else auditRows.value = res.data?.data || []
   } catch (e: any) {
+    if (requestSeq !== recordRequestSeq) return
     showToast(e?.response?.data?.detail || '加载记录失败', 'err')
   } finally {
-    usageLoading.value = false
+    if (requestSeq === recordRequestSeq) usageLoading.value = false
   }
 }
 
 async function openUsage() {
   // 入口是「这条凭据的使用记录」，就按这条查。左栏没有选中项时才退回全部。
+  clearAuditSearchTimer()
   usageSecretId.value = selected.value?.id || ''
   usageScope.value = usageSecretId.value ? 'secret' : 'all'
   usageOpen.value = true
@@ -775,6 +786,7 @@ async function openUsage() {
  * 卡片上问的是「这条谁改过」，不该让用户进去之后再自己切页签、自己选范围。
  */
 async function openAudit() {
+  clearAuditSearchTimer()
   usageSecretId.value = selected.value?.id || ''
   usageScope.value = usageSecretId.value ? 'secret' : 'all'
   auditKeyword.value = ''
@@ -786,21 +798,34 @@ async function openAudit() {
 
 async function setUsageScope(scope: RecordScope) {
   if (usageScope.value === scope) return
+  clearAuditSearchTimer()
   usageScope.value = scope
   // 统计 tab 不用重拉：`:secret-id` 变了组件自己会加载
   await loadRecords(recordTab.value)
 }
 
 async function switchRecordTab(tab: RecordTab) {
+  clearAuditSearchTimer()
   recordTab.value = tab
+  if (recordScrollRef.value) recordScrollRef.value.scrollTop = 0
   await loadRecords(tab)
 }
 
 let auditTimer: ReturnType<typeof setTimeout> | null = null
+function clearAuditSearchTimer() {
+  if (auditTimer) {
+    clearTimeout(auditTimer)
+    auditTimer = null
+  }
+}
 /** 输入即搜要防抖：每敲一个字打一次请求，滚动时会明显卡 */
 function scheduleAuditSearch() {
-  if (auditTimer) clearTimeout(auditTimer)
-  auditTimer = setTimeout(() => void loadRecords('audit'), 250)
+  clearAuditSearchTimer()
+  auditTimer = setTimeout(() => {
+    auditTimer = null
+    if (!usageOpen.value || recordTab.value !== 'audit') return
+    void loadRecords('audit')
+  }, 250)
 }
 
 function toggleAuditAction(action: string) {
@@ -1762,49 +1787,53 @@ onMounted(() => {
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center gap-1.5 border-t border-gray-100 p-3">
-          <button
-            v-if="selected.owner_scope === 'user'"
-            type="button"
-            class="rounded-lg border border-gray-300 px-2 py-1 text-[11px] text-gray-700 hover:bg-gray-50"
-            title="改名称、场景、域名白名单（值只能轮换）"
-            @click="openEdit"
-          >编辑</button>
-          <button
-            v-if="selected.owner_scope === 'user'"
-            type="button"
-            class="rounded-lg border border-gray-300 px-2 py-1 text-[11px] text-gray-700 hover:bg-gray-50"
-            @click="openRotate(selected)"
-          >轮换</button>
-          <button
-            v-if="selected.owner_scope === 'user'"
-            type="button"
-            class="rounded-lg border border-gray-300 px-2 py-1 text-[11px] text-gray-700 hover:bg-gray-50"
-            @click="toggleStatus(selected)"
-          >{{ isDisabled(selected) ? '启用' : '停用' }}</button>
-          <button
-            type="button"
-            class="rounded-lg border border-primary/30 bg-primary/5 px-2 py-1 text-[11px] font-medium text-primary-dark hover:bg-primary/10"
-            title="生成在 Python / Bash 脚本中获取本条凭据的示例代码"
-            @click="openSnippetGenerator('python', selected.id)"
-          >脚本代码</button>
-          <button
-            type="button"
-            class="rounded-lg border border-gray-300 px-2 py-1 text-[11px] text-gray-700 hover:bg-gray-50"
-            @click="openUsage"
-          >使用记录</button>
-          <button
-            type="button"
-            class="rounded-lg border border-gray-300 px-2 py-1 text-[11px] text-gray-700 hover:bg-gray-50"
-            @click="openAudit"
-          >变更记录</button>
-          <button
-            v-if="selected.owner_scope === 'user'"
-            type="button"
-            class="ml-auto rounded-lg border border-rose-200 px-2 py-1 text-[11px] text-rose-600 hover:bg-rose-50"
-            @click="deleteTarget = selected"
-          >删除</button>
-          <span v-else class="text-[10px] text-gray-400">系统级凭据由管理员维护</span>
+        <div class="border-t border-gray-100 p-3">
+          <div v-if="selected.owner_scope === 'user'" class="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              class="w-full whitespace-nowrap rounded-lg border border-gray-300 px-2 py-1 text-[11px] text-gray-700 hover:bg-gray-50"
+              title="改名称、场景、域名白名单（值只能轮换）"
+              @click="openEdit"
+            >编辑</button>
+            <button
+              type="button"
+              class="w-full whitespace-nowrap rounded-lg border border-gray-300 px-2 py-1 text-[11px] text-gray-700 hover:bg-gray-50"
+              @click="openRotate(selected)"
+            >轮换</button>
+            <button
+              type="button"
+              class="w-full whitespace-nowrap rounded-lg border border-gray-300 px-2 py-1 text-[11px] text-gray-700 hover:bg-gray-50"
+              @click="toggleStatus(selected)"
+            >{{ isDisabled(selected) ? '启用' : '停用' }}</button>
+          </div>
+          <div
+            class="grid gap-1.5"
+            :class="selected.owner_scope === 'user' ? 'mt-1.5 grid-cols-4' : 'grid-cols-3'"
+          >
+            <button
+              type="button"
+              class="w-full whitespace-nowrap rounded-lg border border-primary/30 bg-primary/5 px-2 py-1 text-[11px] font-medium text-primary-dark hover:bg-primary/10"
+              title="生成在 Python / Bash 脚本中获取本条凭据的示例代码"
+              @click="openSnippetGenerator('python', selected.id)"
+            >脚本代码</button>
+            <button
+              type="button"
+              class="w-full whitespace-nowrap rounded-lg border border-gray-300 px-2 py-1 text-[11px] text-gray-700 hover:bg-gray-50"
+              @click="openUsage"
+            >使用记录</button>
+            <button
+              type="button"
+              class="w-full whitespace-nowrap rounded-lg border border-gray-300 px-2 py-1 text-[11px] text-gray-700 hover:bg-gray-50"
+              @click="openAudit"
+            >变更记录</button>
+            <button
+              v-if="selected.owner_scope === 'user'"
+              type="button"
+              class="w-full whitespace-nowrap rounded-lg border border-rose-200 px-2 py-1 text-[11px] text-rose-600 hover:bg-rose-50"
+              @click="deleteTarget = selected"
+            >删除</button>
+          </div>
+          <p v-if="selected.owner_scope !== 'user'" class="mt-1.5 text-[10px] text-gray-400">系统级凭据由管理员维护</p>
         </div>
       </aside>
     </div>
@@ -1925,13 +1954,6 @@ onMounted(() => {
                     <code class="text-[11px] text-gray-400">沿用同一套判定</code>
                   </div>
                   <p class="mt-1 text-xs leading-relaxed text-gray-500">不是单独的注入点：定时任务跑起来后，用的就是它里面那个工具或 MCP 的通道，判定和你在对话里手动调用时完全一样。</p>
-                </div>
-                <div class="rounded-lg border border-gray-100 px-3 py-2">
-                  <div class="flex items-baseline justify-between gap-2">
-                    <span class="font-medium text-gray-700">智能体</span>
-                    <code class="text-[11px] text-gray-400">暂未实现</code>
-                  </div>
-                  <p class="mt-1 text-xs leading-relaxed text-gray-500">勾了目前没有任何效果。</p>
                 </div>
               </div>
             </div>
@@ -2116,7 +2138,7 @@ onMounted(() => {
         class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4"
         @click.self="usageOpen = false"
       >
-        <div class="flex max-h-[calc(100vh-120px)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div class="flex h-[min(84dvh,820px)] max-h-[calc(100dvh-2rem)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
           <div class="flex items-start justify-between border-b border-gray-100 px-5 py-3">
             <div>
               <h3 class="flex flex-wrap items-center gap-2 text-base font-semibold text-gray-900">
@@ -2173,7 +2195,7 @@ onMounted(() => {
             </div>
           </div>
 
-          <div class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+          <div ref="recordScrollRef" class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
             <!-- 统计面板自己管加载态，不受明细的 usageLoading 影响 -->
             <!-- 统计跟着弹窗上的范围开关走：明细在看「这条」，统计却在算全部，
                  两个 tab 互相打脸 -->
@@ -2397,26 +2419,27 @@ onMounted(() => {
           <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
             <!-- 步骤 1：基本信息 -->
             <div v-if="createStep === 1" class="space-y-3">
-              <label class="block">
-                <span class="text-xs font-medium text-gray-700">凭据标识 <span class="text-rose-500">*</span></span>
-                <input
-                  v-model="form.secret_key"
-                  placeholder="jira.prod.token"
-                  class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm focus:border-primary focus:outline-none"
-                />
-                <span class="mt-1 block text-[11px] text-gray-400">
-                  小写字母、数字、点、下划线、连字符；会被拼进 <code>${secret:标识}</code>
-                </span>
-              </label>
-
-              <label class="block">
-                <span class="text-xs font-medium text-gray-700">名称</span>
-                <input
-                  v-model="form.name"
-                  placeholder="留空则用标识"
-                  class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary focus:outline-none"
-                />
-              </label>
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label class="block min-w-0">
+                  <span class="text-xs font-medium text-gray-700">凭据标识 <span class="text-rose-500">*</span></span>
+                  <input
+                    v-model="form.secret_key"
+                    placeholder="jira.prod.token"
+                    class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm focus:border-primary focus:outline-none"
+                  />
+                  <span class="mt-1 block text-[11px] text-gray-400">
+                    小写字母、数字、点、下划线、连字符；会被拼进 <code>${secret:标识}</code>
+                  </span>
+                </label>
+                <label class="block min-w-0">
+                  <span class="text-xs font-medium text-gray-700">名称</span>
+                  <input
+                    v-model="form.name"
+                    placeholder="留空则用标识"
+                    class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary focus:outline-none"
+                  />
+                </label>
+              </div>
 
               <div>
                 <span class="text-xs font-medium text-gray-700">类型</span>
@@ -2518,7 +2541,7 @@ onMounted(() => {
                   class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm focus:border-primary focus:outline-none"
                 />
                 <span class="mt-1 block text-[11px] text-gray-400">
-                  逗号分隔，支持 <code>*.</code> 通配子域。留空 = 只允许平台内部目标。这条是防「凭据被拼进任意 URL 带走」的闸门。
+                  逗号分隔，支持 <code>*.</code> 通配子域。填 <code>*</code> 表示不限制域名；留空 = 只允许平台内部目标。这条是防「凭据被拼进任意 URL 带走」的闸门。
                 </span>
               </label>
 

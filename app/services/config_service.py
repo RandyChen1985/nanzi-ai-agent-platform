@@ -113,6 +113,12 @@ EMAIL_BROADCAST_RETRIES_KEY = "email_broadcast_max_retries"
 EMAIL_BROADCAST_INTERVAL_RANGE = (0, 60_000)
 EMAIL_BROADCAST_RETRIES_RANGE = (0, 5)
 
+#: 全局 Embedding 配置来源二选一（系统配置 → AI 能力 → Embedding 向量）。
+#: 空串用于兼容尚未显式切换来源的存量环境。
+EMBED_SOURCE_KEY = "embed_source"
+EMBED_SOURCE_VALUES = ("", "registry", "manual")
+EMBED_SOURCE_DESCRIPTION = "全局 Embedding 配置来源：registry=从模型管理选择，manual=手动填写独立服务，留空按存量兼容规则解析"
+
 #: 发件人地址形状校验：刻意不 import AuthService，避免 config_service 反向依赖 auth_service。
 _EMAIL_SHAPE_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -177,7 +183,11 @@ def _tool_result_limit_unit(key: str) -> str:
 
 def validate_config_update(key: str, value: str) -> None:
     """校验系统配置更新是否合法。"""
-    if key == AGENT_MAX_TOOLCALL_TIMEOUT_KEY:
+    if key == EMBED_SOURCE_KEY:
+        normalized_source = str(value or "").strip().lower()
+        if normalized_source not in EMBED_SOURCE_VALUES:
+            raise ValueError("embed_source 仅允许为空、registry 或 manual")
+    elif key == AGENT_MAX_TOOLCALL_TIMEOUT_KEY:
         validate_agent_max_toolcall_timeout(value)
     elif key == PRODUCER_HARD_TIMEOUT_KEY:
         # 紧挨工具超时：两者是「整轮」与「单个工具」的关系，配错方向最容易被忽略。
@@ -837,6 +847,16 @@ class ConfigService:
 
         if old_value is None:
              # Fallback to set_config outside of the session block
+             if key == EMBED_SOURCE_KEY:
+                 return await ConfigService.set_config(
+                     key,
+                     value,
+                     description=EMBED_SOURCE_DESCRIPTION,
+                     category="agent",
+                     is_secret=False,
+                     changed_by=changed_by,
+                     change_reason=change_reason,
+                 )
              return await ConfigService.set_config(key, value, changed_by=changed_by, change_reason=change_reason)
         
         redis = await get_redis()

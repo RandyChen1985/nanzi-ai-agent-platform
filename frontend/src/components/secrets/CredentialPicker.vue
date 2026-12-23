@@ -33,12 +33,24 @@ const props = withDefaults(
     scene?: string
     placeholder?: string
     disabled?: boolean
+    /** 自定义候选条件（例如模型管理只要系统共享单值凭据）。先过滤再搜索/计数。 */
+    itemFilter?: (item: CredentialPickerItem) => boolean
+    /** 没有候选时的提示（搜索无结果仍用搜索空态文案）。 */
+    emptyHint?: string
+    /** 数据来源；默认是绑定入口共用的 `/secrets/picker`。 */
+    pickerEndpoint?: string
+    /** 传给候选接口的查询参数（如模型当前 provider / api_base_url）。 */
+    pickerParams?: Record<string, string | number | boolean | null | undefined>
   }>(),
   {
     modelValue: null,
     scene: '',
     placeholder: '选择凭据',
     disabled: false,
+    itemFilter: undefined,
+    emptyHint: '',
+    pickerEndpoint: '/api/portal/secrets/picker',
+    pickerParams: () => ({}),
   },
 )
 
@@ -61,8 +73,13 @@ const menuStyle = ref<Record<string, string>>({})
 const mine = ref<CredentialPickerItem[]>([])
 const shared = ref<CredentialPickerItem[]>([])
 
+const passesItemFilter = (item: CredentialPickerItem) =>
+  !props.itemFilter || props.itemFilter(item)
+
 const all = computed(() => [...mine.value, ...shared.value])
-const selected = computed(() => all.value.find((item) => item.id === props.modelValue) || null)
+const selected = computed(
+  () => all.value.find((item) => item.id === props.modelValue && passesItemFilter(item)) || null,
+)
 
 /**
  * 已绑定，但这条凭据**不在可选项里**了：被停用、被撤销授权、或已删除。
@@ -76,13 +93,19 @@ const tokens = computed(() => normalizeCredentialQuery(query.value))
 const searching = computed(() => tokens.value.length > 0)
 
 /** 场景允许的全部候选（不含搜索词），用于「2 / 7」里的分母 */
-const mineSceneAll = computed(() => mine.value.filter((item) => credentialMatchesScene(item, props.scene)))
+const mineSceneAll = computed(() =>
+  mine.value.filter((item) => credentialMatchesScene(item, props.scene)).filter(passesItemFilter),
+)
 const sharedSceneAll = computed(() =>
-  shared.value.filter((item) => credentialMatchesScene(item, props.scene)),
+  shared.value.filter((item) => credentialMatchesScene(item, props.scene)).filter(passesItemFilter),
 )
 
-const mineFiltered = computed(() => filterCredentialItems(mine.value, props.scene, query.value))
-const sharedFiltered = computed(() => filterCredentialItems(shared.value, props.scene, query.value))
+const mineFiltered = computed(() =>
+  filterCredentialItems(mine.value, props.scene, query.value).filter(passesItemFilter),
+)
+const sharedFiltered = computed(() =>
+  filterCredentialItems(shared.value, props.scene, query.value).filter(passesItemFilter),
+)
 const flatFiltered = computed(() => [...mineFiltered.value, ...sharedFiltered.value])
 const hasOptions = computed(() => flatFiltered.value.length > 0)
 
@@ -134,20 +157,24 @@ function countLabel(matched: number, total: number): string {
 
 const emptyText = computed(() => {
   if (searching.value) return `没有匹配「${query.value.trim()}」的凭据，换个关键词试试。`
+  if (props.emptyHint) return props.emptyHint
   return '没有可选的凭据。先到「个人中心 → 我的凭据」建一条，或确认它启用了当前使用场景。'
 })
 
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   try {
-    const res = await axios.get('/api/portal/secrets/picker')
+    const res = await axios.get(props.pickerEndpoint, { params: props.pickerParams })
+    if (seq !== loadSeq) return
     const groups = res.data?.data?.groups || {}
     mine.value = groups.mine || []
     shared.value = groups.shared || []
   } catch (e) {
-    console.error('加载凭据列表失败', e)
+    if (seq === loadSeq) console.error('加载凭据列表失败', e)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -197,6 +224,8 @@ async function openMenu() {
   activeIndex.value = flatFiltered.value.length ? 0 : -1
   open.value = true
   updateMenuPosition()
+  // 模型表单的 provider / 地址可能在两次打开之间变化，不能沿用上次的候选集合。
+  void load()
   await nextTick()
   updateMenuPosition()
   searchRef.value?.focus()
@@ -292,6 +321,14 @@ watch(
   (value) => {
     if (value && open.value) close()
   },
+)
+
+watch(
+  () => props.pickerParams,
+  () => {
+    if (open.value) void load()
+  },
+  { deep: true },
 )
 
 onMounted(() => {

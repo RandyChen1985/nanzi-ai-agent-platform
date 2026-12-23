@@ -1,0 +1,1168 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>系统配置 · Embedding 模型来源二选一（模型管理 / 手动填写）重构对比</title>
+<meta name="prototype-kind" content="方案对比" />
+<style>
+:root {
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --subtle: #f8fafc;
+  --line: #e5e7eb;
+  --line-soft: #f0f2f5;
+  --line-input: #d5dce5;
+  --line-input-hover: #aeb9c9;
+  --ink: #0f172a;
+  --ink-2: #334155;
+  --ink-3: #64748b;
+  --ink-4: #94a3b8;
+  --primary: #1677ff;
+  --primary-dark: #0958d9;
+  --primary-soft: #eff6ff;
+  --primary-ring: rgba(22, 119, 255, 0.14);
+  --ok: #15803d;
+  --ok-bg: #ecfdf5;
+  --ok-bd: #a7f3d0;
+  --warn: #b45309;
+  --warn-bg: #fffbeb;
+  --warn-bd: #fde68a;
+  --err: #dc2626;
+  --err-bg: #fef2f2;
+  --err-bd: #fecaca;
+  --violet: #6d28d9;
+  --violet-bg: #f5f3ff;
+  --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  font: 13px/1.5 var(--sans);
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+button, input, select { font: inherit; color: inherit; }
+button { background: none; border: 0; cursor: pointer; padding: 0; }
+code, .mono { font-family: var(--mono); }
+.hidden { display: none !important; }
+
+/* ===================== 顶部原型评审栏 ===================== */
+.pbar {
+  height: 46px;
+  padding: 0 16px;
+  background: #11141a;
+  color: #9ca3af;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.pbar-brand {
+  color: #f8fafc;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.pbar-dot {
+  width: 8px; height: 8px; border-radius: 99px; background: var(--primary);
+  box-shadow: 0 0 0 3px rgba(22, 119, 255, 0.28);
+}
+.pbar-sep { width: 1px; height: 18px; background: rgba(255, 255, 255, 0.12); flex-shrink: 0; }
+.ptabs {
+  display: inline-flex; gap: 2px;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 3px; border-radius: 8px;
+}
+.ptabs button {
+  padding: 4px 10px; border-radius: 6px; color: #9ca3af; font-size: 12px;
+  white-space: nowrap; transition: 0.14s;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.ptabs button:hover { color: #f1f5f9; }
+.ptabs button.on { background: #ffffff; color: #0f172a; font-weight: 600; }
+.rec-tag {
+  font-size: 10px; padding: 0 5px; border-radius: 4px;
+  background: rgba(22, 119, 255, 0.18); color: #60a5fa; font-weight: 600;
+}
+.ptabs button.on .rec-tag { background: #eff6ff; color: var(--primary); }
+
+.pscenes { display: inline-flex; align-items: center; gap: 4px; }
+.pscenes-label { color: #6b7280; font-size: 11px; margin-right: 2px; white-space: nowrap; }
+.pscenes button {
+  padding: 3px 8px; border-radius: 5px; font-size: 11.5px; color: #9ca3af;
+  border: 1px solid rgba(255, 255, 255, 0.1); transition: 0.14s; white-space: nowrap;
+}
+.pscenes button:hover { color: #e5e7eb; border-color: rgba(255, 255, 255, 0.25); }
+.pscenes button.on { background: rgba(22, 119, 255, 0.22); border-color: rgba(96, 165, 250, 0.55); color: #dbeafe; font-weight: 500; }
+
+.pbar-right { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+.pbar-btn {
+  padding: 4px 10px; border-radius: 6px; font-size: 11.5px; color: #cbd5e1;
+  border: 1px solid rgba(255, 255, 255, 0.15); transition: 0.14s; white-space: nowrap;
+}
+.pbar-btn:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+
+/* ===================== 主视口 ===================== */
+.viewport {
+  height: calc(100vh - 46px);
+  overflow-y: auto;
+  padding: 18px 26px 56px;
+}
+.container { max-width: 1080px; margin: 0 auto; }
+
+/* 方案说明横条 */
+.brief-bar {
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 11px 16px;
+  margin-bottom: 14px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.brief-left { min-width: 0; flex: 1; }
+.brief-title { font-size: 13.5px; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 8px; }
+.brief-pill { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 99px; background: var(--primary-soft); color: var(--primary); }
+.brief-pill.bad { background: var(--err-bg); color: var(--err); }
+.brief-desc { margin: 4px 0 0; font-size: 12px; color: var(--ink-3); line-height: 1.55; }
+.brief-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.brief-tag {
+  font-size: 11px; color: var(--ink-2); background: #f8fafc;
+  border: 1px solid #e6ebf2; border-radius: 6px; padding: 3px 8px; white-space: nowrap;
+}
+
+/* ===================== 模拟系统配置页外壳 ===================== */
+.sys-card {
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  overflow: hidden;
+}
+.jump-bar {
+  padding: 11px 22px;
+  border-bottom: 1px solid var(--line-soft);
+  background: #fafbfc;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.jump-label { font-size: 12px; color: var(--ink-4); }
+.jump-chip {
+  font-size: 12px; padding: 3px 11px; border-radius: 99px;
+  border: 1px solid #e5e7eb; background: #fff; color: var(--ink-2);
+}
+.jump-chip.on { background: #eff6ff; border-color: #bfdbfe; color: var(--primary-dark); font-weight: 600; }
+
+/* 上方只读上下文：默认模型（用来感受页面整体一致性） */
+.ctx-group {
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--line);
+  background: #fcfcfd;
+}
+.ctx-group-head {
+  display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;
+}
+.ctx-group-title { font-size: 12px; font-weight: 600; color: var(--ink-4); letter-spacing: 0.02em; }
+.ctx-mini-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 6px 0; font-size: 12.5px; color: var(--ink-3);
+}
+.ctx-mini-val {
+  font-size: 12px; color: var(--ink-2); background: #fff;
+  border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px;
+}
+
+/* ===================== 核心：Embedding 向量分组 ===================== */
+.group-wrap { padding: 0; }
+.group-header {
+  padding: 16px 22px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.group-h-left h2 {
+  margin: 0; font-size: 15px; font-weight: 700; color: var(--ink);
+  display: flex; align-items: center; gap: 8px;
+}
+.group-h-left p { margin: 2px 0 0; font-size: 12px; color: var(--ink-3); }
+.scope-pill {
+  font-size: 11px; font-weight: 500; padding: 1px 7px; border-radius: 5px;
+  background: #f1f5f9; color: #475569;
+}
+
+/* 配置行（对齐系统配置双栏规范） */
+.cfg-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(320px, 1.15fr);
+  gap: 24px;
+  padding: 16px 22px;
+  border-bottom: 1px solid var(--line-soft);
+  align-items: start;
+}
+.cfg-row:last-child { border-bottom: 0; }
+.cfg-left { min-width: 0; }
+.cfg-title-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.cfg-title { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.cfg-impact {
+  font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 4px;
+  background: var(--violet-bg); color: var(--violet);
+}
+.cfg-desc { margin: 4px 0 0; font-size: 12px; color: var(--ink-3); line-height: 1.5; }
+.cfg-meta {
+  margin-top: 7px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 11.5px; color: var(--ink-4);
+}
+.cfg-key {
+  font-family: var(--mono); font-size: 11px;
+  background: #f1f5f9; color: #475569; padding: 1px 6px; border-radius: 4px;
+}
+.cfg-right { min-width: 0; }
+
+/* ===================== 统一精密控件（34px） ===================== */
+.ctrl {
+  width: 100%;
+  height: 36px;
+  padding: 0 11px;
+  font-size: 13px;
+  color: var(--ink);
+  background: #ffffff;
+  border: 1px solid var(--line-input);
+  border-radius: 7px;
+  outline: none;
+  transition: border-color 0.14s, box-shadow 0.14s;
+}
+.ctrl::placeholder { color: var(--ink-4); font-size: 12.5px; }
+.ctrl:hover { border-color: var(--line-input-hover); }
+.ctrl:focus { border-color: var(--primary); box-shadow: 0 0 0 2.5px var(--primary-ring); }
+.ctrl:disabled { background: #f8fafc; color: var(--ink-4); cursor: not-allowed; }
+select.ctrl {
+  appearance: none;
+  padding-right: 30px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' fill='none' stroke='%2364748b' stroke-width='2' viewBox='0 0 24 24'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' d='M19 9l-7 7-7-7'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  cursor: pointer;
+}
+
+/* 方案 A：顶部二选一分段器 */
+.seg-source {
+  display: inline-flex;
+  background: #f1f5f9;
+  border: 1px solid #e5eaf1;
+  border-radius: 8px;
+  padding: 2.5px;
+  gap: 2px;
+}
+.seg-source button {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-3);
+  display: inline-flex; align-items: center; gap: 6px;
+  transition: 0.15s;
+  white-space: nowrap;
+}
+.seg-source button:hover { color: var(--ink); }
+.seg-source button.on {
+  background: #ffffff;
+  color: var(--primary-dark);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+.seg-badge {
+  font-size: 10px; padding: 0 5px; border-radius: 4px;
+  background: #eff6ff; color: var(--primary); font-weight: 600;
+}
+
+/* 方案 B：并排单选来源卡片 */
+.mode-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 14px 22px 6px;
+}
+.mode-card {
+  position: relative;
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 11px 13px;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+  text-align: left;
+  transition: 0.15s;
+}
+.mode-card:hover { border-color: #cbd5e1; background: #fafbfc; }
+.mode-card.on {
+  border-color: var(--primary);
+  background: #f5f9ff;
+  box-shadow: 0 0 0 2.5px rgba(22, 119, 255, 0.09);
+}
+.mode-radio {
+  width: 16px; height: 16px; border-radius: 99px; margin-top: 2px; flex-shrink: 0;
+  border: 1.5px solid #cbd5e1; background: #fff;
+  display: grid; place-items: center;
+}
+.mode-card.on .mode-radio { border-color: var(--primary); }
+.mode-card.on .mode-radio::after {
+  content: ""; width: 8px; height: 8px; border-radius: 99px; background: var(--primary);
+}
+.mode-card-title { font-size: 13px; font-weight: 600; color: var(--ink); display: flex; align-items: center; gap: 6px; }
+.mode-card-sub { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; line-height: 1.4; }
+
+/* 模型选择后的只读摘要卡片 */
+.model-summary {
+  margin-top: 10px;
+  border: 1px solid #e5eaf2;
+  border-radius: 9px;
+  background: #f8fafc;
+  padding: 10px 12px;
+}
+.ms-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding-bottom: 8px; border-bottom: 1px dashed #e2e8f0;
+}
+.ms-name-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.ms-prov {
+  height: 19px; padding: 0 6px; border-radius: 4px;
+  font-size: 10px; font-weight: 700; color: #fff;
+  display: inline-flex; align-items: center; flex-shrink: 0;
+}
+.ms-model-id { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-link {
+  font-size: 11.5px; color: var(--primary); font-weight: 500; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 3px;
+}
+.ms-link:hover { text-decoration: underline; }
+.ms-grid {
+  margin-top: 8px;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px;
+  font-size: 11.5px;
+}
+.ms-kv { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ms-k { font-size: 10.5px; color: var(--ink-4); }
+.ms-v { color: var(--ink-2); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.key-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 7px; border-radius: 5px; font-size: 11px; font-weight: 500; width: fit-content;
+}
+.key-pill.ok { background: var(--ok-bg); color: var(--ok); border: 1px solid var(--ok-bd); }
+.key-pill.manual { background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; }
+.key-pill.err { background: var(--err-bg); color: var(--err); border: 1px solid var(--err-bd); }
+.key-pill.warn { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-bd); }
+
+/* 提示框 */
+.notice {
+  margin-top: 9px;
+  border-radius: 7px;
+  padding: 8px 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  display: flex; align-items: flex-start; gap: 7px;
+}
+.notice svg { width: 14px; height: 14px; flex-shrink: 0; margin-top: 1px; }
+.notice.err { background: var(--err-bg); border: 1px solid var(--err-bd); color: #991b1b; }
+.notice.warn { background: var(--warn-bg); border: 1px solid var(--warn-bd); color: #92400e; }
+.notice.ok { background: var(--ok-bg); border: 1px solid var(--ok-bd); color: #065f46; }
+.notice.info { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; }
+.notice-act {
+  color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; margin-left: 4px;
+}
+
+/* 维度预设按钮 */
+.dim-presets {
+  display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px;
+}
+.dim-btn {
+  height: 23px; padding: 0 9px; border-radius: 5px; font-size: 11.5px;
+  font-family: var(--mono); color: var(--ink-3); background: #f1f5f9;
+  border: 1px solid transparent; transition: 0.12s;
+}
+.dim-btn:hover { background: #e2e8f0; color: var(--ink); }
+.dim-btn.on { background: #fff; border-color: var(--primary); color: var(--primary); font-weight: 600; }
+
+/* 底部测试连接 + 保存条 */
+.action-bar {
+  padding: 13px 22px;
+  background: #fafbfc;
+  border-top: 1px solid var(--line-soft);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.action-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.btn {
+  height: 33px; padding: 0 13px; border-radius: 7px; font-size: 12.5px; font-weight: 500;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  transition: 0.14s; white-space: nowrap;
+}
+.btn-ghost { border: 1px solid var(--line-input); background: #fff; color: var(--ink-2); }
+.btn-ghost:hover:not(:disabled) { border-color: var(--line-input-hover); background: #f8fafc; color: var(--ink); }
+.btn-primary { background: var(--primary); color: #fff; font-weight: 600; padding: 0 16px; }
+.btn-primary:hover:not(:disabled) { background: var(--primary-dark); }
+.btn:disabled { opacity: 0.48; cursor: not-allowed; }
+
+.test-result {
+  font-size: 12px; display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 6px;
+}
+.test-result.ok { background: var(--ok-bg); color: var(--ok); border: 1px solid var(--ok-bd); }
+.test-result.warn { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-bd); }
+.test-result.err { background: var(--err-bg); color: var(--err); border: 1px solid var(--err-bd); }
+
+.input-rel { position: relative; }
+.eye-btn {
+  position: absolute; right: 7px; top: 50%; transform: translateY(-50%);
+  width: 26px; height: 26px; border-radius: 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--ink-4);
+}
+.eye-btn:hover { background: #f1f5f9; color: var(--ink-2); }
+
+/* 方案 C 专属行内提示 */
+.scheme-c-switch {
+  font-size: 12px; color: var(--primary); font-weight: 500;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 9px; border-radius: 6px; background: #eff6ff; border: 1px solid #dbeafe;
+}
+.scheme-c-switch:hover { background: #dbeafe; }
+
+/* ===================== 现状对照（1:1 还原截图） ===================== */
+.legacy-banner {
+  border: 1px solid rgba(22, 119, 255, 0.16);
+  background: rgba(255, 255, 255, 0.9);
+  border-radius: 7px; padding: 8px 12px; margin-bottom: 10px;
+  font-size: 12px; color: #0958d9;
+}
+.legacy-load-row { display: flex; gap: 8px; margin-bottom: 8px; }
+.legacy-load-btn {
+  padding: 0 12px; height: 36px; border-radius: 7px;
+  border: 1px solid rgba(22, 119, 255, 0.25); background: rgba(22, 119, 255, 0.06);
+  color: #0958d9; font-size: 13px; font-weight: 600; white-space: nowrap;
+}
+.pain-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; font-weight: 600; color: #b91c1c;
+  background: #fef2f2; border: 1px dashed #fca5a5;
+  padding: 2px 7px; border-radius: 5px; margin-top: 6px;
+}
+
+/* 数据口径弹窗 */
+.modal-mask {
+  position: fixed; inset: 0; z-index: 300;
+  background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(2px);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.modal-box {
+  width: min(720px, 94vw); max-height: 86vh; overflow-y: auto;
+  background: #fff; border-radius: 14px; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22);
+}
+.modal-head {
+  padding: 14px 18px; border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: space-between;
+}
+.modal-body { padding: 16px 18px; font-size: 12.5px; color: var(--ink-2); line-height: 1.65; }
+.modal-body h4 { margin: 12px 0 6px; font-size: 13px; color: var(--ink); }
+.modal-body h4:first-child { margin-top: 0; }
+.modal-body table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 12px; }
+.modal-body th { text-align: left; padding: 7px 10px; background: #f8fafc; border-bottom: 1px solid var(--line); color: var(--ink-3); }
+.modal-body td { padding: 7px 10px; border-bottom: 1px solid var(--line-soft); }
+
+.toast {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+  z-index: 400; background: #111827; color: #fff;
+  padding: 8px 14px; border-radius: 8px; font-size: 12.5px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.25); transition: 0.2s;
+}
+.toast.hide { opacity: 0; transform: translate(-50%, 8px); pointer-events: none; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+.spin { animation: spin 0.8s linear infinite; }
+
+@media (max-width: 720px) {
+  .cfg-row { grid-template-columns: 1fr; gap: 10px; }
+  .mode-cards, .ms-grid { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+
+<header class="pbar">
+  <div class="pbar-brand">
+    <span class="pbar-dot"></span>
+    <span>系统配置 · Embedding 来源二选一</span>
+  </div>
+  <div class="pbar-sep"></div>
+  <div class="ptabs" role="tablist" aria-label="方案对比">
+    <button type="button" class="on" data-scheme="a">方案 A · 顶栏分段二选一 <span class="rec-tag">推荐</span></button>
+    <button type="button" data-scheme="b">方案 B · 并排卡片二选一</button>
+    <button type="button" data-scheme="c">方案 C · 默认模型优先 + 手动切换</button>
+    <button type="button" data-scheme="legacy">现状对照（改造前）</button>
+  </div>
+  <div class="pbar-sep"></div>
+  <div class="pscenes" aria-label="状态预设">
+    <span class="pscenes-label">状态:</span>
+    <button type="button" class="on" data-scene="registry_ok">模型管理(正常)</button>
+    <button type="button" data-scene="registry_bad">凭据失效</button>
+    <button type="button" data-scene="registry_empty">无可用模型</button>
+    <button type="button" data-scene="manual">手动填写</button>
+    <button type="button" data-scene="dim_mismatch">实测维度不匹配</button>
+  </div>
+  <div class="pbar-right">
+    <button type="button" class="pbar-btn" id="btn-spec">前后端兼容与落地方案</button>
+  </div>
+</header>
+
+<main class="viewport">
+  <div class="container">
+    <!-- 方案取舍说明横条 -->
+    <section class="brief-bar" id="brief-bar"></section>
+
+    <!-- 模拟「系统设置 › AI 能力」卡片 -->
+    <div class="sys-card">
+      <div class="jump-bar">
+        <span class="jump-label">快速跳转:</span>
+        <span class="jump-chip">默认模型</span>
+        <span class="jump-chip">执行行为</span>
+        <span class="jump-chip on">Embedding 向量</span>
+        <span class="jump-chip">提示词缓存</span>
+      </div>
+
+      <!-- 上方轻量上下文，呼应真实页面节奏 -->
+      <div class="ctx-group">
+        <div class="ctx-group-head">
+          <span class="ctx-group-title">上方区块参照 · 默认模型</span>
+          <span style="font-size:11px;color:var(--ink-4)">对话 / 多模态 / 语音均直接从模型管理选择</span>
+        </div>
+        <div class="ctx-mini-row">
+          <span>默认对话模型 <code class="cfg-key">llm_model_name</code></span>
+          <span class="ctx-mini-val">DeepSeek-V4-Flash (deepseek-chat)</span>
+        </div>
+        <div class="ctx-mini-row">
+          <span>默认语音模型 <code class="cfg-key">stt_model_name</code></span>
+          <span class="ctx-mini-val">qwen3-asr-flash</span>
+        </div>
+      </div>
+
+      <!-- ==================== 核心渲染区（随方案切换） ==================== -->
+      <div class="group-wrap" id="embed-stage"></div>
+    </div>
+  </div>
+</main>
+
+<!-- 前后端兼容与落地方案弹窗 -->
+<div class="modal-mask hidden" id="spec-modal">
+  <div class="modal-box">
+    <div class="modal-head">
+      <div>
+        <div style="font-size:14.5px;font-weight:700;color:var(--ink)">前后端数据口径与存量兼容设计</div>
+        <div style="font-size:11.5px;color:var(--ink-3)">改二选一的同时，不破坏任何老环境既有配置</div>
+      </div>
+      <button type="button" id="btn-close-spec" style="font-size:18px;color:var(--ink-4);padding:2px 6px">×</button>
+    </div>
+    <div class="modal-body">
+      <h4>1. 存储口径：零新表，仅新增 1 个可选配置键（或纯前端推导 + 显式保存）</h4>
+      <table>
+        <thead>
+          <tr><th>配置来源</th><th>写入内容</th><th>运行时解析优先级</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><b>从模型管理选择</b><br><code class="cfg-key">embed_source = registry</code></td>
+            <td>写入 <code class="cfg-key">embed_model_name</code>（模型 ID）与 <code class="cfg-key">embed_dimensions</code>；同步镜像模型地址到 <code class="cfg-key">embed_api_url</code>、清空手动覆盖的 <code class="cfg-key">embed_api_key</code></td>
+            <td>优先查模型管理注册表，实时读取最新 Base URL 与密钥（含凭据中心轮换自动生效）</td>
+          </tr>
+          <tr>
+            <td><b>手动填写</b><br><code class="cfg-key">embed_source = manual</code></td>
+            <td>写入 <code class="cfg-key">embed_api_url</code>、<code class="cfg-key">embed_api_key</code>、<code class="cfg-key">embed_model_name</code>、<code class="cfg-key">embed_dimensions</code></td>
+            <td>严格使用手填的 URL + Key + 模型名，不再被模型管理同名记录悄悄覆盖</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h4>2. 存量老环境自动识别（无缝升级）</h4>
+      <p style="margin:0">历史数据库里没有 <code class="cfg-key">embed_source</code> 时：若当前 <code class="cfg-key">embed_model_name</code> 命中了模型管理中已启用的 Embedding 模型且未手填独立 Key（或 URL 一致），默认展示在「从模型管理选择」；否则自动落到「手动填写」，老配置行为 100% 不变。</p>
+
+      <h4>3. 顺手补齐现有「测试 Embedding 连接」的断点</h4>
+      <p style="margin:0">当前后端 <code class="cfg-key">POST /api/portal/system/test-connection/global_embed</code> 只读手填 URL/Key，不会解析模型管理里的凭据；落地时同步复用 <code class="cfg-key">resolve_model_api_key</code>，并把接口实测出的向量维度 <code class="cfg-key">dimensions: len(emb)</code> 一并返回给前端，方便一键核对或回填 <code class="cfg-key">embed_dimensions</code>。</p>
+    </div>
+  </div>
+</div>
+
+<div class="toast hide" id="toast"></div>
+
+<script>
+const MODELS = [
+  {
+    id: 'm-bge',
+    name: 'BGE-M3 中文向量',
+    model_id: 'bge-m3',
+    provider: '硅基流动',
+    provBadge: 'SF',
+    provColor: '#ea580c',
+    url: 'https://api.siliconflow.cn/v1',
+    keyType: 'credential',
+    credName: 'SILICONFLOW_EMB_KEY',
+    credStatus: 'active',
+    realDim: 1024,
+  },
+  {
+    id: 'm-openai',
+    name: 'OpenAI Text Embedding 3 Large',
+    model_id: 'text-embedding-3-large',
+    provider: 'OpenAI',
+    provBadge: 'AI',
+    provColor: '#111827',
+    url: 'https://api.openai.com/v1',
+    keyType: 'manual',
+    hasKey: true,
+    realDim: 3072,
+  },
+  {
+    id: 'm-broken',
+    name: '阿里云百炼 Text-Embedding-v3',
+    model_id: 'text-embedding-v3',
+    provider: '阿里云百炼',
+    provBadge: 'Q',
+    provColor: '#0891b2',
+    url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    keyType: 'credential',
+    credName: 'DASHSCOPE_OLD_KEY',
+    credStatus: 'unavailable',
+    credReason: '该凭据已在凭据中心停用',
+    realDim: 1024,
+  },
+  {
+    id: 'm-local',
+    name: 'Ollama 本地 nomic-embed',
+    model_id: 'nomic-embed-text',
+    provider: 'Ollama (Local)',
+    provBadge: 'OL',
+    provColor: '#374151',
+    url: 'http://localhost:11434/v1',
+    keyType: 'none',
+    hasKey: false,
+    realDim: 768,
+  },
+];
+
+const BRIEFS = {
+  a: {
+    title: '方案 A · 顶栏分段二选一（从模型管理选择 / 手动填写）',
+    pill: '推荐 · 语义最清晰',
+    pillClass: '',
+    desc: '在「Embedding 向量」分区头部放一组「从模型管理选择 / 手动填写」二选一分段器：选模型管理时只显示模型下拉 + 紧凑只读摘要卡，彻底藏掉冗余的 URL / API Key / 模型名三个输入框；切到手动填写时才展开完整手填字段。向量维度与测试连接作为公共区留在底部。',
+    tags: ['彻底消除「选完还要填」的歧义', '支持凭据状态实时提示', '与现有两栏配置行无缝融合'],
+  },
+  b: {
+    title: '方案 B · 并排单选卡片二选一',
+    pill: '入口最醒目',
+    pillClass: '',
+    desc: '用两张并排的紧凑单选卡片承载「引用模型管理」与「手动填写独立服务」，点击即整块切换下方表单。适合希望把「二选一」做成视觉第一焦点、让首次部署的管理员一眼就能做出选择的场景。',
+    tags: ['新用户心智成本最低', '清晰区分引用 vs 独立覆盖', '取舍：纵向略多占 ~40px'],
+  },
+  c: {
+    title: '方案 C · 默认模型优先 + 右上角切换手动覆盖',
+    pill: '最极简 · 与默认模型同款',
+    pillClass: '',
+    desc: '把「从模型管理选择」作为默认主路径，外观与上方「默认对话模型 / 默认语音模型」保持完全一致（1 行下拉 + 1 行维度），右上角提供「改用手动配置」轻切换按钮。适合 90% 场景都走模型管理的极简路线。',
+    tags: ['与上方默认模型高度统一', '默认态最干净（仅 2 行）', '取舍：手动填写入口偏克制'],
+  },
+  legacy: {
+    title: '现状对照 · 当前线上布局痛点还原',
+    pill: '改造前问题',
+    pillClass: 'bad',
+    desc: '1:1 还原截图现状：「从模型管理选择 + 加载配置」硬塞在 Embedding 服务地址这一行内，点完加载后下面仍裸露 3 个独立可编辑框，既容易误以为「必须再填一遍 Key」，也说不清最终到底按模型管理生效还是按手填生效。',
+    tags: ['模型选择与手动输入混杂', 'API Key 留空规则令人困惑', '视觉重心重、层级乱'],
+  },
+};
+
+const state = {
+  scheme: 'a',
+  scene: 'registry_ok',
+  source: 'registry', // 'registry' | 'manual'
+  selectedModelId: 'm-bge',
+  emptyModels: false,
+  manualUrl: 'https://ds-api.yovole.com/v1',
+  manualKey: 'sk-yovole-embed-9a8b7c6d5e4f',
+  manualModel: 'bge-m3',
+  showManualKey: false,
+  dimensions: '1024',
+  testing: false,
+  testResult: null, // { ok, ms, dim, msg }
+};
+
+const $ = (id) => document.getElementById(id);
+
+function showToast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.remove('hide');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.add('hide'), 2400);
+}
+
+function activeModels() {
+  return state.emptyModels ? [] : MODELS;
+}
+
+function selectedModel() {
+  return activeModels().find(m => m.id === state.selectedModelId) || null;
+}
+
+function renderKeyPill(m) {
+  if (m.keyType === 'credential') {
+    if (m.credStatus === 'unavailable') {
+      return `<span class="key-pill err">凭据已失效 · ${m.credName}</span>`;
+    }
+    return `<span class="key-pill ok">引用凭据 · ${m.credName}（自动同步）</span>`;
+  }
+  if (m.keyType === 'manual' && m.hasKey) {
+    return `<span class="key-pill manual">模型管理已配置 API Key（运行时自动解析）</span>`;
+  }
+  return `<span class="key-pill warn">免 Key / 未配置密钥（本地网关可留空）</span>`;
+}
+
+function renderModelSummaryCard(m) {
+  if (state.emptyModels) {
+    return `
+      <div class="notice warn">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z"/></svg>
+        <div>
+          模型管理中还没有已启用的 Embedding 模型。你可以先
+          <button type="button" class="notice-act" data-action="goto-models">前往「模型管理」添加</button>，
+          或直接 <button type="button" class="notice-act" data-action="switch-manual">切换为手动填写</button>。
+        </div>
+      </div>
+    `;
+  }
+  if (!m) return '';
+  const brokenTip = m.keyType === 'credential' && m.credStatus === 'unavailable'
+    ? `
+      <div class="notice err">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126z"/></svg>
+        <div>
+          <b>该模型引用的凭据不可用</b>（${m.credReason}），保存后向量化会失败。请
+          <button type="button" class="notice-act" data-action="goto-models">去模型管理更换凭据</button>，或
+          <button type="button" class="notice-act" data-action="switch-manual">改为手动填写</button>。
+        </div>
+      </div>
+    `
+    : '';
+  return `
+    <div class="model-summary">
+      <div class="ms-top">
+        <div class="ms-name-wrap">
+          <span class="ms-prov" style="background:${m.provColor}">${m.provBadge}</span>
+          <span class="ms-model-id" title="${m.model_id}">${m.model_id}</span>
+          <span style="font-size:11px;color:var(--ink-4)">· ${m.provider}</span>
+        </div>
+        <button type="button" class="ms-link" data-action="goto-models">去模型管理编辑 ↗</button>
+      </div>
+      <div class="ms-grid">
+        <div class="ms-kv">
+          <span class="ms-k">接入地址（自动同步）</span>
+          <span class="ms-v mono" style="font-size:11.5px" title="${m.url}">${m.url}</span>
+        </div>
+        <div class="ms-kv">
+          <span class="ms-k">API Key 鉴权</span>
+          <div>${renderKeyPill(m)}</div>
+        </div>
+      </div>
+    </div>
+    ${brokenTip}
+  `;
+}
+
+function renderDimRow() {
+  const presets = [512, 768, 1024, 1536, 3072];
+  return `
+    <div class="cfg-row">
+      <div class="cfg-left">
+        <div class="cfg-title-line">
+          <span class="cfg-title">向量维度</span>
+          <span class="cfg-impact">改后需重建向量</span>
+        </div>
+        <p class="cfg-desc">必须与所选 Embedding 模型实际输出维度一致，用于本地 HNSW / Redis 向量索引建表。</p>
+        <div class="cfg-meta">
+          <code class="cfg-key">embed_dimensions</code>
+          <span>默认 1024</span>
+        </div>
+      </div>
+      <div class="cfg-right">
+        <input id="inp-dim" class="ctrl mono" style="max-width:220px" value="${state.dimensions}" placeholder="例如: 1024" />
+        <div class="dim-presets">
+          ${presets.map(d => `<button type="button" class="dim-btn ${String(d) === String(state.dimensions) ? 'on' : ''}" data-dim="${d}">${d}</button>`).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderManualRows() {
+  return `
+    <div class="cfg-row">
+      <div class="cfg-left">
+        <div class="cfg-title-line"><span class="cfg-title">Embedding 服务地址</span></div>
+        <p class="cfg-desc">OpenAI 兼容接口网关地址（通常以 <code class="mono">/v1</code> 结尾）。</p>
+        <div class="cfg-meta"><code class="cfg-key">embed_api_url</code><span>默认 https://ds-api.yovole.com/v1</span></div>
+      </div>
+      <div class="cfg-right">
+        <input id="inp-m-url" class="ctrl mono" style="font-size:12.5px" value="${state.manualUrl}" placeholder="https://api.openai.com/v1" />
+      </div>
+    </div>
+    <div class="cfg-row">
+      <div class="cfg-left">
+        <div class="cfg-title-line"><span class="cfg-title">Embedding API Key</span></div>
+        <p class="cfg-desc">独立网关鉴权密钥；本地无鉴权网关（如 Ollama）可留空。</p>
+        <div class="cfg-meta"><code class="cfg-key">embed_api_key</code></div>
+      </div>
+      <div class="cfg-right">
+        <div class="input-rel">
+          <input id="inp-m-key" type="${state.showManualKey ? 'text' : 'password'}" class="ctrl mono" style="font-size:12.5px;padding-right:36px" value="${state.manualKey}" placeholder="粘贴 API Key（无鉴权可留空）" />
+          <button type="button" class="eye-btn" data-action="toggle-key" title="显示/隐藏密钥">
+            <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="cfg-row">
+      <div class="cfg-left">
+        <div class="cfg-title-line">
+          <span class="cfg-title">Embedding 模型</span>
+          <span class="cfg-impact">改后需重建向量</span>
+        </div>
+        <p class="cfg-desc">目标服务商定义的实际 Model ID（例如 <code class="mono">bge-m3</code>、<code class="mono">text-embedding-3-large</code>）。</p>
+        <div class="cfg-meta"><code class="cfg-key">embed_model_name</code><span>默认 bge-m3</span></div>
+      </div>
+      <div class="cfg-right">
+        <input id="inp-m-model" class="ctrl mono" style="font-size:12.5px" value="${state.manualModel}" placeholder="例如: bge-m3" />
+      </div>
+    </div>
+  `;
+}
+
+function renderRegistryRow() {
+  const models = activeModels();
+  const m = selectedModel();
+  return `
+    <div class="cfg-row">
+      <div class="cfg-left">
+        <div class="cfg-title-line">
+          <span class="cfg-title">选择 Embedding 模型</span>
+          <span class="cfg-impact">改后需重建向量</span>
+        </div>
+        <p class="cfg-desc">直接引用「模型管理」中已启用的向量模型；地址、密钥与凭据轮换自动保持同步，无需重复填写。</p>
+        <div class="cfg-meta">
+          <code class="cfg-key">embed_model_name</code>
+          <span>共 ${models.length} 个可用模型</span>
+        </div>
+      </div>
+      <div class="cfg-right">
+        <select id="sel-model" class="ctrl" ${models.length === 0 ? 'disabled' : ''}>
+          ${models.length === 0
+            ? '<option value="">暂无可用 Embedding 模型（请先在模型管理添加）</option>'
+            : models.map(item => `<option value="${item.id}" ${item.id === state.selectedModelId ? 'selected' : ''}>${item.name} (${item.model_id})${item.credStatus === 'unavailable' ? ' [凭据失效]' : ''}</option>`).join('')}
+        </select>
+        ${renderModelSummaryCard(m)}
+      </div>
+    </div>
+  `;
+}
+
+function renderActionBar() {
+  const m = selectedModel();
+  const blocked = state.source === 'registry' && (!m || (m.keyType === 'credential' && m.credStatus === 'unavailable'));
+  let resultHtml = '';
+  if (state.testResult) {
+    const r = state.testResult;
+    if (!r.ok) {
+      resultHtml = `<span class="test-result err">✗ ${r.msg}</span>`;
+    } else if (String(r.dim) !== String(state.dimensions)) {
+      resultHtml = `
+        <span class="test-result warn">
+          ✓ 连接正常 (${r.ms}ms) · 实测维度 <b>${r.dim}</b> ≠ 当前 ${state.dimensions || '空'}
+          <button type="button" class="notice-act" data-action="adopt-dim" data-dim="${r.dim}">采用 ${r.dim}</button>
+        </span>
+      `;
+    } else {
+      resultHtml = `<span class="test-result ok">✓ 连接正常 · ${r.ms}ms · 实测维度 ${r.dim}（已匹配）</span>`;
+    }
+  }
+  return `
+    <div class="action-bar">
+      <div class="action-left">
+        <button type="button" class="btn btn-ghost" data-action="test" ${state.testing || blocked ? 'disabled' : ''}>
+          ${state.testing
+            ? '<svg class="spin" width="13.5" height="13.5" fill="none" viewBox="0 0 24 24"><circle opacity="0.25" cx="12" cy="12" r="10" stroke="var(--primary)" stroke-width="3.5"/><path opacity="0.8" fill="var(--primary)" d="M4 12a8 8 0 018-8v3.5a4.5 4.5 0 00-4.5 4.5H4z"/></svg>测试中…'
+            : '<svg width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.348a1.125 1.125 0 010 1.971l-11.54 6.347a1.125 1.125 0 01-1.667-.985V5.653z"/></svg>测试 Embedding 连接'}
+        </button>
+        ${resultHtml}
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <span style="font-size:11.5px;color:var(--ink-4)">保存时仅生效当前来源</span>
+        <button type="button" class="btn btn-primary" data-action="save" ${blocked ? 'disabled' : ''}>保存配置</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderLegacy() {
+  return `
+    <div class="cfg-row">
+      <div class="cfg-left">
+        <div class="cfg-title-line"><span class="cfg-title">Embedding 服务地址</span></div>
+        <p class="cfg-desc">全局 Embedding 服务地址，用于本地 HNSW 元数据与案例相似度计算。</p>
+        <div class="cfg-meta"><code class="cfg-key">embed_api_url</code><span>默认 https://ds-api.yovole.com/v1</span></div>
+      </div>
+      <div class="cfg-right">
+        <div class="legacy-banner">
+          <div style="font-weight:600">向量模式配置</div>
+          <div style="opacity:0.85;margin-top:2px">用于会话记忆向量化以及 Redis 模式下元数据向量化</div>
+        </div>
+        <div class="legacy-load-row">
+          <select class="ctrl" style="flex:1">
+            <option>bge-m3 (bge-m3)</option>
+            <option>text-embedding-3-large</option>
+          </select>
+          <button type="button" class="legacy-load-btn" data-action="legacy-load">加载配置</button>
+        </div>
+        <p style="margin:0 0 8px;font-size:11.5px;color:var(--ink-3)">快捷加载会填入 <b>API 地址</b>与<b>模型名</b>；Key 因脱敏无法自动填入（模型管理已有 Key 时可留空）；<b>向量维度</b>请自行核对后保存。</p>
+        <input class="ctrl" value="https://ds-api.yovole.com/v1" />
+        <div class="pain-chip">痛点 1：下拉选择和手动输入框上下混排，不确定到底以谁为准</div>
+      </div>
+    </div>
+    <div class="cfg-row">
+      <div class="cfg-left">
+        <div class="cfg-title-line"><span class="cfg-title">Embedding API Key</span></div>
+        <p class="cfg-desc">全局 Embedding 模型 API Key</p>
+        <div class="cfg-meta"><code class="cfg-key">embed_api_key</code></div>
+      </div>
+      <div class="cfg-right">
+        <input type="password" class="ctrl" value="••••••••••••" />
+        <p style="margin:5px 0 0;font-size:11.5px;color:var(--ink-3)">API Key 可留空；若供应商需要鉴权，测试时会返回对应错误。</p>
+        <div class="pain-chip">痛点 2：选了模型管理的凭据模型，这里依然露着一个让人困惑的空密码框</div>
+      </div>
+    </div>
+    <div class="cfg-row">
+      <div class="cfg-left">
+        <div class="cfg-title-line"><span class="cfg-title">Embedding 模型</span><span class="cfg-impact">改后需重建向量</span></div>
+        <p class="cfg-desc">全局 Embedding 模型名称</p>
+        <div class="cfg-meta"><code class="cfg-key">embed_model_name</code><span>默认 bge-m3</span></div>
+      </div>
+      <div class="cfg-right">
+        <input class="ctrl" value="bge-m3" />
+      </div>
+    </div>
+    ${renderDimRow()}
+  `;
+}
+
+function render() {
+  // 顶部说明条
+  const b = BRIEFS[state.scheme];
+  $('brief-bar').innerHTML = `
+    <div class="brief-left">
+      <div class="brief-title">${b.title}<span class="brief-pill ${b.pillClass}">${b.pill}</span></div>
+      <p class="brief-desc">${b.desc}</p>
+    </div>
+    <div class="brief-tags">${b.tags.map(t => `<span class="brief-tag">${t}</span>`).join('')}</div>
+  `;
+
+  const stage = $('embed-stage');
+  if (state.scheme === 'legacy') {
+    stage.innerHTML = renderLegacy();
+    return;
+  }
+
+  let headerRight = '';
+  let topCards = '';
+
+  if (state.scheme === 'a') {
+    headerRight = `
+      <div class="seg-source" role="tablist" aria-label="Embedding 配置来源">
+        <button type="button" role="tab" class="${state.source === 'registry' ? 'on' : ''}" data-set-source="registry">
+          从模型管理选择 <span class="seg-badge">推荐</span>
+        </button>
+        <button type="button" role="tab" class="${state.source === 'manual' ? 'on' : ''}" data-set-source="manual">
+          手动填写
+        </button>
+      </div>
+    `;
+  } else if (state.scheme === 'b') {
+    topCards = `
+      <div class="mode-cards" role="radiogroup" aria-label="Embedding 配置来源">
+        <button type="button" class="mode-card ${state.source === 'registry' ? 'on' : ''}" data-set-source="registry">
+          <span class="mode-radio"></span>
+          <div>
+            <div class="mode-card-title">从模型管理选择 <span class="seg-badge">推荐</span></div>
+            <div class="mode-card-sub">复用已注册的 Embedding 模型与凭据，密钥轮换自动生效</div>
+          </div>
+        </button>
+        <button type="button" class="mode-card ${state.source === 'manual' ? 'on' : ''}" data-set-source="manual">
+          <span class="mode-radio"></span>
+          <div>
+            <div class="mode-card-title">手动填写独立服务</div>
+            <div class="mode-card-sub">直接指定自定义 API 地址、Key 与模型名，不依赖模型管理</div>
+          </div>
+        </button>
+      </div>
+    `;
+  } else if (state.scheme === 'c') {
+    headerRight = state.source === 'registry'
+      ? `<button type="button" class="scheme-c-switch" data-set-source="manual">✎ 改用手动填写独立服务</button>`
+      : `<button type="button" class="scheme-c-switch" data-set-source="registry">← 切回从模型管理选择（推荐）</button>`;
+  }
+
+  stage.innerHTML = `
+    <div class="group-header">
+      <div class="group-h-left">
+        <h2>Embedding 向量 <span class="scope-pill">会话记忆 · 本地元数据 · 案例检索共用</span></h2>
+        <p>${state.source === 'registry' ? '当前模式：引用模型管理配置（地址与密钥自动同步）' : '当前模式：手动填写独立向量服务参数'}</p>
+      </div>
+      ${headerRight}
+    </div>
+    ${topCards}
+    ${state.source === 'registry' ? renderRegistryRow() : renderManualRows()}
+    ${renderDimRow()}
+    ${renderActionBar()}
+  `;
+}
+
+function applyScene(scene) {
+  state.scene = scene;
+  state.testResult = null;
+  document.querySelectorAll('[data-scene]').forEach(b => b.classList.toggle('on', b.dataset.scene === scene));
+  if (state.scheme === 'legacy') {
+    state.scheme = 'a';
+    document.querySelectorAll('[data-scheme]').forEach(b => b.classList.toggle('on', b.dataset.scheme === 'a'));
+  }
+
+  if (scene === 'registry_ok') {
+    state.source = 'registry';
+    state.emptyModels = false;
+    state.selectedModelId = 'm-bge';
+    state.dimensions = '1024';
+  } else if (scene === 'registry_bad') {
+    state.source = 'registry';
+    state.emptyModels = false;
+    state.selectedModelId = 'm-broken';
+    state.dimensions = '1024';
+  } else if (scene === 'registry_empty') {
+    state.source = 'registry';
+    state.emptyModels = true;
+    state.dimensions = '1024';
+  } else if (scene === 'manual') {
+    state.source = 'manual';
+    state.emptyModels = false;
+    state.dimensions = '1024';
+  } else if (scene === 'dim_mismatch') {
+    state.source = 'registry';
+    state.emptyModels = false;
+    state.selectedModelId = 'm-openai';
+    state.dimensions = '1024';
+    state.testResult = { ok: true, ms: 248, dim: 3072 };
+  }
+  render();
+}
+
+// 事件委托
+document.querySelectorAll('[data-scheme]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    state.scheme = btn.dataset.scheme;
+    document.querySelectorAll('[data-scheme]').forEach(b => b.classList.toggle('on', b.dataset.scheme === state.scheme));
+    render();
+  });
+});
+
+document.querySelectorAll('[data-scene]').forEach(btn => {
+  btn.addEventListener('click', () => applyScene(btn.dataset.scene));
+});
+
+$('embed-stage').addEventListener('click', (e) => {
+  const srcBtn = e.target.closest('[data-set-source]');
+  if (srcBtn) {
+    state.source = srcBtn.dataset.setSource;
+    state.testResult = null;
+    render();
+    return;
+  }
+  const dimBtn = e.target.closest('[data-dim]');
+  if (dimBtn && !dimBtn.dataset.action) {
+    state.dimensions = dimBtn.dataset.dim;
+    render();
+    return;
+  }
+  const actBtn = e.target.closest('[data-action]');
+  if (!actBtn) return;
+  const act = actBtn.dataset.action;
+  if (act === 'switch-manual') {
+    state.source = 'manual';
+    state.testResult = null;
+    render();
+  } else if (act === 'goto-models') {
+    showToast('已模拟跳转至「系统设置 › 模型管理」并定位该模型');
+  } else if (act === 'toggle-key') {
+    state.showManualKey = !state.showManualKey;
+    render();
+  } else if (act === 'adopt-dim') {
+    state.dimensions = actBtn.dataset.dim;
+    render();
+    showToast(`已将向量维度更新为 ${state.dimensions}（保存后生效）`);
+  } else if (act === 'legacy-load') {
+    showToast('旧版：已填入 URL 与模型名，但 Key 无法填入，下方 3 个框仍可编辑');
+  } else if (act === 'test') {
+    state.testing = true;
+    state.testResult = null;
+    render();
+    setTimeout(() => {
+      state.testing = false;
+      const m = selectedModel();
+      const dim = state.source === 'registry' && m ? m.realDim : 1024;
+      state.testResult = { ok: true, ms: 168 + Math.floor(Math.random() * 140), dim };
+      render();
+    }, 520);
+  } else if (act === 'save') {
+    const label = state.source === 'registry'
+      ? `模型管理引用（${selectedModel()?.model_id || ''} · ${state.dimensions}维）`
+      : `手动配置（${state.manualModel} · ${state.dimensions}维）`;
+    showToast(`已保存 Embedding 配置：${label}`);
+  }
+});
+
+$('embed-stage').addEventListener('change', (e) => {
+  if (e.target.id === 'sel-model') {
+    state.selectedModelId = e.target.value;
+    state.testResult = null;
+    render();
+  }
+});
+
+$('embed-stage').addEventListener('input', (e) => {
+  if (e.target.id === 'inp-dim') { state.dimensions = e.target.value.replace(/\D/g, ''); e.target.value = state.dimensions; }
+  if (e.target.id === 'inp-m-url') state.manualUrl = e.target.value;
+  if (e.target.id === 'inp-m-key') state.manualKey = e.target.value;
+  if (e.target.id === 'inp-m-model') state.manualModel = e.target.value;
+});
+
+$('btn-spec').addEventListener('click', () => $('spec-modal').classList.remove('hidden'));
+$('btn-close-spec').addEventListener('click', () => $('spec-modal').classList.add('hidden'));
+$('spec-modal').addEventListener('click', (e) => { if (e.target === $('spec-modal')) $('spec-modal').classList.add('hidden'); });
+
+applyScene('registry_ok');
+</script>
+</body>
+</html>

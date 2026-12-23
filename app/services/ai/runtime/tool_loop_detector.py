@@ -7,8 +7,8 @@ from typing import Any
 
 AGENT_TOOL_LOOP_GLOBAL_LIMIT_KEY = "agent_tool_loop_global_limit"
 
-# 同参重复调用熔断阈值放宽至 5 次，为通用工具重试提供更充裕的容错空间。
-DEFAULT_FUSE_THRESHOLD = 5
+# 同参重复调用熔断阈值放宽至 8 次，为通用工具重试提供更充裕的容错空间。
+DEFAULT_FUSE_THRESHOLD = 8
 # 全局熔断：单轮内所有工具调用总次数上限，防止"无限换参数"绕过同参重复检测。
 DEFAULT_GLOBAL_LIMIT = 50
 # 浏览器会话可能包含大量分步表单与快照操作，适度放宽全局上限。
@@ -16,7 +16,7 @@ DEFAULT_BROWSER_GLOBAL_LIMIT = 50
 MIN_GLOBAL_LIMIT = 1
 MAX_GLOBAL_LIMIT = 3600
 # ping-pong：两个工具交替调用（A→B→A→B…）达到该长度即熔断。
-DEFAULT_PING_PONG_THRESHOLD = 6
+DEFAULT_PING_PONG_THRESHOLD = 8
 # 仅保留最近若干次调用用于序列模式识别，避免内存无界增长。
 _MAX_SEQUENCE_LEN = 64
 
@@ -134,7 +134,7 @@ class ToolLoopDetector:
 
     支持三类检测（任一触发即熔断，后续 record 直接返回已熔断结果）：
 
-    - ``repeat``：同一工具 + 相同归一化参数重复调用达到 ``threshold``（默认 5 次）次。
+    - ``repeat``：同一工具 + 相同归一化参数重复调用达到 ``threshold``（默认 8 次）次。
       (针对浏览器观察类工具如 ``browser_snapshot`` 或文件读取工具如 ``read_file``，发生对应的动作类操作后
       会自动重置其同参计数，避免多步正常开发与操作中因每步观察而误判熔断；仅连续纯调用无动作时熔断)。
     - ``ping_pong``：两个工具严格交替调用（A→B→A→B…）达到 ``ping_pong_threshold`` 次，

@@ -19,6 +19,7 @@ MODEL_ISSUE_LABELS = {
     "unregistered": "模型未注册",
     "disabled": "模型已禁用",
     "missing_api_key": "未配置 API Key",
+    "credential_unavailable": "模型引用的凭据不可用",
 }
 
 
@@ -42,6 +43,8 @@ class _Entry:
     name: str
     is_active: bool
     has_api_key: bool
+    #: 模型引用了凭据时的不可用原因；可用或没有引用时为 None。
+    credential_issue: Optional[str] = None
 
 
 class ModelRegistrySnapshot:
@@ -56,18 +59,42 @@ class ModelRegistrySnapshot:
                 self._by_name.setdefault(entry.name, []).append(entry)
 
     @classmethod
-    def from_rows(cls, rows: Iterable[Any]) -> "ModelRegistrySnapshot":
+    def from_rows(
+        cls,
+        rows: Iterable[Any],
+        credential_issues: Optional[dict[str, Optional[str]]] = None,
+        credential_issues_by_model: Optional[list[Optional[str]]] = None,
+    ) -> "ModelRegistrySnapshot":
+        """``credential_issues`` 按凭据 id 给出不可用原因（None 表示可用）；
+        ``credential_issues_by_model`` 则按 rows 顺序给出每个模型自己的结果。
+
+        不传时只能看到「模型引用了凭据」这件事——此时按「已配置 Key」处理，
+        避免把凭据来源误报成 ``missing_api_key``。
+        """
+
         entries: list[_Entry] = []
-        for row in rows:
+        for index, row in enumerate(rows):
             model_id = str(getattr(row, "model_id", "") or "").strip()
             if not model_id:
                 continue
+            credential_id = str(getattr(row, "api_key_credential_id", "") or "").strip()
             entries.append(
                 _Entry(
                     model_id=model_id,
                     name=str(getattr(row, "name", "") or "").strip(),
                     is_active=bool(getattr(row, "is_active", True)),
-                    has_api_key=bool(str(getattr(row, "api_key", "") or "").strip()),
+                    has_api_key=bool(str(getattr(row, "api_key", "") or "").strip())
+                    or bool(credential_id),
+                    credential_issue=(
+                        (
+                            credential_issues_by_model[index]
+                            if credential_issues_by_model is not None
+                            and index < len(credential_issues_by_model)
+                            else (credential_issues or {}).get(credential_id)
+                        )
+                        if credential_id
+                        else None
+                    ),
                 )
             )
         return cls(entries)
@@ -118,6 +145,12 @@ def evaluate_model_issue(
             f"{MODEL_ISSUE_LABELS['disabled']}：{name}",
             name,
         )
+    if entry.credential_issue:
+        return ModelIssue(
+            "credential_unavailable",
+            f"{MODEL_ISSUE_LABELS['credential_unavailable']}：{entry.credential_issue}",
+            name,
+        )
     # 模型自身没配 key 时仍可回落到全局 llm_api_key，两者都空才是真的没有凭据。
     if not entry.has_api_key and not has_global_api_key:
         return ModelIssue(
@@ -135,7 +168,62 @@ async def load_model_registry(session: Any) -> ModelRegistrySnapshot:
     from app.models.ai_model import AIModel
 
     rows = (await session.execute(select(AIModel))).scalars().all()
-    return ModelRegistrySnapshot.from_rows(rows)
+    credential_ids = {
+        str(getattr(row, "api_key_credential_id", "") or "").strip() for row in rows
+    }
+    credential_ids.discard("")
+    credential_issues_by_model: list[Optional[str]] = [None] * len(rows)
+    if credential_ids:
+        from app.models.secret import UserSecret
+        from app.services.ai.model_credential_resolver import (
+            _read_allow_external_host,
+            get_embedding_legacy_fallback_base_url,
+            model_credential_issue,
+        )
+        from app.utils.model_providers import resolve_effective_base_url_for_model
+
+        system_base_url = ""
+        try:
+            from app.services.config_service import ConfigService
+
+            system_base_url = str(await ConfigService.get("llm_base_url") or "").strip()
+        except Exception:
+            system_base_url = ""
+        if not system_base_url:
+            try:
+                from app.core.config import settings
+
+                system_base_url = str(getattr(settings, "LLM_BASE_URL", None) or "").strip()
+            except Exception:
+                system_base_url = ""
+        allow_external = await _read_allow_external_host()
+        embedding_fallback_url = await get_embedding_legacy_fallback_base_url()
+
+        secrets = (
+            await session.execute(select(UserSecret).where(UserSecret.id.in_(credential_ids)))
+        ).scalars().all()
+        by_id = {str(secret.id): secret for secret in secrets}
+        for index, row in enumerate(rows):
+            credential_id = str(getattr(row, "api_key_credential_id", "") or "").strip()
+            if not credential_id:
+                continue
+            target_url = resolve_effective_base_url_for_model(
+                getattr(row, "type", None),
+                getattr(row, "provider", None),
+                getattr(row, "api_base_url", None),
+                system_base_url,
+                embedding_fallback_url=embedding_fallback_url,
+            )
+            credential_issues_by_model[index] = model_credential_issue(
+                by_id.get(credential_id),
+                target_url=target_url,
+                allow_external_host=allow_external,
+                check_host=True,
+            )
+    return ModelRegistrySnapshot.from_rows(
+        rows,
+        credential_issues_by_model=credential_issues_by_model,
+    )
 
 
 async def load_global_llm_api_key() -> bool:

@@ -53,3 +53,10 @@ def test_page_does_not_use_native_title_for_the_count():
     src = PAGE.read_text(encoding="utf-8")
     stat_block = src.split("组织架构", 1)[1].split("<div", 1)[0]
     assert "title=" not in stat_block
+
+
+def test_default_tooltip_keeps_absolute_and_fixed_uses_teleport():
+    """默认模式必须保留 absolute 防布局塌陷，fixed 模式通过 Teleport 脱离 transform/overflow 祖先。"""
+    src = TOOLTIP.read_text(encoding="utf-8")
+    assert "'absolute'" in src
+    assert '<Teleport to="body" :disabled="!useFixed">' in src

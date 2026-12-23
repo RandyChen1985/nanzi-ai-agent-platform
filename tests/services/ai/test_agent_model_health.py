@@ -24,6 +24,7 @@ class _Row:
     name: str
     is_active: bool = True
     api_key: str | None = "sk-test"
+    api_key_credential_id: str | None = None
 
 
 def _snapshot(*rows: _Row) -> ModelRegistrySnapshot:
@@ -136,7 +137,200 @@ def test_model_with_key_passes():
     ) is None
 
 
-@pytest.mark.parametrize("code", ["missing", "unregistered", "disabled", "missing_api_key"])
+def test_credential_reference_counts_as_configured_api_key():
+    """凭据来源的模型没有 api_key 明文，不能因此被误报成「未配置 API Key」。"""
+
+    registry = _snapshot(
+        _Row(model_id="qwen3.6-35b", name="Qwen3.6 35B", api_key=None, api_key_credential_id="sec-1")
+    )
+
+    assert evaluate_model_issue(
+        "qwen3.6-35b", registry=registry, has_global_api_key=False
+    ) is None
+
+
+def test_unavailable_credential_is_flagged_with_its_reason():
+    registry = ModelRegistrySnapshot.from_rows(
+        [
+            _Row(
+                model_id="qwen3.6-35b",
+                name="Qwen3.6 35B",
+                api_key=None,
+                api_key_credential_id="sec-1",
+            )
+        ],
+        credential_issues={"sec-1": "已停用"},
+    )
+
+    issue = evaluate_model_issue(
+        "qwen3.6-35b", registry=registry, has_global_api_key=True
+    )
+
+    assert issue is not None
+    assert issue.code == "credential_unavailable"
+    assert "已停用" in issue.message
+
+
+@pytest.mark.asyncio
+async def test_load_model_registry_checks_credential_against_effective_base_url(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.services.ai import agent_model_health as mh
+    from app.services.ai import model_credential_resolver as resolver
+
+    model_row = SimpleNamespace(
+        model_id="glm-4",
+        name="GLM 4",
+        is_active=True,
+        api_key=None,
+        api_key_credential_id="sec-1",
+        api_base_url=None,
+        provider="zhipu",
+    )
+    secret = SimpleNamespace(id="sec-1")
+    model_result = MagicMock()
+    model_result.scalars.return_value.all.return_value = [model_row]
+    secret_result = MagicMock()
+    secret_result.scalars.return_value.all.return_value = [secret]
+    session = MagicMock()
+    session.execute = AsyncMock(side_effect=[model_result, secret_result])
+    seen = []
+
+    def fake_issue(secret_arg, *, target_url=None, allow_external_host=True, **kwargs):
+        seen.append((secret_arg.id, target_url, allow_external_host))
+        return "目标域名不在白名单"
+
+    monkeypatch.setattr(resolver, "model_credential_issue", fake_issue)
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr("app.core.config.settings.LLM_BASE_URL", None, raising=False)
+
+    registry = await mh.load_model_registry(session)
+    issue = evaluate_model_issue("glm-4", registry=registry, has_global_api_key=True)
+
+    assert seen == [("sec-1", "https://open.bigmodel.cn/api/paas/v4", True)]
+    assert issue is not None
+    assert issue.code == "credential_unavailable"
+    assert "白名单" in issue.message
+
+
+@pytest.mark.asyncio
+async def test_load_model_registry_keeps_per_model_credential_host_issue(monkeypatch):
+    """同一凭据被多个模型复用时，健康状态必须按每个模型的目标地址分别计算。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.services.ai import agent_model_health as mh
+    from app.services.ai import model_credential_resolver as resolver
+
+    def _row(model_id: str, url: str):
+        return SimpleNamespace(
+            model_id=model_id,
+            name=model_id,
+            is_active=True,
+            api_key=None,
+            api_key_credential_id="sec-1",
+            api_base_url=url,
+            provider="openai",
+            type="llm",
+        )
+
+    rows = [
+        _row("allowed-model", "https://allowed.example/v1"),
+        _row("blocked-model", "https://blocked.example/v1"),
+    ]
+    secret = SimpleNamespace(id="sec-1")
+    model_result = MagicMock()
+    model_result.scalars.return_value.all.return_value = rows
+    secret_result = MagicMock()
+    secret_result.scalars.return_value.all.return_value = [secret]
+    session = MagicMock()
+    session.execute = AsyncMock(side_effect=[model_result, secret_result])
+
+    def fake_issue(secret_arg, *, target_url=None, allow_external_host=True, **kwargs):
+        return None if "allowed.example" in str(target_url) else "目标域名不在白名单"
+
+    monkeypatch.setattr(resolver, "model_credential_issue", fake_issue)
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr("app.core.config.settings.LLM_BASE_URL", None, raising=False)
+
+    registry = await mh.load_model_registry(session)
+
+    assert evaluate_model_issue("allowed-model", registry=registry, has_global_api_key=True) is None
+    blocked_issue = evaluate_model_issue(
+        "blocked-model", registry=registry, has_global_api_key=True
+    )
+    assert blocked_issue is not None
+    assert blocked_issue.code == "credential_unavailable"
+    assert "白名单" in blocked_issue.message
+
+
+@pytest.mark.asyncio
+async def test_load_model_registry_checks_host_when_target_url_is_unknown(monkeypatch):
+    """无有效地址时不能跳过 check_host，否则健康状态与运行时拒绝不一致。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.services.ai import agent_model_health as mh
+    from app.services.ai import model_credential_resolver as resolver
+
+    model_row = SimpleNamespace(
+        model_id="no-target",
+        name="no-target",
+        is_active=True,
+        api_key=None,
+        api_key_credential_id="sec-1",
+        api_base_url=None,
+        provider="other",
+        type="llm",
+    )
+    secret = SimpleNamespace(id="sec-1")
+    model_result = MagicMock()
+    model_result.scalars.return_value.all.return_value = [model_row]
+    secret_result = MagicMock()
+    secret_result.scalars.return_value.all.return_value = [secret]
+    session = MagicMock()
+    session.execute = AsyncMock(side_effect=[model_result, secret_result])
+    seen_check_host = []
+
+    def fake_issue(
+        secret_arg,
+        *,
+        target_url=None,
+        allow_external_host=True,
+        check_host=False,
+    ):
+        seen_check_host.append(check_host)
+        if check_host and not target_url:
+            return "未确定请求目标地址，无法校验凭据允许域名白名单"
+        return None
+
+    monkeypatch.setattr(resolver, "model_credential_issue", fake_issue)
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr("app.core.config.settings.LLM_BASE_URL", None, raising=False)
+
+    registry = await mh.load_model_registry(session)
+    issue = evaluate_model_issue("no-target", registry=registry, has_global_api_key=True)
+
+    assert seen_check_host == [True]
+    assert issue is not None
+    assert issue.code == "credential_unavailable"
+    assert "目标地址" in issue.message
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["missing", "unregistered", "disabled", "missing_api_key", "credential_unavailable"],
+)
 def test_every_issue_code_has_a_message(code):
     """告警文案必须能直接展示给用户，不能是空串。"""
     from app.services.ai.agent_model_health import MODEL_ISSUE_LABELS

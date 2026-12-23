@@ -419,6 +419,7 @@ onUnmounted(() => {
         ref="searchInputRef"
         v-model="expertSearchQuery"
         type="text"
+        data-search-no-clear
         inputmode="search"
         enterkeyhint="search"
         autocomplete="off"

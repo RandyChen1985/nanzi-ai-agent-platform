@@ -4,6 +4,18 @@ import axios from '@/utils/axios'
 import { getTemperatureGuidance, temperatureScaleGuidance } from '../utils/temperatureGuidance'
 import { isMultimodalModelType } from '../utils/modelSelect'
 import {
+  EMBED_DIMENSION_PRESETS,
+  EMBED_MANUAL_ONLY_KEYS,
+  EMBED_SOURCE_CONFIG_KEY,
+  describeEmbedModelAuth,
+  isLegacyImplicitEmbedSource,
+  matchRegisteredEmbedModel,
+  normalizeStoredEmbedSource,
+  resolveInitialEmbedSource,
+  shouldPersistEmbedSourceOnSave,
+  type EmbedConfigSource,
+} from '../utils/embedConfigSource'
+import {
   PROMPT_LAYOUT_MODE_KEY,
   PROMPT_LAYOUT_ROLLOUT_KEY,
   collectLegacyLayoutSyncKeys,
@@ -59,6 +71,7 @@ import InstanceNodesPanel from '../components/system/InstanceNodesPanel.vue'
 import SystemBroadcastPanel from '../components/system/SystemBroadcastPanel.vue'
 import EmailBroadcastPanel from '../components/system/EmailBroadcastPanel.vue'
 import LangfuseConfig from '../components/system/LangfuseConfig.vue'
+import AdminSecretCenter from './AdminSecretCenter.vue'
 import RagFlowResourceSelector from '../components/RagFlowResourceSelector.vue'
 import ConfirmModal from '../components/ConfirmModal.vue'
 import TaskProgressDrawer from '../components/common/TaskProgressDrawer.vue'
@@ -113,7 +126,7 @@ const route = useRoute()
 const { hasPermission, userInfo } = useUser()
 const canSave = hasPermission('element:system:config_save')
 
-const activeTab = ref<'diagnostics' | 'configs' | 'models' | 'tools' | 'logs' | 'branding' | 'langfuse'>('configs')
+const activeTab = ref<'diagnostics' | 'configs' | 'models' | 'tools' | 'logs' | 'branding' | 'langfuse' | 'secrets'>('configs')
 const diagSubTab = ref<'console' | 'redis'>('console')
 // 系统运维内部的二级左栏：诊断（原有内容）/ 实例（多节点心跳）/ 站内信群发 / 邮件群发（仅 admin）
 const diagSection = ref<'diag' | 'instances' | 'broadcast' | 'email_broadcast'>('diag')
@@ -930,14 +943,26 @@ const executeDockerPrebuild = async () => {
 // --- Model Data for Param Configs ---
 const models = ref<AIModel[]>([])
 let modelsFetchSeq = 0
+const embeddingModelsLoaded = ref(false)
+const embeddingModelsLoading = ref(false)
+const embeddingModelsLoadError = ref('')
 const fetchModelsForConfigs = async () => {
     const seq = ++modelsFetchSeq
+    embeddingModelsLoading.value = true
     try {
         const res = await modelApi.list()
         if (seq !== modelsFetchSeq) return
         models.value = res.data
+        embeddingModelsLoaded.value = true
+        embeddingModelsLoadError.value = ''
+        syncEmbedSourceFromLoaded()
     } catch (e: any) {
+        if (seq !== modelsFetchSeq) return
+        embeddingModelsLoaded.value = false
+        embeddingModelsLoadError.value = e?.response?.data?.detail || e?.message || '请稍后重试'
         console.error('Failed to fetch models for config dropdown')
+    } finally {
+        if (seq === modelsFetchSeq) embeddingModelsLoading.value = false
     }
 }
 
@@ -1831,11 +1856,23 @@ const selectConfigSearchResult = (result: { item: ConfigItem; category: string }
   // 等切换到目标分组（含刚解锁的门控行）并完成 DOM 渲染后，再滚动定位并短暂高亮
   nextTick(() => {
     requestAnimationFrame(() => {
-      const el = document.getElementById(`config-item-${result.item.key}`)
+      let el = document.getElementById(`config-item-${result.item.key}`)
+      if (
+        !el
+        && embedSource.value === 'registry'
+        && (result.item.key === EMBED_SOURCE_CONFIG_KEY || EMBED_MANUAL_ONLY_KEYS.has(result.item.key))
+      ) {
+        el = document.getElementById('config-item-embed_model_name')
+      }
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-        highlightedConfigKey.value = result.item.key
-        window.setTimeout(() => { if (highlightedConfigKey.value === result.item.key) highlightedConfigKey.value = '' }, 2200)
+        const highlightKey = el.id === 'config-item-embed_model_name' ? 'embed_model_name' : result.item.key
+        highlightedConfigKey.value = highlightKey
+        window.setTimeout(() => {
+          if (highlightedConfigKey.value === highlightKey) {
+            highlightedConfigKey.value = ''
+          }
+        }, 2200)
       } else {
         showToast(`已切到「${getCategoryLabel(result.category)}」，该参数当前被前置开关折叠`, 'info')
       }
@@ -1868,6 +1905,13 @@ const resetSingleConfigItem = (key: string) => {
   const group = Object.values(configGroups.value).flat().find(i => i.key === key)
   if (group) {
     group.value = originalConfigs.value[key] ?? ''
+    if (key === EMBED_SOURCE_CONFIG_KEY || EMBED_MANUAL_ONLY_KEYS.has(key)) {
+      // 仅撤销 embed_source 本身才算撤销“已确认来源”；撤销连接字段时必须保留
+      // 用户刚才的来源确认，否则 legacy 守卫会把保存误判成尚未确认来源。
+      if (key === EMBED_SOURCE_CONFIG_KEY) embedSourceTouched.value = false
+      globalEmbedTestResult.value = null
+      syncEmbedSourceFromLoaded()
+    }
     showToast(`已恢复参数 ${key} 为原值`, 'info')
   }
 }
@@ -2501,6 +2545,21 @@ const fetchConfigs = async () => {
             }
         })
     }
+    // 兼容未执行 embed_source 迁移 SQL 的老环境：内存补一条隐藏配置项，
+    // 让「来源切换」天然融入未保存检测、审阅抽屉、保存与放弃修改链路。
+    if (!Object.values(configGroups.value).flat().some((it) => it.key === EMBED_SOURCE_CONFIG_KEY)) {
+      const agentList = configGroups.value.agent || (configGroups.value.agent = [])
+      agentList.push({
+        key: EMBED_SOURCE_CONFIG_KEY,
+        value: '',
+        description: '全局 Embedding 配置来源（registry=模型管理，manual=手动填写）',
+        is_secret: false,
+      })
+      originalConfigs.value[EMBED_SOURCE_CONFIG_KEY] = ''
+    }
+    embedSourceTouched.value = false
+    globalEmbedTestResult.value = null
+    syncEmbedSourceFromLoaded()
   } catch (e: any) {
     showToast('获取系统配置失败', 'error')
   } finally {
@@ -2556,6 +2615,65 @@ const saveConfigs = async () => {
   try {
     normalizeImageSizeItems()
     normalizePromptLayoutItems()
+    const changedConfigKeys = Object.values(configGroups.value)
+      .flat()
+      .filter((item) => item.value !== originalConfigs.value[item.key])
+      .map((item) => item.key)
+    const hasEmbedSourceRelatedChange = changedConfigKeys.some(
+      (key) => key === EMBED_SOURCE_CONFIG_KEY || EMBED_MANUAL_ONLY_KEYS.has(key),
+    ) || embedSourceTouched.value
+    if (hasEmbedSourceRelatedChange) {
+      if (legacyEmbedConnectionEdited.value) {
+        showToast('当前 Embedding 是存量兼容配置。请先点击「从模型管理选择」或「手动填写」确认来源，再保存连接参数', 'warning')
+        saving.value = false
+        return
+      }
+      if (embedSource.value === 'registry' && embeddingModelsLoadError.value) {
+        showToast('Embedding 模型列表加载失败，无法确认所选模型。请先重试加载模型列表', 'warning')
+        saving.value = false
+        return
+      }
+      if (embedSource.value === 'registry') {
+        const model = selectedEmbedModel.value
+        if (!model) {
+          showToast('请先在模型管理中选择一个 Embedding 模型，或切换为「手动填写」', 'warning')
+          saving.value = false
+          return
+        }
+        const auth = describeEmbedModelAuth(model, { strict: true })
+        if (auth.blocked) {
+          showToast(`所选模型「${model.name}」鉴权不可用（${auth.label}），请先到模型管理补充或改用手动填写`, 'warning')
+          saving.value = false
+          return
+        }
+        // 兜底同步：确认切入严格 registry（含存量空 embed_model_name 按 bge-m3 推导命中的场景）
+        // 保存时必须把所选模型的 model_id / api_base_url 落库并清空旧手填密钥，避免运行时报未选择模型。
+        if (
+          shouldPersistEmbedSourceOnSave({
+            storedSource: originalConfigs.value[EMBED_SOURCE_CONFIG_KEY],
+            embedSourceTouched: embedSourceTouched.value,
+            changedKeys: changedConfigKeys,
+          })
+          || normalizeStoredEmbedSource(findConfigItemByKey(EMBED_SOURCE_CONFIG_KEY)?.value) === 'registry'
+        ) {
+          applyEmbedRegistryModelToConfig(model)
+        }
+      }
+      // 仅当用户显式切换了来源或修改了连接三要素（URL/Key/模型名）时，才把原本为空的
+      // embed_source 固化落库；仅改 embed_dimensions 不动 embed_source，避免破坏存量环境
+      // 对 llm_base_url/llm_api_key 的回退语义。
+      const sourceItem = findConfigItemByKey(EMBED_SOURCE_CONFIG_KEY)
+      if (
+        sourceItem
+        && shouldPersistEmbedSourceOnSave({
+          storedSource: originalConfigs.value[EMBED_SOURCE_CONFIG_KEY],
+          embedSourceTouched: embedSourceTouched.value,
+          changedKeys: changedConfigKeys,
+        })
+      ) {
+        sourceItem.value = embedSource.value
+      }
+    }
     const updates: ConfigItem[] = []
     for (const cat in configGroups.value) {
       const items = configGroups.value[cat]
@@ -2703,6 +2821,11 @@ const handleLocateContextGuideKey = (key: string) => {
 /** 把某个键的当前/原值渲染成人话（布尔说开关、密钥只说是否填写） */
 const configValueLabel = (item: ConfigItem, value: unknown) => {
   const raw = String(value ?? '')
+  if (item.key === EMBED_SOURCE_CONFIG_KEY) {
+    if (raw === 'registry') return '从模型管理选择'
+    if (raw === 'manual') return '手动填写'
+    return '自动兼容（未指定）'
+  }
   if (item.is_secret) return raw ? '（已保存，不回显明文）' : '（空）'
   if (raw === 'true' || raw === 'false') return raw === 'true' ? '开启' : '关闭'
   // 0/1 语义在参数页里既可能是开关也可能是枚举，只有真布尔键才按开/关读
@@ -2791,6 +2914,9 @@ const resetUnsavedConfigs = () => {
       })
     }
   }
+  embedSourceTouched.value = false
+  globalEmbedTestResult.value = null
+  syncEmbedSourceFromLoaded()
   showToast('已放弃未保存的配置修改', 'info')
 }
 
@@ -4267,14 +4393,88 @@ const testChatBiKb = async (item: ConfigItem) => {
 }
 
 const globalEmbedTesting = ref(false)
+const globalEmbedTestResult = ref<{
+  ok: boolean
+  ms: number
+  dimensions?: number | null
+  message?: string
+} | null>(null)
+const embedSource = ref<EmbedConfigSource>('registry')
+const embedSourceTouched = ref(false)
+const embedSourceUnresolved = computed(
+  () =>
+    !embeddingModelsLoaded.value
+    && !normalizeStoredEmbedSource(originalConfigs.value?.[EMBED_SOURCE_CONFIG_KEY]),
+)
 const selectedEmbedModelId = ref('')
+const manualEmbedDraft = ref<{ url: string; key: string; model: string } | null>(null)
 const embeddingModelsForConfig = computed(() =>
   models.value.filter((m) => m.type === 'embedding' && m.is_active)
 )
+const selectedEmbedModel = computed(
+  () => embeddingModelsForConfig.value.find((m) => m.id === selectedEmbedModelId.value) || null,
+)
+const isCurrentEmbedLegacyImplicit = computed(() => {
+  const modifiedEmbedKeys = [EMBED_SOURCE_CONFIG_KEY, 'embed_api_url', 'embed_api_key', 'embed_model_name'].filter(
+    (k) => isConfigItemModified(k),
+  )
+  return isLegacyImplicitEmbedSource({
+    storedSource: originalConfigs.value[EMBED_SOURCE_CONFIG_KEY],
+    embedSourceTouched: embedSourceTouched.value,
+    modifiedKeys: modifiedEmbedKeys,
+  })
+})
+const selectedEmbedModelAuth = computed(() =>
+  selectedEmbedModel.value
+    ? describeEmbedModelAuth(selectedEmbedModel.value, { strict: !isCurrentEmbedLegacyImplicit.value })
+    : null,
+)
+const EMBED_PROVIDER_LABELS: Record<string, { label: string; badge: string; color: string }> = {
+  openai: { label: 'OpenAI', badge: 'AI', color: '#111827' },
+  azure: { label: 'Azure OpenAI', badge: 'AZ', color: '#2563eb' },
+  deepseek: { label: 'DeepSeek', badge: 'DS', color: '#2563eb' },
+  kimi: { label: 'Kimi', badge: 'K', color: '#7c3aed' },
+  zhipu: { label: '智谱 AI', badge: 'GLM', color: '#0f766e' },
+  siliconflow: { label: '硅基流动', badge: 'SF', color: '#ea580c' },
+  dashscope: { label: '阿里云百炼', badge: 'Q', color: '#0891b2' },
+  volcengine: { label: '火山引擎', badge: 'ARK', color: '#f95738' },
+  ollama: { label: 'Ollama', badge: 'OL', color: '#374151' },
+  other: { label: 'OpenAI 兼容服务', badge: 'API', color: '#64748b' },
+}
+const embedProviderMeta = (provider?: string) =>
+  EMBED_PROVIDER_LABELS[String(provider || '').toLowerCase()] || { label: provider || '自定义', badge: 'API', color: '#64748b' }
+
+const syncEmbedSourceFromLoaded = () => {
+  if (embedSourceTouched.value) return
+  const sourceItem = findConfigItemByKey(EMBED_SOURCE_CONFIG_KEY)
+  const urlItem = findConfigItemByKey('embed_api_url')
+  const keyItem = findConfigItemByKey('embed_api_key')
+  const modelItem = findConfigItemByKey('embed_model_name')
+  if (!urlItem && !modelItem) return
+  const storedSource = normalizeStoredEmbedSource(sourceItem?.value)
+  // 模型列表还没加载成功时不能当作“一个模型都没有”，否则 legacy 会被误推成 manual。
+  if (!embeddingModelsLoaded.value && !storedSource) return
+  const resolved = resolveInitialEmbedSource({
+    storedSource: sourceItem?.value,
+    embedModelName: modelItem?.value,
+    embedApiUrl: urlItem?.value,
+    embedApiKey: keyItem?.value,
+    models: embeddingModelsForConfig.value,
+  })
+  embedSource.value = resolved.source
+  selectedEmbedModelId.value = resolved.matchedModelId
+  manualEmbedDraft.value = {
+    url: urlItem?.value || '',
+    key: keyItem?.value || '',
+    model: modelItem?.value || '',
+  }
+}
+
 watch(embeddingModelsForConfig, (list) => {
   if (selectedEmbedModelId.value && !list.some((m) => m.id === selectedEmbedModelId.value)) {
     selectedEmbedModelId.value = ''
   }
+  syncEmbedSourceFromLoaded()
 })
 /** 多模态类型标识：各供应商登记方式不一（multimodal / vision / image2text），
  *  类型清单已收敛到 utils/modelSelect（模型下拉也在用），此处不再各留一份。 */
@@ -4301,6 +4501,61 @@ const findConfigItemByKey = (key: string): ConfigItem | null => {
   }
   return null
 }
+
+const legacyEmbedConnectionEdited = computed(() => {
+  if (embedSourceTouched.value) return false
+  if (normalizeStoredEmbedSource(originalConfigs.value[EMBED_SOURCE_CONFIG_KEY])) return false
+  return [EMBED_SOURCE_CONFIG_KEY, ...EMBED_MANUAL_ONLY_KEYS].some((key) =>
+    isConfigItemModified(key),
+  )
+})
+
+/**
+ * 测试结果只在与当前表单连接上下文一致时有效。
+ * 修改 URL / Key / 模型名 / 来源，或模型管理里的凭据状态变化，都必须立即让结果失效，
+ * 否则旧实测维度仍可被“采用”进 embed_dimensions。
+ */
+const embedTestConnectionSignature = computed(() => JSON.stringify({
+  source: embedSource.value,
+  legacyImplicit: isCurrentEmbedLegacyImplicit.value,
+  modelId: selectedEmbedModelId.value,
+  url: String(findConfigItemByKey('embed_api_url')?.value || '').trim(),
+  key: String(findConfigItemByKey('embed_api_key')?.value || '').trim(),
+  modelName: String(findConfigItemByKey('embed_model_name')?.value || '').trim(),
+  registryModel: selectedEmbedModel.value
+    ? {
+        id: selectedEmbedModel.value.id,
+        model_id: selectedEmbedModel.value.model_id,
+        provider: selectedEmbedModel.value.provider || '',
+        type: selectedEmbedModel.value.type || '',
+        api_base_url: selectedEmbedModel.value.api_base_url || '',
+        has_api_key: Boolean(selectedEmbedModel.value.has_api_key),
+        api_key_credential_id: selectedEmbedModel.value.api_key_credential_id || '',
+        api_key_credential_status: selectedEmbedModel.value.api_key_credential_status || '',
+        has_credential_ref: Boolean(selectedEmbedModel.value.has_credential_ref),
+      }
+    : null,
+}))
+let embedTestRequestSeq = 0
+watch(embedTestConnectionSignature, () => {
+  embedTestRequestSeq += 1
+  if (globalEmbedTesting.value) globalEmbedTesting.value = false
+  if (globalEmbedTestResult.value) globalEmbedTestResult.value = null
+}, { flush: 'sync' })
+
+// 手动模型名被改掉后，之前的 registry 选择 id 就不再代表当前输入；切回模型管理时必须按当前名称重选。
+watch(
+  () => findConfigItemByKey('embed_model_name')?.value,
+  (next, previous) => {
+    if (
+      next !== previous
+      && embedSource.value === 'manual'
+      && (embedSourceTouched.value || isConfigItemModified('embed_model_name'))
+    ) {
+      selectedEmbedModelId.value = ''
+    }
+  },
+)
 
 type RagflowConnectionResult = {
   status: 'success' | 'error'
@@ -4738,33 +4993,123 @@ const checkK8sRbac = async () => {
   }
 }
 
-const loadEmbedConfigFromModel = () => {
+const applyEmbedRegistryModelToConfig = (model: Pick<AIModel, 'model_id' | 'api_base_url'>) => {
+  const sourceItem = findConfigItemByKey(EMBED_SOURCE_CONFIG_KEY)
+  const urlItem = findConfigItemByKey('embed_api_url')
+  const keyItem = findConfigItemByKey('embed_api_key')
+  const nameItem = findConfigItemByKey('embed_model_name')
+  if (sourceItem) sourceItem.value = 'registry'
+  if (urlItem) urlItem.value = (model.api_base_url || '').trim()
+  if (nameItem) nameItem.value = model.model_id
+  // 引用模型管理时清空手动覆盖的 Key，运行时统一按模型管理（含凭据中心）实时解析
+  if (keyItem) keyItem.value = ''
+}
+
+const onSelectEmbedRegistryModel = (modelId: string) => {
   if (!canSave) return
-  const model = embeddingModelsForConfig.value.find((m) => m.id === selectedEmbedModelId.value)
-  if (!model) {
-    showToast('请先选择模型管理中的 Embedding 模型', 'info')
+  selectedEmbedModelId.value = modelId
+  embedSourceTouched.value = true
+  globalEmbedTestResult.value = null
+  const model = embeddingModelsForConfig.value.find((m) => m.id === modelId)
+  if (!model) return
+  applyEmbedRegistryModelToConfig(model)
+}
+
+const switchEmbedSource = (next: EmbedConfigSource) => {
+  if (!canSave) return
+  if (next === 'registry' && embedSourceUnresolved.value) {
+    showToast('Embedding 模型列表尚未加载成功，暂不能把当前配置确认为「从模型管理选择」', 'warning')
     return
   }
+  if (embedSource.value === next) {
+    // 存量空 source 下页面只是“推导”到了当前来源；用户点一次已激活的 tab
+    // 也代表明确确认，必须允许之后保存连接字段时把来源显式固化。
+    if (!normalizeStoredEmbedSource(originalConfigs.value[EMBED_SOURCE_CONFIG_KEY]) && !embedSourceTouched.value) {
+      embedSourceTouched.value = true
+      const sourceItem = findConfigItemByKey(EMBED_SOURCE_CONFIG_KEY)
+      if (sourceItem) sourceItem.value = next
+      if (next === 'registry' && selectedEmbedModel.value) {
+        const urlItem = findConfigItemByKey('embed_api_url')
+        const keyItem = findConfigItemByKey('embed_api_key')
+        const nameItem = findConfigItemByKey('embed_model_name')
+        manualEmbedDraft.value = {
+          url: urlItem?.value || '',
+          key: keyItem?.value || '',
+          model: nameItem?.value || '',
+        }
+        // 存量空 embed_model_name 可能靠 bge-m3 推导命中模型管理，确认切入严格 registry
+        // 时同步写入 model_id 与模型地址并清空旧手填密钥，避免落库成空模型名导致运行时报错。
+        applyEmbedRegistryModelToConfig(selectedEmbedModel.value)
+      }
+      globalEmbedTestResult.value = null
+    }
+    return
+  }
+  const sourceItem = findConfigItemByKey(EMBED_SOURCE_CONFIG_KEY)
   const urlItem = findConfigItemByKey('embed_api_url')
+  const keyItem = findConfigItemByKey('embed_api_key')
   const nameItem = findConfigItemByKey('embed_model_name')
-  if (urlItem) {
-    urlItem.value = (model.api_base_url || '').trim()
+
+  if (next === 'registry') {
+    manualEmbedDraft.value = {
+      url: urlItem?.value || '',
+      key: keyItem?.value || '',
+      model: nameItem?.value || '',
+    }
+    embedSource.value = 'registry'
+    embedSourceTouched.value = true
+    globalEmbedTestResult.value = null
+    if (sourceItem) sourceItem.value = 'registry'
+    const matched =
+      matchRegisteredEmbedModel(embeddingModelsForConfig.value, nameItem?.value)
+      || embeddingModelsForConfig.value.find((m) => m.id === selectedEmbedModelId.value)
+      || embeddingModelsForConfig.value[0]
+      || null
+    if (matched) {
+      selectedEmbedModelId.value = matched.id
+      applyEmbedRegistryModelToConfig(matched)
+    } else {
+      selectedEmbedModelId.value = ''
+    }
+    return
   }
-  if (nameItem) {
-    nameItem.value = model.model_id
-  }
-  if (model.has_api_key) {
-    showToast(
-      '已填入 API 地址与模型名。Key 因脱敏无法自动填入；模型管理已有 Key 时可留空，运行时会自动解析。请核对向量维度后保存。',
-      'success'
-    )
-  } else {
-    showToast('已填入 API 地址与模型名。请手动填写 API Key 与向量维度后保存。', 'success')
+
+  embedSource.value = 'manual'
+  embedSourceTouched.value = true
+  globalEmbedTestResult.value = null
+  if (sourceItem) sourceItem.value = 'manual'
+  if (manualEmbedDraft.value) {
+    if (urlItem) urlItem.value = manualEmbedDraft.value.url
+    if (keyItem) keyItem.value = manualEmbedDraft.value.key
+    if (nameItem) nameItem.value = manualEmbedDraft.value.model
   }
 }
 
+const adoptMeasuredEmbedDimensions = (dim: number) => {
+  if (!globalEmbedTestResult.value?.ok || globalEmbedTestResult.value.dimensions !== dim) return
+  const dimItem = findConfigItemByKey('embed_dimensions')
+  if (!dimItem) return
+  dimItem.value = String(dim)
+  showToast(`已填入实测向量维度 ${dim}，请点击保存生效`, 'success')
+}
+
+const globalEmbedTestDisabled = computed(() => {
+  if (!canSave || globalEmbedTesting.value) return true
+  if (embedSource.value === 'registry') {
+    if (embeddingModelsLoading.value || embeddingModelsLoadError.value) return true
+    if (!selectedEmbedModel.value) return true
+    if (selectedEmbedModelAuth.value?.blocked) return true
+  }
+  return false
+})
+
 const testGlobalEmbed = async () => {
+  if (globalEmbedTestDisabled.value) return
+  const requestSeq = ++embedTestRequestSeq
+  const requestSignature = embedTestConnectionSignature.value
   globalEmbedTesting.value = true
+  globalEmbedTestResult.value = null
+  const startedAt = performance.now()
   let url = ''
   let key = ''
   let model = ''
@@ -4777,22 +5122,58 @@ const testGlobalEmbed = async () => {
     if (mItem) model = mItem.value
   }
   try {
-    const response = await axios.post(`/api/portal/system/test-connection/global_embed`, {
-      embed_api_url: url,
-      embed_api_key: key,
-      embed_model_name: model
+    const modifiedEmbedKeys = [EMBED_SOURCE_CONFIG_KEY, 'embed_api_url', 'embed_api_key', 'embed_model_name'].filter(
+      (k) => isConfigItemModified(k),
+    )
+    const legacyImplicit = isLegacyImplicitEmbedSource({
+      storedSource: originalConfigs.value[EMBED_SOURCE_CONFIG_KEY],
+      embedSourceTouched: embedSourceTouched.value,
+      modifiedKeys: modifiedEmbedKeys,
     })
+    const requestBody = legacyImplicit
+      ? {
+          // 存量未指定来源且未修改连接三要素时，无论页面推导为 registry 还是 manual，
+          // 均透传 embed_source=''，由后端与运行时同路径走 embed_* -> llm_* 兜底 + 非严格模型解析。
+          embed_source: '',
+          embed_api_url: url.trim() || undefined,
+          embed_api_key: key.trim() || undefined,
+          embed_model_name: model.trim() || undefined,
+        }
+      : embedSource.value === 'registry'
+        ? {
+            embed_source: 'registry',
+            embed_model_id: selectedEmbedModelId.value,
+            embed_model_name: selectedEmbedModel.value?.model_id || model,
+          }
+        : {
+            embed_source: 'manual',
+            embed_api_url: url,
+            embed_api_key: key,
+            embed_model_name: model,
+          }
+    const response = await axios.post(`/api/portal/system/test-connection/global_embed`, requestBody)
+    if (requestSeq !== embedTestRequestSeq || requestSignature !== embedTestConnectionSignature.value) return
+    const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt))
     const data = response.data
     if (data.status === 'success') {
-      showToast('全局 Embedding 连通性测试成功，接口响应正常', 'success')
+      const dims = typeof data.dimensions === 'number' ? data.dimensions : null
+      globalEmbedTestResult.value = { ok: true, ms: elapsedMs, dimensions: dims }
+      showToast(
+        dims ? `全局 Embedding 连通性测试成功（实测维度 ${dims}）` : '全局 Embedding 连通性测试成功，接口响应正常',
+        'success'
+      )
     } else {
+      globalEmbedTestResult.value = { ok: false, ms: elapsedMs, message: data.message || '连接失败' }
       showToast(`测试连接失败: ${data.message}`, 'error')
     }
   } catch (error: any) {
+    if (requestSeq !== embedTestRequestSeq || requestSignature !== embedTestConnectionSignature.value) return
+    const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt))
     const msg = error.response?.data?.detail || error.message
+    globalEmbedTestResult.value = { ok: false, ms: elapsedMs, message: msg }
     showToast(`测试请求失败: ${msg}`, 'error')
   } finally {
-    globalEmbedTesting.value = false
+    if (requestSeq === embedTestRequestSeq) globalEmbedTesting.value = false
   }
 }
 
@@ -5752,7 +6133,7 @@ onMounted(async () => {
     return
   }
   const requestedTab = route.query.tab
-  if (requestedTab === 'models' || requestedTab === 'tools' || requestedTab === 'configs' || requestedTab === 'branding' || requestedTab === 'diagnostics' || requestedTab === 'logs') {
+  if (requestedTab === 'models' || requestedTab === 'tools' || requestedTab === 'configs' || requestedTab === 'branding' || requestedTab === 'diagnostics' || requestedTab === 'logs' || (requestedTab === 'secrets' && userInfo.value?.role === 'admin')) {
     activeTab.value = requestedTab
   }
   await fetchConfigs()
@@ -5826,6 +6207,17 @@ onUnmounted(() => {
             <Cog6ToothIcon class="mr-1.5 h-4 w-4 shrink-0" />
             参数配置
           </button>
+          <!-- 与左侧菜单的「系统管理 → 凭据中心」同一页，这里只是第二个入口（仅管理员） -->
+          <button
+            v-if="isAdmin"
+            type="button"
+            @click="activeTab = 'secrets'"
+            class="inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-3 py-2 text-xs font-medium transition-all duration-200 sm:px-4 sm:text-sm"
+            :class="activeTab === 'secrets' ? 'bg-white text-primary shadow' : 'text-gray-500 hover:text-gray-700'"
+          >
+            <KeyIcon class="mr-1.5 h-4 w-4 shrink-0" />
+            凭证中心
+          </button>
           <button
             type="button"
             @click="activeTab = 'branding'"
@@ -5888,6 +6280,11 @@ onUnmounted(() => {
 
       <div v-else-if="activeTab === 'tools'" class="h-full min-h-0">
           <ToolRegistry />
+      </div>
+
+      <!-- 凭证中心 TAB：复用「系统管理 → 凭据中心」同一个 AdminSecretCenter 页面 -->
+      <div v-else-if="activeTab === 'secrets' && isAdmin" class="h-full min-h-0 overflow-y-auto overflow-x-hidden pb-12 custom-scrollbar">
+          <AdminSecretCenter />
       </div>
 
       <!-- LANGFUSE TAB：独立表 + 独立组件，与「参数配置」的键值表格无关 -->
@@ -7477,11 +7874,43 @@ onUnmounted(() => {
                     >
                     <div
                       v-if="cfgSection.title"
-                      class="flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-t-xl bg-gray-50/70 px-4 py-2 sm:px-5"
+                      class="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-t-xl bg-gray-50/70 px-4 py-2 sm:px-5"
                     >
                       <span class="text-[13px] font-semibold text-gray-800">{{ cfgSection.title }}</span>
                       <span v-if="cfgSection.sub" class="text-[11.5px] text-gray-400">{{ cfgSection.sub }}</span>
-                      <span class="ml-auto shrink-0 text-[11px] tabular-nums text-gray-300">
+                      <!-- 方案 A：Embedding 向量分区头部内置「从模型管理选择 / 手动填写」二选一分段器 -->
+                      <div
+                        v-if="cfgSection.id === 'Embedding 向量'"
+                        class="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-gray-200/90 bg-slate-100 p-0.5"
+                        role="tablist"
+                        aria-label="Embedding 配置来源"
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          :aria-selected="embedSource === 'registry'"
+                          :disabled="!canSave || embedSourceUnresolved"
+                          :title="embedSourceUnresolved ? '模型列表尚未加载成功，请先重试或切换为手动填写' : ''"
+                          class="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+                          :class="embedSource === 'registry' ? 'bg-white font-semibold text-primary-dark shadow-sm' : 'font-medium text-gray-500 hover:text-gray-800'"
+                          @click="switchEmbedSource('registry')"
+                        >
+                          <span>从模型管理选择</span>
+                          <span class="rounded bg-primary/10 px-1 py-0.5 text-[10px] font-semibold leading-none text-primary">推荐</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          :aria-selected="embedSource === 'manual'"
+                          :disabled="!canSave"
+                          class="inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-xs transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+                          :class="embedSource === 'manual' ? 'bg-white font-semibold text-primary-dark shadow-sm' : 'font-medium text-gray-500 hover:text-gray-800'"
+                          @click="switchEmbedSource('manual')"
+                        >
+                          <span>手动填写</span>
+                        </button>
+                      </div>
+                      <span v-else class="ml-auto shrink-0 text-[11px] tabular-nums text-gray-300">
                         {{ cfgSection.items.length ? `${cfgSection.items.length} 项` : `${cfgSection.hiddenItems.length} 项未生效` }}
                       </span>
                     </div>
@@ -7490,6 +7919,14 @@ onUnmounted(() => {
                       class="bg-primary/5 px-4 py-2 text-[11.5px] leading-relaxed text-gray-600 sm:px-5"
                     >
                       {{ cfgSection.hint }}
+                    </div>
+                    <div
+                      v-if="cfgSection.id === 'Embedding 向量' && legacyEmbedConnectionEdited"
+                      class="mx-4 mt-3 rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-2 text-[11.5px] leading-relaxed text-amber-800 sm:mx-5"
+                      role="note"
+                    >
+                      当前是存量兼容配置（<code>embed_source</code> 为空），真实运行地址/密钥可能来自模型管理与手填字段的组合。
+                      修改连接字段后，请先点选上方「从模型管理选择」或「手动填写」确认来源，再保存。
                     </div>
                     <!-- 依赖未满足：不再让参数静默消失，写清「谁在拦、拦了几项、怎么打开」 -->
                     <div
@@ -7519,7 +7956,145 @@ onUnmounted(() => {
                         @click="enableConfigGate(cfgSection)"
                       >开启并配置</button>
                     </div>
-                    <div v-for="item in cfgSection.items" :key="item.key" :data-tour="`config-${item.key}`" :id="`config-item-${item.key}`" class="grid grid-cols-1 gap-x-6 gap-y-2.5 px-4 py-3.5 transition-all duration-150 sm:px-5" :class="[
+                    <!-- 方案 A：「从模型管理选择」态渲染统一模型选择行 + 只读摘要卡，隐藏手动 URL / Key / 模型名三行 -->
+                    <div
+                      v-if="cfgSection.id === 'Embedding 向量' && embedSource === 'registry' && (configQuickFilter === 'all' || isConfigItemModified('embed_source') || isConfigItemModified('embed_model_name') || isConfigItemModified('embed_api_url'))"
+                      data-tour="config-embed_api_url"
+                      id="config-item-embed_model_name"
+                      class="grid grid-cols-1 gap-x-6 gap-y-2.5 px-4 py-3.5 transition-all duration-150 sm:px-5 md:grid-cols-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,380px)]"
+                      :class="[
+                        (isConfigItemModified('embed_source') || isConfigItemModified('embed_model_name') || isConfigItemModified('embed_api_url')) ? 'bg-amber-50/50 border-l-4 border-amber-300' : '',
+                        highlightedConfigKey === 'embed_model_name' ? 'ring-2 ring-primary/60 rounded-lg bg-primary/5 scroll-mt-24' : '',
+                      ]"
+                    >
+                      <div class="pt-1 md:col-span-1">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span class="text-sm font-semibold text-gray-800">选择 Embedding 模型</span>
+                          <span
+                            class="inline-flex shrink-0 items-center rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-violet-700"
+                            title="改动这个参数会影响已有向量，保存后按提示补做一次重建"
+                          >改后需重建向量</span>
+                          <span
+                            v-if="isConfigItemModified('embed_source') || isConfigItemModified('embed_model_name') || isConfigItemModified('embed_api_url')"
+                            class="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 leading-none"
+                          >
+                            <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>
+                            已修改
+                          </span>
+                        </div>
+                        <p class="mt-1 text-xs text-gray-500">
+                          直接引用「模型管理」中已启用的向量模型；地址、密钥与凭据轮换自动同步，无需重复填写。
+                        </p>
+                        <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-gray-400">
+                          <span class="rounded bg-gray-100 px-1 py-0.5 font-mono text-[10.5px] text-gray-500">embed_model_name</span>
+                          <span>共 {{ embeddingModelsForConfig.length }} 个可用模型</span>
+                        </div>
+                      </div>
+                      <div class="md:col-span-2 xl:col-span-1">
+                        <select
+                          v-model="selectedEmbedModelId"
+                          :disabled="!canSave || embeddingModelsLoading || Boolean(embeddingModelsLoadError) || embeddingModelsForConfig.length === 0"
+                          class="block h-9 w-full rounded-lg border border-gray-300 bg-white px-2.5 text-[13px] text-gray-800 shadow-sm outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400"
+                          aria-label="从模型管理选择 Embedding 模型"
+                          @change="onSelectEmbedRegistryModel(selectedEmbedModelId)"
+                        >
+                          <option value="" disabled>
+                            {{ embeddingModelsLoading ? '正在加载 Embedding 模型…' : embeddingModelsLoadError ? 'Embedding 模型列表加载失败' : embeddingModelsForConfig.length === 0 ? '暂无可用 Embedding 模型（请先在模型管理添加）' : '请选择模型管理中的 Embedding 模型…' }}
+                          </option>
+                          <option v-for="m in embeddingModelsForConfig" :key="m.id" :value="m.id">
+                            {{ m.name }} ({{ m.model_id }}){{ m.api_key_credential_status === 'unavailable' ? ' [凭据失效]' : '' }}
+                          </option>
+                        </select>
+
+                        <div v-if="embeddingModelsLoadError" class="mt-2.5 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50/90 px-3 py-2 text-[11.5px] leading-relaxed text-rose-800" role="alert">
+                          <ExclamationTriangleIcon class="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                          <div class="min-w-0 flex-1">
+                            加载 Embedding 模型列表失败：{{ embeddingModelsLoadError }}。
+                            <button type="button" class="font-semibold underline underline-offset-2 cursor-pointer" @click="fetchModelsForConfigs">重试</button>
+                          </div>
+                        </div>
+
+                        <!-- 模型管理为空时的引导 -->
+                        <div v-else-if="embeddingModelsForConfig.length === 0" class="mt-2.5 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-2 text-[11.5px] leading-relaxed text-amber-800">
+                          <ExclamationTriangleIcon class="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                          <div>
+                            模型管理中暂无已启用的 Embedding 模型。可先
+                            <button type="button" class="font-semibold underline underline-offset-2 cursor-pointer" @click="activeTab = 'models'">前往「模型管理」添加</button>，
+                            或直接
+                            <button v-if="canSave" type="button" class="font-semibold underline underline-offset-2 cursor-pointer" @click="switchEmbedSource('manual')">切换为手动填写</button>。
+                          </div>
+                        </div>
+
+                        <!-- 选中后的紧凑只读摘要卡 -->
+                        <div v-else-if="selectedEmbedModel" class="mt-2.5 rounded-lg border border-slate-200/90 bg-slate-50/90 px-3 py-2.5">
+                          <div class="flex items-center justify-between gap-2 border-b border-dashed border-slate-200 pb-2">
+                            <div class="flex min-w-0 items-center gap-1.5">
+                              <span
+                                class="inline-flex h-[18px] shrink-0 items-center rounded px-1.5 text-[10px] font-bold text-white"
+                                :style="{ backgroundColor: embedProviderMeta(selectedEmbedModel.provider).color }"
+                              >{{ embedProviderMeta(selectedEmbedModel.provider).badge }}</span>
+                              <span class="truncate font-mono text-xs font-semibold text-slate-800" :title="selectedEmbedModel.model_id">{{ selectedEmbedModel.model_id }}</span>
+                              <span class="shrink-0 text-[11px] text-slate-400">· {{ embedProviderMeta(selectedEmbedModel.provider).label }}</span>
+                            </div>
+                            <button
+                              type="button"
+                              class="shrink-0 text-[11.5px] font-medium text-primary hover:underline cursor-pointer"
+                              @click="activeTab = 'models'"
+                            >去模型管理编辑 ↗</button>
+                          </div>
+                          <div class="mt-2 grid grid-cols-1 gap-1.5 text-[11.5px] sm:grid-cols-2">
+                            <div class="min-w-0">
+                              <span class="block text-[10.5px] text-slate-400">接入地址（自动同步）</span>
+                              <span
+                                class="block truncate font-mono text-[11.5px] text-slate-700"
+                                :title="selectedEmbedModel.api_base_url || (isCurrentEmbedLegacyImplicit ? '未单独配置（存量模式回退全局/LLM 地址）' : '使用供应商默认地址')"
+                              >
+                                {{ selectedEmbedModel.api_base_url || (isCurrentEmbedLegacyImplicit ? '未单独配置（存量模式回退全局/LLM 地址）' : '使用供应商默认地址') }}
+                              </span>
+                            </div>
+                            <div class="min-w-0">
+                              <span class="block text-[10.5px] text-slate-400">API Key 鉴权</span>
+                              <span
+                                v-if="selectedEmbedModelAuth"
+                                class="mt-0.5 inline-flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-medium leading-tight"
+                                :class="{
+                                  'border-emerald-200 bg-emerald-50 text-emerald-700': selectedEmbedModelAuth.tone === 'ok',
+                                  'border-slate-200 bg-white text-slate-600': selectedEmbedModelAuth.tone === 'manual',
+                                  'border-amber-200 bg-amber-50 text-amber-700': selectedEmbedModelAuth.tone === 'warn',
+                                  'border-rose-200 bg-rose-50 text-rose-700': selectedEmbedModelAuth.tone === 'err',
+                                }"
+                              >
+                                <KeyIcon class="h-3 w-3 shrink-0" />
+                                <span class="truncate">{{ selectedEmbedModelAuth.label }}</span>
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <!-- 凭据失效强提醒 -->
+                        <div
+                          v-if="selectedEmbedModel && selectedEmbedModelAuth?.blocked"
+                          class="mt-2 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11.5px] leading-relaxed text-rose-700"
+                          role="alert"
+                        >
+                          <ExclamationTriangleIcon class="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                          <div>
+                            <span class="font-semibold">所选模型引用的凭据不可用</span>
+                            （{{ selectedEmbedModel.api_key_credential_reason || '请到模型管理重新选择' }}）。请
+                            <button type="button" class="font-semibold underline underline-offset-2 cursor-pointer" @click="activeTab = 'models'">去模型管理更换凭据</button>，或
+                            <button v-if="canSave" type="button" class="font-semibold underline underline-offset-2 cursor-pointer" @click="switchEmbedSource('manual')">改为手动填写</button>。
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <template v-for="item in cfgSection.items" :key="item.key">
+                    <div
+                      v-if="!(cfgSection.id === 'Embedding 向量' && embedSource === 'registry' && EMBED_MANUAL_ONLY_KEYS.has(item.key))"
+                      :data-tour="`config-${item.key}`"
+                      :id="`config-item-${item.key}`"
+                      class="grid grid-cols-1 gap-x-6 gap-y-2.5 px-4 py-3.5 transition-all duration-150 sm:px-5"
+                      :class="[
                       item.key === 'sandbox_policy' ? '' : 'md:grid-cols-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,380px)]',
                       isConfigItemModified(item.key) ? 'bg-amber-50/50 border-l-4 border-amber-300' : '',
                       highlightedConfigKey === item.key ? 'ring-2 ring-primary/60 rounded-lg bg-primary/5 scroll-mt-24' : ''
@@ -8741,72 +9316,90 @@ onUnmounted(() => {
                                </div>
                           </div>
                           <div v-else-if="item.key === 'embed_api_url'">
-                              <div class="mb-3 rounded-md border border-primary/10 bg-white/80 px-3 py-2 text-xs text-primary-dark">
-                                <div class="font-semibold">向量模式配置</div>
-                                <div class="mt-0.5 text-primary-dark/80">用于会话记忆向量化以及 Redis 模式下元数据向量化</div>
-                              </div>
-                              <div class="mb-2 flex flex-col gap-2 sm:flex-row sm:items-center">
-                                  <select
-                                    v-model="selectedEmbedModelId"
-                                    :disabled="isConfigItemDisabled(String(category), item) || embeddingModelsForConfig.length === 0"
-                                    class="shadow-sm focus:ring-primary focus:border-primary block w-full sm:flex-1 sm:min-w-0 sm:text-sm border-gray-300 rounded-md bg-white p-2 disabled:opacity-70 disabled:cursor-not-allowed"
-                                    title="从模型管理选择已配置的 Embedding 模型"
-                                  >
-                                    <option value="" disabled>
-                                      {{ embeddingModelsForConfig.length === 0 ? '暂无可用 Embedding 模型（请先在模型管理添加）' : '从模型管理选择 Embedding…' }}
-                                    </option>
-                                    <option
-                                      v-for="m in embeddingModelsForConfig"
-                                      :key="m.id"
-                                      :value="m.id"
-                                    >
-                                      {{ m.name }} ({{ m.model_id }})
-                                    </option>
-                                  </select>
-                                  <button
-                                    type="button"
-                                    @click="loadEmbedConfigFromModel"
-                                    :disabled="isConfigItemDisabled(String(category), item) || !selectedEmbedModelId"
-                                    class="inline-flex shrink-0 items-center justify-center px-3 py-2 border border-primary/20 shadow-sm text-sm leading-4 font-medium rounded-md text-primary-dark bg-primary/5 hover:bg-primary/10 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary disabled:opacity-50"
-                                    title="将所选模型的 API 地址与模型名填入下方配置"
-                                  >
-                                    加载配置
-                                  </button>
-                              </div>
-                              <p class="mb-2 text-[11px] text-gray-500 leading-relaxed">
-                                快捷加载会填入 <strong>API 地址</strong>与<strong>模型名</strong>；Key 因脱敏无法自动填入（模型管理已有 Key 时可留空）；<strong>向量维度</strong>请自行核对后保存。
-                              </p>
-                              <div class="flex items-center space-x-2">
-                                  <input type="text" v-model="item.value" :disabled="isConfigItemDisabled(String(category), item)" class="shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md bg-white disabled:bg-gray-100 disabled:opacity-70 disabled:cursor-not-allowed p-2" />
-                              </div>
+                              <input
+                                type="text"
+                                v-model="item.value"
+                                :disabled="isConfigItemDisabled(String(category), item)"
+                                placeholder="https://api.openai.com/v1"
+                                class="block h-9 w-full rounded-lg border border-gray-300 bg-white px-2.5 font-mono text-[12.5px] text-gray-800 shadow-sm outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:opacity-70"
+                              />
+                              <p class="mt-1 text-[11px] text-gray-500">手动填写模式：保存后严格使用此处配置的独立网关地址与密钥。</p>
                           </div>
                           <div v-else-if="item.key === 'embed_api_key'">
                               <div class="relative">
-                                  <input :type="showSecrets[item.key] ? 'text' : 'password'" v-model="item.value" :disabled="isConfigItemDisabled(String(category), item)" class="shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md pr-10 bg-white disabled:bg-gray-100 disabled:opacity-70 disabled:cursor-not-allowed" />
-                                  <div @click="toggleSecret(item.key)" class="absolute inset-y-0 right-0 pr-3 flex items-center cursor-pointer text-gray-400">
-                                      <EyeIcon v-if="!showSecrets[item.key]" class="h-5 w-5" />
-                                      <EyeSlashIcon v-else class="h-5 w-5" />
+                                  <input :type="showSecrets[item.key] ? 'text' : 'password'" v-model="item.value" :disabled="isConfigItemDisabled(String(category), item)" placeholder="粘贴 API Key（本地/无鉴权网关可留空）" class="block h-9 w-full rounded-lg border border-gray-300 bg-white pl-2.5 pr-9 font-mono text-[12.5px] text-gray-800 shadow-sm outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:opacity-70" />
+                                  <div @click="toggleSecret(item.key)" class="absolute inset-y-0 right-0 pr-2.5 flex items-center cursor-pointer text-gray-400 hover:text-gray-600">
+                                      <EyeIcon v-if="!showSecrets[item.key]" class="h-4 w-4" />
+                                      <EyeSlashIcon v-else class="h-4 w-4" />
                                   </div>
                               </div>
-                              <p class="mt-1.5 text-[11px] text-gray-500">API Key 可留空；若供应商需要鉴权，测试时会返回对应错误。</p>
+                              <p class="mt-1 text-[11px] text-gray-500">API Key 可留空；若供应商需要鉴权，测试时会返回对应错误。</p>
                           </div>
                           <div v-else-if="item.key === 'embed_model_name'">
-                              <input type="text" v-model="item.value" :disabled="isConfigItemDisabled(String(category), item)" class="shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md bg-white disabled:bg-gray-100 disabled:opacity-70 disabled:cursor-not-allowed p-2" />
+                              <input
+                                type="text"
+                                v-model="item.value"
+                                :disabled="isConfigItemDisabled(String(category), item)"
+                                placeholder="例如: bge-m3 或 text-embedding-3-large"
+                                class="block h-9 w-full rounded-lg border border-gray-300 bg-white px-2.5 font-mono text-[12.5px] text-gray-800 shadow-sm outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:opacity-70"
+                              />
                           </div>
                           <div v-else-if="item.key === 'embed_dimensions'">
-                              <input type="text" v-model="item.value" @keypress="!/[0-9]/.test(($event as KeyboardEvent).key) && ($event as KeyboardEvent).preventDefault()" @input="item.value = item.value.replace(/\D/g, '')" :disabled="isConfigItemDisabled(String(category), item)" class="shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md bg-white disabled:bg-gray-100 disabled:opacity-70 disabled:cursor-not-allowed p-2" />
-                              <!-- 无 element:system:config_save 时隐藏：test-connection 端点要求同权限，暴露只会 403 -->
-                              <button
-                                  v-if="canSave"
+                              <input
+                                type="text"
+                                v-model="item.value"
+                                @keypress="!/[0-9]/.test(($event as KeyboardEvent).key) && ($event as KeyboardEvent).preventDefault()"
+                                @input="item.value = item.value.replace(/\D/g, '')"
+                                :disabled="isConfigItemDisabled(String(category), item)"
+                                placeholder="例如: 1024"
+                                class="block h-9 w-full max-w-[220px] rounded-lg border border-gray-300 bg-white px-2.5 font-mono text-[12.5px] text-gray-800 shadow-sm outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:opacity-70"
+                              />
+                              <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                <button
+                                  v-for="preset in EMBED_DIMENSION_PRESETS"
+                                  :key="preset"
                                   type="button"
-                                  @click="testGlobalEmbed"
-                                  :disabled="globalEmbedTesting"
-                                  class="mt-3 inline-flex items-center px-3 py-2 border border-gray-300 shadow-sm text-sm leading-4 font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary disabled:opacity-50"
-                              >
-                                  <PlayIcon v-if="!globalEmbedTesting" class="h-4 w-4 mr-1.5 text-gray-500" />
-                                  <span v-else class="animate-spin h-4 w-4 mr-1.5 border-2 border-primary border-t-transparent rounded-full"></span>
-                                  测试 Embedding 连接
-                              </button>
+                                  :disabled="isConfigItemDisabled(String(category), item)"
+                                  class="h-6 rounded border px-2 font-mono text-[11px] transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+                                  :class="String(item.value || '').trim() === String(preset) ? 'border-primary bg-white font-semibold text-primary shadow-2xs' : 'border-transparent bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'"
+                                  @click="item.value = String(preset)"
+                                >{{ preset }}</button>
+                              </div>
+                              <!-- 无 element:system:config_save 时隐藏：test-connection 端点要求同权限，暴露只会 403 -->
+                              <div v-if="canSave" class="mt-3 flex flex-wrap items-center gap-2">
+                                <button
+                                    v-if="canSave"
+                                    type="button"
+                                    @click="testGlobalEmbed"
+                                    :disabled="globalEmbedTestDisabled"
+                                    class="inline-flex h-8 min-w-[144px] items-center justify-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 text-xs font-medium text-gray-700 shadow-2xs transition-colors hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                                >
+                                    <PlayIcon v-if="!globalEmbedTesting" class="h-3.5 w-3.5 text-gray-500" />
+                                    <span v-else class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-primary border-t-transparent"></span>
+                                    <span>{{ globalEmbedTesting ? '测试中…' : '测试 Embedding 连接' }}</span>
+                                </button>
+                                <span
+                                  v-if="globalEmbedTestResult && !globalEmbedTestResult.ok"
+                                  class="inline-flex items-center rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11.5px] text-rose-700"
+                                >✗ {{ globalEmbedTestResult.message || '连接失败' }}</span>
+                                <span
+                                  v-else-if="globalEmbedTestResult && globalEmbedTestResult.ok && globalEmbedTestResult.dimensions && String(globalEmbedTestResult.dimensions) !== String(item.value || '').trim()"
+                                  class="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11.5px] text-amber-800"
+                                >
+                                  <span>✓ 连接正常 ({{ globalEmbedTestResult.ms }}ms) · 实测维度 <b>{{ globalEmbedTestResult.dimensions }}</b> ≠ 当前 {{ item.value || '空' }}</span>
+                                  <button
+                                    type="button"
+                                    class="font-semibold text-amber-900 underline underline-offset-2 cursor-pointer"
+                                    @click="adoptMeasuredEmbedDimensions(globalEmbedTestResult.dimensions!)"
+                                  >采用 {{ globalEmbedTestResult.dimensions }}</button>
+                                </span>
+                                <span
+                                  v-else-if="globalEmbedTestResult && globalEmbedTestResult.ok"
+                                  class="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11.5px] text-emerald-700"
+                                >
+                                  ✓ 连接正常 · {{ globalEmbedTestResult.ms }}ms<template v-if="globalEmbedTestResult.dimensions"> · 实测维度 {{ globalEmbedTestResult.dimensions }}（已匹配）</template>
+                                </span>
+                              </div>
                           </div>
                           <div v-else-if="['ragflow_similarity_threshold', 'ragflow_vector_weight', 'chatbi_sample_similarity_threshold', 'chatbi_sample_vector_similarity_weight', 'knowledge_ragflow_similarity_threshold', 'knowledge_ragflow_vector_weight', 'llm_temperature'].includes(item.key)">
                               <!-- items-start + 数值框等高（h-9）：让数值框与「滑块行」中心对齐，
@@ -9750,6 +10343,7 @@ onUnmounted(() => {
                           :class="item.key === 'sandbox_policy' ? '' : 'md:col-span-3 xl:col-span-2'"
                        >{{ configHelpTextOf(item) }}</div>
                    </div>
+                    </template>
                     <!-- 分区里「部分项被门控」时补一句：单项依赖（SSH 密码/私钥、水印样式）不该凭空消失 -->
                     <div
                       v-if="cfgSection.items.length && cfgSection.hiddenItems.length"

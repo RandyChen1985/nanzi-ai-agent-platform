@@ -48,7 +48,7 @@ from app.services.ai.where_condition_sample_diagnostic import (
     try_automatic_where_condition_repair,
 )
 from app.services.sql_query_execution_service import dialect_from_data_source, to_sqlglot_dialect
-from app.services.ai.time_anchor import (
+from app.services.ai.time_range_gate import (
     build_time_range_gate_message,
     detect_time_range_mismatch,
 )
@@ -950,7 +950,11 @@ class FederatedQueryExecutor:
                                 )
                             if join_col_error:
                                 raise ValueError(join_col_error)
-                        join_time_risk = detect_time_range_mismatch(original_user_question, join_sql)
+                        join_time_risk = detect_time_range_mismatch(
+                            original_user_question,
+                            join_sql,
+                            dialect="duckdb",
+                        )
                         if join_time_risk:
                             raise ValueError(build_time_range_gate_message(join_time_risk))
                         duck_res = duckdb_conn.execute(join_sql)

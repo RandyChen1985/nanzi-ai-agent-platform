@@ -152,16 +152,29 @@ def test_browser_action_observation_cycle_exempt_from_ping_pong():
     assert verdict.reason_code != "ping_pong"
 
 
-def test_default_threshold_is_five():
-    """测试默认 threshold=5，同参调用第 5 次触发熔断。"""
+def test_default_threshold_is_eight():
+    """测试默认 threshold=8，同参调用第 8 次触发熔断。"""
     detector = ToolLoopDetector(enabled=True)
     args = {"query": "SELECT * FROM users"}
-    for _ in range(4):
+    for _ in range(7):
         assert detector.record("execute_sql_query", args).fused is False
     verdict = detector.record("execute_sql_query", args)
     assert verdict.fused is True
-    assert verdict.count == 5
+    assert verdict.count == 8
     assert verdict.reason_code == "repeat"
+
+
+def test_default_ping_pong_threshold_is_eight():
+    """测试默认 ping-pong 阈值=8，第 8 次交替调用触发熔断。"""
+    detector = ToolLoopDetector(enabled=True, threshold=99, global_limit=0)
+    for index in range(8):
+        tool_name = "get_dataset_schema" if index % 2 == 0 else "execute_sql_query"
+        verdict = detector.record(tool_name, {"n": index})
+        if index < 7:
+            assert verdict.fused is False
+    assert verdict.fused is True
+    assert verdict.count == 8
+    assert verdict.reason_code == "ping_pong"
 
 
 def test_workspace_write_resets_read_file_repeat_counter():

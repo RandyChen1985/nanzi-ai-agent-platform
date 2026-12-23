@@ -37,6 +37,77 @@ def resolve_model_api_base_url(
     return normalized_url or default_model_api_base_url(provider)
 
 
+def resolve_effective_llm_base_url(
+    provider: str | None,
+    configured_url: str | None,
+    system_base_url: str | None = None,
+) -> str | None:
+    """Return the same base_url the LLM client will actually use.
+
+    Priority mirrors ``AgentConfigProvider`` / ``get_llm_async``:
+    model-level URL → system ``llm_base_url`` / env → provider preset.
+    Credential host checks and runtime requests must share this one value.
+    """
+    configured = str(configured_url or "").strip()
+    if configured:
+        return configured
+    fallback = str(system_base_url or "").strip()
+    if fallback:
+        return fallback
+    return default_model_api_base_url(provider) or None
+
+
+def resolve_effective_base_url_for_model(
+    model_type: str | None,
+    provider: str | None,
+    configured_url: str | None,
+    system_base_url: str | None = None,
+    *,
+    embedding_fallback_url: str | None = None,
+) -> str | None:
+    """按模型类型的真实运行时口径解析 base_url。
+
+    LLM / multimodal 使用系统 ``llm_base_url`` 回退；STT 用 ``model URL →
+    provider 默认``；Embedding 的存量 ``embed_source=''`` 路径还允许把
+    ``embedding_fallback_url``（embed_api_url / llm_base_url）放在 provider 默认之前。
+    """
+    normalized_type = str(model_type or "").strip().lower()
+    if normalized_type == "embedding":
+        configured = str(configured_url or "").strip()
+        if configured:
+            return configured
+        fallback = str(embedding_fallback_url or "").strip()
+        if fallback:
+            return fallback
+        return default_model_api_base_url(provider) or None
+    if normalized_type == "stt":
+        return resolve_model_api_base_url(provider, configured_url)
+    return resolve_effective_llm_base_url(provider, configured_url, system_base_url)
+
+
+def resolve_effective_base_url_after_model_save(
+    model_type: str | None,
+    provider: str | None,
+    configured_url: str | None,
+    system_base_url: str | None = None,
+    *,
+    embedding_fallback_url: str | None = None,
+) -> str | None:
+    """草稿表单保存后的实际请求地址：create/update 会先补 provider 默认 URL。
+
+    test-config / discover / 凭据候选必须与保存后的模型地址同口径，否则会出现
+    测试走全局网关、保存后却固化供应商默认地址的错位。
+    """
+    persisted_url = resolve_model_api_base_url(provider, configured_url)
+    return resolve_effective_base_url_for_model(
+        model_type,
+        provider,
+        persisted_url,
+        system_base_url,
+        embedding_fallback_url=embedding_fallback_url,
+    )
+
+
 def azure_openai_request_config(
     configured_url: str | None,
     deployment_id: str,
@@ -109,5 +180,3 @@ def normalize_audio_transcriptions_endpoint(configured_url: str | None) -> str:
     else:
         new_path = f"{path}/v1/audio/transcriptions"
     return urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, ""))
-
-

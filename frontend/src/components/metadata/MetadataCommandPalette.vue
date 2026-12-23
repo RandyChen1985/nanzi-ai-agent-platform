@@ -260,7 +260,7 @@ onUnmounted(() => {
           <input
             ref="inputRef"
             v-model="query"
-            type="text"
+            type="search"
             :placeholder="`在「${datasetName || '当前数据集'}」中搜索表、字段、指标、关系或模块...`"
             class="flex-1 bg-transparent text-sm text-gray-900 placeholder-gray-400 focus:outline-none"
           />

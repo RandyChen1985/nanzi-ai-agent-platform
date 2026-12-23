@@ -150,7 +150,9 @@ def test_system_config_value_fields_use_a_white_fill_with_grey_disabled_state():
 @pytest.mark.parametrize(
     ("relative_path", "class_fragment", "expected_count"),
     [
-        ("views/SystemConfig.vue", "w-full border-0 bg-transparent p-0 text-sm text-gray-700", 1),
+        # 12-14 改版后桌面端搜索框挪进命令面板，移动端搜索框仍在 SystemConfig（字号 text-xs）
+        ("views/SystemConfig.vue", "w-full border-0 bg-transparent p-0 text-xs text-gray-700", 1),
+        ("components/system/ConfigCommandPalette.vue", "w-full border-0 bg-transparent p-0 text-sm text-gray-900", 1),
         # ChatCanvas 的复合控件内部输入框：代码/HTML/Markdown/CSV 源码编辑各一处
         # （CSV 源码编辑是「文本文件可见编辑按钮」那次新增的第四处）
         ("components/embed/ChatCanvas.vue", "border-0 bg-transparent outline-none focus:ring-0 resize-y", 4),

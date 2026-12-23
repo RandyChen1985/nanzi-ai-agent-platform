@@ -68,7 +68,8 @@ def test_model_registry_shows_dependent_thinking_controls():
     assert "modelForm.allow_disable_thinking ? '开启' : '关闭'" in source
     assert "thinking-option-card" in source
     assert "22 163 74" in source
-    assert "min-width: 4.5rem" in source
+    assert "width: 32px;" in source
+    assert "height: 18px;" in source
 
 
 def test_model_registry_preserves_hidden_values_and_sends_configuration():

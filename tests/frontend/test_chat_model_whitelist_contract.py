@@ -12,7 +12,7 @@ def test_model_api_exposes_chat_scoped_listing():
     assert "listAvailableForChat" in MODEL_API
     assert "scope: 'chat'" in MODEL_API
     # 管理端语义不能被改动
-    assert "list: (type?: string, includeInactive = false)" in MODEL_API
+    assert "list: (type?: string, includeInactive = false, includeReferenceCounts = false)" in MODEL_API
 
 
 def test_permission_dialogs_have_model_whitelist_page():

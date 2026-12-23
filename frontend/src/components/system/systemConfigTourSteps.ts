@@ -37,8 +37,8 @@ export const SYSTEM_CONFIG_TOUR_STEPS: SystemConfigTourStep[] = [
   {
     id: 'sys-tabs',
     selector: '[data-tour="sys-tabs"]',
-    title: '七个模块',
-    body: '系统配置分七块。这次只细讲「模型管理」和「参数配置」，其余几块等用到再看。',
+    title: '功能模块',
+    body: '系统配置里的几个模块都在这排 tab 里。这次只细讲「模型管理」和「参数配置」，其余几块等用到再看。',
     tab: 'models',
   },
   {
