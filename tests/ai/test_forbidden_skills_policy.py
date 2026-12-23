@@ -19,7 +19,6 @@ from app.services.ai.runtime.agentscope.workspace import discover_platform_skill
 from app.services.ai.skill_resolver import (
     list_skill_metas,
     resolve_skills_from_query,
-    scan_relevant_skills,
 )
 
 
@@ -74,24 +73,16 @@ def test_forbidden_global_skill_falls_back_to_the_users_own_same_named_skill(ski
     assert by_id["alpha"]["scope"] == "personal"
 
 
-def test_scan_and_mention_paths_cannot_reach_a_forbidden_skill(skills_env):
-    """关键词扫描与口头点名都走 list_skill_metas，禁用后应拿不到该技能。"""
-    scan_query = "演示 beta 的能力"
+def test_mention_path_cannot_reach_a_forbidden_skill(skills_env):
+    """口头点名走 list_skill_metas，禁用后应拿不到该技能。"""
     mention_query = "使用 beta 技能"
 
-    # 对照：不禁时两条路都能命中，证明下面的"拿不到"不是因为查询本身无效
-    assert any(meta["id"] == "beta" for meta in scan_relevant_skills(scan_query, user_info={"id": 1}))
+    # 对照：不禁时能命中，证明下面的"拿不到"不是因为查询本身无效
     assert any(
         meta["id"] == "beta"
         for meta in resolve_skills_from_query(mention_query, user_info={"id": 1})
     )
 
-    assert not any(
-        meta["id"] == "beta"
-        for meta in scan_relevant_skills(
-            scan_query, user_info={"id": 1}, excluded_skill_ids={"beta"}
-        )
-    )
     assert not any(
         meta["id"] == "beta"
         for meta in resolve_skills_from_query(
@@ -198,17 +189,18 @@ async def test_skill_tools_hide_and_reject_forbidden_skills(skills_env, monkeypa
 
 
 def test_injector_wires_forbidden_skills_into_every_injection_path():
-    """注入器每条路（挂载 / 点名 / 扫描）都必须带上禁用集合。
+    """注入器每条路（挂载 / 点名）都必须带上禁用集合。
 
     只做源码级契约：过滤本身落在 list_skill_metas / drop_forbidden_skill_items，行为由上面的
-    用例覆盖；这里守住接线——首版实现只改了挂载，把点名与扫描漏掉了。
+    用例覆盖；这里守住接线——首版实现只改了挂载，把点名给漏掉了。
+    自动扫描已退出主路径（改由常驻目录的 build_skill_catalog_entries 走同一份
+    list_skill_metas + forbidden 过滤），所以这里只剩点名一处 skill_filter。
     注：原先还有第四条「新会话首轮门禁」，该门禁已整体移除（它对所有智能体无条件预载
     using-superpowers，见 tests/services/test_forbidden_policy_consistency.py 第 9 节）。
     """
     source = Path("app/services/ai/skills/injector.py").read_text(encoding="utf-8")
 
-    # 两处 skill_filter 定义（点名、扫描）都要补上禁用集合
-    assert source.count('skill_filter["excluded_skill_ids"] =') == 2
+    # 点名一处 skill_filter 定义要补上禁用集合（扫描那条路已删除）
+    assert source.count('skill_filter["excluded_skill_ids"] =') == 1
     # 挂载路径不走 skill_filter，单独过滤
     assert "drop_forbidden_skill_items(" in source
-

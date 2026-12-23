@@ -152,3 +152,43 @@ def test_inherited_keys_are_declared_in_one_place():
         "reasoning_effort",
         "image_size",
     )
+
+
+@pytest.mark.asyncio
+async def test_dispatch_injects_skill_catalog_into_target_system_prompt(monkeypatch):
+    """委派子智能体绕过 AssembleStep，派发前也要补上自己的可用技能目录。"""
+    captured = {}
+
+    async def fake_dispatch(target_config, query, sub_history, **kwargs):
+        captured["config"] = target_config
+        return object()
+
+    async def fake_catalog(user_info, agent_config):
+        return "[Available Skills Catalog]\n- 委派子智能体目录（skill_id: sub-skill，personal）"
+
+    monkeypatch.setattr("app.services.ai.dispatcher.AgentDispatcher.dispatch", fake_dispatch)
+    monkeypatch.setattr("app.services.ai.skills.catalog.build_skill_catalog_block", fake_catalog)
+    target_config = SimpleNamespace(
+        agent_id="sub-agent",
+        system_prompt="子智能体原始 system prompt",
+        skills_custom=False,
+        skills=[],
+    )
+
+    await delegation._dispatch_sub_agent_executor(
+        target_config,
+        "帮我查一下",
+        [],
+        trace_id="trace-catalog",
+        trace_buffer=[],
+        permission_options={},
+        user_info={"user_id": 1},
+        conversation_id="conv-child",
+        turn_decision=SimpleNamespace(),
+        parent_execution_options={},
+    )
+
+    prompt = captured["config"].system_prompt
+    assert prompt.startswith("子智能体原始 system prompt")
+    assert "[Available Skills Catalog]" in prompt
+    assert "sub-skill" in prompt

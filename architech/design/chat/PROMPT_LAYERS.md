@@ -36,8 +36,8 @@
 
 | 顺序（代码先后） | 块 | 条件 |
 |------------------|-----|------|
-| 1 | `[Active Skills Loaded]` + 技能摘要（**非** SKILL.md 全文） | 挂载或口头解析；全文须 `read_skill_instruction` |
-| 2 | `[Skill Discovery Hint]` | 未加载任何技能 |
+| 1 | `[Available Skills Catalog]` + `[Active Skills Loaded]` | LOCAL 每轮注入可用技能目录；挂载 / 口头点名 / 追问技能可选，是否读全文看块内标记 |
+| 2 | `[Skill Discovery Hint]` | 技能目录为空或构建失败时回退 |
 | 3 | — | `resolve_turn_for_session`（不直接改 prompt） |
 | 4 | `[Memory Profile]` LTM JSON | `should_inject_ltm` |
 | 5 | `[跨会话记忆检索]` | `should_inject_memory_recall_hint` + 记忆服务开启 |
@@ -52,8 +52,9 @@
 [System Preloaded Memories]    ← 可选
 [跨会话记忆检索]               ← 可选
 [Memory Profile]               ← 可选
-[Skill Discovery Hint]         ← 可选
-[Active Skills Loaded]（摘要）  ← 可选；全文走 read_skill_instruction
+[Available Skills Catalog]      ← LOCAL 每轮可用技能目录（预算内）
+[Active Skills Loaded]（摘要/全文）← 挂载 / 点名 / 追问；按块内标记决定是否 read_skill_instruction
+[Skill Discovery Hint]          ← 仅目录为空或构建失败时回退
 ────────────────────────────
 智能体 DB system_prompt        ← 领域专规（栈底）
 ```
@@ -66,7 +67,7 @@
 
 ```text
 stable_prefix = [全局守则] + [用户画像] + [DB system_prompt]
-dynamic_suffix = [预加载记忆] + [跨会话 hint] + [LTM] + [技能摘要/发现 hint] …
+dynamic_suffix = [预加载记忆] + [跨会话 hint] + [LTM] + [技能目录/技能摘要/发现 hint] …
 full_text = stable_prefix + CACHE_BOUNDARY + dynamic_suffix   （有动态块时）
 ```
 
@@ -122,7 +123,7 @@ graph TD
         M1_2["[System Preloaded Memories] (历史回忆，可选)"]
         M1_3["[跨会话记忆检索提示] (可选)"]
         M1_4["[Memory Profile] (用户LTM长期记忆，可选)"]
-        M1_5["[Active Skills Loaded / Skill Scan] (已挂载或自动扫描技能摘要，可选)"]
+        M1_5["[Available Skills Catalog] / [Active Skills Loaded] (技能目录 + 已挂载/点名技能，可选)"]
         M1_6["智能体 DB system_prompt (智能体本身的专规，最底层栈底)"]
     end
 
@@ -150,7 +151,8 @@ HumanMessage       ← 本轮用户（见 §4）
   - **记忆对照表**：指导模型在遇到特定意图（如“上次我们聊了啥”、“我的偏好是...”）时，应该优先去调用哪个具体工具。
 - **`[System Preloaded Memories]`（系统预加载记忆，可选）**：当系统检测到用户有回忆意图（如输入“上一次讨论的内容”）时，主动调阅关联的每日摘要或会话摘要注入此处。
 - **`[Memory Profile]`（长期偏好记忆，可选）**：从 Redis 捞取出的用户长期 Facts 与偏好（LTM），让模型在回答时无感融合。
-- **`[Active Skills Loaded]`（已挂载技能摘要，可选）**：用户挂载的工作流技能。此处仅注入 **Frontmatter 摘要**，强力约束模型必须先调用 `read_skill_instruction` 读完 `SKILL.md` 全文后才能开始执行，严禁编造。
+- **`[Available Skills Catalog]`（每轮可用技能目录，可选）**：LOCAL 引擎每轮按预算注入当前智能体 / 用户可用的技能（个人优先、同源折叠）；模型按语义选中后调用 `read_skill_instruction` 读全文，未列出目标技能时用 `list_available_skills(keyword=...)`。目录为空或构建失败时才回退 `[Skill Discovery Hint]`。
+- **`[Active Skills Loaded]`（挂载 / 点名 / 追问技能，可选）**：用户挂载、口头点名或追问延续的技能；额度允许时可预载全文，否则为 Frontmatter 摘要。按块内「完整指令」状态决定是否先调用 `read_skill_instruction`，严禁编造。
 - **`智能体 DB system_prompt`（智能体专规，栈底）**：运营或开发人员在智能体后台配置的提示词，如特定角色的设定、输出语气、专有口径等。
 
 #### 2. Session Runtime Context（Runtime Context，通常在调试端 / Embed 启用）
@@ -194,7 +196,7 @@ HumanMessage       ← 本轮用户（见 §4）
 | 放全局常量 | 放条件 prepend | 放智能体 DB | 放执行器 |
 |------------|----------------|-------------|----------|
 | 安全、保密、反幻觉 | LTM、跨会话、预加载记忆 | 领域角色、输出格式、ChatBI 口径 | SQL 计划（enable_sql_plan）、数据集目录（自动注入，无需占位符）、知识库模式 |
-| 优先级、默认中文 | 技能全文 / 发现 hint / **主助手 Skill 自动扫描** | 业务口径与非数据类专规（数据集目录由平台注入，不必写占位符） | Few-Shot 案例块 |
+| 优先级、默认中文 | 技能目录 / 技能全文 / 发现 hint | 业务口径与非数据类专规（数据集目录由平台注入，不必写占位符） | Few-Shot 案例块 |
 | 工具通则、记忆对照表、仅调用已绑定工具 | — | 运维「必须推荐问题」等 | Assistant **工具预检**（`tool_nudge_policy`） |
 | — | — | — | 移动/桌面 UI → `injected_context`（独立 SystemMessage） |
 
@@ -208,7 +210,7 @@ HumanMessage       ← 本轮用户（见 §4）
 | 编排注入顺序 | `app/services/ai/agent_service.py` |
 | Prompt 缓存重排 / stable_prefix | `app/services/ai/prompt_assembler.py` |
 | 工具预检 | `app/services/ai/tool_nudge_policy.py` |
-| Skill 自动扫描 | `app/services/ai/skill_resolver.py` |
+| 技能目录常驻（构造 + 预算） | `app/services/ai/skills/catalog.py` |
 | ChatBI / Assistant / Knowledge 执行器 | `app/services/ai/executors/prompts.py` |
 | 跨会话 hint | `app/services/ai/memory_recall_policy.py` |
 | 通用请求分类裁剪 | `app/services/ai/turn_classifier.py` |

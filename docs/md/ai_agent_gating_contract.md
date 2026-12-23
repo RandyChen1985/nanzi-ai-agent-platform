@@ -186,7 +186,7 @@ Main 与 ChatBI 的最终事实判断统一委托给 `GroundingService.audit()`�
 8. 动态只读 MCP（查询、检索、获取、读取、查看类或 `annotations.readOnlyHint=true`）成功后签发 `external_tool`，成功空结果允许证明“暂无数据”。公开信息、运行状态及 `UNKNOWN` 请求只有在答案与结果不可逆内容指纹重合时才正常通过；该回执不能替代明确要求的 `internal_data`、`internal_knowledge` 等来源，疑似内部业务数据表也不会被它放行。MCP `isError`、SDK 异常、Generic API HTTP 4xx/5xx 不签发回执；创建、更新、删除、写入、发送、预订和执行类 MCP 不自动签发读取型事实凭证。
 9. AgentScope 原生工具与普通运行时工具共享证据签发入口；Main、KnowledgeAgent、ChatBI 的隐式工具统一补齐元数据。permission/external execution 挂起快照必须保存当前证据回执，并在恢复时校验用户与会话范围后恢复。
 10. **工具预检**（`tool_nudge_policy.resolve_tool_nudge`）：由已绑定工具的 `name + description` 与问题相关度驱动；配置 `agent_tool_preflight_mode`：`off` / `soft`（默认，注入便签）/ `hard`（便签 + 首步 `ToolChoice`）。问候、元操作、记忆类工具（`memory_search` 等）不促发。
-11. **Skill 自动扫描**（仅主助手）：未挂载/解析技能时，按 `skill_auto_scan_*` 配置扫描技能库并注入摘要（全文仍须 `read_skill_instruction`）。
+11. **Skill 目录常驻**：每轮 system prompt 的 `[Available Skills Catalog]` 动态段注入当前可用技能目录（`name` + `skill_id` + 截断 description；预算为总字符 / 单条描述 / 条数，默认 4000 / 100 / 50），模型按语义选技能后再 `read_skill_instruction` 读全文。目录来自当前智能体白名单 + `forbidden_skills` + `enabled` 过滤后的集合，个人优先、同源折叠；原先的 `skill_auto_scan_*` 词法自动扫描已退出主路径。目录有预算，未列出目标技能时用 `list_available_skills(keyword=...)` 搜索，也用于用户询问「我有哪些技能」。委派子智能体、多智能体 secondary、ChatBI handoff 不走 `AssembleStep`，但也在 dispatch 前复用同一 builder 注入目录。
 12. 绑定工具时必须走 AgentScope runtime tool 权限门控。
 13. 没有工具时走 simple synthesis，不适用工具权限/外部执行挂起。
 

@@ -1399,10 +1399,12 @@ flowchart LR
 #### 3.3.3 大模型是如何“动态发现与按需加载”技能的？
 
 - **痛点**：如果企业沉淀了 100 个技能，一次性全塞给大模型会导致上下文瞬间溢出且大幅消耗费用。
-- **解决机制（两段式按需加载）**：
-  1. **候选筛选**：会话开始（以及每轮新输入）时，按**关键词/词法相关度**对技能 `description` 打分（不是向量语义检索），默认阈值 `skill_auto_scan_min_score = 0.45`，个人技能额外加权；命中的技能只注入「id + 名称 + 一句话描述」的摘要；
-  2. **全文按需读取**：模型判断需要某个技能时，调用 `list_available_skills` 拿到清单、再用 `read_skill_instruction` 读取该技能 `SKILL.md` 全文（甚至 `references/` 下的单个文件）。
-- 管理员还可开启 `skill_auto_full_load_enabled`（默认关闭），对高分技能自动注入全文：阈值 `skill_auto_full_load_min_score`（默认 0.75）、单轮最多 `skill_auto_full_load_max_count`（≤3）个。
+- **解决机制（目录常驻 + 按需加载）**：
+  1. **目录常驻**：每轮把当前智能体 / 当前用户可用的技能目录（`skill_id` + 名称 + 截断描述）放进 system prompt 的 `[Available Skills Catalog]` 动态段；模型按用户问题语义判断是否需要技能。**原先按关键词撞词的 `skill_auto_scan_*` 自动扫描已退出主路径**。
+  2. **目录有预算**：默认总 4000 字符 / 单条描述 100 字 / 最多 50 条。超出时先保留 `name + skill_id`，再截断或舍弃描述，并提示用 `list_available_skills(keyword=...)` 搜索（未列出≠不存在）。目录只来自白名单 + `forbidden_skills` + `enabled` 过滤后的可用集合，个人技能优先、同源折叠。
+  3. **全文按需读取**：模型选定后调用 `read_skill_instruction(skill_id)` 读取该技能 `SKILL.md` 全文（甚至 `references/` 下的单个文件）。
+- 委派子智能体、多智能体编排里的 secondary 智能体、ChatBI handoff 的目标智能体不走 `AssembleStep` 的 prompt 装配，但也在派发前复用同一份 `build_skill_catalog_block` 注入各自的可用技能目录。
+- 用户显式挂载 / 口头点名 / 紧邻追问延续仍注入 `[Active Skills Loaded]`，并按 `skill_auto_full_load_enabled`（默认开启）等配置预载全文（单轮最多 `skill_auto_full_load_max_count` ≤3 个）；词法扫描路径及其分数阈值已移除。
 
 ---
 

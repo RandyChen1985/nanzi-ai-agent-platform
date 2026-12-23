@@ -96,17 +96,22 @@ export const INJECTION_GROUPS: InjectionGroup[] = [
   {
     key: 'skills',
     title: '技能',
-    summary: '已加载技能摘要 / 未挂载时的发现提示',
+    summary: '每轮可用技能目录 / 已挂载或点名的技能',
     items: [
       {
+        name: '[Available Skills Catalog]',
+        pill: { label: '每轮可用技能', kind: 'cond' },
+        desc: '当前智能体的可用技能目录：`name` + `skill_id` + 截断后的 description（总预算、单条描述、条数均可配置）。模型按语义判断有明显适用的技能后，再调用 `read_skill_instruction(skill_id)` 读全文；未列出目标技能时用 `list_available_skills(keyword=...)` 搜索。仅 LOCAL 引擎注入。',
+      },
+      {
         name: '[Active Skills Loaded]',
-        pill: { label: '已挂载技能', kind: 'cond' },
-        desc: '只给 frontmatter 摘要，不含 SKILL.md 全文；模型必须先 `read_skill_instruction` 才能执行。',
+        pill: { label: '挂载 / 点名', kind: 'cond' },
+        desc: '挂载、口头点名或追问延续的技能块：有摘要，也有额度允许时预载的完整 SKILL.md；按块内「完整指令」标记决定直接执行还是先 `read_skill_instruction`。',
       },
       {
         name: '[Skill Discovery Hint]',
-        pill: { label: '未挂载任何技能', kind: 'cond' },
-        desc: '告知技能库目录与发现方式，避免模型凭空回答或声称自己具备某能力。',
+        pill: { label: '目录为空时兜底', kind: 'cond' },
+        desc: '技能目录为空或构建失败时的发现提示，引导用 `list_available_skills` 查技能摘要。',
       },
     ],
   },

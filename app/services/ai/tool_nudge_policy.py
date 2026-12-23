@@ -49,7 +49,15 @@ def extract_active_skill_state(system_content: Optional[str]) -> tuple[bool, boo
         ``(has_active_skills, has_full_preloaded_skill, summary_only_skill_ids)``
     """
     text = str(system_content or "")
-    if "[Active Skills Loaded]" not in text:
+    # 平台技能使用说明文案里也会出现裸的 ``[Active Skills Loaded]`` 字样；只有
+    # skills_profile 真正带出技能块时才会出现下面这两个块头之一，不能只看 marker。
+    if (
+        "[Active Skills Loaded]" not in text
+        or (
+            "=== 已启用技能:" not in text
+            and "=== 已匹配技能:" not in text
+        )
+    ):
         return False, False, ()
     has_full = (
         "--- BEGIN SKILL.md ---" in text

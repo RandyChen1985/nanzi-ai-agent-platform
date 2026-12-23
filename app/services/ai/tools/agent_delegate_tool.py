@@ -3069,6 +3069,12 @@ async def _dispatch_sub_agent_executor(
             continue
         sub_execution_options[option_key] = option_value
 
+    # 委派子智能体不走 AssembleStep 的 prompt 组装，派发前补挂它自己的可用技能目录
+    # （复用与主流程同一份目录构造 / 预算 / 权限过滤；幂等）。
+    from app.services.ai.skills.catalog import attach_skill_catalog_to_config
+
+    await attach_skill_catalog_to_config(target_config, user_info)
+
     return await AgentDispatcher.dispatch(
         target_config,
         query,

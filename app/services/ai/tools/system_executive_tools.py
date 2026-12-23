@@ -663,7 +663,10 @@ async def list_available_skills(
     limit: Optional[int] = _SKILL_LIST_LIMIT_DEFAULT,
     include_unavailable_skills: bool = False,
 ) -> str:
-    """列出当前会话可用的技能摘要（已启用），供智能体按 id/描述判断是否需要读取具体技能。
+    """列出当前会话可用的技能摘要（已启用）。
+
+    优先使用 system prompt 里每轮常驻的 `[Available Skills Catalog]` 来做语义选择；
+    当目录因预算被截断、没看到目标技能，或需要按关键词查找时，再用本工具配合 keyword 搜索。
 
     返回 JSON 对象：`{"total": N, "returned": M, "truncated": bool, "skills": [...]}`，
     每个技能含 id / name / description / scope / available。
@@ -934,7 +937,9 @@ def _describe_skill_lookup_failure(
 @tool
 async def read_skill_instruction(skill_id: str, path: Optional[str] = None) -> str:
     """
-    读取技能指令与技能包内资源。调用前应先使用 list_available_skills 确认技能存在且适用。
+    读取技能指令与技能包内资源。调用前先根据 `[Available Skills Catalog]` 或
+    `[Active Skills Loaded]` 判断技能是否适用；目录里没看到时可用 list_available_skills
+    （keyword=...）确认。
     不传 path：读取该技能 SKILL.md 全文，并附上技能包内其他资源文件清单（references/、scripts/ 等）。
     传 path：读取技能包内的单个资源文件，如 path="references/calc-rules.md"、"scripts/run.py"。
     仅允许读取当前会话可见技能：智能体开启「自定义技能」时，**公共技能与个人技能都必须
@@ -1038,8 +1043,11 @@ async def read_skill_instruction(skill_id: str, path: Optional[str] = None) -> s
             )
         # 动态通过 read_skill_instruction 加载 SKILL.md 时补记技能激活统计（读取附带 path 不重复计数；
         # 若存在当前 AgentContext，同一轮内重复读取同一技能 SKILL.md 也只记 1 次，避免虚高）。
+        # 用户可见的技能提示与追问缓存不依赖统计服务：每一步单独兜底，统计 Redis 抖动
+        # 不能把「已启用技能」日志 / 最近技能缓存一起吞掉。
         try:
             recorded_set = None
+            enabled_logged_ids = None
             if ctx is not None:
                 recorded_set = getattr(ctx, "_recorded_skill_activations", None)
                 if not isinstance(recorded_set, set):
@@ -1048,14 +1056,82 @@ async def read_skill_instruction(skill_id: str, path: Optional[str] = None) -> s
                         setattr(ctx, "_recorded_skill_activations", recorded_set)
                     except Exception:
                         recorded_set = None
+                # UI 状态单独去重：摘要态技能虽然已记过统计，但读全文后仍要把前端
+                # 的「候选技能」升级成「已启用技能」，不能被统计去重一起挡住。
+                enabled_logged_ids = getattr(ctx, "_skill_enabled_logged_ids", None)
+                if not isinstance(enabled_logged_ids, set):
+                    enabled_logged_ids = set()
+                    try:
+                        setattr(ctx, "_skill_enabled_logged_ids", enabled_logged_ids)
+                    except Exception:
+                        enabled_logged_ids = None
             if recorded_set is None or safe_skill_id not in recorded_set:
-                from app.services.ai.skills_stats_service import skills_stats_service
+                # 目录常驻后，这条读取路径就是「模型选中技能」的主入口：读成功后把
+                # 它记进会话级最近技能缓存，下一轮「按刚才流程再跑」才接得上追问延续。
+                # 委派子智能体的 conversation_id 是 child_session_id，主会话下一轮读的是
+                # parent_conversation_id，所以两层都记（没有父会话时只记当前会话）。
+                try:
+                    from app.services.ai.skills.injector import (
+                        get_recent_session_skills,
+                        remember_recent_session_skills,
+                    )
 
-                await skills_stats_service.record_activations([safe_skill_id])
+                    conversation_ids = []
+                    if ctx is not None:
+                        current_cid = getattr(ctx, "conversation_id", None)
+                        if current_cid:
+                            conversation_ids.append(current_cid)
+                        parent_cid = getattr(ctx, "parent_conversation_id", None)
+                        if parent_cid and parent_cid not in conversation_ids:
+                            conversation_ids.append(parent_cid)
+                    for conversation_id in conversation_ids:
+                        recent_ids = list(
+                            get_recent_session_skills(user_info, conversation_id)
+                        )
+                        # 同一轮可能连续读 A、B 两个技能：当前读的放最前，保留之前读过的，
+                        # 下一轮追问才能拿到最近两项；replace 会把 A 吃掉。
+                        merged_ids = [
+                            safe_skill_id,
+                            *[rid for rid in recent_ids if rid != safe_skill_id],
+                        ][:5]
+                        remember_recent_session_skills(
+                            user_info, conversation_id, merged_ids
+                        )
+                except Exception as remember_err:  # noqa: BLE001
+                    logger.debug("[Skills] Remembering dynamic skill read failed: %s", remember_err)
+            if enabled_logged_ids is None or safe_skill_id not in enabled_logged_ids:
+                # 目录选中→read 是新的主路径：旧的词法扫描走 skills_log_callback 发
+                # 「已启用技能」日志，这里也要补一条，前端 skillFlowBadges 才显示技能提示。
+                try:
+                    from app.services.ai.skills.injector import SkillInjector
+
+                    skill_log_chunk = SkillInjector.build_skill_log_chunk(
+                        safe_skill_id,
+                        str(matched.get("name") or safe_skill_id),
+                        (
+                            "已读取完整技能说明，"
+                            f"本轮可直接按该技能执行。scope={scope}"
+                        ),
+                    )
+                    event_queue = getattr(ctx, "event_queue", None) if ctx is not None else None
+                    if event_queue is not None:
+                        event_queue.put_nowait(skill_log_chunk)
+                except Exception as ui_log_err:  # noqa: BLE001 - 提示日志失败不能影响技能读取
+                    logger.debug("[Skills] Emitting frontend skill log failed: %s", ui_log_err)
+                if enabled_logged_ids is not None:
+                    enabled_logged_ids.add(safe_skill_id)
+            if recorded_set is None or safe_skill_id not in recorded_set:
+                # 统计是旁路：失败不能影响上面已经发出的 UI 提示与最近技能缓存。
+                try:
+                    from app.services.ai.skills_stats_service import skills_stats_service
+
+                    await skills_stats_service.record_activations([safe_skill_id])
+                except Exception as stats_err:  # noqa: BLE001
+                    logger.debug("[SkillsStats] Recording dynamic skill read failed: %s", stats_err)
                 if recorded_set is not None:
                     recorded_set.add(safe_skill_id)
-        except Exception as stats_err:
-            logger.debug("[SkillsStats] Recording dynamic skill read failed: %s", stats_err)
+        except Exception as record_err:
+            logger.debug("[Skills] Post-read bookkeeping failed: %s", record_err)
         return f"{header}\n{content}"
     except ValueError as e:
         return f"错误：非法技能 ID，{str(e)}"

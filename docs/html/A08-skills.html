@@ -24,7 +24,7 @@
   <!-- ========== 导言 ========== -->
   <section style="margin:0 0 20px 0;">
     <p style="margin:0;font-size:15px;color:#374151;line-height:1.9;">
-      如果说<strong>系统提示词</strong>决定智能体「是谁」，<strong>工具（Tools / MCP）</strong>决定它「能动手做什么」，那 <strong>Skills</strong> 就是可版本管理的「怎么干」——把 SOP、约束、检查清单沉淀成一份份 <code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">SKILL.md</code>。NanZi 实现了<strong>平台 / 个人双轨目录</strong>、<strong>智能体版本白名单挂载</strong>、<strong>提及命中与自动扫描</strong>、<strong>个人技能审核发布到平台库</strong>，以及对话内 <code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">list / read / create</code> 三件套工具。本篇按「背景 → 架构 → 创建 → 管理审核 → 触发使用 → 工具 → FAQ」展开。
+      如果说<strong>系统提示词</strong>决定智能体「是谁」，<strong>工具（Tools / MCP）</strong>决定它「能动手做什么」，那 <strong>Skills</strong> 就是可版本管理的「怎么干」——把 SOP、约束、检查清单沉淀成一份份 <code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">SKILL.md</code>。NanZi 实现了<strong>平台 / 个人双轨目录</strong>、<strong>智能体版本白名单挂载</strong>、<strong>提及命中与目录常驻</strong>、<strong>个人技能审核发布到平台库</strong>，以及对话内 <code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">list / read / create</code> 三件套工具。本篇按「背景 → 架构 → 创建 → 管理审核 → 触发使用 → 工具 → FAQ」展开。
     </p>
   </section>
 
@@ -72,7 +72,7 @@
     </p>
     <p style="margin:0 0 8px 0;font-size:14px;color:#374151;line-height:1.9;">
       • <strong>文件化</strong>：不再只是控制台里一段不可 diff 的富文本，而是仓库里的目录 + Markdown。<br/>
-      • <strong>元数据化</strong>：YAML frontmatter 描述 id、名称、适用场景（description），方便列表、搜索、自动匹配。<br/>
+      • <strong>元数据化</strong>：YAML frontmatter 描述 id、名称、适用场景（description），方便列表、搜索、语义匹配。<br/>
       • <strong>可附资源</strong>：references、样例、脚本与主说明书同仓，而不是散落在聊天记录。<br/>
       • <strong>可移植</strong>：一份 Skill 包可以在本机 IDE Agent、企业平台、开源 CLI（如 <code style="background:#f3f4f6;padding:1px 4px;border-radius:3px;">npx skills</code>）之间迁移——NanZi 宿主机映射安装正是接上这条生态链。
     </p>
@@ -141,7 +141,7 @@
   <section style="margin:0 0 12px 0;padding:14px 16px;background:#ecfeff;border:1px solid #a5f3fc;border-radius:10px;">
     <p style="margin:0 0 8px 0;font-size:15px;font-weight:bold;color:#0e7490;line-height:1.5;">为什么企业 Agent 平台特别需要 Skills？</p>
     <p style="margin:0;font-size:14px;color:#374151;line-height:1.9;">
-      真实业务天然「流程密集」：客服回访有情绪分级、故障有升级路径、周报有固定结构、主助手还要自动扫描相关打法。如果全靠一条巨石 prompt：
+      真实业务天然「流程密集」：客服回访有情绪分级、故障有升级路径、周报有固定结构、主助手还要从可用技能里按语义选用相关打法。如果全靠一条巨石 prompt：
       <br/>• 改一版客服口径，会误伤闲聊与知识库问答；
       <br/>• 个人摸索出的回访/排障打法无法沉淀成团队资产；
       <br/>• 生产环境无法对主助手做「只挂白名单技能」的收敛。
@@ -392,7 +392,7 @@ enabled: true<br/>
   </section>
 
   <section style="margin:0 0 16px 0;padding:12px 14px;background:#fffbeb;border-left:4px solid #d97706;border-radius:0 8px 8px 0;">
-    <p style="margin:0;font-size:14px;color:#92400e;line-height:1.85;"><strong>小建议：</strong>个人先用方式 A/C/D2 打磨 → 再走提审进平台库；D1（npx 装全局）适合引入社区现成 Skill，装完记得在技能工作台核对 frontmatter 与启停。description 写清楚「适用场景」，否则自动扫描很难命中。</p>
+    <p style="margin:0;font-size:14px;color:#92400e;line-height:1.85;"><strong>小建议：</strong>个人先用方式 A/C/D2 打磨 → 再走提审进平台库；D1（npx 装全局）适合引入社区现成 Skill，装完记得在技能工作台核对 frontmatter 与启停。description 写清楚「适用场景」，模型才能从技能目录里准确判断是否适用。</p>
   </section>
 
   <section style="margin:28px 0;height:1px;background:#e5e7eb;"></section>
@@ -511,32 +511,29 @@ enabled: true<br/>
   </section>
 
   <section style="margin:0 0 12px 0;padding:14px 16px;background:#fffbeb;border:1px solid #fde68a;border-radius:10px;">
-    <p style="margin:0 0 8px 0;font-size:15px;font-weight:bold;color:#b45309;"><code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">scan_relevant_skills</code> · 自动扫描</p>
+    <p style="margin:0 0 8px 0;font-size:15px;font-weight:bold;color:#b45309;"><code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">[Available Skills Catalog]</code> · 目录常驻（代替自动扫描）</p>
     <p style="margin:0 0 8px 0;font-size:14px;color:#374151;line-height:1.85;">
-      用户<strong>没点名</strong>，但问题像某套 SOP 时，由<strong>主助手</strong>（id 如 <code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">sys-agent-chat</code>，或 slug assistant / main / general-chat）自动扫描。配置项：<code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">skill_auto_scan_enabled</code>（默认 true）、<code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">skill_auto_scan_min_score</code>（默认 0.45）、max_results 默认 1（调用方可配置）。过短/寒暄不扫；个人技能略加分。
+      每轮把当前智能体 / 当前用户可用的技能目录（<code>skill_id</code> + 名称 + 截断后的 description）注入 system prompt 的 <code>[Available Skills Catalog]</code> 动态段；模型按用户问题语义判断是否有明显适用的技能，选中后再用 <code>read_skill_instruction</code> 读全文。原来的 <code>skill_auto_scan_enabled</code> / <code>skill_auto_scan_min_score</code> / <code>skill_auto_scan_max_results</code> 词法自动扫描已移除。
     </p>
-    <p style="margin:0 0 4px 0;font-size:13px;font-weight:bold;color:#92400e;">场景示例（假设库里有 description 写清场景的技能）：</p>
     <p style="margin:0;font-size:13px;color:#374151;line-height:1.85;">
-      • 用户：「帮我写一份<strong>售后回访话术</strong>，客户投诉物流延迟」→ 可能扫中 <code style="background:#fef3c7;padding:1px 4px;border-radius:2px;">cs-callback-script</code><br/>
-      • 用户：「机房巡检发现一台服务器温度偏高，按标准流程处理」→ 可能扫中 <code style="background:#fef3c7;padding:1px 4px;border-radius:2px;">dc-incident-sop</code><br/>
-      • 用户：「你好」/「在吗」→ <strong>不扫</strong>（寒暄短路）
+      目录有预算：<code>skill_catalog_max_chars=4000</code> / <code>skill_catalog_desc_chars=100</code> / <code>skill_catalog_max_entries=50</code>；超限时先保 name + skill_id，再截断或舍弃描述，并提示用 <code>list_available_skills(keyword=...)</code> 搜索（未列出≠不存在）。目录只来自白名单 + forbidden_skills + enabled 过滤后的可用集合；显式挂载 / 口头点名 / 追问延续仍走 <code>[Active Skills Loaded]</code>。
     </p>
   </section>
 
   <section style="margin:0 0 12px 0;padding:14px 16px;background:#ecfeff;border:1px solid #a5f3fc;border-radius:10px;">
     <p style="margin:0 0 8px 0;font-size:15px;font-weight:bold;color:#0e7490;">全文预加载</p>
     <p style="margin:0 0 8px 0;font-size:14px;color:#374151;line-height:1.85;">
-      高相关时把 <code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">SKILL.md</code> 正文预注入，减少再调 <code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">read_skill_instruction</code>。<code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">skill_auto_full_load_enabled</code> 默认 true；扫描路径需分 ≥ <code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">skill_auto_full_load_min_score</code>（默认 0.75）；条数与字节有上限（默认 64 KB，上限 256 KB）；已挂载/提及命中路径无分数门槛直接满载，扫描路径需达阈值。
+      显式挂载 / 口头点名命中时把 <code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">SKILL.md</code> 正文预注入，减少再调 <code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">read_skill_instruction</code>；<code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">skill_auto_full_load_enabled</code> 默认 true，无分数门槛，条数与字节有上限（默认/上限均为 64 KB）。词法扫描路径及 <code style="background:#f3f4f6;padding:1px 5px;border-radius:3px;font-size:13px;">skill_auto_full_load_min_score</code> 已移除。
     </p>
     <p style="margin:0;font-size:13px;color:#0e7490;line-height:1.8;">
-      <strong>例子：</strong>用户说「使用售后回访技能写物流延误安抚话术」且命中分很高 → Active Skills 里直接带上完整 workflow（分级 → 共情 → 取证清单 → 可承诺边界），模型可不先调 read，直接按步骤组织回复；若只注入了摘要，你会在思考链路里看到随后的 <code style="background:#cffafe;padding:1px 4px;border-radius:2px;">read_skill_instruction</code>。
+      <strong>例子：</strong>用户说「使用售后回访技能写物流延误安抚话术」（口头点名命中） → Active Skills 里直接带上完整 workflow（分级 → 共情 → 取证清单 → 可承诺边界），模型可不先调 read，直接按步骤组织回复；若只注入了摘要，你会在思考链路里看到随后的 <code style="background:#cffafe;padding:1px 4px;border-radius:2px;">read_skill_instruction</code>。
     </p>
   </section>
 
   <section style="margin:0 0 12px 0;padding:14px 16px;background:#f0fdf4;border:1px solid #a7f3d0;border-radius:10px;">
     <p style="margin:0 0 8px 0;font-size:15px;font-weight:bold;color:#065f46;">会话里手动挂载</p>
     <p style="margin:0 0 8px 0;font-size:14px;color:#374151;line-height:1.85;">
-      聊天输入区「+」打开技能级联：选个人或平台可见技能，本轮挂载后进入 Active Skills。适合「这轮明确要按某本手册执行」，比赌自动扫描更稳。
+      聊天输入区「+」打开技能级联：选个人或平台可见技能，本轮挂载后进入 Active Skills。适合「这轮明确要按某本手册执行」，比让模型自行从目录判断更稳。
     </p>
     <p style="margin:0;font-size:13px;color:#065f46;line-height:1.85;">
       <strong>操作示例：</strong>① 点「+」→ 技能 → 勾选「售后回访话术」；② 再输入「客户投诉物流延误，帮我写回访」。即使话里不提「技能」二字，本轮也会带着该 SKILL 的约束（先共情、不编造轨迹、政策外赔偿需确认等）进入执行链。
@@ -700,9 +697,9 @@ enabled: true<br/>
           <td style="padding:7px 6px;border:1px solid #fee2e2;background:#fff5f5;">到目标 Agent 版本勾选新平台 skill_id 并保存发布</td>
         </tr>
         <tr>
-          <td style="padding:7px 6px;border:1px solid #fee2e2;background:#ffffff;font-weight:bold;color:#7f1d1d;">专家智能体不自动扫描</td>
-          <td style="padding:7px 6px;border:1px solid #fee2e2;background:#ffffff;">自动扫描仅主助手开启</td>
-          <td style="padding:7px 6px;border:1px solid #fee2e2;background:#ffffff;">用提及 / 会话挂载；或在该专家版本绑定工具让模型主动 list/read</td>
+          <td style="padding:7px 6px;border:1px solid #fee2e2;background:#ffffff;font-weight:bold;color:#7f1d1d;">专家智能体看不到某技能</td>
+          <td style="padding:7px 6px;border:1px solid #fee2e2;background:#ffffff;">目录按该智能体的 skills_custom 白名单、enabled 与 forbidden 过滤</td>
+          <td style="padding:7px 6px;border:1px solid #fee2e2;background:#ffffff;">检查该专家版本的白名单与启停 / 禁用项；也可用提及或会话挂载</td>
         </tr>
         <tr>
           <td style="padding:7px 6px;border:1px solid #fee2e2;background:#fff5f5;font-weight:bold;color:#7f1d1d;">create_skills 写不进平台库</td>

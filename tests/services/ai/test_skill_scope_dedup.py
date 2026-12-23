@@ -91,8 +91,10 @@ def test_resolve_skills_from_query_respects_explicit_platform_preference(tmp_pat
     assert biz_version_word[0]["scope"] == "personal"
 
 
-def test_lineage_folds_renamed_personal_sibling_and_frees_scan_slot(tmp_path, monkeypatch):
-    from app.services.ai.skill_resolver import clear_skill_meta_cache, scan_relevant_skills
+@pytest.mark.asyncio
+async def test_lineage_folds_renamed_personal_sibling_in_catalog(tmp_path, monkeypatch):
+    from app.services.ai.skill_resolver import clear_skill_meta_cache
+    from app.services.ai.skills import catalog as catalog_module
 
     clear_skill_meta_cache()
     global_root = tmp_path / "global"
@@ -105,6 +107,9 @@ def test_lineage_folds_renamed_personal_sibling_and_frees_scan_slot(tmp_path, mo
     monkeypatch.setattr(
         "app.services.ai.skill_resolver.get_user_personal_skills_dir",
         lambda _user: str(personal_root),
+    )
+    monkeypatch.setattr(
+        catalog_module, "get_forbidden_skill_ids", AsyncMock(return_value=set())
     )
     lineage = {
         "personal_to_platform": {
@@ -122,27 +127,27 @@ def test_lineage_folds_renamed_personal_sibling_and_frees_scan_slot(tmp_path, mo
             }
         },
     }
+    monkeypatch.setattr(
+        catalog_module,
+        "load_user_published_skill_lineage_safe",
+        AsyncMock(return_value=lineage),
+    )
 
     with patch("app.core.config.Settings.SKILLS_DIR", new_callable=PropertyMock) as mock_skills_dir:
         mock_skills_dir.return_value = str(global_root)
-        results = scan_relevant_skills(
-            "帮我排查网关 502 上游超时和数据库慢查询诊断",
+        results = await catalog_module.build_skill_catalog_entries(
             user_info={"id": 10, "user_name": "dev"},
-            max_results=2,
-            min_score=0.2,
-            lineage=lineage,
+            agent_config=SimpleNamespace(
+                agent_id="skill-scope-catalog-test", skills_custom=False, skills=[]
+            ),
         )
 
     ids = [item["id"] for item in results]
     assert len(ids) == 2
-    # 折叠的语义是「同源只留一份、且留个人版」，不是「个人版一定排第一」：
-    # 这条 query 里 `public-sql-audit-9f8e7d6c` 的描述整体覆盖了查询词（0.92 高于 log-triage 的
-    # 0.70），它是**另一条独立候选**，排在前面是词面打分的结果，与本用例要验的血缘折叠无关。
+    # 同源只留个人版；另一条独立平台技能不受影响。
     assert "log-triage" in ids
     assert "public-log-triage-a1b2c3d4" not in ids
     assert "public-sql-audit-9f8e7d6c" in ids
-    log_triage = next(item for item in results if item["id"] == "log-triage")
-    assert log_triage.get("folded_sibling_ids") == ["public-log-triage-a1b2c3d4"]
 
 
 def test_prompt_blocks_and_log_chunk_include_scope_metadata():
@@ -332,7 +337,7 @@ async def test_explicitly_mounted_platform_skill_blocks_mention_from_adding_pers
     monkeypatch.setattr(
         SkillInjector,
         "resolve_skill_full_load_policy",
-        AsyncMock(return_value={"enabled": True, "min_score": 0.75, "max_count": 2, "max_bytes": 65536}),
+        AsyncMock(return_value={"enabled": True, "max_count": 2, "max_bytes": 65536}),
     )
     monkeypatch.setattr(
         "app.services.ai.skills_stats_service.skills_stats_service.record_activations",

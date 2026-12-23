@@ -38,12 +38,8 @@ async def _noop_lane_hold(*args, **kwargs):
 async def _skill_config_get(key, default=None):
     values = {
         "skill_auto_full_load_enabled": "true",
-        "skill_auto_full_load_min_score": "0.75",
         "skill_auto_full_load_max_count": "1",
         "skill_auto_full_load_max_bytes": "65536",
-        "skill_auto_scan_enabled": "true",
-        "skill_auto_scan_min_score": "0.45",
-        "skill_auto_scan_max_results": "1",
     }
     return values.get(key, default)
 
@@ -51,12 +47,8 @@ async def _skill_config_get(key, default=None):
 async def _skill_config_get_strict_full_load(key, default=None):
     values = {
         "skill_auto_full_load_enabled": "true",
-        "skill_auto_full_load_min_score": "0.95",
         "skill_auto_full_load_max_count": "1",
         "skill_auto_full_load_max_bytes": "65536",
-        "skill_auto_scan_enabled": "true",
-        "skill_auto_scan_min_score": "0.45",
-        "skill_auto_scan_max_results": "1",
     }
     return values.get(key, default)
 
@@ -69,7 +61,6 @@ async def test_resolve_skill_full_load_policy_reads_config_concurrently(monkeypa
     max_active = 0
     values = {
         "skill_auto_full_load_enabled": "true",
-        "skill_auto_full_load_min_score": "0.8",
         "skill_auto_full_load_max_count": "2",
         "skill_auto_full_load_max_bytes": "32768",
     }
@@ -88,11 +79,10 @@ async def test_resolve_skill_full_load_policy_reads_config_concurrently(monkeypa
 
     assert await service._resolve_skill_full_load_policy() == {
         "enabled": True,
-        "min_score": 0.8,
         "max_count": 2,
         "max_bytes": 32768,
     }
-    assert max_active == 4
+    assert max_active == 3
 
 
 @pytest.fixture(autouse=True)
@@ -152,7 +142,7 @@ async def test_inject_skills_preloads_full_instruction_for_mounted_skill(tmp_pat
 
 @pytest.mark.asyncio
 @pytest.mark.no_infrastructure
-async def test_inject_skills_preloads_full_instruction_for_high_confidence_scan(tmp_path):
+async def test_inject_skills_no_longer_auto_scans_unmatched_query(tmp_path):
     service = AgentService()
     skill_dir = tmp_path / "weekly-report"
     skill_dir.mkdir()
@@ -184,9 +174,9 @@ async def test_inject_skills_preloads_full_instruction_for_high_confidence_scan(
             agent_config=agent_config,
         )
 
-    joined = "\n".join(injections)
-    assert "已预载完整指令" in joined
-    assert "输出本周进展、问题风险、下周计划" in joined
+    # 自动扫描已退出主路径：不能再凭词法撞词把技能塞进 [Active Skills Loaded]。
+    # 目录由 assemble_step 每轮常驻注入，模型按语义自己选。
+    assert injections == []
 
 
 @pytest.mark.asyncio
@@ -230,7 +220,7 @@ async def test_inject_skills_preloads_full_instruction_for_mentioned_skill(tmp_p
 
 @pytest.mark.asyncio
 @pytest.mark.no_infrastructure
-async def test_inject_skills_keeps_summary_for_lower_confidence_scan(tmp_path):
+async def test_inject_skills_no_longer_auto_matches_low_confidence_query(tmp_path):
     service = AgentService()
     skill_dir = tmp_path / "weekly-report"
     skill_dir.mkdir()
@@ -262,9 +252,7 @@ async def test_inject_skills_keeps_summary_for_lower_confidence_scan(tmp_path):
             agent_config=agent_config,
         )
 
-    joined = "\n".join(injections)
-    assert "未预载；执行前必须调用 read_skill_instruction" in joined
-    assert "这段完整指令不应在低置信扫描时预载" not in joined
+    assert injections == []
 
 
 @pytest.mark.asyncio
@@ -273,7 +261,7 @@ async def test_first_turn_no_longer_force_preloads_using_superpowers(tmp_path):
     """新会话首轮不再预载 using-superpowers：不存在语义命中时一条技能都不注入。
 
     门禁曾把该技能强塞进每个新会话首轮（绕过 skills_custom 白名单、额外写一条时间线日志），
-    对业务问答属于纯噪音；移除后应回到「只按本轮问题语义扫描」的唯一口径。
+    对业务问答属于纯噪音；移除后无显式挂载 / 点名就不注入任何技能（自动发现交给常驻目录）。
     """
     service = AgentService()
     skill_dir = tmp_path / "using-superpowers"
@@ -394,8 +382,16 @@ def test_skill_log_chunk_titles_say_skills():
 
 @pytest.mark.asyncio
 @pytest.mark.no_infrastructure
-async def test_chat_stream_injects_skill_discovery_hint_into_system_prompt():
+async def test_chat_stream_injects_skill_catalog_into_system_prompt(tmp_path):
     service = AgentService()
+    # 目录必须来自数据，而不是本机 .gitignore 的 data/agent_workspaces。
+    personal_root = tmp_path / "personal-skills"
+    skill_dir = personal_root / "catalog-skill"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: 目录测试技能\ndescription: 验证每轮常驻的可用技能目录\n---\n\n# 内容\n",
+        encoding="utf-8",
+    )
     agent_config = ChatConfig(
         agent_id="agent-1",
         agent_name="helper",
@@ -450,6 +446,20 @@ async def test_chat_stream_injects_skill_discovery_hint_into_system_prompt():
             side_effect=_noop_audit,
         ),
         patch("app.core.config.Settings.SKILLS_DIR", "/app/data/skills"),
+        patch(
+            "app.services.ai.skill_resolver.get_user_personal_skills_dir",
+            lambda _user_info: str(personal_root),
+        ),
+        patch(
+            "app.services.ai.skills.catalog.get_forbidden_skill_ids",
+            AsyncMock(return_value=set()),
+        ),
+        patch(
+            "app.services.ai.skills.catalog.load_user_published_skill_lineage_safe",
+            AsyncMock(
+                return_value={"personal_to_platform": {}, "platform_to_personal": {}}
+            ),
+        ),
     ):
         chunks = []
         async for chunk in service.chat_completion_stream(
@@ -464,7 +474,11 @@ async def test_chat_stream_injects_skill_discovery_hint_into_system_prompt():
     # 白名单只作用于 list/read 这条工具链路，把目录告诉模型等于附赠一条绕过路线——
     # 有文件工具的模型直接 ls 那个目录就能看到白名单外的技能。
     assert "/app/data/skills" not in captured["system_prompt"]
-    assert "以 list_available_skills 的结果为准" in captured["system_prompt"]
+    assert "[Available Skills Catalog]" in captured["system_prompt"]
+    assert "[Skill Discovery Hint]" not in captured["system_prompt"]
+    assert "catalog-skill" in captured["system_prompt"]
+    assert "目录测试技能" in captured["system_prompt"]
+    assert "skill_id: " in captured["system_prompt"]
     assert "list_available_skills" in captured["system_prompt"]
     assert "read_skill_instruction" in captured["system_prompt"]
     assert "扫描该目录下各技能的 SKILL.md" not in captured["system_prompt"]
@@ -473,7 +487,7 @@ async def test_chat_stream_injects_skill_discovery_hint_into_system_prompt():
     # 不再要求 system prompt 以 base prompt 结尾（那是 legacy 栈的 prepend 顺序）。
     prompt = captured["system_prompt"]
     assert prompt.count("Base prompt") == 1
-    assert prompt.index("Base prompt") < prompt.index("Skill Discovery Hint")
+    assert prompt.index("Base prompt") < prompt.index("[Available Skills Catalog]")
 
 
 @pytest.mark.asyncio

@@ -18,10 +18,8 @@ from app.services.ai.pipeline.steps.route_step import RouteStep
 from app.services.ai.request_decision import RequestSource, resolve_request_decision
 from app.services.ai.skill_resolver import (
     clear_skill_meta_cache,
-    lexical_relevance_score,
     load_skill_md_content,
     resolve_skills_from_query,
-    scan_relevant_skills,
 )
 from app.services.ai.skills.injector import (
     SkillInjector,
@@ -70,12 +68,8 @@ def _fake_tool(name: str, description: str = "tool"):
 async def _default_skill_cfg(key, default=None):
     return {
         "skill_auto_full_load_enabled": "true",
-        "skill_auto_full_load_min_score": "0.75",
         "skill_auto_full_load_max_count": "1",
         "skill_auto_full_load_max_bytes": "65536",
-        "skill_auto_scan_enabled": "true",
-        "skill_auto_scan_min_score": "0.45",
-        "skill_auto_scan_max_results": "1",
     }.get(key, default)
 
 
@@ -320,6 +314,22 @@ def test_tool_nudge_guides_summary_only_skill_and_protects_preloaded_skill():
     assert nudge_explicit_docs.tool_name == "Grep"
 
 
+def test_extract_active_skill_state_ignores_platform_skill_usage_text():
+    """平台技能使用说明里也出现 [Active Skills Loaded] 字样，不能算已有激活技能。"""
+    from app.services.ai.agent_prompts import AgentServicePrompts
+    from app.services.ai.tool_nudge_policy import extract_active_skill_state
+
+    usage = AgentServicePrompts._PLATFORM_SKILLS_USAGE_SECTION
+    assert "[Active Skills Loaded]" in usage
+    text = (
+        "[Available Skills Catalog]\n"
+        "- 示例（skill_id: demo，global）\n\n"
+        f"{usage}"
+    )
+
+    assert extract_active_skill_state(text)[0] is False
+
+
 @pytest.mark.asyncio
 async def test_mounted_skill_still_allows_mention_while_resource_scope_pins_it(tmp_path):
     """回归验证：挂载 A + 文本点名 B -> 两者都注入；仅会话固定 B -> 不再额外点名。"""
@@ -378,7 +388,7 @@ async def test_mounted_skill_still_allows_mention_while_resource_scope_pins_it(t
 # ---------------------------------------------------------------------------
 
 
-def test_lexical_scan_handles_chinese_long_sentences_and_english_mentions(tmp_path):
+def test_mention_patterns_handle_chinese_and_english(tmp_path):
     clear_skill_meta_cache()
     _write_skill(
         tmp_path,
@@ -386,34 +396,8 @@ def test_lexical_scan_handles_chinese_long_sentences_and_english_mentions(tmp_pa
         name="天气预报",
         description="查询全国各城市实时天气预报与空气质量指数",
     )
-    _write_skill(
-        tmp_path,
-        "weekly-report",
-        name="周报生成流程",
-        description="周报生成 汇总 风险 计划",
-    )
-
     with patch("app.core.config.Settings.SKILLS_DIR", str(tmp_path)):
-        # 中文无标点长句（旧算法因整句合成单 token 导致得分 0）
-        results = scan_relevant_skills("帮我查一下今天北京的天气情况", max_results=1, min_score=0.45)
-        assert len(results) == 1
-        assert results[0]["id"] == "weather-query"
-
-        # 保持低置信扫描落在摘要区 [0.45, 0.75)
-        low_score = lexical_relevance_score(
-            "周报 预算",
-            {"id": "weekly-report", "name": "周报生成流程", "description": "周报生成 汇总 风险 计划"},
-        )
-        assert 0.45 <= low_score < 0.75
-
-        # 泛化 2 字核心词（如「代码助手」「数据查询」）不得在普通长句中误触发扫描
-        generic_false_positive = lexical_relevance_score(
-            "帮我看看这段 Python 代码为什么在并发下会超时",
-            {"id": "code-helper", "name": "代码助手", "description": "辅助生成项目脚手架模板"},
-        )
-        assert generic_false_positive < 0.45
-
-        # 新增「调用 ... 技能」与英文「use ... skill」点名识别
+        # 「调用 ... 技能」与英文「use ... skill」点名识别
         m1 = resolve_skills_from_query("调用天气预报技能查一下上海")
         assert [m["id"] for m in m1] == ["weather-query"]
         m2 = resolve_skills_from_query("use weather-query skill to check Beijing")
@@ -421,7 +405,7 @@ def test_lexical_scan_handles_chinese_long_sentences_and_english_mentions(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_custom_skill_expert_agent_enables_scoped_auto_scan(tmp_path):
+async def test_custom_skill_expert_agent_does_not_auto_scan_unmatched_query(tmp_path):
     clear_skill_meta_cache()
     _write_skill(
         tmp_path,
@@ -465,8 +449,9 @@ async def test_custom_skill_expert_agent_enables_scoped_auto_scan(tmp_path):
             agent_config=expert_config,
         )
 
-    assert len(injections) == 1
-    assert "weather-query" in injections[0]
+    # 自动扫描已整体退出：即使是开了 skills_custom 白名单的专家，也不再凭词法撞词
+    # 把技能塞进 [Active Skills Loaded]。是否使用技能交给常驻目录 + 模型语义选择。
+    assert injections == []
 
 
 # ---------------------------------------------------------------------------
@@ -624,9 +609,9 @@ async def test_stats_skip_summary_only_scan_and_record_dynamic_read(tmp_path):
             agent_config=main_config,
         )
 
-    assert len(injections) == 1
-    assert "未预载" in injections[0]
-    # 仅摘要扫描候选不应计入激活统计；且单轮只查 1 次 forbidden 权限
+    # 自动扫描已退出：未点名、未挂载的「周报 预算」不得注入任何技能。
+    assert injections == []
+    # 未激活技能不应计入激活统计；且单轮只查 1 次 forbidden 权限
     assert record_mock.await_count == 0
     assert forbidden_mock.await_count == 1
 

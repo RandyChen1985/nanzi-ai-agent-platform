@@ -65,6 +65,11 @@ const CANDIDATE_FLOW_PREFIXES = [
   "已识别候选流程：",
 ];
 const LEGACY_CANDIDATE_PREFIXES = ["已扫描匹配技能:", "已扫描匹配技能：", "已匹配技能:", "已匹配技能："];
+const ALL_SKILL_FLOW_PREFIXES = [
+  ...ENABLED_FLOW_PREFIXES,
+  ...CANDIDATE_FLOW_PREFIXES,
+  ...LEGACY_CANDIDATE_PREFIXES,
+];
 
 const normalizeSkillLabel = (value: string): string => {
   return String(value || "").replace(" (技能)", "").trim();
@@ -103,7 +108,13 @@ const extractScopeFromLog = (log: SkillFlowSourceLog): SkillFlowScope | undefine
 };
 
 const extractLogBadge = (log: SkillFlowSourceLog): SkillFlowBadge | null => {
-  const title = String(log.title || "").trim();
+  const rawTitle = String(log.title || "").trim();
+  // 多智能体并行 / 委派子智能体转发的日志会在标题前加 "[智能体名] "。
+  // 先尝试剥掉这一层再判断技能前缀，否则这些路径读技能后前端认不出「已启用技能」。
+  const withoutAgentPrefix = rawTitle.replace(/^(?:\[[^\]]+\]\s*)+/, "");
+  const title = ALL_SKILL_FLOW_PREFIXES.some((prefix) => withoutAgentPrefix.startsWith(prefix))
+    ? withoutAgentPrefix
+    : rawTitle;
   const scope = extractScopeFromLog(log);
   const enabledName = stripKnownPrefix(title, ENABLED_FLOW_PREFIXES);
   if (enabledName) {

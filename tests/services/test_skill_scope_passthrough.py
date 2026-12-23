@@ -306,7 +306,6 @@ async def test_inject_skills_uses_personal_body_and_is_not_forbidden(skills_dirs
 
     policy = {
         "enabled": True,
-        "min_score": 0.75,
         "max_count": 1,
         "max_bytes": 65536,
     }
@@ -359,7 +358,7 @@ async def test_inject_skills_drops_the_public_namesake_when_forbidden(skills_dir
     )
     history = [msg.model_dump() for msg in request.messages]
 
-    policy = {"enabled": True, "min_score": 0.75, "max_count": 1, "max_bytes": 65536}
+    policy = {"enabled": True, "max_count": 1, "max_bytes": 65536}
     with patch(
         "app.services.ai.skills.policy.get_forbidden_skill_ids", AsyncMock(return_value={"alpha"})
     ), patch.object(
@@ -430,7 +429,7 @@ async def test_inject_skills_survives_unresolvable_personal_dir(monkeypatch, cap
     with patch.object(
         SkillInjector,
         "resolve_skill_full_load_policy",
-        AsyncMock(return_value={"enabled": False, "min_score": 0.75, "max_count": 0, "max_bytes": 1024}),
+        AsyncMock(return_value={"enabled": False, "max_count": 0, "max_bytes": 1024}),
     ), patch(
         "app.services.ai.skills_stats_service.skills_stats_service.record_activations",
         AsyncMock(),

@@ -643,9 +643,12 @@ class DataAgentRunner(BaseExecutor):
 
     async def execute(self, history: List[Dict[str, str]]) -> AsyncGenerator[Dict[str, Any], None]:
         from app.services.ai.runtime.agentscope.trace_context import TraceSpanContext
+        ctx = self._ensure_agent_context()
         async with TraceSpanContext(trace_buffer=self.trace_buffer, event_type='agent_execution', span_name='DataAgentRunner'):
             try:
-                async for chunk in self._execute_raw(history):
+                async for chunk in self._merge_agent_context_event_stream(
+                    self._execute_raw(history), ctx
+                ):
                     yield chunk
             finally:
                 state = getattr(self, "_last_run_state", None)
@@ -1179,9 +1182,21 @@ class DataAgentRunner(BaseExecutor):
             yield chunk
 
     async def resume_agentscope_native_confirmation(self, pending: Any, *, confirmed: bool) -> AsyncGenerator[Dict[str, Any], None]:
-        async for chunk in chatbi_resume_stream.resume_agentscope_native_confirmation(self, pending, confirmed=confirmed):
+        ctx = self._ensure_agent_context()
+        async for chunk in self._merge_agent_context_event_stream(
+            chatbi_resume_stream.resume_agentscope_native_confirmation(
+                self, pending, confirmed=confirmed
+            ),
+            ctx,
+        ):
             yield chunk
 
     async def resume_agentscope_external_execution(self, pending: Any, *, execution_results: List[Any]) -> AsyncGenerator[Dict[str, Any], None]:
-        async for chunk in chatbi_resume_stream.resume_agentscope_external_execution(self, pending, execution_results=execution_results):
+        ctx = self._ensure_agent_context()
+        async for chunk in self._merge_agent_context_event_stream(
+            chatbi_resume_stream.resume_agentscope_external_execution(
+                self, pending, execution_results=execution_results
+            ),
+            ctx,
+        ):
             yield chunk

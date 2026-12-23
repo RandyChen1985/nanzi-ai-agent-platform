@@ -98,6 +98,8 @@ class PromptAssemblyInput:
     skills_injection: List[str]
     skills_already_loaded: bool
     skills_dir: str
+    # 每轮常驻的可用技能目录（已按预算渲染好的文本）。为空时保持旧 DISCOVERY HINT 回退。
+    skill_catalog_block: str = ""
     ltm_profile: Optional[str] = None
     memory_recall_hint: Optional[str] = None
     preloaded_memories: Optional[str] = None
@@ -249,12 +251,23 @@ def _skills_or_discovery_block(
     skills_injection: List[str],
     skills_already_loaded: bool,
     skills_dir: str,
+    skill_catalog_block: str = "",
 ) -> str:
+    """拼出 ``skills`` 动态段。
+
+    目录是「每轮常驻」的：即便本轮已经激活了技能，目录也仍然渲染，
+    这样某个预载技能不适用时模型仍能看到别的候选。旧 discovery hint 只在
+    目录为空（无可用技能 / 构建失败回退）时出现。
+    """
+    blocks: List[str] = []
+    catalog = (skill_catalog_block or "").strip()
+    if catalog:
+        blocks.append(catalog)
     if skills_injection:
-        return AgentServicePrompts.skills_profile(skills_injection)
-    if not skills_already_loaded:
-        return AgentServicePrompts.skill_discovery_hint(skills_dir)
-    return ""
+        blocks.append(AgentServicePrompts.skills_profile(skills_injection))
+    elif not catalog and not skills_already_loaded:
+        blocks.append(AgentServicePrompts.skill_discovery_hint(skills_dir))
+    return "\n\n".join(blocks)
 
 
 async def resolve_prompt_assembler_flags() -> tuple[bool, bool]:
@@ -375,6 +388,7 @@ def _build_stack_without_platform(params: PromptAssemblyInput) -> str:
         skills_injection=params.skills_injection,
         skills_already_loaded=params.skills_already_loaded,
         skills_dir=params.skills_dir,
+        skill_catalog_block=params.skill_catalog_block,
     )
     prompt = _prepend_block(prompt, skills_block)
     prompt = _prepend_block(prompt, params.ltm_profile)
@@ -421,6 +435,7 @@ def _enabled_prompt_plan(params: PromptAssemblyInput) -> PromptPlan:
         skills_injection=params.skills_injection,
         skills_already_loaded=params.skills_already_loaded,
         skills_dir=params.skills_dir,
+        skill_catalog_block=params.skill_catalog_block,
     )
     return PromptPlan(
         stable_sections=(
@@ -510,6 +525,7 @@ def assemble_system_prompt(params: PromptAssemblyInput) -> AssembledSystemPrompt
                         skills_injection=params.skills_injection,
                         skills_already_loaded=params.skills_already_loaded,
                         skills_dir=params.skills_dir,
+                        skill_catalog_block=params.skill_catalog_block,
                     ),
                 ),
                 # 通讯录随团队/授权成员变化而变，必须落在 boundary 之后：放进稳定前缀
@@ -551,6 +567,7 @@ def assemble_system_prompt(params: PromptAssemblyInput) -> AssembledSystemPrompt
                 skills_injection=params.skills_injection,
                 skills_already_loaded=params.skills_already_loaded,
                 skills_dir=params.skills_dir,
+                skill_catalog_block=params.skill_catalog_block,
             ),
             source="skill",
         ),

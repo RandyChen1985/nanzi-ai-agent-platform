@@ -1,4 +1,4 @@
-"""从用户自然语言中解析并匹配可用技能（口头指定 + 关键词扫描）。"""
+"""从用户自然语言中解析并匹配可用技能（口头指定 / 名称匹配；目录常驻是自动发现主路径）。"""
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -24,30 +24,6 @@ SCOPE_PERSONAL = "personal"
 MAIN_GENERAL_AGENT_ID = "sys-agent-chat"
 # 与 RouterService.FALLBACK_AGENT_NAMES 保持一致（主助手 slug 别名）
 MAIN_GENERAL_AGENT_SLUGS = frozenset({"assistant", "main", "general-chat"})
-
-# 扫描时从用户问题中剔除的泛化词，避免「查一下」「帮我」误命中
-_SCAN_STOP_TERMS = frozenset({
-    "一下", "帮我", "帮忙", "麻烦", "请问", "请", "查询", "查一下", "查下", "查",
-    "看看", "看一下", "看下", "了解", "知道", "怎么", "如何", "怎样", "什么", "哪些",
-    "有没有", "能否", "可以", "给我", "告诉我", "吗", "呢", "啊", "吧",
-    "的", "了", "是", "在", "有", "和", "与", "或", "及", "把", "给", "我", "你",
-    "the", "and", "for", "with", "this", "that", "what", "how", "please", "help",
-})
-# 中文长句没有空格分隔，先把高泛化功能词从连续汉字中切开，再对剩余实词抽 2-gram。
-_CJK_STOP_SPLIT_TERMS = sorted(
-    (
-        "帮我", "帮忙", "麻烦", "请问", "查一下", "看一下", "看下", "查下",
-        "查询", "看看", "一下", "了解", "知道", "怎么", "如何", "怎样",
-        "什么", "哪些", "有没有", "能否", "可以", "给我", "告诉我",
-        "请", "查", "的", "了", "吗", "呢", "啊", "吧", "是", "在", "有",
-        "和", "与", "或", "及", "把", "给", "我", "你",
-    ),
-    key=len,
-    reverse=True,
-)
-_CJK_STOP_SPLIT_RE = re.compile("|".join(re.escape(term) for term in _CJK_STOP_SPLIT_TERMS))
-_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
-_ALNUM_WORD_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{1,}")
 
 _SKILL_USE_PATTERNS = [
     re.compile(r"使用(?:一下|下)?[「\"']?(.+?)[」\"']?(?:的)?(?:技能|skill)", re.I),
@@ -631,144 +607,8 @@ def _score_skill_match(hint: str, meta: Dict[str, str]) -> float:
     return 0.0
 
 
-def _significant_terms(text: str) -> List[str]:
-    """从文本提取可用于匹配的中文 2-gram 信号与英文/数字词（先剥离泛化停用词）。"""
-    raw = str(text or "")
-    if not raw:
-        return []
-    terms: List[str] = []
-    seen: Set[str] = set()
-
-    def _add(token: str) -> None:
-        if not token or token in _SCAN_STOP_TERMS or token in seen:
-            return
-        seen.add(token)
-        terms.append(token)
-
-    for match in _CJK_RUN_RE.finditer(raw):
-        cleaned = _CJK_STOP_SPLIT_RE.sub(" ", match.group(0))
-        for seg in cleaned.split():
-            if len(seg) < 2:
-                continue
-            if len(seg) == 2:
-                _add(seg)
-            else:
-                for i in range(len(seg) - 1):
-                    _add(seg[i : i + 2])
-
-    for match in _ALNUM_WORD_RE.finditer(raw):
-        token = match.group(0).lower()
-        if token in _SCAN_STOP_TERMS:
-            continue
-        _add(token)
-        # 兼容连字符/下划线复合词拆分（如 pdf-helper -> pdf, helper）
-        if "-" in token or "_" in token:
-            for part in re.split(r"[_-]+", token):
-                if len(part) >= 2:
-                    _add(part)
-
-    return terms
-
-
-def _term_hits(query_term: str, skill_term: str) -> bool:
-    if len(query_term) < 2 or len(skill_term) < 2:
-        return False
-    # 中文 2-gram 直接精确匹配，避免双字片段互相误包含；英文词保留子串兼容。
-    if query_term.isascii() and skill_term.isascii():
-        return query_term in skill_term or skill_term in query_term
-    return query_term == skill_term
-
-
-# 2 字泛化业务/通用名词：不能仅凭单个 2 字核心词出现在长句里就直接命中扫描，避免误触发
-_GENERIC_TWO_CHAR_CORE_TERMS = frozenset({
-    "数据", "代码", "系统", "文件", "文档", "信息", "内容", "问题", "助手", "工具",
-    "服务", "管理", "分析", "处理", "查询", "报告", "记录", "列表", "测试", "项目",
-    "任务", "用户", "平台", "接口", "脚本", "知识", "搜索", "流程", "配置", "监控",
-})
-
-
-def lexical_relevance_score(user_query: str, meta: Dict[str, str]) -> float:
-    """按 name/description/id/tags 与用户问题的关键词重叠打分（无向量、无 LLM）。"""
-    query = extract_plain_user_query(user_query)
-    if not query:
-        return 0.0
-
-    name = (meta.get("name") or "").strip()
-    description = (meta.get("description") or "").strip()
-    skill_id = (meta.get("id") or "").strip()
-    tags = str(meta.get("tags") or meta.get("keywords") or "").strip()
-    query_n = _normalize(query)
-    name_n = _normalize(name)
-
-    if len(name_n) >= 2 and name_n in query_n:
-        return 0.92
-    if len(name_n) >= 2 and query_n in name_n:
-        return 0.88
-
-    # 技能名去掉「查询/技能/预报/流程」等后缀后的核心词出现在问题中（如「用户列表」⊂「查一下用户列表」）
-    name_core = re.sub(r"(查询|查数|技能|工具|助手|服务|预报|流程)$", "", name_n)
-    if len(name_core) >= 3 and name_core in query_n:
-        return 0.9
-    if (
-        len(name_core) == 2
-        and name_core not in _GENERIC_TWO_CHAR_CORE_TERMS
-        and name_core in query_n
-    ):
-        # 2 字具体领域实词（如「天气」「发票」）稳定命中扫描，泛化词（如「代码」「数据」）不走捷径
-        return 0.65
-
-    query_terms = _significant_terms(query)
-    if not query_terms:
-        return 0.0
-
-    name_terms = _significant_terms(name)
-    desc_terms = _significant_terms(description)
-    tag_terms = _significant_terms(tags)
-    id_terms = [t for t in re.split(r"[_-]+", skill_id.lower()) if len(t) >= 2]
-    skill_terms = list(dict.fromkeys(name_terms + desc_terms + tag_terms + id_terms))
-    if not skill_terms:
-        return 0.0
-
-    skill_term_set = set(skill_terms)
-    name_term_set = set(name_terms)
-    ascii_skill_terms = [t for t in skill_terms if t.isascii()]
-    ascii_name_terms = [t for t in name_terms if t.isascii()]
-
-    matched = 0
-    name_matched = 0
-    for query_term in query_terms:
-        hit_skill = query_term in skill_term_set or (
-            query_term.isascii()
-            and any(_term_hits(query_term, st) for st in ascii_skill_terms)
-        )
-        if hit_skill:
-            matched += 1
-        hit_name = query_term in name_term_set or (
-            query_term.isascii()
-            and any(_term_hits(query_term, nt) for nt in ascii_name_terms)
-        )
-        if hit_name:
-            name_matched += 1
-
-    if matched == 0:
-        return 0.0
-
-    query_cov = matched / len(query_terms)
-    name_cov = (name_matched / len(name_terms)) if name_terms else 0.0
-    # 长句中仅偶发撞上 1 个泛化名称 2-gram 时不虚高；多信号或较高查询覆盖时才融合 name_cov
-    if name_matched >= 2 or query_cov >= 0.3:
-        score = max(query_cov, 0.55 * name_cov)
-    else:
-        score = query_cov
-    if name_matched > 0 and (name_matched >= 2 or query_cov >= 0.3):
-        score = min(1.0, score + min(0.18, 0.15 * name_matched))
-    elif matched >= 2:
-        score = min(0.74, score + min(0.15, 0.05 * matched))
-    return score
-
-
 def is_main_general_agent(agent_config: Any) -> bool:
-    """是否为主助手（通用对话兜底 Agent）；仅该 Agent 启用技能库自动扫描。"""
+    """是否为主助手（通用对话兜底 Agent，多处共用这一判定）。"""
     if agent_config is None:
         return False
 
@@ -782,18 +622,6 @@ def is_main_general_agent(agent_config: Any) -> bool:
     }
     return bool(slug_candidates & MAIN_GENERAL_AGENT_SLUGS)
 
-
-def should_scan_skills_for_query(user_query: str) -> bool:
-    """是否应对本轮用户问题执行技能库扫描（流程门禁）。"""
-    query = extract_plain_user_query(user_query)
-    if len(query) < 4:
-        return False
-
-    from app.services.ai.intent_service import looks_like_greeting, looks_like_meta_action
-
-    if looks_like_greeting(query) or looks_like_meta_action(query):
-        return False
-    return True
 
 
 _EXPLICIT_GLOBAL_SCOPE_RE = re.compile(
@@ -911,70 +739,6 @@ def deduplicate_sibling_skills(
 
     return kept
 
-
-def scan_relevant_skills(
-    user_query: str,
-    *,
-    user_info: Optional[Dict[str, Any]] = None,
-    exclude_ids: Optional[Set[str]] = None,
-    max_results: int = 1,
-    min_score: float = 0.45,
-    skills_custom: bool = False,
-    allowed_skill_ids: Optional[List[str]] = None,
-    excluded_skill_ids: Optional[Iterable[str]] = None,
-    lineage: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None,
-) -> List[Dict[str, Any]]:
-    """扫描技能库，按关键词相关度返回候选技能（流程化自动匹配，非语义向量）。
-
-    在每轮用户提问后、挂载/口头解析均未命中时由 AgentService 调用。
-    个人技能（scope=personal）相关度加权 +0.05，并在截断前折叠同源/跨作用域同名副本。
-    """
-    query = extract_plain_user_query(user_query)
-    if not query or not should_scan_skills_for_query(query):
-        return []
-
-    metas = list_skill_metas(
-        user_info=user_info,
-        skills_custom=skills_custom,
-        allowed_skill_ids=allowed_skill_ids,
-        excluded_skill_ids=excluded_skill_ids,
-    )
-    if not metas:
-        return []
-
-    prefer_scope = detect_query_scope_preference(query, metas=metas)
-    excluded = exclude_ids or set()
-    scored: List[tuple[float, Dict[str, str]]] = []
-    for meta in metas:
-        skill_id = meta.get("id")
-        if not skill_id or skill_id in excluded:
-            continue
-        # 过滤未启用的技能，防止每次都全部加载
-        if not is_skill_enabled(meta):
-            continue
-        score = lexical_relevance_score(query, meta)
-        # 优先作用域加权（默认个人技能 +0.05；显式提到平台版则不压过平台版）
-        if (meta.get("scope") or SCOPE_GLOBAL) == prefer_scope and score > 0:
-            score = min(1.0, score + 0.05)
-        if score >= min_score:
-            scored.append((score, meta))
-
-    deduped = deduplicate_sibling_skills(
-        scored,
-        lineage=lineage,
-        prefer_scope=prefer_scope,
-    )
-    results: List[Dict[str, Any]] = []
-    for score, meta, folded_ids in deduped:
-        item = dict(meta)
-        item["match_score"] = round(score, 3)
-        item["match_source"] = "scan"
-        if folded_ids:
-            item["folded_sibling_ids"] = folded_ids
-        results.append(item)
-        if len(results) >= max_results:
-            break
-    return results
 
 
 def resolve_skills_from_query(
