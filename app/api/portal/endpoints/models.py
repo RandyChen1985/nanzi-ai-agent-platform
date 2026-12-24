@@ -53,6 +53,7 @@ from app.utils.provider_diagnostics import (
     describe_transport_failure,
     redact_secrets,
 )
+from app.services.ai.reasoning import resolve_reasoning_settings
 import uuid
 
 router = APIRouter()
@@ -80,6 +81,31 @@ def _log_reason(text: str, limit: int = 240) -> str:
             summary = f"{summary} {line}"
             break
     return redact_secrets(summary)[:limit]
+
+
+_MODEL_API_PROTOCOL_LABELS = {
+    "chat_completions": "Chat Completions",
+    "responses": "Responses",
+}
+
+
+def _model_api_protocol_label(value: str | None) -> str:
+    return _MODEL_API_PROTOCOL_LABELS.get(
+        str(value or "").strip(),
+        _MODEL_API_PROTOCOL_LABELS["chat_completions"],
+    )
+
+
+def _exception_http_status(exc: BaseException) -> int | None:
+    """Best-effort upstream HTTP status for protocol-probe error classification."""
+    for candidate in (exc, getattr(exc, "response", None)):
+        status = getattr(candidate, "status_code", None)
+        if isinstance(status, int):
+            return status
+    cause = getattr(exc, "__cause__", None)
+    if cause is not None and cause is not exc:
+        return _exception_http_status(cause)
+    return None
 
 
 class _StepRecorder:
@@ -855,6 +881,8 @@ async def update_model(
     update_data = model_in.model_dump(exclude_unset=True)
     if "supported_reasoning_efforts" in update_data and update_data["supported_reasoning_efforts"] is None:
         raise HTTPException(status_code=422, detail="supported_reasoning_efforts cannot be null")
+    if "api_protocol" in update_data and update_data["api_protocol"] is None:
+        raise HTTPException(status_code=422, detail="api_protocol cannot be null")
     if "reasoning_effort" in update_data or "supported_reasoning_efforts" in update_data:
         current_supported = normalize_legacy_supported_reasoning_efforts(
             model.supported_reasoning_efforts
@@ -1456,6 +1484,7 @@ async def test_model(
         temperature=model_obj.temperature,
         key_source="saved" if saved_key else "system_default",
         credential_name=credential_name,
+        api_protocol=getattr(model_obj, "api_protocol", None) or "chat_completions",
     )
 
 
@@ -1469,8 +1498,14 @@ async def _test_model_connection(
     context_size: int | None = None,
     max_output_tokens: int | None = None,
     temperature: float | None = None,
+    thinking_enable: bool | None = None,
+    thinking_capable: bool | None = None,
+    reasoning_effort: str | None = None,
+    supported_reasoning_efforts: list[str] | None = None,
+    explicit_thinking_config: bool = False,
     key_source: str = "",
     credential_name: str | None = None,
+    api_protocol: str | None = None,
 ):
     recorder = _StepRecorder()
     if credential_name:
@@ -1479,14 +1514,23 @@ async def _test_model_connection(
         key_detail = _key_source_detail(key_source, model_type, provider or "")
     else:
         key_detail = "API Key 已配置" if api_key else "API Key 未配置"
+    protocol_detail = (
+        f"协议={_model_api_protocol_label(api_protocol)}，"
+        if model_type in {"llm", "multimodal"}
+        else ""
+    )
     recorder.add(
         "读取配置",
-        detail=f"provider={provider or '默认'}，model={model_id}，{key_detail}",
+        detail=(
+            f"provider={provider or '默认'}，model={model_id}，"
+            f"{protocol_detail}{key_detail}"
+        ),
     )
     logger.info(
-        "[model.test] start model=%s type=%s provider=%s base_url=%s key=%s",
+        "[model.test] start model=%s type=%s protocol=%s provider=%s base_url=%s key=%s",
         model_id,
         model_type,
+        api_protocol or "chat_completions",
         provider,
         redact_secrets((api_base_url or "").strip()) or "（默认）",
         "已配置" if api_key else "未配置",
@@ -1551,7 +1595,7 @@ async def _test_model_connection(
         from app.services.ai.runtime.agentscope.chat import chat_client_from_handle
         from app.services.ai.runtime.agentscope.messages import RuntimeContentBlock, RuntimeMessage
 
-        llm = await get_llm_async(
+        llm_kwargs = dict(
             model=model_id,
             api_key=api_key,
             base_url=api_base_url,
@@ -1560,7 +1604,19 @@ async def _test_model_connection(
             max_output_tokens=max_output_tokens,
             temperature=temperature,
             source="model.test",
+            api_protocol=api_protocol or "chat_completions",
         )
+        if thinking_enable is not None:
+            llm_kwargs["thinking_enable"] = thinking_enable
+        if thinking_capable is not None:
+            llm_kwargs["thinking_capable"] = thinking_capable
+        if reasoning_effort is not None or explicit_thinking_config:
+            llm_kwargs["reasoning_effort"] = reasoning_effort
+        if supported_reasoning_efforts is not None:
+            llm_kwargs["supported_reasoning_efforts"] = supported_reasoning_efforts
+        if explicit_thinking_config:
+            llm_kwargs["explicit_thinking_config"] = True
+        llm = await get_llm_async(**llm_kwargs)
         recorder.add(
             "创建 LLM 客户端",
             detail=redact_secrets((api_base_url or "").strip()) or "使用供应商默认地址",
@@ -1589,6 +1645,20 @@ async def _test_model_connection(
             ),
             timeout=15.0,
         )
+        response_text = str(response or "").strip()
+        if not response_text:
+            recorder.add("收到响应", status="failed", detail="响应内容为空")
+            logger.warning(
+                "[model.test] failed model=%s type=%s elapsed_ms=%s reason=空响应",
+                model_id,
+                model_type,
+                _elapsed_ms(started_at),
+            )
+            return {
+                "status": "error",
+                "message": "模型返回了空内容，连接测试未通过",
+                "steps": recorder.snapshot(),
+            }
         recorder.add("收到响应", detail=_log_reason(response, 60))
 
         logger.info(
@@ -1600,7 +1670,7 @@ async def _test_model_connection(
         return {
             "status": "success", 
             "message": "连接成功", 
-            "response": response[:100],
+            "response": response_text[:100],
             "steps": recorder.snapshot(),
         }
     except ValueError as e:
@@ -1613,7 +1683,12 @@ async def _test_model_connection(
             _elapsed_ms(started_at),
             _log_reason(str(e)),
         )
-        return {"status": "error", "message": str(e), "steps": recorder.snapshot()}
+        return {
+            "status": "error",
+            "message": str(e),
+            "http_status": _exception_http_status(e),
+            "steps": recorder.snapshot(),
+        }
     except Exception as e:
         recorder.add(f"{type(e).__name__}", status="failed", detail=str(e) or "异常消息为空")
         logger.error(
@@ -1626,6 +1701,7 @@ async def _test_model_connection(
         return {
             "status": "error",
             "message": describe_sdk_failure(e),
+            "http_status": _exception_http_status(e),
             "steps": recorder.snapshot(),
         }
 
@@ -1758,6 +1834,41 @@ async def test_model_config(
     if not api_key:
         key_source = "system_default"
 
+    test_thinking_kwargs = {}
+    thinking_field_names = (
+        "thinking_enable",
+        "thinking_only",
+        "allow_disable_thinking",
+        "reasoning_effort",
+        "supported_reasoning_efforts",
+    )
+    has_complete_thinking_config = (
+        all(name in request.model_fields_set for name in thinking_field_names)
+        and request.thinking_enable is not None
+        and request.thinking_only is not None
+        and request.allow_disable_thinking is not None
+        and request.supported_reasoning_efforts is not None
+    )
+    if has_complete_thinking_config:
+        resolved_thinking = resolve_reasoning_settings(
+            thinking_enable=bool(request.thinking_enable),
+            reasoning_effort=request.reasoning_effort,
+            thinking_only=bool(request.thinking_only),
+            allow_disable_thinking=(
+                True
+                if request.allow_disable_thinking is None
+                else bool(request.allow_disable_thinking)
+            ),
+            supported_reasoning_efforts=request.supported_reasoning_efforts,
+        )
+        test_thinking_kwargs = {
+            "thinking_enable": resolved_thinking.thinking_enable,
+            "thinking_capable": bool(request.thinking_enable),
+            "reasoning_effort": resolved_thinking.reasoning_effort,
+            "supported_reasoning_efforts": request.supported_reasoning_efforts,
+            "explicit_thinking_config": True,
+        }
+
     return await _test_model_connection(
         model_id=request.model_id,
         model_type=request.type,
@@ -1769,4 +1880,6 @@ async def test_model_config(
         temperature=request.temperature,
         key_source=key_source,
         credential_name=credential_name,
+        api_protocol=request.api_protocol,
+        **test_thinking_kwargs,
     )

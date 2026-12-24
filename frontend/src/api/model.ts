@@ -1,6 +1,7 @@
 import axios from '@/utils/axios'
 
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
+export type ModelApiProtocol = 'chat_completions' | 'responses'
 
 export interface AIModel {
   id: string
@@ -8,6 +9,8 @@ export interface AIModel {
   model_id: string
   provider: string
   type: string
+  /** OpenAI API protocol. 旧接口/旧数据缺省时按 chat_completions。 */
+  api_protocol?: ModelApiProtocol
   api_base_url?: string
   context_size?: number | null
   max_output_tokens?: number | null
@@ -38,6 +41,7 @@ export interface AIModelCreate {
   model_id: string
   provider: string
   type: string
+  api_protocol?: ModelApiProtocol
   api_base_url?: string
   context_size?: number | null
   max_output_tokens?: number | null
@@ -57,6 +61,7 @@ export interface AIModelUpdate {
   model_id?: string
   provider?: string
   type?: string
+  api_protocol?: ModelApiProtocol
   api_base_url?: string
   context_size?: number | null
   max_output_tokens?: number | null
@@ -102,6 +107,8 @@ export interface AIModelTestResponse {
   status: string
   message: string
   response?: string
+  /** 失败时上游返回的 HTTP 状态，用于协议检测区分 404/405/501 与鉴权/网络类错误。 */
+  http_status?: number | null
   steps?: ModelDiagnosticStep[]
 }
 
@@ -132,6 +139,12 @@ export interface AIModelTestRequest {
   provider: string
   type: string
   model_id: string
+  api_protocol?: ModelApiProtocol
+  thinking_enable?: boolean
+  thinking_only?: boolean
+  allow_disable_thinking?: boolean
+  reasoning_effort?: ReasoningEffort | null
+  supported_reasoning_efforts?: ReasoningEffort[]
   api_base_url?: string | null
   api_key?: string | null
   api_key_credential_id?: string | null

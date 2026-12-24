@@ -17,6 +17,7 @@ ModelProvider = Literal[
     "other",
 ]
 ModelType = Literal["llm", "embedding", "multimodal", "stt"]
+ModelApiProtocol = Literal["chat_completions", "responses"]
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
 
 REASONING_EFFORT_VALUES = ("none", "minimal", "low", "medium", "high", "xhigh")
@@ -96,6 +97,10 @@ class AIModelBase(BaseModel):
     model_id: str = Field(..., min_length=1, max_length=255, description="Actual Model ID for API")
     provider: ModelProvider = Field(..., description="OpenAI-compatible provider")
     type: ModelType = Field(..., description="Type: llm, embedding, multimodal, stt")
+    api_protocol: ModelApiProtocol = Field(
+        default="chat_completions",
+        description="OpenAI Chat Completions or Responses API protocol",
+    )
     api_base_url: Optional[str] = None
     context_size: Optional[int] = Field(
         default=None,
@@ -168,6 +173,7 @@ class AIModelUpdate(BaseModel):
     model_id: Optional[str] = Field(default=None, min_length=1, max_length=255)
     provider: Optional[ModelProvider] = None
     type: Optional[ModelType] = None
+    api_protocol: Optional[ModelApiProtocol] = None
     api_base_url: Optional[str] = None
     context_size: Optional[int] = Field(default=None, gt=0, le=10_000_000)
     max_output_tokens: Optional[int] = Field(default=None, gt=0, le=10_000_000)
@@ -249,6 +255,12 @@ class AIModelTestRequest(BaseModel):
     provider: ModelProvider
     type: ModelType
     model_id: str = Field(..., min_length=1, max_length=255)
+    api_protocol: ModelApiProtocol = "chat_completions"
+    thinking_enable: Optional[bool] = None
+    thinking_only: Optional[bool] = None
+    allow_disable_thinking: Optional[bool] = None
+    reasoning_effort: Optional[ReasoningEffort] = None
+    supported_reasoning_efforts: Optional[list[ReasoningEffort]] = None
     api_base_url: Optional[str] = None
     api_key: Optional[str] = None
     api_key_credential_id: Optional[str] = None
@@ -272,6 +284,13 @@ class AIModelTestRequest(BaseModel):
             except ValueError:
                 return None
         return value
+
+    @field_validator("supported_reasoning_efforts", mode="before")
+    @classmethod
+    def normalize_optional_reasoning_efforts(cls, value: Any) -> list[str] | None:
+        if value is None:
+            return value
+        return normalize_supported_reasoning_efforts(value)
 
     @field_validator("model_id")
     @classmethod
@@ -325,6 +344,12 @@ class AIModelResponse(AIModelBase):
             for field_name in AIModelResponse.model_fields
             if field_name not in {"has_api_key", "has_credential_ref", "reference_count"}
         }
+        legacy_protocol = getattr(obj, "api_protocol", None)
+        values["api_protocol"] = (
+            legacy_protocol
+            if legacy_protocol in {"chat_completions", "responses"}
+            else "chat_completions"
+        )
         values["reasoning_effort"] = normalize_legacy_reasoning_effort(
             values.get("reasoning_effort")
         )

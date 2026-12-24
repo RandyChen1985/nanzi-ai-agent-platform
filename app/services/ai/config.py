@@ -46,6 +46,7 @@ class RuntimeModelInfo:
     context_size: Optional[int] = None
     max_output_tokens: Optional[int] = None
     provider: Optional[str] = None
+    api_protocol: str = "chat_completions"
     thinking_enable: bool = False
     thinking_capable: bool = False
     reasoning_effort: str | None = None
@@ -92,6 +93,8 @@ class RuntimeModelInfo:
                     "supported_reasoning_efforts": list(self.supported_reasoning_efforts),
                 }
             )
+        if self.api_protocol != "chat_completions":
+            payload["api_protocol"] = self.api_protocol
         return payload
 
 
@@ -212,6 +215,9 @@ async def resolve_runtime_model_info(
             context_size=getattr(registered, "context_size", None),
             max_output_tokens=getattr(registered, "max_output_tokens", None),
             provider=getattr(registered, "provider", None),
+            api_protocol=str(
+                getattr(registered, "api_protocol", None) or "chat_completions"
+            ),
             thinking_enable=reasoning_defaults.thinking_enable,
             thinking_capable=thinking_capable,
             reasoning_effort=reasoning_defaults.reasoning_effort,
@@ -310,6 +316,18 @@ class AgentConfigProvider:
         llm_kwargs["thinking_enable"] = runtime_model_info.thinking_enable
         llm_kwargs["thinking_capable"] = runtime_model_info.thinking_capable
         llm_kwargs["reasoning_effort"] = runtime_model_info.reasoning_effort
+        supported_reasoning_efforts = getattr(
+            runtime_model_info,
+            "supported_reasoning_efforts",
+            (),
+        )
+        if supported_reasoning_efforts:
+            llm_kwargs["supported_reasoning_efforts"] = list(
+                supported_reasoning_efforts
+            )
+        api_protocol = getattr(runtime_model_info, "api_protocol", None) or "chat_completions"
+        if api_protocol != "chat_completions":
+            llm_kwargs["api_protocol"] = api_protocol
         # 复用上面已加载的 llm_config，避免每轮为超时单独再查一次配置。
         llm_kwargs["read_timeout"] = parse_llm_request_read_timeout(
             get_val(LLM_REQUEST_READ_TIMEOUT_KEY, None)

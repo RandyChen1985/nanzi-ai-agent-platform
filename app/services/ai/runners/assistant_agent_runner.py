@@ -513,6 +513,9 @@ def _first_tool_timeout_seconds(tools: Sequence[Any]) -> float | None:
     return None
 
 
+_UNSET_TEMPERATURE = object()
+
+
 class AssistantAgentRunner(BaseExecutor):
     def __init__(
         self,
@@ -4215,19 +4218,24 @@ class AssistantAgentRunner(BaseExecutor):
 
         `get_configured_llm` / `get_synthesis_llm` 已经解析完工具级、会话级与
         全局优先级，句柄上的 temperature 就是这次请求的真实采样温度；不记下来，
-        卡片就只能回退到版本温度，和实际下发的数字对不上。
+        卡片就只能回退到版本温度，和实际下发的数字对不上。``None`` 表示本次
+        未下发温度（例如 reasoning 模式拒收），必须保留这个事实，不能回退配置值。
         """
-        recorded = coerce_temperature(getattr(handle, "temperature", None))
-        if recorded is not None:
-            self._session_effective_temperature = recorded
-
-    def _effective_temperature_for_trace(self, fallback: Any = None) -> float:
-        """审计轨迹用的生效温度：真实下发值 > 会话覆盖 > 该阶段的配置温度。"""
-        recorded = coerce_temperature(
-            getattr(self, "_session_effective_temperature", None)
+        if not hasattr(handle, "temperature"):
+            return
+        self._session_effective_temperature = coerce_temperature(
+            getattr(handle, "temperature", None)
         )
-        if recorded is not None:
-            return recorded
+
+    def _effective_temperature_for_trace(self, fallback: Any = None) -> float | None:
+        """审计轨迹用的生效温度：真实下发值 > 会话覆盖 > 该阶段的配置温度。"""
+        recorded = getattr(
+            self,
+            "_session_effective_temperature",
+            _UNSET_TEMPERATURE,
+        )
+        if recorded is not _UNSET_TEMPERATURE:
+            return recorded if recorded is None else coerce_temperature(recorded)
         return resolve_effective_temperature(
             session_temperature=session_temperature_override(),
             config_temperature=(
@@ -4281,17 +4289,22 @@ class AssistantAgentRunner(BaseExecutor):
             config_model=getattr(self.config, "model_name", None),
         )
         # 卡片与审计轨迹必须报「真实下发」的温度：会话覆盖 > 版本温度。
-        recorded_session_temp = coerce_temperature(
-            getattr(self, "_session_effective_temperature", None)
+        recorded_session_temp = getattr(
+            self,
+            "_session_effective_temperature",
+            _UNSET_TEMPERATURE,
         )
-        t_temp = resolve_effective_temperature(
-            session_temperature=(
-                recorded_session_temp
-                if recorded_session_temp is not None
-                else session_temperature_override()
-            ),
-            config_temperature=getattr(self.config, "temperature", None),
-        )
+        if recorded_session_temp is _UNSET_TEMPERATURE:
+            t_temp = resolve_effective_temperature(
+                session_temperature=session_temperature_override(),
+                config_temperature=getattr(self.config, "temperature", None),
+            )
+        else:
+            t_temp = (
+                None
+                if recorded_session_temp is None
+                else coerce_temperature(recorded_session_temp)
+            )
         # 超时同样要报真实值：三级解析后的 spec.timeout_seconds，来源说明是谁定的。
         t_timeout = getattr(target_tool, "timeout_seconds", None)
         t_timeout_source = getattr(target_tool, "timeout_source", None)

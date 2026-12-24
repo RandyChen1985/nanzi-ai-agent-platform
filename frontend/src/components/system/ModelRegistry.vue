@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, computed, nextTick } from 'vue'
-import { modelApi, type AIModel, type AIModelCreate, type AIModelOption, type AIModelReference, type AIModelUpdate, type ModelDiagnosticStep, type ReasoningEffort } from '../../api/model'
+import { ref, onMounted, onBeforeUnmount, computed, nextTick, watch } from 'vue'
+import { modelApi, type AIModel, type AIModelCreate, type AIModelOption, type AIModelReference, type AIModelUpdate, type ModelApiProtocol, type ModelDiagnosticStep, type ReasoningEffort } from '../../api/model'
 import axios from '@/utils/axios'
 import { useToast } from '../../composables/useToast'
 import { useUser } from '../../composables/useUser'
@@ -24,6 +24,9 @@ import {
   getModelSystemRoleBadges,
   inferModelType,
   modelRoleBadgeClass,
+  resolveModelActionMenuFocusIndex,
+  resolveModelApiProtocolProbeVerdict,
+  resolveModelApiProtocolSwitch,
   shouldAutoFillModelType,
   type ModelTypeGuess,
   type SystemDefaultModelNames,
@@ -33,6 +36,7 @@ import {
   PencilSquareIcon,
   TrashIcon,
   DocumentDuplicateIcon,
+  EllipsisHorizontalIcon,
   MagnifyingGlassIcon,
   XMarkIcon,
   EyeIcon,
@@ -81,6 +85,7 @@ const typeTouched = ref(false)
 const initialModelType = ref('llm')
 const typeAutoFilled = ref(false)
 const showModelModal = ref(false)
+const modelModalEl = ref<HTMLElement | null>(null)
 const isEditingModel = ref(false)
 const showDeleteConfirm = ref(false)
 const pendingDeleteModel = ref<AIModel | null>(null)
@@ -106,6 +111,7 @@ let diagnosticOpSeq = 0
 /** 各自独立的请求序号：确保两个操作重叠时，每个按钮的 loading 态都能在各自 finally 里准确释放。 */
 let discoverReqSeq = 0
 let testReqSeq = 0
+let suppressModelTestInvalidation = false
 const savingModel = ref(false)
 const showAdvancedModelOptions = ref(false)
 const showTemperatureGuide = ref(false)
@@ -290,6 +296,7 @@ const modelForm = ref<ModelForm>({
   model_id: '',
   provider: 'openai',
   type: 'llm',
+  api_protocol: 'chat_completions',
   api_base_url: 'https://api.openai.com/v1',
   api_key: '',
   temperature: 0,
@@ -473,6 +480,7 @@ const normalizeThinkingConfiguration = (model: ModelForm): ModelForm => {
         : null
     return {
         ...model,
+        api_protocol: model.api_protocol === 'responses' ? 'responses' : 'chat_completions',
         temperature: normalizeTemperature(model.temperature),
         thinking_enable: model.thinking_enable ?? false,
         thinking_only: model.thinking_only ?? false,
@@ -490,6 +498,17 @@ const normalizeTemperature = (value: unknown, fallback = globalTemperature.value
     if (!Number.isFinite(parsed)) return fallback
     return Math.min(2, Math.max(0, parsed))
 }
+
+/** 测试连接与协议检测都要按当前表单里的思考配置测试，而不是按库里旧记录猜。 */
+const modelThinkingTestPayload = () => ({
+    thinking_enable: Boolean(modelForm.value.thinking_enable),
+    thinking_only: Boolean(modelForm.value.thinking_only),
+    allow_disable_thinking: modelForm.value.allow_disable_thinking !== false,
+    reasoning_effort: modelForm.value.reasoning_effort ?? null,
+    supported_reasoning_efforts: modelForm.value.supported_reasoning_efforts?.length
+        ? [...modelForm.value.supported_reasoning_efforts]
+        : [...defaultSupportedReasoningEfforts],
+})
 
 const fetchGlobalTemperature = async () => {
     try {
@@ -531,6 +550,7 @@ const handleReasoningEffortChange = (effort: ReasoningEffort, event: Event) => {
     ) {
         modelForm.value.reasoning_effort = modelForm.value.supported_reasoning_efforts[0]
     }
+    invalidateModelProtocolTestState()
 }
 
 const hasConfiguredThinking = computed(() => {
@@ -955,7 +975,10 @@ const discoverProviderModels = async () => {
 }
 
 const selectDiscoveredModel = (option: AIModelOption) => {
-    modelForm.value.model_id = option.model_id
+    if (modelForm.value.model_id !== option.model_id) {
+        modelForm.value.model_id = option.model_id
+        invalidateModelProtocolTestState()
+    }
     if (!String(modelForm.value.name || '').trim()) {
         modelForm.value.name = option.name || option.model_id
     }
@@ -963,11 +986,17 @@ const selectDiscoveredModel = (option: AIModelOption) => {
     // 多模态与 LLM 常被直接当对话模型用，只标徽章不擅自改类型。
     const guess = inferModelType(option.model_id)
     if (shouldAutoFillModelType(guess) && !typeTouched.value) {
-        modelForm.value.type = guess.type
+        if (modelForm.value.type !== guess.type) {
+            modelForm.value.type = guess.type
+            invalidateModelProtocolTestState()
+        }
         typeAutoFilled.value = true
     } else if (!typeTouched.value && typeAutoFilled.value) {
         // 先误选 STT/Embedding 被自动切类型后，改选普通模型时自动恢复弹窗初始类型
-        modelForm.value.type = initialModelType.value
+        if (modelForm.value.type !== initialModelType.value) {
+            modelForm.value.type = initialModelType.value
+            invalidateModelProtocolTestState()
+        }
         typeAutoFilled.value = false
     }
     discoveredModelQuery.value = ''
@@ -1036,11 +1065,13 @@ const updateModelPickerPlacement = () => {
 }
 
 const handleWindowResize = () => {
+    closeModelActionMenu()
     if (!showModelPicker.value) return
     updateModelPickerPlacement()
 }
 
 const handleWindowScroll = (event: Event) => {
+    closeModelActionMenu()
     if (!showModelPicker.value) return
     const target = event.target
     if (target instanceof Node && modelPickerMenuRef.value?.contains(target)) {
@@ -1112,9 +1143,273 @@ const normalizeOptionalInt = (val: any): number | null => {
     return isNaN(parsed) || parsed <= 0 ? null : parsed
 }
 
+type ModelApiProtocolProbeStatus = 'queued' | 'pending' | 'ok' | 'error'
+interface ModelApiProtocolProbeResult {
+    status: ModelApiProtocolProbeStatus
+    httpStatus: number | null
+    elapsedMs: number | null
+    message: string
+}
+type ModelApiProtocolProbeMap = Record<ModelApiProtocol, ModelApiProtocolProbeResult>
+
+const modelApiProtocolOptions: Array<{
+    value: ModelApiProtocol
+    label: string
+    endpoint: string
+    isDefault?: boolean
+}> = [
+    {
+        value: 'chat_completions',
+        label: 'Chat Completions',
+        endpoint: '/chat/completions',
+        isDefault: true,
+    },
+    { value: 'responses', label: 'Responses', endpoint: '/responses' },
+]
+
+const modelApiProtocolProbe = ref<ModelApiProtocolProbeMap | null>(null)
+const modelApiProtocolProbing = ref(false)
+let modelApiProtocolProbeSeq = 0
+
+const isChatProtocolModelType = (type?: string | null): boolean => (
+    type === 'llm' || type === 'multimodal'
+)
+const modelSupportsApiProtocol = computed(() => (
+    isChatProtocolModelType(modelForm.value.type)
+))
+const effectiveModelApiProtocol = computed<ModelApiProtocol>(() => (
+    modelSupportsApiProtocol.value && modelForm.value.api_protocol === 'responses'
+        ? 'responses'
+        : 'chat_completions'
+))
+
+const formatModelApiProtocolLabel = (value: unknown): string => (
+    value === 'responses' ? 'Responses' : 'Chat Completions'
+)
+const modelProtocolBadgeClass = (model: AIModel): string => (
+    model.api_protocol === 'responses'
+        ? 'border-blue-200 bg-blue-50 text-blue-700'
+        : 'border-gray-200 bg-gray-50 text-gray-600'
+)
+
+const formatModelApiProtocolProbeElapsed = (elapsedMs: number | null): string => {
+    if (elapsedMs === null) return ''
+    if (elapsedMs >= 1000) return `${(elapsedMs / 1000).toFixed(2)} s`
+    return `${Math.max(1, Math.round(elapsedMs))} ms`
+}
+
+const formatModelApiProtocolProbeStatusNote = (httpStatus: number | null): string => {
+    if (httpStatus === 400) return '请求被拒'
+    if (httpStatus === 401) return '鉴权拒绝'
+    if (httpStatus === 403) return '无权访问'
+    if (httpStatus === 404) return '接口不存在'
+    if (httpStatus === 405) return '方法不允许'
+    if (httpStatus === 429) return '请求过于频繁'
+    if (httpStatus === 501) return '未实现'
+    if (httpStatus !== null && httpStatus >= 500) return '服务端错误'
+    return ''
+}
+
+const resetModelApiProtocolProbe = () => {
+    modelApiProtocolProbeSeq += 1
+    modelApiProtocolProbing.value = false
+    modelApiProtocolProbe.value = null
+}
+
+const modelApiProtocolProbeContextKey = computed(() => JSON.stringify([
+    String(modelForm.value.provider || ''),
+    String(modelForm.value.type || ''),
+    String(modelForm.value.model_id || '').trim(),
+    String(modelForm.value.api_base_url || '').trim(),
+    apiKeySource.value,
+    apiKeySource.value === 'manual'
+        ? String(modelForm.value.api_key || '')
+        : apiKeyCredentialId.value,
+    normalizeOptionalInt(modelForm.value.context_size),
+    normalizeOptionalInt(modelForm.value.max_output_tokens),
+    normalizeTemperature(modelForm.value.temperature),
+    switchedFromCredentialToManual.value,
+    modelThinkingTestPayload(),
+]))
+
+watch(modelApiProtocolProbeContextKey, () => {
+    if (modelApiProtocolProbe.value !== null || modelApiProtocolProbing.value) {
+        resetModelApiProtocolProbe()
+    }
+    if (!suppressModelTestInvalidation) {
+        invalidateModelProtocolTestState()
+    }
+})
+
+const modelApiProtocolProbeRows = computed(() => {
+    const results = modelApiProtocolProbe.value
+    return modelApiProtocolOptions.map((option) => {
+        const result = results?.[option.value] ?? null
+        let dotText = ''
+        let resultText = '未检测'
+        if (result) {
+            if (result.status === 'queued') {
+                resultText = '等待中…'
+            } else if (result.status === 'pending') {
+                resultText = '请求中…'
+            } else if (result.status === 'ok') {
+                dotText = '✓'
+                const elapsed = formatModelApiProtocolProbeElapsed(result.elapsedMs)
+                resultText = `200${elapsed ? ` · ${elapsed}` : ''}`
+            } else {
+                dotText = '×'
+                const statusCode = result.httpStatus !== null
+                    ? String(result.httpStatus)
+                    : '失败'
+                const note = formatModelApiProtocolProbeStatusNote(result.httpStatus)
+                const elapsed = formatModelApiProtocolProbeElapsed(result.elapsedMs)
+                resultText = `${statusCode}${note ? ` · ${note}` : ''}${elapsed ? ` · ${elapsed}` : ''}`
+            }
+        }
+        const errorSummary = result?.status === 'error'
+            ? String(result.message || '').replace(/\s+/g, ' ').trim().slice(0, 400)
+            : ''
+        return { ...option, result, dotText, resultText, errorSummary }
+    })
+})
+
+const modelApiProtocolProbeMeta = computed(() => {
+    const result = modelApiProtocolProbe.value
+    if (!result) return ''
+    if (modelApiProtocolProbing.value) return '检测中…'
+    const totalElapsed = (
+        (result.chat_completions.elapsedMs ?? 0)
+        + (result.responses.elapsedMs ?? 0)
+    )
+    return `本次检测 · 2 个协议 · 共 ${formatModelApiProtocolProbeElapsed(totalElapsed)}`
+})
+
+const modelApiProtocolProbeVerdict = computed(() => {
+    const result = modelApiProtocolProbe.value
+    if (!result) return null
+    return resolveModelApiProtocolProbeVerdict(
+        result,
+        modelForm.value.api_protocol === 'responses' ? 'responses' : 'chat_completions',
+        modelApiProtocolProbing.value,
+    )
+})
+
+/** 协议选择变了，之前那次测试/诊断针对的是旧协议，不能继续当作当前结论。 */
+const invalidateModelProtocolTestState = () => {
+    clearDiagnostics()
+    testedInCurrentEdit.value = false
+    diagnosticOpSeq += 1
+    testReqSeq += 1
+    testingFormModel.value = false
+}
+
+const handleModelTypeChange = () => {
+    typeTouched.value = true
+    invalidateModelProtocolTestState()
+}
+
+const detectModelApiProtocols = async () => {
+    if (modelApiProtocolProbing.value || testingFormModel.value || savingModel.value) return
+    const modelType = String(modelForm.value.type || '')
+    if (isNonChatModelType(modelType)) return
+    const modelId = String(modelForm.value.model_id || '').trim()
+    if (!modelId) {
+        showToast('请先填写模型 ID', 'warning')
+        return
+    }
+    if (apiKeySource.value === 'credential') {
+        if (!ensureApiKeySourceReady()) return
+    } else if (manualKeyRequiredAfterCredentialSwitch.value) {
+        showToast('已解除凭据引用，请填写新的 API Key 再检测', 'warning')
+        return
+    }
+
+    const sessionSeq = modalSessionSeq
+    const opSeq = ++modelApiProtocolProbeSeq
+    modelApiProtocolProbing.value = true
+    modelApiProtocolProbe.value = {
+        chat_completions: { status: 'pending', httpStatus: null, elapsedMs: null, message: '' },
+        responses: { status: 'queued', httpStatus: null, elapsedMs: null, message: '' },
+    }
+
+    const editingId = modelForm.value.id
+    const protocols: ModelApiProtocol[] = ['chat_completions', 'responses']
+    try {
+        for (const protocol of protocols) {
+            const currentBeforeRequest: ModelApiProtocolProbeMap | null = modelApiProtocolProbe.value
+            if (currentBeforeRequest) {
+                modelApiProtocolProbe.value = {
+                    ...currentBeforeRequest,
+                    [protocol]: {
+                        status: 'pending',
+                        httpStatus: null,
+                        elapsedMs: null,
+                        message: '',
+                    },
+                }
+            }
+            const startedAt = performance.now()
+            let outcome: ModelApiProtocolProbeResult
+            try {
+                const response = await modelApi.testConfig({
+                    provider: String(modelForm.value.provider || 'openai'),
+                    type: modelType,
+                    model_id: modelId,
+                    api_base_url: modelForm.value.api_base_url,
+                    api_key: apiKeySource.value === 'manual' ? modelForm.value.api_key : undefined,
+                    api_key_credential_id: apiKeySource.value === 'credential' ? apiKeyCredentialId.value : undefined,
+                    context_size: normalizeOptionalInt(modelForm.value.context_size),
+                    max_output_tokens: normalizeOptionalInt(modelForm.value.max_output_tokens),
+                    temperature: normalizeTemperature(modelForm.value.temperature),
+                    model_config_id: switchedFromCredentialToManual.value ? undefined : editingId,
+                    api_protocol: protocol,
+                    ...modelThinkingTestPayload(),
+                })
+                const data = response.data
+                outcome = {
+                    status: data.status === 'success' ? 'ok' : 'error',
+                    httpStatus: typeof data.http_status === 'number' ? data.http_status : null,
+                    elapsedMs: Math.max(1, Math.round(performance.now() - startedAt)),
+                    message: data.status === 'success' ? '' : String(data.message || ''),
+                }
+            } catch (e: any) {
+                outcome = {
+                    status: 'error',
+                    // 这里只可能是平台 / 网关的请求错误，不能当作上游协议证据。
+                    httpStatus: null,
+                    elapsedMs: Math.max(1, Math.round(performance.now() - startedAt)),
+                    message: providerErrorMessage(e),
+                }
+            }
+            if (
+                sessionSeq !== modalSessionSeq
+                || opSeq !== modelApiProtocolProbeSeq
+                || !showModelModal.value
+            ) return
+            const current: ModelApiProtocolProbeMap | null = modelApiProtocolProbe.value
+            if (!current) return
+            modelApiProtocolProbe.value = { ...current, [protocol]: outcome }
+        }
+    } finally {
+        if (sessionSeq === modalSessionSeq && opSeq === modelApiProtocolProbeSeq) {
+            modelApiProtocolProbing.value = false
+        }
+    }
+
+    const result = modelApiProtocolProbe.value
+    if (!result) return
+    const switchTo = resolveModelApiProtocolSwitch(result)
+    if (switchTo && modelForm.value.api_protocol !== switchTo) {
+        modelForm.value.api_protocol = switchTo
+        invalidateModelProtocolTestState()
+    }
+}
+
 const testCurrentModel = async () => {
+    if (modelApiProtocolProbing.value) return
     const modelId = String(modelForm.value.model_id || '').trim()
     const modelType = String(modelForm.value.type || '')
+    const supportsProtocolAtRequest = modelType === 'llm' || modelType === 'multimodal'
     if (modelType === 'stt' && sttProviderUnsupported.value) {
         showToast('当前供应商不支持语音识别，请更换供应商后再测试', 'warning')
         return
@@ -1142,6 +1437,7 @@ const testCurrentModel = async () => {
             'warning',
         )
     }
+    const protocolAtRequest: ModelApiProtocol = effectiveModelApiProtocol.value
     const sessionSeq = modalSessionSeq
     const opSeq = ++diagnosticOpSeq
     const reqSeq = ++testReqSeq
@@ -1161,6 +1457,8 @@ const testCurrentModel = async () => {
             max_output_tokens: normalizeOptionalInt(modelForm.value.max_output_tokens),
             temperature: normalizeTemperature(modelForm.value.temperature),
             model_config_id: switchedFromCredentialToManual.value ? undefined : editingId,
+            api_protocol: protocolAtRequest,
+            ...modelThinkingTestPayload(),
         })
         const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt))
         const isCurrentOp =
@@ -1172,11 +1470,14 @@ const testCurrentModel = async () => {
             }
             showDiagnosticSteps(response.data.steps)
             const responseNote = response.data.response ? ` · ${response.data.response}` : ''
+            const protocolNote = supportsProtocolAtRequest
+                ? `${formatModelApiProtocolLabel(protocolAtRequest)} · `
+                : ''
             openDiagnosticToast({
                 title: '测试连接成功',
                 ok: true,
                 autoDismiss: true,
-                summary: `${diagnosticTotalMs(diagnosticSteps.value)}ms${responseNote}`,
+                summary: `${protocolNote}${diagnosticTotalMs(diagnosticSteps.value)}ms${responseNote}`,
             })
             testedInCurrentEdit.value = true
         } else {
@@ -1204,10 +1505,12 @@ const testCurrentModel = async () => {
 }
 
 const closeModelModal = () => {
+    suppressModelTestInvalidation = false
     modalSessionSeq += 1
     diagnosticOpSeq += 1
     discoverReqSeq += 1
     testReqSeq += 1
+    resetModelApiProtocolProbe()
     showModelModal.value = false
     showProviderMenu.value = false
     showModelPicker.value = false
@@ -1219,10 +1522,21 @@ const closeModelModal = () => {
 }
 
 const openModelModal = (model?: AIModel, isClone = false) => {
+    suppressModelTestInvalidation = true
+    try {
+        openModelModalInternal(model, isClone)
+    } catch (error) {
+        suppressModelTestInvalidation = false
+        throw error
+    }
+}
+
+const openModelModalInternal = (model?: AIModel, isClone = false) => {
     modalSessionSeq += 1
     diagnosticOpSeq += 1
     discoverReqSeq += 1
     testReqSeq += 1
+    resetModelApiProtocolProbe()
     loadingDiscoveredModels.value = false
     testingFormModel.value = false
     savingModel.value = false
@@ -1278,6 +1592,10 @@ const openModelModal = (model?: AIModel, isClone = false) => {
     showClearManualKeyConfirm.value = false
     typeAutoFilled.value = false
     showModelModal.value = true
+    nextTick(() => {
+        modelModalEl.value?.focus()
+        suppressModelTestInvalidation = false
+    })
 }
 
 const cloneModel = (model: AIModel) => {
@@ -1311,6 +1629,10 @@ const cloneModel = (model: AIModel) => {
 
 const saveModel = async (skipManualKeyConfirm = false) => {
     if (savingModel.value) return
+    if (modelApiProtocolProbing.value) {
+        showToast('协议检测中，请等待检测完成后再保存', 'warning')
+        return
+    }
     if (modelForm.value.type === 'stt' && sttProviderUnsupported.value) {
         showToast('当前供应商暂不支持语音识别，请更换供应商后再保存', 'warning')
         return
@@ -1355,6 +1677,7 @@ const saveModel = async (skipManualKeyConfirm = false) => {
             name: modelForm.value.name,
             model_id: modelForm.value.model_id,
             api_base_url: modelForm.value.api_base_url,
+            api_protocol: effectiveModelApiProtocol.value,
             context_size: normalizeOptionalInt(modelForm.value.context_size),
             max_output_tokens: normalizeOptionalInt(modelForm.value.max_output_tokens),
             temperature: normalizeTemperature(modelForm.value.temperature),
@@ -1474,9 +1797,71 @@ const confirmDeleteModel = async () => {
     }
 }
 
+const modelActionMenu = ref<{
+    model: AIModel
+    style: Record<string, string>
+} | null>(null)
+const modelActionMenuEl = ref<HTMLElement | null>(null)
+let modelActionMenuTrigger: HTMLElement | null = null
+const modelActionMenuItems = (): HTMLElement[] => (
+    Array.from(modelActionMenuEl.value?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])
+)
+const closeModelActionMenu = (restoreFocus = false) => {
+    const trigger = modelActionMenuTrigger
+    modelActionMenu.value = null
+    modelActionMenuTrigger = null
+    if (restoreFocus) trigger?.focus()
+}
+const handleModelActionMenuKeydown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' || event.key === 'Tab') {
+        event.preventDefault()
+        event.stopPropagation()
+        closeModelActionMenu(true)
+        return
+    }
+    const items = modelActionMenuItems()
+    const currentIndex = items.indexOf(document.activeElement as HTMLElement)
+    const nextIndex = resolveModelActionMenuFocusIndex(event.key, currentIndex, items.length)
+    if (nextIndex === null) return
+    event.preventDefault()
+    items[nextIndex]?.focus()
+}
+const toggleModelActionMenu = (event: MouseEvent, model: AIModel) => {
+    if (modelActionMenu.value?.model.id === model.id) {
+        closeModelActionMenu()
+        return
+    }
+    const trigger = event.currentTarget
+    if (!(trigger instanceof HTMLElement)) return
+    const rect = trigger.getBoundingClientRect()
+    const gap = 6
+    const menuStyle: Record<string, string> = {
+        right: `${Math.max(8, window.innerWidth - rect.right)}px`,
+    }
+    if (window.innerHeight - rect.bottom >= 144) {
+        menuStyle.top = `${rect.bottom + gap}px`
+    } else {
+        menuStyle.bottom = `${window.innerHeight - rect.top + gap}px`
+    }
+    modelActionMenuTrigger = trigger
+    modelActionMenu.value = { model, style: menuStyle }
+    nextTick(() => {
+        modelActionMenuItems()[0]?.focus()
+    })
+}
+const runModelAction = (action: 'edit' | 'clone' | 'delete') => {
+    const model = modelActionMenu.value?.model
+    closeModelActionMenu()
+    if (!model) return
+    if (action === 'edit') openModelModal(model)
+    else if (action === 'clone') cloneModel(model)
+    else deleteModel(model)
+}
+
 const closeFloatingMenus = () => {
     showProviderMenu.value = false
     showModelPicker.value = false
+    closeModelActionMenu()
 }
 
 // 移动端（<768px）筛选与行操作底部抽屉状态
@@ -1487,11 +1872,12 @@ const activeModelFilterCount = computed(() =>
     + (modelTypeFilter.value !== 'all' ? 1 : 0)
     + (modelStatusFilter.value !== 'all' ? 1 : 0),
 )
-const runMobileModelAction = (action: 'clone' | 'delete') => {
+const runMobileModelAction = (action: 'edit' | 'clone' | 'delete') => {
     const target = mobileActionModel.value
     mobileActionModel.value = null
     if (!target) return
-    if (action === 'clone') cloneModel(target)
+    if (action === 'edit') openModelModal(target)
+    else if (action === 'clone') cloneModel(target)
     else deleteModel(target)
 }
 
@@ -1500,6 +1886,11 @@ defineExpose({ refresh: fetchModels })
 
 const handleRegistryKeydown = (e: KeyboardEvent) => {
   if (e.key !== 'Escape') return
+  if (modelActionMenu.value) {
+    e.stopImmediatePropagation()
+    closeModelActionMenu(true)
+    return
+  }
   if (showTemperatureGuide.value) {
     e.stopImmediatePropagation()
     showTemperatureGuide.value = false
@@ -1527,6 +1918,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  suppressModelTestInvalidation = false
+  resetModelApiProtocolProbe()
   document.removeEventListener('click', closeFloatingMenus)
   window.removeEventListener('keydown', handleRegistryKeydown)
   window.removeEventListener('resize', handleWindowResize)
@@ -1747,7 +2140,14 @@ onBeforeUnmount(() => {
                                     <span class="font-mono text-gray-400 break-all">{{ m.model_id }}</span>
                                 </template>
                             </div>
-                            <div class="mt-1.5">
+                            <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                <span
+                                    v-if="isChatProtocolModelType(m.type)"
+                                    class="inline-flex items-center whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px] font-medium leading-tight"
+                                    :class="modelProtocolBadgeClass(m)"
+                                >
+                                    协议 {{ formatModelApiProtocolLabel(m.api_protocol) }}
+                                </span>
                                 <span
                                     class="inline-flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium leading-tight"
                                     :class="keySourceBadgeClass(m)"
@@ -1821,7 +2221,7 @@ onBeforeUnmount(() => {
                         </div>
                     </div>
                 </div>
-                <div v-if="canSave" class="grid grid-cols-4 divide-x divide-gray-100 border-t border-gray-100 bg-white text-xs font-medium">
+                <div v-if="canSave" class="grid grid-cols-3 divide-x divide-gray-100 border-t border-gray-100 bg-white text-xs font-medium">
                     <button
                         type="button"
                         :disabled="testingModelId === m.id"
@@ -1830,14 +2230,6 @@ onBeforeUnmount(() => {
                     >
                         <PlayIcon class="h-3.5 w-3.5 text-gray-400" />
                         <span>{{ testingModelId === m.id ? '测试中' : '测试' }}</span>
-                    </button>
-                    <button
-                        type="button"
-                        class="flex items-center justify-center gap-1 py-2 text-gray-600 hover:bg-gray-50 hover:text-gray-900"
-                        @click="openModelModal(m)"
-                    >
-                        <PencilSquareIcon class="h-3.5 w-3.5 text-gray-400" />
-                        <span>编辑</span>
                     </button>
                     <button
                         type="button"
@@ -1906,7 +2298,14 @@ onBeforeUnmount(() => {
                                         <span class="max-w-[180px] truncate font-mono text-[11px] text-gray-400" :title="m.model_id">{{ m.model_id }}</span>
                                     </template>
                                 </div>
-                                <div class="mt-1.5">
+                                <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                    <span
+                                        v-if="isChatProtocolModelType(m.type)"
+                                        class="inline-flex items-center whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px] font-medium leading-tight"
+                                        :class="modelProtocolBadgeClass(m)"
+                                    >
+                                        协议 {{ formatModelApiProtocolLabel(m.api_protocol) }}
+                                    </span>
                                     <span
                                         class="inline-flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium leading-tight"
                                         :class="keySourceBadgeClass(m)"
@@ -2015,14 +2414,17 @@ onBeforeUnmount(() => {
                                     :class="m.reference_count > 0 ? 'bg-primary/5 text-primary-dark' : 'bg-gray-100 text-gray-400'"
                                 >{{ m.reference_count }}</span>
                             </button>
-                            <button type="button" title="编辑模型" class="rounded p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-800 cursor-pointer" @click="openModelModal(m)">
-                                <PencilSquareIcon class="h-4 w-4" />
-                            </button>
-                            <button type="button" title="复制模型" class="rounded p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-800 cursor-pointer" @click="cloneModel(m)">
-                                <DocumentDuplicateIcon class="h-4 w-4" />
-                            </button>
-                            <button type="button" title="删除模型" class="rounded p-1.5 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600 cursor-pointer" @click="deleteModel(m)">
-                                <TrashIcon class="h-4 w-4" />
+                            <button
+                                type="button"
+                                title="更多操作"
+                                aria-haspopup="menu"
+                                aria-controls="model-action-menu"
+                                :aria-expanded="modelActionMenu?.model.id === m.id"
+                                class="rounded p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-800 cursor-pointer"
+                                @click.stop="toggleModelActionMenu($event, m)"
+                            >
+                                <EllipsisHorizontalIcon class="h-4 w-4" />
+                                <span class="sr-only">更多操作</span>
                             </button>
                         </div>
                     </div>
@@ -2077,7 +2479,14 @@ onBeforeUnmount(() => {
                             <span class="text-gray-300">·</span>
                             <span class="text-gray-500">{{ formatModelTypeLabel(m.type) }}</span>
                         </span>
-                        <div class="mt-1">
+                        <div class="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span
+                                v-if="isChatProtocolModelType(m.type)"
+                                class="inline-flex items-center whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px] font-medium leading-tight"
+                                :class="modelProtocolBadgeClass(m)"
+                            >
+                                协议 {{ formatModelApiProtocolLabel(m.api_protocol) }}
+                            </span>
                             <span
                                 class="inline-flex max-w-[230px] items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium leading-tight"
                                 :class="keySourceBadgeClass(m)"
@@ -2166,27 +2575,15 @@ onBeforeUnmount(() => {
                             </button>
                             <button
                                 type="button"
-                                @click="openModelModal(m)"
-                                title="编辑模型"
+                                @click.stop="toggleModelActionMenu($event, m)"
+                                title="更多操作"
+                                aria-haspopup="menu"
+                                aria-controls="model-action-menu"
+                                :aria-expanded="modelActionMenu?.model.id === m.id"
                                 class="p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-800 rounded transition-colors cursor-pointer"
                             >
-                                <PencilSquareIcon class="h-4 w-4" />
-                            </button>
-                            <button
-                                type="button"
-                                @click="cloneModel(m)"
-                                title="复制模型"
-                                class="p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-800 rounded transition-colors cursor-pointer"
-                            >
-                                <DocumentDuplicateIcon class="h-4 w-4" />
-                            </button>
-                            <button
-                                type="button"
-                                @click="deleteModel(m)"
-                                title="删除模型"
-                                class="p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600 rounded transition-colors cursor-pointer"
-                            >
-                                <TrashIcon class="h-4 w-4" />
+                                <EllipsisHorizontalIcon class="h-4 w-4" />
+                                <span class="sr-only">更多操作</span>
                             </button>
                         </div>
                         <span v-else class="text-gray-400 italic text-xs">仅限管理</span>
@@ -2274,6 +2671,14 @@ onBeforeUnmount(() => {
                     <button
                         type="button"
                         class="flex w-full items-center gap-2.5 py-3 text-left text-sm font-medium text-gray-700"
+                        @click="runMobileModelAction('edit')"
+                    >
+                        <PencilSquareIcon class="h-4 w-4 text-gray-500" />
+                        <span>编辑模型</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="flex w-full items-center gap-2.5 py-3 text-left text-sm font-medium text-gray-700"
                         @click="runMobileModelAction('clone')"
                     >
                         <DocumentDuplicateIcon class="h-4 w-4 text-gray-500" />
@@ -2292,6 +2697,55 @@ onBeforeUnmount(() => {
         </div>
       </Teleport>
 
+      <!-- 桌面端模型行更多操作浮层 -->
+      <Teleport to="body">
+        <div
+          v-if="modelActionMenu"
+          class="fixed inset-0 z-[60]"
+          aria-hidden="true"
+          @click="closeModelActionMenu()"
+        ></div>
+        <div
+          v-if="modelActionMenu"
+          ref="modelActionMenuEl"
+          id="model-action-menu"
+          role="menu"
+          aria-label="模型操作"
+          class="fixed z-[61] w-[148px] rounded-[9px] border border-slate-200 bg-white p-1 shadow-[0_12px_28px_rgba(15,23,42,0.14)]"
+          :style="modelActionMenu.style"
+          @keydown="handleModelActionMenuKeydown"
+          @click.stop
+        >
+          <button
+            type="button"
+            role="menuitem"
+            class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-gray-600 transition-colors hover:bg-slate-50 hover:text-gray-900"
+            @click="runModelAction('edit')"
+          >
+            <PencilSquareIcon class="h-3.5 w-3.5 text-gray-400" />
+            <span>编辑模型</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-gray-600 transition-colors hover:bg-slate-50 hover:text-gray-900"
+            @click="runModelAction('clone')"
+          >
+            <DocumentDuplicateIcon class="h-3.5 w-3.5 text-gray-400" />
+            <span>复制模型</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-red-600 transition-colors hover:bg-red-50"
+            @click="runModelAction('delete')"
+          >
+            <TrashIcon class="h-3.5 w-3.5 text-red-500" />
+            <span>删除模型</span>
+          </button>
+        </div>
+      </Teleport>
+
       <!-- Model Drawer（方案 A 极简线性紧凑风：白底通栏分区 + 统一 34px 精密控件 + 顶/底栏吸顶吸底） -->
       <Teleport to="body">
         <div
@@ -2301,6 +2755,8 @@ onBeforeUnmount(() => {
             @click.self="closeModelModal"
         >
             <aside
+                ref="modelModalEl"
+                tabindex="-1"
                 class="relative flex h-full w-full max-w-[584px] flex-col bg-white text-left shadow-2xl"
                 role="dialog"
                 aria-modal="true"
@@ -2554,6 +3010,7 @@ onBeforeUnmount(() => {
                                         v-model="modelForm.model_id"
                                         class="model-id-combo-input font-mono"
                                         placeholder="例如: gpt-4o"
+                                        @change="invalidateModelProtocolTestState"
                                     />
                                     <button
                                         type="button"
@@ -2630,7 +3087,7 @@ onBeforeUnmount(() => {
                                         name="model-registry-type"
                                         class="sr-only"
                                         :value="opt.value"
-                                        @change="typeTouched = true"
+                                        @change="handleModelTypeChange"
                                     />
                                     <svg v-if="opt.value === 'llm'" class="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z" /></svg>
                                     <svg v-else-if="opt.value === 'multimodal'" class="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909M3.75 21h16.5A2.25 2.25 0 0022.5 18.75V5.25A2.25 2.25 0 0020.25 3H3.75A2.25 2.25 0 001.5 5.25v13.5A2.25 2.25 0 003.75 21z" /></svg>
@@ -2639,6 +3096,118 @@ onBeforeUnmount(() => {
                                     <span>{{ opt.label }}</span>
                                 </label>
                             </div>
+                        </div>
+
+                        <div
+                            v-if="modelSupportsApiProtocol"
+                            class="model-api-protocol-block"
+                            data-testid="model-api-protocol-field"
+                        >
+                            <div class="model-field-head">
+                                <label class="model-field-label">接口协议</label>
+                                <button
+                                    type="button"
+                                    class="model-api-protocol-detect"
+                                    :disabled="modelApiProtocolProbing || testingFormModel || savingModel"
+                                    aria-describedby="model-api-protocol-note"
+                                    :title="modelApiProtocolProbing ? '正在检测两种协议' : '各探测一次最小请求（失败可能重试），检测两种协议是否可用'"
+                                    @click="detectModelApiProtocols"
+                                >
+                                    <svg
+                                        class="h-3 w-3 shrink-0"
+                                        :class="{ 'animate-spin': modelApiProtocolProbing }"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="1.9"
+                                        stroke-linecap="round"
+                                    >
+                                        <circle cx="10.7" cy="10.7" r="6.4" />
+                                        <path d="M15.5 15.5L21 21" />
+                                    </svg>
+                                    <span>{{ modelApiProtocolProbing ? '检测中…' : modelApiProtocolProbe ? '重新检测' : '检测协议' }}</span>
+                                </button>
+                            </div>
+
+                            <div class="model-api-protocol-seg" role="radiogroup" aria-label="接口协议">
+                                <label
+                                    v-for="option in modelApiProtocolOptions"
+                                    :key="option.value"
+                                    class="model-api-protocol-pill"
+                                    :class="modelForm.api_protocol === option.value ? 'model-api-protocol-pill-active' : ''"
+                                >
+                                    <input
+                                        v-model="modelForm.api_protocol"
+                                        type="radio"
+                                        name="model-registry-api-protocol"
+                                        class="sr-only"
+                                        :value="option.value"
+                                        @change="invalidateModelProtocolTestState"
+                                    />
+                                    <span>{{ option.label }}</span>
+                                    <code>{{ option.endpoint }}</code>
+                                    <span v-if="option.isDefault" class="model-api-protocol-default">默认</span>
+                                </label>
+                            </div>
+
+                            <p v-if="!modelApiProtocolProbe" class="model-api-protocol-empty">
+                                还没有检测过。不确定是否支持 Responses？点「检测协议」各试一次最小请求。
+                            </p>
+                            <div v-else class="model-api-protocol-probe" aria-live="polite">
+                                <div class="model-api-protocol-probe-head">
+                                    <span class="model-api-protocol-probe-title">协议检测</span>
+                                    <span class="model-api-protocol-probe-meta">{{ modelApiProtocolProbeMeta }}</span>
+                                </div>
+                                <template
+                                    v-for="row in modelApiProtocolProbeRows"
+                                    :key="row.value"
+                                >
+                                    <div class="model-api-protocol-probe-row">
+                                    <span
+                                        class="model-api-protocol-probe-dot"
+                                        :class="{
+                                            'is-ok': row.result?.status === 'ok',
+                                            'is-bad': row.result?.status === 'error',
+                                            'is-pending': row.result?.status === 'pending',
+                                        }"
+                                        aria-hidden="true"
+                                    >{{ row.dotText }}</span>
+                                    <span class="model-api-protocol-probe-name">{{ row.label }}</span>
+                                    <code class="model-api-protocol-probe-endpoint">POST {{ row.endpoint }}</code>
+                                    <span
+                                        class="model-api-protocol-probe-result"
+                                        :class="{
+                                            'is-ok': row.result?.status === 'ok',
+                                            'is-bad': row.result?.status === 'error',
+                                        }"
+                                    >{{ row.resultText }}</span>
+                                    </div>
+                                    <p
+                                        v-if="row.errorSummary"
+                                        class="model-api-protocol-probe-error"
+                                        :title="row.result?.message || ''"
+                                    >
+                                        {{ row.errorSummary }}
+                                    </p>
+                                </template>
+                                <div
+                                    v-if="modelApiProtocolProbeVerdict"
+                                    class="model-api-protocol-verdict"
+                                    :class="{
+                                        'is-ok': modelApiProtocolProbeVerdict.tone === 'ok',
+                                        'is-warn': modelApiProtocolProbeVerdict.tone === 'warn',
+                                        'is-info': modelApiProtocolProbeVerdict.tone === 'info',
+                                    }"
+                                >
+                                    <strong>{{ modelApiProtocolProbeVerdict.title }}</strong>
+                                    <span>{{ modelApiProtocolProbeVerdict.detail }}</span>
+                                </div>
+                            </div>
+
+                            <p id="model-api-protocol-note" class="model-field-hint model-api-protocol-note">
+                                默认 Chat Completions；Responses 只有部分模型与网关支持。检测会为每种协议发送一次最小请求（失败可能自动重试），可能产生少量调用费用，结果只对当前地址、模型和凭据有效。
+                                <b>「测试连接」始终按当前选择的协议请求。</b>
+                            </p>
                         </div>
 
                         <div
@@ -2733,7 +3302,7 @@ onBeforeUnmount(() => {
                                                     <p class="advanced-section-description">配置该模型是否支持思考控制，以及新会话的默认行为。</p>
                                                 </div>
                                                 <label class="thinking-mode-capsule thinking-mode-capsule-primary" :class="{ 'thinking-mode-capsule-on': modelForm.thinking_enable }">
-                                                    <input v-model="modelForm.thinking_enable" type="checkbox" class="sr-only" />
+                                                    <input v-model="modelForm.thinking_enable" type="checkbox" class="sr-only" @change="invalidateModelProtocolTestState" />
                                                     <span class="thinking-mode-capsule-label">支持思考模式</span>
                                                     <span class="thinking-mode-capsule-track">
                                                         <span class="thinking-mode-capsule-thumb"></span>
@@ -2753,7 +3322,7 @@ onBeforeUnmount(() => {
                                                             <span class="mt-0.5 block text-[11px] leading-snug text-slate-500">{{ modelForm.thinking_only ? '新会话会默认进入思考模式；用户是否可以关闭，由右侧设置决定。' : '新会话会默认使用非思考模式；需要时，用户仍可在会话中手动开启。' }}</span>
                                                         </span>
                                                         <label class="thinking-mode-capsule" :class="{ 'thinking-mode-capsule-on': modelForm.thinking_only }">
-                                                            <input v-model="modelForm.thinking_only" type="checkbox" class="sr-only" />
+                                                            <input v-model="modelForm.thinking_only" type="checkbox" class="sr-only" @change="invalidateModelProtocolTestState" />
                                                             <span class="thinking-mode-capsule-track">
                                                                 <span class="thinking-mode-capsule-thumb"></span>
                                                             </span>
@@ -2766,7 +3335,7 @@ onBeforeUnmount(() => {
                                                             <span class="mt-0.5 block text-[11px] leading-snug text-slate-500">{{ modelForm.allow_disable_thinking ? '用户可以在当前会话中关闭思考；默认开启时仍可手动切换。' : '开启后，用户无法在本次会话中再关闭思考；默认关闭时仍可按需开启。' }}</span>
                                                         </span>
                                                         <label class="thinking-mode-capsule" :class="{ 'thinking-mode-capsule-on': modelForm.allow_disable_thinking }">
-                                                            <input v-model="modelForm.allow_disable_thinking" type="checkbox" class="sr-only" />
+                                                            <input v-model="modelForm.allow_disable_thinking" type="checkbox" class="sr-only" @change="invalidateModelProtocolTestState" />
                                                             <span class="thinking-mode-capsule-track">
                                                                 <span class="thinking-mode-capsule-thumb"></span>
                                                             </span>
@@ -2779,7 +3348,7 @@ onBeforeUnmount(() => {
                                                         <div class="model-field-head">
                                                             <label class="model-field-label">默认思考强度</label>
                                                         </div>
-                                                        <select v-model="modelForm.reasoning_effort" class="model-form-control default-reasoning-effort-select">
+                                                        <select v-model="modelForm.reasoning_effort" class="model-form-control default-reasoning-effort-select" @change="invalidateModelProtocolTestState">
                                                             <option :value="null">自动（使用请求层默认值）</option>
                                                             <option v-for="option in reasoningEffortOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
                                                         </select>
@@ -2917,11 +3486,11 @@ onBeforeUnmount(() => {
                         <span class="text-xs font-medium text-slate-700">启用此模型</span>
                     </label>
                     <button type="button" @click="closeModelModal" class="h-8 rounded-[7px] border border-[#d5dce5] bg-white px-3.5 text-[12.5px] font-medium text-slate-700 transition-colors hover:border-[#aeb9c9] hover:bg-slate-50 cursor-pointer">取消</button>
-                    <button type="button" @click="testCurrentModel" :disabled="testingFormModel || (modelForm.type === 'stt' && sttProviderUnsupported) || !String(modelForm.model_id || '').trim()" :title="modelForm.type === 'stt' && sttProviderUnsupported ? '当前供应商不支持语音识别，请更换供应商' : ''" class="inline-flex h-8 min-w-[88px] items-center justify-center gap-1.5 rounded-[7px] border border-primary/30 bg-primary/5 px-3.5 text-[12.5px] font-medium text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer">
+                    <button type="button" @click="testCurrentModel" :disabled="testingFormModel || modelApiProtocolProbing || (modelForm.type === 'stt' && sttProviderUnsupported) || !String(modelForm.model_id || '').trim()" :title="modelForm.type === 'stt' && sttProviderUnsupported ? '当前供应商不支持语音识别，请更换供应商' : ''" class="inline-flex h-8 min-w-[88px] items-center justify-center gap-1.5 rounded-[7px] border border-primary/30 bg-primary/5 px-3.5 text-[12.5px] font-medium text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer">
                         <svg v-if="testingFormModel" class="h-3.5 w-3.5 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg>
                         {{ testingFormModel ? '测试中' : '测试连接' }}
                     </button>
-                    <button type="button" @click="saveModel()" :disabled="savingModel || modelIdConflict || (modelForm.type === 'stt' && sttProviderUnsupported)" :title="modelForm.type === 'stt' && sttProviderUnsupported ? '当前供应商不支持语音识别，请更换供应商' : ''" class="h-8 rounded-[7px] border border-transparent bg-primary px-4 text-[12.5px] font-semibold text-white transition-colors hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer">{{ savingModel ? '保存中...' : '保存' }}</button>
+                    <button type="button" @click="saveModel()" :disabled="savingModel || modelApiProtocolProbing || modelIdConflict || (modelForm.type === 'stt' && sttProviderUnsupported)" :title="modelForm.type === 'stt' && sttProviderUnsupported ? '当前供应商不支持语音识别，请更换供应商' : ''" class="h-8 rounded-[7px] border border-transparent bg-primary px-4 text-[12.5px] font-semibold text-white transition-colors hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer">{{ savingModel ? '保存中...' : '保存' }}</button>
                 </footer>
             </aside>
         </div>
@@ -3400,6 +3969,274 @@ select.model-form-control {
   box-shadow: 0 0 0 2.5px rgba(22, 119, 255, 0.18);
 }
 
+.model-api-protocol-block {
+  margin-top: 0.75rem;
+}
+
+.model-api-protocol-detect {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: rgb(239 246 255);
+  color: rgb(22 119 255);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms, color 140ms;
+}
+
+.model-api-protocol-detect:hover {
+  background: rgb(229 240 255);
+  color: rgb(9 88 217);
+}
+
+.model-api-protocol-detect:disabled {
+  cursor: default;
+  opacity: 0.66;
+}
+
+.model-api-protocol-seg {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.model-api-protocol-pill {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid #d5dce5;
+  border-radius: 7px;
+  background: white;
+  color: rgb(51 65 85);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms, background-color 140ms, color 140ms, box-shadow 140ms;
+}
+
+.model-api-protocol-pill:hover {
+  border-color: #aeb9c9;
+  background: rgb(248 250 252);
+}
+
+.model-api-protocol-pill-active {
+  border-color: rgb(22 119 255);
+  color: rgb(9 88 217);
+  background: rgb(239 246 255);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px rgba(22, 119, 255, 0.12);
+}
+
+.model-api-protocol-pill:focus-within {
+  border-color: rgb(22 119 255);
+  box-shadow: 0 0 0 2.5px rgba(22, 119, 255, 0.18);
+}
+
+.model-api-protocol-pill code {
+  overflow: hidden;
+  color: rgb(138 160 184);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+
+.model-api-protocol-pill-active code {
+  color: rgb(75 119 169);
+}
+
+.model-api-protocol-default {
+  margin-left: auto;
+  color: rgb(148 163 184);
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.model-api-protocol-pill-active .model-api-protocol-default {
+  color: rgb(107 147 193);
+}
+
+.model-api-protocol-empty {
+  margin-top: 7px;
+  color: rgb(148 163 184);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.model-api-protocol-note {
+  margin-top: 7px;
+}
+
+.model-api-protocol-note b {
+  color: rgb(71 85 105);
+  font-weight: 500;
+}
+
+.model-api-protocol-probe {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid rgb(232 237 244);
+  border-radius: 8px;
+  background: rgb(250 251 253);
+}
+
+.model-api-protocol-probe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.model-api-protocol-probe-title {
+  color: rgb(100 116 139);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.model-api-protocol-probe-meta {
+  color: rgb(148 163 184);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.model-api-protocol-probe-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 29px;
+  padding: 4px 0;
+}
+
+.model-api-protocol-probe-row + .model-api-protocol-probe-row,
+.model-api-protocol-probe-error + .model-api-protocol-probe-row {
+  border-top: 1px dashed rgb(232 237 244);
+}
+
+.model-api-protocol-probe-error {
+  display: -webkit-box;
+  margin: -2px 0 3px 23px;
+  overflow: hidden;
+  color: rgb(180 83 9);
+  font-size: 10.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.model-api-protocol-probe-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  color: white;
+  background: rgb(203 213 225);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.model-api-protocol-probe-dot.is-ok {
+  background: rgb(16 185 129);
+}
+
+.model-api-protocol-probe-dot.is-bad {
+  background: rgb(239 68 68);
+}
+
+.model-api-protocol-probe-dot.is-pending {
+  border: 1.5px solid rgb(203 213 225);
+  border-top-color: rgb(22 119 255);
+  background: transparent;
+  animation: model-api-protocol-spin 0.8s linear infinite;
+}
+
+.model-api-protocol-probe-name {
+  color: rgb(51 65 85);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.model-api-protocol-probe-endpoint {
+  color: rgb(148 163 184);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+}
+
+.model-api-protocol-probe-result {
+  margin-left: auto;
+  flex: none;
+  color: rgb(148 163 184);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.model-api-protocol-probe-result.is-ok {
+  color: rgb(4 120 87);
+}
+
+.model-api-protocol-probe-result.is-bad {
+  color: rgb(220 38 38);
+}
+
+.model-api-protocol-verdict {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  margin-top: 6px;
+  padding: 7px 9px;
+  border: 1px solid rgb(191 219 254);
+  border-radius: 6px;
+  background: rgb(239 246 255);
+  color: rgb(30 64 175);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.model-api-protocol-verdict strong {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.model-api-protocol-verdict.is-ok {
+  border-color: rgb(167 243 208);
+  color: rgb(6 95 70);
+  background: rgb(236 253 245);
+}
+
+.model-api-protocol-verdict.is-warn {
+  border-color: rgb(253 230 138);
+  color: rgb(146 64 14);
+  background: rgb(255 251 235);
+}
+
+.model-api-protocol-verdict.is-warn strong {
+  color: rgb(120 53 15);
+}
+
+@keyframes model-api-protocol-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .provider-select-trigger {
   display: flex;
   align-items: center;
@@ -3744,6 +4581,10 @@ input:focus-visible + .model-form-switch {
 
   .model-type-seg {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .model-api-protocol-seg {
+    grid-template-columns: 1fr;
   }
 
   .thinking-options-grid,

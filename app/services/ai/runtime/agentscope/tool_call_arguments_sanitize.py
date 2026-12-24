@@ -79,6 +79,57 @@ def sanitize_tool_call_arguments(messages: Any) -> Any:
         return messages
 
 
+def sanitize_response_input_items(items: Any) -> Any:
+    """净化 Responses API 回放输入里的 ``function_call.arguments``。
+
+    Responses 的 input item 把 Chat 的 ``assistant.tool_calls[].function``
+    展平为顶层 ``{"type": "function_call", "call_id", "name", "arguments"}``。
+    只需复用同一套 JSON 对象修复规则；无改动时保持入参对象身份。
+    """
+    if not isinstance(items, list):
+        return items
+    try:
+        return _sanitize_response_input_items(items)
+    except Exception:
+        logger.warning(
+            "[%s] sanitize failed, replaying response items unchanged",
+            _ISSUE_MARKER,
+            exc_info=True,
+        )
+        return items
+
+
+def _sanitize_response_input_items(items: list[Any]) -> Any:
+    sanitized: list[Any] | None = None
+
+    for item_index, item in enumerate(items):
+        if not isinstance(item, dict) or item.get("type") != "function_call":
+            continue
+        arguments = item.get("arguments")
+        if not isinstance(arguments, str):
+            continue
+
+        repaired, reason = _repair_arguments(arguments)
+        if repaired is None:
+            continue
+
+        # 复用 Chat 形态的日志点名：function_call 使用 call_id/name 两个顶层字段。
+        _report_repair(
+            arguments,
+            repaired,
+            reason,
+            {
+                "id": item.get("call_id"),
+                "function": {"name": item.get("name")},
+            },
+        )
+        if sanitized is None:
+            sanitized = list(items)
+        sanitized[item_index] = {**item, "arguments": repaired}
+
+    return sanitized if sanitized is not None else items
+
+
 def _sanitize_messages(messages: list[Any]) -> Any:
     """遍历 messages，返回替换了坏 arguments 的新列表（无改动时返回原对象）。"""
     sanitized: list[Any] | None = None

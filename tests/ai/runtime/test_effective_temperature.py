@@ -121,3 +121,13 @@ def test_tool_observation_prefers_recorded_effective_temperature():
     result = _observe(runner)
 
     assert result["log"]["temperature"] == 0.55
+
+
+def test_recorded_absent_temperature_does_not_fall_back_to_config_temperature():
+    """思考模式不下发 temperature 时，轨迹应显示未下发，而不是旧的配置温度。"""
+
+    runner = _runner(temperature=0.7)
+    runner._record_effective_temperature(SimpleNamespace(temperature=None))
+
+    assert runner._effective_temperature_for_trace() is None
+    assert _observe(runner)["log"]["temperature"] is None

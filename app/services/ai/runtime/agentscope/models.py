@@ -14,6 +14,7 @@ from app.services.ai.runtime.agentscope.request_timeout import (
 )
 from app.services.ai.runtime.agentscope.tool_call_arguments_sanitize import (
     sanitize_tool_call_arguments,
+    sanitize_response_input_items,
 )
 from app.services.ai.runtime.agentscope.tool_schema_sanitize import (
     sanitize_tool_schemas,
@@ -86,6 +87,30 @@ def sanitizing_formatter() -> Any:
     return _sanitizing_formatter_class()()
 
 
+_SANITIZING_RESPONSE_FORMATTER_CLASS: Any = None
+
+
+def _sanitizing_response_formatter_class() -> Any:
+    global _SANITIZING_RESPONSE_FORMATTER_CLASS
+    if _SANITIZING_RESPONSE_FORMATTER_CLASS is None:
+        from agentscope.formatter import OpenAIResponseFormatter
+
+        class SanitizingOpenAIResponseFormatter(OpenAIResponseFormatter):
+            """在交给 Responses API 之前收敛畸形的 function_call arguments。"""
+
+            async def format(self, msgs: Any, *args: Any, **kwargs: Any) -> Any:
+                formatted = await super().format(msgs, *args, **kwargs)
+                return sanitize_response_input_items(formatted)
+
+        _SANITIZING_RESPONSE_FORMATTER_CLASS = SanitizingOpenAIResponseFormatter
+    return _SANITIZING_RESPONSE_FORMATTER_CLASS
+
+
+def sanitizing_response_formatter() -> Any:
+    """构造 Responses 输入项带 function_call arguments 净化的 formatter。"""
+    return _sanitizing_response_formatter_class()()
+
+
 
 def _is_forced_tool_choice(tool_choice: Any) -> bool:
     mode = getattr(tool_choice, "mode", None)
@@ -140,11 +165,47 @@ class AgentScopeModelConfig:
     context_size: int | None = None
     max_output_tokens: int | None = None
     provider: str | None = None
+    api_protocol: str = "chat_completions"
     thinking_enable: bool = False
     thinking_capable: bool = False
     reasoning_effort: str | None = None
+    #: 注册模型声明支持的推理档位；None 表示调用方未提供，不能推断支持 ``none``。
+    supported_reasoning_efforts: tuple[str, ...] | None = None
     #: HTTP read timeout（chunk 间隔）秒数；None 表示使用平台默认值。
     read_timeout: float | None = None
+
+
+_THINKING_TEMPERATURE_SAFE_PROVIDERS = frozenset(
+    {
+        "deepseek",
+        "kimi",
+        "zhipu",
+        "dashscope",
+        "siliconflow",
+        "volcengine",
+        "volces",
+        "ollama",
+    }
+)
+
+
+def _sampling_temperature(config: AgentScopeModelConfig) -> float | None:
+    """Return the temperature safe to send for this model call.
+
+    OpenAI-compatible reasoning models reject ``temperature`` unless it is
+    explicitly disabled (``reasoning.effort == "none"``).  Providers known to
+    accept thinking temperature (Kimi/DeepSeek/GLM…), and ``effort=none``,
+    keep the configured temperature.  ``reasoning_effort=None`` means "model
+    default" — which may still reason — so it is not treated as disabled.
+    """
+    effort = str(config.reasoning_effort or "").strip().lower()
+    if (
+        config.thinking_enable
+        and effort != "none"
+        and _normalized_provider(config) not in _THINKING_TEMPERATURE_SAFE_PROVIDERS
+    ):
+        return None
+    return config.temperature
 
 
 def _chat_template_kwargs(config: AgentScopeModelConfig) -> dict[str, Any] | None:
@@ -524,7 +585,7 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
             return _wrap_stream_failures(result, self)
 
     parameters = OpenAIChatModel.Parameters(
-        temperature=config.temperature,
+        temperature=_sampling_temperature(config),
         max_tokens=config.max_output_tokens,
         thinking_enable=config.thinking_enable,
         reasoning_effort=config.reasoning_effort,
@@ -583,3 +644,198 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
     return PlatformOpenAIChatModel(
         **model_kwargs,
     )
+
+
+def create_openai_response_model(config: AgentScopeModelConfig):
+    """创建 AgentScope 原生 OpenAI Responses 模型，并保留平台请求保护。
+
+    Responses 只使用 OpenAI 标准参数（temperature / max_output_tokens /
+    reasoning.effort）；Chat 渠道的私有 thinking extra_body（例如
+    thinking.type、chat_template_kwargs）形态不兼容，不能安全透传。
+    """
+    if not config.api_key:
+        raise ValueError(f"LLM API Key is missing for model '{config.model}'")
+
+    try:
+        from agentscope.credential import OpenAICredential
+        from agentscope.model import OpenAIChatModel, OpenAIResponseModel
+    except Exception as exc:
+        raise RuntimeError(
+            "AgentScope OpenAI Responses model dependencies are not available"
+        ) from exc
+
+    class PlatformOpenAIResponseModel(OpenAIResponseModel):
+        """在原生 Responses API 上保留平台的工具 schema 与参数净化。"""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            if kwargs.get("formatter") is None:
+                kwargs["formatter"] = sanitizing_response_formatter()
+            super().__init__(*args, **kwargs)
+
+        def _format_tools(self, tools: Any, tool_choice: Any) -> Any:
+            # Responses 的顶层 tools 形如 {"type":"function","name":...}，
+            # 平台净化器与 Chat 路径共用 Chat 形态输入，故这里做等价转回。
+            if tools:
+                tools = OpenAIChatModel._flatten_tool_schemas(tools)
+            formatted_tools, formatted_tool_choice = super()._format_tools(
+                tools,
+                tool_choice,
+            )
+            if not formatted_tools:
+                return formatted_tools, formatted_tool_choice
+            chat_style_tools = [
+                {
+                    "type": "function",
+                    "function": {
+                        key: value
+                        for key, value in tool.items()
+                        if key != "type"
+                    },
+                }
+                for tool in formatted_tools
+            ]
+            sanitized_tools = sanitize_tool_schemas(chat_style_tools)
+            return (
+                [
+                    {"type": "function", **tool["function"]}
+                    for tool in sanitized_tools
+                ],
+                formatted_tool_choice,
+            )
+
+        def _parse_completion_response(self, start_datetime: Any, response: Any) -> Any:
+            """Reject HTTP-200 Responses objects that actually failed upstream.
+
+            AgentScope's non-streaming parser reads ``response.output`` only.
+            A Responses object with ``status="failed"`` and an empty output
+            therefore becomes an empty successful ChatResponse, which makes
+            the protocol probe report a broken protocol as available.
+            """
+            status = str(getattr(response, "status", "") or "").strip().lower()
+            if status in {"failed", "cancelled"}:
+                error = getattr(response, "error", None)
+                if isinstance(error, dict):
+                    detail = error.get("message") or error
+                else:
+                    detail = getattr(error, "message", None) or error or ""
+                detail = str(detail).strip()[:400]
+                message = f"Responses API 返回 status={status}"
+                if detail:
+                    message = f"{message}：{detail}"
+                raise ValueError(message)
+            return super()._parse_completion_response(start_datetime, response)
+
+        async def _call_api_once(self, *args: Any, **kwargs: Any) -> Any:
+            return await super()._call_api(*args, **kwargs)
+
+        async def _call_api(self, *args: Any, **kwargs: Any) -> Any:
+            import openai
+
+            try:
+                result = await self._call_api_once(*args, **kwargs)
+            except openai.BadRequestError as exc:
+                tool_choice = kwargs.get("tool_choice")
+                if not (
+                    _is_forced_tool_choice(tool_choice)
+                    and _is_thinking_tool_choice_error(exc)
+                ):
+                    _log_model_call_failure(
+                        self,
+                        exc,
+                        phase="request",
+                        request_kwargs=kwargs,
+                    )
+                    raise
+
+                logger.warning(
+                    "[AgentScope] Provider rejected forced tool_choice in "
+                    "Responses reasoning mode; retrying model=%s with thinking "
+                    "disabled for this request",
+                    self.model,
+                )
+                fallback = copy.copy(self)
+                supported_efforts = config.supported_reasoning_efforts or ()
+                if "none" in supported_efforts:
+                    # Omitting ``reasoning`` only falls back to the model's
+                    # default effort, which is not "thinking disabled".
+                    # Responses exposes ``effort="none"`` as the actual
+                    # off switch; only send it when the model declares it.
+                    fallback_parameters = {
+                        "thinking_enable": True,
+                        "reasoning_effort": "none",
+                    }
+                else:
+                    fallback_parameters = {
+                        "thinking_enable": False,
+                        "reasoning_effort": None,
+                    }
+                fallback.parameters = self.parameters.model_copy(
+                    update=fallback_parameters,
+                )
+                fallback_kwargs = dict(kwargs)
+                from agentscope.tool import ToolChoice
+
+                fallback_kwargs["tool_choice"] = ToolChoice(mode="auto")
+                try:
+                    result = await fallback._call_api_once(
+                        *args,
+                        **fallback_kwargs,
+                    )
+                except Exception as retry_exc:
+                    _log_model_call_failure(
+                        self,
+                        retry_exc,
+                        phase="thinking-off-retry",
+                        request_kwargs=fallback_kwargs,
+                    )
+                    raise
+            except Exception as exc:
+                _log_model_call_failure(
+                    self,
+                    exc,
+                    phase="request",
+                    request_kwargs=kwargs,
+                )
+                raise
+
+            return _wrap_stream_failures(result, self)
+
+    parameters = OpenAIResponseModel.Parameters(
+        temperature=_sampling_temperature(config),
+        max_tokens=config.max_output_tokens,
+        thinking_enable=config.thinking_enable,
+        reasoning_effort=config.reasoning_effort,
+    )
+    request_timeout = build_llm_request_timeout(config.read_timeout)
+    http_client_kwargs: dict[str, Any] = {"follow_redirects": False}
+    if request_timeout is not None:
+        http_client_kwargs["timeout"] = request_timeout
+    http_client = _build_async_http_client(**http_client_kwargs)
+    client_kwargs: dict[str, Any] = {
+        "max_retries": 0,
+        "http_client": http_client,
+    }
+    if request_timeout is not None:
+        client_kwargs["timeout"] = request_timeout
+
+    credential_base_url = config.base_url
+    if config.provider == "azure":
+        from app.utils.model_providers import azure_openai_responses_base_url
+
+        credential_base_url = azure_openai_responses_base_url(config.base_url)
+
+    model_kwargs: dict[str, Any] = {
+        "credential": OpenAICredential(
+            api_key=config.api_key,
+            base_url=credential_base_url,
+        ),
+        "model": config.model,
+        "stream": config.streaming,
+        "parameters": parameters,
+        "max_retries": config.max_retries,
+        "client_kwargs": client_kwargs,
+    }
+    if config.context_size is not None:
+        model_kwargs["context_size"] = config.context_size
+
+    return PlatformOpenAIResponseModel(**model_kwargs)

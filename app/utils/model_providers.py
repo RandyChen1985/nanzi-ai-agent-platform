@@ -133,6 +133,36 @@ def azure_openai_request_config(
     return base_url, api_version
 
 
+def azure_openai_responses_base_url(configured_url: str | None) -> str:
+    """Build the Azure OpenAI v1 base URL used by the Responses API.
+
+    Azure's Responses API is served from the resource-level ``/openai/v1``
+    endpoint (not the deployment-scoped Chat Completions path).  The v1
+    endpoint does not take the dated ``api-version`` query parameter; callers
+    pass the deployment name in the request body as usual.
+    """
+    raw_url = (configured_url or "").strip()
+    if not raw_url:
+        raise ValueError("Azure OpenAI 需要填写资源 Endpoint")
+    parsed = urlsplit(raw_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("Azure OpenAI 资源 Endpoint 必须是有效的 HTTP/HTTPS 地址")
+
+    path = parsed.path.rstrip("/")
+    resource_path = path
+    for suffix in ("/openai/v1", "/openai"):
+        if path.endswith(suffix):
+            resource_path = path[: -len(suffix)]
+            break
+    else:
+        deployment_marker = "/openai/deployments/"
+        marker_index = path.rfind(deployment_marker)
+        if marker_index >= 0:
+            resource_path = path[:marker_index]
+    base_path = f"{resource_path}/openai/v1"
+    return urlunsplit((parsed.scheme, parsed.netloc, base_path, "", ""))
+
+
 def normalize_embedding_endpoint(configured_url: str | None) -> str:
     """Normalize embedding endpoint URL.
 

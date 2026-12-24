@@ -13,6 +13,12 @@ class AIModel(Base):
     model_id = Column(String(255), nullable=False)  # Actual Model ID for API
     provider = Column(String(50), nullable=False)   # e.g., openai, azure
     type = Column(String(50), nullable=False)       # e.g., llm, embedding
+    api_protocol = Column(
+        String(32),
+        nullable=False,
+        default="chat_completions",
+        server_default="chat_completions",
+    )  # chat_completions / responses
     
     api_base_url = Column(String(512), nullable=True)
     api_key = Column(Text, nullable=True)

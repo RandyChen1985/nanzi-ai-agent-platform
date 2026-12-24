@@ -2,6 +2,51 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-24 模型管理 · 接口协议第六轮 review 收口
+
+|---|---|---|---|---|
+| 按第六轮 review 结论收口：`test-config` 只有收到完整的 5 个 thinking 字段组（`model_fields_set` 全包含且关键字段非空）时才启用 `explicit_thinking_config`，部分字段请求回退为原注册模型 lookup 默认解析，避免把已开启思考的模型按关闭思考测试；`openModelModal` 拆出内部函数并用 try/catch 兜底复位 `suppressModelTestInvalidation`，`closeModelModal` 与 `onBeforeUnmount` 也复位该标记，避免异常后上下文失效监听永久静默。按优先级暂缓：`supported_reasoning_efforts=NULL` fallback 守卫（迁移已回填非空）与抽屉关闭焦点恢复/Tab trap（可访问性后续） | 后端：`app/api/portal/endpoints/models.py`；前端：`frontend/src/components/system/ModelRegistry.vue`；测试：`tests/ai/runtime/test_model_api_protocol_runtime.py`、`tests/frontend/test_model_api_protocol_contract.py` | 用户同意按 review 建议收口 | ✅ `tests/ai/runtime` + 协议 Schema 契约 **1242 passed**；协议前端契约 **20 passed**；模型相关前端契约 **244 passed / 1 skipped**；`vue-tsc -b` exit 0、`compile_vue_templates.cjs` 1 passed、`compileall`、`git diff --check` 通过。**未执行**：需已迁移数据库的 model management API 用例、后端 / 前端全量、`./dev.sh` | 2026-12-24 |
+
+## 2026-12-24 模型管理 · 接口协议第五轮 review 修复
+
+|---|---|---|---|---|
+| 按第五轮 review 修复：协议探测上下文加入思考配置，并监听全部会参与测试的请求上下文，非弹窗初始化期间任意字段变化都会使旧测试状态与在途响应失效（弹窗打开期间用临时 suppress 标记避免误清 `openModelDiagnostic` 的旧诊断）；模型标识/思考控件/档位勾选也走同一失效路径；显式 `reasoning_effort=None` 现在能覆盖注册模型的默认值，`test-config` 以 `explicit_thinking_config` 跳过注册模型的 `thinking_only`/`allow_disable_thinking` 重算；温度省略条件收紧为「开启思考且非显式 `none`」的 OpenAI 兼容/未知 provider（`None`/`other` 保守按 OpenAI 兼容处理），已知 Kimi/DeepSeek/GLM 等渠道与显式 `none` 保留温度；检测文案不再写死「2 次请求」；编辑抽屉打开后聚焦 dialog 根节点 | 后端：`app/services/ai/runtime/agentscope/models.py`、`app/core/llm/client.py`、`app/api/portal/endpoints/models.py`；前端：`frontend/src/components/system/ModelRegistry.vue`；测试：`tests/ai/runtime/test_model_api_protocol_runtime.py`、`tests/frontend/test_model_api_protocol_contract.py` | 用户要求「修复」第五轮 review 发现 | ✅ `tests/ai/runtime` + 协议 Schema + 关联定向 **1269 passed**；协议前端契约 **19 passed**；模型相关前端契约 **243 passed / 1 skipped**；`vue-tsc -b` exit 0、`compile_vue_templates.cjs` 404 SFC / 0 problems、`compileall`、`git diff --check` 通过。**未执行**：需已迁移数据库的 model management API 用例、后端 / 前端全量、`./dev.sh` | 2026-12-24 |
+
+## 2026-12-24 模型管理 · 接口协议第四轮 review 修复
+
+|---|---|---|---|---|
+| 按第四轮 review 修复：温度省略只适用于 OpenAI/Azure 且 reasoning effort 非 `none`，`none` 档位与 Kimi/DeepSeek/GLM 等渠道保留配置温度；把模型支持的推理档位透传到运行时，fallback 仅在支持 `none` 时才发送 `reasoning.effort=none`；句柄与审计/工具卡片的 temperature 改为记录真实生效值（未下发为 `None`，不回退旧配置）；`test-config` 携带表单的思考能力/默认档位/推理档位并按与运行时同口径解析有效思考状态；协议或模型类型变化时递增代次作废在途测试、清旧诊断与 `testedInCurrentEdit` | 后端：`app/services/ai/runtime/agentscope/models.py`、`app/core/llm/client.py`、`app/services/ai/config.py`、`app/services/ai/runners/assistant_agent_runner.py`、`app/schemas/ai_model.py`、`app/api/portal/endpoints/models.py`；前端：`frontend/src/components/system/ModelRegistry.vue`、`frontend/src/api/model.ts`；测试：`tests/ai/runtime/test_model_api_protocol_runtime.py`、`tests/ai/runtime/test_effective_temperature.py`、`tests/ai/runtime/test_agentscope_llm_factory.py`、`tests/frontend/test_model_api_protocol_contract.py`、`tests/frontend/test_model_picker_type_badges_contract.py` | 用户要求「修复」第四轮 review 发现 | ✅ `tests/ai/runtime` + 协议 Schema 契约 **1231 passed**；协议前端契约 **14 passed**；模型相关前端契约 **238 passed / 1 skipped**；`vue-tsc -b` exit 0、`compile_vue_templates.cjs` 404 SFC / 0 problems、`compileall`、`git diff --check` 通过。**未执行**：需已迁移数据库的 model management API 用例、后端 / 前端全量、`./dev.sh` | 2026-12-24 |
+
+## 2026-12-24 模型管理 · 接口协议第三轮 review 修复
+
+|---|---|---|---|---|
+| 按第三轮 review 修复：思考开启时不再向 Chat/Responses 下发会被 OpenAI reasoning 模型拒收的 `temperature`；Responses 的强制 tool_choice 降级重试改用显式 `reasoning.effort=none` 真正关闭思考；非流式 Responses 的 HTTP 200 `status=failed` 直接报错，空响应不再算连接成功；协议检测只有失败侧为 404/405/501 才判「仅另一协议可用」并自动切换，429/超时/5xx 等只提示无法判定；协议变化清理旧测试诊断与连通状态；桌面端更多操作菜单打开后聚焦首项，支持上下方向键/Home/End、Esc 与 Tab 焦点回退 | 后端：`app/services/ai/runtime/agentscope/models.py`、`app/api/portal/endpoints/models.py`；前端：`frontend/src/components/system/ModelRegistry.vue`、`frontend/src/utils/modelRegistryHelpers.ts`；测试：`tests/ai/runtime/test_model_api_protocol_runtime.py`、`tests/ai/runtime/test_agentscope_llm_factory.py`、`tests/frontend/test_model_api_protocol_contract.py`、`tests/frontend/model_api_protocol_helpers.mjs` | 用户要求「优化修复」第三轮 review 发现 | ✅ `tests/ai/runtime` + 协议 Schema 契约 **1215 passed**；新增协议前端契约 **12 passed**（含 node 行为测试）；模型相关前端契约 **236 passed / 1 skipped**；`vue-tsc -b` exit 0、`compile_vue_templates.cjs` 404 SFC / 0 problems、`git diff --check` 通过。**未执行**：需已迁移数据库的 model management API 用例、后端 / 前端全量、`./dev.sh` | 2026-12-24 |
+
+## 2026-12-24 模型管理 · 列表协议展示与操作更多菜单
+
+|---|---|---|---|---|
+| 模型列表显示协议：移动端卡片 / 桌面卡片 / 桌面表格在来源类型区域增加「协议 Chat Completions / Responses」徽章（仅 LLM / 多模态，Embedding / STT 不显示）；桌面卡片与表格把「编辑 / 复制 / 删除」从直排图标收进 `...` 更多菜单，保留「测试」「关系」；移动端更多底部菜单补上编辑、操作栏从四列收为三列；更多菜单支持点击外部 / Esc / 滚动 / 窗口尺寸变化关闭，底部空间不足时向上展开 | 前端：`frontend/src/components/system/ModelRegistry.vue`；测试：`tests/frontend/test_model_api_protocol_contract.py` | 用户截图要求「编辑，复制，删除 收进 ... 更多菜单」「列表上把协议显示出来」 | ✅ 模型管理相关前端契约 **105 passed / 1 skipped**；协议契约 **8 passed**；`vue-tsc -b`、`compile_vue_templates.cjs` 404 SFC / 0 problems、`git diff --check` 通过；本轮无后端改动，未跑后端 / 前端全量、`./dev.sh` | 2026-12-24 |
+
+## 2026-12-24 模型管理 · 接口协议第二轮 review 修复
+
+|---|---|---|---|---|
+| 第二轮 review 补修：测试连接成功摘要只在 LLM / 多模态时拼协议标签，后端「读取配置」诊断步骤同步，Embedding / STT 不再显示 `Chat Completions`；检测期间保存、保存期间检测双向互斥；`onBeforeUnmount` 作废在途检测，避免组件卸载后继续发第二次探测；新增对应前端契约 | 后端：`app/api/portal/endpoints/models.py`；前端：`frontend/src/components/system/ModelRegistry.vue`；测试：`tests/frontend/test_model_api_protocol_contract.py` | 用户再次要求「再 review 看看」 | ✅ `tests/ai/runtime` **1205 passed**；协议 Schema + 运行时元信息 **13 passed**；模型相关前端契约 **94 passed / 1 skipped**；新增协议前端契约 **7 passed**；`vue-tsc -b`、模板编译、`compileall`、`git diff --check` 通过。**未执行**：需已迁移数据库的 model management API 用例、全量测试、`./dev.sh` | 2026-12-24 |
+
+## 2026-12-24 模型管理 · 接口协议 review 修复
+
+|---|---|---|---|---|
+| 根据 review 修复已确认问题：`get_configured_llm` 兼容无 `api_protocol` 的旧 mock 对象；Azure Responses 地址只剥离明确的 `/openai`、`/openai/v1`、`/openai/deployments/...` 路径后缀，不再误伤自定义路径前缀或双斜杠；检测结果保留后端 `message` 作为行内错误摘要，且只信后端 `http_status`，axios 平台错误不再被当成协议证据；测试成功摘要使用发起请求时的协议快照；仅 LLM / 多模态显示并保存 Responses，其余类型统一归一为 Chat；检测期间禁止保存，补「等待中」状态与「当前选择与检测结果不一致」提示 | 后端：`app/services/ai/config.py`、`app/utils/model_providers.py`、`app/services/ai/runtime/agentscope/models.py`；前端：`frontend/src/components/system/ModelRegistry.vue`；测试：`tests/ai/runtime/test_model_api_protocol_runtime.py`、`tests/frontend/test_model_api_protocol_contract.py` | 用户要求「review 一把，看看这些有没有什么问题或 bug」 | ✅ `tests/ai/runtime` **1205 passed**；协议 Schema + 运行时元信息 **13 passed**；新增协议单测 **21 passed**；模型相关前端契约 **93 passed / 1 skipped**；`vue-tsc -b` exit 0；`compile_vue_templates.cjs` 404 SFC / 0 problems；`git diff --check` 通过。**未执行**：需已迁移数据库的 model management API 用例、后端 / 前端全量、`./dev.sh` | 2026-12-24 |
+
+## 2026-12-24 模型管理 · 接口协议选择与检测（实现）
+
+|---|---|---|---|---|
+| 模型级接口协议落地：`ai_models.api_protocol` 默认 `chat_completions`、可选 `responses`，存量模型与旧请求默认行为不变。LLM / 多模态模型表单新增二选一协议分段（Chat Completions / Responses，默认 Chat）与显式「检测协议」：依次用 `test-config` 各发一次最小请求，展示状态码 / 耗时 / 结论；两种可用保留当前选择、仅 Responses 切换到 Responses、仅 Chat 采用 Chat，双失败仅在 404/405/501 视为接口不支持，其余鉴权 / 限流 / 超时 / 400 等判为无法判定且不切换；保存不探测、运行时不自动 fallback。「测试连接」表单按当前选择、已保存模型按记录协议请求。运行时按协议选择 AgentScope Chat 或 Responses 模型，补齐 Responses 的参数、工具 schema / 回放 arguments 净化、强制 tool_choice 降级重试与 Azure `/openai/v1` 地址适配 | 迁移：`db-prod/V242-add-model-api-protocol.sql`、`db-prod-pg/V140-add-model-api-protocol.sql`；后端：`app/models/ai_model.py`、`app/schemas/ai_model.py`、`app/api/portal/endpoints/models.py`、`app/core/llm/client.py`、`app/services/ai/config.py`、`app/services/ai/runtime/agentscope/models.py`、`app/services/ai/runtime/agentscope/tool_call_arguments_sanitize.py`、`app/utils/model_providers.py`；前端：`frontend/src/api/model.ts`、`frontend/src/components/system/ModelRegistry.vue`；测试：`tests/test_model_api_protocol_schema_contract.py`、`tests/ai/runtime/test_model_api_protocol_runtime.py`、`tests/frontend/test_model_api_protocol_contract.py`（均新增） | 用户确认原型后说「那我们落地开发」 | ✅ 新增协议后端测试 **17 passed**；含新协议的后端定向组合 **145 passed**；模型管理相关前端契约（含新增协议契约）**91 passed / 1 skipped**；`vue-tsc -b` exit 0；`compile_vue_templates.cjs` 404 SFC / 0 problems；`git diff --check` 通过。**未执行**：需已迁移数据库的 model management API 用例（本地库尚未执行 V242 / V140，按约定不直接改库）、后端 / 前端全量、`./dev.sh` | 2026-12-24 |
+
+## 2026-12-24 模型管理 · 接口协议选择与检测（原型）
+
+|---|---|---|---|---|
+| 添加/编辑 LLM 模型表单新增「接口协议」块：Chat Completions / Responses 二选一，所选协议即「测试连接」实际请求使用的协议；新增显式「检测协议」，两个接口各发一次最小请求并显示状态码 / 耗时：两种都可用保留用户选择，仅 Responses 可用才自动切换，401 / 超时等判为「无法判定」不切换；保存不自动探测、运行时不自动回退。**按 `ModelRegistry.vue` 当前抽屉实际样式还原**（584px、1/2/3 编号分区、34px 控件、顶部悬浮诊断条、底部操作栏），仅在第 2 分区新增协议块，并提供「现状（无协议）」对照场景 + 5 个改造后场景（未检测 / 仅 Chat 可用 / 仅 Responses 可用 / 两种都可用 / 无法判定） | `prototypes/2026-12-24-model-api-protocol-detection.html`（新增）、`prototypes/index.html`（脚本重建）、`tests/CHECKLIST.md` | 用户先问平台 LLM 是否只支持 Chat Completions 并评估复杂度，确认「添加模型时要探测测试」后说「先搞一个原型我看看效果」；随后反馈「先看看现在的样子、不要差异很大」并要求按现状重做 | 原型自检：JS 语法通过；Chrome 无头验证现状对照与 5 个场景、检测进度与自动切换、按所选协议测试成功/失败、手动切换后的提示；1440 截图检查 + 375 视口无横向溢出；**未改业务代码，未跑 pytest / vue-tsc** | 2026-12-24 |
+
 ## 2026-12-24 技能目录配置 · 分区折叠补齐
 
 |---|---|---|---|---|

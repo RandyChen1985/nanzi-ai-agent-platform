@@ -160,6 +160,7 @@ def test_create_openai_chat_model_uses_agentscope_reasoning_parameters():
             api_key="sk-test",
             base_url="https://llm.example.com/v1",
             model="thinking-model",
+            provider="openai",
             thinking_enable=True,
             reasoning_effort="xhigh",
         )
@@ -167,6 +168,7 @@ def test_create_openai_chat_model_uses_agentscope_reasoning_parameters():
 
     assert model.parameters.thinking_enable is True
     assert model.parameters.reasoning_effort == "xhigh"
+    assert model.parameters.temperature is None
 
 
 @pytest.mark.asyncio

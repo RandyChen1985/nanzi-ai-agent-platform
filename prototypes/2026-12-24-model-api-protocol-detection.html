@@ -1,0 +1,1378 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>模型管理 · 接口协议选择与检测原型</title>
+<meta name="prototype-kind" content="交互原型">
+<style>
+:root {
+  --primary: #1677ff;
+  --primary-dark: #0958d9;
+  --ink: #0f172a;
+  --ink-2: #334155;
+  --ink-3: #64748b;
+  --ink-4: #94a3b8;
+  --line: #e5e7eb;
+  --line-soft: #f1f5f9;
+  --control-line: #d5dce5;
+  --control-line-hover: #aeb9c9;
+  --page-bg: #f3f5f9;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body {
+  color: var(--ink);
+  background: var(--page-bg);
+  font: 13px/1.5 var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+[hidden] { display: none !important; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+
+/* ================= 原型评审条（不属于产品界面） ================= */
+.review-bar {
+  position: sticky;
+  top: 0;
+  z-index: 200;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px 12px;
+  min-height: 48px;
+  padding: 7px 18px;
+  color: #9fb0c5;
+  background: #0d1726;
+  border-bottom: 1px solid rgba(255,255,255,.08);
+}
+.review-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #f8fbff;
+  font-size: 12.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.brand-dot {
+  width: 7px; height: 7px; flex: none;
+  border-radius: 50%;
+  background: #4e9bff;
+  box-shadow: 0 0 0 3px rgba(78,155,255,.2);
+}
+.review-brand .review-dim { color: #7f92aa; font-weight: 500; }
+.review-brand .slash { color: #465a74; }
+.scenario-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid rgba(255,255,255,.1);
+  border-radius: 8px;
+  background: rgba(255,255,255,.045);
+}
+.scenario-label { padding: 0 6px; color: #70839c; font-size: 11px; white-space: nowrap; }
+.scenario-btn {
+  padding: 4px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #9aabbf;
+  font-size: 11.5px;
+  white-space: nowrap;
+  transition: background .15s ease, color .15s ease;
+}
+.scenario-btn:hover { color: #f0f6ff; background: rgba(255,255,255,.07); }
+.scenario-btn.is-active { color: #10213a; background: #f8fbff; font-weight: 650; }
+.review-reset {
+  height: 27px;
+  padding: 0 9px;
+  border: 1px solid rgba(255,255,255,.15);
+  border-radius: 6px;
+  color: #b9cbdf;
+  background: transparent;
+  font-size: 11.5px;
+}
+.review-reset:hover { border-color: rgba(255,255,255,.32); color: #fff; }
+.review-hint {
+  margin-left: auto;
+  color: #7589a2;
+  font-size: 11px;
+  white-space: nowrap;
+  max-width: 45vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ================= 当前「系统配置与运维」页面还原 ================= */
+.stage {
+  position: relative;
+  height: calc(100vh - 48px);
+  min-height: 820px;
+  overflow: hidden;
+  background: #f7f9fc;
+}
+.mock-page {
+  height: 100%;
+  overflow: hidden;
+  padding: 20px 24px 0;
+  background: #f7f9fc;
+}
+.mock-page h1 {
+  margin: 0 0 14px;
+  color: #111827;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.sys-tabs {
+  display: inline-flex;
+  max-width: 100%;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 8px;
+  background: #f3f4f6;
+}
+.sys-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 6px;
+  color: #6b7280;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.sys-tab.is-active { color: var(--primary); background: #fff; font-weight: 500; box-shadow: 0 1px 3px rgba(15,23,42,.1); }
+
+.registry-card {
+  margin-top: 16px;
+  overflow: hidden;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(15,23,42,.04);
+}
+.registry-card-inner { padding: 14px 20px; }
+.registry-topline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #f1f5f9;
+}
+.registry-title-tabs { display: flex; align-items: center; flex-wrap: wrap; gap: 20px; }
+.registry-title-tabs h2 { margin: 0; font-size: 15px; font-weight: 600; color: #111827; white-space: nowrap; }
+.registry-type-tabs { display: inline-flex; align-items: center; gap: 16px; }
+.registry-type-tab { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 32px; color: #6b7280; font-size: 13px; white-space: nowrap; }
+.registry-type-tab b { font-size: 11px; font-weight: 500; color: #9ca3af; }
+.registry-type-tab.is-active { color: #111827; font-weight: 600; }
+.registry-type-tab.is-active b { color: var(--primary); font-weight: 600; }
+.registry-type-tab.is-active::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; border-radius: 99px; background: var(--primary); }
+.registry-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.view-toggle { display: inline-flex; padding: 2px; border: 1px solid #e5e7eb; border-radius: 6px; }
+.view-toggle span { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 4px; color: #9ca3af; font-size: 15px; }
+.view-toggle span.is-active { color: #111827; background: #f3f4f6; }
+.registry-add { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 12px; border-radius: 6px; color: #fff; background: var(--primary); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.registry-filterline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 0; }
+.registry-search { display: inline-flex; align-items: center; gap: 7px; width: 240px; height: 32px; padding: 0 10px; border: 1px solid #e5e7eb; border-radius: 6px; color: #9ca3af; font-size: 12px; }
+.registry-select { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border: 1px solid #e5e7eb; border-radius: 6px; color: #4b5563; font-size: 12px; }
+.registry-stat { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: #6b7280; font-size: 12px; white-space: nowrap; }
+.stat-dot { width: 6px; height: 6px; border-radius: 50%; background: #10b981; }
+.registry-table { width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; }
+.registry-table th { padding: 10px 16px; border-top: 1px solid #f1f5f9; border-bottom: 1px solid #f1f5f9; color: #9ca3af; font-size: 12px; font-weight: 500; white-space: nowrap; background: #fafcff; }
+.registry-table td { padding: 12px 16px; border-bottom: 1px solid #f1f5f9; color: #4b5563; vertical-align: middle; }
+.registry-table tr:last-child td { border-bottom: 0; }
+.registry-model-name { color: #111827; font-size: 12.5px; font-weight: 600; }
+.registry-model-id { margin-top: 2px; color: #94a3b8; font-family: var(--mono); font-size: 10.5px; }
+.provider-cell { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.provider-icon {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  width: 20px; height: 20px; border-radius: 5px;
+  color: #fff; background: #111827; font-size: 9px; font-weight: 700;
+}
+.provider-icon.blue { background: #2563eb; }
+.provider-icon.teal { background: #0f8a86; }
+.provider-icon.purple { background: #6d28d9; }
+.type-badge { display: inline-block; padding: 1px 5px; border-radius: 4px; background: #f1f5f9; color: #64748b; font-size: 10.5px; white-space: nowrap; }
+.type-badge.multimodal { background: #eef2ff; color: #4f46e5; }
+.type-badge.embedding { background: #ecfdf5; color: #047857; }
+.type-badge.stt { background: #ecfeff; color: #0e7490; }
+.reg-ok { display: inline-flex; align-items: center; gap: 5px; color: #2f855a; font-size: 11.5px; }
+.reg-ok i { width: 6px; height: 6px; border-radius: 50%; background: #10b981; }
+.reg-muted { color: #9ca3af; font-size: 11.5px; }
+.reg-ops { display: inline-flex; gap: 12px; color: #64748b; font-size: 11.5px; white-space: nowrap; }
+.reg-ops span { cursor: default; }
+.reg-ops span:first-child { color: #1677ff; }
+.mock-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: rgba(15,23,42,.35);
+  backdrop-filter: blur(1px);
+  pointer-events: none;
+}
+
+/* ================= 当前抽屉（按 ModelRegistry.vue 实现还原） ================= */
+.drawer {
+  position: absolute;
+  top: 0; right: 0; bottom: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  width: min(584px, 100%);
+  background: #fff;
+  box-shadow: 0 25px 50px -12px rgba(0,0,0,.25);
+}
+.drawer-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  border-bottom: 1px solid #e5e7eb;
+  background: #fff;
+}
+.drawer-head > div:first-child { min-width: 0; flex: 1 1 auto; }
+.drawer-head-title { display: flex; align-items: center; gap: 8px; }
+.drawer-head h3 { margin: 0; color: #0f172a; font-size: 15px; font-weight: 600; letter-spacing: -.01em; line-height: 1.45; }
+.drawer-badge { padding: 2px 6px; border-radius: 4px; color: #475569; background: #f1f5f9; font-size: 11px; font-weight: 500; line-height: 1; }
+.drawer-head-sub { margin: 2px 0 0; color: #64748b; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drawer-close {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 28px; height: 28px;
+  border: 0; border-radius: 6px; color: #94a3b8; background: transparent;
+}
+.drawer-close:hover { color: #334155; background: #f1f5f9; }
+
+.drawer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 22px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(156,163,175,.35) transparent;
+}
+.drawer-body::-webkit-scrollbar { width: 6px; }
+.drawer-body::-webkit-scrollbar-thumb { border-radius: 3px; background: rgba(156,163,175,.35); }
+
+.model-drawer-section { padding-bottom: 18px; margin-bottom: 18px; border-bottom: 1px solid #f1f5f9; }
+.model-drawer-section-last { padding-bottom: 4px; margin-bottom: 0; border-bottom: 0; }
+.model-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.model-section-title { display: inline-flex; align-items: center; gap: 7px; margin: 0; color: #0f172a; font-size: 13px; font-weight: 600; }
+.model-section-idx {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 5px;
+  background: #eff6ff; color: var(--primary); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.model-section-aside { color: #94a3b8; font-size: 11.5px; white-space: nowrap; }
+.model-field-block + .model-field-block { margin-top: 12px; }
+.model-field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.model-field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 20px; margin-bottom: 5px; }
+.model-field-label { display: inline-flex; align-items: center; gap: 3px; color: #334155; font-size: 12px; font-weight: 500; }
+.model-field-aside { color: #94a3b8; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.req { color: #f43f5e; }
+.model-field-hint { margin: 5px 0 0; color: #64748b; font-size: 11.5px; line-height: 1.45; }
+.model-field-hint b { color: #475569; font-weight: 500; }
+
+.model-form-control {
+  display: block;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--control-line);
+  border-radius: 7px;
+  background: #fff;
+  color: #0f172a;
+  font-size: 13px;
+  line-height: 1.25;
+  outline: none;
+  transition: border-color 140ms, background-color 140ms, box-shadow 140ms;
+}
+.model-form-control-mono { font-family: var(--mono); font-size: 12.5px; }
+.model-form-control:hover { border-color: var(--control-line-hover); }
+.model-form-control:focus { border-color: var(--primary); box-shadow: 0 0 0 2.5px rgba(22,119,255,.14); }
+.model-form-control::placeholder { color: #94a3b8; font-size: 12.5px; }
+
+.provider-select-trigger { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; cursor: default; }
+.provider-select-main { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.provider-select-main span:last-child { color: #0f172a; font-size: 13px; font-weight: 500; }
+.provider-select-trigger svg { flex: none; color: #94a3b8; }
+
+.seg-inline { display: inline-flex; align-items: center; gap: 2px; flex: none; padding: 2px; border-radius: 6px; background: #f1f5f9; }
+.seg-inline-btn {
+  display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 8px;
+  border: 0; border-radius: 4.5px; color: #64748b; background: transparent;
+  font-size: 11.5px; cursor: default;
+}
+.seg-inline-btn.is-active { color: var(--primary); background: #fff; font-weight: 600; box-shadow: 0 1px 2px rgba(15,23,42,.08); }
+.api-key-label-line { display: flex; min-width: 0; align-items: center; gap: 6px; }
+.api-key-label-line .model-field-aside { font-size: 11px; }
+.key-control-wrap { position: relative; }
+.key-control-wrap .model-form-control { padding-right: 36px; letter-spacing: .04em; }
+.key-eye {
+  position: absolute; top: 50%; right: 5px; transform: translateY(-50%);
+  display: inline-flex; align-items: center; justify-content: center; width: 25px; height: 25px;
+  border: 0; border-radius: 5px; background: transparent; color: #94a3b8;
+}
+.key-eye:hover { background: #f1f5f9; color: #475569; }
+
+.model-id-combo {
+  display: flex; align-items: stretch; width: 100%; height: 34px;
+  overflow: hidden; border: 1px solid var(--control-line); border-radius: 7px; background: #fff;
+  transition: border-color 140ms, box-shadow 140ms;
+}
+.model-id-combo:hover { border-color: var(--control-line-hover); }
+.model-id-combo:focus-within { border-color: var(--primary); box-shadow: 0 0 0 2.5px rgba(22,119,255,.14); }
+.model-id-combo-input {
+  flex: 1; min-width: 0; height: 100%; padding: 0 10px; border: 0; outline: none; background: transparent;
+  color: #0f172a; font-family: var(--mono); font-size: 12.5px;
+}
+.model-id-combo-input::placeholder { color: #94a3b8; }
+.discover-model-button {
+  display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 4px;
+  padding: 0 11px; border: 0; border-left: 1px solid #e6ebf2;
+  color: var(--primary); background: #f8fafc; font-size: 12px; font-weight: 500; white-space: nowrap;
+  cursor: default;
+}
+
+.model-type-seg { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.model-type-pill {
+  position: relative; display: flex; align-items: center; justify-content: center; gap: 5px;
+  height: 34px; padding: 0 8px;
+  border: 1px solid var(--control-line); border-radius: 7px; background: #fff;
+  color: #334155; font-size: 12px; font-weight: 500; white-space: nowrap;
+}
+.model-type-pill.is-active { border-color: var(--primary); color: var(--primary-dark); background: #eff6ff; font-weight: 600; box-shadow: 0 0 0 1px rgba(22,119,255,.12); }
+.model-type-pill svg { flex: none; }
+
+/* ---------- 新增：接口协议 ---------- */
+.protocol-block { margin-top: 12px; }
+.protocol-label-wrap { display: inline-flex; align-items: center; gap: 6px; }
+.proto-new-badge { padding: 1px 5px; border-radius: 3px; background: #eff6ff; color: #1677ff; font-size: 10px; font-weight: 500; line-height: 1.5; }
+.protocol-detect {
+  display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 7px;
+  border: 0; border-radius: 5px; background: #eff6ff; color: var(--primary);
+  font-size: 11.5px; font-weight: 500; white-space: nowrap;
+}
+.protocol-detect:hover { background: #e5f0ff; color: var(--primary-dark); }
+.protocol-detect:disabled { cursor: default; opacity: .66; }
+.protocol-detect svg { flex: none; }
+.protocol-detect.is-busy svg { animation: spin .9s linear infinite; }
+.protocol-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.protocol-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--control-line);
+  border-radius: 7px;
+  background: #fff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms, background-color 140ms, color 140ms, box-shadow 140ms;
+}
+.protocol-option:hover { border-color: var(--control-line-hover); background: #f8fafc; }
+.protocol-option.is-selected { border-color: var(--primary); color: var(--primary-dark); background: #eff6ff; font-weight: 600; box-shadow: 0 0 0 1px rgba(22,119,255,.12); }
+.protocol-option input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
+.protocol-option:has(input:focus-visible) { box-shadow: 0 0 0 2.5px rgba(22,119,255,.18); }
+.protocol-option code { overflow: hidden; color: #8aa0b8; font-family: var(--mono); font-size: 10px; font-weight: 400; text-overflow: ellipsis; }
+.protocol-option.is-selected code { color: #4b77a9; }
+.proto-default { margin-left: auto; color: #94a3b8; font-size: 10px; font-weight: 400; }
+.protocol-option.is-selected .proto-default { color: #6b93c1; }
+.protocol-empty { margin-top: 7px; color: #94a3b8; font-size: 11.5px; line-height: 1.45; }
+.protocol-note { margin-top: 7px; }
+.protocol-note b { color: #475569; font-weight: 500; }
+
+.probe-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid #e8edf4;
+  border-radius: 8px;
+  background: #fafbfd;
+}
+.probe-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.probe-title { color: #64748b; font-size: 11.5px; font-weight: 500; }
+.probe-meta { color: #94a3b8; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.probe-row { display: flex; align-items: center; gap: 8px; min-height: 29px; padding: 4px 0; }
+.probe-row + .probe-row { border-top: 1px dashed #e8edf4; }
+.probe-dot {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  width: 15px; height: 15px; border-radius: 50%;
+  color: #fff; background: #cbd5e1; font-size: 10px; font-weight: 800; line-height: 1;
+}
+.probe-dot.is-ok { background: #10b981; }
+.probe-dot.is-bad { background: #ef4444; }
+.probe-dot.is-pending { border: 1.5px solid #cbd5e1; border-top-color: var(--primary); background: transparent; animation: spin .8s linear infinite; }
+.probe-name { color: #334155; font-size: 11.5px; font-weight: 600; }
+.probe-endpoint { color: #94a3b8; font-family: var(--mono); font-size: 10px; }
+.probe-result { margin-left: auto; flex: none; color: #94a3b8; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.probe-result.is-ok { color: #047857; }
+.probe-result.is-bad { color: #dc2626; }
+.probe-verdict {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  margin-top: 6px;
+  padding: 7px 9px;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  background: #eff6ff;
+  color: #1e40af;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.probe-verdict strong { font-size: 11.5px; font-weight: 600; }
+.probe-verdict.is-ok { border-color: #a7f3d0; color: #065f46; background: #ecfdf5; }
+.probe-verdict.is-warn { border-color: #fde68a; color: #92400e; background: #fffbeb; }
+.probe-verdict.is-warn strong { color: #78350f; }
+
+/* ---------- 第 3 分区（沿用现有样式） ---------- */
+.temperature-box { padding: 10px 12px; border: 1px solid rgba(226,232,240,.8); border-radius: 8px; background: rgba(248,250,252,.9); }
+.temperature-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.temperature-label { display: flex; align-items: center; gap: 6px; color: #334155; font-size: 12px; font-weight: 500; }
+.temperature-value { padding: 2px 6px; border-radius: 5px; background: #eff6ff; color: var(--primary); font-family: var(--mono); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.temperature-help { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border: 1px solid rgba(22,119,255,.3); border-radius: 50%; color: var(--primary); font-size: 10px; font-weight: 700; line-height: 1; }
+.temperature-aside { color: #94a3b8; font-size: 11px; white-space: nowrap; }
+.temperature-slider { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.temperature-bound { color: #94a3b8; font-size: 11px; font-variant-numeric: tabular-nums; }
+.temperature-slider input { flex: 1; height: 6px; accent-color: var(--primary); cursor: default; }
+.temperature-desc { margin: 6px 0 0; color: #64748b; font-size: 11.5px; line-height: 1.45; }
+.advanced-options-toggle {
+  display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 12px; padding: 8px 10px;
+  border: 1px solid #e8edf4; border-radius: 7px; background: #f8fafc;
+  color: #334155; font-size: 12.5px; font-weight: 600; text-align: left;
+}
+.advanced-options-toggle:hover { border-color: #cbd5e1; }
+.advanced-toggle-left { display: flex; align-items: center; gap: 6px; }
+.advanced-toggle-left svg { color: #94a3b8; }
+.advanced-toggle-sub { color: #94a3b8; font-size: 11px; font-weight: 400; }
+.advanced-badge { padding: 2px 8px; border-radius: 999px; color: #94a3b8; background: transparent; font-size: 11px; font-weight: 500; white-space: nowrap; }
+.advanced-details { margin-top: 12px; }
+.advanced-details > .advanced-options-toggle { margin-top: 0; list-style: none; cursor: pointer; }
+.advanced-details > summary::-webkit-details-marker { display: none; }
+.advanced-details[open] .advanced-toggle-left svg { transform: rotate(90deg); color: var(--primary); }
+.advanced-options-box {
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid #e8edf4;
+  border-radius: 8px;
+  background: #fafbfd;
+}
+.advanced-mini-heading { color: #0f172a; font-size: 12px; font-weight: 600; }
+.advanced-mini-desc { margin: 2px 0 8px; color: #64748b; font-size: 11.5px; line-height: 1.45; }
+.advanced-mini-row { display: flex; align-items: center; justify-content: space-between; color: #334155; font-size: 12px; }
+.mini-switch { display: inline-flex; width: 32px; height: 18px; padding: 2px; border-radius: 999px; background: #cbd5e1; }
+.mini-switch i { display: block; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(15,23,42,.22); }
+
+.drawer-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid #e5e7eb;
+  background: #fff;
+}
+.switch-label { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; color: #334155; font-size: 12px; font-weight: 500; cursor: pointer; }
+.switch-label input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.model-form-switch { display: inline-flex; align-items: center; width: 32px; height: 18px; padding: 2px; border-radius: 999px; background: #cbd5e1; transition: background-color 150ms; }
+.switch-label input:checked + .model-form-switch { background: var(--primary); }
+.model-form-switch-thumb { width: 14px; height: 14px; border-radius: 999px; background: #fff; box-shadow: 0 1px 2px rgba(15,23,42,.22); transition: transform 150ms; }
+.switch-label input:checked + .model-form-switch .model-form-switch-thumb { transform: translateX(14px); }
+.switch-label input:focus-visible + .model-form-switch { box-shadow: 0 0 0 2.5px rgba(22,119,255,.28); }
+.foot-btn { height: 32px; padding: 0 14px; border: 1px solid #d5dce5; border-radius: 7px; background: #fff; color: #334155; font-size: 12.5px; font-weight: 500; white-space: nowrap; transition: border-color 140ms, background-color 140ms; }
+.foot-btn:hover { border-color: #aeb9c9; background: #f8fafc; }
+.foot-btn:focus-visible { outline: 0; box-shadow: 0 0 0 3px rgba(22,119,255,.16); }
+.foot-btn:disabled { cursor: not-allowed; opacity: .45; }
+.foot-test { display: inline-flex; min-width: 88px; align-items: center; justify-content: center; gap: 5px; border-color: rgba(22,119,255,.3); background: rgba(22,119,255,.05); color: var(--primary); }
+.foot-test:hover { background: rgba(22,119,255,.1); }
+.foot-save { padding: 0 16px; border-color: transparent; background: var(--primary); color: #fff; font-weight: 600; }
+.foot-save:hover { background: var(--primary-dark); border-color: transparent; }
+.btn-spinner { display: none; width: 12px; height: 12px; border: 1.5px solid rgba(22,119,255,.3); border-top-color: currentColor; border-radius: 50%; animation: spin .8s linear infinite; }
+.foot-test.is-busy .btn-spinner { display: inline-block; }
+
+/* ---------- 现有诊断浮层：从抽屉顶部弹出 ---------- */
+.diagnostic-toast {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  z-index: 80;
+  width: min(448px, calc(100% - 24px));
+  overflow: hidden;
+  transform: translateX(-50%);
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 14px 34px rgba(15,23,42,.18);
+}
+.diagnostic-toast.is-error { border-color: #fecaca; }
+.diagnostic-inner { padding: 10px 12px; }
+.diagnostic-topline { display: flex; align-items: center; gap: 10px; }
+.diagnostic-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: #10b981; }
+.diagnostic-toast.is-error .diagnostic-dot { background: #ef4444; }
+.diagnostic-title-summary { min-width: 0; flex: 1; }
+.diagnostic-title { display: block; color: #1f2937; font-size: 12px; font-weight: 600; }
+.diagnostic-summary { display: block; overflow: hidden; color: #9ca3af; font-size: 11px; white-space: nowrap; text-overflow: ellipsis; }
+.diagnostic-link { flex: none; border: 0; background: transparent; padding: 0; color: var(--primary); font-size: 12px; font-weight: 500; }
+.diagnostic-link:hover { text-decoration: underline; }
+.diagnostic-close { flex: none; border: 0; background: transparent; padding: 0; color: #9ca3af; font-size: 16px; line-height: 1; }
+.diagnostic-close:hover { color: #dc2626; }
+.diagnostic-steps { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #e2e8f0; max-height: 45vh; overflow-y: auto; }
+.diagnostic-steps ol { margin: 0; padding: 0; list-style: none; }
+.diagnostic-steps li { display: flex; align-items: flex-start; gap: 8px; padding: 2px 0; color: #64748b; font-size: 11px; line-height: 1.6; }
+.step-mark { width: 12px; flex: none; color: #059669; font-family: var(--mono); }
+.step-mark.is-fail { color: #dc2626; }
+.step-name { flex: none; color: #374151; font-weight: 500; }
+.step-detail { min-width: 0; flex: 1; overflow-wrap: anywhere; color: #6b7280; }
+.step-ms { flex: none; color: #9ca3af; font-family: var(--mono); font-size: 11px; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width: 1180px) { .review-hint { display: none; } }
+@media (max-width: 760px) {
+  .review-bar { padding: 7px 12px; }
+  .review-brand { flex: 1 1 100%; }
+  .stage { height: auto; min-height: 0; overflow: visible; }
+  .mock-page, .mock-backdrop { display: none; }
+  .drawer { position: relative; width: 100%; max-width: 584px; margin: 0 auto; min-height: 100vh; box-shadow: none; }
+  .drawer-body { overflow: visible; }
+  .model-field-grid { grid-template-columns: 1fr; }
+  .model-type-seg { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .protocol-seg { grid-template-columns: 1fr; }
+  .model-section-aside { display: none; }
+  .probe-row { flex-wrap: wrap; }
+  .probe-endpoint { display: none; }
+  .protocol-label-wrap .model-field-aside { display: none; }
+  .diagnostic-toast { position: fixed; top: 52px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
+</style>
+</head>
+<body>
+
+<header class="review-bar">
+  <div class="review-brand">
+    <span class="brand-dot"></span>原型评审 <span class="slash">/</span>
+    <span class="review-dim">模型管理 · 接口协议</span>
+  </div>
+  <div class="scenario-group" id="scenarioTabs" role="group" aria-label="切换演示场景">
+    <span class="scenario-label">场景</span>
+    <button type="button" class="scenario-btn is-active" data-scenario="current" aria-pressed="true">现状</button>
+    <button type="button" class="scenario-btn" data-scenario="initial" aria-pressed="false">未检测</button>
+    <button type="button" class="scenario-btn" data-scenario="chatOnly" aria-pressed="false">仅 Chat 可用</button>
+    <button type="button" class="scenario-btn" data-scenario="responsesOnly" aria-pressed="false">仅 Responses 可用</button>
+    <button type="button" class="scenario-btn" data-scenario="both" aria-pressed="false">两种都可用</button>
+    <button type="button" class="scenario-btn" data-scenario="ambiguous" aria-pressed="false">无法判定</button>
+  </div>
+  <button type="button" class="review-reset" id="resetScenario">重置</button>
+  <span class="review-hint" id="reviewHint">现状：当前模型管理 › 添加新模型（无协议项）</span>
+</header>
+
+<main class="stage">
+  <div class="mock-page" aria-hidden="true">
+    <h1>系统配置与运维</h1>
+    <div class="sys-tabs">
+      <span class="sys-tab is-active">模型管理</span>
+      <span class="sys-tab">工具管理</span>
+      <span class="sys-tab">参数配置</span>
+      <span class="sys-tab">凭证中心</span>
+      <span class="sys-tab">品牌个性化</span>
+      <span class="sys-tab">系统运维</span>
+      <span class="sys-tab">日志管理</span>
+      <span class="sys-tab">链路追踪</span>
+    </div>
+
+    <div class="registry-card">
+      <div class="registry-card-inner">
+        <div class="registry-topline">
+          <div class="registry-title-tabs">
+            <h2>AI 模型注册表</h2>
+            <div class="registry-type-tabs">
+              <span class="registry-type-tab is-active">全部 <b>8</b></span>
+              <span class="registry-type-tab">LLM <b>4</b></span>
+              <span class="registry-type-tab">多模态 <b>1</b></span>
+              <span class="registry-type-tab">Embedding <b>2</b></span>
+              <span class="registry-type-tab">语音识别 <b>1</b></span>
+            </div>
+          </div>
+          <div class="registry-actions">
+            <span class="view-toggle"><span class="is-active">▦</span><span>▤</span></span>
+            <span class="registry-add">＋ 添加模型</span>
+          </div>
+        </div>
+        <div class="registry-filterline">
+          <span class="registry-search">⌕ 搜索模型名称、ID…</span>
+          <span class="registry-select">全部供应商 <span>⌄</span></span>
+          <span class="registry-select">全部状态 <span>⌄</span></span>
+          <span class="registry-stat"><span class="stat-dot"></span>已启用 <strong>8</strong> / 8</span>
+        </div>
+        <table class="registry-table">
+          <thead>
+            <tr>
+              <th style="width: 250px">模型</th>
+              <th>来源 / 类型</th>
+              <th>规格</th>
+              <th style="width: 112px">最近连通</th>
+              <th style="width: 84px">状态</th>
+              <th style="width: 240px">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><div class="registry-model-name">DeepSeek-V3.2 生产版</div><div class="registry-model-id">deepseek-chat</div></td>
+              <td><div class="provider-cell"><span class="provider-icon blue">DS</span>DeepSeek</div><div style="margin-top:2px"><span class="type-badge">LLM</span></div></td>
+              <td><div>128K / 8K</div><div class="reg-muted">默认温度 0.70 · 标准推理</div></td>
+              <td><div class="reg-ok"><i></i>618ms</div></td>
+              <td><div class="reg-ok"><i></i>已启用</div></td>
+              <td><div class="reg-ops"><span>测试</span><span>编辑</span><span>关系 3</span><span>更多</span></div></td>
+            </tr>
+            <tr>
+              <td><div class="registry-model-name">Qwen3 235B 生产版</div><div class="registry-model-id">qwen3-235b-a22b</div></td>
+              <td><div class="provider-cell"><span class="provider-icon teal">Q</span>阿里云百炼</div><div style="margin-top:2px"><span class="type-badge">LLM</span></div></td>
+              <td><div>128K / 16K</div><div class="reg-muted">默认温度 0.70 · 标准推理</div></td>
+              <td><div class="reg-ok"><i></i>1.12s</div></td>
+              <td><div class="reg-ok"><i></i>已启用</div></td>
+              <td><div class="reg-ops"><span>测试</span><span>编辑</span><span>关系 2</span><span>更多</span></div></td>
+            </tr>
+            <tr>
+              <td><div class="registry-model-name">GPT-4o 生产版</div><div class="registry-model-id">gpt-4o</div></td>
+              <td><div class="provider-cell"><span class="provider-icon">AI</span>OpenAI</div><div style="margin-top:2px"><span class="type-badge multimodal">多模态</span></div></td>
+              <td><div>128K / 16K</div><div class="reg-muted">默认温度 0.70 · 标准推理</div></td>
+              <td><div class="reg-ok"><i></i>742ms</div></td>
+              <td><div class="reg-ok"><i></i>已启用</div></td>
+              <td><div class="reg-ops"><span>测试</span><span>编辑</span><span>关系 1</span><span>更多</span></div></td>
+            </tr>
+            <tr>
+              <td><div class="registry-model-name">bge-m3 语义向量</div><div class="registry-model-id">bge-m3</div></td>
+              <td><div class="provider-cell"><span class="provider-icon purple">O</span>Ollama</div><div style="margin-top:2px"><span class="type-badge embedding">Embedding</span></div></td>
+              <td><div>上下文 8K</div><div class="reg-muted">维度 1024 · 本地</div></td>
+              <td><div class="reg-muted">未测试</div></td>
+              <td><div class="reg-ok"><i></i>已启用</div></td>
+              <td><div class="reg-ops"><span>测试</span><span>编辑</span><span>关系 6</span><span>更多</span></div></td>
+            </tr>
+            <tr>
+              <td><div class="registry-model-name">Qwen3-ASR-Flash</div><div class="registry-model-id">qwen3-asr-flash</div></td>
+              <td><div class="provider-cell"><span class="provider-icon teal">Q</span>阿里云百炼</div><div style="margin-top:2px"><span class="type-badge stt">语音识别</span></div></td>
+              <td><div>默认音频转写</div><div class="reg-muted">识别协议 · /audio/transcriptions</div></td>
+              <td><div class="reg-ok"><i></i>430ms</div></td>
+              <td><div class="reg-ok"><i></i>已启用</div></td>
+              <td><div class="reg-ops"><span>测试</span><span>编辑</span><span>关系 1</span><span>更多</span></div></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="mock-backdrop" aria-hidden="true"></div>
+
+  <aside class="drawer" role="dialog" aria-modal="true" aria-label="添加新模型">
+    <header class="drawer-head">
+      <div>
+        <div class="drawer-head-title">
+          <h3>添加新模型</h3>
+          <span class="drawer-badge">新建</span>
+        </div>
+        <p class="drawer-head-sub" id="drawerSubtitle">按「供应商与鉴权 → 模型标识 → 推理与高级设置」依次配置</p>
+      </div>
+      <button type="button" class="drawer-close" id="closeDrawer" aria-label="关闭抽屉">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+
+    <div class="drawer-body">
+      <!-- 分区 1：供应商与鉴权（现状） -->
+      <section class="model-drawer-section" aria-label="供应商与鉴权">
+        <div class="model-section-head">
+          <h4 class="model-section-title"><span class="model-section-idx">1</span><span>供应商与鉴权</span></h4>
+          <span class="model-section-aside">配置 API 接入地址与密钥</span>
+        </div>
+
+        <div class="model-field-grid">
+          <div class="model-field-block">
+            <div class="model-field-head">
+              <label class="model-field-label">提供商 <span class="req">*</span></label>
+            </div>
+            <div class="model-form-control provider-select-trigger">
+              <span class="provider-select-main"><span class="provider-icon">AI</span><span>OpenAI</span></span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 9l-7 7-7-7"/></svg>
+            </div>
+          </div>
+          <div class="model-field-block">
+            <div class="model-field-head">
+              <label class="model-field-label">API Base URL</label>
+              <span class="model-field-aside">已填默认地址</span>
+            </div>
+            <input class="model-form-control model-form-control-mono" value="https://api.openai.com/v1" aria-label="API Base URL">
+          </div>
+        </div>
+
+        <div class="model-field-block">
+          <div class="model-field-head">
+            <div class="api-key-label-line">
+              <label class="model-field-label">API Key</label>
+              <span class="model-field-aside">二选一 · 仅当前来源生效</span>
+            </div>
+            <div class="seg-inline" role="tablist" aria-label="API Key 来源">
+              <span class="seg-inline-btn is-active">手动输入</span>
+              <span class="seg-inline-btn">从凭据选择</span>
+            </div>
+          </div>
+          <div class="key-control-wrap">
+            <input class="model-form-control model-form-control-mono" type="password" value="sk-proj-••••••••••••••••7xQ2" aria-label="API Key">
+            <button type="button" class="key-eye" aria-label="显示 API Key" title="显示 API Key">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.3"/></svg>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 分区 2：模型标识与类型（新增接口协议） -->
+      <section class="model-drawer-section" aria-label="模型标识与类型">
+        <div class="model-section-head">
+          <h4 class="model-section-title"><span class="model-section-idx">2</span><span>模型标识与类型</span></h4>
+          <span class="model-section-aside">Model ID 全局唯一，支持一键拉取</span>
+        </div>
+
+        <div class="model-field-block">
+          <div class="model-field-head">
+            <label class="model-field-label">模型 ID (API) <span class="req">*</span></label>
+            <span class="model-field-aside">云服务商定义的实际标识符</span>
+          </div>
+          <div class="model-id-combo">
+            <input class="model-id-combo-input" value="gpt-5" aria-label="模型 ID">
+            <button type="button" class="discover-model-button">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h12"/></svg>
+              <span>加载模型列表</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="model-field-block">
+          <div class="model-field-head">
+            <label class="model-field-label">模型名称 <span class="req">*</span></label>
+            <span class="model-field-aside">用于系统界面展示，不影响实际 API 调用</span>
+          </div>
+          <input class="model-form-control" value="GPT-5 主力模型" aria-label="模型名称">
+        </div>
+
+        <div class="model-field-block">
+          <div class="model-field-head">
+            <label class="model-field-label">模型类型</label>
+            <span class="model-field-aside">按类型自动匹配对应参数项</span>
+          </div>
+          <div class="model-type-seg" role="radiogroup" aria-label="模型类型">
+            <label class="model-type-pill is-active">
+              <input type="radio" name="modelTypeStatic" value="llm" class="sr-only" checked>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z"/></svg>
+              <span>LLM</span>
+            </label>
+            <label class="model-type-pill">
+              <input type="radio" name="modelTypeStatic" value="multimodal" class="sr-only">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909M3.75 21h16.5A2.25 2.25 0 0022.5 18.75V5.25A2.25 2.25 0 0020.25 3H3.75A2.25 2.25 0 001.5 5.25v13.5A2.25 2.25 0 003.75 21z"/></svg>
+              <span>多模态</span>
+            </label>
+            <label class="model-type-pill">
+              <input type="radio" name="modelTypeStatic" value="embedding" class="sr-only">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"/></svg>
+              <span>Embedding</span>
+            </label>
+            <label class="model-type-pill">
+              <input type="radio" name="modelTypeStatic" value="stt" class="sr-only">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z"/></svg>
+              <span>语音识别</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- 新增：接口协议（沿用现有 field-head / 34px 分段控件语言） -->
+        <div class="model-field-block protocol-block" id="protocolBlock" hidden>
+          <div class="model-field-head">
+            <div class="protocol-label-wrap">
+              <label class="model-field-label">接口协议</label>
+              <span class="proto-new-badge">新增</span>
+              <span class="model-field-aside">仅 LLM / 多模态需要</span>
+            </div>
+            <button type="button" class="protocol-detect" id="detectBtn" aria-describedby="protocolNote">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="10.7" cy="10.7" r="6.4"/><path d="M15.5 15.5L21 21"/></svg>
+              <span id="detectLabel">检测协议</span>
+            </button>
+          </div>
+
+          <div class="protocol-seg" role="radiogroup" aria-label="选择接口协议">
+            <label class="protocol-option is-selected" id="chatCard">
+              <input type="radio" name="apiProtocol" value="chat" checked>
+              <span>Chat Completions</span>
+              <code>/chat/completions</code>
+              <span class="proto-default">默认</span>
+            </label>
+            <label class="protocol-option" id="responsesCard">
+              <input type="radio" name="apiProtocol" value="responses">
+              <span>Responses</span>
+              <code>/responses</code>
+            </label>
+          </div>
+
+          <p class="protocol-empty" id="probeEmpty">还没有检测过。不确定是否支持 Responses？点「检测协议」各试一次最小请求。</p>
+
+          <div class="probe-box" id="probeBox" hidden aria-live="polite">
+            <div class="probe-head">
+              <span class="probe-title">协议检测</span>
+              <span class="probe-meta" id="probeMeta"></span>
+            </div>
+            <div class="probe-row" id="chatProbeRow">
+              <span class="probe-dot" id="chatProbeDot" aria-hidden="true"></span>
+              <span class="probe-name">Chat Completions</span>
+              <code class="probe-endpoint">POST /chat/completions</code>
+              <span class="probe-result" id="chatProbeResult">未检测</span>
+            </div>
+            <div class="probe-row" id="responsesProbeRow">
+              <span class="probe-dot" id="responsesProbeDot" aria-hidden="true"></span>
+              <span class="probe-name">Responses</span>
+              <code class="probe-endpoint">POST /responses</code>
+              <span class="probe-result" id="responsesProbeResult">未检测</span>
+            </div>
+            <div class="probe-verdict" id="verdict">
+              <strong id="verdictTitle">正在确认可用协议…</strong>
+              <span id="verdictDetail"></span>
+            </div>
+          </div>
+
+          <p class="model-field-hint protocol-note" id="protocolNote">
+            默认 Chat Completions；Responses 只有部分模型与网关支持。检测会各发一次最小请求，可能产生少量调用费用，结果只对当前地址、模型和凭据有效。
+            <b>「测试连接」始终按当前选择的协议请求。</b>
+          </p>
+        </div>
+      </section>
+
+      <!-- 分区 3：推理温度、思考能力与上下文（现状） -->
+      <section class="model-drawer-section model-drawer-section-last" id="modelCapabilities" aria-label="推理温度、思考能力与上下文">
+        <div class="model-section-head">
+          <h4 class="model-section-title"><span class="model-section-idx">3</span><span>推理温度、思考能力与上下文</span></h4>
+          <span class="model-section-aside">按模型单独微调默认行为</span>
+        </div>
+
+        <section class="temperature-box">
+          <div class="temperature-head">
+            <div class="temperature-label">模型温度 <span class="temperature-value">0.70</span><span class="temperature-help" title="查看各家模型温度参考">?</span></div>
+            <span class="temperature-aside">默认跟随全局 · 0～2</span>
+          </div>
+          <div class="temperature-slider">
+            <span class="temperature-bound">0</span>
+            <input type="range" min="0" max="2" step="0.05" value="0.7" aria-label="模型温度">
+            <span class="temperature-bound">2</span>
+          </div>
+          <p class="temperature-desc">当前 0.70：平衡稳定与创意，适合大多数对话场景。</p>
+        </section>
+
+        <details class="advanced-details">
+          <summary class="advanced-options-toggle">
+            <span class="advanced-toggle-left">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+              <span>高级设置</span>
+              <span class="advanced-toggle-sub">思考能力与上下文窗口</span>
+            </span>
+            <span class="advanced-badge">可选</span>
+          </summary>
+          <div class="advanced-options-box">
+            <div class="advanced-mini-heading">思考能力与默认设置</div>
+            <p class="advanced-mini-desc">配置该模型是否支持思考控制，以及新会话的默认行为。</p>
+            <div class="advanced-mini-row"><span>支持思考模式</span><span class="mini-switch"><i></i></span></div>
+            <div class="advanced-mini-heading" style="margin-top:14px">上下文与输出</div>
+            <div class="model-field-grid" style="margin-top:8px">
+              <div><div class="model-field-head"><label class="model-field-label">输入上下文（可选）</label><span class="model-field-aside">Tokens</span></div><input class="model-form-control model-form-control-mono" placeholder="使用供应商默认值"></div>
+              <div><div class="model-field-head"><label class="model-field-label">输出上限（可选）</label><span class="model-field-aside">Tokens</span></div><input class="model-form-control model-form-control-mono" placeholder="使用供应商默认值"></div>
+            </div>
+          </div>
+        </details>
+      </section>
+    </div>
+
+    <!-- 现有诊断浮层的位置与样式（顶部居中，覆盖在抽屉上） -->
+    <div class="diagnostic-toast" id="connToast" role="status" aria-live="polite" hidden>
+      <div class="diagnostic-inner">
+        <div class="diagnostic-topline">
+          <span class="diagnostic-dot" aria-hidden="true"></span>
+          <span class="diagnostic-title-summary">
+            <span class="diagnostic-title" id="toastTitle"></span>
+            <span class="diagnostic-summary" id="toastDetail"></span>
+          </span>
+          <button type="button" class="diagnostic-link" id="toastToggle" hidden>查看过程</button>
+          <button type="button" class="diagnostic-close" id="toastClose" aria-label="关闭过程详情">×</button>
+        </div>
+        <div class="diagnostic-steps" id="toastSteps" hidden></div>
+      </div>
+    </div>
+
+    <footer class="drawer-foot">
+      <label class="switch-label">
+        <input type="checkbox" checked aria-label="启用此模型">
+        <span class="model-form-switch"><span class="model-form-switch-thumb"></span></span>
+        启用此模型
+      </label>
+      <button type="button" class="foot-btn" id="cancelBtn">取消</button>
+      <button type="button" class="foot-btn foot-test" id="testBtn">
+        <span class="btn-spinner" aria-hidden="true"></span>
+        <span id="testLabel">测试连接</span>
+      </button>
+      <button type="button" class="foot-btn foot-save" id="saveBtn">保存</button>
+    </footer>
+  </aside>
+</main>
+
+<p class="sr-only" id="srStatus" aria-live="polite"></p>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const clone = (value) => JSON.parse(JSON.stringify(value));
+  const PROTO = {
+    chat: { label: 'Chat Completions', endpoint: 'POST /chat/completions' },
+    responses: { label: 'Responses', endpoint: 'POST /responses' },
+  };
+
+  const scenarios = {
+    current: {
+      showProtocol: false,
+      protocol: 'chat',
+      probe: null,
+      verdict: null,
+      hint: '现状：当前模型管理 › 添加新模型（无协议项）',
+      subtitle: '按「供应商与鉴权 → 模型标识 → 推理与高级设置」依次配置',
+      caption: '',
+    },
+    initial: {
+      showProtocol: true,
+      protocol: 'chat',
+      probe: null,
+      verdict: null,
+      detectResult: {
+        chat: { ok: false, status: 404, note: '未找到接口', ms: 482 },
+        responses: { ok: true, status: 200, ms: 1260 },
+      },
+      hint: '改造后：只新增分区 2 的「接口协议」；点「检测协议」看完整流程',
+      subtitle: '按「供应商与鉴权 → 模型标识与接口协议 → 推理与高级设置」依次配置',
+      caption: '',
+    },
+    chatOnly: {
+      showProtocol: true,
+      protocol: 'chat',
+      probe: {
+        chat: { ok: true, status: 200, ms: 624 },
+        responses: { ok: false, status: 404, note: '未找到接口', ms: 447 },
+      },
+      verdict: 'chatOnly',
+      hint: '仅 Chat Completions 可用：保持 Chat Completions',
+      subtitle: '按「供应商与鉴权 → 模型标识与接口协议 → 推理与高级设置」依次配置',
+      caption: '',
+    },
+    responsesOnly: {
+      showProtocol: true,
+      protocol: 'responses',
+      probe: {
+        chat: { ok: false, status: 404, note: '未找到接口', ms: 482 },
+        responses: { ok: true, status: 200, ms: 1260 },
+      },
+      verdict: 'responsesOnly',
+      hint: '仅 Responses 可用：检测后自动切换到 Responses',
+      subtitle: '按「供应商与鉴权 → 模型标识与接口协议 → 推理与高级设置」依次配置',
+      caption: '',
+    },
+    both: {
+      showProtocol: true,
+      protocol: 'chat',
+      probe: {
+        chat: { ok: true, status: 200, ms: 612 },
+        responses: { ok: true, status: 200, ms: 1180 },
+      },
+      verdict: 'both',
+      hint: '两种协议都可用：保留用户当前的选择',
+      subtitle: '按「供应商与鉴权 → 模型标识与接口协议 → 推理与高级设置」依次配置',
+      caption: '',
+    },
+    ambiguous: {
+      showProtocol: true,
+      protocol: 'chat',
+      probe: {
+        chat: { ok: false, status: 401, note: '鉴权拒绝', ms: 181 },
+        responses: { ok: false, status: 401, note: '鉴权拒绝', ms: 193 },
+      },
+      verdict: 'ambiguous',
+      hint: '无法判定：401 / 超时不代表不支持，不切换协议',
+      subtitle: '按「供应商与鉴权 → 模型标识与接口协议 → 推理与高级设置」依次配置',
+      caption: '',
+    },
+  };
+  for (const key of Object.keys(scenarios)) {
+    if (!scenarios[key].detectResult && scenarios[key].probe) {
+      scenarios[key].detectResult = clone(scenarios[key].probe);
+    }
+  }
+
+  const state = {
+    scenario: 'current',
+    showProtocol: false,
+    modelType: 'llm',
+    protocol: 'chat',
+    probe: null,
+    verdict: null,
+    detecting: false,
+    testing: false,
+    dirty: false,
+    toast: null,
+    toastOpen: false,
+  };
+  let detectionSeq = 0;
+  let testSeq = 0;
+
+  function escapeHtml(value) {
+    return String(value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+  }
+  function fmtMs(ms) {
+    if (ms >= 1000) return (ms / 1000).toFixed(2) + 's';
+    return Math.round(ms) + 'ms';
+  }
+  function announce(text) {
+    $('srStatus').textContent = '';
+    window.setTimeout(() => { $('srStatus').textContent = text; }, 20);
+  }
+  function verdictFor(probe) {
+    const c = probe && probe.chat && probe.chat.ok;
+    const r = probe && probe.responses && probe.responses.ok;
+    if (c && r) return 'both';
+    if (c) return 'chatOnly';
+    if (r) return 'responsesOnly';
+    return 'ambiguous';
+  }
+  function verdictInfo() {
+    if (state.detecting) {
+      return {
+        tone: 'info',
+        title: '正在确认可用协议…',
+        detail: '先试 Chat Completions，再试 Responses；不会改动当前选择。',
+      };
+    }
+    if (state.verdict === 'both') {
+      return { tone: 'ok', title: '两种协议都可用', detail: `保留当前选择：${PROTO[state.protocol].label}。` };
+    }
+    if (state.verdict === 'chatOnly') {
+      return { tone: 'ok', title: '仅 Chat Completions 可用', detail: 'Responses 返回 404，已保持 Chat Completions。' };
+    }
+    if (state.verdict === 'responsesOnly') {
+      return { tone: 'ok', title: '仅 Responses 可用', detail: 'Chat Completions 未通过，已为你切换到 Responses。' };
+    }
+    if (state.verdict === 'ambiguous') {
+      const both401 = state.probe && state.probe.chat && state.probe.responses
+        && state.probe.chat.status === 401 && state.probe.responses.status === 401;
+      return {
+        tone: 'warn',
+        title: '无法判定，协议未更改',
+        detail: both401
+          ? '两个请求都返回 401，鉴权失败不能说明协议不支持。请检查 API Key 后再检测。'
+          : '两个协议都没有成功，但错误不足以判断是否支持。请先修正配置后重试。',
+      };
+    }
+    return { tone: 'info', title: '', detail: '' };
+  }
+
+  function renderProbeRow(prefix, result) {
+    const dot = $(prefix + 'ProbeDot');
+    const resultEl = $(prefix + 'ProbeResult');
+    dot.className = 'probe-dot';
+    resultEl.className = 'probe-result';
+    if (!result || result.pending) {
+      dot.classList.add('is-pending');
+      dot.textContent = '';
+      resultEl.textContent = '请求中…';
+      return;
+    }
+    if (result.ok) {
+      dot.classList.add('is-ok');
+      dot.textContent = '✓';
+      resultEl.classList.add('is-ok');
+      resultEl.textContent = '200 · ' + fmtMs(result.ms);
+      return;
+    }
+    dot.classList.add('is-bad');
+    dot.textContent = '×';
+    resultEl.classList.add('is-bad');
+    resultEl.textContent = `${result.status}${result.note ? ' · ' + result.note : ''} · ${fmtMs(result.ms)}`;
+  }
+
+  function renderToast() {
+    const el = $('connToast');
+    if (!state.toast) { el.hidden = true; return; }
+    el.hidden = false;
+    el.classList.toggle('is-error', state.toast.tone === 'error');
+    $('toastTitle').textContent = state.toast.title;
+    $('toastDetail').textContent = state.toast.detail;
+    const steps = state.toast.steps || [];
+    const hasSteps = steps.length > 0;
+    $('toastToggle').hidden = !hasSteps;
+    $('toastToggle').textContent = state.toastOpen ? '收起过程' : '查看过程';
+    $('toastSteps').hidden = !(hasSteps && state.toastOpen);
+    if (hasSteps && state.toastOpen) {
+      $('toastSteps').innerHTML = '<ol>' + steps.map((step) => (
+        `<li><span class="step-mark${step.fail ? ' is-fail' : ''}">${step.fail ? '✗' : '✓'}</span>` +
+        `<span class="step-name">${escapeHtml(step.name)}</span>` +
+        `<span class="step-detail">${escapeHtml(step.detail)}</span>` +
+        `<span class="step-ms">${escapeHtml(step.ms || '')}</span></li>`
+      )).join('') + '</ol>';
+    } else {
+      $('toastSteps').innerHTML = '';
+    }
+  }
+
+  function render() {
+    document.querySelectorAll('[data-scenario]').forEach((button) => {
+      const isActive = !state.dirty && button.dataset.scenario === state.scenario;
+      button.classList.toggle('is-active', isActive);
+      button.setAttribute('aria-pressed', String(isActive));
+    });
+    if (state.dirty) {
+      $('reviewHint').textContent = '已手动切换协议；「测试连接」会按当前选择发起请求';
+    } else {
+      $('reviewHint').textContent = scenarios[state.scenario].hint;
+    }
+
+    $('drawerSubtitle').textContent = scenarios[state.scenario].subtitle;
+    const isChatType = state.modelType === 'llm' || state.modelType === 'multimodal';
+    document.querySelectorAll('input[name="modelTypeStatic"]').forEach((input) => {
+      input.checked = input.value === state.modelType;
+      input.closest('.model-type-pill').classList.toggle('is-active', input.checked);
+    });
+    $('protocolBlock').hidden = !state.showProtocol || !isChatType;
+    $('modelCapabilities').hidden = !isChatType;
+    if (state.showProtocol && isChatType) {
+      document.querySelectorAll('input[name="apiProtocol"]').forEach((input) => {
+        input.checked = input.value === state.protocol;
+        input.closest('.protocol-option').classList.toggle('is-selected', input.checked);
+      });
+
+      const hasProbe = !!state.probe;
+      $('probeEmpty').hidden = hasProbe;
+      $('probeBox').hidden = !hasProbe;
+      $('detectBtn').disabled = state.detecting;
+      $('detectBtn').classList.toggle('is-busy', state.detecting);
+      $('detectLabel').textContent = state.detecting ? '检测中…' : (hasProbe ? '重新检测' : '检测协议');
+
+      if (hasProbe) {
+        renderProbeRow('chat', state.probe.chat);
+        renderProbeRow('responses', state.probe.responses);
+        if (state.detecting) {
+          $('probeMeta').textContent = '检测中…';
+        } else {
+          const total = (state.probe.chat.ms || 0) + (state.probe.responses.ms || 0);
+          $('probeMeta').textContent = `本次检测 · 2 次请求 · 共 ${fmtMs(total)}`;
+        }
+        const info = verdictInfo();
+        $('verdict').className = 'probe-verdict is-' + info.tone;
+        $('verdictTitle').textContent = info.title;
+        $('verdictDetail').textContent = info.detail;
+      }
+    }
+
+    $('testBtn').disabled = state.testing || state.detecting;
+    $('testBtn').classList.toggle('is-busy', state.testing);
+    $('testLabel').textContent = state.testing ? '测试中' : '测试连接';
+    renderToast();
+  }
+
+  function applyScenario(id) {
+    detectionSeq += 1;
+    testSeq += 1;
+    const def = scenarios[id];
+    state.scenario = id;
+    state.showProtocol = def.showProtocol;
+    state.modelType = 'llm';
+    state.protocol = def.protocol;
+    state.probe = def.probe ? clone(def.probe) : null;
+    state.verdict = def.verdict;
+    state.detecting = false;
+    state.testing = false;
+    state.dirty = false;
+    state.toast = null;
+    state.toastOpen = false;
+    render();
+  }
+
+  async function runDetection() {
+    if (state.detecting) return;
+    const seq = ++detectionSeq;
+    testSeq += 1;
+    const outcome = clone(scenarios[state.scenario].detectResult);
+    state.testing = false;
+    state.toast = null;
+    state.toastOpen = false;
+    state.detecting = true;
+    state.probe = { chat: { pending: true }, responses: { pending: true } };
+    state.verdict = null;
+    state.dirty = false;
+    render();
+    announce('开始检测协议，先试 Chat Completions。');
+
+    await sleep(720);
+    if (seq !== detectionSeq) return;
+    state.probe.chat = outcome.chat;
+    render();
+
+    await sleep(980);
+    if (seq !== detectionSeq) return;
+    state.probe.responses = outcome.responses;
+    const verdict = verdictFor(state.probe);
+    state.verdict = verdict;
+    if (verdict === 'responsesOnly') state.protocol = 'responses';
+    if (verdict === 'chatOnly') state.protocol = 'chat';
+    state.scenario = verdict;
+    state.detecting = false;
+    state.dirty = false;
+    render();
+    announce('检测完成：' + verdictInfo().title);
+  }
+
+  function failureHint(status) {
+    if (status === 401 || status === 403) return '鉴权失败不能说明协议不支持；请检查 API Key 后再试。';
+    if (status === 404 || status === 405 || status === 501) return '如果模型可能支持另一种协议，先点「检测协议」确认。';
+    if (status === 429) return '被限流了，无法判断协议是否支持；请稍后重试。';
+    return '错误不足以判断协议是否支持，请检查配置后重试。';
+  }
+
+  async function runTest() {
+    if (state.testing || state.detecting) return;
+    const seq = ++testSeq;
+    state.testing = true;
+    state.toast = null;
+    state.toastOpen = false;
+    render();
+    await sleep(720);
+    if (seq !== testSeq) return;
+
+    let result;
+    if (!state.showProtocol) {
+      result = { ok: true, status: 200, ms: 632 };
+    } else {
+      result = state.probe ? state.probe[state.protocol] : null;
+      if (!result) result = { ok: false, status: 404, note: '未找到接口', ms: 482 };
+    }
+    const label = PROTO[state.protocol].label;
+    const endpoint = PROTO[state.protocol].endpoint;
+
+    if (result.ok) {
+      state.toast = {
+        tone: 'ok',
+        title: '测试连接成功',
+        detail: `已按 ${label} 协议调用 · 收到响应 “pong” · ${fmtMs(result.ms)}`,
+        steps: [
+          { name: '创建 LLM 客户端', detail: '读取当前模型配置', ms: '1ms' },
+          { name: '发送请求', detail: endpoint, ms: fmtMs(result.ms) },
+          { name: '收到响应', detail: '200 · “pong”', ms: fmtMs(result.ms) },
+        ],
+      };
+      announce(`测试连接成功，当前使用 ${label} 协议。`);
+    } else {
+      state.toast = {
+        tone: 'error',
+        title: '测试连接失败',
+        detail: `${label} 返回 ${result.status}${result.note ? ' · ' + result.note : ''} · ${fmtMs(result.ms)}`,
+        steps: [
+          { name: '创建 LLM 客户端', detail: '读取当前模型配置', ms: '1ms' },
+          { name: '发送请求', detail: endpoint, ms: '', fail: true },
+          { name: '收到响应', detail: `${result.status}${result.note ? ' · ' + result.note : ''} · ${failureHint(result.status)}`, ms: fmtMs(result.ms), fail: true },
+        ],
+      };
+      announce(`测试连接失败，当前使用 ${label} 协议。`);
+    }
+    state.testing = false;
+    state.toastOpen = false;
+    render();
+  }
+
+  function saveModel() {
+    if (state.testing || state.detecting) return;
+    const isCurrent = !state.showProtocol;
+    state.toast = {
+      tone: 'ok',
+      title: '已保存',
+      detail: isCurrent ? '已保存当前模型配置（原型演示）' : `后续调用将使用 ${PROTO[state.protocol].label} 协议`,
+      steps: [],
+    };
+    state.toastOpen = false;
+    render();
+    announce(isCurrent ? '已保存' : `已保存，使用 ${PROTO[state.protocol].label} 协议。`);
+  }
+
+  $('scenarioTabs').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-scenario]');
+    if (!button) return;
+    applyScenario(button.dataset.scenario);
+  });
+  $('resetScenario').addEventListener('click', () => applyScenario(state.scenario));
+  $('closeDrawer').addEventListener('click', () => applyScenario(state.scenario));
+  $('cancelBtn').addEventListener('click', () => applyScenario(state.scenario));
+
+  document.querySelectorAll('input[name="apiProtocol"]').forEach((input) => {
+    input.addEventListener('change', () => {
+      if (!input.checked) return;
+      state.protocol = input.value;
+      state.dirty = true;
+      state.toast = null;
+      state.toastOpen = false;
+      render();
+      announce(`已选择 ${PROTO[state.protocol].label} 协议。`);
+    });
+  });
+
+  // 模型类型切换：Embedding / 语音识别不显示接口协议（原型只做最小联动）。
+  document.querySelectorAll('input[name="modelTypeStatic"]').forEach((input) => {
+    input.addEventListener('change', () => {
+      state.modelType = input.value;
+      render();
+    });
+  });
+
+  $('detectBtn').addEventListener('click', runDetection);
+  $('testBtn').addEventListener('click', runTest);
+  $('saveBtn').addEventListener('click', saveModel);
+
+  $('toastToggle').addEventListener('click', () => {
+    state.toastOpen = !state.toastOpen;
+    render();
+  });
+  $('toastClose').addEventListener('click', () => {
+    state.toast = null;
+    state.toastOpen = false;
+    render();
+  });
+
+  const requestedScenario = new URLSearchParams(window.location.search).get('scenario');
+  applyScenario(requestedScenario && scenarios[requestedScenario] ? requestedScenario : 'current');
+})();
+</script>
+</body>
+</html>
