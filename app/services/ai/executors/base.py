@@ -1,4 +1,6 @@
 from abc import ABC, abstractmethod
+import asyncio
+import contextlib
 import logging
 import time
 from datetime import datetime
@@ -35,6 +37,83 @@ class BaseExecutor(ABC):
         self.conversation_id = conversation_id
         self.step_counter = 0
         self._last_tool_resolution = None
+
+    async def _merge_agent_context_event_stream(
+        self,
+        core_stream: AsyncGenerator[Dict[str, Any], None],
+        ctx: Any,
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        """合并主执行流与 ctx.event_queue 旁路事件流，并保证尾部队列事件无损排空。"""
+        from app.core.context import set_agent_context
+
+        event_queue: asyncio.Queue = asyncio.Queue()
+        # 原队列需要收尾归还：嵌套重试/子代理会再合并一层，不能永久覆盖。
+        previous_event_queue = getattr(ctx, "event_queue", None) if ctx is not None else None
+        if ctx is not None:
+            ctx.event_queue = event_queue
+        out_queue: asyncio.Queue = asyncio.Queue()
+
+        async def read_core() -> None:
+            if ctx:
+                set_agent_context(ctx)
+            try:
+                async for chunk in core_stream:
+                    await out_queue.put(("core", chunk))
+            except asyncio.CancelledError:
+                await out_queue.put(("cancelled", None))
+                raise
+            except Exception as exc:
+                await out_queue.put(("error", exc))
+            finally:
+                await out_queue.put(("core_done", None))
+
+        async def read_queue() -> None:
+            try:
+                while True:
+                    item = await event_queue.get()
+                    if item == "DONE":
+                        event_queue.task_done()
+                        break
+                    await out_queue.put(("queue", item))
+                    event_queue.task_done()
+            except asyncio.CancelledError:
+                pass
+            finally:
+                with contextlib.suppress(Exception):
+                    out_queue.put_nowait(("queue_done", None))
+
+        t1 = asyncio.create_task(read_core())
+        t2 = asyncio.create_task(read_queue())
+
+        core_done = False
+        queue_done = False
+        try:
+            while not (core_done and queue_done) or not out_queue.empty():
+                tag, val = await out_queue.get()
+                if tag == "core":
+                    yield val
+                elif tag == "queue":
+                    yield val
+                elif tag == "cancelled":
+                    raise asyncio.CancelledError()
+                elif tag == "core_done":
+                    core_done = True
+                    event_queue.put_nowait("DONE")
+                elif tag == "queue_done":
+                    queue_done = True
+                elif tag == "error":
+                    raise val
+                out_queue.task_done()
+        finally:
+            t1.cancel()
+            t2.cancel()
+            for pending in (t1, t2):
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await pending
+            with contextlib.suppress(Exception):
+                event_queue.put_nowait("DONE")
+            if ctx is not None:
+                ctx.event_queue = previous_event_queue
 
     def _tool_resolution_log_events(self) -> list[Dict[str, Any]]:
         """Return safe UI events for the latest runtime-tool resolution."""

@@ -459,6 +459,11 @@ XML 示例：
         "同一 `hierarchy_group` 的多个字段构成一条下钻路径，按 `hierarchy_order` 从小到大=从粗到细，"
         "下钻时切换到同组中 `hierarchy_order` 更大的字段做 GROUP BY。"
         "无法确定下钻目标时，先列出可用维度与层级供用户选择。"
+        "\n17. 调用 execute_sql_query 必须显式填 `query_role`。"
+        "准备作为回答依据的最终业务查询填 `final`（默认）；"
+        "仅用于取候选值、验证筛选条件、分段定位等探查用途的填 `probe`。"
+        "`probe` 的结果只能指导下一条查询，不能直接当作回答依据；"
+        "若一次 probe 的结果已足够回答，请用 `query_role=final` 重新执行该 SQL 后再回答。"
     )
 
     # 分页/TopN 常见语法反例（Oracle ROWNUM 与 ORDER BY 混用是高频错误）
@@ -2159,7 +2164,10 @@ XML 示例：
     )
 
     # 已拿 Schema 未执行 SQL
-    MUST_EXECUTE_SQL = "你已拿到 Schema，但尚未执行 SQL。禁止编造或直接总结。请立即调用 execute_sql_query(sql, data_source, dataset_name) 查数。"
+    MUST_EXECUTE_SQL = (
+        "你已拿到 Schema，但尚未执行 SQL。禁止编造或直接总结。"
+        "请立即调用 execute_sql_query(sql, data_source, dataset_name, query_role='final') 查数。"
+    )
 
     # SQL 执行失败需修正
     MUST_FIX_SQL = "你已尝试执行 SQL 但未成功。禁止直接回答。请根据错误信息修正 SQL 并再次调用 execute_sql_query。"
@@ -2167,13 +2175,14 @@ XML 示例：
     # SQL 执行成功但无数据时的复核要求
     EMPTY_RESULT_MUST_RECHECK = (
         "你刚才执行的 SQL 成功返回，但结果为空。禁止直接进入总结。"
-        "请立即调用 execute_sql_query 执行诊断 SQL，优先验证文本筛选值是否真实存在、"
+        "请立即调用 execute_sql_query 执行诊断 SQL（`query_role=probe`），优先验证文本筛选值是否真实存在、"
         "各 CTE/子查询是否有数据、JOIN 是否把数据过滤没了，以及 WHERE 条件是否过严。"
     )
 
     EMPTY_RESULT_MUST_RUN_FINAL_SQL = (
         "空结果诊断 SQL 已返回候选数据或定位信息。禁止直接总结诊断结果。"
-        "请基于诊断证据修正原查询条件、JOIN 或主表选择，并立即调用 execute_sql_query 执行修正后的最终 SQL。"
+        "请基于诊断证据修正原查询条件、JOIN 或主表选择，并立即调用 execute_sql_query"
+        "（`query_role=final`）执行修正后的最终 SQL。"
     )
 
     # 兜底：无授权数据集 / 已成功但停止调用工具
@@ -2379,9 +2388,9 @@ XML 示例：
             "请不要直接给最终结论，必须先用 SQL 证据复核为什么没有数据。"
             + sql_block
             + "\n\n复核要求：\n"
-            "1) 若 SQL 中存在文本筛选（LIKE / = / IN），先查询该字段的候选值或相近值，验证用户口语条件是否对应真实数据值。\n"
-            "2) 若 SQL 使用 CTE、子查询或多表 JOIN，优先执行分段计数诊断 SQL，定位是哪一段变为空。\n"
-            "3) 若发现筛选值、JOIN 主表或条件过严导致空结果，请基于诊断结果重新执行 1 次修正后的最终 SQL。\n"
+            "1) 若 SQL 中存在文本筛选（LIKE / = / IN），先以 `query_role=probe` 查询该字段的候选值或相近值，验证用户口语条件是否对应真实数据值。\n"
+            "2) 若 SQL 使用 CTE、子查询或多表 JOIN，优先以 `query_role=probe` 执行分段计数诊断 SQL，定位是哪一段变为空。\n"
+            "3) 若发现筛选值、JOIN 主表或条件过严导致空结果，请基于诊断结果重新执行 1 次修正后的最终 SQL（`query_role=final`）。\n"
             "4) 若已修正筛选取值后仍为空，必须优先怀疑 WHERE 字段是否选错，对照 get_dataset_schema 中的 term/physical_name 更换维度字段。\n"
             "5) 若复核后仍为空，才允许在最终回答中说明：SQL 已执行成功，但按复核后的条件仍未返回匹配数据。\n"
             "6) 禁止将空结果描述为「技术故障」或「暂时无法获取结果」；应说明筛选条件与库内候选值的差异。"
@@ -2402,7 +2411,7 @@ XML 示例：
             + "\n\n要求：\n"
             "1) 禁止只总结诊断 SQL 的结果。\n"
             "2) 必须基于诊断证据修正原查询条件、JOIN 或主表选择。\n"
-            "3) 立即调用 execute_sql_query 执行修正后的最终 SQL。\n"
+            "3) 立即调用 execute_sql_query 并传 `query_role=final` 执行修正后的最终 SQL。\n"
             "4) 只有修正后的最终 SQL 执行后，才允许进入最终回答。"
         )
 

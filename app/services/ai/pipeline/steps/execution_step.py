@@ -215,6 +215,10 @@ class ExecutionStep(BasePipelineStep):
                                         "status": status,
                                         "result_id": result_id,
                                     }
+                            elif status == "fallback":
+                                # probe 参考回答触发时，runner 会补发 fallback 状态，
+                                # 撤销同一轮早先 final 已写入的 saved/reused 结果引用。
+                                shared_state.pop("reusable_result_status", None)
                         if chunk.get("type") == "multi_agent_output_flag":
                             # 多智能体路径在聚合时透出 has_data_output/tool_run_text，
                             # 与单 agent 分支的 executor.resolve_* 结果保持对称。

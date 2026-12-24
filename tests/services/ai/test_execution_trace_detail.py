@@ -12,12 +12,34 @@ from app.services.ai.agent_service import (
     _build_prompt_assembly_log,
     _build_request_validation_log,
     _build_preparation_parent_log,
+    _count_skill_injection_blocks,
 )
 from app.services.ai.config import RuntimeModelInfo
 from app.services.ai.runtime.agentscope.process_timeline_snapshot import apply_stream_chunk
 
 
 pytestmark = pytest.mark.no_infrastructure
+
+
+def test_skill_count_excludes_truncation_hint_and_keeps_unknown_available_distinct():
+    blocks = [
+        "=== 已启用技能: A (ID: a) ===",
+        "=== 已匹配技能: B (ID: b) ===",
+        "=== [已截断] 系统中已挂载或解析出更多可用技能 ===",
+    ]
+    assert _count_skill_injection_blocks(blocks) == 2
+
+    event = _build_capability_catalog_log(
+        knowledge_dataset_count=0,
+        configured_dataset_count=0,
+        skill_count=2,
+        available_skill_count=-1,
+        delegable_agent_count=0,
+        roster_loaded=False,
+        runtime_tool_count=0,
+    )
+
+    assert "可用 Skill 未统计（本轮已启用 2 个）" in event["details"]
 
 
 def test_request_validation_log_contains_identity_checks_and_never_credentials():
@@ -92,6 +114,7 @@ def test_model_capability_and_prompt_logs_are_safe_summaries():
         knowledge_dataset_count=2,
         configured_dataset_count=1,
         skill_count=3,
+        available_skill_count=30,
         delegable_agent_count=5,
         roster_loaded=True,
         runtime_tool_count=8,
@@ -117,6 +140,7 @@ def test_model_capability_and_prompt_logs_are_safe_summaries():
     assert "本轮选用：数据集 4 个、知识库 2 个" in capability_event["details"]
     assert "当前用户有权限：数据集 7 个、知识库 6 个" in capability_event["details"]
     assert "可委派专家清单：已加载 5 个" in capability_event["details"]
+    assert "可用 Skill 30 个（本轮已启用 3 个）" in capability_event["details"]
     assert "已组装 2 个提示词区块" in prompt_event["details"]
     assert "assembled prompt" not in prompt_event["details"]
 

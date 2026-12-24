@@ -10,9 +10,21 @@ export type SelectableModel = {
   name?: string | null;
   type?: string | null;
   is_active?: boolean | null;
+  thinking_enable?: boolean | null;
 };
 
-export type ModelSelectOption = { value: string; label: string };
+export type ModelSelectOption = {
+  value: string;
+  label: string;
+  /** 富展示第一行：模型名称优先，为空时回退 model_id */
+  displayName?: string;
+  /** 富展示小字：与名称不同的 model_id（相同则为空，避免重复） */
+  modelId?: string;
+  /** 富展示第二行：类型 / 深度思考等说明 */
+  meta?: string;
+  /** 是否多模态（用于给 meta 配图标） */
+  multimodal?: boolean;
+};
 
 /** 模型数量达到该阈值才展示搜索框（与输入框的模型切换器保持一致） */
 export const MODEL_SEARCH_THRESHOLD = 6;
@@ -22,6 +34,123 @@ export const MULTIMODAL_MODEL_TYPES = ['multimodal', 'vision', 'image2text'];
 
 export function isMultimodalModelType(type?: string | null): boolean {
   return MULTIMODAL_MODEL_TYPES.includes(String(type || '').toLowerCase());
+}
+
+export type ModelDisplayInfo = {
+  /** 主标题：模型名称优先，空名称回退 model_id */
+  name: string;
+  /** 与主标题不同的 model_id；为空表示不需要重复展示 */
+  modelId: string;
+  /** 类型 / 深度思考等补充说明 */
+  meta: string;
+  multimodal: boolean;
+};
+
+const MODEL_TYPE_DISPLAY_LABELS: Record<string, string> = {
+  llm: '文本',
+  multimodal: '多模态',
+  vision: '多模态',
+  image2text: '多模态',
+  embedding: 'Embedding',
+  stt: '语音识别',
+};
+
+/**
+ * 模型展示信息：名称主显示，ID 只在和名称不同时作为小字展示。
+ *
+ * 模型管理里 name 与 model_id 可能一致（例如模型名为 qwen3.6-35b），
+ * 这时再单独显示一行 ID 只是重复；为空 / 纯空白时回退 ID，避免出现空标题。
+ */
+export function modelDisplayInfo(model: SelectableModel): ModelDisplayInfo {
+  const modelId = String(model.model_id ?? '').trim();
+  const name = String(model.name ?? '').trim() || modelId;
+  const parts: string[] = [];
+  const typeLabel = MODEL_TYPE_DISPLAY_LABELS[String(model.type || '').toLowerCase()];
+  if (typeLabel) parts.push(typeLabel);
+  if (model.thinking_enable) parts.push('深度思考');
+  return {
+    name,
+    modelId: name === modelId ? '' : modelId,
+    meta: parts.join(' · '),
+    multimodal: isMultimodalModelType(model.type),
+  };
+}
+
+export type HighlightSegment = { text: string; match: boolean };
+
+/** 把命中片段切成「普通 / 高亮」段，供模板逐段渲染（全部出现都高亮，不区分大小写）。 */
+export function highlightMatchSegments(text?: string | null, query?: string | null): HighlightSegment[] {
+  const raw = String(text ?? '');
+  const needle = String(query ?? '').trim();
+  if (!raw) return [];
+  if (!needle) return [{ text: raw, match: false }];
+
+  // 用原始字符串上的正则匹配获取真实下标：toLowerCase() 可能改变 UTF-16 长度
+  // （如 İ → i + 组合点），再做 slice 会截错位置；同时把查询里的正则元字符转义。
+  const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+  const segments: HighlightSegment[] = [];
+  let cursor = 0;
+  let hit: RegExpExecArray | null;
+  while ((hit = pattern.exec(raw)) !== null) {
+    if (!hit[0]) break;
+    if (hit.index > cursor) segments.push({ text: raw.slice(cursor, hit.index), match: false });
+    segments.push({ text: raw.slice(hit.index, hit.index + hit[0].length), match: true });
+    cursor = hit.index + hit[0].length;
+  }
+  if (!segments.length) return [{ text: raw, match: false }];
+  if (cursor < raw.length) segments.push({ text: raw.slice(cursor), match: false });
+  return segments;
+}
+
+export type ModelMenuPlacementInput = {
+  viewportHeight: number;
+  triggerTop: number;
+  triggerBottom: number;
+  /** 期望的最大菜单高度（含搜索头），默认 380px */
+  preferredHeight?: number;
+};
+
+export type ModelMenuPlacement = { openUpward: boolean; maxHeight: number };
+
+/**
+ * 输入搜索词后键盘高亮项该落在哪一项。
+ *
+ * - 无搜索词：回到当前已选值（钉住项在 options 里也有，因此已知当前值仍能命中）；
+ * - 有搜索词：落在第一条模型候选（跳过「跟随编排模型 / 使用默认模型」等钉住项）；
+ * - 搜索后只剩钉住项（无匹配模型）：返回 -1，避免回车误选空选项。
+ */
+export function resolveModelSearchActiveIndex(
+  options: ModelSelectOption[] | null | undefined,
+  query: string | null | undefined,
+  selectedValue: string | null | undefined,
+): number {
+  const list = options || [];
+  if (!list.length) return 0;
+  if (!String(query ?? '').trim()) {
+    const selectedIndex = list.findIndex((option) => option.value === String(selectedValue ?? ''));
+    return selectedIndex >= 0 ? selectedIndex : 0;
+  }
+  return list.findIndex((option) => Boolean(option.displayName));
+}
+
+const MODEL_MENU_EDGE_GAP = 8;
+const MODEL_MENU_PREFERRED_HEIGHT = 380;
+
+/**
+ * 模型菜单因名称/类型/ID 三层展示而变高：按触发器的实际位置决定上/下展开，
+ * 并把菜单 maxHeight 限制在可用空间内，避免底部选项被视口裁掉却无法滚动。
+ */
+export function resolveModelMenuPlacement({
+  viewportHeight,
+  triggerTop,
+  triggerBottom,
+  preferredHeight = MODEL_MENU_PREFERRED_HEIGHT,
+}: ModelMenuPlacementInput): ModelMenuPlacement {
+  const spaceBelow = Math.max(0, viewportHeight - triggerBottom - MODEL_MENU_EDGE_GAP);
+  const spaceAbove = Math.max(0, triggerTop - MODEL_MENU_EDGE_GAP);
+  const openUpward = spaceBelow < preferredHeight && spaceAbove > spaceBelow;
+  const available = openUpward ? spaceAbove : spaceBelow;
+  return { openUpward, maxHeight: Math.min(preferredHeight, available) };
 }
 
 /** 可被版本/工具配置选择的模型：仅启用中的 LLM 与多模态模型 */
@@ -71,10 +200,17 @@ export function buildModelOptions(
   models: SelectableModel[] | null | undefined,
   options: { showModelId?: boolean; multimodalBadge?: string } = {},
 ): ModelSelectOption[] {
-  return (models || []).map((model) => ({
-    value: model.model_id,
-    label: modelOptionLabel(model, options),
-  }));
+  return (models || []).map((model) => {
+    const display = modelDisplayInfo(model);
+    return {
+      value: model.model_id,
+      label: modelOptionLabel(model, options),
+      displayName: display.name,
+      modelId: display.modelId,
+      meta: display.meta,
+      multimodal: display.multimodal,
+    };
+  });
 }
 
 /**

@@ -145,3 +145,30 @@ return { fresh: fresh.map(b => b.label), legacy: legacy.map(b => b.label) }
 
     assert result["fresh"] == ["pdf"]
     assert result["legacy"] == ["pdf"]
+
+
+def test_agent_prefixed_skill_logs_still_resolve_to_badges():
+    """多智能体 / 委派转发的日志会加 "[智能体名] " 前缀，技能徽标仍须识别。"""
+    result = _run("""
+const enabled = api.buildSkillFlowBadges([], [{ title: '[DataAgent] 已启用技能: pdf' }]);
+const nested = api.buildSkillFlowBadges([], [{ title: '[Secondary] [DataAgent] 已启用技能: pdf' }]);
+const candidate = api.buildSkillFlowBadges([], [{ title: '[数据专家] 已识别候选技能: 周报生成' }]);
+const unrelated = api.buildSkillFlowBadges([], [{ title: '[数据专家] 普通日志' }]);
+return {
+  enabledKinds: enabled.map(b => b.kind),
+  enabledLabels: enabled.map(b => b.label),
+  nestedKinds: nested.map(b => b.kind),
+  nestedLabels: nested.map(b => b.label),
+  candidateKinds: candidate.map(b => b.kind),
+  candidateLabels: candidate.map(b => b.label),
+  unrelatedCount: unrelated.length,
+}
+""")
+
+    assert result["enabledKinds"] == ["enabled"]
+    assert result["enabledLabels"] == ["pdf"]
+    assert result["nestedKinds"] == ["enabled"]
+    assert result["nestedLabels"] == ["pdf"]
+    assert result["candidateKinds"] == ["candidate"]
+    assert result["candidateLabels"] == ["周报生成"]
+    assert result["unrelatedCount"] == 0

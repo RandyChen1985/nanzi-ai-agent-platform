@@ -21,7 +21,6 @@ async def test_full_load_max_bytes_is_clamped_to_context_limit(monkeypatch):
     async def fake_get(key, default=None):
         return {
             "skill_auto_full_load_enabled": "true",
-            "skill_auto_full_load_min_score": "0.75",
             "skill_auto_full_load_max_count": "1",
             "skill_auto_full_load_max_bytes": "262144",
         }.get(key, default)
@@ -38,7 +37,6 @@ async def test_full_load_max_bytes_respects_smaller_configured_value(monkeypatch
     async def fake_get(key, default=None):
         return {
             "skill_auto_full_load_enabled": "true",
-            "skill_auto_full_load_min_score": "0.75",
             "skill_auto_full_load_max_count": "1",
             "skill_auto_full_load_max_bytes": "32768",
         }.get(key, default)

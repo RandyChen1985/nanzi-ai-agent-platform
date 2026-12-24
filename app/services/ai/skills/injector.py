@@ -1,4 +1,7 @@
-"""SkillInjector: 负责运行时技能匹配、自动扫描与指令提示词注入。"""
+"""SkillInjector: 负责运行时技能挂载 / 点名 / 追问延续与指令提示词注入。
+
+自动发现已改由每轮常驻的 ``[Available Skills Catalog]`` 承担；这里不再做词法扫描。
+"""
 from __future__ import annotations
 
 import asyncio
@@ -113,7 +116,7 @@ def _looks_like_skill_followup_query(query: str) -> bool:
 
 
 class SkillInjector:
-    """Encapsulates skill matching, scanning, policy resolution and prompt injection."""
+    """运行时技能：挂载 / 口头点名 / 追问延续、策略解析与提示词注入。"""
 
     @staticmethod
     def _parse_bool_config(value: Any, default: bool) -> bool:
@@ -134,29 +137,19 @@ class SkillInjector:
             parsed = min(max_value, parsed)
         return parsed
 
-    @staticmethod
-    def _parse_float_config(value: Any, default: float) -> float:
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            return default
-
     @classmethod
     async def resolve_skill_full_load_policy(cls) -> Dict[str, Any]:
         (
             enabled_raw,
-            min_score_raw,
             max_count_raw,
             max_bytes_raw,
         ) = await asyncio.gather(
             ConfigService.get("skill_auto_full_load_enabled", "true"),
-            ConfigService.get("skill_auto_full_load_min_score", "0.75"),
             ConfigService.get("skill_auto_full_load_max_count", "1"),
             ConfigService.get("skill_auto_full_load_max_bytes", "65536"),
         )
         return {
             "enabled": cls._parse_bool_config(enabled_raw, True),
-            "min_score": cls._parse_float_config(min_score_raw, 0.75),
             "max_count": cls._parse_int_config(max_count_raw, 1, min_value=0, max_value=3),
             # 上限与上下文侧 ``DEFAULT_TOOL_OUTPUT_MAX_LEN``（64Ki 字符）对齐：预载进
             # system prompt 的全文不经过工具结果裁剪，配置成 262144 只会把超长正文
@@ -170,7 +163,6 @@ class SkillInjector:
     def should_preload_skill_full_instruction(
         *,
         match_source: str,
-        match_score: Any = None,
         policy: Dict[str, Any],
         loaded_count: int,
     ) -> bool:
@@ -180,11 +172,6 @@ class SkillInjector:
             return False
         if match_source in {"mounted", "mention"}:
             return True
-        if match_source == "scan":
-            try:
-                return float(match_score) >= float(policy.get("min_score") or 0.75)
-            except (TypeError, ValueError):
-                return False
         return False
 
     @staticmethod
@@ -424,7 +411,7 @@ class SkillInjector:
         """智能体开启 ``skills_custom=True`` 时，丢弃不在白名单内的技能挂载项。
 
         **公共技能与个人技能同一个口径**：个人技能也要出现在白名单里才算数。历史行为是
-        个人技能始终放行（与口头点名 / 自动扫描 / ``list_available_skills`` /
+        个人技能始终放行（与口头点名 / 常驻技能目录 / ``list_available_skills`` /
         ``read_skill_instruction`` 当时的豁免口径一致），但那意味着白名单只对平台技能生效，
         用户自建一个同名或任意 id 的个人技能即可让智能体用上名单外的技能。
 
@@ -473,7 +460,7 @@ class SkillInjector:
         resource_scope: Optional[Dict[str, Any]] = None,
         conversation_id: Optional[str] = None,
     ) -> List[str]:
-        """挂载与自动匹配技能，返回 skills_injection。"""
+        """挂载、口头点名、追问延续技能，返回 skills_injection。"""
         clean_user_query = extract_plain_user_query(user_query)
 
         explicit_message_skill_ids: Set[str] = set()
@@ -550,9 +537,12 @@ class SkillInjector:
         # 记录本轮显式挂载技能的 (id, scope, name)，用于口头点名阶段识别同源/跨作用域同名，
         # 防止用户显式挂载平台版后又在同轮被口头点名自动塞入个人版。
         mounted_skill_records: List[Tuple[str, str, str]] = []
-        # 真正被本轮激活的技能集合（用于统计与会话追问延续）：
-        # 显式挂载、口头点名、以及高置信预载全文的扫描技能计入激活；仅摘要候选不计入。
+        # 本轮挂载 / 口头点名涉及的技能（用于统计与会话追问延续）：摘要态也计入；
+        # 前端「已启用技能」状态另由 _skill_enabled_logged_ids 区分。
         activated_skill_ids: List[str] = []
+        # 仅「真正预载了全文」的技能。用于判断「已启用技能」UI 是否已发：
+        # 摘要态尚未读全文，等 read_skill_instruction 后再补发启用提示。
+        preloaded_full_skill_ids: List[str] = []
         skills_injection = []
         full_load_policy = await cls.resolve_skill_full_load_policy()
         full_loaded_count = 0
@@ -664,6 +654,7 @@ class SkillInjector:
                     )
                     if full_instruction:
                         full_loaded_count += 1
+                        preloaded_full_skill_ids.append(str(skill_id))
 
                 mounted_scope = cls._canonical_skill_scope(skill_scope)
                 mounted_scope_label = cls._scope_display_label(mounted_scope)
@@ -796,7 +787,6 @@ class SkillInjector:
                     full_instruction = None
                     if cls.should_preload_skill_full_instruction(
                         match_source=str(skill_meta.get("match_source") or "mention"),
-                        match_score=skill_meta.get("match_score"),
                         policy=full_load_policy,
                         loaded_count=full_loaded_count,
                     ):
@@ -810,6 +800,7 @@ class SkillInjector:
                         )
                         if full_instruction:
                             full_loaded_count += 1
+                            preloaded_full_skill_ids.append(str(skill_id))
                     skills_injection.append(
                         cls.build_skill_injection(
                             skill_name=skill_name,
@@ -842,133 +833,9 @@ class SkillInjector:
             except Exception as resolve_err:
                 logger.warning("[Skills] Failed to auto-resolve skills from query: %s", resolve_err)
 
-        if clean_user_query and not skills_injection:
-            try:
-                from app.services.ai.skill_resolver import (
-                    is_main_general_agent,
-                    load_skill_md_content,
-                    scan_relevant_skills,
-                    should_scan_skills_for_query,
-                    skill_filter_kwargs_from_config,
-                )
-
-                skill_filter = skill_filter_kwargs_from_config(agent_config)
-                # 主助手扫描全部可见技能；配置了自定义技能白名单（skills_custom=True）的专家
-                # 智能体同样在白名单小范围内开启自动扫描，提升专属技能的自动触发率。
-                if is_main_general_agent(agent_config) or bool(skill_filter.get("skills_custom")):
-                    skill_filter["excluded_skill_ids"] = forbidden_skill_ids
-                    scan_enabled_raw = await ConfigService.get("skill_auto_scan_enabled", "true")
-                    scan_enabled = str(scan_enabled_raw or "true").strip().lower() in {
-                        "1",
-                        "true",
-                        "yes",
-                        "on",
-                    }
-                    if scan_enabled:
-                        min_score_raw = await ConfigService.get(
-                            "skill_auto_scan_min_score", "0.45"
-                        )
-                        try:
-                            min_score = float(min_score_raw) if min_score_raw is not None else 0.45
-                        except (TypeError, ValueError):
-                            min_score = 0.45
-                        max_results_raw = await ConfigService.get(
-                            "skill_auto_scan_max_results", "1"
-                        )
-                        try:
-                            max_scan_results = (
-                                int(max_results_raw) if max_results_raw is not None else 1
-                            )
-                        except (TypeError, ValueError):
-                            max_scan_results = 1
-                        max_scan_results = max(1, min(max_scan_results, 3))
-
-                        scanned_skills = []
-                        if should_scan_skills_for_query(clean_user_query):
-                            lineage = await _get_lineage()
-                            scanned_skills = scan_relevant_skills(
-                                clean_user_query,
-                                user_info=user_info,
-                                exclude_ids=mounted_skill_ids,
-                                max_results=max_scan_results,
-                                min_score=min_score,
-                                lineage=lineage,
-                                **skill_filter,
-                            )
-                        scanned_skills = scanned_skills[:max_scan_results]
-
-                        for skill_meta in scanned_skills:
-                            skill_id = skill_meta.get("id")
-                            if not skill_id or skill_id in mounted_skill_ids:
-                                continue
-                            skill_name = skill_meta.get("name") or skill_id
-                            description = skill_meta.get("description") or ""
-                            match_score = skill_meta.get("match_score")
-                            scanned_scope = cls._canonical_skill_scope(skill_meta.get("scope"))
-                            scanned_scope_label = cls._scope_display_label(scanned_scope)
-                            folded_ids = skill_meta.get("folded_sibling_ids") or []
-                            fold_hint = (
-                                f"；已自动折叠同源副本 {', '.join(str(x) for x in folded_ids)}"
-                                if folded_ids
-                                else ""
-                            )
-                            full_instruction = None
-                            if cls.should_preload_skill_full_instruction(
-                                match_source=str(skill_meta.get("match_source") or "scan"),
-                                match_score=match_score,
-                                policy=full_load_policy,
-                                loaded_count=full_loaded_count,
-                            ):
-                                full_instruction = load_skill_md_content(
-                                    skill_id,
-                                    max_bytes=int(full_load_policy["max_bytes"]),
-                                    user_info=user_info,
-                                    scope=skill_meta.get("scope"),
-                                    skill_md_path=skill_meta.get("skill_md_path"),
-                                    include_resource_tree=True,
-                                )
-                                if full_instruction:
-                                    full_loaded_count += 1
-                            skills_injection.append(
-                                cls.build_skill_injection(
-                                    skill_name=skill_name,
-                                    skill_id=skill_id,
-                                    description=description,
-                                    full_instruction=full_instruction,
-                                    scope=scanned_scope,
-                                )
-                            )
-                            mounted_skill_ids.add(skill_id)
-                            if full_instruction:
-                                activated_skill_ids.append(str(skill_id))
-                            logger.info(
-                                "[Skills] Scanned skill %s from query (scope=%s, score=%s, %s).",
-                                skill_id,
-                                scanned_scope,
-                                match_score,
-                                "full instruction preloaded"
-                                if full_instruction
-                                else "summary only",
-                            )
-                            if skills_log_callback:
-                                score_hint = (
-                                    f"（相关度 {match_score}）"
-                                    if match_score is not None
-                                    else ""
-                                )
-                                if full_instruction:
-                                    details_msg = (
-                                        f"已根据本轮问题扫描技能库并匹配{scanned_scope_label}「{skill_name}」(ID: {skill_id} · scope={scanned_scope}{fold_hint}){score_hint}。"
-                                        "已预载完整 SKILL.md 指令，本轮可直接按该技能执行。"
-                                    )
-                                else:
-                                    details_msg = (
-                                        f"已根据本轮问题扫描技能库并匹配{scanned_scope_label}「{skill_name}」(ID: {skill_id} · scope={scanned_scope}{fold_hint}){score_hint}。"
-                                        f"已注入摘要；模型须调用 read_skill_instruction 读取 SKILL.md 全文后再执行。"
-                                    )
-                                skills_log_callback(skill_id, skill_name, details_msg)
-            except Exception as scan_err:
-                logger.warning("[Skills] Failed to scan skills from query: %s", scan_err)
+        # 词法自动扫描已退出主路径：自动发现由每轮常驻的 [Available Skills Catalog] 承担
+        # （模型按名称/描述语义选，再 read_skill_instruction 读全文）。旧的词法打分与
+        # 自动扫描代码已从 skill_resolver 移除，inject_skills 也不再读旧的自动扫描配置。
 
         # 紧邻追问轮轻量延续：上一轮刚激活过某技能，本轮用户继续追问（如「按刚才流程再跑一下」）
         # 且未命中新技能时，以摘要态轻量附带上一轮技能，既省 token 又避免流程断层。
@@ -1040,6 +907,31 @@ class SkillInjector:
 
         # 记录本轮真正激活的技能（供紧邻追问延续 & 使用量统计）
         if activated_skill_ids:
+            # 同步登记到当前 AgentContext：
+            # - _recorded_skill_activations：本轮已记过统计（含摘要态），read 不再重复统计；
+            # - _skill_enabled_logged_ids：已发过「已启用技能」UI 的只有全文预载的技能，
+            #   摘要态仍待 read_skill_instruction 读全文后由工具层补发。
+            try:
+                from app.core.context import get_current_agent_context
+
+                ctx = get_current_agent_context()
+                if ctx is not None:
+                    recorded_set = getattr(ctx, "_recorded_skill_activations", None)
+                    if not isinstance(recorded_set, set):
+                        recorded_set = set()
+                        setattr(ctx, "_recorded_skill_activations", recorded_set)
+                    recorded_set.update(str(sid) for sid in activated_skill_ids if sid)
+                    # 只有全文预载的技能已经以「已启用技能」发过 UI 提示；摘要态还停在
+                    # 「候选技能」，等 read_skill_instruction 读全文后由工具层补发。
+                    enabled_logged_ids = getattr(ctx, "_skill_enabled_logged_ids", None)
+                    if not isinstance(enabled_logged_ids, set):
+                        enabled_logged_ids = set()
+                        setattr(ctx, "_skill_enabled_logged_ids", enabled_logged_ids)
+                    enabled_logged_ids.update(
+                        str(sid) for sid in preloaded_full_skill_ids if sid
+                    )
+            except Exception:
+                pass
             if conversation_id:
                 remember_recent_session_skills(user_info, conversation_id, activated_skill_ids)
             try:

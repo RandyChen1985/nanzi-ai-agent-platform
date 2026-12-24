@@ -127,6 +127,14 @@ async def _execute_multi_agent_impl(
 
     # 2. 为每个智能体创建 Executor
     all_configs = [primary_config] + secondary_configs
+    # 这里的 secondary config 是原样从 DB 加载的，没有经过 AssembleStep 的 prompt 组装；
+    # 派发前按各自的 skills_custom 白名单 / 权限补上同一个可用技能目录。
+    # primary 通常已经由 AssembleStep 注入（幂等跳过），兜底时也能补上。
+    from app.services.ai.skills.catalog import attach_skill_catalog_to_config
+
+    for config in all_configs:
+        await attach_skill_catalog_to_config(config, user_info)
+
     executors = []
     for config in all_configs:
         executor = await AgentDispatcher.dispatch(
@@ -157,6 +165,25 @@ async def _execute_multi_agent_impl(
     queue: asyncio.Queue = asyncio.Queue()
 
     async def run_executor(executor: Any, config: ChatConfig) -> Dict[str, Any]:
+        # 并发 task 的 contextvar 映射是拷贝，但里面的 AgentContext 仍是共享实例；
+        # executor setup 会写回 skills_custom/skills/event_queue。按各自 config 克隆一份，
+        # 避免一个专家的白名单/队列覆盖其他专家。
+        from app.core.context import (
+            clone_agent_context_for_config,
+            get_current_agent_context,
+            set_agent_context,
+        )
+
+        base_ctx = get_current_agent_context()
+        if base_ctx is not None:
+            set_agent_context(
+                clone_agent_context_for_config(
+                    base_ctx,
+                    config,
+                    preserve_recorded_activations=config is primary_config,
+                )
+            )
+
         full_text = ""
         stream_error = None
         try:

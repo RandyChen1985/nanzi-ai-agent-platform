@@ -982,6 +982,50 @@ interface ConfigItem {
 
 const configGroups = ref<{ [category: string]: ConfigItem[] }>({})
 const collapsedConfigGroups = ref<Set<string>>(new Set())
+/**
+ * 参数配置页内的分区级折叠（上下文预算 / 历史压缩 / 技能目录 / 工具结果配额…）。
+ * 键带 category 前缀：不同分组里存在同名分区（如「总开关」「检索参数」），不能串状态。
+ * 默认全部展开，不把刚切进来的设置藏起来；切换分组保留手动折叠状态，不写 localStorage。
+ */
+const collapsedConfigSections = ref<Set<string>>(new Set())
+const configSectionCollapseKey = (category: string, sectionId: string) => `${category}::${sectionId}`
+const isConfigSectionCollapsed = (category: string, sectionId: string): boolean =>
+  collapsedConfigSections.value.has(configSectionCollapseKey(category, sectionId))
+const setConfigSectionCollapsed = (category: string, sectionId: string, collapsed: boolean) => {
+  const key = configSectionCollapseKey(category, sectionId)
+  if (collapsed === collapsedConfigSections.value.has(key)) return
+  const next = new Set(collapsedConfigSections.value)
+  if (collapsed) next.add(key)
+  else next.delete(key)
+  collapsedConfigSections.value = next
+}
+const toggleConfigSectionCollapsed = (category: string, sectionId: string) => {
+  setConfigSectionCollapsed(category, sectionId, !isConfigSectionCollapsed(category, sectionId))
+}
+/**
+ * 搜索 / 可视化说明定位到参数前，展开它所在的分区；否则节点是 display:none，
+ * scrollIntoView 找不到可滚动目标。动态行兜底把「未归类参数」也覆盖到。
+ */
+const expandConfigSectionForConfigKey = (category: string, key: string) => {
+  const dynamicSection = configSectionsFor(category).find((section) =>
+    section.items.some((item) => item.key === key),
+  )
+  if (dynamicSection) {
+    setConfigSectionCollapsed(category, dynamicSection.id, false)
+    return
+  }
+  const schemaSection = (CONFIG_SECTIONS[category] || []).find((section) =>
+    section.items.includes(key),
+  )
+  if (schemaSection) {
+    setConfigSectionCollapsed(category, schemaSection.id, false)
+    return
+  }
+  // embed_source 是分区头部的分段器，不是独立行；搜索选中时定位到 Embedding 向量分区。
+  if (key === EMBED_SOURCE_CONFIG_KEY || EMBED_MANUAL_ONLY_KEYS.has(key)) {
+    setConfigSectionCollapsed(category, 'Embedding 向量', false)
+  }
+}
 const sandboxSshAuthType = computed(() => {
   const configured = configGroups.value?.sandbox?.find(item => item.key === 'sandbox_ssh_auth_type')?.value
   return configured === 'key' || configured === 'private_key' ? 'key' : 'password'
@@ -1096,7 +1140,7 @@ const isConfigItemModified = (key: string) => {
 const getGroupSubtitle = (cat: string) => {
   const map: Record<string, string> = {
     'general': '平台基础行为与展示',
-    'agent_context': '会话上下文与工具调用参数',
+    'agent_context': '上下文预算、历史压缩、技能目录与工具结果配额',
     'agent': '大模型、工具与执行行为',
     'metadata': '元数据、向量与 RAG 检索',
     'data_api': '智能报表 (ChatBI) 数据服务',
@@ -1304,8 +1348,12 @@ const activeAnchorSections = computed(() =>
 
 /** 分区快捷锚点：平滑滚动到对应分区卡片 */
 const scrollToConfigSection = (sectionId: string) => {
-  const el = document.getElementById(`config-section-${sectionId}`)
-  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  // 折叠态下正文是 display:none；先展开再滚动，否则「快速跳转」看起来没反应。
+  setConfigSectionCollapsed(realizedActiveCategory.value, sectionId, false)
+  nextTick(() => {
+    const el = document.getElementById(`config-section-${sectionId}`)
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
 }
 
 /** 当前筛选在「别的分组」里的命中数：本组为空时告诉用户东西在哪儿 */
@@ -1853,6 +1901,7 @@ const selectConfigSearchResult = (result: { item: ConfigItem; category: string }
   configQuickFilter.value = 'all'
   // 搜索场景由下面的 scrollIntoView 精确落到目标参数，跳过「滚到分组顶部」
   selectConfigCategory(result.category, false)
+  expandConfigSectionForConfigKey(result.category, result.item.key)
   // 等切换到目标分组（含刚解锁的门控行）并完成 DOM 渲染后，再滚动定位并短暂高亮
   nextTick(() => {
     requestAnimationFrame(() => {
@@ -4188,6 +4237,29 @@ local（适用于同一平台可直连数据库）：平台使用本地已配置
 * 有效范围 200 ~ 10000k（精确正整数 200 ~ 10000000），只填正整数。`,
 
     'agent_context_llm_summary_enabled': '是否用当前会话模型对超长历史做语义摘要（LLM 智能摘要）；若模型摘要失败或超时，系统将自动降级为确定性首末尾摘录，保证对话稳定性。',
+
+    'skill_catalog_max_chars': `【技能目录总字符预算】
+每轮 system prompt 的 [Available Skills Catalog] 的整个文本上限，默认 4000 字符（含标题、条目与末尾提示）。
+
+* 预算裁剪顺序固定：先保每条技能的「名称 + skill_id」，再用剩余预算回填 description；不会留下半截条目。
+* 调小：更省 system prompt，但目录可能提前变成「仅名称」，或提示模型用 list_available_skills(keyword=...) 搜索。
+* 调大：一次能看到更多技能细节，但会占用上下文预算并增加首轮 token。
+* 有效范围 800 ~ 20000；只填正整数。`,
+
+    'skill_catalog_desc_chars': `【单条描述上限】
+目录里每条技能 description 最多保留多少字符，默认 100（范围 20 ~ 500）。
+
+* 超过后按字符截断并在末尾加省略号，上限包含省略号本身；不影响技能名称和 skill_id。
+* 调小：目录更紧凑；调大：模型仅凭目录更容易判断是否该读这份技能，但会占用下面的总字符预算。
+* 只截目录里的展示描述，不改 SKILL.md 全文；模型调用 read_skill_instruction 后仍读完整内容。`,
+
+    'skill_catalog_max_entries': `【最多列出条数】
+本轮技能目录最多展示多少条技能，默认 50（范围 1 ~ 200）。
+
+* 超出的技能会显示「另有 N 个未列出」，并提示模型用 list_available_skills(keyword=...) 搜索；未列出不等于不存在。
+* 实际可列条数还受「技能目录总字符预算」约束；两个上限谁先到谁生效。
+* 调小：目录更短、更省 token；调大：更多技能能直接看到，但通常在总字符预算下会先压缩单条描述。`,
+
     'sandbox_policy': `安全沙箱执行策略：
 * local（默认）：Bash / 文件工具在宿主机扩展进程内直接执行，性能最好，但代码运行在宿主机上。
 * docker：在 Docker 容器内执行。首次使用或基础镜像变更时，系统会自动构建并启动容器；每个用户的容器工作区固定挂载到该用户自己的平台工作区目录。
@@ -5238,6 +5310,46 @@ const TOOL_LIMIT_PLACEHOLDERS: Record<string, string> = {
 }
 const toolLimitPlaceholder = (key: string): string => TOOL_LIMIT_PLACEHOLDERS[key] || '正整数，如 4000'
 
+/** 技能目录三个预算。范围 / 默认值与 `catalog.py` 的 SKILL_CATALOG_SETTING_BOUNDS 对齐。 */
+const SKILL_CATALOG_PRESETS: Record<string, Array<{ label: string; value: string }>> = {
+  skill_catalog_max_chars: [
+    { label: '2000 字', value: '2000' },
+    { label: '4000 字 (推荐)', value: '4000' },
+    { label: '8000 字', value: '8000' },
+    { label: '12000 字', value: '12000' },
+  ],
+  skill_catalog_desc_chars: [
+    { label: '40 字', value: '40' },
+    { label: '80 字', value: '80' },
+    { label: '100 字 (推荐)', value: '100' },
+    { label: '160 字', value: '160' },
+  ],
+  skill_catalog_max_entries: [
+    { label: '20 条', value: '20' },
+    { label: '50 条 (推荐)', value: '50' },
+    { label: '100 条', value: '100' },
+    { label: '200 条', value: '200' },
+  ],
+}
+const SKILL_CATALOG_RANGES: Record<string, string> = {
+  skill_catalog_max_chars: '800 ~ 20000',
+  skill_catalog_desc_chars: '20 ~ 500',
+  skill_catalog_max_entries: '1 ~ 200',
+}
+const SKILL_CATALOG_UNITS: Record<string, string> = {
+  skill_catalog_max_chars: '字符',
+  skill_catalog_desc_chars: '字符',
+  skill_catalog_max_entries: '条',
+}
+const SKILL_CATALOG_PLACEHOLDERS: Record<string, string> = {
+  skill_catalog_max_chars: '正整数，如 4000',
+  skill_catalog_desc_chars: '正整数，如 100',
+  skill_catalog_max_entries: '正整数，如 50',
+}
+const skillCatalogRangeText = (key: string): string => SKILL_CATALOG_RANGES[key] || '800 ~ 20000'
+const skillCatalogUnitText = (key: string): string => SKILL_CATALOG_UNITS[key] || '字符'
+const skillCatalogPlaceholder = (key: string): string => SKILL_CATALOG_PLACEHOLDERS[key] || '正整数'
+
 /** 纯数字输入框按键拦截：放行快捷键与功能键（退格/删除/方向/Tab/回车），避免在 Firefox 下误拦。 */
 const handleDigitsOnlyKeydown = (event: KeyboardEvent) => {
   if (event.ctrlKey || event.metaKey || event.altKey || event.key.length > 1) return
@@ -5276,6 +5388,9 @@ const configShortDescriptions: Record<string, string> = {
   agent_max_context_messages: '发送给 LLM 的最大历史消息条目数 (Token 预算优先，此处作为绝对兜底上限，默认 60)。',
   agent_context_compaction_enabled: '上下文超预算时，是否把早期对话压缩为摘录注入，避免丢失关键信息。',
   agent_context_compaction_max_chars: '对话过长时历史摘录的正文上限（默认 4000），太小会把工具结论切在半句上。',
+  skill_catalog_max_chars: '本轮技能目录的总字符预算（默认 4000），含标题、条目与末尾提示；不够时先丢描述再少列条目。',
+  skill_catalog_desc_chars: '技能目录中单条 description 的最大字符数（默认 100），超出会截断并追加省略号。',
+  skill_catalog_max_entries: '目录最多列出多少个技能（默认 50）；超出会提示用 list_available_skills 搜索。',
   tool_log_display_max_chars: '会话「执行过程」里工具输出最多显示多少字符（仅影响展示，不进模型上下文）。',
   tool_run_text_plain_max_chars: '单个工具结果带入下一轮对话的字符上限；调大能让追问看到更完整的上一次结果。',
   tool_run_text_catalog_max_chars: '清单类结果（技能、数据集等列表）的单条带入上限；设得过短会让模型把「没看到」当成「不存在」。',
@@ -5389,7 +5504,7 @@ const getVisibleItems = (
   let list = [...items]
   // 注意：下面这些 order 数组现在**只影响搜索结果与旧调用方的顺序**；
   // 参数页的渲染顺序已由 configSchema.ts 的 `items` 声明决定（见 configSectionsFor）。
-  // 新增参数时优先改 schema，别再往这里加第二份顺序。
+  // 新增参数时以 schema 为准；若搜索/旧调用方也要保持同序，再同步这里。
   if (category === 'agent') {
     const layoutModeItem = list.find(x => x.key === 'agent_prompt_layout_mode')
     const layoutMode = (layoutModeItem?.value ?? 'enabled').trim()
@@ -5469,6 +5584,9 @@ const getVisibleItems = (
       'agent_context_compaction_enabled',
       'agent_context_compaction_max_chars',
       'agent_context_llm_summary_enabled',
+      'skill_catalog_max_chars',
+      'skill_catalog_desc_chars',
+      'skill_catalog_max_entries',
       'tool_log_display_max_chars',
       'tool_run_text_plain_max_chars',
       'tool_run_text_catalog_max_chars',
@@ -6043,11 +6161,20 @@ const sysTourSkippedCount = ref(0)
 let sysTourSkipGuard = -1
 let sysTourBootTimer: number | undefined
 
+/** 从 `[data-tour="config-<key>"]` 里取出参数键；非参数行步骤（如 config-toolbar）返回空串。 */
+const configKeyFromSysTourSelector = (selector: string): string => {
+  const matched = /^\[data-tour="config-([a-z0-9_]+)"\]$/.exec(selector)
+  return matched?.[1] || ''
+}
+
 /** 等某个引导锚点真正出现：切 tab / 切分组后是整块重渲染，固定延时不够稳 */
 const waitForSysTourAnchor = async (selector: string, timeout = 2000) => {
   const startedAt = Date.now()
   while (Date.now() - startedAt < timeout) {
-    if (document.querySelector(selector)) return true
+    const anchor = document.querySelector(selector)
+    // display:none 的节点 querySelector 仍能命中，但 getBoundingClientRect() 是全 0，
+    // ChatTour 会画出一个看不见的高亮框；必须等它真的可见。
+    if (anchor && anchor.getClientRects().length > 0) return true
     await new Promise((resolve) => window.setTimeout(resolve, 60))
   }
   return false
@@ -6085,6 +6212,11 @@ const handleSysTourEnter = async (
   if (step.group && realizedActiveCategory.value !== step.group) {
     // false = 不做「滚到分组顶部」，精确定位交给 ChatTour 的 scrollIntoView
     selectConfigCategory(step.group, false)
+  }
+  if (step.group) {
+    // 用户可能折起过这个分区；不展开的话锚点节点虽然存在但是 display:none，引导会打空。
+    const configKey = configKeyFromSysTourSelector(step.selector)
+    if (configKey) expandConfigSectionForConfigKey(step.group, configKey)
   }
   const found = await waitForSysTourAnchor(step.selector)
   // 等锚点期间用户可能连点「下一步」或直接退出，回来时这一步已经不该再处理
@@ -7690,7 +7822,7 @@ onUnmounted(() => {
                             v-if="String(category) === 'agent_context'"
                             type="button"
                             class="hidden sm:inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1 text-xs font-semibold text-primary shadow-sm transition-colors hover:bg-primary/10 cursor-pointer"
-                            title="一图看懂上下文预算、历史压缩与工具结果配额全部 11 项参数"
+                            title="一图看懂上下文预算、历史压缩、技能目录与工具结果配额全部 14 项参数"
                             @click="contextGuideModalOpen = true"
                           >
                             <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -7865,16 +7997,20 @@ onUnmounted(() => {
                       :key="`cfgsec-${cfgSection.id}`"
                       :id="`config-section-${cfgSection.id}`"
                       class="mb-3 scroll-mt-28 divide-y divide-gray-100 rounded-xl border shadow-[0_1px_2px_rgba(15,23,42,0.04)] last:mb-0"
-                      :class="cfgSection.id === '总开关'
-                        ? (getConfigCategoryBadge(String(category))?.tone === 'on'
-                          ? 'border-emerald-200/90 bg-gradient-to-br from-emerald-50/50 via-white to-white'
-                          : 'border-gray-200/90 bg-gradient-to-br from-slate-50/80 via-white to-white')
-                        : 'border-gray-200/80 bg-white'"
+                      :class="[
+                        cfgSection.id === '总开关'
+                          ? (getConfigCategoryBadge(String(category))?.tone === 'on'
+                            ? 'border-emerald-200/90 bg-gradient-to-br from-emerald-50/50 via-white to-white'
+                            : 'border-gray-200/90 bg-gradient-to-br from-slate-50/80 via-white to-white')
+                          : 'border-gray-200/80 bg-white',
+                        { 'config-section-collapsed': isConfigSectionCollapsed(String(category), cfgSection.id) },
+                      ]"
                       data-config-section
                     >
                     <div
                       v-if="cfgSection.title"
-                      class="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-t-xl bg-gray-50/70 px-4 py-2 sm:px-5"
+                      class="config-section-head flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1.5 rounded-t-xl bg-gray-50/70 px-4 py-2 transition-colors hover:bg-gray-100/70 sm:px-5"
+                      @click="toggleConfigSectionCollapsed(String(category), cfgSection.id)"
                     >
                       <span class="text-[13px] font-semibold text-gray-800">{{ cfgSection.title }}</span>
                       <span v-if="cfgSection.sub" class="text-[11.5px] text-gray-400">{{ cfgSection.sub }}</span>
@@ -7884,6 +8020,7 @@ onUnmounted(() => {
                         class="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-gray-200/90 bg-slate-100 p-0.5"
                         role="tablist"
                         aria-label="Embedding 配置来源"
+                        @click.stop
                       >
                         <button
                           type="button"
@@ -7893,7 +8030,7 @@ onUnmounted(() => {
                           :title="embedSourceUnresolved ? '模型列表尚未加载成功，请先重试或切换为手动填写' : ''"
                           class="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
                           :class="embedSource === 'registry' ? 'bg-white font-semibold text-primary-dark shadow-sm' : 'font-medium text-gray-500 hover:text-gray-800'"
-                          @click="switchEmbedSource('registry')"
+                          @click.stop="switchEmbedSource('registry')"
                         >
                           <span>从模型管理选择</span>
                           <span class="rounded bg-primary/10 px-1 py-0.5 text-[10px] font-semibold leading-none text-primary">推荐</span>
@@ -7905,7 +8042,7 @@ onUnmounted(() => {
                           :disabled="!canSave"
                           class="inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-xs transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
                           :class="embedSource === 'manual' ? 'bg-white font-semibold text-primary-dark shadow-sm' : 'font-medium text-gray-500 hover:text-gray-800'"
-                          @click="switchEmbedSource('manual')"
+                          @click.stop="switchEmbedSource('manual')"
                         >
                           <span>手动填写</span>
                         </button>
@@ -7913,6 +8050,17 @@ onUnmounted(() => {
                       <span v-else class="ml-auto shrink-0 text-[11px] tabular-nums text-gray-300">
                         {{ cfgSection.items.length ? `${cfgSection.items.length} 项` : `${cfgSection.hiddenItems.length} 项未生效` }}
                       </span>
+                      <button
+                        type="button"
+                        data-config-section-toggle
+                        class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-gray-200 bg-white text-base leading-none text-gray-400 transition-colors hover:border-primary/30 hover:bg-primary/5 hover:text-primary cursor-pointer"
+                        :aria-expanded="!isConfigSectionCollapsed(String(category), cfgSection.id)"
+                        :aria-label="`${isConfigSectionCollapsed(String(category), cfgSection.id) ? '展开' : '折叠'}「${cfgSection.title}」分区`"
+                        :title="isConfigSectionCollapsed(String(category), cfgSection.id) ? '展开分区' : '折叠分区'"
+                        @click.stop="toggleConfigSectionCollapsed(String(category), cfgSection.id)"
+                      >
+                        <span aria-hidden="true">{{ isConfigSectionCollapsed(String(category), cfgSection.id) ? '+' : '−' }}</span>
+                      </button>
                     </div>
                     <div
                       v-if="cfgSection.hint"
@@ -9844,6 +9992,37 @@ onUnmounted(() => {
                                 </button>
                              </div>
                           </div>
+                          <div v-else-if="SKILL_CATALOG_PRESETS[item.key]">
+                             <input
+                               type="text"
+                               inputmode="numeric"
+                               v-model="item.value"
+                               @keydown="handleDigitsOnlyKeydown"
+                               @input="handleDigitsOnlyInput(item, $event)"
+                               :disabled="isConfigItemDisabled(String(category), item)"
+                               class="shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md bg-white disabled:bg-gray-100 disabled:opacity-70 disabled:cursor-not-allowed p-2 font-mono"
+                               :placeholder="skillCatalogPlaceholder(item.key)"
+                             />
+                             <p class="mt-1.5 text-[11px] text-gray-400 leading-relaxed">
+                               只填正整数（单位：{{ skillCatalogUnitText(item.key) }}），有效范围 <span class="font-mono">{{ skillCatalogRangeText(item.key) }}</span>，留空或超出范围无法保存。
+                             </p>
+                             <div class="flex flex-wrap items-center gap-1.5 mt-2">
+                                <span class="text-[11px] text-gray-400 select-none mr-0.5">常用档位:</span>
+                                <button
+                                  v-for="preset in SKILL_CATALOG_PRESETS[item.key]"
+                                  :key="preset.value"
+                                  type="button"
+                                  :disabled="isConfigItemDisabled(String(category), item)"
+                                  @click="item.value = preset.value"
+                                  class="px-2 py-0.5 text-xs rounded-md border transition-all duration-150 select-none disabled:opacity-50 disabled:cursor-not-allowed"
+                                  :class="item.value === preset.value
+                                    ? 'bg-primary/10 text-primary border-primary/30 font-medium shadow-xs ring-1 ring-primary/20'
+                                    : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50 hover:border-gray-300 hover:text-gray-900'"
+                                >
+                                  {{ preset.label }}
+                                </button>
+                             </div>
+                          </div>
                           <div v-else-if="TOOL_LIMIT_PRESETS[item.key]">
                              <input
                                type="text"
@@ -11366,3 +11545,16 @@ onUnmounted(() => {
     />
   </div>
 </template>
+
+<style scoped>
+/* 分区折叠：只保留带 .config-section-head 的标题行；正文全部隐藏。
+   用同层选择器而不是逐个 v-show，避免以后在分区里新增块时漏掉折叠。 */
+.config-section-collapsed > :not(.config-section-head) {
+  display: none;
+}
+
+.config-section-collapsed > .config-section-head {
+  border-bottom-left-radius: 0.75rem;
+  border-bottom-right-radius: 0.75rem;
+}
+</style>

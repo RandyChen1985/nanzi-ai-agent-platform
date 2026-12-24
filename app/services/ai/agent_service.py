@@ -736,6 +736,15 @@ def _build_model_config_log(
     }
 
 
+def _count_skill_injection_blocks(skills_injection: List[str]) -> int:
+    """统计真正注入的技能块；列表尾部可能附带一条「已截断」提示，不算技能。"""
+    return sum(
+        1
+        for block in (skills_injection or [])
+        if not str(block or "").lstrip().startswith("=== [已截断]")
+    )
+
+
 def _build_capability_catalog_log(
     *,
     knowledge_dataset_count: int,
@@ -749,6 +758,7 @@ def _build_capability_catalog_log(
     session_knowledge_base_count: int = 0,
     authorized_dataset_count: Optional[int] = None,
     authorized_knowledge_base_count: Optional[int] = None,
+    available_skill_count: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Build a count-only summary of the turn's capability catalog."""
     def _display_count(value: Optional[int]) -> Optional[str]:
@@ -773,6 +783,15 @@ def _build_capability_catalog_log(
         if roster_loaded
         else "未加载（当前专家不需要委派清单）"
     )
+    if available_skill_count is None:
+        skill_text = f"Skill {max(0, skill_count)} 个；"
+    elif int(available_skill_count) < 0:
+        skill_text = f"可用 Skill 未统计（本轮已启用 {max(0, skill_count)} 个）；"
+    else:
+        skill_text = (
+            f"可用 Skill {max(0, int(available_skill_count))} 个"
+            f"（本轮已启用 {max(0, skill_count)} 个）；"
+        )
     details = (
         f"会话挂载：数据集 {max(0, session_dataset_count)} 个、"
         f"知识库 {max(0, session_knowledge_base_count)} 个；"
@@ -780,7 +799,7 @@ def _build_capability_catalog_log(
         f"知识库 {max(0, knowledge_dataset_count)} 个；"
         f"专家配置知识库 {max(0, configured_dataset_count)} 个；"
         f"当前用户有权限：{_resource_pair(authorized_dataset_count, authorized_knowledge_base_count)}；"
-        f"Skill {max(0, skill_count)} 个；"
+        f"{skill_text}"
         f"可委派专家清单：{roster_text}；"
         f"运行时工具 {max(0, runtime_tool_count)} 个。"
     )
@@ -1929,7 +1948,7 @@ class AgentService:
         resource_scope: Optional[dict[str, Any]] = None,
         conversation_id: Optional[str] = None,
     ) -> list[str]:
-        """挂载与自动匹配技能，委托给 SkillInjector。"""
+        """挂载、口头点名、追问延续技能，委托给 SkillInjector。"""
         return await SkillInjector.inject_skills(
             messages=messages,
             user_query=user_query,

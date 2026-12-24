@@ -462,7 +462,7 @@ def format_empty_result_semantic_repair_context(
     lines.append(
         "修复要求：先判断用户筛选词是精确值、别名、父级/范围条件还是分类条件；"
         "不能仅因候选值不包含原词就判定无数据。若候选值像下级实体，请优先查找区域/组织/分类字段，"
-        "或用诊断 SQL 证明父子关系后再修正最终 SQL。"
+        "或用 `query_role=probe` 的诊断 SQL 证明父子关系后再以 `query_role=final` 修正最终 SQL。"
     )
     return "\n".join(lines)
 
@@ -521,4 +521,3 @@ async def try_generate_semantic_intent_structured(
     except Exception:
         return None, None
     return None, None
-

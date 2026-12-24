@@ -70,6 +70,7 @@ async def stream_synthesis_llm_chunks(
     error_title: str,
     fallback: str,
     dedupe_warning_context: str = "",
+    content_prefix: str = "",
 ) -> AsyncGenerator[Dict[str, Any], None]:
     state.final_llm = await AgentConfigProvider.get_synthesis_llm(
         streaming=True,
@@ -81,6 +82,9 @@ async def stream_synthesis_llm_chunks(
             content = str(getattr(chunk, "content", "") or "")
             if not content:
                 continue
+            if content_prefix and not state.content_emitted and not content.strip():
+                # 首个 chunk 可能只是换行/空白：不要因此提前发出限定语（否则可能只留一句警告）。
+                continue
             if not state.content_emitted:
                 state.generation_start = time.time()
                 state.content_emitted = True
@@ -91,6 +95,10 @@ async def stream_synthesis_llm_chunks(
                     "status": "pending",
                     "started_at": int(state.generation_start * 1000),
                 }
+                if content_prefix:
+                    content = content.lstrip()
+                    state.full_content += content_prefix
+                    yield {"content": content_prefix}
             state.full_content += content
             yield {"content": content}
         if state.generation_start:
@@ -111,7 +119,11 @@ async def stream_synthesis_llm_chunks(
             "details": str(syn_err),
             "status": "error",
         }
-        yield {"content": fallback}
+        if state.content_emitted:
+            # 已流出的正文（含 probe 限定语前缀）要整体撤回：不能半截残文后再追加兜底文案。
+            yield {"type": "retraction", "content": fallback}
+        else:
+            yield {"content": fallback}
 
     deduped = finalize_visible_reply(state.full_content)
     if deduped != state.full_content:

@@ -260,3 +260,133 @@ return {
         "withLabel": "env-injected-model (未知/环境变量)",
         "withoutLabel": "env-injected-model",
     }
+
+
+def test_model_display_info_prefers_name_and_hides_duplicate_model_id():
+    """方案 A：名称做主标题，model_id 做小字辅助；名称与 ID 相同不重复，空名称回退 ID。"""
+    assert _run_typescript(
+        """
+const models = [
+  { model_id: "deepseek-v3-2", name: "DeepSeek-V3.2", type: "llm" },
+  { model_id: "qwen-vl-max", name: "  Qwen-VL-Max  ", type: "vision", thinking_enable: true },
+  { model_id: "mystery-model", name: "", type: "llm" },
+  { model_id: "same-name", name: "same-name", type: "llm" },
+  { model_id: "stt-1", name: "语音识别模型", type: "stt" },
+];
+return {
+  info: models.map(m => api.modelDisplayInfo(m)),
+  options: api.buildModelOptions(models).map(o => ({
+    displayName: o.displayName, modelId: o.modelId, meta: o.meta, multimodal: o.multimodal,
+  })),
+};
+"""
+    ) == {
+        "info": [
+            {"name": "DeepSeek-V3.2", "modelId": "deepseek-v3-2", "meta": "文本", "multimodal": False},
+            {"name": "Qwen-VL-Max", "modelId": "qwen-vl-max", "meta": "多模态 · 深度思考", "multimodal": True},
+            {"name": "mystery-model", "modelId": "", "meta": "文本", "multimodal": False},
+            {"name": "same-name", "modelId": "", "meta": "文本", "multimodal": False},
+            {"name": "语音识别模型", "modelId": "stt-1", "meta": "语音识别", "multimodal": False},
+        ],
+        "options": [
+            {"displayName": "DeepSeek-V3.2", "modelId": "deepseek-v3-2", "meta": "文本", "multimodal": False},
+            {"displayName": "Qwen-VL-Max", "modelId": "qwen-vl-max", "meta": "多模态 · 深度思考", "multimodal": True},
+            {"displayName": "mystery-model", "modelId": "", "meta": "文本", "multimodal": False},
+            {"displayName": "same-name", "modelId": "", "meta": "文本", "multimodal": False},
+            {"displayName": "语音识别模型", "modelId": "stt-1", "meta": "语音识别", "multimodal": False},
+        ],
+    }
+
+
+def test_highlight_match_segments_is_case_insensitive_and_covers_every_hit():
+    assert _run_typescript(
+        """
+return {
+  nameHit: api.highlightMatchSegments("DeepSeek V4 Pro V4", "v4"),
+  idHit: api.highlightMatchSegments("qwen3.6-35b", "QWEN3.6"),
+  trimmed: api.highlightMatchSegments("Qwen3.6-35B", "  qwen  "),
+  unicode: api.highlightMatchSegments("İQwen-V4", "v4"),
+  special: api.highlightMatchSegments("gpt-4.1", "."),
+  blank: api.highlightMatchSegments("DeepSeek-V4-Pro", "   "),
+  noHit: api.highlightMatchSegments("DeepSeek-V4-Pro", "gpt"),
+  emptyText: api.highlightMatchSegments("", "deepseek"),
+};
+"""
+    ) == {
+        "nameHit": [
+            {"text": "DeepSeek ", "match": False},
+            {"text": "V4", "match": True},
+            {"text": " Pro ", "match": False},
+            {"text": "V4", "match": True},
+        ],
+        "idHit": [
+            {"text": "qwen3.6", "match": True},
+            {"text": "-35b", "match": False},
+        ],
+        "trimmed": [
+            {"text": "Qwen", "match": True},
+            {"text": "3.6-35B", "match": False},
+        ],
+        "unicode": [
+            {"text": "İQwen-", "match": False},
+            {"text": "V4", "match": True},
+        ],
+        "special": [
+            {"text": "gpt-4", "match": False},
+            {"text": ".", "match": True},
+            {"text": "1", "match": False},
+        ],
+        "blank": [{"text": "DeepSeek-V4-Pro", "match": False}],
+        "noHit": [{"text": "DeepSeek-V4-Pro", "match": False}],
+        "emptyText": [],
+    }
+
+
+def test_search_resets_active_index_to_first_matching_model():
+    """搜索过滤后 activeIndex 必须重置，否则筛选结果变少时高亮消失、回车选中不了任何项。"""
+    assert _run_typescript(
+        """
+const options = [
+  { value: "", label: "跟随编排模型" },
+  { value: "deepseek-v4-pro", label: "DeepSeek V4 Pro", displayName: "DeepSeek V4 Pro", modelId: "DeepSeek-V4-Pro" },
+  { value: "qwen3.6-35b", label: "通义千问 3.6 35B", displayName: "通义千问 3.6 35B", modelId: "qwen3.6-35b" },
+];
+const filteredForQwen = [options[0], options[2]];
+return {
+  queryHit: api.resolveModelSearchActiveIndex(filteredForQwen, "qwen", "deepseek-v4-pro"),
+  queryNoModel: api.resolveModelSearchActiveIndex([options[0]], "gpt", "deepseek-v4-pro"),
+  clearedQuery: api.resolveModelSearchActiveIndex(options, "", "deepseek-v4-pro"),
+  whitespaceQuery: api.resolveModelSearchActiveIndex(options, "   ", "deepseek-v4-pro"),
+  clearedWithoutSelection: api.resolveModelSearchActiveIndex(options, "", "removed"),
+  onlyPinned: api.resolveModelSearchActiveIndex([options[0]], "qwen", "deepseek-v4-pro"),
+};
+"""
+    ) == {
+        "queryHit": 1,
+        "queryNoModel": -1,
+        "clearedQuery": 1,
+        "whitespaceQuery": 1,
+        "clearedWithoutSelection": 0,
+        "onlyPinned": -1,
+    }
+
+
+def test_menu_placement_uses_room_above_when_below_is_not_enough():
+    """列表行变高后，菜单必须按实际可用空间限制高度，空间不足时向上展开而不是被视口裁掉。"""
+    assert _run_typescript(
+        """
+return {
+  enoughBelow: api.resolveModelMenuPlacement({ viewportHeight: 800, triggerTop: 300, triggerBottom: 350 }),
+  narrowBelow: api.resolveModelMenuPlacement({ viewportHeight: 800, triggerTop: 500, triggerBottom: 550 }),
+  bottomEdge: api.resolveModelMenuPlacement({ viewportHeight: 800, triggerTop: 700, triggerBottom: 750 }),
+  topEdge: api.resolveModelMenuPlacement({ viewportHeight: 800, triggerTop: 50, triggerBottom: 100 }),
+  tightViewport: api.resolveModelMenuPlacement({ viewportHeight: 300, triggerTop: 100, triggerBottom: 150 }),
+};
+"""
+    ) == {
+        "enoughBelow": {"openUpward": False, "maxHeight": 380},
+        "narrowBelow": {"openUpward": True, "maxHeight": 380},
+        "bottomEdge": {"openUpward": True, "maxHeight": 380},
+        "topEdge": {"openUpward": False, "maxHeight": 380},
+        "tightViewport": {"openUpward": False, "maxHeight": 142},
+    }

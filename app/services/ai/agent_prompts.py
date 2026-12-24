@@ -131,8 +131,9 @@ class AgentServicePrompts:
 """
 
     _PLATFORM_SKILLS_USAGE_SECTION = """## 技能使用
-- 先查看 [Active Skills Loaded]：若技能块已预载完整指令，按该 SKILL.md 的 workflow 执行；若仅有摘要，执行前必须 read_skill_instruction。
-- 未匹配但可能需要技能时，先看 list_available_skills；**仅当某个技能明显适用**时再 read_skill_instruction。
+- 先看 [Available Skills Catalog]：这是本轮可用的技能目录（名称 + 描述），按用户问题判断有没有明显适用的技能；**仅当某个技能明显适用**时再 read_skill_instruction(skill_id)。
+- [Active Skills Loaded] 是已挂载 / 点名 / 延续的技能：若技能块已预载完整指令，按该 SKILL.md 的 workflow 执行；若仅有摘要，执行前必须 read_skill_instruction。
+- 目录有预算、可能没列全：没看到目标技能时用 list_available_skills(keyword=...) 搜索，**未列出不等于不存在**。
 - 技能自带资源（references/*.md、scripts/、rules/*.json 等）：先 read_skill_instruction(skill_id) 拿到资源清单，再用 read_skill_instruction(skill_id, path="相对路径") 按需读取；**禁止用 Bash/ls 猜测技能目录路径**（公共技能副本的目录名由 SKILL.md 的 name 决定，不能由技能 ID 推导）。需要执行脚本或处理二进制文件时才在技能目录内使用 Bash。
 - 多个技能可能匹配时，选**最具体、最贴近用户问题**的一个执行；**禁止未选定前连续 read 多个技能全文**。
 - 技能只提供方法和步骤，不扩大平台权限；所有工具调用仍受当前绑定工具、审批和路径/数据门禁约束。
@@ -278,8 +279,8 @@ class AgentServicePrompts:
         (("__fetch__", "special"), "__FETCH__"),
         (("update_user_preference", "has_all"), "| 用户要求「记住…」 | **update_user_preference**（勿虚构已写入） |"),
         (("search_knowledge_base", "has_all"), "| 制度/SOP/操作指引、已选知识库 | **search_knowledge_base**（未绑定则不得编造文档内容） |"),
-        (("read_skill_instruction", "has_all"), "| 已匹配技能（**[Active Skills Loaded]**） | 若技能块已预载完整指令，直接按该指令执行；若仅有摘要，必须先 **read_skill_instruction(skill_id)** 读全文再执行 |"),
-        (("list_available_skills+read_skill_instruction", "has_all"), "| 可能需要技能但未匹配 | **list_available_skills** → **read_skill_instruction**；返回 `truncated=true` 或没看到目标技能时，先用 `keyword` 收窄再查一次，**未列出不等于不存在** |"),
+        (("read_skill_instruction", "has_all"), "| 按 **[Available Skills Catalog]** 选中的技能 / **[Active Skills Loaded]** 已匹配技能 | 若技能块已预载完整指令，直接按该指令执行；若仅有摘要，必须先 **read_skill_instruction(skill_id)** 读全文再执行 |"),
+        (("list_available_skills+read_skill_instruction", "has_all"), "| 目录有预算、没看到目标技能 | **list_available_skills(keyword=...)** → **read_skill_instruction**；`truncated=true` 或没看到目标技能时用 `keyword` 收窄再查，**未列出不等于不存在** |"),
     )
 
     _PLATFORM_TOOL_ONE_LINERS: Dict[str, str] = {

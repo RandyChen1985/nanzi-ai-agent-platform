@@ -14,6 +14,7 @@ from app.services.ai.agent_service import (
     _build_capability_catalog_pending_log,
     _build_prompt_assembly_log,
     _build_preparation_parent_log,
+    _count_skill_injection_blocks,
     build_chat_history_boundary_prompt,
 )
 from app.services.ai.prompt_assembler import (
@@ -25,6 +26,7 @@ from app.services.ai.prompt_assembler import (
 )
 from app.services.ai.business_context import sanitize_injected_context
 from app.services.ai.agent_prompts import AgentServicePrompts
+from app.services.ai.skills.catalog import build_skill_catalog_render
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -319,6 +321,30 @@ class AssembleStep(BasePipelineStep):
         session_scope = (execution_options or {}).get("resource_scope") or {}
         authorized_scope = (request_observability or {}).get("authorized_resource_scope") or {}
 
+        # 每轮常驻的可用技能目录：仅 LOCAL 引擎有平台本地 read_skill_instruction 工具；
+        # 远端托管引擎（RAGFLOW / OPENCLAW）与 attach_skill_catalog_to_config 保持同一口径，跳过构建。
+        # 构造失败不能让整轮请求挂掉——空串会回退到旧的 Skill Discovery Hint。
+        # 同时把 total 记到能力目录日志，避免日志里 "Skill 0 个" 与 prompt 里已有目录矛盾。
+        user_info = user_info or {}
+        engine_type = (
+            str(getattr(agent_config, "engine_type", None) or "LOCAL").strip().upper()
+            if agent_config
+            else "LOCAL"
+        )
+        if engine_type == "LOCAL":
+            try:
+                skill_catalog_render = await build_skill_catalog_render(user_info, agent_config)
+                skill_catalog_block = skill_catalog_render.text
+                available_skill_count = skill_catalog_render.total
+            except Exception:
+                logger.warning("[AssembleStep] build skill catalog block failed", exc_info=True)
+                skill_catalog_block = ""
+                # 用 -1 区分「目录构建失败 / 未知」和「确实 0 个可用技能」。
+                available_skill_count = -1
+        else:
+            skill_catalog_block = ""
+            available_skill_count = None
+
         # 1. 产出能力目录日志
         yield _build_capability_catalog_log(
             knowledge_dataset_count=len({
@@ -331,7 +357,8 @@ class AssembleStep(BasePipelineStep):
                 for item in configured_agent_dataset_ids
                 if str(item).strip()
             }),
-            skill_count=len(skills_injection),
+            skill_count=_count_skill_injection_blocks(skills_injection),
+            available_skill_count=available_skill_count,
             delegable_agent_count=delegable_agent_count,
             roster_loaded=roster_loaded,
             runtime_tool_count=len(effective_prompt_tool_names),
@@ -379,13 +406,8 @@ class AssembleStep(BasePipelineStep):
             if isinstance(current_ctx.runtime_model_info, dict):
                 current_ctx.runtime_model_info["prompt_layout_mode"] = effective_layout_mode
 
-        engine_type = (
-            (getattr(agent_config, "engine_type", None) or "LOCAL") if agent_config else "LOCAL"
-        )
         forbid_quick_suggestions = self._should_forbid_quick_suggestions(user_info)
-        # 任务约束由调度器写入 user_info（仅在非空时写键）；user_info 可能为 None，
-        # 这里先做空安全归一化，再读取约束并交给提示词组装层注入 system 提示词。
-        user_info = user_info or {}
+        # 任务约束由调度器写入 user_info（仅在非空时写键）；上面已做空安全归一化。
         task_constraints = str(user_info.get("task_constraints") or "").strip()
 
         assembly_input = PromptAssemblyInput(
@@ -395,6 +417,7 @@ class AssembleStep(BasePipelineStep):
             skills_injection=skills_injection,
             skills_already_loaded=bool(skills_injection),
             skills_dir=getattr(settings, "SKILLS_DIR", "skills"),
+            skill_catalog_block=skill_catalog_block,
             ltm_profile=ltm_profile,
             memory_recall_hint=memory_recall_hint,
             preloaded_memories=preloaded_memories_text,

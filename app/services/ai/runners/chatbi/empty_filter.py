@@ -101,15 +101,23 @@ def apply_auto_retry_sql_result(
     output: Any,
     parsed_output: Any,
 ) -> bool:
-    from app.services.ai.runners.chatbi.sql_result_compact import mark_successful_nonempty_sql
+    from app.services.ai.runners.chatbi.sql_result_compact import (
+        build_model_result_scope,
+        mark_successful_nonempty_sql,
+    )
 
     state.empty_sql_result = False
     state.empty_sql_reason = ""
     state.empty_sql_text = ""
+    state.empty_sql_from_probe = False
     state.expecting_final_sql_after_diagnostic = False
     state.diagnostic_sql_pending_final = False
+    state.probe_result_unfinalized = False
+    state.last_probe_sql_output = None
+    state.last_probe_sql_args = {}
     state.sql_completed = True
     state.last_successful_sql_output = output
+    state.model_result_scope = build_model_result_scope(runner, output)
     mark_successful_nonempty_sql(state, tool_name="execute_sql_query")
     state.duration_anomaly = False
     state.duration_anomaly_reason = ""

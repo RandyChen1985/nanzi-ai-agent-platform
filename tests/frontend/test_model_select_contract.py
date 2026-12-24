@@ -98,7 +98,9 @@ def test_model_select_renders_trigger_label_and_disabled_state():
     assert data["selected"]["closedNoListbox"] is True, "未展开时不得渲染下拉浮层"
     assert data["placeholder"]["showsPlaceholder"] is True, "未选择且不允许空值时显示占位文案"
     assert data["followUpstream"]["showsEmptyLabel"] is True, "允许空值时显示「跟随编排模型」"
-    assert data["multimodalWithId"]["showsId"] is True, "多模态模型带视觉前缀并可按需附带 model_id"
+    assert data["multimodalWithId"]["showsName"] is True, "启用 showModelId 时触发器仍以模型名称做主标题"
+    assert data["multimodalWithId"]["showsId"] is True, "showModelId 时沿用单独的小号 model_id 展示"
+    assert data["multimodalWithId"]["splitsIdFromName"] is True, "ID 不再拼进名称括号，改由独立小字段渲染"
     assert data["disabled"]["triggerDisabled"] is True
     assert data["disabled"]["keepsHint"] is True, "禁用态要保留说明，避免用户以为控件坏了"
     assert data["unknownValue"]["showsUnknownLabel"] is True, "列表外的当前值（环境变量注入）也要显示出处"

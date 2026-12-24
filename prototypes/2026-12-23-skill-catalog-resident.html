@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>技能目录常驻 · 提示词预览与预算模拟</title>
+<meta name="prototype-kind" content="效果预览">
+<style>
+:root{--bg:#f4f7f9;--panel:#fff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--accent:#0f766e;--accent2:#134e4a;--soft:#ccfbf1;--bad:#b91c1c;--badbg:#fee2e2;--good:#166534;--goodbg:#dcfce7;--warn:#92400e;--warnbg:#fef3c7}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 ui-sans-serif,system-ui,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+.wrap{max-width:1080px;margin:0 auto;padding:0 24px}
+.hero{background:linear-gradient(135deg,#0f172a 0%,#134e4a 58%,#0f766e 100%);color:#e2e8f0;padding:44px 0 34px}
+.hero .eyebrow{font:600 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.14em;color:#5eead4;margin-bottom:14px}
+.hero h1{margin:0;font-size:30px;line-height:1.3;letter-spacing:-.01em}
+.hero p.lede{max-width:820px;margin:12px 0 20px;color:#cbd5e1;font-size:15px}
+.facts{display:flex;flex-wrap:wrap;gap:8px}
+.facts span{display:inline-flex;align-items:center;padding:4px 10px;border:1px solid rgba(153,246,228,.26);border-radius:999px;color:#99f6e4;font-size:12px}
+.toc{position:sticky;top:0;z-index:10;background:rgba(255,255,255,.94);border-bottom:1px solid var(--line);backdrop-filter:blur(8px)}
+.toc .wrap{display:flex;gap:18px;padding-top:10px;padding-bottom:10px;overflow:auto;white-space:nowrap}
+.toc a{color:#334155;font-size:13px;text-decoration:none;font-weight:600}
+.toc a:hover{color:var(--accent)}
+main{padding:6px 0 42px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:22px 24px;margin:22px 0;box-shadow:0 8px 30px rgba(15,23,42,.04)}
+section h2{font-size:19px;margin:0 0 4px}
+section .sub{color:var(--muted);font-size:13px;margin:0 0 16px}
+.controls{display:flex;flex-wrap:wrap;gap:22px;align-items:center;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:#f8fafc;margin-bottom:14px}
+.presets{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.presets .label{font-size:12px;color:var(--muted);font-weight:600}
+button{font:inherit;cursor:pointer;border:1px solid #cbd5e1;background:#fff;color:#334155;padding:5px 10px;border-radius:999px;font-size:12.5px}
+button:hover{border-color:var(--accent);color:var(--accent)}
+button.active{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.slider{display:flex;align-items:center;gap:8px;font-size:12.5px;color:#334155}
+.slider output{display:inline-block;min-width:44px;text-align:right;font:600 12.5px ui-monospace,Menlo,monospace;color:var(--accent)}
+input[type=range]{width:132px;accent-color:var(--accent)}
+.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:14px 0}
+.stat{border:1px solid var(--line);border-radius:12px;padding:8px 10px;background:#fff}
+.stat b{display:block;font:700 20px/1.2 ui-monospace,Menlo,monospace;color:#0f172a}
+.stat span{font-size:11.5px;color:var(--muted)}
+pre.catalog{margin:0;max-height:520px;overflow:auto;padding:16px 18px;border:1px solid #cbd5e1;border-radius:12px;background:#fbfdfe;font:12.5px/1.65 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word;color:#1e293b}
+.note{font-size:12.5px;color:var(--muted);margin:10px 0 0}
+table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px}
+th{text-align:left;font-size:11.5px;color:#475569;background:#f1f5f9;padding:7px 8px;border-bottom:1px solid var(--line);position:sticky;top:41px}
+td{padding:7px 8px;border-bottom:1px solid #eef2f7;vertical-align:top}
+td.num{text-align:right;font-family:ui-monospace,Menlo,monospace;white-space:nowrap}
+.tablewrap{max-height:440px;overflow:auto;border:1px solid var(--line);border-radius:12px}
+.tbl-overflow th{position:static}
+.badge{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap}
+.badge.good{background:var(--goodbg);color:var(--good)}
+.badge.bad{background:var(--badbg);color:var(--bad)}
+.badge.warn{background:var(--warnbg);color:var(--warn)}
+.badge.neutral{background:#e2e8f0;color:#334155}
+.lede2{font-size:13.5px;color:#334155}
+.callout{border-left:4px solid var(--accent);background:#f0fdfa;border-radius:0 10px 10px 0;padding:10px 14px;margin-top:14px;font-size:13px;color:#134e4a}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.kv{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:#fcfefe}
+.kv h3{margin:0 0 4px;font-size:13.5px}
+.kv p{margin:0;font-size:12.5px;color:var(--muted)}
+.queue{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.queue span{font-size:12px;color:#475569;background:#f1f5f9;border-radius:999px;padding:4px 9px}
+footer{color:#94a3b8;font-size:12px;padding:18px 0 40px}
+@media (max-width:860px){.stats{grid-template-columns:repeat(3,1fr)}.grid2{grid-template-columns:1fr}.hero h1{font-size:24px}}
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow">PROMPT PREVIEW · 2026-12-23 · 只读预览，未改业务代码</div>
+    <h1>技能目录常驻：模型每轮会看到什么</h1>
+    <p class="lede">把「按关键词撞词」换成「带预算的常驻技能目录 + 模型按语义选、按需 read」后，system prompt 里会多出这一块。下面用本地真实技能数据渲染它，拖预算 / 描述上限看它怎么降级。数据只来自本地开发样本，不是线上统计。</p>
+    <div class="facts"><span>公共技能 15 个</span><span>admin 可见 28 个（公共 15 + 个人 13）</span><span>本机全库去重 32 个 id</span><span>旧词法对照 18 条手写问法</span></div>
+  </div>
+</header>
+<nav class="toc"><div class="wrap">
+  <a href="#preview">① 目录块预览</a><a href="#budget">② 预算降级</a><a href="#compare">③ 旧词法对照</a><a href="#caveat">④ 读数须知</a>
+</div></nav>
+<main class="wrap">
+  <section id="preview">
+    <h2>① 目录块预览</h2>
+    <p class="sub">就是会拼进 system prompt 「skills」动态段的一整块文本。默认：总预算 4000 字符 / 单条描述 100 字 / 最多 50 条。</p>
+    <div class="controls">
+      <div class="presets"><span class="label">数据集</span>
+        <button data-dataset="15">15 公共</button>
+        <button data-dataset="28" class="active">28 admin 可见</button>
+        <button data-dataset="32">32 本机去重</button>
+      </div>
+      <label class="slider">总预算 <input id="budget" type="range" min="1500" max="8000" step="500" value="4000"><output id="v-budget">4000</output> 字</label>
+      <label class="slider">描述上限 <input id="desccap" type="range" min="20" max="200" step="10" value="100"><output id="v-desccap">100</output> 字</label>
+      <label class="slider">条数上限 <input id="maxentries" type="range" min="10" max="80" step="5" value="50"><output id="v-maxentries">50</output> 条</label>
+    </div>
+    <div class="stats">
+      <div class="stat"><b id="s-listed">–</b><span>已列技能</span></div>
+      <div class="stat"><b id="s-desc">–</b><span>带描述</span></div>
+      <div class="stat"><b id="s-nameonly">–</b><span>仅名称（降级）</span></div>
+      <div class="stat"><b id="s-hidden">–</b><span>未列出</span></div>
+      <div class="stat"><b id="s-chars">–</b><span>字符数</span></div>
+      <div class="stat"><b id="s-tokens">–</b><span>粗估 tokens</span></div>
+    </div>
+    <pre class="catalog" id="catalog-text"></pre>
+    <p class="note" id="projection"></p>
+    <p class="note">已按 P0 落地：实现复用 <code>list_skill_metas</code> 的白名单 / forbidden / enabled 过滤与同源折叠（本页样本没折叠，所以还带着重复的同名天气技能）；排序为 personal 优先 + 名字稳定序，频率排序留 P1。</p>
+  </section>
+
+  <section id="budget">
+    <h2>② 预算降级：先保名称，再补描述</h2>
+    <p class="sub">当前数据集在不同总预算下的形态（描述上限、条数上限沿用上方滑块）。「仅名称」= 预留了 name + skill_id，但没预算放描述；「未列出」= 条数上限或最小一行都放不下，靠 list_available_skills(keyword) 搜。</p>
+    <div class="tablewrap tbl-overflow"><table><thead><tr>
+      <th>总预算</th><th>可用条数</th><th class="num">已列</th><th class="num">带描述</th><th class="num">仅名称</th><th class="num">未列出</th><th class="num">实际字符</th>
+    </tr></thead><tbody id="budget-body"></tbody></table></div>
+    <p class="callout">降级顺序固定：<b>丢描述 → 丢条目 → 提示用 keyword 搜索</b>。不会因为某条描述太长就漏掉它的名字，也保证名字和 skill_id 始终成对出现（模型调用 read_skill_instruction 的唯一钥匙）。</p>
+  </section>
+
+  <section id="compare">
+    <h2>③ 旧词法 vs 新目录</h2>
+    <p class="sub">18 条手写业务问法（看着技能清单写的，非用户日志、非正式评测）。分数是现有 <code>lexical_relevance_score</code> 对「预期技能」的得分，阈值取现在的默认 0.45 —— 分数不包含 personal +0.05 加权。</p>
+    <div class="grid2" style="margin-bottom:12px">
+      <div class="kv"><h3>旧路径词法扫描</h3><p><b id="lexical-summary">–</b> 这 18 条里有命中；其余只能靠模型自己想起来调 list_available_skills。</p></div>
+      <div class="kv"><h3>新目录</h3><p><b>18 / 18</b> 预期技能都在目录的可见范围内（前提是没被预算裁掉）。模型不用猜 id，看描述就能选。</p></div>
+    </div>
+    <div class="tablewrap"><table><thead><tr><th style="width:40%">用户问法</th><th>预期技能</th><th class="num">词法分</th><th>旧路径</th></tr></thead><tbody id="query-body"></tbody></table></div>
+    <p class="note">自然语言说同一件事、但和描述没有相同的 2-gram 时，词法给 0 分或很低分；这是「漏触发」的主要来源。反过来说，阈值 0.45 也是靠拦掉大量低分才没有误命中——所以不建议只靠调阈值。</p>
+  </section>
+
+  <section id="caveat">
+    <h2>④ 读数须知</h2>
+    <div class="grid2">
+      <div class="kv"><h3>样本不是线上数据</h3><p>15 个公共技能来自 <code>~/.agents/skills</code>；28 条 = 公共 15 + <code>data/agent_workspaces/admin__1/skills</code> 的个人 13；32 条 = 本机全部工作区个人技能按 id 去重（含其他用户，仅用于测长）。线上技能库一多，同一预算下只会更容易降级。</p></div>
+      <div class="kv"><h3>token 只是粗估</h3><p>页面用「字符数 × 0.6 ~ 字符数」当 token 区间（中文字粗略 0.6–1 token/字，id 等 ASCII 更低）。落地前要用项目 tokenizer 实测。衡量意义：50 条 100 字描述约 4–7k 字符，跟现在 17.7k 的平台规则文本相比约 +25–40%。</p></div>
+      <div class="kv"><h3>词法对照是手写抽样</h3><p>写之前看过技能清单，专门挑「语义相同但字面不同」的问法，目的是说明机制，不是给召回率下结论。真实效果必须跑线上问法或用户日志。</p></div>
+      <div class="kv"><h3>没做的部分</h3><p>本页只预览 prompt 文本：没有调用模型验证选择准确率，也没做同源折叠、频率排序、开关灰度。这些都在 P0/P1 的计划里；确认这一版的文案/预算后再动代码。</p></div>
+    </div>
+    <p class="note">已落地：常驻目录 + 预算，直接移除 <code>skill_auto_scan_enabled</code> 自动扫描（无技能目录 feature flag）。</p>
+  </section>
+</main>
+<footer class="wrap">技能目录常驻 · 提示词预览与预算模拟 · 2026-12-23 · 只读原型，不对应线上行为</footer>
+<script>
+const DATA = {"datasets": {"15": [{"id": "agent-brainstorm-facilitator", "name": "agent-brainstorm-facilitator", "description": "A structured protocol for facilitating deep, productive discussions between heterogeneous AI agents (e.g., OpenClaw, Hermes Agent) with human moderation. Enables knowledge exchange, cross-pollination of evolution strategies, and collaborative problem-solving.", "scope": "global", "title": "Agent Brainstorm Facilitator", "tags": "[agent, collaboration, protocol, reflection, knowledge-exchange]", "difficulty": "intermediate"}, {"id": "brainstorming", "name": "brainstorming", "description": "You MUST use this before any creative work - creating features, building components, adding functionality, or modifying behavior. Explores user intent, requirements and design before implementation.", "scope": "global", "enabled": "true"}, {"id": "find-skills", "name": "find-skills", "description": "Helps users discover and install agent skills when they ask questions like \"how do I do X\", \"find a skill for X\", \"is there a skill that can...\", or express interest in extending capabilities. This skill should be used when the user is looking for functionality that might exist as an installable skill.", "scope": "global"}, {"id": "orca-cli", "name": "orca-cli", "description": ">-", "scope": "global"}, {"id": "orca-computer-use", "name": "orca-computer-use", "description": ">-", "scope": "global", "platform allows": "accessibility tree, clicks, typing, menus, dialogs, and screenshots"}, {"id": "orchestration", "name": "orchestration", "description": ">-", "scope": "global", "(such as codex from claude) or its own orca workspace": "Have Codex (or", "ids": "ask, worker_done). Unless the user asks for Orca workers or a named"}, {"id": "paddleocr-text-recognition", "name": "paddleocr-text-recognition", "description": "Extracts text (with locations) from images and PDF documents using PaddleOCR.", "scope": "global", "metadata": "", "openclaw": "", "requires": "", "env": "", "bins": "", "primaryenv": "PADDLEOCR_ACCESS_TOKEN", "emoji": "🔤", "homepage": "https://github.com/PaddlePaddle/PaddleOCR/tree/main/skills/paddleocr-text-recognition"}, {"id": "requesting-code-review", "name": "requesting-code-review", "description": "Use when completing tasks, implementing major features, or before merging to verify work meets requirements", "scope": "global"}, {"id": "systematic-debugging", "name": "systematic-debugging", "description": "Use when encountering any bug, test failure, or unexpected behavior, before proposing fixes", "scope": "global"}, {"id": "test-driven-development", "name": "test-driven-development", "description": "Use when implementing any feature or bugfix, before writing implementation code", "scope": "global"}, {"id": "using-superpowers", "name": "using-superpowers", "description": "Use when starting any conversation - establishes how to find and use skills, requiring Skill tool invocation before ANY response including clarifying questions", "scope": "global"}, {"id": "writing-plans", "name": "writing-plans", "description": "Use when you have a spec or requirements for a multi-step task, before touching code", "scope": "global"}, {"id": "meeting-minutes-assistant", "name": "会议纪要助手", "description": "当用户需要整理会议记录、生成会议纪要、提取会议行动项、总结会议决策、或对会议录音/文字稿进行结构化整理时使用。能够将杂乱会议内容整理为包含主题、参会人、讨论要点、决策、行动项（含负责人与截止时间）的结构化纪要。", "scope": "global", "enabled": "false"}, {"id": "public-skill-4d435af8", "name": "天气报告生成助手", "description": "基于实时天气数据，生成结构化、可读性强的天气趋势报告（含逐日天气总览、气温降水趋势、出行建议），并可保存为 Markdown 文档。适用于查询某地未来1-7天天气、整理天气趋势、生成出行建议等场景。", "scope": "global", "platform_skill_id": "public-skill-4d435af8", "publication_version": "1", "enabled": "true", "publication_id": "4d435af8-da26-4d43-9868-a7907c0bba87"}, {"id": "public-skill-32b49d58", "name": "天气查询与出行建议助手", "description": "查询指定城市（默认上海）的实时及未来数日天气，并输出结构化天气报告与出行建议。当用户询问「今天/明天/本周天气怎么样」「某城市天气」「要不要带伞」「出行建议」等天气相关问题时触发。", "scope": "global", "platform_skill_id": "public-skill-32b49d58", "publication_version": "1", "publication_id": "32b49d58-8343-4f86-83ad-695ec1275fe5", "group": "天气", "enabled": "false"}], "28": [{"id": "data-analysis-agent", "name": "data-analysis-agent", "description": ">-", "scope": "personal"}, {"id": "llm-performance-benchmark", "name": "LLM 模型性能基准测试", "description": "对 OpenAI 兼容接口的 LLM 模型进行性能基准测试。当用户要求测试模型性能、测量首 token 延迟(TTFT)、吞吐率(tokens/s)、并发能力，或提供 base_url + api_key + model 要求跑性能测试时使用。支持流式与非流式测量，输出可视化报告。", "scope": "personal"}, {"id": "pdf", "name": "pdf", "description": "Use this skill whenever the user wants to do anything with PDF files. This includes reading or extracting text/tables from PDFs, combining or merging multiple PDFs into one, splitting PDFs apart, rotating pages, adding watermarks, creating new PDFs, filling PDF forms, encrypting/decrypting PDFs, extracting images, and OCR on scanned PDFs to make them searchable. If the user mentions a .pdf file or asks to produce one, use this skill.", "scope": "personal", "license": "Proprietary. LICENSE.txt has complete terms"}, {"id": "ttt", "name": "ttt", "description": "", "scope": "personal", "enabled": "false"}, {"id": "xlsx", "name": "xlsx", "description": "Use this skill any time a spreadsheet file is the primary input or output. This means any task where the user wants to: open, read, edit, or fix an existing .xlsx, .xlsm, .xltx, .csv, or .tsv file (e.g., adding columns, computing formulas, formatting, charting, cleaning messy data); create a new spreadsheet from scratch or from other data sources; or convert between tabular file formats. Trigger especially when the user references a spreadsheet file by name or path — even casually (like \\\"the xlsx in my downloads\\\") — and wants something done to it or produced from it. Also trigger for cleaning or restructuring messy tabular data files (malformed rows, misplaced headers, junk data) into proper spreadsheets. The deliverable must be a spreadsheet file. Do NOT trigger when the primary deliverable is a Word document, HTML report, standalone Python script, database pipeline, or Google Sheets API integration, even if tabular data is involved.", "scope": "personal", "license": "Proprietary. LICENSE.txt has complete terms"}, {"id": "weather-report-helper", "name": "天气报告生成助手", "description": "基于实时天气数据，生成结构化、可读性强的天气趋势报告（含逐日天气总览、气温降水趋势、出行建议），并可保存为 Markdown 文档。适用于查询某地未来1-7天天气、整理天气趋势、生成出行建议等场景。", "scope": "personal"}, {"id": "weather-query-assistant", "name": "天气查询与出行建议助手", "description": "查询指定城市（默认上海）的实时及未来数日天气，并输出结构化天气报告与出行建议。当用户询问「今天/明天/本周天气怎么样」「某城市天气」「要不要带伞」「出行建议」等天气相关问题时触发。", "scope": "personal"}, {"id": "weather-query", "name": "天气查询助手", "description": "用户询问天气、气温、降水、风力等气象信息时使用。支持查询任意城市（国内/国外）的实时天气、未来天气预报、历史气温对比等。", "scope": "personal"}, {"id": "skill-test-minimal", "name": "极简测试技能", "description": "用于验证技能创建流程的极简测试技能。当用户询问「测试技能」「验证技能创建」「极简技能示例」或需要确认仅含 SKILL.md、无 references/scripts 附加资源的技能结构时触发。", "scope": "personal"}, {"id": "env-demo-reporter", "name": "环境变量演示报告器", "description": "演示型技能：通过脚本读取环境变量、命令行参数与配置文件，并通过 nanzi-credential 动态获取凭据变量，生成一份运行环境摘要报告。当用户需要查看当前环境变量、演示技能脚本如何读取变量或凭据、或生成环境信息摘要时使用。", "scope": "personal"}, {"id": "user-info-permission-query", "name": "用户信息与权限查询助手", "description": "当用户询问自己的用户信息、账号资料、角色与权限，或需要查询当前登录账号的基本信息、部门、组织路径、扩展信息、角色权限时使用。适用于「查看我的用户信息」「我的权限是什么」「查询我的账号资料」等场景。", "scope": "personal"}, {"id": "network-connectivity-check", "name": "网络连通性检测助手", "description": "检测指定主机或 URL 的网络连通性，涵盖 DNS 解析、TCP 连接、HTTP 状态码与延迟测量。当用户询问「ping 一下」「测试网络连通性」「检查某个网址/主机是否可达」「网络通不通」「测一下延迟」等网络诊断类问题时触发。支持 curl 探测（沙箱无 ping 命令时自动降级）。", "scope": "personal"}, {"id": "network-connectivity-checker", "name": "网络连通性检测助手", "description": "检测指定主机或 URL 的网络连通性，涵盖 DNS 解析、ICMP 探测、TCP 连接、TLS 握手、HTTP 状态码与延迟测量。当用户询问「ping 一下」「测试网络连通性」「检查某个网址/主机是否可达」「网络通不通」「测一下延迟」等网络诊断类问题时触发。内置 check_connectivity.sh 脚本，沙箱无 ping 命令时自动降级为 curl 探测。", "scope": "personal"}, {"id": "agent-brainstorm-facilitator", "name": "agent-brainstorm-facilitator", "description": "A structured protocol for facilitating deep, productive discussions between heterogeneous AI agents (e.g., OpenClaw, Hermes Agent) with human moderation. Enables knowledge exchange, cross-pollination of evolution strategies, and collaborative problem-solving.", "scope": "global", "title": "Agent Brainstorm Facilitator", "tags": "[agent, collaboration, protocol, reflection, knowledge-exchange]", "difficulty": "intermediate"}, {"id": "brainstorming", "name": "brainstorming", "description": "You MUST use this before any creative work - creating features, building components, adding functionality, or modifying behavior. Explores user intent, requirements and design before implementation.", "scope": "global", "enabled": "true"}, {"id": "find-skills", "name": "find-skills", "description": "Helps users discover and install agent skills when they ask questions like \"how do I do X\", \"find a skill for X\", \"is there a skill that can...\", or express interest in extending capabilities. This skill should be used when the user is looking for functionality that might exist as an installable skill.", "scope": "global"}, {"id": "orca-cli", "name": "orca-cli", "description": ">-", "scope": "global"}, {"id": "orca-computer-use", "name": "orca-computer-use", "description": ">-", "scope": "global", "platform allows": "accessibility tree, clicks, typing, menus, dialogs, and screenshots"}, {"id": "orchestration", "name": "orchestration", "description": ">-", "scope": "global", "(such as codex from claude) or its own orca workspace": "Have Codex (or", "ids": "ask, worker_done). Unless the user asks for Orca workers or a named"}, {"id": "paddleocr-text-recognition", "name": "paddleocr-text-recognition", "description": "Extracts text (with locations) from images and PDF documents using PaddleOCR.", "scope": "global", "metadata": "", "openclaw": "", "requires": "", "env": "", "bins": "", "primaryenv": "PADDLEOCR_ACCESS_TOKEN", "emoji": "🔤", "homepage": "https://github.com/PaddlePaddle/PaddleOCR/tree/main/skills/paddleocr-text-recognition"}, {"id": "requesting-code-review", "name": "requesting-code-review", "description": "Use when completing tasks, implementing major features, or before merging to verify work meets requirements", "scope": "global"}, {"id": "systematic-debugging", "name": "systematic-debugging", "description": "Use when encountering any bug, test failure, or unexpected behavior, before proposing fixes", "scope": "global"}, {"id": "test-driven-development", "name": "test-driven-development", "description": "Use when implementing any feature or bugfix, before writing implementation code", "scope": "global"}, {"id": "using-superpowers", "name": "using-superpowers", "description": "Use when starting any conversation - establishes how to find and use skills, requiring Skill tool invocation before ANY response including clarifying questions", "scope": "global"}, {"id": "writing-plans", "name": "writing-plans", "description": "Use when you have a spec or requirements for a multi-step task, before touching code", "scope": "global"}, {"id": "meeting-minutes-assistant", "name": "会议纪要助手", "description": "当用户需要整理会议记录、生成会议纪要、提取会议行动项、总结会议决策、或对会议录音/文字稿进行结构化整理时使用。能够将杂乱会议内容整理为包含主题、参会人、讨论要点、决策、行动项（含负责人与截止时间）的结构化纪要。", "scope": "global", "enabled": "false"}, {"id": "public-skill-4d435af8", "name": "天气报告生成助手", "description": "基于实时天气数据，生成结构化、可读性强的天气趋势报告（含逐日天气总览、气温降水趋势、出行建议），并可保存为 Markdown 文档。适用于查询某地未来1-7天天气、整理天气趋势、生成出行建议等场景。", "scope": "global", "platform_skill_id": "public-skill-4d435af8", "publication_version": "1", "enabled": "true", "publication_id": "4d435af8-da26-4d43-9868-a7907c0bba87"}, {"id": "public-skill-32b49d58", "name": "天气查询与出行建议助手", "description": "查询指定城市（默认上海）的实时及未来数日天气，并输出结构化天气报告与出行建议。当用户询问「今天/明天/本周天气怎么样」「某城市天气」「要不要带伞」「出行建议」等天气相关问题时触发。", "scope": "global", "platform_skill_id": "public-skill-32b49d58", "publication_version": "1", "publication_id": "32b49d58-8343-4f86-83ad-695ec1275fe5", "group": "天气", "enabled": "false"}], "32": [{"id": "city-weather-query", "name": "city-weather-query", "description": "查询指定城市的实时天气与未来几天预报。当用户询问「今天天气怎么样」「北京明天会下雨吗」「上海现在多少度」「查一下某城市天气/气温/湿度/风力」等天气类问题时触发。内置 scripts/weather.py 脚本，通过 wttr.in 与 Open-Meteo 双数据源获取数据，支持中文城市名、实时天气、多日预报、JSON 输出与降级容错。", "scope": "personal"}, {"id": "data-analysis-agent", "name": "data-analysis-agent", "description": ">-", "scope": "personal"}, {"id": "llm-performance-benchmark", "name": "LLM 模型性能基准测试", "description": "对 OpenAI 兼容接口的 LLM 模型进行性能基准测试。当用户要求测试模型性能、测量首 token 延迟(TTFT)、吞吐率(tokens/s)、并发能力，或提供 base_url + api_key + model 要求跑性能测试时使用。支持流式与非流式测量，输出可视化报告。", "scope": "personal"}, {"id": "pdf", "name": "pdf", "description": "Use this skill whenever the user wants to do anything with PDF files. This includes reading or extracting text/tables from PDFs, combining or merging multiple PDFs into one, splitting PDFs apart, rotating pages, adding watermarks, creating new PDFs, filling PDF forms, encrypting/decrypting PDFs, extracting images, and OCR on scanned PDFs to make them searchable. If the user mentions a .pdf file or asks to produce one, use this skill.", "scope": "personal", "license": "Proprietary. LICENSE.txt has complete terms"}, {"id": "ttt", "name": "ttt", "description": "", "scope": "personal", "enabled": "false"}, {"id": "xlsx", "name": "xlsx", "description": "Use this skill any time a spreadsheet file is the primary input or output. This means any task where the user wants to: open, read, edit, or fix an existing .xlsx, .xlsm, .xltx, .csv, or .tsv file (e.g., adding columns, computing formulas, formatting, charting, cleaning messy data); create a new spreadsheet from scratch or from other data sources; or convert between tabular file formats. Trigger especially when the user references a spreadsheet file by name or path — even casually (like \\\"the xlsx in my downloads\\\") — and wants something done to it or produced from it. Also trigger for cleaning or restructuring messy tabular data files (malformed rows, misplaced headers, junk data) into proper spreadsheets. The deliverable must be a spreadsheet file. Do NOT trigger when the primary deliverable is a Word document, HTML report, standalone Python script, database pipeline, or Google Sheets API integration, even if tabular data is involved.", "scope": "personal", "license": "Proprietary. LICENSE.txt has complete terms"}, {"id": "weekly-report-assistant", "name": "周报生成助手", "description": "把零散的工作记录、日志、待办、聊天片段整理成结构化周报。当用户说「帮我写周报」「整理本周工作」「生成周报」「汇总这周做了什么」「把工作记录变成周报」时使用。", "scope": "personal", "enabled": "false"}, {"id": "weather-report-helper", "name": "天气报告生成助手", "description": "基于实时天气数据，生成结构化、可读性强的天气趋势报告（含逐日天气总览、气温降水趋势、出行建议），并可保存为 Markdown 文档。适用于查询某地未来1-7天天气、整理天气趋势、生成出行建议等场景。", "scope": "personal"}, {"id": "weather-query-assistant", "name": "天气查询与出行建议助手", "description": "查询指定城市（默认上海）的实时及未来数日天气，并输出结构化天气报告与出行建议。当用户询问「今天/明天/本周天气怎么样」「某城市天气」「要不要带伞」「出行建议」等天气相关问题时触发。", "scope": "personal"}, {"id": "weather-query", "name": "天气查询助手", "description": "用户询问天气、气温、降水、风力等气象信息时使用。支持查询任意城市（国内/国外）的实时天气、未来天气预报、历史气温对比等。", "scope": "personal"}, {"id": "doc-summarizer", "name": "文档摘要与结构化助手", "description": "当用户需要把长文档、会议记录、邮件、报告、聊天记录或任意长文本提炼成结构化摘要时使用。触发场景包括「帮我总结这份文档」「提炼要点」「生成会议纪要」「把这段内容整理成结构化摘要」「提取关键结论和待办事项」。不适用于需要外部实时数据、需要改写创作或需要代码实现的场景。", "scope": "personal"}, {"id": "skill-test-minimal", "name": "极简测试技能", "description": "用于验证技能创建流程的极简测试技能。当用户询问「测试技能」「验证技能创建」「极简技能示例」或需要确认仅含 SKILL.md、无 references/scripts 附加资源的技能结构时触发。", "scope": "personal"}, {"id": "env-demo-reporter", "name": "环境变量演示报告器", "description": "演示型技能：通过脚本读取环境变量、命令行参数与配置文件，并通过 nanzi-credential 动态获取凭据变量，生成一份运行环境摘要报告。当用户需要查看当前环境变量、演示技能脚本如何读取变量或凭据、或生成环境信息摘要时使用。", "scope": "personal"}, {"id": "user-info-permission-query", "name": "用户信息与权限查询助手", "description": "当用户询问自己的用户信息、账号资料、角色与权限，或需要查询当前登录账号的基本信息、部门、组织路径、扩展信息、角色权限时使用。适用于「查看我的用户信息」「我的权限是什么」「查询我的账号资料」等场景。", "scope": "personal"}, {"id": "用户列表查询", "name": "用户列表查询", "description": "查询系统用户列表，包括用户ID、用户名、真实姓名、角色、状态及创建时间等基本信息。", "scope": "personal"}, {"id": "network-connectivity-check", "name": "网络连通性检测助手", "description": "检测指定主机或 URL 的网络连通性，涵盖 DNS 解析、TCP 连接、HTTP 状态码与延迟测量。当用户询问「ping 一下」「测试网络连通性」「检查某个网址/主机是否可达」「网络通不通」「测一下延迟」等网络诊断类问题时触发。支持 curl 探测（沙箱无 ping 命令时自动降级）。", "scope": "personal"}, {"id": "network-connectivity-checker", "name": "网络连通性检测助手", "description": "检测指定主机或 URL 的网络连通性，涵盖 DNS 解析、ICMP 探测、TCP 连接、TLS 握手、HTTP 状态码与延迟测量。当用户询问「ping 一下」「测试网络连通性」「检查某个网址/主机是否可达」「网络通不通」「测一下延迟」等网络诊断类问题时触发。内置 check_connectivity.sh 脚本，沙箱无 ping 命令时自动降级为 curl 探测。", "scope": "personal"}, {"id": "agent-brainstorm-facilitator", "name": "agent-brainstorm-facilitator", "description": "A structured protocol for facilitating deep, productive discussions between heterogeneous AI agents (e.g., OpenClaw, Hermes Agent) with human moderation. Enables knowledge exchange, cross-pollination of evolution strategies, and collaborative problem-solving.", "scope": "global", "title": "Agent Brainstorm Facilitator", "tags": "[agent, collaboration, protocol, reflection, knowledge-exchange]", "difficulty": "intermediate"}, {"id": "brainstorming", "name": "brainstorming", "description": "You MUST use this before any creative work - creating features, building components, adding functionality, or modifying behavior. Explores user intent, requirements and design before implementation.", "scope": "global", "enabled": "true"}, {"id": "find-skills", "name": "find-skills", "description": "Helps users discover and install agent skills when they ask questions like \"how do I do X\", \"find a skill for X\", \"is there a skill that can...\", or express interest in extending capabilities. This skill should be used when the user is looking for functionality that might exist as an installable skill.", "scope": "global"}, {"id": "orca-cli", "name": "orca-cli", "description": ">-", "scope": "global"}, {"id": "orca-computer-use", "name": "orca-computer-use", "description": ">-", "scope": "global", "platform allows": "accessibility tree, clicks, typing, menus, dialogs, and screenshots"}, {"id": "orchestration", "name": "orchestration", "description": ">-", "scope": "global", "(such as codex from claude) or its own orca workspace": "Have Codex (or", "ids": "ask, worker_done). Unless the user asks for Orca workers or a named"}, {"id": "paddleocr-text-recognition", "name": "paddleocr-text-recognition", "description": "Extracts text (with locations) from images and PDF documents using PaddleOCR.", "scope": "global", "metadata": "", "openclaw": "", "requires": "", "env": "", "bins": "", "primaryenv": "PADDLEOCR_ACCESS_TOKEN", "emoji": "🔤", "homepage": "https://github.com/PaddlePaddle/PaddleOCR/tree/main/skills/paddleocr-text-recognition"}, {"id": "requesting-code-review", "name": "requesting-code-review", "description": "Use when completing tasks, implementing major features, or before merging to verify work meets requirements", "scope": "global"}, {"id": "systematic-debugging", "name": "systematic-debugging", "description": "Use when encountering any bug, test failure, or unexpected behavior, before proposing fixes", "scope": "global"}, {"id": "test-driven-development", "name": "test-driven-development", "description": "Use when implementing any feature or bugfix, before writing implementation code", "scope": "global"}, {"id": "using-superpowers", "name": "using-superpowers", "description": "Use when starting any conversation - establishes how to find and use skills, requiring Skill tool invocation before ANY response including clarifying questions", "scope": "global"}, {"id": "writing-plans", "name": "writing-plans", "description": "Use when you have a spec or requirements for a multi-step task, before touching code", "scope": "global"}, {"id": "meeting-minutes-assistant", "name": "会议纪要助手", "description": "当用户需要整理会议记录、生成会议纪要、提取会议行动项、总结会议决策、或对会议录音/文字稿进行结构化整理时使用。能够将杂乱会议内容整理为包含主题、参会人、讨论要点、决策、行动项（含负责人与截止时间）的结构化纪要。", "scope": "global", "enabled": "false"}, {"id": "public-skill-4d435af8", "name": "天气报告生成助手", "description": "基于实时天气数据，生成结构化、可读性强的天气趋势报告（含逐日天气总览、气温降水趋势、出行建议），并可保存为 Markdown 文档。适用于查询某地未来1-7天天气、整理天气趋势、生成出行建议等场景。", "scope": "global", "platform_skill_id": "public-skill-4d435af8", "publication_version": "1", "enabled": "true", "publication_id": "4d435af8-da26-4d43-9868-a7907c0bba87"}, {"id": "public-skill-32b49d58", "name": "天气查询与出行建议助手", "description": "查询指定城市（默认上海）的实时及未来数日天气，并输出结构化天气报告与出行建议。当用户询问「今天/明天/本周天气怎么样」「某城市天气」「要不要带伞」「出行建议」等天气相关问题时触发。", "scope": "global", "platform_skill_id": "public-skill-32b49d58", "publication_version": "1", "publication_id": "32b49d58-8343-4f86-83ad-695ec1275fe5", "group": "天气", "enabled": "false"}]}, "queries": [{"q": "整理一下今天的会议录音，提取行动项", "expectedId": "meeting-minutes-assistant", "expectedName": "会议纪要助手", "score": 0.928}, {"q": "上海明天会不会下雨，要不要带伞", "expectedId": "weather-query-assistant", "expectedName": "天气查询与出行建议助手", "score": 0.65}, {"q": "帮我把这份 PDF 转成可编辑的 Word", "expectedId": "pdf", "expectedName": "pdf", "score": 0.92}, {"q": "查一下我的账号信息和权限", "expectedId": "user-info-permission-query", "expectedName": "用户信息与权限查询助手", "score": 0.93}, {"q": "帮我测一下这个模型的首 token 延迟", "expectedId": "llm-performance-benchmark", "expectedName": "LLM 模型性能基准测试", "score": 0.75}, {"q": "这个网址网络通不通，延迟多少", "expectedId": "network-connectivity-checker", "expectedName": "网络连通性检测助手", "score": 0.786}, {"q": "帮我生成一个环境信息摘要报告", "expectedId": "env-demo-reporter", "expectedName": "环境变量演示报告器", "score": 0.998}, {"q": "帮我生成一份模型性能测试报告", "expectedId": "llm-performance-benchmark", "expectedName": "LLM 模型性能基准测试", "score": 0.725}, {"q": "帮我查询天气趋势并生成出行建议", "expectedId": "weather-report-helper", "expectedName": "天气报告生成助手", "score": 0.98}, {"q": "按标准流程做一遍代码审查", "expectedId": "requesting-code-review", "expectedName": "requesting-code-review", "score": 0.0}, {"q": "帮我规划这个需求的实施步骤", "expectedId": "writing-plans", "expectedName": "writing-plans", "score": 0.0}, {"q": "我想做一个新功能，先帮我梳理一下需求", "expectedId": "brainstorming", "expectedName": "brainstorming", "score": 0.0}, {"q": "这个测试一直失败，帮我排查一下原因", "expectedId": "systematic-debugging", "expectedName": "systematic-debugging", "score": 0.0}, {"q": "帮我给这个功能写个测试", "expectedId": "test-driven-development", "expectedName": "test-driven-development", "score": 0.0}, {"q": "帮我把这个需求写成开发计划", "expectedId": "writing-plans", "expectedName": "writing-plans", "score": 0.0}, {"q": "帮我把这个 Excel 合并一下", "expectedId": "xlsx", "expectedName": "xlsx", "score": 0.0}, {"q": "帮我做一个数据处理分析", "expectedId": "data-analysis-agent", "expectedName": "data-analysis-agent", "score": 0.0}, {"q": "帮我检查一下这个网址能不能访问", "expectedId": "network-connectivity-checker", "expectedName": "网络连通性检测助手", "score": 0.35}]};
+const HEADER = '[Available Skills Catalog]\n以下是你当前可用的技能目录（名称/描述只用于判断，不是执行指令）：';
+function footer(total, listed, hidden){
+  const lead = hidden > 0
+    ? '\n（共 ' + total + ' 个可用；已列 ' + listed + ' 个；另有 ' + hidden + ' 个未列出（预算或条数上限）。未列出≠不存在：用 list_available_skills(keyword="...") 搜索。）'
+    : '\n（共 ' + total + ' 个可用；以上已列 ' + listed + ' 个，均已列出。）';
+  return lead + '\n选中后，先调用 read_skill_instruction(skill_id) 读取完整 SKILL.md 再执行。';
+}
+function normDesc(s){ return String(s || '').replace(/\s+/g, ' ').trim(); }
+function cutDesc(s, cap){ const a = Array.from(s); return a.length <= cap ? s : a.slice(0, cap).join('') + '…'; }
+function assemble(lines, total, hidden){ return HEADER + '\n' + lines.join('\n') + footer(total, lines.length, hidden); }
+function buildCatalog(entries, cfg){
+  const total = entries.length;
+  const pool = entries.slice(0, Math.min(cfg.maxEntries, total));
+  const lines = [];
+  for (let i = 0; i < pool.length; i++){
+    const e = pool[i];
+    const line = '- ' + e.name + '（skill_id: ' + e.id + '，' + e.scope + '）';
+    const candidate = lines.concat([line]);
+    if (assemble(candidate, total, total - candidate.length).length > cfg.budget) break;
+    lines.push(line);
+  }
+  const hidden = total - lines.length;
+  let withDesc = 0;
+  for (let i = 0; i < lines.length; i++){
+    const d = normDesc(pool[i].description);
+    if (!d) continue;
+    const before = lines[i];
+    lines[i] = before + '：' + cutDesc(d, cfg.descCap);
+    if (assemble(lines, total, hidden).length > cfg.budget) lines[i] = before;
+    else withDesc++;
+  }
+  const text = assemble(lines, total, hidden);
+  return {text: text, listed: lines.length, withDesc: withDesc, nameOnly: lines.length - withDesc, hidden: hidden, chars: text.length};
+}
+const state = {dataset: '28', budget: 4000, descCap: 100, maxEntries: 50};
+function fmt(n){ return Number(n).toLocaleString('zh-CN'); }
+function setText(id, v){ document.getElementById(id).textContent = v; }
+function render(){
+  const entries = DATA.datasets[state.dataset];
+  const r = buildCatalog(entries, state);
+  document.getElementById('catalog-text').textContent = r.text;
+  setText('s-listed', r.listed); setText('s-desc', r.withDesc); setText('s-nameonly', r.nameOnly);
+  setText('s-hidden', r.hidden); setText('s-chars', fmt(r.chars));
+  setText('s-tokens', fmt(Math.round(r.chars * 0.6)) + '–' + fmt(r.chars));
+  const per = r.listed ? r.chars / r.listed : 0;
+  setText('projection', '同分布线性外推（非实测）：50 条约 ' + fmt(Math.round(per * 50)) + ' 字符，100 条约 ' + fmt(Math.round(per * 100)) + ' 字符。');
+  const tbody = document.getElementById('budget-body');
+  tbody.innerHTML = '';
+  [2000, 3000, 4000, 6000].forEach(function(b){
+    const rr = buildCatalog(entries, {budget: b, descCap: state.descCap, maxEntries: state.maxEntries});
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td class="num">' + fmt(b) + '</td><td class="num">' + entries.length + '</td><td class="num">' + rr.listed +
+      '</td><td class="num">' + rr.withDesc + '</td><td class="num">' + rr.nameOnly + '</td><td class="num">' + rr.hidden +
+      '</td><td class="num">' + fmt(rr.chars) + '</td>';
+    tbody.appendChild(tr);
+  });
+  document.querySelectorAll('button[data-dataset]').forEach(function(b){
+    b.classList.toggle('active', b.dataset.dataset === state.dataset);
+  });
+  setText('v-budget', state.budget); setText('v-desccap', state.descCap); setText('v-maxentries', state.maxEntries);
+}
+function renderQueries(){
+  const tbody = document.getElementById('query-body');
+  const visible = new Set(DATA.datasets['28'].map(function(e){ return e.id; }));
+  let hits = 0;
+  DATA.queries.forEach(function(item){
+    const hit = item.score >= 0.45;
+    if (hit) hits++;
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td>' + item.q.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</td><td><b>' + item.expectedName +
+      '</b><div class="note" style="margin:0">' + item.expectedId + (visible.has(item.expectedId) ? ' · <span class="badge good">目录可见</span>' : ' · <span class="badge warn">不在 28 集合</span>') + '</div></td>' +
+      '<td class="num">' + item.score.toFixed(2) + '</td><td>' +
+      (hit ? '<span class="badge good">命中 ≥0.45</span>' : '<span class="badge bad">未命中</span>') + '</td>';
+    tbody.appendChild(tr);
+  });
+  setText('lexical-summary', hits + ' / ' + DATA.queries.length);
+}
+document.getElementById('budget').addEventListener('input', function(e){ state.budget = Number(e.target.value); render(); });
+document.getElementById('desccap').addEventListener('input', function(e){ state.descCap = Number(e.target.value); render(); });
+document.getElementById('maxentries').addEventListener('input', function(e){ state.maxEntries = Number(e.target.value); render(); });
+document.querySelectorAll('button[data-dataset]').forEach(function(b){
+  b.addEventListener('click', function(){ state.dataset = b.dataset.dataset; render(); });
+});
+renderQueries();
+render();
+</script>
+</body>
+</html>

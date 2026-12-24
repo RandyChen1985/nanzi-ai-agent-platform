@@ -175,7 +175,7 @@ AgentService 统一输出「轮次分类」日志；ChatBI 场景在 `DATA_QUERY
 - `turn_labels / relation_to_previous / user_action_type`（如有）会作为通用理解注入 system prompt；仅弱 hint，不驱动外层专家选择。
 - **工具预检**（`tool_nudge_policy` + `agent_tool_preflight_mode`）：按已绑定工具 description 相关度注入便签；`hard` 模式首步强制 ToolChoice。
 - **数据反幻觉 Guard**：仅主助手 + 非 `direct_agent_selection` + 强查数信号；拦截假 ChatBI 话术或「表格+内网 IP/内部字段」类编造；可 yield `quick:/switch_agent_expert`。
-- **Skill 自动扫描**（主助手）：`skill_auto_scan_*` 配置，未挂载技能时按问题扫描技能库。
+- **技能目录常驻**：每轮 system prompt 注入 `[Available Skills Catalog]`（当前智能体可见集合 + 预算裁剪），模型按语义选技能；旧的 `skill_auto_scan_*` 词法自动扫描已移除。
 
 ---
 
@@ -209,7 +209,7 @@ AgentService 统一输出「轮次分类」日志；ChatBI 场景在 `DATA_QUERY
 6. 多智能体共享 `session_turn`（通用分类 + 意图 LLM）
 7. RAGExecutor：`conversation_id` 修复
 8. （历史兼容）路由启发式短路（问候/联网/ChatBI 亲和性三态，仅 `BREAK` 打断）与 `resolve_data_agent_session_affinity`
-9. 主助手工具预检（`tool_nudge_policy`）与 Skill 自动扫描
+9. 主助手工具预检（`tool_nudge_policy`）与技能目录常驻
 10. 主助手数据反幻觉 Guard 收紧 + 专家直选 bypass
 11. ChatBI `sql_plan` 可选门禁（`enable_sql_plan`）+ 前端 SqlPlanCard 渲染
 

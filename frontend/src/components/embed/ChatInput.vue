@@ -35,6 +35,7 @@ import {
 } from "@/utils/composerClear";
 import { DATASET_PORTAL_SYSTEM_COMMAND_ID, KNOWLEDGE_PORTAL_SYSTEM_COMMAND_ID } from "@/constants/datasetPortalCommand";
 import { getTemperatureGuidance } from "@/utils/temperatureGuidance";
+import { highlightMatchSegments, modelDisplayInfo } from "@/utils/modelSelect";
 import { useVoiceRecorder } from "@/composables/chat/useVoiceRecorder";
 import {
   ArchiveBoxIcon,
@@ -1201,10 +1202,12 @@ const canSend = computed(
     !editSubmitting.value,
 );
 
+const modelDisplayOf = (model: ModelOption) => modelDisplayInfo(model);
+
 const modelLabel = computed(() => {
   if (!props.selectedModel) return "默认模型";
   const model = props.availableModels?.find((item) => item.model_id === props.selectedModel);
-  return model?.name || props.selectedModel;
+  return model ? modelDisplayInfo(model).name : props.selectedModel;
 });
 
 const selectedModelConfig = computed(() => {
@@ -1256,7 +1259,7 @@ const thinkingSummaryLabel = computed(() => {
 });
 
 const thinkingPanelSubtitle = computed(() => {
-  const name = selectedModelConfig.value?.name || selectedModelConfig.value?.model_id || "当前模型";
+  const name = selectedModelConfig.value ? modelDisplayInfo(selectedModelConfig.value).name : "当前模型";
   return `${name} · 本次会话`;
 });
 
@@ -5765,7 +5768,7 @@ defineExpose({
                                     </div>
                                     <div
                                       class="overflow-y-auto py-1 custom-scrollbar"
-                                      :class="isMobileViewport ? 'max-h-[min(70vh,420px)] pb-[max(0.75rem,env(safe-area-inset-bottom))]' : 'max-h-[min(50vh,280px)]'"
+                                      :class="isMobileViewport ? 'max-h-[min(70vh,420px)] pb-[max(0.75rem,env(safe-area-inset-bottom))]' : 'max-h-[min(50vh,360px)]'"
                                     >
                                         <button
                                           v-for="option in APPROVAL_MODE_OPTIONS"
@@ -5888,7 +5891,7 @@ defineExpose({
                                     ref="modelSearchInputRef"
                                     v-model="modelSearchQuery"
                                     type="search"
-                                    placeholder="搜索模型…"
+                                    placeholder="搜索模型名称或 ID…"
                                     class="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 outline-none focus:border-primary/40 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-200"
                                     @click.stop
                                     @keydown.down.stop.prevent="navigateModelList(1)"
@@ -5964,20 +5967,41 @@ defineExpose({
                                           class="truncate text-xs font-semibold"
                                           :class="selectedModel === model.model_id ? 'text-primary' : 'text-gray-800 dark:text-gray-100'"
                                         >
-                                          {{ model.name || model.model_id }}
+                                          <template
+                                            v-for="(part, partIndex) in highlightMatchSegments(modelDisplayOf(model).name, modelSearchQuery)"
+                                            :key="`name-${partIndex}`"
+                                          >
+                                            <span v-if="part.match" class="rounded-sm bg-primary/20 px-0.5">{{ part.text }}</span>
+                                            <template v-else>{{ part.text }}</template>
+                                          </template>
                                         </span>
                                         <span v-if="selectedModel === model.model_id" class="text-primary text-[11px] font-bold shrink-0">✓</span>
                                       </div>
-                                      <div class="mt-0.5 flex items-center gap-1.5 text-[10px] text-gray-400 dark:text-gray-500">
-                                        <span v-if="model.type === 'multimodal'" class="inline-flex items-center gap-0.5 text-gray-400 dark:text-gray-500">
-                                          <PhotoIcon class="h-3 w-3 shrink-0 text-gray-400 dark:text-gray-500" aria-hidden="true" />
-                                          <span>多模态</span>
+                                      <div
+                                        v-if="modelDisplayOf(model).meta"
+                                        class="mt-0.5 flex items-center gap-1.5 text-[10px] text-gray-400 dark:text-gray-500"
+                                      >
+                                        <span class="inline-flex items-center gap-0.5 text-gray-400 dark:text-gray-500">
+                                          <PhotoIcon
+                                            v-if="modelDisplayOf(model).multimodal"
+                                            class="h-3 w-3 shrink-0 text-gray-400 dark:text-gray-500"
+                                            aria-hidden="true"
+                                          />
+                                          <span>{{ modelDisplayOf(model).meta }}</span>
                                         </span>
-                                        <span v-else class="text-gray-400 dark:text-gray-500">文本</span>
-
-                                        <span v-if="model.thinking_enable" class="text-gray-300 dark:text-gray-600">·</span>
-                                        <span v-if="model.thinking_enable" class="text-gray-400 dark:text-gray-500">深度思考</span>
                                       </div>
+                                      <span
+                                        v-if="modelDisplayOf(model).modelId"
+                                        class="mt-0.5 block truncate font-mono text-[10px] leading-4 text-gray-500 dark:text-gray-400"
+                                      >
+                                        <template
+                                          v-for="(part, partIndex) in highlightMatchSegments(modelDisplayOf(model).modelId, modelSearchQuery)"
+                                          :key="`id-${partIndex}`"
+                                        >
+                                          <span v-if="part.match" class="rounded-sm bg-primary/20 px-0.5">{{ part.text }}</span>
+                                          <template v-else>{{ part.text }}</template>
+                                        </template>
+                                      </span>
                                     </div>
                                     <div class="ml-1 flex flex-shrink-0 items-center gap-1">
                                       <span

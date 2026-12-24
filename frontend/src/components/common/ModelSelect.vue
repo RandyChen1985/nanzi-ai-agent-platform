@@ -10,6 +10,10 @@ import {
   buildModelOptions,
   buildPinnedModelOptions,
   filterSelectableModels,
+  highlightMatchSegments,
+  modelDisplayInfo,
+  resolveModelMenuPlacement,
+  resolveModelSearchActiveIndex,
   resolveModelSelectionLabel,
   shouldShowModelSearch,
   type ModelSelectOption,
@@ -27,7 +31,7 @@ const props = withDefaults(defineProps<{
   allowEmpty?: boolean;
   emptyLabel?: string;
   searchPlaceholder?: string;
-  /** 选项附带 model_id，便于区分同名模型 */
+  /** 以「模型名称 + 小号 model_id」富展示（菜单逐行；触发器同行） */
   showModelId?: boolean;
   /** 多模态模型的补充标签，例如「· 多模态」 */
   multimodalBadge?: string;
@@ -72,6 +76,12 @@ const currentLabel = computed(() => resolveModelSelectionLabel(props.models, pro
   showModelId: props.showModelId,
   unknownOptionLabel: props.unknownOptionLabel,
 }));
+/** 触发器主展示：只在命中候选模型时使用；未知值 / 占位 / 空选项仍走 currentLabel */
+const currentDisplay = computed(() => {
+  if (!props.modelValue) return null;
+  const matched = (props.models || []).find((model) => model.model_id === props.modelValue);
+  return matched ? modelDisplayInfo(matched) : null;
+});
 const filteredModels = computed(() => filterSelectableModels(props.models, query.value));
 const optionLabelOptions = computed(() => ({
   showModelId: props.showModelId,
@@ -95,15 +105,18 @@ const updateMenuPosition = () => {
   const el = triggerRef.value;
   if (!el || typeof window === 'undefined') return;
   const rect = el.getBoundingClientRect();
-  const estimatedMenuHeight = 288;
-  const spaceBelow = window.innerHeight - rect.bottom;
-  // 下方空间不足且上方更宽敞时向上弹，避免浮层贴到视口外
-  const openUpward = spaceBelow < Math.min(estimatedMenuHeight, 224) && rect.top > spaceBelow;
+  // 行高变高后固定阈值不够用：按触发器的实际位置选择方向，并把菜单高度限制在可用空间内
+  const { openUpward, maxHeight } = resolveModelMenuPlacement({
+    viewportHeight: window.innerHeight,
+    triggerTop: rect.top,
+    triggerBottom: rect.bottom,
+  });
   menuStyle.value = {
     position: 'fixed',
     left: `${Math.max(8, rect.left)}px`,
     width: `${rect.width}px`,
     zIndex: String(resolveFloatingZIndex(el)),
+    maxHeight: `${maxHeight}px`,
     ...(openUpward
       ? { top: 'auto', bottom: `${Math.max(8, window.innerHeight - rect.top + 4)}px` }
       : { top: `${rect.bottom + 4}px`, bottom: 'auto' }),
@@ -220,6 +233,10 @@ watch(() => props.modelValue, () => {
 watch(() => props.disabled, (value) => {
   if (value && open.value) closeMenu();
 });
+watch(query, (value) => {
+  activeIndex.value = resolveModelSearchActiveIndex(options.value, value, props.modelValue);
+  scrollActiveIntoView();
+});
 
 onMounted(() => {
   document.addEventListener('mousedown', onDocumentPointerDown);
@@ -253,7 +270,14 @@ onBeforeUnmount(() => {
       @click="toggleMenu"
       @keydown="onTriggerKeydown"
     >
-      <span class="truncate" :class="isPlaceholder ? 'text-gray-400' : 'text-gray-900'">{{ currentLabel }}</span>
+      <span v-if="showModelId && currentDisplay" class="flex min-w-0 flex-1 items-baseline gap-2">
+        <span class="min-w-0 truncate text-gray-900">{{ currentDisplay.name }}</span>
+        <span
+          v-if="currentDisplay.modelId"
+          class="min-w-0 truncate font-mono text-[10.5px] leading-none text-gray-500"
+        >{{ currentDisplay.modelId }}</span>
+      </span>
+      <span v-else class="truncate" :class="isPlaceholder ? 'text-gray-400' : 'text-gray-900'">{{ currentLabel }}</span>
       <svg
         class="h-4 w-4 flex-shrink-0 text-gray-400 transition-transform duration-200"
         :class="{ 'rotate-180': open }"
@@ -270,9 +294,9 @@ onBeforeUnmount(() => {
         v-if="open"
         ref="menuRef"
         :style="menuStyle"
-        class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl"
+        class="flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl"
       >
-        <div v-if="showSearch" class="border-b border-gray-100 p-2">
+        <div v-if="showSearch" class="shrink-0 border-b border-gray-100 p-2">
           <input
             ref="searchRef"
             v-model="query"
@@ -282,7 +306,7 @@ onBeforeUnmount(() => {
             @keydown="onSearchKeydown"
           />
         </div>
-        <div ref="listRef" role="listbox" class="max-h-64 overflow-y-auto p-1.5">
+        <div ref="listRef" role="listbox" class="max-h-80 min-h-0 flex-1 overflow-y-auto p-1.5">
           <button
             v-for="(option, index) in options"
             :key="option.value || '__empty_option__'"
@@ -298,16 +322,57 @@ onBeforeUnmount(() => {
             @mouseenter="activeIndex = index"
             @click="selectOption(option.value)"
           >
-            <span class="truncate">{{ option.label }}</span>
-            <svg
-              v-if="option.value === modelValue"
-              class="h-3.5 w-3.5 flex-shrink-0 text-primary"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7" />
-            </svg>
+            <template v-if="showModelId && option.displayName">
+              <span class="min-w-0 flex-1">
+                <span class="flex min-w-0 items-center gap-1.5">
+                  <span class="min-w-0 truncate text-[13px] font-semibold leading-5">
+                    <template
+                      v-for="(part, partIndex) in highlightMatchSegments(option.displayName, query)"
+                      :key="`name-${partIndex}`"
+                    >
+                      <span v-if="part.match" class="rounded-sm bg-primary/15 px-0.5">{{ part.text }}</span>
+                      <template v-else>{{ part.text }}</template>
+                    </template>
+                  </span>
+                  <svg
+                    v-if="option.value === modelValue"
+                    class="h-3.5 w-3.5 flex-shrink-0 text-primary"
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                  >
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7" />
+                  </svg>
+                </span>
+                <span v-if="option.meta" class="mt-0.5 block truncate text-[11px] font-normal leading-4 text-gray-400">
+                  {{ option.meta }}
+                </span>
+                <span
+                  v-if="option.modelId"
+                  class="mt-0.5 block truncate font-mono text-[10.5px] font-normal leading-4 text-gray-500"
+                >
+                  <template
+                    v-for="(part, partIndex) in highlightMatchSegments(option.modelId, query)"
+                    :key="`id-${partIndex}`"
+                  >
+                    <span v-if="part.match" class="rounded-sm bg-primary/15 px-0.5">{{ part.text }}</span>
+                    <template v-else>{{ part.text }}</template>
+                  </template>
+                </span>
+              </span>
+            </template>
+            <template v-else>
+              <span class="truncate">{{ option.label }}</span>
+              <svg
+                v-if="option.value === modelValue"
+                class="h-3.5 w-3.5 flex-shrink-0 text-primary"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7" />
+              </svg>
+            </template>
           </button>
           <div v-if="hasNoMatch" class="px-2.5 py-6 text-center text-xs text-gray-400">
             {{ query.trim() ? '无匹配模型' : '暂无可选模型' }}

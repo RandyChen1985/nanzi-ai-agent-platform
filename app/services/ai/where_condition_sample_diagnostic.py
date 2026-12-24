@@ -543,7 +543,7 @@ def build_where_condition_probe_repair_hint(
         limit_hint = dialect_limit_hint(dialect)
         return (
             "\n\n【WHERE 条件探查建议】WHERE 条件因类型/格式与库内实际值不一致而失败时，"
-            f"请先执行 1 条诊断 SQL 读取源表相关列的真实样例（SELECT 列 FROM 表 WHERE 列 IS NOT NULL {limit_hint}），"
+            f"请先执行 1 条诊断 SQL（`query_role=probe`）读取源表相关列的真实样例（SELECT 列 FROM 表 WHERE 列 IS NOT NULL {limit_hint}），"
             "再按样例格式重写 WHERE，禁止继续猜测 DATE/TO_DATE/字符串写法。"
         )
 
@@ -565,7 +565,7 @@ def build_where_condition_probe_repair_hint(
         "【WHERE 条件探查 — 必须先看清真实样例再改 SQL】",
         "探查列来自失败 SQL 的 WHERE 解析 + 当前 Schema 列定义（type/examples 仅用于选列，不代替库内样例）。",
         "样例值必须来自下面诊断 SQL 的查询结果；Schema type/examples 可能与库内实际存储不一致。",
-        "禁止继续猜测 DATE/TO_DATE/字符串区间写法；请先执行下面诊断 SQL（计入 repair 轮次，不算最终答案）：",
+        "禁止继续猜测 DATE/TO_DATE/字符串区间写法；请先以 `query_role=probe` 执行下面诊断 SQL（计入 repair 轮次，不算最终答案）：",
     ]
     for _table, cols, probe_sql in plans:
         col_hint = "、".join(f"`{c}`" for c in cols) if cols else "（主表相关列）"

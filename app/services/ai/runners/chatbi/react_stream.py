@@ -37,6 +37,7 @@ from app.services.ai.runners.chatbi.sql_result_compact import (
     mark_successful_nonempty_sql,
     mark_visible_content_emitted,
 )
+from app.services.ai.runners.chatbi.sql_gates import normalize_query_role
 from app.services.ai.runners.chatbi.platform_auto_retry import (
     format_platform_auto_retry_details,
     format_platform_auto_retry_title,
@@ -79,6 +80,20 @@ def append_native_synthesis_trace(
             execution_time_ms=(time.time() - state.start_synthesis) * 1000,
             timestamp=datetime.fromtimestamp(state.start_synthesis),
         )
+    )
+
+
+def should_attempt_federated_upgrade(state: DataRunState, *, explicit_probe: bool) -> bool:
+    """跨数据集 SQL 报错是否应自动升级为联邦查询。
+
+    显式 ``query_role=probe`` 的报错不做升级：联邦执行器会直接发 success
+    ``chatbi_insight_meta``，等于把 probe 当成了最终结论。先走 sql_error 修复轮，
+    由模型用 ``query_role=final`` 重跑后才允许升级。
+    """
+    return (
+        not explicit_probe
+        and bool(state.sql_error)
+        and "不属于当前指定的数据集" in (state.sql_error_message or "")
     )
 
 
@@ -137,11 +152,25 @@ async def stream_agentscope_events(
                 tool_args=tool_args,
                 output=output,
             )
+            explicit_probe = (
+                normalize_query_role(
+                    tool_args.get("query_role") if isinstance(tool_args, dict) else None
+                )
+                == "probe"
+            )
             auto_retry = None
-            if state.empty_sql_result and not platform_auto_retry_budget_exhausted(state):
+            if (
+                state.empty_sql_result
+                and not explicit_probe
+                and not platform_auto_retry_budget_exhausted(state)
+            ):
                 auto_retry = await runner._maybe_run_empty_filter_diagnostics(state, tool_args=tool_args)
             where_retry = None
-            if state.sql_error and not platform_auto_retry_budget_exhausted(state):
+            if (
+                state.sql_error
+                and not explicit_probe
+                and not platform_auto_retry_budget_exhausted(state)
+            ):
                 where_retry = await runner._maybe_run_where_condition_diagnostics(
                     state, tool_args=tool_args
                 )
@@ -248,7 +277,7 @@ async def stream_agentscope_events(
                     "status": "warning",
                     "execution_time_ms": 0,
                 }
-            if state.sql_error and "不属于当前指定的数据集" in (state.sql_error_message or ""):
+            if should_attempt_federated_upgrade(state, explicit_probe=explicit_probe):
                 from app.services.ai.chatbi_sql_query_binding import build_federated_upgrade_binding
                 from app.services.sql_query_execution_service import dialect_from_data_source
                 from app.core.orm import AsyncSessionLocal

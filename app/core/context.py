@@ -235,6 +235,88 @@ def set_agent_context(context: AgentContext):
     """Set the agent context for the current execution."""
     agent_context.set(context)
 
+
+def clone_agent_context_for_config(
+    context: AgentContext,
+    agent_config: Any,
+    *,
+    preserve_recorded_activations: bool = False,
+) -> AgentContext:
+    """为同一用户切换目标智能体时复制一份隔离的执行上下文。
+
+    多智能体并行编排共享同一个 AgentContext 实例：executor 的 ``_ensure_agent_context``
+    在已有 ctx 时会把 ``skills_custom`` / ``skills`` / ``event_queue`` 直接写回该对象，
+    并发任务会互相覆盖（AgentScope 的任务只拷贝 contextvar 映射，值仍是同一实例）。
+    这里用浅拷贝保留 trace_buffer、取证账本、下载 URL 等需要共享的容器，同时隔离
+    智能体身份、技能白名单、旁路事件队列与「本轮已记技能」去重集合。多智能体的
+    primary 仍跑在本轮自己的技能注入结果上，传 ``preserve_recorded_activations=True``
+    保留去重快照；secondary 必须从空集开始，避免继承 primary 的记录。
+    """
+    agent_id = getattr(agent_config, "agent_id", None) or context.agent_id
+    agent_name = getattr(agent_config, "agent_name", None) or context.agent_name
+    engine_type = getattr(agent_config, "engine_type", None) or context.engine_type
+    raw_engine_config = getattr(agent_config, "engine_config", None)
+    engine_config = raw_engine_config if isinstance(raw_engine_config, dict) else {}
+    configured_dataset_ids = getattr(agent_config, "agent_dataset_ids", None)
+    if configured_dataset_ids is None:
+        try:
+            from app.services.ai.knowledge_utils import merge_dataset_id_sources
+
+            configured_dataset_ids = merge_dataset_id_sources(
+                engine_config.get("dataset_ids")
+            )
+        except Exception:
+            configured_dataset_ids = list(context.agent_dataset_ids or [])
+    configured_dataset_ids = list(configured_dataset_ids or [])
+    try:
+        from app.services.ai.context_manager import _normalize_rag_params
+
+        rag_params = _normalize_rag_params(engine_config)
+    except Exception:
+        rag_params = context.rag_params
+    update: Dict[str, Any] = {
+        "agent_id": str(agent_id),
+        "agent_name": str(agent_name),
+        "agent_version": getattr(agent_config, "agent_version", None)
+        or context.agent_version,
+        "engine_type": engine_type,
+        "engine_config": engine_config,
+        "rag_params": rag_params,
+        "agent_dataset_ids": configured_dataset_ids,
+        "skills_custom": bool(getattr(agent_config, "skills_custom", False)),
+        "skills": list(getattr(agent_config, "skills", None) or []),
+        "runtime_model_info": dict(context.runtime_model_info or {}),
+        "runtime_tool_capabilities": list(context.runtime_tool_capabilities or []),
+        "event_queue": None,
+    }
+    if str(engine_config.get("scope_gate") or "").strip().lower() == "bound_only":
+        # 与 AgentContextManager.setup_context 的 bound_only 口径一致：不落到调用方带进来的范围。
+        update["dataset_ids"] = list(configured_dataset_ids)
+        update["knowledge_dataset_ids"] = []
+        update["current_turn_knowledge_dataset_ids"] = []
+    scoped = context.model_copy(
+        deep=False,
+        update=update,
+    )
+    try:
+        source_recorded = getattr(context, "_recorded_skill_activations", None)
+        source_enabled_logged = getattr(context, "_skill_enabled_logged_ids", None)
+        if preserve_recorded_activations and isinstance(source_recorded, set):
+            setattr(scoped, "_recorded_skill_activations", set(source_recorded))
+            setattr(
+                scoped,
+                "_skill_enabled_logged_ids",
+                set(source_enabled_logged)
+                if isinstance(source_enabled_logged, set)
+                else set(),
+            )
+        else:
+            setattr(scoped, "_recorded_skill_activations", set())
+            setattr(scoped, "_skill_enabled_logged_ids", set())
+    except Exception:
+        pass
+    return scoped
+
 def get_current_agent_config(key: str, default: Any = None) -> Any:
     """Helper to get a value from the current agent context (for backward compatibility)."""
     ctx = agent_context.get()

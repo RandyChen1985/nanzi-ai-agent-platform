@@ -233,16 +233,16 @@ async def test_assemble_step_prompt_building_and_boundary():
         assert context.shared_state.get("preparation_ready") is True
 
 
-async def _run_assemble_step_with_user_info(user_info):
+async def _run_assemble_step_with_user_info(user_info, *, engine_type: str = "LOCAL"):
     """跑一遍 AssembleStep，返回回写后的 system prompt。"""
     from app.services.ai.pipeline.steps.assemble_step import AssembleStep
 
     class DummyAgentConfig:
         name = "test_bot"
         system_prompt = "You are a helpful test bot."
-        engine_type = "LOCAL"
 
     dummy_config = DummyAgentConfig()
+    dummy_config.engine_type = engine_type
     context = PipelineContext(
         messages=[{"role": "user", "content": "查一下昨天的 PUE 峰值"}],
         user_info=user_info,
@@ -744,6 +744,42 @@ async def test_execution_step_writes_partial_content_before_next_chunk():
 
 
 @pytest.mark.asyncio
+async def test_execution_step_reusable_fallback_clears_previous_saved_result():
+    from app.services.ai.pipeline.steps.execution_step import ExecutionStep
+
+    class DummyAgentConfig:
+        name = "sql_bot"
+        agent_name = "sql_bot"
+        agent_display_name = "SQL小助手"
+        system_prompt = "SQL Helper"
+        engine_type = "LOCAL"
+        model_name = "gpt-4o"
+
+    class DummyExecutor:
+        async def execute(self, messages):
+            yield {
+                "type": "reusable_result_status",
+                "status": "saved",
+                "result_id": "old-final-result",
+            }
+            yield {"type": "reusable_result_status", "status": "fallback"}
+            yield {"content": "探查参考回答"}
+
+    service = MagicMock()
+    service._dispatch_executor = AsyncMock(return_value=DummyExecutor())
+    context = PipelineContext(
+        messages=[{"role": "user", "content": "按房间看出货数量"}],
+        user_info={"user_id": 123},
+    )
+    context.shared_state["agent_config"] = DummyAgentConfig()
+
+    chunks = [chunk async for chunk in ExecutionStep(service).run(context)]
+
+    assert "reusable_result_status" not in context.shared_state
+    assert any(chunk.get("type") == "reusable_result_status" for chunk in chunks)
+
+
+@pytest.mark.asyncio
 async def test_pipeline_runner_full_chain():
     """Verify that PipelineRunner runs sequentially and executes cleanly."""
     from app.services.ai.pipeline.runner import PipelineRunner
@@ -1233,3 +1269,53 @@ async def test_context_step_advances_turn_watermark():
 
     mock_begin.assert_awaited_once_with("123", "conv_turn_mark")
     mock_clear.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_assemble_step_injects_skill_catalog_block(monkeypatch):
+    """每轮 AssembleStep 必须把可用技能目录拼进 system prompt。"""
+    from app.services.ai.pipeline.steps import assemble_step as assemble_step_module
+
+    async def fake_build_skill_catalog_render(user_info, agent_config):
+        return SimpleNamespace(
+            text="[Available Skills Catalog]\n- 目录测试技能（skill_id: catalog-skill，personal）：测试描述",
+            total=1,
+        )
+
+    monkeypatch.setattr(
+        assemble_step_module, "build_skill_catalog_render", fake_build_skill_catalog_render
+    )
+
+    system_prompt = await _run_assemble_step_with_user_info({"user_id": 123})
+
+    assert "[Available Skills Catalog]" in system_prompt
+    assert "catalog-skill" in system_prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine_type", ["RAGFLOW", "OPENCLAW"])
+async def test_assemble_step_skips_skill_catalog_for_non_local_engine(monkeypatch, engine_type):
+    """远端托管引擎没有本地 read_skill_instruction 工具，AssembleStep 不应构建或注入目录。"""
+    from app.services.ai.pipeline.steps import assemble_step as assemble_step_module
+
+    called = False
+
+    async def fake_build_skill_catalog_render(user_info, agent_config):
+        nonlocal called
+        called = True
+        return SimpleNamespace(
+            text="[Available Skills Catalog]\n- should-not-appear",
+            total=1,
+        )
+
+    monkeypatch.setattr(
+        assemble_step_module, "build_skill_catalog_render", fake_build_skill_catalog_render
+    )
+
+    system_prompt = await _run_assemble_step_with_user_info(
+        {"user_id": 123},
+        engine_type=engine_type,
+    )
+
+    assert called is False
+    assert "[Available Skills Catalog]" not in system_prompt

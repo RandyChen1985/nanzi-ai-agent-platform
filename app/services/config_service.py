@@ -232,6 +232,16 @@ def validate_config_update(key: str, value: str) -> None:
         if not (low <= limit <= high):
             raise ValueError(f"{key} 必须在 {low}-{high} 之间（单位：{unit}）")
     elif key in (
+        "skill_catalog_max_chars",
+        "skill_catalog_desc_chars",
+        "skill_catalog_max_entries",
+    ):
+        # 三项预算读取侧都做「非法回退 / 越界钳制」；写入侧必须拒绝，
+        # 否则界面提示保存成功，运行时却是另一套数值。边界集中在 catalog。
+        from app.services.ai.skills.catalog import validate_skill_catalog_setting
+
+        validate_skill_catalog_setting(key, value)
+    elif key in (
         "knowledge_quota_max_datasets_per_user",
         "knowledge_quota_max_documents_per_dataset",
     ):

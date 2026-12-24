@@ -28,7 +28,7 @@ https://github.com/user-attachments/assets/f9635413-3102-4388-869d-53e1b3fefd0b
 
 > 一句话概括：把 **对话编排 → 数据与知识检索 → 安全执行 → 开放集成 → 治理审计** 串成一条链路，细节见下方 [核心能力](#-核心能力-core-capabilities)。
 
-* 💬 **对话与编排**：默认进入 `Main` 智能委派，支持专家直选 / `@` 提及 / 多专家协同；内置工具预检、`ask_user_question` 提问卡、Todo 任务清单、Skill 自动扫描与权限挂起恢复。
+* 💬 **对话与编排**：默认进入 `Main` 智能委派，支持专家直选 / `@` 提及 / 多专家协同；内置工具预检、`ask_user_question` 提问卡、Todo 任务清单、技能目录常驻与权限挂起恢复。
 * 🌐 **执行与观测**：五策略安全沙箱（`Local` / `Docker` / `K8s` / `E2B` / `SSH`）+ 工作区同径挂载与空闲回收；持久化浏览器会话与实时接管面板；代码画布流式运行与工件发布；上下文四维拆解与自动压缩。
 * 🧠 **数据与知识**：ChatBI 元数据巡检、SQL 自愈与 `sql_plan` 计划推演、黄金报表订阅；RAG 知识库树形管理与召回注入；LTM 长期记忆与 30 天会话缓存。
 * 🔌 **集成与开放**：出站 MCP 自动透传用户身份，入站提供 Platform MCP（OAuth2 服务台）；Embed Chat SDK 快速嵌入，支持租户隔离与水印合规；标准化 V1 API。
@@ -82,7 +82,7 @@ https://github.com/user-attachments/assets/f9635413-3102-4388-869d-53e1b3fefd0b
 * **智能委派**：未指定智能体时进入 `Main` 自主判断，需要时经 `sub_agent_call` / `sub_agent_batch_call` 委派授权专家，不设外层语义路由 LLM。
 * **专家直选**：专家模式、`agent_id` 或 `@` 提及直达目标智能体，命中后仍可继续向下委派。
 * **AgentScope ReAct**：Assistant / ChatBI / Knowledge 基于 Agent + Toolkit 闭环调度本地工具，支持权限挂起与恢复。
-* **主助手增强**：工具预检、Skill 自动扫描、业务数据幻觉 Guard（可一键转 ChatBI）；兼容 DeepSeek-R1 / Kimi 等思考模型与 6 级 `reasoning_effort`。
+* **主助手增强**：工具预检、技能目录常驻、业务数据幻觉 Guard（可一键转 ChatBI）；兼容 DeepSeek-R1 / Kimi 等思考模型与 6 级 `reasoning_effort`。
 * **托管引擎**：RAGFlow 在线托管智能体复用其检索与流式底座；OpenClaw🦞 经 `AUTH_CONTEXT` 透传身份、频道与可访问数据集。
 
 ### 2. 📊 企业级 ChatBI 与自愈分析 (ChatBI & Self-Healing)

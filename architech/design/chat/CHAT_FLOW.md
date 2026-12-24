@@ -644,11 +644,11 @@ ChatBI 流式正文中的 `<sql_plan>{...}</sql_plan>` 由前端 `MessageRendere
 | `agent_max_context_messages` | `20` | 发给 LLM 的历史消息条数上限 |
 | `llm_model_name` | `DeepSeek-V3.2` | Main/Assistant 默认模型名 |
 | `agent_tool_preflight_mode` | `soft` | 主助手工具预检：`off` / `soft` / `hard` |
-| `skill_auto_scan_enabled` | `true` | 主助手是否自动扫描技能库 |
-| `skill_auto_scan_min_score` | `0.45` | 技能扫描最低相关度 |
-| `skill_auto_scan_max_results` | `1` | 每轮最多注入技能数（上限 3） |
+| `skill_catalog_max_chars` | `4000` | 每轮常驻技能目录的总字符预算（系统配置 → 上下文管理 → 技能目录，800–20000） |
+| `skill_catalog_desc_chars` | `100` | 目录单条描述最大字符数（同上，20–500） |
+| `skill_catalog_max_entries` | `50` | 目录最多列出的技能条数（同上，1–200） |
 | `SKILLS_DIR` | 见 `app/core/config.py` | 技能物理目录 |
 
 ---
 
-*文档版本：2026-08-27。含工具预检、Skill 自动扫描、默认 Main 智能委派、用户画像 stable_prefix、sql_plan 前端卡片与结果栈 `data_result_stack_v1`；旧 RouterService/ChatBI 亲和性仅作兼容背景。*
+*文档版本：2026-12-23。含工具预检、技能目录常驻（`[Available Skills Catalog]`）、默认 Main 智能委派、用户画像 stable_prefix、sql_plan 前端卡片与结果栈 `data_result_stack_v1`；旧的 Skill 自动扫描已退出主路径。*

@@ -1044,6 +1044,39 @@ _NON_COUNT_AGGREGATE_RE = re.compile(
 )
 
 
+SQL_QUERY_ROLE_FINAL = "final"
+SQL_QUERY_ROLE_PROBE = "probe"
+_SQL_QUERY_ROLE_PROBE_ALIASES = frozenset(
+    {"probe", "diagnostic", "diagnosis", "explore", "exploration"}
+)
+_SQL_QUERY_ROLE_FINAL_ALIASES = frozenset({"final", "最终", "最终查询", "最终业务查询"})
+
+
+def normalize_query_role(value: Any) -> str:
+    """归一化 execute_sql_query 的显式角色；缺省按 final 处理。
+
+    ``query_role`` 是模型声明的查询意图，而不是根据 SQL 文本形态反推的
+    「诊断 SQL」。缺省或明确声明 final 才按 final 放行；明确声明 probe
+    （含常见同义词/中文）或给出无法识别的显式值时，保守按 probe 处理。
+    """
+    if value is None:
+        return SQL_QUERY_ROLE_FINAL
+    text = str(value).strip().lower()
+    if not text:
+        # 显式传了空串/纯空白：属于非法 role，按 probe 保守处理；
+        # 只有 None（未传该参数）才走兼容默认 final。
+        return SQL_QUERY_ROLE_PROBE
+    if text in _SQL_QUERY_ROLE_PROBE_ALIASES:
+        return SQL_QUERY_ROLE_PROBE
+    if any(alias in text for alias in ("诊断", "探查", "探测", "探路")):
+        return SQL_QUERY_ROLE_PROBE
+    if text in _SQL_QUERY_ROLE_FINAL_ALIASES:
+        return SQL_QUERY_ROLE_FINAL
+    # 显式给出却无法识别的角色值：保守按 probe 处理，让修复提示要求模型明确
+    # 重跑 final，而不是把未知值静默当 final 放行。
+    return SQL_QUERY_ROLE_PROBE
+
+
 def is_diagnostic_sql(sql: str) -> bool:
     sql_upper = " ".join(str(sql or "").upper().split())
     if any(x in sql_upper for x in ("SHOW TABLES", "SHOW COLUMNS", "DESCRIBE ", "DESC ")):

@@ -133,19 +133,27 @@ def detect_sql_error(output: Any) -> tuple[bool, str]:
     return False, ""
 
 
-def is_trusted_empty_result(sql: str, state: DataRunState) -> bool:
+def is_trusted_empty_result(
+    sql: str,
+    state: DataRunState,
+    *,
+    query_role: str | None = None,
+) -> bool:
     if state.requires_sql_plan:
         return False
     sql_upper = " ".join(str(sql or "").upper().split())
     if not sql_upper:
         return False
-    # 诊断/探路 SQL（`SELECT DISTINCT … LIMIT`、`SHOW TABLES`、无 WHERE 的 `COUNT(*)`）
-    # 零行是常态，不能算「可信空」：判成可信空会让 `empty_sql_result` 不置位，后面
-    # 「空结果要不要重查」的门禁整条失效，模型会把「探路没捞到东西」当成
-    # 「业务数据确实为空」直接答复用户。
-    from app.services.ai.runners.chatbi.sql_gates import is_diagnostic_sql
+    # 显式 query_role 替代 SQL 文本形态判定：
+    # - probe：探路零行是常态，不能算「可信空」；
+    # - final：不再因 SQL 写法像探查而被拒（文本形态原先会误伤合法的去重清单等）；
+    # - 未传 query_role 的旧调用方：保留原形态兜底，避免兼容调用方行为漂移。
+    from app.services.ai.runners.chatbi.sql_gates import is_diagnostic_sql, normalize_query_role
 
-    if is_diagnostic_sql(sql):
+    if query_role is not None:
+        if normalize_query_role(query_role) == "probe":
+            return False
+    elif is_diagnostic_sql(sql):
         return False
     complex_markers = (
         " JOIN ",

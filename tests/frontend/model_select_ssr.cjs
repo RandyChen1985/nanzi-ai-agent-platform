@@ -126,7 +126,11 @@ const summary = ({ html, teleport }) => ({
     selected: { showsModelName: selected.html.includes("DeepSeek-V3.2"), closedNoListbox: !selected.hasListbox },
     placeholder: { showsPlaceholder: placeholder.html.includes("选择编排模型...") },
     followUpstream: { showsEmptyLabel: followUpstream.html.includes("跟随编排模型") },
-    multimodalWithId: { showsId: multimodalWithId.html.includes("Qwen-VL-Max (qwen-vl-max)") },
+    multimodalWithId: {
+      showsName: multimodalWithId.html.includes("Qwen-VL-Max"),
+      showsId: multimodalWithId.html.includes("qwen-vl-max"),
+      splitsIdFromName: !multimodalWithId.html.includes("Qwen-VL-Max (qwen-vl-max)"),
+    },
     disabled: {
       triggerDisabled: /<button[^>]*disabled/.test(disabled.html),
       keepsHint: disabled.html.includes("当前版本不可编辑，无法切换模型"),

@@ -17,6 +17,9 @@ logger = logging.getLogger(__name__)
 
 DEBOUNCE_KEY_PREFIX = "memory:debounce:"
 _SUMMARY_LOCKS: Dict[tuple[str, str], tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
+_SUMMARY_RETRY_TASKS: Dict[tuple[str, str], asyncio.Task] = {}
+_SUMMARY_RETRY_ATTEMPTS: Dict[tuple[str, str], int] = {}
+_SUMMARY_RETRY_MAX_ATTEMPTS = 3
 
 
 class SessionSummaryService:
@@ -83,6 +86,15 @@ class SessionSummaryService:
         return f"{DEBOUNCE_KEY_PREFIX}{user_id}:{conversation_id}"
 
     @staticmethod
+    def _debounce_state_ttl(debounce_seconds: Any) -> int:
+        """防抖状态的 TTL：覆盖最坏退避（3×debounce）且至少 600s。"""
+        try:
+            seconds = int(debounce_seconds or 0)
+        except (TypeError, ValueError):
+            seconds = 300
+        return max(600, seconds * 8)
+
+    @staticmethod
     def _default_debounce_state() -> Dict[str, Any]:
         return {
             "last_run": 0,
@@ -139,13 +151,119 @@ class SessionSummaryService:
         last_run = float(state.get("last_run") or 0)
 
         if state["pending_turns"] < debounce_turns and (now - last_run) < debounce_seconds:
-            await redis.set(key, json.dumps(state), ex=debounce_seconds * 2)
+            await redis.set(
+                key, json.dumps(state), ex=SessionSummaryService._debounce_state_ttl(debounce_seconds)
+            )
             return False
 
         state["last_run"] = now
         state["pending_turns"] = 0
-        await redis.set(key, json.dumps(state), ex=debounce_seconds * 2)
+        await redis.set(
+            key, json.dumps(state), ex=SessionSummaryService._debounce_state_ttl(debounce_seconds)
+        )
         return True
+
+    @staticmethod
+    async def _write_synced_cursor(
+        redis: Any,
+        debounce_key: Optional[str],
+        debounce_state: Optional[Dict[str, Any]],
+        *,
+        seq: int,
+        length: int,
+        debounce_seconds: Any,
+    ) -> None:
+        if not redis or not debounce_key or debounce_state is None:
+            return
+        debounce_state["synced_len"] = length
+        debounce_state["synced_seq"] = seq
+        await redis.set(
+            debounce_key,
+            json.dumps(debounce_state),
+            ex=SessionSummaryService._debounce_state_ttl(debounce_seconds),
+        )
+
+    @staticmethod
+    def _cancel_summary_retry(user_id: str, conversation_id: str) -> None:
+        key = (str(user_id), str(conversation_id))
+        task = _SUMMARY_RETRY_TASKS.pop(key, None)
+        _SUMMARY_RETRY_ATTEMPTS.pop(key, None)
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    @staticmethod
+    def _schedule_summary_retry(
+        user_id: str,
+        conversation_id: str,
+        assistant_content: str,
+        delay_seconds: float,
+    ) -> None:
+        """失败回滚后补一个到点自动重试的任务。
+
+        `memory_summarize_debounce_seconds` 只是在下次 should_run() 时才判断的
+        惰性阈值，没有定时器：用户失败后停聊且不切会话（不触发 finalize）时，
+        摘要就再也不会补生成。失败回滚后按同样的 debounce 时长安排一次重试。
+        """
+        delay = float(delay_seconds)
+        if delay <= 0:
+            # debounce_seconds=0 表示不做时间防抖；此时安排 0 延迟的自动重试
+            # 会退化成失败后的紧密循环，交给下一条消息的正常 should_run 触发即可。
+            return
+        key = (str(user_id), str(conversation_id))
+        existing = _SUMMARY_RETRY_TASKS.get(key)
+        # 重试任务自己失败后可以再排下一轮（此时 existing 就是当前任务）；
+        # 其它在途任务仍去重，避免并发消息重复调度。
+        if (
+            existing is not None
+            and not existing.done()
+            and existing is not asyncio.current_task()
+        ):
+            return
+        attempts = _SUMMARY_RETRY_ATTEMPTS.get(key, 0)
+        if attempts >= _SUMMARY_RETRY_MAX_ATTEMPTS:
+            logger.warning(
+                "[SessionSummary] debounce retry limit reached user=%s conv=%s",
+                user_id,
+                conversation_id,
+            )
+            # 本轮自动重试链结束；重置计数，后面用户新消息再次失败可重新开始一轮。
+            _SUMMARY_RETRY_ATTEMPTS.pop(key, None)
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        _SUMMARY_RETRY_ATTEMPTS[key] = attempts + 1
+        # 逐次退避：第 1 次等 debounce，第 2 次 2x，第 3 次 3x 后停止自动重试。
+        retry_delay = delay * (attempts + 1)
+
+        async def _retry() -> None:
+            try:
+                await asyncio.sleep(retry_delay)
+                await SessionSummaryService.merge_session_summary(
+                    str(user_id), str(conversation_id), assistant_content
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning(
+                    "[SessionSummary] delayed retry failed user=%s conv=%s",
+                    user_id,
+                    conversation_id,
+                    exc_info=True,
+                )
+            finally:
+                if _SUMMARY_RETRY_TASKS.get(key) is asyncio.current_task():
+                    _SUMMARY_RETRY_TASKS.pop(key, None)
+                    # 正常退出且没有排下一轮（should_run=False / 服务被关 / 取消）：
+                    # 清掉计数，别占掉后续失败的剩余重试额度。
+                    _SUMMARY_RETRY_ATTEMPTS.pop(key, None)
+
+        from app.core.cancellation import spawn_detached
+
+        _SUMMARY_RETRY_TASKS[key] = spawn_detached(
+            _retry(), name=f"session-summary-retry-{user_id}-{conversation_id}"
+        )
 
     @staticmethod
     async def finalize_session(user_id: str, conversation_id: str) -> Dict[str, Any]:
@@ -181,12 +299,39 @@ class SessionSummaryService:
         if not cid:
             return
         async with SessionSummaryService._summary_lock(uid, cid):
-            if not force and not await SessionSummaryService.should_run(
-                uid, cid, assistant_content
-            ):
-                return
-            await SessionSummaryService._merge_session_summary_unlocked(
+            redis = None
+            previous_debounce_state: Optional[Dict[str, Any]] = None
+            if not force:
+                redis = await get_redis()
+                if redis:
+                    previous_debounce_state = await SessionSummaryService._load_debounce_state(
+                        redis, uid, cid
+                    )
+                if not await SessionSummaryService.should_run(uid, cid, assistant_content):
+                    return
+            completed = await SessionSummaryService._merge_session_summary_unlocked(
                 uid, cid, assistant_content=assistant_content, force=force
+            )
+            if completed:
+                SessionSummaryService._cancel_summary_retry(uid, cid)
+            if completed or force or redis is None or previous_debounce_state is None:
+                return
+            # should_run 已先把 last_run 推到 now、pending_turns 清零；但摘要最终没有
+            # 写成（快照失效、条件写被拒、模型异常等）。不回滚的话失败会吞掉这次
+            # 防抖进度，后续多条消息凑不够触发条件，用户停聊时摘要可能永久缺失。
+            state = await SessionSummaryService._load_debounce_state(redis, uid, cid)
+            state["last_run"] = previous_debounce_state.get("last_run", 0)
+            state["pending_turns"] = previous_debounce_state.get("pending_turns", 0)
+            debounce_seconds = await MemoryConfigService.get_int(
+                "memory_summarize_debounce_seconds", 300
+            )
+            await redis.set(
+                SessionSummaryService._debounce_key(uid, cid),
+                json.dumps(state),
+                ex=SessionSummaryService._debounce_state_ttl(debounce_seconds),
+            )
+            SessionSummaryService._schedule_summary_retry(
+                uid, cid, assistant_content, debounce_seconds
             )
 
     @staticmethod
@@ -195,12 +340,15 @@ class SessionSummaryService:
         conversation_id: str,
         assistant_content: str = "",
         force: bool = False,
-    ) -> None:
+    ) -> bool:
         uid = str(user_id)
         cid = (conversation_id or "").strip()
 
         try:
             redis = await get_redis()
+            debounce_seconds = await MemoryConfigService.get_int(
+                "memory_summarize_debounce_seconds", 300
+            )
             snapshot_revision = 0
             if redis:
                 try:
@@ -236,11 +384,15 @@ class SessionSummaryService:
             if not history:
                 # Nothing to summarise yet; still normalise both cursors so later
                 # incremental merges start from a consistent snapshot.
-                if redis and debounce_key and debounce_state:
-                    debounce_state["synced_len"] = 0
-                    debounce_state["synced_seq"] = 0
-                    await redis.set(debounce_key, json.dumps(debounce_state), ex=600)
-                return
+                await SessionSummaryService._write_synced_cursor(
+                    redis,
+                    debounce_key,
+                    debounce_state,
+                    seq=0,
+                    length=0,
+                    debounce_seconds=debounce_seconds,
+                )
+                return True
 
             user_turn_count = len([m for m in history if m.get("role") == "user"])
             turn_count = max(1, user_turn_count)
@@ -266,7 +418,7 @@ class SessionSummaryService:
                     uid,
                     cid,
                 )
-                return
+                return False
 
             prev = None
             if old_synced_seq > 0 and cid:
@@ -340,7 +492,7 @@ class SessionSummaryService:
                     uid,
                     cid,
                 )
-                return
+                return False
 
             summary_written = await MemoryIndexService.upsert_summary(
                 user_id=uid,
@@ -363,7 +515,7 @@ class SessionSummaryService:
                     uid,
                     cid,
                 )
-                return
+                return False
             if not await SessionSummaryService._snapshot_is_current(
                 redis,
                 uid,
@@ -376,25 +528,54 @@ class SessionSummaryService:
                     uid,
                     cid,
                 )
-                return
-            await DailySummaryService.refresh_for_date(uid)
-            await SessionSummaryService._prune_excess_summaries(uid, keep_conversation_id=cid)
-
-            # Record the synced seq cursor so the next merge consumes only the
-            # newest delta. `synced_len` is kept as a legacy field for older
-            # reads, but the seq cursor is authoritative.
-            if redis and debounce_key and debounce_state:
-                if not await SessionSummaryService._snapshot_is_current(
+                # 摘要覆盖到了 last_seq，先把游标推进到那里；随后回滚触发的
+                # 防抖进度并重试 → 下一轮只增量概括新消息，不重跑旧快照的 LLM。
+                await SessionSummaryService._write_synced_cursor(
                     redis,
+                    debounce_key,
+                    debounce_state,
+                    seq=last_seq,
+                    length=len(history),
+                    debounce_seconds=debounce_seconds,
+                )
+                return False
+
+            # 先推进游标：后面的每日刷新/清理失败时重试只做增量（incremental=None
+            # 时复用 prev meta，不再调 summary LLM），不会重复消耗摘要额度。
+            await SessionSummaryService._write_synced_cursor(
+                redis,
+                debounce_key,
+                debounce_state,
+                seq=last_seq,
+                length=len(history),
+                debounce_seconds=debounce_seconds,
+            )
+            try:
+                await DailySummaryService.refresh_for_date(uid)
+                await SessionSummaryService._prune_excess_summaries(uid, keep_conversation_id=cid)
+            except Exception as maintenance_exc:
+                logger.warning(
+                    "[SessionSummary] post-write maintenance failed user=%s conv=%s: %s",
                     uid,
                     cid,
-                    source_seq=last_seq,
-                    source_revision=snapshot_revision,
-                ):
-                    return
-                debounce_state["synced_len"] = len(history)
-                debounce_state["synced_seq"] = last_seq
-                await redis.set(debounce_key, json.dumps(debounce_state), ex=600)
+                    maintenance_exc,
+                    exc_info=True,
+                )
+                return False
+
+            if not await SessionSummaryService._snapshot_is_current(
+                redis,
+                uid,
+                cid,
+                source_seq=last_seq,
+                source_revision=snapshot_revision,
+            ):
+                logger.info(
+                    "[SessionSummary] Snapshot changed after write user=%s conv=%s",
+                    uid,
+                    cid,
+                )
+                return False
 
             logger.info(
                 "[SessionSummary] %s summary for user=%s conv=%s len=%d",
@@ -403,8 +584,10 @@ class SessionSummaryService:
                 cid,
                 len(history),
             )
+            return True
         except Exception as e:
             logger.error("[SessionSummary] merge failed: %s", e, exc_info=True)
+            return False
 
     @staticmethod
     async def _prev_summary(user_id: str, conversation_id: str) -> Optional[Dict[str, Any]]:

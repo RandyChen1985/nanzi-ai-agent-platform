@@ -32,6 +32,12 @@ async def stream_to_routed_assistant(
     if not config or "data_query" in (config.capabilities or []):
         raise RuntimeError("semantic handoff did not resolve a non-data assistant")
 
+    # handoff 重新 resolve 的 config 没经过 AssembleStep；派发前补上目标智能体的
+    # 常驻技能目录（与主流程同一份目录构造 / 预算 / 权限过滤，幂等）。
+    from app.services.ai.skills.catalog import attach_skill_catalog_to_config
+
+    await attach_skill_catalog_to_config(config, runner.user_info)
+
     source_config = getattr(runner, "config", None)
     from_name = runner._runtime_agent_name()
     from_display_name = str(
@@ -60,22 +66,38 @@ async def stream_to_routed_assistant(
         "status": "success",
         "category": "intent",
     }
-    executor = await AgentDispatcher.dispatch(
-        config,
-        user_question,
-        messages,
-        runner.trace_id,
-        runner.trace_buffer,
-        runner.execution_options,
-        runner.permission_options,
-        runner.user_info,
-        runner.conversation_id,
-        turn_decision=(
-            route_details
-            if isinstance(route_details, TurnDecision)
-            else TurnDecision.for_direct_agent_selection(config)
-        ),
+    # handoff 是在 ChatBI runner 的上下文里切换目标智能体；如果不换 ctx，目标
+    # 工具层的 skills_custom / agent_id 仍是 ChatBI 的，刚构建好的目录权限会对不上。
+    # 这里克隆一份目标智能体上下文，执行完恢复，外层 ChatBI runner 不受影响。
+    from app.core.context import (
+        clone_agent_context_for_config,
+        get_current_agent_context,
+        set_agent_context,
     )
-    async for chunk in executor.execute(messages):
-        yield chunk
-    runner.step_counter = max(runner.step_counter, executor.step_counter)
+
+    previous_agent_context = get_current_agent_context()
+    if previous_agent_context is not None:
+        set_agent_context(clone_agent_context_for_config(previous_agent_context, config))
+    try:
+        executor = await AgentDispatcher.dispatch(
+            config,
+            user_question,
+            messages,
+            runner.trace_id,
+            runner.trace_buffer,
+            runner.execution_options,
+            runner.permission_options,
+            runner.user_info,
+            runner.conversation_id,
+            turn_decision=(
+                route_details
+                if isinstance(route_details, TurnDecision)
+                else TurnDecision.for_direct_agent_selection(config)
+            ),
+        )
+        async for chunk in executor.execute(messages):
+            yield chunk
+        runner.step_counter = max(runner.step_counter, executor.step_counter)
+    finally:
+        if previous_agent_context is not None:
+            set_agent_context(previous_agent_context)
