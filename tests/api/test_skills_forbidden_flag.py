@@ -40,8 +40,8 @@ def skills_env(tmp_path):
 @pytest.mark.asyncio
 async def test_forbidden_skills_are_flagged_but_still_listed(skills_env):
     with patch(
-        "app.services.ai.skills.policy.get_forbidden_skill_ids",
-        AsyncMock(return_value={"docx"}),
+        "app.services.ai.skills.policy.get_forbidden_skill_ids_with_resolution",
+        AsyncMock(return_value=({"docx"}, True)),
     ):
         response = await skills_endpoint.list_skills(user={"user_id": 1})
 
@@ -54,8 +54,8 @@ async def test_forbidden_skills_are_flagged_but_still_listed(skills_env):
 @pytest.mark.asyncio
 async def test_nothing_is_flagged_when_the_user_has_no_forbidden_skills(skills_env):
     with patch(
-        "app.services.ai.skills.policy.get_forbidden_skill_ids",
-        AsyncMock(return_value=set()),
+        "app.services.ai.skills.policy.get_forbidden_skill_ids_with_resolution",
+        AsyncMock(return_value=(set(), True)),
     ):
         response = await skills_endpoint.list_skills(user={"user_id": 1})
 
@@ -63,13 +63,15 @@ async def test_nothing_is_flagged_when_the_user_has_no_forbidden_skills(skills_e
 
 
 @pytest.mark.asyncio
-async def test_policy_failure_degrades_to_unflagged_instead_of_failing_the_request(skills_env):
-    """禁用策略查不动时不能让技能列表整个 500——退化为不标记，功能可用性优先。"""
+async def test_policy_failure_degrades_to_unflagged_and_redacted_instead_of_500(skills_env):
+    """禁用策略查不动时不能让列表 500：退化为不标记，同时不能下发描述 / 路径。"""
     with patch(
-        "app.services.ai.skills.policy.get_forbidden_skill_ids",
+        "app.services.ai.skills.policy.get_forbidden_skill_ids_with_resolution",
         AsyncMock(side_effect=RuntimeError("policy down")),
     ):
         response = await skills_endpoint.list_skills(user={"user_id": 1})
 
     assert len(response["data"]) == 2
     assert all(item["forbidden"] is False for item in response["data"])
+    assert all(item["description"] == "" for item in response["data"])
+    assert all(item["path"] == "" for item in response["data"])

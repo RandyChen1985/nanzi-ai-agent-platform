@@ -2187,8 +2187,12 @@ class PermissionService:
         # 1000 人就是 1000 次无意义的空调用。
         try:
             from app.services.ai.skills.policy import clear_forbidden_skill_cache
+            from app.services.ai.skills.platform_admin import clear_platform_skill_admin_cache
 
             clear_forbidden_skill_cache()
+            # 文件访问层现在也用这份「平台技能管理员」缓存：撤/授权不清它，最长 60s
+            # 内还会沿旧权限绕过或误锁 disabled / forbidden 技能的正文读取。
+            clear_platform_skill_admin_cache()
         except Exception as ex:
             logger.warning("Failed to clear forbidden skill cache: %s", ex)
 
@@ -2274,8 +2278,10 @@ class PermissionService:
         # 其正文仍可被读取——"禁了还在生效"的窗口虽短，但语义上是漏洞。
         try:
             from app.services.ai.skills.policy import clear_forbidden_skill_cache
+            from app.services.ai.skills.platform_admin import clear_platform_skill_admin_cache
 
             clear_forbidden_skill_cache()
+            clear_platform_skill_admin_cache()
         except Exception as ex:
             logger.warning(f"Failed to clear forbidden skill cache: {ex}")
         try:

@@ -70,9 +70,9 @@ def _no_forbidden_skills(monkeypatch):
     import app.services.ai.skills.policy as policy
 
     async def _empty(*_args, **_kwargs):
-        return set()
+        return set(), True
 
-    monkeypatch.setattr(policy, "get_forbidden_skill_ids", _empty)
+    monkeypatch.setattr(policy, "get_forbidden_skill_ids_with_resolution", _empty)
 
 
 @pytest.mark.asyncio

@@ -464,6 +464,28 @@ async def get_forbidden_skill_ids(
     return forbidden_ids
 
 
+async def get_forbidden_skill_ids_with_resolution(
+    explicit_user_id: Any = None,
+    explicit_agent_id: Any = None,
+    *,
+    scope: Any = None,
+    global_only: bool = False,
+) -> tuple[set[str], bool]:
+    """内容读取守卫专用：返回 ``(禁用集合, 是否真的解析成功)``。
+
+    :func:`get_forbidden_skill_ids` 的 fail-open 空集适合列表 / 文件热路径的可用性取舍，
+    但 detail / preview / files 这类“已经精确点了某个技能”的内容请求，不能把“查询失败”
+    和“确实没有禁用”混成同一个空集——否则权限服务抖动时 forbidden 技能正文会临时放行。
+    调用方拿到 ``resolved=False`` 时应拒绝本次内容读取，而不是继续当成未禁用。
+    """
+    return await _load_forbidden_skill_ids(
+        explicit_user_id,
+        explicit_agent_id,
+        scope=scope,
+        global_only=global_only,
+    )
+
+
 async def get_forbidden_skill_ids_stable(
     explicit_user_id: Any = None,
     explicit_agent_id: Any = None,

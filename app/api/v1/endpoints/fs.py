@@ -122,12 +122,14 @@ logger = logging.getLogger(__name__)
 
 async def _prime_forbidden_skill_cache(
     user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
 ) -> None:
-    """文件系统接口的前置预热：被禁技能的读判定是同步函数，只能读进程内缓存。
+    """文件系统接口的前置预热：被禁技能 / 平台技能管理员判定都是同步函数，只能读进程内缓存。
 
     不带这层预热时，用户直接调 /api/v1/chat/fs/* 会落在"缓存未命中即放行"的窗口里，
-    被禁技能的 SKILL.md 仍然读得到。依赖对象与各端点自身的 require_api_key 相同，
-    FastAPI 复用同一份认证结果（不会重复认证）；查询失败只降级放行，不阻断接口。
+    被禁技能的 SKILL.md 仍然读得到；非系统 admin 的 `element:skills:admin` 管理员也会
+    被 disabled 读闸误锁。依赖对象与各端点自身的 require_api_key 相同，FastAPI 复用同一份
+    认证结果（不会重复认证）；查询失败只降级，不阻断接口。
     """
     try:
         from app.services.ai.skills.policy import prime_forbidden_skill_cache
@@ -135,6 +137,16 @@ async def _prime_forbidden_skill_cache(
         await prime_forbidden_skill_cache(user_info=user_info)
     except Exception:
         logger.debug("[fs] priming forbidden skill cache failed", exc_info=True)
+    try:
+        from app.services.ai.skills.platform_admin import (
+            get_platform_skill_admin_cached,
+            prime_platform_skill_admin,
+        )
+
+        if get_platform_skill_admin_cached(user_info) is None:
+            await prime_platform_skill_admin(user_info, db)
+    except Exception:
+        logger.debug("[fs] priming platform skill admin permission failed", exc_info=True)
 
 
 async def hydrate_fs_acl(

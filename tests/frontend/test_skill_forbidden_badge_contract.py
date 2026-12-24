@@ -47,8 +47,8 @@ def test_skill_type_declares_forbidden():
 def test_grid_card_and_table_render_forbidden_badge():
     source = _read("frontend/src/views/SkillsManagement.vue")
 
-    # 网格卡片 + 表格行各一处
-    assert source.count('v-if="skill.forbidden"') == 2, (
+    # 网格卡片 + 表格行各一处（普通用户锁罩时改成红色锁徽标，这一对灰色徽标是管理员回退）
+    assert source.count("skill.forbidden && !skillLockInfoFor(skill)") == 2, (
         "网格视图与表格视图都要标「无权限」，否则切换视图后又会看不到"
     )
     assert source.count("当前账号无权使用该技能") >= 2, (
@@ -58,7 +58,7 @@ def test_grid_card_and_table_render_forbidden_badge():
 
     # 与「已禁用」（SKILL.md enabled）必须是两个独立徽标：
     # 前者是"这个账号不能读"，后者是"这个技能整平台停用了"，混用会让人按错地方去修。
-    assert 'v-if="!isSkillEnabled(skill.enabled)"' in source
+    assert '!isSkillEnabled(skill.enabled) && !skillLockInfoFor(skill)' in source
     assert ">已禁用</span>" in source
 
 

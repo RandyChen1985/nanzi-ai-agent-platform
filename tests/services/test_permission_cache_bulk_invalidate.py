@@ -255,16 +255,20 @@ async def test_bulk_invalidate_survives_redis_failure(fake_db_with_hashes):
     service = PermissionService(db)
     service._redis = redis
 
-    cleared = {"called": 0}
+    cleared = {"called": 0, "admin": 0}
 
     with patch(
         "app.services.ai.skills.policy.clear_forbidden_skill_cache",
         lambda: cleared.__setitem__("called", cleared["called"] + 1),
+    ), patch(
+        "app.services.ai.skills.platform_admin.clear_platform_skill_admin_cache",
+        lambda: cleared.__setitem__("admin", cleared["admin"] + 1),
     ):
         await service.invalidate_cached_permissions_for_users([1, 2, 3])
 
     # 关键：不抛异常（否则端点 500），且进程内技能缓存仍然被清
     assert cleared["called"] == 1
+    assert cleared["admin"] == 1
 
 
 def test_clear_forbidden_skill_cache_called_once_for_whole_batch():

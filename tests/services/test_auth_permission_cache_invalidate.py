@@ -80,6 +80,28 @@ async def test_permission_invalidate_also_clears_auth_cache_and_legacy_v2_key():
 
 
 @pytest.mark.asyncio
+async def test_permission_invalidate_also_clears_platform_skill_admin_cache():
+    """撤权 / 授权的同一次权限失效里，必须把文件读闸用的平台技能管理员缓存也清掉。"""
+    redis = AsyncMock()
+    service = PermissionService(AsyncMock())
+    redis.scan_iter = _empty_async_scan_iter
+    service._redis = redis
+
+    with patch(
+        "app.services.auth_service.AuthService.invalidate_user_auth_cache",
+        new_callable=AsyncMock,
+    ), patch(
+        "app.services.ai.config.AgentConfigProvider.invalidate_dataset_menu_cache",
+        new_callable=AsyncMock,
+    ), patch(
+        "app.services.ai.skills.platform_admin.clear_platform_skill_admin_cache"
+    ) as clear_admin:
+        await service._invalidate_user_cache(42)
+
+    clear_admin.assert_called_once_with()
+
+
+@pytest.mark.asyncio
 async def test_permission_invalidate_does_not_revoke_user_sessions():
     """清权限缓存只失效缓存，绝不能吊销会话。
 

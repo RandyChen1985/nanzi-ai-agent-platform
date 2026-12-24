@@ -66,6 +66,18 @@ def test_missing_identity_is_denied():
     assert platform_admin.can_manage_platform_skills({}) is False
 
 
+def test_cached_snapshot_distinguishes_cold_and_denied():
+    """热路径只想在缓存缺失时预热；冷缓存、明确的 False、明确的 True 必须可区分。"""
+    assert platform_admin.get_platform_skill_admin_cached(REGULAR_USER) is None
+
+    platform_admin.remember_platform_skill_admin(2, False)
+    assert platform_admin.get_platform_skill_admin_cached(REGULAR_USER) is False
+
+    platform_admin.remember_platform_skill_admin(2, True)
+    assert platform_admin.get_platform_skill_admin_cached(REGULAR_USER) is True
+    assert platform_admin.get_platform_skill_admin_cached(ADMIN_USER) is True
+
+
 def test_cache_entries_expire(monkeypatch):
     """缓存只是「最近一次异步查询结果」的副本，过期后必须回落到 fail-closed。"""
     platform_admin.remember_platform_skill_admin(2, True)

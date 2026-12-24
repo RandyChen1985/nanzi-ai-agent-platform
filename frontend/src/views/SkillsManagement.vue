@@ -33,6 +33,7 @@ import { copyToClipboard } from '../utils/clipboard'
 import { useUser } from '../composables/useUser'
 import InputModal from '../components/InputModal.vue'
 import { isSkillEnabled } from '@/utils/skillEnabled'
+import { getSkillContentLockInfo } from '@/utils/skillContentLock'
 import {
   buildSkillSubmissionConfirm,
   isSkillSubmissionPending,
@@ -197,6 +198,26 @@ const activeHelpTab = ref<'flow' | 'schema' | 'audit'>('flow')
 
 const { hasPermission } = useUser()
 const canManagePlatformSkills = computed(() => hasPermission('element:skills:admin'))
+
+/**
+ * 公共技能锁罩判定：普通用户遇到无权限 / 已禁用时不可进入详情；管理员例外。
+ * 判定统一走 `skillContentLock.ts`，模板只消费结果，不在各处内联 enabled / forbidden。
+ */
+const skillLockInfoFor = (skill: Skill) => getSkillContentLockInfo(skill, canManagePlatformSkills.value)
+
+const skillCardAriaLabel = (skill: Skill): string => {
+  const lockInfo = skillLockInfoFor(skill)
+  if (lockInfo) return `${skill.name || skill.id}，${lockInfo.badge}，技能内容不可查看`
+  return `配置技能 ${skill.name || skill.id}`
+}
+
+/** 点击被锁技能时只给原因提示，绝不设置 activeSkillId / 打开抽屉。 */
+const notifyLockedSkill = (skill: Skill): boolean => {
+  const lockInfo = skillLockInfoFor(skill)
+  if (!lockInfo) return false
+  showToast(`「${skill.name || skill.id}」${lockInfo.badge}，无法查看技能内容。${lockInfo.hint}`, 'warning')
+  return true
+}
 
 /**
  * 「待审核 / 已发布」两个平台**管理分区**的准入。
@@ -1329,7 +1350,8 @@ const toGroupableSkill = (skill: Skill): GroupableTool => ({
   id: skill.id,
   name: skill.name || skill.id,
   display_name: skill.name || skill.id,
-  description: skill.description || '',
+  // 锁罩技能只允许用名称 / ID 搜索；描述本身不再渲染，也不能从搜索结果反推。
+  description: skillLockInfoFor(skill) ? '' : (skill.description || ''),
   is_active: isSkillEnabled(skill.enabled),
   group_name: skill.group ?? '',
 })
@@ -1441,11 +1463,12 @@ const filterableSkills = computed<FilterableSkill[]>(() =>
     id: skill.id,
     name: skill.name || skill.id,
     enabled: isSkillEnabled(skill.enabled),
-    modifiedAt: (skill.modified_at || 0) * 1000,
+    // 锁罩只隐藏主视图不够：高级筛选的选项/计数/命中不能再把隐藏的发布人、时间递回来。
+    modifiedAt: skillLockInfoFor(skill) ? 0 : (skill.modified_at || 0) * 1000,
     // 个人技能没有「发布人」概念：一律 null，避免串到平台维度
-    publisherName: skill.scope === 'personal' ? null : skill.publisher?.name || null,
-    bindingCount: getBindingEntry(skill.id).count,
-    publicationStatus: skill.publication_status || null,
+    publisherName: skill.scope === 'personal' || skillLockInfoFor(skill) ? null : skill.publisher?.name || null,
+    bindingCount: skillLockInfoFor(skill) ? 0 : getBindingEntry(skill.id).count,
+    publicationStatus: skillLockInfoFor(skill) ? null : skill.publication_status || null,
   })),
 )
 
@@ -1912,6 +1935,11 @@ const toggleSkillStatus = async (skill: Skill) => {
 
 // 查看技能详情与抽屉挂载
 const openSkillDetail = async (skillId: string) => {
+  const targetSkill =
+    currentScopeSkills.value.find((skill) => skill.id === skillId) ||
+    [...skills.value, ...personalSkills.value].find((skill) => skill.id === skillId)
+  if (targetSkill && notifyLockedSkill(targetSkill)) return
+
   activeSkillId.value = skillId
   activeSkillPath.value = ''
   activeSkillForbidden.value = false
@@ -3444,22 +3472,27 @@ onUnmounted(() => {
         :key="skill.id"
         role="button"
         tabindex="0"
-        :aria-label="`配置技能 ${skill.name || skill.id}`"
-        @keydown.enter.prevent="openSkillDetail(skill.id)"
-        @keydown.space.prevent="openSkillDetail(skill.id)"
+        :aria-label="skillCardAriaLabel(skill)"
+        :aria-disabled="skillLockInfoFor(skill) ? 'true' : undefined"
+        :data-content-lock="skillLockInfoFor(skill)?.code || undefined"
+        @keydown.enter.self.prevent="openSkillDetail(skill.id)"
+        @keydown.space.self.prevent="openSkillDetail(skill.id)"
         @click="openSkillDetail(skill.id)"
-        class="group relative flex flex-col cursor-pointer rounded-xl border border-gray-200 bg-white transition-all duration-150 hover:border-gray-300 hover:shadow-md"
+        class="group relative flex flex-col rounded-xl border transition-all duration-150"
         :class="[
           personalOnly ? 'p-4 sm:p-6' : 'p-3.5 sm:p-5',
-          !isSkillEnabled(skill.enabled) ? 'opacity-65 saturate-50 bg-gray-50/50' : '',
-          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2',
+          skillLockInfoFor(skill)
+            ? 'cursor-not-allowed border-red-200 bg-red-50/40 hover:border-red-200 hover:shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300 focus-visible:ring-offset-2'
+            : 'cursor-pointer border-gray-200 bg-white hover:border-gray-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2',
+          !skillLockInfoFor(skill) && !isSkillEnabled(skill.enabled) ? 'opacity-65 saturate-50 bg-gray-50/50' : '',
         ]"
       >
         <!-- 卡片顶部 -->
         <div class="flex items-start justify-between gap-2.5 sm:gap-3">
           <div class="flex min-w-0 items-start space-x-2.5 sm:items-center sm:space-x-3">
             <div
-              class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
+              class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
+              :class="skillLockInfoFor(skill) ? 'bg-red-100 text-red-600' : 'bg-primary/10 text-primary'"
             >
               <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5S19.832 5.477 21 6.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
@@ -3467,7 +3500,10 @@ onUnmounted(() => {
             </div>
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-1 sm:flex-nowrap sm:gap-1.5">
-                <h3 class="w-full truncate text-sm font-bold text-gray-800 transition-colors group-hover:text-primary sm:w-auto sm:text-base">
+                <h3
+                  class="w-full truncate text-sm font-bold transition-colors sm:w-auto sm:text-base"
+                  :class="skillLockInfoFor(skill) ? 'text-red-900' : 'text-gray-800 group-hover:text-primary'"
+                >
                   {{ skill.name }}
                 </h3>
                 <!-- Scope 徽章：个人中心全是个人技能，不再重复标「个人」 -->
@@ -3479,10 +3515,23 @@ onUnmounted(() => {
                   v-else-if="skill.scope !== 'personal'"
                   class="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-[9px] font-semibold text-primary-dark"
                 >平台</span>
+                <span
+                  v-if="skillLockInfoFor(skill)"
+                  class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-red-600 px-1.5 py-0.5 text-[9px] font-semibold text-white"
+                >
+                  <svg class="h-2.5 w-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                  </svg>
+                  {{ skillLockInfoFor(skill)?.badge }}
+                </span>
+                <span
+                  v-if="skillLockInfoFor(skill)"
+                  class="shrink-0 rounded-full border border-red-200 bg-white/70 px-1.5 py-0.5 text-[9px] font-semibold text-red-700"
+                >{{ skill.group || '未分组' }}</span>
                 <!-- 权限禁用：技能目录还在（列表页照常返回），但当前账号无权使用，
                      聊天链路会直接过滤掉。不标注就会出现「页面有、聊天没有」的落差。 -->
                 <span
-                  v-if="skill.forbidden"
+                  v-if="skill.forbidden && !skillLockInfoFor(skill)"
                   class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-gray-100 px-1.5 py-0.5 text-[9px] font-semibold text-gray-500"
                   title="当前账号无权使用该技能，需管理员在「用户权限 → 禁用技能」中解除"
                 >
@@ -3492,7 +3541,7 @@ onUnmounted(() => {
                   无权限
                 </span>
                 <span
-                  v-if="!isSkillEnabled(skill.enabled)"
+                  v-if="!isSkillEnabled(skill.enabled) && !skillLockInfoFor(skill)"
                   class="shrink-0 rounded-full bg-gray-100 px-1.5 py-0.5 text-[9px] font-semibold text-gray-500"
                 >已禁用</span>
                 <span
@@ -3508,7 +3557,7 @@ onUnmounted(() => {
               </p>
               <!-- 平台技能归属：作者从发布谱系反查，没有发布记录就不显示 -->
               <p
-                v-if="skill.scope !== 'personal' && skill.publisher"
+                v-if="skill.scope !== 'personal' && skill.publisher && !skillLockInfoFor(skill)"
                 class="mt-0.5 inline-flex max-w-full items-center gap-1 rounded-md bg-gray-100 px-1.5 py-0.5 text-[10px] text-gray-600"
                 :title="`发布人：${skill.publisher.name}`"
               >
@@ -3518,7 +3567,7 @@ onUnmounted(() => {
                 由 <span class="truncate font-semibold text-gray-700">{{ skill.publisher.name }}</span> 发布
               </p>
               <p
-                v-if="skill.shared_from"
+                v-if="skill.shared_from && !skillLockInfoFor(skill)"
                 class="mt-0.5 inline-flex items-center gap-1 text-[10px] text-primary"
                 :title="`来源技能：${skill.shared_from.source_skill_id}`"
               >
@@ -3565,10 +3614,38 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- 技能描述 -->
-        <p class="mt-4 flex-1 text-sm leading-relaxed text-gray-500 line-clamp-3">
-          {{ skill.description || '暂无描述' }}
-        </p>
+        <!-- 禁用 / 无权限：整块内容收进红色锁罩，只保留识别信息；普通用户点不进去。 -->
+        <div
+          v-if="skillLockInfoFor(skill)"
+          class="skill-lock-panel mt-4 flex flex-1 flex-col items-center justify-center rounded-xl border border-red-200 bg-red-50/60 px-4 py-6 text-center"
+        >
+          <div class="flex h-12 w-12 items-center justify-center rounded-full border border-red-300 bg-white text-red-600 shadow-sm">
+            <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+            </svg>
+          </div>
+          <p class="mt-2 text-sm font-bold text-red-800">技能内容不可查看</p>
+          <p class="mt-1 text-xs leading-relaxed text-red-700/90">{{ skillLockInfoFor(skill)?.reason }}</p>
+          <p class="mt-0.5 text-[11px] leading-relaxed text-red-600/80">{{ skillLockInfoFor(skill)?.hint }}</p>
+        </div>
+        <div
+          v-if="skillLockInfoFor(skill)"
+          class="mt-4 flex items-center justify-between gap-2 border-t border-dashed border-red-200 pt-3 text-[11px] text-red-700/90"
+        >
+          <span class="inline-flex items-center gap-1 font-semibold">
+            <svg class="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+            </svg>
+            已禁止进入
+          </span>
+          <span class="text-right">{{ skillLockInfoFor(skill)?.need }}</span>
+        </div>
+
+        <template v-else>
+          <!-- 技能描述 -->
+          <p class="mt-4 flex-1 text-sm leading-relaxed text-gray-500 line-clamp-3">
+            {{ skill.description || '暂无描述' }}
+          </p>
 
         <!-- 业务分组：锁定某组时不再逐条重复显示（每条都一样，纯噪音） -->
         <div v-if="skillGroupFilter === ALL_GROUP_KEY" class="mt-2">
@@ -3634,6 +3711,7 @@ onUnmounted(() => {
             <span class="tabular-nums">{{ formatModifiedAt(skill.modified_at) }}</span>
           </div>
         </div>
+        </template>
       </div>
     </div>
 
@@ -3643,13 +3721,28 @@ onUnmounted(() => {
         <div
           v-for="skill in displaySkills"
           :key="`m-list-${skill.id}`"
-          class="rounded-xl border border-gray-200 bg-white p-3.5 shadow-2xs transition-colors active:bg-gray-50"
-          :class="!isSkillEnabled(skill.enabled) ? 'opacity-65 saturate-50 bg-gray-50/50' : ''"
+          class="rounded-xl border p-3.5 shadow-2xs transition-colors"
+          :class="[
+            skillLockInfoFor(skill)
+              ? 'cursor-not-allowed border-red-200 bg-red-50/40 active:bg-red-50/40'
+              : 'border-gray-200 bg-white active:bg-gray-50',
+            !skillLockInfoFor(skill) && !isSkillEnabled(skill.enabled) ? 'opacity-65 saturate-50 bg-gray-50/50' : '',
+          ]"
+          :role="skillLockInfoFor(skill) ? 'button' : undefined"
+          :tabindex="skillLockInfoFor(skill) ? 0 : undefined"
+          :aria-label="skillLockInfoFor(skill) ? skillCardAriaLabel(skill) : undefined"
+          :aria-disabled="skillLockInfoFor(skill) ? 'true' : undefined"
+          :data-content-lock="skillLockInfoFor(skill)?.code || undefined"
           @click="openSkillDetail(skill.id)"
+          @keydown.enter.self.prevent="openSkillDetail(skill.id)"
+          @keydown.space.self.prevent="openSkillDetail(skill.id)"
         >
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0 flex-1">
-              <div class="truncate text-sm font-bold text-gray-900">{{ skill.name }}</div>
+              <div
+                class="truncate text-sm font-bold"
+                :class="skillLockInfoFor(skill) ? 'text-red-900' : 'text-gray-900'"
+              >{{ skill.name }}</div>
               <div class="mt-1 flex flex-wrap items-center gap-1">
                 <span
                   v-if="skill.scope === 'personal' && !personalOnly"
@@ -3660,7 +3753,20 @@ onUnmounted(() => {
                   class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[9px] font-semibold text-primary-dark"
                 >平台</span>
                 <span
-                  v-if="!isSkillEnabled(skill.enabled)"
+                  v-if="skillLockInfoFor(skill)"
+                  class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-red-600 px-1.5 py-0.5 text-[9px] font-semibold text-white"
+                >
+                  <svg class="h-2.5 w-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                  </svg>
+                  {{ skillLockInfoFor(skill)?.badge }}
+                </span>
+                <span
+                  v-if="skillLockInfoFor(skill)"
+                  class="shrink-0 rounded-full border border-red-200 bg-white/70 px-1.5 py-0.5 text-[9px] font-semibold text-red-700"
+                >{{ skill.group || '未分组' }}</span>
+                <span
+                  v-if="!isSkillEnabled(skill.enabled) && !skillLockInfoFor(skill)"
                   class="rounded-full bg-gray-100 px-1.5 py-0.5 text-[9px] font-semibold text-gray-500"
                 >已禁用</span>
                 <span
@@ -3670,7 +3776,7 @@ onUnmounted(() => {
                 >{{ publicationBadgeLabel(skill) }}</span>
                 <span class="truncate font-mono text-[10px] text-gray-400">{{ skill.id }}</span>
               </div>
-              <div v-if="skill.scope !== 'personal' && skill.publisher" class="mt-0.5 text-[10px] text-gray-400">
+              <div v-if="skill.scope !== 'personal' && skill.publisher && !skillLockInfoFor(skill)" class="mt-0.5 text-[10px] text-gray-400">
                 由 {{ skill.publisher.name }} 发布
               </div>
             </div>
@@ -3702,10 +3808,28 @@ onUnmounted(() => {
               </button>
             </div>
           </div>
-          <p class="mt-2 line-clamp-2 text-xs leading-relaxed text-gray-500">{{ skill.description || '暂无描述' }}</p>
-          <div class="mt-2.5 flex items-center justify-between border-t border-gray-100 pt-2 text-[11px] text-gray-400">
-            <span class="truncate font-mono">{{ formatModifiedAt(skill.modified_at) }}</span>
-            <span class="shrink-0 font-semibold text-primary">
+          <div
+            v-if="skillLockInfoFor(skill)"
+            class="skill-lock-panel mt-2 rounded-lg border border-red-200 bg-red-50/60 px-3 py-3 text-center"
+          >
+            <div class="flex items-center justify-center gap-1 text-xs font-bold text-red-800">
+              <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+              </svg>
+              技能内容不可查看
+            </div>
+            <p class="mt-1 text-[11px] leading-relaxed text-red-700/90">{{ skillLockInfoFor(skill)?.reason }}</p>
+            <p class="mt-0.5 text-[10px] leading-relaxed text-red-600/80">{{ skillLockInfoFor(skill)?.hint }}</p>
+          </div>
+          <p v-else class="mt-2 line-clamp-2 text-xs leading-relaxed text-gray-500">{{ skill.description || '暂无描述' }}</p>
+          <div
+            class="mt-2.5 flex items-center justify-between border-t pt-2 text-[11px]"
+            :class="skillLockInfoFor(skill) ? 'border-red-200 text-red-700' : 'border-gray-100 text-gray-400'"
+          >
+            <span v-if="skillLockInfoFor(skill)" class="truncate font-semibold">已禁止进入</span>
+            <span v-else class="truncate font-mono">{{ formatModifiedAt(skill.modified_at) }}</span>
+            <span v-if="skillLockInfoFor(skill)" class="shrink-0 text-right font-semibold">{{ skillLockInfoFor(skill)?.need }}</span>
+            <span v-else class="shrink-0 font-semibold text-primary">
               {{ skill.scope === 'personal' || canManagePlatformSkills ? '配置 →' : '查看 →' }}
             </span>
           </div>
@@ -3730,19 +3854,37 @@ onUnmounted(() => {
             <tr 
               v-for="skill in displaySkills" 
               :key="skill.id"
+              :aria-disabled="skillLockInfoFor(skill) ? 'true' : undefined"
+              :data-content-lock="skillLockInfoFor(skill)?.code || undefined"
+              :role="skillLockInfoFor(skill) ? 'button' : undefined"
+              :aria-label="skillLockInfoFor(skill) ? skillCardAriaLabel(skill) : undefined"
+              :tabindex="skillLockInfoFor(skill) ? 0 : undefined"
               @click="openSkillDetail(skill.id)"
-              class="hover:bg-primary/5 cursor-pointer transition-colors group"
-              :class="{ 'opacity-65 saturate-50 bg-gray-50/30': !isSkillEnabled(skill.enabled) }"
+              @keydown.enter.self.prevent="openSkillDetail(skill.id)"
+              @keydown.space.self.prevent="openSkillDetail(skill.id)"
+              class="transition-colors group"
+              :class="[
+                skillLockInfoFor(skill)
+                  ? 'cursor-not-allowed bg-red-50/40 hover:bg-red-50/60'
+                  : 'cursor-pointer hover:bg-primary/5',
+                !skillLockInfoFor(skill) && !isSkillEnabled(skill.enabled) ? 'opacity-65 saturate-50 bg-gray-50/30' : '',
+              ]"
             >
               <td class="px-6 py-4">
                 <div class="flex items-start space-x-3">
-                  <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-primary/5 text-primary group-hover:scale-105 transition-transform flex-shrink-0 mt-0.5">
+                  <div
+                    class="flex items-center justify-center w-8 h-8 rounded-lg flex-shrink-0 mt-0.5"
+                    :class="skillLockInfoFor(skill) ? 'bg-red-100 text-red-600' : 'bg-primary/5 text-primary group-hover:scale-105 transition-transform'"
+                  >
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5S19.832 5.477 21 6.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
                     </svg>
                   </div>
                   <div class="space-y-0.5">
-                    <div class="font-bold text-gray-900 group-hover:text-primary transition-colors flex items-center gap-2 flex-wrap">
+                    <div
+                      class="font-bold transition-colors flex items-center gap-2 flex-wrap"
+                      :class="skillLockInfoFor(skill) ? 'text-red-900' : 'text-gray-900 group-hover:text-primary'"
+                    >
                       <span>{{ skill.name }}</span>
                       <span
                         v-if="skill.scope === 'personal' && !personalOnly"
@@ -3753,7 +3895,20 @@ onUnmounted(() => {
                         class="shrink-0 px-1.5 py-0.5 text-[9px] font-semibold rounded-full bg-primary/10 text-primary-dark"
                       >平台</span>
                       <span
-                        v-if="skill.forbidden"
+                        v-if="skillLockInfoFor(skill)"
+                        class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-red-600 px-1.5 py-0.5 text-[9px] font-semibold text-white"
+                      >
+                        <svg class="h-2.5 w-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                        </svg>
+                        {{ skillLockInfoFor(skill)?.badge }}
+                      </span>
+                      <span
+                        v-if="skillLockInfoFor(skill)"
+                        class="shrink-0 rounded-full border border-red-200 bg-white/70 px-1.5 py-0.5 text-[9px] font-semibold text-red-700"
+                      >{{ skill.group || '未分组' }}</span>
+                      <span
+                        v-if="skill.forbidden && !skillLockInfoFor(skill)"
                         class="inline-flex shrink-0 items-center gap-0.5 px-1.5 py-0.5 text-[9px] font-semibold rounded-full bg-gray-100 text-gray-500"
                         title="当前账号无权使用该技能，需管理员在「用户权限 → 禁用技能」中解除"
                       >
@@ -3763,28 +3918,48 @@ onUnmounted(() => {
                         无权限
                       </span>
                       <span
-                        v-if="!isSkillEnabled(skill.enabled)"
+                        v-if="!isSkillEnabled(skill.enabled) && !skillLockInfoFor(skill)"
                         class="shrink-0 px-1.5 py-0.5 text-[9px] font-semibold rounded-full bg-gray-100 text-gray-500"
                       >已禁用</span>
                       <span class="text-[10px] text-gray-400 font-mono bg-gray-100 px-1.5 py-0.5 rounded border border-gray-200 font-normal">ID: {{ skill.id }}</span>
                     </div>
-                    <div class="text-xs text-gray-500 max-w-2xl line-clamp-2" :title="skill.description">
+                    <div
+                      v-if="skillLockInfoFor(skill)"
+                      class="mt-1 flex items-center gap-1 text-xs font-medium text-red-700"
+                      :title="skillLockInfoFor(skill)?.hint"
+                    >
+                      <svg class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                      </svg>
+                      技能内容不可查看 · {{ skillLockInfoFor(skill)?.reason }}
+                    </div>
+                    <div v-else class="text-xs text-gray-500 max-w-2xl line-clamp-2" :title="skill.description">
                       {{ skill.description || '暂无描述' }}
                     </div>
                   </div>
                 </div>
               </td>
               <td v-if="!personalOnly && activeScope === 'global'" class="px-6 py-4 text-center whitespace-nowrap">
-                <div v-if="skill.publisher" class="flex items-center justify-center gap-1.5 text-xs text-gray-600">
+                <div v-if="skill.publisher && !skillLockInfoFor(skill)" class="flex items-center justify-center gap-1.5 text-xs text-gray-600">
                   <span class="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary-dark">
                     {{ publisherInitial(skill.publisher.name) }}
                   </span>
                   <span class="max-w-[9rem] truncate">{{ skill.publisher.name }}</span>
                 </div>
-                <span v-else class="text-xs text-gray-300" title="没有发布记录（手工拷进平台目录的技能）">—</span>
+                <span
+                  v-else
+                  class="text-xs"
+                  :class="skillLockInfoFor(skill) ? 'text-red-700/80' : 'text-gray-300'"
+                  :title="skillLockInfoFor(skill) ? '发布人已隐藏' : '没有发布记录（手工拷进平台目录的技能）'"
+                >{{ skillLockInfoFor(skill) ? '已隐藏' : '—' }}</span>
               </td>
-              <td class="px-6 py-4 text-center font-mono text-xs text-gray-500 max-w-xs truncate" :title="skill.path">
-                {{ skill.path }}
+              <td
+                class="px-6 py-4 text-center font-mono text-xs max-w-xs truncate"
+                :class="skillLockInfoFor(skill) ? 'text-red-700/80' : 'text-gray-500'"
+                :title="skillLockInfoFor(skill) ? '技能内容已隐藏' : skill.path"
+              >
+                <span v-if="skillLockInfoFor(skill)">已隐藏</span>
+                <span v-else>{{ skill.path }}</span>
               </td>
               <td
                 v-if="!personalOnly && activeScope === 'global' && canManagePlatformSkills"
@@ -3803,8 +3978,13 @@ onUnmounted(() => {
                   {{ getBindingEntry(skill.id).count }}
                 </button>
               </td>
-              <td class="px-6 py-4 text-center text-xs text-gray-500 whitespace-nowrap">
-                {{ formatModifiedAt(skill.modified_at) }}
+              <td
+                class="px-6 py-4 text-center text-xs whitespace-nowrap"
+                :class="skillLockInfoFor(skill) ? 'text-red-700/80' : 'text-gray-500'"
+                :title="skillLockInfoFor(skill) ? '技能时间信息已隐藏' : undefined"
+              >
+                <span v-if="skillLockInfoFor(skill)">已隐藏</span>
+                <span v-else>{{ formatModifiedAt(skill.modified_at) }}</span>
               </td>
               <td v-if="personalOnly || activeScope === 'personal'" class="px-6 py-4 text-center whitespace-nowrap">
                 <span
@@ -3814,8 +3994,17 @@ onUnmounted(() => {
                 >{{ publicationBadgeLabel(skill) }}</span>
                 <span v-else class="rounded-full border border-dashed border-gray-300 px-2 py-0.5 text-[10px] text-gray-400">未发布</span>
               </td>
-              <td class="px-6 py-4 text-center whitespace-nowrap" @click.stop>
-                <div class="flex flex-col items-center gap-1">
+              <td class="px-6 py-4 text-center whitespace-nowrap" @click.stop="notifyLockedSkill(skill)">
+                <div v-if="skillLockInfoFor(skill)" class="flex flex-col items-center gap-1">
+                  <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-red-600 px-1.5 py-0.5 text-[9px] font-semibold text-white">
+                    <svg class="h-2.5 w-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                    </svg>
+                    {{ skillLockInfoFor(skill)?.badge }}
+                  </span>
+                  <span class="text-[10px] font-medium text-red-600">不可查看</span>
+                </div>
+                <div v-else class="flex flex-col items-center gap-1">
                   <label
                     v-if="skill.scope === 'personal' || canManagePlatformSkills"
                     class="relative inline-flex items-center cursor-pointer"
@@ -3835,31 +4024,42 @@ onUnmounted(() => {
                   >{{ !isSkillEnabled(skill.enabled) ? '已禁用' : '已启用' }}</span>
                 </div>
               </td>
-              <td class="px-6 py-4 text-center whitespace-nowrap" @click.stop>
+              <td class="px-6 py-4 text-center whitespace-nowrap" @click.stop="notifyLockedSkill(skill)">
                 <div class="flex items-center justify-center gap-2 whitespace-nowrap">
-                  <!-- 列表行只留一个主操作（配置 / 查看），其余收进「⋯」，
-                       与卡片视图同一套菜单，发布、分享、导出、重命名、分组、删除都在里面 -->
-                  <button 
-                    @click="openSkillDetail(skill.id)"
-                    class="px-3 py-1.5 text-xs font-semibold border border-primary/20 text-primary hover:bg-primary/5 hover:border-primary/25 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  <span
+                    v-if="skillLockInfoFor(skill)"
+                    class="inline-flex items-center gap-1 text-xs font-semibold text-red-700"
                   >
-                    {{ skill.scope === 'personal' || canManagePlatformSkills ? '配置' : '查看' }}
-                  </button>
-                  <button
-                    v-if="skill.scope === 'personal' || canManagePlatformSkills"
-                    type="button"
-                    @click.stop="openActionMenu($event, skill)"
-                    class="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus-visible:bg-gray-100 focus-visible:text-gray-600"
-                    :class="actionMenu?.skill?.id === skill.id ? 'bg-gray-100 text-gray-600' : ''"
-                    :aria-label="`${skill.name} 的更多操作`"
-                    :aria-expanded="actionMenu?.skill?.id === skill.id"
-                  >
-                    <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 24 24">
-                      <circle cx="5" cy="12" r="1.6" />
-                      <circle cx="12" cy="12" r="1.6" />
-                      <circle cx="19" cy="12" r="1.6" />
+                    <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
                     </svg>
-                  </button>
+                    禁止进入
+                  </span>
+                  <template v-else>
+                    <!-- 列表行只留一个主操作（配置 / 查看），其余收进「⋯」，
+                         与卡片视图同一套菜单，发布、分享、导出、重命名、分组、删除都在里面 -->
+                    <button
+                      @click="openSkillDetail(skill.id)"
+                      class="px-3 py-1.5 text-xs font-semibold border border-primary/20 text-primary hover:bg-primary/5 hover:border-primary/25 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      {{ skill.scope === 'personal' || canManagePlatformSkills ? '配置' : '查看' }}
+                    </button>
+                    <button
+                      v-if="skill.scope === 'personal' || canManagePlatformSkills"
+                      type="button"
+                      @click.stop="openActionMenu($event, skill)"
+                      class="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus-visible:bg-gray-100 focus-visible:text-gray-600"
+                      :class="actionMenu?.skill?.id === skill.id ? 'bg-gray-100 text-gray-600' : ''"
+                      :aria-label="`${skill.name} 的更多操作`"
+                      :aria-expanded="actionMenu?.skill?.id === skill.id"
+                    >
+                      <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 24 24">
+                        <circle cx="5" cy="12" r="1.6" />
+                        <circle cx="12" cy="12" r="1.6" />
+                        <circle cx="19" cy="12" r="1.6" />
+                      </svg>
+                    </button>
+                  </template>
                 </div>
               </td>
             </tr>
@@ -5665,6 +5865,17 @@ input[type='search']::-webkit-search-decoration {
   -webkit-appearance: none;
   appearance: none;
   display: none;
+}
+
+/* 公共技能禁用/无权限锁罩：浅色斜纹是状态提示，不是装饰；文字与锁图标保持高对比。 */
+.skill-lock-panel {
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(180, 35, 24, 0.055) 0,
+    rgba(180, 35, 24, 0.055) 1px,
+    transparent 1px,
+    transparent 10px
+  );
 }
 
 /* 渐变流光与动画 */

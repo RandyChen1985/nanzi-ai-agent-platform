@@ -24,7 +24,7 @@ def run(coro):
     return asyncio.run(coro)
 
 
-def test_list_skills_without_menu_permission(mock_skills_dir):
+def test_list_skills_without_menu_permission(mock_skills_dir, monkeypatch):
     """Embed 等场景：无技能管理菜单权限的用户仍可拉取全量技能列表。"""
     skill_dir = mock_skills_dir / "public-skill"
     skill_dir.mkdir()
@@ -33,6 +33,22 @@ def test_list_skills_without_menu_permission(mock_skills_dir):
         encoding="utf-8",
     )
     user = {"user_id": 99, "user_name": "embed_user", "role": "user"}
+
+    # 纯单测不碰真实权限服务：内容守卫现在对解析失败 fail-closed，需明确注入
+    # “确实没有禁用技能”的结果。
+    async def empty_forbidden(*args, **kwargs):
+        return set()
+
+    async def empty_forbidden_with_resolution(*args, **kwargs):
+        return set(), True
+
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids", empty_forbidden
+    )
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids_with_resolution",
+        empty_forbidden_with_resolution,
+    )
 
     response = run(skills.list_skills(user=user))
     assert response["status"] == "success"

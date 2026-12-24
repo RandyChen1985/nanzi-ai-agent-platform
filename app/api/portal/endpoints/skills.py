@@ -63,6 +63,7 @@ from app.services.skill_publication_service import (
 from app.utils.skill_metadata import (
     build_default_skill_md,
     get_skill_group,
+    is_skill_enabled,
     parse_skill_frontmatter,
     set_skill_group_in_file,
 )
@@ -193,6 +194,120 @@ def validate_secure_skill_path(skill_id: str, relative_path: str = "") -> str:
          raise HTTPException(status_code=403, detail="安全拦截：文件子路径越界")
          
     return target_path
+
+
+async def _user_can_manage_platform_skills(
+    user: Dict[str, Any],
+    session: Optional[AsyncSession],
+) -> bool:
+    """当前 HTTP 用户是否可管理平台技能（``element:skills:admin``）。
+
+    与 ``require_permission`` 同口径：admin 角色直接放行；其余按权限表判定。
+    只有「已经确定这个技能会被锁罩挡住」时才调用，避免给正常列表/详情请求平添查询。
+    拿不到可用 session（例如旧测试直接调用端点）时按无管理权限处理，宁可多锁一层。
+    """
+    if str(user.get("role") or "").strip() == "admin":
+        return True
+    try:
+        user_id = int(user.get("user_id") or user.get("id") or "")
+    except (TypeError, ValueError):
+        return False
+    if session is None or not hasattr(session, "execute"):
+        return False
+    try:
+        from app.services.permission_service import PermissionService
+
+        return bool(
+            await PermissionService(session).check_permission(
+                user_id, "element", "element:skills:admin"
+            )
+        )
+    except Exception:  # noqa: BLE001 - 权限查询失败按无权限（fail-closed）
+        logger.warning(
+            "[Skills] Failed to check platform skill admin permission: user=%s",
+            user_id,
+            exc_info=True,
+        )
+        return False
+
+
+def _platform_skill_lock_denial(
+    *,
+    forbidden: bool,
+    enabled: Any,
+    can_manage: bool,
+) -> Optional[str]:
+    """锁罩原因的**唯一**口吻：禁用与无权限是两回事，不能混成一句「不可用」。"""
+    if can_manage:
+        return None
+    disabled = not is_skill_enabled({"enabled": enabled})
+    if forbidden and disabled:
+        return "该技能已被禁用，且当前账号无使用权限，无法查看技能内容"
+    if forbidden:
+        return "当前账号无使用权限，无法查看技能内容"
+    if disabled:
+        return "该技能已被禁用，无法查看技能内容"
+    return None
+
+
+async def _resolve_platform_skill_content_access(
+    skill_id: str,
+    meta: Dict[str, Any],
+    user: Dict[str, Any],
+    session: Optional[AsyncSession],
+) -> tuple[bool, Optional[str]]:
+    """返回 ``(forbidden, 拒绝查看的原因)``；可查看时原因为 ``None``。
+
+    列表页仍会把被禁/禁用技能列出来，但普通用户不能进入详情或经其它只读接口读内容。
+    列表为了可用性在权限查询失败时沿用 fail-open；这里的点请求不再照搬：已经精确点了
+    某个技能却无法校验是否被禁，不能把“未知”当成“可读”，否则权限服务抖动会直接放行
+    正文。查询失败时管理员仍放行，其余用户返回 503。
+
+    只取用户级全局禁用：技能工作台没有 agent 上下文，详情接口也没有 agent_id 参数；
+    智能体级 ``forbidden_skills`` 只用于会话挂载清单，不能张冠李戴成全局禁用。
+    """
+    try:
+        from app.services.ai.skills.policy import get_forbidden_skill_ids_with_resolution
+
+        forbidden_ids, resolved = await get_forbidden_skill_ids_with_resolution(
+            user.get("user_id") or user.get("id"), global_only=True
+        )
+    except Exception:  # noqa: BLE001 - 查询异常同样视为“未知”，不得放行正文
+        logger.warning("[Skills] Failed to resolve forbidden skills for %s", skill_id, exc_info=True)
+        forbidden_ids, resolved = set(), False
+
+    if not resolved:
+        if await _user_can_manage_platform_skills(user, session):
+            return False, None
+        raise HTTPException(
+            status_code=503, detail="暂时无法校验技能访问权限，请稍后重试"
+        )
+    forbidden = str(skill_id) in forbidden_ids
+
+    denial: Optional[str] = None
+    if forbidden or not is_skill_enabled(meta):
+        can_manage = await _user_can_manage_platform_skills(user, session)
+        denial = _platform_skill_lock_denial(
+            forbidden=forbidden,
+            enabled=meta.get("enabled"),
+            can_manage=can_manage,
+        )
+    return forbidden, denial
+
+
+async def _ensure_platform_skill_content_access(
+    skill_id: str,
+    meta: Dict[str, Any],
+    user: Dict[str, Any],
+    session: Optional[AsyncSession],
+) -> bool:
+    forbidden, denial = await _resolve_platform_skill_content_access(
+        skill_id, meta, user, session
+    )
+    if denial:
+        raise HTTPException(status_code=403, detail=denial)
+    return forbidden
+
 
 def validate_new_asset_path(skill_id: str, relative_path: str, asset_type: str) -> str:
     """校验新建资产路径，并返回技能根目录内的绝对路径。"""
@@ -494,6 +609,8 @@ async def list_skills(
 
     每条带 ``forbidden`` 标记：被权限侧禁用（forbidden_skills）的公共技能**仍会返回**——
     前端要显示"技能还在、只是被管理员禁用"而不是让它凭空消失，但会据此置灰不可挂载。
+    被禁用 / 无权限的普通用户请求不再下发 ``description`` 与 ``path``（保留识别字段），
+    平台技能管理员例外；内容读取接口同步拒绝返回正文，不能只靠前端遮住。
 
     ``agent_id`` 决定 ``forbidden`` 的作用域：传了就是「全局 ∪ 该智能体」，不传只有全局。
     这个参数不能省——漏传时前端会把"只在该智能体被禁"的技能显示为可挂载，用户挂上后
@@ -504,16 +621,18 @@ async def list_skills(
     if not os.path.exists(settings.SKILLS_DIR):
         return {"status": "success", "data": []}
 
-    # 策略查询失败不能让整个技能列表 500：退化为"不标记"，可用性优先
+    # 策略查询失败不能让整个技能列表 500：退化为“不标记”，但描述 / 路径仍要脱敏，
+    # 不能把“无法确认权限”当成“没有 forbidden”。
     try:
-        from app.services.ai.skills.policy import get_forbidden_skill_ids
+        from app.services.ai.skills.policy import get_forbidden_skill_ids_with_resolution
 
-        forbidden_skill_ids = await get_forbidden_skill_ids(
+        forbidden_skill_ids, forbidden_resolved = await get_forbidden_skill_ids_with_resolution(
             user.get("user_id") or user.get("id"), agent_id
         )
     except Exception:
         logger.warning("[Skills] Failed to resolve forbidden skills for the catalog", exc_info=True)
         forbidden_skill_ids = set()
+        forbidden_resolved = False
 
     try:
         for item in sorted(os.listdir(settings.SKILLS_DIR)):
@@ -538,6 +657,34 @@ async def list_skills(
         item["publisher"] = {"user_id": info["user_id"], "name": info["name"]} if info else None
         item["scope"] = "global"
         item["overrides_platform"] = False
+
+    # 被禁用 / 当前账号无权限的公共技能仍留在目录里（让用户知道「谁被锁了」），
+    # 但描述与物理路径此刻已经是秘密：前端不渲染之外，清单接口本身也不能再下发。
+    # 管理员例外，否则会失去管理时需要的上下文。
+    locked_platform_items = [
+        item
+        for item in skills_list
+        if item.get("forbidden") or not is_skill_enabled(item)
+    ]
+    if locked_platform_items or not forbidden_resolved:
+        can_manage = await _user_can_manage_platform_skills(user, session)
+    else:
+        can_manage = False
+    if locked_platform_items:
+        for item in locked_platform_items:
+            if _platform_skill_lock_denial(
+                forbidden=bool(item.get("forbidden")),
+                enabled=item.get("enabled"),
+                can_manage=can_manage,
+            ):
+                item["description"] = ""
+                item["path"] = ""
+    if not forbidden_resolved and not can_manage:
+        # 权限集合未知时仍返回条目（列表可用），但全部平台条目的描述 / 路径先按下发
+        # 秘密处理；否则 forbidden 技能会在权限服务故障期间从清单漏出正文摘要。
+        for item in skills_list:
+            item["description"] = ""
+            item["path"] = ""
 
     if include_personal:
         skills_list = _merge_personal_skill_candidates(skills_list, user)
@@ -803,12 +950,14 @@ async def revoke_skill_publication(
 async def preview_skill_md(
     skill_id: str,
     user: Dict = Depends(require_api_key),
+    session: AsyncSession = Depends(get_db_session),
 ):
     """
     只读预览 SKILL.md，供聊天页技能抽屉与只读模式下的技能详情使用。
 
-    仅需登录：平台技能是公共资产，普通用户可以挂载与查看；创建/编辑/删除等
-    管理动作仍由 ``element:skills:admin`` 单独保护。
+    仅需登录：已启用的平台技能可供普通用户查看；被禁用或当前账号无权限时禁止读正文。
+    平台技能管理员例外，否则无法管理被停用的技能。创建/编辑/删除等管理动作仍由
+    ``element:skills:admin`` 单独保护。
     """
     try:
         skill_dir = validate_secure_skill_path(skill_id)
@@ -816,12 +965,14 @@ async def preview_skill_md(
             raise HTTPException(status_code=404, detail="技能未找到")
 
         skill_md_path = os.path.join(skill_dir, "SKILL.md")
+        meta = parse_skill_metadata(skill_id, skill_md_path)
+        await _ensure_platform_skill_content_access(skill_id, meta, user, session)
+
         skill_md_content = ""
         if os.path.exists(skill_md_path):
             with open(skill_md_path, "r", encoding="utf-8") as f:
                 skill_md_content = f.read()
 
-        meta = parse_skill_metadata(skill_id, skill_md_path)
         return {
             "status": "success",
             "data": {
@@ -903,13 +1054,14 @@ async def update_skill_group(
 @router.get("/{skill_id}", response_model=Dict[str, Any])
 async def get_skill_detail(
     skill_id: str,
-    user: Dict = Depends(require_api_key)
+    user: Dict = Depends(require_api_key),
+    session: AsyncSession = Depends(get_db_session),
 ):
     """
     获取指定技能的详情，包括 SKILL.md 文本和物理目录树。
 
-    只读接口：登录用户即可查看（技能工作台的平台技能页签对所有人可见，
-    无 ``element:skills:admin`` 时以只读模式浏览）。
+    只读接口：已启用的平台技能对登录用户可见；被禁用或当前账号无权限的技能只能
+    在列表里看到锁定后的识别信息，详情内容一律 403。平台技能管理员保留管理入口。
     """
     try:
         skill_dir = validate_secure_skill_path(skill_id)
@@ -917,22 +1069,17 @@ async def get_skill_detail(
             raise HTTPException(status_code=404, detail="技能未找到")
             
         skill_md_path = os.path.join(skill_dir, "SKILL.md")
+        meta = parse_skill_metadata(skill_id, skill_md_path)
+        forbidden = await _ensure_platform_skill_content_access(
+            skill_id, meta, user, session
+        )
+
         skill_md_content = ""
         if os.path.exists(skill_md_path):
             with open(skill_md_path, "r", encoding="utf-8") as f:
                 skill_md_content = f.read()
-                
-        meta = parse_skill_metadata(skill_id, skill_md_path)
+
         file_tree = get_file_tree(skill_dir, skill_dir)
-
-        # 详情里也要告诉用户「为什么页面上有、聊天里用不了」：被权限侧禁用的公共技能
-        # 列表页仍会返回（见列表端点的 forbidden 标记说明），详情页同样是只读展示。
-        try:
-            from app.services.ai.skills.policy import get_forbidden_skill_ids
-
-            forbidden = str(skill_id) in await get_forbidden_skill_ids()
-        except Exception:  # noqa: BLE001 - 权限查询失败不能阻断详情查看
-            forbidden = False
 
         return {
             "status": "success",
@@ -957,17 +1104,22 @@ async def get_skill_detail(
 async def get_skill_file_content(
     skill_id: str,
     path: str,
-    user: Dict = Depends(require_api_key)
+    user: Dict = Depends(require_api_key),
+    session: AsyncSession = Depends(get_db_session),
 ):
     """
     在线读取指定技能目录下的文本文件内容 (如脚本文件)。
 
-    只读接口：登录用户即可查看；仍受 ``EDITABLE_TEXT_EXTENSIONS`` 白名单限制，
+    只读接口：已启用的技能对登录用户可见；被禁用 / 无权限的公共技能与详情一样
+    不可读内容，平台技能管理员例外。仍受 ``EDITABLE_TEXT_EXTENSIONS`` 白名单限制，
     二进制与非文本文件（含无扩展名文件）不可读。写入走 PUT 同路径，仍需
     ``element:skills:admin``。
     """
     try:
         file_path = validate_secure_skill_path(skill_id, path)
+        skill_dir = validate_secure_skill_path(skill_id)
+        meta = parse_skill_metadata(skill_id, os.path.join(skill_dir, "SKILL.md"))
+        await _ensure_platform_skill_content_access(skill_id, meta, user, session)
         if not os.path.exists(file_path):
             raise HTTPException(status_code=404, detail="文件不存在")
             
@@ -998,6 +1150,9 @@ async def audit_platform_skill_credentials(
         skill_dir = validate_secure_skill_path(skill_id)
         if not os.path.exists(skill_dir) or not os.path.isdir(skill_dir):
             raise HTTPException(status_code=404, detail="技能未找到")
+
+        meta = parse_skill_metadata(skill_id, os.path.join(skill_dir, "SKILL.md"))
+        await _ensure_platform_skill_content_access(skill_id, meta, user, session)
 
         user_id = str(user.get("user_id") or user.get("id") or "")
         dept_code = str(user.get("dept_code") or "") or None
@@ -1041,6 +1196,9 @@ async def get_platform_skill_env_bindings(
         if not os.path.exists(skill_dir) or not os.path.isdir(skill_dir):
             raise HTTPException(status_code=404, detail="技能未找到")
 
+        meta = parse_skill_metadata(skill_id, os.path.join(skill_dir, "SKILL.md"))
+        await _ensure_platform_skill_content_access(skill_id, meta, user, session)
+
         user_id = str(user.get("user_id") or user.get("id") or "")
         dept_code = str(user.get("dept_code") or "") or None
         is_system_admin = _can_manage_platform_skill_global_env(user)
@@ -1073,6 +1231,9 @@ async def update_platform_skill_env_bindings(
         skill_dir = validate_secure_skill_path(skill_id)
         if not os.path.exists(skill_dir) or not os.path.isdir(skill_dir):
             raise HTTPException(status_code=404, detail="技能未找到")
+
+        meta = parse_skill_metadata(skill_id, os.path.join(skill_dir, "SKILL.md"))
+        await _ensure_platform_skill_content_access(skill_id, meta, user, session)
 
         user_id = str(user.get("user_id") or user.get("id") or "")
         dept_code = str(user.get("dept_code") or "") or None

@@ -2,6 +2,16 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-24 技能工作台 · 禁用/无权限平台技能红色锁罩原型
+
+|---|---|---|---|---|
+| 平台技能被管理员禁用或当前账号无权限时，卡片整体变红色带锁罩：保留名称 / 平台 / 分组 / ID 及原因文案，不渲染描述与正文；点击、回车、空格只弹原因提示，不打开详情；无权限与已禁用分别给出处理指引。原型同时提供正常技能详情抽屉对照、卡片 / 列表视图、按原因和分组筛选、搜索（隐藏描述不参与命中）与移动端布局。 | `prototypes/2026-12-24-skill-locked-access.html`（新增）、`prototypes/index.html`（`python prototypes/build_index.py` 重建）、`tests/CHECKLIST.md` | 用户贴出技能卡片「无权限 / 已禁用」红框截图，要求不允许点击进入、不能查看技能内容，并先看「红色带锁遮罩」原型 | ✅ 原型自检：内联脚本 `node --check` 通过；CDP 1440×1200 / 390×844 验证 6 张卡片 / 2 张锁定卡、锁定卡点击与 Enter 只弹 toast 且抽屉不打开、正常卡可开详情、列表锁定行同样拦截、筛选 / 搜索 / 清空 / 视图切换可用、隐藏描述不被搜索命中、无横向溢出、无 console error；**仅出原型，未改业务实现，未跑 pytest** | 2026-12-24 |
+
+## 2026-12-24 技能工作台 · 禁用/无权限平台技能红色锁罩落地
+
+|---|---|---|---|---|
+| 技能工作台公共技能锁罩落地：已禁用 / 无权限的平台技能在卡片、桌面表格与移动端列表中统一显示红色带锁遮罩，隐藏描述与路径（保留名称 / 平台 / 分组 / ID），点击、回车、空格只弹原因提示、不打开详情；搜索不再用隐藏描述命中。共用判定收敛到 `skillContentLock.ts`，平台管理员保留管理入口，个人技能不受影响。后端同步守卫详情 / preview / 文件 / 凭据体检 / 环境变量绑定接口（403），并在普通用户清单里将锁定项的 description / path 置空；文件访问层同步把 `enabled:false` 纳入 `is_forbidden_platform_skill_path`，文件浏览器 / 原生 Read·Glob·Grep 也不能再读禁用技能正文。复查后内容接口对权限解析失败改为 fail-closed（503）；列表保持可用，但 forbidden 集合解析失败时不再下发可能属于被禁技能的描述 / 路径；权限撤销 / 授权时同步清平台技能管理员缓存，避免文件读闸最长 60 秒沿用旧权限；文件层管理员豁免与工作台统一为 `element:skills:admin`，fs 路由预热管理员权限缓存；enabled 快照缓存键补 ctime / inode 避免同 mtime+size 恢复误命中；锁定态不再显示发布人 / 来源 / 更新时间；卡片 / 移动列表 / 表格键盘事件加 `.self`，避免截获内部开关与「⋯」按钮；锁定行和移动列表项补齐键盘入口。 | 前端：`frontend/src/utils/skillContentLock.ts`（新增）、`frontend/src/views/SkillsManagement.vue`；后端：`app/api/portal/endpoints/skills.py`、`app/utils/fs_access.py`、`app/services/ai/skills/policy.py`、`app/services/ai/skills/platform_admin.py`、`app/api/v1/endpoints/fs.py`、`app/services/permission_service.py`；测试：`tests/frontend/test_skill_content_lock_behavior.py`（新增）、`tests/frontend/test_skill_content_lock_contract.py`（新增）、`tests/frontend/test_skill_forbidden_badge_contract.py`、`tests/api/test_skills_content_lock.py`（新增）、`tests/ai/test_forbidden_skills_read_guard.py`、`tests/test_skills_management.py`、`tests/services/ai/test_platform_skill_admin.py`、`tests/services/test_auth_permission_cache_invalidate.py`、`tests/services/test_permission_cache_bulk_invalidate.py` | 用户在确认「技能工作台 · 禁用与无权限技能红色锁罩原型」后要求「落地开发」 | ✅ `tests/api/test_skills_content_lock.py` 16 passed；技能 / 权限缓存相关后端定向 275 passed / 1 skipped；改动公共 `fs_access` 后引用它的后端测试 947 passed；预热依赖相关补充 78 passed；前端 `pytest --confcutdir=tests/frontend tests/frontend -k skill` 281 passed / 1 skipped；引用 `SkillsManagement.vue` 的 33 个契约文件 241 passed；`vue-tsc -b` exit 0；`compile_vue_templates.cjs` 405 SFC / 0 problems；未跑全量、未执行 `./dev.sh` 与 `git commit` | 2026-12-24 |
+
 ## 2026-12-24 模型管理 · 自定义请求头与 1–4 分区折叠落地
 
 |---|---|---|---|---|

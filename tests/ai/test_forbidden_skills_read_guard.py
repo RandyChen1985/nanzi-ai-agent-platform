@@ -24,9 +24,10 @@ from unittest.mock import AsyncMock, PropertyMock, patch
 
 import pytest
 
-from app.services.ai.skills import policy as skill_policy
+from app.services.ai.skills import platform_admin, policy as skill_policy
 from app.services.ai.tools.resource_catalog_tools import list_accessible_directories
 from app.utils import fs_access
+from app.utils.skill_metadata import toggle_skill_enabled_in_file
 
 
 pytestmark = pytest.mark.no_infrastructure
@@ -39,8 +40,10 @@ ADMIN_INFO = {"u_id_val": 1, "id": 1, "user_id": 1, "user_name": "alice", "role"
 def _clean_sync_cache():
     """同步读缓存是进程内状态：用例之间必须互不污染。"""
     skill_policy.clear_forbidden_skill_cache()
+    platform_admin.clear_platform_skill_admin_cache()
     yield
     skill_policy.clear_forbidden_skill_cache()
+    platform_admin.clear_platform_skill_admin_cache()
 
 
 def _write_skill(root: Path, skill_id: str, *, name: str | None = None) -> Path:
@@ -164,6 +167,100 @@ def test_forbidden_skill_dir_is_denied_on_every_read_path(skills_root):
     assert fs_access.is_path_allowed(str(skills_root / "gamma"), USER_INFO) is False
     with pytest.raises(Exception):
         fs_access.assert_path_allowed(forbidden_skill_md, USER_INFO)
+
+
+def test_disabled_skill_dir_is_denied_on_every_read_path(skills_root):
+    """enabled:false 的技能目录同样不能从统一文件 API / 原生文件工具读正文。
+
+    只在新 skills 端点拦详情不够：技能根是公共可读根，文件浏览器与 Read/Glob/Grep
+    共用 ``is_path_allowed`` / ``is_runtime_path_allowed``。disabled 必须和 forbidden
+    在同一道读判定里收口，否则普通用户能直接下载 SKILL.md 与脚本绕过页面锁罩。
+    """
+    disabled_dir = skills_root / "disabled-skill"
+    disabled_dir.mkdir()
+    (disabled_dir / "SKILL.md").write_text(
+        "---\nname: disabled-skill\ndescription: 不该被普通用户读到\nenabled: false\n---\n\n"
+        "# disabled-skill\n\n这段正文也不该从文件接口漏出去。\n",
+        encoding="utf-8",
+    )
+    disabled_md = str(disabled_dir / "SKILL.md")
+
+    assert fs_access.is_runtime_path_allowed(disabled_md, USER_INFO) is False
+    assert fs_access.is_runtime_path_allowed(str(disabled_dir), USER_INFO) is False
+    assert fs_access.is_path_allowed(disabled_md, USER_INFO) is False
+    assert fs_access.is_forbidden_platform_skill_path(disabled_md, USER_INFO) is True
+    # 相邻的启用技能仍然可读，不能被一刀切。
+    assert fs_access.is_runtime_path_allowed(str(skills_root / "alpha" / "SKILL.md"), USER_INFO) is True
+    assert fs_access.is_path_allowed(str(skills_root / "alpha" / "SKILL.md"), USER_INFO) is True
+    # 管理员依然可管理（不受读闸影响）。
+    assert fs_access.is_forbidden_platform_skill_path(disabled_md, ADMIN_INFO) is False
+    # 读判定缓存随文件 mtime/size 失效：管理员重新启用后，普通用户又能读到。
+    assert toggle_skill_enabled_in_file(str(disabled_dir / "SKILL.md"), True) is True
+    assert fs_access.is_runtime_path_allowed(disabled_md, USER_INFO) is True
+
+
+def test_platform_skill_admin_permission_is_honored_in_fs_guard(skills_root):
+    """``element:skills:admin`` 的非系统管理员，技能工作台能管理，文件层也不能被误锁。"""
+    skill_dir = skills_root / "managed-disabled"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: managed-disabled\nenabled: false\n---\n\n# body\n",
+        encoding="utf-8",
+    )
+    md_path = str(skill_dir / "SKILL.md")
+    assert fs_access.is_runtime_path_allowed(md_path, USER_INFO) is False
+
+    platform_admin.remember_platform_skill_admin(USER_INFO["user_id"], True)
+
+    assert fs_access.is_forbidden_platform_skill_path(md_path, USER_INFO) is False
+    assert fs_access.is_runtime_path_allowed(md_path, USER_INFO) is True
+    assert fs_access.is_path_allowed(md_path, USER_INFO) is True
+
+
+@pytest.mark.asyncio
+async def test_fs_router_dependency_also_primes_platform_skill_admin(monkeypatch):
+    """文件浏览器请求进入路由时，平台技能管理权限的同步缓存也必须先被预热。"""
+    from app.api.v1.endpoints import fs as fs_endpoint
+
+    calls: list[str] = []
+
+    async def fake_prime_forbidden(**kwargs):
+        calls.append("forbidden")
+
+    async def fake_prime_admin(user_info, db=None):
+        calls.append("admin")
+        return True
+
+    monkeypatch.setattr(
+        skill_policy, "prime_forbidden_skill_cache", fake_prime_forbidden
+    )
+    monkeypatch.setattr(
+        platform_admin, "prime_platform_skill_admin", fake_prime_admin
+    )
+
+    await fs_endpoint._prime_forbidden_skill_cache(user_info=USER_INFO, db=object())
+
+    assert calls == ["forbidden", "admin"]
+
+
+def test_disabled_snapshot_cache_tracks_content_not_only_mtime_and_size(skills_root):
+    """``cp -p`` / 备份恢复可以同时保留 mtime 与文件大小，但内容已经被启用时不能沿用旧禁用值。"""
+    skill_dir = skills_root / "restored-skill"
+    skill_dir.mkdir()
+    skill_md = skill_dir / "SKILL.md"
+    text = "---\nname: restored-skill\nenabled: false\n---\n\n# restored\n"
+    skill_md.write_text(text, encoding="utf-8")
+    before = os.stat(skill_md)
+
+    assert fs_access.is_runtime_path_allowed(str(skill_md), USER_INFO) is False
+
+    # 内容翻成 enabled: true，但用尾随空格补齐成完全相同的字节数，并恢复原 mtime。
+    skill_md.write_text(text.replace("enabled: false", "enabled: true "), encoding="utf-8")
+    os.utime(skill_md, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = os.stat(skill_md)
+    assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+
+    assert fs_access.is_runtime_path_allowed(str(skill_md), USER_INFO) is True
 
 
 def test_not_forbidden_skills_stay_readable(skills_root):

@@ -101,11 +101,20 @@ def can_manage_platform_skills(user_info: Optional[Dict[str, Any]] = None) -> bo
 
     身份缺失、缓存未命中、缓存为 False → 一律 False（fail-closed）。
     """
+    return get_platform_skill_admin_cached(user_info) is True
+
+
+def get_platform_skill_admin_cached(user_info: Optional[Dict[str, Any]] = None) -> Optional[bool]:
+    """返回缓存里的平台技能管理权限快照；缓存缺失返回 None，不把它当 False。
+
+    给文件访问层这类热路径做“缓存缺失才异步预热”的判断用：明确的 False 是有效结论，
+    不需要每个请求都再查一次；None 才需要 ``prime_platform_skill_admin``。
+    """
     if not isinstance(user_info, dict) or not user_info:
-        return False
+        return None
     if _has_admin_role(user_info):
         return True
-    return _cached_allowed(resolve_user_id_from_user_info(user_info)) is True
+    return _cached_allowed(resolve_user_id_from_user_info(user_info))
 
 
 async def prime_platform_skill_admin(
