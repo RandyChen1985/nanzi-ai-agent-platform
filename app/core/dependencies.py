@@ -120,6 +120,11 @@ async def require_api_key(
     if session_cookie_name:
         _renew_session_cookie(request, response, session_cookie_name, api_key)
 
+    # 认证成功后供模型上下文参数读取：Embedding、RAGFlow 等直调模型也要拿到
+    # 当前用户，不能只靠聊天入口自己设置。该 ContextVar 随当前 HTTP 请求协程隔离。
+    from app.utils.context import current_user_info
+
+    current_user_info.set(user_info)
     return user_info
 
 async def require_admin(user: Dict = Depends(require_api_key)) -> Dict:
@@ -228,6 +233,4 @@ async def verify_v1_api_access(
         )
 
     return user_info
-
-
 

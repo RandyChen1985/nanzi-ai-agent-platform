@@ -261,16 +261,19 @@ async def test_connection(
             test_key = payload.embed_api_key if payload else None
             test_model = payload.embed_model_name if payload else None
             provider: Optional[str] = None
+            embed_custom_headers: dict[str, str] = {}
 
             if embed_source == "registry":
                 log("Source: Model Registry (with credential resolver)")
                 if not test_model and not embed_model_id:
                     test_model = await ConfigService.get("embed_model_name", default="")
-                test_url, test_key, test_model, provider = await EmbeddingClient.resolve_registry_connection(
+                connection = await EmbeddingClient.resolve_registry_connection(
                     model_ref=str(test_model or "").strip(),
                     model_record_id=embed_model_id or None,
                     strict=True,
                 )
+                test_url, test_key, test_model, provider = connection
+                embed_custom_headers = getattr(connection, "custom_headers", {}) or {}
             else:
                 # manual 或存量未指定来源：优先使用 Payload 中的临时测试参数
                 # 清洗掩码参数（如果包含 '*' 或者是全 '.'，说明是前端脱敏展示的伪密钥，不能用于真实测试，需降级读取数据库）
@@ -319,12 +322,14 @@ async def test_connection(
                         test_url = await ConfigService.get("llm_base_url")
                     if not test_key:
                         test_key = await ConfigService.get("llm_api_key")
-                    test_url, test_key, test_model, provider = await EmbeddingClient.resolve_registry_connection(
+                    connection = await EmbeddingClient.resolve_registry_connection(
                         model_ref=str(test_model or "").strip(),
                         fallback_url=str(test_url or "").strip(),
                         fallback_key=str(test_key or "").strip(),
                         strict=False,
                     )
+                    test_url, test_key, test_model, provider = connection
+                    embed_custom_headers = getattr(connection, "custom_headers", {}) or {}
 
             test_url = (test_url or "").strip()
             test_key = (test_key or "").strip()
@@ -360,6 +365,8 @@ async def test_connection(
                 headers.pop("Authorization", None)
                 if test_key:
                     headers["api-key"] = test_key
+            if embed_custom_headers:
+                headers.update(embed_custom_headers)
 
             log(f"Sending test vector request to: {request_url}")
             payload_data = {"model": test_model, "input": "hello"}

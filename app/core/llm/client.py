@@ -130,6 +130,7 @@ class LLMFactory:
         source: str | None = None,
         api_protocol: str | None = None,
         supported_reasoning_efforts: list[str] | tuple[str, ...] | None = None,
+        custom_headers: dict[str, str] | None = None,
     ) -> AgentScopeLLMHandle:
         final_api_key = api_key or (settings.LLM_API_KEY if settings.LLM_API_KEY else None)
         final_base_url = base_url or (settings.LLM_BASE_URL if settings.LLM_BASE_URL else None)
@@ -171,6 +172,11 @@ class LLMFactory:
                 tuple(supported_reasoning_efforts)
                 if supported_reasoning_efforts is not None
                 else None
+            ),
+            custom_headers=(
+                tuple((str(key), str(value)) for key, value in custom_headers.items())
+                if custom_headers
+                else ()
             ),
         )
         if protocol == "responses":
@@ -216,6 +222,8 @@ async def get_llm_async(streaming: bool = False, **kwargs) -> Optional[AgentScop
     explicit_thinking_config = bool(
         kwargs.pop("explicit_thinking_config", False)
     )
+    custom_headers_provided = "custom_headers" in kwargs
+    custom_headers = kwargs.get("custom_headers")
     reasoning_effort_was_provided = "reasoning_effort" in kwargs
     db_model_name = await ConfigServiceProxy.get("llm_model_name")
     model = kwargs.get("model") or db_model_name or settings.LLM_MODEL_NAME or "default-model"
@@ -330,6 +338,15 @@ async def get_llm_async(streaming: bool = False, **kwargs) -> Optional[AgentScop
     if not base_url:
         base_url = await ConfigServiceProxy.get("llm_base_url") or settings.LLM_BASE_URL
 
+    if ai_model is not None and not custom_headers_provided:
+        from app.services.ai.model_custom_headers import resolve_model_custom_headers
+
+        custom_headers = await resolve_model_custom_headers(
+            getattr(ai_model, "custom_headers", None),
+            target_url=base_url,
+            model_ref=model,
+        )
+
     db_temp = await ConfigServiceProxy.get("llm_temperature")
     # 显式入参 > 会话级覆盖 > 系统全局：会话覆盖此前在这条通道上被完全忽略，
     # 导致同一个输入框温度开关在不同链路行为不一致。
@@ -381,5 +398,7 @@ async def get_llm_async(streaming: bool = False, **kwargs) -> Optional[AgentScop
         factory_kwargs["api_protocol"] = api_protocol
     if source is not None:
         factory_kwargs["source"] = source
+    if custom_headers:
+        factory_kwargs["custom_headers"] = dict(custom_headers)
 
     return LLMFactory.get_chat_model(**factory_kwargs)

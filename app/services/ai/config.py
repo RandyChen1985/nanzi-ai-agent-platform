@@ -1,7 +1,7 @@
 import logging
 import re
-from dataclasses import dataclass
-from typing import Optional, Dict
+from dataclasses import dataclass, field
+from typing import Any, Optional, Dict
 from app.schemas.agent import ChatConfig
 from app.core.llm.client import get_llm
 from app.services.config_service import ConfigService
@@ -56,6 +56,9 @@ class RuntimeModelInfo:
     # 模型引用的凭据不可用时的原因；非空时调用方不得退回系统默认 api_key。
     # 不进 public_dict（密钥来源错误只给调用方，不随可观测性数据外发）。
     credential_error: str | None = None
+    # 内部字段：注册模型记录本身，供 get_configured_llm 按当前用户解析
+    # custom_headers。禁止进入 public_dict / 观测载荷；repr 也不输出。
+    registered_model: Any = field(default=None, repr=False, compare=False)
 
     def public_dict(self) -> Dict[str, object]:
         payload: Dict[str, object] = {
@@ -228,6 +231,7 @@ async def resolve_runtime_model_info(
                     getattr(registered, "supported_reasoning_efforts", None)
                 )
             ),
+            registered_model=registered,
         )
 
     return RuntimeModelInfo(
@@ -328,6 +332,16 @@ class AgentConfigProvider:
         api_protocol = getattr(runtime_model_info, "api_protocol", None) or "chat_completions"
         if api_protocol != "chat_completions":
             llm_kwargs["api_protocol"] = api_protocol
+        if runtime_model_info.registered_model is not None:
+            from app.services.ai.model_custom_headers import resolve_model_custom_headers
+
+            custom_headers = await resolve_model_custom_headers(
+                getattr(runtime_model_info.registered_model, "custom_headers", None),
+                target_url=base_url,
+                model_ref=model,
+            )
+            if custom_headers:
+                llm_kwargs["custom_headers"] = custom_headers
         # 复用上面已加载的 llm_config，避免每轮为超时单独再查一次配置。
         llm_kwargs["read_timeout"] = parse_llm_request_read_timeout(
             get_val(LLM_REQUEST_READ_TIMEOUT_KEY, None)

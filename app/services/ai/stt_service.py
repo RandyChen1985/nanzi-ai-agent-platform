@@ -11,7 +11,7 @@ import io
 import logging
 import time
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 
@@ -117,6 +117,8 @@ class ResolvedSTTModel:
     api_key: Optional[str]
     # 模型 API Key 来自凭据引用且解析失败时的原因；非空时 stt_model_config_issue 直接报它。
     credential_error: Optional[str] = None
+    # 按当前用户/凭据解析后的自定义 HTTP 请求头；不影响 api_key 的显式 auth 头。
+    custom_headers: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -141,6 +143,8 @@ def resolve_stt_protocol(provider: Optional[str]) -> str:
 
 async def resolve_default_stt_model(
     session: Optional[AsyncSession] = None,
+    *,
+    user_info: Optional[dict] = None,
 ) -> Optional[ResolvedSTTModel]:
     """读取系统默认语音模型配置（stt_model_name），校验其在模型注册表中存在且已启用。"""
     from app.models.ai_model import AIModel
@@ -204,6 +208,21 @@ async def resolve_default_stt_model(
         # 而不是让 /audio/status 直接 500、前端静默隐藏麦克风。
         credential_error = str(exc)
 
+    custom_headers: dict[str, str] = {}
+    try:
+        from app.services.ai.model_custom_headers import resolve_model_custom_headers
+
+        custom_headers = await resolve_model_custom_headers(
+            getattr(model, "custom_headers", None),
+            target_url=effective_base_url or None,
+            model_ref=str(model.model_id or ""),
+            session=session,
+            user_info=user_info,
+        )
+    except (ModelCredentialError, ValueError) as exc:
+        if credential_error is None:
+            credential_error = str(exc)
+
     return ResolvedSTTModel(
         id=str(model.id),
         name=str(model.name),
@@ -212,6 +231,7 @@ async def resolve_default_stt_model(
         api_base_url=effective_base_url,
         api_key=api_key or None,
         credential_error=credential_error,
+        custom_headers=custom_headers,
     )
 
 
@@ -606,6 +626,7 @@ async def transcribe_audio_bytes(
     language: Optional[str] = None,
     prompt: Optional[str] = None,
     timeout: float = 60.0,
+    custom_headers: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """调用语音识别接口完成转文字（按供应商自动适配协议，无需调用方选择）。"""
     if not audio_bytes:
@@ -640,6 +661,8 @@ async def transcribe_audio_bytes(
         request_url = f"{request_url}{separator}api-version={api_version}"
     elif clean_api_key:
         headers["Authorization"] = f"Bearer {clean_api_key}"
+    if custom_headers:
+        headers.update(custom_headers)
 
     # 剥离 `;codecs=opus` 等参数，避免部分 OpenAI 兼容网关做严格 MIME 匹配时返回 400
     clean_content_type = (
@@ -808,6 +831,7 @@ async def test_stt_connection(
     model_id: str,
     api_key: Optional[str],
     api_base_url: Optional[str],
+    custom_headers: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """发送 300ms 静音 WAV 探测语音识别模型连通性。"""
     wav_bytes = build_silent_wav_bytes(duration_ms=300)
@@ -820,6 +844,7 @@ async def test_stt_connection(
         filename="ping.wav",
         content_type="audio/wav",
         timeout=15.0,
+        custom_headers=custom_headers,
     )
     return {
         "status": "success",

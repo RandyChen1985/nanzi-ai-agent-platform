@@ -6,6 +6,7 @@ import { useToast } from '../../composables/useToast'
 import { useUser } from '../../composables/useUser'
 import ConfirmModal from '../ConfirmModal.vue'
 import ModelUsageDrawer from './ModelUsageDrawer.vue'
+import ModelCustomHeadersEditor from './ModelCustomHeadersEditor.vue'
 import CredentialPicker from '../secrets/CredentialPicker.vue'
 import type { CredentialPickerItem } from '../../utils/credentialPicker'
 import {
@@ -47,7 +48,15 @@ import {
   Squares2X2Icon,
   KeyIcon,
   ShieldCheckIcon,
+  ChevronDownIcon,
 } from '@heroicons/vue/24/outline'
+import {
+  customHeaderRowsCount,
+  customHeaderRowsFromModel,
+  serializeCustomHeaderRows,
+  validateCustomHeaderRows,
+  type ModelCustomHeaderRow,
+} from '../../utils/modelCustomHeaders'
 
 const { showToast } = useToast()
 const { hasPermission } = useUser()
@@ -116,6 +125,60 @@ const savingModel = ref(false)
 const showAdvancedModelOptions = ref(false)
 const showTemperatureGuide = ref(false)
 const showApiKey = ref(false)
+const customHeaderRows = ref<ModelCustomHeaderRow[]>([])
+const customHeadersLoadError = ref('')
+const customHeadersPayload = computed(() => serializeCustomHeaderRows(customHeaderRows.value))
+const customHeadersCount = computed(() => customHeaderRowsCount(customHeaderRows.value))
+const customHeadersError = computed(() => validateCustomHeaderRows(customHeaderRows.value))
+const customHeadersSummary = computed(() => {
+  if (customHeadersLoadError.value) return '已配置 · 读取失败'
+  return customHeadersCount.value
+    ? `已配 ${customHeadersCount.value} 项 · 调用时附加`
+    : '可选 · 调用时附加'
+})
+type ModelSectionKey = 'supplier' | 'identity' | 'reasoning' | 'headers'
+const collapsedModelSections = ref<Record<ModelSectionKey, boolean>>({
+  supplier: false,
+  identity: false,
+  reasoning: false,
+  headers: false,
+})
+const allModelSectionsCollapsed = computed(() =>
+  (Object.values(collapsedModelSections.value) as boolean[]).every(Boolean),
+)
+function toggleModelSection(section: ModelSectionKey) {
+  collapsedModelSections.value[section] = !collapsedModelSections.value[section]
+}
+function toggleAllModelSections() {
+  const nextCollapsed = !allModelSectionsCollapsed.value
+  collapsedModelSections.value = {
+    supplier: nextCollapsed,
+    identity: nextCollapsed,
+    reasoning: nextCollapsed,
+    headers: nextCollapsed,
+  }
+}
+function resetModelSections() {
+  collapsedModelSections.value = {
+    supplier: false,
+    identity: false,
+    reasoning: false,
+    headers: false,
+  }
+}
+function ensureCustomHeadersValid() {
+  if (customHeadersLoadError.value) {
+    showToast(customHeadersLoadError.value, 'warning')
+    return false
+  }
+  if (!customHeadersError.value) return true
+  showToast(customHeadersError.value, 'warning')
+  return false
+}
+function resetUnreadableCustomHeaders() {
+  customHeadersLoadError.value = ''
+  customHeaderRows.value = []
+}
 /** API Key 来源二选一：手动输入 / 从凭据选择。默认手动（保持现状）。 */
 const apiKeySource = ref<ModelApiKeySource>('manual')
 /** 打开抽屉时的来源：用于提示「保存会解除原凭据引用」等切换影响。 */
@@ -931,6 +994,7 @@ const discoverProviderModels = async () => {
         apiKeyInputRef.value?.focus()
         return
     }
+    if (!ensureCustomHeadersValid()) return
     const sessionSeq = modalSessionSeq
     const opSeq = ++diagnosticOpSeq
     const reqSeq = ++discoverReqSeq
@@ -946,6 +1010,7 @@ const discoverProviderModels = async () => {
             api_key: apiKeySource.value === 'manual' ? modelForm.value.api_key : undefined,
             api_key_credential_id: apiKeySource.value === 'credential' ? apiKeyCredentialId.value : undefined,
             model_config_id: switchedFromCredentialToManual.value ? undefined : modelForm.value.id,
+            custom_headers: customHeadersPayload.value,
         })
         if (sessionSeq !== modalSessionSeq || opSeq !== diagnosticOpSeq || !showModelModal.value) return
         discoveredModels.value = response.data.models || []
@@ -1230,6 +1295,7 @@ const modelApiProtocolProbeContextKey = computed(() => JSON.stringify([
     normalizeTemperature(modelForm.value.temperature),
     switchedFromCredentialToManual.value,
     modelThinkingTestPayload(),
+    customHeadersPayload.value,
 ]))
 
 watch(modelApiProtocolProbeContextKey, () => {
@@ -1323,6 +1389,7 @@ const detectModelApiProtocols = async () => {
         showToast('已解除凭据引用，请填写新的 API Key 再检测', 'warning')
         return
     }
+    if (!ensureCustomHeadersValid()) return
 
     const sessionSeq = modalSessionSeq
     const opSeq = ++modelApiProtocolProbeSeq
@@ -1363,6 +1430,7 @@ const detectModelApiProtocols = async () => {
                     temperature: normalizeTemperature(modelForm.value.temperature),
                     model_config_id: switchedFromCredentialToManual.value ? undefined : editingId,
                     api_protocol: protocol,
+                    custom_headers: customHeadersPayload.value,
                     ...modelThinkingTestPayload(),
                 })
                 const data = response.data
@@ -1437,6 +1505,7 @@ const testCurrentModel = async () => {
             'warning',
         )
     }
+    if (!ensureCustomHeadersValid()) return
     const protocolAtRequest: ModelApiProtocol = effectiveModelApiProtocol.value
     const sessionSeq = modalSessionSeq
     const opSeq = ++diagnosticOpSeq
@@ -1458,6 +1527,7 @@ const testCurrentModel = async () => {
             temperature: normalizeTemperature(modelForm.value.temperature),
             model_config_id: switchedFromCredentialToManual.value ? undefined : editingId,
             api_protocol: protocolAtRequest,
+            custom_headers: customHeadersPayload.value,
             ...modelThinkingTestPayload(),
         })
         const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt))
@@ -1584,6 +1654,9 @@ const openModelModalInternal = (model?: AIModel, isClone = false) => {
             is_active: true,
         })
     }
+    customHeaderRows.value = model ? customHeaderRowsFromModel(model.custom_headers) : []
+    customHeadersLoadError.value = model?.custom_headers_error || ''
+    resetModelSections()
     lastProvider.value = String(modelForm.value.provider || 'openai')
     initialModelType.value = String(modelForm.value.type || 'llm')
     apiKeySource.value = resolveApiKeySource(modelForm.value)
@@ -1645,6 +1718,7 @@ const saveModel = async (skipManualKeyConfirm = false) => {
         showToast('模型 ID 已存在，请更换后再保存', 'warning')
         return
     }
+    if (!ensureCustomHeadersValid()) return
     if (apiKeySource.value === 'credential' && !ensureApiKeySourceReady()) return
     if (manualKeyRequiredAfterCredentialSwitch.value) {
         // 从凭据切回手动输入时不回显任何密钥：必须重新填写，避免「以为还在用凭据」。
@@ -1686,6 +1760,7 @@ const saveModel = async (skipManualKeyConfirm = false) => {
             allow_disable_thinking: modelForm.value.allow_disable_thinking,
             reasoning_effort: modelForm.value.reasoning_effort,
             supported_reasoning_efforts: modelForm.value.supported_reasoning_efforts,
+            custom_headers: customHeadersPayload.value,
             is_active: modelForm.value.is_active,
         }
         if (apiKeySource.value === 'credential') {
@@ -2800,6 +2875,17 @@ onBeforeUnmount(() => {
                 </header>
 
                 <div class="min-h-0 flex-1 overflow-y-auto px-[22px] py-[18px] custom-scrollbar">
+                <div class="mb-2 flex items-center justify-end">
+                    <button
+                        type="button"
+                        class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                        :aria-label="allModelSectionsCollapsed ? '展开全部模型配置分区' : '折叠全部模型配置分区'"
+                        @click="toggleAllModelSections"
+                    >
+                        <ChevronDownIcon class="h-3 w-3 transition-transform" :class="{ 'rotate-180': allModelSectionsCollapsed }" />
+                        {{ allModelSectionsCollapsed ? '展开全部' : '折叠全部' }}
+                    </button>
+                </div>
                 <!-- 复制模型时密钥按安全要求不会带出，必须在表单最上方说明，
                      否则用户会以为「留空 = 沿用原模型密钥」。 -->
                 <div
@@ -2826,14 +2912,20 @@ onBeforeUnmount(() => {
                 <!-- 分区 1：供应商与鉴权 -->
                 <section class="model-drawer-section">
                     <div class="model-section-head">
-                        <h4 class="model-section-title">
+                        <button
+                            type="button"
+                            class="model-section-title model-section-toggle"
+                            :aria-expanded="!collapsedModelSections.supplier"
+                            @click="toggleModelSection('supplier')"
+                        >
                             <span class="model-section-idx">1</span>
                             <span>供应商与鉴权</span>
-                        </h4>
+                            <ChevronDownIcon class="model-section-chevron" :class="{ 'is-collapsed': collapsedModelSections.supplier }" />
+                        </button>
                         <span class="text-[11.5px] text-slate-400">配置 API 接入地址与密钥</span>
                     </div>
 
-                    <div class="space-y-3">
+                    <div v-show="!collapsedModelSections.supplier" class="space-y-3">
                         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                             <div class="min-w-0">
                                 <div class="model-field-head">
@@ -2988,16 +3080,22 @@ onBeforeUnmount(() => {
                 </section>
 
                 <!-- 分区 2：模型标识与类型 -->
-                <section class="model-drawer-section" :class="{ 'model-drawer-section-last': isNonChatModelType(modelForm.type) }">
+                <section class="model-drawer-section">
                     <div class="model-section-head">
-                        <h4 class="model-section-title">
+                        <button
+                            type="button"
+                            class="model-section-title model-section-toggle"
+                            :aria-expanded="!collapsedModelSections.identity"
+                            @click="toggleModelSection('identity')"
+                        >
                             <span class="model-section-idx">2</span>
                             <span>模型标识与类型</span>
-                        </h4>
+                            <ChevronDownIcon class="model-section-chevron" :class="{ 'is-collapsed': collapsedModelSections.identity }" />
+                        </button>
                         <span class="text-[11.5px] text-slate-400">Model ID 全局唯一，支持一键拉取</span>
                     </div>
 
-                    <div class="space-y-3">
+                    <div v-show="!collapsedModelSections.identity" class="space-y-3">
                         <div>
                             <div class="model-field-head">
                                 <label class="model-field-label">模型 ID (API) <span class="text-rose-500">*</span></label>
@@ -3230,16 +3328,22 @@ onBeforeUnmount(() => {
                 </section>
 
                 <!-- 分区 3：温度与高级设置 -->
-                <section v-if="!isNonChatModelType(modelForm.type)" class="model-drawer-section model-drawer-section-last">
+                <section v-if="!isNonChatModelType(modelForm.type)" class="model-drawer-section">
                     <div class="model-section-head">
-                        <h4 class="model-section-title">
+                        <button
+                            type="button"
+                            class="model-section-title model-section-toggle"
+                            :aria-expanded="!collapsedModelSections.reasoning"
+                            @click="toggleModelSection('reasoning')"
+                        >
                             <span class="model-section-idx">3</span>
                             <span>推理温度、思考能力与上下文</span>
-                        </h4>
+                            <ChevronDownIcon class="model-section-chevron" :class="{ 'is-collapsed': collapsedModelSections.reasoning }" />
+                        </button>
                         <span class="text-[11.5px] text-slate-400">按模型单独微调默认行为</span>
                     </div>
 
-                    <div class="space-y-3">
+                    <div v-show="!collapsedModelSections.reasoning" class="space-y-3">
                         <section class="rounded-lg border border-slate-200/80 bg-slate-50/90 px-3 py-2.5">
                             <div class="flex items-center justify-between gap-3">
                                 <div class="flex items-center gap-1.5">
@@ -3414,6 +3518,59 @@ onBeforeUnmount(() => {
                                 </div>
                             </div>
                         </div>
+                    </div>
+                </section>
+
+                <!-- 分区 4：自定义请求头 -->
+                <section class="model-drawer-section model-drawer-section-last">
+                    <div class="model-section-head">
+                        <button
+                            type="button"
+                            class="model-section-title model-section-toggle"
+                            :aria-expanded="!collapsedModelSections.headers"
+                            @click="toggleModelSection('headers')"
+                        >
+                            <span class="model-section-idx">4</span>
+                            <span>自定义请求头</span>
+                            <ChevronDownIcon class="model-section-chevron" :class="{ 'is-collapsed': collapsedModelSections.headers }" />
+                        </button>
+                        <span class="text-[11.5px] text-slate-400">
+                            {{ customHeadersSummary }}
+                        </span>
+                    </div>
+
+                    <div v-show="!collapsedModelSections.headers" class="space-y-2.5">
+                        <p class="text-[11.5px] leading-relaxed text-slate-500">
+                            可选。配置后，测试连接、协议检测和正式模型调用都会把这些 Header 与 API Key 鉴权头一起发送。值可以固定填写，也可以引用
+                            <code class="rounded bg-sky-50 px-1 py-0.5 font-mono text-[10.5px] text-sky-700">{user.属性}</code>
+                            或来自凭据中心。
+                        </p>
+                        <div
+                            v-if="customHeadersLoadError"
+                            class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-[11px] leading-relaxed text-amber-800"
+                            role="alert"
+                        >
+                            <p>{{ customHeadersLoadError }}</p>
+                            <p class="mt-1">
+                                原请求头配置仍保存在数据库中；请先修复 ENCRYPTION_KEY 并重新打开，或明确重置后重新填写，避免保存时被清空。
+                            </p>
+                            <button
+                                type="button"
+                                class="mt-2 h-7 rounded-md border border-amber-300 bg-white px-2.5 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-100 cursor-pointer"
+                                @click="resetUnreadableCustomHeaders"
+                            >
+                                重置自定义请求头
+                            </button>
+                        </div>
+                        <template v-else>
+                            <ModelCustomHeadersEditor
+                                v-model="customHeaderRows"
+                                :credential-params="modelCredentialTargetParams"
+                            />
+                            <p v-if="customHeadersError" class="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-relaxed text-amber-800" role="alert">
+                                {{ customHeadersError }}
+                            </p>
+                        </template>
                     </div>
                 </section>
                 </div>
@@ -3668,6 +3825,29 @@ onBeforeUnmount(() => {
   font-size: 0.8125rem;
   font-weight: 600;
   color: rgb(15 23 42);
+}
+
+.model-section-toggle {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-section-toggle:hover {
+  color: rgb(22 119 255);
+}
+
+.model-section-chevron {
+  width: 0.8125rem;
+  height: 0.8125rem;
+  color: rgb(148 163 184);
+  transition: transform 150ms ease;
+}
+
+.model-section-chevron.is-collapsed {
+  transform: rotate(-90deg);
 }
 
 .model-section-idx {

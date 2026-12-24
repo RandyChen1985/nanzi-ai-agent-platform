@@ -173,6 +173,9 @@ class AgentScopeModelConfig:
     supported_reasoning_efforts: tuple[str, ...] | None = None
     #: HTTP read timeout（chunk 间隔）秒数；None 表示使用平台默认值。
     read_timeout: float | None = None
+    #: 模型请求的附加 HTTP Header（已按当前用户/凭据解析）。用 tuple 保持
+    #: frozen dataclass 可哈希，同时不改变配置对象的不可变语义。
+    custom_headers: tuple[tuple[str, str], ...] = ()
 
 
 _THINKING_TEMPERATURE_SAFE_PROVIDERS = frozenset(
@@ -611,6 +614,10 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
     }
     if request_timeout is not None:
         client_kwargs["timeout"] = request_timeout
+    if config.custom_headers:
+        client_kwargs["default_headers"] = {
+            str(key): str(value) for key, value in config.custom_headers
+        }
 
     model_kwargs = {
         "credential": OpenAICredential(
@@ -634,8 +641,12 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
             api_key=config.api_key,
             base_url=azure_base_url,
         )
+        azure_headers = {
+            str(key): str(value) for key, value in config.custom_headers
+        }
+        azure_headers["api-key"] = config.api_key
         model_kwargs["client_kwargs"].update({
-            "default_headers": {"api-key": config.api_key},
+            "default_headers": azure_headers,
             "default_query": {"api-version": api_version},
         })
     if config.context_size is not None:
@@ -817,6 +828,10 @@ def create_openai_response_model(config: AgentScopeModelConfig):
     }
     if request_timeout is not None:
         client_kwargs["timeout"] = request_timeout
+    if config.custom_headers:
+        client_kwargs["default_headers"] = {
+            str(key): str(value) for key, value in config.custom_headers
+        }
 
     credential_base_url = config.base_url
     if config.provider == "azure":

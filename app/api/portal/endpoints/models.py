@@ -54,6 +54,11 @@ from app.utils.provider_diagnostics import (
     redact_secrets,
 )
 from app.services.ai.reasoning import resolve_reasoning_settings
+from app.services.ai.model_custom_headers import (
+    decrypt_model_custom_headers,
+    encrypt_model_custom_headers,
+    resolve_model_custom_headers,
+)
 import uuid
 
 router = APIRouter()
@@ -285,6 +290,75 @@ async def _validate_model_credential_reference(
     return secret
 
 
+async def _validate_custom_header_credentials(
+    db: AsyncSession,
+    entries: Optional[list[dict]],
+    *,
+    target_url: Optional[str],
+    user: Optional[Dict],
+    existing_entries: Optional[list[dict]] = None,
+    target_unchanged: bool = False,
+) -> None:
+    """校验自定义 Header 引用的凭据；改名但目标地址未变时放行既有引用。"""
+
+    def _as_dict(entry):
+        if isinstance(entry, dict):
+            return entry
+        model_dump = getattr(entry, "model_dump", None)
+        if callable(model_dump):
+            return model_dump()
+        return {}
+
+    existing_ids = {
+        str(_as_dict(entry).get("credential_id") or "").strip()
+        for entry in (existing_entries or [])
+        if str(_as_dict(entry).get("credential_id") or "").strip()
+    }
+    for entry in entries or []:
+        entry = _as_dict(entry)
+        credential_id = str(entry.get("credential_id") or "").strip()
+        if not credential_id:
+            continue
+        if target_unchanged and credential_id in existing_ids:
+            continue
+        name = str(entry.get("name") or "").strip() or "未命名"
+        try:
+            await _validate_model_credential_reference(
+                db,
+                credential_id,
+                target_url=target_url,
+                user=user,
+            )
+        except HTTPException as exc:
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail=f"自定义请求头「{name}」绑定的凭据不可用：{exc.detail}",
+            ) from exc
+
+
+def _read_model_custom_headers_safely(model: AIModel) -> list[dict]:
+    """更新时读取待保留的旧 Header；损坏数据只留日志，允许提交新配置来修复。"""
+
+    try:
+        return decrypt_model_custom_headers(getattr(model, "custom_headers", None))
+    except ValueError as exc:
+        logger.warning(
+            "读取模型 %s 的自定义请求头失败：%s",
+            getattr(model, "id", None),
+            exc,
+        )
+        return []
+
+
+def _read_model_custom_headers_or_400(model: AIModel) -> list[dict]:
+    """测试/探测的只读回退读取：密文损坏必须显式报错，不再当作空配置继续测。"""
+
+    try:
+        return decrypt_model_custom_headers(getattr(model, "custom_headers", None))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 def _credential_name_of(secret: Optional[UserSecret]) -> Optional[str]:
     if secret is None:
         return None
@@ -421,6 +495,13 @@ async def list_models(
         if scope != "chat" and (include_reference_counts or has_credential_refs)
         else False
     )
+    # 自定义请求头可能含固定令牌或凭据引用，只回给有模型配置保存权限的管理端
+    # 列表；scope=chat 的普通聊天候选绝不能带出这些内容。
+    include_custom_headers = bool(
+        scope != "chat"
+        and bool(models)
+        and await _can_read_model_reference_counts(db, user)
+    )
     visible_credential_ids = (
         await _visible_system_credential_ids(db, user)
         if can_read_admin_meta and has_credential_refs
@@ -457,6 +538,7 @@ async def list_models(
             # 有配置管理权限时保留凭据 id，前端编辑时要靠它保持引用；
             # 但 name/status/reason 只发给有 SecretGrant 的用户。
             include_credential_info=include_credential_id,
+            include_custom_headers=include_custom_headers,
         )
 
     return [_response_for(model) for model in models]
@@ -619,6 +701,20 @@ async def discover_models(
                     await db.get(UserSecret, str(existing.api_key_credential_id))
                 ) or ""
 
+    custom_header_entries = request.custom_headers
+    if custom_header_entries is None and request.model_config_id:
+        existing_for_headers = await db.get(AIModel, request.model_config_id)
+        if existing_for_headers is not None:
+            custom_header_entries = _read_model_custom_headers_or_400(existing_for_headers)
+    if custom_header_entries is None:
+        custom_header_entries = []
+    await _validate_custom_header_credentials(
+        db,
+        custom_header_entries,
+        target_url=base_url,
+        user=user,
+    )
+
     recorder = _StepRecorder()
     recorder.add(
         "读取配置",
@@ -642,6 +738,23 @@ async def discover_models(
         raise HTTPException(status_code=400, detail="API Base URL 必须是有效的 HTTP/HTTPS 地址")
 
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    if custom_header_entries:
+        try:
+            resolved_custom_headers = await resolve_model_custom_headers(
+                custom_header_entries,
+                target_url=base_url,
+                model_ref=f"discover:{request.provider}",
+                session=db,
+                user_info=user,
+                expose_credential_name=True,
+            )
+        except ModelCredentialError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        headers.update(resolved_custom_headers)
+        recorder.add(
+            "解析自定义请求头",
+            detail=f"{len(resolved_custom_headers)} 项",
+        )
     request_url = f"{base_url.rstrip('/')}/models"
     request_params = None
     if request.provider == "dashscope":
@@ -820,14 +933,14 @@ async def create_model(
     credential_id = str(data.pop("api_key_credential_id", None) or "").strip()
     if api_key and credential_id:
         raise HTTPException(status_code=400, detail="API Key 与凭据引用只能二选一")
+    effective_target_url = resolve_effective_base_url_for_model(
+        data.get("type"),
+        data.get("provider"),
+        data.get("api_base_url"),
+        await get_system_llm_base_url(),
+        embedding_fallback_url=await get_embedding_legacy_fallback_base_url(),
+    )
     if credential_id:
-        effective_target_url = resolve_effective_base_url_for_model(
-            data.get("type"),
-            data.get("provider"),
-            data.get("api_base_url"),
-            await get_system_llm_base_url(),
-            embedding_fallback_url=await get_embedding_legacy_fallback_base_url(),
-        )
         await _validate_model_credential_reference(
             db,
             credential_id,
@@ -839,6 +952,13 @@ async def create_model(
     else:
         data["api_key_credential_id"] = None
         data["api_key"] = encrypt_model_api_key(api_key)
+    await _validate_custom_header_credentials(
+        db,
+        data.get("custom_headers"),
+        target_url=effective_target_url,
+        user=user,
+    )
+    data["custom_headers"] = encrypt_model_custom_headers(data.get("custom_headers"))
     data["supported_reasoning_efforts"] = _serialize_reasoning_efforts(
         data["supported_reasoning_efforts"]
     )
@@ -863,6 +983,7 @@ async def create_model(
         new_model,
         credential_meta=credential_meta,
         include_credential_info=include_credential_info,
+        include_custom_headers=True,
     )
 
 @router.put("/{model_id}", response_model=AIModelResponse)
@@ -961,6 +1082,19 @@ async def update_model(
         str(previous_target_url or "").strip().rstrip("/")
         == str(effective_target_url or "").strip().rstrip("/")
     )
+    if "custom_headers" in update_data:
+        previous_custom_headers = _read_model_custom_headers_safely(model)
+        await _validate_custom_header_credentials(
+            db,
+            update_data.get("custom_headers"),
+            target_url=effective_target_url,
+            user=user,
+            existing_entries=previous_custom_headers,
+            target_unchanged=target_unchanged,
+        )
+        update_data["custom_headers"] = encrypt_model_custom_headers(
+            update_data.get("custom_headers")
+        )
     if incoming_credential_id:
         same_existing_credential = (
             incoming_credential_id
@@ -1009,6 +1143,16 @@ async def update_model(
             user=user,
         )
 
+    # 同源兜底：请求没有重传 custom_headers 时，Header 中已有的凭据引用仍被保留，
+    # 改地址 / 供应商 / 类型后也要按新目标复检，不能只在提交完整 Header 时校验。
+    if "custom_headers" not in update_data and not target_unchanged:
+        await _validate_custom_header_credentials(
+            db,
+            _read_model_custom_headers_safely(model),
+            target_url=effective_target_url,
+            user=user,
+        )
+
     for field, value in update_data.items():
         setattr(model, field, value)
         
@@ -1027,6 +1171,7 @@ async def update_model(
         model,
         credential_meta=credential_meta,
         include_credential_info=include_credential_info,
+        include_custom_headers=True,
     )
 
 
@@ -1473,6 +1618,18 @@ async def test_model(
         recorder = _StepRecorder()
         recorder.add("读取配置", status="failed", detail=str(exc))
         return {"status": "error", "message": str(exc), "steps": recorder.snapshot()}
+    try:
+        saved_custom_headers = decrypt_model_custom_headers(
+            getattr(model_obj, "custom_headers", None)
+        )
+    except ValueError as exc:
+        recorder = _StepRecorder()
+        recorder.add("读取配置", status="failed", detail=str(exc))
+        return {"status": "error", "message": str(exc), "steps": recorder.snapshot()}
+    for entry in saved_custom_headers:
+        credential_id = str(entry.get("credential_id") or "").strip()
+        if credential_id:
+            await _ensure_credential_visible_to_user(db, credential_id, user)
     return await _test_model_connection(
         model_id=model_obj.model_id,
         model_type=model_obj.type,
@@ -1485,6 +1642,8 @@ async def test_model(
         key_source="saved" if saved_key else "system_default",
         credential_name=credential_name,
         api_protocol=getattr(model_obj, "api_protocol", None) or "chat_completions",
+        custom_headers=saved_custom_headers,
+        user_info=user,
     )
 
 
@@ -1506,6 +1665,8 @@ async def _test_model_connection(
     key_source: str = "",
     credential_name: str | None = None,
     api_protocol: str | None = None,
+    custom_headers: Optional[List[Dict]] = None,
+    user_info: Optional[Dict] = None,
 ):
     recorder = _StepRecorder()
     if credential_name:
@@ -1537,6 +1698,20 @@ async def _test_model_connection(
     )
     started_at = time.perf_counter()
     try:
+        resolved_custom_headers: Optional[dict[str, str]] = None
+        if custom_headers is not None:
+            resolved_custom_headers = await resolve_model_custom_headers(
+                custom_headers,
+                target_url=api_base_url,
+                model_ref=f"test:{model_id}",
+                user_info=user_info,
+                expose_credential_name=True,
+            )
+            if resolved_custom_headers:
+                recorder.add(
+                    "解析自定义请求头",
+                    detail=f"{len(resolved_custom_headers)} 项",
+                )
         if model_type == "embedding":
             recorder.add(
                 "准备 Embedding 请求",
@@ -1547,6 +1722,7 @@ async def _test_model_connection(
                 model_id=model_id,
                 api_key=api_key,
                 api_base_url=api_base_url,
+                custom_headers=resolved_custom_headers or {},
             )
             recorder.add("收到响应", detail=str(result.get("response") or ""))
             logger.info(
@@ -1582,6 +1758,7 @@ async def _test_model_connection(
                 model_id=model_id,
                 api_key=api_key,
                 api_base_url=api_base_url,
+                custom_headers=resolved_custom_headers or {},
             )
             recorder.add("收到响应", detail=str(result.get("response") or ""))
             logger.info(
@@ -1616,6 +1793,9 @@ async def _test_model_connection(
             llm_kwargs["supported_reasoning_efforts"] = supported_reasoning_efforts
         if explicit_thinking_config:
             llm_kwargs["explicit_thinking_config"] = True
+        if custom_headers is not None:
+            # 显式空映射也必须下传：编辑时清空全部 Header，不能回落到已保存配置。
+            llm_kwargs["custom_headers"] = resolved_custom_headers or {}
         llm = await get_llm_async(**llm_kwargs)
         recorder.add(
             "创建 LLM 客户端",
@@ -1738,6 +1918,7 @@ async def _test_embedding_connection(
     model_id: str,
     api_key: str | None,
     api_base_url: str | None,
+    custom_headers: Optional[dict[str, str]] = None,
 ):
     request_url, special_headers = _embedding_request_url(
         provider=provider,
@@ -1752,6 +1933,8 @@ async def _test_embedding_connection(
         request_url = f"{request_url}{separator}api-version={api_version}"
     elif api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    if custom_headers:
+        headers.update(custom_headers)
 
     async with httpx.AsyncClient(
         timeout=15.0,
@@ -1834,6 +2017,20 @@ async def test_model_config(
     if not api_key:
         key_source = "system_default"
 
+    custom_header_entries = request.custom_headers
+    if custom_header_entries is None and request.model_config_id:
+        existing_for_headers = await db.get(AIModel, request.model_config_id)
+        if existing_for_headers is not None:
+            custom_header_entries = _read_model_custom_headers_or_400(existing_for_headers)
+    if custom_header_entries is None:
+        custom_header_entries = []
+    await _validate_custom_header_credentials(
+        db,
+        custom_header_entries,
+        target_url=resolved_base_url,
+        user=user,
+    )
+
     test_thinking_kwargs = {}
     thinking_field_names = (
         "thinking_enable",
@@ -1881,5 +2078,7 @@ async def test_model_config(
         key_source=key_source,
         credential_name=credential_name,
         api_protocol=request.api_protocol,
+        custom_headers=custom_header_entries,
+        user_info=user,
         **test_thinking_kwargs,
     )

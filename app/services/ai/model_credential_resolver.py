@@ -203,6 +203,7 @@ async def _record_model_credential_usage(
     model_ref: str,
     result: str,
     session=None,
+    slot: str = "api_key",
 ) -> None:
     """尽力写一条模型凭据使用流水到 sys_secret_usage_logs，绝不阻断调用主链。"""
 
@@ -223,7 +224,7 @@ async def _record_model_credential_usage(
                     scene=SCENE_MODEL,
                     consumer_type="model",
                     consumer_id=str(model_ref or "")[:160] or None,
-                    slot="api_key",
+                    slot=str(slot or "api_key")[:128],
                     target_host=normalize_host(target_url) or None,
                     result=result,
                 )
@@ -309,6 +310,7 @@ async def resolve_model_credential_value(
     check_host: bool = True,
     model_ref: str = "",
     expose_credential_name: bool = True,
+    slot: str = "api_key",
 ) -> str:
     """按凭据 id 解析模型可用的 API Key；不可用、缺少目标地址或目标域名不合规就抛 ``ModelCredentialError``。"""
 
@@ -337,6 +339,7 @@ async def resolve_model_credential_value(
             model_ref=model_ref,
             result=result_code,
             session=session,
+            slot=slot,
         )
         if expose_credential_name:
             name = str(getattr(secret, "name", "") or "").strip() if secret is not None else ""
@@ -354,6 +357,7 @@ async def resolve_model_credential_value(
             model_ref=model_ref,
             result=DENY_EXPIRED,
             session=session,
+            slot=slot,
         )
         if expose_credential_name:
             name = str(getattr(secret, "name", "") or "").strip()
@@ -389,6 +393,7 @@ async def resolve_model_credential_value(
         model_ref=model_ref,
         result="success",
         session=session,
+        slot=slot,
     )
     return plaintext
 

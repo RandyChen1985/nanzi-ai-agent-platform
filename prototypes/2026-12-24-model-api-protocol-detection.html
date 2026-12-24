@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>模型管理 · 接口协议选择与检测原型</title>
+<title>模型管理 · 接口协议、折叠与自定义请求头原型</title>
 <meta name="prototype-kind" content="交互原型">
 <style>
 :root {
@@ -485,6 +485,166 @@ button { cursor: pointer; }
 .mini-switch { display: inline-flex; width: 32px; height: 18px; padding: 2px; border-radius: 999px; background: #cbd5e1; }
 .mini-switch i { display: block; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(15,23,42,.22); }
 
+/* ================= 本次补充：可折叠分区 + 自定义请求头 ================= */
+details.model-drawer-section > summary.model-section-summary {
+  list-style: none;
+  cursor: pointer;
+  margin-bottom: 0;
+  border-radius: 6px;
+  user-select: none;
+}
+details.model-drawer-section > summary.model-section-summary::-webkit-details-marker { display: none; }
+details.model-drawer-section[open] > summary.model-section-summary { margin-bottom: 12px; }
+details.model-drawer-section:not([open]) { padding-bottom: 15px; }
+details.model-drawer-section:not([open]) > summary.model-section-summary { margin-bottom: 0; }
+details.model-drawer-section > summary.model-section-summary:hover .model-section-title { color: var(--primary); }
+details.model-drawer-section > summary.model-section-summary:focus-visible {
+  outline: 2px solid rgba(22,119,255,.42);
+  outline-offset: 3px;
+}
+.section-summary-right { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.section-chevron { width: 14px; height: 14px; flex: none; color: #94a3b8; transition: transform 160ms ease, color 160ms ease; }
+details.model-drawer-section[open] > summary .section-chevron { transform: rotate(90deg); color: #64748b; }
+
+.custom-header-intro { margin: 0 0 10px; color: #64748b; font-size: 11.5px; line-height: 1.55; }
+.custom-header-intro strong { color: #334155; font-weight: 600; }
+.ch-list { display: flex; flex-direction: column; gap: 8px; }
+.ch-row { display: flex; align-items: center; gap: 8px; }
+.ch-name { width: 146px; flex: 0 0 146px; }
+.ch-shell {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+  border: 1px solid var(--control-line);
+  border-radius: 7px;
+  background: #fff;
+  transition: border-color 140ms, box-shadow 140ms;
+}
+.ch-shell:focus-within { border-color: var(--primary); box-shadow: 0 0 0 2.5px rgba(22,119,255,.14); }
+.ch-shell.is-context { border-color: #bae6fd; }
+.ch-shell.is-cred { border-color: #a7f3d0; background: #f0fdf4; }
+.ch-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  padding: 0 8px;
+  border: 0;
+  border-right: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ch-source:hover { background: #eef2f7; }
+.ch-source.is-context { background: #f0f9ff; color: #0369a1; border-right-color: #bae6fd; }
+.ch-source.is-cred { background: #ecfdf5; color: #047857; border-right-color: #a7f3d0; }
+.ch-source:focus-visible { outline: 0; box-shadow: inset 0 0 0 2px rgba(22,119,255,.25); }
+.ch-value-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 10px; }
+.ch-value-input {
+  display: block;
+  width: 100%;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #334155;
+  font: 11.5px/1.4 var(--mono);
+}
+.is-context .ch-value-input { color: #075985; }
+.ch-value-input::placeholder { color: #94a3b8; font-family: var(--font); font-size: 11px; }
+.ch-preview { margin: -2px 0 4px; color: #0284c7; font-size: 10.5px; line-height: 1.4; }
+.ch-cred { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 32px; color: #065f46; font-size: 11.5px; }
+.ch-cred-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: #10b981; }
+.ch-cred-name { flex: none; font-weight: 600; }
+.ch-cred-key { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: #047857; font-family: var(--mono); font-size: 10.5px; }
+.ch-remove {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #94a3b8;
+}
+.ch-remove:hover { color: #dc2626; background: #fff1f2; }
+.ch-remove:focus-visible { outline: 0; box-shadow: 0 0 0 2.5px rgba(22,119,255,.16); }
+.ch-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  margin-top: 9px;
+  padding: 0 11px;
+  border: 1px dashed #bfdbfe;
+  border-radius: 7px;
+  background: #f8fbff;
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.ch-add:hover { border-color: #93c5fd; background: #eff6ff; }
+.ch-add:focus-visible { outline: 0; box-shadow: 0 0 0 2.5px rgba(22,119,255,.16); }
+.ch-empty { padding: 16px 12px; border: 1px dashed #dbe3ee; border-radius: 8px; color: #94a3b8; text-align: center; font-size: 11.5px; line-height: 1.55; }
+.ch-empty strong { display: block; color: #64748b; font-size: 12px; font-weight: 500; }
+.ch-foot { margin: 9px 0 0; color: #94a3b8; font-size: 10.5px; line-height: 1.55; }
+
+.ch-menu {
+  position: fixed;
+  z-index: 160;
+  width: 282px;
+  max-height: min(430px, calc(100vh - 24px));
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 16px 38px rgba(15,23,42,.18);
+}
+.ch-menu-title { padding: 6px 8px 3px; color: #94a3b8; font-size: 10px; font-weight: 700; letter-spacing: .06em; }
+.ch-menu-note { padding: 0 8px 5px; color: #94a3b8; font-size: 10.5px; line-height: 1.45; }
+.ch-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #334155;
+  font-size: 12px;
+  text-align: left;
+}
+.ch-menu-item:hover { background: #f8fafc; }
+.ch-menu-item.is-active { background: #f0f9ff; color: #075985; font-weight: 600; }
+.ch-menu-item:disabled { color: #cbd5e1; cursor: not-allowed; }
+.ch-menu-item:disabled:hover { background: transparent; }
+.ch-menu-check { width: 16px; flex: none; text-align: center; color: #0284c7; font-size: 11px; }
+.ch-menu-tag { margin-left: auto; color: #94a3b8; font-size: 10px; font-weight: 400; }
+.ch-menu-divider { height: 1px; margin: 5px 0; background: #f1f5f9; }
+.ch-menu-item.is-danger { color: #e11d48; }
+.ch-menu-item.is-danger:hover { background: #fff1f2; }
+.ch-context-item { align-items: flex-start; }
+.ch-context-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ch-context-label { font-size: 11.5px; }
+.ch-context-expr { color: #0369a1; font-family: var(--mono); font-size: 10.5px; }
+.ch-context-sample { margin-left: auto; max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #94a3b8; font-family: var(--mono); font-size: 10px; }
+.ch-context-item.is-active { background: #f0f9ff; }
+.ch-menu-back { margin-top: 2px; color: #64748b; }
+.ch-cred-item { align-items: flex-start; }
+.ch-cred-item-name { display: block; font-size: 11.5px; }
+.ch-cred-item-key { display: block; margin-top: 2px; color: #94a3b8; font-family: var(--mono); font-size: 10px; }
+
 .drawer-foot {
   flex: 0 0 auto;
   display: flex;
@@ -564,6 +724,9 @@ button { cursor: pointer; }
   .probe-row { flex-wrap: wrap; }
   .probe-endpoint { display: none; }
   .protocol-label-wrap .model-field-aside { display: none; }
+  .ch-row { flex-wrap: wrap; }
+  .ch-name { flex-basis: 100%; width: auto; }
+  .ch-menu { width: min(300px, calc(100vw - 24px)); }
   .diagnostic-toast { position: fixed; top: 52px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -576,7 +739,7 @@ button { cursor: pointer; }
 <header class="review-bar">
   <div class="review-brand">
     <span class="brand-dot"></span>原型评审 <span class="slash">/</span>
-    <span class="review-dim">模型管理 · 接口协议</span>
+    <span class="review-dim">模型管理 · 接口协议 / 自定义请求头</span>
   </div>
   <div class="scenario-group" id="scenarioTabs" role="group" aria-label="切换演示场景">
     <span class="scenario-label">场景</span>
@@ -588,6 +751,7 @@ button { cursor: pointer; }
     <button type="button" class="scenario-btn" data-scenario="ambiguous" aria-pressed="false">无法判定</button>
   </div>
   <button type="button" class="review-reset" id="resetScenario">重置</button>
+  <button type="button" class="review-reset" id="collapseSections">折叠全部</button>
   <span class="review-hint" id="reviewHint">现状：当前模型管理 › 添加新模型（无协议项）</span>
 </header>
 
@@ -703,13 +867,16 @@ button { cursor: pointer; }
       </button>
     </header>
 
-    <div class="drawer-body">
+    <div class="drawer-body" id="drawerBody">
       <!-- 分区 1：供应商与鉴权（现状） -->
-      <section class="model-drawer-section" aria-label="供应商与鉴权">
-        <div class="model-section-head">
+      <details class="model-drawer-section" open>
+        <summary class="model-section-head model-section-summary">
           <h4 class="model-section-title"><span class="model-section-idx">1</span><span>供应商与鉴权</span></h4>
-          <span class="model-section-aside">配置 API 接入地址与密钥</span>
-        </div>
+          <span class="section-summary-right">
+            <span class="model-section-aside">配置 API 接入地址与密钥</span>
+            <svg class="section-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+          </span>
+        </summary>
 
         <div class="model-field-grid">
           <div class="model-field-block">
@@ -748,14 +915,17 @@ button { cursor: pointer; }
             </button>
           </div>
         </div>
-      </section>
+      </details>
 
       <!-- 分区 2：模型标识与类型（新增接口协议） -->
-      <section class="model-drawer-section" aria-label="模型标识与类型">
-        <div class="model-section-head">
+      <details class="model-drawer-section" open>
+        <summary class="model-section-head model-section-summary">
           <h4 class="model-section-title"><span class="model-section-idx">2</span><span>模型标识与类型</span></h4>
-          <span class="model-section-aside">Model ID 全局唯一，支持一键拉取</span>
-        </div>
+          <span class="section-summary-right">
+            <span class="model-section-aside">Model ID 全局唯一，支持一键拉取</span>
+            <svg class="section-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+          </span>
+        </summary>
 
         <div class="model-field-block">
           <div class="model-field-head">
@@ -866,14 +1036,17 @@ button { cursor: pointer; }
             <b>「测试连接」始终按当前选择的协议请求。</b>
           </p>
         </div>
-      </section>
+      </details>
 
       <!-- 分区 3：推理温度、思考能力与上下文（现状） -->
-      <section class="model-drawer-section model-drawer-section-last" id="modelCapabilities" aria-label="推理温度、思考能力与上下文">
-        <div class="model-section-head">
+      <details class="model-drawer-section" id="modelCapabilities" open>
+        <summary class="model-section-head model-section-summary">
           <h4 class="model-section-title"><span class="model-section-idx">3</span><span>推理温度、思考能力与上下文</span></h4>
-          <span class="model-section-aside">按模型单独微调默认行为</span>
-        </div>
+          <span class="section-summary-right">
+            <span class="model-section-aside">按模型单独微调默认行为</span>
+            <svg class="section-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+          </span>
+        </summary>
 
         <section class="temperature-box">
           <div class="temperature-head">
@@ -908,8 +1081,33 @@ button { cursor: pointer; }
             </div>
           </div>
         </details>
-      </section>
+      </details>
+
+      <!-- 分区 4：自定义请求头（本次新增） -->
+      <details class="model-drawer-section model-drawer-section-last" id="customHeaderSection" open>
+        <summary class="model-section-head model-section-summary">
+          <h4 class="model-section-title">
+            <span class="model-section-idx">4</span>
+            <span>自定义请求头</span>
+            <span class="proto-new-badge">新增</span>
+          </h4>
+          <span class="section-summary-right">
+            <span class="model-section-aside" id="customHeaderAside">可选 · 调用模型时附加</span>
+            <svg class="section-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+          </span>
+        </summary>
+
+        <p class="custom-header-intro">
+          <strong>可选。</strong> 配置后，测试连接、协议检测和正式模型调用都会把这些 Header 与 API Key 鉴权头一起发送。值可以固定填写，也可以引用 <code>{user.属性}</code> 或来自凭据中心。
+        </p>
+        <div class="ch-list" id="headerList" aria-live="polite"></div>
+        <button type="button" class="ch-add" id="addHeaderBtn"><span aria-hidden="true">＋</span> 添加请求头</button>
+        <p class="ch-foot" id="headerRequestNote">未配置时不会改变请求。</p>
+        <p class="ch-foot">凭据只保存绑定引用，不在模型配置中落明文；内置的 Authorization 由模型 API Key / 凭据自动生成，请不要用同名 Header 覆盖。</p>
+      </details>
     </div>
+
+    <div class="ch-menu" id="headerMenu" role="menu" aria-label="请求头值来源" hidden></div>
 
     <!-- 现有诊断浮层的位置与样式（顶部居中，覆盖在抽屉上） -->
     <div class="diagnostic-toast" id="connToast" role="status" aria-live="polite" hidden>
@@ -954,6 +1152,25 @@ button { cursor: pointer; }
     chat: { label: 'Chat Completions', endpoint: 'POST /chat/completions' },
     responses: { label: 'Responses', endpoint: 'POST /responses' },
   };
+  const HEADER_CONTEXT_VARS = [
+    { expr: '{user.id}', label: '用户 ID', sample: 'u-1024' },
+    { expr: '{user.user_name}', label: '用户名', sample: 'chenxiaolong' },
+    { expr: '{user.real_name}', label: '真实姓名', sample: '陈晓龙' },
+    { expr: '{user.email}', label: '邮箱', sample: 'chenxiaolong@nanzi.ai' },
+    { expr: '{user.dept_code}', label: '部门代码', sample: 'data-platform' },
+    { expr: '{user.org_path}', label: '组织全路径', sample: '南智 / 数据平台部' },
+    { expr: '{user.role}', label: '角色', sample: 'admin' },
+  ];
+  const HEADER_CREDENTIALS = [
+    { id: 'gateway_token', name: '网关访问令牌', key: 'gateway_access_token' },
+    { id: 'tenant_signing_key', name: '租户签名密钥', key: 'tenant_signing_key' },
+    { id: 'audit_proxy_token', name: '审计代理访问令牌', key: 'audit_proxy_token' },
+  ];
+  const DEFAULT_HEADERS = [
+    { id: 'h-tenant', name: 'X-Tenant-Id', value: '{user.dept_code}', credentialId: '', stashValue: '' },
+    { id: 'h-source', name: 'X-Request-Source', value: 'nanzi-console', credentialId: '', stashValue: '' },
+    { id: 'h-gateway', name: 'X-Gateway-Token', value: '', credentialId: 'gateway_token', stashValue: '' },
+  ];
 
   const scenarios = {
     current: {
@@ -974,7 +1191,7 @@ button { cursor: pointer; }
         chat: { ok: false, status: 404, note: '未找到接口', ms: 482 },
         responses: { ok: true, status: 200, ms: 1260 },
       },
-      hint: '改造后：只新增分区 2 的「接口协议」；点「检测协议」看完整流程',
+      hint: '改造后：分区 2「接口协议」+ 分区 4「自定义请求头」；点编号标题折叠分区，看完整流程',
       subtitle: '按「供应商与鉴权 → 模型标识与接口协议 → 推理与高级设置」依次配置',
       caption: '',
     },
@@ -1045,9 +1262,12 @@ button { cursor: pointer; }
     dirty: false,
     toast: null,
     toastOpen: false,
+    headers: [],
+    headerMenu: null,
   };
   let detectionSeq = 0;
   let testSeq = 0;
+  let headerSeq = 0;
 
   function escapeHtml(value) {
     return String(value)
@@ -1061,6 +1281,33 @@ button { cursor: pointer; }
   function announce(text) {
     $('srStatus').textContent = '';
     window.setTimeout(() => { $('srStatus').textContent = text; }, 20);
+  }
+  function headerHasContextExpr(value) {
+    return /\{user\.[A-Za-z_][A-Za-z0-9_]*\}/.test(String(value || ''));
+  }
+  function headerContextPreview(value) {
+    return String(value || '').replace(
+      /\{user\.([A-Za-z_][A-Za-z0-9_]*)\}/g,
+      (match, key) => {
+        const hit = HEADER_CONTEXT_VARS.find((item) => item.expr === `{user.${key}}`);
+        return hit ? hit.sample : match;
+      },
+    );
+  }
+  function headerSource(row) {
+    if (row.credentialId) return 'cred';
+    return headerHasContextExpr(row.value) ? 'context' : 'manual';
+  }
+  function headerSourceLabel(source) {
+    if (source === 'cred') return '凭据';
+    if (source === 'context') return '上下文';
+    return '自己填';
+  }
+  function headerCredential(id) {
+    return HEADER_CREDENTIALS.find((item) => item.id === id) || null;
+  }
+  function headerRowById(id) {
+    return state.headers.find((item) => item.id === id) || null;
   }
   function verdictFor(probe) {
     const c = probe && probe.chat && probe.chat.ok;
@@ -1149,7 +1396,199 @@ button { cursor: pointer; }
     }
   }
 
+  function updateHeaderRowVisual(row) {
+    const rowEl = document.querySelector(`[data-header-row="${row.id}"]`);
+    if (!rowEl) return;
+    const source = headerSource(row);
+    const shell = rowEl.querySelector('.ch-shell');
+    const sourceButton = rowEl.querySelector('.ch-source');
+    shell?.classList.toggle('is-context', source === 'context');
+    sourceButton?.classList.toggle('is-context', source === 'context');
+    const label = rowEl.querySelector('[data-header-source-label]');
+    if (label) label.textContent = headerSourceLabel(source);
+    const preview = rowEl.querySelector('[data-header-preview]');
+    if (preview) {
+      const text = source === 'context'
+        ? `运行时取值：${headerContextPreview(row.value)}`
+        : source === 'cred'
+          ? '运行时注入 · 不在配置中落明文'
+          : '固定值 · 原样发送';
+      preview.textContent = text;
+      preview.hidden = false;
+    }
+  }
+
+  function renderHeaderList() {
+    const list = $('headerList');
+    if (!list) return;
+    if (!state.headers.length) {
+      list.innerHTML = '<div class="ch-empty"><strong>还没有自定义请求头</strong>不配置时，模型请求保持原样。点下方按钮添加第一行。</div>';
+    } else {
+      list.innerHTML = state.headers.map((row) => {
+        const source = headerSource(row);
+        const sourceClass = source === 'cred' ? ' is-cred' : source === 'context' ? ' is-context' : '';
+        const credential = headerCredential(row.credentialId);
+        let valueHtml;
+        if (source === 'cred' && credential) {
+          valueHtml = `<div class="ch-value-wrap">
+            <div class="ch-cred" title="运行时从凭据中心读取，不在模型配置中落明文">
+              <span class="ch-cred-dot"></span>
+              <span class="ch-cred-name">${escapeHtml(credential.name)}</span>
+              <code class="ch-cred-key">${escapeHtml(credential.key)}</code>
+            </div>
+            <div class="ch-preview" data-header-preview>运行时注入 · 不在配置中落明文</div>
+          </div>`;
+        } else {
+          const preview = source === 'context'
+            ? `运行时取值：${headerContextPreview(row.value)}`
+            : '固定值 · 原样发送';
+          valueHtml = `<div class="ch-value-wrap">
+            <input class="ch-value-input" data-header-value="${escapeHtml(row.id)}" value="${escapeHtml(row.value)}" placeholder="固定值，或用左侧 ▾ 插入 {user.属性}" aria-label="${escapeHtml(row.name || '自定义请求头')}的值">
+            <div class="ch-preview" data-header-preview>${escapeHtml(preview)}</div>
+          </div>`;
+        }
+        return `<div class="ch-row" data-header-row="${escapeHtml(row.id)}">
+          <input class="ch-name model-form-control model-form-control-mono" data-header-name="${escapeHtml(row.id)}" value="${escapeHtml(row.name)}" placeholder="名称（如 X-Tenant）" aria-label="请求头名称">
+          <div class="ch-shell${sourceClass}">
+            <button type="button" class="ch-source${sourceClass}" data-header-menu="${escapeHtml(row.id)}" aria-haspopup="menu" aria-expanded="false" title="值来源：切换、插入上下文属性、清空、解绑">
+              <span data-header-source-label>${headerSourceLabel(source)}</span>
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 9l-7 7-7-7"/></svg>
+            </button>
+            ${valueHtml}
+          </div>
+          <button type="button" class="ch-remove" data-header-remove="${escapeHtml(row.id)}" aria-label="删除请求头 ${escapeHtml(row.name || '')}">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+          </button>
+        </div>`;
+      }).join('');
+    }
+    const count = state.headers.length;
+    $('customHeaderAside').textContent = count ? `已配 ${count} 项 · 调用时附加` : '可选 · 调用模型时附加';
+    $('headerRequestNote').textContent = count
+      ? `当前 ${count} 个自定义请求头会随测试连接、协议检测和正式模型调用一并发送。`
+      : '未配置时不会改变请求；点击「添加请求头」开始配置。';
+  }
+
+  function positionHeaderMenu(anchor) {
+    const menu = $('headerMenu');
+    if (!menu || menu.hidden || !anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const menuWidth = menu.offsetWidth || 282;
+    const menuHeight = menu.offsetHeight || 280;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const top = spaceBelow < menuHeight + 6 && rect.top > menuHeight + 6
+      ? Math.max(12, rect.top - menuHeight - 6)
+      : Math.min(window.innerHeight - menuHeight - 12, rect.bottom + 5);
+    menu.style.top = `${Math.max(12, top)}px`;
+    menu.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - menuWidth - 12))}px`;
+  }
+
+  function closeHeaderMenu(restoreFocus = false) {
+    const context = state.headerMenu;
+    if (!context) return;
+    context.anchor?.setAttribute('aria-expanded', 'false');
+    state.headerMenu = null;
+    const menu = $('headerMenu');
+    menu.hidden = true;
+    menu.innerHTML = '';
+    if (restoreFocus && context.anchor && document.contains(context.anchor)) {
+      context.anchor.focus();
+    }
+  }
+
+  function renderHeaderMenu() {
+    const menu = $('headerMenu');
+    const context = state.headerMenu;
+    if (!context) {
+      menu.hidden = true;
+      menu.innerHTML = '';
+      return;
+    }
+    const row = headerRowById(context.id);
+    if (!row) {
+      closeHeaderMenu();
+      return;
+    }
+    const source = headerSource(row);
+    const back = '<button type="button" class="ch-menu-item ch-menu-back" data-menu-back role="menuitem">← 返回</button>';
+
+    if (context.kind === 'context') {
+      menu.innerHTML = `<div class="ch-menu-title">插入上下文属性</div>
+        <div class="ch-menu-note">选择当前登录用户的属性，运行时替换为实际值。</div>
+        ${HEADER_CONTEXT_VARS.map((item) => `<button type="button" class="ch-menu-item ch-context-item${String(row.value || '').trim() === item.expr ? ' is-active' : ''}" data-context-expr="${escapeHtml(item.expr)}" role="menuitem">
+          <span class="ch-context-text"><span class="ch-context-label">${escapeHtml(item.label)}</span><code class="ch-context-expr">${escapeHtml(item.expr)}</code></span>
+          <span class="ch-context-sample">${escapeHtml(item.sample)}</span>
+        </button>`).join('')}
+        ${back}`;
+    } else if (context.kind === 'credential') {
+      menu.innerHTML = `<div class="ch-menu-title">来自凭据中心</div>
+        <div class="ch-menu-note">只保存凭据引用，运行时注入值，模型配置里不落明文。</div>
+        ${HEADER_CREDENTIALS.map((credential) => {
+          const active = row.credentialId === credential.id;
+          return `<button type="button" class="ch-menu-item ch-cred-item${active ? ' is-active' : ''}" data-credential-id="${escapeHtml(credential.id)}" role="menuitemradio" aria-checked="${active}">
+            <span class="ch-menu-check">${active ? '✓' : '🔑'}</span>
+            <span><span class="ch-cred-item-name">${escapeHtml(credential.name)}</span><span class="ch-cred-item-key">${escapeHtml(credential.key)}</span></span>
+          </button>`;
+        }).join('')}
+        ${back}`;
+    } else {
+      menu.innerHTML = `<div class="ch-menu-title">值来源</div>
+        <button type="button" class="ch-menu-item${source !== 'cred' ? ' is-active' : ''}" data-menu-action="manual" role="menuitemradio" aria-checked="${source !== 'cred'}">
+          <span class="ch-menu-check">${source !== 'cred' ? '✓' : ''}</span>
+          <span>自己填</span>
+          <span class="ch-menu-tag">${source === 'context' ? '上下文表达式' : '固定值'}</span>
+        </button>
+        <button type="button" class="ch-menu-item" data-menu-action="context" role="menuitem">
+          <span class="ch-menu-check">{} </span>
+          <span>插入上下文属性…</span>
+        </button>
+        <button type="button" class="ch-menu-item${source === 'cred' ? ' is-active' : ''}" data-menu-action="credential" role="menuitemradio" aria-checked="${source === 'cred'}">
+          <span class="ch-menu-check">${source === 'cred' ? '✓' : '🔑'}</span>
+          <span>${source === 'cred' ? '更换凭据…' : '来自凭据…'}</span>
+        </button>
+        <div class="ch-menu-divider"></div>
+        <div class="ch-menu-title">操作</div>
+        <button type="button" class="ch-menu-item" data-menu-action="clear" role="menuitem" ${source === 'cred' || !String(row.value || '').trim() ? 'disabled' : ''}>
+          <span class="ch-menu-check">⌫</span>
+          <span>清空值</span>
+        </button>
+        ${source === 'cred' ? `<button type="button" class="ch-menu-item" data-menu-action="unbind" role="menuitem">
+          <span class="ch-menu-check">↩</span>
+          <span>解绑凭据</span>
+          ${row.stashValue ? '<span class="ch-menu-tag">还原原值</span>' : ''}
+        </button>` : ''}
+        <button type="button" class="ch-menu-item is-danger" data-menu-action="remove" role="menuitem">
+          <span class="ch-menu-check">🗑</span>
+          <span>删除该行</span>
+        </button>`;
+    }
+
+    menu.hidden = false;
+    if (context.anchor) positionHeaderMenu(context.anchor);
+    window.requestAnimationFrame(() => {
+      menu.querySelector('button:not(:disabled)')?.focus();
+    });
+  }
+
+  function syncCollapseSections() {
+    const button = $('collapseSections');
+    const sections = [...document.querySelectorAll('#drawerBody details.model-drawer-section:not([hidden])')];
+    button.hidden = !sections.length;
+    if (!sections.length) return;
+    button.textContent = sections.every((section) => section.open) ? '折叠全部' : '展开全部';
+  }
+
+  function toggleCollapseSections() {
+    const sections = [...document.querySelectorAll('#drawerBody details.model-drawer-section:not([hidden])')];
+    if (!sections.length) return;
+    const shouldOpen = !sections.every((section) => section.open);
+    sections.forEach((section) => { section.open = shouldOpen; });
+    syncCollapseSections();
+    announce(shouldOpen ? '已展开全部分区' : '已折叠全部分区');
+  }
+
   function render() {
+    if (state.headerMenu) closeHeaderMenu();
     document.querySelectorAll('[data-scenario]').forEach((button) => {
       const isActive = !state.dirty && button.dataset.scenario === state.scenario;
       button.classList.toggle('is-active', isActive);
@@ -1169,6 +1608,7 @@ button { cursor: pointer; }
     });
     $('protocolBlock').hidden = !state.showProtocol || !isChatType;
     $('modelCapabilities').hidden = !isChatType;
+    $('customHeaderSection').hidden = !state.showProtocol;
     if (state.showProtocol && isChatType) {
       document.querySelectorAll('input[name="apiProtocol"]').forEach((input) => {
         input.checked = input.value === state.protocol;
@@ -1189,7 +1629,7 @@ button { cursor: pointer; }
           $('probeMeta').textContent = '检测中…';
         } else {
           const total = (state.probe.chat.ms || 0) + (state.probe.responses.ms || 0);
-          $('probeMeta').textContent = `本次检测 · 2 次请求 · 共 ${fmtMs(total)}`;
+          $('probeMeta').textContent = `本次检测 · 2 个协议 · 共 ${fmtMs(total)}`;
         }
         const info = verdictInfo();
         $('verdict').className = 'probe-verdict is-' + info.tone;
@@ -1201,10 +1641,13 @@ button { cursor: pointer; }
     $('testBtn').disabled = state.testing || state.detecting;
     $('testBtn').classList.toggle('is-busy', state.testing);
     $('testLabel').textContent = state.testing ? '测试中' : '测试连接';
+    renderHeaderList();
+    syncCollapseSections();
     renderToast();
   }
 
   function applyScenario(id) {
+    closeHeaderMenu();
     detectionSeq += 1;
     testSeq += 1;
     const def = scenarios[id];
@@ -1219,6 +1662,11 @@ button { cursor: pointer; }
     state.dirty = false;
     state.toast = null;
     state.toastOpen = false;
+    state.headers = def.showProtocol ? clone(DEFAULT_HEADERS) : [];
+    state.headerMenu = null;
+    document.querySelectorAll('#drawerBody details.model-drawer-section').forEach((section) => {
+      section.open = true;
+    });
     render();
   }
 
@@ -1282,14 +1730,16 @@ button { cursor: pointer; }
     }
     const label = PROTO[state.protocol].label;
     const endpoint = PROTO[state.protocol].endpoint;
+    const headerCount = state.headers.length;
+    const headerNote = headerCount ? ` · 附带 ${headerCount} 个自定义 Header` : '';
 
     if (result.ok) {
       state.toast = {
         tone: 'ok',
         title: '测试连接成功',
-        detail: `已按 ${label} 协议调用 · 收到响应 “pong” · ${fmtMs(result.ms)}`,
+        detail: `已按 ${label} 协议调用${headerNote} · 收到响应 “pong” · ${fmtMs(result.ms)}`,
         steps: [
-          { name: '创建 LLM 客户端', detail: '读取当前模型配置', ms: '1ms' },
+          { name: '创建 LLM 客户端', detail: headerCount ? `读取当前模型配置，并合并 ${headerCount} 个自定义 Header` : '读取当前模型配置', ms: '1ms' },
           { name: '发送请求', detail: endpoint, ms: fmtMs(result.ms) },
           { name: '收到响应', detail: '200 · “pong”', ms: fmtMs(result.ms) },
         ],
@@ -1299,9 +1749,9 @@ button { cursor: pointer; }
       state.toast = {
         tone: 'error',
         title: '测试连接失败',
-        detail: `${label} 返回 ${result.status}${result.note ? ' · ' + result.note : ''} · ${fmtMs(result.ms)}`,
+        detail: `${label} 返回 ${result.status}${result.note ? ' · ' + result.note : ''}${headerNote} · ${fmtMs(result.ms)}`,
         steps: [
-          { name: '创建 LLM 客户端', detail: '读取当前模型配置', ms: '1ms' },
+          { name: '创建 LLM 客户端', detail: headerCount ? `读取当前模型配置，并合并 ${headerCount} 个自定义 Header` : '读取当前模型配置', ms: '1ms' },
           { name: '发送请求', detail: endpoint, ms: '', fail: true },
           { name: '收到响应', detail: `${result.status}${result.note ? ' · ' + result.note : ''} · ${failureHint(result.status)}`, ms: fmtMs(result.ms), fail: true },
         ],
@@ -1319,13 +1769,169 @@ button { cursor: pointer; }
     state.toast = {
       tone: 'ok',
       title: '已保存',
-      detail: isCurrent ? '已保存当前模型配置（原型演示）' : `后续调用将使用 ${PROTO[state.protocol].label} 协议`,
+      detail: isCurrent
+        ? '已保存当前模型配置（原型演示）'
+        : `后续调用将使用 ${PROTO[state.protocol].label} 协议${state.headers.length ? `，并附带 ${state.headers.length} 个自定义 Header` : ''}`,
       steps: [],
     };
     state.toastOpen = false;
     render();
     announce(isCurrent ? '已保存' : `已保存，使用 ${PROTO[state.protocol].label} 协议。`);
   }
+
+  $('collapseSections').addEventListener('click', toggleCollapseSections);
+  document.querySelectorAll('#drawerBody details.model-drawer-section').forEach((section) => {
+    section.addEventListener('toggle', syncCollapseSections);
+  });
+
+  $('addHeaderBtn').addEventListener('click', () => {
+    const row = { id: `h-new-${++headerSeq}`, name: '', value: '', credentialId: '', stashValue: '' };
+    state.headers.push(row);
+    render();
+    document.querySelector(`[data-header-name="${row.id}"]`)?.focus();
+    announce('已添加一行自定义请求头。');
+  });
+
+  $('headerList').addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    const removeButton = target.closest('[data-header-remove]');
+    if (removeButton) {
+      state.headers = state.headers.filter((item) => item.id !== removeButton.dataset.headerRemove);
+      closeHeaderMenu();
+      render();
+      announce('已删除该自定义请求头。');
+      return;
+    }
+    const trigger = target.closest('[data-header-menu]');
+    if (!trigger) return;
+    const id = trigger.dataset.headerMenu;
+    if (state.headerMenu && state.headerMenu.id === id) {
+      closeHeaderMenu();
+      return;
+    }
+    if (state.headerMenu) closeHeaderMenu();
+    state.headerMenu = { id, kind: 'source', anchor: trigger };
+    trigger.setAttribute('aria-expanded', 'true');
+    renderHeaderMenu();
+  });
+
+  $('headerList').addEventListener('input', (event) => {
+    const target = event.target instanceof HTMLInputElement ? event.target : null;
+    if (!target) return;
+    if (target.dataset.headerName) {
+      const row = headerRowById(target.dataset.headerName);
+      if (row) row.name = target.value;
+      return;
+    }
+    if (target.dataset.headerValue) {
+      const row = headerRowById(target.dataset.headerValue);
+      if (row) {
+        row.value = target.value;
+        updateHeaderRowVisual(row);
+      }
+    }
+  });
+
+  $('headerMenu').addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target.closest('button') : null;
+    if (!target || !state.headerMenu) return;
+    event.stopPropagation();
+    const context = state.headerMenu;
+    const row = headerRowById(context.id);
+    if (!row) {
+      closeHeaderMenu();
+      return;
+    }
+    if (target.hasAttribute('data-menu-back')) {
+      context.kind = 'source';
+      renderHeaderMenu();
+      return;
+    }
+    if (target.dataset.contextExpr) {
+      const expr = target.dataset.contextExpr;
+      if (row.credentialId) {
+        row.credentialId = '';
+        if (row.stashValue) row.value = row.stashValue;
+        row.stashValue = '';
+      }
+      const current = String(row.value || '').trim();
+      const pure = current && current.replace(/\{user\.[A-Za-z_][A-Za-z0-9_]*\}/g, '').trim() === '';
+      row.value = !current || pure ? expr : `${row.value}${expr}`;
+      closeHeaderMenu();
+      render();
+      announce(`已插入上下文属性 ${expr}。`);
+      return;
+    }
+    if (target.dataset.credentialId) {
+      if (!row.credentialId) row.stashValue = row.value || '';
+      row.credentialId = target.dataset.credentialId;
+      row.value = '';
+      closeHeaderMenu();
+      render();
+      announce('已绑定凭据，运行时读取并注入请求头。');
+      return;
+    }
+    const action = target.dataset.menuAction;
+    if (action === 'manual') {
+      if (row.credentialId) {
+        row.credentialId = '';
+        if (row.stashValue) row.value = row.stashValue;
+        row.stashValue = '';
+      }
+      closeHeaderMenu();
+      render();
+    } else if (action === 'context') {
+      if (row.credentialId) {
+        row.credentialId = '';
+        if (row.stashValue) row.value = row.stashValue;
+        row.stashValue = '';
+      }
+      context.kind = 'context';
+      renderHeaderMenu();
+    } else if (action === 'credential') {
+      context.kind = 'credential';
+      renderHeaderMenu();
+    } else if (action === 'clear') {
+      if (target.disabled) return;
+      row.value = '';
+      row.stashValue = '';
+      closeHeaderMenu();
+      render();
+    } else if (action === 'unbind') {
+      row.credentialId = '';
+      if (row.stashValue) row.value = row.stashValue;
+      row.stashValue = '';
+      closeHeaderMenu();
+      render();
+      announce('已解绑凭据，恢复为可编辑的请求头值。');
+    } else if (action === 'remove') {
+      state.headers = state.headers.filter((item) => item.id !== row.id);
+      closeHeaderMenu();
+      render();
+      announce('已删除该自定义请求头。');
+    }
+  });
+
+  document.addEventListener('click', (event) => {
+    if (!state.headerMenu) return;
+    if (event.composedPath().includes($('headerMenu'))) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && (target.closest('#headerMenu') || target.closest('[data-header-menu]'))) return;
+    closeHeaderMenu();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && state.headerMenu) {
+      event.stopPropagation();
+      closeHeaderMenu(true);
+    }
+  });
+  $('drawerBody').addEventListener('scroll', () => {
+    if (state.headerMenu) closeHeaderMenu();
+  }, { passive: true });
+  window.addEventListener('resize', () => {
+    if (state.headerMenu?.anchor) positionHeaderMenu(state.headerMenu.anchor);
+  });
 
   $('scenarioTabs').addEventListener('click', (event) => {
     const button = event.target.closest('button[data-scenario]');
@@ -1371,7 +1977,7 @@ button { cursor: pointer; }
   });
 
   const requestedScenario = new URLSearchParams(window.location.search).get('scenario');
-  applyScenario(requestedScenario && scenarios[requestedScenario] ? requestedScenario : 'current');
+  applyScenario(requestedScenario && scenarios[requestedScenario] ? requestedScenario : 'initial');
 })();
 </script>
 </body>

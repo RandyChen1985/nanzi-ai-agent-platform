@@ -71,3 +71,43 @@ async def test_presence_failure_does_not_break_authentication(monkeypatch):
     )
 
     assert result["user_id"] == "7"
+
+
+@pytest.mark.asyncio
+async def test_require_api_key_sets_current_user_info_for_model_header_context(monkeypatch):
+    """认证后的普通 HTTP 请求也要能解析 {user.xxx} 自定义请求头。"""
+    from app.utils.context import current_user_info
+
+    user_info = {
+        "user_id": "7",
+        "user_name": "admin",
+        "role": "admin",
+        "dept_code": "data-platform",
+    }
+    monkeypatch.setattr(
+        dependencies.AuthService,
+        "verify_api_key",
+        AsyncMock(return_value=user_info),
+    )
+    monkeypatch.setattr(
+        dependencies,
+        "OnlinePresenceService",
+        SimpleNamespace(touch=AsyncMock(return_value=True)),
+        raising=False,
+    )
+    request = SimpleNamespace(cookies={}, state=SimpleNamespace())
+
+    token = current_user_info.set(None)
+    try:
+        result = await dependencies.require_api_key(
+            request,
+            MagicMock(),
+            api_key_header="api-key",
+            authorization=None,
+            db=None,
+        )
+
+        assert current_user_info.get() is result
+        assert current_user_info.get()["dept_code"] == "data-platform"
+    finally:
+        current_user_info.reset(token)

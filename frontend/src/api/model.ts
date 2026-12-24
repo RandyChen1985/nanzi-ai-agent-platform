@@ -3,6 +3,12 @@ import axios from '@/utils/axios'
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
 export type ModelApiProtocol = 'chat_completions' | 'responses'
 
+export interface AIModelCustomHeader {
+  name: string
+  value?: string | null
+  credential_id?: string | null
+}
+
 export interface AIModel {
   id: string
   name: string
@@ -29,6 +35,10 @@ export interface AIModel {
   /** 有引用时为 active / unavailable；无引用为 null。 */
   api_key_credential_status?: 'active' | 'unavailable' | null
   api_key_credential_reason?: string | null
+  /** 模型自定义请求头；仅模型管理接口返回内容，普通聊天候选不会下发。 */
+  custom_headers?: AIModelCustomHeader[]
+  /** 管理端读取密文失败时的提示；有值时原配置仍保留，不能静默按空配置覆盖。 */
+  custom_headers_error?: string | null
   /** 使用关系总数：仅模型管理列表请求 include_reference_counts=true 时返回。 */
   reference_count?: number | null
   is_active: boolean
@@ -53,6 +63,7 @@ export interface AIModelCreate {
   supported_reasoning_efforts?: ReasoningEffort[]
   api_key?: string
   api_key_credential_id?: string | null
+  custom_headers?: AIModelCustomHeader[]
   is_active?: boolean
 }
 
@@ -73,6 +84,7 @@ export interface AIModelUpdate {
   supported_reasoning_efforts?: ReasoningEffort[]
   api_key?: string
   api_key_credential_id?: string | null
+  custom_headers?: AIModelCustomHeader[]
   is_active?: boolean
 }
 
@@ -83,6 +95,7 @@ export interface AIModelDiscoverRequest {
   api_key?: string
   api_key_credential_id?: string
   model_config_id?: string
+  custom_headers?: AIModelCustomHeader[]
 }
 
 export interface AIModelOption {
@@ -152,6 +165,7 @@ export interface AIModelTestRequest {
   max_output_tokens?: number | null
   temperature?: number | null
   model_config_id?: string
+  custom_headers?: AIModelCustomHeader[]
 }
 
 export const modelApi = {

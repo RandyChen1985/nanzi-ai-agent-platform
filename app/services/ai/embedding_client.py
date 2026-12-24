@@ -14,6 +14,28 @@ logger = logging.getLogger(__name__)
 EMBED_KEY_OPTIONAL_PROVIDERS = frozenset({"ollama", "other"})
 
 
+class EmbeddingRegistryConnection(tuple):
+    """保持既有四元组解包契约，同时携带解析后的自定义请求头。
+
+    现有调用与测试都把 ``resolve_registry_connection`` 的返回值解包为
+    ``(url, key, model, provider)``；直接改成五元组会打断所有调用方与既有
+    monkeypatch。这里返回 tuple 子类，解包/相等比较仍按四元组，而真实调用
+    可以额外读取 ``custom_headers``。
+    """
+
+    def __new__(
+        cls,
+        base_url: str,
+        api_key: str,
+        model: str,
+        provider: Optional[str],
+        custom_headers: Optional[dict[str, str]] = None,
+    ):
+        obj = super().__new__(cls, (base_url, api_key, model, provider))
+        obj.custom_headers = dict(custom_headers or {})
+        return obj
+
+
 class EmbeddingClient:
     @staticmethod
     async def _resolve_credentials(use_global: bool = True) -> tuple[str, str, str]:
@@ -104,14 +126,18 @@ class EmbeddingClient:
             # Registry lookup is additive for legacy global settings;
             # an unavailable registry must not break those existing settings.
             logger.debug("Embedding model registry lookup unavailable: %s", exc)
-            return fallback_url, fallback_key, model_ref, None
+            return EmbeddingRegistryConnection(
+                fallback_url, fallback_key, model_ref, None, {}
+            )
 
         if registered is None:
             if strict:
                 raise RuntimeError(
                     f"未在模型管理中找到已启用的 Embedding 模型：{model_ref or model_record_id or '未选择'}"
                 )
-            return fallback_url, fallback_key, model_ref, None
+            return EmbeddingRegistryConnection(
+                fallback_url, fallback_key, model_ref, None, {}
+            )
 
         if getattr(registered, "type", None) != "embedding":
             raise RuntimeError(f"模型不是 Embedding 类型：{model_ref or getattr(registered, 'model_id', '')}")
@@ -146,34 +172,52 @@ class EmbeddingClient:
             raise
         if not resolved_key and not strict:
             resolved_key = fallback_key
-        return resolved_url, (resolved_key or "").strip(), resolved_model, provider
+        from app.services.ai.model_custom_headers import resolve_model_custom_headers
+
+        custom_headers = await resolve_model_custom_headers(
+            getattr(registered, "custom_headers", None),
+            target_url=resolved_url or None,
+            model_ref=resolved_model,
+        )
+        return EmbeddingRegistryConnection(
+            resolved_url,
+            (resolved_key or "").strip(),
+            resolved_model,
+            provider,
+            custom_headers,
+        )
 
     @staticmethod
     async def embed_text(text: str, use_global: bool = True) -> List[float]:
         embed_source = str(await ConfigService.get("embed_source") or "").strip().lower()
         provider = None
+        custom_headers: dict[str, str] = {}
 
         # registry：严格走模型管理与凭据解析，且不把空的 embed_model_name 悄悄兜底成 bge-m3；
         # manual：严格使用手填的 embed_*（不回退 llm_base_url/llm_api_key，允许无鉴权本地网关留空 Key）；
         # 空串（存量环境）：沿用兼容行为，先尝试匹配模型管理再回退全局/LLM 配置。
         if embed_source == "registry":
             configured_model = (await ConfigService.get("embed_model_name") or "").strip()
-            base_url, api_key, model, provider = await EmbeddingClient.resolve_registry_connection(
+            connection = await EmbeddingClient.resolve_registry_connection(
                 model_ref=configured_model,
                 strict=True,
             )
+            base_url, api_key, model, provider = connection
+            custom_headers = getattr(connection, "custom_headers", {}) or {}
         elif embed_source == "manual":
             base_url = (await ConfigService.get("embed_api_url") or "").strip().rstrip("/")
             api_key = (await ConfigService.get("embed_api_key") or "").strip()
             model = (await ConfigService.get("embed_model_name") or "").strip() or "bge-m3"
         else:
             base_url, api_key, model = await EmbeddingClient._resolve_credentials(use_global)
-            base_url, api_key, model, provider = await EmbeddingClient.resolve_registry_connection(
+            connection = await EmbeddingClient.resolve_registry_connection(
                 model_ref=model,
                 fallback_url=base_url,
                 fallback_key=api_key,
                 strict=False,
             )
+            base_url, api_key, model, provider = connection
+            custom_headers = getattr(connection, "custom_headers", {}) or {}
 
         provider_key = str(provider or "").strip().lower()
         key_optional = embed_source == "manual" or provider_key in EMBED_KEY_OPTIONAL_PROVIDERS
@@ -190,6 +234,8 @@ class EmbeddingClient:
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+        if custom_headers:
+            headers.update(custom_headers)
         request_url = url
         if provider_key == "azure":
             from app.utils.model_providers import azure_openai_request_config
