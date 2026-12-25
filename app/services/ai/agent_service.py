@@ -2333,10 +2333,25 @@ class AgentService:
                         target_user_name = user_info.get("user_name") or user_info.get("username")
                         target_is_admin = user_info.get("role") == "admin"
 
-                        # 优先复用本轮入口已加载的快照，避免重复查询数据库与权限表
+                        from app.services.ai.metadata_dataset_scope import (
+                            extract_bound_metadata_dataset_ids,
+                            resolve_bound_dataset_scope_ids,
+                        )
+
+                        bound_metadata_ids = (
+                            extract_bound_metadata_dataset_ids(
+                                getattr(agent_config, "tools", None)
+                            )
+                            or resolve_bound_dataset_scope_ids()
+                        )
+
+                        # 优先复用本轮入口已加载的快照，避免重复查询数据库与权限表；
+                        # 但智能体绑定了数据集（强隔离边界）时不能复用全量数据集快照，
+                        # 必须按绑定集合裁剪后再渲染资源摘要。
                         snapshot = (request_observability or {}).get("resource_snapshot")
                         if (
-                            snapshot is not None
+                            not bound_metadata_ids
+                            and snapshot is not None
                             and hasattr(snapshot, "matches")
                             and snapshot.matches(
                                 user_id=resource_user_id,
@@ -2353,6 +2368,7 @@ class AgentService:
                             user_id=resource_user_id,
                             user_name=target_user_name,
                             is_admin=target_is_admin,
+                            bound_dataset_ids=bound_metadata_ids or None,
                         )
                 except Exception as err:
                     logger.warning(f"Error in concurrent build_accessible_resource_catalog: {err}")

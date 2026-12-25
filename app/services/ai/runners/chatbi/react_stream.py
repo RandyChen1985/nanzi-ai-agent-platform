@@ -279,13 +279,17 @@ async def stream_agentscope_events(
                 }
             if should_attempt_federated_upgrade(state, explicit_probe=explicit_probe):
                 from app.services.ai.chatbi_sql_query_binding import build_federated_upgrade_binding
+                from app.services.ai.metadata_dataset_scope import resolve_mounted_dataset_id_set
                 from app.services.sql_query_execution_service import dialect_from_data_source
                 from app.core.orm import AsyncSessionLocal
+                from app.models.metadata import MetaDataset
+                from sqlalchemy import func, select
 
                 sql = tool_args.get("sql", "")
                 dialect = dialect_from_data_source(tool_args.get("data_source", ""))
                 binding = None
                 datasets: set[str] = set()
+                upgrade_allowed = True
                 async with AsyncSessionLocal() as session:
                     binding = await build_federated_upgrade_binding(
                         session,
@@ -296,8 +300,35 @@ async def stream_agentscope_events(
                         primary_dataset_name=str(tool_args.get("dataset_name") or ""),
                     )
                     datasets = binding.involved_datasets()
+                    # 强隔离边界 / 挂载范围校验：只要涉及任意一个不在限定范围内的数据集，
+                    # 严禁自动升级为联邦查询，避免「单库报错 → 自动升级联邦 → 查出未绑定数据集」。
+                    if len(datasets) > 1:
+                        mounted_ids = await resolve_mounted_dataset_id_set(session)
+                        if mounted_ids is not None:
+                            if not mounted_ids:
+                                upgrade_allowed = False
+                            else:
+                                lowered_names = sorted({str(name).strip().lower() for name in datasets if str(name).strip()})
+                                rows = (
+                                    await session.execute(
+                                        select(MetaDataset.id, MetaDataset.name).where(
+                                            func.lower(MetaDataset.name).in_(lowered_names)
+                                        )
+                                    )
+                                ).all()
+                                resolved_by_name = {str(r[1]).lower(): int(r[0]) for r in rows if r[1]}
+                                if any(
+                                    resolved_by_name.get(name) not in mounted_ids
+                                    for name in lowered_names
+                                ):
+                                    upgrade_allowed = False
+                                    logger.info(
+                                        "[DataAgentRunner][Federated] 阻止跨范围联邦升级: datasets=%s mounted_ids=%s",
+                                        sorted(datasets),
+                                        sorted(mounted_ids),
+                                    )
 
-                if len(datasets) > 1:
+                if len(datasets) > 1 and upgrade_allowed:
                     UpgradeToFederatedQuery = _upgrade_to_federated_query_exc()
                     state.sql_query_binding = binding
                     raise UpgradeToFederatedQuery(sql=sql, datasets=datasets, binding=binding)

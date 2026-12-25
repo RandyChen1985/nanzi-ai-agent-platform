@@ -28,6 +28,15 @@ def invalid_identifier_repair_hint(message: str) -> str:
 def cross_dataset_scope_repair_hint(message: str) -> str:
     if not is_cross_dataset_scope_sql_error(message):
         return ""
+    from app.services.ai.metadata_dataset_scope import resolve_bound_dataset_scope_ids
+
+    if len(resolve_bound_dataset_scope_ids()) == 1:
+        return (
+            "\n\n【跨数据集 SQL 修正要求】上一轮 execute_sql_query 尝试引用当前绑定数据集之外的表，"
+            "已被平台拦截。当前智能体已绑定单个数据集，不支持跨数据集联邦查询或外部维度补全，"
+            "请仅使用当前数据集下 get_dataset_schema 返回的物理表与字段重写 SQL；"
+            "若问题确实需要其他数据集的数据，请直接向用户说明当前智能体的绑定范围限制。"
+        )
     return (
         "\n\n【跨数据集 SQL 修正要求】上一轮 execute_sql_query 尝试在单数据集 SQL 中引用其他数据集表，"
         "已被平台拦截。普通 execute_sql_query 只能查询当前 dataset 下的物理表，"

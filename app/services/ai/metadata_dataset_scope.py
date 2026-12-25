@@ -90,6 +90,107 @@ def extract_bound_metadata_dataset_ids(tools: Any) -> list[str]:
     return []
 
 
+def resolve_bound_dataset_scope_ids(agent_context: Any = None) -> list[str]:
+    """仅返回当前智能体工具级绑定的数据集 ID 列表（强隔离边界）。
+
+    与 :func:`resolve_mounted_dataset_scope_ids` 的区别：
+    - 本函数只认 ``AgentContext.bound_metadata_dataset_ids``，不回退到用户手选或会话挂载；
+    - 返回纯数字 ID（去重、保序）；空列表表示当前智能体未绑定数据集。
+    """
+    from app.core.context import get_current_agent_context
+
+    ctx = agent_context if agent_context is not None else get_current_agent_context()
+    if ctx is None:
+        return []
+    return normalize_bound_dataset_ids(getattr(ctx, "bound_metadata_dataset_ids", None))
+
+
+async def resolve_bound_dataset_id_set(
+    session: Any,
+    *,
+    agent_context: Any = None,
+) -> Optional[set[int]]:
+    """把智能体绑定数据集解析成 ``MetaDataset.id`` 集合（强隔离边界）。
+
+    - 未绑定时返回 ``None``；
+    - 绑定了但对应数据集在库中都不存在（如已被删除）时返回空集合 ``set()``，
+      调用方据此 fail-closed，绝不回退成全量数据集。
+    """
+    raw = resolve_bound_dataset_scope_ids(agent_context=agent_context)
+    if not raw:
+        return None
+
+    from sqlalchemy import select
+
+    from app.models.metadata import MetaDataset
+
+    wanted_ids = [int(item) for item in raw if item.isdigit()]
+    if not wanted_ids:
+        return set()
+
+    rows = (
+        await session.execute(
+            select(MetaDataset.id).where(
+                MetaDataset.id.in_(wanted_ids),
+                MetaDataset.status == 1,
+            )
+        )
+    ).scalars().all()
+    return {int(item) for item in rows if item is not None}
+
+
+async def ensure_dataset_in_bound_scope(
+    session: Any,
+    *,
+    dataset_id: Optional[int] = None,
+    dataset_name: str = "",
+    agent_context: Any = None,
+) -> Optional[str]:
+    """强隔离门禁：当智能体绑定了数据集时，校验目标数据集必须落在绑定集合内。
+
+    对普通用户和管理员**均生效**。未绑定时返回 ``None``；越界或绑定数据集已不存在时
+    返回 ``[Permission Denied] ...`` 拒绝文案。
+    """
+    bound_ids = await resolve_bound_dataset_id_set(session, agent_context=agent_context)
+    if bound_ids is None:
+        return None
+    if not bound_ids:
+        return (
+            "[Permission Denied] 当前智能体绑定的数据集已不存在或不可用，"
+            "无法执行查询，请联系管理员检查智能体的数据集绑定配置。"
+        )
+    if dataset_id is not None and int(dataset_id) in bound_ids:
+        return None
+
+    from sqlalchemy import select
+
+    from app.models.metadata import MetaDataset
+
+    rows = (
+        await session.execute(
+            select(MetaDataset.id, MetaDataset.name, MetaDataset.display_name).where(
+                MetaDataset.id.in_(sorted(bound_ids))
+            )
+        )
+    ).all()
+    if dataset_id is None and dataset_name:
+        target = str(dataset_name).strip().lower()
+        allowed_names = {str(r[1]).lower() for r in rows if r[1]} | {
+            str(r[2]).lower() for r in rows if r[2]
+        }
+        if target in allowed_names:
+            return None
+
+    readable = "、".join(
+        sorted({str(r[2] or r[1]) for r in rows if (r[2] or r[1])})
+    )
+    target_label = f"数据集 '{dataset_name}'" if dataset_name else "未指定归属数据集的查询"
+    return (
+        f"[Permission Denied] 当前智能体已绑定数据集范围（{readable}），"
+        f"禁止访问{target_label}。"
+    )
+
+
 def resolve_mounted_dataset_scope_ids() -> list[str]:
     """本轮真正生效的数据集范围：智能体绑定 > AgentContext > execution_options。
 

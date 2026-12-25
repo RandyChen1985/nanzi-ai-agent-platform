@@ -540,7 +540,70 @@ class ExampleService:
             logger.warning(f"[ExampleSync] Cleanup failed: {e}")
 
     @staticmethod
-    async def search_examples(query: str, dataset_id: int = None, top_k: int = None, history: List[Any] = None, stats_dump: Dict = None, provider_override: str = None, threshold_override: float = None, vector_weight_override: float = None, require_sql: bool = True) -> List[Dict[str, Any]]:
+    def _resolve_effective_dataset_ids(
+        dataset_id: Optional[int] = None,
+        dataset_ids: Optional[List[int]] = None,
+    ) -> Optional[List[int]]:
+        if dataset_ids is None and dataset_id is None:
+            return None
+        resolved: List[int] = []
+        seen: set[int] = set()
+        for raw in ([dataset_id] if dataset_id is not None else []) + list(dataset_ids or []):
+            try:
+                val = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if val not in seen:
+                seen.add(val)
+                resolved.append(val)
+        return resolved
+
+    @staticmethod
+    async def _filter_examples_by_dataset_ids(
+        examples: List[Dict[str, Any]],
+        dataset_ids: Optional[List[int]],
+    ) -> List[Dict[str, Any]]:
+        """RAGFlow 模式下按绑定数据集过滤检索案例（fail-closed）。"""
+        if dataset_ids is None:
+            return examples
+        if not dataset_ids or not examples:
+            return []
+        allowed_id_set = {int(item) for item in dataset_ids}
+        allowed_names: set[str] = set()
+        try:
+            async with AsyncSessionLocal() as db:
+                rows = (
+                    await db.execute(
+                        select(MetaDataset.id, MetaDataset.name, MetaDataset.display_name).where(
+                            MetaDataset.id.in_(sorted(allowed_id_set))
+                        )
+                    )
+                ).all()
+                for _id, name, display_name in rows:
+                    if name:
+                        allowed_names.add(str(name).strip().casefold())
+                    if display_name:
+                        allowed_names.add(str(display_name).strip().casefold())
+        except Exception as exc:  # noqa: BLE001 - 强绑定场景查不到名称时按 fail-closed 过滤
+            logger.warning("[ExampleSearch] 解析绑定数据集名称失败，按严格 ID 过滤: %s", exc)
+
+        kept: List[Dict[str, Any]] = []
+        for ex in examples:
+            ex_ds_id = ex.get("dataset_id")
+            if ex_ds_id is not None:
+                try:
+                    if int(ex_ds_id) in allowed_id_set:
+                        kept.append(ex)
+                        continue
+                except (TypeError, ValueError):
+                    pass
+            ex_ds_name = str(ex.get("dataset_name") or "").strip().casefold()
+            if ex_ds_name and ex_ds_name in allowed_names:
+                kept.append(ex)
+        return kept
+
+    @staticmethod
+    async def search_examples(query: str, dataset_id: int = None, dataset_ids: Optional[List[int]] = None, top_k: int = None, history: List[Any] = None, stats_dump: Dict = None, provider_override: str = None, threshold_override: float = None, vector_weight_override: float = None, require_sql: bool = True) -> List[Dict[str, Any]]:
         """
         从经验库中检索相似案例。支持意图改写（De-contextualization）。
 
@@ -571,6 +634,14 @@ class ExampleService:
                 if stats_dump is not None:
                     stats_dump.update(stats)
 
+            effective_dataset_ids = ExampleService._resolve_effective_dataset_ids(
+                dataset_id=dataset_id,
+                dataset_ids=dataset_ids,
+            )
+            if effective_dataset_ids is not None and not effective_dataset_ids:
+                _apply_stats({"query": query, "top_k": top_k, "valid_sql_after_filter": 0})
+                return []
+
             # 1. 意图改写：如果 query 太短或包含代词，尝试根据 history 进行改写
             search_query = query
             if history and (len(query) < 8 or any(p in query for p in ["那", "它", "这个", "之前", "上一个", "刚才", "统计结果"])):
@@ -596,7 +667,7 @@ class ExampleService:
                     from app.services.ai.embedding_client import EmbeddingClient
                     
                     query_embedding = await EmbeddingClient.embed_text(search_query, use_global=True)
-                    authorized_dataset_ids = [dataset_id] if dataset_id is not None else None
+                    authorized_dataset_ids = effective_dataset_ids
                     
                     examples = await ExampleIndexService.search_knn(
                         query_embedding=query_embedding,
@@ -624,7 +695,15 @@ class ExampleService:
                         return filtered_examples
                     
                     logger.info("[ExampleSearch] Local Redis search returned empty or no valid SQL examples passed threshold. Falling back to MySQL LIKE search.")
-                    fb = await ExampleService._search_mysql_fallback(search_query, dataset_id, top_k, require_sql=require_sql)
+                    fallback_kwargs: Dict[str, Any] = {"require_sql": require_sql}
+                    if dataset_ids is not None:
+                        fallback_kwargs["dataset_ids"] = effective_dataset_ids
+                    fb = await ExampleService._search_mysql_fallback(
+                        search_query,
+                        dataset_id,
+                        top_k,
+                        **fallback_kwargs,
+                    )
                     _apply_stats({
                         "mysql_fallback_hits": len(fb),
                         "mysql_keywords": search_query.split(),
@@ -632,7 +711,15 @@ class ExampleService:
                     return fb
                 except Exception as local_err:
                     logger.warning(f"[ExampleSearch] Local Redis search failed: {local_err}. Falling back to MySQL LIKE search.")
-                    fb = await ExampleService._search_mysql_fallback(search_query, dataset_id, top_k, require_sql=require_sql)
+                    fallback_kwargs = {"require_sql": require_sql}
+                    if dataset_ids is not None:
+                        fallback_kwargs["dataset_ids"] = effective_dataset_ids
+                    fb = await ExampleService._search_mysql_fallback(
+                        search_query,
+                        dataset_id,
+                        top_k,
+                        **fallback_kwargs,
+                    )
                     _apply_stats({
                         "mysql_fallback_hits": len(fb),
                         "mysql_keywords": search_query.split(),
@@ -694,6 +781,7 @@ class ExampleService:
 
                         examples.append({
                             "id": data.get("id"),
+                            "dataset_id": data.get("dataset_id"),
                             "question": data.get("question") or data.get("raw_query"),
                             "sql": sql_val.strip() if sql_val else "",
                             "ai_answer": data.get("ai_answer") or "",
@@ -720,6 +808,10 @@ class ExampleService:
                         "similarity": similarity
                     })
             
+            if effective_dataset_ids is not None:
+                examples = await ExampleService._filter_examples_by_dataset_ids(
+                    examples, effective_dataset_ids
+                )
             logger.info(f"[ExampleSearch] Final Matched Examples: {len(examples)} (After parsing)")
             _apply_stats({"valid_sql_after_filter": len(examples)})
             return examples
@@ -728,19 +820,25 @@ class ExampleService:
             return []
 
     @staticmethod
-    async def _search_mysql_fallback(query: str, dataset_id: int = None, top_k: int = 5, require_sql: bool = True) -> List[Dict[str, Any]]:
+    async def _search_mysql_fallback(query: str, dataset_id: int = None, top_k: int = 5, require_sql: bool = True, dataset_ids: Optional[List[int]] = None) -> List[Dict[str, Any]]:
         """
         MySQL keyword search fallback for ChatBI examples.
         """
         from sqlalchemy import or_
         from app.models.metadata import MetaDataset
+        effective_dataset_ids = ExampleService._resolve_effective_dataset_ids(
+            dataset_id=dataset_id,
+            dataset_ids=dataset_ids,
+        )
+        if effective_dataset_ids is not None and not effective_dataset_ids:
+            return []
         async with AsyncSessionLocal() as db:
             try:
                 stmt = select(ChatBIExample).where(
                     ChatBIExample.status == "approved"
                 )
-                if dataset_id is not None:
-                    stmt = stmt.where(ChatBIExample.dataset_id == dataset_id)
+                if effective_dataset_ids is not None:
+                    stmt = stmt.where(ChatBIExample.dataset_id.in_(effective_dataset_ids))
                     
                 words = [w for w in query.split() if w.strip()]
                 if words:

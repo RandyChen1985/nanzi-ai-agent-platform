@@ -24,11 +24,11 @@ def wrap_tools_with_schema_gate(runner: Any, tools: list[RuntimeToolSpec], state
     resource_scope = (getattr(runner, "execution_options", {}) or {}).get("resource_scope", {}) or {}
 
     def _effective_metadata_dataset_ids() -> list[str] | None:
-        ctx = get_current_agent_context()
-        if ctx and getattr(ctx, "metadata_dataset_ids", None):
-            ids = [str(x).strip() for x in ctx.metadata_dataset_ids if str(x).strip()]
-            if ids:
-                return ids
+        from app.services.ai.metadata_dataset_scope import resolve_mounted_dataset_scope_ids
+
+        scoped_ids = resolve_mounted_dataset_scope_ids()
+        if scoped_ids:
+            return scoped_ids
         mounted = [
             str(item.get("id")).strip()
             for item in (resource_scope.get("datasets", []) or [])
@@ -55,13 +55,22 @@ def wrap_tools_with_schema_gate(runner: Any, tools: list[RuntimeToolSpec], state
                 and str(item.get("id") or "").strip() in allowed
                 and str(item.get("dataset_name") or item.get("name") or item.get("id") or "").strip()
             }
-            # 本轮仅有 ID、会话 scope 无对应条目时，仍用 ID 作为允许 token
+            # 本轮仅有 ID、会话 scope 无对应条目时，优先从已获取的 Schema / table_bindings
+            # 提取真实数据集名；若仅剩纯数字 ID 且无法映射到名称，返回 None 交给底层
+            # data_api / execute_sql_query_core 按真实 DB ID 精确校验，避免把合法数据集名误判越界。
             if not names:
                 from app.services.ai.runners.chatbi.federated_upgrade import extract_schema_dataset_names
 
                 names = set(extract_schema_dataset_names(state.schema_output or ""))
+            if not names and state.table_bindings:
+                names = {
+                    str(tb.dataset_name or "").strip()
+                    for tb in state.table_bindings.values()
+                    if str(tb.dataset_name or "").strip()
+                }
             if not names:
-                names = set(effective_dataset_ids)
+                non_numeric = {item for item in effective_dataset_ids if not str(item).isdigit()}
+                names = non_numeric
             return names or None
         names = {
             str(item.get("dataset_name") or item.get("name") or item.get("id") or "").strip()

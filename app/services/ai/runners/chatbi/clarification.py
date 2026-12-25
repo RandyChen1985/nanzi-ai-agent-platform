@@ -103,11 +103,17 @@ async def generate_clarification_content(
                 user_id=int(runtime_user_id) if str(runtime_user_id).isdigit() else None,
                 is_admin=is_admin,
             )
+            from app.services.ai.metadata_dataset_scope import resolve_bound_dataset_scope_ids
+
             scope_tokens = _collect_session_scope_tokens(
                 getattr(runner, "execution_options", None)
             )
             scope_tokens = await expand_scope_tokens_with_names(scope_tokens)
-            dataset_menu = apply_session_resource_scope(dataset_menu, tokens=scope_tokens)
+            dataset_menu = apply_session_resource_scope(
+                dataset_menu,
+                tokens=scope_tokens,
+                fail_closed=bool(resolve_bound_dataset_scope_ids()),
+            )
             permission_block = await build_dataset_permission_block(
                 int(runtime_user_id) if str(runtime_user_id).isdigit() else None,
                 is_admin,

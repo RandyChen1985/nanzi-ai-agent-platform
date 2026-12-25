@@ -541,6 +541,15 @@ async def build_federated_upgrade_binding(
 
 
 def _cross_dataset_scope_error(display: str, dataset_name: str) -> str:
+    from app.services.ai.metadata_dataset_scope import resolve_bound_dataset_scope_ids
+
+    if len(resolve_bound_dataset_scope_ids()) == 1:
+        return (
+            f"[Validation Failed] 表 '{display}' 不属于当前指定的数据集 '{dataset_name}'，"
+            f"且当前智能体已绑定单个数据集，严禁跨数据集查询或访问外部维表。"
+            f"请仅使用当前数据集下 get_dataset_schema 返回的 table_name（物理表名）进行查询；"
+            f"若所需数据不在当前绑定数据集中，请直接向用户说明范围限制，不要凭空猜表。"
+        )
     return (
         f"[Validation Failed] 表 '{display}' 不属于当前指定的数据集 '{dataset_name}'，"
         f"普通 execute_sql_query 严禁跨数据集或凭空猜表。"
