@@ -176,3 +176,30 @@ def test_instance_switch_with_empty_conversation_also_discards_polish_state():
     assert embed.count("discardInputPolish") >= 3
     block = embed[embed.index("const instanceChanged = Boolean(incomingInstanceId)"):]
     assert "discardInputPolish" in block[:1200]
+
+
+def test_plan_a_context_bar_and_shimmer_skeleton_contract():
+    """方案 A 契约：透明上下文条 + 结合上下文开关 + 原文锚定紫调流光骨架屏（含减动效降级）。"""
+    panel = PANEL.read_text(encoding="utf-8")
+    assert 'data-testid="composer-input-polish-context-bar"' in panel
+    assert 'data-testid="composer-input-polish-context-toggle"' in panel
+    assert 'role="switch"' in panel
+    assert "结合上下文" in panel
+    assert 'data-testid="composer-input-polish-skeleton"' in panel
+    assert "polish-shimmer-violet" in panel
+    assert "polishShimmerSweep" in panel
+    assert "prefers-reduced-motion: reduce" in panel
+    assert "正在生成建议…" in panel
+    assert ":global(.dark)" not in panel
+    assert ".dark .polish-shimmer {" in panel
+
+    source = _source()
+    assert "buildInputPolishContext" in source
+    assert "use_context: inputPolishUseContext.value," in source
+    assert "toggleInputPolishContext" in source
+    assert '@toggle-context="toggleInputPolishContext"' in source
+
+    embed = EMBED_CHAT.read_text(encoding="utf-8")
+    assert ':get-polish-context="getEmbedPolishContext"' in embed
+    debug = AGENT_DEBUG.read_text(encoding="utf-8")
+    assert ':get-polish-context="getDebugPolishContext"' in debug

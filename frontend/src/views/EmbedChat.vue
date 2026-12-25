@@ -1595,6 +1595,7 @@
         :slash-commands="effectiveSlashCommands"
         :allowed-agents="allowedAgents"
         :bound-dataset-count="datasetScopeBoundCount"
+        :get-polish-context="getEmbedPolishContext"
         :current-user="currentUser"
         :auth-headers="embedAuthHeaders"
         :window-width="windowWidth"
@@ -3829,6 +3830,37 @@ const datasetScopeBoundCount = computed(() => {
   const count = (effectiveChatAgent.value as any)?.metadata_dataset_count;
   return typeof count === "number" && count > 0 ? count : 0;
 });
+
+/** 按需收集输入框「优化表达」的轻量上下文（稳定函数引用，流式生成期零重渲染）。 */
+const getEmbedPolishContext = () => {
+  const agent: any = effectiveChatAgent.value;
+  const recent = (messages.value || [])
+    .filter(
+      (msg: any) =>
+        (msg?.role === "user" || msg?.role === "agent" || msg?.role === "assistant")
+        && !msg?.isGreeting
+        && !msg?.errorDetail
+        && String(msg?.content || "").trim(),
+    )
+    .slice(-6)
+    .map((msg: any) => ({
+      role: msg.role === "agent" ? "assistant" : msg.role,
+      content: String(msg.content || ""),
+    }));
+  const boundOnly = datasetScopeBoundCount.value > 0;
+  return {
+    messages: recent,
+    agentName: agent?.display_name || agent?.name || "",
+    agentDescription: agent?.description || "",
+    // 智能体已绑定数据集时，不把会被覆盖的会话手选数据集传进优化上下文
+    datasets: boundOnly
+      ? []
+      : (resourceScope.value.datasets || []).map((item: any) => item?.display_name || item?.name || "").filter(Boolean),
+    knowledgeBases: (resourceScope.value.knowledge_bases || []).map((item: any) => item?.name || "").filter(Boolean),
+    skills: (resourceScope.value.skills || []).map((item: any) => item?.name || "").filter(Boolean),
+    ignoreUnboundDatasets: boundOnly,
+  };
+};
 const datasetScopeAgentId = computed(() => String((effectiveChatAgent.value as any)?.id || ""));
 const datasetScopeAgentName = computed(() => {
   const agent: any = effectiveChatAgent.value;

@@ -571,6 +571,32 @@ const showScopeBoundBanner = computed(() => {
   return scopeBoundAgentId.value !== scopeBoundDismissedAgentId.value;
 });
 
+/** 调试页按需收集输入框「优化表达」的轻量上下文（稳定函数引用，流式生成期零重渲染）。 */
+const getDebugPolishContext = () => {
+  const id = String(agentParams.agent_id || "");
+  const agent: any = id ? agents.value.find((a: any) => String(a.id) === id) || null : null;
+  const recent = (messages.value || [])
+    .filter(
+      (msg: any) =>
+        (msg?.role === "user" || msg?.role === "agent" || msg?.role === "assistant")
+        && !msg?.isGreeting
+        && !msg?.errorDetail
+        && String(msg?.content || "").trim(),
+    )
+    .slice(-6)
+    .map((msg: any) => ({
+      role: msg.role === "agent" ? "assistant" : msg.role,
+      content: String(msg.content || ""),
+    }));
+  const boundCount = Number(agent?.metadata_dataset_count || 0);
+  return {
+    messages: recent,
+    agentName: agent?.display_name || agent?.name || "",
+    agentDescription: agent?.description || "",
+    ignoreUnboundDatasets: boundCount > 0,
+  };
+};
+
 const fetchSlashCommands = async () => {
   try {
     // 并行获取 RAGFlow 配置和快捷指令
@@ -5949,6 +5975,7 @@ onUnmounted(() => {
           :show-shortcuts="debugConfig.showShortcuts"
           :slash-commands="slashCommands"
           :allowed-agents="agents"
+          :get-polish-context="getDebugPolishContext"
           :current-user="currentUser"
           :window-width="windowWidth"
           :approval-mode="debugConfig.approvalMode"

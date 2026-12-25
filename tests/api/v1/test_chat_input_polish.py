@@ -288,3 +288,52 @@ def test_input_polish_db_dependency_shares_function_scope_with_auth():
     auth_db = inspect.signature(require_api_key).parameters["db"].default
     assert getattr(endpoint_db, "scope", None) == "function"
     assert getattr(auth_db, "scope", None) == "function"
+
+
+@pytest.mark.asyncio
+async def test_input_polish_passes_context_and_returns_summary(monkeypatch):
+    """前端传入轻量上下文时，接口透传 use_context/context 并回传 context_used/context_summary。"""
+    from app.api.v1.endpoints import chat
+    from app.services.ai import input_polish_service
+
+    captured = {}
+
+    async def fake_polish(text, *, variant=0, model_override=None, use_context=True, context=None):
+        captured.update(
+            text=text,
+            variant=variant,
+            model_override=model_override,
+            use_context=use_context,
+            context=context,
+        )
+        return {
+            "suggestion": "基于上轮 2026 Q3 华东销售数据，按部门统计销售额与环比。",
+            "changes": ["结合上轮对话补全口径"],
+            "questions": [],
+            "variant": variant,
+            "context_used": True,
+            "context_summary": ["近 1 轮对话", "数据集：华东销售看板"],
+        }
+
+    monkeypatch.setattr(input_polish_service, "polish_input_text", fake_polish)
+    monkeypatch.setattr(chat, "_enforce_chat_model_whitelist", _noop_whitelist)
+
+    result = await chat.polish_chat_input(
+        chat.InputPolishRequest(
+            text="按部门看看",
+            use_context=True,
+            context=chat.InputPolishContext(
+                recent_messages=[
+                    chat.InputPolishContextMessage(role="user", content="查2026 Q3华东销售额")
+                ],
+                datasets=["华东销售看板"],
+            ),
+        ),
+        user_info=_user(),
+        db=_FakeDb(),
+    )
+
+    assert captured["use_context"] is True
+    assert captured["context"]["datasets"] == ["华东销售看板"]
+    assert result.data.context_used is True
+    assert result.data.context_summary == ["近 1 轮对话", "数据集：华东销售看板"]

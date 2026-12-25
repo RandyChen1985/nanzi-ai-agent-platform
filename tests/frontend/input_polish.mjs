@@ -17,6 +17,7 @@ const {
   canPolishInput,
   isInputPolishTooLong,
   shouldRestoreInputPolish,
+  buildInputPolishContext,
   parseInputPolishResponse,
   inputPolishErrorMessage,
 } = loadModule('frontend/src/utils/inputPolish.ts');
@@ -103,6 +104,85 @@ eq(
   '网络连接失败，请检查网络后重试',
 );
 eq('兜底提示', inputPolishErrorMessage(null), '这次没整理好，可以再试一次');
+
+// 6. 轻量上下文构建：裁剪近 3 轮、合并附件/知识库/数据集，且尊重强绑定忽略手选数据集
+const emptyCtx = buildInputPolishContext({ messages: [], uploadedFiles: [] });
+eq('空上下文 hasContext=false', emptyCtx.hasContext, false);
+eq('空上下文 payload=null', emptyCtx.payload, null);
+
+const richCtx = buildInputPolishContext({
+  messages: [
+    { role: 'user', content: 'q1' },
+    { role: 'assistant', content: 'a1' },
+    { role: 'user', content: 'q2' },
+    { role: 'assistant', content: 'a2' },
+    { role: 'user', content: 'q3' },
+    { role: 'assistant', content: 'a3' },
+    { role: 'user', content: 'q4' },
+  ],
+  agentName: '销售助手',
+  agentDescription: '负责销售分析',
+  datasets: ['华东销售看板'],
+  uploadedFiles: [
+    { type: 'knowledge_base', filename: '法务手册' },
+    { type: 'file', filename: 'Q3清单.xlsx' },
+    { type: 'knowledge_settings', filename: 'internal' },
+  ],
+});
+eq('有上下文 hasContext=true', richCtx.hasContext, true);
+eq('历史最多保留 6 条', richCtx.payload.recent_messages.length, 6);
+eq('历史保留最新尾段', richCtx.payload.recent_messages[5].content, 'q4');
+eq('提取数据集名', richCtx.payload.datasets[0], '华东销售看板');
+eq('提取知识库名', richCtx.payload.knowledge_bases[0], '法务手册');
+eq('提取附件名且忽略 knowledge_settings', richCtx.payload.attachments.length, 1);
+check('生成可读参考标签', richCtx.tags.includes('近 3 轮对话') && richCtx.tags.includes('数据集：华东销售看板'));
+
+const boundCtx = buildInputPolishContext({
+  datasets: ['手选未绑定库'],
+  uploadedFiles: [{ type: 'metadata_dataset', filename: '芯片未绑定库' }],
+  ignoreUnboundDatasets: true,
+});
+eq('强绑定智能体忽略手选未绑定数据集', boundCtx.hasContext, false);
+
+const parsedWithCtx = parseInputPolishResponse({
+  data: {
+    suggestion: '整理后',
+    context_used: true,
+    context_summary: ['近 1 轮对话', '数据集：华东销售看板'],
+  },
+});
+eq('解析 contextUsed', parsedWithCtx.contextUsed, true);
+eq('解析 contextSummary', parsedWithCtx.contextSummary.length, 2);
+
+// 7. Review 回归：兼容前端 role='agent'、过滤欢迎语/报错、超预算保留最新消息
+const agentRoleCtx = buildInputPolishContext({
+  messages: [
+    { role: 'agent', content: '你好，欢迎使用', isGreeting: true },
+    { role: 'agent', content: '请求失败', errorDetail: { message: 'err' } },
+    { role: 'user', content: '最旧' + 'A'.repeat(210) },
+    { role: 'agent', content: '较旧' + 'B'.repeat(210) },
+    { role: 'user', content: '中段1' + 'C'.repeat(210) },
+    { role: 'agent', content: '中段2' + 'D'.repeat(210) },
+    { role: 'user', content: '刚问的' + 'E'.repeat(210) },
+    { role: 'agent', content: '刚答的' + 'F'.repeat(210) },
+  ],
+});
+const keptMsgs = agentRoleCtx.payload.recent_messages;
+eq('agent 角色归一为 assistant', keptMsgs[keptMsgs.length - 1].role, 'assistant');
+check('超 1000 字预算时必须保留最新一条', keptMsgs[keptMsgs.length - 1].content.startsWith('刚答的'));
+check('超预算优先裁掉最旧一条', !keptMsgs.some((m) => m.content.startsWith('最旧')));
+const greetingOnlyCtx = buildInputPolishContext({
+  messages: [{ role: 'agent', content: '你好，欢迎使用', isGreeting: true }],
+});
+eq('只有欢迎语不算有效对话上下文', greetingOnlyCtx.hasContext, false);
+const descOnlyCtx = buildInputPolishContext({ agentDescription: '只配了描述没配名称的助手' });
+eq('仅描述也有兜底标签', descOnlyCtx.tags[0], '当前智能体');
+const skillSuffixCtx = buildInputPolishContext({
+  skills: ['月报汇总'],
+  uploadedFiles: [{ type: 'skill', filename: '月报汇总 (技能)' }],
+});
+eq('技能 filename 剥离尾部 (技能) 后可正常去重', skillSuffixCtx.payload.skills.length, 1);
+eq('技能芯片名不含重复后缀', skillSuffixCtx.tags[0], '技能：月报汇总');
 
 if (failures.length > 0) {
   console.error(`input_polish: ${failures.length} 项失败`);

@@ -3790,6 +3790,25 @@ async def get_home_context(
     return {"items": items, "count": len(items)}
 
 
+class InputPolishContextMessage(BaseModel):
+    role: str = Field(..., max_length=20, description="user 或 assistant")
+    content: str = Field(default="", max_length=4000, description="消息纯文本摘录")
+
+
+class InputPolishContext(BaseModel):
+    recent_messages: List[InputPolishContextMessage] = Field(
+        default_factory=list,
+        max_length=20,
+        description="最近 1~3 轮有效对话摘录",
+    )
+    agent_name: Optional[str] = Field(default=None, max_length=120)
+    agent_description: Optional[str] = Field(default=None, max_length=320)
+    datasets: List[str] = Field(default_factory=list, max_length=20)
+    knowledge_bases: List[str] = Field(default_factory=list, max_length=20)
+    skills: List[str] = Field(default_factory=list, max_length=20)
+    attachments: List[str] = Field(default_factory=list, max_length=20)
+
+
 class InputPolishRequest(BaseModel):
     text: str = Field(..., description="输入框里尚未发送的文字")
     model: Optional[str] = Field(
@@ -3803,6 +3822,14 @@ class InputPolishRequest(BaseModel):
         le=20,
         description="换一版时递增，用于生成不同措辞",
     )
+    use_context: bool = Field(
+        default=True,
+        description="是否结合传入的对话与资源上下文优化表达",
+    )
+    context: Optional[InputPolishContext] = Field(
+        default=None,
+        description="可选的轻量上下文（最近对话、当前智能体、已挂载资源名称）",
+    )
 
 
 class InputPolishResponse(BaseModel):
@@ -3810,6 +3837,8 @@ class InputPolishResponse(BaseModel):
     changes: List[str] = Field(default_factory=list)
     questions: List[str] = Field(default_factory=list)
     variant: int = 0
+    context_used: bool = False
+    context_summary: List[str] = Field(default_factory=list)
 
 
 @router.post(
@@ -3895,10 +3924,18 @@ async def polish_chat_input(
     await db.commit()
 
     try:
+        polish_kwargs: Dict[str, Any] = {
+            "variant": payload.variant or 0,
+            "model_override": override_model,
+        }
+        if payload.context is not None or payload.use_context is False:
+            polish_kwargs["use_context"] = bool(payload.use_context)
+            polish_kwargs["context"] = (
+                payload.context.model_dump() if payload.context is not None else None
+            )
         result = await polish_input_text(
             text,
-            variant=payload.variant or 0,
-            model_override=override_model,
+            **polish_kwargs,
         )
     except asyncio.TimeoutError as exc:
         raise HTTPException(status_code=504, detail="模型响应超时，请稍后再试") from exc
@@ -3924,6 +3961,8 @@ async def polish_chat_input(
             changes=list(result.get("changes") or []),
             questions=list(result.get("questions") or []),
             variant=int(result.get("variant") or 0),
+            context_used=bool(result.get("context_used")),
+            context_summary=list(result.get("context_summary") or []),
         )
     )
 
