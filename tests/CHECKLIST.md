@@ -2,6 +2,11 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-25 PR #387 复核收口：技能权限、模型凭据、邮件与并发边界加固
+
+|---|---|---|---|---|---|
+| 针对 PR #387 复核确认的非 SSH 高/中危问题集中修复，并按第二轮 AI Review 的 5 项意见补修：① 个人技能逐段拒绝软链（修复部署根含软链时 realpath 误判）、`.seed` 对非管理员禁写、团队递归复制逐项校验、停用技能无附件正文提示清洗；② 权限缓存 Redis 抖动后仍清本地/ACL/Auth、全量清理先删旧键再 bump、平台管理员缓存 epoch 防旧值回写；③ 平台技能改名权限同步前移、异常回滚目录与 frontmatter、casefold 兄弟冲突拒绝；④ 首次发布锁作者 User 行、分享按主键顺序锁来源与接收人 User、分享物化排他 mkdir 防覆盖并发空目录；⑤ 沙箱缺指纹且已有快照或目录不可读按过期、模型改目标仅保留 credential-bound 自定义头、短密钥不参与脱敏、邮件头控制字符与 From 校验、To/Cc 去重及总数 100 上限；⑥ Input Polish 配额门禁、`source` 标记、`agent_id`/`version_id` 访问与未发布版本权限校验、浮层宽度与拖选关闭修复；⑦ 必填 Key 供应商改目标须重填、技能创建/编辑原子写、测试邮件非法收件人返回 400 | 后端：`app/services/ai/{agent_manager,input_polish_service,skill_resolver}.py`、`app/services/ai/skills/{policy,platform_admin}.py`、`app/services/ai/runtime/agentscope/workspace.py`、`app/services/ai/tools/system_executive_tools.py`、`app/services/{permission_service,skill_rename_service,skill_share_service,skill_publication_service,email_delivery_service,fs_team_copy_service}.py`、`app/utils/{fs_access,skill_metadata}.py`、`app/api/{portal/endpoints/{models,skills,system},v1/endpoints/chat}.py`；前端：`frontend/src/components/system/ModelRegistry.vue`、`frontend/src/components/embed/{ChatInput,InputPolishPanel}.vue`、`frontend/src/views/AgentDebug.vue`、`frontend/src/utils/modelCustomHeaders.ts`；测试：新增 `tests/services/ai/test_pr387_skill_boundary_fixes.py` 并扩充技能、权限缓存、模型、邮件、沙箱、Input Polish 回归与前端契约，`tests/CHECKLIST.md` | 用户依据 PR #387 复核结果安排非 SSH 修复，随后按 AI Review 5 条意见补修（P0 软链部署误杀、P1 白名单旁路及 3 个 P2 边界） | 后端与前端契约定向 33 个文件 **634 passed**（1 个既有 AsyncMock warning）；`node tests/frontend/model_custom_headers.mjs`、`input_polish.mjs` 通过；`vue-tsc -b` exit 0；`git diff --check` 与 Python AST 校验通过。**未跑**：后端/前端全量、`./dev.sh`、SSH 沙箱 | ✅ 已提交 `69b816b0`；仍有 3 个未纳入本批次缺口（Input Polish 实际 token 月度计量、`delete_user` 与分享一致锁、改名后 Redis 缓存清理失败 fail-closed）；待实机回归 | 2026-12-25 |
+
 ## 2026-12-25 输入框「优化表达」方案 A 落地：轻量上下文感知 + 紫调流光骨架屏动效
 
 |---|---|---|---|---|---|
