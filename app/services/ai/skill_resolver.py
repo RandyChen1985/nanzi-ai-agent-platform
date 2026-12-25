@@ -82,6 +82,41 @@ def get_user_personal_skills_dir(user_info: Optional[Dict[str, Any]]) -> Optiona
 PERSONAL_SKILL_SEED_DIR_NAME = ".seed"
 
 
+def is_personal_skill_dir_allowed(
+    personal_root: str,
+    skill_dir: str,
+) -> bool:
+    """个人技能目录必须仍是个人根内的真实目录，不能经由父级软链跳到全局技能库。
+
+    只检查 ``os.path.isdir`` 会跟随父目录软链：用户在自己的可写工作区建一个
+    ``skills/alias -> <平台技能目录>`` 后，普通 scope 就会把平台技能当成个人技能，
+    从而使禁用列表、个人写入边界全部命中错误的那一份目录。个人技能根自身可以因
+    部署目录而带软链，但从根到技能目录之间的每一段都必须是真实目录。
+    """
+    if not personal_root or not skill_dir:
+        return False
+    try:
+        root_abs = os.path.abspath(personal_root)
+        candidate_abs = os.path.abspath(skill_dir)
+        if os.path.commonpath([root_abs, candidate_abs]) != root_abs:
+            return False
+        relative = os.path.relpath(candidate_abs, root_abs)
+        if relative in {"", os.curdir}:
+            return False
+        cursor = root_abs
+        for part in relative.split(os.sep):
+            if part in {"", os.curdir}:
+                continue
+            cursor = os.path.join(cursor, part)
+            if os.path.islink(cursor):
+                return False
+        real_root = os.path.realpath(root_abs)
+        real_candidate = os.path.realpath(candidate_abs)
+        return os.path.commonpath([real_root, real_candidate]) == real_root
+    except (OSError, ValueError):
+        return False
+
+
 def platform_skill_id_set() -> set[str]:
     """公共技能库当前的技能 ID 集合（目录名即 ID，与 ``_scan_skill_dir`` 口径一致）。
 
@@ -149,6 +184,8 @@ def iter_personal_skill_dirs(
             if from_seed and name in platform_ids:
                 continue
             skill_dir = os.path.join(base, name)
+            if not is_personal_skill_dir_allowed(personal_root, skill_dir):
+                continue
             if not os.path.isdir(skill_dir):
                 continue
             # 空目录不是技能：新建个人技能一定会写入默认 SKILL.md，所以"一个文件都没有"
@@ -184,10 +221,10 @@ def resolve_personal_skill_dir(
     if not personal_root or not skill_id:
         return None
     flat = os.path.join(personal_root, skill_id)
-    if os.path.isdir(flat):
+    if is_personal_skill_dir_allowed(personal_root, flat) and os.path.isdir(flat):
         return flat
     seed_candidate = os.path.join(personal_root, PERSONAL_SKILL_SEED_DIR_NAME, skill_id)
-    if os.path.isdir(seed_candidate):
+    if is_personal_skill_dir_allowed(personal_root, seed_candidate) and os.path.isdir(seed_candidate):
         if exclude_platform_copies and skill_id in platform_skill_id_set():
             return None
         return seed_candidate

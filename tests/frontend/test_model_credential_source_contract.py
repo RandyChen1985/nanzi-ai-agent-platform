@@ -212,6 +212,17 @@ class TestRegistrySourceSwitch:
         assert "payload.api_key = modelForm.value.api_key" in source
         assert "payload.api_key_credential_id = null" in source
 
+    def test_changed_target_sends_explicit_empty_key_instead_of_deleting_it(self):
+        source = _text(REGISTRY)
+        assert "canReuseSavedApiKey.value" in source
+        # 目标已变且原 Key 无法沿用：免 Key 供应商应显式清空旧 Key；必填 Key
+        # 供应商则要省略字段，让后端继续按「目标已变、不能沿用旧 Key」拦停，
+        # 而不是悄悄把旧 Key 清空后保存成功。
+        assert (
+            "if (payload.api_key === '' && (canReuseSavedApiKey.value || !editingId || providerRequiresApiKey.value))"
+            in source
+        )
+
     def test_clearing_manual_key_requires_confirmation(self):
         source = _text(REGISTRY)
         assert "showClearManualKeyConfirm" in source

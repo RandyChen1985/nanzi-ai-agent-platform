@@ -168,6 +168,8 @@ const props = withDefaults(defineProps<{
   activeLtmPreference?: any;
   /** 当前会话有效智能体 ID，用于过滤平台技能列表 */
   agentId?: string | null;
+  /** 当前调试的智能体版本 ID；优化表达的白名单豁免要与主聊天同口径。 */
+  versionId?: string | null;
   /** 会话已挂载的 MCP 工具名 */
   attachedMcpToolNames?: string[];
   /**
@@ -1798,8 +1800,20 @@ const handleGlobalClick = (event: MouseEvent) => {
  * 收不到。捕获先跑，能赶在它们响应之前判断；浮层与星星自身照旧放行。
  * 星星自己的 click 也会 toggle，放行它才不会在「点星星打开」的同一次事件里立刻关掉。
  */
+let inputPolishPointerStartedInside = false;
+const handleInputPolishPointerDown = (event: PointerEvent) => {
+  const target = event.target as Element | null;
+  inputPolishPointerStartedInside = Boolean(
+    target?.closest?.('[data-testid="composer-input-polish-panel"], [data-testid="composer-input-polish-btn"]'),
+  );
+};
 const handleInputPolishOutsideClick = (event: MouseEvent) => {
+  const startedInside = inputPolishPointerStartedInside;
+  inputPolishPointerStartedInside = false;
   if (inputPolishPhase.value === "idle") return;
+  // 在建议文本里拖选、鼠标滑出浮层后松开：浏览器派发的 click target 是最近
+  // 公共祖先（不在 panel 内），但 pointerdown 起点在浮层内，不能误判为点外关闭。
+  if (startedInside) return;
   const target = event.target as Element | null;
   if (!target?.closest?.('[data-testid="composer-input-polish-panel"], [data-testid="composer-input-polish-btn"]')) {
     closeInputPolish();
@@ -1894,6 +1908,7 @@ const handleApprovalMenuLayout = () => {
 onMounted(() => {
   document.addEventListener('click', handleGlobalClick);
   document.addEventListener('click', handleInputPolishOutsideClick, true);
+  document.addEventListener('pointerdown', handleInputPolishPointerDown, true);
   document.addEventListener('keydown', handleGlobalKeydown);
   window.addEventListener('resize', handleApprovalMenuLayout);
   window.addEventListener('scroll', handleApprovalMenuLayout, true);
@@ -1913,6 +1928,7 @@ onUnmounted(() => {
   closeContextCompactionDetails();
   document.removeEventListener('click', handleGlobalClick);
   document.removeEventListener('click', handleInputPolishOutsideClick, true);
+  document.removeEventListener('pointerdown', handleInputPolishPointerDown, true);
   document.removeEventListener('keydown', handleGlobalKeydown);
   window.removeEventListener('resize', handleApprovalMenuLayout);
   window.removeEventListener('scroll', handleApprovalMenuLayout, true);
@@ -3673,6 +3689,8 @@ const requestInputPolish = async (variant = 0) => {
       {
         text,
         model: props.selectedModel || undefined,
+        agent_id: props.agentId || undefined,
+        version_id: props.versionId || undefined,
         variant: inputPolishVariant.value,
         use_context: inputPolishUseContext.value,
         ...(shouldSendContext ? { context: builtContext.payload } : {}),

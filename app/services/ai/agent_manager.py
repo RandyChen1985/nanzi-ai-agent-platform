@@ -1361,18 +1361,41 @@ class AgentManagerService:
         session: AsyncSession,
         agent_id: Optional[str],
         version_id: Optional[str] = None,
+        *,
+        user: Any = None,
     ) -> str:
         """返回该智能体「已发布版本」配置的编排模型名；查不到返回空串。
 
         仅供聊天模型白名单的豁免判断使用：白名单限制用户手动切换，但不能连
         智能体自己指定的模型都拦掉。异常一律降级为空串，不阻断聊天主流程。
+
+        传入 ``user`` 时同时验证该用户确实能使用这个智能体（不能靠任意 agent_id
+        声称获得模型白名单豁免）；非管理员用未发布版本做豁免时还需有调试/管理权限。
         """
         if not agent_id:
             return ""
         try:
+            agent = None
+            if user is not None:
+                agent_result = await session.execute(
+                    select(AIAgent).where(AIAgent.id == agent_id).limit(1)
+                )
+                agent = agent_result.scalars().first()
+                if (
+                    not agent
+                    or not getattr(agent, "is_enabled", False)
+                    or not await AgentManagerService._user_can_execute_agent(
+                        session, agent, user
+                    )
+                ):
+                    return ""
             if version_id:
-                stmt = select(AIAgentVersion.model_name).where(
-                    AIAgentVersion.id == version_id
+                version_columns = [AIAgentVersion.model_name]
+                if user is not None:
+                    version_columns.append(AIAgentVersion.status)
+                stmt = select(*version_columns).where(
+                    AIAgentVersion.id == version_id,
+                    AIAgentVersion.agent_id == agent_id,
                 )
             else:
                 stmt = (
@@ -1385,6 +1408,32 @@ class AgentManagerService:
                     .limit(1)
                 )
             row = (await session.execute(stmt)).first()
+            if user is not None and version_id and row:
+                status = str(row[1] or "").strip().upper()
+                if status != "PUBLISHED":
+                    is_admin, _user_name, raw_user_id = (
+                        AgentManagerService._extract_user_identity(user)
+                    )
+                    allowed = is_admin
+                    if not allowed and raw_user_id:
+                        from app.services.permission_service import PermissionService
+
+                        permission_service = PermissionService(session)
+                        try:
+                            uid = int(raw_user_id)
+                        except (TypeError, ValueError):
+                            uid = 0
+                        if uid:
+                            allowed = bool(
+                                await permission_service.check_permission(
+                                    uid, "menu", "menu:agent_debug"
+                                )
+                                or await permission_service.check_permission(
+                                    uid, "element", "element:agent:edit"
+                                )
+                            )
+                    if not allowed:
+                        return ""
             return str(row[0] or "").strip() if row else ""
         except Exception as exc:  # noqa: BLE001 - 豁免查询失败不应阻断聊天
             logger.warning(

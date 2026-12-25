@@ -333,8 +333,10 @@ def _parse_skill_frontmatter(skill_id: str, skill_md_path: str) -> dict:
 SKILL_RESOURCE_MAX_BYTES = 262144
 
 
-def _skill_allowed_roots(user_info: Optional[dict]) -> list[str]:
-    """读取技能文件允许的物理根：平台技能库 + 当前用户个人技能目录。
+def _skill_allowed_roots(
+    user_info: Optional[dict], *, scope: Optional[str] = None
+) -> list[str]:
+    """读取技能文件允许的物理根；按解析出的 scope 只放行对应技能库。
 
     ``abspath`` 与 ``realpath`` 两种形式都放进去：部署里 ``SKILLS_DIR`` 自身可能就是
     软链接，只留一种会把合法技能判成"路径越界"；任一命中即通过。
@@ -351,10 +353,11 @@ def _skill_allowed_roots(user_info: Optional[dict]) -> list[str]:
     try:
         from app.core.config import settings
 
-        _add(getattr(settings, "SKILLS_DIR", None))
+        if str(scope or "").strip().lower() != "personal":
+            _add(getattr(settings, "SKILLS_DIR", None))
     except Exception:
         pass
-    if user_info:
+    if user_info and str(scope or "").strip().lower() != "global":
         try:
             from app.services.ai.skill_resolver import get_user_personal_skills_dir
 
@@ -970,21 +973,49 @@ async def read_skill_instruction(skill_id: str, path: Optional[str] = None) -> s
         from app.core.context import get_current_agent_context
         from app.utils.context import current_user_info
         from app.services.ai.skill_resolver import list_skill_metas
-        from app.services.ai.skills.policy import get_forbidden_skill_ids
+        from app.services.ai.skills.policy import (
+            get_forbidden_skill_ids,
+            get_forbidden_skill_ids_with_resolution,
+        )
 
         safe_skill_id = _validate_skill_id(skill_id)
         user_info = current_user_info.get()
         ctx = get_current_agent_context()
         skills_custom = bool(getattr(ctx, "skills_custom", False)) if ctx else False
         allowed = list(getattr(ctx, "skills", None) or []) if ctx else []
-        forbidden_skill_ids = await get_forbidden_skill_ids()
-
-        metas = list_skill_metas(
+        meta_kwargs = dict(
             user_info=user_info,
             skills_custom=skills_custom,
             allowed_skill_ids=allowed if skills_custom else None,
-            excluded_skill_ids=forbidden_skill_ids,
         )
+        # 个人技能本来就不受全局 forbidden_skills 影响；先不带禁用集合找候选，
+        # 只有全局技能才需要这次可能失败的权限查询。否则权限服务抖动会让用户
+        # 连自己的个人技能都读不了。
+        probe_metas = list_skill_metas(**meta_kwargs, excluded_skill_ids=None)
+        probe = next(
+            (
+                m
+                for m in probe_metas
+                if m.get("id") == safe_skill_id and is_skill_enabled(m)
+            ),
+            None,
+        )
+        forbidden_skill_ids: set[str] = set()
+        forbidden_resolved = True
+        if probe is None or str(probe.get("scope") or "global") != "personal":
+            forbidden_skill_ids, forbidden_resolved = (
+                await get_forbidden_skill_ids_with_resolution()
+            )
+            # 无身份的受控内部调用沿用旧语义；有明确用户时查询失败必须 fail-closed。
+            if not forbidden_resolved and user_info:
+                return "错误：暂时无法确认当前账号的技能访问权限，请稍后重试。"
+            metas = (
+                list_skill_metas(**meta_kwargs, excluded_skill_ids=forbidden_skill_ids)
+                if forbidden_skill_ids
+                else probe_metas
+            )
+        else:
+            metas = probe_metas
         matched = next(
             (
                 m
@@ -1013,14 +1044,31 @@ async def read_skill_instruction(skill_id: str, path: Optional[str] = None) -> s
         if os.path.islink(skill_md_path):
             return "错误：技能 SKILL.md 不允许为符号链接。"
 
-        # 路径安全：限制在全局 SKILLS_DIR 或个人 skills 根目录下（realpath 防止软链逃逸）
+        # 路径安全：只允许所属 scope 的根，且 personal 父目录不能是软链。
         abs_md = os.path.realpath(skill_md_path)
-        allowed_roots = [os.path.realpath(root) for root in _skill_allowed_roots(user_info)]
+        skill_dir = os.path.dirname(abs_md)
+        # 检查软链必须用未展开的路径：部署根的祖先目录本身可能是软链（/var →
+        # /private/var、/app/data → /mnt/nas），和 realpath 后的 skill_dir 做
+        # commonpath 会把合法个人技能全部误判为越界，也漏掉同根内的软链段。
+        raw_skill_dir = os.path.dirname(os.path.abspath(skill_md_path))
+        scope = matched.get("scope") or "global"
+        if scope == "personal":
+            from app.services.ai.skill_resolver import (
+                get_user_personal_skills_dir,
+                is_personal_skill_dir_allowed,
+            )
+
+            personal_root = get_user_personal_skills_dir(user_info)
+            if not personal_root or not is_personal_skill_dir_allowed(
+                personal_root, raw_skill_dir
+            ):
+                return "错误：个人技能目录边界校验失败。"
+        allowed_roots = [
+            os.path.realpath(root)
+            for root in _skill_allowed_roots(user_info, scope=scope)
+        ]
         if not _path_within_roots(abs_md, allowed_roots):
             return "错误：技能路径越界。"
-
-        skill_dir = os.path.dirname(abs_md)
-        scope = matched.get("scope") or "global"
 
         # 按需读技能包内资源：模型不必自己探索 .seed 布局，也不会绕开技能白名单
         if path is not None and str(path).strip():

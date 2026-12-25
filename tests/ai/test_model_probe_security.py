@@ -14,6 +14,30 @@ from app.services.ai import model_custom_headers as custom_headers
 pytestmark = pytest.mark.no_infrastructure
 
 
+def test_probe_redaction_does_not_corrupt_url_with_short_context_value():
+    from app.api.portal.endpoints.models import _redact_model_probe_text
+
+    text = "请求 https://api.example.com/v1/models 返回 HTTP 401"
+    redacted = _redact_model_probe_text(text, {"1"})
+
+    assert "/v1/models" in redacted
+    assert "HTTP 401" in redacted
+
+
+def test_changed_model_target_only_retains_credential_bound_headers():
+    from app.api.portal.endpoints.models import _credential_only_custom_headers
+
+    entries = [
+        {"name": "X-Static", "value": "sk-static-secret"},
+        {"name": "X-Context", "value": "{user.id}"},
+        {"name": "X-Mixed", "value": "sk-static-{user.id}"},
+        {"name": "X-Credential", "credential_id": "cred-1"},
+    ]
+    kept = _credential_only_custom_headers(entries)
+
+    assert kept == [{"name": "X-Credential", "credential_id": "cred-1"}]
+
+
 @pytest.mark.parametrize(
     "header_name",
     [

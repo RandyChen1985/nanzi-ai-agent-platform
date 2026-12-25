@@ -453,6 +453,35 @@ def _legacy_personal_skill_seed_platform_id(
     return parts[2] if parts[2] in platform_skill_id_set() else None
 
 
+def _is_legacy_personal_skill_seed_subtree(
+    path: str, user_info: dict[str, Any] | None
+) -> bool:
+    """是否位于本人技能根的历史 ``.seed`` 子树（含目录本身）。
+
+    仅按单个平台技能 ID 识别不够：用户可以先改名/移动 ``.seed`` 这个父目录，
+    让所有后代路径都失去 ``.seed`` 特征，从而绕开历史副本读守卫。该目录只作为
+    AgentScope 的历史快照使用，个人技能接口有平铺优先的回退读取，不需要通过
+    文件浏览器改写它；因此对非管理员整棵子树保持只读，避免重命名绕过。
+    """
+    private_root = get_user_private_workspace_root(user_info)
+    if not private_root:
+        return False
+    normalized = _canonical_runtime_path(path)
+    real_private = os.path.realpath(private_root)
+    if not _is_path_within_root(normalized, real_private):
+        return False
+    parts = [
+        p
+        for p in os.path.relpath(normalized, real_private).replace("\\", "/").split("/")
+        if p not in ("", ".")
+    ]
+    return (
+        len(parts) >= 2
+        and parts[0].casefold() == "skills"
+        and parts[1].casefold() == ".seed"
+    )
+
+
 def is_forbidden_platform_skill_path(
     path: str,
     user_info: dict[str, Any] | None,
@@ -696,6 +725,8 @@ def is_runtime_path_writable(
         return False
     if not is_fs_admin(user_info):
         if _is_sandbox_skills_snapshot_path(normalized, user_info):
+            return False
+        if _is_legacy_personal_skill_seed_subtree(normalized, user_info):
             return False
         if _legacy_personal_skill_seed_platform_id(normalized, user_info):
             return False
@@ -1233,6 +1264,8 @@ def is_path_writable(path: str, user_info: dict[str, Any] | None) -> bool:
     if not (normalized == private_root or normalized.startswith(private_root + os.sep)):
         return False
     if _is_sandbox_skills_snapshot_path(normalized, user_info):
+        return False
+    if _is_legacy_personal_skill_seed_subtree(normalized, user_info):
         return False
     if _legacy_personal_skill_seed_platform_id(normalized, user_info):
         return False

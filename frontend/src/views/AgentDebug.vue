@@ -5992,6 +5992,7 @@ onUnmounted(() => {
           :reasoning-effort-override="debugConfig.reasoningEffortOverride"
           @update:image-size="imageSizeOverride = $event"
           :agent-id="agentParams.agent_id"
+          :version-id="agentParams.version_id"
           :routing-mode="debugMode === 'specific' ? 'expert' : 'auto'"
           :expert-agent-id="agentParams.agent_id || ''"
           :sandbox-workspace-status="sandboxWorkspaceStatus"

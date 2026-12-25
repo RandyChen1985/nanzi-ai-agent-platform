@@ -162,6 +162,36 @@ async def test_prime_failure_keeps_denying(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_clear_during_prime_discards_stale_grant(monkeypatch):
+    """查库与撤权并发时，撤权后的旧 True 结果不能重新写回 60 秒缓存。"""
+    import asyncio
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class _SlowPermissionService:
+        def __init__(self, db=None):
+            pass
+
+        async def check_permission(self, *args, **kwargs):
+            started.set()
+            await release.wait()
+            return True
+
+    monkeypatch.setattr(
+        "app.services.permission_service.PermissionService", _SlowPermissionService
+    )
+
+    task = asyncio.create_task(platform_admin.prime_platform_skill_admin(REGULAR_USER, db=_DB))
+    await started.wait()
+    platform_admin.clear_platform_skill_admin_cache()
+    release.set()
+    await task
+
+    assert platform_admin.can_manage_platform_skills(REGULAR_USER) is False
+
+
+@pytest.mark.asyncio
 async def test_prime_without_identity_does_not_query(fake_permission_service):
     allowed = await platform_admin.prime_platform_skill_admin({}, db=_DB)
 

@@ -43,7 +43,12 @@ export function customHeaderHasContextExpr(value: unknown): boolean {
 
 export function customHeaderSource(row: ModelCustomHeaderRow): ModelCustomHeaderSource {
   if (row.credential_id || row.credentialPickerOpen) return 'cred'
-  return customHeaderHasContextExpr(row.value) ? 'context' : 'manual'
+  if (!customHeaderHasContextExpr(row.value)) return 'manual'
+  // 只有“整段值就是一个或多个 {user.*} 占位符”才可安全随克隆复制。
+  // 例如 sk-prod-secret-{user.id} 的占位符不能证明前缀不是静态令牌，必须按
+  // manual 处理：克隆时清空值，避免旧密钥随新模型/新地址发给别的供应商。
+  const residual = String(row.value || '').replace(USER_PLACEHOLDER_GLOBAL_RE, '').trim()
+  return residual ? 'manual' : 'context'
 }
 
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/

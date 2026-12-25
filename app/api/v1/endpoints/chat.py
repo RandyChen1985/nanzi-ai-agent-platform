@@ -2127,7 +2127,7 @@ async def _enforce_chat_model_whitelist(
         return
 
     agent_default_model = await AgentManagerService.published_agent_model_name(
-        db, agent_id, version_id
+        db, agent_id, version_id, user=user_info
     )
     if agent_default_model:
         allowed_model_ids = allowed_model_ids | {agent_default_model}
@@ -3816,6 +3816,16 @@ class InputPolishRequest(BaseModel):
         max_length=200,
         description="当前手动选择的模型；缺省使用系统默认模型",
     )
+    agent_id: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        description="当前调试/会话智能体 ID；用于沿用主聊天的模型白名单豁免",
+    )
+    version_id: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        description="当前调试的智能体版本 ID",
+    )
     variant: int = Field(
         default=0,
         ge=0,
@@ -3916,9 +3926,16 @@ async def polish_chat_input(
         user_info=user_info,
         chat_user_id=chat_user_id,
         effective_execution_options={"model": override_model or ""},
-        agent_id=None,
-        version_id=None,
+        agent_id=payload.agent_id,
+        version_id=payload.version_id,
     )
+    # 与主聊天相同，月度配额耗尽后不能再发起新的模型调用（否则这是可无限
+    # 绕过额度、产生真实供应商费用的入口）。无用户名的内部调用沿用原行为。
+    from app.services.quota_service import QuotaService
+
+    quota_block = await QuotaService(db).check_before_call(user_info)
+    if quota_block:
+        raise HTTPException(status_code=429, detail=quota_block)
     # 白名单校验只读，结束后立刻提交以结束事务、把连接还给连接池：接下来最长 25 秒
     # 的模型调用（以及失败后的纠错重试）不能一直占着池化连接和它持有的共享 MDL。
     await db.commit()

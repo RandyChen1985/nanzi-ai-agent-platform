@@ -615,12 +615,24 @@ async def get_forbidden_skill_ids_with_resolution(
     和“确实没有禁用”混成同一个空集——否则权限服务抖动时 forbidden 技能正文会临时放行。
     调用方拿到 ``resolved=False`` 时应拒绝本次内容读取，而不是继续当成未禁用。
     """
-    return await _load_forbidden_skill_ids(
-        explicit_user_id,
-        explicit_agent_id,
-        scope=scope,
-        global_only=global_only,
-    )
+    # 复用普通入口，但不改变它的 fail-open 契约。普通入口已经把本次是否真正解析
+    # 成功写进 contextvar；这里读回那个真实状态，避免再查一次数据库形成两个快照。
+    # 若测试/调用方替换了 ``get_forbidden_skill_ids``（不设置 contextvar），沿用
+    # 既有兼容口径，视为该替换入口确实返回了结果。
+    token = _forbidden_skill_resolution.set(None)
+    try:
+        forbidden_ids = await get_forbidden_skill_ids(
+            explicit_user_id,
+            explicit_agent_id,
+            scope=scope,
+            global_only=global_only,
+        )
+        resolution = _forbidden_skill_resolution.get()
+    finally:
+        _forbidden_skill_resolution.reset(token)
+    if resolution is None:
+        return set(forbidden_ids), True
+    return set(resolution[0]), bool(resolution[1])
 
 
 async def get_forbidden_skill_ids_stable(

@@ -43,6 +43,8 @@ _CACHE_MAX_ENTRIES = 512
 # key = 规范化后的 user_id 字符串；value = (写入时刻 monotonic, 是否可管理平台技能)
 _cache: "OrderedDict[str, tuple[float, bool]]" = OrderedDict()
 _cache_lock = threading.RLock()
+# 代际：清空/权限版本变化时递增。异步查库期间若发生清空，旧结果写回时必须丢弃。
+_cache_epoch = 0
 
 
 def _now() -> float:
@@ -65,16 +67,33 @@ def _has_admin_role(user_info: Optional[Dict[str, Any]]) -> bool:
 
 def clear_platform_skill_admin_cache() -> None:
     """清空缓存。权限变更（改角色/撤授权）后可主动调用，不清也会在 TTL 后自然失效。"""
+    global _cache_epoch
     with _cache_lock:
         _cache.clear()
+        _cache_epoch += 1
 
 
-def remember_platform_skill_admin(user_id: Any, allowed: bool) -> None:
+def _cache_epoch_snapshot() -> int:
+    with _cache_lock:
+        return _cache_epoch
+
+
+def remember_platform_skill_admin(
+    user_id: Any, allowed: bool, *, expected_epoch: Optional[int] = None
+) -> None:
     """把一次异步查询的结果写进同步读缓存（覆盖同 key 旧值，超容量按插入序淘汰）。"""
     key = _normalize_user_id(user_id)
     if key is None:
         return
     with _cache_lock:
+        if expected_epoch is not None and expected_epoch != _cache_epoch:
+            logger.debug(
+                "[Skills] 丢弃过期的平台技能管理员缓存写入(epoch %s -> %s, user=%s)",
+                expected_epoch,
+                _cache_epoch,
+                key,
+            )
+            return
         _cache[key] = (_now(), bool(allowed))
         _cache.move_to_end(key)
         while len(_cache) > _CACHE_MAX_ENTRIES:
@@ -137,6 +156,8 @@ async def prime_platform_skill_admin(
     user_id = resolve_user_id_from_user_info(user_info)
     if user_id is None:
         return False
+    # 在 await 查库前记代际；撤权清空/版本号清理发生在查询期间时，旧 allowed 不能回写。
+    cache_epoch = _cache_epoch_snapshot()
 
     async def _query(session: Any) -> bool:
         from app.services.permission_service import PermissionService
@@ -161,7 +182,9 @@ async def prime_platform_skill_admin(
         logger.warning("[Skills] 查询平台技能管理权限失败，按无权限处理：%s", exc)
         return False
 
-    remember_platform_skill_admin(user_id, allowed)
+    remember_platform_skill_admin(
+        user_id, allowed, expected_epoch=cache_epoch
+    )
     return bool(allowed)
 
 

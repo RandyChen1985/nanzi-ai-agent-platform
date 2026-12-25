@@ -323,6 +323,7 @@ async def polish_input_text(
         llm = await AgentConfigProvider.get_configured_llm(
             streaming=False,
             model_override=override or None,
+            source="input_polish",
         )
     messages = system_user_prompt_messages(
         _INPUT_POLISH_INSTRUCTIONS,

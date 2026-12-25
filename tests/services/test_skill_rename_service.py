@@ -370,6 +370,7 @@ async def test_rename_skill_syncs_agent_bindings_for_global(skill_tree, monkeypa
     mounts = AsyncMock(return_value=0)
     monkeypatch.setattr(svc, "sync_agent_bindings", bindings)
     monkeypatch.setattr(svc, "sync_publication_lineage", lineage)
+    monkeypatch.setattr(svc, "sync_forbidden_skill_permissions", AsyncMock(return_value=0))
     monkeypatch.setattr(svc, "sync_conversation_mounts", mounts)
     monkeypatch.setattr(
         "app.services.skill_env_binding_service.rename_skill_secret_bindings",
@@ -779,8 +780,8 @@ async def test_rename_skill_reports_permission_sync(skill_tree, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_rename_skill_warns_when_permission_sync_fails(skill_tree, monkeypatch):
-    """权限行没同步必须出现在 warnings 里：这是权限旁路，不能混在"改了 0 个"里消失。"""
+async def test_rename_skill_rolls_back_when_permission_sync_fails(skill_tree, monkeypatch):
+    """权限同步失败必须取消改名，不能只回 warning 后让被禁技能换个 ID 继续可用。"""
     monkeypatch.setattr(svc, "sync_agent_bindings", AsyncMock(return_value=[]))
     monkeypatch.setattr(svc, "sync_publication_lineage", AsyncMock(return_value=0))
     monkeypatch.setattr(
@@ -797,16 +798,48 @@ async def test_rename_skill_warns_when_permission_sync_fails(skill_tree, monkeyp
         AsyncMock(return_value=0),
     )
 
-    report = await svc.rename_skill(
-        AsyncMock(),
-        current_dir=str(skill_tree / "old-skill"),
-        old_skill_id="old-skill",
-        new_skill_id="new-skill",
-        scope="global",
-    )
+    with pytest.raises(RuntimeError, match="禁用技能"):
+        await svc.rename_skill(
+            AsyncMock(),
+            current_dir=str(skill_tree / "old-skill"),
+            old_skill_id="old-skill",
+            new_skill_id="new-skill",
+            scope="global",
+        )
 
-    assert any("禁用技能" in warning for warning in report["warnings"])
-    assert (skill_tree / "new-skill" / "SKILL.md").is_file(), "主操作（改名）不回滚"
+    assert (skill_tree / "old-skill" / "SKILL.md").is_file()
+    assert not (skill_tree / "new-skill").exists()
+
+
+def test_platform_rename_rejects_casefold_sibling_skill(tmp_path, monkeypatch):
+    """Linux 上大小写兄弟技能共存时，casefold 迁移禁用行会把另一个技能静默解禁。"""
+    parent = tmp_path / "skills"
+    parent.mkdir()
+    old = parent / "demo"
+    old.mkdir()
+    (old / "SKILL.md").write_text("# demo\n", encoding="utf-8")
+
+    original_listdir = svc.os.listdir
+
+    def _fake_listdir(path):
+        if str(path) == str(parent):
+            return ["demo", "Demo"]
+        return original_listdir(path)
+
+    original_isdir = svc.os.path.isdir
+
+    def _fake_isdir(path):
+        if str(path) == str(parent / "Demo"):
+            return True
+        return original_isdir(path)
+
+    monkeypatch.setattr(svc.os, "listdir", _fake_listdir)
+    monkeypatch.setattr(svc.os.path, "isdir", _fake_isdir)
+
+    with pytest.raises(svc.SkillRenameError, match="大小写"):
+        svc._assert_platform_skill_casefold_rename_safe(
+            str(old), old_skill_id="demo", new_skill_id="new-demo"
+        )
 
 
 @pytest.mark.asyncio

@@ -136,6 +136,7 @@ async def test_polish_input_text_calls_model_once_and_returns_normalized(monkeyp
     assert result["variant"] == 1
     assert captured["llm_kwargs"]["streaming"] is False
     assert captured["llm_kwargs"]["model_override"] == "gpt-x"
+    assert captured["llm_kwargs"]["source"] == "input_polish"
     # system + user 两条消息都带原文，模型只看这次输入，不带历史
     joined = str(captured["messages"])
     assert "那个报销怎么弄" in joined

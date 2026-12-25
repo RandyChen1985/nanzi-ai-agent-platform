@@ -271,6 +271,40 @@ async def test_bulk_invalidate_survives_redis_failure(fake_db_with_hashes):
     assert cleared["admin"] == 1
 
 
+@pytest.mark.asyncio
+async def test_single_user_invalidate_survives_redis_failure():
+    """单用户同样不能在 commit 后因 Redis 抖动 500，更不能跳过进程内清缓存。"""
+    redis = AsyncMock()
+    redis.delete = AsyncMock(side_effect=RuntimeError("redis down"))
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("redis down")
+
+    redis.scan_iter = _boom
+    service = _service_with(redis)
+    cleared = {"forbidden": 0, "admin": 0, "acl": 0}
+
+    with patch(
+        "app.services.ai.skills.policy.clear_forbidden_skill_cache",
+        lambda: cleared.__setitem__("forbidden", cleared["forbidden"] + 1),
+    ), patch(
+        "app.services.ai.skills.platform_admin.clear_platform_skill_admin_cache",
+        lambda: cleared.__setitem__("admin", cleared["admin"] + 1),
+    ), patch(
+        "app.services.fs_share_access.invalidate_user_acl_snapshots",
+        new_callable=AsyncMock,
+    ) as invalidate_acl, patch(
+        "app.services.auth_service.AuthService.invalidate_user_auth_cache",
+        new_callable=AsyncMock,
+    ) as invalidate_auth:
+        await service.invalidate_cached_permissions_for_users([42])
+
+    assert cleared["forbidden"] == 1
+    assert cleared["admin"] == 1
+    invalidate_acl.assert_awaited_once()
+    invalidate_auth.assert_awaited_once()
+
+
 def test_clear_forbidden_skill_cache_called_once_for_whole_batch():
     """进程内缓存只需清一次；旧实现每个用户清一遍，1000 人就是 1000 次空调用。"""
     source = Path(__file__).resolve().parents[2].joinpath(

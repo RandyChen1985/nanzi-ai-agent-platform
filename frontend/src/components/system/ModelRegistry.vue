@@ -1842,7 +1842,10 @@ const saveModel = async (skipManualKeyConfirm = false) => {
         if (supportedTypes.has(String(modelForm.value.type))) {
             payload.type = modelForm.value.type
         }
-        if (payload.api_key === '') {
+        // 目标已变时后端要求显式 `api_key: ""` 才能清掉旧静态 Key；免 Key
+        // 供应商才主动清空。必填 Key 供应商保留字段省略，让后端按「目标已变、
+        // 不能沿用旧 Key」继续拦停，避免忘记重填 Key 时静默把线上 Key 保存成空。
+        if (payload.api_key === '' && (canReuseSavedApiKey.value || !editingId || providerRequiresApiKey.value)) {
             delete payload.api_key
         }
 

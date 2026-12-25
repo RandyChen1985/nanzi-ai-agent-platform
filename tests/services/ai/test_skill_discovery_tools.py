@@ -1,5 +1,5 @@
 import json
-from unittest.mock import PropertyMock, patch
+from unittest.mock import AsyncMock, PropertyMock, patch
 
 import pytest
 
@@ -73,6 +73,10 @@ def test_list_available_skills_respects_agent_custom_allowlist(tmp_path, monkeyp
     monkeypatch.setattr(
         "app.services.ai.skill_resolver.get_user_personal_skills_dir",
         lambda _user: str(personal),
+    )
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids_with_resolution",
+        AsyncMock(return_value=(set(), True)),
     )
 
     user_token = current_user_info.set({"id": 1, "user_name": "u1"})
@@ -370,6 +374,10 @@ def test_read_skill_resource_respects_allowlist_and_personal_scope(tmp_path, mon
     monkeypatch.setattr(
         "app.services.ai.skill_resolver.get_user_personal_skills_dir",
         lambda _user: str(personal),
+    )
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids_with_resolution",
+        AsyncMock(return_value=(set(), True)),
     )
     user_token = current_user_info.set({"id": 7, "user_name": "u7"})
     set_agent_context(

@@ -999,17 +999,23 @@ async def test_snapshot_current_detects_public_content_change_with_same_layout(e
 
 
 @pytest.mark.asyncio
-async def test_snapshot_current_is_optimistic_when_unknown(env):
-    """指纹读不到 / 公共库读不到时判为「最新」：不能因为判定不了就每轮重建容器。"""
+async def test_snapshot_current_fails_closed_when_fingerprint_missing(env):
+    """指纹被删不能当成「最新」：这正好是沙箱内改写控制文件就能跳过刷新。"""
     paths = [str(env["public"] / "pub-a")]
     root = str(Path(env["workdir"]).parent)
     key = ws._docker_workspace_cache_key(root, "u__1", paths)
-    # 没有指纹文件
-    assert await ws._sandbox_skills_snapshot_is_current(key, skill_paths=paths)
+    layout = ws._skill_paths_cache_token(paths)
+    seed_dir = Path(ws._sandbox_skills_dir(env["workdir"], layout)) / ws.SANDBOX_SKILL_SEED_DIR_NAME
+    seed_dir.mkdir(parents=True, exist_ok=True)
+    (seed_dir / "dummy").write_text("x", encoding="utf-8")
+    # 没有指纹文件：无法证明快照仍与宿主一致，判过期。
+    assert not await ws._sandbox_skills_snapshot_is_current(key, skill_paths=paths)
+    # 连快照目录都读不了时不能猜成「空目录/最新」，必须 fail-closed。
+    with patch.object(ws.os, "listdir", side_effect=OSError("Permission denied")):
+        assert not await ws._sandbox_skills_snapshot_is_current(key, skill_paths=paths)
     # 公共技能库不可用（根解析不到）：指纹算不出来 → 判「最新」放行。
     # 注意口径变化：给了 skill_paths 之后指纹按**入选集合**算，不再走
     # ``_platform_public_skills_fingerprint``，所以这里要 patch 的入口是技能库根本身。
-    layout = ws._skill_paths_cache_token(paths)
     with patch("app.utils.fs_access.get_platform_skills_root", lambda: None):
         ws._write_sandbox_skills_fingerprint(env["workdir"], "deadbeef", layout)
         assert await ws._sandbox_skills_snapshot_is_current(key, skill_paths=paths)

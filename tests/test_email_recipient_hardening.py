@@ -79,8 +79,32 @@ def test_send_mail_accepts_string_cc_filters_blank_and_dedupes_case_insensitive(
     )
 
     assert ok is True, detail
-    assert captured["recipients"] == ["To@X.com", "to@x.com", "CC@X.com"]
+    assert captured["recipients"] == ["To@X.com", "CC@X.com"]
+    assert message_from_string(captured["raw"])["To"] == "To@X.com"
     assert message_from_string(captured["raw"])["Cc"] == "CC@X.com"
+
+
+def test_build_message_dedupes_list_recipients_and_caps_total():
+    """build_message 是公开入口；直接传 list 也不能绕过地址去重与人数上限。"""
+    from app.services.email_delivery_service import MAX_EMAIL_RECIPIENTS
+
+    message = EmailDeliveryService.build_message(
+        settings=_settings(),
+        to=["A@x.com", "a@x.com", "b@x.com"],
+        cc=["B@x.com", "c@x.com"],
+        subject="s",
+        body="b",
+    )
+    assert message["To"] == "A@x.com, b@x.com"
+    assert message["Cc"] == "c@x.com"
+
+    with pytest.raises(ValueError, match="上限"):
+        EmailDeliveryService.build_message(
+            settings=_settings(),
+            to=[f"user{i}@x.com" for i in range(MAX_EMAIL_RECIPIENTS + 1)],
+            subject="s",
+            body="b",
+        )
 
 
 def test_build_message_rejects_header_injection_in_cc():
@@ -89,6 +113,36 @@ def test_build_message_rejects_header_injection_in_cc():
             settings=_settings(),
             to=["to@x.com"],
             cc=["cc@x.com\r\nBcc: evil@x.com"],
+            subject="s",
+            body="b",
+        )
+
+
+def test_build_message_rejects_boundary_control_characters_without_serializing():
+    """strip 后合法、原文却带边界换行的地址必须在写头之前被拒绝。"""
+    with pytest.raises(ValueError, match="控制字符"):
+        EmailDeliveryService.build_message(
+            settings=_settings(),
+            to=["\r\nvictim@example.com"],
+            subject="s",
+            body="b",
+        )
+
+
+def test_build_message_rejects_control_characters_in_effective_from():
+    settings = SmtpSettings(
+        host="smtp.example.com",
+        port=25,
+        user="",
+        password="",
+        security="none",
+        from_address="sender@example.com\r\nBcc: evil@example.com",
+        sender_name="AI 智能体平台",
+    )
+    with pytest.raises(ValueError, match="发件人"):
+        EmailDeliveryService.build_message(
+            settings=settings,
+            to=["to@x.com"],
             subject="s",
             body="b",
         )

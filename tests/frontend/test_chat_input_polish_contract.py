@@ -203,3 +203,18 @@ def test_plan_a_context_bar_and_shimmer_skeleton_contract():
     assert ':get-polish-context="getEmbedPolishContext"' in embed
     debug = AGENT_DEBUG.read_text(encoding="utf-8")
     assert ':get-polish-context="getDebugPolishContext"' in debug
+
+
+def test_polish_panel_width_follows_chat_column_not_viewport():
+    """浮动建议框在窄多栏里不能按 100vw 计算宽度后被中间栏从左侧裁掉。"""
+    panel = PANEL.read_text(encoding="utf-8")
+    assert "max-w-[calc(100%-0.5rem)]" in panel
+    assert "max-w-[calc(100vw-2rem)]" not in panel
+
+
+def test_dragging_selection_out_of_polish_panel_does_not_close_it():
+    """pointerdown 起点在浮层内时，拖选到外面松手的 click 不能误关面板。"""
+    source = _source()
+    assert "handleInputPolishPointerDown" in source
+    assert "if (startedInside) return;" in source
+    assert "pointerdown', handleInputPolishPointerDown, true" in source

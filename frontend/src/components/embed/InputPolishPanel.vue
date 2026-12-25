@@ -127,7 +127,7 @@ defineExpose({
     aria-label="优化表达"
     tabindex="-1"
     :aria-busy="phase === 'loading' ? 'true' : 'false'"
-    class="absolute bottom-[calc(100%+0.5rem)] right-2 z-50 max-h-[70vh] w-[440px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border bg-white text-left shadow-2xl transition-all duration-200 focus:outline-none dark:bg-gray-800"
+    class="absolute bottom-[calc(100%+0.5rem)] right-2 z-50 max-h-[70vh] w-[440px] max-w-[calc(100%-0.5rem)] overflow-y-auto rounded-2xl border bg-white text-left shadow-2xl transition-all duration-200 focus:outline-none dark:bg-gray-800"
     :class="
       phase === 'loading'
         ? 'border-violet-300 ring-2 ring-violet-500/15 dark:border-violet-500/50 dark:ring-violet-500/20'

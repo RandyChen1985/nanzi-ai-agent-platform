@@ -78,10 +78,13 @@ def _model_probe_secret_values(api_key: Any = None, entries: Any = None) -> set[
     """
 
     values: set[str] = set()
+    from app.services.secrets.redact import MIN_LENGTH as MIN_PROBE_SECRET_LENGTH
 
     def _add(raw: Any) -> None:
         value = str(raw or "").strip()
-        if value:
+        # 与通用脱敏同一最短长度：否则 X-User-Id={user.id} -> "1" 被全量
+        # replace 后会把 /v1/models、HTTP 401 等诊断文本替换成乱码。
+        if len(value) >= MIN_PROBE_SECRET_LENGTH:
             values.add(value)
 
     _add(api_key)
@@ -101,9 +104,15 @@ def _model_probe_secret_values(api_key: Any = None, entries: Any = None) -> set[
 def _redact_model_probe_text(text: Any, secret_values: Any = None) -> str:
     """对模型探测错误文本先做字面量脱敏，再套平台通用密钥/注入值脱敏。"""
 
+    from app.services.secrets.redact import MIN_LENGTH as MIN_PROBE_SECRET_LENGTH
+
     sanitized = str(text or "")
     for secret in sorted(
-        {str(value) for value in (secret_values or ()) if str(value)},
+        {
+            str(value)
+            for value in (secret_values or ())
+            if len(str(value).strip()) >= MIN_PROBE_SECRET_LENGTH
+        },
         key=len,
         reverse=True,
     ):
@@ -456,6 +465,22 @@ def _read_model_custom_headers_or_400(model: AIModel) -> list[dict]:
         return decrypt_model_custom_headers(getattr(model, "custom_headers", None))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _credential_only_custom_headers(entries: Any) -> list[dict]:
+    """目标地址变化且调用方没重传 headers 时，只保留不带静态值的凭据引用。
+
+    固定值/上下文表达式的混合值都可能内嵌网关令牌；沿用它们会让旧密钥随新地址
+    发给新的供应商。凭据引用仍需走各自的 allowed_hosts 校验，是唯一可跨目标保留
+    的来源（目标变化时前面的校验已按新目标复检）。
+    """
+    retained: list[dict] = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("credential_id") or "").strip():
+            retained.append(entry)
+    return retained
 
 
 def _credential_name_of(secret: Optional[UserSecret]) -> Optional[str]:
@@ -819,6 +844,17 @@ async def discover_models(
         existing_for_headers = await db.get(AIModel, request.model_config_id)
         if existing_for_headers is not None:
             custom_header_entries = _read_model_custom_headers_or_400(existing_for_headers)
+            if not _saved_static_key_target_matches(
+                existing_for_headers,
+                model_type=request.type,
+                provider=request.provider,
+                target_url=base_url,
+                system_base_url=system_base_url,
+                embedding_fallback_url=embedding_fallback_url,
+            ):
+                custom_header_entries = _credential_only_custom_headers(
+                    custom_header_entries
+                )
     if custom_header_entries is None:
         custom_header_entries = []
     await _validate_custom_header_credentials(
@@ -1299,11 +1335,17 @@ async def update_model(
     # 同源兜底：请求没有重传 custom_headers 时，Header 中已有的凭据引用仍被保留，
     # 改地址 / 供应商 / 类型后也要按新目标复检，不能只在提交完整 Header 时校验。
     if "custom_headers" not in update_data and not target_unchanged:
+        existing_headers = _read_model_custom_headers_safely(model)
         await _validate_custom_header_credentials(
             db,
-            _read_model_custom_headers_safely(model),
+            existing_headers,
             target_url=effective_target_url,
             user=user,
+        )
+        # 改目标且没重传 headers：不保留可能含静态令牌的固定值/上下文值，只留经
+        # 新目标校验过的凭据引用。显式传 [] 仍是清空全部，不受此兜底影响。
+        update_data["custom_headers"] = encrypt_model_custom_headers(
+            _credential_only_custom_headers(existing_headers)
         )
 
     for field, value in update_data.items():
@@ -2227,6 +2269,17 @@ async def test_model_config(
         existing_for_headers = await db.get(AIModel, request.model_config_id)
         if existing_for_headers is not None:
             custom_header_entries = _read_model_custom_headers_or_400(existing_for_headers)
+            if not _saved_static_key_target_matches(
+                existing_for_headers,
+                model_type=request.type,
+                provider=request.provider,
+                target_url=resolved_base_url,
+                system_base_url=system_base_url,
+                embedding_fallback_url=embedding_fallback_url,
+            ):
+                custom_header_entries = _credential_only_custom_headers(
+                    custom_header_entries
+                )
     if custom_header_entries is None:
         custom_header_entries = []
     await _validate_custom_header_credentials(
