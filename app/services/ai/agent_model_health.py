@@ -86,14 +86,14 @@ class ModelRegistrySnapshot:
                     has_api_key=bool(str(getattr(row, "api_key", "") or "").strip())
                     or bool(credential_id),
                     credential_issue=(
-                        (
-                            credential_issues_by_model[index]
-                            if credential_issues_by_model is not None
-                            and index < len(credential_issues_by_model)
-                            else (credential_issues or {}).get(credential_id)
+                        credential_issues_by_model[index]
+                        if credential_issues_by_model is not None
+                        and index < len(credential_issues_by_model)
+                        else (
+                            (credential_issues or {}).get(credential_id)
+                            if credential_id
+                            else None
                         )
-                        if credential_id
-                        else None
                     ),
                 )
             )
@@ -167,12 +167,31 @@ async def load_model_registry(session: Any) -> ModelRegistrySnapshot:
 
     from app.models.ai_model import AIModel
 
+    from app.services.ai.model_custom_headers import decrypt_model_custom_headers
+
     rows = (await session.execute(select(AIModel))).scalars().all()
-    credential_ids = {
-        str(getattr(row, "api_key_credential_id", "") or "").strip() for row in rows
-    }
-    credential_ids.discard("")
+    credential_ids: set[str] = set()
+    header_entries_by_model: list[list[dict]] = []
     credential_issues_by_model: list[Optional[str]] = [None] * len(rows)
+    for index, row in enumerate(rows):
+        api_key_cid = str(getattr(row, "api_key_credential_id", "") or "").strip()
+        if api_key_cid:
+            credential_ids.add(api_key_cid)
+        raw_headers = getattr(row, "custom_headers", None)
+        if raw_headers:
+            try:
+                entries = decrypt_model_custom_headers(raw_headers)
+            except ValueError as exc:
+                entries = []
+                credential_issues_by_model[index] = str(exc)
+        else:
+            entries = []
+        header_entries_by_model.append(entries)
+        for entry in entries:
+            cid = str(entry.get("credential_id") or "").strip()
+            if cid:
+                credential_ids.add(cid)
+
     if credential_ids:
         from app.models.secret import UserSecret
         from app.services.ai.model_credential_resolver import (
@@ -204,8 +223,16 @@ async def load_model_registry(session: Any) -> ModelRegistrySnapshot:
         ).scalars().all()
         by_id = {str(secret.id): secret for secret in secrets}
         for index, row in enumerate(rows):
-            credential_id = str(getattr(row, "api_key_credential_id", "") or "").strip()
-            if not credential_id:
+            if credential_issues_by_model[index]:
+                continue
+            api_key_cid = str(getattr(row, "api_key_credential_id", "") or "").strip()
+            header_entries = header_entries_by_model[index]
+            header_cids = [
+                (str(entry.get("name") or "").strip(), str(entry.get("credential_id") or "").strip())
+                for entry in header_entries
+                if str(entry.get("credential_id") or "").strip()
+            ]
+            if not api_key_cid and not header_cids:
                 continue
             target_url = resolve_effective_base_url_for_model(
                 getattr(row, "type", None),
@@ -214,12 +241,27 @@ async def load_model_registry(session: Any) -> ModelRegistrySnapshot:
                 system_base_url,
                 embedding_fallback_url=embedding_fallback_url,
             )
-            credential_issues_by_model[index] = model_credential_issue(
-                by_id.get(credential_id),
-                target_url=target_url,
-                allow_external_host=allow_external,
-                check_host=True,
-            )
+            if api_key_cid:
+                issue = model_credential_issue(
+                    by_id.get(api_key_cid),
+                    target_url=target_url,
+                    allow_external_host=allow_external,
+                    check_host=True,
+                )
+                if issue:
+                    credential_issues_by_model[index] = issue
+                    continue
+            for header_name, header_cid in header_cids:
+                issue = model_credential_issue(
+                    by_id.get(header_cid),
+                    target_url=target_url,
+                    allow_external_host=allow_external,
+                    check_host=True,
+                )
+                if issue:
+                    label = f"自定义请求头「{header_name}」" if header_name else "自定义请求头"
+                    credential_issues_by_model[index] = f"{label}{issue}"
+                    break
     return ModelRegistrySnapshot.from_rows(
         rows,
         credential_issues_by_model=credential_issues_by_model,

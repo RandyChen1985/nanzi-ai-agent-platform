@@ -60,7 +60,11 @@ def test_frontend_wires_export_and_rename_with_refresh():
     # 导出 / 重命名已收进「⋯」菜单，由 runSkillAction 分发
     assert "runSkillAction('export')" in text
     assert "runSkillAction('rename')" in text
-    # 重命名后必须刷新列表，否则界面还显示旧 ID
-    assert "await Promise.all([fetchSkills(), fetchPersonalSkills()])" in text
+    # 重命名后必须刷新列表，否则界面还显示旧 ID；统一 helper 同时刷新关联列表
+    assert "await refreshRelatedSkillLists()" in text
+    assert "const refreshRelatedSkillLists = async () => {" in text
+    start = text.index("const refreshRelatedSkillLists = async () => {")
+    helper = text[start : text.index("const toggleRevokedPublications", start)]
+    assert "fetchSkills()" in helper and "fetchPersonalSkills()" in helper
     # 未同步的引用必须展示给用户，不能静默
     assert "warnings" in text

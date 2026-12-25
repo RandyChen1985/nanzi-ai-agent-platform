@@ -195,3 +195,24 @@ def test_global_scope_accepts_cached_permission_grant(personal_root, tmp_path, m
 
     assert "NANZI_SKILL_CREATED:" in result
     assert (platform_root / "demo-global" / "SKILL.md").exists()
+
+
+def test_create_skills_refuses_symlink_skill_md(personal_root, tmp_path):
+    """软链 SKILL.md 不能被 open('w') 跟随写出技能库（悬空软链也不能被当新技能）。"""
+    outside = tmp_path / "outside-secret.md"
+    outside.write_text("KEEP", encoding="utf-8")
+    skill_dir = personal_root / "demo-skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").symlink_to(outside)
+
+    result = _call("demo-skill", content="SHOULD NOT WRITE", overwrite=True)
+
+    assert "符号链接" in result
+    assert outside.read_text(encoding="utf-8") == "KEEP"
+
+    dangling = skill_dir / "SKILL.md"
+    dangling.unlink()
+    dangling.symlink_to(tmp_path / "new-outside.md")
+    result = _call("demo-skill", content="SHOULD NOT WRITE", overwrite=False)
+    assert "符号链接" in result
+    assert not (tmp_path / "new-outside.md").exists()

@@ -261,16 +261,19 @@ async def test_connection(
             test_key = payload.embed_api_key if payload else None
             test_model = payload.embed_model_name if payload else None
             provider: Optional[str] = None
+            embed_custom_headers: dict[str, str] = {}
 
             if embed_source == "registry":
                 log("Source: Model Registry (with credential resolver)")
                 if not test_model and not embed_model_id:
                     test_model = await ConfigService.get("embed_model_name", default="")
-                test_url, test_key, test_model, provider = await EmbeddingClient.resolve_registry_connection(
+                connection = await EmbeddingClient.resolve_registry_connection(
                     model_ref=str(test_model or "").strip(),
                     model_record_id=embed_model_id or None,
                     strict=True,
                 )
+                test_url, test_key, test_model, provider = connection
+                embed_custom_headers = getattr(connection, "custom_headers", {}) or {}
             else:
                 # manual 或存量未指定来源：优先使用 Payload 中的临时测试参数
                 # 清洗掩码参数（如果包含 '*' 或者是全 '.'，说明是前端脱敏展示的伪密钥，不能用于真实测试，需降级读取数据库）
@@ -319,18 +322,24 @@ async def test_connection(
                         test_url = await ConfigService.get("llm_base_url")
                     if not test_key:
                         test_key = await ConfigService.get("llm_api_key")
-                    test_url, test_key, test_model, provider = await EmbeddingClient.resolve_registry_connection(
+                    connection = await EmbeddingClient.resolve_registry_connection(
                         model_ref=str(test_model or "").strip(),
                         fallback_url=str(test_url or "").strip(),
                         fallback_key=str(test_key or "").strip(),
                         strict=False,
                     )
+                    test_url, test_key, test_model, provider = connection
+                    embed_custom_headers = getattr(connection, "custom_headers", {}) or {}
 
             test_url = (test_url or "").strip()
             test_key = (test_key or "").strip()
             test_model = (test_model or "").strip()
             if test_key:
                 sensitive_values.append(test_key)
+            for header_val in embed_custom_headers.values():
+                clean_val = str(header_val or "").strip()
+                if len(clean_val) >= 6:
+                    sensitive_values.append(clean_val)
 
             log(f"API URL: {test_url}")
             log(f"Model Name: {test_model}")
@@ -346,20 +355,21 @@ async def test_connection(
                 raise Exception("所选模型未配置 API Key，请先到模型管理补充密钥或凭据。")
 
             from app.utils.model_providers import normalize_embedding_endpoint
+            from app.services.ai.model_custom_headers import merge_headers_preserving_builtin
 
             url = normalize_embedding_endpoint(test_url)
-            headers = {"Content-Type": "application/json"}
-            if test_key:
-                headers["Authorization"] = f"Bearer {test_key}"
+            builtin_headers: dict[str, str] = {"Content-Type": "application/json"}
             request_url = url
             if str(provider or "").strip().lower() == "azure":
                 from app.utils.model_providers import azure_openai_request_config
 
                 chat_url, api_version = azure_openai_request_config(test_url, test_model)
                 request_url = f"{chat_url.rstrip('/')}/embeddings?api-version={api_version}"
-                headers.pop("Authorization", None)
                 if test_key:
-                    headers["api-key"] = test_key
+                    builtin_headers["api-key"] = test_key
+            elif test_key:
+                builtin_headers["Authorization"] = f"Bearer {test_key}"
+            headers = merge_headers_preserving_builtin(embed_custom_headers, builtin_headers)
 
             log(f"Sending test vector request to: {request_url}")
             payload_data = {"model": test_model, "input": "hello"}

@@ -34,7 +34,11 @@ async def normalize_resource_scope_for_user(
     # 直接依赖唯一解析器，不再反向 import 端点模块（此处曾 import
     # app.api.portal.endpoints.skills.parse_skill_metadata，服务层依赖 API 层会把整棵
     # 路由依赖拖进资源收敛路径，也让「解析口径」多绕一层）
-    from app.utils.skill_metadata import is_skill_enabled, parse_skill_frontmatter
+    from app.utils.skill_metadata import (
+        is_skill_enabled,
+        normalize_skill_scope,
+        parse_skill_frontmatter,
+    )
     from sqlalchemy import and_, select
     from sqlalchemy.orm import joinedload
 
@@ -112,9 +116,35 @@ async def normalize_resource_scope_for_user(
         }
 
     skill_by_token: Dict[tuple[str, str], Dict[str, Any]] = {}
+    forbidden_global_skill_ids: set[str] = set()
+    allow_global_skills = bool(is_admin)
+    if not is_admin:
+        if user_id is not None:
+            try:
+                from app.services.ai.skills.policy import (
+                    get_forbidden_skill_ids_with_resolution,
+                )
+
+                raw_forbidden, resolved = await get_forbidden_skill_ids_with_resolution(
+                    user_id, global_only=True
+                )
+                if resolved:
+                    allow_global_skills = True
+                    forbidden_global_skill_ids = {
+                        str(sid).strip().casefold()
+                        for sid in (raw_forbidden or ())
+                        if str(sid).strip()
+                    }
+            except Exception:
+                # 权限查询失败时不能把空集当「没有禁用」；本轮资源范围直接不保留
+                # 任何平台技能（个人技能不依赖这份禁用集合，仍可正常收敛）。
+                allow_global_skills = False
 
     def collect_skills(root: str, scope_name: str, *, allow_seed: bool = False) -> None:
-        if not root or not os.path.isdir(root):
+        if not root:
+            return
+        real_root = os.path.realpath(root)
+        if not os.path.isdir(real_root):
             return
         if allow_seed:
             # 个人技能源可能仍是历史遗留的 .seed 布局（K8s 未修复期的产物）
@@ -132,8 +162,27 @@ async def normalize_resource_scope_for_user(
                 if not skill_id.startswith(".")
             ]
         for skill_id, skill_dir in candidates:
+            if scope_name == "global" and not allow_global_skills:
+                continue
+            if scope_name == "global" and skill_id.casefold() in forbidden_global_skill_ids:
+                continue
+            # 技能目录与 SKILL.md 都不允许是软链；词法路径在根内但 realpath 越界的
+            # 同根挂载软链也一并拒绝，避免把自己的范围指向任意宿主文件。
+            if os.path.islink(skill_dir):
+                continue
+            real_skill_dir = os.path.realpath(skill_dir)
+            try:
+                if os.path.commonpath([real_root, real_skill_dir]) != real_root:
+                    continue
+            except ValueError:
+                continue
             skill_md = os.path.join(skill_dir, "SKILL.md")
-            if not os.path.isdir(skill_dir) or not os.path.isfile(skill_md):
+            if os.path.islink(skill_md) or not os.path.isfile(skill_md):
+                continue
+            try:
+                if os.path.commonpath([real_root, os.path.realpath(skill_md)]) != real_root:
+                    continue
+            except ValueError:
                 continue
             meta = parse_skill_frontmatter(skill_id, skill_md)
             if not is_skill_enabled(meta):
@@ -161,11 +210,13 @@ async def normalize_resource_scope_for_user(
             continue
         skill_id = str(item.get("id") or "").strip()
         requested_scope = str(item.get("scope") or "").strip().lower()
-        candidates = (
-            [(requested_scope, skill_id.casefold())]
-            if requested_scope in {"global", "personal"}
-            else [("global", skill_id.casefold()), ("personal", skill_id.casefold())]
-        )
+        normalized_scope = normalize_skill_scope(requested_scope, source="resource_scope")
+        if normalized_scope == "personal":
+            candidates = [("personal", skill_id.casefold())]
+        elif normalized_scope:
+            candidates = [("global", skill_id.casefold())]
+        else:
+            candidates = [("global", skill_id.casefold()), ("personal", skill_id.casefold())]
         skill = next((skill_by_token.get(key) for key in candidates if skill_by_token.get(key)), None)
         if skill:
             normalized_skills.append(skill)

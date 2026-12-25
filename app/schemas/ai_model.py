@@ -1,8 +1,11 @@
 import json
+import logging
 from pydantic import BaseModel, Field, ConfigDict, model_validator
 from typing import Literal, Optional, Any
 from datetime import datetime
 from pydantic import field_validator
+
+logger = logging.getLogger(__name__)
 
 ModelProvider = Literal[
     "openai",
@@ -17,10 +20,19 @@ ModelProvider = Literal[
     "other",
 ]
 ModelType = Literal["llm", "embedding", "multimodal", "stt"]
+ModelApiProtocol = Literal["chat_completions", "responses"]
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
 
 REASONING_EFFORT_VALUES = ("none", "minimal", "low", "medium", "high", "xhigh")
 DEFAULT_SUPPORTED_REASONING_EFFORTS = list(REASONING_EFFORT_VALUES)
+
+
+class AIModelCustomHeader(BaseModel):
+    """模型请求附加的 HTTP Header；凭据只存引用 id，不存值。"""
+
+    name: str = Field(default="", max_length=256)
+    value: Optional[str] = Field(default="", max_length=8192)
+    credential_id: Optional[str] = Field(default=None, max_length=64)
 
 
 def _strip_required_text(value: str, field_name: str) -> str:
@@ -96,6 +108,10 @@ class AIModelBase(BaseModel):
     model_id: str = Field(..., min_length=1, max_length=255, description="Actual Model ID for API")
     provider: ModelProvider = Field(..., description="OpenAI-compatible provider")
     type: ModelType = Field(..., description="Type: llm, embedding, multimodal, stt")
+    api_protocol: ModelApiProtocol = Field(
+        default="chat_completions",
+        description="OpenAI Chat Completions or Responses API protocol",
+    )
     api_base_url: Optional[str] = None
     context_size: Optional[int] = Field(
         default=None,
@@ -122,6 +138,7 @@ class AIModelBase(BaseModel):
     supported_reasoning_efforts: list[ReasoningEffort] = Field(
         default_factory=lambda: list(DEFAULT_SUPPORTED_REASONING_EFFORTS)
     )
+    custom_headers: list[AIModelCustomHeader] = Field(default_factory=list)
     is_active: bool = True
 
     @field_validator("context_size", "max_output_tokens", mode="before")
@@ -144,6 +161,13 @@ class AIModelBase(BaseModel):
     @classmethod
     def normalize_reasoning_efforts(cls, value: Any) -> list[str]:
         return normalize_supported_reasoning_efforts(value)
+
+    @field_validator("custom_headers", mode="before")
+    @classmethod
+    def normalize_custom_headers(cls, value: Any) -> list[dict[str, Any]]:
+        from app.services.ai.model_custom_headers import normalize_model_custom_headers
+
+        return normalize_model_custom_headers(value)
 
     @model_validator(mode="after")
     def validate_reasoning_settings(self):
@@ -168,6 +192,7 @@ class AIModelUpdate(BaseModel):
     model_id: Optional[str] = Field(default=None, min_length=1, max_length=255)
     provider: Optional[ModelProvider] = None
     type: Optional[ModelType] = None
+    api_protocol: Optional[ModelApiProtocol] = None
     api_base_url: Optional[str] = None
     context_size: Optional[int] = Field(default=None, gt=0, le=10_000_000)
     max_output_tokens: Optional[int] = Field(default=None, gt=0, le=10_000_000)
@@ -180,6 +205,7 @@ class AIModelUpdate(BaseModel):
     api_key: Optional[str] = None
     api_key_credential_id: Optional[str] = None
     is_active: Optional[bool] = None
+    custom_headers: Optional[list[AIModelCustomHeader]] = None
 
     @field_validator("context_size", "max_output_tokens", mode="before")
     @classmethod
@@ -211,6 +237,15 @@ class AIModelUpdate(BaseModel):
             return value
         return normalize_supported_reasoning_efforts(value)
 
+    @field_validator("custom_headers", mode="before")
+    @classmethod
+    def normalize_optional_custom_headers(cls, value: Any) -> list[dict[str, Any]] | None:
+        if value is None:
+            return value
+        from app.services.ai.model_custom_headers import normalize_model_custom_headers
+
+        return normalize_model_custom_headers(value)
+
     @model_validator(mode="after")
     def validate_partial_reasoning_settings(self):
         if self.reasoning_effort is not None and self.supported_reasoning_efforts is not None:
@@ -230,6 +265,16 @@ class AIModelDiscoverRequest(BaseModel):
     api_key: Optional[str] = None
     api_key_credential_id: Optional[str] = None
     model_config_id: Optional[str] = None
+    custom_headers: Optional[list[AIModelCustomHeader]] = None
+
+    @field_validator("custom_headers", mode="before")
+    @classmethod
+    def normalize_optional_custom_headers(cls, value: Any) -> list[dict[str, Any]] | None:
+        if value is None:
+            return value
+        from app.services.ai.model_custom_headers import normalize_model_custom_headers
+
+        return normalize_model_custom_headers(value)
 
 
 class ModelDiagnosticStep(BaseModel):
@@ -249,6 +294,12 @@ class AIModelTestRequest(BaseModel):
     provider: ModelProvider
     type: ModelType
     model_id: str = Field(..., min_length=1, max_length=255)
+    api_protocol: ModelApiProtocol = "chat_completions"
+    thinking_enable: Optional[bool] = None
+    thinking_only: Optional[bool] = None
+    allow_disable_thinking: Optional[bool] = None
+    reasoning_effort: Optional[ReasoningEffort] = None
+    supported_reasoning_efforts: Optional[list[ReasoningEffort]] = None
     api_base_url: Optional[str] = None
     api_key: Optional[str] = None
     api_key_credential_id: Optional[str] = None
@@ -256,6 +307,16 @@ class AIModelTestRequest(BaseModel):
     max_output_tokens: Optional[int] = Field(default=None, gt=0, le=10_000_000)
     temperature: Optional[float] = Field(default=None, ge=0, le=2)
     model_config_id: Optional[str] = None
+    custom_headers: Optional[list[AIModelCustomHeader]] = None
+
+    @field_validator("custom_headers", mode="before")
+    @classmethod
+    def normalize_optional_custom_headers(cls, value: Any) -> list[dict[str, Any]] | None:
+        if value is None:
+            return value
+        from app.services.ai.model_custom_headers import normalize_model_custom_headers
+
+        return normalize_model_custom_headers(value)
 
     @field_validator("context_size", "max_output_tokens", mode="before")
     @classmethod
@@ -272,6 +333,13 @@ class AIModelTestRequest(BaseModel):
             except ValueError:
                 return None
         return value
+
+    @field_validator("supported_reasoning_efforts", mode="before")
+    @classmethod
+    def normalize_optional_reasoning_efforts(cls, value: Any) -> list[str] | None:
+        if value is None:
+            return value
+        return normalize_supported_reasoning_efforts(value)
 
     @field_validator("model_id")
     @classmethod
@@ -309,6 +377,8 @@ class AIModelResponse(AIModelBase):
     # 使用关系总数（系统默认配置 + 智能体版本 + 角色/用户白名单）；
     # 仅列表在 include_reference_counts=true 时计算，其余场景为 None。
     reference_count: Optional[int] = None
+    # 管理端解密失败时不能伪装成「未配置」：否则编辑保存会悄悄清掉原 Header。
+    custom_headers_error: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -318,6 +388,7 @@ class AIModelResponse(AIModelBase):
         reference_count: Optional[int] = None,
         credential_meta: Optional[dict] = None,
         include_credential_info: bool = True,
+        include_custom_headers: bool = False,
     ):
         """Custom converter to handle masked API key logic"""
         values = {
@@ -325,12 +396,34 @@ class AIModelResponse(AIModelBase):
             for field_name in AIModelResponse.model_fields
             if field_name not in {"has_api_key", "has_credential_ref", "reference_count"}
         }
+        legacy_protocol = getattr(obj, "api_protocol", None)
+        values["api_protocol"] = (
+            legacy_protocol
+            if legacy_protocol in {"chat_completions", "responses"}
+            else "chat_completions"
+        )
         values["reasoning_effort"] = normalize_legacy_reasoning_effort(
             values.get("reasoning_effort")
         )
         values["supported_reasoning_efforts"] = normalize_legacy_supported_reasoning_efforts(
             values.get("supported_reasoning_efforts")
         )
+        values["custom_headers"] = []
+        values["custom_headers_error"] = None
+        if include_custom_headers:
+            try:
+                from app.services.ai.model_custom_headers import decrypt_model_custom_headers
+
+                values["custom_headers"] = decrypt_model_custom_headers(
+                    getattr(obj, "custom_headers", None)
+                )
+            except ValueError as exc:
+                values["custom_headers_error"] = str(exc)
+                logger.warning(
+                    "读取模型 %s 的自定义请求头失败：%s",
+                    getattr(obj, "id", None),
+                    exc,
+                )
         data = AIModelResponse.model_validate(values)
         data.has_api_key = bool(getattr(obj, "api_key", None))
         data.has_credential_ref = bool(getattr(obj, "api_key_credential_id", None))

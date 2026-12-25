@@ -456,7 +456,9 @@ async def test_append_ssh_workspace_prompt_uses_configured_remote_workdir(monkey
         tools=[SimpleNamespace(name="Bash"), SimpleNamespace(name="Read")],
     )
 
-    assert "/srv/agent/skills" in result
+    assert "/srv/agent/.nanzi-users/u1/skills" in result
+    assert "/srv/agent/.nanzi-users/u1" in result
+    assert "/srv/agent/skills" not in result
     assert "平铺副本" in result
     assert "/workspace/skills" not in result
     assert "/workspace/personal-skills" not in result

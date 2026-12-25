@@ -67,8 +67,9 @@ class HallucinationEvaluator:
                 ),
             ]
 
-            # Generate evaluation response
-            raw_text = await chat_client.generate_text(messages, temperature=0.1)
+            # Generate evaluation response (temperature already resolved by get_llm_async
+            # so reasoning models that reject temperature are not overridden here)
+            raw_text = await chat_client.generate_text(messages)
             raw_text = str(raw_text or "").strip()
 
             # Parse JSON from response

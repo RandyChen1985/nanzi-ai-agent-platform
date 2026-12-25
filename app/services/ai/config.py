@@ -1,7 +1,7 @@
 import logging
 import re
-from dataclasses import dataclass
-from typing import Optional, Dict
+from dataclasses import dataclass, field
+from typing import Any, Optional, Dict
 from app.schemas.agent import ChatConfig
 from app.core.llm.client import get_llm
 from app.services.config_service import ConfigService
@@ -46,6 +46,7 @@ class RuntimeModelInfo:
     context_size: Optional[int] = None
     max_output_tokens: Optional[int] = None
     provider: Optional[str] = None
+    api_protocol: str = "chat_completions"
     thinking_enable: bool = False
     thinking_capable: bool = False
     reasoning_effort: str | None = None
@@ -55,6 +56,9 @@ class RuntimeModelInfo:
     # 模型引用的凭据不可用时的原因；非空时调用方不得退回系统默认 api_key。
     # 不进 public_dict（密钥来源错误只给调用方，不随可观测性数据外发）。
     credential_error: str | None = None
+    # 内部字段：注册模型记录本身，供 get_configured_llm 按当前用户解析
+    # custom_headers。禁止进入 public_dict / 观测载荷；repr 也不输出。
+    registered_model: Any = field(default=None, repr=False, compare=False)
 
     def public_dict(self) -> Dict[str, object]:
         payload: Dict[str, object] = {
@@ -92,6 +96,8 @@ class RuntimeModelInfo:
                     "supported_reasoning_efforts": list(self.supported_reasoning_efforts),
                 }
             )
+        if self.api_protocol != "chat_completions":
+            payload["api_protocol"] = self.api_protocol
         return payload
 
 
@@ -212,6 +218,9 @@ async def resolve_runtime_model_info(
             context_size=getattr(registered, "context_size", None),
             max_output_tokens=getattr(registered, "max_output_tokens", None),
             provider=getattr(registered, "provider", None),
+            api_protocol=str(
+                getattr(registered, "api_protocol", None) or "chat_completions"
+            ),
             thinking_enable=reasoning_defaults.thinking_enable,
             thinking_capable=thinking_capable,
             reasoning_effort=reasoning_defaults.reasoning_effort,
@@ -222,6 +231,7 @@ async def resolve_runtime_model_info(
                     getattr(registered, "supported_reasoning_efforts", None)
                 )
             ),
+            registered_model=registered,
         )
 
     return RuntimeModelInfo(
@@ -310,6 +320,29 @@ class AgentConfigProvider:
         llm_kwargs["thinking_enable"] = runtime_model_info.thinking_enable
         llm_kwargs["thinking_capable"] = runtime_model_info.thinking_capable
         llm_kwargs["reasoning_effort"] = runtime_model_info.reasoning_effort
+        supported_reasoning_efforts = getattr(
+            runtime_model_info,
+            "supported_reasoning_efforts",
+            (),
+        )
+        if supported_reasoning_efforts:
+            llm_kwargs["supported_reasoning_efforts"] = list(
+                supported_reasoning_efforts
+            )
+        api_protocol = getattr(runtime_model_info, "api_protocol", None) or "chat_completions"
+        if api_protocol != "chat_completions":
+            llm_kwargs["api_protocol"] = api_protocol
+        # 测试/旧调用方的轻量 runtime info 可能没有该字段；缺省按「非登记模型」处理。
+        if getattr(runtime_model_info, "registered_model", None) is not None:
+            from app.services.ai.model_custom_headers import resolve_model_custom_headers
+
+            custom_headers = await resolve_model_custom_headers(
+                getattr(runtime_model_info.registered_model, "custom_headers", None),
+                target_url=base_url,
+                model_ref=model,
+            )
+            if custom_headers:
+                llm_kwargs["custom_headers"] = custom_headers
         # 复用上面已加载的 llm_config，避免每轮为超时单独再查一次配置。
         llm_kwargs["read_timeout"] = parse_llm_request_read_timeout(
             get_val(LLM_REQUEST_READ_TIMEOUT_KEY, None)

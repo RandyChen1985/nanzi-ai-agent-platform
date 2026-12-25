@@ -794,7 +794,14 @@ class MetadataIndexService:
                             if cls._dataset_debounce_handles.get(dataset_id) is new_handle:
                                 cls._dataset_debounce_handles.pop(dataset_id, None)
 
-                worker_task = asyncio.create_task(_debounced_worker())
+                from app.core.dependencies import background_task_context_without_current_user
+
+                # 防抖同步会重写全局向量索引，属于跨用户后台任务，不能继承触发请求
+                # 的 current_user_info（否则模型自定义请求头里的 {user.*} 会串人）。
+                worker_task = asyncio.create_task(
+                    _debounced_worker(),
+                    context=background_task_context_without_current_user(),
+                )
                 new_handle.task = worker_task
                 cls._dataset_debounce_handles[dataset_id] = new_handle
 

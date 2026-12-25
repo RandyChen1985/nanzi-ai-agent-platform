@@ -2972,26 +2972,32 @@ async def admin_list(
 
     dept_names = await _dept_grantee_names(db, grants)
 
-    # 模型管理「API Key 从凭据选择」的引用数：不进 binding_count（那些是
-    # sys_secret_bindings 的注入槽位），单独展示，删除前也能看到影响范围。
-    from sqlalchemy import func as sa_func
-
+    # 模型管理「API Key / 自定义请求头从凭据选择」的引用数：不进 binding_count（那些是
+    # sys_secret_bindings 的注入槽位），按模型去重统计，删除/停用前也能看到完整影响范围。
     from app.models.ai_model import AIModel
+    from app.services.ai.model_custom_headers import (
+        extract_model_custom_header_credential_ids,
+    )
 
     model_ref_counts: Dict[str, int] = {}
     if secret_ids:
-        ref_rows = (
+        secret_id_set = {str(sid) for sid in secret_ids}
+        model_rows = (
             await db.execute(
-                select(AIModel.api_key_credential_id, sa_func.count(AIModel.id))
-                .where(AIModel.api_key_credential_id.in_(secret_ids))
-                .group_by(AIModel.api_key_credential_id)
+                select(AIModel.id, AIModel.api_key_credential_id, AIModel.custom_headers)
             )
         ).all()
-        model_ref_counts = {
-            str(credential_id): int(count or 0)
-            for credential_id, count in ref_rows
-            if credential_id
-        }
+        for _model_id, api_key_cid, raw_custom_headers in model_rows:
+            referenced_ids: set[str] = set()
+            clean_api_key_cid = str(api_key_cid or "").strip()
+            if clean_api_key_cid:
+                referenced_ids.add(clean_api_key_cid)
+            if raw_custom_headers:
+                referenced_ids.update(
+                    extract_model_custom_header_credential_ids(raw_custom_headers)
+                )
+            for cid in referenced_ids & secret_id_set:
+                model_ref_counts[cid] = model_ref_counts.get(cid, 0) + 1
 
     return {
         "code": 0,

@@ -66,10 +66,13 @@ def test_revoke_posts_required_comment_to_frozen_path():
     assert "/api/portal/skills/publications/${target.version_id}/revoke" in body
     # body 必须带 comment（后端 422 校验非空）
     assert "{ comment }" in body
-    # 成功后刷新列表，避免已下架的记录还留在界面上可再次点击；
-    # 平台技能清单也一并刷新（版本下线后清单会变）
-    assert "fetchPublications()" in body
-    assert "fetchSkills()" in body
+    # 成功后刷新关联列表（发布/下架、技能清单、绑定反查、分享角标），
+    # 避免已下架的记录还留在界面上可再次点击。
+    assert "await refreshRelatedSkillLists()" in body
+    source = _source()
+    start = source.index("const refreshRelatedSkillLists = async () => {")
+    helper = source[start : source.index("const toggleRevokedPublications", start)]
+    assert "fetchPublications(true)" in helper and "fetchSkills()" in helper
 
 
 def test_revoke_requires_confirmation_and_non_empty_reason():
@@ -167,7 +170,10 @@ def test_publications_prefetch_is_silent_and_click_does_not_leak_event():
     # 首屏静默预取（只为让 tab 数量角标准确），失败不打扰尚未进入该分区的用户
     assert "fetchPublications(true)" in source
     body = _function_body("fetchPublications", "/** 打开「已发布 / 下架管理」分区")
-    assert body.count("if (!silent) {") == 2
+    # 静默只影响错误 toast，不影响本次请求的 loading/成功响应归属
+    assert body.count("if (requestSeq !== publicationsRequestSeq) return") == 1
+    assert "else if (!silent && requestSeq === publicationsRequestSeq) {" in body
+    assert "if (requestSeq === publicationsRequestSeq && !silent) {" in body
     # 「刷新」按钮必须显式调用，不能把 MouseEvent 当 silent 传进去（事件对象是 truthy，
     # 会把手动刷新也变成静默失败）
     assert '@click="fetchPublications()"' in source

@@ -190,3 +190,92 @@ def test_personal_single_file_upload_respects_file_count_limit(tmp_path, monkeyp
     assert exc_info.value.status_code == 400
     assert "文件数" in exc_info.value.detail
     assert not (skill_dir / "b.txt").exists()
+
+
+def test_personal_read_apis_reject_hidden_and_directory_paths(tmp_path, monkeypatch):
+    """个人技能读取/下载也不能读隐藏文件；目录路径返回 404 而不是 IsADirectoryError 500。"""
+    import asyncio
+
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(
+        personal_skills, "_get_personal_skills_root", lambda user: str(tmp_path)
+    )
+    skill_dir = tmp_path / "hidden-personal-skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text("# t", encoding="utf-8")
+    (skill_dir / ".config.yaml").write_text("token: secret", encoding="utf-8")
+    (skill_dir / ".secrets.json").write_text('{"token": "secret"}', encoding="utf-8")
+    (skill_dir / "scripts.md").mkdir()
+    user = {"user_id": 1, "user_name": "tester"}
+
+    for hidden_path in (".config.yaml", ".secrets.json"):
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(
+                personal_skills.get_personal_skill_file(
+                    "hidden-personal-skill", hidden_path, user=user
+                )
+            )
+        assert exc_info.value.status_code == 400
+        assert "隐藏" in exc_info.value.detail
+
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(
+                personal_skills.download_personal_skill_file(
+                    "hidden-personal-skill", hidden_path, user=user
+                )
+            )
+        assert exc_info.value.status_code == 400
+        assert "隐藏" in exc_info.value.detail
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(
+            personal_skills.get_personal_skill_file(
+                "hidden-personal-skill", "scripts.md", user=user
+            )
+        )
+    assert exc_info.value.status_code == 404
+
+
+def test_personal_edit_and_upload_quota_not_bypassed_by_truncated_total(tmp_path, monkeypatch):
+    """个人技能覆盖写入同样必须基于未截断的真实目录总量判断配额。"""
+    import asyncio
+    from io import BytesIO
+
+    from fastapi import HTTPException, UploadFile
+
+    from app.api.portal.endpoints.skills import FileEditRequest
+
+    monkeypatch.setattr(
+        personal_skills, "_get_personal_skills_root", lambda user: str(tmp_path)
+    )
+    monkeypatch.setattr(personal_skills, "MAX_EXTRACTED_BYTES", 1000)
+    skill_dir = tmp_path / "quota-personal-skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text("# t", encoding="utf-8")
+    (skill_dir / "big.py").write_text("x" * 3000, encoding="utf-8")
+    (skill_dir / "other.txt").write_text("y" * 1500, encoding="utf-8")
+    user = {"user_id": 1, "user_name": "tester"}
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(
+            personal_skills.edit_personal_skill_file(
+                "quota-personal-skill",
+                FileEditRequest(path="big.py", content="tiny"),
+                user=user,
+            )
+        )
+    assert exc_info.value.status_code == 400
+    assert "总占用" in exc_info.value.detail
+    assert (skill_dir / "big.py").read_text(encoding="utf-8") == "x" * 3000
+
+    upload = UploadFile(filename="big.py", file=BytesIO(b"tiny"))
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(
+            personal_skills.upload_personal_skill_file(
+                "quota-personal-skill", folder=None, file=upload, user=user
+            )
+        )
+    assert exc_info.value.status_code == 400
+    assert "总占用" in exc_info.value.detail
+    assert (skill_dir / "big.py").read_text(encoding="utf-8") == "x" * 3000

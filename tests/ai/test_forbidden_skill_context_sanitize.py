@@ -343,3 +343,51 @@ def test_legacy_hint_upgrade_runs_after_sanitize_and_before_the_model_sees_them(
     assert source.index("upgrade_legacy_skill_mount_hints(server_history)") < source.index(
         "context.messages = messages"
     )
+
+
+def test_sanitizer_matches_forbidden_skill_ids_case_insensitively():
+    """历史数据里可能存的是大写技能 ID，大小写不同也必须清掉对应提示。"""
+    messages = [
+        {
+            "role": "user",
+            "content": "帮我做表\n\n---\n\n" + _new_mount_hint("Gamma", "GAMMA"),
+            "files": [
+                {
+                    "type": "skill",
+                    "url": "GAMMA",
+                    "filename": "Gamma (技能)",
+                    "skillMeta": {"scope": "global"},
+                }
+            ],
+        }
+    ]
+
+    removed = sanitize_forbidden_skill_context(messages, {"gamma"})
+
+    assert removed == 1
+    assert "技能 ID：GAMMA" not in messages[0]["content"]
+    assert messages[0]["files"] == []
+
+
+def test_sanitizer_removes_global_attachment_when_same_id_personal_also_attached():
+    """同 ID 个人+平台版同时挂载时，个人版保留，被禁的全局版附件仍要删除。"""
+    messages = [
+        {
+            "role": "user",
+            "content": "两个版本都挂上试试\n\n---\n\n" + _new_mount_hint("Gamma", "gamma"),
+            "files": [
+                {"type": "skill", "url": "gamma", "skillMeta": {"scope": "personal"}},
+                {"type": "skill", "url": "gamma", "skillMeta": {"scope": "global"}},
+                {"type": "upload", "url": "/app/data/uploads/a.png"},
+            ],
+        }
+    ]
+
+    removed = sanitize_forbidden_skill_context(messages, {"gamma"})
+
+    assert removed == 1
+    files = messages[0]["files"]
+    assert [item.get("skillMeta", {}).get("scope") for item in files if item["type"] == "skill"] == [
+        "personal"
+    ]
+    assert any(item["type"] == "upload" for item in files)

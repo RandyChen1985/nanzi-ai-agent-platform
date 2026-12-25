@@ -33,6 +33,7 @@ import { copyToClipboard } from '../utils/clipboard'
 import { useUser } from '../composables/useUser'
 import InputModal from '../components/InputModal.vue'
 import { isSkillEnabled } from '@/utils/skillEnabled'
+import { getSkillContentLockInfo } from '@/utils/skillContentLock'
 import {
   buildSkillSubmissionConfirm,
   isSkillSubmissionPending,
@@ -199,6 +200,26 @@ const { hasPermission } = useUser()
 const canManagePlatformSkills = computed(() => hasPermission('element:skills:admin'))
 
 /**
+ * 公共技能锁罩判定：普通用户遇到无权限 / 已禁用时不可进入详情；管理员例外。
+ * 判定统一走 `skillContentLock.ts`，模板只消费结果，不在各处内联 enabled / forbidden。
+ */
+const skillLockInfoFor = (skill: Skill) => getSkillContentLockInfo(skill, canManagePlatformSkills.value)
+
+const skillCardAriaLabel = (skill: Skill): string => {
+  const lockInfo = skillLockInfoFor(skill)
+  if (lockInfo) return `${skill.name || skill.id}，${lockInfo.badge}，技能内容不可查看`
+  return `配置技能 ${skill.name || skill.id}`
+}
+
+/** 点击被锁技能时只给原因提示，绝不设置 activeSkillId / 打开抽屉。 */
+const notifyLockedSkill = (skill: Skill): boolean => {
+  const lockInfo = skillLockInfoFor(skill)
+  if (!lockInfo) return false
+  showToast(`「${skill.name || skill.id}」${lockInfo.badge}，无法查看技能内容。${lockInfo.hint}`, 'warning')
+  return true
+}
+
+/**
  * 「待审核 / 已发布」两个平台**管理分区**的准入。
  *
  * 语义已收窄：平台技能列表与详情抽屉对所有登录用户可见（没有写权限时只读），
@@ -362,12 +383,16 @@ const closeBindingsModal = () => {
   bindingsModalSkill.value = null
 }
 
+let skillBindingsRequestSeq = 0
 const fetchSkillBindings = async () => {
   // 显式绑定反查仍是 admin-only 接口（`GET /bindings`），无写权限时连请求都不发，避免 403 弹错
   if (props.personalOnly || !canManagePlatformSkills.value) return
+  const requestSeq = ++skillBindingsRequestSeq
   try {
     const res = await axios.get('/api/portal/skills/bindings')
-    if (res.data?.status === 'success') {
+    // 切页签 / 权限变化后的旧响应不能覆盖新值。
+    if (requestSeq !== skillBindingsRequestSeq) return
+    if (res.data?.status === 'success' && canManagePlatformSkills.value) {
       skillBindings.value = res.data.bindings || {}
     }
   } catch (e) {
@@ -381,6 +406,7 @@ const showStatsModal = ref(false)
 const activeTab = ref('distribution')
 const loadingStats = ref(false)
 const statsData = ref<any>(null)
+let statsRequestSeq = 0
 const distributionChartRef = ref<HTMLElement | null>(null)
 const trendChartRef = ref<HTMLElement | null>(null)
 let distChartInstance: echarts.ECharts | null = null
@@ -395,9 +421,13 @@ const hasStatsData = computed(() => {
 const skillDrawerChartRef = ref<HTMLElement | null>(null)
 const loadingSkillDrawerStats = ref(false)
 let skillDrawerChartInstance: echarts.ECharts | null = null
+// 抽屉统计独立数据源：此前与全局统计弹窗共用 statsData，结果是个人技能抽屉
+// 会读到同名平台技能的调用次数；而且关闭抽屉后慢响应仍会回写。
+const skillDrawerStats = ref<any>(null)
+let skillDrawerStatsRequestSeq = 0
 
 const activeSkillTrend = computed(() => {
-  const trend = statsData.value?.trend || {}
+  const trend = skillDrawerStats.value?.trend || {}
   const skillId = activeSkillId.value
   const dates = Object.keys(trend).sort()
   return {
@@ -412,7 +442,7 @@ const activeSkill30DayTotal = computed(() => {
 
 const activeSkillAllTimeTotal = computed(() => {
   const skillId = activeSkillId.value
-  return Number(statsData.value?.total?.[skillId] || 0)
+  return Number(skillDrawerStats.value?.total?.[skillId] || 0)
 })
 
 const disposeSkillDrawerChart = () => {
@@ -479,22 +509,39 @@ const renderSkillDrawerChart = () => {
 }
 
 const loadSkillDrawerStats = async () => {
+  const requestSeq = ++skillDrawerStatsRequestSeq
+  const requestedSkillId = activeSkillId.value
+  const requestedScope = activeSkillScope.value
+  skillDrawerStats.value = null
+  // 个人技能不写入全局 Redis 统计键，抽屉里也绝不能拿同名平台技能的调用次数来显示。
+  if (requestedScope === 'personal') {
+    loadingSkillDrawerStats.value = false
+    return
+  }
   loadingSkillDrawerStats.value = true
   try {
     const res = await axios.get('/api/portal/skills/stats')
-    statsData.value = res.data
+    if (
+      requestSeq !== skillDrawerStatsRequestSeq
+      || requestedSkillId !== activeSkillId.value
+      || requestedScope !== activeSkillScope.value
+    ) return
+    skillDrawerStats.value = res.data
   } catch (e) {
     console.warn('Failed to load skill drawer stats', e)
   } finally {
-    loadingSkillDrawerStats.value = false
-    await nextTick()
-    renderSkillDrawerChart()
+    if (requestSeq === skillDrawerStatsRequestSeq) {
+      loadingSkillDrawerStats.value = false
+      await nextTick()
+      renderSkillDrawerChart()
+    }
   }
 }
 
 // 帮助弹窗相关
 const showHelpModal = ref(false)
 const commandCopied = ref(false)
+let commandCopiedTimer: ReturnType<typeof setTimeout> | null = null
 
 // 详情抽屉 (Drawer) 相关
 const showDrawer = ref(false)
@@ -549,6 +596,12 @@ const invalidateDetailRequests = () => ++detailToken
 
 watch(showDrawer, (open) => {
   if (!open) {
+    // 抽屉关了之后，在途的详情 / 文件 / 统计响应都已没有展示对象：
+    // 作废并清掉 loading，避免慢响应回来改到「下一次打开」的状态。
+    invalidateDetailRequests()
+    skillDrawerStatsRequestSeq += 1
+    loadingSkillDrawerStats.value = false
+    skillDrawerStats.value = null
     disposeSkillDrawerChart()
     if (props.personalOnly) {
       emit('drawer-closed')
@@ -611,15 +664,19 @@ const revokeSubmitting = ref(false)
 const REVOKE_COMMENT_MAX = 200
 
 // 获取平台技能列表
+let skillsRequestSeq = 0
 const fetchSkills = async (): Promise<boolean> => {
+  const requestSeq = ++skillsRequestSeq
   beginListLoading()
   try {
     const response = await axios.get('/api/portal/skills')
+    if (requestSeq !== skillsRequestSeq) return false
     if (response.data && response.data.status === 'success') {
       skills.value = (response.data.data || []).map((s: Skill) => ({ ...s, scope: 'global' as const }))
     }
     return true
   } catch (e: any) {
+    if (requestSeq !== skillsRequestSeq) return false
     showToast(e.response?.data?.detail || '获取平台技能列表失败', 'error')
     return false
   } finally {
@@ -628,15 +685,18 @@ const fetchSkills = async (): Promise<boolean> => {
 }
 
 // 获取个人技能列表
+let personalSkillsRequestSeq = 0
 const fetchPersonalSkills = async (): Promise<boolean> => {
+  const requestSeq = ++personalSkillsRequestSeq
   // 个人页首屏此前不参与 loading，会先闪一次「还没有个人技能」空状态
   beginListLoading()
   try {
     const response = await axios.get('/api/portal/skills/personal')
+    if (requestSeq !== personalSkillsRequestSeq) return false
     if (response.data && response.data.status === 'success') {
-      personalSkills.value = (response.data.data || []).map((s: Skill) => ({ ...s, scope: 'personal' as const }))
+      const nextSkills = (response.data.data || []).map((s: Skill) => ({ ...s, scope: 'personal' as const }))
       let summaryFailed = false
-      await Promise.all(personalSkills.value.map(async (skill) => {
+      await Promise.all(nextSkills.map(async (skill: Skill) => {
         try {
           const statusResponse = await axios.get(`/api/portal/skills/personal/${skill.id}/publication-status`)
           Object.assign(skill, statusResponse.data?.data || {})
@@ -645,10 +705,15 @@ const fetchPersonalSkills = async (): Promise<boolean> => {
           console.warn(`Failed to load publication status for ${skill.id}`, statusError)
         }
       }))
+      // 一组列表 + N 个状态请求期间如果又来了更新的刷新，旧结果整批丢弃，
+      // 否则慢响应会把刚刷新的技能列表/审核状态覆盖回去。
+      if (requestSeq !== personalSkillsRequestSeq) return false
+      personalSkills.value = nextSkills
       publicationSummaryUnavailable.value = summaryFailed
     }
     return true
   } catch (e: any) {
+    if (requestSeq !== personalSkillsRequestSeq) return false
     console.warn('获取个人技能失败', e)
     showToast(e.response?.data?.detail || '获取个人技能列表失败', 'error')
     return false
@@ -658,9 +723,12 @@ const fetchPersonalSkills = async (): Promise<boolean> => {
 }
 
 // 分享：菜单计数、弹窗与跳转
+let shareMenuCountsRequestSeq = 0
 const fetchShareMenuCounts = async () => {
+  const requestSeq = ++shareMenuCountsRequestSeq
   try {
     const response = await axios.get('/api/portal/skills/personal/shares/summary')
+    if (requestSeq !== shareMenuCountsRequestSeq) return
     const data = response.data?.data || {}
     shareMenuCounts.value = {
       received_pending: Number(data.received_pending || 0),
@@ -668,6 +736,7 @@ const fetchShareMenuCounts = async () => {
       sent_total: Number(data.sent_total || 0),
     }
   } catch (error) {
+    if (requestSeq !== shareMenuCountsRequestSeq) return
     console.warn('获取技能分享计数失败', error)
   }
 }
@@ -853,7 +922,7 @@ const runSkillAction = (action: SkillMenuAction) => {
       } as PublishedPublication)
     }
   }
-  else deleteSkill(skill.id)
+  else deleteSkill(skill.id, scope)
 }
 
 /**
@@ -965,6 +1034,10 @@ const handleShareChanged = async () => {
 }
 
 const openSharedSkill = async (skillId: string) => {
+  // 这是「去我的技能」入口：必须把工作区与列表作用域一起切到个人侧，再定位目标，
+  // 否则后续详情会按当前作用域选错 API 前缀。
+  activeWorkspaceTab.value = 'personal'
+  activeScope.value = 'personal'
   personalMenu.value = 'mine'
   if (!personalSkills.value.some((skill) => skill.id === skillId)) {
     // 刚接受完分享时列表可能还在刷新，这里兜底重拉一次，避免「点了打不开」
@@ -1040,17 +1113,22 @@ const withdrawSkillPublication = (skill: Skill) => {
   }
 }
 
+let publicationQueueRequestSeq = 0
 const fetchPublicationQueue = async (silent = false) => {
+  const requestSeq = ++publicationQueueRequestSeq
   publicationReviewLoading.value = true
   try {
     const response = await axios.get('/api/portal/skills/publication-requests')
+    if (requestSeq !== publicationQueueRequestSeq) return
     publicationQueue.value = response.data?.data || []
   } catch (e: any) {
-    if (!silent) {
+    if (requestSeq === publicationQueueRequestSeq && !silent) {
       showToast(e.response?.data?.detail || '获取技能发布审核队列失败', 'error')
     }
   } finally {
-    publicationReviewLoading.value = false
+    if (requestSeq === publicationQueueRequestSeq) {
+      publicationReviewLoading.value = false
+    }
   }
 }
 
@@ -1063,6 +1141,8 @@ const openPublicationReview = async () => {
 }
 
 const closePublicationReview = () => {
+  invalidatePublicationReviewRequests()
+  activePublicationReview.value = null
   activeWorkspaceTab.value = 'global'
   activeScope.value = 'global'
 }
@@ -1084,24 +1164,47 @@ const closePublicationReview = () => {
  */
 const showRevokedPublications = ref(false)
 
+let publicationsRequestSeq = 0
 const fetchPublications = async (silent = false) => {
+  const requestSeq = ++publicationsRequestSeq
+  const includeRevoked = showRevokedPublications.value
   publicationsLoading.value = true
   try {
     const response = await axios.get('/api/portal/skills/publications', {
-      params: showRevokedPublications.value ? { include_revoked: true } : undefined,
+      params: includeRevoked ? { include_revoked: true } : undefined,
     })
+    if (requestSeq !== publicationsRequestSeq) return
     if (response.data?.status === 'success') {
       publications.value = response.data.data?.items || []
-    } else if (!silent) {
+    } else if (!silent && requestSeq === publicationsRequestSeq) {
       showToast(response.data?.message || '获取已发布技能列表失败', 'error')
     }
   } catch (e: any) {
-    if (!silent) {
+    if (requestSeq === publicationsRequestSeq && !silent) {
       showToast(e.response?.data?.detail || '获取已发布技能列表失败', 'error')
     }
   } finally {
-    publicationsLoading.value = false
+    if (requestSeq === publicationsRequestSeq) {
+      publicationsLoading.value = false
+    }
   }
+}
+
+/** 删除 / 重命名 / 下架后：技能列表、发布队列/已发布、绑定反查、分享角标一起刷新。 */
+const refreshRelatedSkillLists = async () => {
+  const tasks: Promise<unknown>[] = [
+    fetchPersonalSkills(),
+    fetchShareMenuCounts(),
+  ]
+  // personalOnly（个人中心 / 嵌入式个人资源面板）只该拿个人侧数据；
+  // 平台全量清单与 admin-only 接口一概不发请求。
+  if (!props.personalOnly) {
+    tasks.push(fetchSkills())
+    if (canManagePlatformSkills.value) {
+      tasks.push(fetchSkillBindings(), fetchPublicationQueue(true), fetchPublications(true))
+    }
+  }
+  await Promise.all(tasks)
 }
 
 const toggleRevokedPublications = async () => {
@@ -1129,9 +1232,13 @@ const closePublications = () => {
 }
 
 // 顶部一级 tab 是另一条离开面板的路径：从那里切走同样要复位，
-// 否则下次点「已发布」进来的仍是「含已下架」，与「返回平台技能」的行为不一致。
+// 否则下次点「已发布」进来的仍是「含已下架」，离开审核面板时旧请求慢回也会污染状态。
 watch(activeWorkspaceTab, (tab) => {
   if (tab !== 'publications') showRevokedPublications.value = false
+  if (tab !== 'review') {
+    invalidatePublicationReviewRequests()
+    activePublicationReview.value = null
+  }
 })
 
 /**
@@ -1194,7 +1301,7 @@ const submitRevokePublication = async (commentFromModal?: string) => {
     revokeTarget.value = null
     revokeComment.value = ''
     // 下架后平台技能清单也会随之变化（版本下线），一并刷新避免「平台技能」页残留旧数据
-    await Promise.all([fetchPublications(), fetchSkills()])
+    await refreshRelatedSkillLists()
   } catch (e: any) {
     // 422（原因为空）/ 404（记录不存在）/ 409（已下架或不是当前版本）都要让用户看到后端原因
     showToast(e.response?.data?.detail || '下架技能失败', 'error')
@@ -1203,16 +1310,47 @@ const submitRevokePublication = async (commentFromModal?: string) => {
   }
 }
 
+let publicationReviewDetailRequestSeq = 0
+let publicationReviewFileRequestSeq = 0
+const publicationReviewDetailLoading = ref(false)
+
+/** 离开待审详情 / 切 Tab / 审批完成 / 组件卸载时统一作废在途审核请求，防慢回包错位或弹错 toast。 */
+const invalidatePublicationReviewRequests = () => {
+  publicationReviewDetailRequestSeq += 1
+  publicationReviewFileRequestSeq += 1
+  publicationReviewDetailLoading.value = false
+  publicationReviewFileLoading.value = false
+}
+
+const clearActivePublicationReview = () => {
+  invalidatePublicationReviewRequests()
+  activePublicationReview.value = null
+}
+
 const openPublicationReviewDetail = async (versionId: string) => {
+  if (publicationReviewAction.value) return
+  const requestSeq = ++publicationReviewDetailRequestSeq
+  // 新详情打开即作废上一条详情在途的文件读取，并置 loading 阻止切换飞行期误点通过/驳回。
+  publicationReviewFileRequestSeq += 1
+  publicationReviewFileLoading.value = false
+  publicationReviewDetailLoading.value = true
   try {
     const response = await axios.get(`/api/portal/skills/publication-requests/${versionId}`)
+    // 快速连点两条待审核记录时，先发后到的慢响应不能覆盖当前正在审核的这一条，
+    // 否则审核人看到的 A 内容、点「通过」却作用在 B 的 version_id 上。
+    if (requestSeq !== publicationReviewDetailRequestSeq) return
     activePublicationReview.value = response.data?.data || null
     publicationReviewComment.value = ''
     // 详情接口已下发 SKILL.md 正文，直接用作默认预览，避免多一次请求
     publicationReviewFilePath.value = 'SKILL.md'
     publicationReviewFileContent.value = activePublicationReview.value?.skill_md_content || ''
   } catch (e: any) {
+    if (requestSeq !== publicationReviewDetailRequestSeq) return
     showToast(e.response?.data?.detail || '获取审核详情失败', 'error')
+  } finally {
+    if (requestSeq === publicationReviewDetailRequestSeq) {
+      publicationReviewDetailLoading.value = false
+    }
   }
 }
 
@@ -1225,9 +1363,11 @@ const openPublicationReviewDetail = async (versionId: string) => {
 const openPublicationReviewFile = async (filePath: string) => {
   const review = activePublicationReview.value
   if (!review || !filePath) return
+  const requestSeq = ++publicationReviewFileRequestSeq
   publicationReviewFilePath.value = filePath
   // SKILL.md 用详情接口已带回的正文，省一次往返
   if (filePath === 'SKILL.md') {
+    publicationReviewFileLoading.value = false
     publicationReviewFileContent.value = review.skill_md_content || ''
     return
   }
@@ -1237,18 +1377,25 @@ const openPublicationReviewFile = async (filePath: string) => {
       `/api/portal/skills/publication-requests/${review.version_id}/file`,
       { params: { path: filePath } },
     )
-    if (activePublicationReview.value?.version_id !== review.version_id) return
+    if (
+      requestSeq !== publicationReviewFileRequestSeq
+      || activePublicationReview.value?.version_id !== review.version_id
+      || publicationReviewFilePath.value !== filePath
+    ) return
     publicationReviewFileContent.value = response.data?.content || ''
   } catch (e: any) {
+    if (requestSeq !== publicationReviewFileRequestSeq) return
     publicationReviewFileContent.value = ''
     showToast(e.response?.data?.detail || `读取 ${filePath} 失败`, 'error')
   } finally {
-    publicationReviewFileLoading.value = false
+    if (requestSeq === publicationReviewFileRequestSeq) {
+      publicationReviewFileLoading.value = false
+    }
   }
 }
 
 const approvePublicationReview = async () => {
-  if (!activePublicationReview.value) return
+  if (!activePublicationReview.value || publicationReviewDetailLoading.value || publicationReviewAction.value) return
   publicationReviewAction.value = true
   try {
     const response = await axios.post(`/api/portal/skills/publication-requests/${activePublicationReview.value.version_id}/approve`)
@@ -1257,7 +1404,7 @@ const approvePublicationReview = async () => {
       return
     }
     showToast('技能已审核通过并发布到平台技能库', 'success')
-    activePublicationReview.value = null
+    clearActivePublicationReview()
     // 通过后平台技能目录与「已发布」清单都会变化，两个列表都要刷新，否则角标与表格残留旧数据
     await Promise.all([fetchPublicationQueue(), fetchSkills(), fetchPersonalSkills(), fetchPublications()])
   } catch (e: any) {
@@ -1268,7 +1415,8 @@ const approvePublicationReview = async () => {
 }
 
 const rejectPublicationReview = async () => {
-  if (!activePublicationReview.value || !publicationReviewComment.value.trim()) {
+  if (!activePublicationReview.value || publicationReviewDetailLoading.value || publicationReviewAction.value) return
+  if (!publicationReviewComment.value.trim()) {
     showToast('请填写驳回原因', 'warning')
     return
   }
@@ -1279,7 +1427,7 @@ const rejectPublicationReview = async () => {
       { comment: publicationReviewComment.value.trim() },
     )
     showToast('已驳回该技能发布申请', 'success')
-    activePublicationReview.value = null
+    clearActivePublicationReview()
     await Promise.all([fetchPublicationQueue(), fetchPersonalSkills()])
   } catch (e: any) {
     showToast(e.response?.data?.detail || '驳回技能发布申请失败', 'error')
@@ -1329,7 +1477,8 @@ const toGroupableSkill = (skill: Skill): GroupableTool => ({
   id: skill.id,
   name: skill.name || skill.id,
   display_name: skill.name || skill.id,
-  description: skill.description || '',
+  // 锁罩技能只允许用名称 / ID 搜索；描述本身不再渲染，也不能从搜索结果反推。
+  description: skillLockInfoFor(skill) ? '' : (skill.description || ''),
   is_active: isSkillEnabled(skill.enabled),
   group_name: skill.group ?? '',
 })
@@ -1405,7 +1554,9 @@ const sortedSkills = computed(() => {
     if (statusOrder !== 0) return statusOrder
 
     if (skillSortBy.value === 'time') {
-      return ((a.modified_at || 0) - (b.modified_at || 0)) * dir
+      const aTime = skillLockInfoFor(a) ? 0 : (a.modified_at || 0)
+      const bTime = skillLockInfoFor(b) ? 0 : (b.modified_at || 0)
+      return (aTime - bTime) * dir
     }
     const aKey = (a.name || a.id).toLowerCase()
     const bKey = (b.name || b.id).toLowerCase()
@@ -1441,11 +1592,13 @@ const filterableSkills = computed<FilterableSkill[]>(() =>
     id: skill.id,
     name: skill.name || skill.id,
     enabled: isSkillEnabled(skill.enabled),
-    modifiedAt: (skill.modified_at || 0) * 1000,
+    // 锁罩只隐藏主视图不够：高级筛选的选项/计数/命中不能再把隐藏的发布人、时间递回来。
+    modifiedAt: skillLockInfoFor(skill) ? 0 : (skill.modified_at || 0) * 1000,
     // 个人技能没有「发布人」概念：一律 null，避免串到平台维度
-    publisherName: skill.scope === 'personal' ? null : skill.publisher?.name || null,
-    bindingCount: getBindingEntry(skill.id).count,
-    publicationStatus: skill.publication_status || null,
+    publisherName: skill.scope === 'personal' || skillLockInfoFor(skill) ? null : skill.publisher?.name || null,
+    bindingCount: skillLockInfoFor(skill) ? 0 : getBindingEntry(skill.id).count,
+    publicationStatus: skillLockInfoFor(skill) ? null : skill.publication_status || null,
+    locked: Boolean(skillLockInfoFor(skill)),
   })),
 )
 
@@ -1491,11 +1644,13 @@ const advancedFilterGroups = computed<AdvancedFilterGroup[]>(() => {
       title: '启用状态',
       options: [makeOption('enabled', 'on', '已启用'), makeOption('enabled', 'off', '已禁用')],
     })
-    groups.push({
-      key: 'bound',
-      title: '绑定情况',
-      options: [makeOption('bound', 'bound', '已绑定'), makeOption('bound', 'unbound', '未绑定')],
-    })
+    if (canManagePlatformSkills.value) {
+      groups.push({
+        key: 'bound',
+        title: '绑定情况',
+        options: [makeOption('bound', 'bound', '已绑定'), makeOption('bound', 'unbound', '未绑定')],
+      })
+    }
     groups.push({
       key: 'lineage',
       title: '发布记录',
@@ -1654,7 +1809,8 @@ const copyCommand = async () => {
   if (ok) {
     commandCopied.value = true
     showToast('命令已成功复制到剪贴板！', 'success')
-    setTimeout(() => {
+    if (commandCopiedTimer) clearTimeout(commandCopiedTimer)
+    commandCopiedTimer = setTimeout(() => {
       commandCopied.value = false
     }, 2000)
   } else {
@@ -1805,6 +1961,10 @@ const renameSkill = (skillId: string, scope?: 'global' | 'personal') => {
 
 /** 提交重命名。ID 即目录名，同时被智能体白名单、发布谱系与会话挂载引用。 */
 const submitRename = async (nextIdFromModal?: string) => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再重命名', 'warning')
+    return
+  }
   const target = renameDialog.value
   if (!target || renameSubmitting.value) return
   const newSkillId = (nextIdFromModal ?? target.draft).trim()
@@ -1842,7 +2002,7 @@ const submitRename = async (nextIdFromModal?: string) => {
       showDrawer.value = false
     }
     renameDialog.value = null
-    await Promise.all([fetchSkills(), fetchPersonalSkills()])
+    await refreshRelatedSkillLists()
   } catch (e: any) {
     showToast(e.response?.data?.detail || '重命名失败', 'error')
   } finally {
@@ -1850,8 +2010,14 @@ const submitRename = async (nextIdFromModal?: string) => {
   }
 }
 
-const deleteSkill = (skillId: string) => {
-  const isPersonal = activeScope.value === 'personal'
+const deleteSkill = (skillId: string, scope: 'global' | 'personal') => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再删除技能', 'warning')
+    return
+  }
+  // 以菜单项所属技能的 scope 为准，不能用当前列表作用域反推：点击的瞬间两者可能不一致
+  // （同名 id 在个人版/平台版各有一条），反推会删错目录。
+  const isPersonal = scope === 'personal'
   confirmState.value = {
     show: true,
     title: isPersonal ? '删除个人技能' : '彻底删除技能',
@@ -1871,12 +2037,8 @@ const deleteSkill = (skillId: string) => {
               : `技能 ${skillId} 已成功物理删除，已同步 ${syncedCount} 处引用`,
             warnings.length ? 'error' : 'success',
           )
-          if (isPersonal) {
-            fetchPersonalSkills()
-          } else {
-            fetchSkills()
-          }
-          if (activeSkillId.value === skillId) {
+          await refreshRelatedSkillLists()
+          if (activeSkillId.value === skillId && activeSkillScope.value === scope) {
             showDrawer.value = false
           }
         } else {
@@ -1891,28 +2053,93 @@ const deleteSkill = (skillId: string) => {
   }
 }
 
+// 同一个 scope + id 的开关请求未落地前不接受第二次点击：否则两次请求都按旧状态算出
+// 同一个目标值，最终结果取决于后返回哪一个，用户的最后一次点击会被吞掉。
+const pendingSkillToggleKeys = ref<Set<string>>(new Set())
+const skillToggleKey = (skill: Skill) => `${skill.scope || 'global'}:${skill.id}`
+const isSkillToggling = (skill: Skill) => pendingSkillToggleKeys.value.has(skillToggleKey(skill))
+
 // 切换启用/禁用状态
-const toggleSkillStatus = async (skill: Skill) => {
-  const newStatus = !isSkillEnabled(skill.enabled) ? 'true' : 'false'
+const toggleSkillStatus = async (skill: Skill, event?: Event) => {
+  const checkbox = event?.target as HTMLInputElement | null
+  const toggleKey = skillToggleKey(skill)
+  const scopePool = skill.scope === 'personal' ? personalSkills.value : skills.value
+  // 请求飞行期间列表可能被刷新，回调里不能继续用捕获的旧行 / 旧 checkbox 改状态。
+  const currentSkill = scopePool.find((item) => item.id === skill.id) || skill
+  const wasEnabled = isSkillEnabled(currentSkill.enabled)
+  if (saving.value) {
+    if (checkbox) checkbox.checked = wasEnabled
+    showToast('文件保存中，请稍候再切换状态', 'warning')
+    return
+  }
+  if (pendingSkillToggleKeys.value.has(toggleKey)) {
+    if (checkbox) checkbox.checked = wasEnabled
+    return
+  }
+  pendingSkillToggleKeys.value.add(toggleKey)
+  const newStatus = wasEnabled ? 'false' : 'true'
   try {
-    const isPersonal = skill.scope === 'personal'
+    const isPersonal = toggleKey.startsWith('personal:')
     const apiPrefix = isPersonal ? '/api/portal/skills/personal' : '/api/portal/skills'
     const response = await axios.put(`${apiPrefix}/${skill.id}/toggle?enabled=${newStatus === 'true'}`)
+    const latestPool = isPersonal ? personalSkills.value : skills.value
+    const latestSkill = latestPool.find((item) => item.id === skill.id)
     if (response.data && response.data.status === 'success') {
-      skill.enabled = newStatus
+      if (latestSkill) latestSkill.enabled = newStatus
+      else currentSkill.enabled = newStatus
+      if (checkbox && checkbox.isConnected) checkbox.checked = newStatus === 'true'
       showToast(`技能已${newStatus === 'true' ? '启用' : '禁用'}`, 'success')
     } else {
       // 信封不是 success 时此前完全静默：开关弹回去了，用户却不知道为什么
+      // :checked 绑定的是未变化的 skill.enabled，Vue 不会重新 patch DOM，
+      // 必须手动把浏览器已经翻过去的 checkbox 拨回原状态。
+      // 并发点击时另一个请求可能已成功改写 skill.enabled；只在当前真实状态仍是
+      // 旧值时才回滚，不能把已成功的开关又拨回与数据相反的位置。
+      if (checkbox && checkbox.isConnected && isSkillEnabled(latestSkill?.enabled) === wasEnabled) {
+        checkbox.checked = wasEnabled
+      }
       showToast(response.data?.message || '更新技能状态失败', 'error')
     }
   } catch (e: any) {
+    const latestPool = skill.scope === 'personal' ? personalSkills.value : skills.value
+    const latestSkill = latestPool.find((item) => item.id === skill.id)
+    if (
+      checkbox &&
+      checkbox.isConnected &&
+      isSkillEnabled(latestSkill?.enabled) === wasEnabled
+    ) {
+      checkbox.checked = wasEnabled
+    }
     showToast(e.response?.data?.detail || '更新技能状态失败', 'error')
+  } finally {
+    pendingSkillToggleKeys.value.delete(toggleKey)
   }
 }
 
 // 查看技能详情与抽屉挂载
 const openSkillDetail = async (skillId: string) => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再切换技能', 'warning')
+    return
+  }
+  const fallbackPool =
+    activeScope.value === 'personal'
+      ? [...personalSkills.value, ...skills.value]
+      : [...skills.value, ...personalSkills.value]
+  const targetSkill =
+    currentScopeSkills.value.find((skill) => skill.id === skillId) ||
+    fallbackPool.find((skill) => skill.id === skillId)
+  if (targetSkill && notifyLockedSkill(targetSkill)) return
+
   activeSkillId.value = skillId
+  // 切换技能先把上一个技能的正文 / 文件树 / 标题清掉：详情加载期间旧文件树若仍可点，
+  // 一次点击就会用新 activeSkillId 去读旧技能的文件路径，并作废尚未返回的新详情请求，
+  // 造成标题、文件树与编辑器跨技能错位。这里清场后，加载期间只能看到 loading。
+  activeSkillName.value = ''
+  activeSkillDesc.value = ''
+  fileTree.value = []
+  editingContent.value = ''
+  originalContent.value = ''
   activeSkillPath.value = ''
   activeSkillForbidden.value = false
   skillPathCopied.value = false
@@ -1936,8 +2163,13 @@ const fetchSkillDetail = async (skillId: string, options: { preserveEditing?: bo
   fetchingDetail.value = true
   try {
     // 根据当前技能的 scope 决定 API 路径
+    // 当前作用域优先（同名技能可能同时存在个人版与平台版）；跨作用域兜底也要认
+    // 目标行自己的 scope，否则 openSkillDetail 的 fallbackPool 会拿错误前缀去请求。
     const activeSkill = currentScopeSkills.value.find(s => s.id === skillId)
-    const isPersonal = activeSkill?.scope === 'personal' || activeScope.value === 'personal'
+      || [...skills.value, ...personalSkills.value].find(s => s.id === skillId)
+    const isPersonal = activeSkill
+      ? activeSkill.scope === 'personal'
+      : activeScope.value === 'personal'
     activeSkillScope.value = isPersonal ? 'personal' : 'global'
     const apiPrefix = resolveSkillApiPrefix(skillId, activeSkillScope.value)
     const response = await axios.get(`${apiPrefix}/${skillId}`)
@@ -2000,6 +2232,10 @@ const loadFileContent = async (skillId: string, filePath: string) => {
 
 // 选中某个文件进行编辑
 const selectFileForEdit = async (path: string) => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再切换文件', 'warning')
+    return
+  }
   // 已经是当前文件：无需切换，避免误弹「切换将丢失修改」并真的重载丢弃编辑
   if (path === selectedFilePath.value) {
     mobileDrawerTab.value = 'editor'
@@ -2046,6 +2282,10 @@ const createAssetFromDrawer = () => {
 }
 
 const uploadFromDrawer = () => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再上传', 'warning')
+    return
+  }
   if (uploading.value) return
   uploadFolder.value = selectedDirectoryPath.value
   uploadType.value = 'normal'
@@ -2053,6 +2293,10 @@ const uploadFromDrawer = () => {
 }
 
 const openCreateAssetModal = (type: 'file' | 'folder') => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再新建', 'warning')
+    return
+  }
   // 新建成功后都会重载详情并覆盖编辑器内容，因此 file / folder 都要先拦未保存修改
   if (hasUnsavedChanges.value) {
     showToast(`请先保存当前文件的修改，再新建${type === 'file' ? '文件' : '文件夹'}`, 'warning')
@@ -2090,6 +2334,11 @@ const createSkillAsset = async () => {
       showCreateAssetModal.value = false
       if (createAssetType.value === 'file') {
         selectedFilePath.value = path
+        // 新建 .py/.json 等非 Markdown 文件后，旧代码仍停在默认的 preview 模式：
+        // 预览分支走 MarkdownIt 渲染且没有「编辑」切换按钮 → 用户永远进不去编辑态。
+        editorMode.value = platformSkillReadonly.value
+          ? 'preview'
+          : path.toLowerCase().endsWith('.md') ? 'preview' : 'edit'
       } else {
         selectedDirectoryPath.value = path
       }
@@ -2108,14 +2357,21 @@ const hasUnsavedChanges = computed(() => {
 })
 
 const requestCloseDrawer = () => {
-  if (!hasUnsavedChanges.value) {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再关闭', 'warning')
+    return
+  }
+  const envDraft = Boolean(skillEnvBindingsPanelRef.value?.hasUnsavedChanges?.())
+  if (!hasUnsavedChanges.value && !envDraft) {
     showDrawer.value = false
     return
   }
   confirmState.value = {
     show: true,
     title: '未保存修改确认',
-    message: '当前文件有未保存的修改，关闭将丢失这些修改。确定要关闭吗？',
+    message: envDraft && !hasUnsavedChanges.value
+      ? '当前环境变量绑定有未保存的修改，关闭将丢失这些修改。确定要关闭吗？'
+      : '当前文件有未保存的修改，关闭将丢失这些修改。确定要关闭吗？',
     type: 'warning',
     onConfirm: () => {
       confirmState.value.show = false
@@ -2124,14 +2380,47 @@ const requestCloseDrawer = () => {
   }
 }
 
+/** 卡片「⋯」第一组操作（分享/提审/撤销/发布历史）是否有实际按钮可渲染，统一容器与分割线口径。 */
+const hasFirstActionMenuGroup = (skill: Skill | null | undefined): boolean => {
+  if (!skill) return false
+  return skill.scope === 'personal' || (canManagePlatformSkills.value && Boolean(skill.publication_id))
+}
+
 const handleDrawerKeydown = (e: KeyboardEvent) => {
   if (e.key !== 'Escape') return
+  if (e.defaultPrevented) return
+  if (contextMenu.value.show) {
+    contextMenu.value.show = false
+    return
+  }
   if (mobileToolsSheetOpen.value || mobileCreateSheetOpen.value || actionMenu.value) {
     resetMobileOverlays()
     return
   }
   if (!showDrawer.value) return
-  if (confirmState.value.show || showCreateModal.value || showImportModal.value || showCreateAssetModal.value || showStatsModal.value || showHelpModal.value || showBindingsModal.value) {
+  // 抽屉里的子弹窗（环境变量绑定编辑器 / 选择器等）自己处理 Esc；不能连带把
+  // 整张技能抽屉关掉（未保存的编辑会一起丢）。直接按 DOM 存在性排查除抽屉自身外
+  // 的模态弹窗，避免焦点留在抽屉内时 `closest` 命中抽屉自身而短路穿透。
+  const childDialog = document.querySelector(
+    '[role="dialog"][aria-modal="true"]:not([aria-labelledby="skill-drawer-title"])',
+  )
+  if (childDialog) {
+    return
+  }
+  if (
+    confirmState.value.show
+    || showCreateModal.value
+    || showImportModal.value
+    || showCreateAssetModal.value
+    || showStatsModal.value
+    || showHelpModal.value
+    || showBindingsModal.value
+    || renameDialog.value
+    || groupDialog.value
+    || revokeTarget.value
+    || shareDialogSkill.value
+    || publicationHistoryTarget.value
+  ) {
     return
   }
   e.preventDefault()
@@ -2197,21 +2486,41 @@ const renderedMarkdown = computed(() => {
 // 保存编辑的文件内容
 const saveFileContent = async () => {
   // 只读兜底：写接口仍要求 element:skills:admin，别让按钮/快捷键之外的路由打出 403
-  if (platformSkillReadonly.value) return
+  if (platformSkillReadonly.value || saving.value) return
+  // 冻结本次保存快照：请求飞行期间用户可能继续输入，回包时绝不能拿「最新的
+  // editingContent」当成已保存基线（否则未保存内容被静默标成已保存）。
+  const targetSkillId = activeSkillId.value
+  const targetFilePath = selectedFilePath.value
+  const targetScope = activeSkillScope.value
+  const contentSnapshot = editingContent.value
   saving.value = true
   try {
-    const apiPrefix = resolveSkillApiPrefix(activeSkillId.value)
-    const response = await axios.put(`${apiPrefix}/${activeSkillId.value}/files`, {
-      path: selectedFilePath.value,
-      content: editingContent.value
+    const apiPrefix = resolveSkillApiPrefix(targetSkillId, targetScope)
+    const response = await axios.put(`${apiPrefix}/${targetSkillId}/files`, {
+      path: targetFilePath,
+      content: contentSnapshot
     })
     if (response.data && response.data.status === 'success') {
       showToast('文件保存成功', 'success')
-      originalContent.value = editingContent.value
+      // 只有仍停在同一技能/同一文件时才回写基线；若期间已被其它路径切走
+      // （理论上被 saving 守卫拦住），绝不能污染新文件的状态。
+      const stillSameFile = activeSkillId.value === targetSkillId
+        && selectedFilePath.value === targetFilePath
+        && activeSkillScope.value === targetScope
+      if (stillSameFile) originalContent.value = contentSnapshot
       // 脚本内容可能已修改，清掉旧的体检徽标分数，切回体检 Tab 时自动重新扫描最新代码
       drawerAuditSummary.value = null
-      // 重新获取详情以更新文件树大小
-      await fetchSkillDetail(activeSkillId.value)
+      if (stillSameFile) {
+        if (targetFilePath.toLowerCase() === 'skill.md') {
+          // SKILL.md 的 name/description 会反映到列表卡片，保存后同步刷新列表
+          if (targetScope === 'personal') await fetchPersonalSkills()
+          else await fetchSkills()
+        }
+        // 重新获取详情以更新文件树大小；preserveEditing 保留飞行期间新输入的内容
+        await fetchSkillDetail(targetSkillId, { preserveEditing: true })
+      }
+    } else {
+      showToast(response.data?.message || '保存失败', 'error')
     }
   } catch (e: any) {
     showToast(e.response?.data?.detail || '保存失败', 'error')
@@ -2222,6 +2531,10 @@ const saveFileContent = async () => {
 
 // 删除技能目录下的某个子文件或子目录
 const deleteSkillFile = (filePath: string) => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再删除', 'warning')
+    return
+  }
   confirmState.value = {
     show: true,
     title: '删除资产文件',
@@ -2263,8 +2576,13 @@ const deleteSkillFile = (filePath: string) => {
 const handleFileUpload = async (event: Event) => {
   const target = event.target as HTMLInputElement
   const files = target.files
-  if (!files || files.length === 0) return
-  await uploadFiles(files)
+  try {
+    if (!files || files.length === 0) return
+    await uploadFiles(files)
+  } finally {
+    // 清空 value：否则连续选同一个文件不会触发 change，上传入口像「坏了」一样
+    target.value = ''
+  }
 }
 
 // 技能包（zip / tar.gz / tgz）上限：与后端 app/core/upload_limits.py 对齐。
@@ -2289,6 +2607,10 @@ const validateArchiveFile = (file: File): boolean => {
 
 // 物理上传执行 (单文件限 10MB / 压缩包限 100MB)
 const uploadFiles = async (files: FileList) => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再上传', 'warning')
+    return
+  }
   uploading.value = true
   const failed: string[] = []
   let succeeded = 0
@@ -2338,16 +2660,20 @@ const uploadFiles = async (files: FileList) => {
 }
 
 const openStatsModal = async () => {
+  const requestSeq = ++statsRequestSeq
   showStatsModal.value = true
   loadingStats.value = true
   try {
     const res = await axios.get('/api/portal/skills/stats')
+    if (requestSeq !== statsRequestSeq) return
     statsData.value = res.data
   } catch (e: any) {
+    if (requestSeq !== statsRequestSeq) return
     showToast(e.response?.data?.detail || '获取统计数据失败', 'error')
   } finally {
-    loadingStats.value = false
+    if (requestSeq === statsRequestSeq) loadingStats.value = false
   }
+  if (requestSeq !== statsRequestSeq) return
   
   nextTick(() => {
     initCharts()
@@ -2355,6 +2681,7 @@ const openStatsModal = async () => {
 }
 
 const closeStatsModal = () => {
+  statsRequestSeq += 1
   showStatsModal.value = false
   activeTab.value = 'distribution'
   if (distChartInstance) {
@@ -2559,11 +2886,15 @@ const openImportFilePicker = () => {
 const handleImportFileChange = (e: Event) => {
   const target = e.target as HTMLInputElement
   const files = target.files
-  if (files && files.length > 0) {
-    const file = files[0]
-    if (!file) return
-    if (!validateArchiveFile(file)) return
-    importFile.value = file
+  try {
+    if (files && files.length > 0) {
+      const file = files[0]
+      if (!file) return
+      if (!validateArchiveFile(file)) return
+      importFile.value = file
+    }
+  } finally {
+    target.value = ''
   }
 }
 
@@ -2590,6 +2921,10 @@ const handleImportDrop = (e: DragEvent) => {
 }
 
 const submitImportSkill = async () => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再导入', 'warning')
+    return
+  }
   if (!importFile.value) {
     showToast('请选择或拖入要导入的压缩技能包', 'warning')
     return
@@ -2620,6 +2955,50 @@ const submitImportSkill = async () => {
     importingSkill.value = false
   }
 }
+
+/**
+ * 管理员权限被收回时的清场：管理员专属数据、弹窗与在途请求都不能再沿用旧权限的结果。
+ * 平台详情若正开着也一并关掉——此前按管理员权限拿到的禁用技能正文不能再留在屏幕上。
+ */
+const clearAdminPlatformState = () => {
+  skillBindingsRequestSeq += 1
+  skillBindings.value = {}
+  closeBindingsModal()
+  publicationQueueRequestSeq += 1
+  publicationQueue.value = []
+  publicationReviewLoading.value = false
+  clearActivePublicationReview()
+  publicationsRequestSeq += 1
+  publications.value = []
+  publicationsLoading.value = false
+  showRevokedPublications.value = false
+  // 统计弹窗的数据本身按权限过滤；权限收回后旧内容也不能继续留在屏幕上。
+  closeStatsModal()
+  statsRequestSeq += 1
+  statsData.value = null
+  loadingStats.value = false
+  revokeTarget.value = null
+  revokeComment.value = ''
+  if (publicationHistoryTarget.value?.adminMode) publicationHistoryTarget.value = null
+  if (showDrawer.value && activeSkillScope.value === 'global') showDrawer.value = false
+}
+
+// useUser 的权限是异步注入的：挂载时若 canManagePlatformSkills 还是 false，首屏不会
+// 请求 admin-only 的绑定 / 审核队列 / 已发布列表。权限就绪后必须补拉，否则角标
+// 一直是 0、绑定情况也永远不显示。
+watch(canManagePlatformSkills, (canManage) => {
+  if (props.personalOnly) return
+  // 权限同时决定平台清单的脱敏字段：拿回权限后要重取，才能补回被隐藏的描述 / 路径；
+  // 失去权限后同样要重取，让后端按新权限重新脱敏，不能继续沿用管理员视图的旧数据。
+  void fetchSkills()
+  if (!canManage) {
+    clearAdminPlatformState()
+    return
+  }
+  void fetchSkillBindings()
+  void fetchPublicationQueue(true)
+  void fetchPublications(true)
+})
 
 onMounted(() => {
   // 平台技能列表对登录用户可读（没有写权限时只读），因此只按 personalOnly 决定是否加载
@@ -2680,6 +3059,23 @@ onUnmounted(() => {
   document.removeEventListener('keydown', handleDrawerKeydown)
   mobileBreakpointMql?.removeEventListener('change', onMobileBreakpointChange)
   mobileBreakpointMql = null
+  if (skillPathCopiedTimer) {
+    clearTimeout(skillPathCopiedTimer)
+    skillPathCopiedTimer = null
+  }
+  if (commandCopiedTimer) {
+    clearTimeout(commandCopiedTimer)
+    commandCopiedTimer = null
+  }
+  invalidateDetailRequests()
+  invalidatePublicationReviewRequests()
+  skillDrawerStatsRequestSeq += 1
+  skillsRequestSeq += 1
+  personalSkillsRequestSeq += 1
+  publicationQueueRequestSeq += 1
+  publicationsRequestSeq += 1
+  skillBindingsRequestSeq += 1
+  shareMenuCountsRequestSeq += 1
   disposeSkillDrawerChart()
   if (distChartInstance) {
     distChartInstance.dispose()
@@ -2964,8 +3360,9 @@ onUnmounted(() => {
             v-for="item in publicationQueue"
             :key="item.version_id"
             type="button"
-            class="flex w-full items-start justify-between rounded-xl border px-3 py-3 text-left transition-colors"
+            class="flex w-full items-start justify-between rounded-xl border px-3 py-3 text-left transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             :class="activePublicationReview?.version_id === item.version_id ? 'border-primary bg-primary/5' : 'border-gray-200 hover:border-primary/20 hover:bg-gray-50'"
+            :disabled="publicationReviewAction"
             @click="openPublicationReviewDetail(item.version_id)"
           >
             <span class="min-w-0">
@@ -2981,7 +3378,7 @@ onUnmounted(() => {
             <button
               type="button"
               class="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-semibold text-gray-700"
-              @click="activePublicationReview = null"
+              @click="clearActivePublicationReview"
             >← 待审列表</button>
             <span class="min-w-0 flex-1 truncate text-xs text-gray-400">审核详情</span>
           </div>
@@ -3038,8 +3435,8 @@ onUnmounted(() => {
             placeholder="驳回时填写原因；通过时可留空"
           />
           <div class="mt-3 grid grid-cols-2 gap-2 sm:flex sm:justify-end">
-            <button type="button" class="rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50" :disabled="publicationReviewAction" @click="rejectPublicationReview">驳回</button>
-            <button type="button" class="rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-white hover:bg-primary-dark disabled:opacity-50" :disabled="publicationReviewAction" @click="approvePublicationReview">通过并发布</button>
+            <button type="button" class="rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50" :disabled="publicationReviewAction || publicationReviewDetailLoading" @click="rejectPublicationReview">驳回</button>
+            <button type="button" class="rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-white hover:bg-primary-dark disabled:opacity-50" :disabled="publicationReviewAction || publicationReviewDetailLoading" @click="approvePublicationReview">通过并发布</button>
           </div>
         </div>
         <div v-else class="hidden min-h-32 items-center justify-center rounded-xl border border-dashed border-gray-200 text-sm text-gray-400 lg:flex">
@@ -3441,25 +3838,30 @@ onUnmounted(() => {
       <!-- 磨砂玻璃质感卡片 -->
       <div 
         v-for="skill in displaySkills" 
-        :key="skill.id"
+        :key="`${skill.scope || 'global'}:${skill.id}`"
         role="button"
         tabindex="0"
-        :aria-label="`配置技能 ${skill.name || skill.id}`"
-        @keydown.enter.prevent="openSkillDetail(skill.id)"
-        @keydown.space.prevent="openSkillDetail(skill.id)"
+        :aria-label="skillCardAriaLabel(skill)"
+        :aria-disabled="skillLockInfoFor(skill) ? 'true' : undefined"
+        :data-content-lock="skillLockInfoFor(skill)?.code || undefined"
+        @keydown.enter.self.prevent="openSkillDetail(skill.id)"
+        @keydown.space.self.prevent="openSkillDetail(skill.id)"
         @click="openSkillDetail(skill.id)"
-        class="group relative flex flex-col cursor-pointer rounded-xl border border-gray-200 bg-white transition-all duration-150 hover:border-gray-300 hover:shadow-md"
+        class="group relative flex flex-col rounded-xl border transition-all duration-150"
         :class="[
           personalOnly ? 'p-4 sm:p-6' : 'p-3.5 sm:p-5',
-          !isSkillEnabled(skill.enabled) ? 'opacity-65 saturate-50 bg-gray-50/50' : '',
-          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2',
+          skillLockInfoFor(skill)
+            ? 'cursor-not-allowed border-red-200 bg-red-50/40 hover:border-red-200 hover:shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300 focus-visible:ring-offset-2'
+            : 'cursor-pointer border-gray-200 bg-white hover:border-gray-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2',
+          !skillLockInfoFor(skill) && !isSkillEnabled(skill.enabled) ? 'opacity-65 saturate-50 bg-gray-50/50' : '',
         ]"
       >
         <!-- 卡片顶部 -->
         <div class="flex items-start justify-between gap-2.5 sm:gap-3">
           <div class="flex min-w-0 items-start space-x-2.5 sm:items-center sm:space-x-3">
             <div
-              class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
+              class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
+              :class="skillLockInfoFor(skill) ? 'bg-red-100 text-red-600' : 'bg-primary/10 text-primary'"
             >
               <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5S19.832 5.477 21 6.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
@@ -3467,7 +3869,10 @@ onUnmounted(() => {
             </div>
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-1 sm:flex-nowrap sm:gap-1.5">
-                <h3 class="w-full truncate text-sm font-bold text-gray-800 transition-colors group-hover:text-primary sm:w-auto sm:text-base">
+                <h3
+                  class="w-full truncate text-sm font-bold transition-colors sm:w-auto sm:text-base"
+                  :class="skillLockInfoFor(skill) ? 'text-red-900' : 'text-gray-800 group-hover:text-primary'"
+                >
                   {{ skill.name }}
                 </h3>
                 <!-- Scope 徽章：个人中心全是个人技能，不再重复标「个人」 -->
@@ -3479,10 +3884,23 @@ onUnmounted(() => {
                   v-else-if="skill.scope !== 'personal'"
                   class="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-[9px] font-semibold text-primary-dark"
                 >平台</span>
+                <span
+                  v-if="skillLockInfoFor(skill)"
+                  class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-red-600 px-1.5 py-0.5 text-[9px] font-semibold text-white"
+                >
+                  <svg class="h-2.5 w-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                  </svg>
+                  {{ skillLockInfoFor(skill)?.badge }}
+                </span>
+                <span
+                  v-if="skillLockInfoFor(skill)"
+                  class="shrink-0 rounded-full border border-red-200 bg-white/70 px-1.5 py-0.5 text-[9px] font-semibold text-red-700"
+                >{{ skill.group || '未分组' }}</span>
                 <!-- 权限禁用：技能目录还在（列表页照常返回），但当前账号无权使用，
                      聊天链路会直接过滤掉。不标注就会出现「页面有、聊天没有」的落差。 -->
                 <span
-                  v-if="skill.forbidden"
+                  v-if="skill.forbidden && !skillLockInfoFor(skill)"
                   class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-gray-100 px-1.5 py-0.5 text-[9px] font-semibold text-gray-500"
                   title="当前账号无权使用该技能，需管理员在「用户权限 → 禁用技能」中解除"
                 >
@@ -3492,7 +3910,7 @@ onUnmounted(() => {
                   无权限
                 </span>
                 <span
-                  v-if="!isSkillEnabled(skill.enabled)"
+                  v-if="!isSkillEnabled(skill.enabled) && !skillLockInfoFor(skill)"
                   class="shrink-0 rounded-full bg-gray-100 px-1.5 py-0.5 text-[9px] font-semibold text-gray-500"
                 >已禁用</span>
                 <span
@@ -3508,7 +3926,7 @@ onUnmounted(() => {
               </p>
               <!-- 平台技能归属：作者从发布谱系反查，没有发布记录就不显示 -->
               <p
-                v-if="skill.scope !== 'personal' && skill.publisher"
+                v-if="skill.scope !== 'personal' && skill.publisher && !skillLockInfoFor(skill)"
                 class="mt-0.5 inline-flex max-w-full items-center gap-1 rounded-md bg-gray-100 px-1.5 py-0.5 text-[10px] text-gray-600"
                 :title="`发布人：${skill.publisher.name}`"
               >
@@ -3518,7 +3936,7 @@ onUnmounted(() => {
                 由 <span class="truncate font-semibold text-gray-700">{{ skill.publisher.name }}</span> 发布
               </p>
               <p
-                v-if="skill.shared_from"
+                v-if="skill.shared_from && !skillLockInfoFor(skill)"
                 class="mt-0.5 inline-flex items-center gap-1 text-[10px] text-primary"
                 :title="`来源技能：${skill.shared_from.source_skill_id}`"
               >
@@ -3541,7 +3959,8 @@ onUnmounted(() => {
               <input 
                 type="checkbox" 
                 :checked="isSkillEnabled(skill.enabled)"
-                @change="toggleSkillStatus(skill)"
+                :disabled="isSkillToggling(skill)"
+                @change="toggleSkillStatus(skill, $event)"
                 class="peer sr-only"
               >
               <div class="peer h-4 w-7 rounded-full bg-gray-200 after:absolute after:left-[2px] after:top-[2px] after:h-3 after:w-3 after:rounded-full after:border after:border-gray-300 after:bg-white after:transition-all after:content-[''] peer-checked:bg-primary peer-checked:after:translate-x-full peer-checked:after:border-white peer-focus:outline-none dark:bg-gray-700"></div>
@@ -3565,10 +3984,38 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- 技能描述 -->
-        <p class="mt-4 flex-1 text-sm leading-relaxed text-gray-500 line-clamp-3">
-          {{ skill.description || '暂无描述' }}
-        </p>
+        <!-- 禁用 / 无权限：整块内容收进红色锁罩，只保留识别信息；普通用户点不进去。 -->
+        <div
+          v-if="skillLockInfoFor(skill)"
+          class="skill-lock-panel mt-4 flex flex-1 flex-col items-center justify-center rounded-xl border border-red-200 bg-red-50/60 px-4 py-6 text-center"
+        >
+          <div class="flex h-12 w-12 items-center justify-center rounded-full border border-red-300 bg-white text-red-600 shadow-sm">
+            <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+            </svg>
+          </div>
+          <p class="mt-2 text-sm font-bold text-red-800">技能内容不可查看</p>
+          <p class="mt-1 text-xs leading-relaxed text-red-700/90">{{ skillLockInfoFor(skill)?.reason }}</p>
+          <p class="mt-0.5 text-[11px] leading-relaxed text-red-600/80">{{ skillLockInfoFor(skill)?.hint }}</p>
+        </div>
+        <div
+          v-if="skillLockInfoFor(skill)"
+          class="mt-4 flex items-center justify-between gap-2 border-t border-dashed border-red-200 pt-3 text-[11px] text-red-700/90"
+        >
+          <span class="inline-flex items-center gap-1 font-semibold">
+            <svg class="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+            </svg>
+            已禁止进入
+          </span>
+          <span class="text-right">{{ skillLockInfoFor(skill)?.need }}</span>
+        </div>
+
+        <template v-else>
+          <!-- 技能描述 -->
+          <p class="mt-4 flex-1 text-sm leading-relaxed text-gray-500 line-clamp-3">
+            {{ skill.description || '暂无描述' }}
+          </p>
 
         <!-- 业务分组：锁定某组时不再逐条重复显示（每条都一样，纯噪音） -->
         <div v-if="skillGroupFilter === ALL_GROUP_KEY" class="mt-2">
@@ -3634,6 +4081,7 @@ onUnmounted(() => {
             <span class="tabular-nums">{{ formatModifiedAt(skill.modified_at) }}</span>
           </div>
         </div>
+        </template>
       </div>
     </div>
 
@@ -3643,13 +4091,28 @@ onUnmounted(() => {
         <div
           v-for="skill in displaySkills"
           :key="`m-list-${skill.id}`"
-          class="rounded-xl border border-gray-200 bg-white p-3.5 shadow-2xs transition-colors active:bg-gray-50"
-          :class="!isSkillEnabled(skill.enabled) ? 'opacity-65 saturate-50 bg-gray-50/50' : ''"
+          class="rounded-xl border p-3.5 shadow-2xs transition-colors"
+          :class="[
+            skillLockInfoFor(skill)
+              ? 'cursor-not-allowed border-red-200 bg-red-50/40 active:bg-red-50/40'
+              : 'border-gray-200 bg-white active:bg-gray-50',
+            !skillLockInfoFor(skill) && !isSkillEnabled(skill.enabled) ? 'opacity-65 saturate-50 bg-gray-50/50' : '',
+          ]"
+          :role="skillLockInfoFor(skill) ? 'button' : undefined"
+          :tabindex="skillLockInfoFor(skill) ? 0 : undefined"
+          :aria-label="skillLockInfoFor(skill) ? skillCardAriaLabel(skill) : undefined"
+          :aria-disabled="skillLockInfoFor(skill) ? 'true' : undefined"
+          :data-content-lock="skillLockInfoFor(skill)?.code || undefined"
           @click="openSkillDetail(skill.id)"
+          @keydown.enter.self.prevent="openSkillDetail(skill.id)"
+          @keydown.space.self.prevent="openSkillDetail(skill.id)"
         >
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0 flex-1">
-              <div class="truncate text-sm font-bold text-gray-900">{{ skill.name }}</div>
+              <div
+                class="truncate text-sm font-bold"
+                :class="skillLockInfoFor(skill) ? 'text-red-900' : 'text-gray-900'"
+              >{{ skill.name }}</div>
               <div class="mt-1 flex flex-wrap items-center gap-1">
                 <span
                   v-if="skill.scope === 'personal' && !personalOnly"
@@ -3660,7 +4123,20 @@ onUnmounted(() => {
                   class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[9px] font-semibold text-primary-dark"
                 >平台</span>
                 <span
-                  v-if="!isSkillEnabled(skill.enabled)"
+                  v-if="skillLockInfoFor(skill)"
+                  class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-red-600 px-1.5 py-0.5 text-[9px] font-semibold text-white"
+                >
+                  <svg class="h-2.5 w-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                  </svg>
+                  {{ skillLockInfoFor(skill)?.badge }}
+                </span>
+                <span
+                  v-if="skillLockInfoFor(skill)"
+                  class="shrink-0 rounded-full border border-red-200 bg-white/70 px-1.5 py-0.5 text-[9px] font-semibold text-red-700"
+                >{{ skill.group || '未分组' }}</span>
+                <span
+                  v-if="!isSkillEnabled(skill.enabled) && !skillLockInfoFor(skill)"
                   class="rounded-full bg-gray-100 px-1.5 py-0.5 text-[9px] font-semibold text-gray-500"
                 >已禁用</span>
                 <span
@@ -3670,7 +4146,7 @@ onUnmounted(() => {
                 >{{ publicationBadgeLabel(skill) }}</span>
                 <span class="truncate font-mono text-[10px] text-gray-400">{{ skill.id }}</span>
               </div>
-              <div v-if="skill.scope !== 'personal' && skill.publisher" class="mt-0.5 text-[10px] text-gray-400">
+              <div v-if="skill.scope !== 'personal' && skill.publisher && !skillLockInfoFor(skill)" class="mt-0.5 text-[10px] text-gray-400">
                 由 {{ skill.publisher.name }} 发布
               </div>
             </div>
@@ -3683,8 +4159,9 @@ onUnmounted(() => {
                 <input
                   type="checkbox"
                   :checked="isSkillEnabled(skill.enabled)"
+                  :disabled="isSkillToggling(skill)"
                   class="peer sr-only"
-                  @change="toggleSkillStatus(skill)"
+                  @change="toggleSkillStatus(skill, $event)"
                 />
                 <div class="peer h-4 w-7 rounded-full bg-gray-200 after:absolute after:left-[2px] after:top-[2px] after:h-3 after:w-3 after:rounded-full after:border after:border-gray-300 after:bg-white after:transition-all after:content-[''] peer-checked:bg-primary peer-checked:after:translate-x-full peer-checked:after:border-white dark:bg-gray-700"></div>
               </label>
@@ -3702,10 +4179,28 @@ onUnmounted(() => {
               </button>
             </div>
           </div>
-          <p class="mt-2 line-clamp-2 text-xs leading-relaxed text-gray-500">{{ skill.description || '暂无描述' }}</p>
-          <div class="mt-2.5 flex items-center justify-between border-t border-gray-100 pt-2 text-[11px] text-gray-400">
-            <span class="truncate font-mono">{{ formatModifiedAt(skill.modified_at) }}</span>
-            <span class="shrink-0 font-semibold text-primary">
+          <div
+            v-if="skillLockInfoFor(skill)"
+            class="skill-lock-panel mt-2 rounded-lg border border-red-200 bg-red-50/60 px-3 py-3 text-center"
+          >
+            <div class="flex items-center justify-center gap-1 text-xs font-bold text-red-800">
+              <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+              </svg>
+              技能内容不可查看
+            </div>
+            <p class="mt-1 text-[11px] leading-relaxed text-red-700/90">{{ skillLockInfoFor(skill)?.reason }}</p>
+            <p class="mt-0.5 text-[10px] leading-relaxed text-red-600/80">{{ skillLockInfoFor(skill)?.hint }}</p>
+          </div>
+          <p v-else class="mt-2 line-clamp-2 text-xs leading-relaxed text-gray-500">{{ skill.description || '暂无描述' }}</p>
+          <div
+            class="mt-2.5 flex items-center justify-between border-t pt-2 text-[11px]"
+            :class="skillLockInfoFor(skill) ? 'border-red-200 text-red-700' : 'border-gray-100 text-gray-400'"
+          >
+            <span v-if="skillLockInfoFor(skill)" class="truncate font-semibold">已禁止进入</span>
+            <span v-else class="truncate font-mono">{{ formatModifiedAt(skill.modified_at) }}</span>
+            <span v-if="skillLockInfoFor(skill)" class="shrink-0 text-right font-semibold">{{ skillLockInfoFor(skill)?.need }}</span>
+            <span v-else class="shrink-0 font-semibold text-primary">
               {{ skill.scope === 'personal' || canManagePlatformSkills ? '配置 →' : '查看 →' }}
             </span>
           </div>
@@ -3729,20 +4224,38 @@ onUnmounted(() => {
           <tbody class="divide-y divide-gray-200 text-sm">
             <tr 
               v-for="skill in displaySkills" 
-              :key="skill.id"
+              :key="`${skill.scope || 'global'}:${skill.id}`"
+              :aria-disabled="skillLockInfoFor(skill) ? 'true' : undefined"
+              :data-content-lock="skillLockInfoFor(skill)?.code || undefined"
+              :role="skillLockInfoFor(skill) ? 'button' : undefined"
+              :aria-label="skillLockInfoFor(skill) ? skillCardAriaLabel(skill) : undefined"
+              :tabindex="skillLockInfoFor(skill) ? 0 : undefined"
               @click="openSkillDetail(skill.id)"
-              class="hover:bg-primary/5 cursor-pointer transition-colors group"
-              :class="{ 'opacity-65 saturate-50 bg-gray-50/30': !isSkillEnabled(skill.enabled) }"
+              @keydown.enter.self.prevent="openSkillDetail(skill.id)"
+              @keydown.space.self.prevent="openSkillDetail(skill.id)"
+              class="transition-colors group"
+              :class="[
+                skillLockInfoFor(skill)
+                  ? 'cursor-not-allowed bg-red-50/40 hover:bg-red-50/60'
+                  : 'cursor-pointer hover:bg-primary/5',
+                !skillLockInfoFor(skill) && !isSkillEnabled(skill.enabled) ? 'opacity-65 saturate-50 bg-gray-50/30' : '',
+              ]"
             >
               <td class="px-6 py-4">
                 <div class="flex items-start space-x-3">
-                  <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-primary/5 text-primary group-hover:scale-105 transition-transform flex-shrink-0 mt-0.5">
+                  <div
+                    class="flex items-center justify-center w-8 h-8 rounded-lg flex-shrink-0 mt-0.5"
+                    :class="skillLockInfoFor(skill) ? 'bg-red-100 text-red-600' : 'bg-primary/5 text-primary group-hover:scale-105 transition-transform'"
+                  >
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5S19.832 5.477 21 6.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
                     </svg>
                   </div>
                   <div class="space-y-0.5">
-                    <div class="font-bold text-gray-900 group-hover:text-primary transition-colors flex items-center gap-2 flex-wrap">
+                    <div
+                      class="font-bold transition-colors flex items-center gap-2 flex-wrap"
+                      :class="skillLockInfoFor(skill) ? 'text-red-900' : 'text-gray-900 group-hover:text-primary'"
+                    >
                       <span>{{ skill.name }}</span>
                       <span
                         v-if="skill.scope === 'personal' && !personalOnly"
@@ -3753,7 +4266,20 @@ onUnmounted(() => {
                         class="shrink-0 px-1.5 py-0.5 text-[9px] font-semibold rounded-full bg-primary/10 text-primary-dark"
                       >平台</span>
                       <span
-                        v-if="skill.forbidden"
+                        v-if="skillLockInfoFor(skill)"
+                        class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-red-600 px-1.5 py-0.5 text-[9px] font-semibold text-white"
+                      >
+                        <svg class="h-2.5 w-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                        </svg>
+                        {{ skillLockInfoFor(skill)?.badge }}
+                      </span>
+                      <span
+                        v-if="skillLockInfoFor(skill)"
+                        class="shrink-0 rounded-full border border-red-200 bg-white/70 px-1.5 py-0.5 text-[9px] font-semibold text-red-700"
+                      >{{ skill.group || '未分组' }}</span>
+                      <span
+                        v-if="skill.forbidden && !skillLockInfoFor(skill)"
                         class="inline-flex shrink-0 items-center gap-0.5 px-1.5 py-0.5 text-[9px] font-semibold rounded-full bg-gray-100 text-gray-500"
                         title="当前账号无权使用该技能，需管理员在「用户权限 → 禁用技能」中解除"
                       >
@@ -3763,28 +4289,48 @@ onUnmounted(() => {
                         无权限
                       </span>
                       <span
-                        v-if="!isSkillEnabled(skill.enabled)"
+                        v-if="!isSkillEnabled(skill.enabled) && !skillLockInfoFor(skill)"
                         class="shrink-0 px-1.5 py-0.5 text-[9px] font-semibold rounded-full bg-gray-100 text-gray-500"
                       >已禁用</span>
                       <span class="text-[10px] text-gray-400 font-mono bg-gray-100 px-1.5 py-0.5 rounded border border-gray-200 font-normal">ID: {{ skill.id }}</span>
                     </div>
-                    <div class="text-xs text-gray-500 max-w-2xl line-clamp-2" :title="skill.description">
+                    <div
+                      v-if="skillLockInfoFor(skill)"
+                      class="mt-1 flex items-center gap-1 text-xs font-medium text-red-700"
+                      :title="skillLockInfoFor(skill)?.hint"
+                    >
+                      <svg class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                      </svg>
+                      技能内容不可查看 · {{ skillLockInfoFor(skill)?.reason }}
+                    </div>
+                    <div v-else class="text-xs text-gray-500 max-w-2xl line-clamp-2" :title="skill.description">
                       {{ skill.description || '暂无描述' }}
                     </div>
                   </div>
                 </div>
               </td>
               <td v-if="!personalOnly && activeScope === 'global'" class="px-6 py-4 text-center whitespace-nowrap">
-                <div v-if="skill.publisher" class="flex items-center justify-center gap-1.5 text-xs text-gray-600">
+                <div v-if="skill.publisher && !skillLockInfoFor(skill)" class="flex items-center justify-center gap-1.5 text-xs text-gray-600">
                   <span class="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary-dark">
                     {{ publisherInitial(skill.publisher.name) }}
                   </span>
                   <span class="max-w-[9rem] truncate">{{ skill.publisher.name }}</span>
                 </div>
-                <span v-else class="text-xs text-gray-300" title="没有发布记录（手工拷进平台目录的技能）">—</span>
+                <span
+                  v-else
+                  class="text-xs"
+                  :class="skillLockInfoFor(skill) ? 'text-red-700/80' : 'text-gray-300'"
+                  :title="skillLockInfoFor(skill) ? '发布人已隐藏' : '没有发布记录（手工拷进平台目录的技能）'"
+                >{{ skillLockInfoFor(skill) ? '已隐藏' : '—' }}</span>
               </td>
-              <td class="px-6 py-4 text-center font-mono text-xs text-gray-500 max-w-xs truncate" :title="skill.path">
-                {{ skill.path }}
+              <td
+                class="px-6 py-4 text-center font-mono text-xs max-w-xs truncate"
+                :class="skillLockInfoFor(skill) ? 'text-red-700/80' : 'text-gray-500'"
+                :title="skillLockInfoFor(skill) ? '技能内容已隐藏' : skill.path"
+              >
+                <span v-if="skillLockInfoFor(skill)">已隐藏</span>
+                <span v-else>{{ skill.path }}</span>
               </td>
               <td
                 v-if="!personalOnly && activeScope === 'global' && canManagePlatformSkills"
@@ -3803,8 +4349,13 @@ onUnmounted(() => {
                   {{ getBindingEntry(skill.id).count }}
                 </button>
               </td>
-              <td class="px-6 py-4 text-center text-xs text-gray-500 whitespace-nowrap">
-                {{ formatModifiedAt(skill.modified_at) }}
+              <td
+                class="px-6 py-4 text-center text-xs whitespace-nowrap"
+                :class="skillLockInfoFor(skill) ? 'text-red-700/80' : 'text-gray-500'"
+                :title="skillLockInfoFor(skill) ? '技能时间信息已隐藏' : undefined"
+              >
+                <span v-if="skillLockInfoFor(skill)">已隐藏</span>
+                <span v-else>{{ formatModifiedAt(skill.modified_at) }}</span>
               </td>
               <td v-if="personalOnly || activeScope === 'personal'" class="px-6 py-4 text-center whitespace-nowrap">
                 <span
@@ -3814,8 +4365,17 @@ onUnmounted(() => {
                 >{{ publicationBadgeLabel(skill) }}</span>
                 <span v-else class="rounded-full border border-dashed border-gray-300 px-2 py-0.5 text-[10px] text-gray-400">未发布</span>
               </td>
-              <td class="px-6 py-4 text-center whitespace-nowrap" @click.stop>
-                <div class="flex flex-col items-center gap-1">
+              <td class="px-6 py-4 text-center whitespace-nowrap" @click.stop="notifyLockedSkill(skill)">
+                <div v-if="skillLockInfoFor(skill)" class="flex flex-col items-center gap-1">
+                  <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-red-600 px-1.5 py-0.5 text-[9px] font-semibold text-white">
+                    <svg class="h-2.5 w-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                    </svg>
+                    {{ skillLockInfoFor(skill)?.badge }}
+                  </span>
+                  <span class="text-[10px] font-medium text-red-600">不可查看</span>
+                </div>
+                <div v-else class="flex flex-col items-center gap-1">
                   <label
                     v-if="skill.scope === 'personal' || canManagePlatformSkills"
                     class="relative inline-flex items-center cursor-pointer"
@@ -3824,7 +4384,8 @@ onUnmounted(() => {
                     <input 
                       type="checkbox" 
                       :checked="isSkillEnabled(skill.enabled)"
-                      @change="toggleSkillStatus(skill)"
+                      :disabled="isSkillToggling(skill)"
+                      @change="toggleSkillStatus(skill, $event)"
                       class="sr-only peer"
                     >
                     <div class="w-7 h-4 bg-gray-200 dark:bg-gray-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-primary"></div>
@@ -3835,31 +4396,42 @@ onUnmounted(() => {
                   >{{ !isSkillEnabled(skill.enabled) ? '已禁用' : '已启用' }}</span>
                 </div>
               </td>
-              <td class="px-6 py-4 text-center whitespace-nowrap" @click.stop>
+              <td class="px-6 py-4 text-center whitespace-nowrap" @click.stop="notifyLockedSkill(skill)">
                 <div class="flex items-center justify-center gap-2 whitespace-nowrap">
-                  <!-- 列表行只留一个主操作（配置 / 查看），其余收进「⋯」，
-                       与卡片视图同一套菜单，发布、分享、导出、重命名、分组、删除都在里面 -->
-                  <button 
-                    @click="openSkillDetail(skill.id)"
-                    class="px-3 py-1.5 text-xs font-semibold border border-primary/20 text-primary hover:bg-primary/5 hover:border-primary/25 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  <span
+                    v-if="skillLockInfoFor(skill)"
+                    class="inline-flex items-center gap-1 text-xs font-semibold text-red-700"
                   >
-                    {{ skill.scope === 'personal' || canManagePlatformSkills ? '配置' : '查看' }}
-                  </button>
-                  <button
-                    v-if="skill.scope === 'personal' || canManagePlatformSkills"
-                    type="button"
-                    @click.stop="openActionMenu($event, skill)"
-                    class="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus-visible:bg-gray-100 focus-visible:text-gray-600"
-                    :class="actionMenu?.skill?.id === skill.id ? 'bg-gray-100 text-gray-600' : ''"
-                    :aria-label="`${skill.name} 的更多操作`"
-                    :aria-expanded="actionMenu?.skill?.id === skill.id"
-                  >
-                    <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 24 24">
-                      <circle cx="5" cy="12" r="1.6" />
-                      <circle cx="12" cy="12" r="1.6" />
-                      <circle cx="19" cy="12" r="1.6" />
+                    <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
                     </svg>
-                  </button>
+                    禁止进入
+                  </span>
+                  <template v-else>
+                    <!-- 列表行只留一个主操作（配置 / 查看），其余收进「⋯」，
+                         与卡片视图同一套菜单，发布、分享、导出、重命名、分组、删除都在里面 -->
+                    <button
+                      @click="openSkillDetail(skill.id)"
+                      class="px-3 py-1.5 text-xs font-semibold border border-primary/20 text-primary hover:bg-primary/5 hover:border-primary/25 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      {{ skill.scope === 'personal' || canManagePlatformSkills ? '配置' : '查看' }}
+                    </button>
+                    <button
+                      v-if="skill.scope === 'personal' || canManagePlatformSkills"
+                      type="button"
+                      @click.stop="openActionMenu($event, skill)"
+                      class="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus-visible:bg-gray-100 focus-visible:text-gray-600"
+                      :class="actionMenu?.skill?.id === skill.id ? 'bg-gray-100 text-gray-600' : ''"
+                      :aria-label="`${skill.name} 的更多操作`"
+                      :aria-expanded="actionMenu?.skill?.id === skill.id"
+                    >
+                      <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 24 24">
+                        <circle cx="5" cy="12" r="1.6" />
+                        <circle cx="12" cy="12" r="1.6" />
+                        <circle cx="19" cy="12" r="1.6" />
+                      </svg>
+                    </button>
+                  </template>
                 </div>
               </td>
             </tr>
@@ -4566,10 +5138,14 @@ onUnmounted(() => {
                   </div>
 
                   <div
-                    v-else
+                    v-else-if="isMarkdownFile"
                     class="skill-editor-preview markdown-preview flex-1 overflow-y-auto"
                     v-html="renderedMarkdown"
                   ></div>
+                  <pre
+                    v-else
+                    class="skill-editor-preview flex-1 overflow-auto p-4 text-xs leading-relaxed font-mono text-gray-700 dark:text-gray-200 whitespace-pre"
+                  ><code>{{ editingContent }}</code></pre>
                 </div>
 
                 <!-- 状态栏 -->
@@ -5249,7 +5825,7 @@ onUnmounted(() => {
       发布历史
     </button>
     <div
-      v-if="actionMenu.skill.scope === 'personal'"
+      v-if="hasFirstActionMenuGroup(actionMenu.skill)"
       class="my-1 border-t border-gray-200"
     ></div>
     <button
@@ -5327,7 +5903,12 @@ onUnmounted(() => {
           >关闭</button>
         </div>
         <div class="space-y-2 text-sm font-medium">
-          <div v-if="actionMenu.skill.scope === 'personal'" class="divide-y divide-gray-100">
+          <!-- 平台技能管理员也要能进「发布历史」：仅当有可渲染的第一组按钮（个人技能或带谱系 ID 的平台技能）时
+               同时渲染容器与下方分割线，既不屏蔽平台管理员入口，也不给普通平台技能留下空容器。 -->
+          <div
+            v-if="hasFirstActionMenuGroup(actionMenu.skill)"
+            class="divide-y divide-gray-100"
+          >
             <button
               v-if="actionMenu.skill.scope === 'personal'"
               type="button"
@@ -5376,7 +5957,7 @@ onUnmounted(() => {
             </button>
           </div>
           <div
-            v-if="actionMenu.skill.scope === 'personal'"
+            v-if="hasFirstActionMenuGroup(actionMenu.skill)"
             class="border-t border-gray-200"
           ></div>
           <div class="divide-y divide-gray-100">
@@ -5665,6 +6246,17 @@ input[type='search']::-webkit-search-decoration {
   -webkit-appearance: none;
   appearance: none;
   display: none;
+}
+
+/* 公共技能禁用/无权限锁罩：浅色斜纹是状态提示，不是装饰；文字与锁图标保持高对比。 */
+.skill-lock-panel {
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(180, 35, 24, 0.055) 0,
+    rgba(180, 35, 24, 0.055) 1px,
+    transparent 1px,
+    transparent 10px
+  );
 }
 
 /* 渐变流光与动画 */

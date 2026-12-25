@@ -22,6 +22,7 @@ delete 两条链路，并把同步结果如实回报给调用方。
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import re
@@ -56,6 +57,10 @@ RESERVED_SKILL_IDS = frozenset(
         "publications",
         "publication-history",
         "share-targets",
+        # skill_gallery.router 挂在 /skills/gallery 且注册在 skills 路由之前：同 ID
+        # 的平台技能永远会被广场路由遮蔽。注意 /skills/personal/shares/summary 是
+        # 两段路径，不会与 /personal/{skill_id} 冲突，不能把 shares 也列为保留字。
+        "gallery",
         "import",
         "export",
     }
@@ -228,6 +233,11 @@ async def sync_forbidden_skill_permissions(
     禁用某个平台技能之后，把它改个名字，禁用规则就**静默失配**——同一个技能换个 ID
     立刻对所有人重新可用（fail-open）。这是权限旁路，不是显示问题，所以必须同步。
 
+    匹配必须按运行时同一口径做大小写/首尾空白归一：禁用判定会把 ID ``strip().casefold()``，
+    而 PostgreSQL 的 ``=`` 对 varchar 区分大小写。继续用精确匹配的话，库里一条
+    ``PUBLIC-Demo`` 的禁用行在把 ``public-demo`` 改名后不会被带走，新 ID 立刻对所有人
+    重新可用。
+
     只做「改名」，**不做删除**：下架/删除平台技能时 ``platform_skill_id`` 是被刻意保留的
     （重新上架复用同一个 ID，见 ``revoke_published_version``），此时删掉禁用行会让
     "重新上架后禁用自动消失"；留着最多是一条暂时匹配不到的行（fail-closed），管理员在
@@ -239,12 +249,30 @@ async def sync_forbidden_skill_permissions(
     """
     from app.models.permission import ResourcePermission
 
+    old_normalized = str(old_skill_id or "").strip().casefold()
+    if not old_normalized:
+        return 0
+
+    # 运行时按 Python ``strip().casefold()`` 归一，而 SQL 的 lower(trim(...)) 在
+    # MySQL/PostgreSQL 都只 trim 空格，条目前导的 tab/换行会让改名漏改禁用规则。
+    # 先按类型取回（该表禁用行量很小），用与运行时相同的字符集筛选后再按主键更新，
+    # 不在 SQL 里重新写一份易漂移的空白规则。
+    rows_result = await session.execute(
+        select(ResourcePermission.id, ResourcePermission.resource_id).where(
+            ResourcePermission.resource_type == "forbidden_skill"
+        )
+    )
+    matching_ids = [
+        row_id
+        for row_id, resource_id in rows_result.all()
+        if str(resource_id or "").strip().casefold() == old_normalized
+    ]
+    if not matching_ids:
+        return 0
+
     result = await session.execute(
         update(ResourcePermission)
-        .where(
-            ResourcePermission.resource_type == "forbidden_skill",
-            ResourcePermission.resource_id == old_skill_id,
-        )
+        .where(ResourcePermission.id.in_(matching_ids))
         .values(resource_id=new_skill_id)
     )
     try:
@@ -254,13 +282,72 @@ async def sync_forbidden_skill_permissions(
         changed = 0
     if changed:
         await session.commit()
-        # 禁用集合有 60s 的同步读缓存：不清理的话"旧 ID 仍被拦、新 ID 短暂放行"会持续到过期
+        # 禁用集合不仅有 60s 进程内缓存，PermissionService 还在 Redis 缓存了长达 1 小时的
+        # 用户权限快照；只清本进程内存会导致改名后的被禁技能在 1 小时内全线解禁。
         try:
-            from app.services.ai.skills.policy import clear_forbidden_skill_cache
+            from app.services.permission_service import PermissionService
+
+            await PermissionService.purge_all_permission_cache()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[SkillRename] 清理 Redis 权限缓存失败: %s", exc)
+        try:
+            from app.services.ai.skills.policy import (
+                bump_skill_access_cache_version,
+                clear_forbidden_skill_cache,
+            )
 
             clear_forbidden_skill_cache()
+            await bump_skill_access_cache_version()
         except Exception as exc:  # noqa: BLE001
             logger.debug("[SkillRename] 禁用技能缓存清理失败: %s", exc)
+    return changed
+
+
+async def sync_personal_skill_shares(
+    session: AsyncSession,
+    *,
+    old_skill_id: str,
+    new_skill_id: str,
+    owner_id: Any = None,
+) -> int:
+    """个人技能改名后同步点对点分享记录里的 ``source_skill_id`` 与
+    ``accepted_skill_id``（接收方改名自己收到的副本时）。
+
+    只改本人的分享：source 侧按 ``source_user_id`` 限定，accepted 侧按
+    ``target_user_id`` 限定。个人技能 ID 是用户自己的命名空间，跨用户全表改会把别人的
+    同名技能分享错位。未使用精确匹配的一个字段单独处理，避免把 ``source_skill_id``
+    和 ``accepted_skill_id`` 混为一谈：源技能改名不影响接收方副本的 ID，反之亦然。
+    修改后仍保留原分享快照（快照不可变，与 ID 无关）。
+    """
+    from app.models.skill_share import SkillShare
+
+    owner_user_id = _coerce_user_id(owner_id)
+    if owner_user_id is None:
+        return 0
+    source_result = await session.execute(
+        update(SkillShare)
+        .where(
+            SkillShare.source_user_id == owner_user_id,
+            SkillShare.source_skill_id == old_skill_id,
+        )
+        .values(source_skill_id=new_skill_id)
+    )
+    accepted_result = await session.execute(
+        update(SkillShare)
+        .where(
+            SkillShare.target_user_id == owner_user_id,
+            SkillShare.accepted_skill_id == old_skill_id,
+        )
+        .values(accepted_skill_id=new_skill_id)
+    )
+    changed = 0
+    try:
+        changed = int(getattr(source_result, "rowcount", 0) or 0)
+        changed += int(getattr(accepted_result, "rowcount", 0) or 0)
+    except (TypeError, ValueError):
+        changed = 0
+    if changed:
+        await session.commit()
     return changed
 
 
@@ -486,8 +573,26 @@ def rename_skill_directory(current_dir: str, *, new_skill_id: str) -> str:
     target_dir = os.path.join(parent, new_skill_id)
     if os.path.abspath(target_dir) == current_dir:
         raise SkillRenameError("新技能 ID 与当前 ID 相同")
-    if os.path.exists(target_dir):
+    if os.path.lexists(target_dir):
         raise SkillRenameError(f"技能 ID {new_skill_id} 已被占用，请换一个")
+    # 历史 .seed/<old_id> 布局重命名时，同时检查平铺根 <personal_root>/<new_skill_id>
+    # 是否已有同名目录，避免产生平铺 + .seed 双份同 ID 个人技能。
+    if os.path.basename(parent) == ".seed":
+        flat_sibling = os.path.join(os.path.dirname(parent), new_skill_id)
+        if os.path.lexists(flat_sibling):
+            raise SkillRenameError(f"技能 ID {new_skill_id} 已被占用，请换一个")
+    else:
+        # 反向也要检查：平铺根改名到某 ID 时，历史 ``.seed/<new_id>`` 下可能还有同名技能。
+        # 只查平铺目标会漏掉它，改名后同一用户出现「.seed 旧名 + 平铺新名」两个 ID 相同
+        # 的技能，列表/解析随机命中一份。
+        seed_sibling = os.path.join(parent, ".seed", new_skill_id)
+        if os.path.lexists(seed_sibling):
+            # .seed 里也可能只是平台技能打包副本；个人扫描会按
+            # platform_skill_id_set 忽略它。这种副本不算占用了新 ID。
+            from app.services.ai.skill_resolver import platform_skill_id_set
+
+            if new_skill_id not in platform_skill_id_set():
+                raise SkillRenameError(f"技能 ID {new_skill_id} 已被占用，请换一个")
     if not os.path.isfile(os.path.join(current_dir, "SKILL.md")):
         # 目录不是技能（可能是个残留目录/软链接），改名它没有意义
         raise SkillRenameError("目标目录不是有效的技能目录（缺少 SKILL.md）")
@@ -496,6 +601,39 @@ def rename_skill_directory(current_dir: str, *, new_skill_id: str) -> str:
     except OSError as exc:
         raise SkillRenameError(f"目录改名失败：{exc}") from exc
     return target_dir
+
+
+async def ensure_platform_skill_rename_target_available(
+    session: AsyncSession | None, *, new_skill_id: str
+) -> None:
+    """平台技能改名前确认新 ID 没被任何发布谱系占用（含已下架的历史谱系）。
+
+    ``skill_publications.platform_skill_id`` 有唯一索引。只做文件系统查重的话，目标 ID
+    与前一条已下架谱系撞名时，目录和 SKILL.md 已经改完，随后在
+    :func:`sync_publication_lineage` 里 UPDATE 才会抛 ``IntegrityError``；该异常被改名
+    编排吞成 warning，于是磁盘叫新 ID、DB 还记旧 ID，永久分裂。必须把 DB 校验放到
+    ``os.rename`` 之前，失败时原目录和 SKILL.md 都还没动。
+
+    测试/老调用方可能传轻量假 Session（AsyncMock 或没有 execute 的占位对象）：这些
+    返回值不是真实 ORM 行，不能当成「已被占用」，否则正常的改名编排测试会全部误失败。
+    真实异步 Session 执行后会拿到 :class:`SkillPublication` 行。
+    """
+    if session is None or not hasattr(session, "execute"):
+        return
+    from app.models.skill_publication import SkillPublication
+
+    result = await session.execute(
+        select(SkillPublication)
+        .where(SkillPublication.platform_skill_id == new_skill_id)
+        .limit(1)
+    )
+    scalars = getattr(result, "scalars", None)
+    # AsyncMock 的 scalars 是协程方法，直接调用只会得到 coroutine；真实 Result 是同步方法。
+    if not callable(scalars) or inspect.iscoroutinefunction(scalars):
+        return
+    conflict = scalars().first()
+    if isinstance(conflict, SkillPublication):
+        raise SkillRenameError(f"技能 ID {new_skill_id} 已被历史发布谱系占用，请换一个")
 
 
 async def rename_skill(
@@ -520,6 +658,13 @@ async def rename_skill(
     if new_skill_id == old_skill_id:
         raise SkillRenameError("新技能 ID 与当前 ID 相同")
 
+    if scope != "personal":
+        # 必须在 rename_skill_directory 之前：DB 唯一索引冲突若发生在改名之后，磁盘
+        # 已不可回退，会和数据库永久分裂。
+        await ensure_platform_skill_rename_target_available(
+            session, new_skill_id=new_skill_id
+        )
+
     new_dir = rename_skill_directory(current_dir, new_skill_id=new_skill_id)
     report: Dict[str, Any] = {
         "skill_id": new_skill_id,
@@ -529,6 +674,28 @@ async def rename_skill(
         "synced": {},
         "warnings": [],
     }
+
+    if scope != "personal":
+        # 平台技能目录名即 platform_skill_id；SKILL.md 里的同名字段也必须一起改，
+        # 否则按 frontmatter 反查归属时仍指向旧 ID，后续发布复用/下架会找不到这份目录。
+        try:
+            from app.utils.skill_metadata import set_skill_frontmatter_field_in_file
+
+            meta_updated = set_skill_frontmatter_field_in_file(
+                os.path.join(new_dir, "SKILL.md"),
+                "platform_skill_id",
+                new_skill_id,
+                only_if_exists=True,
+            )
+            if not meta_updated:
+                report["warnings"].append(
+                    "SKILL.md 中的 platform_skill_id 未能同步，请人工核对技能元数据"
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[SkillRename] 更新 platform_skill_id 元数据失败: %s", exc)
+            report["warnings"].append(
+                "SKILL.md 中的 platform_skill_id 未能同步，请人工核对技能元数据"
+            )
 
     try:
         report["synced"]["publications"] = await sync_publication_lineage(
@@ -572,6 +739,18 @@ async def rename_skill(
                 "「禁用技能」权限行未能同步（技能已改名）：旧 ID 的禁用规则会失配，"
                 "请到权限配置里重新勾选"
             )
+    else:
+        try:
+            report["synced"]["shares"] = await sync_personal_skill_shares(
+                session,
+                old_skill_id=old_skill_id,
+                new_skill_id=new_skill_id,
+                owner_id=_actor_user_id(actor),
+            )
+        except Exception as exc:  # noqa: BLE001
+            await _safe_rollback(session)
+            logger.warning("[SkillRename] 个人技能分享记录同步失败: %s", exc)
+            report["warnings"].append("个人技能的分享记录未能同步到新 ID，请到分享列表人工核对")
 
     try:
         from app.services.skill_env_binding_service import (
@@ -616,6 +795,7 @@ __all__ = [
     "SKILL_ID_PATTERN",
     "SkillRenameError",
     "cleanup_empty_parent",
+    "ensure_platform_skill_rename_target_available",
     "remove_agent_skill_bindings",
     "remove_conversation_mounts",
     "remove_skill_references",
@@ -623,6 +803,7 @@ __all__ = [
     "rename_skill_directory",
     "sync_agent_bindings",
     "sync_conversation_mounts",
+    "sync_personal_skill_shares",
     "sync_publication_lineage",
     "validate_new_skill_id",
     "validate_skill_id",

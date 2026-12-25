@@ -177,3 +177,182 @@ export function filterDiscoveredModels<T extends { name?: string; model_id: stri
       || String(item.name || '').toLowerCase().includes(q),
   )
 }
+
+export type ModelApiProtocolId = 'chat_completions' | 'responses'
+export type ModelApiProtocolProbeStatus = 'queued' | 'pending' | 'ok' | 'error'
+
+export interface ModelApiProtocolProbeResultLike {
+  status: ModelApiProtocolProbeStatus
+  httpStatus: number | null
+  elapsedMs: number | null
+  message: string
+}
+
+export interface ModelApiProtocolProbeMapLike {
+  chat_completions: ModelApiProtocolProbeResultLike
+  responses: ModelApiProtocolProbeResultLike
+}
+
+export interface ModelApiProtocolProbeVerdict {
+  tone: 'info' | 'ok' | 'warn'
+  title: string
+  detail: string
+  switchTo: ModelApiProtocolId | null
+}
+
+/** 只有明确的「接口不存在 / 方法不允许 / 未实现」才能证明协议不被支持。 */
+export function isDefinitiveProtocolUnsupportedStatus(httpStatus: number | null): boolean {
+  return httpStatus === 404 || httpStatus === 405 || httpStatus === 501
+}
+
+/**
+ * 检测完成后唯一允许自动切换协议的入口。
+ *
+ * 一边成功、另一边失败并不自动说明另一种协议不可用：429、超时、5xx、鉴权错误
+ * 都可能是临时/配置问题。只有失败侧给出 404/405/501 这个确定信号时才能切换。
+ */
+export function resolveModelApiProtocolSwitch(
+  probe: ModelApiProtocolProbeMapLike | null | undefined,
+): ModelApiProtocolId | null {
+  if (!probe) return null
+  const chatOk = probe.chat_completions.status === 'ok'
+  const responsesOk = probe.responses.status === 'ok'
+  if (
+    chatOk
+    && !responsesOk
+    && isDefinitiveProtocolUnsupportedStatus(probe.responses.httpStatus)
+  ) {
+    return 'chat_completions'
+  }
+  if (
+    responsesOk
+    && !chatOk
+    && isDefinitiveProtocolUnsupportedStatus(probe.chat_completions.httpStatus)
+  ) {
+    return 'responses'
+  }
+  return null
+}
+
+/** 生成协议检测的结论文案与切换建议；组件只负责展示与按 switchTo 落选择。 */
+export function resolveModelApiProtocolProbeVerdict(
+  probe: ModelApiProtocolProbeMapLike,
+  selectedProtocol: ModelApiProtocolId,
+  probing: boolean,
+): ModelApiProtocolProbeVerdict {
+  if (probing) {
+    return {
+      tone: 'info',
+      title: '正在确认可用协议…',
+      detail: '先试 Chat Completions，再试 Responses；不会改动当前选择。',
+      switchTo: null,
+    }
+  }
+
+  const chat = probe.chat_completions
+  const responses = probe.responses
+  const chatOk = chat.status === 'ok'
+  const responsesOk = responses.status === 'ok'
+  const switchTo = resolveModelApiProtocolSwitch(probe)
+
+  if (chatOk && responsesOk) {
+    return {
+      tone: 'ok',
+      title: '两种协议都可用',
+      detail: `保留当前选择：${selectedProtocol === 'responses' ? 'Responses' : 'Chat Completions'}。`,
+      switchTo,
+    }
+  }
+  if (chatOk) {
+    if (!isDefinitiveProtocolUnsupportedStatus(responses.httpStatus)) {
+      return {
+        tone: 'warn',
+        title: '无法判定，协议未更改',
+        detail: 'Chat Completions 检测成功，但 Responses 未通过（限流、超时或服务端错误等不能说明协议不支持），未切换协议，请稍后重新检测。',
+        switchTo,
+      }
+    }
+    if (selectedProtocol !== 'chat_completions') {
+      return {
+        tone: 'warn',
+        title: '当前选择与检测结果不一致',
+        detail: '检测显示仅 Chat Completions 可用；当前仍选择 Responses，请改回或重新检测。',
+        switchTo,
+      }
+    }
+    return {
+      tone: 'ok',
+      title: '仅 Chat Completions 可用',
+      detail: 'Responses 未通过，已采用 Chat Completions。',
+      switchTo,
+    }
+  }
+  if (responsesOk) {
+    if (!isDefinitiveProtocolUnsupportedStatus(chat.httpStatus)) {
+      return {
+        tone: 'warn',
+        title: '无法判定，协议未更改',
+        detail: 'Responses 检测成功，但 Chat Completions 未通过（限流、超时或服务端错误等不能说明协议不支持），未切换协议，请稍后重新检测。',
+        switchTo,
+      }
+    }
+    if (selectedProtocol !== 'responses') {
+      return {
+        tone: 'warn',
+        title: '当前选择与检测结果不一致',
+        detail: '检测显示仅 Responses 可用；当前仍选择 Chat Completions，请切换或重新检测。',
+        switchTo,
+      }
+    }
+    return {
+      tone: 'ok',
+      title: '仅 Responses 可用',
+      detail: 'Chat Completions 未通过，已为你切换到 Responses。',
+      switchTo,
+    }
+  }
+  if (
+    isDefinitiveProtocolUnsupportedStatus(chat.httpStatus)
+    && isDefinitiveProtocolUnsupportedStatus(responses.httpStatus)
+  ) {
+    return {
+      tone: 'warn',
+      title: '两种协议都未通过',
+      detail: '请检查 API Base URL、模型 ID 或网关支持的接口。',
+      switchTo,
+    }
+  }
+  const bothAuthFailed = (
+    (chat.httpStatus === 401 || chat.httpStatus === 403)
+    && (responses.httpStatus === 401 || responses.httpStatus === 403)
+  )
+  if (bothAuthFailed) {
+    return {
+      tone: 'warn',
+      title: '无法判定，协议未更改',
+      detail: '两个请求都鉴权失败，鉴权问题不能说明协议不支持。请检查 API Key 后再检测。',
+      switchTo,
+    }
+  }
+  return {
+    tone: 'warn',
+    title: '无法判定，协议未更改',
+    detail: '两个协议都没有成功，但错误不足以判断是否支持。请先修正配置后重试。',
+    switchTo,
+  }
+}
+
+/** 菜单方向键循环取下一项；返回 null 表示该按键不归菜单处理。 */
+export function resolveModelActionMenuFocusIndex(
+  key: string,
+  currentIndex: number,
+  count: number,
+): number | null {
+  if (count <= 0) return null
+  const index = currentIndex >= 0 && currentIndex < count ? currentIndex : -1
+  if (key === 'ArrowDown') return index < 0 ? 0 : (index + 1) % count
+  if (key === 'ArrowUp') return index < 0 ? count - 1 : (index - 1 + count) % count
+  if (key === 'Home') return 0
+  if (key === 'End') return count - 1
+  return null
+}

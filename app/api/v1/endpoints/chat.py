@@ -53,6 +53,8 @@ router = APIRouter()
 # 对话请求频率上限（次/分钟/用户）。这是唯一会触发模型调用的用户面接口，
 # 对人工对话极宽松，但对脚本刷额度是硬闸门。
 CHAT_COMPLETION_RATE_LIMIT_PER_MINUTE = 120
+# 「优化表达」是用户手动触发的短调用，阈值比对话更紧但足够宽松。
+CHAT_INPUT_POLISH_RATE_LIMIT_PER_MINUTE = 30
 
 # 持有后台 task 的强引用，防止看门狗等在事件循环中只被弱引用而提前回收。
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
@@ -3788,6 +3790,28 @@ async def get_home_context(
     return {"items": items, "count": len(items)}
 
 
+class InputPolishRequest(BaseModel):
+    text: str = Field(..., description="输入框里尚未发送的文字")
+    model: Optional[str] = Field(
+        default=None,
+        max_length=200,
+        description="当前手动选择的模型；缺省使用系统默认模型",
+    )
+    variant: int = Field(
+        default=0,
+        ge=0,
+        le=20,
+        description="换一版时递增，用于生成不同措辞",
+    )
+
+
+class InputPolishResponse(BaseModel):
+    suggestion: str
+    changes: List[str] = Field(default_factory=list)
+    questions: List[str] = Field(default_factory=list)
+    variant: int = 0
+
+
 @router.post(
     "/home-recommendations",
     summary="生成欢迎页行动推荐",
@@ -3819,6 +3843,89 @@ async def generate_home_recommendations_endpoint(
         logger.warning("Failed to generate home recommendations: %s", exc)
         raise HTTPException(status_code=503, detail="生成推荐失败，请稍后重试") from exc
     return {"cards": cards, "source_count": len(context)}
+
+
+@router.post(
+    "/input-polish",
+    response_model=StandardResponse[InputPolishResponse],
+    summary="优化输入表达",
+    description=(
+        "把输入框里还没说清楚的输入整理成更清晰的表达。只调用一次模型："
+        "不创建会话、不写历史、不占上下文，也不代表用户发送消息。"
+    ),
+)
+async def polish_chat_input(
+    payload: InputPolishRequest,
+    user_info: Dict[str, Any] = Depends(require_api_key),
+    # 与 require_api_key 的 db 用同一个 function-scope 依赖（FastAPI 按 callable+scope
+    # 缓存复用），这样下面的 commit 能一并结束鉴权阶段留下的事务、把连接还给连接池。
+    db: AsyncSession = Depends(get_db_session, scope="function"),
+):
+    chat_user_id = _require_chat_user_id(user_info)
+
+    from app.services.ai.input_polish_service import (
+        polish_input_text,
+        validate_input_polish_text,
+    )
+    from app.utils.model_credentials import ModelCredentialError
+
+    try:
+        text = validate_input_polish_text(payload.text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if await hit_rate_limit(
+        f"chat:input-polish:{chat_user_id}",
+        CHAT_INPUT_POLISH_RATE_LIMIT_PER_MINUTE,
+    ):
+        raise HTTPException(status_code=429, detail="优化请求过于频繁，请稍后再试")
+
+    override_model = (payload.model or "").strip() or None
+    # 手动选的模型仍要过同一份白名单；没选时走系统默认模型，由运行时解析。
+    await _enforce_chat_model_whitelist(
+        db=db,
+        user_info=user_info,
+        chat_user_id=chat_user_id,
+        effective_execution_options={"model": override_model or ""},
+        agent_id=None,
+        version_id=None,
+    )
+    # 白名单校验只读，结束后立刻提交以结束事务、把连接还给连接池：接下来最长 25 秒
+    # 的模型调用（以及失败后的纠错重试）不能一直占着池化连接和它持有的共享 MDL。
+    await db.commit()
+
+    try:
+        result = await polish_input_text(
+            text,
+            variant=payload.variant or 0,
+            model_override=override_model,
+        )
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="模型响应超时，请稍后再试") from exc
+    except ModelCredentialError as exc:
+        # ModelCredentialError 继承自 ValueError：必须排在通用 ValueError 前面，
+        # 否则「模型凭据不可用」会被误报成「模型返回的建议不可用，请重试」。
+        logger.warning("Input polish model credential unavailable: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="当前模型配置不可用，请联系管理员检查模型凭据",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail="模型返回的建议不可用，请重试") from exc
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 不把上游错误细节透给前端
+        logger.warning("Failed to polish chat input: %s", exc)
+        raise HTTPException(status_code=503, detail="优化表达失败，请稍后再试") from exc
+
+    return StandardResponse(
+        data=InputPolishResponse(
+            suggestion=result["suggestion"],
+            changes=list(result.get("changes") or []),
+            questions=list(result.get("questions") or []),
+            variant=int(result.get("variant") or 0),
+        )
+    )
 
 
 @router.get("/history", 

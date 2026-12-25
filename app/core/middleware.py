@@ -275,39 +275,45 @@ class SecurityHeadersMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") != "http":
-            await self.app(scope, receive, send)
-            return
+        from app.utils.context import current_user_info
 
-        path = scope.get("path", "")
-        is_embeddable_route = path.startswith(EMBEDDABLE_PATH_PREFIX) or path.startswith(
-            SERVE_PATH_PREFIX
-        )
+        user_ctx_token = current_user_info.set(None)
+        try:
+            if scope.get("type") != "http":
+                await self.app(scope, receive, send)
+                return
 
-        async def send_with_security_headers(message):
-            if message["type"] == "http.response.start":
-                headers = MutableHeaders(scope=message)
+            path = scope.get("path", "")
+            is_embeddable_route = path.startswith(EMBEDDABLE_PATH_PREFIX) or path.startswith(
+                SERVE_PATH_PREFIX
+            )
 
-                headers.setdefault("X-Content-Type-Options", "nosniff")
-                headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+            async def send_with_security_headers(message):
+                if message["type"] == "http.response.start":
+                    headers = MutableHeaders(scope=message)
 
-                if _scope_requests_https(scope):
-                    # 30 天且不含 includeSubDomains：该域下可能存在仅 HTTP 的子服务，
-                    # 而 HSTS 一旦下发就无法在用户端绕过，故取保守窗口便于纠错。
-                    headers.setdefault(
-                        "Strict-Transport-Security",
-                        "max-age=2592000",
-                    )
+                    headers.setdefault("X-Content-Type-Options", "nosniff")
+                    headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
 
-                # 框架与 CSP 只对文档生效，API/静态资源不需要也没有意义。
-                content_type = headers.get("content-type", "")
-                if content_type.startswith("text/html"):
-                    if is_embeddable_route:
-                        headers.setdefault("Content-Security-Policy", CSP_EMBEDDABLE)
-                    else:
-                        headers.setdefault("Content-Security-Policy", CSP_RESTRICTED)
-                        headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+                    if _scope_requests_https(scope):
+                        # 30 天且不含 includeSubDomains：该域下可能存在仅 HTTP 的子服务，
+                        # 而 HSTS 一旦下发就无法在用户端绕过，故取保守窗口便于纠错。
+                        headers.setdefault(
+                            "Strict-Transport-Security",
+                            "max-age=2592000",
+                        )
 
-            await send(message)
+                    # 框架与 CSP 只对文档生效，API/静态资源不需要也没有意义。
+                    content_type = headers.get("content-type", "")
+                    if content_type.startswith("text/html"):
+                        if is_embeddable_route:
+                            headers.setdefault("Content-Security-Policy", CSP_EMBEDDABLE)
+                        else:
+                            headers.setdefault("Content-Security-Policy", CSP_RESTRICTED)
+                            headers.setdefault("X-Frame-Options", "SAMEORIGIN")
 
-        await self.app(scope, receive, send_with_security_headers)
+                await send(message)
+
+            await self.app(scope, receive, send_with_security_headers)
+        finally:
+            current_user_info.reset(user_ctx_token)

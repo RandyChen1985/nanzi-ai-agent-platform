@@ -1,4 +1,5 @@
 from sqlalchemy import Column, String, Boolean, DateTime, Text, Integer, Float, UniqueConstraint
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from datetime import datetime
 from app.core.orm import Base
 
@@ -13,6 +14,12 @@ class AIModel(Base):
     model_id = Column(String(255), nullable=False)  # Actual Model ID for API
     provider = Column(String(50), nullable=False)   # e.g., openai, azure
     type = Column(String(50), nullable=False)       # e.g., llm, embedding
+    api_protocol = Column(
+        String(32),
+        nullable=False,
+        default="chat_completions",
+        server_default="chat_completions",
+    )  # chat_completions / responses
     
     api_base_url = Column(String(512), nullable=True)
     api_key = Column(Text, nullable=True)
@@ -32,6 +39,10 @@ class AIModel(Base):
         nullable=True,
         default='["low","high","max"]',
     )
+    # 加密后的 JSON 数组：标题、值/上下文表达式、可选凭据 id。
+    # MySQL TEXT 只有 64KB，整份 JSON 经 Fernet 后容易超限；MySQL 用 MEDIUMTEXT，
+    # PostgreSQL 仍使用不限长的 TEXT。
+    custom_headers = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True)
     
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.now)

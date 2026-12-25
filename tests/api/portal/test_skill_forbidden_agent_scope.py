@@ -36,9 +36,11 @@ async def test_list_skills_passes_agent_scope_to_the_policy(tmp_path, monkeypatc
     async def fake_get_forbidden_skill_ids(explicit_user_id=None, explicit_agent_id=None):
         captured["user_id"] = explicit_user_id
         captured["agent_id"] = explicit_agent_id
-        return {"pdf"}
+        return {"pdf"}, True
 
-    monkeypatch.setattr(policy, "get_forbidden_skill_ids", fake_get_forbidden_skill_ids)
+    monkeypatch.setattr(
+        policy, "get_forbidden_skill_ids_with_resolution", fake_get_forbidden_skill_ids
+    )
 
     result = await skills_module.list_skills(user={"user_id": 178}, agent_id="agent-x")
 
@@ -70,9 +72,11 @@ async def test_list_skills_without_agent_scope_stays_global(tmp_path, monkeypatc
 
     async def fake_get_forbidden_skill_ids(explicit_user_id=None, explicit_agent_id=None):
         captured["agent_id"] = explicit_agent_id
-        return set()
+        return set(), True
 
-    monkeypatch.setattr(policy, "get_forbidden_skill_ids", fake_get_forbidden_skill_ids)
+    monkeypatch.setattr(
+        policy, "get_forbidden_skill_ids_with_resolution", fake_get_forbidden_skill_ids
+    )
 
     # 显式传 None：直接调用函数时 FastAPI 不解析 Query(None) 默认值（拿到的是 Query 对象）
     result = await skills_module.list_skills(user={"user_id": 178}, agent_id=None)

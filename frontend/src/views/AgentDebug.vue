@@ -2313,6 +2313,7 @@ watch(conversationId, (nextId, prevId) => {
   if (!prevId && nextId) return;
   chatInputRef.value?.cancelVoiceRecording?.();
   chatInputRef.value?.discardClearUndo?.();
+  chatInputRef.value?.discardInputPolish?.();
 });
 const showWorkspaceDrawer = ref(false);
 

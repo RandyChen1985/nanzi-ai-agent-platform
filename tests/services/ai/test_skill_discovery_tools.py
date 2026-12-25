@@ -622,6 +622,7 @@ def test_list_available_skills_can_include_unavailable_skills(tmp_path, monkeypa
     _write_skill(global_root / "weekly-report", name="周报生成")
     _write_skill(global_root / "contract-review", name="合同审核")
     _write_skill(global_root / "ppt-maker", name="PPT 生成")
+    _write_skill(global_root / "dormant", name="停用技能", enabled=False)
     _write_skill(personal_root / "my-invoice", name="发票核对")
     _write_skill(personal_root / "weekly-report", name="周报生成（我的版）")
 
@@ -631,7 +632,8 @@ def test_list_available_skills_can_include_unavailable_skills(tmp_path, monkeypa
     )
 
     async def _forbidden(*_a, **_k):
-        return {"ppt-maker"}
+        # 权限侧配置和真实读取守卫都按 casefold 比较，这里也故意给大写 id。
+        return {"PPT-MAKER"}
 
     monkeypatch.setattr(
         "app.services.ai.skills.policy.get_forbidden_skill_ids", _forbidden
@@ -663,6 +665,7 @@ def test_list_available_skills_can_include_unavailable_skills(tmp_path, monkeypa
                 "my-invoice",
                 "contract-review",
                 "ppt-maker",
+                "dormant",
             }
             # 可用项永远排在前面
             assert full["skills"][0]["available"] is True
@@ -671,6 +674,11 @@ def test_list_available_skills_can_include_unavailable_skills(tmp_path, monkeypa
             assert by_id["contract-review"]["unavailable_reason"] == "not_in_allowlist"
             # 权限禁用的公共技能要能和「白名单没勾」区分开
             assert by_id["ppt-maker"]["unavailable_reason"] == "forbidden"
+            assert by_id["dormant"]["unavailable_reason"] == "disabled"
+            # 被禁 / 停用条目的描述和清单 API 一样不能下发，不能借这份盘点清单绕开脱敏。
+            assert by_id["ppt-maker"]["description"] == ""
+            assert by_id["dormant"]["description"] == ""
+            assert by_id["my-invoice"]["description"] != ""
             # 必须告诉模型这些不能 read，否则它会拿这份清单去执行
             assert "read_skill_instruction" in full["note"]
     finally:

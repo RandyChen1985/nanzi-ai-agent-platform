@@ -11,7 +11,7 @@ import io
 import logging
 import time
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 
@@ -117,6 +117,8 @@ class ResolvedSTTModel:
     api_key: Optional[str]
     # 模型 API Key 来自凭据引用且解析失败时的原因；非空时 stt_model_config_issue 直接报它。
     credential_error: Optional[str] = None
+    # 按当前用户/凭据解析后的自定义 HTTP 请求头；不影响 api_key 的显式 auth 头。
+    custom_headers: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -141,6 +143,9 @@ def resolve_stt_protocol(provider: Optional[str]) -> str:
 
 async def resolve_default_stt_model(
     session: Optional[AsyncSession] = None,
+    *,
+    user_info: Optional[dict] = None,
+    resolve_secrets: bool = True,
 ) -> Optional[ResolvedSTTModel]:
     """读取系统默认语音模型配置（stt_model_name），校验其在模型注册表中存在且已启用。"""
     from app.models.ai_model import AIModel
@@ -192,17 +197,91 @@ async def resolve_default_stt_model(
     api_key = None
     credential_error = None
     effective_base_url = resolve_model_api_base_url(model.provider, model.api_base_url)
-    try:
-        api_key = await resolve_model_api_key(
-            model,
-            session=session,
-            target_url=effective_base_url or None,
-            expose_credential_name=False,
+    custom_headers: dict[str, str] = {}
+    if resolve_secrets:
+        try:
+            api_key = await resolve_model_api_key(
+                model,
+                session=session,
+                target_url=effective_base_url or None,
+                expose_credential_name=False,
+            )
+        except ModelCredentialError as exc:
+            # 不在这里抛：语音状态/转写接口需要把「凭据不可用」当作配置问题提示给管理员，
+            # 而不是让 /audio/status 直接 500、前端静默隐藏麦克风。
+            credential_error = str(exc)
+
+        try:
+            from app.services.ai.model_custom_headers import resolve_model_custom_headers
+
+            custom_headers = await resolve_model_custom_headers(
+                getattr(model, "custom_headers", None),
+                target_url=effective_base_url or None,
+                model_ref=str(model.model_id or ""),
+                session=session,
+                user_info=user_info,
+            )
+        except (ModelCredentialError, ValueError) as exc:
+            if credential_error is None:
+                credential_error = str(exc)
+    else:
+        # 仅健康探测（如 GET /audio/status）：不解密凭据、不写 sys_secret_usage_logs。
+        from app.models.secret import UserSecret
+        from app.services.ai.model_credential_resolver import (
+            _read_allow_external_host,
+            model_credential_issue,
         )
-    except ModelCredentialError as exc:
-        # 不在这里抛：语音状态/转写接口需要把「凭据不可用」当作配置问题提示给管理员，
-        # 而不是让 /audio/status 直接 500、前端静默隐藏麦克风。
-        credential_error = str(exc)
+        from app.services.ai.model_custom_headers import decrypt_model_custom_headers
+        from app.utils.model_credentials import decrypt_model_api_key
+
+        allow_external = await _read_allow_external_host()
+
+        async def _check_secret_issue(cid: str) -> Optional[str]:
+            if session is not None:
+                secret_row = await session.get(UserSecret, cid)
+            else:
+                from app.core.orm import AsyncSessionLocal
+
+                async with AsyncSessionLocal() as check_db:
+                    secret_row = await check_db.get(UserSecret, cid)
+            return model_credential_issue(
+                secret_row,
+                target_url=effective_base_url or None,
+                allow_external_host=allow_external,
+                check_host=True,
+            )
+
+        api_key_cred_id = str(getattr(model, "api_key_credential_id", "") or "").strip()
+        if api_key_cred_id:
+            issue = await _check_secret_issue(api_key_cred_id)
+            if issue:
+                credential_error = f"模型引用的系统凭据不可用（{issue}），请联系管理员在模型管理检查"
+            else:
+                api_key = "__credential_configured__"
+        else:
+            try:
+                api_key = decrypt_model_api_key(getattr(model, "api_key", None))
+            except ModelCredentialError as exc:
+                credential_error = str(exc)
+
+        if credential_error is None:
+            try:
+                header_entries = decrypt_model_custom_headers(
+                    getattr(model, "custom_headers", None)
+                )
+            except ValueError as exc:
+                credential_error = str(exc)
+            else:
+                for entry in header_entries:
+                    cid = str(entry.get("credential_id") or "").strip()
+                    if not cid:
+                        continue
+                    issue = await _check_secret_issue(cid)
+                    if issue:
+                        credential_error = (
+                            f"模型引用的系统凭据不可用（{issue}），请联系管理员在模型管理检查"
+                        )
+                        break
 
     return ResolvedSTTModel(
         id=str(model.id),
@@ -212,6 +291,7 @@ async def resolve_default_stt_model(
         api_base_url=effective_base_url,
         api_key=api_key or None,
         credential_error=credential_error,
+        custom_headers=custom_headers,
     )
 
 
@@ -219,7 +299,7 @@ async def is_voice_input_enabled(
     session: Optional[AsyncSession] = None,
 ) -> bool:
     """系统是否已配置并启用有效的默认语音识别模型。"""
-    model = await resolve_default_stt_model(session=session)
+    model = await resolve_default_stt_model(session=session, resolve_secrets=False)
     return model is not None and stt_model_config_issue(model) is None
 
 
@@ -388,12 +468,18 @@ def _extract_error_detail(response: httpx.Response) -> str:
     return text[:200] if text else f"HTTP {response.status_code}"
 
 
-def _sanitize_error_detail(detail: str, api_key: Optional[str]) -> str:
-    """供应商错误体可能回显我方 API Key，进日志/管理员文案前先脱敏。"""
+def _sanitize_error_detail(
+    detail: str,
+    api_key: Optional[str],
+    extra_secrets: Optional[list[str]] = None,
+) -> str:
+    """供应商错误体可能回显我方 API Key 或自定义头令牌，进日志/管理员文案前先脱敏。"""
     text = str(detail or "")
-    key = (api_key or "").strip()
-    if len(key) >= 4:
-        text = text.replace(key, "***")
+    candidates = [api_key, *(extra_secrets or ())]
+    for raw in candidates:
+        key = (raw or "").strip()
+        if len(key) >= 4:
+            text = text.replace(key, "***")
     try:
         from app.utils.provider_diagnostics import redact_secrets
 
@@ -606,6 +692,7 @@ async def transcribe_audio_bytes(
     language: Optional[str] = None,
     prompt: Optional[str] = None,
     timeout: float = 60.0,
+    custom_headers: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """调用语音识别接口完成转文字（按供应商自动适配协议，无需调用方选择）。"""
     if not audio_bytes:
@@ -628,18 +715,25 @@ async def transcribe_audio_bytes(
         )
     request_url = target.url
     clean_api_key = (api_key or "").strip()
-    headers: dict[str, str] = {}
+    builtin_headers: dict[str, str] = {}
     if target.headers.get("api-key") == "__azure__":
         if not clean_api_key:
             raise STTMisconfiguredError(
                 "Azure OpenAI 语音模型需要填写 API Key，请联系管理员在模型管理中补齐"
             )
-        headers["api-key"] = clean_api_key
+        builtin_headers["api-key"] = clean_api_key
         api_version = target.headers["x-api-version"]
         separator = "&" if "?" in request_url else "?"
         request_url = f"{request_url}{separator}api-version={api_version}"
     elif clean_api_key:
-        headers["Authorization"] = f"Bearer {clean_api_key}"
+        builtin_headers["Authorization"] = f"Bearer {clean_api_key}"
+
+    from app.services.ai.model_custom_headers import merge_headers_preserving_builtin
+
+    headers = merge_headers_preserving_builtin(custom_headers, builtin_headers)
+    extra_secret_values = [
+        str(val) for val in (custom_headers or {}).values() if len(str(val or "").strip()) >= 6
+    ]
 
     # 剥离 `;codecs=opus` 等参数，避免部分 OpenAI 兼容网关做严格 MIME 匹配时返回 400
     clean_content_type = (
@@ -691,7 +785,7 @@ async def transcribe_audio_bytes(
         ) from exc
     except httpx.RequestError as exc:
         raise STTUpstreamError(
-            f"无法连接语音识别服务：{_sanitize_error_detail(str(exc), clean_api_key)}",
+            f"无法连接语音识别服务：{_sanitize_error_detail(str(exc), clean_api_key, extra_secret_values)}",
             public_message="无法连接语音识别服务，请联系管理员检查模型地址或网络",
         ) from exc
 
@@ -699,6 +793,7 @@ async def transcribe_audio_bytes(
         location = _sanitize_error_detail(
             (response.headers.get("location") or "").strip(),
             clean_api_key,
+            extra_secret_values,
         )
         hint = f" -> {location[:120]}" if location else ""
         raise STTUpstreamError(
@@ -713,7 +808,11 @@ async def transcribe_audio_bytes(
         )
 
     if response.status_code >= 400:
-        detail = _sanitize_error_detail(_extract_error_detail(response), clean_api_key)
+        detail = _sanitize_error_detail(
+            _extract_error_detail(response),
+            clean_api_key,
+            extra_secret_values,
+        )
         if response.status_code == 401:
             raise STTUpstreamError(
                 f"语音模型鉴权失败（HTTP 401），请检查 API Key：{detail}",
@@ -808,6 +907,7 @@ async def test_stt_connection(
     model_id: str,
     api_key: Optional[str],
     api_base_url: Optional[str],
+    custom_headers: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """发送 300ms 静音 WAV 探测语音识别模型连通性。"""
     wav_bytes = build_silent_wav_bytes(duration_ms=300)
@@ -820,6 +920,7 @@ async def test_stt_connection(
         filename="ping.wav",
         content_type="audio/wav",
         timeout=15.0,
+        custom_headers=custom_headers,
     )
     return {
         "status": "success",

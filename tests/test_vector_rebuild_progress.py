@@ -934,7 +934,7 @@ async def test_sync_helpers_default_to_background_behaviour():
 
     created = []
 
-    def _capture(coro):
+    def _capture(coro, **kwargs):
         created.append(coro)
         coro.close()
         return SimpleNamespace()

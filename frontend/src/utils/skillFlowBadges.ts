@@ -55,6 +55,20 @@ export function skillScopeShortTag(scope?: SkillFlowScope): string {
   return "";
 }
 
+/**
+ * 技能挂载/取消挂载的复合身份键：`scope:id`。
+ *
+ * 个人技能与平台技能可以同名甚至同 id（个人技能覆盖平台版的场景），只按 id 判重
+ * 会把「已挂载个人版」误判成「平台版也已挂载」，移掉一个也可能误删另一个。
+ * scope 缺失按平台技能处理（与列表接口缺省口径一致）。
+ */
+export function skillScopeIdentityKey(
+  scope: string | null | undefined,
+  skillId: string | null | undefined,
+): string {
+  return `${normalizeSkillScope(scope) ?? "global"}:${String(skillId ?? "").trim()}`;
+}
+
 // 界面与日志统一称「技能」。旧快照（process_timeline 随消息持久化，不会重写）里仍是
 // 「已启用流程」/「已识别候选流程」，两套前缀都要认——否则历史消息的技能徽标会突然消失。
 const ENABLED_FLOW_PREFIXES = ["已启用技能:", "已启用技能：", "已启用流程:", "已启用流程："];

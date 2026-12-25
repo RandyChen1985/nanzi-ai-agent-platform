@@ -689,6 +689,7 @@ async def list_accessible_directories() -> str:
             SANDBOX_POLICY_DOCKER,
             SANDBOX_POLICY_K8S,
             SANDBOX_POLICY_LOCAL,
+            SANDBOX_POLICY_SSH,
         )
         from app.utils.fs_access import (
             get_platform_skills_root,
@@ -924,6 +925,13 @@ async def list_accessible_directories() -> str:
             user_info=user_info,
         )
         user_key = resolve_workspace_user_key(user_id=resolved_user_id, user_name=resolved_user_name)
+        if is_sandbox and effective_policy == SANDBOX_POLICY_SSH:
+            # SSH 的 Bash cwd 已在 <remote_workdir>/.nanzi-users/<user_key>，目录清单
+            # 的根必须同一下移；不能再把 <root> 当用户根、只给 skills 追加 user_key。
+            sandbox_root = (
+                await resolve_sandbox_logical_root(effective_policy, user_key=user_key)
+                or sandbox_root
+            )
         user_host_workspace = get_user_private_workspace_root(user_info) or os.path.join(workspace_root, user_key)
         # 技能布局按实际生效模式判定（直挂 -> flat；回退 .seed -> seed），避免回退时
         # 目录清单仍误称平铺只读直挂。
@@ -1253,7 +1261,8 @@ async def list_accessible_directories() -> str:
         # 构建公共目录（只读）
         global_skills_service_path = get_platform_skills_root() or os.path.join(data_base, "skills")
         # 沙箱内技能根随逻辑根走：docker/k8s -> /workspace/skills、e2b -> /home/user/workspace/skills、
-        # ssh -> <remote_workdir>/skills。local 不用它（Bash 直接用上面那个后端路径）。
+        # ssh -> <remote_workdir>/.nanzi-users/<user_key>/skills。local 不用它（Bash
+        # 直接用上面那个后端路径）。
         sandbox_skills_root = (
             f"{sandbox_root.rstrip('/')}/skills" if is_sandbox else None
         )
@@ -1273,8 +1282,23 @@ async def list_accessible_directories() -> str:
         # 但清单必须点名哪些技能子目录读不到，否则模型会照着 /app/data/skills/<id>/SKILL.md
         # 的固定形状去猜、去试。
         from app.services.ai.skills.policy import get_forbidden_skill_ids
+        from app.utils.skill_metadata import is_skill_enabled
 
-        forbidden_skill_ids = await get_forbidden_skill_ids()
+        forbidden_skill_ids = {
+            str(sid).strip().casefold()
+            for sid in (await get_forbidden_skill_ids() or ())
+            if str(sid).strip()
+        }
+        # 智能体开了自定义技能时，白名单是硬边界：目录里只列白名单内的技能，
+        # 与 list_available_skills / 运行时注入同口径。这里少一层过滤，模型就会
+        # 看到并尝试读取本智能体根本不能用的技能。
+        allowed_skill_ids: Optional[set[str]] = None
+        if bool(getattr(ctx, "skills_custom", False)):
+            allowed_skill_ids = {
+                str(sid).strip()
+                for sid in (getattr(ctx, "skills", None) or [])
+                if str(sid).strip()
+            }
         available_skill_ids: list[str] = []
         try:
             from app.services.ai.skill_resolver import list_global_skill_metas
@@ -1284,7 +1308,12 @@ async def list_accessible_directories() -> str:
                     str(meta.get("id") or "").strip()
                     for meta in list_global_skill_metas()
                     if str(meta.get("id") or "").strip()
-                    and str(meta.get("id") or "").strip() not in forbidden_skill_ids
+                    and is_skill_enabled(meta)
+                    and str(meta.get("id") or "").strip().casefold() not in forbidden_skill_ids
+                    and (
+                        allowed_skill_ids is None
+                        or str(meta.get("id") or "").strip() in allowed_skill_ids
+                    )
                 }
             )
         except Exception as exc:

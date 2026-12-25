@@ -621,7 +621,13 @@ def _collect_unavailable_skill_entries(
     from app.services.ai.skill_resolver import list_skill_metas
 
     taken = {str(item.get("id") or "") for item in visible_entries}
-    forbidden = {str(s).strip() for s in (forbidden_skill_ids or set()) if str(s).strip()}
+    # forbidden_skills 在权限策略与其他调用方都按 strip().casefold() 比较，这里不能例外，
+    # 否则仅大小写不同的禁用配置会让 unavailable 条目被错误解释为「白名单外」。
+    forbidden = {
+        str(s).strip().casefold()
+        for s in (forbidden_skill_ids or set())
+        if str(s).strip()
+    }
     extras: list[dict[str, Any]] = []
     try:
         all_metas = list_skill_metas(user_info=user_info)
@@ -637,7 +643,7 @@ def _collect_unavailable_skill_entries(
         is_personal = scope == "personal"
         if not is_skill_enabled(meta):
             reason = "disabled"
-        elif not is_personal and skill_id in forbidden:
+        elif not is_personal and skill_id.casefold() in forbidden:
             reason = "forbidden"
         elif skills_custom:
             reason = "not_in_allowlist"
@@ -647,7 +653,13 @@ def _collect_unavailable_skill_entries(
             {
                 "id": skill_id,
                 "name": meta.get("name") or skill_id,
-                "description": meta.get("description") or "",
+                # 停用 / 权限禁用的描述与物理路径和清单接口一样属于秘密：这里只告诉模型
+                # 「有这个技能、为什么不可用」，不能借着 unavailable 清单绕开脱敏。
+                "description": (
+                    ""
+                    if reason in {"disabled", "forbidden"}
+                    else meta.get("description") or ""
+                ),
                 "scope": scope,
                 "available": False,
                 "unavailable_reason": reason,
@@ -885,7 +897,11 @@ def _describe_skill_lookup_failure(
         logger.debug("[Skills] Failed to build lookup diagnostics for %s: %s", skill_id, e)
         all_metas = []
     known = {str(meta.get("id") or ""): meta for meta in all_metas}
-    forbidden = {str(item).strip() for item in (forbidden_skill_ids or set()) if str(item).strip()}
+    forbidden = {
+        str(item).strip().casefold()
+        for item in (forbidden_skill_ids or set())
+        if str(item).strip()
+    }
 
     meta = known.get(skill_id)
     if meta is not None:
@@ -895,7 +911,7 @@ def _describe_skill_lookup_failure(
                 f"技能 {skill_id} 存在，但它在 SKILL.md 里的 enabled 不是 true（已被停用），"
                 "因此不会加载。需要启用请到技能管理里打开该技能。"
             )
-        elif not is_personal and skill_id in forbidden:
+        elif not is_personal and skill_id.casefold() in forbidden:
             reason = (
                 f"技能 {skill_id} 在公共技能库里存在，但被权限规则禁用（forbidden_skills），"
                 "当前用户不可读。需要解禁请让管理员调整权限。"
@@ -994,10 +1010,12 @@ async def read_skill_instruction(skill_id: str, path: Optional[str] = None) -> s
         skill_md_path = matched.get("skill_md_path")
         if not skill_md_path or not os.path.exists(skill_md_path):
             return f"错误：技能 {safe_skill_id} 缺少 SKILL.md。"
+        if os.path.islink(skill_md_path):
+            return "错误：技能 SKILL.md 不允许为符号链接。"
 
-        # 路径安全：限制在全局 SKILLS_DIR 或个人 skills 根目录下
-        abs_md = os.path.abspath(skill_md_path)
-        allowed_roots = _skill_allowed_roots(user_info)
+        # 路径安全：限制在全局 SKILLS_DIR 或个人 skills 根目录下（realpath 防止软链逃逸）
+        abs_md = os.path.realpath(skill_md_path)
+        allowed_roots = [os.path.realpath(root) for root in _skill_allowed_roots(user_info)]
         if not _path_within_roots(abs_md, allowed_roots):
             return "错误：技能路径越界。"
 
@@ -1120,8 +1138,8 @@ async def read_skill_instruction(skill_id: str, path: Optional[str] = None) -> s
                     logger.debug("[Skills] Emitting frontend skill log failed: %s", ui_log_err)
                 if enabled_logged_ids is not None:
                     enabled_logged_ids.add(safe_skill_id)
-            if recorded_set is None or safe_skill_id not in recorded_set:
-                # 统计是旁路：失败不能影响上面已经发出的 UI 提示与最近技能缓存。
+            if (recorded_set is None or safe_skill_id not in recorded_set) and scope != "personal":
+                # 统计是旁路：仅统计平台公共技能（避免把私有个人技能 ID 写入全局 Redis 统计键）。
                 try:
                     from app.services.ai.skills_stats_service import skills_stats_service
 
@@ -1377,6 +1395,16 @@ async def read_image(path: str, question: str = "") -> str:
         user_info = _resolve_path_access_user_info()
         if user_info is not None and not is_fs_admin(user_info):
             await _ensure_team_acl_snapshot(user_info)
+            try:
+                from app.services.ai.skills.policy import prime_forbidden_skill_cache
+                from app.services.ai.skills.platform_admin import (
+                    ensure_platform_skill_admin_primed,
+                )
+
+                await prime_forbidden_skill_cache(user_info=user_info)
+                await ensure_platform_skill_admin_primed(user_info)
+            except Exception:
+                logger.debug("[read_image] priming skill access cache failed", exc_info=True)
 
         abs_path = validate_safe_path(path)
         # ① 软链接逃逸：对 realpath 再校验一次，解引用后仍必须落在安全目录内。
@@ -2096,6 +2124,17 @@ def create_skills(
         validate_safe_path(skill_path)
 
         skill_md_path = os.path.join(skill_path, "SKILL.md")
+        # 写入前拒绝软链：open("w") 会跟随 SKILL.md 软链改库外文件，且悬空软链在
+        # os.path.exists 看来「不存在」，会被当成新技能直接写穿（overwrite=false 也中招）。
+        if os.path.islink(skill_path) or os.path.islink(skill_md_path):
+            return "错误：技能目录或 SKILL.md 不允许为符号链接，已拒绝写入。"
+        real_skills_root = os.path.realpath(skills_dir)
+        real_skill_md_path = os.path.realpath(skill_md_path)
+        try:
+            if os.path.commonpath([real_skills_root, real_skill_md_path]) != real_skills_root:
+                return "错误：技能路径越出技能库边界，已拒绝写入。"
+        except ValueError:
+            return "错误：技能路径越出技能库边界，已拒绝写入。"
         # 同名技能已存在时默认拒写。此前这里是静默 upsert：makedirs(exist_ok=True) 后直接
         # 整份覆盖，却返回「创建成功」、前端弹「已创建个人技能」横幅——用户以为新增了一个
         # 技能，实际把已有技能（可能已被发布、已被智能体挂载）的正文清空替换了。
@@ -2131,6 +2170,14 @@ def create_skills(
         # 写入物理磁盘
         with open(skill_md_path, "w", encoding="utf-8") as f:
             f.write(skill_md_content)
+        try:
+            from app.services.ai.runtime.agentscope.workspace import (
+                schedule_skill_discovery_cache_global_invalidation,
+            )
+
+            schedule_skill_discovery_cache_global_invalidation(reason="create_skills")
+        except Exception:  # noqa: BLE001 - 缓存失效失败不能把已落盘的创建报成失败
+            pass
 
         scope_desc = "平台全局" if resolved_scope == "global" else "个人专属"
         if already_exists:
@@ -2343,6 +2390,16 @@ def write_skill_file(
 
         validate_safe_path(target_path)
 
+        if os.path.islink(target_path):
+            return f"错误：目标路径 {relative_path} 是符号链接，禁止写入"
+        try:
+            real_skill_dir = os.path.realpath(skill_dir)
+            real_target = os.path.realpath(target_path)
+            if os.path.commonpath([real_skill_dir, real_target]) != real_skill_dir:
+                return f"错误：目标路径 {relative_path} 越出技能目录边界"
+        except ValueError:
+            return f"错误：目标路径 {relative_path} 越出技能目录边界"
+
         already_exists = os.path.exists(target_path)
         if already_exists and os.path.isdir(target_path):
             return f"错误：{relative_path} 已存在且是目录，无法作为文件写入"
@@ -2374,6 +2431,14 @@ def write_skill_file(
         os.makedirs(os.path.dirname(target_path), exist_ok=True)
         with open(target_path, "wb") as f:
             f.write(payload)
+        try:
+            from app.services.ai.runtime.agentscope.workspace import (
+                schedule_skill_discovery_cache_global_invalidation,
+            )
+
+            schedule_skill_discovery_cache_global_invalidation(reason="write_skill_file")
+        except Exception:
+            pass
 
         action_desc = "已覆盖更新" if already_exists else "写入成功"
         marker = (
@@ -2557,7 +2622,7 @@ def _skill_md_meta_warnings(skill_md_path: str) -> list:
     if not match:
         return ["missing_frontmatter"]
     keys = set()
-    for line in match.group(1).splitlines():
+    for line in (match.group(1) or "").splitlines():
         if ":" in line:
             keys.add(line.split(":", 1)[0].strip().lower())
     if "name" not in keys:
@@ -2724,9 +2789,9 @@ def import_skill_from_sandbox(
                         }
                     )
                     continue
-                # 整份替换已存在的技能 = 改写它，必须与读取同口径；
-                # 导入全新 id 不受限（新技能天然不在白名单里，创建后才谈得上启用）
-                if existing_dir:
+                # 整份替换已存在的平台技能 = 改写它，必须与读取同口径；
+                # 个人技能与全新 id 不受平台白名单写门禁误拦（与 create_skills / write_skill_file 同口径）。
+                if existing_dir and resolved_scope == "global":
                     denial = _skill_allowlist_write_denial(safe_id, action="整份替换它")
                     if denial:
                         failed.append(
@@ -2734,16 +2799,14 @@ def import_skill_from_sandbox(
                         )
                         continue
 
-                current_files, current_bytes = (
-                    _skill_dir_usage(existing_dir) if existing_dir else (0, 0)
-                )
+                # overwrite=True 是整份替换而非追加，新技能的预算应按独立上限计算，不扣除旧目录体积。
                 staged_dir = os.path.join(staged_root, safe_id)
                 try:
                     usage = _copy_skill_tree(
                         candidate_dir,
                         staged_dir,
-                        max_files=SKILL_DIR_MAX_FILES - current_files,
-                        max_bytes=SKILL_DIR_MAX_BYTES - current_bytes,
+                        max_files=SKILL_DIR_MAX_FILES,
+                        max_bytes=SKILL_DIR_MAX_BYTES,
                     )
                 except ValueError as exc:
                     failed.append({"skill_id": safe_id, "reason": str(exc)})
@@ -2830,6 +2893,15 @@ def import_skill_from_sandbox(
         if failed:
             for item in failed:
                 lines.append(f"失败：{item['skill_id']} —— {item['reason']}")
+        if imported:
+            try:
+                from app.services.ai.runtime.agentscope.workspace import (
+                    schedule_skill_discovery_cache_global_invalidation,
+                )
+
+                schedule_skill_discovery_cache_global_invalidation(reason="import_skill_from_sandbox")
+            except Exception:  # noqa: BLE001 - 缓存失效失败不能把成功导入报成失败
+                pass
         return "\n".join(lines) + "\n" + marker
     except Exception as e:
         return f"错误：收录沙箱技能失败，原因: {str(e)}"

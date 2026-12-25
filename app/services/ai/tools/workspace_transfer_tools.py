@@ -354,35 +354,52 @@ def resolve_team_target(
     return os.path.normpath(resolved)
 
 
-#: `_sandbox_roots()` 的进程内缓存：`(取到的时刻, 逻辑工作区根, 团队视图根)`。
+#: `_sandbox_roots()` 的进程内缓存（按用户键隔离）：每个键存
+#: ``(取到的时刻, 逻辑工作区根, 团队视图根)``。SSH 的用户根形如
+#: ``<remote_workdir>/.nanzi-users/<user_key>``，不能跨用户复用同一个逻辑根。
 #:
 #: 为什么要缓存：`ConfigService.get("sandbox_policy")` 是 Redis 优先、miss 就查一次库，
 #: 而这条路径在**每次**工具调用都会走一遍。策略是管理台低频改动，60 秒的滞后完全可接受
 #: （最坏情况是刚切策略时有几条路径翻译不中，表现为明确的报错而不是写错位置）。
-_sandbox_roots_cache: tuple[float, str, str] | None = None
+_sandbox_roots_cache: dict[str, tuple[float, str, str]] = {}
 _SANDBOX_ROOTS_CACHE_TTL_SECONDS = 60.0
 
 
-async def _sandbox_roots() -> tuple[str, str]:
+async def _sandbox_roots(user_info: dict[str, Any] | None = None) -> tuple[str, str]:
     """取本轮沙箱的「逻辑工作区根」与「团队只读视图根」。
 
     `resolve_sandbox_logical_root()` 是平台唯一口径（docker/k8s=`/workspace`、
-    e2b=`/home/user/workspace`、ssh=管理员配置），别再硬编码 `/workspace`。
+    e2b=`/home/user/workspace`、ssh=管理员配置的 remote_workdir + 当前用户根），
+    别再硬编码 `/workspace`。
     """
-    global _sandbox_roots_cache
+    from app.services.ai.runtime.agentscope.workspace import (
+        resolve_sandbox_user_key,
+        resolve_sandbox_logical_root,
+    )
 
-    cached = _sandbox_roots_cache
+    user_key: str | None = None
+    if user_info:
+        try:
+            user_key = resolve_sandbox_user_key(
+                user_id=user_info.get("user_id") or user_info.get("id"),
+                user_name=user_info.get("user_name") or user_info.get("username"),
+                user_info=user_info,
+            )
+        except Exception:  # noqa: BLE001 - 无身份时仍保持历史全局缓存口径
+            user_key = None
+    cache_key = user_key or ""
+
+    cached = _sandbox_roots_cache.get(cache_key)
     now = time.monotonic()
     if cached is not None and (now - cached[0]) < _SANDBOX_ROOTS_CACHE_TTL_SECONDS:
         return cached[1], cached[2]
 
     logical_root = CONTAINER_WORKSPACE_ROOT
     try:
-        from app.services.ai.runtime.agentscope.workspace import resolve_sandbox_logical_root
         from app.services.config_service import ConfigService
 
         policy = await ConfigService.get("sandbox_policy", "local")
-        resolved = await resolve_sandbox_logical_root(policy)
+        resolved = await resolve_sandbox_logical_root(policy, user_key=user_key)
         if resolved:
             logical_root = str(resolved).rstrip("/") or CONTAINER_WORKSPACE_ROOT
     except Exception:  # noqa: BLE001 - 读不到策略就按 docker 历史默认
@@ -396,7 +413,7 @@ async def _sandbox_roots() -> tuple[str, str]:
     except Exception:  # noqa: BLE001
         logger.debug("[copy_to_team_space] 读取团队挂载根失败，按 %s 兜底", CONTAINER_TEAM_ROOT, exc_info=True)
 
-    _sandbox_roots_cache = (now, logical_root, team_root)
+    _sandbox_roots_cache[cache_key] = (now, logical_root, team_root)
     return logical_root, team_root
 
 
@@ -543,7 +560,7 @@ async def copy_to_team_space(
         raise ValueError("缺少用户身份，无法复制到团队空间（定时任务 / 内部调用请改用受控接口）。")
 
     await _refresh_team_acl(user_info)
-    logical_root, team_container_root = await _sandbox_roots()
+    logical_root, team_container_root = await _sandbox_roots(user_info)
     source = resolve_workspace_source(
         source_path, user_info, logical_root=logical_root, team_container_root=team_container_root
     )

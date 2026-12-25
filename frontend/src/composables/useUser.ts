@@ -1,11 +1,42 @@
 import { ref, computed } from 'vue'
 
+function readStoredUserInfo(): Record<string, any> | null {
+  try {
+    const raw = localStorage.getItem('user_info')
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+}
+
+const sharedUserInfo = ref<Record<string, any> | null>(readStoredUserInfo())
+let listenersBound = false
+
+function syncSharedUserInfo() {
+  sharedUserInfo.value = readStoredUserInfo()
+}
+
+function ensureUserInfoListeners() {
+  if (listenersBound || typeof window === 'undefined') return
+  listenersBound = true
+  window.addEventListener('nanzi:user-info-updated', syncSharedUserInfo)
+  window.addEventListener('storage', (event: StorageEvent) => {
+    if (event.key === null || event.key === 'user_info') {
+      syncSharedUserInfo()
+    }
+  })
+}
+
 export function useUser() {
-  const userInfoStr = localStorage.getItem('user_info')
-  const userInfo = ref(userInfoStr ? JSON.parse(userInfoStr) : null)
+  ensureUserInfoListeners()
+  syncSharedUserInfo()
+
+  const userInfo = sharedUserInfo
 
   const isAdmin = computed(() => {
-    return userInfo.value?.role === 'admin'
+    if (userInfo.value?.role === 'admin') return true
+    const roles = userInfo.value?.roles
+    return Array.isArray(roles) && roles.includes('admin')
   })
 
   const hasPermission = (perm: string) => {
@@ -25,8 +56,7 @@ export function useUser() {
   }
 
   const refreshUser = () => {
-    const freshStr = localStorage.getItem('user_info')
-    userInfo.value = freshStr ? JSON.parse(freshStr) : null
+    syncSharedUserInfo()
   }
 
   return {

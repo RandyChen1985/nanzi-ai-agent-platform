@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import axios from '@/utils/axios'
 import { useToast } from '@/composables/useToast'
 import { FORBIDDEN_SKILL_BADGE, forbiddenSkillReason, isSkillForbidden } from '@/utils/skillForbidden'
 import { isSkillEnabled } from '@/utils/skillEnabled'
+import { skillScopeIdentityKey } from '@/utils/skillFlowBadges'
 
 export interface SkillItem {
   id: string
@@ -60,7 +61,29 @@ const skillsCustom = ref(false)
 const allowedGlobalSkillIds = ref<string[] | null>(null)
 const loadedOnce = ref(false)
 
-const attachedIdSet = computed(() => new Set(props.attachedSkillIds))
+/**
+ * 已挂载身份键（scope:id）。`attachedSkillIds` 也接受复合键；旧调用方若仍传裸 id，
+ * 则两种 scope 都视为已挂（兼容旧语义）。真正精确判重来自 attachedSkills 的 scope。
+ */
+const attachedKeySet = computed(() => {
+  const keys = new Set<string>()
+  for (const raw of props.attachedSkillIds || []) {
+    const text = String(raw || '').trim()
+    if (!text) continue
+    if (text.includes(':')) keys.add(text)
+    else {
+      keys.add(skillScopeIdentityKey('global', text))
+      keys.add(skillScopeIdentityKey('personal', text))
+    }
+  }
+  for (const item of props.attachedSkills || []) {
+    if (item?.id) keys.add(skillScopeIdentityKey(item.scope, item.id))
+  }
+  return keys
+})
+
+const isAttached = (skill: SkillItem) =>
+  attachedKeySet.value.has(skillScopeIdentityKey(skill.scope, skill.id))
 
 const currentScopeSkills = computed(() =>
   activeScope.value === 'global' ? skillsList.value : personalSkillsList.value,
@@ -86,7 +109,7 @@ const skillInitial = (skill: SkillItem) => {
 }
 
 const skillAccentClass = (skill: SkillItem, index: number) => {
-  if (attachedIdSet.value.has(skill.id)) {
+  if (isAttached(skill)) {
     return 'bg-gray-200 dark:bg-gray-700 text-gray-500'
   }
   // 禁用态同样压成灰色头像，避免红色/彩色头像让人误以为还能点
@@ -107,36 +130,48 @@ const skillAccentClass = (skill: SkillItem, index: number) => {
 }
 
 const resolveAgentSkillFilter = async (agentId: string | null | undefined) => {
-  skillsCustom.value = false
-  allowedGlobalSkillIds.value = null
   const id = String(agentId || '').trim()
-  if (!id) return
+  if (!id) return { skillsCustom: false, allowedGlobalSkillIds: null }
   try {
     const res = await axios.get(`/api/portal/agents/${encodeURIComponent(id)}/active-config`)
     const cfg = res.data || {}
     if (cfg.skills_custom) {
-      skillsCustom.value = true
-      allowedGlobalSkillIds.value = Array.isArray(cfg.skills)
-        ? cfg.skills.map((s: any) => String(s || '').trim()).filter(Boolean)
-        : []
+      return {
+        skillsCustom: true,
+        allowedGlobalSkillIds: Array.isArray(cfg.skills)
+          ? cfg.skills.map((s: any) => String(s || '').trim()).filter(Boolean)
+          : [],
+      }
     }
   } catch (err) {
     console.warn('加载智能体 Skills 配置失败，回退为全量公共技能', err)
   }
+  return { skillsCustom: false, allowedGlobalSkillIds: null }
 }
 
+let loadSkillsRequestSeq = 0
 const loadSkillsList = async () => {
+  const requestSeq = ++loadSkillsRequestSeq
+  const requestedAgentId = props.agentId
+  skillsCustom.value = false
+  allowedGlobalSkillIds.value = null
   skillsList.value = []
   personalSkillsList.value = []
   isLoadingSkillsList.value = true
   try {
-    await resolveAgentSkillFilter(props.agentId)
+    const filter = await resolveAgentSkillFilter(requestedAgentId)
+    if (requestSeq !== loadSkillsRequestSeq) return
+    skillsCustom.value = filter.skillsCustom
+    allowedGlobalSkillIds.value = filter.allowedGlobalSkillIds
     const [globalRes, personalRes] = await Promise.allSettled([
       // 带 agent_id：forbidden 标记要按「全局 ∪ 该智能体」算。不传则只算全局，
       // 只在本智能体被禁的技能会显示成可挂载，挂上后被后端静默丢弃、界面全无反馈。
-      axios.get('/api/portal/skills', { params: { agent_id: props.agentId || undefined } }),
+      axios.get('/api/portal/skills', { params: { agent_id: requestedAgentId || undefined } }),
       axios.get('/api/portal/skills/personal'),
     ])
+    // 请求飞行期间 agentId 又变了 / 又发起了一次加载：旧响应（含按旧智能体算的
+    // forbidden 标记）不能覆盖新列表。
+    if (requestSeq !== loadSkillsRequestSeq) return
     if (globalRes.status === 'fulfilled' && globalRes.value.data?.status === 'success') {
       let list = (globalRes.value.data.data || [])
         .map((s: any) => ({ ...s, scope: 'global' as const }))
@@ -154,10 +189,11 @@ const loadSkillsList = async () => {
     }
     loadedOnce.value = true
   } catch (err) {
+    if (requestSeq !== loadSkillsRequestSeq) return
     console.error('加载技能列表失败:', err)
     showToast('加载技能列表失败', 'error')
   } finally {
-    isLoadingSkillsList.value = false
+    if (requestSeq === loadSkillsRequestSeq) isLoadingSkillsList.value = false
   }
 }
 
@@ -168,7 +204,7 @@ const normalizeSkillScopeValue = (value?: string | null): 'personal' | 'global' 
   String(value || '').trim().toLowerCase() === 'personal' ? 'personal' : 'global'
 
 const hasAttachedSiblingScope = (skill: SkillItem): boolean => {
-  if (attachedIdSet.value.has(skill.id)) return false
+  if (isAttached(skill)) return false
   const targetScope = normalizeSkillScopeValue(skill.scope)
   const targetNameKey = normalizeSkillNameKey(skill.name)
 
@@ -187,9 +223,13 @@ const hasAttachedSiblingScope = (skill: SkillItem): boolean => {
   }
 
   for (const item of props.attachedSkills || []) {
-    if (!item || item.id === skill.id) continue
+    if (
+      !item
+      || (item.id === skill.id && normalizeSkillScopeValue(item.scope) === targetScope)
+    ) continue
     const itemScope = normalizeSkillScopeValue(item.scope)
     if (itemScope === targetScope) continue
+    if (item.id === skill.id) return true
     if (linkedPlatformIds.has(item.id) || linkedPersonalIds.has(item.id)) return true
     if (targetNameKey && normalizeSkillNameKey(item.name) === targetNameKey) return true
   }
@@ -197,7 +237,7 @@ const hasAttachedSiblingScope = (skill: SkillItem): boolean => {
 }
 
 const mountSkill = (skill: SkillItem) => {
-  if (attachedIdSet.value.has(skill.id)) {
+  if (isAttached(skill)) {
     showToast('该技能已挂载，请勿重复挂载', 'warning')
     return
   }
@@ -223,7 +263,9 @@ const mountSkill = (skill: SkillItem) => {
 watch(
   () => props.agentId,
   () => {
-    if (loadedOnce.value) void loadSkillsList()
+    // 首次加载尚未完成时 agentId 也可能变化（用户在切智能体后才打开/菜单还开着）。
+    // 不能等 loadedOnce 才重载，否则旧请求回来会把旧 forbidden 结果钉在列表上。
+    void loadSkillsList()
   },
 )
 
@@ -235,6 +277,11 @@ defineExpose({
 })
 
 void loadSkillsList()
+
+onUnmounted(() => {
+  // 卸载后迟到的失败响应不能再弹全局 toast（requestSeq 不匹配时 catch 会直接 return）
+  loadSkillsRequestSeq += 1
+})
 </script>
 
 <template>
@@ -340,12 +387,12 @@ void loadSkillsList()
         :key="skill.id"
         type="button"
         class="w-full flex items-start gap-2.5 px-2 py-2 rounded-lg text-left transition-colors"
-        :class="attachedIdSet.has(skill.id)
+        :class="isAttached(skill)
           ? 'opacity-60 cursor-default'
           : isSkillForbidden(skill)
             ? 'opacity-60 cursor-not-allowed'
             : 'hover:bg-gray-100 dark:hover:bg-gray-700/70 cursor-pointer'"
-        :disabled="attachedIdSet.has(skill.id) || isSkillForbidden(skill)"
+        :disabled="isAttached(skill) || isSkillForbidden(skill)"
         :title="isSkillForbidden(skill) ? forbiddenSkillReason(skill) : undefined"
         @click.stop="mountSkill(skill)"
       >
@@ -365,7 +412,7 @@ void loadSkillsList()
               class="shrink-0 px-1 py-px text-[8px] font-semibold rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400"
             >个人</span>
             <span
-              v-if="attachedIdSet.has(skill.id)"
+              v-if="isAttached(skill)"
               class="shrink-0 text-[9px] text-gray-400 font-medium"
             >已挂载</span>
             <span

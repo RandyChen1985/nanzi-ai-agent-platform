@@ -14,6 +14,7 @@ from app.services.ai.runtime.agentscope.request_timeout import (
 )
 from app.services.ai.runtime.agentscope.tool_call_arguments_sanitize import (
     sanitize_tool_call_arguments,
+    sanitize_response_input_items,
 )
 from app.services.ai.runtime.agentscope.tool_schema_sanitize import (
     sanitize_tool_schemas,
@@ -86,6 +87,30 @@ def sanitizing_formatter() -> Any:
     return _sanitizing_formatter_class()()
 
 
+_SANITIZING_RESPONSE_FORMATTER_CLASS: Any = None
+
+
+def _sanitizing_response_formatter_class() -> Any:
+    global _SANITIZING_RESPONSE_FORMATTER_CLASS
+    if _SANITIZING_RESPONSE_FORMATTER_CLASS is None:
+        from agentscope.formatter import OpenAIResponseFormatter
+
+        class SanitizingOpenAIResponseFormatter(OpenAIResponseFormatter):
+            """在交给 Responses API 之前收敛畸形的 function_call arguments。"""
+
+            async def format(self, msgs: Any, *args: Any, **kwargs: Any) -> Any:
+                formatted = await super().format(msgs, *args, **kwargs)
+                return sanitize_response_input_items(formatted)
+
+        _SANITIZING_RESPONSE_FORMATTER_CLASS = SanitizingOpenAIResponseFormatter
+    return _SANITIZING_RESPONSE_FORMATTER_CLASS
+
+
+def sanitizing_response_formatter() -> Any:
+    """构造 Responses 输入项带 function_call arguments 净化的 formatter。"""
+    return _sanitizing_response_formatter_class()()
+
+
 
 def _is_forced_tool_choice(tool_choice: Any) -> bool:
     mode = getattr(tool_choice, "mode", None)
@@ -140,11 +165,80 @@ class AgentScopeModelConfig:
     context_size: int | None = None
     max_output_tokens: int | None = None
     provider: str | None = None
+    api_protocol: str = "chat_completions"
     thinking_enable: bool = False
     thinking_capable: bool = False
     reasoning_effort: str | None = None
+    #: 注册模型声明支持的推理档位；None 表示调用方未提供，不能推断支持 ``none``。
+    supported_reasoning_efforts: tuple[str, ...] | None = None
     #: HTTP read timeout（chunk 间隔）秒数；None 表示使用平台默认值。
     read_timeout: float | None = None
+    #: 模型请求的附加 HTTP Header（已按当前用户/凭据解析）。用 tuple 保持
+    #: frozen dataclass 可哈希，同时不改变配置对象的不可变语义。
+    custom_headers: tuple[tuple[str, str], ...] = ()
+
+
+_THINKING_TEMPERATURE_SAFE_PROVIDERS = frozenset(
+    {
+        "deepseek",
+        "kimi",
+        "zhipu",
+        "dashscope",
+        "siliconflow",
+        "volcengine",
+        "volces",
+        "ollama",
+    }
+)
+
+
+def _supports_none_reasoning_effort(config: AgentScopeModelConfig) -> bool:
+    return any(
+        str(effort or "").strip().lower() == "none"
+        for effort in (config.supported_reasoning_efforts or ())
+    )
+
+
+def _response_reasoning_params(
+    config: AgentScopeModelConfig,
+) -> tuple[bool, str | None]:
+    """Resolve ``(thinking_enable, reasoning_effort)`` sent to Responses API.
+
+    When a thinking-capable model has thinking turned off for this request and
+    declares ``"none"`` in ``supported_reasoning_efforts``, omit-reasoning
+    would fall back to the model's default effort rather than disabling
+    thinking (and rejects ``temperature`` with HTTP 400).  Send explicit
+    ``effort="none"`` as the actual off switch instead.
+    """
+    if config.thinking_enable:
+        return True, config.reasoning_effort
+    if config.thinking_capable and _supports_none_reasoning_effort(config):
+        return True, "none"
+    return False, None
+
+
+def _sampling_temperature(config: AgentScopeModelConfig) -> float | None:
+    """Return the temperature safe to send for this model call.
+
+    OpenAI-compatible reasoning models reject ``temperature`` unless reasoning
+    is explicitly disabled (``reasoning.effort == "none"``).  Providers known to
+    accept thinking temperature (Kimi/DeepSeek/GLM…), and ``effort=none``,
+    keep the configured temperature.  ``reasoning_effort=None`` means "model
+    default" — which may still reason — so it is not treated as disabled.
+    """
+    if _normalized_provider(config) in _THINKING_TEMPERATURE_SAFE_PROVIDERS:
+        return config.temperature
+    effort = str(config.reasoning_effort or "").strip().lower()
+    if config.thinking_enable and effort != "none":
+        return None
+    if (
+        not config.thinking_enable
+        and config.thinking_capable
+        and config.api_protocol == "responses"
+        and not _supports_none_reasoning_effort(config)
+    ):
+        return None
+    return config.temperature
 
 
 def _chat_template_kwargs(config: AgentScopeModelConfig) -> dict[str, Any] | None:
@@ -422,6 +516,8 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
                 and _is_forced_tool_choice(request_kwargs.get("tool_choice"))
             ):
                 request_kwargs.pop("tool_choice", None)
+            if self.parameters.temperature is None and "temperature" in request_kwargs:
+                request_kwargs.pop("temperature", None)
             if self._request_extra_body:
                 extra_body = dict(request_kwargs.get("extra_body") or {})
                 for key, value in self._request_extra_body.items():
@@ -524,7 +620,7 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
             return _wrap_stream_failures(result, self)
 
     parameters = OpenAIChatModel.Parameters(
-        temperature=config.temperature,
+        temperature=_sampling_temperature(config),
         max_tokens=config.max_output_tokens,
         thinking_enable=config.thinking_enable,
         reasoning_effort=config.reasoning_effort,
@@ -550,6 +646,15 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
     }
     if request_timeout is not None:
         client_kwargs["timeout"] = request_timeout
+    if config.custom_headers:
+        from app.services.ai.model_custom_headers import merge_headers_preserving_builtin
+
+        sanitized_headers = merge_headers_preserving_builtin(
+            dict(config.custom_headers),
+            {},
+        )
+        if sanitized_headers:
+            client_kwargs["default_headers"] = sanitized_headers
 
     model_kwargs = {
         "credential": OpenAICredential(
@@ -562,8 +667,9 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
         "max_retries": config.max_retries,
         "client_kwargs": client_kwargs,
     }
-    if config.provider == "azure":
+    if _normalized_provider(config) == "azure":
         from app.utils.model_providers import azure_openai_request_config
+        from app.services.ai.model_custom_headers import merge_headers_preserving_builtin
 
         azure_base_url, api_version = azure_openai_request_config(
             config.base_url,
@@ -573,8 +679,12 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
             api_key=config.api_key,
             base_url=azure_base_url,
         )
+        azure_headers = merge_headers_preserving_builtin(
+            dict(config.custom_headers) if config.custom_headers else None,
+            {"api-key": config.api_key},
+        )
         model_kwargs["client_kwargs"].update({
-            "default_headers": {"api-key": config.api_key},
+            "default_headers": azure_headers,
             "default_query": {"api-version": api_version},
         })
     if config.context_size is not None:
@@ -583,3 +693,334 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
     return PlatformOpenAIChatModel(
         **model_kwargs,
     )
+
+
+def create_openai_response_model(config: AgentScopeModelConfig):
+    """创建 AgentScope 原生 OpenAI Responses 模型，并保留平台请求保护。
+
+    Responses 只使用 OpenAI 标准参数（temperature / max_output_tokens /
+    reasoning.effort）；Chat 渠道的私有 thinking extra_body（例如
+    thinking.type、chat_template_kwargs）形态不兼容，不能安全透传。
+    """
+    if not config.api_key:
+        raise ValueError(f"LLM API Key is missing for model '{config.model}'")
+
+    try:
+        from agentscope.credential import OpenAICredential
+        from agentscope.model import OpenAIChatModel, OpenAIResponseModel
+    except Exception as exc:
+        raise RuntimeError(
+            "AgentScope OpenAI Responses model dependencies are not available"
+        ) from exc
+
+    class PlatformOpenAIResponseModel(OpenAIResponseModel):
+        """在原生 Responses API 上保留平台的工具 schema 与参数净化。"""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            if kwargs.get("formatter") is None:
+                kwargs["formatter"] = sanitizing_response_formatter()
+            super().__init__(*args, **kwargs)
+
+        def _format_tools(self, tools: Any, tool_choice: Any) -> Any:
+            # Responses 的顶层 tools 形如 {"type":"function","name":...}，
+            # 平台净化器与 Chat 路径共用 Chat 形态输入，故这里做等价转回。
+            if tools:
+                tools = OpenAIChatModel._flatten_tool_schemas(tools)
+            formatted_tools, formatted_tool_choice = super()._format_tools(
+                tools,
+                tool_choice,
+            )
+            if not formatted_tools:
+                return formatted_tools, formatted_tool_choice
+            chat_style_tools = [
+                {
+                    "type": "function",
+                    "function": {
+                        key: value
+                        for key, value in tool.items()
+                        if key != "type"
+                    },
+                }
+                for tool in formatted_tools
+            ]
+            sanitized_tools = sanitize_tool_schemas(chat_style_tools)
+            return (
+                [
+                    {"type": "function", **tool["function"]}
+                    for tool in sanitized_tools
+                ],
+                formatted_tool_choice,
+            )
+
+        def _parse_completion_response(self, start_datetime: Any, response: Any) -> Any:
+            """Reject HTTP-200 Responses objects that actually failed upstream.
+
+            AgentScope's non-streaming parser reads ``response.output`` only.
+            A Responses object with ``status="failed"`` and an empty output
+            therefore becomes an empty successful ChatResponse, which makes
+            the protocol probe report a broken protocol as available.
+            """
+            status = str(getattr(response, "status", "") or "").strip().lower()
+            if status in {"failed", "cancelled"}:
+                error = getattr(response, "error", None)
+                if isinstance(error, dict):
+                    detail = error.get("message") or error
+                else:
+                    detail = getattr(error, "message", None) or error or ""
+                detail = str(detail).strip()[:400]
+                message = f"Responses API 返回 status={status}"
+                if detail:
+                    message = f"{message}：{detail}"
+                raise ValueError(message)
+            if getattr(response, "output", None) is None:
+                class _EmptyOutputResponseProxy:
+                    output: list[Any] = []
+
+                    def __getattr__(self, item: str) -> Any:
+                        return getattr(response, item)
+
+                response = _EmptyOutputResponseProxy()
+            return super()._parse_completion_response(start_datetime, response)
+
+        async def _parse_stream_response(
+            self,
+            start_datetime: Any,
+            response: Any,
+        ) -> Any:
+            """Normalize ``response.cancelled`` and ``response.incomplete`` stream events.
+
+            AgentScope's stream parser only surfaces ``response.failed``/``error``
+            and only extracts ``usage`` + ``reasoning_item_id`` on
+            ``response.completed``.  Wrap the stream so ``response.cancelled``
+            raises consistently with the non-streaming path, and
+            ``response.incomplete`` (e.g. ``max_output_tokens`` truncation)
+            still records usage and reasoning metadata.
+            """
+
+            class _SafeResponseProxy:
+                def __init__(self, inner: Any) -> None:
+                    self._inner = inner
+
+                @property
+                def output(self) -> Any:
+                    out = getattr(self._inner, "output", None)
+                    return [] if out is None else out
+
+                def __getattr__(self, item: str) -> Any:
+                    return getattr(self._inner, item)
+
+            class _NormalizedEventProxy:
+                def __init__(self, inner: Any, event_type: str) -> None:
+                    self._inner = inner
+                    self.type = event_type
+
+                @property
+                def response(self) -> Any:
+                    resp = getattr(self._inner, "response", None)
+                    return _SafeResponseProxy(resp) if resp is not None else None
+
+                def __getattr__(self, item: str) -> Any:
+                    return getattr(self._inner, item)
+
+            class _StreamProxy:
+                def __init__(self, inner: Any) -> None:
+                    self._inner = inner
+
+                async def __aenter__(self) -> Any:
+                    self._entered = await self._inner.__aenter__()
+                    return self
+
+                async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+                    return await self._inner.__aexit__(exc_type, exc, tb)
+
+                def __getattr__(self, item: str) -> Any:
+                    target = getattr(self, "_entered", self._inner)
+                    return getattr(target, item)
+
+                def __aiter__(self) -> Any:
+                    return self._iter()
+
+                async def _iter(self) -> Any:
+                    stream_target = getattr(self, "_entered", self._inner)
+                    async for event in stream_target:
+                        event_type = getattr(event, "type", None)
+                        if event_type == "response.cancelled":
+                            resp = getattr(event, "response", None)
+                            error = getattr(resp, "error", None)
+                            if isinstance(error, dict):
+                                detail = error.get("message") or error
+                            else:
+                                detail = getattr(error, "message", None) or error or ""
+                            detail = str(detail).strip()[:400]
+                            message = "Responses API 返回 status=cancelled"
+                            if detail:
+                                message = f"{message}：{detail}"
+                            raise ValueError(message)
+                        if event_type == "response.incomplete":
+                            resp = getattr(event, "response", None)
+                            if resp is None:
+                                logger.warning(
+                                    "[AgentScope] Responses stream incomplete without response payload model=%s",
+                                    config.model,
+                                )
+                                continue
+                            details = getattr(resp, "incomplete_details", None)
+                            reason = (
+                                details.get("reason")
+                                if isinstance(details, dict)
+                                else getattr(details, "reason", None)
+                            )
+                            logger.warning(
+                                "[AgentScope] Responses stream ended incomplete model=%s reason=%s",
+                                config.model,
+                                reason or "unknown",
+                            )
+                            yield _NormalizedEventProxy(event, "response.completed")
+                            continue
+                        if event_type == "response.completed":
+                            resp = getattr(event, "response", None)
+                            if resp is None:
+                                continue
+                            if getattr(resp, "output", None) is None:
+                                yield _NormalizedEventProxy(event, "response.completed")
+                                continue
+                        yield event
+
+            async for chunk in super()._parse_stream_response(
+                start_datetime,
+                _StreamProxy(response),
+            ):
+                yield chunk
+
+        async def _call_api_once(self, *args: Any, **kwargs: Any) -> Any:
+            if self.parameters.temperature is None and "temperature" in kwargs:
+                kwargs = dict(kwargs)
+                kwargs.pop("temperature", None)
+            return await super()._call_api(*args, **kwargs)
+
+        async def _call_api(self, *args: Any, **kwargs: Any) -> Any:
+            import openai
+
+            try:
+                result = await self._call_api_once(*args, **kwargs)
+            except openai.BadRequestError as exc:
+                tool_choice = kwargs.get("tool_choice")
+                if not (
+                    _is_forced_tool_choice(tool_choice)
+                    and _is_thinking_tool_choice_error(exc)
+                ):
+                    _log_model_call_failure(
+                        self,
+                        exc,
+                        phase="request",
+                        request_kwargs=kwargs,
+                    )
+                    raise
+
+                logger.warning(
+                    "[AgentScope] Provider rejected forced tool_choice in "
+                    "Responses reasoning mode; retrying model=%s with thinking "
+                    "disabled for this request",
+                    self.model,
+                )
+                fallback = copy.copy(self)
+                if _supports_none_reasoning_effort(config):
+                    # Omitting ``reasoning`` only falls back to the model's
+                    # default effort, which is not "thinking disabled".
+                    # Responses exposes ``effort="none"`` as the actual
+                    # off switch; only send it when the model declares it.
+                    fallback_parameters = {
+                        "thinking_enable": True,
+                        "reasoning_effort": "none",
+                    }
+                else:
+                    fallback_parameters = {
+                        "thinking_enable": False,
+                        "reasoning_effort": None,
+                    }
+                fallback.parameters = self.parameters.model_copy(
+                    update=fallback_parameters,
+                )
+                fallback_kwargs = dict(kwargs)
+                from agentscope.tool import ToolChoice
+
+                fallback_kwargs["tool_choice"] = ToolChoice(mode="auto")
+                try:
+                    result = await fallback._call_api_once(
+                        *args,
+                        **fallback_kwargs,
+                    )
+                except Exception as retry_exc:
+                    _log_model_call_failure(
+                        self,
+                        retry_exc,
+                        phase="thinking-off-retry",
+                        request_kwargs=fallback_kwargs,
+                    )
+                    raise
+            except Exception as exc:
+                _log_model_call_failure(
+                    self,
+                    exc,
+                    phase="request",
+                    request_kwargs=kwargs,
+                )
+                raise
+
+            return _wrap_stream_failures(result, self)
+
+    resp_thinking_enable, resp_reasoning_effort = _response_reasoning_params(config)
+    parameters = OpenAIResponseModel.Parameters(
+        temperature=_sampling_temperature(config),
+        max_tokens=config.max_output_tokens,
+        thinking_enable=resp_thinking_enable,
+        reasoning_effort=resp_reasoning_effort,
+    )
+    request_timeout = build_llm_request_timeout(config.read_timeout)
+    http_client_kwargs: dict[str, Any] = {"follow_redirects": False}
+    if request_timeout is not None:
+        http_client_kwargs["timeout"] = request_timeout
+    http_client = _build_async_http_client(**http_client_kwargs)
+    client_kwargs: dict[str, Any] = {
+        "max_retries": 0,
+        "http_client": http_client,
+    }
+    if request_timeout is not None:
+        client_kwargs["timeout"] = request_timeout
+    if config.custom_headers:
+        from app.services.ai.model_custom_headers import merge_headers_preserving_builtin
+
+        sanitized_headers = merge_headers_preserving_builtin(
+            dict(config.custom_headers),
+            {},
+        )
+        if sanitized_headers:
+            client_kwargs["default_headers"] = sanitized_headers
+
+    credential_base_url = config.base_url
+    if _normalized_provider(config) == "azure":
+        from app.utils.model_providers import azure_openai_responses_base_url
+        from app.services.ai.model_custom_headers import merge_headers_preserving_builtin
+
+        credential_base_url = azure_openai_responses_base_url(config.base_url)
+        azure_headers = merge_headers_preserving_builtin(
+            dict(config.custom_headers) if config.custom_headers else None,
+            {"api-key": config.api_key},
+        )
+        client_kwargs["default_headers"] = azure_headers
+
+    model_kwargs: dict[str, Any] = {
+        "credential": OpenAICredential(
+            api_key=config.api_key,
+            base_url=credential_base_url,
+        ),
+        "model": config.model,
+        "stream": config.streaming,
+        "parameters": parameters,
+        "max_retries": config.max_retries,
+        "client_kwargs": client_kwargs,
+    }
+    if config.context_size is not None:
+        model_kwargs["context_size"] = config.context_size
+
+    return PlatformOpenAIResponseModel(**model_kwargs)

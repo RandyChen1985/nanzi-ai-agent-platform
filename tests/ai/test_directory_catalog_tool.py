@@ -519,14 +519,19 @@ async def test_list_accessible_directories_ssh_skills_use_configured_workdir():
         for item in data["public_directories"]["directories"]
         if item["directory_name"] == "skills"
     )
-    assert skills["paths"]["bash"] == "/srv/agent/skills"
+    # SSH 的 Bash cwd 与技能副本都在 <remote_workdir>/.nanzi-users/<user_key>/ 下
+    assert skills["paths"]["bash"] == "/srv/agent/.nanzi-users/wuba__106/skills"
+    assert (
+        data["user_workspace"]["paths"]["bash"]
+        == "/srv/agent/.nanzi-users/wuba__106"
+    )
     assert skills["path_namespace"]["bash"] == "ssh_sandbox"
     # ssh 是平铺复制，脚本里不生成 .seed 布局
     assert ".seed" not in skills["description"]
     assert "平铺副本" in skills["description"]
 
     guideline = next(item for item in data["usage_guidelines"] if item.startswith("7."))
-    assert "/srv/agent/skills" in guideline
+    assert "/srv/agent/.nanzi-users/wuba__106/skills" in guideline
     assert "平铺" in guideline
     assert ".seed" not in guideline
 
@@ -635,3 +640,74 @@ async def test_platform_owned_dirs_are_listed_as_normal_writable_dirs():
     assert "publish_generated_file" in desc and "docs/" in desc
     # 使用规范也点明了这三个目录的来源
     assert any("generated/" in line and "sandbox/" in line for line in data["usage_guidelines"])
+
+
+@pytest.mark.asyncio
+async def test_directory_catalog_skill_ids_respect_agent_allowlist(monkeypatch):
+    """skills_custom=True 时，目录的 available_skill_ids 必须与运行时白名单同口径。"""
+    mock_ctx = SimpleNamespace(
+        user_id=606,
+        is_admin=False,
+        conversation_id="conv-skill-allowlist",
+        user_dimensions={"username": "wangwu"},
+        skills_custom=True,
+        skills=["alpha"],
+    )
+
+    async def _forbidden():
+        return {"gamma"}
+
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids", _forbidden
+    )
+    monkeypatch.setattr(
+        "app.services.ai.skill_resolver.list_global_skill_metas",
+        lambda: [{"id": "alpha"}, {"id": "beta"}, {"id": "gamma"}],
+    )
+
+    with (
+        patch("app.services.ai.tools.resource_catalog_tools.get_current_agent_context", return_value=mock_ctx),
+        patch("app.services.config_service.ConfigService.get", AsyncMock(return_value="local")),
+    ):
+        data = json.loads(await list_accessible_directories.ainvoke({}))
+
+    skills_entry = {
+        item["directory_name"]: item
+        for item in data["public_directories"]["directories"]
+    }["skills"]
+    assert skills_entry["available_skill_ids"] == ["alpha"]
+
+
+@pytest.mark.asyncio
+async def test_directory_catalog_empty_skill_allowlist_hides_all_skills(monkeypatch):
+    mock_ctx = SimpleNamespace(
+        user_id=607,
+        is_admin=False,
+        conversation_id="conv-skill-empty",
+        user_dimensions={"username": "wangwu"},
+        skills_custom=True,
+        skills=[],
+    )
+
+    async def _forbidden():
+        return set()
+
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids", _forbidden
+    )
+    monkeypatch.setattr(
+        "app.services.ai.skill_resolver.list_global_skill_metas",
+        lambda: [{"id": "alpha"}, {"id": "beta"}],
+    )
+
+    with (
+        patch("app.services.ai.tools.resource_catalog_tools.get_current_agent_context", return_value=mock_ctx),
+        patch("app.services.config_service.ConfigService.get", AsyncMock(return_value="local")),
+    ):
+        data = json.loads(await list_accessible_directories.ainvoke({}))
+
+    skills_entry = {
+        item["directory_name"]: item
+        for item in data["public_directories"]["directories"]
+    }["skills"]
+    assert skills_entry["available_skill_ids"] == []

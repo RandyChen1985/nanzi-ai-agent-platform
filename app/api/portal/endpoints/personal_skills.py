@@ -9,8 +9,9 @@ import os
 import shutil
 import logging
 import re
-from typing import Optional
+from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile, File, Form
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -71,22 +72,38 @@ from app.services.skill_share_service import (
 
 # 复用平台技能中的辅助函数
 from app.api.portal.endpoints.skills import (
+    MAX_EXTRACTED_BYTES,
     SkillCreateRequest,
     SkillEnvBindingsSaveRequest,
     FileEditRequest,
     SkillAssetCreateRequest,
     EDITABLE_TEXT_EXTENSIONS,
+    _content_disposition_attachment,
+    _directory_total_bytes,
+    _read_upload_limited,
     parse_skill_metadata,
     get_file_tree,
     get_skill_modified_at,
     SkillGroupUpdateRequest,
     atomic_import_skill_package,
     build_skill_archive,
-    safe_extract_archive,
+    extract_archive_atomically_into,
 )
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+async def _invalidate_personal_skill_caches(reason: str) -> None:
+    """个人技能写入口统一清发现缓存并递增跨 Worker 版本号（失败不阻断主流程）。"""
+    try:
+        from app.services.ai.runtime.agentscope.workspace import (
+            invalidate_skill_discovery_cache_globally,
+        )
+
+        await invalidate_skill_discovery_cache_globally(reason=reason)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -118,23 +135,37 @@ def _validate_personal_skill_path(
     except SkillRenameError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    skills_root = os.path.abspath(_get_personal_skills_root(user_info))
+    skills_root = os.path.realpath(_get_personal_skills_root(user_info))
     # 存量技能可能位于历史遗留的 .seed 布局下（K8s 未修复期的产物）：先定位真实
     # 目录，找不到再回退到规范平铺位置（新建技能走这条）。否则编辑 .seed 里的技能
     # 会在平铺处新建一份副本，出现「同一技能两份」。
-    skill_base = resolve_personal_skill_dir(skills_root, skill_id) or os.path.abspath(
-        os.path.join(skills_root, skill_id)
-    )
+    resolved_existing = resolve_personal_skill_dir(skills_root, skill_id)
+    raw_skill_base = resolved_existing or os.path.join(skills_root, skill_id)
+    if os.path.islink(raw_skill_base):
+        raise HTTPException(status_code=403, detail="安全拦截：个人技能目录不允许为符号链接")
+    skill_base = os.path.realpath(raw_skill_base)
 
-    if os.path.commonpath([skills_root, skill_base]) != skills_root:
-        raise HTTPException(status_code=403, detail="安全拦截：个人技能路径越界")
+    try:
+        if os.path.commonpath([skills_root, skill_base]) != skills_root:
+            raise HTTPException(status_code=403, detail="安全拦截：个人技能路径越界")
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="安全拦截：个人技能路径越界") from exc
 
     if not relative_path:
         return skill_base
 
-    target = os.path.abspath(os.path.join(skill_base, relative_path.lstrip("/")))
-    if os.path.commonpath([skill_base, target]) != skill_base:
-        raise HTTPException(status_code=403, detail="安全拦截：文件子路径越界")
+    from app.api.portal.endpoints.skills import _reject_symlink_segments
+
+    _reject_symlink_segments(skill_base, relative_path)
+    raw_target = os.path.join(skill_base, relative_path.lstrip("/"))
+    if os.path.islink(raw_target):
+        raise HTTPException(status_code=403, detail="安全拦截：不允许访问符号链接")
+    target = os.path.realpath(raw_target)
+    try:
+        if os.path.commonpath([skill_base, target]) != skill_base:
+            raise HTTPException(status_code=403, detail="安全拦截：文件子路径越界")
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="安全拦截：文件子路径越界") from exc
     return target
 
 
@@ -309,6 +340,8 @@ async def accept_personal_skill_share(
 ):
     try:
         data = await accept_share(session, user=user, share_id=share_id)
+        await session.commit()
+        await _invalidate_personal_skill_caches("accept_personal_skill_share")
         return {"status": "success", "data": data}
     except Exception as exc:
         _raise_if_domain(exc)
@@ -339,20 +372,33 @@ def _raise_if_domain(exc: Exception) -> None:
         raise _share_http_exception(exc)
 
 
+class PersonalSkillShareCreateRequest(BaseModel):
+    target_user_ids: List[int] = Field(default_factory=list)
+    message: Optional[str] = None
+
+
+class PersonalSkillRenameRequest(BaseModel):
+    new_skill_id: str = Field(..., min_length=1, max_length=128)
+
+
 @router.post("/{skill_id}/shares", summary="把个人技能分享给指定用户")
 async def create_personal_skill_share(
     skill_id: str,
-    payload: dict,
+    payload: PersonalSkillShareCreateRequest,
     user: dict = Depends(require_api_key),
     session: AsyncSession = Depends(get_db_session),
 ):
+    # 兼容老单测 / 内部直接调用传入 dict 的写法；真实 HTTP 请求由 FastAPI
+    # 按 Pydantic Schema 校验（target_user_ids 必须是 list[int]，不会把 "123" 拆成 3 个用户）。
+    if isinstance(payload, dict):
+        payload = PersonalSkillShareCreateRequest.model_validate(payload)
     try:
         data = await share_skill(
             session,
             user=user,
             skill_id=skill_id,
-            target_user_ids=payload.get("target_user_ids") or [],
-            message=payload.get("message"),
+            target_user_ids=payload.target_user_ids,
+            message=payload.message,
         )
         return {"status": "success", "data": data}
     except Exception as exc:
@@ -378,10 +424,13 @@ async def create_personal_skill(
 
         os.makedirs(skill_dir, exist_ok=True)
         skill_md_path = os.path.join(skill_dir, "SKILL.md")
+        if os.path.islink(skill_md_path):
+            raise HTTPException(status_code=403, detail="安全拦截：SKILL.md 不允许为符号链接")
         # 与平台技能共用同一份模板（含可选的分组行），避免两边各拼一份后字段漂移
         default_content = build_default_skill_md(req.name, req.description, req.group)
         with open(skill_md_path, "w", encoding="utf-8") as f:
             f.write(default_content)
+        await _invalidate_personal_skill_caches("create_personal_skill")
         return {"status": "success", "message": f"个人技能 {req.id} 创建成功"}
     except HTTPException:
         raise
@@ -406,9 +455,11 @@ async def get_personal_skill_detail(
             raise HTTPException(status_code=404, detail="个人技能未找到")
 
         skill_md_path = os.path.join(skill_dir, "SKILL.md")
+        if os.path.islink(skill_md_path):
+            raise HTTPException(status_code=403, detail="安全拦截：SKILL.md 不允许为符号链接")
         skill_md_content = ""
         if os.path.exists(skill_md_path):
-            with open(skill_md_path, "r", encoding="utf-8") as f:
+            with open(skill_md_path, "r", encoding="utf-8", errors="replace") as f:
                 skill_md_content = f.read()
 
         meta = parse_skill_metadata(skill_id, skill_md_path)
@@ -549,10 +600,13 @@ async def update_personal_skill_group(
     try:
         skill_dir = _validate_personal_skill_path(user, skill_id)
         skill_md_path = os.path.join(skill_dir, "SKILL.md")
+        if os.path.islink(skill_md_path):
+            raise HTTPException(status_code=403, detail="安全拦截：SKILL.md 不允许为符号链接")
         if not os.path.exists(skill_md_path):
             raise HTTPException(status_code=404, detail="个人技能不存在或缺少 SKILL.md")
         if not set_skill_group_in_file(skill_md_path, req.group):
             raise HTTPException(status_code=500, detail="写入技能分组失败，请确认文件可写")
+        await _invalidate_personal_skill_caches("set_personal_skill_group")
         return {
             "status": "success",
             "group": get_skill_group(parse_skill_frontmatter(skill_id, skill_md_path)),
@@ -571,7 +625,7 @@ async def update_personal_skill_group(
 @router.put("/{skill_id}/rename", summary="重命名个人技能并同步引用")
 async def rename_personal_skill(
     skill_id: str,
-    req: dict,
+    req: PersonalSkillRenameRequest,
     user: dict = Depends(require_api_key),
     session: AsyncSession = Depends(get_db_session),
 ):
@@ -581,8 +635,10 @@ async def rename_personal_skill(
     source_personal_skill_id``）与会话里已挂载的技能 chip（Redis）。发布谱系不同步的话，
     该技能的历史发布记录会变成「源技能已不存在」的孤儿。
     """
+    if isinstance(req, dict):
+        req = PersonalSkillRenameRequest.model_validate(req)
     try:
-        new_skill_id = str((req or {}).get("new_skill_id") or "")
+        new_skill_id = req.new_skill_id
         skill_dir = _validate_personal_skill_path(user, skill_id)
         if not os.path.isdir(skill_dir):
             raise HTTPException(status_code=404, detail="个人技能不存在")
@@ -594,6 +650,7 @@ async def rename_personal_skill(
             scope="personal",
             actor=user,
         )
+        await _invalidate_personal_skill_caches("rename_personal_skill")
         return {
             "status": "success",
             "data": report,
@@ -640,14 +697,17 @@ async def download_personal_skill_file(
 ):
     """下载个人技能包内的单个文件。"""
     try:
+        from app.api.portal.endpoints.skills import _validate_visible_relative_path
+
         file_path = _validate_personal_skill_path(user, skill_id, path)
+        _validate_visible_relative_path(path)
         if not os.path.isfile(file_path):
             raise HTTPException(status_code=404, detail="文件不存在")
         filename = os.path.basename(file_path)
         with open(file_path, "rb") as handle:
             payload = handle.read()
         headers = {
-            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Disposition": _content_disposition_attachment(filename),
             "Content-Length": str(len(payload)),
         }
         return Response(content=payload, media_type="application/octet-stream", headers=headers)
@@ -669,9 +729,11 @@ async def preview_personal_skill(
             raise HTTPException(status_code=404, detail="个人技能未找到")
 
         skill_md_path = os.path.join(skill_dir, "SKILL.md")
+        if os.path.islink(skill_md_path):
+            raise HTTPException(status_code=403, detail="安全拦截：SKILL.md 不允许为符号链接")
         skill_md_content = ""
         if os.path.exists(skill_md_path):
-            with open(skill_md_path, "r", encoding="utf-8") as f:
+            with open(skill_md_path, "r", encoding="utf-8", errors="replace") as f:
                 skill_md_content = f.read()
 
         meta = parse_skill_metadata(skill_id, skill_md_path)
@@ -703,15 +765,18 @@ async def get_personal_skill_file(
     user: dict = Depends(require_api_key),
 ):
     try:
+        from app.api.portal.endpoints.skills import _validate_visible_relative_path
+
         file_path = _validate_personal_skill_path(user, skill_id, path)
-        if not os.path.exists(file_path):
+        _validate_visible_relative_path(path)
+        if not os.path.isfile(file_path):
             raise HTTPException(status_code=404, detail="文件不存在")
 
         _, ext = os.path.splitext(file_path.lower())
         if ext not in EDITABLE_TEXT_EXTENSIONS:
             raise HTTPException(status_code=400, detail="只允许在线读取文本类文件")
 
-        with open(file_path, "r", encoding="utf-8") as f:
+        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
             content = f.read()
         return {"status": "success", "content": content}
     except HTTPException:
@@ -732,27 +797,44 @@ async def edit_personal_skill_file(
     user: dict = Depends(require_api_key),
 ):
     try:
+        from app.api.portal.endpoints.skills import _validate_visible_relative_path
+
         file_path = _validate_personal_skill_path(user, skill_id, req.path)
+        _validate_visible_relative_path(req.path)
+        skill_root = _validate_personal_skill_path(user, skill_id)
+        if not os.path.isdir(skill_root):
+            raise HTTPException(status_code=404, detail="个人技能不存在")
+        if os.path.isdir(file_path):
+            raise HTTPException(status_code=400, detail="目标路径是目录，无法作为文件保存")
         _, ext = os.path.splitext(file_path.lower())
         if ext not in EDITABLE_TEXT_EXTENSIONS:
             raise HTTPException(status_code=400, detail="只允许在线编辑文本类文件")
-        if len(req.content.encode("utf-8")) > 2 * 1024 * 1024:
+        encoded_bytes = req.content.encode("utf-8")
+        if len(encoded_bytes) > 2 * 1024 * 1024:
             raise HTTPException(status_code=400, detail="文件大小超出 2MB 在线编辑限制")
+        if not os.path.exists(file_path):
+            existing_files = await asyncio.to_thread(
+                count_files_under, skill_root, stop_above=MAX_FILES_PER_DIRECTORY
+            )
+            if existing_files + 1 > MAX_FILES_PER_DIRECTORY:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"技能 {skill_id} 文件数已达上限（{MAX_FILES_PER_DIRECTORY} 个）",
+                )
+        existing_bytes = await asyncio.to_thread(_directory_total_bytes, skill_root)
+        old_size = os.path.getsize(file_path) if os.path.isfile(file_path) else 0
+        if existing_bytes - old_size + len(encoded_bytes) > MAX_EXTRACTED_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"技能目录总占用超过 {MAX_EXTRACTED_BYTES // (1024 * 1024)}MB 上限",
+            )
 
         os.makedirs(os.path.dirname(file_path), exist_ok=True)
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(req.content)
-        if os.path.basename(file_path).upper() == "SKILL.MD":
-            # 技能发现缓存有 60 秒 TTL，而编辑 SKILL.md 可能顺手改掉 enabled：
-            # 不清缓存，被禁用的技能在窗口内还能被沙箱拉起来执行。
-            try:
-                from app.services.ai.runtime.agentscope.workspace import (
-                    invalidate_skill_discovery_cache,
-                )
-
-                invalidate_skill_discovery_cache(reason="edit_skill_md")
-            except Exception:  # noqa: BLE001 - 缓存失效失败不该让保存报错
-                pass
+        # 技能发现/沙箱指纹缓存有 60 秒 TTL；任意文件改写都可能改掉 enabled 或内容指纹，
+        # 写入口必须立即失效并通知其他 Worker。
+        await _invalidate_personal_skill_caches(reason="edit_skill_md")
         return {"status": "success", "message": "保存成功"}
     except HTTPException:
         raise
@@ -776,7 +858,17 @@ async def create_personal_skill_asset(
             raise HTTPException(status_code=400, detail="资产名称不能为空")
         if os.path.isabs(req.path) or req.path.startswith("/"):
             raise HTTPException(status_code=400, detail="资产路径必须是相对路径")
+        if "\\" in req.path:
+            raise HTTPException(status_code=400, detail="资产路径不允许包含反斜杠")
+        path_parts = [part for part in req.path.replace("\\", "/").split("/") if part]
+        if not path_parts or any(part in {".", ".."} for part in path_parts):
+            raise HTTPException(status_code=400, detail="资产路径不允许包含相对目录段")
+        if any(part.startswith(".") for part in path_parts):
+            raise HTTPException(status_code=400, detail="不允许创建以 '.' 开头的隐藏文件或文件夹")
 
+        skill_root = _validate_personal_skill_path(user, skill_id)
+        if not os.path.isdir(skill_root):
+            raise HTTPException(status_code=404, detail="个人技能不存在")
         target_path = _validate_personal_skill_path(user, skill_id, req.path)
         if req.type == "file":
             _, ext = os.path.splitext(target_path.lower())
@@ -789,11 +881,25 @@ async def create_personal_skill_asset(
         if os.path.exists(target_path):
             raise HTTPException(status_code=409, detail="同名文件或文件夹已存在")
 
+        if req.type != "folder":
+            existing_files = await asyncio.to_thread(
+                count_files_under, skill_root, stop_above=MAX_FILES_PER_DIRECTORY
+            )
+            if existing_files + 1 > MAX_FILES_PER_DIRECTORY:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"技能 {skill_id} 文件数已达上限（{MAX_FILES_PER_DIRECTORY} 个），"
+                        "请先清理不再需要的文件后再创建"
+                    ),
+                )
+
         if req.type == "folder":
             os.mkdir(target_path)
         else:
             with open(target_path, "x", encoding="utf-8"):
                 pass
+        await _invalidate_personal_skill_caches("create_personal_skill_asset")
         return {"status": "success", "message": "创建成功"}
     except HTTPException:
         raise
@@ -814,15 +920,23 @@ async def upload_personal_skill_file(
     user: dict = Depends(require_api_key),
 ):
     try:
-        sub_dir = folder if folder else ""
-        file_name = file.filename if file.filename else "uploaded_file"
+        from app.api.portal.endpoints.skills import (
+            _validate_upload_filename,
+            _validate_visible_relative_path,
+        )
+
+        sub_dir = _validate_visible_relative_path(folder or "", allow_empty=True)
+        file_name = _validate_upload_filename(file.filename)
+        skill_root = _validate_personal_skill_path(user, skill_id)
+        if not os.path.isdir(skill_root):
+            raise HTTPException(status_code=404, detail="个人技能不存在")
         target_path = _validate_personal_skill_path(
             user, skill_id, os.path.join(sub_dir, file_name)
         )
+        if os.path.isdir(target_path):
+            raise HTTPException(status_code=400, detail="目标路径已存在同名目录，无法上传覆盖")
 
-        # 与平台技能同一份文件数预算（目录累计口径）：单文件上传不判累计时，
-        # 循环上传可以无限往一个技能目录里堆文件。
-        skill_root = _validate_personal_skill_path(user, skill_id)
+        # 与平台技能同一份文件数预算（目录累计口径）
         existing_files = await asyncio.to_thread(
             count_files_under, skill_root, stop_above=MAX_FILES_PER_DIRECTORY
         )
@@ -837,13 +951,23 @@ async def upload_personal_skill_file(
                 ),
             )
 
-        content = await file.read()
-        if len(content) > 10 * 1024 * 1024:
-            raise HTTPException(status_code=400, detail="上传文件大小超出 10MB 限制")
+        content = await _read_upload_limited(
+            file,
+            10 * 1024 * 1024,
+            too_large_detail="上传文件大小超出 10MB 限制",
+        )
+        existing_bytes = await asyncio.to_thread(_directory_total_bytes, skill_root)
+        old_size = os.path.getsize(target_path) if os.path.isfile(target_path) else 0
+        if existing_bytes - old_size + len(content) > MAX_EXTRACTED_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"技能目录总占用超过 {MAX_EXTRACTED_BYTES // (1024 * 1024)}MB 上限",
+            )
 
         os.makedirs(os.path.dirname(target_path), exist_ok=True)
         with open(target_path, "wb") as f:
             f.write(content)
+        await _invalidate_personal_skill_caches("upload_personal_skill_file")
         return {"status": "success", "message": f"文件 {file_name} 上传成功"}
     except HTTPException:
         raise
@@ -860,18 +984,28 @@ async def upload_personal_skill_archive(
     user: dict = Depends(require_api_key),
 ):
     try:
-        sub_dir = folder if folder else ""
+        from app.api.portal.endpoints.skills import _validate_visible_relative_path
+
+        sub_dir = _validate_visible_relative_path(folder or "", allow_empty=True)
+        skill_root = _validate_personal_skill_path(user, skill_id)
+        if not os.path.isdir(skill_root):
+            raise HTTPException(status_code=404, detail="个人技能不存在")
         target_dir = _validate_personal_skill_path(user, skill_id, sub_dir)
-        content = await file.read()
-        if len(content) > SKILL_PACKAGE_MAX_BYTES:
-            raise HTTPException(
-                status_code=400,
-                detail=f"上传的压缩文件大小不能超出 {SKILL_PACKAGE_MAX_MB}MB 限制",
-            )
+        content = await _read_upload_limited(
+            file,
+            SKILL_PACKAGE_MAX_BYTES,
+            too_large_detail=f"上传的压缩文件大小不能超出 {SKILL_PACKAGE_MAX_MB}MB 限制",
+        )
 
         file_name = file.filename if file.filename else "archive.zip"
-        # 解压是同步 IO，交给线程池，避免文件数多的包卡住事件循环
-        await run_in_threadpool(safe_extract_archive, content, file_name, target_dir)
+        await run_in_threadpool(
+            extract_archive_atomically_into,
+            content,
+            file_name,
+            target_dir,
+            skill_root=skill_root,
+        )
+        await _invalidate_personal_skill_caches("upload_personal_skill_archive")
         return {"status": "success", "message": f"技能压缩包 {file_name} 上传解压成功"}
     except HTTPException:
         raise
@@ -891,16 +1025,43 @@ async def delete_personal_skill_file(
     user: dict = Depends(require_api_key),
 ):
     try:
-        target_path = _validate_personal_skill_path(user, skill_id, path)
-        if not os.path.exists(target_path):
+        from app.api.portal.endpoints.skills import _reject_symlink_segments
+
+        skill_dir = _validate_personal_skill_path(user, skill_id)
+        target_path = os.path.normpath(os.path.join(skill_dir, path.lstrip("/")))
+        try:
+            if os.path.commonpath([skill_dir, target_path]) != skill_dir:
+                raise HTTPException(status_code=403, detail="安全拦截：文件子路径越界")
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="安全拦截：文件子路径越界") from exc
+        if target_path == skill_dir:
+            raise HTTPException(status_code=400, detail="禁止通过文件接口删除技能根目录，请使用删除技能接口")
+        normalized_rel = os.path.relpath(target_path, skill_dir).replace("\\", "/")
+        _reject_symlink_segments(skill_dir, normalized_rel, allow_leaf_symlink=True)
+        if not os.path.exists(target_path) and not os.path.islink(target_path):
             raise HTTPException(status_code=404, detail="目标文件不存在")
-        if path.strip().lower() == "skill.md":
+
+        skill_dir_real = os.path.realpath(skill_dir)
+        if not os.path.islink(target_path):
+            target_real = os.path.realpath(target_path)
+            try:
+                if os.path.commonpath([skill_dir_real, target_real]) != skill_dir_real:
+                    raise HTTPException(status_code=403, detail="安全拦截：文件子路径越界")
+            except ValueError as exc:
+                raise HTTPException(status_code=403, detail="安全拦截：文件子路径越界") from exc
+            if target_real == skill_dir_real:
+                raise HTTPException(status_code=400, detail="禁止通过文件接口删除技能根目录，请使用删除技能接口")
+
+        if normalized_rel.lower() == "skill.md":
             raise HTTPException(status_code=400, detail="禁止直接删除核心规范文件 SKILL.md")
 
-        if os.path.isdir(target_path):
+        if os.path.islink(target_path):
+            os.unlink(target_path)
+        elif os.path.isdir(target_path):
             shutil.rmtree(target_path)
         else:
             os.remove(target_path)
+        await _invalidate_personal_skill_caches("delete_personal_skill_file")
         return {"status": "success", "message": "删除成功"}
     except HTTPException:
         raise
@@ -937,6 +1098,7 @@ async def delete_personal_skill(
             scope="personal",
             actor=user,
         )
+        await _invalidate_personal_skill_caches("delete_personal_skill")
         return {
             "status": "success",
             "data": report,
@@ -964,6 +1126,10 @@ async def submit_personal_skill_publication(
         return {"status": "success", "data": data}
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="个人技能不存在或缺少 SKILL.md")
+    except FileExistsError:
+        # 同名 vN 快照目录已存在（并发提交 / 上次写入失败残留）：这是状态冲突而不是
+        # 服务端未知错误，返回 409 让前端提示「稍后重试 / 已有待审版本」。
+        raise HTTPException(status_code=409, detail="该技能已有待审核版本或快照正在生成，请刷新后重试")
     except PublicationConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
@@ -1080,14 +1246,20 @@ async def import_personal_skill_package(
                 detail=f"个人技能 {skill_id} 已存在，请开启 overwrite 以覆盖导入",
             )
 
-        content = await file.read()
-        if len(content) > SKILL_PACKAGE_MAX_BYTES:
-            raise HTTPException(
-                status_code=400,
-                detail=f"导入文件大小超出 {SKILL_PACKAGE_MAX_MB}MB 限制",
-            )
+        content = await _read_upload_limited(
+            file,
+            SKILL_PACKAGE_MAX_BYTES,
+            too_large_detail=f"导入文件大小超出 {SKILL_PACKAGE_MAX_MB}MB 限制",
+        )
 
-        await run_in_threadpool(atomic_import_skill_package, content, filename, skill_dir)
+        await run_in_threadpool(
+            atomic_import_skill_package,
+            content,
+            filename,
+            skill_dir,
+            overwrite=overwrite,
+        )
+        await _invalidate_personal_skill_caches("import_personal_skill_package")
 
         return {"status": "success", "message": f"个人技能 {skill_id} 导入成功"}
     except HTTPException:
@@ -1108,6 +1280,8 @@ async def toggle_personal_skill(
         if not os.path.exists(skill_dir):
             raise HTTPException(status_code=404, detail="个人技能不存在")
         skill_md_path = os.path.join(skill_dir, "SKILL.md")
+        if os.path.islink(skill_md_path):
+            raise HTTPException(status_code=403, detail="安全拦截：SKILL.md 不允许为符号链接")
         
         from app.utils.skill_metadata import toggle_skill_enabled_in_file
         success = toggle_skill_enabled_in_file(skill_md_path, enabled)
@@ -1118,6 +1292,7 @@ async def toggle_personal_skill(
                 status_code=400,
                 detail="无法切换启用状态：SKILL.md 缺失或缺少可识别的 YAML frontmatter",
             )
+        await _invalidate_personal_skill_caches("toggle_personal_skill")
         return {"status": "success", "message": f"技能已{'启用' if enabled else '禁用'}"}
     except HTTPException:
         raise

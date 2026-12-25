@@ -40,6 +40,15 @@ def test_backend_skill_env_binding_endpoints_and_lifecycle_cleanup():
 
     # Bash 包装器必须接入 Skill 单命令作用域注入与兜底清理
     assert "_prepare_skill_env" in workspace_src
+    env_prepare_body = workspace_src.split(
+        "async def _prepare_skill_env(", 1
+    )[1].split("    async def _cleanup(", 1)[0]
+    # 不能把外层 Bash 上下文 ctx（workdir/jti）被 AgentContext 覆盖掉
+    assert "ctx = get_current_agent_context()" not in [
+        line.strip() for line in env_prepare_body.splitlines()
+    ]
+    assert "agent_ctx = get_current_agent_context()" in env_prepare_body
+    assert "write_skill_env_file(ctx.workdir, jti=ctx.jti" in env_prepare_body
     assert "wrap_command_with_skill_env" in workspace_src
     assert "remove_skill_env_file" in workspace_src
 

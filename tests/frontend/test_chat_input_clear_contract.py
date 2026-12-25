@@ -147,14 +147,13 @@ def test_padding_grows_only_when_clear_button_shows():
 
     padding = source[source.index("const textareaPaddingRightClass"): source.index("const fileInputRef")]
     assert "const hasClear = showComposerClear.value;" in padding
-    # 浮标宽度随 token 位数变化，带 × 时要留余量：一个浮标 pr-36；
-    # 双浮标在移动端抬到输入区顶行（order-first），仅桌面端加 sm:pr-60 / sm:pr-48，避免 375px 手机被压成 5 字窄条
+    # 上下文用量已统一成小圆环（不再随 token 位数变化），留白按实测浮标宽重新分档；
+    # 双浮标在移动端抬到输入区顶行（order-first），仅桌面端加 sm:pr-* 余量。
     assert 'return "pr-14 sm:pr-12";' in padding
-    assert 'return "sm:pr-60";' in padding
-    assert 'return "pr-36";' in padding
-    # 不带 × 时保持原口径，不能因为这次改动把常态留白一起改宽
     assert 'return "sm:pr-48";' in padding
-    assert 'return "pr-28";' in padding
+    assert 'return "pr-44 sm:pr-40";' in padding
+    assert 'return "sm:pr-40";' in padding
+    assert 'return "pr-32";' in padding
     assert "order-first relative mb-1.5 w-full justify-end sm:order-none sm:absolute sm:right-2 sm:top-2" in source
 
 

@@ -58,9 +58,9 @@ def _normalize_user_id(user_id: Any) -> Optional[str]:
 
 
 def _has_admin_role(user_info: Optional[Dict[str, Any]]) -> bool:
-    """与 ``create_skills`` 原来的判定保持一致：admin 直接放行，不查库也不看缓存。"""
+    """与全仓鉴权（require_permission / is_fs_admin）保持一致：仅系统 admin 直接放行。"""
     role = str((user_info or {}).get("role") or "").strip().lower()
-    return bool(role) and (role == "admin" or "admin" in role)
+    return role == "admin"
 
 
 def clear_platform_skill_admin_cache() -> None:
@@ -101,11 +101,20 @@ def can_manage_platform_skills(user_info: Optional[Dict[str, Any]] = None) -> bo
 
     身份缺失、缓存未命中、缓存为 False → 一律 False（fail-closed）。
     """
+    return get_platform_skill_admin_cached(user_info) is True
+
+
+def get_platform_skill_admin_cached(user_info: Optional[Dict[str, Any]] = None) -> Optional[bool]:
+    """返回缓存里的平台技能管理权限快照；缓存缺失返回 None，不把它当 False。
+
+    给文件访问层这类热路径做“缓存缺失才异步预热”的判断用：明确的 False 是有效结论，
+    不需要每个请求都再查一次；None 才需要 ``prime_platform_skill_admin``。
+    """
     if not isinstance(user_info, dict) or not user_info:
-        return False
+        return None
     if _has_admin_role(user_info):
         return True
-    return _cached_allowed(resolve_user_id_from_user_info(user_info)) is True
+    return _cached_allowed(resolve_user_id_from_user_info(user_info))
 
 
 async def prime_platform_skill_admin(
@@ -117,6 +126,9 @@ async def prime_platform_skill_admin(
     查询失败不写缓存：异常不等于「无权限」，让下一次会话再试，而不是把一个坏结果
     钉住整个 TTL。
     """
+    from app.services.ai.skills.policy import sync_skill_access_cache_version
+
+    await sync_skill_access_cache_version()
     if not isinstance(user_info, dict) or not user_info:
         return False
     if _has_admin_role(user_info):
@@ -151,3 +163,17 @@ async def prime_platform_skill_admin(
 
     remember_platform_skill_admin(user_id, allowed)
     return bool(allowed)
+
+
+async def ensure_platform_skill_admin_primed(
+    user_info: Optional[Dict[str, Any]],
+    db: Any = None,
+) -> bool:
+    """同步跨 Worker 版本号后，仅在缓存缺失/失效时查库预热 ``element:skills:admin``。"""
+    from app.services.ai.skills.policy import sync_skill_access_cache_version
+
+    await sync_skill_access_cache_version()
+    cached = get_platform_skill_admin_cached(user_info)
+    if cached is not None:
+        return cached
+    return await prime_platform_skill_admin(user_info, db)

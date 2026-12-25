@@ -169,7 +169,7 @@ def test_upload_archive_size_limit(mock_skills_dir, monkeypatch):
                 user=user,
             )
         )
-    assert exc_info.value.status_code == 400
+    assert exc_info.value.status_code == 413
     assert "超出 100MB 限制" in exc_info.value.detail
 
 
@@ -541,6 +541,30 @@ def test_extract_budget_counts_files_already_in_skill_dir(mock_skills_dir, monke
     assert not (skill_dir / "new.txt").exists()
 
 
+def test_archive_overwrite_quota_not_bypassed_by_truncated_total(mock_skills_dir, monkeypatch):
+    """解压覆盖大文件时也必须用真实目录总量：早停值减去旧文件大小会把超限算成合规。"""
+    monkeypatch.setattr(skills, "MAX_EXTRACTED_BYTES", 1000)
+    user = {"user_name": "admin", "role": "admin"}
+    skill_dir = mock_skills_dir / "quota-archive-skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text("# t", encoding="utf-8")
+    (skill_dir / "big.py").write_text("x" * 3000, encoding="utf-8")
+    (skill_dir / "other.txt").write_text("y" * 1500, encoding="utf-8")
+
+    zip_bytes = create_in_memory_zip({"big.py": "tiny"})
+    upload = UploadFile(filename="overwrite.zip", file=BytesIO(zip_bytes))
+    with pytest.raises(HTTPException) as exc_info:
+        run(
+            skills.upload_skill_archive(
+                "quota-archive-skill", folder=None, file=upload, user=user
+            )
+        )
+
+    assert exc_info.value.status_code == 400
+    assert "总占用" in exc_info.value.detail
+    assert (skill_dir / "big.py").read_text(encoding="utf-8") == "x" * 3000
+
+
 def test_single_file_upload_respects_skill_dir_file_count_limit(mock_skills_dir, monkeypatch):
     """单文件上传也要受同一份文件数预算约束。
 
@@ -585,3 +609,24 @@ def test_create_skill_asset_respects_file_count_limit(mock_skills_dir, monkeypat
     assert exc_info.value.status_code == 400
     assert "文件数" in exc_info.value.detail
     assert not (skill_dir / "b.txt").exists()
+
+
+def test_skill_archive_and_file_tree_skip_symlinks(tmp_path):
+    """导出 zip 与详情文件树都不能跟随软链，把宿主机库外文件带出去。"""
+    skill_dir = tmp_path / "demo"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text("---\nname: demo\n---\n\n# demo\n", encoding="utf-8")
+    outside_file = tmp_path / "outside-secret.txt"
+    outside_file.write_text("TOP SECRET", encoding="utf-8")
+    outside_dir = tmp_path / "outside-dir"
+    outside_dir.mkdir()
+    (outside_dir / "leak.txt").write_text("TOP SECRET", encoding="utf-8")
+    (skill_dir / "leak-file.txt").symlink_to(outside_file)
+    (skill_dir / "leak-dir").symlink_to(outside_dir, target_is_directory=True)
+
+    archive = skills.build_skill_archive(str(skill_dir))
+    names = set(zipfile.ZipFile(BytesIO(archive)).namelist())
+    assert names == {"SKILL.md"}
+
+    tree = skills.get_file_tree(str(skill_dir), str(skill_dir))
+    assert {node["name"] for node in tree} == {"SKILL.md"}

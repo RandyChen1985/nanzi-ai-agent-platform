@@ -41,6 +41,10 @@ def test_placeholder_only_promises_reuse_for_saved_models_with_a_key():
     source = _registry_source()
 
     assert "const canReuseSavedApiKey = computed(() => Boolean(" in source
+    assert (
+        "credentialStatusContextKey.value === currentCredentialTargetKey.value"
+        in source
+    ), "目标地址/供应商/类型改过之后，界面不能再承诺留空沿用旧 Key"
     assert "const apiKeyPlaceholder = computed(() => {" in source
     # 旧的「留空则使用系统默认密钥」在复制/新建场景是误导性承诺
     assert "留空则使用系统默认密钥" not in source

@@ -204,3 +204,19 @@ def test_injector_wires_forbidden_skills_into_every_injection_path():
     assert source.count('skill_filter["excluded_skill_ids"] =') == 1
     # 挂载路径不走 skill_filter，单独过滤
     assert "drop_forbidden_skill_items(" in source
+
+
+def test_forbidden_skill_ids_are_case_insensitive(skills_env):
+    """权限表里遗留大写 ID 也不能绕过过滤：解析、发现、显式挂载同一口径。"""
+    from app.services.ai.skills.policy import drop_forbidden_skill_items
+
+    assert not any(
+        meta["id"] == "beta"
+        for meta in list_skill_metas(user_info={"id": 1}, excluded_skill_ids={"BETA"})
+    )
+    paths = discover_platform_skill_paths(
+        user_info={"id": 1}, forbidden_skill_ids={"ALPHA", "BETA"}
+    )
+    assert {os.path.basename(path) for path in paths} == {"alpha"}  # 仅剩个人 alpha
+    items = [{"type": "skill", "url": "BETA"}, {"type": "skill", "url": "alpha"}]
+    assert drop_forbidden_skill_items(items, {"BETA"}) == [items[1]]

@@ -1596,6 +1596,7 @@
         :allowed-agents="allowedAgents"
         :bound-dataset-count="datasetScopeBoundCount"
         :current-user="currentUser"
+        :auth-headers="embedAuthHeaders"
         :window-width="windowWidth"
         :approval-mode="config.approvalMode"
         :selected-model="effectiveOverrideModel"
@@ -2813,6 +2814,7 @@ import { shouldStartConversationHistoryLoad } from "@/utils/conversationHistoryR
 import { FIRST_SCREEN_SKELETON_TIMEOUT_MS, shouldStartThreadSkeleton, threadSkeletonRemainingVisibleMs } from "@/utils/embedFirstScreen";
 import { isApiSuccess } from "@/utils/apiEnvelope";
 import { isSkillForbidden } from "@/utils/skillForbidden";
+import { skillScopeIdentityKey } from "@/utils/skillFlowBadges";
 import { isSuspendedHistoryStatus, planHistorySync, shouldKeepRecoverySync } from "@/utils/runRecoverySync";
 import { computePinnedDrawerLayout } from "@/utils/pinnedDrawerLayout";
 import { planRecoveryCard, type RecoveryCardState } from "@/utils/recoveryCard";
@@ -5740,6 +5742,8 @@ const cancelVoiceOnConversationSwitch = (nextId: string, prevId: string) => {
   chatInputRef.value?.cancelVoiceRecording?.();
   // 宿主驱动切会话/新建会话同样要作废清空撤销快照，避免跨会话误撤回旧正文与附件
   chatInputRef.value?.discardClearUndo?.();
+  // 「优化表达」的进行中请求 / 替换撤销也属于这一次输入，不能跨会话留着
+  chatInputRef.value?.discardInputPolish?.();
 };
 watch(conversationId, cancelVoiceOnConversationSwitch, { flush: "sync" });
 /**
@@ -5977,12 +5981,19 @@ const scopedPortalNavigationPayload = computed(() => {
   };
 });
 const resourceScopeEntryKey = (type: ResourceScopeGroupKey | string, item: any, index = 0) => {
+  if (type === 'skills') {
+    return `skills:${skillScopeIdentityKey(item?.scope, item?.id || item?.name)}`;
+  }
   const id = String(item?.id || item?.name || index);
   const scope = String(item?.scope || '').trim();
   return scope ? `${type}:${scope}:${id}` : `${type}:${id}`;
 };
 
-const resourceScopeEntriesMatch = (left: any, right: any) => {
+const resourceScopeEntriesMatch = (type: ResourceScopeGroupKey | string, left: any, right: any) => {
+  if (type === 'skills') {
+    return skillScopeIdentityKey(left?.scope, left?.id || left?.name)
+      === skillScopeIdentityKey(right?.scope, right?.id || right?.name);
+  }
   if (String(left?.id || '') !== String(right?.id || '')) return false;
   const leftScope = String(left?.scope || '').trim();
   const rightScope = String(right?.scope || '').trim();
@@ -5990,7 +6001,11 @@ const resourceScopeEntriesMatch = (left: any, right: any) => {
   return true;
 };
 
-const resourceEntryMatchesOption = (entry: any, option: any) => {
+const resourceEntryMatchesOption = (type: ResourceScopeGroupKey | string, entry: any, option: any) => {
+  if (type === 'skills') {
+    return skillScopeIdentityKey(entry?.scope, entry?.id || entry?.name)
+      === skillScopeIdentityKey(option?.scope, option?.id || option?.name);
+  }
   if (entry?.scope && option?.scope && String(entry.scope) !== String(option.scope)) return false;
   const eid = String(entry?.id ?? '').trim();
   const oid = String(option?.id ?? '').trim();
@@ -6006,14 +6021,15 @@ const resourceEntryMatchesOption = (entry: any, option: any) => {
   return false;
 };
 
-const remapScopeSelections = (items: any[], options: any[]) =>
+const remapScopeSelections = (items: any[], options: any[], type?: ResourceScopeGroupKey | string) =>
   (items || []).map((selected: any) => {
-    const matched = options.find((option: any) => resourceEntryMatchesOption(selected, option));
+    const matched = options.find((option: any) => resourceEntryMatchesOption(type || '', selected, option));
     return matched
       ? {
           ...selected,
           id: matched.id,
           name: matched.name || selected.name,
+          ...(matched.scope ? { scope: matched.scope } : {}),
           ...(matched.dataset_name ? { dataset_name: matched.dataset_name } : {}),
         }
       : selected;
@@ -6041,7 +6057,7 @@ const modalOrphanSelections = (type: ResourceScopeGroupKey) => {
   if (!resourceOptionsLoaded.value) return [];
   const options = resourceOptions[type] || [];
   if (!options.length) return [];
-  return modalDraftSelections(type).filter((item) => !options.some((option) => resourceEntryMatchesOption(item, option)));
+  return modalDraftSelections(type).filter((item) => !options.some((option) => resourceEntryMatchesOption(type, item, option)));
 };
 
 const modalResourceOrphanCount = computed(() =>
@@ -6075,7 +6091,7 @@ const modalSelectedChips = (type: ResourceScopeGroupKey) => {
 };
 
 const resourceModalOptionSelected = (type: ResourceScopeGroupKey, option: any) =>
-  modalDraftSelections(type).some((item) => resourceEntryMatchesOption(item, option));
+  modalDraftSelections(type).some((item) => resourceEntryMatchesOption(type, item, option));
 
 const resourceOptionInitial = (option: any) => String(option.name || option.id || '?').trim().charAt(0).toUpperCase();
 const resourceOptionAccent = (index: number) => ['bg-primary', 'bg-lime-500', 'bg-violet-500', 'bg-green-500', 'bg-teal-500'][index % 5] || 'bg-primary';
@@ -6123,7 +6139,7 @@ const toggleModalResourceOption = (type: ResourceScopeGroupKey, option: any) => 
   // 取消方向放行，否则禁用前保存过的历史项在弹窗里再也去不掉（禁用不该让人无法收拾现场）
   if (!selected && type === 'skills' && isSkillForbidden(option)) return;
   const items = selected
-    ? modalDraftSelections(type).filter((item) => !resourceEntryMatchesOption(item, option))
+    ? modalDraftSelections(type).filter((item) => !resourceEntryMatchesOption(type, item, option))
     : [
         ...modalDraftSelections(type),
         buildModalDraftOptionItem(option),
@@ -6134,18 +6150,18 @@ const toggleModalResourceOption = (type: ResourceScopeGroupKey, option: any) => 
 const toggleModalResourceGroup = (type: ResourceScopeGroupKey, options: any[], selectAll: boolean) => {
   let items = [...modalDraftSelections(type)];
   for (const option of options || []) {
-    const isSelected = items.some((item) => resourceEntryMatchesOption(item, option));
+    const isSelected = items.some((item) => resourceEntryMatchesOption(type, item, option));
     if (selectAll && !isSelected) {
       items.push(buildModalDraftOptionItem(option));
     } else if (!selectAll && isSelected) {
-      items = items.filter((item) => !resourceEntryMatchesOption(item, option));
+      items = items.filter((item) => !resourceEntryMatchesOption(type, item, option));
     }
   }
   resourceScopeModalDraft.value = { ...resourceScopeModalDraft.value, [type]: items };
 };
 
 const removeModalDraftResource = (type: ResourceScopeGroupKey, item: any) => {
-  const items = modalDraftSelections(type).filter((entry) => entry !== item && !resourceScopeEntriesMatch(entry, item));
+  const items = modalDraftSelections(type).filter((entry) => entry !== item && !resourceScopeEntriesMatch(type, entry, item));
   resourceScopeModalDraft.value = { ...resourceScopeModalDraft.value, [type]: items };
 };
 
@@ -6159,7 +6175,10 @@ const syncResourceScopeActiveTabForDraft = () => {
   resourceScopeActiveTab.value = withSelection?.key ?? 'datasets';
 };
 
+let resourceOptionsRequestSeq = 0;
 const loadResourceOptions = async () => {
+  const requestSeq = ++resourceOptionsRequestSeq;
+  const requestedAgentId = effectiveEmbedChatAgentId.value;
   resourceOptionsLoading.value = true;
   try {
     const [datasets, knowledge, globalSkills, personalSkills, mcpTools] = await Promise.allSettled([
@@ -6168,11 +6187,12 @@ const loadResourceOptions = async () => {
       // 与发消息时的 agent_id 同源（effectiveEmbedChatAgentId），保证「看到的禁用态」
       // 与「实际生效的禁用」是同一个作用域。
       axios.get('/api/portal/skills', {
-        params: { agent_id: effectiveEmbedChatAgentId.value || undefined },
+        params: { agent_id: requestedAgentId || undefined },
       }),
       axios.get('/api/portal/skills/personal'),
       axios.get('/api/portal/tools/mcp'),
     ]);
+    if (requestSeq !== resourceOptionsRequestSeq) return;
     if (datasets.status === 'fulfilled') {
       const raw = datasets.value.data;
       const list = Array.isArray(raw) ? raw : (raw?.data || raw?.datasets || []);
@@ -6224,14 +6244,16 @@ const loadResourceOptions = async () => {
     for (const group of resourceOptionGroups) {
       const options = resourceOptions[group.key] || [];
       const key = group.key;
-      resourceScope.value[key] = remapScopeSelections(resourceScope.value[key], options);
+      resourceScope.value[key] = remapScopeSelections(resourceScope.value[key], options, key);
       if (showResourceScopeModal.value) {
-        resourceScopeModalDraft.value[key] = remapScopeSelections(resourceScopeModalDraft.value[key], options);
+        resourceScopeModalDraft.value[key] = remapScopeSelections(resourceScopeModalDraft.value[key], options, key);
       }
     }
     resourceOptionsLoaded.value = true;
   } finally {
-    resourceOptionsLoading.value = false;
+    if (requestSeq === resourceOptionsRequestSeq) {
+      resourceOptionsLoading.value = false;
+    }
   }
 };
 
@@ -8023,6 +8045,7 @@ const resetConversationScopedState = () => {
   // 清空撤销快照是「上一次输入」的局部状态：切会话/换身份/新会话后必须作废，
   // 否则在空输入框里点「撤销」会把上一个会话（甚至上一位用户）的正文搬过来。
   chatInputRef.value?.discardClearUndo?.();
+  chatInputRef.value?.discardInputPolish?.();
   // 先停本地在途读数：服务端 producer 不受影响，切回时靠续显补齐。不 abort 的话，全局单例
   // abortController 会在别的会话里被「停止」按钮误用，abort 掉上一个会话的流。
   if (abortController) {
@@ -8349,6 +8372,15 @@ watch(effectiveEmbedChatAgentId, (agentId) => {
     // 版本欢迎卡不能只等 token 分支，否则会一直不加载。无鉴权时请求会失败，
     // 后续 token 到位仍会由上面的 token watch 再补一次。
     void loadWelcomeCards(agentId);
+    // 技能清单的 forbidden 标记是按 agent 作用域计算的。切专家后旧清单已失效：
+    // 重置 loaded 标记，下次打开资源范围弹窗（或此刻正开着）必须按新 agent 重拉，
+    // 否则会出现「A 专家禁用的技能在 B 专家里仍灰着 / A 可用的在 B 被禁却可选」。
+    // 弹窗关闭时旧请求仍在飞：必须同时作废序号，否则旧响应回来还会把 loaded 置真，
+    // 下次打开 B 的弹窗会误以为已加载而继续显示 A 的禁用态。
+    resourceOptionsRequestSeq += 1;
+    resourceOptionsLoading.value = false;
+    resourceOptionsLoaded.value = false;
+    if (showResourceScopeModal.value) void loadResourceOptions();
 }, { immediate: true });
 
 // 监听当前激活的智能体变更，自动应用其配置的推荐排版风格
@@ -11089,6 +11121,8 @@ const applyInitConfigPayload = (data: Record<string, any>) => {
     // 实例切换即使 conversationId 原本为空也必须取消语音并作废清空撤销快照，不能只依赖会话变化监听。
     chatInputRef.value?.cancelVoiceRecording?.();
     chatInputRef.value?.discardClearUndo?.();
+    // 「优化表达」的在途请求 / 替换撤销同理：实例变了就不能留着上一个实例的内容
+    chatInputRef.value?.discardInputPolish?.();
     requestedConversationId = "";
     conversationId.value = "";
     messages.value = [];

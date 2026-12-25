@@ -63,6 +63,82 @@ class MaterializeResult:
     content_sha256: str
     file_count: int
     total_size: int
+    backup_path: str | None = None
+
+
+_DEFERRED_DISK_ACTIONS_KEY = "_nanzi_deferred_disk_actions"
+_DEFERRED_DISK_HOOKS_INSTALLED_KEY = "_nanzi_deferred_disk_hooks_installed"
+
+
+def _on_deferred_disk_commit(sess: Any) -> None:
+    actions = sess.info.pop(_DEFERRED_DISK_ACTIONS_KEY, None) or []
+    for on_commit, _on_rollback in actions:
+        if on_commit is not None:
+            try:
+                on_commit()
+            except Exception:
+                logger.warning("[SkillPublication] after_commit 磁盘清理失败", exc_info=True)
+
+
+def _on_deferred_disk_rollback(sess: Any) -> None:
+    actions = sess.info.pop(_DEFERRED_DISK_ACTIONS_KEY, None) or []
+    for _on_commit, on_rollback in reversed(actions):
+        if on_rollback is not None:
+            try:
+                on_rollback()
+            except Exception:
+                logger.warning("[SkillPublication] after_rollback 磁盘回滚失败", exc_info=True)
+
+
+def _defer_disk_action(
+    session: AsyncSession,
+    *,
+    on_commit: Any = None,
+    on_rollback: Any = None,
+) -> None:
+    """将不可逆磁盘清理/回滚绑定到 SQLAlchemy 真实事务的 commit/rollback 钩子。
+
+    - 真实 AsyncSession（带 sync_session）：通过 ``sync_session.info`` 队列按 session
+      仅注册一次常驻监听器，绝不在事件回调内 ``event.remove``（SQLAlchemy 2.x 内部用
+      deque 迭代监听器，回调中 remove 会触发 ``RuntimeError: deque mutated during iteration``）；
+    - 轻量假 Session（单元测试无 sync_session）：降级为立即执行 on_commit。
+    """
+    sync_session = getattr(session, "sync_session", None)
+    if sync_session is None or not isinstance(getattr(sync_session, "info", None), dict):
+        if on_commit is not None:
+            on_commit()
+        return
+
+    info = sync_session.info
+    if not info.get(_DEFERRED_DISK_HOOKS_INSTALLED_KEY):
+        from sqlalchemy import event
+
+        event.listen(sync_session, "after_commit", _on_deferred_disk_commit)
+        event.listen(sync_session, "after_rollback", _on_deferred_disk_rollback)
+        info[_DEFERRED_DISK_HOOKS_INSTALLED_KEY] = True
+
+    info.setdefault(_DEFERRED_DISK_ACTIONS_KEY, []).append((on_commit, on_rollback))
+
+
+def _restore_materialized_backup(target_path: str, backup_path: str | None) -> None:
+    """将 approve_publication 期间新落地的目录回滚到原备份（首次发布则删新目录）。"""
+    try:
+        if os.path.islink(target_path):
+            os.unlink(target_path)
+        elif os.path.isdir(target_path):
+            shutil.rmtree(target_path, ignore_errors=True)
+    except OSError:
+        logger.warning("[SkillPublication] 回滚删除新物化目录失败: %s", target_path, exc_info=True)
+    if backup_path and os.path.lexists(backup_path):
+        try:
+            os.replace(backup_path, target_path)
+        except OSError:
+            logger.warning(
+                "[SkillPublication] 还原旧线上平台目录失败 backup=%s target=%s",
+                backup_path,
+                target_path,
+                exc_info=True,
+            )
 
 
 class PublicationNotFoundError(LookupError):
@@ -94,7 +170,15 @@ def _validate_skill_id(skill_id: str) -> None:
 
 
 def _assert_inside(root: str, path: str) -> None:
-    if os.path.commonpath([os.path.abspath(root), os.path.abspath(path)]) != os.path.abspath(root):
+    """拒绝对 root 之外的路径操作；同时解析软链接，避免词法路径看似在根内。"""
+
+    real_root = os.path.realpath(root)
+    real_path = os.path.realpath(path)
+    try:
+        inside = os.path.commonpath([real_root, real_path]) == real_root
+    except ValueError as exc:
+        raise ValueError("skill path escapes root") from exc
+    if not inside:
         raise ValueError("skill path escapes root")
 
 
@@ -130,6 +214,10 @@ def _walk_files(root: str):
 def validate_snapshot_tree(root: str) -> SnapshotStats:
     """Validate a skill tree and calculate a deterministic content fingerprint."""
 
+    # 快照根自身也必须检查：Path.resolve() 会把根软链解析到目标目录，
+    # 后续逐项校验只看「解引用后的根」与子项，于是根软链可把根外目录整棵复制走。
+    if os.path.islink(str(root)):
+        raise ValueError("snapshot root must not be a symlink")
     root_path = Path(root).resolve()
     skill_md = root_path / "SKILL.md"
     if not skill_md.is_file() or skill_md.is_symlink():
@@ -163,6 +251,8 @@ def copy_tree_contents(source: Path, target: Path) -> None:
     快照会被复制进别人的个人技能目录，跟随链接会把技能目录之外的任意文件
     （例如密钥、其它用户的技能）一并带过去。
     """
+    if source.is_symlink():
+        raise ValueError("symlink files are not publishable")
     target.mkdir(parents=True, exist_ok=True)
     for entry in sorted(source.iterdir(), key=lambda item: item.name):
         destination = target / entry.name
@@ -198,6 +288,8 @@ def create_personal_skill_snapshot(
         personal_root, skill_id
     ) or os.path.abspath(os.path.join(personal_root, skill_id))
     _assert_inside(personal_root, source_path)
+    if os.path.islink(source_path):
+        raise ValueError("symlink files are not publishable")
     if not os.path.isdir(source_path):
         raise FileNotFoundError("personal skill does not exist")
     stats = validate_snapshot_tree(source_path)
@@ -241,6 +333,9 @@ def _write_platform_metadata(
 ) -> None:
     skill_md = skill_dir / "SKILL.md"
     content = skill_md.read_text(encoding="utf-8")
+    # UTF-8 BOM 会让严格 frontmatter 正则匹配不到 `^---`，走 else 分支再补一份
+    # frontmatter，发布后的 SKILL.md 就出现「双 Frontmatter」。读入即剥离 BOM。
+    content = content.lstrip("\ufeff")
     metadata = [
         f"platform_skill_id: {platform_skill_id}",
         f"publication_version: {int(version_number)}",
@@ -254,23 +349,32 @@ def _write_platform_metadata(
     # 与技能列表/预铺同一口径：自带的严格正则把「闭合 --- 在文件末尾」当成没有
     # frontmatter，于是走 else 分支**再补一份**，发布出来的 SKILL.md 会出现两个 frontmatter
     # 块，第二块（真正的 name/description）被当成正文，技能名退化回目录名。
-    from app.utils.skill_metadata import SKILL_FRONTMATTER_PATTERN
+    from app.utils.skill_metadata import (
+        SKILL_FRONTMATTER_PATTERN,
+        _atomic_write_text,
+        _frontmatter_root_indent,
+        _frontmatter_strip_root_indent,
+        _is_top_level_frontmatter_key,
+    )
 
+    managed_keys = ("platform_skill_id", "publication_version", "publication_id", "enabled")
     match = SKILL_FRONTMATTER_PATTERN.match(content)
     if match:
-        frontmatter = [
-            line
-            for line in match.group(1).splitlines()
-            if not line.lower().startswith(
-                ("platform_skill_id:", "publication_version:", "publication_id:", "enabled:")
-            )
-        ]
+        block = match.group(1) or ""
+        base_indent = _frontmatter_root_indent(block)
+        frontmatter = []
+        for raw_line in block.splitlines():
+            line = _frontmatter_strip_root_indent(raw_line, base_indent)
+            # 只清理顶层键（兼容 `key : value` 写法）：嵌套 YAML 子块里的同名键
+            # （例如 metadata:\n  enabled: false）不是平台元数据，不能顺手删掉。
+            if not any(_is_top_level_frontmatter_key(line, key) for key in managed_keys):
+                frontmatter.append(line)
         frontmatter_text = "\n".join([*frontmatter, *metadata])
         replacement = f"---\n{frontmatter_text}\n---\n"
-        skill_md.write_text(replacement + content[match.end():], encoding="utf-8")
+        _atomic_write_text(str(skill_md), replacement + content[match.end():])
     else:
         metadata_text = "\n".join(metadata)
-        skill_md.write_text(f"---\n{metadata_text}\n---\n\n{content}", encoding="utf-8")
+        _atomic_write_text(str(skill_md), f"---\n{metadata_text}\n---\n\n{content}")
 
 
 class SnapshotFileError(ValueError):
@@ -415,6 +519,7 @@ def materialize_snapshot(
     platform_skill_id: str,
     version_number: int,
     publication_id: str | None = None,
+    keep_backup: bool = False,
 ) -> MaterializeResult:
     """Atomically replace the active platform directory with a snapshot."""
 
@@ -435,25 +540,30 @@ def materialize_snapshot(
         copied_stats = validate_snapshot_tree(str(staged))
         if copied_stats != stats:
             raise ValueError("materialized skill changed while copying")
-        if target.exists():
-            backup = skills_root / f".{platform_skill_id}.backup-{uuid.uuid4().hex}"
-            os.replace(str(target), str(backup))
-        os.replace(str(staged), str(target))
-        replaced = True
+        # 在目录原子切换上线之前写入平台元数据，避免并发读窗口看到旧/半截 SKILL.md
         _write_platform_metadata(
-            target,
+            staged,
             platform_skill_id=platform_skill_id,
             version_number=version_number,
             publication_id=publication_id,
         )
-        if backup is not None:
+        if os.path.lexists(str(target)):
+            backup = skills_root / f".{platform_skill_id}.backup-{uuid.uuid4().hex}"
+            os.replace(str(target), str(backup))
+        os.replace(str(staged), str(target))
+        replaced = True
+        if backup is not None and not keep_backup:
             shutil.rmtree(backup, ignore_errors=True)
+            backup = None
     except Exception:
         shutil.rmtree(staged, ignore_errors=True)
-        if replaced and target.exists():
+        if replaced and os.path.lexists(str(target)):
             # 只清理"我们自己刚放上去的那一份"，随后把备份放回原位
-            shutil.rmtree(target, ignore_errors=True)
-        if backup is not None and backup.exists():
+            if os.path.islink(str(target)):
+                os.unlink(str(target))
+            else:
+                shutil.rmtree(target, ignore_errors=True)
+        if backup is not None and os.path.lexists(str(backup)):
             os.replace(str(backup), str(target))
         raise
     return MaterializeResult(
@@ -461,6 +571,7 @@ def materialize_snapshot(
         content_sha256=stats.content_sha256,
         file_count=stats.file_count,
         total_size=stats.total_size,
+        backup_path=str(backup) if backup is not None else None,
     )
 
 
@@ -633,8 +744,12 @@ async def withdraw_personal_skill_publication(
     publication.updated_at = datetime.now()
     await session.flush()
     # 撤销后该快照再无用途（重新提交会为新版本号重新物化），顺手清掉，避免孤儿副本堆积。
-    # 用 getattr 容错：少数调用方/单测传的是轻量对象，缺字段时跳过清理即可，不能因此 500。
-    cleanup_publication_snapshot(getattr(version, "snapshot_path", None))
+    # 绑定到真实事务 after_commit：DB 回滚时快照保留，不会把仍为 PENDING 的记录弄成坏快照。
+    snapshot_to_clean = getattr(version, "snapshot_path", None)
+    _defer_disk_action(
+        session,
+        on_commit=lambda path=snapshot_to_clean: cleanup_publication_snapshot(path),
+    )
     return _publication_payload(publication, version)
 
 
@@ -650,6 +765,10 @@ async def submit_personal_skill(session: AsyncSession, *, user: dict[str, Any], 
             SkillPublication.source_personal_skill_id == skill_id,
         )
         .order_by(desc(SkillPublication.updated_at))
+        # 并发提交同一谱系时串行化：否则两个请求都先读「暂无 PENDING」并各自算出
+        # 同一个 vN，一个快照目录被另一个 os.replace 覆盖，或版本号撞唯一键后留下
+        # 一份没有 DB 记录的孤儿快照，之后用户永远卡在「快照已存在」。
+        .with_for_update()
     )
     publication = publication_result.scalars().first()
     if publication is None:
@@ -688,30 +807,47 @@ async def submit_personal_skill(session: AsyncSession, *, user: dict[str, Any], 
         publication_id=publication.id,
         version_number=next_version,
     )
-    version = SkillPublicationVersion(
-        id=str(uuid.uuid4()),
-        publication_id=publication.id,
-        version_number=next_version,
-        status="PENDING",
-        snapshot_path=snapshot.snapshot_path,
-        content_sha256=snapshot.content_sha256,
-        file_count=snapshot.file_count,
-        total_size=snapshot.total_size,
-        submitted_by=user_id,
-    )
-    session.add(version)
-    # 已经上线过的谱系重新提交新版本时，**线上版本仍然在线**（current_version 非空），
-    # publication.status 必须保持 PUBLISHED：此前无条件写 PENDING，会让「下架」彻底不可用
-    # ——下架要求 status=PUBLISHED，管理端的可下架列表也只列 PUBLISHED，于是作者提交一次
-    # 新版本，管理员就再也下架不了正在线上服务的那一版（真实故障）。是否有待审版本由
-    # **版本行**表达（payload.pending_version / version_status），不靠这条汇总状态。
-    publication.status = "PUBLISHED" if publication.current_version else "PENDING"
-    await session.flush()
-    await notify_skill_publication_reviewers(
+    # 快照已落盘但后续 DB 写入 / 通知任一步失败时，事务会回滚而目录不会自动消失；
+    # 不清理就会把 vN 永久占住（create_personal_skill_snapshot 遇到目录已存在会抛
+    # FileExistsError），作者之后再也提交不了这个技能。
+    snapshot_needs_rollback = False
+    try:
+        snapshot_needs_rollback = True
+        version = SkillPublicationVersion(
+            id=str(uuid.uuid4()),
+            publication_id=publication.id,
+            version_number=next_version,
+            status="PENDING",
+            snapshot_path=snapshot.snapshot_path,
+            content_sha256=snapshot.content_sha256,
+            file_count=snapshot.file_count,
+            total_size=snapshot.total_size,
+            submitted_by=user_id,
+        )
+        session.add(version)
+        # 已经上线过的谱系重新提交新版本时，**线上版本仍然在线**（current_version 非空），
+        # publication.status 必须保持 PUBLISHED：此前无条件写 PENDING，会让「下架」彻底不可用
+        # ——下架要求 status=PUBLISHED，管理端的可下架列表也只列 PUBLISHED，于是作者提交一次
+        # 新版本，管理员就再也下架不了正在线上服务的那一版（真实故障）。是否有待审版本由
+        # **版本行**表达（payload.pending_version / version_status），不靠这条汇总状态。
+        publication.status = "PUBLISHED" if publication.current_version else "PENDING"
+        await session.flush()
+        await notify_skill_publication_reviewers(
+            session,
+            publication=publication,
+            version=version,
+            submitted_by=user,
+        )
+        snapshot_needs_rollback = False
+    except Exception:
+        if snapshot_needs_rollback:
+            cleanup_publication_snapshot(snapshot.snapshot_path)
+        raise
+    # 即使函数内 flush/通知都成功，外层请求 commit() 仍可能回滚：绑定 after_rollback
+    # 回收新建快照目录，防止残留 vN 目录导致作者后续重新提交永久报 409。
+    _defer_disk_action(
         session,
-        publication=publication,
-        version=version,
-        submitted_by=user,
+        on_rollback=lambda p=snapshot.snapshot_path: cleanup_publication_snapshot(p),
     )
     return _publication_payload(publication, version)
 
@@ -733,9 +869,17 @@ async def list_my_publication_summaries(
     result = await session.execute(query)
     summaries: dict[str, dict[str, Any]] = {}
     for publication in result.scalars().all():
+        # 查询按 updated_at DESC 排序：同类历史脏数据（同一作者+技能存在多条谱系）时
+        # 必须保留最新那条，setdefault 让第一条（最新）胜出；覆盖写会把旧谱系的
+        # 状态盖掉新谱系，前端看到的发布状态/版本号全部错位。
+        if publication.source_personal_skill_id in summaries:
+            continue
         versions = await _versions_for_publication(session, publication.id)
         latest = versions[0] if versions else None
-        summaries[publication.source_personal_skill_id] = _publication_payload(publication, latest)
+        summaries.setdefault(
+            publication.source_personal_skill_id,
+            _publication_payload(publication, latest),
+        )
     return summaries
 
 
@@ -803,38 +947,129 @@ async def approve_publication(
         raise PublicationConflictError("publication version is no longer pending")
     reviewer_id = _user_id(reviewer)
     platform_id = publication.platform_skill_id or _platform_skill_id(publication.name, publication.id)
+
+    # 复用 platform_skill_id 前先确认同名平台目录不是别人的技能。只靠 DB 唯一索引
+    # 挡不住「同名目录已由人工/旧流程放进技能库」的情况：materialize 会把它整份替换，
+    # 发布完别人在线的技能就静默消失了。目录 SKILL.md 里的 platform_skill_id /
+    # publication_id 匹配本谱系才允许复用；无元数据时再查有没有其它谱系占用该 ID。
+    existing_target = Path(os.path.abspath(settings.SKILLS_DIR)) / platform_id
+    if os.path.lexists(str(existing_target)):
+        conflict = _platform_skill_dir_belongs_to_other_lineage(
+            existing_target,
+            platform_skill_id=platform_id,
+            publication_id=publication.id,
+        )
+        if conflict is None:
+            # 目录存在且无谱系元数据（常见于管理员手工创建、ZIP 导入或内置平台技能）：
+            # 只有本谱系此前已正式占用过该 platform_skill_id（存量未写 metadata 的旧发布）
+            # 才允许复用；首次发布的新谱系撞上已有无元数据目录一律判冲突，禁止静默覆盖。
+            if publication.platform_skill_id != platform_id:
+                conflict = True
+            else:
+                other_publication = await session.execute(
+                    select(SkillPublication.id)
+                    .where(
+                        SkillPublication.platform_skill_id == platform_id,
+                        SkillPublication.id != publication.id,
+                    )
+                    .limit(1)
+                )
+                conflict = other_publication.first() is not None
+        if conflict:
+            raise PublicationConflictError(
+                f"平台技能目录 {platform_id} 已被其他技能谱系占用，无法覆盖；请先处理该目录"
+            )
     materialized = materialize_snapshot(
         snapshot_path=version.snapshot_path,
         platform_skill_id=platform_id,
         version_number=version.version_number,
         publication_id=publication.id,
+        keep_backup=True,
     )
-    await session.execute(
-        update(SkillPublicationVersion)
-        .where(
-            SkillPublicationVersion.publication_id == publication.id,
-            SkillPublicationVersion.status == "APPROVED",
+    backup_path = materialized.backup_path
+    try:
+        await session.execute(
+            update(SkillPublicationVersion)
+            .where(
+                SkillPublicationVersion.publication_id == publication.id,
+                SkillPublicationVersion.status == "APPROVED",
+            )
+            .values(status="SUPERSEDED")
         )
-        .values(status="SUPERSEDED")
+        now = datetime.now()
+        publication.platform_skill_id = platform_id
+        publication.current_version = version.version_number
+        publication.status = "PUBLISHED"
+        # 重新上架要清掉上一次下架的审计痕迹：否则管理端会一边显示"已发布"、一边带着
+        # revoked_at/revoked_by（"这版什么时候被下架的"变成误导信息）。
+        if getattr(publication, "revoked_at", None) is not None:
+            publication.revoked_at = None
+            publication.revoked_by = None
+        publication.updated_at = now
+        version.status = "APPROVED"
+        version.reviewed_by = reviewer_id
+        version.reviewed_at = now
+        version.published_at = now
+        version.materialized_path = materialized.materialized_path
+        await session.flush()
+    except Exception:
+        _restore_materialized_backup(materialized.materialized_path, backup_path)
+        raise
+
+    source_user_id = publication.source_user_id
+
+    def _on_approve_commit() -> None:
+        if backup_path:
+            shutil.rmtree(backup_path, ignore_errors=True)
+        clear_published_skill_lineage_cache(source_user_id)
+
+    _defer_disk_action(
+        session,
+        on_commit=_on_approve_commit,
+        on_rollback=lambda tp=materialized.materialized_path, bp=backup_path: _restore_materialized_backup(
+            tp, bp
+        ),
     )
-    now = datetime.now()
-    publication.platform_skill_id = platform_id
-    publication.current_version = version.version_number
-    publication.status = "PUBLISHED"
-    # 重新上架要清掉上一次下架的审计痕迹：否则管理端会一边显示"已发布"、一边带着
-    # revoked_at/revoked_by（"这版什么时候被下架的"变成误导信息）。
-    if getattr(publication, "revoked_at", None) is not None:
-        publication.revoked_at = None
-        publication.revoked_by = None
-    publication.updated_at = now
-    version.status = "APPROVED"
-    version.reviewed_by = reviewer_id
-    version.reviewed_at = now
-    version.published_at = now
-    version.materialized_path = materialized.materialized_path
-    await session.flush()
-    clear_published_skill_lineage_cache(publication.source_user_id)
     return _publication_payload(publication, version)
+
+
+def _platform_skill_dir_belongs_to_other_lineage(
+    target_dir: Path,
+    *,
+    platform_skill_id: str,
+    publication_id: str,
+) -> bool | None:
+    """判断已存在的平台技能目录是否属于别的谱系。
+
+    返回 ``True``=其它谱系占用（必须拒绝）；``False``=就是本谱系的目录（可以覆盖）；
+    ``None``=没有可判定元数据（调用方需再核查本谱系历史占用及 DB）。
+    """
+    if target_dir.is_symlink():
+        return True
+    skill_md = target_dir / "SKILL.md"
+    if not target_dir.is_dir() or skill_md.is_symlink() or not skill_md.is_file():
+        # 同名目录不是有效平台技能目录，照样视为占用：materialize 会整份替换它，
+        # 不能把里面可能存在的用户数据静默删掉。
+        return True
+    try:
+        meta = parse_skill_frontmatter(platform_skill_id, str(skill_md))
+    except Exception:
+        return True
+    existing_platform_id = str(meta.get("platform_skill_id") or "").strip()
+    existing_publication_id = str(meta.get("publication_id") or "").strip()
+    # publication_id 是更稳定的谱系身份：旧版 rename 曾经只改目录/DB 没同步 SKILL.md
+    # 的 platform_skill_id，这种存量目录的 publication_id 仍然匹配本谱系，必须允许
+    # 覆盖并由 _write_platform_metadata 顺手把旧 platform 字段修正。反过来两者都在
+    # 但 publication_id 是别家的，即使 platform 同名也绝对不能让。
+    if existing_publication_id:
+        return existing_publication_id != publication_id
+    if existing_platform_id:
+        # 仅有 platform_skill_id（无 publication_id）且不匹配时必属他家；
+        # 匹配时返回 None 交由调用方继续核验本谱系历史占用及 DB 无其他谱系冲突。
+        if existing_platform_id != platform_skill_id:
+            return True
+        return None
+    return None
 
 
 async def reject_publication(
@@ -867,8 +1102,12 @@ async def reject_publication(
         # 此前写回 "PENDING"，于是列表里出现「状态待审、却一条待审版本都没有」的幽灵记录。
         publication.status = "UNPUBLISHED"
     await session.flush()
-    # 驳回的版本永远不会再被 approve（approve 只接受 PENDING），快照就此作废，顺手清掉
-    cleanup_publication_snapshot(getattr(version, "snapshot_path", None))
+    # 驳回的版本永远不会再被 approve（approve 只接受 PENDING），快照在真实 commit 后回收
+    snapshot_to_clean = getattr(version, "snapshot_path", None)
+    _defer_disk_action(
+        session,
+        on_commit=lambda path=snapshot_to_clean: cleanup_publication_snapshot(path),
+    )
     return _publication_payload(publication, version)
 
 
@@ -1044,20 +1283,25 @@ async def revoke_published_version(
     version.review_comment = comment.strip()
     version.reviewed_by = _user_id(reviewer)
     version.reviewed_at = now
+    # 物化位置与下架状态一起落库（下面 commit 后再按 recorded_path 删目录）
+    version.materialized_path = None
     publication.status = "UNPUBLISHED"
     publication.current_version = None
     publication.revoked_at = now
     publication.revoked_by = _user_id(reviewer)
     publication.updated_at = now
     await session.flush()
-    # 先 flush 再删目录：flush 失败时目录原样保留（整个事务回滚，DB 与磁盘一致）；
-    # 反过来的顺序一旦 flush 失败，就会出现「目录已删、库里仍写着已发布」。
-    remove_materialized_skill(
-        platform_skill_id=platform_id, materialized_path=recorded_path
-    )
-    # 目录已删，物化位置如实置空（下架后由重新审核重新物化）
-    version.materialized_path = None
-    clear_published_skill_lineage_cache(publication.source_user_id)
+    # 磁盘删除与血缘缓存清理延后至真实事务 commit() 之后：
+    # 若外层 commit 失败回滚，线上目录仍完好无损，并发读也不会把未提交旧状态回填进 30s 缓存。
+    source_user_id = publication.source_user_id
+
+    def _on_revoke_commit() -> None:
+        remove_materialized_skill(
+            platform_skill_id=platform_id, materialized_path=recorded_path
+        )
+        clear_published_skill_lineage_cache(source_user_id)
+
+    _defer_disk_action(session, on_commit=_on_revoke_commit)
     return _publication_payload(publication, version)
 
 

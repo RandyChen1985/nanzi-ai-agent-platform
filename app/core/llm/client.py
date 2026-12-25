@@ -6,7 +6,9 @@ from typing import Optional, Any
 from app.core.config import settings
 from app.services.ai.runtime.agentscope.models import (
     AgentScopeModelConfig,
+    _sampling_temperature,
     create_openai_chat_model,
+    create_openai_response_model,
 )
 from app.services.ai.runtime.agentscope.request_timeout import (
     LLM_REQUEST_READ_TIMEOUT_KEY,
@@ -17,6 +19,7 @@ from app.services.ai.model_credential_resolver import resolve_model_api_key
 from app.core.context import get_execution_option
 from app.services.ai.reasoning import UNSET, resolve_reasoning_settings
 from app.services.ai.temperature import session_temperature_override
+from app.schemas.ai_model import normalize_legacy_supported_reasoning_efforts
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +28,7 @@ logger = logging.getLogger(__name__)
 class AgentScopeLLMHandle:
     native_model: Any
     model_name: str
-    temperature: float
+    temperature: float | None
     streaming: bool
     api_base_url: str | None = None
     tool_schemas: list[dict[str, Any]] | None = None
@@ -125,6 +128,9 @@ class LLMFactory:
         reasoning_effort: str | None = None,
         read_timeout: float | None = None,
         source: str | None = None,
+        api_protocol: str | None = None,
+        supported_reasoning_efforts: list[str] | tuple[str, ...] | None = None,
+        custom_headers: dict[str, str] | None = None,
     ) -> AgentScopeLLMHandle:
         final_api_key = api_key or (settings.LLM_API_KEY if settings.LLM_API_KEY else None)
         final_base_url = base_url or (settings.LLM_BASE_URL if settings.LLM_BASE_URL else None)
@@ -147,22 +153,36 @@ class LLMFactory:
             masked_key,
         )
 
-        native_model = create_openai_chat_model(
-            AgentScopeModelConfig(
-                api_key=final_api_key,
-                base_url=final_base_url,
-                model=final_model,
-                provider=provider,
-                temperature=float(final_temp),
-                streaming=streaming,
-                context_size=context_size,
-                max_output_tokens=max_output_tokens,
-                thinking_enable=thinking_enable,
-                thinking_capable=thinking_capable,
-                reasoning_effort=reasoning_effort,
-                read_timeout=read_timeout,
-            )
+        protocol = "responses" if api_protocol == "responses" else "chat_completions"
+        model_config = AgentScopeModelConfig(
+            api_key=final_api_key,
+            base_url=final_base_url,
+            model=final_model,
+            provider=provider,
+            temperature=float(final_temp),
+            streaming=streaming,
+            context_size=context_size,
+            max_output_tokens=max_output_tokens,
+            thinking_enable=thinking_enable,
+            thinking_capable=thinking_capable,
+            reasoning_effort=reasoning_effort,
+            read_timeout=read_timeout,
+            api_protocol=protocol,
+            supported_reasoning_efforts=(
+                tuple(supported_reasoning_efforts)
+                if supported_reasoning_efforts is not None
+                else None
+            ),
+            custom_headers=(
+                tuple((str(key), str(value)) for key, value in custom_headers.items())
+                if custom_headers
+                else ()
+            ),
         )
+        if protocol == "responses":
+            native_model = create_openai_response_model(model_config)
+        else:
+            native_model = create_openai_chat_model(model_config)
 
         return AgentScopeLLMHandle(
             # 应用层兜底：httpx 的 read timeout 语义是「相邻两次数据到达的间隔」，
@@ -172,7 +192,7 @@ class LLMFactory:
             # 而主助手链路正是从那条路进来的。
             native_model=guard_model_stream_idle(native_model, read_timeout),
             model_name=final_model,
-            temperature=float(final_temp),
+            temperature=_sampling_temperature(model_config),
             streaming=streaming,
             api_base_url=final_base_url,
             source=source,
@@ -192,6 +212,10 @@ async def get_llm_async(streaming: bool = False, **kwargs) -> Optional[AgentScop
     2. ai_models table lookup if model name matches
     3. system_configs / environment fallback
     """
+    # 管理端连接测试已经解析了本次表单的 key / base_url / protocol。若继续按 model_id
+    # 反查 ai_models，空 api_key 会回填原模型的密钥并发往本次填写的 URL，已停用模型
+    # 也会被 registry 拒绝而无法测试。需要环境兜底时仍保留下面的系统默认配置回退。
+    skip_registry_lookup = bool(kwargs.pop("skip_registry_lookup", False))
     ignore_session_reasoning_overrides = bool(
         kwargs.pop("ignore_session_reasoning_overrides", False)
     )
@@ -199,6 +223,12 @@ async def get_llm_async(streaming: bool = False, **kwargs) -> Optional[AgentScop
     ignore_session_temperature = bool(
         kwargs.pop("ignore_session_temperature", False)
     )
+    explicit_thinking_config = bool(
+        kwargs.pop("explicit_thinking_config", False)
+    )
+    custom_headers_provided = "custom_headers" in kwargs
+    custom_headers = kwargs.get("custom_headers")
+    reasoning_effort_was_provided = "reasoning_effort" in kwargs
     db_model_name = await ConfigServiceProxy.get("llm_model_name")
     model = kwargs.get("model") or db_model_name or settings.LLM_MODEL_NAME or "default-model"
 
@@ -207,12 +237,18 @@ async def get_llm_async(streaming: bool = False, **kwargs) -> Optional[AgentScop
     context_size = kwargs.get("context_size")
     max_output_tokens = kwargs.get("max_output_tokens")
     provider = kwargs.get("provider")
+    api_protocol = kwargs.get("api_protocol")
     thinking_enable = kwargs.get("thinking_enable")
     thinking_capable = kwargs.get("thinking_capable")
     reasoning_effort = kwargs.get("reasoning_effort")
+    supported_reasoning_efforts = kwargs.get("supported_reasoning_efforts")
 
-    lookup_result = _lookup_ai_model_record(model)
-    ai_model = await lookup_result if inspect.isawaitable(lookup_result) else lookup_result
+    ai_model = None
+    if not skip_registry_lookup:
+        lookup_result = _lookup_ai_model_record(model)
+        ai_model = await lookup_result if inspect.isawaitable(lookup_result) else lookup_result
+    if ai_model and api_protocol is None:
+        api_protocol = getattr(ai_model, "api_protocol", None)
     if ai_model:
         base_url = base_url or getattr(ai_model, "api_base_url", None)
         provider = provider or getattr(ai_model, "provider", None)
@@ -249,42 +285,73 @@ async def get_llm_async(streaming: bool = False, **kwargs) -> Optional[AgentScop
             else getattr(ai_model, "max_output_tokens", None)
         )
         registered_thinking_enable = bool(getattr(ai_model, "thinking_enable", False))
+        if thinking_capable is not None:
+            registered_thinking_enable = bool(thinking_capable)
         thinking_capable = registered_thinking_enable
         registered_reasoning_effort = getattr(ai_model, "reasoning_effort", None)
-        reasoning_settings = resolve_reasoning_settings(
-            thinking_enable=registered_thinking_enable,
-            reasoning_effort=registered_reasoning_effort,
-            thinking_only=bool(getattr(ai_model, "thinking_only", False)),
-            allow_disable_thinking=bool(getattr(ai_model, "allow_disable_thinking", True)),
-            supported_reasoning_efforts=getattr(ai_model, "supported_reasoning_efforts", None),
-            overrides={
-                "thinking_enable": (
-                    thinking_enable
-                    if thinking_enable is not None
-                    else (
-                        UNSET
-                        if ignore_session_reasoning_overrides
-                        else get_execution_option("thinking_enable", UNSET)
-                    )
-                ),
-                "reasoning_effort": (
-                    reasoning_effort
-                    if reasoning_effort is not None
-                    else (
-                        UNSET
-                        if ignore_session_reasoning_overrides
-                        else get_execution_option("reasoning_effort", UNSET)
-                    )
-                ),
-            },
+        if supported_reasoning_efforts is None:
+            supported_reasoning_efforts = getattr(
+                ai_model,
+                "supported_reasoning_efforts",
+                None,
+            )
+        supported_reasoning_efforts = normalize_legacy_supported_reasoning_efforts(
+            supported_reasoning_efforts
         )
-        thinking_enable = reasoning_settings.thinking_enable
-        reasoning_effort = reasoning_settings.reasoning_effort
+        if explicit_thinking_config:
+            # test-config already resolved the form's effective thinking state;
+            # do not re-apply the registered model's defaults on top of it.
+            thinking_enable = bool(thinking_enable)
+        else:
+            reasoning_settings = resolve_reasoning_settings(
+                thinking_enable=registered_thinking_enable,
+                reasoning_effort=registered_reasoning_effort,
+                thinking_only=bool(getattr(ai_model, "thinking_only", False)),
+                allow_disable_thinking=bool(getattr(ai_model, "allow_disable_thinking", True)),
+                supported_reasoning_efforts=supported_reasoning_efforts,
+                overrides={
+                    "thinking_enable": (
+                        thinking_enable
+                        if thinking_enable is not None
+                        else (
+                            UNSET
+                            if ignore_session_reasoning_overrides
+                            else get_execution_option("thinking_enable", UNSET)
+                        )
+                    ),
+                    "reasoning_effort": (
+                        reasoning_effort
+                        if reasoning_effort is not None
+                        else (
+                            UNSET
+                            if ignore_session_reasoning_overrides
+                            else get_execution_option("reasoning_effort", UNSET)
+                        )
+                    ),
+                },
+            )
+            thinking_enable = reasoning_settings.thinking_enable
+            reasoning_effort = reasoning_settings.reasoning_effort
+            if reasoning_effort_was_provided and kwargs.get("reasoning_effort") is None:
+                reasoning_effort = None
+    elif supported_reasoning_efforts is not None:
+        supported_reasoning_efforts = normalize_legacy_supported_reasoning_efforts(
+            supported_reasoning_efforts
+        )
 
     if not api_key:
         api_key = await ConfigServiceProxy.get("llm_api_key") or settings.LLM_API_KEY
     if not base_url:
         base_url = await ConfigServiceProxy.get("llm_base_url") or settings.LLM_BASE_URL
+
+    if ai_model is not None and not custom_headers_provided:
+        from app.services.ai.model_custom_headers import resolve_model_custom_headers
+
+        custom_headers = await resolve_model_custom_headers(
+            getattr(ai_model, "custom_headers", None),
+            target_url=base_url,
+            model_ref=model,
+        )
 
     db_temp = await ConfigServiceProxy.get("llm_temperature")
     # 显式入参 > 会话级覆盖 > 系统全局：会话覆盖此前在这条通道上被完全忽略，
@@ -331,7 +398,13 @@ async def get_llm_async(streaming: bool = False, **kwargs) -> Optional[AgentScop
         factory_kwargs["thinking_capable"] = thinking_capable
     if reasoning_effort is not None:
         factory_kwargs["reasoning_effort"] = reasoning_effort
+    if supported_reasoning_efforts is not None:
+        factory_kwargs["supported_reasoning_efforts"] = supported_reasoning_efforts
+    if api_protocol and api_protocol != "chat_completions":
+        factory_kwargs["api_protocol"] = api_protocol
     if source is not None:
         factory_kwargs["source"] = source
+    if custom_headers:
+        factory_kwargs["custom_headers"] = dict(custom_headers)
 
     return LLMFactory.get_chat_model(**factory_kwargs)

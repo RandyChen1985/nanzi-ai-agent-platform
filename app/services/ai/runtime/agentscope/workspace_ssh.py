@@ -86,6 +86,33 @@ _REMOTE_DATA_DIR = "data"
 _REMOTE_SKILLS_DIR = "skills"
 _REMOTE_SESSIONS_DIR = "sessions"
 
+#: 同一 SSH 账号下的用户隔离根；实际工作区在 ``<remote_workdir>/.nanzi-users/<user_key>``。
+SSH_USER_ROOT_DIRNAME = ".nanzi-users"
+
+
+def ssh_user_remote_workdir(
+    base_remote_workdir: str | None,
+    skill_namespace: str | None,
+) -> str:
+    """返回某个用户在 SSH 远端真正的工作区根。
+
+    提示词、目录清单、路径翻译与 :class:`SshWorkspace` 必须共用这一处，不能各自
+    拼 ``<remote_workdir>/skills/<user_key>``（Bash 的 cwd 已经下移到用户根）。
+    """
+    base = str(base_remote_workdir or SSH_REMOTE_WORKDIR).strip().rstrip("/")
+    base = base or SSH_REMOTE_WORKDIR
+    namespace = str(skill_namespace or "").strip().strip("/")
+    if not namespace:
+        return base
+    if (
+        namespace in {".", ".."}
+        or "/" in namespace
+        or "\\" in namespace
+        or not re.fullmatch(r"[A-Za-z0-9._-]+", namespace)
+    ):
+        raise ValueError(f"invalid skill_namespace: {skill_namespace!r}")
+    return posixpath.join(base, SSH_USER_ROOT_DIRNAME, namespace)
+
 
 @dataclass(frozen=True)
 class _ExecResult:
@@ -335,6 +362,7 @@ class SshWorkspace(WorkspaceBase):
         remote_workdir: str = SSH_REMOTE_WORKDIR,
         default_mcps: list[MCPClient] | None = None,
         skill_paths: list[str] | None = None,
+        skill_namespace: str = "",
         **kwargs: Any,
     ) -> None:
         super().__init__(workspace_id=workspace_id)
@@ -344,12 +372,35 @@ class SshWorkspace(WorkspaceBase):
         self.auth_type = (auth_type or "password").lower()
         self.password = password or ""
         self.private_key = private_key or ""
-        self.remote_workdir = remote_workdir or SSH_REMOTE_WORKDIR
+        self.base_remote_workdir = remote_workdir or SSH_REMOTE_WORKDIR
+        # 内部访问（read/glob/bash cwd）必须落在用户自己的根下；只把 skills 子目录
+        # 命名空间化仍会让同根下其它用户的 skills / sessions / data 可被相对路径枚举。
+        self.remote_workdir = self.base_remote_workdir
         self.workdir = self.remote_workdir
+        # 技能副本按用户隔离：同一个远端工作区若被多个账号共用，不加命名空间时
+        # 「第一个用户先 seed 就占住全平台 skills/」——后登录的人能读到前一人的技能，
+        # 禁用/白名单变更也永远不会重播种。
+        raw_ns = str(skill_namespace or "").strip().strip("/")
+        if raw_ns:
+            if (
+                raw_ns in {".", ".."}
+                or "/" in raw_ns
+                or "\\" in raw_ns
+                or not re.fullmatch(r"[A-Za-z0-9._-]+", raw_ns)
+            ):
+                raise ValueError(f"invalid skill_namespace: {skill_namespace!r}")
+        self.skill_namespace = raw_ns
+        if self.skill_namespace:
+            self.remote_workdir = ssh_user_remote_workdir(
+                self.base_remote_workdir, self.skill_namespace
+            )
+        self.workdir = self.remote_workdir
+        self.skills_dir = posixpath.join(self.remote_workdir, _REMOTE_SKILLS_DIR)
 
         # ── seed-only ───────────────────────────────────────────
         self.default_mcps: list[MCPClient] = list(default_mcps or [])
         self.skill_paths: list[str] = list(skill_paths or [])
+        self._last_seeded_fingerprint: str | None = None
 
         # ── runtime state ───────────────────────────────────────
         self.is_alive = False
@@ -721,7 +772,7 @@ class SshWorkspace(WorkspaceBase):
                 )
             )
 
-    async def _write_many(self, files: Mapping[str, bytes]) -> None:
+    async def _write_many(self, files: Mapping[str, bytes]) -> set[str]:
         """Write several remote files over a **single** ssh connection.
 
         Seeding one skill per connection costs an ssh handshake (multi-second on
@@ -732,7 +783,7 @@ class SshWorkspace(WorkspaceBase):
         """
         resolved = {self._remote_abspath(p): c for p, c in files.items()}
         if not resolved:
-            return
+            return set()
         payload = json.dumps(
             {p: base64.b64encode(c).decode("utf-8") for p, c in resolved.items()}
         )
@@ -769,11 +820,20 @@ class SshWorkspace(WorkspaceBase):
                     or f"exit code {res.exit_code}"
                 )
             )
+        raw_stdout = res.stdout.decode("utf-8", "replace").strip()
+        if not raw_stdout:
+            return set(resolved)
         try:
-            report = json.loads(res.stdout.decode("utf-8", "replace").strip() or "{}")
+            report = json.loads(raw_stdout)
         except ValueError:
-            return
-        failed = report.get("errors") or {}
+            return set(resolved)
+        if not isinstance(report, dict) or "written" not in report:
+            return set(resolved)
+        failed = report.get("errors")
+        if failed is None:
+            failed = {}
+        if not isinstance(failed, dict):
+            return set(resolved)
         if failed:
             logger.warning(
                 "SshWorkspace: %d of %d seeded file(s) failed: %s",
@@ -781,6 +841,7 @@ class SshWorkspace(WorkspaceBase):
                 len(resolved),
                 _summarize_ssh_diagnostics(json.dumps(failed, ensure_ascii=False)),
             )
+        return {str(path) for path in failed}
 
     # ── lifecycle ───────────────────────────────────────────────
 
@@ -814,7 +875,7 @@ class SshWorkspace(WorkspaceBase):
         mkdir_res = await self._exec(
             "mkdir -p "
             f"{shlex.quote(self.remote_workdir)}/{_REMOTE_DATA_DIR} "
-            f"{shlex.quote(self.remote_workdir)}/{_REMOTE_SKILLS_DIR} "
+            f"{shlex.quote(self.skills_dir)} "
             f"{shlex.quote(self.remote_workdir)}/{_REMOTE_SESSIONS_DIR} "
             f"{shlex.quote(self.remote_workdir)}"
         )
@@ -868,11 +929,12 @@ class SshWorkspace(WorkspaceBase):
         await self._exec(
             f"rm -rf {shlex.quote(self.remote_workdir)}/{_REMOTE_SESSIONS_DIR} "
             f"{shlex.quote(self.remote_workdir)}/{_REMOTE_DATA_DIR} "
-            f"{shlex.quote(self.remote_workdir)}/{_REMOTE_SKILLS_DIR} && "
+            f"{shlex.quote(self.skills_dir)} && "
             f"mkdir -p {shlex.quote(self.remote_workdir)}/{_REMOTE_DATA_DIR} "
-            f"{shlex.quote(self.remote_workdir)}/{_REMOTE_SKILLS_DIR} "
+            f"{shlex.quote(self.skills_dir)} "
             f"{shlex.quote(self.remote_workdir)}/{_REMOTE_SESSIONS_DIR}"
         )
+        self._last_seeded_fingerprint = None
 
     # ── introspection ───────────────────────────────────────────
 
@@ -894,7 +956,7 @@ class SshWorkspace(WorkspaceBase):
 
     async def list_skills(self) -> list[Skill]:
         """List remote ``skills/`` entries (mirrors the container policy)."""
-        base = posixpath.join(self.remote_workdir, _REMOTE_SKILLS_DIR)
+        base = self.skills_dir
         found = (await self._exec(f"find {shlex.quote(base)} -name SKILL.md 2>/dev/null"))
         out = (
             found.stdout.decode(errors="replace")
@@ -924,17 +986,16 @@ class SshWorkspace(WorkspaceBase):
 
     def _skill_targets(self, dirname: str) -> tuple[str, bytes]:
         """Local skill ``SKILL.md`` → (remote target path, payload bytes)."""
-        skill_path = os.path.join(dirname, "SKILL.md")
+        norm_dir = os.path.normpath(dirname)
+        name = os.path.basename(norm_dir)
+        if not name or name in {".", ".."}:
+            raise ValueError(f"invalid skill directory: {dirname!r}")
+        skill_path = os.path.join(norm_dir, "SKILL.md")
         if not os.path.isfile(skill_path):
             raise FileNotFoundError(dirname)
         with open(skill_path, encoding="utf-8") as fh:
             content = fh.read()
-        target = posixpath.join(
-            self.remote_workdir,
-            _REMOTE_SKILLS_DIR,
-            os.path.basename(dirname),
-            "SKILL.md",
-        )
+        target = posixpath.join(self.skills_dir, name, "SKILL.md")
         return target, content.encode("utf-8")
 
     async def add_skill(self, dirname: str) -> None:
@@ -944,7 +1005,10 @@ class SshWorkspace(WorkspaceBase):
 
     async def remove_skill(self, dirname: str) -> None:
         """Remove a remote skill directory (KeyError when missing)."""
-        target = posixpath.join(self.remote_workdir, _REMOTE_SKILLS_DIR, os.path.basename(dirname))
+        name = os.path.basename(os.path.normpath(dirname))
+        if not name or name in {".", ".."}:
+            raise ValueError(f"invalid skill directory: {dirname!r}")
+        target = posixpath.join(self.skills_dir, name)
         res = await self._exec(f"rm -rf {shlex.quote(target)} && test ! -e {shlex.quote(target)}")
         if res.exit_code != 0:
             raise KeyError(dirname)
@@ -991,23 +1055,104 @@ class SshWorkspace(WorkspaceBase):
         except Exception as e:  # noqa: BLE001
             logger.warning("SshWorkspace: failed to save remote .mcp: %s", e)
 
-    async def _seed_skills(self) -> None:
-        """Seed local ``skill_paths`` into remote ``skills/`` once.
+    def _skill_snapshot_fingerprint(self) -> str:
+        """本地允许技能集合的快照指纹（SshWorkspace 只复制 SKILL.md）。"""
+        hasher = hashlib.sha256()
+        for path in sorted(
+            self.skill_paths,
+            key=lambda item: (os.path.basename(os.path.normpath(item)), item),
+        ):
+            name = os.path.basename(os.path.normpath(path))
+            hasher.update(name.encode("utf-8", "surrogatepass"))
+            hasher.update(b"\0")
+            try:
+                with open(os.path.join(path, "SKILL.md"), "rb") as handle:
+                    hasher.update(handle.read())
+            except OSError:
+                hasher.update(b"<missing-skill-md>")
+            hasher.update(b"\0")
+        return hasher.hexdigest()
 
-        All skills travel in one batched write: a per-skill ssh round-trip
-        (16 skills here) easily exceeds the 60s workspace prewarm budget of the
-        chat pipeline on a high-latency remote host.
+    async def _seed_skills(self) -> None:
+        """Seed local ``skill_paths`` into remote ``skills/``.
+
+        旧的无命名空间布局保留「已有内容就尊重用户状态」的兼容行为；生产路径
+        （每用户一个 skill_namespace）会比对远端快照指纹：权限/技能内容变化后清空
+        该用户自己的技能副本并重播种，既不会跨用户读到别人的技能，也不会在复用
+        远端沙箱时继续挂着已禁用/被撤权的旧技能。
         """
-        if not self.skill_paths:
+        if not self.skill_namespace:
+            if not self.skill_paths:
+                return
+            try:
+                existing = await self._exec(
+                    f"ls -A {shlex.quote(self.skills_dir)} 2>/dev/null"
+                )
+                if existing.stdout.strip():
+                    return  # already populated — respect user state
+            except Exception:  # noqa: BLE001
+                return
+            pending: dict[str, bytes] = {}
+            for path in self.skill_paths:
+                try:
+                    target, payload = self._skill_targets(path)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("SshWorkspace: skip skill %r: %s", path, e)
+                    continue
+                pending[target] = payload
+            if not pending:
+                return
+            try:
+                await self._write_many(pending)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(
+                    "SshWorkspace: failed to seed %d skill(s): %s", len(pending), e
+                )
             return
+
+        fingerprint = self._skill_snapshot_fingerprint()
+        marker_path = posixpath.join(self.skills_dir, ".nanzi-skills-fingerprint")
         try:
-            existing = (await self._exec(f"ls -A {shlex.quote(posixpath.join(self.remote_workdir, _REMOTE_SKILLS_DIR))} 2>/dev/null"))
-            if existing.stdout.strip():
-                return  # already populated — respect user state
+            existing = await self._exec(
+                f"ls -A {shlex.quote(self.skills_dir)} 2>/dev/null"
+            )
+            listed = existing.stdout.strip()
         except Exception:  # noqa: BLE001
             return
+        recorded = ""
+        if listed:
+            try:
+                recorded = (await self._read(marker_path)).decode(
+                    "utf-8", "replace"
+                ).strip()
+            except Exception:  # noqa: BLE001
+                recorded = ""
+        if recorded == fingerprint:
+            self._last_seeded_fingerprint = fingerprint
+            return
+        if listed:
+            # 这个目录由平台按用户独占管理（skill_namespace 非空）。管理员手工放的
+            # 内容不属于这里的契约：指纹文件被删或快照过期时都必须清空重播种，
+            # 否则用户只需 rm 指纹就能让已禁用/下架的旧技能永久残留。
+            wiped = await self._exec(
+                f"rm -rf {shlex.quote(self.skills_dir)} && "
+                f"mkdir -p {shlex.quote(self.skills_dir)}"
+            )
+            if wiped.exit_code != 0:
+                logger.warning(
+                    "SshWorkspace: failed to reset stale skill snapshot %s: %s",
+                    self.skills_dir,
+                    _summarize_ssh_diagnostics(wiped.stderr),
+                )
+                return
 
-        pending: dict[str, bytes] = {}
+        # 先放「未完成」标记：它必须是这一批 JSON 的第一个键（_write_many 远端按
+        # 键序逐项写）。只要部分技能/最终标记写入失败，下一次看到 recorded !=
+        # fingerprint 就会清空重播；否则 recorded==fingerprint 会把缺文件/缺标记的
+        # 残缺目录误判为最新。
+        pending: dict[str, bytes] = {
+            marker_path: f"pending:{fingerprint}".encode("utf-8")
+        }
         for path in self.skill_paths:
             try:
                 target, payload = self._skill_targets(path)
@@ -1015,14 +1160,62 @@ class SshWorkspace(WorkspaceBase):
                 logger.warning("SshWorkspace: skip skill %r: %s", path, e)
                 continue
             pending[target] = payload
-        if not pending:
-            return
         try:
-            await self._write_many(pending)
+            failed = await self._write_many(pending)
         except Exception as e:  # noqa: BLE001
             logger.warning(
                 "SshWorkspace: failed to seed %d skill(s): %s", len(pending), e
             )
+            failed = set(pending)
+        if failed:
+            logger.warning(
+                "SshWorkspace: %d of %d seeded file(s) failed; resetting snapshot for retry",
+                len(failed),
+                len(pending),
+            )
+            try:
+                reset = await self._exec(
+                    f"rm -rf {shlex.quote(self.skills_dir)} && "
+                    f"mkdir -p {shlex.quote(self.skills_dir)}"
+                )
+                if reset.exit_code != 0:
+                    logger.warning(
+                        "SshWorkspace: failed to reset incomplete skill snapshot %s",
+                        self.skills_dir,
+                    )
+            except Exception as e:  # noqa: BLE001
+                logger.warning("SshWorkspace: failed to reset incomplete skill snapshot: %s", e)
+            return
+        # 所有技能写成功后才把 marker 切到最终指纹；切换失败仍停在 pending，可重试。
+        try:
+            marker_failed = await self._write_many(
+                {marker_path: fingerprint.encode("utf-8")}
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning("SshWorkspace: failed to finalize skill snapshot: %s", e)
+            marker_failed = {marker_path}
+        if marker_failed:
+            logger.warning(
+                "SshWorkspace: failed to finalize skill snapshot %s (will retry)",
+                self.skills_dir,
+            )
+            return
+        self._last_seeded_fingerprint = fingerprint
+
+    async def refresh_skill_paths_if_changed(self, skill_paths: list[str] | None) -> bool:
+        """同会话复用远端 SSH 沙箱时检查技能快照指纹；变更则重播种。
+
+        无变更轮次仅在本地计算指纹并直接短路，不产生额外 SSH 往返。
+        """
+        if not self.skill_namespace or not self.is_alive:
+            return False
+        async with self._skill_lock:
+            self.skill_paths = list(skill_paths or [])
+            fingerprint = self._skill_snapshot_fingerprint()
+            if self._last_seeded_fingerprint == fingerprint:
+                return False
+            await self._seed_skills()
+            return True
 
     # ── offload ─────────────────────────────────────────────────
 

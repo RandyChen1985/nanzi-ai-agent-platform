@@ -41,6 +41,10 @@ const props = withDefaults(
     pickerEndpoint?: string
     /** 传给候选接口的查询参数（如模型当前 provider / api_base_url）。 */
     pickerParams?: Record<string, string | number | boolean | null | undefined>
+    /** 已绑定但候选列表无此条目时收起态显示的警示文案（不传时沿用 placeholder）。 */
+    missingValueLabel?: string
+    /** 警示文案的悬停说明。 */
+    missingValueTitle?: string
   }>(),
   {
     modelValue: null,
@@ -51,6 +55,8 @@ const props = withDefaults(
     emptyHint: '',
     pickerEndpoint: '/api/portal/secrets/picker',
     pickerParams: () => ({}),
+    missingValueLabel: '',
+    missingValueTitle: '',
   },
 )
 
@@ -60,6 +66,8 @@ const emit = defineEmits<{
 }>()
 
 const loading = ref(false)
+const loadedOnce = ref(false)
+const loadFailed = ref(false)
 const open = ref(false)
 const query = ref('')
 const activeIndex = ref(-1)
@@ -162,8 +170,18 @@ const emptyText = computed(() => {
 })
 
 let loadSeq = 0
+let lastLoadedParamsKey = ''
+let paramsReloadTimer: ReturnType<typeof setTimeout> | null = null
+
+const serializedPickerParams = computed(() => JSON.stringify(props.pickerParams || {}))
+
 async function load() {
+  if (paramsReloadTimer !== null) {
+    clearTimeout(paramsReloadTimer)
+    paramsReloadTimer = null
+  }
   const seq = ++loadSeq
+  const paramsKey = serializedPickerParams.value
   loading.value = true
   try {
     const res = await axios.get(props.pickerEndpoint, { params: props.pickerParams })
@@ -171,8 +189,14 @@ async function load() {
     const groups = res.data?.data?.groups || {}
     mine.value = groups.mine || []
     shared.value = groups.shared || []
+    loadFailed.value = false
+    loadedOnce.value = true
+    lastLoadedParamsKey = paramsKey
   } catch (e) {
-    if (seq === loadSeq) console.error('加载凭据列表失败', e)
+    if (seq === loadSeq) {
+      loadFailed.value = true
+      console.error('加载凭据列表失败', e)
+    }
   } finally {
     if (seq === loadSeq) loading.value = false
   }
@@ -283,9 +307,19 @@ function onSearchKeydown(event: KeyboardEvent) {
     confirmActive()
   } else if (event.key === 'Escape') {
     event.preventDefault()
+    event.stopPropagation()
     close()
     triggerRef.value?.focus()
   }
+}
+
+function onDocumentKeydown(event: KeyboardEvent) {
+  if (!open.value || event.key !== 'Escape') return
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  event.stopPropagation()
+  close()
+  triggerRef.value?.focus()
 }
 
 function onDocumentPointerDown(event: MouseEvent) {
@@ -326,7 +360,15 @@ watch(
 watch(
   () => props.pickerParams,
   () => {
-    if (open.value) void load()
+    const nextKey = serializedPickerParams.value
+    if (nextKey === lastLoadedParamsKey) return
+    if (!open.value && !props.modelValue) return
+    if (paramsReloadTimer !== null) clearTimeout(paramsReloadTimer)
+    paramsReloadTimer = setTimeout(() => {
+      paramsReloadTimer = null
+      if (serializedPickerParams.value === lastLoadedParamsKey) return
+      if (open.value || props.modelValue) void load()
+    }, open.value ? 150 : 300)
   },
   { deep: true },
 )
@@ -334,17 +376,23 @@ watch(
 onMounted(() => {
   void load()
   document.addEventListener('mousedown', onDocumentPointerDown)
+  document.addEventListener('keydown', onDocumentKeydown, true)
   window.addEventListener('resize', onViewportChange)
   window.addEventListener('scroll', onViewportChange, true)
 })
 
 onBeforeUnmount(() => {
+  if (paramsReloadTimer !== null) {
+    clearTimeout(paramsReloadTimer)
+    paramsReloadTimer = null
+  }
   document.removeEventListener('mousedown', onDocumentPointerDown)
+  document.removeEventListener('keydown', onDocumentKeydown, true)
   window.removeEventListener('resize', onViewportChange)
   window.removeEventListener('scroll', onViewportChange, true)
 })
 
-defineExpose({ reload: load })
+defineExpose({ reload: load, open: openMenu })
 </script>
 
 <template>
@@ -368,6 +416,13 @@ defineExpose({ reload: load })
           v-if="selected.value_format === 'json'"
           class="shrink-0 rounded bg-primary/5 px-1 py-0.5 text-[10px] font-medium text-primary-dark"
         >结构化{{ selected.value_template ? ` · ${selected.value_template}` : '' }}</span>
+      </span>
+      <span
+        v-else-if="missingValueLabel && modelValue && loadedOnce && !loadFailed"
+        class="credential-picker-missing-badge truncate text-amber-700"
+        :title="missingValueTitle || missingValueLabel"
+      >
+        {{ missingValueLabel }}
       </span>
       <span v-else class="text-gray-400">{{ placeholder }}</span>
       <svg class="h-4 w-4 shrink-0 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">

@@ -1157,9 +1157,17 @@ class NotificationService:
         self_email = await EmailDeliveryService.resolve_self_email(user_id, db)
 
         include_self = config.get("include_self", True)   # 缺失默认 True，新老用户一致
-        recipients = EmailDeliveryService.compose_recipients(
-            self_email=self_email, include_self=include_self, extra=config.get("recipients")
-        )
+        try:
+            recipients = EmailDeliveryService.compose_recipients(
+                self_email=self_email,
+                include_self=include_self,
+                extra=config.get("recipients"),
+            )
+        except ValueError as exc:
+            # 历史配置里可能残留含 CR/LF 的收件人。这是业务配置错误，必须按
+            # (settings, [], reason) 返回给用户；若抛给 _send_with_retries，会被
+            # 当作传输故障退避重试，且就绪接口只报「状态读取失败」。
+            return settings, [], f"收件人配置无效：{exc}"
         if not recipients:
             # 兼容既有行为：自定义 SMTP 下 recipients 为空时原先回退发给 smtp_user。
             # 全局模式下不回退——发给发件账号自己是静默的错误投递。

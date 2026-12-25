@@ -347,7 +347,7 @@ async def _default_ai_generator(prompt: str) -> str:
         RuntimeMessage(role="system", content=[RuntimeContentBlock(type="text", text=AI_SYSTEM_PROMPT)]),
         RuntimeMessage(role="user", content=[RuntimeContentBlock(type="text", text=prompt)]),
     ]
-    return await chat_client_from_handle(llm).generate_text(messages, temperature=0.1)
+    return await chat_client_from_handle(llm).generate_text(messages)
 
 
 async def enrich_digest_with_ai(

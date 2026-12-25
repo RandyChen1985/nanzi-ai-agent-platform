@@ -1918,8 +1918,9 @@ async def delete_user(
         SkillShare.target_user_id == user_id,
     )
     share_rows = (await db.execute(select(SkillShare).where(share_scope))).scalars().all()
-    for share_row in share_rows:
-        remove_share_snapshot(share_row.snapshot_path)
+    share_snapshots_to_remove = [
+        share_row.snapshot_path for share_row in share_rows if share_row.snapshot_path
+    ]
     await db.execute(delete(SkillShare).where(share_scope))
 
     # 个人 MCP 分享：同样两个方向都清。payload 只是数据库里的 JSON 快照，
@@ -1994,9 +1995,16 @@ async def delete_user(
     )
 
     now = datetime.now()
+    revoked_platform_skill_ids: list[str] = []
+    pub_snapshots_to_remove: list[str] = []
+    revoked_materialized_targets: list[tuple[str, str | None]] = []
     publication_rows = (
         await db.execute(
-            select(SkillPublication).where(SkillPublication.source_user_id == user_id)
+            select(SkillPublication)
+            .where(SkillPublication.source_user_id == user_id)
+            # 与并发审批/下架串行：不加行锁时两边可能各自基于旧状态写回，
+            # 出现「刚被管理员下架的版本又被删除用户流程当成已发布」的半写结果。
+            .with_for_update()
         )
     ).scalars().all()
     for publication in publication_rows:
@@ -2004,17 +2012,21 @@ async def delete_user(
             await db.execute(
                 select(SkillPublicationVersion).where(
                     SkillPublicationVersion.publication_id == publication.id
-                )
+                ).with_for_update()
             )
         ).scalars().all()
+        recorded_materialized_path: str | None = None
         for version in versions:
             if version.status == "PENDING":
-                # 作者没了，待审版本不会再有人接，直接按「撤销」收尾（快照已无用）
+                # 作者没了，待审版本不会再有人接，直接按「撤销」收尾；磁盘快照待 db.commit() 后统一回收
                 version.status = "WITHDRAWN"
                 version.withdrawn_at = now
-                cleanup_publication_snapshot(version.snapshot_path)
+                if version.snapshot_path:
+                    pub_snapshots_to_remove.append(version.snapshot_path)
             elif version.status == "APPROVED":
                 # 保留 snapshot_path：与 revoke_published_version 一致，快照是物化来源
+                if version.materialized_path and not recorded_materialized_path:
+                    recorded_materialized_path = version.materialized_path
                 version.status = "REVOKED"
                 version.reviewed_at = now
                 # 系统动作，不指向任何用户：历史读侧据此显示「系统」，
@@ -2023,24 +2035,27 @@ async def delete_user(
                 version.materialized_path = None
                 if not (version.review_comment or "").strip():
                     version.review_comment = "作者账号已删除，平台版本随之下架"
-        if publication.status == "PUBLISHED":
+        # 在线判据是 current_version 非空（版本事实），不是会被「作者又提交了一版」
+        # 改写的汇总 status。历史数据里存在 status=PENDING 但仍在线发布过的谱系；
+        # 只看 status == PUBLISHED 会漏下架——目录删了、库里仍写着已发布。
+        if publication.current_version is not None or publication.status == "PUBLISHED":
             if publication.platform_skill_id:
-                # 先落库再删目录：flush 失败时目录原样保留，DB 与磁盘不会互相打脸
-                await db.flush()
-                try:
-                    remove_materialized_skill(platform_skill_id=publication.platform_skill_id)
-                except Exception as exc:  # 脏数据不能反过来让删用户失败
-                    logger.warning(
-                        "[Users] 删除用户 %s 时移除平台技能 %s 失败: %s",
-                        user_id,
-                        publication.platform_skill_id,
-                        exc,
-                    )
+                revoked_materialized_targets.append(
+                    (publication.platform_skill_id, recorded_materialized_path)
+                )
+                revoked_platform_skill_ids.append(publication.platform_skill_id)
             publication.current_version = None
             publication.revoked_at = now
+            # 本次是删除作者触发的系统下架，不指向任何用户（读侧显示「系统」）。
+            publication.revoked_by = None
         if publication.status in {"PUBLISHED", "PENDING"}:
             publication.status = "UNPUBLISHED"
-        publication.revoked_by = None
+        if publication.revoked_by == user_id:
+            # 已被其他管理员下架的历史记录必须保留下架人审计；只有下架人是
+            # 即将被删除的本人时，才为外键约束解绑。这里必须是独立 if：
+            # 重新提交后的记录可能 status=PENDING 但仍带着上一次自下架的 revoked_by，
+            # 若用 elif 会被上面的状态归一分支跳过，留下悬空外键。
+            publication.revoked_by = None
         publication.source_user_id = None
         publication.updated_at = now
 
@@ -2094,6 +2109,86 @@ async def delete_user(
     # 3. Finally delete the user
     await db.delete(user)
     await db.commit()
+
+    # 磁盘清理一律延后至 db.commit() 成功后执行，防止删除用户事务回滚却已永久删掉线上技能与快照
+    for snapshot_path in share_snapshots_to_remove:
+        try:
+            remove_share_snapshot(snapshot_path)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[Users] 删除用户 %s 后回收分享快照 %s 失败: %s",
+                user_id,
+                snapshot_path,
+                exc,
+            )
+    for snapshot_path in pub_snapshots_to_remove:
+        try:
+            cleanup_publication_snapshot(snapshot_path)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[Users] 删除用户 %s 后回收待审快照 %s 失败: %s",
+                user_id,
+                snapshot_path,
+                exc,
+            )
+    for platform_skill_id, recorded_materialized_path in revoked_materialized_targets:
+        try:
+            remove_materialized_skill(
+                platform_skill_id=platform_skill_id,
+                materialized_path=recorded_materialized_path,
+            )
+        except Exception as exc:  # 脏数据不能反过来让删用户失败
+            logger.warning(
+                "[Users] 删除用户 %s 后移除平台技能 %s 失败: %s",
+                user_id,
+                platform_skill_id,
+                exc,
+            )
+
+    # 作者注销后，其发布的平台技能目录已物理删除；还要清理智能体白名单/会话挂载/
+    # 凭据绑定等下游引用，并让发现缓存与发布谱系缓存立刻失效。必须放在 commit 之后：
+    # remove_skill_references 内部会 commit（mark_platform_skill_publications_revoked），
+    # 在用户删除事务中途调用会把半截删除提前落库。
+    for platform_skill_id in dict.fromkeys(revoked_platform_skill_ids):
+        try:
+            from app.services.skill_rename_service import remove_skill_references
+
+            report = await remove_skill_references(
+                db, skill_id=platform_skill_id, scope="global", actor=admin
+            )
+            for warning in report.get("warnings") or []:
+                logger.warning(
+                    "[Users] 删除用户 %s 后平台技能 %s 引用清理警告: %s",
+                    user_id,
+                    platform_skill_id,
+                    warning,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[Users] 删除用户 %s 后清理平台技能 %s 引用失败: %s",
+                user_id,
+                platform_skill_id,
+                exc,
+            )
+    if revoked_platform_skill_ids:
+        try:
+            from app.services.ai.runtime.agentscope.workspace import (
+                invalidate_skill_discovery_cache_globally,
+            )
+
+            await invalidate_skill_discovery_cache_globally(
+                reason="delete_user_platform_skills"
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from app.services.skill_publication_service import (
+                clear_published_skill_lineage_cache,
+            )
+
+            clear_published_skill_lineage_cache()
+        except Exception:  # noqa: BLE001
+            pass
 
     # 团队空间授权/所有者可能在上面被清掉：缓存代号必须**提交之后**才换代
     # （未提交时换代会让并发请求把「还没删掉的授权」以新版本号缓存住，撤权多锁一个 TTL）。

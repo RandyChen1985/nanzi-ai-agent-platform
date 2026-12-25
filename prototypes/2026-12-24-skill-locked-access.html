@@ -1,0 +1,1135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>技能工作台 · 禁用与无权限技能红色锁罩原型</title>
+<meta name="prototype-kind" content="交互原型">
+<style>
+:root{
+  --bg:#edf2f8;
+  --panel:#f4f7fb;
+  --surface:#ffffff;
+  --ink:#152033;
+  --ink-2:#334155;
+  --muted:#64748b;
+  --faint:#8d9bad;
+  --line:#dce5f0;
+  --line-soft:#eaf0f7;
+  --blue:#2563eb;
+  --blue-deep:#1b4fc4;
+  --blue-soft:#edf4ff;
+  --blue-line:#cddffb;
+  --red:#b42318;
+  --red-deep:#8d1d14;
+  --red-soft:#fff6f4;
+  --red-panel:#fff8f6;
+  --red-line:#ecc0ba;
+  --green:#0f7a5a;
+  --green-soft:#ecfaf5;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --shadow:0 1px 2px rgba(15,23,42,.035), 0 5px 18px rgba(30,52,88,.04);
+}
+
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;
+  min-height:100vh;
+  color:var(--ink);
+  background:
+    radial-gradient(1100px 420px at 14% -160px, rgba(255,255,255,.92) 0%, rgba(255,255,255,0) 72%),
+    var(--bg);
+  font:14px/1.6 var(--sans);
+  -webkit-font-smoothing:antialiased;
+}
+button{font:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+[hidden]{display:none!important}
+::selection{background:#d8e6ff}
+
+/* ---------- 评审用顶栏（不属于产品页面） ---------- */
+.review-bar{
+  min-height:44px;padding:8px 24px;background:#0e192b;color:#a8b8ce;
+  display:flex;align-items:center;gap:10px;font-size:12px;white-space:nowrap;overflow-x:auto;
+}
+.proto-pill{
+  display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:999px;
+  background:rgba(74,222,180,.15);border:1px solid rgba(74,222,180,.32);color:#91f2d9;
+  font-size:10.5px;font-weight:700;letter-spacing:.08em;
+}
+.review-bar strong{color:#f3f8ff;font-weight:650}
+.review-bar .slash{color:#445871}
+.review-bar .hint{margin-left:auto;color:#7e92ac}
+.review-bar .hint b{color:#d8e6f7;font-weight:600}
+
+.demo-bar{
+  display:flex;align-items:center;flex-wrap:wrap;gap:10px;
+  padding:9px 24px;background:#fff;border-bottom:1px solid #dbe4ef;
+}
+.demo-label{font-size:10.5px;font-weight:750;letter-spacing:.1em;color:#8392a7}
+.seg{display:inline-flex;gap:2px;padding:2px;border:1px solid #e0e8f1;border-radius:9px;background:#f2f6fb}
+.seg button{
+  border:0;background:transparent;border-radius:7px;padding:5px 10px;
+  color:#66758a;font-size:12px;line-height:1.3;white-space:nowrap;
+}
+.seg button:hover{color:#34455d}
+.seg button.on{background:#fff;color:#1e52bd;font-weight:650;box-shadow:0 1px 2px rgba(15,23,42,.08)}
+.seg button .n{font-size:10.5px;color:#95a3b6;margin-left:3px}
+.demo-bar .sep{width:1px;height:22px;background:#e2e9f2;margin:0 2px}
+.demo-counter{font-size:11.5px;color:#5f7085;white-space:nowrap}
+.demo-counter b{color:var(--red);font-weight:750;font-variant-numeric:tabular-nums}
+.demo-note{margin-left:auto;font-size:11.5px;color:#627389}
+.demo-note b{color:var(--red);font-weight:650}
+
+/* ---------- 页面 ---------- */
+.app{max-width:1280px;margin:26px auto 54px;padding:0 28px}
+.workbench{
+  background:var(--panel);
+  border:1px solid #e0e7f0;
+  border-radius:22px;
+  box-shadow:0 22px 52px rgba(41,63,96,.055);
+  padding:26px 28px 30px;
+}
+
+.page-head{position:relative;display:flex;align-items:center;gap:12px;min-width:0}
+.page-head h1{margin:0;font-size:31px;line-height:1.25;letter-spacing:-.035em;font-weight:800;color:#121d2f;white-space:nowrap}
+.head-help{
+  display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;
+  padding:4px 7px;border-radius:8px;color:#6e7f96;font-size:12.5px;
+}
+.head-help:hover{background:#e9f0f8;color:#34465e}
+.head-help .q{
+  display:inline-grid;place-items:center;width:18px;height:18px;border:1px solid #aab8c9;
+  border-radius:50%;font-size:11px;font-weight:700;line-height:1;
+}
+.guide-pop{
+  position:absolute;left:138px;top:43px;z-index:30;width:306px;padding:14px 15px 13px;
+  border:1px solid #d5e1ef;border-radius:12px;background:#fff;
+  box-shadow:0 16px 36px rgba(15,23,42,.15);
+  font-size:11.5px;line-height:1.6;color:#5c6e84;
+}
+.guide-title{margin:0 0 8px;color:#1b2c42;font-size:12.5px;font-weight:750}
+.guide-row{display:flex;align-items:center;gap:8px;margin:5px 0}
+.guide-key{
+  display:inline-flex;align-items:center;flex:0 0 auto;padding:1px 7px;border-radius:999px;
+  background:#edf4ff;color:#2259c7;font-size:10.5px;font-weight:650;white-space:nowrap;
+}
+.guide-key.red{background:var(--red);color:#fff}
+.guide-foot{margin:9px 0 0;color:#6f8094}
+.guide-close{
+  margin-top:10px;padding:4px 10px;border:1px solid #d3dfed;border-radius:7px;
+  background:#f8fbff;color:#3a4f68;font-size:11.5px;
+}
+.guide-close:hover{background:#eef5fd}
+.head-role{
+  margin-left:auto;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;
+  padding:4px 11px;border-radius:999px;background:rgba(255,255,255,.68);
+  border:1px dashed #cfdae8;color:#5f7085;font-size:11.5px;
+}
+.head-role i{width:6px;height:6px;border-radius:50%;background:#5b8fda;display:inline-block}
+
+.workspace-tabs{display:flex;align-items:stretch;gap:30px;border-bottom:1px solid #dae5f1;margin-top:18px}
+.wb-tab{
+  position:relative;display:inline-flex;align-items:center;gap:8px;
+  border:0;background:transparent;color:#64748b;padding:12px 2px 15px;
+  font-size:14px;font-weight:650;white-space:nowrap;
+}
+.wb-tab svg{width:18px;height:18px}
+.wb-tab:hover{color:#33465e}
+.wb-tab.active{color:#1f5bd8}
+.wb-tab.active::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:3px;border-radius:3px 3px 0 0;background:#2c6df1}
+.wb-tab .count{
+  display:inline-grid;place-items:center;min-width:25px;height:21px;padding:0 7px;
+  border-radius:999px;background:#e9f0ff;color:#235ed9;font-size:11px;font-weight:750;
+}
+.wb-tab:not(.active) .count{background:#e9eef5;color:#78889c}
+.wb-tab.inert{cursor:default}
+
+.search-shell{position:relative;margin-top:18px}
+.search-shell > svg{
+  position:absolute;left:15px;top:50%;transform:translateY(-50%);
+  width:19px;height:19px;color:#8c9caf;pointer-events:none;
+}
+.search-input{
+  width:100%;height:48px;border:1px solid #d4e0ee;border-radius:13px;background:#fff;
+  padding:0 46px 0 43px;color:#17243a;font-size:13.5px;outline:none;
+  box-shadow:0 1px 2px rgba(15,23,42,.025);
+  transition:border-color .15s ease, box-shadow .15s ease;
+}
+.search-input::placeholder{color:#62748a}
+.search-input:focus{border-color:#9bbbf6;box-shadow:0 0 0 4px rgba(37,99,235,.085)}
+.search-clear{
+  position:absolute;right:10px;top:50%;transform:translateY(-50%);
+  width:30px;height:30px;border:0;border-radius:8px;background:#eef3f9;color:#71839a;
+  display:grid;place-items:center;
+}
+.search-clear:hover{background:#e6edf6;color:#3f536d}
+.search-clear svg{width:15px;height:15px}
+
+.group-tabs{display:flex;align-items:center;gap:27px;margin-top:5px;border-bottom:1px solid #e6edf6;padding:0 2px}
+.group-tab{
+  position:relative;display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;
+  padding:10px 1px 12px;color:#5f6f84;font-size:12.5px;font-weight:600;white-space:nowrap;
+}
+.group-tab:hover{color:#384d67}
+.group-tab .n{
+  display:inline-grid;place-items:center;min-width:22px;height:18px;padding:0 6px;
+  border-radius:999px;background:#e9eef6;color:#7f8fa3;font-size:10.5px;font-weight:650;
+}
+.group-tab.active{color:#1f5bd8}
+.group-tab.active .n{background:#e8f0ff;color:#225bd4}
+.group-tab.active::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;border-radius:2px;background:#3d75e8}
+
+.list-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:16px 2px 12px;font-size:12px;color:#5f6f84}
+.list-head b{color:#24334a;font-weight:700;font-variant-numeric:tabular-nums}
+.list-head .locked-stat{display:inline-flex;align-items:center;gap:5px;color:#9d3b31;font-variant-numeric:tabular-nums}
+.list-head .locked-stat svg{width:12px;height:12px}
+
+/* ---------- 卡片 ---------- */
+.card-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:stretch}
+.skill-card{
+  position:relative;isolation:isolate;overflow:hidden;
+  display:flex;flex-direction:column;min-height:342px;
+  padding:20px 20px 16px;border:1px solid #dce5f0;border-radius:14px;
+  background:#fff;box-shadow:0 1px 2px rgba(20,40,78,.026);
+  transition:border-color .17s ease, box-shadow .17s ease, transform .17s ease;
+}
+.skill-card.open{cursor:pointer}
+.skill-card.open:hover{border-color:#c3d4eb;box-shadow:0 12px 30px rgba(27,49,84,.085);transform:translateY(-2px)}
+.skill-card.open:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.skill-card.locked{
+  cursor:not-allowed;
+  border-color:var(--red-line);
+  background:linear-gradient(180deg,#fffdfc 0%,#fff7f5 100%);
+}
+.skill-card.locked:hover{border-color:#dc958b;box-shadow:0 10px 26px rgba(180,35,24,.075)}
+.skill-card.locked:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+
+.card-top{display:flex;align-items:flex-start;gap:11px;min-width:0}
+.book-icon{
+  flex:0 0 39px;width:39px;height:39px;border-radius:10px;
+  display:grid;place-items:center;background:var(--blue-soft);color:#2463d8;
+  margin-top:1px;
+}
+.book-icon svg{width:22px;height:22px}
+.locked .book-icon{background:#fceeed;color:#b83a2e}
+.identity-copy{min-width:0;flex:1}
+.skill-name{
+  margin:0;font-size:16px;line-height:1.38;font-weight:750;letter-spacing:-.012em;
+  color:#162237;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.skill-badges{display:flex;flex-wrap:wrap;align-items:center;gap:5px 5px;margin-top:7px}
+.badge{
+  display:inline-flex;align-items:center;gap:3px;height:20px;padding:0 7px;
+  border-radius:999px;font-size:10px;line-height:1;font-weight:650;white-space:nowrap;
+}
+.badge svg{width:11px;height:11px;flex:0 0 11px}
+.badge.platform{background:#edf4ff;color:#2259c7}
+.badge.group{background:#f0f4f9;color:#607187}
+.badge.locked{background:var(--red);color:#fff;font-weight:700;box-shadow:0 3px 8px rgba(180,35,24,.18)}
+
+.skill-id{
+  margin-top:7px;font-family:var(--mono);font-size:10.5px;line-height:1.5;
+  letter-spacing:.045em;text-transform:uppercase;color:#5f6f84;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.skill-desc{
+  flex:1;margin:17px 0 0;color:#5d6d82;font-size:12.5px;line-height:1.72;
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
+}
+.card-foot{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  margin-top:17px;padding-top:12px;border-top:1px solid #edf2f8;
+  font-family:var(--mono);font-size:10.5px;color:#5f6f84;
+}
+.path{display:flex;align-items:center;gap:5px;min-width:0}
+.path svg{width:13px;height:13px;flex:0 0 13px}
+.path span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.time{flex:0 0 auto;font-variant-numeric:tabular-nums}
+
+/* 锁定卡片：红色锁罩 */
+.lock-panel{
+  position:relative;overflow:hidden;flex:1;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;
+  min-height:154px;margin-top:15px;padding:17px 16px 16px;
+  border:1px solid var(--red-line);border-radius:12px;background:var(--red-panel);
+}
+.lock-panel::before{
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background:repeating-linear-gradient(135deg,rgba(180,35,24,.055) 0 1px,transparent 1px 10px);
+}
+.lock-panel > *{position:relative}
+.lock-seal{
+  width:51px;height:51px;border-radius:50%;display:grid;place-items:center;
+  background:#fff;border:1.5px solid #c96558;color:var(--red);
+  box-shadow:0 0 0 4px rgba(180,35,24,.075);
+  margin-bottom:9px;
+}
+.lock-seal svg{width:22px;height:22px}
+.lock-title{margin:0;font-size:14px;line-height:1.45;font-weight:750;letter-spacing:-.005em;color:var(--red-deep)}
+.lock-reason{margin:5px 0 0;font-size:11.5px;line-height:1.6;color:#87483f}
+.lock-hint{margin:2px 0 0;font-size:11px;line-height:1.55;color:#8c5a52}
+.lock-foot{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  margin-top:13px;padding-top:11px;border-top:1px dashed #e6b5ae;
+  font-size:10.5px;color:#9e574d;
+}
+.lock-foot .stop{display:inline-flex;align-items:center;gap:4px;font-weight:650;color:#a52b21}
+.lock-foot svg{width:12px;height:12px}
+.lock-foot .need{text-align:right}
+
+/* ---------- 列表视图 ---------- */
+.list-wrap{
+  overflow-x:auto;background:#fff;border:1px solid #dce5f0;border-radius:14px;
+  box-shadow:0 1px 2px rgba(20,40,78,.026);
+}
+.skill-table{width:100%;min-width:880px;border-collapse:collapse;text-align:left}
+.skill-table th{
+  padding:12px 18px;background:#f7faff;border-bottom:1px solid #e4ecf5;
+  color:#7b8ba0;font-size:10.5px;font-weight:700;letter-spacing:.045em;white-space:nowrap;
+}
+.skill-table td{padding:15px 18px;border-bottom:1px solid #edf2f8;vertical-align:middle}
+.skill-table tbody tr:last-child td{border-bottom:0}
+.skill-table .open-row{cursor:pointer}
+.skill-table .open-row:hover{background:#f7faff}
+.skill-table .locked-row{background:#fff8f6;cursor:not-allowed}
+.skill-table .locked-row:hover{background:#fff2ef}
+.skill-table .locked-row td:first-child{box-shadow:inset 3px 0 0 var(--red)}
+.skill-table tbody tr:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+.skill-table .locked-row:focus-visible{outline-color:var(--red)}
+
+.table-skill{display:flex;align-items:flex-start;gap:10px;min-width:260px}
+.table-icon{
+  flex:0 0 33px;width:33px;height:33px;border-radius:9px;display:grid;place-items:center;
+  background:var(--blue-soft);color:#2463d8;
+}
+.table-icon svg{width:18px;height:18px}
+.locked-row .table-icon{background:#fceeed;color:#b83a2e}
+.table-name-row{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+.table-name{font-size:13px;font-weight:700;color:#172338}
+.table-desc{
+  margin-top:2px;max-width:470px;color:#5d6e82;font-size:11.5px;line-height:1.6;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.table-id{margin-top:3px;font:10px/1.45 var(--mono);letter-spacing:.035em;color:#5f6f84;text-transform:uppercase}
+.table-muted{font-size:11.5px;color:#5f6f84;white-space:nowrap}
+.table-time{font-family:var(--mono);font-size:10.5px;color:#5f6f84;white-space:nowrap;font-variant-numeric:tabular-nums}
+.state-pill{
+  display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:999px;
+  background:#edf8f4;color:#1e765c;font-size:10.5px;font-weight:650;white-space:nowrap;
+}
+.state-pill svg{width:11px;height:11px}
+.state-pill.locked{background:#b42318;color:#fff}
+.table-view-link{color:#2563eb;font-size:11.5px;font-weight:650;white-space:nowrap}
+.table-lock-note{display:inline-flex;align-items:center;gap:4px;color:#a72e24;font-size:11px;font-weight:700;white-space:nowrap}
+.table-lock-note svg{width:12px;height:12px}
+
+.empty-state{
+  grid-column:1/-1;padding:56px 20px;border:1px dashed #cbd8e7;border-radius:14px;
+  background:#fff;text-align:center;color:#8797aa;
+}
+.empty-state strong{display:block;color:#53657d;font-size:14px;margin-bottom:4px}
+.empty-state p{margin:0;font-size:12px}
+
+/* ---------- 评审备注（页面下方） ---------- */
+.review-notes{
+  max-width:1224px;margin:20px auto 0;padding:0 2px;
+}
+.notes-card{
+  border:1px solid #dde6f0;border-radius:16px;background:rgba(255,255,255,.72);
+  padding:17px 20px 15px;box-shadow:var(--shadow);
+}
+.notes-head{display:flex;align-items:baseline;gap:10px;margin-bottom:10px}
+.notes-head .eyebrow{font-size:10.5px;font-weight:750;letter-spacing:.1em;color:#5f6f84}
+.notes-head h2{margin:0;font-size:15px;font-weight:750;letter-spacing:-.01em;color:#24344c}
+.notes-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 28px}
+.note-item{display:flex;gap:9px;font-size:12px;line-height:1.7;color:#5f7086}
+.note-item b{display:block;color:#32455e;font-weight:700;margin-bottom:1px}
+.note-item .dot{
+  flex:0 0 19px;width:19px;height:19px;margin-top:1px;border-radius:50%;display:grid;place-items:center;
+  background:#e9f1fd;color:#215bcc;font:700 10px/1 var(--mono);
+}
+.note-item.warn .dot{background:#fcecea;color:#a92d22}
+.notes-runline{
+  margin:12px 0 0;padding-top:10px;border-top:1px dashed #dbe6f2;
+  display:flex;align-items:flex-start;gap:8px;font-size:11.5px;line-height:1.65;color:#5f7085;
+}
+.notes-runline b{color:#51647c;font-weight:650;white-space:nowrap}
+.notes-runline code{font-family:var(--mono);font-size:10.5px;background:#eef4fb;border:1px solid #dce7f4;border-radius:4px;padding:0 4px;color:#425873}
+
+/* ---------- Toast ---------- */
+.toast{
+  position:fixed;left:50%;bottom:28px;z-index:120;
+  display:flex;align-items:flex-start;gap:10px;
+  max-width:min(480px,calc(100vw - 32px));
+  padding:12px 16px;border-radius:13px;
+  background:#211817;color:#fff;border:1px solid #5b342d;
+  box-shadow:0 16px 42px rgba(15,23,42,.28);
+  opacity:0;transform:translate(-50%,12px);pointer-events:none;
+  transition:opacity .18s ease, transform .18s ease;
+}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.toast-icon{
+  flex:0 0 26px;width:26px;height:26px;border-radius:8px;display:grid;place-items:center;
+  background:rgba(255,89,75,.17);color:#ff8377;
+}
+.toast-icon svg{width:14px;height:14px}
+.toast-copy{min-width:0}
+.toast-copy strong{display:block;font-size:12.5px;line-height:1.5;font-weight:650;color:#fff7f4}
+.toast-copy span{display:block;margin-top:2px;font-size:11px;line-height:1.5;color:#c8b5b0}
+
+/* ---------- 正常技能详情抽屉 ---------- */
+.drawer-root{position:fixed;inset:0;z-index:90;visibility:hidden;pointer-events:none}
+.drawer-root.open{visibility:visible;pointer-events:auto}
+.drawer-mask{position:absolute;inset:0;background:rgba(10,19,35,.38);opacity:0;transition:opacity .2s ease}
+.drawer-root.open .drawer-mask{opacity:1}
+.drawer{
+  position:absolute;top:0;right:0;height:100%;width:min(590px,94vw);
+  display:flex;flex-direction:column;background:#fff;border-radius:18px 0 0 18px;
+  box-shadow:-24px 0 60px rgba(16,32,56,.18);
+  transform:translateX(26px);opacity:0;transition:transform .22s ease, opacity .2s ease;
+}
+.drawer-root.open .drawer{transform:none;opacity:1}
+.drawer-head{padding:20px 22px 15px;border-bottom:1px solid #e7eef6;display:flex;align-items:flex-start;gap:12px}
+.drawer-head .book-icon{flex-basis:41px;width:41px;height:41px}
+.drawer-title-wrap{min-width:0;flex:1}
+.drawer-title{margin:0;font-size:20px;line-height:1.35;font-weight:750;letter-spacing:-.02em;color:#152237;overflow-wrap:anywhere}
+.drawer-sub{margin:5px 0 0;font-family:var(--mono);font-size:10.5px;letter-spacing:.04em;color:#5f6f84;text-transform:uppercase}
+.drawer-close{
+  flex:0 0 32px;width:32px;height:32px;border:1px solid #dce6f1;border-radius:9px;background:#fff;
+  display:grid;place-items:center;color:#6e8096;
+}
+.drawer-close:hover{background:#f2f7fd;color:#2e425c}
+.drawer-close svg{width:16px;height:16px}
+.drawer-body{flex:1;overflow:auto;padding:18px 22px 22px}
+.drawer-label{display:flex;align-items:center;gap:7px;margin-bottom:9px;color:#586b82;font-size:11.5px;font-weight:650}
+.drawer-label .lock{width:5px;height:5px;border-radius:50%;background:#2c8d69}
+.drawer-label .tag{margin-left:auto;font-size:10.5px;font-weight:500;color:#91a0b2;background:#f1f6fc;border-radius:5px;padding:2px 6px}
+.drawer-code{
+  margin:0;padding:16px 17px;border:1px solid #dce7f3;border-radius:12px;background:#f8fbff;
+  color:#283950;font:11.5px/1.8 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;
+}
+.drawer-foot{padding:12px 22px;border-top:1px solid #e7eef6;background:#fafcff;border-radius:0 0 0 18px;font-size:11px;color:#5f6f84}
+body.drawer-open{overflow:hidden}
+
+/* ---------- 响应式 ---------- */
+@media (max-width:1080px){
+  .card-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .notes-grid{grid-template-columns:1fr}
+}
+@media (max-width:760px){
+  .review-bar{padding:8px 16px}
+  .review-bar .hint{display:none}
+  .demo-bar{padding:9px 16px;gap:8px}
+  .demo-bar .sep,.demo-label{display:none}
+  .demo-note{margin-left:0}
+  .app{padding:0 12px;margin-top:16px}
+  .workbench{padding:19px 16px 22px;border-radius:16px}
+  .page-head h1{font-size:25px}
+  .head-role{display:none}
+  .head-help{font-size:0;padding:4px}
+  .head-help .q{font-size:11px}
+  .guide-pop{left:0;top:38px;width:min(306px,calc(100vw - 76px))}
+  .workspace-tabs{gap:23px}
+  .card-grid{grid-template-columns:1fr;gap:13px}
+  .skill-card{min-height:0;padding:17px 16px 14px}
+  .lock-panel{min-height:158px}
+  .list-head{margin-top:13px}
+  .notes-card{padding:15px}
+  .drawer{border-radius:0;width:100vw}
+  .drawer-foot{border-radius:0}
+  .skill-name{font-size:15.5px}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important}
+}
+
+@keyframes deny-shake{
+  0%,100%{transform:translateX(0)}
+  22%{transform:translateX(-4px)}
+  46%{transform:translateX(3px)}
+  68%{transform:translateX(-2px)}
+  86%{transform:translateX(1px)}
+}
+.skill-card.denied{animation:deny-shake .32s ease}
+.skill-table tr.denied{animation:deny-shake .32s ease}
+</style>
+</head>
+<body>
+
+<div class="review-bar">
+  <span class="proto-pill">原型</span>
+  <strong>技能工作台</strong>
+  <span class="slash">/</span>
+  <span>平台技能：禁用与无权限的红色锁罩</span>
+  <span class="hint">试试点一下 <b>红色锁罩卡片</b> —— 只提示原因，不会打开详情</span>
+</div>
+
+<div class="demo-bar" role="region" aria-label="原型演示开关">
+  <span class="demo-label">演示开关</span>
+  <div class="seg" id="stateFilter" aria-label="按锁定原因筛选">
+    <button type="button" data-state="all" class="on" aria-pressed="true">全部<span class="n">6</span></button>
+    <button type="button" data-state="forbidden" aria-pressed="false">无权限<span class="n">1</span></button>
+    <button type="button" data-state="disabled" aria-pressed="false">已禁用<span class="n">1</span></button>
+  </div>
+  <span class="sep"></span>
+  <div class="seg" id="viewSwitch" aria-label="切换卡片或列表视图">
+    <button type="button" data-view="card" class="on" aria-pressed="true">卡片</button>
+    <button type="button" data-view="list" aria-pressed="false">列表</button>
+  </div>
+  <span class="sep"></span>
+  <span class="demo-counter">已拦截 <b id="blockedCount">0</b> 次</span>
+  <span class="demo-note">原型是普通用户视角，不属于产品界面</span>
+</div>
+
+<main class="app">
+  <section class="workbench" aria-labelledby="pageTitle">
+    <header class="page-head">
+      <h1 id="pageTitle">技能工作台</h1>
+      <button type="button" class="head-help" id="guideBtn" aria-label="显示技能工作台指引" aria-controls="guidePop" aria-expanded="false">
+        <span class="q">?</span>显示指引
+      </button>
+      <div class="guide-pop" id="guidePop" role="note" aria-label="技能工作台指引" hidden>
+        <p class="guide-title">技能状态怎么看</p>
+        <div class="guide-row"><span class="guide-key red">红色锁罩</span><span>已禁用 / 无权限：不能查看技能内容</span></div>
+        <div class="guide-row"><span class="guide-key">普通卡片</span><span>已启用：点击仍可打开只读详情</span></div>
+        <p class="guide-foot">这次原型只演示平台技能。</p>
+        <button type="button" class="guide-close" id="guideClose">知道了</button>
+      </div>
+      <span class="head-role"><i></i>当前身份：普通用户</span>
+    </header>
+
+    <div class="workspace-tabs" role="tablist" aria-label="技能空间">
+      <button type="button" class="wb-tab active" role="tab" aria-selected="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l1.7 4.3L18 9l-4.3 1.7L12 15l-1.7-4.3L6 9l4.3-1.7L12 3z"/>
+          <path stroke-linecap="round" stroke-linejoin="round" d="M19 14l.7 1.8L21.5 17l-1.8.7L19 19.5l-.7-1.8L16.5 17l1.8-.7L19 14z"/>
+        </svg>
+        平台技能
+        <span class="count" id="platformCount">6</span>
+      </button>
+      <button type="button" class="wb-tab inert" role="tab" aria-selected="false" aria-disabled="true" title="本次原型只演示平台技能">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+          <circle cx="12" cy="8" r="3.4"/>
+          <path stroke-linecap="round" stroke-linejoin="round" d="M5.2 20c.5-3.4 3.1-5.4 6.8-5.4s6.3 2 6.8 5.4"/>
+        </svg>
+        我的技能
+        <span class="count">5</span>
+      </button>
+    </div>
+
+    <div class="search-shell">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+        <circle cx="10.8" cy="10.8" r="6.7"/>
+        <path stroke-linecap="round" d="M20 20l-4.2-4.2"/>
+      </svg>
+      <input id="searchInput" class="search-input" type="search" autocomplete="off"
+             placeholder="搜索技能名称、ID 或描述…" aria-label="搜索技能名称、ID 或描述">
+      <button type="button" class="search-clear" id="searchClear" aria-label="清空搜索" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="group-tabs" role="tablist" aria-label="按业务分组筛选">
+      <button type="button" class="group-tab active" data-group="all" role="tab" aria-selected="true">全部<span class="n">6</span></button>
+      <button type="button" class="group-tab" data-group="weather" role="tab" aria-selected="false">天气<span class="n">1</span></button>
+      <button type="button" class="group-tab" data-group="ungrouped" role="tab" aria-selected="false">未分组<span class="n">5</span></button>
+    </div>
+
+    <div class="list-head">
+      <span id="resultCount">共 <b>6</b> 个技能</span>
+      <span class="locked-stat" id="lockedStat">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <rect x="5" y="10.5" width="14" height="10" rx="2"/>
+          <path d="M8.5 10.5V8a3.5 3.5 0 017 0v2.5"/>
+        </svg>
+        其中 <b id="lockedNumber">2</b> 个不可查看
+      </span>
+    </div>
+
+    <div id="cardView" class="card-grid" aria-live="polite"></div>
+
+    <div id="listView" class="list-wrap" hidden>
+      <table class="skill-table" aria-label="平台技能列表">
+        <thead>
+          <tr>
+            <th scope="col">技能名称与描述</th>
+            <th scope="col">分组</th>
+            <th scope="col">更新时间</th>
+            <th scope="col">状态</th>
+            <th scope="col">访问</th>
+          </tr>
+        </thead>
+        <tbody id="skillTableBody"></tbody>
+      </table>
+    </div>
+
+    <div id="emptyState" class="empty-state" hidden>
+      <strong>没有匹配的技能</strong>
+      <p>换一个关键词，或把上方筛选切回「全部」。</p>
+    </div>
+  </section>
+
+  <section class="review-notes" aria-label="评审备注">
+    <div class="notes-card">
+      <div class="notes-head">
+        <span class="eyebrow">评审备注</span>
+        <h2>锁罩不是装饰，是入口本身被关掉</h2>
+      </div>
+      <div class="notes-grid">
+        <div class="note-item">
+          <span class="dot">01</span>
+          <div>
+            <b>先挡住入口</b>
+            禁用、无权限的公共技能整卡变成红色锁罩：保留名称、平台、分组、ID，用来识别「是谁被锁住」；
+            描述和技能正文不再渲染。点击、回车、空格都只会提示原因，不再打开详情。
+          </div>
+        </div>
+        <div class="note-item">
+          <span class="dot">02</span>
+          <div>
+            <b>两种原因，同一套形态</b>
+            「无权限」是当前账号被限制；「已禁用」是技能本身被管理员停用。两者共用红色锁罩与锁定手势，
+            文案分别说明处理方式，不把原因混成一句「不可用」。
+          </div>
+        </div>
+        <div class="note-item warn">
+          <span class="dot">!</span>
+          <div>
+            <b>内容不能从别处漏出来</b>
+            锁罩之外还要同步收口：搜索不应匹配隐藏描述，详情接口也不能再返回 <code>SKILL.md</code> 或文件树。
+            只藏前端按钮不是真正的禁止访问。
+          </div>
+        </div>
+        <div class="note-item">
+          <span class="dot">03</span>
+          <div>
+            <b>管理入口另行保留</b>
+            这是普通用户视角。平台技能管理员仍需能通过启停开关、操作菜单恢复或管理被禁用的技能，
+            不能把管理员也一起锁在门外。
+          </div>
+        </div>
+      </div>
+      <p class="notes-runline">
+        <b>原型范围</b>
+        <span>静态演示数据，未接入真实接口；正常技能点击后仍会打开只读详情抽屉，用来对照「能进 / 不能进」的差异。筛选、搜索、卡片 / 列表切换均可操作。</span>
+      </p>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite">
+  <span class="toast-icon" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+      <rect x="5" y="10.5" width="14" height="10" rx="2"/>
+      <path d="M8.5 10.5V8a3.5 3.5 0 017 0v2.5"/>
+    </svg>
+  </span>
+  <div class="toast-copy">
+    <strong id="toastTitle"></strong>
+    <span id="toastDesc"></span>
+  </div>
+</div>
+
+<div class="drawer-root" id="drawerRoot" aria-hidden="true">
+  <div class="drawer-mask" data-close-drawer></div>
+  <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+    <header class="drawer-head">
+      <div class="book-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.25v13m0-13C10.8 5.48 9.25 5 7.5 5S4.17 5.48 3 6.25v13c1.17-.77 2.75-1.25 4.5-1.25s3.3.48 4.5 1.25m0-13C13.2 5.48 14.75 5 16.5 5s3.33.48 4.5 1.25v13c-1.17-.77-2.75-1.25-4.5-1.25s-3.3.48-4.5 1.25"/>
+        </svg>
+      </div>
+      <div class="drawer-title-wrap">
+        <h2 class="drawer-title" id="drawerTitle"></h2>
+        <p class="drawer-sub" id="drawerSub"></p>
+      </div>
+      <button type="button" class="drawer-close" id="drawerClose" aria-label="关闭技能详情">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/>
+        </svg>
+      </button>
+    </header>
+    <div class="drawer-body">
+      <div class="drawer-label"><span class="lock"></span>只读预览<span class="tag">SKILL.md</span></div>
+      <pre class="drawer-code" id="drawerContent"></pre>
+    </div>
+    <div class="drawer-foot">正常启用的平台技能仍可查看详情；被禁用或当前账号无权限的技能不会走到这里。</div>
+  </aside>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var LOCK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 017 0v2.5"/></svg>';
+  var BOOK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.25v13m0-13C10.8 5.48 9.25 5 7.5 5S4.17 5.48 3 6.25v13c1.17-.77 2.75-1.25 4.5-1.25s3.3.48 4.5 1.25m0-13C13.2 5.48 14.75 5 16.5 5s3.33.48 4.5 1.25v13c-1.17-.77-2.75-1.25-4.5-1.25s-3.3.48-4.5 1.25"/></svg>';
+  var FOLDER_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7.5A2.5 2.5 0 015.5 5h3.2l2 2H18.5A2.5 2.5 0 0121 9.5v7A2.5 2.5 0 0118.5 19h-13A2.5 2.5 0 013 16.5v-9z"/></svg>';
+  var CHECK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 12.5l4 4 9-9"/></svg>';
+
+  var SKILLS = [
+    {
+      id: 'frontend-design',
+      name: 'frontend-design',
+      group: '未分组',
+      groupKey: 'ungrouped',
+      state: 'forbidden',
+      path: '~/.agents/skills/frontend-design',
+      updated: '2026/12/23 19:22',
+      description: 'Guidance for distinctive, intentional visual design when building new UI or reshaping an existing one.',
+      markdown: ''
+    },
+    {
+      id: 'meeting-minutes-assistant',
+      name: '会议纪要助手',
+      group: '未分组',
+      groupKey: 'ungrouped',
+      state: 'disabled',
+      path: '~/.agents/skills/meeting-minutes-assistant',
+      updated: '2026/11/07 10:12',
+      description: '当用户需要整理会议记录、生成会议纪要、提取会议行动项、总结会议决策时使用。',
+      markdown: ''
+    },
+    {
+      id: 'weather-query',
+      name: '天气查询与出行建议',
+      group: '天气',
+      groupKey: 'weather',
+      state: 'active',
+      path: '~/.agents/skills/weather-query',
+      updated: '2026/12/18 09:40',
+      description: '查询指定城市实时天气、未来三天降水概率与出行建议。用户提到出门、通勤、旅行或需要带伞时使用。',
+      markdown: '---\nname: 天气查询与出行建议\ndescription: 查询指定城市实时天气、未来三天降水概率与出行建议\nenabled: true\ngroup: 天气\n---\n\n# 天气查询与出行建议\n\n## 什么时候使用\n\n当用户提到出门、通勤、旅行，或询问是否需要带伞时。\n\n## 怎么用\n\n1. 识别城市和日期。\n2. 调用天气查询工具。\n3. 用一句话给出建议，并列出关键数据来源。'
+    },
+    {
+      id: 'log-triage',
+      name: '日志排障助手',
+      group: '未分组',
+      groupKey: 'ungrouped',
+      state: 'active',
+      path: '~/.agents/skills/log-triage',
+      updated: '2026/12/21 16:05',
+      description: '读取报错日志片段，识别异常模式、定位可疑调用链，并给出下一步排查建议。用户贴日志或问服务为什么报错时使用。',
+      markdown: '---\nname: 日志排障助手\ndescription: 读取报错日志片段，识别异常模式、定位可疑调用链，并给出下一步排查建议\nenabled: true\n---\n\n# 日志排障助手\n\n## 什么时候使用\n\n用户贴出报错日志，或询问某个服务为什么异常时。\n\n## 输入与输出\n\n- 输入：日志片段、发生时间、服务名。\n- 输出：异常归类、最可疑的调用链、可立即验证的排查步骤。'
+    },
+    {
+      id: 'weekly-report',
+      name: '周报整理助手',
+      group: '未分组',
+      groupKey: 'ungrouped',
+      state: 'active',
+      path: '~/.agents/skills/weekly-report',
+      updated: '2026/12/20 11:18',
+      description: '把零散的任务记录整理成结构清晰的周报，按本周完成、进行中、风险与下周计划归纳。',
+      markdown: '---\nname: 周报整理助手\ndescription: 把零散的任务记录整理成结构清晰的周报\nenabled: true\n---\n\n# 周报整理助手\n\n## 什么时候使用\n\n用户需要写周报、整理本周进展或准备周会材料时。\n\n## 结构\n\n1. 本周完成\n2. 进行中\n3. 风险与阻塞\n4. 下周计划'
+    },
+    {
+      id: 'sql-audit',
+      name: 'SQL 审查助手',
+      group: '未分组',
+      groupKey: 'ungrouped',
+      state: 'active',
+      path: '~/.agents/skills/sql-audit',
+      updated: '2026/12/16 14:32',
+      description: '审查 SQL 语句的索引命中、慢查询风险与权限边界，给出可执行的改写建议。',
+      markdown: '---\nname: SQL 审查助手\ndescription: 审查 SQL 语句的索引命中、慢查询风险与权限边界\nenabled: true\n---\n\n# SQL 审查助手\n\n## 什么时候使用\n\n用户给出 SQL 语句，想确认性能风险或权限边界时。\n\n## 检查顺序\n\n1. 执行计划与索引命中\n2. 隐式类型转换与函数计算\n3. 权限范围与数据可见性'
+    }
+  ];
+
+  var STATE_COPY = {
+    forbidden: {
+      label: '无权限',
+      reason: '当前账号未获该技能的使用权限。',
+      hint: '如需使用，请联系管理员解除限制。',
+      need: '需管理员解除限制',
+      toast: '当前账号无使用权限，无法查看技能内容',
+      toastHint: '请联系管理员解除限制'
+    },
+    disabled: {
+      label: '已禁用',
+      reason: '该技能已被管理员禁用，暂时无法查看。',
+      hint: '管理员重新启用后可恢复查看。',
+      need: '需管理员重新启用',
+      toast: '该技能已被禁用，无法查看技能内容',
+      toastHint: '管理员重新启用后可恢复查看'
+    }
+  };
+
+  var state = { stateFilter: 'all', group: 'all', query: '', view: 'card' };
+  var blockedCount = 0;
+  var toastTimer = 0;
+  var lastTrigger = null;
+
+  var cardView = document.getElementById('cardView');
+  var listView = document.getElementById('listView');
+  var tableBody = document.getElementById('skillTableBody');
+  var emptyState = document.getElementById('emptyState');
+  var resultCount = document.getElementById('resultCount');
+  var lockedStat = document.getElementById('lockedStat');
+  var lockedNumber = document.getElementById('lockedNumber');
+  var platformCount = document.getElementById('platformCount');
+  var blockedEl = document.getElementById('blockedCount');
+  var searchInput = document.getElementById('searchInput');
+  var searchClear = document.getElementById('searchClear');
+  var toast = document.getElementById('toast');
+  var toastTitle = document.getElementById('toastTitle');
+  var toastDesc = document.getElementById('toastDesc');
+  var drawerRoot = document.getElementById('drawerRoot');
+  var drawerTitle = document.getElementById('drawerTitle');
+  var drawerSub = document.getElementById('drawerSub');
+  var drawerContent = document.getElementById('drawerContent');
+  var drawerClose = document.getElementById('drawerClose');
+  var guideBtn = document.getElementById('guideBtn');
+  var guidePop = document.getElementById('guidePop');
+  var guideClose = document.getElementById('guideClose');
+
+  function esc(value) {
+    return String(value).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+
+  function isLocked(skill) {
+    return skill.state === 'forbidden' || skill.state === 'disabled';
+  }
+
+  function matches(skill) {
+    if (state.stateFilter !== 'all' && skill.state !== state.stateFilter) return false;
+    if (state.group !== 'all' && skill.groupKey !== state.group) return false;
+    var q = state.query.trim().toLowerCase();
+    if (!q) return true;
+    // 被锁定的技能只匹配名称与 ID：隐藏掉的描述不能从搜索结果里反推出来。
+    var haystack = skill.name.toLowerCase() + ' ' + skill.id.toLowerCase();
+    if (!isLocked(skill)) haystack += ' ' + skill.description.toLowerCase();
+    return haystack.indexOf(q) !== -1;
+  }
+
+  function visibleSkills() {
+    return SKILLS.filter(matches);
+  }
+
+  function badgesFor(skill) {
+    var html = '<span class="badge platform">平台</span><span class="badge group">' + esc(skill.group) + '</span>';
+    if (isLocked(skill)) {
+      html += '<span class="badge locked">' + LOCK_ICON + esc(STATE_COPY[skill.state].label) + '</span>';
+    }
+    return html;
+  }
+
+  function cardTemplate(skill) {
+    var locked = isLocked(skill);
+    var idText = 'ID: ' + skill.id.toUpperCase();
+    var label = locked ? skill.name + '，' + STATE_COPY[skill.state].label + '，技能内容不可查看' : '查看技能 ' + skill.name + ' 的详情';
+    var head = [
+      '<div class="card-top">',
+        '<div class="book-icon">' + BOOK_ICON + '</div>',
+        '<div class="identity-copy">',
+          '<h3 class="skill-name" title="' + esc(skill.name) + '">' + esc(skill.name) + '</h3>',
+          '<div class="skill-badges">' + badgesFor(skill) + '</div>',
+          '<div class="skill-id" title="' + esc(idText) + '">' + esc(idText) + '</div>',
+        '</div>',
+      '</div>'
+    ].join('');
+
+    if (locked) {
+      var copy = STATE_COPY[skill.state];
+      return [
+        '<article class="skill-card locked" role="button" tabindex="0" aria-disabled="true" ',
+        'data-id="' + esc(skill.id) + '" aria-label="' + esc(label) + '">',
+          head,
+          '<div class="lock-panel" role="note">',
+            '<div class="lock-seal">' + LOCK_ICON + '</div>',
+            '<p class="lock-title">技能内容不可查看</p>',
+            '<p class="lock-reason">' + esc(copy.reason) + '</p>',
+            '<p class="lock-hint">' + esc(copy.hint) + '</p>',
+          '</div>',
+          '<div class="lock-foot">',
+            '<span class="stop">' + LOCK_ICON + '已禁止进入</span>',
+            '<span class="need">' + esc(copy.need) + '</span>',
+          '</div>',
+        '</article>'
+      ].join('');
+    }
+
+    return [
+      '<article class="skill-card open" role="button" tabindex="0" ',
+      'data-id="' + esc(skill.id) + '" aria-label="' + esc(label) + '">',
+        head,
+        '<p class="skill-desc">' + esc(skill.description || '暂无描述') + '</p>',
+        '<div class="card-foot">',
+          '<span class="path">' + FOLDER_ICON + '<span title="' + esc(skill.path) + '">' + esc(skill.path) + '</span></span>',
+          '<span class="time">' + esc(skill.updated) + '</span>',
+        '</div>',
+      '</article>'
+    ].join('');
+  }
+
+  function rowTemplate(skill) {
+    var locked = isLocked(skill);
+    var label = locked ? skill.name + '，' + STATE_COPY[skill.state].label + '，技能内容不可查看' : '查看技能 ' + skill.name + ' 的详情';
+    var badges = '<span class="badge platform">平台</span>';
+    if (locked) badges += '<span class="badge locked">' + LOCK_ICON + esc(STATE_COPY[skill.state].label) + '</span>';
+
+    var main;
+    if (locked) {
+      main = [
+        '<div class="table-skill">',
+          '<div class="table-icon">' + BOOK_ICON + '</div>',
+          '<div>',
+            '<div class="table-name-row"><span class="table-name">' + esc(skill.name) + '</span>' + badges + '</div>',
+            '<div class="table-desc">' + esc(STATE_COPY[skill.state].reason) + '</div>',
+            '<div class="table-id">' + esc('ID: ' + skill.id.toUpperCase()) + '</div>',
+          '</div>',
+        '</div>'
+      ].join('');
+    } else {
+      main = [
+        '<div class="table-skill">',
+          '<div class="table-icon">' + BOOK_ICON + '</div>',
+          '<div>',
+            '<div class="table-name-row"><span class="table-name">' + esc(skill.name) + '</span>' + badges + '</div>',
+            '<div class="table-desc">' + esc(skill.description) + '</div>',
+            '<div class="table-id">' + esc('ID: ' + skill.id.toUpperCase()) + '</div>',
+          '</div>',
+        '</div>'
+      ].join('');
+    }
+
+    var stateHtml = locked
+      ? '<span class="state-pill locked">' + LOCK_ICON + esc(STATE_COPY[skill.state].label) + '</span>'
+      : '<span class="state-pill">' + CHECK_ICON + '已启用</span>';
+    var accessHtml = locked
+      ? '<span class="table-lock-note">' + LOCK_ICON + '禁止进入</span>'
+      : '<span class="table-view-link">查看 →</span>';
+
+    return [
+      '<tr class="' + (locked ? 'locked-row' : 'open-row') + '" ',
+      'tabindex="0" role="button"' + (locked ? ' aria-disabled="true"' : '') + ' ',
+      'data-id="' + esc(skill.id) + '" aria-label="' + esc(label) + '">',
+        '<td>' + main + '</td>',
+        '<td><span class="table-muted">' + esc(skill.group) + '</span></td>',
+        '<td><span class="table-time">' + esc(skill.updated) + '</span></td>',
+        '<td>' + stateHtml + '</td>',
+        '<td>' + accessHtml + '</td>',
+      '</tr>'
+    ].join('');
+  }
+
+  function render() {
+    var items = visibleSkills();
+    var lockedNum = items.filter(isLocked).length;
+    var hasItems = items.length > 0;
+
+    cardView.hidden = !hasItems || state.view !== 'card';
+    listView.hidden = !hasItems || state.view !== 'list';
+    emptyState.hidden = hasItems;
+
+    if (hasItems) {
+      cardView.innerHTML = items.map(cardTemplate).join('');
+      tableBody.innerHTML = items.map(rowTemplate).join('');
+    } else {
+      cardView.innerHTML = '';
+      tableBody.innerHTML = '';
+    }
+
+    var q = state.query.trim();
+    resultCount.innerHTML = (q ? '找到 ' : '共 ') + '<b>' + items.length + '</b> 个技能';
+    lockedNumber.textContent = String(lockedNum);
+    lockedStat.hidden = lockedNum === 0;
+    platformCount.textContent = String(SKILLS.length);
+    searchClear.hidden = !q;
+  }
+
+  function setPressed(group, attr, value) {
+    Array.prototype.forEach.call(group.querySelectorAll('button'), function (btn) {
+      var on = btn.getAttribute(attr) === value;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', String(on));
+    });
+  }
+
+  function updateGroupTabPressed() {
+    Array.prototype.forEach.call(document.querySelectorAll('.group-tab'), function (btn) {
+      var on = btn.getAttribute('data-group') === state.group;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', String(on));
+    });
+  }
+
+  function showToast(skill) {
+    var copy = STATE_COPY[skill.state];
+    toastTitle.textContent = '「' + skill.name + '」' + copy.label + '，无法查看技能内容';
+    toastDesc.textContent = copy.toastHint;
+    toast.classList.add('show');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () {
+      toast.classList.remove('show');
+    }, 2800);
+  }
+
+  function bumpBlocked() {
+    blockedCount += 1;
+    blockedEl.textContent = String(blockedCount);
+  }
+
+  function deny(el, skill) {
+    bumpBlocked();
+    showToast(skill);
+    el.classList.remove('denied');
+    // Reflow to restart the shake when the same card is clicked repeatedly.
+    void el.offsetWidth;
+    el.classList.add('denied');
+    window.setTimeout(function () { el.classList.remove('denied'); }, 360);
+  }
+
+  function findSkill(id) {
+    for (var i = 0; i < SKILLS.length; i += 1) {
+      if (SKILLS[i].id === id) return SKILLS[i];
+    }
+    return null;
+  }
+
+  function activate(id, element) {
+    var skill = findSkill(id);
+    if (!skill) return;
+    if (isLocked(skill)) {
+      deny(element, skill);
+      return;
+    }
+    openDrawer(skill, element);
+  }
+
+  function openDrawer(skill, trigger) {
+    lastTrigger = trigger || null;
+    drawerTitle.textContent = skill.name;
+    drawerSub.textContent = '平台技能 · ID: ' + skill.id.toUpperCase();
+    drawerContent.textContent = skill.markdown || '# ' + skill.name + '\n\n' + skill.description;
+    drawerRoot.classList.add('open');
+    drawerRoot.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('drawer-open');
+    window.setTimeout(function () { drawerClose.focus(); }, 40);
+  }
+
+  function closeDrawer() {
+    if (!drawerRoot.classList.contains('open')) return;
+    drawerRoot.classList.remove('open');
+    drawerRoot.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('drawer-open');
+    if (lastTrigger && typeof lastTrigger.focus === 'function') lastTrigger.focus();
+    lastTrigger = null;
+  }
+
+  function handleActivation(event) {
+    var el = event.target.closest && event.target.closest('[data-id].skill-card, tr[data-id]');
+    if (!el) return;
+    if (el.tagName === 'TR' && event.type === 'keydown') {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+    }
+    if (event.type === 'keydown') {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+    }
+    activate(el.getAttribute('data-id'), el);
+  }
+
+  // 卡片与列表的点击 / 键盘都必须经过同一个状态守卫，不能只靠样式挡住。
+  cardView.addEventListener('click', handleActivation);
+  cardView.addEventListener('keydown', handleActivation);
+  tableBody.addEventListener('click', handleActivation);
+  tableBody.addEventListener('keydown', handleActivation);
+
+  document.getElementById('stateFilter').addEventListener('click', function (event) {
+    var btn = event.target.closest('button[data-state]');
+    if (!btn) return;
+    state.stateFilter = btn.getAttribute('data-state');
+    setPressed(this, 'data-state', state.stateFilter);
+    render();
+  });
+
+  document.getElementById('viewSwitch').addEventListener('click', function (event) {
+    var btn = event.target.closest('button[data-view]');
+    if (!btn) return;
+    state.view = btn.getAttribute('data-view');
+    setPressed(this, 'data-view', state.view);
+    render();
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll('.group-tab'), function (btn) {
+    btn.addEventListener('click', function () {
+      state.group = btn.getAttribute('data-group');
+      updateGroupTabPressed();
+      render();
+    });
+  });
+
+  searchInput.addEventListener('input', function () {
+    state.query = searchInput.value;
+    render();
+  });
+
+  searchClear.addEventListener('click', function () {
+    searchInput.value = '';
+    state.query = '';
+    render();
+    searchInput.focus();
+  });
+
+  function setGuideOpen(open) {
+    guidePop.hidden = !open;
+    guideBtn.setAttribute('aria-expanded', String(open));
+  }
+
+  guideBtn.addEventListener('click', function () {
+    setGuideOpen(guidePop.hidden);
+  });
+  guideClose.addEventListener('click', function () {
+    setGuideOpen(false);
+    guideBtn.focus();
+  });
+  document.addEventListener('click', function (event) {
+    if (guidePop.hidden) return;
+    if (event.target.closest('#guidePop') || event.target.closest('#guideBtn')) return;
+    setGuideOpen(false);
+  });
+
+  drawerClose.addEventListener('click', closeDrawer);
+  drawerRoot.addEventListener('click', function (event) {
+    if (event.target.closest('[data-close-drawer]')) closeDrawer();
+  });
+
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && !guidePop.hidden) {
+      setGuideOpen(false);
+      guideBtn.focus();
+      return;
+    }
+    if (event.key === 'Escape' && drawerRoot.classList.contains('open')) {
+      closeDrawer();
+      return;
+    }
+    if (event.key === 'Tab' && drawerRoot.classList.contains('open')) {
+      var focusable = drawerRoot.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+      if (!focusable.length) return;
+      var first = focusable[0];
+      var last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

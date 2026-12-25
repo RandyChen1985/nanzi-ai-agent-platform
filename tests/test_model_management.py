@@ -471,9 +471,11 @@ async def test_model_provider_change_updates_preset_but_preserves_custom_url(
     )
     assert preset_model.status_code == 200
 
+    # 供应商切换会把默认地址从 DeepSeek 换成 Moonshot，这是新目的地；按安全要求
+    # 必须同时提交新的 API Key，不能把旧密钥带到新地址。
     preset_update = await client.put(
         f"/api/portal/models/{preset_model.json()['id']}",
-        json={"provider": "kimi"},
+        json={"provider": "kimi", "api_key": "sk-provider-change-test-2"},
         headers=admin_headers,
     )
     assert preset_update.status_code == 200

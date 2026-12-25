@@ -383,11 +383,19 @@ def list_skill_metas(
 
     global_metas = _scan_skill_dir_cached(skills_dir, SCOPE_GLOBAL)
     if excluded_skill_ids:
-        forbidden = {str(s).strip() for s in excluded_skill_ids if str(s).strip()}
+        forbidden = {
+            str(s).strip().casefold() for s in excluded_skill_ids if str(s).strip()
+        }
         if forbidden:
-            global_metas = [m for m in global_metas if m.get("id") not in forbidden]
+            global_metas = [
+                m
+                for m in global_metas
+                if str(m.get("id") or "").strip().casefold() not in forbidden
+            ]
     allowlist: Optional[set[str]] = None
     if skills_custom:
+        # 白名单是精确的授权边界：技能 ID 本身允许大小写（Linux 下 Foo/foo 可并存），
+        # 不能像 forbidden 的遗留脏数据那样 casefold，否则勾 Foo 会顺带放行 foo。
         allowlist = {str(s).strip() for s in (allowed_skill_ids or []) if str(s).strip()}
         if not allowlist:
             _warn_empty_allowlist_once()
@@ -459,20 +467,27 @@ def skill_filter_kwargs_from_config(agent_config: Any = None) -> Dict[str, Any]:
 
 def _is_path_under_root(path: str, root: str) -> bool:
     try:
-        abs_path = os.path.abspath(path)
-        abs_root = os.path.abspath(root)
-        return os.path.commonpath([abs_root, abs_path]) == abs_root
+        real_path = os.path.realpath(path)
+        real_root = os.path.realpath(root)
+        return os.path.commonpath([real_root, real_path]) == real_root
     except Exception:
         return False
 
 
-def _allowed_skill_md_roots(user_info: Optional[Dict[str, Any]] = None) -> List[str]:
+def _allowed_skill_md_roots(
+    user_info: Optional[Dict[str, Any]] = None,
+    *,
+    scope: Optional[str] = None,
+) -> List[str]:
     from app.core.config import settings
 
-    roots: List[str] = [os.path.abspath(settings.SKILLS_DIR)]
+    resolved_scope = (scope or "").strip().lower() or None
+    roots: List[str] = []
+    if resolved_scope != SCOPE_PERSONAL:
+        roots.append(os.path.realpath(settings.SKILLS_DIR))
     personal_dir = get_user_personal_skills_dir(user_info)
-    if personal_dir:
-        roots.append(os.path.abspath(personal_dir))
+    if personal_dir and resolved_scope != SCOPE_GLOBAL:
+        roots.append(os.path.realpath(personal_dir))
     return roots
 
 
@@ -484,14 +499,29 @@ def _read_skill_md_if_allowed(
     skill_id: Optional[str] = None,
     include_resource_tree: bool = False,
 ) -> Optional[str]:
-    abs_path = os.path.abspath(skill_md_path)
-    if not any(_is_path_under_root(abs_path, root) for root in allowed_roots):
+    # 调用方可以携带一个 ``skill_md_path``（例如来自挂载附件），但只校"在允许的根目录下"
+    # 不够：同一根目录下的**别的**技能、或者技能目录里的任意子文件都在根内，拿合法
+    # skill_id 配上这些路径就能绕过禁用/停用检查把正文注入 system prompt。这里要求
+    # 文件名必须是 SKILL.md，且父目录名必须等于传入的 skill_id（softlink 解析前后都查）。
+    if os.path.basename(os.path.abspath(skill_md_path)) != "SKILL.md":
         return None
-    if not os.path.exists(abs_path):
+    if skill_id:
+        if os.path.basename(os.path.dirname(os.path.abspath(skill_md_path))) != str(skill_id):
+            return None
+    if os.path.islink(skill_md_path):
+        return None
+    real_path = os.path.realpath(skill_md_path)
+    if os.path.basename(real_path) != "SKILL.md":
+        return None
+    if skill_id and os.path.basename(os.path.dirname(real_path)) != str(skill_id):
+        return None
+    if not any(_is_path_under_root(real_path, root) for root in allowed_roots):
+        return None
+    if not os.path.isfile(real_path):
         return None
     # 读取上限放宽以拿到文件末尾的红线规则 / 输出格式，再统一用 70% 头 + 30% 尾裁剪。
     read_cap = max(max_bytes * 4, 262144) if max_bytes > 0 else 262144
-    with open(abs_path, "r", encoding="utf-8", errors="ignore") as f:
+    with open(real_path, "r", encoding="utf-8", errors="ignore") as f:
         raw_content = f.read(read_cap + 1)
     read_truncated = len(raw_content) > read_cap
     raw_content = raw_content[:read_cap]
@@ -505,9 +535,9 @@ def _read_skill_md_if_allowed(
     elif read_truncated:
         prefix_lines.append(f"[文件超过 {read_cap} 字符，仅读取前 {read_cap} 字符]")
     if include_resource_tree:
-        resource_tree = format_skill_resource_tree(os.path.dirname(abs_path))
+        resource_tree = format_skill_resource_tree(os.path.dirname(real_path))
         if resource_tree:
-            target_id = skill_id or os.path.basename(os.path.dirname(abs_path))
+            target_id = skill_id or os.path.basename(os.path.dirname(real_path))
             prefix_lines.append(
                 "[技能自带资源（路径相对技能目录，可按需读取："
                 f'read_skill_instruction(skill_id="{target_id}", path="<相对路径>")）]\n'
@@ -533,12 +563,11 @@ def load_skill_md_content(
     try:
         from app.core.config import settings
 
-        allowed_roots = _allowed_skill_md_roots(user_info)
+        resolved_scope = (scope or "").strip().lower() or None
+        allowed_roots = _allowed_skill_md_roots(user_info, scope=resolved_scope)
         candidates: List[str] = []
         if skill_md_path:
             candidates.append(str(skill_md_path))
-
-        resolved_scope = (scope or "").strip().lower() or None
         if user_info is not None:
             for meta in list_skill_metas(user_info=user_info):
                 if meta.get("id") != skill_id:

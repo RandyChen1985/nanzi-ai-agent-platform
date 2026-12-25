@@ -423,7 +423,9 @@ async def _workspace_summary(context: Any) -> tuple[dict[str, Any], list[str]]:
                 resolve_sandbox_logical_root,
             )
 
-            sandbox_logical_root = await resolve_sandbox_logical_root(sandbox_policy)
+            sandbox_logical_root = await resolve_sandbox_logical_root(
+                sandbox_policy, user_key=user_key
+            )
         except Exception:  # noqa: BLE001 - 辅助字段解析失败不影响其余工作区摘要
             sandbox_logical_root = None
         return {

@@ -69,7 +69,7 @@ def test_selecting_discovered_model_fills_type_unless_user_touched_it():
     assert "if (shouldAutoFillModelType(guess) && !typeTouched.value)" in source
     assert "modelForm.value.type = guess.type" in source
     # 用户改类型即置位
-    assert '@change="typeTouched = true"' in source
+    assert '@change="handleModelTypeChange"' in source
     # 每次打开弹窗重置，避免上一轮编辑影响下一次
     assert source.count("typeTouched.value = false") >= 1
     # 先选 STT/Embedding 被自动切类型后，改选普通 LLM 时应自动恢复初始类型，不能单向粘滞

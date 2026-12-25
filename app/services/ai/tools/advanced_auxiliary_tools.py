@@ -435,6 +435,18 @@ async def directory_tree_navigator(path: str, suffix: str = None, keyword: str =
         if not is_admin and is_hidden_shared_path(abs_path):
             return f"安全拦截：禁止导航全局共享目录 {path}！"
 
+        if not is_admin:
+            try:
+                from app.services.ai.skills.policy import prime_forbidden_skill_cache
+                from app.services.ai.skills.platform_admin import (
+                    ensure_platform_skill_admin_primed,
+                )
+
+                await prime_forbidden_skill_cache(user_info=user_info)
+                await ensure_platform_skill_admin_primed(user_info)
+            except Exception:
+                logger.debug("[directory_tree_navigator] priming skill access cache failed", exc_info=True)
+
         if not is_admin and is_forbidden_platform_skill_path(abs_path, user_info):
             return f"安全拦截：该技能已被平台禁用，禁止导航 {path}！"
 

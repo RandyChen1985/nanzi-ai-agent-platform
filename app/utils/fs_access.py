@@ -5,6 +5,7 @@ import os
 import re
 import logging
 import uuid
+from functools import lru_cache
 from typing import Any, BinaryIO
 
 from fastapi import HTTPException
@@ -379,23 +380,131 @@ def resolve_platform_skill_id_for_path(path: str) -> str | None:
     return first_segment or None
 
 
+@lru_cache(maxsize=512)
+def _is_platform_skill_enabled_snapshot(
+    skill_md_path: str,
+    _mtime_ns: int,
+    _size: int,
+    _ctime_ns: int,
+    _inode: int,
+) -> bool:
+    """读判定用的 enabled 快照。
+
+    缓存键除 mtime + size 外还带 ctime + inode：``cp -p`` / 备份恢复可以故意保留前两者，
+    只有“内容变过”的 ctime 与换过文件的 inode 才能兜住 enabled 已翻转仍命中旧值的边界。
+    """
+    from app.utils.skill_metadata import is_skill_enabled, parse_skill_frontmatter
+
+    meta = parse_skill_frontmatter(os.path.basename(os.path.dirname(skill_md_path)), skill_md_path)
+    return is_skill_enabled(meta)
+
+
+def _is_sandbox_skills_snapshot_path(path: str, user_info: dict[str, Any] | None) -> bool:
+    """路径是否落在用户私有工作区下的 `.seed` 沙箱技能快照目录（sandbox/skills*）。
+
+    容器回退 `.seed` 模式时会把历史布局副本写入 `<user_workdir>/sandbox/skills-<layout>/.seed/`，
+    禁用技能后旧快照可能滞留；非管理员不得经文件浏览器或原生 Read/Glob/Grep 读取该内部目录。
+    """
+    private_root = get_user_private_workspace_root(user_info)
+    if not private_root:
+        return False
+    normalized = _canonical_runtime_path(path)
+    real_private = os.path.realpath(private_root)
+    if not _is_path_within_root(normalized, real_private):
+        return False
+    rel = os.path.relpath(normalized, real_private).replace("\\", "/")
+    parts = [p for p in rel.split("/") if p not in ("", ".")]
+    return (
+        len(parts) >= 2
+        and parts[0].casefold() == "sandbox"
+        and (
+            parts[1].casefold() == "skills"
+            or parts[1].casefold().startswith("skills-")
+        )
+    )
+
+
+def _legacy_personal_skill_seed_platform_id(
+    path: str, user_info: dict[str, Any] | None
+) -> str | None:
+    """历史个人技能根 ``<workspace>/skills/.seed/<skill_id>`` 里的**公共技能副本** ID。
+
+    K8s 早期把 AgentScope 的公共+个人整体 seed 到个人技能根；其中与当前公共技能同 ID
+    的目录在列表里已被当作公共副本排除。读守卫同样要把它们视为平台技能，否则禁用
+    后用户还能从文件浏览器/原生 Read 读到旧副本。仅在 ID 当前仍是平台技能时认，避免
+    把用户同 ID 的合法个人 .seed 技能误封。
+    """
+    private_root = get_user_private_workspace_root(user_info)
+    if not private_root:
+        return None
+    normalized = _canonical_runtime_path(path)
+    real_private = os.path.realpath(private_root)
+    if not _is_path_within_root(normalized, real_private):
+        return None
+    parts = [
+        p
+        for p in os.path.relpath(normalized, real_private).replace("\\", "/").split("/")
+        if p not in ("", ".")
+    ]
+    if len(parts) < 3 or parts[0].casefold() != "skills" or parts[1].casefold() != ".seed":
+        return None
+    from app.services.ai.skill_resolver import platform_skill_id_set
+
+    return parts[2] if parts[2] in platform_skill_id_set() else None
+
+
 def is_forbidden_platform_skill_path(
     path: str,
     user_info: dict[str, Any] | None,
 ) -> bool:
-    """路径是否落在"当前用户被禁用"的公共技能目录下（管理员恒为 False）。
+    """路径是否落在当前不可读的公共技能目录下（管理员恒为 False）。
 
-    同步判定，依赖 policy 侧的进程内缓存；拿不到禁用集合时按放行处理（fail-open），
-    与加这道闸之前的行为一致——详见 ``policy.is_platform_skill_id_forbidden``。
+    两条不可读来源：当前账号被权限侧 ``forbidden_skills`` 禁用（同步判定，fail-open，
+    见 ``policy.is_platform_skill_id_forbidden``），或技能自身 ``enabled: false``。
+    后者此前只在聊天筛选/技能工作台生效，技能根仍在公共可读根里，普通用户可从
+    文件浏览器或原生 Read/Glob/Grep 直接读到禁用技能的 SKILL.md 与脚本，构成绕过；
+    所以必须与 forbidden 在同一个读判定里收口。
+    同时封堵私有工作区下 `sandbox/skills*` 内部 `.seed` 沙箱快照目录的直接读取。
     """
     if is_fs_admin(user_info):
         return False
-    skill_id = resolve_platform_skill_id_for_path(path)
+    if _is_sandbox_skills_snapshot_path(path, user_info):
+        from app.services.ai.skills.platform_admin import can_manage_platform_skills
+
+        return not can_manage_platform_skills(user_info)
+    skill_id = _legacy_personal_skill_seed_platform_id(path, user_info)
     if not skill_id:
+        skill_id = resolve_platform_skill_id_for_path(path)
+    if not skill_id:
+        return False
+    # 页面管理与文件访问都必须认同一个 `element:skills:admin`：否则非系统 admin
+    # 在技能工作台能打开禁用技能，一到文件浏览器 / 原生工具却又被误锁。
+    # 放在确认“确实是平台技能路径”之后，绝大多数非技能路径不必进权限缓存。
+    from app.services.ai.skills.platform_admin import can_manage_platform_skills
+
+    if can_manage_platform_skills(user_info):
         return False
     from app.services.ai.skills.policy import is_platform_skill_id_forbidden
 
-    return is_platform_skill_id_forbidden(skill_id, user_info)
+    if is_platform_skill_id_forbidden(skill_id, user_info):
+        return True
+
+    skills_root = get_platform_skills_root()
+    if not skills_root:
+        return False
+    skill_md_path = os.path.join(os.path.realpath(skills_root), skill_id, "SKILL.md")
+    try:
+        stat = os.stat(skill_md_path)
+    except OSError:
+        # 没 SKILL.md 的技能在列表里按 enabled 默认 true 处理，这里保持同口径。
+        return False
+    return not _is_platform_skill_enabled_snapshot(
+        skill_md_path,
+        stat.st_mtime_ns,
+        stat.st_size,
+        stat.st_ctime_ns,
+        stat.st_ino,
+    )
 
 
 def is_runtime_path_allowed(
@@ -583,7 +692,14 @@ def is_runtime_path_writable(
     private_root = get_user_private_workspace_root(user_info)
     if not private_root:
         return False
-    return _is_path_within_root(normalized, os.path.realpath(private_root))
+    if not _is_path_within_root(normalized, os.path.realpath(private_root)):
+        return False
+    if not is_fs_admin(user_info):
+        if _is_sandbox_skills_snapshot_path(normalized, user_info):
+            return False
+        if _legacy_personal_skill_seed_platform_id(normalized, user_info):
+            return False
+    return True
 
 
 def is_fs_virtual_root(path: str | None, base: str | None = None) -> bool:
@@ -1114,7 +1230,13 @@ def is_path_writable(path: str, user_info: dict[str, Any] | None) -> bool:
     private_root = get_user_private_workspace_root(user_info)
     if not private_root:
         return False
-    return normalized == private_root or normalized.startswith(private_root + os.sep)
+    if not (normalized == private_root or normalized.startswith(private_root + os.sep)):
+        return False
+    if _is_sandbox_skills_snapshot_path(normalized, user_info):
+        return False
+    if _legacy_personal_skill_seed_platform_id(normalized, user_info):
+        return False
+    return True
 
 
 def assert_path_writable(path: str, user_info: dict[str, Any] | None) -> str:

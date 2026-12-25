@@ -307,8 +307,15 @@ class ExampleIndexService:
         if wait:
             return await _run_sync()
 
+        from app.core.dependencies import background_task_context_without_current_user
+
         try:
-            asyncio.create_task(_run_sync())
+            # 全量经验案例同步是跨用户后台任务，不能继承触发请求的 current_user_info
+            # （否则模型自定义请求头里的 {user.*} 会按触发者展开）。
+            asyncio.create_task(
+                _run_sync(),
+                context=background_task_context_without_current_user(),
+            )
         except Exception as e:
             logger.warning("[ExampleIndex Sync] Failed to trigger background sync: %s", e)
         return {"total": 0, "success": 0, "failed": 0, "skipped": 0}

@@ -73,8 +73,9 @@ def test_skill_detail_drawer_is_readonly() -> None:
     assert "editorMode === 'edit' && !platformSkillReadonly" in source
     # 保存 / 新建文件 / 上传脚本三处写入口
     assert source.count('v-if="!platformSkillReadonly"') >= 3
-    # 脚本侧守卫：保存与右键菜单入口
-    assert source.count("if (platformSkillReadonly.value) return") >= 4
+    # 脚本侧守卫：保存与右键菜单入口（保存守卫还要串联 saving 状态）
+    assert source.count("if (platformSkillReadonly.value") >= 4
+    assert "if (platformSkillReadonly.value || saving.value) return" in source
 
 
 def test_file_tree_component_supports_readonly() -> None:

@@ -1,3 +1,4 @@
+import contextvars
 import logging
 
 from fastapi import Header, HTTPException, status, Request, Response, Depends
@@ -14,6 +15,33 @@ logger = logging.getLogger(__name__)
 # 会话 Cookie 的有效期（秒）。服务端会话会随活跃调用滑动续期，而 Cookie 的 max_age
 # 自下发起固定计算，二者必须保持同值，并在每个经 Cookie 认证的请求上重新下发。
 SESSION_COOKIE_MAX_AGE = 86400
+
+
+def background_task_context_without_current_user() -> contextvars.Context:
+    """构造一份已清空 ``current_user_info`` 的上下文，供跨用户后台任务使用。
+
+    ``require_api_key`` 会把本次请求的用户身份写进 ``current_user_info``；asyncio 的
+    ``create_task`` 默认复制当前上下文，于是全量向量重建、索引防抖同步这类替所有用户
+    执行的后台任务会继承触发者（通常是管理员）的身份。模型自定义请求头里的
+    ``{user.*}`` 占位符会按当前上下文展开，带着触发者身份跑全局任务等于用一个人的
+    身份替所有用户发请求；因此这类任务要在创建时显式传入本函数构造的 context。
+    """
+    from app.core.context import (
+        agent_context,
+        execution_options_context,
+        tool_runtime_override_context,
+    )
+    from app.utils.context import current_user_info
+
+    context = contextvars.copy_context()
+    context.run(current_user_info.set, None)
+    # 用户变量解析会优先读 AgentContext.user_dimensions；只清 current_user_info 仍会
+    # 从当前 Agent 上下文拿到触发者身份（effective_user_variables 会返回它）。
+    # 这些跨用户后台任务也不应继承请求级模型/思考覆盖。
+    context.run(agent_context.set, None)
+    context.run(execution_options_context.set, {})
+    context.run(tool_runtime_override_context.set, None)
+    return context
 
 
 def is_secure_request(request: Request) -> bool:
@@ -120,6 +148,11 @@ async def require_api_key(
     if session_cookie_name:
         _renew_session_cookie(request, response, session_cookie_name, api_key)
 
+    # 认证成功后供模型上下文参数读取：Embedding、RAGFlow 等直调模型也要拿到
+    # 当前用户，不能只靠聊天入口自己设置。该 ContextVar 随当前 HTTP 请求协程隔离。
+    from app.utils.context import current_user_info
+
+    current_user_info.set(user_info)
     return user_info
 
 async def require_admin(user: Dict = Depends(require_api_key)) -> Dict:
@@ -228,6 +261,3 @@ async def verify_v1_api_access(
         )
 
     return user_info
-
-
-

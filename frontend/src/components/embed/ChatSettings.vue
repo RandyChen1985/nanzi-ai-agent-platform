@@ -18,6 +18,7 @@ import {
   isAgentAvatarUrlTooLong,
 } from '@/utils/presetAgentAvatars';
 import AvatarCropperModal from '@/components/common/AvatarCropperModal.vue';
+import { clearUserSession } from '@/utils/userSession';
 
 const props = defineProps<{
   visible: boolean;
@@ -499,7 +500,7 @@ const handleReset = () => {
 };
 
 const handleLogout = () => {
-    localStorage.removeItem('user_info');
+    clearUserSession();
     localStorage.removeItem('token');
     localStorage.removeItem('yovole_embed_token');
     localStorage.removeItem('yovole_embed_agent_avatar');

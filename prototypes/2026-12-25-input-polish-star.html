@@ -1,0 +1,1433 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="prototype-kind" content="交互原型">
+<title>Embed Chat 输入框 · AI 星星「优化表达」浮标原型</title>
+<style>
+  :root {
+    --ink: #161d2e;
+    --ink-2: #3c4a61;
+    --muted: #697892;
+    --faint: #93a0b5;
+    --line: #dde3ee;
+    --line-soft: #edf0f6;
+    --bg: #f3f5f9;
+    --primary: #1677ff;
+    --ai: #5b5bd6;
+    --ai-strong: #4944c4;
+    --ai-soft: #f5f3ff;
+    --ai-line: #d9d5ff;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    --serif: "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "STSong", "SimSun", serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    font-family: var(--sans);
+    font-size: 15px;
+    line-height: 1.6;
+    color: var(--ink);
+    background:
+      radial-gradient(900px 520px at 88% -10%, rgba(109, 94, 252, .10), transparent 62%),
+      radial-gradient(760px 480px at 2% 2%, rgba(22, 119, 255, .075), transparent 62%),
+      var(--bg);
+    background-repeat: no-repeat;
+    -webkit-font-smoothing: antialiased;
+  }
+  [hidden] { display: none !important; }
+  button { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--ai); outline-offset: 2px; }
+  ::selection { background: #dde6ff; }
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+  svg { display: block; }
+  code { font-family: var(--mono); }
+  kbd {
+    font-family: var(--mono); font-size: 10.5px; background: #eef0f6;
+    border: 1px solid #e0e5ee; border-radius: 4px; padding: 0 4px;
+  }
+  .page { width: min(1180px, 100%); margin: 0 auto; padding: 0 24px 40px; }
+
+  /* ============ Hero ============ */
+  .hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(320px, .85fr);
+    gap: 48px;
+    align-items: center;
+    padding: 56px 0 42px;
+  }
+  .eyebrow {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .02em;
+  }
+  .eyebrow .mark {
+    width: 18px; height: 18px; border-radius: 6px;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: #fff; background: linear-gradient(140deg, #6d5efc, #3f8cff);
+  }
+  .eyebrow .mark svg { width: 11px; height: 11px; }
+  .eyebrow .sep { color: var(--faint); font-weight: 400; }
+  .eyebrow time { font-weight: 500; color: var(--faint); font-variant-numeric: tabular-nums; }
+  h1 {
+    margin: 22px 0 24px;
+    font-family: var(--serif);
+    font-weight: 600;
+    font-size: clamp(46px, 6.6vw, 74px);
+    line-height: 1.08;
+    letter-spacing: -.025em;
+    color: #131b2d;
+  }
+  .lede {
+    margin: 0; max-width: 35em;
+    font-size: 16.5px; line-height: 1.85; color: var(--ink-2);
+  }
+  .lede strong { color: var(--ink); font-weight: 600; }
+
+  .hero-note {
+    position: relative; justify-self: end; width: 100%; max-width: 430px;
+    padding: 24px 26px 20px 30px;
+    background: #fff; border: 1px solid #e2e7f0; border-radius: 16px;
+    box-shadow: 0 26px 60px -34px rgba(30, 41, 59, .42), 0 2px 5px rgba(30, 41, 59, .04);
+    transform: rotate(-.7deg);
+  }
+  .hero-note::before {
+    content: ""; position: absolute; left: 0; top: 24px; bottom: 24px; width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: linear-gradient(#6d5efc, #3f8cff);
+  }
+  .note-kicker {
+    margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--faint);
+  }
+  .note-before {
+    margin: 6px 0 0; font-family: var(--serif); font-size: 27px; line-height: 1.35;
+    color: #59657a;
+  }
+  .note-kicker--after { margin-top: 20px; color: var(--ai-strong); }
+  .note-after {
+    margin: 7px 0 0; font-size: 15.5px; line-height: 1.95; color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .note-foot {
+    margin-top: 18px; padding-top: 12px; border-top: 1px dashed #dfe5ee;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .note-foot > span:first-child { font-size: 11.5px; color: var(--muted); }
+  .note-stamp {
+    display: inline-flex; align-items: center; gap: 4px; flex: none;
+    font-size: 11px; font-weight: 600; color: var(--ai-strong);
+    border: 1px solid var(--ai-line); border-radius: 999px; padding: 3px 9px;
+    transform: rotate(-2deg); background: var(--ai-soft);
+  }
+  .note-stamp svg { width: 11px; height: 11px; }
+
+  /* 补全 / 待补充的标记：全文同一种语言 */
+  .ins {
+    background: linear-gradient(180deg, transparent 56%, #e7e2ff 56%);
+    border-bottom: 1px solid #c3baff;
+    border-radius: 0 0 3px 3px;
+    padding: 0 1px;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
+  .gap {
+    background: #fff5de;
+    border-bottom: 1px dashed #d9a33c;
+    border-radius: 3px;
+    padding: 0 2px;
+    color: #755012;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
+
+  /* ============ 演示区 ============ */
+  .demo { margin-top: 4px; }
+  .demo-bar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 12px 20px; padding: 0 0 14px;
+  }
+  .steps {
+    display: flex; flex-wrap: wrap; gap: 6px 20px;
+    list-style: none; margin: 0; padding: 0;
+  }
+  .steps li { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-2); }
+  .steps .n {
+    width: 19px; height: 19px; flex: none; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: #1a2338; color: #fff; font-size: 10.5px; font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .steps .inline-star { width: 12px; height: 12px; color: var(--ai-strong); display: inline-block; vertical-align: -1px; }
+  .demo-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .demo-badge {
+    font-size: 10.5px; color: var(--faint); border: 1px dashed #d7deea;
+    border-radius: 999px; padding: 2px 8px;
+  }
+  .mini-btn {
+    appearance: none; border: 1px solid var(--line); background: rgba(255, 255, 255, .72);
+    border-radius: 8px; padding: 4px 9px; font-size: 11.5px; color: var(--muted);
+    cursor: pointer; transition: border-color .15s, color .15s, background .15s;
+  }
+  .mini-btn:hover { border-color: #c8d1e1; color: var(--ink-2); background: #fff; }
+
+  .samples {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+    margin: 0 0 14px;
+  }
+  .sample {
+    appearance: none; text-align: left; cursor: pointer;
+    display: flex; flex-direction: column; gap: 5px;
+    padding: 11px 14px 12px; background: rgba(255, 255, 255, .76);
+    border: 1px solid var(--line); border-radius: 12px;
+    transition: border-color .15s, background .15s, transform .15s;
+  }
+  .sample:hover { border-color: #c8d2e4; background: #fff; transform: translateY(-1px); }
+  .sample[aria-pressed="true"] {
+    border-color: #cfc9ff; background: #fbfaff;
+    box-shadow: 0 0 0 3px rgba(91, 91, 214, .07);
+  }
+  .sample-tag { font-size: 10.5px; font-weight: 600; color: var(--ai-strong); letter-spacing: .02em; }
+  .sample-text { font-size: 13px; line-height: 1.55; color: var(--ink); }
+
+  .stage-grid {
+    display: grid; grid-template-columns: minmax(0, 1fr) 318px;
+    gap: 22px; align-items: start;
+  }
+
+  /* ============ 模拟对话窗口 ============ */
+  .app-window {
+    position: relative; z-index: 1; min-width: 0;
+    background: #fff; border: 1px solid #d9e0ec; border-radius: 18px;
+    box-shadow: 0 28px 62px -42px rgba(15, 23, 42, .45), 0 2px 6px rgba(15, 23, 42, .03);
+  }
+  .app-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 11px 16px;
+    border-bottom: 1px solid var(--line-soft);
+    border-radius: 17px 17px 0 0;
+    background: linear-gradient(#fcfdff, #f8faff);
+  }
+  .app-title { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+  .brand-mark {
+    width: 20px; height: 20px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center;
+    background: linear-gradient(135deg, #2563eb, #0ea5e9); color: #fff; font-size: 11px; font-weight: 800;
+  }
+  .app-sep { color: #c3ccdb; font-weight: 400; }
+  .app-sub { font-weight: 500; color: var(--muted); }
+  .app-state {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 10.5px; color: var(--muted); white-space: nowrap;
+  }
+  .app-state i { width: 5px; height: 5px; border-radius: 50%; background: #22c55e; }
+
+  .chat-area {
+    position: relative; min-height: 420px; padding: 30px 24px;
+    display: flex; align-items: center; justify-content: center;
+    background:
+      radial-gradient(560px 220px at 50% 0%, rgba(22, 119, 255, .055), transparent 70%),
+      #fff;
+    border-radius: 0 0 17px 17px;
+  }
+  .chat-hello { max-width: 420px; text-align: center; transform: translateY(-14px); }
+  .hello-glyph {
+    margin: 0 auto 12px; width: 42px; height: 42px; border-radius: 13px;
+    display: flex; align-items: center; justify-content: center;
+    color: var(--ai-strong); background: linear-gradient(140deg, #ece8ff, #e8f3ff);
+    border: 1px solid #e1dcff;
+  }
+  .hello-glyph svg { width: 21px; height: 21px; }
+  .hello-title { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -.01em; color: #253249; }
+  .hello-sub { margin: 8px 0 0; font-size: 12px; line-height: 1.7; color: var(--muted); }
+
+  .composer-dock { padding: 0 14px 14px; background: #fff; border-radius: 0 0 17px 17px; }
+  .composer-wrap { position: relative; }
+
+  /* ============ 建议浮层 ============ */
+  .suggest {
+    position: absolute; right: 0; bottom: calc(100% + 10px); z-index: 46;
+    width: 440px; max-width: 100%;
+    background: #fff; border: 1px solid #dce2ed; border-radius: 16px;
+    box-shadow: 0 26px 64px -26px rgba(15, 23, 42, .42), 0 3px 10px rgba(15, 23, 42, .05);
+    animation: pop-in .16s ease-out;
+  }
+  .suggest:focus { outline: none; }
+  .suggest::after {
+    content: ""; position: absolute; right: 22px; bottom: -7px; width: 12px; height: 12px;
+    background: #fff; border-right: 1px solid #dce2ed; border-bottom: 1px solid #dce2ed;
+    transform: rotate(45deg);
+  }
+  .suggest-head { display: flex; align-items: flex-start; gap: 10px; padding: 14px 14px 10px; }
+  .suggest-glyph {
+    flex: none; width: 28px; height: 28px; border-radius: 9px;
+    display: flex; align-items: center; justify-content: center;
+    color: var(--ai-strong); background: linear-gradient(140deg, #ece8ff, #e9f3ff);
+    border: 1px solid #e2ddff;
+  }
+  .suggest-glyph svg { width: 16px; height: 16px; }
+  .suggest[data-phase="loading"] .suggest-glyph svg { animation: twinkle 1.1s ease-in-out infinite; }
+  .suggest-heading { min-width: 0; }
+  .suggest-heading h2 { margin: 0; font-size: 14px; line-height: 1.4; font-weight: 600; letter-spacing: .01em; }
+  .suggest-heading p { margin: 3px 0 0; font-size: 11.5px; line-height: 1.55; color: var(--muted); }
+  .icon-btn {
+    appearance: none; border: 0; background: transparent; cursor: pointer;
+    width: 28px; height: 28px; flex: none; border-radius: 8px;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: #7d8aa0; transition: background .15s, color .15s;
+  }
+  .icon-btn svg { width: 13px; height: 13px; }
+  .icon-btn:hover { background: #f1f5fa; color: var(--ink-2); }
+  .suggest-close { margin: -2px -5px 0 auto; }
+
+  .suggest-body { padding: 0 14px 2px; }
+  .block { padding: 9px 11px 10px; border-radius: 10px; }
+  .block-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .block-label { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: .02em; }
+  .block-meta { font-size: 10.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .block-orig { background: #f6f8fc; border: 1px solid #eef2f8; }
+  .orig-text {
+    margin: 3px 0 0; max-height: 74px; overflow-y: auto;
+    font-size: 12.5px; line-height: 1.65; color: #526079;
+    white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin;
+  }
+  .change-line {
+    display: flex; align-items: center; gap: 8px; margin: 7px 2px;
+    font-size: 10.5px; color: #9aa6b9; letter-spacing: .04em;
+  }
+  .change-line::before, .change-line::after {
+    content: ""; flex: 1; height: 1px; background: var(--line-soft);
+  }
+  .block-draft { background: #fbfaff; border: 1px solid #e2defb; }
+  .block-draft:focus-within { border-color: #b6adff; box-shadow: 0 0 0 3px rgba(91, 91, 214, .1); }
+  .draft-text {
+    margin-top: 3px; max-height: 138px; overflow-y: auto; outline: none;
+    font-size: 13.5px; line-height: 1.82; color: var(--ink);
+    white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin;
+    caret-color: var(--ai-strong);
+  }
+  .delta-line, .missing-line {
+    margin: 7px 2px 0; font-size: 11.5px; line-height: 1.55; overflow-wrap: anywhere;
+  }
+  .delta-line { color: var(--ai-strong); }
+  .delta-line::before { content: "＋ "; font-weight: 700; }
+  .missing-line { color: #96620f; }
+  .missing-line::before { content: "！ "; font-weight: 700; }
+
+  .suggest-state[hidden] { display: none; }
+  .suggest-loading { padding: 2px 0 8px; }
+  .sk { border-radius: 6px; background: linear-gradient(90deg, #f0f2f8 22%, #e8ecf5 38%, #f0f2f8 56%); background-size: 420% 100%; animation: shimmer 1.25s linear infinite; }
+  .sk-label { height: 10px; width: 34%; margin-bottom: 12px; }
+  .sk-block { height: 58px; margin-bottom: 14px; border-radius: 10px; }
+  .sk-line { height: 11px; margin-top: 9px; }
+
+  .error-state { padding: 6px 6px 12px; text-align: center; }
+  .error-mark {
+    margin: 0 auto 9px; width: 32px; height: 32px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 15px; font-weight: 700; color: #a45b06; background: #fff1da;
+  }
+  .error-state h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+  .error-state p { margin: 0 auto 12px; max-width: 280px; font-size: 11.5px; line-height: 1.65; color: var(--muted); }
+
+  .suggest-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-top: 10px; padding: 11px 14px 0; border-top: 1px solid var(--line-soft);
+  }
+  .foot-left, .foot-right { display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .foot-right { margin-left: auto; }
+  .btn {
+    appearance: none; border: 0; cursor: pointer; border-radius: 8px;
+    font-size: 12px; line-height: 1.4; white-space: nowrap;
+    transition: background .15s, color .15s, border-color .15s;
+  }
+  .btn-quiet {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 5px 8px; border: 1px solid var(--line); background: #fff; color: var(--ink-2);
+  }
+  .btn-quiet svg { width: 12px; height: 12px; }
+  .btn-quiet:hover { border-color: #c8d1e1; background: #f8fafd; }
+  .btn-quiet:disabled { opacity: .45; cursor: default; }
+  .variant { font-size: 10.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .btn-text { background: transparent; color: var(--muted); padding: 7px 8px; font-size: 12.5px; }
+  .btn-text:hover { background: #f3f5f9; color: var(--ink-2); }
+  .btn-primary {
+    padding: 7px 13px; background: var(--ai-strong); color: #fff; font-size: 12.5px; font-weight: 600;
+    box-shadow: 0 8px 18px -10px rgba(73, 68, 196, .8);
+  }
+  .btn-primary:hover { background: #3d37b4; }
+  .suggest-safe {
+    margin: 0; padding: 7px 14px 11px;
+    font-size: 10.5px; line-height: 1.5; color: var(--faint);
+  }
+
+  /* 替换/清空后的撤销条 */
+  .undo-toast {
+    position: absolute; left: 8px; bottom: calc(100% + 10px); z-index: 48;
+    display: flex; align-items: center; gap: 9px;
+    max-width: calc(100% - 16px);
+    padding: 8px 9px 8px 11px; border-radius: 12px;
+    background: #101828; color: #f8fafc; font-size: 12px; line-height: 1.45;
+    box-shadow: 0 18px 40px -18px rgba(15, 23, 42, .55);
+    animation: pop-in .16s ease-out;
+  }
+  .toast-icon { width: 13px; height: 13px; flex: none; color: #a9a2ff; }
+  .undo-btn {
+    appearance: none; border: 0; cursor: pointer; border-radius: 7px; flex: none;
+    padding: 4px 9px; background: rgba(255, 255, 255, .14); color: #fff;
+    font-size: 11.5px; font-weight: 600;
+  }
+  .undo-btn:hover { background: rgba(255, 255, 255, .24); }
+
+  /* ============ 输入框本体 ============ */
+  .composer {
+    position: relative; display: flex; flex-direction: column;
+    padding: 11px 14px 8px; background: #fff;
+    border: 1px solid #d7dfeb; border-radius: 18px;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .composer:focus-within {
+    border-color: #b7c6dd;
+    box-shadow: 0 0 0 3px rgba(22, 119, 255, .065);
+  }
+  .composer.is-flash { animation: composer-flash .65s ease-out; }
+  .composer-input {
+    display: block; width: 100%; margin: 0; padding: 0 var(--input-pr, 140px) 0 0;
+    border: 0; outline: 0; background: transparent; resize: none;
+    font: inherit; font-size: 15px; line-height: 1.75; color: var(--ink);
+    min-height: 52px; max-height: 208px; overflow-y: hidden;
+    scrollbar-width: thin;
+  }
+  .composer-input::placeholder { color: #9aa7ba; font-size: 14px; }
+
+  .pills {
+    position: absolute; top: 10px; right: 12px; z-index: 4;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .pill {
+    display: inline-flex; align-items: center; gap: 4px; height: 22px;
+    padding: 0 7px; border-radius: 999px; border: 1px solid transparent;
+    font-size: 10px; font-weight: 500; line-height: 1; white-space: nowrap;
+    user-select: none;
+  }
+  .pill svg { width: 12px; height: 12px; }
+  .pill-clear {
+    appearance: none; cursor: pointer; width: 22px; padding: 0; justify-content: center;
+    color: #66748c; background: #f8fafc; border-color: #e4e9f1;
+    transition: background .15s, border-color .15s, color .15s;
+  }
+  .pill-clear svg { width: 10px; height: 10px; }
+  .pill-clear:hover { background: #fef2f2; border-color: #fecaca; color: #dc2626; }
+  .pill-ground { background: #f7fbf8; border-color: #dfe9e3; color: #4d6b61; }
+  .pill-ground .status-dot { width: 5px; height: 5px; border-radius: 50%; background: #16a34a; }
+  .pill-ground svg { color: #15803d; }
+  .pill-ground .mode { color: #8ca297; font-size: 9px; }
+  .pill-context {
+    gap: 5px; font-family: var(--mono); font-size: 9.5px; color: #5c6b84;
+    background: #fafbfe; border-color: #e8ebf2;
+  }
+  .pill-context i { width: 5px; height: 5px; border-radius: 50%; background: #4e83e8; }
+
+  /* 主角：AI 星星浮标 */
+  .star-pill {
+    position: relative; appearance: none; cursor: pointer;
+    width: 24px; height: 22px; padding: 0; justify-content: center;
+    color: var(--ai-strong);
+    background: linear-gradient(140deg, #f3f0ff 0%, #f0f6ff 100%);
+    border: 1px solid #d8d3ff;
+    box-shadow: 0 1px 2px rgba(73, 68, 196, .10);
+    transition: background .15s, border-color .15s, box-shadow .15s, color .15s;
+  }
+  .star-pill svg { width: 14px; height: 14px; }
+  .star-pill:hover { background: linear-gradient(140deg, #ebe7ff, #e8f2ff); border-color: #b9b0ff; box-shadow: 0 2px 6px rgba(73, 68, 196, .16); }
+  .star-pill:active { transform: translateY(.5px); }
+  .star-pill.is-disabled {
+    color: #a4aec0; cursor: default;
+    background: #f6f8fb; border-color: #e6ebf2; box-shadow: none;
+  }
+  .star-pill.is-busy svg { animation: twinkle 1.1s ease-in-out infinite; }
+  .star-pill.is-nudge::before {
+    content: ""; position: absolute; inset: -4px; border-radius: 999px;
+    border: 1.5px solid rgba(91, 91, 214, .5); pointer-events: none;
+    animation: nudge 1.4s ease-out infinite;
+  }
+  .star-tip {
+    position: absolute; right: -1px; bottom: calc(100% + 8px); z-index: 60;
+    padding: 5px 8px; border-radius: 7px; white-space: nowrap;
+    background: #182033; color: #fff; font-size: 11px; font-weight: 500; line-height: 1.4;
+    box-shadow: 0 10px 24px -12px rgba(15, 23, 42, .55);
+    opacity: 0; transform: translateY(3px); pointer-events: none;
+    transition: opacity .14s ease, transform .14s ease;
+  }
+  .star-tip::after {
+    content: ""; position: absolute; top: 100%; right: 10px;
+    border: 4px solid transparent; border-top-color: #182033;
+  }
+  .star-pill:hover .star-tip,
+  .star-pill:focus-visible .star-tip,
+  .star-pill.is-nudge .star-tip,
+  .star-pill.is-hint .star-tip { opacity: 1; transform: none; }
+  /* 浮层打开时，提示让位 */
+  .star-pill[aria-expanded="true"] .star-tip { opacity: 0; }
+
+  .toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-top: 8px;
+  }
+  .tool-left, .tool-right { display: flex; align-items: center; gap: 3px; min-width: 0; }
+  .tool-chip {
+    appearance: none; border: 1px solid transparent; background: transparent;
+    border-radius: 8px; padding: 4px 7px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 11.5px; font-weight: 500; color: #586880; white-space: nowrap;
+  }
+  .tool-chip:hover { background: #f4f7fb; }
+  .tool-chip-on { background: #f5f8ff; color: #3a5f95; border-color: #e6eefb; }
+  .tool-chip .chev { width: 10px; height: 10px; color: #9aa6b9; }
+  .model-chip { font-weight: 600; color: #3f4f67; }
+  .send-btn {
+    appearance: none; border: 0; cursor: pointer; flex: none;
+    width: 32px; height: 32px; margin-left: 3px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--primary); color: #fff;
+    box-shadow: 0 5px 12px -5px rgba(22, 119, 255, .7);
+    transition: background .15s, opacity .15s;
+  }
+  .send-btn svg { width: 15px; height: 15px; }
+  .send-btn:hover { background: #0b68ef; }
+  .send-btn:disabled { opacity: .38; cursor: not-allowed; box-shadow: none; }
+
+  /* ============ 右侧说明 ============ */
+  .aside { display: flex; flex-direction: column; }
+  .aside-card { padding: 4px 2px 20px; border-bottom: 1px solid var(--line); }
+  .aside-card:last-child { border-bottom: 0; }
+  .aside-card + .aside-card { padding-top: 18px; }
+  .k-label {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 10.5px; font-weight: 700; letter-spacing: .06em; color: var(--ai-strong);
+  }
+  .k-label::before { content: ""; width: 5px; height: 5px; border-radius: 2px; background: currentColor; }
+  .aside-card h2 {
+    margin: 7px 0 8px; font-family: var(--serif);
+    font-size: 21px; font-weight: 600; line-height: 1.3; letter-spacing: .005em;
+  }
+  .aside-card p { margin: 0; font-size: 12.5px; line-height: 1.85; color: var(--ink-2); }
+  .aside-card p + p { margin-top: 5px; }
+  .aside-card p.small { font-size: 11.5px; color: var(--muted); line-height: 1.8; }
+  .aside-card .gap { font-size: 11.5px; }
+  .aside-card code { font-size: 10.5px; background: #edf1f7; border-radius: 4px; padding: 1px 4px; }
+  .tick-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+  .tick-list li { position: relative; padding-left: 15px; font-size: 12.5px; line-height: 1.68; color: var(--ink-2); }
+  .tick-list li::before {
+    content: ""; position: absolute; left: 2px; top: 8px;
+    width: 5px; height: 5px; border-radius: 50%; background: var(--ai); opacity: .55;
+  }
+  .flowlist { list-style: none; margin: 0; padding: 0; counter-reset: flow; }
+  .flowlist li {
+    position: relative; padding-left: 23px; counter-increment: flow;
+    font-size: 12px; line-height: 1.75; color: var(--ink-2);
+  }
+  .flowlist li + li { margin-top: 4px; }
+  .flowlist li::before {
+    content: counter(flow); position: absolute; left: 0; top: 2px;
+    width: 16px; height: 16px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 9px; font-weight: 700; color: var(--ai-strong);
+    background: var(--ai-soft); border: 1px solid #e4dfff;
+  }
+  .flowlist b { color: var(--ink); font-weight: 600; }
+
+  /* ============ 下半页：取舍与备忘 ============ */
+  .after {
+    display: grid; grid-template-columns: minmax(0, 1.06fr) minmax(0, .94fr);
+    gap: 48px; margin-top: 48px; padding-top: 34px; border-top: 1px solid var(--line);
+  }
+  .sec-head h2 {
+    margin: 9px 0 0; font-family: var(--serif); font-size: 30px; font-weight: 600;
+    line-height: 1.25; letter-spacing: .005em;
+  }
+  .sec-lede { margin: 12px 0 14px; font-size: 13px; line-height: 1.85; color: var(--ink-2); max-width: 36em; }
+  .trade-row {
+    display: grid; grid-template-columns: 154px minmax(0, 1fr); gap: 4px 16px;
+    padding: 13px 0 14px; border-top: 1px solid var(--line-soft);
+  }
+  .trade-name { margin: 0; font-size: 13px; font-weight: 600; color: #26344b; line-height: 1.55; }
+  .trade-name .flag {
+    display: inline-block; font-size: 10px; font-weight: 600; line-height: 1.5;
+    padding: 1px 6px; border-radius: 999px; margin-right: 5px;
+    color: var(--ai-strong); background: var(--ai-soft); border: 1px solid #e1dbff;
+    vertical-align: 1px;
+  }
+  .trade-row:not(.is-rec) .trade-name { color: var(--muted); }
+  .trade-desc { margin: 0; font-size: 12.5px; line-height: 1.75; color: var(--ink-2); }
+  .trade-cost { display: block; margin-top: 3px; font-size: 11.5px; line-height: 1.65; color: var(--muted); }
+  .trade-row.is-rec .trade-desc { color: var(--ink); }
+
+  .build dl { margin: 14px 0 0; }
+  .build dl > div {
+    display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 10px;
+    padding: 9px 0 10px; border-top: 1px solid var(--line-soft);
+  }
+  .build dt { margin: 0; font-size: 11.5px; font-weight: 600; color: var(--ai-strong); line-height: 1.75; }
+  .build dd { margin: 0; font-size: 12px; line-height: 1.75; color: var(--ink-2); overflow-wrap: anywhere; }
+  .build code {
+    font-family: var(--mono); font-size: 10.8px; color: #39465c;
+    background: #ebeff6; border-radius: 4px; padding: 1px 4px;
+  }
+  .open-questions {
+    margin-top: 16px; padding: 12px 14px 10px;
+    border: 1px dashed #d9d3f5; border-radius: 12px; background: #fbfaff;
+  }
+  .open-questions h3 { margin: 0 0 5px; font-size: 12px; font-weight: 600; color: #3d3a9f; }
+  .open-questions ul { margin: 0; padding-left: 16px; }
+  .open-questions li { font-size: 11.5px; line-height: 1.78; color: var(--ink-2); }
+  .open-questions li + li { margin-top: 2px; }
+
+  .foot {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    margin-top: 36px; padding-top: 14px; border-top: 1px solid var(--line);
+    font-size: 11.5px; line-height: 1.6; color: var(--faint);
+  }
+
+  @keyframes pop-in {
+    from { opacity: 0; transform: translateY(5px) scale(.99); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes twinkle {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: .5; transform: scale(.86) rotate(-6deg); }
+  }
+  @keyframes shimmer {
+    from { background-position: 120% 0; }
+    to { background-position: -80% 0; }
+  }
+  @keyframes nudge {
+    0% { transform: scale(.92); opacity: .7; }
+    70% { transform: scale(1.35); opacity: 0; }
+    100% { transform: scale(1.35); opacity: 0; }
+  }
+  @keyframes composer-flash {
+    0% { box-shadow: 0 0 0 0 rgba(91, 91, 214, .28); border-color: #b6adff; }
+    100% { box-shadow: 0 0 0 9px rgba(91, 91, 214, 0); border-color: #d7dfeb; }
+  }
+
+  /* ============ 响应式 ============ */
+  @media (max-width: 1040px) {
+    .hero { gap: 30px; padding-top: 44px; }
+    .stage-grid { grid-template-columns: 1fr; }
+    .aside { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 26px; }
+    .aside-card, .aside-card + .aside-card { padding: 4px 0 8px; border-bottom: 0; }
+  }
+  @media (max-width: 880px) {
+    .hero { grid-template-columns: 1fr; gap: 28px; padding-bottom: 32px; }
+    .hero-note { justify-self: start; max-width: 520px; transform: none; }
+    .after { grid-template-columns: 1fr; gap: 30px; margin-top: 36px; }
+  }
+  @media (max-width: 760px) {
+    .page { padding: 0 16px 32px; }
+    .aside { grid-template-columns: 1fr; }
+    .aside-card, .aside-card + .aside-card { padding: 12px 0; border-bottom: 1px solid var(--line); }
+    .samples { grid-template-columns: 1fr; }
+    .steps { flex-direction: column; align-items: flex-start; gap: 6px; }
+    .chat-area { min-height: 330px; padding: 22px 16px; }
+    .composer-dock { padding: 0 10px 10px; }
+    .suggest { width: 100%; max-height: 76vh; overflow-y: auto; }
+    .suggest::after { display: none; }
+    .hero-note { padding: 20px 18px 18px 24px; }
+    .note-before { font-size: 24px; }
+    .note-after { font-size: 14.5px; }
+    .trade-row { grid-template-columns: 1fr; gap: 3px; }
+    .build dl > div { grid-template-columns: 56px minmax(0, 1fr); }
+  }
+  @media (max-width: 640px) {
+    h1 { font-size: clamp(40px, 12vw, 54px); }
+    .lede { font-size: 15px; }
+    .composer { padding: 10px 11px 7px; }
+    .pills {
+      position: static; order: -1; align-self: flex-end;
+      margin-bottom: 3px; gap: 5px;
+    }
+    .composer-input { padding-right: 0; font-size: 15px; }
+    .star-pill { width: 30px; height: 30px; }
+    .pill { height: 24px; }
+    .pill-clear { width: 24px; height: 24px; }
+    .star-tip { display: none; }
+    .toolbar { gap: 4px; }
+    .tool-chip { padding: 4px 5px; font-size: 11px; }
+    .model-chip { display: none; }
+    .chat-area { min-height: 250px; }
+    .chat-hello { transform: none; }
+    .hello-title { font-size: 18px; }
+    .suggest { max-height: 82vh; }
+    .tool-left .tool-chip:nth-of-type(2) { display: none; }
+  }
+  @media (max-width: 420px) {
+    .hero { padding-top: 32px; }
+    .eyebrow { font-size: 11px; }
+    .note-foot { flex-wrap: wrap; }
+    .suggest-head { padding: 12px 12px 9px; }
+    .suggest-body { padding: 0 12px 2px; }
+    .suggest-foot { padding: 10px 12px 0; }
+    .suggest-safe { padding: 6px 12px 10px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+    html { scroll-behavior: auto; }
+  }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true" focusable="false">
+  <symbol id="i-sparkles" viewBox="0 0 24 24">
+    <path fill="currentColor" d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456Z"/>
+  </symbol>
+  <symbol id="i-close" viewBox="0 0 24 24">
+    <path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M6 6l12 12M18 6 6 18"/>
+  </symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24">
+    <path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M12 4v16M4 12h16"/>
+  </symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24">
+    <path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M5 9l7 7 7-7"/>
+  </symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24">
+    <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z"/>
+  </symbol>
+  <symbol id="i-send" viewBox="0 0 24 24">
+    <path fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M13 6l6 6-6 6"/>
+  </symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24">
+    <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.6-4A12 12 0 0 1 12 2.9 12 12 0 0 1 3.4 6 12 12 0 0 0 3 9c0 5.6 3.8 10.3 9 11.6 5.2-1.3 9-6 9-11.6 0-1-.1-2-.4-3Z"/>
+  </symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24">
+    <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992V4.356M2.985 19.644v-4.992h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182"/>
+  </symbol>
+</svg>
+
+<main class="page">
+  <header class="hero">
+    <div class="hero-copy">
+      <div class="eyebrow">
+        <span class="mark" aria-hidden="true"><svg><use href="#i-sparkles"/></svg></span>
+        <span>Embed Chat</span><span class="sep">/</span>
+        <span>输入框体验提案</span><span class="sep">·</span>
+        <time datetime="2026-12-25">2026-12-25</time>
+      </div>
+      <h1>先把问题，<br>说明白。</h1>
+      <p class="lede">
+        不是不会问，是话还没组织好。在输入框右上角浮标组里加一颗 AI 星星：点一下，把这段话整理成更清楚的问题。<strong>先给你看，确认才替换；没按发送，就还停在这里。</strong>
+      </p>
+    </div>
+
+    <aside class="hero-note" aria-label="改写效果示例">
+      <p class="note-kicker">你写的</p>
+      <p class="note-before">那个报销怎么弄</p>
+      <p class="note-kicker note-kicker--after">整理后</p>
+      <p class="note-after">我想了解<span class="ins">报销流程</span>：<span class="ins">需要准备哪些材料</span>、<span class="ins">在哪个系统提交</span>，以及<span class="ins">大概多久能到账</span>？</p>
+      <div class="note-foot">
+        <span>补上的有底色，缺的标出来 · 不会替你编</span>
+        <span class="note-stamp"><svg aria-hidden="true"><use href="#i-sparkles"/></svg>AI 优化</span>
+      </div>
+    </aside>
+  </header>
+
+  <section class="demo" aria-label="交互演示">
+    <div class="demo-bar">
+      <ol class="steps">
+        <li><span class="n">1</span>选一种没说清的说法</li>
+        <li><span class="n">2</span>点输入框右上角的<svg class="inline-star" aria-hidden="true"><use href="#i-sparkles"/></svg>星星</li>
+        <li><span class="n">3</span>看建议 → 替换 → 可撤销</li>
+      </ol>
+      <div class="demo-tools">
+        <span class="demo-badge">演示数据 · 预置建议文案</span>
+        <button type="button" class="mini-btn" id="failDemo" data-demo>看失败态</button>
+        <button type="button" class="mini-btn" id="resetDemo" data-demo>回到初态</button>
+      </div>
+    </div>
+
+    <div class="samples" role="group" aria-label="示例输入">
+      <button type="button" class="sample" data-sample="reimburse" data-demo aria-pressed="true">
+        <span class="sample-tag">太含糊</span>
+        <span class="sample-text">那个报销怎么弄</span>
+      </button>
+      <button type="button" class="sample" data-sample="weekly" data-demo aria-pressed="false">
+        <span class="sample-tag">太口语</span>
+        <span class="sample-text">帮我写个周报，就这周做的东西，别太长，老板看</span>
+      </button>
+      <button type="button" class="sample" data-sample="sales" data-demo aria-pressed="false">
+        <span class="sample-tag">一口气说完</span>
+        <span class="sample-text">查一下上个月的销售，要华东的，然后按产品分一下，做个图</span>
+      </button>
+    </div>
+
+    <div class="stage-grid">
+      <section class="app-window" aria-label="对话输入区演示">
+        <div class="app-top">
+          <div class="app-title">
+            <span class="brand-mark" aria-hidden="true">N</span>
+            <span>新对话</span><span class="app-sep">/</span><span class="app-sub">差旅报销</span>
+          </div>
+          <span class="app-state"><i aria-hidden="true"></i>Qwen3-Max</span>
+        </div>
+
+        <div class="chat-area">
+          <div class="chat-hello">
+            <span class="hello-glyph" aria-hidden="true"><svg><use href="#i-sparkles"/></svg></span>
+            <p class="hello-title">今天想让我帮你做什么？</p>
+            <p class="hello-sub">写完问题，点输入框右上角的星星，可以先看一版更清楚的表达。</p>
+          </div>
+        </div>
+
+        <div class="composer-dock">
+          <div class="composer-wrap">
+
+            <!-- ============ 优化建议浮层 ============ -->
+            <section class="suggest" id="suggest" role="dialog" aria-labelledby="suggestTitle" aria-describedby="suggestSub" tabindex="-1" data-phase="idle" hidden>
+              <header class="suggest-head">
+                <span class="suggest-glyph" aria-hidden="true"><svg><use href="#i-sparkles"/></svg></span>
+                <div class="suggest-heading">
+                  <h2 id="suggestTitle">优化表达</h2>
+                  <p id="suggestSub">正在梳理你的表达…</p>
+                </div>
+                <button type="button" class="icon-btn suggest-close" id="suggestClose" aria-label="关闭优化建议">
+                  <svg aria-hidden="true"><use href="#i-close"/></svg>
+                </button>
+              </header>
+
+              <div class="suggest-body">
+                <div class="suggest-state suggest-loading" id="suggestLoading">
+                  <div class="sk sk-label"></div>
+                  <div class="sk sk-block"></div>
+                  <div class="sk sk-line" style="width:62%"></div>
+                  <div class="sk sk-line" style="width:38%"></div>
+                </div>
+
+                <div class="suggest-state" id="suggestSuccess" hidden>
+                  <div class="block block-orig">
+                    <div class="block-head">
+                      <span class="block-label">你写的</span>
+                      <span class="block-meta" id="origCount">7 字</span>
+                    </div>
+                    <p class="orig-text" id="origText"></p>
+                  </div>
+                  <div class="change-line"><span>改成</span></div>
+                  <div class="block block-draft">
+                    <div class="block-head">
+                      <span class="block-label">建议</span>
+                      <span class="block-meta">可以直接改</span>
+                    </div>
+                    <div class="draft-text" id="draftText" contenteditable="true" role="textbox" aria-multiline="true" aria-label="优化后的输入内容" spellcheck="false"></div>
+                  </div>
+                  <p class="delta-line" id="deltaLine"></p>
+                  <p class="missing-line" id="missingLine"></p>
+                </div>
+
+                <div class="suggest-state error-state" id="suggestError" hidden>
+                  <span class="error-mark" aria-hidden="true">!</span>
+                  <h3>这次没整理好</h3>
+                  <p>可能是网络抖动，或者模型这次没有给出可用的建议。</p>
+                  <button type="button" class="btn btn-primary" id="retryBtn">重试</button>
+                </div>
+              </div>
+
+              <footer class="suggest-foot">
+                <div class="foot-left" id="footLeft">
+                  <button type="button" class="btn btn-quiet" id="anotherBtn">
+                    <svg aria-hidden="true"><use href="#i-refresh"/></svg>换一版
+                  </button>
+                  <span class="variant" id="variantLabel">1 / 2</span>
+                </div>
+                <div class="foot-right">
+                  <button type="button" class="btn btn-text" id="cancelBtn">取消</button>
+                  <button type="button" class="btn btn-primary" id="replaceBtn">替换输入框</button>
+                </div>
+              </footer>
+              <p class="suggest-safe">只替换输入框里的文字 · 不会发送 · 附件与上下文设置都不动</p>
+            </section>
+
+            <!-- 替换 / 清空后的撤销条 -->
+            <div class="undo-toast" id="undoToast" role="status" aria-live="polite" hidden>
+              <svg class="toast-icon" aria-hidden="true"><use href="#i-sparkles"/></svg>
+              <span id="undoText">已替换为优化后的表达</span>
+              <button type="button" class="undo-btn" id="undoBtn">撤销</button>
+            </div>
+
+            <!-- ============ 输入框本体 ============ -->
+            <div class="composer" id="composer">
+              <textarea class="composer-input" id="composerInput" rows="1" aria-label="输入消息" spellcheck="false" placeholder="今天帮你做些什么？ @ 选择专家或文件， / 调用技能与指令">那个报销怎么弄</textarea>
+
+              <div class="pills" id="pills">
+                <button type="button" class="pill pill-clear" id="clearBtn" aria-label="清空输入" title="清空输入">
+                  <svg aria-hidden="true"><use href="#i-close"/></svg>
+                </button>
+                <span class="pill pill-ground">
+                  <span class="status-dot" aria-hidden="true"></span>
+                  <svg aria-hidden="true"><use href="#i-shield"/></svg>
+                  <span>反幻觉</span><span class="mode">(实时)</span>
+                </span>
+                <span class="pill pill-context"><i aria-hidden="true"></i>0 / 1024k</span>
+                <button type="button" class="pill star-pill" id="starBtn" aria-label="优化输入表达" aria-haspopup="dialog" aria-expanded="false" aria-controls="suggest">
+                  <svg aria-hidden="true"><use href="#i-sparkles"/></svg>
+                  <span class="star-tip" id="starTip">优化表达 · ⌘⇧E</span>
+                </button>
+              </div>
+
+              <div class="toolbar">
+                <div class="tool-left">
+                  <button type="button" class="icon-btn" title="添加附件或上下文（原型装饰）" aria-label="添加附件（原型装饰）">
+                    <svg aria-hidden="true"><use href="#i-plus"/></svg>
+                  </button>
+                  <button type="button" class="tool-chip" title="原型装饰">智能体
+                    <svg class="chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+                  </button>
+                  <button type="button" class="tool-chip tool-chip-on" title="原型装饰">自动批准
+                    <svg class="chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+                  </button>
+                </div>
+                <div class="tool-right">
+                  <button type="button" class="tool-chip model-chip" title="原型装饰">Qwen3-Max
+                    <svg class="chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+                  </button>
+                  <button type="button" class="icon-btn" title="语音输入（原型装饰）" aria-label="语音输入（原型装饰）">
+                    <svg aria-hidden="true"><use href="#i-mic"/></svg>
+                  </button>
+                  <button type="button" class="send-btn" id="sendBtn" title="发送（原型里不会真的发送）" aria-label="发送">
+                    <svg aria-hidden="true"><use href="#i-send"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="aside" aria-label="设计说明">
+        <section class="aside-card">
+          <span class="k-label">入口</span>
+          <h2>为什么是右上角</h2>
+          <p>它和「清空」「反幻觉」「上下文用量」是同一组浮标：都贴着正在写的字，都是对这段输入本身的操作。</p>
+          <p class="small">最右是整组里唯一不随状态跳动的位置——清空按钮会出现、反幻觉会开关，而星星始终在右上角。高度沿用现有浮标的 22px，只有 14px 的图标，安静，但不难找。</p>
+        </section>
+
+        <section class="aside-card">
+          <span class="k-label">边界</span>
+          <h2>它只动输入框里的字</h2>
+          <ul class="tick-list">
+            <li>只基于原文改写；缺的信息留成<span class="gap">待补充</span>，不替你编事实</li>
+            <li>先给建议，按下「替换输入框」才改；改完仍停在输入框里，不会发送</li>
+            <li>替换后 8 秒内可撤销；继续输入就收起撤销入口，避免覆盖新内容</li>
+            <li>输入为空时置灰；AI 回复生成过程中（<code>isInteractionLocked</code>）不出现</li>
+          </ul>
+        </section>
+
+        <section class="aside-card">
+          <span class="k-label">状态</span>
+          <h2>一次完整的来回</h2>
+          <ol class="flowlist">
+            <li><b>原文</b> 留在面板上方，随时对照</li>
+            <li><b>生成中</b> 可取消，原文不动</li>
+            <li><b>建议</b> 补全有底色，缺口是虚线；可以直接改</li>
+            <li><b>替换</b> 给出撤销条；不发送、不动附件</li>
+            <li><b>失败</b> 原文不变，原地重试</li>
+          </ol>
+        </section>
+      </aside>
+    </div>
+  </section>
+
+  <section class="after" aria-label="设计补充说明">
+    <div class="trade">
+      <div class="sec-head">
+        <span class="k-label">方案取舍</span>
+        <h2>先看，再换。</h2>
+      </div>
+      <p class="sec-lede">
+        从「调用模型」到「改掉输入框」，中间只差一次确认。我们把它留下来——被改写的文字可能有一点点不像你本来的意思，先看一眼的成本，比发出去再解释低。
+      </p>
+
+      <div class="trade-row is-rec">
+        <p class="trade-name"><span class="flag">采用</span>先看，再换</p>
+        <div>
+          <p class="trade-desc">星星 → 浮出建议 → 确认后替换。建议能直接改、能换一版，替换后还有撤销。</p>
+          <span class="trade-cost">多一次确认，换来对原文的掌控。</span>
+        </div>
+      </div>
+      <div class="trade-row">
+        <p class="trade-name">一键直改</p>
+        <div>
+          <p class="trade-desc">点星星，原位把文字换成优化后的版本，只给一个撤销条。</p>
+          <span class="trade-cost">最快，但看不到模型改了什么；不满意时只能整段撤回。</span>
+        </div>
+      </div>
+      <div class="trade-row">
+        <p class="trade-name">发送时顺手改写</p>
+        <div>
+          <p class="trade-desc">点发送时先让模型改写，再自动发出去。</p>
+          <span class="trade-cost">把确认藏到了发送时刻，最容易替用户做决定。</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="build">
+      <div class="sec-head">
+        <span class="k-label">落地备忘</span>
+        <h2>真要做，先看这几处。</h2>
+      </div>
+      <dl>
+        <div>
+          <dt>新接口</dt>
+          <dd>新增 <code>POST /api/v1/chat/input-polish</code>，入参 <code>{ text, model_id }</code>，返回建议文本与「补了 / 还缺」；不动会话历史、不占上下文。</dd>
+        </div>
+        <div>
+          <dt>右留白</dt>
+          <dd>现有 <code>textareaPaddingRightClass</code> 是按浮标数量枚举的静态 Tailwind 类；加星星要同步多一档。原型用实测宽度写入 <code>--input-pr</code>，更稳。</dd>
+        </div>
+        <div>
+          <dt>竞态</dt>
+          <dd>每次调用带请求序号 + <code>AbortController</code>；输入变化、关闭面板、切会话都作废旧响应。晚到的结果绝不能盖住新输入。</dd>
+        </div>
+        <div>
+          <dt>失败</dt>
+          <dd>超时（建议 20s）或模型报错不改原文、不挡发送，只收起建议并给「重试」。</dd>
+        </div>
+        <div>
+          <dt>位置</dt>
+          <dd>放进现有 <code>composer-pills</code> 容器最右，移动端沿用 <code>stackComposerPillsAboveInput</code> 折到顶部一行；快捷键 <kbd>⌘/Ctrl + Shift + E</kbd>。</dd>
+        </div>
+      </dl>
+      <div class="open-questions">
+        <h3>留给你拍板</h3>
+        <ul>
+          <li>优化后是「替换原文」还是「追加在原文下面」？原型按替换做，带撤销。</li>
+          <li>要不要加「更简洁 / 更正式 / 更具体」的选择？原型先把主链路做稳。</li>
+          <li>这次调用算谁的额度、用哪个模型？附件和 @ 知识库要不要一起看？</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <span>原型 · 2026-12-25 · Embed Chat 输入框优化表达浮标</span>
+    <span>仅评审：未接真实模型，未改动业务实现</span>
+  </footer>
+</main>
+
+<div class="sr-only" id="live" aria-live="polite"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const EXAMPLES = {
+    reimburse: {
+      text: '那个报销怎么弄',
+      versions: [
+        {
+          html: '我想了解<span class="ins">报销流程</span>：<span class="ins">需要准备哪些材料</span>、<span class="ins">在哪个系统提交</span>，以及<span class="ins">大概多久能到账</span>？',
+          delta: '补了 4 个要点：报销流程 · 所需材料 · 提交入口 · 到账时间',
+          missing: '还差你补：是差旅报销还是日常报销？',
+          note: '把「怎么弄」拆成四个可以回答的小问题。',
+        },
+        {
+          html: '请问报销要怎么办？<span class="ins">需要准备哪些材料</span>、<span class="ins">在哪里提交</span>、<span class="ins">多久能到账</span>？',
+          delta: '补了 3 个要点：所需材料 · 提交入口 · 到账时间',
+          missing: '还差你补：是差旅报销还是日常报销？',
+          note: '更短的一版：保留原文语序，只补上要问的信息。',
+        },
+      ],
+    },
+    weekly: {
+      text: '帮我写个周报，就这周做的东西，别太长，老板看',
+      versions: [
+        {
+          html: '请根据我本周完成的工作，写一份<span class="ins">给直属领导看的</span>周报，<span class="ins">控制在 300 字左右</span>。本周主要进展如下：<span class="gap">〔待补充：2–3 项具体工作与结果〕</span>',
+          delta: '补了 2 处：读者是直属领导 · 篇幅约 300 字',
+          missing: '还差你补：本周 2–3 项具体工作与结果',
+          note: '补上读者和篇幅；「这周做的东西」没写具体，就留成待补充。',
+        },
+        {
+          html: '请帮我把这周做的事情整理成一份<span class="ins">简短的</span>周报，<span class="ins">读者是直属领导，篇幅 300 字以内</span>。具体内容包括：<span class="gap">〔待补充：本周完成的工作〕</span>',
+          delta: '补了 2 处：读者 · 篇幅',
+          missing: '还差你补：本周完成的具体工作',
+          note: '更口语的一版：用「这周做的事情」起头，同样补上读者和篇幅。',
+        },
+      ],
+    },
+    sales: {
+      text: '查一下上个月的销售，要华东的，然后按产品分一下，做个图',
+      versions: [
+        {
+          html: '请查询上个月<span class="ins">华东区域</span>的销售数据，按产品维度<span class="ins">汇总</span>并生成图表。<span class="ins">时间范围按上一个自然月（上月 1 日至月末）计算。</span>',
+          delta: '补了 2 处：区域写全 · 时间口径明确',
+          missing: '还差你补：图表想看趋势还是占比？',
+          note: '把「上个月」和「按产品分」说明确，模型不用猜口径。',
+        },
+        {
+          html: '帮我查一下<span class="ins">上一个自然月</span>华东地区的销售数据，按产品<span class="ins">分类汇总</span>，<span class="ins">用图表展示</span>。',
+          delta: '补了 2 处：时间口径 · 输出形式',
+          missing: '还差你补：图表想看趋势还是占比？',
+          note: '更短的一版：保留口语，只补上容易含糊的两处。',
+        },
+      ],
+    },
+  };
+
+  const el = {
+    input: document.getElementById('composerInput'),
+    composer: document.getElementById('composer'),
+    pills: document.getElementById('pills'),
+    clearBtn: document.getElementById('clearBtn'),
+    starBtn: document.getElementById('starBtn'),
+    starTip: document.getElementById('starTip'),
+    sendBtn: document.getElementById('sendBtn'),
+    panel: document.getElementById('suggest'),
+    loading: document.getElementById('suggestLoading'),
+    success: document.getElementById('suggestSuccess'),
+    error: document.getElementById('suggestError'),
+    sub: document.getElementById('suggestSub'),
+    origText: document.getElementById('origText'),
+    origCount: document.getElementById('origCount'),
+    draft: document.getElementById('draftText'),
+    delta: document.getElementById('deltaLine'),
+    missing: document.getElementById('missingLine'),
+    variant: document.getElementById('variantLabel'),
+    footLeft: document.getElementById('footLeft'),
+    replaceBtn: document.getElementById('replaceBtn'),
+    cancelBtn: document.getElementById('cancelBtn'),
+    anotherBtn: document.getElementById('anotherBtn'),
+    closeBtn: document.getElementById('suggestClose'),
+    retryBtn: document.getElementById('retryBtn'),
+    toast: document.getElementById('undoToast'),
+    toastText: document.getElementById('undoText'),
+    undoBtn: document.getElementById('undoBtn'),
+    live: document.getElementById('live'),
+    samples: Array.from(document.querySelectorAll('.sample')),
+  };
+
+  const state = {
+    phase: 'idle',
+    run: null,
+    variant: 0,
+    timer: null,
+    token: 0,
+    undo: null,
+  };
+  let toastTimer = null;
+  let nudgeTimer = null;
+
+  const escapeMap = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  const escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => escapeMap[c]);
+  const hasText = () => el.input.value.trim().length > 0;
+
+  function announce(message) {
+    el.live.textContent = '';
+    window.setTimeout(() => { el.live.textContent = message; }, 20);
+  }
+
+  function customRun(text) {
+    const base = text.trim().replace(/[。.!！?？；;，,]+$/u, '');
+    return {
+      original: text,
+      versions: [
+        {
+          html: escapeHtml(base) + '。<span class="ins">请分点回答，并先确认不明确的地方。</span>',
+          delta: '补了：回答形式 · 先确认不清楚的地方',
+          missing: '',
+          note: '这句不在示例里：用一条通用补充演示版式，正式实现由模型生成。',
+        },
+        {
+          html: escapeHtml(base) + '。<span class="ins">请先复述你对这个问题的理解，再给出答案。</span>',
+          delta: '补了：回答形式 · 先复述理解',
+          missing: '',
+          note: '第二版：同样是通用补充，正式实现会结合原文生成。',
+        },
+      ],
+    };
+  }
+
+  function updateStar() {
+    const has = hasText();
+    el.starBtn.classList.toggle('is-disabled', !has);
+    el.starBtn.setAttribute('aria-disabled', String(!has));
+    el.starBtn.classList.toggle('is-busy', state.phase === 'loading');
+    el.starBtn.setAttribute('aria-expanded', String(state.phase !== 'idle'));
+    el.starTip.textContent = state.phase === 'loading'
+      ? '正在整理…'
+      : has ? '优化表达 · ⌘⇧E' : '先写点内容，再来优化';
+  }
+
+  function render() {
+    const phase = state.phase;
+    el.panel.hidden = phase === 'idle';
+    el.panel.dataset.phase = phase;
+    el.panel.setAttribute('aria-busy', phase === 'loading' ? 'true' : 'false');
+    el.loading.hidden = phase !== 'loading';
+    el.success.hidden = phase !== 'success';
+    el.error.hidden = phase !== 'error';
+    el.footLeft.hidden = phase !== 'success';
+    el.replaceBtn.hidden = phase !== 'success';
+    el.cancelBtn.hidden = phase === 'idle';
+
+    if (phase === 'loading') {
+      el.sub.textContent = '正在梳理你的表达…';
+    } else if (phase === 'error') {
+      el.sub.textContent = '原文没有变化，可以再试一次';
+    } else if (phase === 'success' && state.run) {
+      const v = state.run.versions[state.variant];
+      el.sub.textContent = v.note;
+      el.origText.textContent = state.run.original;
+      el.origCount.textContent = `${Array.from(state.run.original).length} 字`;
+      el.draft.innerHTML = v.html;
+      el.draft.scrollTop = 0;
+      el.delta.textContent = v.delta || '';
+      el.delta.hidden = !v.delta;
+      el.missing.textContent = v.missing || '';
+      el.missing.hidden = !v.missing;
+      el.variant.textContent = `${state.variant + 1} / ${state.run.versions.length}`;
+      el.anotherBtn.disabled = state.run.versions.length < 2;
+    }
+    updateStar();
+  }
+
+  function syncComposer() {
+    const raw = el.input.value;
+    el.clearBtn.hidden = raw.length === 0;
+    el.sendBtn.disabled = raw.trim().length === 0;
+
+    const pillWidth = el.pills.getBoundingClientRect().width;
+    if (pillWidth > 0) el.composer.style.setProperty('--input-pr', `${Math.ceil(pillWidth) + 14}px`);
+
+    el.input.style.height = 'auto';
+    const nextHeight = Math.min(Math.max(el.input.scrollHeight, 52), 208);
+    el.input.style.height = `${nextHeight}px`;
+    el.input.style.overflowY = el.input.scrollHeight > 208 ? 'auto' : 'hidden';
+
+    el.samples.forEach((btn) => {
+      const ex = EXAMPLES[btn.dataset.sample];
+      btn.setAttribute('aria-pressed', String(Boolean(ex && ex.text === raw)));
+    });
+    updateStar();
+  }
+
+  function setInput(value) {
+    el.input.value = value;
+    syncComposer();
+  }
+
+  function setCaretToEnd() {
+    const len = el.input.value.length;
+    try { el.input.setSelectionRange(len, len); } catch (_) { /* noop */ }
+  }
+
+  function nudgeStar() {
+    el.starBtn.classList.remove('is-nudge');
+    void el.starBtn.offsetWidth;
+    el.starBtn.classList.add('is-nudge');
+    window.clearTimeout(nudgeTimer);
+    nudgeTimer = window.setTimeout(() => el.starBtn.classList.remove('is-nudge'), 2600);
+  }
+
+  function showToast(message, { action = false, ms = 3000 } = {}) {
+    el.toastText.textContent = message;
+    el.undoBtn.hidden = !action;
+    el.toast.hidden = false;
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      el.toast.hidden = true;
+      state.undo = null;
+    }, ms);
+  }
+
+  function hideToast() {
+    window.clearTimeout(toastTimer);
+    el.toast.hidden = true;
+  }
+
+  function dismissUndo() {
+    if (!state.undo) return;
+    state.undo = null;
+    hideToast();
+  }
+
+  function openRun({ fail = false } = {}) {
+    if (!hasText()) { nudgeStar(); return; }
+    dismissUndo();
+    hideToast();
+
+    const text = el.input.value.trim();
+    const example = Object.values(EXAMPLES).find((item) => item.text === text);
+    state.run = example
+      ? { original: text, versions: example.versions }
+      : customRun(text);
+    state.variant = 0;
+    state.phase = 'loading';
+    render();
+    el.panel.focus({ preventScroll: true });
+
+    const token = ++state.token;
+    window.clearTimeout(state.timer);
+    state.timer = window.setTimeout(() => {
+      if (token !== state.token) return;
+      state.phase = fail ? 'error' : 'success';
+      render();
+      if (fail) {
+        announce('这次没有整理出建议，原文没有变化。');
+        el.retryBtn.focus({ preventScroll: true });
+      } else {
+        announce('已生成优化建议。');
+      }
+    }, fail ? 1000 : 850);
+  }
+
+  function closePanel({ focusInput = false } = {}) {
+    if (state.phase === 'idle') return;
+    state.token += 1;
+    window.clearTimeout(state.timer);
+    state.phase = 'idle';
+    render();
+    if (focusInput) el.input.focus({ preventScroll: true });
+  }
+
+  function readDraft() {
+    return el.draft.innerText.replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  function applySuggestion() {
+    if (state.phase !== 'success' || !state.run) return;
+    const next = readDraft();
+    if (!next) { el.draft.focus(); return; }
+    const before = el.input.value;
+    state.token += 1;
+    window.clearTimeout(state.timer);
+    state.phase = 'idle';
+    render();
+    setInput(next);
+    state.undo = { text: before };
+    showToast('已替换为优化后的表达', { action: true, ms: 8000 });
+    el.input.focus({ preventScroll: true });
+    setCaretToEnd();
+    el.composer.classList.remove('is-flash');
+    void el.composer.offsetWidth;
+    el.composer.classList.add('is-flash');
+    window.setTimeout(() => el.composer.classList.remove('is-flash'), 700);
+    announce('已替换输入框内容，8 秒内可撤销。');
+  }
+
+  function runExample(key) {
+    const ex = EXAMPLES[key];
+    if (!ex) return;
+    if (state.phase !== 'idle') closePanel();
+    dismissUndo();
+    hideToast();
+    setInput(ex.text);
+    el.input.focus({ preventScroll: true });
+    setCaretToEnd();
+    nudgeStar();
+  }
+
+  /* ---------- 事件 ---------- */
+  el.input.addEventListener('input', () => {
+    if (state.phase !== 'idle') closePanel();
+    state.undo = null;
+    hideToast();
+    syncComposer();
+  });
+
+  el.starBtn.addEventListener('click', () => {
+    if (!hasText()) { nudgeStar(); return; }
+    if (state.phase !== 'idle') { closePanel(); return; }
+    openRun();
+  });
+
+  el.clearBtn.addEventListener('click', () => {
+    const before = el.input.value;
+    if (!before) return;
+    if (state.phase !== 'idle') closePanel();
+    setInput('');
+    state.undo = { text: before };
+    showToast('已清空输入', { action: true, ms: 3000 });
+    el.input.focus({ preventScroll: true });
+  });
+
+  el.samples.forEach((btn) => {
+    btn.addEventListener('click', () => runExample(btn.dataset.sample));
+  });
+
+  el.closeBtn.addEventListener('click', () => closePanel({ focusInput: true }));
+  el.cancelBtn.addEventListener('click', () => closePanel({ focusInput: true }));
+
+  el.anotherBtn.addEventListener('click', () => {
+    if (state.phase !== 'success' || !state.run) return;
+    state.variant = (state.variant + 1) % state.run.versions.length;
+    render();
+    announce(`已换成第 ${state.variant + 1} 版建议。`);
+  });
+
+  el.replaceBtn.addEventListener('click', applySuggestion);
+
+  el.retryBtn.addEventListener('click', () => openRun());
+
+  el.undoBtn.addEventListener('click', () => {
+    const snapshot = state.undo;
+    if (!snapshot) return;
+    state.undo = null;
+    setInput(snapshot.text);
+    el.input.focus({ preventScroll: true });
+    setCaretToEnd();
+    showToast('已还原原文', { action: false, ms: 1600 });
+    announce('已还原原文。');
+  });
+
+  document.getElementById('failDemo').addEventListener('click', () => {
+    if (!hasText()) setInput(EXAMPLES.reimburse.text);
+    if (state.phase !== 'idle') closePanel();
+    dismissUndo();
+    openRun({ fail: true });
+  });
+
+  document.getElementById('resetDemo').addEventListener('click', () => {
+    if (state.phase !== 'idle') closePanel();
+    dismissUndo();
+    hideToast();
+    setInput(EXAMPLES.reimburse.text);
+    el.input.focus({ preventScroll: true });
+    setCaretToEnd();
+  });
+
+  document.addEventListener('click', (event) => {
+    if (state.phase === 'idle') return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (el.panel.contains(target) || el.starBtn.contains(target)) return;
+    if (target.closest('[data-demo]')) return;
+    closePanel();
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && state.phase !== 'idle') {
+      event.preventDefault();
+      closePanel({ focusInput: true });
+      return;
+    }
+    if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'e') {
+      event.preventDefault();
+      if (state.phase !== 'idle') closePanel({ focusInput: true });
+      else if (!hasText()) nudgeStar();
+      else openRun();
+    }
+  });
+
+  window.addEventListener('resize', () => syncComposer());
+
+  /* ---------- 初始化 ---------- */
+  render();
+  syncComposer();
+})();
+</script>
+</body>
+</html>

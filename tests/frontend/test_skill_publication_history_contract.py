@@ -161,22 +161,26 @@ def test_mobile_action_sheet_uses_three_group_containers():
 
 
 def test_group_divider_follows_the_first_group_scope():
-    """分割线跟随「第一组（分享/提交/历史）是否存在」= personal。
+    """桌面端与移动端第一组容器及分割线统一由 `hasFirstActionMenuGroup` 控制。
 
-    平台技能不渲染第一组，因此这条线也不能渲染（否则菜单第一个元素就是横线）；
-    从未提交过的个人技能第一组仍有「分享 / 提交」，分割线要照常显示。
+    个人技能或带 `publication_id` 的平台管理员技能同时显示第一组按钮和下方分割线；
+    普通平台技能既不渲染空容器占位，也不残留多余分割线。
     """
     source = _view()
+    assert "const hasFirstActionMenuGroup = (skill: Skill | null | undefined): boolean => {" in source
+    assert "skill.scope === 'personal' || (canManagePlatformSkills.value && Boolean(skill.publication_id))" in source
     assert '''    <div
-      v-if="actionMenu.skill.scope === 'personal'"
+      v-if="hasFirstActionMenuGroup(actionMenu.skill)"
       class="my-1 border-t border-gray-200"
     ></div>''' in source
     assert '''          <div
-            v-if="actionMenu.skill.scope === 'personal'"
+            v-if="hasFirstActionMenuGroup(actionMenu.skill)"
             class="border-t border-gray-200"
           ></div>''' in source
-    # 平台技能下第一组容器不渲染，避免空块
-    assert '<div v-if="actionMenu.skill.scope === \'personal\'" class="divide-y divide-gray-100">' in source
+    assert '''          <div
+            v-if="hasFirstActionMenuGroup(actionMenu.skill)"
+            class="divide-y divide-gray-100"
+          >''' in source
 
 
 def test_leaving_published_panel_resets_to_online_only():

@@ -610,6 +610,41 @@ async def test_test_model_uses_effective_system_base_when_model_base_blank(monke
     assert captured["api_base_url"] == "https://gateway.example/v1"
 
 
+async def test_test_model_preserves_registered_thinking_defaults(monkeypatch):
+    """跳过登记模型反查后，已保存模型的思考配置仍须传给连接测试。"""
+    model = _model(
+        thinking_enable=True,
+        thinking_only=True,
+        allow_disable_thinking=False,
+        reasoning_effort="high",
+        supported_reasoning_efforts=json.dumps(["low", "high"]),
+    )
+    session = _FakeSession()
+    session._execute_results = [[model]]
+    captured = {}
+
+    monkeypatch.setattr(
+        models_module, "get_system_llm_base_url", AsyncMock(return_value="")
+    )
+
+    async def fake_resolve(model_obj, **kwargs):
+        return "sk-saved"
+
+    async def fake_connection(**kwargs):
+        captured.update(kwargs)
+        return {"status": "success"}
+
+    monkeypatch.setattr(models_module, "resolve_model_api_key", fake_resolve)
+    monkeypatch.setattr(models_module, "_test_model_connection", fake_connection)
+
+    await models_module.test_model("model-1", db=session, user={"role": "admin"})
+
+    assert captured["thinking_enable"] is True
+    assert captured["thinking_capable"] is True
+    assert captured["reasoning_effort"] == "high"
+    assert captured["explicit_thinking_config"] is True
+
+
 async def test_test_model_embedding_legacy_uses_embedding_fallback(monkeypatch):
     model = _model(
         type="embedding",
@@ -878,4 +913,300 @@ async def test_update_model_empty_api_key_cannot_bypass_credential_host_revalida
     assert error.value.status_code == 400
     assert model.api_base_url == old_url
     assert model.api_key_credential_id == "sec-1"
+    assert session.commit_count == 0
+
+
+@pytest.mark.asyncio
+async def test_create_model_persists_encrypted_custom_headers():
+    from app.services.ai.model_custom_headers import decrypt_model_custom_headers
+
+    session = _FakeSession(execute_results=[[]])
+    response = await models_module.create_model(
+        AIModelCreate(
+            name="Header Model",
+            model_id="header-model",
+            provider="openai",
+            type="llm",
+            api_key="sk-manual",
+            custom_headers=[
+                {"name": "X-Tenant-Id", "value": "{user.dept_code}"},
+                {"name": "X-Request-Source", "value": "nanzi-console"},
+            ],
+        ),
+        db=session,
+        user={"role": "admin"},
+    )
+
+    saved = session.added[0]
+    assert saved.custom_headers.startswith("modelheaders:v1:")
+    assert "nanzi-console" not in saved.custom_headers
+    assert decrypt_model_custom_headers(saved.custom_headers) == [
+        {
+            "name": "X-Tenant-Id",
+            "value": "{user.dept_code}",
+            "credential_id": None,
+        },
+        {
+            "name": "X-Request-Source",
+            "value": "nanzi-console",
+            "credential_id": None,
+        },
+    ]
+    assert [(h.name, h.value) for h in response.custom_headers] == [
+        ("X-Tenant-Id", "{user.dept_code}"),
+        ("X-Request-Source", "nanzi-console"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_test_config_passes_form_custom_headers_to_connection(monkeypatch):
+    captured = {}
+
+    async def fake_connection(**kwargs):
+        captured.update(kwargs)
+        return {"status": "success", "message": "ok", "steps": []}
+
+    monkeypatch.setattr(models_module, "_test_model_connection", fake_connection)
+    monkeypatch.setattr(
+        models_module,
+        "get_system_llm_base_url",
+        AsyncMock(return_value="https://system.example/v1"),
+    )
+    monkeypatch.setattr(
+        models_module,
+        "get_embedding_legacy_fallback_base_url",
+        AsyncMock(return_value=""),
+    )
+
+    await models_module.test_model_config(
+        AIModelTestRequest(
+            provider="openai",
+            type="llm",
+            model_id="gpt-5",
+            api_key="sk-test",
+            api_base_url="https://api.example.com/v1",
+            custom_headers=[
+                {"name": "X-Tenant-Id", "value": "{user.dept_code}"},
+                {"name": "X-Request-Source", "value": "nanzi-console"},
+            ],
+        ),
+        db=_FakeSession(),
+        user={"role": "admin", "dept_code": "data-platform"},
+    )
+
+    assert [(h.name, h.value) for h in captured["custom_headers"]] == [
+        ("X-Tenant-Id", "{user.dept_code}"),
+        ("X-Request-Source", "nanzi-console"),
+    ]
+    assert captured["user_info"]["dept_code"] == "data-platform"
+
+
+@pytest.mark.asyncio
+async def test_target_change_revalidates_existing_custom_header_credentials(
+    monkeypatch,
+):
+    """只改地址、不提交 custom_headers 时，已保存的 Header 凭据也必须复检。"""
+    from app.services.ai.model_custom_headers import encrypt_model_custom_headers
+
+    old_url = "https://old.example/v1"
+    model = _model(
+        api_base_url=old_url,
+        custom_headers=encrypt_model_custom_headers(
+            [
+                {
+                    "name": "X-Gateway-Token",
+                    "credential_id": "cred-header-1",
+                }
+            ]
+        ),
+    )
+    secret = _secret(
+        id="cred-header-1",
+        allowed_hosts=["old.example"],
+    )
+    session = _FakeSession(execute_results=[[model]], secrets=[secret])
+    monkeypatch.setattr(
+        "app.services.ai.model_credential_resolver._read_allow_external_host",
+        AsyncMock(return_value=True),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        await models_module.update_model(
+            "model-1",
+            AIModelUpdate(api_base_url="https://new.example/v1"),
+            db=session,
+            user={"role": "admin", "user_id": "u-admin"},
+        )
+
+    assert error.value.status_code == 400
+    assert "自定义请求头" in error.value.detail
+    assert model.api_base_url == old_url
+    assert session.commit_count == 0
+
+
+@pytest.mark.asyncio
+async def test_saved_model_test_surfaces_unreadable_custom_headers(monkeypatch):
+    model = _model(custom_headers="modelheaders:v1:broken-ciphertext")
+    session = _FakeSession()
+    session._execute_results = [[model]]
+    called = {}
+
+    monkeypatch.setattr(
+        models_module,
+        "resolve_model_api_key",
+        AsyncMock(return_value="sk-saved"),
+    )
+
+    async def fake_connection(**kwargs):
+        called["hit"] = True
+        return {"status": "success"}
+
+    monkeypatch.setattr(models_module, "_test_model_connection", fake_connection)
+
+    result = await models_module.test_model("model-1", db=session, user={"role": "admin"})
+
+    assert result["status"] == "error"
+    assert "自定义请求头" in result["message"]
+    assert called == {}
+
+
+@pytest.mark.asyncio
+async def test_test_config_existing_unreadable_custom_headers_reports_error(monkeypatch):
+    class _ModelSession(_FakeSession):
+        def __init__(self, model):
+            super().__init__()
+            self._model = model
+
+        async def get(self, model_cls, key):
+            if model_cls is AIModel:
+                return self._model
+            return await super().get(model_cls, key)
+
+    model = _model(custom_headers="modelheaders:v1:broken-ciphertext")
+    monkeypatch.setattr(
+        models_module,
+        "get_system_llm_base_url",
+        AsyncMock(return_value="https://system.example/v1"),
+    )
+    monkeypatch.setattr(
+        models_module,
+        "get_embedding_legacy_fallback_base_url",
+        AsyncMock(return_value=""),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        await models_module.test_model_config(
+            AIModelTestRequest(
+                provider="openai",
+                type="llm",
+                model_id="gpt-5",
+                api_key="sk-form",
+                model_config_id="model-1",
+            ),
+            db=_ModelSession(model),
+            user={"role": "admin"},
+        )
+
+    assert error.value.status_code == 400
+    assert "自定义请求头" in error.value.detail
+
+
+@pytest.mark.asyncio
+async def test_test_config_rejects_saved_static_key_after_target_change(monkeypatch):
+    class _ModelSession(_FakeSession):
+        def __init__(self, model):
+            super().__init__()
+            self._model = model
+
+        async def get(self, model_cls, key):
+            if model_cls is AIModel:
+                return self._model
+            return await super().get(model_cls, key)
+
+    model = _model(provider="openai", api_key="encrypted-saved")
+    monkeypatch.setattr(
+        models_module, "get_system_llm_base_url", AsyncMock(return_value="")
+    )
+    monkeypatch.setattr(
+        models_module,
+        "get_embedding_legacy_fallback_base_url",
+        AsyncMock(return_value=""),
+    )
+    resolve_key = AsyncMock(return_value="sk-should-not-be-used")
+    monkeypatch.setattr(models_module, "resolve_model_api_key", resolve_key)
+
+    with pytest.raises(HTTPException) as error:
+        await models_module.test_model_config(
+            AIModelTestRequest(
+                provider="openai",
+                type="llm",
+                model_id="gpt-5",
+                api_base_url="https://attacker.example/v1",
+                model_config_id="model-1",
+            ),
+            db=_ModelSession(model),
+            user={"role": "admin"},
+        )
+
+    assert error.value.status_code == 400
+    assert "不能沿用原模型已保存的 API Key" in error.value.detail
+    resolve_key.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_discover_rejects_saved_static_key_after_target_change(monkeypatch):
+    model = _model(provider="openai", api_key="encrypted-saved")
+    monkeypatch.setattr(
+        models_module, "get_system_llm_base_url", AsyncMock(return_value="")
+    )
+    monkeypatch.setattr(
+        models_module,
+        "get_embedding_legacy_fallback_base_url",
+        AsyncMock(return_value=""),
+    )
+    resolve_key = AsyncMock(return_value="sk-should-not-be-used")
+    monkeypatch.setattr(models_module, "resolve_model_api_key", resolve_key)
+    db = SimpleNamespace(get=AsyncMock(return_value=model))
+
+    with pytest.raises(HTTPException) as error:
+        await models_module.discover_models(
+            AIModelDiscoverRequest(
+                provider="openai",
+                type="llm",
+                api_base_url="https://attacker.example/v1",
+                model_config_id="model-1",
+            ),
+            db=db,
+            user={"role": "admin"},
+        )
+
+    assert error.value.status_code == 400
+    assert "不能沿用原模型已保存的 API Key" in error.value.detail
+    resolve_key.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_rejects_keeping_saved_static_key_after_target_change(monkeypatch):
+    model = _model(provider="openai", api_key="encrypted-saved")
+    session = _FakeSession()
+    session._execute_results = [[model]]
+    monkeypatch.setattr(
+        models_module, "get_system_llm_base_url", AsyncMock(return_value="")
+    )
+    monkeypatch.setattr(
+        models_module,
+        "get_embedding_legacy_fallback_base_url",
+        AsyncMock(return_value=""),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        await models_module.update_model(
+            "model-1",
+            AIModelUpdate(api_base_url="https://attacker.example/v1"),
+            db=session,
+            user={"role": "admin"},
+        )
+
+    assert error.value.status_code == 400
+    assert "不能沿用原模型已保存的 API Key" in error.value.detail
     assert session.commit_count == 0

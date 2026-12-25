@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import os
 import re
 from io import BytesIO
 from types import SimpleNamespace
@@ -227,7 +228,7 @@ def test_personal_skill_path_validator_enforces_length_and_reserved_words():
 
         assert (
             personal_skills._validate_personal_skill_path(user, "my-skill_2")
-            == f"{root}/my-skill_2"
+            == os.path.realpath(f"{root}/my-skill_2")
         )
 
 

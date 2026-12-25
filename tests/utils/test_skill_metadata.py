@@ -289,3 +289,157 @@ def test_toggle_skill_enabled_replaces_existing_flag_only(tmp_path):
     assert written.count("Enabled: true") == 0
     assert "description: 说明" in written
     assert is_skill_enabled(parse_skill_frontmatter("x", str(path))) is False
+
+
+def test_set_skill_frontmatter_field_only_touches_top_level(tmp_path):
+    from app.utils.skill_metadata import set_skill_frontmatter_field_in_file
+
+    path = tmp_path / "SKILL.md"
+    path.write_text(
+        "\ufeff---\nname: demo\nplatform_skill_id: old\nmetadata:\n  platform_skill_id: nested\n---\n\n# 正文\n",
+        encoding="utf-8",
+    )
+
+    assert set_skill_frontmatter_field_in_file(str(path), "platform_skill_id", "new") is True
+
+    written = path.read_text(encoding="utf-8")
+    assert written.startswith("---\n")
+    assert "platform_skill_id: new" in written
+    assert "platform_skill_id: old" not in written
+    assert "  platform_skill_id: nested" in written  # 嵌套同名字段不是平台字段
+    assert "# 正文" in written
+    assert written.count("platform_skill_id:") == 2
+
+
+def test_set_skill_frontmatter_field_adds_field_and_collapses_duplicates(tmp_path):
+    from app.utils.skill_metadata import set_skill_frontmatter_field_in_file
+
+    path = tmp_path / "SKILL.md"
+    path.write_text("---\nname: demo\n---\n\n# 正文\n", encoding="utf-8")
+
+    assert set_skill_frontmatter_field_in_file(str(path), "platform_skill_id", "new") is True
+    assert set_skill_frontmatter_field_in_file(str(path), "platform_skill_id", "newest") is True
+
+    written = path.read_text(encoding="utf-8")
+    assert written.count("platform_skill_id:") == 1
+    assert "platform_skill_id: newest" in written
+
+
+def test_set_skill_frontmatter_field_refuses_path_without_frontmatter(tmp_path):
+    from app.utils.skill_metadata import set_skill_frontmatter_field_in_file
+
+    path = tmp_path / "SKILL.md"
+    path.write_text("# 没有 frontmatter\n", encoding="utf-8")
+
+    assert set_skill_frontmatter_field_in_file(str(path), "platform_skill_id", "new") is False
+    assert path.read_text(encoding="utf-8") == "# 没有 frontmatter\n"
+
+
+def test_skill_frontmatter_accepts_legally_indented_root_mapping():
+    from app.utils.skill_metadata import is_skill_enabled, parse_skill_frontmatter_text
+
+    content = "---\n  name: 缩进技能\n  description: 说明\n  enabled: false\n---\n\n正文\n"
+    meta = parse_skill_frontmatter_text("demo", content)
+
+    assert meta["name"] == "缩进技能"
+    assert meta["description"] == "说明"
+    assert is_skill_enabled(meta) is False
+
+
+def test_toggle_enabled_keeps_nested_field_under_indented_root(tmp_path):
+    from app.utils.skill_metadata import toggle_skill_enabled_in_file
+
+    path = tmp_path / "SKILL.md"
+    path.write_text(
+        "---\n  name: demo\n  metadata:\n    enabled: false\n---\n\n# body\n",
+        encoding="utf-8",
+    )
+
+    assert toggle_skill_enabled_in_file(str(path), False) is True
+
+    written = path.read_text(encoding="utf-8")
+    assert "\nenabled: false\n" in written
+    # 根映射整体归一化到 0 缩进，嵌套相对缩进（2 空格）保持不变
+    assert "\nmetadata:\n  enabled: false\n" in written
+
+
+def test_parse_skill_frontmatter_marks_symlink_skill_md_disabled(tmp_path):
+    from app.utils.skill_metadata import is_skill_enabled, parse_skill_frontmatter
+
+    outside = tmp_path / "outside.md"
+    outside.write_text("---\nname: leaked\nenabled: true\n---\n\n# secret\n", encoding="utf-8")
+    skill_dir = tmp_path / "demo"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").symlink_to(outside)
+
+    meta = parse_skill_frontmatter("demo", str(skill_dir / "SKILL.md"))
+
+    assert meta["name"] == "demo"  # 不读取软链目标的名字/描述
+    assert "leaked" not in meta.values()
+    assert is_skill_enabled(meta) is False  # 不能按「无 frontmatter 默认 true」放进发现
+
+
+def test_indented_frontmatter_with_column_zero_comment_still_parses_root():
+    from app.utils.skill_metadata import is_skill_enabled, parse_skill_frontmatter_text
+
+    content = (
+        "---\n  name: 缩进技能\n# root comment\n  description: 说明\n"
+        "  enabled: false\n---\n\n正文\n"
+    )
+    meta = parse_skill_frontmatter_text("demo", content)
+
+    assert meta["name"] == "缩进技能"
+    assert meta["description"] == "说明"
+    assert is_skill_enabled(meta) is False
+
+
+def test_frontmatter_closing_delimiter_must_start_at_line_beginning():
+    """评论或标量值里行尾的 `---` 不能提前闭合 frontmatter。
+
+    否则 `enabled: false` 落在被截断的块之外，平台按默认值把它当启用，禁用锁罩
+    被绕过；同时写回时会把 SKILL.md 正文截断。
+    """
+    from app.utils.skill_metadata import (
+        is_skill_enabled,
+        parse_skill_frontmatter_text,
+        set_skill_frontmatter_field_in_file,
+    )
+
+    content = (
+        "---\n"
+        "name: demo\n"
+        "description: open ---\n"
+        "notes: value\n"
+        "# leading comment ------ trailing\n"
+        "enabled: false\n"
+        "---\n"
+        "\n# 正文\n"
+        "末尾必须保留\n"
+    )
+    meta = parse_skill_frontmatter_text("demo", content)
+
+    assert is_skill_enabled(meta) is False
+    assert meta["description"] == "open ---"
+
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        skill_md = Path(tmp) / "SKILL.md"
+        skill_md.write_text(content, encoding="utf-8")
+        assert set_skill_frontmatter_field_in_file(
+            str(skill_md), "description", "new description"
+        ) is True
+        written = skill_md.read_text(encoding="utf-8")
+        assert "末尾必须保留" in written
+        assert "enabled: false" in written
+        assert written.count("---\n") >= 2
+
+
+def test_empty_frontmatter_still_parses_as_empty_block():
+    from app.utils.skill_metadata import parse_skill_frontmatter_text
+
+    meta = parse_skill_frontmatter_text("demo", "---\n---\n\nbody\n")
+
+    assert meta["name"] == "demo"
+    assert meta["enabled"] == "true"

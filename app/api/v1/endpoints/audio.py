@@ -63,7 +63,11 @@ async def get_audio_stt_status(
 ):
     """返回当前平台是否已启用默认语音转文字模型（供聊天输入框控制麦克风显隐）。"""
     is_admin = str(user_info.get("role") or "").strip().lower() == "admin"
-    resolved = await resolve_default_stt_model(session=db)
+    resolved = await resolve_default_stt_model(
+        session=db,
+        user_info=user_info,
+        resolve_secrets=False,
+    )
     if resolved is None:
         if is_admin:
             configured_name = str(await ConfigService.get(STT_CONFIG_KEY, "") or "").strip()
@@ -118,7 +122,7 @@ async def transcribe_audio(
     # 先做零成本的文件格式校验（明显的非法上传不应被配置错误掩盖），
     # 再校验模型配置，避免平台未启用语音或配置不可用时先把最大 25MB 音频读入内存；
     # 同时不注入 request-scope db，避免长达 60s 的上游 HTTP 请求期间持续占用数据库连接与事务。
-    resolved = await resolve_default_stt_model()
+    resolved = await resolve_default_stt_model(user_info=user_info)
     if resolved is None:
         raise HTTPException(
             status_code=400,
@@ -149,6 +153,7 @@ async def transcribe_audio(
             content_type=content_type,
             language=language,
             prompt=prompt,
+            custom_headers=resolved.custom_headers,
         )
     except STTError as exc:
         logger.warning(

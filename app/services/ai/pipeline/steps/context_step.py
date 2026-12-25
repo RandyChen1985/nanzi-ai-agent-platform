@@ -19,6 +19,7 @@ from app.services.ai.agent_service import (
 from app.services.ai.memory_service import memory_service
 from app.utils.skill_metadata import (
     enrich_messages_with_skill_meta,
+    is_personal_skill_attachment,
     is_skill_enabled,
     sanitize_disabled_skill_context,
     sanitize_forbidden_skill_context,
@@ -69,7 +70,7 @@ class ContextStep(BasePipelineStep):
         try:
             from app.services.ai.skills.injector import SkillInjector
 
-            disabled_mount_ids: set[str] = set()
+            disabled_mount_keys: set[tuple[str, str]] = set()
             for msg in messages:
                 if not isinstance(msg, dict):
                     continue
@@ -83,9 +84,16 @@ class ContextStep(BasePipelineStep):
                         item, skill_id, context.user_info
                     )
                     if not is_skill_enabled(meta):
-                        disabled_mount_ids.add(skill_id)
-            if disabled_mount_ids:
-                sanitize_disabled_skill_context(messages, disabled_mount_ids)
+                        scope = (
+                            "personal"
+                            if is_personal_skill_attachment(item)
+                            else "global"
+                        )
+                        disabled_mount_keys.add((scope, skill_id))
+            if disabled_mount_keys:
+                sanitize_disabled_skill_context(
+                    messages, disabled_scoped_ids=disabled_mount_keys
+                )
         except Exception as disabled_err:
             logger.debug("[Skills] Disabled skill mount sanitize skipped: %s", disabled_err)
 
