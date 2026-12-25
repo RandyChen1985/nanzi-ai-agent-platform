@@ -17,7 +17,7 @@
 >
 > ❓ **疑难解答**：[疑难解答与常见问题手册 (FAQ)](https://randychen1985.github.io/nanzi-agic/products/faq.html)
 >
-> 🌐 **在线体验**：扫码进群获取免费体验账号与体验地址，[见下方「联系与交流」](#-联系与交流)
+> 🌐 **在线体验**：关注公众号并私信获取免费体验账号与体验地址，[见下方「联系与交流」](#-联系与交流)
 
 ![Promo](docs/images/nanzi-platform-promo-16x9.png)
 ![Overview](docs/images/nanzi-platform-overview-16x9.png)
@@ -361,7 +361,7 @@ cd docker
 
 ## 💬 联系与交流
 
-如果您在使用过程中有任何疑问、功能建议，或者想要获取更多技术资讯，欢迎扫码关注我们的微信公众号，或加入微信交流群；亦可阅读 [NanZi 开源智能体平台实战连载](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect)：
+如果您在使用过程中有任何疑问、功能建议，或者想要获取更多技术资讯，欢迎扫码关注我们的微信公众号并私信我们；亦可阅读 [NanZi 开源智能体平台实战连载](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect)：
 
 <table>
   <tr>
@@ -369,14 +369,10 @@ cd docker
       <img src="docs/images/weixin.png" alt="微信公众号" width="200" /><br/>
       <sub>微信公众号</sub>
     </td>
-    <td align="center">
-      <img src="docs/images/weixin-group.png" alt="微信交流群" width="200" /><br/>
-      <sub>微信交流群（7天内有效）</sub>
-    </td>
   </tr>
 </table>
 
-扫码进群获取平台免费体验账号和地址。
+微信群人数已超过 200 人，无法扫码直接加入；请关注公众号并私信我们，我们会邀请您入群。私信也可获取平台免费体验账号和地址。
 
 ---
 

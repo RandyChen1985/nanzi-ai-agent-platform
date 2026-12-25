@@ -273,10 +273,6 @@ async function addRow() {
       </span>
     </div>
 
-    <p class="text-[10.5px] leading-relaxed text-slate-400">
-      凭据只保存绑定引用，不在模型配置中落明文；内置 Authorization 由模型 API Key / 凭据自动生成，请勿用同名 Header 覆盖。
-      上下文属性在调用时按当前用户取值，取不到值时跳过该 Header；非 ASCII 值会按 UTF-8 做 percent-encoding 后发送（远端需 decode）。
-    </p>
   </div>
 </template>
 

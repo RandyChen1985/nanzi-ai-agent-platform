@@ -15,7 +15,7 @@
 
 > 📖 **Hands-on series** (Chinese): [NanZi Open-Source Agent Platform Series](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect) — architecture · install · agent setup · ChatBI · toolbox · MCP
 >
-> 🌐 **Live demo**: scan the group QR code for a free trial account and URL, see [Contact & Community](#-contact--community) below
+> 🌐 **Live demo**: follow our WeChat Official Account and send a direct message for a free trial account and URL. See [Contact & Community](#-contact--community) below
 
 ![Promo](docs/images/nanzi-platform-promo-16x9.png)
 ![Overview](docs/images/nanzi-platform-overview-16x9.png)
@@ -291,7 +291,7 @@ The one-click script still requires Node.js/npm, and `.env`, database, and Redis
 
 ## 💬 Contact & Community
 
-If you have any questions, feature suggestions, or need further technical updates, please scan the QR code to follow our WeChat Official Account, or join our WeChat community group. You can also read the [NanZi Open-Source Agent Platform Series](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect) (Chinese):
+If you have any questions, feature suggestions, or need further technical updates, please scan the QR code below to follow our WeChat Official Account and send us a direct message. You can also read the [NanZi Open-Source Agent Platform Series](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect) (Chinese):
 
 <table>
   <tr>
@@ -299,14 +299,10 @@ If you have any questions, feature suggestions, or need further technical update
       <img src="docs/images/weixin.png" alt="WeChat Official Account" width="200" /><br/>
       <sub>WeChat Official Account</sub>
     </td>
-    <td align="center">
-      <img src="docs/images/weixin-group.png" alt="WeChat Community Group" width="200" /><br/>
-      <sub>WeChat Community Group (valid for 7 days)</sub>
-    </td>
   </tr>
 </table>
 
-Scan the group QR code to get a free platform trial account and access URL.
+Our WeChat community group has more than 200 members and can no longer be joined by scanning a QR code. Please follow the Official Account and send us a direct message — we will invite you into the group. You can also request a free platform trial account and access URL by direct message.
 
 ---
 
