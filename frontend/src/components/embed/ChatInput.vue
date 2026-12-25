@@ -4,6 +4,7 @@ import MentionList from "@/components/agent/MentionList.vue";
 import AttachmentImageThumb from "@/components/embed/AttachmentImageThumb.vue";
 import SkillCascadeMenu from "@/components/embed/SkillCascadeMenu.vue";
 import GeneratingWalker from "@/components/embed/GeneratingWalker.vue";
+import InputPolishPanel from "@/components/embed/InputPolishPanel.vue";
 import type { SkillItem } from "@/components/embed/SkillCascadeMenu.vue";
 import McpCascadeMenu from "@/components/embed/McpCascadeMenu.vue";
 import type { McpToolItem } from "@/components/embed/McpCascadeMenu.vue";
@@ -35,6 +36,16 @@ import {
 } from "@/utils/composerClear";
 import { DATASET_PORTAL_SYSTEM_COMMAND_ID, KNOWLEDGE_PORTAL_SYSTEM_COMMAND_ID } from "@/constants/datasetPortalCommand";
 import { getTemperatureGuidance } from "@/utils/temperatureGuidance";
+import {
+  INPUT_POLISH_MAX_CHARS,
+  INPUT_POLISH_UNDO_MS,
+  canPolishInput,
+  inputPolishErrorMessage,
+  isInputPolishTooLong,
+  parseInputPolishResponse,
+  shouldRestoreInputPolish,
+  shouldShowInputPolishTrigger,
+} from "@/utils/inputPolish";
 import { highlightMatchSegments, modelDisplayInfo } from "@/utils/modelSelect";
 import { useVoiceRecorder } from "@/composables/chat/useVoiceRecorder";
 import {
@@ -969,6 +980,9 @@ const handleInput = (e: Event) => {
   if (isInteractionLocked.value) return;
   const target = e.target as HTMLTextAreaElement;
   const val = target.value;
+  // 输入一改动，上一版建议与「替换撤销」就过时了（晚到的响应也不能盖住新输入）
+  if (inputPolishPhase.value !== "idle") closeInputPolish();
+  if (showInputPolishUndo.value) hideInputPolishUndo();
   emit('update:modelValue', val);
   // 重新开始打字就放弃这次撤销：撤销条继续挂着，既挡住输入框上方，
   // 也让「撤销」变成可能覆盖新内容的陷阱（undo 里还有一层守卫）。
@@ -1016,6 +1030,12 @@ const handleKeydown = (e: KeyboardEvent) => {
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.key === "X" || e.key === "x")) {
     e.preventDefault();
     clearComposerContent();
+    return;
+  }
+  // 优化表达：Ctrl / Cmd + Shift + E。与清空快捷键同一取舍，避开浏览器预留组合。
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.key === "E" || e.key === "e")) {
+    e.preventDefault();
+    toggleInputPolish();
     return;
   }
   if (showMentionList.value && mentionListRef.value && mentionListRef.value.handleKeydown(e)) return;
@@ -1759,6 +1779,22 @@ const handleGlobalClick = (event: MouseEvent) => {
   }
 };
 
+/**
+ * 优化建议浮层的「点外关闭」。
+ *
+ * 必须挂在 document 的捕获阶段：输入区里很多「外部」控件（上下文用量圆环、清空、
+ * 反幻觉关闭、+ / 模型切换等）都用 @click.stop 截断了冒泡，冒泡阶段的监听根本
+ * 收不到。捕获先跑，能赶在它们响应之前判断；浮层与星星自身照旧放行。
+ * 星星自己的 click 也会 toggle，放行它才不会在「点星星打开」的同一次事件里立刻关掉。
+ */
+const handleInputPolishOutsideClick = (event: MouseEvent) => {
+  if (inputPolishPhase.value === "idle") return;
+  const target = event.target as Element | null;
+  if (!target?.closest?.('[data-testid="composer-input-polish-panel"], [data-testid="composer-input-polish-btn"]')) {
+    closeInputPolish();
+  }
+};
+
 const handleGlobalKeydown = (event: KeyboardEvent) => {
   if (showModelDropdown.value && !showThinkingPanel.value) {
     if (event.key === 'ArrowDown') {
@@ -1781,6 +1817,10 @@ const handleGlobalKeydown = (event: KeyboardEvent) => {
     }
   }
   if (event.key === 'Escape') {
+    if (inputPolishPhase.value !== "idle") {
+      closeInputPolish(true);
+      return;
+    }
     if (showContextUsageDetails.value) {
       closeContextUsageDetails();
       return;
@@ -1841,6 +1881,7 @@ const handleApprovalMenuLayout = () => {
 
 onMounted(() => {
   document.addEventListener('click', handleGlobalClick);
+  document.addEventListener('click', handleInputPolishOutsideClick, true);
   document.addEventListener('keydown', handleGlobalKeydown);
   window.addEventListener('resize', handleApprovalMenuLayout);
   window.addEventListener('scroll', handleApprovalMenuLayout, true);
@@ -1859,6 +1900,7 @@ onUnmounted(() => {
   closeContextUsageDetails();
   closeContextCompactionDetails();
   document.removeEventListener('click', handleGlobalClick);
+  document.removeEventListener('click', handleInputPolishOutsideClick, true);
   document.removeEventListener('keydown', handleGlobalKeydown);
   window.removeEventListener('resize', handleApprovalMenuLayout);
   window.removeEventListener('scroll', handleApprovalMenuLayout, true);
@@ -2769,11 +2811,12 @@ const stackComposerPillsAboveInput = computed(
 );
 
 /**
- * 输入框右侧留白：反幻觉浮标、上下文用量浮标、清空按钮三样都要让位。
+ * 输入框右侧留白：反幻觉浮标、上下文用量圆环、清空按钮都要让位。
+ * AI 星星的 30px 由 textarea 外层 sm:pr-[30px] 另算，不在这里重复计。
  *
  * Tailwind 只认完整类名，所以按「有哪几项」枚举，不拼字符串。
- * 双浮标在移动端会退到顶部独立行，所以只给桌面端（sm:）加 pr-48 / pr-60，
- * 避免 375px 手机上被 240px 右留白压成窄竖条。
+ * 双浮标在移动端会退到顶部独立行，所以只给桌面端（sm:）加留白。
+ * 上下文用量统一成 20px 圆环（桌面端也换）后，桌面端留白已比文字胶囊时代收窄。
  */
 const textareaPaddingRightClass = computed(() => {
   const hasContextPill = Boolean(props.contextUsage && props.contextUsage.physical_window);
@@ -2781,19 +2824,22 @@ const textareaPaddingRightClass = computed(() => {
   const pillCount = activeComposerPillCount.value;
   const hasClear = showComposerClear.value;
   if (hasClear) {
-    // 浮标宽度随 token 位数变化（「590k / 1024k」比「0 / 1024k」宽一截），
-    // 所以带 × 时不能按浮标最小宽度贴着算，要留出余量。
-    if (pillCount === 2) return "sm:pr-60";
-    // 仅上下文用量时：移动端已收敛为 20px 圆环，只需给「× + 圆环」留 pr-20，桌面端维持 sm:pr-36
-    if (hasContextPill && !hasGroundingPill) return "pr-20 sm:pr-36";
-    if (pillCount === 1) return "pr-36";
+    // 实测宽度（Chrome 1440）：圆环 22 + 反幻觉 123.5 + 清空 22 + 星星 22 + gap 6；
+    // 另有星星的 sm:pr-[30px] 在外层，所以这里只需补「剩余浮标宽 - 34」的余量。
+    if (pillCount === 2) return "sm:pr-48";
+    // 仅上下文用量时：给「× + 圆环」留 pr-20 / sm:pr-16
+    if (hasContextPill && !hasGroundingPill) return "pr-20 sm:pr-16";
+    // 仅反幻觉：移动端需 157.5、桌面需 145.5
+    if (pillCount === 1) return "pr-44 sm:pr-40";
     // 只有 ×：移动端按钮 32px、桌面 22px
     return "pr-14 sm:pr-12";
   }
-  if (pillCount === 2) return "sm:pr-48";
-  // 仅上下文用量时：移动端圆环只需 pr-12（相比原 pr-28 释放 64px 输入宽度），桌面端维持 sm:pr-28
-  if (hasContextPill && !hasGroundingPill) return "pr-12 sm:pr-28";
-  if (pillCount === 1) return "pr-28";
+  // 反幻觉 + 圆环：桌面需 145.5，移动端抬到顶行不需要右留白
+  if (pillCount === 2) return "sm:pr-40";
+  // 仅上下文用量时：移动端圆环只需 pr-12，桌面端也换成圆环后只需 sm:pr-10
+  if (hasContextPill && !hasGroundingPill) return "pr-12 sm:pr-10";
+  // 仅反幻觉：移动端需 119.5、桌面需 117.5
+  if (pillCount === 1) return "pr-32";
   return "";
 });
 
@@ -3373,6 +3419,9 @@ const clearComposerContent = () => {
     showToast("附件还在上传，完成后再清空", "warning");
     return;
   }
+  // 清空属于新的输入状态：进行中的优化建议与替换撤销一并作废
+  closeInputPolish();
+  hideInputPolishUndo();
   const text = props.modelValue;
   // 排除不可见的 knowledge_settings 设置项，保持清空范围与显隐/文案口径一致
   const files = uploadedFiles.value.filter((f) => f?.type !== "knowledge_settings");
@@ -3484,6 +3533,210 @@ watch(
   },
 );
 
+/* ================= 输入框「优化表达」星星：请求、替换与撤销 ================= */
+
+const inputPolishPhase = ref<"idle" | "loading" | "success" | "error">("idle");
+const inputPolishOriginal = ref("");
+const inputPolishDraft = ref("");
+const inputPolishChanges = ref<string[]>([]);
+const inputPolishQuestions = ref<string[]>([]);
+const inputPolishVariant = ref(0);
+const inputPolishError = ref("");
+const inputPolishPanelRef = ref<InstanceType<typeof InputPolishPanel> | null>(null);
+const inputPolishPanelPhase = computed<"loading" | "success" | "error">(() =>
+  inputPolishPhase.value === "idle" ? "loading" : inputPolishPhase.value,
+);
+
+/**
+ * 用户确认：移动端输入区空间太小，这一版不做星星入口（只在桌面端 sm 及以上出现）。
+ * 生成中（isInteractionLocked）整块输入区被锁，也不出现，避免误触。
+ */
+const showInputPolishTrigger = computed(() =>
+  shouldShowInputPolishTrigger(isMobileViewport.value, isInteractionLocked.value),
+);
+const canRequestInputPolish = computed(() =>
+  canPolishInput(props.modelValue, isMobileViewport.value, isInteractionLocked.value),
+);
+
+let inputPolishRequestSeq = 0;
+let inputPolishAbort: AbortController | null = null;
+let inputPolishUndoTimer: ReturnType<typeof setTimeout> | null = null;
+const showInputPolishUndo = ref(false);
+const inputPolishUndo = ref<{ before: string; after: string } | null>(null);
+
+const hideInputPolishUndo = () => {
+  showInputPolishUndo.value = false;
+  inputPolishUndo.value = null;
+  if (inputPolishUndoTimer) {
+    clearTimeout(inputPolishUndoTimer);
+    inputPolishUndoTimer = null;
+  }
+};
+
+const closeInputPolish = (focusInput = false) => {
+  if (inputPolishPhase.value === "idle") return;
+  inputPolishRequestSeq += 1;
+  inputPolishAbort?.abort();
+  inputPolishAbort = null;
+  inputPolishPhase.value = "idle";
+  inputPolishError.value = "";
+  if (focusInput) nextTick(() => inputRef.value?.focus());
+};
+
+/** 请求一版建议；「换一版」时 variant 递增。失败不碰原文。 */
+const requestInputPolish = async (variant = 0) => {
+  if (!showInputPolishTrigger.value) return;
+  const text = String(props.modelValue || "").trim();
+  if (!text) return;
+
+  // 与其它浮层互斥：一次只在输入框上方留一个主浮层
+  showPlusMenu.value = false;
+  showModelDropdown.value = false;
+  showApprovalMenu.value = false;
+  showExpertSelector.value = false;
+  showCommandMenu.value = false;
+  showMentionList.value = false;
+
+  inputPolishOriginal.value = text;
+  inputPolishDraft.value = "";
+  inputPolishChanges.value = [];
+  inputPolishQuestions.value = [];
+  inputPolishVariant.value = Math.max(0, Number(variant) || 0);
+  inputPolishError.value = "";
+  hideInputPolishUndo();
+  hideClearUndo();
+
+  if (isInputPolishTooLong(text)) {
+    inputPolishPhase.value = "error";
+    inputPolishError.value = `输入内容较长，请精简到 ${INPUT_POLISH_MAX_CHARS} 字以内再优化`;
+    return;
+  }
+
+  inputPolishPhase.value = "loading";
+  // 快捷键打开时焦点还在原 textarea：先把焦点收进对话框，避免继续打字就把它关掉
+  void nextTick(() => inputPolishPanelRef.value?.focusPanel?.());
+  const seq = ++inputPolishRequestSeq;
+  inputPolishAbort?.abort();
+  const controller = new AbortController();
+  inputPolishAbort = controller;
+  try {
+    const response = await axios.post(
+      "/api/v1/chat/input-polish",
+      {
+        text,
+        model: props.selectedModel || undefined,
+        variant: inputPolishVariant.value,
+      },
+      { signal: controller.signal, timeout: 30000 },
+    );
+    // 请求序号必须在回包时再验一次：输入变了 / 面板关了，晚到的结果绝不能写进输入框状态
+    if (seq !== inputPolishRequestSeq) return;
+    const result = parseInputPolishResponse(response?.data);
+    inputPolishDraft.value = result.suggestion;
+    inputPolishChanges.value = result.changes;
+    inputPolishQuestions.value = result.questions;
+    inputPolishPhase.value = "success";
+    // 建议就绪即把焦点放到可编辑的建议文本框：键盘用户可直接改，不用鼠标
+    void nextTick(() => inputPolishPanelRef.value?.focusDraft?.());
+  } catch (error: any) {
+    if (seq !== inputPolishRequestSeq) return;
+    inputPolishError.value = inputPolishErrorMessage(error);
+    inputPolishPhase.value = "error";
+  }
+};
+
+const toggleInputPolish = () => {
+  if (!showInputPolishTrigger.value) return;
+  if (inputPolishPhase.value !== "idle") {
+    closeInputPolish(true);
+    return;
+  }
+  if (!canRequestInputPolish.value) return;
+  void requestInputPolish(0);
+};
+
+const anotherInputPolish = () => {
+  if (inputPolishPhase.value !== "success") return;
+  // 服务端 variant 只收 0..20：超过上限就从头再来一版，不让第 21 次「换一版」变成 422
+  void requestInputPolish(inputPolishVariant.value >= 20 ? 0 : inputPolishVariant.value + 1);
+};
+
+/** 焦点在浮层里（建议 textarea / 按钮）时，快捷键仍可关掉浮层。Escape 由 document 监听处理。 */
+const handleInputPolishPanelKeydown = (event: KeyboardEvent) => {
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && (event.key === "E" || event.key === "e")) {
+    event.preventDefault();
+    closeInputPolish(true);
+  }
+};
+
+const applyInputPolish = () => {
+  if (inputPolishPhase.value !== "success") return;
+  const next = inputPolishDraft.value.trim();
+  if (!next) return;
+  const before = props.modelValue;
+  closeInputPolish();
+  if (next === before) return;
+
+  inputPolishUndo.value = { before, after: next };
+  showInputPolishUndo.value = true;
+  if (inputPolishUndoTimer) clearTimeout(inputPolishUndoTimer);
+  inputPolishUndoTimer = setTimeout(hideInputPolishUndo, INPUT_POLISH_UNDO_MS);
+  hideClearUndo();
+  // 只替换输入框文字：不发送、不动附件 / 技能 / 知识库 / 生成参数
+  emit("update:modelValue", next);
+  nextTick(() => {
+    const el = inputRef.value;
+    if (!el) return;
+    el.focus();
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 120) + "px";
+    const end = el.value.length;
+    if (typeof el.setSelectionRange === "function") el.setSelectionRange(end, end);
+  });
+};
+
+const undoInputPolish = () => {
+  const snapshot = inputPolishUndo.value;
+  if (!snapshot) return;
+  // 用户又改过内容 / 清空了：撤销不能覆盖新输入，只能静静收起
+  if (!shouldRestoreInputPolish(snapshot.before, snapshot.after, props.modelValue)) {
+    hideInputPolishUndo();
+    return;
+  }
+  const before = snapshot.before;
+  hideInputPolishUndo();
+  emit("update:modelValue", before);
+  nextTick(() => {
+    const el = inputRef.value;
+    if (!el) return;
+    el.focus();
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 120) + "px";
+    const end = el.value.length;
+    if (typeof el.setSelectionRange === "function") el.setSelectionRange(end, end);
+  });
+};
+
+const discardInputPolish = () => {
+  closeInputPolish();
+  hideInputPolishUndo();
+};
+
+// 输入内容一旦变化（继续打字、宿主清空、换会话带入新草稿），旧建议与撤销都作废
+watch(() => props.modelValue, (value) => {
+  if (inputPolishPhase.value !== "idle" && value !== inputPolishOriginal.value) {
+    closeInputPolish();
+  }
+  if (showInputPolishUndo.value && inputPolishUndo.value && value !== inputPolishUndo.value.after) {
+    hideInputPolishUndo();
+  }
+});
+
+// 窗口缩到移动端窄屏：星星入口消失，进行中的浮层与撤销也要跟着收起
+watch(isMobileViewport, (mobile) => {
+  if (mobile) discardInputPolish();
+});
+
 // 录音/转写态下麦克风按钮会被移除导致焦点回到 body，全局监听 Escape 确保始终能一键取消
 const handleGlobalVoiceEscape = (e: KeyboardEvent) => {
   if (e.key === "Escape" && (isVoiceRecording.value || isVoiceTranscribing.value)) {
@@ -3499,12 +3752,18 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener("keydown", handleGlobalVoiceEscape);
   hideClearUndo();
+  inputPolishRequestSeq += 1;
+  inputPolishAbort?.abort();
+  inputPolishAbort = null;
+  hideInputPolishUndo();
 });
 
 watch(isInteractionLocked, (locked) => {
   if (locked) {
     // 任意宿主进入发送/生成态后彻底作废清空快照，避免快速回复结束后旧撤销条重新闪出
     hideClearUndo();
+    closeInputPolish();
+    hideInputPolishUndo();
     // 连同等待麦克风授权、录音、转写一并取消，避免输入框锁定后权限通过强行起录
     cancelVoiceRecording();
   }
@@ -3521,6 +3780,8 @@ defineExpose({
   addBase64Image,
   // 会话切换/换身份/发送成功时由父组件调用：快照属于「这一次输入」，不能跨会话复用
   discardClearUndo: hideClearUndo,
+  // 会话切换/换身份时同时作废「优化表达」的进行中请求与替换撤销
+  discardInputPolish,
   // 会话切换/换身份时宿主必须同时停止录音与转写，避免声音文本跨会话写入
   cancelVoiceRecording,
   focus,
@@ -3754,6 +4015,42 @@ defineExpose({
                 撤销
               </button>
             </div>
+            <!-- 「优化表达」替换后 8 秒内可撤销：撤销只还原文字，不碰附件与设置 -->
+            <div
+              v-if="showInputPolishUndo && !isInteractionLocked"
+              data-testid="composer-input-polish-undo"
+              role="status"
+              aria-live="polite"
+              class="absolute bottom-full left-2 z-40 mb-2 flex max-w-[calc(100%-1rem)] items-center gap-3 rounded-xl bg-gray-900/95 px-3 py-2 text-xs text-white shadow-lg backdrop-blur dark:bg-gray-700/95"
+            >
+              <span>已替换为优化后的表达</span>
+              <button
+                type="button"
+                data-testid="composer-input-polish-undo-btn"
+                class="rounded-md bg-white/15 px-2 py-1 font-semibold text-white transition-colors hover:bg-white/25"
+                @click.stop="undoInputPolish"
+              >
+                撤销
+              </button>
+            </div>
+            <!-- 优化表达建议浮层：桌面端星星触发；移动端不渲染入口（见 showInputPolishTrigger） -->
+            <InputPolishPanel
+              ref="inputPolishPanelRef"
+              v-if="inputPolishPhase !== 'idle'"
+              :phase="inputPolishPanelPhase"
+              :original="inputPolishOriginal"
+              :draft="inputPolishDraft"
+              :changes="inputPolishChanges"
+              :questions="inputPolishQuestions"
+              :variant="inputPolishVariant"
+              :error-message="inputPolishError"
+              @update:draft="inputPolishDraft = $event"
+              @apply="applyInputPolish"
+              @close="closeInputPolish(true)"
+              @retry="requestInputPolish(inputPolishVariant)"
+              @another="anotherInputPolish"
+              @keydown="handleInputPolishPanelKeydown"
+            />
             <!-- 三点跳动 Loading 指示器 + 生成中跑道动画 -->
             <div v-if="isInteractionLocked" class="absolute top-3 left-3 right-3 pointer-events-none z-20">
                 <div class="flex items-center space-x-1.5">
@@ -3848,10 +4145,14 @@ defineExpose({
               </span>
             </div>
 
-            <textarea ref="inputRef" :value="modelValue" :disabled="isInteractionLocked" @input="handleInput" @focus="handleFocus" @keydown="handleKeydown" @compositionstart="handleCompositionStart" @compositionend="handleCompositionEnd" @paste="handlePaste" rows="1" class="w-full bg-transparent border-none outline-none focus:ring-0 text-base sm:text-sm placeholder:text-sm px-0 py-1 resize-none max-h-32 text-gray-900 dark:text-gray-100 placeholder-gray-400 peer z-10 relative disabled:cursor-not-allowed" :class="[
-              isInteractionLocked ? 'min-h-[46px] opacity-0 pointer-events-none' : 'min-h-[46px] opacity-100',
-              textareaPaddingRightClass,
-            ]" :placeholder="inputPlaceholder"></textarea>
+            <!-- 桌面端为右上角多出来的 AI 星星额外让 30px：只缩 textarea 可用宽度，
+                 不改原有的 textareaPaddingRightClass 枚举；移动端不渲染星星，sm: 才生效 -->
+            <div class="relative sm:pr-[30px]">
+              <textarea ref="inputRef" :value="modelValue" :disabled="isInteractionLocked" @input="handleInput" @focus="handleFocus" @keydown="handleKeydown" @compositionstart="handleCompositionStart" @compositionend="handleCompositionEnd" @paste="handlePaste" rows="1" class="w-full bg-transparent border-none outline-none focus:ring-0 text-base sm:text-sm placeholder:text-sm px-0 py-1 resize-none max-h-32 text-gray-900 dark:text-gray-100 placeholder-gray-400 peer z-10 relative disabled:cursor-not-allowed" :class="[
+                isInteractionLocked ? 'min-h-[46px] opacity-0 pointer-events-none' : 'min-h-[46px] opacity-100',
+                textareaPaddingRightClass,
+              ]" :placeholder="inputPlaceholder"></textarea>
+            </div>
 
             <!-- 输入框内部右上角状态浮标组 (反幻觉浮标 + 上下文用量胶囊，完全对齐且低饱和淡雅配色) -->
             <!-- 移动端双浮标时自动升到输入区流内顶行，桌面端保持右上角叠加 -->
@@ -3963,7 +4264,7 @@ defineExpose({
                 <button
                   type="button"
                   data-testid="context-usage-indicator"
-                  class="group inline-flex h-8 w-8 -my-1 -mr-1 box-border shrink-0 items-center justify-center rounded-full leading-none transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 sm:my-0 sm:mr-0 sm:h-[22px] sm:w-auto"
+                  class="group inline-flex h-8 w-8 -my-1 -mr-1 box-border shrink-0 items-center justify-center rounded-full leading-none transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 sm:my-0 sm:mr-0 sm:h-[22px] sm:w-[22px]"
                   :aria-expanded="showContextUsageDetails"
                   aria-haspopup="dialog"
                   aria-controls="context-usage-details"
@@ -3971,11 +4272,11 @@ defineExpose({
                   :title="contextCalibrationNote ? `${contextUsageReadingLabel} · ${contextCalibrationNote}` : contextUsageReadingLabel"
                   @click.stop="toggleContextUsageDetails"
                 >
-                  <!-- 移动端（< sm）：极简 20px 环形进度指示器，节省输入框首行空间 -->
+                  <!-- 全宽度统一：极简 20px 环形进度指示器（用户确认桌面端也换，为星星腾出右上角） -->
                   <span
                     data-testid="context-usage-ring"
                     aria-hidden="true"
-                    class="inline-flex h-7 w-7 items-center justify-center rounded-full transition-all group-hover:bg-slate-100/80 group-active:scale-95 dark:group-hover:bg-slate-700/70 sm:hidden"
+                    class="inline-flex h-7 w-7 items-center justify-center rounded-full transition-all group-hover:bg-slate-100/80 group-active:scale-95 dark:group-hover:bg-slate-700/70 sm:h-[22px] sm:w-[22px]"
                     :class="showContextUsageDetails ? 'bg-primary/10 ring-1 ring-primary/30' : ''"
                   >
                     <svg class="h-5 w-5 -rotate-90" viewBox="0 0 24 24">
@@ -4000,16 +4301,6 @@ defineExpose({
                         :stroke-dashoffset="contextUsageRingDashOffset"
                       />
                     </svg>
-                  </span>
-                  <!-- 桌面端（sm:）：保持现有文本胶囊样式完全不变 -->
-                  <span
-                    data-testid="context-usage-pill"
-                    class="hidden h-[22px] box-border items-center gap-1 rounded-full border px-2 text-[10px] font-medium leading-none transition-colors sm:inline-flex"
-                    :class="contextUsageTone.badge"
-                  >
-                    <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full" :class="contextUsageTone.dot" />
-                    <span>{{ formatContextTokens(contextCurrentTokens) }}</span>
-                    <span class="font-mono tabular-nums opacity-70">/ {{ formatContextTokens(contextUsage.physical_window) }}</span>
                   </span>
                 </button>
 
@@ -4516,6 +4807,31 @@ defineExpose({
                     </div>
                 </div>
               </div>
+              <!-- 「优化表达」AI 星星：桌面端专属（移动端输入区空间太小，用户确认先不做） -->
+              <button
+                v-if="showInputPolishTrigger"
+                type="button"
+                data-testid="composer-input-polish-btn"
+                class="group flex h-8 w-8 -my-1 shrink-0 items-center justify-center rounded-full focus:outline-none focus:ring-2 focus:ring-violet-400/40 sm:my-0 sm:h-[22px] sm:w-[22px]"
+                :class="[
+                  canRequestInputPolish ? 'cursor-pointer' : 'cursor-not-allowed',
+                  inputPolishPhase !== 'idle' ? 'ring-1 ring-violet-300/70' : '',
+                ]"
+                :disabled="!canRequestInputPolish"
+                :aria-label="inputPolishPhase !== 'idle' ? '关闭优化表达建议' : '优化表达'"
+                :aria-expanded="inputPolishPhase !== 'idle'"
+                aria-haspopup="dialog"
+                :title="canRequestInputPolish ? '优化表达（Ctrl / Cmd + Shift + E）' : '先写点内容，再试试优化表达'"
+                @click.stop="toggleInputPolish"
+              >
+                <span
+                  class="flex h-[22px] w-[22px] items-center justify-center rounded-full border border-violet-200 bg-violet-50 text-violet-600 transition-colors group-hover:border-violet-300 group-hover:bg-violet-100 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-300 dark:group-hover:bg-violet-500/25"
+                  :class="{ 'opacity-50': !canRequestInputPolish }"
+                  aria-hidden="true"
+                >
+                  <SparklesIcon class="h-3.5 w-3.5" :class="{ 'animate-pulse': inputPolishPhase === 'loading' }" />
+                </span>
+              </button>
             </div>
 
             <!-- 内联录音条（方案 A：点击麦克风后原地切换，不弹窗遮挡对话） -->

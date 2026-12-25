@@ -23,9 +23,9 @@ def test_chat_input_exposes_context_usage_indicator_and_both_chat_surfaces_refre
     assert 'data-testid="context-usage-indicator"' in chat_input
     assert 'data-testid="context-usage-details"' in chat_input
     assert 'data-testid="context-usage-bar"' not in input_box
-    # 输入框为右侧浮标动态预留内边距：textarea 绑定 textareaPaddingRightClass（pr-28 / pr-48）。
+    # 输入框为右侧浮标动态预留内边距：textarea 绑定 textareaPaddingRightClass（按浮标组合分档）。
     assert "textareaPaddingRightClass" in input_box
-    assert '"pr-28"' in chat_input
+    assert '"pr-32"' in chat_input
     assert "contextUsageDetailsPlacement" in chat_input
     assert "bottom-[calc(100%+0.5rem)]" in chat_input
     assert "top-[calc(100%+0.5rem)]" in chat_input
@@ -49,7 +49,8 @@ def test_chat_input_exposes_context_usage_indicator_and_both_chat_surfaces_refre
     assert "达到此水位后，系统会整理较早对话，优先压缩成摘要。" in chat_input
     assert "border-slate-200/80" in chat_input
     assert "bg-slate-50/80" in chat_input
-    assert "contextUsageTone.dot" in chat_input
+    # 文字胶囊已统一成环形进度，档位配色沿用 contextUsageTone.ring
+    assert "contextUsageTone.ring" in chat_input
     assert "sandboxPolicyBadgeClass" in chat_input
     assert "grid-cols-2" in chat_input
     assert "w-72" in chat_input

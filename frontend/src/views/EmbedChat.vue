@@ -5740,6 +5740,8 @@ const cancelVoiceOnConversationSwitch = (nextId: string, prevId: string) => {
   chatInputRef.value?.cancelVoiceRecording?.();
   // 宿主驱动切会话/新建会话同样要作废清空撤销快照，避免跨会话误撤回旧正文与附件
   chatInputRef.value?.discardClearUndo?.();
+  // 「优化表达」的进行中请求 / 替换撤销也属于这一次输入，不能跨会话留着
+  chatInputRef.value?.discardInputPolish?.();
 };
 watch(conversationId, cancelVoiceOnConversationSwitch, { flush: "sync" });
 /**
@@ -8023,6 +8025,7 @@ const resetConversationScopedState = () => {
   // 清空撤销快照是「上一次输入」的局部状态：切会话/换身份/新会话后必须作废，
   // 否则在空输入框里点「撤销」会把上一个会话（甚至上一位用户）的正文搬过来。
   chatInputRef.value?.discardClearUndo?.();
+  chatInputRef.value?.discardInputPolish?.();
   // 先停本地在途读数：服务端 producer 不受影响，切回时靠续显补齐。不 abort 的话，全局单例
   // abortController 会在别的会话里被「停止」按钮误用，abort 掉上一个会话的流。
   if (abortController) {
@@ -11089,6 +11092,8 @@ const applyInitConfigPayload = (data: Record<string, any>) => {
     // 实例切换即使 conversationId 原本为空也必须取消语音并作废清空撤销快照，不能只依赖会话变化监听。
     chatInputRef.value?.cancelVoiceRecording?.();
     chatInputRef.value?.discardClearUndo?.();
+    // 「优化表达」的在途请求 / 替换撤销同理：实例变了就不能留着上一个实例的内容
+    chatInputRef.value?.discardInputPolish?.();
     requestedConversationId = "";
     conversationId.value = "";
     messages.value = [];
