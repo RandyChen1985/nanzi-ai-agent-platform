@@ -525,6 +525,7 @@ class EmailDeliveryService:
         body: str,
         render_markdown: bool = False,
         attachments: Sequence[Path] = (),
+        cc: Sequence[str] = (),
     ) -> Any:
         """构造邮件报文（不含发送），便于单测直接检查 MIME 结构。
 
@@ -539,6 +540,8 @@ class EmailDeliveryService:
         附件只影响**最外层容器**：有附件时根节点是 multipart/mixed，正文部分原样
         （单部分 plain 或 alternative）挂在第一位。这样已有的「纯文本在前」约束不会
         因为附件而改变，也不必为附件另写一套正文构造逻辑。
+
+        cc 非空时追加 Cc 报文头；投递时还要把抄送地址并入 SMTP 信封收件人。
         """
         html: Optional[str] = None
         if render_markdown:
@@ -576,6 +579,8 @@ class EmailDeliveryService:
             (str(Header(settings.sender_name, "utf-8")), settings.effective_from())
         )
         message["To"] = ", ".join(to)
+        if cc:
+            message["Cc"] = ", ".join(cc)
         # 带附件的邮件更容易被判定为垃圾邮件：补 Date / Message-ID 是成本最低的改善。
         message["Date"] = formatdate(localtime=True)
         message["Message-ID"] = make_msgid()
@@ -641,6 +646,7 @@ class EmailDeliveryService:
         raise_on_transport_error: bool = False,
         render_markdown: bool = False,
         attachments: Sequence[Path] = (),
+        cc: Sequence[str] = (),
     ) -> Tuple[bool, str]:
         """同步发送。返回 (ok, message)。
 
@@ -664,11 +670,19 @@ class EmailDeliveryService:
         **报文构造阶段的任何异常都不冒泡**（含编程错误）——发信失败只该让调用方拿到
         一句可展示的原因，而不是把请求变成 500。真正需要重试的传输层异常仍是
         raise_on_transport_error 控制的抛异常路径。
+
+        cc 为可选抄送地址：既写入 Cc 报文头，也要并入 SMTP 信封收件人——只加报文头
+        服务器不会投递给只出现在 Cc 的地址。与 to 重复的地址不重复投递。
         """
         if not settings.is_complete():
             return False, "邮件服务配置不完整（至少需要填写 SMTP 服务器地址）"
         if not to:
             return False, "未配置收件人"
+
+        to_set = set(to)
+        cc_list = [
+            addr for addr in dict.fromkeys(cc or ()) if addr not in to_set
+        ]
 
         sender = settings.effective_from()
         if not sender:
@@ -692,6 +706,7 @@ class EmailDeliveryService:
                 body=body,
                 render_markdown=render_markdown,
                 attachments=attachments,
+                cc=cc_list,
             )
         except AttachmentPreparationError as exc:
             # 预期内的业务失败（文件没了 / 太大）：warning，不打全栈污染日志。
@@ -722,7 +737,11 @@ class EmailDeliveryService:
                     server.ehlo()
                 if settings.user:
                     server.login(settings.user, settings.password)
-                server.sendmail(sender, to, message.as_string())
+                # 没传 cc 时原样沿用调用方的 to，不改动既有发信路径。
+                envelope_to = (
+                    list(dict.fromkeys([*to, *cc_list])) if cc_list else to
+                )
+                server.sendmail(sender, envelope_to, message.as_string())
             return True, "发送成功"
         except Exception as exc:
             sanitized = cls.sanitize_error_text(f"{type(exc).__name__}: {exc}", settings.password)

@@ -69,6 +69,12 @@ def test_to_email_is_optional():
     assert payload.to_email == ""
 
 
+def test_cc_is_optional_and_defaults_empty():
+    """cc 是可选的抄送人：不传时行为必须与之前完全一致。"""
+    payload = EmailInput(subject="s", content="c")
+    assert payload.cc == ""
+
+
 @pytest.mark.asyncio
 async def test_explicit_recipient_is_used_exactly_as_given():
     """显式给了就照给，不擅自加上配置里的其他收件人或自己。"""
@@ -212,3 +218,59 @@ def test_recipient_resolution_reuses_shared_helpers():
     assert "effective_from" not in calls, (
         "不得回退到发件账号兜底（等于凭空造收件人）"
     )
+
+
+@pytest.mark.asyncio
+async def test_explicit_cc_is_parsed_and_forwarded():
+    """cc 走与收件人同一套分隔符/去重解析，再作为独立参数交给 send_mail。"""
+    tool = send_email()
+    with _env({"is_enabled": True, "smtp_source": "custom"}) as send:
+        result = await tool._arun(
+            to_email="to@corp.example.com",
+            subject="s",
+            content="c",
+            cc=f"cc1@corp.example.com；cc2@corp.example.com, {OTHER}",
+        )
+    assert _recipients(send) == ["to@corp.example.com"]
+    assert send.call_args.kwargs["cc"] == [
+        "cc1@corp.example.com",
+        "cc2@corp.example.com",
+        OTHER,
+    ]
+    assert result.startswith("Successfully sent")
+
+
+@pytest.mark.asyncio
+async def test_cc_does_not_replace_resolved_recipients():
+    """填了 cc 不等于指定了收件人：to_email 留空时仍按用户配置解析收件人。"""
+    tool = send_email()
+    with _env({"is_enabled": True, "smtp_source": "custom"}) as send:
+        await tool._arun(subject="s", content="c", cc="cc@corp.example.com")
+    assert _recipients(send) == [SELF]
+    assert send.call_args.kwargs["cc"] == ["cc@corp.example.com"]
+
+
+@pytest.mark.asyncio
+async def test_cc_already_in_to_is_not_duplicated():
+    tool = send_email()
+    with _env({"is_enabled": True, "smtp_source": "custom"}) as send:
+        await tool._arun(
+            to_email="to@corp.example.com, shared@corp.example.com",
+            subject="s",
+            content="c",
+            cc=f"shared@corp.example.com, cc@corp.example.com, cc@corp.example.com",
+        )
+    assert send.call_args.kwargs["cc"] == ["cc@corp.example.com"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_explicit_cc_is_rejected_before_sending():
+    """显式传了却解析不出地址 → 和非法收件人一样直接报错，不静默丢弃抄送。"""
+    tool = send_email()
+    with _env({"is_enabled": True, "smtp_source": "custom"}) as send:
+        result = await tool._arun(
+            to_email="to@corp.example.com", subject="s", content="c", cc="抄送张三"
+        )
+    send.assert_not_called()
+    assert result.startswith("Error:")
+    assert "cc" in result.lower() or "抄送" in result

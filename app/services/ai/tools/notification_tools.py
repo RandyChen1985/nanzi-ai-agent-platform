@@ -111,6 +111,14 @@ class EmailInput(BaseModel):
             "用户没有明确给出收件人时一律留空，切勿自行猜测或编造地址。"
         ),
     )
+    cc: str = Field(
+        default="",
+        description=(
+            "可选。抄送（CC）邮箱，多个地址用逗号或分号分隔。"
+            "只填用户明确给出的抄送地址，没有就留空，切勿自行猜测或编造地址。"
+            "cc 不会替代收件人：留空 to_email 时仍会发给用户配置的收件人。"
+        ),
+    )
     subject: str = Field(description="The subject line of the email")
     content: str = Field(
         description=(
@@ -147,6 +155,7 @@ class send_email(BaseTool):
         "附件：用户要求发文件时，把上下文里注入的附件路径（`/workspace/...`、工作区相对路径或绝对路径）"
         "填进 attachments；路径必须真实存在且在当前会话/用户工作区允许的范围内，"
         "不要编造路径。"
+        "可选抄送：用户明确给了抄送地址时填 cc，没给就留空，不要自行编造地址。"
         "正文支持 Markdown 排版（标题、列表、表格等会渲染成 HTML 邮件），不要写 HTML 标签。"
     )
     args_schema: Type[BaseModel] = EmailInput
@@ -157,6 +166,7 @@ class send_email(BaseTool):
         subject: str = "",
         content: str = "",
         attachments: Union[List[str], str] = "",
+        cc: str = "",
     ) -> str:
         """Use the tool asynchronously.
 
@@ -212,6 +222,14 @@ class send_email(BaseTool):
                         "address, or leave to_email empty to use their configured recipients."
                     )
 
+                cc_text = str(cc or "").strip()
+                cc_recipients = EmailDeliveryService.parse_recipients(cc_text)
+                if cc_text and not cc_recipients:
+                    return (
+                        "Error: Invalid cc address. Ask the user for a valid email "
+                        "address, or leave cc empty."
+                    )
+
                 if explicit:
                     recipients = explicit
                 else:
@@ -231,6 +249,12 @@ class send_email(BaseTool):
                         "Error: No recipient configured. Ask the user to set an email address "
                         "in Personal Center -> Message Notifications."
                     )
+
+                # 同一个邮箱已经出现在收件人里时不再重复抄送，避免同一封信投递两次。
+                existing = set(recipients)
+                cc_recipients = [
+                    addr for addr in cc_recipients if addr not in existing
+                ]
         except Exception as e:
             logger.error(f"Failed to load user personal email config: {e}", exc_info=True)
             return f"Error: Failed to load email configuration: {e}"
@@ -269,6 +293,7 @@ class send_email(BaseTool):
                 content,
                 render_markdown=True,
                 attachments=resolved_attachments,
+                cc=cc_recipients,
             )
         except Exception as e:
             logger.error(f"SMTP Error: {e}", exc_info=True)
@@ -279,6 +304,8 @@ class send_email(BaseTool):
             if resolved_attachments:
                 label = "attachment" if len(resolved_attachments) == 1 else "attachments"
                 suffix = f" ({len(resolved_attachments)} {label})"
+            if cc_recipients:
+                suffix += f" (cc: {', '.join(cc_recipients)})"
             return f"Successfully sent email to {', '.join(recipients)}{suffix}"
         return f"Error sending email: {message}"
 
@@ -288,6 +315,7 @@ class send_email(BaseTool):
         subject: str,
         content: str,
         attachments: Union[List[str], str] = "",
+        cc: str = "",
     ) -> str:
         raise NotImplementedError("Use _arun instead")
 
