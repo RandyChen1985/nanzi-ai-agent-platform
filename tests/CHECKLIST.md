@@ -2,6 +2,11 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-25 输入框右上角「上下文用量圆环」与「AI 星星」可见圆尺寸对齐
+
+|---|---|---|---|---|
+| 用户截图反馈圆环和星星一大一小。核实：两者按钮热区均 22px，但圆环 SVG 是 20px 画布装 24×24 viewBox（r=9、stroke=2.6）→ 可见外径只有约 17.2px；星星内圈是 22px 的 border 圆，确实差约 4.8px。改：圆环 SVG 改 20×20 画布（cx/cy=10、r=9、stroke-width=2）铺满 20px，星星内圈 22→20（外层按钮仍 22px 热区不变）；加回归断言锁住两者可见直径都 20px | `frontend/src/components/embed/ChatInput.vue`、`tests/frontend/test_chat_context_usage_mobile_ring_contract.py`、`tests/CHECKLIST.md` | 用户截图追问上下文圆环跟小星星优化两个大小是否一致、有没有一大一小，要求仔细核实 | ✅ 前端：4 个直接相关契约 **26 passed**；直接引用 ChatInput 的 49 个前端测试文件 **430 passed**；`compile_vue_templates.cjs` **406 SFC / 0 problems**；`vue-tsc -b` exit 0。未跑后端（纯前端）、全量测试与 `./dev.sh` | ⚠️ 待 `./dev.sh` 后实机验收（重点：桌面右上角圆环与星星可见圆直径一致） | 2026-12-25 |
+
 ## 2026-12-25 输入框「优化表达」自审 Review 修复（焦点 / 点外关闭 / 凭据错误 / 实例切换 / 留白实测）
 
 |---|---|---|---|---|

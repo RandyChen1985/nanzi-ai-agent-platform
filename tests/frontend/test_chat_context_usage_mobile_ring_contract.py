@@ -89,3 +89,25 @@ def test_mobile_approval_capsule_uses_two_char_short_labels_while_desktop_keeps_
     assert 'class="hidden truncate sm:inline"' in trigger
     assert "{{ approvalCapsuleLabel }}" in trigger
     assert ':aria-label="`工具批准：${activeApprovalLabel}`"' in trigger
+
+
+def test_ring_and_star_visible_circles_are_both_20px():
+    """用户反馈「圆环和小星星一大一小」：两个按钮热区都是 22px，但可见圆要同为 20px。
+
+    旧几何：20px 的 svg 里 viewBox=24、r=9、stroke=2.6 → 可见外径只有 ~17.2px，
+    而星星的内圈是 22px 的 border 圆。现在圆环改用 20×20 画布让 r=9 + 描边 2 贴满，
+    星星内圈收到 20px（外层的 22px 按钮热区不变）。
+    """
+    source = _source()
+    ring_start = source.index('data-testid="context-usage-ring"')
+    ring = source[ring_start : source.index("</svg>", ring_start)]
+    assert 'class="h-5 w-5 -rotate-90" viewBox="0 0 20 20"' in ring
+    assert 'cx="10"' in ring and 'r="9"' in ring
+    assert 'stroke-width="2"' in ring
+    assert 'stroke-width="2.6"' not in ring
+
+    star_start = source.rindex("<button", 0, source.rindex('data-testid="composer-input-polish-btn"'))
+    star = source[star_start : source.index("</button>", star_start)]
+    assert 'class="flex h-5 w-5 items-center justify-center rounded-full border border-violet-200' in star
+    # 点击热区仍然是 22px，与其它浮标同高
+    assert "sm:h-[22px] sm:w-[22px]" in star

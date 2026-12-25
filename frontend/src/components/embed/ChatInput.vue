@@ -4279,21 +4279,23 @@ defineExpose({
                     class="inline-flex h-7 w-7 items-center justify-center rounded-full transition-all group-hover:bg-slate-100/80 group-active:scale-95 dark:group-hover:bg-slate-700/70 sm:h-[22px] sm:w-[22px]"
                     :class="showContextUsageDetails ? 'bg-primary/10 ring-1 ring-primary/30' : ''"
                   >
-                    <svg class="h-5 w-5 -rotate-90" viewBox="0 0 24 24">
+                    <!-- 画布用 20×20 并让 r=9 + 描边 2 正好贴满：可见圆直径 = 20px，
+                         与星星内圈同为 20px（之前 24×24 画布里 r=9，实际只画到约 17px） -->
+                    <svg class="h-5 w-5 -rotate-90" viewBox="0 0 20 20">
                       <circle
-                        cx="12"
-                        cy="12"
+                        cx="10"
+                        cy="10"
                         r="9"
                         fill="none"
-                        stroke-width="2.6"
+                        stroke-width="2"
                         class="stroke-slate-200 dark:stroke-slate-700"
                       />
                       <circle
-                        cx="12"
-                        cy="12"
+                        cx="10"
+                        cy="10"
                         r="9"
                         fill="none"
-                        stroke-width="2.6"
+                        stroke-width="2"
                         stroke-linecap="round"
                         class="transition-[stroke-dashoffset,stroke] duration-300"
                         :class="contextUsageTone.ring"
@@ -4825,7 +4827,7 @@ defineExpose({
                 @click.stop="toggleInputPolish"
               >
                 <span
-                  class="flex h-[22px] w-[22px] items-center justify-center rounded-full border border-violet-200 bg-violet-50 text-violet-600 transition-colors group-hover:border-violet-300 group-hover:bg-violet-100 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-300 dark:group-hover:bg-violet-500/25"
+                  class="flex h-5 w-5 items-center justify-center rounded-full border border-violet-200 bg-violet-50 text-violet-600 transition-colors group-hover:border-violet-300 group-hover:bg-violet-100 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-300 dark:group-hover:bg-violet-500/25"
                   :class="{ 'opacity-50': !canRequestInputPolish }"
                   aria-hidden="true"
                 >
