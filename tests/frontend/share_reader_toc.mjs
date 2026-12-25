@@ -5,7 +5,6 @@ import assert from 'node:assert/strict'
 import {
   TOC_HIDDEN_MAX_WIDTH,
   TOC_MODE_STORAGE_KEY,
-  TOC_RAIL_MAX_WIDTH,
   isTocMode,
   readTocMode,
   resolveDefaultTocMode,
@@ -39,28 +38,27 @@ function makeStorage(initial = null, { throwOnGet = false, throwOnSet = false } 
   }
 }
 
-// ---- 断点：宽屏展开、中屏图标条、窄屏收起（边界是「低于才降档」） ----
-assert.equal(TOC_RAIL_MAX_WIDTH, 1080)
+// ---- 断点：宽屏默认悬浮目录、窄屏收起（边界是「低于才降档」） ----
 assert.equal(TOC_HIDDEN_MAX_WIDTH, 820)
-assert.equal(resolveDefaultTocMode(1440), 'expand')
-assert.equal(resolveDefaultTocMode(TOC_RAIL_MAX_WIDTH), 'expand')
-assert.equal(resolveDefaultTocMode(TOC_RAIL_MAX_WIDTH - 1), 'rail')
-assert.equal(resolveDefaultTocMode(TOC_HIDDEN_MAX_WIDTH), 'rail')
+assert.equal(resolveDefaultTocMode(1440), 'float')
+assert.equal(resolveDefaultTocMode(1080), 'float')
+assert.equal(resolveDefaultTocMode(1000), 'float')
+assert.equal(resolveDefaultTocMode(TOC_HIDDEN_MAX_WIDTH), 'float')
 assert.equal(resolveDefaultTocMode(TOC_HIDDEN_MAX_WIDTH - 1), 'hidden')
 assert.equal(resolveDefaultTocMode(375), 'hidden')
 
-// ---- 偏好优先于宽度：用户在手机上收起了目录，换到桌面不该被强行展开 ----
+// ---- 偏好优先于宽度：用户在手机上收起了目录，换到桌面不该被强行改成悬浮 ----
 assert.equal(resolveDefaultTocMode(1440, 'hidden'), 'hidden')
 assert.equal(resolveDefaultTocMode(375, 'expand'), 'expand')
 assert.equal(resolveDefaultTocMode(1000, 'rail'), 'rail')
 assert.equal(resolveDefaultTocMode(1440, 'float'), 'float')
 
-// ---- 脏数据 / 缺失 / 非法宽度一律回落成按宽度推导 ----
-assert.equal(resolveDefaultTocMode(1440, 'collapsed'), 'expand')
-assert.equal(resolveDefaultTocMode(1440, ''), 'expand')
-assert.equal(resolveDefaultTocMode(1440, null), 'expand')
-assert.equal(resolveDefaultTocMode(Number.NaN), 'expand')
-assert.equal(resolveDefaultTocMode(0), 'expand')
+// ---- 脏数据 / 缺失 / 非法宽度一律回落成按宽度推导（宽屏为 float） ----
+assert.equal(resolveDefaultTocMode(1440, 'collapsed'), 'float')
+assert.equal(resolveDefaultTocMode(1440, ''), 'float')
+assert.equal(resolveDefaultTocMode(1440, null), 'float')
+assert.equal(resolveDefaultTocMode(Number.NaN), 'float')
+assert.equal(resolveDefaultTocMode(0), 'float')
 
 // ---- 合法值判定 ----
 assert.equal(isTocMode('expand'), true)
