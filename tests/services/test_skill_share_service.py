@@ -264,6 +264,16 @@ async def test_share_skill_creates_pending_with_snapshot_and_notification(tmp_pa
     assert "分享" in notify.await_args.kwargs["title"]
 
 
+async def test_share_skill_locks_source_and_target_users_against_first_share_race():
+    """首次分享查不到 PENDING 行时，行锁必须落在始终存在的 User 行上。"""
+    import inspect
+
+    source = inspect.getsource(skill_share_service.share_skill)
+    # 多用户行必须按主键顺序锁，交叉分享才不会有相反加锁顺序导致死锁。
+    assert "lock_user_ids = sorted(set(targets) | {user_id})" in source
+    assert ".order_by(User.id.asc()).with_for_update()" in source
+
+
 async def test_share_skill_rejects_self(tmp_path):
     settings = _settings(tmp_path)
     session = _FakeDbSession()

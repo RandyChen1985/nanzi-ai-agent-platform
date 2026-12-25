@@ -17,6 +17,42 @@ def _result_status(value: Any) -> str:
     return classify_evidence_result(value).value
 
 
+async def _resolve_bound_dataset_allowed_names() -> Optional[set[str]]:
+    """智能体强绑定时返回允许复用缓存的数据集名称集合（小写）；未绑定返回 None。"""
+    from app.services.ai.metadata_dataset_scope import resolve_bound_dataset_scope_ids
+
+    bound_ids = resolve_bound_dataset_scope_ids()
+    if not bound_ids:
+        return None
+    wanted = [int(item) for item in bound_ids if item.isdigit()]
+    if not wanted:
+        return set()
+    try:
+        from sqlalchemy import select
+        from app.core.orm import AsyncSessionLocal
+        from app.models.metadata import MetaDataset
+
+        async with AsyncSessionLocal() as session:
+            rows = (
+                await session.execute(
+                    select(MetaDataset.name, MetaDataset.display_name).where(
+                        MetaDataset.id.in_(wanted),
+                        MetaDataset.status == 1,
+                    )
+                )
+            ).all()
+        allowed: set[str] = set()
+        for name, display_name in rows:
+            if name:
+                allowed.add(str(name).strip().casefold())
+            if display_name:
+                allowed.add(str(display_name).strip().casefold())
+        return allowed
+    except Exception as exc:  # noqa: BLE001 - 强绑定解析失败按 fail-closed 拒绝跨数据集复用
+        logger.warning("[DataAgentRunner] 解析智能体绑定数据集名称失败，跳过跨轮缓存复用: %s", exc)
+        return set()
+
+
 async def load_last_data_result(
     runner: Any,
     *,
@@ -34,6 +70,12 @@ async def load_last_data_result(
             normalize_legacy_data_result,
         )
 
+        # 强隔离边界：智能体绑定了数据集时，禁止复用同会话内此前来自其他数据集的缓存结果
+        # （例如同会话切换智能体、或主助手调用其他未绑定专家留下的结果栈）。
+        bound_allowed_names = await _resolve_bound_dataset_allowed_names()
+        if bound_allowed_names is not None and not bound_allowed_names:
+            return None
+
         reusable = await memory_service.get_reusable_result(user_id, runner.conversation_id)
         preferred_id = str(preferred_result_id or "").strip()
         stack = None
@@ -48,6 +90,14 @@ async def load_last_data_result(
                 and is_reusable_result_candidate(candidate)
             ):
                 return None
+            if bound_allowed_names is not None:
+                ds_name = str(
+                    candidate.get("dataset_name")
+                    or (candidate.get("tool_args") or {}).get("dataset_name")
+                    or ""
+                ).strip().casefold()
+                if not ds_name or ds_name not in bound_allowed_names:
+                    return None
             # 统一结果保留 canonical 字段，同时补出 ChatBI 旧路径需要的 rows。
             if "rows" not in candidate:
                 structured = candidate.get("structured")

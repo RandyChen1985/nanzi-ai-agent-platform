@@ -2110,40 +2110,44 @@ class PermissionService:
         # 本进程内存缓存（禁用技能/平台技能管理员/技能发现）不依赖 Redis：必须在
         # Redis 不可用时也清掉，否则「Redis 一挂，撤权在本 Worker 继续生效」。
         try:
-            from app.services.ai.skills.policy import (
-                bump_skill_access_cache_version,
-                clear_forbidden_skill_cache,
-            )
+            from app.services.ai.skills.policy import clear_forbidden_skill_cache
             from app.services.ai.skills.platform_admin import clear_platform_skill_admin_cache
 
             clear_forbidden_skill_cache()
             clear_platform_skill_admin_cache()
-            # bump(clear_local=False) 只负责通知其他 Worker；本进程的第三份技能发现
-            # 缓存（workspace 内的 60 秒 TTL）必须在这里补清，否则权限已变本 Worker
-            # 仍会继续拿旧技能集合，且 _seen 已被 bump 提前对齐到新版本，后续 sync
-            # 也不会发现差异。
             from app.services.ai.runtime.agentscope.workspace import (
                 invalidate_skill_discovery_cache,
             )
 
             invalidate_skill_discovery_cache(reason="permission_cache_invalidated")
-            await bump_skill_access_cache_version(redis=redis, clear_local=False)
         except Exception as ex:
-            logger.warning("Failed to bump skill access cache version during purge: %s", ex)
-        if not redis:
-            return 0
+            logger.warning("Failed to clear local skill access caches during purge: %s", ex)
         deleted = 0
-        for pattern in (
-            "sys:auth:permissions:v7:user:*",
-            "sys:auth:permissions:v6:user:*",
-            "sys:auth:permissions:v5:user:*",
-            "sys:auth:permissions:v4:user:*",
-            "sys:auth:permissions:v2:user:*",
-        ):
-            # SCAN 而非 KEYS：大 key 空间下 KEYS 会阻塞 Redis
-            async for key in redis.scan_iter(match=pattern, count=500):
-                await redis.delete(key)
-                deleted += 1
+        if redis:
+            try:
+                for pattern in (
+                    "sys:auth:permissions:v7:user:*",
+                    "sys:auth:permissions:v6:user:*",
+                    "sys:auth:permissions:v5:user:*",
+                    "sys:auth:permissions:v4:user:*",
+                    "sys:auth:permissions:v2:user:*",
+                ):
+                    # SCAN 而非 KEYS：大 key 空间下 KEYS 会阻塞 Redis
+                    async for key in redis.scan_iter(match=pattern, count=500):
+                        await redis.delete(key)
+                        deleted += 1
+            except Exception as ex:  # noqa: BLE001 - Redis 抖动不能跳过后续版本通知
+                logger.warning("Failed to delete permission Redis cache during purge: %s", ex)
+        # 必须先删旧 Redis 键，再递增版本通知其它 Worker 清本地缓存。顺序反过来时，
+        # 其它 Worker 对齐新版本后仍可能从尚未删完的旧 v7 键回填（最长 1 小时）。
+        try:
+            from app.services.ai.skills.policy import bump_skill_access_cache_version
+
+            # bump(clear_local=False) 只负责通知其他 Worker；本进程三份内存缓存已在
+            # 上面补清，避免 _seen 提前对齐后后续 sync 不再发现差异。
+            await bump_skill_access_cache_version(redis=redis, clear_local=False)
+        except Exception as ex:  # noqa: BLE001
+            logger.warning("Failed to bump skill access cache version during purge: %s", ex)
         return deleted
 
     async def _fetch_api_key_hashes(self, user_ids: Iterable[int]) -> Dict[int, str]:
@@ -2297,24 +2301,29 @@ class PermissionService:
     async def _invalidate_user_cache(self, user_id: int):
         redis = await self._get_redis()
         if redis:
-            # v7 全局键（v7 起：菜单 id 归位，旧缓存需重建）
-            await redis.delete(await self._get_cache_key(user_id))
-            # v7 的智能体作用域键是一族（同一用户 × N 个智能体），必须整族清掉：
-            # 只删全局键会让「某智能体里刚取消的禁用」在 TTL 内继续生效。
-            # 用 SCAN 而不是 KEYS —— 后者在大 key 空间会阻塞 Redis。
-            pattern = f"sys:auth:permissions:v7:user:{user_id}:agent:*"
-            async for key in redis.scan_iter(match=pattern, count=200):
-                await redis.delete(key)
-            # 兼容历史版本 key，避免旧缓存继续命中（v6 里 elements 仍混着菜单 id）
-            await redis.delete(f"sys:auth:permissions:v2:user:{user_id}")
-            await redis.delete(f"sys:auth:permissions:v4:user:{user_id}")
-            await redis.delete(f"sys:auth:permissions:v5:user:{user_id}")
-            await redis.delete(f"sys:auth:permissions:v6:user:{user_id}")
             try:
-                from app.services.ai.config import AgentConfigProvider
-                await AgentConfigProvider.invalidate_dataset_menu_cache(user_id=user_id)
+                # v7 全局键（v7 起：菜单 id 归位，旧缓存需重建）
+                await redis.delete(await self._get_cache_key(user_id))
+                # v7 的智能体作用域键是一族（同一用户 × N 个智能体），必须整族清掉：
+                # 只删全局键会让「某智能体里刚取消的禁用」在 TTL 内继续生效。
+                # 用 SCAN 而不是 KEYS —— 后者在大 key 空间会阻塞 Redis。
+                pattern = f"sys:auth:permissions:v7:user:{user_id}:agent:*"
+                async for key in redis.scan_iter(match=pattern, count=200):
+                    await redis.delete(key)
+                # 兼容历史版本 key，避免旧缓存继续命中（v6 里 elements 仍混着菜单 id）
+                await redis.delete(f"sys:auth:permissions:v2:user:{user_id}")
+                await redis.delete(f"sys:auth:permissions:v4:user:{user_id}")
+                await redis.delete(f"sys:auth:permissions:v5:user:{user_id}")
+                await redis.delete(f"sys:auth:permissions:v6:user:{user_id}")
+                try:
+                    from app.services.ai.config import AgentConfigProvider
+                    await AgentConfigProvider.invalidate_dataset_menu_cache(user_id=user_id)
+                except Exception as ex:
+                    logger.warning(f"Failed to invalidate dataset menu cache for user {user_id}: {ex}")
             except Exception as ex:
-                logger.warning(f"Failed to invalidate dataset menu cache for user {user_id}: {ex}")
+                # 单用户路径常在 db.commit 之后执行：Redis 抖动不能把已落库的
+                # 权限变更变成 500，更不能阻断后面进程内安全缓存的清理。
+                logger.warning(f"Failed to invalidate permission Redis cache for user {user_id}: {ex}")
         # 技能禁用是**另一套**进程内缓存（policy.py，TTL 60s、prime 节流 10s），
         # Redis 权限键清掉不会碰它。不在这里清，管理员刚禁用的公共技能在最长 60 秒内
         # 其正文仍可被读取——"禁了还在生效"的窗口虽短，但语义上是漏洞。

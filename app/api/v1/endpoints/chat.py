@@ -2127,7 +2127,7 @@ async def _enforce_chat_model_whitelist(
         return
 
     agent_default_model = await AgentManagerService.published_agent_model_name(
-        db, agent_id, version_id
+        db, agent_id, version_id, user=user_info
     )
     if agent_default_model:
         allowed_model_ids = allowed_model_ids | {agent_default_model}
@@ -3790,6 +3790,25 @@ async def get_home_context(
     return {"items": items, "count": len(items)}
 
 
+class InputPolishContextMessage(BaseModel):
+    role: str = Field(..., max_length=20, description="user 或 assistant")
+    content: str = Field(default="", max_length=4000, description="消息纯文本摘录")
+
+
+class InputPolishContext(BaseModel):
+    recent_messages: List[InputPolishContextMessage] = Field(
+        default_factory=list,
+        max_length=20,
+        description="最近 1~3 轮有效对话摘录",
+    )
+    agent_name: Optional[str] = Field(default=None, max_length=120)
+    agent_description: Optional[str] = Field(default=None, max_length=320)
+    datasets: List[str] = Field(default_factory=list, max_length=20)
+    knowledge_bases: List[str] = Field(default_factory=list, max_length=20)
+    skills: List[str] = Field(default_factory=list, max_length=20)
+    attachments: List[str] = Field(default_factory=list, max_length=20)
+
+
 class InputPolishRequest(BaseModel):
     text: str = Field(..., description="输入框里尚未发送的文字")
     model: Optional[str] = Field(
@@ -3797,11 +3816,29 @@ class InputPolishRequest(BaseModel):
         max_length=200,
         description="当前手动选择的模型；缺省使用系统默认模型",
     )
+    agent_id: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        description="当前调试/会话智能体 ID；用于沿用主聊天的模型白名单豁免",
+    )
+    version_id: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        description="当前调试的智能体版本 ID",
+    )
     variant: int = Field(
         default=0,
         ge=0,
         le=20,
         description="换一版时递增，用于生成不同措辞",
+    )
+    use_context: bool = Field(
+        default=True,
+        description="是否结合传入的对话与资源上下文优化表达",
+    )
+    context: Optional[InputPolishContext] = Field(
+        default=None,
+        description="可选的轻量上下文（最近对话、当前智能体、已挂载资源名称）",
     )
 
 
@@ -3810,6 +3847,8 @@ class InputPolishResponse(BaseModel):
     changes: List[str] = Field(default_factory=list)
     questions: List[str] = Field(default_factory=list)
     variant: int = 0
+    context_used: bool = False
+    context_summary: List[str] = Field(default_factory=list)
 
 
 @router.post(
@@ -3887,18 +3926,33 @@ async def polish_chat_input(
         user_info=user_info,
         chat_user_id=chat_user_id,
         effective_execution_options={"model": override_model or ""},
-        agent_id=None,
-        version_id=None,
+        agent_id=payload.agent_id,
+        version_id=payload.version_id,
     )
+    # 与主聊天相同，月度配额耗尽后不能再发起新的模型调用（否则这是可无限
+    # 绕过额度、产生真实供应商费用的入口）。无用户名的内部调用沿用原行为。
+    from app.services.quota_service import QuotaService
+
+    quota_block = await QuotaService(db).check_before_call(user_info)
+    if quota_block:
+        raise HTTPException(status_code=429, detail=quota_block)
     # 白名单校验只读，结束后立刻提交以结束事务、把连接还给连接池：接下来最长 25 秒
     # 的模型调用（以及失败后的纠错重试）不能一直占着池化连接和它持有的共享 MDL。
     await db.commit()
 
     try:
+        polish_kwargs: Dict[str, Any] = {
+            "variant": payload.variant or 0,
+            "model_override": override_model,
+        }
+        if payload.context is not None or payload.use_context is False:
+            polish_kwargs["use_context"] = bool(payload.use_context)
+            polish_kwargs["context"] = (
+                payload.context.model_dump() if payload.context is not None else None
+            )
         result = await polish_input_text(
             text,
-            variant=payload.variant or 0,
-            model_override=override_model,
+            **polish_kwargs,
         )
     except asyncio.TimeoutError as exc:
         raise HTTPException(status_code=504, detail="模型响应超时，请稍后再试") from exc
@@ -3924,6 +3978,8 @@ async def polish_chat_input(
             changes=list(result.get("changes") or []),
             questions=list(result.get("questions") or []),
             variant=int(result.get("variant") or 0),
+            context_used=bool(result.get("context_used")),
+            context_summary=list(result.get("context_summary") or []),
         )
     )
 

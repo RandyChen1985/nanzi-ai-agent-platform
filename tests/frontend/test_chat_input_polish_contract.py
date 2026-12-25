@@ -176,3 +176,45 @@ def test_instance_switch_with_empty_conversation_also_discards_polish_state():
     assert embed.count("discardInputPolish") >= 3
     block = embed[embed.index("const instanceChanged = Boolean(incomingInstanceId)"):]
     assert "discardInputPolish" in block[:1200]
+
+
+def test_plan_a_context_bar_and_shimmer_skeleton_contract():
+    """方案 A 契约：透明上下文条 + 结合上下文开关 + 原文锚定紫调流光骨架屏（含减动效降级）。"""
+    panel = PANEL.read_text(encoding="utf-8")
+    assert 'data-testid="composer-input-polish-context-bar"' in panel
+    assert 'data-testid="composer-input-polish-context-toggle"' in panel
+    assert 'role="switch"' in panel
+    assert "结合上下文" in panel
+    assert 'data-testid="composer-input-polish-skeleton"' in panel
+    assert "polish-shimmer-violet" in panel
+    assert "polishShimmerSweep" in panel
+    assert "prefers-reduced-motion: reduce" in panel
+    assert "正在生成建议…" in panel
+    assert ":global(.dark)" not in panel
+    assert ".dark .polish-shimmer {" in panel
+
+    source = _source()
+    assert "buildInputPolishContext" in source
+    assert "use_context: inputPolishUseContext.value," in source
+    assert "toggleInputPolishContext" in source
+    assert '@toggle-context="toggleInputPolishContext"' in source
+
+    embed = EMBED_CHAT.read_text(encoding="utf-8")
+    assert ':get-polish-context="getEmbedPolishContext"' in embed
+    debug = AGENT_DEBUG.read_text(encoding="utf-8")
+    assert ':get-polish-context="getDebugPolishContext"' in debug
+
+
+def test_polish_panel_width_follows_chat_column_not_viewport():
+    """浮动建议框在窄多栏里不能按 100vw 计算宽度后被中间栏从左侧裁掉。"""
+    panel = PANEL.read_text(encoding="utf-8")
+    assert "max-w-[calc(100%-0.5rem)]" in panel
+    assert "max-w-[calc(100vw-2rem)]" not in panel
+
+
+def test_dragging_selection_out_of_polish_panel_does_not_close_it():
+    """pointerdown 起点在浮层内时，拖选到外面松手的 click 不能误关面板。"""
+    source = _source()
+    assert "handleInputPolishPointerDown" in source
+    assert "if (startedInside) return;" in source
+    assert "pointerdown', handleInputPolishPointerDown, true" in source

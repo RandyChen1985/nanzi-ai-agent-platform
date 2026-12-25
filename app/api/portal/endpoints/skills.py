@@ -1314,15 +1314,21 @@ async def create_skill(
         skill_dir = validate_secure_skill_path(req.id)
         if os.path.exists(skill_dir):
             raise HTTPException(status_code=400, detail="该技能ID已存在")
-            
-        os.makedirs(skill_dir, exist_ok=True)
+
+        os.makedirs(os.path.dirname(skill_dir), exist_ok=True)
+        try:
+            # exists 检查与创建之间另一请求仍可能抢先；排他 mkdir 才是真正的占位。
+            os.mkdir(skill_dir)
+        except FileExistsError as exc:
+            raise HTTPException(status_code=400, detail="该技能ID已存在") from exc
         skill_md_path = os.path.join(skill_dir, "SKILL.md")
         if os.path.islink(skill_md_path):
             raise HTTPException(status_code=403, detail="安全拦截：SKILL.md 不允许为符号链接")
 
         default_content = build_default_skill_md(req.name, req.description, req.group)
 
-        with open(skill_md_path, "w", encoding="utf-8") as f:
+        # x 模式不覆盖并发出现的同名 SKILL.md（该目录刚由我们独占创建）。
+        with open(skill_md_path, "x", encoding="utf-8") as f:
             f.write(default_content)
 
         try:
@@ -1698,8 +1704,11 @@ async def edit_skill_file(
         # 确保父级文件夹存在
         os.makedirs(os.path.dirname(file_path), exist_ok=True)
         
-        with open(file_path, "w", encoding="utf-8") as f:
-            f.write(req.content)
+        # 直接 open("w") 会先把 SKILL.md 截成空文件：空 frontmatter 默认 enabled=true，
+        # 读写并发时可能短暂绕过禁用。复用现有原子写（同目录临时文件 + replace）。
+        from app.utils.skill_metadata import _atomic_write_text
+
+        _atomic_write_text(file_path, req.content)
         # 技能发现/沙箱指纹缓存有 60 秒 TTL，任意文件改写都可能影响内容指纹或 enabled 状态：
         # 统一跨 Worker 失效。
         try:

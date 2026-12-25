@@ -455,10 +455,18 @@ class DataAgentRunner(BaseExecutor):
         if not dataset_name:
             return (output, parsed_output, None)
         try:
+            from app.core.context import get_current_agent_context
             from app.core.orm import AsyncSessionLocal
             from app.services.ai.dimension_enrichment_service import DimensionEnrichmentService
             async with AsyncSessionLocal() as session:
-                enrichment = await DimensionEnrichmentService.enrich_sql_result(session, result_payload=parsed_output, source_dataset_name=dataset_name, user_id=self._current_user_id(), is_admin=self._current_user_is_admin(), agent_context=None)
+                enrichment = await DimensionEnrichmentService.enrich_sql_result(
+                    session,
+                    result_payload=parsed_output,
+                    source_dataset_name=dataset_name,
+                    user_id=self._current_user_id(),
+                    is_admin=self._current_user_is_admin(),
+                    agent_context=get_current_agent_context(),
+                )
             if not enrichment.applied:
                 return (output, parsed_output, enrichment)
             enriched_output = json.dumps(enrichment.payload, ensure_ascii=False)

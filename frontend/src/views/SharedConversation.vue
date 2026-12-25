@@ -840,7 +840,7 @@ function turnStamp(turn: ShareTurn): string {
 }
 
 /* ----------------------------- 目录折叠 ----------------------------- */
-const tocMode = ref<TocMode>('expand')
+const tocMode = ref<TocMode>('float')
 const floatingTocOpen = ref(false)
 
 /* ----------------------------- 排版样式偏好与导出下拉 ----------------------------- */

@@ -30,7 +30,7 @@ async def _call(
     async def _fake_allowed(self, user_id):
         return allowed
 
-    async def _fake_default(session, agent_id, version_id=None):
+    async def _fake_default(session, agent_id, version_id=None, *, user=None):
         return default
 
     monkeypatch.setattr(PermissionService, "get_chat_allowed_model_ids", _fake_allowed)
@@ -85,3 +85,33 @@ def test_chat_endpoint_calls_the_guard_in_execution_options_cleanup():
     assert source.index("effective_execution_options.pop(\"resource_scope\", None)") < source.index(
         "await _enforce_chat_model_whitelist("
     )
+
+
+async def test_agent_default_model_lookup_receives_current_user(monkeypatch):
+    from app.api.v1.endpoints import chat as chat_module
+    from app.services.ai.agent_manager import AgentManagerService
+    from app.services.permission_service import PermissionService
+
+    captured = {}
+
+    async def _allowed(self, _user_id):
+        return {"gpt-4o"}
+
+    async def _default(session, agent_id, version_id=None, *, user=None):
+        captured["user"] = user
+        return "deepseek-chat"
+
+    monkeypatch.setattr(PermissionService, "get_chat_allowed_model_ids", _allowed)
+    monkeypatch.setattr(
+        AgentManagerService, "published_agent_model_name", staticmethod(_default)
+    )
+    await chat_module._enforce_chat_model_whitelist(
+        db=_Session(),
+        user_info={"id": 7, "role": "user", "user_name": "alice"},
+        chat_user_id=7,
+        effective_execution_options={"model": "deepseek-chat"},
+        agent_id="agent-1",
+        version_id="version-1",
+    )
+
+    assert captured["user"] == {"id": 7, "role": "user", "user_name": "alice"}

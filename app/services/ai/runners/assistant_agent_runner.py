@@ -3010,7 +3010,7 @@ class AssistantAgentRunner(BaseExecutor):
             display_sandbox_policy = resolve_effective_sandbox_policy(
                 await ConfigService.get("sandbox_policy", "local"), "local"
             )
-            display_user_info = current_user_info() or {}
+            display_user_info = current_user_info.get() or {}
             display_user_key = resolve_sandbox_user_key(
                 user_id=display_user_info.get("user_id") or display_user_info.get("id"),
                 user_name=display_user_info.get("user_name") or display_user_info.get("username"),

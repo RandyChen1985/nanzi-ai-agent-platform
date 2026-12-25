@@ -64,6 +64,12 @@ def test_toc_has_four_modes():
     assert "minmax(0, 1fr)" in source
 
 
+def test_default_toc_mode_is_floating():
+    """宽屏首次访问默认悬浮目录，不能先把正文挤成左侧边栏布局。"""
+    source = _page()
+    assert "const tocMode = ref<TocMode>('float')" in source
+
+
 def test_scroll_lives_in_the_doc_column_not_the_body():
     """全局 `html/body/#app { overflow-x: hidden }` 会把 body 变成滚动容器，
     `position: sticky` 因此失效（侧栏与顶栏都不跟随）。滚动必须关在正文列里。"""

@@ -197,6 +197,20 @@ async def list_accessible_datasets(
 
     target_state: Optional[str] = None
     mounted_ids: Optional[set[int]] = None
+    bound_id_set: Optional[set[int]] = None
+    try:
+        from app.services.ai.metadata_dataset_scope import (
+            resolve_bound_dataset_scope_ids,
+        )
+
+        raw_bound_ids = resolve_bound_dataset_scope_ids(agent_context=ctx)
+        if raw_bound_ids:
+            bound_id_set = {int(item) for item in raw_bound_ids if item.isdigit()}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "[list_accessible_datasets] 读取智能体绑定范围失败: %s", exc
+        )
+
     try:
         async with AsyncSessionLocal() as db:
             entries = await MetadataService.list_accessible_dataset_entries(
@@ -217,23 +231,43 @@ async def list_accessible_datasets(
                     "[list_accessible_datasets] 读取授权集合失败，跳过失效授权提示: %s", exc
                 )
                 granted_ids = None
-            # 账号级权限 ≠ 本轮可查范围：ChatBI 执行 SQL 时还会按挂载范围再拦一次
-            # （``execute_sql_query`` 的 mounted 门禁）。不把这件事说清，模型就会
-            # 据「账号里有 B」承诺去查 B，然后被运行期拒绝。
-            try:
-                from app.services.ai.metadata_dataset_scope import (
-                    resolve_mounted_dataset_id_set,
-                )
 
-                mounted_ids = await resolve_mounted_dataset_id_set(db)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "[list_accessible_datasets] 读取本轮挂载范围失败，跳过该提示: %s", exc
-                )
-            if wanted_id is not None and not any(
-                int(entry.get("id") or 0) == wanted_id for entry in entries
-            ):
-                target_state = await _describe_missing_dataset(db, wanted_id)
+            if bound_id_set is not None:
+                # 智能体绑定数据集 = 强隔离边界：只保留绑定范围内的数据集，
+                # 绝不把账号下未绑定的数据集或它们的失效授权暴露给模型。
+                entries = [
+                    entry
+                    for entry in entries
+                    if int(entry.get("id") or 0) in bound_id_set
+                ]
+                if granted_ids is not None:
+                    granted_ids = {
+                        int(gid) for gid in granted_ids if int(gid) in bound_id_set
+                    }
+                if wanted_id is not None and wanted_id not in bound_id_set:
+                    target_state = "out_of_bound_scope"
+                elif wanted_id is not None and not any(
+                    int(entry.get("id") or 0) == wanted_id for entry in entries
+                ):
+                    target_state = await _describe_missing_dataset(db, wanted_id)
+            else:
+                # 账号级权限 ≠ 本轮可查范围：ChatBI 执行 SQL 时还会按挂载范围再拦一次
+                # （``execute_sql_query`` 的 mounted 门禁）。不把这件事说清，模型就会
+                # 据「账号里有 B」承诺去查 B，然后被运行期拒绝。
+                try:
+                    from app.services.ai.metadata_dataset_scope import (
+                        resolve_mounted_dataset_id_set,
+                    )
+
+                    mounted_ids = await resolve_mounted_dataset_id_set(db)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[list_accessible_datasets] 读取本轮挂载范围失败，跳过该提示: %s", exc
+                    )
+                if wanted_id is not None and not any(
+                    int(entry.get("id") or 0) == wanted_id for entry in entries
+                ):
+                    target_state = await _describe_missing_dataset(db, wanted_id)
     except Exception as e:
         logger.error("[list_accessible_datasets] failed: %s", e, exc_info=True)
         return f"列出可访问数据集失败: {e}"
@@ -274,7 +308,13 @@ async def list_accessible_datasets(
         items.append(item)
 
     notes: list[str] = []
-    if mounted_ids is not None:
+    if bound_id_set is not None:
+        if items:
+            notes.append(
+                "当前智能体已绑定数据集范围，仅展示绑定范围内且你有权限的数据集；"
+                "绑定范围之外的数据集本智能体不可访问。"
+            )
+    elif mounted_ids is not None:
         if mounted_labels:
             notes.append(
                 f"本轮只挂载了「{'、'.join(mounted_labels)}」（标了 mounted=true）；"
@@ -290,7 +330,11 @@ async def list_accessible_datasets(
                 "本轮 SQL 只能查挂载范围内的数据集。"
             )
     if wanted_id is not None and not items:
-        if target_state == "missing":
+        if target_state == "out_of_bound_scope":
+            notes.append(
+                f"数据集 id={wanted_id} 不在当前智能体绑定的数据集范围内，当前智能体无法访问它。"
+            )
+        elif target_state == "missing":
             notes.append(
                 f"数据集 id={wanted_id} 不存在（可能已被删除）；这是数据资产问题，不是权限问题。"
             )
@@ -311,14 +355,20 @@ async def list_accessible_datasets(
             )
     elif not matched:
         if not entries:
-            grant_count = len(granted_ids) if granted_ids is not None else 0
-            if grant_count:
+            if bound_id_set is not None:
                 notes.append(
-                    f"该用户有 {grant_count} 条授权，但对应数据集都已删除或停用，目录才为空——"
-                    "这是数据集状态问题，不是权限问题。"
+                    "当前智能体已绑定数据集范围，但绑定的数据集未对当前账号授权或已停用/删除，"
+                    "因此本智能体下暂无可查询的数据集。"
                 )
             else:
-                notes.append("该账号没有任何启用的数据集授权，请如实告知用户，不要编造数据集名称。")
+                grant_count = len(granted_ids) if granted_ids is not None else 0
+                if grant_count:
+                    notes.append(
+                        f"该用户有 {grant_count} 条授权，但对应数据集都已删除或停用，目录才为空——"
+                        "这是数据集状态问题，不是权限问题。"
+                    )
+                else:
+                    notes.append("该账号没有任何启用的数据集授权，请如实告知用户，不要编造数据集名称。")
         else:
             sample = "、".join(
                 str(entry.get("display_name") or entry.get("name")) for entry in entries[:5]

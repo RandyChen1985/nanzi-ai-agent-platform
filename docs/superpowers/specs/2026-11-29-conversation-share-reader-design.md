@@ -18,10 +18,10 @@
 | 决策点 | 结论 |
 |---|---|
 | 布局 | 左侧目录（概览事实卡 + 问题导航）+ 右侧 720px 阅读宽度；桌面双列，窄屏单列 |
-| 折叠形态 | `expand`（236px）/ `rail`（56px 图标条）/ `hidden`（完全收起，目录变顶栏浮层） |
+| 折叠形态 | `expand`（236px）/ `rail`（56px 图标条）/ `hidden`（完全收起，目录变顶栏浮层）/ `float`（悬浮目录） |
 | 折叠图标 | 收起用「面板折叠」图标（矩形 + 分割线 + 左箭头），展开用 `≡`，浮层用 `✕` 关闭 |
 | 偏好记忆 | `localStorage['share:toc-mode']`，读失败（隐私模式）降级为本次会话内存有效 |
-| 默认形态 | 首次访问：`≥1080px` 展开，`820–1080px` 图标条，`<820px` 完全收起；用户手动选过则一律以偏好为准 |
+| 默认形态 | 首次访问：`≥820px` 悬浮目录（正文全宽），`<820px` 完全收起走顶栏浮层；用户手动选过则一律以偏好为准 |
 | 品牌 | 复用 `useBranding()`（公开接口 `/api/portal/auth/branding`），不硬编码产品名与 logo |
 | 主题 | **本期仍固定浅色**（公开链接不跟随系统主题，避免深色下 Markdown 对比度失控）；深色与字号调节留到后续 |
 | 打印 | 新增 `@media print`：去底色/浮层/固定定位，表格自适应，卡片避免跨页断开 |
@@ -50,7 +50,7 @@ ready      grid(aside, main)
 
 ### 状态与派生
 
-- `tocMode: 'expand' | 'rail' | 'hidden'`，`localStorage` 持久化，读失败静默降级。
+- `tocMode: 'expand' | 'rail' | 'hidden' | 'float'`，`localStorage` 持久化，读失败静默降级。
 - `turns`：把 `content.messages` 折叠成「一问一答」，assistant 消息并入同轮的回答；快照以 assistant 开头时单独成轮（问题为空）。
 - `activeTurn`：`IntersectionObserver`（`rootMargin: '-20% 0px -60% 0px'`）标出目录当前项。
 - 滚动进度条与回顶按钮监听 `window` 滚动（真实页面滚动的是 document，不是内部容器）。

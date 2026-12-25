@@ -259,12 +259,26 @@ def materialize_share_snapshot(
                 last_error = FileExistsError(skill_id)
                 shutil.rmtree(staged, ignore_errors=True)
                 continue
+            # POSIX rename 会覆盖空的已存在目录（lexists 检查和 replace 之间新出现
+            # 的空目录会因此被静默覆盖）。先排他 mkdir 占住目标，再 replace 自己的
+            # 空占位——别人看到目标已存在会换后缀，空目录也确实是我们创建的。
+            try:
+                os.mkdir(target)
+            except FileExistsError:
+                last_error = FileExistsError(skill_id)
+                shutil.rmtree(staged, ignore_errors=True)
+                continue
             try:
                 os.replace(str(staged), str(target))
             except OSError as exc:
-                # 抢占发生在 exists 检查之后、rename 之前时，POSIX 会以
-                # EEXIST/ENOTEMPTY 拒绝覆盖非空目录；换后缀重试，不把并发当 500。
-                if exc.errno in (errno.EEXIST, errno.ENOTEMPTY):
+                # 抢占发生在 exists 检查之后、rename 之前时，可能以
+                # EEXIST/ENOTEMPTY/ENOTDIR 拒绝覆盖；换后缀重试，不把并发当 500。
+                # 只清理仍为空的自家占位；有内容说明别人已经占用，绝不能删。
+                try:
+                    os.rmdir(target)
+                except OSError:
+                    pass
+                if exc.errno in (errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR):
                     last_error = FileExistsError(skill_id)
                     shutil.rmtree(staged, ignore_errors=True)
                     continue
@@ -442,7 +456,16 @@ async def share_skill(
     name = meta.get("name") or skill_id
     description = meta.get("description") or ""
 
-    users_result = await session.execute(select(User).where(User.id.in_(targets)))
+    # 首次分享时下面的 PENDING 分享查询查不到行，不会产生行锁。把来源用户和所有
+    # 接收人的 User 行放在同一条 FOR UPDATE 查询里，让同一对方的并发首次分享
+    # 串行化（也锁住来源用户，和删用户形成同一把锁）。
+    # 固定按主键升序加锁，交叉分享（A→[B,C] 与 B→[A,C] 并发）不会因相反顺序死锁。
+    lock_user_ids = sorted(set(targets) | {user_id})
+    users_result = await session.execute(
+        select(User)
+        .where(User.id.in_(lock_user_ids))
+        .order_by(User.id.asc()).with_for_update()
+    )
     users = {int(row.id): row for row in users_result.scalars().all()}
     invalid = [target for target in targets if target not in users or users[target].status != 1]
     if invalid:

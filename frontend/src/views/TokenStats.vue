@@ -109,7 +109,7 @@
               Token 总消耗
             </span>
             <span class="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary tabular-nums dark:bg-primary/20 dark:text-primary-bright">
-              入 {{ promptRatio }}% · 出 {{ completionRatio }}%
+              {{ tokenIoRatio.label }}
             </span>
           </div>
 
@@ -147,8 +147,8 @@
               </span>
             </div>
             <div class="flex h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-              <span class="h-full bg-primary transition-all duration-300" :style="{ width: `${promptRatio}%` }"></span>
-              <span class="h-full bg-rose-500 transition-all duration-300" :style="{ width: `${completionRatio}%` }"></span>
+              <span class="h-full bg-primary transition-all duration-300" :style="{ width: `${tokenIoRatio.promptPercent}%` }"></span>
+              <span class="h-full bg-rose-500 transition-all duration-300" :style="{ width: `${tokenIoRatio.completionPercent}%` }"></span>
             </div>
           </div>
         </div>
@@ -625,6 +625,7 @@ import { userInitialOf } from "@/utils/userInitial";
 import {
   formatTokenCompact,
   formatTokenFull,
+  formatTokenIoRatio,
   shouldShowTokenFullHint,
 } from "@/utils/tokenFormat";
 import VChart from "vue-echarts";
@@ -745,16 +746,9 @@ const summaryData = computed(() => {
   };
 });
 
-const promptRatio = computed(() => {
-  const sum = summaryData.value.prompt_tokens + summaryData.value.completion_tokens;
-  if (sum <= 0) return 0;
-  return Math.round((summaryData.value.prompt_tokens / sum) * 100);
-});
-const completionRatio = computed(() => {
-  const sum = summaryData.value.prompt_tokens + summaryData.value.completion_tokens;
-  if (sum <= 0) return 0;
-  return 100 - promptRatio.value;
-});
+const tokenIoRatio = computed(() =>
+  formatTokenIoRatio(summaryData.value.prompt_tokens, summaryData.value.completion_tokens),
+);
 
 const trendDayCount = computed(() => Math.max(trendData.value.length, 1));
 const dailyAvgTokens = computed(() => Math.round(summaryData.value.total_tokens / trendDayCount.value));

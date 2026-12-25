@@ -757,6 +757,12 @@ async def submit_personal_skill(session: AsyncSession, *, user: dict[str, Any], 
     """Create a pending immutable snapshot for the current user's personal skill."""
 
     user_id = _user_id(user)
+    # 首次提交时下面的谱系 SELECT ... FOR UPDATE 查不到行，零行不产生锁；两个并发
+    # 首次提交仍会各建一条谱系。先锁始终存在的作者 User 行，作为该用户所有
+    # 发布/分享变更的统一串行化点（不依赖新加的数据库唯一约束）。
+    await session.execute(
+        select(User.id).where(User.id == user_id).with_for_update()
+    )
     meta = _meta_for_personal_skill(user=user, skill_id=skill_id)
     publication_result = await session.execute(
         select(SkillPublication)

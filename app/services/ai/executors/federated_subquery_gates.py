@@ -46,13 +46,38 @@ async def validate_federated_subquery_before_execute(
         cols = binding.schema_table_columns()
         schema_table_columns = cols if cols else None
 
-    resource_scope = getattr(agent_runner, "execution_options", {}) or {}
-    mounted_datasets = resource_scope.get("resource_scope", {}).get("datasets", []) or []
-    allowed_dataset_names = {
-        str(item.get("dataset_name") or item.get("name") or item.get("id") or "").strip()
-        for item in mounted_datasets
-        if isinstance(item, dict) and str(item.get("dataset_name") or item.get("name") or item.get("id") or "").strip()
-    } or None
+    from app.services.ai.metadata_dataset_scope import resolve_bound_dataset_id_set
+
+    bound_ids = await resolve_bound_dataset_id_set(session) if session is not None else None
+    if bound_ids is not None:
+        if not bound_ids:
+            return (
+                "[Permission Denied] 当前智能体绑定的数据集已不存在或不可用，"
+                "无法执行联邦子查询。"
+            )
+        from sqlalchemy import select
+        from app.models.metadata import MetaDataset
+
+        ds_id = getattr(dataset, "id", None)
+        if ds_id is not None and int(ds_id) not in bound_ids:
+            return (
+                f"[Permission Denied] 当前智能体已绑定数据集范围，"
+                f"禁止在联邦子查询中访问数据集 '{dataset_name}'。"
+            )
+        rows = (
+            await session.execute(
+                select(MetaDataset.name).where(MetaDataset.id.in_(sorted(bound_ids)))
+            )
+        ).scalars().all()
+        allowed_dataset_names = {str(name).strip() for name in rows if str(name or "").strip()} or None
+    else:
+        resource_scope = getattr(agent_runner, "execution_options", {}) or {}
+        mounted_datasets = resource_scope.get("resource_scope", {}).get("datasets", []) or []
+        allowed_dataset_names = {
+            str(item.get("dataset_name") or item.get("name") or item.get("id") or "").strip()
+            for item in mounted_datasets
+            if isinstance(item, dict) and str(item.get("dataset_name") or item.get("name") or item.get("id") or "").strip()
+        } or None
 
     preflight_error = await agent_runner._resolve_sql_schema_preflight_error(
         sql_text,

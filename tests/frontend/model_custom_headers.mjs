@@ -21,6 +21,13 @@ assert.equal(customHeaderHasContextExpr('{username}'), false)
 assert.equal(customHeaderSource(rows[0]), 'context')
 assert.equal(customHeaderSource(rows[1]), 'manual')
 assert.equal(customHeaderSource(rows[2]), 'cred')
+assert.equal(
+  customHeaderSource(
+    createCustomHeaderRow({ name: 'X-Mixed', value: 'sk-static-prefix-{user.id}' }),
+  ),
+  'manual',
+  '混入静态前缀/令牌的值不能按纯上下文表达式复制到克隆模型',
+)
 assert.equal(customHeaderRowsCount(rows), 3)
 assert.equal(validateCustomHeaderRows(rows), '')
 

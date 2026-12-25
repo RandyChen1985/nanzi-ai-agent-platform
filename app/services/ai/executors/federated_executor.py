@@ -368,6 +368,26 @@ class FederatedQueryExecutor:
                                 if not dataset:
                                     raise ValueError(f"元数据中未找到指定的数据集: '{dataset_name}'。")
 
+                                # 强隔离边界 / 挂载范围门禁：联邦子查询同样受智能体绑定约束（对管理员也生效）。
+                                from app.services.ai.metadata_dataset_scope import (
+                                    ensure_dataset_in_bound_scope,
+                                    resolve_mounted_dataset_id_set,
+                                )
+
+                                bound_err = await ensure_dataset_in_bound_scope(
+                                    session,
+                                    dataset_id=int(dataset.id),
+                                    dataset_name=str(dataset.name or dataset_name),
+                                    agent_context=current_agent_context,
+                                )
+                                if bound_err:
+                                    raise PermissionError(bound_err)
+                                mounted_ids = await resolve_mounted_dataset_id_set(session)
+                                if mounted_ids is not None and int(dataset.id) not in mounted_ids:
+                                    raise PermissionError(
+                                        f"[Permission Denied] 本次会话已限定数据集范围，禁止在联邦子查询中访问数据集: '{dataset_name}'"
+                                    )
+
                                 if not is_admin:
                                     if not user_id:
                                         raise PermissionError(
@@ -1439,8 +1459,8 @@ class FederatedQueryExecutor:
         is_admin: bool,
     ) -> tuple[str, str]:
         """repair 时按失败 SQL 涉及表名调用 get_dataset_schema 逻辑补充 Schema。"""
+        from app.services.ai.metadata_dataset_scope import resolve_mounted_dataset_scope_ids
         from app.services.chatbi_dataset_schema_service import fetch_dataset_schema_core
-        from app.core.context import get_current_agent_context
 
         dialect = dialect_from_data_source(data_source)
         keywords = build_repair_schema_search_keywords(
@@ -1457,7 +1477,7 @@ class FederatedQueryExecutor:
             keywords=keywords,
             user_id=int(user_id) if user_id else None,
             is_admin=is_admin,
-            authorized_dataset_ids=getattr(get_current_agent_context(), "metadata_dataset_ids", None),
+            authorized_dataset_ids=resolve_mounted_dataset_scope_ids() or None,
         )
         merged = merge_repair_schema_snippets(base_snippet, refreshed)
         return merged, keywords

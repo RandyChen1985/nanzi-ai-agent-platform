@@ -12,12 +12,197 @@ export const INPUT_POLISH_UNDO_MS = 8000;
 /** 与后端 INPUT_POLISH_MAX_CHARS 保持一致：超过就不发请求。 */
 export const INPUT_POLISH_MAX_CHARS = 2000;
 
+export type InputPolishContextMessage = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+export type InputPolishContextPayload = {
+  recent_messages?: InputPolishContextMessage[];
+  agent_name?: string;
+  agent_description?: string;
+  datasets?: string[];
+  knowledge_bases?: string[];
+  skills?: string[];
+  attachments?: string[];
+};
+
+export type InputPolishContextInput = {
+  messages?: Array<{ role?: unknown; content?: unknown; status?: unknown }> | null;
+  agentName?: unknown;
+  agentDescription?: unknown;
+  datasets?: unknown[];
+  knowledgeBases?: unknown[];
+  skills?: unknown[];
+  attachments?: unknown[];
+  uploadedFiles?: Array<Record<string, any>> | null;
+  /** 智能体已绑定数据集时忽略输入框/会话手选数据集，避免把被覆盖的数据集塞进改写上下文 */
+  ignoreUnboundDatasets?: boolean;
+};
+
+export type BuiltInputPolishContext = {
+  payload: InputPolishContextPayload | null;
+  tags: string[];
+  hasContext: boolean;
+};
+
 export type InputPolishSuggestion = {
   suggestion: string;
   changes: string[];
   questions: string[];
   variant: number;
+  contextUsed?: boolean;
+  contextSummary?: string[];
 };
+
+const MAX_HISTORY_MESSAGES = 6;
+const MAX_HISTORY_ITEM_CHARS = 220;
+const MAX_HISTORY_TOTAL_CHARS = 1000;
+const MAX_AGENT_NAME_CHARS = 60;
+const MAX_AGENT_DESC_CHARS = 160;
+const MAX_RESOURCE_ITEMS = 6;
+const MAX_RESOURCE_NAME_CHARS = 80;
+
+function clipText(value: unknown, limit: number): string {
+  const cleaned = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+  if (cleaned.length <= limit) return cleaned;
+  return cleaned.slice(0, limit - 1).trimEnd() + "…";
+}
+
+function dedupeClipList(values: unknown[], maxItems: number, itemLimit: number): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of values) {
+    const text = clipText(item, itemLimit);
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+/**
+ * 收集并裁剪优化表达所需的轻量上下文（近 3 轮对话 + 智能体定位 + 挂载资源名）。
+ * 仅保留名称与短摘录，绝不发送完整系统提示词或文件内容；全部为空时返回 hasContext=false。
+ */
+export function buildInputPolishContext(
+  input: InputPolishContextInput | null | undefined,
+): BuiltInputPolishContext {
+  if (!input) return { payload: null, tags: [], hasContext: false };
+
+  const payload: InputPolishContextPayload = {};
+  const tags: string[] = [];
+
+  const rawMessages = Array.isArray(input.messages) ? input.messages : [];
+  const validMessages: InputPolishContextMessage[] = [];
+  for (const msg of rawMessages) {
+    if (!msg || typeof msg !== "object") continue;
+    const rawMsg = msg as Record<string, unknown>;
+    if (rawMsg.isGreeting === true || rawMsg.errorDetail) continue;
+    const rawRole = String(rawMsg.role ?? "").trim().toLowerCase();
+    // 前端聊天消息列表里 AI 回复的 role 为 "agent"，后端协议为 "assistant"
+    const role = rawRole === "agent" ? "assistant" : rawRole;
+    if (role !== "user" && role !== "assistant") continue;
+    const content = clipText(rawMsg.content, MAX_HISTORY_ITEM_CHARS);
+    if (!content) continue;
+    validMessages.push({ role: role as "user" | "assistant", content });
+  }
+  if (validMessages.length > 0) {
+    const tail = validMessages.slice(-MAX_HISTORY_MESSAGES);
+    const bounded: InputPolishContextMessage[] = [];
+    let totalChars = 0;
+    // 从最新往最旧扣减预算，再倒回时间正序，避免超预算时丢掉刚刚说的最新消息
+    for (const msg of [...tail].reverse()) {
+      if (totalChars + msg.content.length > MAX_HISTORY_TOTAL_CHARS) {
+        const remaining = MAX_HISTORY_TOTAL_CHARS - totalChars;
+        if (remaining >= 24) {
+          bounded.push({ role: msg.role, content: clipText(msg.content, remaining) });
+        }
+        break;
+      }
+      bounded.push(msg);
+      totalChars += msg.content.length;
+    }
+    bounded.reverse();
+    if (bounded.length > 0) {
+      payload.recent_messages = bounded;
+      const turns = Math.max(1, Math.ceil(bounded.length / 2));
+      tags.push(`近 ${turns} 轮对话`);
+    }
+  }
+
+  const agentName = clipText(input.agentName, MAX_AGENT_NAME_CHARS);
+  const agentDescription = clipText(input.agentDescription, MAX_AGENT_DESC_CHARS);
+  if (agentName) payload.agent_name = agentName;
+  if (agentDescription) payload.agent_description = agentDescription;
+
+  const datasetNames: unknown[] = input.ignoreUnboundDatasets
+    ? []
+    : [...(Array.isArray(input.datasets) ? input.datasets : [])];
+  const kbNames: unknown[] = [...(Array.isArray(input.knowledgeBases) ? input.knowledgeBases : [])];
+  const skillNames: unknown[] = [...(Array.isArray(input.skills) ? input.skills : [])];
+  const attachmentNames: unknown[] = [...(Array.isArray(input.attachments) ? input.attachments : [])];
+
+  const files = Array.isArray(input.uploadedFiles) ? input.uploadedFiles : [];
+  for (const file of files) {
+    if (!file || typeof file !== "object") continue;
+    const type = String(file.type ?? "").trim();
+    if (type === "knowledge_settings") continue;
+    if (type === "metadata_dataset") {
+      if (!input.ignoreUnboundDatasets) datasetNames.push(file.filename || file.name);
+    } else if (type === "knowledge_base") {
+      kbNames.push(file.filename || file.name);
+    } else if (type === "skill") {
+      const rawSkillName = String(file.skillMeta?.name || file.filename || file.name || "").replace(/\s*\(技能\)$/, "");
+      skillNames.push(rawSkillName);
+    } else if (type !== "memory") {
+      attachmentNames.push(file.filename || file.name);
+    }
+  }
+
+  const datasets = dedupeClipList(datasetNames, MAX_RESOURCE_ITEMS, MAX_RESOURCE_NAME_CHARS);
+  const knowledgeBases = dedupeClipList(kbNames, MAX_RESOURCE_ITEMS, MAX_RESOURCE_NAME_CHARS);
+  const attachments = dedupeClipList(attachmentNames, MAX_RESOURCE_ITEMS, MAX_RESOURCE_NAME_CHARS);
+  const skills = dedupeClipList(skillNames, MAX_RESOURCE_ITEMS, MAX_RESOURCE_NAME_CHARS);
+
+  if (datasets.length > 0) {
+    payload.datasets = datasets;
+    tags.push(datasets.length === 1 ? `数据集：${datasets[0]}` : `数据集：${datasets[0]} 等 ${datasets.length} 项`);
+  }
+  if (knowledgeBases.length > 0) {
+    payload.knowledge_bases = knowledgeBases;
+    tags.push(
+      knowledgeBases.length === 1
+        ? `知识库：${knowledgeBases[0]}`
+        : `知识库：${knowledgeBases[0]} 等 ${knowledgeBases.length} 项`,
+    );
+  }
+  if (attachments.length > 0) {
+    payload.attachments = attachments;
+    tags.push(
+      attachments.length === 1 ? `附件：${attachments[0]}` : `附件：${attachments[0]} 等 ${attachments.length} 项`,
+    );
+  }
+  if (skills.length > 0) {
+    payload.skills = skills;
+    tags.push(skills.length === 1 ? `技能：${skills[0]}` : `技能：${skills[0]} 等 ${skills.length} 项`);
+  }
+  if (agentName && !tags.some((t) => t.startsWith("数据集：") || t.startsWith("附件："))) {
+    tags.push(`智能体：${agentName}`);
+  }
+
+  const hasContext = Object.keys(payload).length > 0;
+  if (hasContext && tags.length === 0) {
+    tags.push("当前智能体");
+  }
+  return {
+    payload: hasContext ? payload : null,
+    tags,
+    hasContext,
+  };
+}
 
 /** 星星入口的可见性：移动端（< 640px）与生成锁定态都不出现。 */
 export function shouldShowInputPolishTrigger(mobile: boolean, locked: boolean): boolean {
@@ -83,6 +268,8 @@ export function parseInputPolishResponse(raw: unknown): InputPolishSuggestion {
     changes: parseList(record.changes, 3),
     questions: parseList(record.questions, 2),
     variant: Number.isFinite(variantRaw) && variantRaw >= 0 ? Math.floor(variantRaw) : 0,
+    contextUsed: Boolean(record.context_used),
+    contextSummary: parseList(record.context_summary, 4),
   };
 }
 

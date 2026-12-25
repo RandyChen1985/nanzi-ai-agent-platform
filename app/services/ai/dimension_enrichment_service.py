@@ -65,12 +65,24 @@ class DimensionEnrichmentService:
         if not row_key or not rows or not column_names:
             return DimensionEnrichmentResult(payload=payload, logs=["SQL 结果无可补全的结构化行列"])
 
+        from app.services.ai.metadata_dataset_scope import resolve_bound_dataset_id_set
+
+        bound_dataset_ids = await resolve_bound_dataset_id_set(
+            session, agent_context=agent_context
+        )
+        if bound_dataset_ids is not None and not bound_dataset_ids:
+            return DimensionEnrichmentResult(
+                payload=payload,
+                logs=["当前智能体绑定的数据集已不存在，跳过维度补全"],
+            )
+
         column_index = {name: idx for idx, name in enumerate(column_names)}
         relation_candidates = await cls._load_relation_candidates(
             session,
             source_dataset_name=source_dataset_name,
             user_id=user_id,
             is_admin=is_admin,
+            allowed_dataset_ids=bound_dataset_ids,
         )
         candidates = [candidate for candidate in relation_candidates if candidate.source_column in column_index]
         if not candidates:
@@ -80,6 +92,7 @@ class DimensionEnrichmentService:
                 result_column_names=column_names,
                 user_id=user_id,
                 is_admin=is_admin,
+                allowed_dataset_ids=bound_dataset_ids,
             )
         if not candidates:
             return DimensionEnrichmentResult(payload=payload, logs=["未找到有权限的跨数据集维度关系或唯一推断候选"])
@@ -206,6 +219,7 @@ class DimensionEnrichmentService:
         source_dataset_name: str,
         user_id: int | None,
         is_admin: bool,
+        allowed_dataset_ids: set[int] | None = None,
     ) -> list[DimensionRelationCandidate]:
         dataset_result = await session.execute(
             select(MetaDataset).where(MetaDataset.name == source_dataset_name, MetaDataset.status == 1)
@@ -213,6 +227,11 @@ class DimensionEnrichmentService:
         dataset = dataset_result.scalar_one_or_none()
         if not dataset:
             return []
+        if allowed_dataset_ids is not None:
+            # 强隔离边界：源数据集本身必须属于绑定集合；且若绑定集合里只有源数据集自身，
+            # 不存在合法的「其他绑定数据集」，直接短路跳过跨数据集维度查询。
+            if int(dataset.id) not in allowed_dataset_ids or allowed_dataset_ids <= {int(dataset.id)}:
+                return []
 
         stmt = (
             select(MetaRelationship)
@@ -240,6 +259,8 @@ class DimensionEnrichmentService:
             if not source_table or not target_table or not target_dataset:
                 continue
             if getattr(target_table, "dataset_id", None) == dataset.id:
+                continue
+            if allowed_dataset_ids is not None and int(getattr(target_dataset, "id", 0) or 0) not in allowed_dataset_ids:
                 continue
             if getattr(target_table, "status", 1) != 1 or getattr(target_dataset, "status", 1) != 1:
                 continue
@@ -285,14 +306,20 @@ class DimensionEnrichmentService:
         result_column_names: list[str],
         user_id: int | None,
         is_admin: bool,
+        allowed_dataset_ids: set[int] | None = None,
     ) -> list[DimensionRelationCandidate]:
         if not is_admin and user_id is None:
             return []
         if not any(cls._looks_like_dimension_key(name) for name in result_column_names):
             return []
+        if allowed_dataset_ids is not None and len(allowed_dataset_ids) <= 1:
+            # 强隔离边界且最多只绑定了 1 个数据集：不可能存在范围外的候选维表。
+            return []
         stmt = select(MetaDataset).where(MetaDataset.status == 1).options(
             selectinload(MetaDataset.tables).selectinload(MetaTable.columns),
         )
+        if allowed_dataset_ids is not None:
+            stmt = stmt.where(MetaDataset.id.in_(sorted(allowed_dataset_ids)))
         ds_result = await session.execute(stmt)
         datasets = list(ds_result.scalars().all())
         if not is_admin:

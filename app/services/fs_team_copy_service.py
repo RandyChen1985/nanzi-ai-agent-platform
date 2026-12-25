@@ -309,6 +309,9 @@ def _copy_directory(
             target_root = (
                 destination if relative == "." else os.path.join(destination, relative)
             )
+            # 入口只校验了顶层 source。深层可能落进 ``sandbox/skills-*`` 这类
+            # 被 fs_access 禁止读取的旧技能快照，复制时不能再绕过一次。
+            assert_path_allowed(root, user_info)
             if not is_fs_admin(user_info) and team_path_permission(
                 target_root, user_info
             ) != "write":
@@ -328,6 +331,7 @@ def _copy_directory(
                     continue
                 if not os.path.isfile(src_file):
                     continue
+                assert_path_allowed(src_file, user_info)
                 clean_child_name = sanitize_upload_storage_name(name)
                 ext = os.path.splitext(clean_child_name)[1].lower()
                 if ext in FORBIDDEN_COPY_EXTENSIONS:

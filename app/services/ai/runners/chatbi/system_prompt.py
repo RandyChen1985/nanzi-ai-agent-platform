@@ -64,10 +64,16 @@ async def _load_dataset_menu(runner: Any, *, has_placeholder: bool) -> str:
             user_id=user_info.get("user_id"),
             is_admin=is_admin,
         )
+        from app.services.ai.metadata_dataset_scope import resolve_bound_dataset_scope_ids
+
         scope_tokens = _collect_session_scope_tokens(getattr(runner, "execution_options", None))
         # 范围里可能是 id，目录里是 name：不先解析过来，裁剪会静默失效
         scope_tokens = await expand_scope_tokens_with_names(scope_tokens)
-        menu = apply_session_resource_scope(raw_menu, tokens=scope_tokens)
+        menu = apply_session_resource_scope(
+            raw_menu,
+            tokens=scope_tokens,
+            fail_closed=bool(resolve_bound_dataset_scope_ids()),
+        )
         # 权限段在裁剪之后追加：被裁掉的数据集不该继续出现在权限清单里
         permission_block = await build_dataset_permission_block(
             user_info.get("user_id"),

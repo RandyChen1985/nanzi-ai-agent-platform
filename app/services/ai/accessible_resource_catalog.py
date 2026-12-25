@@ -225,6 +225,7 @@ async def build_accessible_resource_catalog(
     max_items: int = DEFAULT_MAX_ITEMS,
     max_chars: int = DEFAULT_MAX_CHARS,
     knowledge_catalog: Optional[AuthorizedKnowledgeCatalog] = None,
+    bound_dataset_ids: Optional[Iterable[Any]] = None,
 ) -> str:
     """Load and render the current user's authorized resource directory.
 
@@ -242,6 +243,17 @@ async def build_accessible_resource_catalog(
                 is_admin=is_admin,
                 status=1,
             )
+            if bound_dataset_ids is not None:
+                allowed_ids = {
+                    str(item).strip()
+                    for item in bound_dataset_ids
+                    if str(item or "").strip()
+                }
+                datasets = [
+                    row
+                    for row in datasets
+                    if str(getattr(row, "id", "") or "").strip() in allowed_ids
+                ]
             if knowledge_catalog is None:
                 knowledge_catalog = await fetch_authorized_knowledge_catalog(
                     db,

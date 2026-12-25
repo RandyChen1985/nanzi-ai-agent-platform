@@ -64,6 +64,10 @@ class _FakeDbSession:
         self.added = []
 
     async def execute(self, *_args, **_kwargs):
+        # submit 先锁作者 User 行再查发布谱系；这是无返回值的串行化语句，不应吃掉
+        # 预置的「发布谱系 / 版本列表」结果队列。
+        if _args and "FROM ai_agent_users" in str(_args[0]) and "FOR UPDATE" in str(_args[0]):
+            return _FakeResult([])
         return self._results.pop(0) if self._results else _FakeResult([])
 
     async def commit(self):
@@ -860,6 +864,11 @@ def test_state_transitions_take_row_locks():
             and node.func.attr == "with_for_update"
         ]
         assert calls, f"{name} 缺少行锁（with_for_update）"
+    # 首次提交查不到谱系行，对不存在行的 FOR UPDATE 不加锁；必须先锁住始终存在的
+    # 作者 User 行，才能让两个“首次提交”按同一把数据库锁串行。
+    submit_source = inspect.getsource(svc.submit_personal_skill)
+    assert "select(User.id)" in submit_source
+    assert "with_for_update()" in submit_source
 
 
 class _RecordingSession(_FakeDbSession):

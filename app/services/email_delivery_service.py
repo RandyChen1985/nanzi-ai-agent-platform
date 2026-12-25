@@ -46,6 +46,9 @@ MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 # 整封邮件的附件合计上限。工具层也会拦，这里再兜一次：build_message/send_mail 是
 # 公开入口，绕过工具直接调用不该能塞进 5×20MB。
 MAX_ATTACHMENT_TOTAL_BYTES = MAX_ATTACHMENT_BYTES
+# 单封邮件 To + Cc 的总地址上限。外部配置/模型输入可反复追加而不去重，
+# 不在报文构造这个公共入口兜住就会把无限多个信封收件人交给 SMTP。
+MAX_EMAIL_RECIPIENTS = 100
 # 带附件时的 socket 超时下限。10 秒撑不住 20MB 原文 → 约 26.7MB base64 的 sendall，
 # 慢速上行或拥塞网关下会被判成超时，用户只看到一句 timeout、误以为是配置错。
 ATTACHMENT_TIMEOUT = 60
@@ -59,6 +62,19 @@ _MIMETYPE_OVERRIDES = {".md": "text/markdown"}
 _RECIPIENT_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _RECIPIENT_SPLIT_RE = re.compile(r"[,;，；]")
 _EMAIL_ADDRESS_RE = re.compile(r"^[^@\s<>()\[\]\\,;:\"]+@[^@\s<>()\[\]\\,;:\"]+$")
+
+
+def _dedupe_recipients(addresses: Sequence[str]) -> List[str]:
+    """大小写不敏感去重（保留首次出现的大小写与顺序）。"""
+    seen: set[str] = set()
+    result: List[str] = []
+    for address in addresses:
+        folded = address.casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        result.append(address)
+    return result
 
 
 class SmtpDeliveryError(RuntimeError):
@@ -592,12 +608,32 @@ class EmailDeliveryService:
         """
         # 地址最终会进 MIME 头；在序列化之前拒绝控制字符/畸形片段。若等到
         # sendmail() 内 message.as_string() 才报错，会被误归为传输层故障而重试。
-        for address in [*to, *cc]:
-            text = str(address or "").strip()
-            if _RECIPIENT_CONTROL_RE.search(text):
+        normalized_to: List[str] = []
+        normalized_cc: List[str] = []
+        for address in to:
+            raw_address = str(address or "")
+            if _RECIPIENT_CONTROL_RE.search(raw_address):
                 raise ValueError("收件人地址包含非法控制字符")
+            text = raw_address.strip()
             if not text or not _EMAIL_ADDRESS_RE.fullmatch(text):
                 raise ValueError(f"无效的邮箱地址: {text or '（空）'}")
+            normalized_to.append(text)
+        for address in cc:
+            raw_address = str(address or "")
+            if _RECIPIENT_CONTROL_RE.search(raw_address):
+                raise ValueError("收件人地址包含非法控制字符")
+            text = raw_address.strip()
+            if not text or not _EMAIL_ADDRESS_RE.fullmatch(text):
+                raise ValueError(f"无效的邮箱地址: {text or '（空）'}")
+            normalized_cc.append(text)
+
+        normalized_to = _dedupe_recipients(normalized_to)
+        seen = {address.casefold() for address in normalized_to}
+        normalized_cc = _dedupe_recipients(
+            [address for address in normalized_cc if address.casefold() not in seen]
+        )
+        if len(normalized_to) + len(normalized_cc) > MAX_EMAIL_RECIPIENTS:
+            raise ValueError(f"收件人总数超过上限（{MAX_EMAIL_RECIPIENTS}）")
 
         html: Optional[str] = None
         if render_markdown:
@@ -631,12 +667,17 @@ class EmailDeliveryService:
             message = body_part
 
         message["Subject"] = Header(subject, "utf-8")
+        sender = settings.effective_from()
+        if _RECIPIENT_CONTROL_RE.search(str(settings.sender_name or "")):
+            raise ValueError("发件人显示名称包含非法控制字符")
+        if _RECIPIENT_CONTROL_RE.search(sender) or not _EMAIL_ADDRESS_RE.fullmatch(sender):
+            raise ValueError("发件人地址无效或包含非法控制字符")
         message["From"] = formataddr(
-            (str(Header(settings.sender_name, "utf-8")), settings.effective_from())
+            (str(Header(settings.sender_name, "utf-8")), sender)
         )
-        message["To"] = ", ".join(to)
-        if cc:
-            message["Cc"] = ", ".join(cc)
+        message["To"] = ", ".join(normalized_to)
+        if normalized_cc:
+            message["Cc"] = ", ".join(normalized_cc)
         # 带附件的邮件更容易被判定为垃圾邮件：补 Date / Message-ID 是成本最低的改善。
         message["Date"] = formatdate(localtime=True)
         message["Message-ID"] = make_msgid()
@@ -737,6 +778,7 @@ class EmailDeliveryService:
                 to_list = cls.parse_recipients(to, strict=True)
             else:
                 to_list = [str(addr).strip() for addr in (to or ()) if str(addr).strip()]
+            to_list = _dedupe_recipients(to_list)
         except ValueError as exc:
             return False, str(exc)
         if not to_list:

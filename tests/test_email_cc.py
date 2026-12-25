@@ -80,7 +80,9 @@ def test_send_mail_without_cc_leaves_existing_envelope_untouched(monkeypatch):
     to = ["to@example.com", "to@example.com"]
     ok, detail, captured = _send_with_cc(monkeypatch, to=to)
     assert ok is True, detail
-    assert captured["recipients"] == to
+    # 重复列表项同样要按地址去重（信封和 To 头都不能重复投递）。
+    assert captured["recipients"] == ["to@example.com"]
+    assert message_from_string(captured["raw"])["To"] == "to@example.com"
     assert message_from_string(captured["raw"])["Cc"] is None
 
 

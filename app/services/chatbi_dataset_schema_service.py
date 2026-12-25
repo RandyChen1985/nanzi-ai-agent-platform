@@ -558,15 +558,24 @@ async def _fetch_dataset_schema_impl(
         return "No authorized datasets found. You do not have permission to view any data."
 
     all_authorized_datasets = list(authorized_datasets)
-    configured_dataset_ids = _normalize_authorized_dataset_ids(authorized_dataset_ids)
-    if configured_dataset_ids is None:
-        # 工具参数没绑定（智能体没配数据集）时，还有一层「本轮请求 / 会话固定」。
-        # 这层之前只进日志不参与过滤，等于「会话固定了数据集 1」也能检索到别的数据集。
-        from app.services.ai.metadata_dataset_scope import resolve_mounted_dataset_scope_ids
+    # 终极保险丝（Schema 层）：智能体工具级绑定属于强隔离边界，
+    # 即使调用方直接传了其他 authorized_dataset_ids（如用户手选），也必须被智能体绑定覆盖。
+    from app.services.ai.metadata_dataset_scope import (
+        resolve_bound_dataset_scope_ids,
+        resolve_mounted_dataset_scope_ids,
+    )
 
-        mounted_ids = resolve_mounted_dataset_scope_ids()
-        if mounted_ids:
-            configured_dataset_ids = _normalize_authorized_dataset_ids(mounted_ids)
+    bound_scope_ids = resolve_bound_dataset_scope_ids()
+    if bound_scope_ids:
+        configured_dataset_ids = _normalize_authorized_dataset_ids(bound_scope_ids)
+    else:
+        configured_dataset_ids = _normalize_authorized_dataset_ids(authorized_dataset_ids)
+        if configured_dataset_ids is None:
+            # 工具参数没绑定（智能体没配数据集）时，还有一层「本轮请求 / 会话固定」。
+            # 这层之前只进日志不参与过滤，等于「会话固定了数据集 1」也能检索到别的数据集。
+            mounted_ids = resolve_mounted_dataset_scope_ids()
+            if mounted_ids:
+                configured_dataset_ids = _normalize_authorized_dataset_ids(mounted_ids)
     if configured_dataset_ids is not None:
         authorized_datasets = [
             ds for ds in authorized_datasets
@@ -718,13 +727,16 @@ async def _fetch_dataset_schema_impl(
 
         if filtered_hits:
             schema_text = format_schema_hits(filtered_hits)
-            # 跨数据集关联补全
+            # 跨数据集关联补全：必须传最终生效的 configured_dataset_ids（含智能体强绑定/上下文兜底），
+            # 不能传原始入参 authorized_dataset_ids，否则管理员在未显式传参路径下会漏出未绑定关联表。
             schema_text = await _enrich_with_cross_dataset_schema(
                 session,
                 schema_text,
                 user_id=user_id_eff,
                 is_admin=is_admin_eff,
-                authorized_dataset_ids=authorized_dataset_ids,
+                authorized_dataset_ids=(
+                    sorted(configured_dataset_ids) if configured_dataset_ids is not None else None
+                ),
                 allowed_table_names_by_dataset=allowed_table_names_by_dataset,
                 column_rules_by_table=column_rules_by_table,
             )
@@ -838,6 +850,9 @@ async def _fetch_dataset_schema_impl(
             found_datasets = [
                 ds for ds in found_datasets
                 if str(getattr(ds, "id", "")).strip() in configured_dataset_ids
+                or str(getattr(ds, "name", "")).strip() in configured_dataset_ids
+                or str(getattr(ds, "dataset_name", "")).strip() in configured_dataset_ids
+                or str(getattr(ds, "rag_dataset_id", "")).strip() in configured_dataset_ids
             ]
             if not found_datasets:
                 return (
@@ -874,13 +889,16 @@ async def _fetch_dataset_schema_impl(
         schema_text = "\n\n".join(results)
         schema_text = _append_column_scope_notice(schema_text, len(set(hidden_column_hits)))
 
-    # 跨数据集关联补全：在已有 schema 结果基础上，追加跨数据集关联表的 schema chunk
+    # 跨数据集关联补全：在已有 schema 结果基础上，追加跨数据集关联表的 schema chunk；
+    # 必须传最终生效的 configured_dataset_ids，避免管理员或上下文兜底场景越出绑定范围。
     schema_text = await _enrich_with_cross_dataset_schema(
         session,
         schema_text,
         user_id=user_id_eff,
         is_admin=is_admin_eff,
-        authorized_dataset_ids=authorized_dataset_ids,
+        authorized_dataset_ids=(
+            sorted(configured_dataset_ids) if configured_dataset_ids is not None else None
+        ),
         allowed_table_names_by_dataset=allowed_table_names_by_dataset,
         column_rules_by_table=column_rules_by_table,
     )

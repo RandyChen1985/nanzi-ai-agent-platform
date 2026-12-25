@@ -53,3 +53,15 @@ def test_trim_decimals_does_not_strip_integer_trailing_zero():
     source = TOKEN_FORMAT.read_text(encoding="utf-8")
     body = source[source.index("function trimDecimals"): source.index("export function normalizeTokenCount")]
     assert "includes('.')" in body, "纯整数结果不能再走去尾零分支，否则 590K 会退化成 59K"
+
+
+def test_token_stats_and_overview_share_two_decimal_io_ratio_formatter():
+    """Token 统计页与概览页必须共用 `formatTokenIoRatio`，禁止再把输入/输出占比取整。"""
+    for rel_path in (
+        "frontend/src/views/TokenStats.vue",
+        "frontend/src/views/Overview.vue",
+    ):
+        source = (ROOT / rel_path).read_text(encoding="utf-8")
+        assert "formatTokenIoRatio" in source, f"{rel_path} 未接入 formatTokenIoRatio"
+        assert "Math.round((summaryData.value.prompt_tokens / sum) * 100)" not in source
+        assert "Math.round((promptTokens.value / sum) * 100)" not in source

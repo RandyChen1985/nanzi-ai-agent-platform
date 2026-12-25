@@ -27,11 +27,20 @@ async def search_qa_examples(query: str, top_k: Optional[int] = 5) -> str:
     try:
         logger.info(f"[ExampleSearchTool] Called with query='{query}', top_k={top_k}")
         
-        # 通用检索：不限定数据集、不做历史代词的意图改写；
+        # 若智能体已绑定数据集（强隔离边界），经验库检索同样收窄到绑定数据集，
+        # 避免把其他数据集的历史 SQL 案例带入上下文。
+        from app.services.ai.metadata_dataset_scope import resolve_bound_dataset_scope_ids
+
+        bound_ids = [
+            int(item) for item in resolve_bound_dataset_scope_ids() if item.isdigit()
+        ] or None
+
+        # 通用检索：未绑定时不限定数据集、不做历史代词的意图改写；
         # require_sql=False 让无 SQL 的通用问答/知识型案例也能被检索到。
         examples = await ExampleService.search_examples(
             query=query, 
             dataset_id=None, 
+            dataset_ids=bound_ids,
             top_k=top_k, 
             history=None,
             require_sql=False,

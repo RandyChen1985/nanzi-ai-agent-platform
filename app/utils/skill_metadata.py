@@ -917,12 +917,19 @@ def sanitize_disabled_skill_context(
         return 0
 
     removed = 0
+    # 正文提示没有 scope 字段；停用集合已经由上下文步骤按真实作用域算出，不能
+    # 因为旧消息没有 files（或只留了正文提示）就跳过清洗。但若本条消息明确
+    # 保留了同 ID 的另一作用域启用技能（如个人技能启用、同名全局技能停用），
+    # 不能把正文里的合法提示误写成「已停用」。
+    content_blocked_ids = set(disabled) | {
+        skill_id for _scope, skill_id in disabled_scoped
+    }
     for message in messages:
         if not isinstance(message, dict):
             continue
         files = message.get("files")
         kept: list[Any] = []
-        blocked_ids: set[str] = set(disabled)
+        kept_skill_ids: set[str] = set()
         removed_here = 0
         if isinstance(files, list):
             for item in files:
@@ -932,20 +939,24 @@ def sanitize_disabled_skill_context(
                 att_id = _skill_attachment_id(item)
                 scope = "personal" if _skill_attachment_is_personal(item) else "global"
                 if att_id and (att_id in disabled or (scope, att_id) in disabled_scoped):
-                    blocked_ids.add(att_id)
                     removed_here += 1
                     continue
+                if att_id:
+                    kept_skill_ids.add(att_id)
                 kept.append(item)
             if removed_here:
                 message["files"] = kept
                 removed += removed_here
 
-        if blocked_ids:
+        # 不区分作用域传入的 disabled 仍强制清洗；仅按 scoped 停用的 ID 在本条消息
+        # 明确保留了同 ID 启用技能附件时不误伤正文提示。
+        effective_content_blocked = set(disabled) | (content_blocked_ids - kept_skill_ids)
+        if effective_content_blocked:
             content = message.get("content")
             if isinstance(content, str) and content:
                 rewritten = _rewrite_forbidden_skill_hints(
                     content,
-                    blocked_ids,
+                    effective_content_blocked,
                     notice_builder=disabled_skill_attachment_notice,
                     casefold=False,
                 )

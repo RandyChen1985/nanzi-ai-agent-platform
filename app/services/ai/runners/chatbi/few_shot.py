@@ -95,11 +95,16 @@ async def inject_few_shot_examples(
     search_start = time.time()
     try:
         from app.services.chatbi_example_service import ExampleService
+        from app.services.ai.metadata_dataset_scope import resolve_bound_dataset_scope_ids
 
+        bound_ids = [
+            int(item) for item in resolve_bound_dataset_scope_ids() if item.isdigit()
+        ] or None
         search_stats: Dict[str, Any] = {}
         examples = await ExampleService.search_examples(
             user_question,
             dataset_id=None,
+            dataset_ids=bound_ids,
             top_k=None,
             history=runtime_messages,
             stats_dump=search_stats,

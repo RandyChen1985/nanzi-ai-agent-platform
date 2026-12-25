@@ -2876,8 +2876,9 @@ async def _sandbox_skills_snapshot_is_current(
     一份禁用集合，也就不会出现"建沙箱用一份、比指纹用另一份"的漂移（见
     :func:`_sandbox_skills_seed_fingerprint` 的说明）。
 
-    任何一项**无法判定**（指纹文件缺失、公共技能库读不到）都判为「最新」——宁可少失效
-    一次，也不能因为判定不了就每轮重建容器。
+    公共技能库读不到时无法重算，仍放行以避免每轮重建；但**指纹文件缺失不能放行**：
+    该文件位于沙箱可写的工作区里，删掉它就能让所有内容/权限变更跳过刷新，属于攻击者
+    可控的 fail-open。没有可信指纹时宁可重建一次，也不能把旧副本继续交给模型。
     """
     parsed = _parse_sandbox_cache_key(cache_key)
     if parsed is None:
@@ -2915,7 +2916,15 @@ async def _sandbox_skills_snapshot_is_current(
     service_workdir = _sandbox_skills_service_workdir(root, user_key)
     recorded = _read_sandbox_skills_fingerprint(service_workdir, skill_layout or None)
     if not recorded:
-        return True
+        # 从未真正物化过技能（目录不存在/为空）时没有可泄漏的旧副本，可视为最新；
+        # 一旦已有快照，缺指纹就必须判过期，不能把控制文件删除当成“刷新完成”。
+        snapshot_dir = _sandbox_skills_dir(service_workdir, skill_layout or None)
+        try:
+            has_snapshot = os.path.isdir(snapshot_dir) and bool(os.listdir(snapshot_dir))
+        except OSError:
+            # 读不了目录就无法确认它为空（chmod/IO 故障），按有过快照处理。
+            has_snapshot = True
+        return not has_snapshot
     if skill_paths is None:
         # 拿不到本次技能集合时，指纹只能按「整个技能库」算，而创建侧记录的是「入选集合」
         # 口径——两者必然不等，比下去就是每轮判过期 → 重建 → 下一轮再判过期。判不了就

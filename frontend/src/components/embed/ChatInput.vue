@@ -40,6 +40,9 @@ import { getTemperatureGuidance } from "@/utils/temperatureGuidance";
 import {
   INPUT_POLISH_MAX_CHARS,
   INPUT_POLISH_UNDO_MS,
+  type BuiltInputPolishContext,
+  type InputPolishContextInput,
+  buildInputPolishContext,
   canPolishInput,
   inputPolishErrorMessage,
   isInputPolishTooLong,
@@ -165,6 +168,8 @@ const props = withDefaults(defineProps<{
   activeLtmPreference?: any;
   /** 当前会话有效智能体 ID，用于过滤平台技能列表 */
   agentId?: string | null;
+  /** 当前调试的智能体版本 ID；优化表达的白名单豁免要与主聊天同口径。 */
+  versionId?: string | null;
   /** 会话已挂载的 MCP 工具名 */
   attachedMcpToolNames?: string[];
   /**
@@ -239,6 +244,8 @@ const props = withDefaults(defineProps<{
   sandboxWarmHintTitle?: string;
   /** 气泡副标题 */
   sandboxWarmHintSubtitle?: string;
+  /** 按需拉取优化表达轻量上下文的稳定函数（避免流式生成期每帧触发 ChatInput 重渲染） */
+  getPolishContext?: (() => InputPolishContextInput | null) | null;
 }>(), {
   showGeneratingAnimation: true,
   allowModelSwitch: true,
@@ -247,6 +254,7 @@ const props = withDefaults(defineProps<{
   allowedKnowledgeBaseIds: null,
   sandboxWarmHintTitle: "沙箱已预热就绪",
   sandboxWarmHintSubtitle: "点这里查看运行状态",
+  getPolishContext: null,
 });
 
 const isInteractionLocked = computed(() => props.isProcessing || props.isSubmitting === true);
@@ -1792,8 +1800,20 @@ const handleGlobalClick = (event: MouseEvent) => {
  * 收不到。捕获先跑，能赶在它们响应之前判断；浮层与星星自身照旧放行。
  * 星星自己的 click 也会 toggle，放行它才不会在「点星星打开」的同一次事件里立刻关掉。
  */
+let inputPolishPointerStartedInside = false;
+const handleInputPolishPointerDown = (event: PointerEvent) => {
+  const target = event.target as Element | null;
+  inputPolishPointerStartedInside = Boolean(
+    target?.closest?.('[data-testid="composer-input-polish-panel"], [data-testid="composer-input-polish-btn"]'),
+  );
+};
 const handleInputPolishOutsideClick = (event: MouseEvent) => {
+  const startedInside = inputPolishPointerStartedInside;
+  inputPolishPointerStartedInside = false;
   if (inputPolishPhase.value === "idle") return;
+  // 在建议文本里拖选、鼠标滑出浮层后松开：浏览器派发的 click target 是最近
+  // 公共祖先（不在 panel 内），但 pointerdown 起点在浮层内，不能误判为点外关闭。
+  if (startedInside) return;
   const target = event.target as Element | null;
   if (!target?.closest?.('[data-testid="composer-input-polish-panel"], [data-testid="composer-input-polish-btn"]')) {
     closeInputPolish();
@@ -1888,6 +1908,7 @@ const handleApprovalMenuLayout = () => {
 onMounted(() => {
   document.addEventListener('click', handleGlobalClick);
   document.addEventListener('click', handleInputPolishOutsideClick, true);
+  document.addEventListener('pointerdown', handleInputPolishPointerDown, true);
   document.addEventListener('keydown', handleGlobalKeydown);
   window.addEventListener('resize', handleApprovalMenuLayout);
   window.addEventListener('scroll', handleApprovalMenuLayout, true);
@@ -1907,6 +1928,7 @@ onUnmounted(() => {
   closeContextCompactionDetails();
   document.removeEventListener('click', handleGlobalClick);
   document.removeEventListener('click', handleInputPolishOutsideClick, true);
+  document.removeEventListener('pointerdown', handleInputPolishPointerDown, true);
   document.removeEventListener('keydown', handleGlobalKeydown);
   window.removeEventListener('resize', handleApprovalMenuLayout);
   window.removeEventListener('scroll', handleApprovalMenuLayout, true);
@@ -3550,9 +3572,34 @@ const inputPolishChanges = ref<string[]>([]);
 const inputPolishQuestions = ref<string[]>([]);
 const inputPolishVariant = ref(0);
 const inputPolishError = ref("");
+const inputPolishUseContext = ref(true);
+const inputPolishContextSummary = ref<string[]>([]);
+const inputPolishContextSnapshot = ref<BuiltInputPolishContext>({
+  payload: null,
+  tags: [],
+  hasContext: false,
+});
 const inputPolishPanelRef = ref<InstanceType<typeof InputPolishPanel> | null>(null);
 const inputPolishPanelPhase = computed<"loading" | "success" | "error">(() =>
   inputPolishPhase.value === "idle" ? "loading" : inputPolishPhase.value,
+);
+
+/** 仅在发起优化表达时按需收集一次上下文，避免流式输出期间每帧重算或引起组件重渲染。 */
+const snapshotInputPolishContext = (): BuiltInputPolishContext => {
+  const base = typeof props.getPolishContext === "function" ? (props.getPolishContext() || {}) : {};
+  const built = buildInputPolishContext({
+    ...base,
+    uploadedFiles: uploadedFiles.value,
+    ignoreUnboundDatasets: Boolean(base.ignoreUnboundDatasets) || Number(props.boundDatasetCount || 0) > 0,
+  });
+  inputPolishContextSnapshot.value = built;
+  return built;
+};
+
+const inputPolishDisplayContextTags = computed(() =>
+  inputPolishContextSummary.value.length > 0
+    ? inputPolishContextSummary.value
+    : inputPolishContextSnapshot.value.tags,
 );
 
 /**
@@ -3588,6 +3635,8 @@ const closeInputPolish = (focusInput = false) => {
   inputPolishAbort = null;
   inputPolishPhase.value = "idle";
   inputPolishError.value = "";
+  inputPolishContextSummary.value = [];
+  inputPolishContextSnapshot.value = { payload: null, tags: [], hasContext: false };
   if (focusInput) nextTick(() => inputRef.value?.focus());
 };
 
@@ -3611,6 +3660,7 @@ const requestInputPolish = async (variant = 0) => {
   inputPolishDraft.value = "";
   inputPolishChanges.value = [];
   inputPolishQuestions.value = [];
+  inputPolishContextSummary.value = [];
   inputPolishVariant.value = Math.max(0, Number(variant) || 0);
   inputPolishError.value = "";
   hideInputPolishUndo();
@@ -3631,13 +3681,19 @@ const requestInputPolish = async (variant = 0) => {
   inputPolishAbort = controller;
   const requestAuthHeaders =
     typeof props.authHeaders === "function" ? props.authHeaders() : props.authHeaders;
+  const builtContext = snapshotInputPolishContext();
+  const shouldSendContext = inputPolishUseContext.value && builtContext.hasContext && Boolean(builtContext.payload);
   try {
     const response = await axios.post(
       "/api/v1/chat/input-polish",
       {
         text,
         model: props.selectedModel || undefined,
+        agent_id: props.agentId || undefined,
+        version_id: props.versionId || undefined,
         variant: inputPolishVariant.value,
+        use_context: inputPolishUseContext.value,
+        ...(shouldSendContext ? { context: builtContext.payload } : {}),
       },
       {
         headers: { ...(requestAuthHeaders || {}) },
@@ -3651,6 +3707,7 @@ const requestInputPolish = async (variant = 0) => {
     inputPolishDraft.value = result.suggestion;
     inputPolishChanges.value = result.changes;
     inputPolishQuestions.value = result.questions;
+    inputPolishContextSummary.value = result.contextSummary || [];
     inputPolishPhase.value = "success";
     // 建议就绪即把焦点放到可编辑的建议文本框：键盘用户可直接改，不用鼠标
     void nextTick(() => inputPolishPanelRef.value?.focusDraft?.());
@@ -3658,6 +3715,13 @@ const requestInputPolish = async (variant = 0) => {
     if (seq !== inputPolishRequestSeq) return;
     inputPolishError.value = inputPolishErrorMessage(error);
     inputPolishPhase.value = "error";
+  }
+};
+
+const toggleInputPolishContext = () => {
+  inputPolishUseContext.value = !inputPolishUseContext.value;
+  if (inputPolishPhase.value !== "idle") {
+    void requestInputPolish(0);
   }
 };
 
@@ -4060,11 +4124,15 @@ defineExpose({
               :questions="inputPolishQuestions"
               :variant="inputPolishVariant"
               :error-message="inputPolishError"
+              :use-context="inputPolishUseContext"
+              :has-context="inputPolishContextSnapshot.hasContext"
+              :context-tags="inputPolishDisplayContextTags"
               @update:draft="inputPolishDraft = $event"
               @apply="applyInputPolish"
               @close="closeInputPolish(true)"
               @retry="requestInputPolish(inputPolishVariant)"
               @another="anotherInputPolish"
+              @toggle-context="toggleInputPolishContext"
               @keydown="handleInputPolishPanelKeydown"
             />
             <!-- 三点跳动 Loading 指示器 + 生成中跑道动画 -->

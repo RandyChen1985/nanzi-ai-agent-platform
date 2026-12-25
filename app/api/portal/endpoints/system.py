@@ -987,7 +987,11 @@ async def test_email_service(
     if settings is None:
         return {"ok": False, "message": "邮件服务未启用，或配置不完整（至少需要 SMTP 服务器地址）"}
 
-    to = EmailDeliveryService.parse_recipients(payload.to)
+    try:
+        to = EmailDeliveryService.parse_recipients(payload.to)
+    except ValueError as exc:
+        # 粘贴带 tab/换行的地址原会冒泡成 500；这是表单输入错误，应返回可读 400。
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not to:
         fallback = settings.effective_from()
         if not fallback:

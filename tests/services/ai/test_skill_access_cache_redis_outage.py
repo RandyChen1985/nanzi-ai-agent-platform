@@ -94,6 +94,43 @@ async def test_get_redis_failure_returns_none_instead_of_raising():
 
 
 @pytest.mark.asyncio
+async def test_purge_deletes_redis_keys_before_bumping_skill_cache_version(monkeypatch):
+    """否则其它 Worker 对齐新版本后仍会读到尚未删完的旧 v7 权限并回填缓存。"""
+    from app.services.permission_service import PermissionService
+
+    order: list[str] = []
+
+    class _Redis:
+        def scan_iter(self, match=None, count=None):
+            async def _gen():
+                if "permissions" in str(match):
+                    yield "sys:auth:permissions:v7:user:7:agent:-"
+
+            return _gen()
+
+        async def delete(self, _key):
+            order.append("delete")
+            return 1
+
+    async def _bump(*_args, **_kwargs):
+        order.append("bump")
+
+    monkeypatch.setattr(
+        "app.services.permission_service.get_redis",
+        AsyncMock(return_value=_Redis()),
+    )
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.bump_skill_access_cache_version", _bump
+    )
+
+    await PermissionService.purge_all_permission_cache()
+
+    assert order
+    assert order[-1] == "bump"
+    assert "delete" in order
+
+
+@pytest.mark.asyncio
 async def test_stale_concurrent_query_does_not_overwrite_refreshed_cache(monkeypatch):
     """查库 await 期间权限变更清了缓存并写入新值 → 旧查询结果不得回写。"""
     started = asyncio.Event()

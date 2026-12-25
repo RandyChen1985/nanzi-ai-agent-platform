@@ -176,6 +176,45 @@ def test_sanitize_disabled_skill_context_clears_disabled_personal_attachment():
     assert messages[0]["files"] == [platform]
 
 
+def test_sanitize_disabled_skill_context_clears_hint_without_skill_files():
+    """历史消息的 files 为空/丢失时，正文里的停用技能预载提示仍必须清洗。"""
+    from app.utils.skill_metadata import build_skill_attachment_hint
+
+    hint = build_skill_attachment_hint("disabled", meta_override={"name": "停用技能"})
+    messages = [{"role": "user", "content": f"用户问题\n\n---\n\n{hint}"}]
+
+    sanitize_disabled_skill_context(
+        messages, disabled_scoped_ids={("global", "disabled")}
+    )
+
+    assert "已停用" in messages[0]["content"]
+    assert "已随本轮上下文预载" not in messages[0]["content"]
+
+
+def test_sanitize_disabled_skill_context_preserves_hint_for_kept_personal_same_id():
+    """全局技能停用时，若消息只保留了同名启用的个人技能，不能把正文提示误改成已停用。"""
+    from app.utils.skill_metadata import build_skill_attachment_hint
+
+    personal = {"type": "skill", "url": "shared", "scope": "personal"}
+    hint = build_skill_attachment_hint("shared", meta_override={"name": "我的个人技能"})
+    messages = [
+        {
+            "role": "user",
+            "content": f"用户问题\n\n---\n\n{hint}",
+            "files": [personal],
+        }
+    ]
+
+    removed = sanitize_disabled_skill_context(
+        messages, disabled_scoped_ids={("global", "shared")}
+    )
+
+    assert removed == 0
+    assert messages[0]["files"] == [personal]
+    assert "已停用" not in messages[0]["content"]
+    assert "已随本轮上下文预载" in messages[0]["content"]
+
+
 def test_sanitize_disabled_skill_context_uses_exact_skill_id_case():
     """平台允许 Foo 与 foo 并存；禁用 Foo 不能把 foo 的附件也清掉。"""
     messages = [

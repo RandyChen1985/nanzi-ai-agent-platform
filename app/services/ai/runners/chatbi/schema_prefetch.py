@@ -62,20 +62,28 @@ def _normalize_scope_token(value: Any) -> str:
 def _collect_session_scope_tokens(execution_options: dict[str, Any] | None) -> set[str]:
     """本轮限定范围的标识集合（``name`` / ``display_name`` / ``id`` 都可能出现）。
 
-    两个来源都读、取并集，而不是择一：
-
-    * :func:`resolve_mounted_dataset_scope_ids` —— 与 ``execute_sql_query`` 的表级
-      门禁同源（智能体绑定 > AgentContext > execution_options），判「能不能查」以它为准；
-    * ``runner.execution_options`` 里的 ``resource_scope.datasets`` /
-      ``metadata_dataset_scope.session`` —— 项目会话手动挂载的旧链路键，有些入口
-      只写这里、写不到 AgentContext。
-
-    并集是**保守**方向：宁可多留一个目录块，也不要因为两处范围取值不一致，把用户
-    本来能查的数据集从提示词里删掉。
+    规则：
+    * 智能体工具级绑定（``resolve_bound_dataset_scope_ids``）属于**强隔离边界**，
+      一旦配置则**独占生效**，不再与 ``execution_options`` 中的用户手选/会话挂载取并集；
+    * 未绑定智能体时，合并 ``resolve_mounted_dataset_scope_ids`` 与
+      ``execution_options`` 中的 ``resource_scope.datasets`` /
+      ``metadata_dataset_scope.session``（保持历史保守并集口径）。
     """
     tokens: set[str] = set()
     try:
-        from app.services.ai.metadata_dataset_scope import resolve_mounted_dataset_scope_ids
+        from app.services.ai.metadata_dataset_scope import (
+            resolve_bound_dataset_scope_ids,
+            resolve_mounted_dataset_scope_ids,
+        )
+
+        bound_ids = resolve_bound_dataset_scope_ids()
+        if bound_ids:
+            for item in bound_ids:
+                token = _normalize_scope_token(item)
+                if token:
+                    tokens.add(token)
+            tokens.discard("")
+            return tokens
 
         for item in resolve_mounted_dataset_scope_ids() or []:
             token = _normalize_scope_token(item)
@@ -146,13 +154,14 @@ def apply_session_resource_scope(
     execution_options: dict[str, Any] | None = None,
     *,
     tokens: set[str] | None = None,
+    fail_closed: bool = False,
 ) -> str:
-    """项目会话有手动挂载数据集时，只把挂载的数据集注入本轮上下文。
+    """项目会话有手动挂载或智能体绑定数据集时，只把范围内的数据集注入本轮上下文。
 
-    匹配不上时**保留原目录**（fail-open）。范围标识与目录里 ``- Dataset:`` 用名
-    不同源（传的是 id 或别名）是常态，据此清空目录会让模型直接答「你没有数据集」，
-    比「看得见但执行时被拦」更糟；多留几个块最多是被门禁拦下，模型仍能据目录
-    解释范围。真正的「能不能查」由 ``execute_sql_query`` 判定，不靠提示词自觉。
+    - ``fail_closed=False``（默认，用于用户手选/会话挂载）：匹配不上时保留原目录，
+      避免因标识不同源而误清空；
+    - ``fail_closed=True``（用于智能体强绑定边界）：匹配不上时返回空串，绝不把
+      范围外的其他数据集目录暴露给模型。
 
     ``tokens`` 用于传入**已经解析过**的范围标识（例如把 id 换成 name 后的结果），
     给了就不再从 ``execution_options`` 里重新收集。
@@ -190,6 +199,13 @@ def apply_session_resource_scope(
             for h in header_blocks
         ]
         return "".join(updated_headers + matched_blocks)
+    if fail_closed:
+        logger.warning(
+            "[dataset_menu] 强绑定范围 %s 未匹配到任何目录条目（目录共 %s 个），按 fail-closed 清空目录",
+            sorted(mounted)[:5],
+            menu_text.count("- Dataset:"),
+        )
+        return ""
     logger.warning(
         "[dataset_menu] 会话范围 %s 没匹配到任何目录条目（目录共 %s 个），按原样保留；"
         "范围标识与目录名可能不同源（id / 别名）",
@@ -430,10 +446,19 @@ async def plan_schema_search_keywords(
     runtime_messages: List[Any] | None = None,
 ) -> str:
     try:
+        from app.services.ai.metadata_dataset_scope import resolve_bound_dataset_scope_ids
+
         user_id = getattr(runner.config, "user_id", None)
         is_admin = getattr(runner.config, "is_admin", False)
         dataset_menu = await AgentConfigProvider.get_dataset_menu(user_id=user_id, is_admin=is_admin)
-        dataset_menu = _apply_session_resource_scope(dataset_menu, getattr(runner, "execution_options", None))
+        scope_tokens = _collect_session_scope_tokens(getattr(runner, "execution_options", None))
+        scope_tokens = await expand_scope_tokens_with_names(scope_tokens)
+        is_bound = bool(resolve_bound_dataset_scope_ids())
+        dataset_menu = apply_session_resource_scope(
+            dataset_menu,
+            tokens=scope_tokens,
+            fail_closed=is_bound,
+        )
     except Exception as e:
         logger.warning("[DataAgentRunner] Failed to fetch dataset menu for schema prefetch: %s", e)
         dataset_menu = ""
@@ -536,14 +561,9 @@ async def auto_invoke_get_dataset_schema(
     }
     output = ""
     try:
-        from app.core.context import get_current_agent_context
+        from app.services.ai.metadata_dataset_scope import resolve_mounted_dataset_scope_ids
 
-        ctx = get_current_agent_context()
-        metadata_dataset_ids = [
-            str(dataset_id).strip()
-            for dataset_id in (getattr(ctx, "metadata_dataset_ids", None) or [])
-            if str(dataset_id).strip()
-        ]
+        metadata_dataset_ids = resolve_mounted_dataset_scope_ids()
         invoke_kwargs: dict[str, Any] = {"keywords": keywords or None}
         if metadata_dataset_ids:
             invoke_kwargs["metadata_dataset_ids"] = metadata_dataset_ids

@@ -1346,6 +1346,21 @@ async def execute_sql_query_core(
         if not ds:
             return f"Error: Dataset '{dataset_name}' not found. Please verify the dataset name."
 
+    # 终极保险丝：智能体绑定数据集属于强隔离边界（对普通用户与管理员均生效）。
+    # 无论由工具、联邦子查询还是维度补全调起，只要处于绑定上下文中，
+    # 目标数据集必须落在绑定集合内；未传 dataset_name 时（除显式 bypass）也禁止绕过。
+    if not bypass_table_auth or ds is not None:
+        from app.services.ai.metadata_dataset_scope import ensure_dataset_in_bound_scope
+
+        bound_err = await ensure_dataset_in_bound_scope(
+            session,
+            dataset_id=int(ds.id) if ds is not None and getattr(ds, "id", None) is not None else None,
+            dataset_name=str(dataset_name or ""),
+            agent_context=agent_context,
+        )
+        if bound_err:
+            return bound_err
+
     dialect = dialect_from_data_source(data_source)
     if dialect == "postgres":
         # PostgreSQL 数据源需要兼容历史业务指标中遗留的 ClickHouse 日期函数。

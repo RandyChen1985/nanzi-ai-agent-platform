@@ -288,3 +288,123 @@ def test_input_polish_db_dependency_shares_function_scope_with_auth():
     auth_db = inspect.signature(require_api_key).parameters["db"].default
     assert getattr(endpoint_db, "scope", None) == "function"
     assert getattr(auth_db, "scope", None) == "function"
+
+
+@pytest.mark.asyncio
+async def test_input_polish_passes_context_and_returns_summary(monkeypatch):
+    """前端传入轻量上下文时，接口透传 use_context/context 并回传 context_used/context_summary。"""
+    from app.api.v1.endpoints import chat
+    from app.services.ai import input_polish_service
+
+    captured = {}
+
+    async def fake_polish(text, *, variant=0, model_override=None, use_context=True, context=None):
+        captured.update(
+            text=text,
+            variant=variant,
+            model_override=model_override,
+            use_context=use_context,
+            context=context,
+        )
+        return {
+            "suggestion": "基于上轮 2026 Q3 华东销售数据，按部门统计销售额与环比。",
+            "changes": ["结合上轮对话补全口径"],
+            "questions": [],
+            "variant": variant,
+            "context_used": True,
+            "context_summary": ["近 1 轮对话", "数据集：华东销售看板"],
+        }
+
+    monkeypatch.setattr(input_polish_service, "polish_input_text", fake_polish)
+    monkeypatch.setattr(chat, "_enforce_chat_model_whitelist", _noop_whitelist)
+
+    result = await chat.polish_chat_input(
+        chat.InputPolishRequest(
+            text="按部门看看",
+            use_context=True,
+            context=chat.InputPolishContext(
+                recent_messages=[
+                    chat.InputPolishContextMessage(role="user", content="查2026 Q3华东销售额")
+                ],
+                datasets=["华东销售看板"],
+            ),
+        ),
+        user_info=_user(),
+        db=_FakeDb(),
+    )
+
+    assert captured["use_context"] is True
+    assert captured["context"]["datasets"] == ["华东销售看板"]
+    assert result.data.context_used is True
+    assert result.data.context_summary == ["近 1 轮对话", "数据集：华东销售看板"]
+
+
+@pytest.mark.asyncio
+async def test_input_polish_checks_monthly_quota_before_calling_model(monkeypatch):
+    from app.api.v1.endpoints import chat
+    from app.services.ai import input_polish_service
+    from app.services import quota_service
+
+    captured = {}
+
+    class _QuotaExceeded:
+        def __init__(self, db):
+            self.db = db
+
+        async def check_before_call(self, user_info):
+            captured["quota_user"] = user_info
+            return "本月 Token 额度已用尽"
+
+    async def _fake_polish(*args, **kwargs):
+        raise AssertionError("额度用尽时不应调用优化模型")
+
+    monkeypatch.setattr(quota_service, "QuotaService", _QuotaExceeded)
+    monkeypatch.setattr(chat, "_enforce_chat_model_whitelist", _noop_whitelist)
+    monkeypatch.setattr(input_polish_service, "polish_input_text", _fake_polish)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await chat.polish_chat_input(
+            chat.InputPolishRequest(text="那个报销怎么弄"),
+            user_info={"user_id": "7", "user_name": "alice"},
+            db=_FakeDb(),
+        )
+
+    assert exc_info.value.status_code == 429
+    assert "额度已用尽" in str(exc_info.value.detail)
+    assert captured["quota_user"]["user_name"] == "alice"
+
+
+@pytest.mark.asyncio
+async def test_input_polish_forwards_agent_scope_to_model_whitelist(monkeypatch):
+    from app.api.v1.endpoints import chat
+    from app.services.ai import input_polish_service
+
+    captured = {}
+
+    async def fake_whitelist(**kwargs):
+        captured.update(kwargs)
+
+    async def fake_polish(text, *, variant=0, model_override=None):
+        return {
+            "suggestion": "请说明你要问的问题。",
+            "changes": [],
+            "questions": [],
+            "variant": variant,
+        }
+
+    monkeypatch.setattr(chat, "_enforce_chat_model_whitelist", fake_whitelist)
+    monkeypatch.setattr(input_polish_service, "polish_input_text", fake_polish)
+
+    await chat.polish_chat_input(
+        chat.InputPolishRequest(
+            text="那个报销怎么弄",
+            model="agent-default-model",
+            agent_id="agent-1",
+            version_id="version-1",
+        ),
+        user_info=_user(),
+        db=_FakeDb(),
+    )
+
+    assert captured["agent_id"] == "agent-1"
+    assert captured["version_id"] == "version-1"

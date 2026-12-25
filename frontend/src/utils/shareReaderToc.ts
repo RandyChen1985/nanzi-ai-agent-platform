@@ -11,8 +11,6 @@ export type TocMode = 'expand' | 'rail' | 'hidden' | 'float'
 /** localStorage 键：只存 UI 偏好，访问令牌仍然只走 sessionStorage。 */
 export const TOC_MODE_STORAGE_KEY = 'share:toc-mode'
 
-/** 低于这个宽度默认收成图标条：双列开始挤压正文的临界点。 */
-export const TOC_RAIL_MAX_WIDTH = 1080
 /** 低于这个宽度直接收起：单列阅读，目录改成顶栏浮层。 */
 export const TOC_HIDDEN_MAX_WIDTH = 820
 
@@ -24,7 +22,8 @@ export function isTocMode(value: unknown): value is TocMode {
 }
 
 /**
- * 决定首屏用哪一档：**用户显式选过就以偏好为准**，没有偏好才按宽度猜。
+ * 决定首屏用哪一档：**用户显式选过就以偏好为准**，没有偏好时宽屏默认用
+ * 悬浮目录（正文全宽，不占阅读空间），窄屏仍收成顶栏浮层入口。
  *
  * 顺序很重要：先认偏好，再按宽度兜底。反过来会出现「用户在手机上收起了目录、
  * 换到桌面又被强行展开」——偏好被设备宽度覆盖，等于没记住。
@@ -36,8 +35,7 @@ export function resolveDefaultTocMode(
   if (isTocMode(saved)) return saved
   const width = Number.isFinite(viewportWidth) ? viewportWidth : 0
   if (width > 0 && width < TOC_HIDDEN_MAX_WIDTH) return 'hidden'
-  if (width > 0 && width < TOC_RAIL_MAX_WIDTH) return 'rail'
-  return 'expand'
+  return 'float'
 }
 
 /** 读偏好：存储不可用（隐私模式、iframe 被拦）或值非法时返回 null，由调用方兜底。 */

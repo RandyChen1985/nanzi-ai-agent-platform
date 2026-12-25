@@ -603,6 +603,87 @@ def rename_skill_directory(current_dir: str, *, new_skill_id: str) -> str:
     return target_dir
 
 
+def _assert_platform_skill_casefold_rename_safe(
+    current_dir: str,
+    *,
+    old_skill_id: str,
+    new_skill_id: str,
+) -> None:
+    """平台技能改名不能把大小写兄弟的禁用行一起带走。
+
+    运行时对 forbidden_skills 做 strip().casefold()，Linux 上 demo/Demo 可以共存时，
+    一条禁用行实际同时覆盖两者。改名若按旧 ID 的 casefold 批量迁移，会把兄弟技能的
+    所有禁用行也迁到新 ID，造成即时解禁。存在这种歧义时拒绝改名，先让管理员消除
+    重名技能；目标名与另一个仅大小写不同的技能冲突也同样拒绝，避免再造歧义。
+    """
+    parent = os.path.dirname(os.path.abspath(current_dir))
+    normalized_old = str(old_skill_id or "").strip().casefold()
+    normalized_new = str(new_skill_id or "").strip().casefold()
+    if not normalized_old or not normalized_new:
+        return
+    try:
+        names = os.listdir(parent)
+    except OSError as exc:
+        raise SkillRenameError(f"读取平台技能目录失败，无法确认大小写冲突：{exc}") from exc
+    conflicts: list[str] = []
+    for name in names:
+        if name in {old_skill_id, new_skill_id}:
+            continue
+        folded = str(name).strip().casefold()
+        if folded not in {normalized_old, normalized_new}:
+            continue
+        if os.path.isdir(os.path.join(parent, name)):
+            conflicts.append(name)
+    if conflicts:
+        raise SkillRenameError(
+            "平台技能目录存在仅大小写不同的同名技能："
+            + "、".join(sorted(conflicts))
+            + "。请先处理这些目录，避免禁用权限按大小写迁移时误伤其他技能。"
+        )
+
+
+def _restore_platform_rename_after_permission_failure(
+    *,
+    old_dir: str,
+    new_dir: str,
+    old_skill_id: str,
+) -> bool:
+    """禁用权限同步失败时，尽力把目录和 frontmatter 一起恢复到改名前。
+
+    恢复失败是安全边界最坏的情况：此时给新目录写入 ``enabled: false``，宁可让
+    管理员看到一次失败、手动处理，也不能让一个缺少禁用行的平台技能继续可用。
+    """
+    from app.utils.skill_metadata import (
+        set_skill_frontmatter_field_in_file,
+        toggle_skill_enabled_in_file,
+    )
+
+    new_md = os.path.join(new_dir, "SKILL.md")
+    try:
+        if not set_skill_frontmatter_field_in_file(
+            new_md,
+            "platform_skill_id",
+            old_skill_id,
+            only_if_exists=True,
+        ):
+            raise OSError("恢复 platform_skill_id 失败")
+        if os.path.lexists(old_dir):
+            raise FileExistsError(f"原技能目录已被占用：{old_dir}")
+        os.rename(new_dir, old_dir)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[SkillRename] 权限同步失败后回滚改名失败: %s", exc)
+        try:
+            if toggle_skill_enabled_in_file(new_md, False):
+                logger.error(
+                    "[SkillRename] 已临时停用改名后的技能 %s，等待管理员修复权限同步",
+                    os.path.basename(new_dir),
+                )
+        except Exception:  # noqa: BLE001
+            logger.exception("[SkillRename] 临时停用改名后技能也失败: %s", new_md)
+        return False
+
+
 async def ensure_platform_skill_rename_target_available(
     session: AsyncSession | None, *, new_skill_id: str
 ) -> None:
@@ -647,9 +728,9 @@ async def rename_skill(
 ) -> Dict[str, Any]:
     """执行完整重命名并返回同步报告。
 
-    顺序刻意如此：**先把目录改好**（这是用户真正要的结果，且原子），再尽力同步各处引用。
-    引用同步失败不回滚目录改名——否则用户会看到「什么都没发生」，而技能其实完全可用，
-    只是个别会话需要重新挂载。
+    先把目录改好（这是用户真正要的结果，且原子），再同步各处引用。**禁用技能权限行**
+    是安全边界：它的同步失败会回滚目录并以异常结束；其余引用属于可用性/一致性同步，
+    失败保留目录改名并回报 warning，避免让用户看到「什么都没发生」。
 
     发布谱系两个 scope 都要同步：个人技能改 ``source_personal_skill_id``，平台技能改
     ``platform_skill_id``（+ 已物化目录记录），漏掉后者的老发布记录会指向不存在的技能。
@@ -664,7 +745,13 @@ async def rename_skill(
         await ensure_platform_skill_rename_target_available(
             session, new_skill_id=new_skill_id
         )
+        _assert_platform_skill_casefold_rename_safe(
+            current_dir,
+            old_skill_id=old_skill_id,
+            new_skill_id=new_skill_id,
+        )
 
+    old_dir = os.path.abspath(current_dir)
     new_dir = rename_skill_directory(current_dir, new_skill_id=new_skill_id)
     report: Dict[str, Any] = {
         "skill_id": new_skill_id,
@@ -697,6 +784,29 @@ async def rename_skill(
                 "SKILL.md 中的 platform_skill_id 未能同步，请人工核对技能元数据"
             )
 
+    if scope != "personal":
+        # 禁用行同步是本操作唯一的安全边界，必须在其它引用同步之前完成。失败时
+        # 任何 warning+200 都会让旧 ID 的禁用规则失配、新 ID 立即被放行；因此这里
+        # 要回滚磁盘改名并以异常结束整个请求。
+        try:
+            report["synced"]["permissions"] = await sync_forbidden_skill_permissions(
+                session, old_skill_id=old_skill_id, new_skill_id=new_skill_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            await _safe_rollback(session)
+            restored = _restore_platform_rename_after_permission_failure(
+                old_dir=old_dir,
+                new_dir=new_dir,
+                old_skill_id=old_skill_id,
+            )
+            if restored:
+                raise RuntimeError(
+                    "禁用技能权限行同步失败，已取消本次改名，请稍后重试"
+                ) from exc
+            raise RuntimeError(
+                "禁用技能权限行同步失败，且未能回滚改名；已尝试临时停用新技能，请管理员立即处理"
+            ) from exc
+
     try:
         report["synced"]["publications"] = await sync_publication_lineage(
             session,
@@ -728,17 +838,6 @@ async def rename_skill(
             logger.warning("[SkillRename] 智能体绑定同步失败: %s", exc)
             report["warnings"].append("部分智能体的技能白名单未能同步，请在智能体配置里重新勾选")
 
-        try:
-            report["synced"]["permissions"] = await sync_forbidden_skill_permissions(
-                session, old_skill_id=old_skill_id, new_skill_id=new_skill_id
-            )
-        except Exception as exc:  # noqa: BLE001
-            await _safe_rollback(session)
-            logger.warning("[SkillRename] 禁用技能权限行同步失败: %s", exc)
-            report["warnings"].append(
-                "「禁用技能」权限行未能同步（技能已改名）：旧 ID 的禁用规则会失配，"
-                "请到权限配置里重新勾选"
-            )
     else:
         try:
             report["synced"]["shares"] = await sync_personal_skill_shares(

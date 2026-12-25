@@ -41,7 +41,7 @@
 
     <div class="flex min-w-0 flex-col gap-1">
       <div class="flex min-w-0 items-center justify-between gap-1.5 whitespace-nowrap text-[11px] text-gray-400 dark:text-slate-400">
-        <span class="truncate">{{ foot }}</span>
+        <span class="truncate" :title="foot">{{ foot }}</span>
         <span v-if="subFoot" class="shrink-0 font-medium tabular-nums" :class="subFootClass">{{ subFoot }}</span>
       </div>
       <slot name="extra"></slot>
