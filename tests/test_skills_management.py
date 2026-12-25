@@ -354,6 +354,99 @@ def test_secure_skill_path_rejects_symlink_escape(mock_skills_dir):
     assert exc.value.status_code == 403
 
 
+def test_skill_file_read_and_download_reject_hidden_paths(mock_skills_dir, monkeypatch):
+    """在线读取与单文件下载都必须拒绝隐藏文件（.config.yaml / .secrets.json）。"""
+    skill_dir = mock_skills_dir / "hidden-skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text("# hidden", encoding="utf-8")
+    (skill_dir / ".config.yaml").write_text("token: secret", encoding="utf-8")
+    (skill_dir / ".secrets.json").write_text('{"token": "secret"}', encoding="utf-8")
+
+    async def allow_content_access(*_args, **_kwargs):
+        return False
+
+    monkeypatch.setattr(skills, "_ensure_platform_skill_content_access", allow_content_access)
+    user = {"user_id": 7, "role": "admin"}
+
+    for hidden_path in (".config.yaml", ".secrets.json"):
+        with pytest.raises(HTTPException) as exc:
+            run(
+                skills.get_skill_file_content(
+                    "hidden-skill", hidden_path, user=user, session=None
+                )
+            )
+        assert exc.value.status_code == 400
+        assert "隐藏" in exc.value.detail
+
+        with pytest.raises(HTTPException) as exc:
+            run(skills.download_skill_file("hidden-skill", hidden_path, user=user))
+        assert exc.value.status_code == 400
+        assert "隐藏" in exc.value.detail
+
+
+def test_skill_file_read_directory_returns_404_not_500(mock_skills_dir, monkeypatch):
+    """路径是目录时必须先 isfile 判 404，不能走到 open 抛 IsADirectoryError 变 500。"""
+    skill_dir = mock_skills_dir / "directory-read-skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text("# dir", encoding="utf-8")
+    (skill_dir / "scripts.md").mkdir()
+
+    async def allow_content_access(*_args, **_kwargs):
+        return False
+
+    monkeypatch.setattr(skills, "_ensure_platform_skill_content_access", allow_content_access)
+
+    with pytest.raises(HTTPException) as exc:
+        run(
+            skills.get_skill_file_content(
+                "directory-read-skill",
+                "scripts.md",
+                user={"user_id": 7, "role": "admin"},
+                session=None,
+            )
+        )
+    assert exc.value.status_code == 404
+
+
+def test_skill_file_edit_quota_not_bypassed_by_truncated_total(mock_skills_dir, monkeypatch):
+    """早停的截断总量不能用于「总量 - 被覆写旧文件 + 新内容」的配额判断。"""
+    monkeypatch.setattr(skills, "MAX_EXTRACTED_BYTES", 1000)
+    skill_dir = mock_skills_dir / "quota-edit-skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text("# t", encoding="utf-8")
+    (skill_dir / "big.py").write_text("x" * 3000, encoding="utf-8")
+    (skill_dir / "other.txt").write_text("y" * 1500, encoding="utf-8")
+
+    with pytest.raises(HTTPException) as exc:
+        run(
+            skills.edit_skill_file(
+                "quota-edit-skill",
+                FileEditRequest(path="big.py", content="tiny"),
+                user={"role": "admin"},
+            )
+        )
+    assert exc.value.status_code == 400
+    assert "总占用" in exc.value.detail
+    assert (skill_dir / "big.py").read_text(encoding="utf-8") == "x" * 3000
+
+
+def test_skill_file_upload_quota_not_bypassed_by_truncated_total(mock_skills_dir, monkeypatch):
+    """单文件覆盖上传同样要按未截断的真实总量判断，不能借替换大文件绕过 500MB。"""
+    monkeypatch.setattr(skills, "MAX_EXTRACTED_BYTES", 1000)
+    skill_dir = mock_skills_dir / "quota-upload-skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text("# t", encoding="utf-8")
+    (skill_dir / "big.py").write_text("x" * 3000, encoding="utf-8")
+    (skill_dir / "other.txt").write_text("y" * 1500, encoding="utf-8")
+
+    upload = UploadFile(filename="big.py", file=BytesIO(b"tiny"))
+    with pytest.raises(HTTPException) as exc:
+        run(skills.upload_skill_file("quota-upload-skill", folder=None, file=upload, user={"role": "admin"}))
+    assert exc.value.status_code == 400
+    assert "总占用" in exc.value.detail
+    assert (skill_dir / "big.py").read_text(encoding="utf-8") == "x" * 3000
+
+
 def test_enforce_command_blacklist(mock_skills_dir):
     from unittest.mock import patch, AsyncMock
     from app.services.ai.runtime.agentscope.tools import _enforce_command_blacklist

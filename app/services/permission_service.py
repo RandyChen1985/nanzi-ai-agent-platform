@@ -467,7 +467,11 @@ class PermissionService:
 
     async def _get_redis(self):
         if not self._redis:
-            self._redis = await get_redis()
+            try:
+                self._redis = await get_redis()
+            except Exception as exc:  # noqa: BLE001 - Redis 抖动不能打断权限失效
+                logger.warning("PermissionService 连接 Redis 失败: %s", exc)
+                return None
         return self._redis
 
     async def _get_cache_key(self, user_id: int, agent_id: Optional[str] = None) -> str:
@@ -2098,7 +2102,34 @@ class PermissionService:
         这里无法低成本枚举"谁持有这条授权"，因此整体清空——改 slug 是低频管理操作，
         每人重建一次缓存（一条 SQL）的比重建一个错误状态划算。
         """
-        redis = await get_redis()
+        try:
+            redis = await get_redis()
+        except Exception as ex:  # noqa: BLE001 - Redis 抖动时仍要清本进程缓存
+            logger.warning("清空权限缓存时连接 Redis 失败: %s", ex)
+            redis = None
+        # 本进程内存缓存（禁用技能/平台技能管理员/技能发现）不依赖 Redis：必须在
+        # Redis 不可用时也清掉，否则「Redis 一挂，撤权在本 Worker 继续生效」。
+        try:
+            from app.services.ai.skills.policy import (
+                bump_skill_access_cache_version,
+                clear_forbidden_skill_cache,
+            )
+            from app.services.ai.skills.platform_admin import clear_platform_skill_admin_cache
+
+            clear_forbidden_skill_cache()
+            clear_platform_skill_admin_cache()
+            # bump(clear_local=False) 只负责通知其他 Worker；本进程的第三份技能发现
+            # 缓存（workspace 内的 60 秒 TTL）必须在这里补清，否则权限已变本 Worker
+            # 仍会继续拿旧技能集合，且 _seen 已被 bump 提前对齐到新版本，后续 sync
+            # 也不会发现差异。
+            from app.services.ai.runtime.agentscope.workspace import (
+                invalidate_skill_discovery_cache,
+            )
+
+            invalidate_skill_discovery_cache(reason="permission_cache_invalidated")
+            await bump_skill_access_cache_version(redis=redis, clear_local=False)
+        except Exception as ex:
+            logger.warning("Failed to bump skill access cache version during purge: %s", ex)
         if not redis:
             return 0
         deleted = 0
@@ -2113,18 +2144,6 @@ class PermissionService:
             async for key in redis.scan_iter(match=pattern, count=500):
                 await redis.delete(key)
                 deleted += 1
-        try:
-            from app.services.ai.skills.policy import (
-                bump_skill_access_cache_version,
-                clear_forbidden_skill_cache,
-            )
-            from app.services.ai.skills.platform_admin import clear_platform_skill_admin_cache
-
-            clear_forbidden_skill_cache()
-            clear_platform_skill_admin_cache()
-            await bump_skill_access_cache_version(redis=redis)
-        except Exception as ex:
-            logger.warning("Failed to bump skill access cache version during purge: %s", ex)
         return deleted
 
     async def _fetch_api_key_hashes(self, user_ids: Iterable[int]) -> Dict[int, str]:
@@ -2206,7 +2225,16 @@ class PermissionService:
 
             clear_forbidden_skill_cache()
             clear_platform_skill_admin_cache()
-            await bump_skill_access_cache_version(redis=redis)
+            # bump(clear_local=False) 只负责通知其他 Worker；本进程的第三份技能发现
+            # 缓存（workspace 内的 60 秒 TTL）必须在这里补清，否则权限已变本 Worker
+            # 仍会继续拿旧技能集合，且 _seen 已被 bump 提前对齐到新版本，后续 sync
+            # 也不会发现差异。
+            from app.services.ai.runtime.agentscope.workspace import (
+                invalidate_skill_discovery_cache,
+            )
+
+            invalidate_skill_discovery_cache(reason="permission_cache_invalidated")
+            await bump_skill_access_cache_version(redis=redis, clear_local=False)
         except Exception as ex:
             logger.warning("Failed to clear forbidden skill cache: %s", ex)
 
@@ -2299,7 +2327,16 @@ class PermissionService:
 
             clear_forbidden_skill_cache()
             clear_platform_skill_admin_cache()
-            await bump_skill_access_cache_version(redis=redis)
+            # bump(clear_local=False) 只负责通知其他 Worker；本进程的第三份技能发现
+            # 缓存（workspace 内的 60 秒 TTL）必须在这里补清，否则权限已变本 Worker
+            # 仍会继续拿旧技能集合，且 _seen 已被 bump 提前对齐到新版本，后续 sync
+            # 也不会发现差异。
+            from app.services.ai.runtime.agentscope.workspace import (
+                invalidate_skill_discovery_cache,
+            )
+
+            invalidate_skill_discovery_cache(reason="permission_cache_invalidated")
+            await bump_skill_access_cache_version(redis=redis, clear_local=False)
         except Exception as ex:
             logger.warning(f"Failed to clear forbidden skill cache: {ex}")
         try:

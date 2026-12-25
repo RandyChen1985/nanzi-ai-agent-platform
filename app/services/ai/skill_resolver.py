@@ -499,9 +499,22 @@ def _read_skill_md_if_allowed(
     skill_id: Optional[str] = None,
     include_resource_tree: bool = False,
 ) -> Optional[str]:
+    # 调用方可以携带一个 ``skill_md_path``（例如来自挂载附件），但只校"在允许的根目录下"
+    # 不够：同一根目录下的**别的**技能、或者技能目录里的任意子文件都在根内，拿合法
+    # skill_id 配上这些路径就能绕过禁用/停用检查把正文注入 system prompt。这里要求
+    # 文件名必须是 SKILL.md，且父目录名必须等于传入的 skill_id（softlink 解析前后都查）。
+    if os.path.basename(os.path.abspath(skill_md_path)) != "SKILL.md":
+        return None
+    if skill_id:
+        if os.path.basename(os.path.dirname(os.path.abspath(skill_md_path))) != str(skill_id):
+            return None
     if os.path.islink(skill_md_path):
         return None
     real_path = os.path.realpath(skill_md_path)
+    if os.path.basename(real_path) != "SKILL.md":
+        return None
+    if skill_id and os.path.basename(os.path.dirname(real_path)) != str(skill_id):
+        return None
     if not any(_is_path_under_root(real_path, root) for root in allowed_roots):
         return None
     if not os.path.isfile(real_path):

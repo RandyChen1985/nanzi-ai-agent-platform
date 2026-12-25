@@ -66,3 +66,20 @@ def test_header_editor_supports_manual_context_and_credential_sources():
     assert "运行时注入 · 不在配置中落明文" in source
     assert "validateCustomHeaderRows" in helpers
     assert "serializeCustomHeaderRows" in helpers
+
+
+def test_frontend_reserved_header_list_blocks_host_and_hop_by_hop_headers():
+    source = HELPERS.read_text(encoding="utf-8")
+    start = source.index("const RESERVED_HEADER_NAMES = new Set([")
+    block = source[start:source.index("])", start)]
+
+    for name in (
+        "'host'",
+        "'connection'",
+        "'keep-alive'",
+        "'proxy-authorization'",
+        "'te'",
+        "'trailer'",
+        "'upgrade'",
+    ):
+        assert name in block

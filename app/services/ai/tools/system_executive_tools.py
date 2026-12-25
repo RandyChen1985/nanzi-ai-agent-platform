@@ -2622,7 +2622,7 @@ def _skill_md_meta_warnings(skill_md_path: str) -> list:
     if not match:
         return ["missing_frontmatter"]
     keys = set()
-    for line in match.group(1).splitlines():
+    for line in (match.group(1) or "").splitlines():
         if ":" in line:
             keys.add(line.split(":", 1)[0].strip().lower())
     if "name" not in keys:

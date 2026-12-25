@@ -173,3 +173,113 @@ async def test_polish_input_text_times_out(monkeypatch):
 
     with pytest.raises(asyncio.TimeoutError):
         await service.polish_input_text("那个报销怎么弄")
+
+
+def test_normalize_extracts_json_from_prose_and_code_fence():
+    """模型输出带解释文字 / 代码围栏时仍要能解析，不能只认整段裸 JSON。"""
+    from app.services.ai.input_polish_service import normalize_input_polish_result
+
+    raw = (
+        "以下是整理后的结果：\n```json\n"
+        + json.dumps(
+            {"suggestion": "请说明{金额}和}日期，方便我判断。", "changes": ["补了问题"], "questions": []},
+            ensure_ascii=False,
+        )
+        + "\n```\n如需再调整可以告诉我。"
+    )
+
+    result = normalize_input_polish_result(raw)
+
+    assert result["suggestion"] == "请说明{金额}和}日期，方便我判断。"
+    assert result["changes"] == ["补了问题"]
+
+
+def test_normalize_skips_stray_brace_before_json_object():
+    from app.services.ai.input_polish_service import normalize_input_polish_result
+
+    raw = '说明里的 { 不是 JSON；结果：{"suggestion": "请说明你要问的问题。"} 以上。'
+
+    assert normalize_input_polish_result(raw)["suggestion"] == "请说明你要问的问题。"
+
+
+def test_normalize_skips_valid_unrelated_json_before_result():
+    """前置一个合法但无关的对象时，仍要取后面真正带 suggestion 的结果。"""
+    from app.services.ai.input_polish_service import normalize_input_polish_result
+
+    raw = (
+        '前置示例 {"note": "demo"}；实际结果：'
+        '{"suggestion": "请说明你要问的问题。", "changes": ["补了范围"]}'
+    )
+
+    result = normalize_input_polish_result(raw)
+
+    assert result["suggestion"] == "请说明你要问的问题。"
+    assert result["changes"] == ["补了范围"]
+
+
+@pytest.mark.parametrize("suggestion", [
+    ["请说明你要问的问题。"],
+    {"text": "请说明你要问的问题。"},
+    123,
+    None,
+])
+def test_normalize_rejects_non_string_suggestion(suggestion):
+    """suggestion 不是字符串时不能 str() 成 Python repr 返回给用户。"""
+    from app.services.ai.input_polish_service import normalize_input_polish_result
+
+    raw = json.dumps({"suggestion": suggestion}, ensure_ascii=False)
+
+    with pytest.raises(ValueError):
+        normalize_input_polish_result(raw)
+
+
+def test_normalize_drops_non_string_list_items_instead_of_repr():
+    from app.services.ai.input_polish_service import normalize_input_polish_result
+
+    raw = json.dumps(
+        {
+            "suggestion": "请说明你要问的问题。",
+            "changes": [{"text": "补了问题"}, 3, "补了范围"],
+            "questions": [["是差旅吗？"], None, "哪一天？"],
+        },
+        ensure_ascii=False,
+    )
+
+    result = normalize_input_polish_result(raw)
+
+    assert result["changes"] == ["补了范围"]
+    assert result["questions"] == ["哪一天？"]
+
+
+@pytest.mark.asyncio
+async def test_polish_input_text_disables_thinking_and_restores_context(monkeypatch):
+    """输入优化要请求关闭思考模式，但不得污染调用方的 execution_options 上下文。"""
+    from app.core.context import execution_options_context
+    from app.services.ai import input_polish_service as service
+
+    captured = {}
+
+    class _FakeChat:
+        async def generate_text(self, messages, **kwargs):
+            return json.dumps({"suggestion": "请说明你要问的问题。"}, ensure_ascii=False)
+
+    async def fake_get_llm(**kwargs):
+        current = execution_options_context.get()
+        captured["thinking_enable"] = current.get("thinking_enable")
+        captured["model"] = current.get("model")
+        return SimpleNamespace()
+
+    monkeypatch.setattr(service.AgentConfigProvider, "get_configured_llm", fake_get_llm)
+    monkeypatch.setattr(service, "chat_client_from_handle", lambda handle: _FakeChat())
+
+    token = execution_options_context.set({"model": "chat-model"})
+    try:
+        result = await service.polish_input_text("那个报销怎么弄")
+
+        assert result["suggestion"] == "请说明你要问的问题。"
+        assert captured["thinking_enable"] is False
+        # 其它执行选项保留，调用结束后上下文恢复原样
+        assert captured["model"] == "chat-model"
+        assert execution_options_context.get() == {"model": "chat-model"}
+    finally:
+        execution_options_context.reset(token)

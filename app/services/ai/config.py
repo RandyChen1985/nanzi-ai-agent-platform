@@ -332,7 +332,8 @@ class AgentConfigProvider:
         api_protocol = getattr(runtime_model_info, "api_protocol", None) or "chat_completions"
         if api_protocol != "chat_completions":
             llm_kwargs["api_protocol"] = api_protocol
-        if runtime_model_info.registered_model is not None:
+        # 测试/旧调用方的轻量 runtime info 可能没有该字段；缺省按「非登记模型」处理。
+        if getattr(runtime_model_info, "registered_model", None) is not None:
             from app.services.ai.model_custom_headers import resolve_model_custom_headers
 
             custom_headers = await resolve_model_custom_headers(

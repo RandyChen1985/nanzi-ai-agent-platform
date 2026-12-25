@@ -1596,6 +1596,7 @@
         :allowed-agents="allowedAgents"
         :bound-dataset-count="datasetScopeBoundCount"
         :current-user="currentUser"
+        :auth-headers="embedAuthHeaders"
         :window-width="windowWidth"
         :approval-mode="config.approvalMode"
         :selected-model="effectiveOverrideModel"
@@ -2813,6 +2814,7 @@ import { shouldStartConversationHistoryLoad } from "@/utils/conversationHistoryR
 import { FIRST_SCREEN_SKELETON_TIMEOUT_MS, shouldStartThreadSkeleton, threadSkeletonRemainingVisibleMs } from "@/utils/embedFirstScreen";
 import { isApiSuccess } from "@/utils/apiEnvelope";
 import { isSkillForbidden } from "@/utils/skillForbidden";
+import { skillScopeIdentityKey } from "@/utils/skillFlowBadges";
 import { isSuspendedHistoryStatus, planHistorySync, shouldKeepRecoverySync } from "@/utils/runRecoverySync";
 import { computePinnedDrawerLayout } from "@/utils/pinnedDrawerLayout";
 import { planRecoveryCard, type RecoveryCardState } from "@/utils/recoveryCard";
@@ -5979,12 +5981,19 @@ const scopedPortalNavigationPayload = computed(() => {
   };
 });
 const resourceScopeEntryKey = (type: ResourceScopeGroupKey | string, item: any, index = 0) => {
+  if (type === 'skills') {
+    return `skills:${skillScopeIdentityKey(item?.scope, item?.id || item?.name)}`;
+  }
   const id = String(item?.id || item?.name || index);
   const scope = String(item?.scope || '').trim();
   return scope ? `${type}:${scope}:${id}` : `${type}:${id}`;
 };
 
-const resourceScopeEntriesMatch = (left: any, right: any) => {
+const resourceScopeEntriesMatch = (type: ResourceScopeGroupKey | string, left: any, right: any) => {
+  if (type === 'skills') {
+    return skillScopeIdentityKey(left?.scope, left?.id || left?.name)
+      === skillScopeIdentityKey(right?.scope, right?.id || right?.name);
+  }
   if (String(left?.id || '') !== String(right?.id || '')) return false;
   const leftScope = String(left?.scope || '').trim();
   const rightScope = String(right?.scope || '').trim();
@@ -5992,7 +6001,11 @@ const resourceScopeEntriesMatch = (left: any, right: any) => {
   return true;
 };
 
-const resourceEntryMatchesOption = (entry: any, option: any) => {
+const resourceEntryMatchesOption = (type: ResourceScopeGroupKey | string, entry: any, option: any) => {
+  if (type === 'skills') {
+    return skillScopeIdentityKey(entry?.scope, entry?.id || entry?.name)
+      === skillScopeIdentityKey(option?.scope, option?.id || option?.name);
+  }
   if (entry?.scope && option?.scope && String(entry.scope) !== String(option.scope)) return false;
   const eid = String(entry?.id ?? '').trim();
   const oid = String(option?.id ?? '').trim();
@@ -6008,14 +6021,15 @@ const resourceEntryMatchesOption = (entry: any, option: any) => {
   return false;
 };
 
-const remapScopeSelections = (items: any[], options: any[]) =>
+const remapScopeSelections = (items: any[], options: any[], type?: ResourceScopeGroupKey | string) =>
   (items || []).map((selected: any) => {
-    const matched = options.find((option: any) => resourceEntryMatchesOption(selected, option));
+    const matched = options.find((option: any) => resourceEntryMatchesOption(type || '', selected, option));
     return matched
       ? {
           ...selected,
           id: matched.id,
           name: matched.name || selected.name,
+          ...(matched.scope ? { scope: matched.scope } : {}),
           ...(matched.dataset_name ? { dataset_name: matched.dataset_name } : {}),
         }
       : selected;
@@ -6043,7 +6057,7 @@ const modalOrphanSelections = (type: ResourceScopeGroupKey) => {
   if (!resourceOptionsLoaded.value) return [];
   const options = resourceOptions[type] || [];
   if (!options.length) return [];
-  return modalDraftSelections(type).filter((item) => !options.some((option) => resourceEntryMatchesOption(item, option)));
+  return modalDraftSelections(type).filter((item) => !options.some((option) => resourceEntryMatchesOption(type, item, option)));
 };
 
 const modalResourceOrphanCount = computed(() =>
@@ -6077,7 +6091,7 @@ const modalSelectedChips = (type: ResourceScopeGroupKey) => {
 };
 
 const resourceModalOptionSelected = (type: ResourceScopeGroupKey, option: any) =>
-  modalDraftSelections(type).some((item) => resourceEntryMatchesOption(item, option));
+  modalDraftSelections(type).some((item) => resourceEntryMatchesOption(type, item, option));
 
 const resourceOptionInitial = (option: any) => String(option.name || option.id || '?').trim().charAt(0).toUpperCase();
 const resourceOptionAccent = (index: number) => ['bg-primary', 'bg-lime-500', 'bg-violet-500', 'bg-green-500', 'bg-teal-500'][index % 5] || 'bg-primary';
@@ -6125,7 +6139,7 @@ const toggleModalResourceOption = (type: ResourceScopeGroupKey, option: any) => 
   // 取消方向放行，否则禁用前保存过的历史项在弹窗里再也去不掉（禁用不该让人无法收拾现场）
   if (!selected && type === 'skills' && isSkillForbidden(option)) return;
   const items = selected
-    ? modalDraftSelections(type).filter((item) => !resourceEntryMatchesOption(item, option))
+    ? modalDraftSelections(type).filter((item) => !resourceEntryMatchesOption(type, item, option))
     : [
         ...modalDraftSelections(type),
         buildModalDraftOptionItem(option),
@@ -6136,18 +6150,18 @@ const toggleModalResourceOption = (type: ResourceScopeGroupKey, option: any) => 
 const toggleModalResourceGroup = (type: ResourceScopeGroupKey, options: any[], selectAll: boolean) => {
   let items = [...modalDraftSelections(type)];
   for (const option of options || []) {
-    const isSelected = items.some((item) => resourceEntryMatchesOption(item, option));
+    const isSelected = items.some((item) => resourceEntryMatchesOption(type, item, option));
     if (selectAll && !isSelected) {
       items.push(buildModalDraftOptionItem(option));
     } else if (!selectAll && isSelected) {
-      items = items.filter((item) => !resourceEntryMatchesOption(item, option));
+      items = items.filter((item) => !resourceEntryMatchesOption(type, item, option));
     }
   }
   resourceScopeModalDraft.value = { ...resourceScopeModalDraft.value, [type]: items };
 };
 
 const removeModalDraftResource = (type: ResourceScopeGroupKey, item: any) => {
-  const items = modalDraftSelections(type).filter((entry) => entry !== item && !resourceScopeEntriesMatch(entry, item));
+  const items = modalDraftSelections(type).filter((entry) => entry !== item && !resourceScopeEntriesMatch(type, entry, item));
   resourceScopeModalDraft.value = { ...resourceScopeModalDraft.value, [type]: items };
 };
 
@@ -6230,9 +6244,9 @@ const loadResourceOptions = async () => {
     for (const group of resourceOptionGroups) {
       const options = resourceOptions[group.key] || [];
       const key = group.key;
-      resourceScope.value[key] = remapScopeSelections(resourceScope.value[key], options);
+      resourceScope.value[key] = remapScopeSelections(resourceScope.value[key], options, key);
       if (showResourceScopeModal.value) {
-        resourceScopeModalDraft.value[key] = remapScopeSelections(resourceScopeModalDraft.value[key], options);
+        resourceScopeModalDraft.value[key] = remapScopeSelections(resourceScopeModalDraft.value[key], options, key);
       }
     }
     resourceOptionsLoaded.value = true;

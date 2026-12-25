@@ -26,6 +26,7 @@ def test_skill_scope_is_used_for_keys_and_removal():
     # 保证同名个人技能/公共技能不会互相覆盖。
     assert "resourceScopeEntryKey(type, item, index)" in source
     assert "scope ? `${type}:${scope}:${id}`" in source
-    assert "resourceScopeEntriesMatch(entry, item)" in source
+    assert "resourceScopeEntriesMatch(type, entry, item)" in source
+    assert "resourceEntryMatchesOption(type || '', selected, option)" in source
     assert "...(option.scope ? { scope: option.scope } : {})" in source
     assert "scope }" in source or "scope: option.scope" in source

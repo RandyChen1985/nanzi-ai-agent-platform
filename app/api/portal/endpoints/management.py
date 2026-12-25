@@ -2000,7 +2000,11 @@ async def delete_user(
     revoked_materialized_targets: list[tuple[str, str | None]] = []
     publication_rows = (
         await db.execute(
-            select(SkillPublication).where(SkillPublication.source_user_id == user_id)
+            select(SkillPublication)
+            .where(SkillPublication.source_user_id == user_id)
+            # 与并发审批/下架串行：不加行锁时两边可能各自基于旧状态写回，
+            # 出现「刚被管理员下架的版本又被删除用户流程当成已发布」的半写结果。
+            .with_for_update()
         )
     ).scalars().all()
     for publication in publication_rows:
@@ -2008,7 +2012,7 @@ async def delete_user(
             await db.execute(
                 select(SkillPublicationVersion).where(
                     SkillPublicationVersion.publication_id == publication.id
-                )
+                ).with_for_update()
             )
         ).scalars().all()
         recorded_materialized_path: str | None = None
@@ -2042,9 +2046,16 @@ async def delete_user(
                 revoked_platform_skill_ids.append(publication.platform_skill_id)
             publication.current_version = None
             publication.revoked_at = now
+            # 本次是删除作者触发的系统下架，不指向任何用户（读侧显示「系统」）。
+            publication.revoked_by = None
         if publication.status in {"PUBLISHED", "PENDING"}:
             publication.status = "UNPUBLISHED"
-        publication.revoked_by = None
+        if publication.revoked_by == user_id:
+            # 已被其他管理员下架的历史记录必须保留下架人审计；只有下架人是
+            # 即将被删除的本人时，才为外键约束解绑。这里必须是独立 if：
+            # 重新提交后的记录可能 status=PENDING 但仍带着上一次自下架的 revoked_by，
+            # 若用 elif 会被上面的状态归一分支跳过，留下悬空外键。
+            publication.revoked_by = None
         publication.source_user_id = None
         publication.updated_at = now
 

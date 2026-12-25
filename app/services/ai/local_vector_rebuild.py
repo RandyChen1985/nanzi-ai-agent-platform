@@ -390,7 +390,14 @@ async def start_local_vector_rebuild(*, trigger: str = "manual") -> Optional[str
             task_id=task_id,
             meta={"trigger": trigger},
         )
-        task = asyncio.create_task(_run_local_vector_rebuild(task_id, trigger, r))
+        from app.core.dependencies import background_task_context_without_current_user
+
+        # 全量本地向量重构替所有用户执行，不能继承触发请求的管理员身份（否则模型
+        # 自定义请求头里的 {user.*} 会按管理员展开）；创建时显式换一份清空的上下文。
+        task = asyncio.create_task(
+            _run_local_vector_rebuild(task_id, trigger, r),
+            context=background_task_context_without_current_user(),
+        )
     except BaseException:
         await lock.release(task_id)
         raise

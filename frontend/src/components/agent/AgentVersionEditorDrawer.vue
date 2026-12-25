@@ -24,6 +24,7 @@ import { mcpToolDisplayName } from '../../utils/mcpToolDisplayName';
 import { getTemperatureGuidance } from '../../utils/temperatureGuidance';
 import { selectableLlmModels } from '../../utils/modelSelect';
 import { FORBIDDEN_SKILL_BADGE, forbiddenSkillReason, isSkillForbidden } from '@/utils/skillForbidden';
+import { isSkillEnabled } from '@/utils/skillEnabled';
 
 type VersionConfigStep = 'agent' | 'model' | 'tools' | 'prompt' | 'welcome' | 'review';
 type ToolGroup = { label: string; icon: string; tools: any[] };
@@ -184,6 +185,11 @@ const isSearching = computed(() => props.toolSearchQuery.trim().length > 0);
 // 所以两种过滤态都强制展开，且都不写回折叠集合。
 const isFiltering = computed(() => isSearching.value || props.onlySelectedTools);
 
+/** 已停用（enabled 非真值）的技能与 forbidden 一样：历史已选的可以取消，不能新选。 */
+const isSkillDisabled = (skill: SkillItem) => !isSkillEnabled(skill.enabled);
+const isSkillUnavailable = (skill: SkillItem) =>
+  isSkillForbidden(skill) || isSkillDisabled(skill);
+
 /**
  * 技能候选按来源分组：个人技能排在前面。
  *
@@ -204,28 +210,47 @@ const skillGroups = computed(() => {
   ]
     .filter((bucket) => bucket.items.length > 0)
     .map((bucket) => {
-      const selectable = bucket.items.filter((skill) => !isSkillForbidden(skill));
+      const selectable = bucket.items.filter((skill) => !isSkillForbidden(skill))
+        .filter((skill) => !isSkillDisabled(skill));
       const hasSelectedForbidden = bucket.items.some(
         (skill) => isSkillForbidden(skill) && props.isSkillSelected(skill.id)
       );
+      const hasSelectedDisabled = bucket.items.some(
+        (skill) => isSkillDisabled(skill) && props.isSkillSelected(skill.id)
+      );
       return {
         ...bucket,
-        // 被禁技能不在「全选」集合内：跳过它们；若历史版本已经选中过某被禁项，
+        // 被禁 / 已停用的技能不在「全选」集合内：跳过它们；若历史版本已经选中过，
         // 仍允许通过「取消全选」把它一并移除。
         allSelected: (() => {
           if (selectable.length > 0) {
             return selectable.every((skill) => props.isSkillSelected(skill.id));
           }
-          return hasSelectedForbidden;
+          return hasSelectedForbidden || hasSelectedDisabled;
         })(),
-        canToggleAll: selectable.length > 0 || hasSelectedForbidden,
+        canToggleAll: selectable.length > 0 || hasSelectedForbidden || hasSelectedDisabled,
       };
     });
 });
 
-/** 被禁且未选中的技能不可点；已经选过的允许勾掉（否则历史配置永远摘不掉）。 */
+/** 被禁 / 已停用且未选中的技能不可点；已经选过的允许勾掉（否则历史配置永远摘不掉）。 */
 const isSkillLocked = (skill: SkillItem) =>
-  isSkillForbidden(skill) && !props.isSkillSelected(skill.id);
+  isSkillUnavailable(skill) && !props.isSkillSelected(skill.id);
+
+/** 已选中的被禁/停用技能仍可取消勾选，title 不能继续写「无法勾选」。 */
+const skillCardTitle = (skill: SkillItem): string | undefined => {
+  if (isSkillForbidden(skill)) {
+    return isSkillLocked(skill)
+      ? forbiddenSkillReason(skill, '勾选')
+      : '已禁用，已选中，点击可取消勾选';
+  }
+  if (isSkillDisabled(skill)) {
+    return props.isSkillSelected(skill.id)
+      ? '该技能已停用；取消勾选并保存即可从白名单移除'
+      : '该技能已停用，无法勾选';
+  }
+  return undefined;
+};
 
 /** 技能来源页签：我的技能 / 平台技能 */
 const activeSkillScope = ref<'personal' | 'global'>('personal');
@@ -1956,7 +1981,7 @@ const externalCreationMissingFields = computed(() => {
                       :key="`${skill.scope || 'global'}:${skill.id}`"
                       @click="!isSkillLocked(skill) && emit('toggleSkill', skill.id)"
                       class="tool-card"
-                      :title="isSkillForbidden(skill) ? forbiddenSkillReason(skill, '勾选') : undefined"
+                      :title="skillCardTitle(skill)"
                       :class="[
                         isSkillSelected(skill.id) ? 'tool-card--selected' : '',
                         !canEditVersion
@@ -1984,6 +2009,10 @@ const externalCreationMissingFields = computed(() => {
                             v-if="isSkillForbidden(skill)"
                             class="text-[9px] px-1 rounded font-sans font-normal bg-red-50 text-red-600"
                           >{{ FORBIDDEN_SKILL_BADGE }}</span>
+                          <span
+                            v-else-if="isSkillDisabled(skill)"
+                            class="text-[9px] px-1 rounded font-sans font-normal bg-amber-50 text-amber-700"
+                          >已停用</span>
                         </div>
                         <div class="text-[10px] text-gray-400 mt-0.5 font-mono flex items-center gap-1 flex-wrap">
                           <span>{{ skill.id }}</span>

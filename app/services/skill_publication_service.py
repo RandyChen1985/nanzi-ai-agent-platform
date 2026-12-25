@@ -170,7 +170,15 @@ def _validate_skill_id(skill_id: str) -> None:
 
 
 def _assert_inside(root: str, path: str) -> None:
-    if os.path.commonpath([os.path.abspath(root), os.path.abspath(path)]) != os.path.abspath(root):
+    """拒绝对 root 之外的路径操作；同时解析软链接，避免词法路径看似在根内。"""
+
+    real_root = os.path.realpath(root)
+    real_path = os.path.realpath(path)
+    try:
+        inside = os.path.commonpath([real_root, real_path]) == real_root
+    except ValueError as exc:
+        raise ValueError("skill path escapes root") from exc
+    if not inside:
         raise ValueError("skill path escapes root")
 
 
@@ -206,6 +214,10 @@ def _walk_files(root: str):
 def validate_snapshot_tree(root: str) -> SnapshotStats:
     """Validate a skill tree and calculate a deterministic content fingerprint."""
 
+    # 快照根自身也必须检查：Path.resolve() 会把根软链解析到目标目录，
+    # 后续逐项校验只看「解引用后的根」与子项，于是根软链可把根外目录整棵复制走。
+    if os.path.islink(str(root)):
+        raise ValueError("snapshot root must not be a symlink")
     root_path = Path(root).resolve()
     skill_md = root_path / "SKILL.md"
     if not skill_md.is_file() or skill_md.is_symlink():
@@ -239,6 +251,8 @@ def copy_tree_contents(source: Path, target: Path) -> None:
     快照会被复制进别人的个人技能目录，跟随链接会把技能目录之外的任意文件
     （例如密钥、其它用户的技能）一并带过去。
     """
+    if source.is_symlink():
+        raise ValueError("symlink files are not publishable")
     target.mkdir(parents=True, exist_ok=True)
     for entry in sorted(source.iterdir(), key=lambda item: item.name):
         destination = target / entry.name
@@ -274,6 +288,8 @@ def create_personal_skill_snapshot(
         personal_root, skill_id
     ) or os.path.abspath(os.path.join(personal_root, skill_id))
     _assert_inside(personal_root, source_path)
+    if os.path.islink(source_path):
+        raise ValueError("symlink files are not publishable")
     if not os.path.isdir(source_path):
         raise FileNotFoundError("personal skill does not exist")
     stats = validate_snapshot_tree(source_path)
@@ -344,7 +360,7 @@ def _write_platform_metadata(
     managed_keys = ("platform_skill_id", "publication_version", "publication_id", "enabled")
     match = SKILL_FRONTMATTER_PATTERN.match(content)
     if match:
-        block = match.group(1)
+        block = match.group(1) or ""
         base_indent = _frontmatter_root_indent(block)
         frontmatter = []
         for raw_line in block.splitlines():

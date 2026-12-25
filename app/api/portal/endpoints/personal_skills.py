@@ -697,7 +697,10 @@ async def download_personal_skill_file(
 ):
     """下载个人技能包内的单个文件。"""
     try:
+        from app.api.portal.endpoints.skills import _validate_visible_relative_path
+
         file_path = _validate_personal_skill_path(user, skill_id, path)
+        _validate_visible_relative_path(path)
         if not os.path.isfile(file_path):
             raise HTTPException(status_code=404, detail="文件不存在")
         filename = os.path.basename(file_path)
@@ -762,8 +765,11 @@ async def get_personal_skill_file(
     user: dict = Depends(require_api_key),
 ):
     try:
+        from app.api.portal.endpoints.skills import _validate_visible_relative_path
+
         file_path = _validate_personal_skill_path(user, skill_id, path)
-        if not os.path.exists(file_path):
+        _validate_visible_relative_path(path)
+        if not os.path.isfile(file_path):
             raise HTTPException(status_code=404, detail="文件不存在")
 
         _, ext = os.path.splitext(file_path.lower())
@@ -815,9 +821,7 @@ async def edit_personal_skill_file(
                     status_code=400,
                     detail=f"技能 {skill_id} 文件数已达上限（{MAX_FILES_PER_DIRECTORY} 个）",
                 )
-        existing_bytes = await asyncio.to_thread(
-            _directory_total_bytes, skill_root, stop_above=MAX_EXTRACTED_BYTES
-        )
+        existing_bytes = await asyncio.to_thread(_directory_total_bytes, skill_root)
         old_size = os.path.getsize(file_path) if os.path.isfile(file_path) else 0
         if existing_bytes - old_size + len(encoded_bytes) > MAX_EXTRACTED_BYTES:
             raise HTTPException(
@@ -952,9 +956,7 @@ async def upload_personal_skill_file(
             10 * 1024 * 1024,
             too_large_detail="上传文件大小超出 10MB 限制",
         )
-        existing_bytes = await asyncio.to_thread(
-            _directory_total_bytes, skill_root, stop_above=MAX_EXTRACTED_BYTES
-        )
+        existing_bytes = await asyncio.to_thread(_directory_total_bytes, skill_root)
         old_size = os.path.getsize(target_path) if os.path.isfile(target_path) else 0
         if existing_bytes - old_size + len(content) > MAX_EXTRACTED_BYTES:
             raise HTTPException(

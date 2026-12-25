@@ -86,6 +86,33 @@ _REMOTE_DATA_DIR = "data"
 _REMOTE_SKILLS_DIR = "skills"
 _REMOTE_SESSIONS_DIR = "sessions"
 
+#: 同一 SSH 账号下的用户隔离根；实际工作区在 ``<remote_workdir>/.nanzi-users/<user_key>``。
+SSH_USER_ROOT_DIRNAME = ".nanzi-users"
+
+
+def ssh_user_remote_workdir(
+    base_remote_workdir: str | None,
+    skill_namespace: str | None,
+) -> str:
+    """返回某个用户在 SSH 远端真正的工作区根。
+
+    提示词、目录清单、路径翻译与 :class:`SshWorkspace` 必须共用这一处，不能各自
+    拼 ``<remote_workdir>/skills/<user_key>``（Bash 的 cwd 已经下移到用户根）。
+    """
+    base = str(base_remote_workdir or SSH_REMOTE_WORKDIR).strip().rstrip("/")
+    base = base or SSH_REMOTE_WORKDIR
+    namespace = str(skill_namespace or "").strip().strip("/")
+    if not namespace:
+        return base
+    if (
+        namespace in {".", ".."}
+        or "/" in namespace
+        or "\\" in namespace
+        or not re.fullmatch(r"[A-Za-z0-9._-]+", namespace)
+    ):
+        raise ValueError(f"invalid skill_namespace: {skill_namespace!r}")
+    return posixpath.join(base, SSH_USER_ROOT_DIRNAME, namespace)
+
 
 @dataclass(frozen=True)
 class _ExecResult:
@@ -345,7 +372,10 @@ class SshWorkspace(WorkspaceBase):
         self.auth_type = (auth_type or "password").lower()
         self.password = password or ""
         self.private_key = private_key or ""
-        self.remote_workdir = remote_workdir or SSH_REMOTE_WORKDIR
+        self.base_remote_workdir = remote_workdir or SSH_REMOTE_WORKDIR
+        # 内部访问（read/glob/bash cwd）必须落在用户自己的根下；只把 skills 子目录
+        # 命名空间化仍会让同根下其它用户的 skills / sessions / data 可被相对路径枚举。
+        self.remote_workdir = self.base_remote_workdir
         self.workdir = self.remote_workdir
         # 技能副本按用户隔离：同一个远端工作区若被多个账号共用，不加命名空间时
         # 「第一个用户先 seed 就占住全平台 skills/」——后登录的人能读到前一人的技能，
@@ -360,13 +390,12 @@ class SshWorkspace(WorkspaceBase):
             ):
                 raise ValueError(f"invalid skill_namespace: {skill_namespace!r}")
         self.skill_namespace = raw_ns
-        self.skills_dir = posixpath.join(
-            self.remote_workdir,
-            _REMOTE_SKILLS_DIR,
-            self.skill_namespace,
-        ) if self.skill_namespace else posixpath.join(
-            self.remote_workdir, _REMOTE_SKILLS_DIR
-        )
+        if self.skill_namespace:
+            self.remote_workdir = ssh_user_remote_workdir(
+                self.base_remote_workdir, self.skill_namespace
+            )
+        self.workdir = self.remote_workdir
+        self.skills_dir = posixpath.join(self.remote_workdir, _REMOTE_SKILLS_DIR)
 
         # ── seed-only ───────────────────────────────────────────
         self.default_mcps: list[MCPClient] = list(default_mcps or [])
@@ -1101,10 +1130,10 @@ class SshWorkspace(WorkspaceBase):
         if recorded == fingerprint:
             self._last_seeded_fingerprint = fingerprint
             return
-        if listed and not recorded:
-            # 没有平台指纹的既有目录（管理员手工放的 / 历史无命名空间目录）不擅自销毁。
-            return
-        if listed and recorded:
+        if listed:
+            # 这个目录由平台按用户独占管理（skill_namespace 非空）。管理员手工放的
+            # 内容不属于这里的契约：指纹文件被删或快照过期时都必须清空重播种，
+            # 否则用户只需 rm 指纹就能让已禁用/下架的旧技能永久残留。
             wiped = await self._exec(
                 f"rm -rf {shlex.quote(self.skills_dir)} && "
                 f"mkdir -p {shlex.quote(self.skills_dir)}"

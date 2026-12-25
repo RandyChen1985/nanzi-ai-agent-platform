@@ -2670,10 +2670,18 @@ const selectedToolsCount = computed(() => {
   return others + (hasDelegation ? 1 : 0);
 });
 const selectedSkillsCount = computed(() => versionForm.value.skills?.length ?? 0);
-/** 可选技能（平台 + 个人，同名已由后端去重为一条） */
-const enabledSkills = computed(() =>
-  availableSkills.value.filter((s) => isSkillEnabled(s.enabled))
-);
+/**
+ * 可选技能（平台 + 个人，同名已由后端去重为一条）。
+ *
+ * 已启用候选之外，还要保留「当前版本已绑定、之后被停用」的技能：一刀切过滤会让
+ * 白名单里的 id 在列表里凭空消失，用户只看到「已选 1/0」却无法取消勾选。
+ */
+const enabledSkills = computed(() => {
+  const selectedIds = new Set((versionForm.value.skills || []).map((id) => String(id)));
+  return availableSkills.value.filter(
+    (s) => isSkillEnabled(s.enabled) || selectedIds.has(String(s.id)),
+  );
+});
 
 /**
  * 已勾选但已不存在的技能数。
@@ -3109,31 +3117,51 @@ const removeStaleToolRefs = (names: string[]) => {
   }
 };
 
+/**
+ * 工具 / 技能候选请求令牌：快速切换智能体（版本）时只认最后一次请求。
+ * 否则旧响应会按旧智能体的 forbidden 口径覆盖新编辑器里的候选；
+ * 技能清单还必须带 agent_id，才能拿到「全局 ∪ 该智能体」的禁用标记。
+ */
+let fetchToolsRequestSeq = 0;
 const fetchTools = async () => {
+  const requestSeq = ++fetchToolsRequestSeq;
+  const isCurrent = () => requestSeq === fetchToolsRequestSeq;
+  const agentId = String(selectedAgent.value?.id || '').trim();
+  // 切换智能体/版本时 openVersionModal 不会 await 本次请求：旧候选里的 forbidden
+  // 标记属于上一个智能体，加载期间绝不能被 toggleSkill 等逻辑继续当成新智能体的状态。
+  availableSkills.value = [];
   try {
     const res = await toolApi.list();
+    if (!isCurrent()) return;
     dynamicTools.value = res.data;
 
     // Fetch MCP tools
     try {
       const mcpRes = await axios.get('/api/portal/tools/mcp');
+      if (!isCurrent()) return;
       mcpTools.value = Array.isArray(mcpRes.data) ? mcpRes.data : (mcpRes.data.data || []);
     } catch (e) {
+      if (!isCurrent()) return;
       console.warn("MCP tools not loaded");
+      mcpTools.value = [];
     }
 
     try {
       const scriptRes = await scriptToolApi.list();
+      if (!isCurrent()) return;
       scriptTools.value = Array.isArray(scriptRes.data) ? scriptRes.data : (scriptRes.data as any)?.data || [];
     } catch (e) {
+      if (!isCurrent()) return;
       console.warn("Script tools not loaded");
       scriptTools.value = [];
     }
 
     try {
       const capRes = await scriptToolApi.capabilities();
+      if (!isCurrent()) return;
       scriptToolSupported.value = capRes.data?.script_tool_supported !== false;
     } catch (e) {
+      if (!isCurrent()) return;
       // 能力接口失败时放行，避免把「查不到」误判成「不支持」而藏掉整个工具组
       console.warn("Script tool capabilities not loaded");
       scriptToolSupported.value = true;
@@ -3141,15 +3169,23 @@ const fetchTools = async () => {
 
     try {
       // include_personal：智能体白名单是硬边界，个人技能必须能在这里勾选到，
-      // 否则用户自己的技能会被无声挡在该智能体之外
-      const skillsRes = await axios.get('/api/portal/skills', { params: { include_personal: true } });
+      // 否则用户自己的技能会被无声挡在该智能体之外。
+      // agent_id：forbidden 必须按「全局 ∪ 该智能体」算，否则只在本智能体被禁的技能
+      // 会显示成可勾选，挂上后被运行时静默丢弃。
+      const skillsRes = await axios.get('/api/portal/skills', {
+        params: { include_personal: true, agent_id: agentId || undefined },
+      });
+      if (!isCurrent()) return;
       availableSkills.value = Array.isArray(skillsRes.data) ? skillsRes.data : (skillsRes.data.data || []);
     } catch (e) {
+      if (!isCurrent()) return;
       console.warn("Skills not loaded");
       availableSkills.value = [];
     }
   } catch (e) {
+    if (!isCurrent()) return;
     console.error("Failed to fetch dynamic tools", e);
+    dynamicTools.value = [];
   }
 };
 

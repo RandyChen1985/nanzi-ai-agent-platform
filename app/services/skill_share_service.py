@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import re
@@ -125,6 +126,8 @@ def create_share_snapshot(*, source_path: str, share_id: str) -> ShareSnapshot:
 
     _validate_share_id(share_id)
     source = Path(os.path.abspath(source_path))
+    if source.is_symlink():
+        raise ValueError("symlink files are not publishable")
     if not source.is_dir():
         raise FileNotFoundError("personal skill does not exist")
     stats = validate_snapshot_tree(str(source))
@@ -218,7 +221,9 @@ def resolve_target_skill_id(skills_root: str, preferred_skill_id: str) -> str:
 
 def _is_skill_id_taken(skills_root: str, skill_id: str) -> bool:
     """该 ID 在接收人技能库里是否已被占用（平铺与 ``.seed`` 都算）。"""
-    if os.path.exists(os.path.join(skills_root, skill_id)):
+    # 用 lexists：悬空软链在 os.path.exists 下是 False，但 materialize 的
+    # os.replace 会撞 OSError/EEXIST，连续选同一个名字到耗尽后变 500。
+    if os.path.lexists(os.path.join(skills_root, skill_id)):
         return True
     # 平铺不存在时再看 .seed：platform 副本被 resolve_personal_skill_dir 视为不存在，
     # 与「个人技能列表里看不到它」保持一致，不会把公共技能名让给个人。
@@ -249,12 +254,21 @@ def materialize_share_snapshot(
             if copied.content_sha256 != stats.content_sha256:
                 raise ValueError("materialized skill changed while copying")
             target = Path(root) / skill_id
-            if target.exists():
+            if os.path.lexists(target):
                 # 并发下别人刚占了同一个 ID：换个后缀重试，而不是覆盖
                 last_error = FileExistsError(skill_id)
                 shutil.rmtree(staged, ignore_errors=True)
                 continue
-            os.replace(str(staged), str(target))
+            try:
+                os.replace(str(staged), str(target))
+            except OSError as exc:
+                # 抢占发生在 exists 检查之后、rename 之前时，POSIX 会以
+                # EEXIST/ENOTEMPTY 拒绝覆盖非空目录；换后缀重试，不把并发当 500。
+                if exc.errno in (errno.EEXIST, errno.ENOTEMPTY):
+                    last_error = FileExistsError(skill_id)
+                    shutil.rmtree(staged, ignore_errors=True)
+                    continue
+                raise
             return MaterializedShare(
                 skill_id=skill_id,
                 materialized_path=str(target),
@@ -717,6 +731,10 @@ async def accept_share(
         raise ShareConflictError("该分享已处理")
 
     snapshot_path = row.snapshot_path
+    try:
+        _assert_inside(share_snapshot_root(), str(snapshot_path or ""))
+    except ValueError as exc:
+        raise ShareConflictError("分享内容已损坏，请让分享人重新分享") from exc
     if not snapshot_path or not os.path.isdir(snapshot_path):
         raise ShareConflictError("分享内容已损坏，请让分享人重新分享")
 

@@ -57,7 +57,7 @@ def _function_body(name: str, end_marker: str) -> str:
 
 
 def test_rename_and_toggle_report_failures_with_backend_reason():
-    rename = _function_body("submitRename", "const deleteSkill = (skillId: string)")
+    rename = _function_body("submitRename", "const deleteSkill = (skillId: string, scope")
     toggle = _function_body("toggleSkillStatus", "// 查看技能详情与抽屉挂载")
 
     # 失败 → 可见错误提示，且带上后端原因
@@ -81,7 +81,7 @@ def test_rename_and_toggle_report_failures_with_backend_reason():
 
 
 def test_rename_validates_empty_and_illegal_id_visibly():
-    rename = _function_body("submitRename", "const deleteSkill = (skillId: string)")
+    rename = _function_body("submitRename", "const deleteSkill = (skillId: string, scope")
     assert "showToast('技能 ID 不能为空', 'warning')" in rename
     assert "showToast('技能 ID 仅支持英文、数字、中划线和下划线', 'warning')" in rename
     # 弹窗保持打开才能补填：校验分支不得顺手把 renameDialog 置空
@@ -99,7 +99,7 @@ def test_reference_sync_summary_drives_both_toasts():
     assert "const summarizeReferenceSync" in source
     assert "data?.synced" in source and "data?.warnings" in source
 
-    rename = _function_body("submitRename", "const deleteSkill = (skillId: string)")
+    rename = _function_body("submitRename", "const deleteSkill = (skillId: string, scope")
     assert "const { syncedCount, warnings } = summarizeReferenceSync(response.data?.data)" in rename
     # 成功提示要反映「已同步 N 处引用；有 N 条警告」
     assert "已同步 ${syncedCount} 处引用" in rename

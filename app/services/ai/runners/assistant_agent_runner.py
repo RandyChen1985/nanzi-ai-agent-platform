@@ -3003,14 +3003,26 @@ class AssistantAgentRunner(BaseExecutor):
             from app.services.config_service import ConfigService, resolve_effective_sandbox_policy
             from app.services.ai.runtime.agentscope.workspace import (
                 resolve_sandbox_logical_root,
+                resolve_sandbox_user_key,
             )
+            from app.utils.context import current_user_info
 
             display_sandbox_policy = resolve_effective_sandbox_policy(
                 await ConfigService.get("sandbox_policy", "local"), "local"
             )
-            # e2b 的逻辑根是 /home/user/workspace、ssh 由管理员配置，展示不能写死 /workspace。
+            display_user_info = current_user_info() or {}
+            display_user_key = resolve_sandbox_user_key(
+                user_id=display_user_info.get("user_id") or display_user_info.get("id"),
+                user_name=display_user_info.get("user_name") or display_user_info.get("username"),
+                user_info=display_user_info,
+            )
+            # e2b 的逻辑根是 /home/user/workspace、ssh 是配置根下的当前用户目录，
+            # 展示不能写死 /workspace，也不能用 SSH 的账号公共根。
             display_logical_root = (
-                await resolve_sandbox_logical_root(display_sandbox_policy) or "/workspace"
+                await resolve_sandbox_logical_root(
+                    display_sandbox_policy, user_key=display_user_key
+                )
+                or "/workspace"
             )
         except Exception:  # pragma: no cover - 展示层降级
             display_sandbox_policy = None

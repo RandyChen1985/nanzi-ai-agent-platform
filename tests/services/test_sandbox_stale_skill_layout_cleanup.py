@@ -134,7 +134,9 @@ def test_cleanup_skips_active_layout_with_team_suffix(tmp_path, monkeypatch):
     """活跃缓存键带团队后缀 `-t<sig>` 时，同样视为本用户正在使用，不可误删。"""
     host = _host(tmp_path)
     _seed(host, "old-layout", "alpha")
-    cache_key = f"{tmp_path}::user-1::old-layout-tdeadbeef::workspace"
+    # 团队挂载签名是 12 位十六进制（见 team_mount_signature）；这里曾误写成 8 位，
+    # 导致 _strip_team_suffix 根本认不出后缀，用例在 HEAD 即为失败。
+    cache_key = f"{tmp_path}::user-1::old-layout-tdeadbeefcafe::workspace"
     monkeypatch.setattr(ws, "_docker_workspace_cache", {cache_key: object()})
     monkeypatch.setattr(ws, "_k8s_workspace_cache", {})
 

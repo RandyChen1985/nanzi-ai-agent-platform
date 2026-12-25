@@ -53,6 +53,7 @@ import {
 import {
   customHeaderRowsCount,
   customHeaderRowsFromModel,
+  customHeaderSource,
   serializeCustomHeaderRows,
   validateCustomHeaderRows,
   type ModelCustomHeaderRow,
@@ -657,6 +658,8 @@ const canReuseSavedApiKey = computed(() => Boolean(
     isEditingModel.value
     && modelForm.value.id
     && modelForm.value.has_api_key
+    // 后端已禁止把旧静态 Key 随地址/供应商/类型变更带走：目标一变就视为需要重新填。
+    && credentialStatusContextKey.value === currentCredentialTargetKey.value
 ))
 
 const apiKeyCredentialId = computed(() => String(modelForm.value.api_key_credential_id || '').trim())
@@ -1727,6 +1730,14 @@ const openModelModalInternal = (model?: AIModel, isClone = false) => {
 const cloneModel = (model: AIModel) => {
     const keepsCredential = Boolean(String(model.api_key_credential_id || '').trim())
     openModelModal(model, true)
+    // 固定请求头值可能是网关令牌，不能跟随“复制配置”带到新模型/新地址；
+    // 凭据绑定行只含 credential_id、{user.*} 上下文表达式只含占位符（运行时解析），
+    // 都可继续保留。
+    customHeaderRows.value = customHeaderRows.value.map((row) => (
+        customHeaderSource(row) !== 'manual'
+            ? row
+            : { ...row, value: '', stashValue: '' }
+    ))
     if (keepsCredential) {
         if (model.api_key_credential_status === 'unavailable') {
             showToast({
@@ -1740,7 +1751,7 @@ const cloneModel = (model: AIModel) => {
         showToast({
             type: 'success',
             title: '已复制配置，凭据引用一并保留',
-            description: `原模型引用的系统共享凭据「${model.api_key_credential_name || model.api_key_credential_id}」会继续被新模型引用；手填 API Key 仍不会带过去。`,
+            description: `原模型引用的系统共享凭据「${model.api_key_credential_name || model.api_key_credential_id}」会继续被新模型引用；手填 API Key 与自定义请求头的固定值不会带过去。`,
             duration: 6000,
         })
         return
@@ -1748,7 +1759,7 @@ const cloneModel = (model: AIModel) => {
     showToast({
         type: 'warning',
         title: '已复制配置，但 API Key 需要重新填写',
-        description: '出于安全，原模型的密钥不会带到新模型；请填入该供应商的密钥后再「测试连接」或「加载模型列表」。',
+        description: '出于安全，原模型的密钥不会带到新模型；手填 API Key 与自定义请求头的固定值同样不会复制，请填入该供应商的密钥后再「测试连接」或「加载模型列表」。',
         duration: 6000,
     })
 }

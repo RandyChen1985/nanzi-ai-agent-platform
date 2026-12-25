@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import contextvars
 import threading
 import time
 from collections import OrderedDict
@@ -31,6 +32,12 @@ logger = logging.getLogger(__name__)
 
 FORBIDDEN_SKILL_RESOURCE_TYPE = "forbidden_skill"
 
+#: 同一次 ``get_forbidden_skill_ids`` 调用是否真的解析成功（用于 stable 语义）。
+#: 不能靠缓存写入时间判断：并发 clear 会让成功结果因 epoch 已变而不回写缓存。
+_forbidden_skill_resolution: contextvars.ContextVar[
+    Optional[Tuple[set[str], bool]]
+] = contextvars.ContextVar("forbidden_skill_resolution", default=None)
+
 # 同步读缓存的绝对有效期（秒）。它只是"最后一次异步查询结果"的副本，而每个真正的
 # 判定边界（会话开始、/api/v1/chat/fs 请求、原生文件工具调用）都会先异步刷新一遍
 # （见 ``prime_forbidden_skill_cache``），实际陈旧窗口远小于这个数。
@@ -43,6 +50,10 @@ _FORBIDDEN_SKILL_CACHE_MAX_ENTRIES = 512
 # key = 规范化后的 user_id 字符串；value = (写入时刻 monotonic, 禁用技能 id 集合)
 _forbidden_skill_cache: "OrderedDict[str, Tuple[float, frozenset[str]]]" = OrderedDict()
 _forbidden_skill_cache_lock = threading.RLock()
+#: 缓存代际：每次清空/失效都 +1。异步查库开始前记下代际，写回时若代际已变
+#: （期间有人清了缓存或写入了新结果）就丢弃这次写入，避免并发查库的旧值把
+#: 已刷新过的缓存重新污染成旧权限。
+_forbidden_skill_cache_epoch = 0
 
 # 跨 Worker 权限变更版本号：任一 Worker 撤销权限或修改禁用技能时递增 Redis 计数，
 # 其他 Worker 预热前读到新版本即刻清空本进程内存缓存，消除最长 60s 绕过窗口。
@@ -50,9 +61,40 @@ SKILL_ACCESS_CACHE_VERSION_KEY = "sys:skills:access_cache_ver"
 _seen_skill_access_cache_version: Optional[str] = None
 
 
-async def bump_skill_access_cache_version(redis: Any = None) -> None:
+def _clear_local_skill_access_caches(*, reason: str) -> None:
+    """清掉本进程的三份技能访问缓存（禁用集合 / 平台管理员 / 技能发现）。"""
+    clear_forbidden_skill_cache()
+    try:
+        from app.services.ai.skills.platform_admin import clear_platform_skill_admin_cache
+
+        clear_platform_skill_admin_cache()
+    except Exception:
+        pass
+    try:
+        from app.services.ai.runtime.agentscope.workspace import (
+            invalidate_skill_discovery_cache,
+        )
+
+        invalidate_skill_discovery_cache(reason=reason)
+    except Exception:
+        pass
+
+
+async def bump_skill_access_cache_version(
+    redis: Any = None, *, clear_local: bool = True
+) -> None:
     """递增 Redis 全局版本号，通知其他 Worker 即刻失效技能访问进程内缓存。"""
     global _seen_skill_access_cache_version
+    # 无论 Redis 是否可用，先清本进程三份缓存：bump 的语义是"权限/技能配置变了"，
+    # Redis 抖动不能成为本 Worker 继续用旧权限的理由（历史实现把清理写在 incr
+    # 成功之后，Redis 一挂本进程缓存就整段跳过）。
+    # 调用方（permission_service）已经在同一次失效里显式清过本地缓存时，
+    # 可传 ``clear_local=False`` 避免重复清空（也保住"一次失效只清一次"的契约）。
+    if clear_local:
+        try:
+            _clear_local_skill_access_caches(reason="skill_access_cache_version_bumped")
+        except Exception:
+            logger.debug("[forbidden] 本进程技能缓存清理失败", exc_info=True)
     try:
         client = redis
         if client is None:
@@ -64,26 +106,7 @@ async def bump_skill_access_cache_version(redis: Any = None) -> None:
             if new_ver is not None:
                 # bump 会覆盖 _seen 到新值；若本 Worker 还没看见别的 Worker 在上一次
                 # bump 里做的权限撤销，只写 _seen 会让那次失效永远被跳过。所以本地
-                # 三份缓存（禁用集合/管理员/技能发现）也一并作废，再记录新版本。
-                clear_forbidden_skill_cache()
-                try:
-                    from app.services.ai.skills.platform_admin import (
-                        clear_platform_skill_admin_cache,
-                    )
-
-                    clear_platform_skill_admin_cache()
-                except Exception:
-                    pass
-                try:
-                    from app.services.ai.runtime.agentscope.workspace import (
-                        invalidate_skill_discovery_cache,
-                    )
-
-                    invalidate_skill_discovery_cache(
-                        reason="skill_access_cache_version_bumped"
-                    )
-                except Exception:
-                    pass
+                # 三份缓存已在上面无条件作废，这里只需记录新版本。
                 _seen_skill_access_cache_version = str(new_ver)
     except Exception:
         logger.debug("[forbidden] bump_skill_access_cache_version skipped", exc_info=True)
@@ -121,26 +144,10 @@ async def sync_skill_access_cache_version(redis: Any = None) -> None:
             or ver_str != _seen_skill_access_cache_version
         )
         if should_advance:
-            clear_forbidden_skill_cache()
             # 权限版本号前进 = 任意 Worker 改过技能启停/禁用/白名单（或技能内容写入口
             # 主动 bump）。技能发现缓存同样按进程存放，必须一起丢弃，否则禁用后沙箱
             # 还能在 60 秒 TTL 内拿到旧技能集合。
-            try:
-                from app.services.ai.runtime.agentscope.workspace import (
-                    invalidate_skill_discovery_cache,
-                )
-
-                invalidate_skill_discovery_cache(
-                    reason="skill_access_cache_version"
-                )
-            except Exception:
-                pass
-            try:
-                from app.services.ai.skills.platform_admin import clear_platform_skill_admin_cache
-
-                clear_platform_skill_admin_cache()
-            except Exception:
-                pass
+            _clear_local_skill_access_caches(reason="skill_access_cache_version")
             _seen_skill_access_cache_version = ver_str
     except Exception:
         logger.debug("[forbidden] sync_skill_access_cache_version skipped", exc_info=True)
@@ -264,6 +271,8 @@ def remember_forbidden_skill_ids(
     skill_ids: Optional[Iterable[Any]] = None,
     agent_id: Any = None,
     scope: Any = None,
+    *,
+    expected_epoch: Optional[int] = None,
 ) -> None:
     """把禁用集合写进同步读缓存（覆盖同 key 的旧值，超出容量按插入序淘汰）。
 
@@ -284,6 +293,16 @@ def remember_forbidden_skill_ids(
         normalized_ids = _normalize_skill_ids(skill_ids)
     entry = (time.monotonic(), normalized_ids)
     with _forbidden_skill_cache_lock:
+        # 异步查库期间缓存被清过（权限变更 / 别的协程刷新）→ 这次结果可能已是旧值，
+        # 丢弃写入，绝不能覆盖刚刷好的新结果。
+        if expected_epoch is not None and expected_epoch != _forbidden_skill_cache_epoch:
+            logger.debug(
+                "[forbidden] 丢弃过期缓存写入（epoch %s -> %s, key=%s）",
+                expected_epoch,
+                _forbidden_skill_cache_epoch,
+                key,
+            )
+            return
         _forbidden_skill_cache.pop(key, None)
         _forbidden_skill_cache[key] = entry
         while len(_forbidden_skill_cache) > _FORBIDDEN_SKILL_CACHE_MAX_ENTRIES:
@@ -292,8 +311,16 @@ def remember_forbidden_skill_ids(
 
 def clear_forbidden_skill_cache() -> None:
     """清空同步读缓存（测试用；权限变更后也可以显式调用）。"""
+    global _forbidden_skill_cache_epoch
     with _forbidden_skill_cache_lock:
         _forbidden_skill_cache.clear()
+        _forbidden_skill_cache_epoch += 1
+
+
+def _forbidden_skill_cache_epoch_snapshot() -> int:
+    """读当前缓存代际（与 :func:`clear_forbidden_skill_cache` 同一把锁）。"""
+    with _forbidden_skill_cache_lock:
+        return _forbidden_skill_cache_epoch
 
 
 def _read_cached_entry(key: Optional[str]) -> Optional[Tuple[float, frozenset[str]]]:
@@ -506,6 +533,8 @@ async def _load_forbidden_skill_ids(
         remember_forbidden_skill_ids(user_id, set(), agent_id, scope)
         return set(), True
 
+    # 记下查库前的缓存代际：查询是 await，期间权限可能已被别的请求改过并清了缓存。
+    cache_epoch = _forbidden_skill_cache_epoch_snapshot()
     try:
         from app.core.orm import AsyncSessionLocal
         from app.services.permission_service import PermissionService
@@ -517,7 +546,9 @@ async def _load_forbidden_skill_ids(
                 None if agent_id is _GLOBAL_AGENT_SCOPE else agent_id,
             )
         if "admin" in (perms.roles or set()):
-            remember_forbidden_skill_ids(user_id, set(), agent_id, scope)
+            remember_forbidden_skill_ids(
+                user_id, set(), agent_id, scope, expected_epoch=cache_epoch
+            )
             return set(), True
         forbidden = {
             str(skill_id).strip()
@@ -526,7 +557,9 @@ async def _load_forbidden_skill_ids(
         }
         # 同步读判定（fs_access）只能读这份缓存，因此每次成功查询都要刷新它；
         # 失败**不写缓存**，让下一次调用真实重试，而不是把"空集合"锁在 TTL 里。
-        remember_forbidden_skill_ids(user_id, forbidden, agent_id, scope)
+        remember_forbidden_skill_ids(
+            user_id, forbidden, agent_id, scope, expected_epoch=cache_epoch
+        )
         return forbidden, True
     except Exception:
         logger.exception(
@@ -558,12 +591,13 @@ async def get_forbidden_skill_ids(
     拿它的返回值去派生有状态的标识（例如沙箱技能集合令牌）必须用
     :func:`get_forbidden_skill_ids_stable`：空集会让被禁技能重新回到集合里，令牌随之翻转。
     """
-    forbidden_ids, _resolved = await _load_forbidden_skill_ids(
+    forbidden_ids, resolved = await _load_forbidden_skill_ids(
         explicit_user_id,
         explicit_agent_id,
         scope=scope,
         global_only=global_only,
     )
+    _forbidden_skill_resolution.set((forbidden_ids, resolved))
     return forbidden_ids
 
 
@@ -613,10 +647,9 @@ async def get_forbidden_skill_ids_stable(
     只有"从来没有成功查询过"（进程刚启动就碰上抖动）才退化成空集——那种情况下没有任何
     可比对的历史值，且此时通常也还建不出沙箱。
 
-    **实现要点**：走模块级的 :func:`get_forbidden_skill_ids`（而不是内部实现），这样
-    测试/上层仍可以用 ``monkeypatch.setattr(policy, "get_forbidden_skill_ids", ...)`` 注入。
-    "这次是否真的解析到了"只能靠旁证判断：成功路径一定会 ``remember_forbidden_skill_ids``
-    （写同步读缓存），失败路径刻意不写；比较调用前后该键的写入时刻即可区分。
+    解析成功与否由 :func:`get_forbidden_skill_ids` 内部通过 contextvar 传回的真实布尔值
+    判定（不是旁证「缓存写入时间」）：权限变更并发清缓存时，成功的查询结果可能因 epoch
+    已变而不回写缓存，但仍是本次真实解析结果，不能因为写入被丢弃就误判成查询失败。
     """
     # ``global_only`` 时缓存键也必须落在全局维度：这里传哨兵（不是 None），由
     # ``_scoped_cache_key`` 内部解析成 ``user|-``，否则会读/写到某个 agent 的条目上，
@@ -633,23 +666,33 @@ async def get_forbidden_skill_ids_stable(
     # 沙箱 ensure / 状态查询等入口不一定经过 prime_forbidden_skill_cache；这里必须
     # 自己同步一次版本号，否则别的 Worker 上刚做的禁用变更在本 Worker 还要等 60s。
     await sync_skill_access_cache_version()
-    forbidden_ids = await get_forbidden_skill_ids(
-        explicit_user_id,
-        explicit_agent_id,
-        scope=scope,
-        global_only=global_only,
-    )
-    after = _read_cached_entry_any_age(key)
-    resolved = (
-        after is not None
-        and (before is None or after[0] != before[0])
-        and set(after[1]) == set(forbidden_ids)
-    )
+    resolution_token = _forbidden_skill_resolution.set(None)
+    try:
+        forbidden_ids = await get_forbidden_skill_ids(
+            explicit_user_id,
+            explicit_agent_id,
+            scope=scope,
+            global_only=global_only,
+        )
+        resolution = _forbidden_skill_resolution.get()
+    finally:
+        _forbidden_skill_resolution.reset(resolution_token)
+    if resolution is not None:
+        resolved = bool(resolution[1]) and set(resolution[0]) == set(forbidden_ids)
+    else:
+        # 被替换（tests/上层 monkeypatch）的 get_forbidden_skill_ids 不会设置
+        # contextvar：沿用原来的「缓存写入时间变化」旁证，保持替换入口兼容。
+        after = _read_cached_entry_any_age(key)
+        resolved = (
+            after is not None
+            and (before is None or after[0] != before[0])
+            and set(after[1]) == set(forbidden_ids)
+        )
     if resolved:
         return forbidden_ids
 
-    # 走到这里说明本轮没有成功写缓存（查询失败 / 无身份 / 解析被替身接管）。
-    entry = after or before
+    # 查询失败 / 没有身份：沿用上次成功值。若从未成功过，则只能返回本次空集。
+    entry = _read_cached_entry_any_age(key) or before
     if entry is None or set(entry[1]) == set(forbidden_ids):
         if not forbidden_ids:
             logger.warning(
@@ -665,7 +708,6 @@ async def get_forbidden_skill_ids_stable(
         key,
     )
     return set(cached_ids)
-
 
 
 def drop_forbidden_skill_items(

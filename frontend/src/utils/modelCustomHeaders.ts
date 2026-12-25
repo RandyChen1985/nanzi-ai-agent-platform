@@ -52,7 +52,16 @@ const RESERVED_HEADER_NAMES = new Set([
   'api-key',
   'content-length',
   'content-type',
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'proxy-connection',
+  'te',
+  'trailer',
   'transfer-encoding',
+  'upgrade',
 ])
 export const MAX_MODEL_CUSTOM_HEADERS = 50
 export const MAX_HEADER_NAME_LENGTH = 256

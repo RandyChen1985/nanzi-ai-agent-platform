@@ -457,6 +457,14 @@ const selectedIds = (group: 'datasets' | 'knowledge_bases' | 'skills' | 'mcp_too
 const isSkillOptionLocked = (item: TaskScopeItem) =>
   isSkillForbidden(item) && !selectedIds('skills').has(itemScopeKey('skills', item))
 
+/** 已选中的被禁技能仍可取消勾选，提示不能再说「无法勾选」。 */
+const skillOptionTitle = (item: TaskScopeItem): string | undefined => {
+  if (!isSkillForbidden(item)) return undefined
+  return isSkillOptionLocked(item)
+    ? forbiddenSkillReason(item, '勾选')
+    : '已禁用，已选中，点击可取消勾选'
+}
+
 const mcpGroupSelectionState = (tools: TaskScopeItem[]): 'none' | 'partial' | 'all' => {
   if (!tools.length) return 'none'
   const ids = selectedIds('mcp_tools')
@@ -1397,7 +1405,7 @@ watch(
           </template>
         </div>
 
-        <!-- 技能：按平台 / 个人过滤；被禁技能仍可见，只是置灰不可选并写明原因 -->
+        <!-- 技能：按平台 / 个人过滤；被禁技能仍可见：未选中的置灰不可选并写明原因，已选中的仍可取消 -->
         <div
           v-else-if="activePanel === 'skills'"
           class="min-h-0 flex-1 overflow-y-auto p-1"
@@ -1423,9 +1431,9 @@ watch(
             :key="`${item.scope || 'global'}:${item.id}`"
             type="button"
             class="flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left"
-            :class="isSkillForbidden(item) ? 'opacity-60 cursor-not-allowed' : 'hover:bg-gray-50'"
+            :class="isSkillOptionLocked(item) ? 'opacity-60 cursor-not-allowed' : 'hover:bg-gray-50'"
             :disabled="isSkillOptionLocked(item)"
-            :title="isSkillForbidden(item) ? forbiddenSkillReason(item, '勾选') : undefined"
+            :title="skillOptionTitle(item)"
             @click="toggleScopeItem('skills', item)"
           >
             <span

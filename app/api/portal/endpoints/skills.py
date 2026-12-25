@@ -105,7 +105,13 @@ async def _read_upload_limited(
 
 
 def _directory_total_bytes(root: str, *, stop_above: int | None = None) -> int:
-    """统计目录总占用字节数（跳过软链），达到阈值提前停止。"""
+    """统计目录总占用字节数（跳过软链）。
+
+    ``stop_above`` 只适合做「是否已经超限」的快速探测：命中后会立即返回一个略大于阈值
+    的截断值，而不是真实总占用。**不要**把截断值用于 ``existing - old_size + new_size``
+    这类增量配额判断——真实目录可能超出很多，减去旧文件大小后会被误算回上限以内。
+    需要精确预算时不要传该参数。
+    """
     total = 0
     if not root or not os.path.isdir(root):
         return 0
@@ -205,7 +211,7 @@ def extract_archive_atomically_into(
         raise HTTPException(status_code=400, detail="目标路径已存在同名文件，无法解压为目录")
 
     existing_files = count_files_under(skill_root_real, stop_above=MAX_EXTRACTED_FILES)
-    existing_bytes = _directory_total_bytes(skill_root_real, stop_above=MAX_EXTRACTED_BYTES)
+    existing_bytes = _directory_total_bytes(skill_root_real)
 
     parent = os.path.dirname(skill_root_real)
     staged = tempfile.mkdtemp(prefix=f".{os.path.basename(skill_root_real)}-arch-", dir=parent)
@@ -1447,10 +1453,11 @@ async def get_skill_file_content(
     """
     try:
         file_path = validate_secure_skill_path(skill_id, path)
+        _validate_visible_relative_path(path)
         skill_dir = validate_secure_skill_path(skill_id)
         meta = parse_skill_metadata(skill_id, os.path.join(skill_dir, "SKILL.md"))
         await _ensure_platform_skill_content_access(skill_id, meta, user, session)
-        if not os.path.exists(file_path):
+        if not os.path.isfile(file_path):
             raise HTTPException(status_code=404, detail="文件不存在")
             
         # 安全阻断：禁止读取非文本类型
@@ -1624,6 +1631,7 @@ async def download_skill_file(
     """下载技能包内的单个文件（脚本、资源、说明文档等）。"""
     try:
         file_path = validate_secure_skill_path(skill_id, path)
+        _validate_visible_relative_path(path)
         if not os.path.isfile(file_path):
             raise HTTPException(status_code=404, detail="文件不存在")
         filename = os.path.basename(file_path)
@@ -1679,9 +1687,7 @@ async def edit_skill_file(
                     status_code=400,
                     detail=f"技能 {skill_id} 文件数已达上限（{MAX_FILES_PER_DIRECTORY} 个）",
                 )
-        existing_bytes = await asyncio.to_thread(
-            _directory_total_bytes, skill_root, stop_above=MAX_EXTRACTED_BYTES
-        )
+        existing_bytes = await asyncio.to_thread(_directory_total_bytes, skill_root)
         old_size = os.path.getsize(file_path) if os.path.isfile(file_path) else 0
         if existing_bytes - old_size + len(encoded_bytes) > MAX_EXTRACTED_BYTES:
             raise HTTPException(
@@ -1701,7 +1707,7 @@ async def edit_skill_file(
                 invalidate_skill_discovery_cache_globally,
             )
 
-            await invalidate_skill_discovery_cache_globally(reason="edit_skill_file")
+            await invalidate_skill_discovery_cache_globally(reason="edit_skill_md")
         except Exception:  # noqa: BLE001 - 缓存失效失败不该让保存报错
             pass
             
@@ -1809,9 +1815,7 @@ async def upload_skill_file(
             10 * 1024 * 1024,
             too_large_detail="上传文件大小超出 10MB 限制",
         )
-        existing_bytes = await asyncio.to_thread(
-            _directory_total_bytes, skill_root, stop_above=MAX_EXTRACTED_BYTES
-        )
+        existing_bytes = await asyncio.to_thread(_directory_total_bytes, skill_root)
         old_size = os.path.getsize(target_path) if os.path.isfile(target_path) else 0
         if existing_bytes - old_size + len(content) > MAX_EXTRACTED_BYTES:
             raise HTTPException(

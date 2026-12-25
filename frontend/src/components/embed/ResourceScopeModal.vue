@@ -163,6 +163,14 @@ const isPersonalOption = (option: any) => String(option?.scope || "").toLowerCas
 const isSkillOptionLocked = (option: any) =>
   isSkillForbidden(option) && !props.optionSelected("skills", option);
 
+/** 已选中的被禁技能仍可取消勾选，提示不能再说「无法勾选」。 */
+const skillOptionTitle = (option: any): string | undefined => {
+  if (!isSkillForbidden(option)) return undefined;
+  return isSkillOptionLocked(option)
+    ? forbiddenSkillReason(option, '勾选')
+    : "已禁用，已选中，点击可取消勾选";
+};
+
 const skillsForActiveScope = computed(() => {
   // 被禁技能仍留在这份列表里（移除会让用户以为技能丢了），只按 平台/个人 + 搜索词过滤
   const options = props.sortedOptions("skills") || [];
@@ -429,7 +437,7 @@ const skillsForActiveScope = computed(() => {
               </div>
             </div>
 
-            <!-- 技能：按平台 / 个人过滤；被禁技能仍可见，只是置灰不可勾选并写明原因 -->
+            <!-- 技能：按平台 / 个人过滤；被禁技能仍可见：未选中的置灰不可勾选并写明原因，已选中的仍可取消 -->
             <div v-else-if="group.key === 'skills' && skillsForActiveScope.length" class="space-y-0.5 flex-1 min-h-0 overflow-y-auto pr-0.5">
               <button
                 v-for="(option, optionIndex) in skillsForActiveScope"
@@ -438,9 +446,9 @@ const skillsForActiveScope = computed(() => {
                 role="checkbox"
                 :aria-checked="optionSelected(group.key, option)"
                 :disabled="isSkillOptionLocked(option)"
-                :title="isSkillForbidden(option) ? forbiddenSkillReason(option, '勾选') : undefined"
+                :title="skillOptionTitle(option)"
                 class="w-full flex items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors border border-transparent"
-                :class="isSkillForbidden(option)
+                :class="isSkillOptionLocked(option)
                   ? 'opacity-60 cursor-not-allowed'
                   : optionSelected(group.key, option)
                     ? 'bg-primary/5 dark:bg-primary/10 border-primary/20'

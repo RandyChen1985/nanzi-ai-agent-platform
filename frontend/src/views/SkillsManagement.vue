@@ -406,6 +406,7 @@ const showStatsModal = ref(false)
 const activeTab = ref('distribution')
 const loadingStats = ref(false)
 const statsData = ref<any>(null)
+let statsRequestSeq = 0
 const distributionChartRef = ref<HTMLElement | null>(null)
 const trendChartRef = ref<HTMLElement | null>(null)
 let distChartInstance: echarts.ECharts | null = null
@@ -921,7 +922,7 @@ const runSkillAction = (action: SkillMenuAction) => {
       } as PublishedPublication)
     }
   }
-  else deleteSkill(skill.id)
+  else deleteSkill(skill.id, scope)
 }
 
 /**
@@ -1033,6 +1034,10 @@ const handleShareChanged = async () => {
 }
 
 const openSharedSkill = async (skillId: string) => {
+  // 这是「去我的技能」入口：必须把工作区与列表作用域一起切到个人侧，再定位目标，
+  // 否则后续详情会按当前作用域选错 API 前缀。
+  activeWorkspaceTab.value = 'personal'
+  activeScope.value = 'personal'
   personalMenu.value = 'mine'
   if (!personalSkills.value.some((skill) => skill.id === skillId)) {
     // 刚接受完分享时列表可能还在刷新，这里兜底重拉一次，避免「点了打不开」
@@ -1188,12 +1193,16 @@ const fetchPublications = async (silent = false) => {
 /** 删除 / 重命名 / 下架后：技能列表、发布队列/已发布、绑定反查、分享角标一起刷新。 */
 const refreshRelatedSkillLists = async () => {
   const tasks: Promise<unknown>[] = [
-    fetchSkills(),
     fetchPersonalSkills(),
     fetchShareMenuCounts(),
   ]
-  if (!props.personalOnly && canManagePlatformSkills.value) {
-    tasks.push(fetchSkillBindings(), fetchPublicationQueue(true), fetchPublications(true))
+  // personalOnly（个人中心 / 嵌入式个人资源面板）只该拿个人侧数据；
+  // 平台全量清单与 admin-only 接口一概不发请求。
+  if (!props.personalOnly) {
+    tasks.push(fetchSkills())
+    if (canManagePlatformSkills.value) {
+      tasks.push(fetchSkillBindings(), fetchPublicationQueue(true), fetchPublications(true))
+    }
   }
   await Promise.all(tasks)
 }
@@ -2001,12 +2010,14 @@ const submitRename = async (nextIdFromModal?: string) => {
   }
 }
 
-const deleteSkill = (skillId: string) => {
+const deleteSkill = (skillId: string, scope: 'global' | 'personal') => {
   if (saving.value) {
     showToast('文件保存中，请稍候再删除技能', 'warning')
     return
   }
-  const isPersonal = activeScope.value === 'personal'
+  // 以菜单项所属技能的 scope 为准，不能用当前列表作用域反推：点击的瞬间两者可能不一致
+  // （同名 id 在个人版/平台版各有一条），反推会删错目录。
+  const isPersonal = scope === 'personal'
   confirmState.value = {
     show: true,
     title: isPersonal ? '删除个人技能' : '彻底删除技能',
@@ -2027,7 +2038,7 @@ const deleteSkill = (skillId: string) => {
             warnings.length ? 'error' : 'success',
           )
           await refreshRelatedSkillLists()
-          if (activeSkillId.value === skillId) {
+          if (activeSkillId.value === skillId && activeSkillScope.value === scope) {
             showDrawer.value = false
           }
         } else {
@@ -2121,6 +2132,14 @@ const openSkillDetail = async (skillId: string) => {
   if (targetSkill && notifyLockedSkill(targetSkill)) return
 
   activeSkillId.value = skillId
+  // 切换技能先把上一个技能的正文 / 文件树 / 标题清掉：详情加载期间旧文件树若仍可点，
+  // 一次点击就会用新 activeSkillId 去读旧技能的文件路径，并作废尚未返回的新详情请求，
+  // 造成标题、文件树与编辑器跨技能错位。这里清场后，加载期间只能看到 loading。
+  activeSkillName.value = ''
+  activeSkillDesc.value = ''
+  fileTree.value = []
+  editingContent.value = ''
+  originalContent.value = ''
   activeSkillPath.value = ''
   activeSkillForbidden.value = false
   skillPathCopied.value = false
@@ -2144,8 +2163,13 @@ const fetchSkillDetail = async (skillId: string, options: { preserveEditing?: bo
   fetchingDetail.value = true
   try {
     // 根据当前技能的 scope 决定 API 路径
+    // 当前作用域优先（同名技能可能同时存在个人版与平台版）；跨作用域兜底也要认
+    // 目标行自己的 scope，否则 openSkillDetail 的 fallbackPool 会拿错误前缀去请求。
     const activeSkill = currentScopeSkills.value.find(s => s.id === skillId)
-    const isPersonal = activeSkill?.scope === 'personal' || activeScope.value === 'personal'
+      || [...skills.value, ...personalSkills.value].find(s => s.id === skillId)
+    const isPersonal = activeSkill
+      ? activeSkill.scope === 'personal'
+      : activeScope.value === 'personal'
     activeSkillScope.value = isPersonal ? 'personal' : 'global'
     const apiPrefix = resolveSkillApiPrefix(skillId, activeSkillScope.value)
     const response = await axios.get(`${apiPrefix}/${skillId}`)
@@ -2636,16 +2660,20 @@ const uploadFiles = async (files: FileList) => {
 }
 
 const openStatsModal = async () => {
+  const requestSeq = ++statsRequestSeq
   showStatsModal.value = true
   loadingStats.value = true
   try {
     const res = await axios.get('/api/portal/skills/stats')
+    if (requestSeq !== statsRequestSeq) return
     statsData.value = res.data
   } catch (e: any) {
+    if (requestSeq !== statsRequestSeq) return
     showToast(e.response?.data?.detail || '获取统计数据失败', 'error')
   } finally {
-    loadingStats.value = false
+    if (requestSeq === statsRequestSeq) loadingStats.value = false
   }
+  if (requestSeq !== statsRequestSeq) return
   
   nextTick(() => {
     initCharts()
@@ -2653,6 +2681,7 @@ const openStatsModal = async () => {
 }
 
 const closeStatsModal = () => {
+  statsRequestSeq += 1
   showStatsModal.value = false
   activeTab.value = 'distribution'
   if (distChartInstance) {
@@ -2927,11 +2956,45 @@ const submitImportSkill = async () => {
   }
 }
 
+/**
+ * 管理员权限被收回时的清场：管理员专属数据、弹窗与在途请求都不能再沿用旧权限的结果。
+ * 平台详情若正开着也一并关掉——此前按管理员权限拿到的禁用技能正文不能再留在屏幕上。
+ */
+const clearAdminPlatformState = () => {
+  skillBindingsRequestSeq += 1
+  skillBindings.value = {}
+  closeBindingsModal()
+  publicationQueueRequestSeq += 1
+  publicationQueue.value = []
+  publicationReviewLoading.value = false
+  clearActivePublicationReview()
+  publicationsRequestSeq += 1
+  publications.value = []
+  publicationsLoading.value = false
+  showRevokedPublications.value = false
+  // 统计弹窗的数据本身按权限过滤；权限收回后旧内容也不能继续留在屏幕上。
+  closeStatsModal()
+  statsRequestSeq += 1
+  statsData.value = null
+  loadingStats.value = false
+  revokeTarget.value = null
+  revokeComment.value = ''
+  if (publicationHistoryTarget.value?.adminMode) publicationHistoryTarget.value = null
+  if (showDrawer.value && activeSkillScope.value === 'global') showDrawer.value = false
+}
+
 // useUser 的权限是异步注入的：挂载时若 canManagePlatformSkills 还是 false，首屏不会
 // 请求 admin-only 的绑定 / 审核队列 / 已发布列表。权限就绪后必须补拉，否则角标
 // 一直是 0、绑定情况也永远不显示。
 watch(canManagePlatformSkills, (canManage) => {
-  if (!canManage || props.personalOnly) return
+  if (props.personalOnly) return
+  // 权限同时决定平台清单的脱敏字段：拿回权限后要重取，才能补回被隐藏的描述 / 路径；
+  // 失去权限后同样要重取，让后端按新权限重新脱敏，不能继续沿用管理员视图的旧数据。
+  void fetchSkills()
+  if (!canManage) {
+    clearAdminPlatformState()
+    return
+  }
   void fetchSkillBindings()
   void fetchPublicationQueue(true)
   void fetchPublications(true)

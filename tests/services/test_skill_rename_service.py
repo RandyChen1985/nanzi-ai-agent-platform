@@ -273,6 +273,19 @@ class _FakeDbSession:
         self.commits += 1
 
 
+class _SyncSessionAdapter:
+    """把同步 SQLAlchemy Session 包成仅含 execute/commit 的异步会话（SQLite 行为测试用）。"""
+
+    def __init__(self, sync_session):
+        self._session = sync_session
+
+    async def execute(self, *args, **kwargs):
+        return self._session.execute(*args, **kwargs)
+
+    async def commit(self):
+        self._session.commit()
+
+
 def _agent_version(agent_id: str, skills, status: str = "DRAFT"):
     from app.models.agent import AIAgentVersion
 
@@ -625,15 +638,18 @@ async def test_remove_skill_references_personal_warns_about_live_platform_copy(m
 
 
 class _RowcountSession:
-    """记录 update 语句并给出 rowcount 的最简会话替身。"""
+    """支持先 select 行再 update 的最简会话替身。"""
 
-    def __init__(self, rowcount: int = 1):
+    def __init__(self, rowcount: int = 1, rows=None):
         self._rowcount = rowcount
+        self._rows = list(rows or [])
         self.statements = []
         self.commits = 0
 
     async def execute(self, statement, *_args, **_kwargs):
         self.statements.append(statement)
+        if getattr(statement, "is_select", False):
+            return _RowsResult(self._rows)
         return _RowcountResult(self._rowcount)
 
     async def commit(self):
@@ -645,6 +661,14 @@ class _RowcountResult:
         self.rowcount = rowcount
 
 
+class _RowsResult:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def all(self):
+        return list(self._rows)
+
+
 @pytest.mark.asyncio
 async def test_sync_forbidden_skill_permissions_rewrites_id():
     """★ 平台技能改名必须把 ``forbidden_skill`` 权限行的 resource_id 一起改。
@@ -653,7 +677,14 @@ async def test_sync_forbidden_skill_permissions_rewrites_id():
     同一个技能换个 ID 立刻对所有人重新可用（fail-open），运行时的 ``skill_paths``
     与令牌也随之把它当作可用技能。
     """
-    session = _RowcountSession(rowcount=3)
+    session = _RowcountSession(
+        rowcount=3,
+        rows=[
+            ("perm-1", "public-demo-12345678"),
+            ("perm-2", " public-demo-12345678 "),
+            ("perm-3", "PUBLIC-DEMO-12345678"),
+        ],
+    )
 
     changed = await svc.sync_forbidden_skill_permissions(
         session, old_skill_id="public-demo-12345678", new_skill_id="public-demo-abcdef01"
@@ -661,18 +692,22 @@ async def test_sync_forbidden_skill_permissions_rewrites_id():
 
     assert changed == 3
     assert session.commits == 1, "改完要落库"
-    assert len(session.statements) == 1
-    statement = session.statements[0]
-    assert statement.table.name == "ai_agent_resource_permissions"
-    sql = str(statement.compile(compile_kwargs={"literal_binds": True}))
-    assert "forbidden_skill" in sql
-    assert "public-demo-12345678" in sql and "public-demo-abcdef01" in sql
+    assert len(session.statements) == 2
+    select_sql = str(
+        session.statements[0].compile(compile_kwargs={"literal_binds": True})
+    )
+    assert "forbidden_skill" in select_sql
+    update_statement = session.statements[1]
+    assert update_statement.table.name == "ai_agent_resource_permissions"
+    sql = str(update_statement.compile(compile_kwargs={"literal_binds": True}))
+    assert "public-demo-abcdef01" in sql
+    assert "perm-1" in sql and "perm-2" in sql and "perm-3" in sql
 
 
 @pytest.mark.asyncio
 async def test_sync_forbidden_skill_permissions_is_quiet_when_nothing_to_change():
     """没有匹配行时不要空提交（改名主流程还要继续做别的同步）。"""
-    session = _RowcountSession(rowcount=0)
+    session = _RowcountSession(rows=[("perm-1", "other-skill")], rowcount=0)
 
     changed = await svc.sync_forbidden_skill_permissions(
         session, old_skill_id="public-demo-12345678", new_skill_id="public-demo-abcdef01"
@@ -680,6 +715,34 @@ async def test_sync_forbidden_skill_permissions_is_quiet_when_nothing_to_change(
 
     assert changed == 0
     assert session.commits == 0
+    assert len(session.statements) == 1, "无匹配时不应发 update"
+
+
+@pytest.mark.asyncio
+async def test_sync_forbidden_skill_permissions_matches_with_python_strip_casefold():
+    """运行时 strip().casefold() 会去掉 tab/换行；SQL lower(trim()) 只去空格会漏改。"""
+    from sqlalchemy.dialects import postgresql
+
+    session = _RowcountSession(
+        rows=[
+            ("perm-tab", "\tPublic-Demo\n"),
+            ("perm-other", "other-skill"),
+        ],
+        rowcount=1,
+    )
+    changed = await svc.sync_forbidden_skill_permissions(
+        session, old_skill_id="Public-Demo", new_skill_id="new-demo"
+    )
+
+    assert changed == 1
+    assert len(session.statements) == 2
+    update_sql = str(
+        session.statements[1].compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "perm-tab" in update_sql
+    assert "perm-other" not in update_sql
 
 
 @pytest.mark.asyncio
@@ -795,3 +858,163 @@ def test_reserved_ids_cover_every_single_segment_literal_route():
             assert segments[0] in svc.RESERVED_SKILL_IDS, (
                 f"{label}字面路由 /{segments[0]} 未登记为保留字，同名技能详情页会被遮蔽"
             )
+
+
+@pytest.mark.asyncio
+async def test_sync_personal_skill_shares_rewrites_source_and_accepted_side_for_owner():
+    """个人技能改名要同步 source 与接收方 accepted 两侧，且都只改本人名下的行。"""
+    from datetime import datetime
+
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models.skill_share import SkillShare
+
+    engine = create_engine("sqlite://")
+    SkillShare.__table__.create(engine)
+    SessionLocal = sessionmaker(bind=engine)
+    base = {
+        "name": "demo",
+        "status": "ACCEPTED",
+        "content_sha256": "0" * 64,
+        "file_count": 0,
+        "total_size": 0,
+        "created_at": datetime.now(),
+    }
+    rows = [
+        # 用户 1 分享出去的源技能：改名后 source 改掉，但不能动接收方副本 ID。
+        dict(base, id="source-own", source_user_id=1, source_skill_id="old-skill",
+             target_user_id=2, accepted_skill_id="copy-a"),
+        # 用户 1 收到的副本：改名后 accepted 改掉，源技能是别人的，不能动。
+        dict(base, id="accepted-own", source_user_id=2, source_skill_id="other-skill",
+             target_user_id=1, accepted_skill_id="old-skill"),
+        # 其他用户同名源技能 / 副本：跨用户的行必须原样保留。
+        dict(base, id="source-other", source_user_id=2, source_skill_id="old-skill",
+             target_user_id=3, accepted_skill_id="copy-b"),
+        dict(base, id="accepted-other", source_user_id=3, source_skill_id="other-2",
+             target_user_id=2, accepted_skill_id="old-skill"),
+    ]
+
+    with SessionLocal() as sync_session:
+        sync_session.execute(SkillShare.__table__.insert(), rows)
+        sync_session.commit()
+        changed = await svc.sync_personal_skill_shares(
+            _SyncSessionAdapter(sync_session),
+            old_skill_id="old-skill",
+            new_skill_id="new-skill",
+            owner_id=1,
+        )
+        after = {
+            row.id: (row.source_skill_id, row.accepted_skill_id)
+            for row in sync_session.execute(select(SkillShare)).scalars().all()
+        }
+
+    assert changed == 2
+    assert after["source-own"] == ("new-skill", "copy-a")
+    assert after["accepted-own"] == ("other-skill", "new-skill")
+    assert after["source-other"] == ("old-skill", "copy-b")
+    assert after["accepted-other"] == ("other-2", "old-skill")
+    engine.dispose()
+
+
+def test_rename_directory_flat_checks_reverse_seed_collision(skill_tree):
+    """平铺目录改名到某 ID 时，要反向检查历史 ``.seed/<new_id>`` 是否已占用。"""
+    seed_dir = skill_tree / ".seed" / "new-skill"
+    seed_dir.mkdir(parents=True)
+    (seed_dir / "SKILL.md").write_text("# seed 副本\n", encoding="utf-8")
+
+    with pytest.raises(svc.SkillRenameError, match="已被占用"):
+        svc.rename_skill_directory(
+            str(skill_tree / "old-skill"), new_skill_id="new-skill"
+        )
+
+    assert (skill_tree / "old-skill" / "SKILL.md").is_file()
+    assert not (skill_tree / "new-skill").exists()
+    assert (seed_dir / "SKILL.md").read_text(encoding="utf-8") == "# seed 副本\n"
+
+
+def test_rename_directory_flat_ignores_platform_seed_copy(skill_tree, monkeypatch):
+    """``.seed/<new>`` 若只是平台技能的打包副本，按个人技能口径不算占用。"""
+    seed_dir = skill_tree / ".seed" / "new-skill"
+    seed_dir.mkdir(parents=True)
+    (seed_dir / "SKILL.md").write_text("# 平台副本\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "app.services.ai.skill_resolver.platform_skill_id_set",
+        lambda: {"new-skill"},
+    )
+
+    new_dir = svc.rename_skill_directory(
+        str(skill_tree / "old-skill"), new_skill_id="new-skill"
+    )
+
+    assert new_dir == str(skill_tree / "new-skill")
+    assert (skill_tree / "new-skill" / "SKILL.md").is_file()
+    assert seed_dir.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_platform_rename_prechecks_revoked_publication_id_collision(
+    skill_tree, monkeypatch
+):
+    """新 ID 撞已下架谱系时必须在改盘前拒绝，不能先改目录再被唯一索引打断。"""
+    from app.models.skill_publication import SkillPublication
+
+    conflict = SkillPublication(
+        id="pub-revoked",
+        platform_skill_id="new-skill",
+        source_personal_skill_id="some-source",
+        name="old-skill",
+        status="REVOKED",
+    )
+    session = _FakeDbSession(_FakeResult([conflict]))
+    lineage = AsyncMock(return_value=0)
+    monkeypatch.setattr(svc, "sync_publication_lineage", lineage)
+
+    with pytest.raises(svc.SkillRenameError, match="发布谱系"):
+        await svc.rename_skill(
+            session,
+            current_dir=str(skill_tree / "old-skill"),
+            old_skill_id="old-skill",
+            new_skill_id="new-skill",
+            scope="global",
+        )
+
+    assert (skill_tree / "old-skill" / "SKILL.md").is_file()
+    assert not (skill_tree / "new-skill").exists()
+    lineage.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sync_forbidden_skill_permissions_matches_case_and_whitespace_insensitively():
+    """PostgreSQL 的大小写敏感等值匹配会漏掉禁用行；SQL 归一后必须把各类变体一起改走。"""
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models.permission import ResourcePermission
+
+    engine = create_engine("sqlite://")
+    ResourcePermission.__table__.create(engine)
+    SessionLocal = sessionmaker(bind=engine)
+    rows = [
+        dict(id=1, user_id=1, resource_type="forbidden_skill", resource_id="PUBLIC-Demo", enabled=True),
+        dict(id=2, user_id=2, resource_type="forbidden_skill", resource_id=" public-demo ", enabled=True),
+        dict(id=3, user_id=3, resource_type="forbidden_skill", resource_id="other", enabled=True),
+        dict(id=4, user_id=4, resource_type="forbidden_tool", resource_id="public-demo", enabled=True),
+    ]
+
+    with SessionLocal() as sync_session:
+        sync_session.execute(ResourcePermission.__table__.insert(), rows)
+        sync_session.commit()
+        changed = await svc.sync_forbidden_skill_permissions(
+            _SyncSessionAdapter(sync_session),
+            old_skill_id="public-demo",
+            new_skill_id="new-demo",
+        )
+        after = {
+            row.id: row.resource_id
+            for row in sync_session.execute(select(ResourcePermission)).scalars().all()
+        }
+
+    assert changed == 2
+    assert after == {1: "new-demo", 2: "new-demo", 3: "other", 4: "public-demo"}
+    engine.dispose()

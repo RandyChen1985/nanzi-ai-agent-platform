@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import inspect
 import json
 import logging
@@ -572,6 +574,8 @@ async def _start_callable_with_timeout(
     callable_obj: Callable[..., Any],
     arguments: dict[str, Any],
     timeout_seconds: float,
+    *,
+    on_sync_complete: Callable[[], Any] | None = None,
 ) -> Any:
     """在统一 deadline 内**启动**一次工具调用，返回未消费的结果。
 
@@ -584,6 +588,28 @@ async def _start_callable_with_timeout(
     async def run() -> Any:
         if _callable_is_async_generator(callable_obj) or _callable_is_coroutine(callable_obj):
             result = callable_obj(**arguments)
+        elif on_sync_complete is not None:
+            # 同步写工具经 thread 执行。wait_for 超时/取消只会取消等待，不会停掉线程里
+            # 的落盘；把失效挂在线程 future 真正完成之后（用 shield 不让取消连坐）。
+            loop = asyncio.get_running_loop()
+            context = contextvars.copy_context()
+            thread_future = loop.run_in_executor(
+                None,
+                functools.partial(context.run, callable_obj, **arguments),
+            )
+
+            def _after_thread_done(done: asyncio.Future[Any]) -> None:
+                try:
+                    done.exception()  # 取走异常，避免 Future exception was never retrieved
+                except BaseException:
+                    pass
+                try:
+                    loop.create_task(on_sync_complete())
+                except RuntimeError:  # 事件循环已关闭（进程退出），无需再清缓存
+                    pass
+
+            thread_future.add_done_callback(_after_thread_done)
+            result = await asyncio.shield(thread_future)
         else:
             result = await asyncio.to_thread(callable_obj, **arguments)
         if inspect.isawaitable(result):
@@ -797,10 +823,19 @@ class RuntimeToolSpec:
         )
         timeout_token = set_active_tool_timeout_seconds(timeout_seconds)
         try:
+            sync_write_callback = None
+            if self.name in _PLATFORM_SKILL_WRITE_TOOLS and not (
+                _callable_is_coroutine(self.callable)
+                or _callable_is_async_generator(self.callable)
+            ):
+                async def sync_write_callback():
+                    await _invalidate_skill_discovery_after_write(self.name)
+
             result = await _start_callable_with_timeout(
                 self.callable,
                 call_arguments,
                 timeout_seconds,
+                on_sync_complete=sync_write_callback,
             )
             if inspect.isasyncgen(result):
                 # 流式工具（远端 MCP 会发 progress）：原样交给
@@ -975,6 +1010,74 @@ def filter_valid_runtime_tool_specs(
     return valid
 
 
+_PLATFORM_SKILL_ACCESS_REFRESH_TOOLS = frozenset(
+    {
+        "read_file",
+        "search_text",
+        "directory_tree_navigator",
+        "create_skills",
+        "write_skill_file",
+        "import_skill_from_sandbox",
+    }
+)
+_PLATFORM_SKILL_WRITE_TOOLS = frozenset(
+    {"create_skills", "write_skill_file", "import_skill_from_sandbox"}
+)
+
+
+async def _refresh_platform_skill_access_for_tool(tool_name: str) -> None:
+    """在同步技能工具执行前按调用边界刷新权限缓存。
+
+    这些工具的 ``read_file`` / ``create_skills`` 等实现是同步函数，内部只能读
+    process 内的禁用技能集合与平台技能管理员快照。会话开始预热一次后，长回合
+    （超过缓存 TTL）或跨 Worker 撤权就会沿用到旧值。这里由异步包装层在每次调用
+    前同步版本号并按节流刷新；失败只记日志，不打断工具自身的同步 fail-closed 判定。
+    """
+
+    if tool_name not in _PLATFORM_SKILL_ACCESS_REFRESH_TOOLS:
+        return
+    try:
+        from app.utils.context import current_user_info
+
+        user_info = current_user_info.get()
+    except Exception:  # noqa: BLE001
+        user_info = None
+    try:
+        from app.services.ai.skills.policy import prime_forbidden_skill_cache
+
+        await prime_forbidden_skill_cache(user_info=user_info)
+    except Exception:  # noqa: BLE001 - 缓存刷新失败不能阻断工具自身判定
+        logger.debug("[RuntimeTool] refreshing forbidden skill cache failed", exc_info=True)
+    try:
+        from app.services.ai.skills.platform_admin import (
+            ensure_platform_skill_admin_primed,
+        )
+
+        await ensure_platform_skill_admin_primed(user_info)
+    except Exception:  # noqa: BLE001
+        logger.debug("[RuntimeTool] refreshing platform skill admin cache failed", exc_info=True)
+
+
+async def _invalidate_skill_discovery_after_write(tool_name: str) -> None:
+    """技能写工具返回前显式 await 跨 Worker 缓存失效。
+
+    即使工具函数在别处被放进 ``asyncio.to_thread``（无运行中事件循环），同步桥接
+    调度不到 Redis 版本号，这里也能保证写后立刻让其它 Worker 的发现缓存失效。
+    重复 bump 无害，只是多一次版本号递增。
+    """
+
+    if tool_name not in _PLATFORM_SKILL_WRITE_TOOLS:
+        return
+    try:
+        from app.services.ai.runtime.agentscope.workspace import (
+            invalidate_skill_discovery_cache_globally,
+        )
+
+        await invalidate_skill_discovery_cache_globally(reason=f"{tool_name}_post_call")
+    except Exception:  # noqa: BLE001 - 缓存失效失败不改变工具已落盘的结果
+        logger.debug("[RuntimeTool] post-write skill cache invalidation failed", exc_info=True)
+
+
 class AgentScopeRuntimeTool:
     is_external_tool = False
     is_state_injected = False
@@ -1069,6 +1172,7 @@ class AgentScopeRuntimeTool:
                     await refresh_acl_snapshot_if_stale(user_info)
             except Exception:
                 logger.debug("[RuntimeTool] refreshing fs acl snapshot failed", exc_info=True)
+        await _refresh_platform_skill_access_for_tool(self.name)
 
         if self.name in {
             "browser_click",
@@ -1169,6 +1273,7 @@ class AgentScopeRuntimeTool:
             except Exception:
                 logger.debug("[RuntimeTool] refreshing fs acl snapshot in __call__ failed", exc_info=True)
 
+        await _refresh_platform_skill_access_for_tool(self.name)
         self._check_tool_loop(kwargs)
         call_id = _new_tool_call_id(self.spec.name)
         try:
@@ -1230,6 +1335,8 @@ class AgentScopeRuntimeTool:
                 state=ToolResultState.ERROR,
                 metadata={"nanzi_call_id": call_id},
             )
+        finally:
+            await _invalidate_skill_discovery_after_write(self.name)
 
 
     async def _stream_runtime_result(

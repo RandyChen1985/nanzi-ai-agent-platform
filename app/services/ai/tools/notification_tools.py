@@ -27,6 +27,16 @@ def _normalize_attachment_input(raw: Union[List[str], str, None]) -> List[str]:
     return [str(item).strip() for item in raw if str(item).strip()]
 
 
+def _recipient_input_present(raw: Any) -> bool:
+    """模型可能把单个地址写成数组；判断「用户是否显式传了收件人」也要展开数组。"""
+
+    if isinstance(raw, str):
+        return bool(raw.strip())
+    if isinstance(raw, (list, tuple, set, frozenset)):
+        return any(_recipient_input_present(item) for item in raw)
+    return bool(raw)
+
+
 class DingTalkInput(BaseModel):
     title: str = Field(description="The title of the message (visible in notifications)")
     content: str = Field(description="The main body of the message in Markdown format")
@@ -215,16 +225,21 @@ class send_email(BaseTool):
 
                 # 显式给了收件人就照给（多个地址同一套解析规则，含全角分隔符归一）；
                 # 给了但解析不出任何地址（模型写错/编错）直接报错，不拿到 SMTP 层去炸。
-                explicit = EmailDeliveryService.parse_recipients(to_email)
-                if str(to_email or "").strip() and not explicit:
+                try:
+                    explicit = EmailDeliveryService.parse_recipients(to_email, strict=True)
+                except ValueError:
+                    explicit = []
+                if _recipient_input_present(to_email) and not explicit:
                     return (
                         "Error: Invalid recipient address. Ask the user for a valid email "
                         "address, or leave to_email empty to use their configured recipients."
                     )
 
-                cc_text = str(cc or "").strip()
-                cc_recipients = EmailDeliveryService.parse_recipients(cc_text)
-                if cc_text and not cc_recipients:
+                try:
+                    cc_recipients = EmailDeliveryService.parse_recipients(cc, strict=True)
+                except ValueError:
+                    cc_recipients = []
+                if _recipient_input_present(cc) and not cc_recipients:
                     return (
                         "Error: Invalid cc address. Ask the user for a valid email "
                         "address, or leave cc empty."
@@ -251,9 +266,9 @@ class send_email(BaseTool):
                     )
 
                 # 同一个邮箱已经出现在收件人里时不再重复抄送，避免同一封信投递两次。
-                existing = set(recipients)
+                existing = {str(addr).casefold() for addr in recipients}
                 cc_recipients = [
-                    addr for addr in cc_recipients if addr not in existing
+                    addr for addr in cc_recipients if addr.casefold() not in existing
                 ]
         except Exception as e:
             logger.error(f"Failed to load user personal email config: {e}", exc_info=True)

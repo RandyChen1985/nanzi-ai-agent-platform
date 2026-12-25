@@ -3857,7 +3857,9 @@ async def generate_home_recommendations_endpoint(
 async def polish_chat_input(
     payload: InputPolishRequest,
     user_info: Dict[str, Any] = Depends(require_api_key),
-    db: AsyncSession = Depends(get_db_session),
+    # 与 require_api_key 的 db 用同一个 function-scope 依赖（FastAPI 按 callable+scope
+    # 缓存复用），这样下面的 commit 能一并结束鉴权阶段留下的事务、把连接还给连接池。
+    db: AsyncSession = Depends(get_db_session, scope="function"),
 ):
     chat_user_id = _require_chat_user_id(user_info)
 
@@ -3888,6 +3890,9 @@ async def polish_chat_input(
         agent_id=None,
         version_id=None,
     )
+    # 白名单校验只读，结束后立刻提交以结束事务、把连接还给连接池：接下来最长 25 秒
+    # 的模型调用（以及失败后的纠错重试）不能一直占着池化连接和它持有的共享 MDL。
+    await db.commit()
 
     try:
         result = await polish_input_text(

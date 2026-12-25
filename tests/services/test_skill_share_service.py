@@ -4,6 +4,7 @@
 磁盘副作用与状态机，不依赖数据库。
 """
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -573,6 +574,30 @@ def test_resolve_target_skill_id_keeps_original_when_free(tmp_path):
     long_id = "b" * SKILL_ID_MAX_LENGTH
 
     assert skill_share_service.resolve_target_skill_id(str(root), long_id) == long_id
+
+
+def test_materialize_share_snapshot_skips_dangling_symlink(tmp_path):
+    """悬空软链也算占用：否则 resolve 每次选同一个 ID，最后 FileExistsError 变 500。"""
+    settings = _settings(tmp_path)
+    source = _write_skill(tmp_path / "personal", "summarizer")
+    with patch.object(skill_share_service, "settings", settings):
+        snapshot = skill_share_service.create_share_snapshot(
+            source_path=str(source), share_id="share-dangling"
+        )
+
+    target_root = tmp_path / "receiver" / "skills"
+    target_root.mkdir(parents=True)
+    os.symlink(str(target_root / "missing-target"), str(target_root / "summarizer"))
+
+    result = skill_share_service.materialize_share_snapshot(
+        snapshot_path=snapshot.snapshot_path,
+        skills_root=str(target_root),
+        preferred_skill_id="summarizer",
+    )
+
+    assert result.skill_id == "summarizer-2"
+    assert (target_root / "summarizer-2" / "SKILL.md").is_file()
+    assert os.path.lexists(str(target_root / "summarizer"))
 
 
 @pytest.mark.asyncio

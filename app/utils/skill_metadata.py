@@ -146,7 +146,10 @@ def is_skill_enabled(meta: Optional[Dict[str, Any]], default: bool = True) -> bo
 #:   闭合符后必须跟着换行，于是这类文件被当成「没有 frontmatter」：列表里按
 #:   ``enabled: true`` 显示、点「禁用」却返回 400，永远禁不掉。
 _FRONTMATTER_RE = re.compile(
-    r"^---[ \t]*\r?\n(.*?)(?:\r?\n)?---[ \t]*(?:\r?\n|$)",
+    # 闭合分隔符必须从**行首**开始。旧写法把其前面的换行设为可选，
+    # 于是 `description: foo ---` / `# ------` 这种行尾也会被当成闭合；
+    # 后面的 `enabled: false` 被截在块外，默认值把禁用技能当启用。
+    r"^---[ \t]*\r?\n(?:(.*?)\r?\n)?---[ \t]*(?:\r?\n|$)",
     re.DOTALL,
 )
 
@@ -193,7 +196,7 @@ def parse_skill_frontmatter_text(skill_id: str, content: str) -> Dict[str, str]:
     text = str(content or "").lstrip("\ufeff")
     match = _FRONTMATTER_RE.match(text)
     if match:
-        block = match.group(1)
+        block = match.group(1) or ""
         base_indent = _frontmatter_root_indent(block)
         for raw_line in block.splitlines():
             line = _frontmatter_strip_root_indent(raw_line, base_indent)
@@ -301,7 +304,7 @@ def toggle_skill_enabled_in_file(skill_md_path: str, enabled: bool) -> bool:
 
         match = _FRONTMATTER_RE.match(content)
         if match:
-            yaml_block = match.group(1)
+            yaml_block = match.group(1) or ""
             rest_content = content[match.end():]
 
             new_lines = []
@@ -427,7 +430,7 @@ def set_skill_group_in_file(skill_md_path: str, group: Optional[str]) -> bool:
 
         match = _FRONTMATTER_RE.match(content)
         if match:
-            yaml_block = match.group(1)
+            yaml_block = match.group(1) or ""
             rest_content = content[match.end():]
 
             new_lines: List[str] = []
@@ -496,7 +499,7 @@ def set_skill_frontmatter_field_in_file(
         if not match:
             return True if only_if_exists else False
         wanted = key.strip().lower()
-        block = match.group(1)
+        block = match.group(1) or ""
         base_indent = _frontmatter_root_indent(block)
         new_lines: List[str] = []
         has_field = False
@@ -827,10 +830,12 @@ def _rewrite_forbidden_skill_hints(
     blocked_ids: set[str],
     *,
     notice_builder=forbidden_skill_attachment_notice,
+    casefold: bool = True,
 ) -> str:
     if not blocked_ids:
         return content
-    blocked_fold = {str(skill_id).strip().casefold() for skill_id in blocked_ids}
+    blocked_exact = {str(skill_id).strip() for skill_id in blocked_ids}
+    blocked_fold = {skill_id.casefold() for skill_id in blocked_exact}
     parts = content.split(_CONTEXT_HINT_SEPARATOR)
     rewritten: list[str] = []
     changed = False
@@ -848,7 +853,7 @@ def _rewrite_forbidden_skill_hints(
             line_ids = {
                 skill_id
                 for skill_id in _skill_ids_in_hint_line(line)
-                if skill_id.casefold() in blocked_fold
+                if (skill_id.casefold() in blocked_fold if casefold else skill_id in blocked_exact)
             }
             if line_ids:
                 hit_ids |= line_ids
@@ -875,19 +880,40 @@ def _rewrite_forbidden_skill_hints(
 
 def sanitize_disabled_skill_context(
     messages: List[Dict[str, Any]],
-    disabled_ids: Optional[Any],
+    disabled_ids: Optional[Any] = None,
+    *,
+    disabled_scoped_ids: Optional[Any] = None,
 ) -> int:
     """就地清洗已停用（enabled=false）技能的挂载附件与提示文本，返回被移除的附件个数。
 
     与 :func:`sanitize_forbidden_skill_context` 同口径：停用技能不该在用户消息里继续
     保留「已随本轮上下文预载」的假提示，否则模型会空等预载或编造步骤。
+
+    ``disabled_scoped_ids`` 是上下文步骤算出的 ``{(scope, skill_id)}``（scope 为
+    ``personal`` / ``global``）：个人技能停用只清个人附件，不能连坐同名平台技能，
+    反之亦然。技能 ID 按原始大小写精确比较（平台允许 ``Foo`` 与 ``foo`` 并存）。
+    旧调用方只传 ``disabled_ids`` 时保留历史「不区分作用域」的含义。
     """
     disabled = {
         str(skill_id).strip()
         for skill_id in (disabled_ids or ())
         if str(skill_id).strip()
     }
-    if not disabled or not messages:
+    disabled_scoped: set[tuple[str, str]] = set()
+    for entry in disabled_scoped_ids or ():
+        if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+            continue
+        raw_scope, raw_id = entry
+        skill_id = str(raw_id or "").strip()
+        if not skill_id:
+            continue
+        scope = (
+            "personal"
+            if normalize_skill_scope(raw_scope, source="disabled_skill_context") == "personal"
+            else "global"
+        )
+        disabled_scoped.add((scope, skill_id))
+    if not disabled and not disabled_scoped:
         return 0
 
     removed = 0
@@ -895,31 +921,37 @@ def sanitize_disabled_skill_context(
         if not isinstance(message, dict):
             continue
         files = message.get("files")
+        kept: list[Any] = []
+        blocked_ids: set[str] = set(disabled)
+        removed_here = 0
         if isinstance(files, list):
-            kept = [
-                item
-                for item in files
-                if not (
-                    isinstance(item, dict)
-                    and item.get("type") == "skill"
-                    and _skill_attachment_id(item) in disabled
-                )
-            ]
-            if len(kept) != len(files):
-                removed += len(files) - len(kept)
+            for item in files:
+                if not (isinstance(item, dict) and item.get("type") == "skill"):
+                    kept.append(item)
+                    continue
+                att_id = _skill_attachment_id(item)
+                scope = "personal" if _skill_attachment_is_personal(item) else "global"
+                if att_id and (att_id in disabled or (scope, att_id) in disabled_scoped):
+                    blocked_ids.add(att_id)
+                    removed_here += 1
+                    continue
+                kept.append(item)
+            if removed_here:
                 message["files"] = kept
+                removed += removed_here
 
-        content = message.get("content")
-        if isinstance(content, str) and content:
-            rewritten = _rewrite_forbidden_skill_hints(
-                content,
-                disabled,
-                notice_builder=disabled_skill_attachment_notice,
-            )
-            if rewritten != content:
-                message["content"] = rewritten
+        if blocked_ids:
+            content = message.get("content")
+            if isinstance(content, str) and content:
+                rewritten = _rewrite_forbidden_skill_hints(
+                    content,
+                    blocked_ids,
+                    notice_builder=disabled_skill_attachment_notice,
+                    casefold=False,
+                )
+                if rewritten != content:
+                    message["content"] = rewritten
     return removed
-
 
 def sanitize_forbidden_skill_context(
     messages: List[Dict[str, Any]],

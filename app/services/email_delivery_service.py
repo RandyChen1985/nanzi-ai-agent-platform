@@ -54,6 +54,12 @@ ATTACHMENT_TIMEOUT = 60
 # 退成 octet-stream 会让客户端无法预览。
 _MIMETYPE_OVERRIDES = {".md": "text/markdown"}
 
+# 收件人地址不接受控制字符（特别是 CR/LF：会被 MIME 序列化成额外的报文头），
+# 也不接受空白、括号、引号或分隔符拼进一个地址。国际化域名/本地部分仍放行。
+_RECIPIENT_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_RECIPIENT_SPLIT_RE = re.compile(r"[,;，；]")
+_EMAIL_ADDRESS_RE = re.compile(r"^[^@\s<>()\[\]\\,;:\"]+@[^@\s<>()\[\]\\,;:\"]+$")
+
 
 class SmtpDeliveryError(RuntimeError):
     """传输层发送失败（连接/超时/认证等），意味着「可以重试」。
@@ -167,22 +173,57 @@ class EmailDeliveryService:
     # ---------------- 收件人 ---------------- #
 
     @staticmethod
-    def parse_recipients(raw: Any) -> List[str]:
-        """逗号/分号分隔 → 去空白 → 去重（保持原顺序）。
+    def parse_recipients(raw: Any, *, strict: bool = False) -> List[str]:
+        """逗号/分号分隔或字符串数组 → 去空白 → 大小写不敏感去重（保持原顺序）。
 
         全角逗号/分号必须先归一化：中文输入法下 `a@x.com，b@y.com` 极其常见，
         不归一就会被当成**一个**收件人塞进 sendmail，导致整条通知发送失败。
-        （旧实现做了这步归一，重写时丢了，属回归。）
-        同时保留旧实现「必须含 @」的过滤，避免把误输入的词条当收件人。
+        工具调用绕过 Pydantic 校验，模型常把 `to_email` / `cc` 写成字符串数组；
+        必须递归展开，不能 `str(list)` 成 `"['a@x.com', ...]"` 再当作地址。
+
+        ``strict=True`` 供模型传入参数使用：任何非空但非法的片段直接抛 ValueError，
+        避免「部分地址静默丢掉」让用户误以为抄送成功。默认口径保持历史配置读取的
+        容错行为（`not-an-email` 之类词条丢弃）。CR/LF/NUL 等控制字符在任何模式下
+        都拒绝——它们是 MIME header injection 的入口。
         """
-        if not raw:
+
+        if raw is None:
             return []
-        text = str(raw).replace("；", ";").replace("，", ",")
+
+        def _flatten(value: Any):
+            if value is None:
+                return
+            if isinstance(value, (bytes, bytearray)):
+                value = value.decode("utf-8", errors="replace")
+            if isinstance(value, str):
+                for part in _RECIPIENT_SPLIT_RE.split(value):
+                    yield part
+                return
+            if isinstance(value, (list, tuple, set, frozenset)):
+                items = sorted(value, key=lambda item: str(item)) if isinstance(value, (set, frozenset)) else value
+                for item in items:
+                    yield from _flatten(item)
+                return
+            yield from _flatten(str(value))
+
+        seen_keys: set[str] = set()
         seen: List[str] = []
-        for part in re.split(r"[,;]", text):
+        for part in _flatten(raw):
+            if _RECIPIENT_CONTROL_RE.search(part):
+                raise ValueError("收件人地址包含非法控制字符")
             addr = part.strip()
-            if addr and "@" in addr and addr not in seen:
-                seen.append(addr)
+            if not addr:
+                continue
+            valid = bool(_EMAIL_ADDRESS_RE.fullmatch(addr))
+            if not valid:
+                if strict:
+                    raise ValueError(f"无效的邮箱地址: {addr}")
+                continue
+            folded = addr.casefold()
+            if folded in seen_keys:
+                continue
+            seen_keys.add(folded)
+            seen.append(addr)
         return seen
 
     @classmethod
@@ -196,11 +237,17 @@ class EmailDeliveryService:
         去重是为了兼容存量用户——他们的 recipients 里可能已经写了自己。
         """
         result: List[str] = []
+        seen: set[str] = set()
         if include_self and self_email:
-            result.append(self_email.strip())
+            self_value = self_email.strip()
+            result.append(self_value)
+            seen.add(self_value.casefold())
         for addr in cls.parse_recipients(extra):
-            if addr not in result:
-                result.append(addr)
+            folded = addr.casefold()
+            if folded in seen:
+                continue
+            seen.add(folded)
+            result.append(addr)
         return result
 
     @classmethod
@@ -543,6 +590,15 @@ class EmailDeliveryService:
 
         cc 非空时追加 Cc 报文头；投递时还要把抄送地址并入 SMTP 信封收件人。
         """
+        # 地址最终会进 MIME 头；在序列化之前拒绝控制字符/畸形片段。若等到
+        # sendmail() 内 message.as_string() 才报错，会被误归为传输层故障而重试。
+        for address in [*to, *cc]:
+            text = str(address or "").strip()
+            if _RECIPIENT_CONTROL_RE.search(text):
+                raise ValueError("收件人地址包含非法控制字符")
+            if not text or not _EMAIL_ADDRESS_RE.fullmatch(text):
+                raise ValueError(f"无效的邮箱地址: {text or '（空）'}")
+
         html: Optional[str] = None
         if render_markdown:
             try:
@@ -676,13 +732,31 @@ class EmailDeliveryService:
         """
         if not settings.is_complete():
             return False, "邮件服务配置不完整（至少需要填写 SMTP 服务器地址）"
-        if not to:
+        try:
+            if isinstance(to, str):
+                to_list = cls.parse_recipients(to, strict=True)
+            else:
+                to_list = [str(addr).strip() for addr in (to or ()) if str(addr).strip()]
+        except ValueError as exc:
+            return False, str(exc)
+        if not to_list:
             return False, "未配置收件人"
 
-        to_set = set(to)
-        cc_list = [
-            addr for addr in dict.fromkeys(cc or ()) if addr not in to_set
-        ]
+        try:
+            if isinstance(cc, str):
+                cc_values = cls.parse_recipients(cc, strict=True)
+            else:
+                cc_values = [str(addr).strip() for addr in (cc or ()) if str(addr).strip()]
+        except ValueError as exc:
+            return False, str(exc)
+        seen_recipients = {addr.casefold() for addr in to_list}
+        cc_list: List[str] = []
+        for addr in cc_values:
+            folded = addr.casefold()
+            if folded in seen_recipients:
+                continue
+            seen_recipients.add(folded)
+            cc_list.append(addr)
 
         sender = settings.effective_from()
         if not sender:
@@ -701,13 +775,16 @@ class EmailDeliveryService:
         try:
             message = cls.build_message(
                 settings=settings,
-                to=to,
+                to=to_list,
                 subject=subject,
                 body=body,
                 render_markdown=render_markdown,
                 attachments=attachments,
                 cc=cc_list,
             )
+            # 报文序列化也是「报文构造」的一部分：放在 SMTP 连接 try 之前，
+            # 否则坏 Header 会被当成传输异常（可能触发整封邮件重试）。
+            serialized_message = message.as_string()
         except AttachmentPreparationError as exc:
             # 预期内的业务失败（文件没了 / 太大）：warning，不打全栈污染日志。
             logger.warning("邮件附件不可用: %s", exc)
@@ -739,9 +816,9 @@ class EmailDeliveryService:
                     server.login(settings.user, settings.password)
                 # 没传 cc 时原样沿用调用方的 to，不改动既有发信路径。
                 envelope_to = (
-                    list(dict.fromkeys([*to, *cc_list])) if cc_list else to
+                    list(dict.fromkeys([*to_list, *cc_list])) if cc_list else to_list
                 )
-                server.sendmail(sender, envelope_to, message.as_string())
+                server.sendmail(sender, envelope_to, serialized_message)
             return True, "发送成功"
         except Exception as exc:
             sanitized = cls.sanitize_error_text(f"{type(exc).__name__}: {exc}", settings.password)

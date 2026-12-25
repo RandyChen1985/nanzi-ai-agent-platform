@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from contextlib import contextmanager
 from typing import Any
 
 from app.services.ai.config import AgentConfigProvider
@@ -69,8 +70,8 @@ def build_input_polish_prompt(text: str, variant: int = 0) -> str:
     )
 
 
-def _clean_scalar(value: Any, limit: int) -> str:
-    text = re.sub(r"\s+", " ", str(value or "")).strip()
+def _clean_scalar(value: str, limit: int) -> str:
+    text = re.sub(r"\s+", " ", value or "").strip()
     if len(text) <= limit:
         return text
     return text[: limit - 1].rstrip() + "…"
@@ -82,6 +83,9 @@ def _clean_list(value: Any, limit: int, item_limit: int) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for item in value:
+        # 只接受字符串：把 dict/list 转成 str 会把 Python repr 当正文展示给用户。
+        if not isinstance(item, str):
+            continue
         text = _clean_scalar(item, item_limit)
         if not text or text in seen:
             continue
@@ -92,22 +96,51 @@ def _clean_list(value: Any, limit: int, item_limit: int) -> list[str]:
     return out
 
 
+def _parse_json_object(raw: Any) -> dict[str, Any]:
+    """从模型输出中取出 JSON 对象。
+
+    模型并不总是只回一个裸 JSON：可能是 ```json 代码围栏、前后附一句解释，或者
+    正文中提前出现 ``}``。这里不再假设整段就是 JSON，而是从每个 ``{`` 开始用
+    ``raw_decode`` 找第一个完整对象（字符串里的括号由解码器正确处理）。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        raise ValueError("优化结果不是可解析的 JSON")
+    decoder = json.JSONDecoder()
+    candidates: list[dict[str, Any]] = []
+    start = text.find("{")
+    while start >= 0:
+        try:
+            payload, _end = decoder.raw_decode(text, start)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            start = text.find("{", start + 1)
+            continue
+        if isinstance(payload, dict):
+            candidates.append(payload)
+            # 模型可能先复述一段合法的无关 JSON（例如 {"note":"demo"}）；优先取真正
+            # 带 suggestion 的那个，否则调用方会因缺字段失败、却不再看后面的结果。
+            if isinstance(payload.get("suggestion"), str):
+                return payload
+        start = text.find("{", start + 1)
+    if candidates:
+        # 没有带 suggestion 的对象：返回首个合法字典，由 normalize 给出缺字段的
+        # 明确报错（保持既有错误语义，不直接说“不是 JSON”）。
+        return candidates[0]
+    try:
+        json.loads(text)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        raise ValueError("优化结果不是可解析的 JSON") from None
+    raise ValueError("优化结果不是 JSON 对象")
+
+
 def normalize_input_polish_result(raw: Any) -> dict[str, Any]:
     """把模型返回的 JSON 文本归一化成前端可用结构；不可用时抛 ValueError。"""
-    cleaned = re.sub(
-        r"^```(?:json)?\s*|\s*```$",
-        "",
-        str(raw or "").strip(),
-        flags=re.IGNORECASE,
-    )
-    try:
-        payload = json.loads(cleaned)
-    except (json.JSONDecodeError, TypeError, ValueError) as exc:
-        raise ValueError("优化结果不是可解析的 JSON") from exc
-    if not isinstance(payload, dict):
-        raise ValueError("优化结果不是 JSON 对象")
+    payload = _parse_json_object(raw)
 
-    suggestion = str(payload.get("suggestion") or "").strip()
+    suggestion_value = payload.get("suggestion")
+    if not isinstance(suggestion_value, str):
+        raise ValueError("优化结果缺少建议正文")
+    suggestion = suggestion_value.strip()
     if not suggestion:
         raise ValueError("优化结果缺少建议正文")
     if len(suggestion) > _SUGGESTION_LIMIT:
@@ -129,6 +162,25 @@ def validate_input_polish_text(text: Any) -> str:
     return stripped
 
 
+@contextmanager
+def _thinking_disabled_context():
+    """在解析模型时请求关闭思考模式，调用结束即恢复原上下文。
+
+    输入优化只需要一次短的改写调用；思考模式（尤其 thinking_only 模型）会拉长
+    耗时、消耗额度，还可能把推理文字混进 JSON 输出。这里用请求级
+    ``thinking_enable`` 覆盖走同一套推理设置，仍尊重模型的
+    ``allow_disable_thinking``（不可关闭的模型不会被绕过）。
+    """
+    from app.core.context import execution_options_context
+
+    options = dict(execution_options_context.get() or {})
+    token = execution_options_context.set({**options, "thinking_enable": False})
+    try:
+        yield
+    finally:
+        execution_options_context.reset(token)
+
+
 async def polish_input_text(
     text: str,
     *,
@@ -140,10 +192,11 @@ async def polish_input_text(
     safe_variant = max(0, min(int(variant or 0), INPUT_POLISH_MAX_VARIANT))
 
     override = str(model_override).strip() if model_override else None
-    llm = await AgentConfigProvider.get_configured_llm(
-        streaming=False,
-        model_override=override or None,
-    )
+    with _thinking_disabled_context():
+        llm = await AgentConfigProvider.get_configured_llm(
+            streaming=False,
+            model_override=override or None,
+        )
     messages = system_user_prompt_messages(
         _INPUT_POLISH_INSTRUCTIONS,
         user_prompt=build_input_polish_prompt(stripped, safe_variant),

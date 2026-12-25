@@ -1327,16 +1327,16 @@ async def test_permission_and_frontmatter_disable_both_change_skill_set_token(en
 
 
 @pytest.mark.asyncio
-async def test_snapshot_check_reads_fingerprint_from_docker_host_path(env, monkeypatch, tmp_path):
-    """★ DooD 回归：核对必须读**宿主路径**上的指纹。
+async def test_snapshot_check_uses_service_path_not_docker_host_path(env, monkeypatch, tmp_path):
+    """★ DooD 回归：核对读平台本地 service 路径，而不是下给 daemon 的宿主挂载源。
 
-    平台跑在容器里（官方 docker 部署设置了 ``HOST_DATA_DIR``）时，创建侧把技能目录与
-    指纹写在映射后的宿主物理路径上；核对侧若用容器内路径，读到的是「创建侧从不写的
-    那棵树」→ ``recorded`` 恒空 → 永远判「最新」→ 整套权限治理静默失效。
+    创建侧把技能目录、指纹与清理都写在 ``<workspace_root>/<user_key>``（平台容器内的
+    service 路径）；``HOST_DATA_DIR`` 映射后的 host 路径只供 Docker daemon 挂载。旧核对
+    侧读 host 路径，在平台容器读不到时会把指纹缺失误判「最新」，整套权限治理静默失效。
     """
     monkeypatch.delenv("HOST_DATA_DIR", raising=False)
     monkeypatch.delenv("AGENTSCOPE_WORKSPACE_HOST_ROOT", raising=False)
-    root = "/app/data/agent_workspaces"
+    root = str(tmp_path / "service_data" / "agent_workspaces")
     user_key = "u__1"
     host_root = tmp_path / "host_data"
     monkeypatch.setattr(
@@ -1351,20 +1351,46 @@ async def test_snapshot_check_reads_fingerprint_from_docker_host_path(env, monke
     paths = [str(env["public"] / "pub-a")]
     layout = ws._skill_paths_cache_token(paths)
     key = f"{root}::{user_key}::{layout}::docker"
+    service_workdir = ws._sandbox_skills_service_workdir(root, user_key)
     host_workdir = str(host_root / user_key)
-    seed_dir = Path(ws._sandbox_skills_dir(host_workdir, layout)) / ws.SANDBOX_SKILL_SEED_DIR_NAME
+    seed_dir = Path(ws._sandbox_skills_dir(service_workdir, layout)) / ws.SANDBOX_SKILL_SEED_DIR_NAME
     seed_dir.mkdir(parents=True, exist_ok=True)
     with patch.object(
         ws,
         "_platform_public_skills_fingerprint",
         lambda: ws._dir_tree_fingerprint(str(env["public"])),
     ):
-        current = await ws._sandbox_skills_seed_fingerprint(host_workdir, paths, layout)
-        ws._write_sandbox_skills_fingerprint(host_workdir, current, layout)
+        current = await ws._sandbox_skills_seed_fingerprint(service_workdir, paths, layout)
+        ws._write_sandbox_skills_fingerprint(service_workdir, current, layout)
+        # host 挂载源上的旧指纹不应被平台当成本地核对依据
+        Path(ws._sandbox_skills_dir(host_workdir, layout)).mkdir(parents=True, exist_ok=True)
+        ws._write_sandbox_skills_fingerprint(host_workdir, "stale-host-fingerprint", layout)
         assert await ws._sandbox_skills_snapshot_is_current(key, skill_paths=paths)
-        # 宿主路径上的指纹与当前不一致 → 必须判过期（旧实现会因为读不到而判「最新」）
-        ws._write_sandbox_skills_fingerprint(host_workdir, "stale-fingerprint", layout)
+        # service 路径上的指纹与当前不一致 → 必须判过期
+        ws._write_sandbox_skills_fingerprint(service_workdir, "stale-fingerprint", layout)
         assert not await ws._sandbox_skills_snapshot_is_current(key, skill_paths=paths)
+
+
+def test_collect_orphan_skills_dir_uses_service_path_under_dood(tmp_path, monkeypatch):
+    """★ DooD 下 GC 也必须作用在创建侧实际播种的 service 路径上，不能操作宿主挂载源。"""
+    root = tmp_path / "service_data" / "agent_workspaces"
+    host_root = tmp_path / "host_data"
+    user_key = "u__1"
+    monkeypatch.setattr(
+        ws,
+        "_resolve_docker_sandbox_host_workdir",
+        lambda workspace_root, sandbox_user_key: str(Path(host_root) / str(sandbox_user_key)),
+    )
+    service_workdir = ws._sandbox_skills_service_workdir(str(root), user_key)
+    layout = ws._skill_paths_cache_token(["/s/a"])
+    skills_dir = _build_layout_dir(service_workdir, layout)
+    _age_dir(skills_dir, ws.SANDBOX_SKILLS_DIR_MIN_AGE_SECONDS + 60)
+    key = ws._docker_workspace_cache_key(str(root), user_key, ["/s/a"])
+    try:
+        assert ws.collect_orphan_sandbox_skills_dir(key) == str(skills_dir)
+        assert not skills_dir.exists()
+    finally:
+        ws._docker_workspace_cache.clear()
 
 
 def test_gc_keeps_agent_skill_named_like_public_skill(tmp_path, monkeypatch):

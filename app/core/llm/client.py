@@ -212,6 +212,10 @@ async def get_llm_async(streaming: bool = False, **kwargs) -> Optional[AgentScop
     2. ai_models table lookup if model name matches
     3. system_configs / environment fallback
     """
+    # 管理端连接测试已经解析了本次表单的 key / base_url / protocol。若继续按 model_id
+    # 反查 ai_models，空 api_key 会回填原模型的密钥并发往本次填写的 URL，已停用模型
+    # 也会被 registry 拒绝而无法测试。需要环境兜底时仍保留下面的系统默认配置回退。
+    skip_registry_lookup = bool(kwargs.pop("skip_registry_lookup", False))
     ignore_session_reasoning_overrides = bool(
         kwargs.pop("ignore_session_reasoning_overrides", False)
     )
@@ -239,8 +243,10 @@ async def get_llm_async(streaming: bool = False, **kwargs) -> Optional[AgentScop
     reasoning_effort = kwargs.get("reasoning_effort")
     supported_reasoning_efforts = kwargs.get("supported_reasoning_efforts")
 
-    lookup_result = _lookup_ai_model_record(model)
-    ai_model = await lookup_result if inspect.isawaitable(lookup_result) else lookup_result
+    ai_model = None
+    if not skip_registry_lookup:
+        lookup_result = _lookup_ai_model_record(model)
+        ai_model = await lookup_result if inspect.isawaitable(lookup_result) else lookup_result
     if ai_model and api_protocol is None:
         api_protocol = getattr(ai_model, "api_protocol", None)
     if ai_model:

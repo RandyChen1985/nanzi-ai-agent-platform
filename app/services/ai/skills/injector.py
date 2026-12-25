@@ -582,15 +582,11 @@ class SkillInjector:
                     continue
                 meta_override = skill_obj.get("skillMeta") or skill_obj.get("skill_meta")
                 skill_scope = None
-                explicit_skill_md_path = None
                 if meta_override and isinstance(meta_override, dict):
                     skill_name = str(meta_override.get("name") or skill_id)
                     description = str(meta_override.get("description") or "")
                     skill_scope = normalize_skill_scope(
                         meta_override.get("scope"), source="skillMeta.scope"
-                    )
-                    explicit_skill_md_path = meta_override.get("skill_md_path") or meta_override.get(
-                        "skillMdPath"
                     )
                 else:
                     skill_name = skill_obj.get("filename", skill_id).replace(" (技能)", "")
@@ -607,9 +603,12 @@ class SkillInjector:
                 # meta_path 候选全部过滤掉。既有调用点（点名/扫描路径）传的也是 global 或
                 # personal，这里按"个人 or 未指定"折算，保持与改动前完全一致的读取行为。
                 read_scope = skill_scope if is_personal_skill_scope(skill_scope) else None
+                # 只按 skill_id + scope 在平台/个人技能根下推导正文路径。
+                # ``skillMeta`` 来自聊天附件（客户端可写），里面的 ``skill_md_path`` /
+                # ``skillMdPath`` 绝不能作为候选路径：否则可以拿一个合法的 skill_id，
+                # 把已禁用/已停用技能或任意子文件的正文塞进 system prompt。路径归属
+                # 校验仍在 ``load_skill_md_content`` 里兜底。
                 candidate_paths: list[str] = []
-                if explicit_skill_md_path:
-                    candidate_paths.append(str(explicit_skill_md_path))
                 if skill_scope == "personal":
                     personal_dir = get_user_personal_skills_dir(user_info)
                     if personal_dir:

@@ -1238,6 +1238,7 @@ async def resolve_sandbox_logical_root(
     policy: str | None,
     *,
     config_overrides: Mapping[str, Any] | None = None,
+    user_key: str | None = None,
 ) -> str | None:
     """该策略下 Bash 的逻辑工作区根；``local`` 返回 None（Bash 直接用后端真实路径）。
 
@@ -1253,7 +1254,16 @@ async def resolve_sandbox_logical_root(
                 config_overrides,
             )
         ).strip()
-        return remote or DOCKER_WORKSPACE_LOGICAL_ROOT
+        base = remote or DOCKER_WORKSPACE_LOGICAL_ROOT
+        if user_key:
+            # SSH 的 Bash cwd/文件读写根已按用户下移；提示词与路径翻译也必须用
+            # 同一个用户根，而不是还拿 base 拼 <base>/skills/<user_key>。
+            from app.services.ai.runtime.agentscope.workspace_ssh import (
+                ssh_user_remote_workdir,
+            )
+
+            return ssh_user_remote_workdir(base, str(user_key))
+        return base
     return SANDBOX_POLICY_LOGICAL_ROOTS.get(normalized)
 
 
@@ -1377,6 +1387,18 @@ def _sandbox_skills_host_workdir(root: str, user_key: str, policy: str) -> str:
     )
 
 
+def _sandbox_skills_service_workdir(root: str, user_key: str) -> str:
+    """平台进程本地 IO（快照核对 / GC）使用的工作区根。
+
+    DooD 下 :func:`_sandbox_skills_host_workdir` 返回的是下给 Docker daemon 的宿主机
+    挂载源（``HOST_DATA_DIR`` 映射后），平台容器未必能直接读；创建侧的技能目录、
+    指纹与清理都写在 ``<root>/<user_key>``（容器的 service 路径）。所有平台本地的
+    stat/read/rmtree 也必须走这个路径，否则指纹读不到会被误判「最新」、GC 也会对着
+    创建侧从不写的影子目录空转。
+    """
+    return os.path.join(os.path.abspath(root), user_key)
+
+
 def _personal_skills_dir(host_workdir: str) -> str:
     """Return the canonical personal skills source under a user workspace."""
     return os.path.join(os.path.abspath(host_workdir), "skills")
@@ -1466,11 +1488,66 @@ def _sandbox_skill_layout_is_in_use(
     return False
 
 
+def _sandbox_cleanup_allowed_skill_ids(
+    skill_paths: list[str] | None,
+    workdir: str | None,
+) -> set[str]:
+    """本轮仍允许的技能 ID（公共 + 个人），旧布局逐项清理的白名单。
+
+    ``skill_paths`` 在 Docker / K8s 下已经剔除了个人技能（它们经
+    ``/workspace/personal-skills`` 只读直挂，不参与沙箱身份）。直接把它当白名单会让
+    旧 ``.seed`` 里仍合法的个人技能被当成平台残留删掉；这里用与发现侧相同的口径
+    （平铺优先、``.seed`` 回退，判定 ``enabled``）从个人技能源补齐。
+    """
+    allowed = {
+        os.path.basename(os.path.normpath(str(path)))
+        for path in (skill_paths or [])
+        if str(path or "").strip()
+    }
+    if not workdir:
+        return allowed
+    try:
+        from app.services.ai.skill_resolver import iter_personal_skill_dirs
+        from app.utils.skill_metadata import is_skill_enabled, parse_skill_frontmatter
+
+        for entry, skill_dir in iter_personal_skill_dirs(_personal_skills_dir(workdir)):
+            skill_md = os.path.join(skill_dir, "SKILL.md")
+            if not os.path.isfile(skill_md):
+                continue
+            try:
+                if not is_skill_enabled(parse_skill_frontmatter(entry, skill_md)):
+                    continue
+            except Exception:  # noqa: BLE001 - 单个技能元数据坏了不连坐其它技能
+                continue
+            allowed.add(entry)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[workspace] personal skill ids for cleanup unavailable: %s", exc)
+    return allowed
+
+
+def _has_stale_sandbox_skill_layout_candidates(
+    host_workdir: str, current_layout: str | None
+) -> bool:
+    """是否存在值得检查的旧 ``sandbox/skills[-<令牌>]`` 目录（避免无谓扫容器）。"""
+    sandbox_parent = os.path.join(os.path.abspath(host_workdir), DOCKER_SANDBOX_DIR_NAME)
+    try:
+        names = os.listdir(sandbox_parent)
+    except OSError:
+        return False
+    current_name = "skills" if not current_layout else f"skills-{current_layout}"
+    return any(
+        name != current_name and (name == "skills" or name.startswith("skills-"))
+        for name in names
+    )
+
+
 def _cleanup_stale_sandbox_skill_layouts(
     host_workdir: str,
     *,
     current_layout: str | None,
     allowed_skill_ids: set[str] | None,
+    externally_in_use_layouts: set[str] | None = None,
+    min_age_seconds: float = 0.0,
 ) -> int:
     """清理不再使用（且无活跃沙箱）的旧 ``sandbox/skills-*`` 里的禁用技能副本。
 
@@ -1496,6 +1573,9 @@ def _cleanup_stale_sandbox_skill_layouts(
     # 必须用「本轮全部允许技能 ID」（公共 + 个人），不能只拿当前公共目录列表：
     # 删除/改名的技能已不在磁盘上，只比当前公共列表会让它永远不算 stale，旧副本残留。
     allowed = {str(sid).strip() for sid in (allowed_skill_ids or set()) if str(sid).strip()}
+    external_in_use = {
+        str(layout).strip() for layout in (externally_in_use_layouts or set())
+    }
     removed = 0
     for name in candidate_names:
         if name == current_name:
@@ -1509,6 +1589,18 @@ def _cleanup_stale_sandbox_skill_layouts(
         old_dir = os.path.join(sandbox_parent, name)
         if os.path.islink(old_dir) or not os.path.isdir(old_dir):
             continue
+        # 其他 Worker 的活跃沙箱（容器/Pod 标签反查结果）仍挂着这个 layout，不能删。
+        if old_layout in external_in_use:
+            continue
+        # 刚建的目录可能属于另一个 Worker 正在拉起、容器/Pod 尚未出现的沙箱：
+        # 给一个最小年龄，跨过「目录已建但容器未出现在列表」的窗口。
+        if min_age_seconds > 0:
+            try:
+                age = time.time() - os.path.getmtime(old_dir)
+            except OSError:
+                continue
+            if age < min_age_seconds:
+                continue
         try:
             if _sandbox_skill_layout_is_in_use(old_layout, host_workdir):
                 continue
@@ -1572,6 +1664,143 @@ def _cleanup_stale_sandbox_skill_layouts(
             except OSError:
                 pass
     return removed
+
+
+async def _externally_active_sandbox_skill_layouts(
+    *,
+    user_key: str | None,
+    policy: str,
+) -> set[str] | None:
+    """按 Docker 容器 / K8s Pod 标签反查其他 Worker 仍在使用的技能集合令牌。
+
+    进程内 ``_docker_workspace_cache`` / ``_k8s_workspace_cache`` 看不到另一个副本的
+    活跃沙箱；清理旧 ``sandbox/skills-<令牌>`` 前若不查，就会把别的 Worker 正在挂载
+    的目录删掉。沙箱的 ``agentscope.workspace.id`` 标签里带技能集合令牌（见
+    :func:`_sandbox_workspace_id`），按本用户前缀筛选即可。查询失败返回 ``None``，
+    调用方据此保守跳过本轮清理（宁可晚一点清，也不能删错）。
+    """
+    clean_user_key = str(user_key or "").strip()
+    if not clean_user_key:
+        return None
+    try:
+        if policy == SANDBOX_POLICY_K8S:
+            from kubernetes_asyncio import client as k8s_client
+            from kubernetes_asyncio import config as k8s_async_config
+
+            from app.services.ai.runtime.agentscope.k8s_workspace import (
+                resolve_sandbox_namespace,
+            )
+            from app.services.config_service import ConfigService
+
+            try:
+                namespace = resolve_sandbox_namespace(
+                    await ConfigService.get("sandbox_k8s_namespace", "")
+                )
+            except Exception:  # noqa: BLE001
+                namespace = resolve_sandbox_namespace(None)
+            try:
+                k8s_async_config.load_incluster_config()
+            except Exception:
+                try:
+                    await k8s_async_config.load_kube_config()
+                except Exception:  # noqa: BLE001
+                    return None
+            async with k8s_client.ApiClient() as api_client:
+                core_v1 = k8s_client.CoreV1Api(api_client)
+                pods = await asyncio.wait_for(
+                    core_v1.list_namespaced_pod(
+                        namespace=namespace,
+                        label_selector="agentscope.workspace=true",
+                    ),
+                    timeout=5.0,
+                )
+            workspace_ids = [
+                str(
+                    (getattr(getattr(pod, "metadata", None), "labels", None) or {}).get(
+                        "agentscope.workspace.id"
+                    )
+                    or ""
+                )
+                for pod in (getattr(pods, "items", None) or [])
+            ]
+        else:
+            import aiodocker
+
+            client = aiodocker.Docker()
+            try:
+                listed = await asyncio.wait_for(
+                    client.containers.list(
+                        all=True, filters=_docker_workspace_label_filters()
+                    ),
+                    timeout=5.0,
+                )
+            finally:
+                with contextlib.suppress(Exception):
+                    await client.close()
+            workspace_ids = [
+                _container_label(item, "agentscope.workspace.id") for item in (listed or [])
+            ]
+    except Exception as exc:  # noqa: BLE001 - 查询失败交给调用方保守处理
+        logger.debug(
+            "[workspace] external sandbox skill layouts probe failed (%s): %s", policy, exc
+        )
+        return None
+
+    layouts: set[str] = set()
+    for workspace_id in workspace_ids:
+        parts = _workspace_id_parts(workspace_id)
+        if parts is None:
+            # 历史无令牌命名（共用单份 ``sandbox/skills``）仍可能被别的 Worker 的旧
+            # 沙箱挂着：按空 layout 记下，清理时同样跳过。
+            if workspace_id == clean_user_key:
+                layouts.add("")
+            continue
+        _prefix, token = parts
+        # 长用户键的 workspace_id 前缀会随「不带/带 -t<团队签名>」长度不同而不同；
+        # 不能只用 token 长度重算前缀，否则带团队挂载的长用户名活跃沙箱会被漏判，
+        # 其旧 layout 目录可能被误删。用统一的全形态匹配器判断是否属于该用户。
+        if not re.fullmatch(_sandbox_workspace_id_pattern(clean_user_key), workspace_id):
+            continue
+        layouts.add(token)
+    return layouts
+
+
+async def _run_stale_sandbox_skill_layout_cleanup(
+    host_workdir: str,
+    *,
+    current_layout: str | None,
+    allowed_skill_ids: set[str] | None,
+    sandbox_user_key: str | None,
+    policy: str,
+) -> int:
+    """旧布局清理的安全入口：先确认有候选目录，再查跨 Worker 活跃引用，最后删。
+
+    必须在 ``_sandbox_host_prepare_lock`` 锁内调用（同一 Worker 的准备动作与清理
+    串行）；跨 Worker 的活跃引用由容器/Pod 标签兜底，刚建目录另由最小年龄兜底。
+    任何一步无法确认都返回 0，不做破坏性操作。
+    """
+    if not _has_stale_sandbox_skill_layout_candidates(host_workdir, current_layout):
+        return 0
+    external_in_use = await _externally_active_sandbox_skill_layouts(
+        user_key=sandbox_user_key, policy=policy
+    )
+    if external_in_use is None:
+        logger.debug(
+            "[workspace] skip stale sandbox skill layout cleanup: external activity unknown"
+        )
+        return 0
+    try:
+        return await asyncio.to_thread(
+            _cleanup_stale_sandbox_skill_layouts,
+            host_workdir,
+            current_layout=current_layout,
+            allowed_skill_ids=allowed_skill_ids,
+            externally_in_use_layouts=external_in_use,
+            min_age_seconds=SANDBOX_SKILLS_DIR_MIN_AGE_SECONDS,
+        )
+    except Exception as exc:  # noqa: BLE001 - 清理失败不能阻断沙箱创建
+        logger.warning("[workspace] Cleanup stale sandbox skill layouts failed: %s", exc)
+        return 0
 
 
 def _extract_public_skill_entries(
@@ -2681,9 +2910,10 @@ async def _sandbox_skills_snapshot_is_current(
 
     if skill_paths is not None and _skill_paths_cache_token(skill_paths) != skill_layout:
         return False
-    # 与创建侧同口径解析路径：DooD 下必须是宿主路径，否则指纹恒读不到（判「最新」）
-    host_workdir = _sandbox_skills_host_workdir(root, user_key, policy)
-    recorded = _read_sandbox_skills_fingerprint(host_workdir, skill_layout or None)
+    # 与创建侧同口径：平台本地 IO 走 service 路径（DooD 的 host 映射只供 Docker
+    # daemon 挂载；平台容器读不到那个宿主机路径，会因指纹缺失而误判「最新」）。
+    service_workdir = _sandbox_skills_service_workdir(root, user_key)
+    recorded = _read_sandbox_skills_fingerprint(service_workdir, skill_layout or None)
     if not recorded:
         return True
     if skill_paths is None:
@@ -2692,7 +2922,7 @@ async def _sandbox_skills_snapshot_is_current(
         # 放行，与其它「无法判定」分支同一取舍（宁可少失效一次，也不制造重建死循环）。
         return True
     current = await _sandbox_skills_seed_fingerprint(
-        host_workdir,
+        service_workdir,
         skill_paths,
         skill_layout or None,
     )
@@ -2792,9 +3022,10 @@ def collect_orphan_sandbox_skills_dir(cache_key: str) -> str | None:
         parsed_key = _parse_sandbox_cache_key(key)
         if parsed_key is not None and _strip_team_suffix(parsed_key[2]) == skill_layout:
             return None
-    # 与创建侧同口径：DooD 下技能目录在宿主路径上，用容器路径会回收错的树
-    host_workdir = _sandbox_skills_host_workdir(root, user_key, policy)
-    skills_dir = _sandbox_skills_dir(host_workdir, skill_layout)
+    # 与创建侧技能播种/清理同口径：GC 是平台本地 IO，必须操作 service 路径，
+    # 不能用 DooD 映射后的宿主挂载源（容器内可能根本看不到那棵树）。
+    service_workdir = _sandbox_skills_service_workdir(root, user_key)
+    skills_dir = _sandbox_skills_dir(service_workdir, skill_layout)
     if not os.path.isdir(skills_dir):
         return None
     try:
@@ -2804,7 +3035,7 @@ def collect_orphan_sandbox_skills_dir(cache_key: str) -> str | None:
     if age < SANDBOX_SKILLS_DIR_MIN_AGE_SECONDS:
         return None
     try:
-        if not _sandbox_skills_dir_is_disposable(host_workdir, skill_layout):
+        if not _sandbox_skills_dir_is_disposable(service_workdir, skill_layout):
             return None
     except OSError as exc:  # noqa: BLE001
         logger.debug("[workspace] skills dir inspect failed for %s: %s", skills_dir, exc)
@@ -2825,7 +3056,7 @@ def collect_orphan_sandbox_skills_dir(cache_key: str) -> str | None:
         return None
     # 指纹旁文件单独存放（在 ``sandbox/`` 下），一并清掉；账本在目录里已随目录删除
     try:
-        os.remove(_sandbox_skills_fingerprint_path(host_workdir, skill_layout))
+        os.remove(_sandbox_skills_fingerprint_path(service_workdir, skill_layout))
     except OSError:
         pass
     logger.info("[workspace] Reclaimed orphan sandbox skills dir: %s", skills_dir)
@@ -3263,6 +3494,15 @@ async def _policy_docker_workspace(
         workspace_root=workspace_root,
         sandbox_user_key=sandbox_user_key,
     )
+    # 平台进程本地文件操作（技能目录/指纹/清理）必须用容器可见路径。DooD 下
+    # ``host_workdir`` 是下发给 Docker daemon 的宿主机路径（HOST_DATA_DIR 映射），
+    # 平台容器内未必存在（HOST_DATA_DIR != /app/data 时不存在，os.listdir 静默报空
+    # → 旧 layout 清理永远不发生）。``host_workdir`` 只留给挂载源与 AgentScope 参数。
+    service_workdir = (
+        os.path.join(os.path.abspath(workspace_root), sandbox_user_key)
+        if workspace_root and sandbox_user_key
+        else host_workdir
+    )
     # cgroups 上限必须在创建容器时下发（改完只对新容器生效）：已有容器按空闲回收
     # 重建后才带上新值。
     resource_limits = await _resolve_docker_sandbox_resource_limits()
@@ -3284,6 +3524,9 @@ async def _policy_docker_workspace(
     if host_workdir:
         public_docs_source = _resolve_docker_public_docs_source()
         host_skills_root = await _resolve_docker_host_skills_root()
+        allowed_skill_ids = _sandbox_cleanup_allowed_skill_ids(
+            skill_paths, service_workdir
+        )
         if host_skills_root:
             # 方案 A（零复制直挂）：/workspace/skills 用容器私有 tmpfs 遮蔽宿主 skills/，
             # 再把本次允许的每个公共技能逐个以只读 bind mount 挂到 /workspace/skills/<id>；
@@ -3293,13 +3536,23 @@ async def _policy_docker_workspace(
             public_entries = _extract_public_skill_entries(skill_paths)
             public_skill_ids = [sid for sid, _ in public_entries]
             public_paths = [abs_path for _, abs_path in public_entries]
-            async with _sandbox_host_prepare_lock(host_workdir):
+            async with _sandbox_host_prepare_lock(service_workdir):
                 # 个人技能源目录以只读 bind mount 挂进沙箱（/workspace/personal-skills），
                 # 源目录缺失时 Docker 会直接创建空目录（root 属主），须提前建好。
-                os.makedirs(_personal_skills_dir(host_workdir), exist_ok=True)
+                os.makedirs(_personal_skills_dir(service_workdir), exist_ok=True)
                 os.makedirs(
-                    os.path.join(host_workdir, DOCKER_PUBLIC_DIR_NAME, "docs"),
+                    os.path.join(service_workdir, DOCKER_PUBLIC_DIR_NAME, "docs"),
                     exist_ok=True,
+                )
+                # 令牌变更会创建新的 sandbox/skills-<layout>；旧 layout 目录仍在用户
+                # 工作区里（Docker 会整个挂进 /workspace），不禁用技能就还能被模型
+                # 直接读到。清理必须在同一把准备锁里，并先确认没有别的 Worker 在用。
+                await _run_stale_sandbox_skill_layout_cleanup(
+                    service_workdir,
+                    current_layout=layout,
+                    allowed_skill_ids=allowed_skill_ids,
+                    sandbox_user_key=sandbox_user_key,
+                    policy=SANDBOX_POLICY_DOCKER,
                 )
             direct_mounts, tmpfs_mounts = _build_docker_workspace_direct_skill_mounts(
                 host_workdir,
@@ -3322,41 +3575,33 @@ async def _policy_docker_workspace(
             # 回退路径（无法映射宿主机公共技能路径时沿用旧版 .seed 复制）
             public_entries = _extract_public_skill_entries(skill_paths)
             public_skill_ids = [sid for sid, _ in public_entries]
-            async with _sandbox_host_prepare_lock(host_workdir):
-                _migrate_legacy_sandbox_skills_dir(host_workdir, layout)
-                os.makedirs(_sandbox_skills_dir(host_workdir, layout), exist_ok=True)
-                os.makedirs(_personal_skills_dir(host_workdir), exist_ok=True)
+            async with _sandbox_host_prepare_lock(service_workdir):
+                _migrate_legacy_sandbox_skills_dir(service_workdir, layout)
+                os.makedirs(_sandbox_skills_dir(service_workdir, layout), exist_ok=True)
+                os.makedirs(_personal_skills_dir(service_workdir), exist_ok=True)
                 os.makedirs(
-                    os.path.join(host_workdir, DOCKER_PUBLIC_DIR_NAME, "docs"),
+                    os.path.join(service_workdir, DOCKER_PUBLIC_DIR_NAME, "docs"),
                     exist_ok=True,
                 )
-            seed_invalidated, skills_fingerprint = _invalidate_stale_sandbox_skill_seed(
-                host_workdir,
-                await _sandbox_skills_seed_fingerprint(host_workdir, skill_paths, layout),
-                layout,
-            )
+                seed_invalidated, skills_fingerprint = _invalidate_stale_sandbox_skill_seed(
+                    service_workdir,
+                    await _sandbox_skills_seed_fingerprint(
+                        service_workdir, skill_paths, layout
+                    ),
+                    layout,
+                )
+                await _run_stale_sandbox_skill_layout_cleanup(
+                    service_workdir,
+                    current_layout=layout,
+                    allowed_skill_ids=allowed_skill_ids,
+                    sandbox_user_key=sandbox_user_key,
+                    policy=SANDBOX_POLICY_DOCKER,
+                )
             extra_bind_mounts = _build_docker_workspace_mounts(
                 host_workdir,
                 public_docs_source,
                 layout,
             )[1:]
-
-        # 令牌变更会创建新的 sandbox/skills-<layout>；旧 layout 目录仍在用户工作区
-        # 里（Docker 会整个挂进 /workspace），不禁用技能就还能被模型直接读到。
-        # 创建新集合时顺手清理不再使用且无活跃沙箱的旧布局（仅公共禁用副本/可再生内容）。
-        try:
-            await asyncio.to_thread(
-                _cleanup_stale_sandbox_skill_layouts,
-                host_workdir,
-                current_layout=layout,
-                allowed_skill_ids={
-                    os.path.basename(os.path.normpath(path))
-                    for path in (skill_paths or [])
-                    if path
-                },
-            )
-        except Exception as exc:  # noqa: BLE001 - 清理失败不能阻断沙箱创建
-            logger.warning("[workspace] Cleanup stale sandbox skill layouts failed: %s", exc)
 
     default_mcp = build_container_tool_mcp()
 
@@ -3443,17 +3688,17 @@ async def _policy_docker_workspace(
             team_mounts or EMPTY_TEAM_MOUNT_PLAN
         )
 
-        if host_workdir and not direct_mount_active:
+        if service_workdir and not direct_mount_active:
             # 回退模式：initialize() 里 AgentScope 已按最新 skill_paths 重新打包 seed，
             # 把公共技能同步进既有分区后再记录指纹。
             sync_failed: list[str] = []
             if seed_invalidated:
                 _, sync_failed = _sync_public_skills_into_sandbox_partitions(
-                    host_workdir, layout
+                    service_workdir, layout
                 )
             if not sync_failed:
                 _commit_sandbox_skills_fingerprint(
-                    host_workdir, skills_fingerprint, layout
+                    service_workdir, skills_fingerprint, layout
                 )
         workspace._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
         workspace._platform_execution_backend = SANDBOX_POLICY_DOCKER
@@ -3461,8 +3706,11 @@ async def _policy_docker_workspace(
         workspace._platform_sandbox_skills_direct_mounted = direct_mount_active
         workspace._platform_sandbox_allowed_public_skill_ids = frozenset(public_skill_ids)
         workspace._platform_sandbox_seed_skills_dir = (
-            _sandbox_skills_dir(host_workdir, layout)
-            if (host_workdir and not direct_mount_active)
+            # 这是给平台进程 ``os.path.isdir`` / 读取校验用的路径，不是下发给
+            # Docker daemon 的挂载源：DooD 下 host_workdir 可能只有宿主机可见，
+            # 必须和本分支实际播种/清理使用的 service_workdir 保持一致。
+            _sandbox_skills_dir(service_workdir, layout)
+            if (service_workdir and not direct_mount_active)
             else None
         )
         workspace._platform_sandbox_skill_layout = "flat" if direct_mount_active else "seed"
@@ -6976,6 +7224,9 @@ async def _policy_k8s_workspace(
     direct_mount_active = False
     public_skill_ids: list[str] = []
     k8s_skills_subpath: str | None = None
+    allowed_skill_ids = _sandbox_cleanup_allowed_skill_ids(
+        skill_paths, k8s_host_workdir
+    )
 
     if existing_pvc and k8s_host_workdir:
         k8s_skills_subpath = _resolve_k8s_public_skills_subpath(workspace_root)
@@ -6989,6 +7240,13 @@ async def _policy_k8s_workspace(
             public_paths = [abs_path for _, abs_path in public_entries]
             async with _sandbox_host_prepare_lock(k8s_host_workdir):
                 os.makedirs(_personal_skills_dir(k8s_host_workdir), exist_ok=True)
+                await _run_stale_sandbox_skill_layout_cleanup(
+                    k8s_host_workdir,
+                    current_layout=layout,
+                    allowed_skill_ids=allowed_skill_ids,
+                    sandbox_user_key=sandbox_user_key,
+                    policy=SANDBOX_POLICY_K8S,
+                )
             kwargs["skill_paths"] = []
             direct_skills_fingerprint = await asyncio.to_thread(
                 _selected_public_skills_fingerprint,
@@ -7004,30 +7262,22 @@ async def _policy_k8s_workspace(
             _migrate_legacy_sandbox_skills_dir(k8s_host_workdir, layout)
             os.makedirs(_sandbox_skills_dir(k8s_host_workdir, layout), exist_ok=True)
             os.makedirs(_personal_skills_dir(k8s_host_workdir), exist_ok=True)
-        seed_invalidated, skills_fingerprint = _invalidate_stale_sandbox_skill_seed(
-            k8s_host_workdir,
-            await _sandbox_skills_seed_fingerprint(
-                k8s_host_workdir, skill_paths, layout
-            ),
-            layout,
-        )
-
-    if k8s_host_workdir:
-        # 与 Docker 同口径：新 layout 上线后清理不再使用的旧 skills-* 里的禁用副本，
-        # 避免经 /workspace 挂载直接读到已禁用技能（纵深防御，失败不阻断创建）。
-        try:
-            await asyncio.to_thread(
-                _cleanup_stale_sandbox_skill_layouts,
+            seed_invalidated, skills_fingerprint = _invalidate_stale_sandbox_skill_seed(
+                k8s_host_workdir,
+                await _sandbox_skills_seed_fingerprint(
+                    k8s_host_workdir, skill_paths, layout
+                ),
+                layout,
+            )
+            # 与 Docker 同口径：新 layout 上线后清理不再使用的旧 skills-* 里的禁用副本，
+            # 避免经 /workspace 挂载直接读到已禁用技能（纵深防御，失败不阻断创建）。
+            await _run_stale_sandbox_skill_layout_cleanup(
                 k8s_host_workdir,
                 current_layout=layout,
-                allowed_skill_ids={
-                    os.path.basename(os.path.normpath(path))
-                    for path in (skill_paths or [])
-                    if path
-                },
+                allowed_skill_ids=allowed_skill_ids,
+                sandbox_user_key=sandbox_user_key,
+                policy=SANDBOX_POLICY_K8S,
             )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[workspace] Cleanup stale K8s sandbox skill layouts failed: %s", exc)
 
     adapter_extra_kwargs: dict[str, Any] = {}
     if direct_mount_active and k8s_skills_subpath:
@@ -10223,11 +10473,18 @@ async def append_session_workspace_sandbox_to_system_prompt(
     except Exception as exc:  # pragma: no cover - infrastructure fallback
         logger.warning("[workspace] Failed to resolve sandbox policy for prompt: %s", exc)
         effective_policy = SANDBOX_POLICY_LOCAL
+    sandbox_user_key = _resolve_sandbox_user_key(
+        user_id=user_id,
+        user_name=user_name,
+        user_info=user_info,
+    )
     # 逻辑工作区根按策略解析：docker/k8s = /workspace，e2b = /home/user/workspace，
-    # ssh = 系统配置的 remote_workdir；local 为空（Bash 直接用后端真实路径）。
-    # 提示词、目录清单、工具元数据展示都从这里取，别再各自硬编码 /workspace。
+    # ssh = 系统配置的 remote_workdir/.nanzi-users/<user_key>；local 为空（Bash 直接
+    # 用后端真实路径）。提示词、目录清单、工具元数据展示都从这里取，别再各自硬编码。
     try:
-        sandbox_logical_root = await resolve_sandbox_logical_root(effective_policy)
+        sandbox_logical_root = await resolve_sandbox_logical_root(
+            effective_policy, user_key=sandbox_user_key
+        )
     except Exception as exc:  # pragma: no cover - 提示词降级
         logger.warning("[workspace] Failed to resolve sandbox logical root: %s", exc)
         sandbox_logical_root = None
@@ -10268,24 +10525,11 @@ async def append_session_workspace_sandbox_to_system_prompt(
             personal_skills_path = get_user_personal_skills_dir(user_info)
         except Exception as exc:  # pragma: no cover - 提示词降级
             logger.debug("[workspace] Failed to resolve personal skills dir for prompt: %s", exc)
-    sandbox_user_key = _resolve_sandbox_user_key(
-        user_id=user_id,
-        user_name=user_name,
-        user_info=user_info,
-    )
     sandbox_skills_dir = (
         os.path.join(sandbox_logical_root, SANDBOX_SKILLS_DIR_NAME)
         if sandbox_logical_root
         else None
     )
-    if (
-        sandbox_skills_dir
-        and effective_policy == SANDBOX_POLICY_SSH
-        and sandbox_user_key
-    ):
-        # SSH 技能的物理目录按用户隔离为 <remote_workdir>/skills/<user_key>，
-        # 提示词必须给同一路径，否则模型照着目录清单去读会找不到。
-        sandbox_skills_dir = os.path.join(sandbox_skills_dir, sandbox_user_key)
     effective_skill_layout = (
         await resolve_effective_sandbox_skill_layout(
             effective_policy,

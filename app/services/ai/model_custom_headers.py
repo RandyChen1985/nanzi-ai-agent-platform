@@ -36,7 +36,19 @@ _RESERVED_HEADER_NAMES = frozenset(
         "api-key",
         "content-length",
         "content-type",
+        # 连接/代理级（hop-by-hop）头与 Host 不能由模型配置写入：
+        # httpx 会用它们决定连接复用、代理鉴权与目标虚拟主机；允许自定义
+        # 会绕过凭据的 allowed_hosts 校验（把密钥转发到别的 Host）。
+        "host",
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "proxy-connection",
+        "te",
+        "trailer",
         "transfer-encoding",
+        "upgrade",
     }
 )
 MAX_MODEL_CUSTOM_HEADERS = 50

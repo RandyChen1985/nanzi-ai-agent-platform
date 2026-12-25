@@ -479,3 +479,14 @@ def test_imported_skill_is_visible_to_list_skill_metas(workspace, monkeypatch, t
     assert "weather-query" in by_id
     assert by_id["weather-query"]["scope"] == "personal"
     assert by_id["weather-query"]["name"] == "天气查询"
+
+
+def test_empty_frontmatter_meta_warnings_do_not_crash(tmp_path):
+    """空 frontmatter（开放正则的 group(1)=None）仍按缺 name/description 告警。"""
+    skill_md = tmp_path / "SKILL.md"
+    skill_md.write_text("---\n---\n\n# body\n", encoding="utf-8")
+
+    assert exec_tools._skill_md_meta_warnings(str(skill_md)) == [
+        "missing_name",
+        "missing_description",
+    ]

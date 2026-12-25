@@ -274,3 +274,40 @@ async def test_invalid_explicit_cc_is_rejected_before_sending():
     send.assert_not_called()
     assert result.startswith("Error:")
     assert "cc" in result.lower() or "抄送" in result
+
+
+@pytest.mark.asyncio
+async def test_array_recipient_and_cc_inputs_are_flattened_not_stringified():
+    """BaseTool.ainvoke 绕过 Pydantic：模型传数组时不能被 str(list) 成大括号地址。"""
+    tool = send_email()
+    with _env({"is_enabled": True, "smtp_source": "custom"}) as send:
+        result = await tool._arun(
+            to_email=["a@corp.example.com", "b@corp.example.com"],
+            subject="s",
+            content="c",
+            cc=["cc1@corp.example.com", "CC2@corp.example.com", "cc1@corp.example.com"],
+        )
+
+    assert _recipients(send) == ["a@corp.example.com", "b@corp.example.com"]
+    assert send.call_args.kwargs["cc"] == [
+        "cc1@corp.example.com",
+        "CC2@corp.example.com",
+    ]
+    assert result.startswith("Successfully sent")
+    assert "[" not in _recipients(send)[0] and "'" not in _recipients(send)[0]
+
+
+@pytest.mark.asyncio
+async def test_control_character_in_explicit_cc_returns_error_without_sending():
+    tool = send_email()
+    with _env({"is_enabled": True, "smtp_source": "custom"}) as send:
+        result = await tool._arun(
+            to_email="to@corp.example.com",
+            subject="s",
+            content="c",
+            cc="cc@corp.example.com\r\nBcc: evil@corp.example.com",
+        )
+
+    send.assert_not_called()
+    assert result.startswith("Error:")
+    assert "cc" in result.lower() or "抄送" in result

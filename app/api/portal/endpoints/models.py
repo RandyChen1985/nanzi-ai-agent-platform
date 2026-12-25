@@ -3,7 +3,7 @@ import logging
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
-from typing import List, Dict, Optional
+from typing import Any, List, Dict, Optional
 from urllib.parse import urlparse, urlsplit, urlunsplit
 import httpx
 from sqlalchemy import Boolean, Column, MetaData, String, Table, Text, func, select
@@ -70,7 +70,92 @@ def _elapsed_ms(started_at: float) -> int:
     return int((time.perf_counter() - started_at) * 1000)
 
 
-def _log_reason(text: str, limit: int = 240) -> str:
+def _model_probe_secret_values(api_key: Any = None, entries: Any = None) -> set[str]:
+    """收集本次模型探测必须从错误输出中抹掉的实值。
+
+    这里只用于模型连接测试/模型发现两条管理端诊断链路：静态 Header 的固定值也可能
+    是网关令牌，不能因为它们不是凭据中心条目就原样进入步骤详情、HTTP 错误或日志。
+    """
+
+    values: set[str] = set()
+
+    def _add(raw: Any) -> None:
+        value = str(raw or "").strip()
+        if value:
+            values.add(value)
+
+    _add(api_key)
+    for entry in entries or []:
+        raw_value = entry.get("value") if isinstance(entry, dict) else getattr(entry, "value", None)
+        if raw_value is None and not isinstance(entry, dict):
+            model_dump = getattr(entry, "model_dump", None)
+            if callable(model_dump):
+                try:
+                    raw_value = dict(model_dump()).get("value")
+                except Exception:  # noqa: BLE001
+                    raw_value = None
+        _add(raw_value)
+    return values
+
+
+def _redact_model_probe_text(text: Any, secret_values: Any = None) -> str:
+    """对模型探测错误文本先做字面量脱敏，再套平台通用密钥/注入值脱敏。"""
+
+    sanitized = str(text or "")
+    for secret in sorted(
+        {str(value) for value in (secret_values or ()) if str(value)},
+        key=len,
+        reverse=True,
+    ):
+        sanitized = sanitized.replace(secret, "***")
+    sanitized = redact_secrets(sanitized)
+    try:
+        from app.services.secrets.redact import redact_value
+
+        sanitized = str(redact_value(sanitized, where="模型探测", log_hits=False))
+    except Exception:  # noqa: BLE001 - 通用脱敏旁路失败不能掩盖原始诊断
+        pass
+    return sanitized
+
+
+def _saved_static_key_target_matches(
+    existing: Any,
+    *,
+    model_type: Any,
+    provider: Any,
+    target_url: Any,
+    system_base_url: Any,
+    embedding_fallback_url: Any,
+) -> bool:
+    """旧模型的静态 API Key 是否可沿用到本次探测目标。
+
+    凭据引用有 allowed_hosts 校验，但存量手填 ``api_key`` 没有；只按
+    ``model_config_id`` 复用到「换了目标地址」的表单会把旧模型的密钥发给任意新地址。
+    这里按最终有效 Base URL 比较：只改 provider/type 标签但地址不变仍发同一主机，
+    允许沿用；地址变了必须重新填写 Key 或选择凭据。
+    """
+    from app.utils.model_providers import resolve_effective_base_url_for_model
+
+    # 安全边界是「密钥会被发到哪个 URL」：只改 provider/type 标签、目标 URL
+    # 没变时仍发往同一主机；只有真实目标变了才必须重填。
+    old_url = resolve_effective_base_url_for_model(
+        getattr(existing, "type", None),
+        getattr(existing, "provider", None),
+        getattr(existing, "api_base_url", None),
+        system_base_url,
+        embedding_fallback_url=embedding_fallback_url,
+    )
+    norm_old = str(old_url or "").strip().rstrip("/")
+    norm_new = str(target_url or "").strip().rstrip("/")
+    return bool(norm_old) and norm_old == norm_new
+
+
+def _log_reason(
+    text: str,
+    limit: int = 240,
+    *,
+    secret_values: Any = None,
+) -> str:
     """Collapse a multi-line diagnostic into one log line without leaking secrets.
 
     标题通常只有「API Key 被拒绝」这类结论，把「供应商返回：」/「错误：」那一行
@@ -86,7 +171,7 @@ def _log_reason(text: str, limit: int = 240) -> str:
         if line.startswith(("供应商返回：", "错误：")):
             summary = f"{summary} {line}"
             break
-    return redact_secrets(summary)[:limit]
+    return _redact_model_probe_text(summary, secret_values)[:limit]
 
 
 _MODEL_API_PROTOCOL_LABELS = {
@@ -121,9 +206,11 @@ class _StepRecorder:
     那条就是真实网络耗时——安装方据此能判断慢在连接、鉴权还是解析。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, secret_values: Any = None) -> None:
         self._steps: list[dict] = []
         self._mark = time.perf_counter()
+        # 传集合对象而非拷贝：解析后的凭据/上下文 Header 值可在构造后追加。
+        self._secret_values = secret_values if secret_values is not None else set()
 
     def add(self, name: str, *, status: str = "ok", detail: str | None = None) -> None:
         now = time.perf_counter()
@@ -131,7 +218,11 @@ class _StepRecorder:
             {
                 "name": name,
                 "status": status,
-                "detail": _log_reason(detail) if detail else None,
+                "detail": (
+                    _log_reason(detail, secret_values=self._secret_values)
+                    if detail
+                    else None
+                ),
                 "elapsed_ms": int((now - self._mark) * 1000),
             }
         )
@@ -310,19 +401,26 @@ async def _validate_custom_header_credentials(
             return model_dump()
         return {}
 
-    existing_ids = {
-        str(_as_dict(entry).get("credential_id") or "").strip()
+    existing_pairs = {
+        (
+            str(_as_dict(entry).get("name") or "").strip().casefold(),
+            str(_as_dict(entry).get("credential_id") or "").strip(),
+        )
         for entry in (existing_entries or [])
         if str(_as_dict(entry).get("credential_id") or "").strip()
+        and str(_as_dict(entry).get("name") or "").strip()
     }
     for entry in entries or []:
         entry = _as_dict(entry)
         credential_id = str(entry.get("credential_id") or "").strip()
         if not credential_id:
             continue
-        if target_unchanged and credential_id in existing_ids:
-            continue
         name = str(entry.get("name") or "").strip() or "未命名"
+        # 仅「同名同引用」的既有 Header 才可免复检。只比 credential_id 会让
+        # 拿到配置权限但看不到该凭据的人把旧槽位改名/复制，借同目标请求带出
+        # 凭据中心解析的密钥。
+        if target_unchanged and (name.casefold(), credential_id) in existing_pairs:
+            continue
         try:
             await _validate_model_credential_reference(
                 db,
@@ -662,12 +760,14 @@ async def discover_models(
     credential_id = str(request.api_key_credential_id or "").strip()
     if api_key and credential_id:
         raise HTTPException(status_code=400, detail="API Key 与凭据引用只能二选一")
+    system_base_url = await get_system_llm_base_url()
+    embedding_fallback_url = await get_embedding_legacy_fallback_base_url()
     base_url = resolve_effective_base_url_after_model_save(
         request.type,
         request.provider,
         request.api_base_url,
-        await get_system_llm_base_url(),
-        embedding_fallback_url=await get_embedding_legacy_fallback_base_url(),
+        system_base_url,
+        embedding_fallback_url=embedding_fallback_url,
     )
     credential_name = ""
     if not api_key and credential_id:
@@ -688,6 +788,18 @@ async def discover_models(
             if getattr(existing, "api_key_credential_id", None):
                 await _ensure_credential_visible_to_user(
                     db, str(existing.api_key_credential_id), user
+                )
+            elif getattr(existing, "api_key", None) and not _saved_static_key_target_matches(
+                existing,
+                model_type=request.type,
+                provider=request.provider,
+                target_url=base_url,
+                system_base_url=system_base_url,
+                embedding_fallback_url=embedding_fallback_url,
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="目标地址已变更，不能沿用原模型已保存的 API Key；请重新填写 API Key 或选择凭据",
                 )
             try:
                 api_key = await resolve_model_api_key(
@@ -716,7 +828,8 @@ async def discover_models(
         user=user,
     )
 
-    recorder = _StepRecorder()
+    probe_secret_values = _model_probe_secret_values(api_key, custom_header_entries)
+    recorder = _StepRecorder(secret_values=probe_secret_values)
     recorder.add(
         "读取配置",
         detail=(
@@ -750,8 +863,16 @@ async def discover_models(
                 user_info=user,
                 expose_credential_name=True,
             )
+            probe_secret_values.update(
+                str(value).strip()
+                for value in (resolved_custom_headers or {}).values()
+                if str(value).strip()
+            )
         except (ModelCredentialError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=400,
+                detail=_redact_model_probe_text(str(exc), probe_secret_values),
+            ) from exc
         recorder.add(
             "解析自定义请求头",
             detail=f"{len(resolved_custom_headers)} 项",
@@ -788,18 +909,21 @@ async def discover_models(
             recorder.add("请求供应商", detail=f"HTTP {response.status_code}")
 
             if response.status_code >= 400:
-                detail_text = describe_http_failure(
-                    method="GET",
-                    request_url=request_url,
-                    status_code=response.status_code,
-                    body=response.text,
-                    provider=request.provider,
-                    has_api_key=bool(api_key),
+                detail_text = _redact_model_probe_text(
+                    describe_http_failure(
+                        method="GET",
+                        request_url=request_url,
+                        status_code=response.status_code,
+                        body=response.text,
+                        provider=request.provider,
+                        has_api_key=bool(api_key),
+                    ),
+                    probe_secret_values,
                 )
                 recorder.add(
                     "供应商响应",
                     status="failed",
-                    detail=_log_reason(detail_text),
+                    detail=_log_reason(detail_text, secret_values=probe_secret_values),
                 )
                 logger.warning(
                     "[model.discover] failed provider=%s url=%s status=%s elapsed_ms=%s reason=%s",
@@ -807,7 +931,7 @@ async def discover_models(
                     redact_secrets(request_url),
                     response.status_code,
                     _elapsed_ms(started_at),
-                    _log_reason(detail_text),
+                    _log_reason(detail_text, secret_values=probe_secret_values),
                 )
                 raise HTTPException(
                     status_code=502,
@@ -817,11 +941,14 @@ async def discover_models(
             try:
                 payload = response.json()
             except ValueError as exc:
-                invalid_detail = describe_invalid_response(
-                    method="GET",
-                    request_url=request_url,
-                    body=response.text,
-                    content_type=response.headers.get("content-type"),
+                invalid_detail = _redact_model_probe_text(
+                    describe_invalid_response(
+                        method="GET",
+                        request_url=request_url,
+                        body=response.text,
+                        content_type=response.headers.get("content-type"),
+                    ),
+                    probe_secret_values,
                 )
                 recorder.add(
                     "解析返回内容",
@@ -834,7 +961,7 @@ async def discover_models(
                     redact_secrets(request_url),
                     response.status_code,
                     _elapsed_ms(started_at),
-                    _log_reason(invalid_detail),
+                    _log_reason(invalid_detail, secret_values=probe_secret_values),
                 )
                 raise HTTPException(
                     status_code=502,
@@ -843,10 +970,13 @@ async def discover_models(
     except HTTPException:
         raise
     except httpx.HTTPError as exc:
-        transport_detail = describe_transport_failure(
-            method="GET",
-            request_url=request_url,
-            exc=exc,
+        transport_detail = _redact_model_probe_text(
+            describe_transport_failure(
+                method="GET",
+                request_url=request_url,
+                exc=exc,
+            ),
+            probe_secret_values,
         )
         recorder.add(
             "请求供应商",
@@ -858,7 +988,12 @@ async def discover_models(
             request.provider,
             redact_secrets(request_url),
             _elapsed_ms(started_at),
-            _log_reason(f"{type(exc).__name__}: {exc}"),
+            _log_reason(
+                _redact_model_probe_text(
+                    f"{type(exc).__name__}: {exc}", probe_secret_values
+                ),
+                secret_values=probe_secret_values,
+            ),
         )
         raise HTTPException(
             status_code=502,
@@ -1084,6 +1219,22 @@ async def update_model(
         str(previous_target_url or "").strip().rstrip("/")
         == str(effective_target_url or "").strip().rstrip("/")
     )
+
+    # 存量手填 api_key 不受凭据中心的 allowed_hosts 约束。改真实目标地址时
+    # 若客户端省略 api_key（旧表单的「留空保留」语义），不能把旧密钥继续保留并
+    # 发往新地址；必须提供新 Key、改选凭据，或显式传 api_key="" 清掉旧值。
+    if (
+        getattr(model, "api_key", None)
+        and not str(getattr(model, "api_key_credential_id", None) or "").strip()
+        and not target_unchanged
+        and not incoming_api_key
+        and not incoming_credential_id
+        and not api_key_provided
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="目标地址已变更，不能沿用原模型已保存的 API Key；请重新填写 API Key 或选择凭据",
+        )
     if "custom_headers" in update_data:
         previous_custom_headers = _read_model_custom_headers_safely(model)
         await _validate_custom_header_credentials(
@@ -1632,6 +1783,19 @@ async def test_model(
         recorder = _StepRecorder()
         recorder.add("读取配置", status="failed", detail=str(exc))
         return {"status": "error", "message": str(exc), "steps": recorder.snapshot()}
+    # 测试链路现在跳过按 model_id 反查 ai_models（防止把登记密钥带到新地址），
+    # 因此不会再从登记行补思考配置；这里显式按运行时同一套解析口径带上。
+    resolved_thinking = resolve_reasoning_settings(
+        thinking_enable=bool(getattr(model_obj, "thinking_enable", False)),
+        reasoning_effort=getattr(model_obj, "reasoning_effort", None),
+        thinking_only=bool(getattr(model_obj, "thinking_only", False)),
+        allow_disable_thinking=bool(
+            getattr(model_obj, "allow_disable_thinking", True)
+        ),
+        supported_reasoning_efforts=getattr(
+            model_obj, "supported_reasoning_efforts", None
+        ),
+    )
     return await _test_model_connection(
         model_id=model_obj.model_id,
         model_type=model_obj.type,
@@ -1646,6 +1810,13 @@ async def test_model(
         api_protocol=getattr(model_obj, "api_protocol", None) or "chat_completions",
         custom_headers=saved_custom_headers,
         user_info=user,
+        thinking_enable=resolved_thinking.thinking_enable,
+        thinking_capable=bool(getattr(model_obj, "thinking_enable", False)),
+        reasoning_effort=resolved_thinking.reasoning_effort,
+        supported_reasoning_efforts=getattr(
+            model_obj, "supported_reasoning_efforts", None
+        ),
+        explicit_thinking_config=True,
     )
 
 
@@ -1670,7 +1841,8 @@ async def _test_model_connection(
     custom_headers: Optional[List[Dict]] = None,
     user_info: Optional[Dict] = None,
 ):
-    recorder = _StepRecorder()
+    probe_secret_values = _model_probe_secret_values(api_key, custom_headers)
+    recorder = _StepRecorder(secret_values=probe_secret_values)
     if credential_name:
         key_detail = f"API Key 来自凭据「{credential_name}」"
     elif key_source:
@@ -1708,6 +1880,11 @@ async def _test_model_connection(
                 model_ref=f"test:{model_id}",
                 user_info=user_info,
                 expose_credential_name=True,
+            )
+            probe_secret_values.update(
+                str(value).strip()
+                for value in (resolved_custom_headers or {}).values()
+                if str(value).strip()
             )
             if resolved_custom_headers:
                 recorder.add(
@@ -1784,6 +1961,10 @@ async def _test_model_connection(
             temperature=temperature,
             source="model.test",
             api_protocol=api_protocol or "chat_completions",
+            # 管理端连接测试已解析好本次表单的 Key/URL/协议；若再按 model_id 反查
+            # ai_models 表，空 api_key 会拿回原模型的密钥发往本次自定义 URL，
+            # 已停用模型也会因 registry 拒绝而无法测试。
+            skip_registry_lookup=True,
         )
         if thinking_enable is not None:
             llm_kwargs["thinking_enable"] = thinking_enable
@@ -1841,7 +2022,10 @@ async def _test_model_connection(
                 "message": "模型返回了空内容，连接测试未通过",
                 "steps": recorder.snapshot(),
             }
-        recorder.add("收到响应", detail=_log_reason(response, 60))
+        masked_response_text = _redact_model_probe_text(
+            response_text, probe_secret_values
+        )
+        recorder.add("收到响应", detail=_log_reason(masked_response_text, 60))
 
         logger.info(
             "[model.test] ok model=%s type=%s elapsed_ms=%s",
@@ -1852,37 +2036,43 @@ async def _test_model_connection(
         return {
             "status": "success", 
             "message": "连接成功", 
-            "response": response_text[:100],
+            "response": masked_response_text[:100],
             "steps": recorder.snapshot(),
         }
     except ValueError as e:
         # 配置类错误（Base URL 缺失、供应商返回格式不符）本身已是可读中文，
         # 直接透出比套一层「调用失败」更有用。
-        recorder.add("执行请求", status="failed", detail=str(e))
+        masked_error = _redact_model_probe_text(str(e), probe_secret_values)
+        recorder.add("执行请求", status="failed", detail=masked_error)
         logger.warning(
             "[model.test] failed model=%s elapsed_ms=%s reason=%s",
             model_id,
             _elapsed_ms(started_at),
-            _log_reason(str(e)),
+            _log_reason(masked_error),
         )
         return {
             "status": "error",
-            "message": str(e),
+            "message": masked_error,
             "http_status": _exception_http_status(e),
             "steps": recorder.snapshot(),
         }
     except Exception as e:
-        recorder.add(f"{type(e).__name__}", status="failed", detail=str(e) or "异常消息为空")
+        masked_error = _redact_model_probe_text(
+            str(e) or "异常消息为空", probe_secret_values
+        )
+        recorder.add(f"{type(e).__name__}", status="failed", detail=masked_error)
         logger.error(
             "[model.test] failed model=%s type=%s elapsed_ms=%s reason=%s",
             model_id,
             type(e).__name__,
             _elapsed_ms(started_at),
-            _log_reason(str(e)) or "（异常消息为空）",
+            _log_reason(masked_error) or "（异常消息为空）",
         )
         return {
             "status": "error",
-            "message": describe_sdk_failure(e),
+            "message": _redact_model_probe_text(
+                describe_sdk_failure(e), probe_secret_values
+            ),
             "http_status": _exception_http_status(e),
             "steps": recorder.snapshot(),
         }
@@ -1972,12 +2162,14 @@ async def test_model_config(
     credential_id = str(request.api_key_credential_id or "").strip()
     if api_key and credential_id:
         raise HTTPException(status_code=400, detail="API Key 与凭据引用只能二选一")
+    system_base_url = await get_system_llm_base_url()
+    embedding_fallback_url = await get_embedding_legacy_fallback_base_url()
     resolved_base_url = resolve_effective_base_url_after_model_save(
         request.type,
         request.provider,
         request.api_base_url,
-        await get_system_llm_base_url(),
-        embedding_fallback_url=await get_embedding_legacy_fallback_base_url(),
+        system_base_url,
+        embedding_fallback_url=embedding_fallback_url,
     )
     key_source = "form" if api_key else ""
     credential_name = None
@@ -2000,6 +2192,18 @@ async def test_model_config(
             if getattr(existing, "api_key_credential_id", None):
                 await _ensure_credential_visible_to_user(
                     db, str(existing.api_key_credential_id), user
+                )
+            elif getattr(existing, "api_key", None) and not _saved_static_key_target_matches(
+                existing,
+                model_type=request.type,
+                provider=request.provider,
+                target_url=resolved_base_url,
+                system_base_url=system_base_url,
+                embedding_fallback_url=embedding_fallback_url,
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="目标地址已变更，不能沿用原模型已保存的 API Key；请重新填写 API Key 或选择凭据",
                 )
             try:
                 api_key = await resolve_model_api_key(

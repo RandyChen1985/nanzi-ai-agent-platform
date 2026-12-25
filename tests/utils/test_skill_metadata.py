@@ -391,3 +391,55 @@ def test_indented_frontmatter_with_column_zero_comment_still_parses_root():
     assert meta["name"] == "缩进技能"
     assert meta["description"] == "说明"
     assert is_skill_enabled(meta) is False
+
+
+def test_frontmatter_closing_delimiter_must_start_at_line_beginning():
+    """评论或标量值里行尾的 `---` 不能提前闭合 frontmatter。
+
+    否则 `enabled: false` 落在被截断的块之外，平台按默认值把它当启用，禁用锁罩
+    被绕过；同时写回时会把 SKILL.md 正文截断。
+    """
+    from app.utils.skill_metadata import (
+        is_skill_enabled,
+        parse_skill_frontmatter_text,
+        set_skill_frontmatter_field_in_file,
+    )
+
+    content = (
+        "---\n"
+        "name: demo\n"
+        "description: open ---\n"
+        "notes: value\n"
+        "# leading comment ------ trailing\n"
+        "enabled: false\n"
+        "---\n"
+        "\n# 正文\n"
+        "末尾必须保留\n"
+    )
+    meta = parse_skill_frontmatter_text("demo", content)
+
+    assert is_skill_enabled(meta) is False
+    assert meta["description"] == "open ---"
+
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        skill_md = Path(tmp) / "SKILL.md"
+        skill_md.write_text(content, encoding="utf-8")
+        assert set_skill_frontmatter_field_in_file(
+            str(skill_md), "description", "new description"
+        ) is True
+        written = skill_md.read_text(encoding="utf-8")
+        assert "末尾必须保留" in written
+        assert "enabled: false" in written
+        assert written.count("---\n") >= 2
+
+
+def test_empty_frontmatter_still_parses_as_empty_block():
+    from app.utils.skill_metadata import parse_skill_frontmatter_text
+
+    meta = parse_skill_frontmatter_text("demo", "---\n---\n\nbody\n")
+
+    assert meta["name"] == "demo"
+    assert meta["enabled"] == "true"

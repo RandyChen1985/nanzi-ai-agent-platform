@@ -1013,6 +1013,22 @@ def test_write_platform_metadata_strips_bom_and_keeps_nested_yaml(tmp_path):
     assert "\nmetadata:\n  enabled: false\n" in content
 
 
+def test_write_platform_metadata_accepts_empty_frontmatter(tmp_path):
+    """空 frontmatter 的正则捕获组现在是 None，消费方不能把它当字符串。"""
+    skill_dir = tmp_path / "global" / "empty-meta"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("---\n---\n\n# body\n", encoding="utf-8")
+
+    _write_platform_metadata(
+        skill_dir, platform_skill_id="public-empty", version_number=1
+    )
+
+    content = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert content.startswith("---\nplatform_skill_id: public-empty\n")
+    assert "enabled: true" in content
+    assert "# body" in content
+
+
 def test_platform_dir_lineage_prefers_publication_id_over_stale_platform_id(tmp_path):
     """旧版 rename 没同步 frontmatter.platform_skill_id 的存量目录仍属于本谱系。"""
     target = tmp_path / "demo"

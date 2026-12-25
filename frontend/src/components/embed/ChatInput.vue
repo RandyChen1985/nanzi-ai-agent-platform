@@ -142,6 +142,8 @@ const props = withDefaults(defineProps<{
    */
   boundDatasetCount?: number;
   currentUser: any;
+  /** 嵌入页的 Bearer / X-API-Key 头；门户页不传，走 Cookie。兼容传函数。 */
+  authHeaders?: Record<string, string> | (() => Record<string, string> | undefined);
   windowWidth: number;
   approvalMode?: ApprovalMode;
   selectedModel?: string;
@@ -1623,6 +1625,7 @@ const toggleContextUsageDetails = async () => {
   // 刻意不挡 isInteractionLocked：上下文用量是**只读信息**，不参与发送、也不撞会话锁，
   // 而生成中恰恰是用户最想看它的时候（还能再塞多少进去）。跟着输入框一起锁只会让人以为
   // 按钮坏了——按钮本身还是可点样式，点了却没反应，比明确置灰更难判断。
+  if (inputPolishPhase.value !== "idle") closeInputPolish();
   closeContextCompactionDetails();
   showContextUsageDetails.value = !showContextUsageDetails.value;
   if (showContextUsageDetails.value) {
@@ -1661,6 +1664,7 @@ const updateContextCompactionDetailsPlacement = () => {
 
 const toggleContextCompactionDetails = async () => {
   if (isInteractionLocked.value || props.contextCompactionEnabled !== true) return;
+  if (inputPolishPhase.value !== "idle") closeInputPolish();
   closeContextUsageDetails();
   showContextCompactionDetails.value = !showContextCompactionDetails.value;
   if (showContextCompactionDetails.value) {
@@ -1797,6 +1801,7 @@ const handleInputPolishOutsideClick = (event: MouseEvent) => {
 };
 
 const handleGlobalKeydown = (event: KeyboardEvent) => {
+  if (event.isComposing || isComposing.value) return;
   if (showModelDropdown.value && !showThinkingPanel.value) {
     if (event.key === 'ArrowDown') {
       event.preventDefault();
@@ -3599,6 +3604,8 @@ const requestInputPolish = async (variant = 0) => {
   showExpertSelector.value = false;
   showCommandMenu.value = false;
   showMentionList.value = false;
+  closeContextUsageDetails();
+  closeContextCompactionDetails();
 
   inputPolishOriginal.value = text;
   inputPolishDraft.value = "";
@@ -3622,6 +3629,8 @@ const requestInputPolish = async (variant = 0) => {
   inputPolishAbort?.abort();
   const controller = new AbortController();
   inputPolishAbort = controller;
+  const requestAuthHeaders =
+    typeof props.authHeaders === "function" ? props.authHeaders() : props.authHeaders;
   try {
     const response = await axios.post(
       "/api/v1/chat/input-polish",
@@ -3630,7 +3639,11 @@ const requestInputPolish = async (variant = 0) => {
         model: props.selectedModel || undefined,
         variant: inputPolishVariant.value,
       },
-      { signal: controller.signal, timeout: 30000 },
+      {
+        headers: { ...(requestAuthHeaders || {}) },
+        signal: controller.signal,
+        timeout: 30000,
+      },
     );
     // 请求序号必须在回包时再验一次：输入变了 / 面板关了，晚到的结果绝不能写进输入框状态
     if (seq !== inputPolishRequestSeq) return;
