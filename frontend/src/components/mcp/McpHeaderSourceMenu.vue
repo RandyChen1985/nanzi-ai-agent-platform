@@ -61,8 +61,10 @@ function updatePosition() {
   const el = triggerRef.value
   if (!el) return
   const rect = el.getBoundingClientRect()
-  const width = 268
-  const height = props.source === 'cred' ? 292 : 264
+  // 打开后必须量真实菜单高度：按来源写死的估算值（264/292）比实际菜单高很多，
+  // 向上展开时 top = rect.top - height - 6 会在菜单与触发器之间留出一大段空白。
+  const width = menuRef.value?.offsetWidth || 268
+  const height = menuRef.value?.offsetHeight || (props.source === 'cred' ? 292 : 264)
   const spaceBelow = window.innerHeight - rect.bottom
   const top = spaceBelow < height && rect.top > height
     ? Math.max(12, rect.top - height - 6)

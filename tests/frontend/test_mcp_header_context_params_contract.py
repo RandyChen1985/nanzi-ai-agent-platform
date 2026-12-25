@@ -133,6 +133,17 @@ def test_header_source_menu_collects_actions_in_a_dropdown():
     assert '@clear="clearHeaderValue(index)"' in registry
 
 
+def test_header_source_menu_measures_actual_height_for_positioning():
+    """菜单上展开时要贴住触发器，不能按过大的估算高度留下大段空白。"""
+    menu = _read("frontend/src/components/mcp/McpHeaderSourceMenu.vue")
+    block = menu[menu.index("function updatePosition()"):menu.index("function toggleMenu()")]
+
+    assert "menuRef.value?.offsetHeight" in block
+    assert "menuRef.value?.offsetWidth" in block
+    assert "rect.top - height - 6" in block
+    assert "void nextTick(updatePosition)" in menu, "菜单已 v-if 渲染后要按实测高度再定位一次"
+
+
 def test_switching_source_stashes_the_previous_value():
     """切到凭据时原值进 stash，解绑后还原——不再直接丢。"""
     src = _read("frontend/src/components/system/McpServerRegistry.vue")
