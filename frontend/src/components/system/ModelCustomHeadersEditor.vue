@@ -17,9 +17,25 @@ import {
 const rows = defineModel<ModelCustomHeaderRow[]>({ required: true })
 const props = defineProps<{
   credentialParams?: Record<string, string | number | boolean | null | undefined>
+  credentialEmptyHint?: string
 }>()
 const { userInfo } = useUser()
 const rootEl = ref<HTMLElement | null>(null)
+const pickerRefs = new Map<string, { open?: () => Promise<void> | void }>()
+
+function setPickerRef(key: string, el: unknown) {
+  if (el && typeof el === 'object') {
+    pickerRefs.set(key, el as { open?: () => Promise<void> | void })
+  } else {
+    pickerRefs.delete(key)
+  }
+}
+
+const effectiveCredentialEmptyHint = computed(
+  () =>
+    props.credentialEmptyHint ||
+    '还没有可用于模型的系统共享凭据。请到凭据中心新建并勾选「模型管理」场景。',
+)
 
 const currentVariables = computed(() =>
   resolveCurrentUserVariableValues(userInfo.value as Record<string, any> | null),
@@ -35,15 +51,25 @@ function rowHasValue(row: ModelCustomHeaderRow): boolean {
 }
 
 function contextPreview(value: string): string {
-  const match = String(value || '').match(/\{user\.([A-Za-z_][A-Za-z0-9_]*)\}/)
-  if (!match) return ''
-  const variableKey = match[1]
-  if (!variableKey) return ''
-  const variable = currentVariables.value[variableKey]
-  if (variable === undefined || variable === null || String(variable).trim() === '') {
-    return '当前账号未配置该属性'
+  const raw = String(value || '')
+  const regex = /\{user\.([A-Za-z_][A-Za-z0-9_]*)\}/g
+  const missing: string[] = []
+  let hasMatch = false
+  const rendered = raw.replace(regex, (_full, variableKey: string) => {
+    hasMatch = true
+    const variable = currentVariables.value[variableKey]
+    if (variable === undefined || variable === null || String(variable).trim() === '') {
+      if (!missing.includes(variableKey)) missing.push(variableKey)
+      return `{user.${variableKey}}`
+    }
+    return typeof variable === 'object' ? JSON.stringify(variable) : String(variable)
+  })
+  if (!hasMatch) return ''
+  if (missing.length) {
+    const missingList = missing.map((key) => `{user.${key}}`).join('、')
+    return `当前账号未配置 ${missingList}，运行时将跳过该请求头`
   }
-  return typeof variable === 'object' ? JSON.stringify(variable) : String(variable)
+  return rendered
 }
 
 function headerMetaText(row: ModelCustomHeaderRow): string {
@@ -68,6 +94,9 @@ function setManual(row: ModelCustomHeaderRow) {
 }
 
 function openContextPicker(row: ModelCustomHeaderRow) {
+  if (!row.credential_id && row.credentialPickerOpen && !row.value && row.stashValue) {
+    restoreStash(row)
+  }
   row.contextPickerOpen = true
   row.credentialPickerOpen = false
 }
@@ -76,19 +105,24 @@ function insertContext(row: ModelCustomHeaderRow, expression: string) {
   if (row.credential_id) {
     row.credential_id = ''
     row.credentialPickerOpen = false
-    restoreStash(row)
+    row.stashValue = ''
+    row.value = expression
+  } else {
+    row.stashValue = ''
+    row.value = `${row.value || ''}${expression}`
   }
-  row.value = `${row.value || ''}${expression}`
   row.contextPickerOpen = false
 }
 
-function beginCredential(row: ModelCustomHeaderRow) {
+async function beginCredential(row: ModelCustomHeaderRow) {
   row.contextPickerOpen = false
   if (!row.credential_id) {
     if (row.value && !row.stashValue) row.stashValue = row.value
     row.value = ''
   }
   row.credentialPickerOpen = true
+  await nextTick()
+  void pickerRefs.get(row.key)?.open?.()
 }
 
 function setCredentialId(row: ModelCustomHeaderRow, value: string | null) {
@@ -142,6 +176,7 @@ async function addRow() {
         <input
           v-model="row.name"
           data-model-header-name
+          maxlength="256"
           class="model-header-name-control"
           placeholder="名称（如 X-Tenant）"
           aria-label="自定义请求头名称"
@@ -167,28 +202,32 @@ async function addRow() {
             class="model-header-value-wrap model-header-cred-picker"
           >
             <CredentialPicker
+              :ref="(el) => setPickerRef(row.key, el)"
               :model-value="row.credential_id"
               scene="model"
               picker-endpoint="/api/portal/models/credential-options"
               :picker-params="credentialParams"
               :item-filter="isModelCredentialEligible"
               placeholder="选择一条系统共享凭据"
-              empty-hint="还没有可用于模型的系统共享凭据。请到凭据中心新建并勾选「模型管理」场景。"
+              :empty-hint="effectiveCredentialEmptyHint"
+              missing-value-label="已绑定凭据（不可用或无权查看）"
+              missing-value-title="已绑定的凭据不可用、域名不在白名单内，或当前账号无查看授权，请核查或重新选择"
               @update:model-value="setCredentialId(row, $event)"
             />
-            <p class="model-header-preview">运行时注入 · 不在配置中落明文</p>
+            <p class="model-header-preview" title="运行时注入 · 不在配置中落明文">运行时注入 · 不在配置中落明文</p>
           </div>
 
           <div v-else class="model-header-value-wrap">
             <input
               v-model="row.value"
+              maxlength="8192"
               class="model-header-value-input"
               :class="{ 'is-context': sourceOf(row) === 'context' }"
               placeholder="固定值，或用左侧 ▾ 插入 {user.属性}"
               :aria-label="`${row.name || '自定义请求头'}的值`"
               autocomplete="off"
             />
-            <p class="model-header-preview">{{ headerMetaText(row) }}</p>
+            <p class="model-header-preview" :title="headerMetaText(row)">{{ headerMetaText(row) }}</p>
           </div>
         </div>
 
@@ -345,8 +384,12 @@ async function addRow() {
   font-size: 12px;
 }
 
-.model-header-cred-picker :deep(button[role='combobox'] > span) {
+.model-header-cred-picker :deep(button[role='combobox'] > span:not(.credential-picker-missing-badge)) {
   color: inherit;
+}
+
+.model-header-cred-picker :deep(.credential-picker-missing-badge) {
+  color: rgb(180 83 9);
 }
 
 .model-header-cred-picker :deep(button[role='combobox'] code) {

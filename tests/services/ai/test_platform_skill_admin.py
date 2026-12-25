@@ -167,3 +167,69 @@ async def test_prime_without_identity_does_not_query(fake_permission_service):
 
     assert allowed is False
     assert fake_permission_service.calls == []
+
+
+@pytest.mark.asyncio
+async def test_role_substring_admin_does_not_bypass_permission_check(fake_permission_service):
+    """dept_admin / readonly_admin 等含 admin 子串的角色不能绕过权限校验。"""
+    dept_admin = {"user_id": 88, "role": "dept_admin"}
+
+    assert platform_admin.can_manage_platform_skills(dept_admin) is False
+    allowed = await platform_admin.prime_platform_skill_admin(dept_admin, db=_DB)
+    assert allowed is False
+    assert fake_permission_service.calls == [(88, "element", "element:skills:admin")]
+
+
+@pytest.mark.asyncio
+async def test_cross_worker_version_bump_invalidates_platform_skill_admin_cache(fake_permission_service):
+    from app.services.ai.skills import policy as skill_policy
+
+    class _FakeRedis:
+        def __init__(self):
+            self.ver = 1
+
+        async def get(self, key):
+            return str(self.ver)
+
+        async def incr(self, key):
+            self.ver += 1
+            return self.ver
+
+    fake_redis = _FakeRedis()
+    fake_permission_service.granted = True
+    await skill_policy.sync_skill_access_cache_version(redis=fake_redis)
+    await platform_admin.prime_platform_skill_admin(REGULAR_USER, db=_DB)
+    assert platform_admin.can_manage_platform_skills(REGULAR_USER) is True
+
+    # 模拟其他 Worker 撤权并递增 Redis 版本号
+    fake_redis.ver = 2
+    await skill_policy.sync_skill_access_cache_version(redis=fake_redis)
+    assert platform_admin.get_platform_skill_admin_cached(REGULAR_USER) is None
+
+
+@pytest.mark.asyncio
+async def test_cold_start_version_bump_from_missing_key_invalidates_cached_admin(
+    fake_permission_service, monkeypatch
+):
+    """Redis 初始无版本键（None -> "0"），冷启动写入缓存后首次见到版本 "1" 也必须清空。"""
+    from app.services.ai.skills import policy as skill_policy
+
+    monkeypatch.setattr(skill_policy, "_seen_skill_access_cache_version", None)
+
+    class _FakeRedis:
+        def __init__(self):
+            self.ver = None
+
+        async def get(self, key):
+            return self.ver
+
+    fake_redis = _FakeRedis()
+    fake_permission_service.granted = True
+    await skill_policy.sync_skill_access_cache_version(redis=fake_redis)
+    await platform_admin.prime_platform_skill_admin(REGULAR_USER, db=_DB)
+    assert platform_admin.can_manage_platform_skills(REGULAR_USER) is True
+
+    # 另一 Worker 首次撤权，Redis 键从 None 变为 "1"
+    fake_redis.ver = "1"
+    await skill_policy.sync_skill_access_cache_version(redis=fake_redis)
+    assert platform_admin.get_platform_skill_admin_cached(REGULAR_USER) is None

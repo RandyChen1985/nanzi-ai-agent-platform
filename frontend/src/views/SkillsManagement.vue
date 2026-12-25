@@ -1427,7 +1427,9 @@ const sortedSkills = computed(() => {
     if (statusOrder !== 0) return statusOrder
 
     if (skillSortBy.value === 'time') {
-      return ((a.modified_at || 0) - (b.modified_at || 0)) * dir
+      const aTime = skillLockInfoFor(a) ? 0 : (a.modified_at || 0)
+      const bTime = skillLockInfoFor(b) ? 0 : (b.modified_at || 0)
+      return (aTime - bTime) * dir
     }
     const aKey = (a.name || a.id).toLowerCase()
     const bKey = (b.name || b.id).toLowerCase()
@@ -1469,6 +1471,7 @@ const filterableSkills = computed<FilterableSkill[]>(() =>
     publisherName: skill.scope === 'personal' || skillLockInfoFor(skill) ? null : skill.publisher?.name || null,
     bindingCount: skillLockInfoFor(skill) ? 0 : getBindingEntry(skill.id).count,
     publicationStatus: skillLockInfoFor(skill) ? null : skill.publication_status || null,
+    locked: Boolean(skillLockInfoFor(skill)),
   })),
 )
 
@@ -1514,11 +1517,13 @@ const advancedFilterGroups = computed<AdvancedFilterGroup[]>(() => {
       title: '启用状态',
       options: [makeOption('enabled', 'on', '已启用'), makeOption('enabled', 'off', '已禁用')],
     })
-    groups.push({
-      key: 'bound',
-      title: '绑定情况',
-      options: [makeOption('bound', 'bound', '已绑定'), makeOption('bound', 'unbound', '未绑定')],
-    })
+    if (canManagePlatformSkills.value) {
+      groups.push({
+        key: 'bound',
+        title: '绑定情况',
+        options: [makeOption('bound', 'bound', '已绑定'), makeOption('bound', 'unbound', '未绑定')],
+      })
+    }
     groups.push({
       key: 'lineage',
       title: '发布记录',
@@ -1935,9 +1940,13 @@ const toggleSkillStatus = async (skill: Skill) => {
 
 // 查看技能详情与抽屉挂载
 const openSkillDetail = async (skillId: string) => {
+  const fallbackPool =
+    activeScope.value === 'personal'
+      ? [...personalSkills.value, ...skills.value]
+      : [...skills.value, ...personalSkills.value]
   const targetSkill =
     currentScopeSkills.value.find((skill) => skill.id === skillId) ||
-    [...skills.value, ...personalSkills.value].find((skill) => skill.id === skillId)
+    fallbackPool.find((skill) => skill.id === skillId)
   if (targetSkill && notifyLockedSkill(targetSkill)) return
 
   activeSkillId.value = skillId

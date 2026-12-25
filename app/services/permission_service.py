@@ -2113,6 +2113,18 @@ class PermissionService:
             async for key in redis.scan_iter(match=pattern, count=500):
                 await redis.delete(key)
                 deleted += 1
+        try:
+            from app.services.ai.skills.policy import (
+                bump_skill_access_cache_version,
+                clear_forbidden_skill_cache,
+            )
+            from app.services.ai.skills.platform_admin import clear_platform_skill_admin_cache
+
+            clear_forbidden_skill_cache()
+            clear_platform_skill_admin_cache()
+            await bump_skill_access_cache_version(redis=redis)
+        except Exception as ex:
+            logger.warning("Failed to bump skill access cache version during purge: %s", ex)
         return deleted
 
     async def _fetch_api_key_hashes(self, user_ids: Iterable[int]) -> Dict[int, str]:
@@ -2183,16 +2195,18 @@ class PermissionService:
         except Exception as ex:  # noqa: BLE001
             logger.warning("批量清除团队空间 ACL 快照失败（%s 个用户）: %s", len(uid_set), ex)
 
-        # 技能禁用是**进程内**缓存，整批清一次就够：原来每个用户清一遍，
-        # 1000 人就是 1000 次无意义的空调用。
+        # 技能禁用与平台技能管理员是**进程内**缓存，清本进程同时递增 Redis 版本号，
+        # 通知多 Worker 实例即刻失效旧缓存。
         try:
-            from app.services.ai.skills.policy import clear_forbidden_skill_cache
+            from app.services.ai.skills.policy import (
+                bump_skill_access_cache_version,
+                clear_forbidden_skill_cache,
+            )
             from app.services.ai.skills.platform_admin import clear_platform_skill_admin_cache
 
             clear_forbidden_skill_cache()
-            # 文件访问层现在也用这份「平台技能管理员」缓存：撤/授权不清它，最长 60s
-            # 内还会沿旧权限绕过或误锁 disabled / forbidden 技能的正文读取。
             clear_platform_skill_admin_cache()
+            await bump_skill_access_cache_version(redis=redis)
         except Exception as ex:
             logger.warning("Failed to clear forbidden skill cache: %s", ex)
 
@@ -2277,11 +2291,15 @@ class PermissionService:
         # Redis 权限键清掉不会碰它。不在这里清，管理员刚禁用的公共技能在最长 60 秒内
         # 其正文仍可被读取——"禁了还在生效"的窗口虽短，但语义上是漏洞。
         try:
-            from app.services.ai.skills.policy import clear_forbidden_skill_cache
+            from app.services.ai.skills.policy import (
+                bump_skill_access_cache_version,
+                clear_forbidden_skill_cache,
+            )
             from app.services.ai.skills.platform_admin import clear_platform_skill_admin_cache
 
             clear_forbidden_skill_cache()
             clear_platform_skill_admin_cache()
+            await bump_skill_access_cache_version(redis=redis)
         except Exception as ex:
             logger.warning(f"Failed to clear forbidden skill cache: {ex}")
         try:

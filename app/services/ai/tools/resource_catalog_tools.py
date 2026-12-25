@@ -1273,8 +1273,13 @@ async def list_accessible_directories() -> str:
         # 但清单必须点名哪些技能子目录读不到，否则模型会照着 /app/data/skills/<id>/SKILL.md
         # 的固定形状去猜、去试。
         from app.services.ai.skills.policy import get_forbidden_skill_ids
+        from app.utils.skill_metadata import is_skill_enabled
 
-        forbidden_skill_ids = await get_forbidden_skill_ids()
+        forbidden_skill_ids = {
+            str(sid).strip().casefold()
+            for sid in (await get_forbidden_skill_ids() or ())
+            if str(sid).strip()
+        }
         available_skill_ids: list[str] = []
         try:
             from app.services.ai.skill_resolver import list_global_skill_metas
@@ -1284,7 +1289,8 @@ async def list_accessible_directories() -> str:
                     str(meta.get("id") or "").strip()
                     for meta in list_global_skill_metas()
                     if str(meta.get("id") or "").strip()
-                    and str(meta.get("id") or "").strip() not in forbidden_skill_ids
+                    and is_skill_enabled(meta)
+                    and str(meta.get("id") or "").strip().casefold() not in forbidden_skill_ids
                 }
             )
         except Exception as exc:

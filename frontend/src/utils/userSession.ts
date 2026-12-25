@@ -36,6 +36,9 @@ export function persistUserInfo(userInfo: UserInfoLike | null | undefined): User
   localStorage.removeItem('yovole_token')
 
   localStorage.setItem('user_info', JSON.stringify(snapshot))
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('nanzi:user-info-updated'))
+  }
   return snapshot
 }
 
@@ -54,5 +57,8 @@ export function clearUserSession(): void {
   // 再清 localStorage / sessionStorage 中属于这个身份的所有副本，清单集中在
   // `sessionCleanup`，401 拦截器走同一个入口，避免两套清理逻辑各自漏键。
   clearUserScopedStorage()
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('nanzi:user-info-updated'))
+  }
 }
 

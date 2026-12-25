@@ -967,3 +967,205 @@ async def test_model_connection_rejects_empty_response(monkeypatch):
 
     assert result["status"] == "error"
     assert "空内容" in result["message"]
+
+
+def test_create_openai_response_model_sends_none_effort_when_thinking_disabled_on_none_capable_model():
+    from app.services.ai.runtime.agentscope.models import (
+        AgentScopeModelConfig,
+        create_openai_response_model,
+    )
+
+    model = create_openai_response_model(
+        AgentScopeModelConfig(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+            model="gpt-5.2",
+            provider="openai",
+            api_protocol="responses",
+            temperature=0.6,
+            thinking_enable=False,
+            thinking_capable=True,
+            reasoning_effort=None,
+            supported_reasoning_efforts=("none", "low", "medium", "high"),
+            streaming=False,
+        )
+    )
+
+    assert model.parameters.thinking_enable is True
+    assert model.parameters.reasoning_effort == "none"
+    assert model.parameters.temperature == 0.6
+
+
+def test_create_openai_response_model_suppresses_temperature_when_thinking_capable_without_none():
+    from app.services.ai.runtime.agentscope.models import (
+        AgentScopeModelConfig,
+        create_openai_response_model,
+    )
+
+    model = create_openai_response_model(
+        AgentScopeModelConfig(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+            model="o4-mini",
+            provider="openai",
+            api_protocol="responses",
+            temperature=0.6,
+            thinking_enable=False,
+            thinking_capable=True,
+            reasoning_effort=None,
+            supported_reasoning_efforts=("low", "medium", "high"),
+            streaming=False,
+        )
+    )
+
+    assert model.parameters.thinking_enable is False
+    assert model.parameters.reasoning_effort is None
+    assert model.parameters.temperature is None
+
+
+def test_create_openai_response_model_azure_injects_api_key_and_strips_full_target_uri():
+    from app.services.ai.runtime.agentscope.models import (
+        AgentScopeModelConfig,
+        create_openai_response_model,
+    )
+
+    model = create_openai_response_model(
+        AgentScopeModelConfig(
+            api_key="azure-secret-key",
+            base_url="https://my-res.openai.azure.com/openai/v1/responses?api-version=2025-03-01-preview",
+            model="gpt-5-deploy",
+            provider="Azure",
+            api_protocol="responses",
+            custom_headers=(("X-Trace", "1"),),
+            streaming=False,
+        )
+    )
+
+    assert str(model.client.base_url).rstrip("/") == "https://my-res.openai.azure.com/openai/v1"
+    headers = {k.lower(): v for k, v in model.client.default_headers.items()}
+    assert headers["api-key"] == "azure-secret-key"
+    assert headers["x-trace"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_responses_stream_handles_cancelled_and_incomplete_events():
+    from datetime import datetime
+    from app.services.ai.runtime.agentscope.models import (
+        AgentScopeModelConfig,
+        create_openai_response_model,
+    )
+
+    model = create_openai_response_model(
+        AgentScopeModelConfig(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+            model="gpt-5",
+            provider="openai",
+            api_protocol="responses",
+            streaming=True,
+        )
+    )
+
+    class _FakeAsyncStream:
+        def __init__(self, events):
+            self._events = events
+            self.response = SimpleNamespace(request=None)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        def __aiter__(self):
+            async def _gen():
+                for ev in self._events:
+                    yield ev
+
+            return _gen()
+
+    cancelled_stream = _FakeAsyncStream(
+        [
+            SimpleNamespace(
+                type="response.cancelled",
+                response=SimpleNamespace(error=SimpleNamespace(message="cancelled by gateway")),
+            )
+        ]
+    )
+    with pytest.raises(ValueError, match="status=cancelled"):
+        async for _ in model._parse_stream_response(datetime.now(), cancelled_stream):
+            pass
+
+    incomplete_stream = _FakeAsyncStream(
+        [
+            SimpleNamespace(
+                type="response.output_text.delta",
+                item_id="msg_1",
+                content_index=0,
+                delta="partial",
+            ),
+            SimpleNamespace(
+                type="response.incomplete",
+                response=SimpleNamespace(
+                    usage=SimpleNamespace(
+                        input_tokens=12,
+                        output_tokens=34,
+                        input_tokens_details=None,
+                    ),
+                    output=[],
+                ),
+            ),
+        ]
+    )
+    chunks = [
+        chunk async for chunk in model._parse_stream_response(datetime.now(), incomplete_stream)
+    ]
+    assert any(chunk.usage and chunk.usage.output_tokens == 34 for chunk in chunks)
+
+
+@pytest.mark.asyncio
+async def test_reasoning_models_drop_runtime_temperature_override_in_call_api():
+    from agentscope.message import Msg, TextBlock
+    from app.services.ai.runtime.agentscope.models import (
+        AgentScopeModelConfig,
+        create_openai_response_model,
+    )
+
+    model = create_openai_response_model(
+        AgentScopeModelConfig(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+            model="gpt-5",
+            provider="openai",
+            api_protocol="responses",
+            temperature=0.5,
+            thinking_enable=True,
+            reasoning_effort="high",
+            streaming=False,
+        )
+    )
+    assert model.parameters.temperature is None
+
+    captured_kwargs = {}
+
+    async def fake_create(**kwargs):
+        captured_kwargs.update(kwargs)
+        return SimpleNamespace(
+            status="completed",
+            output=[
+                SimpleNamespace(
+                    type="message",
+                    content=[SimpleNamespace(type="output_text", text="ok")],
+                )
+            ],
+            usage=None,
+            id="resp_ok",
+        )
+
+    model.client.responses.create = fake_create
+    await model._call_api(
+        model.model,
+        messages=[Msg(name="user", role="user", content=[TextBlock(text="hi")])],
+        temperature=0.1,
+    )
+    assert "temperature" not in captured_kwargs

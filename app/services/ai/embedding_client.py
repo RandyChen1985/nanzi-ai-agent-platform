@@ -231,11 +231,7 @@ class EmbeddingClient:
         url = normalize_embedding_endpoint(base_url)
 
         payload = {"model": model, "input": text}
-        headers = {"Content-Type": "application/json"}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-        if custom_headers:
-            headers.update(custom_headers)
+        builtin_headers: dict[str, str] = {"Content-Type": "application/json"}
         request_url = url
         if provider_key == "azure":
             from app.utils.model_providers import azure_openai_request_config
@@ -243,9 +239,14 @@ class EmbeddingClient:
             chat_url, api_version = azure_openai_request_config(base_url, model)
             request_url = f"{chat_url.rstrip('/')}/embeddings"
             request_url = f"{request_url}?api-version={api_version}"
-            headers.pop("Authorization", None)
             if api_key:
-                headers["api-key"] = api_key
+                builtin_headers["api-key"] = api_key
+        elif api_key:
+            builtin_headers["Authorization"] = f"Bearer {api_key}"
+
+        from app.services.ai.model_custom_headers import merge_headers_preserving_builtin
+
+        headers = merge_headers_preserving_builtin(custom_headers, builtin_headers)
 
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(request_url, json=payload, headers=headers)

@@ -282,7 +282,8 @@ async def _resolve_platform_skill_content_access(
         raise HTTPException(
             status_code=503, detail="暂时无法校验技能访问权限，请稍后重试"
         )
-    forbidden = str(skill_id) in forbidden_ids
+    forbidden_fold = {str(sid).strip().casefold() for sid in forbidden_ids}
+    forbidden = str(skill_id).strip().casefold() in forbidden_fold
 
     denial: Optional[str] = None
     if forbidden or not is_skill_enabled(meta):
@@ -634,6 +635,9 @@ async def list_skills(
         forbidden_skill_ids = set()
         forbidden_resolved = False
 
+    forbidden_skill_ids_fold = {
+        str(sid).strip().casefold() for sid in forbidden_skill_ids if str(sid).strip()
+    }
     try:
         for item in sorted(os.listdir(settings.SKILLS_DIR)):
             item_path = os.path.join(settings.SKILLS_DIR, item)
@@ -641,7 +645,7 @@ async def list_skills(
                 skill_md = os.path.join(item_path, "SKILL.md")
                 meta = parse_skill_metadata(item, skill_md)
                 meta["modified_at"] = get_skill_modified_at(item_path, skill_md)
-                meta["forbidden"] = str(item) in forbidden_skill_ids
+                meta["forbidden"] = str(item).strip().casefold() in forbidden_skill_ids_fold
                 skills_list.append(meta)
     except Exception as e:
         logger.error(f"[Skills] Failed to list skills: {e}")
@@ -679,12 +683,18 @@ async def list_skills(
             ):
                 item["description"] = ""
                 item["path"] = ""
+                item["publisher"] = None
+                item["publication_id"] = None
+                item["modified_at"] = 0
     if not forbidden_resolved and not can_manage:
-        # 权限集合未知时仍返回条目（列表可用），但全部平台条目的描述 / 路径先按下发
+        # 权限集合未知时仍返回条目（列表可用），但全部平台条目的描述 / 路径 / 发布元信息先按下发
         # 秘密处理；否则 forbidden 技能会在权限服务故障期间从清单漏出正文摘要。
         for item in skills_list:
             item["description"] = ""
             item["path"] = ""
+            item["publisher"] = None
+            item["publication_id"] = None
+            item["modified_at"] = 0
 
     if include_personal:
         skills_list = _merge_personal_skill_candidates(skills_list, user)

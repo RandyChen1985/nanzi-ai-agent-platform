@@ -8,6 +8,7 @@ import {
   serializeCustomHeaderRows,
   validateCustomHeaderRows,
 } from '../../frontend/src/utils/modelCustomHeaders.ts'
+import { isSensitiveUserVariableKey } from '../../frontend/src/utils/userVariables.ts'
 
 const rows = customHeaderRowsFromModel([
   { name: 'X-Tenant-Id', value: '{user.dept_code}' },
@@ -49,6 +50,41 @@ assert.match(
 assert.match(
   validateCustomHeaderRows([createCustomHeaderRow({ name: 'Bad Header', value: 'x' })]),
   /非法字符/,
+)
+
+assert.match(
+  validateCustomHeaderRows([createCustomHeaderRow({ name: 'Content-Type', value: 'application/json' })]),
+  /内置/,
+)
+assert.match(
+  validateCustomHeaderRows([createCustomHeaderRow({ name: 'X-Bad', value: '{user.dept' })]),
+  /占位符/,
+)
+assert.match(
+  validateCustomHeaderRows([createCustomHeaderRow({ name: 'X-Leak', value: '{user.password}' })]),
+  /敏感/,
+)
+assert.match(
+  validateCustomHeaderRows([createCustomHeaderRow({ name: 'X-Leak2', value: '{user.authToken}' })]),
+  /敏感/,
+)
+assert.match(
+  validateCustomHeaderRows([createCustomHeaderRow({ name: 'X-Leak3', value: '{user.authorization}' })]),
+  /敏感/,
+)
+for (const sampleKey of ['password', 'authToken', 'authorization', 'clientSecret', 'user_hash', 'dept_code']) {
+  const err = validateCustomHeaderRows([
+    createCustomHeaderRow({ name: 'X-Sample', value: `{user.${sampleKey}}` }),
+  ])
+  assert.equal(Boolean(err), isSensitiveUserVariableKey(sampleKey), `mismatch for ${sampleKey}`)
+}
+assert.match(
+  validateCustomHeaderRows(
+    Array.from({ length: 51 }, (_, index) =>
+      createCustomHeaderRow({ name: `X-Row-${index}`, value: 'ok' }),
+    ),
+  ),
+  /最多 50/,
 )
 
 const pendingCredential = createCustomHeaderRow({ name: 'X-Pending' })

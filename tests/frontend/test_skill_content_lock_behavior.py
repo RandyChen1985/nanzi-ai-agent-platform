@@ -115,3 +115,46 @@ return {
     both = result["both"]
     assert "使用权限" in both["reason"] and "禁用" in both["reason"]
     assert both["need"] == "需解除限制并重新启用"
+
+
+def test_locked_skills_do_not_match_hidden_advanced_filter_buckets():
+    script = f"""
+const fs = require('fs');
+const ts = require('./frontend/node_modules/typescript');
+const source = fs.readFileSync('frontend/src/utils/skillFilters.ts', 'utf8');
+const code = ts.transpileModule(source, {{
+  compilerOptions: {{ module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }}
+}}).outputText;
+const mod = {{ exports: {{}} }};
+new Function('exports', 'module', 'require', code)(mod.exports, mod, require);
+const {{ matchesAdvancedFilters, createAdvancedFilters }} = mod.exports;
+const lockedSkill = {{
+  id: 'locked-1',
+  name: 'locked-1',
+  enabled: false,
+  modifiedAt: 0,
+  publisherName: null,
+  bindingCount: 0,
+  publicationStatus: null,
+  locked: true,
+}};
+const now = Date.now();
+console.log(JSON.stringify({{
+  older: matchesAdvancedFilters(lockedSkill, {{ ...createAdvancedFilters(), recent: ['older'] }}, 'platform', now),
+  unbound: matchesAdvancedFilters(lockedSkill, {{ ...createAdvancedFilters(), bound: ['unbound'] }}, 'platform', now),
+  noLineage: matchesAdvancedFilters(lockedSkill, {{ ...createAdvancedFilters(), lineage: ['none'] }}, 'platform', now),
+  disabledStillMatches: matchesAdvancedFilters(lockedSkill, {{ ...createAdvancedFilters(), enabled: ['off'] }}, 'platform', now),
+}}));
+"""
+    proc = subprocess.run(
+        ["node", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert data["older"] is False
+    assert data["unbound"] is False
+    assert data["noLineage"] is False
+    assert data["disabledStillMatches"] is True

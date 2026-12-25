@@ -27,10 +27,17 @@ logger = logging.getLogger(__name__)
 MODEL_CUSTOM_HEADERS_PREFIX = "modelheaders:v1:"
 
 _HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
-# ``Authorization`` 与 Azure 的 ``api-key`` 由模型 API Key / 凭据自动生成；
-# 同名自定义头会让「这次到底用了哪把 Key」变得不可判定，所以保存时直接拦下。
+# ``Authorization`` 与 Azure 的 ``api-key`` 由模型 API Key / 凭据自动生成，
+# ``Content-Type`` 由各协议（JSON / STT multipart）自行决定；
+# 同名自定义头会让鉴权来源不可判定或破坏 multipart 边界，保存时直接拦下。
 _RESERVED_HEADER_NAMES = frozenset(
-    {"authorization", "api-key", "content-length", "transfer-encoding"}
+    {
+        "authorization",
+        "api-key",
+        "content-length",
+        "content-type",
+        "transfer-encoding",
+    }
 )
 MAX_MODEL_CUSTOM_HEADERS = 50
 
@@ -46,12 +53,17 @@ def _entry_to_dict(entry: Any) -> dict[str, Any]:
     raise ValueError("自定义请求头必须是由 name / value / credential_id 组成的对象")
 
 
-def normalize_model_custom_headers(value: Any) -> list[dict[str, Any]]:
+def normalize_model_custom_headers(
+    value: Any,
+    *,
+    drop_reserved: bool = False,
+) -> list[dict[str, Any]]:
     """校验并归一化自定义请求头列表。
 
     全空行会被忽略（表单新增后没来得及填的空行不应阻止保存）。有名称的行即使值
     为空也会保留——HTTP 允许空值 Header，是否发送由配置者决定。名称重复、名称非法、
-    与内置鉴权头冲突、带控制字符或同时填凭据与固定值一律报错。
+    与内置鉴权头冲突、带控制字符或同时填凭据与固定值一律报错；``drop_reserved=True``
+    仅用于读取既有落库记录时的容错，跳过已落库的保留头而不阻断其余合法项。
     """
 
     if value is None:
@@ -77,6 +89,12 @@ def normalize_model_custom_headers(value: Any) -> list[dict[str, Any]]:
         if not _HEADER_NAME_RE.match(name):
             raise ValueError(f"自定义请求头名称包含非法字符: {name}")
         if name.casefold() in _RESERVED_HEADER_NAMES:
+            if drop_reserved:
+                logger.warning(
+                    "读取已保存模型自定义请求头时跳过平台保留头「%s」",
+                    name,
+                )
+                continue
             raise ValueError(
                 f"自定义请求头「{name}」与平台内置协议/鉴权头冲突，请更换名称"
             )
@@ -135,7 +153,7 @@ def decrypt_model_custom_headers(raw: Any) -> list[dict[str, Any]]:
     if raw is None or raw == "":
         return []
     if isinstance(raw, (list, tuple)):
-        return normalize_model_custom_headers(raw)
+        return normalize_model_custom_headers(raw, drop_reserved=True)
     if not isinstance(raw, str):
         raise ValueError("模型自定义请求头数据格式不正确")
 
@@ -154,7 +172,7 @@ def decrypt_model_custom_headers(raw: Any) -> list[dict[str, Any]]:
         parsed = json.loads(stored)
     except (TypeError, ValueError) as exc:
         raise ValueError("模型自定义请求头不是合法的 JSON 数组") from exc
-    return normalize_model_custom_headers(parsed)
+    return normalize_model_custom_headers(parsed, drop_reserved=True)
 
 
 async def resolve_model_custom_headers(
@@ -194,6 +212,7 @@ async def resolve_model_custom_headers(
 
     context_values: dict[str, str] = {}
     credential_values: dict[str, str] = {}
+    credential_secret_candidates: list[str] = []
     for entry in normalized:
         name = entry["name"]
         credential_id = entry.get("credential_id")
@@ -210,11 +229,15 @@ async def resolve_model_custom_headers(
                 raise ValueError(
                     f"自定义请求头「{name}」的凭据值包含非法控制字符"
                 )
-            credential_values[name] = (
+            encoded = (
                 plaintext
                 if header_value_is_sendable(plaintext)
                 else encode_header_value(plaintext)
             )
+            credential_values[name] = encoded
+            credential_secret_candidates.append(plaintext)
+            if encoded != plaintext:
+                credential_secret_candidates.append(encoded)
         else:
             context_values[name] = entry.get("value") or ""
 
@@ -227,7 +250,53 @@ async def resolve_model_custom_headers(
         allow_context_fallback=True,
     )
     resolved.update(credential_values)
+    # 只对凭据中心解出的真实密文注册脱敏；普通静态路由头（如 X-Env: production、
+    # X-Tenant: enterprise、HTTP-Referer）若无差别注入全请求脱敏器，会把同请求的工具
+    # 输出与审计正文误打码成 ***。
+    if credential_secret_candidates:
+        try:
+            from app.services.secrets.redact import register_injected
+
+            for secret_val in credential_secret_candidates:
+                register_injected(secret_val)
+        except Exception:  # noqa: BLE001 - 脱敏注册是旁路，不阻断主链
+            pass
     return resolved
+
+
+def merge_headers_preserving_builtin(
+    custom_headers: Mapping[str, str] | None,
+    builtin_headers: Mapping[str, str],
+    *,
+    blocked_names: frozenset[str] = _RESERVED_HEADER_NAMES,
+) -> dict[str, str]:
+    """合并自定义请求头与平台内置头：过滤保留头并以大小写不敏感方式让内置头兜底生效。"""
+    merged: dict[str, str] = {}
+    builtin_keys_lower = {k.casefold() for k in builtin_headers}
+    blocked_lower = {k.casefold() for k in blocked_names}
+    if custom_headers:
+        for key, value in custom_headers.items():
+            key_str = str(key)
+            lowered = key_str.casefold()
+            if lowered in blocked_lower or lowered in builtin_keys_lower:
+                continue
+            merged[key_str] = str(value)
+    for key, value in builtin_headers.items():
+        merged[str(key)] = str(value)
+    return merged
+
+
+def extract_model_custom_header_credential_ids(raw: Any) -> set[str]:
+    """提取模型自定义请求头里引用的所有凭据 id；损坏密文返回空集合不抛错。"""
+    try:
+        entries = decrypt_model_custom_headers(raw)
+    except ValueError:
+        return set()
+    return {
+        str(entry.get("credential_id") or "").strip()
+        for entry in entries
+        if str(entry.get("credential_id") or "").strip()
+    }
 
 
 def model_custom_headers_configured(raw: Any) -> bool:

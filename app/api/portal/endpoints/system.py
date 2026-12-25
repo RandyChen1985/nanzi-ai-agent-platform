@@ -336,6 +336,10 @@ async def test_connection(
             test_model = (test_model or "").strip()
             if test_key:
                 sensitive_values.append(test_key)
+            for header_val in embed_custom_headers.values():
+                clean_val = str(header_val or "").strip()
+                if len(clean_val) >= 6:
+                    sensitive_values.append(clean_val)
 
             log(f"API URL: {test_url}")
             log(f"Model Name: {test_model}")
@@ -351,22 +355,21 @@ async def test_connection(
                 raise Exception("所选模型未配置 API Key，请先到模型管理补充密钥或凭据。")
 
             from app.utils.model_providers import normalize_embedding_endpoint
+            from app.services.ai.model_custom_headers import merge_headers_preserving_builtin
 
             url = normalize_embedding_endpoint(test_url)
-            headers = {"Content-Type": "application/json"}
-            if test_key:
-                headers["Authorization"] = f"Bearer {test_key}"
+            builtin_headers: dict[str, str] = {"Content-Type": "application/json"}
             request_url = url
             if str(provider or "").strip().lower() == "azure":
                 from app.utils.model_providers import azure_openai_request_config
 
                 chat_url, api_version = azure_openai_request_config(test_url, test_model)
                 request_url = f"{chat_url.rstrip('/')}/embeddings?api-version={api_version}"
-                headers.pop("Authorization", None)
                 if test_key:
-                    headers["api-key"] = test_key
-            if embed_custom_headers:
-                headers.update(embed_custom_headers)
+                    builtin_headers["api-key"] = test_key
+            elif test_key:
+                builtin_headers["Authorization"] = f"Bearer {test_key}"
+            headers = merge_headers_preserving_builtin(embed_custom_headers, builtin_headers)
 
             log(f"Sending test vector request to: {request_url}")
             payload_data = {"model": test_model, "input": "hello"}

@@ -63,7 +63,11 @@ async def get_audio_stt_status(
 ):
     """返回当前平台是否已启用默认语音转文字模型（供聊天输入框控制麦克风显隐）。"""
     is_admin = str(user_info.get("role") or "").strip().lower() == "admin"
-    resolved = await resolve_default_stt_model(session=db, user_info=user_info)
+    resolved = await resolve_default_stt_model(
+        session=db,
+        user_info=user_info,
+        resolve_secrets=False,
+    )
     if resolved is None:
         if is_admin:
             configured_name = str(await ConfigService.get(STT_CONFIG_KEY, "") or "").strip()

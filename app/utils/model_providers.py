@@ -150,7 +150,12 @@ def azure_openai_responses_base_url(configured_url: str | None) -> str:
 
     path = parsed.path.rstrip("/")
     resource_path = path
-    for suffix in ("/openai/v1", "/openai"):
+    for suffix in (
+        "/openai/v1/responses",
+        "/openai/responses",
+        "/openai/v1",
+        "/openai",
+    ):
         if path.endswith(suffix):
             resource_path = path[: -len(suffix)]
             break

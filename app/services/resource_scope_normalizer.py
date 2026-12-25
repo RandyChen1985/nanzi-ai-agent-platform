@@ -112,6 +112,19 @@ async def normalize_resource_scope_for_user(
         }
 
     skill_by_token: Dict[tuple[str, str], Dict[str, Any]] = {}
+    forbidden_global_skill_ids: set[str] = set()
+    if not is_admin and user_id is not None:
+        try:
+            from app.services.ai.skills.policy import get_forbidden_skill_ids
+
+            raw_forbidden = await get_forbidden_skill_ids(user_id, global_only=True)
+            forbidden_global_skill_ids = {
+                str(sid).strip().casefold()
+                for sid in (raw_forbidden or ())
+                if str(sid).strip()
+            }
+        except Exception:
+            forbidden_global_skill_ids = set()
 
     def collect_skills(root: str, scope_name: str, *, allow_seed: bool = False) -> None:
         if not root or not os.path.isdir(root):
@@ -132,6 +145,8 @@ async def normalize_resource_scope_for_user(
                 if not skill_id.startswith(".")
             ]
         for skill_id, skill_dir in candidates:
+            if scope_name == "global" and skill_id.casefold() in forbidden_global_skill_ids:
+                continue
             skill_md = os.path.join(skill_dir, "SKILL.md")
             if not os.path.isdir(skill_dir) or not os.path.isfile(skill_md):
                 continue

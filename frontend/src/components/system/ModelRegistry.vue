@@ -143,8 +143,13 @@ const collapsedModelSections = ref<Record<ModelSectionKey, boolean>>({
   reasoning: false,
   headers: false,
 })
+const visibleModelSectionKeys = computed<ModelSectionKey[]>(() =>
+  isNonChatModelType(modelForm.value.type)
+    ? ['supplier', 'identity', 'headers']
+    : ['supplier', 'identity', 'reasoning', 'headers'],
+)
 const allModelSectionsCollapsed = computed(() =>
-  (Object.values(collapsedModelSections.value) as boolean[]).every(Boolean),
+  visibleModelSectionKeys.value.every((key) => collapsedModelSections.value[key]),
 )
 function toggleModelSection(section: ModelSectionKey) {
   collapsedModelSections.value[section] = !collapsedModelSections.value[section]
@@ -1012,26 +1017,30 @@ const discoverProviderModels = async () => {
             model_config_id: switchedFromCredentialToManual.value ? undefined : modelForm.value.id,
             custom_headers: customHeadersPayload.value,
         })
-        if (sessionSeq !== modalSessionSeq || opSeq !== diagnosticOpSeq || !showModelModal.value) return
+        if (sessionSeq !== modalSessionSeq || reqSeq !== discoverReqSeq || !showModelModal.value) return
         discoveredModels.value = response.data.models || []
         discoveredModelQuery.value = ''
-        showDiagnosticSteps(response.data.steps)
-        openDiagnosticToast({
-            title: '加载模型列表成功',
-            ok: true,
-            autoDismiss: true,
-            summary: `${discoveredModels.value.length} 个模型 · ${diagnosticTotalMs(diagnosticSteps.value)}ms`,
-        })
+        if (opSeq === diagnosticOpSeq) {
+            showDiagnosticSteps(response.data.steps)
+            openDiagnosticToast({
+                title: '加载模型列表成功',
+                ok: true,
+                autoDismiss: true,
+                summary: `${discoveredModels.value.length} 个模型 · ${diagnosticTotalMs(diagnosticSteps.value)}ms`,
+            })
+        }
         showModelPicker.value = true
         await nextTick()
-        if (sessionSeq !== modalSessionSeq || opSeq !== diagnosticOpSeq || !showModelModal.value) return
+        if (sessionSeq !== modalSessionSeq || reqSeq !== discoverReqSeq || !showModelModal.value) return
         updateModelPickerPlacement()
         if (!discoveredModels.value.length) {
             showToast('供应商没有返回可用模型', 'warning')
         }
     } catch (e: any) {
-        if (sessionSeq !== modalSessionSeq || opSeq !== diagnosticOpSeq || !showModelModal.value) return
-        showModalError('加载模型列表失败', providerErrorMessage(e), providerErrorSteps(e))
+        if (sessionSeq !== modalSessionSeq || reqSeq !== discoverReqSeq || !showModelModal.value) return
+        if (opSeq === diagnosticOpSeq) {
+            showModalError('加载模型列表失败', providerErrorMessage(e), providerErrorSteps(e))
+        }
     } finally {
         if (sessionSeq === modalSessionSeq && reqSeq === discoverReqSeq) {
             loadingDiscoveredModels.value = false
@@ -1360,10 +1369,40 @@ const modelApiProtocolProbeVerdict = computed(() => {
     )
 })
 
+const savedEditTestContextSnapshot = ref('')
+const latestEditTestOutcome = ref<{
+    snapshot: string
+    ping: { ok: true; ms: number } | { ok: false; message: string; steps: ModelDiagnosticStep[] }
+} | null>(null)
+const currentEditTestContextSnapshot = computed(() => JSON.stringify([
+    modelApiProtocolProbeContextKey.value,
+    effectiveModelApiProtocol.value,
+]))
+
+const modelDiscoverContextKey = computed(() => JSON.stringify([
+    String(modelForm.value.provider || ''),
+    String(modelForm.value.type || ''),
+    String(modelForm.value.api_base_url || '').trim(),
+    apiKeySource.value,
+    apiKeySource.value === 'manual'
+        ? String(modelForm.value.api_key || '')
+        : apiKeyCredentialId.value,
+    switchedFromCredentialToManual.value,
+    customHeadersPayload.value,
+]))
+
+watch(modelDiscoverContextKey, () => {
+    if (!suppressModelTestInvalidation && loadingDiscoveredModels.value) {
+        discoverReqSeq += 1
+        loadingDiscoveredModels.value = false
+    }
+})
+
 /** 协议选择变了，之前那次测试/诊断针对的是旧协议，不能继续当作当前结论。 */
 const invalidateModelProtocolTestState = () => {
     clearDiagnostics()
     testedInCurrentEdit.value = false
+    latestEditTestOutcome.value = null
     diagnosticOpSeq += 1
     testReqSeq += 1
     testingFormModel.value = false
@@ -1514,6 +1553,11 @@ const testCurrentModel = async () => {
     clearDiagnostics()
     const startedAt = performance.now()
     const editingId = modelForm.value.id
+    const testSnapshotAtRequest = currentEditTestContextSnapshot.value
+    const isTestingSavedSnapshot =
+        Boolean(editingId)
+        && savedEditTestContextSnapshot.value !== ''
+        && savedEditTestContextSnapshot.value === testSnapshotAtRequest
     try {
         const response = await modelApi.testConfig({
             provider: String(modelForm.value.provider || 'openai'),
@@ -1535,8 +1579,10 @@ const testCurrentModel = async () => {
             sessionSeq === modalSessionSeq && opSeq === diagnosticOpSeq && showModelModal.value
         if (!isCurrentOp) return
         if (response.data.status === 'success') {
-            if (editingId) {
-                modelPingStatus.value = { ...modelPingStatus.value, [editingId]: { ok: true, ms: elapsedMs } }
+            const pingEntry = { ok: true as const, ms: elapsedMs }
+            latestEditTestOutcome.value = { snapshot: testSnapshotAtRequest, ping: pingEntry }
+            if (editingId && isTestingSavedSnapshot) {
+                modelPingStatus.value = { ...modelPingStatus.value, [editingId]: pingEntry }
             }
             showDiagnosticSteps(response.data.steps)
             const responseNote = response.data.response ? ` · ${response.data.response}` : ''
@@ -1552,8 +1598,10 @@ const testCurrentModel = async () => {
             testedInCurrentEdit.value = true
         } else {
             const msg = String(response.data.message || '未知原因')
-            if (editingId) {
-                modelPingStatus.value = { ...modelPingStatus.value, [editingId]: { ok: false, message: msg, steps: response.data.steps || [] } }
+            const pingEntry = { ok: false as const, message: msg, steps: response.data.steps || [] }
+            latestEditTestOutcome.value = { snapshot: testSnapshotAtRequest, ping: pingEntry }
+            if (editingId && isTestingSavedSnapshot) {
+                modelPingStatus.value = { ...modelPingStatus.value, [editingId]: pingEntry }
             }
             testedInCurrentEdit.value = true
             showModalError('测试连接失败', msg, response.data.steps)
@@ -1562,8 +1610,10 @@ const testCurrentModel = async () => {
         if (sessionSeq !== modalSessionSeq || opSeq !== diagnosticOpSeq || !showModelModal.value) return
         const msg = providerErrorMessage(e)
         const steps = providerErrorSteps(e)
-        if (editingId) {
-            modelPingStatus.value = { ...modelPingStatus.value, [editingId]: { ok: false, message: msg, steps } }
+        const pingEntry = { ok: false as const, message: msg, steps }
+        latestEditTestOutcome.value = { snapshot: testSnapshotAtRequest, ping: pingEntry }
+        if (editingId && isTestingSavedSnapshot) {
+            modelPingStatus.value = { ...modelPingStatus.value, [editingId]: pingEntry }
         }
         testedInCurrentEdit.value = true
         showModalError('测试连接失败', msg, steps)
@@ -1655,13 +1705,16 @@ const openModelModalInternal = (model?: AIModel, isClone = false) => {
         })
     }
     customHeaderRows.value = model ? customHeaderRowsFromModel(model.custom_headers) : []
-    customHeadersLoadError.value = model?.custom_headers_error || ''
+    customHeadersLoadError.value = isClone ? '' : (model?.custom_headers_error || '')
     resetModelSections()
     lastProvider.value = String(modelForm.value.provider || 'openai')
     initialModelType.value = String(modelForm.value.type || 'llm')
     apiKeySource.value = resolveApiKeySource(modelForm.value)
     apiKeySourceBeforeEdit.value = apiKeySource.value
     credentialStatusContextKey.value = currentCredentialTargetKey.value
+    savedEditTestContextSnapshot.value =
+        isEditingModel.value ? currentEditTestContextSnapshot.value : ''
+    latestEditTestOutcome.value = null
     showClearManualKeyConfirm.value = false
     typeAutoFilled.value = false
     showModelModal.value = true
@@ -1740,7 +1793,6 @@ const saveModel = async (skipManualKeyConfirm = false) => {
 
     const sessionSeq = modalSessionSeq
     const editingId = isEditingModel.value ? modelForm.value.id : undefined
-    const wasTestedInCurrentEdit = testedInCurrentEdit.value
     const wasApiKeyMissing = apiKeyMissing.value
     const wasProviderRequiresApiKey = providerRequiresApiKey.value
     const wasRuntimeUsesSystemDefaultKey = modelTypeRuntimeUsesSystemDefaultKey.value
@@ -1784,9 +1836,17 @@ const saveModel = async (skipManualKeyConfirm = false) => {
         }
 
         if (editingId) {
+            const commitSnapshot = currentEditTestContextSnapshot.value
+            const matchedOutcome =
+                latestEditTestOutcome.value && latestEditTestOutcome.value.snapshot === commitSnapshot
+                    ? latestEditTestOutcome.value.ping
+                    : null
             await modelApi.update(editingId, payload)
-            // 修改保存后若未在本次编辑抽屉内重测，清除旧连通状态避免残留过时结果
-            if (!wasTestedInCurrentEdit && editingId in modelPingStatus.value) {
+            // 修改保存后：若本次编辑内测过且配置未再变更，则同步回写本次测试结果；
+            // 否则清除旧连通状态避免列表残留过时结果。
+            if (matchedOutcome) {
+                modelPingStatus.value = { ...modelPingStatus.value, [editingId]: matchedOutcome }
+            } else if (editingId in modelPingStatus.value) {
                 const nextPing = { ...modelPingStatus.value }
                 delete nextPing[editingId]
                 modelPingStatus.value = nextPing
@@ -3530,7 +3590,7 @@ onBeforeUnmount(() => {
                             :aria-expanded="!collapsedModelSections.headers"
                             @click="toggleModelSection('headers')"
                         >
-                            <span class="model-section-idx">4</span>
+                            <span class="model-section-idx">{{ isNonChatModelType(modelForm.type) ? 3 : 4 }}</span>
                             <span>自定义请求头</span>
                             <ChevronDownIcon class="model-section-chevron" :class="{ 'is-collapsed': collapsedModelSections.headers }" />
                         </button>
@@ -3566,6 +3626,7 @@ onBeforeUnmount(() => {
                             <ModelCustomHeadersEditor
                                 v-model="customHeaderRows"
                                 :credential-params="modelCredentialTargetParams"
+                                :credential-empty-hint="apiKeyCredentialEmptyHint"
                             />
                             <p v-if="customHeadersError" class="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-relaxed text-amber-800" role="alert">
                                 {{ customHeadersError }}

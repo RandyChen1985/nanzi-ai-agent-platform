@@ -1178,7 +1178,11 @@ class DatasetNavigationService:
         from app.core.orm import AsyncSessionLocal
         from app.models.audit import AgentExecutionHistory
         from app.models.user import User
+        from app.utils.context import current_user_info
 
+        # 系统级跨用户后台预热任务：显式清空从触发请求拷贝过来的 current_user_info，
+        # 避免把管理员上下文带入替其他用户发起的模型自定义请求头。
+        user_ctx_token = current_user_info.set(None)
         logger.info("[Portal Warm-up] Background navigation cache warm-up task started.")
         try:
             active_user_ids = set()
@@ -1263,3 +1267,5 @@ class DatasetNavigationService:
             logger.info("[Portal Warm-up] Background navigation cache warm-up completed.")
         except Exception as e:
             logger.error("[Portal Warm-up] Background warm-up task encountered error: %s", e)
+        finally:
+            current_user_info.reset(user_ctx_token)

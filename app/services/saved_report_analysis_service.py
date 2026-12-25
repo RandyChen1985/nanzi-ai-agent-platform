@@ -151,7 +151,7 @@ async def analyze_saved_report_result(
             RuntimeMessage(role="system", content=[RuntimeContentBlock(type="text", text=SESSION_ANALYSIS_SYSTEM)]),
             RuntimeMessage(role="user", content=[RuntimeContentBlock(type="text", text=enriched_prompt)]),
         ]
-        return await chat_client_from_handle(llm).generate_text(messages, temperature=0.1)
+        return await chat_client_from_handle(llm).generate_text(messages)
 
     try:
         enriched = await enrich_digest_with_ai(

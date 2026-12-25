@@ -45,6 +45,8 @@ export interface FilterableSkill {
   bindingCount: number
   /** 个人技能的发布状态；`null` 表示从未提交 */
   publicationStatus: string | null
+  /** 平台锁定态（无权限/已禁用且非管理员）：隐藏的时间/发布人/绑定/谱系不参与筛选命中 */
+  locked?: boolean
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -76,6 +78,7 @@ export function matchesAdvancedFilters(
   }
 
   if (filters.recent.length) {
+    if (skill.locked) return false
     const age = now - skill.modifiedAt
     const matched =
       (filters.recent.includes('7') && age <= 7 * DAY_MS) ||
@@ -86,13 +89,15 @@ export function matchesAdvancedFilters(
 
   if (scope === 'platform') {
     if (filters.publishers.length) {
-      if (!skill.publisherName || !filters.publishers.includes(skill.publisherName)) return false
+      if (skill.locked || !skill.publisherName || !filters.publishers.includes(skill.publisherName)) return false
     }
     if (filters.bound.length) {
+      if (skill.locked) return false
       const key = skill.bindingCount > 0 ? 'bound' : 'unbound'
       if (!filters.bound.includes(key)) return false
     }
     if (filters.lineage.length) {
+      if (skill.locked) return false
       const key = skill.publisherName ? 'has' : 'none'
       if (!filters.lineage.includes(key)) return false
     }

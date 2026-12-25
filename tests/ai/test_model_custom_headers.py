@@ -245,3 +245,104 @@ def test_test_request_schema_accepts_and_normalizes_custom_headers():
     assert [(header.name, header.value) for header in request.custom_headers] == [
         ("X-Tenant-Id", "{user.dept_code}")
     ]
+
+
+def test_normalize_custom_headers_blocks_content_type_and_merge_preserves_builtin():
+    with pytest.raises(ValueError, match="冲突"):
+        custom_headers.normalize_model_custom_headers(
+            [{"name": "Content-Type", "value": "application/json"}]
+        )
+
+    merged = custom_headers.merge_headers_preserving_builtin(
+        {"content-type": "text/plain", "X-Tenant": "acme", "authorization": "Bearer bad"},
+        {"Content-Type": "application/json", "Authorization": "Bearer good"},
+    )
+    assert merged == {
+        "X-Tenant": "acme",
+        "Content-Type": "application/json",
+        "Authorization": "Bearer good",
+    }
+
+
+@pytest.mark.asyncio
+async def test_security_headers_middleware_resets_current_user_info():
+    from app.core.middleware import SecurityHeadersMiddleware
+    from app.utils.context import current_user_info
+
+    async def inner_app(scope, receive, send):
+        current_user_info.set({"user_id": 99, "role": "admin"})
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    middleware = SecurityHeadersMiddleware(inner_app)
+    token = current_user_info.set(None)
+    try:
+        sent = []
+
+        async def receive():
+            return {"type": "http.request", "body": b""}
+
+        async def send(msg):
+            sent.append(msg)
+
+        await middleware({"type": "http", "path": "/api/test", "headers": []}, receive, send)
+        assert current_user_info.get() is None
+    finally:
+        current_user_info.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_static_non_credential_header_is_not_registered_into_redactor():
+    from app.services.secrets import redact as redact_mod
+
+    token = redact_mod._injected.set(())
+    try:
+        resolved = await custom_headers.resolve_model_custom_headers(
+            [{"name": "X-Env", "value": "production"}],
+            target_url="https://api.openai.com/v1",
+            model_ref="gpt-5",
+        )
+        assert resolved == {"X-Env": "production"}
+        # 普通静态路由头不能污染当前请求的脱敏黑名单，避免正常工具输出被打码。
+        assert redact_mod.redact_text("status=production ok") == "status=production ok"
+    finally:
+        redact_mod._injected.reset(token)
+
+
+def test_model_health_snapshot_keeps_custom_header_issue_for_manual_api_key_model():
+    from types import SimpleNamespace
+    from app.services.ai.agent_model_health import ModelRegistrySnapshot
+
+    row = SimpleNamespace(
+        model_id="manual-key-model",
+        name="Manual Key Model",
+        is_active=True,
+        api_key="modelkey:v1:encrypted",
+        api_key_credential_id=None,
+    )
+    snapshot = ModelRegistrySnapshot.from_rows(
+        [row],
+        credential_issues_by_model=["自定义请求头「X-Gateway」已停用"],
+    )
+    entry, ambiguous = snapshot.resolve("manual-key-model")
+    assert ambiguous is False
+    assert entry is not None
+    assert entry.credential_issue == "自定义请求头「X-Gateway」已停用"
+
+
+def test_decrypt_custom_headers_skips_legacy_reserved_header_without_losing_valid_ones():
+    import json
+
+    raw_json = json.dumps(
+        [
+            {"name": "Content-Type", "value": "application/json", "credential_id": None},
+            {"name": "X-Tenant", "value": "acme", "credential_id": None},
+            {"name": "X-Gateway", "value": "", "credential_id": "cred-1"},
+        ]
+    )
+    decrypted = custom_headers.decrypt_model_custom_headers(raw_json)
+    assert decrypted == [
+        {"name": "X-Tenant", "value": "acme", "credential_id": None},
+        {"name": "X-Gateway", "value": "", "credential_id": "cred-1"},
+    ]
+    assert custom_headers.extract_model_custom_header_credential_ids(raw_json) == {"cred-1"}

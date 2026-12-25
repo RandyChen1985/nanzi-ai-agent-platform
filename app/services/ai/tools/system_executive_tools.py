@@ -1377,6 +1377,16 @@ async def read_image(path: str, question: str = "") -> str:
         user_info = _resolve_path_access_user_info()
         if user_info is not None and not is_fs_admin(user_info):
             await _ensure_team_acl_snapshot(user_info)
+            try:
+                from app.services.ai.skills.policy import prime_forbidden_skill_cache
+                from app.services.ai.skills.platform_admin import (
+                    ensure_platform_skill_admin_primed,
+                )
+
+                await prime_forbidden_skill_cache(user_info=user_info)
+                await ensure_platform_skill_admin_primed(user_info)
+            except Exception:
+                logger.debug("[read_image] priming skill access cache failed", exc_info=True)
 
         abs_path = validate_safe_path(path)
         # ① 软链接逃逸：对 realpath 再校验一次，解引用后仍必须落在安全目录内。

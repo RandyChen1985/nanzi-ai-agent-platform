@@ -139,12 +139,10 @@ async def _prime_forbidden_skill_cache(
         logger.debug("[fs] priming forbidden skill cache failed", exc_info=True)
     try:
         from app.services.ai.skills.platform_admin import (
-            get_platform_skill_admin_cached,
-            prime_platform_skill_admin,
+            ensure_platform_skill_admin_primed,
         )
 
-        if get_platform_skill_admin_cached(user_info) is None:
-            await prime_platform_skill_admin(user_info, db)
+        await ensure_platform_skill_admin_primed(user_info, db)
     except Exception:
         logger.debug("[fs] priming platform skill admin permission failed", exc_info=True)
 

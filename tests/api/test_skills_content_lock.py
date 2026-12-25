@@ -319,3 +319,28 @@ def test_list_keeps_locked_skill_details_for_platform_admin(locked_env, monkeypa
 
     assert item["description"] == "管理员仍可见"
     assert item["path"]
+
+
+def test_list_and_access_check_hide_publisher_time_and_block_case_bypass(locked_env, monkeypatch):
+    _write_skill(locked_env, "secret-skill", description="机密技能正文")
+    _not_manager(monkeypatch)
+    _forbidden_ids(monkeypatch, {"secret-skill"})
+
+    response = run(skills_endpoint.list_skills(user={"user_id": 6, "role": "user"}))
+    item = response["data"][0]
+    assert item["description"] == ""
+    assert item["path"] == ""
+    assert item["publisher"] is None
+    assert item["publication_id"] is None
+    assert item["modified_at"] == 0
+
+    forbidden, denial = run(
+        skills_endpoint._resolve_platform_skill_content_access(
+            "SECRET-SKILL",
+            {"enabled": "true"},
+            {"user_id": 6, "role": "user"},
+            None,
+        )
+    )
+    assert forbidden is True
+    assert denial is not None

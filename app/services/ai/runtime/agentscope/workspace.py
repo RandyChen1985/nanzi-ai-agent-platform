@@ -11509,10 +11509,11 @@ class _WorkspaceFileAccessNativeTool:
         self._map(tool_input)
 
     async def _refresh_forbidden_skill_cache(self) -> None:
-        """执行前刷新被禁技能集合（带节流），让同步读判定不落在"未命中即放行"的窗口里。
+        """执行前刷新被禁技能集合与平台技能管理员快照（带节流与跨 Worker 版本同步）。
 
         会话开始时已经预热过一次，但长回合里工具调用可能发生在预热很久之后，那时缓存
-        早已过期；不刷新的话，被禁技能的 SKILL.md 会在这一刻重新变得可读。
+        早已过期；不刷新的话，被禁技能的 SKILL.md 会在这一刻重新变得可读，而
+        `element:skills:admin` 管理员也会因 fail-closed 缓存过期被误锁。
         """
         try:
             from app.services.ai.skills.policy import prime_forbidden_skill_cache
@@ -11521,6 +11522,17 @@ class _WorkspaceFileAccessNativeTool:
         except Exception:
             logger.debug(
                 "[workspace] priming forbidden skill cache failed", exc_info=True
+            )
+        try:
+            from app.services.ai.skills.platform_admin import (
+                ensure_platform_skill_admin_primed,
+            )
+
+            await ensure_platform_skill_admin_primed(self._user_info)
+        except Exception:
+            logger.debug(
+                "[workspace] priming platform skill admin permission failed",
+                exc_info=True,
             )
 
     async def _refresh_fs_acl(self) -> None:

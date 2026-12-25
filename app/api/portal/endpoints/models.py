@@ -57,6 +57,7 @@ from app.services.ai.reasoning import resolve_reasoning_settings
 from app.services.ai.model_custom_headers import (
     decrypt_model_custom_headers,
     encrypt_model_custom_headers,
+    merge_headers_preserving_builtin,
     resolve_model_custom_headers,
 )
 import uuid
@@ -737,7 +738,8 @@ async def discover_models(
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise HTTPException(status_code=400, detail="API Base URL 必须是有效的 HTTP/HTTPS 地址")
 
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    builtin_headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    resolved_custom_headers: dict[str, str] = {}
     if custom_header_entries:
         try:
             resolved_custom_headers = await resolve_model_custom_headers(
@@ -748,13 +750,13 @@ async def discover_models(
                 user_info=user,
                 expose_credential_name=True,
             )
-        except ModelCredentialError as exc:
+        except (ModelCredentialError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        headers.update(resolved_custom_headers)
         recorder.add(
             "解析自定义请求头",
             detail=f"{len(resolved_custom_headers)} 项",
         )
+    headers = merge_headers_preserving_builtin(resolved_custom_headers, builtin_headers)
     request_url = f"{base_url.rstrip('/')}/models"
     request_params = None
     if request.provider == "dashscope":
@@ -1596,6 +1598,18 @@ async def test_model(
         await _ensure_credential_visible_to_user(
             db, str(model_obj.api_key_credential_id), user
         )
+    try:
+        saved_custom_headers = decrypt_model_custom_headers(
+            getattr(model_obj, "custom_headers", None)
+        )
+    except ValueError as exc:
+        recorder = _StepRecorder()
+        recorder.add("读取配置", status="failed", detail=str(exc))
+        return {"status": "error", "message": str(exc), "steps": recorder.snapshot()}
+    for entry in saved_custom_headers:
+        credential_id = str(entry.get("credential_id") or "").strip()
+        if credential_id:
+            await _ensure_credential_visible_to_user(db, credential_id, user)
     credential_name = None
     if getattr(model_obj, "api_key_credential_id", None):
         credential_name = _credential_name_of(
@@ -1618,18 +1632,6 @@ async def test_model(
         recorder = _StepRecorder()
         recorder.add("读取配置", status="failed", detail=str(exc))
         return {"status": "error", "message": str(exc), "steps": recorder.snapshot()}
-    try:
-        saved_custom_headers = decrypt_model_custom_headers(
-            getattr(model_obj, "custom_headers", None)
-        )
-    except ValueError as exc:
-        recorder = _StepRecorder()
-        recorder.add("读取配置", status="failed", detail=str(exc))
-        return {"status": "error", "message": str(exc), "steps": recorder.snapshot()}
-    for entry in saved_custom_headers:
-        credential_id = str(entry.get("credential_id") or "").strip()
-        if credential_id:
-            await _ensure_credential_visible_to_user(db, credential_id, user)
     return await _test_model_connection(
         model_id=model_obj.model_id,
         model_type=model_obj.type,
@@ -1925,16 +1927,15 @@ async def _test_embedding_connection(
         model_id=model_id,
         api_base_url=api_base_url,
     )
-    headers = {}
+    builtin_headers: dict[str, str] = {}
     if special_headers.get("api-key") == "__azure__":
-        headers["api-key"] = api_key or ""
+        builtin_headers["api-key"] = api_key or ""
         api_version = special_headers["x-api-version"]
         separator = "&" if "?" in request_url else "?"
         request_url = f"{request_url}{separator}api-version={api_version}"
     elif api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    if custom_headers:
-        headers.update(custom_headers)
+        builtin_headers["Authorization"] = f"Bearer {api_key}"
+    headers = merge_headers_preserving_builtin(custom_headers, builtin_headers)
 
     async with httpx.AsyncClient(
         timeout=15.0,

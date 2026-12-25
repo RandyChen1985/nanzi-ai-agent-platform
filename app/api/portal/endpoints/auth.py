@@ -489,6 +489,7 @@ async def sso_login(
             "status": "success",
             "data": {
                 **user,
+                "roles": list(perms_response.roles or []),
                 "permissions": perms_response.permissions.model_dump(),
                 **await _ui_mode_payload(db, user_id),
             }
@@ -646,6 +647,7 @@ async def login(
         "status": "success",
         "data": {
             **user,
+            "roles": list(perms_response.roles or []),
             "permissions": perms_response.permissions.model_dump(),
             **await _ui_mode_payload(db, user_id_int),
         }
@@ -718,6 +720,7 @@ async def two_factor_login(
         "status": "success",
         "data": {
             **user,
+            "roles": list(perms_response.roles or []),
             "permissions": perms_response.permissions.model_dump(),
             **await _ui_mode_payload(db, user_id),
         }
@@ -978,6 +981,7 @@ async def ldap_login(
         "status": "success",
         "data": {
             **user,
+            "roles": list(perms_response.roles or []),
             "permissions": perms_response.permissions.model_dump(),
             **await _ui_mode_payload(db, user_id),
         },
@@ -1283,6 +1287,7 @@ async def get_current_user_info(
             "avatar_url": current_avatar_url,
             "mail_service_available": mail_service_available,
             "role": user.get("role"),
+            "roles": list(perms_response.roles or []),
             # 账号来源：个人中心据此判断「密码由企业目录管理」，隐藏改密入口。
             # 必须取实时查库值（require_api_key 的 user dict 有 1h Redis 缓存，
             # 刚被归位成 ldap 的老会话拿不到新值）。

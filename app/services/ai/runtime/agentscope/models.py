@@ -192,20 +192,50 @@ _THINKING_TEMPERATURE_SAFE_PROVIDERS = frozenset(
 )
 
 
+def _supports_none_reasoning_effort(config: AgentScopeModelConfig) -> bool:
+    return any(
+        str(effort or "").strip().lower() == "none"
+        for effort in (config.supported_reasoning_efforts or ())
+    )
+
+
+def _response_reasoning_params(
+    config: AgentScopeModelConfig,
+) -> tuple[bool, str | None]:
+    """Resolve ``(thinking_enable, reasoning_effort)`` sent to Responses API.
+
+    When a thinking-capable model has thinking turned off for this request and
+    declares ``"none"`` in ``supported_reasoning_efforts``, omit-reasoning
+    would fall back to the model's default effort rather than disabling
+    thinking (and rejects ``temperature`` with HTTP 400).  Send explicit
+    ``effort="none"`` as the actual off switch instead.
+    """
+    if config.thinking_enable:
+        return True, config.reasoning_effort
+    if config.thinking_capable and _supports_none_reasoning_effort(config):
+        return True, "none"
+    return False, None
+
+
 def _sampling_temperature(config: AgentScopeModelConfig) -> float | None:
     """Return the temperature safe to send for this model call.
 
-    OpenAI-compatible reasoning models reject ``temperature`` unless it is
-    explicitly disabled (``reasoning.effort == "none"``).  Providers known to
+    OpenAI-compatible reasoning models reject ``temperature`` unless reasoning
+    is explicitly disabled (``reasoning.effort == "none"``).  Providers known to
     accept thinking temperature (Kimi/DeepSeek/GLM…), and ``effort=none``,
     keep the configured temperature.  ``reasoning_effort=None`` means "model
     default" — which may still reason — so it is not treated as disabled.
     """
+    if _normalized_provider(config) in _THINKING_TEMPERATURE_SAFE_PROVIDERS:
+        return config.temperature
     effort = str(config.reasoning_effort or "").strip().lower()
+    if config.thinking_enable and effort != "none":
+        return None
     if (
-        config.thinking_enable
-        and effort != "none"
-        and _normalized_provider(config) not in _THINKING_TEMPERATURE_SAFE_PROVIDERS
+        not config.thinking_enable
+        and config.thinking_capable
+        and config.api_protocol == "responses"
+        and not _supports_none_reasoning_effort(config)
     ):
         return None
     return config.temperature
@@ -486,6 +516,8 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
                 and _is_forced_tool_choice(request_kwargs.get("tool_choice"))
             ):
                 request_kwargs.pop("tool_choice", None)
+            if self.parameters.temperature is None and "temperature" in request_kwargs:
+                request_kwargs.pop("temperature", None)
             if self._request_extra_body:
                 extra_body = dict(request_kwargs.get("extra_body") or {})
                 for key, value in self._request_extra_body.items():
@@ -615,9 +647,14 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
     if request_timeout is not None:
         client_kwargs["timeout"] = request_timeout
     if config.custom_headers:
-        client_kwargs["default_headers"] = {
-            str(key): str(value) for key, value in config.custom_headers
-        }
+        from app.services.ai.model_custom_headers import merge_headers_preserving_builtin
+
+        sanitized_headers = merge_headers_preserving_builtin(
+            dict(config.custom_headers),
+            {},
+        )
+        if sanitized_headers:
+            client_kwargs["default_headers"] = sanitized_headers
 
     model_kwargs = {
         "credential": OpenAICredential(
@@ -630,8 +667,9 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
         "max_retries": config.max_retries,
         "client_kwargs": client_kwargs,
     }
-    if config.provider == "azure":
+    if _normalized_provider(config) == "azure":
         from app.utils.model_providers import azure_openai_request_config
+        from app.services.ai.model_custom_headers import merge_headers_preserving_builtin
 
         azure_base_url, api_version = azure_openai_request_config(
             config.base_url,
@@ -641,10 +679,10 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
             api_key=config.api_key,
             base_url=azure_base_url,
         )
-        azure_headers = {
-            str(key): str(value) for key, value in config.custom_headers
-        }
-        azure_headers["api-key"] = config.api_key
+        azure_headers = merge_headers_preserving_builtin(
+            dict(config.custom_headers) if config.custom_headers else None,
+            {"api-key": config.api_key},
+        )
         model_kwargs["client_kwargs"].update({
             "default_headers": azure_headers,
             "default_query": {"api-version": api_version},
@@ -734,9 +772,130 @@ def create_openai_response_model(config: AgentScopeModelConfig):
                 if detail:
                     message = f"{message}：{detail}"
                 raise ValueError(message)
+            if getattr(response, "output", None) is None:
+                class _EmptyOutputResponseProxy:
+                    output: list[Any] = []
+
+                    def __getattr__(self, item: str) -> Any:
+                        return getattr(response, item)
+
+                response = _EmptyOutputResponseProxy()
             return super()._parse_completion_response(start_datetime, response)
 
+        async def _parse_stream_response(
+            self,
+            start_datetime: Any,
+            response: Any,
+        ) -> Any:
+            """Normalize ``response.cancelled`` and ``response.incomplete`` stream events.
+
+            AgentScope's stream parser only surfaces ``response.failed``/``error``
+            and only extracts ``usage`` + ``reasoning_item_id`` on
+            ``response.completed``.  Wrap the stream so ``response.cancelled``
+            raises consistently with the non-streaming path, and
+            ``response.incomplete`` (e.g. ``max_output_tokens`` truncation)
+            still records usage and reasoning metadata.
+            """
+
+            class _SafeResponseProxy:
+                def __init__(self, inner: Any) -> None:
+                    self._inner = inner
+
+                @property
+                def output(self) -> Any:
+                    out = getattr(self._inner, "output", None)
+                    return [] if out is None else out
+
+                def __getattr__(self, item: str) -> Any:
+                    return getattr(self._inner, item)
+
+            class _NormalizedEventProxy:
+                def __init__(self, inner: Any, event_type: str) -> None:
+                    self._inner = inner
+                    self.type = event_type
+
+                @property
+                def response(self) -> Any:
+                    resp = getattr(self._inner, "response", None)
+                    return _SafeResponseProxy(resp) if resp is not None else None
+
+                def __getattr__(self, item: str) -> Any:
+                    return getattr(self._inner, item)
+
+            class _StreamProxy:
+                def __init__(self, inner: Any) -> None:
+                    self._inner = inner
+
+                async def __aenter__(self) -> Any:
+                    self._entered = await self._inner.__aenter__()
+                    return self
+
+                async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+                    return await self._inner.__aexit__(exc_type, exc, tb)
+
+                def __getattr__(self, item: str) -> Any:
+                    target = getattr(self, "_entered", self._inner)
+                    return getattr(target, item)
+
+                def __aiter__(self) -> Any:
+                    return self._iter()
+
+                async def _iter(self) -> Any:
+                    stream_target = getattr(self, "_entered", self._inner)
+                    async for event in stream_target:
+                        event_type = getattr(event, "type", None)
+                        if event_type == "response.cancelled":
+                            resp = getattr(event, "response", None)
+                            error = getattr(resp, "error", None)
+                            if isinstance(error, dict):
+                                detail = error.get("message") or error
+                            else:
+                                detail = getattr(error, "message", None) or error or ""
+                            detail = str(detail).strip()[:400]
+                            message = "Responses API 返回 status=cancelled"
+                            if detail:
+                                message = f"{message}：{detail}"
+                            raise ValueError(message)
+                        if event_type == "response.incomplete":
+                            resp = getattr(event, "response", None)
+                            if resp is None:
+                                logger.warning(
+                                    "[AgentScope] Responses stream incomplete without response payload model=%s",
+                                    config.model,
+                                )
+                                continue
+                            details = getattr(resp, "incomplete_details", None)
+                            reason = (
+                                details.get("reason")
+                                if isinstance(details, dict)
+                                else getattr(details, "reason", None)
+                            )
+                            logger.warning(
+                                "[AgentScope] Responses stream ended incomplete model=%s reason=%s",
+                                config.model,
+                                reason or "unknown",
+                            )
+                            yield _NormalizedEventProxy(event, "response.completed")
+                            continue
+                        if event_type == "response.completed":
+                            resp = getattr(event, "response", None)
+                            if resp is None:
+                                continue
+                            if getattr(resp, "output", None) is None:
+                                yield _NormalizedEventProxy(event, "response.completed")
+                                continue
+                        yield event
+
+            async for chunk in super()._parse_stream_response(
+                start_datetime,
+                _StreamProxy(response),
+            ):
+                yield chunk
+
         async def _call_api_once(self, *args: Any, **kwargs: Any) -> Any:
+            if self.parameters.temperature is None and "temperature" in kwargs:
+                kwargs = dict(kwargs)
+                kwargs.pop("temperature", None)
             return await super()._call_api(*args, **kwargs)
 
         async def _call_api(self, *args: Any, **kwargs: Any) -> Any:
@@ -765,8 +924,7 @@ def create_openai_response_model(config: AgentScopeModelConfig):
                     self.model,
                 )
                 fallback = copy.copy(self)
-                supported_efforts = config.supported_reasoning_efforts or ()
-                if "none" in supported_efforts:
+                if _supports_none_reasoning_effort(config):
                     # Omitting ``reasoning`` only falls back to the model's
                     # default effort, which is not "thinking disabled".
                     # Responses exposes ``effort="none"`` as the actual
@@ -811,11 +969,12 @@ def create_openai_response_model(config: AgentScopeModelConfig):
 
             return _wrap_stream_failures(result, self)
 
+    resp_thinking_enable, resp_reasoning_effort = _response_reasoning_params(config)
     parameters = OpenAIResponseModel.Parameters(
         temperature=_sampling_temperature(config),
         max_tokens=config.max_output_tokens,
-        thinking_enable=config.thinking_enable,
-        reasoning_effort=config.reasoning_effort,
+        thinking_enable=resp_thinking_enable,
+        reasoning_effort=resp_reasoning_effort,
     )
     request_timeout = build_llm_request_timeout(config.read_timeout)
     http_client_kwargs: dict[str, Any] = {"follow_redirects": False}
@@ -829,15 +988,26 @@ def create_openai_response_model(config: AgentScopeModelConfig):
     if request_timeout is not None:
         client_kwargs["timeout"] = request_timeout
     if config.custom_headers:
-        client_kwargs["default_headers"] = {
-            str(key): str(value) for key, value in config.custom_headers
-        }
+        from app.services.ai.model_custom_headers import merge_headers_preserving_builtin
+
+        sanitized_headers = merge_headers_preserving_builtin(
+            dict(config.custom_headers),
+            {},
+        )
+        if sanitized_headers:
+            client_kwargs["default_headers"] = sanitized_headers
 
     credential_base_url = config.base_url
-    if config.provider == "azure":
+    if _normalized_provider(config) == "azure":
         from app.utils.model_providers import azure_openai_responses_base_url
+        from app.services.ai.model_custom_headers import merge_headers_preserving_builtin
 
         credential_base_url = azure_openai_responses_base_url(config.base_url)
+        azure_headers = merge_headers_preserving_builtin(
+            dict(config.custom_headers) if config.custom_headers else None,
+            {"api-key": config.api_key},
+        )
+        client_kwargs["default_headers"] = azure_headers
 
     model_kwargs: dict[str, Any] = {
         "credential": OpenAICredential(

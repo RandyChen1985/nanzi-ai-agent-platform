@@ -44,6 +44,73 @@ _FORBIDDEN_SKILL_CACHE_MAX_ENTRIES = 512
 _forbidden_skill_cache: "OrderedDict[str, Tuple[float, frozenset[str]]]" = OrderedDict()
 _forbidden_skill_cache_lock = threading.RLock()
 
+# 跨 Worker 权限变更版本号：任一 Worker 撤销权限或修改禁用技能时递增 Redis 计数，
+# 其他 Worker 预热前读到新版本即刻清空本进程内存缓存，消除最长 60s 绕过窗口。
+SKILL_ACCESS_CACHE_VERSION_KEY = "sys:skills:access_cache_ver"
+_seen_skill_access_cache_version: Optional[str] = None
+
+
+async def bump_skill_access_cache_version(redis: Any = None) -> None:
+    """递增 Redis 全局版本号，通知其他 Worker 即刻失效技能访问进程内缓存。"""
+    global _seen_skill_access_cache_version
+    try:
+        client = redis
+        if client is None:
+            from app.core import redis as redis_mod
+
+            client = getattr(redis_mod, "redis_client", None)
+        if client is not None and hasattr(client, "incr"):
+            new_ver = await client.incr(SKILL_ACCESS_CACHE_VERSION_KEY)
+            if new_ver is not None:
+                _seen_skill_access_cache_version = str(new_ver)
+    except Exception:
+        logger.debug("[forbidden] bump_skill_access_cache_version skipped", exc_info=True)
+
+
+async def sync_skill_access_cache_version(redis: Any = None) -> None:
+    """检查 Redis 全局版本号：若其他 Worker 已变更权限，立即清空本进程缓存。
+
+    初始版本与 Redis 缺键统一视作 ``"0"``，消除冷启动阶段「先写缓存再首次见到版本 1」
+    时跳过清理的竞态窗口。
+    """
+    global _seen_skill_access_cache_version
+    try:
+        client = redis
+        if client is None:
+            from app.core import redis as redis_mod
+
+            client = getattr(redis_mod, "redis_client", None)
+        if client is None or not hasattr(client, "get"):
+            return
+        raw_ver = await client.get(SKILL_ACCESS_CACHE_VERSION_KEY)
+        if raw_ver is None:
+            ver_str = "0"
+        else:
+            ver_str = (
+                raw_ver.decode("utf-8", errors="ignore")
+                if isinstance(raw_ver, (bytes, bytearray))
+                else str(raw_ver)
+            )
+        should_advance = False
+        if _seen_skill_access_cache_version is None:
+            should_advance = True
+        elif ver_str != _seen_skill_access_cache_version:
+            try:
+                should_advance = int(ver_str) > int(_seen_skill_access_cache_version)
+            except (TypeError, ValueError):
+                should_advance = True
+        if should_advance:
+            clear_forbidden_skill_cache()
+            try:
+                from app.services.ai.skills.platform_admin import clear_platform_skill_admin_cache
+
+                clear_platform_skill_admin_cache()
+            except Exception:
+                pass
+            _seen_skill_access_cache_version = ver_str
+    except Exception:
+        logger.debug("[forbidden] sync_skill_access_cache_version skipped", exc_info=True)
+
 
 def _normalize_skill_ids(skill_ids: Optional[Iterable[Any]]) -> frozenset[str]:
     return frozenset(
@@ -279,7 +346,8 @@ def is_platform_skill_id_forbidden(
     skill_ids = get_cached_forbidden_skill_ids(user_id, agent_id, scope)
     if skill_ids is None:
         return False
-    return clean_id in skill_ids
+    clean_fold = clean_id.casefold()
+    return any(sid.casefold() == clean_fold for sid in skill_ids)
 
 
 async def prime_forbidden_skill_cache(
@@ -302,6 +370,7 @@ async def prime_forbidden_skill_cache(
     ``scope`` 是来源口径（缺省 = 公共口径），同样必须与同步读判定一致：键不一致就会永远
     未命中（个人口径只会是空集，不会漏禁公共技能）。
     """
+    await sync_skill_access_cache_version()
     max_age = (
         FORBIDDEN_SKILL_CACHE_REFRESH_SECONDS
         if max_age_seconds is None
