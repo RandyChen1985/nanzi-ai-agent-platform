@@ -6161,7 +6161,10 @@ const syncResourceScopeActiveTabForDraft = () => {
   resourceScopeActiveTab.value = withSelection?.key ?? 'datasets';
 };
 
+let resourceOptionsRequestSeq = 0;
 const loadResourceOptions = async () => {
+  const requestSeq = ++resourceOptionsRequestSeq;
+  const requestedAgentId = effectiveEmbedChatAgentId.value;
   resourceOptionsLoading.value = true;
   try {
     const [datasets, knowledge, globalSkills, personalSkills, mcpTools] = await Promise.allSettled([
@@ -6170,11 +6173,12 @@ const loadResourceOptions = async () => {
       // 与发消息时的 agent_id 同源（effectiveEmbedChatAgentId），保证「看到的禁用态」
       // 与「实际生效的禁用」是同一个作用域。
       axios.get('/api/portal/skills', {
-        params: { agent_id: effectiveEmbedChatAgentId.value || undefined },
+        params: { agent_id: requestedAgentId || undefined },
       }),
       axios.get('/api/portal/skills/personal'),
       axios.get('/api/portal/tools/mcp'),
     ]);
+    if (requestSeq !== resourceOptionsRequestSeq) return;
     if (datasets.status === 'fulfilled') {
       const raw = datasets.value.data;
       const list = Array.isArray(raw) ? raw : (raw?.data || raw?.datasets || []);
@@ -6233,7 +6237,9 @@ const loadResourceOptions = async () => {
     }
     resourceOptionsLoaded.value = true;
   } finally {
-    resourceOptionsLoading.value = false;
+    if (requestSeq === resourceOptionsRequestSeq) {
+      resourceOptionsLoading.value = false;
+    }
   }
 };
 
@@ -8352,6 +8358,15 @@ watch(effectiveEmbedChatAgentId, (agentId) => {
     // 版本欢迎卡不能只等 token 分支，否则会一直不加载。无鉴权时请求会失败，
     // 后续 token 到位仍会由上面的 token watch 再补一次。
     void loadWelcomeCards(agentId);
+    // 技能清单的 forbidden 标记是按 agent 作用域计算的。切专家后旧清单已失效：
+    // 重置 loaded 标记，下次打开资源范围弹窗（或此刻正开着）必须按新 agent 重拉，
+    // 否则会出现「A 专家禁用的技能在 B 专家里仍灰着 / A 可用的在 B 被禁却可选」。
+    // 弹窗关闭时旧请求仍在飞：必须同时作废序号，否则旧响应回来还会把 loaded 置真，
+    // 下次打开 B 的弹窗会误以为已加载而继续显示 A 的禁用态。
+    resourceOptionsRequestSeq += 1;
+    resourceOptionsLoading.value = false;
+    resourceOptionsLoaded.value = false;
+    if (showResourceScopeModal.value) void loadResourceOptions();
 }, { immediate: true });
 
 // 监听当前激活的智能体变更，自动应用其配置的推荐排版风格

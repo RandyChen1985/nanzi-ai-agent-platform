@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -43,6 +44,8 @@ from app.services.skill_rename_service import (
     validate_skill_id,
 )
 from app.utils.skill_metadata import parse_skill_frontmatter
+
+logger = logging.getLogger(__name__)
 
 MAX_SHARE_TARGETS = 50
 MAX_MESSAGE_LENGTH = 200
@@ -103,7 +106,13 @@ def _validate_share_id(share_id: str) -> None:
 
 
 def _assert_inside(root: str, path: str) -> None:
-    if os.path.commonpath([os.path.abspath(root), os.path.abspath(path)]) != os.path.abspath(root):
+    real_root = os.path.realpath(root)
+    real_path = os.path.realpath(path)
+    try:
+        inside = os.path.commonpath([real_root, real_path]) == real_root
+    except ValueError as exc:
+        raise ValueError("share path escapes root") from exc
+    if not inside:
         raise ValueError("share path escapes root")
 
 
@@ -150,13 +159,22 @@ def create_share_snapshot(*, source_path: str, share_id: str) -> ShareSnapshot:
 
 
 def remove_share_snapshot(snapshot_path: str | None) -> None:
-    """回收快照目录；路径越界或已不存在时静默跳过（清理是尽力而为）。"""
+    """回收快照目录；路径越界、指向根目录本身或已不存在时静默跳过（清理是尽力而为）。"""
 
     if not snapshot_path:
         return
+    root = share_snapshot_root()
     try:
-        _assert_inside(share_snapshot_root(), snapshot_path)
+        _assert_inside(root, snapshot_path)
     except ValueError:
+        return
+    if os.path.realpath(snapshot_path) == os.path.realpath(root):
+        return
+    if os.path.islink(snapshot_path):
+        try:
+            os.unlink(snapshot_path)
+        except OSError:
+            pass
         return
     if os.path.isdir(snapshot_path):
         shutil.rmtree(snapshot_path, ignore_errors=True)
@@ -417,21 +435,34 @@ async def share_skill(
         raise ValueError("以下接收人不存在或已停用：" + "、".join(str(item) for item in invalid))
 
     existing_result = await session.execute(
-        select(SkillShare).where(
+        select(SkillShare)
+        .where(
             SkillShare.source_user_id == user_id,
             SkillShare.source_skill_id == skill_id,
             SkillShare.target_user_id.in_(targets),
             SkillShare.status == "PENDING",
         )
+        # 与接受/拒绝（同一行已 with_for_update）串行：否则对方刚好在今天处理完，
+        # 这里仍把旧行当 PENDING 刷新快照，会把一条已接受的分享改回待处理并改写其内容。
+        .with_for_update()
     )
     existing = {int(row.target_user_id): row for row in existing_result.scalars().all()}
 
     created: list[SkillShare] = []
     refreshed: list[SkillShare] = []
-    created_snapshots: list[str] = []
+    # 只跟踪「本轮新建分享」的快照：刷新既有 PENDING 分享时，它的快照是本轮之前
+    # 就存在的，失败回滚若一起删掉，接收人手里的旧分享会瞬间变成 0 字节空壳。
+    newly_created_snapshots: list[str] = []
+    # 刷新既有分享时先把旧快照挪到备份目录（同一文件系统内 os.replace 是原子的），
+    # 全部刷新成功后再删；中途失败则把旧快照恢复回原路径。
+    refreshed_snapshot_backups: dict[str, str] = {}
+    refreshed_snapshot_originals: dict[str, str] = {}
+    refreshed_new_snapshots: list[str] = []
+    snapshot_root = share_snapshot_root()
     try:
         for target in targets:
             row = existing.get(target)
+            is_new_share = row is None
             if row is None:
                 row = SkillShare(
                     id=str(uuid.uuid4()),
@@ -454,8 +485,35 @@ async def share_skill(
                 row.created_at = datetime.now()
                 refreshed.append(row)
 
+            if not is_new_share and row.snapshot_path:
+                original_snapshot = row.snapshot_path
+                refreshed_snapshot_originals[row.id] = original_snapshot
+                try:
+                    # 与 remove_share_snapshot 同一边界：历史脏数据/改配置前的路径
+                    # 指向根外或根本身时绝不能挪走，更不能在刷新成功后被 rmtree 掉。
+                    _assert_inside(snapshot_root, original_snapshot)
+                    if os.path.realpath(original_snapshot) == os.path.realpath(snapshot_root):
+                        raise ValueError("share snapshot path equals snapshot root")
+                except ValueError:
+                    logger.warning(
+                        "[SkillShare] 旧快照路径不在快照根内，跳过备份: share=%s path=%s",
+                        row.id,
+                        original_snapshot,
+                    )
+                else:
+                    if os.path.isdir(original_snapshot):
+                        backup = os.path.join(
+                            snapshot_root,
+                            f".{row.id}.rollback-{uuid.uuid4().hex}",
+                        )
+                        os.replace(original_snapshot, backup)
+                        refreshed_snapshot_backups[row.id] = backup
+
             snapshot = create_share_snapshot(source_path=source_path, share_id=row.id)
-            created_snapshots.append(snapshot.snapshot_path)
+            if is_new_share:
+                newly_created_snapshots.append(snapshot.snapshot_path)
+            else:
+                refreshed_new_snapshots.append(snapshot.snapshot_path)
             row.snapshot_path = snapshot.snapshot_path
             row.content_sha256 = snapshot.content_sha256
             row.file_count = snapshot.file_count
@@ -470,13 +528,70 @@ async def share_skill(
                 skill_id=skill_id,
                 for_receiver=True,
             )
+        await session.flush()
     except Exception:
-        # 磁盘副作用不会随数据库回滚，这里把本轮刚生成的快照清掉，避免孤儿目录
-        for snapshot_path in created_snapshots:
+        # 磁盘副作用不会随数据库回滚：只删本轮确实新写出的快照（新建分享 + 刷新
+        # 分享的新副本），再把有备份的旧快照放回其原始路径。备份移动本身失败时
+        # 旧快照未被改写，不能走「没有旧快照」分支把它删掉。
+        for snapshot_path in newly_created_snapshots:
             remove_share_snapshot(snapshot_path)
+        for snapshot_path in refreshed_new_snapshots:
+            remove_share_snapshot(snapshot_path)
+        for share_id, backup in refreshed_snapshot_backups.items():
+            original = refreshed_snapshot_originals.get(
+                share_id, os.path.join(snapshot_root, share_id)
+            )
+            try:
+                if os.path.isdir(backup):
+                    os.replace(backup, original)
+            except OSError:
+                logger.warning(
+                    "[SkillShare] 回滚快照失败 share=%s backup=%s restore=%s",
+                    share_id,
+                    backup,
+                    original,
+                    exc_info=True,
+                )
         raise
 
-    await session.flush()
+    # 将旧快照备份的最终回收与回滚恢复绑定到真实事务生命周期：
+    # 仅在 DB commit 后删掉备份；若外层事务 rollback 则自动撤销本轮磁盘变更并还原旧快照。
+    from app.services.skill_publication_service import _defer_disk_action
+
+    def _cleanup_share_backups() -> None:
+        for backup in refreshed_snapshot_backups.values():
+            try:
+                if os.path.isdir(backup):
+                    shutil.rmtree(backup, ignore_errors=True)
+            except OSError:
+                pass
+
+    def _rollback_share_snapshots() -> None:
+        for snapshot_path in newly_created_snapshots:
+            remove_share_snapshot(snapshot_path)
+        for snapshot_path in refreshed_new_snapshots:
+            remove_share_snapshot(snapshot_path)
+        for share_id, backup in refreshed_snapshot_backups.items():
+            original = refreshed_snapshot_originals.get(
+                share_id, os.path.join(snapshot_root, share_id)
+            )
+            try:
+                if os.path.isdir(backup):
+                    os.replace(backup, original)
+            except OSError:
+                logger.warning(
+                    "[SkillShare] 事务回滚恢复快照失败 share=%s backup=%s restore=%s",
+                    share_id,
+                    backup,
+                    original,
+                    exc_info=True,
+                )
+
+    _defer_disk_action(
+        session,
+        on_commit=_cleanup_share_backups,
+        on_rollback=_rollback_share_snapshots,
+    )
     return {
         "created": [_share_payload(row, users.get(row.target_user_id)) for row in created],
         "refreshed": [_share_payload(row, users.get(row.target_user_id)) for row in refreshed],
@@ -536,7 +651,6 @@ async def withdraw_share(
     row.responded_at = datetime.now()
     row.snapshot_path = None
     await session.flush()
-    remove_share_snapshot(snapshot_path)
     await _notify(
         session,
         user_id=int(row.target_user_id),
@@ -545,6 +659,12 @@ async def withdraw_share(
         share_id=row.id,
         skill_id=row.source_skill_id,
         for_receiver=False,
+    )
+    from app.services.skill_publication_service import _defer_disk_action
+
+    _defer_disk_action(
+        session,
+        on_commit=lambda path=snapshot_path: remove_share_snapshot(path),
     )
     return {"id": row.id, "status": row.status}
 
@@ -612,24 +732,41 @@ async def accept_share(
     except (FileNotFoundError, ValueError) as exc:
         raise ShareConflictError("分享内容已损坏，请让分享人重新分享") from exc
 
-    row.status = "ACCEPTED"
-    row.accepted_skill_id = materialized.skill_id
-    row.responded_at = datetime.now()
-    row.snapshot_path = None
-    await session.flush()
-    remove_share_snapshot(snapshot_path)
+    try:
+        row.status = "ACCEPTED"
+        row.accepted_skill_id = materialized.skill_id
+        row.responded_at = datetime.now()
+        row.snapshot_path = None
+        await session.flush()
 
-    source_user = await _load_user(session, int(row.source_user_id))
-    await _notify(
+        source_user = await _load_user(session, int(row.source_user_id))
+        await _notify(
+            session,
+            user_id=int(row.source_user_id),
+            title=f"{_display_name(user)} 已接受你分享的 {row.name}",
+            content=f"技能已复制到对方个人技能库（ID：{materialized.skill_id}）。",
+            share_id=row.id,
+            skill_id=row.source_skill_id,
+            for_receiver=False,
+            accepted_skill_id=materialized.skill_id,
+            target_tab="sent",
+        )
+    except Exception:
+        # DB 写入或通知失败时回收刚落地到接收人目录的新副本，原快照保持不动以便重试
+        if materialized.materialized_path and os.path.isdir(materialized.materialized_path):
+            shutil.rmtree(materialized.materialized_path, ignore_errors=True)
+        raise
+
+    from app.services.skill_publication_service import _defer_disk_action
+
+    _defer_disk_action(
         session,
-        user_id=int(row.source_user_id),
-        title=f"{_display_name(user)} 已接受你分享的 {row.name}",
-        content=f"技能已复制到对方个人技能库（ID：{materialized.skill_id}）。",
-        share_id=row.id,
-        skill_id=row.source_skill_id,
-        for_receiver=False,
-        accepted_skill_id=materialized.skill_id,
-        target_tab="sent",
+        on_commit=lambda path=snapshot_path: remove_share_snapshot(path),
+        on_rollback=lambda target=materialized.materialized_path: (
+            shutil.rmtree(target, ignore_errors=True)
+            if target and os.path.isdir(target)
+            else None
+        ),
     )
     return {
         "share_id": row.id,
@@ -662,7 +799,6 @@ async def reject_share(
     row.responded_at = datetime.now()
     row.snapshot_path = None
     await session.flush()
-    remove_share_snapshot(snapshot_path)
 
     source_user = await _load_user(session, int(row.source_user_id))
     await _notify(
@@ -674,6 +810,12 @@ async def reject_share(
         skill_id=row.source_skill_id,
         for_receiver=False,
         target_tab="sent",
+    )
+    from app.services.skill_publication_service import _defer_disk_action
+
+    _defer_disk_action(
+        session,
+        on_commit=lambda path=snapshot_path: remove_share_snapshot(path),
     )
     return {"id": row.id, "status": row.status}
 

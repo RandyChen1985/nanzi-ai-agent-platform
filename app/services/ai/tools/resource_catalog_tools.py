@@ -689,6 +689,7 @@ async def list_accessible_directories() -> str:
             SANDBOX_POLICY_DOCKER,
             SANDBOX_POLICY_K8S,
             SANDBOX_POLICY_LOCAL,
+            SANDBOX_POLICY_SSH,
         )
         from app.utils.fs_access import (
             get_platform_skills_root,
@@ -1257,6 +1258,10 @@ async def list_accessible_directories() -> str:
         sandbox_skills_root = (
             f"{sandbox_root.rstrip('/')}/skills" if is_sandbox else None
         )
+        if sandbox_skills_root and effective_policy == SANDBOX_POLICY_SSH and user_key:
+            # 与 SshWorkspace / 提示词同口径：SSH 技能目录按用户隔离在
+            # <remote_workdir>/skills/<user_key>/ 下。
+            sandbox_skills_root = f"{sandbox_skills_root.rstrip('/')}/{user_key}"
         branding_service_path = os.path.join(data_base, "branding")
         global_docs_service_path = os.path.join(data_base, "docs")
         public_docs_mounted = bool(

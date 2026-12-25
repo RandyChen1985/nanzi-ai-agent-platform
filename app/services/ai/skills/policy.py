@@ -62,6 +62,28 @@ async def bump_skill_access_cache_version(redis: Any = None) -> None:
         if client is not None and hasattr(client, "incr"):
             new_ver = await client.incr(SKILL_ACCESS_CACHE_VERSION_KEY)
             if new_ver is not None:
+                # bump 会覆盖 _seen 到新值；若本 Worker 还没看见别的 Worker 在上一次
+                # bump 里做的权限撤销，只写 _seen 会让那次失效永远被跳过。所以本地
+                # 三份缓存（禁用集合/管理员/技能发现）也一并作废，再记录新版本。
+                clear_forbidden_skill_cache()
+                try:
+                    from app.services.ai.skills.platform_admin import (
+                        clear_platform_skill_admin_cache,
+                    )
+
+                    clear_platform_skill_admin_cache()
+                except Exception:
+                    pass
+                try:
+                    from app.services.ai.runtime.agentscope.workspace import (
+                        invalidate_skill_discovery_cache,
+                    )
+
+                    invalidate_skill_discovery_cache(
+                        reason="skill_access_cache_version_bumped"
+                    )
+                except Exception:
+                    pass
                 _seen_skill_access_cache_version = str(new_ver)
     except Exception:
         logger.debug("[forbidden] bump_skill_access_cache_version skipped", exc_info=True)
@@ -91,16 +113,28 @@ async def sync_skill_access_cache_version(redis: Any = None) -> None:
                 if isinstance(raw_ver, (bytes, bytearray))
                 else str(raw_ver)
             )
-        should_advance = False
-        if _seen_skill_access_cache_version is None:
-            should_advance = True
-        elif ver_str != _seen_skill_access_cache_version:
-            try:
-                should_advance = int(ver_str) > int(_seen_skill_access_cache_version)
-            except (TypeError, ValueError):
-                should_advance = True
+        # 任何版本号变化都要失效，而不能只认「变大」：Redis 键过期/被清后从大版本
+        # 回到 0，随后重新从 1 递增时，只比大小会让这段回退期间的权限变更全部被吞掉。
+        # 变化本身就清一次（回退不会反复触发，因为处理完会把 _seen 对齐到当前值）。
+        should_advance = (
+            _seen_skill_access_cache_version is None
+            or ver_str != _seen_skill_access_cache_version
+        )
         if should_advance:
             clear_forbidden_skill_cache()
+            # 权限版本号前进 = 任意 Worker 改过技能启停/禁用/白名单（或技能内容写入口
+            # 主动 bump）。技能发现缓存同样按进程存放，必须一起丢弃，否则禁用后沙箱
+            # 还能在 60 秒 TTL 内拿到旧技能集合。
+            try:
+                from app.services.ai.runtime.agentscope.workspace import (
+                    invalidate_skill_discovery_cache,
+                )
+
+                invalidate_skill_discovery_cache(
+                    reason="skill_access_cache_version"
+                )
+            except Exception:
+                pass
             try:
                 from app.services.ai.skills.platform_admin import clear_platform_skill_admin_cache
 
@@ -593,7 +627,12 @@ async def get_forbidden_skill_ids_stable(
     key = _scoped_cache_key(
         _resolve_forbidden_user_id(explicit_user_id), key_agent_id, scope
     )
+    # 必须先记下旧缓存再同步版本：sync 在新版本/首次看到时会清缓存，若放在 before
+    # 之前会让「本次权限查询失败时沿用上次成功值」退化成空集，导致沙箱令牌抖动重建。
     before = _read_cached_entry_any_age(key)
+    # 沙箱 ensure / 状态查询等入口不一定经过 prime_forbidden_skill_cache；这里必须
+    # 自己同步一次版本号，否则别的 Worker 上刚做的禁用变更在本 Worker 还要等 60s。
+    await sync_skill_access_cache_version()
     forbidden_ids = await get_forbidden_skill_ids(
         explicit_user_id,
         explicit_agent_id,
@@ -644,7 +683,11 @@ def drop_forbidden_skill_items(
     两处都看）。挂载列表可能是混合来源（个人 + 公共），因此来源判定必须**逐项**做。
     """
     kept = list(items or [])
-    forbidden = {str(skill_id).strip() for skill_id in (forbidden_ids or []) if str(skill_id).strip()}
+    forbidden = {
+        str(skill_id).strip().casefold()
+        for skill_id in (forbidden_ids or [])
+        if str(skill_id).strip()
+    }
     if not forbidden:
         return kept
 
@@ -654,7 +697,7 @@ def drop_forbidden_skill_items(
         if (
             isinstance(item, dict)
             and item.get("type") == "skill"
-            and str(item.get("url") or "").strip() in forbidden
+            and str(item.get("url") or "").strip().casefold() in forbidden
             and not is_personal_skill_attachment(item)
         ):
             dropped.append(str(item.get("url") or "").strip())

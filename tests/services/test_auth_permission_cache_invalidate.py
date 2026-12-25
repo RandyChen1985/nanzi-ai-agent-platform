@@ -98,7 +98,9 @@ async def test_permission_invalidate_also_clears_platform_skill_admin_cache():
     ) as clear_admin:
         await service._invalidate_user_cache(42)
 
-    clear_admin.assert_called_once_with()
+    # bump 自身也会幂等清一次本地缓存（防还没看见其他 Worker 版本来到的窗口），
+    # 次数不是契约；关键是这次权限失效路径确实清过。
+    clear_admin.assert_any_call()
 
 
 @pytest.mark.asyncio

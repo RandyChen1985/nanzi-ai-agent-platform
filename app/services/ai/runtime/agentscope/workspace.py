@@ -503,6 +503,51 @@ def invalidate_skill_discovery_cache(*, reason: str = "") -> None:
         _skill_discovery_cache = {}
 
 
+async def invalidate_skill_discovery_cache_globally(*, reason: str = "") -> None:
+    """清本进程技能发现缓存，并递增 Redis 版本号通知其他 Worker。
+
+    技能内容/启停/白名单变更只清当前 Worker 的进程内缓存时，另一个 Worker 最多还会
+    沿用 60 秒旧集合（禁用技能仍进沙箱）。写入口统一走本函数；别的 Worker 在下一次
+    权限读取的 ``sync_skill_access_cache_version`` 中看到版本号前进后，会一并清掉
+    技能发现缓存，从而把跨 Worker 陈旧窗口收敛到「下一次工具/会话读取」。
+    """
+    invalidate_skill_discovery_cache(reason=reason)
+    try:
+        from app.services.ai.skills.policy import bump_skill_access_cache_version
+
+        await bump_skill_access_cache_version()
+    except Exception as exc:  # noqa: BLE001 - Redis 抖动不能阻断主流程
+        logger.debug(
+            "[workspace] Failed to bump skill discovery cache version (%s): %s",
+            reason,
+            exc,
+        )
+
+
+def schedule_skill_discovery_cache_global_invalidation(*, reason: str = "") -> None:
+    """同步写入口使用的跨 Worker 技能发现缓存失效桥接。
+
+    立即清空当前进程发现缓存；若当前线程存在运行中的事件循环，则顺手调度异步任务
+    递增 Redis 版本号，让其它 Worker 也能立即感知变更；纯同步上下文（如单测）无事件循环时
+    静默降级为本进程清理，绝不抛异常阻断主流程。
+    """
+    invalidate_skill_discovery_cache(reason=reason)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    try:
+        from app.services.ai.skills.policy import bump_skill_access_cache_version
+
+        loop.create_task(bump_skill_access_cache_version())
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(
+            "[workspace] Failed to schedule skill discovery cache version bump (%s): %s",
+            reason,
+            exc,
+        )
+
+
 def skill_discovery_cache_stats() -> dict[str, int]:
     """命中率快照：排查「技能发现为什么慢」时比日志好使。"""
     with _skill_discovery_lock:
@@ -657,9 +702,11 @@ def _scan_skill_paths(
         # ② 手工拷进技能库的隐藏目录。
         if name.startswith("."):
             continue
+        # 白名单是精确 ID 边界（允许 Foo/foo 并存的 Linux 目录）；历史 forbidden
+        # 权限表可能有大小写脏数据，只有禁用集合做 casefold 兼容。
         if allowlist is not None and name not in allowlist:
             continue
-        if name in forbidden:
+        if name.casefold() in {str(s).casefold() for s in forbidden}:
             continue
         skill_md = os.path.join(entry.path, "SKILL.md")
         if not os.path.isfile(skill_md):
@@ -1391,6 +1438,140 @@ def _migrate_legacy_sandbox_skills_dir(host_workdir: str, layout: str | None) ->
         )
         return
     logger.info("[workspace] Migrated legacy sandbox skills dir %s -> %s", legacy, target)
+
+
+def _sandbox_skill_layout_is_in_use(
+    layout: str, host_workdir: str | None = None
+) -> bool:
+    """该用户是否仍有活跃的 Docker / K8s 沙箱引用这个技能集合令牌。
+
+    必须带 user_key 维度比对：技能令牌由「公共技能集合」派生，不同用户很容易相同
+    （都允许全部公共技能时），如果只看 layout，会把别的用户的活跃沙箱误当成本用户
+    正在使用，导致本用户的旧目录清理永远跳过。
+    """
+    expected_user_key = (
+        os.path.basename(os.path.normpath(host_workdir)) if host_workdir else None
+    )
+    for key in list(_docker_workspace_cache) + list(_k8s_workspace_cache):
+        parsed = _parse_sandbox_cache_key(key)
+        if parsed is None:
+            continue
+        try:
+            if expected_user_key is not None and parsed[1] != expected_user_key:
+                continue
+            if _strip_team_suffix(parsed[2]) == layout:
+                return True
+        except Exception:  # noqa: BLE001 - 解析失败时保守按“仍在使用”处理
+            return True
+    return False
+
+
+def _cleanup_stale_sandbox_skill_layouts(
+    host_workdir: str,
+    *,
+    current_layout: str | None,
+    allowed_skill_ids: set[str] | None,
+) -> int:
+    """清理不再使用（且无活跃沙箱）的旧 ``sandbox/skills-*`` 里的禁用技能副本。
+
+    ``sandbox/skills-<令牌>`` 是按技能集合分片的物化目录；管理员禁用/下架技能后令牌
+    会变，新目录里没有该技能，但旧目录还在用户工作区里（Docker 下整个工作区挂进
+    ``/workspace``），模型仍然可以 ``cat`` 到已禁用技能的 SKILL.md 和脚本。这里在
+    创建新 layout 时尽力回收：
+
+    1. 无任何活跃缓存引用、且只有平台可再生内容的旧目录 → 整目录回收（含指纹旁文件）；
+    2. 仍含 agent 自建技能不能整删时 → 只删「旧才 seed/账本里记录过的平台技能」中
+       本轮已不在允许集合的项（禁用 / 删除 / 白名单收紧），不碰自建技能。
+
+    清理是纵深防御的一层，任何异常只告警，不能阻断沙箱创建。
+    """
+    if not host_workdir:
+        return 0
+    sandbox_parent = os.path.join(os.path.abspath(host_workdir), DOCKER_SANDBOX_DIR_NAME)
+    try:
+        candidate_names = os.listdir(sandbox_parent)
+    except OSError:
+        return 0
+    current_name = "skills" if not current_layout else f"skills-{current_layout}"
+    # 必须用「本轮全部允许技能 ID」（公共 + 个人），不能只拿当前公共目录列表：
+    # 删除/改名的技能已不在磁盘上，只比当前公共列表会让它永远不算 stale，旧副本残留。
+    allowed = {str(sid).strip() for sid in (allowed_skill_ids or set()) if str(sid).strip()}
+    removed = 0
+    for name in candidate_names:
+        if name == current_name:
+            continue
+        is_legacy_single = name == "skills" and bool(current_layout)
+        if not is_legacy_single and not name.startswith("skills-"):
+            continue
+        old_layout = "" if is_legacy_single else name[len("skills-"):]
+        if not is_legacy_single and not old_layout:
+            continue
+        old_dir = os.path.join(sandbox_parent, name)
+        if os.path.islink(old_dir) or not os.path.isdir(old_dir):
+            continue
+        try:
+            if _sandbox_skill_layout_is_in_use(old_layout, host_workdir):
+                continue
+        except Exception:  # noqa: BLE001 - 判定不了就保守跳过
+            continue
+        if not is_legacy_single:
+            try:
+                if _sandbox_skills_dir_is_disposable(host_workdir, old_layout):
+                    claim = f"{old_dir}.gc-{uuid.uuid4().hex}"
+                    try:
+                        os.replace(old_dir, claim)
+                    except OSError:
+                        continue
+                    shutil.rmtree(claim, ignore_errors=True)
+                    try:
+                        os.remove(_sandbox_skills_fingerprint_path(host_workdir, old_layout))
+                    except OSError:
+                        pass
+                    removed += 1
+                    logger.info(
+                        "[workspace] Reclaimed stale sandbox skills layout after layout switch: %s",
+                        old_dir,
+                    )
+                    continue
+            except OSError as exc:  # noqa: BLE001
+                logger.debug(
+                    "[workspace] stale skills layout inspect failed for %s: %s", old_dir, exc
+                )
+                continue
+
+        # 旧目录里有 agent 自建技能：不能整删。只移除「确实由平台 seed 过 / 账本记过」
+        # 且已经不在本轮允许集合中的公共技能副本，避免误删与公共技能同名的自建技能。
+        seed_dir = os.path.join(old_dir, SANDBOX_SKILL_SEED_DIR_NAME)
+        managed = set(_read_sandbox_skill_manifest(host_workdir, old_layout))
+        managed |= set(_list_visible_entries(seed_dir))
+        removed_this_layout = removed
+        for entry in _list_visible_entries(seed_dir):
+            if entry in allowed:
+                continue
+            target = os.path.join(seed_dir, entry)
+            if os.path.isdir(target) and not os.path.islink(target):
+                shutil.rmtree(target, ignore_errors=True)
+                removed += 1
+        for partition in _list_visible_entries(old_dir):
+            partition_dir = os.path.join(old_dir, partition)
+            if not os.path.isdir(partition_dir) or os.path.islink(partition_dir):
+                continue
+            for entry in _list_visible_entries(partition_dir):
+                if entry in allowed or entry not in managed:
+                    continue
+                target = os.path.join(partition_dir, entry)
+                if os.path.isdir(target) and not os.path.islink(target):
+                    shutil.rmtree(target, ignore_errors=True)
+                    removed += 1
+        if removed > removed_this_layout:
+            # 删过条目后旧指纹不能再沿用：技能恢复时 layout token 可能回到旧值，
+            # 若旧指纹还在，_invalidate_stale_sandbox_skill_seed 会以为 seed 最新，
+            # 不会重建被清掉的技能；删指纹可强制下次重建并重写 manifest。
+            try:
+                os.remove(_sandbox_skills_fingerprint_path(host_workdir, old_layout))
+            except OSError:
+                pass
+    return removed
 
 
 def _extract_public_skill_entries(
@@ -3159,6 +3340,23 @@ async def _policy_docker_workspace(
                 public_docs_source,
                 layout,
             )[1:]
+
+        # 令牌变更会创建新的 sandbox/skills-<layout>；旧 layout 目录仍在用户工作区
+        # 里（Docker 会整个挂进 /workspace），不禁用技能就还能被模型直接读到。
+        # 创建新集合时顺手清理不再使用且无活跃沙箱的旧布局（仅公共禁用副本/可再生内容）。
+        try:
+            await asyncio.to_thread(
+                _cleanup_stale_sandbox_skill_layouts,
+                host_workdir,
+                current_layout=layout,
+                allowed_skill_ids={
+                    os.path.basename(os.path.normpath(path))
+                    for path in (skill_paths or [])
+                    if path
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - 清理失败不能阻断沙箱创建
+            logger.warning("[workspace] Cleanup stale sandbox skill layouts failed: %s", exc)
 
     default_mcp = build_container_tool_mcp()
 
@@ -6440,6 +6638,8 @@ async def _policy_e2b_workspace(
 async def _policy_ssh_workspace(
     skill_paths: list[str] | None,
     config_overrides: Mapping[str, Any] | None = None,
+    *,
+    skill_namespace: str | None = None,
 ) -> Any:
     """Build an initialized SshWorkspace (remote host reached over SSH).
 
@@ -6513,6 +6713,9 @@ async def _policy_ssh_workspace(
         "auth_type": auth_type,
         "remote_workdir": remote_workdir,
         "skill_paths": skill_paths,
+        # 按用户隔离技能副本：共享远端工作区不能让先 seed 的用户把技能目录占住，
+        # 后登录用户会读到前者技能，或复用远端时永远不更新权限快照。
+        "skill_namespace": str(skill_namespace or "").strip(),
     }
     user = (await _sandbox_config_value(
         "sandbox_ssh_user", "", config_overrides
@@ -6808,6 +7011,23 @@ async def _policy_k8s_workspace(
             ),
             layout,
         )
+
+    if k8s_host_workdir:
+        # 与 Docker 同口径：新 layout 上线后清理不再使用的旧 skills-* 里的禁用副本，
+        # 避免经 /workspace 挂载直接读到已禁用技能（纵深防御，失败不阻断创建）。
+        try:
+            await asyncio.to_thread(
+                _cleanup_stale_sandbox_skill_layouts,
+                k8s_host_workdir,
+                current_layout=layout,
+                allowed_skill_ids={
+                    os.path.basename(os.path.normpath(path))
+                    for path in (skill_paths or [])
+                    if path
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[workspace] Cleanup stale K8s sandbox skill layouts failed: %s", exc)
 
     adapter_extra_kwargs: dict[str, Any] = {}
     if direct_mount_active and k8s_skills_subpath:
@@ -7608,6 +7828,18 @@ async def get_local_workspace(
                 _workspace_prepare_traces.pop(cache_key, None)
                 cached = None
             else:
+                # SSH 等非代理远端沙箱在同会话复用时也要检查技能集合/内容指纹是否变更，
+                # 避免管理员禁用/下架/修改技能后远端旧副本在整个会话生命周期内持续残留。
+                refresh_remote_skills = getattr(
+                    pair_sandbox, "refresh_skill_paths_if_changed", None
+                )
+                if callable(refresh_remote_skills):
+                    try:
+                        await refresh_remote_skills(sandbox_skill_paths)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "[workspace] 刷新远端沙箱技能快照失败，保持会话继续: %s", exc
+                        )
                 return await _reuse_cached(cached, None)
         elif getattr(pair_sandbox, "is_alive", True) is False:
             logger.info(
@@ -7879,7 +8111,15 @@ async def get_local_workspace(
                     sandbox_ws = await _policy_e2b_workspace(skill_paths)
                     sandbox_outcome = "created"
                 else:
-                    sandbox_ws = await _policy_ssh_workspace(skill_paths)
+                    ssh_user_key = _resolve_sandbox_user_key(
+                        user_id=user_id,
+                        user_name=user_name,
+                        user_info=user_info,
+                    )
+                    sandbox_ws = await _policy_ssh_workspace(
+                        skill_paths,
+                        skill_namespace=ssh_user_key,
+                    )
                     sandbox_outcome = "created"
             else:
                 sandbox_ws = None
@@ -10028,16 +10268,24 @@ async def append_session_workspace_sandbox_to_system_prompt(
             personal_skills_path = get_user_personal_skills_dir(user_info)
         except Exception as exc:  # pragma: no cover - 提示词降级
             logger.debug("[workspace] Failed to resolve personal skills dir for prompt: %s", exc)
-    sandbox_skills_dir = (
-        os.path.join(sandbox_logical_root, SANDBOX_SKILLS_DIR_NAME)
-        if sandbox_logical_root
-        else None
-    )
     sandbox_user_key = _resolve_sandbox_user_key(
         user_id=user_id,
         user_name=user_name,
         user_info=user_info,
     )
+    sandbox_skills_dir = (
+        os.path.join(sandbox_logical_root, SANDBOX_SKILLS_DIR_NAME)
+        if sandbox_logical_root
+        else None
+    )
+    if (
+        sandbox_skills_dir
+        and effective_policy == SANDBOX_POLICY_SSH
+        and sandbox_user_key
+    ):
+        # SSH 技能的物理目录按用户隔离为 <remote_workdir>/skills/<user_key>，
+        # 提示词必须给同一路径，否则模型照着目录清单去读会找不到。
+        sandbox_skills_dir = os.path.join(sandbox_skills_dir, sandbox_user_key)
     effective_skill_layout = (
         await resolve_effective_sandbox_skill_layout(
             effective_policy,
@@ -10725,17 +10973,27 @@ def _is_public_runtime_help_scan(
     return _public_runtime_help_scan_kind(tool_name, tool_input) is not None
 
 
-def _is_team_scan_target(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
-    """Glob/Grep 的目标是否落在团队空间内。
+def _is_team_scan_target(
+    tool_name: str,
+    tool_input: Mapping[str, Any],
+    user_info: dict[str, Any] | None = None,
+) -> bool:
+    """Glob/Grep 的目标是否必须退回本地逐文件鉴权扫描。
 
-    落在团队空间时**不能**交给原生工具：它们只对根路径做一次授权校验，之后由实现
-    整片递归，从团队根一路递归下去就等于「grep 全站」，把未授权空间的正文带出来。
-    这类请求统一退回本地实现，逐目录、逐文件过 `is_runtime_path_allowed`
-    （详见 `_python_glob_fallback` / `_python_grep_fallback`）。
+    涵盖三类场景：
+    1. 团队空间：原生工具只校验根路径、之后整片递归，会泄露未授权空间正文；
+    2. 公共技能根：入口对根放行，整片递归会把 `forbidden_skills` / 停用技能正文读出；
+    3. 非管理员扫描用户私有工作区根、`sandbox/` 或 `skills/`：原生递归会穿透
+       `fs_access.py` 对 `sandbox/skills*` 与 `skills/.seed/<platform_id>` 的读隔离。
     """
     if tool_name not in {"Glob", "Grep"}:
         return False
-    from app.utils.fs_access import get_platform_skills_root, is_team_fs_path
+    from app.utils.fs_access import (
+        get_platform_skills_root,
+        get_user_private_workspace_root,
+        is_fs_admin,
+        is_team_fs_path,
+    )
 
     target = str(tool_input.get("path") or "")
     if is_team_fs_path(target):
@@ -10752,6 +11010,23 @@ def _is_team_scan_target(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
             return False
         if real_target == real_root or real_target.startswith(real_root + os.sep):
             return True
+    if user_info and not is_fs_admin(user_info):
+        private_root = get_user_private_workspace_root(user_info)
+        if private_root:
+            if not target:
+                return True
+            try:
+                real_target = os.path.realpath(target)
+                real_private = os.path.realpath(private_root)
+            except OSError:
+                return True
+            if real_target == real_private:
+                return True
+            if real_target.startswith(real_private + os.sep):
+                rel = os.path.relpath(real_target, real_private).replace("\\", "/")
+                first_segment = next((p for p in rel.split("/") if p not in ("", ".")), "")
+                if first_segment.casefold() in {"sandbox", "skills"}:
+                    return True
     return False
 
 
@@ -11649,7 +11924,7 @@ class _WorkspaceFileAccessNativeTool:
         # 团队空间（或被禁技能之外的受限根）：原生 Glob/Grep 只校验根路径、之后整片
         # 递归，会把未授权空间的名字与正文一起带出来。这类目标一律退回本地实现，
         # 逐目录/逐文件过 `is_runtime_path_allowed`。
-        if _is_team_scan_target(self.name, mapped_input):
+        if _is_team_scan_target(self.name, mapped_input, user_info=self._user_info):
             fallback = _python_glob_fallback if self.name == "Glob" else _python_grep_fallback
             return await asyncio.to_thread(fallback, mapped_input, user_info=self._user_info)
         # 原生 Write/Edit 是团队文件最常见的覆盖入口：写之前先把旧内容留成历史副本，
@@ -11684,6 +11959,7 @@ class _WorkspaceFileAccessNativeTool:
                 decision_reason="workspace_tool_missing_argument",
             )
         await self._refresh_fs_acl()
+        await self._refresh_forbidden_skill_cache()
         try:
             mapped_input = self._map(tool_input)
         except (PermissionError, ValueError) as exc:
@@ -12648,15 +12924,109 @@ class _ScriptCredentialBashNativeTool:
                     else:
                         # 无法校验 `.seed` 副本防篡改（如独立远程 PVC），fail-closed 拒绝全局自动注入
                         allow_global_injection = False
-            elif isinstance(self._sandbox_ws, LazySandboxWorkspaceProxy):
-                # 非技能命令或拉起失败时 fail-closed
+            else:
+                # 非技能命令、拉起失败或未带直挂/防篡改标记的远端沙箱（如 SSH / E2B）均按 fail-closed 拦截全局自动注入
                 allow_global_injection = False
 
+        # 无论本机模式还是容器沙箱，均基于当前用户的 forbidden_skills（含智能体级）、
+        # 技能自身 enabled 状态及当前智能体的 skills_custom 白名单收口公共与个人技能凭据注入集合；
+        # 避免本机模式 allowed_public_skill_ids=None 无条件放行或沙箱忽略智能体级禁用/白名单。
         personal_root = get_user_personal_skills_dir(self._user_info) or None
         platform_root = getattr(settings, "SKILLS_DIR", None) or None
+        allowed_personal_skill_ids: frozenset[str] = frozenset()
+        try:
+            from app.core.context import get_current_agent_context
+            from app.services.ai.skill_resolver import (
+                SCOPE_PERSONAL,
+                list_global_skill_metas,
+                scan_skill_dir_cached,
+                skill_filter_kwargs_from_config,
+            )
+            from app.services.ai.skills.policy import (
+                get_forbidden_skill_ids_with_resolution,
+                sync_skill_access_cache_version,
+            )
+            from app.utils.skill_metadata import is_skill_enabled
+
+            await sync_skill_access_cache_version()
+            agent_ctx = get_current_agent_context()
+            agent_id = getattr(agent_ctx, "agent_id", None) if agent_ctx is not None else None
+            # AgentContext 直接携带本轮生效的技能白名单（skills_custom/skills），
+            # 并没有 agent_config 字段。此前读 getattr(ctx, "agent_config") 恒为 None，
+            # 智能体级白名单在这里永远退化成「全量公共技能」。
+            # 注意不要复用外层参数 ctx：那是 _ScriptCredentialBashContext，后面写
+            # env 文件要用它的 workdir/jti，被覆盖会让命中凭据注入的 Bash 直接崩。
+            agent_cfg = (
+                {
+                    "skills_custom": bool(getattr(agent_ctx, "skills_custom", False)),
+                    "skills": list(getattr(agent_ctx, "skills", None) or []),
+                }
+                if agent_ctx is not None
+                else None
+            )
+            skill_filter = skill_filter_kwargs_from_config(agent_cfg)
+            allowlist_exact = (
+                {
+                    str(sid).strip()
+                    for sid in (skill_filter.get("allowed_skill_ids") or ())
+                    if str(sid).strip()
+                }
+                if skill_filter.get("skills_custom")
+                else None
+            )
+            forbidden_ids, resolved = await get_forbidden_skill_ids_with_resolution(
+                user_id, explicit_agent_id=agent_id
+            )
+            if not resolved:
+                logger.warning(
+                    "[SkillEnvInject] 公共技能禁用策略解析未完成，已按 fail-closed 收口全局注入"
+                )
+                allowed_public_skill_ids = frozenset()
+            else:
+                forbidden_fold = {
+                    str(sid).strip().casefold()
+                    for sid in (forbidden_ids or ())
+                    if str(sid).strip()
+                }
+                policy_allowed = frozenset(
+                    str(meta.get("id") or "").strip()
+                    for meta in list_global_skill_metas()
+                    if str(meta.get("id") or "").strip()
+                    and is_skill_enabled(meta)
+                    and str(meta.get("id") or "").strip().casefold() not in forbidden_fold
+                    and (
+                        allowlist_exact is None
+                        or str(meta.get("id") or "").strip() in allowlist_exact
+                    )
+                )
+                if allowed_public_skill_ids is None:
+                    allowed_public_skill_ids = policy_allowed
+                else:
+                    # 两边都是精确 ID；policy_allowed 已做完 forbidden/enabled/白名单过滤，
+                    # 这里再 casefold 会把只勾了 foo 的 Foo 也放进来（绕过白名单）。
+                    allowed_public_skill_ids = frozenset(
+                        sid for sid in allowed_public_skill_ids if sid in policy_allowed
+                    )
+            if personal_root:
+                allowed_personal_skill_ids = frozenset(
+                    str(meta.get("id") or "").strip()
+                    for meta in scan_skill_dir_cached(
+                        personal_root, SCOPE_PERSONAL, allow_seed=True
+                    )
+                    if str(meta.get("id") or "").strip()
+                    and is_skill_enabled(meta)
+                    and (
+                        allowlist_exact is None
+                        or str(meta.get("id") or "").strip() in allowlist_exact
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001 - 策略查询异常按 fail-closed 收口注入
+            logger.warning("[SkillEnvInject] 解析技能策略失败，已收口为禁止凭据注入: %s", exc)
+            allowed_public_skill_ids = frozenset()
+            allowed_personal_skill_ids = frozenset()
 
         def _resolve_personal_dir(sid: str) -> str | None:
-            if not personal_root:
+            if not personal_root or sid not in allowed_personal_skill_ids:
                 return None
             return resolve_personal_skill_dir(personal_root, sid)
 

@@ -60,7 +60,7 @@ def test_skill_center_shows_forbidden_skills_but_blocks_mounting():
     source = _source(SKILL_CENTER)
 
     assert "forbidden?: boolean" in source, "SkillItem 必须声明后端新增字段"
-    assert ':disabled="attachedIdSet.has(skill.id) || isSkillForbidden(skill)"' in source
+    assert ':disabled="isAttached(skill) || isSkillForbidden(skill)"' in source
     assert "opacity-60 cursor-not-allowed" in source, "禁用态要置灰"
     assert "{{ FORBIDDEN_SKILL_BADGE }}" in source
     assert "bg-red-50" in source and "text-red-600" in source, "禁用标签用红色系，与「已挂载」的灰区分"
@@ -143,21 +143,18 @@ def test_task_prompt_composer_grays_out_forbidden_skills():
     assert "forbidden" not in scope.lower(), "技能列表不得因禁用被过滤掉"
 
 
-def test_admin_views_are_out_of_scope():
-    """反向断言：配智能体绑定技能的管理视图不受禁用限制，保持零改动。
+def test_admin_views_block_new_forbidden_bindings_but_allow_removal():
+    """管理视图允许移除历史绑定，但不能新增一个已被禁用的平台技能。
 
-    ⚠️ 技能工作台（``SkillsManagement.vue``）**已不在**这条反向断言里，原因是被事实推翻的：
-    它对所有登录用户开放（没有 ``element:skills:admin`` 时以只读模式浏览），普通账号在这里
-    看到被权限禁用的公共技能却毫无提示，会得出"这些技能可用"的错误结论——用户实机就是
-    「技能页 12 个，聊天里 0 个」。所以它必须渲染「无权限」徽标，那条约定搬到了
-    ``test_skill_forbidden_badge_contract.py``。
-
-    ``agent_id`` 作用域那条反向断言（``test_management_pages_keep_requesting_the_global_catalog``）
-    仍然对技能工作台生效：它是配置/浏览入口，只按全局口径取 ``forbidden`` 标记即可。
+    禁用技能挂上也只会被后端静默丢弃；管理员配置入口此前能看到并勾选它，
+    保存成功却永远不生效。显式移除/取消全选不拦，否则历史配置无法清理。
     """
     source = _source(AGENT_MANAGEMENT)
-    assert "forbidden" not in source.lower(), f"{AGENT_MANAGEMENT.name} 不该出现禁用态处理"
-    assert "FORBIDDEN_SKILL_BADGE" not in source, f"{AGENT_MANAGEMENT.name} 不该出现用户侧禁用文案"
+    assert "isSkillForbidden(candidate)" in source
+    assert "isSkillForbidden(skill)" in source
+    toggle = _body(source, "const toggleSkill = (skillId: string) => {")
+    assert toggle.index("isSkillForbidden(candidate)") < toggle.index("skills.push(skillId)")
+    assert ".filter((skill) => !select || !isSkillForbidden(skill))" in source
 
 
 def test_three_mount_entries_request_the_agent_scoped_forbidden_flag():
@@ -170,14 +167,20 @@ def test_three_mount_entries_request_the_agent_scoped_forbidden_flag():
     """
     scoped_get = (
         "axios.get('/api/portal/skills', "
-        "{ params: { agent_id: props.agentId || undefined } })"
+        "{ params: { agent_id: requestedAgentId || undefined } })"
     )
     for path in (SKILL_CENTER, TASK_COMPOSER):
         source = _source(path)
+        assert "const requestedAgentId = props.agentId" in source, (
+            f"{path.name} 必须冻结本次请求使用的 agentId，避免切换后旧响应混用"
+        )
         assert scoped_get in source, f"{path.name} 必须按 agent 作用域请求技能清单"
 
     embed = _source(EMBED_CHAT)
-    assert "params: { agent_id: effectiveEmbedChatAgentId.value || undefined }" in embed, (
+    assert "const requestedAgentId = effectiveEmbedChatAgentId.value" in embed, (
+        "EmbedChat 必须冻结本次请求的 agent id，避免切换后旧响应覆盖新列表"
+    )
+    assert "params: { agent_id: requestedAgentId || undefined }" in embed, (
         "EmbedChat 必须用与发消息同源的 agent id，否则「看到的禁用态」与「实际生效的禁用」不同作用域"
     )
     # 取值必须早于使用，否则运行时拿到 undefined

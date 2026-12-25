@@ -5,6 +5,7 @@ import { modelApi, type AIModel, type ReasoningEffort } from '@/api/model'
 import { mcpToolDisplayName } from '@/utils/mcpToolDisplayName'
 import { FORBIDDEN_SKILL_BADGE, forbiddenSkillReason, isSkillForbidden } from '@/utils/skillForbidden'
 import { isSkillEnabled } from '@/utils/skillEnabled'
+import { skillScopeIdentityKey } from '@/utils/skillFlowBadges'
 
 export type TaskApprovalMode = 'ask' | 'allow' | 'deny'
 
@@ -269,7 +270,12 @@ const selectedChips = computed(() => {
     chips.push({ key: `kb:${item.id}`, label: item.name, group: 'knowledge_bases' })
   }
   for (const item of props.resourceScope.skills || []) {
-    chips.push({ key: `skill:${item.id}`, label: item.name, group: 'skills' })
+    // 技能按 scope+id 复合键：同名/同 id 的个人技能与平台技能是两个可独立勾选/移除的条目
+    chips.push({
+      key: `skill:${skillScopeIdentityKey(item.scope, item.id || item.name)}`,
+      label: item.name,
+      group: 'skills',
+    })
   }
   for (const item of props.resourceScope.mcp_tools || []) {
     chips.push({
@@ -388,6 +394,9 @@ const currentOptions = computed(() => {
 
 const skillsForActiveScope = computed(() => {
   // 被禁技能仍留在这份列表里（移除会让用户以为技能丢了），只按 平台/个人 + 搜索词过滤
+  // 切 agent 后选项正在按新作用域重算，加载期间旧列表的禁用标记仍属旧 agent，
+  // 不能在这段窗口里展示或允许勾选。
+  if (optionsLoading.value) return []
   const q = optionSearch.value.trim().toLowerCase()
   return (optionLists.value.skills || []).filter((item) => {
     const personal = isPersonalOption(item)
@@ -433,15 +442,20 @@ const mcpGroupsForActiveOptions = computed(() =>
   ),
 )
 
+const itemScopeKey = (group: 'datasets' | 'knowledge_bases' | 'skills' | 'mcp_tools', item: TaskScopeItem) =>
+  group === 'skills'
+    ? skillScopeIdentityKey(item.scope, item.id || item.name)
+    : String(item.id || item.name)
+
 const selectedIds = (group: 'datasets' | 'knowledge_bases' | 'skills' | 'mcp_tools') =>
-  new Set((props.resourceScope[group] || []).map((item) => String(item.id || item.name)))
+  new Set((props.resourceScope[group] || []).map((item) => itemScopeKey(group, item)))
 
 /**
  * 被禁技能：未选中的一律不可点（后端会丢弃这次挂载）；已选中的允许**取消**，
  * 否则「禁用之前保存过」的历史项在任务编辑器里再也摘不掉。
  */
 const isSkillOptionLocked = (item: TaskScopeItem) =>
-  isSkillForbidden(item) && !selectedIds('skills').has(String(item.id || item.name))
+  isSkillForbidden(item) && !selectedIds('skills').has(itemScopeKey('skills', item))
 
 const mcpGroupSelectionState = (tools: TaskScopeItem[]): 'none' | 'partial' | 'all' => {
   if (!tools.length) return 'none'
@@ -624,9 +638,10 @@ const toggleScopeItem = (
   group: 'datasets' | 'knowledge_bases' | 'skills' | 'mcp_tools',
   item: TaskScopeItem,
 ) => {
+  if (group === 'skills' && optionsLoading.value) return
   const current = [...(props.resourceScope[group] || [])]
-  const key = String(item.id || item.name)
-  const index = current.findIndex((entry) => String(entry.id || entry.name) === key)
+  const key = itemScopeKey(group, item)
+  const index = current.findIndex((entry) => itemScopeKey(group, entry) === key)
   if (index >= 0) current.splice(index, 1)
   else if (group === 'skills' && isSkillForbidden(item)) {
     // 被禁技能挂不上去：后端会在注入 / 工作区物化等六处丢弃它，
@@ -648,16 +663,24 @@ const removeChip = (chip: { key: string; group: keyof TaskResourceScope }) => {
   ) {
     return
   }
-  const id = chip.key.split(':').slice(1).join(':')
   emit('update:resourceScope', {
     ...props.resourceScope,
     [chip.group]: (props.resourceScope[chip.group] || []).filter(
-      (item) => String(item.id || item.name) !== id,
+      (item) => {
+        if (chip.group === 'skills') {
+          return `skill:${skillScopeIdentityKey(item.scope, item.id || item.name)}` !== chip.key
+        }
+        const prefix = chip.group === 'datasets' ? 'dataset' : chip.group === 'knowledge_bases' ? 'kb' : 'mcp'
+        return `${prefix}:${String(item.id || item.name)}` !== chip.key
+      },
     ),
   })
 }
 
+let loadOptionsRequestSeq = 0
 const loadOptions = async () => {
+  const requestSeq = ++loadOptionsRequestSeq
+  const requestedAgentId = props.agentId
   optionsLoading.value = true
   try {
     const [models, datasets, knowledge, globalSkills, personalSkills, mcpTools] = await Promise.allSettled([
@@ -666,10 +689,13 @@ const loadOptions = async () => {
       axios.get('/api/portal/ragflow/datasets', { params: { page: 1, page_size: 100, include_missing: false } }),
       // 带 agent_id：forbidden 标记按「全局 ∪ 该智能体」算，否则只在本智能体被禁的技能
       // 会显示成可挂载，实际挂上后被后端静默丢弃（任务侧此前也有同样的反馈缺口）。
-      axios.get('/api/portal/skills', { params: { agent_id: props.agentId || undefined } }),
+      axios.get('/api/portal/skills', { params: { agent_id: requestedAgentId || undefined } }),
       axios.get('/api/portal/skills/personal'),
       axios.get('/api/portal/tools/mcp'),
     ])
+    // agentId 切换可能在上一次请求飞行时发生：旧响应里的 forbidden 标记按旧智能体
+    // 计算，绝不能覆盖新列表（也不能把新选中的 agent 的禁用态洗回旧的）。
+    if (requestSeq !== loadOptionsRequestSeq) return
     if (models.status === 'fulfilled') {
       availableModels.value = (models.value.data || []).filter(
         (item: AIModel) => (item.type === 'llm' || item.type === 'multimodal') && item.is_active,
@@ -736,7 +762,7 @@ const loadOptions = async () => {
         )
     }
   } finally {
-    optionsLoading.value = false
+    if (requestSeq === loadOptionsRequestSeq) optionsLoading.value = false
   }
 }
 
@@ -773,6 +799,7 @@ onMounted(() => {
   window.addEventListener('scroll', onViewportChange, true)
 })
 onUnmounted(() => {
+  loadOptionsRequestSeq += 1
   cancelPendingClose()
   document.removeEventListener('click', onDocClick)
   document.removeEventListener('keydown', onEscape, true)
@@ -783,7 +810,9 @@ onUnmounted(() => {
 watch(
   () => props.agentId,
   () => {
-    // agent 切换不影响已选资源；仅保留钩子便于后续按智能体过滤技能
+    // agent 切换不影响已选资源，但技能清单里的 forbidden 标记是按 agent 作用域算的：
+    // 不重新拉取，「只在本智能体禁用」的技能会仍可勾选（或仍被锁）。
+    void loadOptions()
   },
 )
 </script>
@@ -1374,9 +1403,9 @@ watch(
           class="min-h-0 flex-1 overflow-y-auto p-1"
         >
           <p v-if="!skillsForActiveScope.length" class="space-y-1.5 px-2 py-6 text-center text-xs text-gray-400">
-            <span class="block">{{ optionSearch.trim() ? '无匹配结果，试试清空搜索' : resourceEmptyHint }}</span>
+            <span class="block">{{ optionsLoading ? resourceEmptyHint : (optionSearch.trim() ? '无匹配结果，试试清空搜索' : resourceEmptyHint) }}</span>
             <span
-              v-if="skillScopeTab === 'personal' && !optionSearch.trim()"
+              v-if="skillScopeTab === 'personal' && !optionSearch.trim() && !optionsLoading"
               class="block text-[11px] leading-relaxed"
             >
               可前往
@@ -1401,7 +1430,7 @@ watch(
           >
             <span
               class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px]"
-              :class="selectedIds('skills').has(String(item.id || item.name)) ? 'border-primary bg-primary text-white' : 'border-gray-300 text-transparent'"
+              :class="selectedIds('skills').has(itemScopeKey('skills', item)) ? 'border-primary bg-primary text-white' : 'border-gray-300 text-transparent'"
             >✓</span>
             <span class="min-w-0 flex-1">
               <span class="flex min-w-0 items-center gap-1.5">

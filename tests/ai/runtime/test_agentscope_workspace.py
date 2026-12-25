@@ -3338,3 +3338,110 @@ def test_host_local_workspace_is_built_without_skill_paths():
         )
 
 
+
+
+def _ssh_seed_fixture(tmp_path):
+    from app.services.ai.runtime.agentscope.workspace_ssh import SshWorkspace
+
+    skill_dir = tmp_path / "alpha"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text("---\nname: alpha\n---\n\n# alpha\n", encoding="utf-8")
+    workspace = SshWorkspace(
+        host="remote.example.com", auth_type="key",
+        skill_paths=[str(skill_dir)], skill_namespace="alice__1",
+    )
+    return workspace, skill_dir
+
+
+@pytest.mark.asyncio
+async def test_ssh_namespaced_skills_paths_are_per_user(tmp_path):
+    workspace, skill_dir = _ssh_seed_fixture(tmp_path)
+
+    assert workspace.skills_dir == "/workspace/skills/alice__1"
+    target, payload = workspace._skill_targets(str(skill_dir))
+
+    assert target == "/workspace/skills/alice__1/alpha/SKILL.md"
+    assert payload == (skill_dir / "SKILL.md").read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_ssh_namespaced_seed_writes_fingerprint_and_user_path(tmp_path):
+    from types import SimpleNamespace
+
+    workspace, _skill_dir = _ssh_seed_fixture(tmp_path)
+    workspace._exec = AsyncMock(return_value=SimpleNamespace(stdout="", exit_code=0))
+    workspace._write_many = AsyncMock(return_value=set())
+
+    await workspace._seed_skills()
+
+    assert workspace._write_many.await_count == 2
+    files = workspace._write_many.await_args_list[0].args[0]
+    assert "/workspace/skills/alice__1/alpha/SKILL.md" in files
+    assert "/workspace/skills/alice__1/.nanzi-skills-fingerprint" in files
+    assert next(iter(files)) == "/workspace/skills/alice__1/.nanzi-skills-fingerprint"
+    assert files["/workspace/skills/alice__1/.nanzi-skills-fingerprint"].decode() == (
+        "pending:" + workspace._skill_snapshot_fingerprint()
+    )
+    final = workspace._write_many.await_args_list[1].args[0]
+    assert final == {
+        "/workspace/skills/alice__1/.nanzi-skills-fingerprint": workspace._skill_snapshot_fingerprint().encode()
+    }
+
+
+@pytest.mark.asyncio
+async def test_ssh_namespaced_seed_resets_stale_snapshot_after_permission_change(tmp_path):
+    from types import SimpleNamespace
+
+    workspace, _skill_dir = _ssh_seed_fixture(tmp_path)
+    workspace._exec = AsyncMock(side_effect=[
+        SimpleNamespace(stdout="alpha\n", exit_code=0),  # ls -A 发现已有旧快照
+        SimpleNamespace(stdout="", exit_code=0, stderr=""),  # rm -rf 清理成功
+    ])
+    workspace._read = AsyncMock(return_value=b"stale-fingerprint")
+    workspace._write_many = AsyncMock(return_value=set())
+
+    await workspace._seed_skills()
+
+    ls_call = workspace._exec.await_args_list[0].args[0]
+    rm_call = workspace._exec.await_args_list[1].args[0]
+    assert "ls -A /workspace/skills/alice__1" in ls_call
+    assert "rm -rf /workspace/skills/alice__1" in rm_call
+    assert workspace._write_many.await_count == 2
+    files = workspace._write_many.await_args_list[0].args[0]
+    assert "/workspace/skills/alice__1/alpha/SKILL.md" in files
+
+
+@pytest.mark.asyncio
+async def test_ssh_namespaced_seed_respects_directory_without_platform_fingerprint(tmp_path):
+    """没有平台指纹的目录可能是管理员手工放的：未被平台接管前不擅自清空。"""
+    from types import SimpleNamespace
+
+    workspace, _skill_dir = _ssh_seed_fixture(tmp_path)
+    workspace._exec = AsyncMock(return_value=SimpleNamespace(stdout="manual-skill\n", exit_code=0))
+    workspace._read = AsyncMock(return_value=b"")
+    workspace._write_many = AsyncMock(return_value=set())
+
+    await workspace._seed_skills()
+
+    assert workspace._exec.await_count == 1  # 只做了 ls -A，没有 rm -rf
+    workspace._write_many.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ssh_seed_partial_write_failure_resets_directory_for_retry(tmp_path):
+    """批量写有单文件失败时不能留下「像是最新」的残缺目录。"""
+    from types import SimpleNamespace
+
+    workspace, _skill_dir = _ssh_seed_fixture(tmp_path)
+    workspace._exec = AsyncMock(side_effect=[
+        SimpleNamespace(stdout="", exit_code=0),  # ls -A 新目录
+        SimpleNamespace(stdout="", exit_code=0, stderr=""),  # 失败后重置
+    ])
+    workspace._write_many = AsyncMock(
+        return_value={"/workspace/skills/alice__1/alpha/SKILL.md"}
+    )
+
+    await workspace._seed_skills()
+
+    assert workspace._write_many.await_count == 1  # 失败后不写最终指纹
+    assert "rm -rf /workspace/skills/alice__1" in workspace._exec.await_args_list[1].args[0]

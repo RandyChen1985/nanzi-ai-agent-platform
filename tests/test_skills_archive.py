@@ -169,7 +169,7 @@ def test_upload_archive_size_limit(mock_skills_dir, monkeypatch):
                 user=user,
             )
         )
-    assert exc_info.value.status_code == 400
+    assert exc_info.value.status_code == 413
     assert "超出 100MB 限制" in exc_info.value.detail
 
 
@@ -585,3 +585,24 @@ def test_create_skill_asset_respects_file_count_limit(mock_skills_dir, monkeypat
     assert exc_info.value.status_code == 400
     assert "文件数" in exc_info.value.detail
     assert not (skill_dir / "b.txt").exists()
+
+
+def test_skill_archive_and_file_tree_skip_symlinks(tmp_path):
+    """导出 zip 与详情文件树都不能跟随软链，把宿主机库外文件带出去。"""
+    skill_dir = tmp_path / "demo"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text("---\nname: demo\n---\n\n# demo\n", encoding="utf-8")
+    outside_file = tmp_path / "outside-secret.txt"
+    outside_file.write_text("TOP SECRET", encoding="utf-8")
+    outside_dir = tmp_path / "outside-dir"
+    outside_dir.mkdir()
+    (outside_dir / "leak.txt").write_text("TOP SECRET", encoding="utf-8")
+    (skill_dir / "leak-file.txt").symlink_to(outside_file)
+    (skill_dir / "leak-dir").symlink_to(outside_dir, target_is_directory=True)
+
+    archive = skills.build_skill_archive(str(skill_dir))
+    names = set(zipfile.ZipFile(BytesIO(archive)).namelist())
+    assert names == {"SKILL.md"}
+
+    tree = skills.get_file_tree(str(skill_dir), str(skill_dir))
+    assert {node["name"] for node in tree} == {"SKILL.md"}

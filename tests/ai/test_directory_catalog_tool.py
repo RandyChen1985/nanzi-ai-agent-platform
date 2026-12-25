@@ -519,7 +519,8 @@ async def test_list_accessible_directories_ssh_skills_use_configured_workdir():
         for item in data["public_directories"]["directories"]
         if item["directory_name"] == "skills"
     )
-    assert skills["paths"]["bash"] == "/srv/agent/skills"
+    # SSH 的技能副本按用户隔离在 <remote_workdir>/skills/<user_key>/ 下
+    assert skills["paths"]["bash"] == "/srv/agent/skills/wuba__106"
     assert skills["path_namespace"]["bash"] == "ssh_sandbox"
     # ssh 是平铺复制，脚本里不生成 .seed 布局
     assert ".seed" not in skills["description"]

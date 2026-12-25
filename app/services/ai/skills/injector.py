@@ -288,10 +288,7 @@ class SkillInjector:
         skill_id: str,
         user_info: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """公开挂载元数据解析入口（优先命中技能目录指纹缓存，未命中再回退单文件读盘）。"""
-        meta = item.get("skillMeta") or item.get("skill_meta")
-        if isinstance(meta, dict) and "enabled" in meta:
-            return meta
+        """公开挂载元数据解析入口（始终以磁盘/目录指纹缓存真实状态为准，不轻信入参 skillMeta.enabled）。"""
         try:
             from app.services.ai.skill_resolver import (
                 SCOPE_GLOBAL,
@@ -373,7 +370,16 @@ class SkillInjector:
         """
         from app.utils.skill_metadata import parse_skill_frontmatter
 
-        candidates: List[str] = []
+        clean_skill_id = str(skill_id or "").strip()
+        if (
+            not clean_skill_id
+            or clean_skill_id in {".", ".."}
+            or "/" in clean_skill_id
+            or "\\" in clean_skill_id
+        ):
+            return {}
+
+        candidates: List[Tuple[str, str]] = []
         if is_personal_skill_attachment(item):
             try:
                 from app.services.ai.skill_resolver import (
@@ -384,20 +390,31 @@ class SkillInjector:
 
                 personal_dir = get_user_personal_skills_dir(user_info or current_user_info.get())
                 if personal_dir:
-                    resolved = resolve_personal_skill_dir(personal_dir, skill_id)
-                    candidates.append(
-                        os.path.join(
-                            resolved or os.path.join(personal_dir, skill_id), "SKILL.md"
-                        )
-                    )
+                    resolved = resolve_personal_skill_dir(personal_dir, clean_skill_id)
+                    if resolved:
+                        candidates.append((personal_dir, os.path.join(resolved, "SKILL.md")))
             except Exception as exc:  # noqa: BLE001
                 logger.debug("[Skills] 读取个人技能元数据失败 %s: %s", skill_id, exc)
         else:
-            candidates.append(os.path.join(settings.SKILLS_DIR, skill_id, "SKILL.md"))
-        for candidate in candidates:
-            if os.path.exists(candidate):
+            candidates.append(
+                (settings.SKILLS_DIR, os.path.join(settings.SKILLS_DIR, clean_skill_id, "SKILL.md"))
+            )
+        for root_dir, candidate in candidates:
+            skill_dir = os.path.dirname(candidate)
+            if os.path.islink(skill_dir) or os.path.islink(candidate):
+                logger.warning("[Skills] 拒绝通过符号链接读取挂载技能元数据: %s", candidate)
+                continue
+            try:
+                real_root = os.path.realpath(root_dir)
+                real_candidate = os.path.realpath(candidate)
+                if os.path.commonpath([real_root, real_candidate]) != real_root:
+                    logger.warning("[Skills] 挂载技能元数据路径越出根边界: %s", candidate)
+                    continue
+            except (OSError, ValueError):
+                continue
+            if os.path.isfile(candidate):
                 try:
-                    return parse_skill_frontmatter(skill_id, candidate)
+                    return parse_skill_frontmatter(clean_skill_id, candidate)
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("[Skills] 解析技能元数据失败 %s: %s", skill_id, exc)
         return {}
@@ -424,7 +441,11 @@ class SkillInjector:
         if not skill_filter.get("skills_custom"):
             return list(items or [])
 
-        allowlist = set(skill_filter.get("allowed_skill_ids") or [])
+        allowlist = {
+            str(sid).strip()
+            for sid in (skill_filter.get("allowed_skill_ids") or [])
+            if str(sid).strip()
+        }
         kept: List[Dict[str, Any]] = []
         dropped: List[str] = []
         for item in items or []:
@@ -540,6 +561,7 @@ class SkillInjector:
         # 本轮挂载 / 口头点名涉及的技能（用于统计与会话追问延续）：摘要态也计入；
         # 前端「已启用技能」状态另由 _skill_enabled_logged_ids 区分。
         activated_skill_ids: List[str] = []
+        activated_public_skill_ids: set[str] = set()
         # 仅「真正预载了全文」的技能。用于判断「已启用技能」UI 是否已发：
         # 摘要态尚未读全文，等 read_skill_instruction 后再补发启用提示。
         preloaded_full_skill_ids: List[str] = []
@@ -669,6 +691,8 @@ class SkillInjector:
                     )
                 )
                 activated_skill_ids.append(str(skill_id))
+                if mounted_scope != "personal":
+                    activated_public_skill_ids.add(str(skill_id))
                 logger.info(
                     "[Skills] Matched mounted skill %s (scope=%s, %s).",
                     skill_id,
@@ -812,6 +836,8 @@ class SkillInjector:
                     )
                     mounted_skill_ids.add(skill_id)
                     activated_skill_ids.append(str(skill_id))
+                    if resolved_scope != "personal":
+                        activated_public_skill_ids.add(str(skill_id))
                     logger.info(
                         "[Skills] Auto-resolved skill %s from query (scope=%s, %s).",
                         skill_id,
@@ -936,7 +962,9 @@ class SkillInjector:
                 remember_recent_session_skills(user_info, conversation_id, activated_skill_ids)
             try:
                 from app.services.ai.skills_stats_service import skills_stats_service
-                await skills_stats_service.record_activations(set(activated_skill_ids))
+
+                if activated_public_skill_ids:
+                    await skills_stats_service.record_activations(activated_public_skill_ids)
             except Exception as stats_err:
                 logger.error(f"[SkillsStats] Auto-recording skill activations failed: {stats_err}")
 

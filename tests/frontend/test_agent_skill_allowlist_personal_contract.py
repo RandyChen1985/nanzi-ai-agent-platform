@@ -68,9 +68,11 @@ def test_resolver_filters_personal_with_allowlist():
     assert "allowed_skill_ids: Optional[List[str]] = None" in resolver, (
         "参数名与语义必须一致：它约束的是技能 id 集合，不只是 global"
     )
-    # 公共与个人两条过滤都在
+    # 公共与个人两条过滤都在。白名单必须精确匹配：技能 ID 允许大小写（Foo/foo
+    # 可以并存），casefold 会把未授权的 foo 一并放行；只有 forbidden 兼容大小写。
     assert 'global_metas = [m for m in global_metas if m.get("id") in allowlist]' in resolver
     assert 'personal_metas = [m for m in personal_metas if m.get("id") in allowlist]' in resolver
+    assert "casefold() in allowlist" not in resolver
 
 
 def test_read_tool_reports_allowlist_boundary_for_personal_skills():

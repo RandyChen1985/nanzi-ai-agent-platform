@@ -383,12 +383,16 @@ const closeBindingsModal = () => {
   bindingsModalSkill.value = null
 }
 
+let skillBindingsRequestSeq = 0
 const fetchSkillBindings = async () => {
   // 显式绑定反查仍是 admin-only 接口（`GET /bindings`），无写权限时连请求都不发，避免 403 弹错
   if (props.personalOnly || !canManagePlatformSkills.value) return
+  const requestSeq = ++skillBindingsRequestSeq
   try {
     const res = await axios.get('/api/portal/skills/bindings')
-    if (res.data?.status === 'success') {
+    // 切页签 / 权限变化后的旧响应不能覆盖新值。
+    if (requestSeq !== skillBindingsRequestSeq) return
+    if (res.data?.status === 'success' && canManagePlatformSkills.value) {
       skillBindings.value = res.data.bindings || {}
     }
   } catch (e) {
@@ -416,9 +420,13 @@ const hasStatsData = computed(() => {
 const skillDrawerChartRef = ref<HTMLElement | null>(null)
 const loadingSkillDrawerStats = ref(false)
 let skillDrawerChartInstance: echarts.ECharts | null = null
+// 抽屉统计独立数据源：此前与全局统计弹窗共用 statsData，结果是个人技能抽屉
+// 会读到同名平台技能的调用次数；而且关闭抽屉后慢响应仍会回写。
+const skillDrawerStats = ref<any>(null)
+let skillDrawerStatsRequestSeq = 0
 
 const activeSkillTrend = computed(() => {
-  const trend = statsData.value?.trend || {}
+  const trend = skillDrawerStats.value?.trend || {}
   const skillId = activeSkillId.value
   const dates = Object.keys(trend).sort()
   return {
@@ -433,7 +441,7 @@ const activeSkill30DayTotal = computed(() => {
 
 const activeSkillAllTimeTotal = computed(() => {
   const skillId = activeSkillId.value
-  return Number(statsData.value?.total?.[skillId] || 0)
+  return Number(skillDrawerStats.value?.total?.[skillId] || 0)
 })
 
 const disposeSkillDrawerChart = () => {
@@ -500,22 +508,39 @@ const renderSkillDrawerChart = () => {
 }
 
 const loadSkillDrawerStats = async () => {
+  const requestSeq = ++skillDrawerStatsRequestSeq
+  const requestedSkillId = activeSkillId.value
+  const requestedScope = activeSkillScope.value
+  skillDrawerStats.value = null
+  // 个人技能不写入全局 Redis 统计键，抽屉里也绝不能拿同名平台技能的调用次数来显示。
+  if (requestedScope === 'personal') {
+    loadingSkillDrawerStats.value = false
+    return
+  }
   loadingSkillDrawerStats.value = true
   try {
     const res = await axios.get('/api/portal/skills/stats')
-    statsData.value = res.data
+    if (
+      requestSeq !== skillDrawerStatsRequestSeq
+      || requestedSkillId !== activeSkillId.value
+      || requestedScope !== activeSkillScope.value
+    ) return
+    skillDrawerStats.value = res.data
   } catch (e) {
     console.warn('Failed to load skill drawer stats', e)
   } finally {
-    loadingSkillDrawerStats.value = false
-    await nextTick()
-    renderSkillDrawerChart()
+    if (requestSeq === skillDrawerStatsRequestSeq) {
+      loadingSkillDrawerStats.value = false
+      await nextTick()
+      renderSkillDrawerChart()
+    }
   }
 }
 
 // 帮助弹窗相关
 const showHelpModal = ref(false)
 const commandCopied = ref(false)
+let commandCopiedTimer: ReturnType<typeof setTimeout> | null = null
 
 // 详情抽屉 (Drawer) 相关
 const showDrawer = ref(false)
@@ -570,6 +595,12 @@ const invalidateDetailRequests = () => ++detailToken
 
 watch(showDrawer, (open) => {
   if (!open) {
+    // 抽屉关了之后，在途的详情 / 文件 / 统计响应都已没有展示对象：
+    // 作废并清掉 loading，避免慢响应回来改到「下一次打开」的状态。
+    invalidateDetailRequests()
+    skillDrawerStatsRequestSeq += 1
+    loadingSkillDrawerStats.value = false
+    skillDrawerStats.value = null
     disposeSkillDrawerChart()
     if (props.personalOnly) {
       emit('drawer-closed')
@@ -632,15 +663,19 @@ const revokeSubmitting = ref(false)
 const REVOKE_COMMENT_MAX = 200
 
 // 获取平台技能列表
+let skillsRequestSeq = 0
 const fetchSkills = async (): Promise<boolean> => {
+  const requestSeq = ++skillsRequestSeq
   beginListLoading()
   try {
     const response = await axios.get('/api/portal/skills')
+    if (requestSeq !== skillsRequestSeq) return false
     if (response.data && response.data.status === 'success') {
       skills.value = (response.data.data || []).map((s: Skill) => ({ ...s, scope: 'global' as const }))
     }
     return true
   } catch (e: any) {
+    if (requestSeq !== skillsRequestSeq) return false
     showToast(e.response?.data?.detail || '获取平台技能列表失败', 'error')
     return false
   } finally {
@@ -649,15 +684,18 @@ const fetchSkills = async (): Promise<boolean> => {
 }
 
 // 获取个人技能列表
+let personalSkillsRequestSeq = 0
 const fetchPersonalSkills = async (): Promise<boolean> => {
+  const requestSeq = ++personalSkillsRequestSeq
   // 个人页首屏此前不参与 loading，会先闪一次「还没有个人技能」空状态
   beginListLoading()
   try {
     const response = await axios.get('/api/portal/skills/personal')
+    if (requestSeq !== personalSkillsRequestSeq) return false
     if (response.data && response.data.status === 'success') {
-      personalSkills.value = (response.data.data || []).map((s: Skill) => ({ ...s, scope: 'personal' as const }))
+      const nextSkills = (response.data.data || []).map((s: Skill) => ({ ...s, scope: 'personal' as const }))
       let summaryFailed = false
-      await Promise.all(personalSkills.value.map(async (skill) => {
+      await Promise.all(nextSkills.map(async (skill: Skill) => {
         try {
           const statusResponse = await axios.get(`/api/portal/skills/personal/${skill.id}/publication-status`)
           Object.assign(skill, statusResponse.data?.data || {})
@@ -666,10 +704,15 @@ const fetchPersonalSkills = async (): Promise<boolean> => {
           console.warn(`Failed to load publication status for ${skill.id}`, statusError)
         }
       }))
+      // 一组列表 + N 个状态请求期间如果又来了更新的刷新，旧结果整批丢弃，
+      // 否则慢响应会把刚刷新的技能列表/审核状态覆盖回去。
+      if (requestSeq !== personalSkillsRequestSeq) return false
+      personalSkills.value = nextSkills
       publicationSummaryUnavailable.value = summaryFailed
     }
     return true
   } catch (e: any) {
+    if (requestSeq !== personalSkillsRequestSeq) return false
     console.warn('获取个人技能失败', e)
     showToast(e.response?.data?.detail || '获取个人技能列表失败', 'error')
     return false
@@ -679,9 +722,12 @@ const fetchPersonalSkills = async (): Promise<boolean> => {
 }
 
 // 分享：菜单计数、弹窗与跳转
+let shareMenuCountsRequestSeq = 0
 const fetchShareMenuCounts = async () => {
+  const requestSeq = ++shareMenuCountsRequestSeq
   try {
     const response = await axios.get('/api/portal/skills/personal/shares/summary')
+    if (requestSeq !== shareMenuCountsRequestSeq) return
     const data = response.data?.data || {}
     shareMenuCounts.value = {
       received_pending: Number(data.received_pending || 0),
@@ -689,6 +735,7 @@ const fetchShareMenuCounts = async () => {
       sent_total: Number(data.sent_total || 0),
     }
   } catch (error) {
+    if (requestSeq !== shareMenuCountsRequestSeq) return
     console.warn('获取技能分享计数失败', error)
   }
 }
@@ -1061,17 +1108,22 @@ const withdrawSkillPublication = (skill: Skill) => {
   }
 }
 
+let publicationQueueRequestSeq = 0
 const fetchPublicationQueue = async (silent = false) => {
+  const requestSeq = ++publicationQueueRequestSeq
   publicationReviewLoading.value = true
   try {
     const response = await axios.get('/api/portal/skills/publication-requests')
+    if (requestSeq !== publicationQueueRequestSeq) return
     publicationQueue.value = response.data?.data || []
   } catch (e: any) {
-    if (!silent) {
+    if (requestSeq === publicationQueueRequestSeq && !silent) {
       showToast(e.response?.data?.detail || '获取技能发布审核队列失败', 'error')
     }
   } finally {
-    publicationReviewLoading.value = false
+    if (requestSeq === publicationQueueRequestSeq) {
+      publicationReviewLoading.value = false
+    }
   }
 }
 
@@ -1084,6 +1136,8 @@ const openPublicationReview = async () => {
 }
 
 const closePublicationReview = () => {
+  invalidatePublicationReviewRequests()
+  activePublicationReview.value = null
   activeWorkspaceTab.value = 'global'
   activeScope.value = 'global'
 }
@@ -1105,24 +1159,43 @@ const closePublicationReview = () => {
  */
 const showRevokedPublications = ref(false)
 
+let publicationsRequestSeq = 0
 const fetchPublications = async (silent = false) => {
+  const requestSeq = ++publicationsRequestSeq
+  const includeRevoked = showRevokedPublications.value
   publicationsLoading.value = true
   try {
     const response = await axios.get('/api/portal/skills/publications', {
-      params: showRevokedPublications.value ? { include_revoked: true } : undefined,
+      params: includeRevoked ? { include_revoked: true } : undefined,
     })
+    if (requestSeq !== publicationsRequestSeq) return
     if (response.data?.status === 'success') {
       publications.value = response.data.data?.items || []
-    } else if (!silent) {
+    } else if (!silent && requestSeq === publicationsRequestSeq) {
       showToast(response.data?.message || '获取已发布技能列表失败', 'error')
     }
   } catch (e: any) {
-    if (!silent) {
+    if (requestSeq === publicationsRequestSeq && !silent) {
       showToast(e.response?.data?.detail || '获取已发布技能列表失败', 'error')
     }
   } finally {
-    publicationsLoading.value = false
+    if (requestSeq === publicationsRequestSeq) {
+      publicationsLoading.value = false
+    }
   }
+}
+
+/** 删除 / 重命名 / 下架后：技能列表、发布队列/已发布、绑定反查、分享角标一起刷新。 */
+const refreshRelatedSkillLists = async () => {
+  const tasks: Promise<unknown>[] = [
+    fetchSkills(),
+    fetchPersonalSkills(),
+    fetchShareMenuCounts(),
+  ]
+  if (!props.personalOnly && canManagePlatformSkills.value) {
+    tasks.push(fetchSkillBindings(), fetchPublicationQueue(true), fetchPublications(true))
+  }
+  await Promise.all(tasks)
 }
 
 const toggleRevokedPublications = async () => {
@@ -1150,9 +1223,13 @@ const closePublications = () => {
 }
 
 // 顶部一级 tab 是另一条离开面板的路径：从那里切走同样要复位，
-// 否则下次点「已发布」进来的仍是「含已下架」，与「返回平台技能」的行为不一致。
+// 否则下次点「已发布」进来的仍是「含已下架」，离开审核面板时旧请求慢回也会污染状态。
 watch(activeWorkspaceTab, (tab) => {
   if (tab !== 'publications') showRevokedPublications.value = false
+  if (tab !== 'review') {
+    invalidatePublicationReviewRequests()
+    activePublicationReview.value = null
+  }
 })
 
 /**
@@ -1215,7 +1292,7 @@ const submitRevokePublication = async (commentFromModal?: string) => {
     revokeTarget.value = null
     revokeComment.value = ''
     // 下架后平台技能清单也会随之变化（版本下线），一并刷新避免「平台技能」页残留旧数据
-    await Promise.all([fetchPublications(), fetchSkills()])
+    await refreshRelatedSkillLists()
   } catch (e: any) {
     // 422（原因为空）/ 404（记录不存在）/ 409（已下架或不是当前版本）都要让用户看到后端原因
     showToast(e.response?.data?.detail || '下架技能失败', 'error')
@@ -1224,16 +1301,47 @@ const submitRevokePublication = async (commentFromModal?: string) => {
   }
 }
 
+let publicationReviewDetailRequestSeq = 0
+let publicationReviewFileRequestSeq = 0
+const publicationReviewDetailLoading = ref(false)
+
+/** 离开待审详情 / 切 Tab / 审批完成 / 组件卸载时统一作废在途审核请求，防慢回包错位或弹错 toast。 */
+const invalidatePublicationReviewRequests = () => {
+  publicationReviewDetailRequestSeq += 1
+  publicationReviewFileRequestSeq += 1
+  publicationReviewDetailLoading.value = false
+  publicationReviewFileLoading.value = false
+}
+
+const clearActivePublicationReview = () => {
+  invalidatePublicationReviewRequests()
+  activePublicationReview.value = null
+}
+
 const openPublicationReviewDetail = async (versionId: string) => {
+  if (publicationReviewAction.value) return
+  const requestSeq = ++publicationReviewDetailRequestSeq
+  // 新详情打开即作废上一条详情在途的文件读取，并置 loading 阻止切换飞行期误点通过/驳回。
+  publicationReviewFileRequestSeq += 1
+  publicationReviewFileLoading.value = false
+  publicationReviewDetailLoading.value = true
   try {
     const response = await axios.get(`/api/portal/skills/publication-requests/${versionId}`)
+    // 快速连点两条待审核记录时，先发后到的慢响应不能覆盖当前正在审核的这一条，
+    // 否则审核人看到的 A 内容、点「通过」却作用在 B 的 version_id 上。
+    if (requestSeq !== publicationReviewDetailRequestSeq) return
     activePublicationReview.value = response.data?.data || null
     publicationReviewComment.value = ''
     // 详情接口已下发 SKILL.md 正文，直接用作默认预览，避免多一次请求
     publicationReviewFilePath.value = 'SKILL.md'
     publicationReviewFileContent.value = activePublicationReview.value?.skill_md_content || ''
   } catch (e: any) {
+    if (requestSeq !== publicationReviewDetailRequestSeq) return
     showToast(e.response?.data?.detail || '获取审核详情失败', 'error')
+  } finally {
+    if (requestSeq === publicationReviewDetailRequestSeq) {
+      publicationReviewDetailLoading.value = false
+    }
   }
 }
 
@@ -1246,9 +1354,11 @@ const openPublicationReviewDetail = async (versionId: string) => {
 const openPublicationReviewFile = async (filePath: string) => {
   const review = activePublicationReview.value
   if (!review || !filePath) return
+  const requestSeq = ++publicationReviewFileRequestSeq
   publicationReviewFilePath.value = filePath
   // SKILL.md 用详情接口已带回的正文，省一次往返
   if (filePath === 'SKILL.md') {
+    publicationReviewFileLoading.value = false
     publicationReviewFileContent.value = review.skill_md_content || ''
     return
   }
@@ -1258,18 +1368,25 @@ const openPublicationReviewFile = async (filePath: string) => {
       `/api/portal/skills/publication-requests/${review.version_id}/file`,
       { params: { path: filePath } },
     )
-    if (activePublicationReview.value?.version_id !== review.version_id) return
+    if (
+      requestSeq !== publicationReviewFileRequestSeq
+      || activePublicationReview.value?.version_id !== review.version_id
+      || publicationReviewFilePath.value !== filePath
+    ) return
     publicationReviewFileContent.value = response.data?.content || ''
   } catch (e: any) {
+    if (requestSeq !== publicationReviewFileRequestSeq) return
     publicationReviewFileContent.value = ''
     showToast(e.response?.data?.detail || `读取 ${filePath} 失败`, 'error')
   } finally {
-    publicationReviewFileLoading.value = false
+    if (requestSeq === publicationReviewFileRequestSeq) {
+      publicationReviewFileLoading.value = false
+    }
   }
 }
 
 const approvePublicationReview = async () => {
-  if (!activePublicationReview.value) return
+  if (!activePublicationReview.value || publicationReviewDetailLoading.value || publicationReviewAction.value) return
   publicationReviewAction.value = true
   try {
     const response = await axios.post(`/api/portal/skills/publication-requests/${activePublicationReview.value.version_id}/approve`)
@@ -1278,7 +1395,7 @@ const approvePublicationReview = async () => {
       return
     }
     showToast('技能已审核通过并发布到平台技能库', 'success')
-    activePublicationReview.value = null
+    clearActivePublicationReview()
     // 通过后平台技能目录与「已发布」清单都会变化，两个列表都要刷新，否则角标与表格残留旧数据
     await Promise.all([fetchPublicationQueue(), fetchSkills(), fetchPersonalSkills(), fetchPublications()])
   } catch (e: any) {
@@ -1289,7 +1406,8 @@ const approvePublicationReview = async () => {
 }
 
 const rejectPublicationReview = async () => {
-  if (!activePublicationReview.value || !publicationReviewComment.value.trim()) {
+  if (!activePublicationReview.value || publicationReviewDetailLoading.value || publicationReviewAction.value) return
+  if (!publicationReviewComment.value.trim()) {
     showToast('请填写驳回原因', 'warning')
     return
   }
@@ -1300,7 +1418,7 @@ const rejectPublicationReview = async () => {
       { comment: publicationReviewComment.value.trim() },
     )
     showToast('已驳回该技能发布申请', 'success')
-    activePublicationReview.value = null
+    clearActivePublicationReview()
     await Promise.all([fetchPublicationQueue(), fetchPersonalSkills()])
   } catch (e: any) {
     showToast(e.response?.data?.detail || '驳回技能发布申请失败', 'error')
@@ -1682,7 +1800,8 @@ const copyCommand = async () => {
   if (ok) {
     commandCopied.value = true
     showToast('命令已成功复制到剪贴板！', 'success')
-    setTimeout(() => {
+    if (commandCopiedTimer) clearTimeout(commandCopiedTimer)
+    commandCopiedTimer = setTimeout(() => {
       commandCopied.value = false
     }, 2000)
   } else {
@@ -1833,6 +1952,10 @@ const renameSkill = (skillId: string, scope?: 'global' | 'personal') => {
 
 /** 提交重命名。ID 即目录名，同时被智能体白名单、发布谱系与会话挂载引用。 */
 const submitRename = async (nextIdFromModal?: string) => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再重命名', 'warning')
+    return
+  }
   const target = renameDialog.value
   if (!target || renameSubmitting.value) return
   const newSkillId = (nextIdFromModal ?? target.draft).trim()
@@ -1870,7 +1993,7 @@ const submitRename = async (nextIdFromModal?: string) => {
       showDrawer.value = false
     }
     renameDialog.value = null
-    await Promise.all([fetchSkills(), fetchPersonalSkills()])
+    await refreshRelatedSkillLists()
   } catch (e: any) {
     showToast(e.response?.data?.detail || '重命名失败', 'error')
   } finally {
@@ -1879,6 +2002,10 @@ const submitRename = async (nextIdFromModal?: string) => {
 }
 
 const deleteSkill = (skillId: string) => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再删除技能', 'warning')
+    return
+  }
   const isPersonal = activeScope.value === 'personal'
   confirmState.value = {
     show: true,
@@ -1899,11 +2026,7 @@ const deleteSkill = (skillId: string) => {
               : `技能 ${skillId} 已成功物理删除，已同步 ${syncedCount} 处引用`,
             warnings.length ? 'error' : 'success',
           )
-          if (isPersonal) {
-            fetchPersonalSkills()
-          } else {
-            fetchSkills()
-          }
+          await refreshRelatedSkillLists()
           if (activeSkillId.value === skillId) {
             showDrawer.value = false
           }
@@ -1919,27 +2042,75 @@ const deleteSkill = (skillId: string) => {
   }
 }
 
+// 同一个 scope + id 的开关请求未落地前不接受第二次点击：否则两次请求都按旧状态算出
+// 同一个目标值，最终结果取决于后返回哪一个，用户的最后一次点击会被吞掉。
+const pendingSkillToggleKeys = ref<Set<string>>(new Set())
+const skillToggleKey = (skill: Skill) => `${skill.scope || 'global'}:${skill.id}`
+const isSkillToggling = (skill: Skill) => pendingSkillToggleKeys.value.has(skillToggleKey(skill))
+
 // 切换启用/禁用状态
-const toggleSkillStatus = async (skill: Skill) => {
-  const newStatus = !isSkillEnabled(skill.enabled) ? 'true' : 'false'
+const toggleSkillStatus = async (skill: Skill, event?: Event) => {
+  const checkbox = event?.target as HTMLInputElement | null
+  const toggleKey = skillToggleKey(skill)
+  const scopePool = skill.scope === 'personal' ? personalSkills.value : skills.value
+  // 请求飞行期间列表可能被刷新，回调里不能继续用捕获的旧行 / 旧 checkbox 改状态。
+  const currentSkill = scopePool.find((item) => item.id === skill.id) || skill
+  const wasEnabled = isSkillEnabled(currentSkill.enabled)
+  if (saving.value) {
+    if (checkbox) checkbox.checked = wasEnabled
+    showToast('文件保存中，请稍候再切换状态', 'warning')
+    return
+  }
+  if (pendingSkillToggleKeys.value.has(toggleKey)) {
+    if (checkbox) checkbox.checked = wasEnabled
+    return
+  }
+  pendingSkillToggleKeys.value.add(toggleKey)
+  const newStatus = wasEnabled ? 'false' : 'true'
   try {
-    const isPersonal = skill.scope === 'personal'
+    const isPersonal = toggleKey.startsWith('personal:')
     const apiPrefix = isPersonal ? '/api/portal/skills/personal' : '/api/portal/skills'
     const response = await axios.put(`${apiPrefix}/${skill.id}/toggle?enabled=${newStatus === 'true'}`)
+    const latestPool = isPersonal ? personalSkills.value : skills.value
+    const latestSkill = latestPool.find((item) => item.id === skill.id)
     if (response.data && response.data.status === 'success') {
-      skill.enabled = newStatus
+      if (latestSkill) latestSkill.enabled = newStatus
+      else currentSkill.enabled = newStatus
+      if (checkbox && checkbox.isConnected) checkbox.checked = newStatus === 'true'
       showToast(`技能已${newStatus === 'true' ? '启用' : '禁用'}`, 'success')
     } else {
       // 信封不是 success 时此前完全静默：开关弹回去了，用户却不知道为什么
+      // :checked 绑定的是未变化的 skill.enabled，Vue 不会重新 patch DOM，
+      // 必须手动把浏览器已经翻过去的 checkbox 拨回原状态。
+      // 并发点击时另一个请求可能已成功改写 skill.enabled；只在当前真实状态仍是
+      // 旧值时才回滚，不能把已成功的开关又拨回与数据相反的位置。
+      if (checkbox && checkbox.isConnected && isSkillEnabled(latestSkill?.enabled) === wasEnabled) {
+        checkbox.checked = wasEnabled
+      }
       showToast(response.data?.message || '更新技能状态失败', 'error')
     }
   } catch (e: any) {
+    const latestPool = skill.scope === 'personal' ? personalSkills.value : skills.value
+    const latestSkill = latestPool.find((item) => item.id === skill.id)
+    if (
+      checkbox &&
+      checkbox.isConnected &&
+      isSkillEnabled(latestSkill?.enabled) === wasEnabled
+    ) {
+      checkbox.checked = wasEnabled
+    }
     showToast(e.response?.data?.detail || '更新技能状态失败', 'error')
+  } finally {
+    pendingSkillToggleKeys.value.delete(toggleKey)
   }
 }
 
 // 查看技能详情与抽屉挂载
 const openSkillDetail = async (skillId: string) => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再切换技能', 'warning')
+    return
+  }
   const fallbackPool =
     activeScope.value === 'personal'
       ? [...personalSkills.value, ...skills.value]
@@ -2037,6 +2208,10 @@ const loadFileContent = async (skillId: string, filePath: string) => {
 
 // 选中某个文件进行编辑
 const selectFileForEdit = async (path: string) => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再切换文件', 'warning')
+    return
+  }
   // 已经是当前文件：无需切换，避免误弹「切换将丢失修改」并真的重载丢弃编辑
   if (path === selectedFilePath.value) {
     mobileDrawerTab.value = 'editor'
@@ -2083,6 +2258,10 @@ const createAssetFromDrawer = () => {
 }
 
 const uploadFromDrawer = () => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再上传', 'warning')
+    return
+  }
   if (uploading.value) return
   uploadFolder.value = selectedDirectoryPath.value
   uploadType.value = 'normal'
@@ -2090,6 +2269,10 @@ const uploadFromDrawer = () => {
 }
 
 const openCreateAssetModal = (type: 'file' | 'folder') => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再新建', 'warning')
+    return
+  }
   // 新建成功后都会重载详情并覆盖编辑器内容，因此 file / folder 都要先拦未保存修改
   if (hasUnsavedChanges.value) {
     showToast(`请先保存当前文件的修改，再新建${type === 'file' ? '文件' : '文件夹'}`, 'warning')
@@ -2127,6 +2310,11 @@ const createSkillAsset = async () => {
       showCreateAssetModal.value = false
       if (createAssetType.value === 'file') {
         selectedFilePath.value = path
+        // 新建 .py/.json 等非 Markdown 文件后，旧代码仍停在默认的 preview 模式：
+        // 预览分支走 MarkdownIt 渲染且没有「编辑」切换按钮 → 用户永远进不去编辑态。
+        editorMode.value = platformSkillReadonly.value
+          ? 'preview'
+          : path.toLowerCase().endsWith('.md') ? 'preview' : 'edit'
       } else {
         selectedDirectoryPath.value = path
       }
@@ -2145,14 +2333,21 @@ const hasUnsavedChanges = computed(() => {
 })
 
 const requestCloseDrawer = () => {
-  if (!hasUnsavedChanges.value) {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再关闭', 'warning')
+    return
+  }
+  const envDraft = Boolean(skillEnvBindingsPanelRef.value?.hasUnsavedChanges?.())
+  if (!hasUnsavedChanges.value && !envDraft) {
     showDrawer.value = false
     return
   }
   confirmState.value = {
     show: true,
     title: '未保存修改确认',
-    message: '当前文件有未保存的修改，关闭将丢失这些修改。确定要关闭吗？',
+    message: envDraft && !hasUnsavedChanges.value
+      ? '当前环境变量绑定有未保存的修改，关闭将丢失这些修改。确定要关闭吗？'
+      : '当前文件有未保存的修改，关闭将丢失这些修改。确定要关闭吗？',
     type: 'warning',
     onConfirm: () => {
       confirmState.value.show = false
@@ -2161,14 +2356,47 @@ const requestCloseDrawer = () => {
   }
 }
 
+/** 卡片「⋯」第一组操作（分享/提审/撤销/发布历史）是否有实际按钮可渲染，统一容器与分割线口径。 */
+const hasFirstActionMenuGroup = (skill: Skill | null | undefined): boolean => {
+  if (!skill) return false
+  return skill.scope === 'personal' || (canManagePlatformSkills.value && Boolean(skill.publication_id))
+}
+
 const handleDrawerKeydown = (e: KeyboardEvent) => {
   if (e.key !== 'Escape') return
+  if (e.defaultPrevented) return
+  if (contextMenu.value.show) {
+    contextMenu.value.show = false
+    return
+  }
   if (mobileToolsSheetOpen.value || mobileCreateSheetOpen.value || actionMenu.value) {
     resetMobileOverlays()
     return
   }
   if (!showDrawer.value) return
-  if (confirmState.value.show || showCreateModal.value || showImportModal.value || showCreateAssetModal.value || showStatsModal.value || showHelpModal.value || showBindingsModal.value) {
+  // 抽屉里的子弹窗（环境变量绑定编辑器 / 选择器等）自己处理 Esc；不能连带把
+  // 整张技能抽屉关掉（未保存的编辑会一起丢）。直接按 DOM 存在性排查除抽屉自身外
+  // 的模态弹窗，避免焦点留在抽屉内时 `closest` 命中抽屉自身而短路穿透。
+  const childDialog = document.querySelector(
+    '[role="dialog"][aria-modal="true"]:not([aria-labelledby="skill-drawer-title"])',
+  )
+  if (childDialog) {
+    return
+  }
+  if (
+    confirmState.value.show
+    || showCreateModal.value
+    || showImportModal.value
+    || showCreateAssetModal.value
+    || showStatsModal.value
+    || showHelpModal.value
+    || showBindingsModal.value
+    || renameDialog.value
+    || groupDialog.value
+    || revokeTarget.value
+    || shareDialogSkill.value
+    || publicationHistoryTarget.value
+  ) {
     return
   }
   e.preventDefault()
@@ -2234,21 +2462,41 @@ const renderedMarkdown = computed(() => {
 // 保存编辑的文件内容
 const saveFileContent = async () => {
   // 只读兜底：写接口仍要求 element:skills:admin，别让按钮/快捷键之外的路由打出 403
-  if (platformSkillReadonly.value) return
+  if (platformSkillReadonly.value || saving.value) return
+  // 冻结本次保存快照：请求飞行期间用户可能继续输入，回包时绝不能拿「最新的
+  // editingContent」当成已保存基线（否则未保存内容被静默标成已保存）。
+  const targetSkillId = activeSkillId.value
+  const targetFilePath = selectedFilePath.value
+  const targetScope = activeSkillScope.value
+  const contentSnapshot = editingContent.value
   saving.value = true
   try {
-    const apiPrefix = resolveSkillApiPrefix(activeSkillId.value)
-    const response = await axios.put(`${apiPrefix}/${activeSkillId.value}/files`, {
-      path: selectedFilePath.value,
-      content: editingContent.value
+    const apiPrefix = resolveSkillApiPrefix(targetSkillId, targetScope)
+    const response = await axios.put(`${apiPrefix}/${targetSkillId}/files`, {
+      path: targetFilePath,
+      content: contentSnapshot
     })
     if (response.data && response.data.status === 'success') {
       showToast('文件保存成功', 'success')
-      originalContent.value = editingContent.value
+      // 只有仍停在同一技能/同一文件时才回写基线；若期间已被其它路径切走
+      // （理论上被 saving 守卫拦住），绝不能污染新文件的状态。
+      const stillSameFile = activeSkillId.value === targetSkillId
+        && selectedFilePath.value === targetFilePath
+        && activeSkillScope.value === targetScope
+      if (stillSameFile) originalContent.value = contentSnapshot
       // 脚本内容可能已修改，清掉旧的体检徽标分数，切回体检 Tab 时自动重新扫描最新代码
       drawerAuditSummary.value = null
-      // 重新获取详情以更新文件树大小
-      await fetchSkillDetail(activeSkillId.value)
+      if (stillSameFile) {
+        if (targetFilePath.toLowerCase() === 'skill.md') {
+          // SKILL.md 的 name/description 会反映到列表卡片，保存后同步刷新列表
+          if (targetScope === 'personal') await fetchPersonalSkills()
+          else await fetchSkills()
+        }
+        // 重新获取详情以更新文件树大小；preserveEditing 保留飞行期间新输入的内容
+        await fetchSkillDetail(targetSkillId, { preserveEditing: true })
+      }
+    } else {
+      showToast(response.data?.message || '保存失败', 'error')
     }
   } catch (e: any) {
     showToast(e.response?.data?.detail || '保存失败', 'error')
@@ -2259,6 +2507,10 @@ const saveFileContent = async () => {
 
 // 删除技能目录下的某个子文件或子目录
 const deleteSkillFile = (filePath: string) => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再删除', 'warning')
+    return
+  }
   confirmState.value = {
     show: true,
     title: '删除资产文件',
@@ -2300,8 +2552,13 @@ const deleteSkillFile = (filePath: string) => {
 const handleFileUpload = async (event: Event) => {
   const target = event.target as HTMLInputElement
   const files = target.files
-  if (!files || files.length === 0) return
-  await uploadFiles(files)
+  try {
+    if (!files || files.length === 0) return
+    await uploadFiles(files)
+  } finally {
+    // 清空 value：否则连续选同一个文件不会触发 change，上传入口像「坏了」一样
+    target.value = ''
+  }
 }
 
 // 技能包（zip / tar.gz / tgz）上限：与后端 app/core/upload_limits.py 对齐。
@@ -2326,6 +2583,10 @@ const validateArchiveFile = (file: File): boolean => {
 
 // 物理上传执行 (单文件限 10MB / 压缩包限 100MB)
 const uploadFiles = async (files: FileList) => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再上传', 'warning')
+    return
+  }
   uploading.value = true
   const failed: string[] = []
   let succeeded = 0
@@ -2596,11 +2857,15 @@ const openImportFilePicker = () => {
 const handleImportFileChange = (e: Event) => {
   const target = e.target as HTMLInputElement
   const files = target.files
-  if (files && files.length > 0) {
-    const file = files[0]
-    if (!file) return
-    if (!validateArchiveFile(file)) return
-    importFile.value = file
+  try {
+    if (files && files.length > 0) {
+      const file = files[0]
+      if (!file) return
+      if (!validateArchiveFile(file)) return
+      importFile.value = file
+    }
+  } finally {
+    target.value = ''
   }
 }
 
@@ -2627,6 +2892,10 @@ const handleImportDrop = (e: DragEvent) => {
 }
 
 const submitImportSkill = async () => {
+  if (saving.value) {
+    showToast('文件保存中，请稍候再导入', 'warning')
+    return
+  }
   if (!importFile.value) {
     showToast('请选择或拖入要导入的压缩技能包', 'warning')
     return
@@ -2657,6 +2926,16 @@ const submitImportSkill = async () => {
     importingSkill.value = false
   }
 }
+
+// useUser 的权限是异步注入的：挂载时若 canManagePlatformSkills 还是 false，首屏不会
+// 请求 admin-only 的绑定 / 审核队列 / 已发布列表。权限就绪后必须补拉，否则角标
+// 一直是 0、绑定情况也永远不显示。
+watch(canManagePlatformSkills, (canManage) => {
+  if (!canManage || props.personalOnly) return
+  void fetchSkillBindings()
+  void fetchPublicationQueue(true)
+  void fetchPublications(true)
+})
 
 onMounted(() => {
   // 平台技能列表对登录用户可读（没有写权限时只读），因此只按 personalOnly 决定是否加载
@@ -2717,6 +2996,23 @@ onUnmounted(() => {
   document.removeEventListener('keydown', handleDrawerKeydown)
   mobileBreakpointMql?.removeEventListener('change', onMobileBreakpointChange)
   mobileBreakpointMql = null
+  if (skillPathCopiedTimer) {
+    clearTimeout(skillPathCopiedTimer)
+    skillPathCopiedTimer = null
+  }
+  if (commandCopiedTimer) {
+    clearTimeout(commandCopiedTimer)
+    commandCopiedTimer = null
+  }
+  invalidateDetailRequests()
+  invalidatePublicationReviewRequests()
+  skillDrawerStatsRequestSeq += 1
+  skillsRequestSeq += 1
+  personalSkillsRequestSeq += 1
+  publicationQueueRequestSeq += 1
+  publicationsRequestSeq += 1
+  skillBindingsRequestSeq += 1
+  shareMenuCountsRequestSeq += 1
   disposeSkillDrawerChart()
   if (distChartInstance) {
     distChartInstance.dispose()
@@ -3001,8 +3297,9 @@ onUnmounted(() => {
             v-for="item in publicationQueue"
             :key="item.version_id"
             type="button"
-            class="flex w-full items-start justify-between rounded-xl border px-3 py-3 text-left transition-colors"
+            class="flex w-full items-start justify-between rounded-xl border px-3 py-3 text-left transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             :class="activePublicationReview?.version_id === item.version_id ? 'border-primary bg-primary/5' : 'border-gray-200 hover:border-primary/20 hover:bg-gray-50'"
+            :disabled="publicationReviewAction"
             @click="openPublicationReviewDetail(item.version_id)"
           >
             <span class="min-w-0">
@@ -3018,7 +3315,7 @@ onUnmounted(() => {
             <button
               type="button"
               class="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-semibold text-gray-700"
-              @click="activePublicationReview = null"
+              @click="clearActivePublicationReview"
             >← 待审列表</button>
             <span class="min-w-0 flex-1 truncate text-xs text-gray-400">审核详情</span>
           </div>
@@ -3075,8 +3372,8 @@ onUnmounted(() => {
             placeholder="驳回时填写原因；通过时可留空"
           />
           <div class="mt-3 grid grid-cols-2 gap-2 sm:flex sm:justify-end">
-            <button type="button" class="rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50" :disabled="publicationReviewAction" @click="rejectPublicationReview">驳回</button>
-            <button type="button" class="rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-white hover:bg-primary-dark disabled:opacity-50" :disabled="publicationReviewAction" @click="approvePublicationReview">通过并发布</button>
+            <button type="button" class="rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50" :disabled="publicationReviewAction || publicationReviewDetailLoading" @click="rejectPublicationReview">驳回</button>
+            <button type="button" class="rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-white hover:bg-primary-dark disabled:opacity-50" :disabled="publicationReviewAction || publicationReviewDetailLoading" @click="approvePublicationReview">通过并发布</button>
           </div>
         </div>
         <div v-else class="hidden min-h-32 items-center justify-center rounded-xl border border-dashed border-gray-200 text-sm text-gray-400 lg:flex">
@@ -3478,7 +3775,7 @@ onUnmounted(() => {
       <!-- 磨砂玻璃质感卡片 -->
       <div 
         v-for="skill in displaySkills" 
-        :key="skill.id"
+        :key="`${skill.scope || 'global'}:${skill.id}`"
         role="button"
         tabindex="0"
         :aria-label="skillCardAriaLabel(skill)"
@@ -3599,7 +3896,8 @@ onUnmounted(() => {
               <input 
                 type="checkbox" 
                 :checked="isSkillEnabled(skill.enabled)"
-                @change="toggleSkillStatus(skill)"
+                :disabled="isSkillToggling(skill)"
+                @change="toggleSkillStatus(skill, $event)"
                 class="peer sr-only"
               >
               <div class="peer h-4 w-7 rounded-full bg-gray-200 after:absolute after:left-[2px] after:top-[2px] after:h-3 after:w-3 after:rounded-full after:border after:border-gray-300 after:bg-white after:transition-all after:content-[''] peer-checked:bg-primary peer-checked:after:translate-x-full peer-checked:after:border-white peer-focus:outline-none dark:bg-gray-700"></div>
@@ -3798,8 +4096,9 @@ onUnmounted(() => {
                 <input
                   type="checkbox"
                   :checked="isSkillEnabled(skill.enabled)"
+                  :disabled="isSkillToggling(skill)"
                   class="peer sr-only"
-                  @change="toggleSkillStatus(skill)"
+                  @change="toggleSkillStatus(skill, $event)"
                 />
                 <div class="peer h-4 w-7 rounded-full bg-gray-200 after:absolute after:left-[2px] after:top-[2px] after:h-3 after:w-3 after:rounded-full after:border after:border-gray-300 after:bg-white after:transition-all after:content-[''] peer-checked:bg-primary peer-checked:after:translate-x-full peer-checked:after:border-white dark:bg-gray-700"></div>
               </label>
@@ -3862,7 +4161,7 @@ onUnmounted(() => {
           <tbody class="divide-y divide-gray-200 text-sm">
             <tr 
               v-for="skill in displaySkills" 
-              :key="skill.id"
+              :key="`${skill.scope || 'global'}:${skill.id}`"
               :aria-disabled="skillLockInfoFor(skill) ? 'true' : undefined"
               :data-content-lock="skillLockInfoFor(skill)?.code || undefined"
               :role="skillLockInfoFor(skill) ? 'button' : undefined"
@@ -4022,7 +4321,8 @@ onUnmounted(() => {
                     <input 
                       type="checkbox" 
                       :checked="isSkillEnabled(skill.enabled)"
-                      @change="toggleSkillStatus(skill)"
+                      :disabled="isSkillToggling(skill)"
+                      @change="toggleSkillStatus(skill, $event)"
                       class="sr-only peer"
                     >
                     <div class="w-7 h-4 bg-gray-200 dark:bg-gray-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-primary"></div>
@@ -4775,10 +5075,14 @@ onUnmounted(() => {
                   </div>
 
                   <div
-                    v-else
+                    v-else-if="isMarkdownFile"
                     class="skill-editor-preview markdown-preview flex-1 overflow-y-auto"
                     v-html="renderedMarkdown"
                   ></div>
+                  <pre
+                    v-else
+                    class="skill-editor-preview flex-1 overflow-auto p-4 text-xs leading-relaxed font-mono text-gray-700 dark:text-gray-200 whitespace-pre"
+                  ><code>{{ editingContent }}</code></pre>
                 </div>
 
                 <!-- 状态栏 -->
@@ -5458,7 +5762,7 @@ onUnmounted(() => {
       发布历史
     </button>
     <div
-      v-if="actionMenu.skill.scope === 'personal'"
+      v-if="hasFirstActionMenuGroup(actionMenu.skill)"
       class="my-1 border-t border-gray-200"
     ></div>
     <button
@@ -5536,7 +5840,12 @@ onUnmounted(() => {
           >关闭</button>
         </div>
         <div class="space-y-2 text-sm font-medium">
-          <div v-if="actionMenu.skill.scope === 'personal'" class="divide-y divide-gray-100">
+          <!-- 平台技能管理员也要能进「发布历史」：仅当有可渲染的第一组按钮（个人技能或带谱系 ID 的平台技能）时
+               同时渲染容器与下方分割线，既不屏蔽平台管理员入口，也不给普通平台技能留下空容器。 -->
+          <div
+            v-if="hasFirstActionMenuGroup(actionMenu.skill)"
+            class="divide-y divide-gray-100"
+          >
             <button
               v-if="actionMenu.skill.scope === 'personal'"
               type="button"
@@ -5585,7 +5894,7 @@ onUnmounted(() => {
             </button>
           </div>
           <div
-            v-if="actionMenu.skill.scope === 'personal'"
+            v-if="hasFirstActionMenuGroup(actionMenu.skill)"
             class="border-t border-gray-200"
           ></div>
           <div class="divide-y divide-gray-100">

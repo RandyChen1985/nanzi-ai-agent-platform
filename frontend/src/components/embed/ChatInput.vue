@@ -25,6 +25,7 @@ import { isUserVisibleContextCompaction } from "@/composables/useContextCompacti
 import { isImageAttachment } from "@/utils/attachmentImages";
 import {
   resolveSkillScopeFromFile,
+  skillScopeIdentityKey,
   skillScopeDisplayLabel,
   skillScopeShortTag,
 } from "@/utils/skillFlowBadges";
@@ -2848,7 +2849,9 @@ const fileInputRef = ref<HTMLInputElement | null>(null);
 const attachedSkillIds = computed(() =>
   uploadedFiles.value
     .filter((f) => f.type === "skill")
-    .map((f) => String(f.url)),
+    .map((f) =>
+      skillScopeIdentityKey(resolveSkillScopeFromFile(f), String(f.url)),
+    ),
 );
 
 const attachedSkills = computed(() =>
@@ -3071,10 +3074,10 @@ const closePlusCascadesOnHover = () => {
 };
 
 const mountSkillFromCascade = (skill: SkillItem) => {
-  if (attachedSkillIds.value.includes(skill.id)) {
+  const scope = skill.scope === "personal" ? "personal" : "global";
+  if (attachedSkillIds.value.includes(skillScopeIdentityKey(scope, skill.id))) {
     return;
   }
-  const scope = skill.scope === "personal" ? "personal" : "global";
   uploadedFiles.value.push({
     type: "skill",
     url: skill.id,

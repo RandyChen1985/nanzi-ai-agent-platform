@@ -26,7 +26,11 @@ def _read(relative: str) -> str:
 def test_platform_skill_list_keeps_forbidden_flag():
     """列表端点必须继续返回 forbidden 标记（被禁技能不过滤，但要能识别）。"""
     source = _read("app/api/portal/endpoints/skills.py")
-    assert 'meta["forbidden"] = str(item) in forbidden_skill_ids' in source
+    assert "forbidden_skill_ids_fold = {" in source
+    assert (
+        'meta["forbidden"] = str(item).strip().casefold() in forbidden_skill_ids_fold'
+        in source
+    )
 
 
 def test_platform_skill_detail_returns_forbidden():

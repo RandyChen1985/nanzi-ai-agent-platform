@@ -532,3 +532,24 @@ def test_drop_forbidden_skill_items_scope_check_matches_sanitizer():
     assert policy_source.count("def is_personal_skill_attachment") == 0, (
         "不得在 policy 里复制一份判定实现"
     )
+
+
+def test_legacy_personal_skill_seed_platform_copy_is_guarded(skills_root, tmp_path, monkeypatch):
+    """历史上 AgentScope 打在个人技能根 .seed 里的公共技能副本也要受禁用读守卫约束。"""
+    private_root = tmp_path / "workspace"
+    legacy_skill = private_root / "skills" / ".seed" / "alpha"
+    legacy_skill.mkdir(parents=True)
+    (legacy_skill / "SKILL.md").write_text("---\nname: alpha\n---\n", encoding="utf-8")
+    personal_skill = private_root / "skills" / ".seed" / "my-own"
+    personal_skill.mkdir()
+    (personal_skill / "SKILL.md").write_text("---\nname: my-own\n---\n", encoding="utf-8")
+    monkeypatch.setattr(fs_access, "get_user_private_workspace_root", lambda _u: str(private_root))
+    skill_policy.remember_forbidden_skill_ids(1, {"alpha"})
+
+    assert fs_access.is_forbidden_platform_skill_path(
+        str(legacy_skill / "SKILL.md"), USER_INFO
+    ) is True
+    # 不是当前平台技能的同 ID 个人 .seed 技能不受影响
+    assert fs_access.is_forbidden_platform_skill_path(
+        str(personal_skill / "SKILL.md"), USER_INFO
+    ) is False

@@ -217,3 +217,80 @@ def test_skill_md_edit_endpoints_invalidate_cache():
         source = (root / rel).read_text(encoding="utf-8")
         assert "invalidate_skill_discovery_cache" in source, rel
         assert 'reason="edit_skill_md"' in source, rel
+
+
+@pytest.mark.asyncio
+async def test_cross_worker_access_version_change_drops_discovery_cache(skills_root, monkeypatch):
+    """权限版本号前进时，不只是禁用集合缓存，技能发现缓存也要立刻失效。"""
+    from app.services.ai.skills import policy
+
+    ws.discover_platform_skill_paths()
+    assert ws.skill_discovery_cache_stats()["entries"] > 0
+
+    class _Redis:
+        async def get(self, _key):
+            return b"42"
+
+    monkeypatch.setattr(policy, "_seen_skill_access_cache_version", "41")
+    await policy.sync_skill_access_cache_version(redis=_Redis())
+
+    assert policy._seen_skill_access_cache_version == "42"
+    assert ws.skill_discovery_cache_stats()["entries"] == 0
+
+
+@pytest.mark.asyncio
+async def test_access_version_rollback_still_invalidates_cached_permissions(monkeypatch):
+    """Redis 版本键丢失后重新从 1 递增，不能因为数值比旧版本小就忽略权限变更。"""
+    from app.services.ai.skills import policy
+
+    policy.remember_forbidden_skill_ids(1, {"secret"})
+    assert policy._forbidden_skill_cache
+
+    class _Redis:
+        async def get(self, _key):
+            return b"1"
+
+    monkeypatch.setattr(policy, "_seen_skill_access_cache_version", "41")
+    await policy.sync_skill_access_cache_version(redis=_Redis())
+
+    assert policy._seen_skill_access_cache_version == "1"
+    assert not policy._forbidden_skill_cache
+
+
+@pytest.mark.asyncio
+async def test_bump_clears_local_skill_caches_even_with_unseen_remote_version(
+    skills_root, monkeypatch
+):
+    """本 Worker 没看见别的 Worker 的 bump 时，自己的内容写 bump 不能把那次失效吞掉。"""
+    from app.services.ai.skills import policy
+
+    ws.discover_platform_skill_paths()
+    policy.remember_forbidden_skill_ids(1, {"secret"})
+    assert ws.skill_discovery_cache_stats()["entries"] > 0
+    assert policy._forbidden_skill_cache
+
+    class _Redis:
+        async def incr(self, _key):
+            return 43
+
+    monkeypatch.setattr(policy, "_seen_skill_access_cache_version", "1")
+    await policy.bump_skill_access_cache_version(redis=_Redis())
+
+    assert policy._seen_skill_access_cache_version == "43"
+    assert ws.skill_discovery_cache_stats()["entries"] == 0
+    assert not policy._forbidden_skill_cache
+
+
+@pytest.mark.asyncio
+async def test_stable_forbidden_lookup_syncs_access_version(monkeypatch):
+    """沙箱 ensure 的 stable 路径不能漏掉跨 Worker 版本同步。"""
+    from unittest.mock import AsyncMock
+    from app.services.ai.skills import policy
+
+    sync = AsyncMock()
+    monkeypatch.setattr(policy, "sync_skill_access_cache_version", sync)
+    monkeypatch.setattr(policy, "get_forbidden_skill_ids", AsyncMock(return_value=set()))
+
+    await policy.get_forbidden_skill_ids_stable(1)
+
+    sync.assert_awaited_once()

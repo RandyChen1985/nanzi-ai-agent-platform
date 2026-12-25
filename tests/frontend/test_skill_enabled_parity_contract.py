@@ -90,5 +90,8 @@ def test_legacy_enabled_comparisons_do_not_come_back():
 def test_toggle_still_writes_frontmatter_strings():
     """统一判定不能顺手把写回值改成布尔——toggle 接口要的是 'true'/'false' 字符串。"""
     text = (FRONTEND / "views/SkillsManagement.vue").read_text(encoding="utf-8")
-    assert "const newStatus = !isSkillEnabled(skill.enabled) ? 'true' : 'false'" in text
+    assert "const wasEnabled = isSkillEnabled(currentSkill.enabled)" in text
+    assert "const newStatus = wasEnabled ? 'false' : 'true'" in text
     assert "/toggle?enabled=${newStatus === 'true'}" in text
+    # DOM 已被浏览器翻过但接口失败/异常时要把 checkbox 拨回原状态
+    assert "checkbox.checked = wasEnabled" in text

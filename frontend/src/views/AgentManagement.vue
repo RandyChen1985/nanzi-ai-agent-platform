@@ -67,6 +67,7 @@ import {
   ShieldCheckIcon,
 } from "@heroicons/vue/24/outline";
 import { isSkillEnabled } from '@/utils/skillEnabled'
+import { isSkillForbidden } from '@/utils/skillForbidden'
 import { agentSystemApi } from '../api/agent'
 import AgentSystemPublishModal from '../components/agent/AgentSystemPublishModal.vue'
 import AgentSystemUnpublishModal from '../components/agent/AgentSystemUnpublishModal.vue'
@@ -4727,6 +4728,12 @@ const toggleSkill = (skillId: string) => {
   if (index > -1) {
     skills.splice(index, 1);
   } else {
+    const candidate = availableSkills.value.find((skill) => String(skill.id) === String(skillId));
+    if (isSkillForbidden(candidate)) {
+      // 后端清单已标 forbidden：禁用的平台技能挂上也会被丢弃，前端直接拦住并说明原因。
+      showToast('该技能已被禁用，无法勾选', 'warning');
+      return;
+    }
     skills.push(skillId);
   }
   versionForm.value.skills = skills;
@@ -4737,10 +4744,15 @@ const toggleSkill = (skillId: string) => {
  *
  * 只动本组的 id：白名单是硬边界，用户要的是「这一组全要」而不是「全选所有技能」。
  */
-const toggleSkillGroup = (scope: string, select: boolean) => {
+const toggleSkillGroup = (scope: string, select: boolean, targetIds?: string[]) => {
   if (!canEditVersion.value || !versionForm.value.skills_custom) return;
+  if (targetIds !== undefined && targetIds.length === 0) return;
+  const targetIdSet = targetIds !== undefined ? new Set(targetIds.map(String)) : null;
   const ids = enabledSkills.value
     .filter((skill) => (skill.scope === 'personal' ? 'personal' : 'global') === scope)
+    .filter((skill) => !targetIdSet || targetIdSet.has(String(skill.id || '')))
+    // 「全选本组」跳过被禁用的平台技能；取消全选时照常把历史已选的禁用项一并移除。
+    .filter((skill) => !select || !isSkillForbidden(skill))
     .map((skill) => String(skill.id || ''))
     .filter(Boolean);
   if (!ids.length) return;

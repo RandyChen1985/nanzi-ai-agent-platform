@@ -23,6 +23,7 @@ import { normalizeMarkdownTheme, type MarkdownTheme } from '@/types/markdownThem
 import { mcpToolDisplayName } from '../../utils/mcpToolDisplayName';
 import { getTemperatureGuidance } from '../../utils/temperatureGuidance';
 import { selectableLlmModels } from '../../utils/modelSelect';
+import { FORBIDDEN_SKILL_BADGE, forbiddenSkillReason, isSkillForbidden } from '@/utils/skillForbidden';
 
 type VersionConfigStep = 'agent' | 'model' | 'tools' | 'prompt' | 'welcome' | 'review';
 type ToolGroup = { label: string; icon: string; tools: any[] };
@@ -36,6 +37,8 @@ type SkillItem = {
   scope?: string;
   /** 个人技能与平台技能同名时为 true：勾它实际跑的是个人版（运行时「个人覆盖公共」） */
   overrides_platform?: boolean;
+  /** 公共技能清单接口下发：被禁用的平台技能不可勾选（历史已选中的允许取消） */
+  forbidden?: boolean;
 };
 
 const props = withDefaults(defineProps<{
@@ -143,8 +146,8 @@ const emit = defineEmits<{
   'update:versionConfigStep': [value: VersionConfigStep];
   toggleTool: [name: string];
   toggleSkill: [skillId: string];
-  /** 整组全选 / 取消：scope 区分公共与个人 */
-  toggleSkillGroup: [scope: string, select: boolean];
+  /** 整组全选 / 取消：scope 区分公共与个人，targetIds 可选限定当前搜索/筛选视图中的技能 */
+  toggleSkillGroup: [scope: string, select: boolean, targetIds?: string[]];
   setSkillsCustom: [enabled: boolean];
   toggleSelectAllMcp: [serverName: string, tools: any[]];
   toggleSelectAllStatic: [label: string];
@@ -200,11 +203,29 @@ const skillGroups = computed(() => {
     { scope: 'global' as const, title: '平台技能', items: global },
   ]
     .filter((bucket) => bucket.items.length > 0)
-    .map((bucket) => ({
-      ...bucket,
-      allSelected: bucket.items.every((skill) => props.isSkillSelected(skill.id)),
-    }));
+    .map((bucket) => {
+      const selectable = bucket.items.filter((skill) => !isSkillForbidden(skill));
+      const hasSelectedForbidden = bucket.items.some(
+        (skill) => isSkillForbidden(skill) && props.isSkillSelected(skill.id)
+      );
+      return {
+        ...bucket,
+        // 被禁技能不在「全选」集合内：跳过它们；若历史版本已经选中过某被禁项，
+        // 仍允许通过「取消全选」把它一并移除。
+        allSelected: (() => {
+          if (selectable.length > 0) {
+            return selectable.every((skill) => props.isSkillSelected(skill.id));
+          }
+          return hasSelectedForbidden;
+        })(),
+        canToggleAll: selectable.length > 0 || hasSelectedForbidden,
+      };
+    });
 });
+
+/** 被禁且未选中的技能不可点；已经选过的允许勾掉（否则历史配置永远摘不掉）。 */
+const isSkillLocked = (skill: SkillItem) =>
+  isSkillForbidden(skill) && !props.isSkillSelected(skill.id);
 
 /** 技能来源页签：我的技能 / 平台技能 */
 const activeSkillScope = ref<'personal' | 'global'>('personal');
@@ -216,6 +237,7 @@ const skillScopeTabs = computed(() =>
     items: group.items,
     count: group.items.length,
     allSelected: group.allSelected,
+    canToggleAll: group.canToggleAll,
   }))
 );
 
@@ -230,7 +252,7 @@ const activeSkillTab = computed(() => {
   const tabs = skillScopeTabs.value;
   const hit = tabs.find((tab) => tab.scope === activeSkillScope.value);
   if (hit) return hit;
-  return tabs[0] ?? { scope: 'global' as const, title: '平台技能', items: [] as SkillItem[], count: 0, allSelected: false };
+  return tabs[0] ?? { scope: 'global' as const, title: '平台技能', items: [] as SkillItem[], count: 0, allSelected: false, canToggleAll: false };
 });
 
 /**
@@ -1924,19 +1946,24 @@ const externalCreationMissingFields = computed(() => {
                     <button
                       type="button"
                       class="ml-auto text-[10px] text-primary hover:underline disabled:text-gray-300 disabled:no-underline"
-                      :disabled="!canEditVersion"
-                      @click="emit('toggleSkillGroup', activeSkillTab.scope, !activeSkillTab.allSelected)"
+                      :disabled="!canEditVersion || !activeSkillTab.canToggleAll"
+                      @click="emit('toggleSkillGroup', activeSkillTab.scope, !activeSkillTab.allSelected, activeSkillTab.items.map((item) => item.id))"
                     >{{ activeSkillTab.allSelected ? '取消全选' : '全选本组' }}</button>
                   </div>
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div
                       v-for="skill in activeSkillTab.items"
-                      :key="skill.id"
-                      @click="emit('toggleSkill', skill.id)"
+                      :key="`${skill.scope || 'global'}:${skill.id}`"
+                      @click="!isSkillLocked(skill) && emit('toggleSkill', skill.id)"
                       class="tool-card"
+                      :title="isSkillForbidden(skill) ? forbiddenSkillReason(skill, '勾选') : undefined"
                       :class="[
                         isSkillSelected(skill.id) ? 'tool-card--selected' : '',
-                        !canEditVersion ? 'opacity-90 cursor-default' : 'cursor-pointer'
+                        !canEditVersion
+                          ? 'opacity-90 cursor-default'
+                          : isSkillLocked(skill)
+                            ? 'opacity-60 cursor-not-allowed'
+                            : 'cursor-pointer'
                       ]"
                     >
                       <div class="tool-checkbox" :class="isSkillSelected(skill.id) ? 'tool-checkbox--on' : ''">
@@ -1953,6 +1980,10 @@ const externalCreationMissingFields = computed(() => {
                               ? 'bg-blue-50 text-blue-600'
                               : 'bg-emerald-50 text-emerald-600'"
                           >{{ skill.scope === 'personal' ? '个人' : '平台' }}</span>
+                          <span
+                            v-if="isSkillForbidden(skill)"
+                            class="text-[9px] px-1 rounded font-sans font-normal bg-red-50 text-red-600"
+                          >{{ FORBIDDEN_SKILL_BADGE }}</span>
                         </div>
                         <div class="text-[10px] text-gray-400 mt-0.5 font-mono flex items-center gap-1 flex-wrap">
                           <span>{{ skill.id }}</span>

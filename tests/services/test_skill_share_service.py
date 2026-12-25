@@ -197,8 +197,11 @@ class _FakeDbSession:
         self._results = list(results)
         self.added = []
         self.flushed = 0
+        self.queries = []
 
-    async def execute(self, *_args, **_kwargs):
+    async def execute(self, *args, **_kwargs):
+        if args:
+            self.queries.append(str(args[0]))
         return self._results.pop(0) if self._results else _FakeResult([])
 
     async def flush(self):
@@ -308,6 +311,8 @@ async def test_share_skill_refreshes_existing_pending(tmp_path):
     assert existing.message == "updated"
     assert existing.snapshot_path == str(Path(settings.SKILLS_DIR).parent / "skill_share_snapshots" / existing.id)
     assert Path(existing.snapshot_path).is_dir()
+    # 刷新 PENDING 行必须与接受 / 拒绝的行锁串行，否则已接受的分享会被改回 PENDING。
+    assert any("FOR UPDATE" in query for query in session.queries)
 
 
 async def test_accept_share_copies_snapshot_and_marks_accepted(tmp_path):
@@ -568,3 +573,91 @@ def test_resolve_target_skill_id_keeps_original_when_free(tmp_path):
     long_id = "b" * SKILL_ID_MAX_LENGTH
 
     assert skill_share_service.resolve_target_skill_id(str(root), long_id) == long_id
+
+
+@pytest.mark.asyncio
+async def test_share_refresh_failure_restores_existing_snapshot_and_removes_new(tmp_path):
+    """刷新多个接收人时中途通知失败：既有 PENDING 分享的旧快照必须原样恢复。"""
+    from app.models.user import User
+    from app.services.portal_notification_service import PortalNotificationService
+
+    settings = _settings(tmp_path)
+    source_root = tmp_path / "personal"
+    _write_skill(source_root, "summarizer", body="# old\n")
+    user = {"user_id": 7, "user_name": "alice"}
+    targets = [
+        User(id=9, user_name="bob", real_name="Bob", status=1),
+        User(id=10, user_name="carol", real_name="Carol", status=1),
+    ]
+    existing = _share_row(id="share-10", target_user_id=10, snapshot_path="")
+    session = _FakeDbSession(_FakeResult(targets), _FakeResult([existing]))
+
+    with patch.object(skill_share_service, "settings", settings), patch.object(
+        skill_share_service, "get_user_personal_skills_dir", return_value=str(source_root)
+    ):
+        old_snapshot = skill_share_service.create_share_snapshot(
+            source_path=str(source_root / "summarizer"), share_id="share-10"
+        )
+        existing.snapshot_path = old_snapshot.snapshot_path
+        old_content = (Path(old_snapshot.snapshot_path) / "SKILL.md").read_text(encoding="utf-8")
+        assert "# old" in old_content
+        skill_md = source_root / "summarizer" / "SKILL.md"
+        skill_md.write_text(skill_md.read_text(encoding="utf-8").replace("# old", "# new"), encoding="utf-8")
+
+        with patch.object(
+            PortalNotificationService, "create",
+            new=AsyncMock(side_effect=[None, RuntimeError("notify failed")]),
+        ):
+            with pytest.raises(RuntimeError):
+                await skill_share_service.share_skill(
+                    session, user=user, skill_id="summarizer", target_user_ids=[9, 10]
+                )
+
+    restored = Path(old_snapshot.snapshot_path) / "SKILL.md"
+    assert restored.is_file()
+    assert "# old" in restored.read_text(encoding="utf-8")
+    # 新建接收人 share-9 的快照必须被清理，不能孤零零留在磁盘上
+    new_row = next(row for row in session.added if row.target_user_id == 9)
+    assert not Path(new_row.snapshot_path).exists()
+    snapshot_root = Path(settings.SKILLS_DIR).parent / "skill_share_snapshots"
+    assert not list(snapshot_root.glob(".*rollback-*"))
+
+
+@pytest.mark.asyncio
+async def test_share_refresh_backup_move_failure_keeps_existing_snapshot(
+    tmp_path, monkeypatch
+):
+    """旧快照备份 os.replace 自己失败时，不能把未备份的旧快照当本轮写入删掉。"""
+    from app.models.user import User
+
+    settings = _settings(tmp_path)
+    source_root = tmp_path / "personal"
+    _write_skill(source_root, "summarizer", body="# old\n")
+    user = {"user_id": 7, "user_name": "alice"}
+    target = User(id=9, user_name="bob", real_name="Bob", status=1)
+    existing = _share_row(id="share-9", target_user_id=9, snapshot_path="")
+    session = _FakeDbSession(_FakeResult([target]), _FakeResult([existing]))
+
+    with patch.object(skill_share_service, "settings", settings), patch.object(
+        skill_share_service, "get_user_personal_skills_dir", return_value=str(source_root)
+    ):
+        old_snapshot = skill_share_service.create_share_snapshot(
+            source_path=str(source_root / "summarizer"), share_id="share-9"
+        )
+        existing.snapshot_path = old_snapshot.snapshot_path
+        original_content = Path(existing.snapshot_path, "SKILL.md").read_text(encoding="utf-8")
+
+        real_replace = skill_share_service.os.replace
+
+        def fail_backup(src, dst):
+            if ".rollback-" in str(dst):
+                raise OSError("backup failed")
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(skill_share_service.os, "replace", fail_backup)
+        with pytest.raises(OSError):
+            await skill_share_service.share_skill(
+                session, user=user, skill_id="summarizer", target_user_ids=[9], message="new"
+            )
+
+    assert Path(existing.snapshot_path, "SKILL.md").read_text(encoding="utf-8") == original_content

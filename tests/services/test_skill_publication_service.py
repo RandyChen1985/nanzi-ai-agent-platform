@@ -11,7 +11,10 @@ from app.services.skill_publication_service import (
     PublicationNotFoundError,
     _publication_payload,
     approve_publication,
+    _platform_skill_dir_belongs_to_other_lineage,
+    _write_platform_metadata,
     create_personal_skill_snapshot,
+    list_my_publication_summaries,
     list_published_publications,
     mark_platform_skill_publications_revoked,
     materialize_snapshot,
@@ -844,6 +847,7 @@ def test_state_transitions_take_row_locks():
         "reject_publication",
         "revoke_published_version",
         "withdraw_personal_skill_publication",
+        "submit_personal_skill",
     }
     for name in expected:
         source = inspect.getsource(getattr(svc, name))
@@ -915,3 +919,172 @@ async def test_revoke_leaves_never_published_lineage_untouched(tmp_path):
     assert count == 0
     assert publication.status == "PENDING"
     assert version.status == "PENDING"
+
+
+@pytest.mark.asyncio
+async def test_submit_failure_removes_new_snapshot(tmp_path):
+    """快照落盘后 DB/通知失败必须收回目录，否则同版本号会被永久占住。"""
+    personal_root = tmp_path / "personal"
+    _write_personal_skill(personal_root, "demo")
+    session = _FakeDbSession(_FakeResult([]), _FakeResult([]))
+    notify = AsyncMock(side_effect=RuntimeError("notify failed"))
+
+    with (
+        patch("app.services.skill_publication_service.settings", _settings(tmp_path)),
+        patch(
+            "app.services.skill_publication_service.get_user_personal_skills_dir",
+            return_value=str(personal_root),
+        ),
+        patch(
+            "app.services.skill_publication_service.notify_skill_publication_reviewers",
+            notify,
+        ),
+        pytest.raises(RuntimeError),
+    ):
+        await submit_personal_skill(session, user={"user_id": 7}, skill_id="demo")
+
+    snapshot_root = tmp_path / "skill_publication_snapshots"
+    assert not list(snapshot_root.glob("*/v1")) if snapshot_root.exists() else True
+
+
+@pytest.mark.asyncio
+async def test_my_publication_summaries_keeps_newest_duplicate_lineage():
+    """同一作者 + 同一技能有重复谱系时，按 updated_at DESC 的第一条（最新）胜出。"""
+    newer = SkillPublication(
+        id="newer", source_user_id=7, source_personal_skill_id="demo",
+        name="new", status="PUBLISHED", current_version=2,
+    )
+    older = SkillPublication(
+        id="older", source_user_id=7, source_personal_skill_id="demo",
+        name="old", status="UNPUBLISHED", current_version=1,
+    )
+    session = _FakeDbSession(_FakeResult([newer, older]), _FakeResult([]), _FakeResult([]))
+
+    summaries = await list_my_publication_summaries(session, user_id=7, skill_ids=["demo"])
+
+    assert summaries["demo"]["publication_id"] == "newer"
+    assert summaries["demo"]["name"] == "new"
+    assert summaries["demo"]["publication_status"] == "PUBLISHED"
+    # 只执行了列表查询 + 最新谱系的一次版本查询；旧谱系不应再查版本
+    assert len(session._results) == 1
+
+
+@pytest.mark.asyncio
+async def test_approve_rejects_platform_dir_owned_by_other_lineage(tmp_path):
+    publication, version, skill_dir, _snapshot = _pair(
+        tmp_path, publication_status="PENDING", version_status="PENDING",
+        current_version=None, materialized=False,
+    )
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: demo\nplatform_skill_id: other-platform-id\n---\n\n# theirs\n",
+        encoding="utf-8",
+    )
+    session = _FakeDbSession(_FakeResult([(version, publication)]))
+
+    with patch("app.services.skill_publication_service.settings", _settings(tmp_path)):
+        with pytest.raises(PublicationConflictError):
+            await approve_publication(session, version_id="version-1", reviewer={"user_id": 1})
+
+    assert version.status == "PENDING"
+    assert publication.current_version is None
+    assert "theirs" in (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_write_platform_metadata_strips_bom_and_keeps_nested_yaml(tmp_path):
+    skill_dir = tmp_path / "global" / "demo"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "\ufeff---\nname: demo\nmetadata:\n  enabled: false\n---\n\n# body\n",
+        encoding="utf-8",
+    )
+
+    _write_platform_metadata(
+        skill_dir, platform_skill_id="public-demo", version_number=3, publication_id="pub-1"
+    )
+
+    content = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert not content.startswith("\ufeff")
+    assert content.startswith("---\nname: demo\n")
+    assert "\n  enabled: false\n" in content
+    assert content.count("platform_skill_id:") == 1
+    # 顶层 enabled 被平台置为 true，不能动嵌套 metadata.enabled
+    assert "\nenabled: true\n" in content
+    assert "\nmetadata:\n  enabled: false\n" in content
+
+
+def test_platform_dir_lineage_prefers_publication_id_over_stale_platform_id(tmp_path):
+    """旧版 rename 没同步 frontmatter.platform_skill_id 的存量目录仍属于本谱系。"""
+    target = tmp_path / "demo"
+    target.mkdir()
+    (target / "SKILL.md").write_text(
+        "---\nname: demo\nplatform_skill_id: old-name\npublication_id: publication-1\n---\n",
+        encoding="utf-8",
+    )
+
+    assert _platform_skill_dir_belongs_to_other_lineage(
+        target, platform_skill_id="new-name", publication_id="publication-1"
+    ) is False
+    assert _platform_skill_dir_belongs_to_other_lineage(
+        target, platform_skill_id="old-name", publication_id="another-publication"
+    ) is True
+
+
+def test_defer_disk_action_works_on_real_sqlalchemy_session_commit_and_rollback():
+    """真实 SQLAlchemy 2.x Session 上 commit/rollback 不得触发 deque mutated during iteration。"""
+    from types import SimpleNamespace
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import sessionmaker
+
+    from app.services.skill_publication_service import _defer_disk_action
+
+    engine = create_engine("sqlite:///:memory:")
+    SessionLocal = sessionmaker(bind=engine)
+    events: list[str] = []
+
+    with SessionLocal() as sync_sess:
+        async_wrapper = SimpleNamespace(sync_session=sync_sess)
+
+        # 1. 同事务注册多条回调并 commit：按 FIFO 执行 on_commit，不触发 on_rollback
+        sync_sess.execute(text("SELECT 1"))
+        _defer_disk_action(
+            async_wrapper,
+            on_commit=lambda: events.append("c1"),
+            on_rollback=lambda: events.append("r1"),
+        )
+        _defer_disk_action(
+            async_wrapper,
+            on_commit=lambda: events.append("c2"),
+            on_rollback=lambda: events.append("r2"),
+        )
+        sync_sess.commit()
+        assert events == ["c1", "c2"]
+
+        # 2. 再次开启事务并 rollback：按 LIFO 执行 on_rollback，不重复触发旧回调
+        events.clear()
+        sync_sess.execute(text("SELECT 1"))
+        _defer_disk_action(
+            async_wrapper,
+            on_commit=lambda: events.append("c3"),
+            on_rollback=lambda: events.append("r3"),
+        )
+        _defer_disk_action(
+            async_wrapper,
+            on_commit=lambda: events.append("c4"),
+            on_rollback=lambda: events.append("r4"),
+        )
+        sync_sess.rollback()
+        assert events == ["r4", "r3"]
+
+        # 3. rollback 后复用同一 session 再注册并 commit：只执行本轮回调
+        events.clear()
+        sync_sess.execute(text("SELECT 1"))
+        _defer_disk_action(
+            async_wrapper,
+            on_commit=lambda: events.append("c5"),
+            on_rollback=lambda: events.append("r5"),
+        )
+        sync_sess.commit()
+        assert events == ["c5"]
+
+    engine.dispose()
