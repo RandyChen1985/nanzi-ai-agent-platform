@@ -21,6 +21,7 @@ const {
   formatTokenFull,
   formatTokenInputHint,
   formatTokenUsageAmount,
+  formatTokenIoRatio,
 } = loadModule('frontend/src/utils/tokenFormat.ts');
 
 const failures = [];
@@ -70,6 +71,46 @@ eq('坐标轴与紧凑格式一致', formatTokenAxis(590000), '590K');
 eq('完整千分位', formatTokenFull(590000), '590,000');
 eq('消息用量 590K tok', formatTokenUsageAmount(590000), '590K tok');
 eq('输入提示 590K', formatTokenInputHint(590000), '约合 590K Token（590,000）');
+
+// 7. 输入 / 输出占比：保留两位小数 + 极小非零值兜底（用户反馈现场）
+const reported = formatTokenIoRatio(1_219_605_652, 5_330_000);
+eq('用户现场标签', reported.label, '入 99.56% · 出 0.44%');
+eq('用户现场输入文案', reported.promptText, '99.56%');
+eq('用户现场输出文案', reported.completionText, '0.44%');
+check(
+  '用户现场进度条不再把输出压成 0',
+  reported.completionPercent > 0.43 && reported.completionPercent < 0.44,
+  `实际 completionPercent=${reported.completionPercent}`,
+);
+check(
+  '用户现场进度条两段之和等于 100',
+  Math.abs(reported.promptPercent + reported.completionPercent - 100) < 1e-9,
+  `实际和=${reported.promptPercent + reported.completionPercent}`,
+);
+
+// 极小非零输出（占比 ≤ 0.005%）：兜底为 >99.99% / <0.01%，不误显 0.00%
+const tinyOut = formatTokenIoRatio(1_000_000_000, 10_000);
+eq('极小非零输出标签', tinyOut.label, '入 >99.99% · 出 <0.01%');
+check('极小非零输出进度条保持正数', tinyOut.completionPercent > 0, `实际 ${tinyOut.completionPercent}`);
+
+// 极小非零输入（反向对称）
+const tinyIn = formatTokenIoRatio(10_000, 1_000_000_000);
+eq('极小非零输入标签', tinyIn.label, '入 <0.01% · 出 >99.99%');
+check('极小非零输入进度条保持正数', tinyIn.promptPercent > 0, `实际 ${tinyIn.promptPercent}`);
+
+// 边界：恰好 0.005%（四舍五入万分比会进到 10000），也应触发兜底而非 0.00%
+const halfBpOut = formatTokenIoRatio(99_995, 5);
+eq('0.005% 输出触发兜底', halfBpOut.label, '入 >99.99% · 出 <0.01%');
+
+// 常规比例：万分比定点计算保证相加严格等于 100.00%
+eq('2:1 占比和为 100.00%', formatTokenIoRatio(2, 1).label, '入 66.67% · 出 33.33%');
+eq('1:1 占比', formatTokenIoRatio(1, 1).label, '入 50.00% · 出 50.00%');
+
+// 全零与单侧为零
+eq('全零占比', formatTokenIoRatio(0, 0).label, '入 0.00% · 出 0.00%');
+eq('仅输入占比', formatTokenIoRatio(1000, 0).label, '入 100.00% · 出 0.00%');
+eq('仅输出占比', formatTokenIoRatio(0, 1000).label, '入 0.00% · 出 100.00%');
+eq('空值与负数归零', formatTokenIoRatio(null, -100).label, '入 0.00% · 出 0.00%');
 
 if (failures.length > 0) {
   console.error(`token_format: ${failures.length} 项失败`);

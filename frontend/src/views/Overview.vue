@@ -737,7 +737,7 @@ import RecentCallsCard from "../components/dashboard/RecentCallsCard.vue";
 import OverviewDetailDrawer from "../components/dashboard/OverviewDetailDrawer.vue";
 import DeploymentChecklist from "../components/system/DeploymentChecklist.vue";
 import DateRangePicker from "@/components/common/DateRangePicker.vue";
-import { formatTokenCompact } from "@/utils/tokenFormat";
+import { formatTokenCompact, formatTokenIoRatio } from "@/utils/tokenFormat";
 import { buildRangePresets, formatDayKey, startOfDay } from "@/utils/dateRange";
 import { formatRelativeTime } from "@/utils/date";
 import { userInitialOf } from "@/utils/userInitial";
@@ -1025,17 +1025,14 @@ const avgApiLatencyMs = computed(() => Number(stats.value?.avg_response_time || 
 const totalTokens = computed(() => Number(stats.value?.total_tokens || 0));
 const promptTokens = computed(() => Number(stats.value?.prompt_tokens || 0));
 const completionTokens = computed(() => Number(stats.value?.completion_tokens || 0));
-const promptTokenPercent = computed(() => {
-  const sum = promptTokens.value + completionTokens.value;
-  if (sum <= 0) return 0;
-  return Math.round((promptTokens.value / sum) * 100);
-});
-const completionTokenPercent = computed(() =>
-  promptTokens.value + completionTokens.value > 0 ? 100 - promptTokenPercent.value : 0,
+const tokenIoRatio = computed(() =>
+  formatTokenIoRatio(promptTokens.value, completionTokens.value),
 );
+const promptTokenPercent = computed(() => tokenIoRatio.value.promptPercent);
+const completionTokenPercent = computed(() => tokenIoRatio.value.completionPercent);
 const tokenRatioFoot = computed(() => {
   if (promptTokens.value + completionTokens.value <= 0) return "含输入与输出";
-  return `入 ${promptTokenPercent.value}% · 出 ${completionTokenPercent.value}%`;
+  return tokenIoRatio.value.label;
 });
 
 const totalUsers = computed(() => Number(stats.value?.total_users || 0));

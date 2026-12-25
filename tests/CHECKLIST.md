@@ -2,6 +2,11 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-25 Token 统计与概览页输入/输出占比精度提升（保留两位小数 + 极小非零值兜底）
+
+|---|---|---|---|---|---|
+| 解决用户反馈 `/dashboard/token-stats` 中实际输出 5.33M / 1.22B（约 0.435%）被整数四舍五入显示为「入 100% · 出 0%」的问题，并同步修复概览页同源计算：① `frontend/src/utils/tokenFormat.ts` 新增 `formatTokenIoRatio`，采用万分比定点计算保留两位小数（如 `入 99.56% · 出 0.44%`，两项之和恒为 `100.00%`），当一侧非零但占比 ≤ 0.005%（四舍五入将被压成 `0.00%`）时兜底展示 `<0.01%` 与 `>99.99%`，双色进度条宽度同步使用精确小数百分比；② `TokenStats.vue` 与 `Overview.vue` 统一接入 `formatTokenIoRatio`，`MetricMiniCard.vue` 脚注补 `:title` 避免窄屏截断不可读；③ 补齐真实 TS 模块行为测试与两页接入契约 | 前端：`frontend/src/utils/tokenFormat.ts`、`frontend/src/views/TokenStats.vue`、`frontend/src/views/Overview.vue`、`frontend/src/components/dashboard/MetricMiniCard.vue`；测试：`tests/frontend/token_format.mjs`、`tests/frontend/test_token_format_contract.py`、`tests/CHECKLIST.md` | 用户反馈 `/dashboard/token-stats` 卡片标签显示「入 100% · 出 0%」易误导，要求放开精度保留两位小数，并确认连同概览页同源逻辑与极小非零值兜底一并修复 | 前端定向：`node --no-warnings tests/frontend/token_format.mjs` 通过；`pytest --confcutdir=tests/frontend` 6 个直接相关契约文件（`test_token_format_contract.py`、`test_token_stats_page_contract.py`、`test_overview_redesign_contract.py`、`test_date_range_picker_rollout_contract.py`、`test_overview_header_contract.py`、`test_token_stats_image_usage_contract.py`）合计 **49 passed**；`node tests/frontend/compile_vue_templates.cjs` **406 SFC / 0 problems**；`cd frontend && node --max-old-space-size=8192 ./node_modules/vue-tsc/bin/vue-tsc.js -b` **exit 0**；`git diff --check` 无告警。**未跑**：后端测试（纯前端改动）、前端全量契约、`./dev.sh` 与 `git commit` | ⚠️ 待用户自行 `./dev.sh` 后实机验收（重点：`/dashboard/token-stats` 主角卡与概览页 Token 卡片均显示两位小数占比如 `入 99.56% · 出 0.44%`，底部双色比例条输出段可见） | 2026-12-25 |
+
 ## 2026-12-25 技能全链路修复 · 第四轮深度 Review 补修（P0 绕过 + 事务后置清理 + 前端审核竞态）
 
 |---|---|---|---|---|---|

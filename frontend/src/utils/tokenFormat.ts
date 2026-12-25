@@ -144,3 +144,88 @@ export function formatTokenUsageTooltip(
   return lines.join("\n")
 }
 
+export interface TokenIoRatio {
+  /** 输入占比（0~100 数值，用于进度条宽度） */
+  promptPercent: number;
+  /** 输出占比（0~100 数值，用于进度条宽度） */
+  completionPercent: number;
+  /** 输入占比展示文案（保留两位小数，极小非零值兜底） */
+  promptText: string;
+  /** 输出占比展示文案（保留两位小数，极小非零值兜底） */
+  completionText: string;
+  /** 组合标签文案，如 "入 99.56% · 出 0.44%" */
+  label: string;
+}
+
+/**
+ * 计算输入 / 输出 Token 占比（保留两位小数，万分比定点计算保证和为 100.00%）。
+ *
+ * 当一侧大于 0 但占比极小、四舍五入后会被压成 0.00% 时（占比 ≤ 0.005%），
+ * 兜底展示为 `<0.01%` 与 `>99.99%`，避免让用户误以为完全没有输入或输出。
+ */
+export function formatTokenIoRatio(
+  promptTokens?: number | null,
+  completionTokens?: number | null,
+): TokenIoRatio {
+  const prompt = normalizeTokenCount(promptTokens)
+  const completion = normalizeTokenCount(completionTokens)
+  const sum = prompt + completion
+
+  if (sum <= 0) {
+    return {
+      promptPercent: 0,
+      completionPercent: 0,
+      promptText: "0.00%",
+      completionText: "0.00%",
+      label: "入 0.00% · 出 0.00%",
+    }
+  }
+
+  if (completion === 0) {
+    return {
+      promptPercent: 100,
+      completionPercent: 0,
+      promptText: "100.00%",
+      completionText: "0.00%",
+      label: "入 100.00% · 出 0.00%",
+    }
+  }
+
+  if (prompt === 0) {
+    return {
+      promptPercent: 0,
+      completionPercent: 100,
+      promptText: "0.00%",
+      completionText: "100.00%",
+      label: "入 0.00% · 出 100.00%",
+    }
+  }
+
+  const promptPercent = Number(((prompt / sum) * 100).toFixed(4))
+  const completionPercent = Number((100 - promptPercent).toFixed(4))
+
+  const promptBp = Math.round((prompt / sum) * 10000)
+  const completionBp = 10000 - promptBp
+
+  let promptText: string
+  let completionText: string
+  if (promptBp === 10000) {
+    promptText = ">99.99%"
+    completionText = "<0.01%"
+  } else if (completionBp === 10000) {
+    promptText = "<0.01%"
+    completionText = ">99.99%"
+  } else {
+    promptText = `${(promptBp / 100).toFixed(2)}%`
+    completionText = `${(completionBp / 100).toFixed(2)}%`
+  }
+
+  return {
+    promptPercent,
+    completionPercent,
+    promptText,
+    completionText,
+    label: `入 ${promptText} · 出 ${completionText}`,
+  }
+}
+
