@@ -915,3 +915,23 @@ def test_save_layout_does_not_wait_for_report_metrics_before_finishing():
     assert 'return "saved"' in persist_body
     assert "await loadReportMetrics()" not in persist_body
     assert "void loadReportMetrics()" in persist_body
+
+
+def test_workbench_focus_configuration_reads_the_target_widget_state():
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+    canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
+
+    assert "useWorkbenchPersonalState()" not in page
+    assert "getWorkbenchPersonalState(widget.id)" in page
+    assert "getWorkbenchPersonalState(nextWidget.id)" in page
+    assert "focusDurationBaseline" in page
+    assert "minutes !== focusDurationBaseline.value" in page
+    assert "if (!widgetState.loaded) await widgetState.load()" in page
+    assert "await widgetState.setFocusDuration(minutes)" in page
+    assert "void widgetState.setFocusDuration(minutes)" not in page
+    assert "pendingFocusDurations.set(nextWidget.id, minutes)" in page
+    assert "await flushPendingFocusDurations()" in page
+    # 旧展示配置不再落回 widget.config；新的时长只写对应 widget 的账号状态。
+    assert "nextWidget.type === \"focus_countdown\" || nextWidget.type === \"notes\"" in page
+    assert "personal: WorkbenchPersonalState" not in canvas
+    assert ':personal="personal"' not in canvas

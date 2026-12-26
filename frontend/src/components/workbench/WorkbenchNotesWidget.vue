@@ -104,13 +104,14 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
 import { WORKBENCH_MAX_TODOS } from "@/constants/workbenchCatalog"
-import type { WorkbenchPersonalState } from "@/composables/useWorkbenchPersonalState"
+import { useWorkbenchPersonalState } from "@/composables/useWorkbenchPersonalState"
 import type { WorkbenchNoteItem, WorkbenchWidget } from "@/types/workbench"
 
-const props = defineProps<{ widget: WorkbenchWidget; personal: WorkbenchPersonalState }>()
+const props = defineProps<{ widget: WorkbenchWidget }>()
+const personal = useWorkbenchPersonalState(props.widget.id)
 
 const draftText = ref("")
-const items = computed<WorkbenchNoteItem[]>(() => props.personal.todos)
+const items = computed<WorkbenchNoteItem[]>(() => personal.todos)
 const doneCount = computed(() => items.value.filter((item) => item.done).length)
 const reachedLimit = computed(() => items.value.length >= WORKBENCH_MAX_TODOS)
 
@@ -118,17 +119,17 @@ async function addItem() {
   if (reachedLimit.value) return
   const text = draftText.value.trim()
   if (!text) return
-  const ok = await props.personal.addTodo(text)
+  const ok = await personal.addTodo(text)
   if (ok) draftText.value = ""
 }
 
 function toggleItem(id: string) {
   const item = items.value.find((it) => it.id === id)
   if (!item) return
-  void props.personal.toggleTodo(id, !item.done)
+  void personal.toggleTodo(id, !item.done)
 }
 
 function deleteItem(id: string) {
-  void props.personal.deleteTodo(id)
+  void personal.deleteTodo(id)
 }
 </script>

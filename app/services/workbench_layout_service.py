@@ -23,11 +23,9 @@ SCHEMA_VERSION = 1
 MAX_VIEWS = 8
 MAX_WIDGETS_PER_VIEW = 24
 MAX_REPORT_METRICS_BATCH = 200
-MAX_TODOS_PER_WIDGET = 50
 MAX_QUICK_LINKS_PER_WIDGET = 24
 MAX_PROMPT_CHIPS = 8
 MAX_MULTI_KPI_ITEMS = 5
-MAX_MILESTONES_PER_WIDGET = 10
 MAX_MARKDOWN_LEN = 8000
 MAX_LAYOUT_JSON_BYTES = 2 * 1024 * 1024
 MIN_WIDGET_HEIGHT_PX = 160
@@ -37,7 +35,6 @@ ALLOWED_SPANS: Set[int] = {3, 4, 6, 8, 12}
 ALLOWED_KPI_ACCENTS: Set[str] = {"blue", "emerald", "amber", "violet"}
 ALLOWED_KPI_AGGREGATIONS: Set[str] = {"first", "last", "sum", "avg"}
 SHARE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 ALLOWED_WIDGET_TYPES: Set[str] = {
     "kpi",
@@ -226,6 +223,11 @@ def _clean_text(value: Any, max_len: int, default: str = "") -> str:
 def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]:
     cfg = raw_config if isinstance(raw_config, dict) else {}
 
+    # 个人卡片的数据已迁到 user_id + widget_id 隔离的 Redis 状态；旧布局里的
+    # 演示/历史 items、milestones、focus_minutes 一律丢弃，避免旧内容继续透出。
+    if widget_type in {"notes", "focus_countdown"}:
+        return {}
+
     if widget_type == "embed_web":
         source_mode = str(cfg.get("source_mode") or "share").strip().lower()
         if source_mode not in ("share", "url"):
@@ -350,25 +352,6 @@ def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]
                 )
         return {"links": links}
 
-    if widget_type == "notes":
-        raw_items = cfg.get("items")
-        items: List[Dict[str, Any]] = []
-        if isinstance(raw_items, list):
-            for idx, item in enumerate(raw_items[:MAX_TODOS_PER_WIDGET]):
-                if not isinstance(item, dict):
-                    continue
-                text = _clean_text(item.get("text"), 200)
-                if not text:
-                    continue
-                items.append(
-                    {
-                        "id": _clean_text(item.get("id"), 64) or f"todo-{idx + 1}",
-                        "text": text,
-                        "done": bool(item.get("done", False)),
-                    }
-                )
-        return {"items": items}
-
     if widget_type == "multi_kpi":
         raw_metrics = cfg.get("metrics")
         metrics: List[Dict[str, Any]] = []
@@ -440,34 +423,6 @@ def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]
         raw_content = cfg.get("content")
         content = str(raw_content if raw_content is not None else "")[:MAX_MARKDOWN_LEN]
         return {"content": content}
-
-    if widget_type == "focus_countdown":
-        try:
-            focus_minutes = max(5, min(90, int(cfg.get("focus_minutes", 25))))
-        except (TypeError, ValueError):
-            focus_minutes = 25
-        raw_ms = cfg.get("milestones")
-        milestones: List[Dict[str, Any]] = []
-        if isinstance(raw_ms, list):
-            for idx, item in enumerate(raw_ms[:MAX_MILESTONES_PER_WIDGET]):
-                if not isinstance(item, dict):
-                    continue
-                title = _clean_text(item.get("title"), 48)
-                target_date = _clean_text(item.get("target_date"), 16)
-                if not title or not DATE_RE.match(target_date):
-                    continue
-                try:
-                    datetime.strptime(target_date, "%Y-%m-%d")
-                except ValueError:
-                    continue
-                milestones.append(
-                    {
-                        "id": _clean_text(item.get("id"), 64) or f"ms-{idx + 1}",
-                        "title": title,
-                        "target_date": target_date,
-                    }
-                )
-        return {"focus_minutes": focus_minutes, "milestones": milestones}
 
     return {}
 

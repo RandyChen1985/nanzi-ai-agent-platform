@@ -30,6 +30,44 @@ from app.services.workbench_template_service import WorkbenchTemplateService
 
 router = APIRouter()
 
+PERSONAL_WIDGET_TYPES = frozenset({"notes", "focus_countdown"})
+
+
+def _layout_has_writable_personal_widget(layout: Dict[str, Any], widget_id: str) -> bool:
+    for view in layout.get("views") or []:
+        if not isinstance(view, dict):
+            continue
+        for widget in view.get("widgets") or []:
+            if (
+                isinstance(widget, dict)
+                and widget.get("id") == widget_id
+                and widget.get("type") in PERSONAL_WIDGET_TYPES
+            ):
+                return True
+    return False
+
+
+async def _ensure_personal_widget_writable(
+    db: AsyncSession, *, user_id: int, widget_id: str
+) -> None:
+    """只允许写当前用户已保存布局中的个人卡片状态，避免任意 widget_id 扩张 Redis。"""
+    try:
+        layout = await WorkbenchLayoutService.get_layout(db, user_id=user_id)
+    except WorkbenchLayoutStorageUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    if layout.get("storage_ready") is False:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="工作台布局存储暂时不可用，请稍后重试",
+        )
+    if not _layout_has_writable_personal_widget(layout, widget_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="工作台组件不存在或已被移除",
+        )
+
 
 class WorkbenchLayoutSavePayload(BaseModel):
     active_view_id: Optional[str] = Field(default=None, max_length=64)
@@ -263,10 +301,20 @@ async def _get_personal_state_redis():
 )
 async def get_workbench_personal_state(
     user_info: Dict[str, Any] = Depends(require_api_key),
+    widget_id: str = Query(
+        ...,
+        min_length=1,
+        max_length=64,
+        description="工作台组件 ID（只传组件 ID，用户 ID 取自当前登录态）",
+    ),
 ):
     redis = await _get_personal_state_redis()
     try:
-        data = await get_personal_state(redis, user_id=int(user_info["user_id"]))
+        data = await get_personal_state(
+            redis, user_id=int(user_info["user_id"]), widget_id=widget_id
+        )
+    except WorkbenchPersonalStateValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except RedisError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -283,11 +331,18 @@ async def get_workbench_personal_state(
 async def apply_workbench_personal_state_action(
     payload: WorkbenchPersonalStateAction,
     user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
 ):
+    user_id = int(user_info["user_id"])
+    widget_id = payload.widget_id.strip()
+    # 空白 id 仍交给 service 的原有校验报 400；有效 id 必须是当前用户布局中
+    # 已保存的 notes / focus_countdown 卡片，防止任意 id 无限扩张 Redis key。
+    if widget_id:
+        await _ensure_personal_widget_writable(db, user_id=user_id, widget_id=widget_id)
     redis = await _get_personal_state_redis()
     try:
         data = await apply_personal_action(
-            redis, user_id=int(user_info["user_id"]), action=payload
+            redis, user_id=user_id, action=payload
         )
     except WorkbenchPersonalStateValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

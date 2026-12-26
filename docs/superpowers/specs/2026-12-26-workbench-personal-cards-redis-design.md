@@ -1,5 +1,7 @@
 # 工作台「今日关键待办」「专注与里程碑」账号级数据设计
 
+> 已被 [按用户 + widget id 隔离](./2026-12-27-workbench-personal-widget-state-design.md) 取代（2026-12-27）。本文保留作历史背景，当前实现口径以新设计为准。
+
 ## 背景
 
 两张卡片目前把待办、里程碑存进 `portal_workbench_layouts.layout_json` 的

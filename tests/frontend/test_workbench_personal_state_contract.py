@@ -32,20 +32,22 @@ def test_personal_state_composable_uses_dedicated_redis_endpoints():
     assert "actionQueue" in source
 
 
-def test_notes_and_focus_widgets_use_account_state_not_widget_config():
+def test_notes_and_focus_widgets_use_their_own_widget_state_not_widget_config():
     notes = _read("frontend/src/components/workbench/WorkbenchNotesWidget.vue")
     focus = _read("frontend/src/components/workbench/WorkbenchFocusCountdownWidget.vue")
     canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
     page = _read("frontend/src/views/PersonalWorkbench.vue")
 
-    assert "WorkbenchPersonalState" in notes
+    assert "useWorkbenchPersonalState" in notes
+    assert "useWorkbenchPersonalState(props.widget.id)" in notes
     assert "props.widget.config?.items" not in notes
     assert '@update-widget' not in notes
     assert "personal.addTodo(" in notes
     assert "personal.toggleTodo(" in notes
     assert "personal.deleteTodo(" in notes
 
-    assert "WorkbenchPersonalState" in focus
+    assert "useWorkbenchPersonalState" in focus
+    assert "useWorkbenchPersonalState(props.widget.id)" in focus
     assert "props.widget.config?.milestones" not in focus
     assert '@update-widget' not in focus
     assert "focus.value.ends_at" in focus
@@ -55,9 +57,26 @@ def test_notes_and_focus_widgets_use_account_state_not_widget_config():
     assert "personal.addMilestone(" in focus
     assert "personal.deleteMilestone(" in focus
 
-    assert ":personal=\"personal\"" in canvas
-    assert "useWorkbenchPersonalState" in page
-    assert "personal.load()" in page
+    assert "WorkbenchPersonalState" not in canvas
+    assert "personal: WorkbenchPersonalState" not in canvas
+    assert ':personal="personal"' not in canvas
+    assert "useWorkbenchPersonalState()" not in page
+    assert "getWorkbenchPersonalState" in page
+    assert "personal.load()" not in page
+
+
+def test_personal_state_is_cached_per_widget_and_requests_carry_widget_id():
+    state = _read("frontend/src/composables/useWorkbenchPersonalState.ts")
+
+    assert "const personalStates = new Map<string, WorkbenchPersonalState>()" in state
+    assert "export function getWorkbenchPersonalState(" in state
+    assert "personalStateCacheKey(widgetId)" in state
+    assert "useUser().userInfo.value" in state
+    assert "return `${userId}:${widgetId}`" in state
+    assert "personalStates.get(key)" in state
+    assert "personalStates.set(key, state)" in state
+    assert "params: { widget_id: widgetId }" in state
+    assert "widget_id: widgetId" in state
 
 
 def test_templates_no_longer_seed_fake_todos_and_milestones():
@@ -99,10 +118,25 @@ def test_personal_state_refreshes_on_visibility_and_serializes_load_with_actions
 
 def test_focus_config_only_writes_when_duration_changes():
     page = _read("frontend/src/views/PersonalWorkbench.vue")
+    state = _read("frontend/src/composables/useWorkbenchPersonalState.ts")
 
-    assert "minutes !== personal.focus.duration_minutes" in page
-    assert "personal.loaded" in page
-    assert "focus_minutes: personal.focus.duration_minutes" in page
+    assert "getWorkbenchPersonalState(widget.id)" in page
+    assert "getWorkbenchPersonalState(nextWidget.id)" in page
+    assert "focusDurationBaseline" in page
+    assert "minutes !== focusDurationBaseline.value" in page
+    assert "minutes !== widgetState.focus.duration_minutes" not in page
+    assert "if (!widgetState.loaded) await widgetState.load()" in page
+    assert "await widgetState.setFocusDuration(minutes)" in page
+    assert "void widgetState.setFocusDuration(minutes)" not in page
+    assert "pendingFocusDurations.set(nextWidget.id, minutes)" in page
+    assert "await flushPendingFocusDurations()" in page
+    assert '@click="handleCancelEditMode"' in page
+    assert "pendingFocusDurations.clear()" in page
+    assert "let configSaveSeq = 0" in page
+    assert "saveSeq !== configSaveSeq" in page
+    assert "工作台个人数据正在刷新，请稍后再试" not in state
+    assert "personal.loaded" not in page
+    assert "personal.focus.duration_minutes" not in page
 
 
 def test_personal_error_is_scoped_to_the_card_that_triggered_it():

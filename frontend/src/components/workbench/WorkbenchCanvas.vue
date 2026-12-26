@@ -254,7 +254,6 @@
         <WorkbenchNotesWidget
           v-else-if="widget.type === 'notes'"
           :widget="widget"
-          :personal="personal"
         />
 
         <!-- 二期 12 款扩展组件 -->
@@ -334,7 +333,6 @@
         <WorkbenchFocusCountdownWidget
           v-else-if="widget.type === 'focus_countdown'"
           :widget="widget"
-          :personal="personal"
         />
       </div>
 
@@ -465,7 +463,6 @@ import WorkbenchTaskRunnerWidget from "@/components/workbench/WorkbenchTaskRunne
 import WorkbenchTokenQuotaWidget from "@/components/workbench/WorkbenchTokenQuotaWidget.vue"
 import WorkbenchWorkspaceRecentWidget from "@/components/workbench/WorkbenchWorkspaceRecentWidget.vue"
 import type { FileShareItem } from "@/api/fileShare"
-import type { WorkbenchPersonalState } from "@/composables/useWorkbenchPersonalState"
 import {
   WORKBENCH_MAX_WIDGETS_PER_VIEW,
   WORKBENCH_SPAN_OPTIONS,
@@ -498,7 +495,6 @@ import { workbenchDragScrollSpeed } from "@/utils/workbenchDragScroll"
 const props = defineProps<{
   widgets: WorkbenchWidget[]
   editing: boolean
-  personal: WorkbenchPersonalState
   payload: WorkbenchHomePayload
   feedItems: WorkbenchItem[]
   personalResources: WorkbenchPersonalResource[]

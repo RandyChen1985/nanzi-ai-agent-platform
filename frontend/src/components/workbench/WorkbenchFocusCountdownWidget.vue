@@ -133,13 +133,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { WORKBENCH_MAX_MILESTONES } from "@/constants/workbenchCatalog"
-import type { WorkbenchPersonalState } from "@/composables/useWorkbenchPersonalState"
+import { useWorkbenchPersonalState } from "@/composables/useWorkbenchPersonalState"
 import type { WorkbenchMilestoneItem, WorkbenchWidget } from "@/types/workbench"
 
-const props = defineProps<{ widget: WorkbenchWidget; personal: WorkbenchPersonalState }>()
+const props = defineProps<{ widget: WorkbenchWidget }>()
+const personal = useWorkbenchPersonalState(props.widget.id)
 
-const focus = computed(() => props.personal.focus)
-const milestones = computed<WorkbenchMilestoneItem[]>(() => props.personal.milestones)
+const focus = computed(() => personal.focus)
+const milestones = computed<WorkbenchMilestoneItem[]>(() => personal.milestones)
 const reachedLimit = computed(() => milestones.value.length >= WORKBENCH_MAX_MILESTONES)
 
 function formatLocalDateOffset(days: number): string {
@@ -174,7 +175,7 @@ const todayLabel = computed(() => {
   return `${now.getMonth() + 1}月${now.getDate()}日 ${weekdays[now.getDay()] ?? ""}`
 })
 
-const serverNow = computed(() => nowMs.value + props.personal.serverOffsetMs)
+const serverNow = computed(() => nowMs.value + personal.serverOffsetMs)
 const remainingSeconds = computed(() => {
   const value = focus.value
   if (value.running && value.ends_at !== null) {
@@ -196,17 +197,17 @@ const clockDisplay = computed(() => {
 })
 
 function toggleTimer() {
-  if (props.personal.pending || props.personal.loading) return
+  if (personal.pending || personal.loading) return
   if (running.value) {
-    void props.personal.pauseFocus()
+    void personal.pauseFocus()
   } else {
-    void props.personal.startFocus()
+    void personal.startFocus()
   }
 }
 
 function resetTimer() {
-  if (props.personal.pending || props.personal.loading) return
-  void props.personal.resetFocus()
+  if (personal.pending || personal.loading) return
+  void personal.resetFocus()
 }
 
 function diffDays(targetDate: string): number {
@@ -236,11 +237,11 @@ async function addMilestone() {
   if (reachedLimit.value) return
   const title = newTitle.value.trim()
   if (!title || !newDate.value) return
-  const ok = await props.personal.addMilestone(title, newDate.value)
+  const ok = await personal.addMilestone(title, newDate.value)
   if (ok) newTitle.value = ""
 }
 
 function removeMilestone(id: string) {
-  void props.personal.deleteMilestone(id)
+  void personal.deleteMilestone(id)
 }
 </script>

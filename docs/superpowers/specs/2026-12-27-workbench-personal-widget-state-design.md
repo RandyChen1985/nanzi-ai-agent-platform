@@ -1,0 +1,71 @@
+# 工作台个人卡片数据改为按用户 + widget id 隔离
+
+- 状态：已确认实施（2026-12-27）
+- 关联：[账号级个人卡片 Redis 设计](./2026-12-26-workbench-personal-cards-redis-design.md)
+
+## 背景
+
+「今日关键待办」和「专注与里程碑」目前按账号共享一份 Redis 数据：同账号下所有
+`notes` / `focus_countdown` 卡片读同一份待办、里程碑和番茄钟。多张卡片应各自
+拥有独立数据，不能通过复制卡片或新建视图意外共享。
+
+## 存储口径
+
+- Redis key 继续按 Hash（待办、里程碑）和 JSON String（专注状态）组织，但在
+  user id 后再加 widget id：
+  - `agent:workbench:personal:todos:{user_id}:{widget_id}`
+  - `agent:workbench:personal:milestones:{user_id}:{widget_id}`
+  - `agent:workbench:personal:focus:{user_id}:{widget_id}`
+- user id 始终取当前登录态，客户端只传 widget id；`widget_id` 必填、1~64 字符。
+- 同一用户同一 widget id 在不同视图里仍共享（按用户 + widget id 的语义）；
+  复制卡片/视图/套用模板会生成新 widget id，新卡从空状态开始；撤销恢复原 id
+  时原数据仍可读。
+- 不自动迁移旧的账号级 key，也不把它作为 fallback：旧的共享数据无法无歧义地
+  分配给某一张卡；旧 key 保留在 Redis，不再被新接口读取。
+- 现有单 widget 内的并发语义（WATCH/MULTI、容量上限、幂等）不变，只是 key 多
+  了 widget id。
+
+## 接口
+
+- `GET /api/portal/workbench/personal-state?widget_id=<id>`
+- `POST /api/portal/workbench/personal-state/actions`，请求体增加必填 `widget_id`
+- 返回结构不变：`{todos, milestones, focus, server_now_ms}`。
+
+## 前端
+
+- `useWorkbenchPersonalState(widgetId)` 同时按当前 user id 与 widget id 建立/缓存
+  独立状态；待办/专注组件在自身 setup 中用自己的 `widget.id` 调用，不再由页面
+  统一挂一份 personal state 再透传。
+- 每个 widget 独立加载、重试、错误提示、action queue 与 visibility/focus 刷新。
+- 组件卸载后保留纯内存状态（撤销恢复同一 id 可直接展示后重新加载），重新挂载
+  时再拉服务端快照。
+- 配置抽屉里的专注时长改为读取/写入对应 widget 的 state，不再写入
+  `widget.config.focus_minutes`。
+
+## 旧配置清理
+
+`widget.config.items`、`widget.config.milestones`、`widget.config.focus_minutes`
+是迁移前的演示/旧数据，不属于新数据源。后端布局白名单归一化时丢弃这些字段
+（notes / focus_countdown 归零 config），防止旧演示内容继续透出。
+
+## Review 后补充
+
+- `POST /personal-state/actions` 先校验 `widget_id` 属于当前用户已保存布局中的
+  `notes` / `focus_countdown` 卡片（不匹配返回 404），阻止任意 id 无限扩张
+  Redis；读取接口不新增每卡 DB 查询。
+- 专注配置抽屉打开时捕获当前 widget 的时长基线，只比较用户相对基线的实际改动；
+  不再拿保存时的实时 state 当基线，避免加载/其他标签页刷新后误覆盖时长。
+- 动作仍要求 `loaded` 成功过，但允许在已 loaded 后的 `loading` 刷新期间提交；
+  在途 GET 会因 `actionEpoch` 变化被丢弃。未 loaded 时先等待 `load()`。
+- 编辑态（含新增/复制但尚未保存的卡片）修改的时长先挂起，
+  `saveEditMode` 成功后再写个人状态；取消编辑/重置布局时清空挂起值，避免
+  尚未写入布局的 widget 被归属校验拒绝。
+
+## 验证
+
+- 后端服务测试：同 user 不同 widget 隔离、同 widget 不同 user 隔离、动作只改
+  当前 widget；旧 account-level key 不读取。
+- Portal API 测试：widget_id 必填并传给服务；缺失/空值拒绝。
+- 布局归一化测试：旧的 items/milestones/focus_minutes 被清掉。
+- 前端契约：两个组件各自用 `widget.id` 调 composable；画布不再透传 personal；
+  GET 带 widget_id；action body 带 widget_id；配置抽屉读写当前 widget 的 state。

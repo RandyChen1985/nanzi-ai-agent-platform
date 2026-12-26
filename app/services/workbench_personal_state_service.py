@@ -1,7 +1,8 @@
-"""工作台「今日关键待办」「专注与里程碑」的账号级状态（Redis）。
+"""工作台「今日关键待办」「专注与里程碑」的卡片级状态（Redis）。
 
-待办和里程碑按用户存 Hash（字段级写入，避免多标签页整份覆盖）；专注计时
-状态存 JSON 并用 WATCH/MULTI 做读改写，浏览器仅按 ends_at 计算显示。
+状态按 user id + widget id 隔离：待办和里程碑存 Hash（字段级写入，避免多标签页
+整份覆盖）；专注计时状态存 JSON 并用 WATCH/MULTI 做读改写，浏览器仅按 ends_at
+计算显示。user id 永远由 API 从登录态给，客户端只传 widget id。
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ MIN_FOCUS_MINUTES = 5
 MAX_FOCUS_MINUTES = 90
 DEFAULT_FOCUS_MINUTES = 25
 FOCUS_CAS_ATTEMPTS = 5
+MAX_WIDGET_ID_CHARS = 64
 
 TODO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -48,6 +50,7 @@ class WorkbenchPersonalStateValidationError(ValueError):
 class WorkbenchPersonalStateAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    widget_id: str = Field(min_length=1, max_length=MAX_WIDGET_ID_CHARS)
     kind: Literal[
         "add_todo",
         "toggle_todo",
@@ -71,16 +74,27 @@ class WorkbenchPersonalStateAction(BaseModel):
     )
 
 
-def _todos_key(user_id: int) -> str:
-    return f"agent:workbench:personal:todos:{int(user_id)}"
+def _validated_widget_id(raw: Optional[str]) -> str:
+    widget_id = (raw or "").strip()
+    if not widget_id:
+        raise WorkbenchPersonalStateValidationError("缺少工作台组件 ID")
+    if len(widget_id) > MAX_WIDGET_ID_CHARS:
+        raise WorkbenchPersonalStateValidationError(
+            f"工作台组件 ID 不能超过 {MAX_WIDGET_ID_CHARS} 个字符"
+        )
+    return widget_id
 
 
-def _milestones_key(user_id: int) -> str:
-    return f"agent:workbench:personal:milestones:{int(user_id)}"
+def _todos_key(user_id: int, widget_id: str) -> str:
+    return f"agent:workbench:personal:todos:{int(user_id)}:{widget_id}"
 
 
-def _focus_key(user_id: int) -> str:
-    return f"agent:workbench:personal:focus:{int(user_id)}"
+def _milestones_key(user_id: int, widget_id: str) -> str:
+    return f"agent:workbench:personal:milestones:{int(user_id)}:{widget_id}"
+
+
+def _focus_key(user_id: int, widget_id: str) -> str:
+    return f"agent:workbench:personal:focus:{int(user_id)}:{widget_id}"
 
 
 def _decode(value: Any) -> Optional[str]:
@@ -269,11 +283,20 @@ def _focus_view(state: Dict[str, Any], now_ms: int) -> Dict[str, Any]:
     }
 
 
-async def get_personal_state(redis: Any, *, user_id: int, now_ms: Optional[int] = None) -> Dict[str, Any]:
+async def get_personal_state(
+    redis: Any,
+    *,
+    user_id: int,
+    widget_id: str,
+    now_ms: Optional[int] = None,
+) -> Dict[str, Any]:
+    widget_key = _validated_widget_id(widget_id)
     now = _now_ms(now_ms)
-    raw_todos = await redis.hgetall(_todos_key(user_id))
-    raw_milestones = await redis.hgetall(_milestones_key(user_id))
-    focus_state = _normalize_focus_state(await redis.get(_focus_key(user_id)))
+    raw_todos = await redis.hgetall(_todos_key(user_id, widget_key))
+    raw_milestones = await redis.hgetall(_milestones_key(user_id, widget_key))
+    focus_state = _normalize_focus_state(
+        await redis.get(_focus_key(user_id, widget_key))
+    )
     return {
         "todos": _normalize_todos(raw_todos or {}),
         "milestones": _normalize_milestones(raw_milestones or {}),
@@ -320,9 +343,14 @@ async def _add_hash_item_atomically(
 
 
 async def _apply_todo_action(
-    redis: Any, *, user_id: int, action: WorkbenchPersonalStateAction, now_ms: int
+    redis: Any,
+    *,
+    user_id: int,
+    widget_id: str,
+    action: WorkbenchPersonalStateAction,
+    now_ms: int,
 ) -> None:
-    key = _todos_key(user_id)
+    key = _todos_key(user_id, widget_id)
     kind = action.kind
     if kind == "add_todo":
         text = _validated_todo_text(action.text)
@@ -369,9 +397,14 @@ async def _apply_todo_action(
 
 
 async def _apply_milestone_action(
-    redis: Any, *, user_id: int, action: WorkbenchPersonalStateAction, now_ms: int
+    redis: Any,
+    *,
+    user_id: int,
+    widget_id: str,
+    action: WorkbenchPersonalStateAction,
+    now_ms: int,
 ) -> None:
-    key = _milestones_key(user_id)
+    key = _milestones_key(user_id, widget_id)
     if action.kind == "add_milestone":
         title = _validated_milestone_title(action.title)
         target_date = _validated_target_date(action.target_date)
@@ -427,9 +460,14 @@ def _mutate_focus_state(
 
 
 async def _apply_focus_action(
-    redis: Any, *, user_id: int, action: WorkbenchPersonalStateAction, now_ms: int
+    redis: Any,
+    *,
+    user_id: int,
+    widget_id: str,
+    action: WorkbenchPersonalStateAction,
+    now_ms: int,
 ) -> None:
-    key = _focus_key(user_id)
+    key = _focus_key(user_id, widget_id)
     for _ in range(FOCUS_CAS_ATTEMPTS):
         try:
             async with redis.pipeline(transaction=True) as pipe:
@@ -468,13 +506,22 @@ async def apply_personal_action(
         if isinstance(action, WorkbenchPersonalStateAction)
         else WorkbenchPersonalStateAction.model_validate(action)
     )
+    widget_id = _validated_widget_id(payload.widget_id)
     now = _now_ms(now_ms)
     if payload.kind in TODO_ACTION_KINDS:
-        await _apply_todo_action(redis, user_id=user_id, action=payload, now_ms=now)
+        await _apply_todo_action(
+            redis, user_id=user_id, widget_id=widget_id, action=payload, now_ms=now
+        )
     elif payload.kind in MILESTONE_ACTION_KINDS:
-        await _apply_milestone_action(redis, user_id=user_id, action=payload, now_ms=now)
+        await _apply_milestone_action(
+            redis, user_id=user_id, widget_id=widget_id, action=payload, now_ms=now
+        )
     elif payload.kind in FOCUS_ACTION_KINDS:
-        await _apply_focus_action(redis, user_id=user_id, action=payload, now_ms=now)
+        await _apply_focus_action(
+            redis, user_id=user_id, widget_id=widget_id, action=payload, now_ms=now
+        )
     else:  # pragma: no cover - Literal 已在模型校验拦截
         raise WorkbenchPersonalStateValidationError("不支持的待办/专注动作")
-    return await get_personal_state(redis, user_id=user_id, now_ms=now)
+    return await get_personal_state(
+        redis, user_id=user_id, widget_id=widget_id, now_ms=now
+    )

@@ -1,5 +1,6 @@
 import { onBeforeUnmount, onMounted, reactive } from "vue"
 import axios from "@/utils/axios"
+import { useUser } from "@/composables/useUser"
 import type {
   WorkbenchFocusState,
   WorkbenchMilestoneItem,
@@ -81,12 +82,14 @@ export interface WorkbenchPersonalState {
 }
 
 /**
- * 「今日关键待办」「专注与里程碑」的账号级 Redis 状态。
+ * 单个「今日关键待办」「专注与里程碑」卡片的状态。
  *
+ * 以 user_id（由后端登录态确定）+ widget_id 隔离；同一个 widget id 的缓存供
+ * 组件重挂载复用，撤销恢复同 id 时能看到旧内存状态，再重新拉服务端快照。
  * 动作按顺序串行发出，服务端每次返回完整状态后覆盖本地；
  * 发起时冻结 payload（除 id 外的内容），避免前一个动作完成前输入又被改掉。
  */
-export function useWorkbenchPersonalState(): WorkbenchPersonalState {
+function createWorkbenchPersonalState(widgetId: string): WorkbenchPersonalState {
   let actionQueue: Promise<void> = Promise.resolve()
   let pendingCount = 0
   let loadSeq = 0
@@ -131,7 +134,9 @@ export function useWorkbenchPersonalState(): WorkbenchPersonalState {
       if (pendingCount > 0) await actionQueue
       if (seq !== loadSeq) return
       epoch = actionEpoch
-      const response = await axios.get(PERSONAL_STATE_URL)
+      const response = await axios.get(PERSONAL_STATE_URL, {
+        params: { widget_id: widgetId },
+      })
       if (seq !== loadSeq || epoch !== actionEpoch) return
       applyPayload(response.data?.data)
       state.error = ""
@@ -155,17 +160,18 @@ export function useWorkbenchPersonalState(): WorkbenchPersonalState {
       state.errorArea = area
       return Promise.resolve(false)
     }
-    if (state.loading) {
-      state.error = "工作台个人数据正在刷新，请稍后再试"
-      state.errorArea = area
-      return Promise.resolve(false)
-    }
+    // 只要求已成功加载过基线；刷新中的 GET 会被 actionEpoch 的变化作废，不能
+    // 因为后台刷新就拒绝用户刚提交的动作。UI 按钮仍用 loading 做禁用反馈；
+    // 配置抽屉里改专注时长的入口不依赖按钮 disabled。
     actionEpoch += 1
     pendingCount += 1
     state.pending = true
     const task = actionQueue.then(async () => {
       try {
-        const response = await axios.post(PERSONAL_ACTION_URL, action)
+        const response = await axios.post(PERSONAL_ACTION_URL, {
+          ...action,
+          widget_id: widgetId,
+        })
         applyPayload(response.data?.data)
         state.error = ""
         state.errorArea = ""
@@ -248,17 +254,55 @@ export function useWorkbenchPersonalState(): WorkbenchPersonalState {
       ),
   })
 
-  function handleVisibilityChange() {
-    if (document.visibilityState === "visible") void load()
-  }
+  return state
+}
 
-  function handleWindowFocus() {
-    void load()
+const personalStates = new Map<string, WorkbenchPersonalState>()
+
+function personalStateCacheKey(widgetId: string): string {
+  const userInfo = useUser().userInfo.value
+  const rawUserId = userInfo?.user_id ?? userInfo?.id
+  const userId = rawUserId === null || rawUserId === undefined ? "" : String(rawUserId)
+  return `${userId}:${widgetId}`
+}
+
+/**
+ * 读取已经由卡片挂载建立的状态；不会创建状态或发起请求，供页面配置抽屉
+ * 在当前 widget 的 state 上读取专注时长/下发 setFocusDuration。
+ */
+export function getWorkbenchPersonalState(
+  widgetId: string,
+): WorkbenchPersonalState | undefined {
+  return personalStates.get(personalStateCacheKey(widgetId))
+}
+
+function getOrCreatePersonalState(widgetId: string): WorkbenchPersonalState {
+  const key = personalStateCacheKey(widgetId)
+  let state = personalStates.get(key)
+  if (!state) {
+    state = createWorkbenchPersonalState(widgetId)
+    personalStates.set(key, state)
+  }
+  return state
+}
+
+/**
+ * 在卡片组件 setup 中调用：按 widget.id 建立/复用独立 state，并在组件挂载后
+ * 首次拉取、监听可见性变化刷新；卸载时只移除自己的监听，保留内存缓存。
+ */
+export function useWorkbenchPersonalState(widgetId: string): WorkbenchPersonalState {
+  const state = getOrCreatePersonalState(widgetId)
+  const handleVisibilityChange = () => {
+    if (document.visibilityState === "visible") void state.load()
+  }
+  const handleWindowFocus = () => {
+    void state.load()
   }
 
   onMounted(() => {
     document.addEventListener("visibilitychange", handleVisibilityChange)
     window.addEventListener("focus", handleWindowFocus)
+    void state.load()
   })
   onBeforeUnmount(() => {
     document.removeEventListener("visibilitychange", handleVisibilityChange)

@@ -267,7 +267,7 @@
           type="button"
           class="rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
           :disabled="layoutSaving"
-          @click="cancelEditMode"
+          @click="handleCancelEditMode"
         >
           取消
         </button>
@@ -415,7 +415,6 @@
         <WorkbenchCanvas
           :widgets="visibleCanvasWidgets"
           :editing="editing"
-          :personal="personal"
           :payload="canvasPayload"
           :feed-items="feedItems"
           :personal-resources="workbenchPersonalResources"
@@ -672,7 +671,7 @@ import SkillGalleryPanel from "@/components/skill-gallery/SkillGalleryPanel.vue"
 
 import { useWorkbenchHome } from "@/composables/useWorkbenchHome"
 import { useWorkbenchLayout } from "@/composables/useWorkbenchLayout"
-import { useWorkbenchPersonalState } from "@/composables/useWorkbenchPersonalState"
+import { getWorkbenchPersonalState } from "@/composables/useWorkbenchPersonalState"
 import { useWorkbenchTemplates } from "@/composables/useWorkbenchTemplates"
 import { useToast } from "@/composables/useToast"
 import { useBranding } from "@/composables/useBranding"
@@ -798,7 +797,6 @@ const {
   flushLocalDraft,
   discardLocalDraft,
 } = useWorkbenchLayout()
-const personal = useWorkbenchPersonalState()
 const { userInfo } = useUser()
 
 // 同源的另一标签页可以切换登录身份。Cookie 是共享的，本页内存里的布局、草稿、
@@ -849,6 +847,11 @@ const catalogOpen = ref(false)
 const configOpen = ref(false)
 const configuringWidget = ref<WorkbenchWidget | null>(null)
 const configuringIsNew = ref(false)
+const focusDurationBaseline = ref<number | null>(null)
+let configSaveSeq = 0
+// 编辑态的新卡片/新副本要等布局保存成功后才落库；在此之前先记住用户改的时长，
+// 保存成功后再下发，避免服务端的 widget 归属校验把一次合法的编辑判成 404。
+const pendingFocusDurations = new Map<string, number>()
 
 const newViewModalOpen = ref(false)
 const resetConfirmOpen = ref(false)
@@ -1016,9 +1019,6 @@ async function enterEditAndOpenCatalog() {
 function onSelectCatalogType(type: WorkbenchWidgetType) {
   const meta = WORKBENCH_CATALOG.find((item) => item.type === type)
   const draft = createDefaultWidget(type)
-  if (type === "focus_countdown" && personal.loaded) {
-    draft.config = { ...draft.config, focus_minutes: personal.focus.duration_minutes }
-  }
   catalogOpen.value = false
   if (meta?.needsConfig) {
     configuringWidget.value = draft
@@ -1030,11 +1030,17 @@ function onSelectCatalogType(type: WorkbenchWidgetType) {
 }
 
 function openWidgetConfig(widget: WorkbenchWidget) {
+  configSaveSeq += 1
+  const focusState =
+    widget.type === "focus_countdown" ? getWorkbenchPersonalState(widget.id) : undefined
+  const focusMinutes =
+    pendingFocusDurations.get(widget.id) ?? focusState?.focus.duration_minutes ?? 25
+  focusDurationBaseline.value = widget.type === "focus_countdown" ? focusMinutes : null
   configuringWidget.value =
     widget.type === "focus_countdown"
       ? {
           ...widget,
-          config: { ...widget.config, focus_minutes: personal.focus.duration_minutes },
+          config: { focus_minutes: focusMinutes },
         }
       : widget
   configuringIsNew.value = false
@@ -1042,29 +1048,66 @@ function openWidgetConfig(widget: WorkbenchWidget) {
 }
 
 function closeConfigDrawer() {
+  configSaveSeq += 1
   configOpen.value = false
   configuringWidget.value = null
   configuringIsNew.value = false
+  focusDurationBaseline.value = null
 }
 
-function onSaveWidgetConfig(nextWidget: WorkbenchWidget) {
+async function onSaveWidgetConfig(nextWidget: WorkbenchWidget) {
+  const saveSeq = ++configSaveSeq
+  const isFocusWidget = nextWidget.type === "focus_countdown"
+  const minutes = Math.round(Number(nextWidget.config?.focus_minutes))
+  const widgetState = isFocusWidget ? getWorkbenchPersonalState(nextWidget.id) : undefined
+  const durationChanged =
+    isFocusWidget &&
+    focusDurationBaseline.value !== null &&
+    Number.isFinite(minutes) &&
+    minutes >= 5 &&
+    minutes <= 90 &&
+    minutes !== focusDurationBaseline.value
+
+  // 配置抽屉打开后，首次 GET 或窗口 focus 刷新仍可能更新同一个 state；不能在保存时
+  // 拿“实时 state”当基线，否则用户只改标题也会把抽屉里的旧时长写回去。
+  if (durationChanged && !editing.value) {
+    if (!widgetState) {
+      showToast({ title: "专注卡片状态不存在，无法修改时长", type: "warning" })
+      return
+    }
+    if (!widgetState.loaded) await widgetState.load()
+    if (saveSeq !== configSaveSeq) return
+    if (!widgetState.loaded) {
+      showToast({
+        title: widgetState.error || "专注数据加载失败，时长未保存",
+        type: "error",
+      })
+      return
+    }
+    const saved = await widgetState.setFocusDuration(minutes)
+    if (saveSeq !== configSaveSeq) return
+    if (!saved) {
+      showToast({
+        title: widgetState.error || "修改专注时长失败，请稍后重试",
+        type: "error",
+      })
+      return
+    }
+  }
+  if (saveSeq !== configSaveSeq) return
+
+  const widgetToPersist =
+    nextWidget.type === "focus_countdown" || nextWidget.type === "notes"
+      ? { ...nextWidget, config: {} }
+      : nextWidget
   if (configuringIsNew.value) {
-    addWidget(nextWidget)
+    addWidget(widgetToPersist)
   } else {
     // 非编辑态下直接修改单卡配置时自动持久化
-    updateWidget(nextWidget, !editing.value)
+    updateWidget(widgetToPersist, !editing.value)
   }
-  if (nextWidget.type === "focus_countdown") {
-    const minutes = Math.round(Number(nextWidget.config?.focus_minutes))
-    if (
-      personal.loaded &&
-      Number.isFinite(minutes) &&
-      minutes >= 5 &&
-      minutes <= 90 &&
-      minutes !== personal.focus.duration_minutes
-    ) {
-      void personal.setFocusDuration(minutes)
-    }
+  if (durationChanged && editing.value) {
+    pendingFocusDurations.set(nextWidget.id, minutes)
   }
   closeConfigDrawer()
 }
@@ -1340,14 +1383,67 @@ async function handleImportLayoutFile(event: Event) {
 
 async function handleSaveLayout() {
   const ok = await saveEditMode()
-  if (ok) showToast({ title: "布局已保存", type: "success" })
+  if (ok) {
+    const focusSaved = await flushPendingFocusDurations()
+    if (focusSaved) {
+      showToast({ title: "布局已保存", type: "success" })
+    } else {
+      showToast({
+        title: "布局已保存，但部分专注时长未能保存，请重新设置",
+        type: "warning",
+      })
+    }
+  }
 }
 
 async function handleResetLayout() {
   const ok = await resetLayoutToDefault()
+  if (ok) pendingFocusDurations.clear()
   // 成功/失败都关掉确认框：失败信息在页面横幅里，不能继续被弹窗挡住。
   resetConfirmOpen.value = false
   return ok
+}
+
+function handleCancelEditMode() {
+  pendingFocusDurations.clear()
+  cancelEditMode()
+}
+
+async function flushPendingFocusDurations(): Promise<boolean> {
+  if (pendingFocusDurations.size === 0) return true
+  const widgetIds = new Set(
+    views.value.flatMap((view) => view.widgets.map((widget) => widget.id)),
+  )
+  const entries = [...pendingFocusDurations.entries()]
+  pendingFocusDurations.clear()
+  let allSaved = true
+  for (const [widgetId, minutes] of entries) {
+    if (!widgetIds.has(widgetId)) continue
+    const widgetState = getWorkbenchPersonalState(widgetId)
+    if (!widgetState) {
+      showToast({ title: "专注卡片状态不存在，时长未保存", type: "warning" })
+      allSaved = false
+      continue
+    }
+    if (!widgetState.loaded) await widgetState.load()
+    if (!widgetState.loaded) {
+      showToast({
+        title: widgetState.error || "专注数据加载失败，时长未保存",
+        type: "error",
+      })
+      allSaved = false
+      continue
+    }
+    const saved = await widgetState.setFocusDuration(minutes)
+    if (!saved) {
+      showToast({
+        title: widgetState.error || "修改专注时长失败，请稍后重试",
+        type: "error",
+      })
+      allSaved = false
+    }
+  }
+  return allSaved
 }
 
 function requestDeleteActiveView(viewId: string = activeView.value.id) {
@@ -1698,7 +1794,7 @@ function openScenarios() {
 onMounted(() => {
   window.addEventListener("beforeunload", handleBeforeUnload)
   window.addEventListener("keydown", handleWorkbenchKeydown)
-  void Promise.all([load(), loadLayout(), loadMyWorkbenchTemplates(), personal.load()])
+  void Promise.all([load(), loadLayout(), loadMyWorkbenchTemplates()])
 })
 
 onBeforeUnmount(() => {

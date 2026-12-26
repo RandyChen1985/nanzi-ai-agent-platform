@@ -7,6 +7,8 @@ from redis.exceptions import WatchError
 
 pytestmark = pytest.mark.no_infrastructure
 
+WIDGET_ID = "widget-a"
+
 
 class _FakePipeline:
     def __init__(self, redis):
@@ -114,15 +116,16 @@ class FakeRedis:
 def _action(kind: str, **kwargs):
     from app.services.workbench_personal_state_service import WorkbenchPersonalStateAction
 
+    kwargs.setdefault("widget_id", WIDGET_ID)
     return WorkbenchPersonalStateAction(kind=kind, **kwargs)
 
 
 @pytest.mark.asyncio
-async def test_personal_state_defaults_are_empty_and_account_scoped():
+async def test_personal_state_defaults_are_empty_and_widget_scoped():
     from app.services.workbench_personal_state_service import get_personal_state
 
     redis = FakeRedis()
-    state = await get_personal_state(redis, user_id=7, now_ms=1_700_000_000_000)
+    state = await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=1_700_000_000_000)
     assert state["todos"] == []
     assert state["milestones"] == []
     assert state["focus"]["duration_minutes"] == 25
@@ -132,8 +135,8 @@ async def test_personal_state_defaults_are_empty_and_account_scoped():
     assert state["server_now_ms"] == 1_700_000_000_000
 
     await _run_action(redis, user_id=7, kind="add_todo", text="我的待办", now_ms=1_000)
-    assert len((await get_personal_state(redis, user_id=7, now_ms=2_000))["todos"]) == 1
-    assert (await get_personal_state(redis, user_id=8, now_ms=2_000))["todos"] == []
+    assert len((await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=2_000))["todos"]) == 1
+    assert (await get_personal_state(redis, user_id=8, widget_id=WIDGET_ID, now_ms=2_000))["todos"] == []
 
 
 async def _run_action(redis, *, user_id: int, now_ms: int, **payload):
@@ -144,11 +147,14 @@ async def _run_action(redis, *, user_id: int, now_ms: int, **payload):
     )
 
 
-async def _seed_todos(redis, count: int, *, user_id: int = 7) -> None:
+async def _seed_todos(
+    redis, count: int, *, user_id: int = 7, widget_id: str = WIDGET_ID
+) -> None:
     for index in range(count):
         await _run_action(
             redis,
             user_id=user_id,
+            widget_id=widget_id,
             kind="add_todo",
             id=f"seed-todo-{index}",
             text=f"种子待办 {index}",
@@ -156,11 +162,14 @@ async def _seed_todos(redis, count: int, *, user_id: int = 7) -> None:
         )
 
 
-async def _seed_milestones(redis, count: int, *, user_id: int = 7) -> None:
+async def _seed_milestones(
+    redis, count: int, *, user_id: int = 7, widget_id: str = WIDGET_ID
+) -> None:
     for index in range(count):
         await _run_action(
             redis,
             user_id=user_id,
+            widget_id=widget_id,
             kind="add_milestone",
             id=f"seed-ms-{index}",
             title=f"种子里程碑 {index}",
@@ -179,17 +188,17 @@ async def test_todo_add_toggle_and_delete_are_ordered_and_idempotent():
     # 同 id 重复提交（网络重试）不能覆盖第一条，也不应新增第二条。
     await _run_action(redis, user_id=7, kind="add_todo", id="t1", text="覆盖？", now_ms=3_000)
 
-    state = await get_personal_state(redis, user_id=7, now_ms=4_000)
+    state = await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=4_000)
     assert [(t["id"], t["text"]) for t in state["todos"]] == [("t2", "第二条"), ("t1", "第一条")]
 
     await _run_action(redis, user_id=7, kind="toggle_todo", id="t1", done=True, now_ms=5_000)
     await _run_action(redis, user_id=7, kind="toggle_todo", id="missing", done=True, now_ms=5_000)
-    state = await get_personal_state(redis, user_id=7, now_ms=6_000)
+    state = await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=6_000)
     assert state["todos"][1]["done"] is True
 
     await _run_action(redis, user_id=7, kind="delete_todo", id="t1", now_ms=7_000)
     await _run_action(redis, user_id=7, kind="delete_todo", id="t1", now_ms=7_000)
-    state = await get_personal_state(redis, user_id=7, now_ms=8_000)
+    state = await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=8_000)
     assert [t["id"] for t in state["todos"]] == ["t2"]
 
 
@@ -208,7 +217,7 @@ async def test_todo_validation_and_limit():
         await _run_action(redis, user_id=7, kind="add_todo", id=f"t{i}", text=f"待办{i}", now_ms=i + 2)
     with pytest.raises(WorkbenchPersonalStateValidationError, match="最多"):
         await _run_action(redis, user_id=7, kind="add_todo", id="overflow", text="超了", now_ms=999)
-    state = await get_personal_state(redis, user_id=7, now_ms=1000)
+    state = await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=1000)
     assert len(state["todos"]) == MAX_PERSONAL_TODOS
 
 
@@ -222,13 +231,13 @@ async def test_milestones_add_sort_delete_and_invalid_date():
     redis = FakeRedis()
     await _run_action(redis, user_id=7, kind="add_milestone", id="m2", title="二阶段", target_date="2027-02-01", now_ms=2_000)
     await _run_action(redis, user_id=7, kind="add_milestone", id="m1", title="一阶段", target_date="2027-01-01", now_ms=1_000)
-    state = await get_personal_state(redis, user_id=7, now_ms=5_000)
+    state = await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=5_000)
     assert [m["id"] for m in state["milestones"]] == ["m1", "m2"]
 
     with pytest.raises(WorkbenchPersonalStateValidationError):
         await _run_action(redis, user_id=7, kind="add_milestone", id="bad", title="坏日期", target_date="2026-02-30", now_ms=5_000)
     await _run_action(redis, user_id=7, kind="delete_milestone", id="m1", now_ms=6_000)
-    assert [m["id"] for m in (await get_personal_state(redis, user_id=7, now_ms=7_000))["milestones"]] == ["m2"]
+    assert [m["id"] for m in (await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=7_000))["milestones"]] == ["m2"]
 
 
 @pytest.mark.asyncio
@@ -242,7 +251,7 @@ async def test_focus_start_pause_reset_and_finish_use_server_time():
     assert started["focus"]["remaining_seconds"] == 1500
     assert started["focus"]["ends_at"] == t + 1_500_000
 
-    mid = await get_personal_state(redis, user_id=7, now_ms=t + 600_000)
+    mid = await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=t + 600_000)
     assert mid["focus"]["remaining_seconds"] == 900
 
     paused = await _run_action(redis, user_id=7, kind="focus_pause", now_ms=t + 600_000)
@@ -252,7 +261,7 @@ async def test_focus_start_pause_reset_and_finish_use_server_time():
     resumed = await _run_action(redis, user_id=7, kind="focus_start", now_ms=t + 700_000)
     assert resumed["focus"]["ends_at"] == t + 700_000 + 900_000
 
-    finished = await get_personal_state(redis, user_id=7, now_ms=t + 2_000_000)
+    finished = await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=t + 2_000_000)
     assert finished["focus"]["remaining_seconds"] == 0
     assert finished["focus"]["running"] is False
     assert finished["focus"]["finished"] is True
@@ -277,7 +286,7 @@ async def test_focus_duration_validation_and_no_change_while_running():
     await _run_action(redis, user_id=7, kind="focus_start", now_ms=2_000)
     with pytest.raises(WorkbenchPersonalStateValidationError, match="运行"):
         await _run_action(redis, user_id=7, kind="focus_set_duration", minutes=40, now_ms=3_000)
-    assert (await get_personal_state(redis, user_id=7, now_ms=3_000))["focus"]["duration_minutes"] == 30
+    assert (await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=3_000))["focus"]["duration_minutes"] == 30
 
 
 @pytest.mark.asyncio
@@ -292,7 +301,7 @@ async def test_focus_watch_conflict_retries_then_succeeds():
             calls["n"] += 1
             if calls["n"] == 1:
                 # 模拟 execute 前被别的请求改了 watched key。
-                redis.values["agent:workbench:personal:focus:7"] = "{}"
+                redis.values[f"agent:workbench:personal:focus:7:{WIDGET_ID}"] = "{}"
                 raise WatchError("watched key changed")
             return await super().execute()
 
@@ -345,7 +354,7 @@ async def test_add_todo_limit_check_is_atomic_under_concurrent_insert():
 
     redis = FakeRedis()
     await _seed_todos(redis, MAX_PERSONAL_TODOS - 1)
-    key = _todos_key(7)
+    key = _todos_key(7, WIDGET_ID)
     original_hlen = redis.hlen
     raced = {"done": False}
 
@@ -377,7 +386,7 @@ async def test_add_todo_limit_check_is_atomic_under_concurrent_insert():
         )
 
     assert raced["done"] is True
-    state = await get_personal_state(redis, user_id=7, now_ms=10_000)
+    state = await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=10_000)
     assert len(state["todos"]) == MAX_PERSONAL_TODOS
     assert all(todo["id"] != "overflow-todo" for todo in state["todos"])
     assert any(todo["id"] == "concurrent-todo" for todo in state["todos"])
@@ -395,7 +404,7 @@ async def test_add_milestone_limit_check_is_atomic_under_concurrent_insert():
 
     redis = FakeRedis()
     await _seed_milestones(redis, MAX_PERSONAL_MILESTONES - 1)
-    key = _milestones_key(7)
+    key = _milestones_key(7, WIDGET_ID)
     original_hlen = redis.hlen
     raced = {"done": False}
 
@@ -431,7 +440,7 @@ async def test_add_milestone_limit_check_is_atomic_under_concurrent_insert():
         )
 
     assert raced["done"] is True
-    state = await get_personal_state(redis, user_id=7, now_ms=10_000)
+    state = await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=10_000)
     assert len(state["milestones"]) == MAX_PERSONAL_MILESTONES
     assert all(item["id"] != "overflow-ms" for item in state["milestones"])
     assert any(item["id"] == "concurrent-milestone" for item in state["milestones"])
@@ -448,7 +457,7 @@ async def test_add_existing_todo_id_at_limit_is_idempotent():
 
     redis = FakeRedis()
     await _seed_todos(redis, MAX_PERSONAL_TODOS)
-    before = await get_personal_state(redis, user_id=7, now_ms=5_000)
+    before = await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=5_000)
 
     state = await _run_action(
         redis,
@@ -460,7 +469,7 @@ async def test_add_existing_todo_id_at_limit_is_idempotent():
     )
 
     assert state["todos"] == before["todos"]
-    assert len(redis.hashes[_todos_key(7)]) == MAX_PERSONAL_TODOS
+    assert len(redis.hashes[_todos_key(7, WIDGET_ID)]) == MAX_PERSONAL_TODOS
 
 
 @pytest.mark.asyncio
@@ -473,7 +482,7 @@ async def test_add_existing_milestone_id_at_limit_is_idempotent():
 
     redis = FakeRedis()
     await _seed_milestones(redis, MAX_PERSONAL_MILESTONES)
-    before = await get_personal_state(redis, user_id=7, now_ms=5_000)
+    before = await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=5_000)
 
     state = await _run_action(
         redis,
@@ -487,7 +496,7 @@ async def test_add_existing_milestone_id_at_limit_is_idempotent():
 
     assert state["milestones"] == before["milestones"]
     assert (
-        len(redis.hashes[_milestones_key(7)])
+        len(redis.hashes[_milestones_key(7, WIDGET_ID)])
         == MAX_PERSONAL_MILESTONES
     )
 
@@ -506,14 +515,14 @@ async def test_focus_set_duration_same_value_does_not_reset_paused_progress():
     )
     assert paused["focus"]["remaining_seconds"] == 1_200
 
-    raw_before = await redis.get(_focus_key(7))
+    raw_before = await redis.get(_focus_key(7, WIDGET_ID))
     state = await _run_action(
         redis, user_id=7, kind="focus_set_duration", minutes=30, now_ms=700_000
     )
 
     assert state["focus"] == paused["focus"]
     assert state["focus"]["remaining_seconds"] == 1_200
-    assert await redis.get(_focus_key(7)) == raw_before
+    assert await redis.get(_focus_key(7, WIDGET_ID)) == raw_before
 
 
 @pytest.mark.asyncio
@@ -526,7 +535,7 @@ async def test_focus_set_duration_same_value_while_running_is_noop():
     )
     started = await _run_action(redis, user_id=7, kind="focus_start", now_ms=2_000)
     assert started["focus"]["ends_at"] == 1_802_000
-    raw_before = await redis.get(_focus_key(7))
+    raw_before = await redis.get(_focus_key(7, WIDGET_ID))
 
     state = await _run_action(
         redis, user_id=7, kind="focus_set_duration", minutes=30, now_ms=500_000
@@ -535,7 +544,7 @@ async def test_focus_set_duration_same_value_while_running_is_noop():
     assert state["focus"]["running"] is True
     assert state["focus"]["remaining_seconds"] == 1_302
     assert state["focus"]["ends_at"] == started["focus"]["ends_at"]
-    assert await redis.get(_focus_key(7)) == raw_before
+    assert await redis.get(_focus_key(7, WIDGET_ID)) == raw_before
 
 
 @pytest.mark.asyncio
@@ -564,3 +573,175 @@ async def test_toggle_todo_watch_conflict_exhaustion_returns_validation_error():
         )
 
     assert attempts["n"] == FOCUS_CAS_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_personal_state_is_isolated_by_user_id_and_widget_id():
+    from app.services.workbench_personal_state_service import get_personal_state
+
+    redis = FakeRedis()
+    await _run_action(
+        redis,
+        user_id=7,
+        widget_id="widget-one",
+        kind="add_todo",
+        id="same-id",
+        text="一号卡片",
+        now_ms=1_000,
+    )
+    await _run_action(
+        redis,
+        user_id=7,
+        widget_id="widget-two",
+        kind="add_todo",
+        id="same-id",
+        text="二号卡片",
+        now_ms=1_000,
+    )
+    await _run_action(
+        redis,
+        user_id=7,
+        widget_id="widget-one",
+        kind="add_milestone",
+        id="ms-one",
+        title="一号里程碑",
+        target_date="2027-01-01",
+        now_ms=1_000,
+    )
+    await _run_action(
+        redis,
+        user_id=7,
+        widget_id="widget-one",
+        kind="focus_start",
+        now_ms=2_000,
+    )
+    await _run_action(
+        redis,
+        user_id=8,
+        widget_id="widget-one",
+        kind="add_todo",
+        id="user-eight",
+        text="八号用户",
+        now_ms=1_000,
+    )
+
+    one = await get_personal_state(
+        redis, user_id=7, widget_id="widget-one", now_ms=2_000
+    )
+    two = await get_personal_state(
+        redis, user_id=7, widget_id="widget-two", now_ms=2_000
+    )
+    other_user = await get_personal_state(
+        redis, user_id=8, widget_id="widget-one", now_ms=2_000
+    )
+
+    assert [todo["text"] for todo in one["todos"]] == ["一号卡片"]
+    assert [todo["text"] for todo in two["todos"]] == ["二号卡片"]
+    assert [item["title"] for item in one["milestones"]] == ["一号里程碑"]
+    assert two["milestones"] == []
+    assert one["focus"]["running"] is True
+    assert two["focus"]["running"] is False
+    assert [todo["text"] for todo in other_user["todos"]] == ["八号用户"]
+
+    # 动作只影响目标 widget，其它 widget 的快照不变。
+    await _run_action(
+        redis,
+        user_id=7,
+        widget_id="widget-one",
+        kind="delete_todo",
+        id="same-id",
+        now_ms=3_000,
+    )
+    assert (
+        await get_personal_state(
+            redis, user_id=7, widget_id="widget-one", now_ms=3_000
+        )
+    )["todos"] == []
+    assert [
+        todo["text"]
+        for todo in (
+            await get_personal_state(
+                redis, user_id=7, widget_id="widget-two", now_ms=3_000
+            )
+        )["todos"]
+    ] == ["二号卡片"]
+
+
+@pytest.mark.asyncio
+async def test_legacy_account_level_keys_are_not_read_or_overwritten():
+    from app.services.workbench_personal_state_service import get_personal_state
+
+    redis = FakeRedis()
+    legacy_todos = {
+        "legacy-todo": json.dumps(
+            {"text": "旧账号级待办", "done": False, "created_at": 1_000},
+            ensure_ascii=False,
+        )
+    }
+    legacy_milestones = {
+        "legacy-ms": json.dumps(
+            {"title": "旧账号级里程碑", "target_date": "2027-01-01", "created_at": 1_000},
+            ensure_ascii=False,
+        )
+    }
+    legacy_focus = json.dumps(
+        {"duration_minutes": 55, "remaining_seconds": 600, "ends_at": None, "updated_at": 1_000}
+    )
+    redis.hashes["agent:workbench:personal:todos:7"] = dict(legacy_todos)
+    redis.hashes["agent:workbench:personal:milestones:7"] = dict(legacy_milestones)
+    redis.values["agent:workbench:personal:focus:7"] = legacy_focus
+
+    state = await get_personal_state(
+        redis, user_id=7, widget_id=WIDGET_ID, now_ms=5_000
+    )
+    assert state["todos"] == []
+    assert state["milestones"] == []
+    assert state["focus"]["duration_minutes"] == 25
+    assert state["focus"]["remaining_seconds"] == 1_500
+
+    await _run_action(
+        redis,
+        user_id=7,
+        widget_id=WIDGET_ID,
+        kind="add_todo",
+        id="new-todo",
+        text="新卡片待办",
+        now_ms=6_000,
+    )
+    assert redis.hashes["agent:workbench:personal:todos:7"] == legacy_todos
+    assert redis.hashes["agent:workbench:personal:milestones:7"] == legacy_milestones
+    assert redis.values["agent:workbench:personal:focus:7"] == legacy_focus
+    assert list(redis.hashes[f"agent:workbench:personal:todos:7:{WIDGET_ID}"]) == [
+        "new-todo"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_widget_id_is_required_and_validated():
+    from pydantic import ValidationError
+
+    from app.services.workbench_personal_state_service import (
+        WorkbenchPersonalStateAction,
+        WorkbenchPersonalStateValidationError,
+        apply_personal_action,
+        get_personal_state,
+    )
+
+    with pytest.raises(ValidationError):
+        WorkbenchPersonalStateAction(kind="focus_start")
+    with pytest.raises(ValidationError):
+        WorkbenchPersonalStateAction(kind="focus_start", widget_id="x" * 65)
+
+    redis = FakeRedis()
+    for bad_widget_id in ("", "   ", "x" * 65):
+        with pytest.raises(WorkbenchPersonalStateValidationError):
+            await get_personal_state(
+                redis, user_id=7, widget_id=bad_widget_id, now_ms=1_000
+            )
+    with pytest.raises(WorkbenchPersonalStateValidationError):
+        await apply_personal_action(
+            redis,
+            user_id=7,
+            action=WorkbenchPersonalStateAction(kind="focus_start", widget_id="   "),
+            now_ms=1_000,
+        )

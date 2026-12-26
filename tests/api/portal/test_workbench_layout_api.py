@@ -23,6 +23,56 @@ from app.services.workbench_layout_service import (
 pytestmark = pytest.mark.no_infrastructure
 
 
+def test_normalize_layout_drops_legacy_personal_card_config():
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "v1",
+                "name": "旧个人卡片",
+                "widgets": [
+                    {
+                        "id": "w-notes",
+                        "type": "notes",
+                        "span": 4,
+                        "config": {
+                            "items": [
+                                {"id": "old-todo", "text": "点击右上角旧演示待办", "done": False}
+                            ],
+                            "unknown": "drop",
+                        },
+                    },
+                    {
+                        "id": "w-focus",
+                        "type": "focus_countdown",
+                        "span": 4,
+                        "config": {
+                            "focus_minutes": 90,
+                            "milestones": [
+                                {
+                                    "id": "old-ms",
+                                    "title": "阶段评审节点",
+                                    "target_date": "2027-01-01",
+                                }
+                            ],
+                        },
+                    },
+                    {
+                        "id": "w-md",
+                        "type": "markdown_note",
+                        "span": 4,
+                        "config": {"content": "保留非个人卡片配置"},
+                    },
+                ],
+            }
+        ]
+    )
+
+    widgets = {w["id"]: w for w in normalized["views"][0]["widgets"]}
+    assert widgets["w-notes"]["config"] == {}
+    assert widgets["w-focus"]["config"] == {}
+    assert widgets["w-md"]["config"] == {"content": "保留非个人卡片配置"}
+
+
 class _FakeResult:
     def __init__(self, *, scalar=None, scalars_list=None):
         self._scalar = scalar
@@ -248,7 +298,8 @@ def test_normalize_layout_enforces_limits_and_span_whitelist():
     assert normalized["active_view_id"] == "v1"
     assert normalized["views"][0]["widgets"][0]["span"] == 8
     assert normalized["views"][0]["widgets"][0]["config"]["url"] == "/s/share-live-01"
-    assert normalized["views"][0]["widgets"][1]["config"]["items"][0]["text"] == "核对周报"
+    # notes/focus 的个人数据已迁出布局配置，旧 items/milestones/focus_minutes 不再透出。
+    assert normalized["views"][0]["widgets"][1]["config"] == {}
     assert normalized["views"][0]["widgets"][2]["config"]["accent"] == "blue"
     assert normalized["views"][0]["widgets"][2]["config"]["aggregation"] == "first"
 
@@ -272,6 +323,27 @@ def test_normalize_layout_makes_widget_ids_unique_and_keeps_them_bounded():
     ids = [widget["id"] for widget in normalized["views"][0]["widgets"]]
     assert len(ids) == len(set(ids))
     assert all(len(widget_id) <= 64 for widget_id in ids)
+
+
+def test_normalize_layout_keeps_same_widget_id_in_different_views():
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "v1",
+                "name": "视图一",
+                "widgets": [{"id": "shared-widget", "type": "notes", "span": 4}],
+            },
+            {
+                "id": "v2",
+                "name": "视图二",
+                "widgets": [{"id": "shared-widget", "type": "notes", "span": 4}],
+            },
+        ]
+    )
+
+    assert [
+        view["widgets"][0]["id"] for view in normalized["views"]
+    ] == ["shared-widget", "shared-widget"]
 
 
 def test_normalize_layout_rejects_overlong_url_instead_of_silently_truncating():
@@ -313,7 +385,7 @@ def test_normalize_layout_rejects_oversized_total_payload():
         normalize_and_validate_layout(views=views)
 
 
-def test_normalize_layout_rejects_bool_target_and_impossible_calendar_date():
+def test_normalize_layout_sanitizes_bool_target_and_drops_legacy_personal_config():
     normalized = normalize_and_validate_layout(
         views=[
             {
@@ -345,7 +417,7 @@ def test_normalize_layout_rejects_bool_target_and_impossible_calendar_date():
 
     widgets = normalized["views"][0]["widgets"]
     assert widgets[0]["config"]["target_value"] is None
-    assert [m["id"] for m in widgets[1]["config"]["milestones"]] == ["m2"]
+    assert widgets[1]["config"] == {}
     assert widgets[2]["config"]["share_kind"] == ""
     assert widgets[2]["config"]["content_mode"] == ""
 
@@ -403,9 +475,7 @@ def test_normalize_layout_supports_phase2_twelve_widgets_and_sanitizes_bounds():
     assert by_type["task_runner"]["config"]["limit"] == 3
     assert by_type["scenario_launcher"]["config"] == {"mode": "all", "limit": 4}
     assert len(by_type["markdown_note"]["config"]["content"]) == 8000
-    assert by_type["focus_countdown"]["config"]["focus_minutes"] == 90
-    assert len(by_type["focus_countdown"]["config"]["milestones"]) == 1
-    assert by_type["focus_countdown"]["config"]["milestones"][0]["target_date"] == "2026-12-31"
+    assert by_type["focus_countdown"]["config"] == {}
 
 
 def test_normalize_layout_sanitizes_widget_height_px():
