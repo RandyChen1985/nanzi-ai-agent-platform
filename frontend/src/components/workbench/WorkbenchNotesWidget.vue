@@ -16,7 +16,10 @@
     </div>
 
     <div class="flex flex-1 flex-col justify-between gap-2.5 px-3.5 pb-3.5 pt-1">
-      <div class="max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
+      <div
+        class="space-y-1.5 overflow-y-auto pr-0.5"
+        :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-52'"
+      >
         <div
           v-for="item in items"
           :key="item.id"

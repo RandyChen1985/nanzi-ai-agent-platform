@@ -318,7 +318,9 @@ def _fake_db():
     db = MagicMock()
     db.commit = AsyncMock()
     db.refresh = AsyncMock()
-    db.execute = AsyncMock()
+    empty_result = MagicMock()
+    empty_result.scalars.return_value.all.return_value = []
+    db.execute = AsyncMock(return_value=empty_result)
     return db
 
 
@@ -1418,6 +1420,22 @@ async def test_update_content_mode_reports_deleted_file_when_switching_back(
     assert row.content_mode == "live"
 
 
+@pytest.mark.asyncio
+async def test_update_content_mode_rejects_expired_share(monkeypatch):
+    """过期不落库：只查 status 会把已过期链接误当可达，仍允许切模式并重算全文件哈希。"""
+    row = _make_row(
+        expires_at=datetime.now() - timedelta(days=1),
+        content_mode="live",
+    )
+    _patch_guest_gate(monkeypatch, row)
+
+    with pytest.raises(svc.FileShareConflictError):
+        await svc.update_content_mode(
+            _fake_db(), user_id="1", share_id=row.share_id, content_mode="snapshot"
+        )
+    assert row.content_mode == "live"
+
+
 # ---- 列表：按路径过滤 + 源文件状态打标 ----------------------------------------
 
 
@@ -1815,6 +1833,56 @@ async def test_resolve_site_asset_directory_without_index_has_no_entry(tmp_path:
         )
 
 
+def _fake_db_returning_share_rows(rows):
+    from unittest.mock import AsyncMock, MagicMock
+
+    db = _fake_db()
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = list(rows)
+    db.execute = AsyncMock(return_value=result)
+    return db
+
+
+@pytest.mark.asyncio
+async def test_directory_site_asset_blocks_child_governed_by_another_share(tmp_path: Path, monkeypatch):
+    """目录分享不能绕过同目录里另一条加密 / 失效分享对子资源的保护。"""
+    row, site = _seed_directory_share_tree(tmp_path, monkeypatch)
+    conflict = _make_row(
+        id=99,
+        share_id="sid-secret-child",
+        rel_path="site/css/a.css",
+        access_mode="secret",
+    )
+    db = _fake_db_returning_share_rows([conflict])
+
+    with pytest.raises(svc.FileShareSiteError):
+        await svc.resolve_site_asset(
+            db, share_id=row.share_id, rel_path="css/a.css", token=None, viewer_user_id=None
+        )
+
+
+@pytest.mark.asyncio
+async def test_directory_download_blocks_child_governed_by_another_share(tmp_path: Path, monkeypatch):
+    row, site = _seed_directory_share_tree(tmp_path, monkeypatch)
+    conflict = _make_row(
+        id=99,
+        share_id="sid-secret-child",
+        rel_path="site/css/a.css",
+        access_mode="secret",
+    )
+    db = _fake_db_returning_share_rows([conflict])
+
+    with pytest.raises(svc.FileShareSiteError):
+        await svc.resolve_directory_download(
+            db,
+            share_id=row.share_id,
+            rel_path="css/a.css",
+            token=None,
+            viewer_user_id=None,
+            count=False,
+        )
+
+
 @pytest.mark.asyncio
 async def test_create_share_team_file_admin_falls_back_to_slug_lookup(tmp_path: Path, monkeypatch):
     """管理员没被授权这个空间、快照里也没有它时，按磁盘 slug 反查 space_id 后仍可分享。"""
@@ -2124,6 +2192,44 @@ async def test_create_share_rejects_personal_symlink_directory(tmp_path: Path, m
 
 
 @pytest.mark.asyncio
+async def test_create_share_absolute_directory_rejects_intermediate_symlink(tmp_path: Path, monkeypatch):
+    """绝对路径经过中间软链也会被 realpath 静默解引用；目录分享必须在创建时拒绝。"""
+    root = tmp_path / "ws"
+    user_root = root / _owner_key()
+    real_dir = user_root / "real_site"
+    (real_dir / "docs").mkdir(parents=True)
+    link_dir = user_root / "link_site"
+    link_dir.symlink_to(real_dir, target_is_directory=True)
+    _fake_root(monkeypatch, root)
+
+    with pytest.raises(svc.FileShareTargetError, match="软链"):
+        await svc.create_share(
+            _fake_db(),
+            user_info={"user_id": "1", "username": "admin"},
+            raw_path=str(link_dir / "docs"),
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_share_absolute_directory_rejects_dotdot_after_symlink(tmp_path: Path, monkeypatch):
+    """normpath 会提前吃掉 `link/..`，不能因此跳过对中间软链的检查。"""
+    root = tmp_path / "ws"
+    user_root = root / _owner_key()
+    real_dir = user_root / "real_site"
+    (real_dir / "docs").mkdir(parents=True)
+    link_dir = user_root / "link_site"
+    link_dir.symlink_to(real_dir, target_is_directory=True)
+    _fake_root(monkeypatch, root)
+
+    with pytest.raises(svc.FileShareTargetError):
+        await svc.create_share(
+            _fake_db(),
+            user_info={"user_id": "1", "username": "admin"},
+            raw_path=f"{link_dir}/../real_site/docs",
+        )
+
+
+@pytest.mark.asyncio
 async def test_has_conflicting_share_personal_filters_by_personal_scope():
     """个人 HTML 站点做冲突检查时必须限定 source_scope=personal，避免被同用户团队分享误拦。"""
     from unittest.mock import AsyncMock, MagicMock
@@ -2183,3 +2289,99 @@ async def test_mark_source_state_batches_team_space_queries(tmp_path: Path, monk
     assert states["s1"]["source_missing"] is False
     assert states["s2"]["source_missing"] is False
     assert db.execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_directory_share_not_blocked_by_same_or_ancestor_revoked_or_secret_share():
+    """同一目录存在历史作废/加密链接，或外层祖先目录有历史链接时，不能把新目录分享反杀成 404。"""
+    from unittest.mock import AsyncMock, MagicMock
+
+    current_row = _make_row(
+        id=20,
+        share_id="dir-new",
+        share_kind="directory",
+        rel_path="projects/site",
+        access_mode="public",
+    )
+    other_rows = [
+        # 同一目录的历史作废链接
+        _make_row(
+            id=10,
+            share_id="dir-old-revoked",
+            share_kind="directory",
+            rel_path="projects/site",
+            status="revoked",
+        ),
+        # 同一目录给另一组对象的加密链接
+        _make_row(
+            id=11,
+            share_id="dir-old-secret",
+            share_kind="directory",
+            rel_path="projects/site",
+            access_mode="secret",
+        ),
+        # 外层祖先目录的历史作废链接
+        _make_row(
+            id=12,
+            share_id="ancestor-revoked",
+            share_kind="directory",
+            rel_path="projects",
+            status="revoked",
+        ),
+    ]
+    res = MagicMock()
+    res.scalars.return_value.all.return_value = other_rows
+    db = _fake_db()
+    db.execute = AsyncMock(return_value=res)
+
+    assert (
+        await svc._has_conflicting_share(db, row=current_row, rel_path="projects/site/index.html")
+        is False
+    )
+
+
+@pytest.mark.asyncio
+async def test_directory_share_still_blocks_strict_child_secret_share():
+    """严格落在当前目录子树内的单独加密文件或子目录，依然必须被冲突检查拦截。"""
+    from unittest.mock import AsyncMock, MagicMock
+
+    current_row = _make_row(
+        id=20,
+        share_id="dir-public",
+        share_kind="directory",
+        rel_path="projects/site",
+        access_mode="public",
+    )
+    child_secret_file = _make_row(
+        id=21,
+        share_id="child-secret-file",
+        share_kind="file",
+        rel_path="projects/site/secret.pdf",
+        access_mode="secret",
+    )
+    child_secret_dir = _make_row(
+        id=22,
+        share_id="child-secret-dir",
+        share_kind="directory",
+        rel_path="projects/site/private",
+        access_mode="secret",
+    )
+    res = MagicMock()
+    res.scalars.return_value.all.return_value = [child_secret_file, child_secret_dir]
+    db = _fake_db()
+    db.execute = AsyncMock(return_value=res)
+
+    assert (
+        await svc._has_conflicting_share(db, row=current_row, rel_path="projects/site/secret.pdf")
+        is True
+    )
+    assert (
+        await svc._has_conflicting_share(
+            db, row=current_row, rel_path="projects/site/private/report.html"
+        )
+        is True
+    )
+    assert (
+        await svc._has_conflicting_share(db, row=current_row, rel_path="projects/site/public.pdf")
+        is False
+    )

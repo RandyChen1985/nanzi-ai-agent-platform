@@ -45,8 +45,9 @@
             <button
               v-if="views.length < WORKBENCH_MAX_VIEWS"
               type="button"
-              class="rounded-[7px] px-2 py-1 text-xs font-semibold text-primary transition-colors hover:bg-primary/10"
-              title="新建一个自定义工作台视图"
+              class="rounded-[7px] px-2 py-1 text-xs font-semibold text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-45"
+              :disabled="layoutLoadFailed || layoutLoading"
+              :title="layoutLoadFailed ? '布局尚未成功加载，请先重试或恢复默认布局' : layoutLoading ? '正在加载工作台布局…' : '新建一个自定义工作台视图'"
               @click="openNewViewModal"
             >
               + 新建视图
@@ -92,7 +93,9 @@
           <button
             v-if="activeTab === 'workbench' && !editing"
             type="button"
-            class="workbench-customize-btn inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-primary-hover active:scale-95"
+            class="workbench-customize-btn inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-primary-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="layoutLoadFailed || layoutLoading"
+            :title="layoutLoadFailed ? '布局尚未成功加载，请先重试或恢复默认布局' : layoutLoading ? '正在加载工作台布局…' : '自定义当前工作台布局'"
             @click="enterEditMode"
           >
             <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -221,9 +224,27 @@
 
     <div
       v-if="bannerMessage"
-      class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-700 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-300"
+      class="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-700 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-300"
     >
-      {{ bannerMessage }}
+      <span class="min-w-0 flex-1">{{ bannerMessage }}</span>
+      <div v-if="layoutLoadFailed && !editing" class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          class="rounded-md border border-amber-300 bg-white/70 px-2 py-1 text-xs font-semibold hover:bg-white dark:border-amber-700 dark:bg-amber-900/30 dark:hover:bg-amber-900/60"
+          :disabled="layoutLoading"
+          @click="loadLayout"
+        >
+          {{ layoutLoading ? "加载中…" : "重试加载布局" }}
+        </button>
+        <button
+          type="button"
+          class="rounded-md border border-amber-300 bg-white/70 px-2 py-1 text-xs font-semibold hover:bg-white dark:border-amber-700 dark:bg-amber-900/30 dark:hover:bg-amber-900/60"
+          :disabled="layoutSaving"
+          @click="resetConfirmOpen = true"
+        >
+          恢复默认
+        </button>
+      </div>
     </div>
 
     <div v-if="activeTab === 'workbench'">
@@ -237,7 +258,7 @@
         <div class="h-52 animate-pulse rounded-xl bg-gray-100 md:col-span-4 dark:bg-gray-800/50" />
       </div>
 
-      <div v-else-if="payload" class="space-y-4">
+      <div v-else class="space-y-4">
         <!-- 新用户未自定义时保留首屏欢迎与场景包引导 -->
         <template v-if="newUserMode && !layout.customized && !editing">
           <section
@@ -285,8 +306,8 @@
           </section>
 
           <WorkbenchScenarios
-            :scenarios="payload.recommended_scenarios"
-            :agents-available="payload.favorite_agents.length > 0"
+            :scenarios="payload?.recommended_scenarios || []"
+            :agents-available="(payload?.favorite_agents?.length || 0) > 0"
             @open-scenario="openScenario"
             @view-all="openScenarios"
           />
@@ -296,7 +317,7 @@
         <WorkbenchCanvas
           :widgets="visibleCanvasWidgets"
           :editing="editing"
-          :payload="payload"
+          :payload="canvasPayload"
           :feed-items="feedItems"
           :personal-resources="workbenchPersonalResources"
           :quiet-mode="quietMode"
@@ -337,7 +358,8 @@
           </p>
           <button
             type="button"
-            class="mt-3 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover"
+            class="mt-3 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="layoutLoading || layoutLoadFailed"
             @click="enterEditAndOpenCatalog"
           >
             + 添加第一个组件
@@ -391,8 +413,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue"
-import { useRoute, useRouter } from "vue-router"
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router"
 import ConfirmModal from "@/components/ConfirmModal.vue"
 import WorkbenchCanvas from "@/components/workbench/WorkbenchCanvas.vue"
 import WorkbenchCatalogDrawer from "@/components/workbench/WorkbenchCatalogDrawer.vue"
@@ -421,6 +443,7 @@ import {
 import type { FileShareItem } from "@/api/fileShare"
 import type {
   WorkbenchAgent,
+  WorkbenchHomePayload,
   WorkbenchItem,
   WorkbenchPersonalResource,
   WorkbenchScenario,
@@ -472,11 +495,15 @@ const {
   layout,
   views,
   activeView,
+  loading: layoutLoading,
   saving: layoutSaving,
   error: layoutError,
   editing,
   reportMetrics,
   reportMetricsLoading,
+  layoutLoadFailed,
+  hasPendingPersist,
+  flushPendingPersist,
   loadLayout,
   loadReportMetrics,
   enterEditMode,
@@ -497,6 +524,22 @@ const {
   reorderWidgets,
   moveWidget,
 } = useWorkbenchLayout()
+
+// /home 失败时仍渲染画布：KPI、嵌入网页、便签、番茄钟等卡片不依赖首页聚合数据。
+const canvasPayload = computed<WorkbenchHomePayload>(() => payload.value ?? {
+  mode: "quiet",
+  attention: [],
+  latest_results: [],
+  resume_items: [],
+  recent_tasks: [],
+  favorite_agents: [],
+  recommended_scenarios: [],
+  running_items: [],
+  next_scheduled_item: null,
+  personal_resources: [],
+  source_status: {},
+  generated_at: "",
+})
 
 const squarePanel = ref<InstanceType<typeof ResourceSquarePanel> | null>(null)
 const squareRefreshing = ref(false)
@@ -521,6 +564,9 @@ const busy = computed(
 )
 
 async function refreshCurrent() {
+  if (layoutLoadFailed.value && !editing.value) {
+    await loadLayout()
+  }
   if (activeTab.value === 'gallery') {
     galleryRefreshing.value = true
     try {
@@ -620,8 +666,9 @@ const bannerMessage = computed(() => {
 // ==================== 自定义工作台交互 ====================
 
 function enterEditAndOpenCatalog() {
+  if (layoutLoading.value || layoutLoadFailed.value) return
   enterEditMode()
-  catalogOpen.value = true
+  if (editing.value) catalogOpen.value = true
 }
 
 function onSelectCatalogType(type: WorkbenchWidgetType) {
@@ -673,10 +720,31 @@ async function handleSaveLayout() {
 
 async function handleResetLayout() {
   const ok = await resetLayoutToDefault()
-  if (ok) resetConfirmOpen.value = false
+  // 成功/失败都关掉确认框：失败信息在页面横幅里，不能继续被弹窗挡住。
+  resetConfirmOpen.value = false
+  return ok
 }
 
-function pinShareToWorkbench(share: FileShareItem) {
+function handleBeforeUnload(event: BeforeUnloadEvent) {
+  if (!editing.value && !hasPendingPersist()) return
+  event.preventDefault()
+  event.returnValue = ""
+}
+
+onBeforeRouteLeave(async () => {
+  if (editing.value) {
+    return window.confirm("正在编辑工作台，离开将丢失未保存的布局修改，确定离开吗？")
+  }
+  if (hasPendingPersist()) {
+    const outcome = await flushPendingPersist()
+    if (outcome !== "saved") {
+      return window.confirm("工作台最新修改保存失败，仍要离开吗？")
+    }
+  }
+  return true
+})
+
+async function pinShareToWorkbench(share: FileShareItem) {
   const widget = createDefaultWidget("embed_web")
   widget.title = share.file_name || "实时分享看板"
   widget.config = {
@@ -693,11 +761,13 @@ function pinShareToWorkbench(share: FileShareItem) {
   const beforeCount = activeView.value.widgets.length
   addWidget(widget)
   if (!editing.value && activeView.value.widgets.length > beforeCount) {
-    void persistLayout()
+    const outcome = await persistLayout()
+    if (outcome === "failed") removeWidget(widget.id)
   }
 }
 
 function openNewViewModal() {
+  if (layoutLoading.value || layoutLoadFailed.value) return
   newViewModalOpen.value = true
 }
 
@@ -840,6 +910,11 @@ function openScenarios() {
 }
 
 onMounted(() => {
+  window.addEventListener("beforeunload", handleBeforeUnload)
   void Promise.all([load(), loadLayout()])
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener("beforeunload", handleBeforeUnload)
 })
 </script>

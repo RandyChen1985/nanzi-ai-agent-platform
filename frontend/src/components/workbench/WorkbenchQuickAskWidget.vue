@@ -1,5 +1,5 @@
 <template>
-  <div class="flex h-full flex-col gap-3">
+  <section class="flex h-full min-h-0 flex-col gap-3">
     <section
       v-if="showInput"
       class="rounded-xl border border-gray-200/80 bg-white p-3.5 shadow-xs dark:border-gray-800 dark:bg-gray-900/40"
@@ -66,7 +66,7 @@
       @open-agent="$emit('open-agent', $event)"
       @view-all="$emit('view-all')"
     />
-  </div>
+  </section>
 </template>
 
 <script setup lang="ts">

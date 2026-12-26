@@ -381,3 +381,32 @@ async def test_conflicting_directory_share_blocks_descendant_asset():
     assert not await svc._has_conflicting_share(
         _FakeDb([directory]), row=row, rel_path="other/secret.html"
     )
+
+
+@pytest.mark.asyncio
+async def test_directory_share_is_not_blocked_by_same_or_ancestor_directory_share():
+    """目录分享支持同目录多条链接；更粗粒度的祖先分享不应反杀更窄的目录分享。"""
+    current = _row(
+        share_id="sid-current-dir",
+        rel_path="demo/sub",
+        share_kind="directory",
+    )
+    same_dir = _row(
+        share_id="sid-same-dir",
+        rel_path="demo/sub",
+        share_kind="directory",
+        access_mode="secret",
+    )
+    ancestor = _row(
+        share_id="sid-ancestor-dir",
+        rel_path="demo",
+        share_kind="directory",
+        access_mode="secret",
+    )
+
+    assert not await svc._has_conflicting_share(
+        _FakeDb([same_dir]), row=current, rel_path="demo/sub/a.css"
+    )
+    assert not await svc._has_conflicting_share(
+        _FakeDb([ancestor]), row=current, rel_path="demo/sub/a.css"
+    )

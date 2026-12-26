@@ -11,7 +11,7 @@ class PortalWorkbenchLayout(Base):
     __tablename__ = "portal_workbench_layouts"
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
-    user_id = Column(BigInteger, nullable=False, unique=True)
+    user_id = Column(BigInteger, nullable=False)
     active_view_id = Column(String(64), nullable=False, default="default")
     layout_json = Column(JSON, nullable=False)
     schema_version = Column(Integer, nullable=False, default=1)

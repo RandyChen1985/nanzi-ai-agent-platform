@@ -33,7 +33,11 @@
         <div class="h-9 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
       </div>
 
-      <div v-else class="max-h-48 space-y-1.5 overflow-y-auto pr-0.5">
+      <div
+        v-else
+        class="space-y-1.5 overflow-y-auto pr-0.5"
+        :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-48'"
+      >
         <div
           v-for="item in entries"
           :key="item.key"

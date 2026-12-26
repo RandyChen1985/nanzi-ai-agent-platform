@@ -45,7 +45,10 @@
       </div>
 
       <!-- 里程碑倒计时列表 -->
-      <div class="max-h-36 space-y-1.5 overflow-y-auto">
+      <div
+        class="space-y-1.5 overflow-y-auto"
+        :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-36'"
+      >
         <div
           v-for="ms in milestones"
           :key="ms.id"

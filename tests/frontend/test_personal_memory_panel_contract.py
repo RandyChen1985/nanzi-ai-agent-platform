@@ -18,3 +18,9 @@ def test_personal_memory_panel_exists_and_is_used_by_personal_center():
     assert "长期记忆" in panel
     assert "/api/portal/memory/my/" in panel
     assert "PersonalMemoryPanel" in center
+
+
+def test_personal_memory_panel_encodes_delete_key_in_url():
+    panel = _source("frontend/src/components/personal/PersonalMemoryPanel.vue")
+    assert 'axios.delete(`/api/portal/memory/my/ltm/${encodeURIComponent(ltmForm.value.originalKey)}`)' in panel
+    assert 'axios.delete(`/api/portal/memory/my/ltm/${encodeURIComponent(key)}`)' in panel

@@ -211,6 +211,7 @@ export interface WorkbenchView {
 export interface WorkbenchLayoutPayload {
   customized: boolean
   storage_ready: boolean
+  layout_invalid?: boolean
   active_view_id: string
   views: WorkbenchView[]
   schema_version: number

@@ -32,7 +32,11 @@
       />
 
       <!-- 结构化纯 Vue 模板渲染，避免原始 HTML 注入 -->
-      <div v-else class="max-h-64 space-y-1.5 overflow-y-auto text-xs leading-relaxed text-gray-700 dark:text-gray-200">
+      <div
+        v-else
+        class="space-y-1.5 overflow-y-auto text-xs leading-relaxed text-gray-700 dark:text-gray-200"
+        :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-64'"
+      >
         <template v-for="(block, idx) in parsedBlocks" :key="idx">
           <h3 v-if="block.kind === 'heading'" class="pt-1 text-[13px] font-bold text-gray-900 dark:text-gray-100">
             <template v-for="(seg, sIdx) in block.segments" :key="sIdx">

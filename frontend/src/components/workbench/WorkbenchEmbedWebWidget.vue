@@ -248,6 +248,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { hasUnsafeUrlPath, isInternalShareUrl } from "@/utils/workbenchUrl"
 import type { WorkbenchWidget } from "@/types/workbench"
 
 const props = defineProps<{
@@ -271,7 +272,10 @@ function sanitizeDisplayUrl(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) return ""
   if (trimmed.startsWith("//")) return ""
-  if (trimmed.startsWith("/s/") || trimmed.startsWith("/share/")) return trimmed
+  if (hasUnsafeUrlPath(trimmed)) return ""
+  if (trimmed.startsWith("/")) {
+    return isInternalShareUrl(trimmed, window.location.origin) ? trimmed : ""
+  }
   if (/^https?:\/\//i.test(trimmed)) return trimmed
   return ""
 }
@@ -281,15 +285,16 @@ const blockedSelfEmbed = computed(() => {
   if (cfg.source_mode === "share" && cfg.share_id) return false
   const raw = (cfg.url || "").trim()
   if (!raw) return false
+  if (hasUnsafeUrlPath(raw)) return true
   if (raw.startsWith("/")) {
-    return !(raw.startsWith("/s/") || raw.startsWith("/share/"))
+    return !isInternalShareUrl(raw, window.location.origin)
   }
   try {
     const parsed = new URL(raw)
     if (
       typeof window !== "undefined" &&
       parsed.origin === window.location.origin &&
-      !(parsed.pathname.startsWith("/s/") || parsed.pathname.startsWith("/share/"))
+      !isInternalShareUrl(raw, window.location.origin)
     ) {
       return true
     }
@@ -313,20 +318,7 @@ const isPlatformShare = computed(() => {
   if (cfg.source_mode === "share" && cfg.share_id) return true
   const base = openExternalUrl.value
   if (!base) return false
-  if (base.startsWith("/s/") || base.startsWith("/share/")) return true
-  try {
-    const parsed = new URL(base)
-    if (
-      typeof window !== "undefined" &&
-      parsed.origin === window.location.origin &&
-      (parsed.pathname.startsWith("/s/") || parsed.pathname.startsWith("/share/"))
-    ) {
-      return true
-    }
-  } catch {
-    // 非法 URL 已由 sanitizeDisplayUrl 拦截
-  }
-  return false
+  return isInternalShareUrl(base, window.location.origin)
 })
 
 const resolvedUrl = computed(() => {

@@ -351,7 +351,20 @@
                   {{ selectedWsTarget.displayPath }}
                 </div>
                 <p
-                  v-if="matchedExistingLiveShare"
+                  v-if="!sharesLoading && sharesLoadFailed"
+                  class="mt-1.5 flex items-center justify-between gap-2 rounded-md bg-amber-50 px-2 py-1 text-[10.5px] text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+                >
+                  <span>已有分享列表加载失败，需先重试再保存以防重复创建。</span>
+                  <button
+                    type="button"
+                    class="shrink-0 font-semibold text-primary hover:underline"
+                    @click="loadShares"
+                  >
+                    重试加载
+                  </button>
+                </p>
+                <p
+                  v-else-if="matchedExistingLiveShare"
                   class="mt-1.5 text-[10.5px] text-emerald-700 dark:text-emerald-300"
                 >
                   已存在生效中的实时分享（#{{ matchedExistingLiveShare.share_id.slice(0, 8) }}），保存时将直接复用。
@@ -613,7 +626,16 @@
                 </div>
               </div>
 
-              <p v-if="!sharesLoading && !activeShares.length" class="text-[11px] text-gray-400">
+              <p
+                v-if="!sharesLoading && sharesLoadFailed"
+                class="flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+              >
+                <span>分享列表加载失败，无法读取已有分享链接。</span>
+                <button type="button" class="shrink-0 font-semibold text-primary hover:underline" @click="loadShares">
+                  重试
+                </button>
+              </p>
+              <p v-else-if="!sharesLoading && !activeShares.length" class="text-[11px] text-gray-400">
                 暂无生效中的文件分享，可先在「工作空间」创建 HTML 文件或目录分享，或切换到右侧「粘贴自定义 URL」。
               </p>
             </div>
@@ -680,7 +702,16 @@
                   {{ rpt.title }}（{{ rpt.data_source }}）
                 </option>
               </select>
-              <p v-if="!reportsLoading && !reports.length" class="text-[11px] text-gray-400">
+              <p
+                v-if="!reportsLoading && reportsLoadFailed"
+                class="flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+              >
+                <span>固化报表列表加载失败，请重试。</span>
+                <button type="button" class="shrink-0 font-semibold text-primary hover:underline" @click="loadReports">
+                  重试
+                </button>
+              </p>
+              <p v-else-if="!reportsLoading && !reports.length" class="text-[11px] text-gray-400">
                 当前暂无可用固化报表，可先在「数据门户」创建并执行一次固化报表。
               </p>
             </div>
@@ -815,7 +846,7 @@
                     type="checkbox"
                     class="h-3.5 w-3.5 accent-primary"
                     :checked="isResourceChecked(res.key)"
-                    @change="toggleResourceKey(res.key)"
+                    @change="toggleResourceKey(res.key, $event)"
                   />
                   <span>{{ res.label }}</span>
                 </label>
@@ -911,6 +942,15 @@
                   {{ reportsLoading ? "加载中…" : "刷新报表列表" }}
                 </button>
               </div>
+              <p
+                v-if="!reportsLoading && reportsLoadFailed"
+                class="flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+              >
+                <span>固化报表列表加载失败，请重试。</span>
+                <button type="button" class="shrink-0 font-semibold text-primary hover:underline" @click="loadReports">
+                  重试
+                </button>
+              </p>
 
               <div class="space-y-1.5">
                 <div
@@ -1106,6 +1146,7 @@ import axios from "@/utils/axios"
 import { createFileShare, listFileShares, type FileShareItem } from "@/api/fileShare"
 import { listTeamSpaces, type TeamSpace } from "@/api/fsTeam"
 import { isTeamRootEntry } from "@/utils/workspaceTeamRoot"
+import { hasUnsafeUrlPath, isInternalShareUrl } from "@/utils/workbenchUrl"
 import {
   WORKBENCH_MAX_MULTI_KPI,
   WORKBENCH_MAX_QUICK_LINKS,
@@ -1170,8 +1211,10 @@ const submitting = ref(false)
 
 const reports = ref<SavedReportOption[]>([])
 const reportsLoading = ref(false)
+const reportsLoadFailed = ref(false)
 const shares = ref<FileShareItem[]>([])
 const sharesLoading = ref(false)
+const sharesLoadFailed = ref(false)
 const shareDropdownOpen = ref(false)
 const shareSearchQuery = ref("")
 const shareDropdownRef = ref<HTMLElement | null>(null)
@@ -1188,6 +1231,10 @@ const wsLoadError = ref("")
 const wsFilterQuery = ref("")
 const selectedWsTarget = ref<SelectedWorkspaceTarget | null>(null)
 let wsLoadSeq = 0
+let submitSeq = 0
+let sharesLoadSeq = 0
+let reportsLoadSeq = 0
+let sharesLoadPromise: Promise<void> = Promise.resolve()
 
 const enabledTeamSpaces = computed(() =>
   wsTeamSpaces.value.filter((space) => space.status !== 0),
@@ -1547,36 +1594,51 @@ const availableColumns = computed(() => {
 })
 
 async function loadReports() {
+  const seq = ++reportsLoadSeq
   reportsLoading.value = true
+  reportsLoadFailed.value = false
   try {
     const res = await axios.get("/api/portal/saved-reports", { params: { scope: "all" } })
+    if (seq !== reportsLoadSeq) return
     reports.value = (res.data?.data || []) as SavedReportOption[]
   } catch {
-    reports.value = []
+    if (seq !== reportsLoadSeq) return
+    reportsLoadFailed.value = true
   } finally {
-    reportsLoading.value = false
+    if (seq === reportsLoadSeq) reportsLoading.value = false
   }
 }
 
 async function loadShares() {
+  const seq = ++sharesLoadSeq
   sharesLoading.value = true
-  try {
-    const res = await listFileShares({ include_revoked: false })
-    shares.value = res.items || []
-  } catch {
-    shares.value = []
-  } finally {
-    sharesLoading.value = false
-  }
+  sharesLoadFailed.value = false
+  const currentPromise = (async () => {
+    try {
+      const res = await listFileShares({ include_revoked: false })
+      if (seq !== sharesLoadSeq) return
+      shares.value = res.items || []
+    } catch {
+      if (seq !== sharesLoadSeq) return
+      sharesLoadFailed.value = true
+    } finally {
+      if (seq === sharesLoadSeq) sharesLoading.value = false
+    }
+  })()
+  sharesLoadPromise = currentPromise
+  await currentPromise
 }
 
 watch(
   () => [props.visible, props.widget] as const,
   ([visible, widget]) => {
+    submitSeq += 1
     formError.value = ""
     submitting.value = false
     shareDropdownOpen.value = false
     shareSearchQuery.value = ""
+    sharesLoadFailed.value = false
+    reportsLoadFailed.value = false
     selectedWsTarget.value = null
     wsScope.value = "personal"
     wsActiveTeamSpace.value = null
@@ -1587,6 +1649,10 @@ watch(
     wsLoadSeq += 1
     wsLoading.value = false
     if (!visible || !widget) {
+      sharesLoadSeq += 1
+      sharesLoading.value = false
+      reportsLoadSeq += 1
+      reportsLoading.value = false
       draft.value = null
       return
     }
@@ -1667,14 +1733,19 @@ function isResourceChecked(key: string): boolean {
   return keys.includes(key)
 }
 
-function toggleResourceKey(key: string) {
+function toggleResourceKey(key: string, event?: Event) {
   if (!draft.value) return
   const current = draft.value.config.visible_keys?.length
     ? [...draft.value.config.visible_keys]
     : props.availableResources.map((r) => r.key)
   const exists = current.includes(key)
   const next = exists ? current.filter((k) => k !== key) : [...current, key]
-  if (!next.length) return
+  if (!next.length) {
+    // 至少保留一项：此刻 vdom 重建时 checkbox 的 DOM 已先行取消勾选，需手动还原，
+    // 否则响应式数据没变、DOM 却被浏览器改了，后续勾选会出现反向状态。
+    if (event?.target instanceof HTMLInputElement) event.target.checked = true
+    return
+  }
   draft.value.config.visible_keys = next
 }
 
@@ -1773,22 +1844,43 @@ function removeMultiKpi(index: number) {
 
 async function submit() {
   if (!draft.value || submitting.value) return
+  const targetDraft = draft.value
+  const requestSeq = ++submitSeq
+  const startEmbedTab = targetDraft.type === "embed_web" ? embedSourceTab.value : null
   formError.value = ""
+  const stillCurrent = () =>
+    props.visible &&
+    draft.value === targetDraft &&
+    requestSeq === submitSeq &&
+    (startEmbedTab === null || embedSourceTab.value === startEmbedTab)
 
-  if (draft.value.type === "embed_web") {
+  if (targetDraft.type === "embed_web") {
     if (embedSourceTab.value === "url") {
-      draft.value.config.source_mode = "url"
-      const rawUrl = (draft.value.config.url || "").trim()
-      if (rawUrl && !/^(\/s\/|\/share\/|https?:\/\/)/i.test(rawUrl)) {
+      targetDraft.config.source_mode = "url"
+      const rawUrl = (targetDraft.config.url || "").trim()
+      targetDraft.config.url = rawUrl
+      if (!rawUrl) {
+        formError.value = "请输入要嵌入的网页地址"
+        return
+      }
+      if (hasUnsafeUrlPath(rawUrl)) {
+        formError.value = "链接地址不能包含 .. 路径段或反斜杠"
+        return
+      }
+      if (!/^(\/s\/|\/share\/|https?:\/\/)/i.test(rawUrl)) {
         formError.value = "嵌入网页仅支持 https://、http:// 或站内 /s/ 分享路径"
         return
       }
-      if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
+      if (rawUrl.startsWith("/") && !isInternalShareUrl(rawUrl, window.location.origin)) {
+        formError.value = "站内路径仅支持 /s/ 或 /share/ 分享链接"
+        return
+      }
+      if (/^https?:\/\//i.test(rawUrl)) {
         try {
           const parsed = new URL(rawUrl)
           if (
             parsed.origin === window.location.origin &&
-            !(parsed.pathname.startsWith("/s/") || parsed.pathname.startsWith("/share/"))
+            !isInternalShareUrl(rawUrl, window.location.origin)
           ) {
             formError.value = "为避免页面循环嵌套，本站域名下仅支持嵌入 /s/ 分享链接"
             return
@@ -1798,74 +1890,97 @@ async function submit() {
           return
         }
       }
-      draft.value.config.share_id = ""
+      targetDraft.config.share_id = ""
+      targetDraft.config.share_name = ""
+      targetDraft.config.share_kind = ""
+      targetDraft.config.content_mode = ""
     } else if (embedSourceTab.value === "workspace") {
-      draft.value.config.source_mode = "share"
-      draft.value.config.url = ""
-      if (!selectedWsTarget.value) {
+      targetDraft.config.source_mode = "share"
+      targetDraft.config.url = ""
+      const wsTarget = selectedWsTarget.value
+      if (!wsTarget) {
         formError.value = "请先选择一个工作空间文件或目录，或切换到「已有分享链接」"
         return
       }
-      const existing = matchedExistingLiveShare.value
-      if (existing) {
-        draft.value.config.share_id = existing.share_id
-        draft.value.config.share_name = existing.file_name
-        draft.value.config.share_kind = existing.share_kind || (selectedWsTarget.value.is_dir ? "directory" : "file")
-        draft.value.config.content_mode = existing.content_mode || "live"
-      } else {
-        submitting.value = true
-        try {
+      submitting.value = true
+      try {
+        // 还在拉分享列表时不能判定「没有已存在的实时分享」，否则会重复创建。
+        while (sharesLoading.value) {
+          await sharesLoadPromise
+          if (!stillCurrent()) return
+        }
+        if (sharesLoadFailed.value) {
+          formError.value = "分享列表加载失败，请刷新后重试，避免重复创建分享"
+          return
+        }
+        if (selectedWsTarget.value !== wsTarget) {
+          formError.value = "已选择的文件或目录发生变化，请重新确认"
+          return
+        }
+        const existing = matchedExistingLiveShare.value
+        if (existing) {
+          targetDraft.config.share_id = existing.share_id
+          targetDraft.config.share_name = existing.file_name
+          targetDraft.config.share_kind = existing.share_kind || (wsTarget.is_dir ? "directory" : "file")
+          targetDraft.config.content_mode = existing.content_mode || "live"
+        } else {
           const created = await createFileShare({
-            path: selectedWsTarget.value.path,
+            path: wsTarget.path,
             access_mode: "secret",
             content_mode: "live",
             expiry: { mode: "permanent" },
             watermark_enabled: false,
           })
-          if (!props.visible || !draft.value) return
+          if (!stillCurrent() || selectedWsTarget.value !== wsTarget) return
           shares.value = [created, ...shares.value.filter((s) => s.share_id !== created.share_id)]
-          draft.value.config.share_id = created.share_id
-          draft.value.config.share_name = created.file_name || selectedWsTarget.value.name
-          draft.value.config.share_kind = created.share_kind || (selectedWsTarget.value.is_dir ? "directory" : "file")
-          draft.value.config.content_mode = created.content_mode || "live"
-        } catch (err: any) {
+          targetDraft.config.share_id = created.share_id
+          targetDraft.config.share_name = created.file_name || wsTarget.name
+          targetDraft.config.share_kind = created.share_kind || (wsTarget.is_dir ? "directory" : "file")
+          targetDraft.config.content_mode = created.content_mode || "live"
+        }
+      } catch (err: any) {
+        if (stillCurrent()) {
           formError.value =
             err?.response?.data?.detail || "自动创建实时分享失败，请确认该文件或目录允许分享"
-          return
-        } finally {
-          submitting.value = false
         }
+        return
+      } finally {
+        if (requestSeq === submitSeq) submitting.value = false
       }
     } else {
-      draft.value.config.source_mode = "share"
-      draft.value.config.url = ""
+      targetDraft.config.source_mode = "share"
+      targetDraft.config.url = ""
+      if (!targetDraft.config.share_id) {
+        formError.value = "请选择一条已有的文件或目录分享链接，或切换到其他来源"
+        return
+      }
     }
   }
 
-  if (draft.value.type === "kpi") {
-    const rawTarget = draft.value.config.target_value as unknown
+  if (targetDraft.type === "kpi") {
+    const rawTarget = targetDraft.config.target_value as unknown
     if (rawTarget === "" || rawTarget === null || rawTarget === undefined) {
-      draft.value.config.target_value = null
+      targetDraft.config.target_value = null
     } else {
       const num = Number(rawTarget)
-      draft.value.config.target_value = Number.isFinite(num) && num > 0 ? num : null
+      targetDraft.config.target_value = Number.isFinite(num) && num > 0 ? num : null
     }
   }
 
-  if (draft.value.type === "report_chart") {
-    const num = Number(draft.value.config.max_items)
-    draft.value.config.max_items = Number.isFinite(num) ? Math.max(3, Math.min(15, Math.round(num))) : 7
+  if (targetDraft.type === "report_chart") {
+    const num = Number(targetDraft.config.max_items)
+    targetDraft.config.max_items = Number.isFinite(num) ? Math.max(3, Math.min(15, Math.round(num))) : 7
   }
 
-  if (draft.value.type === "quick_ask") {
-    draft.value.config.prompts = promptsText.value
+  if (targetDraft.type === "quick_ask") {
+    targetDraft.config.prompts = promptsText.value
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean)
       .slice(0, 8)
   }
 
-  if (draft.value.type === "quick_links") {
+  if (targetDraft.type === "quick_links") {
     const hasName = Boolean(newLinkName.value.trim())
     const hasUrl = Boolean(newLinkUrl.value.trim())
     if (hasName && hasUrl) {
@@ -1877,31 +1992,32 @@ async function submit() {
     }
   }
 
-  if (draft.value.type === "multi_kpi" && newMkReportId.value) {
+  if (targetDraft.type === "multi_kpi" && newMkReportId.value) {
     if (!appendMultiKpi()) return
   }
 
-  if (draft.value.type === "kb_search") {
-    const n = Number(draft.value.config.top_n)
-    draft.value.config.top_n = Number.isFinite(n) ? Math.max(1, Math.min(10, Math.round(n))) : 4
-  } else if (draft.value.type === "scenario_launcher") {
-    const n = Number(draft.value.config.limit)
-    draft.value.config.limit = Number.isFinite(n) ? Math.max(4, Math.min(12, Math.round(n))) : 6
+  if (targetDraft.type === "kb_search") {
+    const n = Number(targetDraft.config.top_n)
+    targetDraft.config.top_n = Number.isFinite(n) ? Math.max(1, Math.min(10, Math.round(n))) : 4
+  } else if (targetDraft.type === "scenario_launcher") {
+    const n = Number(targetDraft.config.limit)
+    targetDraft.config.limit = Number.isFinite(n) ? Math.max(4, Math.min(12, Math.round(n))) : 6
   } else if (
-    draft.value.type === "inbox_feed" ||
-    draft.value.type === "workspace_recent" ||
-    draft.value.type === "task_runner" ||
-    draft.value.type === "metric_alert"
+    targetDraft.type === "inbox_feed" ||
+    targetDraft.type === "workspace_recent" ||
+    targetDraft.type === "task_runner" ||
+    targetDraft.type === "metric_alert"
   ) {
-    const n = Number(draft.value.config.limit)
-    const fallback = draft.value.type === "inbox_feed" ? 6 : 5
-    draft.value.config.limit = Number.isFinite(n) ? Math.max(3, Math.min(12, Math.round(n))) : fallback
-  } else if (draft.value.type === "focus_countdown") {
-    const n = Number(draft.value.config.focus_minutes)
-    draft.value.config.focus_minutes = Number.isFinite(n) ? Math.max(5, Math.min(90, Math.round(n))) : 25
+    const n = Number(targetDraft.config.limit)
+    const fallback = targetDraft.type === "inbox_feed" ? 6 : 5
+    targetDraft.config.limit = Number.isFinite(n) ? Math.max(3, Math.min(12, Math.round(n))) : fallback
+  } else if (targetDraft.type === "focus_countdown") {
+    const n = Number(targetDraft.config.focus_minutes)
+    targetDraft.config.focus_minutes = Number.isFinite(n) ? Math.max(5, Math.min(90, Math.round(n))) : 25
   }
 
-  emit("save", draft.value)
+  if (!stillCurrent()) return
+  emit("save", targetDraft)
 }
 
 function onDrawerKeydown(event: KeyboardEvent) {

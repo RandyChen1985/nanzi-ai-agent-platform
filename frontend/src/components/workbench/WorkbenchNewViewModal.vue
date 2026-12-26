@@ -164,7 +164,7 @@
                     "
                     placeholder="输入自定义视图名称，例如：经营看板"
                     @input="userEditedName = true"
-                    @keyup.enter="confirm"
+                    @keydown.enter="handleNameEnter"
                   />
                   <button
                     v-if="viewName"
@@ -537,13 +537,18 @@ const isDuplicateName = computed(() => {
 })
 
 function suggestUniqueName(base: string): string {
-  const clean = base.trim() || "自定义视图"
+  const clean = (base.trim() || "自定义视图").slice(0, 32)
   if (!normalizedExistingSet.value.has(clean.toLowerCase())) return clean
   for (let i = 2; i <= 20; i += 1) {
-    const candidate = `${clean} ${i}`
+    const candidate = appendSuffixWithinLimit(clean, ` ${i}`)
     if (!normalizedExistingSet.value.has(candidate.toLowerCase())) return candidate
   }
-  return `${clean} ${Date.now().toString().slice(-2)}`
+  return appendSuffixWithinLimit(clean, ` ${Date.now().toString().slice(-2)}`)
+}
+
+function appendSuffixWithinLimit(base: string, suffix: string): string {
+  const maxLength = 32
+  return `${base.slice(0, Math.max(1, maxLength - suffix.length))}${suffix}`.trimEnd()
 }
 
 function clearAndFocusName() {
@@ -615,6 +620,13 @@ watch(
 function confirm() {
   const finalName = viewName.value.trim() || suggestUniqueName(currentPresetMeta.value.defaultViewName)
   emit("create", { name: finalName, preset: selectedPreset.value })
+}
+
+function handleNameEnter(event: KeyboardEvent) {
+  // 中文输入法选词时的回车不应直接提交。用 keydown 判定，并兼容部分浏览器
+  // 在 IME 确认键上仍返回 keyCode=229 的行为。
+  if (event.isComposing || event.keyCode === 229) return
+  confirm()
 }
 
 function previewColSpanClass(span: WorkbenchWidgetSpan): string {

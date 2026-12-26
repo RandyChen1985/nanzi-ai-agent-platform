@@ -357,3 +357,92 @@ def test_workbench_agent_cards_prefer_agent_avatar():
     assert 'class="h-full w-full object-cover"' in agents
     assert "{{ initial(agent.name) }}" in agents
     assert "avatar_url?: string" in workbench_type
+
+
+def test_workbench_layout_state_guards_failed_load_and_stale_responses():
+    source = _read("frontend/src/composables/useWorkbenchLayout.ts")
+
+    assert "layoutLoadFailed" in source
+    assert "layout_invalid" in source
+    assert "invalidatePendingLayoutResponses" in source
+    assert "onScopeDispose(() => {" in source
+    assert "flushPendingPersist" in source
+    assert "hasPendingPersist" in source
+    assert "schedulePersistLayout" in source
+    assert "rollbackUnsavedLayout" in source
+    assert "captureSavedLayout" in source
+    assert "AUTOSAVE_DEBOUNCE_MS" in source
+    assert "REPORT_METRICS_BATCH_SIZE" in source
+    assert "for (let start = 0; start < ids.length; start += REPORT_METRICS_BATCH_SIZE)" in source
+    assert "const hadPendingPersist = persistTimer !== null" in source
+    assert "loadSeq += 1" in source
+    assert "if (seq !== loadSeq) return" in source
+    assert "layoutFingerprint(" in source
+    assert 'return "superseded"' in source
+    assert "lastSavedBaselineSeq" in source
+    assert "if (loading.value || layoutLoadFailed.value) return" in source
+
+
+def test_workbench_page_survives_home_failure_and_guards_unsaved_leave():
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+
+    assert "canvasPayload" in page
+    assert ':payload="canvasPayload"' in page
+    assert 'v-else-if="payload"' not in page
+    assert "layoutLoadFailed" in page
+    assert "重试加载布局" in page
+    assert ':disabled="layoutLoadFailed || layoutLoading"' in page
+    assert "onBeforeRouteLeave" in page
+    assert 'addEventListener("beforeunload"' in page
+    assert "loadLayout()" in page
+
+
+def test_workbench_canvas_height_flex_and_resize_guards():
+    canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
+    notes = _read("frontend/src/components/workbench/WorkbenchNotesWidget.vue")
+    markdown = _read("frontend/src/components/workbench/WorkbenchMarkdownNoteWidget.vue")
+    focus = _read("frontend/src/components/workbench/WorkbenchFocusCountdownWidget.vue")
+    inbox = _read("frontend/src/components/workbench/WorkbenchInboxWidget.vue")
+    kb_search = _read("frontend/src/components/workbench/WorkbenchKbSearchWidget.vue")
+    memory = _read("frontend/src/components/workbench/WorkbenchMemoryPinWidget.vue")
+    report_chart = _read("frontend/src/components/workbench/WorkbenchReportChartWidget.vue")
+
+    assert "effectiveWidgetHeight(widget) !== null ? 'min-h-0 shrink-0' : 'flex-1'" in canvas
+    assert "const resizeMoved = ref(false)" in canvas
+    assert "resizeMoved.value && resizingId.value === widget.id" in canvas
+    assert "event.button !== 0" in canvas
+    assert "setPointerCapture" in canvas
+    assert 'window.addEventListener("blur", onResizeWindowBlur)' in canvas
+    assert "event.currentTarget.contains(nextTarget)" in canvas
+    assert "if (resizingId.value) return" in canvas
+    assert "function onResizePointerUp(event: PointerEvent)" in canvas
+    for source in (notes, markdown, focus, inbox, kb_search, memory, report_chart):
+        assert ":class=\"widget.height_px ? 'min-h-0 flex-1' : 'max-h-" in source
+
+
+def test_workbench_config_drawer_guards_stale_async_submit_and_url_traversal():
+    drawer = _read("frontend/src/components/workbench/WorkbenchWidgetConfigDrawer.vue")
+    embed = _read("frontend/src/components/workbench/WorkbenchEmbedWebWidget.vue")
+
+    assert "const stillCurrent =" in drawer
+    assert "requestSeq === submitSeq" in drawer
+    assert "sharesLoadPromise" in drawer
+    assert "sharesLoadSeq" in drawer
+    assert "reportsLoadSeq" in drawer
+    assert "reportsLoadFailed" in drawer
+    assert "sharesLoadFailed" in drawer
+    assert "if (!targetDraft.config.share_id)" in drawer
+    assert "hasUnsafeUrlPath" in drawer
+    assert 'targetDraft.config.share_name = ""' in drawer
+    assert "event.target.checked = true" in drawer
+    assert "hasUnsafeUrlPath" in embed
+    assert "isInternalShareUrl" in embed
+
+
+def test_workbench_new_view_modal_ignores_ime_enter_and_keeps_unique_name_bounded():
+    modal = _read("frontend/src/components/workbench/WorkbenchNewViewModal.vue")
+
+    assert "event.isComposing" in modal
+    assert "handleNameEnter" in modal
+    assert "appendSuffixWithinLimit" in modal
+    assert "const clean = (base.trim() || \"自定义视图\").slice(0, 32)" in modal

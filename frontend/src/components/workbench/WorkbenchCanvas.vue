@@ -20,7 +20,7 @@
       :draggable="editing && !resizingId"
       @dragstart="onDragStart($event, widget.id)"
       @dragover="onDragOver($event, widget.id)"
-      @dragleave="onDragLeave(widget.id)"
+      @dragleave="onDragLeave($event, widget.id)"
       @drop="onDrop($event, widget.id)"
       @dragend="onDragEnd"
     >
@@ -119,9 +119,12 @@
       <div
         :ref="(el) => bindBodyEl(widget.id, el)"
         :style="cardBodyStyle(widget)"
-        class="min-w-0 flex-1"
+        class="min-w-0"
         :class="[
-          editing ? '[&>section]:rounded-none [&>section]:border-0 [&>section]:shadow-none' : '',
+          effectiveWidgetHeight(widget) !== null ? 'min-h-0 shrink-0' : 'flex-1',
+          editing
+            ? 'pointer-events-none [&>section]:rounded-none [&>section]:border-0 [&>section]:shadow-none'
+            : '',
           effectiveWidgetHeight(widget) !== null
             ? widget.type === 'embed_web'
               ? 'overflow-hidden [&>section]:h-full'
@@ -419,10 +422,12 @@ let mediaQuery: MediaQueryList | null = null
 // 底部拖拽调高状态
 const resizingId = ref<string | null>(null)
 const resizingHeight = ref<number | null>(null)
+const resizeMoved = ref(false)
 let resizeStartY = 0
 let resizeStartHeight = 0
 let resizeChromeExtra = 48
-let resizeMoved = false
+let resizePointerId: number | null = null
+let resizeHandleEl: Element | null = null
 
 function ensureResizeObserver(): ResizeObserver | null {
   if (resizeObserver) return resizeObserver
@@ -470,7 +475,8 @@ function bindBodyEl(id: string, el: unknown) {
 }
 
 function effectiveWidgetHeight(widget: WorkbenchWidget): number | null {
-  if (resizingId.value === widget.id && resizingHeight.value !== null) {
+  // 未超过拖拽阈值前不套用夹紧后的预览高度，避免单击/双击矮卡在 pointerdown 瞬间闪跳。
+  if (resizeMoved.value && resizingId.value === widget.id && resizingHeight.value !== null) {
     return resizingHeight.value
   }
   if (typeof widget.height_px === "number" && Number.isFinite(widget.height_px)) {
@@ -489,13 +495,14 @@ function cardGridStyle(widget: WorkbenchWidget): Record<string, string> | undefi
   if (!isDesktop.value) return undefined
   const manualH = effectiveWidgetHeight(widget)
   const measured = measuredHeights[widget.id]
+  const resizingNow = resizeMoved.value && resizingId.value === widget.id
   const chromeExtra = props.editing
-    ? resizingId.value === widget.id
+    ? resizingNow
       ? resizeChromeExtra
       : 48
     : 0
   const targetTotalH =
-    resizingId.value === widget.id && manualH !== null
+    resizingNow && manualH !== null
       ? manualH + chromeExtra
       : measured && measured > 0
         ? measured
@@ -516,9 +523,14 @@ function snapHeightToGrid(rawPx: number): number {
 
 function onResizePointerMove(event: PointerEvent) {
   if (!resizingId.value) return
+  if (resizePointerId !== null && event.pointerId !== resizePointerId) return
   const deltaY = event.clientY - resizeStartY
-  if (!resizeMoved && Math.abs(deltaY) < 4) return
-  resizeMoved = true
+  if (!resizeMoved.value && Math.abs(deltaY) < 4) return
+  if (!resizeMoved.value) {
+    resizeMoved.value = true
+    document.body.style.cursor = "ns-resize"
+    document.body.style.userSelect = "none"
+  }
   const next = Math.max(MIN_HEIGHT_PX, Math.min(MAX_HEIGHT_PX, Math.round(resizeStartHeight + deltaY)))
   resizingHeight.value = next
 }
@@ -526,31 +538,51 @@ function onResizePointerMove(event: PointerEvent) {
 function stopHeightResize(commit: boolean) {
   const targetId = resizingId.value
   const finalRaw = resizingHeight.value
-  const didMove = resizeMoved
+  const didMove = resizeMoved.value
   window.removeEventListener("pointermove", onResizePointerMove)
   window.removeEventListener("pointerup", onResizePointerUp)
   window.removeEventListener("pointercancel", onResizePointerCancel)
+  window.removeEventListener("blur", onResizeWindowBlur)
+  if (resizePointerId !== null && resizeHandleEl) {
+    try {
+      if (resizeHandleEl.hasPointerCapture(resizePointerId)) {
+        resizeHandleEl.releasePointerCapture(resizePointerId)
+      }
+    } catch {
+      // 元素已卸载或浏览器不支持 pointer capture 时无需处理
+    }
+  }
+  resizePointerId = null
+  resizeHandleEl = null
   document.body.style.cursor = ""
   document.body.style.userSelect = ""
   resizingId.value = null
   resizingHeight.value = null
-  resizeMoved = false
+  resizeMoved.value = false
   // 仅真正拖动 >= 4px 才提交，防止单击或双击底边把手恢复自动高度时误锁像素值
   if (commit && didMove && targetId && finalRaw !== null) {
     emit("resize-height", targetId, snapHeightToGrid(finalRaw))
   }
 }
 
-function onResizePointerUp() {
+function onResizePointerUp(event: PointerEvent) {
+  if (resizePointerId !== null && event.pointerId !== resizePointerId) return
   stopHeightResize(true)
 }
 
-function onResizePointerCancel() {
+function onResizePointerCancel(event: PointerEvent) {
+  if (resizePointerId !== null && event.pointerId !== resizePointerId) return
+  stopHeightResize(false)
+}
+
+function onResizeWindowBlur() {
   stopHeightResize(false)
 }
 
 function startHeightResize(event: PointerEvent, widget: WorkbenchWidget) {
   if (!props.editing) return
+  if (event.button !== 0) return
+  if (resizingId.value) return
   const cardEl = cardEls.get(widget.id)
   const bodyEl = bodyEls.get(widget.id)
   const bodyHeight = bodyEl ? Math.ceil(bodyEl.getBoundingClientRect().height) : 260
@@ -561,12 +593,20 @@ function startHeightResize(event: PointerEvent, widget: WorkbenchWidget) {
   resizingHeight.value = Math.max(MIN_HEIGHT_PX, Math.min(MAX_HEIGHT_PX, initialHeight))
   resizeStartY = event.clientY
   resizeStartHeight = resizingHeight.value
-  resizeMoved = false
-  document.body.style.cursor = "ns-resize"
-  document.body.style.userSelect = "none"
+  resizeMoved.value = false
+  resizePointerId = event.pointerId
+  resizeHandleEl = event.currentTarget instanceof Element ? event.currentTarget : null
+  if (resizeHandleEl) {
+    try {
+      resizeHandleEl.setPointerCapture(event.pointerId)
+    } catch {
+      // 不支持 capture 时继续用 window 级监听兜底
+    }
+  }
   window.addEventListener("pointermove", onResizePointerMove)
   window.addEventListener("pointerup", onResizePointerUp)
   window.addEventListener("pointercancel", onResizePointerCancel)
+  window.addEventListener("blur", onResizeWindowBlur)
 }
 
 watch(
@@ -649,7 +689,16 @@ function onDragOver(event: DragEvent, targetId: string) {
   dragOverId.value = targetId
 }
 
-function onDragLeave(targetId: string) {
+function onDragLeave(event: DragEvent, targetId: string) {
+  // dragleave 在进入子元素时也会冒泡；只有离开整个卡片才清除高亮，避免闪烁。
+  const nextTarget = event.relatedTarget
+  if (
+    nextTarget instanceof Node &&
+    event.currentTarget instanceof Node &&
+    event.currentTarget.contains(nextTarget)
+  ) {
+    return
+  }
   if (dragOverId.value === targetId) dragOverId.value = null
 }
 

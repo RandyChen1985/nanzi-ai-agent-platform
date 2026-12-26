@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import json
 import logging
 import math
+import posixpath
 import re
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Sequence, Set
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse, urlsplit
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,13 +22,14 @@ logger = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 MAX_VIEWS = 8
 MAX_WIDGETS_PER_VIEW = 24
-MAX_REPORT_METRICS_BATCH = 20
+MAX_REPORT_METRICS_BATCH = 200
 MAX_TODOS_PER_WIDGET = 50
 MAX_QUICK_LINKS_PER_WIDGET = 24
 MAX_PROMPT_CHIPS = 8
 MAX_MULTI_KPI_ITEMS = 5
 MAX_MILESTONES_PER_WIDGET = 10
 MAX_MARKDOWN_LEN = 8000
+MAX_LAYOUT_JSON_BYTES = 2 * 1024 * 1024
 MIN_WIDGET_HEIGHT_PX = 160
 MAX_WIDGET_HEIGHT_PX = 960
 
@@ -155,21 +158,44 @@ def validate_safe_url(raw_url: str, *, allow_internal_dashboard: bool = False) -
     if len(url) > 2048:
         raise WorkbenchLayoutValidationError("链接地址过长（最多 2048 字符）")
 
-    # 禁止控制字符与协议相对路径（如 //evil.com）
-    if any(ord(ch) < 32 for ch in url):
+    # 禁止控制字符（含 DEL 0x7F）与协议相对路径（如 //evil.com）。反斜杠会被浏览器
+    # 当作路径分隔符（`/s/..\dashboard` 等价于 `/s/../dashboard`），在路径判定里统一拒绝。
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
         raise WorkbenchLayoutValidationError("链接包含非法控制字符")
     if url.startswith("//"):
         raise WorkbenchLayoutValidationError("不允许使用协议相对地址，请提供完整 https:// 或站内路径")
+
+    def has_parent_segment(path: str) -> bool:
+        try:
+            decoded = unquote(path)
+        except Exception:
+            return True
+        if "\\" in decoded:
+            return True
+        return any(part == ".." for part in decoded.split("/"))
 
     if url.startswith("/"):
         allowed_prefixes = ("/s/", "/share/")
         if allow_internal_dashboard:
             allowed_prefixes = ("/dashboard/", "/s/", "/share/")
-        if not any(url.startswith(prefix) for prefix in allowed_prefixes):
+        try:
+            relative_path = urlsplit(url).path
+        except ValueError as exc:
+            raise WorkbenchLayoutValidationError("站内路径格式无效") from exc
+        if has_parent_segment(relative_path):
+            raise WorkbenchLayoutValidationError("站内路径不允许包含 .. 路径段")
+        normalized_path = posixpath.normpath(unquote(relative_path))
+        if not any(
+            normalized_path == prefix.rstrip("/") or normalized_path.startswith(prefix)
+            for prefix in allowed_prefixes
+        ):
             raise WorkbenchLayoutValidationError("站内路径仅允许分享链接或平台页面路径")
         return url
 
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError as exc:
+        raise WorkbenchLayoutValidationError("外部网页地址格式无效") from exc
     scheme = (parsed.scheme or "").lower()
     if scheme not in ("https", "http"):
         raise WorkbenchLayoutValidationError("仅支持 https://、http:// 或站内分享路径")
@@ -196,14 +222,20 @@ def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]
         share_id = _clean_text(cfg.get("share_id"), 64)
         if share_id and not SHARE_ID_RE.match(share_id):
             raise WorkbenchLayoutValidationError("分享 ID 格式无效")
-        raw_url = _clean_text(cfg.get("url"), 2048)
-        url = validate_safe_url(raw_url, allow_internal_dashboard=False) if raw_url else ""
+        # 不先截断：超长 URL 必须由 validate_safe_url 拒绝，否则会静默落库一条残缺地址。
+        url = validate_safe_url(cfg.get("url") or "", allow_internal_dashboard=False)
+        share_kind = _clean_text(cfg.get("share_kind"), 24)
+        if share_kind not in ("", "file", "directory"):
+            share_kind = ""
+        content_mode = _clean_text(cfg.get("content_mode"), 24)
+        if content_mode not in ("", "live", "snapshot"):
+            content_mode = ""
         return {
             "source_mode": source_mode,
             "share_id": share_id,
             "share_name": _clean_text(cfg.get("share_name"), 120),
-            "share_kind": _clean_text(cfg.get("share_kind"), 24),
-            "content_mode": _clean_text(cfg.get("content_mode"), 24),
+            "share_kind": share_kind,
+            "content_mode": content_mode,
             "url": url,
             "height": height,
             "hide_chrome": bool(cfg.get("hide_chrome", False)),
@@ -216,7 +248,7 @@ def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]
             style = "spark"
         target_val = cfg.get("target_value")
         parsed_target: Optional[float] = None
-        if target_val is not None and str(target_val).strip() != "":
+        if target_val is not None and not isinstance(target_val, bool) and str(target_val).strip() != "":
             try:
                 num = float(target_val)
                 if math.isfinite(num) and num > 0:
@@ -288,7 +320,7 @@ def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]
                 if not isinstance(item, dict):
                     continue
                 name = _clean_text(item.get("name"), 40)
-                raw_href = _clean_text(item.get("url"), 2048)
+                raw_href = str(item.get("url") or "").strip()
                 if not name or not raw_href:
                     continue
                 safe_href = validate_safe_url(raw_href, allow_internal_dashboard=True)
@@ -410,6 +442,10 @@ def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]
                 target_date = _clean_text(item.get("target_date"), 16)
                 if not title or not DATE_RE.match(target_date):
                     continue
+                try:
+                    datetime.strptime(target_date, "%Y-%m-%d")
+                except ValueError:
+                    continue
                 milestones.append(
                     {
                         "id": _clean_text(item.get("id"), 64) or f"ms-{idx + 1}",
@@ -426,6 +462,7 @@ def normalize_and_validate_layout(
     *,
     views: Sequence[Dict[str, Any]],
     active_view_id: Optional[str] = None,
+    enforce_size_limit: bool = True,
 ) -> Dict[str, Any]:
     """校验并归一化前端提交的工作台布局载荷。"""
     if not isinstance(views, (list, tuple)) or len(views) == 0:
@@ -466,7 +503,14 @@ def normalize_and_validate_layout(
                 raise WorkbenchLayoutValidationError(f"不支持的组件类型：{w_type}")
             w_id = _clean_text(raw_widget.get("id"), 64) or f"w-{w_type}-{w_idx + 1}"
             if w_id in seen_widget_ids:
-                w_id = f"{w_id}-{w_idx + 1}"
+                # 只追加一次后缀会与用户自定义的 `xxx-2` 再次碰撞；循环找空位，
+                # 同时保证加后缀后仍不超过 64 字符。
+                base_id = w_id
+                suffix = 2
+                while w_id in seen_widget_ids:
+                    suffix_text = f"-{suffix}"
+                    w_id = f"{base_id[: 64 - len(suffix_text)]}{suffix_text}"
+                    suffix += 1
             seen_widget_ids.add(w_id)
 
             try:
@@ -512,11 +556,19 @@ def normalize_and_validate_layout(
     if resolved_active not in seen_view_ids:
         resolved_active = normalized_views[0]["id"]
 
-    return {
+    result = {
         "active_view_id": resolved_active,
         "views": normalized_views,
         "schema_version": SCHEMA_VERSION,
     }
+    # 24 个 8KB 的 markdown_note × 8 个视图在 UTF-8 下可到 4.6MB；
+    # 没有总量上限的话单行 JSON 会撑爆事务/响应。这里按序列化后字节数兜底。
+    if enforce_size_limit and (
+        len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        > MAX_LAYOUT_JSON_BYTES
+    ):
+        raise WorkbenchLayoutValidationError("工作台布局数据过大，请精简卡片内容后重试")
+    return result
 
 
 def _to_number(val: Any) -> Optional[float]:
@@ -547,16 +599,37 @@ def _is_table_missing_error(exc: Exception) -> bool:
     )
 
 
+def _stored_layout_is_valid(row: Any) -> bool:
+    layout_json = getattr(row, "layout_json", None)
+    if not isinstance(layout_json, dict):
+        return False
+    views = layout_json.get("views")
+    if not isinstance(views, list) or not views:
+        return False
+    try:
+        normalize_and_validate_layout(
+            views=views,
+            active_view_id=getattr(row, "active_view_id", None),
+            enforce_size_limit=False,
+        )
+    except WorkbenchLayoutValidationError:
+        return False
+    return True
+
+
 class WorkbenchLayoutService:
     """个人工作台自定义布局与数据卡片聚合服务。"""
 
     @staticmethod
     async def get_layout(db: AsyncSession, *, user_id: int) -> Dict[str, Any]:
         try:
-            result = await db.execute(
-                select(PortalWorkbenchLayout).where(PortalWorkbenchLayout.user_id == user_id)
-            )
-            row = result.scalar_one_or_none()
+            # PostgreSQL 下一条语句失败会让整个事务进入 aborted 状态；
+            # 用 SAVEPOINT 隔离缺表探测，避免外层会话后续 commit 变成静默回滚。
+            async with db.begin_nested():
+                result = await db.execute(
+                    select(PortalWorkbenchLayout).where(PortalWorkbenchLayout.user_id == user_id)
+                )
+                row = result.scalar_one_or_none()
         except (OperationalError, ProgrammingError) as exc:
             if _is_table_missing_error(exc):
                 logger.warning("portal_workbench_layouts 表尚未迁移，回落默认布局: %s", exc)
@@ -571,7 +644,7 @@ class WorkbenchLayoutService:
                 }
             raise
 
-        if row is None or not isinstance(row.layout_json, dict):
+        if row is None:
             views = build_default_views()
             return {
                 "customized": False,
@@ -582,18 +655,45 @@ class WorkbenchLayoutService:
                 "updated_at": None,
             }
 
-        raw_views = row.layout_json.get("views")
-        try:
-            normalized = normalize_and_validate_layout(
-                views=raw_views if isinstance(raw_views, list) else build_default_views(),
-                active_view_id=row.active_view_id,
+        layout_json = row.layout_json if isinstance(row.layout_json, dict) else None
+        raw_views = layout_json.get("views") if layout_json is not None else None
+        if not isinstance(raw_views, list) or len(raw_views) == 0:
+            logger.warning(
+                "portal_workbench_layouts.user_id=%s 的布局结构无法解析，标记为待恢复，阻止自动覆盖",
+                user_id,
             )
-        except WorkbenchLayoutValidationError:
             views = build_default_views()
-            normalized = {
+            return {
+                "customized": False,
+                "storage_ready": True,
+                "layout_invalid": True,
                 "active_view_id": views[0]["id"],
                 "views": views,
                 "schema_version": SCHEMA_VERSION,
+                "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            }
+
+        try:
+            normalized = normalize_and_validate_layout(
+                views=raw_views,
+                active_view_id=row.active_view_id,
+                # 读取老数据不因本轮新增的总量上限被判成损坏；总量只在保存时兜底。
+                enforce_size_limit=False,
+            )
+        except WorkbenchLayoutValidationError:
+            logger.warning(
+                "portal_workbench_layouts.user_id=%s 的布局数据无法解析，标记为待恢复，阻止自动覆盖",
+                user_id,
+            )
+            views = build_default_views()
+            return {
+                "customized": False,
+                "storage_ready": True,
+                "layout_invalid": True,
+                "active_view_id": views[0]["id"],
+                "views": views,
+                "schema_version": SCHEMA_VERSION,
+                "updated_at": row.updated_at.isoformat() if row.updated_at else None,
             }
 
         return {
@@ -620,6 +720,10 @@ class WorkbenchLayoutService:
                 select(PortalWorkbenchLayout).where(PortalWorkbenchLayout.user_id == user_id)
             )
             row = result.scalar_one_or_none()
+            if row is not None and not _stored_layout_is_valid(row):
+                raise WorkbenchLayoutValidationError(
+                    "工作台布局数据异常，请先恢复默认布局后再保存"
+                )
             if row is None:
                 try:
                     async with db.begin_nested():
@@ -635,10 +739,18 @@ class WorkbenchLayoutService:
                         await db.flush()
                 except IntegrityError:
                     # 同一用户多标签页并发首次保存时撞唯一索引：回退为查出已有行后更新
+                    # REPEATABLE READ 下普通 SELECT 仍读旧快照，必须用当前读（FOR UPDATE）
+                    # 才能看到并发事务刚提交的那一行，否则会再次 INSERT 撞唯一索引。
                     retry_res = await db.execute(
-                        select(PortalWorkbenchLayout).where(PortalWorkbenchLayout.user_id == user_id)
+                        select(PortalWorkbenchLayout)
+                        .where(PortalWorkbenchLayout.user_id == user_id)
+                        .with_for_update()
                     )
                     row = retry_res.scalar_one_or_none()
+                    if row is not None and not _stored_layout_is_valid(row):
+                        raise WorkbenchLayoutValidationError(
+                            "工作台布局数据异常，请先恢复默认布局后再保存"
+                        )
                     if row is None:
                         row = PortalWorkbenchLayout(
                             user_id=user_id,
@@ -680,16 +792,26 @@ class WorkbenchLayoutService:
     @staticmethod
     async def reset_layout(db: AsyncSession, *, user_id: int) -> Dict[str, Any]:
         try:
-            result = await db.execute(
-                select(PortalWorkbenchLayout).where(PortalWorkbenchLayout.user_id == user_id)
-            )
-            row = result.scalar_one_or_none()
-            if row is not None:
-                await db.delete(row)
-                await db.flush()
+            async with db.begin_nested():
+                result = await db.execute(
+                    select(PortalWorkbenchLayout).where(PortalWorkbenchLayout.user_id == user_id)
+                )
+                row = result.scalar_one_or_none()
+                if row is not None:
+                    await db.delete(row)
+                    await db.flush()
         except (OperationalError, ProgrammingError) as exc:
             if not _is_table_missing_error(exc):
                 raise
+            views = build_default_views()
+            return {
+                "customized": False,
+                "storage_ready": False,
+                "active_view_id": views[0]["id"],
+                "views": views,
+                "schema_version": SCHEMA_VERSION,
+                "updated_at": None,
+            }
 
         views = build_default_views()
         return {
@@ -730,6 +852,10 @@ class WorkbenchLayoutService:
         reports_by_id = {row.id: row for row in result.scalars().all()}
 
         output: Dict[str, Dict[str, Any]] = {}
+        owner_rids: List[str] = []
+        shared_rids: List[str] = []
+        authorized_reports: Dict[str, PortalSavedReport] = {}
+
         for rid in unique_ids:
             report = reports_by_id.get(rid)
             if report is None or report.status != "active":
@@ -741,13 +867,12 @@ class WorkbenchLayoutService:
                 continue
 
             is_owner = report.owner_user_id is not None and int(report.owner_user_id) == user_id
-            is_public = report.visibility == "public"
             is_shared = any(
                 (share.target_type == "user" and int(share.target_id) == user_id)
                 or (share.target_type == "role" and int(share.target_id) in role_set)
                 for share in (report.shares or [])
             )
-            if not (is_owner or is_public or is_shared):
+            if not (is_owner or is_shared):
                 output[rid] = {
                     "report_id": rid,
                     "status": "forbidden",
@@ -755,18 +880,56 @@ class WorkbenchLayoutService:
                 }
                 continue
 
-            # 与 saved_reports.py 保持同一条数据边界：非所有者只读本人的运行快照，
-            # 避免共享报表的行级权限数据在用户之间串读。
-            run_stmt = select(PortalSavedReportRun).where(
-                PortalSavedReportRun.report_id == rid,
+            authorized_reports[rid] = report
+            if is_owner:
+                owner_rids.append(rid)
+            else:
+                shared_rids.append(rid)
+
+        async def _load_latest_runs(
+            target_rids: Sequence[str], *, restrict_user_id: Optional[int]
+        ) -> Dict[str, PortalSavedReportRun]:
+            if not target_rids:
+                return {}
+            # 利用窗口函数按 report_id 批量取最新成功运行记录（MySQL 8+ / PG 均支持），
+            # 消除大批量请求（最多 200 报表）下的 N+1 串行查询。
+            ranked_stmt = select(
+                PortalSavedReportRun.id.label("run_id"),
+                func.row_number()
+                .over(
+                    partition_by=PortalSavedReportRun.report_id,
+                    order_by=(
+                        desc(PortalSavedReportRun.started_at),
+                        desc(PortalSavedReportRun.id),
+                    ),
+                )
+                .label("rn"),
+            ).where(
+                PortalSavedReportRun.report_id.in_(list(target_rids)),
                 PortalSavedReportRun.status == "success",
             )
-            if not is_owner:
-                run_stmt = run_stmt.where(PortalSavedReportRun.user_id == user_id)
-            run_res = await db.execute(
-                run_stmt.order_by(desc(PortalSavedReportRun.started_at)).limit(1)
+            if restrict_user_id is not None:
+                ranked_stmt = ranked_stmt.where(PortalSavedReportRun.user_id == restrict_user_id)
+            ranked_subq = ranked_stmt.subquery()
+            runs_res = await db.execute(
+                select(PortalSavedReportRun)
+                .join(ranked_subq, PortalSavedReportRun.id == ranked_subq.c.run_id)
+                .where(ranked_subq.c.rn == 1)
             )
-            latest_run = run_res.scalar_one_or_none()
+            return {
+                str(run.report_id): run
+                for run in runs_res.scalars().all()
+                if getattr(run, "report_id", None)
+            }
+
+        # 与 saved_reports.py 保持同一条数据边界：非所有者只读本人的运行快照，
+        # 避免共享报表的行级权限数据在用户之间串读。
+        latest_runs: Dict[str, PortalSavedReportRun] = {}
+        latest_runs.update(await _load_latest_runs(owner_rids, restrict_user_id=None))
+        latest_runs.update(await _load_latest_runs(shared_rids, restrict_user_id=user_id))
+
+        for rid, report in authorized_reports.items():
+            latest_run = latest_runs.get(rid)
 
             if latest_run is None or not isinstance(latest_run.result_snapshot, dict):
                 output[rid] = {

@@ -1034,6 +1034,24 @@ async def create_share(
         # 目录分享（整站式）：不做全树指纹 / 大小统计，固定实时（快照对目录树成本太高）。
         if is_blocked_asset_path(str(rel_path or "")):
             raise FileShareTargetError("该目录不可分享：路径包含点开头或保留目录")
+        if os.path.isabs(raw_text):
+            if ".." in raw_text.replace("\\", "/").split("/"):
+                raise FileShareTargetError("目录路径包含非法上级目录引用，暂不支持直接分享")
+            raw_abs = os.path.normpath(os.path.abspath(raw_text))
+            if source_scope == "personal":
+                literal_bases = [
+                    os.path.abspath(workspace_root),
+                    os.path.realpath(workspace_root),
+                ]
+            else:
+                from app.utils.fs_access import get_team_root
+
+                literal_bases = [
+                    os.path.abspath(get_team_root()),
+                    os.path.realpath(get_team_root()),
+                ]
+            if any(_path_contains_symlink_below(raw_abs, base) for base in literal_bases):
+                raise FileShareTargetError("目录路径包含软链，暂不支持直接分享")
         # 创建闸门与访客闸门（_assert_directory_share_root_safe）保持同口径：
         # 若目录本身或任一父目录是软链，落库的字面 rel_path 在访客侧会被拒成 404，
         # 因此必须在创建时直接拦截，不能「创建成功但链接永远打不开」。
@@ -1355,7 +1373,7 @@ async def update_content_mode(
 
     # 已作废/已过期的链接不再允许切换：它已经不可达，切模式只会让所有者以为「改好了」，
     # 而访客那边照样打不开。回 409 让界面给出「先重新分享」的动作。
-    if str(row.status) != "active":
+    if str(row.status) != "active" or not conv_share.is_share_reachable(row):
         raise FileShareConflictError("该分享已失效，请重新分享后再设置内容模式")
 
     target = normalize_content_mode(content_mode)
@@ -1604,13 +1622,23 @@ async def _has_conflicting_share(
         return unicodedata.normalize("NFC", norm).casefold()
 
     target = _norm_share_rel(rel_path)
+    current_row_rel = _norm_share_rel(getattr(row, "rel_path", ""))
+    current_is_dir = normalize_share_kind(getattr(row, "share_kind", None)) == "directory"
     for other in rows:
         other_rel = _norm_share_rel(getattr(other, "rel_path", ""))
+        if not other_rel:
+            continue
         is_directory = normalize_share_kind(getattr(other, "share_kind", None)) == "directory"
+        if current_is_dir:
+            # 目录分享支持「同一目录多条链接」：同目录或更外层祖先目录的其它链接（含历史作废/加密链接）
+            # 不属于对该子资源的更细粒度保护，不能把当前目录的新分享反杀成全目录 404；
+            # 只有严格落在当前分享目录子树内的细粒度分享才构成冲突。
+            if current_row_rel and not other_rel.startswith(current_row_rel + "/"):
+                continue
         # 同目录分享的 rel_path 是子资源的**祖先**（`docs` 覆盖 `docs/x.html`），
         # 只做等值比较会把加密目录分享在 `/site/` 通道上绕过。
         if other_rel != target and not (
-            is_directory and other_rel and target.startswith(other_rel + "/")
+            is_directory and target.startswith(other_rel + "/")
         ):
             continue
         if not conv_share.is_share_reachable(other):
@@ -1635,6 +1663,35 @@ def _directory_index_file(abs_dir: str) -> Optional[str]:
 
 def _directory_rel(root: str, abs_path: str) -> str:
     return os.path.relpath(abs_path, root).replace(os.sep, "/")
+
+
+def _path_contains_symlink_below(target_abs: str, base_dir: str) -> bool:
+    """target_abs 在 base_dir 之下的路径链上（不含 base_dir 本身）是否有软链。"""
+    target = os.path.normpath(os.path.abspath(target_abs))
+    base = os.path.normpath(os.path.abspath(base_dir))
+    if target == base:
+        return False
+    try:
+        rel = os.path.relpath(target, base)
+    except ValueError:
+        return False
+    if rel == ".." or rel.startswith(".." + os.sep):
+        return False
+    probe = base
+    for part in rel.split(os.sep):
+        probe = os.path.join(probe, part)
+        if os.path.islink(probe):
+            return True
+    return False
+
+
+def _share_rooted_child_rel(row: FileShare, child_rel: str) -> str:
+    """把「相对目录分享根」的路径还原成与分享记录同口径的 workspace rel_path。"""
+    base = str(getattr(row, "rel_path", "") or "").replace("\\", "/").strip("/")
+    child = str(child_rel or "").replace("\\", "/").strip("/")
+    if not base:
+        return posixpath.normpath(child) if child else ""
+    return posixpath.normpath(posixpath.join(base, child)) if child else base
 
 
 def _directory_entry_preview_kind(name: str) -> str:
@@ -1874,6 +1931,14 @@ async def _resolve_directory_site_asset(
         if not await _team_share_owner_can_read(db, row, candidate):
             raise FileShareNotFoundError(row.share_id)
 
+    # 目录分享的 /site/ 也是「入口授权后放行整个子树」：同目录下若另有加密 / 失效的
+    # 子分享，不能用父目录这条通道绕过它。与单文件 HTML 站点共用同一份冲突检查。
+    child_rel = _directory_rel(root, candidate)
+    if await _has_conflicting_share(
+        db, row=row, rel_path=_share_rooted_child_rel(row, child_rel)
+    ):
+        raise FileShareSiteError("该资源由另一条分享管理，不在此分享范围内")
+
     try:
         size = os.stat(candidate).st_size
     except OSError as exc:
@@ -2093,6 +2158,10 @@ async def resolve_directory_download(
         raise FileShareSiteError("路径必须指向文件")
     if not os.path.isfile(candidate):
         raise FileShareSiteError("文件不存在")
+    if await _has_conflicting_share(
+        db, row=row, rel_path=_share_rooted_child_rel(row, rel)
+    ):
+        raise FileShareSiteError("该资源由另一条分享管理，不在此分享范围内")
     if normalize_source_scope(getattr(row, "source_scope", None)) == "team":
         if not await _team_share_owner_can_read(db, row, candidate):
             raise FileShareNotFoundError(share_id)

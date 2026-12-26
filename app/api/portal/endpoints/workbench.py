@@ -10,6 +10,7 @@ from app.core.orm import get_db_session
 from app.schemas.response import StandardResponse
 from app.services.workbench_home_service import WorkbenchHomeService
 from app.services.workbench_layout_service import (
+    MAX_REPORT_METRICS_BATCH,
     WorkbenchLayoutService,
     WorkbenchLayoutStorageUnavailableError,
     WorkbenchLayoutValidationError,
@@ -25,7 +26,7 @@ class WorkbenchLayoutSavePayload(BaseModel):
 
 
 class WorkbenchReportMetricsPayload(BaseModel):
-    report_ids: List[str] = Field(default_factory=list, max_length=20)
+    report_ids: List[str] = Field(default_factory=list, max_length=MAX_REPORT_METRICS_BATCH)
 
 
 @router.get("/home", response_model=StandardResponse[Dict[str, Any]], summary="获取个人业务工作台")

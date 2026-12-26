@@ -32,7 +32,11 @@
         <div class="h-11 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
       </div>
 
-      <div v-else-if="items.length" class="max-h-60 space-y-2 overflow-y-auto pr-0.5">
+      <div
+        v-else-if="items.length"
+        class="space-y-2 overflow-y-auto pr-0.5"
+        :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-60'"
+      >
         <div
           v-for="msg in items"
           :key="msg.id"

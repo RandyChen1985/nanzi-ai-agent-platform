@@ -52,12 +52,17 @@ class _FakeLayoutSession:
         self.missing_table = missing_table
         self.conflict_once = conflict_once
         self._pending_row: PortalWorkbenchLayout | None = None
+        self.nested_calls = 0
+        self.for_update_selects = 0
 
     @asynccontextmanager
     async def begin_nested(self):
+        self.nested_calls += 1
         yield
 
     async def execute(self, stmt):
+        if getattr(stmt, "_for_update_arg", None) is not None:
+            self.for_update_selects += 1
         if self.missing_table:
             raise OperationalError(
                 "SELECT",
@@ -83,7 +88,18 @@ class _FakeLayoutSession:
                 self.rows[int(row.user_id)] = PortalWorkbenchLayout(
                     user_id=row.user_id,
                     active_view_id="default",
-                    layout_json={"views": []},
+                    # 另一并发请求写入的也必须是结构合法的布局；真正的并发保存
+                    # 不会把 views=[] 的损坏行写进库。
+                    layout_json={
+                        "views": [
+                            {
+                                "id": "default",
+                                "name": "并发占位",
+                                "preset": "classic",
+                                "widgets": [],
+                            }
+                        ]
+                    },
                     schema_version=1,
                 )
                 raise IntegrityError("INSERT", {}, Exception("Duplicate entry"))
@@ -118,6 +134,47 @@ def test_validate_safe_url_blocks_xss_and_protocol_relative():
     ):
         with pytest.raises(WorkbenchLayoutValidationError):
             validate_safe_url(bad)
+
+
+def test_validate_safe_url_rejects_dot_segments_and_backslashes():
+    for bad in (
+        "/s/../dashboard/workbench",
+        "/share/../dashboard/users",
+        "/s/css/../../dashboard/workbench",
+        "/s/%2e%2e/dashboard/workbench",
+        "/s/..\\dashboard/workbench",
+        "/dashboard/../users",
+    ):
+        with pytest.raises(WorkbenchLayoutValidationError):
+            validate_safe_url(bad, allow_internal_dashboard=True)
+
+
+def test_validate_safe_url_keeps_query_and_allows_internal_dashboard():
+    assert (
+        validate_safe_url("/dashboard/personal?tab=tasks", allow_internal_dashboard=True)
+        == "/dashboard/personal?tab=tasks"
+    )
+    assert validate_safe_url("/s/share-live-01?embed=1") == "/s/share-live-01?embed=1"
+    # normpath 会把 /dashboard/ 归成 /dashboard，不能因此把旧布局里合法的带尾斜杠链接判死。
+    assert validate_safe_url("/dashboard/", allow_internal_dashboard=True) == "/dashboard/"
+    assert (
+        validate_safe_url("/dashboard/?tab=x", allow_internal_dashboard=True)
+        == "/dashboard/?tab=x"
+    )
+    # 只有站内相对路径才需要防浏览器 dot-segment 归一化；外部 URL 仍由浏览器按域名解析。
+    assert (
+        validate_safe_url("https://bi.example.com/reports/../admin")
+        == "https://bi.example.com/reports/../admin"
+    )
+    assert (
+        validate_safe_url("https://bi.example.com/search?q=C:\\Users")
+        == "https://bi.example.com/search?q=C:\\Users"
+    )
+
+
+def test_validate_safe_url_turns_invalid_ipv6_into_validation_error():
+    with pytest.raises(WorkbenchLayoutValidationError):
+        validate_safe_url("https://[")
 
 
 def test_normalize_layout_enforces_limits_and_span_whitelist():
@@ -191,6 +248,103 @@ def test_normalize_layout_enforces_limits_and_span_whitelist():
     assert normalized["views"][0]["widgets"][1]["config"]["items"][0]["text"] == "核对周报"
     assert normalized["views"][0]["widgets"][2]["config"]["accent"] == "blue"
     assert normalized["views"][0]["widgets"][2]["config"]["aggregation"] == "first"
+
+
+def test_normalize_layout_makes_widget_ids_unique_and_keeps_them_bounded():
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "v1",
+                "name": "去重",
+                "widgets": [
+                    {"id": "a", "type": "notes", "span": 4},
+                    {"id": "a-3", "type": "notes", "span": 4},
+                    {"id": "a", "type": "notes", "span": 4},
+                    {"id": "x" * 64, "type": "notes", "span": 4, "config": {}},
+                    {"id": "x" * 64, "type": "notes", "span": 4, "config": {}},
+                ],
+            }
+        ]
+    )
+    ids = [widget["id"] for widget in normalized["views"][0]["widgets"]]
+    assert len(ids) == len(set(ids))
+    assert all(len(widget_id) <= 64 for widget_id in ids)
+
+
+def test_normalize_layout_rejects_overlong_url_instead_of_silently_truncating():
+    with pytest.raises(WorkbenchLayoutValidationError):
+        normalize_and_validate_layout(
+            views=[
+                {
+                    "id": "v1",
+                    "name": "长链接",
+                    "widgets": [
+                        {
+                            "id": "w1",
+                            "type": "embed_web",
+                            "span": 8,
+                            "config": {"source_mode": "url", "url": "/s/" + "a" * 2050},
+                        }
+                    ],
+                }
+            ]
+        )
+
+
+def test_normalize_layout_rejects_oversized_total_payload():
+    content = "汉" * 8000
+    views = []
+    for view_idx in range(8):
+        widgets = [
+            {
+                "id": f"note-{widget_idx}",
+                "type": "markdown_note",
+                "span": 4,
+                "config": {"content": content},
+            }
+            for widget_idx in range(24)
+        ]
+        views.append({"id": f"v{view_idx}", "name": f"视图{view_idx}", "widgets": widgets})
+
+    with pytest.raises(WorkbenchLayoutValidationError, match="布局数据过大"):
+        normalize_and_validate_layout(views=views)
+
+
+def test_normalize_layout_rejects_bool_target_and_impossible_calendar_date():
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "v1",
+                "name": "校验",
+                "widgets": [
+                    {"id": "k1", "type": "kpi", "span": 4, "config": {"target_value": True}},
+                    {
+                        "id": "f1",
+                        "type": "focus_countdown",
+                        "span": 4,
+                        "config": {
+                            "milestones": [
+                                {"id": "m1", "title": "不存在", "target_date": "2026-02-31"},
+                                {"id": "m2", "title": "有效", "target_date": "2026-02-28"},
+                            ]
+                        },
+                    },
+                    {
+                        "id": "e1",
+                        "type": "embed_web",
+                        "span": 8,
+                        "config": {"source_mode": "share", "share_kind": "evil", "content_mode": "evil"},
+                    },
+                ],
+            }
+        ]
+    )
+
+    widgets = normalized["views"][0]["widgets"]
+    assert widgets[0]["config"]["target_value"] is None
+    assert [m["id"] for m in widgets[1]["config"]["milestones"]] == ["m2"]
+    assert widgets[2]["config"]["share_kind"] == ""
+    assert widgets[2]["config"]["content_mode"] == ""
 
 
 def test_normalize_layout_supports_phase2_twelve_widgets_and_sanitizes_bounds():
@@ -353,6 +507,9 @@ async def test_layout_concurrent_first_save_falls_back_to_update():
     )
     assert saved["customized"] is True
     assert db.rows[9].layout_json["views"][0]["name"] == "并发视图"
+    # MySQL REPEATABLE READ 下普通快照读看不到并发事务刚提交的行，
+    # 重试必须走 for_update 的当前读。
+    assert db.for_update_selects >= 1
 
 
 @pytest.mark.asyncio
@@ -363,6 +520,7 @@ async def test_layout_gracefully_handles_missing_migration_table():
     assert fallback["customized"] is False
     assert fallback["storage_ready"] is False
     assert len(fallback["views"]) == 1
+    assert db.nested_calls == 1
 
     with pytest.raises(WorkbenchLayoutStorageUnavailableError):
         await WorkbenchLayoutService.save_layout(
@@ -371,6 +529,69 @@ async def test_layout_gracefully_handles_missing_migration_table():
             active_view_id="default",
             views=fallback["views"],
         )
+
+    reset = await WorkbenchLayoutService.reset_layout(db, user_id=7)
+    assert reset["storage_ready"] is False
+    assert db.nested_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_layout_invalid_data_marks_unrecoverable_and_blocks_silent_overwrite():
+    db = _FakeLayoutSession()
+    db.rows[7] = PortalWorkbenchLayout(
+        user_id=7,
+        active_view_id="broken",
+        layout_json={
+            "views": [
+                {
+                    "id": "broken",
+                    "name": "旧布局",
+                    "widgets": [{"id": "w1", "type": "已下线组件", "span": 4}],
+                }
+            ]
+        },
+        schema_version=1,
+    )
+
+    fallback = await WorkbenchLayoutService.get_layout(db, user_id=7)
+
+    assert fallback["customized"] is False
+    assert fallback["layout_invalid"] is True
+    assert fallback["views"][0]["id"] == "default"
+
+    with pytest.raises(WorkbenchLayoutValidationError, match="恢复默认"):
+        await WorkbenchLayoutService.save_layout(
+            db,
+            user_id=7,
+            active_view_id="default",
+            views=fallback["views"],
+        )
+
+
+@pytest.mark.parametrize("layout_json", [[], "oops", {}, {"views": "bad"}])
+@pytest.mark.asyncio
+async def test_layout_invalid_structure_is_marked_instead_of_falling_back_silently(layout_json):
+    db = _FakeLayoutSession()
+    db.rows[7] = PortalWorkbenchLayout(
+        user_id=7,
+        active_view_id="default",
+        layout_json=layout_json,
+        schema_version=1,
+    )
+
+    fallback = await WorkbenchLayoutService.get_layout(db, user_id=7)
+
+    assert fallback["customized"] is False
+    assert fallback["layout_invalid"] is True
+
+
+def test_report_metrics_payload_allows_more_than_twenty_ids():
+    from app.api.portal.endpoints import workbench
+
+    payload = workbench.WorkbenchReportMetricsPayload(
+        report_ids=[f"rpt-{idx}" for idx in range(120)]
+    )
+    assert len(payload.report_ids) == 120
 
 
 @pytest.mark.asyncio
@@ -391,6 +612,15 @@ async def test_fetch_report_metrics_enforces_permissions_and_extracts_snapshot()
             data_source="mysql_bi",
             owner_user_id=2,
             visibility="private",
+            status="active",
+            shares=[],
+        ),
+        SimpleNamespace(
+            id="rpt-public-other",
+            title="他人公开标记报表",
+            data_source="mysql_bi",
+            owner_user_id=2,
+            visibility="public",
             status="active",
             shares=[],
         ),
@@ -423,13 +653,13 @@ async def test_fetch_report_metrics_enforces_permissions_and_extracts_snapshot()
         },
     )
 
-    # 顺序：1) 批量查 PortalSavedReport；2) rpt-own 查 run；3) rpt-shared-no-run 按本人 user_id 查 run -> None
+    # 顺序：1) 批量查 PortalSavedReport；2) 批量查自有报表最新 run；3) 批量查共享报表本人最新 run -> []
     db = AsyncMock()
     db.execute = AsyncMock(
         side_effect=[
             _FakeResult(scalars_list=reports),
-            _FakeResult(scalar=own_run),
-            _FakeResult(scalar=None),
+            _FakeResult(scalars_list=[own_run]),
+            _FakeResult(scalars_list=[]),
         ]
     )
 
@@ -437,7 +667,13 @@ async def test_fetch_report_metrics_enforces_permissions_and_extracts_snapshot()
         db,
         user_id=1,
         role_ids=[9],
-        report_ids=["rpt-own", "rpt-private-other", "rpt-shared-no-run", "rpt-missing"],
+        report_ids=[
+            "rpt-own",
+            "rpt-private-other",
+            "rpt-public-other",
+            "rpt-shared-no-run",
+            "rpt-missing",
+        ],
     )
 
     assert metrics["rpt-own"]["status"] == "ok"
@@ -448,12 +684,15 @@ async def test_fetch_report_metrics_enforces_permissions_and_extracts_snapshot()
     ]
     assert len(metrics["rpt-own"]["rows"]) == 2
     assert metrics["rpt-private-other"]["status"] == "forbidden"
+    assert metrics["rpt-public-other"]["status"] == "forbidden"
     assert metrics["rpt-shared-no-run"]["status"] == "no_run"
     assert metrics["rpt-missing"]["status"] == "not_found"
+    assert db.execute.await_count == 3
 
-    # 验证对共享报表的 run 查询确实带上了 user_id 条件，不会串读所有者数据
+    # 验证对共享报表的批量 run 查询确实带上了 user_id 条件与窗口函数，避免串读与 N+1
     shared_run_sql = str(db.execute.await_args_list[2].args[0])
     assert "portal_saved_report_runs.user_id" in shared_run_sql
+    assert "row_number()" in shared_run_sql.lower()
 
 
 @pytest.mark.asyncio
@@ -486,3 +725,8 @@ async def test_workbench_layout_endpoint_maps_validation_error_to_400():
             db=AsyncMock(),
         )
     assert exc_info.value.status_code == 400
+
+
+def test_validate_safe_url_rejects_del_control_char():
+    with pytest.raises(WorkbenchLayoutValidationError):
+        validate_safe_url("/s/abc\x7fdef", allow_internal_dashboard=False)

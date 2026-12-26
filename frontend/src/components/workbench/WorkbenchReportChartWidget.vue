@@ -96,7 +96,11 @@
         </div>
 
         <!-- 明细表模式（或无数值列时回退） -->
-        <div v-else class="max-h-48 overflow-auto rounded-lg border border-gray-100 dark:border-gray-800">
+        <div
+          v-else
+          class="overflow-auto rounded-lg border border-gray-100 dark:border-gray-800"
+          :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-48'"
+        >
           <table class="w-full text-left text-xs">
             <thead class="bg-gray-50 text-[11px] text-gray-500 dark:bg-gray-800/70 dark:text-gray-400">
               <tr>

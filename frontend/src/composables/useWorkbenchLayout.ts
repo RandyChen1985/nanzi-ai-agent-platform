@@ -1,4 +1,4 @@
-import { computed, ref } from "vue"
+import { computed, onScopeDispose, ref } from "vue"
 import axios from "@/utils/axios"
 import {
   WORKBENCH_MAX_VIEWS,
@@ -17,6 +17,8 @@ import type {
 function cloneViews(views: WorkbenchView[]): WorkbenchView[] {
   return JSON.parse(JSON.stringify(views))
 }
+
+type PersistOutcome = "saved" | "superseded" | "failed"
 
 function makeDefaultLayout(): WorkbenchLayoutPayload {
   return {
@@ -41,13 +43,94 @@ export function useWorkbenchLayout() {
   const saving = ref(false)
   const error = ref("")
   const editing = ref(false)
+  const layoutLoadFailed = ref(false)
   const draftSnapshot = ref<WorkbenchView[] | null>(null)
   const draftActiveViewId = ref<string>("")
+  const lastSavedLayout = ref<{ views: WorkbenchView[]; active_view_id: string } | null>(null)
 
   // 固化报表指标快照缓存：report_id -> snapshot
   const reportMetrics = ref<Record<string, WorkbenchReportMetricSnapshot>>({})
   const reportMetricsLoading = ref(false)
   let persistSeq = 0
+  let loadSeq = 0
+  let lastSavedBaselineSeq = 0
+  let persistTimer: ReturnType<typeof setTimeout> | null = null
+  const AUTOSAVE_DEBOUNCE_MS = 350
+  const REPORT_METRICS_BATCH_SIZE = 20
+
+  function cancelScheduledPersist() {
+    if (persistTimer !== null) {
+      clearTimeout(persistTimer)
+      persistTimer = null
+    }
+  }
+
+  function schedulePersistLayout() {
+    cancelScheduledPersist()
+    persistTimer = setTimeout(() => {
+      persistTimer = null
+      void persistLayout()
+    }, AUTOSAVE_DEBOUNCE_MS)
+  }
+
+  function hasPendingPersist(): boolean {
+    return persistTimer !== null
+  }
+
+  async function flushPendingPersist(): Promise<PersistOutcome> {
+    if (persistTimer === null) return "saved"
+    cancelScheduledPersist()
+    return await persistLayout()
+  }
+
+  /**
+   * 编辑态入口/取消、恢复默认与重新加载都会替换整份本地布局。
+   * 递增 persistSeq 让仍在途的旧保存响应失效，并把 saving 复位，避免旧请求
+   * 返回后把用户正在编辑的草稿或刚恢复的默认布局覆盖掉。
+   */
+  function invalidatePendingLayoutResponses() {
+    cancelScheduledPersist()
+    persistSeq += 1
+    loadSeq += 1
+    loading.value = false
+    saving.value = false
+  }
+
+  function captureSavedLayout(
+    source: Pick<WorkbenchLayoutPayload, "views" | "active_view_id"> = layout.value,
+  ) {
+    lastSavedLayout.value = {
+      views: cloneViews(source.views),
+      active_view_id: source.active_view_id,
+    }
+  }
+
+  function layoutFingerprint(views: WorkbenchView[], activeViewId: string): string {
+    return JSON.stringify({ views, active: activeViewId })
+  }
+
+  function rollbackUnsavedLayout(payloadViews: WorkbenchView[], payloadActiveId: string) {
+    const saved = lastSavedLayout.value
+    if (!saved || editing.value) return
+    // 只有当前本地状态仍等于失败请求提交的那一份才回滚，避免盖掉用户更新一次的修改。
+    const current = JSON.stringify({ views: layout.value.views, active: layout.value.active_view_id })
+    const sent = JSON.stringify({ views: payloadViews, active: payloadActiveId })
+    if (current !== sent) return
+    layout.value = {
+      ...layout.value,
+      views: cloneViews(saved.views),
+      active_view_id: saved.active_view_id,
+    }
+  }
+
+  onScopeDispose(() => {
+    // 路由离开的异步守卫会先 flush；这里兜底其它卸载路径（如父组件卸载），
+    // 不把最后 350ms 的自动保存留在已被清理的定时器里。
+    if (persistTimer !== null) {
+      cancelScheduledPersist()
+      void persistLayout()
+    }
+  })
 
   const views = computed(() => layout.value.views)
   const fallbackView: WorkbenchView = {
@@ -80,41 +163,73 @@ export function useWorkbenchLayout() {
     if (!ids.length) return
     reportMetricsLoading.value = true
     try {
-      const response = await axios.post("/api/portal/workbench/widgets/report-metrics", {
-        report_ids: ids,
-      })
-      const items = response.data?.data?.items as Record<string, WorkbenchReportMetricSnapshot> | undefined
-      if (items && typeof items === "object") {
-        reportMetrics.value = { ...reportMetrics.value, ...items }
+      // 单视图最多 24 张卡、multi_kpi 每人可带 5 份报表，合法布局的报表数可能
+      // 超过 20。按 20 个分片请求，单片失败不影响其它片。
+      for (let start = 0; start < ids.length; start += REPORT_METRICS_BATCH_SIZE) {
+        const chunk = ids.slice(start, start + REPORT_METRICS_BATCH_SIZE)
+        try {
+          const response = await axios.post("/api/portal/workbench/widgets/report-metrics", {
+            report_ids: chunk,
+          })
+          const items = response.data?.data?.items as Record<string, WorkbenchReportMetricSnapshot> | undefined
+          if (items && typeof items === "object") {
+            reportMetrics.value = { ...reportMetrics.value, ...items }
+          }
+        } catch {
+          // 单片失败保留已有快照，继续拉取其它片
+        }
       }
-    } catch {
-      // 指标卡拉取失败不打断整个工作台，保留已有快照
     } finally {
       reportMetricsLoading.value = false
     }
   }
 
   const loadLayout = async () => {
+    invalidatePendingLayoutResponses()
+    const seq = loadSeq
     loading.value = true
     error.value = ""
     try {
       const response = await axios.get("/api/portal/workbench/layout")
+      if (seq !== loadSeq) return
       const data = response.data?.data as WorkbenchLayoutPayload | undefined
       if (data && Array.isArray(data.views) && data.views.length > 0) {
         layout.value = data
+        if (data.layout_invalid) {
+          layoutLoadFailed.value = true
+          error.value = "工作台布局数据异常，已使用默认布局；为防止覆盖原配置，保存已暂停。可重试或恢复默认。"
+        } else {
+          layoutLoadFailed.value = false
+          captureSavedLayout()
+          lastSavedBaselineSeq = persistSeq
+        }
+      } else {
+        layoutLoadFailed.value = true
+        error.value = "工作台布局接口返回了无效数据，已使用默认布局。"
       }
       await loadReportMetrics()
     } catch {
+      if (seq !== loadSeq) return
       // 布局接口异常时退回默认视图，确保页面始终可用
+      layoutLoadFailed.value = true
       error.value = "自定义工作台布局加载失败，已使用默认布局。"
     } finally {
-      loading.value = false
+      if (seq === loadSeq) loading.value = false
     }
   }
 
-  const persistLayout = async (nextViews?: WorkbenchView[], nextActiveId?: string): Promise<boolean> => {
+  const persistLayout = async (
+    nextViews?: WorkbenchView[],
+    nextActiveId?: string,
+  ): Promise<PersistOutcome> => {
+    if (layoutLoadFailed.value) {
+      error.value = "工作台布局尚未成功加载，已阻止保存以保护原配置。请先重试或恢复默认布局。"
+      return "failed"
+    }
+    cancelScheduledPersist()
     const payloadViews = nextViews || layout.value.views
     const payloadActiveId = nextActiveId || layout.value.active_view_id
+    const payloadFingerprint = layoutFingerprint(payloadViews, payloadActiveId)
     const seq = ++persistSeq
     saving.value = true
     error.value = ""
@@ -123,19 +238,34 @@ export function useWorkbenchLayout() {
         active_view_id: payloadActiveId,
         views: payloadViews,
       })
-      // 丢弃过期并发保存响应，防止快速连续勾选待办或切视图被旧结果回写覆盖
-      if (seq !== persistSeq) return true
       const data = response.data?.data as WorkbenchLayoutPayload | undefined
-      if (data && Array.isArray(data.views) && data.views.length > 0) {
-        layout.value = data
+      const validData = Boolean(data && Array.isArray(data.views) && data.views.length > 0)
+      // 成功响应确认了服务端当前状态，即使响应已经被更新的请求取代，
+      // 也应作为后续失败回滚的基线；但它不能回写已经继续变化的本地草稿。
+      if (validData && seq >= lastSavedBaselineSeq) {
+        lastSavedBaselineSeq = seq
+        captureSavedLayout(data!)
+      }
+      // 丢弃过期并发保存响应；也要防止“防抖等待期间本地又有新改动”时旧响应覆盖新改动。
+      if (seq !== persistSeq) return "superseded"
+      if (layoutFingerprint(layout.value.views, layout.value.active_view_id) !== payloadFingerprint) {
+        return "superseded"
+      }
+      if (validData) {
+        layout.value = data!
       }
       await loadReportMetrics()
-      return true
+      return "saved"
     } catch (err: any) {
-      if (seq === persistSeq) {
+      if (
+        seq === persistSeq &&
+        layoutFingerprint(layout.value.views, layout.value.active_view_id) === payloadFingerprint
+      ) {
         error.value = err?.response?.data?.detail || "保存工作台布局失败，请稍后重试。"
+        rollbackUnsavedLayout(payloadViews, payloadActiveId)
+        return "failed"
       }
-      return false
+      return "superseded"
     } finally {
       if (seq === persistSeq) {
         saving.value = false
@@ -144,6 +274,13 @@ export function useWorkbenchLayout() {
   }
 
   const enterEditMode = () => {
+    if (loading.value || layoutLoadFailed.value) return
+    if (persistTimer !== null) {
+      // 先发出待保存的版本，再进入编辑；响应因随后的 invalidate 被标为 superseded，
+      // 不会盖掉编辑草稿。350ms 内点击“自定义”不会丢刚才的改动。
+      void flushPendingPersist()
+    }
+    invalidatePendingLayoutResponses()
     draftSnapshot.value = cloneViews(layout.value.views)
     draftActiveViewId.value = layout.value.active_view_id
     editing.value = true
@@ -151,6 +288,7 @@ export function useWorkbenchLayout() {
   }
 
   const cancelEditMode = () => {
+    invalidatePendingLayoutResponses()
     if (draftSnapshot.value) {
       layout.value = {
         ...layout.value,
@@ -165,16 +303,18 @@ export function useWorkbenchLayout() {
   }
 
   const saveEditMode = async (): Promise<boolean> => {
-    const ok = await persistLayout()
-    if (ok) {
+    const outcome = await persistLayout()
+    if (outcome === "saved") {
       draftSnapshot.value = null
       draftActiveViewId.value = ""
       editing.value = false
+      return true
     }
-    return ok
+    return false
   }
 
   const resetLayoutToDefault = async (): Promise<boolean> => {
+    invalidatePendingLayoutResponses()
     saving.value = true
     error.value = ""
     try {
@@ -186,7 +326,11 @@ export function useWorkbenchLayout() {
         layout.value = makeDefaultLayout()
       }
       draftSnapshot.value = null
+      draftActiveViewId.value = ""
       editing.value = false
+      layoutLoadFailed.value = false
+      captureSavedLayout()
+      lastSavedBaselineSeq = persistSeq
       await loadReportMetrics()
       return true
     } catch (err: any) {
@@ -200,14 +344,20 @@ export function useWorkbenchLayout() {
   const switchView = async (viewId: string) => {
     if (layout.value.active_view_id === viewId) return
     if (!layout.value.views.some((v) => v.id === viewId)) return
+    const hadPendingPersist = persistTimer !== null
+    cancelScheduledPersist()
     layout.value = { ...layout.value, active_view_id: viewId }
-    await loadReportMetrics()
-    if (!editing.value && layout.value.customized) {
+    // 有待落库的防抖修改或已自定义时立即持久化（persistLayout 内部会刷新报表指标），
+    // 避免等待 loadReportMetrics 期间再次切换视图或进编辑态丢失待办/配置修改。
+    if (!editing.value && (layout.value.customized || hadPendingPersist)) {
       void persistLayout()
+      return
     }
+    await loadReportMetrics()
   }
 
   const createView = (name: string, preset: WorkbenchPresetKey) => {
+    if (loading.value || layoutLoadFailed.value) return
     if (layout.value.views.length >= WORKBENCH_MAX_VIEWS) {
       error.value = `最多允许创建 ${WORKBENCH_MAX_VIEWS} 个工作台视图`
       return
@@ -301,7 +451,7 @@ export function useWorkbenchLayout() {
       void loadReportMetrics(reportIds)
     }
     if (autoPersist && !editing.value) {
-      void persistLayout()
+      schedulePersistLayout()
     }
   }
 
@@ -365,6 +515,9 @@ export function useWorkbenchLayout() {
     editing,
     reportMetrics,
     reportMetricsLoading,
+    layoutLoadFailed,
+    hasPendingPersist,
+    flushPendingPersist,
     loadLayout,
     loadReportMetrics,
     persistLayout,

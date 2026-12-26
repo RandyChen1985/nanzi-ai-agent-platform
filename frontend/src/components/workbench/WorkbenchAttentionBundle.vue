@@ -1,5 +1,5 @@
 <template>
-  <div class="flex flex-col gap-3">
+  <section class="flex h-full min-h-0 flex-col gap-3">
     <div
       v-if="showQuietBanner"
       class="flex items-center gap-2.5 rounded-xl border border-gray-200/80 bg-white px-3.5 py-3 shadow-xs dark:border-gray-800 dark:bg-gray-900/40"
@@ -34,7 +34,7 @@
       :item="payload.next_scheduled_item"
       @open-item="$emit('open-item', $event)"
     />
-  </div>
+  </section>
 </template>
 
 <script setup lang="ts">
