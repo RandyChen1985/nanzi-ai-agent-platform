@@ -1061,8 +1061,10 @@ def test_team_copy_guidance_only_when_tool_is_bound():
 
     assert "copy_to_team_space" in with_tool
     assert "整目录进团队空间" in with_tool
+    assert "overwrite=true" in with_tool
     assert "copy_to_team_space" not in without_tool
     assert "整目录进团队空间" not in without_tool
+
 
 def test_team_patch_guidance_only_when_tool_is_bound():
     """`apply_team_patch` 的草稿工作流只在工具真绑定时出现。"""

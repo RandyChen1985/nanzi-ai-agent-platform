@@ -416,3 +416,547 @@ def test_parent_segments_are_rejected_at_the_translation_layer(copy_env):
         resolve_workspace_source("/workspace/../etc/passwd", user_info)
     with pytest.raises(ValueError):
         resolve_team_target("team/x/../../../etc", user_info)
+
+
+# --------------------------------------------------------------------------- #
+# overwrite 开关：默认不覆盖；显式 overwrite=true 时同名文件覆盖、同名目录合并
+# --------------------------------------------------------------------------- #
+
+
+def _version_contents(env, rel: str) -> list[str]:
+    """读取 `.versions/<rel>.<时间戳>` 的历史副本正文。"""
+    target = env["team_space"] / ".versions" / rel
+    if not target.parent.is_dir():
+        return []
+    return [
+        path.read_text(encoding="utf-8")
+        for path in sorted(target.parent.glob(target.name + ".*"))
+        if path.is_file()
+    ]
+
+
+def test_overwrite_parameter_defaults_to_false_in_tool_schema():
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    schema = copy_to_team_space.args_schema.model_json_schema()
+    assert schema["properties"]["overwrite"]["default"] is False
+    assert "overwrite" not in schema.get("required", [])
+    assert "覆盖" in schema["properties"]["overwrite"]["description"]
+
+
+@pytest.mark.asyncio
+async def test_default_copy_keeps_existing_file_and_appends_suffix(copy_env):
+    """不传 overwrite 时保持旧行为：同名文件追加短后缀，不覆盖。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+    existing = copy_env["reports"] / "README.md"
+    existing.write_text("旧内容", encoding="utf-8")
+    result = await copy_to_team_space.ainvoke(
+        {
+            "source_path": "/workspace/projects/demo/README.md",
+            "target_dir": f"team/{SPACE_ID}/reports",
+        }
+    )
+    assert result["overwritten_files"] == 0
+    assert result["target_path"] != str(existing)
+    assert existing.read_text(encoding="utf-8") == "旧内容"
+    assert os.path.basename(result["target_path"]).startswith("README_")
+    assert _version_contents(copy_env, "reports/README.md") == []
+
+
+@pytest.mark.asyncio
+async def test_overwrite_true_replaces_file_and_keeps_version_backup(copy_env):
+    """overwrite=true：覆盖同名文件、不再产生带后缀的第二份，旧内容进 .versions。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+    existing = copy_env["reports"] / "README.md"
+    existing.write_text("旧内容", encoding="utf-8")
+    result = await copy_to_team_space.ainvoke(
+        {
+            "source_path": "/workspace/projects/demo/README.md",
+            "target_dir": f"team/{SPACE_ID}/reports",
+            "overwrite": True,
+        }
+    )
+    assert result["overwritten_files"] == 1
+    assert result["target_path"] == str(existing)
+    assert existing.read_text(encoding="utf-8") == "# demo\n"
+    assert sorted(p.name for p in copy_env["reports"].iterdir()) == ["README.md"]
+    assert _version_contents(copy_env, "reports/README.md") == ["旧内容"]
+    assert copy_env["project"].joinpath("README.md").is_file(), "只复制不移动：源保留"
+
+
+@pytest.mark.asyncio
+async def test_overwrite_true_merges_directory_and_keeps_target_only_files(copy_env):
+    """overwrite=true：同名目录逐层合并，源里没有的旧文件保留。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+    dest = copy_env["reports"] / "demo"
+    dest.mkdir()
+    (dest / "README.md").write_text("旧 README", encoding="utf-8")
+    (dest / "src").mkdir()
+    (dest / "src" / "main.py").write_text("旧 main", encoding="utf-8")
+    (dest / "keep.txt").write_text("目标独有", encoding="utf-8")
+    (dest / "legacy").mkdir()
+    (dest / "legacy" / "old.txt").write_text("旧文件", encoding="utf-8")
+    (copy_env["project"] / "new.md").write_text("新增", encoding="utf-8")
+
+    result = await copy_to_team_space.ainvoke(
+        {
+            "source_path": "/workspace/projects/demo",
+            "target_dir": f"team/{SPACE_ID}/reports",
+            "overwrite": True,
+        }
+    )
+
+    assert result["overwritten_files"] == 2
+    assert result["copied_files"] == 3
+    assert (dest / "README.md").read_text(encoding="utf-8") == "# demo\n"
+    assert (dest / "src" / "main.py").read_text(encoding="utf-8") == "print(1)\n"
+    assert (dest / "new.md").read_text(encoding="utf-8") == "新增"
+    assert (dest / "keep.txt").read_text(encoding="utf-8") == "目标独有"
+    assert (dest / "legacy" / "old.txt").read_text(encoding="utf-8") == "旧文件"
+    assert not (dest / ".git").exists()
+    assert _version_contents(copy_env, "reports/demo/README.md") == ["旧 README"]
+    assert _version_contents(copy_env, "reports/demo/src/main.py") == ["旧 main"]
+    assert _version_contents(copy_env, "reports/demo/keep.txt") == []
+
+
+@pytest.mark.asyncio
+async def test_overwrite_merge_checks_every_subpath_before_writing(copy_env):
+    """合并前先做完全部逐子路径判权；深层只读时原有内容与新增文件都不许动。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    project = copy_env["project"]
+    (project / "archive").mkdir()
+    (project / "archive" / "secret.md").write_text("新内容", encoding="utf-8")
+    dest = copy_env["reports"] / "demo"
+    (dest / "archive").mkdir(parents=True)
+    (dest / "archive" / "secret.md").write_text("旧内容", encoding="utf-8")
+    (dest / "README.md").write_text("旧 README", encoding="utf-8")
+
+    _set_context(
+        copy_env,
+        prefixes={"reports": "write", "reports/demo/archive": "read"},
+    )
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": True,
+            }
+        )
+    assert "目标子路径" in str(excinfo.value), str(excinfo.value)
+    assert (dest / "README.md").read_text(encoding="utf-8") == "旧 README"
+    assert (dest / "archive" / "secret.md").read_text(encoding="utf-8") == "旧内容"
+    assert not (dest / "new.md").exists()
+
+
+@pytest.mark.asyncio
+async def test_overwrite_backup_failure_aborts_without_touching_existing_file(
+    copy_env, monkeypatch
+):
+    """保留旧版本失败就放弃覆盖（fail-closed），不能留下无法回滚的覆盖。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+    from app.utils import fs_versions
+
+    _set_context(copy_env, permission="write")
+    existing = copy_env["reports"] / "README.md"
+    existing.write_text("旧内容", encoding="utf-8")
+
+    def fail_backup(path, **kwargs):
+        raise OSError("模拟磁盘满")
+
+    monkeypatch.setattr(fs_versions, "backup_team_file_before_overwrite", fail_backup)
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo/README.md",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": True,
+            }
+        )
+    assert "历史副本" in str(excinfo.value), str(excinfo.value)
+    assert existing.read_text(encoding="utf-8") == "旧内容"
+
+
+@pytest.mark.asyncio
+async def test_overwrite_refuses_file_directory_type_mismatch(copy_env):
+    """同名但类型不同不能强替：文件不覆盖目录，目录也不覆盖文件。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+
+    as_dir = copy_env["reports"] / "README.md"
+    as_dir.mkdir()
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo/README.md",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": True,
+            }
+        )
+    assert "同名目录" in str(excinfo.value), str(excinfo.value)
+    assert as_dir.is_dir()
+
+    as_file = copy_env["reports"] / "demo"
+    as_file.write_text("同名文件", encoding="utf-8")
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": True,
+            }
+        )
+    assert "同名文件" in str(excinfo.value), str(excinfo.value)
+    assert as_file.read_text(encoding="utf-8") == "同名文件"
+
+
+@pytest.mark.asyncio
+async def test_overwrite_merge_midwrite_failure_restores_overwritten_files(
+    copy_env, monkeypatch
+):
+    """合并中途写盘失败：已覆盖文件从 .versions 还原，并清掉本次新产生的重复备份。"""
+    from app.services import fs_team_copy_service as service
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+    dest = copy_env["reports"] / "demo"
+    dest.mkdir()
+    (dest / "README.md").write_text("旧 README", encoding="utf-8")
+    (dest / "src").mkdir()
+    (dest / "src" / "main.py").write_text("旧 main", encoding="utf-8")
+    (dest / "keep.txt").write_text("目标独有", encoding="utf-8")
+
+    real_replace = service._replace_file_atomically
+    calls: list[str] = []
+
+    def flaky_replace(source_path: str, destination: str, **kwargs) -> None:
+        calls.append(destination)
+        if len(calls) == 2:
+            raise OSError("模拟磁盘满")
+        real_replace(source_path, destination, **kwargs)
+
+    monkeypatch.setattr(service, "_replace_file_atomically", flaky_replace)
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": True,
+            }
+        )
+    assert "磁盘满" in str(excinfo.value), str(excinfo.value)
+    assert (dest / "README.md").read_text(encoding="utf-8") == "旧 README"
+    assert (dest / "src" / "main.py").read_text(encoding="utf-8") == "旧 main"
+    assert (dest / "keep.txt").read_text(encoding="utf-8") == "目标独有"
+    assert _version_contents(copy_env, "reports/demo/README.md") == []
+    assert _version_contents(copy_env, "reports/demo/src/main.py") == []
+
+
+def _history_ids(env, rel: str) -> list[str]:
+    from app.utils.fs_versions import list_file_versions
+
+    return [
+        item["version_id"]
+        for item in list_file_versions(str(env["team_space"] / rel), limit=100)
+    ]
+
+
+def _fill_history(env, rel: str) -> list[str]:
+    """把目标文件的历史填到默认上限，返回填充后的版本 id（新 → 旧）。"""
+    from app.utils.fs_versions import DEFAULT_MAX_VERSIONS_PER_FILE, backup_team_file_before_overwrite
+
+    target = env["team_space"] / rel
+    for index in range(DEFAULT_MAX_VERSIONS_PER_FILE):
+        target.write_text(f"历史 {index}", encoding="utf-8")
+        backup_team_file_before_overwrite(str(target))
+    return _history_ids(env, rel)
+
+
+@pytest.mark.asyncio
+async def test_overwrite_refuses_symlink_destinations(copy_env):
+    """目标软链不是普通文件：无论指向目录还是文件都必须拒绝，而不是把链接替换掉。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+
+    real_dir = copy_env["reports"] / "real_dir"
+    real_dir.mkdir()
+    (real_dir / "keep.txt").write_text("目录里的内容", encoding="utf-8")
+    dir_link = copy_env["reports"] / "README.md"
+    dir_link.symlink_to(real_dir, target_is_directory=True)
+
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo/README.md",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": True,
+            }
+        )
+    assert "符号链接" in str(excinfo.value), str(excinfo.value)
+    assert dir_link.is_symlink(), "不能把指向目录的软链替换成普通文件"
+    assert (real_dir / "keep.txt").read_text(encoding="utf-8") == "目录里的内容"
+
+    dest = copy_env["reports"] / "demo"
+    dest.mkdir()
+    (dest / "README.md").write_text("旧 README", encoding="utf-8")
+    (copy_env["project"] / "extra.md").write_text("新内容", encoding="utf-8")
+    other = copy_env["reports"] / "other.md"
+    other.write_text("别人的文件", encoding="utf-8")
+    file_link = dest / "extra.md"
+    file_link.symlink_to(other)
+
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": True,
+            }
+        )
+    assert "符号链接" in str(excinfo.value), str(excinfo.value)
+    assert file_link.is_symlink(), "不能把指文件软链替换成普通文件"
+    assert other.read_text(encoding="utf-8") == "别人的文件"
+    assert (dest / "README.md").read_text(encoding="utf-8") == "旧 README", "失败前不能已覆盖其它文件"
+
+
+@pytest.mark.asyncio
+async def test_overwrite_merge_backup_failure_does_not_prune_old_history(
+    copy_env, monkeypatch
+):
+    """合并被放弃时，之前文件的 20 份旧历史一份都不能少。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+    from app.utils import fs_versions
+
+    _set_context(copy_env, permission="write")
+    dest = copy_env["reports"] / "demo"
+    (dest / "src").mkdir(parents=True)
+    for rel, old in (("README.md", "旧 README"), ("src/main.py", "旧 main")):
+        path = dest / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(old, encoding="utf-8")
+        _fill_history(copy_env, f"reports/demo/{rel}")
+        path.write_text(old, encoding="utf-8")
+
+    original = {
+        rel: _history_ids(copy_env, f"reports/demo/{rel}")
+        for rel in ("README.md", "src/main.py")
+    }
+    assert all(len(ids) == 20 for ids in original.values())
+
+    real_backup = fs_versions.backup_team_file_before_overwrite
+    calls = {"n": 0}
+
+    def flaky_backup(path, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("模拟磁盘满")
+        return real_backup(path, **kwargs)
+
+    monkeypatch.setattr(fs_versions, "backup_team_file_before_overwrite", flaky_backup)
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": True,
+            }
+        )
+    assert "磁盘满" in str(excinfo.value), str(excinfo.value)
+    for rel, ids in original.items():
+        after = _history_ids(copy_env, f"reports/demo/{rel}")
+        assert after == ids, "失败后历史必须仍恰好是原来的 20 份（不能 prune，也不能多出本次备份）"
+        assert (dest / rel).read_text(encoding="utf-8") == (
+            "旧 README" if rel == "README.md" else "旧 main"
+        )
+
+
+@pytest.mark.asyncio
+async def test_overwrite_merge_detects_source_swapped_for_symlink_after_preflight(
+    copy_env, monkeypatch
+):
+    """preflight 之后源文件被换成软链：必须中止，不能把软链目标内容拷进团队。"""
+    from app.services import fs_team_copy_service as service
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+    dest = copy_env["reports"] / "demo"
+    dest.mkdir()
+    (dest / "README.md").write_text("旧 README", encoding="utf-8")
+    (dest / "src").mkdir()
+    (dest / "src" / "main.py").write_text("旧 main", encoding="utf-8")
+
+    secret = copy_env["data_root"] / "secret.txt"
+    secret.write_text("TOP-SECRET", encoding="utf-8")
+    real_backup = service._backup_team_file_before_overwrite
+
+    def swap_source_after_backup(path, **kwargs):
+        backup_path = real_backup(path, **kwargs)
+        source_readme = copy_env["project"] / "README.md"
+        source_readme.unlink()
+        source_readme.symlink_to(secret)
+        return backup_path
+
+    monkeypatch.setattr(
+        service, "_backup_team_file_before_overwrite", swap_source_after_backup
+    )
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": True,
+            }
+        )
+    assert "源文件在复制过程中" in str(excinfo.value), str(excinfo.value)
+    assert (dest / "README.md").read_text(encoding="utf-8") == "旧 README"
+    assert (dest / "src" / "main.py").read_text(encoding="utf-8") == "旧 main"
+    assert not (dest / "secret.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_overwrite_merge_failure_removes_files_created_this_run(
+    copy_env, monkeypatch
+):
+    """中途失败只清本次新建的文件/目录，既有目标文件与目录保持原样。"""
+    from app.services import fs_team_copy_service as service
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+    (copy_env["project"] / "new_root.txt").write_text("新增顶层", encoding="utf-8")
+    (copy_env["project"] / "newdir").mkdir()
+    (copy_env["project"] / "newdir" / "child.txt").write_text("新增子文件", encoding="utf-8")
+    dest = copy_env["reports"] / "demo"
+    (dest / "src").mkdir(parents=True)
+    (dest / "src" / "main.py").write_text("旧 main", encoding="utf-8")
+
+    def fail_replace(*args, **kwargs):
+        raise OSError("模拟磁盘满")
+
+    monkeypatch.setattr(service, "_replace_file_atomically", fail_replace)
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": True,
+            }
+        )
+    assert "磁盘满" in str(excinfo.value), str(excinfo.value)
+    assert not (dest / "README.md").exists(), "本次新建的文件要清理掉"
+    assert not (dest / "new_root.txt").exists()
+    assert not (dest / "newdir").exists(), "本次新建的目录要清理掉"
+    assert (dest / "src" / "main.py").read_text(encoding="utf-8") == "旧 main", "既有目录不能被误删"
+
+
+@pytest.mark.asyncio
+async def test_overwrite_merge_restore_failure_is_reported(copy_env, monkeypatch):
+    """还原本身再失败时不能只打 warning：错误要明确告知备份在哪。"""
+    from app.services import fs_team_copy_service as service
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+    dest = copy_env["reports"] / "demo"
+    dest.mkdir()
+    (dest / "README.md").write_text("旧 README", encoding="utf-8")
+    (dest / "src").mkdir()
+    (dest / "src" / "main.py").write_text("旧 main", encoding="utf-8")
+
+    real_replace = service._replace_file_atomically
+    calls = {"n": 0}
+
+    def flaky_replace(source_path, destination, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:  # 第 2 次写盘失败
+            raise OSError("模拟磁盘满")
+        real_replace(source_path, destination, **kwargs)
+
+    def fail_restore(*args, **kwargs):
+        raise OSError("还原也失败")
+
+    monkeypatch.setattr(service, "_replace_file_atomically", flaky_replace)
+    monkeypatch.setattr(service, "_restore_overwritten_file", fail_restore)
+    with pytest.raises(ValueError) as excinfo:
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": True,
+            }
+        )
+    message = str(excinfo.value)
+    assert "未能自动还原" in message, message
+    assert ".versions" in message, message
+    remaining = [
+        _version_contents(copy_env, "reports/demo/README.md"),
+        _version_contents(copy_env, "reports/demo/src/main.py"),
+    ]
+    assert any(remaining), "还原失败的文件必须保留 .versions 备份"
+    assert sum(1 for contents in remaining if contents) == 1
+
+
+@pytest.mark.asyncio
+async def test_overwrite_success_prunes_history_back_to_limit(copy_env):
+    """成功后要补做本应延迟的 prune：历史回到 20 份且最新一份是本次覆盖前的旧内容。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+    target = copy_env["reports"] / "README.md"
+    target.write_text("旧内容", encoding="utf-8")
+    _fill_history(copy_env, "reports/README.md")
+    target.write_text("旧内容", encoding="utf-8")
+    before = _history_ids(copy_env, "reports/README.md")
+    assert len(before) == 20
+
+    result = await copy_to_team_space.ainvoke(
+        {
+            "source_path": "/workspace/projects/demo/README.md",
+            "target_dir": f"team/{SPACE_ID}/reports",
+            "overwrite": True,
+        }
+    )
+    assert result["overwritten_files"] == 1
+    after = _history_ids(copy_env, "reports/README.md")
+    assert len(after) == 20
+    assert len(set(before) - set(after)) == 1, "成功后才按上限淘汰最旧的一份额"
+    assert "旧内容" in _version_contents(copy_env, "reports/README.md")
+
+
+@pytest.mark.asyncio
+async def test_overwrite_single_file_failure_removes_new_backup(copy_env, monkeypatch):
+    """单文件覆盖写盘失败：目标不动，本次新建的备份也要清掉（历史仍为原 20 份）。"""
+    from app.services import fs_team_copy_service as service
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+    target = copy_env["reports"] / "README.md"
+    target.write_text("旧内容", encoding="utf-8")
+    _fill_history(copy_env, "reports/README.md")
+    target.write_text("旧内容", encoding="utf-8")
+    before = _history_ids(copy_env, "reports/README.md")
+    assert len(before) == 20
+
+    def fail_replace(*args, **kwargs):
+        raise OSError("模拟磁盘满")
+
+    monkeypatch.setattr(service, "_replace_file_atomically", fail_replace)
+    for _ in range(2):  # 重试同样失败，历史不能在失败路径累积
+        with pytest.raises(ValueError) as excinfo:
+            await copy_to_team_space.ainvoke(
+                {
+                    "source_path": "/workspace/projects/demo/README.md",
+                    "target_dir": f"team/{SPACE_ID}/reports",
+                    "overwrite": True,
+                }
+            )
+        assert "磁盘满" in str(excinfo.value), str(excinfo.value)
+        assert target.read_text(encoding="utf-8") == "旧内容"
+        assert _history_ids(copy_env, "reports/README.md") == before

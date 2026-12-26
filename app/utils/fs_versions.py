@@ -297,6 +297,7 @@ def backup_team_file_before_overwrite(
     *,
     max_versions: int = DEFAULT_MAX_VERSIONS_PER_FILE,
     protect: Optional[Iterable[str]] = None,
+    prune: bool = True,
 ) -> Optional[str]:
     """覆盖写团队文件前，把现有内容复制一份历史；返回历史路径。
 
@@ -304,6 +305,9 @@ def backup_team_file_before_overwrite(
     - 目标在 `.versions` 里 → 抛 `VersionsPathError`（不允许写历史本身）；
     - 其它 IO 错误**向上抛**：调用方必须据此放弃写入（fail-closed），
       否则会留下无法回滚的覆盖。
+    - ``prune=False`` 时只创建历史、不按上限清理旧历史：用于一次要备份多个文件的
+      批量写入。调用方必须等所有写入成功后再调 :func:`prune_team_file_versions`
+      统一清理；中途失败不清理，避免失败操作反而永久删掉旧历史。
     """
     if not path:
         return None
@@ -394,18 +398,48 @@ def backup_team_file_before_overwrite(
         guarded.add(protect)
     elif protect:
         guarded.update(protect)
-    _prune_versions(
-        versions_root,
-        canonical,
-        space_root,
-        max_versions,
-        protect=guarded,
-    )
+    if prune:
+        _prune_versions(
+            versions_root,
+            canonical,
+            space_root,
+            max_versions,
+            protect=guarded,
+        )
     if not os.path.exists(target):
         # 理论上被 protect 保住了；真丢了就 fail-closed，别把幽灵路径交出去
         raise OSError("历史副本在清理后丢失")
     logger.info("[fs_versions] 已保留团队文件历史: %s -> %s", canonical, target)
     return target
+
+
+def prune_team_file_versions(
+    path: str,
+    *,
+    max_versions: int = DEFAULT_MAX_VERSIONS_PER_FILE,
+    protect: Optional[Iterable[str]] = None,
+) -> int:
+    """按上限清理某个团队文件的旧历史；配合 ``prune=False`` 的延迟清理使用。
+
+    非团队路径 / 目标不存在 / 目标不是文件 → 返回 0。``protect`` 与
+    :func:`backup_team_file_before_overwrite` 同义：这些历史副本名即使超限也保留。
+    """
+    if not path or is_versions_path(path):
+        return 0
+    space_root = _space_root_for(path)
+    if not space_root:
+        return 0
+    canonical = canonical_fs_path(path)
+    if not os.path.isfile(canonical):
+        return 0
+    versions_root = os.path.join(space_root, TEAM_VERSIONS_DIR_NAME)
+    return _prune_versions(
+        versions_root,
+        canonical,
+        space_root,
+        max_versions,
+        protect=protect,
+    )
 
 
 # --------------------------------------------------------------------------- #

@@ -720,3 +720,44 @@ def test_restore_versions_from_trash_returns_bool_and_handles_long_original_name
     )
     assert restored is True
     assert len(list_file_versions(long_path)) == 1
+
+
+def test_deferred_prune_keeps_history_beyond_limit_until_called(space):
+    """`prune=False` 留给批量写入：成功后再统一清理，失败路径不提前丢历史。"""
+    from app.utils.fs_versions import (
+        DEFAULT_MAX_VERSIONS_PER_FILE,
+        backup_team_file_before_overwrite,
+        list_file_versions,
+        prune_team_file_versions,
+    )
+
+    _slug, target = space()
+    for index in range(DEFAULT_MAX_VERSIONS_PER_FILE + 3):
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(f"v{index}")
+        backup_team_file_before_overwrite(target)
+
+    before = list_file_versions(target)
+    assert len(before) == DEFAULT_MAX_VERSIONS_PER_FILE
+
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write("准备覆盖")
+    backup_path = backup_team_file_before_overwrite(target, prune=False)
+    assert backup_path is not None
+
+    # 列举接口默认按 20 截断；验证延迟清理要看磁盘上的完整历史，显式放开 limit。
+    after_backup = list_file_versions(target, limit=100)
+    assert len(after_backup) == DEFAULT_MAX_VERSIONS_PER_FILE + 1
+    assert {item["version_id"] for item in before}.issubset(
+        {item["version_id"] for item in after_backup}
+    ), "延迟清理期间旧历史不能消失"
+
+    removed = prune_team_file_versions(
+        target, protect={os.path.basename(backup_path)}
+    )
+    assert removed == 1
+    after_prune = list_file_versions(target)
+    assert len(after_prune) == DEFAULT_MAX_VERSIONS_PER_FILE
+    assert os.path.basename(backup_path) in {
+        item["version_id"] for item in after_prune
+    }

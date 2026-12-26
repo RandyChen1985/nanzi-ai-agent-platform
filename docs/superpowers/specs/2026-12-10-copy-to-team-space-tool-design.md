@@ -70,7 +70,9 @@ AI 工具    copy_to_team_space       ─┤→ fs_team_copy_service.copy_entry_
 
 复制口径：只复制不移动；点开头目录/文件与软链一律跳过；同名目录 409 不合并；
 同名文件追加短后缀不覆盖；中途超限/报错要删掉已建的半个目录。
-因为不覆盖已有内容，所以**不需要**触发 `.versions` 备份（这点容易误解，写进代码注释）。
+默认口径不覆盖已有内容，所以**不需要**触发 `.versions` 备份。
+（后续新增了显式 `overwrite=true` 开关：同名文件覆盖前会备份到 `.versions`，见
+[`2026-12-26-copy-to-team-space-overwrite-design.md`](./2026-12-26-copy-to-team-space-overwrite-design.md)。）
 
 ## 5. `ask` 确认与判权的先后
 
@@ -107,7 +109,9 @@ AI 工具    copy_to_team_space       ─┤→ fs_team_copy_service.copy_entry_
 1. **`.git` 会被跳过**：递归复制时点开头目录一律跳过。所以 `git clone` 出来的仓库复制进
    团队空间得到的是**工作树快照**，不是可 clone 的仓库，也无法在团队里 `git pull`。
    要维护团队仓库，得另做「平台侧团队仓库同步」（服务端 clone + 定时 pull），不在本期。
-2. **不覆盖、不合并**：同名目录直接 409；要更新一版交付物请先改名或删旧目录。
+2. **默认不覆盖、不合并**：同名目录直接 409；要更新一版交付物请先改名或删旧目录。
+   后续已加显式 `overwrite=true` 开关（同名文件覆盖、同名目录合并），见
+   [`2026-12-26-copy-to-team-space-overwrite-design.md`](./2026-12-26-copy-to-team-space-overwrite-design.md)。
 3. **上限**：单次 200MB（`WORKSPACE_UPLOAD_MAX_MB` 可调）、目录 200k 文件；
    `.exe/.bat/.cmd/.com/.msi/.php/.jsp/.asp` 会被拒（`.py/.sh` **允许**，否则技能模板搬不进去）。
 4. **管理员例外**：`is_fs_admin` 不受前缀判权限制（与端点一致）。
