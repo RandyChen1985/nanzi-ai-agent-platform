@@ -16,16 +16,28 @@
     </div>
 
     <div
-      v-if="personal.error"
+      v-if="personal.error && (!personal.errorArea || personal.errorArea === 'focus' || personal.errorArea === 'milestone')"
       class="mx-3.5 mt-2 flex items-center gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
     >
       <span class="min-w-0 flex-1 break-words">{{ personal.error }}</span>
-      <button type="button" class="shrink-0 font-semibold underline" @click="personal.load()">
+      <button
+        type="button"
+        class="shrink-0 font-semibold underline disabled:cursor-not-allowed disabled:opacity-50"
+        :disabled="personal.pending || personal.loading"
+        @click="personal.load()"
+      >
         重试
       </button>
     </div>
 
-    <div class="flex flex-1 flex-col justify-between gap-2.5 p-3.5">
+    <div
+      v-if="!personal.loaded"
+      class="flex flex-1 items-center justify-center px-4 py-6 text-center text-xs text-gray-400"
+    >
+      {{ personal.loading ? "加载中…" : "个人数据暂时不可用，请点击上方重试" }}
+    </div>
+
+    <div v-else class="flex flex-1 flex-col justify-between gap-2.5 p-3.5">
       <!-- 番茄专注钟 -->
       <div class="flex items-center justify-between gap-3 rounded-xl bg-slate-900 px-3.5 py-3 text-white dark:bg-slate-800">
         <div>

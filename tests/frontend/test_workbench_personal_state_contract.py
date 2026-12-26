@@ -66,3 +66,66 @@ def test_templates_no_longer_seed_fake_todos_and_milestones():
     assert "阶段评审节点" not in catalog
     assert "items: []," in catalog
     assert "milestones: []," in catalog
+
+
+def test_personal_state_requires_a_successful_load_before_rendering_or_writing():
+    state = _read("frontend/src/composables/useWorkbenchPersonalState.ts")
+    notes = _read("frontend/src/components/workbench/WorkbenchNotesWidget.vue")
+    focus = _read("frontend/src/components/workbench/WorkbenchFocusCountdownWidget.vue")
+
+    assert "loaded: boolean" in state
+    assert "state.loaded = true" in state
+    assert "personal.loaded" in notes
+    assert "personal.loaded" in focus
+    assert "personal.pending || personal.loading" in notes
+    assert "personal.pending || personal.loading" in focus
+    # 加载失败的错误不能只和默认空态/25:00 并排显示却仍开放写操作。
+    assert "个人数据暂时不可用" in notes
+    assert "个人数据暂时不可用" in focus
+
+
+def test_personal_state_refreshes_on_visibility_and_serializes_load_with_actions():
+    state = _read("frontend/src/composables/useWorkbenchPersonalState.ts")
+
+    assert 'addEventListener("visibilitychange"' in state
+    assert 'addEventListener("focus"' in state
+    assert "removeEventListener" in state
+    assert "onBeforeUnmount" in state
+    assert "await actionQueue" in state
+    assert "actionEpoch" in state
+    assert "pendingAddIds" in state
+    assert "crypto.randomUUID" in state
+
+
+def test_focus_config_only_writes_when_duration_changes():
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+
+    assert "minutes !== personal.focus.duration_minutes" in page
+    assert "personal.loaded" in page
+    assert "focus_minutes: personal.focus.duration_minutes" in page
+
+
+def test_personal_error_is_scoped_to_the_card_that_triggered_it():
+    state = _read("frontend/src/composables/useWorkbenchPersonalState.ts")
+    notes = _read("frontend/src/components/workbench/WorkbenchNotesWidget.vue")
+    focus = _read("frontend/src/components/workbench/WorkbenchFocusCountdownWidget.vue")
+
+    assert "errorArea" in state
+    assert "personal.errorArea" in notes
+    assert "personal.errorArea" in focus
+
+
+def test_cross_tab_account_change_reloads_workbench_state():
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+
+    assert "workbenchIdentity" in page
+    assert "window.location.reload()" in page
+
+
+def test_corrupt_my_template_is_marked_and_not_selectable():
+    types = _read("frontend/src/types/workbench.ts")
+    modal = _read("frontend/src/components/workbench/WorkbenchNewViewModal.vue")
+
+    assert "invalid?: boolean" in types
+    assert "selectableMyTemplates" in modal
+    assert "tpl.invalid" in modal

@@ -603,7 +603,10 @@ export function useWorkbenchLayout() {
       if (validData) {
         layout.value = withNormalizedHeightTracks(data!)
       }
-      await loadReportMetrics()
+      // 保存已经落库，不要在返回 saved 前再等待一轮指标网络请求：
+      // 那段 await 期间用户仍可继续编辑，而 saveEditMode 随后会清掉草稿与撤销历史，
+      // 把没有被保存的新改动伪装成“已保存”。指标刷新失败不影响本次保存结果。
+      void loadReportMetrics()
       return "saved"
     } catch (err: any) {
       if (err?.response?.status === 409) {

@@ -1082,3 +1082,14 @@ def test_team_patch_guidance_only_when_tool_is_bound():
     assert "team-drafts" in with_tool
     assert "apply_team_patch" not in without_tool
     assert "team-drafts" not in without_tool
+
+
+def test_team_patch_draft_workflow_requires_a_shell_tool():
+    """没有 Bash 就无从 cp/diff/sha256sum，不能只凭补丁工具绑定注入这套工作流。"""
+    without_shell = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        agent_config=SimpleNamespace(tools=["Read", "Write", "apply_team_patch"]),
+    )
+
+    assert "team-drafts" not in without_shell
+    assert "sha256sum" not in without_shell

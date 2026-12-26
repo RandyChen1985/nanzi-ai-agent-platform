@@ -903,3 +903,15 @@ def test_workbench_review_round2_guard_contract():
     # 视图名输入 IME 期间不写 state。
     assert "handleActiveViewNameInput" in page
     assert "if ((event as InputEvent).isComposing) return" in page
+
+
+def test_save_layout_does_not_wait_for_report_metrics_before_finishing():
+    """PUT 成功后的「已保存」收尾不能跨过一个网络 await 再清草稿。"""
+    layout = _read("frontend/src/composables/useWorkbenchLayout.ts")
+    start = layout.index("async function persistLayoutNow(")
+    end = layout.index("function persistLayout(", start)
+    persist_body = layout[start:end]
+
+    assert 'return "saved"' in persist_body
+    assert "await loadReportMetrics()" not in persist_body
+    assert "void loadReportMetrics()" in persist_body

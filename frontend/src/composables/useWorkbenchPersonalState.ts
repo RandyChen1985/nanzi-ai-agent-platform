@@ -1,4 +1,4 @@
-import { reactive } from "vue"
+import { onBeforeUnmount, onMounted, reactive } from "vue"
 import axios from "@/utils/axios"
 import type {
   WorkbenchFocusState,
@@ -9,6 +9,8 @@ import type {
 
 const PERSONAL_STATE_URL = "/api/portal/workbench/personal-state"
 const PERSONAL_ACTION_URL = "/api/portal/workbench/personal-state/actions"
+
+type WorkbenchPersonalErrorArea = "" | "todo" | "focus" | "milestone"
 
 function defaultFocus(): WorkbenchFocusState {
   return {
@@ -61,8 +63,10 @@ export interface WorkbenchPersonalState {
   milestones: WorkbenchMilestoneItem[]
   focus: WorkbenchFocusState
   loading: boolean
+  loaded: boolean
   pending: boolean
   error: string
+  errorArea: WorkbenchPersonalErrorArea
   serverOffsetMs: number
   load: () => Promise<void>
   addTodo: (text: string) => Promise<boolean>
@@ -86,6 +90,8 @@ export function useWorkbenchPersonalState(): WorkbenchPersonalState {
   let actionQueue: Promise<void> = Promise.resolve()
   let pendingCount = 0
   let loadSeq = 0
+  let actionEpoch = 0
+  const pendingAddIds = new Map<string, string>()
 
   function applyPayload(raw: any) {
     const next = normalizePayload(raw)
@@ -93,25 +99,68 @@ export function useWorkbenchPersonalState(): WorkbenchPersonalState {
     state.milestones = next.milestones
     state.focus = next.focus
     state.serverOffsetMs = next.server_now_ms - Date.now()
+    state.loaded = true
+    // 响应丢失的 add 可能已在服务端落地，随后一次成功 GET 会把它带回来。
+    // 此时清掉待复用 id，避免用户下一次“再加一条同样的”被当成幂等重试吞掉。
+    const existingIds = new Set([
+      ...state.todos.map((item) => item.id),
+      ...state.milestones.map((item) => item.id),
+    ])
+    for (const [key, id] of pendingAddIds) {
+      if (existingIds.has(id)) pendingAddIds.delete(key)
+    }
+  }
+
+  function newPersonalId(prefix: string): string {
+    const random =
+      typeof globalThis.crypto?.randomUUID === "function"
+        ? globalThis.crypto.randomUUID()
+        : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
+    return `${prefix}-${random}`.slice(0, 64)
   }
 
   async function load(): Promise<void> {
     const seq = ++loadSeq
     state.loading = true
     state.error = ""
+    state.errorArea = ""
+    let epoch = actionEpoch
     try {
+      // 先等正在执行的动作落地，再读最新快照；否则动作响应之后回来的旧 GET
+      // 会把刚成功的操作覆盖回去。
+      if (pendingCount > 0) await actionQueue
+      if (seq !== loadSeq) return
+      epoch = actionEpoch
       const response = await axios.get(PERSONAL_STATE_URL)
-      if (seq !== loadSeq) return
+      if (seq !== loadSeq || epoch !== actionEpoch) return
       applyPayload(response.data?.data)
+      state.error = ""
+      state.errorArea = ""
     } catch (err: any) {
-      if (seq !== loadSeq) return
+      if (seq !== loadSeq || epoch !== actionEpoch) return
       state.error = errorDetail(err, "工作台个人数据加载失败，请稍后重试")
+      state.errorArea = ""
     } finally {
       if (seq === loadSeq) state.loading = false
     }
   }
 
-  function enqueueAction(action: Record<string, unknown>, fallback: string): Promise<boolean> {
+  function enqueueAction(
+    action: Record<string, unknown>,
+    fallback: string,
+    area: WorkbenchPersonalErrorArea,
+  ): Promise<boolean> {
+    if (!state.loaded) {
+      state.error = "工作台个人数据尚未加载，请先重试加载"
+      state.errorArea = area
+      return Promise.resolve(false)
+    }
+    if (state.loading) {
+      state.error = "工作台个人数据正在刷新，请稍后再试"
+      state.errorArea = area
+      return Promise.resolve(false)
+    }
+    actionEpoch += 1
     pendingCount += 1
     state.pending = true
     const task = actionQueue.then(async () => {
@@ -119,17 +168,41 @@ export function useWorkbenchPersonalState(): WorkbenchPersonalState {
         const response = await axios.post(PERSONAL_ACTION_URL, action)
         applyPayload(response.data?.data)
         state.error = ""
+        state.errorArea = ""
         return true
       } catch (err: any) {
         state.error = errorDetail(err, fallback)
+        state.errorArea = area
         return false
       } finally {
         pendingCount -= 1
         state.pending = pendingCount > 0
       }
     })
-    actionQueue = task.then(() => undefined)
+    actionQueue = task.then(
+      () => undefined,
+      () => undefined,
+    )
     return task
+  }
+
+  function enqueueAdd(
+    mapPrefix: "todo" | "ms",
+    key: string,
+    buildAction: (id: string) => Record<string, unknown>,
+    fallback: string,
+    area: WorkbenchPersonalErrorArea,
+  ): Promise<boolean> {
+    const mapKey = `${mapPrefix}:${key}`
+    let id = pendingAddIds.get(mapKey)
+    if (!id) {
+      id = newPersonalId(mapPrefix)
+      pendingAddIds.set(mapKey, id)
+    }
+    return enqueueAction(buildAction(id), fallback, area).then((ok) => {
+      if (ok) pendingAddIds.delete(mapKey)
+      return ok
+    })
   }
 
   const state = reactive<WorkbenchPersonalState>({
@@ -137,26 +210,59 @@ export function useWorkbenchPersonalState(): WorkbenchPersonalState {
     milestones: [],
     focus: defaultFocus(),
     loading: false,
+    loaded: false,
     pending: false,
     error: "",
+    errorArea: "",
     serverOffsetMs: 0,
     load,
-    addTodo: (text) => enqueueAction({ kind: "add_todo", text }, "添加待办失败"),
+    addTodo: (text) =>
+      enqueueAdd(
+        "todo",
+        text.trim(),
+        (id) => ({ kind: "add_todo", id, text }),
+        "添加待办失败",
+        "todo",
+      ),
     toggleTodo: (id, done) =>
-      enqueueAction({ kind: "toggle_todo", id, done }, "更新待办失败"),
-    deleteTodo: (id) => enqueueAction({ kind: "delete_todo", id }, "删除待办失败"),
+      enqueueAction({ kind: "toggle_todo", id, done }, "更新待办失败", "todo"),
+    deleteTodo: (id) => enqueueAction({ kind: "delete_todo", id }, "删除待办失败", "todo"),
     addMilestone: (title, targetDate) =>
-      enqueueAction(
-        { kind: "add_milestone", title, target_date: targetDate },
+      enqueueAdd(
+        "ms",
+        `${title}\u0000${targetDate}`,
+        (id) => ({ kind: "add_milestone", id, title, target_date: targetDate }),
         "添加里程碑失败",
+        "milestone",
       ),
     deleteMilestone: (id) =>
-      enqueueAction({ kind: "delete_milestone", id }, "删除里程碑失败"),
-    startFocus: () => enqueueAction({ kind: "focus_start" }, "开始专注失败"),
-    pauseFocus: () => enqueueAction({ kind: "focus_pause" }, "暂停专注失败"),
-    resetFocus: () => enqueueAction({ kind: "focus_reset" }, "重置专注失败"),
+      enqueueAction({ kind: "delete_milestone", id }, "删除里程碑失败", "milestone"),
+    startFocus: () => enqueueAction({ kind: "focus_start" }, "开始专注失败", "focus"),
+    pauseFocus: () => enqueueAction({ kind: "focus_pause" }, "暂停专注失败", "focus"),
+    resetFocus: () => enqueueAction({ kind: "focus_reset" }, "重置专注失败", "focus"),
     setFocusDuration: (minutes) =>
-      enqueueAction({ kind: "focus_set_duration", minutes }, "修改专注时长失败"),
+      enqueueAction(
+        { kind: "focus_set_duration", minutes },
+        "修改专注时长失败",
+        "focus",
+      ),
+  })
+
+  function handleVisibilityChange() {
+    if (document.visibilityState === "visible") void load()
+  }
+
+  function handleWindowFocus() {
+    void load()
+  }
+
+  onMounted(() => {
+    document.addEventListener("visibilitychange", handleVisibilityChange)
+    window.addEventListener("focus", handleWindowFocus)
+  })
+  onBeforeUnmount(() => {
+    document.removeEventListener("visibilitychange", handleVisibilityChange)
+    window.removeEventListener("focus", handleWindowFocus)
   })
 
   return state

@@ -12,8 +12,8 @@ class _FakePipeline:
     def __init__(self, redis):
         self._redis = redis
         self._watching: list[str] = []
-        self._snapshot: dict[str, str | None] = {}
-        self._queued: list[tuple[str, str]] = []
+        self._snapshot: dict[str, object] = {}
+        self._queued: list[tuple] = []
 
     async def __aenter__(self):
         return self
@@ -23,30 +23,63 @@ class _FakePipeline:
 
     async def watch(self, *keys):
         self._watching = list(keys)
-        self._snapshot = {key: self._redis.values.get(key) for key in keys}
+        self._snapshot = {key: self._redis._watch_snapshot(key) for key in keys}
 
     async def get(self, key):
         return self._redis.values.get(key)
+
+    async def hget(self, key, field):
+        return await self._redis.hget(key, field)
+
+    async def hlen(self, key):
+        return await self._redis.hlen(key)
 
     def multi(self):
         self._queued = []
 
     def set(self, key, value):
-        self._queued.append((key, value))
+        self._queued.append(("set", key, value))
+
+    def hset(self, key, field, value):
+        self._queued.append(("hset", key, field, value))
+
+    def hsetnx(self, key, field, value):
+        self._queued.append(("hsetnx", key, field, value))
 
     async def execute(self):
         for key in self._watching:
-            if self._redis.values.get(key) != self._snapshot.get(key):
+            if self._redis._watch_snapshot(key) != self._snapshot.get(key):
                 raise WatchError("watched key changed")
-        for key, value in self._queued:
-            self._redis.values[key] = value
-        return [True for _ in self._queued]
+        results = []
+        for operation in self._queued:
+            op = operation[0]
+            if op == "set":
+                _, key, value = operation
+                self._redis.values[key] = value
+                results.append(True)
+            elif op == "hset":
+                _, key, field, value = operation
+                results.append(await self._redis.hset(key, field, value))
+            elif op == "hsetnx":
+                _, key, field, value = operation
+                results.append(await self._redis.hsetnx(key, field, value))
+            else:  # pragma: no cover - 测试桩未实现的命令
+                raise AssertionError(f"unsupported pipeline op: {op}")
+        self._queued = []
+        return results
 
 
 class FakeRedis:
     def __init__(self):
         self.hashes: dict[str, dict[str, str]] = {}
         self.values: dict[str, str] = {}
+
+    def _watch_snapshot(self, key):
+        if key in self.values:
+            return ("value", self.values[key])
+        if key in self.hashes:
+            return ("hash", tuple(sorted(self.hashes[key].items())))
+        return ("missing", None)
 
     async def hgetall(self, key):
         return dict(self.hashes.get(key, {}))
@@ -109,6 +142,31 @@ async def _run_action(redis, *, user_id: int, now_ms: int, **payload):
     return await apply_personal_action(
         redis, user_id=user_id, action=_action(**payload), now_ms=now_ms
     )
+
+
+async def _seed_todos(redis, count: int, *, user_id: int = 7) -> None:
+    for index in range(count):
+        await _run_action(
+            redis,
+            user_id=user_id,
+            kind="add_todo",
+            id=f"seed-todo-{index}",
+            text=f"种子待办 {index}",
+            now_ms=1_000 + index,
+        )
+
+
+async def _seed_milestones(redis, count: int, *, user_id: int = 7) -> None:
+    for index in range(count):
+        await _run_action(
+            redis,
+            user_id=user_id,
+            kind="add_milestone",
+            id=f"seed-ms-{index}",
+            title=f"种子里程碑 {index}",
+            target_date="2027-01-01",
+            now_ms=1_000 + index,
+        )
 
 
 @pytest.mark.asyncio
@@ -227,7 +285,6 @@ async def test_focus_watch_conflict_retries_then_succeeds():
     from app.services.workbench_personal_state_service import apply_personal_action
 
     redis = FakeRedis()
-    real_pipeline = redis.pipeline
     calls = {"n": 0}
 
     class _ConflictOncePipeline(_FakePipeline):
@@ -248,3 +305,262 @@ async def test_focus_watch_conflict_retries_then_succeeds():
     )
     assert state["focus"]["running"] is True
     assert calls["n"] >= 2
+
+
+@pytest.mark.asyncio
+async def test_toggle_todo_does_not_resurrect_concurrently_deleted_item():
+    redis = FakeRedis()
+    await _run_action(
+        redis, user_id=7, kind="add_todo", id="t1", text="会被并发删除", now_ms=1_000
+    )
+    original_hget = redis.hget
+    deleted = {"done": False}
+
+    async def hget_then_delete(key, field):
+        value = await original_hget(key, field)
+        if not deleted["done"]:
+            deleted["done"] = True
+            # 模拟另一次 delete_todo 恰好在本次 HGET 与 HSET 之间提交。
+            await redis.hdel(key, field)
+        return value
+
+    redis.hget = hget_then_delete
+
+    state = await _run_action(
+        redis, user_id=7, kind="toggle_todo", id="t1", done=True, now_ms=2_000
+    )
+
+    assert deleted["done"] is True
+    assert state["todos"] == []
+
+
+@pytest.mark.asyncio
+async def test_add_todo_limit_check_is_atomic_under_concurrent_insert():
+    from app.services.workbench_personal_state_service import (
+        MAX_PERSONAL_TODOS,
+        WorkbenchPersonalStateValidationError,
+        _todos_key,
+        get_personal_state,
+    )
+
+    redis = FakeRedis()
+    await _seed_todos(redis, MAX_PERSONAL_TODOS - 1)
+    key = _todos_key(7)
+    original_hlen = redis.hlen
+    raced = {"done": False}
+
+    async def hlen_then_insert(key_arg):
+        value = await original_hlen(key_arg)
+        if not raced["done"]:
+            raced["done"] = True
+            # 模拟另一个并发 add 在本次 HLEN 之后、HSETNX 之前落库。
+            await redis.hset(
+                key_arg,
+                "concurrent-todo",
+                json.dumps(
+                    {"text": "并发新增", "done": False, "created_at": 9_998},
+                    ensure_ascii=False,
+                ),
+            )
+        return value
+
+    redis.hlen = hlen_then_insert
+
+    with pytest.raises(WorkbenchPersonalStateValidationError, match="最多"):
+        await _run_action(
+            redis,
+            user_id=7,
+            kind="add_todo",
+            id="overflow-todo",
+            text="不应落库",
+            now_ms=9_999,
+        )
+
+    assert raced["done"] is True
+    state = await get_personal_state(redis, user_id=7, now_ms=10_000)
+    assert len(state["todos"]) == MAX_PERSONAL_TODOS
+    assert all(todo["id"] != "overflow-todo" for todo in state["todos"])
+    assert any(todo["id"] == "concurrent-todo" for todo in state["todos"])
+    assert len(redis.hashes[key]) == MAX_PERSONAL_TODOS
+
+
+@pytest.mark.asyncio
+async def test_add_milestone_limit_check_is_atomic_under_concurrent_insert():
+    from app.services.workbench_personal_state_service import (
+        MAX_PERSONAL_MILESTONES,
+        WorkbenchPersonalStateValidationError,
+        _milestones_key,
+        get_personal_state,
+    )
+
+    redis = FakeRedis()
+    await _seed_milestones(redis, MAX_PERSONAL_MILESTONES - 1)
+    key = _milestones_key(7)
+    original_hlen = redis.hlen
+    raced = {"done": False}
+
+    async def hlen_then_insert(key_arg):
+        value = await original_hlen(key_arg)
+        if not raced["done"]:
+            raced["done"] = True
+            await redis.hset(
+                key_arg,
+                "concurrent-milestone",
+                json.dumps(
+                    {
+                        "title": "并发新增",
+                        "target_date": "2027-01-01",
+                        "created_at": 9_998,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        return value
+
+    redis.hlen = hlen_then_insert
+
+    with pytest.raises(WorkbenchPersonalStateValidationError, match="最多"):
+        await _run_action(
+            redis,
+            user_id=7,
+            kind="add_milestone",
+            id="overflow-ms",
+            title="不应落库",
+            target_date="2027-01-01",
+            now_ms=9_999,
+        )
+
+    assert raced["done"] is True
+    state = await get_personal_state(redis, user_id=7, now_ms=10_000)
+    assert len(state["milestones"]) == MAX_PERSONAL_MILESTONES
+    assert all(item["id"] != "overflow-ms" for item in state["milestones"])
+    assert any(item["id"] == "concurrent-milestone" for item in state["milestones"])
+    assert len(redis.hashes[key]) == MAX_PERSONAL_MILESTONES
+
+
+@pytest.mark.asyncio
+async def test_add_existing_todo_id_at_limit_is_idempotent():
+    from app.services.workbench_personal_state_service import (
+        MAX_PERSONAL_TODOS,
+        _todos_key,
+        get_personal_state,
+    )
+
+    redis = FakeRedis()
+    await _seed_todos(redis, MAX_PERSONAL_TODOS)
+    before = await get_personal_state(redis, user_id=7, now_ms=5_000)
+
+    state = await _run_action(
+        redis,
+        user_id=7,
+        kind="add_todo",
+        id="seed-todo-0",
+        text="重试时不应覆盖原内容",
+        now_ms=6_000,
+    )
+
+    assert state["todos"] == before["todos"]
+    assert len(redis.hashes[_todos_key(7)]) == MAX_PERSONAL_TODOS
+
+
+@pytest.mark.asyncio
+async def test_add_existing_milestone_id_at_limit_is_idempotent():
+    from app.services.workbench_personal_state_service import (
+        MAX_PERSONAL_MILESTONES,
+        _milestones_key,
+        get_personal_state,
+    )
+
+    redis = FakeRedis()
+    await _seed_milestones(redis, MAX_PERSONAL_MILESTONES)
+    before = await get_personal_state(redis, user_id=7, now_ms=5_000)
+
+    state = await _run_action(
+        redis,
+        user_id=7,
+        kind="add_milestone",
+        id="seed-ms-0",
+        title="重试时不应覆盖原标题",
+        target_date="2028-01-01",
+        now_ms=6_000,
+    )
+
+    assert state["milestones"] == before["milestones"]
+    assert (
+        len(redis.hashes[_milestones_key(7)])
+        == MAX_PERSONAL_MILESTONES
+    )
+
+
+@pytest.mark.asyncio
+async def test_focus_set_duration_same_value_does_not_reset_paused_progress():
+    from app.services.workbench_personal_state_service import _focus_key
+
+    redis = FakeRedis()
+    await _run_action(
+        redis, user_id=7, kind="focus_set_duration", minutes=30, now_ms=1_000
+    )
+    await _run_action(redis, user_id=7, kind="focus_start", now_ms=2_000)
+    paused = await _run_action(
+        redis, user_id=7, kind="focus_pause", now_ms=602_000
+    )
+    assert paused["focus"]["remaining_seconds"] == 1_200
+
+    raw_before = await redis.get(_focus_key(7))
+    state = await _run_action(
+        redis, user_id=7, kind="focus_set_duration", minutes=30, now_ms=700_000
+    )
+
+    assert state["focus"] == paused["focus"]
+    assert state["focus"]["remaining_seconds"] == 1_200
+    assert await redis.get(_focus_key(7)) == raw_before
+
+
+@pytest.mark.asyncio
+async def test_focus_set_duration_same_value_while_running_is_noop():
+    from app.services.workbench_personal_state_service import _focus_key
+
+    redis = FakeRedis()
+    await _run_action(
+        redis, user_id=7, kind="focus_set_duration", minutes=30, now_ms=1_000
+    )
+    started = await _run_action(redis, user_id=7, kind="focus_start", now_ms=2_000)
+    assert started["focus"]["ends_at"] == 1_802_000
+    raw_before = await redis.get(_focus_key(7))
+
+    state = await _run_action(
+        redis, user_id=7, kind="focus_set_duration", minutes=30, now_ms=500_000
+    )
+
+    assert state["focus"]["running"] is True
+    assert state["focus"]["remaining_seconds"] == 1_302
+    assert state["focus"]["ends_at"] == started["focus"]["ends_at"]
+    assert await redis.get(_focus_key(7)) == raw_before
+
+
+@pytest.mark.asyncio
+async def test_toggle_todo_watch_conflict_exhaustion_returns_validation_error():
+    from app.services.workbench_personal_state_service import (
+        FOCUS_CAS_ATTEMPTS,
+        WorkbenchPersonalStateValidationError,
+    )
+
+    redis = FakeRedis()
+    await _run_action(
+        redis, user_id=7, kind="add_todo", id="t1", text="并发冲突", now_ms=1_000
+    )
+    attempts = {"n": 0}
+
+    class _AlwaysConflictPipeline(_FakePipeline):
+        async def execute(self):
+            attempts["n"] += 1
+            raise WatchError("watched key changed")
+
+    redis.pipeline = lambda transaction=True: _AlwaysConflictPipeline(redis)
+
+    with pytest.raises(WorkbenchPersonalStateValidationError, match="并发"):
+        await _run_action(
+            redis, user_id=7, kind="toggle_todo", id="t1", done=True, now_ms=2_000
+        )
+
+    assert attempts["n"] == FOCUS_CAS_ATTEMPTS

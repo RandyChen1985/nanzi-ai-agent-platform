@@ -78,6 +78,29 @@ def _atomic_write_bytes(path: str, data: bytes) -> None:
         raise
 
 
+def _discard_new_backup(backup_path: str) -> str | None:
+    """回收本次操作新建的历史副本；返回清理失败原因，成功或本就不存在返回 None。"""
+    try:
+        os.unlink(backup_path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        logger.warning(
+            "[apply_team_patch] 清理本次新建的历史副本失败: %s",
+            backup_path,
+            exc_info=True,
+        )
+        return str(exc) or exc.__class__.__name__
+    return None
+
+
+def _cleanup_failure_note(backup_path: str, cleanup_error: str) -> str:
+    return (
+        f"本次新建的历史副本也未能清理（{cleanup_error}）：{backup_path}，"
+        "请人工确认后处理。"
+    )
+
+
 def _apply_team_patch_sync(
     target_path: str,
     patch: str,
@@ -159,14 +182,22 @@ def _apply_team_patch_sync(
         )
 
     try:
-        from app.utils.fs_versions import backup_team_file_before_overwrite
+        from app.utils.fs_versions import (
+            backup_team_file_before_overwrite,
+            prune_team_file_versions,
+        )
 
-        backup_team_file_before_overwrite(normalized)
+        backup_path = backup_team_file_before_overwrite(normalized, prune=False)
     except Exception as exc:  # noqa: BLE001 - 备份失败必须中止写入（fail-closed）
         logger.warning("[apply_team_patch] 保留团队文件历史副本失败", exc_info=True)
         raise ValueError(
             f"写入失败：无法保留覆盖前的历史副本（{exc}），本次写入已放弃。"
         ) from exc
+    if not backup_path:
+        logger.warning("[apply_team_patch] 保留团队文件历史副本失败：未返回备份路径")
+        raise ValueError(
+            "写入失败：无法保留覆盖前的历史副本（未返回备份路径），本次写入已放弃。"
+        )
 
     # 备份与 replace 之间有窗口：再核一次基线，避免把别人刚写进去的内容覆盖掉。
     try:
@@ -175,19 +206,43 @@ def _apply_team_patch_sync(
     except OSError:
         latest = b""
     if _sha256_bytes(latest) != old_sha:
+        cleanup_error = _discard_new_backup(backup_path)
+        message = (
+            "文件在提交过程中又被修改了。本次未写入；请重新读取当前文件并重新生成补丁。"
+        )
+        if cleanup_error:
+            message = f"{message} {_cleanup_failure_note(backup_path, cleanup_error)}"
         return {
             "status": "conflict",
             "file_path": normalized,
             "current_sha256": _sha256_bytes(latest),
-            "message": (
-                "文件在提交过程中又被修改了。本次未写入；请重新读取当前文件并重新生成补丁。"
-            ),
+            "message": message,
         }
 
     try:
         _atomic_write_bytes(normalized, new_bytes)
-    except OSError as exc:
-        raise ValueError(f"写入团队文件失败：{exc}") from exc
+    except BaseException as exc:
+        cleanup_error = _discard_new_backup(backup_path)
+        if isinstance(exc, OSError):
+            message = f"写入团队文件失败：{exc}"
+            if cleanup_error:
+                message = f"{message}；{_cleanup_failure_note(backup_path, cleanup_error)}"
+            raise ValueError(message) from exc
+        raise
+
+    # 只有真正 replace 成功后才清理旧历史。清理只是收尾动作，失败不能把
+    # 已经落盘的补丁反馈成失败，避免调用方误以为没有写入而重复提交。
+    try:
+        prune_team_file_versions(
+            normalized,
+            protect={os.path.basename(backup_path)},
+        )
+    except Exception:  # noqa: BLE001 - 清理失败只告警，不影响已成功的写入
+        logger.warning(
+            "[apply_team_patch] 补丁已写入，但清理旧历史副本失败: %s",
+            normalized,
+            exc_info=True,
+        )
 
     new_sha = _sha256_bytes(new_bytes)
     return {

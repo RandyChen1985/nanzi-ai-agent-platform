@@ -106,8 +106,23 @@ def _parse_patch(patch_text: str) -> list[tuple[int, int, int, int, list[tuple[s
             if not entries:
                 raise TeamPatchError("补丁格式不正确：no-newline 标记前面没有内容行。")
             tag, content = entries[-1]
-            if content.endswith("\n"):
-                entries[-1] = (tag, content[:-1])
+            if not content.endswith("\n"):
+                raise TeamPatchError(
+                    "补丁格式不正确：同一行不能重复出现 no-newline 标记。"
+                )
+            # marker 声明对应的一侧已经到文件末尾：此时该侧在 hunk 中不能还有
+            # 待消费的行。否则像「+X / marker / +Y」会被静默拼成一行。
+            if tag in {" ", "-"} and old_used != old_count:
+                raise TeamPatchError(
+                    "补丁格式不正确：no-newline 标记只能附着在旧文件最后一行"
+                    "（其后仍有旧文件内容）。"
+                )
+            if tag in {" ", "+"} and new_used != new_count:
+                raise TeamPatchError(
+                    "补丁格式不正确：no-newline 标记只能附着在新文件最后一行"
+                    "（其后仍有新文件内容）。"
+                )
+            entries[-1] = (tag, content[:-1])
 
         while True:
             if old_used == old_count and new_used == new_count:
@@ -200,6 +215,14 @@ def apply_unified_diff(original: str, patch_text: str) -> TeamPatchApplyResult:
             cursor += 1
 
     new_lines.extend(old_lines[cursor:])
+    # hunk 结束时对应侧已无内容，不代表整个文件已经结束：hunk 之外还可能有
+    # 未展示的尾行。重建后只要非末行缺少换行，就说明 no-newline 标记位置不合法。
+    for line_index, line in enumerate(new_lines[:-1], start=1):
+        if not line.endswith("\n"):
+            raise TeamPatchError(
+                "补丁格式不正确：no-newline 标记只能附着在文件最后一行"
+                f"（重建后第 {line_index} 行之后仍有内容）。"
+            )
     text = "".join(new_lines)
     return TeamPatchApplyResult(
         text=text,

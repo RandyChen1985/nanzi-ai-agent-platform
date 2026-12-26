@@ -58,24 +58,31 @@ def normalize_and_validate_template_widgets(widgets: Any) -> List[Dict[str, Any]
     return normalized["views"][0]["widgets"]
 
 
-def _template_widgets(row: PortalWorkbenchTemplate) -> List[Dict[str, Any]]:
+def _template_widgets(row: PortalWorkbenchTemplate) -> tuple[List[Dict[str, Any]], bool]:
+    """返回 (widgets, invalid)。
+
+    模板是旧数据的兼容入口；只要有一张卡无法再通过当前白名单，就明确标记
+    invalid，而不是让接口看上去只是「空模板」——后者容易被当成数据丢了。
+    """
     payload = row.template_json if isinstance(row.template_json, dict) else {}
     raw_widgets = payload.get("widgets")
     if not isinstance(raw_widgets, list):
         logger.warning("portal_workbench_templates.id=%s 的模板 JSON 缺少 widgets[]", row.id)
-        return []
+        return [], True
     try:
-        return normalize_and_validate_template_widgets(raw_widgets)
+        return normalize_and_validate_template_widgets(raw_widgets), False
     except WorkbenchLayoutValidationError:
         logger.warning("portal_workbench_templates.id=%s 的模板组件无法解析", row.id)
-        return []
+        return [], True
 
 
 def serialize_template(row: PortalWorkbenchTemplate) -> Dict[str, Any]:
+    widgets, invalid = _template_widgets(row)
     return {
         "id": int(row.id),
         "name": row.name,
-        "widgets": _template_widgets(row),
+        "widgets": widgets,
+        "invalid": invalid,
         "schema_version": int(row.schema_version or TEMPLATE_SCHEMA_VERSION),
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,

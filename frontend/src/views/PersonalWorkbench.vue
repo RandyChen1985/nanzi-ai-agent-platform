@@ -801,6 +801,19 @@ const {
 const personal = useWorkbenchPersonalState()
 const { userInfo } = useUser()
 
+// 同源的另一标签页可以切换登录身份。Cookie 是共享的，本页内存里的布局、草稿、
+// 模板和个人状态却都属于旧 user；不重载就会把旧账号内容显示/写入新账号。
+const workbenchIdentity = computed(() => {
+  const raw = userInfo.value?.user_id ?? userInfo.value?.id
+  return raw === null || raw === undefined || String(raw).trim() === "" ? null : String(raw)
+})
+let lastWorkbenchIdentity = workbenchIdentity.value
+watch(workbenchIdentity, (identity) => {
+  if (identity === lastWorkbenchIdentity) return
+  lastWorkbenchIdentity = identity
+  window.location.reload()
+})
+
 const { showToast } = useToast()
 const {
   templates: myWorkbenchTemplates,
@@ -1003,6 +1016,9 @@ async function enterEditAndOpenCatalog() {
 function onSelectCatalogType(type: WorkbenchWidgetType) {
   const meta = WORKBENCH_CATALOG.find((item) => item.type === type)
   const draft = createDefaultWidget(type)
+  if (type === "focus_countdown" && personal.loaded) {
+    draft.config = { ...draft.config, focus_minutes: personal.focus.duration_minutes }
+  }
   catalogOpen.value = false
   if (meta?.needsConfig) {
     configuringWidget.value = draft
@@ -1040,7 +1056,13 @@ function onSaveWidgetConfig(nextWidget: WorkbenchWidget) {
   }
   if (nextWidget.type === "focus_countdown") {
     const minutes = Math.round(Number(nextWidget.config?.focus_minutes))
-    if (Number.isFinite(minutes) && minutes >= 5 && minutes <= 90) {
+    if (
+      personal.loaded &&
+      Number.isFinite(minutes) &&
+      minutes >= 5 &&
+      minutes <= 90 &&
+      minutes !== personal.focus.duration_minutes
+    ) {
       void personal.setFocusDuration(minutes)
     }
   }

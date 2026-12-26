@@ -244,6 +244,8 @@ export interface WorkbenchTemplate {
   id: number
   name: string
   widgets: WorkbenchWidget[]
+  /** 旧模板里有无法通过当前白名单的组件；此时 widgets 为空，不可直接套用。 */
+  invalid?: boolean
   schema_version?: number
   created_at?: string | null
   updated_at?: string | null

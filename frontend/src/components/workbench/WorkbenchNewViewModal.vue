@@ -178,10 +178,11 @@
                       type="button"
                       :data-testid="`my-template-option-${tpl.id}`"
                       class="min-w-0 flex-1 rounded-xl border p-3 text-left transition-all"
+                      :disabled="Boolean(tpl.invalid)"
                       :class="
                         selectedMyTemplateId === tpl.id
                           ? 'border-primary bg-white shadow-sm ring-2 ring-primary/15 dark:bg-gray-900'
-                          : 'border-gray-200/80 bg-white/80 hover:border-gray-300 hover:bg-white dark:border-gray-800 dark:bg-gray-900/60 dark:hover:border-gray-700'
+                          : 'border-gray-200/80 bg-white/80 hover:border-gray-300 hover:bg-white disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-800 dark:bg-gray-900/60 dark:hover:border-gray-700'
                       "
                       @click="selectMyTemplate(tpl)"
                     >
@@ -202,7 +203,10 @@
                       </div>
                       <div class="mt-1.5 flex items-center justify-between text-[10.5px] text-gray-400">
                         <span>我的模板</span>
-                        <span>{{ tpl.widgets.length }} 张卡片</span>
+                        <span v-if="tpl.invalid" class="font-medium text-red-500 dark:text-red-400">
+                          模板数据异常，暂不可用
+                        </span>
+                        <span v-else>{{ tpl.widgets.length }} 张卡片</span>
                       </div>
                     </button>
                     <button
@@ -694,8 +698,11 @@ const currentPresetMeta = computed<WorkbenchPresetOption>(() => {
 })
 
 const availableMyTemplates = computed(() => props.myTemplates || [])
+const selectableMyTemplates = computed(() =>
+  availableMyTemplates.value.filter((tpl) => !tpl.invalid),
+)
 const selectedMyTemplate = computed(
-  () => availableMyTemplates.value.find((tpl) => tpl.id === selectedMyTemplateId.value) || null,
+  () => selectableMyTemplates.value.find((tpl) => tpl.id === selectedMyTemplateId.value) || null,
 )
 
 const currentTemplateMeta = computed(() => {
@@ -766,7 +773,7 @@ function selectTemplateSource(source: TemplateSource) {
     }
     return
   }
-  const first = availableMyTemplates.value[0]
+  const first = selectableMyTemplates.value[0]
   if (first) selectMyTemplate(first)
 }
 
@@ -783,7 +790,7 @@ watch(
   () => {
     if (templateSource.value !== "mine") return
     if (selectedMyTemplate.value) return
-    const first = availableMyTemplates.value[0]
+    const first = selectableMyTemplates.value[0]
     if (first) selectMyTemplate(first)
   },
 )

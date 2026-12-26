@@ -770,7 +770,9 @@ class AgentServicePrompts:
         # （今天恒真只是因为平台隐式工具总带 list_accessible_directories，别依赖这点）。
         if "copy_to_team_space" in tool_names:
             sensitive_rules.append(AgentServicePrompts._PLATFORM_TEAM_COPY_RULE)
-        if "apply_team_patch" in tool_names:
+        # 整套流程依赖 Bash（cp/sed/diff/sha256sum）；只绑补丁工具但没有 shell
+        # 的智能体不能照着这份提示词执行，工具自身的说明仍会保留。
+        if "apply_team_patch" in tool_names and "Bash" in tool_names:
             sensitive_rules.append(AgentServicePrompts._PLATFORM_TEAM_PATCH_RULE)
 
         if "Grep" in tool_names or "Glob" in tool_names or "Bash" in tool_names:

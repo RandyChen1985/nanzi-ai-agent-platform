@@ -362,3 +362,214 @@ async def test_bad_base_sha_format_is_rejected(patch_env):
                 "base_sha256": "not-a-hash",
             }
         )
+
+
+def _version_ids(path) -> list[str]:
+    from app.utils.fs_versions import list_file_versions
+
+    return [item["version_id"] for item in list_file_versions(str(path), limit=100)]
+
+
+def _seed_history(path, count: int) -> None:
+    from app.utils.fs_versions import backup_team_file_before_overwrite
+
+    for _ in range(count):
+        assert backup_team_file_before_overwrite(str(path)) is not None
+
+
+@pytest.mark.asyncio
+async def test_second_base_conflict_discards_new_backup_and_keeps_old_history(
+    patch_env, monkeypatch
+):
+    from app.services.ai.tools.team_patch_tools import apply_team_patch
+    from app.utils import fs_versions
+
+    _set_context(patch_env)
+    target = patch_env["reports"] / "doc.md"
+    before = target.read_text(encoding="utf-8")
+    _seed_history(target, fs_versions.DEFAULT_MAX_VERSIONS_PER_FILE)
+    versions_before = _version_ids(target)
+    original_backup = fs_versions.backup_team_file_before_overwrite
+    calls = []
+    prune_calls = []
+
+    def racing_backup(path, **kwargs):
+        calls.append(kwargs)
+        backup_path = original_backup(path, **kwargs)
+        target.write_text("changed concurrently\n", encoding="utf-8")
+        return backup_path
+
+    monkeypatch.setattr(
+        fs_versions, "backup_team_file_before_overwrite", racing_backup
+    )
+    monkeypatch.setattr(
+        fs_versions,
+        "prune_team_file_versions",
+        lambda *args, **kwargs: prune_calls.append((args, kwargs)),
+    )
+    result = await apply_team_patch.ainvoke(
+        {
+            "file_path": f"team/{SPACE_ID}/reports/doc.md",
+            "patch": _diff(before, before.replace("line2", "LINE2")),
+            "base_sha256": _sha(before),
+        }
+    )
+
+    assert result["status"] == "conflict"
+    assert result["current_sha256"] == _sha("changed concurrently\n")
+    assert calls and calls[0].get("prune") is False
+    assert target.read_text(encoding="utf-8") == "changed concurrently\n"
+    assert _version_ids(target) == versions_before
+    assert prune_calls == []
+
+
+@pytest.mark.asyncio
+async def test_write_error_discards_new_backup_and_keeps_old_history(
+    patch_env, monkeypatch
+):
+    from app.services.ai.tools import team_patch_tools
+    from app.services.ai.tools.team_patch_tools import apply_team_patch
+    from app.utils import fs_versions
+
+    _set_context(patch_env)
+    target = patch_env["reports"] / "doc.md"
+    before = target.read_text(encoding="utf-8")
+    _seed_history(target, fs_versions.DEFAULT_MAX_VERSIONS_PER_FILE)
+    versions_before = _version_ids(target)
+
+    def fail_write(path, data):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(team_patch_tools, "_atomic_write_bytes", fail_write)
+    with pytest.raises(ValueError, match="写入团队文件失败.*disk full"):
+        await apply_team_patch.ainvoke(
+            {
+                "file_path": f"team/{SPACE_ID}/reports/doc.md",
+                "patch": _diff(before, before.replace("line2", "LINE2")),
+                "base_sha256": _sha(before),
+            }
+        )
+
+    assert target.read_text(encoding="utf-8") == before
+    assert _version_ids(target) == versions_before
+
+
+@pytest.mark.asyncio
+async def test_backup_returning_none_fails_closed_with_readable_error(
+    patch_env, monkeypatch
+):
+    from app.services.ai.tools.team_patch_tools import apply_team_patch
+    from app.utils import fs_versions
+
+    _set_context(patch_env)
+    target = patch_env["reports"] / "doc.md"
+    before = target.read_text(encoding="utf-8")
+    monkeypatch.setattr(
+        fs_versions, "backup_team_file_before_overwrite", lambda *a, **k: None
+    )
+    with pytest.raises(ValueError, match="无法保留覆盖前的历史副本"):
+        await apply_team_patch.ainvoke(
+            {
+                "file_path": f"team/{SPACE_ID}/reports/doc.md",
+                "patch": _diff(before, before.replace("line2", "LINE2")),
+                "base_sha256": _sha(before),
+            }
+        )
+
+    assert target.read_text(encoding="utf-8") == before
+    assert not (patch_env["team_space"] / ".versions").exists()
+
+
+@pytest.mark.asyncio
+async def test_prune_runs_only_after_success_and_failure_is_only_a_warning(
+    patch_env, monkeypatch, caplog
+):
+    from app.services.ai.tools import team_patch_tools
+    from app.services.ai.tools.team_patch_tools import apply_team_patch
+    from app.utils import fs_versions
+
+    _set_context(patch_env)
+    target = patch_env["reports"] / "doc.md"
+    before = target.read_text(encoding="utf-8")
+    original_backup = fs_versions.backup_team_file_before_overwrite
+    backup_paths = []
+
+    def capture_backup(path, **kwargs):
+        backup_path = original_backup(path, **kwargs)
+        backup_paths.append(backup_path)
+        return backup_path
+
+    prune_calls = []
+    events = []
+    original_write = team_patch_tools._atomic_write_bytes
+
+    def record_write(path, data):
+        events.append("write")
+        return original_write(path, data)
+
+    def fail_prune(path, **kwargs):
+        events.append("prune")
+        prune_calls.append((path, kwargs))
+        raise OSError("prune failed")
+
+    monkeypatch.setattr(
+        fs_versions, "backup_team_file_before_overwrite", capture_backup
+    )
+    monkeypatch.setattr(fs_versions, "prune_team_file_versions", fail_prune)
+    monkeypatch.setattr(team_patch_tools, "_atomic_write_bytes", record_write)
+    caplog.set_level("WARNING")
+    result = await apply_team_patch.ainvoke(
+        {
+            "file_path": f"team/{SPACE_ID}/reports/doc.md",
+            "patch": _diff(before, before.replace("line2", "LINE2")),
+            "base_sha256": _sha(before),
+        }
+    )
+
+    assert result["status"] == "ok"
+    assert target.read_text(encoding="utf-8") == "line1\nLINE2\nline3\n"
+    assert backup_paths and backup_paths[0]
+    assert prune_calls and prune_calls[0][0] == os.path.realpath(str(target))
+    assert prune_calls[0][1]["protect"] == {os.path.basename(backup_paths[0])}
+    assert events == ["write", "prune"]
+    assert "清理" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_conflict_backup_cleanup_failure_keeps_conflict_readable(
+    patch_env, monkeypatch
+):
+    from app.services.ai.tools.team_patch_tools import apply_team_patch
+    from app.utils import fs_versions
+
+    _set_context(patch_env)
+    target = patch_env["reports"] / "doc.md"
+    before = target.read_text(encoding="utf-8")
+    original_backup = fs_versions.backup_team_file_before_overwrite
+    original_unlink = os.unlink
+
+    def racing_backup(path, **kwargs):
+        backup_path = original_backup(path, **kwargs)
+        target.write_text("changed concurrently\n", encoding="utf-8")
+        return backup_path
+
+    def fail_versions_unlink(path, *args, **kwargs):
+        if ".versions" in str(path):
+            raise PermissionError("cleanup denied")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(
+        fs_versions, "backup_team_file_before_overwrite", racing_backup
+    )
+    monkeypatch.setattr(os, "unlink", fail_versions_unlink)
+    result = await apply_team_patch.ainvoke(
+        {
+            "file_path": f"team/{SPACE_ID}/reports/doc.md",
+            "patch": _diff(before, before.replace("line2", "LINE2")),
+            "base_sha256": _sha(before),
+        }
+    )
+
+    assert result["status"] == "conflict"
+    assert "cleanup denied" in result["message"]
+    assert "清理" in result["message"]

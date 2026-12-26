@@ -13,6 +13,7 @@ from app.services.workbench_layout_service import (
 from app.services.workbench_template_service import (
     WorkbenchTemplateService,
     normalize_and_validate_template_widgets,
+    serialize_template,
 )
 
 
@@ -137,6 +138,25 @@ def test_normalize_template_widgets_reuses_layout_whitelist():
         normalize_and_validate_template_widgets([{"type": "unknown_type", "title": "x"}])
     with pytest.raises(WorkbenchLayoutValidationError):
         normalize_and_validate_template_widgets("not-a-list")
+
+
+def test_corrupt_template_widgets_are_marked_instead_of_silently_looking_empty():
+    row = _row(1)
+    row.template_json = {
+        "widgets": [
+            {"type": "notes", "title": "保留的便签", "span": 4, "config": {}},
+            {"type": "legacy_removed_widget", "title": "旧卡片", "span": 4, "config": {}},
+        ]
+    }
+
+    data = serialize_template(row)
+
+    assert data["invalid"] is True
+    assert data["widgets"] == []
+
+    empty = _row(2)
+    empty.template_json = {"widgets": []}
+    assert serialize_template(empty)["invalid"] is False
 
 
 @pytest.mark.asyncio

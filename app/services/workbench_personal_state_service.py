@@ -282,6 +282,43 @@ async def get_personal_state(redis: Any, *, user_id: int, now_ms: Optional[int] 
     }
 
 
+async def _add_hash_item_atomically(
+    redis: Any,
+    *,
+    key: str,
+    item_id: str,
+    value: str,
+    max_items: int,
+    limit_message: str,
+    conflict_label: str,
+) -> None:
+    """WATCH/MULTI 原子完成「已存在则幂等，否则判上限后新增」的读改写。
+
+    HLEN 与 HSETNX 分开执行时，多个标签页可以让两次检查都看到 49 条，最后都
+    写入成功。这里把读取和写入放进同一段 WATCH 事务里：任一并发写者改动同一
+    Hash 都会让 EXEC 失败并重试；重试时先查字段是否存在，再查上限，确保满额
+    时的同 id 幂等重试不会被误判为超限。
+    """
+    for _ in range(FOCUS_CAS_ATTEMPTS):
+        try:
+            async with redis.pipeline(transaction=True) as pipe:
+                await pipe.watch(key)
+                if await pipe.hget(key, item_id) is not None:
+                    # 同 id 重复提交（网络重试）不覆盖已有项，即使当前已经满额。
+                    return
+                if int(await pipe.hlen(key) or 0) >= max_items:
+                    raise WorkbenchPersonalStateValidationError(limit_message)
+                pipe.multi()
+                pipe.hsetnx(key, item_id, value)
+                await pipe.execute()
+                return
+        except WatchError:
+            continue
+    raise WorkbenchPersonalStateValidationError(
+        f"{conflict_label}正被并发更新，请稍后重试"
+    )
+
+
 async def _apply_todo_action(
     redis: Any, *, user_id: int, action: WorkbenchPersonalStateAction, now_ms: int
 ) -> None:
@@ -290,16 +327,19 @@ async def _apply_todo_action(
     if kind == "add_todo":
         text = _validated_todo_text(action.text)
         item_id = _validated_item_id(action.id, "todo")
-        if int(await redis.hlen(key) or 0) >= MAX_PERSONAL_TODOS:
-            raise WorkbenchPersonalStateValidationError(
-                f"最多保留 {MAX_PERSONAL_TODOS} 条待办"
-            )
         value = json.dumps(
             {"text": text, "done": False, "created_at": now_ms},
             ensure_ascii=False,
         )
-        # 同 id 重复提交（网络重试）不覆盖已有项，按幂等处理。
-        await redis.hsetnx(key, item_id, value)
+        await _add_hash_item_atomically(
+            redis,
+            key=key,
+            item_id=item_id,
+            value=value,
+            max_items=MAX_PERSONAL_TODOS,
+            limit_message=f"最多保留 {MAX_PERSONAL_TODOS} 条待办",
+            conflict_label="待办",
+        )
         return
     item_id = (action.id or "").strip()
     if not item_id:
@@ -307,13 +347,23 @@ async def _apply_todo_action(
     if kind == "toggle_todo":
         if action.done is None:
             raise WorkbenchPersonalStateValidationError("缺少待办完成状态")
-        raw = await redis.hget(key, item_id)
-        data = _parse_json_object(raw)
-        if data is None:
-            return
-        data["done"] = bool(action.done)
-        await redis.hset(key, item_id, json.dumps(data, ensure_ascii=False))
-        return
+        for _ in range(FOCUS_CAS_ATTEMPTS):
+            try:
+                async with redis.pipeline(transaction=True) as pipe:
+                    await pipe.watch(key)
+                    raw = await pipe.hget(key, item_id)
+                    data = _parse_json_object(raw)
+                    if data is None:
+                        # 字段在 HGET 与 HSET 之间被删除：返回成功但不写回旧值。
+                        return
+                    data["done"] = bool(action.done)
+                    pipe.multi()
+                    pipe.hset(key, item_id, json.dumps(data, ensure_ascii=False))
+                    await pipe.execute()
+                    return
+            except WatchError:
+                continue
+        raise WorkbenchPersonalStateValidationError("待办正被并发更新，请稍后重试")
     if kind == "delete_todo":
         await redis.hdel(key, item_id)
 
@@ -326,15 +376,19 @@ async def _apply_milestone_action(
         title = _validated_milestone_title(action.title)
         target_date = _validated_target_date(action.target_date)
         item_id = _validated_item_id(action.id, "ms")
-        if int(await redis.hlen(key) or 0) >= MAX_PERSONAL_MILESTONES:
-            raise WorkbenchPersonalStateValidationError(
-                f"最多保留 {MAX_PERSONAL_MILESTONES} 个里程碑"
-            )
         value = json.dumps(
             {"title": title, "target_date": target_date, "created_at": now_ms},
             ensure_ascii=False,
         )
-        await redis.hsetnx(key, item_id, value)
+        await _add_hash_item_atomically(
+            redis,
+            key=key,
+            item_id=item_id,
+            value=value,
+            max_items=MAX_PERSONAL_MILESTONES,
+            limit_message=f"最多保留 {MAX_PERSONAL_MILESTONES} 个里程碑",
+            conflict_label="里程碑",
+        )
         return
     item_id = (action.id or "").strip()
     if not item_id:
@@ -382,6 +436,14 @@ async def _apply_focus_action(
                 await pipe.watch(key)
                 raw = await pipe.get(key)
                 state = _normalize_focus_state(raw)
+                if (
+                    action.kind == "focus_set_duration"
+                    and action.minutes is not None
+                    and int(action.minutes) == int(state["duration_minutes"])
+                ):
+                    # 同值重试直接成功返回，不写 Redis、不重置剩余秒数；即使
+                    # 计时正在运行也不应报「请先暂停」（旧客户端重复提交防御）。
+                    return
                 _mutate_focus_state(
                     state, kind=action.kind, now_ms=now_ms, action=action
                 )

@@ -111,6 +111,77 @@ def test_no_newline_at_end_of_file_marker_is_supported():
     assert result.text == "a\nB"
 
 
+def test_no_newline_marker_at_old_eof_before_added_lines_is_supported():
+    """旧文件在 hunk 中段结束（后面只有新增行）时，marker 是合法的。"""
+    patch = _diff(
+        "@@ -1 +1,2 @@\n"
+        "-a\n"
+        "\\ No newline at end of file\n"
+        "+a\n"
+        "+b\n"
+    )
+
+    result = apply_unified_diff("a", patch)
+
+    assert result.text == "a\nb\n"
+
+
+def test_no_newline_marker_only_on_old_side_is_supported():
+    patch = _diff(
+        "@@ -1,2 +1,2 @@\n"
+        " a\n"
+        "-b\n"
+        "\\ No newline at end of file\n"
+        "+B\n"
+    )
+
+    result = apply_unified_diff("a\nb", patch)
+
+    assert result.text == "a\nB\n"
+
+
+def test_crlf_no_newline_marker_round_trips():
+    patch = _diff(
+        "@@ -1,2 +1,2 @@\n"
+        " a\r\n"
+        "-b\n"
+        "\\ No newline at end of file\n"
+        "+B\r\n"
+    )
+
+    result = apply_unified_diff("a\r\nb", patch)
+
+    assert result.text == "a\r\nB\r\n"
+
+
+def test_no_newline_marker_must_not_appear_in_the_middle_of_a_hunk():
+    """marker 贴着新增行时，后面不能再有新增行；否则会静默把两行拼在一起。"""
+    patch = _diff(
+        "@@ -1,2 +1,4 @@\n"
+        " a\n"
+        "+X\n"
+        "\\ No newline at end of file\n"
+        "+Y\n"
+        " b\n"
+    )
+
+    with pytest.raises(TeamPatchError, match="no-newline"):
+        apply_unified_diff("a\nb\n", patch)
+
+
+def test_no_newline_marker_at_hunk_end_but_not_file_end_is_rejected():
+    """hunk 恰好结束不代表文件结束；后面仍有未涉及行时不能声明新文件 EOF。"""
+    patch = _diff(
+        "@@ -1 +1 @@\n"
+        "-a\n"
+        "+x\n"
+        "\\ No newline at end of file\n"
+    )
+
+    with pytest.raises(TeamPatchError, match="no-newline"):
+        apply_unified_diff("a\nb\nc\n", patch)
+
+
 def test_crlf_content_round_trips():
     patch = _diff("@@ -1,2 +1,2 @@\n a\r\n-b\r\n+B\r\n")
 

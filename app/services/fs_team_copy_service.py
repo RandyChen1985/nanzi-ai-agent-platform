@@ -38,11 +38,11 @@
 """
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import shutil
 import stat
-import tempfile
 from dataclasses import dataclass
 from typing import Any, BinaryIO, Dict
 
@@ -59,6 +59,7 @@ from app.utils.fs_access import (
     assert_not_reserved_team_entry_name,
     assert_path_allowed,
     canonical_fs_path,
+    get_team_root,
     get_user_private_workspace_root,
     is_fs_admin,
     is_team_fs_path,
@@ -294,6 +295,194 @@ def _source_changed_error() -> HTTPException:
     )
 
 
+def _target_changed_error() -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail=(
+            "目标路径在复制过程中发生了变化或已被替换/删除，已中止覆盖，请重新调用。"
+        ),
+    )
+
+
+_OPEN_DIR_FLAGS = (
+    os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+)
+
+
+def _open_team_root_fd(team_root: str) -> int:
+    return os.open(team_root, _OPEN_DIR_FLAGS)
+
+
+def _path_parts_within_team(team_root: str, path: str) -> tuple[str, ...]:
+    """把目标路径拆成团队根下的相对分量（只做字面归一化，不解析软链）。"""
+    normalized = os.path.normpath(path)
+    try:
+        relative = os.path.relpath(normalized, team_root)
+    except ValueError as exc:
+        raise _target_changed_error() from exc
+    if relative == os.curdir:
+        return ()
+    parts = tuple(relative.split(os.sep))
+    if not parts or any(part in ("", os.curdir, os.pardir) for part in parts):
+        raise _target_changed_error()
+    return parts
+
+
+def _open_dir_no_follow(parent_fd: int, name: str) -> int:
+    try:
+        return os.open(name, _OPEN_DIR_FLAGS, dir_fd=parent_fd)
+    except OSError as exc:
+        raise _target_changed_error() from exc
+
+
+def _same_dir_identity(left: os.stat_result, right: os.stat_result) -> bool:
+    return (
+        stat.S_ISDIR(left.st_mode)
+        and stat.S_ISDIR(right.st_mode)
+        and left.st_dev == right.st_dev
+        and left.st_ino == right.st_ino
+    )
+
+
+def _same_file_snapshot(left: os.stat_result, right: os.stat_result) -> bool:
+    return (
+        stat.S_ISREG(left.st_mode)
+        and stat.S_ISREG(right.st_mode)
+        and left.st_dev == right.st_dev
+        and left.st_ino == right.st_ino
+        and left.st_size == right.st_size
+        and left.st_mtime_ns == right.st_mtime_ns
+    )
+
+
+def _same_file_identity(left: os.stat_result, right: os.stat_result) -> bool:
+    return (
+        stat.S_ISREG(left.st_mode)
+        and stat.S_ISREG(right.st_mode)
+        and left.st_dev == right.st_dev
+        and left.st_ino == right.st_ino
+    )
+
+
+def _open_verified_dir_chain(
+    root_fd: int,
+    team_root: str,
+    parts: tuple[str, ...],
+    expected_dir_stats: dict[str, os.stat_result],
+) -> int:
+    """从团队根逐段 O_NOFOLLOW 打开目录，并核对预检记录的 dev/ino。"""
+    fd = os.dup(root_fd)
+    path = team_root
+    try:
+        for part in parts:
+            next_fd = _open_dir_no_follow(fd, part)
+            os.close(fd)
+            fd = next_fd
+            path = os.path.join(path, part)
+            expected = expected_dir_stats.get(path)
+            if expected is not None:
+                actual = os.fstat(fd)
+                if not _same_dir_identity(actual, expected):
+                    raise _target_changed_error()
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _assert_regular_file_unchanged(
+    dir_fd: int, name: str, expected: os.stat_result
+) -> None:
+    try:
+        actual = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except OSError as exc:
+        raise _target_changed_error() from exc
+    if not _same_file_snapshot(actual, expected):
+        raise _target_changed_error()
+
+
+def _open_verified_parent(
+    root_fd: int,
+    team_root: str,
+    path: str,
+    expected_dir_stats: dict[str, os.stat_result],
+) -> tuple[int, str]:
+    parts = _path_parts_within_team(team_root, path)
+    parent_fd = _open_verified_dir_chain(
+        root_fd, team_root, parts[:-1], expected_dir_stats
+    )
+    return parent_fd, parts[-1]
+
+
+def _lstat_directory_for_verification(path: str) -> os.stat_result:
+    try:
+        target_stat = os.lstat(path)
+    except OSError as exc:
+        raise _target_changed_error() from exc
+    if not stat.S_ISDIR(target_stat.st_mode):
+        raise _target_changed_error()
+    return target_stat
+
+
+def _ensure_overwrite_directories(
+    root_fd: int,
+    team_root: str,
+    target_dir: str,
+    target_dir_stat: os.stat_result,
+    target_dirs: list[str],
+    created_dirs: list[str],
+    expected_dir_stats: dict[str, os.stat_result],
+) -> None:
+    """在写任何文件前安全创建/复验所有目标目录（预检后不得再跟随软链）。"""
+    expected_dir_stats[target_dir] = target_dir_stat
+    created = set(created_dirs)
+    all_dirs = set(target_dirs)
+    all_dirs.add(target_dir)
+    for directory in sorted(
+        all_dirs, key=lambda value: (value.rstrip(os.sep).count(os.sep), value)
+    ):
+        parts = _path_parts_within_team(team_root, directory)
+        if directory == target_dir:
+            fd = _open_verified_dir_chain(
+                root_fd, team_root, parts, expected_dir_stats
+            )
+            try:
+                if not _same_dir_identity(os.fstat(fd), target_dir_stat):
+                    raise _target_changed_error()
+            finally:
+                os.close(fd)
+            continue
+        parent_fd = _open_verified_dir_chain(
+            root_fd, team_root, parts[:-1], expected_dir_stats
+        )
+        try:
+            name = parts[-1]
+            if directory in created:
+                try:
+                    os.mkdir(name, dir_fd=parent_fd)
+                except FileExistsError as exc:
+                    raise _target_changed_error() from exc
+                child_fd = _open_dir_no_follow(parent_fd, name)
+                try:
+                    actual = os.fstat(child_fd)
+                    if not stat.S_ISDIR(actual.st_mode):
+                        raise _target_changed_error()
+                    expected_dir_stats[directory] = actual
+                finally:
+                    os.close(child_fd)
+            else:
+                child_fd = _open_dir_no_follow(parent_fd, name)
+                try:
+                    actual = os.fstat(child_fd)
+                    expected = expected_dir_stats.get(directory)
+                    if expected is None or not _same_dir_identity(actual, expected):
+                        raise _target_changed_error()
+                finally:
+                    os.close(child_fd)
+        finally:
+            os.close(parent_fd)
+
+
 def _open_verified_source(source_path: str, expected_stat: os.stat_result) -> BinaryIO:
     """以 O_NOFOLLOW 打开源文件，确认打开的仍是 preflight 看到的那一个普通文件。
 
@@ -340,17 +529,36 @@ def _copy_exact_bytes(
         raise _source_changed_error()
 
 
-def _apply_source_metadata(destination: str, source_stat: os.stat_result) -> None:
-    """新文件沿用旧目录复制（shutil.copy2）的口径：带过来源文件的权限位与时间。"""
+def _apply_source_metadata(
+    destination: str | int,
+    source_stat: os.stat_result,
+    *,
+    dir_fd: int | None = None,
+) -> None:
+    """新文件沿用旧目录复制（shutil.copy2）的口径：带过来源文件的权限位与时间。
+
+    ``destination`` 可以是路径，也可以是已打开的文件描述符：后者用于目标侧
+    已经通过 dir_fd 锁定的落盘路径，避免 chmod/utime 再沿路径解析。
+    """
     try:
-        os.chmod(destination, stat.S_IMODE(source_stat.st_mode))
+        if isinstance(destination, int):
+            os.fchmod(destination, stat.S_IMODE(source_stat.st_mode))
+        else:
+            os.chmod(destination, stat.S_IMODE(source_stat.st_mode), dir_fd=dir_fd)
     except OSError:
         pass
     try:
-        os.utime(
-            destination,
-            ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns),
-        )
+        if isinstance(destination, int):
+            os.utime(
+                destination,
+                ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns),
+            )
+        else:
+            os.utime(
+                destination,
+                ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns),
+                dir_fd=dir_fd,
+            )
     except OSError:
         pass
 
@@ -401,7 +609,12 @@ def _discard_new_backup(backup_path: str) -> None:
 
 
 def _restore_overwritten_file(
-    backup_path: str, destination: str, original_stat: os.stat_result
+    backup_path: str,
+    destination: str,
+    original_stat: os.stat_result,
+    *,
+    destination_dir_fd: int | None = None,
+    destination_name: str | None = None,
 ) -> None:
     """用备份原地恢复已覆盖文件：`os.replace` 只换目录项，不再次复制数据。
 
@@ -409,6 +622,28 @@ def _restore_overwritten_file(
     磁盘满时回滚自身最可能失败；直接换回备份既不占额外空间，也顺带消费掉本次新建的
     重复备份（还原成功后历史仍恰好是操作前的份数）。权限/时间按覆盖前目标恢复。
     """
+    if destination_dir_fd is not None:
+        name = destination_name or os.path.basename(destination)
+        os.replace(backup_path, name, dst_dir_fd=destination_dir_fd)
+        try:
+            fd = os.open(
+                name,
+                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+                dir_fd=destination_dir_fd,
+            )
+        except OSError:
+            return
+        try:
+            os.fchmod(fd, stat.S_IMODE(original_stat.st_mode))
+            os.utime(
+                fd,
+                ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns),
+            )
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+        return
     os.replace(backup_path, destination)
     try:
         os.chmod(destination, stat.S_IMODE(original_stat.st_mode))
@@ -428,8 +663,14 @@ def _create_new_file_from_source(
     destination: str,
     *,
     expected_stat: os.stat_result | None = None,
-) -> None:
-    """排他创建一个不存在的目标文件；失败时只清理本次写了一半的文件。"""
+    destination_dir_fd: int | None = None,
+    destination_name: str | None = None,
+) -> os.stat_result:
+    """排他创建一个不存在的目标文件；失败时只清理本次写了一半的文件。
+
+    传入 ``destination_dir_fd`` 时，创建与清理都只通过已锁定的父目录 fd 进行，
+    不按路径重新解析父级，因此预检后父目录被换成软链也不能把文件写去别处。
+    """
     if expected_stat is None:
         try:
             expected_stat = os.lstat(source_path)
@@ -437,21 +678,74 @@ def _create_new_file_from_source(
             raise _source_changed_error() from exc
         if not stat.S_ISREG(expected_stat.st_mode):
             raise _source_changed_error()
-    destination_opened = False
+    own_dir_fd = destination_dir_fd is None
+    if destination_dir_fd is None:
+        try:
+            destination_dir_fd = os.open(
+                os.path.dirname(destination), _OPEN_DIR_FLAGS
+            )
+        except OSError as exc:
+            raise _target_changed_error() from exc
+    name = destination_name or os.path.basename(destination)
+    created_identity: os.stat_result | None = None
     try:
-        with _open_verified_source(source_path, expected_stat) as src_handle, open(
-            destination, "xb"
-        ) as out_handle:
-            destination_opened = True
-            _copy_exact_bytes(src_handle, out_handle, expected_stat.st_size)
-        _apply_source_metadata(destination, expected_stat)
+        try:
+            fd = os.open(
+                name,
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0),
+                0o666,
+                dir_fd=destination_dir_fd,
+            )
+        except OSError as exc:
+            if exc.errno in (errno.EEXIST, getattr(errno, "ELOOP", errno.EEXIST)):
+                raise _target_changed_error() from exc
+            raise
+        created_identity = os.fstat(fd)
+        try:
+            out_handle = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with out_handle:
+            with _open_verified_source(source_path, expected_stat) as src_handle:
+                _copy_exact_bytes(src_handle, out_handle, expected_stat.st_size)
+            out_handle.flush()
+            _apply_source_metadata(out_handle.fileno(), expected_stat)
+            written_stat = os.fstat(out_handle.fileno())
     except BaseException:
-        if destination_opened:
+        if created_identity is not None:
             try:
-                os.unlink(destination)
+                current = os.stat(
+                    name, dir_fd=destination_dir_fd, follow_symlinks=False
+                )
+                if _same_file_identity(current, created_identity):
+                    os.unlink(name, dir_fd=destination_dir_fd)
             except OSError:
                 pass
         raise
+    finally:
+        if own_dir_fd:
+            os.close(destination_dir_fd)
+    return written_stat
+
+
+def _create_temp_file_in_dir(parent_fd: int) -> tuple[int, str]:
+    for _ in range(100):
+        name = f".team-copy-{os.urandom(8).hex()}.tmp"
+        try:
+            fd = os.open(
+                name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                0o600,
+                dir_fd=parent_fd,
+            )
+            return fd, name
+        except FileExistsError:
+            continue
+    raise OSError("无法在目标目录创建唯一的临时文件")
 
 
 def _replace_file_atomically(
@@ -459,8 +753,16 @@ def _replace_file_atomically(
     destination: str,
     *,
     expected_stat: os.stat_result | None = None,
-) -> None:
-    """同目录临时文件 + os.replace 原子覆盖，写失败时既有目标保持原样。"""
+    expected_target_stat: os.stat_result | None = None,
+    destination_dir_fd: int | None = None,
+    destination_name: str | None = None,
+) -> os.stat_result:
+    """同目录临时文件 + os.replace 原子覆盖，写失败时既有目标保持原样。
+
+    ``destination_dir_fd`` 是已经由调用方逐段校验过的父目录 fd。覆盖时先确认目标
+    仍是 preflight 看到的那个普通文件（dev/ino/size/mtime），在真正 replace 前再
+    核对一次，避免把备份之后别人刚保存的内容静默覆盖掉。
+    """
     if expected_stat is None:
         try:
             expected_stat = os.lstat(source_path)
@@ -468,17 +770,37 @@ def _replace_file_atomically(
             raise _source_changed_error() from exc
         if not stat.S_ISREG(expected_stat.st_mode):
             raise _source_changed_error()
-    parent = os.path.dirname(destination)
+    own_dir_fd = destination_dir_fd is None
+    if destination_dir_fd is None:
+        try:
+            destination_dir_fd = os.open(
+                os.path.dirname(destination), _OPEN_DIR_FLAGS
+            )
+        except OSError as exc:
+            raise _target_changed_error() from exc
+    name = destination_name or os.path.basename(destination)
+    tmp_name = ""
     try:
-        existing_mode = os.stat(destination).st_mode & 0o777
-    except OSError:
-        existing_mode = None
-    tmp_path = ""
-    try:
-        fd, tmp_path = tempfile.mkstemp(
-            dir=parent, prefix=".team-copy-", suffix=".tmp"
-        )
-        # 先接管 mkstemp 的 fd：即使下面打开源文件失败（例如已被换成软链），
+        if expected_target_stat is not None:
+            _assert_regular_file_unchanged(
+                destination_dir_fd, name, expected_target_stat
+            )
+            existing_mode = stat.S_IMODE(expected_target_stat.st_mode)
+        else:
+            try:
+                current_stat = os.stat(
+                    name, dir_fd=destination_dir_fd, follow_symlinks=False
+                )
+                if not stat.S_ISREG(current_stat.st_mode):
+                    raise _target_changed_error()
+                existing_mode = stat.S_IMODE(current_stat.st_mode)
+            except FileNotFoundError:
+                existing_mode = None
+            except OSError as exc:
+                raise _target_changed_error() from exc
+
+        fd, tmp_name = _create_temp_file_in_dir(destination_dir_fd)
+        # 先接管临时文件的 fd：即使下面打开源文件失败（例如已被换成软链），
         # with 的退出也会关掉临时文件 fd，避免失败路径泄漏文件描述符。
         try:
             out_handle = os.fdopen(fd, "wb")
@@ -488,19 +810,34 @@ def _replace_file_atomically(
         with out_handle:
             with _open_verified_source(source_path, expected_stat) as src_handle:
                 _copy_exact_bytes(src_handle, out_handle, expected_stat.st_size)
-        if existing_mode is not None:
-            try:
-                os.chmod(tmp_path, existing_mode)
-            except OSError:
-                pass
-        os.replace(tmp_path, destination)
-        tmp_path = ""
+            out_handle.flush()
+            if existing_mode is not None:
+                try:
+                    os.fchmod(out_handle.fileno(), existing_mode)
+                except OSError:
+                    pass
+            written_stat = os.fstat(out_handle.fileno())
+        if expected_target_stat is not None:
+            # 写临时文件也需要时间；replace 前最后再确认目标还是同一份旧内容。
+            _assert_regular_file_unchanged(
+                destination_dir_fd, name, expected_target_stat
+            )
+        os.replace(
+            tmp_name,
+            name,
+            src_dir_fd=destination_dir_fd,
+            dst_dir_fd=destination_dir_fd,
+        )
+        tmp_name = ""
+        return written_stat
     finally:
-        if tmp_path:
+        if tmp_name:
             try:
-                os.unlink(tmp_path)
+                os.unlink(tmp_name, dir_fd=destination_dir_fd)
             except OSError:
                 pass
+        if own_dir_fd:
+            os.close(destination_dir_fd)
 
 
 def _overwrite_single_file(
@@ -517,6 +854,10 @@ def _overwrite_single_file(
     if not stat.S_ISREG(source_stat.st_mode):
         raise _source_changed_error()
 
+    team_root = canonical_fs_path(get_team_root())
+    target_dir_stat = _lstat_directory_for_verification(target_dir)
+    target_parts = _path_parts_within_team(team_root, target_dir)
+    expected_dir_stats = {target_dir: target_dir_stat}
     destination = os.path.join(target_dir, source_name)
     target_stat: os.stat_result | None = None
     if os.path.lexists(destination):
@@ -556,31 +897,67 @@ def _overwrite_single_file(
     ext = os.path.splitext(source_name)[1].lower()
     if ext in FORBIDDEN_COPY_EXTENSIONS:
         raise HTTPException(status_code=403, detail=f"禁止复制该类型文件: {ext}")
-    if existed:
+    root_fd = _open_team_root_fd(team_root)
+    try:
         # fail-closed：备份失败就不覆盖，绝不留下无法回滚的覆盖。
         backup_path: str | None = None
+        replaced = False
         try:
-            backup_path = _backup_team_file_before_overwrite(destination, prune=False)
-            if not backup_path:
-                raise HTTPException(
-                    status_code=500,
-                    detail=(
-                        f"无法为「{source_name}」保留覆盖前的历史副本，已放弃本次覆盖。"
-                    ),
+            if existed:
+                backup_path = _backup_team_file_before_overwrite(
+                    destination, prune=False
                 )
-            _replace_file_atomically(
-                source_norm, destination, expected_stat=source_stat
+                if not backup_path:
+                    raise HTTPException(
+                        status_code=500,
+                        detail=(
+                            f"无法为「{source_name}」保留覆盖前的历史副本，已放弃本次覆盖。"
+                        ),
+                    )
+            # 备份期间目标父目录可能已被替换：此处重新从团队根逐段 O_NOFOLLOW 打开，
+            # 并核对预检时记录的 dev/ino，之后所有落盘都只用这个 fd，不再按路径解析。
+            target_dir_fd = _open_verified_dir_chain(
+                root_fd, team_root, target_parts, expected_dir_stats
             )
+            try:
+                if not target_parts and not _same_dir_identity(
+                    os.fstat(target_dir_fd), target_dir_stat
+                ):
+                    raise _target_changed_error()
+                if existed:
+                    written_stat = _replace_file_atomically(
+                        source_norm,
+                        destination,
+                        expected_stat=source_stat,
+                        expected_target_stat=target_stat,
+                        destination_dir_fd=target_dir_fd,
+                        destination_name=source_name,
+                    )
+                    replaced = True
+                else:
+                    written_stat = _create_new_file_from_source(
+                        source_norm,
+                        destination,
+                        expected_stat=source_stat,
+                        destination_dir_fd=target_dir_fd,
+                        destination_name=source_name,
+                    )
+                if written_stat is None:
+                    written_stat = os.stat(
+                        source_name, dir_fd=target_dir_fd, follow_symlinks=False
+                    )
+                copied_size = written_stat.st_size
+            finally:
+                os.close(target_dir_fd)
         except BaseException:
-            if backup_path:
+            if backup_path and not replaced:
                 _discard_new_backup(backup_path)
             raise
-        _prune_after_overwrite(destination, backup_path)
-    else:
-        _create_new_file_from_source(
-            source_norm, destination, expected_stat=source_stat
-        )
-    return destination, os.stat(destination).st_size, 1 if existed else 0
+        if backup_path:
+            _prune_after_overwrite(destination, backup_path)
+        return destination, copied_size, 1 if existed else 0
+    finally:
+        os.close(root_fd)
 
 
 def _copy_directory(
@@ -715,6 +1092,12 @@ def _merge_directory(
     任一备份失败就整体放弃。落盘阶段失败只清理本次新建的文件/空目录，并用备份还原
     已覆盖文件；还原也失败时在错误里明确列出未能还原的文件与备份路径。
     """
+    team_root = canonical_fs_path(get_team_root())
+    target_dir = os.path.dirname(destination)
+    target_dir_stat = _lstat_directory_for_verification(target_dir)
+    expected_dir_stats: dict[str, os.stat_result] = {
+        target_dir: target_dir_stat,
+    }
     plan: list[tuple[str, str, bool, os.stat_result]] = []
     original_dest_stats: dict[str, os.stat_result] = {}
     target_dirs: list[str] = []
@@ -745,6 +1128,7 @@ def _merge_directory(
                         "请改名或换一个目标目录。"
                     ),
                 )
+            expected_dir_stats[target_root] = target_root_stat
         else:
             created_dirs.append(target_root)
         if not is_fs_admin(user_info) and team_path_permission(
@@ -828,88 +1212,209 @@ def _merge_directory(
     # 备份要回收（未覆盖/已还原的目标内容没变，它们只是重复副本），否则失败重试会
     # 不断突破 20 份上限，下一次成功覆盖还会一次淘汰多份旧历史。
     backups: dict[str, str] = {}
-    created_files: list[str] = []
-    applied_overwrites: list[tuple[str, str]] = []
+    created_files: list[tuple[str, os.stat_result | None]] = []
+    applied_overwrites: list[tuple[str, str, os.stat_result | None]] = []
+    root_fd = _open_team_root_fd(team_root)
     try:
-        for _src_file, dest_file, will_overwrite, _src_stat in plan:
-            if not will_overwrite:
-                continue
-            backup_path = _backup_team_file_before_overwrite(dest_file, prune=False)
-            if not backup_path:
+        try:
+            for _src_file, dest_file, will_overwrite, _src_stat in plan:
+                if not will_overwrite:
+                    continue
+                backup_path = _backup_team_file_before_overwrite(dest_file, prune=False)
+                if not backup_path:
+                    raise HTTPException(
+                        status_code=500,
+                        detail=f"无法为「{dest_file}」保留覆盖前的历史副本，已放弃本次覆盖。",
+                    )
+                backups[dest_file] = backup_path
+
+            # 备份期间目标目录可能已经被换成软链。从团队根逐段 O_NOFOLLOW 打开并
+            # 核对预检的 dev/ino，之后所有目录创建和文件落盘都只用这些 fd。
+            _ensure_overwrite_directories(
+                root_fd,
+                team_root,
+                target_dir,
+                target_dir_stat,
+                target_dirs,
+                created_dirs,
+                expected_dir_stats,
+            )
+
+            for src_file, dest_file, will_overwrite, src_stat in plan:
+                parent_fd, name = _open_verified_parent(
+                    root_fd, team_root, dest_file, expected_dir_stats
+                )
+                try:
+                    if will_overwrite:
+                        written_stat = _replace_file_atomically(
+                            src_file,
+                            dest_file,
+                            expected_stat=src_stat,
+                            expected_target_stat=original_dest_stats[dest_file],
+                            destination_dir_fd=parent_fd,
+                            destination_name=name,
+                        )
+                        if written_stat is None:
+                            try:
+                                written_stat = os.stat(
+                                    name, dir_fd=parent_fd, follow_symlinks=False
+                                )
+                            except OSError:
+                                written_stat = None
+                        applied_overwrites.append(
+                            (dest_file, backups[dest_file], written_stat)
+                        )
+                    else:
+                        written_stat = _create_new_file_from_source(
+                            src_file,
+                            dest_file,
+                            expected_stat=src_stat,
+                            destination_dir_fd=parent_fd,
+                            destination_name=name,
+                        )
+                        if written_stat is None:
+                            try:
+                                written_stat = os.stat(
+                                    name, dir_fd=parent_fd, follow_symlinks=False
+                                )
+                            except OSError:
+                                written_stat = None
+                        created_files.append((dest_file, written_stat))
+                finally:
+                    os.close(parent_fd)
+        except BaseException as exc:
+            # 只清理本次新建的内容；目标原有的目录/文件绝不能 rmtree。清理前
+            # 核对目录项仍是本次写入的 inode，不能把别人刚改的新文件删掉。
+            for path, created_stat in reversed(created_files):
+                try:
+                    parent_fd, name = _open_verified_parent(
+                        root_fd, team_root, path, expected_dir_stats
+                    )
+                    try:
+                        try:
+                            current = os.stat(
+                                name, dir_fd=parent_fd, follow_symlinks=False
+                            )
+                        except OSError:
+                            current = None
+                        if (
+                            current is not None
+                            and created_stat is not None
+                            and _same_file_snapshot(current, created_stat)
+                        ):
+                            try:
+                                os.unlink(name, dir_fd=parent_fd)
+                            except OSError:
+                                pass
+                    finally:
+                        os.close(parent_fd)
+                except Exception:  # noqa: BLE001 - 清理失败不能掩盖原始错误
+                    logger.warning(
+                        "[fs] 合并失败后清理本次新建文件失败，已保留: %s",
+                        path,
+                        exc_info=True,
+                    )
+            for path in sorted(
+                created_dirs, key=lambda p: p.count(os.sep), reverse=True
+            ):
+                try:
+                    parent_fd, name = _open_verified_parent(
+                        root_fd, team_root, path, expected_dir_stats
+                    )
+                    try:
+                        expected = expected_dir_stats.get(path)
+                        try:
+                            current = os.stat(
+                                name, dir_fd=parent_fd, follow_symlinks=False
+                            )
+                        except OSError:
+                            current = None
+                        if (
+                            current is not None
+                            and expected is not None
+                            and _same_dir_identity(current, expected)
+                        ):
+                            try:
+                                os.rmdir(name, dir_fd=parent_fd)
+                            except OSError:
+                                pass
+                    finally:
+                        os.close(parent_fd)
+                except Exception:  # noqa: BLE001 - 清理失败不能掩盖原始错误
+                    logger.warning(
+                        "[fs] 合并失败后清理本次新建目录失败，已保留: %s",
+                        path,
+                        exc_info=True,
+                    )
+
+            # 已经替换掉的既有文件用刚才的备份还原。还原前必须确认目标仍是本次
+            # 写入的那份内容；如果别人已改写，就保留其新内容、保留备份并报告。
+            restore_failures: list[tuple[str, str]] = []
+            restored_dests: set[str] = set()
+            for dest_file, backup_path, written_stat in reversed(applied_overwrites):
+                try:
+                    parent_fd, name = _open_verified_parent(
+                        root_fd, team_root, dest_file, expected_dir_stats
+                    )
+                    try:
+                        try:
+                            current = os.stat(
+                                name, dir_fd=parent_fd, follow_symlinks=False
+                            )
+                        except OSError:
+                            current = None
+                        if (
+                            written_stat is None
+                            or current is None
+                            or not _same_file_snapshot(current, written_stat)
+                        ):
+                            raise _target_changed_error()
+                        _restore_overwritten_file(
+                            backup_path,
+                            dest_file,
+                            original_dest_stats[dest_file],
+                            destination_dir_fd=parent_fd,
+                            destination_name=name,
+                        )
+                        restored_dests.add(dest_file)
+                    finally:
+                        os.close(parent_fd)
+                except Exception:  # noqa: BLE001 - 记录后统一转成明确的错误
+                    logger.warning(
+                        "[fs] 合并失败后还原已覆盖文件失败或目标已被改写: %s（备份 %s）",
+                        dest_file,
+                        backup_path,
+                        exc_info=True,
+                    )
+                    restore_failures.append((dest_file, backup_path))
+            restore_failed_dests = {dest for dest, _ in restore_failures}
+            for dest_file, backup_path in backups.items():
+                if dest_file in restore_failed_dests or dest_file in restored_dests:
+                    continue
+                _discard_new_backup(backup_path)
+            if restore_failures:
+                shown_failures = restore_failures[:5]
+                failure_details = "；".join(
+                    f"{dest_file}（备份 {backup_path}）"
+                    for dest_file, backup_path in shown_failures
+                )
+                if len(restore_failures) > len(shown_failures):
+                    failure_details += (
+                        f"；……共 {len(restore_failures)} 个（完整列表见服务日志）"
+                    )
+                original_error = (
+                    exc.detail if isinstance(exc, HTTPException) else str(exc)
+                )
                 raise HTTPException(
                     status_code=500,
-                    detail=f"无法为「{dest_file}」保留覆盖前的历史副本，已放弃本次覆盖。",
-                )
-            backups[dest_file] = backup_path
-        for target_root in target_dirs:
-            os.makedirs(target_root, exist_ok=True)
-        for src_file, dest_file, will_overwrite, src_stat in plan:
-            if will_overwrite:
-                _replace_file_atomically(
-                    src_file, dest_file, expected_stat=src_stat
-                )
-                applied_overwrites.append((dest_file, backups[dest_file]))
-            else:
-                _create_new_file_from_source(
-                    src_file, dest_file, expected_stat=src_stat
-                )
-                created_files.append(dest_file)
-    except BaseException as exc:
-        # 只清理本次新建的内容；目标原有的目录/文件绝不能 rmtree。
-        for path in created_files:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
-        for path in sorted(created_dirs, key=lambda p: p.count(os.sep), reverse=True):
-            try:
-                os.rmdir(path)
-            except OSError:
-                pass
-        # 已经替换掉的既有文件用刚才的备份还原。还原也会写盘，磁盘满时可能失败——
-        # 那就必须在错误里说清楚哪些没还原、备份在哪（这些备份不能删）。
-        restore_failures: list[tuple[str, str]] = []
-        restored_dests: set[str] = set()
-        for dest_file, backup_path in reversed(applied_overwrites):
-            try:
-                _restore_overwritten_file(
-                    backup_path, dest_file, original_dest_stats[dest_file]
-                )
-                restored_dests.add(dest_file)
-            except Exception:  # noqa: BLE001 - 记录后统一转成明确的错误
-                logger.warning(
-                    "[fs] 合并失败后还原已覆盖文件失败: %s（备份 %s）",
-                    dest_file,
-                    backup_path,
-                    exc_info=True,
-                )
-                restore_failures.append((dest_file, backup_path))
-        restore_failed_dests = {dest for dest, _ in restore_failures}
-        for dest_file, backup_path in backups.items():
-            if dest_file in restore_failed_dests or dest_file in restored_dests:
-                continue
-            _discard_new_backup(backup_path)
-        if restore_failures:
-            shown_failures = restore_failures[:5]
-            failure_details = "；".join(
-                f"{dest_file}（备份 {backup_path}）"
-                for dest_file, backup_path in shown_failures
-            )
-            if len(restore_failures) > len(shown_failures):
-                failure_details += (
-                    f"；……共 {len(restore_failures)} 个（完整列表见服务日志）"
-                )
-            original_error = (
-                exc.detail if isinstance(exc, HTTPException) else str(exc)
-            )
-            raise HTTPException(
-                status_code=500,
-                detail=(
-                    "合并中途失败，部分已覆盖文件未能自动还原，已保留 .versions 备份："
-                    f"{failure_details}。原始错误：{original_error}"
-                ),
-            ) from exc
-        raise
+                    detail=(
+                        "合并中途失败，部分已覆盖文件未能自动还原，已保留 .versions 备份："
+                        f"{failure_details}。原始错误：{original_error}"
+                    ),
+                ) from exc
+            raise
+    finally:
+        os.close(root_fd)
     overwritten = len(backups)
     for dest_file, backup_path in backups.items():
         _prune_after_overwrite(dest_file, backup_path)
