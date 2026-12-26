@@ -46,8 +46,8 @@
               v-if="views.length < WORKBENCH_MAX_VIEWS"
               type="button"
               class="rounded-[7px] px-2 py-1 text-xs font-semibold text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-45"
-              :disabled="layoutLoadFailed || layoutLoading"
-              :title="layoutLoadFailed ? '布局尚未成功加载，请先重试或恢复默认布局' : layoutLoading ? '正在加载工作台布局…' : '新建一个自定义工作台视图'"
+              :disabled="layoutLoadFailed || layoutLoading || enteringEdit"
+              :title="layoutLoadFailed ? '布局尚未成功加载，请先重试或恢复默认布局' : layoutLoading ? '正在加载工作台布局…' : enteringEdit ? '正在保存当前布局，请稍候…' : '新建一个自定义工作台视图'"
               @click="openNewViewModal"
             >
               + 新建视图
@@ -94,8 +94,8 @@
             v-if="activeTab === 'workbench' && !editing"
             type="button"
             class="workbench-customize-btn inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-primary-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
-            :disabled="layoutLoadFailed || layoutLoading"
-            :title="layoutLoadFailed ? '布局尚未成功加载，请先重试或恢复默认布局' : layoutLoading ? '正在加载工作台布局…' : '自定义当前工作台布局'"
+            :disabled="layoutLoadFailed || layoutLoading || enteringEdit"
+            :title="layoutLoadFailed ? '布局尚未成功加载，请先重试或恢复默认布局' : layoutLoading ? '正在加载工作台布局…' : enteringEdit ? '正在保存当前布局，请稍候…' : '自定义当前工作台布局'"
             @click="enterEditMode"
           >
             <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -104,7 +104,7 @@
               <rect x="14" y="14" width="7" height="7" rx="1" />
               <path d="M6.5 14v7M3 17.5h7" />
             </svg>
-            <span>自定义工作台</span>
+            <span>{{ enteringEdit ? "保存中…" : "自定义工作台" }}</span>
           </button>
         </div>
       </div>
@@ -178,7 +178,7 @@
             v-if="views.length > 1"
             type="button"
             class="rounded-lg px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
-            @click="deleteActiveView"
+            @click="requestDeleteActiveView"
           >
             删除此视图
           </button>
@@ -359,7 +359,7 @@
           <button
             type="button"
             class="mt-3 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
-            :disabled="layoutLoading || layoutLoadFailed"
+            :disabled="layoutLoading || layoutLoadFailed || enteringEdit"
             @click="enterEditAndOpenCatalog"
           >
             + 添加第一个组件
@@ -398,8 +398,19 @@
       confirm-text="确认恢复"
       type="danger"
       :loading="layoutSaving"
+      initial-focus="cancel"
       @confirm="handleResetLayout"
       @cancel="resetConfirmOpen = false"
+    />
+    <ConfirmModal
+      v-if="deleteConfirmOpen"
+      title="删除工作台视图"
+      :message="`确定删除视图「${activeView.name}」吗？点击「保存布局」后删除才会生效。`"
+      confirm-text="删除此视图"
+      type="danger"
+      initial-focus="cancel"
+      @confirm="confirmDeleteActiveView"
+      @cancel="deleteConfirmOpen = false"
     />
 
     <!-- 新建自定义视图：可视模板中心弹窗 -->
@@ -499,6 +510,7 @@ const {
   saving: layoutSaving,
   error: layoutError,
   editing,
+  enteringEdit,
   reportMetrics,
   reportMetricsLoading,
   layoutLoadFailed,
@@ -553,6 +565,7 @@ const configuringIsNew = ref(false)
 
 const newViewModalOpen = ref(false)
 const resetConfirmOpen = ref(false)
+const deleteConfirmOpen = ref(false)
 
 const busy = computed(
   () =>
@@ -665,9 +678,9 @@ const bannerMessage = computed(() => {
 
 // ==================== 自定义工作台交互 ====================
 
-function enterEditAndOpenCatalog() {
+async function enterEditAndOpenCatalog() {
   if (layoutLoading.value || layoutLoadFailed.value) return
-  enterEditMode()
+  await enterEditMode()
   if (editing.value) catalogOpen.value = true
 }
 
@@ -725,6 +738,16 @@ async function handleResetLayout() {
   return ok
 }
 
+function requestDeleteActiveView() {
+  if (views.value.length <= 1) return
+  deleteConfirmOpen.value = true
+}
+
+function confirmDeleteActiveView() {
+  deleteConfirmOpen.value = false
+  deleteActiveView()
+}
+
 function handleBeforeUnload(event: BeforeUnloadEvent) {
   if (!editing.value && !hasPendingPersist()) return
   event.preventDefault()
@@ -762,18 +785,25 @@ async function pinShareToWorkbench(share: FileShareItem) {
   addWidget(widget)
   if (!editing.value && activeView.value.widgets.length > beforeCount) {
     const outcome = await persistLayout()
-    if (outcome === "failed") removeWidget(widget.id)
+    if (outcome === "failed" || outcome === "conflict") removeWidget(widget.id)
   }
 }
 
 function openNewViewModal() {
-  if (layoutLoading.value || layoutLoadFailed.value) return
+  if (layoutLoading.value || layoutLoadFailed.value || enteringEdit.value) return
   newViewModalOpen.value = true
 }
 
-function handleCreateView(payload: { name: string; preset: WorkbenchPresetKey }) {
-  createView(payload.name, payload.preset)
+let createViewSubmitting = false
+async function handleCreateView(payload: { name: string; preset: WorkbenchPresetKey }) {
+  if (createViewSubmitting) return
+  createViewSubmitting = true
   newViewModalOpen.value = false
+  try {
+    await createView(payload.name, payload.preset)
+  } finally {
+    createViewSubmitting = false
+  }
 }
 
 // ==================== 路由跳转（完全闭合） ====================

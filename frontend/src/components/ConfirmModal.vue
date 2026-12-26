@@ -11,6 +11,8 @@ interface Props {
   details?: string[]
   detailsLabel?: string
   detailsLimit?: number
+  /** 危险操作默认把焦点放到「取消」，防一个回车就确认清空。 */
+  initialFocus?: 'confirm' | 'cancel'
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -30,6 +32,7 @@ const emit = defineEmits<{
 
 const dialogRef = ref<HTMLElement | null>(null)
 const confirmButtonRef = ref<HTMLButtonElement | null>(null)
+const cancelButtonRef = ref<HTMLButtonElement | null>(null)
 const showAllDetails = ref(false)
 const visibleDetails = computed(() => props.details?.slice(0, props.detailsLimit) || [])
 const hasHiddenDetails = computed(() => (props.details?.length || 0) > props.detailsLimit)
@@ -72,7 +75,11 @@ const handleKeydown = (e: KeyboardEvent) => {
 }
 
 onMounted(() => {
-  confirmButtonRef.value?.focus()
+  if (props.initialFocus === 'cancel') {
+    cancelButtonRef.value?.focus()
+  } else {
+    confirmButtonRef.value?.focus()
+  }
   document.addEventListener('keydown', handleKeydown, true)
 })
 
@@ -156,7 +163,8 @@ onUnmounted(() => {
             </svg>
             <span>{{ loading ? '处理中...' : confirmText }}</span>
           </button>
-          <button 
+          <button
+            ref="cancelButtonRef"
             @click="!loading && $emit('cancel')" 
             type="button" 
             class="mt-3 w-full inline-flex justify-center rounded-md border border-gray-300 dark:border-gray-600 shadow-sm px-4 py-2 bg-white dark:bg-gray-800 text-base font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 sm:mt-0 sm:ml-3 sm:w-auto sm:text-sm focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"

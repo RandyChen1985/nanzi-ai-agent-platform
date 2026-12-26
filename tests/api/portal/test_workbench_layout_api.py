@@ -10,9 +10,11 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from app.models.workbench_layout import PortalWorkbenchLayout
 from app.services.workbench_layout_service import (
     MAX_VIEWS,
+    WorkbenchLayoutConflictError,
     WorkbenchLayoutService,
     WorkbenchLayoutStorageUnavailableError,
     WorkbenchLayoutValidationError,
+    _is_lock_conflict_error,
     normalize_and_validate_layout,
     validate_safe_url,
 )
@@ -88,6 +90,7 @@ class _FakeLayoutSession:
                 self.rows[int(row.user_id)] = PortalWorkbenchLayout(
                     user_id=row.user_id,
                     active_view_id="default",
+                    revision=1,
                     # 另一并发请求写入的也必须是结构合法的布局；真正的并发保存
                     # 不会把 views=[] 的损坏行写进库。
                     layout_json={
@@ -440,6 +443,7 @@ async def test_layout_crud_roundtrip_and_reset():
     initial = await WorkbenchLayoutService.get_layout(db, user_id=7)
     assert initial["customized"] is False
     assert initial["storage_ready"] is True
+    assert initial["revision"] == 0
     assert initial["active_view_id"] == "default"
     assert len(initial["views"]) == 1
 
@@ -477,39 +481,138 @@ async def test_layout_crud_roundtrip_and_reset():
     )
     assert saved["customized"] is True
     assert saved["active_view_id"] == "bi"
+    assert saved["revision"] == 1
     assert len(saved["views"]) == 2
 
     loaded = await WorkbenchLayoutService.get_layout(db, user_id=7)
     assert loaded["customized"] is True
     assert loaded["active_view_id"] == "bi"
+    assert loaded["revision"] == 1
     assert loaded["views"][1]["widgets"][0]["config"]["target_value"] == 500.0
 
-    reset = await WorkbenchLayoutService.reset_layout(db, user_id=7)
+    reset = await WorkbenchLayoutService.reset_layout(
+        db, user_id=7, expected_revision=loaded["revision"]
+    )
     assert reset["customized"] is False
+    assert reset["revision"] == 0
     assert reset["active_view_id"] == "default"
 
 
 @pytest.mark.asyncio
-async def test_layout_concurrent_first_save_falls_back_to_update():
+async def test_layout_concurrent_first_save_returns_conflict_instead_of_overwriting():
     db = _FakeLayoutSession(conflict_once=True)
 
-    saved = await WorkbenchLayoutService.save_layout(
-        db,
-        user_id=9,
-        active_view_id="default",
-        views=[
-            {
-                "id": "default",
-                "name": "并发视图",
-                "widgets": [{"id": "w1", "type": "notes", "title": "备忘", "span": 4, "config": {}}],
-            }
-        ],
-    )
-    assert saved["customized"] is True
-    assert db.rows[9].layout_json["views"][0]["name"] == "并发视图"
+    with pytest.raises(WorkbenchLayoutConflictError):
+        await WorkbenchLayoutService.save_layout(
+            db,
+            user_id=9,
+            active_view_id="default",
+            expected_revision=0,
+            views=[
+                {
+                    "id": "default",
+                    "name": "并发视图",
+                    "widgets": [{"id": "w1", "type": "notes", "title": "备忘", "span": 4, "config": {}}],
+                }
+            ],
+        )
+
+    # 另一个并发首次保存已经落库，本请求的 revision=0 已过期，不能覆盖它。
+    assert db.rows[9].layout_json["views"][0]["name"] == "并发占位"
     # MySQL REPEATABLE READ 下普通快照读看不到并发事务刚提交的行，
     # 重试必须走 for_update 的当前读。
     assert db.for_update_selects >= 1
+
+
+@pytest.mark.asyncio
+async def test_layout_stale_revision_cannot_overwrite_newer_view():
+    db = _FakeLayoutSession()
+    base_view = {"id": "default", "name": "日常总览", "widgets": []}
+    new_view = {"id": "view-new", "name": "新建视图", "widgets": []}
+
+    first = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=7,
+        active_view_id="default",
+        expected_revision=0,
+        views=[base_view],
+    )
+    assert first["revision"] == 1
+
+    # 标签页 B：新建视图并基于最新 revision 保存。
+    second = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=7,
+        active_view_id="view-new",
+        expected_revision=first["revision"],
+        views=[base_view, new_view],
+    )
+    assert second["revision"] == 2
+
+    # 标签页 A：仍拿着 revision=1 的旧 views 数组保存，必须冲突而不是覆盖。
+    with pytest.raises(WorkbenchLayoutConflictError):
+        await WorkbenchLayoutService.save_layout(
+            db,
+            user_id=7,
+            active_view_id="default",
+            expected_revision=first["revision"],
+            views=[base_view],
+        )
+    assert [v["name"] for v in db.rows[7].layout_json["views"]] == ["日常总览", "新建视图"]
+
+
+@pytest.mark.asyncio
+async def test_layout_reset_with_stale_revision_does_not_delete_newer_view():
+    db = _FakeLayoutSession()
+    base_view = {"id": "default", "name": "日常总览", "widgets": []}
+    new_view = {"id": "view-new", "name": "新建视图", "widgets": []}
+
+    first = await WorkbenchLayoutService.save_layout(
+        db, user_id=7, views=[base_view], expected_revision=0
+    )
+    second = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=7,
+        views=[base_view, new_view],
+        active_view_id="view-new",
+        expected_revision=first["revision"],
+    )
+    with pytest.raises(WorkbenchLayoutConflictError):
+        await WorkbenchLayoutService.reset_layout(
+            db, user_id=7, expected_revision=first["revision"]
+        )
+    assert [v["name"] for v in db.rows[7].layout_json["views"]] == ["日常总览", "新建视图"]
+
+    reset = await WorkbenchLayoutService.reset_layout(
+        db, user_id=7, expected_revision=second["revision"]
+    )
+    assert reset["revision"] == 0
+    assert 7 not in db.rows
+
+
+def test_layout_lock_conflict_errors_are_recognized():
+    deadlock = OperationalError(
+        "SELECT ... FOR UPDATE", {}, Exception(1213, "Deadlock found when trying to get lock")
+    )
+    assert _is_lock_conflict_error(deadlock)
+    assert _is_lock_conflict_error(OperationalError("UPDATE", {}, Exception("lock wait timeout")))
+    assert not _is_lock_conflict_error(Exception("unrelated error"))
+
+
+@pytest.mark.asyncio
+async def test_layout_save_maps_mysql_deadlock_to_conflict():
+    class _DeadlockSession(_FakeLayoutSession):
+        async def execute(self, stmt):
+            raise OperationalError("SELECT", {}, Exception(1213, "Deadlock found when trying to get lock"))
+
+    db = _DeadlockSession()
+    with pytest.raises(WorkbenchLayoutConflictError):
+        await WorkbenchLayoutService.save_layout(
+            db,
+            user_id=7,
+            views=[{"id": "default", "name": "首页", "widgets": []}],
+            expected_revision=0,
+        )
 
 
 @pytest.mark.asyncio
@@ -541,6 +644,7 @@ async def test_layout_invalid_data_marks_unrecoverable_and_blocks_silent_overwri
     db.rows[7] = PortalWorkbenchLayout(
         user_id=7,
         active_view_id="broken",
+        revision=1,
         layout_json={
             "views": [
                 {
@@ -575,6 +679,7 @@ async def test_layout_invalid_structure_is_marked_instead_of_falling_back_silent
     db.rows[7] = PortalWorkbenchLayout(
         user_id=7,
         active_view_id="default",
+        revision=1,
         layout_json=layout_json,
         schema_version=1,
     )
@@ -725,6 +830,47 @@ async def test_workbench_layout_endpoint_maps_validation_error_to_400():
             db=AsyncMock(),
         )
     assert exc_info.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_workbench_layout_endpoint_maps_conflict_to_409(monkeypatch):
+    from app.api.portal.endpoints import workbench
+
+    async def _raise_conflict(*args, **kwargs):
+        raise WorkbenchLayoutConflictError("布局已被其他请求更新")
+
+    monkeypatch.setattr(workbench.WorkbenchLayoutService, "save_layout", _raise_conflict)
+    payload = workbench.WorkbenchLayoutSavePayload(
+        active_view_id="default",
+        revision=3,
+        views=[{"id": "default", "name": "首页", "widgets": []}],
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await workbench.save_workbench_layout(
+            payload=payload,
+            user_info={"user_id": "7"},
+            db=AsyncMock(),
+        )
+    assert exc_info.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_workbench_layout_endpoint_maps_reset_conflict_to_409(monkeypatch):
+    from app.api.portal.endpoints import workbench
+
+    async def _raise_conflict(*args, **kwargs):
+        raise WorkbenchLayoutConflictError("布局已被其他请求更新")
+
+    monkeypatch.setattr(workbench.WorkbenchLayoutService, "reset_layout", _raise_conflict)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await workbench.reset_workbench_layout(
+            user_info={"user_id": "7"},
+            db=AsyncMock(),
+            revision=3,
+        )
+    assert exc_info.value.status_code == 409
 
 
 def test_validate_safe_url_rejects_del_control_char():

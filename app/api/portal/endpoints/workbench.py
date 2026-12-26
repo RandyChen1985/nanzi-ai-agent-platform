@@ -1,6 +1,6 @@
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,6 +11,7 @@ from app.schemas.response import StandardResponse
 from app.services.workbench_home_service import WorkbenchHomeService
 from app.services.workbench_layout_service import (
     MAX_REPORT_METRICS_BATCH,
+    WorkbenchLayoutConflictError,
     WorkbenchLayoutService,
     WorkbenchLayoutStorageUnavailableError,
     WorkbenchLayoutValidationError,
@@ -23,6 +24,8 @@ router = APIRouter()
 class WorkbenchLayoutSavePayload(BaseModel):
     active_view_id: Optional[str] = Field(default=None, max_length=64)
     views: List[Dict[str, Any]] = Field(default_factory=list)
+    # 加载时拿到的 revision；旧客户端未传时默认 0，只能保存尚无修订记录的首次布局。
+    revision: int = Field(default=0, ge=0)
 
 
 class WorkbenchReportMetricsPayload(BaseModel):
@@ -68,9 +71,12 @@ async def save_workbench_layout(
             user_id=user_id,
             views=payload.views,
             active_view_id=payload.active_view_id,
+            expected_revision=payload.revision,
         )
     except WorkbenchLayoutValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except WorkbenchLayoutConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except WorkbenchLayoutStorageUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
@@ -82,9 +88,15 @@ async def save_workbench_layout(
 async def reset_workbench_layout(
     user_info: Dict[str, Any] = Depends(require_api_key),
     db: AsyncSession = Depends(get_db_session),
+    revision: int = Query(default=0, ge=0),
 ):
     user_id = int(user_info["user_id"])
-    data = await WorkbenchLayoutService.reset_layout(db, user_id=user_id)
+    try:
+        data = await WorkbenchLayoutService.reset_layout(
+            db, user_id=user_id, expected_revision=revision
+        )
+    except WorkbenchLayoutConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return StandardResponse(data=data)
 
 

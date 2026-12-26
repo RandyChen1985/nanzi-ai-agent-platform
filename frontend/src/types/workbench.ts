@@ -196,7 +196,7 @@ export interface WorkbenchWidget {
   type: WorkbenchWidgetType
   title: string
   span: WorkbenchWidgetSpan
-  /** 用户手动拖拽调整的卡片主体高度（像素，160~960）；缺省或 null 表示按内容自动适应高度 */
+  /** 用户手动拖拽调整的卡片外框高度（像素，吸附 36px 行轨：164~956）；缺省或 null 表示按内容自动适应高度 */
   height_px?: number | null
   config: WorkbenchWidgetConfig
 }
@@ -215,6 +215,8 @@ export interface WorkbenchLayoutPayload {
   active_view_id: string
   views: WorkbenchView[]
   schema_version: number
+  /** 乐观锁修订号：加载时拿到，保存时原样提交；不一致时服务端返回 409。 */
+  revision: number
   updated_at?: string | null
 }
 

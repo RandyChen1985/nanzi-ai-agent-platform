@@ -6,6 +6,10 @@ import {
   buildPresetWidgets,
   type WorkbenchPresetKey,
 } from "@/constants/workbenchCatalog"
+import {
+  normalizeWorkbenchHeightViews,
+  snapWorkbenchHeightToTrack,
+} from "@/utils/workbenchHeightTrack"
 import type {
   WorkbenchLayoutPayload,
   WorkbenchReportMetricSnapshot,
@@ -18,7 +22,12 @@ function cloneViews(views: WorkbenchView[]): WorkbenchView[] {
   return JSON.parse(JSON.stringify(views))
 }
 
-type PersistOutcome = "saved" | "superseded" | "failed"
+function withNormalizedHeightTracks(payload: WorkbenchLayoutPayload): WorkbenchLayoutPayload {
+  const views = normalizeWorkbenchHeightViews(payload.views)
+  return views === payload.views ? payload : { ...payload, views }
+}
+
+type PersistOutcome = "saved" | "superseded" | "failed" | "conflict"
 
 function makeDefaultLayout(): WorkbenchLayoutPayload {
   return {
@@ -26,6 +35,7 @@ function makeDefaultLayout(): WorkbenchLayoutPayload {
     storage_ready: true,
     active_view_id: "default",
     schema_version: 1,
+    revision: 0,
     views: [
       {
         id: "default",
@@ -43,10 +53,15 @@ export function useWorkbenchLayout() {
   const saving = ref(false)
   const error = ref("")
   const editing = ref(false)
+  const enteringEdit = ref(false)
   const layoutLoadFailed = ref(false)
   const draftSnapshot = ref<WorkbenchView[] | null>(null)
   const draftActiveViewId = ref<string>("")
-  const lastSavedLayout = ref<{ views: WorkbenchView[]; active_view_id: string } | null>(null)
+  const lastSavedLayout = ref<{
+    views: WorkbenchView[]
+    active_view_id: string
+    revision: number
+  } | null>(null)
 
   // 固化报表指标快照缓存：report_id -> snapshot
   const reportMetrics = ref<Record<string, WorkbenchReportMetricSnapshot>>({})
@@ -54,6 +69,12 @@ export function useWorkbenchLayout() {
   let persistSeq = 0
   let loadSeq = 0
   let lastSavedBaselineSeq = 0
+  // 保存串行队列 + 布局代际：串行保证同一页面的 PUT 不会乱序覆盖，
+  // 代际让 load/reset/cancel 能作废尚未发出的排队保存。
+  let layoutEpoch = 0
+  let persistChain: Promise<unknown> = Promise.resolve()
+  let pendingPersistTasks = 0
+  let lastPersistOutcome: PersistOutcome = "saved"
   let persistTimer: ReturnType<typeof setTimeout> | null = null
   const AUTOSAVE_DEBOUNCE_MS = 350
   const REPORT_METRICS_BATCH_SIZE = 20
@@ -74,13 +95,11 @@ export function useWorkbenchLayout() {
   }
 
   function hasPendingPersist(): boolean {
-    return persistTimer !== null
+    return persistTimer !== null || pendingPersistTasks > 0
   }
 
   async function flushPendingPersist(): Promise<PersistOutcome> {
-    if (persistTimer === null) return "saved"
-    cancelScheduledPersist()
-    return await persistLayout()
+    return (await drainPendingPersists()) ? "saved" : "failed"
   }
 
   /**
@@ -92,16 +111,18 @@ export function useWorkbenchLayout() {
     cancelScheduledPersist()
     persistSeq += 1
     loadSeq += 1
+    layoutEpoch += 1
     loading.value = false
     saving.value = false
   }
 
   function captureSavedLayout(
-    source: Pick<WorkbenchLayoutPayload, "views" | "active_view_id"> = layout.value,
+    source: Pick<WorkbenchLayoutPayload, "views" | "active_view_id" | "revision"> = layout.value,
   ) {
     lastSavedLayout.value = {
       views: cloneViews(source.views),
       active_view_id: source.active_view_id,
+      revision: source.revision,
     }
   }
 
@@ -120,6 +141,7 @@ export function useWorkbenchLayout() {
       ...layout.value,
       views: cloneViews(saved.views),
       active_view_id: saved.active_view_id,
+      revision: saved.revision,
     }
   }
 
@@ -194,7 +216,7 @@ export function useWorkbenchLayout() {
       if (seq !== loadSeq) return
       const data = response.data?.data as WorkbenchLayoutPayload | undefined
       if (data && Array.isArray(data.views) && data.views.length > 0) {
-        layout.value = data
+        layout.value = withNormalizedHeightTracks(data)
         if (data.layout_invalid) {
           layoutLoadFailed.value = true
           error.value = "工作台布局数据异常，已使用默认布局；为防止覆盖原配置，保存已暂停。可重试或恢复默认。"
@@ -218,17 +240,15 @@ export function useWorkbenchLayout() {
     }
   }
 
-  const persistLayout = async (
-    nextViews?: WorkbenchView[],
-    nextActiveId?: string,
-  ): Promise<PersistOutcome> => {
+  async function persistLayoutNow(
+    payloadViews: WorkbenchView[],
+    payloadActiveId: string,
+  ): Promise<PersistOutcome> {
     if (layoutLoadFailed.value) {
       error.value = "工作台布局尚未成功加载，已阻止保存以保护原配置。请先重试或恢复默认布局。"
       return "failed"
     }
     cancelScheduledPersist()
-    const payloadViews = nextViews || layout.value.views
-    const payloadActiveId = nextActiveId || layout.value.active_view_id
     const payloadFingerprint = layoutFingerprint(payloadViews, payloadActiveId)
     const seq = ++persistSeq
     saving.value = true
@@ -237,32 +257,75 @@ export function useWorkbenchLayout() {
       const response = await axios.put("/api/portal/workbench/layout", {
         active_view_id: payloadActiveId,
         views: payloadViews,
+        revision: layout.value.revision,
       })
       const data = response.data?.data as WorkbenchLayoutPayload | undefined
       const validData = Boolean(data && Array.isArray(data.views) && data.views.length > 0)
+      let acceptedBaseline = false
       // 成功响应确认了服务端当前状态，即使响应已经被更新的请求取代，
       // 也应作为后续失败回滚的基线；但它不能回写已经继续变化的本地草稿。
       if (validData && seq >= lastSavedBaselineSeq) {
         lastSavedBaselineSeq = seq
         captureSavedLayout(data!)
+        acceptedBaseline = true
+      }
+      // 服务端确认的新修订号必须立即并入本地基线：即使这次响应因为保存期间
+      // 本地仍有改动而不回写 views，下一次保存也不能继续拿旧 revision 去撞 409。
+      if (acceptedBaseline && validData && layout.value.revision !== data!.revision) {
+        layout.value = { ...layout.value, revision: data!.revision }
       }
       // 丢弃过期并发保存响应；也要防止“防抖等待期间本地又有新改动”时旧响应覆盖新改动。
       if (seq !== persistSeq) return "superseded"
       if (layoutFingerprint(layout.value.views, layout.value.active_view_id) !== payloadFingerprint) {
+        // 服务端已经把“点保存时的那一版”落库。之后再点取消必须回到这一版，
+        // 不能恢复成进入编辑前更旧的 draftSnapshot；否则下一次自动保存会把它覆盖掉。
+        if (editing.value) {
+          draftSnapshot.value = cloneViews(validData ? data!.views : payloadViews)
+          draftActiveViewId.value = validData ? data!.active_view_id : payloadActiveId
+        }
+        if (pendingPersistTasks <= 1) {
+          error.value = "保存期间布局又有改动，已保留你的最新修改；请再次点击「保存布局」。"
+        }
         return "superseded"
       }
       if (validData) {
-        layout.value = data!
+        layout.value = withNormalizedHeightTracks(data!)
       }
       await loadReportMetrics()
       return "saved"
     } catch (err: any) {
+      if (err?.response?.status === 409) {
+        if (seq === persistSeq) {
+          error.value =
+            err?.response?.data?.detail ||
+            "工作台布局已被其他窗口或设备更新，请刷新页面获取最新布局后再试。"
+          if (!editing.value) {
+            // 不能在这里直接 loadLayout：GET 在途期间用户可能又改了布局、排了新的保存，
+            // 无条件用回包整份替换会把新修改静默作废。改为暂停自动保存并交给用户点重试。
+            layoutLoadFailed.value = true
+            invalidatePendingLayoutResponses()
+            error.value =
+              "工作台布局已被其他窗口或设备更新，本地版本已过期。请点击「重试加载布局」获取最新布局后再操作。"
+          }
+        }
+        return "conflict"
+      }
       if (
         seq === persistSeq &&
         layoutFingerprint(layout.value.views, layout.value.active_view_id) === payloadFingerprint
       ) {
         error.value = err?.response?.data?.detail || "保存工作台布局失败，请稍后重试。"
-        rollbackUnsavedLayout(payloadViews, payloadActiveId)
+        // 后面还有排队保存时不能回滚：下一笔用的是入队时的新快照，回滚会把它们的输入
+        // 改成旧布局，接着“保存成功”反而把旧布局固化下来。
+        if (pendingPersistTasks <= 1) {
+          rollbackUnsavedLayout(payloadViews, payloadActiveId)
+          if (!editing.value) {
+            // 最终失败后不能假装还是已加载状态：像加载失败一样暂停保存/编辑，
+            // 让用户用「重试加载布局」拿到服务端基线后再继续，同时保留这条错误提示。
+            layoutLoadFailed.value = true
+            error.value = `${error.value} 请点击「重试加载布局」重新载入最新配置后再试。`
+          }
+        }
         return "failed"
       }
       return "superseded"
@@ -273,18 +336,81 @@ export function useWorkbenchLayout() {
     }
   }
 
-  const enterEditMode = () => {
-    if (loading.value || layoutLoadFailed.value) return
-    if (persistTimer !== null) {
-      // 先发出待保存的版本，再进入编辑；响应因随后的 invalidate 被标为 superseded，
-      // 不会盖掉编辑草稿。350ms 内点击“自定义”不会丢刚才的改动。
-      void flushPendingPersist()
+  /**
+   * 同一页面的保存请求串行执行：上一笔 PUT 落库后下一笔才发出。
+   * 每次调用仍各自返回结果；排在 load/reset/取消之后才轮到的排队请求
+   * 会因 layoutEpoch 已变而作废，不会把旧快照在重置后重新写回去。
+   */
+  function persistLayout(
+    nextViews?: WorkbenchView[],
+    nextActiveId?: string,
+  ): Promise<PersistOutcome> {
+    // 入队时就冻结这一笔要保存的内容。否则前一笔记失败回滚后，排在后面的任务
+    // 才去读 layout.value，会把回滚后的旧布局当成自己的输入再“成功”保存一次。
+    // revision 仍在真正发出时取最新值，这样连续排队保存不会自相矛盾打 409。
+    const payloadViews = cloneViews(nextViews ?? layout.value.views)
+    const payloadActiveId = nextActiveId ?? layout.value.active_view_id
+    const requestEpoch = layoutEpoch
+    pendingPersistTasks += 1
+    const run = (): Promise<PersistOutcome> =>
+      requestEpoch === layoutEpoch
+        ? persistLayoutNow(payloadViews, payloadActiveId)
+        : Promise.resolve("superseded")
+    const result = persistChain.then(run, run)
+    const settled = result.then(
+      (outcome) => {
+        lastPersistOutcome = outcome
+        pendingPersistTasks -= 1
+      },
+      () => {
+        lastPersistOutcome = "failed"
+        pendingPersistTasks -= 1
+      },
+    )
+    persistChain = settled.then(
+      () => undefined,
+      () => undefined,
+    )
+    return result
+  }
+
+  async function drainPendingPersists(): Promise<boolean> {
+    if (!hasPendingPersist()) return true
+    while (persistTimer !== null || pendingPersistTasks > 0) {
+      if (persistTimer !== null) {
+        cancelScheduledPersist()
+        await persistLayout()
+      } else {
+        await persistChain
+      }
     }
-    invalidatePendingLayoutResponses()
-    draftSnapshot.value = cloneViews(layout.value.views)
-    draftActiveViewId.value = layout.value.active_view_id
-    editing.value = true
-    error.value = ""
+    // 最后一笔若失败/冲突/过期，就不能继续把回滚后的旧布局当成“干净状态”进入编辑，
+    // 更不能紧接着 error.value = "" 把失败提示擦掉。
+    return lastPersistOutcome === "saved"
+  }
+
+  let editEnterPromise: Promise<void> | null = null
+  const enterEditMode = (): Promise<void> => {
+    if (loading.value || layoutLoadFailed.value || editing.value) return Promise.resolve()
+    if (editEnterPromise) return editEnterPromise
+    editEnterPromise = (async () => {
+      enteringEdit.value = true
+      try {
+        // 先进编辑前，把已经排队的保存全部落完（含界面上还在 350ms 防抖里的那一笔）。
+        // 以前用 epoch 直接作废排队项，导致“界面有修改、实际从未发 PUT、刷新就丢”。
+        const drained = await drainPendingPersists()
+        if (!drained) return
+        if (editing.value || loading.value || layoutLoadFailed.value) return
+        invalidatePendingLayoutResponses()
+        draftSnapshot.value = cloneViews(layout.value.views)
+        draftActiveViewId.value = layout.value.active_view_id
+        editing.value = true
+      } finally {
+        enteringEdit.value = false
+        editEnterPromise = null
+      }
+    })()
+    return editEnterPromise
   }
 
   const cancelEditMode = () => {
@@ -318,10 +444,12 @@ export function useWorkbenchLayout() {
     saving.value = true
     error.value = ""
     try {
-      const response = await axios.delete("/api/portal/workbench/layout")
+      const response = await axios.delete("/api/portal/workbench/layout", {
+        params: { revision: layout.value.revision },
+      })
       const data = response.data?.data as WorkbenchLayoutPayload | undefined
       if (data && Array.isArray(data.views) && data.views.length > 0) {
-        layout.value = data
+        layout.value = withNormalizedHeightTracks(data)
       } else {
         layout.value = makeDefaultLayout()
       }
@@ -356,8 +484,12 @@ export function useWorkbenchLayout() {
     await loadReportMetrics()
   }
 
-  const createView = (name: string, preset: WorkbenchPresetKey) => {
+  const createView = async (name: string, preset: WorkbenchPresetKey): Promise<void> => {
     if (loading.value || layoutLoadFailed.value) return
+    if (!editing.value) {
+      await enterEditMode()
+    }
+    if (!editing.value) return
     if (layout.value.views.length >= WORKBENCH_MAX_VIEWS) {
       error.value = `最多允许创建 ${WORKBENCH_MAX_VIEWS} 个工作台视图`
       return
@@ -370,7 +502,6 @@ export function useWorkbenchLayout() {
       preset,
       widgets: buildPresetWidgets(preset),
     }
-    if (!editing.value) enterEditMode()
     layout.value = {
       ...layout.value,
       active_view_id: id,
@@ -474,8 +605,7 @@ export function useWorkbenchLayout() {
           delete next.height_px
           return next
         }
-        const clamped = Math.max(160, Math.min(960, Math.round(heightPx)))
-        return { ...w, height_px: clamped }
+        return { ...w, height_px: snapWorkbenchHeightToTrack(heightPx) }
       }),
     )
   }
@@ -513,6 +643,7 @@ export function useWorkbenchLayout() {
     saving,
     error,
     editing,
+    enteringEdit,
     reportMetrics,
     reportMetricsLoading,
     layoutLoadFailed,

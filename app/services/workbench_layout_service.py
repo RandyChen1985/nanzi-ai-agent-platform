@@ -98,6 +98,20 @@ class WorkbenchLayoutStorageUnavailableError(RuntimeError):
     """工作台布局表尚未完成迁移。"""
 
 
+class WorkbenchLayoutConflictError(RuntimeError):
+    """布局已被其它保存请求更新，拒绝用旧快照整份覆盖。"""
+
+
+def _layout_revision(row: Any) -> int:
+    """读取一行的乐观锁修订号；迁移前的旧行（未备份字段）按 1 处理。"""
+    raw = getattr(row, "revision", None)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = 0
+    return value if value > 0 else 1
+
+
 def build_default_views() -> List[Dict[str, Any]]:
     """首次未自定义时的默认工作台视图。
 
@@ -599,6 +613,21 @@ def _is_table_missing_error(exc: Exception) -> bool:
     )
 
 
+def _is_lock_conflict_error(exc: Exception) -> bool:
+    """MySQL 1213/1205、PostgreSQL 40P01 等可重试的锁冲突。
+
+    首次并发创建没有现成行时，两个 SELECT ... FOR UPDATE 会分别对唯一索引
+    拿 gap lock，再各自 INSERT 就可能互等成死锁；这不是覆盖数据的许可，
+    但对调用方应表现为可刷新的 409，而不是 500。
+    """
+    origin = getattr(exc, "orig", None)
+    code = getattr(origin, "errno", None) or getattr(origin, "pgcode", None)
+    if code in (1205, 1213, "40P01"):
+        return True
+    message = str(exc).lower()
+    return "deadlock" in message or "lock wait timeout" in message
+
+
 def _stored_layout_is_valid(row: Any) -> bool:
     layout_json = getattr(row, "layout_json", None)
     if not isinstance(layout_json, dict):
@@ -640,6 +669,7 @@ class WorkbenchLayoutService:
                     "active_view_id": views[0]["id"],
                     "views": views,
                     "schema_version": SCHEMA_VERSION,
+                    "revision": 0,
                     "updated_at": None,
                 }
             raise
@@ -652,9 +682,11 @@ class WorkbenchLayoutService:
                 "active_view_id": views[0]["id"],
                 "views": views,
                 "schema_version": SCHEMA_VERSION,
+                "revision": 0,
                 "updated_at": None,
             }
 
+        row_revision = _layout_revision(row)
         layout_json = row.layout_json if isinstance(row.layout_json, dict) else None
         raw_views = layout_json.get("views") if layout_json is not None else None
         if not isinstance(raw_views, list) or len(raw_views) == 0:
@@ -670,6 +702,7 @@ class WorkbenchLayoutService:
                 "active_view_id": views[0]["id"],
                 "views": views,
                 "schema_version": SCHEMA_VERSION,
+                "revision": row_revision,
                 "updated_at": row.updated_at.isoformat() if row.updated_at else None,
             }
 
@@ -693,6 +726,7 @@ class WorkbenchLayoutService:
                 "active_view_id": views[0]["id"],
                 "views": views,
                 "schema_version": SCHEMA_VERSION,
+                "revision": row_revision,
                 "updated_at": row.updated_at.isoformat() if row.updated_at else None,
             }
 
@@ -702,6 +736,7 @@ class WorkbenchLayoutService:
             "active_view_id": normalized["active_view_id"],
             "views": normalized["views"],
             "schema_version": int(row.schema_version or SCHEMA_VERSION),
+            "revision": row_revision,
             "updated_at": row.updated_at.isoformat() if row.updated_at else None,
         }
 
@@ -712,12 +747,17 @@ class WorkbenchLayoutService:
         user_id: int,
         views: Sequence[Dict[str, Any]],
         active_view_id: Optional[str] = None,
+        expected_revision: int = 0,
     ) -> Dict[str, Any]:
         normalized = normalize_and_validate_layout(views=views, active_view_id=active_view_id)
         now = datetime.now()
+        requested_revision = int(expected_revision)
+        inserted = False
         try:
             result = await db.execute(
-                select(PortalWorkbenchLayout).where(PortalWorkbenchLayout.user_id == user_id)
+                select(PortalWorkbenchLayout)
+                .where(PortalWorkbenchLayout.user_id == user_id)
+                .with_for_update()
             )
             row = result.scalar_one_or_none()
             if row is not None and not _stored_layout_is_valid(row):
@@ -725,6 +765,10 @@ class WorkbenchLayoutService:
                     "工作台布局数据异常，请先恢复默认布局后再保存"
                 )
             if row is None:
+                if requested_revision != 0:
+                    raise WorkbenchLayoutConflictError(
+                        "工作台布局已被其他窗口或设备更新，请刷新页面获取最新布局后再试"
+                    )
                 try:
                     async with db.begin_nested():
                         row = PortalWorkbenchLayout(
@@ -732,51 +776,53 @@ class WorkbenchLayoutService:
                             active_view_id=normalized["active_view_id"],
                             layout_json={"views": normalized["views"]},
                             schema_version=SCHEMA_VERSION,
+                            revision=1,
                             created_at=now,
                             updated_at=now,
                         )
                         db.add(row)
                         await db.flush()
+                        inserted = True
                 except IntegrityError:
-                    # 同一用户多标签页并发首次保存时撞唯一索引：回退为查出已有行后更新
-                    # REPEATABLE READ 下普通 SELECT 仍读旧快照，必须用当前读（FOR UPDATE）
-                    # 才能看到并发事务刚提交的那一行，否则会再次 INSERT 撞唯一索引。
+                    # 同一用户并发首次保存时撞唯一索引：用当前读（FOR UPDATE）拿到
+                    # 对方刚插入的行。它已经是 revision=1，而本请求基于 0，必然冲突；
+                    # 旧实现会在这种情况下改成覆盖，正好会把别人刚建好的视图删掉。
                     retry_res = await db.execute(
                         select(PortalWorkbenchLayout)
                         .where(PortalWorkbenchLayout.user_id == user_id)
                         .with_for_update()
                     )
                     row = retry_res.scalar_one_or_none()
-                    if row is not None and not _stored_layout_is_valid(row):
+                    if row is None:
+                        raise WorkbenchLayoutConflictError(
+                            "工作台布局已被其他窗口或设备更新，请刷新页面获取最新布局后再试"
+                        ) from None
+                    if not _stored_layout_is_valid(row):
                         raise WorkbenchLayoutValidationError(
                             "工作台布局数据异常，请先恢复默认布局后再保存"
                         )
-                    if row is None:
-                        row = PortalWorkbenchLayout(
-                            user_id=user_id,
-                            active_view_id=normalized["active_view_id"],
-                            layout_json={"views": normalized["views"]},
-                            schema_version=SCHEMA_VERSION,
-                            created_at=now,
-                            updated_at=now,
-                        )
-                        db.add(row)
-                    else:
-                        row.active_view_id = normalized["active_view_id"]
-                        row.layout_json = {"views": normalized["views"]}
-                        row.schema_version = SCHEMA_VERSION
-                        row.updated_at = now
-                    await db.flush()
-            else:
+
+            if not inserted:
+                current_revision = _layout_revision(row)
+                if current_revision != requested_revision:
+                    raise WorkbenchLayoutConflictError(
+                        "工作台布局已被其他窗口或设备更新，请刷新页面获取最新布局后再试"
+                    )
                 row.active_view_id = normalized["active_view_id"]
                 row.layout_json = {"views": normalized["views"]}
                 row.schema_version = SCHEMA_VERSION
+                row.revision = current_revision + 1
                 row.updated_at = now
                 await db.flush()
         except (OperationalError, ProgrammingError) as exc:
             if _is_table_missing_error(exc):
                 raise WorkbenchLayoutStorageUnavailableError(
-                    "工作台自定义布局表尚未初始化，请先执行数据库迁移脚本（V245 / V143）"
+                    "工作台自定义布局表尚未初始化，请先执行数据库迁移脚本"
+                    "（V245 / V143、V246 / V144）"
+                ) from exc
+            if isinstance(exc, OperationalError) and _is_lock_conflict_error(exc):
+                raise WorkbenchLayoutConflictError(
+                    "工作台布局保存遇到并发锁冲突，请稍后重试"
                 ) from exc
             raise
 
@@ -786,22 +832,42 @@ class WorkbenchLayoutService:
             "active_view_id": normalized["active_view_id"],
             "views": normalized["views"],
             "schema_version": SCHEMA_VERSION,
+            "revision": int(row.revision or 1),
             "updated_at": now.isoformat(),
         }
 
     @staticmethod
-    async def reset_layout(db: AsyncSession, *, user_id: int) -> Dict[str, Any]:
+    async def reset_layout(
+        db: AsyncSession,
+        *,
+        user_id: int,
+        expected_revision: int = 0,
+    ) -> Dict[str, Any]:
         try:
             async with db.begin_nested():
                 result = await db.execute(
-                    select(PortalWorkbenchLayout).where(PortalWorkbenchLayout.user_id == user_id)
+                    select(PortalWorkbenchLayout)
+                    .where(PortalWorkbenchLayout.user_id == user_id)
+                    .with_for_update()
                 )
                 row = result.scalar_one_or_none()
+                if row is None and int(expected_revision) != 0:
+                    raise WorkbenchLayoutConflictError(
+                        "工作台布局已被其他窗口或设备更新，请刷新页面获取最新布局后再试"
+                    )
                 if row is not None:
+                    if _layout_revision(row) != int(expected_revision):
+                        raise WorkbenchLayoutConflictError(
+                            "工作台布局已被其他窗口或设备更新，请刷新页面获取最新布局后再试"
+                        )
                     await db.delete(row)
                     await db.flush()
         except (OperationalError, ProgrammingError) as exc:
             if not _is_table_missing_error(exc):
+                if isinstance(exc, OperationalError) and _is_lock_conflict_error(exc):
+                    raise WorkbenchLayoutConflictError(
+                        "工作台布局保存遇到并发锁冲突，请稍后重试"
+                    ) from exc
                 raise
             views = build_default_views()
             return {
@@ -810,6 +876,7 @@ class WorkbenchLayoutService:
                 "active_view_id": views[0]["id"],
                 "views": views,
                 "schema_version": SCHEMA_VERSION,
+                "revision": 0,
                 "updated_at": None,
             }
 
@@ -820,6 +887,7 @@ class WorkbenchLayoutService:
             "active_view_id": views[0]["id"],
             "views": views,
             "schema_version": SCHEMA_VERSION,
+            "revision": 0,
             "updated_at": None,
         }
 

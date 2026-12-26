@@ -383,6 +383,72 @@ def test_workbench_layout_state_guards_failed_load_and_stale_responses():
     assert "if (loading.value || layoutLoadFailed.value) return" in source
 
 
+def test_workbench_layout_save_uses_revision_and_serializes_full_layout_writes():
+    source = _read("frontend/src/composables/useWorkbenchLayout.ts")
+    types = _read("frontend/src/types/workbench.ts")
+
+    assert "revision: number" in types
+    assert "revision: 0" in source
+    assert "layoutEpoch" in source
+    assert "persistChain" in source
+    assert 'status === 409' in source
+    assert "layoutLoadFailed" in source
+
+
+def test_workbench_layout_superseded_save_keeps_last_saved_draft_baseline():
+    source = _read("frontend/src/composables/useWorkbenchLayout.ts")
+
+    # 保存中切页签导致 fingerprint 判定 superseded 时，服务端其实已经落库；
+    # draftSnapshot 必须更新到这次成功保存的基线，不能点取消就把它回滚掉。
+    assert "draftSnapshot.value = cloneViews(validData ? data!.views : payloadViews)" in source
+    assert "draftActiveViewId.value = validData ? data!.active_view_id : payloadActiveId" in source
+
+
+def test_workbench_layout_drains_queued_saves_before_edit_and_freezes_queued_payload():
+    source = _read("frontend/src/composables/useWorkbenchLayout.ts")
+
+    # 进入编辑前必须等全部防抖/排队/在途保存落完之后再取 draftSnapshot；不能用
+    # epoch 直接作废（那样界面有改动但根本没发 PUT，取消编辑/刷新就丢）。
+    assert "async function drainPendingPersists" in source
+    assert "await drainPendingPersists()" in source
+    assert "editEnterPromise" in source
+    assert "pendingPersistTasks <= 1" in source
+    assert "cloneViews(nextViews ?? layout.value.views)" in source
+    assert "persistTimer !== null || pendingPersistTasks > 0" in source
+    assert "lastPersistOutcome" in source
+    assert "const drained = await drainPendingPersists()" in source
+    assert "if (!drained) return" in source
+    assert "enteringEdit" in source
+    # 409 不能无提示整份 loadLayout 覆盖本地（加载期间的新修改会被静默作废）；
+    # 改为暂停保存，交给用户点「重试加载布局」。
+    assert "layoutLoadFailed.value = true" in source
+    assert "params: { revision: layout.value.revision }" in source
+
+
+def test_workbench_enter_edit_keeps_previous_save_failure_message():
+    source = _read("frontend/src/composables/useWorkbenchLayout.ts")
+    start = source.index("const enterEditMode")
+    end = source.index("const cancelEditMode", start)
+    enter_block = source[start:end]
+
+    # 保存失败后用户再点「自定义工作台」时不能再把失败提示清掉；
+    # 是否允许继续编辑（已加载到回滚后的基线）不是数据丢失，提示必须还在。
+    assert 'error.value = ""' not in enter_block
+    assert "if (!drained) return" in enter_block
+
+
+def test_workbench_destructive_actions_do_not_default_to_confirm():
+    modal = _read("frontend/src/components/ConfirmModal.vue")
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+
+    assert "initialFocus?: 'confirm' | 'cancel'" in modal
+    assert 'initial-focus="cancel"' in page
+    assert "deleteConfirmOpen" in page
+    assert '@confirm="confirmDeleteActiveView"' in page
+    assert "requestDeleteActiveView" in page
+    assert 'deleteActiveView"' not in page
+
+
 def test_workbench_page_survives_home_failure_and_guards_unsaved_leave():
     page = _read("frontend/src/views/PersonalWorkbench.vue")
 
@@ -391,7 +457,7 @@ def test_workbench_page_survives_home_failure_and_guards_unsaved_leave():
     assert 'v-else-if="payload"' not in page
     assert "layoutLoadFailed" in page
     assert "重试加载布局" in page
-    assert ':disabled="layoutLoadFailed || layoutLoading"' in page
+    assert ':disabled="layoutLoadFailed || layoutLoading || enteringEdit"' in page
     assert "onBeforeRouteLeave" in page
     assert 'addEventListener("beforeunload"' in page
     assert "loadLayout()" in page
@@ -407,7 +473,9 @@ def test_workbench_canvas_height_flex_and_resize_guards():
     memory = _read("frontend/src/components/workbench/WorkbenchMemoryPinWidget.vue")
     report_chart = _read("frontend/src/components/workbench/WorkbenchReportChartWidget.vue")
 
-    assert "effectiveWidgetHeight(widget) !== null ? 'min-h-0 shrink-0' : 'flex-1'" in canvas
+    # 手动高度 = 卡片外框高度：外框负责行轨对齐，主体只负责吃掉编辑器 chrome 后的剩余高度。
+    assert "'min-h-0 flex-1'" in canvas
+    assert "min-h-0 shrink-0" not in canvas
     assert "const resizeMoved = ref(false)" in canvas
     assert "resizeMoved.value && resizingId.value === widget.id" in canvas
     assert "event.button !== 0" in canvas
@@ -418,6 +486,56 @@ def test_workbench_canvas_height_flex_and_resize_guards():
     assert "function onResizePointerUp(event: PointerEvent)" in canvas
     for source in (notes, markdown, focus, inbox, kb_search, memory, report_chart):
         assert ":class=\"widget.height_px ? 'min-h-0 flex-1' : 'max-h-" in source
+
+
+def test_workbench_height_resize_uses_row_tracks_and_alignment_guides():
+    canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
+    layout = _read("frontend/src/composables/useWorkbenchLayout.ts")
+
+    # 高度改走 36px 行轨（20px 行 + 16px gap），不再是 12px 的随手步进。
+    assert "@/utils/workbenchHeightTrack" in canvas
+    assert "snapWorkbenchHeightToTrack(" in canvas
+    assert "workbenchTrackBoundaries(" in canvas
+    assert "computeWorkbenchHeightGuide(" in canvas
+    assert "let resizeStartRows = 0" in canvas
+    assert "snapHeightToGrid" not in canvas
+    assert "resizeChromeExtra" not in canvas
+    assert "snapWorkbenchHeightToTrack(heightPx)" in layout
+
+    # 手动高度挂在卡片外框（.wcard）上，body 只用 flex-1 填满 chrome 之后的剩余区域；
+    # 这样编辑态 30px 顶栏 + 18px 底把手消失后，外框 height_px 和底边行轨都不变。
+    assert ":style=\"[cardGridStyle(widget), cardHeightStyle(widget)]\"" in canvas
+    assert "function cardHeightStyle" in canvas
+
+    # 拖拽时三层反馈：全宽行轨线、底边对齐线（含对齐对象）、16px 间距标尺。
+    assert 'data-testid="workbench-height-guides"' in canvas
+    assert 'data-testid="workbench-height-guide-align"' in canvas
+    assert 'data-testid="workbench-height-gap-ruler"' in canvas
+    assert 'data-testid="workbench-height-resize-bubble"' in canvas
+    assert "heightGuides.alignedIds.includes(widget.id)" in canvas
+    assert "heightGuides.alignedLabel" in canvas
+    assert "heightGuides.gapPx" in canvas
+    assert "scheduleHeightGuideUpdate" in canvas
+    # 跨过 768px 断点或窗口宽度变化时，参考线要跟着清掉/重算，不能留在旧 12 栏坐标上。
+    assert "watch(isDesktop" in canvas
+    assert "if (resizingId.value) scheduleHeightGuideUpdate()" in canvas
+
+    # 把手可聚焦、可用 ↑ ↓ 逐行轨调高（与原型里的键盘操作一致）。
+    assert ':aria-valuenow="workbenchTrackRows(' in canvas
+    assert '@keydown="onHeightResizeKeydown($event, widget)"' in canvas
+    assert "keyboardHeightTimer" in canvas
+
+
+def test_workbench_card_span_selector_is_a_compact_dropdown():
+    canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
+
+    # 编辑条窄卡上五个 inline 宽度按钮 + 高度按钮会把工具挤到第二行；宽度改成下拉。
+    assert "<select" in canvas
+    assert ":value=\"widget.span\"" in canvas
+    assert '@change="onSpanSelectChange($event, widget.id)"' in canvas
+    assert "$emit('resize', widget.id, opt.span)" not in canvas
+    assert "function onSpanSelectChange" in canvas
+    assert "WORKBENCH_SPAN_OPTIONS" in canvas
 
 
 def test_workbench_config_drawer_guards_stale_async_submit_and_url_traversal():

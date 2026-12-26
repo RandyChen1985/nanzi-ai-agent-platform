@@ -1,0 +1,1085 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的工作台 · 拖高对齐参考线与行轨吸附原型</title>
+<meta name="prototype-kind" content="交互原型">
+<style>
+  :root {
+    --primary: #1677ff;
+    --primary-deep: #0b63d1;
+    --primary-soft: #eff6ff;
+    --rose: #e11d48;
+    --rose-soft: #fff1f4;
+    --green: #059669;
+    --green-soft: #ecfdf5;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --ink-3: #64748b;
+    --ink-4: #94a3b8;
+    --line: #e3e9f2;
+    --line-soft: #eef3f9;
+    --bg: #f3f6fb;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { min-height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 400 13px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input { font: inherit; }
+  button { cursor: pointer; }
+  [hidden] { display: none !important; }
+
+  /* ==================== 顶部评审导览条 ==================== */
+  .proto-bar {
+    position: sticky; top: 0; z-index: 90;
+    display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px;
+    padding: 10px 22px;
+    background: #0d1425; color: #e2e8f0;
+    border-bottom: 1px solid #1e293b;
+    box-shadow: 0 10px 28px -18px rgba(0, 0, 0, .6);
+  }
+  .proto-brand { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; white-space: nowrap; }
+  .proto-brand .dot { width: 7px; height: 7px; border-radius: 50%; background: #38bdf8; box-shadow: 0 0 0 4px rgba(56, 189, 248, .15); }
+  .proto-brand small { margin-left: 2px; padding: 1px 6px; border-radius: 99px; background: #18243b; color: #93c5fd; font-size: 10px; font-weight: 600; }
+  .proto-tip { flex: 1 1 260px; color: #94a3b8; font-size: 11.5px; }
+  .proto-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+  .proto-check {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 4px 7px; border-radius: 7px;
+    color: #cbd5e1; font-size: 11.5px; white-space: nowrap; cursor: pointer;
+  }
+  .proto-check:hover { background: #172238; }
+  .proto-check input { width: 12px; height: 12px; margin: 0; accent-color: #38bdf8; }
+  .proto-btn {
+    border: 1px solid #334155; background: #111c31; color: #cbd5e1;
+    border-radius: 7px; padding: 4px 9px; font-size: 11.5px; white-space: nowrap;
+  }
+  .proto-btn:hover { background: #1b2a45; border-color: #475569; }
+
+  /* ==================== 页面头 ==================== */
+  .shell { max-width: 1280px; margin: 0 auto; padding: 26px 24px 56px; }
+  .wb-head { display: flex; align-items: flex-end; flex-wrap: wrap; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+  .wb-head h1 { margin: 0; font-size: 26px; line-height: 1.2; font-weight: 750; letter-spacing: -.6px; }
+  .wb-head p { margin: 5px 0 0; font-size: 11.5px; color: var(--ink-3); }
+  .wb-head p b { color: var(--primary-deep); }
+  .wb-actions { display: flex; align-items: center; gap: 8px; }
+  .btn { height: 33px; padding: 0 13px; border-radius: 9px; border: 1px solid var(--line); background: #fff; color: #475569; font-size: 12px; font-weight: 600; }
+  .btn:hover { border-color: #cbd5e1; }
+  .btn.primary { border-color: var(--primary); background: var(--primary); color: #fff; box-shadow: 0 5px 12px -6px rgba(22, 119, 255, .65); }
+  .btn.primary:hover { background: #0b63d1; }
+
+  .mode-banner {
+    display: flex; align-items: flex-start; gap: 11px;
+    padding: 11px 14px; margin-bottom: 4px;
+    border: 1px solid #d4e6ff; border-radius: 13px;
+    background: #ecf5ff;
+  }
+  .mode-badge { flex: none; margin-top: 1px; padding: 2px 8px; border-radius: 99px; background: var(--primary); color: #fff; font-size: 10.5px; font-weight: 700; white-space: nowrap; }
+  .mode-copy { margin: 0; color: #3c577a; font-size: 12px; line-height: 1.65; }
+  .mode-copy b { color: #0b4088; }
+  .mode-copy .sep { margin: 0 5px; color: #9ab7dd; }
+
+  .legend-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 22px; padding: 9px 2px 13px; color: var(--ink-3); font-size: 11px; }
+  .legend-item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .swatch { display: inline-block; width: 27px; height: 0; }
+  .swatch.rose { border-top: 2px dashed var(--rose); }
+  .swatch.blue { border-top: 1px dashed rgba(22, 119, 255, .55); }
+  .swatch.green { position: relative; width: 27px; height: 17px; border-left: 1px solid var(--green); margin-left: 2px; }
+  .swatch.green::before, .swatch.green::after { content: ""; position: absolute; left: -3px; width: 6px; height: 1px; background: var(--green); }
+  .swatch.green::before { top: 0; }
+  .swatch.green::after { bottom: 0; }
+
+  /* ==================== 工作台舞台 ==================== */
+  .stage {
+    position: relative;
+    padding: 0 18px 20px;
+    border: 1px solid var(--line); border-radius: 20px;
+    background: #fbfdff;
+    box-shadow: 0 22px 52px -42px rgba(15, 23, 42, .36);
+  }
+  .stage-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 51px; padding: 0 3px; }
+  .stage-title { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; color: var(--ink-2); font-size: 12px; font-weight: 650; }
+  .editing-pill { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 99px; border: 1px solid #cfe0ff; background: #e8f1ff; color: #1d4ed8; font-size: 10.5px; font-weight: 650; }
+  .stage-title .hint { color: var(--ink-4); font-size: 10.5px; font-weight: 400; }
+  #status { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 3px 8px; border-radius: 99px; color: var(--ink-3); font-size: 10.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #status .status-dot { width: 6px; height: 6px; border-radius: 50%; background: #cbd5e1; flex: none; }
+  #status[data-tone="active"] { color: #1d4ed8; background: #eff6ff; }
+  #status[data-tone="active"] .status-dot { background: var(--primary); }
+  #status[data-tone="aligned"] { color: #be123c; background: var(--rose-soft); font-weight: 650; }
+  #status[data-tone="aligned"] .status-dot { background: var(--rose); }
+  #status[data-tone="saved"] { color: #047857; background: var(--green-soft); }
+  #status[data-tone="saved"] .status-dot { background: var(--green); }
+
+  .grid {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    grid-auto-rows: 20px;
+    grid-auto-flow: dense;
+    gap: 16px;
+    align-items: stretch;
+  }
+
+  /* ==================== 卡片 ==================== */
+  .wcard {
+    position: relative;
+    display: flex; flex-direction: column;
+    min-width: 0; min-height: 0;
+    overflow: hidden;
+    border: 1px solid #e6ecf5; border-radius: 14px;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+    transition: box-shadow .15s ease, border-color .15s ease;
+  }
+  .wcard.is-resizing { z-index: 45; border-color: #8ebcff; box-shadow: 0 0 0 2px rgba(22, 119, 255, .22), 0 18px 34px -22px rgba(22, 119, 255, .5); }
+  .wcard.peer-aligned { border-color: #fb7185; box-shadow: inset 0 0 0 1px rgba(225, 29, 72, .18), 0 1px 2px rgba(15, 23, 42, .04); }
+
+  .wcard-chrome {
+    display: flex; align-items: center; flex: none;
+    height: 28px; padding: 0 6px 0 8px; gap: 5px;
+    border-bottom: 1px dashed #e4eaf3; background: #f8fafc;
+    color: #7a8aa0; font-size: 10.5px; user-select: none;
+  }
+  .wcard.is-resizing .wcard-chrome { background: #f0f7ff; border-color: #bfdbff; }
+  .grip { display: inline-flex; align-items: center; gap: 2px; color: #5e6f85; font-weight: 650; white-space: nowrap; cursor: grab; }
+  .grip svg { width: 12px; height: 12px; display: block; }
+  .chrome-kind { color: #94a3b8; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chrome-spacer { flex: 1; }
+  .chrome-height {
+    padding: 1px 5px; border: 1px solid #d6e6ff; border-radius: 5px;
+    background: #eff6ff; color: #1d4ed8; font-size: 10px; font-weight: 650;
+    font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer;
+  }
+  .chrome-height:hover { background: #e3efff; }
+  .wcard.is-resizing .chrome-height { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .chrome-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 20px; height: 20px; flex: none; padding: 0;
+    border: 0; border-radius: 5px; background: transparent; color: #94a3b8; font-size: 11px;
+  }
+  .chrome-btn:hover { background: #e8eef6; color: #475569; }
+
+  .wcard-body { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; padding: 10px 13px 6px; overflow: hidden; }
+
+  .resize-handle {
+    position: relative; flex: none; height: 18px;
+    display: flex; align-items: center; justify-content: center;
+    border-top: 1px dashed #e7edf6; background: #fcfdff;
+    cursor: ns-resize; outline: none;
+  }
+  .resize-handle:hover, .resize-handle:focus-visible, .wcard.is-resizing .resize-handle { background: #eef6ff; border-color: #b6d6ff; }
+  .resize-handle:focus-visible { box-shadow: inset 0 0 0 2px rgba(22, 119, 255, .35); }
+  .handle-bar { width: 36px; height: 4px; border-radius: 99px; background: #cbd7e6; transition: width .15s ease, background .15s ease; }
+  .resize-handle:hover .handle-bar, .resize-handle:focus-visible .handle-bar, .wcard.is-resizing .handle-bar { width: 54px; background: var(--primary); }
+  .handle-hint { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); color: #a8b6c8; font-size: 9px; letter-spacing: .2px; pointer-events: none; }
+  .stage.is-interacting .handle-hint { opacity: 0; }
+
+  /* ==================== 参考线浮层 ==================== */
+  .guide-layer { position: absolute; inset: 0; z-index: 60; pointer-events: none; }
+  .guide-line { position: absolute; height: 0; }
+  .guide-line.track { border-top: 1px dashed rgba(22, 119, 255, .22); }
+  .guide-line.on-track { border-top: 1.5px dashed rgba(22, 119, 255, .68); }
+  .guide-line.align { border-top: 2px dashed var(--rose); filter: drop-shadow(0 0 2px rgba(225, 29, 72, .16)); }
+  .guide-line.align::before, .guide-line.align::after { content: ""; position: absolute; top: -4px; width: 6px; height: 6px; border-radius: 50%; background: var(--rose); }
+  .guide-line.align::before { left: -3px; }
+  .guide-line.align::after { right: -3px; }
+
+  .guide-label {
+    position: absolute; right: 4px; bottom: 5px;
+    display: inline-flex; align-items: center; gap: 4px;
+    max-width: 70vw; padding: 2px 8px; border-radius: 99px;
+    background: #fff1f4; border: 1px solid #fecdd3; color: #be123c;
+    font-size: 10.5px; font-weight: 650; line-height: 1.5; white-space: nowrap;
+    box-shadow: 0 3px 8px -4px rgba(225, 29, 72, .36);
+  }
+  .guide-line.on-track .guide-label { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; box-shadow: none; }
+
+  .gap-ruler { position: absolute; width: 0; border-left: 1px solid #10b981; z-index: 62; }
+  .gap-ruler::before, .gap-ruler::after { content: ""; position: absolute; left: -3px; width: 7px; height: 1px; background: #10b981; }
+  .gap-ruler::before { top: 0; }
+  .gap-ruler::after { bottom: 0; }
+  .gap-label {
+    position: absolute; left: 8px; top: 50%; transform: translateY(-50%);
+    padding: 1px 6px; border-radius: 99px;
+    background: var(--green-soft); border: 1px solid #a7f3d0; color: #047857;
+    font-size: 10px; font-weight: 700; line-height: 1.5; white-space: nowrap;
+    box-shadow: 0 2px 5px -3px rgba(5, 150, 105, .4);
+  }
+
+  .live-bubble {
+    position: absolute; z-index: 63; transform: translate(-50%, -100%);
+    padding: 3px 8px; border-radius: 7px;
+    background: #0f172a; color: #fff;
+    font-size: 10.5px; font-weight: 650; line-height: 1.5; white-space: nowrap;
+    box-shadow: 0 6px 16px -7px rgba(15, 23, 42, .65);
+  }
+  .live-bubble::after { content: ""; position: absolute; left: 50%; top: 100%; transform: translateX(-50%); border: 4px solid transparent; border-top-color: #0f172a; }
+
+  /* ==================== 卡片内部内容（示意） ==================== */
+  .wc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex: none; }
+  .wc-head h3 { margin: 0; color: #172033; font-size: 12.5px; font-weight: 700; line-height: 1.35; letter-spacing: -.05px; }
+  .wc-head p { margin: 2px 0 0; color: #98a7b9; font-size: 9.5px; line-height: 1.4; }
+  .pill { display: inline-flex; align-items: center; flex: none; padding: 1px 6px; border-radius: 99px; font-size: 9.5px; font-weight: 650; white-space: nowrap; }
+  .pill.green { background: #ecfdf5; color: #047857; border: 1px solid #c7f0de; }
+  .pill.amber { background: #fffbeb; color: #b45309; border: 1px solid #fde7b5; }
+  .pill.blue { background: #eff6ff; color: #1d4ed8; border: 1px solid #d5e6ff; }
+  .num-xl { margin-top: 8px; font-size: 30px; line-height: 1.1; font-weight: 750; letter-spacing: -1.2px; color: #0f172a; font-variant-numeric: tabular-nums; }
+  .num-meta { margin-top: 3px; display: flex; align-items: center; gap: 5px; color: #94a3b8; font-size: 10px; }
+  .up { color: #059669; font-weight: 700; }
+  .spark-wrap { display: flex; flex: 1 1 auto; flex-direction: column; justify-content: flex-end; min-height: 0; margin-top: 6px; }
+  .spark { display: block; flex: 1 1 56px; width: 100%; min-height: 42px; overflow: visible; }
+  .spark-axis { display: flex; justify-content: space-between; padding-top: 2px; color: #a7b4c4; font-size: 9px; }
+
+  .kpi-number { margin-top: 11px; font-size: 38px; line-height: 1.05; font-weight: 760; letter-spacing: -1.7px; color: #0f172a; font-variant-numeric: tabular-nums; }
+  .kpi-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: auto; }
+  .kpi-stat { padding: 6px 8px; border: 1px solid #edf2f8; border-radius: 9px; background: #fbfdff; }
+  .kpi-stat span { display: block; color: #94a3b8; font-size: 9px; line-height: 1.4; }
+  .kpi-stat b { display: block; margin-top: 1px; color: #334155; font-size: 14px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+
+  .todo-list { list-style: none; margin: 7px 0 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+  .todo { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+  .todo-dot { flex: none; width: 5px; height: 5px; margin-top: 4px; border-radius: 50%; background: #f59e0b; }
+  .todo-dot.blue { background: #3b82f6; }
+  .todo-copy { min-width: 0; flex: 1; font-size: 10.5px; line-height: 1.45; color: #40536b; }
+  .todo-copy b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #27374d; font-weight: 600; }
+  .todo-copy small { display: block; color: #9aa9ba; font-size: 9px; }
+  .todo-go { flex: none; color: #c0ccda; font-size: 13px; line-height: 1.15; }
+
+  .res-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 7px; }
+  .res-item { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 4px 5px; border: 1px solid #edf2f8; border-radius: 7px; background: #fcfdff; color: #475569; font-size: 9.5px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .res-ico { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; flex: none; border-radius: 4px; font-size: 8.5px; font-weight: 700; }
+  .res-ico.kb { background: #eef6ff; color: #2563eb; }
+  .res-ico.ds { background: #ecfdf5; color: #059669; }
+  .res-ico.share { background: #f5f3ff; color: #7c3aed; }
+  .res-foot { margin-top: auto; padding-top: 5px; color: #3b82f6; font-size: 9.5px; }
+  .res-foot b { font-weight: 600; }
+
+  .quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 7px; }
+  .quick-item { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 5px 6px; border: 1px solid #edf2f8; border-radius: 8px; background: #fcfdff; color: #42556c; font-size: 10px; white-space: nowrap; overflow: hidden; }
+  .quick-item i { display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; flex: none; border-radius: 5px; background: #eff6ff; color: #2563eb; font-size: 9px; font-style: normal; font-weight: 700; }
+  .quick-item:nth-child(2) i { background: #ecfdf5; color: #059669; }
+  .quick-item:nth-child(3) i { background: #f5f3ff; color: #7c3aed; }
+  .quick-item:nth-child(4) i { background: #fffbeb; color: #b45309; }
+
+  .embed-frame { display: flex; flex: 1; flex-direction: column; min-height: 0; margin-top: 6px; overflow: hidden; border: 1px solid #e4ebf4; border-radius: 10px; background: #f8fbff; }
+  .embed-bar { display: flex; align-items: center; gap: 5px; flex: none; padding: 4px 8px; border-bottom: 1px solid #e8eef7; background: #fff; color: #72839a; font-size: 9px; white-space: nowrap; overflow: hidden; }
+  .embed-dots { display: inline-flex; gap: 2px; flex: none; }
+  .embed-dots i { width: 4px; height: 4px; border-radius: 50%; background: #d7e1ee; }
+  .embed-url { overflow: hidden; text-overflow: ellipsis; }
+  .embed-content { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 8px 10px; gap: 5px; }
+  .embed-content h4 { margin: 0; color: #1d334e; font-size: 12px; font-weight: 700; }
+  .embed-content p { margin: 0; color: #8fa1b5; font-size: 9.5px; }
+  .embed-bars { display: flex; align-items: flex-end; gap: 5px; flex: 1; min-height: 24px; padding-top: 3px; }
+  .embed-bars i { flex: 1; border-radius: 3px 3px 0 0; background: #dbeafe; }
+  .embed-bars i:nth-child(4n + 1) { background: #93c5fd; }
+  .embed-bars i:nth-child(4n + 3) { background: #bfdbfe; }
+  .embed-legend { display: flex; justify-content: space-between; color: #9fb0c3; font-size: 8.5px; }
+
+  .notes-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+  .notes-list li { position: relative; padding-left: 10px; color: #4a5c73; font-size: 10px; line-height: 1.45; }
+  .notes-list li::before { content: ""; position: absolute; left: 1px; top: 5px; width: 4px; height: 4px; border-radius: 50%; background: #a5b7cd; }
+  .notes-list li b { color: #2b3c51; font-weight: 600; }
+  .notes-date { margin-top: auto; padding-top: 5px; color: #a0adbd; font-size: 9px; }
+
+  /* ==================== 取舍说明 ==================== */
+  .notes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 18px; }
+  .note-card { padding: 14px 15px; border: 1px solid var(--line); border-radius: 14px; background: #fff; }
+  .note-index { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 7px; background: #eff6ff; color: #1d4ed8; font-size: 10.5px; font-weight: 700; }
+  .note-card h3 { margin: 9px 0 5px; font-size: 12.5px; font-weight: 700; color: #1a2b40; }
+  .note-card p { margin: 0; color: #66778c; font-size: 11px; line-height: 1.7; }
+  .note-card p + p { margin-top: 5px; }
+  .note-card b { color: #24415f; }
+  .tradeoff { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 14px; padding: 12px 15px; border-radius: 13px; border: 1px solid #e2e8f0; background: #f8fafc; color: #56677c; font-size: 11px; line-height: 1.7; }
+  .tradeoff strong { color: #334155; }
+  .tradeoff .alt { color: #94a3b8; }
+
+  /* ==================== Toast ==================== */
+  #toast {
+    position: fixed; left: 50%; bottom: 24px; z-index: 120;
+    transform: translate(-50%, 16px); opacity: 0; pointer-events: none;
+    padding: 8px 14px; border-radius: 9px;
+    background: #0f172a; color: #fff; font-size: 11.5px; font-weight: 600;
+    box-shadow: 0 14px 30px -12px rgba(15, 23, 42, .5);
+    transition: opacity .18s ease, transform .18s ease;
+  }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  @media (max-width: 980px) {
+    .shell { min-width: 960px; }
+    .notes { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<header class="proto-bar">
+  <div class="proto-brand">
+    <span class="dot"></span>
+    <span>工作台 · 拖高对齐</span>
+    <small>交互原型</small>
+  </div>
+  <div class="proto-tip">拖动任意卡片底部的把手，或聚焦把手后按 ↑ ↓ —— 看对齐参考线怎么出现</div>
+  <div class="proto-controls">
+    <label class="proto-check"><input type="checkbox" id="toggleGuides" checked>对齐参考线</label>
+    <label class="proto-check"><input type="checkbox" id="toggleRuler" checked>16px 间距标尺</label>
+    <label class="proto-check"><input type="checkbox" id="toggleTracks" checked>36px 行轨</label>
+    <button class="proto-btn" type="button" id="demoBtn">自动演示</button>
+    <button class="proto-btn" type="button" id="resetBtn">重置</button>
+  </div>
+</header>
+
+<main class="shell">
+  <div class="wb-head">
+    <div>
+      <h1>我的工作台</h1>
+      <p>综合工作台 · <b>编辑中</b> · 布局修改自动保存</p>
+    </div>
+    <div class="wb-actions">
+      <button class="btn" type="button">＋ 添加组件</button>
+      <button class="btn primary" type="button">完成编辑</button>
+    </div>
+  </div>
+
+  <section class="mode-banner" aria-label="方案 A 说明">
+    <span class="mode-badge">方案 A · 推荐</span>
+    <p class="mode-copy">
+      <b>行轨吸附 + 对齐参考线</b>：宽度沿用 12 栏栅格，高度也按栅格走 —— 20px 行高 + 16px 间距 = <b>36px 一条行轨</b>。
+      每拖一格，卡片底边必定落在行轨上，所以对齐和 16px 间距是「结构性成立」的，参考线只负责把这件事说清楚。
+      <span class="sep">|</span>
+      高度从 12px 步进改为 36px 步进；不再出现行跨度向上取整多出来的那截留白。
+    </p>
+  </section>
+
+  <div class="legend-strip" aria-label="参考线图例">
+    <span class="legend-item"><span class="swatch rose"></span>洋红虚线：底边与其它卡片对齐（同时高亮对方）</span>
+    <span class="legend-item"><span class="swatch green"></span>绿色标尺：固定 16px 间距</span>
+    <span class="legend-item"><span class="swatch blue"></span>浅蓝虚线：36px 行轨吸附点</span>
+  </div>
+
+  <section class="stage" id="stage" aria-label="工作台布局编辑原型">
+    <div class="stage-toolbar">
+      <div class="stage-title">
+        <span class="editing-pill">编辑布局</span>
+        <span>上下拖动卡片底边调整高度</span>
+        <span class="hint">每格 36px · 双击高度标签恢复初始值</span>
+      </div>
+      <div id="status" data-tone="idle" role="status" aria-live="polite">
+        <span class="status-dot"></span>
+        <span id="statusText">按住卡片底部把手上下拖动</span>
+      </div>
+    </div>
+
+    <div class="grid" id="grid">
+
+      <!-- 报表趋势概览 8 栏 -->
+      <article class="wcard" data-id="report" data-name="报表趋势概览" data-span="8" data-rows="8" style="grid-column: span 8; grid-row: span 8;">
+        <div class="wcard-chrome">
+          <span class="grip" title="按住拖拽调整卡片顺序" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>
+            拖拽
+          </span>
+          <span class="chrome-kind">报表</span>
+          <span class="chrome-spacer"></span>
+          <button class="chrome-height" type="button" data-height-tag title="双击恢复初始高度">272px</button>
+          <button class="chrome-btn" type="button" aria-label="配置报表趋势概览" title="配置组件">⚙</button>
+          <button class="chrome-btn" type="button" aria-label="移除报表趋势概览" title="移除卡片">✕</button>
+        </div>
+        <div class="wcard-body">
+          <div class="wc-head">
+            <div>
+              <h3>报表趋势概览</h3>
+              <p>经营分析 · 月度线索转化</p>
+            </div>
+            <span class="pill green">最新快照</span>
+          </div>
+          <div class="num-xl">18,420</div>
+          <div class="num-meta"><span class="up">↑ 12.6%</span><span>较上月</span></div>
+          <div class="spark-wrap">
+            <svg class="spark" viewBox="0 0 640 96" preserveAspectRatio="none" role="img" aria-label="近八个月线索转化趋势">
+              <defs>
+                <linearGradient id="sparkArea" x1="0" x2="0" y1="0" y2="1">
+                  <stop offset="0" stop-color="#60a5fa" stop-opacity=".24"/>
+                  <stop offset="1" stop-color="#60a5fa" stop-opacity=".015"/>
+                </linearGradient>
+              </defs>
+              <g stroke="#eaf0f8" stroke-width="1">
+                <line x1="0" y1="18" x2="640" y2="18"/>
+                <line x1="0" y1="42" x2="640" y2="42"/>
+                <line x1="0" y1="66" x2="640" y2="66"/>
+                <line x1="0" y1="90" x2="640" y2="90"/>
+              </g>
+              <path d="M0 80 L80 72 L160 75 L240 56 L320 62 L400 45 L480 31 L560 38 L640 19 L640 96 L0 96 Z" fill="url(#sparkArea)"/>
+              <path d="M0 80 L80 72 L160 75 L240 56 L320 62 L400 45 L480 31 L560 38 L640 19" fill="none" stroke="#1677ff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+              <circle cx="640" cy="19" r="4" fill="#1677ff" stroke="#fff" stroke-width="2"/>
+            </svg>
+            <div class="spark-axis"><span>5月</span><span>6月</span><span>7月</span><span>8月</span><span>9月</span><span>10月</span><span>11月</span><span>12月</span></div>
+          </div>
+        </div>
+        <div class="resize-handle" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="上下拖拽调整报表趋势概览的高度" aria-valuemin="5" aria-valuemax="26" aria-valuenow="8" title="按住上下拖拽调整高度；双击恢复初始高度">
+          <span class="handle-bar"></span>
+          <span class="handle-hint">上下拖</span>
+        </div>
+      </article>
+
+      <!-- 核心数据指标 4 栏 -->
+      <article class="wcard" data-id="kpi" data-name="核心数据指标" data-span="4" data-rows="8" style="grid-column: span 4; grid-row: span 8;">
+        <div class="wcard-chrome">
+          <span class="grip" title="按住拖拽调整卡片顺序" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>
+            拖拽
+          </span>
+          <span class="chrome-kind">数据指标</span>
+          <span class="chrome-spacer"></span>
+          <button class="chrome-height" type="button" data-height-tag title="双击恢复初始高度">272px</button>
+          <button class="chrome-btn" type="button" aria-label="配置核心数据指标" title="配置组件">⚙</button>
+          <button class="chrome-btn" type="button" aria-label="移除核心数据指标" title="移除卡片">✕</button>
+        </div>
+        <div class="wcard-body">
+          <div class="wc-head">
+            <div>
+              <h3>核心数据指标</h3>
+              <p>今日新增线索</p>
+            </div>
+            <span class="pill blue">日更</span>
+          </div>
+          <div class="kpi-number">1,284</div>
+          <div class="num-meta"><span class="up">↑ 8.4%</span><span>较昨日</span></div>
+          <div class="kpi-stats">
+            <div class="kpi-stat"><span>有效线索</span><b>786</b></div>
+            <div class="kpi-stat"><span>转化率</span><b>18.7%</b></div>
+          </div>
+        </div>
+        <div class="resize-handle" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="上下拖拽调整核心数据指标的高度" aria-valuemin="5" aria-valuemax="26" aria-valuenow="8" title="按住上下拖拽调整高度；双击恢复初始高度">
+          <span class="handle-bar"></span>
+          <span class="handle-hint">上下拖</span>
+        </div>
+      </article>
+
+      <!-- 待我处理 4 栏 -->
+      <article class="wcard" data-id="attention" data-name="待我处理" data-span="4" data-rows="5" style="grid-column: span 4; grid-row: span 5;">
+        <div class="wcard-chrome">
+          <span class="grip" title="按住拖拽调整卡片顺序" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>
+            拖拽
+          </span>
+          <span class="chrome-kind">待办</span>
+          <span class="chrome-spacer"></span>
+          <button class="chrome-height" type="button" data-height-tag title="双击恢复初始高度">164px</button>
+          <button class="chrome-btn" type="button" aria-label="配置待我处理" title="配置组件">⚙</button>
+          <button class="chrome-btn" type="button" aria-label="移除待我处理" title="移除卡片">✕</button>
+        </div>
+        <div class="wcard-body">
+          <div class="wc-head">
+            <h3>待我处理</h3>
+            <span class="pill amber">3 项待确认</span>
+          </div>
+          <ul class="todo-list">
+            <li class="todo">
+              <span class="todo-dot"></span>
+              <span class="todo-copy"><b>「经营分析周报」待你确认</b><small>数据门户 · 10 分钟前</small></span>
+              <span class="todo-go">›</span>
+            </li>
+            <li class="todo">
+              <span class="todo-dot blue"></span>
+              <span class="todo-copy"><b>月度复盘模板 · 权限申请</b><small>资源广场 · 1 小时前</small></span>
+              <span class="todo-go">›</span>
+            </li>
+          </ul>
+        </div>
+        <div class="resize-handle" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="上下拖拽调整待我处理的高度" aria-valuemin="5" aria-valuemax="26" aria-valuenow="5" title="按住上下拖拽调整高度；双击恢复初始高度">
+          <span class="handle-bar"></span>
+          <span class="handle-hint">上下拖</span>
+        </div>
+      </article>
+
+      <!-- 我的资源 4 栏 -->
+      <article class="wcard" data-id="resources" data-name="我的资源" data-span="4" data-rows="5" style="grid-column: span 4; grid-row: span 5;">
+        <div class="wcard-chrome">
+          <span class="grip" title="按住拖拽调整卡片顺序" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>
+            拖拽
+          </span>
+          <span class="chrome-kind">资源</span>
+          <span class="chrome-spacer"></span>
+          <button class="chrome-height" type="button" data-height-tag title="双击恢复初始高度">164px</button>
+          <button class="chrome-btn" type="button" aria-label="配置我的资源" title="配置组件">⚙</button>
+          <button class="chrome-btn" type="button" aria-label="移除我的资源" title="移除卡片">✕</button>
+        </div>
+        <div class="wcard-body">
+          <div class="wc-head">
+            <h3>我的资源</h3>
+            <span class="pill blue">已授权 8</span>
+          </div>
+          <div class="res-grid">
+            <span class="res-item"><i class="res-ico kb">知</i>产品制度库</span>
+            <span class="res-item"><i class="res-ico kb">知</i>客服问答库</span>
+            <span class="res-item"><i class="res-ico ds">数</i>订单明细</span>
+            <span class="res-item"><i class="res-ico share">享</i>经营周报</span>
+          </div>
+          <div class="res-foot"><b>全部资源</b> →</div>
+        </div>
+        <div class="resize-handle" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="上下拖拽调整我的资源的高度" aria-valuemin="5" aria-valuemax="26" aria-valuenow="5" title="按住上下拖拽调整高度；双击恢复初始高度">
+          <span class="handle-bar"></span>
+          <span class="handle-hint">上下拖</span>
+        </div>
+      </article>
+
+      <!-- 快捷入口 4 栏 -->
+      <article class="wcard" data-id="quicklinks" data-name="快捷入口" data-span="4" data-rows="5" style="grid-column: span 4; grid-row: span 5;">
+        <div class="wcard-chrome">
+          <span class="grip" title="按住拖拽调整卡片顺序" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>
+            拖拽
+          </span>
+          <span class="chrome-kind">快捷入口</span>
+          <span class="chrome-spacer"></span>
+          <button class="chrome-height" type="button" data-height-tag title="双击恢复初始高度">164px</button>
+          <button class="chrome-btn" type="button" aria-label="配置快捷入口" title="配置组件">⚙</button>
+          <button class="chrome-btn" type="button" aria-label="移除快捷入口" title="移除卡片">✕</button>
+        </div>
+        <div class="wcard-body">
+          <div class="wc-head">
+            <h3>快捷入口</h3>
+            <span class="pill blue">4 个</span>
+          </div>
+          <div class="quick-grid">
+            <span class="quick-item"><i>任</i>新建任务</span>
+            <span class="quick-item"><i>数</i>数据门户</span>
+            <span class="quick-item"><i>知</i>知识库</span>
+            <span class="quick-item"><i>启</i>场景启动台</span>
+          </div>
+        </div>
+        <div class="resize-handle" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="上下拖拽调整快捷入口的高度" aria-valuemin="5" aria-valuemax="26" aria-valuenow="5" title="按住上下拖拽调整高度；双击恢复初始高度">
+          <span class="handle-bar"></span>
+          <span class="handle-hint">上下拖</span>
+        </div>
+      </article>
+
+      <!-- 工作周报 · 嵌入网页 8 栏 -->
+      <article class="wcard" data-id="embed" data-name="工作周报 · 嵌入网页" data-span="8" data-rows="7" style="grid-column: span 8; grid-row: span 7;">
+        <div class="wcard-chrome">
+          <span class="grip" title="按住拖拽调整卡片顺序" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>
+            拖拽
+          </span>
+          <span class="chrome-kind">嵌入网页</span>
+          <span class="chrome-spacer"></span>
+          <button class="chrome-height" type="button" data-height-tag title="双击恢复初始高度">236px</button>
+          <button class="chrome-btn" type="button" aria-label="配置工作周报" title="配置组件">⚙</button>
+          <button class="chrome-btn" type="button" aria-label="移除工作周报" title="移除卡片">✕</button>
+        </div>
+        <div class="wcard-body">
+          <div class="wc-head">
+            <div>
+              <h3>工作周报 · 嵌入网页</h3>
+              <p>团队空间 / 月度经营复盘</p>
+            </div>
+            <span class="pill green">实时同步</span>
+          </div>
+          <div class="embed-frame">
+            <div class="embed-bar">
+              <span class="embed-dots"><i></i><i></i><i></i></span>
+              <span class="embed-url">/s/weekly-business-review · 只读</span>
+            </div>
+            <div class="embed-content">
+              <h4>11 月经营复盘</h4>
+              <p>从线索到回款的月度观察</p>
+              <div class="embed-bars" aria-hidden="true">
+                <i style="height:42%"></i><i style="height:56%"></i><i style="height:50%"></i><i style="height:72%"></i>
+                <i style="height:64%"></i><i style="height:82%"></i><i style="height:70%"></i><i style="height:96%"></i>
+              </div>
+              <div class="embed-legend"><span>5 月</span><span>8 月</span><span>12 月</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="resize-handle" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="上下拖拽调整工作周报的高度" aria-valuemin="5" aria-valuemax="26" aria-valuenow="7" title="按住上下拖拽调整高度；双击恢复初始高度">
+          <span class="handle-bar"></span>
+          <span class="handle-hint">上下拖</span>
+        </div>
+      </article>
+
+      <!-- 本周工作笔记 4 栏 -->
+      <article class="wcard" data-id="notes" data-name="本周工作笔记" data-span="4" data-rows="7" style="grid-column: span 4; grid-row: span 7;">
+        <div class="wcard-chrome">
+          <span class="grip" title="按住拖拽调整卡片顺序" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>
+            拖拽
+          </span>
+          <span class="chrome-kind">便签</span>
+          <span class="chrome-spacer"></span>
+          <button class="chrome-height" type="button" data-height-tag title="双击恢复初始高度">236px</button>
+          <button class="chrome-btn" type="button" aria-label="配置本周工作笔记" title="配置组件">⚙</button>
+          <button class="chrome-btn" type="button" aria-label="移除本周工作笔记" title="移除卡片">✕</button>
+        </div>
+        <div class="wcard-body">
+          <div class="wc-head">
+            <h3>本周工作笔记</h3>
+            <span class="pill blue">便签</span>
+          </div>
+          <ul class="notes-list">
+            <li><b>周三前</b>：对齐 12 月经营分析口径，同步给数据门户。</li>
+            <li><b>周五</b>：把 Q4 线索转化看板整理成固化报表。</li>
+            <li>跟进客服问答库的授权申请，补充 2 个高频问题。</li>
+          </ul>
+          <div class="notes-date">更新于 2026-12-26</div>
+        </div>
+        <div class="resize-handle" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="上下拖拽调整本周工作笔记的高度" aria-valuemin="5" aria-valuemax="26" aria-valuenow="7" title="按住上下拖拽调整高度；双击恢复初始高度">
+          <span class="handle-bar"></span>
+          <span class="handle-hint">上下拖</span>
+        </div>
+      </article>
+
+    </div>
+
+    <div class="guide-layer" id="guideLayer" aria-hidden="true"></div>
+  </section>
+
+  <section class="notes" aria-label="方案说明">
+    <article class="note-card">
+      <span class="note-index">01</span>
+      <h3>先让「对齐」成为结构</h3>
+      <p>现在的高度按 12px 吸附，但栅格行跨度按 36px 向上取整，卡片外框的高度往往不等于行轨整格，实际留白就会忽大忽小 —— 多看一条参考线也解决不了「对不齐」。</p>
+      <p>把拖拽步进换成 <b>36px 行轨</b>（20px 行高 + 16px gap），卡片正好填满自己的网格区域。<b>底边只有落在同一条轨上，才能说对齐。</b></p>
+    </article>
+    <article class="note-card">
+      <span class="note-index">02</span>
+      <h3>拖拽中给三种反馈</h3>
+      <p><b>行轨线</b>全程淡淡的铺开，让你知道每一格会停在哪；<b>洋红虚线</b>只有底边与其它卡片真正对齐时才亮，并高亮对方。</p>
+      <p><b>绿色标尺</b>量出下方卡片间距，正常永远是 16px；松手后参考线消失，布局按行轨重新排好。</p>
+    </article>
+    <article class="note-card">
+      <span class="note-index">03</span>
+      <h3>操作和现在一样</h3>
+      <p>还是拖卡片底部把手；双击把手/高度标签可恢复初始值。键盘聚焦把手后 ↑ ↓ 也能逐格调整。</p>
+      <p><b>取舍：</b>高度粒度从 12px 变粗到 36px 一档，换来确定性的对齐与恒定 16px 间距。宽 12 栏、高 36 轨，是同一套栅格语言。<b>落地备注：</b>仍沿用现有 height_px 字段承载卡片外框高度，不新增表结构。</p>
+    </article>
+  </section>
+
+  <div class="tradeoff">
+    <strong>备选 · 方案 B（不推荐先做）：</strong>
+    <span>保留 12px 自由高度，在临近他人底边 ±8px 内磁吸并显示参考线。手感更细，但只对齐了那一张卡，其余间距仍由行跨度取整决定，<span class="alt">不保证全局一致</span>。</span>
+  </div>
+</main>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  var ROW_UNIT = 20;
+  var GAP = 16;
+  var GRID_STEP = ROW_UNIT + GAP; // 36px 一条行轨
+  var MIN_ROWS = 5;
+  var MAX_ROWS = 26;
+
+  var stage = document.getElementById("stage");
+  var grid = document.getElementById("grid");
+  var guideLayer = document.getElementById("guideLayer");
+  var statusEl = document.getElementById("status");
+  var statusText = document.getElementById("statusText");
+  var toastEl = document.getElementById("toast");
+  var toggleGuides = document.getElementById("toggleGuides");
+  var toggleRuler = document.getElementById("toggleRuler");
+  var toggleTracks = document.getElementById("toggleTracks");
+  var cards = Array.prototype.slice.call(document.querySelectorAll(".wcard"));
+  var initialRows = new Map();
+
+  var drag = null;
+  var activeCard = null;
+  var toastTimer = 0;
+  var statusTimer = 0;
+  var demoTimers = [];
+  var demoBusy = false;
+
+  function clamp(value, min, max) {
+    return Math.max(min, Math.min(max, value));
+  }
+
+  function heightForRows(rows) {
+    return rows * ROW_UNIT + (rows - 1) * GAP; // 36n - 16
+  }
+
+  function applyRows(card, rows) {
+    var n = clamp(Math.round(rows), MIN_ROWS, MAX_ROWS);
+    var h = heightForRows(n);
+    card.dataset.rows = String(n);
+    card.style.gridRow = "span " + n + " / span " + n;
+    var tag = card.querySelector("[data-height-tag]");
+    if (tag) {
+      tag.textContent = h + "px";
+      tag.title = "当前 " + n + " 行轨 · 外框高度 " + h + "px（双击恢复初始值）";
+    }
+    var handle = card.querySelector(".resize-handle");
+    if (handle) handle.setAttribute("aria-valuenow", String(n));
+    return n;
+  }
+
+  cards.forEach(function (card) {
+    initialRows.set(card, Number(card.dataset.rows));
+    applyRows(card, Number(card.dataset.rows));
+  });
+
+  function setStatus(text, tone) {
+    statusText.textContent = text;
+    statusEl.dataset.tone = tone || "idle";
+  }
+
+  function showToast(text) {
+    window.clearTimeout(toastTimer);
+    toastEl.textContent = text;
+    toastEl.classList.add("show");
+    toastTimer = window.setTimeout(function () {
+      toastEl.classList.remove("show");
+    }, 1800);
+  }
+
+  function stageRect() {
+    return stage.getBoundingClientRect();
+  }
+
+  function rectOf(card, sr) {
+    var r = card.getBoundingClientRect();
+    return { left: r.left - sr.left, right: r.right - sr.left, top: r.top - sr.top, bottom: r.bottom - sr.top, width: r.width, height: r.height };
+  }
+
+  function make(tag, className, text) {
+    var el = document.createElement(tag);
+    el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
+  function clearGuides() {
+    guideLayer.replaceChildren();
+    cards.forEach(function (c) { c.classList.remove("peer-aligned"); });
+  }
+
+  /**
+   * 根据当前真实 DOM 布局重画所有参考线。
+   * 返回本次是否找到了「底边对齐」的对象。
+   */
+  function renderGuides(card) {
+    clearGuides();
+    if (!card) return { aligned: [], gap: null };
+
+    var sr = stageRect();
+    var gr = grid.getBoundingClientRect();
+    var gridLeft = gr.left - sr.left;
+    var gridWidth = gr.width;
+    var gridTop = gr.top - sr.top;
+    var me = rectOf(card, sr);
+    var others = cards.filter(function (c) { return c !== card; }).map(function (c) {
+      var b = rectOf(c, sr);
+      b.card = c;
+      b.name = c.dataset.name || "";
+      return b;
+    });
+
+    // 36px 行轨：从上到下铺淡线（可吸附的底边位置 = 36n - 16）
+    if (toggleTracks.checked) {
+      for (var n = 1; n <= 80; n++) {
+        var y = gridTop + GRID_STEP * n - GAP;
+        if (y > gr.bottom - sr.top + 0.5) break;
+        var track = make("div", "guide-line track");
+        track.style.top = y + "px";
+        track.style.left = gridLeft + "px";
+        track.style.width = gridWidth + "px";
+        guideLayer.appendChild(track);
+      }
+    }
+
+    var aligned = others.filter(function (o) {
+      return Math.abs(o.bottom - me.bottom) < 1.2;
+    });
+
+    // 底边对齐：贯穿全宽的洋红虚线与名牌
+    if (toggleGuides.checked) {
+      var line = make("div", "guide-line " + (aligned.length ? "align" : "on-track"));
+      line.style.top = (me.bottom - 1) + "px";
+      line.style.left = gridLeft + "px";
+      line.style.width = gridWidth + "px";
+
+      var label = make("span", "guide-label");
+      if (aligned.length) {
+        var names = aligned.map(function (o) { return o.name; }).filter(Boolean);
+        label.textContent = aligned.length === 1
+          ? "底边对齐 · " + names[0]
+          : "底边对齐 · 与 " + aligned.length + " 张卡片";
+        aligned.forEach(function (o) { o.card.classList.add("peer-aligned"); });
+      } else {
+        label.textContent = "已对齐行轨 · " + Number(card.dataset.rows) + " 行";
+      }
+      line.appendChild(label);
+      guideLayer.appendChild(line);
+    }
+
+    // 16px 间距标尺：只看与当前卡横向重叠的最近一张下方卡片
+    var below = others.filter(function (o) {
+      return o.left < me.right - 1 && o.right > me.left + 1 && o.top > me.bottom + 0.5;
+    }).sort(function (a, b) { return a.top - b.top; })[0];
+    var gap = below ? Math.round(below.top - me.bottom) : null;
+
+    if (toggleRuler.checked && below && gap !== null && gap > 0 && gap < 120) {
+      var ruler = make("div", "gap-ruler");
+      ruler.style.left = Math.min(me.right - 8, me.left + 24) + "px";
+      ruler.style.top = me.bottom + "px";
+      ruler.style.height = gap + "px";
+      ruler.appendChild(make("span", "gap-label", "间距 " + gap + "px"));
+      guideLayer.appendChild(ruler);
+    }
+
+    // 靠近把手的高度浮标
+    var bubble = make("div", "live-bubble", "高度 " + Math.round(me.height) + "px · " + Number(card.dataset.rows) + " 行");
+    bubble.style.left = (me.left + me.width / 2) + "px";
+    bubble.style.top = (me.bottom - 6) + "px";
+    guideLayer.appendChild(bubble);
+
+    if (aligned.length) {
+      setStatus("与「" + aligned[0].name + "」底边对齐" + (aligned.length > 1 ? " 等 " + aligned.length + " 张" : ""), "aligned");
+    } else if (gap === 16) {
+      setStatus("行轨 " + Number(card.dataset.rows) + " 行 · 下方间距 16px", "active");
+    } else {
+      setStatus("行轨 " + Number(card.dataset.rows) + " 行 · " + Math.round(me.height) + "px", "active");
+    }
+
+    return { aligned: aligned, gap: gap };
+  }
+
+  function stopDemo() {
+    demoTimers.forEach(function (t) { window.clearTimeout(t); });
+    demoTimers = [];
+    demoBusy = false;
+    document.getElementById("demoBtn").textContent = "自动演示";
+  }
+
+  function clearInteraction() {
+    activeCard = null;
+    stage.classList.remove("is-interacting");
+    cards.forEach(function (c) { c.classList.remove("is-resizing"); });
+    clearGuides();
+  }
+
+  function persistStatus(card) {
+    var h = heightForRows(Number(card.dataset.rows));
+    setStatus("已保存 · " + Number(card.dataset.rows) + " 行 · " + h + "px", "saved");
+    window.clearTimeout(statusTimer);
+    statusTimer = window.setTimeout(function () {
+      if (!drag && !activeCard) setStatus("按住卡片底部把手上下拖动", "idle");
+    }, 2400);
+  }
+
+  function finishResize(commit) {
+    if (!drag) return;
+    var card = drag.card;
+    var changed = Number(card.dataset.rows) !== drag.startRows;
+    if (!commit && changed) applyRows(card, drag.startRows);
+    window.clearTimeout(statusTimer);
+    drag = null;
+    document.body.style.userSelect = "";
+    document.body.style.cursor = "";
+    clearInteraction();
+    if (commit && changed) {
+      persistStatus(card);
+      showToast("已按 36px 行轨保存 · " + Number(card.dataset.rows) + " 行 · " + heightForRows(Number(card.dataset.rows)) + "px");
+    } else {
+      setStatus("按住卡片底部把手上下拖动", "idle");
+    }
+  }
+
+  window.addEventListener("pointermove", function (e) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    var deltaY = e.clientY - drag.startY;
+    if (Math.abs(deltaY) < 4) return;
+    var next = clamp(drag.startRows + Math.round(deltaY / GRID_STEP), MIN_ROWS, MAX_ROWS);
+    if (next !== drag.lastRows) {
+      drag.lastRows = next;
+      applyRows(drag.card, next);
+      renderGuides(drag.card);
+    }
+    e.preventDefault();
+  });
+
+  window.addEventListener("pointerup", function (e) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    finishResize(true);
+  });
+
+  window.addEventListener("pointercancel", function (e) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    finishResize(false);
+  });
+
+  window.addEventListener("blur", function () {
+    if (drag) finishResize(false);
+  });
+
+  cards.forEach(function (card) {
+    var handle = card.querySelector(".resize-handle");
+
+    handle.addEventListener("pointerdown", function (e) {
+      if (e.button !== 0 || drag) return;
+      stopDemo();
+      drag = {
+        card: card,
+        pointerId: e.pointerId,
+        startY: e.clientY,
+        startRows: Number(card.dataset.rows),
+        lastRows: Number(card.dataset.rows)
+      };
+      activeCard = card;
+      window.clearTimeout(statusTimer);
+      try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+      stage.classList.add("is-interacting");
+      card.classList.add("is-resizing");
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = "ns-resize";
+      renderGuides(card);
+      e.preventDefault();
+    });
+
+    handle.addEventListener("dblclick", function (e) {
+      e.preventDefault();
+      stopDemo();
+      applyRows(card, initialRows.get(card));
+      clearInteraction();
+      setStatus("已恢复初始高度 · " + Number(card.dataset.rows) + " 行", "saved");
+      window.clearTimeout(statusTimer);
+      statusTimer = window.setTimeout(function () { setStatus("按住卡片底部把手上下拖动", "idle"); }, 2200);
+    });
+
+    handle.addEventListener("keydown", function (e) {
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      e.preventDefault();
+      stopDemo();
+      activeCard = card;
+      stage.classList.add("is-interacting");
+      cards.forEach(function (c) { c.classList.remove("is-resizing"); });
+      card.classList.add("is-resizing");
+      var next = clamp(Number(card.dataset.rows) + (e.key === "ArrowDown" ? 1 : -1), MIN_ROWS, MAX_ROWS);
+      applyRows(card, next);
+      renderGuides(card);
+    });
+
+    handle.addEventListener("blur", function () {
+      if (!drag) {
+        clearInteraction();
+        setStatus("按住卡片底部把手上下拖动", "idle");
+      }
+    });
+
+    var heightTag = card.querySelector(".chrome-height");
+    if (heightTag) {
+      heightTag.addEventListener("dblclick", function (e) {
+        e.preventDefault();
+        applyRows(card, initialRows.get(card));
+        clearInteraction();
+      });
+    }
+  });
+
+  toggleGuides.addEventListener("change", function () {
+    if (activeCard) renderGuides(activeCard);
+  });
+  toggleRuler.addEventListener("change", function () {
+    if (activeCard) renderGuides(activeCard);
+  });
+  toggleTracks.addEventListener("change", function () {
+    if (activeCard) renderGuides(activeCard);
+  });
+
+  document.getElementById("resetBtn").addEventListener("click", function () {
+    stopDemo();
+    window.clearTimeout(statusTimer);
+    if (drag) drag = null;
+    document.body.style.userSelect = "";
+    document.body.style.cursor = "";
+    cards.forEach(function (card) { applyRows(card, initialRows.get(card)); });
+    clearInteraction();
+    setStatus("按住卡片底部把手上下拖动", "idle");
+    showToast("已重置演示");
+  });
+
+  /* ---------- 自动演示：找一格与其它卡片底边对齐的行数，逐步吸附过去 ---------- */
+  function findAlignedRows(card, fromRows) {
+    var current = Number(card.dataset.rows);
+    var matches = [];
+    for (var n = MIN_ROWS; n <= MAX_ROWS; n++) {
+      if (n === current) continue;
+      applyRows(card, n);
+      var sr = stageRect();
+      var me = rectOf(card, sr);
+      var hasPeer = cards.some(function (c) {
+        if (c === card) return false;
+        var o = rectOf(c, sr);
+        return Math.abs(o.bottom - me.bottom) < 1.2;
+      });
+      if (hasPeer) matches.push(n);
+    }
+    applyRows(card, current);
+    matches.sort(function (a, b) { return Math.abs(a - fromRows) - Math.abs(b - fromRows); });
+    return matches;
+  }
+
+  function runDemo() {
+    if (demoBusy) return;
+    stopDemo();
+    demoBusy = true;
+    document.getElementById("demoBtn").textContent = "演示中…";
+    cards.forEach(function (card) { applyRows(card, initialRows.get(card)); });
+
+    var card = cards.filter(function (c) { return c.dataset.id === "report"; })[0] || cards[0];
+    var from = Number(card.dataset.rows);
+    var matches = findAlignedRows(card, from);
+    var target = matches.length ? matches[0] : null;
+    if (target === null) { stopDemo(); showToast("没有找到可对齐的行数"); return; }
+
+    activeCard = card;
+    stage.classList.add("is-interacting");
+    cards.forEach(function (c) { c.classList.remove("is-resizing"); });
+    card.classList.add("is-resizing");
+    renderGuides(card);
+
+    var rowsPath = [from];
+    var step = target > from ? 1 : -1;
+    for (var r = from + step; step > 0 ? r <= target : r >= target; r += step) rowsPath.push(r);
+    rowsPath.shift(); // 第一帧已经显示起点
+
+    var i = 0;
+    function tick() {
+      if (!demoBusy) return;
+      if (i >= rowsPath.length) {
+        window.setTimeout(function () {
+          if (!demoBusy) return;
+          demoBusy = false;
+          document.getElementById("demoBtn").textContent = "自动演示";
+          clearInteraction();
+          setStatus("演示完成 · 拖动任意卡片底边试试", "idle");
+        }, 1900);
+        return;
+      }
+      applyRows(card, rowsPath[i]);
+      renderGuides(card);
+      i += 1;
+      demoTimers.push(window.setTimeout(tick, 150));
+    }
+    demoTimers.push(window.setTimeout(tick, 450));
+  }
+
+  document.getElementById("demoBtn").addEventListener("click", runDemo);
+
+  // 可选：打开 ?demo=1 自动播一次，方便评审时截图。
+  if (/[?&]demo=1\b/.test(window.location.search)) {
+    window.setTimeout(runDemo, 600);
+  }
+})();
+</script>
+</body>
+</html>
