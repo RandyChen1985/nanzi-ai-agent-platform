@@ -521,7 +521,8 @@ def test_workbench_height_resize_uses_row_tracks_and_alignment_guides():
     assert "if (resizingId.value) scheduleHeightGuideUpdate()" in canvas
 
     # 把手可聚焦、可用 ↑ ↓ 逐行轨调高（与原型里的键盘操作一致）。
-    assert ':aria-valuenow="workbenchTrackRows(' in canvas
+    assert ':aria-valuenow="widgetTrackRowsForDisplay(widget)"' in canvas
+    assert ':aria-valuetext="widgetHeightAriaText(widget)"' in canvas
     assert '@keydown="onHeightResizeKeydown($event, widget)"' in canvas
     assert "keyboardHeightTimer" in canvas
 
@@ -536,6 +537,53 @@ def test_workbench_card_span_selector_is_a_compact_dropdown():
     assert "$emit('resize', widget.id, opt.span)" not in canvas
     assert "function onSpanSelectChange" in canvas
     assert "WORKBENCH_SPAN_OPTIONS" in canvas
+
+
+def test_workbench_auto_height_cards_are_track_aligned_by_body_padding():
+    canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
+
+    # 自动高度卡片用“正文底部 padding 补齐到 36n-16”，而不是把 height_px 写成固定高度；
+    # 内容变长/变窄时仍能通过 ResizeObserver 重新测量、增删余量。
+    assert "workbenchAutoTrackRows(targetTotalH)" in canvas
+    assert "workbenchAutoTrackPadding" in canvas
+    assert "function autoHeightBodyStyle" in canvas
+    assert ':style="autoHeightBodyStyle(widget)"' in canvas
+    assert "stripAutoTrackPadding" in canvas
+
+
+def test_workbench_feed_header_is_inside_the_card():
+    feed = _read("frontend/src/components/workbench/WorkbenchFeed.vue")
+
+    card_start = feed.index('<div class="overflow-hidden rounded-xl border border-gray-200/80')
+    header_start = feed.index('<WorkbenchSectionHeader title="最近活动">')
+    filter_start = feed.index('v-for="option in filterOptions"')
+    assert card_start < header_start < filter_start
+    assert feed[:card_start].count("WorkbenchSectionHeader") == 0
+
+
+def test_workbench_attention_and_running_headers_are_inside_cards():
+    for name in ("WorkbenchAttention.vue", "WorkbenchRunning.vue"):
+        source = _read(f"frontend/src/components/workbench/{name}")
+        card_start = source.index('<div class="overflow-hidden rounded-xl')
+        header_start = source.index("<WorkbenchSectionHeader")
+        assert card_start < header_start, name
+
+
+def test_workbench_height_resize_supports_numeric_input_and_auto_scroll():
+    canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
+
+    # 高度数值可输入（留空回自动），同时保留旧的“一键恢复自动高度”按钮。
+    assert 'type="number"' in canvas
+    assert '@change="onHeightInputChange($event, widget)"' in canvas
+    assert "function onHeightInputChange" in canvas
+    assert "高 {{ effectiveWidgetHeight(widget) }}px ×" not in canvas
+
+    # 长画布拖高：靠近视口上下边缘时按容器滚动，滚动量补进拖拽 delta。
+    assert "workbenchDragScrollSpeed" in canvas
+    assert "findWorkbenchScrollContainer" in canvas
+    assert "requestAnimationFrame" in canvas
+    assert "resizeScrollFrame" in canvas
+    assert "resizeScrollOffset" in canvas
 
 
 def test_workbench_config_drawer_guards_stale_async_submit_and_url_traversal():

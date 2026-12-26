@@ -14,6 +14,8 @@ export const WORKBENCH_TRACK_STEP_PX = WORKBENCH_TRACK_ROW_PX + WORKBENCH_TRACK_
 /** 1 行轨 · 对应 36px；5 行 = 164px，27 行 = 956px（仍在 160~960 的有效区间内）。 */
 export const WORKBENCH_TRACK_MIN_ROWS = 5
 export const WORKBENCH_TRACK_MAX_ROWS = 27
+/** 自动高度没有手动 160px 的最低约束：内容很短时也可以只占一行轨，避免底部大片留白。 */
+export const WORKBENCH_TRACK_AUTO_MIN_ROWS = 1
 
 /** 行数 → 卡片外框高度（span n 的完整网格区高度）。 */
 export function workbenchTrackHeight(rows: number): number {
@@ -31,6 +33,27 @@ export function workbenchTrackRows(heightPx: number): number {
 /** 拖拽/读旧值统一过一遍：把高度吸附到最近的 36px 行轨。 */
 export function snapWorkbenchHeightToTrack(heightPx: number): number {
   return workbenchTrackHeight(workbenchTrackRows(heightPx))
+}
+
+/**
+ * 自动高度卡片按内容高度向上取整到完整行轨（不套用手动调高的 27 行上限，
+ * 自动内容超过 956px 时也要继续向下铺）。返回值是卡片实际要占的行数。
+ */
+export function workbenchAutoTrackRows(heightPx: number): number {
+  if (!Number.isFinite(heightPx) || heightPx <= 0) return WORKBENCH_TRACK_AUTO_MIN_ROWS
+  return Math.max(
+    WORKBENCH_TRACK_AUTO_MIN_ROWS,
+    Math.ceil((heightPx + WORKBENCH_TRACK_GAP_PX) / WORKBENCH_TRACK_STEP_PX),
+  )
+}
+
+/**
+ * 自动高度卡片为了让外框正好落在行轨上，需要在正文底部补上的余量。
+ * 这段 padding 参与外框高度、但不改内容：内容缩小时 padding 会被重新算大，内容长高时变 0。
+ */
+export function workbenchAutoTrackPadding(heightPx: number): number {
+  if (!Number.isFinite(heightPx) || heightPx <= 0) return 0
+  return workbenchTrackHeight(workbenchAutoTrackRows(heightPx)) - heightPx
 }
 
 /** 服务端读回的旧 `height_px`（12px 步进 / 主体高度时代）在进入界面状态前就归到行轨。 */

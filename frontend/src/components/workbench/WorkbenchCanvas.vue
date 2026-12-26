@@ -81,7 +81,7 @@
               @change="onSpanSelectChange($event, widget.id)"
             >
               <option v-for="opt in WORKBENCH_SPAN_OPTIONS" :key="opt.span" :value="opt.span">
-                {{ opt.shortLabel }} · {{ opt.span }} 栏
+                {{ opt.shortLabel }}
               </option>
             </select>
             <svg
@@ -99,14 +99,34 @@
           </span>
         </label>
 
+        <label
+          class="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-primary"
+          title="输入高度后回车 / 失焦生效，按 36px 行轨吸附；留空恢复自动高度"
+        >
+          <span>高</span>
+          <input
+            type="number"
+            :value="effectiveWidgetHeight(widget) ?? ''"
+            :min="workbenchTrackHeight(WORKBENCH_TRACK_MIN_ROWS)"
+            :max="workbenchTrackHeight(WORKBENCH_TRACK_MAX_ROWS)"
+            step="36"
+            placeholder="自动"
+            :aria-label="`调整「${widget.title || '卡片'}」的卡片高度（px），留空恢复自动高度`"
+            class="w-9 appearance-none rounded bg-transparent px-0 text-center font-semibold text-primary outline-none focus-visible:ring-2 focus-visible:ring-primary/50 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            @change="onHeightInputChange($event, widget)"
+            @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+          />
+          <span>px</span>
+        </label>
         <button
           v-if="effectiveWidgetHeight(widget) !== null"
           type="button"
-          class="rounded-md bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-primary hover:bg-primary/20"
-          title="点击恢复自动适应高度"
+          class="rounded p-0.5 text-primary hover:bg-primary/15"
+          title="恢复自动适应高度"
+          aria-label="恢复自动适应高度"
           @click="$emit('resize-height', widget.id, null)"
         >
-          高 {{ effectiveWidgetHeight(widget) }}px ×
+          ×
         </button>
 
         <button
@@ -147,6 +167,7 @@
               : 'overflow-y-auto [&>section]:h-full [&>section>*:last-child]:min-h-0 [&>section>*:last-child]:overflow-y-auto'
             : '',
         ]"
+        :style="autoHeightBodyStyle(widget)"
       >
         <WorkbenchKpiWidget
           v-if="widget.type === 'kpi'"
@@ -312,10 +333,10 @@
         tabindex="0"
         aria-orientation="horizontal"
         aria-label="上下拖拽调整卡片高度，聚焦后按上下方向键逐格调整，双击恢复自动高度"
-        :aria-valuemin="WORKBENCH_TRACK_MIN_ROWS"
+        :aria-valuemin="WORKBENCH_TRACK_AUTO_MIN_ROWS"
         :aria-valuemax="WORKBENCH_TRACK_MAX_ROWS"
-        :aria-valuenow="workbenchTrackRows(effectiveWidgetHeight(widget) ?? measuredHeights[widget.id] ?? 0)"
-        :aria-valuetext="`${workbenchTrackRows(effectiveWidgetHeight(widget) ?? measuredHeights[widget.id] ?? 0)} 行 · ${Math.round(effectiveWidgetHeight(widget) ?? measuredHeights[widget.id] ?? 0)}px`"
+        :aria-valuenow="widgetTrackRowsForDisplay(widget)"
+        :aria-valuetext="widgetHeightAriaText(widget)"
         title="按住上下拖拽调整卡片高度；聚焦后按 ↑ ↓ 逐格调整；双击恢复自动高度"
         class="group/resize relative flex h-3.5 cursor-ns-resize select-none items-center justify-center border-t border-dashed border-gray-200/80 bg-gray-50/90 transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 focus-visible:ring-offset-1 dark:border-gray-700/80 dark:bg-gray-800/80 dark:hover:bg-primary/20"
         :class="resizingId === widget.id ? 'bg-primary/15 dark:bg-primary/25' : ''"
@@ -446,15 +467,18 @@ import type {
 import {
   computeWorkbenchHeightGuide,
   snapWorkbenchHeightToTrack,
+  workbenchAutoTrackPadding,
+  workbenchAutoTrackRows,
   workbenchTrackBoundaries,
   workbenchTrackHeight,
   workbenchTrackRows,
-  WORKBENCH_TRACK_GAP_PX,
+  WORKBENCH_TRACK_AUTO_MIN_ROWS,
   WORKBENCH_TRACK_MAX_ROWS,
   WORKBENCH_TRACK_MIN_ROWS,
   WORKBENCH_TRACK_STEP_PX,
 } from "@/utils/workbenchHeightTrack"
 import type { WorkbenchHeightGuideRect } from "@/utils/workbenchHeightTrack"
+import { workbenchDragScrollSpeed } from "@/utils/workbenchDragScroll"
 
 const props = defineProps<{
   widgets: WorkbenchWidget[]
@@ -490,7 +514,6 @@ const emit = defineEmits<{
   (e: "navigate", url: string, newTab: boolean): void
 }>()
 
-const GRID_ROW_GAP = WORKBENCH_TRACK_GAP_PX
 const GRID_ROW_STEP = WORKBENCH_TRACK_STEP_PX
 
 const draggingId = ref<string | null>(null)
@@ -511,6 +534,10 @@ const resizingHeight = ref<number | null>(null)
 const resizeMoved = ref(false)
 let resizeStartY = 0
 let resizeStartRows = 0
+let resizePointerClientY = 0
+let resizeScrollOffset = 0
+let resizeScrollTarget: HTMLElement | null = null
+let resizeScrollFrame: number | null = null
 let resizePointerId: number | null = null
 let resizeHandleEl: Element | null = null
 
@@ -540,8 +567,11 @@ function ensureResizeObserver(): ResizeObserver | null {
       const id = elToWidgetId.get(entry.target)
       if (!id) continue
       const h = Math.ceil((entry.target as HTMLElement).offsetHeight || entry.contentRect.height)
-      if (h > 0 && measuredHeights[id] !== h) {
-        measuredHeights[id] = h
+      // 拖拽中的手动预览高度不是新的自然高度：保留原值，取消拖拽时才能瞬间回到自动高度。
+      if (resizingId.value === id && resizeMoved.value) continue
+      const natural = stripAutoTrackPadding(id, h)
+      if (natural > 0 && measuredHeights[id] !== natural) {
+        measuredHeights[id] = natural
       }
     }
     // 窗口宽度变化会改变卡片/网格的 rect，拖拽期间要跟着重算参考线；
@@ -549,6 +579,19 @@ function ensureResizeObserver(): ResizeObserver | null {
     if (resizingId.value) scheduleHeightGuideUpdate()
   })
   return resizeObserver
+}
+
+/**
+ * 自动高度卡片用正文底部的 padding 补到下一整条行轨（36n-16）。
+ * ResizeObserver 量到的 offsetHeight 含这段 padding，这里减掉旧 padding 还原“内容自然高度”。
+ */
+function stripAutoTrackPadding(id: string, renderedHeight: number): number {
+  const widget = props.widgets.find((item) => item.id === id)
+  if (!widget || !isDesktop.value || effectiveWidgetHeight(widget) !== null) {
+    return renderedHeight
+  }
+  const padding = workbenchAutoTrackPadding(measuredHeights[id] ?? 0)
+  return Math.max(0, renderedHeight - padding)
 }
 
 function bindCardEl(id: string, el: unknown) {
@@ -563,7 +606,8 @@ function bindCardEl(id: string, el: unknown) {
       elToWidgetId.set(el, id)
       obs?.observe(el)
       const h = Math.ceil(el.offsetHeight)
-      if (h > 0) measuredHeights[id] = h
+      const natural = stripAutoTrackPadding(id, h)
+      if (natural > 0) measuredHeights[id] = natural
     }
   } else if (prev) {
     obs?.unobserve(prev)
@@ -590,6 +634,13 @@ function cardHeightStyle(widget: WorkbenchWidget): Record<string, string> | unde
   return { height: `${h}px` }
 }
 
+/** 自动高度卡片：正文底部补 0~35px，外框正好落到 36n-16 的行轨上，内容仍按自然高度撑开。 */
+function autoHeightBodyStyle(widget: WorkbenchWidget): Record<string, string> | undefined {
+  if (!isDesktop.value || effectiveWidgetHeight(widget) !== null) return undefined
+  const padding = workbenchAutoTrackPadding(measuredHeights[widget.id] ?? 0)
+  return padding > 0 ? { paddingBottom: `${padding}px` } : undefined
+}
+
 function cardGridStyle(widget: WorkbenchWidget): Record<string, string> | undefined {
   if (!isDesktop.value) return undefined
   const manualH = effectiveWidgetHeight(widget)
@@ -602,8 +653,19 @@ function cardGridStyle(widget: WorkbenchWidget): Record<string, string> | undefi
         : widget.type === "embed_web"
           ? 430
           : 200
-  const rowSpan = Math.max(4, Math.ceil((targetTotalH + GRID_ROW_GAP) / GRID_ROW_STEP))
+  const rowSpan = workbenchAutoTrackRows(targetTotalH)
   return { gridRow: `span ${rowSpan} / span ${rowSpan}` }
+}
+
+function widgetTrackRowsForDisplay(widget: WorkbenchWidget): number {
+  const manual = effectiveWidgetHeight(widget)
+  if (manual !== null) return workbenchTrackRows(manual)
+  return workbenchAutoTrackRows(measuredHeights[widget.id] ?? 0)
+}
+
+function widgetHeightAriaText(widget: WorkbenchWidget): string {
+  const rows = widgetTrackRowsForDisplay(widget)
+  return `${rows} 行 · ${workbenchTrackHeight(rows)}px`
 }
 
 /** 用当前真实 DOM 布局算拖拽反馈；位置全部换成相对网格左上角的坐标。 */
@@ -739,10 +801,67 @@ function onHeightResizeKeydown(event: KeyboardEvent, widget: WorkbenchWidget) {
   }, 1500)
 }
 
-function onResizePointerMove(event: PointerEvent) {
+function onHeightInputChange(event: Event, widget: WorkbenchWidget) {
+  const target = event.target
+  if (!(target instanceof HTMLInputElement)) return
+  const rawText = target.value.trim()
+  if (!rawText) {
+    if (effectiveWidgetHeight(widget) !== null) emit("resize-height", widget.id, null)
+    return
+  }
+  const raw = Number(rawText)
+  if (!Number.isFinite(raw)) {
+    const current = effectiveWidgetHeight(widget)
+    target.value = current === null ? "" : String(current)
+    return
+  }
+  const snapped = snapWorkbenchHeightToTrack(raw)
+  target.value = String(snapped)
+  if (snapped !== effectiveWidgetHeight(widget)) {
+    emit("resize-height", widget.id, snapped)
+  }
+}
+
+function findWorkbenchScrollContainer(from: Element | null): HTMLElement | null {
+  let node = from?.parentElement ?? null
+  while (node && node !== document.body && node !== document.documentElement) {
+    if (/(auto|scroll|overlay)/.test(window.getComputedStyle(node).overflowY)) return node
+    node = node.parentElement
+  }
+  const root = document.scrollingElement
+  return root instanceof HTMLElement ? root : null
+}
+
+function dragScrollViewportBounds(target: HTMLElement): { top: number; bottom: number } {
+  if (target === document.scrollingElement) return { top: 0, bottom: window.innerHeight }
+  const rect = target.getBoundingClientRect()
+  return { top: rect.top, bottom: rect.bottom }
+}
+
+function runResizeAutoScroll() {
+  resizeScrollFrame = null
+  if (!resizingId.value || resizePointerId === null) return
+  const target = resizeScrollTarget
+  if (target) {
+    const bounds = dragScrollViewportBounds(target)
+    const speed = workbenchDragScrollSpeed(resizePointerClientY, bounds.top, bounds.bottom)
+    if (speed !== 0) {
+      const before = target.scrollTop
+      target.scrollTop = before + speed
+      const moved = target.scrollTop - before
+      if (moved !== 0) {
+        // 滚动让内容在指针下移动了 moved px，等效于继续向下/上拖了这么多。
+        resizeScrollOffset += moved
+        applyHeightResizeFromPointer()
+      }
+    }
+  }
+  if (resizingId.value) resizeScrollFrame = window.requestAnimationFrame(runResizeAutoScroll)
+}
+
+function applyHeightResizeFromPointer() {
   if (!resizingId.value) return
-  if (resizePointerId !== null && event.pointerId !== resizePointerId) return
-  const deltaY = event.clientY - resizeStartY
+  const deltaY = resizePointerClientY - resizeStartY + resizeScrollOffset
   if (!resizeMoved.value && Math.abs(deltaY) < 4) return
   if (!resizeMoved.value) {
     resizeMoved.value = true
@@ -764,11 +883,25 @@ function onResizePointerMove(event: PointerEvent) {
   scheduleHeightGuideUpdate()
 }
 
+function onResizePointerMove(event: PointerEvent) {
+  if (!resizingId.value) return
+  if (resizePointerId !== null && event.pointerId !== resizePointerId) return
+  resizePointerClientY = event.clientY
+  applyHeightResizeFromPointer()
+}
+
 function stopHeightResize(commit: boolean) {
   const targetId = resizingId.value
   const finalRaw = resizingHeight.value
   const didMove = resizeMoved.value
   clearKeyboardHeightTimer()
+  if (resizeScrollFrame !== null) {
+    window.cancelAnimationFrame(resizeScrollFrame)
+    resizeScrollFrame = null
+  }
+  resizeScrollTarget = null
+  resizeScrollOffset = 0
+  resizePointerClientY = 0
   window.removeEventListener("pointermove", onResizePointerMove)
   window.removeEventListener("pointerup", onResizePointerUp)
   window.removeEventListener("pointercancel", onResizePointerCancel)
@@ -823,6 +956,8 @@ function startHeightResize(event: PointerEvent, widget: WorkbenchWidget) {
   resizeStartRows = workbenchTrackRows(initialHeight)
   resizingHeight.value = workbenchTrackHeight(resizeStartRows)
   resizeStartY = event.clientY
+  resizePointerClientY = event.clientY
+  resizeScrollOffset = 0
   resizeMoved.value = false
   resizePointerId = event.pointerId
   resizeHandleEl = event.currentTarget instanceof Element ? event.currentTarget : null
@@ -837,6 +972,8 @@ function startHeightResize(event: PointerEvent, widget: WorkbenchWidget) {
   window.addEventListener("pointerup", onResizePointerUp)
   window.addEventListener("pointercancel", onResizePointerCancel)
   window.addEventListener("blur", onResizeWindowBlur)
+  resizeScrollTarget = findWorkbenchScrollContainer(resizeHandleEl)
+  resizeScrollFrame = window.requestAnimationFrame(runResizeAutoScroll)
   scheduleHeightGuideUpdate()
 }
 

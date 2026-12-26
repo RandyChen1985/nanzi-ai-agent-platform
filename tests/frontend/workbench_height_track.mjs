@@ -8,10 +8,17 @@ import {
   computeWorkbenchHeightGuide,
   normalizeWorkbenchHeightViews,
   snapWorkbenchHeightToTrack,
+  workbenchAutoTrackPadding,
+  workbenchAutoTrackRows,
   workbenchTrackBoundaries,
   workbenchTrackHeight,
   workbenchTrackRows,
 } from '../../frontend/src/utils/workbenchHeightTrack.ts'
+import {
+  WORKBENCH_DRAG_SCROLL_EDGE_PX,
+  WORKBENCH_DRAG_SCROLL_MAX_STEP_PX,
+  workbenchDragScrollSpeed,
+} from '../../frontend/src/utils/workbenchDragScroll.ts'
 
 // 12 栏之外，高度也走 36px 节拍：20px 行 + 16px gap。
 assert.equal(WORKBENCH_TRACK_ROW_PX, 20)
@@ -32,6 +39,26 @@ assert.equal(snapWorkbenchHeightToTrack(500), 488)
 assert.equal(snapWorkbenchHeightToTrack(5000), 956)
 assert.equal(snapWorkbenchHeightToTrack(0), 164)
 assert.equal(snapWorkbenchHeightToTrack(Number.NaN), 164)
+
+// 自动高度：内容高 → 向上取整到行轨，多出来的空间用正文底部 padding 补齐；不套 27 行手动上限。
+assert.equal(workbenchAutoTrackRows(100), 4)
+assert.equal(workbenchAutoTrackPadding(100), 28)
+assert.equal(workbenchAutoTrackRows(47), 2)
+assert.equal(workbenchAutoTrackPadding(47), 9)
+assert.equal(workbenchAutoTrackRows(0), 1)
+assert.equal(workbenchAutoTrackPadding(128), 0)
+assert.equal(workbenchAutoTrackRows(129), 5)
+assert.equal(workbenchAutoTrackPadding(129), 35)
+assert.equal(workbenchAutoTrackPadding(272), 0)
+assert.equal(workbenchAutoTrackPadding(500), 24)
+assert.equal(workbenchAutoTrackRows(1000), 29)
+assert.equal(workbenchAutoTrackPadding(1000), 28)
+assert.equal(workbenchAutoTrackPadding(0), 0)
+assert.equal(workbenchAutoTrackPadding(Number.NaN), 0)
+for (let height = 1; height < 2000; height += 13) {
+  const padding = workbenchAutoTrackPadding(height)
+  assert.ok(padding >= 0 && padding < 36, `auto padding for ${height} is ${padding}`)
+}
 assert.equal(workbenchTrackRows(0), WORKBENCH_TRACK_MIN_ROWS)
 assert.equal(workbenchTrackRows(5000), WORKBENCH_TRACK_MAX_ROWS)
 assert.equal(workbenchTrackHeight(WORKBENCH_TRACK_MAX_ROWS), 956)
@@ -123,5 +150,19 @@ assert.equal(guide.gapPx, null)
 // 底边对齐看的是同一条全宽行轨，不相交列的卡片同样可以对齐。
 guide = computeWorkbenchHeightGuide(active, [{ ...peer, id: 'x', left: 900, right: 1200 }])
 assert.deepEqual(guide.alignedIds, ['x'])
+
+// 拖高自动滚动：中间不滚，进入视口上下边缘后越靠边越快，最大 18px/帧。
+assert.equal(WORKBENCH_DRAG_SCROLL_EDGE_PX, 72)
+assert.equal(WORKBENCH_DRAG_SCROLL_MAX_STEP_PX, 18)
+assert.equal(workbenchDragScrollSpeed(500, 0, 1000), 0)
+assert.equal(workbenchDragScrollSpeed(0, 0, 1000), -18)
+assert.equal(workbenchDragScrollSpeed(-100, 0, 1000), -18)
+assert.equal(workbenchDragScrollSpeed(1000, 0, 1000), 18)
+assert.equal(workbenchDragScrollSpeed(3000, 0, 1000), 18)
+assert.equal(workbenchDragScrollSpeed(500, 0, 1000, 80, 10), 0)
+assert.equal(workbenchDragScrollSpeed(950, 0, 1000, 80, 10), 4)
+assert.equal(workbenchDragScrollSpeed(20, 0, 1000, 80, 10), -8)
+assert.equal(workbenchDragScrollSpeed(500, 0, 0), 0)
+assert.equal(workbenchDragScrollSpeed(Number.NaN, 0, 1000), 0)
 
 console.log('ok workbench height track helpers')

@@ -1,12 +1,13 @@
 <template>
   <section>
-    <WorkbenchSectionHeader title="最近活动">
-      <template #action>
-        <span class="text-[11.5px] text-gray-400 dark:text-gray-500">{{ totalLabel }}</span>
-      </template>
-    </WorkbenchSectionHeader>
-
     <div class="overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
+      <div class="border-b border-gray-100 px-3.5 pt-3 dark:border-gray-800">
+        <WorkbenchSectionHeader title="最近活动">
+          <template #action>
+            <span class="text-[11.5px] text-gray-400 dark:text-gray-500">{{ totalLabel }}</span>
+          </template>
+        </WorkbenchSectionHeader>
+      </div>
       <!-- 筛选：把「会话 / 产出 / 任务」三类混排在一条时间线上，靠 tab 回到单一类型 -->
       <div class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
         <div class="flex gap-0.5 rounded-md bg-gray-100 p-0.5 dark:bg-gray-800">

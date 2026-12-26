@@ -1,8 +1,9 @@
 <template>
   <section>
-    <WorkbenchSectionHeader title="正在运行" :count="items.length" tone="blue" />
-
     <div class="overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
+      <div class="border-b border-gray-100 px-3.5 pt-3 dark:border-gray-800">
+        <WorkbenchSectionHeader title="正在运行" :count="items.length" tone="blue" />
+      </div>
       <button
         v-for="item in items"
         :key="item.id"
