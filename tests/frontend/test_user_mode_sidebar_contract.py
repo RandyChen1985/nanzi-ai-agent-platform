@@ -53,9 +53,19 @@ def ui_mode_composable() -> str:
 
 
 def test_menu_keeps_only_four_primary_entries(menu: str) -> None:
-    """一级入口固定为：新建会话 / 专家技能连接器 / 定时任务 / 知识库 / 工作空间 / 更多。"""
-    for key in ('key: "new-chat"', 'key: "experts"', 'key: "tasks"', 'key: "library"', 'key: "workspace"', 'key: "more"'):
+    """一级入口固定为：新建会话 / 专家技能连接器 / 定时任务 / 知识库 / 工作空间 / 我的工作台 / 更多。"""
+    for key in (
+        'key: "new-chat"',
+        'key: "experts"',
+        'key: "tasks"',
+        'key: "library"',
+        'key: "workspace"',
+        'key: "workbench"',
+        'key: "more"',
+    ):
         assert key in menu
+    # 「我的工作台」位于一级菜单，紧跟在「工作空间」之后、「更多」之前
+    assert menu.index('key: "workspace"') < menu.index('key: "workbench"') < menu.index('key: "more"')
     # 助理入口已废弃，不能加回来
     assert 'label: "助理"' not in menu
 
@@ -830,7 +840,10 @@ def test_workbench_icon_is_not_the_more_group_icon(menu: str) -> None:
     """「更多」和「我的工作台」不能共用同一个图标，否则看着像同一个分组。"""
     more_icon = "widget"
     assert f'key: "more",\n    label: "更多",\n    icon: "{more_icon}"' in menu
-    assert '{ key: "workbench", label: "我的工作台", icon: "rectangle_stack"' in menu
+    workbench_block = menu.split('key: "workbench"', 1)[1].split("},", 1)[0]
+    assert 'label: "我的工作台"' in workbench_block
+    assert 'icon: "rectangle_stack"' in workbench_block
+    assert 'path: "/dashboard/workbench"' in workbench_block
     assert '"rectangle_stack"' in menu
     # 图标 key 必须在 UserModeIconKey 的白名单里，否则类型/渲染都会回落
     assert '| "rectangle_stack"' in menu

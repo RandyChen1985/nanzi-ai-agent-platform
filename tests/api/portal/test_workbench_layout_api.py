@@ -1,0 +1,402 @@
+from contextlib import asynccontextmanager
+from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError, OperationalError
+
+from app.models.workbench_layout import PortalWorkbenchLayout
+from app.services.workbench_layout_service import (
+    MAX_VIEWS,
+    WorkbenchLayoutService,
+    WorkbenchLayoutStorageUnavailableError,
+    WorkbenchLayoutValidationError,
+    normalize_and_validate_layout,
+    validate_safe_url,
+)
+
+
+pytestmark = pytest.mark.no_infrastructure
+
+
+class _FakeResult:
+    def __init__(self, *, scalar=None, scalars_list=None):
+        self._scalar = scalar
+        self._scalars_list = list(scalars_list or [])
+
+    def scalar_one_or_none(self):
+        return self._scalar
+
+    def scalar_one(self):
+        if self._scalar is None:
+            raise RuntimeError("No row found")
+        return self._scalar
+
+    def scalars(self):
+        items = self._scalars_list
+
+        class _Scalars:
+            def all(self):
+                return items
+
+        return _Scalars()
+
+
+class _FakeLayoutSession:
+    """零驱动依赖的内存会话：模拟单用户 PortalWorkbenchLayout 的读写、保存点与删除。"""
+
+    def __init__(self, *, missing_table: bool = False, conflict_once: bool = False):
+        self.rows: dict[int, PortalWorkbenchLayout] = {}
+        self.missing_table = missing_table
+        self.conflict_once = conflict_once
+        self._pending_row: PortalWorkbenchLayout | None = None
+
+    @asynccontextmanager
+    async def begin_nested(self):
+        yield
+
+    async def execute(self, stmt):
+        if self.missing_table:
+            raise OperationalError(
+                "SELECT",
+                {},
+                Exception("Table 'portal_workbench_layouts' doesn't exist"),
+            )
+        user_id = self._extract_user_id(stmt)
+        return _FakeResult(scalar=self.rows.get(user_id))
+
+    def add(self, row: PortalWorkbenchLayout):
+        self._pending_row = row
+
+    async def delete(self, row: PortalWorkbenchLayout):
+        self.rows.pop(int(row.user_id), None)
+
+    async def flush(self):
+        if self._pending_row is not None:
+            row = self._pending_row
+            self._pending_row = None
+            if self.conflict_once:
+                self.conflict_once = False
+                # 模拟另一并发请求已先插入该用户记录
+                self.rows[int(row.user_id)] = PortalWorkbenchLayout(
+                    user_id=row.user_id,
+                    active_view_id="default",
+                    layout_json={"views": []},
+                    schema_version=1,
+                )
+                raise IntegrityError("INSERT", {}, Exception("Duplicate entry"))
+            self.rows[int(row.user_id)] = row
+        return None
+
+    @staticmethod
+    def _extract_user_id(stmt) -> int:
+        compiled = stmt.compile()
+        for value in compiled.params.values():
+            if isinstance(value, int):
+                return value
+        return -1
+
+
+def test_validate_safe_url_blocks_xss_and_protocol_relative():
+    assert validate_safe_url("https://bi.example.com/dash") == "https://bi.example.com/dash"
+    assert validate_safe_url("http://10.0.0.8:3000/d/abc") == "http://10.0.0.8:3000/d/abc"
+    assert validate_safe_url("/s/abc123") == "/s/abc123"
+    assert validate_safe_url("/dashboard/personal?tab=tasks", allow_internal_dashboard=True) == (
+        "/dashboard/personal?tab=tasks"
+    )
+
+    for bad in (
+        "javascript:alert(1)",
+        "JAVASCRIPT:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "vbscript:msgbox(1)",
+        "//evil.com/phish",
+        "file:///etc/passwd",
+        "/api/portal/secret",
+    ):
+        with pytest.raises(WorkbenchLayoutValidationError):
+            validate_safe_url(bad)
+
+
+def test_normalize_layout_enforces_limits_and_span_whitelist():
+    with pytest.raises(WorkbenchLayoutValidationError):
+        normalize_and_validate_layout(views=[])
+
+    with pytest.raises(WorkbenchLayoutValidationError):
+        normalize_and_validate_layout(
+            views=[{"id": f"v{i}", "name": f"视图{i}", "widgets": []} for i in range(MAX_VIEWS + 1)]
+        )
+
+    with pytest.raises(WorkbenchLayoutValidationError):
+        normalize_and_validate_layout(
+            views=[{"id": "v1", "name": "视图1", "widgets": [{"id": "w1", "type": "unknown", "span": 4}]}]
+        )
+
+    with pytest.raises(WorkbenchLayoutValidationError):
+        normalize_and_validate_layout(
+            views=[
+                {
+                    "id": "v1",
+                    "name": "非法分享 ID",
+                    "widgets": [
+                        {
+                            "id": "w1",
+                            "type": "embed_web",
+                            "span": 8,
+                            "config": {"source_mode": "share", "share_id": "../dashboard/users"},
+                        }
+                    ],
+                }
+            ]
+        )
+
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "v1",
+                "name": "经营看板",
+                "widgets": [
+                    {
+                        "id": "w1",
+                        "type": "embed_web",
+                        "title": "实时简报",
+                        "span": 99,  # 非法 span 回落默认值 8
+                        "config": {"source_mode": "url", "url": "/s/share-live-01", "height": "lg"},
+                    },
+                    {
+                        "id": "w2",
+                        "type": "notes",
+                        "title": "待办",
+                        "span": 4,
+                        "config": {"items": [{"id": "t1", "text": "核对周报", "done": False}]},
+                    },
+                    {
+                        "id": "w3",
+                        "type": "kpi",
+                        "title": "指标",
+                        "span": 3,
+                        "config": {"accent": "neon-pink", "aggregation": "median"},
+                    },
+                ],
+            }
+        ],
+        active_view_id="not-exist",
+    )
+
+    assert normalized["active_view_id"] == "v1"
+    assert normalized["views"][0]["widgets"][0]["span"] == 8
+    assert normalized["views"][0]["widgets"][0]["config"]["url"] == "/s/share-live-01"
+    assert normalized["views"][0]["widgets"][1]["config"]["items"][0]["text"] == "核对周报"
+    assert normalized["views"][0]["widgets"][2]["config"]["accent"] == "blue"
+    assert normalized["views"][0]["widgets"][2]["config"]["aggregation"] == "first"
+
+
+@pytest.mark.asyncio
+async def test_layout_crud_roundtrip_and_reset():
+    db = _FakeLayoutSession()
+
+    initial = await WorkbenchLayoutService.get_layout(db, user_id=7)
+    assert initial["customized"] is False
+    assert initial["storage_ready"] is True
+    assert initial["active_view_id"] == "default"
+    assert len(initial["views"]) == 1
+
+    saved = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=7,
+        active_view_id="bi",
+        views=[
+            {
+                "id": "default",
+                "name": "日常总览",
+                "widgets": [{"id": "w-att", "type": "attention", "title": "待处理", "span": 8, "config": {}}],
+            },
+            {
+                "id": "bi",
+                "name": "经营看板",
+                "widgets": [
+                    {
+                        "id": "w-kpi",
+                        "type": "kpi",
+                        "title": "本月签约",
+                        "span": 3,
+                        "config": {"report_id": "rpt-1", "style": "progress", "target_value": 500},
+                    },
+                    {
+                        "id": "w-web",
+                        "type": "embed_web",
+                        "title": "华东日报",
+                        "span": 8,
+                        "config": {"source_mode": "share", "share_id": "s-east", "height": "lg"},
+                    },
+                ],
+            },
+        ],
+    )
+    assert saved["customized"] is True
+    assert saved["active_view_id"] == "bi"
+    assert len(saved["views"]) == 2
+
+    loaded = await WorkbenchLayoutService.get_layout(db, user_id=7)
+    assert loaded["customized"] is True
+    assert loaded["active_view_id"] == "bi"
+    assert loaded["views"][1]["widgets"][0]["config"]["target_value"] == 500.0
+
+    reset = await WorkbenchLayoutService.reset_layout(db, user_id=7)
+    assert reset["customized"] is False
+    assert reset["active_view_id"] == "default"
+
+
+@pytest.mark.asyncio
+async def test_layout_concurrent_first_save_falls_back_to_update():
+    db = _FakeLayoutSession(conflict_once=True)
+
+    saved = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=9,
+        active_view_id="default",
+        views=[
+            {
+                "id": "default",
+                "name": "并发视图",
+                "widgets": [{"id": "w1", "type": "notes", "title": "备忘", "span": 4, "config": {}}],
+            }
+        ],
+    )
+    assert saved["customized"] is True
+    assert db.rows[9].layout_json["views"][0]["name"] == "并发视图"
+
+
+@pytest.mark.asyncio
+async def test_layout_gracefully_handles_missing_migration_table():
+    db = _FakeLayoutSession(missing_table=True)
+
+    fallback = await WorkbenchLayoutService.get_layout(db, user_id=7)
+    assert fallback["customized"] is False
+    assert fallback["storage_ready"] is False
+    assert len(fallback["views"]) == 1
+
+    with pytest.raises(WorkbenchLayoutStorageUnavailableError):
+        await WorkbenchLayoutService.save_layout(
+            db,
+            user_id=7,
+            active_view_id="default",
+            views=fallback["views"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_fetch_report_metrics_enforces_permissions_and_extracts_snapshot():
+    reports = [
+        SimpleNamespace(
+            id="rpt-own",
+            title="销售月报",
+            data_source="mysql_bi",
+            owner_user_id=1,
+            visibility="private",
+            status="active",
+            shares=[],
+        ),
+        SimpleNamespace(
+            id="rpt-private-other",
+            title="他人私密报表",
+            data_source="mysql_bi",
+            owner_user_id=2,
+            visibility="private",
+            status="active",
+            shares=[],
+        ),
+        SimpleNamespace(
+            id="rpt-shared-no-run",
+            title="共享报表未运行",
+            data_source="mysql_bi",
+            owner_user_id=2,
+            visibility="shared",
+            status="active",
+            shares=[SimpleNamespace(target_type="role", target_id=9)],
+        ),
+    ]
+    own_run = SimpleNamespace(
+        id=101,
+        report_id="rpt-own",
+        user_id=1,
+        data_source="mysql_bi",
+        dataset_name="sales_ds",
+        row_count=2,
+        started_at=datetime(2026, 12, 26, 9, 0, 0),
+        finished_at=datetime(2026, 12, 26, 9, 0, 2),
+        result_snapshot={
+            "columns": ["day", "amount"],
+            "column_labels": {"day": "日期", "amount": "签约额"},
+            "rows": [
+                {"day": "周一", "amount": 120},
+                {"day": "周二", "amount": 180},
+            ],
+        },
+    )
+
+    # 顺序：1) 批量查 PortalSavedReport；2) rpt-own 查 run；3) rpt-shared-no-run 按本人 user_id 查 run -> None
+    db = AsyncMock()
+    db.execute = AsyncMock(
+        side_effect=[
+            _FakeResult(scalars_list=reports),
+            _FakeResult(scalar=own_run),
+            _FakeResult(scalar=None),
+        ]
+    )
+
+    metrics = await WorkbenchLayoutService.fetch_report_metrics(
+        db,
+        user_id=1,
+        role_ids=[9],
+        report_ids=["rpt-own", "rpt-private-other", "rpt-shared-no-run", "rpt-missing"],
+    )
+
+    assert metrics["rpt-own"]["status"] == "ok"
+    assert metrics["rpt-own"]["row_count"] == 2
+    assert metrics["rpt-own"]["columns"] == [
+        {"key": "day", "label": "日期", "numeric": False},
+        {"key": "amount", "label": "签约额", "numeric": True},
+    ]
+    assert len(metrics["rpt-own"]["rows"]) == 2
+    assert metrics["rpt-private-other"]["status"] == "forbidden"
+    assert metrics["rpt-shared-no-run"]["status"] == "no_run"
+    assert metrics["rpt-missing"]["status"] == "not_found"
+
+    # 验证对共享报表的 run 查询确实带上了 user_id 条件，不会串读所有者数据
+    shared_run_sql = str(db.execute.await_args_list[2].args[0])
+    assert "portal_saved_report_runs.user_id" in shared_run_sql
+
+
+@pytest.mark.asyncio
+async def test_workbench_layout_endpoint_maps_validation_error_to_400():
+    from app.api.portal.endpoints import workbench
+
+    payload = workbench.WorkbenchLayoutSavePayload(
+        active_view_id="default",
+        views=[
+            {
+                "id": "default",
+                "name": "首页",
+                "widgets": [
+                    {
+                        "id": "w1",
+                        "type": "embed_web",
+                        "title": "恶意链接",
+                        "span": 8,
+                        "config": {"source_mode": "url", "url": "javascript:alert(1)"},
+                    }
+                ],
+            }
+        ],
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await workbench.save_workbench_layout(
+            payload=payload,
+            user_info={"user_id": "7"},
+            db=AsyncMock(),
+        )
+    assert exc_info.value.status_code == 400

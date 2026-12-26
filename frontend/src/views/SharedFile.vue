@@ -73,7 +73,7 @@
         </div>
       </header>
       <button
-        v-if="headerFolded"
+        v-if="headerFolded && !isWorkbenchEmbed"
         type="button"
         class="fixed left-3 top-3 z-30 rounded-[10px] border border-slate-200 bg-white/95 px-3 py-1.5 text-[11px] font-semibold text-gray-600 shadow-lg backdrop-blur hover:text-primary"
         @click="toggleHeaderFold"
@@ -81,8 +81,11 @@
         展开顶栏
       </button>
 
-      <main class="mx-auto flex w-full max-w-[1120px] flex-1 flex-col px-3 py-4 sm:px-4">
-        <div class="mb-3 flex flex-wrap items-center gap-2">
+      <main
+        class="flex w-full flex-1 flex-col"
+        :class="isWorkbenchEmbed && dirMode === 'site' ? 'p-0' : 'mx-auto max-w-[1120px] px-3 py-4 sm:px-4'"
+      >
+        <div v-if="!(isWorkbenchEmbed && dirMode === 'site')" class="mb-3 flex flex-wrap items-center gap-2">
           <nav class="flex min-w-0 flex-1 flex-wrap items-center gap-1 text-[12px] text-gray-500" aria-label="目录路径">
             <button type="button" class="rounded px-1.5 py-0.5 font-semibold hover:bg-gray-200/70" @click="goDirectory('')">根目录</button>
             <template v-for="crumb in directoryCrumbs" :key="crumb.path">
@@ -100,11 +103,16 @@
           <button type="button" class="share-tool" @click="loadDirectory(dirPath)">重试</button>
         </div>
         <template v-else>
-          <div v-if="dirMode === 'site'" class="flex min-h-[60vh] flex-1 overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div
+            v-if="dirMode === 'site'"
+            class="flex flex-1 overflow-hidden bg-white"
+            :class="isWorkbenchEmbed ? 'min-h-screen border-0 rounded-none' : 'min-h-[60vh] rounded-xl border border-gray-200'"
+          >
             <iframe
               :key="directorySiteUrl"
               :src="directorySiteUrl"
-              class="min-h-[70vh] w-full flex-1 border-0 bg-white"
+              class="w-full flex-1 border-0 bg-white"
+              :class="isWorkbenchEmbed ? 'min-h-screen' : 'min-h-[70vh]'"
               :title="meta?.file_name || '目录首页'"
               sandbox="allow-scripts allow-forms"
               referrerpolicy="no-referrer"
@@ -310,8 +318,8 @@
         </div>
       </div>
 
-      <!-- 折叠态浮层：左上文件胶囊（hover 详情）+ 右上操作胶囊；2 秒无操作自动变淡 -->
-      <template v-if="headerFolded">
+      <!-- 折叠态浮层：左上文件胶囊（hover 详情）+ 右上操作胶囊；2 秒无操作自动变淡；工作台嵌入时不遮挡正文 -->
+      <template v-if="headerFolded && !isWorkbenchEmbed">
         <div
           v-if="!hideFileChip"
           class="group absolute left-3 top-3 z-30 max-w-[calc(100%-1.5rem)] transition-opacity duration-200"
@@ -703,6 +711,10 @@ const copied = ref('')
  */
 const HEADER_FOLDED_KEY = 'file_share_header_folded'
 const headerFolded = ref(false)
+/** 工作台 iframe 嵌入时通过 ?embed=1 或 ?clean=1 启用纯净无顶栏呈现 */
+const isWorkbenchEmbed = computed(
+  () => route.query.embed === '1' || route.query.clean === '1',
+)
 /** 折叠后闲置：胶囊自动淡到 25%，鼠标回到顶部区域再恢复，减少对 PDF 阅读器工具栏的遮挡。 */
 const headerIdle = ref(false)
 
@@ -721,9 +733,9 @@ const headerIdle = ref(false)
 const hideFileChip = ref(false)
 const hideActionChip = ref(false)
 const chromePrefKey = computed(() => `file_share_chrome:${shareId.value}`)
-/** 有任一浮层被隐藏 → 显示唤回手柄（保证永远回得来） */
+/** 有任一浮层被隐藏 → 显示唤回手柄（保证永远回得来）；工作台沉浸嵌入模式不展示唤回手柄 */
 const chromeAnyHidden = computed(
-  () => hideFileChip.value || hideActionChip.value,
+  () => !isWorkbenchEmbed.value && (hideFileChip.value || hideActionChip.value),
 )
 
 /** 读本分享的浮层偏好；存储不可用（隐私模式 / iframe 禁用 storage）时按「全显示」走。 */
@@ -1293,9 +1305,8 @@ async function boot(): Promise<void> {
     ? `${meta.value.file_name} - ${brandName.value}`
     : brandName.value
 
-  // 分享人设了「顶栏默认收起」时以分享人的意图为准，覆盖访客本地记住的浏览偏好；
-  // 访客仍然可以自己展开（后面的 toggleHeaderFold 会写回 localStorage）。
-  if (meta.value.viewer_ui?.header_folded) headerFolded.value = true
+  // 分享人设了「顶栏默认收起」或处于工作台嵌入模式（?embed=1 / ?clean=1）时默认收起顶栏
+  if (meta.value.viewer_ui?.header_folded || isWorkbenchEmbed.value) headerFolded.value = true
   readChromePref()
   // 收起后立刻启动「闲置自动变淡」：onMounted 里那次跑在 boot 之前，那时还是展开态，
   // `armHeaderIdleGuard` 直接返回了。少了这一句，纯净页落地后胶囊会一直亮着不淡，
@@ -1451,7 +1462,7 @@ watch(
     dirSitePath.value = ''
     dirLoadSeq += 1
     // 换分享时先回到访客本地的浏览偏好：否则 A（分享人设了收起）→ B（没设）会残留收起态
-    headerFolded.value = readHeaderFoldedPref()
+    headerFolded.value = isWorkbenchEmbed.value ? true : readHeaderFoldedPref()
     readChromePref()
     void boot()
   },
@@ -1461,7 +1472,7 @@ let cleanupPageGuard: (() => void) | null = null
 
 onMounted(() => {
   cleanupPageGuard = installSharePageGuard()
-  headerFolded.value = readHeaderFoldedPref()
+  headerFolded.value = isWorkbenchEmbed.value ? true : readHeaderFoldedPref()
   armHeaderIdleGuard()
   window.addEventListener('mousemove', onShellMouseMove)
   document.addEventListener('click', closeMenuOnOutsideClick)

@@ -3,8 +3,8 @@
  *
  * 设计背景：动态菜单有 6 个分组、26 个入口，把「智能体调试 / 接口调试台 / 组件调试台」
  * 这类开发者入口也混在里面，普通用户很难一眼找到「新建会话」。
- * 用户模式只保留 5 个一级入口（新建会话 / 专家·技能·连接器 / 定时任务 / 知识库 /
- * 工作空间）+ 「更多」，页面本身全部复用现有路由。
+ * 用户模式只保留 6 个一级入口（新建会话 / 专家·技能·连接器 / 定时任务 / 知识库 /
+ * 工作空间 / 我的工作台）+ 「更多」，页面本身全部复用现有路由。
  *
  * 权限策略（和动态菜单不同，刻意做了区分）：
  * - `onDenied: 'lock'`：没权限也保留位置、置灰、点击提示联系管理员。
@@ -134,12 +134,19 @@ export const USER_MODE_MENU: readonly UserModeMenuItem[] = [
     path: "/dashboard/workspace",
   },
   {
+    key: "workbench",
+    label: "我的工作台",
+    icon: "rectangle_stack",
+    kind: "page",
+    // 个人自定义工作台：人人可见，不挂菜单权限
+    path: "/dashboard/workbench",
+  },
+  {
     key: "more",
     label: "更多",
     icon: "widget",
     kind: "group",
     children: [
-      { key: "workbench", label: "我的工作台", icon: "rectangle_stack", path: "/dashboard/workbench" },
       {
         key: "token",
         label: "Token 消耗",

@@ -72,3 +72,117 @@ export interface WorkbenchHomePayload {
   source_status: Record<string, WorkbenchSourceState>
   generated_at: string
 }
+
+// ==================== 自定义工作台（方案 A · 12 栏网格） ====================
+
+export type WorkbenchWidgetSpan = 3 | 4 | 6 | 8 | 12
+
+export type WorkbenchWidgetType =
+  | "kpi"
+  | "report_chart"
+  | "embed_web"
+  | "quick_ask"
+  | "attention"
+  | "feed"
+  | "resources"
+  | "quick_links"
+  | "notes"
+
+export interface WorkbenchQuickLinkItem {
+  id: string
+  name: string
+  subtitle?: string
+  url: string
+  icon?: string
+  open_in_new_tab?: boolean
+}
+
+export interface WorkbenchNoteItem {
+  id: string
+  text: string
+  done: boolean
+}
+
+export interface WorkbenchWidgetConfig {
+  // kpi & report_chart
+  report_id?: string
+  report_title?: string
+  value_column?: string
+  label_column?: string
+  unit?: string
+  style?: "spark" | "progress"
+  aggregation?: "first" | "last" | "sum" | "avg"
+  target_value?: number | null
+  accent?: string
+  chart_type?: "bar" | "table"
+  max_items?: number
+
+  // embed_web
+  source_mode?: "share" | "url"
+  share_id?: string
+  share_name?: string
+  share_kind?: string
+  content_mode?: string
+  url?: string
+  height?: "sm" | "md" | "lg"
+  hide_chrome?: boolean
+  clean_embed?: boolean
+
+  // resources
+  visible_keys?: string[]
+
+  // quick_ask
+  show_input?: boolean
+  default_agent_id?: string
+  prompts?: string[]
+
+  // quick_links
+  links?: WorkbenchQuickLinkItem[]
+
+  // notes
+  items?: WorkbenchNoteItem[]
+}
+
+export interface WorkbenchWidget {
+  id: string
+  type: WorkbenchWidgetType
+  title: string
+  span: WorkbenchWidgetSpan
+  config: WorkbenchWidgetConfig
+}
+
+export interface WorkbenchView {
+  id: string
+  name: string
+  preset?: string
+  widgets: WorkbenchWidget[]
+}
+
+export interface WorkbenchLayoutPayload {
+  customized: boolean
+  storage_ready: boolean
+  active_view_id: string
+  views: WorkbenchView[]
+  schema_version: number
+  updated_at?: string | null
+}
+
+export interface WorkbenchReportColumnMeta {
+  key: string
+  label: string
+  numeric: boolean
+}
+
+export interface WorkbenchReportMetricSnapshot {
+  report_id: string
+  title?: string
+  data_source?: string
+  dataset_name?: string
+  status: "ok" | "not_found" | "forbidden" | "no_run"
+  message?: string
+  run_id?: number
+  row_count?: number
+  finished_at?: string | null
+  columns?: WorkbenchReportColumnMeta[]
+  rows?: Record<string, unknown>[]
+}

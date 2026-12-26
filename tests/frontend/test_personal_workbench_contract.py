@@ -27,31 +27,58 @@ def test_workbench_composable_uses_one_aggregate_endpoint_and_keeps_stale_data()
         assert fragment in source
 
 
-def test_workbench_page_lays_out_main_column_and_sidebar_without_zero_cards():
+def test_workbench_page_supports_customizable_12col_grid_and_widgets():
     page = _read("frontend/src/views/PersonalWorkbench.vue")
+    canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
+    attention_bundle = _read("frontend/src/components/workbench/WorkbenchAttentionBundle.vue")
+    embed_widget = _read("frontend/src/components/workbench/WorkbenchEmbedWebWidget.vue")
+    shared_file = _read("frontend/src/views/SharedFile.vue")
 
     # 三种 mode 都要有对应呈现：待处理 / 安静态一行提示 / 新用户引导
     assert 'payload.value?.mode === "quiet"' in page
     assert 'payload.value?.mode === "new_user"' in page
-    assert "今天没有待处理事项" in page
+    assert "今天没有待处理事项" in attention_bundle
     assert "欢迎使用 ${branding.product_name" in page
     assert "浏览场景包" in page
 
-    # 双栏：主列放「要处理的事」，侧栏放「我有的东西」
-    assert "xl:grid-cols-[minmax(0,1fr)_336px]" in page
-    assert "xl:sticky" in page
-    assert "WorkbenchResourceGrid" in page
-    assert "WorkbenchAgents" in page
+    # 方案 A：12 栏自由网格画布 + 组件库抽屉 + 配置抽屉 + 多视图页签
+    assert "WorkbenchCanvas" in page
+    assert "WorkbenchCatalogDrawer" in page
+    assert "WorkbenchWidgetConfigDrawer" in page
+    assert "workbench-customize-btn" in page
+    assert "md:grid-cols-12" in canvas
+    assert "WorkbenchResourceGrid" in canvas
+    assert "WorkbenchFeed" in canvas
+    assert "WorkbenchKpiWidget" in canvas
+    assert "WorkbenchReportChartWidget" in canvas
+    assert "WorkbenchEmbedWebWidget" in canvas
+    assert "WorkbenchQuickAskWidget" in canvas
+    assert "WorkbenchQuickLinksWidget" in canvas
+    assert "WorkbenchNotesWidget" in canvas
+    assert "WorkbenchAttentionBundle" in canvas
+
+    # 嵌入网页组件必须启用 sandbox 隔离与超时降级兜底，分享页支持 ?embed=1 纯净模式
+    assert "sandbox=" in embed_widget
+    assert "X-Frame-Options" in embed_widget
+    assert "embed=1" in embed_widget
+    assert "sanitizeDisplayUrl" in embed_widget
+    assert "isWorkbenchEmbed" in shared_file
+
+    # AI 快捷提问与 KPI 追问必须通过 Chat.vue 识别的 portal_question 传参
+    assert "portal_question:" in page
+    assert 'portal_action: "send"' in page
+
+    # 编辑态拖拽必须跳过表单输入元素，避免吞掉卡片内待办/输入框交互
+    assert "input, textarea, select, button, a" in canvas
 
     # 三类活动合并成一条时间线，不再各占一张卡片
-    assert "WorkbenchFeed" in page
     assert "feedItems" in page
     for key in ("resume_items", "latest_results", "recent_tasks"):
         assert key in page
 
     # 空态由「这一块有没有数据」决定：待处理为 0 时不留一块写着「暂无」的空卡片
-    assert 'v-if="payload.attention.length"' in page
-    assert 'v-if="payload.running_items.length"' in page
+    assert 'v-if="payload.attention.length"' in attention_bundle
+    assert 'v-if="payload.running_items.length"' in attention_bundle
 
     # 已下线的旧卡片不得回来
     for retired in ("WorkbenchResults", "WorkbenchResume", "WorkbenchTasks", "WorkbenchMobileViewAll"):
@@ -62,7 +89,7 @@ def test_workbench_page_lays_out_main_column_and_sidebar_without_zero_cards():
     # 顶栏刷新按钮的口径保持不变
     assert "workbench-refresh-btn" in page
     assert "hover:bg-primary/5 hover:text-primary" in page
-    assert ">刷新<" in page or "'刷新'" in page
+    assert ">刷新<" in page or '"刷新"' in page or "'刷新'" in page
 
     # 数据源异常要能被看见
     assert "failedSources" in page
@@ -74,7 +101,7 @@ def test_workbench_page_lays_out_main_column_and_sidebar_without_zero_cards():
     assert 'view: "history"' in page
     assert "open_task_run" in page
     assert "open_task" in page
-    assert "next_scheduled_item" in page
+    assert "next_scheduled_item" in attention_bundle
     assert "personal_resources" in page
     assert "useBranding" in page
 
@@ -185,10 +212,11 @@ def test_workbench_components_emit_actions_and_drop_decorative_noise():
 
 def test_workbench_personal_resource_cards_link_to_personal_tabs():
     page = _read("frontend/src/views/PersonalWorkbench.vue")
+    canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
     cards = _read("frontend/src/components/workbench/WorkbenchPersonalResources.vue")
     types = _read("frontend/src/types/workbench.ts")
 
-    assert "WorkbenchPersonalResources" in page
+    assert "WorkbenchResourceGrid" in canvas
     assert "personal_resources" in page
     assert "personal_resources" in types
     assert 'path: "/dashboard/personal"' in page
@@ -212,8 +240,10 @@ def test_workbench_personal_resources_emits_select_instead_of_router():
 
 def test_personal_workbench_wires_resource_select_to_personal_center():
     source = _read("frontend/src/views/PersonalWorkbench.vue")
-    assert "WorkbenchPersonalResources" in source
-    assert "@select=" in source
+    canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
+    assert "WorkbenchResourceGrid" in canvas
+    assert "@select=" in canvas
+    assert "@open-resource=" in source
     assert 'path: "/dashboard/personal"' in source
 
 

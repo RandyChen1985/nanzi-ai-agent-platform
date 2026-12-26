@@ -1,0 +1,2613 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的工作台 · 自定义布局与组件化重构原型</title>
+<meta name="prototype-kind" content="方案对比">
+<style>
+  :root {
+    --primary: #1677ff;
+    --primary-hover: #4096ff;
+    --primary-active: #0958d9;
+    --primary-soft: #eff6ff;
+    --primary-ring: rgba(22, 119, 255, .18);
+
+    --green: #059669;
+    --green-soft: #ecfdf5;
+    --amber: #d97706;
+    --amber-soft: #fffbeb;
+    --red: #dc2626;
+    --red-soft: #fef2f2;
+    --violet: #7c3aed;
+    --violet-soft: #f5f3ff;
+    --cyan: #0891b2;
+    --cyan-soft: #ecfeff;
+
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --ink-3: #64748b;
+    --ink-4: #94a3b8;
+    --line: #e5eaf2;
+    --line-soft: #f1f5f9;
+    --bg: #f5f7fb;
+    --card: #ffffff;
+    --sidebar: #0b0f19;
+    --sidebar-hover: #151e32;
+    --shadow-xs: 0 1px 2px rgba(15, 23, 42, .04);
+    --shadow-sm: 0 1px 3px rgba(15, 23, 42, .05), 0 6px 18px -10px rgba(15, 23, 42, .10);
+    --shadow-lg: 0 16px 40px -12px rgba(15, 23, 42, .22);
+    --radius: 14px;
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 400 13.5px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  /* ==================== 顶部原型评审导览条 ==================== */
+  .proto-bar {
+    position: sticky; top: 0; z-index: 60;
+    background: #0f172a; color: #e2e8f0;
+    border-bottom: 1px solid rgba(255,255,255,.08);
+    padding: 8px 16px;
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    font-size: 12px;
+  }
+  .proto-badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: rgba(22, 119, 255, .2); color: #93c5fd;
+    border: 1px solid rgba(59, 130, 246, .35);
+    padding: 3px 9px; border-radius: 999px; font-weight: 600; font-size: 11px;
+    letter-spacing: .02em; flex-shrink: 0;
+  }
+  .proto-badge .dot { width: 6px; height: 6px; border-radius: 50%; background: #60a5fa; }
+  .proto-seg {
+    display: inline-flex; background: rgba(255,255,255,.08);
+    padding: 2px; border-radius: 8px; gap: 2px;
+  }
+  .proto-seg button {
+    border: 0; background: transparent; color: #cbd5e1;
+    padding: 4px 10px; border-radius: 6px; font-size: 11.5px; font-weight: 550;
+    transition: .15s; white-space: nowrap;
+  }
+  .proto-seg button:hover { color: #fff; }
+  .proto-seg button.active {
+    background: var(--primary); color: #fff;
+    box-shadow: 0 1px 4px rgba(22, 119, 255, .4);
+  }
+  .proto-note {
+    color: #94a3b8; font-size: 11.5px; flex: 1; min-width: 200px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .proto-note strong { color: #f1f5f9; font-weight: 600; }
+  .proto-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+  .proto-btn {
+    border: 1px solid rgba(255,255,255,.15); background: rgba(255,255,255,.06);
+    color: #e2e8f0; padding: 4px 10px; border-radius: 7px; font-size: 11.5px; font-weight: 550;
+    transition: .15s; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .proto-btn:hover { background: rgba(255,255,255,.14); color: #fff; }
+  .proto-reopen {
+    position: fixed; right: 14px; top: 10px; z-index: 60;
+    background: #0f172a; color: #fff; border: 1px solid rgba(255,255,255,.15);
+    padding: 5px 11px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+    box-shadow: var(--shadow-sm); display: inline-flex; align-items: center; gap: 6px;
+  }
+
+  /* ==================== 平台应用外壳（含真实侧边栏参考） ==================== */
+  .app-shell {
+    display: flex; min-height: calc(100vh - 43px);
+  }
+  .app-shell.no-proto { min-height: 100vh; }
+
+  .sidebar {
+    width: 216px; flex-shrink: 0; background: var(--sidebar); color: #94a3b8;
+    display: flex; flex-direction: column; border-right: 1px solid rgba(255,255,255,.06);
+    transition: width .2s ease;
+  }
+  .sidebar.collapsed { width: 64px; }
+  .sidebar-brand {
+    height: 54px; padding: 0 16px; display: flex; align-items: center; gap: 10px;
+    border-bottom: 1px solid rgba(255,255,255,.06); color: #fff; font-weight: 700; font-size: 14px;
+    overflow: hidden; white-space: nowrap;
+  }
+  .brand-logo {
+    width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0;
+    background: linear-gradient(135deg, #1677ff, #38bdf8);
+    display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 13px;
+  }
+  .sidebar.collapsed .brand-text,
+  .sidebar.collapsed .nav-label,
+  .sidebar.collapsed .nav-group-title,
+  .sidebar.collapsed .user-meta { display: none; }
+  .sidebar-nav { padding: 12px 10px; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+  .nav-group-title {
+    font-size: 10.5px; font-weight: 600; color: #475569; text-transform: uppercase;
+    letter-spacing: .06em; padding: 10px 10px 4px;
+  }
+  .nav-item {
+    display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 9px;
+    color: #94a3b8; font-size: 13px; font-weight: 500; border: 0; background: transparent;
+    width: 100%; text-align: left; transition: .14s; white-space: nowrap;
+  }
+  .nav-item:hover { background: var(--sidebar-hover); color: #e2e8f0; }
+  .nav-item.active {
+    background: rgba(22, 119, 255, .18); color: #fff; font-weight: 600;
+  }
+  .nav-item.active svg { color: #60a5fa; }
+  .nav-item svg { width: 16px; height: 16px; flex-shrink: 0; }
+  .sidebar-foot {
+    padding: 12px 12px; border-top: 1px solid rgba(255,255,255,.06);
+    display: flex; align-items: center; gap: 9px;
+  }
+  .user-avatar {
+    width: 28px; height: 28px; border-radius: 8px; background: #1e293b; color: #93c5fd;
+    display: grid; place-items: center; font-weight: 700; font-size: 12px; flex-shrink: 0;
+  }
+  .user-meta { min-width: 0; flex: 1; }
+  .user-name { font-size: 12.5px; font-weight: 600; color: #e2e8f0; line-height: 1.2; }
+  .user-role { font-size: 10.5px; color: #64748b; }
+
+  /* ==================== 主工作区 ==================== */
+  .main-area { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .page-wrap {
+    width: 100%; max-width: 1480px; margin: 0 auto;
+    padding: 20px 28px 64px;
+  }
+
+  /* 页头 */
+  .page-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+  .title-cluster { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .page-title {
+    margin: 0; font-size: 22px; font-weight: 750; letter-spacing: -.02em; color: var(--ink);
+  }
+
+  /* 多视图胶囊（我的日常 / 经营看板 / + 新建） */
+  .view-pills {
+    display: inline-flex; align-items: center; gap: 4px;
+    background: #eef2f7; padding: 3px; border-radius: 10px;
+  }
+  .view-pill {
+    border: 0; background: transparent; color: var(--ink-3);
+    padding: 4px 10px; border-radius: 7px; font-size: 12px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 5px; transition: .15s;
+  }
+  .view-pill:hover { color: var(--ink); }
+  .view-pill.active {
+    background: #fff; color: var(--ink);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, .08);
+  }
+  .view-pill.add-view { color: var(--primary); padding: 4px 8px; }
+  .view-pill.add-view:hover { background: rgba(22,119,255,.08); }
+
+  .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 7px 12px; border-radius: 9px; font-size: 12.5px; font-weight: 600;
+    border: 1px solid var(--line); background: #fff; color: var(--ink-2);
+    transition: .15s; box-shadow: var(--shadow-xs); white-space: nowrap;
+  }
+  .btn:hover { border-color: #cbd5e1; color: var(--ink); background: #fafcff; }
+  .btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+  .btn-primary {
+    background: var(--primary); color: #fff; border-color: var(--primary);
+    box-shadow: 0 2px 6px rgba(22, 119, 255, .24);
+  }
+  .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: #fff; }
+  .btn-dark {
+    background: var(--ink); color: #fff; border-color: var(--ink);
+  }
+  .btn-dark:hover { background: #1e293b; color: #fff; }
+  .btn-ghost {
+    border-color: transparent; background: transparent; box-shadow: none; color: var(--ink-3);
+  }
+  .btn-ghost:hover { background: #eef2f7; color: var(--ink); border-color: transparent; }
+  .btn-danger-soft {
+    border-color: #fecaca; background: #fef2f2; color: var(--red);
+  }
+  .btn-danger-soft:hover { background: #fee2e2; color: #b91c1c; }
+
+  /* 一级 Tab（保留 工作台 / 资源广场 / 技能广场 兼容） */
+  .top-tabs {
+    display: flex; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid var(--line); margin-bottom: 16px; gap: 12px;
+  }
+  .tab-list { display: flex; gap: 22px; }
+  .tab-btn {
+    border: 0; background: transparent; padding: 0 0 10px; margin-bottom: -1px;
+    font-size: 13.5px; font-weight: 550; color: var(--ink-3);
+    border-bottom: 2px solid transparent; transition: .15s;
+  }
+  .tab-btn:hover { color: var(--ink); }
+  .tab-btn.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 650; }
+  .tab-right-meta {
+    font-size: 11.5px; color: var(--ink-4); padding-bottom: 8px;
+    display: flex; align-items: center; gap: 10px;
+  }
+
+  /* 编辑态工具栏 */
+  .edit-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    background: linear-gradient(90deg, #eff6ff 0%, #f5f3ff 100%);
+    border: 1px solid #bfdbfe; border-radius: 12px;
+    padding: 10px 14px; margin-bottom: 16px;
+    box-shadow: 0 4px 14px -6px rgba(22, 119, 255, .2);
+  }
+  .edit-banner-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .edit-pulse {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--primary);
+    box-shadow: 0 0 0 4px rgba(22, 119, 255, .2); flex-shrink: 0;
+  }
+  .edit-banner-title { font-size: 13px; font-weight: 700; color: #1e3a8a; }
+  .edit-banner-desc { font-size: 12px; color: #3b82f6; }
+  .edit-banner-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  /* ==================== 画布布局：方案 A (12 栏网格) ==================== */
+  .canvas-grid {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 16px;
+    align-items: stretch;
+  }
+  .canvas-grid.editing {
+    background-image: radial-gradient(rgba(148, 163, 184, .28) 1px, transparent 1px);
+    background-size: 18px 18px;
+    padding: 12px;
+    margin: -12px;
+    border-radius: 18px;
+  }
+  .span-3 { grid-column: span 3; }
+  .span-4 { grid-column: span 4; }
+  .span-5 { grid-column: span 5; }
+  .span-6 { grid-column: span 6; }
+  .span-7 { grid-column: span 7; }
+  .span-8 { grid-column: span 8; }
+  .span-9 { grid-column: span 9; }
+  .span-12 { grid-column: span 12; }
+
+  /* ==================== 画布布局：方案 B (双栏槽位) ==================== */
+  .canvas-dual {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 348px;
+    gap: 18px;
+    align-items: start;
+  }
+  .dual-col {
+    display: flex; flex-direction: column; gap: 16px; min-width: 0;
+  }
+  .dual-col-label {
+    font-size: 11px; font-weight: 700; color: var(--primary);
+    background: var(--primary-soft); border: 1px dashed #93c5fd;
+    padding: 6px 10px; border-radius: 9px; display: flex; align-items: center; justify-content: space-between;
+  }
+  .canvas-dual.editing .dual-col {
+    background: rgba(255,255,255,.55);
+    border: 1.5px dashed #cbd5e1;
+    border-radius: 16px;
+    padding: 12px;
+    min-height: 220px;
+  }
+
+  /* ==================== Widget 卡片外壳 ==================== */
+  .widget-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-xs);
+    display: flex; flex-direction: column;
+    overflow: hidden;
+    position: relative;
+    transition: border-color .15s, box-shadow .15s, transform .15s, opacity .15s;
+    min-width: 0;
+  }
+  .widget-card:hover {
+    border-color: #d6e0ec;
+    box-shadow: var(--shadow-sm);
+  }
+  .widget-card.is-editing {
+    border: 1.5px solid #cbd5e1;
+    cursor: grab;
+  }
+  .widget-card.is-editing:hover {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px var(--primary-ring);
+  }
+  .widget-card.dragging {
+    opacity: .42;
+    transform: scale(.985);
+    border-style: dashed;
+    border-color: var(--primary);
+  }
+  .widget-card.drag-over {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px rgba(22, 119, 255, .28);
+    background: #fafdff;
+  }
+  .widget-card.just-added {
+    animation: cardPop .45s cubic-bezier(.16, 1, .3, 1);
+  }
+  @keyframes cardPop {
+    0% { opacity: 0; transform: translateY(10px) scale(.97); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  /* 卡片顶部编辑控制栏 */
+  .widget-edit-bar {
+    display: flex; align-items: center; gap: 6px;
+    padding: 6px 10px; background: #f8fafc;
+    border-bottom: 1px dashed #dce3ee;
+    font-size: 11px; color: var(--ink-3);
+    user-select: none;
+  }
+  .drag-handle {
+    display: inline-flex; align-items: center; gap: 4px;
+    color: var(--ink-3); font-weight: 600; cursor: grab;
+  }
+  .drag-handle svg { width: 13px; height: 13px; color: var(--ink-4); }
+  .size-pills {
+    display: inline-flex; gap: 2px; background: #e9eef5; padding: 2px; border-radius: 6px;
+    margin-left: auto;
+  }
+  .size-pills button {
+    border: 0; background: transparent; padding: 2px 6px; border-radius: 4px;
+    font-size: 10.5px; font-weight: 650; color: var(--ink-3);
+  }
+  .size-pills button.active { background: #fff; color: var(--primary); box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .mini-icon-btn {
+    width: 24px; height: 24px; border-radius: 6px; border: 1px solid transparent;
+    background: transparent; color: var(--ink-3);
+    display: inline-grid; place-items: center; transition: .12s; padding: 0;
+  }
+  .mini-icon-btn:hover { background: #e2e8f0; color: var(--ink); }
+  .mini-icon-btn.danger:hover { background: #fee2e2; color: var(--red); }
+  .mini-icon-btn svg { width: 13px; height: 13px; }
+
+  /* 卡片常规 Header */
+  .w-head {
+    display: flex; align-items: center; gap: 8px;
+    padding: 12px 15px 9px;
+  }
+  .w-head.bordered { border-bottom: 1px solid var(--line-soft); padding-bottom: 10px; }
+  .w-ico {
+    width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center;
+    flex-shrink: 0; font-size: 12px;
+  }
+  .w-ico svg { width: 13.5px; height: 13.5px; }
+  .w-title {
+    font-size: 13px; font-weight: 700; color: var(--ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .w-badge {
+    font-size: 10.5px; font-weight: 650; padding: 1.5px 7px; border-radius: 999px;
+    white-space: nowrap; flex-shrink: 0;
+  }
+  .badge-blue { background: var(--primary-soft); color: var(--primary); }
+  .badge-green { background: var(--green-soft); color: var(--green); }
+  .badge-amber { background: var(--amber-soft); color: var(--amber); }
+  .badge-red { background: var(--red-soft); color: var(--red); }
+  .badge-violet { background: var(--violet-soft); color: var(--violet); }
+  .badge-gray { background: #f1f5f9; color: var(--ink-3); }
+
+  .w-spacer { flex: 1; }
+  .w-tools { display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
+  .w-link {
+    font-size: 11.5px; font-weight: 600; color: var(--primary);
+    border: 0; background: transparent; padding: 2px 5px; border-radius: 6px;
+  }
+  .w-link:hover { background: var(--primary-soft); }
+  .w-body { padding: 0 15px 14px; flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  .w-body.flush { padding: 0; }
+
+  /* 卡片底部「添加新卡片」占位块（编辑态） */
+  .add-slot-card {
+    grid-column: span 4;
+    min-height: 146px;
+    border: 2px dashed #cbd5e1;
+    border-radius: var(--radius);
+    background: rgba(255,255,255,.65);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+    color: var(--ink-3); transition: .15s; padding: 20px;
+  }
+  .add-slot-card:hover {
+    border-color: var(--primary); color: var(--primary); background: #f0f7ff;
+  }
+  .add-slot-plus {
+    width: 34px; height: 34px; border-radius: 10px; background: #e2e8f0; color: var(--ink-2);
+    display: grid; place-items: center; font-size: 20px; font-weight: 400; transition: .15s;
+  }
+  .add-slot-card:hover .add-slot-plus { background: var(--primary); color: #fff; }
+
+  /* ==================== 具体组件内部样式 ==================== */
+
+  /* 1. KPI 数据指标卡 */
+  .kpi-wrap { display: flex; flex-direction: column; gap: 8px; height: 100%; justify-content: space-between; }
+  .kpi-top-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .kpi-source { font-size: 11px; color: var(--ink-4); display: flex; align-items: center; gap: 5px; }
+  .kpi-val-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .kpi-value { font-size: 26px; font-weight: 800; letter-spacing: -.03em; color: var(--ink); line-height: 1.15; }
+  .kpi-delta {
+    font-size: 11.5px; font-weight: 700; padding: 2px 7px; border-radius: 6px;
+    display: inline-flex; align-items: center; gap: 2px;
+  }
+  .delta-up { background: var(--green-soft); color: var(--green); }
+  .delta-down { background: var(--red-soft); color: var(--red); }
+  .kpi-spark { width: 100%; height: 42px; display: block; margin-top: 2px; }
+  .kpi-progress-track {
+    height: 7px; border-radius: 999px; background: #eef2f7; overflow: hidden; margin: 8px 0 4px;
+  }
+  .kpi-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--primary), #38bdf8); }
+  .kpi-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11px; color: var(--ink-4); padding-top: 6px; border-top: 1px solid var(--line-soft);
+  }
+  .kpi-ask {
+    border: 0; background: transparent; color: var(--primary); font-size: 11px; font-weight: 600;
+    padding: 0; display: inline-flex; align-items: center; gap: 3px;
+  }
+  .kpi-ask:hover { text-decoration: underline; }
+
+  /* 2. 固化报表迷你图表卡 */
+  .chart-bars {
+    display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px;
+    align-items: end; height: 138px; padding: 10px 4px 4px;
+  }
+  .chart-col { display: flex; flex-direction: column; align-items: center; gap: 5px; height: 100%; justify-content: flex-end; }
+  .chart-bar-wrap { width: 100%; flex: 1; display: flex; align-items: flex-end; justify-content: center; position: relative; }
+  .chart-bar {
+    width: 68%; max-width: 34px; border-radius: 6px 6px 2px 2px;
+    background: linear-gradient(180deg, #3b82f6, #1677ff);
+    transition: height .3s ease, opacity .15s; position: relative;
+  }
+  .chart-bar:hover { opacity: .86; }
+  .chart-bar-val {
+    position: absolute; top: -18px; left: 50%; transform: translateX(-50%);
+    font-size: 10px; font-weight: 700; color: var(--ink-3); white-space: nowrap;
+  }
+  .chart-lbl { font-size: 10.5px; color: var(--ink-4); }
+
+  /* 3. 嵌入分享网页卡（核心亮点） */
+  .embed-shell {
+    display: flex; flex-direction: column; flex: 1; min-height: 0;
+  }
+  .embed-meta-strip {
+    display: flex; align-items: center; gap: 8px; padding: 6px 14px;
+    background: #f8fafc; border-bottom: 1px solid var(--line-soft);
+    font-size: 11px; color: var(--ink-3); flex-wrap: wrap;
+  }
+  .live-dot {
+    width: 7px; height: 7px; border-radius: 50%; background: #10b981;
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, .18); flex-shrink: 0;
+  }
+  .embed-url {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px; color: var(--ink-3); background: #eef2f7;
+    padding: 1.5px 7px; border-radius: 5px; max-width: 280px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .embed-viewport {
+    position: relative; flex: 1; background: #fbfcfe;
+    overflow: auto;
+  }
+  .embed-h-sm { height: 240px; }
+  .embed-h-md { height: 340px; }
+  .embed-h-lg { height: 460px; }
+
+  /* 模拟嵌入的 HTML 实时经营简报（整站目录分享效果） */
+  .mini-site { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+  .mini-site-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding-bottom: 10px; border-bottom: 1px solid #edf2f7;
+  }
+  .mini-site-tabs { display: flex; gap: 4px; background: #f1f5f9; padding: 2.5px; border-radius: 8px; }
+  .mini-site-tabs button {
+    border: 0; background: transparent; padding: 4px 10px; border-radius: 6px;
+    font-size: 11.5px; font-weight: 600; color: var(--ink-3);
+  }
+  .mini-site-tabs button.active { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .mini-kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .mini-kpi {
+    background: #fff; border: 1px solid #e8eef6; border-radius: 10px; padding: 10px 12px;
+  }
+  .mini-kpi .lbl { font-size: 11px; color: var(--ink-4); }
+  .mini-kpi .val { font-size: 17px; font-weight: 800; color: var(--ink); margin-top: 2px; }
+  .mini-kpi .sub { font-size: 11px; margin-top: 2px; }
+  .mini-table { width: 100%; border-collapse: collapse; font-size: 12px; background: #fff; border-radius: 10px; overflow: hidden; border: 1px solid #e8eef6; }
+  .mini-table th, .mini-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid #f1f5f9; }
+  .mini-table th { background: #f8fafc; color: var(--ink-3); font-size: 11px; font-weight: 650; }
+  .mini-table tr:last-child td { border-bottom: 0; }
+
+  /* 模拟嵌入的外部监控/看板 */
+  .ext-site {
+    padding: 16px; background: #0f172a; color: #e2e8f0; min-height: 100%;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .ext-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .ext-box {
+    background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08);
+    border-radius: 10px; padding: 10px 12px;
+  }
+
+  /* 外部网站禁止嵌入兜底态（对应 ExternalMenuView.vue 安全策略） */
+  .embed-blocked {
+    height: 100%; min-height: 230px; display: grid; place-items: center; padding: 20px;
+    background: #fafbfd;
+  }
+  .blocked-box {
+    max-width: 420px; text-align: center; background: #fff;
+    border: 1px solid var(--line); border-radius: 12px; padding: 20px;
+    box-shadow: var(--shadow-xs);
+  }
+  .blocked-ico {
+    width: 38px; height: 38px; border-radius: 11px; margin: 0 auto 10px;
+    background: var(--amber-soft); color: var(--amber); display: grid; place-items: center;
+  }
+  .blocked-box h4 { margin: 0 0 6px; font-size: 14px; font-weight: 700; }
+  .blocked-box p { margin: 0 0 12px; font-size: 12px; color: var(--ink-3); line-height: 1.55; }
+  .blocked-box code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-size: 11px; color: var(--ink-2); }
+
+  /* 4. 待处理与运行态 */
+  .att-list { display: flex; flex-direction: column; }
+  .att-row {
+    display: flex; align-items: center; gap: 10px; padding: 10px 15px;
+    border-top: 1px solid var(--line-soft); position: relative; transition: background .12s;
+  }
+  .att-row:hover { background: #fafcff; }
+  .att-row::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; }
+  .att-row.crit::before { background: var(--red); }
+  .att-row.warn::before { background: var(--amber); }
+  .att-row.run::before { background: var(--primary); }
+  .att-row.sched::before { background: #cbd5e1; }
+  .att-main { min-width: 0; flex: 1; }
+  .att-title { font-size: 12.5px; font-weight: 650; color: var(--ink); display: flex; align-items: center; gap: 6px; }
+  .att-sub { font-size: 11.5px; color: var(--ink-4); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .spin-dot {
+    width: 14px; height: 14px; border: 2px solid #bfdbfe; border-top-color: var(--primary);
+    border-radius: 50%; animation: spin 1s linear infinite; flex-shrink: 0;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .quiet-bar {
+    display: flex; align-items: center; gap: 9px; padding: 12px 15px;
+    border-top: 1px solid var(--line-soft); color: var(--ink-2); font-size: 12.5px;
+  }
+  .quiet-check {
+    width: 22px; height: 22px; border-radius: 50%; background: var(--green-soft); color: var(--green);
+    display: grid; place-items: center; flex-shrink: 0;
+  }
+
+  /* 5. AI 快捷提问 + 常用助手 */
+  .ask-box {
+    display: flex; gap: 6px; background: #f8fafc; border: 1px solid var(--line);
+    border-radius: 10px; padding: 5px 5px 5px 10px; transition: .15s;
+  }
+  .ask-box:focus-within { border-color: var(--primary); background: #fff; box-shadow: 0 0 0 3px var(--primary-ring); }
+  .ask-box input {
+    border: 0; background: transparent; flex: 1; min-width: 0; outline: none; font-size: 12.5px;
+  }
+  .ask-send {
+    border: 0; background: var(--primary); color: #fff; padding: 5px 10px;
+    border-radius: 7px; font-size: 11.5px; font-weight: 650; flex-shrink: 0;
+  }
+  .ask-send:hover { background: var(--primary-hover); }
+  .prompt-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  .prompt-chip {
+    border: 1px solid var(--line); background: #fff; color: var(--ink-2);
+    padding: 3.5px 8px; border-radius: 999px; font-size: 11px; font-weight: 500; transition: .12s;
+  }
+  .prompt-chip:hover { border-color: #93c5fd; color: var(--primary); background: var(--primary-soft); }
+
+  .agent-row {
+    display: flex; align-items: center; gap: 10px; padding: 9px 15px;
+    border-top: 1px solid var(--line-soft); transition: background .12s; cursor: pointer;
+  }
+  .agent-row:hover { background: #f8fbff; }
+  .agent-ava {
+    width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0;
+    display: grid; place-items: center; font-weight: 750; font-size: 12px;
+  }
+  .agent-info { min-width: 0; flex: 1; }
+  .agent-name { font-size: 12.5px; font-weight: 650; color: var(--ink); }
+  .agent-desc { font-size: 11px; color: var(--ink-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pin-btn {
+    border: 0; background: transparent; color: var(--ink-4); padding: 4px; border-radius: 6px;
+  }
+  .pin-btn:hover { background: #f1f5f9; color: var(--green); }
+  .pin-btn.pinned { color: var(--green); }
+
+  /* 6. 我的资源概览（还原 WorkbenchResourceGrid） */
+  .res-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px; background: var(--line-soft); border-top: 1px solid var(--line-soft);
+  }
+  .res-cell {
+    background: #fff; padding: 10px 13px; display: flex; align-items: center; gap: 9px;
+    border: 0; text-align: left; transition: background .12s;
+  }
+  .res-cell:hover { background: #f8fbff; }
+  .res-ico {
+    width: 29px; height: 29px; border-radius: 8px; background: #f1f5f9; color: var(--ink-3);
+    display: grid; place-items: center; flex-shrink: 0; font-size: 13px;
+  }
+  .res-lbl { font-size: 11px; color: var(--ink-4); line-height: 1.2; }
+  .res-val { font-size: 15px; font-weight: 750; color: var(--ink); margin-top: 1px; }
+  .res-unit { font-size: 10px; font-weight: 600; color: var(--ink-4); margin-left: 2px; }
+
+  /* 7. 近期活动流 */
+  .feed-filters {
+    display: inline-flex; gap: 2px; padding: 2px; background: #f1f5f9; border-radius: 7px;
+  }
+  .feed-filters button {
+    border: 0; background: transparent; padding: 2.5px 8px; border-radius: 5px;
+    font-size: 11px; font-weight: 600; color: var(--ink-3);
+  }
+  .feed-filters button.active { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .feed-row {
+    display: flex; align-items: center; gap: 10px; padding: 9px 15px;
+    border-top: 1px solid var(--line-soft); cursor: pointer; transition: background .12s;
+  }
+  .feed-row:hover { background: #fafcff; }
+  .feed-ico {
+    width: 25px; height: 25px; border-radius: 7px; display: grid; place-items: center;
+    flex-shrink: 0; font-size: 12px;
+  }
+  .feed-main { min-width: 0; flex: 1; }
+  .feed-t { font-size: 12.5px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .feed-s { font-size: 11px; color: var(--ink-4); }
+  .feed-time { font-size: 11px; color: var(--ink-4); flex-shrink: 0; }
+
+  /* 8. 快捷入口墙 */
+  .links-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+  }
+  .link-tile {
+    display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+    border: 1px solid var(--line); border-radius: 10px; background: #fff;
+    text-align: left; transition: .14s; min-width: 0;
+  }
+  .link-tile:hover { border-color: #93c5fd; background: #f8fbff; transform: translateY(-1px); }
+  .link-tile-ico {
+    width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center;
+    flex-shrink: 0; font-size: 13px;
+  }
+  .link-tile-name { font-size: 12px; font-weight: 650; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .link-tile-sub { font-size: 10.5px; color: var(--ink-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* 9. 个人便签 / 待办 */
+  .todo-list { display: flex; flex-direction: column; gap: 6px; }
+  .todo-item {
+    display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px;
+    border-radius: 8px; background: #f8fafc; font-size: 12.5px;
+  }
+  .todo-item input[type="checkbox"] { margin-top: 3px; accent-color: var(--primary); cursor: pointer; }
+  .todo-item.done span { text-decoration: line-through; color: var(--ink-4); }
+  .todo-add {
+    display: flex; gap: 6px; margin-top: 8px;
+  }
+  .todo-add input {
+    flex: 1; border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; font-size: 12px; outline: none;
+  }
+  .todo-add input:focus { border-color: var(--primary); }
+
+  /* ==================== 右侧抽屉（组件市场 / 卡片配置） ==================== */
+  .drawer-mask {
+    position: fixed; inset: 0; z-index: 80; background: rgba(15, 23, 42, .36);
+    backdrop-filter: blur(2px); display: flex; justify-content: flex-end;
+    animation: fadeIn .16s ease-out;
+  }
+  @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+  .drawer {
+    width: 440px; max-width: 94vw; height: 100%; background: #fff;
+    box-shadow: var(--shadow-lg); display: flex; flex-direction: column;
+    animation: slideIn .22s cubic-bezier(.16, 1, .3, 1);
+  }
+  @keyframes slideIn { from { transform: translateX(30px); opacity: .6; } to { transform: translateX(0); opacity: 1; } }
+  .drawer-head {
+    padding: 16px 20px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .drawer-title { margin: 0; font-size: 16px; font-weight: 750; }
+  .drawer-sub { margin: 2px 0 0; font-size: 12px; color: var(--ink-3); }
+  .drawer-body { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+  .drawer-foot {
+    padding: 12px 20px; border-top: 1px solid var(--line); background: #f8fafc;
+    display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  }
+
+  /* 组件市场卡片 */
+  .cat-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+  .cat-pill {
+    border: 1px solid var(--line); background: #fff; color: var(--ink-3);
+    padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+  }
+  .cat-pill.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .catalog-item {
+    border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+    display: flex; gap: 12px; align-items: flex-start; transition: .15s; background: #fff;
+  }
+  .catalog-item:hover { border-color: #93c5fd; background: #fafdff; }
+  .catalog-ico {
+    width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;
+    flex-shrink: 0; font-size: 17px;
+  }
+  .catalog-info { flex: 1; min-width: 0; }
+  .catalog-name { font-size: 13.5px; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 6px; }
+  .catalog-desc { font-size: 12px; color: var(--ink-3); margin-top: 3px; line-height: 1.45; }
+  .catalog-tags { display: flex; gap: 5px; margin-top: 6px; flex-wrap: wrap; }
+
+  /* 表单控件 */
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field label { font-size: 12px; font-weight: 650; color: var(--ink-2); }
+  .field input[type="text"], .field input[type="url"], .field select, .field textarea {
+    border: 1px solid var(--line); border-radius: 9px; padding: 8px 11px;
+    font-size: 13px; background: #fff; outline: none; transition: .15s;
+  }
+  .field input:focus, .field select:focus, .field textarea:focus {
+    border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-ring);
+  }
+  .field-hint { font-size: 11.5px; color: var(--ink-4); }
+  .radio-cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .radio-card {
+    border: 1.5px solid var(--line); border-radius: 10px; padding: 10px;
+    text-align: left; background: #fff; transition: .14s;
+  }
+  .radio-card.active { border-color: var(--primary); background: var(--primary-soft); }
+  .radio-card strong { display: block; font-size: 12.5px; color: var(--ink); }
+  .radio-card span { display: block; font-size: 11px; color: var(--ink-3); margin-top: 2px; }
+
+  /* ==================== 弹窗（全屏预览 / 架构说明 / 新建视图） ==================== */
+  .modal-mask {
+    position: fixed; inset: 0; z-index: 90; background: rgba(15, 23, 42, .52);
+    backdrop-filter: blur(3px); display: grid; place-items: center; padding: 20px;
+  }
+  .modal {
+    background: #fff; border-radius: 16px; width: 780px; max-width: 96vw; max-height: 88vh;
+    box-shadow: var(--shadow-lg); display: flex; flex-direction: column; overflow: hidden;
+  }
+  .modal.fullscreen { width: 1120px; height: 82vh; }
+  .modal-head {
+    padding: 14px 18px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .modal-body { padding: 18px 20px; overflow-y: auto; flex: 1; }
+  .spec-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .spec-box {
+    border: 1px solid var(--line); border-radius: 12px; padding: 13px 15px; background: #fafcff;
+  }
+  .spec-box h4 { margin: 0 0 6px; font-size: 13.5px; font-weight: 700; color: var(--ink); }
+  .spec-box ul { margin: 0; padding-left: 16px; font-size: 12.5px; color: var(--ink-2); line-height: 1.65; }
+  .spec-box code { background: #e8eef6; padding: 1px 5px; border-radius: 4px; font-size: 11.5px; }
+
+  /* Toast */
+  .toast-wrap {
+    position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 100;
+    display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+  }
+  .toast {
+    background: #0f172a; color: #fff; padding: 9px 15px; border-radius: 10px;
+    font-size: 12.5px; font-weight: 550; box-shadow: var(--shadow-lg);
+    display: inline-flex; align-items: center; gap: 8px;
+    animation: toastIn .2s ease-out;
+  }
+  @keyframes toastIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+
+  /* 兼容 Tab 占位 */
+  .compat-panel {
+    background: #fff; border: 1px solid var(--line); border-radius: 14px;
+    padding: 36px 24px; text-align: center;
+  }
+
+  /* 响应式 */
+  @media (max-width: 1180px) {
+    .span-3 { grid-column: span 6; }
+    .span-4 { grid-column: span 6; }
+    .span-5, .span-7, .span-8, .span-9 { grid-column: span 12; }
+    .canvas-dual { grid-template-columns: 1fr; }
+    .sidebar { width: 64px; }
+    .sidebar .brand-text, .sidebar .nav-label, .sidebar .nav-group-title, .sidebar .user-meta { display: none; }
+  }
+  @media (max-width: 720px) {
+    .sidebar { display: none; }
+    .page-wrap { padding: 14px 14px 48px; }
+    .span-3, .span-4, .span-6 { grid-column: span 12; }
+    .mini-kpi-grid, .ext-grid, .spec-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ==================== 原型评审导览栏 ==================== -->
+<div id="protoBar" class="proto-bar">
+  <span class="proto-badge"><span class="dot"></span>工作台重构原型</span>
+
+  <div class="proto-seg" role="tablist" aria-label="布局方案对比">
+    <button type="button" id="btnPlanA" class="active" onclick="setPlan('A')">方案 A · 12栏自由网格（推荐）</button>
+    <button type="button" id="btnPlanB" onclick="setPlan('B')">方案 B · 双栏槽位自定义</button>
+  </div>
+
+  <div class="proto-seg" role="tablist" aria-label="角色预设模板">
+    <button type="button" id="tplMixed" class="active" onclick="applyPreset('mixed')">效率综合（默认）</button>
+    <button type="button" id="tplBi" onclick="applyPreset('bi')">经营数据大盘</button>
+    <button type="button" id="tplClassic" onclick="applyPreset('classic')">经典双栏兼容</button>
+  </div>
+
+  <span id="protoNote" class="proto-note">
+    <strong>取舍：</strong>12 栏网格支持 KPI 横排、宽幅分享网页与小卡片混排，最契合自定义数据大盘与多场景工作台。
+  </span>
+
+  <div class="proto-actions">
+    <button type="button" class="proto-btn" onclick="openSpecModal()">📐 架构与落地要点</button>
+    <button type="button" class="proto-btn" onclick="toggleProtoBar(false)" title="收起评审栏，纯净查看界面">隐藏</button>
+  </div>
+</div>
+
+<button id="protoReopen" class="proto-reopen" hidden onclick="toggleProtoBar(true)">
+  <span style="width:6px;height:6px;border-radius:50%;background:#60a5fa;"></span>展开原型评审栏
+</button>
+
+<!-- ==================== 平台框架 ==================== -->
+<div id="appShell" class="app-shell">
+  <!-- 左侧平台导航（参照 Dashboard.vue 深色侧栏） -->
+  <aside id="sidebar" class="sidebar">
+    <div class="sidebar-brand">
+      <div class="brand-logo">N</div>
+      <span class="brand-text">NanZi AI 平台</span>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group-title">工作空间</div>
+      <button type="button" class="nav-item active" onclick="showToast('当前位于 /dashboard/workbench')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+        <span class="nav-label">我的工作台</span>
+      </button>
+      <button type="button" class="nav-item" onclick="showToast('将跳转至 /dashboard/chat 智能助手')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span class="nav-label">智能助手</span>
+      </button>
+      <button type="button" class="nav-item" onclick="showToast('将跳转至我的数据门户（固化报表 / 数据目录）')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+        <span class="nav-label">数据门户</span>
+      </button>
+      <button type="button" class="nav-item" onclick="showToast('将跳转至文件工作空间与我的分享')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <span class="nav-label">工作空间</span>
+      </button>
+      <div class="nav-group-title">资产与自动化</div>
+      <button type="button" class="nav-item" onclick="showToast('将跳转至知识库管理')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <span class="nav-label">知识库</span>
+      </button>
+      <button type="button" class="nav-item" onclick="showToast('将跳转至个人中心 · 定时任务')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+        <span class="nav-label">定时任务</span>
+      </button>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="user-avatar">陈</div>
+      <div class="user-meta">
+        <div class="user-name">陈晓龙</div>
+        <div class="user-role">产品研发部</div>
+      </div>
+      <button type="button" class="mini-icon-btn" style="color:#64748b;" onclick="toggleSidebar()" title="收起/展开侧栏">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+    </div>
+  </aside>
+
+  <!-- 右侧主内容区 -->
+  <main class="main-area">
+    <div class="page-wrap">
+      <!-- 页头 -->
+      <header class="page-header">
+        <div class="title-cluster">
+          <h1 class="page-title">我的工作台</h1>
+          <!-- 多视角自定义页签（仅在工作台 Tab 下显示） -->
+          <div id="viewPills" class="view-pills" aria-label="自定义工作台视图"></div>
+        </div>
+
+        <div class="header-actions" id="headerActions">
+          <button type="button" class="btn" onclick="refreshAllWidgets()">
+            <svg id="refreshIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4v5h.6m14.8 2A8 8 0 0 0 4.6 9m0 0H9m11 11v-5h-.6m0 0A8 8 0 0 1 4.6 13m14.8 2H15"/></svg>
+            <span>刷新</span>
+          </button>
+          <button type="button" class="btn btn-primary" id="btnToggleEdit" onclick="toggleEditMode(true)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><path d="M6.5 14v7M3 17.5h7"/></svg>
+            <span>自定义工作台</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- 一级 Tab：完全保留现有 工作台 / 资源广场 / 技能广场 -->
+      <div class="top-tabs">
+        <nav class="tab-list" aria-label="工作台一级导航">
+          <button type="button" class="tab-btn active" data-tab="workbench" onclick="switchTopTab('workbench')">工作台</button>
+          <button type="button" class="tab-btn" data-tab="square" onclick="switchTopTab('square')">资源广场</button>
+          <button type="button" class="tab-btn" data-tab="gallery" onclick="switchTopTab('gallery')">技能广场</button>
+        </nav>
+        <div class="tab-right-meta" id="tabMeta">
+          <span id="layoutSummary">12 栏网格 · 8 个组件</span>
+          <span>·</span>
+          <span id="lastSyncText">刚刚同步</span>
+        </div>
+      </div>
+
+      <!-- 编辑态浮动引导条 -->
+      <div id="editBanner" class="edit-banner" hidden>
+        <div class="edit-banner-left">
+          <span class="edit-pulse"></span>
+          <div>
+            <div class="edit-banner-title">正在自定义「<span id="editViewName">日常总览</span>」</div>
+            <div class="edit-banner-desc" id="editHintText">拖拽任意卡片调整位置，支持调整宽度/高度、配置数据源，或从组件库添加新卡片</div>
+          </div>
+        </div>
+        <div class="edit-banner-actions">
+          <button type="button" class="btn btn-primary" onclick="openCatalogDrawer()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+            <span>添加组件</span>
+          </button>
+          <button type="button" class="btn" onclick="resetCurrentView()">恢复默认</button>
+          <button type="button" class="btn btn-ghost" onclick="toggleEditMode(false, true)">取消</button>
+          <button type="button" class="btn btn-dark" onclick="saveLayout()">保存布局</button>
+        </div>
+      </div>
+
+      <!-- 工作台主画布 -->
+      <section id="tabWorkbench">
+        <div id="canvasHost"></div>
+      </section>
+
+      <!-- 兼容保留：资源广场 Tab -->
+      <section id="tabSquare" hidden>
+        <div class="compat-panel">
+          <div style="font-size:28px;margin-bottom:8px;">📚</div>
+          <h3 style="margin:0 0 6px;font-size:16px;">资源广场（保留现有实现，路由 ?tab=square 100% 兼容）</h3>
+          <p style="margin:0 auto 14px;max-width:500px;color:var(--ink-3);font-size:13px;">
+            从工作台「我的资源」卡片点击知识库或数据集时，仍旧无缝跳转至本页并自动筛选「已授权」。后续还可支持在资源广场一键将常用知识库/数据集「钉选到工作台」。
+          </p>
+          <button type="button" class="btn btn-primary" onclick="switchTopTab('workbench')">返回自定义工作台</button>
+        </div>
+      </section>
+
+      <!-- 兼容保留：技能广场 Tab -->
+      <section id="tabGallery" hidden>
+        <div class="compat-panel">
+          <div style="font-size:28px;margin-bottom:8px;">✨</div>
+          <h3 style="margin:0 0 6px;font-size:16px;">技能广场（保留现有实现，路由 ?tab=gallery 100% 兼容）</h3>
+          <p style="margin:0 auto 14px;max-width:500px;color:var(--ink-3);font-size:13px;">
+            现有技能目录、安装与权限审批链路保持不变；自定义工作台允许把高频技能关联到「AI 快捷指令」或「快捷入口」卡片中一键唤起。
+          </p>
+          <button type="button" class="btn btn-primary" onclick="switchTopTab('workbench')">返回自定义工作台</button>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- ==================== 右侧抽屉：组件市场 & 卡片配置 ==================== -->
+<div id="drawerMask" class="drawer-mask" hidden onclick="if(event.target===this) closeDrawer()">
+  <div class="drawer" role="dialog" aria-modal="true">
+    <div class="drawer-head">
+      <div>
+        <h2 class="drawer-title" id="drawerTitle">添加工作台组件</h2>
+        <p class="drawer-sub" id="drawerSub">选择要钉到工作台的组件，支持数据指标、分享网页与效率工具</p>
+      </div>
+      <button type="button" class="mini-icon-btn" onclick="closeDrawer()" aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="drawer-body" id="drawerBody"></div>
+    <div class="drawer-foot" id="drawerFoot"></div>
+  </div>
+</div>
+
+<!-- ==================== 弹窗：全屏预览 / 架构说明 / 新建视图 ==================== -->
+<div id="modalMask" class="modal-mask" hidden onclick="if(event.target===this) closeModal()">
+  <div id="modalBox" class="modal" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+        <h3 id="modalTitle" style="margin:0;font-size:15px;font-weight:750;"></h3>
+        <span id="modalBadge" class="w-badge badge-blue" hidden></span>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <div id="modalHeadExtra"></div>
+        <button type="button" class="mini-icon-btn" onclick="closeModal()" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+    </div>
+    <div id="modalBody" class="modal-body"></div>
+  </div>
+</div>
+
+<!-- Toast 容器 -->
+<div id="toastWrap" class="toast-wrap"></div>
+
+<script>
+/* =========================================================================
+   模拟平台真实数据（固化报表、文件/目录分享、常用助手、活动流等）
+   ========================================================================= */
+const PLATFORM_REPORTS = [
+  { id: 'rpt-sales-month', name: '销售漏斗月报 · 签约总额', value: '¥482.6万', delta: '+14.2%', up: true, unit: '环比上月', updated: '8 分钟前', progress: 86, target: '目标 ¥560万', spark: [310, 342, 368, 395, 420, 456, 482.6], accent: '#1677ff' },
+  { id: 'rpt-active-cust', name: '核心客户活跃度 · 周活租户', value: '1,284', delta: '+6.8%', up: true, unit: '较上周 +82', updated: '15 分钟前', progress: 92, target: '目标 1,400', spark: [1120, 1150, 1142, 1190, 1218, 1245, 1284], accent: '#059669' },
+  { id: 'rpt-gross-margin', name: '华东交付毛利率 · 实时核算', value: '41.8%', delta: '-1.3%', up: false, unit: '环比上月', updated: '32 分钟前', progress: 78, target: '预警线 40.0%', spark: [44.2, 43.9, 43.5, 43.1, 42.6, 42.1, 41.8], accent: '#d97706' },
+  { id: 'rpt-ticket-sla', name: '智能客服工单 · 24h 闭环率', value: '96.4%', delta: '+2.1%', up: true, unit: '本周平均', updated: '刚刚', progress: 96, target: 'SLA ≥ 95%', spark: [92.1, 93.4, 94.0, 94.8, 95.3, 95.9, 96.4], accent: '#7c3aed' },
+];
+
+const PLATFORM_SHARES = [
+  {
+    id: 'share-east-q4',
+    title: '华东大区 Q4 实时经营简报',
+    url: '/share/f/east-q4-brief?clean=1',
+    mode: 'platform_share',
+    kind: '目录分享 · HTML 整站',
+    owner: '经营分析助手（每日 08:30 自动刷新）',
+    live: true,
+    template: 'east_brief',
+  },
+  {
+    id: 'share-ai-weekly',
+    title: '研发效能与 AI 调用周报（交互版）',
+    url: '/share/f/rd-ai-weekly-v3?clean=1',
+    mode: 'platform_share',
+    kind: '单文件分享 · HTML 报告',
+    owner: '由 陈晓龙 分享 · 永久有效',
+    live: true,
+    template: 'rd_weekly',
+  },
+  {
+    id: 'ext-grafana',
+    title: '集群 GPU & 推理延迟实时监控',
+    url: 'https://monitor.internal.nanzi.ai/d/llm-latency?kiosk',
+    mode: 'external_url',
+    kind: '外部网页 · Grafana',
+    owner: '运维内网看板',
+    live: true,
+    template: 'grafana',
+  },
+  {
+    id: 'ext-blocked-demo',
+    title: '飞书多维表格 · 客户需求池（防嵌入演示）',
+    url: 'https://company.feishu.cn/base/bascnDemo8892',
+    mode: 'external_url',
+    kind: '外部网页 · 受 CSP 限制',
+    owner: '第三方站点演示',
+    live: false,
+    blocked: true,
+    template: 'blocked',
+  },
+];
+
+const CATALOG_ITEMS = [
+  {
+    type: 'kpi',
+    cat: 'data',
+    name: '数据指标卡（KPI）',
+    icon: '📊',
+    bg: '#eff6ff',
+    desc: '绑定数据门户「固化报表」核心指标，支持迷你趋势线、目标进度条与一键 AI 追问。',
+    tags: ['数据门户', '支持定时刷新'],
+    defaultSpan: 3,
+    needsConfig: true,
+  },
+  {
+    type: 'report_chart',
+    cat: 'data',
+    name: '固化报表迷你图',
+    icon: '📈',
+    bg: '#ecfdf5',
+    desc: '将固化报表的近 7/14 日趋势图或排行直接钉到工作台，无需跳转即可掌握走势。',
+    tags: ['ChatBI', '柱状/折线'],
+    defaultSpan: 6,
+    needsConfig: false,
+  },
+  {
+    type: 'embed_web',
+    cat: 'embed',
+    name: '嵌入分享网页 / 外链看板',
+    icon: '🌐',
+    bg: '#f5f3ff',
+    desc: '无缝嵌入平台「文件/目录分享 HTML」（支持 AI 定时覆盖实时更新），或外部 BI / Grafana 网页，内置防嵌入优雅降级。',
+    tags: ['文件分享 Live', 'iframe 安全兜底'],
+    defaultSpan: 8,
+    needsConfig: true,
+  },
+  {
+    type: 'quick_ask',
+    cat: 'ai',
+    name: 'AI 快捷提问 & 常用助手',
+    icon: '✨',
+    bg: '#ecfeff',
+    desc: '在工作台直接输入一句话带入智能助手开聊，集成常用 Prompt 胶囊与置顶助手列表。',
+    tags: ['智能助手', '高频入口'],
+    defaultSpan: 4,
+    needsConfig: false,
+  },
+  {
+    type: 'attention',
+    cat: 'status',
+    name: '待处理与运行态',
+    icon: '🔔',
+    bg: '#fef2f2',
+    desc: '集中展示失败告警、待审批项、正在运行的任务与下次定时预告；无异常时自动折叠成一行绿勾。',
+    tags: ['兼容原工作台', '自动静音态'],
+    defaultSpan: 6,
+    needsConfig: false,
+  },
+  {
+    type: 'feed',
+    cat: 'status',
+    name: '最近活动流',
+    icon: '🕘',
+    bg: '#f1f5f9',
+    desc: '聚合最近的智能对话、报表产出与定时任务执行记录，支持按类型快速筛选。',
+    tags: ['兼容原工作台', '时间线'],
+    defaultSpan: 5,
+    needsConfig: false,
+  },
+  {
+    type: 'resources',
+    cat: 'data',
+    name: '我的资源概览',
+    icon: '🗂️',
+    bg: '#fffbeb',
+    desc: '展示我有权限的知识库、数据集、个人记忆、本月 Token、技能与 MCP 服务，支持勾选只看关心项。',
+    tags: ['兼容原工作台', '可筛选指标'],
+    defaultSpan: 4,
+    needsConfig: false,
+  },
+  {
+    type: 'quick_links',
+    cat: 'ai',
+    name: '快捷入口墙',
+    icon: '⚡',
+    bg: '#eff6ff',
+    desc: '把高频访问的知识库、场景模板、工作空间目录或外部业务系统整理成图标瓷砖墙。',
+    tags: ['自定义书签', '站内/外链'],
+    defaultSpan: 4,
+    needsConfig: false,
+  },
+  {
+    type: 'notes',
+    cat: 'ai',
+    name: '个人便签 & 今日待办',
+    icon: '📝',
+    bg: '#ecfdf5',
+    desc: '随手记录会议待办、常用提示词片段或关注清单，支持直接勾选完成。',
+    tags: ['轻量备忘', '即点即改'],
+    defaultSpan: 3,
+    needsConfig: false,
+  },
+];
+
+/* =========================================================================
+   预设模板工厂
+   ========================================================================= */
+function buildPresetWidgets(preset) {
+  if (preset === 'bi') {
+    return [
+      { id: 'w-kpi-1', type: 'kpi', title: '本月签约总额', span: 3, slot: 'main', config: { reportId: 'rpt-sales-month', style: 'spark' } },
+      { id: 'w-kpi-2', type: 'kpi', title: '周活核心租户', span: 3, slot: 'main', config: { reportId: 'rpt-active-cust', style: 'spark' } },
+      { id: 'w-kpi-3', type: 'kpi', title: '华东交付毛利率', span: 3, slot: 'main', config: { reportId: 'rpt-gross-margin', style: 'progress' } },
+      { id: 'w-kpi-4', type: 'kpi', title: '工单 24h 闭环率', span: 3, slot: 'main', config: { reportId: 'rpt-ticket-sla', style: 'progress' } },
+      { id: 'w-embed-1', type: 'embed_web', title: '华东大区 Q4 实时经营简报', span: 8, slot: 'main', config: { shareId: 'share-east-q4', height: 'lg', hideChrome: false, simulateBlocked: false } },
+      { id: 'w-chart-1', type: 'report_chart', title: '近 7 日签约金额趋势（万元）', span: 4, slot: 'side', config: { metric: 'amount' } },
+      { id: 'w-embed-2', type: 'embed_web', title: '集群 GPU & 推理延迟实时监控', span: 6, slot: 'main', config: { shareId: 'ext-grafana', height: 'sm', hideChrome: false, simulateBlocked: false } },
+      { id: 'w-embed-3', type: 'embed_web', title: '飞书多维表格 · 客户需求池', span: 6, slot: 'side', config: { shareId: 'ext-blocked-demo', height: 'sm', hideChrome: false, simulateBlocked: true } },
+    ];
+  }
+  if (preset === 'classic') {
+    return [
+      { id: 'w-att-c', type: 'attention', title: '待处理与运行态', span: 8, slot: 'main', config: {} },
+      { id: 'w-res-c', type: 'resources', title: '我的资源', span: 4, slot: 'side', config: { visibleKeys: ['knowledge', 'datasets', 'memory', 'tokens', 'skills', 'mcp'] } },
+      { id: 'w-feed-c', type: 'feed', title: '最近活动', span: 8, slot: 'main', config: {} },
+      { id: 'w-ask-c', type: 'quick_ask', title: '常用助手', span: 4, slot: 'side', config: { showInput: false } },
+    ];
+  }
+  // 默认：效率综合（混合数据卡 + 嵌入分享网页 + 平台现有核心能力）
+  return [
+    { id: 'w-kpi-m1', type: 'kpi', title: '本月签约总额', span: 3, slot: 'main', config: { reportId: 'rpt-sales-month', style: 'spark' } },
+    { id: 'w-kpi-m2', type: 'kpi', title: '周活核心租户', span: 3, slot: 'main', config: { reportId: 'rpt-active-cust', style: 'progress' } },
+    { id: 'w-att-m1', type: 'attention', title: '待处理与运行态', span: 6, slot: 'main', config: {} },
+    { id: 'w-embed-m1', type: 'embed_web', title: '华东大区 Q4 实时经营简报', span: 8, slot: 'main', config: { shareId: 'share-east-q4', height: 'md', hideChrome: false, simulateBlocked: false } },
+    { id: 'w-ask-m1', type: 'quick_ask', title: 'AI 快捷提问 & 常用助手', span: 4, slot: 'side', config: { showInput: true } },
+    { id: 'w-feed-m1', type: 'feed', title: '最近活动', span: 5, slot: 'main', config: {} },
+    { id: 'w-res-m1', type: 'resources', title: '我的资源', span: 4, slot: 'side', config: { visibleKeys: ['knowledge', 'datasets', 'memory', 'tokens', 'skills', 'mcp'] } },
+    { id: 'w-note-m1', type: 'notes', title: '今日待办 & 便签', span: 3, slot: 'side', config: {} },
+  ];
+}
+
+/* =========================================================================
+   全局应用状态
+   ========================================================================= */
+const state = {
+  plan: 'A', // 'A' = 12栏自由网格, 'B' = 双栏槽位
+  topTab: 'workbench',
+  editing: false,
+  snapshotBeforeEdit: null,
+  activeViewId: 'view-default',
+  views: [
+    { id: 'view-default', name: '日常总览', preset: 'mixed', widgets: buildPresetWidgets('mixed') },
+    { id: 'view-bi', name: '经营看板', preset: 'bi', widgets: buildPresetWidgets('bi') },
+  ],
+  // 卡片内部交互状态
+  attentionResolved: false,
+  feedFilter: 'all',
+  pinnedAgents: ['ag-sales', 'ag-bi'],
+  embedTabs: {}, // widgetId -> 'overview' | 'channel' | 'alert'
+  todos: [
+    { id: 't1', text: '确认华东大区 Q4 经营简报口径，同步给周会', done: false },
+    { id: 't2', text: '排查定时任务「华东周报汇总」数据源超时', done: false },
+    { id: 't3', text: '把新版固化报表指标卡分享给运营团队', done: true },
+  ],
+  quickLinks: [
+    { name: '固化报表中心', sub: '数据门户 · 14 张', icon: '📊', bg: '#eff6ff', url: '/dashboard/chat?dataset_portal=1' },
+    { name: '产品知识库', sub: '已授权 · 328 篇', icon: '📚', bg: '#ecfdf5', url: '/dashboard/workbench?tab=square&section=knowledge' },
+    { name: '我的 HTML 分享', sub: '工作空间 · 6 个在线', icon: '🌐', bg: '#f5f3ff', url: '/dashboard/workspace' },
+    { name: '周报场景包', sub: '一键触发任务', icon: '⚡', bg: '#fffbeb', url: '/dashboard/scenario-templates' },
+  ],
+  dragId: null,
+  lastAddedId: null,
+  catalogCat: 'all',
+  catalogQuery: '',
+};
+
+const AGENTS = [
+  { id: 'ag-bi', name: '经营分析助手', desc: 'ChatBI 查数、生成固化报表与 HTML 看板', runs: 42, bg: '#eff6ff', fg: '#1d4ed8' },
+  { id: 'ag-sales', name: '销售复盘专家', desc: '赢单归因、商机风险扫描与周报汇总', runs: 28, bg: '#ecfdf5', fg: '#047857' },
+  { id: 'ag-doc', name: '知识库问答官', desc: '检索产品规格、制度流程与历史方案', runs: 19, bg: '#f5f3ff', fg: '#6d28d9' },
+  { id: 'ag-ops', name: '研发运维值班', desc: '排查告警日志、巡检定时任务与 MCP 状态', runs: 11, bg: '#fffbeb', fg: '#b45309' },
+];
+
+const FEED_DATA = [
+  { id: 'f1', kind: 'report', title: '华东大区 Q4 实时经营简报已更新', sub: '定时任务自动覆盖 · 3 项指标环比上涨', time: '10 分钟前', icon: '📊', bg: '#eff6ff' },
+  { id: 'f2', kind: 'chat', title: '分析 12 月高客单客户续费率变化原因', sub: '经营分析助手 · 14 轮对话', time: '42 分钟前', icon: '💬', bg: '#ecfdf5' },
+  { id: 'f3', kind: 'task', title: '定时任务「每日 Token 成本对账」执行成功', sub: '耗时 18.4s · 已推送企微群', time: '2 小时前', icon: '⏱️', bg: '#f5f3ff' },
+  { id: 'f4', kind: 'report', title: '固化报表：核心客户活跃度（12月第4周）', sub: '数据门户 · 1,284 家活跃租户', time: '昨天 18:05', icon: '📈', bg: '#eff6ff' },
+  { id: 'f5', kind: 'chat', title: '梳理工作台自定义布局重构方案与安全边界', sub: '产品研发助手 · 9 轮对话', time: '昨天 15:20', icon: '💬', bg: '#ecfdf5' },
+];
+
+const RESOURCES_DATA = [
+  { key: 'knowledge', label: '知识库', value: '12', unit: '个', icon: '📚' },
+  { key: 'datasets', label: '数据集', value: '8', unit: '组', icon: '🗃️' },
+  { key: 'memory', label: '个人记忆', value: '46', unit: '条', icon: '🧠' },
+  { key: 'tokens', label: '本月消耗', value: '1.24M', unit: 'Token', icon: '⚡' },
+  { key: 'skills', label: '可用技能', value: '9', unit: '项', icon: '✨' },
+  { key: 'mcp', label: 'MCP 服务', value: '5', unit: '个', icon: '🔌' },
+];
+
+function currentView() {
+  return state.views.find(v => v.id === state.activeViewId) || state.views[0];
+}
+
+/* =========================================================================
+   顶部评审栏与模式切换
+   ========================================================================= */
+function setPlan(plan) {
+  state.plan = plan;
+  document.getElementById('btnPlanA').classList.toggle('active', plan === 'A');
+  document.getElementById('btnPlanB').classList.toggle('active', plan === 'B');
+  const note = document.getElementById('protoNote');
+  if (plan === 'A') {
+    note.innerHTML = '<strong>取舍：</strong>12 栏网格支持 KPI 横排、宽幅分享网页与小卡片混排，最契合自定义数据大盘与多场景工作台。';
+  } else {
+    note.innerHTML = '<strong>取舍：</strong>保留现有「主栏 + 348px 侧栏」骨架，只做槽位增删与排序；改造最小、排版最稳，但难摆多列 KPI 卡。';
+  }
+  renderAll();
+  showToast(plan === 'A' ? '已切换至 方案 A：12 栏自由网格' : '已切换至 方案 B：双栏槽位自定义');
+}
+
+function applyPreset(preset) {
+  ['tplMixed', 'tplBi', 'tplClassic'].forEach(id => document.getElementById(id).classList.remove('active'));
+  if (preset === 'mixed') document.getElementById('tplMixed').classList.add('active');
+  if (preset === 'bi') document.getElementById('tplBi').classList.add('active');
+  if (preset === 'classic') document.getElementById('tplClassic').classList.add('active');
+
+  const v = currentView();
+  v.preset = preset;
+  v.widgets = buildPresetWidgets(preset);
+  renderAll();
+  const names = { mixed: '效率综合（默认）', bi: '经营数据大盘', classic: '经典双栏兼容' };
+  showToast(`已套用「${names[preset]}」模板`);
+}
+
+function toggleProtoBar(show) {
+  document.getElementById('protoBar').hidden = !show;
+  document.getElementById('protoReopen').hidden = show;
+  document.getElementById('appShell').classList.toggle('no-proto', !show);
+}
+
+function toggleSidebar() {
+  document.getElementById('sidebar').classList.toggle('collapsed');
+}
+
+/* =========================================================================
+   一级 Tab & 多视图切换
+   ========================================================================= */
+function switchTopTab(tab) {
+  state.topTab = tab;
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.getElementById('tabWorkbench').hidden = tab !== 'workbench';
+  document.getElementById('tabSquare').hidden = tab !== 'square';
+  document.getElementById('tabGallery').hidden = tab !== 'gallery';
+  document.getElementById('viewPills').hidden = tab !== 'workbench';
+  document.getElementById('btnToggleEdit').hidden = tab !== 'workbench';
+  document.getElementById('tabMeta').hidden = tab !== 'workbench';
+  if (tab !== 'workbench' && state.editing) toggleEditMode(false, false);
+}
+
+function renderViewPills() {
+  const host = document.getElementById('viewPills');
+  host.innerHTML = state.views.map(v => `
+    <button type="button" class="view-pill ${v.id === state.activeViewId ? 'active' : ''}" onclick="switchView('${v.id}')">
+      <span>${esc(v.name)}</span>
+    </button>
+  `).join('') + `
+    <button type="button" class="view-pill add-view" onclick="openNewViewModal()" title="新建一个自定义工作台视图">
+      + 新建视图
+    </button>
+  `;
+}
+
+function switchView(viewId) {
+  if (state.editing) {
+    state.editing = false;
+    state.snapshotBeforeEdit = null;
+  }
+  state.activeViewId = viewId;
+  renderAll();
+}
+
+/* =========================================================================
+   编辑态控制（保存 / 取消 / 重置）
+   ========================================================================= */
+function toggleEditMode(on, cancel = false) {
+  const v = currentView();
+  if (on) {
+    state.snapshotBeforeEdit = JSON.parse(JSON.stringify(v.widgets));
+    state.editing = true;
+  } else {
+    if (cancel && state.snapshotBeforeEdit) {
+      v.widgets = state.snapshotBeforeEdit;
+      showToast('已取消未保存的布局改动');
+    }
+    state.snapshotBeforeEdit = null;
+    state.editing = false;
+  }
+  renderAll();
+}
+
+function saveLayout() {
+  state.snapshotBeforeEdit = null;
+  state.editing = false;
+  renderAll();
+  showToast(`已保存「${currentView().name}」布局配置（实际落地将同步至用户偏好接口）`);
+}
+
+function resetCurrentView() {
+  const v = currentView();
+  v.widgets = buildPresetWidgets(v.preset || 'mixed');
+  renderAll();
+  showToast('已恢复该视图的默认组件布局');
+}
+
+function refreshAllWidgets() {
+  const ico = document.getElementById('refreshIcon');
+  ico.style.transition = 'transform .55s ease';
+  ico.style.transform = 'rotate(360deg)';
+  setTimeout(() => { ico.style.transition = 'none'; ico.style.transform = 'none'; }, 580);
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  document.getElementById('lastSyncText').textContent = `同步于 ${hh}:${mm}`;
+  showToast('工作台数据与嵌入看板已全部刷新');
+}
+
+/* =========================================================================
+   画布渲染引擎
+   ========================================================================= */
+function renderAll() {
+  renderViewPills();
+  const v = currentView();
+  document.getElementById('editBanner').hidden = !state.editing;
+  document.getElementById('btnToggleEdit').hidden = state.editing || state.topTab !== 'workbench';
+  document.getElementById('editViewName').textContent = v.name;
+  document.getElementById('editHintText').textContent = state.plan === 'A'
+    ? '拖拽任意卡片调整顺序，可切换 1/4 ~ 整行宽度、调整高度、配置数据源或添加新组件'
+    : '方案 B（双栏槽位）：支持上下排序、在主栏与右侧栏之间移动、配置数据源或增删组件';
+  document.getElementById('layoutSummary').textContent =
+    `${state.plan === 'A' ? '12 栏网格' : '双栏槽位'} · ${v.widgets.length} 个组件`;
+
+  const host = document.getElementById('canvasHost');
+  if (state.plan === 'A') {
+    const cardsHtml = v.widgets.map((w, idx) => renderWidgetCard(w, idx)).join('');
+    const addSlot = state.editing ? `
+      <button type="button" class="add-slot-card" onclick="openCatalogDrawer()">
+        <span class="add-slot-plus">+</span>
+        <span style="font-size:13px;font-weight:700;">添加新组件</span>
+        <span style="font-size:11.5px;color:var(--ink-4);">数据指标卡 · 分享网页 · 快捷入口 · 便签</span>
+      </button>
+    ` : '';
+    host.innerHTML = `<div class="canvas-grid ${state.editing ? 'editing' : ''}">${cardsHtml}${addSlot}</div>`;
+  } else {
+    const mainList = v.widgets.filter(w => (w.slot || 'main') === 'main');
+    const sideList = v.widgets.filter(w => w.slot === 'side');
+    host.innerHTML = `
+      <div class="canvas-dual ${state.editing ? 'editing' : ''}">
+        <div class="dual-col" data-slot="main" ondragover="onSlotDragOver(event)" ondrop="onSlotDrop(event, 'main')">
+          ${state.editing ? `<div class="dual-col-label"><span>主栏槽位（自适应宽栏）</span><span>${mainList.length} 项</span></div>` : ''}
+          ${mainList.map(w => renderWidgetCard(w, v.widgets.indexOf(w))).join('')}
+          ${state.editing ? `<button type="button" class="add-slot-card" style="min-height:92px;" onclick="openCatalogDrawer('main')"><span style="font-weight:700;">+ 向主栏添加组件</span></button>` : ''}
+        </div>
+        <div class="dual-col" data-slot="side" ondragover="onSlotDragOver(event)" ondrop="onSlotDrop(event, 'side')">
+          ${state.editing ? `<div class="dual-col-label"><span>右侧辅助栏（348px 固定）</span><span>${sideList.length} 项</span></div>` : ''}
+          ${sideList.map(w => renderWidgetCard(w, v.widgets.indexOf(w))).join('')}
+          ${state.editing ? `<button type="button" class="add-slot-card" style="min-height:92px;" onclick="openCatalogDrawer('side')"><span style="font-weight:700;">+ 向侧栏添加组件</span></button>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  state.lastAddedId = null;
+}
+
+function renderWidgetCard(w, idx) {
+  const spanCls = state.plan === 'A' ? `span-${w.span || 4}` : '';
+  const justAdded = state.lastAddedId === w.id ? 'just-added' : '';
+  const editCls = state.editing ? 'is-editing' : '';
+  const dragAttrs = state.editing
+    ? `draggable="true" ondragstart="onDragStart(event,'${w.id}')" ondragover="onDragOver(event,'${w.id}')" ondragleave="onDragLeave(event)" ondrop="onDrop(event,'${w.id}')" ondragend="onDragEnd(event)"`
+    : '';
+
+  let editBar = '';
+  if (state.editing) {
+    const sizeControls = state.plan === 'A' ? `
+      <div class="size-pills" title="切换卡片所占栅格宽度">
+        ${[3, 4, 6, 8, 12].map(s => {
+          const lbl = s === 3 ? '1/4' : s === 4 ? '1/3' : s === 6 ? '1/2' : s === 8 ? '2/3' : '整行';
+          return `<button type="button" class="${(w.span || 4) === s ? 'active' : ''}" onclick="setWidgetSpan('${w.id}', ${s})">${lbl}</button>`;
+        }).join('')}
+      </div>
+    ` : `
+      <button type="button" class="btn" style="padding:2px 8px;font-size:11px;margin-left:auto;" onclick="toggleWidgetSlot('${w.id}')">
+        ${w.slot === 'side' ? '← 移至主栏' : '移至侧栏 →'}
+      </button>
+    `;
+
+    editBar = `
+      <div class="widget-edit-bar">
+        <span class="drag-handle" title="按住拖拽排序">
+          <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>
+          拖拽
+        </span>
+        <button type="button" class="mini-icon-btn" title="前移" onclick="moveWidget('${w.id}', -1)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <button type="button" class="mini-icon-btn" title="后移" onclick="moveWidget('${w.id}', 1)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+        </button>
+        ${sizeControls}
+        <button type="button" class="mini-icon-btn" title="配置组件" onclick="openConfigDrawer('${w.id}')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+        <button type="button" class="mini-icon-btn danger" title="移除卡片" onclick="removeWidget('${w.id}')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+    `;
+  }
+
+  return `
+    <article class="widget-card ${spanCls} ${editCls} ${justAdded}" data-id="${w.id}" ${dragAttrs}>
+      ${editBar}
+      ${renderWidgetInner(w)}
+    </article>
+  `;
+}
+
+/* =========================================================================
+   各类组件内容渲染
+   ========================================================================= */
+function renderWidgetInner(w) {
+  switch (w.type) {
+    case 'kpi': return renderKpiWidget(w);
+    case 'report_chart': return renderChartWidget(w);
+    case 'embed_web': return renderEmbedWidget(w);
+    case 'attention': return renderAttentionWidget(w);
+    case 'quick_ask': return renderQuickAskWidget(w);
+    case 'resources': return renderResourcesWidget(w);
+    case 'feed': return renderFeedWidget(w);
+    case 'quick_links': return renderQuickLinksWidget(w);
+    case 'notes': return renderNotesWidget(w);
+    default: return `<div class="w-body" style="padding:16px;">未知组件</div>`;
+  }
+}
+
+/* 1. 数据指标卡 */
+function renderKpiWidget(w) {
+  const rpt = PLATFORM_REPORTS.find(r => r.id === w.config?.reportId) || PLATFORM_REPORTS[0];
+  const style = w.config?.style || 'spark';
+  const visual = style === 'progress'
+    ? `
+      <div>
+        <div class="kpi-progress-track">
+          <div class="kpi-progress-fill" style="width:${rpt.progress}%;background:${rpt.accent};"></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--ink-4);">
+          <span>达成率 <strong style="color:var(--ink-2);">${rpt.progress}%</strong></span>
+          <span>${esc(rpt.target)}</span>
+        </div>
+      </div>
+    `
+    : renderSparklineSvg(rpt.spark, rpt.accent);
+
+  return `
+    <div class="w-head">
+      <span class="w-ico" style="background:${rpt.accent}15;color:${rpt.accent};">📊</span>
+      <span class="w-title">${esc(w.title || rpt.name)}</span>
+      <span class="w-spacer"></span>
+      <button type="button" class="mini-icon-btn" title="配置数据指标" onclick="openConfigDrawer('${w.id}')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="5" cy="12" r="1.5"/></svg>
+      </button>
+    </div>
+    <div class="w-body">
+      <div class="kpi-wrap">
+        <div>
+          <div class="kpi-val-row">
+            <span class="kpi-value num">${esc(rpt.value)}</span>
+            <span class="kpi-delta ${rpt.up ? 'delta-up' : 'delta-down'} num">${rpt.delta} ${rpt.up ? '↑' : '↓'}</span>
+          </div>
+          <div class="kpi-source" style="margin-top:3px;">
+            <span>固化报表 · ${esc(rpt.unit)}</span>
+          </div>
+        </div>
+        ${visual}
+        <div class="kpi-foot">
+          <span>更新于 ${esc(rpt.updated)}</span>
+          <button type="button" class="kpi-ask" onclick="showToast('已携带「${esc(w.title)}」指标上下文打开智能助手追问')">✨ AI 追问 →</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderSparklineSvg(points, color) {
+  const max = Math.max(...points);
+  const min = Math.min(...points);
+  const span = (max - min) || 1;
+  const W = 220, H = 42, pad = 4;
+  const coords = points.map((v, i) => {
+    const x = pad + (i / (points.length - 1)) * (W - pad * 2);
+    const y = H - pad - ((v - min) / span) * (H - pad * 2 - 4);
+    return [x.toFixed(1), y.toFixed(1)];
+  });
+  const line = coords.map(c => c.join(',')).join(' ');
+  const area = `${coords[0][0]},${H} ${line} ${coords[coords.length - 1][0]},${H}`;
+  const last = coords[coords.length - 1];
+  const gid = 'g' + Math.random().toString(36).slice(2, 7);
+  return `
+    <svg class="kpi-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${color}" stop-opacity=".22"/>
+          <stop offset="100%" stop-color="${color}" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <polygon points="${area}" fill="url(#${gid})"/>
+      <polyline points="${line}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="${last[0]}" cy="${last[1]}" r="3" fill="#fff" stroke="${color}" stroke-width="2"/>
+    </svg>
+  `;
+}
+
+/* 2. 固化报表迷你图 */
+function renderChartWidget(w) {
+  const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+  const vals = [54, 68, 61, 82, 95, 48, 74];
+  const max = 100;
+  return `
+    <div class="w-head bordered">
+      <span class="w-ico" style="background:var(--green-soft);color:var(--green);">📈</span>
+      <span class="w-title">${esc(w.title)}</span>
+      <span class="w-badge badge-green">固化报表</span>
+      <span class="w-spacer"></span>
+      <button type="button" class="w-link" onclick="showToast('将打开数据门户查看完整交互报表')">详情 →</button>
+    </div>
+    <div class="w-body" style="padding-top:10px;">
+      <div class="chart-bars">
+        ${days.map((d, i) => `
+          <div class="chart-col">
+            <div class="chart-bar-wrap">
+              <div class="chart-bar" style="height:${Math.round((vals[i] / max) * 100)}%;">
+                <span class="chart-bar-val num">${vals[i]}</span>
+              </div>
+            </div>
+            <span class="chart-lbl">${d}</span>
+          </div>
+        `).join('')}
+      </div>
+      <div class="kpi-foot" style="margin-top:6px;">
+        <span>近 7 日合计 <strong class="num" style="color:var(--ink);">¥482 万</strong></span>
+        <button type="button" class="kpi-ask" onclick="showToast('已触发固化报表重新计算')">↻ 重跑最新数据</button>
+      </div>
+    </div>
+  `;
+}
+
+/* 3. 嵌入分享网页 / 外链看板（核心亮点） */
+function renderEmbedWidget(w) {
+  const cfg = w.config || {};
+  const presetShare = PLATFORM_SHARES.find(s => s.id === cfg.shareId);
+  const customMode = cfg.customUrl ? true : false;
+  const url = customMode ? cfg.customUrl : (presetShare ? presetShare.url : '/share/f/east-q4-brief?clean=1');
+  const isPlatform = customMode ? url.startsWith('/share/') : (presetShare ? presetShare.mode === 'platform_share' : true);
+  const isBlocked = Boolean(cfg.simulateBlocked || (!customMode && presetShare?.blocked));
+  const hCls = cfg.height === 'sm' ? 'embed-h-sm' : cfg.height === 'lg' ? 'embed-h-lg' : 'embed-h-md';
+  const activeInnerTab = state.embedTabs[w.id] || 'overview';
+
+  let innerHtml = '';
+  if (isBlocked) {
+    innerHtml = `
+      <div class="embed-blocked">
+        <div class="blocked-box">
+          <div class="blocked-ico">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v4m0 4h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>
+          </div>
+          <h4>目标网页禁止被内嵌显示</h4>
+          <p>
+            目标站点设置了 <code>X-Frame-Options</code> 或 <code>CSP frame-ancestors</code>，浏览器阻止了 iframe 加载。
+            （复用平台 <code>ExternalMenuView</code> 超时与安全兜底机制）
+          </p>
+          <div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary" onclick="showToast('已在新标签页打开 ${esc(url)}')">在新标签页打开 ↗</button>
+            <button type="button" class="btn" onclick="openConfigDrawer('${w.id}')">更换嵌入地址</button>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (!customMode && presetShare?.template === 'grafana') {
+    innerHtml = `
+      <div class="ext-site">
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px;">
+          <span style="font-weight:700;color:#fff;">⚡ LLM Gateway · 推理节点健康面板</span>
+          <span style="color:#34d399;">● 全部 6 节点在线 · P95 1.18s</span>
+        </div>
+        <div class="ext-grid">
+          <div class="ext-box">
+            <div style="font-size:10.5px;color:#94a3b8;">当前 QPS</div>
+            <div class="num" style="font-size:20px;font-weight:800;color:#38bdf8;margin-top:2px;">142.6</div>
+            <div style="font-size:10.5px;color:#34d399;">峰值负载 58%</div>
+          </div>
+          <div class="ext-box">
+            <div style="font-size:10.5px;color:#94a3b8;">首字延迟 TTFT</div>
+            <div class="num" style="font-size:20px;font-weight:800;color:#a78bfa;margin-top:2px;">410 ms</div>
+            <div style="font-size:10.5px;color:#94a3b8;">较昨日 -35ms</div>
+          </div>
+          <div class="ext-box">
+            <div style="font-size:10.5px;color:#94a3b8;">MCP 工具成功率</div>
+            <div class="num" style="font-size:20px;font-weight:800;color:#34d399;margin-top:2px;">99.4%</div>
+            <div style="font-size:10.5px;color:#94a3b8;">近 1 小时 0 超时</div>
+          </div>
+        </div>
+        <div style="background:rgba(255,255,255,.04);border-radius:9px;padding:10px 12px;font-size:11.5px;color:#cbd5e1;display:flex;justify-content:space-between;">
+          <span>sandbox="allow-scripts allow-same-origin allow-forms"</span>
+          <span style="color:#60a5fa;">外部 iframe 实时流</span>
+        </div>
+      </div>
+    `;
+  } else {
+    // 平台内部分享的交互式 HTML 报告（实时同步）
+    const tabContent = activeInnerTab === 'overview' ? `
+      <div class="mini-kpi-grid">
+        <div class="mini-kpi">
+          <div class="lbl">华东区本月回款</div>
+          <div class="val num">¥218.4 万</div>
+          <div class="sub" style="color:var(--green);">完成率 91.0% · 领先均值 6%</div>
+        </div>
+        <div class="mini-kpi">
+          <div class="lbl">重点续约客户</div>
+          <div class="val num">34 / 38 家</div>
+          <div class="sub" style="color:var(--primary);">4 家待本周终审</div>
+        </div>
+        <div class="mini-kpi">
+          <div class="lbl">异常波动预警</div>
+          <div class="val num" style="color:var(--amber);">2 项</div>
+          <div class="sub" style="color:var(--ink-4);">苏州仓交付周期 +1.2 天</div>
+        </div>
+      </div>
+      <table class="mini-table">
+        <thead>
+          <tr><th>重点城市 / 团队</th><th>本周签约</th><th>目标达成</th><th>状态</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>上海大客户组</strong></td><td class="num">¥94.2 万</td><td class="num">104%</td><td><span class="w-badge badge-green">超额达成</span></td></tr>
+          <tr><td><strong>杭州渠道二部</strong></td><td class="num">¥68.5 万</td><td class="num">88%</td><td><span class="w-badge badge-blue">推进中</span></td></tr>
+          <tr><td><strong>南京行业拓展</strong></td><td class="num">¥55.7 万</td><td class="num">72%</td><td><span class="w-badge badge-amber">需关注</span></td></tr>
+        </tbody>
+      </table>
+    ` : activeInnerTab === 'channel' ? `
+      <div style="background:#fff;border:1px solid #e8eef6;border-radius:10px;padding:12px;">
+        <div style="font-size:12px;font-weight:700;margin-bottom:8px;">渠道贡献占比（由 AI 自动从固化报表生成 HTML）</div>
+        ${[
+          { name: '直销大客户', pct: 54, val: '¥117.9万', col: '#1677ff' },
+          { name: '区域生态伙伴', pct: 31, val: '¥67.7万', col: '#059669' },
+          { name: '线上自助转化', pct: 15, val: '¥32.8万', col: '#7c3aed' },
+        ].map(r => `
+          <div style="margin-bottom:9px;">
+            <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:3px;">
+              <span>${r.name}</span>
+              <span class="num"><strong>${r.val}</strong> (${r.pct}%)</span>
+            </div>
+            <div style="height:7px;background:#eef2f7;border-radius:999px;overflow:hidden;">
+              <div style="width:${r.pct}%;height:100%;background:${r.col};border-radius:999px;"></div>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    ` : `
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:10px 12px;font-size:12px;">
+          <strong style="color:#92400e;">⚠ 预警 1：苏州政企客户交付周期拉长</strong>
+          <div style="color:#b45309;margin-top:2px;">近 7 日平均实施周期由 4.1 天升至 5.3 天，建议补充 1 名驻场顾问。</div>
+        </div>
+        <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:10px 12px;font-size:12px;">
+          <strong style="color:#991b1b;">⚠ 预警 2：2 笔续约合同将在 5 天内到期</strong>
+          <div style="color:#b91c1c;margin-top:2px;">涉及年框金额 ¥42 万，已在「销售复盘专家」生成跟进清单。</div>
+        </div>
+      </div>
+    `;
+
+    innerHtml = `
+      <div class="mini-site">
+        <div class="mini-site-bar">
+          <div>
+            <div style="font-size:13.5px;font-weight:750;color:var(--ink);">${esc(w.title)}</div>
+            <div style="font-size:11px;color:var(--ink-4);">${esc(presetShare?.owner || '内嵌实时页面')}</div>
+          </div>
+          <div class="mini-site-tabs">
+            <button type="button" class="${activeInnerTab === 'overview' ? 'active' : ''}" onclick="setEmbedTab('${w.id}','overview')">经营总览</button>
+            <button type="button" class="${activeInnerTab === 'channel' ? 'active' : ''}" onclick="setEmbedTab('${w.id}','channel')">渠道拆解</button>
+            <button type="button" class="${activeInnerTab === 'alert' ? 'active' : ''}" onclick="setEmbedTab('${w.id}','alert')">重点预警 (2)</button>
+          </div>
+        </div>
+        ${tabContent}
+      </div>
+    `;
+  }
+
+  return `
+    <div class="w-head bordered">
+      <span class="w-ico" style="background:var(--violet-soft);color:var(--violet);">🌐</span>
+      <span class="w-title">${esc(w.title)}</span>
+      <span class="w-badge ${isPlatform ? 'badge-violet' : 'badge-gray'}">${isPlatform ? '平台分享 · Live' : '外部网页'}</span>
+      <span class="w-spacer"></span>
+      <div class="w-tools">
+        <button type="button" class="mini-icon-btn" title="刷新嵌入页" onclick="showToast('已刷新嵌入网页「${esc(w.title)}」')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4v5h.6m14.8 2A8 8 0 0 0 4.6 9m0 0H9m11 11v-5h-.6m0 0A8 8 0 0 1 4.6 13m14.8 2H15"/></svg>
+        </button>
+        <button type="button" class="mini-icon-btn" title="全屏专注预览" onclick="openFullscreenEmbed('${w.id}')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+        </button>
+        <button type="button" class="mini-icon-btn" title="配置嵌入来源与高度" onclick="openConfigDrawer('${w.id}')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="5" cy="12" r="1.5"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="embed-shell">
+      ${!cfg.hideChrome ? `
+        <div class="embed-meta-strip">
+          <span class="live-dot" style="${isBlocked ? 'background:var(--amber);box-shadow:none;' : ''}"></span>
+          <span class="embed-url" title="${esc(url)}">${esc(url)}</span>
+          <span style="margin-left:auto;">${isPlatform ? '自动隐藏分享顶栏 (?clean=1)' : 'sandbox 隔离渲染'}</span>
+        </div>
+      ` : ''}
+      <div class="embed-viewport ${hCls}">
+        ${innerHtml}
+      </div>
+    </div>
+  `;
+}
+
+/* 4. 待处理与运行态 */
+function renderAttentionWidget(w) {
+  const quiet = state.attentionResolved;
+  return `
+    <div class="w-head">
+      <span class="w-ico" style="background:${quiet ? 'var(--green-soft)' : 'var(--red-soft)'};color:${quiet ? 'var(--green)' : 'var(--red)'};">🔔</span>
+      <span class="w-title">${esc(w.title)}</span>
+      ${quiet ? '<span class="w-badge badge-green">状态正常</span>' : '<span class="w-badge badge-red">1 项异常 · 1 项运行中</span>'}
+      <span class="w-spacer"></span>
+      <button type="button" class="w-link" onclick="toggleAttentionQuiet()">${quiet ? '模拟告警' : '标记已处理'}</button>
+    </div>
+    <div class="w-body flush">
+      ${quiet ? `
+        <div class="quiet-bar">
+          <span class="quiet-check">✓</span>
+          <span style="font-weight:650;color:var(--ink);">今天没有待处理异常</span>
+          <span style="color:var(--ink-4);font-size:12px;">下次定时任务：18:00 财务日报推送</span>
+        </div>
+      ` : `
+        <div class="att-list">
+          <div class="att-row crit">
+            <div class="att-main">
+              <div class="att-title">
+                <span>定时任务「华东周报汇总」执行失败</span>
+                <span class="w-badge badge-red">超时</span>
+              </div>
+              <div class="att-sub">14 分钟前 · 数据源 MySQL-BI 响应超过 30s，点击查看日志或重跑</div>
+            </div>
+            <button type="button" class="btn btn-dark" style="padding:4px 10px;font-size:11.5px;" onclick="showToast('将跳转至定时任务执行日志')">查看日志</button>
+          </div>
+          <div class="att-row run">
+            <span class="spin-dot"></span>
+            <div class="att-main">
+              <div class="att-title">正在运行：Q4 客户流失归因深度分析</div>
+              <div class="att-sub">经营分析助手 · 已执行 1 分 24 秒 · 正在生成图表</div>
+            </div>
+            <button type="button" class="btn" style="padding:4px 10px;font-size:11.5px;" onclick="showToast('将打开任务实时进度')">查看进度</button>
+          </div>
+          <div class="att-row sched">
+            <div class="att-main">
+              <div class="att-title" style="font-weight:550;color:var(--ink-2);">下次定时：18:00 经营日报 HTML 自动覆盖发布</div>
+              <div class="att-sub">完成后将自动同步至工作台嵌入的「华东大区实时经营简报」</div>
+            </div>
+          </div>
+        </div>
+      `}
+    </div>
+  `;
+}
+
+/* 5. AI 快捷提问 + 常用助手 */
+function renderQuickAskWidget(w) {
+  const showInput = w.config?.showInput !== false;
+  const sorted = [...AGENTS].sort((a, b) => (state.pinnedAgents.includes(b.id) ? 1 : 0) - (state.pinnedAgents.includes(a.id) ? 1 : 0));
+  return `
+    <div class="w-head">
+      <span class="w-ico" style="background:var(--cyan-soft);color:var(--cyan);">✨</span>
+      <span class="w-title">${esc(w.title)}</span>
+      <span class="w-spacer"></span>
+      <button type="button" class="w-link" onclick="showToast('将跳转至 /dashboard/chat 全部助手')">全部 →</button>
+    </div>
+    <div class="w-body flush">
+      ${showInput ? `
+        <div style="padding:2px 15px 12px;">
+          <form class="ask-box" onsubmit="submitQuickAsk(event, '${w.id}')">
+            <input type="text" id="askInput-${w.id}" placeholder="输入问题直接开聊，如：对比本周华东各城市签约额…">
+            <button type="submit" class="ask-send">发送</button>
+          </form>
+          <div class="prompt-chips">
+            <button type="button" class="prompt-chip" onclick="fillAndAsk('${w.id}','总结今日重点经营指标与异常')">总结今日指标</button>
+            <button type="button" class="prompt-chip" onclick="fillAndAsk('${w.id}','排查最近失败的定时任务原因')">排查失败任务</button>
+            <button type="button" class="prompt-chip" onclick="fillAndAsk('${w.id}','帮我生成一份本周销售复盘简报')">生成周报</button>
+          </div>
+        </div>
+      ` : ''}
+      <div>
+        ${sorted.map(ag => {
+          const pinned = state.pinnedAgents.includes(ag.id);
+          return `
+            <div class="agent-row" onclick="showToast('正在打开「${esc(ag.name)}」开始对话')">
+              <span class="agent-ava" style="background:${ag.bg};color:${ag.fg};">${ag.name[0]}</span>
+              <div class="agent-info">
+                <div class="agent-name">${esc(ag.name)}</div>
+                <div class="agent-desc">${esc(ag.desc)}</div>
+              </div>
+              <span class="num" style="font-size:11px;color:var(--ink-4);">${ag.runs}次</span>
+              <button type="button" class="pin-btn ${pinned ? 'pinned' : ''}" title="${pinned ? '取消置顶' : '置顶助手'}" onclick="event.stopPropagation();togglePinAgent('${ag.id}')">
+                ${pinned ? '📌' : '📍'}
+              </button>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
+/* 6. 我的资源概览 */
+function renderResourcesWidget(w) {
+  const visible = w.config?.visibleKeys || RESOURCES_DATA.map(r => r.key);
+  const items = RESOURCES_DATA.filter(r => visible.includes(r.key));
+  return `
+    <div class="w-head">
+      <span class="w-ico" style="background:var(--amber-soft);color:var(--amber);">🗂️</span>
+      <span class="w-title">${esc(w.title)}</span>
+      <span class="w-spacer"></span>
+      <button type="button" class="mini-icon-btn" title="选择展示哪些资源项" onclick="openConfigDrawer('${w.id}')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="5" cy="12" r="1.5"/></svg>
+      </button>
+    </div>
+    <div class="w-body flush">
+      <div class="res-grid">
+        ${items.map(r => `
+          <button type="button" class="res-cell" onclick="showToast('跳转至「${esc(r.label)}」（已自动带入我的权限筛选）')">
+            <span class="res-ico">${r.icon}</span>
+            <span style="min-width:0;">
+              <span class="res-lbl" style="display:block;">${esc(r.label)}</span>
+              <span class="res-val num">${esc(r.value)}<span class="res-unit">${esc(r.unit)}</span></span>
+            </span>
+          </button>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
+/* 7. 最近活动流 */
+function renderFeedWidget(w) {
+  const f = state.feedFilter;
+  const rows = f === 'all' ? FEED_DATA : FEED_DATA.filter(item => item.kind === f);
+  return `
+    <div class="w-head">
+      <span class="w-ico" style="background:#f1f5f9;color:var(--ink-2);">🕘</span>
+      <span class="w-title">${esc(w.title)}</span>
+      <span class="w-spacer"></span>
+      <div class="feed-filters">
+        ${[['all','全部'],['chat','对话'],['report','产出'],['task','任务']].map(([k, lbl]) => `
+          <button type="button" class="${f === k ? 'active' : ''}" onclick="setFeedFilter('${k}')">${lbl}</button>
+        `).join('')}
+      </div>
+    </div>
+    <div class="w-body flush">
+      ${rows.map(item => `
+        <div class="feed-row" onclick="showToast('打开：${esc(item.title)}')">
+          <span class="feed-ico" style="background:${item.bg};">${item.icon}</span>
+          <div class="feed-main">
+            <div class="feed-t">${esc(item.title)}</div>
+            <div class="feed-s">${esc(item.sub)}</div>
+          </div>
+          <span class="feed-time">${esc(item.time)}</span>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+/* 8. 快捷入口墙 */
+function renderQuickLinksWidget(w) {
+  return `
+    <div class="w-head">
+      <span class="w-ico" style="background:var(--primary-soft);color:var(--primary);">⚡</span>
+      <span class="w-title">${esc(w.title)}</span>
+      <span class="w-spacer"></span>
+      <button type="button" class="w-link" onclick="openConfigDrawer('${w.id}')">管理</button>
+    </div>
+    <div class="w-body">
+      <div class="links-grid">
+        ${state.quickLinks.map(lk => `
+          <button type="button" class="link-tile" onclick="showToast('正在打开快捷入口：${esc(lk.name)}')">
+            <span class="link-tile-ico" style="background:${lk.bg};">${lk.icon}</span>
+            <span style="min-width:0;">
+              <span class="link-tile-name" style="display:block;">${esc(lk.name)}</span>
+              <span class="link-tile-sub" style="display:block;">${esc(lk.sub)}</span>
+            </span>
+          </button>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
+/* 9. 个人便签 & 待办 */
+function renderNotesWidget(w) {
+  const doneCount = state.todos.filter(t => t.done).length;
+  return `
+    <div class="w-head">
+      <span class="w-ico" style="background:var(--green-soft);color:var(--green);">📝</span>
+      <span class="w-title">${esc(w.title)}</span>
+      <span class="w-badge badge-gray num">${doneCount}/${state.todos.length}</span>
+    </div>
+    <div class="w-body">
+      <div class="todo-list">
+        ${state.todos.map(t => `
+          <label class="todo-item ${t.done ? 'done' : ''}">
+            <input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleTodo('${t.id}')">
+            <span style="flex:1;line-height:1.4;">${esc(t.text)}</span>
+          </label>
+        `).join('')}
+      </div>
+      <form class="todo-add" onsubmit="addTodo(event, '${w.id}')">
+        <input type="text" id="todoInput-${w.id}" placeholder="添加一条待办或备忘，回车保存…">
+        <button type="submit" class="btn" style="padding:4px 9px;font-size:11.5px;">添加</button>
+      </form>
+    </div>
+  `;
+}
+
+/* =========================================================================
+   卡片内交互事件
+   ========================================================================= */
+function setEmbedTab(widgetId, tab) {
+  state.embedTabs[widgetId] = tab;
+  renderAll();
+}
+function toggleAttentionQuiet() {
+  state.attentionResolved = !state.attentionResolved;
+  renderAll();
+  showToast(state.attentionResolved ? '所有异常已处理，卡片自动收敛为安静态' : '已恢复告警演示态');
+}
+function setFeedFilter(f) {
+  state.feedFilter = f;
+  renderAll();
+}
+function togglePinAgent(id) {
+  if (state.pinnedAgents.includes(id)) {
+    state.pinnedAgents = state.pinnedAgents.filter(x => x !== id);
+  } else {
+    state.pinnedAgents.push(id);
+  }
+  renderAll();
+}
+function submitQuickAsk(e, wid) {
+  e.preventDefault();
+  const el = document.getElementById(`askInput-${wid}`);
+  const q = el.value.trim();
+  if (!q) return;
+  el.value = '';
+  showToast(`已携带提问「${q}」跳转至智能助手开聊`);
+}
+function fillAndAsk(wid, text) {
+  const el = document.getElementById(`askInput-${wid}`);
+  if (el) el.value = text;
+  showToast(`已触发快捷指令：「${text}」`);
+}
+function toggleTodo(id) {
+  const item = state.todos.find(t => t.id === id);
+  if (item) item.done = !item.done;
+  renderAll();
+}
+function addTodo(e, wid) {
+  e.preventDefault();
+  const el = document.getElementById(`todoInput-${wid}`);
+  const text = el.value.trim();
+  if (!text) return;
+  state.todos.unshift({ id: 't' + Date.now(), text, done: false });
+  renderAll();
+}
+
+/* =========================================================================
+   编辑态：尺寸调整、排序、拖拽、删除
+   ========================================================================= */
+function setWidgetSpan(id, span) {
+  const w = currentView().widgets.find(x => x.id === id);
+  if (!w) return;
+  w.span = span;
+  renderAll();
+}
+function toggleWidgetSlot(id) {
+  const w = currentView().widgets.find(x => x.id === id);
+  if (!w) return;
+  w.slot = w.slot === 'side' ? 'main' : 'side';
+  renderAll();
+}
+function moveWidget(id, delta) {
+  const arr = currentView().widgets;
+  const idx = arr.findIndex(x => x.id === id);
+  const next = idx + delta;
+  if (idx < 0 || next < 0 || next >= arr.length) return;
+  const [item] = arr.splice(idx, 1);
+  arr.splice(next, 0, item);
+  renderAll();
+}
+function removeWidget(id) {
+  const v = currentView();
+  const removed = v.widgets.find(x => x.id === id);
+  v.widgets = v.widgets.filter(x => x.id !== id);
+  renderAll();
+  if (removed) showToast(`已移除「${removed.title}」（可随时从组件库重新添加）`);
+}
+
+function onDragStart(e, id) {
+  state.dragId = id;
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', id);
+  setTimeout(() => {
+    document.querySelector(`.widget-card[data-id="${id}"]`)?.classList.add('dragging');
+  }, 0);
+}
+function onDragOver(e, targetId) {
+  if (!state.dragId || state.dragId === targetId) return;
+  e.preventDefault();
+  e.currentTarget.classList.add('drag-over');
+}
+function onDragLeave(e) {
+  e.currentTarget.classList.remove('drag-over');
+}
+function onDrop(e, targetId) {
+  e.preventDefault();
+  e.currentTarget.classList.remove('drag-over');
+  const fromId = state.dragId;
+  if (!fromId || fromId === targetId) return;
+  const arr = currentView().widgets;
+  const fromIdx = arr.findIndex(x => x.id === fromId);
+  const toIdx = arr.findIndex(x => x.id === targetId);
+  if (fromIdx < 0 || toIdx < 0) return;
+  const targetSlot = arr[toIdx].slot;
+  const [moved] = arr.splice(fromIdx, 1);
+  if (state.plan === 'B') moved.slot = targetSlot;
+  arr.splice(toIdx, 0, moved);
+  state.dragId = null;
+  renderAll();
+}
+function onSlotDragOver(e) {
+  if (!state.dragId) return;
+  e.preventDefault();
+}
+function onSlotDrop(e, slotName) {
+  if (e.target.closest('.widget-card')) return;
+  e.preventDefault();
+  const fromId = state.dragId;
+  if (!fromId) return;
+  const arr = currentView().widgets;
+  const item = arr.find(x => x.id === fromId);
+  if (item) {
+    item.slot = slotName;
+    state.dragId = null;
+    renderAll();
+  }
+}
+function onDragEnd() {
+  state.dragId = null;
+  document.querySelectorAll('.widget-card').forEach(el => el.classList.remove('dragging', 'drag-over'));
+}
+
+/* =========================================================================
+   右侧抽屉 1：组件库（Catalog）
+   ========================================================================= */
+let pendingSlot = 'main';
+function openCatalogDrawer(slot = 'main') {
+  pendingSlot = slot;
+  if (!state.editing) toggleEditMode(true);
+  document.getElementById('drawerTitle').textContent = '添加工作台组件';
+  document.getElementById('drawerSub').textContent = '从平台真实能力中选择卡片，支持数据指标、实时分享网页与效率组件';
+  renderCatalogBody();
+  document.getElementById('drawerFoot').innerHTML = `
+    <button type="button" class="btn" onclick="closeDrawer()">关闭</button>
+  `;
+  document.getElementById('drawerMask').hidden = false;
+}
+
+function renderCatalogBody() {
+  const cats = [
+    ['all', '全部组件'],
+    ['data', '数据报表'],
+    ['embed', '网页嵌入'],
+    ['ai', 'AI 与效率'],
+    ['status', '状态与动态'],
+  ];
+  const q = state.catalogQuery.trim().toLowerCase();
+  const list = CATALOG_ITEMS.filter(it => {
+    if (state.catalogCat !== 'all' && it.cat !== state.catalogCat) return false;
+    if (q && !(`${it.name} ${it.desc} ${it.tags.join(' ')}`).toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  document.getElementById('drawerBody').innerHTML = `
+    <div class="field">
+      <input type="text" value="${esc(state.catalogQuery)}" placeholder="搜索组件，如：数据卡片、分享网页、便签…" oninput="state.catalogQuery=this.value;renderCatalogBody()">
+    </div>
+    <div class="cat-pills">
+      ${cats.map(([k, lbl]) => `
+        <button type="button" class="cat-pill ${state.catalogCat === k ? 'active' : ''}" onclick="state.catalogCat='${k}';renderCatalogBody()">${lbl}</button>
+      `).join('')}
+    </div>
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      ${list.map(it => `
+        <div class="catalog-item">
+          <div class="catalog-ico" style="background:${it.bg};">${it.icon}</div>
+          <div class="catalog-info">
+            <div class="catalog-name">${esc(it.name)}</div>
+            <div class="catalog-desc">${esc(it.desc)}</div>
+            <div class="catalog-tags">
+              ${it.tags.map(t => `<span class="w-badge badge-gray">${esc(t)}</span>`).join('')}
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary" style="padding:5px 11px;font-size:12px;" onclick="selectCatalogItem('${it.type}')">
+            ${it.needsConfig ? '配置并添加' : '+ 添加'}
+          </button>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function selectCatalogItem(type) {
+  const meta = CATALOG_ITEMS.find(x => x.type === type);
+  if (!meta) return;
+  if (type === 'kpi' || type === 'embed_web') {
+    const draft = {
+      id: 'w-' + Date.now(),
+      type,
+      title: type === 'kpi' ? '华东交付毛利率' : '研发效能与 AI 调用周报（交互版）',
+      span: meta.defaultSpan,
+      slot: pendingSlot,
+      config: type === 'kpi'
+        ? { reportId: 'rpt-gross-margin', style: 'spark' }
+        : { shareId: 'share-ai-weekly', height: 'md', hideChrome: false, simulateBlocked: false },
+    };
+    openConfigDrawer(null, draft);
+    return;
+  }
+  const newW = {
+    id: 'w-' + Date.now(),
+    type,
+    title: meta.name.split('（')[0],
+    span: meta.defaultSpan,
+    slot: pendingSlot,
+    config: type === 'resources' ? { visibleKeys: RESOURCES_DATA.map(r => r.key) } : {},
+  };
+  currentView().widgets.push(newW);
+  state.lastAddedId = newW.id;
+  closeDrawer();
+  renderAll();
+  showToast(`已添加「${newW.title}」到工作台`);
+}
+
+/* =========================================================================
+   右侧抽屉 2：组件配置（新增 or 编辑已有）
+   ========================================================================= */
+let editingWidgetRef = null;
+let isNewDraft = false;
+
+function openConfigDrawer(widgetId, draft = null) {
+  if (draft) {
+    editingWidgetRef = draft;
+    isNewDraft = true;
+  } else {
+    const found = currentView().widgets.find(x => x.id === widgetId);
+    if (!found) return;
+    editingWidgetRef = JSON.parse(JSON.stringify(found));
+    isNewDraft = false;
+  }
+
+  document.getElementById('drawerTitle').textContent = isNewDraft ? '配置新组件' : `配置「${editingWidgetRef.title}」`;
+  document.getElementById('drawerSub').textContent = '设置标题、数据源、展示样式与卡片尺寸';
+  renderConfigForm();
+  document.getElementById('drawerFoot').innerHTML = `
+    <button type="button" class="btn" onclick="closeDrawer()">取消</button>
+    <button type="button" class="btn btn-primary" onclick="commitConfig()">${isNewDraft ? '添加到工作台' : '保存配置'}</button>
+  `;
+  document.getElementById('drawerMask').hidden = false;
+}
+
+function renderConfigForm() {
+  const w = editingWidgetRef;
+  const cfg = w.config || (w.config = {});
+  let specific = '';
+
+  if (w.type === 'embed_web') {
+    const mode = cfg.customUrl ? 'custom' : 'platform';
+    specific = `
+      <div class="field">
+        <label>嵌入来源方式</label>
+        <div class="radio-cards">
+          <button type="button" class="radio-card ${mode === 'platform' ? 'active' : ''}" onclick="setEmbedConfigMode('platform')">
+            <strong>从平台分享 / 推荐选择</strong>
+            <span>一键绑定工作空间 HTML 分享或内部看板</span>
+          </button>
+          <button type="button" class="radio-card ${mode === 'custom' ? 'active' : ''}" onclick="setEmbedConfigMode('custom')">
+            <strong>粘贴自定义 URL</strong>
+            <span>支持 /share/f/… 或任意 https:// 网页</span>
+          </button>
+        </div>
+      </div>
+      ${mode === 'platform' ? `
+        <div class="field">
+          <label>选择分享页面</label>
+          <select id="cfgShareId" onchange="onSelectPresetShare(this.value)">
+            ${PLATFORM_SHARES.map(s => `
+              <option value="${s.id}" ${cfg.shareId === s.id ? 'selected' : ''}>${esc(s.title)}（${esc(s.kind)}）</option>
+            `).join('')}
+          </select>
+          <span class="field-hint">平台 HTML 文件/目录分享默认开启 Live 同步与无顶栏沉浸模式（?clean=1）</span>
+        </div>
+      ` : `
+        <div class="field">
+          <label>网页地址（URL）</label>
+          <input type="url" id="cfgCustomUrl" value="${esc(cfg.customUrl || 'https://bi.company.com/dashboard/sales')}" placeholder="https://... 或 /share/f/...">
+          <span class="field-hint">仅允许 https:// 与本站 /share/ 路径，采用 iframe sandbox 隔离渲染</span>
+        </div>
+      `}
+      <div class="field">
+        <label>容器高度</label>
+        <select id="cfgHeight">
+          <option value="sm" ${cfg.height === 'sm' ? 'selected' : ''}>紧凑（240px）</option>
+          <option value="md" ${(cfg.height || 'md') === 'md' ? 'selected' : ''}>标准（340px，推荐）</option>
+          <option value="lg" ${cfg.height === 'lg' ? 'selected' : ''}>高展（460px，适合完整报表页）</option>
+        </select>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
+        <input type="checkbox" id="cfgHideChrome" ${cfg.hideChrome ? 'checked' : ''} style="accent-color:var(--primary);">
+        <span>隐藏地址与 Live 状态副条（更纯粹的沉浸展示）</span>
+      </label>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;background:#fffbeb;padding:8px 10px;border-radius:9px;border:1px solid #fde68a;">
+        <input type="checkbox" id="cfgSimBlocked" ${cfg.simulateBlocked ? 'checked' : ''} style="accent-color:var(--amber);">
+        <span style="color:#92400e;"><strong>演示异常态：</strong>模拟目标站点 X-Frame-Options 禁止嵌入兜底</span>
+      </label>
+    `;
+  } else if (w.type === 'kpi') {
+    specific = `
+      <div class="field">
+        <label>绑定固化报表指标</label>
+        <select id="cfgReportId" onchange="onSelectPresetReport(this.value)">
+          ${PLATFORM_REPORTS.map(r => `
+            <option value="${r.id}" ${cfg.reportId === r.id ? 'selected' : ''}>${esc(r.name)}（当前 ${esc(r.value)}）</option>
+          `).join('')}
+        </select>
+        <span class="field-hint">数据源复用「数据门户」固化报表最新一次执行快照，权限与原报表严格一致</span>
+      </div>
+      <div class="field">
+        <label>可视化样式</label>
+        <select id="cfgKpiStyle">
+          <option value="spark" ${(cfg.style || 'spark') === 'spark' ? 'selected' : ''}>核心数字 + 近 7 日趋势折线</option>
+          <option value="progress" ${cfg.style === 'progress' ? 'selected' : ''}>核心数字 + 目标达成进度条</option>
+        </select>
+      </div>
+    `;
+  } else if (w.type === 'resources') {
+    const cur = cfg.visibleKeys || RESOURCES_DATA.map(r => r.key);
+    specific = `
+      <div class="field">
+        <label>勾选要在卡片中展示的资源项</label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          ${RESOURCES_DATA.map(r => `
+            <label style="display:flex;align-items:center;gap:7px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;font-size:12.5px;cursor:pointer;">
+              <input type="checkbox" class="cfg-res-key" value="${r.key}" ${cur.includes(r.key) ? 'checked' : ''} style="accent-color:var(--primary);">
+              <span>${r.icon} ${esc(r.label)}</span>
+            </label>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  } else if (w.type === 'quick_links') {
+    specific = `
+      <div class="field">
+        <label>快速新增一个快捷入口</label>
+        <input type="text" id="cfgNewLinkName" placeholder="入口名称，如：Q4 OKR 文档">
+        <input type="text" id="cfgNewLinkSub" placeholder="副标题，如：飞书文档 · 外部链接" style="margin-top:6px;">
+      </div>
+    `;
+  } else {
+    specific = `
+      <div style="font-size:12.5px;color:var(--ink-3);background:#f8fafc;padding:12px;border-radius:10px;">
+        该组件自动同步你在平台的实时数据，仅需调整卡片标题与宽度即可。
+      </div>
+    `;
+  }
+
+  document.getElementById('drawerBody').innerHTML = `
+    <div class="field">
+      <label>卡片标题</label>
+      <input type="text" id="cfgTitle" value="${esc(w.title || '')}">
+    </div>
+    ${state.plan === 'A' ? `
+      <div class="field">
+        <label>卡片宽度（12 栏网格）</label>
+        <select id="cfgSpan">
+          <option value="3" ${w.span === 3 ? 'selected' : ''}>1/4 宽（3 栏 · 适合紧凑 KPI / 便签）</option>
+          <option value="4" ${w.span === 4 ? 'selected' : ''}>1/3 宽（4 栏 · 适合助手 / 资源卡）</option>
+          <option value="6" ${w.span === 6 ? 'selected' : ''}>1/2 宽（6 栏 · 适合图表 / 状态卡）</option>
+          <option value="8" ${w.span === 8 ? 'selected' : ''}>2/3 宽（8 栏 · 适合嵌入分享网页）</option>
+          <option value="12" ${w.span === 12 ? 'selected' : ''}>整行铺满（12 栏 · 适合大型看板）</option>
+        </select>
+      </div>
+    ` : ''}
+    ${specific}
+  `;
+}
+
+function setEmbedConfigMode(mode) {
+  if (mode === 'custom') {
+    editingWidgetRef.config.customUrl = editingWidgetRef.config.customUrl || 'https://bi.company.com/dashboard/sales';
+  } else {
+    delete editingWidgetRef.config.customUrl;
+    editingWidgetRef.config.shareId = editingWidgetRef.config.shareId || 'share-east-q4';
+  }
+  renderConfigForm();
+}
+function onSelectPresetShare(shareId) {
+  const s = PLATFORM_SHARES.find(x => x.id === shareId);
+  editingWidgetRef.config.shareId = shareId;
+  editingWidgetRef.config.simulateBlocked = Boolean(s?.blocked);
+  if (s) {
+    document.getElementById('cfgTitle').value = s.title;
+    const cb = document.getElementById('cfgSimBlocked');
+    if (cb) cb.checked = Boolean(s.blocked);
+  }
+}
+function onSelectPresetReport(reportId) {
+  const r = PLATFORM_REPORTS.find(x => x.id === reportId);
+  editingWidgetRef.config.reportId = reportId;
+  if (r) document.getElementById('cfgTitle').value = r.name.split('·')[1]?.trim() || r.name;
+}
+
+function commitConfig() {
+  const w = editingWidgetRef;
+  w.title = document.getElementById('cfgTitle').value.trim() || w.title;
+  const spanEl = document.getElementById('cfgSpan');
+  if (spanEl) w.span = Number(spanEl.value);
+
+  if (w.type === 'embed_web') {
+    const shareEl = document.getElementById('cfgShareId');
+    const urlEl = document.getElementById('cfgCustomUrl');
+    if (shareEl) { w.config.shareId = shareEl.value; delete w.config.customUrl; }
+    if (urlEl) { w.config.customUrl = urlEl.value.trim(); }
+    w.config.height = document.getElementById('cfgHeight').value;
+    w.config.hideChrome = document.getElementById('cfgHideChrome').checked;
+    w.config.simulateBlocked = document.getElementById('cfgSimBlocked').checked;
+  } else if (w.type === 'kpi') {
+    w.config.reportId = document.getElementById('cfgReportId').value;
+    w.config.style = document.getElementById('cfgKpiStyle').value;
+  } else if (w.type === 'resources') {
+    const checked = Array.from(document.querySelectorAll('.cfg-res-key:checked')).map(el => el.value);
+    w.config.visibleKeys = checked.length ? checked : ['knowledge'];
+  } else if (w.type === 'quick_links') {
+    const name = document.getElementById('cfgNewLinkName')?.value.trim();
+    const sub = document.getElementById('cfgNewLinkSub')?.value.trim() || '自定义入口';
+    if (name) state.quickLinks.push({ name, sub, icon: '🔗', bg: '#eff6ff', url: '#' });
+  }
+
+  const v = currentView();
+  if (isNewDraft) {
+    v.widgets.push(w);
+    state.lastAddedId = w.id;
+    showToast(`已添加「${w.title}」到工作台`);
+  } else {
+    const idx = v.widgets.findIndex(x => x.id === w.id);
+    if (idx >= 0) v.widgets[idx] = w;
+    showToast(`已更新「${w.title}」配置`);
+  }
+  closeDrawer();
+  renderAll();
+}
+
+function closeDrawer() {
+  document.getElementById('drawerMask').hidden = true;
+}
+
+/* =========================================================================
+   弹窗：全屏预览嵌入页 / 架构与落地说明 / 新建工作台视图
+   ========================================================================= */
+function openFullscreenEmbed(widgetId) {
+  const w = currentView().widgets.find(x => x.id === widgetId);
+  if (!w) return;
+  const box = document.getElementById('modalBox');
+  box.className = 'modal fullscreen';
+  document.getElementById('modalTitle').textContent = w.title;
+  const badge = document.getElementById('modalBadge');
+  badge.hidden = false;
+  badge.textContent = '专注预览模式';
+  document.getElementById('modalHeadExtra').innerHTML = `
+    <button type="button" class="btn" style="padding:4px 10px;font-size:11.5px;" onclick="showToast('已在新标签页打开原分享链接')">新标签打开 ↗</button>
+  `;
+  const temp = JSON.parse(JSON.stringify(w));
+  temp.config = { ...temp.config, height: 'lg', hideChrome: true };
+  document.getElementById('modalBody').innerHTML = `
+    <div style="border:1px solid var(--line);border-radius:12px;overflow:hidden;min-height:100%;">
+      ${renderEmbedWidget(temp)}
+    </div>
+  `;
+  document.getElementById('modalMask').hidden = false;
+}
+
+function openNewViewModal() {
+  const box = document.getElementById('modalBox');
+  box.className = 'modal';
+  box.style.width = '460px';
+  document.getElementById('modalTitle').textContent = '新建自定义工作台视图';
+  document.getElementById('modalBadge').hidden = true;
+  document.getElementById('modalHeadExtra').innerHTML = '';
+  document.getElementById('modalBody').innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:14px;">
+      <div class="field">
+        <label>视图名称</label>
+        <input type="text" id="newViewName" placeholder="例如：每周复盘、研发监控、团队大盘">
+      </div>
+      <div class="field">
+        <label>初始模板</label>
+        <select id="newViewPreset">
+          <option value="mixed">效率综合（推荐：数据卡 + 分享网页 + 助手）</option>
+          <option value="bi">经营数据大盘（多张 KPI + 趋势图 + 大屏）</option>
+          <option value="classic">极简经典（待处理 + 活动流 + 我的资源）</option>
+        </select>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+        <button type="button" class="btn" onclick="closeModal()">取消</button>
+        <button type="button" class="btn btn-primary" onclick="createNewView()">创建并进入自定义</button>
+      </div>
+    </div>
+  `;
+  document.getElementById('modalMask').hidden = false;
+}
+
+function createNewView() {
+  const name = document.getElementById('newViewName').value.trim() || `自定义视图 ${state.views.length + 1}`;
+  const preset = document.getElementById('newViewPreset').value;
+  const id = 'view-' + Date.now();
+  state.views.push({ id, name, preset, widgets: buildPresetWidgets(preset) });
+  state.activeViewId = id;
+  closeModal();
+  toggleEditMode(true);
+  showToast(`已创建工作台视图「${name}」`);
+}
+
+function openSpecModal() {
+  const box = document.getElementById('modalBox');
+  box.className = 'modal';
+  box.style.width = '780px';
+  document.getElementById('modalTitle').textContent = '工作台自定义重构 · 架构与落地评估';
+  const badge = document.getElementById('modalBadge');
+  badge.hidden = false;
+  badge.textContent = '技术方案摘要';
+  document.getElementById('modalHeadExtra').innerHTML = '';
+  document.getElementById('modalBody').innerHTML = `
+    <div class="spec-grid">
+      <div class="spec-box">
+        <h4>1. 布局持久化（Schema 设计）</h4>
+        <ul>
+          <li>新增用户布局表（或复用到用户偏好 JSON 字段），按 <code>user_id</code> 存储多视图 <code>views[]</code>，每个 widget 仅存 <code>{ id, type, title, span, order, config }</code>。</li>
+          <li><strong>零打扰平滑升级</strong>：首次进入自动按默认模板渲染，兼容老用户习惯，且保留 <code>?tab=square</code> / <code>?tab=gallery</code> 路由不变。</li>
+        </ul>
+      </div>
+      <div class="spec-box">
+        <h4>2. 数据卡片如何对接现有能力</h4>
+        <ul>
+          <li><strong>KPI 指标卡 & 迷你图</strong>：直接绑定「数据门户」已有固化报表（<code>report_id</code>），读取最近一次执行结果快照；后端做鉴权校验，报表停用/无权时卡片自动降级提示。</li>
+          <li>支持把固化报表/AI 对话里的一键「钉到工作台」作为未来快捷入口。</li>
+        </ul>
+      </div>
+      <div class="spec-box">
+        <h4>3. 嵌入分享网页的安全边界</h4>
+        <ul>
+          <li><strong>平台内部分享</strong>：直接拉取用户的 <code>file_share</code>（含 HTML 整站目录分享），支持 <code>?clean=1</code> 隐藏分享顶栏，配合定时任务实现「Live 实时更新看板」。</li>
+          <li><strong>外部网页 URL</strong>：协议白名单（仅 <code>https://</code> 与站内 <code>/share/</code>），启用 <code>iframe sandbox</code>，复用 <code>ExternalMenuView</code> 8s 超时 + <code>X-Frame-Options</code> 降级兜底卡片。</li>
+        </ul>
+      </div>
+      <div class="spec-box">
+        <h4>4. 分期落地建议</h4>
+        <ul>
+          <li><strong>Phase 1（核心闭环）</strong>：12 栏拖拽画布 + 现有 4 块组件化 + <strong>KPI 数据卡</strong> + <strong>嵌入分享网页卡</strong> + 快捷入口 + 布局保存。</li>
+          <li><strong>Phase 2（增强生态）</strong>：多视图页签、管理员下发「部门推荐模板」、从数据门户/文件分享弹窗直接「一键钉选到工作台」。</li>
+        </ul>
+      </div>
+    </div>
+  `;
+  document.getElementById('modalMask').hidden = false;
+}
+
+function closeModal() {
+  document.getElementById('modalMask').hidden = true;
+}
+
+/* =========================================================================
+   工具函数
+   ========================================================================= */
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function showToast(msg) {
+  const wrap = document.getElementById('toastWrap');
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  wrap.appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .25s'; }, 2400);
+  setTimeout(() => el.remove(), 2700);
+}
+
+// 初始渲染
+renderAll();
+</script>
+</body>
+</html>
