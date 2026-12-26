@@ -212,6 +212,7 @@
           v-else-if="widget.type === 'attention'"
           :payload="payload"
           :quiet-mode="quietMode"
+          :title="widget.title || '待处理与运行态'"
           @open-item="$emit('open-item', $event)"
           @view-all="$emit('open-tasks')"
         />

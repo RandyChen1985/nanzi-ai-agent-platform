@@ -569,6 +569,23 @@ def test_workbench_attention_and_running_headers_are_inside_cards():
         assert card_start < header_start, name
 
 
+def test_workbench_attention_empty_state_is_a_filled_card():
+    source = _read("frontend/src/components/workbench/WorkbenchAttentionBundle.vue")
+    canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
+
+    # 全部为空时不再只剩一行细条：给一张有标题、图标、说明与入口的空态卡片，并撑出可用高度。
+    assert "isEmptyState" in source
+    assert "min-h-[200px]" in source
+    assert "今天没有待处理事项" in source
+    assert "需要你确认的事项、正在运行的任务和即将执行的定时任务" in source
+    assert "查看全部任务 →" in source
+    assert "title?: string" in source
+    assert ":title=\"widget.title || '待处理与运行态'\"" in canvas
+    # 空态卡片的标题行也要有和普通组件一致的 24px SVG 图标。
+    assert "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" in source
+    assert "bg-amber-50 text-amber-600 dark:bg-amber-950/50 dark:text-amber-400" in source
+
+
 def test_workbench_height_resize_supports_numeric_input_and_auto_scroll():
     canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
 
