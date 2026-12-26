@@ -5,7 +5,7 @@
       class="fixed inset-0 z-[1300] flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
-      aria-label="分享文件"
+      :aria-label="isDirectoryShare ? '分享目录' : '分享文件'"
       @click.self="close"
     >
       <!--
@@ -17,7 +17,7 @@
         <template v-if="viewMode === 'loading'">
           <div class="flex items-start gap-2.5 border-b border-gray-100 px-5 pt-4 pb-3">
             <div class="min-w-0">
-              <h3 class="text-[15px] font-extrabold text-gray-900">分享文件</h3>
+              <h3 class="text-[15px] font-extrabold text-gray-900">{{ isDirectoryShare ? '分享目录' : '分享文件' }}</h3>
               <p class="mt-1 line-clamp-1 text-[11.5px] leading-relaxed text-gray-400">
                 {{ fileName || '正在读取已有分享…' }}
               </p>
@@ -118,7 +118,7 @@
           <div class="flex shrink-0 items-start gap-2.5 border-b border-gray-100 px-5 pt-4 pb-3">
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
-                <h3 class="text-[15px] font-extrabold text-gray-900">分享文件</h3>
+                <h3 class="text-[15px] font-extrabold text-gray-900">{{ isDirectoryShare ? '分享目录' : '分享文件' }}</h3>
                 <span
                   v-if="activeRows.length > 0"
                   class="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10.5px] font-bold text-emerald-700"
@@ -131,13 +131,13 @@
                 <span v-if="fileSizeLabel">· {{ fileSizeLabel }}</span>
               </p>
               <p
-                v-if="isHtmlFile && !isWorkspaceRootFile"
+                v-if="isHtmlFile && !isDirectoryShare && !isWorkspaceRootFile"
                 class="mt-1 rounded-md bg-amber-50 px-2 py-1 text-[10.5px] font-semibold leading-relaxed text-amber-700"
               >
                 HTML 页面：分享后同目录（含子目录）下的 css / js / json / 图片 / 其它 html 等静态资源也会对访客公开（密码分享需先解锁）
               </p>
               <p
-                v-else-if="isHtmlFile && isWorkspaceRootFile"
+                v-else-if="isHtmlFile && !isDirectoryShare && isWorkspaceRootFile"
                 class="mt-1 rounded-md bg-slate-100 px-2 py-1 text-[10.5px] font-medium leading-relaxed text-slate-600"
               >
                 当前 HTML 位于工作区根目录，出于安全限制仅支持单文件预览（不会公开同目录其他文件）；如需整站资源预览请移入子目录后再分享
@@ -155,7 +155,7 @@
             <template v-if="activeRows.length > 0">
               <div class="mb-2.5 flex items-center gap-1.5 text-[11.5px] text-gray-500">
                 <span class="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-                <span>当前文件已有 <b class="text-gray-700">{{ activeRows.length }}</b> 条生效中的分享，可直接复制复用</span>
+                <span>{{ isDirectoryShare ? '当前目录已有' : '当前文件已有' }} <b class="text-gray-700">{{ activeRows.length }}</b> 条生效中的分享，可直接复制复用</span>
               </div>
 
               <div class="space-y-2.5">
@@ -349,7 +349,7 @@
                       生成中…
                     </div>
                     <div class="min-w-0 text-[11px] leading-relaxed text-gray-500">
-                      <div class="font-bold text-gray-800">扫码打开该文件链接</div>
+                      <div class="font-bold text-gray-800">扫码打开该链接</div>
                       <p v-if="item.secret" class="mt-0.5">
                         手机扫码后需输入密码 <code class="font-mono font-bold text-gray-800">{{ item.secret }}</code>
                       </p>
@@ -437,7 +437,7 @@
           </div>
 
           <div class="flex shrink-0 flex-wrap items-center gap-2 border-t border-gray-100 bg-slate-50/60 px-5 py-3">
-            <span class="text-[10.5px] text-gray-400">同一个文件可以有多条链接，分别用于不同对象</span>
+            <span class="text-[10.5px] text-gray-400">同一个{{ isDirectoryShare ? '目录' : '文件' }}可以有多条链接，分别用于不同对象</span>
             <div class="ml-auto flex gap-2">
               <button class="rounded-lg px-3 py-1.5 text-[12px] font-semibold text-gray-500 hover:bg-gray-100" @click="close">
                 关闭
@@ -467,20 +467,20 @@
                 ← 返回已有分享 ({{ activeRows.length > 0 ? `${activeRows.length} 生效` : `${inactiveRows.length} 历史` }})
               </button>
               <h3 class="text-[15px] font-extrabold text-gray-900">
-                {{ displayRows.length > 0 ? '新建文件分享' : '分享文件' }}
+                {{ displayRows.length > 0 ? (isDirectoryShare ? '新建目录分享' : '新建文件分享') : (isDirectoryShare ? '分享目录' : '分享文件') }}
               </h3>
               <p class="mt-1 flex items-center gap-1.5 text-[11.5px] leading-relaxed text-gray-500">
                 <span class="max-w-[300px] truncate font-semibold text-gray-700">{{ fileName }}</span>
                 <span v-if="fileSizeLabel">· {{ fileSizeLabel }}</span>
               </p>
               <p
-                v-if="isHtmlFile && !isWorkspaceRootFile"
+                v-if="isHtmlFile && !isDirectoryShare && !isWorkspaceRootFile"
                 class="mt-1 rounded-md bg-amber-50 px-2 py-1 text-[10.5px] font-semibold leading-relaxed text-amber-700"
               >
                 HTML 页面：分享后同目录（含子目录）下的 css / js / json / 图片 / 其它 html 等静态资源也会对访客公开（密码分享需先解锁）
               </p>
               <p
-                v-else-if="isHtmlFile && isWorkspaceRootFile"
+                v-else-if="isHtmlFile && !isDirectoryShare && isWorkspaceRootFile"
                 class="mt-1 rounded-md bg-slate-100 px-2 py-1 text-[10.5px] font-medium leading-relaxed text-slate-600"
               >
                 当前 HTML 位于工作区根目录，出于安全限制仅支持单文件预览（不会公开同目录其他文件）；如需整站资源预览请移入子目录后再分享
@@ -614,12 +614,12 @@
               </select>
             </div>
 
-            <div class="mt-3 flex items-center gap-1.5 text-[11.5px] font-bold text-gray-700">
+            <div v-if="shareKind !== 'directory'" class="mt-3 flex items-center gap-1.5 text-[11.5px] font-bold text-gray-700">
               内容模式
               <span class="rounded-md border border-blue-100 bg-blue-50 px-1 py-0.5 text-[9.5px] font-extrabold tracking-wide text-blue-700">新增</span>
               <span class="font-medium text-gray-400">决定对方打开时看到哪一版内容</span>
             </div>
-            <div class="mt-2 grid grid-cols-2 gap-2">
+            <div v-if="shareKind !== 'directory'" class="mt-2 grid grid-cols-2 gap-2">
               <button
                 v-for="option in CONTENT_MODE_OPTIONS"
                 :key="option.value"
@@ -643,6 +643,9 @@
                 <span class="mt-1 block pl-5 text-[10.5px] leading-snug text-gray-400">{{ option.desc }}</span>
               </button>
             </div>
+            <p v-if="isDirectoryShare" class="mt-3 rounded-lg border border-blue-100 bg-blue-50/60 px-2.5 py-1.5 text-[11px] leading-relaxed text-blue-700">
+              目录分享固定实时：访客总是看到目录里的最新文件；有 index.html 时优先打开它，否则显示文件清单。
+            </p>
 
             <!-- 与内容模式无关的那条提醒：文件名像业务数据时再确认一次，不命中就完全不渲染 -->
             <p
@@ -898,6 +901,12 @@ const props = withDefaults(
      * 同名文件（两个 `报表.xlsx`）就会互相串链接，用户在列表态点「作废」作用到的是别人那条。
      */
     relPath?: string
+    /** 来源：personal / team；缺省 personal。 */
+    sourceScope?: 'personal' | 'team'
+    /** 团队空间 id（sourceScope=team 时由宿主传入，用于精确过滤已有链接）。 */
+    teamSpaceId?: string
+    /** 分享的是文件还是目录；目录分享隐藏「内容模式」（固定实时）。 */
+    shareKind?: 'file' | 'directory'
     /** 嵌入场景由调用方注入 Bearer / X-API-Key，门户页不传（走 Cookie）。 */
     authHeaders?: AuthHeaders
   }>(),
@@ -905,6 +914,9 @@ const props = withDefaults(
     fileSize: 0,
     artifactId: '',
     relPath: '',
+    sourceScope: 'personal',
+    teamSpaceId: '',
+    shareKind: 'file',
     authHeaders: undefined,
   },
 )
@@ -1147,6 +1159,7 @@ const fileSizeLabel = computed(() => {
 
 /** 分享 HTML 会连带公开同目录静态资源（与后端 `resolve_site_asset_path` 的白名单口径一致）。 */
 const isHtmlFile = computed(() => /\.html?$/i.test(String(props.fileName || '')))
+const isDirectoryShare = computed(() => props.shareKind === 'directory')
 /** 文件是否直接放在工作区根目录（无上级子目录）；后端出于安全边界仅允许子目录 HTML 开启 `/site/` 整站预览。 */
 const isWorkspaceRootFile = computed(() => {
   const normalized = relPath.value
@@ -1285,6 +1298,7 @@ const fileNameExt = computed(() => {
  */
 const downloadBlockedWithoutPreview = computed(
   () =>
+    !isDirectoryShare.value &&
     viewerOptions.value.allow_download === false &&
     !!fileNameExt.value &&
     !INLINE_PREVIEWABLE_EXTS.has(fileNameExt.value),
@@ -1418,6 +1432,11 @@ function resetAll(): void {
 function keepRowsForThisFile(items: FileShareItem[]): FileShareItem[] {
   const target = relPath.value
   return items.filter((item) => {
+    // 同名路径可能同时存在于个人工作区与团队空间、文件与目录 —— 必须先按身份对齐。
+    if ((item.source_scope || 'personal') !== (props.sourceScope || 'personal')) return false
+    if (props.sourceScope === 'team' && props.teamSpaceId
+      && String(item.team_space_id || '') !== props.teamSpaceId) return false
+    if ((item.share_kind || 'file') !== (props.shareKind || 'file')) return false
     const itemPath = String(item.rel_path || '').replace(/^\/+/, '')
     if (target && itemPath) return itemPath === target
     return item.file_name === props.fileName
@@ -1432,7 +1451,12 @@ async function loadExistingShares(): Promise<void> {
     const data = await listFileShares(
       // include_revoked=true：列表态的「历史链接」里要能看到**已作废**的（不只已过期）。
       // 只拉 active 的话，用户刚作废的链接会从历史里凭空消失，看起来像记录被删了。
-      { include_revoked: true, rel_path: relPath.value || undefined },
+      {
+        include_revoked: true,
+        rel_path: relPath.value || undefined,
+        source_scope: props.sourceScope || 'personal',
+        team_space_id: props.teamSpaceId || undefined,
+      },
       props.authHeaders,
     )
     if (seq !== loadSeq || !props.visible) return
@@ -1451,7 +1475,7 @@ async function loadExistingShares(): Promise<void> {
 let submitSeq = 0
 
 watch(
-  () => [props.visible, props.filePath, props.artifactId] as const,
+  () => [props.visible, props.filePath, props.artifactId, props.sourceScope, props.teamSpaceId, props.shareKind] as const,
   ([visible]) => {
     if (!visible) {
       loadSeq += 1
@@ -1547,7 +1571,7 @@ async function copyRowInfo(item: FileShareItem): Promise<void> {
     return
   }
   const text = buildShareCopyText({
-    kind: 'file',
+    kind: item.share_kind === 'directory' ? 'directory' : 'file',
     title: item.file_name,
     url: item.url,
     secret: item.secret,
@@ -1658,7 +1682,7 @@ async function loadQrCode(url: string): Promise<void> {
 async function copyShareInfo(): Promise<void> {
   if (!result.value) return
   const text = buildShareCopyText({
-    kind: 'file',
+    kind: (result.value.share_kind || props.shareKind) === 'directory' ? 'directory' : 'file',
     title: result.value.file_name,
     url: result.value.url,
     secret: result.value.secret,

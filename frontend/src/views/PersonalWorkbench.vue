@@ -1,5 +1,5 @@
 <template>
-  <div class="relative space-y-3 sm:space-y-4">
+  <div class="relative space-y-3 px-3 py-3 sm:space-y-4 sm:px-0 sm:py-0">
     <!-- 进度条始终占位，用透明度切换，避免出现/消失时视觉跳动 -->
     <div
       class="pointer-events-none absolute inset-x-0 top-0 h-0.5 overflow-hidden rounded-full transition-opacity duration-150"
@@ -13,240 +13,442 @@
     </div>
 
     <header>
-      <div class="flex items-center justify-between gap-3">
-        <h1 class="min-w-0 text-2xl font-bold tracking-normal text-gray-900 dark:text-gray-100">我的工作台</h1>
-        <button
-          type="button"
-          class="workbench-refresh-btn inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-gray-500 transition-colors hover:bg-primary/5 hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-primary"
-          :disabled="busy"
-          :aria-busy="busy"
-          :aria-label="
-            busy
-              ? '刷新中'
-              : activeTab === 'square'
-                ? '刷新资源广场'
-                : activeTab === 'gallery'
-                  ? '刷新技能广场'
-                  : '刷新工作台'
-          "
-          @click="refreshCurrent"
-        >
-          <svg
-            class="h-3.5 w-3.5"
-            :class="{ 'animate-spin': busy }"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-            aria-hidden="true"
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex min-w-0 flex-wrap items-center gap-3">
+          <h1 class="min-w-0 text-2xl font-bold tracking-normal text-gray-900 dark:text-gray-100">
+            我的工作台
+          </h1>
+
+          <!-- 多视图自定义页签（仅在工作台 Tab 下显示） -->
+          <div
+            v-if="activeTab === 'workbench'"
+            class="inline-flex flex-wrap items-center gap-1 rounded-[10px] bg-[#e9eef6] p-[3px] ring-1 ring-inset ring-slate-200/80 dark:bg-gray-800 dark:ring-gray-700/70"
+            role="tablist"
+            aria-label="自定义工作台视图"
           >
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              stroke-width="2"
-              d="M4 4v5h.6m14.8 2A8 8 0 004.6 9m0 0H9m11 11v-5h-.6m0 0A8 8 0 014.6 13m14.8 2H15"
-            />
-          </svg>
-          <span>{{ busy ? '刷新中' : '刷新' }}</span>
-        </button>
+            <button
+              v-for="view in views"
+              :key="view.id"
+              type="button"
+              role="tab"
+              :aria-selected="view.id === activeView.id"
+              class="rounded-[7px] px-2.5 py-1 text-xs font-semibold transition-all"
+              :class="
+                view.id === activeView.id
+                  ? 'bg-white text-gray-900 shadow-xs dark:bg-gray-900 dark:text-gray-100'
+                  : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
+              "
+              @click="switchView(view.id)"
+            >
+              {{ view.name }}
+            </button>
+            <button
+              v-if="views.length < WORKBENCH_MAX_VIEWS"
+              type="button"
+              class="rounded-[7px] px-2 py-1 text-xs font-semibold text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-45"
+              :disabled="layoutLoadFailed || layoutLoading"
+              :title="layoutLoadFailed ? '布局尚未成功加载，请先重试或恢复默认布局' : layoutLoading ? '正在加载工作台布局…' : '新建一个自定义工作台视图'"
+              @click="openNewViewModal"
+            >
+              + 新建视图
+            </button>
+          </div>
+        </div>
+
+        <div class="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            class="workbench-refresh-btn inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-gray-500 transition-colors hover:bg-primary/5 hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-primary"
+            :disabled="busy"
+            :aria-busy="busy"
+            :aria-label="
+              busy
+                ? '刷新中'
+                : activeTab === 'square'
+                  ? '刷新资源广场'
+                  : activeTab === 'gallery'
+                    ? '刷新技能广场'
+                    : '刷新工作台'
+            "
+            @click="refreshCurrent"
+          >
+            <svg
+              class="h-3.5 w-3.5"
+              :class="{ 'animate-spin': busy }"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="M4 4v5h.6m14.8 2A8 8 0 004.6 9m0 0H9m11 11v-5h-.6m0 0A8 8 0 014.6 13m14.8 2H15"
+              />
+            </svg>
+            <span>{{ busy ? "刷新中" : "刷新" }}</span>
+          </button>
+
+          <button
+            v-if="activeTab === 'workbench' && !editing"
+            type="button"
+            class="workbench-customize-btn inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-primary-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="layoutLoadFailed || layoutLoading"
+            :title="layoutLoadFailed ? '布局尚未成功加载，请先重试或恢复默认布局' : layoutLoading ? '正在加载工作台布局…' : '自定义当前工作台布局'"
+            @click="enterEditMode"
+          >
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="7" height="7" rx="1" />
+              <rect x="14" y="3" width="7" height="7" rx="1" />
+              <rect x="14" y="14" width="7" height="7" rx="1" />
+              <path d="M6.5 14v7M3 17.5h7" />
+            </svg>
+            <span>自定义工作台</span>
+          </button>
+        </div>
       </div>
     </header>
 
-    <nav class="flex gap-6 border-b border-gray-100 dark:border-gray-800" aria-label="工作台视图">
-      <button
-        type="button"
-        class="-mb-px border-b-2 pb-2.5 text-sm font-medium transition-colors"
-        :class="activeTab === 'workbench' ? 'border-primary text-primary' : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400'"
-        @click="switchTab('workbench')"
+    <nav class="flex items-center justify-between gap-4 border-b border-slate-200/90 dark:border-gray-800" aria-label="工作台视图">
+      <div class="flex gap-6">
+        <button
+          type="button"
+          class="-mb-px border-b-2 pb-2.5 text-sm font-medium transition-colors"
+          :class="activeTab === 'workbench' ? 'border-primary text-primary' : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400'"
+          @click="switchTab('workbench')"
+        >
+          工作台
+        </button>
+        <button
+          type="button"
+          class="-mb-px border-b-2 pb-2.5 text-sm font-medium transition-colors"
+          :class="activeTab === 'square' ? 'border-primary text-primary' : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400'"
+          @click="switchTab('square')"
+        >
+          资源广场
+        </button>
+        <button
+          type="button"
+          class="-mb-px border-b-2 pb-2.5 text-sm font-medium transition-colors"
+          :class="activeTab === 'gallery' ? 'border-primary text-primary' : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400'"
+          @click="switchTab('gallery')"
+        >
+          技能广场
+        </button>
+      </div>
+
+      <div
+        v-if="activeTab === 'workbench'"
+        class="hidden pb-2 text-[11.5px] text-gray-400 sm:flex sm:items-center sm:gap-2 dark:text-gray-500"
       >
-        工作台
-      </button>
-      <button
-        type="button"
-        class="-mb-px border-b-2 pb-2.5 text-sm font-medium transition-colors"
-        :class="activeTab === 'square' ? 'border-primary text-primary' : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400'"
-        @click="switchTab('square')"
-      >
-        资源广场
-      </button>
-      <button
-        type="button"
-        class="-mb-px border-b-2 pb-2.5 text-sm font-medium transition-colors"
-        :class="activeTab === 'gallery' ? 'border-primary text-primary' : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400'"
-        @click="switchTab('gallery')"
-      >
-        技能广场
-      </button>
+        <span>12 栏网格 · {{ activeView.widgets.length }} 个组件</span>
+      </div>
     </nav>
+
+    <!-- 编辑态引导工具栏 -->
+    <div
+      v-if="activeTab === 'workbench' && editing"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/25 bg-gradient-to-r from-primary/[0.06] to-violet-500/[0.05] px-4 py-2.5 dark:border-primary/40 dark:from-primary/15 dark:to-violet-950/30"
+    >
+      <div class="flex min-w-0 flex-wrap items-center gap-2.5">
+        <span class="h-2 w-2 shrink-0 rounded-full bg-primary ring-4 ring-primary/20" aria-hidden="true" />
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs font-bold text-gray-900 dark:text-gray-100">正在自定义：</span>
+          <input
+            :value="activeView.name"
+            type="text"
+            maxlength="32"
+            aria-label="当前视图名称"
+            class="w-36 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-semibold text-gray-900 outline-none focus:border-primary dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
+            @input="renameActiveView(($event.target as HTMLInputElement).value)"
+            @blur="($event.target as HTMLInputElement).value = activeView.name"
+          />
+          <select
+            aria-label="套用预设模板"
+            class="rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs text-gray-600 outline-none focus:border-primary dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300"
+            @change="onApplyPreset"
+          >
+            <option value="">套用预设模板…</option>
+            <option v-for="opt in WORKBENCH_PRESET_OPTIONS" :key="opt.key" :value="opt.key">
+              {{ opt.name }}
+            </option>
+          </select>
+          <button
+            v-if="views.length > 1"
+            type="button"
+            class="rounded-lg px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+            @click="deleteActiveView"
+          >
+            删除此视图
+          </button>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="activeView.widgets.length >= WORKBENCH_MAX_WIDGETS_PER_VIEW"
+          :title="activeView.widgets.length >= WORKBENCH_MAX_WIDGETS_PER_VIEW ? `单视图最多添加 ${WORKBENCH_MAX_WIDGETS_PER_VIEW} 个组件` : '从组件库添加组件'"
+          @click="catalogOpen = true"
+        >
+          <span>+ 添加组件</span>
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+          :disabled="layoutSaving"
+          @click="resetConfirmOpen = true"
+        >
+          恢复默认
+        </button>
+        <button
+          type="button"
+          class="rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
+          :disabled="layoutSaving"
+          @click="cancelEditMode"
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          class="rounded-lg bg-gray-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-gray-800 disabled:opacity-50 dark:bg-gray-100 dark:text-gray-900"
+          :disabled="layoutSaving"
+          @click="handleSaveLayout"
+        >
+          {{ layoutSaving ? "保存中…" : "保存布局" }}
+        </button>
+      </div>
+    </div>
 
     <div
       v-if="bannerMessage"
-      class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-700 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-300"
+      class="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-700 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-300"
     >
-      {{ bannerMessage }}
+      <span class="min-w-0 flex-1">{{ bannerMessage }}</span>
+      <div v-if="layoutLoadFailed && !editing" class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          class="rounded-md border border-amber-300 bg-white/70 px-2 py-1 text-xs font-semibold hover:bg-white dark:border-amber-700 dark:bg-amber-900/30 dark:hover:bg-amber-900/60"
+          :disabled="layoutLoading"
+          @click="loadLayout"
+        >
+          {{ layoutLoading ? "加载中…" : "重试加载布局" }}
+        </button>
+        <button
+          type="button"
+          class="rounded-md border border-amber-300 bg-white/70 px-2 py-1 text-xs font-semibold hover:bg-white dark:border-amber-700 dark:bg-amber-900/30 dark:hover:bg-amber-900/60"
+          :disabled="layoutSaving"
+          @click="resetConfirmOpen = true"
+        >
+          恢复默认
+        </button>
+      </div>
     </div>
 
     <div v-if="activeTab === 'workbench'">
       <div
         v-if="loading && !payload"
-        class="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_336px]"
+        class="grid grid-cols-1 gap-4 md:grid-cols-12"
       >
-        <div class="space-y-3">
-          <div v-for="index in 3" :key="index" class="h-24 animate-pulse rounded-xl bg-gray-100 dark:bg-gray-800/50" />
-        </div>
-        <div class="hidden space-y-3 xl:block">
-          <div v-for="index in 2" :key="index" class="h-40 animate-pulse rounded-xl bg-gray-100 dark:bg-gray-800/50" />
-        </div>
+        <div class="h-32 animate-pulse rounded-xl bg-gray-100 md:col-span-8 dark:bg-gray-800/50" />
+        <div class="h-32 animate-pulse rounded-xl bg-gray-100 md:col-span-4 dark:bg-gray-800/50" />
+        <div class="h-52 animate-pulse rounded-xl bg-gray-100 md:col-span-8 dark:bg-gray-800/50" />
+        <div class="h-52 animate-pulse rounded-xl bg-gray-100 md:col-span-4 dark:bg-gray-800/50" />
       </div>
 
-      <div
-        v-else-if="payload"
-        class="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_336px]"
-      >
-        <div class="flex min-w-0 flex-col gap-5">
-          <!-- 安静态：没有待处理事项是好消息，用一行轻提示而不是留一块空卡片 -->
-          <div
-            v-if="quietMode"
-            class="flex items-center gap-2.5 rounded-xl border border-gray-200/80 bg-white px-3.5 py-3 shadow-xs dark:border-gray-800 dark:bg-gray-900/40"
+      <div v-else class="space-y-4">
+        <!-- 新用户未自定义时保留首屏欢迎与场景包引导 -->
+        <template v-if="newUserMode && !layout.customized && !editing">
+          <section
+            class="rounded-xl border border-gray-200/80 bg-white px-6 py-8 text-center shadow-xs dark:border-gray-800 dark:bg-gray-900/40"
           >
             <span
-              class="flex h-[21px] w-[21px] shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400"
+              class="mx-auto mb-3 flex h-[46px] w-[46px] items-center justify-center rounded-[14px] bg-primary/5 text-primary dark:bg-primary-dark/50 dark:text-primary"
               aria-hidden="true"
             >
-              <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M20 6 9 17l-5-5" />
+              <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3c.6 3.6 2.4 5.4 6 6-3.6.6-5.4 2.4-6 6-.6-3.6-2.4-5.4-6-6 3.6-.6 5.4-2.4 6-6Z" />
+                <path d="M19 15c.3 1.8 1.2 2.7 3 3-1.8.3-2.7 1.2-3 3-.3-1.8-1.2-2.7-3-3 1.8-.3 2.7-1.2 3-3Z" />
               </svg>
             </span>
-            <span class="text-[13px] font-semibold text-gray-900 dark:text-gray-100">今天没有待处理事项</span>
-            <span class="text-xs text-gray-400 dark:text-gray-500">有新的进展会在这里提示</span>
-          </div>
-
-          <WorkbenchAttention
-            v-if="payload.attention.length"
-            :items="payload.attention"
-            @open-item="openItem"
-            @view-all="openTasks"
-          />
-
-          <!-- 运行中按「有没有在跑」显示，不跟模式绑死：安静态同样可能有任务在运行 -->
-          <WorkbenchRunning
-            v-if="payload.running_items.length"
-            :items="payload.running_items"
-            @open-item="openItem"
-          />
-
-          <WorkbenchNextScheduled
-            v-if="payload.next_scheduled_item"
-            :item="payload.next_scheduled_item"
-            @open-item="openItem"
-          />
-
-          <!-- 新用户：整页没有可展示的历史时，给的是「从哪开始」而不是四块空卡片 -->
-          <template v-if="newUserMode">
-            <section
-              class="rounded-xl border border-gray-200/80 bg-white px-6 py-8 text-center shadow-xs dark:border-gray-800 dark:bg-gray-900/40"
-            >
-              <span
-                class="mx-auto mb-3 flex h-[46px] w-[46px] items-center justify-center rounded-[14px] bg-primary/5 text-primary dark:bg-primary-dark/50 dark:text-primary"
-                aria-hidden="true"
+            <h2 class="text-[17px] font-bold tracking-tight text-gray-900 dark:text-gray-100">
+              {{
+                failedSources.length
+                  ? "工作台部分数据暂时不可用"
+                  : `欢迎使用 ${branding.product_name || "NanZi AI Agent"}`
+              }}
+            </h2>
+            <p class="mt-1.5 text-[13px] text-gray-500 dark:text-gray-400">
+              {{
+                failedSources.length
+                  ? "你仍可从当前可用的业务助手继续工作。"
+                  : "选择一个业务场景、找一个助手开始，或点击右上角「自定义工作台」添置你的数据指标与实时分享看板。"
+              }}
+            </p>
+            <div class="mt-4 flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                class="rounded-lg bg-gray-900 px-3.5 py-1.5 text-[13px] font-semibold text-white hover:bg-gray-800 active:scale-95 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
+                @click="openScenarios"
               >
-                <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M12 3c.6 3.6 2.4 5.4 6 6-3.6.6-5.4 2.4-6 6-.6-3.6-2.4-5.4-6-6 3.6-.6 5.4-2.4 6-6Z" />
-                  <path d="M19 15c.3 1.8 1.2 2.7 3 3-1.8.3-2.7 1.2-3 3-.3-1.8-1.2-2.7-3-3 1.8-.3 2.7-1.2 3-3Z" />
-                </svg>
-              </span>
-              <h2 class="text-[17px] font-bold tracking-tight text-gray-900 dark:text-gray-100">
-                {{
-                  failedSources.length
-                    ? "工作台部分数据暂时不可用"
-                    : `欢迎使用 ${branding.product_name || "NanZi AI Agent"}`
-                }}
-              </h2>
-              <p class="mt-1.5 text-[13px] text-gray-500 dark:text-gray-400">
-                {{
-                  failedSources.length
-                    ? "你仍可从当前可用的业务助手继续工作。"
-                    : "选择一个业务场景，或直接找一个助手开始第一项工作。"
-                }}
-              </p>
-              <div class="mt-4 flex flex-wrap justify-center gap-2">
-                <button
-                  type="button"
-                  class="rounded-lg bg-gray-900 px-3.5 py-1.5 text-[13px] font-semibold text-white hover:bg-gray-800 active:scale-95 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
-                  @click="openScenarios"
-                >
-                  浏览场景包
-                </button>
-                <button
-                  type="button"
-                  class="rounded-lg border border-gray-200 bg-white px-3.5 py-1.5 text-[13px] font-semibold text-gray-700 hover:border-primary/20 hover:text-primary active:scale-95 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
-                  @click="openChat"
-                >
-                  打开智能助手
-                </button>
-              </div>
-            </section>
+                浏览场景包
+              </button>
+              <button
+                type="button"
+                class="rounded-lg border border-gray-200 bg-white px-3.5 py-1.5 text-[13px] font-semibold text-gray-700 hover:border-primary/20 hover:text-primary active:scale-95 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
+                @click="openChat"
+              >
+                打开智能助手
+              </button>
+            </div>
+          </section>
 
-            <WorkbenchScenarios
-              :scenarios="payload.recommended_scenarios"
-              :agents-available="payload.favorite_agents.length > 0"
-              @open-scenario="openScenario"
-              @view-all="openScenarios"
-            />
-          </template>
-
-          <WorkbenchFeed
-            v-if="feedItems.length"
-            :items="feedItems"
-            @open-item="openItem"
-            @view-all="onFeedViewAll"
+          <WorkbenchScenarios
+            :scenarios="payload?.recommended_scenarios || []"
+            :agents-available="(payload?.favorite_agents?.length || 0) > 0"
+            @open-scenario="openScenario"
+            @view-all="openScenarios"
           />
+        </template>
+
+        <!-- 方案 A：12 栏自由网格画布 -->
+        <WorkbenchCanvas
+          :widgets="visibleCanvasWidgets"
+          :editing="editing"
+          :payload="canvasPayload"
+          :feed-items="feedItems"
+          :personal-resources="workbenchPersonalResources"
+          :quiet-mode="quietMode"
+          :report-metrics="reportMetrics"
+          :report-metrics-loading="reportMetricsLoading"
+          @reorder="reorderWidgets"
+          @move="moveWidget"
+          @resize="setWidgetSpan"
+          @resize-height="setWidgetHeight"
+          @remove="removeWidget"
+          @configure="openWidgetConfig"
+          @update-widget="updateWidget"
+          @open-catalog="catalogOpen = true"
+          @open-item="openItem"
+          @open-tasks="openTasks"
+          @feed-view-all="onFeedViewAll"
+          @open-resource="openPersonalResource"
+          @open-agent="openAgent"
+          @open-chat="openChat"
+          @open-report="openReportById"
+          @refresh-report="(rid) => loadReportMetrics([rid])"
+          @refresh-reports="(ids) => loadReportMetrics(ids)"
+          @pin-share="pinShareToWorkbench"
+          @quick-ask="openQuickAsk"
+          @navigate="navigateQuickLink"
+        />
+
+        <!-- 当前视图清空时的引导 -->
+        <div
+          v-if="!activeView.widgets.length && !editing"
+          class="rounded-xl border border-dashed border-gray-200 bg-white px-6 py-10 text-center dark:border-gray-700 dark:bg-gray-900/40"
+        >
+          <p class="text-sm font-semibold text-gray-700 dark:text-gray-200">
+            「{{ activeView.name }}」还没有任何组件
+          </p>
+          <p class="mt-1 text-xs text-gray-400">
+            点击自定义工作台，添加固化报表数据卡片、嵌入分享网页或效率组件
+          </p>
+          <button
+            type="button"
+            class="mt-3 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="layoutLoading || layoutLoadFailed"
+            @click="enterEditAndOpenCatalog"
+          >
+            + 添加第一个组件
+          </button>
         </div>
-
-        <aside class="flex min-w-0 flex-col gap-4 xl:sticky xl:top-4">
-          <WorkbenchResourceGrid
-            v-if="workbenchPersonalResources.length"
-            :items="workbenchPersonalResources"
-            @select="openPersonalResource"
-          />
-          <WorkbenchAgents
-            :agents="payload.favorite_agents"
-            @open-agent="openAgent"
-            @view-all="openChat"
-          />
-        </aside>
       </div>
     </div>
 
     <ResourceSquarePanel v-if="activeTab === 'square'" ref="squarePanel" />
     <SkillGalleryPanel v-if="activeTab === 'gallery'" ref="galleryPanel" />
+
+    <!-- 组件库抽屉 -->
+    <WorkbenchCatalogDrawer
+      :visible="catalogOpen"
+      @close="catalogOpen = false"
+      @select="onSelectCatalogType"
+    />
+
+    <!-- 组件属性配置抽屉 -->
+    <WorkbenchWidgetConfigDrawer
+      :visible="configOpen"
+      :widget="configuringWidget"
+      :is-new="configuringIsNew"
+      :available-resources="workbenchPersonalResources"
+      :report-metrics="reportMetrics"
+      @close="closeConfigDrawer"
+      @save="onSaveWidgetConfig"
+      @prefetch-report="(rid) => loadReportMetrics([rid])"
+    />
+
+    <!-- 恢复默认布局二次确认弹窗，防止编辑态误点永久清空多视图与待办 -->
+    <ConfirmModal
+      v-if="resetConfirmOpen"
+      title="恢复默认工作台布局"
+      message="将清除当前账号下所有自定义视图、数据指标卡、嵌入网页与待办配置，并恢复为系统默认布局，确定继续吗？"
+      confirm-text="确认恢复"
+      type="danger"
+      :loading="layoutSaving"
+      @confirm="handleResetLayout"
+      @cancel="resetConfirmOpen = false"
+    />
+
+    <!-- 新建自定义视图：可视模板中心弹窗 -->
+    <WorkbenchNewViewModal
+      :visible="newViewModalOpen"
+      :existing-names="views.map((v) => v.name)"
+      @close="newViewModalOpen = false"
+      @create="handleCreateView"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue"
-import { useRoute, useRouter } from "vue-router"
-import WorkbenchAttention from "@/components/workbench/WorkbenchAttention.vue"
-import WorkbenchFeed from "@/components/workbench/WorkbenchFeed.vue"
-import WorkbenchAgents from "@/components/workbench/WorkbenchAgents.vue"
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router"
+import ConfirmModal from "@/components/ConfirmModal.vue"
+import WorkbenchCanvas from "@/components/workbench/WorkbenchCanvas.vue"
+import WorkbenchCatalogDrawer from "@/components/workbench/WorkbenchCatalogDrawer.vue"
+import WorkbenchNewViewModal from "@/components/workbench/WorkbenchNewViewModal.vue"
 import WorkbenchScenarios from "@/components/workbench/WorkbenchScenarios.vue"
-import WorkbenchNextScheduled from "@/components/workbench/WorkbenchNextScheduled.vue"
-import WorkbenchRunning from "@/components/workbench/WorkbenchRunning.vue"
-import WorkbenchResourceGrid from "@/components/workbench/WorkbenchResourceGrid.vue"
+import WorkbenchWidgetConfigDrawer from "@/components/workbench/WorkbenchWidgetConfigDrawer.vue"
 import ResourceSquarePanel from "@/components/resource-square/ResourceSquarePanel.vue"
 import SkillGalleryPanel from "@/components/skill-gallery/SkillGalleryPanel.vue"
 
 import { useWorkbenchHome } from "@/composables/useWorkbenchHome"
+import { useWorkbenchLayout } from "@/composables/useWorkbenchLayout"
 import { useBranding } from "@/composables/useBranding"
+import {
+  WORKBENCH_CATALOG,
+  WORKBENCH_MAX_VIEWS,
+  WORKBENCH_MAX_WIDGETS_PER_VIEW,
+  WORKBENCH_PRESET_OPTIONS,
+  createDefaultWidget,
+  type WorkbenchPresetKey,
+} from "@/constants/workbenchCatalog"
 import {
   filterWorkbenchPersonalResources,
   isInboxPersonalResource,
   openPortalInboxPanel,
 } from "@/constants/personalResources"
+import type { FileShareItem } from "@/api/fileShare"
 import type {
   WorkbenchAgent,
+  WorkbenchHomePayload,
   WorkbenchItem,
   WorkbenchPersonalResource,
   WorkbenchScenario,
+  WorkbenchWidget,
+  WorkbenchWidgetType,
 } from "@/types/workbench"
 
 const router = useRouter()
@@ -261,8 +463,6 @@ function tabFromQuery(value: unknown): WorkbenchTab {
   return TAB_QUERY_VALUES.includes(raw as WorkbenchTab) ? (raw as WorkbenchTab) : "workbench"
 }
 
-// tab 状态与 URL 同步：从「我的知识库」卡片跳过来时直接落在资源广场，
-// 刷新页面也不该跳回工作台；技能广场同理（?tab=gallery）
 const activeTab = ref<WorkbenchTab>(tabFromQuery(route.query.tab))
 
 function switchTab(next: WorkbenchTab) {
@@ -271,13 +471,9 @@ function switchTab(next: WorkbenchTab) {
   if (next === "workbench") {
     delete query.tab
     delete query.section
-    // status 是资源广场的状态筛选，工作台没有这个概念。留着下次进广场
-    // 还是「已授权」，用户会以为筛选按钮点了没反应。
     delete query.status
   } else {
     query.tab = next
-    // section 只在资源广场里有意义（锚到知识库/数据集），进技能广场要清掉，
-    // 否则从广场切过去时地址栏还挂在上一个小节。
     if (next === "gallery") {
       delete query.section
       delete query.status
@@ -286,8 +482,6 @@ function switchTab(next: WorkbenchTab) {
   router.replace({ query })
 }
 
-// 从资源卡跳过来时还在同一个路由上，组件会被复用、setup 不会重跑：
-// 只认初始值的话，URL 变了界面却纹丝不动
 watch(
   () => route.query.tab,
   (tab) => {
@@ -297,30 +491,85 @@ watch(
 
 const { branding } = useBranding()
 const { payload, loading, refreshing, error, load, refresh } = useWorkbenchHome()
+const {
+  layout,
+  views,
+  activeView,
+  loading: layoutLoading,
+  saving: layoutSaving,
+  error: layoutError,
+  editing,
+  reportMetrics,
+  reportMetricsLoading,
+  layoutLoadFailed,
+  hasPendingPersist,
+  flushPendingPersist,
+  loadLayout,
+  loadReportMetrics,
+  enterEditMode,
+  cancelEditMode,
+  saveEditMode,
+  resetLayoutToDefault,
+  switchView,
+  createView,
+  renameActiveView,
+  deleteActiveView,
+  applyPresetToActiveView,
+  addWidget,
+  updateWidget,
+  persistLayout,
+  removeWidget,
+  setWidgetSpan,
+  setWidgetHeight,
+  reorderWidgets,
+  moveWidget,
+} = useWorkbenchLayout()
 
-/**
- * 顶栏「刷新」在资源广场 tab 下也要真的刷新。
- *
- * 工作台数据由 useWorkbenchHome 管，广场的知识库/数据集两段是面板自己 onMounted
- * 拉的——只调 refresh()，站在广场点刷新就是按钮转一圈、列表纹丝不动。
- */
+// /home 失败时仍渲染画布：KPI、嵌入网页、便签、番茄钟等卡片不依赖首页聚合数据。
+const canvasPayload = computed<WorkbenchHomePayload>(() => payload.value ?? {
+  mode: "quiet",
+  attention: [],
+  latest_results: [],
+  resume_items: [],
+  recent_tasks: [],
+  favorite_agents: [],
+  recommended_scenarios: [],
+  running_items: [],
+  next_scheduled_item: null,
+  personal_resources: [],
+  source_status: {},
+  generated_at: "",
+})
+
 const squarePanel = ref<InstanceType<typeof ResourceSquarePanel> | null>(null)
 const squareRefreshing = ref(false)
-
-// 技能广场同样自己拉数据（目录接口），顶栏刷新要一起带上它，
-// 否则站在技能广场点刷新又是一次「按钮转一圈、列表纹丝不动」。
 const galleryPanel = ref<InstanceType<typeof SkillGalleryPanel> | null>(null)
 const galleryRefreshing = ref(false)
 
+const catalogOpen = ref(false)
+const configOpen = ref(false)
+const configuringWidget = ref<WorkbenchWidget | null>(null)
+const configuringIsNew = ref(false)
+
+const newViewModalOpen = ref(false)
+const resetConfirmOpen = ref(false)
+
 const busy = computed(
-  () => refreshing.value || loading.value || squareRefreshing.value || galleryRefreshing.value,
+  () =>
+    refreshing.value ||
+    loading.value ||
+    reportMetricsLoading.value ||
+    squareRefreshing.value ||
+    galleryRefreshing.value,
 )
 
 async function refreshCurrent() {
+  if (layoutLoadFailed.value && !editing.value) {
+    await loadLayout()
+  }
   if (activeTab.value === 'gallery') {
     galleryRefreshing.value = true
     try {
-      // 工作台那份也顺手刷新：切回去时不该是旧数据
       await Promise.all([refresh(), galleryPanel.value?.reloadAll() ?? Promise.resolve()])
     } finally {
       galleryRefreshing.value = false
@@ -328,7 +577,7 @@ async function refreshCurrent() {
     return
   }
   if (activeTab.value !== 'square') {
-    await refresh()
+    await Promise.all([refresh(), loadReportMetrics()])
     return
   }
   squareRefreshing.value = true
@@ -345,12 +594,24 @@ const workbenchPersonalResources = computed(() =>
 const quietMode = computed(() => payload.value?.mode === "quiet")
 const newUserMode = computed(() => payload.value?.mode === "new_user")
 
-/**
- * 三类活动合并成一条时间线。
- *
- * 会话 / 产出 / 任务原来各占一张卡片，三张卡加起来近 500px 只装了 9 条记录，
- * 中间还夹着三块虚线占位。它们本来就都带 occurred_at，按时间排一遍即可。
- */
+/** 新用户未自定义且处于浏览态时，顶部已有欢迎卡与场景包，跳过空的待处理与活动流避免零内容空卡 */
+const visibleCanvasWidgets = computed<WorkbenchWidget[]>(() => {
+  const list = activeView.value.widgets
+  if (!newUserMode.value || layout.value.customized || editing.value) return list
+  return list.filter((w) => {
+    if (w.type === "feed" && !feedItems.value.length) return false
+    if (
+      w.type === "attention" &&
+      !payload.value?.attention.length &&
+      !payload.value?.running_items.length &&
+      !payload.value?.next_scheduled_item
+    ) {
+      return false
+    }
+    return true
+  })
+})
+
 const feedItems = computed<WorkbenchItem[]>(() => {
   const data = payload.value
   if (!data) return []
@@ -365,7 +626,6 @@ function timestampOf(value?: string | null): number {
   return Number.isNaN(parsed) ? 0 : parsed
 }
 
-/** 活动流底部入口跟着当前筛选走：三类活动本来落在不同页面 */
 function onFeedViewAll(filter: string) {
   if (filter === "report") {
     openReports()
@@ -390,28 +650,141 @@ const sourceLabels: Record<string, string> = {
 const failedSources = computed(() =>
   Object.entries(payload.value?.source_status || {})
     .filter(([, status]) => status === "error")
-    .map(([name]) => sourceLabels[name] || name)
+    .map(([name]) => sourceLabels[name] || name),
 )
 
 const bannerMessage = computed(() => {
   const parts: string[] = []
   if (error.value) parts.push(error.value)
+  if (layoutError.value) parts.push(layoutError.value)
   if (failedSources.value.length) {
     parts.push(`部分数据暂时无法获取（${failedSources.value.join("、")}），其他区域仍可正常使用。`)
   }
   return parts.join(" ")
 })
 
+// ==================== 自定义工作台交互 ====================
+
+function enterEditAndOpenCatalog() {
+  if (layoutLoading.value || layoutLoadFailed.value) return
+  enterEditMode()
+  if (editing.value) catalogOpen.value = true
+}
+
+function onSelectCatalogType(type: WorkbenchWidgetType) {
+  const meta = WORKBENCH_CATALOG.find((item) => item.type === type)
+  const draft = createDefaultWidget(type)
+  catalogOpen.value = false
+  if (meta?.needsConfig) {
+    configuringWidget.value = draft
+    configuringIsNew.value = true
+    configOpen.value = true
+  } else {
+    addWidget(draft)
+  }
+}
+
+function openWidgetConfig(widget: WorkbenchWidget) {
+  configuringWidget.value = widget
+  configuringIsNew.value = false
+  configOpen.value = true
+}
+
+function closeConfigDrawer() {
+  configOpen.value = false
+  configuringWidget.value = null
+  configuringIsNew.value = false
+}
+
+function onSaveWidgetConfig(nextWidget: WorkbenchWidget) {
+  if (configuringIsNew.value) {
+    addWidget(nextWidget)
+  } else {
+    // 非编辑态下直接修改单卡配置时自动持久化
+    updateWidget(nextWidget, !editing.value)
+  }
+  closeConfigDrawer()
+}
+
+function onApplyPreset(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const value = select.value as WorkbenchPresetKey | ""
+  if (!value) return
+  applyPresetToActiveView(value)
+  select.value = ""
+}
+
+async function handleSaveLayout() {
+  await saveEditMode()
+}
+
+async function handleResetLayout() {
+  const ok = await resetLayoutToDefault()
+  // 成功/失败都关掉确认框：失败信息在页面横幅里，不能继续被弹窗挡住。
+  resetConfirmOpen.value = false
+  return ok
+}
+
+function handleBeforeUnload(event: BeforeUnloadEvent) {
+  if (!editing.value && !hasPendingPersist()) return
+  event.preventDefault()
+  event.returnValue = ""
+}
+
+onBeforeRouteLeave(async () => {
+  if (editing.value) {
+    return window.confirm("正在编辑工作台，离开将丢失未保存的布局修改，确定离开吗？")
+  }
+  if (hasPendingPersist()) {
+    const outcome = await flushPendingPersist()
+    if (outcome !== "saved") {
+      return window.confirm("工作台最新修改保存失败，仍要离开吗？")
+    }
+  }
+  return true
+})
+
+async function pinShareToWorkbench(share: FileShareItem) {
+  const widget = createDefaultWidget("embed_web")
+  widget.title = share.file_name || "实时分享看板"
+  widget.config = {
+    source_mode: "share",
+    share_id: share.share_id,
+    share_name: share.file_name,
+    share_kind: share.share_kind || "file",
+    content_mode: share.content_mode || "snapshot",
+    height: "md",
+    hide_chrome: false,
+    clean_embed: true,
+    url: "",
+  }
+  const beforeCount = activeView.value.widgets.length
+  addWidget(widget)
+  if (!editing.value && activeView.value.widgets.length > beforeCount) {
+    const outcome = await persistLayout()
+    if (outcome === "failed") removeWidget(widget.id)
+  }
+}
+
+function openNewViewModal() {
+  if (layoutLoading.value || layoutLoadFailed.value) return
+  newViewModalOpen.value = true
+}
+
+function handleCreateView(payload: { name: string; preset: WorkbenchPresetKey }) {
+  createView(payload.name, payload.preset)
+  newViewModalOpen.value = false
+}
+
+// ==================== 路由跳转（完全闭合） ====================
+
 function openPersonalResource(item: WorkbenchPersonalResource) {
-  // 知识库/数据集不是「个人中心里的一个 tab」，而是广场里的一个分段
   if (item.key === "knowledge" || item.key === "datasets") {
     router.push({
       path: "/dashboard/workbench",
       query: {
         tab: "square",
         section: item.key === "knowledge" ? "knowledge" : "datasets",
-        // 卡片上写的是「我有权限的 N 个」，落到广场必须默认只看已授权，
-        // 否则广场显示全部，两边数字对不上
         status: "has",
       },
     })
@@ -468,6 +841,40 @@ function openItem(item: WorkbenchItem) {
   }
 }
 
+function openReportById(reportId: string, runId?: number) {
+  router.push({
+    path: "/dashboard/chat",
+    query: {
+      dataset_portal: "1",
+      report_id: reportId,
+      ...(runId != null ? { run_id: String(runId) } : {}),
+    },
+  })
+}
+
+function openQuickAsk(prompt: string, agentId?: string) {
+  const cleaned = prompt.trim()
+  if (!cleaned) return
+  // 与 Chat.vue 对齐：通过 portal_question + portal_action=send + new=1 触发新建会话并自动发送
+  router.push({
+    path: "/dashboard/chat",
+    query: {
+      new: "1",
+      portal_question: cleaned,
+      portal_action: "send",
+      ...(agentId ? { agent_id: agentId } : {}),
+    },
+  })
+}
+
+function navigateQuickLink(url: string, newTab: boolean) {
+  if (newTab || /^https?:\/\//i.test(url) || url.startsWith("/s/") || url.startsWith("/share/")) {
+    window.open(url, "_blank", "noopener,noreferrer")
+    return
+  }
+  router.push(url)
+}
+
 function openAgent(agent: WorkbenchAgent) {
   if (agent.action === "open_agent") {
     router.push({ path: "/dashboard/chat", query: { agent_id: agent.target.agent_id } })
@@ -502,5 +909,12 @@ function openScenarios() {
   router.push({ path: "/dashboard/scenario-templates" })
 }
 
-onMounted(load)
+onMounted(() => {
+  window.addEventListener("beforeunload", handleBeforeUnload)
+  void Promise.all([load(), loadLayout()])
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener("beforeunload", handleBeforeUnload)
+})
 </script>

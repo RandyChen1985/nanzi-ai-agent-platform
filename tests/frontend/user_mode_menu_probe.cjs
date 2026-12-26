@@ -97,17 +97,18 @@ const partial = resolveUserModeMenu({
 out.partialExperts = childKeys(partial.find((i) => i.key === "experts") || {});
 
 const expect = {
-  limited: ["new-chat", "experts", "tasks", "library", "workspace", "more"],
-  limitedMore: ["workbench"],
+  // 「我的工作台」已提到一级（紧跟工作空间）；无更多子项权限的普通用户不渲染空「更多」分组
+  limited: ["new-chat", "experts", "tasks", "library", "workspace", "workbench"],
+  limitedMore: [],
   libraryLocked: false,
-  noKb: ["new-chat", "experts", "tasks", "library", "workspace", "more"],
+  noKb: ["new-chat", "experts", "tasks", "library", "workspace", "workbench"],
   noKbLibraryLocked: true,
-  nothing: ["experts", "tasks", "library", "workspace", "more"],
+  nothing: ["experts", "tasks", "library", "workspace", "workbench"],
   tasksAlwaysVisible: true,
-  admin: ["new-chat", "experts", "tasks", "library", "workspace", "more"],
-  adminMore: ["workbench", "token", "chat_logs", "overview", "users", "roles", "system"],
+  admin: ["new-chat", "experts", "tasks", "library", "workspace", "workbench", "more"],
+  adminMore: ["token", "chat_logs", "overview", "users", "roles", "system"],
   adminHasSystem: true,
-  userAllMenusMore: ["workbench", "token", "chat_logs", "overview"],
+  userAllMenusMore: ["token", "chat_logs", "overview"],
   userHasSystem: false,
   hasExpertsGroup: true,
   partialExperts: ["expert", "skill", "connector"],

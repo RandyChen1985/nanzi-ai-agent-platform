@@ -46,6 +46,9 @@ def test_reachable_paths_union_menu_and_account_menu():
     # 账户菜单里的「个人中心」不在侧栏菜单里，必须显式补进来
     assert "USER_MODE_EXTRA_REACHABLE_PATHS" in body
     assert "/dashboard/personal" in source
+    # 「我的工作台」里的场景包 / 个人资源会跳到这两类只读详情页，不能只关掉专业模式就被踢走。
+    assert "/dashboard/scenario-templates" in source
+    assert "/dashboard/resource-square" in source
 
 
 def test_reachable_check_treats_dashboard_as_exact_match():

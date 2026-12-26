@@ -172,8 +172,10 @@ interface RowItem {
   is_public?: boolean
   is_user_workspace?: boolean
   readonly?: boolean
-  /** 团队空间条目所属空间 id（分享菜单据此给专门文案）。 */
+  /** 团队空间条目所属空间 id。 */
   team_space_id?: string | null
+  /** 团队条目的内容级权限：read / write / null（仅可进入） */
+  my_permission?: string | null
 }
 
 const props = withDefaults(
@@ -214,6 +216,8 @@ const props = withDefaults(
      * 这种同一行两套结果的问题（本项就踩过：页面传了、组件没传）。
      */
     hasWritableTeamSpace?: boolean
+    /** 团队条目的空间已停用 / 是空间根 / 身份不确定：分享项要置灰（其他菜单不变）。 */
+    teamShareDisabled?: boolean
   }>(),
   {
     inTrash: false,
@@ -225,6 +229,7 @@ const props = withDefaults(
     allowCopyToWorkspace: false,
     allowGrantDirectory: false,
     hasWritableTeamSpace: false,
+    teamShareDisabled: false,
   },
 )
 
@@ -364,6 +369,9 @@ const entries = computed<ManageRowActionEntry[]>(() => {
       isSystemProtected: props.isSystemProtected,
       canManage: props.canManage && !props.isSystemProtected,
       teamSpaceId: props.item.team_space_id ?? null,
+      isTeamEntry: Boolean(props.item.team_space_id) || props.item.my_permission != null,
+      myPermission: props.item.my_permission ?? null,
+      shareDisabled: props.teamShareDisabled,
       hasWritableTeamSpace: props.hasWritableTeamSpace,
     }),
   )

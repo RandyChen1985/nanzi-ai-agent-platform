@@ -27,31 +27,115 @@ def test_workbench_composable_uses_one_aggregate_endpoint_and_keeps_stale_data()
         assert fragment in source
 
 
-def test_workbench_page_lays_out_main_column_and_sidebar_without_zero_cards():
+def test_workbench_page_supports_customizable_12col_grid_and_widgets():
     page = _read("frontend/src/views/PersonalWorkbench.vue")
+    canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
+    attention_bundle = _read("frontend/src/components/workbench/WorkbenchAttentionBundle.vue")
+    embed_widget = _read("frontend/src/components/workbench/WorkbenchEmbedWebWidget.vue")
+    shared_file = _read("frontend/src/views/SharedFile.vue")
 
     # 三种 mode 都要有对应呈现：待处理 / 安静态一行提示 / 新用户引导
     assert 'payload.value?.mode === "quiet"' in page
     assert 'payload.value?.mode === "new_user"' in page
-    assert "今天没有待处理事项" in page
+    assert "今天没有待处理事项" in attention_bundle
     assert "欢迎使用 ${branding.product_name" in page
     assert "浏览场景包" in page
 
-    # 双栏：主列放「要处理的事」，侧栏放「我有的东西」
-    assert "xl:grid-cols-[minmax(0,1fr)_336px]" in page
-    assert "xl:sticky" in page
-    assert "WorkbenchResourceGrid" in page
-    assert "WorkbenchAgents" in page
+    # 方案 A：12 栏自由网格画布 + 组件库抽屉 + 配置抽屉 + 多视图页签
+    assert "WorkbenchCanvas" in page
+    assert "WorkbenchCatalogDrawer" in page
+    assert "WorkbenchWidgetConfigDrawer" in page
+    assert "workbench-customize-btn" in page
+    assert "md:grid-cols-12" in canvas
+    assert "WorkbenchResourceGrid" in canvas
+    assert "WorkbenchFeed" in canvas
+    assert "WorkbenchKpiWidget" in canvas
+    assert "WorkbenchReportChartWidget" in canvas
+    assert "WorkbenchEmbedWebWidget" in canvas
+    assert "WorkbenchQuickAskWidget" in canvas
+    assert "WorkbenchQuickLinksWidget" in canvas
+    assert "WorkbenchNotesWidget" in canvas
+    assert "WorkbenchAttentionBundle" in canvas
+
+    # 嵌入网页组件必须启用 sandbox 隔离与超时降级兜底，分享页支持 ?embed=1 纯净模式
+    assert "sandbox=" in embed_widget
+    assert "X-Frame-Options" in embed_widget
+    assert "embed=1" in embed_widget
+    assert "sanitizeDisplayUrl" in embed_widget
+    assert "isWorkbenchEmbed" in shared_file
+
+    # AI 快捷提问与 KPI 追问必须通过 Chat.vue 识别的 portal_question 传参
+    assert "portal_question:" in page
+    assert 'portal_action: "send"' in page
+
+    # 编辑态拖拽必须跳过表单输入元素，避免吞掉卡片内待办/输入框交互
+    assert "input, textarea, select, button, a" in canvas
+
+    # 二期 12 款扩展组件全部接入画布，且 Markdown 卡片禁止 v-html 注入
+    for comp in (
+        "WorkbenchMultiKpiWidget",
+        "WorkbenchKbSearchWidget",
+        "WorkbenchWorkspaceRecentWidget",
+        "WorkbenchTaskRunnerWidget",
+        "WorkbenchTokenQuotaWidget",
+        "WorkbenchMetricAlertWidget",
+        "WorkbenchScenarioLauncherWidget",
+        "WorkbenchInboxWidget",
+        "WorkbenchConnectorHealthWidget",
+        "WorkbenchMemoryPinWidget",
+        "WorkbenchMarkdownNoteWidget",
+        "WorkbenchFocusCountdownWidget",
+    ):
+        assert comp in canvas
+    assert "pinShareToWorkbench" in page
+    assert "v-html" not in _read("frontend/src/components/workbench/WorkbenchMarkdownNoteWidget.vue")
+    # 关键二期组件字段契约与后端 Schema 对齐
+    assert "task.status === 1" in _read("frontend/src/components/workbench/WorkbenchTaskRunnerWidget.vue")
+    assert "sub.status === 1" in _read("frontend/src/components/workbench/WorkbenchMetricAlertWidget.vue")
+    ws_recent = _read("frontend/src/components/workbench/WorkbenchWorkspaceRecentWidget.vue")
+    assert "file.mtime" in ws_recent
+    assert "/api/v1/chat/fs/list" in ws_recent
+    assert '"/api/v1/fs/list"' not in ws_recent
+    assert "isTeamRootEntry" in ws_recent
+    connector = _read("frontend/src/components/workbench/WorkbenchConnectorHealthWidget.vue")
+    assert "srv.server_name" in connector
+    assert "srv.last_probe_status" in connector
+    assert "dsData.stale === true" in connector
+    assert "/api/portal/ragflow/health" not in connector
+    assert "c.label" in _read("frontend/src/components/workbench/WorkbenchScenarioLauncherWidget.vue")
+    # 嵌入分享配置抽屉支持直选工作空间文件/目录（自动创建私密实时分享）+ 多行富信息下拉
+    config_drawer = _read("frontend/src/components/workbench/WorkbenchWidgetConfigDrawer.vue")
+    assert "workbench-workspace-picker" in config_drawer
+    assert "createFileShare" in config_drawer
+    assert "/api/v1/chat/fs/list" in config_drawer
+    assert "workbench-share-picker-trigger" in config_drawer
+    assert "workbench-share-picker-menu" in config_drawer
+    assert "formatShareFolder" in config_drawer
+    assert "formatShareDateTime" in config_drawer
+    assert "item.rel_path" in config_drawer
+    # 模板库扩充至 8 套并接入可视化 12 栏实时预览弹窗
+    catalog_src = _read("frontend/src/constants/workbenchCatalog.ts")
+    for preset_key in ("classic", "mixed", "bi", "research", "ops", "focus", "showcase", "blank"):
+        assert f'key: "{preset_key}"' in catalog_src
+    assert "WorkbenchNewViewModal" in page
+    new_view_modal = _read("frontend/src/components/workbench/WorkbenchNewViewModal.vue")
+    assert "workbench-preset-preview-stage" in new_view_modal
+    assert "buildPresetWidgets" in new_view_modal
+    # 卡片底边拖拽调高度 + 紧凑行跨度排布（高卡旁可叠放多张矮卡）
+    assert "md:grid-flow-dense" in canvas
+    assert "workbench-height-resize-handle" in canvas
+    assert "startHeightResize" in canvas
+    assert "setWidgetHeight" in page
+    assert "customHeightPx" in embed_widget
 
     # 三类活动合并成一条时间线，不再各占一张卡片
-    assert "WorkbenchFeed" in page
     assert "feedItems" in page
     for key in ("resume_items", "latest_results", "recent_tasks"):
         assert key in page
 
     # 空态由「这一块有没有数据」决定：待处理为 0 时不留一块写着「暂无」的空卡片
-    assert 'v-if="payload.attention.length"' in page
-    assert 'v-if="payload.running_items.length"' in page
+    assert 'v-if="payload.attention.length"' in attention_bundle
+    assert 'v-if="payload.running_items.length"' in attention_bundle
 
     # 已下线的旧卡片不得回来
     for retired in ("WorkbenchResults", "WorkbenchResume", "WorkbenchTasks", "WorkbenchMobileViewAll"):
@@ -62,7 +146,7 @@ def test_workbench_page_lays_out_main_column_and_sidebar_without_zero_cards():
     # 顶栏刷新按钮的口径保持不变
     assert "workbench-refresh-btn" in page
     assert "hover:bg-primary/5 hover:text-primary" in page
-    assert ">刷新<" in page or "'刷新'" in page
+    assert ">刷新<" in page or '"刷新"' in page or "'刷新'" in page
 
     # 数据源异常要能被看见
     assert "failedSources" in page
@@ -74,7 +158,7 @@ def test_workbench_page_lays_out_main_column_and_sidebar_without_zero_cards():
     assert 'view: "history"' in page
     assert "open_task_run" in page
     assert "open_task" in page
-    assert "next_scheduled_item" in page
+    assert "next_scheduled_item" in attention_bundle
     assert "personal_resources" in page
     assert "useBranding" in page
 
@@ -185,10 +269,11 @@ def test_workbench_components_emit_actions_and_drop_decorative_noise():
 
 def test_workbench_personal_resource_cards_link_to_personal_tabs():
     page = _read("frontend/src/views/PersonalWorkbench.vue")
+    canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
     cards = _read("frontend/src/components/workbench/WorkbenchPersonalResources.vue")
     types = _read("frontend/src/types/workbench.ts")
 
-    assert "WorkbenchPersonalResources" in page
+    assert "WorkbenchResourceGrid" in canvas
     assert "personal_resources" in page
     assert "personal_resources" in types
     assert 'path: "/dashboard/personal"' in page
@@ -212,8 +297,10 @@ def test_workbench_personal_resources_emits_select_instead_of_router():
 
 def test_personal_workbench_wires_resource_select_to_personal_center():
     source = _read("frontend/src/views/PersonalWorkbench.vue")
-    assert "WorkbenchPersonalResources" in source
-    assert "@select=" in source
+    canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
+    assert "WorkbenchResourceGrid" in canvas
+    assert "@select=" in canvas
+    assert "@open-resource=" in source
     assert 'path: "/dashboard/personal"' in source
 
 
@@ -270,3 +357,92 @@ def test_workbench_agent_cards_prefer_agent_avatar():
     assert 'class="h-full w-full object-cover"' in agents
     assert "{{ initial(agent.name) }}" in agents
     assert "avatar_url?: string" in workbench_type
+
+
+def test_workbench_layout_state_guards_failed_load_and_stale_responses():
+    source = _read("frontend/src/composables/useWorkbenchLayout.ts")
+
+    assert "layoutLoadFailed" in source
+    assert "layout_invalid" in source
+    assert "invalidatePendingLayoutResponses" in source
+    assert "onScopeDispose(() => {" in source
+    assert "flushPendingPersist" in source
+    assert "hasPendingPersist" in source
+    assert "schedulePersistLayout" in source
+    assert "rollbackUnsavedLayout" in source
+    assert "captureSavedLayout" in source
+    assert "AUTOSAVE_DEBOUNCE_MS" in source
+    assert "REPORT_METRICS_BATCH_SIZE" in source
+    assert "for (let start = 0; start < ids.length; start += REPORT_METRICS_BATCH_SIZE)" in source
+    assert "const hadPendingPersist = persistTimer !== null" in source
+    assert "loadSeq += 1" in source
+    assert "if (seq !== loadSeq) return" in source
+    assert "layoutFingerprint(" in source
+    assert 'return "superseded"' in source
+    assert "lastSavedBaselineSeq" in source
+    assert "if (loading.value || layoutLoadFailed.value) return" in source
+
+
+def test_workbench_page_survives_home_failure_and_guards_unsaved_leave():
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+
+    assert "canvasPayload" in page
+    assert ':payload="canvasPayload"' in page
+    assert 'v-else-if="payload"' not in page
+    assert "layoutLoadFailed" in page
+    assert "重试加载布局" in page
+    assert ':disabled="layoutLoadFailed || layoutLoading"' in page
+    assert "onBeforeRouteLeave" in page
+    assert 'addEventListener("beforeunload"' in page
+    assert "loadLayout()" in page
+
+
+def test_workbench_canvas_height_flex_and_resize_guards():
+    canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
+    notes = _read("frontend/src/components/workbench/WorkbenchNotesWidget.vue")
+    markdown = _read("frontend/src/components/workbench/WorkbenchMarkdownNoteWidget.vue")
+    focus = _read("frontend/src/components/workbench/WorkbenchFocusCountdownWidget.vue")
+    inbox = _read("frontend/src/components/workbench/WorkbenchInboxWidget.vue")
+    kb_search = _read("frontend/src/components/workbench/WorkbenchKbSearchWidget.vue")
+    memory = _read("frontend/src/components/workbench/WorkbenchMemoryPinWidget.vue")
+    report_chart = _read("frontend/src/components/workbench/WorkbenchReportChartWidget.vue")
+
+    assert "effectiveWidgetHeight(widget) !== null ? 'min-h-0 shrink-0' : 'flex-1'" in canvas
+    assert "const resizeMoved = ref(false)" in canvas
+    assert "resizeMoved.value && resizingId.value === widget.id" in canvas
+    assert "event.button !== 0" in canvas
+    assert "setPointerCapture" in canvas
+    assert 'window.addEventListener("blur", onResizeWindowBlur)' in canvas
+    assert "event.currentTarget.contains(nextTarget)" in canvas
+    assert "if (resizingId.value) return" in canvas
+    assert "function onResizePointerUp(event: PointerEvent)" in canvas
+    for source in (notes, markdown, focus, inbox, kb_search, memory, report_chart):
+        assert ":class=\"widget.height_px ? 'min-h-0 flex-1' : 'max-h-" in source
+
+
+def test_workbench_config_drawer_guards_stale_async_submit_and_url_traversal():
+    drawer = _read("frontend/src/components/workbench/WorkbenchWidgetConfigDrawer.vue")
+    embed = _read("frontend/src/components/workbench/WorkbenchEmbedWebWidget.vue")
+
+    assert "const stillCurrent =" in drawer
+    assert "requestSeq === submitSeq" in drawer
+    assert "sharesLoadPromise" in drawer
+    assert "sharesLoadSeq" in drawer
+    assert "reportsLoadSeq" in drawer
+    assert "reportsLoadFailed" in drawer
+    assert "sharesLoadFailed" in drawer
+    assert "if (!targetDraft.config.share_id)" in drawer
+    assert "hasUnsafeUrlPath" in drawer
+    assert 'targetDraft.config.share_name = ""' in drawer
+    assert "event.target.checked = true" in drawer
+    assert "hasUnsafeUrlPath" in embed
+    assert "isInternalShareUrl" in embed
+
+
+def test_workbench_new_view_modal_ignores_ime_enter_and_keeps_unique_name_bounded():
+    modal = _read("frontend/src/components/workbench/WorkbenchNewViewModal.vue")
+
+    assert "event.isComposing" in modal
+    assert "handleNameEnter" in modal
+    assert "appendSuffixWithinLimit" in modal
+    assert "const clean = (base.trim() || \"自定义视图\").slice(0, 32)" in modal

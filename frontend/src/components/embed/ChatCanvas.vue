@@ -22,7 +22,7 @@ import PivotTable from '@/components/embed/PivotTable.vue';
 import { useToast } from '@/composables/useToast';
 import { buildGeneratedWorkspaceFilename, canWriteWorkspaceFile, createWorkspaceEntry, downloadWorkspaceFile, isDirectRenderableUrl, relocateGeneratedArtifact, resolveHighlightLanguage, resolvePublicUploadsPreviewUrl, saveWorkspaceFileContent, shouldPreviewWithFileViewerInCanvas, uploadToWorkspaceDir } from '@/utils/workspaceFilePreview';
 import { canShareOwnedItem } from '@/utils/workspaceActionEntries';
-import { inferDataBaseDir, isWithinDirectory } from '@/utils/workspacePath';
+import { fetchPathPermission, type PathPermissionInfo } from '@/api/fsTeam';
 import { extractArtifactId } from '@/utils/generatedArtifact';
 import { buildArtifactDownloadUrl } from '@/utils/generatedFilePreviewPlan';
 import { copyToClipboard } from '@/utils/clipboard';
@@ -160,7 +160,16 @@ const readerScalePercent = computed(() => `${Math.round(readerScale.value * 100)
 /** 字号与限宽只对 Markdown 阅读有意义：代码、图片、Office 有自己的显示逻辑 */
 const showReaderControls = computed(() => isMarkdownContent.value && activeTab.value === 'preview');
 /** 分享目标：只有拿到工作区路径才能分享，所以这里是一个可空对象而不是 boolean */
-const shareTarget = ref<{ path: string; name: string; size: number; artifactId: string } | null>(null);
+const shareTarget = ref<null | {
+  path: string;
+  name: string;
+  size: number;
+  artifactId: string;
+  relPath?: string;
+  sourceScope?: 'personal' | 'team';
+  teamSpaceId?: string;
+  shareKind?: 'file' | 'directory';
+}>(null);
 const isMobile = ref(
   typeof window !== 'undefined' && window.matchMedia('(max-width: 639px)').matches,
 );
@@ -923,23 +932,62 @@ const closeMoreMenu = () => {
  * 所以没有 ``sourcePath`` 时（对话里刚生成、还没落盘的内容）不能分享，
  * 菜单项会置灰并说明原因，而不是点了以后报一个看不懂的错。
  */
-const isTeamWorkspacePath = (path: string): boolean => {
-  const normalized = String(path || '').replace(/\\/g, '/');
-  const dataBase = inferDataBaseDir(props.userWorkspaceRoot);
-  if (dataBase) {
-    const teamBase = `${dataBase}/team`;
-    if (isWithinDirectory(normalized, teamBase) && normalized !== teamBase) {
-      return true;
+/**
+ * sourcePath 的当前用户内容级权限（画布只有路径，没有列表项的 my_permission）。
+ *
+ * 对**任何** sourcePath 都向 `/chat/fs/path-permission` 查：是否团队路径以服务端
+ * `is_team` 为准，不再猜 `/agent_workspaces/` 或 `data/team/` 路径形态（自定义
+ * workspace 根、管理员未授权空间都能正确判）。读 / 写可分享；查询未回 / 失败 → 不可分享。
+ */
+const pathPermissionInfo = ref<PathPermissionInfo | null>(null);
+const pathPermissionState = ref<'idle' | 'loading' | 'loaded' | 'error'>('idle');
+let pathPermissionSeq = 0;
+
+async function refreshPathPermission(path = effectiveSourcePath.value): Promise<void> {
+  const seq = ++pathPermissionSeq;
+  pathPermissionInfo.value = null;
+  if (!path) {
+    pathPermissionState.value = 'idle';
+    return;
+  }
+  pathPermissionState.value = 'loading';
+  try {
+    const info = await fetchPathPermission(path);
+    if (seq !== pathPermissionSeq) return;
+    pathPermissionInfo.value = info;
+    pathPermissionState.value = 'loaded';
+  } catch {
+    if (seq === pathPermissionSeq) {
+      pathPermissionInfo.value = null;
+      pathPermissionState.value = 'error';
     }
   }
-  return /(^|\/)data\/team\/[^/]+\//.test(normalized);
-};
+}
+
+watch(
+  effectiveSourcePath,
+  (path) => {
+    void refreshPathPermission(path);
+  },
+  { immediate: true },
+);
+
+// 网络瞬时失败后，用户再次打开「更多」菜单时自动重试一次权限查询，避免永久卡在失败态。
+watch(moreMenuOpen, (open) => {
+  if (open && effectiveSourcePath.value && pathPermissionState.value === 'error') {
+    void refreshPathPermission(effectiveSourcePath.value);
+  }
+});
 
 const isSharePathOwned = computed(() => {
   if (props.canShare === false) return false;
   const path = effectiveSourcePath.value;
   if (!path) return true;
-  if (isTeamWorkspacePath(path)) return false;
+  const info = pathPermissionInfo.value;
+  if (!info) return false; // 没拿到权限结果不放开（后端仍会兜底）
+  if (info.is_team) {
+    return info.my_permission === 'read' || info.my_permission === 'write';
+  }
   if (props.userWorkspaceRoot) {
     return canShareOwnedItem({ path }, props.userWorkspaceRoot);
   }
@@ -950,8 +998,13 @@ const shareDisabledReason = computed(() => {
   if (!effectiveSourcePath.value && !artifactRef.value) {
     return '请先保存到工作区，再分享';
   }
-  if (effectiveSourcePath.value && isTeamWorkspacePath(effectiveSourcePath.value)) {
-    return '团队空间暂不支持链接分享；需要对外分享请先「复制到我的目录」';
+  if (effectiveSourcePath.value && pathPermissionInfo.value?.is_team) {
+    return '需要该团队文件的读权限，才能分享';
+  }
+  if (effectiveSourcePath.value && !pathPermissionInfo.value) {
+    return pathPermissionState.value === 'error'
+      ? '分享权限查询失败，请重新打开菜单重试'
+      : '正在确认该文件的分享权限，请稍后再试';
   }
   return '只能分享本人工作区的文件；要分享他人或公共内容，先复制到我的工作区';
 });
@@ -978,11 +1031,17 @@ const openShare = () => {
   // （会显示成一个几十字节的 xlsx）。这类文件交给分享弹窗留空，别显示错数字。
   const raw = asTextContent(data?.content);
   const contentIsUrl = /^(blob:|data:|https?:\/\/|\/api\/)/.test(raw);
+  const permissionInfo = pathPermissionInfo.value;
+  const teamInfo = permissionInfo?.is_team ? permissionInfo : null;
   shareTarget.value = {
     path,
     name: (data?.title || path.split('/').pop() || 'file').trim(),
     size: contentIsUrl ? 0 : new Blob([raw]).size,
     artifactId,
+    relPath: teamInfo?.team_rel_path || '',
+    sourceScope: teamInfo ? 'team' : 'personal',
+    teamSpaceId: teamInfo?.team_space_id || '',
+    shareKind: 'file',
   };
 };
 
@@ -2361,9 +2420,13 @@ const overlayBackdropClass = computed(() =>
   <ShareFileDialog
     :visible="!!shareTarget"
     :file-path="shareTarget?.path || ''"
+    :rel-path="shareTarget?.relPath || ''"
     :artifact-id="shareTarget?.artifactId || ''"
     :file-name="shareTarget?.name || ''"
     :file-size="shareTarget?.size || 0"
+    :source-scope="shareTarget?.sourceScope || 'personal'"
+    :team-space-id="shareTarget?.teamSpaceId || ''"
+    :share-kind="shareTarget?.shareKind || 'file'"
     @close="shareTarget = null"
     @created="handleShareCreated"
     @toast="showToast"

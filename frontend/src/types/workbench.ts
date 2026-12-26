@@ -72,3 +72,168 @@ export interface WorkbenchHomePayload {
   source_status: Record<string, WorkbenchSourceState>
   generated_at: string
 }
+
+// ==================== 自定义工作台（方案 A · 12 栏网格） ====================
+
+export type WorkbenchWidgetSpan = 3 | 4 | 6 | 8 | 12
+
+export type WorkbenchWidgetType =
+  | "kpi"
+  | "report_chart"
+  | "embed_web"
+  | "quick_ask"
+  | "attention"
+  | "feed"
+  | "resources"
+  | "quick_links"
+  | "notes"
+  // 二期 12 款扩展组件
+  | "multi_kpi"
+  | "kb_search"
+  | "workspace_recent"
+  | "task_runner"
+  | "token_quota"
+  | "metric_alert"
+  | "scenario_launcher"
+  | "inbox_feed"
+  | "connector_health"
+  | "memory_pin"
+  | "markdown_note"
+  | "focus_countdown"
+
+export interface WorkbenchMultiKpiItem {
+  id: string
+  label: string
+  report_id: string
+  value_column?: string
+  aggregation?: "first" | "last" | "sum" | "avg"
+  unit?: string
+}
+
+export interface WorkbenchMilestoneItem {
+  id: string
+  title: string
+  target_date: string
+}
+
+export interface WorkbenchQuickLinkItem {
+  id: string
+  name: string
+  subtitle?: string
+  url: string
+  icon?: string
+  open_in_new_tab?: boolean
+}
+
+export interface WorkbenchNoteItem {
+  id: string
+  text: string
+  done: boolean
+}
+
+export interface WorkbenchWidgetConfig {
+  // kpi & report_chart
+  report_id?: string
+  report_title?: string
+  value_column?: string
+  label_column?: string
+  unit?: string
+  style?: "spark" | "progress"
+  aggregation?: "first" | "last" | "sum" | "avg"
+  target_value?: number | null
+  accent?: string
+  chart_type?: "bar" | "table"
+  max_items?: number
+
+  // embed_web
+  source_mode?: "share" | "url"
+  share_id?: string
+  share_name?: string
+  share_kind?: string
+  content_mode?: string
+  url?: string
+  height?: "sm" | "md" | "lg"
+  hide_chrome?: boolean
+  clean_embed?: boolean
+
+  // resources
+  visible_keys?: string[]
+
+  // quick_ask
+  show_input?: boolean
+  default_agent_id?: string
+  prompts?: string[]
+
+  // quick_links
+  links?: WorkbenchQuickLinkItem[]
+
+  // notes
+  items?: WorkbenchNoteItem[]
+
+  // multi_kpi
+  metrics?: WorkbenchMultiKpiItem[]
+
+  // kb_search
+  default_dataset_id?: string
+  top_n?: number
+
+  // workspace_recent / task_runner / metric_alert / scenario_launcher / inbox_feed
+  tab?: "shares" | "files"
+  limit?: number
+  mode?: "all" | "scenarios" | "commands"
+  unread_only?: boolean
+
+  // markdown_note
+  content?: string
+
+  // focus_countdown
+  focus_minutes?: number
+  milestones?: WorkbenchMilestoneItem[]
+}
+
+export interface WorkbenchWidget {
+  id: string
+  type: WorkbenchWidgetType
+  title: string
+  span: WorkbenchWidgetSpan
+  /** 用户手动拖拽调整的卡片主体高度（像素，160~960）；缺省或 null 表示按内容自动适应高度 */
+  height_px?: number | null
+  config: WorkbenchWidgetConfig
+}
+
+export interface WorkbenchView {
+  id: string
+  name: string
+  preset?: string
+  widgets: WorkbenchWidget[]
+}
+
+export interface WorkbenchLayoutPayload {
+  customized: boolean
+  storage_ready: boolean
+  layout_invalid?: boolean
+  active_view_id: string
+  views: WorkbenchView[]
+  schema_version: number
+  updated_at?: string | null
+}
+
+export interface WorkbenchReportColumnMeta {
+  key: string
+  label: string
+  numeric: boolean
+}
+
+export interface WorkbenchReportMetricSnapshot {
+  report_id: string
+  title?: string
+  data_source?: string
+  dataset_name?: string
+  status: "ok" | "not_found" | "forbidden" | "no_run"
+  message?: string
+  run_id?: number
+  row_count?: number
+  finished_at?: string | null
+  columns?: WorkbenchReportColumnMeta[]
+  rows?: Record<string, unknown>[]
+}

@@ -172,3 +172,25 @@ async def test_delete_my_ltm():
 
     assert res["status"] == "success"
     mock_delete.assert_awaited_once_with("7", "theme")
+
+
+def test_delete_my_ltm_route_accepts_slash_in_preference_key():
+    """PUT 允许任意非空键名，删除路由不能只匹配单个 path 段（含 / 的键会 404）。"""
+    from app.api.portal.endpoints import memory
+
+    assert any(
+        "DELETE" in (getattr(route, "methods", None) or set())
+        and route.path == "/my/ltm/{key:path}"
+        for route in memory.router.routes
+    )
+
+
+@pytest.mark.asyncio
+async def test_delete_my_ltm_rejects_blank_key():
+    with pytest.raises(HTTPException) as exc_info:
+        await delete_my_ltm(
+            key="   ",
+            current_user={"user_id": 7, "user_name": "user_7"},
+            _health={"ok": True},
+        )
+    assert exc_info.value.status_code == 400

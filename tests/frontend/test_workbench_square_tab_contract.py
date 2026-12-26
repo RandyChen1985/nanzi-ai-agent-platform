@@ -31,10 +31,12 @@ def test_workbench_has_square_tab_bound_to_query():
 
 def test_workbench_keeps_original_body_under_workbench_tab():
     page = _read(WORKBENCH)
-    # 原有工作台主体不能被删掉，只是被 tab 包起来
+    canvas = _read(ROOT / "frontend/src/components/workbench/WorkbenchCanvas.vue")
+    # 原有工作台主体保留在工作台 tab 下，并演进为可自定义画布
     assert 'v-if="activeTab === \'workbench\'"' in page
-    assert "WorkbenchPersonalResources" in page
-    assert "WorkbenchAttention" in page
+    assert "WorkbenchCanvas" in page
+    assert "WorkbenchResourceGrid" in canvas
+    assert "WorkbenchAttentionBundle" in canvas
 
 
 def test_tab_follows_url_for_reused_component():

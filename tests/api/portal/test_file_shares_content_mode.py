@@ -376,3 +376,48 @@ def test_serialize_reports_status_independently_of_hidden_expiry():
     assert data["status"] == "expired"
     assert data["expires_at"] is not None
     assert data["viewer_options"]["hide_expiry"] is True
+
+
+# ---------------------------------------------------------------------------
+# 团队 / 目录分享：序列化字段与列表过滤透传
+# ---------------------------------------------------------------------------
+
+
+def test_serialize_carries_source_scope_team_space_and_share_kind():
+    data = ep._serialize(
+        _row(source_scope="team", team_space_id="sp-1", share_kind="directory"), None
+    )
+    assert data["source_scope"] == "team"
+    assert data["team_space_id"] == "sp-1"
+    assert data["share_kind"] == "directory"
+
+
+def test_serialize_defaults_to_personal_file_for_legacy_rows():
+    data = ep._serialize(_row(), None)
+    assert data["source_scope"] == "personal"
+    assert data["team_space_id"] is None
+    assert data["share_kind"] == "file"
+
+
+async def test_list_shares_passes_scope_filters(monkeypatch):
+    captured = {}
+
+    async def fake_list(*_args, **kwargs):
+        captured.update(kwargs)
+        return []
+
+    monkeypatch.setattr(ep.share_service, "list_shares", fake_list)
+    _patch_public_url(monkeypatch)
+
+    await ep.list_shares(
+        request=_request(),
+        include_revoked=False,
+        rel_path="docs/报表.md",
+        source_scope="team",
+        team_space_id="sp-1",
+        user_info=_user(),
+        db=_fake_db(),
+    )
+
+    assert captured["source_scope"] == "team"
+    assert captured["team_space_id"] == "sp-1"

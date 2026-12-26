@@ -26,7 +26,7 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
 import FileVersionDrawer from '@/components/workspace/FileVersionDrawer.vue'
 import { planBatchDelete, selectAllState, toggleSelectAllPaths } from '@/utils/workspaceBatchSelection'
 import ShareFileDialog from '@/components/ShareFileDialog.vue'
-import { listTeamSpaces, type TeamSpace } from '@/api/fsTeam'
+import { fetchPathPermission, listTeamSpaces, type TeamSpace } from '@/api/fsTeam'
 import InputModal from '@/components/InputModal.vue'
 import TeamSpaceGrantDrawer from '@/components/workspace/TeamSpaceGrantDrawer.vue'
 import { buildWorkspaceActionEntries, buildWorkspaceItemMenuContext, isPublicWorkspaceItem } from '@/utils/workspaceActionEntries'
@@ -1055,6 +1055,10 @@ type WorkspaceItemLike = {
    * 分享提示。判定只认这个字段，不用路径前缀或只读位反推（规格 §8）。
    */
   team_space_id?: string | null
+  /** 团队条目的内容级权限：read / write / null（仅可进入） */
+  my_permission?: string | null
+  /** 资源标识：team/<space_id>/<rel> 用于取团队分享的相对路径 */
+  ref?: string | null
 }
 
 type WorkspaceActionMenuState = {
@@ -1093,8 +1097,8 @@ const buildItemMenuContext = (item: WorkspaceItemLike): WorkspaceMenuContext => 
     isSystemProtected: isSystemProtectedDir(item),
     canManage: canManageItem(item),
     // 团队条目的 `team_space_id` 必须透传：少了它，「历史版本」入口根本不出现（那正是
-    // 团队文件唯一的版本出口），分享置灰也会退回「只能分享本人工作区的文件」这种非团队
-    // 文案——规格 §7 要求团队路径给专门的「团队空间暂不支持链接分享」提示。
+    // 团队文件唯一的版本出口），分享也会退回「只能分享本人工作区的文件」这种非团队文案。
+    // 分享是否可点看 item.my_permission（read / write 即可，由 builder 取 item 上的字段）。
     teamSpaceId: item.team_space_id ?? null,
   })
 }
@@ -1870,6 +1874,30 @@ const onTeamMenuVersions = () => {
   })
 }
 
+/** 团队页签的分享入口：基于当前空间 id + teamRef 给弹窗补齐团队身份。 */
+const canShareTeamItem = (item: TeamItem): boolean =>
+  (item.my_permission === 'read' || item.my_permission === 'write')
+  && activeTeamSpace.value?.status !== 0
+
+const onTeamMenuShare = () => {
+  const item = teamMenu.value?.item
+  if (!item || !canShareTeamItem(item)) return
+  closeTeamMenu()
+  const baseRef = String(teamRef.value || '').replace(/\/+$/, '')
+  const ref = item.ref || (baseRef ? `${baseRef}/${item.name}` : '')
+  const refParts = String(ref).split('/')
+  const refSpaceId = refParts[0] === 'team' ? refParts[1] || '' : ''
+  const spaceId = activeTeamSpaceId.value || refSpaceId
+  openShareDialog({
+    path: item.path,
+    name: item.name,
+    size: item.size || 0,
+    is_dir: item.is_dir,
+    team_space_id: spaceId || null,
+    ref,
+  })
+}
+
 /** `<data>/team/<slug>` 前缀：空间在磁盘上的根。 */
 const teamSpaceDiskRoot = (): string => {
   const space = activeTeamSpace.value
@@ -2565,10 +2593,62 @@ const downloadItem = async (item: { path: string; name: string }) => {
  * 文件分享：路径原样交给后端解析（绝对路径或相对工作区根都能认）。
  * 抽屉挂在聊天里，宿主可能是嵌入页——`authHeaders` 由外层传入时透传，门户页不传走 Cookie。
  */
-const shareTarget = ref<null | { path: string; name: string; size: number }>(null)
+const shareTarget = ref<null | {
+  path: string
+  name: string
+  size: number
+  relPath?: string
+  sourceScope?: 'personal' | 'team'
+  teamSpaceId?: string
+  shareKind?: 'file' | 'directory'
+}>(null)
 
-const openShareDialog = (item: { path: string; name: string; size?: number }) => {
-  shareTarget.value = { path: item.path, name: item.name, size: Number(item.size || 0) }
+const openShareDialog = async (item: {
+  path: string
+  name: string
+  size?: number
+  is_dir?: boolean
+  team_space_id?: string | null
+  my_permission?: string | null
+  ref?: string | null
+}) => {
+  const isTeam = !!item.team_space_id || item.my_permission != null
+  let spaceId = String(item.team_space_id || '')
+  let relPath = ''
+  if (isTeam) {
+    const parts = String(item.ref || '').split('/')
+    if (parts[0] === 'team' && parts.length >= 3) {
+      if (!spaceId) spaceId = parts[1] || ''
+      relPath = parts.slice(2).join('/')
+    }
+    // 管理员浏览未授权团队空间时列表项可能没有 team_space_id / ref，补查权威身份，
+    // 避免退化成 personal 导致已有团队分享拉不出来。
+    if (!spaceId || !relPath) {
+      try {
+        const info = await fetchPathPermission(item.path)
+        if (info.is_team && info.team_space_id && info.team_rel_path) {
+          spaceId = info.team_space_id
+          relPath = info.team_rel_path
+        }
+      } catch {
+        showToast('无法确认该团队条目的分享位置，请稍后重试', 'error')
+        return
+      }
+    }
+    if (!spaceId || !relPath) {
+      showToast('无法确认该团队条目的分享位置，请刷新后重试', 'error')
+      return
+    }
+  }
+  shareTarget.value = {
+    path: item.path,
+    name: item.name,
+    size: Number(item.size || 0),
+    relPath,
+    sourceScope: isTeam ? 'team' : 'personal',
+    teamSpaceId: isTeam ? spaceId : '',
+    shareKind: item.is_dir ? 'directory' : 'file',
+  }
 }
 
 const handleShareCreated = () => {
@@ -4411,6 +4491,20 @@ onUnmounted(() => {
       <WorkspaceActionIcon name="download" />
       <span class="truncate">下载</span>
     </button>
+    <!-- 团队页签走独立 teamMenu（不经过 workspaceActionEntries）：分享入口要单独补。
+         内容级 read / write 才可分享，只可进入的祖先目录（null）置灰。 -->
+    <button
+      v-if="!isTeamTrashView"
+      type="button"
+      role="menuitem"
+      :class="[ACTION_MENU_ITEM_CLASS, ACTION_MENU_ITEM_TONE_CLASS.normal, canShareTeamItem(teamMenu.item) ? '' : 'cursor-not-allowed opacity-45']"
+      :disabled="!canShareTeamItem(teamMenu.item)"
+      :title="canShareTeamItem(teamMenu.item) ? '' : '需要该目录/文件的读权限才能分享'"
+      @click="onTeamMenuShare()"
+    >
+      <WorkspaceActionIcon name="share" />
+      <span class="truncate">{{ teamMenu.item.is_dir ? '分享目录' : '分享文件' }}</span>
+    </button>
     <!-- 把团队内容取回个人空间（读写成员都可用）：先落到本人工作区，之后随意处理。
          与上面的「预览/下载」用一条分隔线隔开——前者是查看，这条开始改变数据归属。 -->
     <template v-if="!teamMenu.item.is_dir && !isTeamTrashView">
@@ -4777,8 +4871,12 @@ onUnmounted(() => {
   <ShareFileDialog
     :visible="!!shareTarget"
     :file-path="shareTarget?.path || ''"
+    :rel-path="shareTarget?.relPath || ''"
     :file-name="shareTarget?.name || ''"
     :file-size="shareTarget?.size || 0"
+    :source-scope="shareTarget?.sourceScope || 'personal'"
+    :team-space-id="shareTarget?.teamSpaceId || ''"
+    :share-kind="shareTarget?.shareKind || 'file'"
     @close="shareTarget = null"
     @created="handleShareCreated"
     @toast="showToast"

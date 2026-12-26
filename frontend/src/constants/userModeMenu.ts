@@ -3,8 +3,8 @@
  *
  * 设计背景：动态菜单有 6 个分组、26 个入口，把「智能体调试 / 接口调试台 / 组件调试台」
  * 这类开发者入口也混在里面，普通用户很难一眼找到「新建会话」。
- * 用户模式只保留 5 个一级入口（新建会话 / 专家·技能·连接器 / 定时任务 / 知识库 /
- * 工作空间）+ 「更多」，页面本身全部复用现有路由。
+ * 用户模式只保留 6 个一级入口（新建会话 / 专家·技能·连接器 / 定时任务 / 知识库 /
+ * 工作空间 / 我的工作台）+ 「更多」，页面本身全部复用现有路由。
  *
  * 权限策略（和动态菜单不同，刻意做了区分）：
  * - `onDenied: 'lock'`：没权限也保留位置、置灰、点击提示联系管理员。
@@ -134,12 +134,19 @@ export const USER_MODE_MENU: readonly UserModeMenuItem[] = [
     path: "/dashboard/workspace",
   },
   {
+    key: "workbench",
+    label: "我的工作台",
+    icon: "rectangle_stack",
+    kind: "page",
+    // 个人自定义工作台：人人可见，不挂菜单权限
+    path: "/dashboard/workbench",
+  },
+  {
     key: "more",
     label: "更多",
     icon: "widget",
     kind: "group",
     children: [
-      { key: "workbench", label: "我的工作台", icon: "rectangle_stack", path: "/dashboard/workbench" },
       {
         key: "token",
         label: "Token 消耗",
@@ -310,10 +317,15 @@ export function collectUserModePaths(menu: readonly UserModeMenuItem[] = USER_MO
 /**
  * 账户菜单 / 全站导航里能到、但**不在侧栏菜单**里的页面。
  *
- * 用户模式侧栏没有「个人中心」入口，但账号菜单里有。禁用专业模式后要靠下面
- * 这份清单判断可达性——漏了它，用户点头像进个人中心会被守卫踢回聊天页。
+ * 用户模式侧栏没有「个人中心」入口，但账号菜单里有；「我的工作台」里的场景包
+ * 与个人资源还会跳到场景模板详情、资源广场只读详情。禁用专业模式后要靠下面
+ * 这份清单判断可达性——漏了它，这些入口会被守卫踢回聊天页。
  */
-export const USER_MODE_EXTRA_REACHABLE_PATHS: readonly string[] = ["/dashboard/personal"]
+export const USER_MODE_EXTRA_REACHABLE_PATHS: readonly string[] = [
+  "/dashboard/personal",
+  "/dashboard/scenario-templates",
+  "/dashboard/resource-square",
+]
 
 /**
  * 禁用专业模式时仍可到达的路径 = 用户模式菜单 ∪ 账户菜单入口。

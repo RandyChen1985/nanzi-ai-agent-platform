@@ -11,7 +11,8 @@
 
 这组断言锁住「删重复层」的结论，防止有人把哪一块又加回来：
 
-1. 手机端 Hero 与概览头整块不渲染，只留一条工具条；
+1. 手机端（已连接工作台）Hero 与概览头整块不渲染，只留一条工具条；
+   连接中 / 断连由连接空态承担（见 `test_knowledge_connection_empty_state_contract.py`）；
 2. KPI 四卡默认收成一行数字条，点开才铺成 2×2（展开状态可记忆）；
 3. 「需要关注」在手机上压成一行提到列表之上，桌面端右栏那张卡照旧；
 4. 低频动作（同步 / 全平台审计 / 帮助 / 显示指引）收进工具条的「更多」面板；
@@ -50,7 +51,7 @@ def test_phone_hero_and_overview_head_are_not_rendered():
     assert "max-md:flex-row" not in hero
 
     # 概览头（标题 + 统计行 + 新建/同步按钮）：手机端同样不渲染
-    overview = _block("Case 3: 概览（默认态）", "引擎断开时概览读的是缓存", src)
+    overview = _block("Case 3: 概览（默认态）", "<!-- 一个库都没有：先引导建库，别摆一排 0 -->", src)
     assert 'v-if="!isPhone"' in overview
     assert "知识库概览</h2>" in overview
     # 「从 RAGFlow 同步」留在桌面概览头里（手机上搬到工具条「更多」面板）

@@ -82,6 +82,47 @@ async def get_share_meta(
         raise HTTPException(status_code=404, detail=GONE_DETAIL, headers=NOINDEX_HEADERS) from exc
 
 
+@public_router.api_route(
+    "/{share_id}/directory",
+    methods=["GET", "HEAD"],
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="目录分享：相对分享根的文件清单",
+)
+async def list_shared_directory(
+    share_id: str,
+    request: Request,
+    response: Response,
+    path: str = Query(default="", description="相对分享根的目录路径；空串=根目录"),
+    token: Optional[str] = Query(default=None, description="解锁令牌；也可用请求头 X-Share-Token"),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """目录分享的文件清单（同时支持 HEAD 探测且不计浏览次数）。
+
+    密码 / 有效期 / 团队撤权复核都复用 `_authorize` 同一道闸门；路径只能是相对分享根的
+    子目录，`..` / 绝对路径 / 点文件 / 保留项在 service 里一律拒绝。
+    """
+    response.headers.update(NOINDEX_HEADERS)
+    is_head = request.method == "HEAD"
+    try:
+        data = await share_service.list_directory_share(
+            db,
+            share_id=share_id,
+            rel_path=path,
+            token=token or request.headers.get("x-share-token"),
+            viewer_user_id=await _optional_viewer_user_id(request, db),
+            count=not is_head,
+        )
+    except share_service.FileShareNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=GONE_DETAIL, headers=NOINDEX_HEADERS) from exc
+    except share_service.FileShareAccessDeniedError as exc:
+        raise HTTPException(status_code=401, detail="需要访问密码", headers=NOINDEX_HEADERS) from exc
+    except share_service.FileShareTargetError as exc:
+        raise HTTPException(status_code=404, detail=GONE_DETAIL, headers=NOINDEX_HEADERS) from exc
+    if is_head:
+        return Response(status_code=200, headers=dict(NOINDEX_HEADERS))
+    return StandardResponse(data=data)
+
+
 @public_router.post(
     "/{share_id}/unlock",
     response_model=StandardResponse[Dict[str, Any]],
@@ -278,6 +319,8 @@ async def _serve_shared_site_asset(
         raise HTTPException(status_code=404, detail=GONE_DETAIL, headers=NOINDEX_HEADERS) from exc
     except share_service.FileShareAccessDeniedError as exc:
         raise HTTPException(status_code=401, detail="需要访问密码", headers=NOINDEX_HEADERS) from exc
+    except share_service.FileShareDownloadDisabledError as exc:
+        raise HTTPException(status_code=403, detail=str(exc), headers=NOINDEX_HEADERS) from exc
     except share_service.FileShareTargetError as exc:
         # 越界 / 软链 / 非静态资源一律 404：不给访客从状态码差异里推理目录结构
         raise HTTPException(status_code=404, detail=GONE_DETAIL, headers=NOINDEX_HEADERS) from exc
@@ -317,12 +360,25 @@ async def _serve_shared_site_asset(
     }
     if token_in_path:
         headers["Referrer-Policy"] = "no-referrer"
-    if media_type.startswith("text/html"):
+    force_attachment = bool(meta.get("_force_attachment"))
+    if force_attachment:
+        headers["Content-Disposition"] = _content_disposition(
+            str(meta.get("file_name") or file_name)
+        )
+    media_base = media_type.split(";", 1)[0].strip().lower()
+    if media_base == "text/html":
         headers["Content-Security-Policy"] = share_service.HTML_SANDBOX_CSP
-    elif media_type.startswith("image/svg+xml"):
+    elif media_base == "image/svg+xml":
         # 与 /raw 的 svg 同一策略（不许脚本）：同一份文件两条通路不该有不同的执行权限
         headers["Content-Security-Policy"] = share_service.SVG_SANDBOX_CSP
-    elif media_type.startswith(SANDBOXED_DOCUMENT_TYPES):
+    elif (
+        media_base in SANDBOXED_DOCUMENT_TYPES
+        or media_base.endswith("+xml")
+        or media_base in ("message/rfc822", "multipart/related")
+        or force_attachment
+    ):
+        # 覆盖 .rdf (application/rdf+xml) / .xslt (application/xslt+xml) / .mhtml 等活跃文档
+        # 以及目录分享的未知扩展名附件，确保绝不以平台同源身份执行脚本。
         headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
 
     if is_head:
@@ -497,3 +553,65 @@ async def download_shared_file(
         media_type=media_type,
         headers=headers,
     )
+
+
+@public_router.api_route(
+    "/{share_id}/download-file/{rel_path:path}",
+    methods=["GET", "HEAD"],
+    summary="下载目录分享内的文件",
+    response_class=FileResponse,
+    response_model=None,
+)
+async def download_shared_directory_file(
+    share_id: str,
+    rel_path: str,
+    request: Request,
+    response: Response,
+    token: Optional[str] = Query(default=None, description="解锁令牌；也可用请求头 X-Share-Token"),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """目录分享的按条目下载：执行 allow_download，并单独计 download_count。"""
+    response.headers.update(NOINDEX_HEADERS)
+    is_head = request.method == "HEAD"
+    try:
+        abs_path, meta = await share_service.resolve_directory_download(
+            db,
+            share_id=share_id,
+            rel_path=rel_path,
+            token=token or request.headers.get("x-share-token"),
+            viewer_user_id=await _optional_viewer_user_id(request, db),
+            count=not is_head,
+        )
+    except share_service.FileShareNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=GONE_DETAIL, headers=NOINDEX_HEADERS) from exc
+    except share_service.FileShareAccessDeniedError as exc:
+        raise HTTPException(status_code=401, detail="需要访问密码", headers=NOINDEX_HEADERS) from exc
+    except share_service.FileShareDownloadDisabledError as exc:
+        raise HTTPException(status_code=403, detail=str(exc), headers=NOINDEX_HEADERS) from exc
+    except share_service.FileShareSiteError as exc:
+        # 越界 / 软链 / 保留项 / 文件不存在一律 404：与 /site 和 /directory 同口径，
+        # 不给访客从 410 状态码与具体报错文案里枚举目录结构。
+        raise HTTPException(status_code=404, detail=GONE_DETAIL, headers=NOINDEX_HEADERS) from exc
+    except share_service.FileShareTargetError as exc:
+        raise HTTPException(status_code=410, detail=str(exc), headers=NOINDEX_HEADERS) from exc
+
+    media_type = _transport_media_type(meta)
+    asset_root = str(meta.pop("_asset_root", "") or os.path.dirname(abs_path))
+    headers = {
+        **NOINDEX_HEADERS,
+        "Content-Disposition": _content_disposition(meta.get("file_name") or "file"),
+    }
+    # 先构造响应头再打开 fd，并在异常路径兜底关闭 fd，防止软链 TOCTOU 与 fd 泄漏。
+    fd, file_stat = open_verified_file(abs_path, [asset_root])
+    if is_head:
+        os.close(fd)
+        if meta.get("file_size"):
+            headers["Content-Length"] = str(meta["file_size"])
+        return Response(status_code=200, media_type=media_type, headers=headers)
+    try:
+        return fd_stream_response(
+            fd, media_type=media_type, size=file_stat.st_size, headers=headers
+        )
+    except BaseException:
+        os.close(fd)
+        raise

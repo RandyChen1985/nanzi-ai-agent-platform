@@ -1,0 +1,993 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的工作台 · 二期扩展组件库原型</title>
+<meta name="prototype-kind" content="交互原型">
+<style>
+  :root {
+    --primary: #1677ff;
+    --primary-hover: #4096ff;
+    --primary-soft: #eff6ff;
+    --green: #059669;
+    --green-soft: #ecfdf5;
+    --amber: #d97706;
+    --amber-soft: #fffbeb;
+    --red: #dc2626;
+    --red-soft: #fef2f2;
+    --violet: #7c3aed;
+    --violet-soft: #f5f3ff;
+    --cyan: #0891b2;
+    --cyan-soft: #ecfeff;
+
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --ink-3: #64748b;
+    --ink-4: #94a3b8;
+    --line: #e2e8f0;
+    --line-soft: #f1f5f9;
+    --bg: #f5f7fb;
+    --card: #ffffff;
+    --shadow-xs: 0 1px 2px rgba(15, 23, 42, .04);
+    --shadow-sm: 0 1px 3px rgba(15, 23, 42, .05), 0 8px 20px -12px rgba(15, 23, 42, .12);
+    --radius: 14px;
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 400 13.5px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  /* 顶部导览与选型条 */
+  .topbar {
+    position: sticky; top: 0; z-index: 40;
+    background: rgba(15, 23, 42, .96); color: #e2e8f0;
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid rgba(255,255,255,.08);
+    padding: 10px 22px;
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  }
+  .tb-title {
+    display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 13.5px; color: #fff;
+  }
+  .tb-dot { width: 8px; height: 8px; border-radius: 50%; background: #38bdf8; box-shadow: 0 0 0 3px rgba(56,189,248,.25); }
+  .tb-seg {
+    display: inline-flex; background: rgba(255,255,255,.08); padding: 3px; border-radius: 9px; gap: 2px;
+  }
+  .tb-seg button {
+    border: 0; background: transparent; color: #cbd5e1; padding: 5px 11px; border-radius: 7px;
+    font-size: 12px; font-weight: 600; transition: .15s;
+  }
+  .tb-seg button.active { background: var(--primary); color: #fff; }
+  .tb-seg button:hover:not(.active) { color: #fff; }
+
+  .tb-right { margin-left: auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .pick-summary {
+    font-size: 12px; color: #93c5fd; background: rgba(22,119,255,.16);
+    border: 1px solid rgba(59,130,246,.35); padding: 4px 10px; border-radius: 999px;
+  }
+  .tb-btn {
+    border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.08); color: #fff;
+    padding: 5px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; transition: .15s;
+  }
+  .tb-btn:hover { background: rgba(255,255,255,.16); }
+  .tb-btn.primary { background: var(--primary); border-color: var(--primary); }
+  .tb-btn.primary:hover { background: var(--primary-hover); }
+
+  /* 页面主容器 */
+  .wrap { max-width: 1440px; margin: 0 auto; padding: 22px 26px 72px; }
+
+  .hero {
+    display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+    margin-bottom: 18px;
+  }
+  .hero h1 { margin: 0; font-size: 22px; font-weight: 750; letter-spacing: -.02em; }
+  .hero p { margin: 4px 0 0; font-size: 13px; color: var(--ink-3); }
+
+  /* 分类筛选胶囊 */
+  .filter-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    margin-bottom: 18px; padding-bottom: 12px; border-bottom: 1px solid var(--line);
+  }
+  .pills { display: flex; gap: 6px; flex-wrap: wrap; }
+  .pill {
+    border: 1px solid var(--line); background: #fff; color: var(--ink-2);
+    padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; transition: .15s;
+  }
+  .pill:hover { border-color: #93c5fd; color: var(--primary); }
+  .pill.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .legend { display: flex; gap: 12px; font-size: 11.5px; color: var(--ink-3); flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .dot-g { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+  .dot-b { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
+  .dot-a { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
+
+  /* 12 栏网格 */
+  .grid {
+    display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; align-items: stretch;
+  }
+  .span-4 { grid-column: span 4; }
+  .span-6 { grid-column: span 6; }
+  .span-8 { grid-column: span 8; }
+  .span-12 { grid-column: span 12; }
+
+  /* 卡片外壳 */
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: var(--shadow-xs); display: flex; flex-direction: column; overflow: hidden;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .card:hover { border-color: #cbd5e1; box-shadow: var(--shadow-sm); }
+  .card.picked { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(22,119,255,.16); }
+
+  /* 卡片顶部评审元数据条 */
+  .card-meta-bar {
+    display: flex; align-items: center; gap: 8px; padding: 7px 14px;
+    background: #f8fafc; border-bottom: 1px solid var(--line-soft); font-size: 11px;
+  }
+  .cost-tag {
+    display: inline-flex; align-items: center; gap: 4px; padding: 1.5px 7px; border-radius: 999px;
+    font-weight: 650; font-size: 10.5px;
+  }
+  .cost-fe { background: var(--green-soft); color: var(--green); }
+  .cost-reuse { background: var(--primary-soft); color: var(--primary); }
+  .cost-new { background: var(--amber-soft); color: var(--amber); }
+  .api-ref {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px;
+    color: var(--ink-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1;
+  }
+  .pick-toggle {
+    display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line);
+    background: #fff; color: var(--ink-2); padding: 2px 8px; border-radius: 6px;
+    font-size: 11px; font-weight: 650; transition: .12s; flex-shrink: 0;
+  }
+  .pick-toggle:hover { border-color: var(--primary); color: var(--primary); }
+  .pick-toggle.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+  .c-head {
+    display: flex; align-items: center; gap: 8px; padding: 12px 15px 8px;
+  }
+  .c-ico {
+    width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; flex-shrink: 0; font-size: 13px;
+  }
+  .c-title { font-size: 13.5px; font-weight: 700; color: var(--ink); }
+  .c-sub { font-size: 11px; color: var(--ink-4); margin-left: auto; }
+  .c-body { padding: 4px 15px 15px; flex: 1; display: flex; flex-direction: column; gap: 10px; }
+
+  /* 通用小元素 */
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px; padding: 1.5px 7px; border-radius: 999px;
+    font-size: 10.5px; font-weight: 650;
+  }
+  .b-blue { background: var(--primary-soft); color: var(--primary); }
+  .b-green { background: var(--green-soft); color: var(--green); }
+  .b-amber { background: var(--amber-soft); color: var(--amber); }
+  .b-red { background: var(--red-soft); color: var(--red); }
+  .b-violet { background: var(--violet-soft); color: var(--violet); }
+  .b-gray { background: #f1f5f9; color: var(--ink-3); }
+
+  .mini-btn {
+    border: 1px solid var(--line); background: #fff; color: var(--ink-2);
+    padding: 3.5px 9px; border-radius: 7px; font-size: 11.5px; font-weight: 600; transition: .12s;
+  }
+  .mini-btn:hover { border-color: #93c5fd; color: var(--primary); background: var(--primary-soft); }
+  .mini-btn.solid { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .mini-btn.solid:hover { background: var(--primary-hover); }
+
+  /* === 1. 多指标通栏看板 === */
+  .strip-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .strip-cell {
+    background: #f8fafc; border: 1px solid var(--line-soft); border-radius: 11px; padding: 11px 13px;
+    transition: .14s;
+  }
+  .strip-cell:hover { border-color: #bfdbfe; background: #fafdff; }
+  .strip-lbl { font-size: 11.5px; color: var(--ink-3); display: flex; justify-content: space-between; }
+  .strip-val { font-size: 21px; font-weight: 800; letter-spacing: -.02em; margin-top: 3px; }
+  .strip-foot { font-size: 11px; color: var(--ink-4); margin-top: 3px; display: flex; justify-content: space-between; }
+
+  /* === 2. 知识库直搜 === */
+  .search-row { display: flex; gap: 6px; }
+  .search-row input {
+    flex: 1; border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px; font-size: 12.5px; outline: none;
+  }
+  .search-row input:focus { border-color: var(--primary); }
+  .search-row select {
+    border: 1px solid var(--line); border-radius: 9px; padding: 0 8px; font-size: 12px; background: #fff;
+  }
+  .kb-hit {
+    border: 1px solid var(--line-soft); background: #fafcff; border-radius: 9px; padding: 8px 10px;
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .kb-hit-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 650; }
+  .kb-hit-text { font-size: 11.5px; color: var(--ink-3); line-height: 1.45; }
+
+  /* === 3. 定时任务日程 & 一键触发 === */
+  .task-row {
+    display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+    border: 1px solid var(--line-soft); border-radius: 10px; background: #fff;
+  }
+  .status-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+
+  /* === 4. 工作空间最近产物 & 我的分享 === */
+  .file-row {
+    display: flex; align-items: center; gap: 9px; padding: 7px 9px;
+    border-radius: 9px; border: 1px solid var(--line-soft); background: #fff;
+  }
+  .file-row:hover { background: #fafcff; border-color: #dbeafe; }
+
+  /* === 5. Token 消耗与配额 === */
+  .quota-ring-wrap { display: flex; align-items: center; gap: 14px; }
+  .quota-bars { flex: 1; display: flex; flex-direction: column; gap: 7px; }
+  .qbar-row { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; }
+  .qbar-track { height: 6px; border-radius: 999px; background: #eef2f7; overflow: hidden; }
+  .qbar-fill { height: 100%; border-radius: 999px; }
+
+  /* === 6. 指标异动监控 === */
+  .alert-item {
+    display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+    border-radius: 10px; border-left: 3px solid transparent; background: #f8fafc;
+  }
+  .alert-item.red { border-left-color: var(--red); background: #fef2f2; }
+  .alert-item.amber { border-left-color: var(--amber); background: #fffbeb; }
+  .alert-item.green { border-left-color: var(--green); background: #ecfdf5; }
+
+  /* === 7. 场景模板 & 快捷指令启动台 === */
+  .launcher-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .launch-tile {
+    border: 1px solid var(--line); border-radius: 10px; padding: 10px; background: #fff;
+    text-align: left; transition: .14s; display: flex; flex-direction: column; gap: 4px;
+  }
+  .launch-tile:hover { border-color: var(--primary); transform: translateY(-1px); box-shadow: var(--shadow-xs); }
+
+  /* === 8. 收件箱与公告 === */
+  .msg-row {
+    display: flex; align-items: flex-start; gap: 9px; padding: 8px 10px;
+    border-radius: 9px; border: 1px solid var(--line-soft); background: #fff; transition: .12s;
+  }
+  .msg-row.unread { background: #f8fbff; border-color: #dbeafe; }
+
+  /* === 9. 连接器与数据源健康灯 === */
+  .health-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .health-cell {
+    border: 1px solid var(--line-soft); border-radius: 9px; padding: 8px 10px;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; background: #fafcff;
+  }
+
+  /* === 10. AI 个人记忆速览 === */
+  .mem-chip {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-radius: 9px; background: #f8fafc; border: 1px solid var(--line-soft);
+    font-size: 12px;
+  }
+
+  /* === 11. Markdown 看板公告 === */
+  .md-preview {
+    background: #fafcff; border: 1px solid var(--line-soft); border-radius: 10px; padding: 10px 12px;
+    font-size: 12.5px; line-height: 1.65; color: var(--ink-2);
+  }
+  .md-preview h4 { margin: 0 0 4px; font-size: 13.5px; color: var(--ink); }
+  .md-preview ul { margin: 4px 0 0; padding-left: 18px; }
+  .md-edit {
+    width: 100%; min-height: 118px; border: 1px solid var(--primary); border-radius: 10px;
+    padding: 9px 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; outline: none;
+  }
+
+  /* === 12. 专注时钟 & 里程碑倒计时 === */
+  .focus-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%); color: #fff;
+    border-radius: 11px; padding: 12px 14px;
+  }
+  .milestone-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-radius: 9px; border: 1px solid var(--line-soft); background: #fff; font-size: 12px;
+  }
+
+  /* 对比总览表 */
+  .matrix-card {
+    background: #fff; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
+    box-shadow: var(--shadow-xs);
+  }
+  .matrix-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .matrix-table th, .matrix-table td { padding: 11px 14px; border-bottom: 1px solid var(--line-soft); text-align: left; }
+  .matrix-table th { background: #f8fafc; font-size: 11.5px; font-weight: 700; color: var(--ink-3); }
+  .matrix-table tr:last-child td { border-bottom: 0; }
+
+  .toast {
+    position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 80;
+    background: #0f172a; color: #fff; padding: 9px 16px; border-radius: 10px;
+    font-size: 12.5px; font-weight: 600; box-shadow: 0 12px 28px rgba(0,0,0,.22);
+  }
+
+  @media (max-width: 1120px) {
+    .span-4 { grid-column: span 6; }
+    .span-8 { grid-column: span 12; }
+    .strip-grid { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (max-width: 720px) {
+    .span-4, .span-6, .span-8, .span-12 { grid-column: span 12; }
+    .strip-grid, .launcher-grid, .health-grid { grid-template-columns: 1fr; }
+    .wrap { padding: 14px 14px 56px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="tb-title"><span class="tb-dot"></span>我的工作台 · 二期扩展组件库原型</div>
+
+  <div class="tb-seg" role="tablist">
+    <button type="button" id="tabGalleryBtn" class="active" onclick="switchMode('gallery')">🎨 二期 12 款新组件交互预览</button>
+    <button type="button" id="tabMatrixBtn" onclick="switchMode('matrix')">📋 现有 9 款 + 规划 12 款全量矩阵</button>
+  </div>
+
+  <div class="tb-right">
+    <span class="pick-summary" id="pickSummary">已勾选纳入二期：4 款</span>
+    <button type="button" class="tb-btn primary" onclick="copyPickedList()">复制勾选清单</button>
+  </div>
+</header>
+
+<main class="wrap">
+  <!-- 视角 1：交互组件画廊 -->
+  <section id="viewGallery">
+    <div class="hero">
+      <div>
+        <h1>工作台还能加哪些高价值组件？</h1>
+        <p>以下 12 款全部紧扣平台真实已有模块（知识库、定时任务、工作空间、配额、ChatBI 监控、收件箱、MCP、个人记忆等），点卡片右上角可勾选你想优先落地的二期组件。</p>
+      </div>
+    </div>
+
+    <div class="filter-bar">
+      <div class="pills" id="catPills">
+        <button type="button" class="pill active" onclick="setCat('all', this)">全部 12 款</button>
+        <button type="button" class="pill" onclick="setCat('ai', this)">🤖 AI 与知识效率 (4)</button>
+        <button type="button" class="pill" onclick="setCat('data', this)">📊 数据与成本观测 (3)</button>
+        <button type="button" class="pill" onclick="setCat('collab', this)">🔔 消息与运维健康 (3)</button>
+        <button type="button" class="pill" onclick="setCat('personal', this)">🎨 个人节奏与自由内容 (2)</button>
+      </div>
+      <div class="legend">
+        <span><i class="dot-g"></i>纯前端零后端接口</span>
+        <span><i class="dot-b"></i>直接复用平台现有接口</span>
+        <span><i class="dot-a"></i>需轻量后端聚合接口</span>
+      </div>
+    </div>
+
+    <div class="grid" id="galleryGrid">
+      <!-- 1. 多指标通栏条（12 栏） -->
+      <article class="card span-12 picked" data-cat="data" data-id="multi_kpi" data-name="多指标通栏看板（Multi-KPI Strip）">
+        <div class="card-meta-bar">
+          <span class="cost-tag cost-reuse">复用现有接口</span>
+          <span class="api-ref">POST /api/portal/workbench/widgets/report-metrics（已上线，直接复用）</span>
+          <button type="button" class="pick-toggle on" onclick="togglePick(this)">✓ 已选入二期</button>
+        </div>
+        <div class="c-head">
+          <span class="c-ico" style="background:var(--primary-soft);color:var(--primary);">📊</span>
+          <span class="c-title">多指标通栏看板（Multi-KPI Strip）</span>
+          <span class="badge b-blue">推荐 P0 · 省空间</span>
+          <span class="c-sub">1 张通栏卡片装进 4 个不同固化报表核心指标</span>
+        </div>
+        <div class="c-body">
+          <div class="strip-grid">
+            <div class="strip-cell">
+              <div class="strip-lbl"><span>本月签约总额</span><span class="badge b-green">+14.2% ↑</span></div>
+              <div class="strip-val num">¥482.6万</div>
+              <div class="strip-foot"><span>销售漏斗月报</span><span>8 分钟前</span></div>
+            </div>
+            <div class="strip-cell">
+              <div class="strip-lbl"><span>周活核心租户</span><span class="badge b-green">+6.8% ↑</span></div>
+              <div class="strip-val num">1,284</div>
+              <div class="strip-foot"><span>客户活跃周报</span><span>15 分钟前</span></div>
+            </div>
+            <div class="strip-cell">
+              <div class="strip-lbl"><span>华东交付毛利率</span><span class="badge b-red">-1.3% ↓</span></div>
+              <div class="strip-val num">41.8%</div>
+              <div class="strip-foot"><span>交付利润核算</span><span>32 分钟前</span></div>
+            </div>
+            <div class="strip-cell">
+              <div class="strip-lbl"><span>工单 24h 闭环率</span><span class="badge b-green">+2.1% ↑</span></div>
+              <div class="strip-val num">96.4%</div>
+              <div class="strip-foot"><span>客服 SLA 报表</span><span>刚刚</span></div>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- 2. 知识库直搜卡（6 栏） -->
+      <article class="card span-6 picked" data-cat="ai" data-id="kb_search" data-name="知识库直搜卡（KB Quick Search）">
+        <div class="card-meta-bar">
+          <span class="cost-tag cost-reuse">复用现有接口</span>
+          <span class="api-ref">POST /api/portal/ragflow/retrieval（已有检索接口）</span>
+          <button type="button" class="pick-toggle on" onclick="togglePick(this)">✓ 已选入二期</button>
+        </div>
+        <div class="c-head">
+          <span class="c-ico" style="background:var(--cyan-soft);color:var(--cyan);">📚</span>
+          <span class="c-title">知识库直搜卡（KB Quick Search）</span>
+          <span class="badge b-blue">推荐 P0</span>
+          <span class="c-sub">工作台直接搜文档，一键带入 AI 问答</span>
+        </div>
+        <div class="c-body">
+          <div class="search-row">
+            <select id="kbSelect" onchange="renderKbHits()">
+              <option value="all">全部已授权 (12)</option>
+              <option value="prod">产品规范库</option>
+              <option value="hr">财务与报销制度</option>
+            </select>
+            <input id="kbInput" type="text" value="差旅报销" placeholder="输入关键词直接检索知识库片段…" oninput="renderKbHits()">
+            <button type="button" class="mini-btn solid" onclick="renderKbHits()">检索</button>
+          </div>
+          <div id="kbResults" style="display:flex;flex-direction:column;gap:7px;"></div>
+        </div>
+      </article>
+
+      <!-- 3. 工作空间最近产物 & 我的分享卡（6 栏） -->
+      <article class="card span-6 picked" data-cat="ai" data-id="workspace_recent" data-name="工作空间最近产物 & 我的分享">
+        <div class="card-meta-bar">
+          <span class="cost-tag cost-reuse">复用现有接口</span>
+          <span class="api-ref">GET /api/v1/fs/list + GET /api/portal/file-shares</span>
+          <button type="button" class="pick-toggle on" onclick="togglePick(this)">✓ 已选入二期</button>
+        </div>
+        <div class="c-head">
+          <span class="c-ico" style="background:var(--violet-soft);color:var(--violet);">🗂️</span>
+          <span class="c-title">工作空间最近产物 & 我的分享</span>
+          <span class="badge b-violet">推荐 P0 · 联动嵌入</span>
+          <span class="c-sub">一键复制链接或直接钉到工作台</span>
+        </div>
+        <div class="c-body">
+          <div class="file-row">
+            <span>🌐</span>
+            <div style="flex:1;min-width:0;">
+              <div style="font-size:12.5px;font-weight:650;">east-q4-brief / index.html</div>
+              <div style="font-size:11px;color:var(--ink-4);">目录整站分享 · Live 实时同步 · 10 分钟前更新</div>
+            </div>
+            <button type="button" class="mini-btn" onclick="toast('已复制分享链接 /s/east-q4-brief')">复制</button>
+            <button type="button" class="mini-btn solid" onclick="toast('已将该 HTML 分享一键钉选为工作台嵌入网页卡！')">钉到工作台</button>
+          </div>
+          <div class="file-row">
+            <span>📊</span>
+            <div style="flex:1;min-width:0;">
+              <div style="font-size:12.5px;font-weight:650;">2026-Q4-客户续费归因分析.xlsx</div>
+              <div style="font-size:11px;color:var(--ink-4);">个人工作区 / generated · 1.4 MB · 1 小时前</div>
+            </div>
+            <button type="button" class="mini-btn" onclick="toast('已打开文件预览')">预览</button>
+            <button type="button" class="mini-btn" onclick="toast('已打开创建分享弹窗')">分享</button>
+          </div>
+          <div class="file-row">
+            <span>📄</span>
+            <div style="flex:1;min-width:0;">
+              <div style="font-size:12.5px;font-weight:650;">华东周报汇总-1226.md</div>
+              <div style="font-size:11px;color:var(--ink-4);">团队空间 · 华东运营组 · 昨天 18:10</div>
+            </div>
+            <button type="button" class="mini-btn" onclick="toast('已打开 Markdown 预览')">预览</button>
+            <button type="button" class="mini-btn" onclick="toast('已带着文档进入智能助手')">问 AI</button>
+          </div>
+        </div>
+      </article>
+
+      <!-- 4. 定时任务日程 & 一键触发卡（6 栏） -->
+      <article class="card span-6 picked" data-cat="ai" data-id="task_runner" data-name="定时任务日程 & 一键触发">
+        <div class="card-meta-bar">
+          <span class="cost-tag cost-reuse">复用现有接口</span>
+          <span class="api-ref">GET /api/v1/tasks + POST /api/v1/tasks/{id}/run</span>
+          <button type="button" class="pick-toggle on" onclick="togglePick(this)">✓ 已选入二期</button>
+        </div>
+        <div class="c-head">
+          <span class="c-ico" style="background:var(--amber-soft);color:var(--amber);">⏱️</span>
+          <span class="c-title">定时任务日程 & 一键触发</span>
+          <span class="badge b-blue">推荐 P0</span>
+          <span class="c-sub">免跳转直接手动重跑或启停</span>
+        </div>
+        <div class="c-body" id="taskRunnerList"></div>
+      </article>
+
+      <!-- 5. 我的 Token 消耗与配额卡（6 栏） -->
+      <article class="card span-6" data-cat="data" data-id="token_quota" data-name="Token 消耗与配额仪表盘">
+        <div class="card-meta-bar">
+          <span class="cost-tag cost-reuse">复用现有接口</span>
+          <span class="api-ref">GET /api/portal/quota/me + Token 统计</span>
+          <button type="button" class="pick-toggle" onclick="togglePick(this)">+ 纳入二期</button>
+        </div>
+        <div class="c-head">
+          <span class="c-ico" style="background:var(--green-soft);color:var(--green);">⚡</span>
+          <span class="c-title">我的 Token 消耗与配额</span>
+          <span class="c-sub">
+            <button type="button" class="mini-btn" id="qRangeBtn" onclick="toggleQuotaRange()">切换：本月</button>
+          </span>
+        </div>
+        <div class="c-body">
+          <div class="quota-ring-wrap">
+            <svg width="88" height="88" viewBox="0 0 88 88" style="flex-shrink:0;">
+              <circle cx="44" cy="44" r="35" fill="none" stroke="#eef2f7" stroke-width="9"/>
+              <circle id="quotaArc" cx="44" cy="44" r="35" fill="none" stroke="#1677ff" stroke-width="9"
+                stroke-linecap="round" stroke-dasharray="220" stroke-dashoffset="74" transform="rotate(-90 44 44)"/>
+              <text id="quotaPctText" x="44" y="42" text-anchor="middle" font-size="16" font-weight="800" fill="#0f172a">66%</text>
+              <text x="44" y="56" text-anchor="middle" font-size="10" fill="#64748b">已用配额</text>
+            </svg>
+            <div class="quota-bars">
+              <div style="display:flex;justify-content:space-between;align-items:baseline;">
+                <span style="font-size:12px;color:var(--ink-3);" id="quotaLabel">本月累计消耗</span>
+                <strong class="num" style="font-size:16px;" id="quotaTotal">1.32M / 2.0M</strong>
+              </div>
+              <div class="qbar-row">
+                <div style="display:flex;justify-content:space-between;"><span>经营分析助手</span><span class="num">610K (46%)</span></div>
+                <div class="qbar-track"><div class="qbar-fill" style="width:46%;background:#1677ff;"></div></div>
+              </div>
+              <div class="qbar-row">
+                <div style="display:flex;justify-content:space-between;"><span>知识库问答官</span><span class="num">420K (32%)</span></div>
+                <div class="qbar-track"><div class="qbar-fill" style="width:32%;background:#059669;"></div></div>
+              </div>
+              <div class="qbar-row">
+                <div style="display:flex;justify-content:space-between;"><span>定时周报任务</span><span class="num">290K (22%)</span></div>
+                <div class="qbar-track"><div class="qbar-fill" style="width:22%;background:#7c3aed;"></div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- 6. 指标异动监控卡（4 栏） -->
+      <article class="card span-4" data-cat="data" data-id="metric_alert" data-name="ChatBI 指标异动监控">
+        <div class="card-meta-bar">
+          <span class="cost-tag cost-reuse">复用现有接口</span>
+          <span class="api-ref">GET /api/portal/chatbi-monitors</span>
+          <button type="button" class="pick-toggle" onclick="togglePick(this)">+ 纳入二期</button>
+        </div>
+        <div class="c-head">
+          <span class="c-ico" style="background:var(--red-soft);color:var(--red);">🚨</span>
+          <span class="c-title">指标异动监控</span>
+          <span class="badge b-red">1 项越界</span>
+        </div>
+        <div class="c-body">
+          <div class="alert-item red">
+            <div style="flex:1;min-width:0;">
+              <div style="font-size:12px;font-weight:700;color:#991b1b;">华东交付毛利率 38.9%</div>
+              <div style="font-size:11px;color:#b91c1c;">低于阈值 40.0% · 触发于 12 分钟前</div>
+            </div>
+            <button type="button" class="mini-btn" onclick="toast('已携带告警上下文跳入 AI 归因分析')">AI 归因</button>
+          </div>
+          <div class="alert-item amber">
+            <div style="flex:1;min-width:0;">
+              <div style="font-size:12px;font-weight:700;color:#92400e;">昨日退款率 2.8%</div>
+              <div style="font-size:11px;color:#b45309;">逼近预警线 3.0%</div>
+            </div>
+            <span class="badge b-amber">临近</span>
+          </div>
+          <div class="alert-item green">
+            <div style="flex:1;min-width:0;">
+              <div style="font-size:12px;font-weight:700;color:#065f46;">支付接口成功率 99.96%</div>
+              <div style="font-size:11px;color:#047857;">高于基线 99.5%</div>
+            </div>
+            <span class="badge b-green">正常</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- 7. 场景模板 & 快捷指令启动台（4 栏） -->
+      <article class="card span-4" data-cat="ai" data-id="scenario_launcher" data-name="场景模板 & /指令启动台">
+        <div class="card-meta-bar">
+          <span class="cost-tag cost-reuse">复用现有接口</span>
+          <span class="api-ref">/scenario-templates + /slash-commands</span>
+          <button type="button" class="pick-toggle" onclick="togglePick(this)">+ 纳入二期</button>
+        </div>
+        <div class="c-head">
+          <span class="c-ico" style="background:var(--primary-soft);color:var(--primary);">🚀</span>
+          <span class="c-title">场景与 /指令启动台</span>
+        </div>
+        <div class="c-body">
+          <div class="launcher-grid">
+            <button type="button" class="launch-tile" onclick="toast('启动场景：周报自动汇总生成')">
+              <span class="badge b-blue">/weekly</span>
+              <strong style="font-size:12.5px;">销售周报生成</strong>
+              <span style="font-size:11px;color:var(--ink-4);">拉取固化报表并出简报</span>
+            </button>
+            <button type="button" class="launch-tile" onclick="toast('启动场景：合同条款风险审阅')">
+              <span class="badge b-violet">/contract</span>
+              <strong style="font-size:12.5px;">合同风险审阅</strong>
+              <span style="font-size:11px;color:var(--ink-4);">对照法务知识库标红</span>
+            </button>
+            <button type="button" class="launch-tile" onclick="toast('启动场景：SQL 慢查询排查')">
+              <span class="badge b-green">/sql-opt</span>
+              <strong style="font-size:12.5px;">SQL 慢查询诊断</strong>
+              <span style="font-size:11px;color:var(--ink-4);">分析执行计划给索引建议</span>
+            </button>
+            <button type="button" class="launch-tile" onclick="toast('启动场景：会议纪要提炼')">
+              <span class="badge b-amber">/minutes</span>
+              <strong style="font-size:12.5px;">会议纪要提炼</strong>
+              <span style="font-size:11px;color:var(--ink-4);">提取决策与行动项清单</span>
+            </button>
+          </div>
+        </div>
+      </article>
+
+      <!-- 8. 收件箱与团队公告卡（4 栏） -->
+      <article class="card span-4" data-cat="collab" data-id="inbox_feed" data-name="收件箱与团队公告">
+        <div class="card-meta-bar">
+          <span class="cost-tag cost-reuse">复用现有接口</span>
+          <span class="api-ref">GET /api/portal/inbox</span>
+          <button type="button" class="pick-toggle" onclick="togglePick(this)">+ 纳入二期</button>
+        </div>
+        <div class="c-head">
+          <span class="c-ico" style="background:var(--primary-soft);color:var(--primary);">📬</span>
+          <span class="c-title">收件箱与团队公告</span>
+          <span class="badge b-blue" id="inboxBadge">2 未读</span>
+          <button type="button" class="mini-btn" style="margin-left:auto;" onclick="markAllRead()">全部已读</button>
+        </div>
+        <div class="c-body" id="inboxList"></div>
+      </article>
+
+      <!-- 9. 连接器（MCP）与引擎健康灯（4 栏） -->
+      <article class="card span-4" data-cat="collab" data-id="connector_health" data-name="连接器与数据源健康灯">
+        <div class="card-meta-bar">
+          <span class="cost-tag cost-new">需轻量聚合</span>
+          <span class="api-ref">聚合 MCP / RAGFlow / 数据源连通性</span>
+          <button type="button" class="pick-toggle" onclick="togglePick(this)">+ 纳入二期</button>
+        </div>
+        <div class="c-head">
+          <span class="c-ico" style="background:var(--green-soft);color:var(--green);">🔌</span>
+          <span class="c-title">连接器与引擎健康</span>
+          <span class="c-sub">3 正常 · 1 告警</span>
+        </div>
+        <div class="c-body">
+          <div class="health-grid">
+            <div class="health-cell">
+              <div><div style="font-size:12px;font-weight:650;">知识库引擎</div><div style="font-size:10.5px;color:var(--ink-4);">42 ms</div></div>
+              <span class="badge b-green">在线</span>
+            </div>
+            <div class="health-cell">
+              <div><div style="font-size:12px;font-weight:650;">MySQL-BI 库</div><div style="font-size:10.5px;color:var(--ink-4);">18 ms</div></div>
+              <span class="badge b-green">在线</span>
+            </div>
+            <div class="health-cell">
+              <div><div style="font-size:12px;font-weight:650;">企微 MCP</div><div style="font-size:10.5px;color:var(--ink-4);">116 ms</div></div>
+              <span class="badge b-green">在线</span>
+            </div>
+            <div class="health-cell" style="background:#fef2f2;border-color:#fecaca;">
+              <div><div style="font-size:12px;font-weight:650;color:#991b1b;">ERP 订单 MCP</div><div style="font-size:10.5px;color:#b91c1c;">超时 5s</div></div>
+              <span class="badge b-red">异常</span>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- 10. AI 个人记忆速览卡（4 栏） -->
+      <article class="card span-4" data-cat="collab" data-id="memory_pin" data-name="AI 个人记忆速览">
+        <div class="card-meta-bar">
+          <span class="cost-tag cost-reuse">复用现有接口</span>
+          <span class="api-ref">GET /api/portal/memory</span>
+          <button type="button" class="pick-toggle" onclick="togglePick(this)">+ 纳入二期</button>
+        </div>
+        <div class="c-head">
+          <span class="c-ico" style="background:var(--violet-soft);color:var(--violet);">🧠</span>
+          <span class="c-title">AI 个人记忆速览</span>
+          <span class="c-sub">AI 回答时自动遵守</span>
+        </div>
+        <div class="c-body">
+          <div class="mem-chip"><span>销售报表默认按「含税人民币万元」口径输出</span><span class="badge b-violet">业务口径</span></div>
+          <div class="mem-chip"><span>周报总结优先给出 3 条核心结论与风险项</span><span class="badge b-gray">表达风格</span></div>
+          <div class="mem-chip"><span>华东区默认覆盖上海、江苏、浙江、安徽四省市</span><span class="badge b-violet">区域定义</span></div>
+        </div>
+      </article>
+
+      <!-- 11. Markdown 富文本看板公告（4 栏） -->
+      <article class="card span-4" data-cat="personal" data-id="markdown_note" data-name="Markdown 富文本公告卡">
+        <div class="card-meta-bar">
+          <span class="cost-tag cost-fe">纯前端零接口</span>
+          <span class="api-ref">随 layout_json 自动持久化，零新后端</span>
+          <button type="button" class="pick-toggle" onclick="togglePick(this)">+ 纳入二期</button>
+        </div>
+        <div class="c-head">
+          <span class="c-ico" style="background:var(--amber-soft);color:var(--amber);">📄</span>
+          <span class="c-title">Markdown 看板说明</span>
+          <button type="button" class="mini-btn" style="margin-left:auto;" id="mdToggleBtn" onclick="toggleMdEdit()">编辑</button>
+        </div>
+        <div class="c-body">
+          <div id="mdPreview" class="md-preview"></div>
+          <textarea id="mdEditor" class="md-edit" hidden oninput="syncMdPreview()"></textarea>
+        </div>
+      </article>
+
+      <!-- 12. 专注番茄钟 & 里程碑倒计时（4 栏） -->
+      <article class="card span-4" data-cat="personal" data-id="focus_countdown" data-name="专注番茄钟 & 里程碑倒计时">
+        <div class="card-meta-bar">
+          <span class="cost-tag cost-fe">纯前端零接口</span>
+          <span class="api-ref">随 layout_json 自动持久化，零新后端</span>
+          <button type="button" class="pick-toggle" onclick="togglePick(this)">+ 纳入二期</button>
+        </div>
+        <div class="c-head">
+          <span class="c-ico" style="background:var(--cyan-soft);color:var(--cyan);">⏳</span>
+          <span class="c-title">专注计时 & 里程碑倒计时</span>
+        </div>
+        <div class="c-body">
+          <div class="focus-box">
+            <div>
+              <div style="font-size:11px;color:#94a3b8;">专注番茄钟</div>
+              <div class="num" id="pomoClock" style="font-size:24px;font-weight:800;letter-spacing:.03em;">25:00</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="tb-btn primary" id="pomoBtn" onclick="togglePomo()">开始专注</button>
+              <button type="button" class="tb-btn" onclick="resetPomo()">重置</button>
+            </div>
+          </div>
+          <div class="milestone-row">
+            <span><strong>Q4 经营复盘封板</strong> · 12月31日</span>
+            <span class="badge b-amber num">剩 5 天</span>
+          </div>
+          <div class="milestone-row">
+            <span><strong>v2.8 智能工作台发布</strong> · 1月3日</span>
+            <span class="badge b-blue num">剩 8 天</span>
+          </div>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- 视角 2：现有 9 款 + 规划 12 款全量对比矩阵 -->
+  <section id="viewMatrix" hidden>
+    <div class="hero">
+      <div>
+        <h1>工作台组件全量盘点（已上线 9 款 + 二期候选 12 款）</h1>
+        <p>按平台模块与开发成本一览，方便直接决策下一阶段优先落地的组件包。</p>
+      </div>
+    </div>
+
+    <div class="matrix-card">
+      <table class="matrix-table">
+        <thead>
+          <tr>
+            <th>阶段</th>
+            <th>组件名称</th>
+            <th>所属分类</th>
+            <th>核心价值</th>
+            <th>后端对接 / 成本</th>
+            <th>建议优先级</th>
+          </tr>
+        </thead>
+        <tbody id="matrixBody"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<div id="toastEl" class="toast" hidden></div>
+
+<script>
+// === 知识库直搜交互 ===
+const KB_DOCS = [
+  { lib: 'hr', libName: '财务与报销制度', title: '2026 差旅费报销标准（V3.2）', snippet: '一线城市住宿上限 650 元/晚，高铁二等座实报实销，需在出差结束后 7 个工作日内提交电子发票…', score: '96%' },
+  { lib: 'hr', libName: '财务与报销制度', title: '招待费审批流与报销凭据说明', snippet: '单笔超过 2,000 元的商务招待需附事前申请单与同行人员名单，由部门负责人审批…', score: '88%' },
+  { lib: 'prod', libName: '产品规范库', title: '自定义工作台权限与数据隔离规范', snippet: '固化报表卡片仅展示当前用户有权限的报表快照，非所有者只读取本人运行记录防止行级权限串读…', score: '94%' },
+  { lib: 'prod', libName: '产品规范库', title: '工作空间目录整站分享接入指南', snippet: '支持 index.html 自动渲染及 live 实时同步，搭配 ?embed=1 可纯净嵌入工作台卡片…', score: '91%' },
+];
+function renderKbHits() {
+  const lib = document.getElementById('kbSelect').value;
+  const kw = document.getElementById('kbInput').value.trim().toLowerCase();
+  const hits = KB_DOCS.filter(d => (lib === 'all' || d.lib === lib) && (!kw || `${d.title} ${d.snippet} ${d.libName}`.toLowerCase().includes(kw)));
+  const host = document.getElementById('kbResults');
+  host.innerHTML = hits.length ? hits.slice(0, 2).map(h => `
+    <div class="kb-hit">
+      <div class="kb-hit-head">
+        <span>${h.title}</span>
+        <span class="badge b-blue">${h.libName} · ${h.score}</span>
+      </div>
+      <div class="kb-hit-text">${h.snippet}</div>
+      <div style="display:flex;gap:8px;margin-top:3px;">
+        <button type="button" class="mini-btn" onclick="toast('已打开文档：${h.title}')">查看原文</button>
+        <button type="button" class="mini-btn solid" onclick="toast('已携带《${h.title}》片段进入智能助手提问')">带着片段问 AI →</button>
+      </div>
+    </div>
+  `).join('') : '<div style="text-align:center;padding:16px;color:var(--ink-4);font-size:12px;">未检索到匹配文档片段，换个关键词试试</div>';
+}
+
+// === 定时任务一键触发交互 ===
+const TASKS = [
+  { id: 't1', name: '每日 08:30 华东经营日报 HTML 自动覆盖', next: '明天 08:30', status: 'ok', running: false },
+  { id: 't2', name: '每小时核心客户活跃度快照刷新', next: '15:00', status: 'ok', running: false },
+  { id: 't3', name: '每日 18:00 财务回款异常扫描推送', next: '今天 18:00', status: 'warn', running: false },
+];
+function renderTasks() {
+  document.getElementById('taskRunnerList').innerHTML = TASKS.map(t => `
+    <div class="task-row">
+      <span class="status-dot" style="background:${t.running ? '#1677ff' : t.status === 'ok' ? '#059669' : '#d97706'};"></span>
+      <div style="flex:1;min-width:0;">
+        <div style="font-size:12.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${t.name}</div>
+        <div style="font-size:11px;color:var(--ink-4);">${t.running ? '正在执行中…' : '下次执行：' + t.next}</div>
+      </div>
+      <button type="button" class="mini-btn ${t.running ? '' : 'solid'}" ${t.running ? 'disabled' : ''} onclick="runTask('${t.id}')">
+        ${t.running ? '运行中…' : '▶ 立即执行'}
+      </button>
+    </div>
+  `).join('');
+}
+function runTask(id) {
+  const t = TASKS.find(x => x.id === id);
+  if (!t) return;
+  t.running = true;
+  renderTasks();
+  toast(`已触发定时任务「${t.name}」`);
+  setTimeout(() => { t.running = false; t.status = 'ok'; renderTasks(); toast(`「${t.name}」执行完成`); }, 1600);
+}
+
+// === Token 配额切换 ===
+let quotaMode = 'month';
+function toggleQuotaRange() {
+  quotaMode = quotaMode === 'month' ? 'day' : 'month';
+  document.getElementById('qRangeBtn').textContent = quotaMode === 'month' ? '切换：本月' : '切换：今日';
+  document.getElementById('quotaLabel').textContent = quotaMode === 'month' ? '本月累计消耗' : '今日累计消耗';
+  document.getElementById('quotaTotal').textContent = quotaMode === 'month' ? '1.32M / 2.0M' : '48.5K / 150K';
+  document.getElementById('quotaPctText').textContent = quotaMode === 'month' ? '66%' : '32%';
+  document.getElementById('quotaArc').setAttribute('stroke-dashoffset', quotaMode === 'month' ? '74' : '150');
+}
+
+// === 收件箱交互 ===
+const MSGS = [
+  { id: 'm1', title: '固化报表「华东销售月报」订阅简报已送达', time: '14 分钟前', unread: true },
+  { id: 'm2', title: '你的知识库「Q4 行业研报」申请已通过审批', time: '2 小时前', unread: true },
+  { id: 'm3', title: '系统公告：自定义工作台已支持 HTML 目录实时嵌入', time: '昨天', unread: false },
+];
+function renderInbox() {
+  const unreadCount = MSGS.filter(m => m.unread).length;
+  const badge = document.getElementById('inboxBadge');
+  badge.textContent = unreadCount ? `${unreadCount} 未读` : '全部已读';
+  badge.className = `badge ${unreadCount ? 'b-blue' : 'b-green'}`;
+  document.getElementById('inboxList').innerHTML = MSGS.map(m => `
+    <div class="msg-row ${m.unread ? 'unread' : ''}">
+      <span class="status-dot" style="margin-top:5px;background:${m.unread ? '#1677ff' : '#cbd5e1'};"></span>
+      <div style="flex:1;min-width:0;">
+        <div style="font-size:12px;font-weight:${m.unread ? '700' : '500'};">${m.title}</div>
+        <div style="font-size:10.5px;color:var(--ink-4);margin-top:2px;">${m.time}</div>
+      </div>
+      ${m.unread ? `<button type="button" class="mini-btn" onclick="readOne('${m.id}')">已读</button>` : ''}
+    </div>
+  `).join('');
+}
+function readOne(id) { const m = MSGS.find(x => x.id === id); if (m) m.unread = false; renderInbox(); }
+function markAllRead() { MSGS.forEach(m => m.unread = false); renderInbox(); toast('收件箱已全部标为已读'); }
+
+// === Markdown 编辑/预览 ===
+let mdEditing = false;
+const mdDefault = `### 本周团队重点同步\n- **工作台升级**：支持 12 栏拖拽与实时 HTML 分享看板\n- **数据口径**：周会统一使用《销售漏斗月报》最新快照\n- **值班提醒**：周四 18:00 前完成 Q4 复盘材料归档`;
+document.getElementById('mdEditor').value = mdDefault;
+function syncMdPreview() {
+  const lines = document.getElementById('mdEditor').value.split('\n');
+  let html = '', inList = false;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    const fmt = line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+    if (line.startsWith('### ')) {
+      if (inList) { html += '</ul>'; inList = false; }
+      html += `<h4>${fmt.slice(4)}</h4>`;
+    } else if (line.startsWith('- ')) {
+      if (!inList) { html += '<ul>'; inList = true; }
+      html += `<li>${fmt.slice(2)}</li>`;
+    } else {
+      if (inList) { html += '</ul>'; inList = false; }
+      html += `<p style="margin:4px 0;">${fmt}</p>`;
+    }
+  }
+  if (inList) html += '</ul>';
+  document.getElementById('mdPreview').innerHTML = html;
+}
+function toggleMdEdit() {
+  mdEditing = !mdEditing;
+  document.getElementById('mdEditor').hidden = !mdEditing;
+  document.getElementById('mdPreview').hidden = mdEditing;
+  document.getElementById('mdToggleBtn').textContent = mdEditing ? '完成预览' : '编辑';
+}
+
+// === 番茄钟倒计时 ===
+let pomoSec = 25 * 60, pomoTimer = null;
+function fmtClock(s) { return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; }
+function togglePomo() {
+  if (pomoTimer) {
+    clearInterval(pomoTimer); pomoTimer = null;
+    document.getElementById('pomoBtn').textContent = '继续专注';
+  } else {
+    document.getElementById('pomoBtn').textContent = '暂停';
+    pomoTimer = setInterval(() => {
+      if (pomoSec > 0) { pomoSec--; document.getElementById('pomoClock').textContent = fmtClock(pomoSec); }
+      else { clearInterval(pomoTimer); pomoTimer = null; toast('专注时间到！休息 5 分钟吧'); }
+    }, 1000);
+  }
+}
+function resetPomo() {
+  if (pomoTimer) { clearInterval(pomoTimer); pomoTimer = null; }
+  pomoSec = 25 * 60;
+  document.getElementById('pomoClock').textContent = fmtClock(pomoSec);
+  document.getElementById('pomoBtn').textContent = '开始专注';
+}
+
+// === 分类筛选 & 勾选统计 ===
+function setCat(cat, btn) {
+  document.querySelectorAll('#catPills .pill').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.querySelectorAll('#galleryGrid .card').forEach(card => {
+    card.hidden = cat !== 'all' && card.dataset.cat !== cat;
+  });
+}
+function togglePick(btn) {
+  const card = btn.closest('.card');
+  const on = card.classList.toggle('picked');
+  btn.classList.toggle('on', on);
+  btn.textContent = on ? '✓ 已选入二期' : '+ 纳入二期';
+  updatePickSummary();
+}
+function updatePickSummary() {
+  const picked = document.querySelectorAll('#galleryGrid .card.picked');
+  document.getElementById('pickSummary').textContent = `已勾选纳入二期：${picked.length} 款`;
+}
+function copyPickedList() {
+  const names = Array.from(document.querySelectorAll('#galleryGrid .card.picked')).map((c, i) => `${i + 1}. ${c.dataset.name}`);
+  const text = names.length ? `工作台二期拟新增组件（${names.length} 款）：\n${names.join('\n')}` : '暂未勾选二期组件';
+  navigator.clipboard?.writeText(text).catch(() => {});
+  toast(`已复制 ${names.length} 款勾选组件清单`);
+}
+
+// === 视角切换 & 全量矩阵 ===
+function switchMode(mode) {
+  document.getElementById('viewGallery').hidden = mode !== 'gallery';
+  document.getElementById('viewMatrix').hidden = mode !== 'matrix';
+  document.getElementById('tabGalleryBtn').classList.toggle('active', mode === 'gallery');
+  document.getElementById('tabMatrixBtn').classList.toggle('active', mode === 'matrix');
+}
+
+const MATRIX_ROWS = [
+  ['已上线 (9)', '数据指标卡（KPI）', '数据报表', '绑定固化报表核心数值、支持首/末行/求和/均值与趋势折线/目标进度条', 'POST /workbench/widgets/report-metrics', '一期已落地'],
+  ['已上线 (9)', '固化报表迷你图', '数据报表', '柱状对比图 / 紧凑数据明细表展示固化报表最新快照', 'POST /workbench/widgets/report-metrics', '一期已落地'],
+  ['已上线 (9)', '嵌入分享网页 / 外部看板', '网页嵌入', '嵌入工作空间 HTML 文件/目录实时分享（?embed=1）或外部网页，带安全兜底', 'GET /file-shares + iframe sandbox', '一期已落地'],
+  ['已上线 (9)', 'AI 快捷提问 & 常用助手', 'AI 与效率', '一句话带入智能助手开聊 + 快捷指令胶囊 + 置顶助手列表', 'GET /workbench/home + Chat 联动', '一期已落地'],
+  ['已上线 (9)', '待处理与运行态', '状态与动态', '聚合异常告警、运行中任务与下次定时预告，无异常自动静音', 'GET /workbench/home', '一期已落地'],
+  ['已上线 (9)', '最近活动流', '状态与动态', '聚合对话 / 产出 / 任务时间线，支持按类型筛选', 'GET /workbench/home', '一期已落地'],
+  ['已上线 (9)', '我的资源概览', '数据报表', '展示知识库、数据集、个人记忆、Token、技能、MCP，支持按需勾选', 'GET /workbench/home', '一期已落地'],
+  ['已上线 (9)', '快捷入口墙', 'AI 与效率', '站内页面与外部系统书签瓷砖墙', '随 layout_json 保存', '一期已落地'],
+  ['已上线 (9)', '个人便签 & 待办', 'AI 与效率', '轻量待办清单，直接勾选新增并自动持久化', '随 layout_json 保存', '一期已落地'],
+  ['二期候选', '多指标通栏看板（Multi-KPI Strip）', '数据与成本', '1 张通栏卡片装进 3~5 个不同固化报表核心指标，高密度大屏感', '复用现有 report-metrics（零新接口）', 'P0 强烈推荐'],
+  ['二期候选', '知识库直搜卡（KB Quick Search）', 'AI 与知识', '工作台直搜已授权知识库片段，一键带着原文片段问 AI', '复用现有 RAGFlow 检索接口', 'P0 强烈推荐'],
+  ['二期候选', '工作空间最近产物 & 我的分享', 'AI 与知识', '直看最近 AI 生成文件与在线分享，支持一键钉选成嵌入网页卡', '复用 /fs + /file-shares', 'P0 强烈推荐'],
+  ['二期候选', '定时任务日程 & 一键触发', 'AI 与知识', '展示个人定时任务下次运行与状态，支持工作台内直接「立即执行」', '复用 /api/v1/tasks', 'P0 强烈推荐'],
+  ['二期候选', 'Markdown 富文本公告卡', '个人自由内容', '支持图文/标题/列表/项目周报说明，编辑与预览一键切换', '纯前端零新接口（随布局保存）', 'P1 低成本高实用'],
+  ['二期候选', '收件箱与团队公告', '消息与运维', '展示未读通知、报表订阅摘要与平台公告，支持一键标已读', '复用 /api/portal/inbox', 'P1 实用'],
+  ['二期候选', '我的 Token 消耗与配额', '数据与成本', '今日/本月 Token 用量环形进度与按助手消耗排行', '复用 /api/portal/quota/me', 'P1 实用'],
+  ['二期候选', 'ChatBI 指标异动监控', '数据与成本', '红黄绿灯监控核心业务红线，越界一键进入 AI 归因分析', '复用 /api/portal/chatbi-monitors', 'P1 业务向'],
+  ['二期候选', '场景与 /指令启动台', 'AI 与知识', '高频场景模板与 /slash 指令一键启动矩阵', '复用 /scenario-templates + /slash-commands', 'P1 效率向'],
+  ['二期候选', 'AI 个人记忆速览', '消息与运维', '快速查看与维护 AI 自动记住的个人业务口径和偏好', '复用 /api/portal/memory', 'P2 进阶'],
+  ['二期候选', '连接器与引擎健康灯', '消息与运维', '一览知识库引擎、数据库连接、MCP 服务在线状态与延迟', '需轻量健康状态聚合接口', 'P2 运维向'],
+  ['二期候选', '专注番茄钟 & 里程碑倒计时', '个人自由内容', '25 分钟专注计时器 + 项目节点倒计时', '纯前端零新接口（随布局保存）', 'P2 趣味效率'],
+];
+
+document.getElementById('matrixBody').innerHTML = MATRIX_ROWS.map(r => `
+  <tr>
+    <td><span class="badge ${r[0].startsWith('已上线') ? 'b-green' : 'b-blue'}">${r[0]}</span></td>
+    <td><strong>${r[1]}</strong></td>
+    <td>${r[2]}</td>
+    <td style="color:var(--ink-2);">${r[3]}</td>
+    <td style="font-family:ui-monospace,monospace;font-size:11.5px;color:var(--ink-3);">${r[4]}</td>
+    <td><span class="badge ${r[5].startsWith('P0') ? 'b-violet' : r[5].startsWith('一期') ? 'b-gray' : 'b-amber'}">${r[5]}</span></td>
+  </tr>
+`).join('');
+
+let toastTimer = null;
+function toast(msg) {
+  const el = document.getElementById('toastEl');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 2200);
+}
+
+renderKbHits();
+renderTasks();
+renderInbox();
+syncMdPreview();
+updatePickSummary();
+</script>
+</body>
+</html>

@@ -313,7 +313,7 @@ const saveMyLtm = async () => {
     }
     try {
         if (ltmForm.value.isEdit && ltmForm.value.originalKey !== key) {
-            await axios.delete(`/api/portal/memory/my/ltm/${ltmForm.value.originalKey}`)
+            await axios.delete(`/api/portal/memory/my/ltm/${encodeURIComponent(ltmForm.value.originalKey)}`)
         }
         const response = await axios.put('/api/portal/memory/my/ltm', { key, value })
         if (response.data && response.data.status === 'success') {
@@ -336,7 +336,7 @@ const executeDeleteLtm = async () => {
     showDeleteLtmConfirm.value = false
     if (!key) return
     try {
-        const response = await axios.delete(`/api/portal/memory/my/ltm/${key}`)
+        const response = await axios.delete(`/api/portal/memory/my/ltm/${encodeURIComponent(key)}`)
         if (response.data && response.data.status === 'success') {
             showToast('记忆偏好已删除', 'success')
             await fetchMyLtm()

@@ -812,13 +812,15 @@ async def update_my_ltm(
     return {"status": "success", "message": "偏好记忆已更新"}
 
 
-@router.delete("/my/ltm/{key}")
+@router.delete("/my/ltm/{key:path}")
 async def delete_my_ltm(
     key: str,
     current_user: Dict = Depends(require_api_key),
     _health: Dict = Depends(require_memory_vector_ready),
 ):
     """删除当前用户本人的某项长期记忆偏好键"""
+    if not key.strip():
+        raise HTTPException(status_code=400, detail="键名不能为空")
     uid = str(_current_uid(current_user))
     success = await ltm_service.delete_preference(uid, key)
     if not success:
@@ -980,6 +982,4 @@ async def consolidate_my_memories(
     except Exception as ex:
         logger.error(f"Failed to manually consolidate my memory {uid}: {ex}")
         raise HTTPException(status_code=500, detail=str(ex))
-
-
 

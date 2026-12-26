@@ -85,7 +85,7 @@ def test_download_and_share_show_the_clean_name():
     """下载保存名与分享弹窗显示名用干净名；后端仍按 path 定位，不受影响。"""
     source = _read()
     assert "name: displayFileName(item.name)," in source  # downloadWorkspaceFile
-    assert "shareTarget.value = { path: item.path, name: displayFileName(item.name)" in source
+    assert "shareTarget.value = {\n    path: item.path,\n    name: displayFileName(item.name)," in source
     assert "buildWorkspaceCanvasPayload(item.path, displayFileName(item.name))" in source
 
 

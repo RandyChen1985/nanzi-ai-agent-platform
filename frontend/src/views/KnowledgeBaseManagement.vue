@@ -10,6 +10,7 @@ import ConfirmModal from '../components/ConfirmModal.vue'
 import KnowledgeEditPolicyDialog from '../components/knowledge/KnowledgeEditPolicyDialog.vue'
 import KnowledgeFlowGuideBanner from '../components/knowledge/KnowledgeFlowGuideBanner.vue'
 import KnowledgeDisabledState from '../components/knowledge/KnowledgeDisabledState.vue'
+import KnowledgeConnectionState from '../components/knowledge/KnowledgeConnectionState.vue'
 import DocWorkspace from '../components/knowledge/DocWorkspace.vue'
 import ImageToMarkdownUploader from '../components/knowledge/ImageToMarkdownUploader.vue'
 import HeroSilhouette from '../components/common/HeroSilhouette.vue'
@@ -244,10 +245,10 @@ const syncing = ref(false)
 const creatingDataset = ref(false)
 const savingMetadata = ref(false)
 const engineStatus = ref<'checking' | 'connected' | 'disconnected'>('checking')
-const showErrorBanner = ref(true)
 const datasets = ref<KnowledgeBase[]>([])
 const errorMessage = ref('')
 const ragflowConfig = ref<RagFlowConfigSummary | null>(null)
+const workspaceRoot = ref<HTMLElement | null>(null)
 
 // 部门目录（只读）：用于「业务归属部门」选择器与左侧树部门分组。
 // 与部门管理页的 /departments/tree 分开取：知识库编辑者通常没有部门管理权限。
@@ -699,7 +700,16 @@ const canManagePermissions = computed(() => {
   return canManageDataset(selectedDataset.value)
 })
 const isKnowledgeEnabled = computed(() => ragflowConfig.value?.knowledge_base_enabled !== false)
-const isEngineReady = computed(() => isKnowledgeEnabled.value && engineStatus.value === 'connected' && !loading.value)
+const isEngineConnected = computed(() => engineStatus.value === 'connected')
+const isEngineReady = computed(() => isKnowledgeEnabled.value && isEngineConnected.value && !loading.value)
+
+/** 已连接后的列表刷新只是暂不可操作，不能误报成「引擎未连接」。 */
+const engineUnavailableNotice = (action: string) => {
+  if (isKnowledgeEnabled.value && isEngineConnected.value && loading.value) {
+    return '知识库列表正在刷新，请稍候'
+  }
+  return `知识库引擎未连接，暂不能${action}`
+}
 /**
  * 引擎连接状态的短文案：挂在标题行的小圆点旁边。
  *
@@ -803,21 +813,6 @@ const extractError = (err: unknown) => {
   return anyErr?.response?.data?.detail || anyErr?.response?.data?.message || anyErr?.message || '操作失败'
 }
 
-const friendlyRagFlowError = computed(() => {
-  if (!errorMessage.value) return ''
-  const lower = errorMessage.value.toLowerCase()
-  if (
-    lower.includes('ragflow') ||
-    lower.includes('bad gateway') ||
-    lower.includes('failed to connect') ||
-    lower.includes('configuration missing')
-  ) {
-    return '当前无法连接 RAGFlow 服务，请确认 RAGFlow 服务是否可访问、网关是否正常，以及系统配置中的 RAGFlow 地址/API Key 是否正确。'
-  }
-  return errorMessage.value
-}
-)
-
 const ragflowApiUrl = computed(() => ragflowConfig.value?.api_url || '未配置')
 const apiData = (response: any) => response?.data?.data ?? response?.data ?? []
 // 中英文逗号都认：手动粘贴或 AI 回填经常给中文逗号，
@@ -840,7 +835,7 @@ const resetForm = () => {
 
 const openCreate = () => {
   if (!isEngineReady.value) {
-    showToast('知识库引擎未连接，暂不能创建知识库', 'warning')
+    showToast(engineUnavailableNotice('创建知识库'), 'warning')
     return
   }
   resetForm()
@@ -853,7 +848,7 @@ const openCreate = () => {
 
 const openEdit = (dataset: KnowledgeBase) => {
   if (!isEngineReady.value) {
-    showToast('知识库引擎未连接，暂不能编辑知识库', 'warning')
+    showToast(engineUnavailableNotice('编辑知识库'), 'warning')
     return
   }
   // 从左侧树直接点「编辑」时，详情页可能还停在上一个库：datasetPermissions
@@ -939,16 +934,31 @@ const runAiAnalyze = async () => {
 }
 
 // 获取知识库列表
-const retryAfterError = async () => {
-  showErrorBanner.value = false
-  errorMessage.value = ''
-  await fetchDatasets()
+let datasetRequestSeq = 0
+let connectionAttempt = 0
+
+/**
+ * 连接失败只能由最新一次列表请求进入；旧请求的迟到回包会被 connectionAttempt 拦住。
+ * 独立数据源 fetchLibraryList 也走这里，避免第二条路径绕过断连空态。
+ */
+const markEngineDisconnected = (message: string) => {
+  connectionAttempt += 1
+  errorMessage.value = message
+  engineStatus.value = 'disconnected'
 }
 
-/** 引擎挂了但还能看到旧数据时置为 true，页面顶部提示"这是缓存" */
-const datasetsStale = ref(false)
+const retryConnection = async () => {
+  // 必须强制刷新：否则 60s 内的列表缓存可能仍是旧快照，会被误判成「已恢复」
+  await fetchDatasets(true)
+  if (!isEngineConnected.value) return
+  // 断连空态的标题随重连成功被卸载；把焦点交回刚恢复的工作台，别落回 body。
+  await nextTick()
+  workspaceRoot.value?.focus({ preventScroll: true })
+}
 
 const fetchDatasets = async (force = false) => {
+  const seq = ++datasetRequestSeq
+  const attempt = ++connectionAttempt
   if (!isKnowledgeEnabled.value) {
     datasets.value = []
     engineStatus.value = 'disconnected'
@@ -956,14 +966,23 @@ const fetchDatasets = async (force = false) => {
     return
   }
   loading.value = true
-  engineStatus.value = 'checking'
+  // 已确认连接后的刷新（写操作成功回刷、手动刷新）只进 loading，保留工作台；
+  // 初次检查、断连后的重试才进入 checking 空态。否则每次刷新/保存都会卸载子组件，
+  // 把文档页的视图模式、行菜单、重命名输入等本地状态一起丢掉。
+  if (engineStatus.value !== 'connected') engineStatus.value = 'checking'
   errorMessage.value = ''
   try {
     const response = await axios.get('/api/portal/ragflow/datasets', {
       params: { page_size: 5000, refresh: force ? 1 : 0 },
     })
+    if (seq !== datasetRequestSeq || attempt !== connectionAttempt) return
+    // 后端在 RAGFlow 抖动时会返回 stale 快照兜底；这不算连接成功，
+    // 继续渲染会让人把旧数据当成当前结果，必须按断连进入空态。
+    if (response.data?.stale === true) {
+      markEngineDisconnected('RAGFlow 服务暂时无法连接，未获取到最新知识库列表。')
+      return
+    }
     datasets.value = apiData(response)
-    datasetsStale.value = response.data?.stale === true
     engineStatus.value = 'connected'
     void loadOwnedDatasetQuota()
     void loadRecentVisits()
@@ -985,11 +1004,10 @@ const fetchDatasets = async (force = false) => {
       }
     }
   } catch (err) {
-    errorMessage.value = extractError(err)
-    engineStatus.value = 'disconnected'
-    showErrorBanner.value = true
+    if (seq !== datasetRequestSeq || attempt !== connectionAttempt) return
+    markEngineDisconnected(extractError(err))
   } finally {
-    loading.value = false
+    if (seq === datasetRequestSeq) loading.value = false
   }
 }
 
@@ -1456,6 +1474,7 @@ const LIBRARY_SORT_OPTIONS = [
 const fetchLibraryList = async () => {
   if (!listScope.value) return
   const seq = (libraryRequestSeq += 1)
+  const attempt = connectionAttempt
   libraryLoading.value = true
   try {
     const params: Record<string, string | number> = {
@@ -1479,7 +1498,15 @@ const fetchLibraryList = async () => {
     }
 
     const response = await axios.get('/api/portal/ragflow/datasets', { params })
-    if (seq !== libraryRequestSeq) return
+    if (seq !== libraryRequestSeq || attempt !== connectionAttempt) return
+    // 这个数据源也打同一个 /datasets 接口，stale 快照同样不能当成连接成功。
+    if (response.data?.stale === true) {
+      // 重连后 fetchDatasets 先回 connected，再异步拉本列表；清掉旧行，别先闪回旧数据。
+      libraryRows.value = []
+      libraryTotal.value = 0
+      markEngineDisconnected('RAGFlow 服务暂时无法连接，未获取到最新知识库列表。')
+      return
+    }
     libraryRows.value = apiData(response) as KnowledgeBase[]
     const total = Number(response.data?.total)
     libraryTotal.value = Number.isFinite(total) ? total : libraryRows.value.length
@@ -1491,10 +1518,12 @@ const fetchLibraryList = async () => {
       if (seq === libraryRequestSeq) void fetchLibraryList()
     }
   } catch (err) {
-    if (seq !== libraryRequestSeq) return
+    if (seq !== libraryRequestSeq || attempt !== connectionAttempt) return
     libraryRows.value = []
     libraryTotal.value = 0
-    showToast(extractError(err) || '知识库列表加载失败', 'error')
+    const message = extractError(err) || '知识库列表加载失败'
+    markEngineDisconnected(message)
+    showToast(message, 'error')
   } finally {
     if (seq === libraryRequestSeq) libraryLoading.value = false
   }
@@ -2367,7 +2396,7 @@ const isDeptGroupOpen = (group: DeptDatasetGroup): boolean => {
 
 const syncFromRagFlow = async () => {
   if (!isEngineReady.value) {
-    showToast('知识库引擎未连接，暂不能同步', 'warning')
+    showToast(engineUnavailableNotice('同步'), 'warning')
     return
   }
   syncing.value = true
@@ -2382,10 +2411,11 @@ const syncFromRagFlow = async () => {
     // 同步的语义就是「我要最新」，绕过 60s 列表缓存
     await fetchDatasets(true)
   } catch (err) {
-    errorMessage.value = extractError(err)
-    // 用户可能已关闭过横幅，失败时必须重新展开，否则只剩 3 秒 toast
-    showErrorBanner.value = true
-    showToast('从 RAGFlow 同步失败', 'error')
+    showToast(`从 RAGFlow 同步失败：${extractError(err)}`, 'error')
+    // 同步 POST 失败不直接等于失联（例如可能只是这一次同步请求报错）。
+    // 强制回拉一次最新列表做连接判定：真连不上会进入 disconnected 空态，
+    // 列表仍可取时保留工作台；toast 已带出本次同步的具体错误。
+    await fetchDatasets(true)
   } finally {
     syncing.value = false
   }
@@ -2402,7 +2432,7 @@ const fetchRagFlowConfig = async () => {
 
 const createDataset = async () => {
   if (!isEngineReady.value) {
-    showToast('知识库引擎未连接，暂不能创建知识库', 'warning')
+    showToast(engineUnavailableNotice('创建知识库'), 'warning')
     return
   }
   if (!form.value.name.trim()) {
@@ -2445,7 +2475,7 @@ const createDataset = async () => {
 
 const updateMetadata = async () => {
   if (!isEngineReady.value) {
-    showToast('知识库引擎未连接，暂不能保存元数据', 'warning')
+    showToast(engineUnavailableNotice('保存元数据'), 'warning')
     return
   }
   if (!selectedDatasetId.value) return
@@ -2685,7 +2715,7 @@ const deleteDatasetMessage = computed(() => {
 const confirmDeleteDataset = async () => {
   // 如果当前删除的是在 RAGFlow 中已失效的配置，允许跳过引擎连接校验直接清理
   if (!isEngineReady.value && !deletingDataset.value?.is_missing_in_ragflow) {
-    showToast('知识库引擎未连接，暂不能删除知识库', 'warning')
+    showToast(engineUnavailableNotice('删除知识库'), 'warning')
     return
   }
   if (!deletingDataset.value) return
@@ -2786,7 +2816,7 @@ const fetchDatasetDocumentsForUpload = async (dsId: string): Promise<KnowledgeDo
  */
 const uploadDocument = async () => {
   if (!isEngineReady.value) {
-    showToast('知识库引擎未连接，暂不能上传文档', 'warning')
+    showToast(engineUnavailableNotice('上传文档'), 'warning')
     return
   }
   if (uploadFiles.value.length === 0 || !selectedDatasetId.value) {
@@ -2928,7 +2958,7 @@ const runUpload = async (files: File[], replaceMap: Map<File, string>) => {
 
 const confirmDeleteDocument = async () => {
   if (!isEngineReady.value) {
-    showToast('知识库引擎未连接，暂不能删除文档', 'warning')
+    showToast(engineUnavailableNotice('删除文档'), 'warning')
     return
   }
   if (!deletingDocument.value || !selectedDatasetId.value) return
@@ -3070,7 +3100,7 @@ const isParseButtonDisabled = (doc?: KnowledgeDocument | null) => {
 const parseSingleDocument = async (docId: string) => {
   const dsId = selectedDatasetId.value
   if (!isEngineReady.value) {
-    showToast('知识库引擎未连接，暂不能解析文档', 'warning')
+    showToast(engineUnavailableNotice('解析文档'), 'warning')
     return
   }
   if (!dsId) return
@@ -4062,7 +4092,7 @@ const handleManualRefreshDocs = async () => {
 const reparsingDocId = ref('')
 const handleReparseDocument = async (doc: any) => {
   if (!isEngineReady.value) {
-    showToast('知识库引擎未连接，暂不能重新解析', 'warning')
+    showToast(engineUnavailableNotice('重新解析'), 'warning')
     return
   }
   reparsingDocId.value = doc.id
@@ -4086,6 +4116,31 @@ onUnmounted(() => {
   for (const dsId of datasetPollTimers.keys()) {
     stopDatasetPolling(dsId)
   }
+})
+
+watch(isEngineConnected, (connected) => {
+  if (connected) return
+  // 业务弹层挂在连接门禁之外：断连时若只藏掉工作台，它们仍会盖在空态上，
+  // 或者带着旧草稿/旧结果在重连后自己弹回来。这里统一关掉。
+  showCreateModal.value = false
+  showEditModal.value = false
+  showTransferOwnerModal.value = false
+  showGlobalAudit.value = false
+  showDiscover.value = false
+  applyingDataset.value = null
+  showAddPermissionModal.value = false
+  showEditPolicyDialog.value = false
+  renamingDoc.value = null
+  showChunksModal.value = false
+  showNewChunkForm.value = false
+  showDocPreview.value = false
+  showHelp.value = false
+  uploadConflicts.value = []
+  visibilityMenuOpen.value = false
+  chunkMenuOpen.value = false
+  deptMenuOpen.value = false
+  mobileToolbarMenuOpen.value = false
+  mobileDatasetMenu.value = null
 })
 
 // 运营分析页下钻：?dataset=<id> 直接定位到对应知识库
@@ -4174,9 +4229,10 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
     <template v-if="isKnowledgeEnabled">
     <!-- Header Section -->
     <!--
-      手机端（<768px）整块不渲染，由下面的紧凑工具条取代：
+      手机端（<768px）已连接工作台里整块不渲染，由下面的紧凑工具条取代：
       Dashboard 顶栏已经显示「知识库管理」，这里再摆一张大标题卡，等于把首屏 60px 送给一句重复文案。
       768px 起恢复原样——那时左栏与主区并排，页面确实需要一个标题锚点。
+      断连 / 连接中时改由下方单独的连接状态标题条承担定位，不复用这张大标题卡。
     -->
     <!-- base 里没有 gap-4：折叠态必须自己带上，否则 768–1023px 堆叠时两块会贴在一起（HEAD 是 gap-4） -->
     <div
@@ -4191,6 +4247,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
             知识库管理
           </h1>
           <button
+            v-if="isEngineConnected"
             type="button"
             class="hidden sm:flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-300 cursor-pointer"
             title="知识库设计规范与全流程指引"
@@ -4201,7 +4258,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
           </svg>
           </button>
           <button
-            v-if="!showKnowledgeFlowGuide"
+            v-if="isEngineConnected && !showKnowledgeFlowGuide"
             type="button"
             class="hidden sm:inline shrink-0 whitespace-nowrap text-xs font-medium text-gray-500 underline-offset-2 transition-colors hover:text-primary hover:underline cursor-pointer"
             title="重新展开知识库全流程指引"
@@ -4256,17 +4313,19 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
         引擎状态已经移到标题行（正常态只留一个圆点），不在这里占位；
         同步按钮也不在这里：概览面板右上角已有同一个入口，两处并排纯属重复。
       -->
-      <div class="relative z-10 flex shrink-0 items-center gap-2 lg:gap-3">
+      <div v-if="isEngineConnected" class="relative z-10 flex shrink-0 items-center gap-2 lg:gap-3">
         <button
           type="button"
-          class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-600 transition-all hover:bg-gray-50 lg:h-auto lg:w-auto lg:px-4 lg:py-2"
+          class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-600 transition-all hover:bg-gray-50 lg:h-auto lg:w-auto lg:px-4 lg:py-2 disabled:cursor-wait disabled:opacity-60"
           aria-label="刷新知识库列表"
+          :disabled="loading"
+          :aria-busy="loading"
           @click="fetchDatasets(true)"
         >
-          <svg class="h-5 w-5 lg:hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+          <svg class="h-5 w-5 lg:hidden" :class="{ 'animate-spin': loading }" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
           </svg>
-          <span class="hidden whitespace-nowrap text-sm font-medium lg:inline">刷新</span>
+          <span class="hidden whitespace-nowrap text-sm font-medium lg:inline">{{ loading ? '刷新中…' : '刷新' }}</span>
         </button>
         <button
           v-if="isAdmin"
@@ -4298,7 +4357,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
 
     <!-- 知识库 5 步全流程指引横幅 -->
     <KnowledgeFlowGuideBanner
-      v-if="showKnowledgeFlowGuide"
+      v-if="isEngineConnected && showKnowledgeFlowGuide"
       :engine-status="engineStatus"
       :is-engine-ready="isEngineReady"
       :ragflow-api-url="ragflowApiUrl"
@@ -4307,35 +4366,48 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
       @dismiss="dismissKnowledgeFlowGuide"
     />
 
-    <!-- Error Banner -->
-    <div v-if="errorMessage && showErrorBanner" class="relative rounded-2xl border border-amber-200 bg-amber-50 p-4 pr-10 text-sm text-amber-800 shadow-sm flex items-start gap-3">
-      <svg class="w-5 h-5 text-amber-500 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-      </svg>
-      <div>
-        <div class="font-semibold text-amber-900">RAGFlow 服务连通性故障</div>
-        <div class="mt-1 text-amber-800/90">{{ friendlyRagFlowError }}</div>
-        <div class="mt-2 text-xs font-mono text-amber-700 bg-amber-100/50 p-2 rounded-lg">
-          <div>连接地址: <a :href="ragflowApiUrl" target="_blank" rel="noopener noreferrer" :title="ragflowApiUrl" class="hover:underline truncate max-w-[200px] sm:max-w-[300px] inline-block align-bottom">{{ ragflowApiUrl }}</a></div>
-          <div class="mt-0.5">错误日志: {{ errorMessage }}</div>
+    <!--
+      手机端非连接态仍保留页头定位：原紧凑工具条会被连接状态门禁隐藏，
+      不能只剩一张没有标题的故障卡。状态文案与桌面页头共用一个口径。
+    -->
+    <div
+      v-if="isPhone && !isEngineConnected"
+      class="hero-surface relative flex items-center justify-between gap-3 rounded-2xl border border-gray-200/80 bg-white p-4 shadow-sm"
+    >
+      <HeroSilhouette variant="books" />
+      <div class="relative z-10 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <h1 class="text-xl font-bold tracking-tight text-gray-900">知识库管理</h1>
+        <div
+          class="flex items-center gap-1.5"
+          role="status"
+          :aria-label="engineStatusAriaLabel"
+        >
+          <span
+            class="inline-block h-2 w-2 shrink-0 rounded-full transition-colors"
+            :class="engineStatus === 'checking' ? 'animate-pulse bg-blue-500' : 'bg-amber-500'"
+          />
+          <span
+            v-if="engineStatusHint"
+            class="whitespace-nowrap text-xs font-medium"
+            :class="engineStatus === 'checking' ? 'text-primary' : 'text-amber-600'"
+          >{{ engineStatusHint }}</span>
         </div>
       </div>
-      <!-- 右上角操作区 -->
-      <div class="absolute top-3.5 right-3.5 flex items-center gap-1">
-        <button
-          @click="retryAfterError"
-          class="rounded-lg border border-amber-300 bg-white/70 px-2.5 py-1 text-xs font-semibold text-amber-700 hover:bg-amber-100 transition-colors"
-          title="重新加载知识库列表"
-        >
-          重试
-        </button>
-        <button @click="showErrorBanner = false" class="p-1 text-amber-500 hover:text-amber-700 transition-colors" title="关闭">
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        </button>
-      </div>
     </div>
+
+    <!--
+      引擎未确认连通时，整块工作台让位给唯一空态：
+      不展示左栏、配额、缓存统计、旧空态、筛选器与新建 / 同步入口，
+      避免把旧数据当成当前结果；确认 connected 后才恢复原工作台。
+    -->
+    <KnowledgeConnectionState
+      v-if="!isEngineConnected"
+      :status="engineStatus === 'checking' ? 'checking' : 'disconnected'"
+      :error-message="errorMessage"
+      :ragflow-api-url="ragflowApiUrl"
+      :api-key-configured="ragflowConfig?.api_key_configured === true"
+      @retry="retryConnection"
+    />
 
     <!--
       手机端（<768px）紧凑工具条。
@@ -4346,7 +4418,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
       左栏整块移进底部抽屉后，这里仍是唯一的显式切换入口。
     -->
     <div
-      v-if="isPhone"
+      v-if="isPhone && isEngineConnected"
       class="relative flex items-center gap-2 rounded-2xl border border-gray-200/80 bg-white p-1.5 shadow-sm md:hidden"
     >
       <button
@@ -4375,15 +4447,17 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
 
       <div class="flex shrink-0 items-center gap-1.5">
         <!-- 刷新：引擎状态缩成右上角一个小点。桌面端那个圆点挂在标题行，手机端随 hero 一起收走了；
-             断连时概览里的琥珀色提示条负责把话说清楚，这里只留「有没有连上」的一眼判断。 -->
+             断连 / 连接中时工具条整体不渲染，由连接状态标题条和 KnowledgeConnectionState 空态说明。 -->
         <button
           type="button"
-          class="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-600 transition-colors active:bg-gray-50"
+          class="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-600 transition-colors active:bg-gray-50 disabled:opacity-60"
           aria-label="刷新知识库列表"
           :title="`刷新知识库列表（${engineStatusAriaLabel}）`"
+          :disabled="loading"
+          :aria-busy="loading"
           @click="fetchDatasets(true)"
         >
-          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+          <svg class="h-4 w-4" :class="{ 'animate-spin': loading }" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
           </svg>
           <span
@@ -4479,7 +4553,14 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
 
     <!-- Main Workspace Layout -->
     <!-- 导航与主区同属一张卡片：分开两张卡会在中间留出一道缝，视线被判成两个区域 -->
-    <div class="relative flex flex-col lg:flex-row min-h-[calc(100vh-16rem)] items-stretch rounded-2xl border border-gray-200 bg-white shadow-sm overflow-hidden">
+    <div
+      v-if="isEngineConnected"
+      class="relative flex flex-col lg:flex-row min-h-[calc(100vh-16rem)] items-stretch rounded-2xl border border-gray-200 bg-white shadow-sm overflow-hidden focus:outline-none"
+      ref="workspaceRoot"
+      role="region"
+      aria-label="知识库工作台"
+      tabindex="-1"
+    >
       
       <!-- Left Side: Knowledge base & Document tree navigation -->
       <!-- 手机端（<768px）抽屉遮罩与抽屉本体必须一起 Teleport 到 body：
@@ -4509,15 +4590,6 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
             class="rounded-lg bg-gray-100 px-3 py-1 text-[11.5px] font-semibold text-gray-600 transition-colors active:bg-gray-200"
             @click="navCollapsed = true"
           >关闭</button>
-        </div>
-        <!-- 引擎挂了但本地有上次快照：明确告诉用户"这是旧数据"，别让他以为库真的被删了 -->
-        <div
-          v-if="datasetsStale"
-          class="mx-3 mt-3 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-700 flex items-start gap-2"
-        >
-          <span class="shrink-0">⚠</span>
-          <span class="flex-1 leading-relaxed">知识库引擎连接异常，当前展示的是上次成功获取的数据，可能不是最新。</span>
-          <button type="button" class="shrink-0 font-semibold hover:underline" @click="fetchDatasets(true)">刷新</button>
         </div>
         <div class="p-4 border-b border-gray-100/80 bg-gray-50/50">
           <div class="mb-2 flex items-center justify-between px-0.5">
@@ -5563,14 +5635,6 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
                 @click="syncFromRagFlow"
               >从 RAGFlow 同步</button>
             </div>
-          </div>
-
-          <!-- 引擎断开时概览读的是缓存，必须说清楚，否则会让人以为数据是新的 -->
-          <div
-            v-if="engineStatus !== 'connected'"
-            class="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800"
-          >
-            知识库引擎当前未连接，{{ engineStatus === 'checking' ? '正在检查连接状态' : '下列数字来自上一次成功拉取的缓存' }}。
           </div>
 
           <!-- 一个库都没有：先引导建库，别摆一排 0 -->

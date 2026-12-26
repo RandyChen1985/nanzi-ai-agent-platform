@@ -128,6 +128,9 @@ def _serialize(row: Any, secret: Optional[str]) -> Dict[str, Any]:
         "mime_type": row.mime_type or "",
         "access_mode": row.access_mode,
         "watermark_enabled": True if raw_watermark is None else bool(raw_watermark),
+        "source_scope": share_service.normalize_source_scope(getattr(row, "source_scope", None)),
+        "team_space_id": getattr(row, "team_space_id", None),
+        "share_kind": share_service.normalize_share_kind(getattr(row, "share_kind", None)),
         "content_mode": share_service.normalize_content_mode(getattr(row, "content_mode", None)),
         "viewer_options": share_service.normalize_viewer_options(
             getattr(row, "viewer_options", None)
@@ -191,6 +194,8 @@ async def list_shares(
         max_length=1024,
         description="只返回该文件的链接（相对我的工作区根，如 docs/报表.xlsx）",
     ),
+    source_scope: Optional[Literal["personal", "team"]] = None,
+    team_space_id: Optional[str] = None,
     user_info: Dict[str, Any] = Depends(require_api_key),
     db: AsyncSession = Depends(get_db_session),
 ):
@@ -202,7 +207,12 @@ async def list_shares(
     user_id, _username = _current_user(user_info)
     try:
         rows = await share_service.list_shares(
-            db, user_id=user_id, include_revoked=include_revoked, rel_path=rel_path
+            db,
+            user_id=user_id,
+            include_revoked=include_revoked,
+            rel_path=rel_path,
+            source_scope=source_scope,
+            team_space_id=team_space_id,
         )
     except share_service.FileShareTargetError as exc:
         # 只可能是 rel_path 不合法（含 .. / 绝对路径 / 空段）——回 400 而不是「查不到」，

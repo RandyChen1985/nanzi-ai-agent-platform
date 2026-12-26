@@ -1,0 +1,1105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>知识库管理 · RAGFlow 断连空态原型</title>
+<meta name="prototype-kind" content="交互原型">
+<style>
+:root{
+  --canvas:#f2f5f9;
+  --surface:#ffffff;
+  --ink:#172235;
+  --ink-2:#334155;
+  --muted:#64748b;
+  --faint:#8491a3;
+  --line:#e2e8f0;
+  --line-strong:#d5deeb;
+  --blue:#1677ff;
+  --blue-hover:#4096ff;
+  --blue-active:#0958d9;
+  --blue-soft:#eef5ff;
+  --blue-border:#cfe0ff;
+  --amber:#b45309;
+  --amber-soft:#fff7e7;
+  --amber-border:#efd2a0;
+  --green:#047857;
+  --green-soft:#ecfdf5;
+  --green-border:#a7f3d0;
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"SFMono-Regular",Menlo,Monaco,Consolas,monospace;
+  --shadow:0 1px 2px rgba(15,23,42,.05),0 10px 28px -24px rgba(15,23,42,.28);
+}
+*{box-sizing:border-box}
+html{color-scheme:light}
+body{
+  margin:0;
+  min-height:100vh;
+  color:var(--ink);
+  background:radial-gradient(1100px 380px at 50% -140px,#ffffff 0%,rgba(255,255,255,0) 70%),#e8edf4;
+  font:14px/1.55 var(--sans);
+  -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
+}
+button,input{font:inherit}
+button{color:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+[hidden]{display:none!important}
+::selection{background:#d8e6ff}
+svg{display:block}
+h1,h2,h3,p,dl,dd{margin:0}
+
+/* ---------- 原型评审栏（不属于产品界面） ---------- */
+.review-bar{
+  position:sticky;
+  top:0;
+  z-index:80;
+  display:flex;
+  align-items:center;
+  gap:20px;
+  min-height:54px;
+  padding:9px 26px;
+  color:#d5e2f2;
+  background:linear-gradient(90deg,rgba(73,151,255,.14) 0,rgba(73,151,255,0) 35%),#0d1a2d;
+  border-bottom:1px solid rgba(173,204,240,.14);
+  box-shadow:0 4px 18px rgba(7,16,30,.16);
+}
+.review-id{display:flex;align-items:center;gap:10px;min-width:0;white-space:nowrap}
+.review-id strong{font-size:13px;font-weight:660;color:#f2f7ff;letter-spacing:.005em}
+.review-kicker{
+  display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:999px;
+  color:#9bcaff;background:rgba(74,152,255,.13);border:1px solid rgba(116,180,255,.28);
+  font-size:10px;font-weight:650;letter-spacing:.06em;
+}
+.mode-switch{
+  display:inline-flex;gap:2px;padding:3px;border-radius:10px;
+  background:#182b43;border:1px solid #2b4260;
+}
+.mode-switch button{
+  border:0;background:transparent;border-radius:7px;padding:6px 13px;
+  color:#a9bbd1;font-size:12px;line-height:1.25;white-space:nowrap;
+  transition:background .16s,color .16s;
+}
+.mode-switch button:hover{color:#edf4ff}
+.mode-switch button[aria-pressed="true"]{
+  color:#17376e;background:#f7fbff;font-weight:680;box-shadow:0 1px 4px rgba(0,0,0,.2);
+}
+.mode-note{margin-left:auto;color:#92a7c0;font-size:11.5px;line-height:1.5;text-align:right}
+.review-bar :focus-visible{outline-color:#a6ceff}
+
+/* ---------- 原型画布 ---------- */
+.review-stage{max-width:1480px;margin:0 auto;padding:22px 26px 44px}
+.app-canvas{
+  position:relative;
+  padding:22px;
+  border:1px solid #dbe3ee;
+  border-radius:22px;
+  background:linear-gradient(180deg,#f9fbfd 0,var(--canvas) 50%,#f1f4f8 100%);
+  box-shadow:0 20px 60px -38px rgba(15,23,42,.38);
+}
+.app-content{display:flex;flex-direction:column;gap:18px}
+
+/* ---------- 页头（沿用现网书架剪影配方） ---------- */
+.hero-surface{
+  position:relative;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:20px;
+  min-height:74px;
+  padding:14px 20px;
+  border:1px solid rgba(226,232,240,.9);
+  border-radius:16px;
+  background-color:#fff;
+  background-image:
+    radial-gradient(120% 160% at 88% -30%,rgba(22,119,255,.07) 0%,rgba(22,119,255,0) 58%),
+    linear-gradient(105deg,#fff 0%,#fdfeff 46%,#f7faff 100%);
+  box-shadow:0 1px 2px rgba(15,23,42,.05);
+}
+.hero-silhouette{
+  position:absolute;
+  left:0;right:0;bottom:0;
+  z-index:0;
+  width:100%;height:46px;
+  color:#1677ff;
+  opacity:.11;
+  pointer-events:none;
+  clip-path:inset(0 round 0 0 16px 16px);
+  -webkit-mask-image:linear-gradient(90deg,transparent 0%,#000 6%,#000 94%,transparent 100%);
+  mask-image:linear-gradient(90deg,transparent 0%,#000 6%,#000 94%,transparent 100%);
+}
+.hero-copy{position:relative;z-index:1;min-width:0}
+.hero-heading{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+.hero-heading h1{font-size:24px;line-height:1.25;font-weight:720;letter-spacing:-.035em;color:#111c30}
+.hero-status{
+  display:inline-flex;align-items:center;gap:7px;
+  font-size:12px;font-weight:620;line-height:1.4;white-space:nowrap;
+  transition:color .18s;
+}
+.hero-status[data-status="failed"]{color:var(--amber)}
+.hero-status[data-status="checking"]{color:#1a67d8}
+.hero-status[data-status="connected"]{color:var(--green)}
+.status-dot{width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 0 3px color-mix(in srgb,currentColor 12%,transparent)}
+.hero-status[data-status="checking"] .status-dot{animation:ping 1.25s ease-in-out infinite}
+.hero-actions{position:relative;z-index:1;display:flex;align-items:center;gap:8px;flex-shrink:0}
+.h-btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  height:36px;padding:0 12px;
+  border:1px solid var(--line-strong);border-radius:10px;
+  background:#fff;color:#506077;font-size:12.5px;font-weight:620;white-space:nowrap;
+  transition:background .15s,border-color .15s,color .15s,box-shadow .15s;
+}
+.h-btn:hover{background:#f8fafd;border-color:#c5d1e1;color:#26364d}
+.h-btn--icon{width:36px;padding:0}
+.h-btn--primary{background:var(--blue);border-color:var(--blue);color:#fff;box-shadow:0 6px 14px -11px rgba(22,119,255,.8)}
+.h-btn--primary:hover{background:var(--blue-hover);border-color:var(--blue-hover);color:#fff}
+.h-btn svg{width:16px;height:16px;flex-shrink:0}
+
+/* ---------- 共用状态空态 ---------- */
+.state-panel{
+  min-height:clamp(430px,calc(100vh - 300px),620px);
+  border:1px solid var(--line);
+  border-radius:16px;
+  background:var(--surface);
+  box-shadow:var(--shadow);
+}
+.state-card{
+  position:relative;
+  display:flex;align-items:center;justify-content:center;
+  padding:40px 28px;
+  overflow:hidden;
+}
+.state-card::before{
+  content:"";
+  position:absolute;left:50%;top:39%;
+  width:480px;height:270px;
+  transform:translate(-50%,-50%);
+  background:radial-gradient(ellipse,rgba(22,119,255,.07),rgba(22,119,255,0) 68%);
+  pointer-events:none;
+}
+.state-inner{
+  position:relative;z-index:1;
+  display:flex;flex-direction:column;align-items:center;
+  width:100%;max-width:620px;
+  text-align:center;
+}
+.state-inner h2{
+  font-size:22px;line-height:1.35;font-weight:700;letter-spacing:-.02em;color:#111c30;
+}
+.state-inner h2:focus{outline:none}
+.state-desc{
+  max-width:520px;margin-top:9px;
+  font-size:13.5px;line-height:1.75;color:var(--muted);
+}
+.state-actions{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:10px;margin-top:22px}
+.state-foot{margin-top:14px;font-size:11.5px;line-height:1.6;color:#75859a}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  height:38px;padding:0 16px;
+  border:1px solid transparent;border-radius:10px;
+  font-size:13px;font-weight:650;line-height:1.2;white-space:nowrap;
+  transition:background .15s,border-color .15s,color .15s,box-shadow .15s,transform .1s;
+}
+.btn:active{transform:translateY(1px)}
+.btn svg{width:15px;height:15px;flex-shrink:0}
+.btn--primary{background:var(--blue);border-color:var(--blue);color:#fff;box-shadow:0 7px 16px -12px rgba(22,119,255,.85)}
+.btn--primary:hover{background:var(--blue-active);border-color:var(--blue-active)}
+.btn--ghost{background:#fff;border-color:var(--line-strong);color:#42536a}
+.btn--ghost:hover{background:#f8fafd;border-color:#c3d0e0;color:#22334b}
+
+/* ---------- 断连插画：知识库 ⇠×⇢ RAGFlow ---------- */
+.connection-art{
+  position:relative;
+  display:flex;align-items:flex-start;justify-content:center;
+  margin-bottom:24px;
+  --node:64px;
+  --wire:108px;
+}
+.connection-art::before{
+  content:"";
+  position:absolute;left:50%;top:32px;
+  width:330px;height:90px;
+  transform:translate(-50%,-50%);
+  background:radial-gradient(closest-side,rgba(22,119,255,.1),rgba(22,119,255,0));
+  filter:blur(2px);
+  pointer-events:none;
+}
+.art-node{position:relative;z-index:1;width:78px;text-align:center}
+.art-icon{
+  display:grid;place-items:center;
+  width:var(--node);height:var(--node);margin:0 auto;
+  border:1px solid #d7e4f6;border-radius:18px;
+  background:linear-gradient(160deg,#fff 0%,#f2f7ff 100%);
+  color:#2d6bc7;
+  box-shadow:0 12px 24px -18px rgba(22,119,255,.55),inset 0 1px 0 #fff;
+}
+.art-icon svg{width:28px;height:28px}
+.art-node[data-side="engine"] .art-icon{color:#586f90;background:linear-gradient(160deg,#fff 0%,#f6f9ff 100%)}
+.art-node > span{display:block;margin-top:7px;font-size:11.5px;font-weight:640;line-height:1.4;color:#66768c;letter-spacing:.005em}
+.art-wire{position:relative;z-index:1;display:flex;align-items:center;width:var(--wire);height:var(--node);gap:4px;margin:0 2px}
+.art-wire-seg{
+  flex:1;height:2px;
+  background:repeating-linear-gradient(90deg,#c3d2e5 0 5px,transparent 5px 10px);
+}
+.art-break{
+  display:grid;place-items:center;flex:0 0 auto;
+  width:26px;height:26px;
+  border:1px solid var(--amber-border);border-radius:50%;
+  background:var(--amber-soft);color:var(--amber);
+  box-shadow:0 0 0 5px #fff;
+}
+.art-break svg{width:13px;height:13px}
+.art-break--checking{border-color:var(--blue-border);background:var(--blue-soft);color:var(--blue)}
+.mini-spinner{
+  width:14px;height:14px;border-radius:50%;
+  border:2px solid #cbe0ff;border-top-color:var(--blue);
+  animation:spin .8s linear infinite;
+}
+.connection-art[data-art="checking"] .art-wire-seg{
+  background:repeating-linear-gradient(90deg,#90bcf8 0 5px,transparent 5px 10px);
+  background-size:20px 2px;
+  animation:wireflow 1.15s linear infinite;
+}
+
+/* ---------- 连接诊断 ---------- */
+.diagnostics{width:100%;max-width:566px;margin-top:13px;text-align:center}
+.diagnostics summary{
+  display:inline-flex;align-items:center;gap:3px;
+  padding:6px 9px;border-radius:8px;
+  color:#5f7086;font-size:12px;font-weight:600;line-height:1.4;
+  list-style:none;cursor:pointer;user-select:none;
+  transition:background .15s,color .15s;
+}
+.diagnostics summary::-webkit-details-marker{display:none}
+.diagnostics summary:hover{background:#f5f8fc;color:#334155}
+.diagnostics summary svg{width:14px;height:14px;transition:transform .18s}
+.diagnostics[open] summary svg{transform:rotate(180deg)}
+.diag-body{margin-top:7px;padding:14px 16px 12px;border:1px solid var(--line);border-radius:12px;background:#f8fafc;text-align:left}
+.diag-row{display:grid;grid-template-columns:78px minmax(0,1fr);gap:10px;padding:6px 0;border-top:1px solid #eaf0f6;font-size:12px;line-height:1.55}
+.diag-row:first-child{padding-top:0;border-top:0}
+.diag-row dt{color:#7a899c}
+.diag-row dd{min-width:0;color:#3e5069;overflow-wrap:anywhere}
+.diag-row code{font:11.5px/1.6 var(--mono);color:#334155}
+.diag-row .key-ok{display:inline-flex;align-items:center;gap:5px;color:var(--green);font-weight:600}
+.diag-row .key-ok::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+.diag-copy{
+  display:inline-flex;align-items:center;gap:5px;margin-top:7px;padding:4px 7px;
+  border:0;border-radius:7px;background:transparent;color:#5b6e86;font-size:11.5px;font-weight:600;
+}
+.diag-copy:hover{background:#eaf0f8;color:#334155}
+.diag-copy svg{width:13px;height:13px}
+
+/* ---------- 已恢复：正常工作台仅作对照 ---------- */
+.workspace-mock{display:flex;overflow:hidden;padding:0}
+.kb-sidebar{
+  width:224px;flex-shrink:0;padding:16px 12px 14px;
+  border-right:1px solid #edf1f6;
+  background:linear-gradient(180deg,#fbfcfe 0,#f8fafd 100%);
+}
+.side-caption{padding:0 4px;color:#8a97a9;font-size:10.5px;font-weight:700;letter-spacing:.07em}
+.side-search{
+  display:flex;align-items:center;gap:7px;height:34px;margin-top:9px;padding:0 10px;
+  border:1px solid var(--line);border-radius:9px;background:#fff;color:#8795a8;
+}
+.side-search svg{width:14px;height:14px;flex-shrink:0}
+.side-search input{width:100%;min-width:0;padding:0;border:0;outline:none;background:transparent;color:#2a3950;font-size:12px}
+.side-search input::placeholder{color:#94a1b3}
+.side-search:focus-within{border-color:#9cc4fb;box-shadow:0 0 0 3px rgba(22,119,255,.09)}
+.side-nav{display:flex;flex-direction:column;gap:3px;margin-top:10px}
+.side-item{
+  display:flex;align-items:center;gap:8px;width:100%;height:34px;padding:0 9px;
+  border:0;border-radius:8px;background:transparent;color:#4d5f76;font-size:12px;font-weight:560;text-align:left;
+  transition:background .14s,color .14s;
+}
+.side-item svg{width:15px;height:15px;flex-shrink:0;color:#7d8da2}
+.side-item span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side-item b{font-size:11px;font-weight:650;color:#91a0b3;font-variant-numeric:tabular-nums}
+.side-item:hover{background:#eef4fc;color:#274563}
+.side-item.is-active{background:#eaf3ff;color:#0e5cc7;font-weight:680}
+.side-item.is-active svg{color:#1677ff}
+.side-block{margin-top:17px;padding-top:14px;border-top:1px solid #edf1f6}
+.scope-tabs{display:flex;flex-wrap:wrap;gap:5px 10px;margin-top:9px;padding:0 4px}
+.scope-tab{display:inline-flex;align-items:center;gap:4px;color:#64748b;font-size:11px;font-weight:570;white-space:nowrap}
+.scope-tab b{font-size:10.5px;color:#93a1b3;font-variant-numeric:tabular-nums}
+.scope-tab.is-active{color:var(--blue);font-weight:650}
+.scope-tab.is-active b{color:#5a9cf5}
+.kb-content{flex:1;min-width:0;padding:20px 22px 18px}
+.kb-heading-row{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding-bottom:14px;border-bottom:1px solid #edf1f6}
+.kb-heading-row h2{font-size:18px;line-height:1.35;font-weight:700;letter-spacing:-.02em;color:#132034}
+.kb-heading-row h2:focus{outline:none}
+.kb-summary{display:flex;flex-wrap:wrap;align-items:center;margin-top:4px;color:#718096;font-size:11.5px;line-height:1.6}
+.kb-summary > span{white-space:nowrap}
+.kb-summary strong{color:#40516a;font-weight:650;font-variant-numeric:tabular-nums}
+.kb-summary i{margin:0 3px;color:#b1bdca;font-style:normal}
+.kb-head-actions{display:flex;flex-shrink:0;align-items:center;gap:8px}
+.kb-btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;height:31px;padding:0 10px;
+  border:1px solid var(--line-strong);border-radius:8px;background:#fff;color:#4b5e78;font-size:11.5px;font-weight:630;white-space:nowrap;
+  transition:background .15s,border-color .15s,color .15s;
+}
+.kb-btn:hover{background:#f8fafd;border-color:#c4d2e3}
+.kb-btn--primary{background:var(--blue);border-color:var(--blue);color:#fff}
+.kb-btn--primary:hover{background:var(--blue-active);border-color:var(--blue-active);color:#fff}
+.kb-btn svg{width:13px;height:13px}
+.kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:14px}
+.kpi-card{
+  display:flex;align-items:center;gap:10px;min-width:0;padding:12px 12px 11px;
+  border:1px solid #e4ebf3;border-radius:12px;
+  background:linear-gradient(180deg,#fbfdff 0,#fff 80%);
+}
+.kpi-icon{display:grid;place-items:center;flex:0 0 auto;width:34px;height:34px;border-radius:10px;background:#edf5ff;color:#2d6bc7}
+.kpi-icon svg{width:17px;height:17px}
+.kpi-icon[data-tone="green"]{background:#eafaf2;color:#0b8f68}
+.kpi-icon[data-tone="amber"]{background:#fff5e5;color:#b86612}
+.kpi-meta{min-width:0}
+.kpi-label{font-size:10.5px;line-height:1.4;color:#7b8a9e;white-space:nowrap}
+.kpi-value{margin-top:2px;font-size:21px;line-height:1.15;font-weight:720;letter-spacing:-.02em;color:#1c2d45;font-variant-numeric:tabular-nums}
+.recent-card{margin-top:13px;border:1px solid #e3eaf2;border-radius:12px;overflow:hidden}
+.recent-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 13px;border-bottom:1px solid #edf1f6;background:#fbfcfe}
+.recent-head h3{font-size:12.5px;font-weight:680;color:#263a54}
+.recent-head span{font-size:10.5px;color:#8a98aa}
+.kb-list{display:flex;flex-direction:column}
+.kb-row{
+  display:grid;grid-template-columns:34px minmax(0,1fr) 70px 125px 14px;align-items:center;gap:10px;
+  width:100%;padding:10px 13px;border:0;border-top:1px solid #eff2f6;background:#fff;text-align:left;
+  transition:background .14s;
+}
+.kb-row:first-child{border-top:0}
+.kb-row:hover{background:#f8fbff}
+.kb-avatar{
+  display:grid;place-items:center;width:30px;height:30px;border-radius:9px;
+  background:#ecf4ff;color:#2567c1;font-size:12px;font-weight:700;
+}
+.kb-avatar[data-tone="green"]{background:#eaf8f2;color:#0d866b}
+.kb-avatar[data-tone="violet"]{background:#f2effc;color:#6d54b4}
+.kb-info{display:flex;flex-direction:column;min-width:0;gap:2px}
+.kb-info strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:650;color:#263a54}
+.kb-info small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;color:#8492a5}
+.kb-stat{display:flex;flex-direction:column;gap:1px;font-variant-numeric:tabular-nums}
+.kb-stat strong{font-size:13px;font-weight:680;color:#374b65}
+.kb-stat small{font-size:10px;color:#8b99ab}
+.kb-scope{display:flex;flex-direction:column;align-items:flex-start;gap:3px}
+.scope-badge{display:inline-flex;align-items:center;height:22px;padding:0 7px;border-radius:6px;background:#eaf3ff;color:#2664bd;font-size:10.5px;font-weight:620;white-space:nowrap}
+.scope-badge[data-tone="team"]{background:#f0edfb;color:#6a55a2}
+.scope-badge[data-tone="private"]{background:#f2f6fa;color:#63748a}
+.kb-scope small{font-size:10px;color:#8d9aad;white-space:nowrap}
+.kb-go{color:#b4c0cf;font-size:18px;line-height:1}
+.kb-empty{padding:28px 14px;text-align:center;color:#7c8ca1;font-size:12px}
+
+/* ---------- 原型说明 ---------- */
+.prototype-notes{padding:26px 6px 0}
+.notes-head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.notes-kicker{font-size:11px;font-weight:650;color:#7d8ea3;letter-spacing:.02em;white-space:nowrap}
+.notes-head h2{font-size:15px;font-weight:680;letter-spacing:-.01em;color:#263951}
+.notes-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;padding-top:15px;border-top:1px solid #d8e1ec}
+.notes-grid p{color:#65768c;font-size:12px;line-height:1.75}
+.notes-grid strong{display:block;margin-bottom:3px;color:#31455e;font-size:12.5px;font-weight:680}
+.notes-foot{margin-top:15px;color:#8595a9;font-size:11px;line-height:1.6}
+
+/* ---------- 配置指引抽屉 ---------- */
+.drawer-layer{position:fixed;inset:0;z-index:200}
+.drawer-scrim{position:absolute;inset:0;width:100%;height:100%;border:0;background:rgba(12,24,40,.44);backdrop-filter:blur(2px);cursor:default}
+.guide-drawer{
+  position:absolute;right:0;top:0;bottom:0;
+  display:flex;flex-direction:column;
+  width:min(460px,100vw);
+  background:#fff;
+  border-left:1px solid rgba(226,232,240,.8);
+  box-shadow:-20px 0 64px rgba(8,20,36,.2);
+  animation:drawer-in .22s cubic-bezier(.16,1,.3,1) both;
+}
+.guide-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:24px 24px 17px;border-bottom:1px solid var(--line)}
+.guide-kicker{margin-bottom:5px;color:#7b8da4;font-size:11px;font-weight:650;letter-spacing:.03em}
+.guide-head h2{font-size:20px;line-height:1.35;font-weight:700;letter-spacing:-.02em;color:#132034}
+.close-btn{
+  display:grid;place-items:center;flex:0 0 auto;width:30px;height:30px;margin:-3px -5px 0 0;
+  border:0;border-radius:8px;background:transparent;color:#7a8ba0;
+}
+.close-btn:hover{background:#f1f5fa;color:#32465e}
+.close-btn svg{width:17px;height:17px}
+.guide-body{flex:1;min-height:0;overflow-y:auto;padding:20px 24px}
+.guide-intro{color:#61738a;font-size:12.5px;line-height:1.75}
+.guide-steps{display:flex;flex-direction:column;gap:18px;margin:19px 0 0;padding:0;list-style:none;counter-reset:step}
+.guide-steps li{position:relative;padding-left:34px;counter-increment:step}
+.guide-steps li::before{
+  content:counter(step);position:absolute;left:0;top:1px;
+  display:grid;place-items:center;width:23px;height:23px;border-radius:50%;
+  border:1px solid #c9dcf8;background:#f1f7ff;color:#1765ce;font-size:11px;font-weight:700;
+}
+.step-title{font-size:13px;font-weight:680;color:#263a54;line-height:1.5}
+.guide-steps p{margin-top:3px;color:#6a7c92;font-size:12px;line-height:1.7}
+.guide-url{
+  display:inline-block;max-width:100%;margin-top:8px;padding:6px 9px;border:1px solid #dce6f3;border-radius:7px;
+  background:#f8fafd;color:#3a506d;font:11.5px/1.6 var(--mono);overflow-wrap:anywhere;
+}
+.guide-current{margin-top:23px;padding:14px 15px;border:1px solid #dfe8f3;border-radius:12px;background:#f9fbfd}
+.guide-current h3{font-size:12.5px;font-weight:680;color:#31465f}
+.guide-current dl{margin-top:10px}
+.guide-current .diag-row{border-color:#e6edf5}
+.guide-current .diag-row dt{color:#7b8da3}
+.guide-current .diag-row dd{color:#3c506b}
+.guide-current .diag-row code{font-size:11px}
+.guide-callout{display:flex;gap:9px;margin-top:14px;padding:11px 12px;border-radius:10px;background:#f4f8ff;border:1px solid #dfeafb;color:#536c8d;font-size:11.5px;line-height:1.7}
+.guide-callout svg{flex:0 0 auto;width:15px;height:15px;margin-top:2px;color:#4c82d6}
+.guide-foot{display:flex;align-items:center;gap:9px;padding:14px 24px;border-top:1px solid var(--line);background:#fcfdff}
+.guide-foot .btn{height:36px;font-size:12.5px;padding:0 13px}
+
+/* ---------- Toast ---------- */
+.toast-region{position:fixed;left:50%;bottom:24px;z-index:300;transform:translateX(-50%);display:flex;justify-content:center;width:calc(100% - 32px);pointer-events:none}
+.toast{
+  display:inline-flex;align-items:center;gap:7px;
+  max-width:min(440px,100%);padding:10px 14px;border:1px solid #2d4058;border-radius:11px;
+  background:#13243a;color:#eff6ff;box-shadow:0 14px 36px -18px rgba(5,14,26,.65);
+  font-size:12.5px;line-height:1.5;
+  animation:toast-in .18s ease both;
+}
+.toast svg{width:15px;height:15px;flex-shrink:0;color:#7ed7b5}
+.toast.is-leaving{opacity:0;transform:translateY(4px);transition:opacity .16s,transform .16s}
+
+/* ---------- 响应式 ---------- */
+@media (max-width:1080px){
+  .kb-sidebar{width:198px}
+  .kb-content{padding:18px}
+  .kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .kb-row{grid-template-columns:34px minmax(0,1fr) 70px 118px 14px}
+}
+@media (max-width:860px){
+  .review-bar{flex-wrap:wrap;gap:8px 12px;padding:8px 16px}
+  .review-id{flex:1 1 auto}
+  .review-id strong{font-size:12.5px}
+  .mode-switch{order:3}
+  .mode-note{order:4;flex-basis:100%;margin-left:0;text-align:left}
+  .review-stage{padding:14px 14px 34px}
+  .app-canvas{padding:14px;border-radius:18px}
+  .app-content{gap:14px}
+  .kb-sidebar{display:none}
+  .kb-content{padding:16px}
+  .prototype-notes{padding:20px 2px 0}
+  .notes-grid{grid-template-columns:1fr;gap:14px}
+}
+@media (max-width:640px){
+  .review-kicker{display:none}
+  .mode-switch button{padding:5px 10px;font-size:11.5px}
+  .hero-surface{padding:13px 15px;min-height:62px;gap:10px}
+  .hero-heading h1{font-size:20px}
+  .hero-status{font-size:11.5px}
+  .hero-silhouette{height:34px;opacity:.09}
+  .h-btn{padding:0 10px;font-size:12px}
+  .h-btn--icon{width:34px}
+  .h-btn .h-label-long{display:none}
+  .state-card{padding:34px 16px;min-height:450px}
+  .state-inner h2{font-size:20px}
+  .state-desc{font-size:13px;line-height:1.7}
+  .state-foot{font-size:11px}
+  .connection-art{--node:54px;--wire:66px;margin-bottom:22px}
+  .art-node{width:64px}
+  .art-icon{border-radius:16px}
+  .art-icon svg{width:24px;height:24px}
+  .art-node > span{font-size:10.5px}
+  .art-break{width:24px;height:24px;box-shadow:0 0 0 4px #fff}
+  .art-wire{gap:2px}
+  .diagnostics{max-width:100%}
+  .diag-row{grid-template-columns:68px minmax(0,1fr);font-size:11.5px}
+  .kb-heading-row{flex-direction:column;gap:10px}
+  .kb-head-actions{flex-wrap:wrap}
+  .kb-row{grid-template-columns:32px minmax(0,1fr) 14px;padding:10px 11px}
+  .kb-stat,.kb-scope{display:none}
+  .kpi-card{padding:11px 10px;gap:9px}
+  .kpi-icon{width:31px;height:31px}
+  .kpi-value{font-size:19px}
+  .kpi-label{font-size:10px}
+  .guide-head{padding:20px 18px 15px}
+  .guide-body{padding:18px}
+  .guide-foot{padding:12px 18px}
+  .guide-drawer{width:100vw;border-left:0}
+  .guide-head h2{font-size:18px}
+}
+@media (max-width:400px){
+  .review-id strong{max-width:190px;overflow:hidden;text-overflow:ellipsis}
+  .state-actions{align-items:stretch;width:100%;flex-direction:column}
+  .state-actions .btn{width:100%}
+  .hero-status{flex-basis:100%}
+  .hero-heading{gap:4px 0}
+}
+
+/* ---------- 动效 ---------- */
+@keyframes ping{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.25);opacity:.55}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes wireflow{to{background-position:20px 0}}
+@keyframes drawer-in{from{transform:translateX(22px);opacity:.55}to{transform:none;opacity:1}}
+@keyframes toast-in{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important;scroll-behavior:auto!important}
+}
+</style>
+</head>
+<body>
+<header class="review-bar" aria-label="原型评审">
+  <div class="review-id">
+    <span class="review-kicker">原型</span>
+    <strong>知识库管理 · RAGFlow 断连空态</strong>
+  </div>
+  <div class="mode-switch" role="group" aria-label="切换连接状态预览">
+    <button type="button" data-mode-btn="failed" aria-pressed="true">连接失败</button>
+    <button type="button" data-mode-btn="checking" aria-pressed="false">连接中</button>
+    <button type="button" data-mode-btn="connected" aria-pressed="false">已恢复</button>
+  </div>
+  <p class="mode-note" id="modeNote">默认状态 · 点「重新连接」体验完整恢复过程</p>
+</header>
+
+<main class="review-stage">
+  <div class="app-canvas" id="appCanvas">
+    <div class="app-content">
+      <header class="hero-surface">
+        <svg class="hero-silhouette" id="heroSilhouette" viewBox="0 0 1400 80" preserveAspectRatio="xMidYMax slice" fill="none" aria-hidden="true"></svg>
+        <div class="hero-copy">
+          <div class="hero-heading">
+            <h1>知识库管理</h1>
+            <span class="hero-status" id="heroStatus" data-status="failed" role="status" aria-live="polite">
+              <i class="status-dot" aria-hidden="true"></i>
+              <span id="heroStatusText">引擎未连接</span>
+            </span>
+          </div>
+        </div>
+        <div class="hero-actions" id="heroActions" hidden>
+          <button type="button" class="h-btn" aria-label="刷新知识库列表" data-demo-toast="原型：正常态只作外观对照，刷新交互未展开">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.35 6.65M20 4.5V11h-6.5"/></svg>
+            <span class="h-label-long">刷新</span>
+          </button>
+          <button type="button" class="h-btn h-btn--icon" aria-label="全平台审计" title="全平台审计" data-demo-toast="原型：正常态只作外观对照，审计交互未展开">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.8 6v5.4c0 4.4 3 8 7.2 9.6 4.2-1.6 7.2-5.2 7.2-9.6V6L12 3Z"/><path d="m8.9 11.9 2.1 2.1 4.1-4.2"/></svg>
+          </button>
+          <button type="button" class="h-btn h-btn--primary" aria-label="新建知识库" data-demo-toast="原型：正常态只作外观对照，新建交互未展开">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            <span class="h-label-long">新建知识库</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- 断连：整个工作台让位给唯一空态 -->
+      <section class="state-panel state-card" data-panel="failed" aria-labelledby="failedTitle">
+        <div class="state-inner">
+          <div class="connection-art" data-art="failed" role="img" aria-label="知识库与 RAGFlow 之间的连接已中断">
+            <div class="art-node" data-side="knowledge">
+              <div class="art-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4.5 5.5h3.1v13.8H4.5zM9.7 4.5h3.1v14.8H9.7zM14.9 6.1l2.85.77-3.45 12.78-2.85-.77z"/>
+                  <path d="M3.2 19.8h17.2" stroke-linecap="round"/>
+                </svg>
+              </div>
+              <span>知识库</span>
+            </div>
+            <div class="art-wire" aria-hidden="true">
+              <span class="art-wire-seg"></span>
+              <span class="art-break">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 7.5v5.2M12 16.2h.01"/></svg>
+              </span>
+              <span class="art-wire-seg"></span>
+            </div>
+            <div class="art-node" data-side="engine">
+              <div class="art-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="4" y="4.3" width="16" height="6.2" rx="2"/>
+                  <rect x="4" y="13.5" width="16" height="6.2" rx="2"/>
+                  <path d="M7.8 7.4h.01M7.8 16.6h.01" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+              </div>
+              <span>RAGFlow</span>
+            </div>
+          </div>
+
+          <h2 id="failedTitle" tabindex="-1">知识库暂时无法使用</h2>
+          <p class="state-desc">无法连接知识库引擎 RAGFlow。知识库、文档和检索暂不可用，请检查连接配置。</p>
+          <div class="state-actions">
+            <button type="button" class="btn btn--primary" id="retryBtn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.35 6.65M20 4.5V11h-6.5"/></svg>
+              重新连接
+            </button>
+            <button type="button" class="btn btn--ghost" id="guideBtn">查看配置指引</button>
+          </div>
+
+          <details class="diagnostics" id="diagnostics">
+            <summary>
+              <span>查看连接诊断</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="diag-body">
+              <div class="diag-row"><dt>连接地址</dt><dd><code>http://ragflow.internal:9380/</code></dd></div>
+              <div class="diag-row"><dt>API Key</dt><dd><span class="key-ok">已配置</span></dd></div>
+              <div class="diag-row"><dt>错误信息</dt><dd><code>Failed to connect to RAGFlow: Server disconnected without sending a response.</code></dd></div>
+              <button type="button" class="diag-copy" id="diagCopy">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+                复制诊断信息
+              </button>
+            </div>
+          </details>
+          <p class="state-foot">连接恢复前不显示上次缓存，避免把旧数据当成当前结果。</p>
+        </div>
+      </section>
+
+      <!-- 连接中：同一位置、同一结构，避免闪出旧列表 -->
+      <section class="state-panel state-card" data-panel="checking" aria-labelledby="checkingTitle" hidden>
+        <div class="state-inner">
+          <div class="connection-art" data-art="checking" role="status" aria-label="正在连接知识库与 RAGFlow">
+            <div class="art-node" data-side="knowledge">
+              <div class="art-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4.5 5.5h3.1v13.8H4.5zM9.7 4.5h3.1v14.8H9.7zM14.9 6.1l2.85.77-3.45 12.78-2.85-.77z"/>
+                  <path d="M3.2 19.8h17.2" stroke-linecap="round"/>
+                </svg>
+              </div>
+              <span>知识库</span>
+            </div>
+            <div class="art-wire" aria-hidden="true">
+              <span class="art-wire-seg"></span>
+              <span class="art-break art-break--checking"><span class="mini-spinner"></span></span>
+              <span class="art-wire-seg"></span>
+            </div>
+            <div class="art-node" data-side="engine">
+              <div class="art-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="4" y="4.3" width="16" height="6.2" rx="2"/>
+                  <rect x="4" y="13.5" width="16" height="6.2" rx="2"/>
+                  <path d="M7.8 7.4h.01M7.8 16.6h.01" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+              </div>
+              <span>RAGFlow</span>
+            </div>
+          </div>
+          <h2 id="checkingTitle" tabindex="-1">正在连接知识库引擎…</h2>
+          <p class="state-desc" id="checkingDesc">正在确认 RAGFlow 服务状态，请稍候。</p>
+          <p class="state-foot">连接确认前不显示上次的数据，避免把旧内容误当成当前状态。</p>
+        </div>
+      </section>
+
+      <!-- 已恢复：正常工作台，仅用于看恢复后的对照 -->
+      <section class="state-panel workspace-mock" data-panel="connected" aria-labelledby="connectedTitle" hidden>
+        <aside class="kb-sidebar" aria-label="知识库导航">
+          <div class="side-caption">知识库</div>
+          <label class="side-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4 4"/></svg>
+            <input id="kbSearch" type="search" placeholder="搜索知识库" autocomplete="off" aria-label="搜索知识库（原型演示）">
+          </label>
+          <nav class="side-nav" aria-label="知识库快捷视图">
+            <button type="button" class="side-item is-active" data-demo-toast="原型：当前就在知识库概览">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>
+              <span>知识库概览</span>
+            </button>
+            <button type="button" class="side-item" data-demo-toast="原型：已恢复页只作对照，导航交互未展开">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M4 6.2h16v12.6H4z"/><path d="M4 9h16M8 4v4"/></svg>
+              <span>全部知识库</span><b>3</b>
+            </button>
+            <button type="button" class="side-item" data-demo-toast="原型：已恢复页只作对照，导航交互未展开">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m12 4.2 2.4 4.85 5.35.78-3.88 3.78.92 5.34L12 16.43l-4.79 2.52.92-5.34L4.25 9.83l5.35-.78L12 4.2Z"/></svg>
+              <span>我的收藏</span><b>1</b>
+            </button>
+            <button type="button" class="side-item" data-demo-toast="原型：已恢复页只作对照，导航交互未展开">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 1.7"/></svg>
+              <span>最近访问</span><b>2</b>
+            </button>
+          </nav>
+          <div class="side-block">
+            <div class="side-caption">按范围</div>
+            <div class="scope-tabs">
+              <span class="scope-tab is-active">授权可见 <b>1</b></span>
+              <span class="scope-tab">TEAM 级 <b>1</b></span>
+              <span class="scope-tab">个人私有 <b>1</b></span>
+            </div>
+          </div>
+        </aside>
+
+        <div class="kb-content">
+          <div class="kb-heading-row">
+            <div>
+              <h2 id="connectedTitle" tabindex="-1">知识库概览</h2>
+              <p class="kb-summary"><span>当前可见范围 <strong>3</strong> 个知识库</span><i>·</i><span><strong>128</strong> 篇文档</span><i>·</i><span>最近更新 12-26 10:24</span></p>
+            </div>
+            <div class="kb-head-actions">
+              <button type="button" class="kb-btn kb-btn--primary" data-demo-toast="原型：已恢复页只作对照，新建交互未展开">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                新建知识库
+              </button>
+              <button type="button" class="kb-btn" data-demo-toast="原型：已恢复页只作对照，同步交互未展开">从 RAGFlow 同步</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid" aria-label="知识库数据概览">
+            <div class="kpi-card">
+              <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6.5" rx="7.2" ry="2.9"/><path d="M4.8 6.5v5.4c0 1.6 3.2 2.9 7.2 2.9s7.2-1.3 7.2-2.9V6.5M4.8 11.9v5.4c0 1.6 3.2 2.9 7.2 2.9s7.2-1.3 7.2-2.9v-5.4"/></svg></span>
+              <div class="kpi-meta"><div class="kpi-label">可见知识库</div><div class="kpi-value">3</div></div>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-icon" data-tone="green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h7l5 5v12H6z"/><path d="M13 3.5v5h5M9 12h6M9 16h6"/></svg></span>
+              <div class="kpi-meta"><div class="kpi-label">文档总数</div><div class="kpi-value">128</div></div>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M4.5 7h15M4.5 12h10M4.5 17h13"/></svg></span>
+              <div class="kpi-meta"><div class="kpi-label">切片总数</div><div class="kpi-value">2,846</div></div>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-icon" data-tone="amber"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01"/></svg></span>
+              <div class="kpi-meta"><div class="kpi-label">被智能体引用</div><div class="kpi-value">2</div></div>
+            </div>
+          </div>
+
+          <div class="recent-card">
+            <div class="recent-head">
+              <h3>最近更新</h3>
+              <span>按更新时间排序</span>
+            </div>
+            <div class="kb-list" id="kbList">
+              <button type="button" class="kb-row" data-kb-name="产品使用指南" data-demo-toast="原型：已恢复页只作对照，进入知识库详情未展开">
+                <span class="kb-avatar">产</span>
+                <span class="kb-info"><strong>产品使用指南</strong><small>帮助中心 · 被 2 个智能体引用</small></span>
+                <span class="kb-stat"><strong>42</strong><small>篇文档</small></span>
+                <span class="kb-scope"><span class="scope-badge">授权可见</span><small>今天 10:24</small></span>
+                <span class="kb-go" aria-hidden="true">›</span>
+              </button>
+              <button type="button" class="kb-row" data-kb-name="客户成功案例库" data-demo-toast="原型：已恢复页只作对照，进入知识库详情未展开">
+                <span class="kb-avatar" data-tone="green">客</span>
+                <span class="kb-info"><strong>客户成功案例库</strong><small>团队空间 · 被 1 个智能体引用</small></span>
+                <span class="kb-stat"><strong>26</strong><small>篇文档</small></span>
+                <span class="kb-scope"><span class="scope-badge" data-tone="team">TEAM 级</span><small>昨天 17:40</small></span>
+                <span class="kb-go" aria-hidden="true">›</span>
+              </button>
+              <button type="button" class="kb-row" data-kb-name="研发规范手册" data-demo-toast="原型：已恢复页只作对照，进入知识库详情未展开">
+                <span class="kb-avatar" data-tone="violet">研</span>
+                <span class="kb-info"><strong>研发规范手册</strong><small>我的空间 · 暂无智能体引用</small></span>
+                <span class="kb-stat"><strong>60</strong><small>篇文档</small></span>
+                <span class="kb-scope"><span class="scope-badge" data-tone="private">个人私有</span><small>12-24 09:15</small></span>
+                <span class="kb-go" aria-hidden="true">›</span>
+              </button>
+            </div>
+            <div class="kb-empty" id="kbEmpty" hidden>没有匹配「<span id="kbEmptyQuery"></span>」的知识库</div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <section class="prototype-notes" aria-label="这版原型的设计取舍">
+    <div class="notes-head">
+      <span class="notes-kicker">设计取舍</span>
+      <h2>断连只留一个空态，成功后才出现工作台</h2>
+    </div>
+    <div class="notes-grid">
+      <p><strong>断开就清场</strong>左栏导航、配额、缓存统计、筛选器、旧空态与新建 / 同步入口全部隐藏，页头只保留标题和连接状态。</p>
+      <p><strong>把原因与出路放在一起</strong>错误日志收进可展开诊断，主操作只有「重新连接」；需要核对配置时再打开指引抽屉。</p>
+      <p><strong>连接中也不露出旧数据</strong>「正在连接」沿用同一空态位置，避免闪出旧列表；连接确认成功，才恢复工作台。</p>
+    </div>
+    <p class="notes-foot">功能未开启（knowledge_base_enabled=false）仍沿用现有禁用态；本次只处理 RAGFlow 连接状态。</p>
+  </section>
+</main>
+
+<!-- 配置指引抽屉 -->
+<div class="drawer-layer" id="guideLayer" hidden>
+  <button type="button" class="drawer-scrim" id="guideScrim" aria-label="关闭配置指引" tabindex="-1"></button>
+  <aside class="guide-drawer" id="guideDrawer" role="dialog" aria-modal="true" aria-labelledby="guideTitle" tabindex="-1">
+    <header class="guide-head">
+      <div>
+        <div class="guide-kicker">连接配置</div>
+        <h2 id="guideTitle">恢复 RAGFlow 连接</h2>
+      </div>
+      <button type="button" class="close-btn" id="guideClose" aria-label="关闭配置指引">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <div class="guide-body">
+      <p class="guide-intro">按下面 3 步检查。如果配置不在你手里，把连接诊断交给管理员。</p>
+      <ol class="guide-steps">
+        <li>
+          <div class="step-title">确认 RAGFlow 服务可访问</div>
+          <p>在部署环境访问下方地址，确认 RAGFlow 已启动、网关没有拦截，并且返回了正常响应。</p>
+          <span class="guide-url">http://ragflow.internal:9380/</span>
+        </li>
+        <li>
+          <div class="step-title">核对连接地址与 API Key</div>
+          <p>管理员进入「系统配置」，确认 RAGFlow 地址、API Key 与当前服务一致后保存。</p>
+        </li>
+        <li>
+          <div class="step-title">回到本页重新连接</div>
+          <p>关闭本指引后点「重新连接」。只有引擎确认可用，才会重新显示你有权限查看的知识库。</p>
+        </li>
+      </ol>
+      <div class="guide-current">
+        <h3>当前连接</h3>
+        <dl>
+          <div class="diag-row"><dt>连接地址</dt><dd><code>http://ragflow.internal:9380/</code></dd></div>
+          <div class="diag-row"><dt>API Key</dt><dd><span class="key-ok">已配置</span></dd></div>
+          <div class="diag-row"><dt>错误信息</dt><dd><code>Failed to connect to RAGFlow: Server disconnected without sending a response.</code></dd></div>
+        </dl>
+      </div>
+      <div class="guide-callout">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 10.5v5M12 7.5h.01"/></svg>
+        <span>普通成员看不到系统配置时，可以直接复制诊断信息发给管理员。</span>
+      </div>
+    </div>
+    <footer class="guide-foot">
+      <button type="button" class="btn btn--primary" id="guideCopy">复制诊断信息</button>
+      <button type="button" class="btn btn--ghost" id="guideDone">关闭</button>
+    </footer>
+  </aside>
+</div>
+
+<div class="toast-region" id="toastRegion" role="status" aria-live="polite"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* 和 HeroSilhouette.vue 的 books 变体同一套配方：固定种子，形状稳定。 */
+  function buildBooksSilhouette(){
+    var svg = document.getElementById('heroSilhouette');
+    if(!svg) return;
+    var ns = 'http://www.w3.org/2000/svg';
+    var group = document.createElementNS(ns,'g');
+    group.setAttribute('fill','currentColor');
+    var state = 20261030;
+    function rand(){
+      state = (Math.imul(state,1103515245) + 12345) & 0x7fffffff;
+      return state / 2147483648;
+    }
+    function rect(x,y,w,h,r,transform){
+      var el = document.createElementNS(ns,'rect');
+      el.setAttribute('x',x); el.setAttribute('y',y);
+      el.setAttribute('width',w); el.setAttribute('height',h);
+      if(r) el.setAttribute('rx',r);
+      if(transform) el.setAttribute('transform',transform);
+      group.appendChild(el);
+    }
+    var x = 2;
+    while(x < 1400){
+      var w = 8 + Math.round(rand()*10);
+      var roll = rand();
+      var top = roll > .88 ? 58 + Math.round(rand()*10)
+              : roll > .78 ? 40 + Math.round(rand()*8)
+              : 28 + Math.round(rand()*6);
+      var tilt = rand() < .06 ? (rand() < .5 ? -11 : 12) : 0;
+      rect(x,top,w,74-top,2,tilt ? 'rotate('+tilt+' '+(x+w/2)+' 74)' : '');
+      x += w + 1 + Math.round(rand()*2);
+    }
+    rect(0,74,1400,6,3);
+    svg.appendChild(group);
+  }
+
+  var state = { mode:'failed', retrying:false, timer:null, guideOpen:false, returnFocus:null };
+  var NOTES = {
+    failed:'默认状态 · 点「重新连接」体验完整恢复过程',
+    checking:'正在确认连接 · 未成功前不展示旧工作台',
+    connected:'已恢复 · 正常态只作外观对照'
+  };
+  var HERO = {
+    failed:['引擎未连接','failed'],
+    checking:['正在连接…','checking'],
+    connected:['已连接','connected']
+  };
+
+  function clearRetryTimer(){
+    if(state.timer){
+      window.clearTimeout(state.timer);
+      state.timer = null;
+    }
+  }
+
+  function render(){
+    var mode = state.mode;
+    document.querySelectorAll('[data-mode-btn]').forEach(function(btn){
+      var active = btn.getAttribute('data-mode-btn') === mode;
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    document.querySelectorAll('[data-panel]').forEach(function(panel){
+      panel.hidden = panel.getAttribute('data-panel') !== mode;
+    });
+    var status = document.getElementById('heroStatus');
+    status.setAttribute('data-status', HERO[mode][1]);
+    document.getElementById('heroStatusText').textContent = HERO[mode][0];
+    document.getElementById('heroActions').hidden = mode !== 'connected';
+    document.getElementById('modeNote').textContent = NOTES[mode];
+    var checkingDesc = document.getElementById('checkingDesc');
+    if(checkingDesc){
+      checkingDesc.textContent = state.retrying
+        ? '正在重新连接 RAGFlow，请稍候。'
+        : '正在确认 RAGFlow 服务状态，请稍候。';
+    }
+  }
+
+  function setMode(mode, moveFocus){
+    clearRetryTimer();
+    state.retrying = false;
+    state.mode = mode;
+    render();
+    if(moveFocus){
+      var heading = document.querySelector('[data-panel="'+mode+'"] h2');
+      if(heading) heading.focus({preventScroll:true});
+    }
+  }
+
+  document.querySelectorAll('[data-mode-btn]').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      if(state.guideOpen) return;
+      setMode(btn.getAttribute('data-mode-btn'), false);
+    });
+  });
+
+  document.getElementById('retryBtn').addEventListener('click', function(){
+    if(state.mode !== 'failed') return;
+    clearRetryTimer();
+    state.retrying = true;
+    state.mode = 'checking';
+    render();
+    var heading = document.getElementById('checkingTitle');
+    if(heading) heading.focus({preventScroll:true});
+    state.timer = window.setTimeout(function(){
+      state.timer = null;
+      state.retrying = false;
+      state.mode = 'connected';
+      render();
+      var connectedHeading = document.getElementById('connectedTitle');
+      if(connectedHeading) connectedHeading.focus({preventScroll:true});
+      showToast('已重新连接，知识库工作台已恢复');
+    }, 1600);
+  });
+
+  /* 复制诊断：file:// 下也能用，优先走 Clipboard API。 */
+  var DIAG_TEXT = [
+    'RAGFlow 连接诊断',
+    '连接地址：http://ragflow.internal:9380/',
+    'API Key：已配置',
+    '错误信息：Failed to connect to RAGFlow: Server disconnected without sending a response.'
+  ].join('\n');
+
+  function fallbackCopy(text){
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly','');
+    ta.style.position = 'fixed';
+    ta.style.top = '-999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch(e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  function copyDiagnostics(){
+    function done(ok){
+      showToast(ok ? '已复制诊断信息' : '复制失败，请手动选择诊断信息');
+    }
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(DIAG_TEXT).then(function(){ done(true); }, function(){ done(fallbackCopy(DIAG_TEXT)); });
+    } else {
+      done(fallbackCopy(DIAG_TEXT));
+    }
+  }
+  document.getElementById('diagCopy').addEventListener('click', copyDiagnostics);
+  document.getElementById('guideCopy').addEventListener('click', copyDiagnostics);
+
+  /* Toast */
+  var toastTimer = null;
+  function showToast(message){
+    var region = document.getElementById('toastRegion');
+    region.textContent = '';
+    var toast = document.createElement('div');
+    toast.className = 'toast';
+    toast.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.3 4.2L19 7"/></svg>';
+    var text = document.createElement('span');
+    text.textContent = message;
+    toast.appendChild(text);
+    region.appendChild(toast);
+    if(toastTimer) window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function(){
+      toast.classList.add('is-leaving');
+      window.setTimeout(function(){ if(toast.parentNode) toast.remove(); }, 200);
+    }, 2600);
+  }
+
+  /* 通用演示按钮提示 */
+  document.addEventListener('click', function(e){
+    var btn = e.target.closest ? e.target.closest('[data-demo-toast]') : null;
+    if(btn) showToast(btn.getAttribute('data-demo-toast'));
+  });
+
+  /* 连接恢复后的搜索演示 */
+  var kbSearch = document.getElementById('kbSearch');
+  if(kbSearch){
+    kbSearch.addEventListener('input', function(){
+      var q = kbSearch.value.trim().toLowerCase();
+      var shown = 0;
+      document.querySelectorAll('.kb-row').forEach(function(row){
+        var hit = !q || (row.getAttribute('data-kb-name') || '').toLowerCase().indexOf(q) !== -1;
+        row.hidden = !hit;
+        if(hit) shown++;
+      });
+      var empty = document.getElementById('kbEmpty');
+      empty.hidden = shown !== 0;
+      document.getElementById('kbEmptyQuery').textContent = kbSearch.value.trim();
+    });
+  }
+
+  /* 配置指引抽屉：焦点归还、Esc、Tab 陷阱、背景 inert */
+  var guideLayer = document.getElementById('guideLayer');
+  var guideDrawer = document.getElementById('guideDrawer');
+  var guideBtn = document.getElementById('guideBtn');
+  var guideClose = document.getElementById('guideClose');
+  var background = [document.querySelector('.review-bar'), document.querySelector('.review-stage')];
+
+  function focusableInDrawer(){
+    return Array.prototype.slice.call(guideDrawer.querySelectorAll(
+      'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter(function(el){ return el.offsetParent !== null; });
+  }
+
+  function openGuide(){
+    if(state.guideOpen) return;
+    state.guideOpen = true;
+    state.returnFocus = document.activeElement;
+    guideLayer.hidden = false;
+    document.body.style.overflow = 'hidden';
+    background.forEach(function(el){ if(el) el.inert = true; });
+    window.requestAnimationFrame(function(){ guideDrawer.focus({preventScroll:true}); });
+  }
+
+  function closeGuide(){
+    if(!state.guideOpen) return;
+    state.guideOpen = false;
+    guideLayer.hidden = true;
+    document.body.style.overflow = '';
+    background.forEach(function(el){ if(el) el.inert = false; });
+    var target = state.returnFocus && document.contains(state.returnFocus) ? state.returnFocus : guideBtn;
+    state.returnFocus = null;
+    if(target && !target.hidden) target.focus({preventScroll:true});
+  }
+
+  guideBtn.addEventListener('click', openGuide);
+  guideClose.addEventListener('click', closeGuide);
+  document.getElementById('guideDone').addEventListener('click', closeGuide);
+  document.getElementById('guideScrim').addEventListener('click', closeGuide);
+
+  document.addEventListener('keydown', function(e){
+    if(!state.guideOpen) return;
+    if(e.key === 'Escape'){
+      e.preventDefault();
+      closeGuide();
+      return;
+    }
+    if(e.key === 'Tab'){
+      var items = focusableInDrawer();
+      if(!items.length) return;
+      var first = items[0], last = items[items.length - 1];
+      if(e.shiftKey && (document.activeElement === first || document.activeElement === guideDrawer)){
+        e.preventDefault(); last.focus();
+      } else if(!e.shiftKey && document.activeElement === last){
+        e.preventDefault(); first.focus();
+      }
+    }
+  });
+
+  /* 首次渲染 */
+  buildBooksSilhouette();
+  render();
+})();
+</script>
+</body>
+</html>

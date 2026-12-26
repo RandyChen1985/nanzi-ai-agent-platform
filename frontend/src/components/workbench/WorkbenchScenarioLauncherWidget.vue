@@ -1,0 +1,155 @@
+<template>
+  <section class="flex h-full flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
+    <div class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+      <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary" aria-hidden="true">
+        <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" />
+          <path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" />
+        </svg>
+      </span>
+      <h2 class="min-w-0 flex-1 truncate text-[13px] font-semibold tracking-tight text-gray-900 dark:text-gray-100">
+        {{ widget.title || "场景与快捷指令" }}
+      </h2>
+      <button
+        type="button"
+        class="rounded-md p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-800"
+        title="配置显示模式"
+        @click="$emit('configure', widget)"
+      >
+        <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="1.5" />
+          <circle cx="19" cy="12" r="1.5" />
+          <circle cx="5" cy="12" r="1.5" />
+        </svg>
+      </button>
+    </div>
+
+    <div class="flex flex-1 flex-col justify-between p-3.5">
+      <div v-if="loading && !entries.length" class="grid grid-cols-2 gap-2">
+        <div class="h-16 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
+        <div class="h-16 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
+      </div>
+
+      <div v-else-if="entries.length" class="grid grid-cols-2 gap-2">
+        <button
+          v-for="item in entries"
+          :key="item.key"
+          type="button"
+          class="flex flex-col items-start gap-1 rounded-xl border border-gray-200/80 bg-white p-2.5 text-left transition-all hover:border-primary/40 hover:bg-primary/[0.03] dark:border-gray-800 dark:bg-gray-900/60"
+          @click="launch(item)"
+        >
+          <span
+            class="rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+            :class="item.kind === 'command' ? 'bg-violet-50 text-violet-700 dark:bg-violet-950/50 dark:text-violet-300' : 'bg-primary/10 text-primary'"
+          >
+            {{ item.badge }}
+          </span>
+          <span class="w-full truncate text-xs font-semibold text-gray-900 dark:text-gray-100">
+            {{ item.title }}
+          </span>
+          <span class="line-clamp-1 w-full text-[10.5px] text-gray-400">
+            {{ item.desc }}
+          </span>
+        </button>
+      </div>
+
+      <div v-else class="flex flex-1 items-center justify-center py-6 text-xs text-gray-400">
+        暂无可用的场景模板或斜杠指令
+      </div>
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref } from "vue"
+import axios from "@/utils/axios"
+import type { WorkbenchWidget } from "@/types/workbench"
+
+interface LauncherEntry {
+  key: string
+  kind: "scenario" | "command"
+  badge: string
+  title: string
+  desc: string
+  scenarioId?: string
+  prompt?: string
+}
+
+const props = defineProps<{ widget: WorkbenchWidget }>()
+const emit = defineEmits<{
+  (e: "configure", widget: WorkbenchWidget): void
+  (e: "ask", prompt: string): void
+  (e: "navigate", url: string, newTab: boolean): void
+}>()
+
+const loading = ref(false)
+const scenarios = ref<LauncherEntry[]>([])
+const commands = ref<LauncherEntry[]>([])
+
+const mode = computed(() => props.widget.config?.mode || "all")
+const limit = computed(() => Math.max(4, Math.min(12, props.widget.config?.limit || 6)))
+
+const entries = computed(() => {
+  if (mode.value === "scenarios") return scenarios.value.slice(0, limit.value)
+  if (mode.value === "commands") return commands.value.slice(0, limit.value)
+  return [...commands.value, ...scenarios.value].slice(0, limit.value)
+})
+
+function launch(item: LauncherEntry) {
+  if (item.kind === "command" && item.prompt) {
+    emit("ask", item.prompt)
+    return
+  }
+  if (item.scenarioId) {
+    emit("navigate", `/dashboard/scenario-templates/${item.scenarioId}`, false)
+  }
+}
+
+async function loadAll() {
+  loading.value = true
+  try {
+    const [scRes, cmdRes] = await Promise.allSettled([
+      axios.get("/api/portal/scenario-templates"),
+      axios.get("/api/portal/slash-commands/"),
+    ])
+    if (scRes.status === "fulfilled") {
+      const list = scRes.value.data?.data || []
+      scenarios.value = Array.isArray(list)
+        ? list.map((s: any) => ({
+            key: `sc-${s.id}`,
+            kind: "scenario" as const,
+            badge: s.category || "场景包",
+            title: String(s.name || "业务场景"),
+            desc: String(s.description || "一键进入场景模板"),
+            scenarioId: String(s.id),
+          }))
+        : []
+    }
+    if (cmdRes.status === "fulfilled") {
+      const list = Array.isArray(cmdRes.value.data) ? cmdRes.value.data : cmdRes.value.data?.data || []
+      commands.value = Array.isArray(list)
+        ? list
+            .filter((c: any) => c && (c.label || c.command))
+            .map((c: any) => {
+              const prompt = String(c.command || "").trim()
+              const label = String(c.label || prompt.slice(0, 16) || "快捷指令")
+              return {
+                key: `cmd-${c.id || label}`,
+                kind: "command" as const,
+                badge: "快捷指令",
+                title: label,
+                desc: prompt || "点击一键发送给智能助手",
+                prompt: prompt || label,
+              }
+            })
+        : []
+    }
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(() => {
+  void loadAll()
+})
+</script>

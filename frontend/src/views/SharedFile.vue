@@ -25,15 +25,125 @@
     <!-- 需要密码 -->
     <div v-else-if="phase === 'locked'" class="grid min-h-screen place-items-center px-4">
       <ShareLockCard
-        :title="meta?.file_name || '对方给你分享了一个文件'"
+        :title="meta?.file_name || (isDirectoryShare ? '对方给你分享了一个目录' : '对方给你分享了一个文件')"
         :owner-display="meta?.owner_display || ''"
         :hide-brand="hideBrand"
         :expiry-label="showExpiryChip ? expiryLeftLabel : ''"
-        submit-label="打开文件"
+        :submit-label="isDirectoryShare ? '打开目录' : '打开文件'"
         :error="unlockError"
         :busy="unlocking"
         @submit="onUnlock"
       />
+    </div>
+
+    <!-- 目录分享（整站式）：有 index.html 优先渲染入口，否则列文件清单 -->
+    <div v-else-if="isDirectoryShare" class="flex min-h-screen flex-col bg-[#f6f7fb]">
+      <header v-if="!headerFolded" class="shrink-0 border-b border-gray-200 bg-white">
+        <div class="mx-auto flex max-w-[1120px] flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
+          <div v-if="!hideBrand" class="flex shrink-0 items-center gap-1.5 pr-1">
+            <img
+              v-if="branding.icon_url"
+              :src="branding.icon_url"
+              alt=""
+              class="h-[18px] w-[18px] shrink-0 rounded-[5px]"
+            />
+            <span class="hidden text-[12px] font-bold text-gray-600 sm:inline">{{ brandName }}</span>
+            <span class="hidden text-gray-300 sm:inline">|</span>
+          </div>
+          <div class="min-w-0 flex-1">
+            <p class="text-[10.5px] font-bold tracking-wide text-gray-400">目录分享</p>
+            <h1 class="truncate text-[14px] font-extrabold text-gray-900">{{ meta?.file_name }}</h1>
+            <p class="mt-0.5 text-[11px] text-gray-500">
+              <template v-if="meta?.owner_display">由 {{ meta.owner_display }} 分享</template>
+              <template v-if="showExpiryChip">
+                <span v-if="meta?.owner_display"> · </span>
+                <span v-if="meta?.expires_at">⏳ {{ expiryLeftLabel }}</span>
+                <span v-else>永久有效</span>
+              </template>
+            </p>
+          </div>
+          <div class="flex shrink-0 items-center gap-2">
+            <button type="button" class="share-tool shrink-0" @click="copyLink">
+              {{ copied === 'link' ? '已复制' : '复制链接' }}
+            </button>
+            <button type="button" class="share-tool shrink-0" @click="toggleHeaderFold">
+              收起顶栏
+            </button>
+          </div>
+        </div>
+      </header>
+      <button
+        v-if="headerFolded && !isWorkbenchEmbed"
+        type="button"
+        class="fixed left-3 top-3 z-30 rounded-[10px] border border-slate-200 bg-white/95 px-3 py-1.5 text-[11px] font-semibold text-gray-600 shadow-lg backdrop-blur hover:text-primary"
+        @click="toggleHeaderFold"
+      >
+        展开顶栏
+      </button>
+
+      <main
+        class="flex w-full flex-1 flex-col"
+        :class="isWorkbenchEmbed && dirMode === 'site' ? 'p-0' : 'mx-auto max-w-[1120px] px-3 py-4 sm:px-4'"
+      >
+        <div v-if="!(isWorkbenchEmbed && dirMode === 'site')" class="mb-3 flex flex-wrap items-center gap-2">
+          <nav class="flex min-w-0 flex-1 flex-wrap items-center gap-1 text-[12px] text-gray-500" aria-label="目录路径">
+            <button type="button" class="rounded px-1.5 py-0.5 font-semibold hover:bg-gray-200/70" @click="goDirectory('')">根目录</button>
+            <template v-for="crumb in directoryCrumbs" :key="crumb.path">
+              <span class="text-gray-300">/</span>
+              <button type="button" class="max-w-[220px] truncate rounded px-1.5 py-0.5 hover:bg-gray-200/70" :title="crumb.path" @click="goDirectory(crumb.path)">{{ crumb.name }}</button>
+            </template>
+          </nav>
+          <button v-if="dirMode === 'site'" type="button" class="share-tool shrink-0" @click="showDirectoryListing()">查看文件清单</button>
+          <button v-else-if="dirEntryPath" type="button" class="share-tool shrink-0" @click="openDirectorySite(dirEntryPath)">打开目录首页</button>
+        </div>
+
+        <div v-if="dirLoading" class="flex flex-1 items-center justify-center py-20 text-[12px] text-gray-400">正在加载目录…</div>
+        <div v-else-if="dirError" class="flex flex-col items-center justify-center gap-3 rounded-2xl border border-gray-200 bg-white py-16">
+          <p class="text-[12px] text-red-500">{{ dirError }}</p>
+          <button type="button" class="share-tool" @click="loadDirectory(dirPath)">重试</button>
+        </div>
+        <template v-else>
+          <div
+            v-if="dirMode === 'site'"
+            class="flex flex-1 overflow-hidden bg-white"
+            :class="isWorkbenchEmbed ? 'min-h-screen border-0 rounded-none' : 'min-h-[60vh] rounded-xl border border-gray-200'"
+          >
+            <iframe
+              :key="directorySiteUrl"
+              :src="directorySiteUrl"
+              class="w-full flex-1 border-0 bg-white"
+              :class="isWorkbenchEmbed ? 'min-h-screen' : 'min-h-[70vh]'"
+              :title="meta?.file_name || '目录首页'"
+              sandbox="allow-scripts allow-forms"
+              referrerpolicy="no-referrer"
+            ></iframe>
+          </div>
+          <div v-else class="overflow-hidden rounded-xl border border-gray-200 bg-white">
+            <div v-if="dirEntries.length === 0" class="px-4 py-16 text-center text-[12px] text-gray-400">这个目录里还没有可展示的文件</div>
+            <ul v-else class="divide-y divide-gray-100">
+              <li v-for="entry in dirEntries" :key="entry.rel_path" class="flex items-center gap-2 px-3 py-2 sm:px-4">
+                <template v-if="entry.is_dir">
+                  <button type="button" class="flex min-w-0 flex-1 items-center gap-2 text-left hover:text-primary" @click="goDirectory(entry.rel_path)">
+                    <span aria-hidden="true">📁</span>
+                    <span class="truncate text-[12.5px] font-semibold">{{ entry.name }}</span>
+                    <span v-if="entry.entry_path && !hideMeta" class="shrink-0 rounded border border-blue-100 bg-blue-50 px-1 text-[10px] text-blue-700">有首页</span>
+                  </button>
+                </template>
+                <template v-else>
+                  <span class="min-w-0 flex-1 truncate text-[12.5px]" :title="entry.name">{{ entry.name }}</span>
+                  <span v-if="!hideMeta" class="shrink-0 text-[10.5px] text-gray-400">{{ formatDirectorySize(entry.size) }}</span>
+                  <span v-if="!hideMeta" class="hidden shrink-0 rounded border border-gray-200 px-1 text-[10px] text-gray-500 sm:inline">{{ directoryKindLabel(entry.preview_kind) }}</span>
+                  <button v-if="entry.preview_kind === 'html'" type="button" class="share-tool shrink-0" @click="openDirectorySite(entry.rel_path)">打开</button>
+                  <a v-else-if="entry.preview_kind !== 'download' || allowDownload" :href="directoryEntryUrl(entry.rel_path)" target="_blank" rel="noopener noreferrer" class="share-tool shrink-0">打开</a>
+                  <span v-else class="shrink-0 text-[10.5px] text-gray-400">未开放下载</span>
+                  <a v-if="allowDownload" :href="directoryEntryDownloadUrl(entry.rel_path)" target="_blank" rel="noopener noreferrer" class="share-tool shrink-0" download>下载</a>
+                </template>
+              </li>
+            </ul>
+          </div>
+          <p v-if="dirTruncated" class="mt-2 text-center text-[11px] text-amber-600">目录较大：共 {{ dirTotal }} 项，这里只列出前 {{ dirEntries.length }} 项。</p>
+        </template>
+      </main>
     </div>
 
     <!-- 可在线预览：可折叠顶部条（单行） + 折叠浮层 + 预览区 + 页脚 -->
@@ -208,8 +318,8 @@
         </div>
       </div>
 
-      <!-- 折叠态浮层：左上文件胶囊（hover 详情）+ 右上操作胶囊；2 秒无操作自动变淡 -->
-      <template v-if="headerFolded">
+      <!-- 折叠态浮层：左上文件胶囊（hover 详情）+ 右上操作胶囊；2 秒无操作自动变淡；工作台嵌入时不遮挡正文 -->
+      <template v-if="headerFolded && !isWorkbenchEmbed">
         <div
           v-if="!hideFileChip"
           class="group absolute left-3 top-3 z-30 max-w-[calc(100%-1.5rem)] transition-opacity duration-200"
@@ -539,11 +649,16 @@ import { useRoute } from 'vue-router'
 
 import {
   downloadSharedFileUrl,
+  fetchFileShareDirectory,
   fetchFileShareMeta,
   fetchFileShareText,
+  probeFileShareDirectory,
+  sharedFileDirectoryDownloadUrl,
   sharedFileRawUrl,
+  sharedFileSiteAssetUrl,
   sharedFileSiteUrl,
   unlockFileShare,
+  type FileShareDirectoryEntry,
   type FileShareMeta,
 } from '@/api/fileShare'
 import ShareBrandBar from '@/components/share/ShareBrandBar.vue'
@@ -596,6 +711,10 @@ const copied = ref('')
  */
 const HEADER_FOLDED_KEY = 'file_share_header_folded'
 const headerFolded = ref(false)
+/** 工作台 iframe 嵌入时通过 ?embed=1 或 ?clean=1 启用纯净无顶栏呈现 */
+const isWorkbenchEmbed = computed(
+  () => route.query.embed === '1' || route.query.clean === '1',
+)
 /** 折叠后闲置：胶囊自动淡到 25%，鼠标回到顶部区域再恢复，减少对 PDF 阅读器工具栏的遮挡。 */
 const headerIdle = ref(false)
 
@@ -614,9 +733,9 @@ const headerIdle = ref(false)
 const hideFileChip = ref(false)
 const hideActionChip = ref(false)
 const chromePrefKey = computed(() => `file_share_chrome:${shareId.value}`)
-/** 有任一浮层被隐藏 → 显示唤回手柄（保证永远回得来） */
+/** 有任一浮层被隐藏 → 显示唤回手柄（保证永远回得来）；工作台沉浸嵌入模式不展示唤回手柄 */
 const chromeAnyHidden = computed(
-  () => hideFileChip.value || hideActionChip.value,
+  () => !isWorkbenchEmbed.value && (hideFileChip.value || hideActionChip.value),
 )
 
 /** 读本分享的浮层偏好；存储不可用（隐私模式 / iframe 禁用 storage）时按「全显示」走。 */
@@ -683,6 +802,40 @@ const textLoading = ref(false)
 const textError = ref('')
 const truncated = ref(false)
 const maxBytes = ref(0)
+
+/**
+ * 目录分享（整站式）的状态。
+ *
+ * 两态共用同一套清单缓存：`list` 展示文件清单；`site` 用 iframe 渲染 index.html（或清单里
+ * 点开的 html）。有入口页时默认进 site，仍可一键回清单——整站渲染不能把「下载某个文件」
+ * 这个能力藏掉。
+ */
+const isDirectoryShare = computed(() => meta.value?.share_kind === 'directory')
+const dirPath = ref('')
+const dirEntries = ref<FileShareDirectoryEntry[]>([])
+const dirEntryPath = ref<string | null>(null)
+const dirTruncated = ref(false)
+const dirTotal = ref(0)
+const dirLoading = ref(false)
+const dirError = ref('')
+const dirMode = ref<'list' | 'site'>('list')
+const dirSitePath = ref('')
+let dirLoadSeq = 0
+
+const directoryCrumbs = computed(() => {
+  const parts = String(dirPath.value || '').split('/').filter(Boolean)
+  const crumbs: Array<{ name: string; path: string }> = []
+  let acc = ''
+  for (const part of parts) {
+    acc = acc ? `${acc}/${part}` : part
+    crumbs.push({ name: part, path: acc })
+  }
+  return crumbs
+})
+
+const directorySiteUrl = computed(() =>
+  sharedFileSiteAssetUrl(shareId.value, dirSitePath.value, effectiveSiteToken.value || undefined),
+)
 
 const imageActualSize = ref(false)
 const textScaleIndex = ref(1)
@@ -958,6 +1111,81 @@ function openInNewWindow(): void {
   window.open(rawUrl.value, '_blank', 'noopener,noreferrer')
 }
 
+function formatDirectorySize(size: number): string {
+  const value = Number(size || 0)
+  if (!(value > 0)) return ''
+  if (value < 1024) return `${value} B`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function directoryKindLabel(previewKind: string): string {
+  const labels: Record<string, string> = {
+    html: '网页', pdf: 'PDF', image: '图片', svg: 'SVG', text: '文本', download: '文件', directory: '目录',
+  }
+  return labels[previewKind] || '文件'
+}
+
+function directoryEntryUrl(relPath: string): string {
+  return sharedFileSiteAssetUrl(shareId.value, relPath, effectiveSiteToken.value || undefined)
+}
+
+function directoryEntryDownloadUrl(relPath: string): string {
+  return sharedFileDirectoryDownloadUrl(shareId.value, relPath, effectiveSiteToken.value || undefined)
+}
+
+/** 列一个相对分享根的目录；`preferSite` 时按「有 index.html 优先渲染」进整站视图。 */
+async function loadDirectory(path = '', preferSite = true): Promise<void> {
+  const seq = ++dirLoadSeq
+  dirLoading.value = true
+  dirError.value = ''
+  try {
+    const data = await fetchFileShareDirectory(shareId.value, path, effectiveSiteToken.value || undefined)
+    if (seq !== dirLoadSeq) return
+    dirPath.value = String(data.path || '')
+    dirEntries.value = data.entries || []
+    dirEntryPath.value = data.entry_path || null
+    dirTruncated.value = !!data.truncated
+    dirTotal.value = Number(data.total || (data.entries || []).length)
+    if (preferSite && data.entry_path) {
+      dirSitePath.value = data.entry_path
+      dirMode.value = 'site'
+    } else {
+      dirSitePath.value = ''
+      dirMode.value = 'list'
+    }
+  } catch (error: any) {
+    if (seq !== dirLoadSeq) return
+    const status = error?.response?.status
+    if (status === 401) {
+      writeToken('')
+      phase.value = 'locked'
+      return
+    }
+    if (status === 404 && !path) {
+      markError('分享可能已被作废或已过期。')
+      return
+    }
+    dirError.value = status === 404 ? '目录不存在或已被移除' : '目录加载失败，请稍后重试'
+  } finally {
+    if (seq === dirLoadSeq) dirLoading.value = false
+  }
+}
+
+function goDirectory(path = ''): void {
+  void loadDirectory(path, true)
+}
+
+function showDirectoryListing(path = dirPath.value): void {
+  void loadDirectory(path, false)
+}
+
+function openDirectorySite(path: string): void {
+  dirSitePath.value = path
+  dirMode.value = 'site'
+  dirError.value = ''
+}
+
 type ProbeResult = 'ok' | 'unauthorized' | 'gone' | 'changed' | 'unreachable'
 
 /**
@@ -967,6 +1195,19 @@ type ProbeResult = 'ok' | 'unauthorized' | 'gone' | 'changed' | 'unreachable'
  * （后端已把 HEAD 排除在计数之外）。
  */
 async function probeReadable(token?: string): Promise<ProbeResult> {
+  if (meta.value?.share_kind === 'directory') {
+    // 目录分享没有单文件 /raw 可探测；用 HEAD 清单接口验令牌（同样走 _authorize 且不计浏览）。
+    try {
+      await probeFileShareDirectory(shareId.value, token)
+      return 'ok'
+    } catch (error: any) {
+      const status = error?.response?.status
+      if (status === 401) return 'unauthorized'
+      if (status === 404) return 'gone'
+      if (status === 410) return 'changed'
+      return 'unreachable'
+    }
+  }
   try {
     const resp = await fetch(sharedFileRawUrl(shareId.value, token), {
       method: 'HEAD',
@@ -1012,6 +1253,11 @@ async function loadText(): Promise<void> {
 }
 
 async function enterReady(token?: string): Promise<void> {
+  if (meta.value?.share_kind === 'directory') {
+    phase.value = 'ready'
+    await loadDirectory('', true)
+    return
+  }
   if (meta.value?.preview_kind === 'text') {
     phase.value = 'ready'
     void loadText()
@@ -1059,9 +1305,8 @@ async function boot(): Promise<void> {
     ? `${meta.value.file_name} - ${brandName.value}`
     : brandName.value
 
-  // 分享人设了「顶栏默认收起」时以分享人的意图为准，覆盖访客本地记住的浏览偏好；
-  // 访客仍然可以自己展开（后面的 toggleHeaderFold 会写回 localStorage）。
-  if (meta.value.viewer_ui?.header_folded) headerFolded.value = true
+  // 分享人设了「顶栏默认收起」或处于工作台嵌入模式（?embed=1 / ?clean=1）时默认收起顶栏
+  if (meta.value.viewer_ui?.header_folded || isWorkbenchEmbed.value) headerFolded.value = true
   readChromePref()
   // 收起后立刻启动「闲置自动变淡」：onMounted 里那次跑在 boot 之前，那时还是展开态，
   // `armHeaderIdleGuard` 直接返回了。少了这一句，纯净页落地后胶囊会一直亮着不淡，
@@ -1079,7 +1324,11 @@ async function boot(): Promise<void> {
     const probe = await probeReadable(cached)
     if (probe === 'ok') {
       phase.value = 'ready'
-      if (meta.value.preview_kind === 'text') void loadText()
+      if (meta.value.share_kind === 'directory') {
+        await enterReady()
+      } else if (meta.value.preview_kind === 'text') {
+        void loadText()
+      }
       return
     }
     if (probe === 'changed') {
@@ -1103,8 +1352,11 @@ async function onUnlock(secret: string): Promise<void> {
   try {
     const result = await unlockFileShare(shareId.value, secret)
     writeToken(result.token)
-    // 文本类拉文本、非文本在线预览先探测 410；不可预览的格式直接发起下载，别让访客再点一次
-    if (meta.value?.preview_kind === 'text') {
+    // 目录分享：解锁后直接进入清单 / 首页；文本类拉文本、非文本在线预览先探测 410；
+    // 不可预览的格式直接发起下载，别让访客再点一次
+    if (meta.value?.share_kind === 'directory') {
+      await enterReady(result.token)
+    } else if (meta.value?.preview_kind === 'text') {
       phase.value = 'ready'
       void loadText()
     } else if (isInlinePreview.value) {
@@ -1199,8 +1451,18 @@ watch(
     downloadHint.value = ''
     textContent.value = ''
     textError.value = ''
+    dirPath.value = ''
+    dirEntries.value = []
+    dirEntryPath.value = null
+    dirTruncated.value = false
+    dirTotal.value = 0
+    dirLoading.value = false
+    dirError.value = ''
+    dirMode.value = 'list'
+    dirSitePath.value = ''
+    dirLoadSeq += 1
     // 换分享时先回到访客本地的浏览偏好：否则 A（分享人设了收起）→ B（没设）会残留收起态
-    headerFolded.value = readHeaderFoldedPref()
+    headerFolded.value = isWorkbenchEmbed.value ? true : readHeaderFoldedPref()
     readChromePref()
     void boot()
   },
@@ -1210,7 +1472,7 @@ let cleanupPageGuard: (() => void) | null = null
 
 onMounted(() => {
   cleanupPageGuard = installSharePageGuard()
-  headerFolded.value = readHeaderFoldedPref()
+  headerFolded.value = isWorkbenchEmbed.value ? true : readHeaderFoldedPref()
   armHeaderIdleGuard()
   window.addEventListener('mousemove', onShellMouseMove)
   document.addEventListener('click', closeMenuOnOutsideClick)

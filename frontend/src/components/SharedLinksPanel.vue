@@ -52,12 +52,23 @@
               class="line-clamp-2 text-[12.5px] font-bold leading-snug text-gray-800 dark:text-gray-100"
               :class="{ 'text-gray-400 line-through dark:text-gray-500': item.state !== 'active' }"
             >
-              {{ item.file_name || '未命名文件' }}
+              {{ item.file_name || (item.share_kind === 'directory' ? '未命名目录' : '未命名文件') }}
             </p>
-            <p class="mt-0.5 flex items-center gap-1.5 text-[11px] text-gray-400">
+            <p class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-400">
               <span class="rounded px-1.5 py-0.5 font-bold" :class="statusClass(item.state)">{{ statusLabel(item.state) }}</span>
+              <span
+                v-if="item.source_scope === 'team'"
+                class="rounded bg-blue-50 px-1.5 py-0.5 font-semibold text-blue-600 dark:bg-blue-950/40 dark:text-blue-300"
+              >团队空间</span>
+              <span
+                v-if="item.share_kind === 'directory'"
+                class="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-600 dark:bg-slate-700/60 dark:text-slate-300"
+              >目录</span>
               <span>{{ item.access_mode === 'secret' ? '🔑 密钥' : '🌐 公开' }}</span>
               <span>· 浏览 {{ item.view_count ?? 0 }} · 下载 {{ item.download_count }}</span>
+            </p>
+            <p v-if="item.rel_path" class="mt-0.5 truncate text-[10.5px] text-gray-400" :title="item.rel_path">
+              {{ item.rel_path }}
             </p>
             <p class="mt-1 text-[11px] text-gray-400">
               {{ fileExpiryText(item) }} · {{ formatTime(item.created_at) }} 创建
@@ -84,7 +95,7 @@
               <button
                 class="rounded-md border border-gray-200 px-2 py-1 text-[11px] font-semibold text-gray-600 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300"
                 :disabled="item.state !== 'active'"
-                @click="copy(buildShareCopyText({ kind: 'file', title: item.file_name, url: item.url, secret: item.secret }), '分享信息')"
+                @click="copy(buildShareCopyText({ kind: item.share_kind === 'directory' ? 'directory' : 'file', title: item.file_name, url: item.url, secret: item.secret }), '分享信息')"
               >复制分享信息</button>
               <button
                 v-if="item.access_mode === 'secret'"
