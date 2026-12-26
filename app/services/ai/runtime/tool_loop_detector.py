@@ -96,6 +96,7 @@ _WORKSPACE_ACTION_TOOLS = frozenset({
     "excel_document_write",
     "word_document_write",
     "copy_to_team_space",
+    "apply_team_patch",
 })
 
 

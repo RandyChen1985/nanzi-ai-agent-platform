@@ -107,6 +107,13 @@ _BUILTIN_FORBIDDEN_TOOL_SPECS: tuple[tuple[str, str, str, str, str | None], ...]
         "Edit",
     ),
     (
+        "apply_team_patch",
+        "按补丁局部修改团队文本文件 (apply_team_patch)",
+        "用 unified diff 回写团队文本文件的片段（需要写权限且带 base 基线）",
+        "file",
+        None,
+    ),
+    (
         "read_file",
         "读取文件内容 (read_file)",
         "读取沙箱工作目录中的文本或源代码",
@@ -198,6 +205,7 @@ BUILTIN_TOOL_DESCRIPTIONS: dict[str, str] = {
     "word_document_read": "读取 Word 文档内容",
     "word_document_write": "生成或修改 Word 文档",
     "copy_to_team_space": "把本人工作区的文件/目录复制进团队空间",
+    "apply_team_patch": "用 unified diff 片段修改团队空间里的文本文件",
     "update_dashboard_context": "更新看板/仪表盘上下文",
 }
 

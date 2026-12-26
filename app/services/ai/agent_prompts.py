@@ -203,6 +203,17 @@ class AgentServicePrompts:
         "但**写入不会进团队空间**（授权前缀是只读挂载，写进去直接失败；遮罩形态的空间根落在沙箱私有的临时层，容器销毁即消失），`git clone` / `cp` 到那里同样白做——要整目录进团队，先在可写区（如 `/workspace/projects/…`）准备好再调用 copy_to_team_space。"
     )
 
+    # 只在 `apply_team_patch` 真的绑定时注入（理由同上：提示词里出现的工具必须在清单里）。
+    _PLATFORM_TEAM_PATCH_RULE = (
+        "- **团队文本文件的片段修改**：沙箱里的团队目录仍是只读视图（`/workspace/.team/<space_id>/…`），"
+        "不要直接写它。要改少量内容时：`cp` 原件到自己的 `sessions/<conversation_id>/team-drafts/…` 草稿 → "
+        "在草稿上用 `sed` / `python` / `vi` 改 → `diff -u 原件 草稿` 生成 unified diff → "
+        "调 `apply_team_patch`，传 `file_path`、`patch` 和改前原件的 `base_sha256`（`sha256sum` 可得）。"
+        "工具会重新判写权限，覆盖前自动留 `.versions`；返回 `status=conflict` 说明文件已被人改过，"
+        "要重新读当前文件并重做草稿/补丁，不要原样重试。新建 / 删除 / 重命名、二进制或 Word/Excel "
+        "文件仍用现有 Write / Edit / Office / 复制工具。"
+    )
+
     _PLATFORM_DIRECTORY_CATALOG_RULE = "- 路径、权限或 Docker/宿主机映射不确定时，**调用 list_accessible_directories**（平台内置、始终可用）获取可访问目录和路径映射。"
 
     _PLATFORM_DIRECTORY_NAVIGATOR_RULE = "- 目标目录已经明确、只需要查看目录树时，调用 directory_tree_navigator；它不负责判断权限或发现目录映射。"
@@ -757,6 +768,8 @@ class AgentServicePrompts:
         # （今天恒真只是因为平台隐式工具总带 list_accessible_directories，别依赖这点）。
         if "copy_to_team_space" in tool_names:
             sensitive_rules.append(AgentServicePrompts._PLATFORM_TEAM_COPY_RULE)
+        if "apply_team_patch" in tool_names:
+            sensitive_rules.append(AgentServicePrompts._PLATFORM_TEAM_PATCH_RULE)
 
         if "Grep" in tool_names or "Glob" in tool_names or "Bash" in tool_names:
             parts = []

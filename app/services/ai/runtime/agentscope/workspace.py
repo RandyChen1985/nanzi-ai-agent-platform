@@ -11414,46 +11414,17 @@ def _assert_workspace_file_access(
         allowed = is_runtime_path_writable(target_str, user_info)
         operation = "写入"
         if allowed:
-            from app.utils.fs_access import (
-                assert_not_reserved_team_entry_name,
-                get_team_root,
-                is_team_fs_path,
-                normalize_fs_path,
-            )
+            from app.utils.fs_access import is_team_fs_path, normalize_fs_path
 
             # 与读分支同口径：先按平台规则归一化（含 `/app/data/...` 逻辑别名 → 真实 data 根），
             # 否则非标准 DATA_DIR 下直接 realpath 会保留字面 `/app/data` 前缀，relpath 算出 `..`
             # 被误判为隐藏点目录而拒绝所有团队写入，后续体积/文件数检查也会指向错误路径。
             normalized_target = normalize_fs_path(target_str) or os.path.realpath(target_str)
             if is_team_fs_path(normalized_target):
-                from app.core.upload_limits import (
-                    MAX_FILES_PER_DIRECTORY,
-                    count_files_for_limit,
-                    workspace_upload_max_bytes,
-                )
-                from app.services.fs_team_copy_service import FORBIDDEN_COPY_EXTENSIONS
+                from app.core.upload_limits import workspace_upload_max_bytes
+                from app.utils.team_write_guard import assert_team_write_target_allowed
 
-                team_root_real = os.path.realpath(get_team_root())
-                rel_team = os.path.relpath(normalized_target, team_root_real).replace("\\", "/")
-                rel_parts = [p for p in rel_team.split("/") if p not in ("", ".")]
-                if (rel_parts and rel_parts[0].startswith(".")) or any(
-                    part.startswith(".") for part in rel_parts[1:]
-                ):
-                    raise PermissionError(
-                        f"文件访问被拒绝：团队空间禁止写入隐藏点目录或点文件（{target_path}）。"
-                    )
-                base_name = os.path.basename(normalized_target)
-                try:
-                    assert_not_reserved_team_entry_name(
-                        os.path.dirname(normalized_target), base_name
-                    )
-                except Exception as exc:
-                    raise PermissionError(f"文件访问被拒绝：{exc}") from exc
-                ext = os.path.splitext(base_name.strip().rstrip("."))[1].lower()
-                if ext in FORBIDDEN_COPY_EXTENSIONS:
-                    raise PermissionError(
-                        f"文件访问被拒绝：团队空间禁止写入该高危类型文件（{ext}）。"
-                    )
+                assert_team_write_target_allowed(normalized_target)
                 max_bytes = workspace_upload_max_bytes()
                 raw_content = mapped.get("content")
                 if isinstance(raw_content, str):
@@ -11499,12 +11470,6 @@ def _assert_workspace_file_access(
                                 pass
                         if max(existing_size, projected) > max_bytes:
                             raise PermissionError("文件访问被拒绝：编辑后文件体积超出单文件上限。")
-                if not os.path.exists(normalized_target):
-                    parent_dir = os.path.dirname(normalized_target)
-                    if os.path.isdir(parent_dir) and count_files_for_limit(parent_dir) + 1 > MAX_FILES_PER_DIRECTORY:
-                        raise PermissionError(
-                            f"文件访问被拒绝：目标目录文件数已达上限（{MAX_FILES_PER_DIRECTORY} 个）。"
-                        )
     elif tool_name in {"Glob", "Grep"}:
         # 扫描**目录**用「可进入」口径：只授权 `a/b/docs` 的成员，提示词里给的根是空间根，
         # 按严格读口径会当场 403，等于子目录授权成员用不了 Glob/Grep（review P2#10）。

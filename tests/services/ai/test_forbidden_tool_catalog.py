@@ -12,6 +12,8 @@ EXPECTED_BUILTIN_IDS = (
     "exec_command",
     "write_file",
     "edit_file",
+    # 团队文本文件的补丁写入：同样是宿主写入口，必须可被禁用。
+    "apply_team_patch",
     "read_file",
     "search_text",
     "glob_files",

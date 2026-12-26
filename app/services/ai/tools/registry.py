@@ -90,6 +90,7 @@ from app.services.ai.tools.browser_tools import (
 from app.services.ai.tools.excel_document_tool import excel_document_read, excel_document_write
 from app.services.ai.tools.word_document_tool import word_document_read, word_document_write
 from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+from app.services.ai.tools.team_patch_tools import apply_team_patch
 from app.services.ai.tools.generated_file_tool import publish_generated_file
 from app.models.tool import SysApiTool
 from app.models.script_tool import SysScriptTool
@@ -178,6 +179,8 @@ TOOL_PERMISSION_SCOPE_OVERRIDES = {
     "word_document_write": "ask",
     # 把本人工作区的目录整体推进团队空间：影响全团队可见范围，必须人工确认。
     "copy_to_team_space": "ask",
+    # 团队文本文件的片段补丁：写团队共享文件，与 write_file 同档位。
+    "apply_team_patch": "ask",
 }
 
 # Tool capability metadata. Grounding policy consumes abstract evidence types only;
@@ -476,6 +479,7 @@ class ToolRegistry:
         "word_document_read": word_document_read,
         "word_document_write": word_document_write,
         "copy_to_team_space": copy_to_team_space,
+        "apply_team_patch": apply_team_patch,
         "publish_generated_file": publish_generated_file,
     }
 

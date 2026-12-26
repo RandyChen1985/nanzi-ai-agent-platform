@@ -1,0 +1,291 @@
+"""宿主工具 ``apply_team_patch``：沙箱草稿的 diff 提交入口。
+
+沙箱里的团队目录是只读视图；模型在自己的工作区改好草稿后，用 ``diff -u`` 生成
+补丁，再由这个宿主工具带 ``base_sha256`` 提交。权限、备份与原子写全部在宿主完成。
+设计见 ``docs/superpowers/specs/2026-12-26-team-space-draft-patch-edit-design.md``。
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import re
+import stat
+import tempfile
+from typing import Annotated, Any
+
+from pydantic import Field
+from starlette.concurrency import run_in_threadpool
+
+from app.services.ai.tools.document_paths import current_user_info
+from app.services.ai.tools.tool_compat import tool
+from app.services.ai.tools.workspace_transfer_tools import (
+    _refresh_team_acl,
+    _resolve_admin_team_target_from_db,
+    _sandbox_roots,
+    resolve_team_target,
+)
+from app.utils.team_patch import TeamPatchError, apply_unified_diff
+
+logger = logging.getLogger(__name__)
+
+#: v1 的文本补丁上限（实现常量，不新增配置项）。原文件超过这个大小，模型应当走
+#: 现有 Write/Edit 或 Office 工具；补丁文本本身另设 1 MiB 上限。
+TEAM_PATCH_MAX_FILE_BYTES = 4 * 1024 * 1024
+TEAM_PATCH_MAX_PATCH_BYTES = 1024 * 1024
+
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def _sha256_bytes(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _read_utf8_text(path: str, max_bytes: int) -> tuple[bytes, str]:
+    with open(path, "rb") as handle:
+        raw = handle.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError(
+            f"团队文本文件超过补丁工具上限（{max_bytes} 字节）；"
+            "请改用 Write / Edit 或专用文档工具。"
+        )
+    if b"\x00" in raw:
+        raise ValueError("apply_team_patch 只支持 UTF-8 文本文件，不支持二进制文件。")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("apply_team_patch 只支持 UTF-8 文本文件（内容不是合法 UTF-8）。") from exc
+    return raw, text
+
+
+def _atomic_write_bytes(path: str, data: bytes) -> None:
+    """同目录临时文件 + os.replace：失败时原文件不动，临时文件不残留。"""
+    directory = os.path.dirname(path)
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    fd, tmp_path = tempfile.mkstemp(prefix=".team-patch-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _apply_team_patch_sync(
+    target_path: str,
+    patch: str,
+    base_sha256: str,
+    user_info: dict[str, Any] | None,
+) -> dict[str, Any]:
+    from app.core.upload_limits import workspace_upload_max_bytes
+    from app.utils.fs_access import (
+        get_team_root,
+        is_runtime_path_writable,
+        is_team_fs_path,
+        normalize_fs_path,
+    )
+    from app.utils.team_write_guard import assert_team_write_target_allowed
+
+    normalized = normalize_fs_path(target_path) or os.path.realpath(target_path)
+    if not is_team_fs_path(normalized):
+        raise ValueError("apply_team_patch 只能修改团队空间内的文件。")
+    team_root_real = os.path.realpath(get_team_root())
+    try:
+        inside_team = os.path.commonpath((team_root_real, normalized)) == team_root_real
+    except ValueError:
+        inside_team = False
+    if not inside_team:
+        raise ValueError("apply_team_patch 的目标路径必须落在团队空间内。")
+    if not is_runtime_path_writable(normalized, user_info):
+        raise ValueError(f"文件访问被拒绝：当前用户无权写入该团队文件 {normalized}")
+    try:
+        assert_team_write_target_allowed(normalized)
+    except PermissionError as exc:
+        raise ValueError(str(exc)) from exc
+    if not os.path.isfile(normalized):
+        raise ValueError("apply_team_patch 的目标必须是团队空间里已存在的文件。")
+
+    max_bytes = min(TEAM_PATCH_MAX_FILE_BYTES, int(workspace_upload_max_bytes()))
+    patch_bytes = len(patch.encode("utf-8"))
+    if patch_bytes > TEAM_PATCH_MAX_PATCH_BYTES:
+        raise ValueError(
+            f"补丁文本超过上限（{TEAM_PATCH_MAX_PATCH_BYTES} 字节）；请拆小补丁或改用 Write / Edit。"
+        )
+
+    raw, original_text = _read_utf8_text(normalized, max_bytes)
+    old_sha = _sha256_bytes(raw)
+    requested_base = str(base_sha256 or "").strip().lower()
+    if old_sha != requested_base:
+        return {
+            "status": "conflict",
+            "file_path": normalized,
+            "current_sha256": old_sha,
+            "message": (
+                "文件已被修改：base_sha256 与当前内容不符。本次未写入；"
+                "请重新读取当前文件、重新做草稿并生成补丁后再提交，不要直接重试原补丁。"
+            ),
+        }
+
+    try:
+        result = apply_unified_diff(original_text, patch)
+    except TeamPatchError as exc:
+        raise ValueError(str(exc)) from exc
+
+    if not result.changed:
+        return {
+            "status": "noop",
+            "file_path": normalized,
+            "hunks": result.hunks,
+            "added_lines": result.added_lines,
+            "removed_lines": result.removed_lines,
+            "old_sha256": old_sha,
+            "new_sha256": old_sha,
+            "backup_created": False,
+            "message": "补丁应用后内容没有变化，未写入，也未产生历史版本。",
+        }
+
+    new_bytes = result.text.encode("utf-8")
+    if len(new_bytes) > max_bytes:
+        raise ValueError(
+            f"补丁后的文件超过补丁工具上限（{max_bytes} 字节）；"
+            "请改用 Write / Edit 或拆小内容。"
+        )
+
+    try:
+        from app.utils.fs_versions import backup_team_file_before_overwrite
+
+        backup_team_file_before_overwrite(normalized)
+    except Exception as exc:  # noqa: BLE001 - 备份失败必须中止写入（fail-closed）
+        logger.warning("[apply_team_patch] 保留团队文件历史副本失败", exc_info=True)
+        raise ValueError(
+            f"写入失败：无法保留覆盖前的历史副本（{exc}），本次写入已放弃。"
+        ) from exc
+
+    # 备份与 replace 之间有窗口：再核一次基线，避免把别人刚写进去的内容覆盖掉。
+    try:
+        with open(normalized, "rb") as handle:
+            latest = handle.read(max_bytes + 1)
+    except OSError:
+        latest = b""
+    if _sha256_bytes(latest) != old_sha:
+        return {
+            "status": "conflict",
+            "file_path": normalized,
+            "current_sha256": _sha256_bytes(latest),
+            "message": (
+                "文件在提交过程中又被修改了。本次未写入；请重新读取当前文件并重新生成补丁。"
+            ),
+        }
+
+    try:
+        _atomic_write_bytes(normalized, new_bytes)
+    except OSError as exc:
+        raise ValueError(f"写入团队文件失败：{exc}") from exc
+
+    new_sha = _sha256_bytes(new_bytes)
+    return {
+        "status": "ok",
+        "file_path": normalized,
+        "hunks": result.hunks,
+        "added_lines": result.added_lines,
+        "removed_lines": result.removed_lines,
+        "old_sha256": old_sha,
+        "new_sha256": new_sha,
+        "backup_created": True,
+        "message": (
+            f"已应用 {result.hunks} 个 hunk（+{result.added_lines} / -{result.removed_lines} 行）。"
+            "旧内容已备份到团队空间 .versions。"
+        ),
+    }
+
+
+@tool
+async def apply_team_patch(
+    file_path: Annotated[
+        str,
+        Field(
+            description=(
+                "要修改的团队空间文本文件（必须已存在）。接受 list_accessible_directories "
+                "给出的 backend_service_path、沙箱只读视图 /workspace/.team/<space_id>/…、"
+                "平台简写 team/<space_id|slug>/… 或 <空间名>/…。一次只能改一个文件。"
+            )
+        ),
+    ],
+    patch: Annotated[
+        str,
+        Field(
+            description=(
+                "针对 file_path 的 unified diff 文本（diff -u 的输出，带上下文行）。"
+                "只支持单个文件、UTF-8 文本；不要传多文件 diff、二进制 diff 或改 mode 的元数据。"
+            )
+        ),
+    ],
+    base_sha256: Annotated[
+        str,
+        Field(
+            description=(
+                "开始改草稿前原文件的 SHA-256（64 位十六进制，可在沙箱里用 sha256sum 算出）。"
+                "用于检测并发修改；与当前文件不一致时工具返回 conflict，不会写入。"
+            )
+        ),
+    ],
+) -> dict[str, Any]:
+    """Apply a strict unified diff to one existing team-space text file.
+
+    典型用法（沙箱里的团队目录仍是只读视图，不能直接写）：
+
+    1. 从 ``/workspace/.team/<space_id>/…`` 把原件 ``cp`` 到自己的会话草稿区；
+    2. 用 ``sed`` / ``python`` / ``vi`` 在草稿上做片段修改；
+    3. 用 ``diff -u 原件 草稿`` 生成补丁；
+    4. 带原件的 ``sha256sum`` 调这个工具提交；成功覆盖会自动留 ``.versions`` 备份。
+
+    只支持已存在的团队 UTF-8 文本文件；新建、删除、重命名、二进制 / Office 文件、
+    多文件补丁请继续用现有的 Write / Edit / Office / 复制工具。若文件在草稿期间被
+    别人改过，会返回 ``status="conflict"`` 且不写入，需要重新读取后重做补丁。
+    """
+    user_info = current_user_info()
+    if not user_info:
+        raise ValueError(
+            "缺少用户身份，无法提交团队空间补丁（定时任务 / 内部调用请改用受控接口）。"
+        )
+    requested_base = str(base_sha256 or "").strip()
+    if not _SHA256_RE.fullmatch(requested_base):
+        raise ValueError("base_sha256 必须是 64 位十六进制的 SHA-256（可用 sha256sum 得到）。")
+
+    await _refresh_team_acl(user_info)
+    logical_root, team_container_root = await _sandbox_roots(user_info)
+    try:
+        target_path = resolve_team_target(
+            file_path,
+            user_info,
+            logical_root=logical_root,
+            team_container_root=team_container_root,
+        )
+    except ValueError:
+        from app.utils.fs_access import is_fs_admin
+
+        if not is_fs_admin(user_info):
+            raise
+        admin_target = await _resolve_admin_team_target_from_db(
+            file_path,
+            logical_root=logical_root,
+            team_container_root=team_container_root,
+        )
+        if not admin_target:
+            raise
+        target_path = admin_target
+
+    return await run_in_threadpool(
+        _apply_team_patch_sync,
+        target_path,
+        patch,
+        requested_base,
+        user_info,
+    )

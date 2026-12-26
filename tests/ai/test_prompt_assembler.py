@@ -1063,3 +1063,20 @@ def test_team_copy_guidance_only_when_tool_is_bound():
     assert "整目录进团队空间" in with_tool
     assert "copy_to_team_space" not in without_tool
     assert "整目录进团队空间" not in without_tool
+
+def test_team_patch_guidance_only_when_tool_is_bound():
+    """`apply_team_patch` 的草稿工作流只在工具真绑定时出现。"""
+    with_tool = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        agent_config=SimpleNamespace(tools=["Bash", "Write", "apply_team_patch"]),
+    )
+    without_tool = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        agent_config=SimpleNamespace(tools=["Bash", "Write"]),
+    )
+
+    assert "apply_team_patch" in with_tool
+    assert "base_sha256" in with_tool
+    assert "team-drafts" in with_tool
+    assert "apply_team_patch" not in without_tool
+    assert "team-drafts" not in without_tool

@@ -362,6 +362,16 @@ _KNOWN_TOOL_METADATA: Mapping[str, ToolMetadata] = {
         idempotent="no",
         nudge_mode="explicit",
     ),
+    # 团队文本文件的片段补丁：与 copy_to_team_space 同属团队写入口。
+    "apply_team_patch": ToolMetadata(
+        capability="local_file",
+        source="user_file",
+        freshness="current_turn",
+        side_effect="write",
+        confirmation="ask",
+        idempotent="no",
+        nudge_mode="explicit",
+    ),
     "sub_agent_call": ToolMetadata(
         capability="delegation",
         source="internal_agent",

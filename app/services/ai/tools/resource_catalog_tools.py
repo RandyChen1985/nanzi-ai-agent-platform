@@ -712,7 +712,7 @@ async def list_accessible_directories() -> str:
     - 读写或搜索文件前若不确定目标文件路径，或遇到文件找不到/写入被拒时，必须优先调用本工具查看全景映射，严禁盲猜路径。
     - 本工具只负责可访问目录、权限和路径映射；目标目录已经明确时无需重复调用本工具。
     - 清楚区分「平台公共文档与手册 (data/docs/)，只读」、「系统公共技能库 (skills/)，只读」、「用户专属持久化文档库 (docs/)，可写」、「当前会话临时工作区 (sessions/{cid}/)，可写」、「用户上传附件 (uploads/)，可读写」和「团队共享空间 (data/team/<slug>/)，按目录授权」。
-    - 团队空间是目录级授权的共享目录：只能在自己有**写**权限的前缀内 Write/Edit；只读目录一律不可写。**沙箱 Bash 里的团队目录是只读视图**（`paths.bash` 给出 `/workspace/.team/<space_id>`，Docker 与 K8s 沙箱可用）：可以在里面跑 grep/python 读文件，但**写入不会进团队空间**（授权前缀是只读挂载，写到的只是沙箱私有的临时遮罩层，容器销毁即消失），写团队必须用宿主文件工具（Write/Edit，或对应的 Word/Excel 文档写工具）按 `backend_service_path` 访问。`.versions`（覆盖前历史副本）与 `.trash` 是内部目录，**不要读取**。覆盖写会自动保留历史副本。
+    - 团队空间是目录级授权的共享目录：只能在自己有**写**权限的前缀内 Write/Edit；只读目录一律不可写。**沙箱 Bash 里的团队目录是只读视图**（`paths.bash` 给出 `/workspace/.team/<space_id>`，Docker 与 K8s 沙箱可用）：可以在里面跑 grep/python 读文件，但**写入不会进团队空间**（授权前缀是只读挂载，写到的只是沙箱私有的临时遮罩层，容器销毁即消失），写团队必须用宿主文件工具（Write/Edit，或对应的 Word/Excel 文档写工具）按 `backend_service_path` 访问；局部文本修改可在沙箱里把只读原件 `cp` 到 `sessions/<conversation_id>/team-drafts/…` 草稿改好后，`diff -u` 并用宿主 `apply_team_patch`（`file_path` + `patch` + `base_sha256`）提交（该工具需已绑定）。`.versions`（覆盖前历史副本）与 `.trash` 是内部目录，**不要读取**。覆盖写会自动保留历史副本。
     - 当公共 docs 未命中时，可把 platform_help_files 中列出的服务根目录一级 *.md 作为平台帮助文档兜底来源；仍只能通过宿主 Read/Glob/Grep 只读访问。
     """
     ctx = get_current_agent_context()
@@ -1588,7 +1588,8 @@ async def list_accessible_directories() -> str:
                         # 文案必须说实话，否则模型会去一个不存在的路径上反复试。
                         f"沙箱 Bash 里的团队目录是**只读视图**（挂在 {bash_team_root}/<space_id>，"
                         "可在里面跑 grep/python 读文件），但写入不会进团队空间（只读挂载 + 临时遮罩层）：写团队必须用宿主文件工具"
-                        "按 backend_service_path 访问。"
+                        "按 backend_service_path 访问；局部文本修改可用草稿 + diff 后调 apply_team_patch"
+                        "（若该工具已绑定，需带 file_path / patch / base_sha256）。"
                         if bash_team_root
                         else "当前运行时没有把团队目录挂进沙箱 Bash，团队文件必须用宿主文件工具"
                         "按 backend_service_path 访问。"
@@ -1645,7 +1646,8 @@ async def list_accessible_directories() -> str:
                 "6. 严禁尝试访问或臆造其他用户的私有目录路径（系统底层安全沙箱会自动拦截）。",
                 "8. team_directories 列出的是当前账号被授权的团队共享空间：access=read_only 的只能 Read/Glob/Grep；"
                 "access=read_write 的也只能在 writable_prefixes 覆盖的目录内 Write/Edit，其余目录只读。"
-                "禁止用 Bash 写团队文件（沙箱未挂载该目录），也禁止猜测未列出的空间路径；"
+                "不能直接用 Bash 写团队只读视图（只读挂载），局部文本修改走会话草稿 + diff + apply_team_patch；"
+                "也禁止猜测未列出的空间路径；"
                 "禁止写或删 .versions（那是覆盖前的历史副本）。",
 
                 (
