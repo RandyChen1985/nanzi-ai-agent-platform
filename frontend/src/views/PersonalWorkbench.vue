@@ -305,6 +305,7 @@
           @reorder="reorderWidgets"
           @move="moveWidget"
           @resize="setWidgetSpan"
+          @resize-height="setWidgetHeight"
           @remove="removeWidget"
           @configure="openWidgetConfig"
           @update-widget="updateWidget"
@@ -317,6 +318,8 @@
           @open-chat="openChat"
           @open-report="openReportById"
           @refresh-report="(rid) => loadReportMetrics([rid])"
+          @refresh-reports="(ids) => loadReportMetrics(ids)"
+          @pin-share="pinShareToWorkbench"
           @quick-ask="openQuickAsk"
           @navigate="navigateQuickLink"
         />
@@ -377,70 +380,23 @@
       @cancel="resetConfirmOpen = false"
     />
 
-    <!-- 新建自定义视图弹窗 -->
-    <Teleport to="body">
-      <div
-        v-if="newViewModalOpen"
-        class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
-        @click.self="newViewModalOpen = false"
-      >
-        <div class="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-gray-700 dark:bg-gray-900">
-          <h3 class="text-base font-bold text-gray-900 dark:text-gray-100">新建工作台视图</h3>
-          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-            按场景拆分不同视角，如「日常总览」「经营看板」「研发监控」
-          </p>
-          <div class="mt-4 space-y-3 text-xs">
-            <div class="space-y-1">
-              <label class="block font-semibold text-gray-700 dark:text-gray-200">视图名称</label>
-              <input
-                v-model="newViewName"
-                type="text"
-                maxlength="32"
-                class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs outline-none focus:border-primary dark:border-gray-700 dark:bg-gray-800"
-                placeholder="例如：经营看板"
-                @keyup.enter="confirmCreateView"
-              />
-            </div>
-            <div class="space-y-1">
-              <label class="block font-semibold text-gray-700 dark:text-gray-200">初始模板</label>
-              <select
-                v-model="newViewPreset"
-                class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs outline-none focus:border-primary dark:border-gray-700 dark:bg-gray-800"
-              >
-                <option v-for="opt in WORKBENCH_PRESET_OPTIONS" :key="opt.key" :value="opt.key">
-                  {{ opt.name }} - {{ opt.description }}
-                </option>
-              </select>
-            </div>
-          </div>
-          <div class="mt-5 flex justify-end gap-2">
-            <button
-              type="button"
-              class="rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300"
-              @click="newViewModalOpen = false"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              class="rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover"
-              @click="confirmCreateView"
-            >
-              创建并自定义
-            </button>
-          </div>
-        </div>
-      </div>
-    </Teleport>
+    <!-- 新建自定义视图：可视模板中心弹窗 -->
+    <WorkbenchNewViewModal
+      :visible="newViewModalOpen"
+      :existing-names="views.map((v) => v.name)"
+      @close="newViewModalOpen = false"
+      @create="handleCreateView"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { computed, onMounted, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import ConfirmModal from "@/components/ConfirmModal.vue"
 import WorkbenchCanvas from "@/components/workbench/WorkbenchCanvas.vue"
 import WorkbenchCatalogDrawer from "@/components/workbench/WorkbenchCatalogDrawer.vue"
+import WorkbenchNewViewModal from "@/components/workbench/WorkbenchNewViewModal.vue"
 import WorkbenchScenarios from "@/components/workbench/WorkbenchScenarios.vue"
 import WorkbenchWidgetConfigDrawer from "@/components/workbench/WorkbenchWidgetConfigDrawer.vue"
 import ResourceSquarePanel from "@/components/resource-square/ResourceSquarePanel.vue"
@@ -462,6 +418,7 @@ import {
   isInboxPersonalResource,
   openPortalInboxPanel,
 } from "@/constants/personalResources"
+import type { FileShareItem } from "@/api/fileShare"
 import type {
   WorkbenchAgent,
   WorkbenchItem,
@@ -533,8 +490,10 @@ const {
   applyPresetToActiveView,
   addWidget,
   updateWidget,
+  persistLayout,
   removeWidget,
   setWidgetSpan,
+  setWidgetHeight,
   reorderWidgets,
   moveWidget,
 } = useWorkbenchLayout()
@@ -550,8 +509,6 @@ const configuringWidget = ref<WorkbenchWidget | null>(null)
 const configuringIsNew = ref(false)
 
 const newViewModalOpen = ref(false)
-const newViewName = ref("")
-const newViewPreset = ref<WorkbenchPresetKey>("mixed")
 const resetConfirmOpen = ref(false)
 
 const busy = computed(
@@ -719,21 +676,34 @@ async function handleResetLayout() {
   if (ok) resetConfirmOpen.value = false
 }
 
+function pinShareToWorkbench(share: FileShareItem) {
+  const widget = createDefaultWidget("embed_web")
+  widget.title = share.file_name || "实时分享看板"
+  widget.config = {
+    source_mode: "share",
+    share_id: share.share_id,
+    share_name: share.file_name,
+    share_kind: share.share_kind || "file",
+    content_mode: share.content_mode || "snapshot",
+    height: "md",
+    hide_chrome: false,
+    clean_embed: true,
+    url: "",
+  }
+  const beforeCount = activeView.value.widgets.length
+  addWidget(widget)
+  if (!editing.value && activeView.value.widgets.length > beforeCount) {
+    void persistLayout()
+  }
+}
+
 function openNewViewModal() {
-  newViewName.value = ""
-  newViewPreset.value = "mixed"
   newViewModalOpen.value = true
 }
 
-function confirmCreateView() {
-  createView(newViewName.value, newViewPreset.value)
+function handleCreateView(payload: { name: string; preset: WorkbenchPresetKey }) {
+  createView(payload.name, payload.preset)
   newViewModalOpen.value = false
-}
-
-function onPageKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape" && newViewModalOpen.value) {
-    newViewModalOpen.value = false
-  }
 }
 
 // ==================== 路由跳转（完全闭合） ====================
@@ -870,11 +840,6 @@ function openScenarios() {
 }
 
 onMounted(() => {
-  window.addEventListener("keydown", onPageKeydown)
   void Promise.all([load(), loadLayout()])
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onPageKeydown)
 })
 </script>

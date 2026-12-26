@@ -193,6 +193,92 @@ def test_normalize_layout_enforces_limits_and_span_whitelist():
     assert normalized["views"][0]["widgets"][2]["config"]["aggregation"] == "first"
 
 
+def test_normalize_layout_supports_phase2_twelve_widgets_and_sanitizes_bounds():
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "v2",
+                "name": "二期全景视图",
+                "widgets": [
+                    {
+                        "id": "w-mk",
+                        "type": "multi_kpi",
+                        "span": 12,
+                        "config": {
+                            "metrics": [
+                                {"id": f"m{i}", "label": f"指标{i}", "report_id": f"r{i}", "aggregation": "sum"}
+                                for i in range(8)  # 超过上限 5，应截断为 5
+                            ]
+                        },
+                    },
+                    {"id": "w-kb", "type": "kb_search", "span": 6, "config": {"top_n": 99}},
+                    {"id": "w-ws", "type": "workspace_recent", "span": 6, "config": {"tab": "invalid", "limit": 99}},
+                    {"id": "w-tr", "type": "task_runner", "span": 6, "config": {"limit": 1}},
+                    {"id": "w-tq", "type": "token_quota", "span": 6, "config": {}},
+                    {"id": "w-ma", "type": "metric_alert", "span": 4, "config": {"limit": 5}},
+                    {"id": "w-sl", "type": "scenario_launcher", "span": 4, "config": {"mode": "bad", "limit": 2}},
+                    {"id": "w-ib", "type": "inbox_feed", "span": 4, "config": {"unread_only": True, "limit": 8}},
+                    {"id": "w-ch", "type": "connector_health", "span": 4, "config": {}},
+                    {"id": "w-mp", "type": "memory_pin", "span": 4, "config": {}},
+                    {"id": "w-md", "type": "markdown_note", "span": 4, "config": {"content": "A" * 9000}},
+                    {
+                        "id": "w-fc",
+                        "type": "focus_countdown",
+                        "span": 4,
+                        "config": {
+                            "focus_minutes": 999,
+                            "milestones": [
+                                {"id": "ok1", "title": "发布日", "target_date": "2026-12-31"},
+                                {"id": "bad1", "title": "非法日期", "target_date": "tomorrow"},
+                            ],
+                        },
+                    },
+                ],
+            }
+        ]
+    )
+
+    by_type = {w["type"]: w for w in normalized["views"][0]["widgets"]}
+    assert len(by_type) == 12
+    assert len(by_type["multi_kpi"]["config"]["metrics"]) == 5
+    assert by_type["kb_search"]["config"]["top_n"] == 10
+    assert by_type["workspace_recent"]["config"] == {"tab": "shares", "limit": 12}
+    assert by_type["task_runner"]["config"]["limit"] == 3
+    assert by_type["scenario_launcher"]["config"] == {"mode": "all", "limit": 4}
+    assert len(by_type["markdown_note"]["config"]["content"]) == 8000
+    assert by_type["focus_countdown"]["config"]["focus_minutes"] == 90
+    assert len(by_type["focus_countdown"]["config"]["milestones"]) == 1
+    assert by_type["focus_countdown"]["config"]["milestones"][0]["target_date"] == "2026-12-31"
+
+
+def test_normalize_layout_sanitizes_widget_height_px():
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "v-h",
+                "name": "高度测试",
+                "widgets": [
+                    {"id": "w1", "type": "embed_web", "span": 8, "height_px": 540, "config": {}},
+                    {"id": "w2", "type": "kpi", "span": 4, "height_px": 40, "config": {}},
+                    {"id": "w3", "type": "notes", "span": 4, "height_px": 2400, "config": {}},
+                    {"id": "w4", "type": "token_quota", "span": 4, "height_px": None, "config": {}},
+                    {"id": "w5", "type": "feed", "span": 6, "height_px": "invalid", "config": {}},
+                    {"id": "w6", "type": "notes", "span": 4, "height_px": float("inf"), "config": {}},
+                    {"id": "w7", "type": "notes", "span": 4, "height_px": float("nan"), "config": {}},
+                ],
+            }
+        ]
+    )
+    by_id = {w["id"]: w for w in normalized["views"][0]["widgets"]}
+    assert by_id["w1"]["height_px"] == 540
+    assert by_id["w2"]["height_px"] == 160
+    assert by_id["w3"]["height_px"] == 960
+    assert "height_px" not in by_id["w4"]
+    assert "height_px" not in by_id["w5"]
+    assert "height_px" not in by_id["w6"]
+    assert "height_px" not in by_id["w7"]
+
+
 @pytest.mark.asyncio
 async def test_layout_crud_roundtrip_and_reset():
     db = _FakeLayoutSession()

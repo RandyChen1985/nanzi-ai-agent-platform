@@ -24,11 +24,17 @@ MAX_REPORT_METRICS_BATCH = 20
 MAX_TODOS_PER_WIDGET = 50
 MAX_QUICK_LINKS_PER_WIDGET = 24
 MAX_PROMPT_CHIPS = 8
+MAX_MULTI_KPI_ITEMS = 5
+MAX_MILESTONES_PER_WIDGET = 10
+MAX_MARKDOWN_LEN = 8000
+MIN_WIDGET_HEIGHT_PX = 160
+MAX_WIDGET_HEIGHT_PX = 960
 
 ALLOWED_SPANS: Set[int] = {3, 4, 6, 8, 12}
 ALLOWED_KPI_ACCENTS: Set[str] = {"blue", "emerald", "amber", "violet"}
 ALLOWED_KPI_AGGREGATIONS: Set[str] = {"first", "last", "sum", "avg"}
 SHARE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 ALLOWED_WIDGET_TYPES: Set[str] = {
     "kpi",
@@ -40,6 +46,19 @@ ALLOWED_WIDGET_TYPES: Set[str] = {
     "resources",
     "quick_links",
     "notes",
+    # 二期 12 款扩展组件
+    "multi_kpi",
+    "kb_search",
+    "workspace_recent",
+    "task_runner",
+    "token_quota",
+    "metric_alert",
+    "scenario_launcher",
+    "inbox_feed",
+    "connector_health",
+    "memory_pin",
+    "markdown_note",
+    "focus_countdown",
 }
 
 DEFAULT_SPAN_BY_TYPE: Dict[str, int] = {
@@ -52,6 +71,19 @@ DEFAULT_SPAN_BY_TYPE: Dict[str, int] = {
     "resources": 4,
     "quick_links": 4,
     "notes": 4,
+    # 二期 12 款扩展组件默认栏宽
+    "multi_kpi": 12,
+    "kb_search": 6,
+    "workspace_recent": 6,
+    "task_runner": 6,
+    "token_quota": 6,
+    "metric_alert": 4,
+    "scenario_launcher": 4,
+    "inbox_feed": 4,
+    "connector_health": 4,
+    "memory_pin": 4,
+    "markdown_note": 4,
+    "focus_countdown": 4,
 }
 
 
@@ -291,6 +323,102 @@ def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]
                 )
         return {"items": items}
 
+    if widget_type == "multi_kpi":
+        raw_metrics = cfg.get("metrics")
+        metrics: List[Dict[str, Any]] = []
+        if isinstance(raw_metrics, list):
+            for idx, item in enumerate(raw_metrics[:MAX_MULTI_KPI_ITEMS]):
+                if not isinstance(item, dict):
+                    continue
+                rid = _clean_text(item.get("report_id"), 64)
+                agg = _clean_text(item.get("aggregation"), 16, "first").lower()
+                if agg not in ALLOWED_KPI_AGGREGATIONS:
+                    agg = "first"
+                metrics.append(
+                    {
+                        "id": _clean_text(item.get("id"), 64) or f"mk-{idx + 1}",
+                        "label": _clean_text(item.get("label"), 40),
+                        "report_id": rid,
+                        "value_column": _clean_text(item.get("value_column"), 100),
+                        "aggregation": agg,
+                        "unit": _clean_text(item.get("unit"), 24),
+                    }
+                )
+        return {"metrics": metrics}
+
+    if widget_type == "kb_search":
+        try:
+            top_n = max(1, min(10, int(cfg.get("top_n", 4))))
+        except (TypeError, ValueError):
+            top_n = 4
+        return {
+            "default_dataset_id": _clean_text(cfg.get("default_dataset_id"), 128),
+            "top_n": top_n,
+        }
+
+    if widget_type == "workspace_recent":
+        tab = _clean_text(cfg.get("tab"), 16, "shares").lower()
+        if tab not in ("shares", "files"):
+            tab = "shares"
+        try:
+            limit = max(3, min(12, int(cfg.get("limit", 5))))
+        except (TypeError, ValueError):
+            limit = 5
+        return {"tab": tab, "limit": limit}
+
+    if widget_type in ("task_runner", "metric_alert"):
+        try:
+            limit = max(3, min(12, int(cfg.get("limit", 5))))
+        except (TypeError, ValueError):
+            limit = 5
+        return {"limit": limit}
+
+    if widget_type == "scenario_launcher":
+        mode = _clean_text(cfg.get("mode"), 16, "all").lower()
+        if mode not in ("all", "scenarios", "commands"):
+            mode = "all"
+        try:
+            limit = max(4, min(12, int(cfg.get("limit", 6))))
+        except (TypeError, ValueError):
+            limit = 6
+        return {"mode": mode, "limit": limit}
+
+    if widget_type == "inbox_feed":
+        try:
+            limit = max(3, min(12, int(cfg.get("limit", 6))))
+        except (TypeError, ValueError):
+            limit = 6
+        return {"unread_only": bool(cfg.get("unread_only", False)), "limit": limit}
+
+    if widget_type == "markdown_note":
+        raw_content = cfg.get("content")
+        content = str(raw_content if raw_content is not None else "")[:MAX_MARKDOWN_LEN]
+        return {"content": content}
+
+    if widget_type == "focus_countdown":
+        try:
+            focus_minutes = max(5, min(90, int(cfg.get("focus_minutes", 25))))
+        except (TypeError, ValueError):
+            focus_minutes = 25
+        raw_ms = cfg.get("milestones")
+        milestones: List[Dict[str, Any]] = []
+        if isinstance(raw_ms, list):
+            for idx, item in enumerate(raw_ms[:MAX_MILESTONES_PER_WIDGET]):
+                if not isinstance(item, dict):
+                    continue
+                title = _clean_text(item.get("title"), 48)
+                target_date = _clean_text(item.get("target_date"), 16)
+                if not title or not DATE_RE.match(target_date):
+                    continue
+                milestones.append(
+                    {
+                        "id": _clean_text(item.get("id"), 64) or f"ms-{idx + 1}",
+                        "title": title,
+                        "target_date": target_date,
+                    }
+                )
+        return {"focus_minutes": focus_minutes, "milestones": milestones}
+
     return {}
 
 
@@ -350,15 +478,26 @@ def normalize_and_validate_layout(
 
             title = _clean_text(raw_widget.get("title"), 60)
             config = _sanitize_widget_config(w_type, raw_widget.get("config"))
-            widgets.append(
-                {
-                    "id": w_id,
-                    "type": w_type,
-                    "title": title,
-                    "span": span_int,
-                    "config": config,
-                }
-            )
+            item_payload: Dict[str, Any] = {
+                "id": w_id,
+                "type": w_type,
+                "title": title,
+                "span": span_int,
+                "config": config,
+            }
+            raw_height = raw_widget.get("height_px")
+            if raw_height is not None and raw_height != "" and not isinstance(raw_height, bool):
+                try:
+                    height_float = float(raw_height)
+                    height_val = int(round(height_float)) if math.isfinite(height_float) else None
+                except (TypeError, ValueError, OverflowError):
+                    height_val = None
+                if height_val is not None:
+                    item_payload["height_px"] = max(
+                        MIN_WIDGET_HEIGHT_PX,
+                        min(MAX_WIDGET_HEIGHT_PX, height_val),
+                    )
+            widgets.append(item_payload)
 
         normalized_views.append(
             {

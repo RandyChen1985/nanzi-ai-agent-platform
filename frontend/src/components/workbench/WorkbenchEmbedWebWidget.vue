@@ -253,6 +253,7 @@ import type { WorkbenchWidget } from "@/types/workbench"
 const props = defineProps<{
   widget: WorkbenchWidget
   editing?: boolean
+  customHeightPx?: number | null
 }>()
 
 defineEmits<{
@@ -342,6 +343,9 @@ const resolvedUrl = computed(() => {
 const displayUrl = computed(() => openExternalUrl.value)
 
 const heightClass = computed(() => {
+  if (typeof props.customHeightPx === "number" && Number.isFinite(props.customHeightPx)) {
+    return "min-h-0 flex-1"
+  }
   const h = props.widget.config?.height || "md"
   if (h === "sm") return "min-h-[260px] h-[260px]"
   if (h === "lg") return "min-h-[520px] h-[520px]"

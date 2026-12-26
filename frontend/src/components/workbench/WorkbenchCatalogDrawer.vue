@@ -189,6 +189,18 @@ const ICONS: Record<WorkbenchWidgetType, string[]> = {
   resources: ["M4 6h16", "M4 12h16", "M4 18h16"],
   quick_links: ["M13 2 3 14h9l-1 8 10-12h-9l1-8z"],
   notes: ["M9 11l3 3L22 4", "M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"],
+  multi_kpi: ["M3 3h7v7H3z", "M14 3h7v7h-7z", "M14 14h7v7h-7z", "M3 14h7v7H3z"],
+  kb_search: ["M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z", "m21 21-4.3-4.3"],
+  workspace_recent: ["M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"],
+  task_runner: ["M12 7v5l3 3", "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"],
+  token_quota: ["M13 2 3 14h9l-1 8 10-12h-9l1-8z"],
+  metric_alert: ["M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"],
+  scenario_launcher: ["M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2", "m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2"],
+  inbox_feed: ["M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"],
+  connector_health: ["M12 22v-5", "M9 8V2", "M15 8V2", "M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"],
+  memory_pin: ["M12 5v13", "M12 5a3 3 0 1 0-6 0", "M12 5a3 3 0 1 1 6 0"],
+  markdown_note: ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"],
+  focus_countdown: ["M12 9v4l2 2", "M20 13a8 8 0 1 1-16 0 8 8 0 0 1 16 0z"],
 }
 
 function categoryIcon(type: WorkbenchWidgetType): string[] {

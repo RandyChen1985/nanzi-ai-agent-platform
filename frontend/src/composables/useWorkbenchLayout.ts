@@ -66,6 +66,10 @@ export function useWorkbenchLayout() {
     for (const widget of activeView.value?.widgets || []) {
       if ((widget.type === "kpi" || widget.type === "report_chart") && widget.config?.report_id) {
         ids.add(String(widget.config.report_id))
+      } else if (widget.type === "multi_kpi" && Array.isArray(widget.config?.metrics)) {
+        for (const metric of widget.config.metrics) {
+          if (metric.report_id) ids.add(String(metric.report_id))
+        }
       }
     }
     return Array.from(ids)
@@ -267,21 +271,34 @@ export function useWorkbenchLayout() {
     }
   }
 
+  const collectWidgetReportIds = (widget: WorkbenchWidget): string[] => {
+    const ids: string[] = []
+    if (widget.config?.report_id) ids.push(String(widget.config.report_id))
+    if (widget.type === "multi_kpi" && Array.isArray(widget.config?.metrics)) {
+      for (const m of widget.config.metrics) {
+        if (m.report_id) ids.push(String(m.report_id))
+      }
+    }
+    return ids
+  }
+
   const addWidget = (widget: WorkbenchWidget) => {
     if ((activeView.value?.widgets.length || 0) >= WORKBENCH_MAX_WIDGETS_PER_VIEW) {
       error.value = `单个视图最多包含 ${WORKBENCH_MAX_WIDGETS_PER_VIEW} 个组件`
       return
     }
     updateActiveWidgets((list) => [...list, widget])
-    if (widget.config?.report_id) {
-      void loadReportMetrics([widget.config.report_id])
+    const reportIds = collectWidgetReportIds(widget)
+    if (reportIds.length) {
+      void loadReportMetrics(reportIds)
     }
   }
 
   const updateWidget = (widget: WorkbenchWidget, autoPersist = false) => {
     updateActiveWidgets((list) => list.map((w) => (w.id === widget.id ? widget : w)))
-    if (widget.config?.report_id) {
-      void loadReportMetrics([widget.config.report_id])
+    const reportIds = collectWidgetReportIds(widget)
+    if (reportIds.length) {
+      void loadReportMetrics(reportIds)
     }
     if (autoPersist && !editing.value) {
       void persistLayout()
@@ -295,6 +312,21 @@ export function useWorkbenchLayout() {
   const setWidgetSpan = (widgetId: string, span: WorkbenchWidgetSpan) => {
     updateActiveWidgets((list) =>
       list.map((w) => (w.id === widgetId ? { ...w, span } : w)),
+    )
+  }
+
+  const setWidgetHeight = (widgetId: string, heightPx: number | null) => {
+    updateActiveWidgets((list) =>
+      list.map((w) => {
+        if (w.id !== widgetId) return w
+        if (heightPx === null || !Number.isFinite(heightPx)) {
+          const next = { ...w }
+          delete next.height_px
+          return next
+        }
+        const clamped = Math.max(160, Math.min(960, Math.round(heightPx)))
+        return { ...w, height_px: clamped }
+      }),
     )
   }
 
@@ -349,6 +381,7 @@ export function useWorkbenchLayout() {
     updateWidget,
     removeWidget,
     setWidgetSpan,
+    setWidgetHeight,
     reorderWidgets,
     moveWidget,
   }

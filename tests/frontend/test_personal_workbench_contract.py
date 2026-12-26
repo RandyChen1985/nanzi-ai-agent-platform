@@ -71,6 +71,63 @@ def test_workbench_page_supports_customizable_12col_grid_and_widgets():
     # 编辑态拖拽必须跳过表单输入元素，避免吞掉卡片内待办/输入框交互
     assert "input, textarea, select, button, a" in canvas
 
+    # 二期 12 款扩展组件全部接入画布，且 Markdown 卡片禁止 v-html 注入
+    for comp in (
+        "WorkbenchMultiKpiWidget",
+        "WorkbenchKbSearchWidget",
+        "WorkbenchWorkspaceRecentWidget",
+        "WorkbenchTaskRunnerWidget",
+        "WorkbenchTokenQuotaWidget",
+        "WorkbenchMetricAlertWidget",
+        "WorkbenchScenarioLauncherWidget",
+        "WorkbenchInboxWidget",
+        "WorkbenchConnectorHealthWidget",
+        "WorkbenchMemoryPinWidget",
+        "WorkbenchMarkdownNoteWidget",
+        "WorkbenchFocusCountdownWidget",
+    ):
+        assert comp in canvas
+    assert "pinShareToWorkbench" in page
+    assert "v-html" not in _read("frontend/src/components/workbench/WorkbenchMarkdownNoteWidget.vue")
+    # 关键二期组件字段契约与后端 Schema 对齐
+    assert "task.status === 1" in _read("frontend/src/components/workbench/WorkbenchTaskRunnerWidget.vue")
+    assert "sub.status === 1" in _read("frontend/src/components/workbench/WorkbenchMetricAlertWidget.vue")
+    ws_recent = _read("frontend/src/components/workbench/WorkbenchWorkspaceRecentWidget.vue")
+    assert "file.mtime" in ws_recent
+    assert "/api/v1/chat/fs/list" in ws_recent
+    assert '"/api/v1/fs/list"' not in ws_recent
+    assert "isTeamRootEntry" in ws_recent
+    connector = _read("frontend/src/components/workbench/WorkbenchConnectorHealthWidget.vue")
+    assert "srv.server_name" in connector
+    assert "srv.last_probe_status" in connector
+    assert "dsData.stale === true" in connector
+    assert "/api/portal/ragflow/health" not in connector
+    assert "c.label" in _read("frontend/src/components/workbench/WorkbenchScenarioLauncherWidget.vue")
+    # 嵌入分享配置抽屉支持直选工作空间文件/目录（自动创建私密实时分享）+ 多行富信息下拉
+    config_drawer = _read("frontend/src/components/workbench/WorkbenchWidgetConfigDrawer.vue")
+    assert "workbench-workspace-picker" in config_drawer
+    assert "createFileShare" in config_drawer
+    assert "/api/v1/chat/fs/list" in config_drawer
+    assert "workbench-share-picker-trigger" in config_drawer
+    assert "workbench-share-picker-menu" in config_drawer
+    assert "formatShareFolder" in config_drawer
+    assert "formatShareDateTime" in config_drawer
+    assert "item.rel_path" in config_drawer
+    # 模板库扩充至 8 套并接入可视化 12 栏实时预览弹窗
+    catalog_src = _read("frontend/src/constants/workbenchCatalog.ts")
+    for preset_key in ("classic", "mixed", "bi", "research", "ops", "focus", "showcase", "blank"):
+        assert f'key: "{preset_key}"' in catalog_src
+    assert "WorkbenchNewViewModal" in page
+    new_view_modal = _read("frontend/src/components/workbench/WorkbenchNewViewModal.vue")
+    assert "workbench-preset-preview-stage" in new_view_modal
+    assert "buildPresetWidgets" in new_view_modal
+    # 卡片底边拖拽调高度 + 紧凑行跨度排布（高卡旁可叠放多张矮卡）
+    assert "md:grid-flow-dense" in canvas
+    assert "workbench-height-resize-handle" in canvas
+    assert "startHeightResize" in canvas
+    assert "setWidgetHeight" in page
+    assert "customHeightPx" in embed_widget
+
     # 三类活动合并成一条时间线，不再各占一张卡片
     assert "feedItems" in page
     for key in ("resume_items", "latest_results", "recent_tasks"):

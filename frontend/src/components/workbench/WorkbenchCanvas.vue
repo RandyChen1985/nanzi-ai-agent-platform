@@ -1,19 +1,23 @@
 <template>
   <div
-    class="grid grid-cols-1 gap-4 md:grid-cols-12"
+    class="grid grid-cols-1 gap-4 md:grid-cols-12 md:grid-flow-dense md:auto-rows-[20px]"
     :class="editing ? 'rounded-2xl border border-dashed border-primary/30 bg-primary/[0.02] p-3' : ''"
   >
     <div
       v-for="(widget, index) in widgets"
       :key="widget.id"
-      class="flex min-w-0 flex-col transition-all"
+      :ref="(el) => bindCardEl(widget.id, el)"
+      :style="cardGridStyle(widget)"
+      class="relative flex min-w-0 flex-col md:self-start"
       :class="[
         spanClass(widget.span),
+        resizingId === widget.id ? 'z-20 transition-none' : 'transition-shadow',
         editing ? 'overflow-hidden rounded-xl ring-1 ring-gray-200 dark:ring-gray-700' : '',
         editing && dragOverId === widget.id ? 'ring-2 ring-primary ring-offset-2 dark:ring-offset-gray-950' : '',
         editing && draggingId === widget.id ? 'opacity-45' : '',
+        editing && resizingId === widget.id ? 'ring-2 ring-primary' : '',
       ]"
-      :draggable="editing"
+      :draggable="editing && !resizingId"
       @dragstart="onDragStart($event, widget.id)"
       @dragover="onDragOver($event, widget.id)"
       @dragleave="onDragLeave(widget.id)"
@@ -78,6 +82,16 @@
         </div>
 
         <button
+          v-if="widget.height_px"
+          type="button"
+          class="rounded-md bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-primary hover:bg-primary/20"
+          title="点击恢复自动适应高度"
+          @click="$emit('resize-height', widget.id, null)"
+        >
+          高 {{ widget.height_px }}px ×
+        </button>
+
+        <button
           type="button"
           class="rounded p-1 hover:bg-gray-200/70 hover:text-primary dark:hover:bg-gray-700"
           title="配置组件"
@@ -103,8 +117,17 @@
 
       <!-- 组件主体分发 -->
       <div
+        :ref="(el) => bindBodyEl(widget.id, el)"
+        :style="cardBodyStyle(widget)"
         class="min-w-0 flex-1"
-        :class="editing ? '[&>section]:rounded-t-none [&>section]:border-0 [&>section]:shadow-none' : ''"
+        :class="[
+          editing ? '[&>section]:rounded-none [&>section]:border-0 [&>section]:shadow-none' : '',
+          effectiveWidgetHeight(widget) !== null
+            ? widget.type === 'embed_web'
+              ? 'overflow-hidden [&>section]:h-full'
+              : 'overflow-y-auto [&>section]:h-full [&>section>*:last-child]:min-h-0 [&>section>*:last-child]:overflow-y-auto'
+            : '',
+        ]"
       >
         <WorkbenchKpiWidget
           v-if="widget.type === 'kpi'"
@@ -131,6 +154,7 @@
           v-else-if="widget.type === 'embed_web'"
           :widget="widget"
           :editing="editing"
+          :custom-height-px="effectiveWidgetHeight(widget)"
           @configure="$emit('configure', $event)"
         />
 
@@ -178,6 +202,112 @@
           :widget="widget"
           @update-widget="(next, autoPersist) => $emit('update-widget', next, autoPersist)"
         />
+
+        <!-- 二期 12 款扩展组件 -->
+        <WorkbenchMultiKpiWidget
+          v-else-if="widget.type === 'multi_kpi'"
+          :widget="widget"
+          :report-metrics="reportMetrics"
+          :loading="reportMetricsLoading"
+          @configure="$emit('configure', $event)"
+          @refresh-reports="(ids) => $emit('refresh-reports', ids)"
+          @open-report="(rid, runId) => $emit('open-report', rid, runId)"
+          @ask="(prompt) => $emit('quick-ask', prompt)"
+        />
+
+        <WorkbenchKbSearchWidget
+          v-else-if="widget.type === 'kb_search'"
+          :widget="widget"
+          @configure="$emit('configure', $event)"
+          @ask="(prompt) => $emit('quick-ask', prompt)"
+        />
+
+        <WorkbenchWorkspaceRecentWidget
+          v-else-if="widget.type === 'workspace_recent'"
+          :widget="widget"
+          @pin-share="$emit('pin-share', $event)"
+          @navigate="(url, newTab) => $emit('navigate', url, newTab)"
+        />
+
+        <WorkbenchTaskRunnerWidget
+          v-else-if="widget.type === 'task_runner'"
+          :widget="widget"
+          @navigate="(url, newTab) => $emit('navigate', url, newTab)"
+        />
+
+        <WorkbenchTokenQuotaWidget
+          v-else-if="widget.type === 'token_quota'"
+          :widget="widget"
+          @navigate="(url, newTab) => $emit('navigate', url, newTab)"
+        />
+
+        <WorkbenchMetricAlertWidget
+          v-else-if="widget.type === 'metric_alert'"
+          :widget="widget"
+          @ask="(prompt) => $emit('quick-ask', prompt)"
+        />
+
+        <WorkbenchScenarioLauncherWidget
+          v-else-if="widget.type === 'scenario_launcher'"
+          :widget="widget"
+          @configure="$emit('configure', $event)"
+          @ask="(prompt) => $emit('quick-ask', prompt)"
+          @navigate="(url, newTab) => $emit('navigate', url, newTab)"
+        />
+
+        <WorkbenchInboxWidget
+          v-else-if="widget.type === 'inbox_feed'"
+          :widget="widget"
+        />
+
+        <WorkbenchConnectorHealthWidget
+          v-else-if="widget.type === 'connector_health'"
+          :widget="widget"
+          @navigate="(url, newTab) => $emit('navigate', url, newTab)"
+        />
+
+        <WorkbenchMemoryPinWidget
+          v-else-if="widget.type === 'memory_pin'"
+          :widget="widget"
+        />
+
+        <WorkbenchMarkdownNoteWidget
+          v-else-if="widget.type === 'markdown_note'"
+          :widget="widget"
+          @update-widget="(next, autoPersist) => $emit('update-widget', next, autoPersist)"
+        />
+
+        <WorkbenchFocusCountdownWidget
+          v-else-if="widget.type === 'focus_countdown'"
+          :widget="widget"
+          @update-widget="(next, autoPersist) => $emit('update-widget', next, autoPersist)"
+        />
+      </div>
+
+      <!-- 编辑态底部拖拽调高把手 -->
+      <div
+        v-if="editing"
+        data-resize-handle="true"
+        data-testid="workbench-height-resize-handle"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="上下拖拽调整卡片高度，双击恢复自动高度"
+        title="按住上下拖拽调整卡片高度；双击恢复自动高度"
+        class="group/resize relative flex h-3.5 cursor-ns-resize select-none items-center justify-center border-t border-dashed border-gray-200/80 bg-gray-50/90 transition-colors hover:bg-primary/10 dark:border-gray-700/80 dark:bg-gray-800/80 dark:hover:bg-primary/20"
+        :class="resizingId === widget.id ? 'bg-primary/15 dark:bg-primary/25' : ''"
+        @pointerdown.stop.prevent="startHeightResize($event, widget)"
+        @dblclick.stop.prevent="$emit('resize-height', widget.id, null)"
+      >
+        <span
+          class="h-1 w-10 rounded-full bg-gray-300 transition-colors group-hover/resize:w-14 group-hover/resize:bg-primary dark:bg-gray-600"
+          :class="resizingId === widget.id ? 'w-16 bg-primary' : ''"
+        />
+        <span
+          v-if="resizingId === widget.id && resizingHeight !== null"
+          class="pointer-events-none absolute -top-7 rounded-md bg-gray-900 px-2 py-0.5 text-[10.5px] font-semibold tabular-nums text-white shadow-md dark:bg-primary"
+        >
+          {{ resizingHeight }} px
+        </span>
       </div>
     </div>
 
@@ -185,7 +315,8 @@
     <button
       v-if="editing && widgets.length < WORKBENCH_MAX_WIDGETS_PER_VIEW"
       type="button"
-      class="flex min-h-[140px] flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-gray-300 bg-white/70 p-5 text-gray-500 transition-colors hover:border-primary hover:bg-primary/5 hover:text-primary md:col-span-4 dark:border-gray-700 dark:bg-gray-900/40 dark:text-gray-400"
+      :style="isDesktop ? { gridRow: 'span 5 / span 5' } : undefined"
+      class="flex min-h-[140px] flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-gray-300 bg-white/70 p-5 text-gray-500 transition-colors hover:border-primary hover:bg-primary/5 hover:text-primary md:col-span-6 xl:col-span-4 dark:border-gray-700 dark:bg-gray-900/40 dark:text-gray-400"
       @click="$emit('open-catalog')"
     >
       <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-gray-100 text-lg font-medium dark:bg-gray-800">+</span>
@@ -196,16 +327,29 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from "vue"
+import { onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import WorkbenchAttentionBundle from "@/components/workbench/WorkbenchAttentionBundle.vue"
+import WorkbenchConnectorHealthWidget from "@/components/workbench/WorkbenchConnectorHealthWidget.vue"
 import WorkbenchEmbedWebWidget from "@/components/workbench/WorkbenchEmbedWebWidget.vue"
 import WorkbenchFeed from "@/components/workbench/WorkbenchFeed.vue"
+import WorkbenchFocusCountdownWidget from "@/components/workbench/WorkbenchFocusCountdownWidget.vue"
+import WorkbenchInboxWidget from "@/components/workbench/WorkbenchInboxWidget.vue"
+import WorkbenchKbSearchWidget from "@/components/workbench/WorkbenchKbSearchWidget.vue"
 import WorkbenchKpiWidget from "@/components/workbench/WorkbenchKpiWidget.vue"
+import WorkbenchMarkdownNoteWidget from "@/components/workbench/WorkbenchMarkdownNoteWidget.vue"
+import WorkbenchMemoryPinWidget from "@/components/workbench/WorkbenchMemoryPinWidget.vue"
+import WorkbenchMetricAlertWidget from "@/components/workbench/WorkbenchMetricAlertWidget.vue"
+import WorkbenchMultiKpiWidget from "@/components/workbench/WorkbenchMultiKpiWidget.vue"
 import WorkbenchNotesWidget from "@/components/workbench/WorkbenchNotesWidget.vue"
 import WorkbenchQuickAskWidget from "@/components/workbench/WorkbenchQuickAskWidget.vue"
 import WorkbenchQuickLinksWidget from "@/components/workbench/WorkbenchQuickLinksWidget.vue"
 import WorkbenchReportChartWidget from "@/components/workbench/WorkbenchReportChartWidget.vue"
 import WorkbenchResourceGrid from "@/components/workbench/WorkbenchResourceGrid.vue"
+import WorkbenchScenarioLauncherWidget from "@/components/workbench/WorkbenchScenarioLauncherWidget.vue"
+import WorkbenchTaskRunnerWidget from "@/components/workbench/WorkbenchTaskRunnerWidget.vue"
+import WorkbenchTokenQuotaWidget from "@/components/workbench/WorkbenchTokenQuotaWidget.vue"
+import WorkbenchWorkspaceRecentWidget from "@/components/workbench/WorkbenchWorkspaceRecentWidget.vue"
+import type { FileShareItem } from "@/api/fileShare"
 import {
   WORKBENCH_MAX_WIDGETS_PER_VIEW,
   WORKBENCH_SPAN_OPTIONS,
@@ -235,6 +379,7 @@ const emit = defineEmits<{
   (e: "reorder", fromId: string, toId: string): void
   (e: "move", widgetId: string, delta: -1 | 1): void
   (e: "resize", widgetId: string, span: WorkbenchWidgetSpan): void
+  (e: "resize-height", widgetId: string, heightPx: number | null): void
   (e: "remove", widgetId: string): void
   (e: "configure", widget: WorkbenchWidget): void
   (e: "update-widget", next: WorkbenchWidget, autoPersist: boolean): void
@@ -247,12 +392,215 @@ const emit = defineEmits<{
   (e: "open-chat"): void
   (e: "open-report", reportId: string, runId?: number): void
   (e: "refresh-report", reportId: string): void
+  (e: "refresh-reports", reportIds: string[]): void
+  (e: "pin-share", share: FileShareItem): void
   (e: "quick-ask", prompt: string, agentId?: string): void
   (e: "navigate", url: string, newTab: boolean): void
 }>()
 
+const GRID_ROW_UNIT = 20
+const GRID_ROW_GAP = 16
+const GRID_ROW_STEP = GRID_ROW_UNIT + GRID_ROW_GAP // 36px per row track
+const MIN_HEIGHT_PX = 160
+const MAX_HEIGHT_PX = 960
+
 const draggingId = ref<string | null>(null)
 const dragOverId = ref<string | null>(null)
+const isDesktop = ref(typeof window !== "undefined" ? window.innerWidth >= 768 : true)
+
+// 每张卡片通过 ResizeObserver 测量得到的真实自然总高（含编辑态头尾条）
+const measuredHeights = reactive<Record<string, number>>({})
+const cardEls = new Map<string, HTMLElement>()
+const bodyEls = new Map<string, HTMLElement>()
+const elToWidgetId = new WeakMap<Element, string>()
+let resizeObserver: ResizeObserver | null = null
+let mediaQuery: MediaQueryList | null = null
+
+// 底部拖拽调高状态
+const resizingId = ref<string | null>(null)
+const resizingHeight = ref<number | null>(null)
+let resizeStartY = 0
+let resizeStartHeight = 0
+let resizeChromeExtra = 48
+let resizeMoved = false
+
+function ensureResizeObserver(): ResizeObserver | null {
+  if (resizeObserver) return resizeObserver
+  if (typeof ResizeObserver === "undefined") return null
+  resizeObserver = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const id = elToWidgetId.get(entry.target)
+      if (!id) continue
+      const h = Math.ceil((entry.target as HTMLElement).offsetHeight || entry.contentRect.height)
+      if (h > 0 && measuredHeights[id] !== h) {
+        measuredHeights[id] = h
+      }
+    }
+  })
+  return resizeObserver
+}
+
+function bindCardEl(id: string, el: unknown) {
+  const obs = ensureResizeObserver()
+  const prev = cardEls.get(id)
+  if (el instanceof HTMLElement) {
+    if (prev && prev !== el) {
+      obs?.unobserve(prev)
+    }
+    if (prev !== el) {
+      cardEls.set(id, el)
+      elToWidgetId.set(el, id)
+      obs?.observe(el)
+      const h = Math.ceil(el.offsetHeight)
+      if (h > 0) measuredHeights[id] = h
+    }
+  } else if (prev) {
+    obs?.unobserve(prev)
+    cardEls.delete(id)
+    delete measuredHeights[id]
+  }
+}
+
+function bindBodyEl(id: string, el: unknown) {
+  if (el instanceof HTMLElement) {
+    bodyEls.set(id, el)
+  } else {
+    bodyEls.delete(id)
+  }
+}
+
+function effectiveWidgetHeight(widget: WorkbenchWidget): number | null {
+  if (resizingId.value === widget.id && resizingHeight.value !== null) {
+    return resizingHeight.value
+  }
+  if (typeof widget.height_px === "number" && Number.isFinite(widget.height_px)) {
+    return Math.max(MIN_HEIGHT_PX, Math.min(MAX_HEIGHT_PX, Math.round(widget.height_px)))
+  }
+  return null
+}
+
+function cardBodyStyle(widget: WorkbenchWidget): Record<string, string> | undefined {
+  const h = effectiveWidgetHeight(widget)
+  if (h === null) return undefined
+  return { height: `${h}px` }
+}
+
+function cardGridStyle(widget: WorkbenchWidget): Record<string, string> | undefined {
+  if (!isDesktop.value) return undefined
+  const manualH = effectiveWidgetHeight(widget)
+  const measured = measuredHeights[widget.id]
+  const chromeExtra = props.editing
+    ? resizingId.value === widget.id
+      ? resizeChromeExtra
+      : 48
+    : 0
+  const targetTotalH =
+    resizingId.value === widget.id && manualH !== null
+      ? manualH + chromeExtra
+      : measured && measured > 0
+        ? measured
+        : manualH !== null
+          ? manualH + chromeExtra
+          : widget.type === "embed_web"
+            ? 430
+            : 200
+  const rowSpan = Math.max(4, Math.ceil((targetTotalH + GRID_ROW_GAP) / GRID_ROW_STEP))
+  return { gridRow: `span ${rowSpan} / span ${rowSpan}` }
+}
+
+function snapHeightToGrid(rawPx: number): number {
+  const clamped = Math.max(MIN_HEIGHT_PX, Math.min(MAX_HEIGHT_PX, Math.round(rawPx)))
+  // 吸附到 12px 步进，既保持细粒度手感又让相邻卡片更容易齐平
+  return Math.max(MIN_HEIGHT_PX, Math.min(MAX_HEIGHT_PX, Math.round(clamped / 12) * 12))
+}
+
+function onResizePointerMove(event: PointerEvent) {
+  if (!resizingId.value) return
+  const deltaY = event.clientY - resizeStartY
+  if (!resizeMoved && Math.abs(deltaY) < 4) return
+  resizeMoved = true
+  const next = Math.max(MIN_HEIGHT_PX, Math.min(MAX_HEIGHT_PX, Math.round(resizeStartHeight + deltaY)))
+  resizingHeight.value = next
+}
+
+function stopHeightResize(commit: boolean) {
+  const targetId = resizingId.value
+  const finalRaw = resizingHeight.value
+  const didMove = resizeMoved
+  window.removeEventListener("pointermove", onResizePointerMove)
+  window.removeEventListener("pointerup", onResizePointerUp)
+  window.removeEventListener("pointercancel", onResizePointerCancel)
+  document.body.style.cursor = ""
+  document.body.style.userSelect = ""
+  resizingId.value = null
+  resizingHeight.value = null
+  resizeMoved = false
+  // 仅真正拖动 >= 4px 才提交，防止单击或双击底边把手恢复自动高度时误锁像素值
+  if (commit && didMove && targetId && finalRaw !== null) {
+    emit("resize-height", targetId, snapHeightToGrid(finalRaw))
+  }
+}
+
+function onResizePointerUp() {
+  stopHeightResize(true)
+}
+
+function onResizePointerCancel() {
+  stopHeightResize(false)
+}
+
+function startHeightResize(event: PointerEvent, widget: WorkbenchWidget) {
+  if (!props.editing) return
+  const cardEl = cardEls.get(widget.id)
+  const bodyEl = bodyEls.get(widget.id)
+  const bodyHeight = bodyEl ? Math.ceil(bodyEl.getBoundingClientRect().height) : 260
+  const cardHeight = cardEl ? Math.ceil(cardEl.getBoundingClientRect().height) : bodyHeight + 48
+  resizeChromeExtra = Math.max(32, cardHeight - bodyHeight)
+  const initialHeight = effectiveWidgetHeight(widget) ?? bodyHeight
+  resizingId.value = widget.id
+  resizingHeight.value = Math.max(MIN_HEIGHT_PX, Math.min(MAX_HEIGHT_PX, initialHeight))
+  resizeStartY = event.clientY
+  resizeStartHeight = resizingHeight.value
+  resizeMoved = false
+  document.body.style.cursor = "ns-resize"
+  document.body.style.userSelect = "none"
+  window.addEventListener("pointermove", onResizePointerMove)
+  window.addEventListener("pointerup", onResizePointerUp)
+  window.addEventListener("pointercancel", onResizePointerCancel)
+}
+
+watch(
+  () => props.editing,
+  (editing) => {
+    if (!editing && resizingId.value) {
+      stopHeightResize(false)
+    }
+  },
+)
+
+function handleMediaChange(event: MediaQueryListEvent) {
+  isDesktop.value = event.matches
+}
+
+onMounted(() => {
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    mediaQuery = window.matchMedia("(min-width: 768px)")
+    isDesktop.value = mediaQuery.matches
+    mediaQuery.addEventListener("change", handleMediaChange)
+  }
+})
+
+onBeforeUnmount(() => {
+  stopHeightResize(false)
+  resizeObserver?.disconnect()
+  resizeObserver = null
+  cardEls.clear()
+  bodyEls.clear()
+  if (mediaQuery) {
+    mediaQuery.removeEventListener("change", handleMediaChange)
+    mediaQuery = null
+  }
+})
 
 function spanClass(span: WorkbenchWidgetSpan): string {
   switch (span) {
@@ -278,10 +626,13 @@ function filteredResources(widget: WorkbenchWidget): WorkbenchPersonalResource[]
 }
 
 function onDragStart(event: DragEvent, id: string) {
-  if (!props.editing) return
-  // 在卡片内输入框/按钮上点击或拖选文本时，不触发卡片拖拽，避免吞掉输入与选字
+  if (!props.editing || resizingId.value) {
+    event.preventDefault()
+    return
+  }
+  // 在卡片内输入框/按钮/调高把手上点击或拖选文本时，不触发卡片拖拽，避免吞掉输入与调高操作
   const target = event.target instanceof Element ? event.target : null
-  if (target?.closest("input, textarea, select, button, a, [contenteditable]")) {
+  if (target?.closest("input, textarea, select, button, a, [contenteditable], [data-resize-handle]")) {
     event.preventDefault()
     return
   }

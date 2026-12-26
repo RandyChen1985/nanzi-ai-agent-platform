@@ -87,6 +87,34 @@ export type WorkbenchWidgetType =
   | "resources"
   | "quick_links"
   | "notes"
+  // 二期 12 款扩展组件
+  | "multi_kpi"
+  | "kb_search"
+  | "workspace_recent"
+  | "task_runner"
+  | "token_quota"
+  | "metric_alert"
+  | "scenario_launcher"
+  | "inbox_feed"
+  | "connector_health"
+  | "memory_pin"
+  | "markdown_note"
+  | "focus_countdown"
+
+export interface WorkbenchMultiKpiItem {
+  id: string
+  label: string
+  report_id: string
+  value_column?: string
+  aggregation?: "first" | "last" | "sum" | "avg"
+  unit?: string
+}
+
+export interface WorkbenchMilestoneItem {
+  id: string
+  title: string
+  target_date: string
+}
 
 export interface WorkbenchQuickLinkItem {
   id: string
@@ -141,6 +169,26 @@ export interface WorkbenchWidgetConfig {
 
   // notes
   items?: WorkbenchNoteItem[]
+
+  // multi_kpi
+  metrics?: WorkbenchMultiKpiItem[]
+
+  // kb_search
+  default_dataset_id?: string
+  top_n?: number
+
+  // workspace_recent / task_runner / metric_alert / scenario_launcher / inbox_feed
+  tab?: "shares" | "files"
+  limit?: number
+  mode?: "all" | "scenarios" | "commands"
+  unread_only?: boolean
+
+  // markdown_note
+  content?: string
+
+  // focus_countdown
+  focus_minutes?: number
+  milestones?: WorkbenchMilestoneItem[]
 }
 
 export interface WorkbenchWidget {
@@ -148,6 +196,8 @@ export interface WorkbenchWidget {
   type: WorkbenchWidgetType
   title: string
   span: WorkbenchWidgetSpan
+  /** 用户手动拖拽调整的卡片主体高度（像素，160~960）；缺省或 null 表示按内容自动适应高度 */
+  height_px?: number | null
   config: WorkbenchWidgetConfig
 }
 
