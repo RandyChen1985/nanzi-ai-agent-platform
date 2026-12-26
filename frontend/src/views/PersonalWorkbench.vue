@@ -473,6 +473,7 @@
     <!-- 组件库抽屉 -->
     <WorkbenchCatalogDrawer
       :visible="catalogOpen"
+      :added-counts="activeViewWidgetCounts"
       @close="catalogOpen = false"
       @select="onSelectCatalogType"
     />
@@ -669,6 +670,7 @@ import WorkbenchWidgetConfigDrawer from "@/components/workbench/WorkbenchWidgetC
 import ResourceSquarePanel from "@/components/resource-square/ResourceSquarePanel.vue"
 import SkillGalleryPanel from "@/components/skill-gallery/SkillGalleryPanel.vue"
 
+import { useWorkbenchCatalogCounts } from "@/composables/useWorkbenchCatalogCounts"
 import { useWorkbenchHome } from "@/composables/useWorkbenchHome"
 import { useWorkbenchLayout } from "@/composables/useWorkbenchLayout"
 import { getWorkbenchPersonalState } from "@/composables/useWorkbenchPersonalState"
@@ -844,6 +846,7 @@ const galleryPanel = ref<InstanceType<typeof SkillGalleryPanel> | null>(null)
 const galleryRefreshing = ref(false)
 
 const catalogOpen = ref(false)
+const activeViewWidgetCounts = useWorkbenchCatalogCounts(activeView)
 const configOpen = ref(false)
 const configuringWidget = ref<WorkbenchWidget | null>(null)
 const configuringIsNew = ref(false)
