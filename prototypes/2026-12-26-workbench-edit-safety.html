@@ -1,0 +1,1170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的工作台 · 编辑安全、复用与草稿保护原型</title>
+<meta name="prototype-kind" content="交互原型">
+<style>
+  :root {
+    --primary: #1677ff;
+    --primary-deep: #0b63d1;
+    --primary-soft: #eff6ff;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --ink-3: #64748b;
+    --ink-4: #94a3b8;
+    --line: #e3e9f2;
+    --line-soft: #eef3f9;
+    --bg: #f3f6fb;
+    --rose: #e11d48;
+    --green: #059669;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-width: 1040px; background: var(--bg); color: var(--ink); font: 400 13px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; }
+  button, input, select { font: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: .42; }
+  [hidden] { display: none !important; }
+  body.modal-open { overflow: hidden; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+  /* ==================== 评审导览条 ==================== */
+  .proto-bar { position: sticky; top: 0; z-index: 200; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 15px; padding: 10px 22px; background: #0d1425; color: #e2e8f0; border-bottom: 1px solid #1e293b; box-shadow: 0 10px 28px -18px rgba(0, 0, 0, .6); }
+  .proto-brand { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; white-space: nowrap; }
+  .proto-brand .dot { width: 7px; height: 7px; border-radius: 50%; background: #38bdf8; box-shadow: 0 0 0 4px rgba(56, 189, 248, .15); }
+  .proto-brand small { padding: 1px 6px; border-radius: 99px; background: #18243b; color: #93c5fd; font-size: 10px; font-weight: 600; }
+  .proto-tip { flex: 1 1 360px; color: #94a3b8; font-size: 11.5px; line-height: 1.5; }
+  .proto-actions { display: flex; align-items: center; gap: 6px; }
+  .proto-btn { border: 1px solid #334155; background: #111c31; color: #cbd5e1; border-radius: 7px; padding: 4px 9px; font-size: 11.5px; white-space: nowrap; }
+  .proto-btn:hover { background: #1b2a45; border-color: #475569; }
+
+  .shell { max-width: 1320px; margin: 0 auto; padding: 24px 24px 60px; }
+  .wb-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin-bottom: 12px; }
+  .wb-head h1 { margin: 0; font-size: 26px; line-height: 1.2; font-weight: 750; letter-spacing: -.6px; }
+  .wb-head p { margin: 5px 0 0; color: var(--ink-3); font-size: 11.5px; }
+  .edit-state { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; vertical-align: middle; border-radius: 99px; background: #e8f1ff; color: #1d4ed8; padding: 2px 9px; font-size: 10.5px; font-weight: 650; }
+  .edit-state:before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--primary); }
+  .head-actions { display: flex; gap: 8px; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink-2); padding: 6px 10px; font-size: 11.5px; font-weight: 600; line-height: 1.4; white-space: nowrap; }
+  .btn:hover { border-color: #cbd5e1; color: var(--ink); }
+  .btn.primary { border-color: var(--primary); background: var(--primary); color: #fff; }
+  .btn.primary:hover { background: var(--primary-deep); }
+  .btn.danger { border-color: #fecdd3; background: #fff1f2; color: #be123c; }
+  .btn.danger:hover { background: #ffe4e6; }
+  .btn.ghost { border-color: transparent; background: transparent; }
+  .btn.ghost:hover { background: #eef3f9; }
+  .btn.small { padding: 3px 7px; border-radius: 6px; font-size: 10.5px; }
+
+  /* ==================== 视图页签 & 编辑工具条 ==================== */
+  .view-nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .view-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; padding: 3px; border-radius: 10px; background: #e9eef6; }
+  .view-tab { border: 0; border-radius: 7px; background: transparent; color: #64748b; padding: 5px 10px; font-size: 11.5px; font-weight: 650; white-space: nowrap; }
+  .view-tab:hover { color: #1e293b; }
+  .view-tab[aria-selected="true"] { background: #fff; color: #0f172a; box-shadow: 0 1px 2px rgba(15, 23, 42, .08); }
+  .view-tab .star { margin-left: 3px; color: #d97706; font-size: 10px; }
+  .view-add { border: 0; background: transparent; color: var(--primary); padding: 5px 8px; font-size: 11.5px; font-weight: 650; }
+  .view-add:hover { text-decoration: underline; }
+  .view-manage-btn { margin-left: auto; }
+  .editor-bar { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 10px 12px; border: 1px solid #d5e4ff; border-radius: 12px; background: linear-gradient(90deg, #eff6ff, #f8f5ff); }
+  .editor-left { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+  .editing-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700; color: #1d4ed8; }
+  .editing-pill:before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 3px rgba(22, 119, 255, .16); }
+  .view-name-input { width: 140px; border: 1px solid #cbd5e1; border-radius: 7px; background: #fff; padding: 3px 6px; color: #0f172a; font-size: 11.5px; font-weight: 650; outline: none; }
+  .view-name-input:focus { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(22,119,255,.15); }
+  .draft-chip { display: inline-flex; align-items: center; gap: 4px; border-radius: 99px; padding: 2px 7px; font-size: 10.5px; color: #64748b; background: #eef4fb; }
+  .draft-chip:before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #94a3b8; }
+  .draft-chip.is-dirty { color: #92400e; background: #fffbeb; }
+  .draft-chip.is-dirty:before { background: #d97706; }
+  .editor-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .editor-actions .divider { width: 1px; height: 18px; background: #d8e2f1; margin: 0 2px; }
+  .tool-btn { border: 1px solid #d5e4ff; border-radius: 7px; background: #fff; color: #345170; padding: 4px 8px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .tool-btn:hover:not(:disabled) { border-color: #9dc3fb; color: #1d4ed8; }
+  kbd { border: 1px solid #d5deeb; border-radius: 4px; background: #f8fafc; color: #8392a5; padding: 0 3px; font: 9.5px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .template-select { max-width: 154px; border: 1px solid #d5e4ff; border-radius: 7px; background: #fff; padding: 4px 6px; color: #345170; font-size: 11px; outline: none; }
+
+  /* ==================== 恢复草稿横幅 ==================== */
+  .recovery-banner { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 12px 0 0; padding: 9px 12px; border: 1px solid #f6d58b; border-radius: 11px; background: #fffbeb; color: #7c570b; font-size: 11.5px; }
+  .recovery-banner .recovery-icon { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background: #fde9b8; color: #a16207; font-weight: 800; }
+  .recovery-banner b { color: #713f12; }
+  .recovery-banner .spacer { flex: 1; }
+  .recovery-banner .recovery-actions { display: flex; gap: 6px; }
+
+  /* ==================== 画布 ==================== */
+  .stage { margin-top: 12px; }
+  .stage-head { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; padding: 0 3px 9px; color: #64748b; font-size: 11px; }
+  .stage-pill { border-radius: 99px; background: #e8f1ff; color: #1d4ed8; padding: 2px 7px; font-weight: 650; font-size: 10.5px; }
+  .stage-head .hint { margin-left: auto; color: #94a3b8; font-size: 10.5px; }
+  .grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: 20px; grid-auto-flow: dense; gap: 16px; align-items: start; }
+  .wcard { position: relative; display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid #e2e9f3; border-radius: 13px; background: #fff; box-shadow: 0 1px 2px rgba(15, 23, 42, .04); transition: box-shadow .15s, border-color .15s; }
+  .wcard:hover { box-shadow: 0 8px 22px -16px rgba(15, 23, 42, .25); }
+  .wcard.is-new { border-color: #8ebcff; box-shadow: 0 0 0 2px rgba(22, 119, 255, .15); }
+  .card-chrome { display: flex; align-items: center; flex-wrap: wrap; flex: none; gap: 4px; min-height: 27px; padding: 4px 6px; border-bottom: 1px dashed #e4eaf3; background: #f8fafc; color: #7c8ba0; font-size: 10px; }
+  .card-chrome .grip { color: #607187; font-weight: 650; white-space: nowrap; }
+  .card-chrome .spacer { flex: 1; }
+  .mini-arrow { width: 19px; height: 19px; border: 0; border-radius: 4px; background: transparent; color: #8392a6; padding: 0; font-size: 14px; line-height: 1; }
+  .mini-arrow:hover { background: #e7eef8; color: #334155; }
+  .span-box { display: inline-flex; align-items: center; gap: 4px; border-radius: 5px; background: #eaf1fa; padding: 1px 4px; color: #64748b; font-size: 10px; white-space: nowrap; }
+  .span-select { border: 0; border-radius: 4px; background: #fff; padding: 1px 2px; color: #1d4ed8; font-size: 10.5px; font-weight: 650; outline: none; }
+  .height-chip { border-radius: 5px; background: #eff6ff; color: #1d4ed8; padding: 1px 5px; font-size: 10px; white-space: nowrap; }
+  .chrome-btn { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: 0; border-radius: 4px; background: transparent; color: #8594a8; padding: 0; font-size: 12px; line-height: 1; }
+  .chrome-btn:hover { background: #eaf0f7; color: #1d4ed8; }
+  .chrome-btn.remove:hover { background: #fef2f2; color: #dc2626; }
+  .wcard-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; padding: 9px 12px 7px; }
+  .wc-head { display: flex; align-items: center; gap: 7px; flex: none; margin-bottom: 6px; }
+  .wc-icon { display: inline-flex; align-items: center; justify-content: center; width: 23px; height: 23px; flex: none; border-radius: 6px; font-size: 12px; font-weight: 750; }
+  .tone-blue { background: #eff6ff; color: #1d4ed8; }
+  .tone-green { background: #ecfdf5; color: #047857; }
+  .tone-amber { background: #fffbeb; color: #b45309; }
+  .tone-violet { background: #f5f3ff; color: #6d28d9; }
+  .tone-cyan { background: #ecfeff; color: #0e7490; }
+  .wc-head h3 { margin: 0; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #15243a; font-size: 12.5px; font-weight: 700; letter-spacing: -.05px; }
+  .wc-more { color: #b4bfce; font-size: 14px; letter-spacing: 1px; }
+  .kpi-value { margin-top: 3px; color: #0f172a; font-size: 30px; line-height: 1.1; font-weight: 760; letter-spacing: -1.2px; font-variant-numeric: tabular-nums; }
+  .kpi-caption { margin-top: 2px; color: #8b9bb0; font-size: 10px; }
+  .kpi-delta { display: inline-block; margin-top: 5px; border-radius: 99px; background: #ecfdf5; color: #047857; padding: 1px 6px; font-size: 10px; font-weight: 650; }
+  .attention-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 0; padding: 3px 8px 5px; text-align: center; }
+  .ae-check { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: #ecfdf5; color: #059669; font-size: 17px; font-weight: 800; }
+  .attention-empty strong { margin-top: 7px; color: #1b2c43; font-size: 12px; line-height: 1.3; }
+  .attention-empty p { margin: 3px 0 0; color: #93a3b5; font-size: 9.5px; line-height: 1.5; }
+  .link-btn { margin-top: 5px; border: 0; background: transparent; color: var(--primary); padding: 0; font-size: 10.5px; font-weight: 600; }
+  .link-btn:hover { text-decoration: underline; }
+  .feed-tabs { display: flex; flex: none; gap: 2px; margin-bottom: 3px; }
+  .feed-tab { border-radius: 4px; padding: 1px 5px; color: #7b8ca2; font-size: 9.5px; }
+  .feed-tab.active { background: #eaf2ff; color: #1d4ed8; font-weight: 650; }
+  .feed-list { display: flex; min-height: 0; flex-direction: column; overflow: hidden; }
+  .feed-row { display: flex; align-items: center; gap: 6px; min-width: 0; border-top: 1px solid #f1f5f9; padding: 5px 0; font-size: 10.5px; }
+  .feed-dot { color: #5b8def; font-size: 11px; }
+  .feed-row b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #314158; font-weight: 550; }
+  .feed-time { flex: none; color: #9baaba; font-size: 9px; }
+  .ql-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .ql-item { display: flex; align-items: center; min-width: 0; border: 1px solid #edf2f9; border-radius: 7px; background: #fcfdff; padding: 5px 6px; color: #475b73; font-size: 9.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ql-item:before { content: "↗"; color: #3b82f6; margin-right: 4px; font-size: 9px; }
+  .chart-bars { display: flex; align-items: flex-end; flex: 1; gap: 5px; min-height: 45px; margin: 4px 2px 0; }
+  .chart-bars i { flex: 1; border-radius: 3px 3px 0 0; background: #c9ddff; }
+  .chart-bars i:nth-child(3n) { background: #7aa7f0; }
+  .embed-mock { flex: 1; display: flex; min-height: 0; flex-direction: column; border: 1px solid #e7edf6; border-radius: 8px; background: #f8fbff; padding: 7px 8px; }
+  .embed-mock .eyebrow { align-self: flex-start; border-radius: 99px; background: #eef2ff; color: #4f46e5; padding: 1px 5px; font-size: 8.5px; }
+  .embed-mock strong { margin-top: 4px; color: #263a54; font-size: 11px; }
+  .embed-mock .line { height: 5px; margin-top: 4px; border-radius: 99px; background: #e2ebf5; }
+  .embed-mock .line.short { width: 58%; }
+  .simple-list { margin: 0; padding: 0; list-style: none; color: #54677f; font-size: 10px; line-height: 1.5; }
+  .simple-list li { position: relative; padding-left: 11px; }
+  .simple-list li:before { content: ""; position: absolute; left: 1px; top: 6px; width: 4px; height: 4px; border-radius: 50%; background: #9fb3c9; }
+  .value-large { font-size: 28px; font-weight: 760; letter-spacing: -1px; color: #0f172a; font-variant-numeric: tabular-nums; }
+  .empty-view { grid-column: span 12; border: 1px dashed #cfdbea; border-radius: 12px; background: #fff; padding: 28px 20px; text-align: center; color: #7b8ca2; font-size: 11.5px; }
+  .stage-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 10px; color: #8b9bb0; font-size: 10.5px; }
+  .stage-foot .add-widget { border: 1px dashed #bcd4fb; background: #f8fbff; color: #3570d2; border-radius: 8px; padding: 5px 9px; font-size: 11px; font-weight: 600; }
+  .stage-foot .add-widget:hover { background: #eff6ff; border-color: #86b6ff; }
+
+  /* ==================== 说明 ==================== */
+  .notes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 18px; }
+  .note-card { border: 1px solid var(--line); border-radius: 13px; background: #fff; padding: 12px 14px; }
+  .note-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .note-num { color: #1d4ed8; font-size: 10.5px; font-weight: 750; }
+  .cost { border-radius: 99px; padding: 1px 7px; font-size: 9.5px; font-weight: 650; background: #f1f5f9; color: #64748b; }
+  .cost.mid { background: #fff7ed; color: #c2410c; }
+  .note-card h3 { margin: 6px 0 4px; font-size: 12px; color: #1d2c41; }
+  .note-card p { margin: 0; color: #68798e; font-size: 10.5px; line-height: 1.7; }
+  .note-card p + p { margin-top: 2px; }
+  .bottom-line { margin-top: 13px; border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 11px; padding: 10px 14px; color: #66768c; font-size: 11px; }
+  .bottom-line b { color: #334155; }
+
+  /* ==================== Modal ==================== */
+  .modal-root { position: fixed; inset: 0; z-index: 500; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(15, 23, 42, .42); overflow-y: auto; }
+  .modal-card { width: min(640px, 100%); max-height: calc(100vh - 40px); overflow: auto; border-radius: 17px; background: #fff; box-shadow: 0 30px 70px -20px rgba(15, 23, 42, .45); }
+  .modal-card.wide { width: min(760px, 100%); }
+  .modal-head { display: flex; align-items: flex-start; gap: 12px; padding: 18px 20px 8px; }
+  .modal-head > div:first-child { flex: 1; min-width: 0; }
+  .modal-kicker { display: block; margin-bottom: 2px; color: #1d4ed8; font-size: 10px; font-weight: 750; letter-spacing: .5px; }
+  .modal-head h2 { margin: 0; color: #15243a; font-size: 17px; line-height: 1.3; }
+  .modal-head p { margin: 4px 0 0; color: #7c8da2; font-size: 11.5px; line-height: 1.55; }
+  .modal-close { border: 0; border-radius: 6px; background: transparent; color: #8999ad; padding: 2px 6px; font-size: 16px; }
+  .modal-close:hover { background: #eef3f9; color: #334155; }
+  .modal-body { padding: 4px 20px 18px; }
+  .modal-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
+  .modal-note { border-radius: 8px; border: 1px solid #d4e6ff; background: #eff6ff; color: #3b5b81; padding: 8px 10px; margin-top: 10px; font-size: 10.5px; line-height: 1.6; }
+  .modal-note.warn { border-color: #fde7b5; background: #fffbeb; color: #8a5a0a; }
+  .modal-after { margin-top: 14px; border-top: 1px solid #e9eff7; padding-top: 12px; }
+  .modal-after h3 { margin: 0 0 4px; color: #31435a; font-size: 11.5px; }
+  .modal-after p { margin: 0 0 8px; color: #8595a8; font-size: 10.5px; }
+
+  .preview-frame { padding: 11px; border: 1px solid #e3eaf4; border-radius: 11px; background: #f8fbff; }
+  .mini-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 5px; }
+  .mini-tile { min-height: 29px; overflow: hidden; border-radius: 6px; border: 1px solid #dce8f8; padding: 4px 5px; background: #fff; color: #4e6480; font-size: 8.5px; line-height: 1.25; white-space: nowrap; text-overflow: ellipsis; }
+  .mini-tile .tone-dot { display: inline-block; width: 5px; height: 5px; border-radius: 2px; margin-right: 4px; background: #93c5fd; }
+  .mini-tile.tone-violet { border-color: #e2d9fb; background: #faf7ff; }
+  .mini-tile.tone-green { border-color: #c8efdc; background: #f7fefb; }
+  .mini-tile.tone-amber { border-color: #fdeac0; background: #fffdf5; }
+
+  .picker-tabs { display: flex; gap: 4px; margin: 3px 0 10px; padding: 3px; border-radius: 8px; background: #eef3f9; width: fit-content; }
+  .picker-tab { border: 0; border-radius: 5px; background: transparent; color: #6d7e93; padding: 4px 9px; font-size: 10.5px; font-weight: 650; }
+  .picker-tab.active { background: #fff; color: #1d4ed8; box-shadow: 0 1px 2px rgba(15, 23, 42, .08); }
+  .picker-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+  .picker-item { display: flex; flex-direction: column; gap: 5px; border: 1px solid #e1e9f4; border-radius: 11px; background: #fbfdff; padding: 8px; text-align: left; }
+  .picker-item:hover { border-color: #9bc5ff; background: #f7fbff; }
+  .picker-item h4 { margin: 0; color: #263a53; font-size: 11.5px; }
+  .picker-item p { margin: 0; color: #8696a9; font-size: 10px; }
+  .picker-empty { grid-column: 1 / -1; border: 1px dashed #cedbea; border-radius: 10px; padding: 25px; text-align: center; color: #8898ac; font-size: 11px; }
+  .picker-item .use-btn { align-self: flex-start; border: 0; background: transparent; color: #1677ff; padding: 0; font-size: 10.5px; font-weight: 650; }
+  .picker-item .use-btn:hover { text-decoration: underline; }
+  .my-template-actions { display: flex; align-items: center; gap: 6px; }
+  .my-template-del { border: 0; background: transparent; color: #94a3b8; font-size: 10px; padding: 0; }
+  .my-template-del:hover { color: #dc2626; }
+
+  .manager-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+  .manager-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; border: 1px solid #e3eaf4; border-radius: 9px; background: #fbfdff; padding: 6px 8px; }
+  .manager-row.is-active { border-color: #b9d5ff; background: #f5faff; }
+  .manager-order { flex: none; width: 15px; color: #9aa9bb; font-size: 10px; text-align: center; }
+  .manager-name { min-width: 100px; flex: 1; border: 1px solid transparent; border-radius: 5px; background: transparent; color: #263b56; padding: 2px 4px; font-size: 11px; font-weight: 650; outline: none; }
+  .manager-name:hover { border-color: #d5e3f7; background: #fff; }
+  .manager-name:focus { border-color: #7eb2ff; background: #fff; }
+  .manager-count { flex: none; color: #95a5b8; font-size: 10px; white-space: nowrap; }
+  .manager-badge { flex: none; border-radius: 99px; padding: 1px 6px; font-size: 9.5px; font-weight: 650; }
+  .manager-badge.active { background: #e8f1ff; color: #1d4ed8; }
+  .manager-badge.default { background: #fffbeb; color: #b45309; }
+  .manager-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; }
+  .manager-actions button { border: 0; border-radius: 5px; background: transparent; color: #61738a; padding: 3px 5px; font-size: 10px; }
+  .manager-actions button:hover:not(:disabled) { background: #eaf2ff; color: #1d4ed8; }
+  .manager-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+  .reset-options { display: grid; gap: 8px; margin-top: 8px; }
+  .reset-option { display: flex; align-items: flex-start; gap: 10px; width: 100%; border: 1px solid #e2e9f4; border-radius: 10px; background: #fbfdff; padding: 10px 12px; text-align: left; }
+  .reset-option:hover { border-color: #a9caff; background: #f7fbff; }
+  .reset-option.danger:hover { border-color: #f8a5b3; background: #fff7f8; }
+  .reset-option b { display: block; color: #22364f; font-size: 11.5px; }
+  .reset-option span { display: block; margin-top: 2px; color: #7f91a5; font-size: 10.5px; line-height: 1.5; }
+  .backup-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 12px; border-top: 1px solid #e9eff7; padding-top: 12px; }
+  .backup-row strong { color: #364b65; font-size: 11px; margin-right: 2px; }
+  .backup-tip { margin: 6px 0 0; color: #95a5b8; font-size: 10px; }
+  .modal-footline { display: flex; justify-content: flex-end; margin-top: 12px; }
+
+  .toast { position: fixed; left: 50%; bottom: 24px; z-index: 700; max-width: 80vw; transform: translate(-50%, 16px); opacity: 0; pointer-events: none; border-radius: 9px; background: #0f172a; color: #fff; padding: 8px 14px; font-size: 11.5px; font-weight: 600; box-shadow: 0 14px 30px -12px rgba(15, 23, 42, .55); transition: opacity .18s, transform .18s; }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast.is-error { background: #991b1b; }
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+  @media (max-width: 1100px) {
+    body { min-width: 960px; }
+  }
+</style>
+</head>
+<body>
+<header class="proto-bar">
+  <div class="proto-brand"><span class="dot"></span><span>工作台 · 编辑安全 &amp; 复用</span><small>交互原型</small></div>
+  <p class="proto-tip">先删一张卡 → 点「撤销」；选「套用预设模板」→ 看确认弹窗；改完点「模拟刷新」→ 看草稿恢复。</p>
+  <div class="proto-actions">
+    <button class="proto-btn" id="simulateReloadBtn" type="button">模拟刷新</button>
+    <button class="proto-btn" id="clearDemoBtn" type="button">清空演示缓存</button>
+  </div>
+</header>
+
+<main class="shell">
+  <header class="wb-head">
+    <div>
+      <h1>我的工作台 <span class="edit-state">编辑中</span></h1>
+      <p>草稿改动先留在本机；「保存布局」后转为正式版本。所有删除 / 换宽 / 换模板都可以撤销。</p>
+    </div>
+    <div class="head-actions">
+      <button class="btn" id="refreshBtn" type="button">↻ 刷新</button>
+      <button class="btn" id="viewManageBtn" type="button">⋯ 视图管理</button>
+    </div>
+  </header>
+
+  <nav class="view-nav" aria-label="工作台视图">
+    <div class="view-tabs" id="viewTabs" role="tablist" aria-label="自定义工作台视图"></div>
+    <button class="view-add" id="newViewBtn" type="button">＋ 新建视图</button>
+  </nav>
+
+  <section class="editor-bar" aria-label="编辑工具栏">
+    <div class="editor-left">
+      <span class="editing-pill">正在自定义</span>
+      <label class="sr-only" for="activeViewNameInput">当前视图名称</label>
+      <input class="view-name-input" id="activeViewNameInput" maxlength="32" autocomplete="off">
+      <span class="draft-chip" id="draftChip" title="">草稿已自动暂存</span>
+    </div>
+    <div class="editor-actions">
+      <button class="tool-btn" id="undoBtn" type="button" title="撤销 (⌘Z / Ctrl+Z)">↶ 撤销 <kbd>⌘Z</kbd></button>
+      <button class="tool-btn" id="redoBtn" type="button" title="重做 (⇧⌘Z / Ctrl+Shift+Z)">↷ 重做</button>
+      <span class="divider" aria-hidden="true"></span>
+      <label for="presetSelect" class="sr-only">套用预设模板</label>
+      <select class="template-select" id="presetSelect" aria-label="套用预设模板">
+        <option value="">套用预设模板…</option>
+      </select>
+      <button class="tool-btn" id="saveTemplateBtn" type="button">存为我的模板</button>
+      <span class="divider" aria-hidden="true"></span>
+      <button class="btn" id="resetBtn" type="button">恢复默认…</button>
+      <button class="btn ghost" id="cancelBtn" type="button">取消</button>
+      <button class="btn primary" id="saveBtn" type="button">保存布局</button>
+    </div>
+  </section>
+
+  <div class="recovery-banner" id="recoveryBanner" hidden>
+    <span class="recovery-icon" aria-hidden="true">!</span>
+    <span><b>发现上次未保存的编辑草稿</b><span id="recoveryText"></span></span>
+    <span class="spacer"></span>
+    <div class="recovery-actions">
+      <button class="btn small" id="recoverKeep" type="button">继续编辑</button>
+      <button class="btn small danger" id="recoverDiscard" type="button">丢弃草稿</button>
+    </div>
+  </div>
+
+  <section class="stage" aria-label="工作台画布">
+    <div class="stage-head">
+      <span class="stage-pill">编辑布局</span>
+      <span>12 栏网格 · <b id="widgetCount">0</b> 个组件</span>
+      <span class="hint">拖拽 / 下拉换宽 / 复制卡片 / 撤销重做 → 看看状态是否跟着变</span>
+    </div>
+    <div class="grid" id="widgetGrid"></div>
+    <div class="stage-foot">
+      <button class="add-widget" id="addWidgetBtn" type="button">＋ 添加组件（演示）</button>
+      <span>保存前：改动只在本机草稿；取消会回到上一次保存。</span>
+    </div>
+  </section>
+
+  <section class="notes" aria-label="原型说明">
+    <article class="note-card">
+      <div class="note-top"><span class="note-num">01 · 编辑安全</span><span class="cost mid">中</span></div>
+      <h3>撤销 / 重做 + 模板确认</h3>
+      <p>每次编辑前拍一份完整的 views 快照，最多保留 30 步。快捷键 <code>⌘Z / ⇧⌘Z</code>，输入框内不拦截。</p>
+      <p>套用预设模板不再立刻覆盖：先看模板预览，再选「替换当前视图」或「新建为视图」。</p>
+    </article>
+    <article class="note-card">
+      <div class="note-top"><span class="note-num">02 · 复用</span><span class="cost">小</span></div>
+      <h3>复制卡片 / 视图 / 我的模板</h3>
+      <p>卡片编辑条的「⧉」复制配置；「视图管理」里复制整张视图；调好的视图可存为「我的模板」，新建视图时和系统模板一起选。</p>
+      <p>我的模板先存本机 <code>localStorage</code>；若要跨设备共享，再接后端存储。</p>
+    </article>
+    <article class="note-card">
+      <div class="note-top"><span class="note-num">03 · 草稿</span><span class="cost">小</span></div>
+      <h3>本机草稿保护</h3>
+      <p>每次编辑把草稿写入 <code>localStorage</code>，刷新回来顶部提示「发现上次未保存的编辑草稿」。</p>
+      <p>可以选择继续编辑或丢弃草稿；草稿只存在本机，过期清理不影响正式布局。</p>
+    </article>
+    <article class="note-card">
+      <div class="note-top"><span class="note-num">04 · 视图管理</span><span class="cost mid">中</span></div>
+      <h3>视图排序 / 重命名 / 默认打开</h3>
+      <p>视图多了以后，排序、重命名、复制、删除、设为默认打开统一收进「⋯ 视图管理」弹窗，不再挤顶部页签。</p>
+    </article>
+    <article class="note-card">
+      <div class="note-top"><span class="note-num">05 · 重置与备份</span><span class="cost mid">中</span></div>
+      <h3>危险操作拆分 + JSON 导入导出</h3>
+      <p>「恢复默认」先让你选：只重置当前视图，还是全部重置。两种都可撤销。</p>
+      <p>导出完整布局 JSON；导入时做结构校验，再覆盖（同样可撤销）。</p>
+    </article>
+    <article class="note-card">
+      <div class="note-top"><span class="note-num">06 · 改动量判断</span><span class="cost">建议先做</span></div>
+      <h3>复杂度不高，都是前端状态层</h3>
+      <p>撤销 / 模板确认 / 复制 / 草稿 / 视图管理都能在现有 <code>useWorkbenchLayout</code> 和弹窗体系上完成。</p>
+      <p>唯一需要产品拍板的是「我的模板」放本机还是后端；本原型按本机演示。</p>
+    </article>
+  </section>
+
+  <div class="bottom-line"><b>看点：</b>撤销会连模板替换、复制视图、重置一起回滚；草稿保护只影响本机未保存修改；重置全部和导入不会偷偷覆盖——全是可撤销操作。</div>
+</main>
+
+<div class="modal-root" id="modalRoot" hidden></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  var STORAGE_KEY = "dsh-workbench-edit-safety-proto-v1";
+  var MAX_HISTORY = 30;
+  var SPAN_OPTIONS = [3, 4, 6, 8, 12];
+  var SPAN_LABEL = { 3: "1/4", 4: "1/3", 6: "1/2", 8: "2/3", 12: "整行" };
+
+  var $ = function (sel, root) { return (root || document).querySelector(sel); };
+  var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
+  var clone = function (value) { return JSON.parse(JSON.stringify(value)); };
+  var seq = 0;
+  var uid = function (prefix) { seq += 1; return prefix + "-" + Date.now().toString(36) + "-" + seq.toString(36); };
+  var ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  var esc = function (value) { return String(value === undefined || value === null ? "" : value).replace(/[&<>"']/g, function (ch) { return ESC[ch]; }); };
+  var pad2 = function (n) { return String(n).padStart(2, "0"); };
+  var timeLabel = function (ts) {
+    if (!ts) return "--:--";
+    var d = new Date(ts);
+    return pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  };
+  var heightForRows = function (rows) { return rows * 20 + (rows - 1) * 16; };
+
+  /* ==================== 演示数据 ==================== */
+  var TEMPLATES = {
+    mixed: {
+      name: "综合工作台",
+      desc: "双 KPI + 待处理 + 最近活动 + 快捷入口",
+      widgets: [
+        { type: "kpi", title: "核心业务指标", span: 4, rows: 6, tone: "blue", glyph: "↗", value: "1,284", caption: "今日新增线索", delta: "↑ 8.4%" },
+        { type: "kpi", title: "目标达成进度", span: 4, rows: 6, tone: "green", glyph: "◎", value: "78%", caption: "Q4 目标 · 还差 22%", delta: "↑ 4.2%" },
+        { type: "attention", title: "待处理与运行态", span: 4, rows: 6, tone: "amber", glyph: "✓" },
+        { type: "feed", title: "最近活动", span: 8, rows: 6, tone: "blue", glyph: "≡", count: 12, items: [
+          { title: "总结我今天的待办和异常任务", time: "8 小时前" },
+          { title: "看看我的开源项目 nanzi-ai-agent-platform", time: "1 天前" },
+          { title: "查看智能体的调用情况", time: "1 天前" }
+        ] },
+        { type: "quick_links", title: "快捷入口", span: 4, rows: 6, tone: "violet", glyph: "⚡", links: ["数据门户", "知识库", "技能广场", "定时任务"] }
+      ]
+    },
+    daily: {
+      name: "日常总览",
+      desc: "待处理、活动流、快捷入口与 KPI 一屏收口",
+      widgets: [
+        { type: "attention", title: "待处理与运行态", span: 8, rows: 6, tone: "amber", glyph: "✓" },
+        { type: "quick_links", title: "快捷入口", span: 4, rows: 6, tone: "violet", glyph: "⚡", links: ["数据门户", "知识库", "技能广场", "我的任务"] },
+        { type: "feed", title: "最近活动", span: 8, rows: 6, tone: "blue", glyph: "≡", count: 7, items: [
+          { title: "昨天的经营分析会话", time: "昨天" },
+          { title: "月度复盘产出", time: "2 天前" },
+          { title: "客户线索清洗任务", time: "3 天前" }
+        ] },
+        { type: "kpi", title: "今日新增线索", span: 4, rows: 6, tone: "blue", glyph: "↗", value: "328", caption: "较昨日", delta: "↑ 6.1%" }
+      ]
+    },
+    bi: {
+      name: "经营数据大屏",
+      desc: "指标总览、趋势图、实时看板与异常监控",
+      widgets: [
+        { type: "kpi", title: "核心经营指标总览", span: 12, rows: 5, tone: "blue", glyph: "↗", value: "18,420", caption: "本月线索总量 · 环比 +12.6%", delta: "↑ 12.6%" },
+        { type: "chart", title: "固化报表趋势图", span: 8, rows: 6, tone: "green", glyph: "▥", bars: [35, 48, 42, 64, 57, 78, 70, 90] },
+        { type: "kpi", title: "指标异动监控", span: 4, rows: 6, tone: "amber", glyph: "!", value: "2", caption: "个订阅指标接近告警线", delta: "需巡检" },
+        { type: "embed", title: "实时分享看板", span: 8, rows: 6, tone: "violet", glyph: "▣" },
+        { type: "simple", title: "异常明细", span: 4, rows: 6, tone: "amber", glyph: "☰", lines: ["华东区转化率连续下降", "线索来源「官网」低于阈值", "周同比 14.2% → 11.8%"] }
+      ]
+    },
+    research: {
+      name: "研究视图",
+      desc: "知识检索、研究产出与工作空间复用",
+      widgets: [
+        { type: "simple", title: "知识库直搜", span: 6, rows: 6, tone: "blue", glyph: "?", lines: ["输入问题，检索已授权知识库", "命中原文片段可直接追问 AI"] },
+        { type: "simple", title: "AI 快捷提问", span: 6, rows: 6, tone: "cyan", glyph: "✦", lines: ["总结最近三份行业报告", "对比今年的转化口径", "起草客户访谈问题"] },
+        { type: "feed", title: "最近产出", span: 8, rows: 6, tone: "green", glyph: "≡", count: 4, items: [
+          { title: "2026 营销策略拆解", time: "昨天" },
+          { title: "月度复盘模板", time: "2 天前" }
+        ] },
+        { type: "quick_links", title: "快捷入口", span: 4, rows: 6, tone: "violet", glyph: "⚡", links: ["知识库广场", "工作空间", "技能广场", "场景启动台"] }
+      ]
+    }
+  };
+
+  var seedMyTemplates = function () {
+    return [{
+      id: "my-sales-weekly",
+      name: "我的销售周报",
+      desc: "个人模板 · 4 个组件",
+      widgets: [
+        { type: "kpi", title: "本周新增线索", span: 4, rows: 6, tone: "blue", glyph: "↗", value: "2,418", caption: "本周累计 · 较上周 +9.2%", delta: "↑ 9.2%" },
+        { type: "chart", title: "线索转化趋势", span: 8, rows: 6, tone: "green", glyph: "▥", bars: [28, 42, 38, 54, 62, 58, 74, 81] },
+        { type: "feed", title: "本周重点跟进", span: 8, rows: 6, tone: "blue", glyph: "≡", count: 9, items: [
+          { title: "华东区大客户线索复核", time: "今天" },
+          { title: "渠道合作复盘会议纪要", time: "周三" }
+        ] },
+        { type: "simple", title: "下周关注", span: 4, rows: 6, tone: "amber", glyph: "☰", lines: ["渠道转化率持续观察", "补齐 Q4 预算口径", "同步销售周报给团队"] }
+      ]
+    }];
+  };
+
+  function newWidgets(defs) {
+    return clone(defs).map(function (def) { def.id = uid("w"); return def; });
+  }
+
+  function makeInitialState() {
+    var keys = ["mixed", "daily", "bi", "research"];
+    var views = keys.map(function (key) {
+      return { id: "view-" + key, name: TEMPLATES[key].name, preset: key, widgets: newWidgets(TEMPLATES[key].widgets) };
+    });
+    return { views: views, activeViewId: "view-mixed", defaultViewId: "view-mixed" };
+  }
+
+  /* ==================== 本地状态 / 草稿 ==================== */
+  var state;
+  var baseline;
+  var undoStack = [];
+  var redoStack = [];
+  var myTemplates = [];
+  var draftAt = null;
+  var lastSavedAt = null;
+  var showRecovery = false;
+
+  function dataSnapshot() { return { views: clone(state.views), defaultViewId: state.defaultViewId }; }
+  function fullSnapshot() { return { views: clone(state.views), activeViewId: state.activeViewId, defaultViewId: state.defaultViewId }; }
+  function sameJSON(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+  function isDirty() { return !sameJSON(dataSnapshot(), baseline); }
+
+  function readStorage() {
+    try { var raw = localStorage.getItem(STORAGE_KEY); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+  }
+  function writeStorage() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        draft: fullSnapshot(), saved: baseline, myTemplates: myTemplates,
+        draftAt: draftAt, savedAt: lastSavedAt
+      }));
+    } catch (e) { /* file:// 或隐私模式下 localStorage 不可用时，演示仍可继续，只是无法刷新恢复 */ }
+  }
+
+  function bootstrap() {
+    var stored = readStorage();
+    var hasDraft = stored && stored.draft && Array.isArray(stored.draft.views) && stored.draft.views.length;
+    if (hasDraft) {
+      state = stored.draft;
+      baseline = stored.saved && Array.isArray(stored.saved.views) ? stored.saved : dataSnapshot();
+      myTemplates = Array.isArray(stored.myTemplates) ? stored.myTemplates : seedMyTemplates();
+      draftAt = stored.draftAt || Date.now();
+      lastSavedAt = stored.savedAt || Date.now();
+      showRecovery = !sameJSON(dataSnapshot(), baseline);
+    } else {
+      state = makeInitialState();
+      baseline = dataSnapshot();
+      myTemplates = seedMyTemplates();
+      draftAt = Date.now();
+      lastSavedAt = draftAt;
+      showRecovery = false;
+      writeStorage();
+    }
+    if (!state.activeViewId || !state.views.some(function (v) { return v.id === state.activeViewId; })) {
+      state.activeViewId = state.views[0].id;
+    }
+    if (!state.defaultViewId || !state.views.some(function (v) { return v.id === state.defaultViewId; })) {
+      state.defaultViewId = state.views[0].id;
+    }
+  }
+
+  function activeView() {
+    return state.views.filter(function (v) { return v.id === state.activeViewId; })[0] || state.views[0];
+  }
+  function viewById(id) { return state.views.filter(function (v) { return v.id === id; })[0]; }
+
+  function normalizeAfterChange() {
+    if (!state.views.length) state.views = makeInitialState().views;
+    if (!viewById(state.activeViewId)) state.activeViewId = state.views[0].id;
+    if (!viewById(state.defaultViewId)) state.defaultViewId = state.views[0].id;
+    state.views.forEach(function (v) { if (!Array.isArray(v.widgets)) v.widgets = []; });
+  }
+
+  /** 运行一个可撤销的修改。先拍快照，再变更，统一刷新 UI + 落草稿。 */
+  function act(message, mutate) {
+    undoStack.push(fullSnapshot());
+    if (undoStack.length > MAX_HISTORY) undoStack.shift();
+    redoStack = [];
+    mutate();
+    normalizeAfterChange();
+    showRecovery = false;
+    draftAt = Date.now();
+    writeStorage();
+    renderAll();
+    showToast(message);
+  }
+
+  function undo() {
+    if (!undoStack.length) return;
+    redoStack.push(fullSnapshot());
+    applyFullSnapshot(undoStack.pop());
+    showRecovery = false;
+    draftAt = Date.now();
+    writeStorage();
+    renderAll();
+    showToast("已撤销");
+  }
+  function redo() {
+    if (!redoStack.length) return;
+    undoStack.push(fullSnapshot());
+    applyFullSnapshot(redoStack.pop());
+    showRecovery = false;
+    draftAt = Date.now();
+    writeStorage();
+    renderAll();
+    showToast("已重做");
+  }
+  function applyFullSnapshot(snapshot) {
+    state.views = clone(snapshot.views);
+    state.activeViewId = snapshot.activeViewId;
+    state.defaultViewId = snapshot.defaultViewId;
+    normalizeAfterChange();
+  }
+
+  /* ==================== 渲染 ==================== */
+  function toneClass(tone) { return tone || "blue"; }
+
+  function widgetBodyMarkup(w) {
+    var head = '<div class="wc-head"><span class="wc-icon tone-' + esc(toneClass(w.tone)) + '" aria-hidden="true">' + esc(w.glyph || "·") + '</span><h3>' + esc(w.title) + '</h3><span class="wc-more" aria-hidden="true">···</span></div>';
+    if (w.type === "kpi") {
+      return head + '<div class="kpi-value">' + esc(w.value || "—") + '</div><div class="kpi-caption">' + esc(w.caption || "") + '</div>' + (w.delta ? '<span class="kpi-delta">' + esc(w.delta) + '</span>' : '');
+    }
+    if (w.type === "attention") {
+      return head + '<div class="attention-empty"><span class="ae-check" aria-hidden="true">✓</span><strong>今天没有待处理事项</strong><p>需要你确认的事项、正在运行的任务和即将执行的定时任务，会出现在这里。</p><button class="link-btn" type="button">查看全部任务 →</button></div>';
+    }
+    if (w.type === "feed") {
+      var rows = (w.items || []).map(function (item) {
+        return '<div class="feed-row"><span class="feed-dot" aria-hidden="true">▢</span><b>' + esc(item.title) + '</b><span class="feed-time">' + esc(item.time) + '</span></div>';
+      }).join("");
+      return head + '<div class="feed-tabs"><span class="feed-tab active">全部</span><span class="feed-tab">会话</span><span class="feed-tab">产出</span><span class="feed-tab">任务</span></div><div class="feed-list">' + rows + '</div>';
+    }
+    if (w.type === "quick_links") {
+      return head + '<div class="ql-grid">' + (w.links || []).map(function (label) { return '<span class="ql-item">' + esc(label) + '</span>'; }).join("") + '</div>';
+    }
+    if (w.type === "chart") {
+      var bars = (w.bars || [22, 35, 30, 48, 44, 62, 58, 76]).map(function (h) { return '<i style="height:' + Number(h) + '%"></i>'; }).join("");
+      return head + '<div class="chart-bars">' + bars + '</div>';
+    }
+    if (w.type === "embed") {
+      return head + '<div class="embed-mock"><span class="eyebrow">平台分享 · 只读</span><strong>月度经营复盘</strong><div class="line"></div><div class="line short"></div></div>';
+    }
+    if (w.type === "simple") {
+      return head + '<ul class="simple-list">' + (w.lines || []).map(function (line) { return '<li>' + esc(line) + '</li>'; }).join("") + '</ul>';
+    }
+    return head + '<p class="kpi-caption">（组件内容示意）</p>';
+  }
+
+  function widgetMarkup(w) {
+    var opts = SPAN_OPTIONS.map(function (s) {
+      return '<option value="' + s + '"' + (w.span === s ? " selected" : "") + '>' + SPAN_LABEL[s] + '</option>';
+    }).join("");
+    var height = heightForRows(w.rows);
+    return '<article class="wcard" data-id="' + esc(w.id) + '" style="grid-column:span ' + w.span + ';grid-row:span ' + w.rows + ';height:' + height + 'px">' +
+      '<div class="card-chrome">' +
+        '<span class="grip" title="按住拖拽调整顺序">⋮⋮ 拖拽</span>' +
+        '<button class="mini-arrow" type="button" data-act="left" title="前移这张卡片" aria-label="前移 ' + esc(w.title) + '">‹</button>' +
+        '<button class="mini-arrow" type="button" data-act="right" title="后移这张卡片" aria-label="后移 ' + esc(w.title) + '">›</button>' +
+        '<span class="spacer"></span>' +
+        '<span class="span-box">宽度 <select class="span-select" data-act="span" aria-label="调整 ' + esc(w.title) + ' 的宽度">' + opts + '</select></span>' +
+        '<span class="height-chip" title="演示：支持拖拽调高；这里显示当前高度">高 ' + height + 'px</span>' +
+        '<button class="chrome-btn" type="button" data-act="copy" title="复制卡片（配置一起复制）" aria-label="复制 ' + esc(w.title) + '">⧉</button>' +
+        '<button class="chrome-btn" type="button" data-act="config" title="配置组件" aria-label="配置 ' + esc(w.title) + '">⚙</button>' +
+        '<button class="chrome-btn remove" type="button" data-act="remove" title="移除卡片" aria-label="移除 ' + esc(w.title) + '">×</button>' +
+      '</div>' +
+      '<div class="wcard-body">' + widgetBodyMarkup(w) + '</div>' +
+    '</article>';
+  }
+
+  function renderViewTabs() {
+    var html = state.views.map(function (view) {
+      var active = view.id === state.activeViewId;
+      var star = view.id === state.defaultViewId ? '<span class="star" title="默认打开的视图" aria-label="默认打开的视图">★</span>' : "";
+      return '<button class="view-tab" type="button" role="tab" data-view-id="' + esc(view.id) + '" aria-selected="' + (active ? "true" : "false") + '">' + esc(view.name) + star + '</button>';
+    }).join("");
+    $("#viewTabs").innerHTML = html;
+  }
+
+  function renderGrid() {
+    var view = activeView();
+    $("#widgetCount").textContent = String(view.widgets.length);
+    $("#widgetGrid").innerHTML = view.widgets.length
+      ? view.widgets.map(widgetMarkup).join("")
+      : '<div class="empty-view">当前视图还没有组件。可以点下方「＋ 添加组件」或从模板开始。</div>';
+  }
+
+  function renderDraftState() {
+    var chip = $("#draftChip");
+    if (isDirty()) {
+      chip.textContent = "草稿已自动暂存 · " + timeLabel(draftAt);
+      chip.className = "draft-chip is-dirty";
+      chip.title = "刷新或误关页面后，会提示恢复这份未保存草稿";
+    } else {
+      chip.textContent = "已保存 · " + timeLabel(lastSavedAt);
+      chip.className = "draft-chip";
+      chip.title = "当前布局已保存";
+    }
+    $("#undoBtn").disabled = undoStack.length === 0;
+    $("#redoBtn").disabled = redoStack.length === 0;
+    $("#undoBtn").title = undoStack.length ? "撤销最近一次修改（还剩 " + undoStack.length + " 步，⌘Z / Ctrl+Z）" : "没有可撤销的修改";
+    $("#redoBtn").title = redoStack.length ? "重做（⇧⌘Z / Ctrl+Shift+Z）" : "没有可重做的修改";
+    var input = $("#activeViewNameInput");
+    if (document.activeElement !== input) input.value = activeView().name;
+    $("#recoveryBanner").hidden = !(showRecovery && isDirty());
+    if (showRecovery) $("#recoveryText").textContent = "（暂存于 " + timeLabel(draftAt) + "）已恢复到当前界面，继续编辑还是丢弃？";
+  }
+
+  function renderAll() {
+    renderViewTabs();
+    renderGrid();
+    renderDraftState();
+  }
+
+  /* ==================== Toast ==================== */
+  var toastTimer = 0;
+  function showToast(message, isError) {
+    var el = $("#toast");
+    el.textContent = message;
+    el.className = "toast show" + (isError ? " is-error" : "");
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () { el.className = "toast"; }, 2300);
+  }
+
+  /* ==================== 模板 ==================== */
+  function previewMarkup(widgets) {
+    return '<div class="mini-grid">' + widgets.map(function (w) {
+      return '<div class="mini-tile tone-' + esc(toneClass(w.tone)) + '" style="grid-column:span ' + w.span + '"><span class="tone-dot"></span>' + esc(w.title) + '</div>';
+    }).join("") + '</div>';
+  }
+
+  function openTemplateConfirm(key) {
+    var tpl = TEMPLATES[key];
+    if (!tpl) return;
+    var view = activeView();
+    openModal(
+      '<div class="modal-head"><div><span class="modal-kicker">套用预设模板</span><h2>套用「' + esc(tpl.name) + '」？</h2><p>' + esc(tpl.desc) + '</p></div><button class="modal-close" type="button" data-close aria-label="关闭">✕</button></div>' +
+      '<div class="modal-body">' +
+        '<div class="preview-frame">' + previewMarkup(tpl.widgets) + '</div>' +
+        '<div class="modal-note warn">将替换当前视图「' + esc(view.name) + '」的 <b>' + view.widgets.length + '</b> 个组件。替换后会保留撤销记录，可恢复原布局。</div>' +
+        '<div class="modal-actions">' +
+          '<button class="btn" type="button" data-close>取消</button>' +
+          '<button class="btn" type="button" id="tplNewBtn">新建为视图</button>' +
+          '<button class="btn primary" type="button" id="tplReplaceBtn">替换当前视图</button>' +
+        '</div>' +
+      '</div>'
+    );
+    $("#tplReplaceBtn").addEventListener("click", function () {
+      act("已套用「" + tpl.name + "」· 可撤销", function () {
+        var v = activeView();
+        v.widgets = newWidgets(tpl.widgets);
+        v.preset = key;
+      });
+      closeModal();
+    });
+    $("#tplNewBtn").addEventListener("click", function () {
+      var newView = createViewFromTemplate(tpl, null);
+      closeModal();
+    });
+  }
+
+  function uniqueViewName(base) {
+    var name = String(base || "新视图").slice(0, 32);
+    if (!state.views.some(function (v) { return v.name === name; })) return name;
+    for (var i = 2; i < 100; i++) {
+      var candidate = (name + " " + i).slice(0, 32);
+      if (!state.views.some(function (v) { return v.name === candidate; })) return candidate;
+    }
+    return name;
+  }
+
+  function createViewFromTemplate(tpl, presetKey) {
+    var name = uniqueViewName(tpl.name);
+    var view = { id: uid("view"), name: name, preset: presetKey || null, widgets: newWidgets(tpl.widgets) };
+    act("已用「" + tpl.name + "」新建视图", function () {
+      state.views.push(view);
+      state.activeViewId = view.id;
+    });
+    return view;
+  }
+
+  /* ==================== 我的模板 / 新建视图选择器 ==================== */
+  var pickerTab = "system";
+
+  function openTemplatePicker(tab) {
+    pickerTab = tab || "system";
+    drawTemplatePicker();
+  }
+
+  function drawTemplatePicker() {
+    var systemItems = Object.keys(TEMPLATES).map(function (key) {
+      return pickerItemMarkup(TEMPLATES[key], "system", key);
+    }).join("");
+    var myItems = myTemplates.map(function (tpl) { return pickerItemMarkup(tpl, "mine", tpl.id); }).join("");
+    var items = pickerTab === "system" ? systemItems : myItems;
+    var html = '<div class="modal-head"><div><span class="modal-kicker">新建视图</span><h2>选一个起点</h2><p>系统模板和「我的模板」都可以直接用来新建；不会改动当前视图。</p></div><button class="modal-close" type="button" data-close aria-label="关闭">✕</button></div>' +
+      '<div class="modal-body">' +
+        '<div class="picker-tabs" role="tablist" aria-label="模板来源">' +
+          '<button class="picker-tab' + (pickerTab === "system" ? " active" : "") + '" type="button" data-picker-tab="system">系统模板</button>' +
+          '<button class="picker-tab' + (pickerTab === "mine" ? " active" : "") + '" type="button" data-picker-tab="mine">我的模板 · ' + myTemplates.length + '</button>' +
+        '</div>' +
+        '<div class="picker-grid">' + (items || '<div class="picker-empty">还没有我的模板。进入编辑态，点「存为我的模板」把当前视图保存下来。</div>') + '</div>' +
+        '<div class="modal-actions"><button class="btn" type="button" data-close>取消</button></div>' +
+      '</div>';
+    openModal(html);
+    $$("[data-picker-tab]").forEach(function (btn) {
+      btn.addEventListener("click", function () { pickerTab = btn.dataset.pickerTab; drawTemplatePicker(); });
+    });
+    $$("[data-use-template]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var source = btn.dataset.useTemplate;
+        var tpl;
+        var key = null;
+        if (source === "system") { key = btn.dataset.templateId; tpl = TEMPLATES[key]; }
+        else { tpl = myTemplates.filter(function (t) { return t.id === btn.dataset.templateId; })[0]; }
+        if (!tpl) return;
+        closeModal();
+        createViewFromTemplate(tpl, key);
+      });
+    });
+    $$("[data-remove-my-template]").forEach(function (btn) {
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var id = btn.dataset.removeMyTemplate;
+        myTemplates = myTemplates.filter(function (t) { return t.id !== id; });
+        writeStorage();
+        drawTemplatePicker();
+        showToast("已删除我的模板");
+      });
+    });
+  }
+
+  function pickerItemMarkup(tpl, source, id) {
+    var del = source === "mine" ? '<button class="my-template-del" type="button" data-remove-my-template="' + esc(id) + '">删除</button>' : "";
+    return '<div class="picker-item">' +
+      '<div class="preview-frame">' + previewMarkup(tpl.widgets) + '</div>' +
+      '<h4>' + esc(tpl.name) + '</h4>' +
+      '<p>' + esc(tpl.desc || ("自定义模板 · " + tpl.widgets.length + " 个组件")) + '</p>' +
+      '<div class="my-template-actions"><button class="use-btn" type="button" data-use-template="' + source + '" data-template-id="' + esc(id) + '">使用此模板新建 →</button>' + del + '</div>' +
+    '</div>';
+  }
+
+  /* ==================== 存为我的模板 ==================== */
+  function openSaveTemplateModal() {
+    var view = activeView();
+    openModal(
+      '<div class="modal-head"><div><span class="modal-kicker">复用</span><h2>把「' + esc(view.name) + '」存为我的模板</h2><p>保存当前视图的 ' + view.widgets.length + ' 个组件、宽度和高度；之后可在「新建视图 → 我的模板」里复用。</p></div><button class="modal-close" type="button" data-close aria-label="关闭">✕</button></div>' +
+      '<div class="modal-body">' +
+        '<label for="templateNameInput" class="sr-only">模板名称</label>' +
+        '<input id="templateNameInput" class="view-name-input" style="width:100%;padding:9px 10px;font-size:13px" maxlength="32" value="' + esc(view.name) + '" autocomplete="off">' +
+        '<div class="modal-note">我的模板保存在本机浏览器；如果以后要做跨设备 / 团队共享，再接后端存储。</div>' +
+        '<div class="modal-actions"><button class="btn" type="button" data-close>取消</button><button class="btn primary" type="button" id="confirmSaveTemplate">保存为我的模板</button></div>' +
+      '</div>'
+    );
+    var input = $("#templateNameInput");
+    input.focus(); input.select();
+    $("#confirmSaveTemplate").addEventListener("click", function () {
+      var name = input.value.trim().slice(0, 32);
+      if (!name) { showToast("给模板起个名字吧", true); input.focus(); return; }
+      if (myTemplates.some(function (t) { return t.name === name; })) name = uniqueMyTemplateName(name);
+      myTemplates.push({ id: uid("my-template"), name: name, desc: "个人模板 · " + view.widgets.length + " 个组件", widgets: clone(view.widgets) });
+      writeStorage();
+      closeModal();
+      showToast("已存为我的模板 · 可在「新建视图」→ 我的模板中使用");
+    });
+  }
+
+  function uniqueMyTemplateName(base) {
+    for (var i = 2; i < 100; i++) {
+      var n = (base + " " + i).slice(0, 32);
+      if (!myTemplates.some(function (t) { return t.name === n; })) return n;
+    }
+    return base;
+  }
+
+  /* ==================== 视图管理 ==================== */
+  function showViewManager() {
+    var rows = state.views.map(function (view, index) {
+      var active = view.id === state.activeViewId;
+      var isDefault = view.id === state.defaultViewId;
+      return '<div class="manager-row' + (active ? " is-active" : "") + '" data-manage-row="' + esc(view.id) + '">' +
+        '<span class="manager-order">' + (index + 1) + '</span>' +
+        '<input class="manager-name" data-manage-name="' + esc(view.id) + '" aria-label="视图名称" value="' + esc(view.name) + '" maxlength="32">' +
+        (active ? '<span class="manager-badge active">当前</span>' : '') +
+        (isDefault ? '<span class="manager-badge default">★ 默认打开</span>' : '') +
+        '<span class="manager-count">' + view.widgets.length + ' 个组件</span>' +
+        '<div class="manager-actions">' +
+          '<button type="button" data-manage-action="up" data-view-id="' + esc(view.id) + '"' + (index === 0 ? " disabled" : "") + ' title="上移">↑</button>' +
+          '<button type="button" data-manage-action="down" data-view-id="' + esc(view.id) + '"' + (index === state.views.length - 1 ? " disabled" : "") + ' title="下移">↓</button>' +
+          '<button type="button" data-manage-action="default" data-view-id="' + esc(view.id) + '">' + (isDefault ? "取消默认" : "设为默认") + '</button>' +
+          '<button type="button" data-manage-action="copy" data-view-id="' + esc(view.id) + '">复制</button>' +
+          '<button type="button" data-manage-action="open" data-view-id="' + esc(view.id) + '">打开</button>' +
+          '<button type="button" data-manage-action="delete" data-view-id="' + esc(view.id) + '"' + (state.views.length <= 1 ? " disabled" : "") + '>删除</button>' +
+        '</div>' +
+      '</div>';
+    }).join("");
+    openModal(
+      '<div class="modal-head"><div><span class="modal-kicker">视图管理</span><h2>排序、重命名、复制、删除都收这里</h2><p>名字直接改输入框；★ 是进入工作台时默认打开的视图。</p></div><button class="modal-close" type="button" data-close aria-label="关闭">✕</button></div>' +
+      '<div class="modal-body">' +
+        '<div class="manager-list">' + rows + '</div>' +
+        '<div class="manager-foot"><button class="btn" type="button" id="managerNewViewBtn">＋ 新建视图</button><button class="btn primary" type="button" data-close>完成</button></div>' +
+      '</div>'
+    );
+    $$('[data-manage-name]').forEach(function (input) {
+      input.addEventListener("change", function () {
+        var id = input.dataset.manageName;
+        var view = viewById(id);
+        var name = input.value.trim().slice(0, 32);
+        if (!view) return;
+        if (!name) { input.value = view.name; return; }
+        if (name === view.name) return;
+        act("已重命名视图", function () { view.name = name; });
+        showViewManager();
+      });
+    });
+    $$('[data-manage-action]').forEach(function (btn) {
+      btn.addEventListener("click", function () { manageViewAction(btn.dataset.manageAction, btn.dataset.viewId); });
+    });
+    $("#managerNewViewBtn").addEventListener("click", function () { closeModal(); openTemplatePicker("system"); });
+  }
+
+  function manageViewAction(action, id) {
+    var view = viewById(id);
+    if (!view) return;
+    if (action === "open") { state.activeViewId = id; renderAll(); closeModal(); showToast("已打开「" + view.name + "」"); return; }
+    if (action === "copy") {
+      var copy = { id: uid("view"), name: uniqueViewName(view.name + " 副本"), preset: view.preset || null, widgets: newWidgets(view.widgets) };
+      var idx = state.views.indexOf(view);
+      act("已复制视图「" + view.name + "」", function () { state.views.splice(idx + 1, 0, copy); state.activeViewId = copy.id; });
+      showViewManager(); return;
+    }
+    if (action === "delete") {
+      if (state.views.length <= 1) { showToast("至少保留一个视图", true); return; }
+      var index = state.views.indexOf(view);
+      act("已删除视图「" + view.name + "」· 可撤销", function () {
+        state.views.splice(index, 1);
+        if (state.activeViewId === id) state.activeViewId = state.views[Math.max(0, index - 1)].id;
+        if (state.defaultViewId === id) state.defaultViewId = state.views[0].id;
+      });
+      showViewManager(); return;
+    }
+    if (action === "default") {
+      if (state.defaultViewId === id) { showToast("它已经是默认打开的视图"); return; }
+      act("已把「" + view.name + "」设为默认打开", function () { state.defaultViewId = id; });
+      showViewManager(); return;
+    }
+    if (action === "up" || action === "down") {
+      var i = state.views.indexOf(view), j = i + (action === "up" ? -1 : 1);
+      if (j < 0 || j >= state.views.length) return;
+      act("已调整视图顺序", function () { var tmp = state.views[i]; state.views[i] = state.views[j]; state.views[j] = tmp; });
+      showViewManager(); return;
+    }
+  }
+
+  /* ==================== 恢复默认 + 备份迁移 ==================== */
+  function openResetModal() {
+    var view = activeView();
+    openModal(
+      '<div class="modal-head"><div><span class="modal-kicker">危险操作 · 可撤销</span><h2>恢复默认布局</h2><p>先选范围，再执行。两种重置都会把上一版放进撤销记录。</p></div><button class="modal-close" type="button" data-close aria-label="关闭">✕</button></div>' +
+      '<div class="modal-body">' +
+        '<div class="reset-options">' +
+          '<button class="reset-option" type="button" id="resetCurrentBtn"><span>↺</span><span><b>仅重置当前视图</b><span>把「' + esc(view.name) + '」恢复为系统推荐布局，其他视图不动。</span></span></button>' +
+          '<button class="reset-option danger" type="button" id="resetAllBtn"><span>✕</span><span><b>重置全部工作台</b><span>回到初始布局，清除所有自定义视图（仍可撤销这次操作）。</span></span></button>' +
+        '</div>' +
+        '<div class="backup-row"><strong>备份与迁移</strong><button class="btn small" type="button" id="exportLayoutBtn">导出布局 JSON</button><button class="btn small" type="button" id="importLayoutBtn">导入布局 JSON</button></div>' +
+        '<p class="backup-tip">导出的 JSON 含全部视图、组件配置、宽度与高度。导入前会校验结构；导入后仍可撤销。</p>' +
+        '<div class="modal-footline"><button class="btn ghost" type="button" data-close>取消</button></div>' +
+      '</div>'
+    );
+    $("#resetCurrentBtn").addEventListener("click", function () {
+      var v = activeView();
+      var key = v.preset && TEMPLATES[v.preset] ? v.preset : "mixed";
+      var tpl = TEMPLATES[key];
+      act("已仅重置「" + v.name + "」· 可撤销", function () { v.widgets = newWidgets(tpl.widgets); v.preset = key; });
+      closeModal();
+    });
+    $("#resetAllBtn").addEventListener("click", function () {
+      act("已重置全部工作台 · 可撤销", function () {
+        var fresh = makeInitialState();
+        state.views = fresh.views;
+        state.activeViewId = fresh.activeViewId;
+        state.defaultViewId = fresh.defaultViewId;
+      });
+      closeModal();
+    });
+    $("#exportLayoutBtn").addEventListener("click", exportLayout);
+    $("#importLayoutBtn").addEventListener("click", importLayout);
+  }
+
+  function exportLayout() {
+    var payload = { format: "workbench-layout", version: 1, exported_at: new Date().toISOString(), views: state.views, activeViewId: state.activeViewId, defaultViewId: state.defaultViewId };
+    var blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = "workbench-layout-" + new Date().toISOString().slice(0, 10) + ".json";
+    document.body.appendChild(a); a.click(); a.remove();
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    showToast("已导出布局 JSON · 可备份或迁移");
+  }
+
+  function importLayout() {
+    var input = document.createElement("input");
+    input.type = "file"; input.accept = ".json,application/json";
+    input.addEventListener("change", function () {
+      var file = input.files && input.files[0];
+      if (!file) return;
+      var reader = new FileReader();
+      reader.onload = function () {
+        try {
+          var raw = JSON.parse(String(reader.result || ""));
+          var views = normalizeImportedViews(raw);
+          var active = typeof raw.activeViewId === "string" && views.some(function (v) { return v.id === raw.activeViewId; }) ? raw.activeViewId : views[0].id;
+          var def = typeof raw.defaultViewId === "string" && views.some(function (v) { return v.id === raw.defaultViewId; }) ? raw.defaultViewId : views[0].id;
+          act("已导入布局 JSON · 可撤销", function () {
+            state.views = views; state.activeViewId = active; state.defaultViewId = def;
+          });
+          closeModal();
+          showToast("已导入布局 · 最近一次导入可用撤销回滚");
+        } catch (err) {
+          showToast("导入失败：" + (err && err.message ? err.message : "JSON 结构不正确"), true);
+        }
+      };
+      reader.readAsText(file);
+    });
+    input.click();
+  }
+
+  function normalizeImportedViews(raw) {
+    if (!raw || !Array.isArray(raw.views) || !raw.views.length) throw new Error("缺少 views 数组");
+    return raw.views.slice(0, 8).map(function (v, i) {
+      if (!v || typeof v.name !== "string" || !Array.isArray(v.widgets)) throw new Error("第 " + (i + 1) + " 个视图结构不正确");
+      return { id: String(v.id || uid("view")), name: v.name.slice(0, 32), preset: typeof v.preset === "string" ? v.preset : null, widgets: v.widgets.slice(0, 24).map(function (w) {
+        return {
+          id: String(w.id || uid("w")), type: String(w.type || "simple"), title: String(w.title || "导入组件").slice(0, 60),
+          span: SPAN_OPTIONS.indexOf(Number(w.span)) >= 0 ? Number(w.span) : 4,
+          rows: Math.max(4, Math.min(20, Number(w.rows) || 6)), tone: w.tone || "blue", glyph: w.glyph || "·",
+          value: w.value, caption: w.caption, delta: w.delta, lines: Array.isArray(w.lines) ? w.lines : undefined,
+          links: Array.isArray(w.links) ? w.links : undefined, items: Array.isArray(w.items) ? w.items : undefined, bars: Array.isArray(w.bars) ? w.bars : undefined
+        };
+      }) };
+    });
+  }
+
+  /* ==================== Modal 基础 ==================== */
+  function openModal(html) {
+    var root = $("#modalRoot");
+    root.innerHTML = '<div class="modal-card">' + html + '</div>';
+    root.hidden = false;
+    document.body.classList.add("modal-open");
+    $$("[data-close]", root).forEach(function (btn) { btn.addEventListener("click", closeModal); });
+  }
+  function closeModal() {
+    var root = $("#modalRoot");
+    root.hidden = true; root.innerHTML = "";
+    document.body.classList.remove("modal-open");
+  }
+
+  /* ==================== 画布操作 ==================== */
+  function widgetAndView(widgetId) {
+    var view = activeView();
+    var idx = view.widgets.findIndex(function (w) { return w.id === widgetId; });
+    return { view: view, index: idx, widget: idx >= 0 ? view.widgets[idx] : null };
+  }
+
+  function removeWidget(widgetId) {
+    var found = widgetAndView(widgetId); if (!found.widget) return;
+    act("已移除「" + found.widget.title + "」· 可撤销", function () { found.view.widgets.splice(found.index, 1); });
+  }
+  function copyWidget(widgetId) {
+    var found = widgetAndView(widgetId); if (!found.widget) return;
+    var copy = clone(found.widget); copy.id = uid("w"); copy.title = found.widget.title + " 副本";
+    act("已复制「" + found.widget.title + "」· 配置一起复制", function () { found.view.widgets.splice(found.index + 1, 0, copy); });
+  }
+  function moveWidget(widgetId, direction) {
+    var found = widgetAndView(widgetId); if (!found.widget) return;
+    var target = found.index + direction; if (target < 0 || target >= found.view.widgets.length) return;
+    act("已调整卡片顺序 · 可撤销", function () {
+      var w = found.view.widgets.splice(found.index, 1)[0];
+      found.view.widgets.splice(target, 0, w);
+    });
+  }
+  function changeSpan(widgetId, span) {
+    var found = widgetAndView(widgetId); if (!found.widget) return;
+    var s = Number(span);
+    if (SPAN_OPTIONS.indexOf(s) < 0 || found.widget.span === s) return;
+    act("已改宽为 " + SPAN_LABEL[s] + " · 可撤销", function () { found.widget.span = s; });
+  }
+  function addDemoWidget() {
+    var w = { id: uid("w"), type: "kpi", title: "新增数据指标", span: 4, rows: 5, tone: "blue", glyph: "＋", value: "—", caption: "点击配置绑定报表" };
+    act("已添加组件 · 可撤销", function () { activeView().widgets.push(w); });
+  }
+
+  /* ==================== 静态事件绑定 ==================== */
+  function bindEvents() {
+    $("#viewTabs").addEventListener("click", function (e) {
+      var btn = e.target.closest("[data-view-id]"); if (!btn) return;
+      state.activeViewId = btn.dataset.viewId;
+      renderAll();
+    });
+    $("#newViewBtn").addEventListener("click", function () { openTemplatePicker("system"); });
+    $("#viewManageBtn").addEventListener("click", showViewManager);
+    $("#activeViewNameInput").addEventListener("change", function (e) {
+      var view = activeView(); var name = e.target.value.trim().slice(0, 32);
+      if (!name) { e.target.value = view.name; return; }
+      if (name === view.name) return;
+      act("已重命名视图 · 可撤销", function () { view.name = name; });
+    });
+    $("#undoBtn").addEventListener("click", undo);
+    $("#redoBtn").addEventListener("click", redo);
+    $("#presetSelect").addEventListener("change", function (e) {
+      var key = e.target.value; e.target.value = "";
+      if (key) openTemplateConfirm(key);
+    });
+    $("#saveTemplateBtn").addEventListener("click", openSaveTemplateModal);
+    $("#resetBtn").addEventListener("click", openResetModal);
+    $("#cancelBtn").addEventListener("click", function () {
+      if (!isDirty()) { showToast("没有未保存的修改"); return; }
+      var active = state.activeViewId;
+      state.views = clone(baseline.views); state.defaultViewId = baseline.defaultViewId;
+      if (!state.views.some(function (v) { return v.id === active; })) state.activeViewId = state.views[0].id;
+      undoStack = []; redoStack = [];
+      showRecovery = false;
+      draftAt = Date.now();
+      writeStorage(); renderAll(); showToast("已取消编辑，回到上次保存的布局");
+    });
+    $("#saveBtn").addEventListener("click", function () {
+      baseline = dataSnapshot();
+      lastSavedAt = Date.now(); draftAt = lastSavedAt;
+      undoStack = []; redoStack = [];
+      showRecovery = false;
+      writeStorage(); renderAll(); showToast("布局已保存");
+    });
+    $("#simulateReloadBtn").addEventListener("click", function () { writeStorage(); window.location.reload(); });
+    $("#clearDemoBtn").addEventListener("click", function () {
+      if (!window.confirm("清空演示缓存并回到初始状态？")) return;
+      try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+      window.location.reload();
+    });
+    $("#recoverKeep").addEventListener("click", function () { showRecovery = false; renderDraftState(); showToast("已保留草稿，继续编辑"); });
+    $("#recoverDiscard").addEventListener("click", function () {
+      var active = state.activeViewId;
+      state.views = clone(baseline.views); state.defaultViewId = baseline.defaultViewId;
+      if (!state.views.some(function (v) { return v.id === active; })) state.activeViewId = state.views[0].id;
+      undoStack = []; redoStack = []; showRecovery = false;
+      draftAt = Date.now(); writeStorage(); renderAll();
+      showToast("已丢弃草稿，回到上次保存");
+    });
+    $("#widgetGrid").addEventListener("click", function (e) {
+      var btn = e.target.closest("button[data-act]"); if (!btn) return;
+      var card = btn.closest(".wcard"); if (!card) return;
+      var id = card.dataset.id;
+      var actName = btn.dataset.act;
+      if (actName === "remove") removeWidget(id);
+      else if (actName === "copy") copyWidget(id);
+      else if (actName === "left") moveWidget(id, -1);
+      else if (actName === "right") moveWidget(id, 1);
+      else if (actName === "config") showToast("配置抽屉在真实工作台里；本原型聚焦撤销/草稿流程");
+    });
+    $("#widgetGrid").addEventListener("change", function (e) {
+      var sel = e.target.closest("select[data-act='span']"); if (!sel) return;
+      var card = sel.closest(".wcard"); if (!card) return;
+      changeSpan(card.dataset.id, sel.value);
+    });
+    $("#addWidgetBtn").addEventListener("click", addDemoWidget);
+    $("#refreshBtn").addEventListener("click", function () { showToast("已刷新（演示）"); });
+
+    var modalRoot = $("#modalRoot");
+    modalRoot.addEventListener("click", function (e) { if (e.target === modalRoot) closeModal(); });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && !modalRoot.hidden) { closeModal(); return; }
+      var tag = (e.target && e.target.tagName || "").toLowerCase();
+      var editing = tag === "input" || tag === "textarea" || tag === "select" || (e.target && e.target.isContentEditable);
+      if (!editing && !modalRoot.hidden) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && modalRoot.hidden && !editing) {
+        if (e.shiftKey) { e.preventDefault(); redo(); } else { e.preventDefault(); undo(); }
+      }
+    });
+  }
+
+  function populatePresetSelect() {
+    var select = $("#presetSelect");
+    Object.keys(TEMPLATES).forEach(function (key) {
+      var opt = document.createElement("option");
+      opt.value = key; opt.textContent = TEMPLATES[key].name;
+      select.appendChild(opt);
+    });
+  }
+
+  bootstrap();
+  populatePresetSelect();
+  bindEvents();
+  renderAll();
+
+  // 画布布局/文案变化后也保持撤销按钮状态及时更新。
+  var draftTitleTimer = window.setInterval(renderDraftState, 30000);
+  window.addEventListener("beforeunload", function () { window.clearInterval(draftTitleTimer); });
+})();
+</script>
+</body>
+</html>

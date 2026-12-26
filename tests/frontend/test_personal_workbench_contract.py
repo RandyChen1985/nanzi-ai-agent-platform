@@ -629,3 +629,277 @@ def test_workbench_new_view_modal_ignores_ime_enter_and_keeps_unique_name_bounde
     assert "handleNameEnter" in modal
     assert "appendSuffixWithinLimit" in modal
     assert "const clean = (base.trim() || \"自定义视图\").slice(0, 32)" in modal
+
+
+def test_workbench_my_templates_has_backend_table_and_api_contract():
+    mysql = _read("db-prod/V247-add-workbench-templates.sql")
+    pg = _read("db-prod-pg/V145-add-workbench-templates.sql")
+    for sql in (mysql, pg):
+        assert "portal_workbench_templates" in sql
+        assert "user_id" in sql
+        assert "template_json" in sql
+        assert "schema_version" in sql
+        assert "ux_portal_workbench_templates_user_name" in sql
+        assert "idx_portal_workbench_templates_user_updated" in sql
+    assert "VARCHAR(32)" in mysql and "VARCHAR(32)" in pg
+    assert "JSON" in mysql and "JSONB" in pg
+
+    model = _read("app/models/workbench_layout.py")
+    assert 'class PortalWorkbenchTemplate' in model
+    assert '__tablename__ = "portal_workbench_templates"' in model
+    assert 'Index("ux_portal_workbench_templates_user_name", "user_id", "name", unique=True)' in model
+
+    service = _read("app/services/workbench_template_service.py")
+    assert "class WorkbenchTemplateService" in service
+    assert "normalize_and_validate_layout" in service
+    assert "portal_workbench_templates" in service
+    # 不在服务端放“先 COUNT 再 INSERT”的硬上限：并发时会被穿透，
+    # 列表若再按上限截断就会把超额模板藏到不可见。
+    assert ".limit(" not in service
+
+    endpoint = _read("app/api/portal/endpoints/workbench.py")
+    assert '"/templates"' in endpoint
+    assert '"/templates/{template_id}"' in endpoint
+    assert "WorkbenchTemplateService.list_templates" in endpoint
+    assert "WorkbenchTemplateService.create_template" in endpoint
+    assert "WorkbenchTemplateService.delete_template" in endpoint
+
+
+def test_workbench_my_templates_frontend_wiring_contract():
+    composable = _read("frontend/src/composables/useWorkbenchTemplates.ts")
+    assert '"/api/portal/workbench/templates"' in composable
+    assert "axios.get" in composable and "axios.post" in composable and "axios.delete" in composable
+    assert "loadTemplates" in composable and "saveTemplate" in composable and "deleteTemplate" in composable
+    assert "storage_ready" in composable
+
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+    assert "useWorkbenchTemplates" in page
+    assert 'data-testid="workbench-save-template-button"' in page
+    assert 'data-testid="workbench-save-template-dialog"' in page
+    assert "存为我的模板" in page
+    assert "handleSaveAsMyTemplate" in page
+    assert "handleDeleteMyTemplate" in page
+    assert "myWorkbenchTemplates" in page
+    assert "myTemplatesLoading" in page
+    assert "myTemplatesError" in page
+    assert "@delete-template" in page
+    assert "loadMyWorkbenchTemplates" in page
+    assert "createView(payload.name, payload.preset || \"mixed\", payload.widgets)" in page
+
+    layout = _read("frontend/src/composables/useWorkbenchLayout.ts")
+    assert "widgetsOverride?: WorkbenchWidget[]" in layout
+    assert "widgetsOverride !== undefined" in layout
+    assert 'preset: widgetsOverride !== undefined ? "custom" : preset' in layout
+
+    modal = _read("frontend/src/components/workbench/WorkbenchNewViewModal.vue")
+    assert "我的模板" in modal
+    assert "templateSource" in modal
+    assert "selectedMyTemplateId" in modal
+    assert "selectMyTemplate" in modal
+    assert 'e: "delete-template"' in modal
+    assert "widgets?: WorkbenchWidget[]" in modal
+    assert "myTemplatesLoading" in modal
+    assert "myTemplatesError" in modal
+    assert "data-testid=\"template-source-mine\"" in modal
+
+    types = _read("frontend/src/types/workbench.ts")
+    assert "export interface WorkbenchTemplate" in types
+    assert "widgets: WorkbenchWidget[]" in types
+
+
+def test_workbench_edit_history_and_unsaved_shortcut_contract():
+    layout = _read("frontend/src/composables/useWorkbenchLayout.ts")
+    assert "interface WorkbenchEditSnapshot" in layout
+    assert "const MAX_EDIT_HISTORY = 30" in layout
+    assert "undoStack = ref<WorkbenchEditSnapshot[]>([])" in layout
+    assert "const undo = ()" not in layout  # 实际是 function undo 声明
+    assert "function undo()" in layout and "function redo()" in layout
+    assert "function editUndoably(" in layout
+    assert "undoStack.value.push(before)" in layout
+    assert "redoStack.value = []" in layout
+    assert "editUndoably(() => updateActiveWidgets((list) => [...list, widget]))" in layout
+    assert "editUndoably(() => updateActiveWidgets((list) => list.filter" in layout
+
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+    assert 'data-testid="workbench-undo-button"' in page
+    assert 'data-testid="workbench-redo-button"' in page
+    assert 'data-testid="workbench-draft-chip"' in page
+    assert "handleWorkbenchKeydown" in page
+    assert "event.metaKey" in page and "event.ctrlKey" in page
+    assert "event.shiftKey" in page
+    assert "handleUndo" in page and "handleRedo" in page
+
+
+def test_workbench_template_confirm_and_copy_contract():
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+    modal = _read("frontend/src/components/workbench/WorkbenchPresetConfirmModal.vue")
+
+    assert "WorkbenchPresetConfirmModal" in page
+    assert "presetConfirmKey" in page
+    assert "handleReplaceWithPreset" in page
+    assert "handleCreateNewViewFromPreset" in page
+    assert "data-testid=\"workbench-preset-confirm-modal\"" in modal
+    assert "替换当前视图" in modal
+    assert "新建为视图" in modal
+    assert "撤销" in modal
+    assert "buildPresetWidgets" in modal
+
+    canvas = _read("frontend/src/components/workbench/WorkbenchCanvas.vue")
+    assert '(e: "duplicate", widgetId: string): void' in canvas
+    assert "复制卡片（配置一起复制）" in canvas
+    assert '@click="$emit(\'duplicate\', widget.id)"' in canvas
+    assert '@duplicate="duplicateWidget"' in page
+    layout = _read("frontend/src/composables/useWorkbenchLayout.ts")
+    assert "const duplicateWidget = (widgetId: string)" in layout
+    assert "const duplicateView = (viewId: string)" in layout
+    assert "copiedWidgets(source.widgets)" in layout
+
+
+def test_workbench_local_draft_recovery_contract():
+    layout = _read("frontend/src/composables/useWorkbenchLayout.ts")
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+    assert "LOCAL_DRAFT_KEY_PREFIX" in layout
+    assert "localStorage.setItem(key, JSON.stringify(payload))" in layout
+    assert "readLocalDraft()" in layout
+    assert "const hasRecoverableDraft = computed(() => Boolean(localDraft.value))" in layout
+    assert "localDraftStale" in layout
+    assert "const restoreLocalDraft = async" in layout
+    assert "flushLocalDraft" in layout and "discardLocalDraft" in layout
+    assert "data-testid=\"workbench-draft-banner\"" in page
+    assert "handleRestoreLocalDraft" in page
+    assert "handleDiscardLocalDraft" in page
+    assert "flushLocalDraft()" in page
+    assert "当前修改已自动暂存为本机草稿" in page
+
+
+def test_workbench_view_manager_and_backup_contract():
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+    manager = _read("frontend/src/components/workbench/WorkbenchViewManagerModal.vue")
+    reset = _read("frontend/src/components/workbench/WorkbenchResetBackupModal.vue")
+    layout = _read("frontend/src/composables/useWorkbenchLayout.ts")
+
+    assert 'data-testid="workbench-view-manager-button"' in page
+    assert "WorkbenchViewManagerModal" in page
+    assert "data-testid=\"workbench-view-manager-modal\"" in manager
+    assert "上移" in manager and "下移" in manager and "设为默认" in manager and "复制" in manager and "删除" in manager
+    assert "openViewManager" in page
+    assert "handleViewManagerDuplicate" in page
+    assert "handleViewManagerRemove" in page
+    assert "setDefaultView" in page and "moveViewOrder" in page
+    assert "default_view_id" in layout
+
+    assert "WorkbenchResetBackupModal" in page
+    assert "data-testid=\"workbench-reset-backup-modal\"" in reset
+    assert "仅重置当前视图" in reset
+    assert "重置全部工作台" in reset
+    assert "导出布局 JSON" in reset and "导入布局 JSON" in reset
+    assert "openResetBackupModal" in page
+    assert "handleResetCurrentView" in page and "handleResetAllViews" in page
+    assert "handleExportLayout" in page and "handleImportLayoutFile" in page
+    assert "const resetActiveViewToDefault" in layout
+    assert "const resetAllViewsToDefault" in layout
+    assert "const importLayoutDraft" in layout
+
+    mysql = _read("db-prod/V248-add-workbench-default-view.sql")
+    pg = _read("db-prod-pg/V146-add-workbench-default-view.sql")
+    assert "default_view_id" in mysql and "default_view_id" in pg
+    model = _read("app/models/workbench_layout.py")
+    assert 'default_view_id = Column(String(64), nullable=True' in model
+
+
+def test_workbench_review_regression_guards_contract():
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+    layout = _read("frontend/src/composables/useWorkbenchLayout.ts")
+    manager = _read("frontend/src/components/workbench/WorkbenchViewManagerModal.vue")
+    validator = _read("frontend/src/utils/workbenchLayoutRestore.ts")
+    cleanup = _read("frontend/src/utils/sessionCleanup.ts")
+
+    # 有未处理草稿时不能绕过 banner 的「恢复 / 丢弃」选择，也不能悄悄进编辑。
+    assert '@click="handleEnterEditMode"' in page
+    assert "if (hasRecoverableDraft.value)" in page
+    assert "function openViewManager()" in page
+    assert "if (editing.value) viewManagerOpen.value = true" in page
+    assert "v-if=\"activeTab === 'workbench' && editing\"" in page
+
+    # 草稿与 JSON 导入共用结构校验；草稿 key 不再落到 anonymous，并纳入登出清理。
+    assert "validateWorkbenchViewsForRestore" in layout and "validateWorkbenchViewsForRestore" in page
+    assert '"/api/portal/workbench/layout/validate"' in page
+    assert "if (id === null || id === undefined || String(id).trim() === \"\") return null" in layout
+    assert "nanzi:workbench-edit-draft:v1:" in cleanup
+    assert "if (viewIds.has(view.id)) return" in validator
+    assert "if (widgetIds.has(widget.id)) return" in validator
+    assert "ALLOWED_WIDGET_TYPES" in validator
+
+    # 模板新建视图必须重新分配 widget id，避免跨视图 key 复用。
+    assert "copiedWidgets(widgetsOverride)" in layout
+    # 编辑态视图切换进撤销历史，避免旧快照的 active 被 undo 带回来。
+    assert "if (editing.value) {" in layout
+    assert "editUndoably(() => {" in layout
+    assert "active_view_id: viewId" in layout
+    # 新输入框的 IME 回车守卫。
+    assert "onSaveTemplateEnter" in page
+    assert "event.isComposing || event.keyCode === 229" in page
+    assert "event.isComposing || event.keyCode === 229" in manager
+    # 草稿 revision 也触发保存，superseded 响应后才不会把草稿版本判旧。
+    assert "layout.value.revision,\n    ]," in layout
+
+
+def test_workbench_leave_confirm_uses_custom_modal_not_native_confirm():
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+    modal = _read("frontend/src/components/ConfirmModal.vue")
+
+    assert "window.confirm" not in page
+    assert "function askWorkbenchConfirm(" in page
+    assert "function resolveWorkbenchConfirm(" in page
+    assert 'v-if="workbenchConfirm"' in page
+    assert '@confirm="resolveWorkbenchConfirm(true)"' in page
+    assert '@cancel="resolveWorkbenchConfirm(false)"' in page
+    assert 'confirmText: "离开编辑"' in page
+    assert 'cancelText: "继续编辑"' in page
+    assert "当前修改已自动暂存为本机草稿" in page
+    assert "workbenchConfirm.value" in page
+    # 只有真正关闭/刷新页面时的 beforeunload 仍保留浏览器原生提示（不可定制）。
+    assert "handleBeforeUnload" in page
+    assert "initialFocus?: 'confirm' | 'cancel'" in modal
+
+
+def test_workbench_review_round2_guard_contract():
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+    layout = _read("frontend/src/composables/useWorkbenchLayout.ts")
+    templates = _read("frontend/src/composables/useWorkbenchTemplates.ts")
+    cleanup = _read("frontend/src/utils/sessionCleanup.ts")
+
+    # 草稿写失败必须如实告知；离开确认文案按 flush 结果分支。
+    assert "const localDraftSaveFailed = ref(false)" in layout
+    assert "function flushLocalDraft(): boolean" in layout
+    assert "const draftSaved = flushLocalDraft()" in page
+    assert "最新修改未能暂存" in page
+    assert 'data-testid="workbench-draft-save-failed-chip"' in page
+
+    # 登出/401 时同步失效同文档的 useUser 内存快照，且无身份时不让守卫把人留在失效会话。
+    assert "nanzi:user-info-updated" in cleanup and "dispatchEvent" in cleanup
+    assert "if (!userInfo.value) return true" in page
+    assert "const { userInfo } = useUser()" in page
+
+    # 恢复草稿期间丢弃/重复点击的竞态：认领草稿 + busy 禁用。
+    assert "const restoringDraft = ref(false)" in layout
+    assert "if (!storedDraft || restoringDraft.value) return false" in layout
+    assert "localDraft.value !== storedDraft" in layout
+    assert ":disabled=\"restoringDraft\"" in page
+
+    # 工具栏窄时左侧可滚，右侧主操作固定可见；可聚焦滚动区有语义。
+    assert "flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto" in page
+    assert 'role="region"' in page and 'aria-label="视图名称与模板工具，可左右滚动"' in page
+    assert "tabindex=\"0\"" in page
+
+    # 模板列表的旧 GET 回包不再能覆盖刚保存/删除的列表；新的 view id 防同毫秒碰撞。
+    assert "loadSeq += 1" in templates
+    assert "loading.value = false" in templates
+    assert "function nextViewId()" in layout
+
+    # 导入先用服务端 normalize 再 apply；ConfirmModal 换文案时重挂载保持焦点正确。
+    assert '"/api/portal/workbench/layout/validate"' in page
+    assert "workbenchConfirmSeq" in page and ':key="workbenchConfirmSeq"' in page
+    # 视图名输入 IME 期间不写 state。
+    assert "handleActiveViewNameInput" in page
+    assert "if ((event as InputEvent).isComposing) return" in page

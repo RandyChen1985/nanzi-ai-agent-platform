@@ -38,6 +38,8 @@ const USER_SCOPED_LOCAL_PREFIXES = [
   'knowledge_ragflow_',
   'dataset_portal_',
   'nanzi.skillCreatedBanner.notified:',
+  // 个人工作台编辑态本机草稿：内容是该用户未保存的完整布局，不能留给下一个登录者
+  'nanzi:workbench-edit-draft:v1:',
 ]
 
 const USER_SCOPED_SESSION_KEYS = ['nanzi.login.visual.initial-slide']
@@ -98,4 +100,9 @@ function purge(
 export function clearUserScopedStorage(): void {
   purge('localStorage', USER_SCOPED_LOCAL_KEYS, USER_SCOPED_LOCAL_PREFIXES)
   purge('sessionStorage', USER_SCOPED_SESSION_KEYS, USER_SCOPED_SESSION_PREFIXES)
+  // 同文档里的 useUser 快照不会收到 storage 事件；清完后立即通知它失效，
+  // 避免组件卸载时又用旧 user_id 把草稿写回 localStorage（401 清不掉）。
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event('nanzi:user-info-updated'))
+  }
 }

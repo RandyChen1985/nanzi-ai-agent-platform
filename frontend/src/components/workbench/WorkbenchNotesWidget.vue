@@ -15,13 +15,24 @@
       </span>
     </div>
 
+    <div
+      v-if="personal.error"
+      class="mx-3.5 mb-2 flex items-center gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
+    >
+      <span class="min-w-0 flex-1 break-words">{{ personal.error }}</span>
+      <button type="button" class="shrink-0 font-semibold underline" @click="personal.load()">
+        重试
+      </button>
+    </div>
+
     <div class="flex flex-1 flex-col justify-between gap-2.5 px-3.5 pb-3.5 pt-1">
       <div
         class="space-y-1.5 overflow-y-auto pr-0.5"
         :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-52'"
       >
+        <p v-if="personal.loading" class="py-4 text-center text-xs text-gray-400">加载中…</p>
         <div
-          v-for="item in items"
+          v-for="item in personal.loading ? [] : items"
           :key="item.id"
           class="group flex items-start gap-2 rounded-lg bg-gray-50/80 px-2.5 py-1.5 text-xs dark:bg-gray-800/60"
         >
@@ -29,6 +40,7 @@
             type="checkbox"
             class="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-gray-300 accent-primary"
             :checked="item.done"
+            :disabled="personal.pending"
             @change="toggleItem(item.id)"
           />
           <span
@@ -42,6 +54,7 @@
             class="shrink-0 rounded p-0.5 text-gray-400 transition-opacity hover:text-red-500 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
             title="删除"
             aria-label="删除待办"
+            :disabled="personal.pending"
             @click="deleteItem(item.id)"
           >
             <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -50,7 +63,7 @@
           </button>
         </div>
 
-        <p v-if="!items.length" class="py-4 text-center text-xs text-gray-400">
+        <p v-if="!personal.loading && !items.length" class="py-4 text-center text-xs text-gray-400">
           写下今天的关注事项或快捷备忘
         </p>
       </div>
@@ -60,14 +73,14 @@
           v-model="draftText"
           type="text"
           maxlength="200"
-          :disabled="reachedLimit"
+          :disabled="reachedLimit || personal.pending || personal.loading"
           class="min-w-0 flex-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-900 placeholder-gray-400 outline-none focus:border-primary disabled:bg-gray-50 disabled:text-gray-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
           :placeholder="reachedLimit ? `最多保留 ${WORKBENCH_MAX_TODOS} 条待办` : '新增一条待办，回车保存…'"
         />
         <button
           type="submit"
           class="shrink-0 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:border-primary/40 hover:text-primary disabled:opacity-40 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
-          :disabled="reachedLimit || !draftText.trim()"
+          :disabled="reachedLimit || personal.pending || personal.loading || !draftText.trim()"
         >
           添加
         </button>
@@ -79,42 +92,31 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
 import { WORKBENCH_MAX_TODOS } from "@/constants/workbenchCatalog"
+import type { WorkbenchPersonalState } from "@/composables/useWorkbenchPersonalState"
 import type { WorkbenchNoteItem, WorkbenchWidget } from "@/types/workbench"
 
-const props = defineProps<{ widget: WorkbenchWidget }>()
-const emit = defineEmits<{
-  (e: "update-widget", next: WorkbenchWidget, autoPersist: boolean): void
-}>()
+const props = defineProps<{ widget: WorkbenchWidget; personal: WorkbenchPersonalState }>()
 
 const draftText = ref("")
-const items = computed<WorkbenchNoteItem[]>(() => props.widget.config?.items || [])
+const items = computed<WorkbenchNoteItem[]>(() => props.personal.todos)
 const doneCount = computed(() => items.value.filter((item) => item.done).length)
 const reachedLimit = computed(() => items.value.length >= WORKBENCH_MAX_TODOS)
 
-function emitItems(nextItems: WorkbenchNoteItem[]) {
-  emit(
-    "update-widget",
-    {
-      ...props.widget,
-      config: { ...props.widget.config, items: nextItems },
-    },
-    true,
-  )
-}
-
-function addItem() {
+async function addItem() {
   if (reachedLimit.value) return
   const text = draftText.value.trim()
   if (!text) return
-  draftText.value = ""
-  emitItems([{ id: `todo-${Date.now().toString(36)}`, text, done: false }, ...items.value])
+  const ok = await props.personal.addTodo(text)
+  if (ok) draftText.value = ""
 }
 
 function toggleItem(id: string) {
-  emitItems(items.value.map((it) => (it.id === id ? { ...it, done: !it.done } : it)))
+  const item = items.value.find((it) => it.id === id)
+  if (!item) return
+  void props.personal.toggleTodo(id, !item.done)
 }
 
 function deleteItem(id: string) {
-  emitItems(items.value.filter((it) => it.id !== id))
+  void props.personal.deleteTodo(id)
 }
 </script>

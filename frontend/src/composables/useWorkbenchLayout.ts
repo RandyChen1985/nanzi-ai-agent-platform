@@ -1,6 +1,7 @@
-import { computed, onScopeDispose, ref } from "vue"
+import { computed, onScopeDispose, ref, watch } from "vue"
 import axios from "@/utils/axios"
 import {
+  WORKBENCH_PRESET_OPTIONS,
   WORKBENCH_MAX_VIEWS,
   WORKBENCH_MAX_WIDGETS_PER_VIEW,
   buildPresetWidgets,
@@ -10,6 +11,8 @@ import {
   normalizeWorkbenchHeightViews,
   snapWorkbenchHeightToTrack,
 } from "@/utils/workbenchHeightTrack"
+import { useUser } from "@/composables/useUser"
+import { validateWorkbenchViewsForRestore } from "@/utils/workbenchLayoutRestore"
 import type {
   WorkbenchLayoutPayload,
   WorkbenchReportMetricSnapshot,
@@ -29,11 +32,28 @@ function withNormalizedHeightTracks(payload: WorkbenchLayoutPayload): WorkbenchL
 
 type PersistOutcome = "saved" | "superseded" | "failed" | "conflict"
 
+interface WorkbenchEditSnapshot {
+  views: WorkbenchView[]
+  active_view_id: string
+  default_view_id: string | null
+}
+
+interface WorkbenchLocalDraft extends WorkbenchEditSnapshot {
+  version: number
+  saved_at: number
+  revision: number
+}
+
+const MAX_EDIT_HISTORY = 30
+const LOCAL_DRAFT_VERSION = 1
+const LOCAL_DRAFT_KEY_PREFIX = "nanzi:workbench-edit-draft:v1:"
+
 function makeDefaultLayout(): WorkbenchLayoutPayload {
   return {
     customized: false,
     storage_ready: true,
     active_view_id: "default",
+    default_view_id: null,
     schema_version: 1,
     revision: 0,
     views: [
@@ -48,6 +68,7 @@ function makeDefaultLayout(): WorkbenchLayoutPayload {
 }
 
 export function useWorkbenchLayout() {
+  const userInfo = useUser().userInfo
   const layout = ref<WorkbenchLayoutPayload>(makeDefaultLayout())
   const loading = ref(false)
   const saving = ref(false)
@@ -57,11 +78,25 @@ export function useWorkbenchLayout() {
   const layoutLoadFailed = ref(false)
   const draftSnapshot = ref<WorkbenchView[] | null>(null)
   const draftActiveViewId = ref<string>("")
+  const draftDefaultViewId = ref<string | null>(null)
   const lastSavedLayout = ref<{
     views: WorkbenchView[]
     active_view_id: string
+    default_view_id: string | null
     revision: number
   } | null>(null)
+  const undoStack = ref<WorkbenchEditSnapshot[]>([])
+  const redoStack = ref<WorkbenchEditSnapshot[]>([])
+  const localDraft = ref<WorkbenchLocalDraft | null>(null)
+  const localDraftSavedAt = ref<number | null>(null)
+  const localDraftSaveFailed = ref(false)
+  const restoringDraft = ref(false)
+  const canUndo = computed(() => editing.value && undoStack.value.length > 0)
+  const canRedo = computed(() => editing.value && redoStack.value.length > 0)
+  const hasRecoverableDraft = computed(() => Boolean(localDraft.value))
+  const localDraftStale = computed(
+    () => Boolean(localDraft.value) && localDraft.value?.revision !== layout.value.revision,
+  )
 
   // 固化报表指标快照缓存：report_id -> snapshot
   const reportMetrics = ref<Record<string, WorkbenchReportMetricSnapshot>>({})
@@ -117,17 +152,25 @@ export function useWorkbenchLayout() {
   }
 
   function captureSavedLayout(
-    source: Pick<WorkbenchLayoutPayload, "views" | "active_view_id" | "revision"> = layout.value,
+    source: Pick<
+      WorkbenchLayoutPayload,
+      "views" | "active_view_id" | "default_view_id" | "revision"
+    > = layout.value,
   ) {
     lastSavedLayout.value = {
       views: cloneViews(source.views),
       active_view_id: source.active_view_id,
+      default_view_id: source.default_view_id ?? null,
       revision: source.revision,
     }
   }
 
-  function layoutFingerprint(views: WorkbenchView[], activeViewId: string): string {
-    return JSON.stringify({ views, active: activeViewId })
+  function layoutFingerprint(
+    views: WorkbenchView[],
+    activeViewId: string,
+    defaultViewId: string | null = null,
+  ): string {
+    return JSON.stringify({ views, active: activeViewId, default: defaultViewId ?? null })
   }
 
   function rollbackUnsavedLayout(payloadViews: WorkbenchView[], payloadActiveId: string) {
@@ -141,11 +184,254 @@ export function useWorkbenchLayout() {
       ...layout.value,
       views: cloneViews(saved.views),
       active_view_id: saved.active_view_id,
+      default_view_id: saved.default_view_id,
       revision: saved.revision,
     }
   }
 
+  function currentEditSnapshot(): WorkbenchEditSnapshot {
+    return {
+      views: cloneViews(layout.value.views),
+      active_view_id: layout.value.active_view_id,
+      default_view_id: layout.value.default_view_id ?? null,
+    }
+  }
+
+  function editSnapshotFingerprint(snapshot: WorkbenchEditSnapshot): string {
+    return JSON.stringify(snapshot)
+  }
+
+  function widgetContentFingerprint(widgets: WorkbenchWidget[]): string {
+    return JSON.stringify(
+      widgets.map((widget) => {
+        const copy: Record<string, unknown> = { ...widget }
+        delete copy.id
+        return copy
+      }),
+    )
+  }
+
+  let lastUndoGroup = ""
+  let lastUndoGroupAt = 0
+
+  /**
+   * 编辑态快照历史。groupKey 用于把连续的同类操作（例如逐字输入视图名）
+   * 合并成一步撤销；其它操作每次都是独立的一步。
+   */
+  function recordEditChange(before: WorkbenchEditSnapshot, groupKey?: string): boolean {
+    if (editSnapshotFingerprint(before) === editSnapshotFingerprint(currentEditSnapshot())) {
+      return false
+    }
+    const now = Date.now()
+    if (groupKey && groupKey === lastUndoGroup && now - lastUndoGroupAt < 1000) {
+      lastUndoGroupAt = now
+      redoStack.value = []
+      return true
+    }
+    undoStack.value.push(before)
+    if (undoStack.value.length > MAX_EDIT_HISTORY) undoStack.value.shift()
+    redoStack.value = []
+    lastUndoGroup = groupKey || ""
+    lastUndoGroupAt = now
+    return true
+  }
+
+  function editUndoably(mutate: () => void, groupKey?: string): boolean {
+    if (!editing.value) {
+      mutate()
+      return false
+    }
+    const before = currentEditSnapshot()
+    mutate()
+    return recordEditChange(before, groupKey)
+  }
+
+  function clearEditHistory(): void {
+    undoStack.value = []
+    redoStack.value = []
+    lastUndoGroup = ""
+    lastUndoGroupAt = 0
+  }
+
+  function applyEditSnapshot(snapshot: WorkbenchEditSnapshot): void {
+    layout.value = {
+      ...layout.value,
+      views: cloneViews(snapshot.views),
+      active_view_id: snapshot.active_view_id,
+      default_view_id: snapshot.default_view_id,
+    }
+    void loadReportMetrics()
+  }
+
+  function undo(): void {
+    if (!canUndo.value) return
+    redoStack.value.push(currentEditSnapshot())
+    const previous = undoStack.value.pop()
+    if (!previous) return
+    lastUndoGroup = ""
+    applyEditSnapshot(previous)
+  }
+
+  function redo(): void {
+    if (!canRedo.value) return
+    undoStack.value.push(currentEditSnapshot())
+    const next = redoStack.value.pop()
+    if (!next) return
+    lastUndoGroup = ""
+    applyEditSnapshot(next)
+  }
+
+  function localDraftStorageKey(): string | null {
+    const id = userInfo.value?.user_id ?? userInfo.value?.id
+    if (id === null || id === undefined || String(id).trim() === "") return null
+    return `${LOCAL_DRAFT_KEY_PREFIX}${String(id)}`
+  }
+
+  function readLocalDraft(): void {
+    try {
+      const key = localDraftStorageKey()
+      if (!key) {
+        localDraft.value = null
+        localDraftSavedAt.value = null
+        return
+      }
+      const raw = localStorage.getItem(key)
+      if (!raw) {
+        localDraft.value = null
+        return
+      }
+      const parsed = JSON.parse(raw) as Partial<WorkbenchLocalDraft> | null
+      if (
+        !parsed ||
+        parsed.version !== LOCAL_DRAFT_VERSION ||
+        !Array.isArray(parsed.views) ||
+        parsed.views.length === 0 ||
+        typeof parsed.active_view_id !== "string"
+      ) {
+        localStorage.removeItem(key)
+        localDraft.value = null
+        return
+      }
+      const validationError = validateWorkbenchViewsForRestore(parsed.views)
+      if (validationError) {
+        localStorage.removeItem(key)
+        localDraft.value = null
+        return
+      }
+      localDraft.value = parsed as WorkbenchLocalDraft
+      localDraftSavedAt.value = Number(parsed.saved_at) || Date.now()
+      localDraftSaveFailed.value = false
+    } catch {
+      localDraft.value = null
+    }
+  }
+
+  function clearStoredLocalDraft(): void {
+    const key = localDraftStorageKey()
+    if (key) {
+      try {
+        localStorage.removeItem(key)
+      } catch {
+        /* 隐私模式 / 存储被禁用时忽略；不影响正常编辑 */
+      }
+    }
+    localDraft.value = null
+    localDraftSavedAt.value = null
+    localDraftSaveFailed.value = false
+  }
+
+  function isEditingDirtyFromBaseline(): boolean {
+    if (!editing.value || !draftSnapshot.value) return false
+    if (
+      layoutFingerprint(
+        layout.value.views,
+        layout.value.active_view_id,
+        layout.value.default_view_id ?? null,
+      ) !==
+      layoutFingerprint(draftSnapshot.value, draftActiveViewId.value, draftDefaultViewId.value)
+    ) {
+      return true
+    }
+    return (layout.value.default_view_id ?? null) !== (draftDefaultViewId.value ?? null)
+  }
+
+  function saveLocalDraftNow(): boolean {
+    if (!editing.value || !draftSnapshot.value) return true
+    if (!isEditingDirtyFromBaseline()) {
+      clearStoredLocalDraft()
+      return true
+    }
+    const payload: WorkbenchLocalDraft = {
+      version: LOCAL_DRAFT_VERSION,
+      saved_at: Date.now(),
+      revision: layout.value.revision,
+      ...currentEditSnapshot(),
+    }
+    const key = localDraftStorageKey()
+    if (!key) {
+      localDraftSaveFailed.value = true
+      localDraftSavedAt.value = null
+      return false
+    }
+    try {
+      localStorage.setItem(key, JSON.stringify(payload))
+      localDraftSavedAt.value = payload.saved_at
+      localDraftSaveFailed.value = false
+      return true
+    } catch {
+      localDraftSaveFailed.value = true
+      localDraftSavedAt.value = null
+      return false
+    }
+  }
+
+  let localDraftTimer: ReturnType<typeof setTimeout> | null = null
+
+  function scheduleLocalDraftSave(): void {
+    if (!editing.value) return
+    if (localDraftTimer !== null) clearTimeout(localDraftTimer)
+    localDraftTimer = setTimeout(() => {
+      localDraftTimer = null
+      saveLocalDraftNow()
+    }, 150)
+  }
+
+  function flushLocalDraft(): boolean {
+    if (localDraftTimer !== null) {
+      clearTimeout(localDraftTimer)
+      localDraftTimer = null
+    }
+    return saveLocalDraftNow()
+  }
+
+  function discardLocalDraft(): void {
+    if (localDraftTimer !== null) {
+      clearTimeout(localDraftTimer)
+      localDraftTimer = null
+    }
+    clearStoredLocalDraft()
+  }
+
+  watch(
+    () => [
+      layout.value.views,
+      layout.value.active_view_id,
+      layout.value.default_view_id,
+      layout.value.revision,
+    ],
+    () => {
+      if (editing.value) scheduleLocalDraftSave()
+    },
+  )
+
+  readLocalDraft()
+
   onScopeDispose(() => {
+    if (localDraftTimer !== null) {
+      clearTimeout(localDraftTimer)
+      localDraftTimer = null
+      saveLocalDraftNow()
+    }
     // 路由离开的异步守卫会先 flush；这里兜底其它卸载路径（如父组件卸载），
     // 不把最后 350ms 的自动保存留在已被清理的定时器里。
     if (persistTimer !== null) {
@@ -216,7 +502,17 @@ export function useWorkbenchLayout() {
       if (seq !== loadSeq) return
       const data = response.data?.data as WorkbenchLayoutPayload | undefined
       if (data && Array.isArray(data.views) && data.views.length > 0) {
-        layout.value = withNormalizedHeightTracks(data)
+        const loaded = withNormalizedHeightTracks(data)
+        // 用户固定的默认入口打开时优先于上次停留的视图；未固定时沿用 active_view_id。
+        if (
+          !data.layout_invalid &&
+          data.default_view_id &&
+          loaded.views.some((view) => view.id === data.default_view_id)
+        ) {
+          loaded.active_view_id = data.default_view_id
+        }
+        layout.value = loaded
+        clearEditHistory()
         if (data.layout_invalid) {
           layoutLoadFailed.value = true
           error.value = "工作台布局数据异常，已使用默认布局；为防止覆盖原配置，保存已暂停。可重试或恢复默认。"
@@ -243,19 +539,26 @@ export function useWorkbenchLayout() {
   async function persistLayoutNow(
     payloadViews: WorkbenchView[],
     payloadActiveId: string,
+    payloadDefaultViewId?: string | null,
   ): Promise<PersistOutcome> {
     if (layoutLoadFailed.value) {
       error.value = "工作台布局尚未成功加载，已阻止保存以保护原配置。请先重试或恢复默认布局。"
       return "failed"
     }
     cancelScheduledPersist()
-    const payloadFingerprint = layoutFingerprint(payloadViews, payloadActiveId)
+    const payloadFingerprint = layoutFingerprint(
+      payloadViews,
+      payloadActiveId,
+      payloadDefaultViewId ?? null,
+    )
     const seq = ++persistSeq
     saving.value = true
     error.value = ""
     try {
       const response = await axios.put("/api/portal/workbench/layout", {
         active_view_id: payloadActiveId,
+        // 空字符串表示“取消固定的默认视图”；null/省略在服务端表示沿用历史值。
+        default_view_id: payloadDefaultViewId ?? "",
         views: payloadViews,
         revision: layout.value.revision,
       })
@@ -276,12 +579,21 @@ export function useWorkbenchLayout() {
       }
       // 丢弃过期并发保存响应；也要防止“防抖等待期间本地又有新改动”时旧响应覆盖新改动。
       if (seq !== persistSeq) return "superseded"
-      if (layoutFingerprint(layout.value.views, layout.value.active_view_id) !== payloadFingerprint) {
+      if (
+        layoutFingerprint(
+          layout.value.views,
+          layout.value.active_view_id,
+          layout.value.default_view_id ?? null,
+        ) !== payloadFingerprint
+      ) {
         // 服务端已经把“点保存时的那一版”落库。之后再点取消必须回到这一版，
         // 不能恢复成进入编辑前更旧的 draftSnapshot；否则下一次自动保存会把它覆盖掉。
         if (editing.value) {
           draftSnapshot.value = cloneViews(validData ? data!.views : payloadViews)
           draftActiveViewId.value = validData ? data!.active_view_id : payloadActiveId
+          draftDefaultViewId.value = validData
+            ? (data!.default_view_id ?? null)
+            : (payloadDefaultViewId ?? null)
         }
         if (pendingPersistTasks <= 1) {
           error.value = "保存期间布局又有改动，已保留你的最新修改；请再次点击「保存布局」。"
@@ -312,7 +624,11 @@ export function useWorkbenchLayout() {
       }
       if (
         seq === persistSeq &&
-        layoutFingerprint(layout.value.views, layout.value.active_view_id) === payloadFingerprint
+        layoutFingerprint(
+          layout.value.views,
+          layout.value.active_view_id,
+          layout.value.default_view_id ?? null,
+        ) === payloadFingerprint
       ) {
         error.value = err?.response?.data?.detail || "保存工作台布局失败，请稍后重试。"
         // 后面还有排队保存时不能回滚：下一笔用的是入队时的新快照，回滚会把它们的输入
@@ -350,11 +666,12 @@ export function useWorkbenchLayout() {
     // revision 仍在真正发出时取最新值，这样连续排队保存不会自相矛盾打 409。
     const payloadViews = cloneViews(nextViews ?? layout.value.views)
     const payloadActiveId = nextActiveId ?? layout.value.active_view_id
+    const payloadDefaultViewId = layout.value.default_view_id ?? null
     const requestEpoch = layoutEpoch
     pendingPersistTasks += 1
     const run = (): Promise<PersistOutcome> =>
       requestEpoch === layoutEpoch
-        ? persistLayoutNow(payloadViews, payloadActiveId)
+        ? persistLayoutNow(payloadViews, payloadActiveId, payloadDefaultViewId)
         : Promise.resolve("superseded")
     const result = persistChain.then(run, run)
     const settled = result.then(
@@ -404,6 +721,8 @@ export function useWorkbenchLayout() {
         invalidatePendingLayoutResponses()
         draftSnapshot.value = cloneViews(layout.value.views)
         draftActiveViewId.value = layout.value.active_view_id
+        draftDefaultViewId.value = layout.value.default_view_id ?? null
+        clearEditHistory()
         editing.value = true
       } finally {
         enteringEdit.value = false
@@ -420,10 +739,14 @@ export function useWorkbenchLayout() {
         ...layout.value,
         views: draftSnapshot.value,
         active_view_id: draftActiveViewId.value || layout.value.active_view_id,
+        default_view_id: draftDefaultViewId.value,
       }
     }
     draftSnapshot.value = null
     draftActiveViewId.value = ""
+    draftDefaultViewId.value = null
+    clearEditHistory()
+    discardLocalDraft()
     editing.value = false
     error.value = ""
   }
@@ -433,10 +756,44 @@ export function useWorkbenchLayout() {
     if (outcome === "saved") {
       draftSnapshot.value = null
       draftActiveViewId.value = ""
+      draftDefaultViewId.value = null
+      clearEditHistory()
+      discardLocalDraft()
       editing.value = false
       return true
     }
     return false
+  }
+
+  const restoreLocalDraft = async (): Promise<boolean> => {
+    const storedDraft = localDraft.value
+    if (!storedDraft || restoringDraft.value) return false
+    restoringDraft.value = true
+    try {
+      await enterEditMode()
+      // await 期间用户可能已经点了「丢弃草稿」或再次恢复：认领的草稿已不在时不要应用它。
+      if (!editing.value || localDraft.value !== storedDraft) return false
+      const baseline = currentEditSnapshot()
+      const validViewIds = new Set(storedDraft.views.map((view) => view.id))
+      layout.value = {
+        ...layout.value,
+        views: cloneViews(storedDraft.views),
+        active_view_id: validViewIds.has(storedDraft.active_view_id)
+          ? storedDraft.active_view_id
+          : storedDraft.views[0]?.id || layout.value.active_view_id,
+        default_view_id:
+          storedDraft.default_view_id && validViewIds.has(storedDraft.default_view_id)
+            ? storedDraft.default_view_id
+            : null,
+      }
+      localDraft.value = null
+      undoStack.value = [baseline]
+      redoStack.value = []
+      void loadReportMetrics()
+      return true
+    } finally {
+      restoringDraft.value = false
+    }
   }
 
   const resetLayoutToDefault = async (): Promise<boolean> => {
@@ -455,6 +812,9 @@ export function useWorkbenchLayout() {
       }
       draftSnapshot.value = null
       draftActiveViewId.value = ""
+      draftDefaultViewId.value = null
+      clearEditHistory()
+      discardLocalDraft()
       editing.value = false
       layoutLoadFailed.value = false
       captureSavedLayout()
@@ -474,6 +834,16 @@ export function useWorkbenchLayout() {
     if (!layout.value.views.some((v) => v.id === viewId)) return
     const hadPendingPersist = persistTimer !== null
     cancelScheduledPersist()
+    if (editing.value) {
+      // 编辑态里 active_view_id 也会随「保存布局」提交进整份快照，所以切换视图
+      // 必须和查改一起进撤销历史；否则撤销/重做会把旧快照的 active 带回来，
+      // 形成“撤销顺手切了视图”的隐藏状态变化。
+      editUndoably(() => {
+        layout.value = { ...layout.value, active_view_id: viewId }
+      })
+      await loadReportMetrics()
+      return
+    }
     layout.value = { ...layout.value, active_view_id: viewId }
     // 有待落库的防抖修改或已自定义时立即持久化（persistLayout 内部会刷新报表指标），
     // 避免等待 loadReportMetrics 期间再次切换视图或进编辑态丢失待办/配置修改。
@@ -484,7 +854,42 @@ export function useWorkbenchLayout() {
     await loadReportMetrics()
   }
 
-  const createView = async (name: string, preset: WorkbenchPresetKey): Promise<void> => {
+  function uniqueViewName(base: string): string {
+    const clean = (base.trim() || "自定义视图").slice(0, 32)
+    const existing = new Set(layout.value.views.map((v) => v.name.trim().toLowerCase()))
+    if (!existing.has(clean.toLowerCase())) return clean
+    for (let i = 2; i <= 99; i += 1) {
+      const suffix = ` ${i}`
+      const candidate = `${clean.slice(0, Math.max(1, 32 - suffix.length))}${suffix}`.trimEnd()
+      if (!existing.has(candidate.toLowerCase())) return candidate
+    }
+    return `${clean.slice(0, 27)} ${Date.now().toString().slice(-4)}`
+  }
+
+  let copiedWidgetSeq = 0
+  function copiedWidgetId(sourceId: string): string {
+    copiedWidgetSeq += 1
+    return `${sourceId.slice(0, 44)}-copy-${Date.now().toString(36)}-${copiedWidgetSeq}`.slice(0, 64)
+  }
+
+  let newViewSeq = 0
+  function nextViewId(): string {
+    newViewSeq += 1
+    return `view-${Date.now().toString(36)}-${newViewSeq}`
+  }
+
+  function copiedWidgets(source: WorkbenchWidget[]): WorkbenchWidget[] {
+    return (JSON.parse(JSON.stringify(source)) as WorkbenchWidget[]).map((widget, index) => ({
+      ...widget,
+      id: copiedWidgetId(widget.id || `w-${index}`),
+    }))
+  }
+
+  const createView = async (
+    name: string,
+    preset: WorkbenchPresetKey,
+    widgetsOverride?: WorkbenchWidget[],
+  ): Promise<void> => {
     if (loading.value || layoutLoadFailed.value) return
     if (!editing.value) {
       await enterEditMode()
@@ -495,51 +900,142 @@ export function useWorkbenchLayout() {
       return
     }
     const trimmed = name.trim() || `自定义视图 ${layout.value.views.length + 1}`
-    const id = `view-${Date.now().toString(36)}`
+    const id = nextViewId()
     const nextView: WorkbenchView = {
       id,
       name: trimmed.slice(0, 32),
-      preset,
-      widgets: buildPresetWidgets(preset),
+      preset: widgetsOverride !== undefined ? "custom" : preset,
+      widgets:
+        widgetsOverride !== undefined
+          ? copiedWidgets(widgetsOverride)
+          : buildPresetWidgets(preset),
     }
-    layout.value = {
-      ...layout.value,
-      active_view_id: id,
-      views: [...layout.value.views, nextView],
-    }
+    editUndoably(() => {
+      layout.value = {
+        ...layout.value,
+        active_view_id: id,
+        views: [...layout.value.views, nextView],
+      }
+    })
+    void loadReportMetrics()
+  }
+
+  const renameView = (viewId: string, name: string) => {
+    const trimmed = name.trim().slice(0, 32)
+    if (!trimmed) return
+    const target = layout.value.views.find((view) => view.id === viewId)
+    if (!target || target.name === trimmed) return
+    editUndoably(
+      () => {
+        layout.value = {
+          ...layout.value,
+          views: layout.value.views.map((view) =>
+            view.id === viewId ? { ...view, name: trimmed } : view,
+          ),
+        }
+      },
+      `rename-view:${viewId}`,
+    )
   }
 
   const renameActiveView = (name: string) => {
-    const trimmed = name.trim().slice(0, 32)
-    if (!trimmed) return
-    const targetId = activeView.value.id
-    layout.value = {
-      ...layout.value,
-      views: layout.value.views.map((v) => (v.id === targetId ? { ...v, name: trimmed } : v)),
-    }
+    renameView(activeView.value.id, name)
+  }
+
+  const deleteView = (viewId: string): boolean => {
+    if (layout.value.views.length <= 1) return false
+    const index = layout.value.views.findIndex((view) => view.id === viewId)
+    if (index < 0) return false
+    const remaining = layout.value.views.filter((view) => view.id !== viewId)
+    const nextActive =
+      layout.value.active_view_id === viewId
+        ? remaining[Math.min(index, remaining.length - 1)]?.id
+        : layout.value.active_view_id
+    if (!nextActive) return false
+    editUndoably(() => {
+      layout.value = {
+        ...layout.value,
+        active_view_id: nextActive,
+        default_view_id:
+          layout.value.default_view_id === viewId ? null : layout.value.default_view_id,
+        views: remaining,
+      }
+    })
+    if (layout.value.active_view_id === nextActive) void loadReportMetrics()
+    return true
   }
 
   const deleteActiveView = () => {
-    if (layout.value.views.length <= 1) return
-    const targetId = activeView.value.id
-    const remaining = layout.value.views.filter((v) => v.id !== targetId)
-    const nextActive = remaining[0]
-    if (!nextActive) return
-    layout.value = {
-      ...layout.value,
-      active_view_id: nextActive.id,
-      views: remaining,
+    deleteView(activeView.value.id)
+  }
+
+  const duplicateView = (viewId: string) => {
+    if (!editing.value) return
+    if (layout.value.views.length >= WORKBENCH_MAX_VIEWS) {
+      error.value = `最多允许创建 ${WORKBENCH_MAX_VIEWS} 个工作台视图`
+      return
     }
+    const source = layout.value.views.find((view) => view.id === viewId)
+    if (!source) return
+    const copy: WorkbenchView = {
+      id: nextViewId(),
+      name: uniqueViewName(`${source.name} 副本`),
+      preset: source.preset,
+      widgets: copiedWidgets(source.widgets),
+    }
+    editUndoably(() => {
+      const index = layout.value.views.findIndex((view) => view.id === viewId)
+      const next = [...layout.value.views]
+      next.splice(index >= 0 ? index + 1 : next.length, 0, copy)
+      layout.value = { ...layout.value, views: next, active_view_id: copy.id }
+    })
+    void loadReportMetrics()
+  }
+
+  const moveViewOrder = (viewId: string, delta: -1 | 1): boolean => {
+    if (!editing.value) return false
+    const index = layout.value.views.findIndex((view) => view.id === viewId)
+    const target = index + delta
+    if (index < 0 || target < 0 || target >= layout.value.views.length) return false
+    editUndoably(() => {
+      const next = [...layout.value.views]
+      const current = next[index]
+      const other = next[target]
+      if (!current || !other) return
+      next[index] = other
+      next[target] = current
+      layout.value = { ...layout.value, views: next }
+    })
+    return true
+  }
+
+  const setDefaultView = (viewId: string | null) => {
+    if (viewId !== null && !layout.value.views.some((view) => view.id === viewId)) return
+    if ((layout.value.default_view_id ?? null) === viewId) return
+    editUndoably(() => {
+      layout.value = { ...layout.value, default_view_id: viewId }
+    })
   }
 
   const applyPresetToActiveView = (preset: WorkbenchPresetKey) => {
-    const targetId = activeView.value.id
-    layout.value = {
-      ...layout.value,
-      views: layout.value.views.map((v) =>
-        v.id === targetId ? { ...v, preset, widgets: buildPresetWidgets(preset) } : v,
-      ),
+    const currentView = activeView.value
+    const targetId = currentView.id
+    const nextWidgets = buildPresetWidgets(preset)
+    if (
+      currentView.preset === preset &&
+      widgetContentFingerprint(currentView.widgets) === widgetContentFingerprint(nextWidgets)
+    ) {
+      return
     }
+    editUndoably(() => {
+      layout.value = {
+        ...layout.value,
+        views: layout.value.views.map((v) =>
+          v.id === targetId ? { ...v, preset, widgets: nextWidgets } : v,
+        ),
+      }
+    })
+    void loadReportMetrics()
   }
 
   const updateActiveWidgets = (updater: (list: WorkbenchWidget[]) => WorkbenchWidget[]) => {
@@ -568,7 +1064,7 @@ export function useWorkbenchLayout() {
       error.value = `单个视图最多包含 ${WORKBENCH_MAX_WIDGETS_PER_VIEW} 个组件`
       return
     }
-    updateActiveWidgets((list) => [...list, widget])
+    editUndoably(() => updateActiveWidgets((list) => [...list, widget]))
     const reportIds = collectWidgetReportIds(widget)
     if (reportIds.length) {
       void loadReportMetrics(reportIds)
@@ -576,7 +1072,9 @@ export function useWorkbenchLayout() {
   }
 
   const updateWidget = (widget: WorkbenchWidget, autoPersist = false) => {
-    updateActiveWidgets((list) => list.map((w) => (w.id === widget.id ? widget : w)))
+    editUndoably(() =>
+      updateActiveWidgets((list) => list.map((w) => (w.id === widget.id ? widget : w))),
+    )
     const reportIds = collectWidgetReportIds(widget)
     if (reportIds.length) {
       void loadReportMetrics(reportIds)
@@ -586,53 +1084,153 @@ export function useWorkbenchLayout() {
     }
   }
 
+  const duplicateWidget = (widgetId: string) => {
+    if (!editing.value) return
+    const view = activeView.value
+    if (view.widgets.length >= WORKBENCH_MAX_WIDGETS_PER_VIEW) {
+      error.value = `单个视图最多包含 ${WORKBENCH_MAX_WIDGETS_PER_VIEW} 个组件`
+      return
+    }
+    const index = view.widgets.findIndex((widget) => widget.id === widgetId)
+    const source = view.widgets[index]
+    if (!source) return
+    const copy: WorkbenchWidget = JSON.parse(JSON.stringify(source)) as WorkbenchWidget
+    copy.id = copiedWidgetId(source.id)
+    copy.title = `${source.title || "组件"} 副本`.slice(0, 60)
+    editUndoably(() =>
+      updateActiveWidgets((list) => {
+        const at = list.findIndex((widget) => widget.id === widgetId)
+        if (at < 0) return list
+        const next = [...list]
+        next.splice(at + 1, 0, copy)
+        return next
+      }),
+    )
+    const reportIds = collectWidgetReportIds(copy)
+    if (reportIds.length) void loadReportMetrics(reportIds)
+  }
+
   const removeWidget = (widgetId: string) => {
-    updateActiveWidgets((list) => list.filter((w) => w.id !== widgetId))
+    editUndoably(() => updateActiveWidgets((list) => list.filter((w) => w.id !== widgetId)))
   }
 
   const setWidgetSpan = (widgetId: string, span: WorkbenchWidgetSpan) => {
-    updateActiveWidgets((list) =>
-      list.map((w) => (w.id === widgetId ? { ...w, span } : w)),
+    editUndoably(() =>
+      updateActiveWidgets((list) => list.map((w) => (w.id === widgetId ? { ...w, span } : w))),
     )
   }
 
   const setWidgetHeight = (widgetId: string, heightPx: number | null) => {
-    updateActiveWidgets((list) =>
-      list.map((w) => {
-        if (w.id !== widgetId) return w
-        if (heightPx === null || !Number.isFinite(heightPx)) {
-          const next = { ...w }
-          delete next.height_px
-          return next
-        }
-        return { ...w, height_px: snapWorkbenchHeightToTrack(heightPx) }
-      }),
+    editUndoably(() =>
+      updateActiveWidgets((list) =>
+        list.map((w) => {
+          if (w.id !== widgetId) return w
+          if (heightPx === null || !Number.isFinite(heightPx)) {
+            const next = { ...w }
+            delete next.height_px
+            return next
+          }
+          return { ...w, height_px: snapWorkbenchHeightToTrack(heightPx) }
+        }),
+      ),
     )
   }
 
   const reorderWidgets = (fromId: string, toId: string) => {
     if (fromId === toId) return
-    updateActiveWidgets((list) => {
-      const fromIndex = list.findIndex((w) => w.id === fromId)
-      const toIndex = list.findIndex((w) => w.id === toId)
-      if (fromIndex < 0 || toIndex < 0) return list
-      const [moved] = list.splice(fromIndex, 1)
-      if (!moved) return list
-      list.splice(toIndex, 0, moved)
-      return list
-    })
+    editUndoably(() =>
+      updateActiveWidgets((list) => {
+        const fromIndex = list.findIndex((w) => w.id === fromId)
+        const toIndex = list.findIndex((w) => w.id === toId)
+        if (fromIndex < 0 || toIndex < 0) return list
+        const [moved] = list.splice(fromIndex, 1)
+        if (!moved) return list
+        list.splice(toIndex, 0, moved)
+        return list
+      }),
+    )
   }
 
   const moveWidget = (widgetId: string, delta: -1 | 1) => {
-    updateActiveWidgets((list) => {
-      const idx = list.findIndex((w) => w.id === widgetId)
-      const next = idx + delta
-      if (idx < 0 || next < 0 || next >= list.length) return list
-      const [moved] = list.splice(idx, 1)
-      if (!moved) return list
-      list.splice(next, 0, moved)
-      return list
+    editUndoably(() =>
+      updateActiveWidgets((list) => {
+        const idx = list.findIndex((w) => w.id === widgetId)
+        const next = idx + delta
+        if (idx < 0 || next < 0 || next >= list.length) return list
+        const [moved] = list.splice(idx, 1)
+        if (!moved) return list
+        list.splice(next, 0, moved)
+        return list
+      }),
+    )
+  }
+
+  const resetActiveViewToDefault = () => {
+    if (!editing.value) return
+    const targetId = activeView.value.id
+    const currentPreset = activeView.value.preset
+    const knownPreset = WORKBENCH_PRESET_OPTIONS.some((opt) => opt.key === currentPreset)
+      ? (currentPreset as WorkbenchPresetKey)
+      : "blank"
+    const nextWidgets = buildPresetWidgets(knownPreset)
+    if (
+      activeView.value.preset === knownPreset &&
+      widgetContentFingerprint(activeView.value.widgets) === widgetContentFingerprint(nextWidgets)
+    ) {
+      return
+    }
+    editUndoably(() => {
+      layout.value = {
+        ...layout.value,
+        views: layout.value.views.map((view) =>
+          view.id === targetId
+              ? { ...view, preset: knownPreset, widgets: nextWidgets }
+            : view,
+        ),
+      }
     })
+    void loadReportMetrics()
+  }
+
+  const resetAllViewsToDefault = () => {
+    if (!editing.value) return
+    const fresh = makeDefaultLayout()
+    editUndoably(() => {
+      layout.value = {
+        ...layout.value,
+        views: cloneViews(fresh.views),
+        active_view_id: fresh.active_view_id,
+        default_view_id: null,
+      }
+    })
+    void loadReportMetrics()
+  }
+
+  const importLayoutDraft = (
+    views: WorkbenchView[],
+    activeViewId?: string | null,
+    defaultViewId?: string | null,
+  ): boolean => {
+    if (!editing.value || !Array.isArray(views) || views.length === 0) return false
+    const normalizedViews = normalizeWorkbenchHeightViews(cloneViews(views))
+    if (!normalizedViews.length) return false
+    const ids = new Set(normalizedViews.map((view) => view.id))
+    const active = activeViewId && ids.has(activeViewId)
+      ? activeViewId
+      : ids.has(layout.value.active_view_id)
+        ? layout.value.active_view_id
+        : normalizedViews[0]!.id
+    const resolvedDefault = defaultViewId && ids.has(defaultViewId) ? defaultViewId : null
+    editUndoably(() => {
+      layout.value = {
+        ...layout.value,
+        views: normalizedViews,
+        active_view_id: active,
+        default_view_id: resolvedDefault,
+      }
+    })
+    void loadReportMetrics()
+    return true
   }
 
   return {
@@ -653,20 +1251,41 @@ export function useWorkbenchLayout() {
     loadReportMetrics,
     persistLayout,
     enterEditMode,
+    restoreLocalDraft,
     cancelEditMode,
     saveEditMode,
     resetLayoutToDefault,
     switchView,
     createView,
+    renameView,
     renameActiveView,
+    deleteView,
     deleteActiveView,
+    duplicateView,
+    moveViewOrder,
+    setDefaultView,
     applyPresetToActiveView,
     addWidget,
     updateWidget,
+    duplicateWidget,
     removeWidget,
     setWidgetSpan,
     setWidgetHeight,
     reorderWidgets,
     moveWidget,
+    resetActiveViewToDefault,
+    resetAllViewsToDefault,
+    importLayoutDraft,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
+    hasRecoverableDraft,
+    localDraftStale,
+    localDraftSavedAt,
+    localDraftSaveFailed,
+    restoringDraft,
+    flushLocalDraft,
+    discardLocalDraft,
   }
 }

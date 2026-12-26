@@ -114,6 +114,7 @@ export interface WorkbenchMilestoneItem {
   id: string
   title: string
   target_date: string
+  created_at?: number
 }
 
 export interface WorkbenchQuickLinkItem {
@@ -129,6 +130,23 @@ export interface WorkbenchNoteItem {
   id: string
   text: string
   done: boolean
+  created_at?: number
+}
+
+export interface WorkbenchFocusState {
+  duration_minutes: number
+  remaining_seconds: number
+  running: boolean
+  finished: boolean
+  ends_at: number | null
+  updated_at?: number
+}
+
+export interface WorkbenchPersonalStatePayload {
+  todos: WorkbenchNoteItem[]
+  milestones: WorkbenchMilestoneItem[]
+  focus: WorkbenchFocusState
+  server_now_ms: number
 }
 
 export interface WorkbenchWidgetConfig {
@@ -213,10 +231,21 @@ export interface WorkbenchLayoutPayload {
   storage_ready: boolean
   layout_invalid?: boolean
   active_view_id: string
+  /** 固定默认打开的视图；null/空表示沿用 active_view_id（迁移前没有这项）。 */
+  default_view_id?: string | null
   views: WorkbenchView[]
   schema_version: number
   /** 乐观锁修订号：加载时拿到，保存时原样提交；不一致时服务端返回 409。 */
   revision: number
+  updated_at?: string | null
+}
+
+export interface WorkbenchTemplate {
+  id: number
+  name: string
+  widgets: WorkbenchWidget[]
+  schema_version?: number
+  created_at?: string | null
   updated_at?: string | null
 }
 

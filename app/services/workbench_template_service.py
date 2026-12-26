@@ -1,0 +1,164 @@
+"""个人工作台「我的模板」服务。
+
+模板保存的是一份视图 widgets[]，不是完整工作台布局：一个用户可保存多份模板，
+新建视图时选一份套用；“使用模板”本身由前端的 createView 完成，不在后端写布局。
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from typing import Any, Dict, List
+
+from sqlalchemy import desc, select
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.workbench_layout import PortalWorkbenchTemplate
+from app.services.workbench_layout_service import (
+    WorkbenchLayoutStorageUnavailableError,
+    WorkbenchLayoutValidationError,
+    _clean_text,
+    normalize_and_validate_layout,
+)
+
+logger = logging.getLogger(__name__)
+
+TEMPLATE_SCHEMA_VERSION = 1
+MAX_TEMPLATE_NAME_LENGTH = 32
+
+
+class WorkbenchTemplateNotFoundError(LookupError):
+    pass
+
+
+def _is_template_table_missing_error(exc: Exception) -> bool:
+    message = str(exc).lower()
+    return "portal_workbench_templates" in message and (
+        "doesn't exist" in message or "does not exist" in message or "no such table" in message
+    )
+
+
+def _storage_unavailable() -> WorkbenchLayoutStorageUnavailableError:
+    return WorkbenchLayoutStorageUnavailableError(
+        "工作台「我的模板」表尚未初始化，请先执行数据库迁移脚本（V247 / V145）"
+    )
+
+
+def normalize_and_validate_template_widgets(widgets: Any) -> List[Dict[str, Any]]:
+    """用与工作台布局相同的白名单清洗一份模板的组件定义。"""
+    if widgets is None:
+        widgets = []
+    if not isinstance(widgets, list):
+        raise WorkbenchLayoutValidationError("模板组件列表格式无效")
+    normalized = normalize_and_validate_layout(
+        views=[{"id": "template-view", "name": "我的模板", "widgets": widgets}],
+        active_view_id="template-view",
+    )
+    return normalized["views"][0]["widgets"]
+
+
+def _template_widgets(row: PortalWorkbenchTemplate) -> List[Dict[str, Any]]:
+    payload = row.template_json if isinstance(row.template_json, dict) else {}
+    raw_widgets = payload.get("widgets")
+    if not isinstance(raw_widgets, list):
+        logger.warning("portal_workbench_templates.id=%s 的模板 JSON 缺少 widgets[]", row.id)
+        return []
+    try:
+        return normalize_and_validate_template_widgets(raw_widgets)
+    except WorkbenchLayoutValidationError:
+        logger.warning("portal_workbench_templates.id=%s 的模板组件无法解析", row.id)
+        return []
+
+
+def serialize_template(row: PortalWorkbenchTemplate) -> Dict[str, Any]:
+    return {
+        "id": int(row.id),
+        "name": row.name,
+        "widgets": _template_widgets(row),
+        "schema_version": int(row.schema_version or TEMPLATE_SCHEMA_VERSION),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+class WorkbenchTemplateService:
+    @staticmethod
+    async def list_templates(db: AsyncSession, *, user_id: int) -> Dict[str, Any]:
+        try:
+            # PG 下缺表会让整条事务 abort；用 SAVEPOINT 隔离，才能回 200 + storage_ready=false。
+            async with db.begin_nested():
+                result = await db.execute(
+                    select(PortalWorkbenchTemplate)
+                    .where(PortalWorkbenchTemplate.user_id == user_id)
+                    .order_by(desc(PortalWorkbenchTemplate.updated_at), desc(PortalWorkbenchTemplate.id))
+                )
+                rows = result.scalars().all()
+        except (OperationalError, ProgrammingError) as exc:
+            if _is_template_table_missing_error(exc):
+                logger.warning("portal_workbench_templates 表尚未迁移: %s", exc)
+                return {"items": [], "storage_ready": False}
+            raise
+        return {
+            "items": [serialize_template(row) for row in rows],
+            "storage_ready": True,
+        }
+
+    @staticmethod
+    async def create_template(
+        db: AsyncSession,
+        *,
+        user_id: int,
+        name: str,
+        widgets: Any,
+    ) -> Dict[str, Any]:
+        clean_name = _clean_text(name, MAX_TEMPLATE_NAME_LENGTH)
+        if not clean_name:
+            raise WorkbenchLayoutValidationError("模板名称不能为空")
+        normalized_widgets = normalize_and_validate_template_widgets(widgets)
+        now = datetime.now()
+        try:
+            row = PortalWorkbenchTemplate(
+                user_id=user_id,
+                name=clean_name,
+                template_json={"widgets": normalized_widgets},
+                schema_version=TEMPLATE_SCHEMA_VERSION,
+                created_at=now,
+                updated_at=now,
+            )
+            try:
+                async with db.begin_nested():
+                    db.add(row)
+                    await db.flush()
+            except IntegrityError as exc:
+                raise WorkbenchLayoutValidationError("已有同名模板，请换一个名称") from exc
+        except (OperationalError, ProgrammingError) as exc:
+            if _is_template_table_missing_error(exc):
+                raise _storage_unavailable() from exc
+            raise
+        return serialize_template(row)
+
+    @staticmethod
+    async def delete_template(
+        db: AsyncSession,
+        *,
+        user_id: int,
+        template_id: int,
+    ) -> bool:
+        try:
+            result = await db.execute(
+                select(PortalWorkbenchTemplate).where(
+                    PortalWorkbenchTemplate.id == template_id,
+                    PortalWorkbenchTemplate.user_id == user_id,
+                )
+            )
+            row = result.scalar_one_or_none()
+            if row is None:
+                return False
+            await db.delete(row)
+            await db.flush()
+            return True
+        except (OperationalError, ProgrammingError) as exc:
+            if _is_template_table_missing_error(exc):
+                raise _storage_unavailable() from exc
+            raise

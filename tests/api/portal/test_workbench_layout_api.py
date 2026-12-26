@@ -499,6 +499,52 @@ async def test_layout_crud_roundtrip_and_reset():
 
 
 @pytest.mark.asyncio
+async def test_layout_default_view_id_roundtrip_preserve_and_clear():
+    db = _FakeLayoutSession()
+    views = [
+        {"id": "default", "name": "日常总览", "widgets": []},
+        {"id": "bi", "name": "经营看板", "widgets": []},
+    ]
+
+    initial = await WorkbenchLayoutService.get_layout(db, user_id=7)
+    assert initial["default_view_id"] is None
+
+    saved = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=7,
+        active_view_id="bi",
+        default_view_id="default",
+        views=views,
+    )
+    assert saved["default_view_id"] == "default"
+    loaded = await WorkbenchLayoutService.get_layout(db, user_id=7)
+    assert loaded["default_view_id"] == "default"
+    assert loaded["active_view_id"] == "bi"
+
+    # 老客户端不传 default_view_id 时，保留用户已固定的默认入口。
+    preserved = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=7,
+        active_view_id="default",
+        views=views,
+        expected_revision=saved["revision"],
+    )
+    assert preserved["default_view_id"] == "default"
+
+    # 空字符串是显式“解除固定”，与字段省略/None 的“沿用旧值”区分。
+    cleared = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=7,
+        active_view_id="bi",
+        default_view_id="",
+        views=views,
+        expected_revision=preserved["revision"],
+    )
+    assert cleared["default_view_id"] is None
+    assert (await WorkbenchLayoutService.get_layout(db, user_id=7))["default_view_id"] is None
+
+
+@pytest.mark.asyncio
 async def test_layout_concurrent_first_save_returns_conflict_instead_of_overwriting():
     db = _FakeLayoutSession(conflict_once=True)
 
@@ -636,6 +682,65 @@ async def test_layout_gracefully_handles_missing_migration_table():
     reset = await WorkbenchLayoutService.reset_layout(db, user_id=7)
     assert reset["storage_ready"] is False
     assert db.nested_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_layout_missing_default_view_column_is_not_reported_as_table_missing():
+    from app.services.workbench_layout_service import (
+        _is_layout_column_missing_error,
+        _is_table_missing_error,
+    )
+
+    class _MissingColumnSession(_FakeLayoutSession):
+        async def execute(self, stmt):
+            raise OperationalError(
+                "SELECT",
+                {},
+                Exception(
+                    "Unknown column 'portal_workbench_layouts.default_view_id' in 'field list'"
+                ),
+            )
+
+    error = OperationalError(
+        "SELECT", {}, Exception("Unknown column 'portal_workbench_layouts.default_view_id'")
+    )
+    assert _is_layout_column_missing_error(error)
+    assert not _is_table_missing_error(error)
+    db = _MissingColumnSession()
+    with pytest.raises(WorkbenchLayoutStorageUnavailableError):
+        await WorkbenchLayoutService.get_layout(db, user_id=7)
+    with pytest.raises(WorkbenchLayoutStorageUnavailableError):
+        await WorkbenchLayoutService.save_layout(
+            db, user_id=7, views=[{"id": "default", "name": "首页", "widgets": []}]
+        )
+    with pytest.raises(WorkbenchLayoutStorageUnavailableError):
+        await WorkbenchLayoutService.reset_layout(db, user_id=7, expected_revision=0)
+
+
+@pytest.mark.asyncio
+async def test_layout_endpoint_explicit_null_default_view_id_clears_it(monkeypatch):
+    from app.api.portal.endpoints import workbench
+
+    seen = []
+
+    async def _capture(*args, **kwargs):
+        seen.append(kwargs.get("default_view_id"))
+        return {"views": [{"id": "default", "name": "首页", "widgets": []}]}
+
+    monkeypatch.setattr(workbench.WorkbenchLayoutService, "save_layout", _capture)
+    views = [{"id": "default", "name": "首页", "widgets": []}]
+
+    await workbench.save_workbench_layout(
+        payload=workbench.WorkbenchLayoutSavePayload(views=views),
+        user_info={"user_id": "7"},
+        db=AsyncMock(),
+    )
+    await workbench.save_workbench_layout(
+        payload=workbench.WorkbenchLayoutSavePayload(views=views, default_view_id=None),
+        user_info={"user_id": "7"},
+        db=AsyncMock(),
+    )
+    assert seen == [None, ""]
 
 
 @pytest.mark.asyncio
@@ -876,3 +981,51 @@ async def test_workbench_layout_endpoint_maps_reset_conflict_to_409(monkeypatch)
 def test_validate_safe_url_rejects_del_control_char():
     with pytest.raises(WorkbenchLayoutValidationError):
         validate_safe_url("/s/abc\x7fdef", allow_internal_dashboard=False)
+
+
+@pytest.mark.asyncio
+async def test_workbench_layout_read_and_reset_map_storage_unavailable_to_503(monkeypatch):
+    from app.api.portal.endpoints import workbench
+
+    async def _raise_storage(*args, **kwargs):
+        raise WorkbenchLayoutStorageUnavailableError("工作台布局表结构待迁移")
+
+    monkeypatch.setattr(workbench.WorkbenchLayoutService, "get_layout", _raise_storage)
+    with pytest.raises(HTTPException) as read_exc:
+        await workbench.get_workbench_layout(user_info={"user_id": "7"}, db=AsyncMock())
+    assert read_exc.value.status_code == 503
+
+    monkeypatch.setattr(workbench.WorkbenchLayoutService, "reset_layout", _raise_storage)
+    with pytest.raises(HTTPException) as reset_exc:
+        await workbench.reset_workbench_layout(
+            user_info={"user_id": "7"}, db=AsyncMock(), revision=1
+        )
+    assert reset_exc.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_validate_layout_endpoint_sanitizes_imported_widget_config():
+    from app.api.portal.endpoints import workbench
+
+    payload = workbench.WorkbenchLayoutSavePayload(
+        active_view_id="default",
+        views=[
+            {
+                "id": "default",
+                "name": "导入视图",
+                "widgets": [
+                    {
+                        "id": "w-bad-config",
+                        "type": "multi_kpi",
+                        "title": "指标总览",
+                        "span": 12,
+                        "config": {"metrics": "not-an-array"},
+                    }
+                ],
+            }
+        ],
+    )
+    response = await workbench.validate_workbench_layout_payload(
+        payload=payload, user_info={"user_id": "7"}
+    )
+    assert response.data["views"][0]["widgets"][0]["config"]["metrics"] == []

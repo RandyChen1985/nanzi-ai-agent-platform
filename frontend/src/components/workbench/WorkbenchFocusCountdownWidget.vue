@@ -15,6 +15,16 @@
       <span class="text-[11px] text-gray-400">{{ todayLabel }}</span>
     </div>
 
+    <div
+      v-if="personal.error"
+      class="mx-3.5 mt-2 flex items-center gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
+    >
+      <span class="min-w-0 flex-1 break-words">{{ personal.error }}</span>
+      <button type="button" class="shrink-0 font-semibold underline" @click="personal.load()">
+        重试
+      </button>
+    </div>
+
     <div class="flex flex-1 flex-col justify-between gap-2.5 p-3.5">
       <!-- 番茄专注钟 -->
       <div class="flex items-center justify-between gap-3 rounded-xl bg-slate-900 px-3.5 py-3 text-white dark:bg-slate-800">
@@ -30,6 +40,7 @@
           <button
             type="button"
             class="rounded-lg bg-primary px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover"
+            :disabled="personal.pending || personal.loading"
             @click="toggleTimer"
           >
             {{ running ? "暂停" : finished ? "再来一轮" : "开始" }}
@@ -37,6 +48,7 @@
           <button
             type="button"
             class="rounded-lg border border-white/15 bg-white/10 px-2 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/20"
+            :disabled="personal.pending || personal.loading"
             @click="resetTimer"
           >
             重置
@@ -50,7 +62,7 @@
         :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-36'"
       >
         <div
-          v-for="ms in milestones"
+          v-for="ms in personal.loading ? [] : milestones"
           :key="ms.id"
           class="group flex items-center justify-between gap-2 rounded-lg border border-gray-100 bg-gray-50/70 px-2.5 py-1.5 text-xs dark:border-gray-800 dark:bg-gray-800/40"
         >
@@ -69,6 +81,7 @@
             class="shrink-0 rounded p-0.5 text-gray-400 hover:text-red-500 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
             title="删除里程碑"
             aria-label="删除里程碑"
+            :disabled="personal.pending"
             @click="removeMilestone(ms.id)"
           >
             <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -83,20 +96,20 @@
           v-model="newTitle"
           type="text"
           maxlength="48"
-          :disabled="reachedLimit"
+          :disabled="reachedLimit || personal.pending || personal.loading"
           class="min-w-0 flex-1 rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs outline-none focus:border-primary dark:border-gray-700 dark:bg-gray-900"
           :placeholder="reachedLimit ? `最多 ${WORKBENCH_MAX_MILESTONES} 个节点` : '添加里程碑…'"
         />
         <input
           v-model="newDate"
           type="date"
-          :disabled="reachedLimit"
+          :disabled="reachedLimit || personal.pending || personal.loading"
           class="w-[118px] rounded-lg border border-gray-200 bg-white px-1.5 py-1 text-[11px] outline-none focus:border-primary dark:border-gray-700 dark:bg-gray-900"
         />
         <button
           type="submit"
           class="shrink-0 rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-medium text-gray-700 hover:border-primary/40 hover:text-primary disabled:opacity-40 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
-          :disabled="reachedLimit || !newTitle.trim() || !newDate"
+          :disabled="reachedLimit || personal.pending || personal.loading || !newTitle.trim() || !newDate"
         >
           +
         </button>
@@ -106,23 +119,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue"
+import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { WORKBENCH_MAX_MILESTONES } from "@/constants/workbenchCatalog"
+import type { WorkbenchPersonalState } from "@/composables/useWorkbenchPersonalState"
 import type { WorkbenchMilestoneItem, WorkbenchWidget } from "@/types/workbench"
 
-const props = defineProps<{ widget: WorkbenchWidget }>()
-const emit = defineEmits<{
-  (e: "update-widget", next: WorkbenchWidget, autoPersist: boolean): void
-}>()
+const props = defineProps<{ widget: WorkbenchWidget; personal: WorkbenchPersonalState }>()
 
-const focusMinutes = computed(() => Math.max(5, Math.min(90, props.widget.config?.focus_minutes || 25)))
-const remainingSeconds = ref(focusMinutes.value * 60)
-const running = ref(false)
-const finished = ref(false)
-let timerHandle: ReturnType<typeof setInterval> | null = null
-
-const milestones = computed<WorkbenchMilestoneItem[]>(() => props.widget.config?.milestones || [])
+const focus = computed(() => props.personal.focus)
+const milestones = computed<WorkbenchMilestoneItem[]>(() => props.personal.milestones)
 const reachedLimit = computed(() => milestones.value.length >= WORKBENCH_MAX_MILESTONES)
+
 function formatLocalDateOffset(days: number): string {
   const d = new Date()
   d.setDate(d.getDate() + days)
@@ -135,11 +142,40 @@ function formatLocalDateOffset(days: number): string {
 const newTitle = ref("")
 const newDate = ref(formatLocalDateOffset(7))
 
+const nowMs = ref(Date.now())
+let nowTimer: ReturnType<typeof setInterval> | null = null
+onMounted(() => {
+  nowTimer = setInterval(() => {
+    nowMs.value = Date.now()
+  }, 1000)
+})
+onBeforeUnmount(() => {
+  if (nowTimer !== null) {
+    clearInterval(nowTimer)
+    nowTimer = null
+  }
+})
+
 const todayLabel = computed(() => {
   const now = new Date()
   const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
   return `${now.getMonth() + 1}月${now.getDate()}日 ${weekdays[now.getDay()] ?? ""}`
 })
+
+const serverNow = computed(() => nowMs.value + props.personal.serverOffsetMs)
+const remainingSeconds = computed(() => {
+  const value = focus.value
+  if (value.running && value.ends_at !== null) {
+    return Math.max(0, Math.ceil((value.ends_at - serverNow.value) / 1000))
+  }
+  return Math.max(0, value.remaining_seconds)
+})
+const running = computed(
+  () => focus.value.running && focus.value.ends_at !== null && remainingSeconds.value > 0,
+)
+const finished = computed(
+  () => !running.value && (focus.value.finished || remainingSeconds.value <= 0),
+)
 
 const clockDisplay = computed(() => {
   const mins = Math.floor(remainingSeconds.value / 60)
@@ -147,48 +183,18 @@ const clockDisplay = computed(() => {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`
 })
 
-watch(focusMinutes, (mins) => {
-  if (!running.value) {
-    remainingSeconds.value = mins * 60
-    finished.value = false
-  }
-})
-
-function clearIntervalSafe() {
-  if (timerHandle !== null) {
-    clearInterval(timerHandle)
-    timerHandle = null
-  }
-}
-
 function toggleTimer() {
+  if (props.personal.pending || props.personal.loading) return
   if (running.value) {
-    clearIntervalSafe()
-    running.value = false
-    return
+    void props.personal.pauseFocus()
+  } else {
+    void props.personal.startFocus()
   }
-  if (finished.value || remainingSeconds.value <= 0) {
-    remainingSeconds.value = focusMinutes.value * 60
-    finished.value = false
-  }
-  running.value = true
-  timerHandle = setInterval(() => {
-    if (remainingSeconds.value > 1) {
-      remainingSeconds.value -= 1
-    } else {
-      remainingSeconds.value = 0
-      running.value = false
-      finished.value = true
-      clearIntervalSafe()
-    }
-  }, 1000)
 }
 
 function resetTimer() {
-  clearIntervalSafe()
-  running.value = false
-  finished.value = false
-  remainingSeconds.value = focusMinutes.value * 60
+  if (props.personal.pending || props.personal.loading) return
+  void props.personal.resetFocus()
 }
 
 function diffDays(targetDate: string): number {
@@ -214,22 +220,15 @@ function countdownTone(targetDate: string): string {
   return "bg-primary/10 text-primary"
 }
 
-function addMilestone() {
+async function addMilestone() {
   if (reachedLimit.value) return
   const title = newTitle.value.trim()
   if (!title || !newDate.value) return
-  const next: WorkbenchMilestoneItem[] = [
-    ...milestones.value,
-    { id: `ms-${Date.now().toString(36)}`, title, target_date: newDate.value },
-  ]
-  newTitle.value = ""
-  emit("update-widget", { ...props.widget, config: { ...props.widget.config, milestones: next } }, true)
+  const ok = await props.personal.addMilestone(title, newDate.value)
+  if (ok) newTitle.value = ""
 }
 
 function removeMilestone(id: string) {
-  const next = milestones.value.filter((item) => item.id !== id)
-  emit("update-widget", { ...props.widget, config: { ...props.widget.config, milestones: next } }, true)
+  void props.personal.deleteMilestone(id)
 }
-
-onBeforeUnmount(clearIntervalSafe)
 </script>

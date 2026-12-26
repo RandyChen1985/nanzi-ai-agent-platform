@@ -143,6 +143,19 @@
 
         <button
           type="button"
+          class="rounded p-1 hover:bg-gray-200/70 hover:text-primary dark:hover:bg-gray-700"
+          title="复制卡片（配置一起复制）"
+          :aria-label="`复制卡片「${widget.title || '未命名组件'}」`"
+          @click="$emit('duplicate', widget.id)"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="8" y="8" width="12" height="12" rx="2" />
+            <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
           class="rounded p-1 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
           title="移除卡片"
           @click="$emit('remove', widget.id)"
@@ -241,7 +254,7 @@
         <WorkbenchNotesWidget
           v-else-if="widget.type === 'notes'"
           :widget="widget"
-          @update-widget="(next, autoPersist) => $emit('update-widget', next, autoPersist)"
+          :personal="personal"
         />
 
         <!-- 二期 12 款扩展组件 -->
@@ -321,7 +334,7 @@
         <WorkbenchFocusCountdownWidget
           v-else-if="widget.type === 'focus_countdown'"
           :widget="widget"
-          @update-widget="(next, autoPersist) => $emit('update-widget', next, autoPersist)"
+          :personal="personal"
         />
       </div>
 
@@ -452,6 +465,7 @@ import WorkbenchTaskRunnerWidget from "@/components/workbench/WorkbenchTaskRunne
 import WorkbenchTokenQuotaWidget from "@/components/workbench/WorkbenchTokenQuotaWidget.vue"
 import WorkbenchWorkspaceRecentWidget from "@/components/workbench/WorkbenchWorkspaceRecentWidget.vue"
 import type { FileShareItem } from "@/api/fileShare"
+import type { WorkbenchPersonalState } from "@/composables/useWorkbenchPersonalState"
 import {
   WORKBENCH_MAX_WIDGETS_PER_VIEW,
   WORKBENCH_SPAN_OPTIONS,
@@ -484,6 +498,7 @@ import { workbenchDragScrollSpeed } from "@/utils/workbenchDragScroll"
 const props = defineProps<{
   widgets: WorkbenchWidget[]
   editing: boolean
+  personal: WorkbenchPersonalState
   payload: WorkbenchHomePayload
   feedItems: WorkbenchItem[]
   personalResources: WorkbenchPersonalResource[]
@@ -498,6 +513,7 @@ const emit = defineEmits<{
   (e: "resize", widgetId: string, span: WorkbenchWidgetSpan): void
   (e: "resize-height", widgetId: string, heightPx: number | null): void
   (e: "remove", widgetId: string): void
+  (e: "duplicate", widgetId: string): void
   (e: "configure", widget: WorkbenchWidget): void
   (e: "update-widget", next: WorkbenchWidget, autoPersist: boolean): void
   (e: "open-catalog"): void

@@ -348,13 +348,6 @@ export const WORKBENCH_PRESET_OPTIONS: readonly WorkbenchPresetOption[] = [
 
 export type WorkbenchPresetKey = WorkbenchPresetOption["key"]
 
-function formatLocalDateOffset(days: number): string {
-  const d = new Date()
-  d.setDate(d.getDate() + days)
-  const pad = (n: number) => String(n).padStart(2, "0")
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-}
-
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 }
@@ -429,9 +422,7 @@ export function createDefaultWidget(type: WorkbenchWidgetType): WorkbenchWidget 
     }
   } else if (type === "notes") {
     base.config = {
-      items: [
-        { id: "todo-1", text: "点击右上角「自定义工作台」可拖拽调整卡片大小与顺序", done: false },
-      ],
+      items: [],
     }
   } else if (type === "multi_kpi") {
     base.config = { metrics: [] }
@@ -452,10 +443,9 @@ export function createDefaultWidget(type: WorkbenchWidgetType): WorkbenchWidget 
       content: "### 本周工作重点\n- **核心目标**：梳理并同步重点业务指标\n- **待确认**：检查定时任务与分享看板更新状态",
     }
   } else if (type === "focus_countdown") {
-    const nextWeek = formatLocalDateOffset(7)
     base.config = {
       focus_minutes: 25,
-      milestones: [{ id: "ms-1", title: "阶段评审节点", target_date: nextWeek }],
+      milestones: [],
     }
   }
 

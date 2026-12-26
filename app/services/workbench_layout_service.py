@@ -476,6 +476,7 @@ def normalize_and_validate_layout(
     *,
     views: Sequence[Dict[str, Any]],
     active_view_id: Optional[str] = None,
+    default_view_id: Optional[str] = None,
     enforce_size_limit: bool = True,
 ) -> Dict[str, Any]:
     """校验并归一化前端提交的工作台布局载荷。"""
@@ -569,9 +570,13 @@ def normalize_and_validate_layout(
     resolved_active = _clean_text(active_view_id, 64)
     if resolved_active not in seen_view_ids:
         resolved_active = normalized_views[0]["id"]
+    resolved_default = _clean_text(default_view_id, 64)
+    if resolved_default not in seen_view_ids:
+        resolved_default = None
 
     result = {
         "active_view_id": resolved_active,
+        "default_view_id": resolved_default,
         "views": normalized_views,
         "schema_version": SCHEMA_VERSION,
     }
@@ -605,11 +610,20 @@ def _to_number(val: Any) -> Optional[float]:
     return None
 
 
-def _is_table_missing_error(exc: Exception) -> bool:
+def _is_layout_column_missing_error(exc: Exception) -> bool:
+    """新增 default_view_id 后，未执行迁移时数据库报的是缺列而不是缺表。"""
     msg = str(exc).lower()
-    return (
-        "portal_workbench_layouts" in msg
-        and ("doesn't exist" in msg or "does not exist" in msg or "no such table" in msg)
+    return "portal_workbench_layouts" in msg and (
+        "unknown column" in msg or ("column" in msg and "does not exist" in msg)
+    )
+
+
+def _is_table_missing_error(exc: Exception) -> bool:
+    if _is_layout_column_missing_error(exc):
+        return False
+    msg = str(exc).lower()
+    return "portal_workbench_layouts" in msg and (
+        "doesn't exist" in msg or "does not exist" in msg or "no such table" in msg
     )
 
 
@@ -660,6 +674,10 @@ class WorkbenchLayoutService:
                 )
                 row = result.scalar_one_or_none()
         except (OperationalError, ProgrammingError) as exc:
+            if _is_layout_column_missing_error(exc):
+                raise WorkbenchLayoutStorageUnavailableError(
+                    "工作台布局表结构与当前版本不匹配，请按顺序执行数据库迁移脚本（V245 / V143 至 V248 / V146）"
+                ) from exc
             if _is_table_missing_error(exc):
                 logger.warning("portal_workbench_layouts 表尚未迁移，回落默认布局: %s", exc)
                 views = build_default_views()
@@ -667,6 +685,7 @@ class WorkbenchLayoutService:
                     "customized": False,
                     "storage_ready": False,
                     "active_view_id": views[0]["id"],
+                    "default_view_id": None,
                     "views": views,
                     "schema_version": SCHEMA_VERSION,
                     "revision": 0,
@@ -680,6 +699,7 @@ class WorkbenchLayoutService:
                 "customized": False,
                 "storage_ready": True,
                 "active_view_id": views[0]["id"],
+                "default_view_id": None,
                 "views": views,
                 "schema_version": SCHEMA_VERSION,
                 "revision": 0,
@@ -700,6 +720,7 @@ class WorkbenchLayoutService:
                 "storage_ready": True,
                 "layout_invalid": True,
                 "active_view_id": views[0]["id"],
+                "default_view_id": None,
                 "views": views,
                 "schema_version": SCHEMA_VERSION,
                 "revision": row_revision,
@@ -710,6 +731,7 @@ class WorkbenchLayoutService:
             normalized = normalize_and_validate_layout(
                 views=raw_views,
                 active_view_id=row.active_view_id,
+                default_view_id=getattr(row, "default_view_id", None),
                 # 读取老数据不因本轮新增的总量上限被判成损坏；总量只在保存时兜底。
                 enforce_size_limit=False,
             )
@@ -724,6 +746,7 @@ class WorkbenchLayoutService:
                 "storage_ready": True,
                 "layout_invalid": True,
                 "active_view_id": views[0]["id"],
+                "default_view_id": None,
                 "views": views,
                 "schema_version": SCHEMA_VERSION,
                 "revision": row_revision,
@@ -734,6 +757,7 @@ class WorkbenchLayoutService:
             "customized": True,
             "storage_ready": True,
             "active_view_id": normalized["active_view_id"],
+            "default_view_id": normalized["default_view_id"],
             "views": normalized["views"],
             "schema_version": int(row.schema_version or SCHEMA_VERSION),
             "revision": row_revision,
@@ -747,9 +771,16 @@ class WorkbenchLayoutService:
         user_id: int,
         views: Sequence[Dict[str, Any]],
         active_view_id: Optional[str] = None,
+        default_view_id: Optional[str] = None,
         expected_revision: int = 0,
     ) -> Dict[str, Any]:
-        normalized = normalize_and_validate_layout(views=views, active_view_id=active_view_id)
+        normalized = normalize_and_validate_layout(
+            views=views,
+            active_view_id=active_view_id,
+            default_view_id=default_view_id,
+        )
+        view_ids = {view["id"] for view in normalized["views"]}
+        resolved_default = normalized["default_view_id"]
         now = datetime.now()
         requested_revision = int(expected_revision)
         inserted = False
@@ -774,6 +805,7 @@ class WorkbenchLayoutService:
                         row = PortalWorkbenchLayout(
                             user_id=user_id,
                             active_view_id=normalized["active_view_id"],
+                            default_view_id=resolved_default,
                             layout_json={"views": normalized["views"]},
                             schema_version=SCHEMA_VERSION,
                             revision=1,
@@ -809,16 +841,27 @@ class WorkbenchLayoutService:
                         "工作台布局已被其他窗口或设备更新，请刷新页面获取最新布局后再试"
                     )
                 row.active_view_id = normalized["active_view_id"]
+                if default_view_id is not None:
+                    # 显式传空字符串表示解除固定；否则保存指定视图。
+                    row.default_view_id = resolved_default
+                else:
+                    existing_default = getattr(row, "default_view_id", None)
+                    resolved_default = existing_default if existing_default in view_ids else None
+                    row.default_view_id = resolved_default
                 row.layout_json = {"views": normalized["views"]}
                 row.schema_version = SCHEMA_VERSION
                 row.revision = current_revision + 1
                 row.updated_at = now
                 await db.flush()
         except (OperationalError, ProgrammingError) as exc:
+            if _is_layout_column_missing_error(exc):
+                raise WorkbenchLayoutStorageUnavailableError(
+                    "工作台布局表结构与当前版本不匹配，请按顺序执行数据库迁移脚本（V245 / V143 至 V248 / V146）"
+                ) from exc
             if _is_table_missing_error(exc):
                 raise WorkbenchLayoutStorageUnavailableError(
                     "工作台自定义布局表尚未初始化，请先执行数据库迁移脚本"
-                    "（V245 / V143、V246 / V144）"
+                    "（V245 / V143 至 V248 / V146）"
                 ) from exc
             if isinstance(exc, OperationalError) and _is_lock_conflict_error(exc):
                 raise WorkbenchLayoutConflictError(
@@ -830,6 +873,7 @@ class WorkbenchLayoutService:
             "customized": True,
             "storage_ready": True,
             "active_view_id": normalized["active_view_id"],
+            "default_view_id": resolved_default,
             "views": normalized["views"],
             "schema_version": SCHEMA_VERSION,
             "revision": int(row.revision or 1),
@@ -863,6 +907,10 @@ class WorkbenchLayoutService:
                     await db.delete(row)
                     await db.flush()
         except (OperationalError, ProgrammingError) as exc:
+            if _is_layout_column_missing_error(exc):
+                raise WorkbenchLayoutStorageUnavailableError(
+                    "工作台布局表结构与当前版本不匹配，请按顺序执行数据库迁移脚本（V245 / V143 至 V248 / V146）"
+                ) from exc
             if not _is_table_missing_error(exc):
                 if isinstance(exc, OperationalError) and _is_lock_conflict_error(exc):
                     raise WorkbenchLayoutConflictError(
@@ -874,6 +922,7 @@ class WorkbenchLayoutService:
                 "customized": False,
                 "storage_ready": False,
                 "active_view_id": views[0]["id"],
+                "default_view_id": None,
                 "views": views,
                 "schema_version": SCHEMA_VERSION,
                 "revision": 0,
@@ -885,6 +934,7 @@ class WorkbenchLayoutService:
             "customized": False,
             "storage_ready": True,
             "active_view_id": views[0]["id"],
+            "default_view_id": None,
             "views": views,
             "schema_version": SCHEMA_VERSION,
             "revision": 0,
