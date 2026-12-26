@@ -573,6 +573,32 @@ const activeSkillDesc = ref('')
 const fileTree = ref<FileNode[]>([])
 
 /**
+ * 快捷信息抽屉：只由卡片标题点击打开，显示名称、描述和基础信息；
+ * 卡片其他区域仍走原详情大抽屉（代码编辑器 / 文件树），两者互不替代。
+ */
+const quickSkill = ref<Skill | null>(null)
+const quickDrawerCloseButton = ref<HTMLButtonElement | null>(null)
+let quickDrawerReturnFocus: HTMLElement | null = null
+
+const closeQuickSkillDrawer = () => {
+  if (!quickSkill.value) return
+  quickSkill.value = null
+  const returnFocus = quickDrawerReturnFocus
+  quickDrawerReturnFocus = null
+  if (returnFocus?.isConnected) {
+    void nextTick(() => returnFocus.focus())
+  }
+}
+
+const openQuickSkillDrawer = (skill: Skill) => {
+  if (notifyLockedSkill(skill)) return
+  quickDrawerReturnFocus =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null
+  quickSkill.value = skill
+  void nextTick(() => quickDrawerCloseButton.value?.focus())
+}
+
+/**
  * 当前打开的技能是否只读：平台技能且没有 `element:skills:admin`。
  *
  * 平台技能列表与详情对登录用户开放，但写能力（编辑、保存、新建文件、上传、删除、右键菜单）
@@ -2157,6 +2183,13 @@ const openSkillDetail = async (skillId: string) => {
   await Promise.all([fetchSkillDetail(skillId), loadSkillDrawerStats()])
 }
 
+/** 从快捷信息抽屉进入旧的完整详情页（代码编辑器）；关闭快捷层时不再把焦点抢回卡片标题。 */
+const enterSkillDetailFromQuickDrawer = (skill: Skill) => {
+  quickDrawerReturnFocus = null
+  quickSkill.value = null
+  void openSkillDetail(skill.id)
+}
+
 // 获取详情 (包含加载选中的文件内容)
 const fetchSkillDetail = async (skillId: string, options: { preserveEditing?: boolean; skipIfDirty?: boolean } = {}) => {
   const token = invalidateDetailRequests()
@@ -2397,12 +2430,11 @@ const handleDrawerKeydown = (e: KeyboardEvent) => {
     resetMobileOverlays()
     return
   }
-  if (!showDrawer.value) return
   // 抽屉里的子弹窗（环境变量绑定编辑器 / 选择器等）自己处理 Esc；不能连带把
   // 整张技能抽屉关掉（未保存的编辑会一起丢）。直接按 DOM 存在性排查除抽屉自身外
   // 的模态弹窗，避免焦点留在抽屉内时 `closest` 命中抽屉自身而短路穿透。
   const childDialog = document.querySelector(
-    '[role="dialog"][aria-modal="true"]:not([aria-labelledby="skill-drawer-title"])',
+    '[role="dialog"][aria-modal="true"]:not([aria-labelledby="skill-drawer-title"]):not([aria-labelledby="skill-quick-drawer-title"])',
   )
   if (childDialog) {
     return
@@ -2423,6 +2455,12 @@ const handleDrawerKeydown = (e: KeyboardEvent) => {
   ) {
     return
   }
+  if (quickSkill.value) {
+    e.preventDefault()
+    closeQuickSkillDrawer()
+    return
+  }
+  if (!showDrawer.value) return
   e.preventDefault()
   requestCloseDrawer()
 }
@@ -3856,9 +3894,9 @@ onUnmounted(() => {
           !skillLockInfoFor(skill) && !isSkillEnabled(skill.enabled) ? 'opacity-65 saturate-50 bg-gray-50/50' : '',
         ]"
       >
-        <!-- 卡片顶部 -->
+        <!-- 卡片顶部：名称优先占满标题区并完整换行，状态徽章下沉，避免再被徽章与开关挤成省略号 -->
         <div class="flex items-start justify-between gap-2.5 sm:gap-3">
-          <div class="flex min-w-0 items-start space-x-2.5 sm:items-center sm:space-x-3">
+          <div class="flex min-w-0 flex-1 items-start space-x-2.5 sm:space-x-3">
             <div
               class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
               :class="skillLockInfoFor(skill) ? 'bg-red-100 text-red-600' : 'bg-primary/10 text-primary'"
@@ -3868,13 +3906,20 @@ onUnmounted(() => {
               </svg>
             </div>
             <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-1 sm:flex-nowrap sm:gap-1.5">
-                <h3
-                  class="w-full truncate text-sm font-bold transition-colors sm:w-auto sm:text-base"
-                  :class="skillLockInfoFor(skill) ? 'text-red-900' : 'text-gray-800 group-hover:text-primary'"
-                >
-                  {{ skill.name }}
-                </h3>
+              <h3
+                class="skill-card-title text-sm font-bold transition-colors sm:text-base"
+                :class="skillLockInfoFor(skill) ? 'text-red-900' : 'text-gray-800 group-hover:text-primary'"
+                :title="skill.name"
+              >
+                <button
+                  type="button"
+                  class="skill-card-title-button"
+                  aria-haspopup="dialog"
+                  :aria-label="skillLockInfoFor(skill) ? skill.name : `查看「${skill.name}」的技能信息`"
+                  @click.stop="openQuickSkillDrawer(skill)"
+                >{{ skill.name }}</button>
+              </h3>
+              <div class="skill-card-meta mt-1.5 flex min-w-0 flex-nowrap items-center gap-1 overflow-hidden sm:gap-1.5">
                 <!-- Scope 徽章：个人中心全是个人技能，不再重复标「个人」 -->
                 <span
                   v-if="skill.scope === 'personal' && !personalOnly"
@@ -3920,10 +3965,11 @@ onUnmounted(() => {
                 >
                   {{ publicationBadgeLabel(skill) }}
                 </span>
+                <span
+                  class="min-w-0 truncate font-mono text-[10px] text-gray-400"
+                  :title="`ID: ${skill.id}`"
+                >ID: {{ skill.id }}</span>
               </div>
-              <p class="mt-0.5 truncate font-mono text-[10px] uppercase tracking-wider text-gray-400">
-                ID: {{ skill.id }}
-              </p>
               <!-- 平台技能归属：作者从发布谱系反查，没有发布记录就不显示 -->
               <p
                 v-if="skill.scope !== 'personal' && skill.publisher && !skillLockInfoFor(skill)"
@@ -5308,6 +5354,138 @@ onUnmounted(() => {
     </Teleport>
   </div>
 
+  <!-- 技能快捷信息抽屉：点击标题打开；卡片其他区域仍进入原详情大抽屉 -->
+  <Teleport to="body">
+    <div
+      v-if="quickSkill"
+      class="fixed inset-0 z-[9960] overflow-hidden"
+    >
+      <div
+        class="absolute inset-0 bg-black/30 backdrop-blur-[2px] animate-fade-in"
+        @click="closeQuickSkillDrawer()"
+      ></div>
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="skill-quick-drawer-title"
+        class="absolute inset-y-0 right-0 flex w-full max-w-[450px] flex-col overflow-hidden border-l border-gray-200 bg-white shadow-2xl animate-slide-in"
+      >
+        <button
+          ref="quickDrawerCloseButton"
+          type="button"
+          class="absolute right-4 top-4 z-10 grid h-8 w-8 place-items-center rounded-lg bg-gray-100 text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-700"
+          aria-label="关闭技能信息"
+          @click="closeQuickSkillDrawer()"
+        >
+          <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+
+        <div class="min-h-0 flex-1 overflow-y-auto px-6 pb-5 pt-6">
+          <div class="flex items-start gap-3 pr-10">
+            <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+              <svg class="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 6.25v13m0-13C10.83 5.48 9.25 5 7.5 5S4.17 5.48 3 6.25v13C4.17 18.48 5.75 18 7.5 18s3.33.48 4.5 1.25m0-13C13.17 5.48 14.75 5 16.5 5s3.33.48 4.5 1.25v13C19.83 18.48 18.25 18 16.5 18S13.17 18.48 12 19.25" />
+              </svg>
+            </span>
+            <div class="min-w-0 flex-1">
+              <p class="text-[11px] text-gray-500">{{ quickSkill.scope === 'personal' ? '个人技能' : '平台技能' }}</p>
+              <h2 id="skill-quick-drawer-title" class="mt-1 break-words text-xl font-bold leading-snug text-gray-900">{{ quickSkill.name || quickSkill.id }}</h2>
+              <p class="mt-1 break-all font-mono text-[11px] text-gray-500">ID: {{ quickSkill.id }}</p>
+            </div>
+          </div>
+
+          <div class="mt-3 flex flex-wrap items-center gap-1.5">
+            <span
+              v-if="quickSkill.scope === 'personal'"
+              class="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700"
+            >个人</span>
+            <span
+              v-else
+              class="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary-dark"
+            >平台</span>
+            <span
+              v-if="quickSkill.scope === 'personal' && quickSkill.publication_status && quickSkill.publication_status !== 'UNPUBLISHED'"
+              class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+              :class="publicationBadgeClass(quickSkill.publication_status)"
+            >{{ publicationBadgeLabel(quickSkill) }}</span>
+            <span
+              v-if="quickSkill.forbidden"
+              class="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-semibold text-gray-500"
+            >无权限</span>
+            <span
+              v-if="!isSkillEnabled(quickSkill.enabled)"
+              class="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-semibold text-gray-500"
+            >已禁用</span>
+          </div>
+
+          <section class="mt-6">
+            <h3 class="text-sm font-semibold text-gray-800">技能描述</h3>
+            <p class="mt-2 whitespace-pre-line break-words text-sm leading-7 text-gray-600">{{ quickSkill.description || '暂无描述' }}</p>
+          </section>
+
+          <section class="mt-6">
+            <h3 class="text-sm font-semibold text-gray-800">技能信息</h3>
+            <dl class="mt-2 divide-y divide-gray-100 border-t border-gray-100">
+              <div class="grid grid-cols-[88px_minmax(0,1fr)] gap-3 py-2.5">
+                <dt class="text-xs leading-6 text-gray-400">业务分组</dt>
+                <dd class="text-sm leading-6 text-gray-700">{{ quickSkill.group || '未分组' }}</dd>
+              </div>
+              <div class="grid grid-cols-[88px_minmax(0,1fr)] gap-3 py-2.5">
+                <dt class="text-xs leading-6 text-gray-400">当前状态</dt>
+                <dd class="text-sm leading-6 text-gray-700">{{ isSkillEnabled(quickSkill.enabled) ? '已启用' : '已禁用' }}</dd>
+              </div>
+              <div class="grid grid-cols-[88px_minmax(0,1fr)] gap-3 py-2.5">
+                <dt class="text-xs leading-6 text-gray-400">源文件路径</dt>
+                <dd class="break-all font-mono text-[11px] leading-6 text-gray-700">{{ quickSkill.path || '—' }}</dd>
+              </div>
+              <div class="grid grid-cols-[88px_minmax(0,1fr)] gap-3 py-2.5">
+                <dt class="text-xs leading-6 text-gray-400">更新时间</dt>
+                <dd class="text-sm leading-6 text-gray-700">{{ formatModifiedAt(quickSkill.modified_at) }}</dd>
+              </div>
+            </dl>
+          </section>
+        </div>
+
+        <div class="flex shrink-0 items-center gap-2 border-t border-gray-100 px-6 py-4">
+          <button
+            type="button"
+            class="h-9 rounded-lg border border-gray-200 bg-white px-3.5 text-sm font-semibold text-gray-600 transition-colors hover:bg-gray-50"
+            @click="closeQuickSkillDrawer()"
+          >关闭</button>
+          <div class="ml-auto flex items-center gap-2">
+            <template v-if="quickSkill.scope === 'personal'">
+              <button
+                type="button"
+                class="h-9 rounded-lg border border-gray-200 bg-white px-3.5 text-sm font-semibold text-gray-700 transition-colors hover:bg-gray-50"
+                @click="enterSkillDetailFromQuickDrawer(quickSkill)"
+              >查看完整详情</button>
+              <button
+                v-if="!isSkillSubmissionPending(quickSkill)"
+                type="button"
+                class="h-9 rounded-lg bg-primary px-3.5 text-sm font-semibold text-white transition-colors hover:bg-primary-dark"
+                @click="submitSkillPublication(quickSkill)"
+              >{{ skillPublicationActionLabel(quickSkill.publication_status) }}</button>
+              <button
+                v-else
+                type="button"
+                class="h-9 rounded-lg border border-amber-200 bg-amber-50 px-3.5 text-sm font-semibold text-amber-700 transition-colors hover:bg-amber-100"
+                @click="withdrawSkillPublication(quickSkill)"
+              >撤销审核</button>
+            </template>
+            <button
+              v-else
+              type="button"
+              class="h-9 rounded-lg bg-primary px-3.5 text-sm font-semibold text-white transition-colors hover:bg-primary-dark"
+              @click="enterSkillDetailFromQuickDrawer(quickSkill)"
+            >查看完整详情</button>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </Teleport>
+
   <!-- 新建技能资产 Modal -->
   <Teleport to="body">
     <div
@@ -6246,6 +6424,52 @@ input[type='search']::-webkit-search-decoration {
   -webkit-appearance: none;
   appearance: none;
   display: none;
+}
+
+/**
+ * 技能卡片标题优先占满标题区并完整换行。
+ * 不预留多行高度：标题一行就只占一行，避免单行标题与徽章之间出现大块空白。
+ * text-wrap: balance 让两行长度均衡；keep-all 避免把「生成」这类词从中间拆开。
+ */
+.skill-card-title {
+  min-width: 0;
+  line-height: 1.48;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+  text-wrap: balance;
+}
+
+.skill-card-title-button {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.skill-card-title-button:hover {
+  text-decoration: underline;
+  text-decoration-color: rgba(22, 119, 255, 0.28);
+  text-underline-offset: 3px;
+}
+
+.skill-card-title-button:focus-visible {
+  outline: 2px solid var(--color-primary, #1677ff);
+  outline-offset: 2px;
+}
+
+.cursor-not-allowed .skill-card-title-button {
+  cursor: not-allowed;
 }
 
 /* 公共技能禁用/无权限锁罩：浅色斜纹是状态提示，不是装饰；文字与锁图标保持高对比。 */

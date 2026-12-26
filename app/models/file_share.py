@@ -65,6 +65,23 @@ class FileShare(Base):
         nullable=False,
         comment="相对分享人工作区根的路径，如 docs/报表.xlsx",
     )
+    source_scope = Column(
+        String(16),
+        nullable=False,
+        default="personal",
+        comment="personal / team：个人工作区，还是团队空间（2026-12-26 起）",
+    )
+    team_space_id = Column(
+        String(36),
+        nullable=True,
+        comment="团队空间 ai_fs_share_spaces.id；source_scope=team 时有值",
+    )
+    share_kind = Column(
+        String(16),
+        nullable=False,
+        default="file",
+        comment="file / directory：分享单个文件，还是整个目录（整站式）",
+    )
     file_name = Column(String(255), nullable=False, comment="展示用文件名")
     file_ext = Column(String(32), nullable=True, comment="小写扩展名，含点，如 .xlsx")
     file_size = Column(BigInteger, nullable=False, default=0, comment="分享时文件字节数")
@@ -100,6 +117,9 @@ class FileShare(Base):
     __table_args__ = (
         Index("idx_ai_file_shares_owner", "owner_user_id", "created_at"),
         Index("idx_ai_file_shares_created_at", "created_at"),
+        # 按空间查分享用（团队空间 owner 的清单 / 未来的链接管理）。team_space_id 可空，
+        # MySQL 与 PG 的二级索引都会自然跳过 NULL，不影响个人分享行。
+        Index("idx_ai_file_shares_team_space", "team_space_id"),
         # 刻意不建 (owner_user_id, rel_path) 索引：rel_path 是 VARCHAR(1024)，utf8mb4 下
         # 4096 字节，加 owner_user_id 后超过 InnoDB 3072 字节键长上限（Error 1071）；
         # PG 的 btree 索引行也有约 2704 字节上限。该查询先按 owner 过滤再比对路径，

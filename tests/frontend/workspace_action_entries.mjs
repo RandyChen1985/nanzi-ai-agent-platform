@@ -74,10 +74,10 @@ assert.ok(
   }).includes('extract'),
 )
 
-// --- 3. 普通目录：无预览/下载，有打开目录 ---
+// --- 3. 普通目录：无预览/下载，有打开目录，也支持「分享目录」 ---
 assert.deepEqual(
   keys({ scene: 'regular-item', target: { name: 'd', path: '/w/d', isDir: true } }),
-  ['open-dir', 'copy-path', 'mount', 'rename', 'delete'],
+  ['open-dir', 'copy-path', 'share', 'mount', 'rename', 'delete'],
 )
 
 // --- 3b. 普通条目但不可管理（用户工作区根目录本身等）：不得提供重命名/删除 ---
@@ -238,16 +238,19 @@ assert.deepEqual(
   ['open-dir', 'empty-trash'],
 )
 
-// canManage=false（用户工作区根目录本身）不得给出重命名/删除
-assert.deepEqual(
-  keys(buildWorkspaceItemMenuContext({
+// 工作区根目录本身不能分享（后端 split_workspace_path 会拒绝）：条目要置灰并说明原因
+{
+  const rootCtx = buildWorkspaceItemMenuContext({
     item: { path: root, name: 'alice', is_dir: true },
     target: target('alice', root, true),
     userWorkspaceRoot: root,
     canManage: false,
-  })),
-  ['open-dir', 'copy-path', 'mount'],
-)
+  })
+  assert.deepEqual(keys(rootCtx), ['open-dir', 'copy-path', 'share', 'mount'])
+  const rootShare = buildWorkspaceActionEntries(rootCtx).find((e) => e.key === 'share')
+  assert.equal(rootShare.disabled, true, '工作区根目录不可分享')
+  assert.match(rootShare.disabledHint, /根目录/)
+}
 
 // --- 分享按归属置灰：管理员能浏览他人目录，但不能分享---------------------------
 // `is_public_fs_path` 只认公共目录（docs / skills 那类），别人的私有目录一律
@@ -289,5 +292,137 @@ const unknownRootFile = buildWorkspaceActionEntries({
   target: target('a.xlsx', '/data/agent_workspaces/bob__2/docs/a.xlsx'),
 })
 assert.equal(unknownRootFile.find((e) => e.key === 'share').disabled, undefined, '判不出归属时不下结论')
+
+// --- 团队空间：内容级 read / write 即可分享（只读也能分享）；null（仅可进入）不行 ---
+for (const permission of ['read', 'write']) {
+  const teamFile = buildWorkspaceActionEntries(
+    buildWorkspaceItemMenuContext({
+      item: {
+        path: '/data/team/team-a/site/index.html',
+        name: 'index.html',
+        is_public: false,
+        team_space_id: 'sp-1',
+        my_permission: permission,
+      },
+      target: target('index.html', '/data/team/team-a/site/index.html'),
+      userWorkspaceRoot: root,
+    }),
+  )
+  assert.equal(teamFile.find((e) => e.key === 'share').disabled, undefined, `团队 ${permission} 文件可分享`)
+
+  const teamDir = buildWorkspaceActionEntries(
+    buildWorkspaceItemMenuContext({
+      item: {
+        path: '/data/team/team-a/site',
+        name: 'site',
+        is_dir: true,
+        is_public: false,
+        team_space_id: 'sp-1',
+        my_permission: permission,
+      },
+      target: target('site', '/data/team/team-a/site', true),
+      userWorkspaceRoot: root,
+    }),
+  )
+  const dirShare = teamDir.find((e) => e.key === 'share')
+  assert.equal(dirShare.disabled, undefined, `团队 ${permission} 目录可分享`)
+  assert.equal(dirShare.label, '分享目录')
+}
+
+const teamNoPermission = buildWorkspaceActionEntries(
+  buildWorkspaceItemMenuContext({
+    item: {
+      path: '/data/team/team-a/docs/a.xlsx',
+      name: 'a.xlsx',
+      is_public: false,
+      team_space_id: 'sp-1',
+      my_permission: null,
+    },
+    target: target('a.xlsx', '/data/team/team-a/docs/a.xlsx'),
+    userWorkspaceRoot: root,
+  }),
+)
+const teamNoPermShare = teamNoPermission.find((e) => e.key === 'share')
+assert.equal(teamNoPermShare.disabled, true, '只有可进入语义（my_permission=null）不能分享')
+assert.match(teamNoPermShare.disabledHint, /读权限/)
+
+// 管理员浏览未授权空间时 team_space_id/ref 为 null、但 my_permission=write：
+// 仍要看 my_permission 判团队身份，不能退回「只能分享本人工作区」。
+{
+  const adminTeamFile = buildWorkspaceActionEntries(buildWorkspaceItemMenuContext({
+    item: {
+      path: '/data/team/team-a/site/index.html',
+      name: 'index.html',
+      is_public: false,
+      my_permission: 'write',
+    },
+    target: target('index.html', '/data/team/team-a/site/index.html'),
+    userWorkspaceRoot: root,
+  }))
+  assert.equal(adminTeamFile.find((e) => e.key === 'share').disabled, undefined,
+    '管理员 my_permission=write 且没有 team_space_id 也能分享')
+}
+
+// 停用空间 / 团队空间根：即使 item.my_permission='write'，传 shareDisabled=true 必须真正置灰，
+// 且不能丢失团队条目身份（不能错出「复制到团队空间」、仍保留「历史版本」）。
+{
+  const disabledTeamFile = buildWorkspaceActionEntries(buildWorkspaceItemMenuContext({
+    item: {
+      path: '/data/team/team-a/docs/a.xlsx',
+      name: 'a.xlsx',
+      is_public: false,
+      my_permission: 'write',
+    },
+    target: target('a.xlsx', '/data/team/team-a/docs/a.xlsx'),
+    userWorkspaceRoot: root,
+    isTeamEntry: true,
+    shareDisabled: true,
+    hasWritableTeamSpace: true,
+  }))
+  const share = disabledTeamFile.find((e) => e.key === 'share')
+  assert.equal(share.disabled, true, 'shareDisabled=true 时分享必须置灰')
+  assert.match(share.disabledHint, /不可分享/)
+  assert.equal(disabledTeamFile.some((e) => e.key === 'copy-to-team-space'), false,
+    '停用空间条目仍属团队条目，不能出现复制到团队空间')
+  assert.equal(disabledTeamFile.some((e) => e.key === 'file-versions'), true,
+    '停用空间团队文件仍应保留历史版本入口')
+
+  // 显式传 myPermission: null 时不能被 ?? 吞成 item.my_permission
+  const ctxNullOverride = buildWorkspaceItemMenuContext({
+    item: {
+      path: '/data/team/team-a/docs/a.xlsx',
+      name: 'a.xlsx',
+      is_public: false,
+      team_space_id: 'sp-1',
+      my_permission: 'write',
+    },
+    target: target('a.xlsx', '/data/team/team-a/docs/a.xlsx'),
+    userWorkspaceRoot: root,
+    myPermission: null,
+  })
+  assert.equal(ctxNullOverride.myPermission, null, '显式传入 myPermission: null 不应回退到 item.my_permission')
+}
+
+// 个人目录也出现「分享目录」且本人目录可点
+const ownDir = buildWorkspaceActionEntries(
+  buildWorkspaceItemMenuContext({
+    item: { path: `${root}/site`, name: 'site', is_dir: true, is_public: false },
+    target: target('site', `${root}/site`, true),
+    userWorkspaceRoot: root,
+  }),
+)
+const ownDirShare = ownDir.find((e) => e.key === 'share')
+assert.equal(ownDirShare.disabled, undefined)
+assert.equal(ownDirShare.label, '分享目录')
+
+// 他人的目录：置灰
+const otherDir = buildWorkspaceActionEntries(
+  buildWorkspaceItemMenuContext({
+    item: { path: '/data/agent_workspaces/bob__2/site', name: 'site', is_dir: true, is_public: false },
+    target: target('site', '/data/agent_workspaces/bob__2/site', true),
+    userWorkspaceRoot: root,
+  }),
+)
+assert.equal(otherDir.find((e) => e.key === 'share').disabled, true, '他人目录不能分享')
 
 console.log('工作区行操作菜单项测试全部通过')

@@ -173,6 +173,64 @@ router = APIRouter(
     dependencies=[Depends(_prime_forbidden_skill_cache), Depends(hydrate_fs_acl)]
 )
 
+@router.get("/path-permission", summary="按路径查询当前用户的团队内容权限")
+async def get_path_permission(
+    path: str,
+    user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """按路径返回当前用户对团队空间的**内容级**权限（read / write / null）。
+
+    给「按绝对路径打开的入口」（如画布的 sourcePath）补权限字段用：那里只有路径，
+    没有条目列表的 my_permission。只读查询，不做任何写操作；非团队路径 is_team=false。
+    """
+    normalized = normalize_fs_path(path)
+    if not normalized:
+        return StandardResponse(
+            data={"path": path, "is_team": False, "my_permission": None, "team_space_id": None, "team_rel_path": None}
+        )
+    is_team = is_team_fs_path(normalized)
+    permission = team_path_permission(normalized, user_info) if is_team else None
+    hit = None
+    if is_team:
+        from app.utils.fs_access import split_team_path
+
+        hit = split_team_path(normalized, user_info)
+        if hit is None and is_fs_admin(user_info):
+            # 管理员可看任意空间，不必在 ACL 快照里被授权；但 split_team_path 只认快照，
+            # 所以空 id / rel_path 会让前端把团队路径误当个人路径（分享弹窗退化成文件名匹配）。
+            relative = os.path.relpath(
+                canonical_fs_path(normalized), canonical_fs_path(get_team_root())
+            )
+            parts = [part for part in relative.split(os.sep) if part not in ("", ".")]
+            if parts and parts[0] != "..":
+                slug, rel = parts[0], "/".join(parts[1:])
+                if "~d" not in slug:
+                    space_id = (
+                        await db.execute(
+                            select(FsShareSpace.id).where(
+                                FsShareSpace.slug == slug,
+                                FsShareSpace.status == SPACE_STATUS_ENABLED,
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if space_id:
+                        hit = (str(space_id), rel)
+        if hit is None:
+            # 解析不到启用空间（停用 / 墓碑 / 不存在）：admin 的 team_path_permission 短路
+            # 仍会返回 write，但这不是可分享权限——否则会打开一个必失败的分享入口。
+            permission = None
+    return StandardResponse(
+        data={
+            "path": normalized,
+            "is_team": is_team,
+            "my_permission": permission,
+            "team_space_id": str(hit[0]) if hit else None,
+            "team_rel_path": hit[1] if hit else None,
+        }
+    )
+
+
 #: 目录预览的静态资源端点：**故意不挂鉴权依赖**。
 #:
 #: 画布把 HTML 放进 iframe 时，页面处于 opaque origin（sandbox 不含 allow-same-origin），

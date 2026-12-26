@@ -139,8 +139,9 @@ def test_workspace_builds_share_index_by_rel_path():
     # 相对路径换算要真的把工作区根切掉，否则键永远对不上
     assert "startsWith(`${root}/`)" in source
     assert "full.slice(root.length + 1)" in source
-    # 索引里只按 rel_path 分组
-    assert "index[rel]" in source
+    # 索引按「来源 + 空间 + 种类 + 相对路径」分组（shareRowKey），否则个人/团队与文件/目录会串
+    assert "const key = shareRowKey(row)" in source
+    assert "index[key]" in source
 
 
 def test_shared_index_declared_before_visible_items():
@@ -156,6 +157,9 @@ def test_shared_index_declared_before_visible_items():
     assert source.index("const onlyShared = ref(false)") < vi, "onlyShared 必须在 visibleItems 之前声明"
     assert source.index("const shareIndex = ref<Record<string, FileShareItem[]>>({})") < vi, (
         "shareIndex 必须在 visibleItems 之前声明（sharesFor 会读它）"
+    )
+    assert source.index("const teamShareIdentityCacheStamp = computed(") < vi, (
+        "teamShareIdentityCacheStamp 必须在 visibleItems 之前声明（teamShareIdentityForItem 会读它）"
     )
 
 

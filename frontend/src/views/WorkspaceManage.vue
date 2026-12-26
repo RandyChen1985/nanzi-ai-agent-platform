@@ -905,7 +905,7 @@
                   class="shrink-0 rounded-full border border-dashed border-gray-300 bg-gray-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400"
                 >隐藏</span>
                 <button
-                  v-if="!inTrash && !item.is_dir && sharesFor(item).some((row) => row.status === 'active')"
+                  v-if="!inTrash && sharesFor(item).some((row) => row.status === 'active')"
                   type="button"
                   class="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
                   :title="shareChipTitle(item)"
@@ -947,6 +947,7 @@
                 :can-manage="canManageItem(item)"
                 :user-workspace-root="userWorkspaceRoot"
                 :allow-copy-to-workspace="isTeamItem(item)"
+                :team-share-disabled="isTeamShareDisabled(item)"
                 @open-dir="handleOpenDir"
                 @preview="handlePreview"
                 @download="handleDownload"
@@ -1131,7 +1132,7 @@
                     class="shrink-0 rounded-full border border-dashed border-gray-300 bg-gray-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400"
                   >隐藏</span>
                 <button
-                  v-if="!inTrash && !item.is_dir && sharesFor(item).some((row) => row.status === 'active')"
+                  v-if="!inTrash && sharesFor(item).some((row) => row.status === 'active')"
                   type="button"
                   class="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
                   :title="shareChipTitle(item)"
@@ -1171,6 +1172,7 @@
                   :can-manage="canManageItem(item)"
                   :user-workspace-root="userWorkspaceRoot"
                   :allow-copy-to-workspace="isTeamItem(item)"
+                  :team-share-disabled="isTeamShareDisabled(item)"
                   @open-dir="handleOpenDir"
                   @preview="handlePreview"
                   @download="handleDownload"
@@ -1322,7 +1324,7 @@
               <!-- 卡片视图的「已分享」胶囊放在信息栏里，不能放进上面的缩略图容器：
                    那里是 `overflow-hidden` + 图片 `w-full`，胶囊会被裁掉或把图片挤变形。 -->
               <button
-                v-if="!inTrash && !item.is_dir && sharesFor(item).some((row) => row.status === 'active')"
+                v-if="!inTrash && sharesFor(item).some((row) => row.status === 'active')"
                 type="button"
                 class="mt-0.5 inline-flex shrink-0 items-center rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
                 :title="shareChipTitle(item)"
@@ -1354,6 +1356,7 @@
                 :can-manage="canManageItem(item)"
                 :user-workspace-root="userWorkspaceRoot"
                 :allow-copy-to-workspace="isTeamItem(item)"
+                :team-share-disabled="isTeamShareDisabled(item)"
                 @open-dir="handleOpenDir"
                 @preview="handlePreview"
                 @download="handleDownload"
@@ -1629,9 +1632,12 @@
     <ShareFileDialog
       :visible="!!shareTarget"
       :file-path="shareTarget?.path || ''"
-      :rel-path="shareTarget ? relPathOf(shareTarget.path) : ''"
+      :rel-path="shareTarget?.relPath || ''"
       :file-name="shareTarget?.name || ''"
       :file-size="shareTarget?.size || 0"
+      :source-scope="shareTarget?.sourceScope || 'personal'"
+      :team-space-id="shareTarget?.teamSpaceId || ''"
+      :share-kind="shareTarget?.shareKind || 'file'"
       @close="shareTarget = null"
       @created="handleShareCreated"
       @revoked="loadShareIndex"
@@ -2135,6 +2141,7 @@ import WorkspaceEmptyDirBadge from "@/components/workspace/WorkspaceEmptyDirBadg
 import {
   createTeamSpace,
   deleteTeamSpace,
+  fetchPathPermission,
   listTeamSpaces,
   updateTeamSpace,
   type TeamSpace,
@@ -2237,8 +2244,9 @@ interface FsItem {
   /**
    * 条目所属的团队空间 id（后端随列表下发）；非团队路径为 null/缺失。
    *
-   * 行菜单据它决定「分享」是否置灰：团队空间的授权是可撤销的，链接分享会绕过它，
-   * 一期不开放。用 id 而不是 slug 判断，slug 只是磁盘目录名。
+   * 行菜单 / 分享弹窗 / 「已分享」索引都用它区分团队条目与个人条目
+   * （团队分享按 my_permission 判可分享，访客每次访问都会复核分享人的当前权限）。
+   * 用 id 而不是 slug 判断，slug 只是磁盘目录名。
    */
   team_space_id?: string | null
   /**
@@ -2631,6 +2639,13 @@ const isVirtualRoot = ref(false)
 const shareIndex = ref<Record<string, FileShareItem[]>>({})
 /** 只看已分享：本目录过滤开关，与顶部「已分享」chip 打开的清单抽屉是两件事。 */
 const onlyShared = ref(false)
+/** 团队分享身份缓存：`visibleItems → sharesFor → teamShareIdentityForItem` 会读取，必须声明在 visibleItems 之前防 TDZ。 */
+const teamShareIdentityCacheStamp = computed(() =>
+  teamSpaces.value.map((space) => `${space.id}:${space.slug}:${space.status ?? ""}`).join("|")
+  + "\n" + userWorkspaceRoot.value,
+)
+let teamShareIdentityCacheSeenStamp = ""
+let teamShareIdentityCache = new WeakMap<object, { spaceId: string; relPath: string } | null>()
 
 /**
  * 当前视图是否为「公共资源」（平台公共只读目录）。
@@ -3063,14 +3078,14 @@ const visibleItems = computed(() => {
     list = list.filter((item) => item.is_dir || exts.includes(extOf(item.name)))
   }
   if (onlyShared.value && !inTrash.value && !isVirtualRoot.value) {
-    // 只在当前目录里筛（跨目录看全部走顶部「已分享」chip 的清单抽屉）：
-    // 目录本身没有分享记录，所以直接把目录行也排除掉，否则"只看已分享"里全是空文件夹。
+    // 只在当前目录里筛（跨目录看全部走顶部「已分享」chip 的清单抽屉）。
+    // 目录也可以被分享（整站式），所以不能再按 !item.is_dir 排掉它。
     //
     // 回收站与虚拟根必须跳过：那边路径是 `.trash/...` 或根列表，索引里永远没有记录，
     // 过滤一开就显示"全没了"；而开关本身在回收站里是隐藏的（`v-if="!inTrash"`），
     // 用户根本看不到能关它的入口。这个组合曾经让回收站看起来被清空了。
     list = list.filter(
-      (item) => !item.is_dir && sharesFor(item).some((row) => row.status === "active"),
+      (item) => sharesFor(item).some((row) => row.status === "active"),
     )
   }
   const dirFactor = sortDir.value === "asc" ? 1 : -1
@@ -5132,6 +5147,9 @@ const buildContextEntriesForItem = (item: FsItem): ManageRowActionEntry[] => {
       isSystemProtected: isProtected,
       canManage,
       teamSpaceId: item.team_space_id ?? null,
+      isTeamEntry: isTeamSpaceEntry(item),
+      myPermission: item.my_permission ?? null,
+      shareDisabled: isTeamShareDisabled(item),
       hasWritableTeamSpace: writableTeamSpaces.value.length > 0,
     }),
   )
@@ -5713,17 +5731,45 @@ const handleAskAi = (item: FsItem) => {
 const allShareRows = ref<FileShareItem[]>([])
 const shareIndexLoading = ref(false)
 /** 「已分享」清单抽屉：`grouped=true` 是跨目录全量清单，`false` 是单个文件的链接。 */
-const shareDrawer = reactive({ open: false, grouped: false, title: "", subtitle: "", relPath: "" })
+const shareDrawer = reactive({
+  open: false,
+  grouped: false,
+  title: "",
+  subtitle: "",
+  relPath: "",
+  shareKey: "",
+})
 const shareBusyId = ref("")
 
+/** 分享的唯一身份键：来源 + 空间 + 文件/目录 + 相对路径，缺一项就会把同名内容串在一起。 */
+function shareRowKey(row: FileShareItem): string {
+  return [
+    row.source_scope || "personal",
+    row.team_space_id || "",
+    row.share_kind || "file",
+    String(row.rel_path || row.file_name || ""),
+  ].join("|")
+}
+
+function shareItemKey(item: { path: string; is_dir?: boolean; team_space_id?: string | null; ref?: string | null; my_permission?: string | null }): string {
+  const identity = teamShareIdentityForItem(item)
+  const isTeam = Boolean(identity) || Boolean(item.team_space_id) || item.my_permission != null
+  const rel = identity ? identity.relPath : relPathOf(item.path)
+  return [
+    isTeam ? "team" : "personal",
+    identity?.spaceId || "",
+    item.is_dir ? "directory" : "file",
+    rel,
+  ].join("|")
+}
+
 const sharedFileCount = computed(() => {
-  // 按文件去重：同一条 rel_path 的多条链接只算一个文件；老记录没有路径时退回用文件名
+  // 按「来源+空间+种类+路径」去重：团队与个人、文件与目录可以同名，不能并成一个文件
   const keys = new Set(
     allShareRows.value
-      .filter((row) => row.status === "active")
-      .map((row) => String(row.rel_path || row.file_name || "")),
+      .filter((row) => row.status === "active" && Boolean(row.rel_path || row.file_name))
+      .map(shareRowKey),
   )
-  keys.delete("")
   return keys.size
 })
 const activeFileShareCount = computed(
@@ -5736,8 +5782,11 @@ const activeFileShareCount = computed(
  * 「1 个文件」下面列了 6 组——用户第一反应是数错了。
  */
 const allSharedFileCount = computed(() => {
-  const keys = new Set(allShareRows.value.map((row) => String(row.rel_path || row.file_name || "")))
-  keys.delete("")
+  const keys = new Set(
+    allShareRows.value
+      .filter((row) => Boolean(row.rel_path || row.file_name))
+      .map(shareRowKey),
+  )
   return keys.size
 })
 
@@ -5750,13 +5799,12 @@ function relPathOf(path: string): string {
 }
 
 /** 某一行文件对应的分享记录（未分享过返回空数组）。 */
-function sharesFor(item: { path: string }): FileShareItem[] {
-  const rel = relPathOf(item.path)
-  return rel ? shareIndex.value[rel] || [] : []
+function sharesFor(item: { path: string; is_dir?: boolean; team_space_id?: string | null; ref?: string | null; my_permission?: string | null }): FileShareItem[] {
+  return shareIndex.value[shareItemKey(item)] || []
 }
 
 /** 行内胶囊文案：`已分享 · 2 条 · 实时`（有多条时只要有一条实时就标实时，其余按快照）。 */
-function shareChipLabel(item: { path: string }): string {
+function shareChipLabel(item: FsItem): string {
   const rows = sharesFor(item).filter((row) => row.status === "active")
   if (!rows.length) return ""
   const live = rows.some((row) => row.content_mode === "live")
@@ -5764,7 +5812,7 @@ function shareChipLabel(item: { path: string }): string {
 }
 
 /** 行内胶囊的 title：把「几条、哪种模式、有没有落后」一次说完，省掉点进去看。 */
-function shareChipTitle(item: { path: string }): string {
+function shareChipTitle(item: FsItem): string {
   const rows = sharesFor(item).filter((row) => row.status === "active")
   if (!rows.length) return "没有生效中的分享"
   const live = rows.some((row) => row.content_mode === "live")
@@ -5785,11 +5833,11 @@ async function loadShareIndex(): Promise<void> {
     const rows = res.items || []
     const index: Record<string, FileShareItem[]> = {}
     for (const row of rows) {
-      const rel = String(row.rel_path || "")
       // 没有 rel_path 的老记录无法对回文件行，只留在清单抽屉里按文件名兜底展示
-      if (!rel) continue
-      if (!index[rel]) index[rel] = []
-      index[rel].push(row)
+      if (!row.rel_path) continue
+      const key = shareRowKey(row)
+      if (!index[key]) index[key] = []
+      index[key].push(row)
     }
     allShareRows.value = rows
     shareIndex.value = index
@@ -5805,23 +5853,23 @@ async function loadShareIndex(): Promise<void> {
 
 /** 抽屉数据：按当前模式筛出要展示的记录（单文件模式按 rel_path 过滤）。 */
 const drawerShareRows = computed(() => {
-  if (shareDrawer.grouped || !shareDrawer.relPath) return allShareRows.value
-  return allShareRows.value.filter(
-    (row) => String(row.rel_path || row.file_name || "") === shareDrawer.relPath,
-  )
+  if (shareDrawer.grouped || !shareDrawer.shareKey) return allShareRows.value
+  return allShareRows.value.filter((row) => shareRowKey(row) === shareDrawer.shareKey)
 })
 
 function openFileShareDrawer(item: FsItem): void {
-  const rel = relPathOf(item.path)
+  const identity = teamShareIdentityForItem(item)
+  const rel = identity ? identity.relPath : relPathOf(item.path)
   const rows = sharesFor(item)
   shareDrawer.open = true
   shareDrawer.grouped = false
   shareDrawer.relPath = rel
+  shareDrawer.shareKey = shareItemKey(item)
   shareDrawer.title = displayFileName(item.name)
   // 优先显示相对路径：绝对路径会带出服务器目录结构（`/app/data/agent_workspaces/...`），
-  // 对用户没有意义，也没必要出现在界面上。
+  // 对用户没有意义，也没必要出现在界面上。团队条目优先展示相对空间根路径。
   const activeRows = rows.filter((row) => row.status === "active").length
-  shareDrawer.subtitle = `${rel || displayFileName(item.name)} · ${rows.length} 条链接${
+  shareDrawer.subtitle = `${identity ? "团队空间 · " : ""}${rel || displayFileName(item.name)} · ${rows.length} 条链接${
     activeRows ? ` · ${activeRows} 条生效中` : " · 均已失效"
   }`
 }
@@ -5834,6 +5882,7 @@ function openAllSharesDrawer(): void {
   shareDrawer.open = true
   shareDrawer.grouped = true
   shareDrawer.relPath = ""
+  shareDrawer.shareKey = ""
   shareDrawer.title = "已分享的文件"
   shareDrawer.subtitle = `共 ${allSharedFileCount.value} 个文件 · ${activeFileShareCount.value} 条生效中的链接（其余已失效）`
 }
@@ -5841,7 +5890,12 @@ function openAllSharesDrawer(): void {
 async function onShareDrawerCopy(row: FileShareItem, kind: "info" | "url"): Promise<void> {
   const text = kind === "url"
     ? row.url
-    : buildShareCopyText({ kind: "file", title: row.file_name, url: row.url, secret: row.secret })
+    : buildShareCopyText({
+        kind: row.share_kind === "directory" ? "directory" : "file",
+        title: row.file_name,
+        url: row.url,
+        secret: row.secret,
+      })
   if (!text) {
     showToast("分享链接缺失，无法复制", "error")
     return
@@ -5885,19 +5939,20 @@ async function onShareDrawerToggleMode(shareId: string, mode: FileShareContentMo
 }
 
 /** 清单里「在目录中打开」：跳到该文件所在目录（不做文件级定位，避免再引一套高亮逻辑）。 */
-function onShareDrawerGo(relPath: string): void {
+function onShareDrawerGo(relPath: string, isDirectory = false): void {
   const root = normalizeWorkspacePath(userWorkspaceRoot.value || "")
   shareDrawer.open = false
   // 工作区根还没回来时不拼路径：拼出来的 `/docs/a.xlsx` 会让 load() 按绝对路径去读，
   // 结果是「目录读取失败」而不是「稍后再试」。这种情况正常不会发生（索引也是跟着根一起拉的），
   // 但拼错比不动更难排查。
   if (!root || !relPath) return
-  const parent = parentDirectoryOf(`${root}/${relPath}`)
-  if (parent) void load(parent)
+  // 目录分享：打开该目录本身；文件分享：打开它所在目录。
+  const target = isDirectory ? `${root}/${relPath}` : parentDirectoryOf(`${root}/${relPath}`)
+  if (target) void load(target)
 }
 
-/** 清单里「再分享一条」：直接打开该文件的分享弹窗。 */
-function onShareDrawerCreate(relPath: string): void {
+/** 清单里「再分享一条」：直接打开该文件 / 目录的分享弹窗。 */
+function onShareDrawerCreate(relPath: string, isDirectory = false): void {
   const root = normalizeWorkspacePath(userWorkspaceRoot.value || "")
   shareDrawer.open = false
   const fileName = relPath.split("/").pop()
@@ -5906,19 +5961,111 @@ function onShareDrawerCreate(relPath: string): void {
     path: root ? `${root}/${relPath}` : relPath,
     name: fileName && fileName.length ? fileName : relPath,
     size: 0,
+    relPath,
+    sourceScope: "personal",
+    teamSpaceId: "",
+    // 目录组的「再分享一条」必须仍按目录弹窗（否则已有目录链接会被 kind 过滤掉）
+    shareKind: isDirectory ? "directory" : "file",
   }
 }
 
 /** 文件分享：路径原样交给后端解析（绝对路径或相对工作区根都能认）。 */
-const shareTarget = ref<null | { path: string; name: string; size: number }>(null)
+const shareTarget = ref<null | {
+  path: string
+  name: string
+  size: number
+  relPath?: string
+  sourceScope?: "personal" | "team"
+  teamSpaceId?: string
+  shareKind?: "file" | "directory"
+}>(null)
 
-const openShare = (item: FsItem) => {
-  // 团队空间一期不支持链接分享：菜单项已置灰，这里再兜一道，防止别的入口（快捷键/旧调用）绕过。
-  if (item.team_space_id) {
-    showToast("团队空间暂不支持链接分享；需要对外分享请先「复制到我的目录」", "warning")
+/**
+ * 团队条目的分享相对路径（相对团队空间根）。
+ * ref 的 `team/<space_id>/<rel...>` 是后端权威编码（路径里可能带中文/空格），
+ * 不从绝对路径里切 slug——那会随 data 根配置漂移。
+ */
+function teamShareRelPathOf(item: { ref?: string | null }): string {
+  const parts = String(item.ref || "").split("/")
+  if (parts[0] === "team" && parts.length >= 3) return parts.slice(2).join("/")
+  return ""
+}
+
+/**
+ * 团队条目的分享身份 `{spaceId, relPath}`。
+ *
+ * 普通成员用后端下发的 team_space_id + ref；管理员浏览未授权空间时两者可能为空，
+ * 但 my_permission 仍是 write（团队条目判据），从绝对路径反推空间根 / slug 兜底。
+ */
+function teamShareIdentityForItem(
+  item: { path: string; ref?: string | null; team_space_id?: string | null; my_permission?: string | null },
+): { spaceId: string; relPath: string } | null {
+  const cacheStamp = teamShareIdentityCacheStamp.value
+  if (cacheStamp !== teamShareIdentityCacheSeenStamp) {
+    teamShareIdentityCacheSeenStamp = cacheStamp
+    teamShareIdentityCache = new WeakMap()
+  }
+  const cacheKey = item as object
+  if (teamShareIdentityCache.has(cacheKey)) return teamShareIdentityCache.get(cacheKey) ?? null
+  const remember = (value: { spaceId: string; relPath: string } | null) => {
+    teamShareIdentityCache.set(cacheKey, value)
+    return value
+  }
+  const isTeam = Boolean(item.team_space_id) || item.my_permission != null
+  if (!isTeam) return remember(null)
+  let spaceId = String(item.team_space_id || "")
+  let relPath = teamShareRelPathOf(item)
+  let matchedSpace = spaceId
+    ? teamSpaces.value.find((candidate) => candidate.id === spaceId)
+    : undefined
+  if (!relPath) {
+    const root = normalizeWorkspacePath(teamRootPathFromItem(item as FsItem))
+    const itemPath = normalizeWorkspacePath(item.path)
+    const prefix = root ? `${root}/` : ""
+    if (root && itemPath.startsWith(prefix)) {
+      relPath = itemPath.slice(prefix.length)
+      const slug = root.split("/").pop() || ""
+      matchedSpace = teamSpaces.value.find((candidate) => candidate.slug === slug)
+      if (!spaceId && matchedSpace) spaceId = String(matchedSpace.id)
+    }
+  }
+  // 停用空间（status=0）对管理员仍可见，但不能再分享；空 rel（团队空间根）后端也会拒绝。
+  if (matchedSpace && matchedSpace.status === 0) return remember(null)
+  return remember(spaceId && relPath ? { spaceId, relPath } : null)
+}
+
+/** 团队条目当前不能分享（停用空间 / 根目录 / 身份无法确定）时在菜单置灰。 */
+const isTeamShareDisabled = (item: FsItem): boolean =>
+  isTeamSpaceEntry(item) && !teamShareIdentityForItem(item)
+
+const openShare = async (item: FsItem) => {
+  let identity = teamShareIdentityForItem(item)
+  let isTeam = Boolean(item.team_space_id) || item.my_permission != null
+  // 管理员未授权空间：列表项没有 team_space_id/ref，用轻量权限接口补权威身份。
+  if (!identity && isTeam) {
+    try {
+      const info = await fetchPathPermission(item.path)
+      if (info.is_team && info.team_space_id && info.team_rel_path) {
+        identity = { spaceId: info.team_space_id, relPath: info.team_rel_path }
+      }
+    } catch {
+      showToast("无法确认该团队文件的分享位置，请稍后重试", "error")
+      return
+    }
+  }
+  if (isTeam && !identity) {
+    showToast("无法确认该团队文件的分享位置，请刷新后重试", "error")
     return
   }
-  shareTarget.value = { path: item.path, name: displayFileName(item.name), size: item.size }
+  shareTarget.value = {
+    path: item.path,
+    name: displayFileName(item.name),
+    size: item.size,
+    relPath: identity ? identity.relPath : relPathOf(item.path),
+    sourceScope: isTeam ? "team" : "personal",
+    teamSpaceId: identity?.spaceId || "",
+    shareKind: item.is_dir ? "directory" : "file",
+  }
 }
 
 const handleShareCreated = () => {
@@ -6014,7 +6161,7 @@ const isTeamSpaceEntry = (item: FsItem) =>
   Boolean(item.team_space_id) || item.my_permission != null
 
 /** 从团队条目的绝对路径反推空间根（`<dataBase>/team/<slug>`），用于管理员未授权 / 停用空间兜底。 */
-const teamRootPathFromItem = (item: FsItem): string => {
+function teamRootPathFromItem(item: FsItem): string {
   const normItemPath = normalizeWorkspacePath(item.path)
   const dataBase = normalizeWorkspacePath(inferDataBaseDir(userWorkspaceRoot.value))
   if (dataBase) {

@@ -89,10 +89,19 @@ export interface CreateFileSharePayload {
   viewer_options?: FileShareViewerOptions;
 }
 
+export type FileShareSourceScope = 'personal' | 'team';
+export type FileShareKind = 'file' | 'directory';
+
 export interface FileShareItem {
   share_id: string;
-  /** 相对分享人工作区根的路径（如 `docs/报表.xlsx`）；弹窗按它拉已有分享、工作空间按它回填文件行。 */
+  /** 相对分享人工作区根（personal）或团队空间根（team）的路径。 */
   rel_path?: string;
+  /** 来源：个人工作区 / 团队空间；老数据缺省按 personal 解释。 */
+  source_scope?: FileShareSourceScope;
+  /** 团队空间 id（source_scope=team 时有值）。 */
+  team_space_id?: string | null;
+  /** 分享的是单文件还是整个目录；老数据缺省按 file 解释。 */
+  share_kind?: FileShareKind;
   /** 内容模式；老数据没有该字段时按 snapshot 解释。 */
   content_mode?: FileShareContentMode;
   viewer_options?: FileShareViewerOptions;
@@ -148,6 +157,12 @@ export interface FileShareMeta {
    * 两边各写一套「哪些算文本」，迟早出现「列表说能看、打开变下载」。
    */
   preview_kind: FilePreviewKind;
+  /** 来源 / 种类：目录分享走独立的「目录整站」视图。 */
+  source_scope?: FileShareSourceScope;
+  share_kind?: FileShareKind;
+  team_space_id?: string | null;
+  /** 目录分享：根目录 index 相对分享根的路径（没有入口页时为 null）。 */
+  entry_path?: string | null;
   /** 是否允许开启 `/site/` 整站同目录资源预览（仅非工作区根目录的 HTML 为 true）。 */
   site_preview_enabled?: boolean;
   /** 分享人本人免密码打开加密 HTML 站点时，后端签发的短期路径令牌（走 `/site-t/{token}/`）。 */
@@ -157,7 +172,7 @@ export interface FileShareMeta {
 }
 
 /** html 进沙箱 iframe；svg/image 用 <img>；pdf 用 iframe；text 拉文本渲染；download 只能下载。 */
-export type FilePreviewKind = 'html' | 'svg' | 'image' | 'pdf' | 'text' | 'download';
+export type FilePreviewKind = 'html' | 'svg' | 'image' | 'pdf' | 'text' | 'download' | 'directory';
 
 export interface FileShareTextResult {
   content: string;
@@ -192,7 +207,12 @@ export async function createFileShare(
 
 /** 我分享出去的文件链接（所有者）。 */
 export async function listFileShares(
-  params: { include_revoked?: boolean; rel_path?: string } = {},
+  params: {
+    include_revoked?: boolean;
+    rel_path?: string;
+    source_scope?: FileShareSourceScope;
+    team_space_id?: string;
+  } = {},
   getHeaders?: AuthHeaders,
 ): Promise<FileShareListResponse> {
   const resp = await request.get<StandardResponse<FileShareListResponse>>(
@@ -283,6 +303,73 @@ export function sharedFileSiteUrl(shareId: string, token?: string): string {
     return `/api/v1/share/file/${encodedId}/site-t/${encodeURIComponent(token)}/`;
   }
   return `/api/v1/share/file/${encodedId}/site/`;
+}
+
+/** 目录分享：相对分享根的一个文件 / 子目录的站内地址（逐段编码，保留 /）。 */
+export function sharedFileSiteAssetUrl(shareId: string, relPath: string, token?: string): string {
+  const base = sharedFileSiteUrl(shareId, token);
+  const encoded = String(relPath || '')
+    .split('/')
+    .filter(Boolean)
+    .map(encodeURIComponent)
+    .join('/');
+  return encoded ? `${base}${encoded}` : base;
+}
+
+/** 目录分享：按 rel_path 的正式下载 URL（走 allow_download 门控 + 下载计数）。 */
+export function sharedFileDirectoryDownloadUrl(shareId: string, relPath: string, token?: string): string {
+  const encoded = String(relPath || '')
+    .split('/')
+    .filter(Boolean)
+    .map(encodeURIComponent)
+    .join('/');
+  const base = `/api/v1/share/file/${encodeURIComponent(shareId)}/download-file/${encoded}`;
+  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+}
+
+export interface FileShareDirectoryEntry {
+  name: string;
+  rel_path: string;
+  is_dir: boolean;
+  size: number;
+  preview_kind: FilePreviewKind;
+  /** 子目录的 index 路径（相对分享根）；无入口页为 null。 */
+  entry_path?: string | null;
+}
+
+export interface FileShareDirectoryResult {
+  path: string;
+  entry_path: string | null;
+  entries: FileShareDirectoryEntry[];
+  truncated: boolean;
+  total: number;
+}
+
+/** 目录分享：列某个相对目录（默认根）的文件清单。 */
+export async function fetchFileShareDirectory(
+  shareId: string,
+  path = '',
+  token?: string,
+): Promise<FileShareDirectoryResult> {
+  const resp = await visitorClient.get<StandardResponse<FileShareDirectoryResult>>(
+    `/api/v1/share/file/${encodeURIComponent(shareId)}/directory`,
+    {
+      params: { path },
+      headers: token ? { 'X-Share-Token': token } : {},
+    },
+  );
+  return resp.data.data;
+}
+
+/** 目录分享：HEAD 探测令牌有效性（不计浏览次数）。 */
+export async function probeFileShareDirectory(
+  shareId: string,
+  token?: string,
+): Promise<void> {
+  await visitorClient.head(`/api/v1/share/file/${encodeURIComponent(shareId)}/directory`, {
+    params: { path: '' },
+    headers: token ? { 'X-Share-Token': token } : {},
+  });
 }
 
 /** 访客用访问密码换短期令牌（可能 401 密码错 / 429 尝试过多 / 404 已失效）。 */

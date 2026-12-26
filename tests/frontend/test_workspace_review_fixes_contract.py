@@ -145,7 +145,7 @@ def test_manage_single_dotfile_drop_and_share_index_seq():
     assert "presentPaths.has(p)" in manage
     # 管理员浏览未授权团队空间时 team_space_id 为空：必须同时认 my_permission 并按路径兜底空间根
     assert "const isTeamSpaceEntry = (item: FsItem) =>" in manage
-    assert "const teamRootPathFromItem = (item: FsItem): string => {" in manage
+    assert "function teamRootPathFromItem(item: FsItem): string {" in manage
     assert "const teamEntries = movable.filter((entry) => isTeamSpaceEntry(entry))" in manage
     assert "const roots = new Set(teamEntries.map((entry) => teamMoveRestrictRoot([entry]) || \"\"))" in manage
     # 清空回收站目标判定必须确认 Event.path 是字符串（旧 Chromium Event 带 path 数组）

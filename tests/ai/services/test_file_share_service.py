@@ -632,36 +632,132 @@ def test_watermark_enabled_migrations_cover_both_tables_on_both_dialects():
     assert '"watermark_enabled" BOOLEAN NOT NULL DEFAULT TRUE' in pg_sql
 
 
-async def test_create_share_rejects_team_space_with_actionable_message(tmp_path: Path, monkeypatch):
-    """团队空间一期不支持链接分享（规格 §3 / §7），且文案要能指导下一步。
+def _team_acl(*, prefixes=None, owner=False, slug="team-a"):
+    """构造一份最小团队 ACL 快照（与 hydrate 之后的 user_info['fs_acl'] 同形）。"""
+    return {
+        "spaces": {
+            "sp-test": {
+                "slug": slug,
+                "name": "团队A",
+                "owner": owner,
+                "prefixes": prefixes or {},
+            }
+        }
+    }
 
-    早期落到「文件不在工作区目录内」，用户看不懂为什么自己的团队文件不能分享。
-    """
-    from app.utils.fs_access import get_team_root, TEAM_ROOT_DIR_NAME
 
+def _team_user_info(acl):
+    return {
+        "user_id": "1",
+        "username": "admin",
+        "role": "user",
+        "fs_acl": acl,
+    }
+
+
+def _patch_team_root(monkeypatch, tmp_path):
+    """把团队根指到临时目录：get_team_root / is_team_fs_path / team_path_permission 同源。"""
+    from app.utils import fs_access
+
+    team_root = tmp_path / "team"
+    team_root.mkdir(parents=True, exist_ok=True)
+    # normalize_fs_path 只认 data 根之内的路径：数据根也一起指到临时目录，
+    # 否则 is_team_fs_path() 会先被判成 None（临时路径在真实 data 根之外）。
+    monkeypatch.setattr(fs_access, "get_data_base_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(fs_access, "get_team_root", lambda base=None: str(team_root))
+    return team_root
+
+
+async def test_create_share_allows_read_member_to_share_team_file(tmp_path: Path, monkeypatch):
+    """只读成员也能分享团队文件：权限门槛是 team_path_permission 的 read/write。"""
     root = tmp_path / "ws"
-    owner = _owner_key()
-    (root / owner / "docs").mkdir(parents=True)
+    (root / _owner_key() / "docs").mkdir(parents=True)
+    _fake_root(monkeypatch, root)
+    team_root = _patch_team_root(monkeypatch, tmp_path)
+    target = team_root / "team-a" / "docs" / "report.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("团队资料", encoding="utf-8")
+    db = _fake_db()
+
+    row = await svc.create_share(
+        db,
+        user_info=_team_user_info(_team_acl(prefixes={"docs": "read"})),
+        raw_path=str(target),
+    )
+
+    assert row.source_scope == "team"
+    assert row.team_space_id == "sp-test"
+    assert row.share_kind == "file"
+    assert row.rel_path == "docs/report.md"
+    db.add.assert_called_once()
+
+
+async def test_create_share_rejects_team_file_without_read_permission(tmp_path: Path, monkeypatch):
+    """有可进入（祖先）语义但无内容读权限 → 不能分享。"""
+    root = tmp_path / "ws"
+    (root / _owner_key() / "docs").mkdir(parents=True)
+    _fake_root(monkeypatch, root)
+    team_root = _patch_team_root(monkeypatch, tmp_path)
+    target = team_root / "team-a" / "docs" / "report.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("团队资料", encoding="utf-8")
+    db = _fake_db()
+
+    with pytest.raises(svc.FileShareTargetError, match="读权限"):
+        await svc.create_share(
+            db,
+            user_info=_team_user_info(_team_acl(prefixes={"other": "read"})),
+            raw_path=str(target),
+        )
+    db.add.assert_not_called()
+
+
+async def test_create_share_team_directory_forces_live_and_records_kind(tmp_path: Path, monkeypatch):
+    """团队目录分享：share_kind=directory，content_mode 强制 live，rel_path 是相对空间根。"""
+    root = tmp_path / "ws"
+    (root / _owner_key() / "docs").mkdir(parents=True)
+    _fake_root(monkeypatch, root)
+    team_root = _patch_team_root(monkeypatch, tmp_path)
+    target = team_root / "team-a" / "site"
+    target.mkdir(parents=True)
+    (target / "index.html").write_text("<h1>hi</h1>", encoding="utf-8")
+    db = _fake_db()
+
+    row = await svc.create_share(
+        db,
+        user_info=_team_user_info(_team_acl(prefixes={"site": "read"})),
+        raw_path=str(target),
+        content_mode="snapshot",
+    )
+
+    assert row.share_kind == "directory"
+    assert row.content_mode == "live"
+    assert row.rel_path == "site"
+    assert row.file_name == "site"
+    assert row.file_size == 0
+    assert row.content_sha256 is None
+
+
+async def test_create_share_personal_directory_is_supported(tmp_path: Path, monkeypatch):
+    """个人工作区的目录也支持分享（用户已确认范围）。"""
+    root = tmp_path / "ws"
+    target = root / _owner_key() / "site"
+    target.mkdir(parents=True)
+    (target / "index.html").write_text("<h1>hi</h1>", encoding="utf-8")
     _fake_root(monkeypatch, root)
     db = _fake_db()
 
-    team_dir = Path(get_team_root()) / "pytest-team-share"
-    team_dir.mkdir(parents=True, exist_ok=True)
-    victim = team_dir / "report.md"
-    victim.write_text("团队资料", encoding="utf-8")
-    try:
-        with pytest.raises(svc.FileShareTargetError, match="团队空间暂不支持链接分享"):
-            await svc.create_share(
-                db,
-                user_info={"user_id": 1, "username": "admin"},
-                raw_path=str(victim),
-            )
-        db.add.assert_not_called()
-    finally:
-        victim.unlink(missing_ok=True)
-        team_dir.rmdir()
-        # 护栏：只可能清自己命名空间下的目录
-        assert TEAM_ROOT_DIR_NAME in str(team_dir)
+    row = await svc.create_share(
+        db,
+        user_info={"user_id": "1", "username": "admin"},
+        raw_path=str(target),
+    )
+
+    assert row.source_scope == "personal"
+    assert row.team_space_id is None
+    assert row.share_kind == "directory"
+    assert row.content_mode == "live"
+    assert row.rel_path == "site"
 
 
 async def test_get_share_rejects_case_mismatch():
@@ -1466,3 +1562,624 @@ def test_hide_name_generic_name_reaches_response_headers():
     assert "filename*=UTF-8''%E5%85%B1%E4%BA%AB%E6%96%87%E4%BB%B6.xlsx" in disposition
     assert "报表" not in disposition  # 原文件名不得从响应头漏出去
     assert "%E5%85%B1%E4%BA%AB" in _preview_headers(meta)["Content-Disposition"]
+
+
+# ---------------------------------------------------------------------------
+# 团队 / 目录分享：归一与 meta
+# ---------------------------------------------------------------------------
+
+
+def test_normalize_share_kind_and_source_scope():
+    assert svc.normalize_share_kind(None) == "file"
+    assert svc.normalize_share_kind("directory") == "directory"
+    assert svc.normalize_share_kind("bogus") == "file"
+    assert svc.normalize_source_scope(None) == "personal"
+    assert svc.normalize_source_scope("team") == "team"
+    assert svc.normalize_source_scope("bogus") == "personal"
+
+
+def test_directory_meta_preview_kind_and_scope_fields():
+    row = _make_row(
+        share_kind="directory",
+        source_scope="team",
+        team_space_id="sp-1",
+        file_name="站点",
+        file_ext="",
+        mime_type="",
+    )
+    meta = svc.build_download_meta(row)
+    assert meta["preview_kind"] == "directory"
+    assert meta["share_kind"] == "directory"
+    assert meta["source_scope"] == "team"
+    assert meta["team_space_id"] == "sp-1"
+    assert meta["site_preview_enabled"] is False
+
+
+def test_file_meta_defaults_to_personal_file_scope():
+    meta = svc.build_download_meta(_make_row())
+    assert meta["share_kind"] == "file"
+    assert meta["source_scope"] == "personal"
+    assert meta["team_space_id"] is None
+
+
+# ---------------------------------------------------------------------------
+# 撤权即失效：访客闸门按分享人当前读权限复核
+# ---------------------------------------------------------------------------
+
+
+def _team_row(**overrides):
+    base = {
+        "source_scope": "team",
+        "team_space_id": "sp-test",
+        "rel_path": "docs/report.md",
+        "share_kind": "file",
+        "workspace_key": "admin__1",
+        "file_name": "report.md",
+        "file_ext": ".md",
+        "file_size": 5,
+    }
+    base.update(overrides)
+    return _make_row(**base)
+
+
+async def _stub_team_guest(monkeypatch, row, *, prefixes, slug="team-a", status=1):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import app.services.fs_share_access as access_mod
+
+    monkeypatch.setattr(svc, "get_share", AsyncMock(return_value=row))
+    monkeypatch.setattr(conv_share, "is_owner_active", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        svc,
+        "_load_team_share_space",
+        AsyncMock(return_value=SimpleNamespace(slug=slug, status=status)),
+    )
+    monkeypatch.setattr(
+        svc,
+        "_load_share_owner_identity",
+        AsyncMock(return_value={"user_id": 1, "role": "user"}),
+    )
+    monkeypatch.setattr(
+        access_mod,
+        "load_acl_snapshot",
+        AsyncMock(return_value=_team_acl(prefixes=prefixes, slug=slug)),
+    )
+
+
+@pytest.mark.asyncio
+async def test_require_reachable_team_share_passes_with_current_read_permission(
+    tmp_path: Path, monkeypatch
+):
+    team_root = _patch_team_root(monkeypatch, tmp_path)
+    target = team_root / "team-a" / "docs" / "report.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("x", encoding="utf-8")
+    row = _team_row()
+    await _stub_team_guest(monkeypatch, row, prefixes={"docs": "read"})
+
+    resolved = await svc._require_reachable(_fake_db(), "sid-test")
+    assert resolved is row
+
+
+@pytest.mark.asyncio
+async def test_require_reachable_team_share_fails_after_read_permission_revoked(
+    tmp_path: Path, monkeypatch
+):
+    team_root = _patch_team_root(monkeypatch, tmp_path)
+    target = team_root / "team-a" / "docs" / "report.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("x", encoding="utf-8")
+    row = _team_row()
+    # 授权被收回：快照里只剩别的前缀 → team_path_permission == None。
+    await _stub_team_guest(monkeypatch, row, prefixes={"other": "read"})
+
+    with pytest.raises(svc.FileShareNotFoundError):
+        await svc._require_reachable(_fake_db(), "sid-test")
+
+
+@pytest.mark.asyncio
+async def test_require_reachable_team_share_fails_when_space_disabled(
+    tmp_path: Path, monkeypatch
+):
+    team_root = _patch_team_root(monkeypatch, tmp_path)
+    target = team_root / "team-a" / "docs" / "report.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("x", encoding="utf-8")
+    row = _team_row()
+    await _stub_team_guest(monkeypatch, row, prefixes={"docs": "read"}, status=0)
+
+    with pytest.raises(svc.FileShareNotFoundError):
+        await svc._require_reachable(_fake_db(), "sid-test")
+
+
+@pytest.mark.asyncio
+async def test_require_reachable_team_directory_uses_directory_permission(
+    tmp_path: Path, monkeypatch
+):
+    team_root = _patch_team_root(monkeypatch, tmp_path)
+    site = team_root / "team-a" / "site"
+    site.mkdir(parents=True)
+    (site / "index.html").write_text("<h1>x</h1>", encoding="utf-8")
+    row = _team_row(rel_path="site", share_kind="directory", file_name="site")
+    await _stub_team_guest(monkeypatch, row, prefixes={"site": "read"})
+
+    assert (await svc._require_reachable(_fake_db(), "sid-test")) is row
+
+
+# ---------------------------------------------------------------------------
+# 目录分享：清单与 /site/ 取文件
+# ---------------------------------------------------------------------------
+
+
+def _seed_directory_share_tree(tmp_path: Path, monkeypatch):
+    from app.services.ai.runtime.agentscope.workspace import resolve_workspace_user_key
+
+    root = tmp_path / "ws"
+    site = root / resolve_workspace_user_key(user_id=1, user_name="admin") / "site"
+    (site / "css").mkdir(parents=True)
+    (site / "index.html").write_text("<h1>站点</h1>", encoding="utf-8")
+    (site / "css" / "a.css").write_text("body{}", encoding="utf-8")
+    (site / "cover.png").write_bytes(b"png")
+    (site / ".env").write_text("SECRET=1", encoding="utf-8")
+    (site / ".trash").mkdir()
+    _fake_root(monkeypatch, root)
+    row = _make_row(
+        share_kind="directory",
+        source_scope="personal",
+        rel_path="site",
+        file_name="site",
+        file_ext="",
+        mime_type="",
+        content_mode="live",
+        file_size=0,
+        access_mode="public",
+    )
+    _patch_guest_gate(monkeypatch, row)
+    return row, site
+
+
+@pytest.mark.asyncio
+async def test_list_directory_share_lists_entries_and_hides_blocked(tmp_path: Path, monkeypatch):
+    row, _site = _seed_directory_share_tree(tmp_path, monkeypatch)
+
+    data = await svc.list_directory_share(_fake_db(), share_id=row.share_id)
+
+    assert data["path"] == ""
+    assert data["entry_path"] == "index.html"
+    names = [item["name"] for item in data["entries"]]
+    assert names == ["css", "cover.png", "index.html"]
+    assert ".env" not in names and ".trash" not in names
+    assert data["entries"][0]["is_dir"] is True
+    assert data["entries"][0]["entry_path"] is None
+    file_item = next(item for item in data["entries"] if item["name"] == "index.html")
+    assert file_item["preview_kind"] == "html"
+
+
+@pytest.mark.asyncio
+async def test_list_directory_share_supports_subdirectory(tmp_path: Path, monkeypatch):
+    row, _site = _seed_directory_share_tree(tmp_path, monkeypatch)
+
+    data = await svc.list_directory_share(_fake_db(), share_id=row.share_id, rel_path="css")
+
+    assert data["path"] == "css"
+    assert [item["name"] for item in data["entries"]] == ["a.css"]
+
+
+@pytest.mark.asyncio
+async def test_list_directory_share_rejects_traversal(tmp_path: Path, monkeypatch):
+    row, _site = _seed_directory_share_tree(tmp_path, monkeypatch)
+
+    with pytest.raises(svc.FileShareSiteError):
+        await svc.list_directory_share(_fake_db(), share_id=row.share_id, rel_path="../")
+
+
+@pytest.mark.asyncio
+async def test_resolve_site_asset_directory_root_serves_index(tmp_path: Path, monkeypatch):
+    row, site = _seed_directory_share_tree(tmp_path, monkeypatch)
+
+    abs_path, meta, asset_root = await svc.resolve_site_asset(
+        _fake_db(), share_id=row.share_id, rel_path="", token=None, viewer_user_id=None
+    )
+
+    assert abs_path == str((site / "index.html").resolve())
+    assert meta["_is_entry"] is True
+    assert meta["preview_kind"] == "html"
+    assert asset_root == str(site.resolve())
+
+
+@pytest.mark.asyncio
+async def test_resolve_site_asset_directory_nested_file_and_traversal(tmp_path: Path, monkeypatch):
+    row, site = _seed_directory_share_tree(tmp_path, monkeypatch)
+    db = _fake_db()
+
+    abs_path, _meta, _root = await svc.resolve_site_asset(
+        db, share_id=row.share_id, rel_path="css/a.css", token=None, viewer_user_id=None
+    )
+    assert abs_path == str((site / "css" / "a.css").resolve())
+
+    with pytest.raises(svc.FileShareSiteError):
+        await svc.resolve_site_asset(
+            db, share_id=row.share_id, rel_path="../outside.txt", token=None, viewer_user_id=None
+        )
+
+
+@pytest.mark.asyncio
+async def test_resolve_site_asset_directory_without_index_has_no_entry(tmp_path: Path, monkeypatch):
+    row, site = _seed_directory_share_tree(tmp_path, monkeypatch)
+    (site / "index.html").unlink()
+
+    with pytest.raises(svc.FileShareSiteError):
+        await svc.resolve_site_asset(
+            _fake_db(), share_id=row.share_id, rel_path="", token=None, viewer_user_id=None
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_share_team_file_admin_falls_back_to_slug_lookup(tmp_path: Path, monkeypatch):
+    """管理员没被授权这个空间、快照里也没有它时，按磁盘 slug 反查 space_id 后仍可分享。"""
+    root = tmp_path / "ws"
+    (root / _owner_key() / "docs").mkdir(parents=True)
+    _fake_root(monkeypatch, root)
+    team_root = _patch_team_root(monkeypatch, tmp_path)
+    target = team_root / "team-a" / "docs" / "report.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("团队资料", encoding="utf-8")
+
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    space_result = MagicMock()
+    space_result.scalar_one_or_none.return_value = SimpleNamespace(
+        id="sp-admin", slug="team-a", status=1
+    )
+    db = _fake_db()
+    db.execute = AsyncMock(return_value=space_result)
+
+    row = await svc.create_share(
+        db,
+        user_info={
+            "user_id": "1",
+            "username": "admin",
+            "role": "admin",
+            "fs_acl": {"spaces": {}},
+        },
+        raw_path=str(target),
+    )
+
+    assert row.source_scope == "team"
+    assert row.team_space_id == "sp-admin"
+    assert row.rel_path == "docs/report.md"
+
+
+# ---------------------------------------------------------------------------
+# review 回归：目录分享的软链 / 保留项 / owner site token / fail-closed
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_directory_site_asset_rejects_symlink_to_blocked_file(
+    tmp_path: Path, monkeypatch
+):
+    """`harmless.txt -> .env`：字面路径合法，但真实路径是点文件，必须拒绝。"""
+    row, site = _seed_directory_share_tree(tmp_path, monkeypatch)
+    (site / "harmless.txt").symlink_to(site / ".env")
+
+    with pytest.raises(svc.FileShareSiteError):
+        await svc.resolve_site_asset(
+            _fake_db(), share_id=row.share_id, rel_path="harmless.txt",
+            token=None, viewer_user_id=None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_list_directory_share_rejects_symlink_subdirectory(
+    tmp_path: Path, monkeypatch
+):
+    row, site = _seed_directory_share_tree(tmp_path, monkeypatch)
+    (site / "link").symlink_to(site / "css", target_is_directory=True)
+
+    with pytest.raises(svc.FileShareSiteError):
+        await svc.list_directory_share(_fake_db(), share_id=row.share_id, rel_path="link")
+
+
+@pytest.mark.asyncio
+async def test_create_share_rejects_directory_whose_rel_path_is_blocked(
+    tmp_path: Path, monkeypatch
+):
+    """`.git` / `.trash` 这种保留目录不能当目录分享根（内部相对路径检查拦不住根）。"""
+    root = tmp_path / "ws"
+    target = root / _owner_key() / ".git"
+    target.mkdir(parents=True)
+    (target / "config").write_text("[core]", encoding="utf-8")
+    _fake_root(monkeypatch, root)
+    db = _fake_db()
+
+    with pytest.raises(svc.FileShareTargetError):
+        await svc.create_share(
+            db,
+            user_info={"user_id": "1", "username": "admin"},
+            raw_path=str(target),
+        )
+    db.add.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_list_directory_share_rejects_blocked_share_root(
+    tmp_path: Path, monkeypatch
+):
+    """老数据 / 手工构造的 `.git` 分享根，即使已落库也不能被列出来。"""
+    from types import SimpleNamespace
+
+    root = tmp_path / "ws"
+    target = root / _owner_key() / ".git"
+    target.mkdir(parents=True)
+    (target / "config").write_text("[core]", encoding="utf-8")
+    _fake_root(monkeypatch, root)
+    row = _make_row(
+        share_kind="directory", rel_path=".git", file_name=".git",
+        file_ext="", mime_type="", content_mode="live", file_size=0,
+    )
+    _patch_guest_gate(monkeypatch, row)
+
+    with pytest.raises(svc.FileShareNotFoundError):
+        await svc.list_directory_share(_fake_db(), share_id=row.share_id)
+
+
+@pytest.mark.asyncio
+async def test_directory_share_owner_gets_site_token_without_root_index(
+    tmp_path: Path, monkeypatch
+):
+    """根无 index 也可能点进子目录 index；owner 的 iframe 需要 site_token 才不 401。"""
+    row, site = _seed_directory_share_tree(tmp_path, monkeypatch)
+    (site / "index.html").unlink()
+    row.access_mode = "secret"
+    monkeypatch.setattr(
+        conv_share, "issue_access_token", lambda *a, **k: ("owner-site-token", 60)
+    )
+
+    meta = await svc.publish_public_meta(
+        _fake_db(), row.share_id, viewer_user_id="1"
+    )
+
+    assert meta["site_preview_enabled"] is False
+    assert meta.get("site_token") == "owner-site-token"
+
+
+@pytest.mark.asyncio
+async def test_require_reachable_team_db_error_becomes_not_found(monkeypatch):
+    """团队空间查询抛错要 fail-closed 成 404，不能让访客收到 500。"""
+    from unittest.mock import AsyncMock
+
+    row = _team_row()
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(svc, "get_share", AsyncMock(return_value=row))
+    monkeypatch.setattr(conv_share, "is_owner_active", AsyncMock(return_value=True))
+    monkeypatch.setattr(svc, "_resolve_team_share_abs_path", boom)
+
+    with pytest.raises(svc.FileShareNotFoundError):
+        await svc._require_reachable(_fake_db(), "sid-test")
+
+
+@pytest.mark.asyncio
+async def test_update_content_mode_directory_still_checks_active_status(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    row = _make_row(
+        share_kind="directory", status="revoked", content_mode="live",
+        file_ext="", mime_type="", file_size=0,
+    )
+    monkeypatch.setattr(svc, "get_share", AsyncMock(return_value=row))
+
+    with pytest.raises(svc.FileShareConflictError):
+        await svc.update_content_mode(
+            _fake_db(), user_id="1", share_id=row.share_id, content_mode="live"
+        )
+
+
+def test_directory_scan_keeps_directory_priority_when_truncated(tmp_path, monkeypatch):
+    """超过 500 条只留前 N：仍必须是「目录优先 + 按名排序」后的前 N，不是 scandir 前 N。"""
+    root = tmp_path / "scan"
+    root.mkdir()
+    for i in range(5):
+        (root / f"f{i:04}.txt").write_text("x", encoding="utf-8")
+    (root / "a-dir").mkdir()
+    monkeypatch.setattr(svc, "DIRECTORY_LIST_LIMIT", 2)
+
+    scanned = svc._scan_directory_entries(str(root), str(root))
+
+    assert [item["name"] for item in scanned["entries"]] == ["a-dir", "f0000.txt"]
+    assert scanned["truncated"] is True
+    assert scanned["total"] == 6
+
+
+@pytest.mark.asyncio
+async def test_directory_share_root_replaced_by_symlink_to_blocked_dir_is_unreachable(
+    tmp_path: Path, monkeypatch
+):
+    """row.rel_path 是合法的 site，但 site 被换成 -> .trash 的软链：所有访客通路都要不可达。"""
+    import shutil
+
+    row, site = _seed_directory_share_tree(tmp_path, monkeypatch)
+    owner_dir = site.parent
+    shutil.rmtree(site)
+    blocked_dir = owner_dir / ".trash"
+    blocked_dir.mkdir()
+    (blocked_dir / "deleted-secret.md").write_text("secret", encoding="utf-8")
+    site.symlink_to(blocked_dir, target_is_directory=True)
+
+    with pytest.raises(svc.FileShareNotFoundError):
+        await svc.list_directory_share(_fake_db(), share_id=row.share_id)
+
+    # 统一闸门：meta 也不能还回 200 / 入口信息
+    with pytest.raises(svc.FileShareNotFoundError):
+        await svc.publish_public_meta(_fake_db(), row.share_id)
+
+
+# ---------------------------------------------------------------------------
+# 目录条目下载：独立的按 rel_path 下载通路 + allow_download 服务端门控
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_resolve_directory_download_returns_entry_and_counts(tmp_path: Path, monkeypatch):
+    row, site = _seed_directory_share_tree(tmp_path, monkeypatch)
+    db = _fake_db()
+
+    abs_path, meta = await svc.resolve_directory_download(
+        db, share_id=row.share_id, rel_path="cover.png",
+        token=None, viewer_user_id=None,
+    )
+
+    assert abs_path == str((site / "cover.png").resolve())
+    assert meta["file_name"] == "cover.png"
+    assert meta["file_size"] == 3
+    db.commit.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_resolve_directory_download_respects_allow_download(tmp_path: Path, monkeypatch):
+    row, _site = _seed_directory_share_tree(tmp_path, monkeypatch)
+    row.viewer_options = {"allow_download": False}
+
+    with pytest.raises(svc.FileShareDownloadDisabledError):
+        await svc.resolve_directory_download(
+            _fake_db(), share_id=row.share_id, rel_path="cover.png",
+            token=None, viewer_user_id=None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_directory_site_blocks_download_only_file_when_download_disabled(
+    tmp_path: Path, monkeypatch
+):
+    row, site = _seed_directory_share_tree(tmp_path, monkeypatch)
+    (site / "report.zip").write_bytes(b"PK")
+    row.viewer_options = {"allow_download": False}
+    db = _fake_db()
+
+    with pytest.raises(svc.FileShareDownloadDisabledError):
+        await svc.resolve_site_asset(
+            db, share_id=row.share_id, rel_path="report.zip", token=None, viewer_user_id=None
+        )
+
+    # 站点自己的静态资源仍然可读（否则打开 HTML 会坏），不能在关下载时一起拦。
+    abs_path, _meta, _root = await svc.resolve_site_asset(
+        db, share_id=row.share_id, rel_path="css/a.css", token=None, viewer_user_id=None
+    )
+    assert abs_path.endswith("/css/a.css")
+
+
+@pytest.mark.asyncio
+async def test_create_share_team_single_file_rejects_blocked_trash(tmp_path: Path, monkeypatch):
+    """团队单文件分享也属于团队分支：点段 / .trash 等保留项不能因 owner 权限而放行。"""
+    root = tmp_path / "ws"
+    (root / _owner_key() / "docs").mkdir(parents=True)
+    _fake_root(monkeypatch, root)
+    team_root = _patch_team_root(monkeypatch, tmp_path)
+    target = team_root / "team-a" / ".trash" / "deleted-report.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("deleted but secret", encoding="utf-8")
+
+    with pytest.raises(svc.FileShareTargetError, match="不可分享"):
+        await svc.create_share(
+            _fake_db(),
+            user_info=_team_user_info(_team_acl(owner=True)),
+            raw_path=str(target),
+        )
+
+
+def test_directory_hide_name_uses_directory_placeholder():
+    row = _make_row(
+        share_kind="directory",
+        file_name="秘密目录",
+        file_ext="",
+        mime_type="",
+        viewer_options={"hide_name": True},
+    )
+    meta = svc.build_download_meta(row)
+    assert meta["file_name"] == "共享目录"
+
+
+@pytest.mark.asyncio
+async def test_create_share_rejects_personal_symlink_directory(tmp_path: Path, monkeypatch):
+    """个人相对路径指向软链目录时，必须在创建阶段就拦截（与访客侧根校验同口径）。"""
+    root = tmp_path / "ws"
+    user_root = root / _owner_key()
+    real_dir = user_root / "real_site"
+    real_dir.mkdir(parents=True)
+    link_dir = user_root / "link_site"
+    link_dir.symlink_to(real_dir, target_is_directory=True)
+    _fake_root(monkeypatch, root)
+
+    with pytest.raises(svc.FileShareTargetError, match="软链"):
+        await svc.create_share(
+            _fake_db(),
+            user_info={"user_id": "1", "username": "admin"},
+            raw_path="link_site",
+        )
+
+
+@pytest.mark.asyncio
+async def test_has_conflicting_share_personal_filters_by_personal_scope():
+    """个人 HTML 站点做冲突检查时必须限定 source_scope=personal，避免被同用户团队分享误拦。"""
+    from unittest.mock import AsyncMock, MagicMock
+
+    captured = {}
+
+    async def fake_execute(stmt):
+        captured["sql"] = str(stmt.compile())
+        res = MagicMock()
+        res.scalars.return_value.all.return_value = []
+        return res
+
+    db = _fake_db()
+    db.execute = AsyncMock(side_effect=fake_execute)
+    row = _make_row(source_scope="personal", rel_path="docs/index.html")
+
+    has_conflict = await svc._has_conflicting_share(db, row=row, rel_path="docs/app.js")
+    assert has_conflict is False
+    assert "source_scope" in captured["sql"]
+
+
+@pytest.mark.asyncio
+async def test_list_directory_share_counts_view_only_for_root_without_index(
+    tmp_path: Path, monkeypatch
+):
+    """无 index.html 的纯清单目录在根目录 GET 时计浏览次数；有 index.html 时交由 /site/ 计数。"""
+    row, site = _seed_directory_share_tree(tmp_path, monkeypatch)
+    (site / "index.html").unlink()
+    db = _fake_db()
+
+    await svc.list_directory_share(db, share_id=row.share_id, rel_path="", count=True)
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_mark_source_state_batches_team_space_queries(tmp_path: Path, monkeypatch):
+    """多条团队分享的 mark_source_state 只批量查一次团队空间表，避免 N+1。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    team_root = _patch_team_root(monkeypatch, tmp_path)
+    (team_root / "team-a" / "docs").mkdir(parents=True)
+    (team_root / "team-a" / "docs" / "a.md").write_text("a", encoding="utf-8")
+    (team_root / "team-a" / "docs" / "b.md").write_text("b", encoding="utf-8")
+
+    space = SimpleNamespace(id="sp-1", slug="team-a", status=1)
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [space]
+    db = _fake_db()
+    db.execute = AsyncMock(return_value=result)
+
+    rows = [
+        _team_row(share_id="s1", team_space_id="sp-1", rel_path="docs/a.md", file_size=1),
+        _team_row(share_id="s2", team_space_id="sp-1", rel_path="docs/b.md", file_size=1),
+    ]
+    states = await svc.mark_source_state(db, rows)
+    assert states["s1"]["source_missing"] is False
+    assert states["s2"]["source_missing"] is False
+    assert db.execute.await_count == 1

@@ -336,3 +336,89 @@ async def test_oversized_site_asset_returns_413(tmp_path, monkeypatch):
         resp = await client.get("/api/v1/share/file/sid-1/site/app.js")
 
     assert resp.status_code == 413
+
+
+@pytest.mark.asyncio
+async def test_directory_download_endpoint_returns_403_when_download_disabled(monkeypatch):
+    """目录下载必须把 FileShareDownloadDisabledError 映射 403，不能落进 410/500。"""
+    from app.services import file_share_service as svc
+
+    async def denied(*_args, **_kwargs):
+        raise svc.FileShareDownloadDisabledError("分享人未开放下载")
+
+    monkeypatch.setattr(svc, "resolve_directory_download", denied)
+    async with await _client() as client:
+        resp = await client.get("/api/v1/share/file/sid-1/download-file/report.zip")
+
+    assert resp.status_code == 403
+    assert "未开放下载" in resp.text
+
+
+@pytest.mark.asyncio
+async def test_directory_site_sandboxes_and_attaches_active_xml_documents(tmp_path, monkeypatch):
+    """目录分享放开扩展名白名单后，.rdf / .xslt 等 +xml 活跃文档必须强制 sandbox CSP + attachment。"""
+    from app.services import file_share_service as svc
+
+    site = tmp_path / "site"
+    site.mkdir()
+    rdf = site / "evil.rdf"
+    rdf.write_text("<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'/>", encoding="utf-8")
+
+    async def fake_resolve(_db, *, share_id, rel_path, token, viewer_user_id, count=False):
+        return (
+            str(rdf),
+            {
+                "share_id": share_id,
+                "share_kind": "directory",
+                "file_name": "evil.rdf",
+                "file_ext": ".rdf",
+                "mime_type": "application/rdf+xml",
+                "preview_kind": "download",
+                "_is_entry": True,
+                "_force_attachment": True,
+            },
+            str(site),
+        )
+
+    monkeypatch.setattr(svc, "resolve_site_asset", fake_resolve)
+    async with await _client() as client:
+        resp = await client.get("/api/v1/share/file/sid-1/site/evil.rdf")
+
+    assert resp.status_code == 200
+    assert resp.headers.get("content-security-policy") == "sandbox; default-src 'none'"
+    assert resp.headers.get("content-disposition", "").startswith("attachment;")
+
+
+@pytest.mark.asyncio
+async def test_directory_download_maps_site_path_errors_to_404_without_leaking_detail(monkeypatch):
+    """目录下载遇越界 / 软链 / 不存在必须统一 404，不能以 410 + 内部原因泄露目录结构。"""
+    from app.services import file_share_service as svc
+
+    async def blocked(*_args, **_kwargs):
+        raise svc.FileShareSiteError("资源路径包含软链")
+
+    monkeypatch.setattr(svc, "resolve_directory_download", blocked)
+    async with await _client() as client:
+        resp = await client.get("/api/v1/share/file/sid-1/download-file/link.txt")
+
+    assert resp.status_code == 404
+    assert "软链" not in resp.text
+
+
+@pytest.mark.asyncio
+async def test_directory_list_endpoint_supports_head_without_counting(monkeypatch):
+    """HEAD /{share_id}/directory 用于访客页探测令牌，不得计浏览次数。"""
+    from app.services import file_share_service as svc
+
+    seen = {}
+
+    async def fake_list(_db, *, share_id, rel_path="", token=None, viewer_user_id=None, count=False):
+        seen["count"] = count
+        return {"path": rel_path, "entry_path": None, "entries": [], "truncated": False, "total": 0}
+
+    monkeypatch.setattr(svc, "list_directory_share", fake_list)
+    async with await _client() as client:
+        resp = await client.head("/api/v1/share/file/sid-1/directory")
+
+    assert resp.status_code == 200
+    assert seen["count"] is False

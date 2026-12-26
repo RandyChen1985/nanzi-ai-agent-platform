@@ -359,3 +359,25 @@ async def _async_return(value):
     return value
 
 
+
+
+@pytest.mark.asyncio
+async def test_conflicting_directory_share_blocks_descendant_asset():
+    """同空间目录分享是祖先路径：它的加密 / 失效也必须拦住院落里的子资源。"""
+    row = _row()
+    directory = _row(
+        share_id="sid-dir", rel_path="demo", share_kind="directory", access_mode="secret"
+    )
+    assert await svc._has_conflicting_share(
+        _FakeDb([directory]), row=row, rel_path="demo/secret.html"
+    )
+
+    public_directory = _row(
+        share_id="sid-dir-public", rel_path="demo", share_kind="directory"
+    )
+    assert not await svc._has_conflicting_share(
+        _FakeDb([public_directory]), row=row, rel_path="demo/secret.html"
+    )
+    assert not await svc._has_conflicting_share(
+        _FakeDb([directory]), row=row, rel_path="other/secret.html"
+    )

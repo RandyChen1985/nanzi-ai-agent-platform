@@ -79,7 +79,7 @@
                     {{ group.fileName }}
                   </p>
                   <p class="mt-0.5 flex flex-wrap items-center gap-1 text-[10.5px] text-gray-400">
-                    <span class="truncate" :title="group.relPath">{{ parentLabel(group.relPath) }}</span>
+                    <span class="truncate" :title="group.relPath">{{ group.isTeam ? '团队空间 · ' : '' }}{{ group.isDirectory ? `目录 · ${group.relPath}` : parentLabel(group.relPath) }}</span>
                     <span>·</span>
                     <span>{{ group.items.length }} 条</span>
                     <!-- 状态必须写在分组头上：「N 条」不带状态时，顶部「1 条生效中」
@@ -113,16 +113,16 @@
               </button>
 
               <div v-if="openGroupKey === group.key" class="border-t border-gray-100 bg-gray-50/60 px-3 py-2 dark:border-gray-800 dark:bg-gray-800/30">
-                <div class="mb-2 flex flex-wrap gap-1.5">
+                <div v-if="!group.isTeam" class="mb-2 flex flex-wrap gap-1.5">
                   <button
                     type="button"
                     class="rounded-md border border-primary/25 bg-primary/5 px-2 py-1 text-[11px] font-bold text-primary hover:bg-primary/10"
-                    @click="emit('go', group.relPath)"
+                    @click="emit('go', group.relPath, group.isDirectory)"
                   >在目录中打开</button>
                   <button
                     type="button"
                     class="rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] font-semibold text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300"
-                    @click="emit('create', group.relPath)"
+                    @click="emit('create', group.relPath, group.isDirectory)"
                   >再分享一条</button>
                 </div>
                 <ShareRow
@@ -175,6 +175,10 @@ interface ShareGroup {
   key: string
   relPath: string
   fileName: string
+  /** 团队空间分享：清单里不提供「在目录中打开 / 再分享一条」（那两个动作只认本人工作区路径）。 */
+  isTeam: boolean
+  /** 目录分享固定 live，不提供「切回快照」（后端 409）。 */
+  isDirectory: boolean
   items: FileShareItem[]
   /** 该文件有几条生效中 / 已失效的链接。分组头上直接标出来——只写「N 条」的话，
    *  顶部写着「1 条生效中」而每一组都是「1 条」，用户根本对不出是哪一条。 */
@@ -201,8 +205,8 @@ const emit = defineEmits<{
   (e: 'copy', item: FileShareItem, kind: 'info' | 'url'): void
   (e: 'revoke', shareId: string): void
   (e: 'toggle-mode', shareId: string, mode: 'snapshot' | 'live'): void
-  (e: 'go', relPath: string): void
-  (e: 'create', relPath: string): void
+  (e: 'go', relPath: string, isDirectory: boolean): void
+  (e: 'create', relPath: string, isDirectory: boolean): void
 }>()
 
 /** 单条链接卡片：分组与平铺两种形态共用，写成局部组件避免模板重复一遍。 */
@@ -283,7 +287,7 @@ const ShareRow = defineComponent({
             title: '改成实时后，对方就能看到最新内容，不必重新发链接',
             onClick: () => rowEmit('toggle-mode', 'live'),
           }, '改为实时跟随'))
-        } else if (live) {
+        } else if (live && item.share_kind !== 'directory') {
           ops.push(h('button', {
             type: 'button',
             class: 'rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-50',
@@ -345,17 +349,24 @@ const groups = computed<ShareGroup[]>(() => {
   const map = new Map<string, ShareGroup>()
   for (const row of props.items) {
     const relPath = String(row.rel_path || row.file_name || '')
-    let group = map.get(relPath)
+    const scope = row.source_scope || 'personal'
+    const space = row.team_space_id || ''
+    const kind = row.share_kind || 'file'
+    // 同名路径可能同时是个人文件与团队文件、文件与目录：分组 key 必须带完整身份。
+    const groupKey = `${scope}|${space}|${kind}|${relPath}`
+    let group = map.get(groupKey)
     if (!group) {
       group = {
-        key: relPath,
+        key: groupKey,
         relPath,
         fileName: row.file_name || '未命名文件',
+        isTeam: scope === 'team',
+        isDirectory: kind === 'directory',
         items: [],
         activeCount: 0,
         inactiveCount: 0,
       }
-      map.set(relPath, group)
+      map.set(groupKey, group)
     }
     group.items.push(row)
   }

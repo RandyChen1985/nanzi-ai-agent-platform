@@ -41,7 +41,7 @@ import unicodedata
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.file_share import FileShare
@@ -111,6 +111,24 @@ SVG_SANDBOX_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame
 
 #: 内容模式：``snapshot`` 冻结指纹（历史语义，默认），``live`` 跟随源文件最新内容。
 CONTENT_MODES: Tuple[str, ...] = ("snapshot", "live")
+
+#: 分享来源：个人工作区（历史语义，默认）或团队空间（2026-12-26 起）。
+SHARE_SCOPES: Tuple[str, ...] = ("personal", "team")
+
+#: 分享目标：单文件，或整目录（整站式：index.html 优先，否则文件清单）。
+SHARE_KINDS: Tuple[str, ...] = ("file", "directory")
+
+
+def normalize_source_scope(raw: Any) -> str:
+    """把来源归一成 personal / team；没有该字段的历史行一律按 personal 解释。"""
+    value = str(raw or "").strip().lower()
+    return value if value in SHARE_SCOPES else "personal"
+
+
+def normalize_share_kind(raw: Any) -> str:
+    """把分享目标归一成 file / directory；没有该字段的历史行一律按 file 解释。"""
+    value = str(raw or "").strip().lower()
+    return value if value in SHARE_KINDS else "file"
 
 #: 访客页展示项的默认值，即「标准页」：7 个开关里只有 ``allow_download`` 默认开着。
 #:
@@ -358,6 +376,202 @@ def resolve_share_abs_path(*, workspace_root: str, workspace_key: str, rel_path:
     return candidate
 
 
+# ---------------------------------------------------------------------------
+# 团队空间分享：目标解析与权限复核
+#
+# 团队分享的记录只存 (team_space_id, rel_path)。**不能冻结 slug**：空间被软删后
+# slug 会变成墓碑并可能被新空间复用，按 slug 反查会把旧链接指到新空间的文件上。
+# 因此每次都用 id 查空间行，再按「当前 slug」拼路径。
+# ---------------------------------------------------------------------------
+
+#: 团队空间软删除后放进 slug 的墓碑标记（与 fs_team 端点的 DELETED_SLUG_MARKER 同值）。
+_TEAM_SLUG_TOMBSTONE_MARKER = "~d"
+
+
+async def _load_team_share_space(db: AsyncSession, team_space_id: Any) -> Any:
+    """按 id 取团队空间行；不会反查 slug（防「墓碑 slug 被新空间复用」）。"""
+    from app.models.fs_share import FsShareSpace
+
+    sid = str(team_space_id or "").strip()
+    if not sid:
+        return None
+    result = await db.execute(select(FsShareSpace).where(FsShareSpace.id == sid))
+    return result.scalar_one_or_none()
+
+
+async def _load_team_share_spaces_by_ids(
+    db: AsyncSession, team_space_ids: List[str]
+) -> Dict[str, Any]:
+    """批量按 id 取团队空间行（供列表态 mark_source_state 消除 N+1 查询）。"""
+    from app.models.fs_share import FsShareSpace
+
+    ids = sorted({str(sid or "").strip() for sid in team_space_ids if str(sid or "").strip()})
+    if not ids:
+        return {}
+    result = await db.execute(select(FsShareSpace).where(FsShareSpace.id.in_(ids)))
+    rows = result.scalars().all()
+    return {str(space.id): space for space in rows}
+
+
+def _resolve_team_space_target_abs(space: Any, rel_path: Any) -> Optional[str]:
+    """根据已查出的团队空间行与 rel_path 解析磁盘绝对路径；停用 / 墓碑 / 越界返回 None。"""
+    from app.models.fs_share import SPACE_STATUS_ENABLED
+    from app.utils.fs_access import get_team_root
+
+    if space is None or int(getattr(space, "status", 0) or 0) != SPACE_STATUS_ENABLED:
+        return None
+    slug = str(getattr(space, "slug", "") or "")
+    if not slug or _TEAM_SLUG_TOMBSTONE_MARKER in slug:
+        return None
+    rel = str(rel_path or "").replace("\\", "/").strip("/")
+    parts = rel.split("/") if rel else []
+    # 空 rel_path（分享整个空间根）本期不支持：库里永远不该出现。出现就按不可达处理。
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        return None
+    space_dir = os.path.realpath(os.path.join(get_team_root(), slug))
+    candidate = os.path.realpath(os.path.join(space_dir, *parts))
+    if not candidate.startswith(space_dir + os.sep):
+        return None
+    return candidate
+
+
+async def _resolve_team_share_abs_path(db: AsyncSession, row: FileShare) -> Optional[str]:
+    """团队分享 → 当前磁盘绝对路径；空间停用 / 墓碑 / 路径越界一律返回 None。"""
+    space = await _load_team_share_space(db, getattr(row, "team_space_id", None))
+    return _resolve_team_space_target_abs(space, getattr(row, "rel_path", None))
+
+
+async def _resolve_share_target_abs(db: AsyncSession, row: FileShare) -> Optional[str]:
+    """按来源（个人 / 团队）还原分享目标的绝对路径。个人路径保持原逻辑。
+
+    解析期间（尤其团队 ACL / 空间查询）数据库或缓存异常统一 fail-closed 成「目标不可达」：
+    访客侧在统一闸门通过后通常还会再次调用本函数，不能让一次瞬时 DB 错误冒成 500。
+    """
+    try:
+        if normalize_source_scope(getattr(row, "source_scope", None)) == "team":
+            return await _resolve_team_share_abs_path(db, row)
+        from app.services.ai.runtime.agentscope.workspace import resolve_workspace_root
+
+        workspace_root = await resolve_workspace_root(ensure_exists=False)
+        return resolve_share_abs_path(
+            workspace_root=workspace_root,
+            workspace_key=row.workspace_key,
+            rel_path=row.rel_path,
+        )
+    except Exception:
+        logger.warning("[file-share] 解析分享目标失败，按不可达处理", exc_info=True)
+        return None
+
+
+async def _load_share_owner_identity(
+    db: AsyncSession, owner_user_id: Any
+) -> Optional[Dict[str, Any]]:
+    """访客复核用：分享人当前的最小 user_info（user_id + role）。"""
+    from app.models.user import User
+
+    try:
+        uid = int(str(owner_user_id or "").strip())
+    except (TypeError, ValueError):
+        return None
+    try:
+        first = (
+            await db.execute(select(User.role).where(User.id == uid))
+        ).first()
+    except Exception:
+        logger.warning("[file-share] 读取分享人角色失败", exc_info=True)
+        return None
+    if first is None:
+        return None
+    return {"user_id": uid, "role": str(first[0] or "")}
+
+
+async def _team_share_owner_can_read(
+    db: AsyncSession, row: FileShare, abs_path: str
+) -> bool:
+    """分享人此刻对 abs_path 是否仍有团队内容级读权限（read / write，含继承）。
+
+    走 ``load_acl_snapshot``（Redis 缓存 + 版本失效）而不是每次 ``build_acl_snapshot``：
+    访客每次浏览器资源请求都会走到这里，不能每次都打一遍授权表。
+    任何异常 / 缺身份都 fail-closed。
+    """
+    from app.services.fs_share_access import load_acl_snapshot
+    from app.utils.fs_access import team_path_permission
+
+    try:
+        ident = await _load_share_owner_identity(db, row.owner_user_id)
+        if not ident:
+            return False
+        ident["fs_acl"] = await load_acl_snapshot(db, ident)
+        return team_path_permission(abs_path, ident) in {"read", "write"}
+    except Exception:
+        logger.warning("[file-share] 团队分享权限复核失败，按不可达处理", exc_info=True)
+        return False
+
+
+async def _assert_team_share_accessible(db: AsyncSession, row: FileShare) -> None:
+    """撤权即失效的核心：访客每次访问都确认空间可用 + 分享人当前仍有读权限。"""
+    try:
+        abs_path = await _resolve_team_share_abs_path(db, row)
+        if not abs_path or not await _team_share_owner_can_read(db, row, abs_path):
+            raise FileShareNotFoundError(row.share_id)
+    except FileShareNotFoundError:
+        raise
+    except Exception:
+        # 空间查询 / ACL 查询异常一律按「不可达」回 404（fail-closed），不让访客看到 500。
+        logger.warning("[file-share] 团队分享可达性复核失败，按不可达处理", exc_info=True)
+        raise FileShareNotFoundError(row.share_id) from None
+
+
+async def _resolve_team_share_target_for_create(
+    db: AsyncSession, user_info: Dict[str, Any], real_target: str
+) -> Tuple[str, str]:
+    """团队路径的创建闸门：返回 ``(space_id, 相对空间根的 rel_path)``。
+
+    权限门槛是**内容级** ``team_path_permission``（``is_team_path_allowed`` 对祖先目录也
+    放行，不能用来判分享）。只读成员可以分享；admin 没有 ACL 快照时按目录 slug 反查空间。
+    """
+    from app.models.fs_share import FsShareSpace, SPACE_STATUS_ENABLED
+    from app.services.fs_share_access import hydrate_acl_snapshot
+    from app.utils.fs_access import (
+        get_team_root,
+        is_fs_admin,
+        split_team_path,
+        team_path_permission,
+    )
+
+    await hydrate_acl_snapshot(db, user_info)
+    if team_path_permission(real_target, user_info) not in {"read", "write"}:
+        raise FileShareTargetError("需要该团队文件（目录）的读权限，才能创建分享链接")
+
+    hit = split_team_path(real_target, user_info)
+    if hit is not None:
+        space_id, rel_path = hit
+    elif is_fs_admin(user_info):
+        # 管理员的 ACL 快照不一定包含这个空间（他未必被授权）——按磁盘 slug 反查 id。
+        relative = os.path.relpath(real_target, os.path.realpath(get_team_root())).replace(os.sep, "/")
+        parts = [part for part in relative.split("/") if part not in ("", ".")]
+        if len(parts) < 2:
+            raise FileShareTargetError("暂不支持直接分享团队空间根目录，请选择其中的文件或子目录")
+        slug, rel_path = parts[0], "/".join(parts[1:])
+        space = (
+            await db.execute(select(FsShareSpace).where(FsShareSpace.slug == slug))
+        ).scalar_one_or_none()
+        if (
+            space is None
+            or int(getattr(space, "status", 0) or 0) != SPACE_STATUS_ENABLED
+            or _TEAM_SLUG_TOMBSTONE_MARKER in str(getattr(space, "slug", "") or "")
+        ):
+            raise FileShareTargetError("团队空间不存在或已被移除")
+        space_id = str(space.id)
+    else:
+        raise FileShareTargetError("需要该团队文件（目录）的读权限，才能创建分享链接")
+
+    rel_path = str(rel_path or "").strip("/")
+    if not rel_path:
+        raise FileShareTargetError("暂不支持直接分享团队空间根目录，请选择其中的文件或子目录")
+    return str(space_id), rel_path
+
+
 def normalize_content_mode(raw: Any) -> str:
     """把任意来源的内容模式归一成 ``snapshot`` / ``live``。
 
@@ -412,6 +626,8 @@ def build_download_meta(row: FileShare, *, live_size: Optional[int] = None) -> D
     """
     content_mode = normalize_content_mode(getattr(row, "content_mode", None))
     options = normalize_viewer_options(getattr(row, "viewer_options", None))
+    share_kind = normalize_share_kind(getattr(row, "share_kind", None))
+    source_scope = normalize_source_scope(getattr(row, "source_scope", None))
 
     raw_watermark = getattr(row, "watermark_enabled", None)
     watermark_enabled = True if raw_watermark is None else bool(raw_watermark)
@@ -427,14 +643,15 @@ def build_download_meta(row: FileShare, *, live_size: Optional[int] = None) -> D
     expires_at = row.expires_at.isoformat() if row.expires_at else None
     # preview_kind 必须在裁剪 mime_type 之前算：它决定访客页用什么控件渲染，
     # 与「要不要告诉访客这是什么类型」是两件事。
-    preview_kind = classify_preview_kind(file_ext, mime_type)
+    # 目录分享没有「文件扩展名」可判，直接用专用 kind 走目录清单视图。
+    preview_kind = "directory" if share_kind == "directory" else classify_preview_kind(file_ext, mime_type)
 
     # 再裁剪
     if options["hide_owner"]:
         owner_display = ""
     if options["hide_name"]:
         # 保留扩展名：访客仍需要知道「点开是表格还是图片」，藏掉的是原文件名本身
-        file_name = f"共享文件{file_ext}"
+        file_name = "共享目录" if share_kind == "directory" else f"共享文件{file_ext}"
     if options["hide_meta"]:
         # 只藏「大小」这一个展示值。**mime_type 不能跟着清空**：
         # 它是 `/raw` 响应 `Content-Type` 的唯一来源，清掉之后端点只能回落
@@ -467,11 +684,20 @@ def build_download_meta(row: FileShare, *, live_size: Optional[int] = None) -> D
         "download_count": int(row.download_count or 0),
         # 访客页据此决定渲染方式，不在前端重复一套扩展名清单
         "preview_kind": preview_kind,
+        # 文件 / 目录：前端据此在「单文件页」与「目录整站页」之间分流
+        "share_kind": share_kind,
+        "source_scope": source_scope,
+        "team_space_id": getattr(row, "team_space_id", None),
         # 是否允许走 `/site/` 整站同目录预览（仅非工作区根目录 + 非加密 + HTML 为 True）
-        "site_preview_enabled": is_site_share_eligible(
-            getattr(row, "rel_path", None),
-            preview_kind=preview_kind,
-            access_mode=row.access_mode,
+        # 目录分享由 share_kind 自行分流，不走这条单文件规则。
+        "site_preview_enabled": (
+            False
+            if share_kind == "directory"
+            else is_site_share_eligible(
+                getattr(row, "rel_path", None),
+                preview_kind=preview_kind,
+                access_mode=row.access_mode,
+            )
         ),
         # 实时/快照：前端据此切换「只读快照 · 冻结于 xxx」与「内容跟随源文件更新」，
         # 不让前端靠猜（猜错就是把实时分享说成快照，或者反过来）
@@ -593,14 +819,7 @@ async def _resolve_shared_file_path(
     不是「谁能看」。源文件被移出工作区（含换成指向外部的符号链接）时，``live`` 一样
     失效——否则「改成实时模式」就成了绕过归属校验的开关。
     """
-    from app.services.ai.runtime.agentscope.workspace import resolve_workspace_root
-
-    workspace_root = await resolve_workspace_root(ensure_exists=False)
-    abs_path = resolve_share_abs_path(
-        workspace_root=workspace_root,
-        workspace_key=row.workspace_key,
-        rel_path=row.rel_path,
-    )
+    abs_path = await _resolve_share_target_abs(db, row)
     if not abs_path or not os.path.isfile(abs_path):
         raise FileShareTargetError("文件已不存在")
     try:
@@ -748,19 +967,39 @@ async def create_share(
         user_name=resolved_name,
     )
 
+    from app.utils.fs_access import is_team_fs_path
+
+    source_scope = "personal"
+    team_space_id: Optional[str] = None
+    workspace_key = owner_key
+    rel_path = ""
+    abs_path: Optional[str] = None
+
     if os.path.isabs(raw_text):
         real_root = os.path.realpath(workspace_root)
         real_target = os.path.realpath(raw_text)
-        # 团队空间一期不支持链接分享（规格 §3 / §7）：它的授权是目录级、可撤销的，
-        # 分享链接一旦发出去就绕过了目录授权。给一条能指导用户下一步的文案，
-        # 而不是落到下面「文件不在工作区目录内」这种看不懂的报错。
-        from app.utils.fs_access import is_team_fs_path
-
+        # 团队空间（2026-12-26 起）：不再一律拒绝。创建时校验分享人当前的内容级读权限；
+        # 访客访问时还会按分享人重新复核（撤权即失效），见 _require_reachable。
         if is_team_fs_path(real_target):
-            raise FileShareTargetError("团队空间暂不支持链接分享，可先复制到我的目录")
-        if not real_target.startswith(real_root + os.sep):
-            raise FileShareTargetError("文件不在工作区目录内")
-        rel_from_root = os.path.relpath(real_target, real_root).replace(os.sep, "/")
+            team_space_id, rel_path = await _resolve_team_share_target_for_create(
+                db, user_info, real_target
+            )
+            source_scope = "team"
+            abs_path = real_target
+            if is_blocked_asset_path(rel_path):
+                raise FileShareTargetError("该文件不可分享：路径包含点开头或保留目录")
+        else:
+            if not real_target.startswith(real_root + os.sep):
+                raise FileShareTargetError("文件不在工作区目录内")
+            rel_from_root = os.path.relpath(real_target, real_root).replace(os.sep, "/")
+            workspace_key, rel_path = split_workspace_path(rel_from_root)
+            # 过了「在 workspace_root 之内」还不够：root 是所有用户的共同父目录
+            assert_share_path_belongs_to_owner(workspace_key, owner_key)
+            abs_path = resolve_share_abs_path(
+                workspace_root=workspace_root,
+                workspace_key=workspace_key,
+                rel_path=rel_path,
+            )
     else:
         rel_from_root = normalize_rel_path(raw_text)
         # 前端可能只给「相对用户目录」的路径（如 docs/报表.xlsx 或根目录下的 report.pdf），
@@ -779,33 +1018,72 @@ async def create_share(
                 if _looks_like_workspace_key(first_seg):
                     raise FileShareTargetError("只能分享本人工作区内的文件")
                 rel_from_root = f"{owner_key}/{rel_from_root}"
+        workspace_key, rel_path = split_workspace_path(rel_from_root)
+        # 过了「在 workspace_root 之内」还不够：root 是所有用户的共同父目录
+        assert_share_path_belongs_to_owner(workspace_key, owner_key)
+        abs_path = resolve_share_abs_path(
+            workspace_root=workspace_root,
+            workspace_key=workspace_key,
+            rel_path=rel_path,
+        )
 
-    workspace_key, rel_path = split_workspace_path(rel_from_root)
-    # 过了「在 workspace_root 之内」还不够：root 是所有用户的共同父目录
-    assert_share_path_belongs_to_owner(workspace_key, owner_key)
-
-    abs_path = resolve_share_abs_path(
-        workspace_root=workspace_root,
-        workspace_key=workspace_key,
-        rel_path=rel_path,
-    )
-    if not abs_path or not os.path.isfile(abs_path):
+    if not abs_path:
         raise FileShareTargetError("文件不存在")
 
-    file_size = os.path.getsize(abs_path)
-    if file_size <= 0:
-        raise FileShareTargetError("空文件无需分享")
-    if file_size > MAX_SHARE_FILE_BYTES:
-        raise FileShareTargetError("文件过大，暂不支持分享")
+    if os.path.isdir(abs_path):
+        # 目录分享（整站式）：不做全树指纹 / 大小统计，固定实时（快照对目录树成本太高）。
+        if is_blocked_asset_path(str(rel_path or "")):
+            raise FileShareTargetError("该目录不可分享：路径包含点开头或保留目录")
+        # 创建闸门与访客闸门（_assert_directory_share_root_safe）保持同口径：
+        # 若目录本身或任一父目录是软链，落库的字面 rel_path 在访客侧会被拒成 404，
+        # 因此必须在创建时直接拦截，不能「创建成功但链接永远打不开」。
+        if os.path.isabs(raw_text) and os.path.islink(raw_text.rstrip(os.sep)):
+            raise FileShareTargetError("目录路径包含软链，暂不支持直接分享")
+        if source_scope == "personal":
+            base_dir = os.path.join(os.path.realpath(workspace_root), workspace_key)
+            literal_dir = os.path.normpath(os.path.join(base_dir, *str(rel_path).split("/")))
+            if os.path.realpath(base_dir) != base_dir or os.path.realpath(literal_dir) != literal_dir:
+                raise FileShareTargetError("目录路径包含软链，暂不支持直接分享")
+        else:
+            from app.utils.fs_access import get_team_root
 
-    file_name, file_ext, mime_type = _describe_file(abs_path)
+            # 优先从已水合的 ACL 快照取 slug（避免对已授权成员重复查库，也兼容单测 mock）；
+            # 管理员未授权空间不在快照里时再按 id 查空间表。
+            spaces_acl = ((user_info or {}).get("fs_acl") or {}).get("spaces") or {}
+            slug = str((spaces_acl.get(str(team_space_id)) or {}).get("slug") or "")
+            if not slug:
+                space = await _load_team_share_space(db, team_space_id)
+                slug = str(getattr(space, "slug", "") or "")
+            if not slug or _TEAM_SLUG_TOMBSTONE_MARKER in slug:
+                raise FileShareTargetError("团队空间不存在或已被移除")
+            base_dir = os.path.join(os.path.realpath(get_team_root()), slug)
+            literal_dir = os.path.normpath(os.path.join(base_dir, *str(rel_path).split("/")))
+            if os.path.realpath(base_dir) != base_dir or os.path.realpath(literal_dir) != literal_dir:
+                raise FileShareTargetError("目录路径包含软链，暂不支持直接分享")
+        share_kind = "directory"
+        row_content_mode = "live"
+        file_name = os.path.basename(abs_path.rstrip(os.sep))[:FILE_NAME_MAX_LENGTH] or "未命名目录"
+        file_ext = ""
+        mime_type = ""
+        file_size = 0
+        content_sha256: Optional[str] = None
+    elif os.path.isfile(abs_path):
+        share_kind = "file"
+        row_content_mode = normalize_content_mode(content_mode)
+        file_size = os.path.getsize(abs_path)
+        if file_size <= 0:
+            raise FileShareTargetError("空文件无需分享")
+        if file_size > MAX_SHARE_FILE_BYTES:
+            raise FileShareTargetError("文件过大，暂不支持分享")
+        file_name, file_ext, mime_type = _describe_file(abs_path)
+        content_sha256 = await asyncio.to_thread(compute_sha256, abs_path)
+    else:
+        raise FileShareTargetError("文件不存在")
 
     mode = "public" if str(access_mode or "").strip().lower() == "public" else "secret"
     plaintext_secret: Optional[str] = None
     if mode == "secret":
         plaintext_secret = conv_share.normalize_secret(secret) if secret else conv_share.generate_secret()
-
-    content_sha256 = await asyncio.to_thread(compute_sha256, abs_path)
 
     row = FileShare(
         share_id=generate_share_id(),
@@ -827,8 +1105,11 @@ async def create_share(
         status="active",
         # 归一后再落库：库里只存「7 项齐全的 dict」，读侧不必再区分 NULL / 缺键 /
         # 存了未知键三种历史形态（``NULL`` 仍按全部默认解释，历史行不受影响）。
-        content_mode=normalize_content_mode(content_mode),
+        content_mode=row_content_mode,
         viewer_options=normalize_viewer_options(viewer_options),
+        source_scope=source_scope,
+        team_space_id=team_space_id,
+        share_kind=share_kind,
     )
     db.add(row)
     await db.commit()
@@ -844,6 +1125,8 @@ async def list_shares(
     user_id: str,
     include_revoked: bool = False,
     rel_path: Optional[str] = None,
+    source_scope: Optional[str] = None,
+    team_space_id: Optional[str] = None,
 ) -> List[FileShare]:
     """我分享出去的文件，按创建时间倒序；``rel_path`` 给定时只返回该文件的链接。
 
@@ -864,6 +1147,10 @@ async def list_shares(
     # 返回给弹窗的列表态——用户会看到别的文件的链接挂在这个文件名下。
     if rel_path is not None:
         stmt = stmt.where(FileShare.rel_path == normalize_rel_path(rel_path))
+    if source_scope is not None:
+        stmt = stmt.where(FileShare.source_scope == normalize_source_scope(source_scope))
+    if team_space_id is not None:
+        stmt = stmt.where(FileShare.team_space_id == str(team_space_id))
     stmt = stmt.order_by(FileShare.created_at.desc(), FileShare.id.desc())
     rows = (await db.execute(stmt)).scalars().all()
     return list(rows)
@@ -911,18 +1198,59 @@ async def mark_source_state(
     ``db`` 当前不参与判定，保留是为了与其它 service 函数同形（也留出「将来按 owner
     批量探测」时不必改签名的余地）。
     """
-    from app.services.ai.runtime.agentscope.workspace import resolve_workspace_root
-
-    workspace_root = await resolve_workspace_root(ensure_exists=False)
     result: Dict[str, Dict[str, bool]] = {}
+    if not rows:
+        return result
+
+    has_personal = any(
+        normalize_source_scope(getattr(row, "source_scope", None)) != "team" for row in rows
+    )
+    workspace_root: Optional[str] = None
+    if has_personal:
+        try:
+            from app.services.ai.runtime.agentscope.workspace import resolve_workspace_root
+
+            workspace_root = await resolve_workspace_root(ensure_exists=False)
+        except Exception:
+            logger.warning("[file-share] 解析个人工作区根失败，按缺失处理", exc_info=True)
+            workspace_root = None
+
+    team_space_ids = [
+        str(getattr(row, "team_space_id", "") or "").strip()
+        for row in rows
+        if normalize_source_scope(getattr(row, "source_scope", None)) == "team"
+    ]
+    spaces_by_id: Dict[str, Any] = {}
+    if any(team_space_ids):
+        try:
+            spaces_by_id = await _load_team_share_spaces_by_ids(db, team_space_ids)
+        except Exception:
+            logger.warning("[file-share] 批量查询团队空间失败，按缺失处理", exc_info=True)
+            spaces_by_id = {}
+
     for row in rows:
         state = {"source_changed": False, "source_missing": False}
-        abs_path = resolve_share_abs_path(
-            workspace_root=workspace_root,
-            workspace_key=row.workspace_key,
-            rel_path=row.rel_path,
+        try:
+            if normalize_source_scope(getattr(row, "source_scope", None)) == "team":
+                sid = str(getattr(row, "team_space_id", "") or "").strip()
+                abs_path = _resolve_team_space_target_abs(
+                    spaces_by_id.get(sid), getattr(row, "rel_path", None)
+                )
+            elif workspace_root:
+                abs_path = resolve_share_abs_path(
+                    workspace_root=workspace_root,
+                    workspace_key=row.workspace_key,
+                    rel_path=row.rel_path,
+                )
+            else:
+                abs_path = None
+        except Exception:
+            abs_path = None
+        is_dir_share = normalize_share_kind(getattr(row, "share_kind", None)) == "directory"
+        exists = bool(abs_path) and (
+            os.path.isdir(abs_path) if is_dir_share else os.path.isfile(abs_path)
         )
-        if not abs_path or not os.path.isfile(abs_path):
+        if not abs_path or not exists:
             state["source_missing"] = True
         else:
             try:
@@ -932,7 +1260,10 @@ async def mark_source_state(
                 state["source_missing"] = True
             else:
                 try:
-                    state["source_changed"] = _looks_changed(row, info)
+                    # 目录分享固定实时、没有冻结指纹可言 → 永远不标「快照落后」。
+                    state["source_changed"] = (
+                        False if is_dir_share else _looks_changed(row, info)
+                    )
                 except (TypeError, ValueError, OverflowError):
                     # 这段只服务 UI 提示，绝不该让所有者列表 500。已知会踩的两处：
                     # ① 某些数据库/驱动把 `created_at` 读成 aware datetime，与 naive 的
@@ -963,12 +1294,21 @@ async def get_share(db: AsyncSession, share_id: str) -> Optional[FileShare]:
 
 
 async def _require_reachable(db: AsyncSession, share_id: str) -> FileShare:
-    """访客通路的统一闸门：存在 + 未作废/未过期 + 分享人账号仍启用（review H9）。"""
+    """访客通路的统一闸门：存在 + 未作废/未过期 + 分享人账号仍启用（review H9）
+    + 团队空间来源时「分享人此刻仍有内容级读权限」（2026-12-26，撤权即失效）。
+
+    所有访客通路（meta / 解锁 / raw / text / download / site 资源 / 目录列表）都必须
+    经过这里：不在任何单一端点上另开权限分支，否则必然出现「预览能看、下载不能」。
+    """
     row = await get_share(db, share_id)
     if row is None or not conv_share.is_share_reachable(row):
         raise FileShareNotFoundError(share_id)
     if not await conv_share.is_owner_active(db, row.owner_user_id):
         raise FileShareNotFoundError(share_id)
+    if normalize_source_scope(getattr(row, "source_scope", None)) == "team":
+        await _assert_team_share_accessible(db, row)
+    if normalize_share_kind(getattr(row, "share_kind", None)) == "directory":
+        await _assert_directory_share_root_safe(db, row)
     return row
 
 
@@ -1019,6 +1359,12 @@ async def update_content_mode(
         raise FileShareConflictError("该分享已失效，请重新分享后再设置内容模式")
 
     target = normalize_content_mode(content_mode)
+    if normalize_share_kind(getattr(row, "share_kind", None)) == "directory":
+        # 目录分享固定实时（不做整树指纹）；旧前端即使点了切换也要拒，不能静默切坏。
+        if target == "live":
+            return row
+        raise FileShareConflictError("目录分享固定为实时模式，不支持快照")
+
     if target == normalize_content_mode(getattr(row, "content_mode", None)):
         return row
 
@@ -1072,13 +1418,40 @@ async def publish_public_meta(
     row = await _require_reachable(db, share_id)
     live_size: Optional[int] = None
     if normalize_content_mode(getattr(row, "content_mode", None)) == "live":
-        live_size = await _probe_live_size(row=row)
+        live_size = await _probe_live_size(db=db, row=row)
     meta = build_download_meta(row, live_size=live_size)
+    if (
+        normalize_share_kind(getattr(row, "share_kind", None)) != "directory"
+        and normalize_source_scope(getattr(row, "source_scope", None)) == "team"
+        and meta.get("site_preview_enabled")
+    ):
+        # 与 resolve_site_asset 的团队目录可读门槛同源：meta 不能先说「可整站」，
+        # 点进去才 404。
+        abs_entry = await _resolve_share_target_abs(db, row)
+        if not abs_entry or not await _team_share_owner_can_read(
+            db, row, os.path.dirname(abs_entry)
+        ):
+            meta["site_preview_enabled"] = False
+    if normalize_share_kind(getattr(row, "share_kind", None)) == "directory":
+        abs_dir = await _resolve_share_target_abs(db, row)
+        entry = (
+            _directory_index_file(abs_dir)
+            if abs_dir and os.path.isdir(abs_dir)
+            else None
+        )
+        # entry_path 永远是**相对分享根**的路径（不给访客任何磁盘绝对路径）。
+        meta["entry_path"] = _directory_rel(abs_dir, entry) if entry and abs_dir else None
+        # 目录分享里的 site_preview_enabled 表示「有入口页可整站渲染」（与单文件 HTML 的
+        # is_site_share_eligible 规则无关）。
+        meta["site_preview_enabled"] = bool(entry)
     is_owner = bool(viewer_user_id) and str(viewer_user_id) == str(row.owner_user_id)
     meta["is_owner"] = is_owner
     # 分享人本人免密码打开自己的加密 HTML 站点时，沙箱 iframe（无 allow-same-origin）
     # 发子资源请求不会携带同源 Cookie；顺带为已验明身份的本人签发一枚短期 site_token 走 `/site-t/{token}/`。
-    if is_owner and str(row.access_mode or "") == "secret" and meta.get("site_preview_enabled"):
+    if is_owner and str(row.access_mode or "") == "secret" and (
+        meta.get("site_preview_enabled")
+        or normalize_share_kind(getattr(row, "share_kind", None)) == "directory"
+    ):
         site_token, _ = conv_share.issue_access_token(
             row.share_id, row.expires_at, scope="file"
         )
@@ -1086,21 +1459,14 @@ async def publish_public_meta(
     return meta
 
 
-async def _probe_live_size(*, row: FileShare) -> Optional[int]:
+async def _probe_live_size(db: AsyncSession, *, row: FileShare) -> Optional[int]:
     """尽力拿一次磁盘当前大小；拿不到（文件已不在 / stat 失败）返回 ``None``。
 
     与 ``_resolve_shared_file_path`` 的区别是**不抛异常、不比对**：这里只服务首屏的
     展示值，不是安全边界。文件不可用时让 meta 回落到库里的基线大小即可，
     不该因为「文件没了」把首屏也变成错误页。
     """
-    from app.services.ai.runtime.agentscope.workspace import resolve_workspace_root
-
-    workspace_root = await resolve_workspace_root(ensure_exists=False)
-    abs_path = resolve_share_abs_path(
-        workspace_root=workspace_root,
-        workspace_key=row.workspace_key,
-        rel_path=row.rel_path,
-    )
+    abs_path = await _resolve_share_target_abs(db, row)
     if not abs_path or not os.path.isfile(abs_path):
         # 必须是**普通文件**：``resolve_share_abs_path`` 已做过 realpath 归属复核，但路径
         # 被换成同名目录时 ``stat`` 仍然成功，会把目录的 ``st_size``（4096 之类的块大小）
@@ -1208,11 +1574,23 @@ async def _has_conflicting_share(
     查询按 owner 过滤即可：单用户分享记录只有几十条（表上刻意没建 rel_path 索引，
     见 `app/models/file_share.py` 的 `__table_args__` 说明）。
     """
-    stmt = select(FileShare).where(
-        FileShare.owner_user_id == row.owner_user_id,
-        FileShare.workspace_key == row.workspace_key,
-        FileShare.id != row.id,
-    )
+    if normalize_source_scope(getattr(row, "source_scope", None)) == "team":
+        # 团队场景同一个目录可能由多个成员各自分享：冲突必须按**整个空间**比较，
+        # 否则 A 的 site 通道会绕过 B 给同目录文件设的密码 / 有效期。
+        stmt = select(FileShare).where(
+            FileShare.source_scope == "team",
+            FileShare.team_space_id == row.team_space_id,
+            FileShare.id != row.id,
+        )
+    else:
+        stmt = select(FileShare).where(
+            FileShare.owner_user_id == row.owner_user_id,
+            FileShare.workspace_key == row.workspace_key,
+            # 团队分享也存分享人的 owner_user_id / workspace_key；必须按 scope 隔离，
+            # 否则同一用户在团队空间的同名分享会误拦个人工作区 HTML 站点的资源加载。
+            or_(FileShare.source_scope == "personal", FileShare.source_scope.is_(None)),
+            FileShare.id != row.id,
+        )
     try:
         rows = (await db.execute(stmt)).scalars().all()
     except Exception:  # noqa: BLE001 - 查询失败按「有冲突」保守处理：宁可少服务一个资源
@@ -1228,13 +1606,304 @@ async def _has_conflicting_share(
     target = _norm_share_rel(rel_path)
     for other in rows:
         other_rel = _norm_share_rel(getattr(other, "rel_path", ""))
-        if other_rel != target:
+        is_directory = normalize_share_kind(getattr(other, "share_kind", None)) == "directory"
+        # 同目录分享的 rel_path 是子资源的**祖先**（`docs` 覆盖 `docs/x.html`），
+        # 只做等值比较会把加密目录分享在 `/site/` 通道上绕过。
+        if other_rel != target and not (
+            is_directory and other_rel and target.startswith(other_rel + "/")
+        ):
             continue
         if not conv_share.is_share_reachable(other):
             return True
         if str(getattr(other, "access_mode", "")) == "secret":
             return True
     return False
+
+
+#: 目录分享单次列出的最大条目数（超出只返回前 N 条并标 truncated）。
+DIRECTORY_LIST_LIMIT = 500
+
+
+def _directory_index_file(abs_dir: str) -> Optional[str]:
+    """目录入口：根/子目录里的 index.html（其次 index.htm），软链不算。"""
+    for name in ("index.html", "index.htm"):
+        candidate = os.path.join(abs_dir, name)
+        if os.path.isfile(candidate) and not os.path.islink(candidate):
+            return candidate
+    return None
+
+
+def _directory_rel(root: str, abs_path: str) -> str:
+    return os.path.relpath(abs_path, root).replace(os.sep, "/")
+
+
+def _directory_entry_preview_kind(name: str) -> str:
+    ext = os.path.splitext(name)[1].lower()
+    return classify_preview_kind(ext, guess_mime_type(name, ext))
+
+
+def _scan_directory_entries(root: str, abs_dir: str) -> Dict[str, Any]:
+    """同步列目录（在 to_thread 里跑）：隐藏/保留项/软链一律不列，目录优先再按名词典序。
+
+    大目录只保留排序最前 500 条（`total` 仍然全量计数），避免「列表只返 500
+    条」却先把整个目录的 dict / stat 全堆在内存里。用 `nsmallest` 直接按完整排序键
+    取前 N，不能拿普通 min-heap 当「保留最小 N 个」用（min-heap 的堆顶是最优而不是最差）。
+    """
+    import heapq
+
+    total = 0
+
+    def iter_candidates():
+        nonlocal total
+        with os.scandir(abs_dir) as it:
+            for entry in it:
+                name = entry.name
+                if name.startswith("."):
+                    continue
+                try:
+                    if entry.is_symlink():
+                        continue
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                    is_file = entry.is_file(follow_symlinks=False)
+                except OSError:
+                    continue
+                if not (is_dir or is_file):
+                    continue
+                rel = _directory_rel(root, entry.path)
+                if is_blocked_asset_path(rel):
+                    continue
+                total += 1
+                if is_dir:
+                    idx = _directory_index_file(entry.path)
+                    item = {
+                        "name": name,
+                        "rel_path": rel,
+                        "is_dir": True,
+                        "size": 0,
+                        "preview_kind": "directory",
+                        "entry_path": _directory_rel(root, idx) if idx else None,
+                    }
+                else:
+                    try:
+                        size = os.stat(entry.path).st_size
+                    except OSError:
+                        size = 0
+                    item = {
+                        "name": name,
+                        "rel_path": rel,
+                        "is_dir": False,
+                        "size": int(size),
+                        "preview_kind": _directory_entry_preview_kind(name),
+                        "entry_path": None,
+                    }
+                yield ((not is_dir, name.lower()), total, item)
+
+    entries = [
+        item for _key, _seq, item in heapq.nsmallest(DIRECTORY_LIST_LIMIT, iter_candidates())
+    ]
+    return {
+        "entries": entries,
+        "truncated": total > DIRECTORY_LIST_LIMIT,
+        "total": total,
+    }
+
+
+def _normalize_directory_subpath(rel_path: Any) -> str:
+    """目录分享的「相对分享根」路径：允许空串（根），拒绝 .. / 绝对路径 / 控制字符。"""
+    raw = str(rel_path or "").replace("\\", "/")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise FileShareSiteError("非法路径")
+    rel = raw.strip("/")
+    if not rel:
+        return ""
+    try:
+        rel = normalize_rel_path(rel)
+    except FileShareTargetError as exc:
+        raise FileShareSiteError(str(exc)) from exc
+    if is_blocked_asset_path(rel):
+        raise FileShareSiteError("非法路径")
+    return rel
+
+
+def _resolve_directory_subpath(root: str, rel_path: Any) -> Tuple[str, str]:
+    """把目录分享内的相对路径收口成真实路径：任何软链、越界、保留项都拒绝。
+
+    不能只看请求字符串：``harmless.txt -> .env`` 的字面路径合法，realpath 后才是点文件。
+    与单文件 ``resolve_site_asset_path`` 同口径——先 verbatim 检查软链，再按真实相对
+    路径复查保留项。``root`` 必须是 realpath 过的分享根（上游解析器保证）。
+    """
+    rel = _normalize_directory_subpath(rel_path)
+    if not rel:
+        return "", root
+    literal = os.path.normpath(os.path.join(root, *rel.split("/")))
+    if literal != root and not literal.startswith(root + os.sep):
+        raise FileShareSiteError("路径越界")
+    real = os.path.realpath(literal)
+    if real != literal:
+        # 不只拦逃出 root 的软链：`style.css -> .env` 能绕过点文件黑名单。
+        raise FileShareSiteError("资源路径包含软链")
+    if real != root and not real.startswith(root + os.sep):
+        raise FileShareSiteError("路径越界")
+    if is_blocked_asset_path(_directory_rel(root, real)):
+        raise FileShareSiteError("非法路径")
+    return rel, real
+
+
+def _assert_directory_share_root_allowed(row: FileShare) -> None:
+    """分享根本身不能是 `.git` / `.trash` 等保留目录（内部相对路径检查拦不住根）。"""
+    if is_blocked_asset_path(str(getattr(row, "rel_path", "") or "")):
+        raise FileShareSiteError("该分享目录不可访问")
+
+
+async def _assert_directory_share_root_safe(db: AsyncSession, row: FileShare) -> None:
+    """统一访客闸门的真实根校验：分享根被换成指向 `.trash/.git` 的软链也要不可达。
+
+    ``_assert_directory_share_root_allowed`` 只看记录里的 rel_path；磁盘上的根可能
+    后来被换成软链，realpath 落进同属工作区的保留目录（仍然通过包含校验）。
+    这里按「基准目录 + rel_path 的字面路径」重新算一次，任何一级软链都拒绝。
+    """
+    from app.models.fs_share import SPACE_STATUS_ENABLED
+    from app.utils.fs_access import get_team_root
+
+    rel = str(getattr(row, "rel_path", "") or "").replace("\\", "/").strip("/")
+    parts = rel.split("/") if rel else []
+    if not rel or is_blocked_asset_path(rel) or any(part in ("", ".", "..") for part in parts):
+        raise FileShareNotFoundError(row.share_id)
+    try:
+        if normalize_source_scope(getattr(row, "source_scope", None)) == "team":
+            space = await _load_team_share_space(db, row.team_space_id)
+            if space is None or int(getattr(space, "status", 0) or 0) != SPACE_STATUS_ENABLED:
+                raise FileShareNotFoundError(row.share_id)
+            slug = str(getattr(space, "slug", "") or "")
+            if not slug or _TEAM_SLUG_TOMBSTONE_MARKER in slug:
+                raise FileShareNotFoundError(row.share_id)
+            base = os.path.join(os.path.realpath(get_team_root()), slug)
+        else:
+            from app.services.ai.runtime.agentscope.workspace import resolve_workspace_root
+
+            workspace_root = await resolve_workspace_root(ensure_exists=False)
+            base = os.path.join(os.path.realpath(workspace_root), row.workspace_key)
+        # 基准目录（用户目录 / 团队空间目录）本身也不能是软链；再按字面拼 rel_path 校验。
+        if os.path.realpath(base) != base:
+            raise FileShareNotFoundError(row.share_id)
+        literal = os.path.normpath(os.path.join(base, *parts))
+        if os.path.realpath(literal) != literal:
+            raise FileShareNotFoundError(row.share_id)
+    except FileShareNotFoundError:
+        raise
+    except Exception:
+        logger.warning("[file-share] 目录分享根校验失败，按不可达处理", exc_info=True)
+        raise FileShareNotFoundError(row.share_id) from None
+
+
+async def list_directory_share(
+    db: AsyncSession,
+    *,
+    share_id: str,
+    rel_path: str = "",
+    token: Optional[str] = None,
+    viewer_user_id: Optional[str] = None,
+    count: bool = False,
+) -> Dict[str, Any]:
+    """目录分享的文件清单（相对分享根的 path 下钻）。密码 / 令牌 / 有效期走同一道 _authorize。
+
+    ``count=True`` 时：访问根目录且根目录没有 ``index.html``（纯文件清单形态，不会触发
+    ``/site/index.html`` 计数）才为浏览次数 +1，避免纯清单目录 ``view_count`` 始终为 0，
+    同时避免有首页的目录双倍计数。
+    """
+    row = await _authorize(db, share_id=share_id, token=token, viewer_user_id=viewer_user_id)
+    if normalize_share_kind(getattr(row, "share_kind", None)) != "directory":
+        raise FileShareSiteError("该分享不是目录分享")
+    _assert_directory_share_root_allowed(row)
+    root = await _resolve_share_target_abs(db, row)
+    if not root or not os.path.isdir(root):
+        raise FileShareSiteError("目录已不存在")
+    rel, target = _resolve_directory_subpath(root, rel_path)
+    if not os.path.isdir(target):
+        raise FileShareSiteError("目录不存在")
+    if normalize_source_scope(getattr(row, "source_scope", None)) == "team":
+        if not await _team_share_owner_can_read(db, row, target):
+            raise FileShareNotFoundError(share_id)
+
+    scanned = await asyncio.to_thread(_scan_directory_entries, root, target)
+    idx = _directory_index_file(target)
+    if count and not rel and idx is None:
+        await _bump_view(db, row=row)
+    return {
+        "path": rel,
+        "entry_path": _directory_rel(root, idx) if idx else None,
+        "entries": scanned["entries"],
+        "truncated": scanned["truncated"],
+        "total": scanned["total"],
+    }
+
+
+async def _resolve_directory_site_asset(
+    db: AsyncSession,
+    *,
+    row: FileShare,
+    rel_path: str,
+    count: bool,
+) -> Tuple[str, Dict[str, Any], str]:
+    """目录分享的 /site/ 解析：以分享根为站点根；空路径 / 目录 → 该目录的 index.html。
+
+    目录分享是「把整个目录作为站点」的承诺，因此放宽掉单文件分享的静态资源扩展名白名单
+    （目录里所有非保留文件都是分享内容）；越界 / 点段 / 保留项 / 软链逃逸仍逐条拒绝。
+    """
+    _assert_directory_share_root_allowed(row)
+    root = await _resolve_share_target_abs(db, row)
+    if not root or not os.path.isdir(root):
+        raise FileShareSiteError("目录已不存在")
+    rel, candidate = _resolve_directory_subpath(root, rel_path)
+
+    is_index = False
+    if os.path.isdir(candidate):
+        idx = _directory_index_file(candidate)
+        if idx is None:
+            raise FileShareSiteError("该目录没有入口页")
+        candidate = os.path.realpath(idx)
+        if is_blocked_asset_path(_directory_rel(root, candidate)):
+            raise FileShareSiteError("非法路径")
+        is_index = True
+    elif os.path.isfile(candidate):
+        is_index = os.path.basename(candidate).lower() in {"index.html", "index.htm"}
+    else:
+        raise FileShareSiteError("文件不存在")
+
+    if normalize_source_scope(getattr(row, "source_scope", None)) == "team":
+        if not await _team_share_owner_can_read(db, row, candidate):
+            raise FileShareNotFoundError(row.share_id)
+
+    try:
+        size = os.stat(candidate).st_size
+    except OSError as exc:
+        raise FileShareTargetError("文件无法读取") from exc
+    if size > MAX_SITE_ASSET_BYTES:
+        raise FileShareSiteError("文件过大，无法在线预览")
+
+    options = normalize_viewer_options(row.viewer_options)
+    file_name = os.path.basename(candidate)
+    ext = os.path.splitext(file_name)[1].lower()
+    mime = guess_mime_type(file_name, ext)
+    preview_kind = classify_preview_kind(ext, mime)
+    is_attachment_only = preview_kind == "download" and not is_static_asset_name(file_name)
+    if not options["allow_download"] and is_attachment_only:
+        # 不可预览的附件在 /site 一访问就会被浏览器存盘，等于下载。关下载时要在
+        # 服务端拦住，不能只靠清单页隐藏按钮；HTML 站点自己的 css/js/字体仍放行。
+        raise FileShareDownloadDisabledError("分享人未开放下载")
+    meta = build_download_meta(row)
+    meta["file_name"] = f"共享文件{ext}" if (is_attachment_only and options["hide_name"]) else file_name
+    meta["file_ext"] = ext
+    meta["mime_type"] = mime
+    meta["preview_kind"] = preview_kind
+    # 未知扩展名 / 不可预览附件按 attachment 下发，并由端点补兜底 CSP，防止 .rdf / .xslt / .mhtml
+    # 等不在静态白名单里的活跃文档在平台同源直接渲染执行脚本。
+    meta["_force_attachment"] = is_attachment_only
+    # 让端点用本文件的 MIME 选 Content-Type（否则会按静态表白名单把 .md 之类当附件）。
+    meta["_is_entry"] = True
+    if count and is_index:
+        await _bump_view(db, row=row)
+    return candidate, meta, root
 
 
 async def resolve_site_asset(
@@ -1259,6 +1928,10 @@ async def resolve_site_asset(
     row = await _authorize(
         db, share_id=share_id, token=token, viewer_user_id=viewer_user_id
     )
+    if normalize_share_kind(getattr(row, "share_kind", None)) == "directory":
+        return await _resolve_directory_site_asset(
+            db, row=row, rel_path=rel_path, count=count
+        )
     # 先校验是否具备整站分享资格（仅限非工作区根目录 + 非加密 + HTML），不满足直接拒绝
     meta_preview_kind = classify_preview_kind(row.file_ext or "", row.mime_type or "")
     if meta_preview_kind != "html":
@@ -1269,6 +1942,15 @@ async def resolve_site_asset(
         access_mode=row.access_mode,
     ):
         raise FileShareSiteError("该分享未开启整站同目录预览（仅非工作区根目录的 HTML 支持）")
+
+    if normalize_source_scope(getattr(row, "source_scope", None)) == "team":
+        # 团队授权允许只落到单个文件：这时入口文件可读、但父目录不可读。此时不能开整站
+        # 预览，否则同目录兄弟文件会被一起放出去（与画布目录预览同一道口径）。
+        abs_entry = await _resolve_share_target_abs(db, row)
+        if not abs_entry or not await _team_share_owner_can_read(
+            db, row, os.path.dirname(abs_entry)
+        ):
+            raise FileShareSiteError("团队授权只覆盖该文件，所在目录不可读，不开放整站预览")
 
     # 无论入口还是子资源都校验快照指纹（利用 (ino, mtime_ns, size) 轻量缓存，避免 50 倍重复哈希，
     # 同时堵死「入口文件被改写使快照失效后，子资源通道依然可读」的逻辑漏洞）。
@@ -1287,6 +1969,11 @@ async def resolve_site_asset(
     real_resolved = os.path.realpath(resolved)
     is_entry = real_resolved == real_entry
     meta["_is_entry"] = is_entry
+
+    if normalize_source_scope(getattr(row, "source_scope", None)) == "team":
+        # 每个子资源请求都按分享人当前权限复核一次（不能只在入口做一次）。
+        if not await _team_share_owner_can_read(db, row, real_resolved):
+            raise FileShareSiteError("该资源不在分享人当前可读的范围内")
 
     if not is_entry:
         canonical_rel = os.path.relpath(real_resolved, real_root).replace(os.sep, "/")
@@ -1377,3 +2064,67 @@ async def resolve_download(
     )
     await db.commit()
     return abs_path, meta
+
+
+async def resolve_directory_download(
+    db: AsyncSession,
+    *,
+    share_id: str,
+    rel_path: str,
+    token: Optional[str],
+    viewer_user_id: Optional[str],
+    count: bool = True,
+) -> Tuple[str, Dict[str, Any]]:
+    """目录分享内单个文件的正式下载入口：按 rel_path 校验路径 / 团队权限 / 下载开关。
+
+    目录分享没有单文件分享的 content_sha256/fingerprint；但下载仍必须走 ``assert_download_allowed``，
+    并用独立的按条目通路，避免拿 ``/site`` 兼作下载时绕过开关或把 50MB 预览上限当下载上限。
+    """
+    row = await _authorize(db, share_id=share_id, token=token, viewer_user_id=viewer_user_id)
+    if normalize_share_kind(getattr(row, "share_kind", None)) != "directory":
+        raise FileShareSiteError("该分享不是目录分享")
+    assert_download_allowed(row)
+    _assert_directory_share_root_allowed(row)
+    root = await _resolve_share_target_abs(db, row)
+    if not root or not os.path.isdir(root):
+        raise FileShareSiteError("目录已不存在")
+    rel, candidate = _resolve_directory_subpath(root, rel_path)
+    if not rel:
+        raise FileShareSiteError("路径必须指向文件")
+    if not os.path.isfile(candidate):
+        raise FileShareSiteError("文件不存在")
+    if normalize_source_scope(getattr(row, "source_scope", None)) == "team":
+        if not await _team_share_owner_can_read(db, row, candidate):
+            raise FileShareNotFoundError(share_id)
+    try:
+        size = os.stat(candidate).st_size
+    except OSError as exc:
+        raise FileShareTargetError("文件无法读取") from exc
+    if size > MAX_SHARE_FILE_BYTES:
+        raise FileShareTargetError("文件过大，暂不支持下载")
+
+    options = normalize_viewer_options(row.viewer_options)
+    file_name = os.path.basename(candidate)
+    ext = os.path.splitext(file_name)[1].lower()
+    mime = guess_mime_type(file_name, ext)
+    meta = build_download_meta(row)
+    meta["file_name"] = f"共享文件{ext}" if options["hide_name"] else file_name
+    meta["file_ext"] = ext
+    meta["mime_type"] = mime
+    meta["file_size"] = 0 if options["hide_meta"] else int(size)
+    meta["preview_kind"] = classify_preview_kind(ext, mime)
+    # 供端点走 open_verified_file(abs_path, [root]) 堵住检查与打开间的软链替换窗口。
+    meta["_asset_root"] = root
+    if not count:
+        return candidate, meta
+
+    await db.execute(
+        update(FileShare)
+        .where(FileShare.id == row.id)
+        .values(
+            download_count=FileShare.download_count + 1,
+            last_downloaded_at=datetime.now(),
+        )
+    )
+    await db.commit()
+    return candidate, meta

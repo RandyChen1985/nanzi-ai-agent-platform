@@ -389,3 +389,21 @@ export async function restoreFileVersion(
   )
   return unwrap(res.data)
 }
+
+
+/** 画布等「只有路径」的入口用：按绝对路径查当前用户的团队内容级权限。 */
+export interface PathPermissionInfo {
+  path: string
+  is_team: boolean
+  my_permission: TeamPermission | null
+  team_space_id?: string | null
+  team_rel_path?: string | null
+}
+
+export async function fetchPathPermission(path: string): Promise<PathPermissionInfo> {
+  const res = await axios.get<StandardResponse<PathPermissionInfo>>(
+    '/api/v1/chat/fs/path-permission',
+    { params: { path } },
+  )
+  return unwrap(res.data)
+}

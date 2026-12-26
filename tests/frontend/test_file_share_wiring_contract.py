@@ -58,18 +58,14 @@ def test_trash_scene_has_no_share():
     assert "share" not in source[trash_start:trash_end]
 
 
-def test_directory_has_no_share():
-    """目录不分享：当前只做单文件，目录要打包下载，是另一件事。"""
+def test_directory_now_has_share_entry():
+    """目录分享（整站式）已开放：目录 return 块必须有「分享目录」项。"""
     source = _read("frontend/src/utils/workspaceActionEntries.ts")
-    # 只看 regular-item 分支里的目录返回块：切到 public-item 会把它的文件分支一起框进来
     start = source.index("if (isDir) {\n    return [\n      entry('open-dir', '打开目录', 'open-dir'),")
-    # 切到目录 return 块的收尾，而不是「下一个变量声明」：文件分支前面会先算
-    # `shareable`（判断归属），用变量名当边界会把文件分支的 share 一起框进来。
     end = source.index("\n    ]\n  }", start)
     block = source[start:end]
-    # 断言精确到菜单项，而不是「块里不含 share 这个子串」——后者会被注释或变量名误伤
-    assert "entry('share'" not in block
-    assert 'entry("share"' not in block
+    assert "entry('share', '分享目录', 'share')" in block
+    assert "shareable" in block
 
 
 def test_row_actions_emits_share():
@@ -96,7 +92,7 @@ def test_workspace_manage_mounts_dialog_and_passes_path():
     assert source.count('@share="openShare"') == 3  # 桌面表格视图 + 移动端双行文件流 + 卡片视图
     assert "ShareFileDialog" in source
     assert ':file-path="shareTarget?.path' in source
-    assert "const openShare = (item: FsItem)" in source
+    assert "const openShare = async (item: FsItem)" in source
 
 
 def test_dialog_does_not_recompute_expiry():
@@ -323,3 +319,63 @@ def test_header_more_menu_is_not_clipped_by_folded_header():
         "菜单打开时必须放行溢出（折叠态与过渡期间仍需 overflow-hidden）"
     )
     assert "z-40" in header, "放行溢出后顶栏要提层，才能压住下面的 iframe/滚动预览区"
+
+
+def test_team_tab_menu_has_share_entry():
+    """团队页签走独立 teamMenu：必须有 my_permission 门控的分享文件/目录入口。"""
+    source = _read("frontend/src/components/embed/WorkspaceBrowserDrawer.vue")
+    assert "const onTeamMenuShare" in source
+    assert "canShareTeamItem(teamMenu.item)" in source
+    assert "分享目录" in source and "分享文件" in source
+
+
+def test_chat_canvas_asks_server_for_path_permission_for_any_source_path():
+    """不靠路径字符串猜团队（自定义根 / 管理员），一律以服务端 is_team 为准。"""
+    source = _read("frontend/src/components/embed/ChatCanvas.vue")
+    assert "isTeamWorkspacePath" not in source
+    assert "pathPermissionInfo" in source
+    assert "const info = await fetchPathPermission(path)" in source
+    assert "if (!info) return false" in source
+
+
+def test_directory_visitor_honors_hide_meta_and_allow_download():
+    source = _read("frontend/src/views/SharedFile.vue")
+    assert 'v-if="!hideMeta"' in source
+    assert "entry.preview_kind !== 'download' || allowDownload" in source
+
+
+def test_directory_download_uses_dedicated_endpoint_and_server_gate():
+    """目录条目下载必须走按 rel_path 的正式端点：服务端执行 allow_download 并计数。"""
+    endpoint = _read("app/api/v1/endpoints/file_share.py")
+    service = _read("app/services/file_share_service.py")
+    shared = _read("frontend/src/views/SharedFile.vue")
+    api = _read("frontend/src/api/fileShare.ts")
+
+    assert '/{share_id}/download-file/{rel_path:path}' in endpoint
+    assert "await share_service.resolve_directory_download(" in endpoint
+    assert "def resolve_directory_download(" in service
+    assert "assert_download_allowed(row)" in service
+    assert "download_count=FileShare.download_count + 1" in service
+    assert "sharedFileDirectoryDownloadUrl" in api
+    assert "directoryEntryDownloadUrl(entry.rel_path)" in shared
+
+
+def test_review_fixes_for_directory_header_probe_and_team_identities():
+    shared = _read("frontend/src/views/SharedFile.vue")
+    api = _read("frontend/src/api/fileShare.ts")
+    panel = _read("frontend/src/components/SharedLinksPanel.vue")
+    drawer = _read("frontend/src/components/embed/WorkspaceBrowserDrawer.vue")
+    canvas = _read("frontend/src/components/embed/ChatCanvas.vue")
+
+    # 目录分享支持收起顶栏 + HEAD 探测不计数
+    assert "收起顶栏" in shared
+    assert "probeFileShareDirectory(" in shared
+    assert "export async function probeFileShareDirectory(" in api
+    # 分享链接侧栏区分团队空间与目录
+    assert "item.source_scope === 'team'" in panel
+    assert "item.share_kind === 'directory'" in panel
+    # 聊天工作区抽屉对管理员未授权团队条目补查权限路径
+    assert "fetchPathPermission(item.path)" in drawer
+    # 画布区分权限查询失败态并支持重新打开菜单重试
+    assert "pathPermissionState" in canvas
+    assert "分享权限查询失败" in canvas

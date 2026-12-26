@@ -64,8 +64,20 @@ export interface WorkspaceMenuContext {
   /** 当前条目是否可管理（用户工作区根目录本身不可重命名/删除）。缺省视为可管理。 */
   canManage?: boolean
   canCreateHere?: boolean
-  /** 团队空间条目所属的空间 id；分享在团队空间一期不开放（授权可撤销，链接会绕过它）。 */
+  /** 团队空间条目所属的空间 id；团队文件 / 目录的分享按下面的 myPermission 判定。 */
   teamSpaceId?: string | null
+  /** 显式标明该条目属于团队空间（停用空间或管理员未授权空间时不能靠清空 myPermission 抹掉团队身份）。 */
+  isTeamEntry?: boolean
+  /**
+   * 当前用户对该团队条目的**内容级**权限：read / write / null（仅可进入的祖先目录）。
+   * 只读成员也可以分享链接（2026-12-26 起）：创建与每次访客访问都会按分享人当前
+   * 读权限复核，撤权即失效。
+   */
+  myPermission?: string | null
+  /** 宿主显式禁用分享（如团队空间已停用 / 团队空间根 / 无法确定身份），不影响团队条目识别。 */
+  shareDisabled?: boolean
+  /** 宿主显式禁用分享时的自定义提示文案。 */
+  shareDisabledHint?: string
   /**
    * 当前用户是否至少有一个**可写**团队空间。
    *
@@ -173,6 +185,8 @@ export interface WorkspaceItemLike {
   is_user_workspace?: boolean
   /** 团队空间条目所属的空间 id；非团队路径为空。 */
   team_space_id?: string | null
+  /** 团队条目的内容级权限：read / write / null（仅可进入）。 */
+  my_permission?: string | null
 }
 
 export interface WorkspaceItemMenuInput {
@@ -190,8 +204,16 @@ export interface WorkspaceItemMenuInput {
   isSystemProtected?: boolean
   /** 该条目是否可管理（用户工作区根目录本身不可重命名/删除），缺省视为可管理。 */
   canManage?: boolean
-  /** 团队空间条目所属的空间 id：分享菜单据它给出「团队空间不支持链接分享」的专门文案。 */
+  /** 团队空间条目所属的空间 id。 */
   teamSpaceId?: string | null
+  /** 显式标明该条目属于团队空间（不依赖 myPermission 非空）。 */
+  isTeamEntry?: boolean
+  /** 团队条目的 my_permission（缺省时退回 item.my_permission）。 */
+  myPermission?: string | null
+  /** 宿主显式禁用分享（如停用空间 / 空间根），保留团队条目其余菜单语义。 */
+  shareDisabled?: boolean
+  /** 宿主显式禁用分享时的提示文案。 */
+  shareDisabledHint?: string
   /** 是否至少有一个可写团队空间：决定个人条目上是否出现「复制到团队空间」。 */
   hasWritableTeamSpace?: boolean
 }
@@ -217,12 +239,20 @@ export function buildWorkspaceItemMenuContext(input: WorkspaceItemMenuInput): Wo
       isSystemProtected: !!input.isSystemProtected,
     }
   }
+  const teamSpaceId = input.teamSpaceId !== undefined ? input.teamSpaceId : (item.team_space_id ?? null)
+  const myPermission = input.myPermission !== undefined ? input.myPermission : (item.my_permission ?? null)
   return {
     scene: 'regular-item',
     target,
     userWorkspaceRoot,
     canManage: input.canManage !== false,
-    teamSpaceId: input.teamSpaceId ?? item.team_space_id ?? null,
+    teamSpaceId,
+    isTeamEntry: input.isTeamEntry !== undefined
+      ? input.isTeamEntry
+      : (!!teamSpaceId || item.my_permission != null || myPermission != null),
+    myPermission,
+    shareDisabled: !!input.shareDisabled,
+    shareDisabledHint: input.shareDisabledHint,
     hasWritableTeamSpace: !!input.hasWritableTeamSpace,
   }
 }
@@ -350,16 +380,48 @@ export function buildWorkspaceActionEntries(ctx: WorkspaceMenuContext): Workspac
       ]
     : []
 
+  // 管理员浏览未授权团队空间时 team_space_id/ref 可能为空，但 my_permission 仍有值
+  //（team_path_permission 对 admin 直接给 write）；宿主也可显式传 isTeamEntry。
+  const isTeamScoped = !!ctx.isTeamEntry || !!ctx.teamSpaceId || ctx.myPermission != null
+  const isPersonalWorkspaceRoot =
+    isDir && !isTeamScoped && !!ctx.userWorkspaceRoot
+    && normalizeComparablePath(target.path) === normalizeComparablePath(ctx.userWorkspaceRoot)
+
   // 个人工作区 → 团队空间：文件与目录都给（整目录共享是常见诉求）。
   // 只在个人条目上出现：团队条目本身已有「复制到我的目录」走反方向。
-  const teamCopyEntry = ctx.hasWritableTeamSpace && !ctx.teamSpaceId
+  const teamCopyEntry = ctx.hasWritableTeamSpace && !isTeamScoped
     ? [entry('copy-to-team-space', '复制到团队空间', 'copy-to-team-space')]
     : []
+
+  // 个人条目：所有者才能分享；团队条目：内容级 read / write 即可（只读成员也能分享）。
+  // 「可进入」的祖先目录 my_permission 为 null，不能拿来分享。
+  // 工作区根目录本身后端不允许分享（split_workspace_path 要求有子路径），这里前置置灰。
+  let shareable = isTeamScoped
+    ? ctx.myPermission === 'read' || ctx.myPermission === 'write'
+    : canShareOwnedItem(target, ctx.userWorkspaceRoot) && !isPersonalWorkspaceRoot
+  let shareDisabledHint = isTeamScoped
+    ? `需要该${isDir ? '目录' : '文件'}的读权限，才能分享`
+    : `只能分享本人工作区的${isDir ? '目录' : '文件'}；要分享他人或公共内容，先复制到我的工作区`
+  if (isPersonalWorkspaceRoot) {
+    shareable = false
+    shareDisabledHint = '工作区根目录不支持分享，请进入子目录后再分享'
+  }
+  if (ctx.shareDisabled) {
+    shareable = false
+    shareDisabledHint = ctx.shareDisabledHint || (
+      isTeamScoped
+        ? `当前团队${isDir ? '目录' : '文件'}不可分享（空间已停用或不支持分享根目录）`
+        : shareDisabledHint
+    )
+  }
 
   if (isDir) {
     return [
       entry('open-dir', '打开目录', 'open-dir'),
       entry('copy-path', '复制路径', 'copy-path'),
+      shareable
+        ? entry('share', '分享目录', 'share')
+        : entry('share', '分享目录', 'share', { disabled: true, disabledHint: shareDisabledHint }),
       ...teamCopyEntry,
       mountEntry(isDir),
       ...manageEntries,
@@ -369,13 +431,12 @@ export function buildWorkspaceActionEntries(ctx: WorkspaceMenuContext): Workspac
   // 管理员浏览他人工作区时也走 regular-item（`is_public_fs_path` 只认公共目录，
   // 别人的私有目录一律 false），所以分享权限必须在这里再判一次归属——
   // 否则菜单可点、点完才收到「只能分享本人工作区的文件」。
-  const shareable = canShareOwnedItem(target, ctx.userWorkspaceRoot)
   const fileEntries: WorkspaceActionEntry[] = [
     previewEntry(target),
     entry('download', '下载文件', 'download'),
     // 历史版本只对团队空间文件有意义：覆盖写前平台会把旧内容留在 `.versions/`，
     // 私有工作区没有这套机制（后端会返回 400），所以不在那里显示一个点了必失败的入口。
-    ...(ctx.teamSpaceId
+    ...(isTeamScoped
       ? [entry('file-versions', '历史版本', 'file-versions')]
       : []),
     // 分享紧跟下载：都属于「把这份文件交给别人」，挨着放才顺手
@@ -383,9 +444,7 @@ export function buildWorkspaceActionEntries(ctx: WorkspaceMenuContext): Workspac
       ? entry('share', '分享文件', 'share')
       : entry('share', '分享文件', 'share', {
           disabled: true,
-          disabledHint: ctx.teamSpaceId
-            ? '团队空间暂不支持链接分享；需要对外分享请先「复制到我的目录」'
-            : '只能分享本人工作区的文件；要分享他人或公共内容，先复制到我的工作区',
+          disabledHint: shareDisabledHint,
         }),
   ]
   const extract = extractEntry(target)
