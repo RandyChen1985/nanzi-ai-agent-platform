@@ -50,6 +50,7 @@ from app.services.fs_share_policy import (
     rel_path_covers_exact,
 )
 from app.api.v1.endpoints.fs import hydrate_fs_acl
+from app.services.workbench_team_recent_service import collect_recent_team_files
 from app.utils.fs_access import get_team_root, is_fs_admin
 
 # 与 fs.py 同一套 ACL 水合：`_hydrate_fs_acl` 在 Task 6 里已改成公开名 `hydrate_fs_acl`，
@@ -112,6 +113,30 @@ class SpaceItem(BaseModel):
 
 class SpaceListResponse(BaseModel):
     spaces: List[SpaceItem]
+
+
+class TeamRecentItem(BaseModel):
+    space_id: str
+    space_name: str
+    name: str
+    ref: str
+    rel_path: str
+    modified_at: str
+
+
+class TeamRecentSpaceItem(BaseModel):
+    id: str
+    name: str
+    member_count: int = 0
+    recent_count: int = 0
+
+
+class TeamRecentResponse(BaseModel):
+    spaces: List[TeamRecentSpaceItem] = Field(default_factory=list)
+    items: List[TeamRecentItem] = Field(default_factory=list)
+    total: int = 0
+    truncated: bool = False
+    days: int = 7
 
 
 class SpaceOverviewStats(BaseModel):
@@ -629,6 +654,7 @@ async def create_space(
 async def list_spaces(
     user_info: Dict[str, Any] = Depends(require_api_key),
     db: AsyncSession = Depends(get_db_session),
+    include_usage: bool = Query(default=True, include_in_schema=False),
 ):
     """返回当前用户**有权限**的空间：没授权的空间不出现，不是显示成不可点。
 
@@ -673,9 +699,13 @@ async def list_spaces(
     items: list[SpaceItem] = []
     for space in rows:
         # 用量要遍历磁盘，放线程池避免阻塞事件循环；空间数通常个位数，列表是低频接口。
-        usage_bytes, file_count = await asyncio.to_thread(
-            _compute_team_space_usage_sync, _space_dir(space.slug)
-        )
+        # 工作台「团队空间最近更新」只需要空间元信息，传 include_usage=false 避免
+        # 先全量遍历一遍目录、随后又为最近更新遍历第二遍。
+        usage_bytes, file_count = (0, 0)
+        if include_usage:
+            usage_bytes, file_count = await asyncio.to_thread(
+                _compute_team_space_usage_sync, _space_dir(space.slug)
+            )
         items.append(
             _space_item(
                 space,
@@ -689,6 +719,73 @@ async def list_spaces(
         )
     items.sort(key=lambda item: item.name)
     return StandardResponse(data=SpaceListResponse(spaces=items))
+
+
+@router.get(
+    "/team-spaces/recent",
+    response_model=StandardResponse[TeamRecentResponse],
+    summary="团队空间最近更新的文件",
+)
+async def list_team_recent(
+    limit: int = Query(20, ge=1, le=100),
+    days: int = Query(7, ge=1, le=90),
+    space_id: Optional[str] = Query(default=None, max_length=128),
+    keyword: Optional[str] = Query(default=None, max_length=120),
+    user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """返回当前用户可见团队空间里最近改动的文件（不新增表结构）。
+
+    空间列表直接复用 ``list_spaces`` 的 ACL 判定（含管理员兜底与停用过滤口径），
+    文件扫描交给 ``workbench_team_recent_service``，只读取真实可读文件。
+    ``space_id`` / ``keyword`` 在扫描后、全局 ``limit`` 之前过滤，``total`` 是
+    两者的匹配数；``spaces[].recent_count`` 是关键词过滤后各空间的计数（不受
+    ``space_id`` 影响），供空间筛选 chips 使用。
+    """
+
+    spaces_response = await list_spaces(
+        user_info=user_info, db=db, include_usage=False
+    )
+    spaces = list(spaces_response.data.spaces)
+    scan_spaces = [
+        {
+            "id": space.id,
+            "name": space.name,
+            "slug": space.slug,
+            "status": space.status,
+        }
+        for space in spaces
+    ]
+
+    items, recent_counts, truncated, matched_total = await asyncio.to_thread(
+        collect_recent_team_files,
+        scan_spaces,
+        user_info=user_info,
+        days=days,
+        limit=limit,
+        space_id=space_id,
+        keyword=keyword,
+    )
+
+    visible_spaces = [
+        TeamRecentSpaceItem(
+            id=space.id,
+            name=space.name,
+            member_count=space.member_count,
+            recent_count=int(recent_counts.get(space.id, 0)),
+        )
+        for space in spaces
+        if int(space.status if space.status is not None else 1) != 0
+    ]
+    return StandardResponse(
+        data=TeamRecentResponse(
+            spaces=visible_spaces,
+            items=[TeamRecentItem(**item) for item in items],
+            total=matched_total,
+            truncated=truncated,
+            days=days,
+        )
+    )
 
 
 class SpaceUpdateRequest(BaseModel):

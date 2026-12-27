@@ -334,6 +334,25 @@
           v-else-if="widget.type === 'focus_countdown'"
           :widget="widget"
         />
+
+        <WorkbenchAccessRequestsWidget
+          v-else-if="widget.type === 'access_requests'"
+          :widget="widget"
+          @navigate="(url, newTab) => $emit('navigate', url, newTab)"
+        />
+
+        <WorkbenchTeamRecentWidget
+          v-else-if="widget.type === 'team_recent'"
+          :widget="widget"
+          @navigate="(url, newTab) => $emit('navigate', url, newTab)"
+        />
+
+        <WorkbenchFavoritesWidget
+          v-else-if="widget.type === 'favorites'"
+          :widget="widget"
+          @navigate="(url, newTab) => $emit('navigate', url, newTab)"
+          @import-favorites="(links) => $emit('import-favorites', links)"
+        />
       </div>
 
       <!-- 编辑态底部拖拽调高把手 -->
@@ -442,9 +461,11 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import WorkbenchAttentionBundle from "@/components/workbench/WorkbenchAttentionBundle.vue"
+import WorkbenchAccessRequestsWidget from "@/components/workbench/WorkbenchAccessRequestsWidget.vue"
 import WorkbenchConnectorHealthWidget from "@/components/workbench/WorkbenchConnectorHealthWidget.vue"
 import WorkbenchEmbedWebWidget from "@/components/workbench/WorkbenchEmbedWebWidget.vue"
 import WorkbenchFeed from "@/components/workbench/WorkbenchFeed.vue"
+import WorkbenchFavoritesWidget from "@/components/workbench/WorkbenchFavoritesWidget.vue"
 import WorkbenchFocusCountdownWidget from "@/components/workbench/WorkbenchFocusCountdownWidget.vue"
 import WorkbenchInboxWidget from "@/components/workbench/WorkbenchInboxWidget.vue"
 import WorkbenchKbSearchWidget from "@/components/workbench/WorkbenchKbSearchWidget.vue"
@@ -460,6 +481,7 @@ import WorkbenchReportChartWidget from "@/components/workbench/WorkbenchReportCh
 import WorkbenchResourceGrid from "@/components/workbench/WorkbenchResourceGrid.vue"
 import WorkbenchScenarioLauncherWidget from "@/components/workbench/WorkbenchScenarioLauncherWidget.vue"
 import WorkbenchTaskRunnerWidget from "@/components/workbench/WorkbenchTaskRunnerWidget.vue"
+import WorkbenchTeamRecentWidget from "@/components/workbench/WorkbenchTeamRecentWidget.vue"
 import WorkbenchTokenQuotaWidget from "@/components/workbench/WorkbenchTokenQuotaWidget.vue"
 import WorkbenchWorkspaceRecentWidget from "@/components/workbench/WorkbenchWorkspaceRecentWidget.vue"
 import type { FileShareItem } from "@/api/fileShare"
@@ -472,6 +494,7 @@ import type {
   WorkbenchHomePayload,
   WorkbenchItem,
   WorkbenchPersonalResource,
+  WorkbenchQuickLinkItem,
   WorkbenchReportMetricSnapshot,
   WorkbenchWidget,
   WorkbenchWidgetSpan,
@@ -525,6 +548,7 @@ const emit = defineEmits<{
   (e: "pin-share", share: FileShareItem): void
   (e: "quick-ask", prompt: string, agentId?: string): void
   (e: "navigate", url: string, newTab: boolean): void
+  (e: "import-favorites", links: WorkbenchQuickLinkItem[]): void
 }>()
 
 const GRID_ROW_STEP = WORKBENCH_TRACK_STEP_PX

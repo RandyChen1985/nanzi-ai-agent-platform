@@ -356,7 +356,7 @@
                     空白 12 栏自由画布
                   </p>
                   <p class="mt-1 max-w-xs text-[11px] text-slate-400">
-                    创建后会自动进入编辑态，点击「添加组件」即可从 21 款数据卡、网页嵌入、AI 与运维组件中随心拼装。
+                    创建后会自动进入编辑态，点击「添加组件」即可从 24 款数据卡、网页嵌入、AI 与运维组件中随心拼装。
                   </p>
                 </div>
 
@@ -525,6 +525,33 @@
                           <div class="text-[8.5px] text-amber-600/80">距评审 7 天</div>
                         </div>
                         <span class="rounded-md bg-amber-500 px-1.5 py-0.5 text-[9px] font-semibold text-white">专注</span>
+                      </div>
+
+                      <div v-else-if="widget.type === 'access_requests'" class="space-y-1.5">
+                        <div v-for="r in 2" :key="r" class="flex items-center justify-between rounded bg-slate-50 px-2 py-1 dark:bg-gray-800/70">
+                          <div class="flex items-center gap-1.5">
+                            <span class="h-4 w-4 rounded-full bg-amber-100 text-center text-[8px] font-semibold leading-4 text-amber-700">审</span>
+                            <span class="h-1.5 w-16 rounded bg-slate-300 dark:bg-gray-600" />
+                          </div>
+                          <span class="rounded bg-amber-50 px-1.5 py-0.5 text-[8.5px] font-medium text-amber-700">通过</span>
+                        </div>
+                      </div>
+
+                      <div v-else-if="widget.type === 'team_recent'" class="space-y-1.5">
+                        <div v-for="r in 3" :key="r" class="flex items-center gap-1.5 rounded bg-slate-50 px-2 py-1 dark:bg-gray-800/70">
+                          <span class="h-4 w-4 rounded-md bg-emerald-100 dark:bg-emerald-950/50" />
+                          <div class="space-y-1">
+                            <div class="h-1.5 w-20 rounded bg-slate-300 dark:bg-gray-600" />
+                            <div class="h-1 w-14 rounded bg-slate-200 dark:bg-gray-700" />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div v-else-if="widget.type === 'favorites'" class="space-y-1.5">
+                        <div v-for="r in 3" :key="r" class="flex items-center justify-between rounded bg-slate-50 px-2 py-1 dark:bg-gray-800/70">
+                          <span class="h-1.5 w-20 rounded bg-slate-300 dark:bg-gray-600" />
+                          <span class="text-[9px] text-violet-500">★</span>
+                        </div>
                       </div>
 
                       <!-- notes / inbox_feed / workspace_recent / feed / attention / markdown_note / others -->
@@ -912,6 +939,7 @@ function widgetToneClass(type: WorkbenchWidgetType): string {
     case "token_quota":
       return "bg-blue-500"
     case "embed_web":
+    case "favorites":
       return "bg-violet-500"
     case "metric_alert":
     case "attention":
@@ -919,10 +947,12 @@ function widgetToneClass(type: WorkbenchWidgetType): string {
       return "bg-rose-500"
     case "task_runner":
     case "workspace_recent":
+    case "team_recent":
       return "bg-emerald-500"
     case "focus_countdown":
     case "notes":
     case "markdown_note":
+    case "access_requests":
       return "bg-amber-500"
     default:
       return "bg-indigo-500"

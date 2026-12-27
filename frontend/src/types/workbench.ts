@@ -100,6 +100,10 @@ export type WorkbenchWidgetType =
   | "memory_pin"
   | "markdown_note"
   | "focus_countdown"
+  // 下一批：审批闭环 / 团队协作 / 收藏汇聚
+  | "access_requests"
+  | "team_recent"
+  | "favorites"
 
 export interface WorkbenchMultiKpiItem {
   id: string
@@ -198,6 +202,7 @@ export interface WorkbenchWidgetConfig {
   // workspace_recent / task_runner / metric_alert / scenario_launcher / inbox_feed
   tab?: "shares" | "files"
   limit?: number
+  days?: number
   mode?: "all" | "scenarios" | "commands"
   unread_only?: boolean
 

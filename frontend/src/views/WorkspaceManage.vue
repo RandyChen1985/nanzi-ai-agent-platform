@@ -2208,6 +2208,7 @@ import { systemDirHintFor } from "@/utils/workspaceSystemDirs"
 import { displayFileName } from "@/utils/workspaceFileName"
 import { parseTrashedFileName } from "@/utils/workspaceFileName"
 import { readErrorDetail } from "@/utils/httpErrorDetail"
+import { findWorkbenchTeamFile } from "@/utils/workbenchTeamLinks"
 import {
   IMAGE_EXTENSIONS,
   canPreviewWorkspaceFile,
@@ -6996,6 +6997,25 @@ const onGlobalKeydown = (event: KeyboardEvent) => {
 const WORKSPACE_ROUTE_NAME = "WorkspaceManage"
 
 /**
+ * 一次性文件深链参数 open_file：消费后立刻从地址栏移除，避免刷新时重复打开。
+ */
+function clearInitialOpenFileQuery() {
+  if (!("open_file" in route.query)) return
+  const { open_file: _openFile, ...nextQuery } = route.query
+  void router.replace({ query: nextQuery })
+}
+
+function consumeInitialOpenFile(openFileRef: string) {
+  clearInitialOpenFileQuery()
+  const target = findWorkbenchTeamFile(items.value, openFileRef)
+  if (!target) {
+    showToast("未找到要打开的文件，请从目录中重新选择", "warning")
+    return
+  }
+  handlePreview(target)
+}
+
+/**
  * 地址栏 → 视图。
  *
  * 只认 `?ref=`；`?path=` 只为老书签/老链接保留（读到后照旧加载，成功后由
@@ -7056,10 +7076,21 @@ onMounted(() => {
   }
   const initialRef = typeof route.query.ref === "string" ? route.query.ref.trim() : ""
   const initialPath = typeof route.query.path === "string" ? route.query.path.trim() : ""
+  const initialOpenFile = typeof route.query.open_file === "string" ? route.query.open_file.trim() : ""
   if (initialRef) {
     // 地址栏已经是 ref：直接按 ref 加载（replace，避免在历史里多压一条同样的记录）。
     // 首屏就失败（分享出去的目录已被删）时同样回「我的目录」，不至于停在空列表上。
-    void load(initialRef, { urlMode: "replace", fallbackToHomeOnError: true })
+    const initialLoad = load(initialRef, { urlMode: "replace", fallbackToHomeOnError: true })
+    if (initialOpenFile) {
+      void initialLoad.then((outcome) => {
+        if (outcome === "stale") return
+        if (outcome !== "ok") {
+          clearInitialOpenFileQuery()
+          return
+        }
+        consumeInitialOpenFile(initialOpenFile)
+      })
+    }
   } else if (initialPath === VIRTUAL_ROOT_URL_TOKEN) {
     // 老书签 `?path=__public__`：加载公共资源，成功后地址栏改写成 `?ref=pub`。
     loadEntryRoot("pub", { urlMode: "replace" })

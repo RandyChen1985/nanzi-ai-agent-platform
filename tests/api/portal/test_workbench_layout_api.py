@@ -1099,3 +1099,78 @@ async def test_validate_layout_endpoint_sanitizes_imported_widget_config():
         payload=payload, user_info={"user_id": "7"}
     )
     assert response.data["views"][0]["widgets"][0]["config"]["metrics"] == []
+
+
+def test_next_workbench_widget_types_are_allowed_and_config_is_bounded():
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "default",
+                "name": "下一批组件",
+                "widgets": [
+                    {
+                        "id": "w-approval",
+                        "type": "access_requests",
+                        "title": "访问申请与审批",
+                        "config": {"limit": 999, "role": "admin"},
+                    },
+                    {
+                        "id": "w-team-recent",
+                        "type": "team_recent",
+                        "title": "团队空间最近更新",
+                        "config": {"limit": 0, "days": 999},
+                    },
+                    {
+                        "id": "w-favorites",
+                        "type": "favorites",
+                        "title": "我的收藏",
+                        "config": {"limit": "not-a-number", "source": "all"},
+                    },
+                ],
+            }
+        ]
+    )
+
+    widgets = {widget["id"]: widget for widget in normalized["views"][0]["widgets"]}
+    assert widgets["w-approval"]["span"] == 8
+    assert widgets["w-approval"]["config"] == {"limit": 20}
+    assert widgets["w-team-recent"]["span"] == 8
+    assert widgets["w-team-recent"]["config"] == {"limit": 3, "days": 30}
+    assert widgets["w-favorites"]["span"] == 4
+    assert widgets["w-favorites"]["config"] == {"limit": 6}
+
+
+def test_next_workbench_widget_config_survives_non_finite_numbers():
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "default",
+                "name": "非有限数",
+                "widgets": [
+                    {
+                        "id": "w-approval",
+                        "type": "access_requests",
+                        "title": "访问申请与审批",
+                        "config": {"limit": float("inf")},
+                    },
+                    {
+                        "id": "w-team-recent",
+                        "type": "team_recent",
+                        "title": "团队空间最近更新",
+                        "config": {"limit": float("nan"), "days": float("inf")},
+                    },
+                    {
+                        "id": "w-favorites",
+                        "type": "favorites",
+                        "title": "我的收藏",
+                        "config": {"limit": float("-inf")},
+                    },
+                ],
+            }
+        ]
+    )
+
+    widgets = {widget["id"]: widget for widget in normalized["views"][0]["widgets"]}
+    assert widgets["w-approval"]["config"] == {"limit": 5}
+    assert widgets["w-team-recent"]["config"] == {"limit": 8, "days": 7}
+    assert widgets["w-favorites"]["config"] == {"limit": 6}

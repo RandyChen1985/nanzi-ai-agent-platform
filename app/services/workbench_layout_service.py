@@ -59,6 +59,10 @@ ALLOWED_WIDGET_TYPES: Set[str] = {
     "memory_pin",
     "markdown_note",
     "focus_countdown",
+    # 下一批组件：审批闭环 / 团队协作 / 收藏汇聚
+    "access_requests",
+    "team_recent",
+    "favorites",
 }
 
 DEFAULT_SPAN_BY_TYPE: Dict[str, int] = {
@@ -84,6 +88,9 @@ DEFAULT_SPAN_BY_TYPE: Dict[str, int] = {
     "memory_pin": 4,
     "markdown_note": 4,
     "focus_countdown": 4,
+    "access_requests": 8,
+    "team_recent": 8,
+    "favorites": 4,
 }
 
 
@@ -423,6 +430,31 @@ def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]
         raw_content = cfg.get("content")
         content = str(raw_content if raw_content is not None else "")[:MAX_MARKDOWN_LEN]
         return {"content": content}
+
+    if widget_type == "access_requests":
+        try:
+            limit = max(3, min(20, int(cfg.get("limit", 5))))
+        except (TypeError, ValueError, OverflowError):
+            limit = 5
+        return {"limit": limit}
+
+    if widget_type == "team_recent":
+        try:
+            limit = max(3, min(12, int(cfg.get("limit", 8))))
+        except (TypeError, ValueError, OverflowError):
+            limit = 8
+        try:
+            days = max(1, min(30, int(cfg.get("days", 7))))
+        except (TypeError, ValueError, OverflowError):
+            days = 7
+        return {"limit": limit, "days": days}
+
+    if widget_type == "favorites":
+        try:
+            limit = max(3, min(20, int(cfg.get("limit", 6))))
+        except (TypeError, ValueError, OverflowError):
+            limit = 6
+        return {"limit": limit}
 
     return {}
 

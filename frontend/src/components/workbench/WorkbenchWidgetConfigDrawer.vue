@@ -1106,6 +1106,69 @@
             </div>
           </template>
 
+          <!-- 11. 访问申请与审批 -->
+          <template v-else-if="draft.type === 'access_requests'">
+            <div class="space-y-1.5">
+              <label class="block font-semibold text-gray-700 dark:text-gray-200">最多展示条数（3~20）</label>
+              <input
+                v-model.number="draft.config.limit"
+                type="number"
+                min="3"
+                max="20"
+                class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs dark:border-gray-700 dark:bg-gray-800"
+              />
+            </div>
+            <p class="text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
+              普通成员只会看到「我提交的」；管理员还会看到「待我审批」，并使用现有审批权限与通知。
+            </p>
+          </template>
+
+          <!-- 12. 团队空间最近更新 -->
+          <template v-else-if="draft.type === 'team_recent'">
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="space-y-1.5">
+                <label class="block font-semibold text-gray-700 dark:text-gray-200">最多展示条数（3~12）</label>
+                <input
+                  v-model.number="draft.config.limit"
+                  type="number"
+                  min="3"
+                  max="12"
+                  class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs dark:border-gray-700 dark:bg-gray-800"
+                />
+              </div>
+              <div class="space-y-1.5">
+                <label class="block font-semibold text-gray-700 dark:text-gray-200">最近天数（1~30）</label>
+                <input
+                  v-model.number="draft.config.days"
+                  type="number"
+                  min="1"
+                  max="30"
+                  class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs dark:border-gray-700 dark:bg-gray-800"
+                />
+              </div>
+            </div>
+            <p class="text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
+              只扫描你有权限访问的团队空间；文件数量很多时会标记结果已被截断。
+            </p>
+          </template>
+
+          <!-- 13. 我的收藏 -->
+          <template v-else-if="draft.type === 'favorites'">
+            <div class="space-y-1.5">
+              <label class="block font-semibold text-gray-700 dark:text-gray-200">每类最多展示条数（3~20）</label>
+              <input
+                v-model.number="draft.config.limit"
+                type="number"
+                min="3"
+                max="20"
+                class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs dark:border-gray-700 dark:bg-gray-800"
+              />
+            </div>
+            <p class="text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
+              汇总数据门户的报表收藏与知识库收藏；取消收藏仍走原有收藏接口。
+            </p>
+          </template>
+
           <p v-if="formError" class="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-950/40 dark:text-red-300">
             {{ formError }}
           </p>
@@ -2014,6 +2077,15 @@ async function submit() {
   } else if (targetDraft.type === "focus_countdown") {
     const n = Number(targetDraft.config.focus_minutes)
     targetDraft.config.focus_minutes = Number.isFinite(n) ? Math.max(5, Math.min(90, Math.round(n))) : 25
+  } else if (targetDraft.type === "access_requests" || targetDraft.type === "favorites") {
+    const n = Number(targetDraft.config.limit)
+    const fallback = targetDraft.type === "access_requests" ? 5 : 6
+    targetDraft.config.limit = Number.isFinite(n) ? Math.max(3, Math.min(20, Math.round(n))) : fallback
+  } else if (targetDraft.type === "team_recent") {
+    const limit = Number(targetDraft.config.limit)
+    const days = Number(targetDraft.config.days)
+    targetDraft.config.limit = Number.isFinite(limit) ? Math.max(3, Math.min(12, Math.round(limit))) : 8
+    targetDraft.config.days = Number.isFinite(days) ? Math.max(1, Math.min(30, Math.round(days))) : 7
   }
 
   if (!stillCurrent()) return

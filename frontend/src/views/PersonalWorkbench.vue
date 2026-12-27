@@ -442,6 +442,7 @@
           @pin-share="pinShareToWorkbench"
           @quick-ask="openQuickAsk"
           @navigate="navigateQuickLink"
+          @import-favorites="importFavoriteLinks"
         />
 
         <!-- 当前视图清空时的引导 -->
@@ -681,6 +682,7 @@ import { useUser } from "@/composables/useUser"
 import { validateWorkbenchViewsForRestore } from "@/utils/workbenchLayoutRestore"
 import {
   WORKBENCH_CATALOG,
+  WORKBENCH_MAX_QUICK_LINKS,
   WORKBENCH_MAX_VIEWS,
   WORKBENCH_MAX_WIDGETS_PER_VIEW,
   WORKBENCH_PRESET_OPTIONS,
@@ -693,11 +695,13 @@ import {
   openPortalInboxPanel,
 } from "@/constants/personalResources"
 import type { FileShareItem } from "@/api/fileShare"
+import { mergeFavoritesIntoQuickLinks } from "@/utils/workbenchFavoriteLinks"
 import type {
   WorkbenchAgent,
   WorkbenchHomePayload,
   WorkbenchItem,
   WorkbenchPersonalResource,
+  WorkbenchQuickLinkItem,
   WorkbenchScenario,
   WorkbenchTemplate,
   WorkbenchView,
@@ -1750,6 +1754,72 @@ function openQuickAsk(prompt: string, agentId?: string) {
       ...(agentId ? { agent_id: agentId } : {}),
     },
   })
+}
+
+async function importFavoriteLinks(links: WorkbenchQuickLinkItem[]) {
+  if (!links.length || !activeView.value) return
+  if (layoutLoadFailed.value) {
+    showToast({
+      title: "工作台布局尚未成功加载，请先点击上方「重试加载布局」后再导入收藏",
+      type: "warning",
+    })
+    return
+  }
+  const existing = activeView.value.widgets.find((widget) => widget.type === "quick_links")
+  if (!existing && activeView.value.widgets.length >= WORKBENCH_MAX_WIDGETS_PER_VIEW) {
+    showToast({ title: "当前视图组件已满，无法再新建快捷入口", type: "warning" })
+    return
+  }
+  const existingLinks = Array.isArray(existing?.config?.links) ? existing.config.links : []
+  const merged = mergeFavoritesIntoQuickLinks(existingLinks, links, WORKBENCH_MAX_QUICK_LINKS)
+  if (merged.addedCount === 0) {
+    showToast({
+      title:
+        merged.overflowCount > 0
+          ? `快捷入口已满（最多 ${WORKBENCH_MAX_QUICK_LINKS} 条）`
+          : merged.duplicateCount > 0
+            ? "这些收藏已经在快捷入口里了"
+            : "没有可加入的收藏",
+      type: merged.overflowCount > 0 ? "warning" : "info",
+    })
+    return
+  }
+
+  let target: WorkbenchWidget
+  let isNew = false
+  if (existing) {
+    target = { ...existing, config: { ...existing.config, links: merged.links } }
+  } else {
+    target = createDefaultWidget("quick_links")
+    target.title = "快捷入口"
+    target.config = { ...target.config, links: merged.links }
+    isNew = true
+  }
+  if (isNew) addWidget(target)
+  else updateWidget(target, false)
+
+  if (!editing.value) {
+    const outcome = await persistLayout()
+    if (outcome === "failed") {
+      showToast({
+        title: "保存失败，本次收藏导入已回退；请先点击上方「重试加载布局」后再试",
+        type: "error",
+      })
+      return
+    }
+    if (outcome === "conflict") {
+      showToast({
+        title: "保存被拦截：工作台布局已被其他窗口更新，请先重试加载布局后再导入收藏",
+        type: "error",
+      })
+      return
+    }
+  }
+
+  let title = `已将 ${merged.addedCount} 个收藏加入快捷入口`
+  if (merged.duplicateCount > 0) title += `，${merged.duplicateCount} 个已存在`
+  if (merged.overflowCount > 0) title += `，${merged.overflowCount} 个因超过 ${WORKBENCH_MAX_QUICK_LINKS} 条未加入`
+  showToast({ title, type: merged.overflowCount > 0 ? "warning" : "success" })
 }
 
 function navigateQuickLink(url: string, newTab: boolean) {

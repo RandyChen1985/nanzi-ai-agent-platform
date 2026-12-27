@@ -248,6 +248,36 @@ export const WORKBENCH_CATALOG: readonly WorkbenchCatalogItem[] = [
     needsConfig: false,
     defaultTitle: "专注与里程碑",
   },
+  {
+    type: "access_requests",
+    category: "status",
+    name: "访问申请与审批",
+    description: "查看我提交的知识库与数据集访问申请；管理员可直接处理「待我审批」的申请，支持通过、驳回与撤回。",
+    tags: ["审批闭环", "知识库 / 数据集"],
+    defaultSpan: 8,
+    needsConfig: false,
+    defaultTitle: "访问申请与审批",
+  },
+  {
+    type: "team_recent",
+    category: "ai",
+    name: "团队空间最近更新",
+    description: "按时间查看团队空间里最近更新的文件，支持按空间筛选与搜索，点击直达工作空间中的对应位置。",
+    tags: ["团队协作", "最近文件"],
+    defaultSpan: 8,
+    needsConfig: false,
+    defaultTitle: "团队空间最近更新",
+  },
+  {
+    type: "favorites",
+    category: "data",
+    name: "我的收藏",
+    description: "把已收藏的报表与知识库汇总到工作台，一键打开、取消收藏，或将收藏加入快捷入口。",
+    tags: ["报表收藏", "知识库收藏"],
+    defaultSpan: 4,
+    needsConfig: false,
+    defaultTitle: "我的收藏",
+  },
 ]
 
 export type WorkbenchPresetCategory = "all" | "general" | "data" | "knowledge" | "ops" | "blank"
@@ -341,7 +371,7 @@ export const WORKBENCH_PRESET_OPTIONS: readonly WorkbenchPresetOption[] = [
     category: "blank",
     badge: "自由搭建",
     accent: "slate",
-    description: "创建空白 12 栏画布，按自己的习惯从 21 款组件库自由挑选拼装",
+    description: "创建空白 12 栏画布，按自己的习惯从 24 款组件库自由挑选拼装",
     suitableFor: "进阶自定义 · 从零打造专属布局",
   },
 ] as const
@@ -447,6 +477,12 @@ export function createDefaultWidget(type: WorkbenchWidgetType): WorkbenchWidget 
       focus_minutes: 25,
       milestones: [],
     }
+  } else if (type === "access_requests") {
+    base.config = { limit: 5 }
+  } else if (type === "team_recent") {
+    base.config = { limit: 8, days: 7 }
+  } else if (type === "favorites") {
+    base.config = { limit: 6 }
   }
 
   return base

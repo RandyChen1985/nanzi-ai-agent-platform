@@ -220,6 +220,9 @@ const ICONS: Record<WorkbenchWidgetType, string[]> = {
   memory_pin: ["M12 5v13", "M12 5a3 3 0 1 0-6 0", "M12 5a3 3 0 1 1 6 0"],
   markdown_note: ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"],
   focus_countdown: ["M12 9v4l2 2", "M20 13a8 8 0 1 1-16 0 8 8 0 0 1 16 0z"],
+  access_requests: ["M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z", "m9 12 2 2 4-4"],
+  team_recent: ["M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z", "M12 11v6", "M9 14h6"],
+  favorites: ["m12 3 2.8 5.9 6.4.9-4.6 4.5 1.1 6.4-5.7-3-5.7 3 1.1-6.4L3 9.8l6.4-.9z"],
 }
 
 function categoryIcon(type: WorkbenchWidgetType): string[] {
