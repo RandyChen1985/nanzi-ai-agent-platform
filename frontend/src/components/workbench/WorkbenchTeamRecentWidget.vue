@@ -114,7 +114,7 @@
                 :key="item.ref"
                 type="button"
                 class="group flex w-full items-center gap-2.5 rounded-xl border border-gray-100 bg-gray-50/70 px-2.5 py-2 text-left transition-colors hover:border-emerald-200 hover:bg-emerald-50/40 dark:border-gray-800 dark:bg-gray-800/40 dark:hover:border-emerald-900 dark:hover:bg-emerald-950/20"
-                :title="`打开 ${item.name}`"
+                :title="`在此预览 ${item.name}`"
                 @click="openItem(item)"
               >
                 <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg" :class="fileTone(item.name)" aria-hidden="true">
@@ -131,7 +131,7 @@
                 </span>
                 <span class="flex shrink-0 flex-col items-end gap-0.5">
                   <span class="text-[10.5px] text-gray-400 dark:text-gray-500">{{ formatTime(item.modified_at) }}</span>
-                  <span class="text-[10px] text-gray-300 transition-colors group-hover:text-emerald-500 dark:text-gray-600">打开 →</span>
+                  <span class="text-[10px] text-gray-300 transition-colors group-hover:text-emerald-500 dark:text-gray-600">预览 →</span>
                 </span>
               </button>
             </div>
@@ -152,14 +152,24 @@
       <button type="button" class="shrink-0 font-medium text-primary hover:underline disabled:cursor-not-allowed disabled:opacity-40" :disabled="!spaces.length" @click="openTeamSpace">跳转到团队空间 →</button>
     </footer>
   </section>
+  <LogFilePreviewModal
+    :open="Boolean(filePreview)"
+    :payload="filePreview"
+    @close="closeFilePreview"
+  />
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { useReadonlyFilePreview } from "@/composables/useReadonlyFilePreview"
 import axios from "@/utils/axios"
 import { formatWorkbenchRelativeTime } from "@/utils/workbenchDisplay"
-import { buildWorkbenchTeamFileUrl } from "@/utils/workbenchTeamLinks"
+import { buildTeamRecentFilePreviewPayload } from "@/utils/workbenchTeamLinks"
 import type { WorkbenchWidget } from "@/types/workbench"
+
+const LogFilePreviewModal = defineAsyncComponent(
+  () => import("@/components/chat/LogFilePreviewModal.vue"),
+)
 
 interface TeamRecentSpace {
   id: string
@@ -181,6 +191,7 @@ const props = defineProps<{ widget: WorkbenchWidget }>()
 const emit = defineEmits<{
   (e: "navigate", url: string, newTab: boolean): void
 }>()
+const { filePreview, openFilePreview, closeFilePreview } = useReadonlyFilePreview()
 
 const loading = ref(true)
 const loaded = ref(false)
@@ -308,8 +319,7 @@ async function load() {
 }
 
 function openItem(item: TeamRecentItem) {
-  const url = buildWorkbenchTeamFileUrl(item.ref)
-  if (url) emit("navigate", url, false)
+  openFilePreview(buildTeamRecentFilePreviewPayload(item))
 }
 
 function openTeamSpace() {

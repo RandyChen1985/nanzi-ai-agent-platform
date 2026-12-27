@@ -55,7 +55,6 @@ def test_access_requests_widget_uses_admin_gate_and_real_endpoints():
 
 def test_team_recent_widget_calls_aggregate_endpoint_and_allows_navigation():
     widget = _read("frontend/src/components/workbench/WorkbenchTeamRecentWidget.vue")
-    workspace = _read("frontend/src/views/WorkspaceManage.vue")
 
     assert "/api/v1/chat/fs/team-spaces/recent" in widget
     assert "days" in widget and "limit" in widget
@@ -63,8 +62,9 @@ def test_team_recent_widget_calls_aggregate_endpoint_and_allows_navigation():
     assert "truncated" in widget
     assert "params.space_id" in widget and "params.keyword" in widget
     assert "allTotal" in widget
-    assert "buildWorkbenchTeamFileUrl" in widget
-    assert "open_file" in workspace and "consumeInitialOpenFile" in workspace
+    assert "buildTeamRecentFilePreviewPayload" in widget
+    assert "LogFilePreviewModal" in widget and "useReadonlyFilePreview" in widget
+    assert "emit(\"navigate\"" not in widget.split("function openItem", 1)[1].split("function openTeamSpace", 1)[0]
     assert "/team-spaces/recent" in _read("app/api/v1/endpoints/fs_team.py")
 
 
@@ -117,7 +117,7 @@ def test_favorite_quick_link_merge_behaviour_via_node():
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="需要 node 才能执行纯函数行为测试")
-def test_team_file_link_helpers_behaviour_via_node():
+def test_team_file_preview_helpers_behaviour_via_node():
     runner = Path(__file__).resolve().parent / "workbench_team_links.mjs"
     result = subprocess.run(
         ["node", "--experimental-strip-types", "--no-warnings", str(runner)],
@@ -126,4 +126,4 @@ def test_team_file_link_helpers_behaviour_via_node():
         text=True,
     )
     assert result.returncode == 0, result.stderr
-    assert "ok workbench team link helpers" in result.stdout
+    assert "ok workbench team preview link helpers" in result.stdout

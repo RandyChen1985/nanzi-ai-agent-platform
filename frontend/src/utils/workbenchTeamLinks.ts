@@ -1,28 +1,31 @@
+import type { LogFilePreviewPayload } from "@/components/chat/LogFilePreviewModal.vue"
+import { resolveDocumentViewerMime } from "./documentPreviewFormats.ts"
+import { resolveGeneratedPreviewPlan } from "./generatedFilePreviewPlan.ts"
+
+export interface TeamRecentPreviewFile {
+  name: string
+  ref: string
+}
+
 /**
- * 团队最近更新卡里的文件链接。
+ * 团队空间最近更新卡片直接用现有只读预览弹窗打开文件。
  *
- * 工作空间页的 `?ref=` 只接受目录（`/fs/list` 对文件返回 400）。因此先落到
- * 父子目录，再用 `open_file` 精确指向该文件；`WorkspaceManage` 读完目录后
- * 用这个标识找到条目并直接打开预览。
+ * `/fs/preview` 与 `/fs/download` 都支持 `ref`，不需要先把文件跳到工作空间页；
+ * 也不依赖服务器绝对路径，避免把管理员可浏览但 ref 表达不出的路径交给前端。
  */
-export function teamFileParentRef(ref: string): string {
-  const value = String(ref || "").trim()
-  const index = value.lastIndexOf("/")
-  return index > 0 ? value.slice(0, index) : value
-}
-
-export function buildWorkbenchTeamFileUrl(ref: string): string {
-  const fileRef = String(ref || "").trim()
-  if (!fileRef) return ""
-  const parentRef = teamFileParentRef(fileRef)
-  return `/dashboard/workspace?ref=${encodeURIComponent(parentRef)}&open_file=${encodeURIComponent(fileRef)}`
-}
-
-export function findWorkbenchTeamFile<
-  T extends { name: string; ref?: string | null; is_dir?: boolean },
->(items: T[], openFileRef: string): T | undefined {
-  const fileName = openFileRef.split("/").pop() || ""
-  return items.find(
-    (entry) => entry.is_dir !== true && (entry.ref === openFileRef || entry.name === fileName),
-  )
+export function buildTeamRecentFilePreviewPayload(file: TeamRecentPreviewFile): LogFilePreviewPayload {
+  const name = String(file?.name || "文件预览").trim() || "文件预览"
+  const ref = String(file?.ref || "").trim()
+  const encodedRef = ref ? encodeURIComponent(ref) : ""
+  const plan = resolveGeneratedPreviewPlan(name)
+  return {
+    type: plan.canvasType || "",
+    title: name,
+    content: encodedRef ? `/api/v1/chat/fs/preview?ref=${encodedRef}` : "",
+    documentMeta: {
+      filename: name,
+      mime: resolveDocumentViewerMime(name),
+    },
+    downloadUrl: encodedRef ? `/api/v1/chat/fs/download?ref=${encodedRef}` : "",
+  }
 }
