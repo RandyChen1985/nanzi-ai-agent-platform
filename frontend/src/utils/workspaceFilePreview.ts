@@ -66,17 +66,18 @@ export function computeServeRenewalDelay(expiresAt: number, now: number = Date.n
  * 为一个「增强渲染」失败打断预览不值得。
  */
 export async function requestWorkspaceServeTicket(options: {
-  path: string
+  path?: string | null
   name?: string
   ref?: string | null
   conversationId?: string | null
 }): Promise<WorkspaceServeTicket | null> {
   const path = String(options.path || '').trim()
-  if (!path) return null
+  const ref = String(options.ref || '').trim()
+  if (!path && !ref) return null
   try {
     const response = await axios.post('/api/v1/chat/fs/serve-ticket', {
-      path,
-      ref: options.ref || undefined,
+      ...(path ? { path } : {}),
+      ...(ref ? { ref } : {}),
       conversation_id: options.conversationId || undefined,
     })
     const data = response.data?.data

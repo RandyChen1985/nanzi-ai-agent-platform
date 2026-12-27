@@ -52,3 +52,61 @@
   `cd frontend && node --max-old-space-size=8192 ./node_modules/vue-tsc/bin/vue-tsc.js -b`。
 - 更新 `tests/CHECKLIST.md`，写清改动文件、验证范围和未运行项。
 - 不执行 `./dev.sh`，不提交 commit。
+
+## 后续修订：HTML 多文件目录预览与双入口
+
+**背景：** 弹窗里的 HTML 是 `srcdoc` 单文件渲染；`index.html` 引用同目录 CSS / JS
+时，相对路径没有目录 base URL，且 iframe 不能带 API 鉴权头，所以资源 404，
+页面无法正常渲染。需要复用画布已有的目录签名票据。
+
+**Goal:** HTML 预览改为目录级签名 iframe；同时每个文件保留「预览」和
+「在工作空间打开」两个入口。
+
+### Task 6：`serve-ticket` 前端请求支持 ref-only
+
+- 测试：`tests/frontend/test_workbench_next_widgets_contract.py` 断言
+  `requestWorkspaceServeTicket` 允许 `path?: string` / `ref`；`!path && !ref`
+  返回 null。
+- 实现：`frontend/src/utils/workspaceFilePreview.ts` 的选项 `path` 改为可选，读取
+  `ref = String(options.ref || '').trim()`；POST body 仅在 path / ref 有值时携带，
+  保留 path 调用方原行为；失败仍静默返回 null 让单文件预览回退。
+- 验证：前端契约与现有 `test_multifile_html_canvas_contract.py`。
+
+### Task 7：弹窗支持目录签名 URL
+
+- 测试：契约断言 `LogFilePreviewPayload` 有 `serveUrl` / `serveExpiresAt`，
+  `LogFilePreviewModal` 用 `htmlServeUrl` 选择 `:src` iframe，同时保留
+  `:srcdoc="textContent"` 回退；serve iframe 无 `allow-same-origin`，允许
+  `allow-scripts allow-forms allow-modals allow-popups`。
+- 实现：`LogFilePreviewModal.vue` 增加两个可选字段与 `htmlServeUrl` 计算属性；
+  HTML 分支有 serveUrl 走 iframe `:src`，否则仍走 srcdoc。
+- 验证：Vue 模板编译、vue-tsc、前向契约。
+
+### Task 8：团队最近更新接入票据，并恢复跳转打开
+
+- 测试：`tests/frontend/workbench_team_links.mjs` 覆盖 HTML 有票据时带上
+  serveUrl / serveExpiresAt、非 HTML 不带；恢复 `teamFileParentRef`、
+  `buildWorkbenchTeamFileUrl`、`findWorkbenchTeamFile` 的行为断言。契约断言
+  组件调用 `requestWorkspaceServeTicket`、有 `computeServeRenewalDelay` 续签，
+  模板同时保留 `openItem` 与 `openInWorkspace`。
+- 实现：
+  - `workbenchTeamLinks.ts`：`buildTeamRecentFilePreviewPayload(file, ticket?)`
+    在 HTML + ticket 时附加两个 serve 字段；恢复父目录 + `open_file` 的跳转 URL
+    工具与目录条目查找函数。
+  - `WorkbenchTeamRecentWidget.vue`：点击文件时对 HTML 调用
+    `requestWorkspaceServeTicket({ ref: item.ref, name: item.name })`；只在
+    `payload.type === 'html'` 换票，失败则原 srcdoc 回退；用 `watch(filePreview)`
+    + `computeServeRenewalDelay` 在过期前用 ref 续签并替换 `filePreview`，关闭预览
+    或卸载时清定时器。增加 `previewOpeningRef` 防止慢请求覆盖后点文件。
+  - 行内拆出独立「预览」和「打开」按钮；打开调用
+    `buildWorkbenchTeamFileUrl(item.ref)` 后 `emit('navigate', url, false)`。
+  - 恢复 `frontend/src/views/WorkspaceManage.vue` 上一版 `open_file` 一次性参数
+    （`consumeInitialOpenFile` + `findWorkbenchTeamFile`），跳转可以真正定位文件
+    并调用既有 `handlePreview`；打开后清掉 `open_file`。
+- 验证：Node 纯函数行为测试、工作台前端契约、`vue-tsc -b`、模板编译。
+
+### Task 9：清单与验证
+
+- 更新 `tests/CHECKLIST.md`，注明预览/下载与跳转打开双入口、HTML 目录票据、
+  回退策略及定向测试结果。
+- 不执行 `./dev.sh`；只在用户当次要求时提交。

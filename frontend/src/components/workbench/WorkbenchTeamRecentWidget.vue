@@ -109,31 +109,46 @@
           <section v-for="group in groupedItems" :key="group.key">
             <p class="mb-1 text-[10.5px] font-semibold tracking-wide text-gray-400 dark:text-gray-500">{{ group.label }}</p>
             <div class="space-y-1.5">
-              <button
+              <div
                 v-for="item in group.items"
                 :key="item.ref"
-                type="button"
                 class="group flex w-full items-center gap-2.5 rounded-xl border border-gray-100 bg-gray-50/70 px-2.5 py-2 text-left transition-colors hover:border-emerald-200 hover:bg-emerald-50/40 dark:border-gray-800 dark:bg-gray-800/40 dark:hover:border-emerald-900 dark:hover:bg-emerald-950/20"
-                :title="`在此预览 ${item.name}`"
-                @click="openItem(item)"
               >
-                <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg" :class="fileTone(item.name)" aria-hidden="true">
-                  <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-                    <path d="M14 2v6h6" />
-                  </svg>
-                </span>
-                <span class="min-w-0 flex-1">
-                  <span class="block truncate text-xs font-semibold text-gray-800 dark:text-gray-100">{{ item.name }}</span>
-                  <span class="mt-0.5 block truncate text-[10.5px] text-gray-400 dark:text-gray-500">
-                    {{ item.space_name }}<template v-if="directoryOf(item)"> / {{ directoryOf(item) }}</template>
+                <button
+                  type="button"
+                  class="flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:cursor-wait disabled:opacity-70"
+                  :title="`在此预览 ${item.name}`"
+                  :disabled="previewOpeningRef === item.ref"
+                  @click="openItem(item)"
+                >
+                  <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg" :class="fileTone(item.name)" aria-hidden="true">
+                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+                      <path d="M14 2v6h6" />
+                    </svg>
                   </span>
-                </span>
-                <span class="flex shrink-0 flex-col items-end gap-0.5">
-                  <span class="text-[10.5px] text-gray-400 dark:text-gray-500">{{ formatTime(item.modified_at) }}</span>
-                  <span class="text-[10px] text-gray-300 transition-colors group-hover:text-emerald-500 dark:text-gray-600">预览 →</span>
-                </span>
-              </button>
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate text-xs font-semibold text-gray-800 dark:text-gray-100">{{ item.name }}</span>
+                    <span class="mt-0.5 block truncate text-[10.5px] text-gray-400 dark:text-gray-500">
+                      {{ item.space_name }}<template v-if="directoryOf(item)"> / {{ directoryOf(item) }}</template>
+                    </span>
+                  </span>
+                  <span class="flex shrink-0 flex-col items-end gap-0.5">
+                    <span class="text-[10.5px] text-gray-400 dark:text-gray-500">{{ formatTime(item.modified_at) }}</span>
+                    <span class="text-[10px] text-gray-300 transition-colors group-hover:text-emerald-500 dark:text-gray-600">
+                      {{ previewOpeningRef === item.ref ? "载入中…" : "预览 →" }}
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="shrink-0 rounded-md border border-gray-200/80 bg-white px-2 py-1 text-[10px] font-medium text-gray-500 transition-colors hover:border-emerald-300 hover:text-emerald-600 dark:border-gray-700 dark:bg-gray-900/50 dark:text-gray-400 dark:hover:border-emerald-800 dark:hover:text-emerald-400"
+                  :title="`在工作空间打开 ${item.name}`"
+                  @click="openInWorkspace(item)"
+                >
+                  打开 ↗
+                </button>
+              </div>
             </div>
           </section>
         </div>
@@ -161,10 +176,18 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import type { LogFilePreviewPayload } from "@/components/chat/LogFilePreviewModal.vue"
 import { useReadonlyFilePreview } from "@/composables/useReadonlyFilePreview"
 import axios from "@/utils/axios"
 import { formatWorkbenchRelativeTime } from "@/utils/workbenchDisplay"
-import { buildTeamRecentFilePreviewPayload } from "@/utils/workbenchTeamLinks"
+import {
+  computeServeRenewalDelay,
+  requestWorkspaceServeTicket,
+} from "@/utils/workspaceFilePreview"
+import {
+  buildTeamRecentFilePreviewPayload,
+  buildWorkbenchTeamFileUrl,
+} from "@/utils/workbenchTeamLinks"
 import type { WorkbenchWidget } from "@/types/workbench"
 
 const LogFilePreviewModal = defineAsyncComponent(
@@ -202,8 +225,11 @@ const total = ref(0)
 const truncated = ref(false)
 const activeSpaceId = ref("all")
 const query = ref("")
+const previewOpeningRef = ref("")
 let loadSeq = 0
 let queryTimer: ReturnType<typeof setTimeout> | null = null
+let previewOpenSeq = 0
+let serveRenewalTimer: ReturnType<typeof setTimeout> | null = null
 
 const limit = computed(() => {
   const value = Number(props.widget.config?.limit)
@@ -318,8 +344,63 @@ async function load() {
   }
 }
 
-function openItem(item: TeamRecentItem) {
-  openFilePreview(buildTeamRecentFilePreviewPayload(item))
+function clearServeRenewalTimer() {
+  if (serveRenewalTimer !== null) {
+    clearTimeout(serveRenewalTimer)
+    serveRenewalTimer = null
+  }
+}
+
+function scheduleServeRenewal(payload: LogFilePreviewPayload) {
+  clearServeRenewalTimer()
+  if (!payload.serveUrl || !payload.serveExpiresAt || !payload.serveRef) return
+  const delay = computeServeRenewalDelay(payload.serveExpiresAt)
+  if (delay <= 0) return
+  serveRenewalTimer = setTimeout(async () => {
+    serveRenewalTimer = null
+    if (filePreview.value !== payload) return
+    const ticket = await requestWorkspaceServeTicket({
+      ref: payload.serveRef,
+      name: payload.title,
+    })
+    if (!ticket || filePreview.value !== payload) return
+    // 新票据换掉 iframe 的 src，页面会重新加载一次；这是签名 URL 续签的代价。
+    filePreview.value = {
+      ...payload,
+      serveUrl: ticket.entryUrl,
+      serveExpiresAt: ticket.expiresAt,
+    }
+  }, delay)
+}
+
+watch(filePreview, (payload) => {
+  if (!payload?.serveUrl) {
+    clearServeRenewalTimer()
+    return
+  }
+  scheduleServeRenewal(payload)
+})
+
+async function openItem(item: TeamRecentItem) {
+  if (previewOpeningRef.value === item.ref) return
+  const seq = ++previewOpenSeq
+  const payload = buildTeamRecentFilePreviewPayload(item)
+  if (payload.type !== "html") {
+    previewOpeningRef.value = ""
+    openFilePreview(payload)
+    return
+  }
+
+  previewOpeningRef.value = item.ref
+  const ticket = await requestWorkspaceServeTicket({ ref: item.ref, name: item.name })
+  if (seq !== previewOpenSeq) return
+  previewOpeningRef.value = ""
+  openFilePreview(buildTeamRecentFilePreviewPayload(item, ticket))
+}
+
+function openInWorkspace(item: TeamRecentItem) {
+  const url = buildWorkbenchTeamFileUrl(item.ref)
+  if (url) emit("navigate", url, false)
 }
 
 function openTeamSpace() {
@@ -349,5 +430,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (queryTimer !== null) clearTimeout(queryTimer)
+  previewOpenSeq += 1
+  clearServeRenewalTimer()
 })
 </script>

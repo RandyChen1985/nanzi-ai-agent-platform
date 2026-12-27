@@ -419,6 +419,45 @@ async def test_ticket_endpoint_mints_payload_after_acl(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_ticket_endpoint_accepts_ref_only(tmp_path, monkeypatch):
+    """团队最近更新的 HTML 只有 ref，没有服务器绝对路径，也要能换目录票据。"""
+    data_base, demo = _setup_site(tmp_path, monkeypatch)
+    captured: dict[str, object] = {}
+
+    async def fake_require_target(ref, path, user_info, db):
+        captured["ref"] = ref
+        captured["path"] = path
+        return str(demo / "index.html")
+
+    async def fake_workspace_root(**kwargs):
+        return str(data_base)
+
+    monkeypatch.setattr(fs_module, "_require_target_path", fake_require_target)
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.resolve_workspace_root",
+        fake_workspace_root,
+    )
+    monkeypatch.setattr(
+        fs_module,
+        "_resolve_fs_file_path",
+        lambda path, conversation_id, user_info, **kwargs: str(demo / "index.html"),
+    )
+    monkeypatch.setattr(fs_module, "_assert_workspace_symlink_contained", lambda path: None)
+    monkeypatch.setattr(fs_module, "is_path_allowed", lambda path, user: True)
+    monkeypatch.setattr(fs_module, "is_team_fs_path", lambda path: False)
+
+    response = await fs_module.create_serve_ticket(
+        fs_module.ServeTicketRequest(ref="team/sp-1/demo/index.html"),
+        user_info={"user_id": 1, "user_name": "alice", "role": "user"},
+        db=None,
+    )
+
+    assert captured == {"ref": "team/sp-1/demo/index.html", "path": None}
+    assert response.data.entry_url.endswith(f"/{PREFIX}/index.html")
+    assert response.data.base_url == response.data.entry_url.rsplit("/", 1)[0]
+
+
+@pytest.mark.asyncio
 async def test_serve_svg_response_is_sandboxed(tmp_path, monkeypatch):
     """SVG 也是可执行文档：不带 CSP sandbox 时，直接打开签名 URL 就是同源 XSS。"""
     data_base, demo = _setup_site(tmp_path, monkeypatch)

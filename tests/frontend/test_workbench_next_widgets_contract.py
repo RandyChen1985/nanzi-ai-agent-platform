@@ -55,6 +55,7 @@ def test_access_requests_widget_uses_admin_gate_and_real_endpoints():
 
 def test_team_recent_widget_calls_aggregate_endpoint_and_allows_navigation():
     widget = _read("frontend/src/components/workbench/WorkbenchTeamRecentWidget.vue")
+    workspace = _read("frontend/src/views/WorkspaceManage.vue")
 
     assert "/api/v1/chat/fs/team-spaces/recent" in widget
     assert "days" in widget and "limit" in widget
@@ -64,8 +65,35 @@ def test_team_recent_widget_calls_aggregate_endpoint_and_allows_navigation():
     assert "allTotal" in widget
     assert "buildTeamRecentFilePreviewPayload" in widget
     assert "LogFilePreviewModal" in widget and "useReadonlyFilePreview" in widget
-    assert "emit(\"navigate\"" not in widget.split("function openItem", 1)[1].split("function openTeamSpace", 1)[0]
+    assert 'emit("navigate"' not in widget.split("function openItem", 1)[1].split("function openInWorkspace", 1)[0]
+    assert "buildWorkbenchTeamFileUrl" in widget and "function openInWorkspace" in widget
+    open_ws = widget.split("function openInWorkspace", 1)[1].split("function openTeamSpace", 1)[0]
+    assert "buildWorkbenchTeamFileUrl" in open_ws and 'emit("navigate"' in open_ws
+    assert '@click="openItem(item)"' in widget and '@click="openInWorkspace(item)"' in widget
+    assert "requestWorkspaceServeTicket" in widget and "serveUrl" in widget
+    assert "computeServeRenewalDelay" in widget and "serveExpiresAt" in widget
+    assert "open_file" in workspace and "consumeInitialOpenFile" in workspace
     assert "/team-spaces/recent" in _read("app/api/v1/endpoints/fs_team.py")
+
+
+def test_log_preview_modal_uses_signed_directory_iframe_for_html():
+    modal = _read("frontend/src/components/chat/LogFilePreviewModal.vue")
+    utils = _read("frontend/src/utils/workspaceFilePreview.ts")
+
+    assert "serveUrl?: string" in modal and "serveExpiresAt?: number" in modal
+    assert "const htmlServeUrl = computed" in modal
+    assert ':src="htmlServeUrl"' in modal
+    anchor = modal.index(':src="htmlServeUrl"')
+    serve_iframe = modal[anchor : anchor + 500]
+    assert 'sandbox="allow-scripts allow-forms allow-modals allow-popups"' in serve_iframe
+    assert "allow-same-origin" not in serve_iframe
+    assert ':srcdoc="isExternalHttpUrl ? undefined : textContent"' in modal
+
+    ticket_fn = utils.split("export async function requestWorkspaceServeTicket", 1)[1]
+    assert "path?: string" in ticket_fn
+    assert "const ref = String(options.ref || '').trim()" in ticket_fn
+    assert "if (!path && !ref) return null" in ticket_fn
+    assert "...(ref ? { ref } : {})" in ticket_fn
 
 
 def test_favorites_widget_aggregates_report_and_knowledge_favorites():

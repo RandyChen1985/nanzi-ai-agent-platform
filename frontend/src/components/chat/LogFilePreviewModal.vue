@@ -19,6 +19,17 @@ export interface LogFilePreviewPayload {
    * `?download=1`，所以默认值仍是 `buildArtifactDownloadUrl`。
    */
   downloadUrl?: string
+  /**
+   * 多文件 HTML 的目录级签名地址。
+   *
+   * 有它时 iframe 用真实 URL 加载入口页，同目录的 CSS / JS / JSON 才能随相对引用
+   * 一起加载；没有（换票失败 / 单文件权限）仍回退 `srcdoc` 单文件渲染。
+   */
+  serveUrl?: string
+  /** 目录级签名地址的过期时间（unix 秒），供调用方安排续签。 */
+  serveExpiresAt?: number
+  /** 续签目录票据时使用的资源标识（只有 `serveUrl` 的 ref 调用方会填）。 */
+  serveRef?: string
 }
 </script>
 
@@ -139,6 +150,13 @@ const inlineKind = computed<LogFilePreviewKind | 'unsupported'>(() => {
   // 跨域外部地址无法通过 axios 拉取纯文本（会被 CORS 拒），降级为「不支持内嵌」给出出口，避免渲染空 <pre>
   if (isExternalHttpUrl.value && (type === 'code' || type === 'csv')) return 'unsupported'
   return type as LogFilePreviewKind
+})
+
+/** 多文件 HTML 的目录级预览地址；为空时保留 srcdoc 单文件回退。 */
+const htmlServeUrl = computed(() => {
+  if (inlineKind.value !== 'html') return ''
+  const url = String(props.payload?.serveUrl || '').trim()
+  return url && isLoadableUrl.value ? url : ''
 })
 
 const typeLabel = computed(() => TYPE_LABELS[inlineKind.value] || '文件')
@@ -438,14 +456,25 @@ onBeforeUnmount(() => {
           />
 
           <!-- HTML：只给脚本权限，不给同源权限，避免来源不明页面拿到宿主身份 -->
-          <iframe
-            v-else-if="inlineKind === 'html'"
-            :src="isExternalHttpUrl ? fileUrl : undefined"
-            :srcdoc="isExternalHttpUrl ? undefined : textContent"
-            sandbox="allow-scripts allow-forms allow-popups"
-            class="h-full w-full border-none bg-white"
-            :title="filename"
-          />
+          <template v-else-if="inlineKind === 'html'">
+            <!-- 目录级签名 iframe：相对引用由浏览器按入口页目录解析，CSS / JS 随 HTML 一起加载 -->
+            <iframe
+              v-if="htmlServeUrl"
+              :key="htmlServeUrl"
+              :src="htmlServeUrl"
+              sandbox="allow-scripts allow-forms allow-modals allow-popups"
+              class="h-full w-full border-none bg-white"
+              :title="filename"
+            />
+            <iframe
+              v-else
+              :src="isExternalHttpUrl ? fileUrl : undefined"
+              :srcdoc="isExternalHttpUrl ? undefined : textContent"
+              sandbox="allow-scripts allow-forms allow-popups"
+              class="h-full w-full border-none bg-white"
+              :title="filename"
+            />
+          </template>
 
           <!-- 文本（脚本产物 / 附件）：Markdown 走渲染，其余按纯文本展示 -->
           <div v-else-if="inlineKind === 'code' || inlineKind === 'csv'" class="h-full overflow-auto bg-white">
