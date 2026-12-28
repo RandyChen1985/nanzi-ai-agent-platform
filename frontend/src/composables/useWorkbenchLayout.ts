@@ -225,17 +225,20 @@ export function useWorkbenchLayout() {
     payloadViews: WorkbenchView[],
     payloadActiveId: string,
     payloadDefaultViewId: string | null = null,
+    options: { force?: boolean } = {},
   ) {
     const saved = lastSavedLayout.value
     if (!saved || editing.value) return
-    // 只有当前本地状态仍等于失败请求提交的那一份才回滚，避免盖掉用户更新一次的修改。
-    const current = layoutFingerprint(
-      layout.value.views,
-      layout.value.active_view_id,
-      layout.value.default_view_id ?? null,
-    )
-    const sent = layoutFingerprint(payloadViews, payloadActiveId, payloadDefaultViewId ?? null)
-    if (current !== sent) return
+    if (!options.force) {
+      // 只有当前本地状态仍等于失败请求提交的那一份才回滚，避免盖掉用户更新一次的修改。
+      const current = layoutFingerprint(
+        layout.value.views,
+        layout.value.active_view_id,
+        layout.value.default_view_id ?? null,
+      )
+      const sent = layoutFingerprint(payloadViews, payloadActiveId, payloadDefaultViewId ?? null)
+      if (current !== sent) return
+    }
     layout.value = {
       ...layout.value,
       views: cloneViews(saved.views),
@@ -529,7 +532,9 @@ export function useWorkbenchLayout() {
     if (!prev && next && !editing.value) {
       readLocalDraft()
     }
-    if (!prev && next && lastSavedLayout.value && layoutOwnerId === null) {
+    // 首屏 userInfo 尚未水合时，即使 loadLayout 失败或返回 layout_invalid（lastSavedLayout 为 null），
+    // 水合完成后也应立即绑定当前身份，避免「恢复默认」被误判为跨账号写入而阻断。
+    if (!prev && next && !lifecycleAbandoned && layoutOwnerId === null) {
       layoutOwnerId = next
     }
   })
@@ -614,29 +619,52 @@ export function useWorkbenchLayout() {
     return Array.from(ids)
   }
 
+  let activeReportMetricFetches = 0
+  let reportMetricSeq = 0
+  const latestReportMetricSeqById = new Map<string, number>()
+
   const loadReportMetrics = async (explicitIds?: string[]) => {
+    if (scopeDisposed || lifecycleAbandoned) return
     const ids = explicitIds && explicitIds.length ? explicitIds : collectActiveReportIds()
     if (!ids.length) return
+    const seq = ++reportMetricSeq
+    for (const id of ids) {
+      latestReportMetricSeqById.set(id, seq)
+    }
+    activeReportMetricFetches += 1
     reportMetricsLoading.value = true
     try {
       // 单视图最多 24 张卡、multi_kpi 每人可带 5 份报表，合法布局的报表数可能
       // 超过 20。按 20 个分片请求，单片失败不影响其它片。
       for (let start = 0; start < ids.length; start += REPORT_METRICS_BATCH_SIZE) {
+        if (scopeDisposed || lifecycleAbandoned) return
         const chunk = ids.slice(start, start + REPORT_METRICS_BATCH_SIZE)
         try {
           const response = await axios.post("/api/portal/workbench/widgets/report-metrics", {
             report_ids: chunk,
           })
+          if (scopeDisposed || lifecycleAbandoned) return
           const items = response.data?.data?.items as Record<string, WorkbenchReportMetricSnapshot> | undefined
           if (items && typeof items === "object") {
-            reportMetrics.value = { ...reportMetrics.value, ...items }
+            const fresh: Record<string, WorkbenchReportMetricSnapshot> = {}
+            for (const [rid, snapshot] of Object.entries(items)) {
+              if ((latestReportMetricSeqById.get(rid) ?? 0) <= seq) {
+                fresh[rid] = snapshot
+              }
+            }
+            if (Object.keys(fresh).length) {
+              reportMetrics.value = { ...reportMetrics.value, ...fresh }
+            }
           }
         } catch {
           // 单片失败保留已有快照，继续拉取其它片
         }
       }
     } finally {
-      reportMetricsLoading.value = false
+      activeReportMetricFetches = Math.max(0, activeReportMetricFetches - 1)
+      if (!scopeDisposed) {
+        reportMetricsLoading.value = activeReportMetricFetches > 0
+      }
     }
   }
 
@@ -800,11 +828,11 @@ export function useWorkbenchLayout() {
             err?.response?.data?.detail ||
             "工作台布局已被其他窗口或设备更新，请刷新页面获取最新布局后再试。"
           if (!editing.value) {
-            // 非编辑态（例如收藏导入/分享固定的一键写回）遇到 409 时，服务端没有接受
-            // 这一笔；当前本地仍是刚才提交的乐观版本，应回退到最近一次成功基线。
-            if (pendingPersistTasks <= 1) {
-              rollbackUnsavedLayout(payloadViews, payloadActiveId, payloadDefaultViewId ?? null)
-            }
+            // 非编辑态遇到 409 并准备作废全部后续排队任务时，必须无条件回滚到最近一次
+            // 服务端确认的基线，否则被作废的乐观修改会永久残留在界面上。
+            rollbackUnsavedLayout(payloadViews, payloadActiveId, payloadDefaultViewId ?? null, {
+              force: true,
+            })
             // 不能在这里直接 loadLayout：GET 在途期间用户可能又改了布局、排了新的保存，
             // 无条件用回包整份替换会把新修改静默作废。改为暂停自动保存并交给用户点重试。
             layoutLoadFailed.value = true
@@ -1061,10 +1089,11 @@ export function useWorkbenchLayout() {
       return
     }
     layout.value = { ...layout.value, active_view_id: viewId }
-    // 有待落库的防抖修改或已自定义时立即持久化（persistLayout 内部会刷新报表指标），
-    // 避免等待 loadReportMetrics 期间再次切换视图或进编辑态丢失待办/配置修改。
-    if (!editing.value && (layout.value.customized || hadPendingPersist)) {
-      void persistLayout()
+    // 处于布局加载失败/暂停态时仅本地切换视图并拉取指标，不再反复触发保存覆盖错误提示。
+    if (!editing.value && !layoutLoadFailed.value && (layout.value.customized || hadPendingPersist)) {
+      void persistLayout().then((outcome) => {
+        if (outcome !== "saved") void loadReportMetrics()
+      })
       return
     }
     await loadReportMetrics()

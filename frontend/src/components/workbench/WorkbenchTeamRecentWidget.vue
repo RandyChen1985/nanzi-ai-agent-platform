@@ -453,6 +453,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (queryTimer !== null) clearTimeout(queryTimer)
+  loadSeq += 1
   previewOpenSeq += 1
   clearServeRenewalTimer()
 })

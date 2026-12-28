@@ -87,7 +87,7 @@
         {{ displayUrl }}
       </span>
       <span class="hidden shrink-0 text-[10.5px] text-gray-400 sm:inline">
-        {{ isPlatformShare ? "纯净嵌入模式" : "sandbox 隔离" }}
+        {{ isPlatformShare ? "纯净嵌入模式" : "外部网页嵌入" }}
       </span>
       <div
         v-if="widget.hide_header"
@@ -236,8 +236,8 @@
         :src="resolvedUrl"
         class="h-full w-full border-0 bg-white dark:bg-gray-950"
         :title="widget.title || '嵌入网页'"
-        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
-        referrerpolicy="no-referrer-when-downgrade"
+        :sandbox="iframeSandbox"
+        referrerpolicy="no-referrer"
         @load="handleLoad"
         @error="markFailed"
       />
@@ -299,7 +299,13 @@
         class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs sm:p-6"
         @click.self="fullscreenOpen = false"
       >
-        <div class="flex h-[86vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl dark:border-gray-700 dark:bg-gray-900">
+        <div
+          ref="fullscreenDialogRef"
+          role="dialog"
+          aria-modal="true"
+          tabindex="-1"
+          class="flex h-[86vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl outline-none dark:border-gray-700 dark:bg-gray-900"
+        >
           <div class="flex items-center justify-between gap-3 border-b border-gray-200 px-4 py-3 dark:border-gray-800">
             <div class="min-w-0">
               <h3 class="truncate text-sm font-bold text-gray-900 dark:text-gray-100">
@@ -329,8 +335,8 @@
             :src="resolvedUrl"
             class="flex-1 border-0 bg-white dark:bg-gray-950"
             :title="widget.title || '专注预览'"
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
-            referrerpolicy="no-referrer-when-downgrade"
+            :sandbox="iframeSandbox"
+            referrerpolicy="no-referrer"
           />
         </div>
       </div>
@@ -340,7 +346,12 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
-import { hasUnsafeUrlPath, isInternalShareUrl } from "@/utils/workbenchUrl"
+import {
+  hasUnsafeUrlPath,
+  isInternalShareUrl,
+  isSameSiteNonShareUrl,
+} from "@/utils/workbenchUrl"
+import { useWorkbenchDialogFocus } from "./useWorkbenchDialogFocus"
 import type { WorkbenchWidget } from "@/types/workbench"
 
 const props = defineProps<{
@@ -358,7 +369,13 @@ const frameKey = ref(0)
 const loading = ref(false)
 const failed = ref(false)
 const fullscreenOpen = ref(false)
+const fullscreenDialogRef = ref<HTMLElement | null>(null)
 let timeoutHandle: ReturnType<typeof setTimeout> | null = null
+
+useWorkbenchDialogFocus({
+  visible: () => fullscreenOpen.value && Boolean(resolvedUrl.value),
+  dialog: fullscreenDialogRef,
+})
 
 function sanitizeDisplayUrl(raw: string): string {
   const trimmed = raw.trim()
@@ -368,7 +385,15 @@ function sanitizeDisplayUrl(raw: string): string {
   if (trimmed.startsWith("/")) {
     return isInternalShareUrl(trimmed, window.location.origin) ? trimmed : ""
   }
-  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed)
+      if (!parsed.hostname || parsed.username || parsed.password) return ""
+      return trimmed
+    } catch {
+      return ""
+    }
+  }
   return ""
 }
 
@@ -381,17 +406,8 @@ const blockedSelfEmbed = computed(() => {
   if (raw.startsWith("/")) {
     return !isInternalShareUrl(raw, window.location.origin)
   }
-  try {
-    const parsed = new URL(raw)
-    if (
-      typeof window !== "undefined" &&
-      parsed.origin === window.location.origin &&
-      !isInternalShareUrl(raw, window.location.origin)
-    ) {
-      return true
-    }
-  } catch {
-    return false
+  if (typeof window !== "undefined" && isSameSiteNonShareUrl(raw, window.location.origin)) {
+    return true
   }
   return false
 })
@@ -413,13 +429,27 @@ const isPlatformShare = computed(() => {
   return isInternalShareUrl(base, window.location.origin)
 })
 
+// 禁止弹窗逃逸沙箱，并搭配 referrerpolicy="no-referrer"。
+// 同源 /s/ 分享页需要加载同源 SPA 与鉴权接口（二层文件预览 iframe 已在 SharedFile.vue 独立沙箱化）。
+const iframeSandbox = "allow-scripts allow-same-origin allow-forms allow-popups"
+
 const resolvedUrl = computed(() => {
   const base = openExternalUrl.value
   if (!base) return ""
   const clean = props.widget.config?.clean_embed !== false
   if (isPlatformShare.value && clean) {
-    if (/[?&](embed|clean)=1\b/.test(base)) return base
-    return base.includes("?") ? `${base}&embed=1` : `${base}?embed=1`
+    try {
+      const parsed = new URL(base, window.location.origin)
+      if (parsed.searchParams.get("embed") !== "1" && parsed.searchParams.get("clean") !== "1") {
+        parsed.searchParams.set("embed", "1")
+      }
+      return base.startsWith("/")
+        ? `${parsed.pathname}${parsed.search}${parsed.hash}`
+        : parsed.toString()
+    } catch {
+      if (/[?&](embed|clean)=1\b/.test(base)) return base
+      return base.includes("?") ? `${base}&embed=1` : `${base}?embed=1`
+    }
   }
   return base
 })
@@ -494,6 +524,7 @@ watch(fullscreenOpen, (open) => {
 })
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === "Escape" && fullscreenOpen.value) {
     fullscreenOpen.value = false
   }

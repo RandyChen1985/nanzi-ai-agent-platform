@@ -51,6 +51,22 @@
         </button>
       </form>
 
+      <div
+        v-if="datasetsError"
+        class="flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
+        role="alert"
+      >
+        <span class="min-w-0 flex-1 break-words">{{ datasetsError }}</span>
+        <button
+          type="button"
+          class="shrink-0 font-semibold underline disabled:opacity-50"
+          :disabled="datasetsLoading"
+          @click="loadDatasets"
+        >
+          重试
+        </button>
+      </div>
+
       <div v-if="errorMsg" class="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-950/30 dark:text-amber-300">
         {{ errorMsg }}
       </div>
@@ -61,12 +77,12 @@
       </div>
 
       <div
-        v-else-if="hits.length"
+        v-else-if="displayedHits.length"
         class="space-y-2 overflow-y-auto pr-0.5"
         :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-60'"
       >
         <div
-          v-for="(hit, idx) in hits"
+          v-for="(hit, idx) in displayedHits"
           :key="hit.id || idx"
           class="rounded-lg border border-gray-100 bg-gray-50/70 p-2.5 dark:border-gray-800 dark:bg-gray-800/50"
         >
@@ -139,15 +155,19 @@ const emit = defineEmits<{
 
 const datasets = ref<DatasetOption[]>([])
 const datasetsLoading = ref(false)
+const datasetsError = ref("")
 const selectedDatasetId = ref(props.widget.config?.default_dataset_id || "")
 const query = ref("")
+const lastSearchedQuery = ref("")
 const searching = ref(false)
 const searched = ref(false)
 const hits = ref<RetrievalChunk[]>([])
 const errorMsg = ref("")
 let abortController: AbortController | null = null
+let datasetLoadSeq = 0
 
 const topN = computed(() => Math.max(1, Math.min(10, props.widget.config?.top_n || 4)))
+const displayedHits = computed(() => hits.value.slice(0, topN.value))
 
 watch(
   () => props.widget.config?.default_dataset_id,
@@ -157,19 +177,31 @@ watch(
 )
 
 async function loadDatasets() {
+  const seq = ++datasetLoadSeq
   datasetsLoading.value = true
+  datasetsError.value = ""
   try {
     const res = await axios.get("/api/portal/ragflow/datasets", { params: { page: 1, page_size: 50 } })
+    if (seq !== datasetLoadSeq) return
     const raw = res.data?.data?.items || res.data?.data || []
     datasets.value = Array.isArray(raw)
       ? raw
           .filter((item: any) => item && item.id)
           .map((item: any) => ({ id: String(item.id), name: String(item.name || item.id) }))
       : []
-  } catch {
-    datasets.value = []
+    if (
+      selectedDatasetId.value &&
+      !datasets.value.some((ds) => ds.id === selectedDatasetId.value)
+    ) {
+      selectedDatasetId.value = ""
+    }
+  } catch (err: any) {
+    if (seq !== datasetLoadSeq) return
+    const detail = err?.response?.data?.detail
+    datasetsError.value =
+      typeof detail === "string" && detail.trim() ? detail : "暂时无法加载知识库列表，请稍后重试"
   } finally {
-    datasetsLoading.value = false
+    if (seq === datasetLoadSeq) datasetsLoading.value = false
   }
 }
 
@@ -198,6 +230,7 @@ async function runSearch() {
       { signal: controller.signal },
     )
     const list = res.data?.data || []
+    lastSearchedQuery.value = kw
     hits.value = Array.isArray(list) ? list.slice(0, topN.value) : []
   } catch (err: any) {
     if (controller.signal.aborted) return
@@ -218,7 +251,8 @@ async function runSearch() {
 function askWithHit(hit: RetrievalChunk) {
   const title = hit.document_keyword || hit.doc_name || "知识库文档"
   const snippet = String(hit.content_with_weight || hit.content || "").slice(0, 260)
-  emit("ask", `基于知识库文档《${title}》的以下内容，请帮我解答「${query.value.trim()}」：\n\n${snippet}`)
+  const question = lastSearchedQuery.value || query.value.trim() || title
+  emit("ask", `基于知识库文档《${title}》的以下内容，请帮我解答「${question}」：\n\n${snippet}`)
 }
 
 const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)
@@ -233,6 +267,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  datasetLoadSeq += 1
   abortController?.abort()
   abortController = null
 })

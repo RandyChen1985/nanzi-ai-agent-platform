@@ -103,6 +103,14 @@
                 追问
               </button>
             </div>
+            <button
+              v-else-if="cell.reportId && cell.status === 'error'"
+              type="button"
+              class="shrink-0 font-medium text-primary hover:underline"
+              @click="$emit('refresh-reports', [cell.reportId])"
+            >
+              刷新
+            </button>
           </div>
         </div>
       </div>

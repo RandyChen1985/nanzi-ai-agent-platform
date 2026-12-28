@@ -84,13 +84,21 @@ def conversation_items_from_rows(
         if agent_id:
             target["agent_id"] = agent_id
 
+        snapshot_name = (
+            str(getattr(row, "agent_display_name", "") or "").strip()
+            or str(getattr(row, "agent_name", "") or "").strip()
+        )
+        subtitle = _agent_label(identity_map.get(agent_id))
+        if subtitle == UNKNOWN_AGENT_LABEL and snapshot_name:
+            subtitle = snapshot_name
+
         items.append(
             {
                 "id": f"conversation:{getattr(row, 'id', '')}",
                 "business_key": f"conversation:{conversation_id}",
                 "type": "conversation",
                 "title": conversation_title(getattr(row, "query", None)),
-                "subtitle": _agent_label(identity_map.get(agent_id)),
+                "subtitle": subtitle,
                 "occurred_at": _iso(getattr(row, "created_at", None)),
                 "status": str(getattr(row, "status", "") or "success"),
                 "action": "open_conversation",

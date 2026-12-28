@@ -714,15 +714,22 @@
               <select
                 v-model="draft.config.height"
                 class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-900 outline-none focus:border-primary dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
-                @change="draft.height_px = null"
+                @change="delete draft.height_px"
               >
                 <option value="sm">紧凑（260px）</option>
                 <option value="md">标准（380px，推荐）</option>
                 <option value="lg">高展（520px，适合完整报表看板）</option>
               </select>
-              <p v-if="draft.height_px" class="text-[11px] text-primary">
-                当前使用画布拖拽高度（{{ draft.height_px }}px）；切换上方档位将恢复为预设高度。
-              </p>
+              <div v-if="draft.height_px" class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-primary">
+                <span>当前使用画布拖拽高度（{{ draft.height_px }}px）；切换档位或点击右侧按钮可恢复预设高度。</span>
+                <button
+                  type="button"
+                  class="shrink-0 font-semibold underline hover:opacity-80"
+                  @click="delete draft.height_px"
+                >
+                  恢复预设高度
+                </button>
+              </div>
             </div>
 
             <label class="flex cursor-pointer items-center gap-2">
@@ -1267,7 +1274,7 @@ import { createFileShare, listFileShares, type FileShareItem } from "@/api/fileS
 import { listTeamSpaces, type TeamSpace } from "@/api/fsTeam"
 import { isTeamRootEntry } from "@/utils/workspaceTeamRoot"
 import { isSafeWorkbenchQuickLinkUrl } from "@/utils/workbenchFavoriteLinks"
-import { hasUnsafeUrlPath, isInternalShareUrl } from "@/utils/workbenchUrl"
+import { hasUnsafeUrlPath, isInternalShareUrl, isSameSiteNonShareUrl } from "@/utils/workbenchUrl"
 import {
   WORKBENCH_MAX_MULTI_KPI,
   WORKBENCH_MAX_QUICK_LINKS,
@@ -2012,10 +2019,15 @@ async function submit() {
       if (/^https?:\/\//i.test(rawUrl)) {
         try {
           const parsed = new URL(rawUrl)
-          if (
-            parsed.origin === window.location.origin &&
-            !isInternalShareUrl(rawUrl, window.location.origin)
-          ) {
+          if (!parsed.hostname) {
+            formError.value = "请输入格式正确的网页地址"
+            return
+          }
+          if (parsed.username || parsed.password) {
+            formError.value = "外部网页地址不能包含账号密码"
+            return
+          }
+          if (isSameSiteNonShareUrl(rawUrl, window.location.origin)) {
             formError.value = "为避免页面循环嵌套，本站域名下仅支持嵌入 /s/ 分享链接"
             return
           }
@@ -2164,6 +2176,7 @@ async function submit() {
 }
 
 function onDrawerKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === "Escape" && props.visible) {
     if (submitting.value) return
     if (shareDropdownOpen.value) {

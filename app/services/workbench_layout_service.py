@@ -255,8 +255,16 @@ def validate_safe_url(raw_url: str, *, allow_internal_dashboard: bool = False) -
     scheme = (parsed.scheme or "").lower()
     if scheme not in ("https", "http"):
         raise WorkbenchLayoutValidationError("仅支持 https://、http:// 或站内分享路径")
-    if not parsed.netloc:
+    if not parsed.netloc or not parsed.hostname:
         raise WorkbenchLayoutValidationError("外部网页地址缺少有效域名")
+    if parsed.username or parsed.password:
+        raise WorkbenchLayoutValidationError("外部网页地址不能包含账号密码")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise WorkbenchLayoutValidationError("外部网页地址端口号无效") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise WorkbenchLayoutValidationError("外部网页地址端口号无效")
     return url
 
 
@@ -848,6 +856,7 @@ async def _sync_personal_widget_ttls(
     - Redis 不可用或执行失败仅记日志，绝不影响布局保存/重置主流程。
     """
     removed = old_widget_ids - new_widget_ids
+    redis = None
     try:
         redis = await get_redis()
         if redis is None:
@@ -863,10 +872,16 @@ async def _sync_personal_widget_ttls(
             _mark_personal_ttl_refreshed(user_id)
     except Exception as exc:
         logger.warning(
-            "同步工作台个人卡片 Redis TTL 失败（不影响布局主流程）user_id=%s: %s",
+            "同步工作台个人卡片 Redis TTL 失败（降级清理归属缓存）user_id=%s: %s",
             user_id,
             exc,
         )
+        if redis is not None:
+            from app.services.workbench_personal_state_service import (
+                invalidate_personal_widget_layout_cache,
+            )
+
+            await invalidate_personal_widget_layout_cache(redis, user_id)
 
 
 async def _refresh_personal_widget_ttls_on_layout_read(
@@ -894,6 +909,26 @@ async def _refresh_personal_widget_ttls_on_layout_read(
             user_id,
             exc,
         )
+
+
+def pop_deferred_personal_actions(session: Any) -> List[Callable[[], Any]]:
+    """取出并清空绑定在当前 DB 会话上的个人卡片提交后回调，供接口层在 commit 后同步 await。"""
+    sync_session = getattr(session, "sync_session", None)
+    info = getattr(sync_session, "info", None)
+    if not isinstance(info, dict):
+        return []
+    return list(info.pop(_DEFERRED_PERSONAL_ACTIONS_KEY, None) or [])
+
+
+async def run_deferred_personal_actions_now(actions: Sequence[Callable[[], Any]]) -> None:
+    """在事务提交完成后同步执行个人卡片缓存/TTL 同步回调，消除响应返回前的脏缓存竞态。"""
+    for action in actions:
+        try:
+            result = action()
+            if inspect.isawaitable(result):
+                await result
+        except Exception:
+            logger.warning("同步执行工作台个人卡片提交后动作失败", exc_info=True)
 
 
 def _run_deferred_personal_actions(sess: Any, *, committed: bool) -> None:
@@ -1361,8 +1396,6 @@ class WorkbenchLayoutService:
         reports_by_id = {row.id: row for row in result.scalars().all()}
 
         output: Dict[str, Dict[str, Any]] = {}
-        owner_rids: List[str] = []
-        shared_rids: List[str] = []
         authorized_reports: Dict[str, PortalSavedReport] = {}
 
         for rid in unique_ids:
@@ -1390,10 +1423,6 @@ class WorkbenchLayoutService:
                 continue
 
             authorized_reports[rid] = report
-            if is_owner:
-                owner_rids.append(rid)
-            else:
-                shared_rids.append(rid)
 
         async def _load_latest_runs(
             target_rids: Sequence[str], *, restrict_user_id: Optional[int]
@@ -1431,11 +1460,11 @@ class WorkbenchLayoutService:
                 if getattr(run, "report_id", None)
             }
 
-        # 与 saved_reports.py 保持同一条数据边界：非所有者只读本人的运行快照，
-        # 避免共享报表的行级权限数据在用户之间串读。
-        latest_runs: Dict[str, PortalSavedReportRun] = {}
-        latest_runs.update(await _load_latest_runs(owner_rids, restrict_user_id=None))
-        latest_runs.update(await _load_latest_runs(shared_rids, restrict_user_id=user_id))
+        # 无论报表是否本人创建，工作台指标卡一律只读当前执行者本人的运行快照：
+        # 共享报表可能被权限更高的协作者执行，不能让低权限所有者通过工作台串读他人 RLS 快照。
+        latest_runs: Dict[str, PortalSavedReportRun] = await _load_latest_runs(
+            list(authorized_reports.keys()), restrict_user_id=user_id
+        )
 
         for rid, report in authorized_reports.items():
             latest_run = latest_runs.get(rid)

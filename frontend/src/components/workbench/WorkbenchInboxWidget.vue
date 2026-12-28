@@ -19,10 +19,11 @@
       <button
         v-if="unreadCount > 0"
         type="button"
-        class="rounded-md px-1.5 py-0.5 text-[11px] font-medium text-gray-500 hover:bg-gray-100 hover:text-primary dark:hover:bg-gray-800"
+        class="rounded-md px-1.5 py-0.5 text-[11px] font-medium text-gray-500 hover:bg-gray-100 hover:text-primary disabled:opacity-50 dark:hover:bg-gray-800"
+        :disabled="markingAll"
         @click="markAllRead"
       >
-        全标已读
+        {{ markingAll ? "处理中…" : "全标已读" }}
       </button>
     </div>
 
@@ -74,7 +75,8 @@
           <button
             v-if="!msg.read_at"
             type="button"
-            class="shrink-0 rounded border border-gray-200 bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-gray-600 hover:border-primary/40 hover:text-primary dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+            class="shrink-0 rounded border border-gray-200 bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-gray-600 hover:border-primary/40 hover:text-primary disabled:opacity-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+            :disabled="markingIds.has(msg.id) || markingAll"
             @click="markOneRead(msg)"
           >
             已读
@@ -86,8 +88,19 @@
         {{ unreadOnly ? "暂无未读消息" : "收件箱为空" }}
       </div>
 
-      <div class="mt-3 flex items-center justify-between border-t border-gray-100 pt-2 text-[11px] text-gray-400 dark:border-gray-800">
-        <button type="button" class="hover:text-primary" @click="loadInbox">刷新消息</button>
+      <div class="mt-3 flex items-center justify-between gap-2 border-t border-gray-100 pt-2 text-[11px] text-gray-400 dark:border-gray-800">
+        <div class="flex items-center gap-2.5">
+          <button type="button" class="hover:text-primary" @click="loadInbox">刷新消息</button>
+          <button
+            v-if="widget.hide_header && unreadCount > 0"
+            type="button"
+            class="hover:text-primary disabled:opacity-50"
+            :disabled="markingAll"
+            @click="markAllRead"
+          >
+            {{ markingAll ? "处理中…" : `全标已读（${unreadCount}）` }}
+          </button>
+        </div>
         <button type="button" class="font-medium text-primary hover:underline" @click="openInbox">
           打开完整收件箱 →
         </button>
@@ -116,6 +129,8 @@ const props = defineProps<{ widget: WorkbenchWidget }>()
 const items = ref<InboxMessage[]>([])
 const loading = ref(false)
 const errorMsg = ref("")
+const markingAll = ref(false)
+const markingIds = ref<Set<number>>(new Set())
 let loadSeq = 0
 
 const limit = computed(() => Math.max(3, Math.min(12, props.widget.config?.limit || 6)))
@@ -145,18 +160,32 @@ async function loadInbox() {
 }
 
 async function markOneRead(msg: InboxMessage) {
+  if (markingAll.value || markingIds.value.has(msg.id)) return
+  const next = new Set(markingIds.value)
+  next.add(msg.id)
+  markingIds.value = next
+  errorMsg.value = ""
   try {
     await axios.post(`/api/portal/inbox/${msg.id}/read`)
     msg.read_at = new Date().toISOString()
     if (unreadOnly.value) {
       items.value = items.value.filter((item) => item.id !== msg.id)
     }
-  } catch {
-    // 忽略瞬时失败
+  } catch (err: any) {
+    const detail = err?.response?.data?.detail
+    errorMsg.value =
+      typeof detail === "string" && detail.trim() ? detail : "标记已读失败，请稍后重试"
+  } finally {
+    const after = new Set(markingIds.value)
+    after.delete(msg.id)
+    markingIds.value = after
   }
 }
 
 async function markAllRead() {
+  if (markingAll.value) return
+  markingAll.value = true
+  errorMsg.value = ""
   try {
     await axios.post("/api/portal/inbox/read-all")
     if (unreadOnly.value) {
@@ -165,8 +194,12 @@ async function markAllRead() {
       const now = new Date().toISOString()
       items.value = items.value.map((m) => ({ ...m, read_at: m.read_at || now }))
     }
-  } catch {
-    // 忽略瞬时失败
+  } catch (err: any) {
+    const detail = err?.response?.data?.detail
+    errorMsg.value =
+      typeof detail === "string" && detail.trim() ? detail : "全部标记已读失败，请稍后重试"
+  } finally {
+    markingAll.value = false
   }
 }
 

@@ -18,9 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.workbench_layout import PortalWorkbenchTemplate
 from app.models.user import User
 from app.services.workbench_layout_service import (
+    WorkbenchLayoutConflictError,
     WorkbenchLayoutStorageUnavailableError,
     WorkbenchLayoutValidationError,
     _clean_text,
+    _is_lock_conflict_error,
     normalize_and_validate_layout,
 )
 
@@ -202,6 +204,10 @@ class WorkbenchTemplateService:
         except (OperationalError, ProgrammingError) as exc:
             if _is_template_table_missing_error(exc):
                 raise _storage_unavailable() from exc
+            if isinstance(exc, OperationalError) and _is_lock_conflict_error(exc):
+                raise WorkbenchLayoutConflictError(
+                    "保存工作台模板遇到并发锁冲突，请稍后重试"
+                ) from exc
             raise
         return serialize_template(row)
 
@@ -228,4 +234,8 @@ class WorkbenchTemplateService:
         except (OperationalError, ProgrammingError) as exc:
             if _is_template_table_missing_error(exc):
                 raise _storage_unavailable() from exc
+            if isinstance(exc, OperationalError) and _is_lock_conflict_error(exc):
+                raise WorkbenchLayoutConflictError(
+                    "删除工作台模板遇到并发锁冲突，请稍后重试"
+                ) from exc
             raise

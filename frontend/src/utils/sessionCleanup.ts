@@ -43,6 +43,8 @@ const USER_SCOPED_LOCAL_PREFIXES = [
   // 工具审批模式偏好（含 `yovole_approval_mode` 与 `yovole_approval_mode:<instanceId>`）：
   // 属于当前登录账号的安全设置，登出/换号时必须清理，防止跨账号继承绕过确认
   'yovole_approval_mode',
+  // 按用户隔离的个人工作台置顶智能体列表
+  'workbench_pinned_agent_ids:',
 ]
 
 const USER_SCOPED_SESSION_KEYS = ['nanzi.login.visual.initial-slide']

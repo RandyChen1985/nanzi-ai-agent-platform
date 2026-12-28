@@ -56,6 +56,22 @@
     </div>
 
     <div class="flex flex-1 flex-col justify-between p-3.5">
+      <div
+        v-if="currentError"
+        class="mb-2 flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
+        role="alert"
+      >
+        <span class="min-w-0 flex-1 break-words">{{ currentError }}</span>
+        <button
+          type="button"
+          class="shrink-0 font-semibold underline disabled:opacity-50"
+          :disabled="loading"
+          @click="loadAll"
+        >
+          重试
+        </button>
+      </div>
+
       <div v-if="loading && !shares.length && !files.length" class="space-y-2">
         <div class="h-11 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
         <div class="h-11 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
@@ -178,9 +194,15 @@ const contentTabOptions: { value: "shares" | "files"; label: string }[] = [
 const loading = ref(false)
 const shares = ref<FileShareItem[]>([])
 const files = ref<WorkspaceEntry[]>([])
+const sharesError = ref("")
+const filesError = ref("")
 const copiedId = ref("")
 let copyTimer: ReturnType<typeof setTimeout> | null = null
 let loadSeq = 0
+
+const currentError = computed(() =>
+  activeTab.value === "shares" ? sharesError.value : filesError.value,
+)
 
 function formatMtime(mtime?: number): string {
   if (!mtime || !Number.isFinite(mtime)) return ""
@@ -226,6 +248,8 @@ async function copyShareUrl(item: FileShareItem) {
 async function loadAll() {
   const seq = ++loadSeq
   loading.value = true
+  sharesError.value = ""
+  filesError.value = ""
   try {
     const [shareRes, fileRes] = await Promise.allSettled([
       listFileShares({ include_revoked: false }),
@@ -234,6 +258,8 @@ async function loadAll() {
     if (seq !== loadSeq) return
     if (shareRes.status === "fulfilled") {
       shares.value = shareRes.value.items || []
+    } else {
+      sharesError.value = "暂时无法获取文件分享列表"
     }
     if (fileRes.status === "fulfilled") {
       const items = fileRes.value.data?.data?.items || []
@@ -242,6 +268,8 @@ async function loadAll() {
             .filter((item: any) => item && !isTeamRootEntry(item) && !String(item.name || "").startsWith("."))
             .sort((a: any, b: any) => Number(b.mtime || 0) - Number(a.mtime || 0))
         : []
+    } else {
+      filesError.value = "暂时无法获取工作空间文件列表"
     }
   } finally {
     if (seq === loadSeq) loading.value = false

@@ -40,11 +40,24 @@ def _utf8_safe(text: str) -> bool:
 
 
 def _safe_space_root(team_root: str, slug: str) -> str | None:
-    """返回团队空间根目录；拒绝 slug 越界、空间根软链和指向团队根外的软链。"""
+    """返回团队空间根目录；拒绝多段 slug、越界、空间根软链和指向团队根外的软链。"""
+    clean_slug = str(slug or "").strip()
+    if (
+        not clean_slug
+        or clean_slug in (".", "..")
+        or "/" in clean_slug
+        or "\\" in clean_slug
+        or "\x00" in clean_slug
+    ):
+        return None
     try:
         root = os.path.abspath(team_root)
-        candidate = os.path.abspath(os.path.join(root, slug))
-        if candidate == root or os.path.commonpath([root, candidate]) != root:
+        candidate = os.path.abspath(os.path.join(root, clean_slug))
+        if (
+            candidate == root
+            or os.path.dirname(candidate) != root
+            or os.path.commonpath([root, candidate]) != root
+        ):
             return None
         # 正常空间目录由创建接口直接 makedirs；根目录本身是软链不是合法空间。
         if os.path.islink(candidate):

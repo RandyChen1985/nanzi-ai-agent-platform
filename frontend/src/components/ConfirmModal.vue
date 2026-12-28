@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import {
+  popExternalDialogTrap,
+  pushExternalDialogTrap,
+} from './workbench/useWorkbenchDialogFocus'
 
 interface Props {
   title: string
@@ -34,6 +38,7 @@ const dialogRef = ref<HTMLElement | null>(null)
 const confirmButtonRef = ref<HTMLButtonElement | null>(null)
 const cancelButtonRef = ref<HTMLButtonElement | null>(null)
 const showAllDetails = ref(false)
+const dialogTrapToken = Symbol('confirm-modal-trap')
 const visibleDetails = computed(() => props.details?.slice(0, props.detailsLimit) || [])
 const hasHiddenDetails = computed(() => (props.details?.length || 0) > props.detailsLimit)
 
@@ -75,6 +80,7 @@ const handleKeydown = (e: KeyboardEvent) => {
 }
 
 onMounted(() => {
+  pushExternalDialogTrap(dialogTrapToken)
   if (props.initialFocus === 'cancel') {
     cancelButtonRef.value?.focus()
   } else {
@@ -84,6 +90,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  popExternalDialogTrap(dialogTrapToken)
   document.removeEventListener('keydown', handleKeydown, true)
 })
 </script>

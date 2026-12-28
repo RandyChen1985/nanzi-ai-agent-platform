@@ -26,8 +26,20 @@
       <div v-if="notice" class="mb-2 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
         {{ notice }}
       </div>
-      <div v-if="errorMsg" class="mb-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
-        {{ errorMsg }}
+      <div
+        v-if="errorMsg"
+        class="mb-2 flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+        role="alert"
+      >
+        <span class="min-w-0 flex-1 break-words">{{ errorMsg }}</span>
+        <button
+          type="button"
+          class="shrink-0 font-semibold underline disabled:opacity-50"
+          :disabled="loading"
+          @click="loadTasks"
+        >
+          重试
+        </button>
       </div>
 
       <div v-if="loading && !tasks.length" class="space-y-2">
@@ -56,10 +68,10 @@
           <button
             type="button"
             class="shrink-0 rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
-            :disabled="runningId === task.id"
+            :disabled="runningIds.has(task.id)"
             @click="triggerRun(task)"
           >
-            {{ runningId === task.id ? "触发中…" : "立即执行" }}
+            {{ runningIds.has(task.id) ? "触发中…" : "立即执行" }}
           </button>
         </div>
       </div>
@@ -83,7 +95,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onMounted, ref, watch } from "vue"
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
 import { formatWorkbenchRelativeTime } from "@/utils/workbenchDisplay"
 import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
@@ -121,29 +133,36 @@ defineEmits<{
 
 const tasks = ref<TaskItem[]>([])
 const loading = ref(false)
-const runningId = ref<number | null>(null)
+const runningIds = ref<Set<number>>(new Set())
 const notice = ref("")
 const errorMsg = ref("")
+let loadSeq = 0
 
 const limit = computed(() => Math.max(3, Math.min(12, props.widget.config?.limit || 5)))
 const visibleTasks = computed(() => tasks.value.slice(0, limit.value))
 
 async function loadTasks() {
+  const seq = ++loadSeq
   loading.value = true
   errorMsg.value = ""
   try {
     const res = await axios.get("/api/v1/tasks/")
+    if (seq !== loadSeq) return
     const raw = res.data?.data || []
     tasks.value = Array.isArray(raw) ? raw : []
   } catch {
+    if (seq !== loadSeq) return
     errorMsg.value = "暂时无法获取定时任务列表"
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 async function triggerRun(task: TaskItem) {
-  runningId.value = task.id
+  if (runningIds.value.has(task.id)) return
+  const next = new Set(runningIds.value)
+  next.add(task.id)
+  runningIds.value = next
   notice.value = ""
   errorMsg.value = ""
   try {
@@ -152,7 +171,9 @@ async function triggerRun(task: TaskItem) {
   } catch (err: any) {
     errorMsg.value = err?.response?.data?.detail || `触发「${task.name}」失败`
   } finally {
-    runningId.value = null
+    const after = new Set(runningIds.value)
+    after.delete(task.id)
+    runningIds.value = after
   }
 }
 
@@ -165,5 +186,9 @@ if (refreshToken) {
 
 onMounted(() => {
   void loadTasks()
+})
+
+onBeforeUnmount(() => {
+  loadSeq += 1
 })
 </script>

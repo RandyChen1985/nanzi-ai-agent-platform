@@ -986,13 +986,12 @@ async def test_fetch_report_metrics_enforces_permissions_and_extracts_snapshot()
         },
     )
 
-    # 顺序：1) 批量查 PortalSavedReport；2) 批量查自有报表最新 run；3) 批量查共享报表本人最新 run -> []
+    # 顺序：1) 批量查 PortalSavedReport；2) 统一按当前用户 user_id 批量查最新成功 run（自有与共享均隔离执行者）
     db = AsyncMock()
     db.execute = AsyncMock(
         side_effect=[
             _FakeResult(scalars_list=reports),
             _FakeResult(scalars_list=[own_run]),
-            _FakeResult(scalars_list=[]),
         ]
     )
 
@@ -1020,12 +1019,12 @@ async def test_fetch_report_metrics_enforces_permissions_and_extracts_snapshot()
     assert metrics["rpt-public-other"]["status"] == "forbidden"
     assert metrics["rpt-shared-no-run"]["status"] == "no_run"
     assert metrics["rpt-missing"]["status"] == "not_found"
-    assert db.execute.await_count == 3
+    assert db.execute.await_count == 2
 
-    # 验证对共享报表的批量 run 查询确实带上了 user_id 条件与窗口函数，避免串读与 N+1
-    shared_run_sql = str(db.execute.await_args_list[2].args[0])
-    assert "portal_saved_report_runs.user_id" in shared_run_sql
-    assert "row_number()" in shared_run_sql.lower()
+    # 验证批量 run 查询统一带上了 user_id 条件与窗口函数，防止自有报表与共享报表跨执行者串读 RLS 快照
+    run_sql = str(db.execute.await_args_list[1].args[0])
+    assert "portal_saved_report_runs.user_id" in run_sql
+    assert "row_number()" in run_sql.lower()
 
 
 @pytest.mark.asyncio

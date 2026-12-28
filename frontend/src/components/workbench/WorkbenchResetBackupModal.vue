@@ -144,6 +144,7 @@ const currentResetDescription = computed(() => {
 })
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === "Escape" && props.visible) emit("close")
 }
 
