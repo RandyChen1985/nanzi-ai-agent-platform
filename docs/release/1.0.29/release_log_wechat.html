@@ -1,0 +1,481 @@
+<!--
+  微信公众号排版 HTML — NanZi 智能体平台 v1.0.29.0
+  风格：深蓝渐变科技风（卡片式阴影、微渐变），内联 style，兼容微信图文排版
+  使用说明：
+  1. 复制下方 <section> 内全部内容，粘贴到微信公众平台编辑器「HTML」模式（或 135/秀米 等排版工具）
+  2. 封面图使用 docs/release/1.0.29/release-cover-info.md 中的提示词生成
+  3. 全文仅用内联样式，无外部资源引用
+-->
+
+<section style="box-sizing:border-box;max-width:760px;margin:0 auto;padding:0 2px;font-size:16px;color:#3f3f3f;line-height:1.8;letter-spacing:0.5px;text-align:justify;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue','PingFang SC','Hiragino Sans GB','Microsoft YaHei',Arial,sans-serif;word-break:break-word;overflow-wrap:break-word;">
+
+  <!-- 标题区 -->
+  <section style="margin:0 0 28px 0;padding:28px 18px 24px 18px;background:linear-gradient(135deg,#060c1f 0%,#0f172a 48%,#1e293b 100%);box-shadow:0 4px 24px rgba(6,182,212,0.15);border-radius:6px;text-align:left;">
+    <p style="margin:0 0 6px 0;font-size:12px;font-weight:normal;color:#38bdf8;line-height:1.4;letter-spacing:2px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">NANZI · RELEASE NOTES</p>
+    <p style="margin:0 0 10px 0;font-size:22px;font-weight:bold;color:#fafaf9;line-height:1.45;letter-spacing:0.5px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">NanZi 开源智能体平台 v1.0.29.0</p>
+    <p style="margin:0;font-size:14px;font-weight:normal;color:#cbd5e1;line-height:1.7;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">个人工作台 12 栏自定义画布 · 24 款组件与模板中心 · 模型凭据中心与协议 · 技能环境变量绑定 · ChatBI 全链路强隔离 · 无人值守审批 · 团队目录分享</p>
+  </section>
+
+  <!-- 项目声明 -->
+  <section style="margin:0 0 22px 0;padding:0 0 18px 0;border-bottom:1px solid #e2e8f0;">
+    <p style="margin:0 0 10px 0;font-size:13px;font-weight:bold;color:#0f172a;line-height:1.5;letter-spacing:1px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">项目声明</p>
+    <p style="margin:0 0 8px 0;font-size:14px;color:#475569;line-height:1.85;text-align:justify;">
+      本项目为<strong style="color:#0f172a;">个人开源</strong>，供自由学习交流，遵循 MIT 开源协议，可自由分发与商用。
+    </p>
+    <p style="margin:0;font-size:14px;color:#475569;line-height:1.85;text-align:justify;">
+      「NanZi」取自我常用的网名「南孜」，寓「孜孜不倦」——持续学习、持续打磨生产级 AI 智能体技术栈。
+    </p>
+  </section>
+
+  <!-- 仓库链接 -->
+  <section style="margin:0 0 22px 0;padding:12px 0 12px 14px;border-left:3px solid #0284c7;background:#f0f9ff;border-radius:0 4px 4px 0;">
+    <p style="margin:0;font-size:14px;color:#0369a1;line-height:1.7;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      <strong style="color:#0c4a6e;">GitHub 仓库：</strong>
+      <a href="https://github.com/RandyChen1985/nanzi-ai-agent-platform" style="color:#0284c7;text-decoration:underline;word-break:break-all;">RandyChen1985/nanzi-ai-agent-platform</a>
+    </p>
+  </section>
+
+  <!-- 导语 -->
+  <section style="margin:0 0 24px 0;">
+    <p style="margin:0;font-size:15px;color:#1e293b;line-height:1.9;">
+      NanZi 开源智能体平台发布 <strong style="color:#0f172a;">v1.0.29.0</strong> 版本，本版围绕三条主线展开：
+    </p>
+    <section style="margin:10px 0 0 0;">
+      <p style="margin:0 0 10px 0;font-size:15px;color:#1e293b;line-height:1.9;">
+        <strong style="color:#0284c7;">1.</strong> <strong style="color:#0f172a;">把工作台变成自己的仪表盘</strong>：个人工作台从固定双栏升级为 12 栏自由画布，支持多视图、拖拽调宽调高、24 款可插拔组件、8 套可视预览模板与「我的模板」，「我的工作台」提到一级导航；个人卡片状态改存账号级 Redis，每张卡片可单独隐藏头部，布局保存加入乐观锁。
+      </p>
+      <p style="margin:0 0 10px 0;font-size:15px;color:#1e293b;line-height:1.9;">
+        <strong style="color:#0284c7;">2.</strong> <strong style="color:#0f172a;">把凭据收成统一入口</strong>：模型 API Key 可从凭据中心选择，Embedding 改为「模型管理 / 手动填写」二选一，模型新增 Chat Completions / Responses 协议与自定义请求头；技能侧落地环境变量可视化绑定、Bash 单命令作用域注入与凭据规范体检，每轮系统提示词改为常驻带预算的技能目录。
+      </p>
+      <p style="margin:0;font-size:15px;color:#1e293b;line-height:1.9;">
+        <strong style="color:#0284c7;">3.</strong> <strong style="color:#0f172a;">把边界收敛到可证</strong>：新增「无人值守」审批并设为定时任务默认，ChatBI 绑定数据集全链路强隔离、相对时间门禁改用 SQL AST 精化，团队空间文件与目录可分享但每次访问按当前权限复核，同时修掉 401 轮询风暴等一批稳定性问题。
+      </p>
+    </section>
+    <p style="margin:10px 0 0 0;font-size:13px;color:#64748b;line-height:1.8;">
+      本次变更自 tag <strong>1.0.28</strong>（03d6e298）之后的首个提交 ed427738（含）至 4f6adc0d（含），共 <strong>71 个提交</strong>（非 Merge 64 / Merge 7）、<strong>658 个文件</strong>（+147,733 / -6,562 行），新增 <strong>11 组</strong>数据库迁移（MySQL V238–V248 / PG V136–V146，一一对应，无预留编号）。
+    </p>
+  </section>
+
+  <!-- 升级须知 -->
+  <section style="margin:0 0 28px 0;padding:18px 16px;background:#fffbeb;border:1px solid #f59e0b;border-radius:6px;">
+    <p style="margin:0 0 12px 0;font-size:16px;font-weight:bold;color:#78350f;line-height:1.5;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      ⚠️ 升级须知
+    </p>
+    <p style="margin:0 0 6px 0;font-size:14px;font-weight:bold;color:#854d0e;line-height:1.6;">🚨 必须先做</p>
+    <ul style="margin:0 0 14px 0;padding-left:18px;font-size:13.5px;color:#78350f;line-height:1.85;">
+      <li><strong>先迁移，再启动新代码</strong>：11 组迁移（V238–V248 / PG V136–V146）必须在服务启动前执行完，缺列会在首次访问时报错。执行 <code style="font-size:12px;background:#fef3c7;padding:1px 4px;border-radius:3px;">bash db-prod/apply-sql.sh</code>（MySQL）或 <code style="font-size:12px;background:#fef3c7;padding:1px 4px;border-radius:3px;">bash db-prod-pg/apply-sql.sh</code>（PostgreSQL）。</li>
+      <li><strong>重新构建前端产物</strong>：本版重做了工作台画布、模型抽屉、凭据中心、技能详情、聊天输入框等大量页面与组件；源码由 <code style="font-size:12px;background:#fef3c7;padding:1px 4px;border-radius:3px;">./dev.sh</code> 重建，Docker 用新镜像。</li>
+    </ul>
+    <p style="margin:0 0 6px 0;font-size:14px;font-weight:bold;color:#854d0e;line-height:1.6;">⚠️ 行为会变</p>
+    <ul style="margin:0 0 14px 0;padding-left:18px;font-size:13.5px;color:#78350f;line-height:1.85;">
+      <li><strong>新建定时任务默认「无人值守」</strong>：跳过删除保护 / 浏览器 guarded 等人工确认，但命令黑名单、禁用工具、危险档、路径越权仍拦；已有任务保持原值，聊天默认仍是「请求批准」，手动切到无人值守会二次确认。</li>
+      <li><strong>模型凭据失效不回退旧手填 Key</strong>：选择凭据后会清空手填 Key，凭据不可用时调用直接报错，请到凭据中心修复或改回手填。</li>
+      <li><strong>模型协议默认仍为 chat_completions</strong>，可显式选择 responses；切换协议后旧测试状态失效。</li>
+      <li><strong>技能目录改为每轮注入系统提示词</strong>（不再词法自动扫描），默认 4000 字符 / 100 字描述 / 50 条，三项可配；未列出的技能可用搜索工具查找。</li>
+      <li><strong>Embedding 来源显式化</strong>：新增 embed_source，留空兼容老规则；选择「从模型管理选择」会同步模型 ID 并清空旧手填 Key。</li>
+      <li><strong>团队空间分享按分享人当前权限复核</strong>：撤权即失效，这是安全语义；目录分享为整站式（index.html 优先，否则文件清单）。</li>
+      <li><strong>禁用 / 无权限平台技能界面隐藏</strong>：后端读取同步收口；个人技能不受影响，管理员仍可管理。</li>
+      <li><strong>工具循环熔断阈值放宽到 8 次</strong>（原同参 3 / 交替 6），单轮可能变长。</li>
+      <li><strong>ChatBI 相对时间门禁更严格也更精准</strong>：投影 / CTE 常量 / 注释不再误判，跨方言与嵌套子查询不再漏判；矛盾时间条件会被拒绝。</li>
+      <li><strong>AI 优化表达仅桌面端</strong>：单次模型调用会消耗额度，不建会话不写历史，上下文开关默认关闭，8 秒内可撤销。</li>
+    </ul>
+    <p style="margin:0 0 6px 0;font-size:14px;font-weight:bold;color:#854d0e;line-height:1.6;">🔧 视环境处理</p>
+    <ul style="margin:0;padding-left:18px;font-size:13.5px;color:#78350f;line-height:1.85;">
+      <li><strong>本版无依赖升级</strong>：requirements.txt 与 pyproject.toml 未变，无需额外安装 Python 包。</li>
+      <li><strong>历史分享无需迁移</strong>：三列只加不回填，历史记录默认 personal / file。</li>
+      <li><strong>老用户工作台无布局记录</strong>：返回默认布局；default_view_id 为 NULL 时沿用当前激活视图。</li>
+      <li><strong>凭据列宽扩展幂等</strong>：只把两处 consumer_id 扩到 VARCHAR(160)，MODIFY 可重复执行、不改存量数据。</li>
+      <li><strong>自定义请求头默认关闭</strong>：custom_headers 默认 NULL，存量模型不携带任何自定义头。</li>
+      <li><strong>技能环境变量绑定是新能力</strong>：未绑定的技能保持原方式，不会自动暴露任何凭据。</li>
+    </ul>
+  </section>
+
+  <!-- 章节一：核心特性 -->
+  <section style="margin:0 0 32px 0;">
+    <p style="margin:0 0 10px 0;padding:0 0 7px 12px;border-left:4px solid #0284c7;border-bottom:1px solid #e0f2fe;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      🚀 核心特性 (Key Features)
+    </p>
+    <p style="margin:0 0 16px 0;font-size:13px;color:#64748b;line-height:1.8;">
+      八组主线改动：个人工作台、凭据中心与模型管理、技能体系、聊天输入、ChatBI、团队空间与分享、安全与稳定、治理与体验。逐条修复见下一节。
+    </p>
+
+    <!-- 01 工作台 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #0284c7;padding-left:10px;">
+        01 · 个人工作台：12 栏自由画布、24 款组件、模板中心与隐藏卡片头部
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        工作台从固定双栏变成真正可编排的看板：拖拽、调宽、调高、多视图、模板复用，还能把每张卡片的头部藏起来。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>12 栏自由画布</strong>：拖拽排布（紧凑行跨度）、宽度分档（1/4 至整行）、任意卡片底边拖拽调高（36px 行轨吸附、160~960px 持久化、键盘逐格调高、拖到视口边缘自动滚动）；「我的工作台」在用户模式下提到一级导航，紧跟「工作空间」。</li>
+        <li><strong>多视图与并发保护</strong>：每用户多视图（上限 8 个），可固定默认打开视图；布局保存升级为 revision 乐观锁，旧快照保存返回 409，只能重新加载后再保存。</li>
+        <li><strong>24 款可插拔组件</strong>：一期 9 款 + 二期 12 款扩展 + 三期 3 款（访问申请与审批、团队空间最近更新、我的收藏）；类型、宽度、高度与配置保存前统一白名单清洗。</li>
+        <li><strong>网页嵌入与报表固化</strong>：嵌入网页支持直选个人 / 团队工作空间文件与目录（自动复用或创建加密实时分享）、已有分享下拉、自定义 URL；HTML 用目录级签名地址预览，能加载同目录 CSS / JS；KPI 与迷你图支持固化快照。</li>
+        <li><strong>模板中心与我的模板</strong>：8 套视图预设升级为左右分栏的 12 栏可视预览模板中心（视图名可编辑、自动避重名）；「我的模板」每用户最多 50 份、同用户模板名唯一，支持保存 / 套用 / 删除；编辑态有撤销重做、草稿暂存恢复、预设 / 重置确认与 JSON 导入导出。</li>
+        <li><strong>个人卡片状态账号级隔离</strong>：今日待办、里程碑、专注计时改存账号级 Redis，按「用户 + 卡片 ID」隔离；跨端同步、聚焦刷新 3 秒节流、未保存卡片 404 静默空态；切号 / 登出清理，旧布局数据自动迁移。</li>
+        <li><strong>按卡片隐藏头部</strong>：隐藏整条标题头但保留编辑态控制条；工作空间卡在正文补页签栏、便签自动收尾编辑态、多指标提示改为进入编辑模式，避免出现不可达入口。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：12 栏画布拖拽调高、组件库与 24 款组件、模板中心、隐藏卡片头部后的卡片样式</p>
+      </section>
+    </section>
+
+    <!-- 02 凭据中心与模型 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #8b5cf6;padding-left:10px;">
+        02 · 凭据中心与模型管理：Key 选凭据、协议可选与自定义请求头
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        模型 Key 不再散落在每条模型里：统一从凭据中心取用，失效就明确报错，不再悄悄回退。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>模型 API Key 选凭据</strong>：新增可空列 api_key_credential_id（不建外键），支持选择系统共享凭据；有引用时运行时按凭据当前值解析并清空手填 Key，凭据不可用直接报错、不回退旧密钥。</li>
+        <li><strong>Embedding 二选一</strong>：系统设置 AI 能力 › Embedding 改为「从模型管理选择」与「手动填写独立服务」二选一，新增 embed_source 配置（留空兼容存量）；识别凭据引用与失效原因并提示。</li>
+        <li><strong>Chat Completions / Responses 协议</strong>：新增 api_protocol，默认 chat_completions、存量模型不受影响；运行时按协议选择模型，补齐 Responses 工具 / 输入净化、失败状态、思考与温度配置、流式取消与 output=None 保护；Azure Responses 注入 api-key。</li>
+        <li><strong>自定义请求头</strong>：新增 custom_headers（加密存储），支持固定值、上下文属性、凭据引用三类；接入测试连接、协议检测、模型发现与 Chat / Responses / Azure / Embedding / STT 运行时注入，内置头优先合并。</li>
+        <li><strong>凭据中心体验与脚本示例</strong>：系统配置新增仅管理员可见的「凭证中心」Tab（支持 ?tab=secrets 深链）；凭据中心支持多选一键生成 Python / Bash 取用示例代码；授权范围默认 allowed_hosts 为 * 且按最终请求地址校验。</li>
+        <li><strong>模型表单与选择器</strong>：模型抽屉重构为紧凑线性风（1–4 分区可折叠）；模型选择器按名称、类型与思考标签、小号 model ID 三层展示，名称与 ID 相同不重复、为空回退 ID、搜索两者均可命中。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：模型 Key 来源切换与凭据失效提示、自定义请求头三来源、协议选择与测试结果、凭据中心脚本示例</p>
+      </section>
+    </section>
+
+    <!-- 03 技能 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #10b981;padding-left:10px;">
+        03 · 技能体系：环境变量可视化绑定、凭据体检、常驻目录与锁罩
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        技能不再从脚本里手抄密钥：可视化绑定、运行时单命令注入、出问题有静态体检，每轮的技能目录也常驻在提示词里。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>环境变量可视化绑定</strong>：四类来源——暂不绑定、固定凭据（含多值 JSON 凭据选字段并一键展开为多个变量）、按身份规则匹配（邮箱 / 账号 / 部门并试算）、上下文属性（如 {user.email}，禁敏感属性）；平台全局默认仅管理员可改 + 个人覆盖两层原子保存，Skill 删除 / 下架 / 重命名全程清理。</li>
+        <li><strong>Bash 单命令作用域注入</strong>：严格白名单目录与宿主真实文件校验（兼容 .seed 布局、防伪造子目录与软链逃逸）、防偷窥门禁与审计、0600 临时文件在子 Shell 读完即删；只脱敏凭据、不误打码配置变量；收紧 UV_*、uv run 项目 / 目录选项与解释器参数白名单。</li>
+        <li><strong>凭据规范扫描体检</strong>：只读静态扫描引擎（Python AST + Bash），源码明文自动打码、全表达式环境变量提取、敏感 / 自定义分层；联动凭据中心元数据（个人同名优先、绝不解密）；前端支持评分筛选、源码行号高亮、一键复制规范代码与 Markdown 报告，并接入发布审核门禁。</li>
+        <li><strong>技能目录常驻</strong>：每轮系统提示词注入带预算的可用技能目录（复用白名单 / forbidden / enabled 过滤），替代词法自动扫描并补齐委派、多智能体、ChatBI handoff 与 resume 链路；默认 4000 字符 / 100 字描述 / 50 条，升级为三项配置可调，参数页新增「技能目录」分区并支持整行折叠。</li>
+        <li><strong>禁用 / 无权限技能锁罩</strong>：卡片、移动端列表、桌面表格统一红色带锁遮罩，隐藏描述 / 路径 / 正文入口；无权限与已禁用区分原因，管理员保留管理入口，个人技能不受影响；后端读取与文件访问层同步拦截，补齐权限缓存与跨 Worker 版本号失效。</li>
+        <li><strong>隔离与发布链路收口</strong>：forbidden_skills 全链路大小写归一；路径逐段拦软链并归约 ..；Glob / Grep 祖先目录退回逐文件鉴权；上传流式限额、归档两阶段只读预检 + 原子合并并兼容 ./SKILL.md；发布 / 分享 / 撤回 / 改名用事务钩子后置清理；技能卡片标题完整换行并支持点击标题打开快捷信息抽屉。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：环境变量绑定四来源、多值凭据展开、凭据体检评分与源码高亮、技能目录分区设置、锁罩样式</p>
+      </section>
+    </section>
+
+    <!-- 04 聊天输入 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #f59e0b;padding-left:10px;">
+        04 · 聊天输入：AI 星星优化表达、轻量上下文感知与统一用量圆环
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        输入框右上角多了一颗 AI 星星：把想法说清楚一点，再发出去。它只做一次模型调用，不建会话、不写历史。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>AI 优化表达</strong>：桌面端输入框右上角星星，POST /api/v1/chat/input-polish 单次模型调用（限流、模型白名单、超时与错误映射），流程「原稿 → 可编辑建议」，支持换一版、失败重试、8 秒撤销、Ctrl/Cmd+Shift+E；竞态与切会话自动作废，移动端不展示。</li>
+        <li><strong>轻量上下文感知</strong>：可选携带近 3 轮对话、智能体名称与简介、挂载资源名作为对话上下文安全区块；聊天与调试页按需收集（流式零重渲染、强绑定数据集时忽略未绑定手选）。</li>
+        <li><strong>流光骨架屏与可降级动效</strong>：新增透明上下文条与开关，原文锚定紫调流光骨架屏，遵循系统减动效偏好降级为静态提示。</li>
+        <li><strong>统一上下文用量圆环</strong>：桌面端上下文用量文字胶囊改为环形指示器，圆环与星星可见圆同为 20px、热区同为 22px，并按实测浮标宽度修正右留白。</li>
+        <li><strong>邮件工具抄送</strong>：send_email 新增可选 cc，支持逗号或分号分隔，写入 Cc 报文头并入 SMTP 信封收件人；未传 cc 保持原路径；同步加固邮件头注入与收件人上限。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：输入框星星与可编辑建议、流光骨架屏、上下文用量圆环</p>
+      </section>
+    </section>
+
+    <!-- 05 ChatBI -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #f43f5e;padding-left:10px;">
+        05 · ChatBI：SQL AST 相对时间门禁、绑定数据集强隔离与诊断角色分离
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        数据问答的两条底线更清楚了：智能体绑定哪些数据集就只能查哪些，相对时间条件也按 SQL 语义判定。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>基于 SQL AST 的相对时间门禁</strong>：解析 WHERE / HAVING 日期谓词，忽略 SELECT 投影、CTE 常量与注释；支持多相对时间期望、比较符 / BETWEEN / IN / 定长补零 LIKE / YYYY-MM 及多方言日期函数；处理时间戳零点、NOT LIKE 取反、矛盾空区间、JOIN 多表同名列与嵌套子查询；单源与联邦查询透传 SQL 方言。</li>
+        <li><strong>门禁解耦与保守放行版</strong>：拆分时间锚点与独立保守放行版门禁，解耦 sqlglot 并保留延迟兼容导出，避免跨方言符号反推误杀业务 SQL；修复子查询歧义列污染、长布尔链递归与纯 DATE 边界。</li>
+        <li><strong>显式 query_role 取代诊断 SQL 文本门禁</strong>：执行 SQL 支持 query_role=final | probe，只有显式 probe 才置诊断待复核门禁、缺省 final；probe 不读写成功缓存、串行执行，跨数据集报错不自动升级联邦查询，空结果或错误跳过自动重试。</li>
+        <li><strong>probe 参考回答与修复链路</strong>：预算耗尽时基于 probe 结果产出带平台限定语的参考回答（不发布 success insight_meta、可复用状态回退）；repair reset 保留 probe 状态、清空并重建 model_result_scope，覆盖各 success 短路分支。</li>
+        <li><strong>绑定数据集强隔离</strong>：把「智能体绑定数据集」升级为覆盖提示词、路由与执行的全链路强隔离边界，绑定后只允许访问所列数据集，未绑定手选被忽略。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：相对时间门禁拒绝提示、绑定数据集强隔离配置、ChatBI 分析结果</p>
+      </section>
+    </section>
+
+    <!-- 06 团队空间与分享 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #06b6d4;padding-left:10px;">
+        06 · 团队空间与分享：文件 / 目录链接分享、写入锁与 AI 补丁工具
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        团队空间的文件与目录终于能发链接了，但链接不会绕过权限：创建与每次访问都按分享人当前权限复核，撤权即失效。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>团队空间文件与目录分享</strong>：分享记录新增 source_scope / team_space_id / share_kind（历史行默认 personal / file）；创建与每次访客访问按分享人当前团队内容级读权限复核，撤权即失效；目录整站式（index.html 优先，否则文件清单）并支持按条目下载；CSP、防 TOCTOU、跨 scope 冲突隔离、软链拦截、去 N+1 一并收口。</li>
+        <li><strong>个人目录分享与分享页</strong>：个人工作区同样支持目录分享；分享页、工作空间、抽屉与画布适配团队与目录，解耦团队身份与置灰控制、前移缓存声明消除 TDZ；补齐目录顶栏收起、HEAD 探测与侧栏标识；宽屏默认悬浮目录。</li>
+        <li><strong>团队空间 AI 工具</strong>：新增 apply_team_patch 草稿补丁工具（临时文件 fsync，锁内复检 / 备份 / 原子替换，冲突结构化返回）；copy_to_team_space 支持 overwrite；管理员按数据库分级回源；循环检测区分执行成功 / 失败。</li>
+        <li><strong>统一写锁与原子替换</strong>：新增 256 条带锁（线程重入 + 异步 Task 重入 + POSIX flock），不可用 / EMFILE / 非 POSIX fail-closed；Write / Edit、Office、/fs/write、上传 / 移动 / 删除 / 解压等全部接入锁，锁内复核 409、临时文件 + fsync + 原子替换、失败回收本次备份。</li>
+        <li><strong>上传与版本恢复</strong>：上传先建目录 / 临时文件后释放锁，网络流式写入，发布阶段重建锁并校验 inode 与大小后原子发布；取消安全备份包装；同 fd 前后一致性校验，读取期间改写返回 409；版本恢复补父目录逃逸校验。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：团队空间目录分享弹窗、目录整站分享页、宽屏悬浮目录</p>
+      </section>
+    </section>
+
+    <!-- 07 安全与稳定 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #0284c7;padding-left:10px;">
+        07 · 安全与稳定：无人值守审批、401 轮询风暴与模型 / 邮件边界
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        审批有了适合定时任务的「无人值守」档，但硬性拒绝一个不少；登录失效后也不再无休止地刷 401。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>无人值守审批模式</strong>：新增第 4 档 approval_mode=unattended，跳过删除保护、浏览器 guarded 等人工确认，保留命令黑名单、禁用工具、危险档与路径越权等硬拒绝；新建定时任务默认无人值守，对话默认仍请求批准，已存任务保持原值；手动切换弹二次确认。</li>
+        <li><strong>删除策略精准化</strong>：改为命令起始位裸词检测 + 非单引号区替换检测，消除 report-for-today.tmp / use-case-1.csv / 日报(1).xlsx 等误杀；堵住 find -exec、xargs rm、eval / sh -c、通配 / 花括号、Ruby / PHP / Lua 漏检；无人值守下不可静态解析的删除命令 fail-closed 返回 DENY。</li>
+        <li><strong>401 轮询风暴治理</strong>：统一识别业务 401、过滤 X-Ignore-Auth-Redirect 与独立 /mcp/ 探针，去重广播认证失效 / 恢复；活跃任务、运行状态、在线用户、通知铃铛在 401 时立即停表、重新鉴权后恢复；修复通知铃铛 modal 变体泄漏常驻 60 秒轮询；新增认证 epoch 与嵌入页 / 门户跨标签隔离。</li>
+        <li><strong>模型与邮件安全边界</strong>：收紧模型静态 API Key 跨目标复用与自定义请求头凭据处理、测试思考配置与探测脱敏；纯 ASGI 中间件结束重置当前用户上下文隔离跨用户后台预热；邮件抄送 / 收件头注入与收件人上限加固；Input Polish 配额与智能体豁免校验；SSH 沙箱按用户命名空间隔离。</li>
+        <li><strong>运行链路稳定性</strong>：工具循环熔断阈值由同参 3 次 / 交替 6 次统一为 8 次；会话摘要失败回滚防抖进度并延迟重试（最多 3 次、按 debounce × 轮次退避），写入成功后先推进同步游标再复检快照，避免重复概括与长期没有摘要。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：四档审批菜单与二次确认、定时任务默认无人值守、轮询 401 停止与恢复</p>
+      </section>
+    </section>
+
+    <!-- 08 治理与体验 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #8b5cf6;padding-left:10px;">
+        08 · 治理与体验：元数据管理重构、API 工具联动与知识库断连空态
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        元数据治理更好找、API 工具的凭据绑定更一致，知识库断连时不再只剩一片空白或旧数据。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>元数据管理视图重构</strong>：列表与详情重构为目录树、命令面板、治理抽屉与层级治理；修复 RAG 状态轮询、权限门禁、AI 语义推荐与弹窗交互。</li>
+        <li><strong>API 工具配置与凭据绑定联动</strong>：表单与向导双向同步已有配置、解析覆盖前先确认；保存与工具包覆盖导入同步迁移槽位并清理孤儿绑定、补写解绑审计；工具列表批量返回绑定状态，修正待补凭据与试跑错误提示。</li>
+        <li><strong>知识库断连可恢复空态</strong>：RAGFlow 连接中 / 断连时隐藏旧工作台，提供重连、配置指引与诊断复制；stale 快照按断连处理，重试绕过 60 秒缓存；已连接刷新保留工作台与本地状态，同步失败回查连接。</li>
+        <li><strong>Token 展示精度</strong>：Token 统计与概览页输入 / 输出占比保留两位小数，并为极小非零值增加兜底，避免显示为 0%。</li>
+        <li><strong>更新说明与说明文档</strong>：更新说明弹层固定亮色（深色主题下白底深字），打开时收起账户菜单、换页收起弹层、同页锚点不污染地址栏、焦点归还加固；更新微信入群方式并精简自定义请求头说明。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：元数据目录树与治理抽屉、API 工具绑定状态、知识库断连可恢复空态</p>
+      </section>
+    </section>
+  </section>
+
+  <!-- 章节二：问题修复 -->
+  <section style="margin:0 0 32px 0;">
+    <p style="margin:0 0 12px 0;padding:0 0 7px 12px;border-left:4px solid #dc2626;border-bottom:1px solid #fee2e2;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      🐛 问题修复 (Bug Fixes)
+    </p>
+
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">工作台与个人状态</p>
+    <ul style="margin:0 0 14px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+      <li><strong>跨标签 / 跨设备保存互相覆盖</strong>：旧快照会覆盖另一页面刚建好的视图；现在用修订号校验，冲突返回 409 并提示重新加载。</li>
+      <li><strong>个人待办 / 里程碑 / 专注计时换端串数据或假空态</strong>：改为按账号 + 卡片 ID 隔离，区分本地未落库 404 与真删卡 404，请求序号与失效标记作废在途写入。</li>
+      <li><strong>跨标签换号后草稿写错账号、旧响应回写新身份</strong>：草稿绑定开始编辑账号，换号重载并作废在途响应；非路由卸载后的在途保存仍合并修订号。</li>
+      <li><strong>模板上限缺失、唯一键冲突被误判为参数错误</strong>：每用户上限 50 并对用户行加锁；只按数据库错误码判定冲突。</li>
+      <li><strong>团队最近更新扫描被指定空间饿死、刷新命中旧缓存</strong>：预算改按空间分摊并处用剩余预算回补，refresh 绕过 15 秒缓存，同时限流、冷却与 single-flight。</li>
+      <li><strong>隐藏卡片头部后出现不可达入口</strong>：工作空间卡正文补页签栏、Markdown 便签自动退出编辑、多指标提示改为进入编辑模式配置。</li>
+      <li><strong>模型选择器名称与 ID 重复、名称为空显示空白</strong>：名称与 ID 相同不重复，为空回退 ID，搜索两者均可命中。</li>
+    </ul>
+
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">凭据中心与模型</p>
+    <ul style="margin:0 0 14px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+      <li><strong>模型引用凭据失效后悄悄回退旧手填密钥</strong>：改为直接报错，更新时空 API Key 也不再绕过校验。</li>
+      <li><strong>凭据元信息被普通用户看到</strong>：scope=chat 与无配置权限用户不再拿到凭据引用、名称与失效原因。</li>
+      <li><strong>自定义请求头覆盖内置头 / 跨用户上下文串号 / STT 探活解密</strong>：内置头优先，ASGI 中间件结束即重置当前用户上下文，探活改无解密模式。</li>
+      <li><strong>Responses 协议异常未收口</strong>：流式取消报错、incomplete 统计、output=None 保护、Azure api-key 注入均已补齐，切换协议后旧测试状态失效。</li>
+      <li><strong>Embedding 存量来源识别与状态残留</strong>：存量空模型名按 bge-m3 匹配，未显式选来源不固化；选择模型管理时同步 ID 并清旧 Key。</li>
+    </ul>
+
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">技能与沙箱</p>
+    <ul style="margin:0 0 14px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+      <li><strong>凭据注入可被绕过</strong>：UV_* 变量、uv run 项目 / 目录选项、解释器参数与 .seed 整树 / .pyc 曾被利用；收紧白名单并 fail-closed。</li>
+      <li><strong>技能改名未清权限缓存、跨 Worker 不同步</strong>：补跨 Worker 版本号失效；禁用技能在文件访问层同步拦截。</li>
+      <li><strong>禁用语大小写不一致、软链与 .. 绕过删除保护</strong>：统一大小写归一，路径逐段拦截软链，祖先目录探测退回逐文件鉴权。</li>
+      <li><strong>技能上传 / 归档 / 发布留下半成品</strong>：流式限额、两阶段只读预检 + 原子合并，清理改为事务提交后执行、回滚不动盘。</li>
+      <li><strong>技能管理多入口竞态与同名混淆</strong>：补请求序号与飞行期防误审、统一发布历史菜单、按 scope + id 复合键区分个人与平台同名技能。</li>
+    </ul>
+
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">聊天与 ChatBI</p>
+    <ul style="margin:0 0 14px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+      <li><strong>优化表达并发写错会话、失败后无法重试</strong>：竞态与切会话作废、失败可重试、8 秒撤销。</li>
+      <li><strong>上下文用量圆环尺寸与星星不一致、右留白错位</strong>：可见圆统一 20px、热区 22px，按实测宽度修正留白。</li>
+      <li><strong>相对时间门禁误杀业务 SQL 与漏检</strong>：投影 / CTE / 注释曾被当条件，NOT LIKE、空区间、多表同名列、嵌套子查询可能漏检；改用 SQL AST 并透传方言。</li>
+      <li><strong>诊断 probe 被当正式结论发布或触发自动重试</strong>：只有显式 probe 才置门禁，不读写成功缓存、空结果跳过重试；参考回答带平台限定语。</li>
+      <li><strong>会话摘要失败后长期没有摘要、写入后又重复概括</strong>：失败回滚并延迟重试（上限 3 次），写后先推进同步游标再复检快照。</li>
+    </ul>
+
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">团队空间与文件分享</p>
+    <ul style="margin:0 0 14px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+      <li><strong>团队空间不能分享文件 / 目录，或链接绕过授权</strong>：现在放开并保留每次访问按当前权限复核；跨 scope 冲突、软链、TOCTOU 与活跃文档防线一并收口。</li>
+      <li><strong>并发写互相覆盖、非原子写导致半文件</strong>：统一条带写锁覆盖 Write / Edit / Office / 上传 / 重命名 / 删除 / 解压等入口；原子替换，锁内复核 409。</li>
+      <li><strong>取消写入后残留备份、读取过程中被改写无感知</strong>：新增取消安全备份包装与同 fd 前后一致性校验，冲突返回 409。</li>
+      <li><strong>copy_to_team_space 无法覆盖更新、apply_team_patch 无锁</strong>：补 overwrite 与管理员分级回源；补丁改临时文件 + 锁内原子替换并结构化返回冲突。</li>
+      <li><strong>分享页目录顶栏、缓存声明与嵌入协议处理异常</strong>：补目录顶栏收起、HEAD 探测与侧栏标识，前移缓存声明消除 TDZ，HTML 服务地址独立校验协议。</li>
+    </ul>
+
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">元数据、知识库与界面</p>
+    <ul style="margin:0 0 14px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+      <li><strong>元数据管理页导航与治理操作难用</strong>：新增目录树、命令面板、治理抽屉与层级治理；RAG 轮询、权限门禁、语义推荐与弹窗同步修复。</li>
+      <li><strong>API 工具保存后留下孤儿凭据绑定、待补凭据提示错误</strong>：保存与工具包覆盖导入同步迁移槽位并清理孤儿绑定、补写解绑审计。</li>
+      <li><strong>知识库断连仍显示旧工作台、重试被缓存挡住</strong>：断连改为可恢复空态，重试绕过 60 秒缓存，并发状态用请求序号保护。</li>
+      <li><strong>更新说明弹层遇深色主题变灰、同页锚点污染地址栏</strong>：弹层固定亮色并移出过渡容器，同页锚点改为拦截，焦点归还加固。</li>
+    </ul>
+
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">安全、稳定与工程</p>
+    <ul style="margin:0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+      <li><strong>登录态失效后持续 401 轮询风暴（P0）</strong>：活跃任务、未读通知、运行状态、在线用户在 401 后停表锁定，重新登录或鉴权恢复后再启动；跨标签与嵌入页各自隔离。</li>
+      <li><strong>无人值守审批不安全降级</strong>：空白值 / 非法值曾被当成最松档位，任务 PATCH 省略字段会改变旧值；现在缺省与非法值分流，显式值才覆盖。</li>
+      <li><strong>删除策略误杀正常文件与漏检绕过</strong>：精准化命令起始位检测，补 heredoc / 引号 / 注释跨行、包装器、脚本语言与进程替换识别。</li>
+      <li><strong>模型 / 邮件 / 沙箱安全边界漏洞</strong>：模型 Key 跨目标复用、请求头凭据、邮件头注入、技能写缓存失效、SSH 沙箱用户根与 DooD 路径统一修复。</li>
+    </ul>
+  </section>
+
+  <!-- 章节三：数据库迁移清单 -->
+  <section style="margin:0 0 32px 0;">
+    <p style="margin:0 0 12px 0;padding:0 0 7px 12px;border-left:4px solid #0284c7;border-bottom:1px solid #e0f2fe;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      🗄️ 数据库迁移清单
+    </p>
+    <p style="margin:0 0 12px 0;font-size:13.5px;color:#475569;line-height:1.8;">
+      本版新增 <strong>11 组</strong>迁移（MySQL 与 PostgreSQL 一一对应），<strong>按版本号顺序执行即可</strong>，无预留编号。
+    </p>
+    <section style="margin:0 0 12px 0;overflow-x:auto;-webkit-overflow-scrolling:touch;">
+      <table style="width:100%;min-width:720px;table-layout:fixed;border-collapse:collapse;font-size:13px;line-height:1.7;color:#334155;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <colgroup>
+          <col style="width:92px;" />
+          <col style="width:260px;" />
+          <col style="width:240px;" />
+        </colgroup>
+        <thead>
+          <tr style="background:#0f172a;">
+            <th style="padding:10px 8px;text-align:left;color:#f8fafc;font-weight:bold;border:1px solid #1e293b;">版本号</th>
+            <th style="padding:10px 8px;text-align:left;color:#f8fafc;font-weight:bold;border:1px solid #1e293b;">变更内容</th>
+            <th style="padding:10px 8px;text-align:left;color:#f8fafc;font-weight:bold;border:1px solid #1e293b;">迁移文件</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr style="background:#f8fafc;">
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V238</code><br />/<br /><code style="font-size:12px;color:#0c4a6e;">V136</code></td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;">凭据绑定与使用流水的 consumer_id 扩到 VARCHAR(160)，支持 Skill 作用域前缀</td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;word-break:break-all;"><code style="font-size:11px;">V238-widen-secret-consumer-id-for-skill.sql</code><br /><code style="font-size:11px;">V136-widen-secret-consumer-id-for-skill.sql</code></td>
+          </tr>
+          <tr>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V239</code><br />/<br /><code style="font-size:12px;color:#0c4a6e;">V137</code></td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;">模型表新增可空无外键 api_key_credential_id 及索引（与 api_key 二选一）</td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;word-break:break-all;"><code style="font-size:11px;">V239-add-ai-model-api-key-credential.sql</code><br /><code style="font-size:11px;">V137-add-ai-model-api-key-credential.sql</code></td>
+          </tr>
+          <tr style="background:#f8fafc;">
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V240</code><br />/<br /><code style="font-size:12px;color:#0c4a6e;">V138</code></td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;">新增 Embedding 配置来源键 embed_source（agent 分组，留空兼容存量）</td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;word-break:break-all;"><code style="font-size:11px;">V240-add-embed-source-config.sql</code><br /><code style="font-size:11px;">V138-add-embed-source-config.sql</code></td>
+          </tr>
+          <tr>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V241</code><br />/<br /><code style="font-size:12px;color:#0c4a6e;">V139</code></td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;">新增技能目录三项预算配置（字符 / 单条描述 / 条数，agent_context 分组，已有值不覆盖）</td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;word-break:break-all;"><code style="font-size:11px;">V241-add-skill-catalog-configs.sql</code><br /><code style="font-size:11px;">V139-add-skill-catalog-configs.sql</code></td>
+          </tr>
+          <tr style="background:#f8fafc;">
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V242</code><br />/<br /><code style="font-size:12px;color:#0c4a6e;">V140</code></td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;">模型表新增接口协议 api_protocol（默认 chat_completions）</td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;word-break:break-all;"><code style="font-size:11px;">V242-add-model-api-protocol.sql</code><br /><code style="font-size:11px;">V140-add-model-api-protocol.sql</code></td>
+          </tr>
+          <tr>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V243</code><br />/<br /><code style="font-size:12px;color:#0c4a6e;">V141</code></td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;">模型表新增加密后的自定义请求头 custom_headers（MEDIUMTEXT，默认 NULL）</td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;word-break:break-all;"><code style="font-size:11px;">V243-add-model-custom-headers.sql</code><br /><code style="font-size:11px;">V141-add-model-custom-headers.sql</code></td>
+          </tr>
+          <tr style="background:#f8fafc;">
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V244</code><br />/<br /><code style="font-size:12px;color:#0c4a6e;">V142</code></td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;">文件分享新增 source_scope / team_space_id / share_kind（默认 personal / file，不回填）</td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;word-break:break-all;"><code style="font-size:11px;">V244-add-file-share-scope-and-directory.sql</code><br /><code style="font-size:11px;">V142-add-file-share-scope-and-directory.sql</code></td>
+          </tr>
+          <tr>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V245</code><br />/<br /><code style="font-size:12px;color:#0c4a6e;">V143</code></td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;">新增个人工作台自定义布局表 portal_workbench_layouts（每用户一行）</td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;word-break:break-all;"><code style="font-size:11px;">V245-add-workbench-custom-layout.sql</code><br /><code style="font-size:11px;">V143-add-workbench-custom-layout.sql</code></td>
+          </tr>
+          <tr style="background:#f8fafc;">
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V246</code><br />/<br /><code style="font-size:12px;color:#0c4a6e;">V144</code></td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;">工作台布局表增加乐观锁 revision（历史行默认 1，无记录基线 0）</td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;word-break:break-all;"><code style="font-size:11px;">V246-add-workbench-layout-revision.sql</code><br /><code style="font-size:11px;">V144-add-workbench-layout-revision.sql</code></td>
+          </tr>
+          <tr>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V247</code><br />/<br /><code style="font-size:12px;color:#0c4a6e;">V145</code></td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;">新增「我的模板」表 portal_workbench_templates（同用户模板名唯一）</td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;word-break:break-all;"><code style="font-size:11px;">V247-add-workbench-templates.sql</code><br /><code style="font-size:11px;">V145-add-workbench-templates.sql</code></td>
+          </tr>
+          <tr style="background:#f8fafc;">
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V248</code><br />/<br /><code style="font-size:12px;color:#0c4a6e;">V146</code></td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;">工作台布局表增加固定默认打开视图 default_view_id（NULL 沿用 active_view_id）</td>
+            <td style="padding:8px;vertical-align:top;border:1px solid #e2e8f0;word-break:break-all;"><code style="font-size:11px;">V248-add-workbench-default-view.sql</code><br /><code style="font-size:11px;">V146-add-workbench-default-view.sql</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+    <p style="margin:0;font-size:13px;color:#b45309;line-height:1.8;">
+      ⚠️ 升级提示：V244 / V142 只加列不回填，历史分享落在 personal / file；V245 / V247 为新建表，老用户无记录时返回默认布局，<code style="font-size:12px;background:#fffbeb;padding:1px 4px;border-radius:3px;color:#b45309;">default_view_id</code> 为 NULL 时沿用当前激活视图。
+    </p>
+  </section>
+
+  <!-- 章节四：升级指南 -->
+  <section style="margin:0 0 24px 0;">
+    <p style="margin:0 0 12px 0;padding:0 0 7px 12px;border-left:4px solid #10b981;border-bottom:1px solid #d1fae5;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      📖 平滑升级指南
+    </p>
+    <p style="margin:0 0 12px 0;font-size:13.5px;color:#475569;line-height:1.8;">
+      需要<strong>先执行迁移再启动服务</strong>；本版<strong>无新增 Python 依赖</strong>（requirements.txt 与 pyproject.toml 未变），前端需重新构建。
+    </p>
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">方式一：源码拉取升级（开发与虚机部署）</p>
+    <pre style="margin:0 0 16px 0;padding:14px;background:#0f172a;color:#e2e8f0;border-radius:6px;font-size:12px;line-height:1.85;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"><code>git fetch origin &amp;&amp; git checkout main &amp;&amp; git pull origin main
+bash db-prod/apply-sql.sh        # PostgreSQL: bash db-prod-pg/apply-sql.sh
+./dev.sh                        # 重新构建并启动本地服务</code></pre>
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">方式二：Docker 容器化升级（生产环境推荐）</p>
+    <pre style="margin:0 0 16px 0;padding:14px;background:#0f172a;color:#e2e8f0;border-radius:6px;font-size:12px;line-height:1.85;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"><code>bash db-prod/apply-sql.sh
+docker load -i nanzi-ai-agent_1.0.29.0_linux-amd64_*.tar
+docker load -i nanzi-ai-agent_1.0.29.0_linux-arm64_*.tar
+./start-nanzi-ai-agent.sh</code></pre>
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">方式三：升级后自检</p>
+    <ul style="margin:0 0 0 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.85;">
+      <li>打开「我的工作台」：拖拽 / 调宽 / 调高卡片，新建视图并刷新，确认保存与 8 视图上限</li>
+      <li>存一个「我的模板」再套用，导出 / 导入 JSON，确认校验与撤销可用</li>
+      <li>模型管理把 API Key 来源切到凭据中心并测试连接；再切协议或加一条自定义请求头验证</li>
+      <li>技能详情绑定一个环境变量并在 Bash 工具中使用；运行凭据规范体检查看评分与源码高亮</li>
+      <li>新建定时任务确认默认审批为「无人值守」，聊天中手动切换确认出现二次确认</li>
+      <li>ChatBI 问一个带相对时间的问题，确认 SQL 时间范围与预期一致</li>
+      <li>团队空间分享一个目录并用另一个账号打开，撤销其读权限后确认链接失效</li>
+    </ul>
+  </section>
+
+  <!-- 统计卡 -->
+  <section style="margin:0 0 24px 0;padding:18px 16px;background:#0f172a;border-radius:6px;">
+    <p style="margin:0 0 12px 0;font-size:14px;font-weight:bold;color:#38bdf8;line-height:1.5;letter-spacing:1px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">📊 v1.0.29.0 发布统计</p>
+    <p style="margin:0 0 6px 0;font-size:13px;color:#e2e8f0;line-height:1.8;">版本：<strong style="color:#ffffff;">1.0.29.0</strong>　·　区间：1.0.28 之后 ed427738 ~ 4f6adc0d</p>
+    <p style="margin:0 0 6px 0;font-size:13px;color:#e2e8f0;line-height:1.8;">提交：<strong style="color:#ffffff;">71</strong>（非 Merge 64 / Merge 7）　·　文件：<strong style="color:#ffffff;">658</strong></p>
+    <p style="margin:0 0 6px 0;font-size:13px;color:#e2e8f0;line-height:1.8;">增删：<strong style="color:#34d399;">+147,733</strong> / <strong style="color:#fb7185;">-6,562</strong>　·　迁移：<strong style="color:#ffffff;">11 组</strong>（V238–V248 / PG V136–V146）</p>
+    <p style="margin:0;font-size:13px;color:#94a3b8;line-height:1.8;">测试说明：本版发布前未执行后端 / 前端全量回归，各改动按提交与 tests/CHECKLIST.md 的定向记录验收。</p>
+  </section>
+
+  <!-- 结尾 -->
+  <section style="margin:0;padding:18px 16px;background:linear-gradient(135deg,#0f172a 0%,#1e293b 100%);border-radius:6px;text-align:center;">
+    <p style="margin:0 0 10px 0;font-size:13px;font-weight:normal;color:#38bdf8;line-height:1.4;letter-spacing:2px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">THANK YOU</p>
+    <p style="margin:0 0 10px 0;font-size:14px;color:#e2e8f0;line-height:1.9;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      感谢本版中反馈问题、参与讨论的朋友，你的截图和复现步骤让这些缺陷被真正修掉。<br />
+      使用中遇到问题或有想法，欢迎在仓库提 Issue 或 PR。
+    </p>
+    <p style="margin:0;font-size:12px;color:#94a3b8;line-height:1.7;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      NanZi AI Agent Platform · v1.0.29.0 · MIT License
+    </p>
+  </section>
+
+</section>
