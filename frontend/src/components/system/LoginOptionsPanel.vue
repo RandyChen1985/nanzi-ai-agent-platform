@@ -7,7 +7,7 @@
   >
     登录选项缺少 {{ missingKeys.length }} 项配置：
     <code class="rounded bg-white px-1 font-mono text-[11px]">{{ missingKeys.join('、') }}</code><br>
-    请确认数据库迁移已执行（db-prod V232 / db-prod-pg V130）。
+    请确认数据库迁移已执行（db-prod V249 / db-prod-pg V147）。
   </div>
 
   <div v-else class="space-y-1">
@@ -236,6 +236,200 @@
         打开上方开关后，才会出现目录连接信息
       </p>
 
+      <ConfigRow :item="item('oauth2_enabled')">
+        <SwitchField :item="item('oauth2_enabled')" :disabled="disabled" @toggle="toggleBool(item('oauth2_enabled'))" />
+      </ConfigRow>
+
+      <template v-if="oauth2On">
+        <div class="mt-1 rounded-xl border border-gray-200 bg-gray-50/60 px-3 py-1 sm:px-4">
+          <p class="flex items-center gap-1.5 pt-2 text-[11.5px] font-semibold text-gray-600">
+            连接与身份映射
+            <span class="font-normal text-gray-400">标准授权码 + PKCE，单个身份提供方</span>
+          </p>
+          <ConfigRow :item="item('oauth2_authorization_endpoint')">
+            <input
+              :value="item('oauth2_authorization_endpoint')?.value"
+              type="text"
+              :disabled="disabled"
+              :placeholder="PLACEHOLDERS.oauth2_authorization_endpoint"
+              class="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-[12.5px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
+              @input="syncText(item('oauth2_authorization_endpoint'), $event)"
+            />
+          </ConfigRow>
+          <ConfigRow :item="item('oauth2_token_endpoint')">
+            <input
+              :value="item('oauth2_token_endpoint')?.value"
+              type="text"
+              :disabled="disabled"
+              :placeholder="PLACEHOLDERS.oauth2_token_endpoint"
+              class="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-[12.5px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
+              @input="syncText(item('oauth2_token_endpoint'), $event)"
+            />
+          </ConfigRow>
+          <ConfigRow :item="item('oauth2_userinfo_endpoint')">
+            <input
+              :value="item('oauth2_userinfo_endpoint')?.value"
+              type="text"
+              :disabled="disabled"
+              :placeholder="PLACEHOLDERS.oauth2_userinfo_endpoint"
+              class="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-[12.5px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
+              @input="syncText(item('oauth2_userinfo_endpoint'), $event)"
+            />
+          </ConfigRow>
+          <ConfigRow :item="item('oauth2_client_id')">
+            <input
+              :value="item('oauth2_client_id')?.value"
+              type="text"
+              :disabled="disabled"
+              :placeholder="PLACEHOLDERS.oauth2_client_id"
+              class="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-[12.5px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
+              @input="syncText(item('oauth2_client_id'), $event)"
+            />
+          </ConfigRow>
+          <ConfigRow :item="item('oauth2_client_secret')">
+            <input
+              :value="item('oauth2_client_secret')?.value"
+              type="password"
+              autocomplete="new-password"
+              :disabled="disabled"
+              :placeholder="PLACEHOLDERS.oauth2_client_secret"
+              class="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-[12.5px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
+              @focus="onSecretFocus"
+              @input="onConnectionInput('oauth2_client_secret', item('oauth2_client_secret'), $event)"
+              @blur="onSecretBlur(item('oauth2_client_secret'), $event)"
+            />
+          </ConfigRow>
+          <ConfigRow :item="item('oauth2_scopes')">
+            <input
+              :value="item('oauth2_scopes')?.value"
+              type="text"
+              :disabled="disabled"
+              :placeholder="PLACEHOLDERS.oauth2_scopes"
+              class="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-[12.5px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
+              @input="syncText(item('oauth2_scopes'), $event)"
+            />
+          </ConfigRow>
+          <ConfigRow :item="item('oauth2_identity_claim')">
+            <input
+              :value="item('oauth2_identity_claim')?.value"
+              type="text"
+              :disabled="disabled"
+              :placeholder="PLACEHOLDERS.oauth2_identity_claim"
+              class="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-[12.5px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
+              @input="syncText(item('oauth2_identity_claim'), $event)"
+            />
+          </ConfigRow>
+          <ConfigRow :item="item('oauth2_login_claim')">
+            <input
+              :value="item('oauth2_login_claim')?.value"
+              type="text"
+              :disabled="disabled"
+              :placeholder="PLACEHOLDERS.oauth2_login_claim"
+              class="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-[12.5px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
+              @input="syncText(item('oauth2_login_claim'), $event)"
+            />
+          </ConfigRow>
+          <ConfigRow :item="item('oauth2_name_claim')">
+            <input
+              :value="item('oauth2_name_claim')?.value"
+              type="text"
+              :disabled="disabled"
+              :placeholder="PLACEHOLDERS.oauth2_name_claim"
+              class="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-[12.5px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
+              @input="syncText(item('oauth2_name_claim'), $event)"
+            />
+          </ConfigRow>
+          <ConfigRow :item="item('oauth2_email_claim')">
+            <input
+              :value="item('oauth2_email_claim')?.value"
+              type="text"
+              :disabled="disabled"
+              :placeholder="PLACEHOLDERS.oauth2_email_claim"
+              class="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-[12.5px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
+              @input="syncText(item('oauth2_email_claim'), $event)"
+            />
+          </ConfigRow>
+          <ConfigRow :item="item('oauth2_email_verified_claim')">
+            <input
+              :value="item('oauth2_email_verified_claim')?.value"
+              type="text"
+              :disabled="disabled"
+              :placeholder="PLACEHOLDERS.oauth2_email_verified_claim"
+              class="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-[12.5px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
+              @input="syncText(item('oauth2_email_verified_claim'), $event)"
+            />
+          </ConfigRow>
+          <ConfigRow :item="{ key: 'oauth2_callback_url', value: oauth2CallbackUrl || '' }">
+            <div class="flex items-center gap-2">
+              <input
+                :value="oauth2CallbackUrl || ''"
+                type="text"
+                readonly
+                placeholder="请先在常规设置中配置平台对外访问地址"
+                class="w-full flex-1 rounded-lg border border-gray-300 bg-gray-50 px-3 py-1.5 font-mono text-[11.5px] text-gray-600 outline-none"
+              />
+              <button
+                type="button"
+                class="shrink-0 rounded-lg border border-primary/30 bg-white px-2.5 py-1 text-[11.5px] font-semibold text-primary transition-colors hover:bg-primary/5 disabled:opacity-50"
+                :disabled="!oauth2CallbackUrl"
+                @click="copyCallbackUrl"
+              >
+                {{ callbackCopied ? '已复制' : '复制' }}
+              </button>
+            </div>
+          </ConfigRow>
+          <div class="mt-2 flex flex-wrap items-center gap-2 border-t border-dashed border-gray-200 py-2">
+            <button
+              type="button"
+              class="rounded-lg border border-primary/30 bg-white px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:border-gray-200 disabled:text-gray-400 disabled:hover:bg-white"
+              :disabled="disabled || dirty || !oauth2CanTest"
+              :title="oauth2TestTitle"
+              @click="emit('test-oauth2')"
+            >
+              用当前配置测试登录
+            </button>
+            <span class="text-[11px] text-gray-400">
+              <template v-if="disabled">只读权限不可测试登录</template>
+              <template v-else-if="dirty">请先保存当前配置，再测试登录</template>
+              <template v-else-if="!oauth2CanTest">{{ oauth2TestTitle }}</template>
+              <template v-else>使用已保存配置发起授权；成功后当前浏览器会切换为该 OAuth2 账号</template>
+            </span>
+          </div>
+        </div>
+
+        <ConfigRow :item="item('oauth2_auto_provision')">
+          <SwitchField :item="item('oauth2_auto_provision')" :disabled="disabled" @toggle="toggleBool(item('oauth2_auto_provision'))" />
+        </ConfigRow>
+        <div v-if="oauth2AutoProvisionOn" class="mt-1 rounded-xl border border-dashed border-primary/30 bg-primary/[0.025] px-3 py-1 sm:px-4">
+          <ConfigRow :item="item('oauth2_default_business_roles')">
+            <RolePicker
+              v-model="oauth2DefaultRoleIds"
+              :roles="businessRoles"
+              :disabled="disabled"
+              :loading="roleLoading"
+              :empty-text="roleLoadError || '暂无可用业务角色'"
+              loading-text="正在加载角色…"
+            />
+            <p v-if="roleLoadError" class="mt-1 text-[11px] text-rose-600">{{ roleLoadError }}</p>
+          </ConfigRow>
+          <ConfigRow :item="item('oauth2_initial_status')">
+            <select
+              :value="item('oauth2_initial_status')?.value"
+              :disabled="disabled"
+              class="w-full rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-[12.5px] outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
+              @change="syncText(item('oauth2_initial_status'), $event)"
+            >
+              <option value="enabled">启用（建号后可直接登录）</option>
+              <option value="disabled">禁用（需管理员启用后才能登录）</option>
+            </select>
+          </ConfigRow>
+        </div>
+      </template>
+
+      <p v-else class="mt-1 rounded-lg bg-gray-50 px-3 py-2 text-[11px] text-gray-400">
+        打开上方开关后，才会出现 OAuth2 连接与身份映射
+      </p>
+
       <ConfigRow :item="item('miniprogram_enabled')">
         <SwitchField :item="item('miniprogram_enabled')" :disabled="disabled" @toggle="toggleBool(item('miniprogram_enabled'))" />
       </ConfigRow>
@@ -309,6 +503,7 @@ import { computed, h, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import LdapFilterHelpModal from './LdapFilterHelpModal.vue'
 import LdapFilterWizard from './LdapFilterWizard.vue'
+import RolePicker from './RolePicker.vue'
 import axios from '../../utils/axios'
 
 /**
@@ -334,8 +529,13 @@ const props = defineProps<{
   disabled?: boolean
   /** 分组内是否有未保存改动。测试/预览读的是库里已保存的配置，必须提示。 */
   dirty?: boolean
+  /** OAuth2 回调地址只读展示；由系统配置页按平台对外地址拼好传入。 */
+  oauth2CallbackUrl?: string
 }>()
-const emit = defineEmits<{ (e: 'diagnose', mode: 'test' | 'preview'): void }>()
+const emit = defineEmits<{
+  (e: 'diagnose', mode: 'test' | 'preview'): void
+  (e: 'test-oauth2'): void
+}>()
 
 const router = useRouter()
 const filterHelpOpen = ref(false)
@@ -349,6 +549,42 @@ const scopeCount = ref<{
   search_attr?: string
 } | null>(null)
 const scopeCountError = ref('')
+
+const businessRoles = ref<Array<{ id: number; name: string; code?: string }>>([])
+const callbackCopied = ref(false)
+const roleLoading = ref(true)
+const roleLoadError = ref('')
+
+async function loadRoles() {
+  roleLoading.value = true
+  roleLoadError.value = ''
+  try {
+    const res = await axios.get('/api/portal/roles', { params: { page: 1, size: 100 } })
+    const items = Array.isArray(res.data?.items) ? res.data.items : []
+    // code=admin 的业务角色会被权限聚合当作系统管理员，不能作为 OAuth2
+    // 自动建号默认角色；后端的角色 ID 过滤是最终防线，这里同时避免误选。
+    businessRoles.value = items.filter(
+      (role: { code?: string }) => String(role?.code || '').trim().toLowerCase() !== 'admin',
+    )
+  } catch {
+    businessRoles.value = []
+    roleLoadError.value = '角色列表加载失败，可能缺少角色查看权限；请联系管理员授权后重试'
+  } finally {
+    roleLoading.value = false
+  }
+}
+
+const copyCallbackUrl = async () => {
+  const value = props.oauth2CallbackUrl || ''
+  if (!value) return
+  try {
+    await navigator.clipboard.writeText(value)
+    callbackCopied.value = true
+    window.setTimeout(() => { callbackCopied.value = false }, 1500)
+  } catch {
+    /* 非 https 下剪贴板不可用，用户可手动选中复制 */
+  }
+}
 
 /** 字段映射里的 user_name 属性，作为向导「登录名比对属性」的默认值。 */
 const mappedLoginAttr = computed(() => {
@@ -427,6 +663,7 @@ async function refreshSyncStatus() {
 // 本地改了开关没保存时不该跟着变，所以不 watch 配置值。
 onMounted(() => {
   void refreshSyncStatus()
+  void loadRoles()
 })
 
 async function refreshScopeCount() {
@@ -488,6 +725,17 @@ const PLACEHOLDERS: Record<string, string> = {
   ldap_base_dn: 'OU=总部,DC=example,DC=com',
   ldap_bind_dn: 'CN=ldap-reader,CN=ServiceAccounts,DC=...',
   ldap_bind_password: '服务账号密码（保存后回显为掩码）',
+  oauth2_authorization_endpoint: 'https://idp.example.com/oauth2/authorize',
+  oauth2_token_endpoint: 'https://idp.example.com/oauth2/token',
+  oauth2_userinfo_endpoint: 'https://idp.example.com/oauth2/userinfo',
+  oauth2_client_id: 'OAuth2 Client ID',
+  oauth2_client_secret: 'Client Secret（保存后回显为掩码）',
+  oauth2_scopes: 'profile email',
+  oauth2_identity_claim: 'sub',
+  oauth2_login_claim: 'preferred_username',
+  oauth2_name_claim: 'name',
+  oauth2_email_claim: 'email',
+  oauth2_email_verified_claim: '留空则按邮箱字段自动推导（如 email_verified）',
 }
 
 /** 面板必需的键；缺任一项就不渲染（否则非空断言会让整页崩掉）。 */
@@ -503,6 +751,21 @@ const REQUIRED_ITEM_KEYS = [
   'ldap_tls_verify',
   'ldap_timeout',
   'ldap_user_filter',
+  'oauth2_enabled',
+  'oauth2_authorization_endpoint',
+  'oauth2_token_endpoint',
+  'oauth2_userinfo_endpoint',
+  'oauth2_client_id',
+  'oauth2_client_secret',
+  'oauth2_scopes',
+  'oauth2_identity_claim',
+  'oauth2_login_claim',
+  'oauth2_name_claim',
+  'oauth2_email_claim',
+  'oauth2_email_verified_claim',
+  'oauth2_auto_provision',
+  'oauth2_default_business_roles',
+  'oauth2_initial_status',
   'miniprogram_enabled',
   'user_registration_enabled',
   'password_expire_days',
@@ -520,6 +783,22 @@ const LABELS: Record<string, string> = {
   ldap_tls_verify: '校验服务器证书',
   ldap_timeout: '连接超时',
   ldap_user_filter: '用户过滤器',
+  oauth2_enabled: '启用 OAuth2 登录',
+  oauth2_authorization_endpoint: '授权端点',
+  oauth2_token_endpoint: 'Token 端点',
+  oauth2_userinfo_endpoint: 'UserInfo 端点',
+  oauth2_client_id: 'Client ID',
+  oauth2_client_secret: 'Client Secret',
+  oauth2_scopes: '请求的 Scopes',
+  oauth2_identity_claim: '唯一身份字段',
+  oauth2_login_claim: '登录名字段',
+  oauth2_name_claim: '显示名字段',
+  oauth2_email_claim: '邮箱字段',
+  oauth2_email_verified_claim: '邮箱验证标志字段',
+  oauth2_auto_provision: '首次登录自动创建账号',
+  oauth2_default_business_roles: '默认业务角色',
+  oauth2_initial_status: '自动建号初始状态',
+  oauth2_callback_url: '回调地址',
   miniprogram_enabled: '微信小程序微端',
   user_registration_enabled: '允许自助申请账号',
   password_expire_days: '本地密码修改周期',
@@ -532,6 +811,22 @@ const HINTS: Record<string, string> = {
   ldap_timeout: '目录不可达时，登录页会在该时间内给出提示而不是一直转圈',
   ldap_bind_password: '框里显示的是掩码；要改就直接输入新密码（会整体替换），不改就别动它',
   ldap_user_filter: '在根 DN 下检索用户的 LDAP filter；{login} 会被替换成登录框输入（已转义）',
+  oauth2_enabled: '开启并填写完整后，登录页才会出现 OAuth2 登录页签',
+  oauth2_authorization_endpoint: '支持 http/https；请填写身份提供方的授权端点完整 URL',
+  oauth2_token_endpoint: '服务端用授权码换 access token 的端点，不经过浏览器',
+  oauth2_userinfo_endpoint: '服务端携带 access token 读取用户身份 JSON 的端点',
+  oauth2_client_id: '在身份提供方登记的 Client ID',
+  oauth2_client_secret: '框里显示的是掩码；要改就直接输入新密钥（整体替换），不改就别动它',
+  oauth2_scopes: '多个 scope 用空格分隔；若要用邮箱匹配，请确保能读取邮箱字段',
+  oauth2_identity_claim: 'UserInfo JSON 中的字段路径，支持点号；用于绑定外部身份，建议使用稳定且唯一的字段',
+  oauth2_login_claim: '首次登录时，先按该字段匹配平台账号名（大小写不敏感）',
+  oauth2_name_claim: '自动建号时作为显示名；找不到时退回登录名',
+  oauth2_email_claim: '邮箱字段的点号路径（默认 email）',
+  oauth2_email_verified_claim: '留空时按最终邮箱字段推导（email → email_verified、contact.email → contact.email_verified）；验证标志为真时该邮箱才参与匹配与自动建号',
+  oauth2_auto_provision: '关闭时仅允许已开通的平台账号；打开后首次登录会自动创建账号',
+  oauth2_default_business_roles: '只分配平台里真实存在的角色；系统身份固定为普通用户',
+  oauth2_initial_status: '选禁用时账号建出来还不能登录，需管理员启用后再次登录才会绑定',
+  oauth2_callback_url: '请把该地址登记到身份提供方（IdP）的允许回调列表中',
   miniprogram_enabled: '微端自动开户与签票，与登录页的 Tab 无关',
   user_registration_enabled: '开启后登录页出现「申请账号」，提交后为待审核',
 }
@@ -542,6 +837,8 @@ const SWITCH_TEXT: Record<string, { on: string; off: string }> = {
   yovole_sso_enabled: { on: '已开启', off: '已关闭' },
   ldap_enabled: { on: '已开启', off: '已关闭' },
   ldap_tls_verify: { on: '已开启 · 校验证书', off: '已关闭 · 跳过校验' },
+  oauth2_enabled: { on: '已开启 · 必填项齐全后登录页展示 OAuth2 页签', off: '已关闭' },
+  oauth2_auto_provision: { on: '已开启 · 首次登录自动建号', off: '已关闭 · 仅允许已开通账号' },
   miniprogram_enabled: { on: '已开启', off: '已关闭' },
   user_registration_enabled: { on: '已开启 · 登录页展示「申请账号」', off: '已关闭' },
 }
@@ -560,6 +857,53 @@ const hintOf = (key?: string) => (key ? HINTS[key] || '' : '')
 const switchTextOf = (key?: string) => SWITCH_TEXT[key || ''] || { on: '已开启', off: '已关闭' }
 
 const ldapOn = computed(() => isOn(item('ldap_enabled')?.value))
+const oauth2On = computed(() => isOn(item('oauth2_enabled')?.value))
+const oauth2AutoProvisionOn = computed(() => isOn(item('oauth2_auto_provision')?.value))
+
+const OAUTH2_TEST_REQUIRED_KEYS = [
+  'oauth2_authorization_endpoint',
+  'oauth2_token_endpoint',
+  'oauth2_userinfo_endpoint',
+  'oauth2_client_id',
+  'oauth2_client_secret',
+  'oauth2_identity_claim',
+  'oauth2_login_claim',
+]
+const oauth2MissingTestKeys = computed(() =>
+  OAUTH2_TEST_REQUIRED_KEYS.filter((key) => !(item(key)?.value || '').trim()),
+)
+const oauth2CanTest = computed(() =>
+  oauth2On.value
+  && Boolean((props.oauth2CallbackUrl || '').trim())
+  && oauth2MissingTestKeys.value.length === 0,
+)
+const oauth2TestTitle = computed(() => {
+  if (!oauth2On.value) return '请先开启 OAuth2 登录'
+  if (!(props.oauth2CallbackUrl || '').trim()) {
+    return '请先配置并保存平台对外访问地址，生成回调地址'
+  }
+  if (oauth2MissingTestKeys.value.length) {
+    return `请先填写并保存：${oauth2MissingTestKeys.value.map((key) => labelOf(key)).join('、')}`
+  }
+  return '使用已保存配置测试 OAuth2 登录'
+})
+
+const oauth2DefaultRoleIds = computed<number[]>({
+  get() {
+    try {
+      const parsed = JSON.parse(item('oauth2_default_business_roles')?.value || '[]')
+      return Array.isArray(parsed)
+        ? parsed.map(Number).filter((n: number) => Number.isInteger(n) && n > 0)
+        : []
+    } catch {
+      return []
+    }
+  },
+  set(value: number[]) {
+    const target = item('oauth2_default_business_roles')
+    if (target) target.value = JSON.stringify(Array.isArray(value) ? value : [])
+  },
+})
 
 /** 连接测试的必填项。少一项就不让点 —— 点了只会拿到一句「xxx 未配置」。 */
 const REQUIRED_KEYS = ['ldap_server_url', 'ldap_base_dn', 'ldap_bind_dn', 'ldap_bind_password']
@@ -631,13 +975,12 @@ const onConnectionInput = (key: string, target: ConfigItem | undefined, event: E
     filterDigits(target, event)
     return
   }
-  if (key === 'ldap_bind_password') {
-    // 回显的是掩码（****）。用户点进来直接输入时，浏览器会把新内容接在掩码后面，
-    // 得到 "abc****NewPass" —— 后端判定「含掩码 = 未改动」会跳过覆盖，
-    // 于是「保存成功但密码没换」。这里把掩码残留剔掉。
+  if (key === 'ldap_bind_password' || key === 'oauth2_client_secret') {
+    // 回显的是服务端掩码。只剔除「这次聚焦时记下的那一段掩码」：
+    // 合法新密钥里本来就包含 **** 时不能把它一起删掉。
     const el = event.target as HTMLInputElement
-    if (/\*{4,}/.test(el.value)) {
-      const cleaned = el.value.replace(/\*{4,}/g, '')
+    if (secretBackup && el.value.startsWith(secretBackup) && el.value !== secretBackup) {
+      const cleaned = el.value.slice(secretBackup.length)
       el.value = cleaned
       if (target) target.value = cleaned
       return

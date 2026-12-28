@@ -907,6 +907,36 @@ async def get_system_configs(
         logging.error(f"Failed to get configs: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+
+@router.get("/configs/oauth2/meta")
+async def get_oauth2_config_meta(
+    user: Dict = Depends(require_permission("menu", "menu:system:config"))
+):
+    """返回 OAuth2 实际生效的回调地址，供配置页展示与测试登录使用。
+
+    优先口径必须是后端 ``app_public_url → APP_PUBLIC_URL → 空``，不能用
+    ``window.location.origin`` 猜，否则内网访问或环境变量回退时与真实
+    redirect_uri 不一致，IdP 会拒绝授权。
+    """
+    from app.services.app_public_url_service import get_app_public_url
+    from app.services.oauth2_config import (
+        build_oauth2_callback_url,
+        load_oauth2_config,
+        oauth2_login_available,
+    )
+
+    cfg = await load_oauth2_config()
+    public_base = await get_app_public_url()
+    return {
+        "status": "success",
+        "data": {
+            "public_base_url": public_base,
+            "callback_url": build_oauth2_callback_url(public_base),
+            "login_available": oauth2_login_available(cfg, public_base),
+        },
+    }
+
+
 @router.put("/configs")
 async def update_system_configs(
     request: ConfigUpdateRequest,

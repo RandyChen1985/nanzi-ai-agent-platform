@@ -93,6 +93,7 @@ class AuthService:
         password: Optional[str] = None,
         business_role_ids: Optional[List[int]] = None,
         auth_source: str = "local",
+        commit: bool = True,
     ) -> str:
         """
         生成 API 密钥 (ORM Version)
@@ -109,6 +110,10 @@ class AuthService:
         `password` / `business_role_ids` 是给批量导入用的可选初始化项：密码哈希与
         角色关系必须和建号在同一次提交里，否则会出现「账号建了但没密码」或「建了号
         却没角色」的半成品。默认 None 时行为与既有调用完全一致。
+
+        ``commit=False`` 用于需要把「建号 + 身份绑定」放在同一事务里的登录流程：
+        只 flush 让主键可用，不提交；调用方必须传入 db 并自行 commit，否则 close
+        时会回滚。默认 True 保持所有既有调用方的提交语义不变。
         """
         if dept_code is not None or org_path is not None:
             raise ValueError(
@@ -159,7 +164,10 @@ class AuthService:
                         for role_id in business_role_ids
                     ]
                 )
-            await session.commit()
+            if commit:
+                await session.commit()
+            else:
+                await session.flush()
             return api_key
         except Exception:
             await session.rollback()

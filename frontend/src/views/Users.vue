@@ -899,12 +899,13 @@
                     class="px-2 py-0.5 text-[11px] font-semibold rounded-md border"
                     :class="{
                       'bg-violet-50 text-violet-600 border-violet-200': (user.auth_source || 'local') === 'ldap',
+                      'bg-teal-50 text-teal-700 border-teal-200': user.auth_source === 'oauth2',
                       'bg-primary/10 text-primary border-primary/20': user.auth_source === 'sso',
                       'bg-gray-100 text-gray-500 border-gray-200': !user.auth_source || user.auth_source === 'local',
                     }"
-                    :title="(user.auth_source || 'local') === 'ldap' ? '账号由目录同步而来；本地密码与目录密码是两条独立通道' : ''"
+                    :title="(user.auth_source || 'local') === 'ldap' ? '账号由目录同步而来；本地密码与目录密码是两条独立通道' : user.auth_source === 'oauth2' ? '账号由 OAuth2 首次登录自动创建' : ''"
                   >
-                    {{ (user.auth_source || 'local') === 'ldap' ? 'LDAP' : user.auth_source === 'sso' ? 'SSO' : '本地' }}
+                    {{ (user.auth_source || 'local') === 'ldap' ? 'LDAP' : user.auth_source === 'oauth2' ? 'OAuth2' : user.auth_source === 'sso' ? 'SSO' : '本地' }}
                   </span>
                 </td>
                 <td class="px-5 py-4 whitespace-nowrap text-sm">

@@ -171,6 +171,7 @@
                   v-model="defaultRoleIds"
                   :roles="businessRoles"
                   :disabled="!syncEnabled"
+                  :loading="roleLoading"
                   loading-text="正在加载角色…"
                 />
                 <p class="mt-1 text-[11px] leading-relaxed text-gray-400">
@@ -540,6 +541,7 @@ const pickedNames = ref<string[]>([]);
 const confirmAllOpen = ref(false);
 const router = useRouter();
 const businessRoles = ref<Array<{ id: number; name: string }>>([]);
+const roleLoading = ref(false);
 
 const autoEnabled = ref(false);
 const schedule = ref("off");
@@ -734,11 +736,14 @@ const configDirty = () => {
 }
 
 async function loadRoles() {
+  roleLoading.value = true;
   try {
     const res = await axios.get("/api/portal/roles", { params: { page: 1, size: 100 } });
     businessRoles.value = res.data?.items || [];
   } catch {
     businessRoles.value = [];
+  } finally {
+    roleLoading.value = false;
   }
 }
 

@@ -1,0 +1,1907 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="交互原型" />
+  <meta name="prototype-summary" content="系统设置 › 登录选项 › 在 LDAP / AD 配置段之后新增 OAuth2 登录开关与配置，登录页新增 OAuth2 登录页签。覆盖授权码流程、身份映射、账号策略、回调地址与安全边界，附推荐方案与待确认项。" />
+  <title>系统设置 · 新增 OAuth2 登录方式与登录页入口</title>
+  <style>
+    :root {
+      --bg: #f4f6fb;
+      --surface: #ffffff;
+      --surface-soft: #f8fafc;
+      --line: #e4e9f1;
+      --line-soft: #eef2f7;
+      --line-strong: #cfd8e3;
+      --text: #172033;
+      --text-2: #475569;
+      --muted: #7b8799;
+      --primary: #2563eb;
+      --primary-dark: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --oauth: #0e7490;
+      --oauth-dark: #0b5f73;
+      --oauth-2: #0891b2;
+      --oauth-soft: #f0fdff;
+      --oauth-border: #b8e8f2;
+      --amber: #b45309;
+      --amber-bg: #fffbeb;
+      --amber-line: #fde68a;
+      --green: #059669;
+      --green-bg: #ecfdf5;
+      --green-line: #a7f3d0;
+      --rose: #dc2626;
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 9px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select { font-family: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: not-allowed; }
+    a { color: var(--primary); }
+    ::selection { background: #dbeafe; }
+    .hidden { display: none !important; }
+    [hidden] { display: none !important; }
+
+    /* ── 原型控制台（不属业务 UI） ─────────────────────────────── */
+    .proto-bar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 16px;
+      padding: 10px 20px;
+      color: #e2e8f0;
+      background: rgba(15, 23, 42, 0.96);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+      backdrop-filter: blur(10px);
+      font-size: 12px;
+    }
+    .proto-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; color: #fff; }
+    .proto-badge {
+      padding: 1px 8px;
+      border: 1px solid rgba(96, 165, 250, 0.35);
+      border-radius: 999px;
+      background: rgba(59, 130, 246, 0.22);
+      color: #93c5fd;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .proto-hint { color: #94a3b8; font-size: 11.5px; }
+    .proto-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+    .proto-tab {
+      border: 1px solid transparent;
+      border-radius: 999px;
+      background: transparent;
+      color: #cbd5e1;
+      padding: 5px 12px;
+      font-size: 12px;
+      transition: background 0.15s, color 0.15s;
+    }
+    .proto-tab:hover { color: #fff; background: rgba(148, 163, 184, 0.16); }
+    .proto-tab.is-active { color: #0f172a; background: #f8fafc; font-weight: 700; }
+    .proto-tab:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+
+    .stage {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 28px 24px 90px;
+    }
+
+    /* ── 视图与标题 ─────────────────────────────────────────── */
+    .view { display: none; }
+    .view.is-active { display: block; animation: viewIn 0.28s ease both; }
+    @keyframes viewIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .view-head { max-width: 980px; margin: 0 0 18px; }
+    .view-head h1 {
+      margin: 0 0 8px;
+      color: #0f172a;
+      font-size: 24px;
+      font-weight: 700;
+      line-height: 1.35;
+      letter-spacing: -0.02em;
+    }
+    .view-head p {
+      margin: 0;
+      color: var(--text-2);
+      font-size: 13px;
+      line-height: 1.85;
+    }
+    .view-head p + p { margin-top: 4px; }
+    .view-section-title {
+      margin: 22px 0 10px;
+      color: #0f172a;
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 28px rgba(15, 23, 42, 0.035);
+    }
+
+    /* ── 通用控件 ───────────────────────────────────────────── */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+      gap: 6px;
+      padding: 7px 12px;
+      white-space: nowrap;
+      border: 1px solid var(--line-strong);
+      border-radius: var(--radius-sm);
+      background: #fff;
+      color: #334155;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.4;
+      transition: background 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s;
+    }
+    .btn:hover:not(:disabled) { border-color: #94a3b8; background: #f8fafc; }
+    .btn:focus-visible { outline: 2px solid rgba(37, 99, 235, 0.45); outline-offset: 2px; }
+    .btn:disabled { opacity: 0.45; box-shadow: none; }
+    .btn.primary {
+      border-color: var(--primary);
+      background: var(--primary);
+      color: #fff;
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.18);
+    }
+    .btn.primary:hover:not(:disabled) { border-color: var(--primary-dark); background: var(--primary-dark); }
+    .btn.oauth {
+      border-color: var(--oauth);
+      background: var(--oauth);
+      color: #fff;
+      box-shadow: 0 5px 14px rgba(14, 116, 144, 0.2);
+    }
+    .btn.oauth:hover:not(:disabled) { border-color: var(--oauth-dark); background: var(--oauth-dark); }
+    .btn.small { padding: 5px 9px; border-radius: 7px; font-size: 11px; }
+    .btn.block { width: 100%; padding: 10px 14px; }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 6px;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 1.65;
+      white-space: nowrap;
+    }
+    .tag-new { border-color: #bbf7d0; background: #dcfce7; color: #15803d; }
+    .tag-oauth { border-color: #bae6fd; background: #ecfeff; color: #0e7490; }
+    .tag-green { border-color: var(--green-line); background: var(--green-bg); color: #047857; }
+    .tag-amber { border-color: var(--amber-line); background: var(--amber-bg); color: #92400e; }
+    .tag-gray { border-color: #e2e8f0; background: #f8fafc; color: #64748b; }
+
+    .switch {
+      position: relative;
+      flex: none;
+      width: 38px;
+      height: 22px;
+      padding: 0;
+      border: 1px solid #cbd5e1;
+      border-radius: 999px;
+      background: #e2e8f0;
+      transition: background 0.18s, border-color 0.18s;
+    }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #fff;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+      transition: transform 0.18s;
+    }
+    .switch[aria-checked="true"] { border-color: var(--primary); background: var(--primary); }
+    .switch[aria-checked="true"]::after { transform: translateX(16px); }
+    .switch:focus-visible { outline: 2px solid rgba(37, 99, 235, 0.45); outline-offset: 2px; }
+
+    /* ── 系统配置布局 ───────────────────────────────────────── */
+    .settings-layout {
+      display: grid;
+      grid-template-columns: 232px minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    .side {
+      position: sticky;
+      top: 64px;
+      padding: 10px;
+    }
+    .side-title {
+      padding: 8px 10px 6px;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+    .cat {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      width: 100%;
+      padding: 8px 10px;
+      border: 0;
+      border-radius: 10px;
+      background: transparent;
+      color: var(--text-2);
+      font-size: 12.5px;
+      text-align: left;
+    }
+    .cat:hover { background: #f8fafc; }
+    .cat.is-active {
+      background: var(--primary-soft);
+      color: #1d4ed8;
+      font-weight: 700;
+      box-shadow: inset 3px 0 0 var(--primary);
+    }
+    .cat .ico {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+      width: 16px;
+      height: 16px;
+      color: #94a3b8;
+    }
+    .cat .ico svg { width: 15px; height: 15px; display: block; }
+    .cat.is-active .ico { color: var(--primary); }
+
+    .panel { overflow: visible; }
+    .panel-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 13px 18px;
+      border-bottom: 1px solid var(--line);
+      border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+      background: #fbfcfe;
+    }
+    .searchbox {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: min(360px, 100%);
+      padding: 7px 10px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: #fff;
+      color: #94a3b8;
+      font-size: 12px;
+    }
+    .searchbox svg { width: 14px; height: 14px; flex: none; }
+    .searchbox kbd {
+      margin-left: auto;
+      padding: 1px 5px;
+      border: 1px solid #e2e8f0;
+      border-radius: 5px;
+      background: #f8fafc;
+      color: #94a3b8;
+      font-family: var(--font-mono);
+      font-size: 10px;
+    }
+    .panel-note { color: var(--muted); font-size: 11px; }
+    .panel-body { padding: 18px 20px 4px; }
+
+    .config-section { padding-bottom: 4px; }
+    .sec-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 10px;
+      margin: 0 0 8px;
+      padding: 8px 12px 8px 14px;
+      border-left: 3px solid var(--primary);
+      border-radius: 0 10px 10px 0;
+      background: linear-gradient(90deg, rgba(37, 99, 235, 0.06), rgba(37, 99, 235, 0.01));
+    }
+    .sec-head h4 { margin: 0; color: #1e293b; font-size: 13.5px; font-weight: 700; }
+    .sec-head span { color: var(--muted); font-size: 11.5px; }
+
+    .config-row {
+      display: grid;
+      grid-template-columns: 250px minmax(0, 1fr);
+      gap: 18px;
+      align-items: center;
+      padding: 13px 2px;
+      border-bottom: 1px solid var(--line-soft);
+    }
+    .config-row:last-of-type { border-bottom: 0; }
+    .row-label {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 7px;
+      color: #1e293b;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .row-desc { margin-top: 3px; color: var(--muted); font-size: 11.5px; line-height: 1.7; }
+    .row-control { display: flex; justify-content: flex-end; align-items: center; gap: 10px; min-width: 0; }
+
+    /* ── LDAP 既有配置（缩略） ──────────────────────────────── */
+    .ldap-inline {
+      margin: 0 0 14px;
+      padding: 4px 14px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      background: #fbfcfe;
+    }
+    .ldap-inline-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 10px 0 7px;
+      border-bottom: 1px dashed var(--line);
+      color: var(--muted);
+      font-size: 11.5px;
+    }
+    .field-row {
+      display: grid;
+      grid-template-columns: 180px minmax(0, 1fr);
+      gap: 14px;
+      align-items: center;
+      padding: 8px 0;
+    }
+    .field-label { color: var(--text-2); font-size: 12px; font-weight: 600; }
+    .field-value { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .mock-input {
+      width: 100%;
+      min-width: 0;
+      padding: 7px 10px;
+      border: 1px solid var(--line-strong);
+      border-radius: var(--radius-sm);
+      background: #fff;
+      color: #1e293b;
+      font-size: 12.5px;
+      outline: none;
+    }
+    .mock-input.mono { font-family: var(--font-mono); font-size: 11.5px; }
+    .mock-input[readonly] { background: #f8fafc; color: #526071; }
+    .ldap-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 2px 0 12px;
+      color: var(--muted);
+      font-size: 10.8px;
+      line-height: 1.7;
+    }
+
+    /* ── OAuth2 新增块 ──────────────────────────────────────── */
+    .oauth-row {
+      margin: 2px -10px 0;
+      padding: 13px 12px;
+      border-radius: 10px;
+      border-bottom: 1px solid var(--line-soft);
+      background: linear-gradient(90deg, rgba(8, 145, 178, 0.075), rgba(8, 145, 178, 0) 72%);
+    }
+    .oauth-block {
+      margin: 12px 0 16px;
+      padding: 16px 16px 14px;
+      border: 1px solid var(--oauth-border);
+      border-left: 3px solid var(--oauth);
+      border-radius: var(--radius-md);
+      background: linear-gradient(180deg, #f5feff 0%, #ffffff 58%);
+    }
+    .oauth-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 9px; }
+    .oauth-head h5 { margin: 0; color: #0f3f4a; font-size: 13px; font-weight: 700; }
+    .oauth-head p {
+      flex-basis: 100%;
+      margin: 0;
+      color: #4b7c86;
+      font-size: 11.2px;
+      line-height: 1.75;
+    }
+    .oauth-flow {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 6px;
+      margin: 0 0 14px;
+      padding: 8px 10px;
+      border: 1px dashed var(--oauth-border);
+      border-radius: var(--radius-sm);
+      background: rgba(255, 255, 255, 0.72);
+      color: #36626c;
+      font-size: 11px;
+      line-height: 1.7;
+    }
+    .oauth-flow span { white-space: nowrap; }
+    .oauth-flow .stepnum {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      margin-right: 4px;
+      border-radius: 50%;
+      background: #e0f2fe;
+      color: #0e7490;
+      font-size: 10px;
+      font-weight: 700;
+    }
+    .oauth-flow .chev { color: #94c6d1; font-style: normal; }
+
+    .field-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 14px;
+    }
+    .form-field { min-width: 0; }
+    .form-field.full { grid-column: 1 / -1; }
+    .form-label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin: 0 0 4px;
+      color: #334155;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .form-label .req { color: var(--rose); }
+    .form-label .optional { color: #94a3b8; font-weight: 500; }
+    .form-hint { margin: 5px 0 0; color: var(--muted); font-size: 10.5px; line-height: 1.65; }
+    .input-wrap { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .input-wrap.with-eye .fld { padding-right: 52px; }
+    .fld {
+      width: 100%;
+      min-width: 0;
+      padding: 8px 10px;
+      border: 1px solid #cfd8e3;
+      border-radius: var(--radius-sm);
+      background: #fff;
+      color: #1e293b;
+      font-size: 12.5px;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .fld.mono { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: -0.01em; }
+    .fld:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
+    .fld[readonly] { background: #f8fafc; color: #526071; }
+    .eye-btn {
+      position: absolute;
+      top: 50%;
+      right: 4px;
+      transform: translateY(-50%);
+      padding: 4px 7px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: #94a3b8;
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+    .eye-btn:hover { background: #f1f5f9; color: #475569; }
+    .eye-btn:focus-visible { outline: 2px solid rgba(37, 99, 235, 0.45); outline-offset: 1px; }
+
+    .subhead {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 15px 0 8px;
+      color: #1f2937;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .subhead::before {
+      content: "";
+      width: 3px;
+      height: 12px;
+      border-radius: 2px;
+      background: var(--oauth);
+    }
+    .choice-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .choice {
+      display: flex;
+      gap: 8px;
+      padding: 9px 10px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #fff;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+    }
+    .choice:hover { border-color: #9fd4e0; }
+    .choice input { margin: 2px 0 0; accent-color: var(--oauth-2); flex: none; }
+    .choice strong { display: block; color: #1e293b; font-size: 12px; }
+    .choice span { display: block; margin-top: 2px; color: var(--muted); font-size: 10.8px; line-height: 1.6; }
+    .choice:has(input:checked) {
+      border-color: #8fd4e3;
+      background: #f4fdff;
+      box-shadow: 0 0 0 1px rgba(8, 145, 178, 0.12);
+    }
+    .provision-fields { margin-top: 10px; }
+    .oauth-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px dashed var(--oauth-border);
+      color: #5b7780;
+      font-size: 10.8px;
+      line-height: 1.7;
+    }
+    .oauth-foot strong { color: #315e69; font-weight: 700; }
+
+    .scope-note {
+      margin: 10px 0 0;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--surface-soft);
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.75;
+    }
+
+    /* ── 保存条 ─────────────────────────────────────────────── */
+    .save-wrap { position: sticky; bottom: 12px; margin: 16px 18px 18px; }
+    .save-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 14px;
+      padding: 10px 12px 10px 14px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      background: rgba(255, 255, 255, 0.94);
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+      backdrop-filter: blur(8px);
+    }
+    .save-state { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11.5px; }
+    .save-dot { width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; }
+    .save-bar.is-dirty .save-dot { background: #f59e0b; }
+    .save-bar.is-dirty .save-state { color: #92400e; font-weight: 600; }
+    .save-actions { display: flex; gap: 8px; }
+
+    /* ── 登录页 ─────────────────────────────────────────────── */
+    .login-canvas {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      padding: 30px 16px 34px;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background:
+        radial-gradient(circle at 50% 0%, #eaf4ff 0%, #f8fafc 44%, #f4f7fb 100%);
+    }
+    .login-card {
+      width: min(440px, 100%);
+      padding: 26px 26px 24px;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: #fff;
+      box-shadow: 0 24px 50px rgba(15, 23, 42, 0.08);
+    }
+    .login-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #1d4ed8, #0e7490);
+      color: #fff;
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: -0.05em;
+    }
+    .login-brand h3 { margin: 0; color: #0f172a; font-size: 15px; }
+    .login-brand p { margin: 2px 0 0; color: var(--muted); font-size: 11px; }
+    .login-card > h2 { margin: 0 0 4px; color: #0f172a; font-size: 20px; letter-spacing: -0.02em; }
+    .login-card > .sub { margin: 0 0 16px; color: var(--muted); font-size: 12px; }
+    .login-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-bottom: 16px;
+      padding: 3px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #f8fafc;
+    }
+    .login-tab {
+      flex: 1 1 auto;
+      min-width: 60px;
+      padding: 7px 5px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: #64748b;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .login-tab:hover { color: #334155; }
+    .login-tab.is-active {
+      background: #fff;
+      color: #0f172a;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+    }
+    .login-tab:focus-visible { outline: 2px solid rgba(37, 99, 235, 0.45); outline-offset: 1px; }
+    .oauth-pane-intro {
+      display: flex;
+      gap: 9px;
+      margin-bottom: 14px;
+      padding: 10px 11px;
+      border: 1px solid var(--oauth-border);
+      border-radius: 10px;
+      background: #f5feff;
+      color: #365b64;
+      font-size: 11.5px;
+      line-height: 1.75;
+    }
+    .oauth-pane-intro svg { flex: none; width: 16px; height: 16px; margin-top: 1px; color: var(--oauth); }
+    .oauth-pane-intro strong { color: #0e4a58; }
+    .oauth-small { margin: 11px 0 0; color: var(--muted); font-size: 10.8px; line-height: 1.75; }
+    .login-placeholder {
+      padding: 12px;
+      border: 1px dashed #cbd5e1;
+      border-radius: 10px;
+      background: #f8fafc;
+      color: var(--muted);
+      font-size: 11.5px;
+      line-height: 1.8;
+    }
+    .login-result {
+      display: none;
+      margin-top: 12px;
+      padding: 11px 12px;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      font-size: 11.5px;
+      line-height: 1.75;
+    }
+    .login-result.is-show { display: block; }
+    .login-result.ok { border-color: var(--green-line); background: var(--green-bg); color: #065f46; }
+    .login-result.warn { border-color: var(--amber-line); background: var(--amber-bg); color: #92400e; }
+    .login-result.neutral { border-color: #e2e8f0; background: #f8fafc; color: #475569; }
+    .login-result.loading { border-color: #bae6fd; background: #f0f9ff; color: #075985; }
+    .login-result strong { color: inherit; }
+    .spinner {
+      display: inline-block;
+      width: 11px;
+      height: 11px;
+      margin-right: 4px;
+      vertical-align: -1px;
+      border: 2px solid rgba(7, 89, 133, 0.2);
+      border-top-color: #075985;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .demo-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      max-width: 640px;
+      padding: 9px 12px;
+      border: 1px dashed #cbd5e1;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.72);
+      color: #64748b;
+      font-size: 11px;
+      line-height: 1.6;
+    }
+    .demo-bar .demo-label { color: #94a3b8; }
+    .demo-chip {
+      padding: 4px 10px;
+      border: 1px solid #dbe3ef;
+      border-radius: 999px;
+      background: #fff;
+      color: #475569;
+      font-size: 11px;
+      transition: border-color 0.15s, background 0.15s, color 0.15s;
+    }
+    .demo-chip:hover { border-color: #93c5fd; }
+    .demo-chip.is-active { border-color: #93c5fd; background: #eff6ff; color: #1d4ed8; font-weight: 700; }
+    .demo-chip:focus-visible { outline: 2px solid rgba(37, 99, 235, 0.45); outline-offset: 1px; }
+
+    /* ── 服务商授权弹窗（演示用） ───────────────────────────── */
+    .modal-mask {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(15, 23, 42, 0.46);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s;
+    }
+    .modal-mask.is-open { opacity: 1; pointer-events: auto; }
+    .provider-dialog {
+      width: min(390px, 100%);
+      padding: 24px;
+      border-radius: 18px;
+      background: #fff;
+      box-shadow: 0 30px 70px rgba(2, 6, 23, 0.32);
+      transform: translateY(8px) scale(0.985);
+      transition: transform 0.18s;
+    }
+    .modal-mask.is-open .provider-dialog { transform: none; }
+    .provider-head { display: flex; align-items: center; gap: 11px; margin-bottom: 14px; }
+    .provider-logo {
+      display: grid;
+      place-items: center;
+      width: 38px;
+      height: 38px;
+      border-radius: 11px;
+      background: linear-gradient(135deg, #0e7490, #155e75);
+      color: #fff;
+      font-size: 16px;
+      font-weight: 800;
+    }
+    .provider-head h3 { margin: 0; color: #0f172a; font-size: 15px; }
+    .provider-head p { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
+    .provider-dialog > p { margin: 0 0 8px; color: #475569; font-size: 12px; line-height: 1.75; }
+    .provider-scope {
+      list-style: none;
+      margin: 12px 0 18px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #fbfcfe;
+      color: #475569;
+      font-size: 11.5px;
+    }
+    .provider-scope li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; }
+    .provider-scope li span:last-child { color: var(--muted); font-size: 10.5px; }
+    .provider-note { margin: 0 0 12px; color: #94a3b8; font-size: 10.5px; line-height: 1.7; }
+    .provider-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+    /* ── 流程与方案页 ───────────────────────────────────────── */
+    .flow-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .flow-step {
+      padding: 16px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: #fff;
+    }
+    .step-index {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      margin-bottom: 10px;
+      border-radius: 8px;
+      background: var(--oauth-soft);
+      color: var(--oauth);
+      font-size: 12px;
+      font-weight: 800;
+    }
+    .flow-step h4 { margin: 0 0 5px; color: #1e293b; font-size: 13px; }
+    .flow-step p { margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.75; }
+    .guard-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .guard {
+      display: flex;
+      gap: 9px;
+      padding: 12px 13px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #fff;
+    }
+    .guard .tick {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+      width: 18px;
+      height: 18px;
+      margin-top: 1px;
+      border-radius: 50%;
+      background: var(--green-bg);
+      color: var(--green);
+      font-size: 11px;
+      font-weight: 800;
+    }
+    .guard h4 { margin: 0 0 3px; color: #1e293b; font-size: 12px; }
+    .guard p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.75; }
+
+    .plan-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+      gap: 16px;
+      align-items: start;
+    }
+    .stack { display: flex; flex-direction: column; gap: 16px; }
+    .plan-card {
+      padding: 18px 18px 16px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: #fff;
+    }
+    .plan-card.recommend {
+      border-color: #9bdce9;
+      background: linear-gradient(180deg, #f5feff 0%, #fff 58%);
+      box-shadow: 0 12px 30px rgba(8, 145, 178, 0.08);
+    }
+    .plan-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+    .plan-head h3 { margin: 0; color: #0f172a; font-size: 14px; }
+    .plan-lead { margin: 0 0 10px; color: #4b6b74; font-size: 12px; line-height: 1.75; }
+    .body-list { margin: 0; padding-left: 18px; color: #475569; font-size: 12px; line-height: 1.85; }
+    .body-list li + li { margin-top: 4px; }
+    .body-list strong { color: #1e293b; }
+    .option-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+    .option-table th, .option-table td {
+      padding: 9px 8px;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+      line-height: 1.7;
+    }
+    .option-table th { color: var(--muted); font-size: 10.5px; font-weight: 600; }
+    .option-table tr:last-child td { border-bottom: 0; }
+    .option-table td:first-child { width: 90px; color: #1e293b; font-weight: 600; }
+    .option-table .is-chosen { color: var(--oauth); font-weight: 700; }
+
+    .decision-item { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px dashed var(--line); }
+    .decision-item:last-child { padding-bottom: 0; border-bottom: 0; }
+    .d-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      background: var(--primary-soft);
+      color: var(--primary-dark);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 800;
+    }
+    .d-q { color: #1f2937; font-size: 12px; font-weight: 700; }
+    .d-a { margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.75; }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 28px;
+      z-index: 100;
+      max-width: calc(100vw - 32px);
+      padding: 10px 16px;
+      border-radius: 999px;
+      background: #0f172a;
+      color: #fff;
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.25);
+      font-size: 12px;
+      opacity: 0;
+      pointer-events: none;
+      transform: translate(-50%, 16px);
+      transition: opacity 0.2s, transform 0.2s;
+    }
+    .toast.is-show { opacity: 1; transform: translate(-50%, 0); }
+
+    /* ── 响应式 ─────────────────────────────────────────────── */
+    @media (max-width: 960px) {
+      .settings-layout { grid-template-columns: 1fr; }
+      .side { position: static; display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; }
+      .side-title { display: none; }
+      .cat { width: auto; }
+      .cat.is-active { box-shadow: inset 0 -2px 0 var(--primary); }
+      .plan-grid { grid-template-columns: 1fr; }
+      .flow-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 640px) {
+      .stage { padding: 18px 12px 80px; }
+      .view-head h1 { font-size: 20px; }
+      .panel-body { padding: 14px 12px 4px; }
+      .config-row { grid-template-columns: 1fr; gap: 8px; }
+      .row-control { justify-content: flex-start; }
+      .field-row { grid-template-columns: 1fr; gap: 4px; }
+      .field-grid { grid-template-columns: 1fr; }
+      .choice-grid { grid-template-columns: 1fr; }
+      .guard-grid { grid-template-columns: 1fr; }
+      .flow-grid { grid-template-columns: 1fr; }
+      .oauth-row { margin-left: -4px; margin-right: -4px; padding-left: 6px; padding-right: 6px; }
+      .oauth-block { padding: 14px 12px 12px; }
+      .save-wrap { margin: 12px 10px 14px; }
+      .login-card { padding: 22px 18px 20px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+  </style>
+</head>
+<body>
+
+<!-- ── 原型控制台 ─────────────────────────────────────────── -->
+<div class="proto-bar">
+  <div class="proto-brand">
+    <span>OAuth2 登录接入</span>
+    <span class="proto-badge">原型 · 待讨论</span>
+  </div>
+  <span class="proto-hint">4 个页签，点 tab 切换；开关、登录页与授权回调都可以点</span>
+  <div class="proto-tabs" id="protoTabs" role="tablist" aria-label="原型页签">
+    <button class="proto-tab is-active" type="button" data-view="v-settings" role="tab" aria-selected="true">① 系统配置</button>
+    <button class="proto-tab" type="button" data-view="v-login" role="tab" aria-selected="false">② 登录页</button>
+    <button class="proto-tab" type="button" data-view="v-flow" role="tab" aria-selected="false">③ 授权流程与安全</button>
+    <button class="proto-tab" type="button" data-view="v-plan" role="tab" aria-selected="false">④ 方案与取舍</button>
+  </div>
+</div>
+
+<main class="stage">
+
+  <!-- ══════════════════════════════════════════════════════
+       ① 系统设置：OAuth2 放在 LDAP / AD 的后面
+       ══════════════════════════════════════════════════════ -->
+  <section class="view is-active" id="v-settings">
+    <div class="view-head">
+      <h1>系统配置 › 登录选项 › 新增「OAuth2 登录」</h1>
+      <p>
+        位置按要求放在 <strong>LDAP / AD 配置段的后面</strong>、微信小程序微端之前。沿用现在的「先看开关、开启后再展开参数」层级：
+        关闭时只留一行入口，打开后才出现接入参数、身份映射和账号策略。<br>
+        本原型里 LDAP 配置段按当前配置状态缩略展示；实际页面中 LDAP 展开时的字段保持现状，不改。
+      </p>
+    </div>
+
+    <div class="settings-layout">
+      <!-- 左侧分组栏（原型示意） -->
+      <aside class="side card" aria-label="参数分组">
+        <div class="side-title">参数分组</div>
+        <button class="cat" type="button">
+          <span class="ico"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 6h12M4 10h12M4 14h12"/><circle cx="7" cy="6" r="1.7" fill="#f4f6fb"/><circle cx="13" cy="10" r="1.7" fill="#f4f6fb"/><circle cx="8" cy="14" r="1.7" fill="#f4f6fb"/></svg></span>
+          通用设置
+        </button>
+        <button class="cat is-active" type="button" aria-current="true">
+          <span class="ico"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="10" r="3"/><path d="M10.5 10H17M14.5 10v2.5M12.5 10v1.8"/></svg></span>
+          登录选项
+        </button>
+        <button class="cat" type="button">
+          <span class="ico"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="12" height="10" rx="2"/><path d="M7.5 9.5h.01M12.5 9.5h.01M7 12.5h6"/></svg></span>
+          智能体
+        </button>
+        <button class="cat" type="button">
+          <span class="ico"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4 4.5 7 10 10l5.5-3L10 4zM4.5 10 10 13l5.5-3M4.5 13 10 16l5.5-3"/></svg></span>
+          上下文管理
+        </button>
+        <button class="cat" type="button">
+          <span class="ico"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="10" cy="6" rx="5.5" ry="2.4"/><path d="M4.5 6v4c0 1.3 2.5 2.4 5.5 2.4s5.5-1.1 5.5-2.4V6M4.5 10v4c0 1.3 2.5 2.4 5.5 2.4s5.5-1.1 5.5-2.4v-4"/></svg></span>
+          元数据与 RAG
+        </button>
+        <button class="cat" type="button">
+          <span class="ico"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5h8a2 2 0 0 1 2 2V16H6.5A1.5 1.5 0 0 1 5 14.5v-10zM5 5.5h8M8 8.5h4M8 11.5h4"/></svg></span>
+          知识库
+        </button>
+        <button class="cat" type="button">
+          <span class="ico"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4.5a1.5 1.5 0 1 1 3 0v1h3v3h-1a1.5 1.5 0 1 1 0 3h1v3h-3v-1a1.5 1.5 0 1 1-3 0v1H5v-3h1a1.5 1.5 0 1 1 0-3H5v-3h3v-1z"/></svg></span>
+          技能
+        </button>
+        <button class="cat" type="button">
+          <span class="ico"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="12" height="10" rx="2"/><path d="m7 13 2.2-2.5 1.7 1.6 1.5-1.7L15 13M7 7.8h.01"/></svg></span>
+          图像生成
+        </button>
+        <button class="cat" type="button">
+          <span class="ico"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 15.5 6v4.2c0 3.1-2.2 5-5.5 6.1-3.3-1.1-5.5-3-5.5-6.1V6L10 3.5z"/><path d="m8 10 1.4 1.4L12.2 8.6"/></svg></span>
+          安全沙箱
+        </button>
+        <button class="cat" type="button">
+          <span class="ico"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="10" cy="10" r="6"/><path d="M10 7v3l2 1.4"/></svg></span>
+          其他参数
+        </button>
+      </aside>
+
+      <!-- 右侧：登录选项分组 -->
+      <div class="panel card">
+        <div class="panel-top">
+          <div class="searchbox" role="search" aria-label="搜索登录选项（原型示意）">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8.6" cy="8.6" r="4.2"/><path d="m12 12 3.4 3.4"/></svg>
+            <span>搜索登录选项…</span>
+            <kbd>⌘K</kbd>
+          </div>
+          <span class="panel-note">保存后立即生效，无需重启后端</span>
+        </div>
+
+        <div class="panel-body">
+          <section class="config-section" aria-labelledby="login-section-title">
+            <header class="sec-head">
+              <h4 id="login-section-title">登录方式</h4>
+              <span>控制登录页提供哪些入口，以及每种方式的接入参数</span>
+            </header>
+
+            <!-- API Key -->
+            <div class="config-row">
+              <div>
+                <div class="row-label">显示 API Key 登录入口</div>
+                <div class="row-desc">关闭时登录页不显示 API Key 选项卡</div>
+              </div>
+              <div class="row-control">
+                <button class="switch" type="button" role="switch" aria-checked="false" aria-label="显示 API Key 登录入口" data-switch="apiKey"></button>
+              </div>
+            </div>
+
+            <!-- SSO -->
+            <div class="config-row">
+              <div>
+                <div class="row-label">SSO 统一认证</div>
+                <div class="row-desc">Yovole SSO：用户名密码由外部接口校验</div>
+              </div>
+              <div class="row-control">
+                <button class="switch" type="button" role="switch" aria-checked="true" aria-label="SSO 统一认证" data-switch="sso"></button>
+              </div>
+            </div>
+
+            <!-- LDAP / AD -->
+            <div class="config-row">
+              <div>
+                <div class="row-label">LDAP / AD 目录登录</div>
+                <div class="row-desc">从目录服务器校验域账号；账号由「同步 LDAP 用户」创建</div>
+              </div>
+              <div class="row-control">
+                <button class="switch" type="button" role="switch" aria-checked="true" aria-label="LDAP / AD 目录登录" data-switch="ldap"></button>
+              </div>
+            </div>
+
+            <div class="ldap-inline" id="ldapFields">
+              <div class="ldap-inline-head">
+                <span>连接信息 · 既有配置段（缩略）</span>
+                <span class="tag tag-green">上次测试通过 · 今天 10:24</span>
+              </div>
+              <div class="field-row">
+                <div class="field-label">目录服务地址</div>
+                <div class="field-value">
+                  <span class="tag tag-gray">ldaps</span>
+                  <input class="mock-input mono" type="text" value="ad.acme.example.com:636" readonly aria-label="LDAP 目录服务地址（示意）" />
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field-label">用户与组织根 DN</div>
+                <div class="field-value">
+                  <input class="mock-input mono" type="text" value="dc=acme,dc=example,dc=com" readonly aria-label="LDAP 根 DN（示意）" />
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field-label">用户过滤器</div>
+                <div class="field-value">
+                  <input class="mock-input mono" type="text" value="(&amp;(objectClass=user)(sAMAccountName={login}))" readonly aria-label="LDAP 用户过滤器（示意）" />
+                </div>
+              </div>
+              <div class="ldap-actions">
+                <button class="btn small js-existing" type="button" data-note="LDAP 测试连接是既有功能，本次原型不重复实现">测试连接</button>
+                <button class="btn small js-existing" type="button" data-note="LDAP 预览是既有功能，本次原型不重复实现">预览可登录用户（前 20 条）</button>
+                <span>LDAP 的字段映射 / 初始状态 / 业务角色仍在「同步 LDAP 用户」里配置</span>
+              </div>
+            </div>
+
+            <!-- OAuth2：新增，位置在 LDAP 之后 -->
+            <div class="config-row oauth-row">
+              <div>
+                <div class="row-label">OAuth2 登录 <span class="tag tag-new">新增</span></div>
+                <div class="row-desc">标准 OAuth2 授权码流程；Client Secret 只在服务端使用</div>
+              </div>
+              <div class="row-control">
+                <button class="switch" type="button" role="switch" aria-checked="true" aria-label="OAuth2 登录" data-switch="oauth2"></button>
+              </div>
+            </div>
+
+            <div class="oauth-block" id="oauthFields">
+              <div class="oauth-head">
+                <h5>OAuth2 授权码登录</h5>
+                <span class="tag tag-oauth">标准 OAuth2</span>
+                <span class="tag tag-oauth">Authorization Code</span>
+                <p>
+                  OAuth2 本身不规定用户信息接口；这里按通用做法配置一个返回 JSON 的 UserInfo 地址。
+                  如果服务商是 OIDC，也可以直接填它的 userinfo 端点——但 v1 不解析 ID Token / JWKS。
+                </p>
+              </div>
+
+              <div class="oauth-flow" aria-label="OAuth2 授权码流程示意">
+                <span><i class="stepnum">1</i>点击登录</span>
+                <i class="chev" aria-hidden="true">›</i>
+                <span><i class="stepnum">2</i>服务商授权</span>
+                <i class="chev" aria-hidden="true">›</i>
+                <span><i class="stepnum">3</i>回调换 Token</span>
+                <i class="chev" aria-hidden="true">›</i>
+                <span><i class="stepnum">4</i>读取用户信息</span>
+                <i class="chev" aria-hidden="true">›</i>
+                <span><i class="stepnum">5</i>匹配 / 绑定账号</span>
+              </div>
+
+              <div class="field-grid">
+                <div class="form-field">
+                  <label class="form-label" for="oauthAuthEndpoint">授权端点 <span class="req">*</span></label>
+                  <input class="fld mono" id="oauthAuthEndpoint" type="text" value="https://sso.acme.example.com/oauth2/authorize" />
+                </div>
+                <div class="form-field">
+                  <label class="form-label" for="oauthTokenEndpoint">Token 端点 <span class="req">*</span></label>
+                  <input class="fld mono" id="oauthTokenEndpoint" type="text" value="https://sso.acme.example.com/oauth2/token" />
+                </div>
+                <div class="form-field">
+                  <label class="form-label" for="oauthUserinfoEndpoint">用户信息端点 <span class="req">*</span></label>
+                  <input class="fld mono" id="oauthUserinfoEndpoint" type="text" value="https://sso.acme.example.com/oauth2/userinfo" />
+                </div>
+                <div class="form-field">
+                  <label class="form-label" for="oauthScopes">Scopes</label>
+                  <input class="fld mono" id="oauthScopes" type="text" value="profile email" />
+                  <p class="form-hint">空格分隔；只申请登录所需的身份字段</p>
+                </div>
+                <div class="form-field">
+                  <label class="form-label" for="oauthClientId">Client ID <span class="req">*</span></label>
+                  <input class="fld mono" id="oauthClientId" type="text" value="nanzi-web" />
+                </div>
+                <div class="form-field">
+                  <label class="form-label" for="oauthClientSecret">Client Secret <span class="req">*</span></label>
+                  <div class="input-wrap with-eye">
+                    <input class="fld mono" id="oauthClientSecret" type="password" value="local-prototype-secret" autocomplete="new-password" />
+                    <button class="eye-btn" type="button" id="secretEye" aria-label="显示 Client Secret">显示</button>
+                  </div>
+                  <p class="form-hint">加密保存，不会下发到浏览器</p>
+                </div>
+                <div class="form-field full">
+                  <label class="form-label" for="oauthCallback">回调地址（Redirect URI）</label>
+                  <div class="input-wrap">
+                    <input class="fld mono" id="oauthCallback" type="text" value="https://nanzi.acme.example.com/api/portal/auth/oauth2/callback" readonly />
+                    <button class="btn small" type="button" id="copyCallback">复制</button>
+                  </div>
+                  <p class="form-hint">由「平台访问地址」自动拼出，不能手改；必须与服务商后台登记的回调地址完全一致。</p>
+                </div>
+              </div>
+
+              <div class="subhead">身份映射</div>
+              <div class="field-grid">
+                <div class="form-field">
+                  <label class="form-label" for="oauthSubjectClaim">用户唯一标识 <span class="req">*</span></label>
+                  <input class="fld mono" id="oauthSubjectClaim" type="text" value="sub" />
+                  <p class="form-hint">稳定不变；首次登录时写入外部身份绑定，后续以它识别账号</p>
+                </div>
+                <div class="form-field">
+                  <label class="form-label" for="oauthLoginClaim">登录匹配字段 <span class="req">*</span></label>
+                  <input class="fld mono" id="oauthLoginClaim" type="text" value="preferred_username" />
+                  <p class="form-hint">首次登录时用它匹配平台 <code>user_name</code>；也可改为 <code>email</code> 匹配邮箱</p>
+                </div>
+                <div class="form-field">
+                  <label class="form-label" for="oauthNameClaim">显示名字段</label>
+                  <input class="fld mono" id="oauthNameClaim" type="text" value="name" />
+                </div>
+                <div class="form-field">
+                  <label class="form-label" for="oauthEmailClaim">邮箱字段</label>
+                  <input class="fld mono" id="oauthEmailClaim" type="text" value="email" />
+                </div>
+              </div>
+
+              <div class="subhead">账号策略</div>
+              <div class="choice-grid" role="radiogroup" aria-label="OAuth2 账号策略">
+                <label class="choice">
+                  <input type="radio" name="provision" value="existing" checked />
+                  <span>
+                    <strong>仅允许已开通账号</strong>
+                    <span>按登录匹配字段找到平台已有账号；找不到就提示联系管理员，不自动建号。</span>
+                  </span>
+                </label>
+                <label class="choice">
+                  <input type="radio" name="provision" value="auto" />
+                  <span>
+                    <strong>首次登录自动创建账号</strong>
+                    <span>身份校验通过但平台没有账号时自动开号并绑定；已存在则直接使用。</span>
+                  </span>
+                </label>
+              </div>
+              <div class="field-grid provision-fields hidden" id="provisionFields">
+                <div class="form-field">
+                  <label class="form-label" for="oauthDefaultRole">默认业务角色</label>
+                  <select class="fld" id="oauthDefaultRole">
+                    <option>普通成员</option>
+                    <option>只读访客</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label class="form-label" for="oauthInitialStatus">初始状态</label>
+                  <select class="fld" id="oauthInitialStatus">
+                    <option>启用</option>
+                    <option>停用（需管理员启用）</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="oauth-foot">
+                <span><strong>固定安全项</strong>：state 一次性校验 · PKCE S256 · 服务端换取 Token · Client Secret 加密保存</span>
+                <button class="btn small" type="button" id="oauthTestBtn">用当前配置测试登录</button>
+              </div>
+            </div>
+
+            <!-- 微信小程序微端（仍在 OAuth2 之后） -->
+            <div class="config-row">
+              <div>
+                <div class="row-label">微信小程序微端</div>
+                <div class="row-desc">小程序 web-view 接入，按 openid 解析平台账号</div>
+              </div>
+              <div class="row-control">
+                <button class="switch" type="button" role="switch" aria-checked="false" aria-label="微信小程序微端" data-switch="miniprogram"></button>
+              </div>
+            </div>
+          </section>
+
+          <p class="scope-note">
+            OAuth2 入口排在 LDAP / AD 之后、微信小程序微端之前；登录页会按启用状态自动出现 / 隐藏对应页签。
+            本次不改注册与密码、登录日志、品牌登录页设置；其余登录项保持现状。
+          </p>
+        </div>
+
+        <div class="save-wrap">
+          <div class="save-bar" id="saveBar">
+            <div class="save-state"><i class="save-dot" aria-hidden="true"></i><span id="saveText">所有更改已保存</span></div>
+            <div class="save-actions">
+              <button class="btn" type="button" id="discardBtn" disabled>放弃更改</button>
+              <button class="btn primary" type="button" id="saveBtn" disabled>保存更改</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════════════════════════════════
+       ② 登录页：OAuth2 页签
+       ══════════════════════════════════════════════════════ -->
+  <section class="view" id="v-login">
+    <div class="view-head">
+      <h1>登录页 › 新增「OAuth2 登录」入口</h1>
+      <p>
+        沿用现有 Tab 结构，OAuth2 排在 LDAP 后面；点击后整页跳转到服务商授权页，回调完成后自动建立会话。
+        这里的页签显隐会跟随「系统配置」里各登录方式的开关，可以切回去关掉 OAuth2 再看效果。
+      </p>
+    </div>
+
+    <div class="login-canvas">
+      <div class="login-card">
+        <div class="login-brand">
+          <span class="brand-mark" aria-hidden="true">N</span>
+          <div>
+            <h3>NanZi 智能体开发平台</h3>
+            <p>Acme 数字员工工作空间</p>
+          </div>
+        </div>
+
+        <h2>登录</h2>
+        <p class="sub">使用已有身份进入工作空间</p>
+
+        <div class="login-tabs" role="tablist" aria-label="登录方式">
+          <button class="login-tab" type="button" role="tab" data-login-tab="ldap" aria-selected="false">LDAP 登录</button>
+          <button class="login-tab is-active" type="button" role="tab" data-login-tab="oauth2" aria-selected="true">OAuth2 登录</button>
+          <button class="login-tab" type="button" role="tab" data-login-tab="sso" aria-selected="false">SSO 登录</button>
+          <button class="login-tab" type="button" role="tab" data-login-tab="password" aria-selected="false">本地账号</button>
+          <button class="login-tab" type="button" role="tab" data-login-tab="apikey" aria-selected="false" hidden>API Key</button>
+        </div>
+
+        <div class="login-pane" data-pane="oauth2">
+          <div class="oauth-pane-intro">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="9" width="11" height="7" rx="2"/><path d="M7 9V6.8a3 3 0 0 1 6 0V9"/></svg>
+            <div>
+              <strong>使用企业统一身份登录</strong><br />
+              你将被带到 OAuth2 服务商完成授权，授权后自动回到 NanZi，不需要在这里输入密码。
+            </div>
+          </div>
+
+          <button class="btn oauth block" type="button" id="oauthLoginBtn">前往 OAuth2 授权</button>
+          <p class="oauth-small">
+            首次登录需要管理员已为你开通 NanZi 账号（当前配置：仅允许已开通账号）。
+            没开通？请联系管理员在「用户管理」中处理。
+          </p>
+          <div class="login-result" id="loginResult" role="status" aria-live="polite"></div>
+        </div>
+
+        <div class="login-pane" data-pane="ldap" hidden>
+          <div class="login-placeholder">
+            LDAP / AD 登录表单（既有）。本原型只放大 OAuth2 页签，其它登录方式保持现状、不重复实现。
+          </div>
+        </div>
+        <div class="login-pane" data-pane="sso" hidden>
+          <div class="login-placeholder">
+            SSO 统一认证表单（既有）。用户名密码由外部接口校验，本次不改。
+          </div>
+        </div>
+        <div class="login-pane" data-pane="password" hidden>
+          <div class="login-placeholder">
+            本地账号密码表单（既有）。本次不改。
+          </div>
+        </div>
+        <div class="login-pane" data-pane="apikey" hidden>
+          <div class="login-placeholder">
+            API Key 登录表单（既有）。本次不改。
+          </div>
+        </div>
+      </div>
+
+      <div class="demo-bar">
+        <span class="demo-label">原型演示（不属于产品界面）</span>
+        <span>点选可直接预演回调结果：</span>
+        <button class="demo-chip is-active" type="button" data-outcome="success">授权成功</button>
+        <button class="demo-chip" type="button" data-outcome="not-provisioned">账号未开通</button>
+        <button class="demo-chip" type="button" data-outcome="cancelled">用户取消</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════════════════════════════════
+       ③ 流程与安全
+       ══════════════════════════════════════════════════════ -->
+  <section class="view" id="v-flow">
+    <div class="view-head">
+      <h1>授权流程与安全边界</h1>
+      <p>
+        采用标准 OAuth2 授权码（Authorization Code）流程。换 Token、读取用户信息都在平台服务端完成，
+        浏览器只参与跳转、回调和最终拿会话；v1 不解析 OIDC 的 ID Token / JWKS。
+      </p>
+    </div>
+
+    <div class="flow-grid">
+      <div class="flow-step">
+        <span class="step-index">1</span>
+        <h4>发起登录</h4>
+        <p>用户点「前往 OAuth2 授权」。平台生成一次性 state 和 PKCE，把浏览器带到配置的授权端点。</p>
+      </div>
+      <div class="flow-step">
+        <span class="step-index">2</span>
+        <h4>服务商授权</h4>
+        <p>用户在服务商页面登录并同意授权。平台不接触用户在服务商输入的密码。</p>
+      </div>
+      <div class="flow-step">
+        <span class="step-index">3</span>
+        <h4>回调换 Token</h4>
+        <p>服务商带 code + state 回调平台。平台校验 state 后，在服务端用 code + Client Secret 换 access_token。</p>
+      </div>
+      <div class="flow-step">
+        <span class="step-index">4</span>
+        <h4>读取用户信息</h4>
+        <p>服务端用 access_token 调配置的 UserInfo 端点，取唯一标识、登录名、姓名和邮箱。</p>
+      </div>
+      <div class="flow-step">
+        <span class="step-index">5</span>
+        <h4>匹配 / 绑定账号</h4>
+        <p>先查外部身份绑定；首次登录按登录匹配字段找平台账号。找不到时按账号策略拒绝或自动建号，成功后写绑定。</p>
+      </div>
+      <div class="flow-step">
+        <span class="step-index">6</span>
+        <h4>建立会话与日志</h4>
+        <p>沿用现有会话与权限体系，登录日志记录 auth_method=oauth2 及成功 / 失败原因，回到用户原本要去的页面。</p>
+      </div>
+    </div>
+
+    <div class="view-section-title">安全底线（不随配置变化）</div>
+    <div class="guard-grid">
+      <div class="guard">
+        <span class="tick">✓</span>
+        <div>
+          <h4>Client Secret 不下发浏览器</h4>
+          <p>授权码换 Token 只在平台服务端发生；Secret 加密保存，普通用户和前端响应里都看不到。</p>
+        </div>
+      </div>
+      <div class="guard">
+        <span class="tick">✓</span>
+        <div>
+          <h4>state 一次性 + 短 TTL</h4>
+          <p>防 CSRF 和重放；state 与发起登录的浏览器会话绑定。PKCE 固定使用 S256。</p>
+        </div>
+      </div>
+      <div class="guard">
+        <span class="tick">✓</span>
+        <div>
+          <h4>回调地址由服务端生成</h4>
+          <p>不允许手填或通配符，必须与服务商后台登记的回调地址精确匹配；服务商拒绝授权时统一按未登录处理。</p>
+        </div>
+      </div>
+      <div class="guard">
+        <span class="tick">✓</span>
+        <div>
+          <h4>用稳定标识做绑定</h4>
+          <p>首次匹配成功后绑定外部唯一标识（如 sub）；后续用户名 / 邮箱在服务商侧变了也不会换账号。未验证的邮箱不直接用于匹配。</p>
+        </div>
+      </div>
+      <div class="guard">
+        <span class="tick">✓</span>
+        <div>
+          <h4>最小授权 Scopes</h4>
+          <p>Scopes 由管理员填写，只申请登录需要的身份字段；平台只读取配置的字段，不拉取组织架构或额外资料。</p>
+        </div>
+      </div>
+      <div class="guard">
+        <span class="tick">✓</span>
+        <div>
+          <h4>失败可读、可查</h4>
+          <p>前端只显示中性可读文案（例如「平台还没有为这个账号开通访问」）；内部错误码和堆栈进日志，不漏给外部。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="view-section-title">落地时需要的东西（建议）</div>
+    <div class="plan-card">
+      <ul class="body-list">
+        <li><strong>后端：</strong>新增 OAuth2 登录启动 + 固定回调两个端点；回调中完成 state 校验、换 Token、读取 UserInfo、匹配 / 绑定账号，最后沿用现有会话下发。</li>
+        <li><strong>配置：</strong>新增 <code>oauth2_enabled</code> 开关和接入参数、身份映射、账号策略；Client Secret 走系统配置的密钥加密与脱敏。</li>
+        <li><strong>数据：</strong>新增一张外部身份绑定表（provider + 外部唯一标识 → user_id），同一外部标识只绑一个平台账号；沿用用户 / 角色模型，不改表结构之外的东西。</li>
+        <li><strong>登录日志：</strong>新增 <code>auth_method = oauth2</code>，记录成功 / 失败与原因码；现有登录日志的筛选可以复用。</li>
+        <li><strong>前端：</strong>登录页新增 OAuth2 页签与按钮；系统配置在 LDAP / AD 后面新增开关与内联配置；其它页面不动。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════════════════════════════════
+       ④ 方案与待确认项
+       ══════════════════════════════════════════════════════ -->
+  <section class="view" id="v-plan">
+    <div class="view-head">
+      <h1>落地方案与待确认项</h1>
+      <p>
+        一句话：v1 用「通用 OAuth2 + 可配置 UserInfo」做单一提供方的授权码登录，不引入 OIDC 依赖，也不绑定具体服务商。
+        这样最贴合「标准 OAuth2」的目标，配置量可控。
+      </p>
+    </div>
+
+    <div class="plan-grid">
+      <div class="stack">
+        <div class="plan-card recommend">
+          <div class="plan-head">
+            <h3>推荐 · 方案 A：通用 OAuth2 + UserInfo</h3>
+            <span class="tag tag-oauth">v1</span>
+          </div>
+          <p class="plan-lead">
+            服务商只要支持授权码模式、并提供返回 JSON 的用户信息接口，就能接入；不要求是 OIDC，也不依赖 id_token / JWKS。
+          </p>
+          <ul class="body-list">
+            <li>单个 OAuth2 提供方：系统配置一个开关 + 一组内联参数；登录页一个固定页签「OAuth2 登录」。</li>
+            <li>只走 Authorization Code；state 一次性、PKCE S256；Client Secret 只在服务端参与换 Token。</li>
+            <li>首次登录按 <code>登录匹配字段</code> 找平台已有账号，成功后绑定 <code>外部唯一标识</code>，后续以绑定为准。</li>
+            <li>账号策略支持「仅已开通账号」（默认）与「首次登录自动创建」；自动创建时可设默认业务角色与初始状态。</li>
+            <li>回调地址由「平台访问地址」自动拼成：<code>/api/portal/auth/oauth2/callback</code>；需要在服务商后台登记同一个地址。</li>
+            <li>登录日志新增 oauth2 通道与失败原因；沿用现有会话、权限与登录日志基础设施。</li>
+          </ul>
+        </div>
+
+        <div class="plan-card">
+          <div class="plan-head">
+            <h3>为什么不是直接做 OIDC / 其它方案</h3>
+          </div>
+          <table class="option-table">
+            <thead>
+              <tr>
+                <th>方案</th>
+                <th>范围</th>
+                <th>适合 / 代价</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="is-chosen">A · 推荐</td>
+                <td>OAuth2 授权码 + 配置 UserInfo</td>
+                <td>支持多数自建 OAuth2 与部分 OIDC 服务（填 userinfo 端点即可）；不需要验 id_token，范围最小。</td>
+              </tr>
+              <tr>
+                <td>B</td>
+                <td>OAuth2 + OIDC 发现、ID Token / JWKS 验签</td>
+                <td>对 Entra ID / Keycloak 这类标准 OIDC 服务配置更省事，但需要新增验签、issuer/audience 校验与密钥轮换，范围明显变大；建议下一期再做。</td>
+              </tr>
+              <tr>
+                <td>C</td>
+                <td>只做某个服务商（例如钉钉 / 企微）的固定模板</td>
+                <td>配置最少但不通用，后续每接一家都要写代码；和「标准 OAuth2」的目标不一致，不推荐。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="stack">
+        <div class="plan-card">
+          <div class="plan-head">
+            <h3>需要你拍板的三件事</h3>
+            <span class="tag tag-amber">3 项</span>
+          </div>
+          <div class="decision-item">
+            <span class="d-num">1</span>
+            <div>
+              <div class="d-q">默认账号策略用哪个？</div>
+              <div class="d-a">
+                原型默认「仅允许已开通账号」，更稳；要自动建号时，默认业务角色选什么、初始状态是启用还是停用，需要定一下。
+              </div>
+            </div>
+          </div>
+          <div class="decision-item">
+            <span class="d-num">2</span>
+            <div>
+              <div class="d-q">首次登录按什么匹配已有账号？</div>
+              <div class="d-a">
+                原型默认 <code>preferred_username</code> 对平台 <code>user_name</code>；要不要把 <code>email</code> 作为兜底？不建议用未验证的邮箱直接匹配。
+              </div>
+            </div>
+          </div>
+          <div class="decision-item">
+            <span class="d-num">3</span>
+            <div>
+              <div class="d-q">2FA 怎么处理？</div>
+              <div class="d-a">
+                LDAP 在用户开了两步验证时会进入平台 2FA；建议 OAuth2 沿用同一逻辑，避免外部登录绕过平台的第二道验证。
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="plan-card">
+          <div class="plan-head">
+            <h3>v1 先不做</h3>
+          </div>
+          <ul class="body-list">
+            <li>多个 OAuth2 提供方、登录页多个登录按钮（先保留一个，避免配置和页面膨胀）。</li>
+            <li>SAML 登录。</li>
+            <li>OIDC 的 ID Token / JWKS 验签（方案 B 的下一步）。</li>
+            <li>从身份提供方同步组织架构与角色；v1 只做登录与账号绑定。</li>
+            <li>登录按钮文案自定义（先固定「OAuth2 登录」，避免和 SSO / LDAP 混淆）。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- 服务商授权弹窗（演示用，不属于产品界面） -->
+<div class="modal-mask" id="providerModal" aria-hidden="true">
+  <div class="provider-dialog" role="dialog" aria-modal="true" aria-labelledby="providerTitle" aria-describedby="providerDesc">
+    <div class="provider-head">
+      <span class="provider-logo" aria-hidden="true">A</span>
+      <div>
+        <h3 id="providerTitle">Acme 统一身份</h3>
+        <p>sso.acme.example.com</p>
+      </div>
+    </div>
+    <p id="providerDesc">
+      <strong>NanZi 智能体开发平台</strong> 请求使用你的账号信息登录。此页面是原型的模拟授权页，实际会跳到服务商的授权页。
+    </p>
+    <ul class="provider-scope" aria-label="申请的权限">
+      <li><span>读取你的姓名</span><span>name</span></li>
+      <li><span>读取你的邮箱</span><span>email</span></li>
+      <li><span>读取你的登录名</span><span>preferred_username</span></li>
+    </ul>
+    <p class="provider-note">
+      你授权后，服务商会带授权码回调 NanZi；平台再用授权码换取 Token 并读取上面这些字段。
+    </p>
+    <div class="provider-actions">
+      <button class="btn" type="button" id="providerCancel">取消</button>
+      <button class="btn primary" type="button" id="providerAuthorize">授权并继续</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  var $ = function (selector, root) { return (root || document).querySelector(selector); };
+  var $$ = function (selector, root) { return Array.prototype.slice.call((root || document).querySelectorAll(selector)); };
+
+  // ── 原型提示 ────────────────────────────────────────────────
+  var toastEl = $('#toast');
+  var toastTimer = null;
+  function toast(message) {
+    if (!toastEl) return;
+    toastEl.textContent = message;
+    toastEl.classList.add('is-show');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () { toastEl.classList.remove('is-show'); }, 2200);
+  }
+
+  // ── 顶层页签 ────────────────────────────────────────────────
+  function showView(id) {
+    $$('.view').forEach(function (view) { view.classList.toggle('is-active', view.id === id); });
+    $$('.proto-tab').forEach(function (tab) {
+      var active = tab.dataset.view === id;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  $$('.proto-tab').forEach(function (tab) {
+    tab.addEventListener('click', function () { showView(tab.dataset.view); });
+  });
+
+  // ── 系统配置原型的状态 ──────────────────────────────────────
+  var state = {
+    ldap: true,
+    oauth2: true,
+    sso: true,
+    apiKey: false,
+    miniprogram: false,
+    dirty: 0,
+    activeLoginTab: 'oauth2',
+    demoOutcome: 'success'
+  };
+
+  var switchLabels = {
+    oauth2: 'OAuth2 登录',
+    ldap: 'LDAP / AD 目录登录',
+    sso: 'SSO 统一认证',
+    apiKey: '显示 API Key 登录入口',
+    miniprogram: '微信小程序微端'
+  };
+
+  function setSwitch(el, value) {
+    el.setAttribute('aria-checked', value ? 'true' : 'false');
+  }
+
+  function isLoginTabAllowed(id) {
+    if (id === 'ldap') return state.ldap;
+    if (id === 'oauth2') return state.oauth2;
+    if (id === 'sso') return state.sso;
+    if (id === 'apikey') return state.apiKey;
+    return true; // password
+  }
+
+  function activateLoginTab(id) {
+    if (!isLoginTabAllowed(id)) {
+      id = ['oauth2', 'ldap', 'sso', 'password'].filter(isLoginTabAllowed)[0] || 'password';
+    }
+    state.activeLoginTab = id;
+    $$('.login-tab').forEach(function (tab) {
+      var active = tab.dataset.loginTab === id;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    $$('.login-pane').forEach(function (pane) {
+      pane.classList.toggle('hidden', pane.dataset.pane !== id);
+    });
+  }
+
+  function syncLoginTabs() {
+    $$('.login-tab').forEach(function (tab) {
+      tab.hidden = !isLoginTabAllowed(tab.dataset.loginTab);
+    });
+    activateLoginTab(state.activeLoginTab);
+  }
+
+  function syncPanels() {
+    $('#ldapFields').classList.toggle('hidden', !state.ldap);
+    $('#oauthFields').classList.toggle('hidden', !state.oauth2);
+    syncLoginTabs();
+  }
+
+  function markDirty() {
+    state.dirty += 1;
+    updateSaveBar();
+  }
+
+  function updateSaveBar() {
+    var hasChanges = state.dirty > 0;
+    $('#saveBar').classList.toggle('is-dirty', hasChanges);
+    $('#saveText').textContent = hasChanges ? '有未保存改动' : '所有更改已保存';
+    $('#saveBtn').disabled = !hasChanges;
+    $('#discardBtn').disabled = !hasChanges;
+  }
+
+  $$('.switch[data-switch]').forEach(function (el) {
+    el.addEventListener('click', function () {
+      var which = el.dataset.switch;
+      var next = el.getAttribute('aria-checked') !== 'true';
+      setSwitch(el, next);
+      state[which] = next;
+      syncPanels();
+      markDirty();
+      toast((switchLabels[which] || '开关') + '已' + (next ? '开启' : '关闭') + '（未保存）');
+    });
+  });
+
+  $$('input[name="provision"]').forEach(function (input) {
+    input.addEventListener('change', function () {
+      var auto = $('#provisionFields');
+      if (auto) auto.classList.toggle('hidden', input.value !== 'auto' || !input.checked);
+      markDirty();
+    });
+  });
+
+  $$('#oauthFields input:not([readonly]):not([type="radio"]), #oauthFields select').forEach(function (el) {
+    el.addEventListener('input', markDirty);
+    el.addEventListener('change', markDirty);
+  });
+
+  var secretInput = $('#oauthClientSecret');
+  var eyeBtn = $('#secretEye');
+  if (secretInput && eyeBtn) {
+    eyeBtn.addEventListener('click', function () {
+      var show = secretInput.type === 'password';
+      secretInput.type = show ? 'text' : 'password';
+      eyeBtn.textContent = show ? '隐藏' : '显示';
+      eyeBtn.setAttribute('aria-label', show ? '隐藏 Client Secret' : '显示 Client Secret');
+    });
+  }
+
+  var copyBtn = $('#copyCallback');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', function () {
+      var input = $('#oauthCallback');
+      if (!input) return;
+      var value = input.value;
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(value).then(function () { toast('已复制回调地址'); });
+        } else {
+          input.focus();
+          input.select();
+          document.execCommand('copy');
+          if (window.getSelection) window.getSelection().removeAllRanges();
+          toast('已复制回调地址');
+        }
+      } catch (e) {
+        toast('请手动选择回调地址复制');
+      }
+    });
+  }
+
+  $$('.js-existing').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      toast(btn.dataset.note || '既有功能，本次原型不重复实现');
+    });
+  });
+
+  var oauthTestBtn = $('#oauthTestBtn');
+  if (oauthTestBtn) {
+    oauthTestBtn.addEventListener('click', function () {
+      if (!state.oauth2) {
+        toast('请先开启 OAuth2 登录');
+        return;
+      }
+      showView('v-login');
+      activateLoginTab('oauth2');
+      toast('原型演示：用当前配置发起一次测试登录');
+    });
+  }
+
+  $('#saveBtn').addEventListener('click', function () {
+    state.dirty = 0;
+    updateSaveBar();
+    toast('原型演示：登录选项已保存，立即生效');
+  });
+  $('#discardBtn').addEventListener('click', function () {
+    state.dirty = 0;
+    updateSaveBar();
+    toast('原型演示：已放弃未保存的改动');
+  });
+
+  // ── 登录页原型 ──────────────────────────────────────────────
+  $$('.login-tab').forEach(function (tab) {
+    tab.addEventListener('click', function () { activateLoginTab(tab.dataset.loginTab); });
+  });
+
+  var loginResult = $('#loginResult');
+  var resultHtml = {
+    success: '<strong>登录成功</strong> · 已匹配平台账号「张伟」。原型中这里会进入工作台。',
+    'not-provisioned': '<strong>平台还没有为这个账号开通访问</strong><br>OAuth2 身份校验已通过，但「zhang.wei@acme.example.com」没有匹配到 NanZi 用户。请联系管理员在「用户管理」中创建账号，或开启「首次登录自动创建账号」。',
+    cancelled: '<strong>已取消授权</strong><br>服务商没有返回授权码，本次登录未建立会话。可以重新点击上方按钮。',
+    loading: '<span class="spinner" aria-hidden="true"></span> 正在校验回调并建立会话…'
+  };
+
+  function showLoginResult(kind) {
+    if (!loginResult) return;
+    var tone = { success: 'ok', 'not-provisioned': 'warn', cancelled: 'neutral', loading: 'loading' }[kind] || 'neutral';
+    loginResult.className = 'login-result is-show ' + tone;
+    loginResult.innerHTML = resultHtml[kind] || '';
+  }
+
+  function clearLoginResult() {
+    if (!loginResult) return;
+    loginResult.className = 'login-result';
+    loginResult.innerHTML = '';
+  }
+
+  $$('.demo-chip').forEach(function (chip) {
+    chip.addEventListener('click', function () {
+      state.demoOutcome = chip.dataset.outcome;
+      $$('.demo-chip').forEach(function (c) { c.classList.toggle('is-active', c === chip); });
+      activateLoginTab('oauth2');
+      showLoginResult(state.demoOutcome);
+    });
+  });
+
+  var modal = $('#providerModal');
+  var providerAuthorize = $('#providerAuthorize');
+  var providerCancel = $('#providerCancel');
+  var oauthLoginBtn = $('#oauthLoginBtn');
+  var pendingTimer = null;
+
+  function openProviderModal() {
+    modal.classList.add('is-open');
+    modal.setAttribute('aria-hidden', 'false');
+    window.setTimeout(function () { if (providerAuthorize) providerAuthorize.focus(); }, 60);
+  }
+  function closeProviderModal() {
+    modal.classList.remove('is-open');
+    modal.setAttribute('aria-hidden', 'true');
+    if (oauthLoginBtn) oauthLoginBtn.focus();
+  }
+
+  if (oauthLoginBtn) {
+    oauthLoginBtn.addEventListener('click', function () {
+      clearLoginResult();
+      openProviderModal();
+    });
+  }
+  if (providerAuthorize) {
+    providerAuthorize.addEventListener('click', function () {
+      closeProviderModal();
+      showLoginResult('loading');
+      window.clearTimeout(pendingTimer);
+      pendingTimer = window.setTimeout(function () { showLoginResult(state.demoOutcome); }, 850);
+    });
+  }
+  if (providerCancel) {
+    providerCancel.addEventListener('click', function () {
+      closeProviderModal();
+      showLoginResult('cancelled');
+    });
+  }
+  modal.addEventListener('click', function (event) {
+    if (event.target === modal) closeProviderModal();
+  });
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && modal.classList.contains('is-open')) {
+      closeProviderModal();
+    }
+  });
+
+  // ── 初始化 ──────────────────────────────────────────────────
+  updateSaveBar();
+  syncPanels();
+  activateLoginTab('oauth2');
+})();
+</script>
+</body>
+</html>

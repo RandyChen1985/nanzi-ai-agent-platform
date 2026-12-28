@@ -62,6 +62,14 @@ TOGGLES_ELSEWHERE: dict[str, tuple[str, str]] = {
         "frontend/src/components/system/LoginOptionsPanel.vue",
         "toggleBool",
     ),
+    "oauth2_enabled": (
+        "frontend/src/components/system/LoginOptionsPanel.vue",
+        "toggleBool",
+    ),
+    "oauth2_auto_provision": (
+        "frontend/src/components/system/LoginOptionsPanel.vue",
+        "toggleBool",
+    ),
 }
 
 

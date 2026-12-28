@@ -411,6 +411,12 @@ def validate_config_update(key: str, value: str) -> None:
         low, high = EMAIL_BROADCAST_RETRIES_RANGE
         if not (low <= retries <= high):
             raise ValueError(f"邮件群发重试次数必须在 {low}-{high} 之间")
+    elif str(key).startswith("oauth2_"):
+        # OAuth2 登录配置集中校验（URL / 布尔 / scope / 角色 JSON / 初始状态）。
+        # 入口懒加载，避免 ConfigService 与 oauth2_config 在启动时相互 import。
+        from app.services.oauth2_config import validate_oauth2_config_value
+
+        validate_oauth2_config_value(str(key), value)
 
 _SYSTEM_CONFIGS_TABLE = Table(
     "system_configs",
@@ -622,6 +628,16 @@ class ConfigService:
             logger.warning("Failed to refresh MCP public url after config change: %s", exc)
 
     @staticmethod
+    def _mask_secret_for_display(value: Any) -> str:
+        """与配置列表（get_all_configs_grouped）完全一致的密钥脱敏规则。"""
+        text_value = "" if value is None else str(value)
+        if not text_value:
+            return ""
+        if len(text_value) > 8:
+            return f"{text_value[:3]}****{text_value[-4:]}"
+        return "****"
+
+    @staticmethod
     async def set_config(
         key: str, 
         value: str, 
@@ -637,18 +653,45 @@ class ConfigService:
         Now supports Audit Logging.
         """
         validate_config_update(key, value)
+        from app.services.oauth2_config import (
+            OAUTH2_SECRET_KEY,
+            prepare_oauth2_config_value,
+        )
         from app.services.auth_service import AuthService
         session, is_local = await AuthService._get_session(db)
         try:
             # 1. Fetch old value for audit
             result = await session.execute(
-                select(_SYSTEM_CONFIGS_TABLE.c.value).where(
+                select(
+                    _SYSTEM_CONFIGS_TABLE.c.value,
+                    _SYSTEM_CONFIGS_TABLE.c.is_secret,
+                ).where(
                     _SYSTEM_CONFIGS_TABLE.c.key == key
                 )
             )
             row = result.fetchone()
             old_value = row[0] if row else None
+            old_is_secret = bool(row[1]) if row and row[1] is not None else False
             change_type = "UPDATE" if row else "CREATE"
+
+            # 前端回显的是掩码。只有与旧值生成的掩码完全相等时才跳过覆盖，
+            # 避免把「恰好包含 **** 的合法新密钥」误判成未修改。
+            if (
+                (old_is_secret or key == OAUTH2_SECRET_KEY)
+                and old_value is not None
+                and "****" in str(value)
+                and str(value) == ConfigService._mask_secret_for_display(old_value)
+            ):
+                logger.info("配置项 %s 为敏感配置且仍是脱敏掩码，跳过覆盖", key)
+                return False
+
+            # Client Secret 只允许密文落库；审计、Redis 缓存也复用同一份存储值。
+            value = prepare_oauth2_config_value(key, value)
+            audit_old_value = old_value
+            if key == OAUTH2_SECRET_KEY and old_value:
+                # 兼容升级前手工写入的明文密钥：历史表里也只放版本化密文，
+                # 不能让第一次轮换把旧明文复制进审计。
+                audit_old_value = prepare_oauth2_config_value(key, str(old_value))
 
             # 2. Upsert config with the active SQL dialect.
             await session.execute(
@@ -675,7 +718,7 @@ class ConfigService:
                 
                 await session.execute(text(audit_sql), {
                     "key": key, 
-                    "old_value": old_value, 
+                    "old_value": audit_old_value,
                     "new_value": value, 
                     "audit_desc": audit_desc, 
                     "changed_by": changed_by, 
@@ -723,10 +766,7 @@ class ConfigService:
             # Mask secret
             display_value = data['value']
             if data['is_secret'] and display_value:
-                if len(display_value) > 8:
-                    display_value = display_value[:3] + "****" + display_value[-4:]
-                else:
-                    display_value = "****"
+                display_value = ConfigService._mask_secret_for_display(display_value)
             if key == SANDBOX_POLICY_KEY:
                 display_value = resolve_effective_sandbox_policy(display_value)
 
@@ -812,10 +852,27 @@ class ConfigService:
                 old_value = row[0] if row else None
                 is_secret = bool(row[1]) if row and row[1] is not None else False
 
-                # 避免前端回显的脱敏掩码（如包含 ****）覆盖已存在的敏感配置
-                if is_secret and "****" in value:
+                from app.services.oauth2_config import OAUTH2_SECRET_KEY
+
+                # 避免前端回显的脱敏掩码覆盖已存在的敏感配置。只认「旧值的精确掩码」，
+                # 合法新密钥里恰好包含 **** 时仍可正常轮换。
+                if (
+                    (is_secret or key == OAUTH2_SECRET_KEY)
+                    and old_value is not None
+                    and "****" in value
+                    and value == ConfigService._mask_secret_for_display(old_value)
+                ):
                     logger.info("配置项 %s 为敏感配置且包含脱敏掩码，跳过覆盖以保留原始有效密钥", key)
                     return False
+
+                # OAuth2 Client Secret 同样必须密文落库。update 路径的表结构里不存
+                # description，旧值与审计也统一使用密文，避免明文进入历史记录。
+                from app.services.oauth2_config import prepare_oauth2_config_value
+
+                value = prepare_oauth2_config_value(key, value)
+                audit_old_value = old_value
+                if key == OAUTH2_SECRET_KEY and old_value:
+                    audit_old_value = prepare_oauth2_config_value(key, str(old_value))
                 
                 if old_value is None:
                     # Key doesn't exist, we must use set_config but since we are in async context manager here,
@@ -844,7 +901,7 @@ class ConfigService:
                         audit_desc = change_reason or "Value updated"
                         await session.execute(text(audit_sql), {
                             "key": key, 
-                            "old_value": old_value, 
+                            "old_value": audit_old_value,
                             "value": value, 
                             "audit_desc": audit_desc, 
                             "changed_by": changed_by
@@ -857,6 +914,20 @@ class ConfigService:
 
         if old_value is None:
              # Fallback to set_config outside of the session block
+             if str(key).startswith("oauth2_"):
+                 from app.services.oauth2_config import OAUTH2_SECRET_KEY
+
+                 # 迁移没跑时 OAuth2 键会走 fallback，不能以默认 general / 非密钥元数据
+                 # 建行；否则后续掩码保护失效，迁移的 INSERT IGNORE 也不会修正。
+                 return await ConfigService.set_config(
+                     key,
+                     value,
+                     description="OAuth2 登录配置",
+                     category="login",
+                     is_secret=key == OAUTH2_SECRET_KEY,
+                     changed_by=changed_by,
+                     change_reason=change_reason,
+                 )
              if key == EMBED_SOURCE_KEY:
                  return await ConfigService.set_config(
                      key,
