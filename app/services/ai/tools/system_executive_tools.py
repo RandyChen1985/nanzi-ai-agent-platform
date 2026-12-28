@@ -2,7 +2,9 @@ import os
 import os.path
 import logging
 import asyncio
+import stat
 import subprocess
+import tempfile
 import psutil
 import json
 import re
@@ -1560,6 +1562,170 @@ async def read_image(path: str, question: str = "") -> str:
         return f"解析图片失败: {str(e)}"
 
 
+def _write_team_text_atomic_sync(path: str, content: str) -> str:
+    """legacy ``write_file`` 的团队分支：共享校验 + 写锁 + 备份 + 原子替换。
+
+    主运行链已经把 ``write_file`` 映射为 AgentScope 原生 Write，但该 legacy 工具
+    仍可能被旧执行器调用；这里统一到团队写入的安全口径，避免留下「有备份但无锁、
+    有旧扩展名校验、非原子截断写」的旁路。
+    """
+    from app.utils.fs_versions import (
+        VersionSourceChangedError,
+        VersionsPathError,
+        backup_team_file_before_overwrite,
+        prune_team_file_versions,
+    )
+    from app.utils.team_write_guard import (
+        TeamWriteLockError,
+        assert_team_write_target_allowed,
+        fsync_directory,
+        team_file_write_lock,
+    )
+
+    try:
+        assert_team_write_target_allowed(path)
+    except PermissionError as exc:
+        raise ValueError(f"安全拦截：{exc}") from exc
+
+    data = content.encode("utf-8")
+
+    def _snapshot_matches(current: os.stat_result, expected: os.stat_result) -> bool:
+        return (
+            stat.S_ISREG(current.st_mode)
+            and current.st_dev == expected.st_dev
+            and current.st_ino == expected.st_ino
+            and current.st_size == expected.st_size
+            and current.st_mtime_ns == expected.st_mtime_ns
+        )
+
+    def _target_unchanged(expected: os.stat_result | None) -> bool:
+        if expected is None:
+            return not os.path.lexists(path)
+        try:
+            current = os.lstat(path)
+        except OSError:
+            return False
+        return _snapshot_matches(current, expected)
+
+    try:
+        with team_file_write_lock(path):
+            try:
+                target_stat = os.lstat(path)
+            except FileNotFoundError:
+                target_stat = None
+            except OSError as exc:
+                raise ValueError(
+                    f"写入团队空间失败：无法检查目标文件状态（{exc}）"
+                ) from exc
+            if target_stat is not None and not stat.S_ISREG(target_stat.st_mode):
+                raise ValueError("安全拦截：目标团队文件已不是普通文件或为符号链接")
+
+            backup_path: str | None = None
+            if target_stat is not None:
+                try:
+                    backup_path = backup_team_file_before_overwrite(
+                        path,
+                        prune=False,
+                        expected_stat=target_stat,
+                    )
+                except VersionSourceChangedError as exc:
+                    raise ValueError(
+                        f"写入团队空间失败：目标文件在写入前发生变化（{exc}）"
+                    ) from exc
+                except VersionsPathError as exc:
+                    raise ValueError(str(exc)) from exc
+                except OSError as exc:
+                    raise ValueError(
+                        f"写入团队空间失败：无法保留覆盖前的历史副本（{exc}），已放弃本次写入"
+                    ) from exc
+                if not backup_path:
+                    raise ValueError(
+                        "写入团队空间失败：无法保留覆盖前的历史副本，已放弃本次写入"
+                    )
+
+            parent = os.path.dirname(path) or "."
+            os.makedirs(parent, exist_ok=True)
+            tmp_name = ""
+            replaced = False
+            try:
+                fd, tmp_name = tempfile.mkstemp(
+                    dir=parent, prefix=".write-", suffix=".tmp"
+                )
+                try:
+                    handle = os.fdopen(fd, "wb")
+                except BaseException:
+                    os.close(fd)
+                    raise
+                with handle:
+                    handle.write(data)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                mode = (
+                    stat.S_IMODE(target_stat.st_mode) & 0o0777
+                    if target_stat is not None
+                    else 0o660
+                )
+                try:
+                    os.chmod(tmp_name, mode)
+                except OSError:
+                    pass
+                if target_stat is not None:
+                    try:
+                        current = os.lstat(path)
+                    except OSError as exc:
+                        raise ValueError(
+                            f"写入团队空间失败：目标在写入前已不可访问（{exc}）"
+                        ) from exc
+                    if not _snapshot_matches(current, target_stat):
+                        raise ValueError(
+                            "写入团队空间失败：目标在写入前已被其他操作修改"
+                        )
+                elif os.path.lexists(path):
+                    raise ValueError(
+                        "写入团队空间失败：目标在写入前已被其他操作创建"
+                    )
+                os.replace(tmp_name, path)
+                replaced = True
+                tmp_name = ""
+                fsync_directory(parent)
+                if backup_path:
+                    try:
+                        prune_team_file_versions(
+                            path,
+                            protect={os.path.basename(backup_path)},
+                        )
+                    except Exception:  # noqa: BLE001 - 清理失败不影响已成功的写入
+                        logger.warning(
+                            "[write_file] 写入成功但清理团队文件旧历史失败: %s",
+                            path,
+                            exc_info=True,
+                        )
+            finally:
+                if tmp_name:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                if backup_path and not replaced and _target_unchanged(target_stat):
+                    try:
+                        os.unlink(backup_path)
+                    except OSError:
+                        logger.warning(
+                            "[write_file] 清理失败写入的新建历史副本失败: %s",
+                            backup_path,
+                            exc_info=True,
+                        )
+            return (
+                f"（已保留覆盖前的历史副本：{os.path.basename(backup_path)}）"
+                if backup_path
+                else ""
+            )
+    except TeamWriteLockError as exc:
+        raise ValueError(
+            f"写入团队空间失败：团队空间写锁不可用（{exc}），已放弃本次写入"
+        ) from exc
+
+
 @tool
 async def write_file(
     path: str,
@@ -1605,6 +1771,7 @@ async def write_file(
         abs_path = validate_safe_path(path)
 
         backup_note = ""
+        team_written = False
         if is_team_fs_path(abs_path):
             if acl_refresh_error is not None:
                 raise acl_refresh_error
@@ -1612,48 +1779,15 @@ async def write_file(
                 raise ValueError(
                     f"安全拦截：你在团队空间里对 {path} 没有可编辑权限（只有只读，或未授权该目录）"
                 )
-            from app.core.upload_limits import (
-                MAX_FILES_PER_DIRECTORY,
-                count_files_for_limit,
-                workspace_upload_max_bytes,
-            )
-            from app.services.fs_team_copy_service import FORBIDDEN_COPY_EXTENSIONS
-            from app.utils.fs_access import assert_not_reserved_team_entry_name, get_team_root
+            from app.core.upload_limits import workspace_upload_max_bytes
 
-            team_root_real = os.path.realpath(get_team_root())
-            rel_team = os.path.relpath(os.path.realpath(abs_path), team_root_real).replace("\\", "/")
-            rel_parts = [p for p in rel_team.split("/") if p not in ("", ".")]
-            if (rel_parts and rel_parts[0].startswith(".")) or any(
-                part.startswith(".") for part in rel_parts[1:]
-            ):
-                raise ValueError(f"安全拦截：团队空间禁止写入隐藏点目录或点文件（{path}）")
-            base_name = os.path.basename(abs_path)
-            assert_not_reserved_team_entry_name(os.path.dirname(abs_path), base_name)
-            ext = os.path.splitext(base_name.strip().rstrip("."))[1].lower()
-            if ext in FORBIDDEN_COPY_EXTENSIONS:
-                raise ValueError(f"安全拦截：团队空间禁止写入该高危类型文件（{ext}）")
             max_bytes = workspace_upload_max_bytes()
             if len(content.encode("utf-8")) > max_bytes:
                 raise ValueError("安全拦截：写入内容超出单文件体积上限。")
-            if not os.path.exists(abs_path):
-                parent_dir = os.path.dirname(abs_path)
-                if os.path.isdir(parent_dir) and count_files_for_limit(parent_dir) + 1 > MAX_FILES_PER_DIRECTORY:
-                    raise ValueError(
-                        f"安全拦截：目标目录文件数已达上限（{MAX_FILES_PER_DIRECTORY} 个）"
-                    )
-            # 覆盖写会永久丢掉旧内容（回收站只兜住「删除」）。团队资料影响的是整个团队，
-            # 所以覆盖前先留一份历史；备份失败就**放弃这次写入**（fail-closed）——
-            # 宁可让一次写入失败，也不要留下无法回滚的覆盖。
-            from app.utils.fs_versions import backup_team_file_before_overwrite
-
-            try:
-                backup_path = backup_team_file_before_overwrite(abs_path)
-            except Exception as exc:
-                raise ValueError(
-                    f"写入团队空间失败：无法保留覆盖前的历史副本（{exc}），已放弃本次写入"
-                ) from exc
-            if backup_path:
-                backup_note = f"（已保留覆盖前的历史副本：{os.path.basename(backup_path)}）"
+            backup_note = await asyncio.to_thread(
+                _write_team_text_atomic_sync, abs_path, content
+            )
+            team_written = True
         elif user_info is not None and not is_fs_admin(user_info):
             # 普通用户统一走 `is_runtime_path_writable`：拦截写入公共目录（data/docs、
             # data/skills、data/branding、data/uploads）以及他人工作区。
@@ -1667,13 +1801,14 @@ async def write_file(
                 f"安全拦截：缺少用户身份上下文，禁止写入路径（{path}）"
             )
 
-        # 自动创建父级目录
-        dir_name = os.path.dirname(abs_path)
-        if dir_name:
-            os.makedirs(dir_name, exist_ok=True)
+        if not team_written:
+            # 自动创建父级目录
+            dir_name = os.path.dirname(abs_path)
+            if dir_name:
+                os.makedirs(dir_name, exist_ok=True)
 
-        with open(abs_path, "w", encoding="utf-8") as f:
-            f.write(content)
+            with open(abs_path, "w", encoding="utf-8") as f:
+                f.write(content)
 
         size = len(content.encode("utf-8"))
         base_msg = f"物理写入成功！路径：{path}，写入大小：{size} 字节。{backup_note}"

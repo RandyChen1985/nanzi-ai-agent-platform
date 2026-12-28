@@ -14,6 +14,7 @@ from app.services.ai.tools.document_paths import (
     current_user_info,
     resolve_document_input_path,
     resolve_document_output_path,
+    team_document_write_transaction,
 )
 from app.services.ai.tools.generated_file_service import register_artifact
 from app.services.ai.tools.tool_compat import tool
@@ -251,6 +252,9 @@ async def excel_document_write(
         workbook.create_sheet(sheet_name)
         changes["created_sheet"] = sheet_name
     output_path = await _output_path(output_filename, output_dir)
-    workbook.save(output_path)
-    workbook.close()
+    try:
+        async with team_document_write_transaction(output_path) as write_path:
+            workbook.save(write_path)
+    finally:
+        workbook.close()
     return await _artifact_result(output_path, summary="已生成 Excel 文件", changes=changes)

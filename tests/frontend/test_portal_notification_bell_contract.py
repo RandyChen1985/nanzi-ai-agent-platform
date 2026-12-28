@@ -38,9 +38,12 @@ def test_manual_saved_report_runs_follow_notification_policy():
 
 def test_notification_bell_uses_visibility_aware_polling_and_manual_refresh():
     bell = (ROOT / "frontend/src/components/PortalNotificationBell.vue").read_text(encoding="utf-8")
+    recovery = (ROOT / "frontend/src/utils/authRecovery.ts").read_text(encoding="utf-8")
 
-    assert "60_000" in bell
-    assert "30_000" in bell
+    # 轮询周期由认证感知控制器统一维护；行为由 test_auth_recovery_behavior.py 验证。
+    assert "createNotificationPollingController" in bell
+    assert "60_000" in recovery
+    assert "30_000" in recovery
     assert 'document.addEventListener("visibilitychange"' in bell
     assert 'window.addEventListener("focus"' in bell
     assert "document.hidden" in bell

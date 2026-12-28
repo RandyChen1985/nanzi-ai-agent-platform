@@ -199,8 +199,23 @@ class AgentServicePrompts:
         "- **整目录进团队空间**：要把整个交付目录（代码项目、整套资料）搬进团队共享目录时，"
         "用 copy_to_team_space（目标目录需要写权限，调用前会请用户确认）。它只复制不移动、逐子路径复验写权限、"
         "点开头目录（含 .git）与软链会被跳过——所以复制进去的是**工作树快照**，不是可 clone 的仓库（要在团队里维护 Git 仓库请用 Git 服务）。"
+        "默认不覆盖（同名文件自动加后缀、同名目录报错）；用户明确要求覆盖更新已有交付目录时传 overwrite=true"
+        "（同名文件覆盖、同名目录合并，覆盖前会自动在团队空间 .versions 保留旧版本，目标里源没有的旧文件仍保留）。"
+    )
+    _PLATFORM_TEAM_COPY_SANDBOX_NOTE = (
         "另注意**沙箱 Bash 里的团队目录是只读视图**（`/workspace/.team/<space_id>/…`，Docker 与 K8s 沙箱）：可以在里面 grep/python 读，"
         "但**写入不会进团队空间**（授权前缀是只读挂载，写进去直接失败；遮罩形态的空间根落在沙箱私有的临时层，容器销毁即消失），`git clone` / `cp` 到那里同样白做——要整目录进团队，先在可写区（如 `/workspace/projects/…`）准备好再调用 copy_to_team_space。"
+    )
+    _PLATFORM_TEAM_COPY_NO_SANDBOX_NOTE = (
+        "当前运行时没有把团队目录挂进沙箱 Bash（local / e2b / ssh）；禁止用 Bash 直接写团队目录，"
+        "要整目录进团队，先在本人可写工作区准备好再调用 copy_to_team_space。"
+    )
+
+    # 所有绑定了 Bash 的智能体都适用的团队写入边界：即使当前策略是 local，也不允许
+    # 用 Bash 绕开宿主写入工具的目录授权、写锁与覆盖前历史副本。
+    _PLATFORM_TEAM_BASH_WRITE_BAN_RULE = (
+        "- **团队共享文件写入边界**：禁止用 Bash 直接写团队目录（如 `echo >`、`tee`、`cp`、`mv`、`sed -i` 等）；"
+        "团队文件只能通过平台宿主文件写入工具修改，以保留目录授权、并发写锁与覆盖前 `.versions` 历史。"
     )
 
     _PLATFORM_DIRECTORY_CATALOG_RULE = "- 路径、权限或 Docker/宿主机映射不确定时，**调用 list_accessible_directories**（平台内置、始终可用）获取可访问目录和路径映射。"
@@ -472,6 +487,85 @@ class AgentServicePrompts:
         )
 
     @staticmethod
+    def _team_bash_readonly_view_available(
+        sandbox_policy: Optional[str],
+        user_info: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """当前运行时是否会把团队目录以只读视图挂进沙箱 Bash。
+
+        统一委托给 workspace 的 :func:`team_bash_readonly_view_available`：除
+        Docker/K8s 策略外，还包含 K8s 全局挂载能力与该用户当前签名的挂载失败熔断；
+        传入 ``user_info`` 时按当前 ACL 快照确认确有挂载条目。
+        """
+        try:
+            from app.services.ai.runtime.agentscope.workspace import (
+                team_bash_readonly_view_available,
+            )
+
+            return team_bash_readonly_view_available(sandbox_policy, user_info)
+        except Exception:  # noqa: BLE001 - 判定失败按无可视路径处理，避免伪造沙箱路径
+            return False
+
+    @staticmethod
+    def _team_patch_fallback_tool_names(tool_names: Iterable[str]) -> list[str]:
+        """只为已绑定的工具生成提示词中的引用，避免提到不存在的工具。"""
+        names = {str(name) for name in tool_names}
+        return [
+            name
+            for name in (
+                "Write",
+                "Edit",
+                "word_document_write",
+                "excel_document_write",
+                "copy_to_team_space",
+            )
+            if name in names
+        ]
+
+    @staticmethod
+    def _build_team_patch_rule(
+        tool_names: Iterable[str], *, has_bash_readonly_view: bool
+    ) -> str:
+        """按运行时挂载与当前绑定工具生成 ``apply_team_patch`` 的操作规范。"""
+        names = {str(name) for name in tool_names}
+        fallback = AgentServicePrompts._team_patch_fallback_tool_names(names)
+        if fallback:
+            fallback_text = (
+                "新建文件、二进制、Word/Excel 文件请使用已绑定的 "
+                + "、".join(f"`{name}`" for name in fallback)
+                + "；删除 / 重命名不在本工具支持范围。"
+            )
+        else:
+            fallback_text = (
+                "新建文件、二进制、Word/Excel 文件请使用当前已绑定的其他写入工具；"
+                "删除 / 重命名不在本工具支持范围。"
+            )
+        reader = "`Read`" if "Read" in names else "宿主文件读取工具"
+        if has_bash_readonly_view:
+            return (
+                "- **团队文本文件的片段修改**：不要用 Bash 直接写团队目录。要改少量内容时："
+                "在沙箱只读视图（`/workspace/.team/<space_id>/…`）里 `cp` 原件到自己的 "
+                "`sessions/<conversation_id>/team-drafts/…` 草稿 → "
+                "用非交互的 `sed` / `python` 修改（不要用交互式 `vi`）→ `diff -u 原件 草稿` "
+                "生成 unified diff（有差异时 diff 返回 1 属正常，可加 `|| true`）→ "
+                "调 `apply_team_patch`，传 `file_path`、`patch` 和改前原件的 `base_sha256`"
+                "（`sha256sum`；macOS 可用 `shasum -a 256`）。"
+                "工具会重新判写权限，覆盖前自动留 `.versions`；返回 `status=conflict` "
+                "说明文件已被人改过，要重新读当前文件并重做草稿/补丁，不要原样重试。"
+                + fallback_text
+            )
+        return (
+            "- **团队文本文件的片段修改**：当前运行时的沙箱 Bash 没有团队只读挂载；"
+            "不要用 Bash 直接写团队目录（包括 local 等宿主环境直接写团队文件，会绕过团队写锁与 "
+            "`.versions` 历史），也不要引用目录清单之外的沙箱团队路径。"
+            f"团队文件请用宿主 {reader} 读取 `list_accessible_directories` 给出的 backend_service_path，"
+            "在会话草稿区修改后用 `apply_team_patch` 提交（`file_path` 可传该 backend_service_path 或 "
+            "`team/<space_id>/…` 写法，另带 `patch`、`base_sha256`）。"
+            "返回 `status=conflict` 说明文件已被人改过，要重新读取当前文件并重做补丁，不要原样重试。"
+            + fallback_text
+        )
+
+    @staticmethod
     def _build_platform_tool_inventory_section(
         tool_names: set[str],
         *,
@@ -601,6 +695,8 @@ class AgentServicePrompts:
         *,
         quick_suggestions_forbidden: bool = False,
         runtime_tool_names: Optional[Iterable[str]] = None,
+        sandbox_policy: Optional[str] = None,
+        user_info: Optional[Dict[str, Any]] = None,
     ) -> str:
         """返回仅依赖本轮可用能力的动态平台规则。"""
         return AgentServicePrompts.prepend_platform_global_system_prompt(
@@ -608,6 +704,8 @@ class AgentServicePrompts:
             agent_config=agent_config,
             quick_suggestions_forbidden=quick_suggestions_forbidden,
             runtime_tool_names=runtime_tool_names,
+            sandbox_policy=sandbox_policy,
+            user_info=user_info,
             _include_fixed=False,
         )
 
@@ -618,6 +716,8 @@ class AgentServicePrompts:
         *,
         quick_suggestions_forbidden: bool = False,
         runtime_tool_names: Optional[Iterable[str]] = None,
+        sandbox_policy: Optional[str] = None,
+        user_info: Optional[Dict[str, Any]] = None,
         _include_fixed: bool = True,
     ) -> str:
         """将平台全局守则置于 system_prompt 最前（在所有编排层 prepend 之后调用），并根据绑定的工具进行动态瘦身。
@@ -627,6 +727,8 @@ class AgentServicePrompts:
         二者分别对应两种渲染路径（legacy 单字符串拼接 / enabled-layout 分段计划）。
         `agent_config` 是鸭子类型对象（Agent 配置可来自多源：str、带 name 属性对象或 dict），
         不做强类型约束，仅通过 getattr/协议访问其 tools 字段。
+        `sandbox_policy` 用于判断本轮是否真有团队只读挂载（仅 Docker/K8s）；未传时按
+        「没有」保守处理，避免向 local/e2b/ssh 智能体给出不存在的 ``/workspace/.team``。
         """
         # 获取所有可用工具的名称
         tool_names = {str(name).strip() for name in (runtime_tool_names or ()) if str(name).strip()}
@@ -752,11 +854,35 @@ class AgentServicePrompts:
                     "- **目录发现与树形导航分工**：\n" + "\n".join(directory_rules)
                 )
 
+        # 团队提示词按「运行策略是否真的有只读团队挂载」分支，不能只按工具名判断：
+        # local/e2b/ssh 下不存在 /workspace/.team，给路径只会让模型反复试错。
+        has_bash_team_readonly_view = AgentServicePrompts._team_bash_readonly_view_available(
+            sandbox_policy,
+            user_info=user_info,
+        )
+        if "Bash" in tool_names:
+            sensitive_rules.append(AgentServicePrompts._PLATFORM_TEAM_BASH_WRITE_BAN_RULE)
         # 只跟 `copy_to_team_space` 是否绑定有关，放在上面那个「敏感工具」外层块之外：
         # 那条外层条件是 has_file_tools / directory_catalog / ...，与团队整目录复制无关
         # （今天恒真只是因为平台隐式工具总带 list_accessible_directories，别依赖这点）。
         if "copy_to_team_space" in tool_names:
-            sensitive_rules.append(AgentServicePrompts._PLATFORM_TEAM_COPY_RULE)
+            sensitive_rules.append(
+                AgentServicePrompts._PLATFORM_TEAM_COPY_RULE
+                + (
+                    AgentServicePrompts._PLATFORM_TEAM_COPY_SANDBOX_NOTE
+                    if has_bash_team_readonly_view
+                    else AgentServicePrompts._PLATFORM_TEAM_COPY_NO_SANDBOX_NOTE
+                )
+            )
+        # 整套流程依赖 Bash（cp/sed/diff/sha256sum）；只绑补丁工具但没有 shell
+        # 的智能体不能照着这份提示词执行，工具自身的说明仍会保留。
+        if "apply_team_patch" in tool_names and "Bash" in tool_names:
+            sensitive_rules.append(
+                AgentServicePrompts._build_team_patch_rule(
+                    tool_names,
+                    has_bash_readonly_view=has_bash_team_readonly_view,
+                )
+            )
 
         if "Grep" in tool_names or "Glob" in tool_names or "Bash" in tool_names:
             parts = []

@@ -89,13 +89,28 @@
                 </div>
               </div>
 
-              <button
-                type="button"
-                class="shrink-0 rounded-lg bg-primary px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-primary-hover"
-                @click="$emit('select', item.type)"
-              >
-                {{ item.needsConfig ? "配置并添加" : "+ 添加" }}
-              </button>
+              <div class="flex shrink-0 flex-col items-end justify-between gap-2 self-stretch">
+                <button
+                  type="button"
+                  class="shrink-0 rounded-lg bg-primary px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-primary-hover"
+                  @click="$emit('select', item.type)"
+                >
+                  {{ item.needsConfig ? "配置并添加" : "+ 添加" }}
+                </button>
+                <span
+                  class="whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-semibold"
+                  :class="
+                    addedCount(item.type) > 0
+                      ? 'border-primary/20 bg-primary/10 text-primary-dark dark:border-primary/30 dark:bg-primary/15 dark:text-primary-bright'
+                      : 'border-gray-200 bg-gray-50 text-gray-500 dark:border-gray-700 dark:bg-gray-800/70 dark:text-gray-400'
+                  "
+                  :title="`仅统计当前视图，${addedCountLabel(item.type)}`"
+                  data-testid="workbench-catalog-added-count"
+                >
+                  {{ addedCountLabel(item.type) }}
+                  <span class="sr-only">（仅统计当前视图）</span>
+                </span>
+              </div>
             </div>
 
             <p v-if="!filteredItems.length" class="py-8 text-center text-xs text-gray-400">
@@ -124,9 +139,13 @@ import {
   WORKBENCH_CATALOG,
   type WorkbenchCatalogCategory,
 } from "@/constants/workbenchCatalog"
+import type { WorkbenchWidgetTypeCounts } from "@/utils/workbenchCatalogCounts"
 import type { WorkbenchWidgetType } from "@/types/workbench"
 
-const props = defineProps<{ visible: boolean }>()
+const props = defineProps<{
+  visible: boolean
+  addedCounts: WorkbenchWidgetTypeCounts
+}>()
 
 const emit = defineEmits<{
   (e: "close"): void
@@ -201,9 +220,21 @@ const ICONS: Record<WorkbenchWidgetType, string[]> = {
   memory_pin: ["M12 5v13", "M12 5a3 3 0 1 0-6 0", "M12 5a3 3 0 1 1 6 0"],
   markdown_note: ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"],
   focus_countdown: ["M12 9v4l2 2", "M20 13a8 8 0 1 1-16 0 8 8 0 0 1 16 0z"],
+  access_requests: ["M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z", "m9 12 2 2 4-4"],
+  team_recent: ["M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z", "M12 11v6", "M9 14h6"],
+  favorites: ["m12 3 2.8 5.9 6.4.9-4.6 4.5 1.1 6.4-5.7-3-5.7 3 1.1-6.4L3 9.8l6.4-.9z"],
 }
 
 function categoryIcon(type: WorkbenchWidgetType): string[] {
   return ICONS[type] || ICONS.kpi
+}
+
+function addedCount(type: WorkbenchWidgetType): number {
+  return props.addedCounts[type] ?? 0
+}
+
+function addedCountLabel(type: WorkbenchWidgetType): string {
+  const count = addedCount(type)
+  return count > 0 ? `已添加 ${count} 次` : "未添加"
 }
 </script>

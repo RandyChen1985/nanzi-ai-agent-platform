@@ -37,33 +37,27 @@ _WORKSPACE_LOG_ID = "workspace:sandbox"
 _WORKSPACE_PARENT_ID = "preparation:auth_context_capability"
 
 
-async def _effective_policy_is_sandbox() -> bool:
-    """当前有效沙箱策略是否为真正的沙箱（会初始化隔离 Pod/容器）。"""
+async def _effective_sandbox_policy() -> Optional[str]:
+    """当前有效沙箱策略；读取失败返回 ``None``（提示词按保守的无团队挂载处理）。"""
     try:
-        from app.services.ai.runtime.agentscope.workspace import (
-            SANDBOX_POLICY_DOCKER,
-            SANDBOX_POLICY_E2B,
-            SANDBOX_POLICY_K8S,
-            SANDBOX_POLICY_LOCAL,
-            SANDBOX_POLICY_SSH,
-        )
+        from app.services.ai.runtime.agentscope.workspace import SANDBOX_POLICY_LOCAL
         from app.services.config_service import (
             ConfigService,
             resolve_effective_sandbox_policy,
         )
 
-        policy = resolve_effective_sandbox_policy(
+        return resolve_effective_sandbox_policy(
             await ConfigService.get("sandbox_policy", SANDBOX_POLICY_LOCAL),
             SANDBOX_POLICY_LOCAL,
         )
-        return policy in {
-            SANDBOX_POLICY_DOCKER,
-            SANDBOX_POLICY_K8S,
-            SANDBOX_POLICY_E2B,
-            SANDBOX_POLICY_SSH,
-        }
     except Exception:
-        return False
+        return None
+
+
+async def _effective_policy_is_sandbox() -> bool:
+    """当前有效沙箱策略是否为真正的沙箱（会初始化隔离 Pod/容器）。"""
+    policy = await _effective_sandbox_policy()
+    return str(policy or "").strip().lower() in {"docker", "k8s", "e2b", "ssh"}
 
 
 def _build_workspace_placeholder_log() -> Dict[str, Any]:
@@ -409,6 +403,9 @@ class AssembleStep(BasePipelineStep):
         forbid_quick_suggestions = self._should_forbid_quick_suggestions(user_info)
         # 任务约束由调度器写入 user_info（仅在非空时写键）；上面已做空安全归一化。
         task_constraints = str(user_info.get("task_constraints") or "").strip()
+        # 团队只读挂载只存在于 Docker/K8s；提示词需要据此决定是否给出
+        # /workspace/.team 与沙箱草稿流程（local/e2b/ssh 必须走宿主路径）。
+        sandbox_policy = await _effective_sandbox_policy()
 
         assembly_input = PromptAssemblyInput(
             agent_system_prompt=agent_system_prompt,
@@ -428,6 +425,8 @@ class AssembleStep(BasePipelineStep):
             sub_agents_context=sub_agents_context,
             quick_suggestions_forbidden=forbid_quick_suggestions,
             runtime_tool_names=effective_prompt_tool_names,
+            sandbox_policy=sandbox_policy,
+            user_info=user_info,
             turn_decision=turn_decision,
             prompt_layout_mode=effective_layout_mode,
             task_constraints=task_constraints,

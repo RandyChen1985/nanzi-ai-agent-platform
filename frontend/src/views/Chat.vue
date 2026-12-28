@@ -169,6 +169,9 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import axios from '../utils/axios';
+import { isAuthExpired, onAuthRestored } from '../utils/authSessionEvents';
+import { createHostAuthRecoveryController } from '../utils/authRecovery';
 import {
     SAVED_REPORT_OPEN_EVENT,
     createSavedReportOpenMessage,
@@ -587,6 +590,32 @@ const clearHostConversationPin = () => {
     router.replace({ path: route.path, query: nextQuery });
 };
 
+let unsubscribeHostAuthRestored: (() => void) | null = null;
+
+const notifyFrameAuthRecovered = () => {
+    const frame = chatFrame.value?.contentWindow;
+    if (!frame) return;
+    frame.postMessage({ type: 'AUTH_RECOVERED' }, window.location.origin);
+};
+
+const hostAuthRecovery = createHostAuthRecoveryController({
+    isAuthExpired,
+    isLoginPage: () => window.location.pathname === '/login',
+    getFrame: () => chatFrame.value?.contentWindow ?? null,
+    getFrameOrigin: () => window.location.origin,
+    // 核验门户主会话：若门户 Cookie 也已过期，utils/axios 的 401 拦截器会自动广播停表并跳登录页；
+    // 若门户仍在线（仅嵌入态短期令牌失效），不误踢出，并让 iframe 静默重新鉴权后恢复轮询。
+    probeSession: async () => {
+        await axios.get('/api/portal/auth/me');
+    },
+    redirectToLogin: () => {
+        void router.replace({ path: '/login', query: { next: route.fullPath } }).catch(() => undefined);
+    },
+});
+
+const verifyPortalSessionAfterEmbedAuthExpired = (options?: { recoverIfValid?: boolean }) =>
+    hostAuthRecovery.handle(options);
+
 const handleMessage = (event: MessageEvent) => {
     // 只认自己那颗 iframe 发来的消息：本页是全站最外层容器，任何同源/跨源的窗口都能
     // 向它 postMessage，不校验 source 就等于把「切视图/清置顶」这些动作开放给任意页面。
@@ -632,6 +661,21 @@ const handleMessage = (event: MessageEvent) => {
     if (data.source === 'nanzi-agent-embed' && data.type === 'NANZI_WIDGET_READY') {
         widgetReady.value = true;
         sendInitConfig();
+        return;
+    }
+
+    // 挂件内检测到业务接口 401 并已停表：同源门户侧补做一次主会话核验，
+    // 门户仍有效时通知挂件重新鉴权（AUTH_RECOVERED），同样过期则引导回登录页。
+    if (data.source === 'nanzi-agent-embed' && data.type === 'AUTH_EXPIRED') {
+        void verifyPortalSessionAfterEmbedAuthExpired({ recoverIfValid: true });
+        return;
+    }
+
+    // 挂件初始化/重鉴权失败：宿主核验自己的主会话；主会话有效时不再反复下发恢复，
+    // 避免 iframe 校验持续失败造成 AUTH_EXPIRED ↔ AUTH_RECOVERED 往返循环。
+    if (data.source === 'nanzi-agent-embed' && data.type === 'INIT_FAILURE') {
+        loading.value = false;
+        void verifyPortalSessionAfterEmbedAuthExpired({ recoverIfValid: false });
         return;
     }
 
@@ -685,6 +729,8 @@ watch(chatFrame, (el) => {
 onMounted(() => {
     window.addEventListener('message', handleMessage);
     window.addEventListener(SAVED_REPORT_OPEN_EVENT, handleSavedReportOpenEvent);
+    // 宿主主会话在其它标签页重新登录/本页恢复后，挂件也需要重新鉴权闭环。
+    unsubscribeHostAuthRestored = onAuthRestored(notifyFrameAuthRecovered);
     initChat();
     // 等挂件首帧再提示，别和「初始化智能对话中…」的遮罩叠在一块
     gestureHintBootTimer = setTimeout(maybeShowGestureHint, 600);
@@ -736,6 +782,8 @@ onUnmounted(() => {
     }
     window.removeEventListener('message', handleMessage);
     window.removeEventListener(SAVED_REPORT_OPEN_EVENT, handleSavedReportOpenEvent);
+    unsubscribeHostAuthRestored?.();
+    unsubscribeHostAuthRestored = null;
     clearTimeout(timeoutTimer);
 });
 </script>

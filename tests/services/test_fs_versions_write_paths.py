@@ -136,6 +136,59 @@ def test_native_write_aborts_when_backup_fails(team_file, monkeypatch):
     assert message and "放弃" in message, message
 
 
+@pytest.mark.asyncio
+async def test_native_write_backup_cancellation_cleans_new_backup(
+    team_file, monkeypatch
+):
+    """取消发生在备份线程内时，原生 Write 也不能留下无人回收的历史副本。"""
+    import asyncio
+    import threading
+
+    from app.utils import fs_versions
+    from app.utils.fs_versions import list_file_versions
+
+    target = team_file
+    before = open(target, encoding="utf-8").read()
+    started = threading.Event()
+    release = threading.Event()
+    real_backup = fs_versions.backup_team_file_before_overwrite
+
+    def slow_backup(*args, **kwargs):
+        result = real_backup(*args, **kwargs)
+        started.set()
+        assert release.wait(2)
+        return result
+
+    monkeypatch.setattr(
+        fs_versions, "backup_team_file_before_overwrite", slow_backup
+    )
+    tool = _native_write_tool(target)
+
+    async def _noop():
+        return None
+
+    tool._refresh_forbidden_skill_cache = _noop
+    tool._refresh_fs_acl = _noop
+    tool._fs_acl_refresh_failed = False
+
+    async def run_write() -> None:
+        await tool(file_path=target, content="新内容")
+
+    task = asyncio.create_task(run_write())
+    for _ in range(200):
+        if started.is_set():
+            break
+        await asyncio.sleep(0.01)
+    assert started.is_set()
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert open(target, encoding="utf-8").read() == before
+    assert list_file_versions(target) == []
+
+
 def test_native_write_backup_is_wired_before_tool_call():
     """接线契约：`__call__` 必须在调用原生工具**之前**走备份分支。
 

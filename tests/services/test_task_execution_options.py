@@ -10,15 +10,34 @@ from app.services.task_execution_options import (
 )
 
 
-def test_normalize_approval_mode_defaults_to_allow():
-    assert normalize_approval_mode(None) == "allow"
+def test_normalize_approval_mode_defaults_to_unattended():
+    class _BlankStrObject:
+        def __str__(self) -> str:
+            return "   "
+
+    assert normalize_approval_mode(None) == "unattended"
     assert normalize_approval_mode("ASK") == "ask"
-    assert normalize_approval_mode("bogus") == "allow"
+    assert normalize_approval_mode("  Allow  ") == "allow"
+    assert normalize_approval_mode("unattended") == "unattended"
+    assert normalize_approval_mode("") == "unattended"
+    assert normalize_approval_mode("   ") == "unattended"
+    assert normalize_approval_mode(None, default="allow") == "allow"
+    assert normalize_approval_mode("   ", default="allow") == "allow"
+    # 有值但非法（含所有非字符串脏值）不能落到最松的新默认值，显式回退到更安全的 ask。
+    assert normalize_approval_mode("bogus") == "ask"
+    assert normalize_approval_mode(False) == "ask"
+    assert normalize_approval_mode(0) == "ask"
+    assert normalize_approval_mode([]) == "ask"
+    assert normalize_approval_mode({}) == "ask"
+    assert normalize_approval_mode(_BlankStrObject()) == "ask"
 
 
 def test_permission_options_from_task_config():
-    assert permission_options_from_task_config({}) == {"approval_mode": "allow"}
+    assert permission_options_from_task_config({}) == {"approval_mode": "unattended"}
     assert permission_options_from_task_config({"approval_mode": "ask"}) == {"approval_mode": "ask"}
+    assert permission_options_from_task_config(
+        {"approval_mode": "unattended"}
+    ) == {"approval_mode": "unattended"}
 
 
 def test_resource_scope_and_dataset_ids_from_task_config():
@@ -122,4 +141,3 @@ def test_merge_execution_options_into_config_supports_temperature():
     )
     # 当 temperature 未传（None）时保留原有值或不变更
     assert cleared["temperature"] == 0.75
-

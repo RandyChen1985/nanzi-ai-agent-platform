@@ -271,31 +271,21 @@ async def test_write_to_readonly_team_dir_is_rejected(office_env):
 @pytest.mark.asyncio
 async def test_overwrite_in_team_dir_keeps_version(office_env):
     """覆盖团队文件前必须留历史副本（与 write_file 同口径）。"""
-    from app.services.ai.tools.document_paths import resolve_document_output_path
+    from app.services.ai.tools.excel_document_tool import excel_document_write
 
     _set_context(allow_write=True)
     existing = office_env["reports"] / "预算.xlsx"
     before = existing.read_bytes()
 
-    await resolve_document_output_path(
-        "预算.xlsx",
-        user_id=1,
-        conversation_id="conv-office",
-        allowed_extensions={".xlsx"},
-        user_name="alice",
-        target_dir=str(office_env["reports"]),
-        user_info={
-            "user_id": "1",
-            "fs_acl": {
-                "spaces": {
-                    "sp-demo": {
-                        "slug": SLUG,
-                        "owner": False,
-                        "prefixes": {"reports": "write"},
-                    }
-                }
-            },
-        },
+    await excel_document_write.ainvoke(
+        {
+            "action": "write_cells",
+            "output_filename": "预算.xlsx",
+            "output_dir": str(office_env["reports"]),
+            "path": str(existing),
+            "sheet_name": "Budget",
+            "cells": [{"address": "B2", "value": 1300}],
+        }
     )
 
     versions = office_env["team_space"] / ".versions" / "reports"
@@ -303,6 +293,78 @@ async def test_overwrite_in_team_dir_keeps_version(office_env):
     backups = [n for n in versions.iterdir() if n.name.startswith("预算.xlsx.")]
     assert len(backups) == 1, list(versions.iterdir())
     assert backups[0].read_bytes() == before, "历史副本必须是覆盖前的内容"
+
+
+@pytest.mark.asyncio
+async def test_team_office_write_failure_cleans_new_backup_and_temp(office_env):
+    """Office 保存失败时原文件不动，本次新建的重复历史副本与临时文件必须回收。"""
+    from app.services.ai.tools.document_paths import team_document_write_transaction
+
+    _set_context(allow_write=True)
+    target = office_env["xlsx"]
+    before = target.read_bytes()
+
+    with pytest.raises(RuntimeError, match="save failed"):
+        async with team_document_write_transaction(target) as write_path:
+            write_path.write_bytes(b"partial workbook")
+            raise RuntimeError("save failed")
+
+    assert target.read_bytes() == before
+    versions = office_env["team_space"] / ".versions" / "reports"
+    assert not versions.exists() or not list(versions.iterdir())
+    assert not [
+        path
+        for path in target.parent.iterdir()
+        if path.name.startswith(".office-write-")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_team_office_backup_cancellation_cleans_new_backup(
+    office_env, monkeypatch
+):
+    """取消发生在备份线程内时，等待后台结果并回收目标未变的重复历史副本。"""
+    import asyncio
+    import threading
+
+    from app.services.ai.tools.document_paths import team_document_write_transaction
+    from app.utils import fs_versions
+
+    _set_context(allow_write=True)
+    target = office_env["xlsx"]
+    before = target.read_bytes()
+    started = threading.Event()
+    release = threading.Event()
+    real_backup = fs_versions.backup_team_file_before_overwrite
+
+    def slow_backup(*args, **kwargs):
+        result = real_backup(*args, **kwargs)
+        started.set()
+        assert release.wait(2)
+        return result
+
+    monkeypatch.setattr(
+        fs_versions, "backup_team_file_before_overwrite", slow_backup
+    )
+
+    async def run_transaction() -> None:
+        async with team_document_write_transaction(target) as write_path:
+            write_path.write_bytes(b"partial workbook")
+
+    task = asyncio.create_task(run_transaction())
+    for _ in range(200):
+        if started.is_set():
+            break
+        await asyncio.sleep(0.01)
+    assert started.is_set()
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert target.read_bytes() == before
+    versions = office_env["team_space"] / ".versions" / "reports"
+    assert not versions.exists() or not list(versions.iterdir())
 
 
 @pytest.mark.asyncio

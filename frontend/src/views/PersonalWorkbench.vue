@@ -1,5 +1,16 @@
 <template>
   <div class="relative space-y-3 px-3 py-3 sm:space-y-4 sm:px-0 sm:py-0">
+    <Teleport to="body">
+      <div
+        v-if="identityResetPending"
+        data-testid="workbench-identity-reset-overlay"
+        role="status"
+        aria-live="assertive"
+        class="fixed inset-0 z-[300] flex items-center justify-center bg-white px-6 text-center text-sm font-medium text-gray-700 dark:bg-gray-950 dark:text-gray-200"
+      >
+        登录状态已变化，正在重新载入工作台…
+      </div>
+    </Teleport>
     <!-- 进度条始终占位，用透明度切换，避免出现/消失时视觉跳动 -->
     <div
       class="pointer-events-none absolute inset-x-0 top-0 h-0.5 overflow-hidden rounded-full transition-opacity duration-150"
@@ -41,6 +52,12 @@
               @click="switchView(view.id)"
             >
               {{ view.name }}
+              <span
+                v-if="layout.default_view_id === view.id"
+                class="ml-1 text-[10px] text-amber-500"
+                title="默认打开的视图"
+                aria-label="默认打开的视图"
+              >★</span>
             </button>
             <button
               v-if="views.length < WORKBENCH_MAX_VIEWS"
@@ -53,6 +70,17 @@
               + 新建视图
             </button>
           </div>
+          <button
+            v-if="activeTab === 'workbench' && editing"
+            type="button"
+            data-testid="workbench-view-manager-button"
+            class="rounded-lg px-2 py-1 text-xs font-medium text-gray-500 transition-colors hover:bg-white/70 hover:text-primary disabled:cursor-not-allowed disabled:opacity-45 dark:text-gray-400 dark:hover:bg-gray-800"
+            :disabled="layoutLoadFailed || layoutLoading || enteringEdit"
+            title="管理视图：排序、重命名、复制、删除、默认打开"
+            @click="openViewManager"
+          >
+            ⋯ 视图管理
+          </button>
         </div>
 
         <div class="flex shrink-0 items-center gap-2">
@@ -96,7 +124,7 @@
             class="workbench-customize-btn inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-primary-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
             :disabled="layoutLoadFailed || layoutLoading || enteringEdit"
             :title="layoutLoadFailed ? '布局尚未成功加载，请先重试或恢复默认布局' : layoutLoading ? '正在加载工作台布局…' : enteringEdit ? '正在保存当前布局，请稍候…' : '自定义当前工作台布局'"
-            @click="enterEditMode"
+            @click="handleEnterEditMode"
           >
             <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <rect x="3" y="3" width="7" height="7" rx="1" />
@@ -149,11 +177,16 @@
     <!-- 编辑态引导工具栏 -->
     <div
       v-if="activeTab === 'workbench' && editing"
-      class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/25 bg-gradient-to-r from-primary/[0.06] to-violet-500/[0.05] px-4 py-2.5 dark:border-primary/40 dark:from-primary/15 dark:to-violet-950/30"
+      class="flex min-w-0 flex-nowrap items-center justify-between gap-3 rounded-xl border border-primary/25 bg-gradient-to-r from-primary/[0.06] to-violet-500/[0.05] px-4 py-2.5 dark:border-primary/40 dark:from-primary/15 dark:to-violet-950/30"
     >
-      <div class="flex min-w-0 flex-wrap items-center gap-2.5">
+      <div
+        class="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto"
+        role="region"
+        aria-label="视图名称与模板工具，可左右滚动"
+        tabindex="0"
+      >
         <span class="h-2 w-2 shrink-0 rounded-full bg-primary ring-4 ring-primary/20" aria-hidden="true" />
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="flex shrink-0 flex-nowrap items-center gap-1.5">
           <span class="text-xs font-bold text-gray-900 dark:text-gray-100">正在自定义：</span>
           <input
             :value="activeView.name"
@@ -161,12 +194,49 @@
             maxlength="32"
             aria-label="当前视图名称"
             class="w-36 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-semibold text-gray-900 outline-none focus:border-primary dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-            @input="renameActiveView(($event.target as HTMLInputElement).value)"
+            @input="handleActiveViewNameInput"
+            @compositionend="handleActiveViewNameInput"
             @blur="($event.target as HTMLInputElement).value = activeView.name"
           />
+          <span
+            v-if="localDraftSavedAt"
+            data-testid="workbench-draft-chip"
+            class="rounded-full bg-primary/5 px-2 py-0.5 text-[10px] text-primary/80"
+            title="草稿已自动保存到本机浏览器；离开页面或刷新后可恢复"
+          >
+            草稿已暂存 · {{ formatLocalDraftTime(localDraftSavedAt) }}
+          </span>
+          <span
+            v-if="localDraftSaveFailed"
+            data-testid="workbench-draft-save-failed-chip"
+            class="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-600 dark:bg-red-950/40 dark:text-red-300"
+            title="本机存储不可用或空间不足，离开会丢失本次修改"
+          >
+            最新修改未暂存
+          </span>
+          <button
+            type="button"
+            data-testid="workbench-undo-button"
+            class="rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-medium text-gray-600 hover:border-primary/50 hover:text-primary disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300"
+            :disabled="!canUndo"
+            :title="canUndo ? '撤销上一步（⌘Z / Ctrl+Z）' : '暂无可撤销的操作'"
+            @click="handleUndo"
+          >
+            ↶ 撤销
+          </button>
+          <button
+            type="button"
+            data-testid="workbench-redo-button"
+            class="rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-medium text-gray-600 hover:border-primary/50 hover:text-primary disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300"
+            :disabled="!canRedo"
+            :title="canRedo ? '重做（⇧⌘Z / Ctrl+Shift+Z）' : '暂无可重做的操作'"
+            @click="handleRedo"
+          >
+            ↷ 重做
+          </button>
           <select
             aria-label="套用预设模板"
-            class="rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs text-gray-600 outline-none focus:border-primary dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300"
+            class="w-[140px] shrink-0 rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs text-gray-600 outline-none focus:border-primary dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300"
             @change="onApplyPreset"
           >
             <option value="">套用预设模板…</option>
@@ -175,17 +245,18 @@
             </option>
           </select>
           <button
-            v-if="views.length > 1"
             type="button"
-            class="rounded-lg px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
-            @click="requestDeleteActiveView"
+            data-testid="workbench-save-template-button"
+            class="rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-medium text-gray-600 hover:border-primary/50 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300"
+            :disabled="saveTemplateSubmitting"
+            @click="openSaveTemplateDialog"
           >
-            删除此视图
+            {{ saveTemplateSubmitting ? "保存中…" : "存为我的模板" }}
           </button>
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex shrink-0 flex-nowrap items-center gap-1.5">
         <button
           type="button"
           class="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
@@ -199,7 +270,7 @@
           type="button"
           class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
           :disabled="layoutSaving"
-          @click="resetConfirmOpen = true"
+          @click="openResetBackupModal"
         >
           恢复默认
         </button>
@@ -207,7 +278,7 @@
           type="button"
           class="rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
           :disabled="layoutSaving"
-          @click="cancelEditMode"
+          @click="handleCancelEditMode"
         >
           取消
         </button>
@@ -243,6 +314,44 @@
           @click="resetConfirmOpen = true"
         >
           恢复默认
+        </button>
+      </div>
+    </div>
+
+    <div
+      v-if="activeTab === 'workbench' && hasRecoverableDraft && !editing && !layoutLoading && !layoutLoadFailed"
+      data-testid="workbench-draft-banner"
+      class="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-300"
+    >
+      <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-amber-200/80 font-bold text-amber-700 dark:bg-amber-800/60 dark:text-amber-200" aria-hidden="true">!</span>
+      <div class="min-w-0 flex-1">
+        <p class="font-semibold">
+          发现上次未保存的编辑草稿
+          <span class="font-normal opacity-70">· 暂存于 {{ formatLocalDraftTime(localDraftSavedAt) }}</span>
+        </p>
+        <p v-if="localDraftStale" class="mt-0.5 text-[11px] leading-relaxed text-amber-700/80 dark:text-amber-300/70">
+          服务器上的布局已经更新；恢复会以这份草稿覆盖当前内容，但点「撤销」仍可回退。
+        </p>
+        <p v-else class="mt-0.5 text-[11px] leading-relaxed text-amber-700/80 dark:text-amber-300/70">
+          恢复后进入编辑态，点「保存布局」后才会写入服务器。
+        </p>
+      </div>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          class="rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200"
+          :disabled="restoringDraft"
+          @click="handleRestoreLocalDraft"
+        >
+          {{ localDraftStale ? "仍要恢复" : "恢复草稿" }}
+        </button>
+        <button
+          type="button"
+          class="rounded-lg px-2 py-1.5 text-[11px] font-medium text-amber-700 hover:bg-amber-100/70 disabled:cursor-not-allowed disabled:opacity-50 dark:text-amber-300 dark:hover:bg-amber-900/40"
+          :disabled="restoringDraft"
+          @click="handleDiscardLocalDraft"
+        >
+          丢弃草稿
         </button>
       </div>
     </div>
@@ -328,6 +437,7 @@
           @resize="setWidgetSpan"
           @resize-height="setWidgetHeight"
           @remove="removeWidget"
+          @duplicate="duplicateWidget"
           @configure="openWidgetConfig"
           @update-widget="updateWidget"
           @open-catalog="catalogOpen = true"
@@ -343,6 +453,7 @@
           @pin-share="pinShareToWorkbench"
           @quick-ask="openQuickAsk"
           @navigate="navigateQuickLink"
+          @import-favorites="importFavoriteLinks"
         />
 
         <!-- 当前视图清空时的引导 -->
@@ -374,6 +485,7 @@
     <!-- 组件库抽屉 -->
     <WorkbenchCatalogDrawer
       :visible="catalogOpen"
+      :added-counts="activeViewWidgetCounts"
       @close="catalogOpen = false"
       @select="onSelectCatalogType"
     />
@@ -405,41 +517,192 @@
     <ConfirmModal
       v-if="deleteConfirmOpen"
       title="删除工作台视图"
-      :message="`确定删除视图「${activeView.name}」吗？点击「保存布局」后删除才会生效。`"
+      :message="`确定删除视图「${pendingDeleteViewName}」吗？点击「保存布局」后删除才会生效。`"
       confirm-text="删除此视图"
       type="danger"
       initial-focus="cancel"
       @confirm="confirmDeleteActiveView"
       @cancel="deleteConfirmOpen = false"
     />
+    <ConfirmModal
+      v-if="workbenchConfirm"
+      :key="workbenchConfirmSeq"
+      :title="workbenchConfirm.title"
+      :message="workbenchConfirm.message"
+      :confirm-text="workbenchConfirm.confirmText || '确认'"
+      :cancel-text="workbenchConfirm.cancelText || '取消'"
+      :type="workbenchConfirm.type || 'warning'"
+      initial-focus="cancel"
+      @confirm="resolveWorkbenchConfirm(true)"
+      @cancel="resolveWorkbenchConfirm(false)"
+    />
+
+    <Teleport to="body">
+      <div
+        v-if="saveTemplateOpen"
+        data-testid="workbench-save-template-dialog"
+        class="fixed inset-0 z-[70] flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+        @click.self="closeSaveTemplateDialog"
+        @keydown.esc.prevent="closeSaveTemplateDialog"
+      >
+        <form
+          class="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-gray-800 dark:bg-gray-900"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="workbench-save-template-title"
+          @submit.prevent="handleSaveAsMyTemplate"
+        >
+          <h3
+            id="workbench-save-template-title"
+            class="text-base font-bold text-gray-900 dark:text-gray-100"
+          >
+            存为我的模板
+          </h3>
+          <p class="mt-1 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+            把「{{ activeView.name }}」的 {{ activeView.widgets.length }} 个组件、宽度和高度保存为我的模板；之后新建视图时可以直接选用。
+          </p>
+          <label
+            for="workbench-save-template-name-input"
+            class="mt-4 block text-xs font-semibold text-gray-700 dark:text-gray-200"
+          >
+            模板名称
+          </label>
+          <input
+            id="workbench-save-template-name-input"
+            ref="saveTemplateInput"
+            v-model="saveTemplateName"
+            type="text"
+            maxlength="32"
+            autocomplete="off"
+            placeholder="例如：我的销售周报"
+            class="mt-1.5 w-full rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-xs font-semibold text-gray-900 outline-none focus:border-primary dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
+            @keydown.enter="onSaveTemplateEnter"
+          />
+          <div class="mt-1 text-right text-[10.5px] tabular-nums text-gray-400">
+            {{ saveTemplateName.length }}/32
+          </div>
+          <p class="mt-2 text-[11px] leading-relaxed text-gray-400">
+            不会改变当前布局；模板只保存在你的账号里。
+          </p>
+          <div class="mt-5 flex justify-end gap-2">
+            <button
+              type="button"
+              class="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+              :disabled="saveTemplateSubmitting"
+              @click="closeSaveTemplateDialog"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              class="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="saveTemplateSubmitting || !saveTemplateName.trim()"
+            >
+              {{ saveTemplateSubmitting ? "保存中…" : "保存为我的模板" }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </Teleport>
 
     <!-- 新建自定义视图：可视模板中心弹窗 -->
     <WorkbenchNewViewModal
       :visible="newViewModalOpen"
       :existing-names="views.map((v) => v.name)"
+      :my-templates="myWorkbenchTemplates"
+      :my-templates-loading="myTemplatesLoading"
+      :my-templates-error="myTemplatesError"
       @close="newViewModalOpen = false"
       @create="handleCreateView"
+      @delete-template="handleDeleteMyTemplate"
+    />
+
+    <WorkbenchPresetConfirmModal
+      :visible="presetConfirmKey !== null"
+      :preset-key="presetConfirmKey"
+      :view-name="activeView.name"
+      :widget-count="activeView.widgets.length"
+      :can-create-view="canCreateView"
+      :max-views="WORKBENCH_MAX_VIEWS"
+      @close="closePresetConfirm"
+      @replace="handleReplaceWithPreset"
+      @create-new="handleCreateNewViewFromPreset"
+    />
+
+    <WorkbenchViewManagerModal
+      :visible="viewManagerOpen"
+      :views="views"
+      :active-view-id="activeView.id"
+      :default-view-id="layout.default_view_id ?? null"
+      :can-create-view="canCreateView"
+      :max-views="WORKBENCH_MAX_VIEWS"
+      @close="viewManagerOpen = false"
+      @switch="handleViewManagerSwitch"
+      @rename="renameView"
+      @duplicate="handleViewManagerDuplicate"
+      @remove="handleViewManagerRemove"
+      @move="handleViewManagerMove"
+      @set-default="handleViewManagerSetDefault"
+      @new-view="handleViewManagerNewView"
+      @open-reset="handleViewManagerOpenReset"
+    />
+
+    <WorkbenchResetBackupModal
+      :visible="resetBackupOpen"
+      :view-name="activeView.name"
+      :view-widget-count="activeView.widgets.length"
+      :view-preset="activeView.preset ?? null"
+      @close="closeResetBackupModal"
+      @reset-current="handleResetCurrentView"
+      @reset-all="handleResetAllViews"
+      @export="handleExportLayout"
+      @import="triggerImportLayout"
+    />
+
+    <input
+      ref="importLayoutInput"
+      type="file"
+      accept=".json,application/json"
+      class="hidden"
+      aria-hidden="true"
+      @change="handleImportLayoutFile"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue"
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router"
+import axios from "@/utils/axios"
 import ConfirmModal from "@/components/ConfirmModal.vue"
 import WorkbenchCanvas from "@/components/workbench/WorkbenchCanvas.vue"
 import WorkbenchCatalogDrawer from "@/components/workbench/WorkbenchCatalogDrawer.vue"
 import WorkbenchNewViewModal from "@/components/workbench/WorkbenchNewViewModal.vue"
+import WorkbenchPresetConfirmModal from "@/components/workbench/WorkbenchPresetConfirmModal.vue"
+import WorkbenchResetBackupModal from "@/components/workbench/WorkbenchResetBackupModal.vue"
 import WorkbenchScenarios from "@/components/workbench/WorkbenchScenarios.vue"
+import WorkbenchViewManagerModal from "@/components/workbench/WorkbenchViewManagerModal.vue"
 import WorkbenchWidgetConfigDrawer from "@/components/workbench/WorkbenchWidgetConfigDrawer.vue"
 import ResourceSquarePanel from "@/components/resource-square/ResourceSquarePanel.vue"
 import SkillGalleryPanel from "@/components/skill-gallery/SkillGalleryPanel.vue"
 
+import { useWorkbenchCatalogCounts } from "@/composables/useWorkbenchCatalogCounts"
 import { useWorkbenchHome } from "@/composables/useWorkbenchHome"
-import { useWorkbenchLayout } from "@/composables/useWorkbenchLayout"
+import { stripPersonalDraftConfig, useWorkbenchLayout } from "@/composables/useWorkbenchLayout"
+import {
+  clearWorkbenchPersonalStates,
+  getWorkbenchPersonalState,
+  pruneWorkbenchPersonalStates,
+  reloadAllWorkbenchPersonalStates,
+} from "@/composables/useWorkbenchPersonalState"
+import { useWorkbenchTemplates } from "@/composables/useWorkbenchTemplates"
+import { useToast } from "@/composables/useToast"
 import { useBranding } from "@/composables/useBranding"
+import { useUser } from "@/composables/useUser"
+import { validateWorkbenchViewsForRestore } from "@/utils/workbenchLayoutRestore"
 import {
   WORKBENCH_CATALOG,
+  WORKBENCH_MAX_QUICK_LINKS,
   WORKBENCH_MAX_VIEWS,
   WORKBENCH_MAX_WIDGETS_PER_VIEW,
   WORKBENCH_PRESET_OPTIONS,
@@ -452,14 +715,27 @@ import {
   openPortalInboxPanel,
 } from "@/constants/personalResources"
 import type { FileShareItem } from "@/api/fileShare"
-import type {
-  WorkbenchAgent,
-  WorkbenchHomePayload,
-  WorkbenchItem,
-  WorkbenchPersonalResource,
-  WorkbenchScenario,
-  WorkbenchWidget,
-  WorkbenchWidgetType,
+import {
+  isSafeWorkbenchQuickLinkUrl,
+  mergeFavoritesIntoQuickLinks,
+} from "@/utils/workbenchFavoriteLinks"
+import {
+  normalizeWorkbenchUserId,
+  resolveWorkbenchIdentityAction,
+  workbenchUserIdFromStorageValue,
+} from "@/utils/workbenchIdentityLifecycle"
+import {
+  WORKBENCH_REFRESH_TOKEN_KEY,
+  type WorkbenchAgent,
+  type WorkbenchHomePayload,
+  type WorkbenchItem,
+  type WorkbenchPersonalResource,
+  type WorkbenchQuickLinkItem,
+  type WorkbenchScenario,
+  type WorkbenchTemplate,
+  type WorkbenchView,
+  type WorkbenchWidget,
+  type WorkbenchWidgetType,
 } from "@/types/workbench"
 
 const router = useRouter()
@@ -519,23 +795,126 @@ const {
   loadLayout,
   loadReportMetrics,
   enterEditMode,
+  restoreLocalDraft,
   cancelEditMode,
   saveEditMode,
   resetLayoutToDefault,
   switchView,
   createView,
+  renameView,
   renameActiveView,
-  deleteActiveView,
+  deleteView,
+  duplicateView,
+  moveViewOrder,
+  setDefaultView,
   applyPresetToActiveView,
   addWidget,
   updateWidget,
+  duplicateWidget,
   persistLayout,
   removeWidget,
   setWidgetSpan,
   setWidgetHeight,
   reorderWidgets,
   moveWidget,
+  resetActiveViewToDefault,
+  resetAllViewsToDefault,
+  importLayoutDraft,
+  undo,
+  redo,
+  canUndo,
+  canRedo,
+  hasRecoverableDraft,
+  localDraftStale,
+  localDraftSavedAt,
+  localDraftSaveFailed,
+  restoringDraft,
+  flushLocalDraft,
+  flushLocalDraftForIdentitySwitch,
+  invalidateForIdentityChange,
+  discardLocalDraft,
 } = useWorkbenchLayout()
+const { userInfo } = useUser()
+
+const workbenchRefreshToken = ref(0)
+provide(WORKBENCH_REFRESH_TOKEN_KEY, workbenchRefreshToken)
+
+const canCreateView = computed(() => views.value.length < WORKBENCH_MAX_VIEWS)
+
+// 同源的另一标签页可以切换登录身份。Cookie 是共享的，本页内存里的布局、草稿、
+// 模板和个人状态却都属于旧 user；不重载就会把旧账号内容显示/写入新账号。
+// 记录最近一次已确立的非空用户 ID：首屏水合（null -> "1"）与同页登出（"1" -> null）不重载，
+// 跨标签页「登出 → 换号登录」（"1" -> null -> "2"）会立即触发重载防串号。
+const workbenchIdentity = computed(() =>
+  normalizeWorkbenchUserId(userInfo.value?.user_id ?? userInfo.value?.id),
+)
+let establishedIdentity: string | null = workbenchIdentity.value
+const identityResetPending = ref(false)
+let identityResetStarted = false
+
+function beginWorkbenchIdentityReset(nextIdentity: string | null): void {
+  if (identityResetStarted) return
+  identityResetStarted = true
+  identityResetPending.value = true
+  establishedIdentity = nextIdentity
+  // 只有真正换号时才把旧账号最后一次编辑写回旧账号 key；登出必须保留服务端/其他
+  // 标签的清理结果，不能把草稿重新写回本机。随后所有身份相关响应立即失效。
+  if (nextIdentity !== null) {
+    flushLocalDraftForIdentitySwitch()
+  } else {
+    discardLocalDraft()
+  }
+  clearWorkbenchPersonalStates()
+  clearMyWorkbenchTemplates()
+  invalidateForIdentityChange()
+  if (typeof window === "undefined") return
+  if (nextIdentity === null) {
+    window.location.replace("/login")
+  } else {
+    window.location.reload()
+  }
+}
+
+function handleWorkbenchStorage(event: StorageEvent): void {
+  if (event.storageArea && event.storageArea !== window.localStorage) return
+  if (event.key !== null && event.key !== "user_info") return
+  let nextRaw: string | null = event.newValue
+  if (event.key === null) {
+    try {
+      nextRaw = window.localStorage.getItem("user_info")
+    } catch {
+      return
+    }
+  }
+  const nextIdentity = workbenchUserIdFromStorageValue(nextRaw)
+  const action = resolveWorkbenchIdentityAction(establishedIdentity, nextIdentity, {
+    external: true,
+  })
+  if (action === "none") return
+  beginWorkbenchIdentityReset(nextIdentity)
+}
+
+watch(workbenchIdentity, (identity) => {
+  if (identity === null) return
+  if (establishedIdentity === null) {
+    establishedIdentity = identity
+    return
+  }
+  if (identity !== establishedIdentity) {
+    beginWorkbenchIdentityReset(identity)
+  }
+})
+
+const { showToast } = useToast()
+const {
+  templates: myWorkbenchTemplates,
+  loading: myTemplatesLoading,
+  error: myTemplatesError,
+  loadTemplates: loadMyWorkbenchTemplates,
+  saveTemplate: saveMyWorkbenchTemplate,
+  deleteTemplate: deleteMyWorkbenchTemplate,
+  clearTemplates: clearMyWorkbenchTemplates,
+} = useWorkbenchTemplates()
 
 // /home 失败时仍渲染画布：KPI、嵌入网页、便签、番茄钟等卡片不依赖首页聚合数据。
 const canvasPayload = computed<WorkbenchHomePayload>(() => payload.value ?? {
@@ -559,13 +938,44 @@ const galleryPanel = ref<InstanceType<typeof SkillGalleryPanel> | null>(null)
 const galleryRefreshing = ref(false)
 
 const catalogOpen = ref(false)
+const activeViewWidgetCounts = useWorkbenchCatalogCounts(activeView)
 const configOpen = ref(false)
 const configuringWidget = ref<WorkbenchWidget | null>(null)
 const configuringIsNew = ref(false)
+const focusDurationBaseline = ref<number | null>(null)
+let configSaveSeq = 0
+// 编辑态的新卡片/新副本要等布局保存成功后才落库；在此之前先记住用户改的时长，
+// 保存成功后再下发，避免服务端的 widget 归属校验把一次合法的编辑判成 404。
+const pendingFocusDurations = new Map<string, number>()
+interface PendingFocusDurationTarget {
+  viewIndex: number
+  widgetIndex: number
+  fallbackId: string
+  minutes: number
+}
+let pendingFocusDurationTargets: PendingFocusDurationTarget[] = []
 
 const newViewModalOpen = ref(false)
 const resetConfirmOpen = ref(false)
 const deleteConfirmOpen = ref(false)
+const pendingDeleteViewId = ref<string | null>(null)
+const workbenchConfirm = ref<{
+  title: string
+  message: string
+  confirmText?: string
+  cancelText?: string
+  type?: "danger" | "primary" | "warning"
+} | null>(null)
+let workbenchConfirmResolver: ((allowed: boolean) => void) | null = null
+const workbenchConfirmSeq = ref(0)
+const saveTemplateOpen = ref(false)
+const saveTemplateName = ref("")
+const saveTemplateSubmitting = ref(false)
+const saveTemplateInput = ref<HTMLInputElement | null>(null)
+const viewManagerOpen = ref(false)
+const presetConfirmKey = ref<WorkbenchPresetKey | null>(null)
+const resetBackupOpen = ref(false)
+const importLayoutInput = ref<HTMLInputElement | null>(null)
 
 const busy = computed(
   () =>
@@ -574,6 +984,12 @@ const busy = computed(
     reportMetricsLoading.value ||
     squareRefreshing.value ||
     galleryRefreshing.value,
+)
+
+const pendingDeleteViewName = computed(
+  () =>
+    views.value.find((view) => view.id === pendingDeleteViewId.value)?.name ||
+    activeView.value.name,
 )
 
 async function refreshCurrent() {
@@ -590,6 +1006,7 @@ async function refreshCurrent() {
     return
   }
   if (activeTab.value !== 'square') {
+    workbenchRefreshToken.value += 1
     await Promise.all([refresh(), loadReportMetrics()])
     return
   }
@@ -678,8 +1095,26 @@ const bannerMessage = computed(() => {
 
 // ==================== 自定义工作台交互 ====================
 
+function handleActiveViewNameInput(event: Event) {
+  if ((event as InputEvent).isComposing) return
+  renameActiveView((event.target as HTMLInputElement).value)
+}
+
+async function handleEnterEditMode() {
+  if (layoutLoading.value || layoutLoadFailed.value || enteringEdit.value || editing.value) return
+  if (hasRecoverableDraft.value) {
+    showToast({ title: "请先选择上方的「恢复草稿」或「丢弃草稿」", type: "warning" })
+    return
+  }
+  await enterEditMode()
+}
+
 async function enterEditAndOpenCatalog() {
   if (layoutLoading.value || layoutLoadFailed.value) return
+  if (hasRecoverableDraft.value) {
+    showToast({ title: "请先选择上方的「恢复草稿」或「丢弃草稿」", type: "warning" })
+    return
+  }
   await enterEditMode()
   if (editing.value) catalogOpen.value = true
 }
@@ -697,24 +1132,119 @@ function onSelectCatalogType(type: WorkbenchWidgetType) {
   }
 }
 
+function readDraftFocusMinutes(widget: WorkbenchWidget | null | undefined): number | undefined {
+  const raw = widget?.config?._draft_focus_minutes
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return undefined
+  const rounded = Math.round(raw)
+  return rounded >= 5 && rounded <= 90 ? rounded : undefined
+}
+
+function syncPendingFocusDurationsFromViews() {
+  pendingFocusDurations.clear()
+  for (const view of views.value) {
+    for (const widget of view.widgets) {
+      if (widget.type !== "focus_countdown") continue
+      const minutes = readDraftFocusMinutes(widget)
+      if (minutes !== undefined) {
+        pendingFocusDurations.set(widget.id, minutes)
+      }
+    }
+  }
+}
+
 function openWidgetConfig(widget: WorkbenchWidget) {
-  configuringWidget.value = widget
+  configSaveSeq += 1
+  const focusState =
+    widget.type === "focus_countdown" ? getWorkbenchPersonalState(widget.id) : undefined
+  const focusMinutes =
+    readDraftFocusMinutes(widget) ??
+    pendingFocusDurations.get(widget.id) ??
+    focusState?.focus.duration_minutes ??
+    25
+  focusDurationBaseline.value = widget.type === "focus_countdown" ? focusMinutes : null
+  configuringWidget.value =
+    widget.type === "focus_countdown"
+      ? {
+          ...widget,
+          config: { focus_minutes: focusMinutes },
+        }
+      : widget
   configuringIsNew.value = false
   configOpen.value = true
 }
 
 function closeConfigDrawer() {
+  configSaveSeq += 1
   configOpen.value = false
   configuringWidget.value = null
   configuringIsNew.value = false
+  focusDurationBaseline.value = null
 }
 
-function onSaveWidgetConfig(nextWidget: WorkbenchWidget) {
+async function onSaveWidgetConfig(nextWidget: WorkbenchWidget) {
+  const saveSeq = ++configSaveSeq
+  const isFocusWidget = nextWidget.type === "focus_countdown"
+  const minutes = Math.round(Number(nextWidget.config?.focus_minutes))
+  const widgetState = isFocusWidget ? getWorkbenchPersonalState(nextWidget.id) : undefined
+  const durationChanged =
+    isFocusWidget &&
+    focusDurationBaseline.value !== null &&
+    Number.isFinite(minutes) &&
+    minutes >= 5 &&
+    minutes <= 90 &&
+    minutes !== focusDurationBaseline.value
+
+  // 配置抽屉打开后，首次 GET 或窗口 focus 刷新仍可能更新同一个 state；不能在保存时
+  // 拿“实时 state”当基线，否则用户只改标题也会把抽屉里的旧时长写回去。
+  if (durationChanged && !editing.value) {
+    if (!widgetState) {
+      showToast({ title: "专注卡片状态不存在，无法修改时长", type: "warning" })
+      return
+    }
+    if (!widgetState.loaded) await widgetState.load()
+    if (saveSeq !== configSaveSeq) return
+    if (!widgetState.loaded) {
+      showToast({
+        title: widgetState.error || "专注数据加载失败，时长未保存",
+        type: "error",
+      })
+      return
+    }
+    const saved = await widgetState.setFocusDuration(minutes)
+    if (saveSeq !== configSaveSeq) return
+    if (!saved) {
+      showToast({
+        title: widgetState.error || "修改专注时长失败，请稍后重试",
+        type: "error",
+      })
+      return
+    }
+  }
+  if (saveSeq !== configSaveSeq) return
+
+  const existingWidget = activeView.value.widgets.find((item) => item.id === nextWidget.id)
+  const existingDraftMinutes = isFocusWidget ? readDraftFocusMinutes(existingWidget) : undefined
+  let personalConfig: Record<string, unknown> = {}
+  if (isFocusWidget && editing.value) {
+    if (durationChanged) {
+      personalConfig = { _draft_focus_minutes: minutes }
+    } else if (existingDraftMinutes !== undefined) {
+      personalConfig = { _draft_focus_minutes: existingDraftMinutes }
+    }
+  }
+
+  const widgetToPersist =
+    nextWidget.type === "focus_countdown" || nextWidget.type === "notes"
+      ? { ...nextWidget, config: personalConfig }
+      : nextWidget
   if (configuringIsNew.value) {
-    addWidget(nextWidget)
+    addWidget(widgetToPersist)
   } else {
     // 非编辑态下直接修改单卡配置时自动持久化
-    updateWidget(nextWidget, !editing.value)
+    updateWidget(widgetToPersist, !editing.value)
+  }
+  if (durationChanged && editing.value) {
+    pendingFocusDurations.set(nextWidget.id, minutes)
   }
   closeConfigDrawer()
 }
@@ -723,45 +1253,513 @@ function onApplyPreset(event: Event) {
   const select = event.target as HTMLSelectElement
   const value = select.value as WorkbenchPresetKey | ""
   if (!value) return
-  applyPresetToActiveView(value)
   select.value = ""
+  presetConfirmKey.value = value
+}
+
+function closePresetConfirm() {
+  presetConfirmKey.value = null
+}
+
+function handleReplaceWithPreset() {
+  const key = presetConfirmKey.value
+  if (!key) return
+  presetConfirmKey.value = null
+  applyPresetToActiveView(key)
+  syncPendingFocusDurationsFromViews()
+  showToast({ title: "已替换当前视图（可撤销）", type: "success" })
+}
+
+function uniqueNewViewName(base: string): string {
+  const clean = (base.trim() || "自定义视图").slice(0, 32)
+  const names = new Set(views.value.map((view) => view.name.trim().toLowerCase()))
+  if (!names.has(clean.toLowerCase())) return clean
+  for (let i = 2; i <= 99; i += 1) {
+    const suffix = ` ${i}`
+    const candidate = `${clean.slice(0, Math.max(1, 32 - suffix.length))}${suffix}`.trimEnd()
+    if (!names.has(candidate.toLowerCase())) return candidate
+  }
+  return `${clean.slice(0, 27)} ${Date.now().toString().slice(-4)}`
+}
+
+async function handleCreateNewViewFromPreset() {
+  const key = presetConfirmKey.value
+  if (!key) return
+  if (views.value.length >= WORKBENCH_MAX_VIEWS) {
+    presetConfirmKey.value = null
+    showToast({ title: `最多允许创建 ${WORKBENCH_MAX_VIEWS} 个工作台视图`, type: "warning" })
+    return
+  }
+  const meta = WORKBENCH_PRESET_OPTIONS.find((opt) => opt.key === key)
+  presetConfirmKey.value = null
+  const name = uniqueNewViewName(meta?.defaultViewName || meta?.name || "新视图")
+  const beforeCount = views.value.length
+  await createView(name, key)
+  if (views.value.length > beforeCount) {
+    showToast({ title: `已新建视图「${name}」`, type: "success" })
+  }
+}
+
+function handleUndo() {
+  if (!canUndo.value) return
+  undo()
+  syncPendingFocusDurationsFromViews()
+  showToast({ title: "已撤销", type: "info" })
+}
+
+function handleRedo() {
+  if (!canRedo.value) return
+  redo()
+  syncPendingFocusDurationsFromViews()
+  showToast({ title: "已重做", type: "info" })
+}
+
+function anyWorkbenchDialogOpen(): boolean {
+  return Boolean(
+    catalogOpen.value ||
+      configOpen.value ||
+      newViewModalOpen.value ||
+      resetConfirmOpen.value ||
+      deleteConfirmOpen.value ||
+      saveTemplateOpen.value ||
+      viewManagerOpen.value ||
+      resetBackupOpen.value ||
+      presetConfirmKey.value ||
+      workbenchConfirm.value,
+  )
+}
+
+function handleWorkbenchKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && saveTemplateOpen.value && !event.isComposing) {
+    closeSaveTemplateDialog()
+    return
+  }
+  if (!editing.value || anyWorkbenchDialogOpen()) return
+  const target = event.target as HTMLElement | null
+  if (target?.closest("input, textarea, select, [contenteditable='true']")) return
+  if (!event.metaKey && !event.ctrlKey) return
+  const key = event.key.toLowerCase()
+  if (key === "z") {
+    event.preventDefault()
+    if (event.shiftKey) handleRedo()
+    else handleUndo()
+  } else if (key === "y") {
+    event.preventDefault()
+    handleRedo()
+  }
+}
+
+function formatLocalDraftTime(ts: number | null): string {
+  if (!ts) return "--:--"
+  const date = new Date(ts)
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`
+}
+
+async function handleRestoreLocalDraft() {
+  const wasStale = localDraftStale.value
+  const restored = await restoreLocalDraft()
+  if (!restored) return
+  syncPendingFocusDurationsFromViews()
+  showToast({
+    title: "已恢复本机草稿",
+    description: wasStale ? "已覆盖服务器上更新的版本，保存布局后才会写入" : "继续编辑并点「保存布局」后才会写入服务器",
+    type: "success",
+  })
+}
+
+function handleDiscardLocalDraft() {
+  discardLocalDraft()
+  showToast({ title: "已丢弃本机草稿", type: "success" })
+}
+
+function openViewManager() {
+  if (layoutLoading.value || layoutLoadFailed.value || enteringEdit.value) return
+  if (editing.value) viewManagerOpen.value = true
+}
+
+function handleViewManagerSwitch(viewId: string) {
+  void switchView(viewId)
+  viewManagerOpen.value = false
+}
+
+function handleViewManagerDuplicate(viewId: string) {
+  const beforeCount = views.value.length
+  duplicateView(viewId)
+  if (views.value.length > beforeCount) {
+    showToast({ title: "已复制视图（可撤销）", type: "success" })
+  }
+}
+
+function handleViewManagerRemove(viewId: string) {
+  if (!views.value.some((view) => view.id === viewId)) return
+  if (views.value.length <= 1) {
+    showToast({ title: "至少保留一个视图", type: "warning" })
+    return
+  }
+  requestDeleteActiveView(viewId)
+}
+
+function handleViewManagerMove(viewId: string, delta: -1 | 1) {
+  moveViewOrder(viewId, delta)
+}
+
+function handleViewManagerSetDefault(viewId: string | null) {
+  setDefaultView(viewId)
+  if (viewId) {
+    const target = views.value.find((view) => view.id === viewId)
+    showToast({
+      title: `已将「${target?.name || "该视图"}」设为默认打开`,
+      description: "下次进入工作台会优先打开它",
+      type: "success",
+    })
+  } else {
+    showToast({ title: "已取消默认打开", type: "success" })
+  }
+}
+
+function handleViewManagerNewView() {
+  viewManagerOpen.value = false
+  openNewViewModal()
+}
+
+function handleViewManagerOpenReset() {
+  viewManagerOpen.value = false
+  resetBackupOpen.value = true
+}
+
+function openResetBackupModal() {
+  if (!editing.value) return
+  resetBackupOpen.value = true
+}
+
+function closeResetBackupModal() {
+  resetBackupOpen.value = false
+}
+
+function handleResetCurrentView() {
+  resetActiveViewToDefault()
+  syncPendingFocusDurationsFromViews()
+  resetBackupOpen.value = false
+  showToast({ title: "已重置当前视图（可撤销，保存后生效）", type: "success" })
+}
+
+function handleResetAllViews() {
+  resetAllViewsToDefault()
+  syncPendingFocusDurationsFromViews()
+  resetBackupOpen.value = false
+  showToast({ title: "已重置全部工作台（可撤销，保存后生效）", type: "success" })
+}
+
+function handleExportLayout() {
+  const sanitizedViews = stripPersonalDraftConfig(views.value)
+  const payload = {
+    format: "workbench-layout",
+    version: 1,
+    exported_at: new Date().toISOString(),
+    active_view_id: layout.value.active_view_id,
+    default_view_id: layout.value.default_view_id ?? null,
+    views: sanitizedViews,
+  }
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement("a")
+  link.href = url
+  link.download = `workbench-layout-${new Date().toISOString().slice(0, 10)}.json`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  showToast({ title: "已导出布局 JSON", type: "success" })
+}
+
+function triggerImportLayout() {
+  importLayoutInput.value?.click()
+}
+
+function importLayoutError(err: any): string {
+  const detail = err?.response?.data?.detail
+  if (typeof detail === "string" && detail.trim()) return detail
+  if (err instanceof Error && err.message) return err.message
+  return "JSON 结构不正确"
+}
+
+function parseImportedLayout(raw: any): { views: WorkbenchView[]; activeViewId: string | null; defaultViewId: string | null } {
+  if (!raw || typeof raw !== "object") throw new Error("文件内容不是 JSON 对象")
+  if (raw.format && raw.format !== "workbench-layout") throw new Error("不是工作台布局备份文件")
+  const validationError = validateWorkbenchViewsForRestore(raw.views)
+  if (validationError) throw new Error(validationError)
+  return {
+    views: raw.views as WorkbenchView[],
+    activeViewId: typeof raw.active_view_id === "string" ? raw.active_view_id : null,
+    defaultViewId: typeof raw.default_view_id === "string" ? raw.default_view_id : null,
+  }
+}
+
+async function handleImportLayoutFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  try {
+    const raw = JSON.parse(await file.text())
+    const parsed = parseImportedLayout(raw)
+    // 再让服务端做一次白名单归一化（含各类 widget.config 的深层字段清洗）：
+    // 手工改过的备份可能有 config.metrics 不是数组等畸形结构，前端浅校验不够。
+    const validationResponse = await axios.post("/api/portal/workbench/layout/validate", {
+      views: parsed.views,
+      active_view_id: parsed.activeViewId,
+      default_view_id: parsed.defaultViewId,
+    })
+    const validated = validationResponse.data?.data as
+      | { views?: WorkbenchView[]; active_view_id?: string; default_view_id?: string | null }
+      | undefined
+    if (!validated || !Array.isArray(validated.views) || validated.views.length === 0) {
+      throw new Error("布局校验接口返回了无效数据")
+    }
+    const ok = importLayoutDraft(
+      validated.views,
+      validated.active_view_id ?? parsed.activeViewId,
+      validated.default_view_id === undefined ? parsed.defaultViewId : validated.default_view_id,
+    )
+    if (!ok) throw new Error("请先进入编辑态再导入")
+    syncPendingFocusDurationsFromViews()
+    resetBackupOpen.value = false
+    showToast({ title: "已导入布局 · 可撤销，保存后生效", type: "success" })
+  } catch (err: any) {
+    showToast({ title: "导入布局失败", description: importLayoutError(err), type: "error" })
+  } finally {
+    input.value = ""
+  }
+}
+
+function capturePendingFocusDurationTargets() {
+  syncPendingFocusDurationsFromViews()
+  const targets: PendingFocusDurationTarget[] = []
+  views.value.forEach((view, viewIndex) => {
+    view.widgets.forEach((widget, widgetIndex) => {
+      if (widget.type !== "focus_countdown") return
+      const minutes = readDraftFocusMinutes(widget) ?? pendingFocusDurations.get(widget.id)
+      if (minutes !== undefined) {
+        targets.push({
+          viewIndex,
+          widgetIndex,
+          fallbackId: widget.id,
+          minutes,
+        })
+      }
+    })
+  })
+  pendingFocusDurationTargets = targets
+}
+
+function collectAlivePersonalWidgetIds(): string[] {
+  const ids: string[] = []
+  for (const view of views.value) {
+    for (const widget of view.widgets) {
+      if (widget.type === "notes" || widget.type === "focus_countdown") {
+        ids.push(widget.id)
+      }
+    }
+  }
+  return ids
 }
 
 async function handleSaveLayout() {
-  await saveEditMode()
+  capturePendingFocusDurationTargets()
+  const ok = await saveEditMode()
+  if (ok) {
+    const alivePersonalIds = collectAlivePersonalWidgetIds()
+    pruneWorkbenchPersonalStates(alivePersonalIds)
+    const focusSaved = await flushPendingFocusDurations()
+    void reloadAllWorkbenchPersonalStates(alivePersonalIds)
+    if (focusSaved) {
+      showToast({ title: "布局已保存", type: "success" })
+    } else {
+      showToast({
+        title: "布局已保存，但部分专注时长未能保存，请重新设置",
+        type: "warning",
+      })
+    }
+  } else {
+    pendingFocusDurationTargets = []
+  }
 }
 
 async function handleResetLayout() {
   const ok = await resetLayoutToDefault()
+  if (ok) {
+    pendingFocusDurations.clear()
+    pendingFocusDurationTargets = []
+  }
   // 成功/失败都关掉确认框：失败信息在页面横幅里，不能继续被弹窗挡住。
   resetConfirmOpen.value = false
   return ok
 }
 
-function requestDeleteActiveView() {
+function handleCancelEditMode() {
+  pendingFocusDurations.clear()
+  pendingFocusDurationTargets = []
+  cancelEditMode()
+}
+
+async function flushPendingFocusDurations(): Promise<boolean> {
+  const capturedTargets = pendingFocusDurationTargets
+  pendingFocusDurationTargets = []
+  if (capturedTargets.length === 0 && pendingFocusDurations.size === 0) return true
+  const widgetIds = new Set(
+    views.value.flatMap((view) => view.widgets.map((widget) => widget.id)),
+  )
+  const resolvedEntries: Array<[string, number]> = []
+  if (capturedTargets.length > 0) {
+    for (const entry of capturedTargets) {
+      const positioned = views.value[entry.viewIndex]?.widgets[entry.widgetIndex]
+      const targetId =
+        positioned && positioned.type === "focus_countdown"
+          ? positioned.id
+          : widgetIds.has(entry.fallbackId)
+            ? entry.fallbackId
+            : ""
+      if (targetId) resolvedEntries.push([targetId, entry.minutes])
+    }
+  } else {
+    for (const [widgetId, minutes] of pendingFocusDurations.entries()) {
+      if (widgetIds.has(widgetId)) resolvedEntries.push([widgetId, minutes])
+    }
+  }
+  pendingFocusDurations.clear()
+  let allSaved = true
+  for (const [widgetId, minutes] of resolvedEntries) {
+    const widgetState = getWorkbenchPersonalState(widgetId)
+    if (!widgetState) {
+      try {
+        await axios.post("/api/portal/workbench/personal-state/actions", {
+          widget_id: widgetId,
+          kind: "focus_set_duration",
+          minutes,
+        })
+      } catch (err: any) {
+        const detail = err?.response?.data?.detail
+        showToast({
+          title: typeof detail === "string" && detail.trim() ? detail : "修改专注时长失败，请稍后重试",
+          type: "error",
+        })
+        allSaved = false
+      }
+      continue
+    }
+    if (!widgetState.loaded) await widgetState.load()
+    if (!widgetState.loaded) {
+      showToast({
+        title: widgetState.error || "专注数据加载失败，时长未保存",
+        type: "error",
+      })
+      allSaved = false
+      continue
+    }
+    const saved = await widgetState.setFocusDuration(minutes)
+    if (!saved) {
+      showToast({
+        title: widgetState.error || "修改专注时长失败，请稍后重试",
+        type: "error",
+      })
+      allSaved = false
+    }
+  }
+  return allSaved
+}
+
+function requestDeleteActiveView(viewId: string = activeView.value.id) {
   if (views.value.length <= 1) return
+  if (!views.value.some((view) => view.id === viewId)) return
+  pendingDeleteViewId.value = viewId
   deleteConfirmOpen.value = true
 }
 
 function confirmDeleteActiveView() {
+  const targetId = pendingDeleteViewId.value || activeView.value.id
+  const target = views.value.find((view) => view.id === targetId)
+  const deleted = deleteView(targetId)
   deleteConfirmOpen.value = false
-  deleteActiveView()
+  pendingDeleteViewId.value = null
+  if (deleted) {
+    syncPendingFocusDurationsFromViews()
+    if (target) showToast({ title: `已删除视图「${target.name}」（可撤销）`, type: "success" })
+  }
 }
 
 function handleBeforeUnload(event: BeforeUnloadEvent) {
+  // 换号/登出已进入强制重建流程时不能再弹离开确认，否则会阻止清掉旧身份页面；
+  // 401 等场景 userInfo 已被清空，也无法安全写回任何账号的草稿。
+  if (identityResetPending.value || !userInfo.value) return
   if (!editing.value && !hasPendingPersist()) return
+  if (editing.value) flushLocalDraft()
   event.preventDefault()
   event.returnValue = ""
 }
 
+function askWorkbenchConfirm(options: {
+  title: string
+  message: string
+  confirmText?: string
+  cancelText?: string
+  type?: "danger" | "primary" | "warning"
+}): Promise<boolean> {
+  // 同一时间只保留一个确认框；若前一个仍在等待，先按取消处理，避免 Promise 悬挂。
+  workbenchConfirmResolver?.(false)
+  workbenchConfirmResolver = null
+  // 视图删除/重置的 ConfirmModal 还在时，先收起它们，避免多个实例的全局键盘监听互相串线。
+  deleteConfirmOpen.value = false
+  resetConfirmOpen.value = false
+  pendingDeleteViewId.value = null
+  workbenchConfirmSeq.value += 1
+  workbenchConfirm.value = options
+  return new Promise<boolean>((resolve) => {
+    workbenchConfirmResolver = resolve
+  })
+}
+
+function resolveWorkbenchConfirm(allowed: boolean) {
+  const resolver = workbenchConfirmResolver
+  workbenchConfirmResolver = null
+  workbenchConfirm.value = null
+  resolver?.(allowed)
+}
+
 onBeforeRouteLeave(async () => {
+  if (identityResetPending.value) return true
+  // 登出 / 401 已清掉 identity 时，离开确认不能把用户扣在失效会话页里。
+  if (!userInfo.value) return true
   if (editing.value) {
-    return window.confirm("正在编辑工作台，离开将丢失未保存的布局修改，确定离开吗？")
+    const draftSaved = flushLocalDraft()
+    return askWorkbenchConfirm(
+      draftSaved
+        ? {
+            title: "离开正在编辑的工作台？",
+            message:
+              "当前修改已自动暂存为本机草稿，下次进入工作台时仍可恢复。确定离开吗？",
+            confirmText: "离开编辑",
+            cancelText: "继续编辑",
+            type: "warning",
+          }
+        : {
+            title: "最新修改未能暂存",
+            message:
+              "本机存储不可用或空间不足，当前修改没有写入草稿；离开后本次修改将丢失。仍要离开吗？",
+            confirmText: "仍要离开",
+            cancelText: "继续编辑",
+            type: "warning",
+          },
+    )
   }
   if (hasPendingPersist()) {
     const outcome = await flushPendingPersist()
     if (outcome !== "saved") {
-      return window.confirm("工作台最新修改保存失败，仍要离开吗？")
+      return askWorkbenchConfirm({
+        title: "有修改尚未保存",
+        message: "工作台最新修改保存失败，仍要离开吗？",
+        confirmText: "仍要离开",
+        cancelText: "留下重试",
+        type: "warning",
+      })
     }
   }
   return true
@@ -791,18 +1789,105 @@ async function pinShareToWorkbench(share: FileShareItem) {
 
 function openNewViewModal() {
   if (layoutLoading.value || layoutLoadFailed.value || enteringEdit.value) return
+  if (hasRecoverableDraft.value) {
+    showToast({ title: "请先选择上方的「恢复草稿」或「丢弃草稿」", type: "warning" })
+    return
+  }
+  if (views.value.length >= WORKBENCH_MAX_VIEWS) {
+    showToast({ title: `最多允许创建 ${WORKBENCH_MAX_VIEWS} 个工作台视图`, type: "warning" })
+    return
+  }
   newViewModalOpen.value = true
+  void loadMyWorkbenchTemplates()
 }
 
 let createViewSubmitting = false
-async function handleCreateView(payload: { name: string; preset: WorkbenchPresetKey }) {
+async function handleCreateView(payload: {
+  name: string
+  preset?: WorkbenchPresetKey
+  widgets?: WorkbenchWidget[]
+}) {
   if (createViewSubmitting) return
   createViewSubmitting = true
   newViewModalOpen.value = false
   try {
-    await createView(payload.name, payload.preset)
+    await createView(payload.name, payload.preset || "mixed", payload.widgets)
   } finally {
     createViewSubmitting = false
+  }
+}
+
+function openSaveTemplateDialog() {
+  if (saveTemplateSubmitting.value) return
+  saveTemplateName.value = activeView.value.name.slice(0, 32)
+  saveTemplateOpen.value = true
+  void nextTick(() => {
+    saveTemplateInput.value?.focus()
+    saveTemplateInput.value?.select()
+  })
+}
+
+function closeSaveTemplateDialog() {
+  if (saveTemplateSubmitting.value) return
+  saveTemplateOpen.value = false
+}
+
+function templateErrorText(err: any, fallback: string): string {
+  const detail = err?.response?.data?.detail
+  return typeof detail === "string" && detail.trim() ? detail : fallback
+}
+
+function onSaveTemplateEnter(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  void handleSaveAsMyTemplate()
+}
+
+async function handleSaveAsMyTemplate() {
+  if (saveTemplateSubmitting.value) return
+  const name = saveTemplateName.value.trim().slice(0, 32)
+  if (!name) {
+    showToast({ title: "请输入模板名称", type: "warning" })
+    saveTemplateInput.value?.focus()
+    return
+  }
+  saveTemplateSubmitting.value = true
+  try {
+    const sanitizedWidgets = stripPersonalDraftConfig([activeView.value])[0]?.widgets ?? []
+    await saveMyWorkbenchTemplate(name, sanitizedWidgets)
+    saveTemplateOpen.value = false
+    showToast({ title: "已存为我的模板", description: "新建视图时选「我的模板」即可复用", type: "success" })
+  } catch (err: any) {
+    showToast({
+      title: "保存我的模板失败",
+      description: templateErrorText(err, "请稍后重试"),
+      type: "error",
+    })
+  } finally {
+    saveTemplateSubmitting.value = false
+  }
+}
+
+async function handleDeleteMyTemplate(templateId: number) {
+  const target = myWorkbenchTemplates.value.find((tpl: WorkbenchTemplate) => tpl.id === templateId)
+  if (!target) return
+  const confirmed = await askWorkbenchConfirm({
+    title: "删除我的模板",
+    message: `确定删除我的模板「${target.name}」吗？保存或使用中的视图不受影响。`,
+    confirmText: "删除模板",
+    cancelText: "取消",
+    type: "danger",
+  })
+  if (!confirmed) return
+  try {
+    await deleteMyWorkbenchTemplate(templateId)
+    showToast({ title: "已删除我的模板", type: "success" })
+  } catch (err: any) {
+    showToast({
+      title: "删除我的模板失败",
+      description: templateErrorText(err, "请稍后重试"),
+      type: "error",
+    })
   }
 }
 
@@ -897,12 +1982,98 @@ function openQuickAsk(prompt: string, agentId?: string) {
   })
 }
 
-function navigateQuickLink(url: string, newTab: boolean) {
-  if (newTab || /^https?:\/\//i.test(url) || url.startsWith("/s/") || url.startsWith("/share/")) {
-    window.open(url, "_blank", "noopener,noreferrer")
+async function importFavoriteLinks(links: WorkbenchQuickLinkItem[]) {
+  if (!links.length || !activeView.value) return
+  if (layoutLoadFailed.value) {
+    showToast({
+      title: "工作台布局尚未成功加载，请先点击上方「重试加载布局」后再导入收藏",
+      type: "warning",
+    })
     return
   }
-  router.push(url)
+  const existing = activeView.value.widgets.find((widget) => widget.type === "quick_links")
+  if (!existing && activeView.value.widgets.length >= WORKBENCH_MAX_WIDGETS_PER_VIEW) {
+    showToast({ title: "当前视图组件已满，无法再新建快捷入口", type: "warning" })
+    return
+  }
+  const existingLinks = Array.isArray(existing?.config?.links) ? existing.config.links : []
+  const importViewId = activeView.value.id
+  const previousQuickLinksJson = JSON.stringify(existingLinks)
+  const merged = mergeFavoritesIntoQuickLinks(existingLinks, links, WORKBENCH_MAX_QUICK_LINKS)
+  if (merged.addedCount === 0) {
+    showToast({
+      title:
+        merged.overflowCount > 0
+          ? `快捷入口已满（最多 ${WORKBENCH_MAX_QUICK_LINKS} 条）`
+          : merged.duplicateCount > 0
+            ? "这些收藏已经在快捷入口里了"
+            : "没有可加入的收藏",
+      type: merged.overflowCount > 0 ? "warning" : "info",
+    })
+    return
+  }
+
+  let target: WorkbenchWidget
+  let isNew = false
+  if (existing) {
+    target = { ...existing, config: { ...existing.config, links: merged.links } }
+  } else {
+    target = createDefaultWidget("quick_links")
+    target.title = "快捷入口"
+    target.config = { ...target.config, links: merged.links }
+    isNew = true
+  }
+  if (isNew) addWidget(target)
+  else updateWidget(target, false)
+
+  if (!editing.value) {
+    const outcome = await persistLayout()
+    if (outcome === "failed" || outcome === "conflict") {
+      // 失败/409 只有在没有更新保存排队时才会真正回滚；回滚是否发生以界面上的
+      // 快捷入口是否恢复为准，不能无条件向用户宣称“已回退”。
+      const viewAfter = views.value.find((view) => view.id === importViewId)
+      const widgetAfter = viewAfter?.widgets.find((widget) => widget.id === target.id)
+      const linksAfter = Array.isArray(widgetAfter?.config?.links) ? widgetAfter.config.links : []
+      const rolledBack = isNew
+        ? !widgetAfter
+        : JSON.stringify(linksAfter) === previousQuickLinksJson
+      const title = rolledBack
+        ? outcome === "conflict"
+          ? "保存被拦截，本次收藏导入已回退：工作台布局已被其他窗口更新，请先加载最新布局后再试"
+          : "保存失败，本次收藏导入已回退；请先点击上方「重试加载布局」后再试"
+        : outcome === "conflict"
+          ? "保存被拦截，本次收藏导入未回退，当前布局仍可能包含导入结果：工作台布局已被其他窗口更新，请先加载最新布局后再试"
+          : "保存失败，本次收藏导入未回退，当前布局仍可能包含导入结果；请先点击上方「重试加载布局」后再试"
+      showToast({
+        title,
+        type: "error",
+      })
+      return
+    }
+  }
+
+  let title = `已将 ${merged.addedCount} 个收藏加入快捷入口`
+  if (merged.duplicateCount > 0) title += `，${merged.duplicateCount} 个已存在`
+  if (merged.overflowCount > 0) title += `，${merged.overflowCount} 个因超过 ${WORKBENCH_MAX_QUICK_LINKS} 条未加入`
+  showToast({ title, type: merged.overflowCount > 0 ? "warning" : "success" })
+}
+
+function navigateQuickLink(url: string, newTab: boolean) {
+  const trimmed = String(url || "").trim()
+  if (!isSafeWorkbenchQuickLinkUrl(trimmed)) {
+    showToast({ title: "链接地址不安全或格式无效，已拦截跳转", type: "error" })
+    return
+  }
+  if (
+    newTab ||
+    /^https?:\/\//i.test(trimmed) ||
+    trimmed.startsWith("/s/") ||
+    trimmed.startsWith("/share/")
+  ) {
+    window.open(trimmed, "_blank", "noopener,noreferrer")
+    return
+  }
+  router.push(trimmed)
 }
 
 function openAgent(agent: WorkbenchAgent) {
@@ -941,10 +2112,14 @@ function openScenarios() {
 
 onMounted(() => {
   window.addEventListener("beforeunload", handleBeforeUnload)
-  void Promise.all([load(), loadLayout()])
+  window.addEventListener("keydown", handleWorkbenchKeydown)
+  window.addEventListener("storage", handleWorkbenchStorage)
+  void Promise.all([load(), loadLayout(), loadMyWorkbenchTemplates()])
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener("beforeunload", handleBeforeUnload)
+  window.removeEventListener("keydown", handleWorkbenchKeydown)
+  window.removeEventListener("storage", handleWorkbenchStorage)
 })
 </script>

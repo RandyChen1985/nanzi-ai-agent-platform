@@ -720,3 +720,390 @@ def test_restore_versions_from_trash_returns_bool_and_handles_long_original_name
     )
     assert restored is True
     assert len(list_file_versions(long_path)) == 1
+
+
+def test_deferred_prune_keeps_history_beyond_limit_until_called(space):
+    """`prune=False` 留给批量写入：成功后再统一清理，失败路径不提前丢历史。"""
+    from app.utils.fs_versions import (
+        DEFAULT_MAX_VERSIONS_PER_FILE,
+        backup_team_file_before_overwrite,
+        list_file_versions,
+        prune_team_file_versions,
+    )
+
+    _slug, target = space()
+    for index in range(DEFAULT_MAX_VERSIONS_PER_FILE + 3):
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(f"v{index}")
+        backup_team_file_before_overwrite(target)
+
+    before = list_file_versions(target)
+    assert len(before) == DEFAULT_MAX_VERSIONS_PER_FILE
+
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write("准备覆盖")
+    backup_path = backup_team_file_before_overwrite(target, prune=False)
+    assert backup_path is not None
+
+    # 列举接口默认按 20 截断；验证延迟清理要看磁盘上的完整历史，显式放开 limit。
+    after_backup = list_file_versions(target, limit=100)
+    assert len(after_backup) == DEFAULT_MAX_VERSIONS_PER_FILE + 1
+    assert {item["version_id"] for item in before}.issubset(
+        {item["version_id"] for item in after_backup}
+    ), "延迟清理期间旧历史不能消失"
+
+    removed = prune_team_file_versions(
+        target, protect={os.path.basename(backup_path)}
+    )
+    assert removed == 1
+    after_prune = list_file_versions(target)
+    assert len(after_prune) == DEFAULT_MAX_VERSIONS_PER_FILE
+    assert os.path.basename(backup_path) in {
+        item["version_id"] for item in after_prune
+    }
+
+
+def test_backup_rejects_symlink_by_default_with_nofollow(space, tmp_path):
+    """默认 nofollow=True：团队路径末段为符号链接时必须拒绝跟随，不能把外部文件拷进 .versions。"""
+    from app.utils.fs_versions import (
+        VersionSourceChangedError,
+        backup_team_file_before_overwrite,
+        list_file_versions,
+    )
+
+    slug, sample_target = space()
+    external_secret = tmp_path / "external_secret.txt"
+    external_secret.write_text("SECRET-CONTENT", encoding="utf-8")
+    symlink_path = os.path.join(os.path.dirname(sample_target), "leak.txt")
+    os.symlink(str(external_secret), symlink_path)
+
+    with pytest.raises(VersionSourceChangedError, match="符号链接"):
+        backup_team_file_before_overwrite(symlink_path)
+    assert list_file_versions(symlink_path) == []
+
+    # 指向同空间内普通文件的软链同样必须被 nofollow 拦截（既不给 alias 建副本，也不给原文件加副本）
+    before_count = len(list_file_versions(sample_target, limit=100))
+    internal_link = os.path.join(os.path.dirname(sample_target), "alias.txt")
+    os.symlink(sample_target, internal_link)
+    with pytest.raises(VersionSourceChangedError, match="符号链接"):
+        backup_team_file_before_overwrite(internal_link)
+    assert len(list_file_versions(sample_target, limit=100)) == before_count
+    assert not any(
+        name.startswith("alias.txt.")
+        for name in os.listdir(_versions_dir(sample_target))
+    )
+
+
+def test_backup_validates_expected_stat_and_rejects_modified_or_missing_source(space):
+    """传入 expected_stat 时：匹配则正常备份，文件被改写或被删除则抛 VersionSourceChangedError。"""
+    from app.utils.fs_versions import (
+        VersionSourceChangedError,
+        backup_team_file_before_overwrite,
+        list_file_versions,
+    )
+
+    _slug, target = space()
+    st_before = os.lstat(target)
+    versions_before = len(list_file_versions(target, limit=100))
+
+    # stat 匹配：正常备份
+    created = backup_team_file_before_overwrite(target, expected_stat=st_before)
+    assert created is not None and os.path.isfile(created)
+    assert len(list_file_versions(target, limit=100)) == versions_before + 1
+
+    # 内容被修改（size 改变）：抛 VersionSourceChangedError，不新增备份
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write("修改后的更长正文内容")
+    with pytest.raises(VersionSourceChangedError, match="发生变化"):
+        backup_team_file_before_overwrite(target, expected_stat=st_before)
+    assert len(list_file_versions(target, limit=100)) == versions_before + 1
+
+    # 文件被删除：抛 VersionSourceChangedError
+    os.unlink(target)
+    with pytest.raises(VersionSourceChangedError, match="已不存在"):
+        backup_team_file_before_overwrite(target, expected_stat=st_before)
+
+
+def test_backup_raises_when_parent_escaped_team_space_with_expected_stat(space, tmp_path):
+    """父目录被替换为指向团队空间外部的软链且传了 expected_stat 时，必须抛 VersionSourceChangedError 而非静默 None。"""
+    from app.utils.fs_versions import (
+        VersionSourceChangedError,
+        backup_team_file_before_overwrite,
+    )
+
+    _slug, target = space()
+    st_before = os.lstat(target)
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    outside_file = outside_dir / os.path.basename(target)
+    outside_file.write_text("outside", encoding="utf-8")
+
+    parent_dir = os.path.dirname(target)
+    moved_parent = parent_dir + "-moved"
+    os.rename(parent_dir, moved_parent)
+    os.symlink(str(outside_dir), parent_dir, target_is_directory=True)
+    try:
+        with pytest.raises(VersionSourceChangedError, match="不在当前团队空间内"):
+            backup_team_file_before_overwrite(target, expected_stat=st_before)
+    finally:
+        os.unlink(parent_dir)
+        os.rename(moved_parent, parent_dir)
+
+
+def test_restore_file_version_maps_source_changed_to_versions_io_error(space, monkeypatch):
+    """restore_file_version 遇到 VersionSourceChangedError 时必须映射为 VersionsIOError。"""
+    from app.utils import fs_versions
+
+    _slug, target = space()
+    oldest = fs_versions.list_file_versions(target)[-1]
+
+    def raise_changed(*args, **kwargs):
+        raise fs_versions.VersionSourceChangedError("源文件变为符号链接")
+
+    monkeypatch.setattr(fs_versions, "backup_team_file_before_overwrite", raise_changed)
+    with pytest.raises(fs_versions.VersionsIOError) as excinfo:
+        fs_versions.restore_file_version(target, oldest["version_id"])
+    assert isinstance(excinfo.value.__cause__, fs_versions.VersionSourceChangedError)
+
+
+@pytest.mark.asyncio
+async def test_fs_endpoints_map_version_source_changed_to_409(space, monkeypatch):
+    """/fs/write 与 /fs/versions/restore 遇到 VersionSourceChangedError 时均返回 HTTP 409。"""
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints import fs as fs_endpoint
+    from app.utils import fs_versions
+
+    slug, target = space()
+    writer = _user_info(slug, "write")
+    oldest = fs_versions.list_file_versions(target)[-1]
+
+    def raise_changed(*args, **kwargs):
+        raise fs_versions.VersionSourceChangedError("目标文件已变为符号链接")
+
+    monkeypatch.setattr(fs_versions, "backup_team_file_before_overwrite", raise_changed)
+
+    with pytest.raises(HTTPException) as write_exc:
+        await fs_endpoint.write_file(
+            fs_endpoint.FileWriteRequest(path=target, content="新内容"),
+            user_info=writer,
+            db=None,  # type: ignore[arg-type]
+        )
+    assert write_exc.value.status_code == 409
+
+    with pytest.raises(HTTPException) as restore_exc:
+        await fs_endpoint.restore_file_version(
+            fs_endpoint.VersionRestoreRequest(
+                path=target, version_id=str(oldest["version_id"])
+            ),
+            user_info=writer,
+        )
+    assert restore_exc.value.status_code == 409
+
+
+def test_team_write_lock_hardening_uid_dir_reentrant_and_symlink_fail_closed(
+    tmp_path, monkeypatch
+):
+    """验证锁目录 UID 隔离、同线程 RLock 可重入不死锁、多文件排序锁及软链锁目录 fail-closed。"""
+    from app.utils import team_write_guard
+
+    lock_dir = team_write_guard._team_write_lock_dir()
+    if hasattr(os, "getuid"):
+        assert lock_dir.endswith(f"nanzi-team-write-locks-{os.getuid()}")
+
+    file_a = str(tmp_path / "a.txt")
+    file_b = str(tmp_path / "b.txt")
+
+    # 同线程嵌套加锁不自死锁
+    with team_write_guard.team_file_write_lock(file_a):
+        with team_write_guard.team_file_write_lock(file_a):
+            with team_write_guard.team_files_write_lock([file_b, file_a]):
+                pass
+    assert team_write_guard._TEAM_WRITE_LOCKS == {}
+
+    # 锁目录被预置成符号链接时拒绝跟随，并且必须 fail-closed 抛错（不能再静默降级）。
+    real_dir = tmp_path / "real-lock-target"
+    real_dir.mkdir()
+    symlink_lock_dir = tmp_path / "evil-lock-dir"
+    symlink_lock_dir.symlink_to(real_dir, target_is_directory=True)
+    monkeypatch.setattr(
+        team_write_guard, "_team_write_lock_dir", lambda: str(symlink_lock_dir)
+    )
+    with pytest.raises(team_write_guard.TeamWriteLockError):
+        with team_write_guard.team_file_write_lock(file_a):
+            pass
+    assert list(real_dir.iterdir()) == [], "严禁跟随锁目录软链在目标目录创建锁文件"
+    assert team_write_guard._TEAM_WRITE_LOCKS == {}
+
+
+def test_team_write_lock_batch_is_bounded_by_stripe_count(tmp_path):
+    """大批量目标文件只占固定数量的锁条带，不按文件数打开 fd。"""
+    from app.utils import team_write_guard
+
+    paths = [str(tmp_path / f"file-{index}.txt") for index in range(2000)]
+    expected_stripes = {
+        team_write_guard._team_stripe_for_path(path) for path in paths
+    }
+    with team_write_guard.team_files_write_lock(paths):
+        assert set(team_write_guard._TEAM_WRITE_LOCKS) == expected_stripes
+        assert (
+            len(team_write_guard._TEAM_WRITE_LOCKS)
+            <= team_write_guard._TEAM_WRITE_LOCK_STRIPE_COUNT
+        )
+    assert team_write_guard._TEAM_WRITE_LOCKS == {}
+
+
+@pytest.mark.asyncio
+async def test_async_team_write_lock_serializes_different_tasks(tmp_path):
+    """同一事件循环里的两个协程不能因为共享线程而被误判为重入。"""
+    import asyncio
+
+    from app.utils.team_write_guard import team_file_write_lock_async
+
+    target = str(tmp_path / "doc.md")
+    events: list[str] = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def holder() -> None:
+        async with team_file_write_lock_async(target):
+            events.append("holder-enter")
+            entered.set()
+            await release.wait()
+            events.append("holder-exit")
+
+    async def waiter() -> None:
+        async with team_file_write_lock_async(target):
+            events.append("waiter-enter")
+
+    holder_task = asyncio.create_task(holder())
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    waiter_task = asyncio.create_task(waiter())
+    await asyncio.sleep(0.05)
+    assert events == ["holder-enter"], "持锁期间另一个协程不得进入"
+
+    release.set()
+    await asyncio.wait_for(
+        asyncio.gather(holder_task, waiter_task), timeout=2
+    )
+    assert events == ["holder-enter", "holder-exit", "waiter-enter"]
+
+
+@pytest.mark.asyncio
+async def test_fs_write_rechecks_under_lock_and_does_not_resurrect_deleted_file(
+    space, monkeypatch
+):
+    """/fs/write 在锁内重新核对目标；文件已被删除时返回 409，不能重新创建。"""
+    import contextlib
+
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints import fs as fs_endpoint
+    from app.utils import team_write_guard
+
+    slug, target = space()
+    writer = _user_info(slug, "write")
+    real_lock = team_write_guard.team_file_write_lock
+
+    @contextlib.contextmanager
+    def delete_then_lock(path: str):
+        # 模拟「预检读取之后、真正拿锁之前」目标被另一个请求删除。
+        os.unlink(path)
+        with real_lock(path):
+            yield
+
+    monkeypatch.setattr(team_write_guard, "team_file_write_lock", delete_then_lock)
+    with pytest.raises(HTTPException) as excinfo:
+        await fs_endpoint.write_file(
+            fs_endpoint.FileWriteRequest(path=target, content="新内容"),
+            user_info=writer,
+            db=None,  # type: ignore[arg-type]
+        )
+    assert excinfo.value.status_code == 409
+    assert not os.path.lexists(target), "已删除的文件不能被写入请求复活"
+
+
+def test_restore_preserves_target_permission_mode(space):
+    """回滚替换目标时必须保留当前目标的权限位，不能沿用版本副本的 mode。"""
+    import stat
+
+    from app.utils.fs_versions import list_file_versions, restore_file_version
+
+    _slug, target = space()
+    os.chmod(target, 0o640)
+    oldest = list_file_versions(target)[-1]
+
+    restore_file_version(target, oldest["version_id"])
+
+    assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
+
+
+def test_version_like_user_file_is_not_listed_or_pruned(space):
+    """真实目录里的「历史命名」普通文件不属于 .versions，绝不能列出或清理。"""
+    from app.utils.fs_versions import list_file_versions, prune_team_file_versions
+
+    _slug, target = space()
+    suspicious = os.path.join(
+        os.path.dirname(target),
+        f"{os.path.basename(target)}.20991231-235959",
+    )
+    with open(suspicious, "w", encoding="utf-8") as handle:
+        handle.write("用户自己的文件")
+
+    version_ids = {
+        str(item["version_id"]) for item in list_file_versions(target)
+    }
+    assert os.path.basename(suspicious) not in version_ids
+    prune_team_file_versions(target)
+    assert os.path.isfile(suspicious)
+
+
+@pytest.mark.asyncio
+async def test_fs_write_rejects_in_place_change_during_original_read(
+    space, monkeypatch
+):
+    """读取期间被原地改写时，前后 fstat 不一致必须返回 409，不能把混合内容写回去。"""
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints import fs as fs_endpoint
+    from app.utils.fs_versions import list_file_versions
+
+    slug, target = space()
+    writer = _user_info(slug, "write")
+    versions_before = len(list_file_versions(target))
+    real_fdopen = os.fdopen
+
+    class MutatingReadHandle:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self._inner.__exit__(*args)
+
+        def fileno(self):
+            return self._inner.fileno()
+
+        def read(self, size=-1):
+            data = self._inner.read(size)
+            with open(target, "ab") as handle:
+                handle.write(b"X")
+            return data
+
+    def mutating_fdopen(fd, mode="r", *args, **kwargs):
+        return MutatingReadHandle(real_fdopen(fd, mode, *args, **kwargs))
+
+    monkeypatch.setattr(fs_endpoint.os, "fdopen", mutating_fdopen)
+    with pytest.raises(HTTPException) as excinfo:
+        await fs_endpoint.write_file(
+            fs_endpoint.FileWriteRequest(path=target, content="新内容"),
+            user_info=writer,
+            db=None,  # type: ignore[arg-type]
+        )
+
+    assert excinfo.value.status_code == 409
+    assert open(target, encoding="utf-8").read() == "当前版X"
+    assert len(list_file_versions(target)) == versions_before

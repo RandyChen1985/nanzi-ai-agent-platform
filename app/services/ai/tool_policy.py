@@ -352,8 +352,19 @@ _KNOWN_TOOL_METADATA: Mapping[str, ToolMetadata] = {
         nudge_mode="explicit",
     ),
     # 工作区 → 团队空间的整目录复制。副作用落在**团队共享目录**（影响所有人可见范围），
-    # 所以 confirmation=ask；同一个源复制两次会产生带后缀的第二份（不覆盖），故非幂等。
+    # 所以 confirmation=ask；默认同一个源复制两次会产生带后缀的第二份（不覆盖），
+    # overwrite=true 时每次都往 .versions 多留一份历史，故非幂等。
     "copy_to_team_space": ToolMetadata(
+        capability="local_file",
+        source="user_file",
+        freshness="current_turn",
+        side_effect="write",
+        confirmation="ask",
+        idempotent="no",
+        nudge_mode="explicit",
+    ),
+    # 团队文本文件的片段补丁：与 copy_to_team_space 同属团队写入口。
+    "apply_team_patch": ToolMetadata(
         capability="local_file",
         source="user_file",
         freshness="current_turn",

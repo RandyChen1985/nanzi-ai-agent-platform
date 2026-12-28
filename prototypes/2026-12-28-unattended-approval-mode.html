@@ -1,0 +1,1049 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="prototype-kind" content="交互原型">
+<title>AI 执行审批 · 新增「无人值守」模式并设为定时任务默认</title>
+<style>
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;background:#f2f5f9;color:#1b2839;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    font-size:13px;line-height:1.6;-webkit-font-smoothing:antialiased;
+  }
+  button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+  [hidden]{display:none!important}
+  :focus-visible{outline:2px solid #1677ff;outline-offset:2px;border-radius:4px}
+
+  :root{
+    --ink:#172235;--ink2:#4d5c70;--muted:#7c8a9e;--faint:#a3afc0;
+    --line:#e2e8f0;--line2:#edf1f6;--bg:#f2f5f9;--card:#fff;
+    --blue:#1677ff;--blue-dark:#0e5bd6;--blue-bg:#eaf3ff;--blue-line:#bfdcff;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  }
+
+  /* 四档模式的语义色 */
+  .tone-ask{--tone:#9a6409;--tone-bg:#fff8e6;--tone-line:#efd69e}
+  .tone-allow{--tone:#1157c0;--tone-bg:#eaf3ff;--tone-line:#bdd9ff}
+  .tone-unattended{--tone:#b52231;--tone-bg:#fff1f2;--tone-line:#f3c0c6}
+  .tone-deny{--tone:#4b5768;--tone-bg:#f1f4f8;--tone-line:#cfd8e3}
+
+  .page{width:min(1240px,100%);margin:0 auto;padding:30px 26px 72px}
+
+  /* ── hero ── */
+  .hero{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:34px;align-items:end;padding:8px 0 22px}
+  .hero-top{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+  .crumb{font-size:11.5px;font-weight:700;color:#64748b;letter-spacing:.04em}
+  .proto-flag{font-size:10.5px;font-weight:700;color:#516378;background:#fff;border:1px solid #d6e0ec;border-radius:999px;padding:2px 9px}
+  h1{margin:0;font-size:40px;line-height:1.2;letter-spacing:-.03em;font-weight:760}
+  .lede{margin:15px 0 0;max-width:660px;font-size:14.5px;line-height:1.8;color:var(--ink2)}
+  .lede b{color:var(--ink);font-weight:750}
+  .hero-side{border-left:1px solid var(--line);padding-left:24px}
+  .ladder-label{font-size:10.5px;font-weight:700;color:var(--faint);margin-bottom:8px}
+  .ladder-row{display:flex;gap:9px;align-items:flex-start;padding:5px 0}
+  .ladder-row>span{width:30px;flex:none;font-size:10.5px;font-weight:700;color:var(--muted);padding-top:3px}
+  .ladder-pills{display:flex;flex-wrap:wrap;gap:4px}
+  .ladder-pills i{font-style:normal;font-size:10.5px;font-weight:650;padding:2px 8px;border-radius:5px;background:#fff;border:1px solid var(--line);color:#57677a}
+  .ladder-pills i.hot{background:#fff1f2;border-color:#f3c0c6;color:#b52231}
+  .ladder-count{margin-top:9px;font-size:11px;color:var(--faint)}
+  .ladder-count b{font-size:22px;color:var(--ink);font-weight:760;letter-spacing:-.02em}
+
+  /* ── fact strip ── */
+  .facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:11px;margin-bottom:20px}
+  .fact{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px 11px;position:relative}
+  .fact.hot{border-color:#f3c0c6;background:linear-gradient(180deg,#fff8f8,#fff 70%)}
+  .fact-tag{display:inline-block;font-size:10px;font-weight:800;letter-spacing:.04em;color:var(--muted);margin-bottom:3px}
+  .fact.hot .fact-tag{color:#b52231}
+  .fact h3{margin:0 0 3px;font-size:13px;font-weight:720;color:var(--ink);letter-spacing:-.01em}
+  .fact p{margin:0;font-size:11px;line-height:1.6;color:var(--muted)}
+
+  /* ── tabs ── */
+  .tabbar{
+    position:sticky;top:0;z-index:80;display:flex;gap:0;align-items:stretch;
+    margin:0 -26px 18px;padding:0 26px;background:rgba(242,245,249,.93);
+    border-bottom:1px solid var(--line);backdrop-filter:blur(10px);
+  }
+  .tab{
+    padding:12px 15px 11px;font-size:12.5px;font-weight:650;color:var(--muted);
+    border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap;transition:color .12s;
+  }
+  .tab:hover{color:var(--ink)}
+  .tab.is-active{color:var(--blue-dark);border-bottom-color:var(--blue)}
+  .panel{display:none}
+  .panel.is-active{display:block}
+
+  .stage-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin:2px 0 13px}
+  .stage-head h2{margin:0 0 4px;font-size:18px;font-weight:750;letter-spacing:-.01em}
+  .stage-head p{margin:0;max-width:760px;font-size:12px;line-height:1.7;color:var(--muted)}
+  .stage-head p b{color:var(--ink2)}
+  .tap-tip{flex:none;font-size:11px;color:#506d8e;background:#eaf2fb;border:1px solid #cbdff5;border-radius:999px;padding:4px 10px}
+
+  /* ── mock window ── */
+  .window{background:#fff;border:1px solid #dbe3ed;border-radius:16px;box-shadow:0 18px 44px -28px rgba(28,55,90,.3)}
+  .window-bar{display:flex;align-items:center;gap:10px;padding:9px 15px;border-bottom:1px solid var(--line2);background:#fbfcfe;border-radius:16px 16px 0 0}
+  .dots{display:flex;gap:5px}
+  .dots i{width:8px;height:8px;border-radius:50%;background:#dbe3ec}
+  .window-title{font-size:11px;color:var(--muted);font-weight:600}
+  .window-tag{margin-left:auto;font-size:10px;color:var(--faint);border:1px solid var(--line);border-radius:999px;padding:1px 7px}
+
+  /* ── task form ── */
+  .task-modal{display:grid;grid-template-columns:minmax(0,1fr) 302px}
+  .task-form{padding:16px 24px 20px;min-width:0}
+  .modal-head{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:13px}
+  .modal-head h3{margin:0;font-size:17px;font-weight:760;letter-spacing:-.01em}
+  .modal-head p{margin:2px 0 0;font-size:11.5px;color:var(--muted)}
+  .x-btn{color:var(--faint);font-size:16px;line-height:1;padding:2px 5px}
+  .x-btn:hover{color:var(--ink2)}
+
+  .fld{margin-bottom:11px}
+  .fld>label,.fld>.fld-label{display:block;margin-bottom:4px;font-size:11.5px;font-weight:700;color:#3e4d60}
+  .fld input[type=text],.fld textarea{
+    width:100%;border:1px solid var(--line);border-radius:9px;padding:6px 10px;
+    font:inherit;font-size:12px;line-height:1.55;color:#334256;background:#fff;resize:none;
+  }
+  .fld textarea{display:block}
+  .fld input[readonly],.fld textarea[readonly]{background:#fbfcfe}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .pseudo-input{display:flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:9px;padding:6px 10px;font-size:12px;color:#334256;background:#fff}
+  .pseudo-input .sub{margin-left:auto;font-size:10.5px;color:var(--faint)}
+
+  .agent-pick{display:flex;align-items:center;gap:9px;border:1px solid var(--line);border-radius:9px;padding:6px 10px}
+  .agent-av{width:26px;height:26px;border-radius:8px;background:#eef5ff;border:1px solid #d3e4fa;display:flex;align-items:center;justify-content:center;font-weight:760;font-size:12px;color:#2f6cc0}
+  .agent-pick strong{display:block;font-size:12px;font-weight:700}
+  .agent-pick small{display:block;font-size:10px;color:var(--faint);margin-top:-1px}
+  .agent-pick .switch{margin-left:auto;font-size:10.5px;color:var(--faint)}
+
+  .chipsbar{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+  .pick{
+    display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 9px;
+    border:1px solid var(--line);border-radius:999px;background:#fff;color:#526277;
+    font-size:11px;font-weight:650;transition:border-color .12s,background .12s;
+  }
+  .pick:hover{border-color:#c5d3e4}
+  .pick svg{width:13px;height:13px;flex:none}
+  .pick .chev{width:11px;height:11px;color:var(--faint)}
+
+  .approval-wrap{position:relative;display:inline-block}
+  .approval-chip{border-color:var(--tone-line);background:var(--tone-bg);color:var(--tone)}
+  .approval-chip:hover{border-color:var(--tone-line);background:var(--tone-bg)}
+
+  .approval-menu{
+    position:absolute;top:calc(100% + 7px);left:0;z-index:120;width:330px;
+    background:#fff;border:1px solid #cfdae8;border-radius:12px;box-shadow:0 18px 46px -12px rgba(15,38,67,.32);
+    padding:5px;
+  }
+  .menu-head{display:flex;justify-content:space-between;align-items:baseline;padding:5px 8px 6px;font-size:10.5px;font-weight:700;color:var(--muted)}
+  .menu-head span:last-child{font-weight:500;color:var(--faint);font-size:10px}
+  .mode-opt{display:block;width:100%;text-align:left;border-radius:8px;padding:7px 8px;border:1px solid transparent}
+  .mode-opt:hover{background:#f5f8fc}
+  .mode-opt.is-checked{background:#f2f7ff;border-color:#d9e7fb}
+  .mo-head{display:flex;align-items:center;gap:5px}
+  .mo-name{font-size:12px;font-weight:700;color:#26364c}
+  .mode-opt.is-checked .mo-name{color:var(--blue-dark)}
+  .mode-opt.mo-new .mo-name{color:#b52231}
+  .mo-tick{margin-left:auto;font-size:11px;color:var(--blue);font-weight:800;visibility:hidden}
+  .mode-opt.is-checked .mo-tick{visibility:visible}
+  .mo-desc{display:block;margin-top:1px;font-size:10.5px;line-height:1.55;color:var(--muted)}
+  .b-new,.b-default{font-style:normal;font-size:9.5px;font-weight:800;border-radius:4px;padding:0 4px;line-height:1.6}
+  .b-new{background:#fff1f2;color:#b52231;border:1px solid #f3c0c6}
+  .b-default{background:#eef4fb;color:#4c6b8e;border:1px solid #d3e0ef}
+  .mode-hint{margin-top:8px;border:1px solid var(--tone-line);background:var(--tone-bg);color:var(--tone);
+    border-radius:8px;padding:7px 10px;font-size:11px;line-height:1.62}
+  .mode-hint b{font-weight:760}
+
+  .task-side{border-left:1px solid var(--line2);background:#fafcff;padding:16px 17px 14px;border-radius:0 0 16px 0}
+  .side-title{font-size:11px;font-weight:750;color:var(--muted);letter-spacing:.02em;margin-bottom:9px}
+  .sum-list{margin:0 0 13px;padding:0;display:grid;gap:7px}
+  .sum-list>div{display:flex;align-items:baseline;gap:9px;font-size:11px}
+  .sum-list dt{width:52px;flex:none;margin:0;color:var(--faint)}
+  .sum-list dd{margin:0;min-width:0;color:#334256;font-weight:650;word-break:break-word}
+  .mono{font-family:var(--mono);font-size:10.5px;letter-spacing:-.02em}
+  .date-chip{display:inline-block;background:#edf9f4;border:1px solid #c3ead8;color:#0b7357;border-radius:4px;padding:0 5px;font-weight:700}
+
+  .side-approval{border:1px solid var(--tone-line);background:var(--tone-bg);border-radius:10px;padding:9px 10px;margin-bottom:9px}
+  .side-approval .lab{font-size:10px;font-weight:700;color:var(--tone);opacity:.75}
+  .side-approval .val{margin-top:1px;font-size:15px;font-weight:780;color:var(--tone);letter-spacing:-.01em}
+  .side-approval .sub{margin-top:1px;font-size:10px;color:var(--tone);opacity:.8}
+  .side-note{border:1px solid var(--tone-line);background:#fff;color:var(--tone);border-radius:8px;padding:7px 9px;font-size:10.5px;line-height:1.62;margin-bottom:8px}
+  .side-fine{margin:0;font-size:10px;line-height:1.65;color:var(--faint)}
+
+  .window-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid var(--line2);padding:10px 18px;border-radius:0 0 16px 16px;background:#fbfdfe}
+  .foot-left{font-size:10.5px;color:var(--muted)}
+  .foot-left b{color:var(--ink2)}
+  .foot-actions{display:flex;gap:7px}
+  .btn{border:1px solid var(--line);border-radius:8px;padding:5px 14px;background:#fff;font-size:11.5px;font-weight:650;color:#526277}
+  .btn:hover{background:#f7f9fc}
+  .btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+  .btn.primary:hover{background:var(--blue-dark)}
+  .btn.danger{background:#c9253a;border-color:#c9253a;color:#fff}
+  .btn.danger:hover{background:#a91d30}
+
+  .note-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:11px;margin-top:16px}
+  .note-card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .note-card h4{margin:0 0 4px;font-size:11.5px;font-weight:750;color:#31445d}
+  .note-card p{margin:0;font-size:10.5px;line-height:1.7;color:var(--muted)}
+  .note-card p+p{margin-top:4px}
+
+  /* ── chat ── */
+  .chat-layout{display:grid;grid-template-columns:minmax(0,1fr) 292px;gap:16px;align-items:start}
+  .chat-frame{overflow:visible}
+  .chat-body{padding:16px 20px 18px}
+  .msg{display:flex;gap:8px;margin-bottom:10px;font-size:12px;line-height:1.65}
+  .msg.user{justify-content:flex-end}
+  .msg.user .bubble{max-width:76%;background:#eaf3ff;border:1px solid #d3e4fa;border-radius:11px 11px 3px 11px;padding:7px 11px;color:#29465f}
+  .msg.ai{align-items:flex-start}
+  .ai-avatar{width:23px;height:23px;flex:none;border-radius:8px;background:#172235;color:#fff;font-size:12px;display:flex;align-items:center;justify-content:center}
+  .msg.ai .bubble{max-width:82%;color:#43536a}
+
+  .composer{border:1px solid #cfdae8;border-radius:13px;background:#fff;box-shadow:0 8px 22px -18px rgba(24,56,93,.35);padding:8px 10px 7px}
+  .composer-input{font-size:12px;color:#39495e;padding:1px 1px 8px}
+  .composer-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+  .plus{width:26px;height:26px;border:1px solid var(--line);border-radius:8px;color:var(--faint);font-size:15px;line-height:1;display:inline-flex;align-items:center;justify-content:center}
+  .spring{flex:1}
+  .send{width:28px;height:28px;border-radius:9px;background:var(--blue);color:#fff;font-size:15px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+  .composer-meta{margin:7px 2px 0;font-size:10.5px;color:var(--faint)}
+  .composer-meta b{color:var(--ink2);font-weight:650}
+
+  .chat-side{background:#fff;border:1px solid var(--line);border-radius:13px;padding:13px 15px}
+  .chat-side h3{margin:0 0 7px;font-size:12px;font-weight:750}
+  .chat-side ul{margin:0 0 10px;padding:0;list-style:none;display:grid;gap:6px}
+  .chat-side li{font-size:10.5px;line-height:1.65;color:var(--muted)}
+  .chat-side li b{color:#3e5169;font-weight:700}
+
+  .phone{border:1px solid #d8e1ec;border-radius:13px;background:#f7fafd;padding:7px 9px 8px;margin-top:8px}
+  .phone-cap{display:flex;align-items:center;justify-content:space-between;font-size:9.5px;color:var(--faint);margin-bottom:6px}
+  .phone-input{border:1px solid #d6e1ee;border-radius:10px;background:#fff;padding:6px 7px;font-size:10px;color:#4b5b6f}
+  .phone-row{display:flex;align-items:center;gap:4px;margin-top:5px}
+  .phone-pill{font-size:9.5px;font-weight:700;border-radius:999px;padding:1px 7px;border:1px solid var(--line);color:var(--muted);background:#fff}
+  .phone-chip{font-size:9.5px;font-weight:750;border:1px solid var(--tone-line);border-radius:999px;padding:1px 8px;background:var(--tone-bg);color:var(--tone)}
+  .phone-send{margin-left:auto;color:var(--blue);font-size:12px}
+
+  /* ── simulator ── */
+  .sim-card{background:#fff;border:1px solid var(--line);border-radius:13px;overflow:hidden}
+  .sim-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:11px 15px;border-bottom:1px solid var(--line2);background:#fbfcfe}
+  .sim-bar-label{font-size:11px;font-weight:750;color:var(--muted)}
+  .sim-modes{display:flex;flex-wrap:wrap;gap:4px}
+  .sim-mode{padding:3px 12px;border:1px solid var(--line);border-radius:999px;font-size:11px;font-weight:650;color:#526277;background:#fff}
+  .sim-mode:hover{border-color:#c4d3e5}
+  .sim-mode.is-on{background:#172235;border-color:#172235;color:#fff}
+  .sim-summary{padding:8px 15px;border-bottom:1px solid var(--line2);font-size:11.5px;color:var(--muted)}
+  .sim-summary b{color:var(--ink);font-weight:750}
+  .sim-summary .st{font-weight:750}
+  .sim-summary .s-run{color:#0b7357}
+  .sim-summary .s-ask{color:#9a6409}
+  .sim-summary .s-deny{color:#b52231}
+
+  .sim-row{display:grid;grid-template-columns:minmax(0,1fr) 122px;align-items:center;gap:12px;padding:8px 15px;border-bottom:1px solid var(--line2)}
+  .sim-row:last-child{border-bottom:0}
+  .sim-row:nth-child(even){background:#fcfdfe}
+  .sim-scenario b{display:block;font-size:11.5px;font-weight:650;color:#32455d}
+  .sim-scenario span{display:block;font-size:10px;color:var(--faint);margin-top:1px}
+  .sim-result{display:flex;justify-content:flex-start}
+  .res{display:inline-flex;align-items:center;gap:4px;border-radius:5px;border:1px solid;font-size:10.5px;font-weight:700;padding:1px 8px;white-space:nowrap}
+  .res::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+  .res-run{color:#0b7357;background:#ecfbf4;border-color:#b9e8d4}
+  .res-ask{color:#9a6409;background:#fff7e3;border-color:#efd38d}
+  .res-deny{color:#b52231;background:#fff0f1;border-color:#f0bdc3}
+  .sim-foot{margin:0;padding:8px 15px 10px;font-size:10px;line-height:1.6;color:var(--faint);border-top:1px solid var(--line2)}
+
+  .flow{margin-top:15px;background:#fff;border:1px solid var(--line);border-radius:13px;padding:13px 16px}
+  .flow h3{margin:0 0 8px;font-size:12px;font-weight:750}
+  .flow ol{margin:0;padding-left:19px;display:grid;gap:5px}
+  .flow li{font-size:11px;color:var(--muted);line-height:1.65}
+  .flow li b{color:#32455d;font-weight:700}
+
+  /* ── notes ── */
+  .notes-grid{display:grid;grid-template-columns:1fr 1fr;gap:13px}
+  .ncard{background:#fff;border:1px solid var(--line);border-radius:13px;padding:14px 17px}
+  .ncard h3{margin:0 0 7px;font-size:13px;font-weight:750}
+  .ncard ul,.ncard ol{margin:0;padding-left:17px;display:grid;gap:5px}
+  .ncard li{font-size:11.5px;line-height:1.7;color:var(--muted)}
+  .ncard li b{color:#33465e;font-weight:700}
+  .ncard code{font-family:var(--mono);font-size:10.5px;background:#f1f5f9;border-radius:4px;padding:0 4px;color:#3f5165}
+  .ncard.decide{border-color:#efd69e;background:#fffdf7}
+  .ncard.decide h3{color:#80570b}
+  .qnum{font-weight:800;color:#9a6409}
+
+  .where{margin-top:15px;background:#fff;border:1px solid var(--line);border-radius:13px;padding:13px 17px}
+  .where h3{margin:0 0 7px;font-size:12px;font-weight:750}
+  .where .grid{display:grid;grid-template-columns:1fr 1fr;gap:5px 24px}
+  .where p{margin:0;font-size:10.5px;line-height:1.65;color:var(--muted)}
+  .where code{font-family:var(--mono);font-size:10px;background:#f1f5f9;border-radius:3px;padding:0 3px;color:#42566c}
+
+  /* ── confirm overlay ── */
+  .overlay{position:fixed;inset:0;z-index:300;background:rgba(15,26,42,.38);display:flex;align-items:center;justify-content:center;padding:20px}
+  .confirm{width:min(440px,100%);background:#fff;border-radius:15px;padding:21px 23px 18px;box-shadow:0 28px 60px -20px rgba(6,19,38,.5)}
+  .confirm-mark{width:32px;height:32px;border-radius:9px;background:#fff1f2;border:1px solid #f3c0c6;color:#b52231;font-weight:800;font-size:18px;display:flex;align-items:center;justify-content:center;margin-bottom:9px}
+  .confirm h2{margin:0 0 4px;font-size:17px;font-weight:760;letter-spacing:-.01em}
+  .confirm p{margin:0 0 8px;font-size:12px;line-height:1.7;color:var(--muted)}
+  .confirm ul{margin:0 0 13px;padding:0;list-style:none;display:grid;gap:4px}
+  .confirm li{font-size:11px;line-height:1.6;color:#4d5d71;padding-left:14px;position:relative}
+  .confirm li::before{content:"";position:absolute;left:2px;top:7px;width:4px;height:4px;border-radius:50%;background:#c6d0de}
+  .confirm-actions{display:flex;justify-content:flex-end;gap:8px}
+  .confirm-actions .btn{padding:6px 16px;font-size:12px}
+
+  /* ── responsive ── */
+  @media (max-width:980px){
+    .hero{grid-template-columns:1fr;gap:16px}
+    .hero-side{border-left:none;border-top:1px solid var(--line);padding-left:0;padding-top:12px}
+    .facts{grid-template-columns:repeat(2,1fr)}
+    .task-modal{grid-template-columns:1fr}
+    .task-side{border-left:none;border-top:1px solid var(--line2);border-radius:0 0 16px 16px}
+    .chat-layout{grid-template-columns:1fr}
+    .notes-grid{grid-template-columns:1fr}
+    .where .grid{grid-template-columns:1fr}
+  }
+  @media (max-width:640px){
+    .page{padding:22px 14px 56px}
+    .tabbar{margin:0 -14px 16px;padding:0 14px;overflow-x:auto}
+    h1{font-size:29px}
+    .lede{font-size:13px}
+    .facts{grid-template-columns:1fr}
+    .stage-head{display:block}
+    .tap-tip{display:inline-block;margin-top:7px}
+    .task-form{padding:14px 14px 16px}
+    .grid2{grid-template-columns:1fr}
+    .approval-menu{width:min(330px,calc(100vw - 30px));left:-8px}
+    .window-foot{padding:9px 12px;display:block}
+    .foot-actions{justify-content:flex-end;margin-top:5px}
+    .sim-row{grid-template-columns:minmax(0,1fr) auto}
+    .chat-body{padding:12px 12px 13px}
+    .chat-side{padding:12px}
+  }
+  @media (prefers-reduced-motion:reduce){
+    html{scroll-behavior:auto}
+    *{transition:none!important;animation:none!important}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header class="hero">
+    <div class="hero-copy">
+      <div class="hero-top">
+        <span class="crumb">AI 执行审批 / 模式提案</span>
+        <span class="proto-flag">原型 · 未实现</span>
+      </div>
+      <h1>新增「无人值守」审批模式</h1>
+      <p class="lede">
+        「自动批准」遇到删除保护、浏览器提交确认时，仍然会停下来等人。定时任务等不到人，就会卡住甚至失败。
+        新增第四档 <b>无人值守</b>：跳过全部人工确认，并成为新建定时任务的默认值。
+      </p>
+    </div>
+    <aside class="hero-side" aria-label="审批模式档位概览">
+      <div class="ladder-label">审批模式档位</div>
+      <div class="ladder-row">
+        <span>现有</span>
+        <div class="ladder-pills"><i>请求批准</i><i>自动批准</i><i>拒绝执行</i></div>
+      </div>
+      <div class="ladder-row">
+        <span>新增</span>
+        <div class="ladder-pills"><i class="hot">无人值守</i></div>
+      </div>
+      <div class="ladder-count"><b>3 → 4</b> 档</div>
+    </aside>
+  </header>
+
+  <section class="facts" aria-label="核心结论">
+    <article class="fact">
+      <span class="fact-tag">痛点</span>
+      <h3>自动批准 ≠ 不再确认</h3>
+      <p>删除保护、浏览器 guarded 仍会弹确认卡，定时任务会停在这里。</p>
+    </article>
+    <article class="fact hot">
+      <span class="fact-tag">新档</span>
+      <h3>无人值守</h3>
+      <p>不产生任何确认卡：原本要 ASK 的调用，直接执行。</p>
+    </article>
+    <article class="fact">
+      <span class="fact-tag">默认</span>
+      <h3>定时任务默认选中</h3>
+      <p>新建任务直接带「无人值守」；已创建的老任务不改。</p>
+    </article>
+    <article class="fact">
+      <span class="fact-tag">边界</span>
+      <h3>硬规则仍然拦截</h3>
+      <p>已禁用工具、命令黑名单、越权访问仍然直接拒绝。</p>
+    </article>
+  </section>
+
+  <nav class="tabbar" role="tablist" aria-label="原型分区">
+    <button class="tab is-active" role="tab" aria-selected="true" aria-controls="panel-task" data-tab="task">定时任务 · 新默认</button>
+    <button class="tab" role="tab" aria-selected="false" aria-controls="panel-chat" data-tab="chat">对话输入框</button>
+    <button class="tab" role="tab" aria-selected="false" aria-controls="panel-sim" data-tab="sim">四档判定模拟器</button>
+    <button class="tab" role="tab" aria-selected="false" aria-controls="panel-notes" data-tab="notes">口径与待确认</button>
+  </nav>
+
+  <!-- ════════════════════ 1. 定时任务 ════════════════════ -->
+  <section class="panel is-active" id="panel-task" role="tabpanel">
+    <div class="stage-head">
+      <div>
+        <h2>定时任务新建表单</h2>
+        <p>新建任务默认选中「<b>无人值守</b>」；审批按钮用红色盾牌标识，右侧摘要与风险提示同步说明。点开审批按钮可以切换模式。</p>
+      </div>
+      <span class="tap-tip">点击「无人值守 ▾」试试切换</span>
+    </div>
+
+    <div class="window">
+      <div class="window-bar">
+        <div class="dots"><i></i><i></i><i></i></div>
+        <span class="window-title">任务中心 / 新建定时任务</span>
+        <span class="window-tag">桌面 1440</span>
+      </div>
+
+      <div class="task-modal">
+        <div class="task-form">
+          <div class="modal-head">
+            <div>
+              <h3>新建定时任务</h3>
+              <p>按 Cron 周期自动执行，结果可直接发到指定渠道。</p>
+            </div>
+            <button class="x-btn" type="button" aria-label="关闭">✕</button>
+          </div>
+
+          <div class="fld">
+            <label>任务名称</label>
+            <input type="text" value="每日竞品价格巡检" readonly>
+          </div>
+
+          <div class="fld">
+            <span class="fld-label">执行大脑</span>
+            <div class="agent-pick">
+              <span class="agent-av">数</span>
+              <div><strong>数据分析专家</strong><small>DeepSeek-V4-Pro</small></div>
+              <span class="switch">切换</span>
+            </div>
+          </div>
+
+          <div class="fld">
+            <label>要做什么</label>
+            <textarea rows="2" readonly>每天 08:30 巡检三家竞品官网的在售价格与库存，生成对比日报；异常 SKU 单独列表并附来源链接。</textarea>
+          </div>
+
+          <div class="fld">
+            <label>输出有什么要求</label>
+            <input type="text" value="先给结论；异常 SKU 用表格列出；最后附数据来源链接。" readonly>
+          </div>
+
+          <div class="fld grid2">
+            <div>
+              <span class="fld-label">什么时候跑</span>
+              <div class="pseudo-input">每天 08:30 <span class="sub">Asia/Shanghai</span></div>
+            </div>
+            <div>
+              <span class="fld-label">下次运行</span>
+              <div class="pseudo-input"><span class="date-chip mono">12-29 08:30</span><span class="sub">还有 3 次</span></div>
+            </div>
+          </div>
+
+          <div class="fld">
+            <label>执行设置</label>
+            <div class="chipsbar">
+              <button class="pick" type="button">DeepSeek-V4-Pro ▾</button>
+
+              <div class="approval-wrap">
+                <button id="taskApprovalChip" class="pick approval-chip tone-unattended" type="button"
+                        aria-haspopup="menu" aria-expanded="false" aria-controls="taskApprovalMenu">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 3v5c0 4.3-2.8 8.2-7 9.6C7.8 19.2 5 15.3 5 11V6l7-3z"/>
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 11.7l2 2 4-4"/>
+                  </svg>
+                  <span class="chip-label">无人值守</span>
+                  <svg class="chev" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.17l3.71-3.94a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+                </button>
+
+                <div class="approval-menu" id="taskApprovalMenu" role="menu" aria-label="执行审批模式" hidden>
+                  <div class="menu-head"><span>执行审批模式</span><span>仅对本次任务生效</span></div>
+
+                  <button class="mode-opt" type="button" role="menuitemradio" data-task-option="ask" aria-checked="false">
+                    <span class="mo-head"><span class="mo-name">请求批准</span><span class="mo-tick">✓</span></span>
+                    <span class="mo-desc">写操作与需授权的工具调用，均需你确认后才会执行</span>
+                  </button>
+
+                  <button class="mode-opt" type="button" role="menuitemradio" data-task-option="allow" aria-checked="false">
+                    <span class="mo-head"><span class="mo-name">自动批准</span><span class="mo-tick">✓</span></span>
+                    <span class="mo-desc">自动执行工具调用，仅在系统判定为危险操作时拦截</span>
+                  </button>
+
+                  <button class="mode-opt mo-new" type="button" role="menuitemradio" data-task-option="unattended" aria-checked="true">
+                    <span class="mo-head">
+                      <span class="mo-name">无人值守 <em class="b-new">新</em> <em class="b-default">默认</em></span>
+                      <span class="mo-tick">✓</span>
+                    </span>
+                    <span class="mo-desc">跳过全部人工确认，包括删除、提交等危险操作</span>
+                  </button>
+
+                  <button class="mode-opt" type="button" role="menuitemradio" data-task-option="deny" aria-checked="false">
+                    <span class="mo-head"><span class="mo-name">拒绝执行</span><span class="mo-tick">✓</span></span>
+                    <span class="mo-desc">禁止所有需确认的工具调用（只读查询仍可执行）</span>
+                  </button>
+                </div>
+              </div>
+
+              <button class="pick" type="button">数据集 3</button>
+              <button class="pick" type="button">知识库 1</button>
+              <button class="pick" type="button">技能 2</button>
+            </div>
+
+            <div class="mode-hint tone-unattended" id="taskWarning"><b>无人值守：</b>执行时不会向任何人请求批准，删除、提交、支付等操作也会放行；平台硬性禁止仍然拦截。</div>
+          </div>
+
+          <p class="side-fine">没有选资源范围时只能访问你本人可见的数据集 / 知识库 / 技能。</p>
+        </div>
+
+        <aside class="task-side">
+          <div class="side-title">本次任务摘要</div>
+          <dl class="sum-list">
+            <div><dt>下次运行</dt><dd><span class="date-chip mono">12-29 08:30</span></dd></div>
+            <div><dt>任务名</dt><dd>每日竞品价格巡检</dd></div>
+            <div><dt>交付要求</dt><dd>3 条</dd></div>
+            <div><dt>结果发到</dt><dd>企业微信 · 运营日报群</dd></div>
+          </dl>
+
+          <div class="side-approval tone-unattended" id="taskSummaryBox">
+            <div class="lab">审批模式</div>
+            <div class="val" id="taskSummaryMode">无人值守</div>
+            <div class="sub" id="taskSummarySub">跳过全部人工确认</div>
+          </div>
+          <div class="side-note tone-unattended" id="taskSideNote">⚠ 执行时不会等任何人确认。删除、提交、支付等原本需确认的操作也会自动放行。</div>
+          <p class="side-fine">新建任务默认使用「无人值守」；保存后可在任务列表点「立即执行」试跑一次。</p>
+        </aside>
+      </div>
+
+      <div class="window-foot">
+        <span class="foot-left">新建任务默认 <b>无人值守</b> · 已有任务不改变原来的审批模式</span>
+        <div class="foot-actions">
+          <button class="btn" type="button">取消</button>
+          <button class="btn primary" type="button">确认保存</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="note-cards">
+      <article class="note-card">
+        <h4>按钮 / 菜单</h4>
+        <p>沿用现有审批模式下拉，在第 3 项插入「无人值守」，带「新」「默认」标记。选中后按钮变红色盾牌。</p>
+      </article>
+      <article class="note-card">
+        <h4>摘要同步</h4>
+        <p>右侧摘要的「审批模式」显示「无人值守 · 跳过全部人工确认」，让用户在保存前就看见这次变更。</p>
+      </article>
+      <article class="note-card">
+        <h4>风险说明</h4>
+        <p>红色提示写明：删除、提交、支付也会放行；硬性禁止仍生效。不是一句轻飘飘的「自动批准」。</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- ════════════════════ 2. 对话输入框 ════════════════════ -->
+  <section class="panel" id="panel-chat" role="tabpanel">
+    <div class="stage-head">
+      <div>
+        <h2>对话输入框的审批按钮</h2>
+        <p>对话默认仍是「<b>请求批准</b>」。第四档「无人值守」也放进菜单，但手动切换时先弹一次确认——它比自动批准更松，不该被随手选中。</p>
+      </div>
+      <span class="tap-tip">点击「请求批准 ▾」→ 选「无人值守」</span>
+    </div>
+
+    <div class="chat-layout">
+      <div class="window chat-frame">
+        <div class="window-bar">
+          <div class="dots"><i></i><i></i><i></i></div>
+          <span class="window-title">对话工作台 / 会话</span>
+          <span class="window-tag">桌面 1440</span>
+        </div>
+
+        <div class="chat-body">
+          <div class="msg user"><div class="bubble">把昨天的巡检结果整理成周报，发到运营群，并更新飞书文档。</div></div>
+          <div class="msg ai">
+            <span class="ai-avatar">✦</span>
+            <div class="bubble">好的，我先读取工作区里的巡检结果，再发送到运营群并更新文档。</div>
+          </div>
+
+          <div class="composer">
+            <div class="composer-input">明天再把异常 SKU 单独提醒我一下…</div>
+            <div class="composer-row">
+              <button class="plus" type="button" aria-label="添加附件">＋</button>
+              <span class="spring"></span>
+              <button class="pick" type="button">DeepSeek-V4-Pro ▾</button>
+
+              <div class="approval-wrap">
+                <button id="chatApprovalChip" class="pick approval-chip tone-ask" type="button"
+                        aria-haspopup="menu" aria-expanded="false" aria-controls="chatApprovalMenu">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 3v5c0 4.3-2.8 8.2-7 9.6C7.8 19.2 5 15.3 5 11V6l7-3z"/>
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 11.7l2 2 4-4"/>
+                  </svg>
+                  <span class="chip-label" id="chatApprovalLabel">请求批准</span>
+                  <svg class="chev" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.17l3.71-3.94a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+                </button>
+
+                <div class="approval-menu" id="chatApprovalMenu" role="menu" aria-label="会话审批模式" hidden>
+                  <div class="menu-head"><span>审批模式</span><span>当前会话生效</span></div>
+
+                  <button class="mode-opt is-checked" type="button" role="menuitemradio" data-chat-option="ask" aria-checked="true">
+                    <span class="mo-head"><span class="mo-name">请求批准 <em class="b-default">默认</em></span><span class="mo-tick">✓</span></span>
+                    <span class="mo-desc">写操作与需授权的工具调用，均需你确认后才会执行</span>
+                  </button>
+
+                  <button class="mode-opt" type="button" role="menuitemradio" data-chat-option="allow" aria-checked="false">
+                    <span class="mo-head"><span class="mo-name">自动批准</span><span class="mo-tick">✓</span></span>
+                    <span class="mo-desc">自动执行工具调用，仅在系统判定为危险操作时拦截</span>
+                  </button>
+
+                  <button class="mode-opt mo-new" type="button" role="menuitemradio" data-chat-option="unattended" aria-checked="false">
+                    <span class="mo-head"><span class="mo-name">无人值守 <em class="b-new">新</em></span><span class="mo-tick">✓</span></span>
+                    <span class="mo-desc">跳过全部人工确认，包括删除、提交等危险操作</span>
+                  </button>
+
+                  <button class="mode-opt" type="button" role="menuitemradio" data-chat-option="deny" aria-checked="false">
+                    <span class="mo-head"><span class="mo-name">拒绝执行</span><span class="mo-tick">✓</span></span>
+                    <span class="mo-desc">禁止所有需确认的工具调用（只读查询仍可执行）</span>
+                  </button>
+                </div>
+              </div>
+
+              <button class="send" type="button" aria-label="发送">↑</button>
+            </div>
+          </div>
+          <p class="composer-meta">当前会话审批模式：<b id="chatModeName">请求批准</b> · <span id="chatModeDesc">写操作与需授权的工具调用，均需你确认后才会执行</span></p>
+        </div>
+      </div>
+
+      <aside class="chat-side">
+        <h3>对话里的规则</h3>
+        <ul>
+          <li><b>默认不变</b>：新会话仍是「请求批准」。</li>
+          <li><b>第四档可手动选</b>：放在菜单里，带「新」标记。</li>
+          <li><b>选择要二次确认</b>：确认后才生效，讲清不会再弹任何审批。</li>
+          <li><b>移动端短文案</b>：「无人」（沿用两字短文案）。</li>
+        </ul>
+
+        <div class="phone" aria-label="移动端短文案示意">
+          <div class="phone-cap"><span>390 移动端</span><span>短文案</span></div>
+          <div class="phone-input">明天再把异常 SKU…</div>
+          <div class="phone-row">
+            <span class="phone-pill">DeepSeek</span>
+            <span class="phone-chip tone-ask" id="mobileShort">请求</span>
+            <span class="phone-send">↑</span>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ════════════════════ 3. 判定模拟器 ════════════════════ -->
+  <section class="panel" id="panel-sim" role="tabpanel">
+    <div class="stage-head">
+      <div>
+        <h2>四档判定模拟器</h2>
+        <p>点上面一排模式，下面 6 个典型场景会给出对应结果。<b>自动批准</b> 仍有 2 个场景会弹确认——这就是定时任务卡住的来源。</p>
+      </div>
+      <span class="tap-tip">切换模式看看每一格怎么变</span>
+    </div>
+
+    <div class="sim-card">
+      <div class="sim-bar">
+        <span class="sim-bar-label">审批模式</span>
+        <div class="sim-modes" role="group" aria-label="审批模式">
+          <button class="sim-mode" type="button" data-sim-option="ask">请求批准</button>
+          <button class="sim-mode is-on" type="button" data-sim-option="allow">自动批准</button>
+          <button class="sim-mode" type="button" data-sim-option="unattended">无人值守</button>
+          <button class="sim-mode" type="button" data-sim-option="deny">拒绝执行</button>
+        </div>
+      </div>
+      <div class="sim-summary" id="simSummary"></div>
+      <div id="simTable"></div>
+      <p class="sim-foot">※ 当前实现中，删除保护确认排在审批模式判断之前的历史问题已修正：「拒绝执行」下删除保护统一直接拒绝；「无人值守」只放行可静态解析目标的删除，无法解析目标时 fail-closed 拒绝。</p>
+    </div>
+
+    <div class="flow">
+      <h3>简化后的判定顺序</h3>
+      <ol>
+        <li><b>硬规则先拦</b>：已禁用工具、命令黑名单、越权 / 路径越界 → 直接拒绝（任何模式不放行）</li>
+        <li><b>只读工具直通</b>：读文件、查数 SQL、搜索 → 直接执行（任何模式）</li>
+        <li><b>安全确认</b>：可静态解析目标的删除保护、浏览器 guarded → 「自动批准」仍会等确认；无法静态解析目标的删除在「无人值守」下 fail-closed 拒绝</li>
+        <li><b>普通需确认工具</b>：请求批准＝弹确认；自动批准＝执行；拒绝执行＝拒绝；<b style="color:#b52231">无人值守＝直接执行</b></li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- ════════════════════ 4. 口径与待确认 ════════════════════ -->
+  <section class="panel" id="panel-notes" role="tabpanel">
+    <div class="stage-head">
+      <div>
+        <h2>本原型按什么口径画的</h2>
+        <p>先把边界讲清楚：<b>无人值守</b> 跳过的是「人工确认」，不是平台的安全底线。黄色卡片里的 3 个问题需要你拍板。</p>
+      </div>
+    </div>
+
+    <div class="notes-grid">
+      <article class="ncard">
+        <h3>已画进原型</h3>
+        <ul>
+          <li>新增第 4 个值 <code>unattended</code>，显示名「无人值守」。</li>
+          <li><b>可静态解析目标的删除保护、浏览器 guarded 等</b>人工确认直接放行；<b>无法静态解析目标的删除</b>在无人值守下 fail-closed 直接拒绝。</li>
+          <li><b>新建定时任务默认</b>选中它；已存 <code>approval_mode</code> 的老任务保持原值不动。</li>
+          <li><b>任务 API 校验</b>：新建或主动提交非法 <code>approval_mode</code> 返回 400；更新历史老任务且整包 PATCH 未改变原有脏值时收敛为 <code>ask</code>；PATCH 省略该键时保留库中已有值。</li>
+          <li>对话里也可以选，但<b>手动切过去要二次确认</b>。</li>
+          <li><b>硬 DENY 不动</b>：已禁用工具、命令黑名单、越权 / 越界访问仍然拒绝。</li>
+          <li>子代理 / 委派沿用它拿到的审批模式（实现时跟现有 permission_options 透传）。</li>
+        </ul>
+      </article>
+
+      <article class="ncard decide">
+        <h3>还需要你拍板</h3>
+        <ol>
+          <li><span class="qnum">Q1</span> <b>「完全忽略所有审核」到哪一步？</b><br>
+            A. 只跳过所有人工确认（推荐，原型按 A 画）<br>
+            B. 连平台硬禁也忽略 → 真·全权限</li>
+          <li><span class="qnum">Q2</span> <b>对话要不要也开放？</b><br>
+            原型：开放 + 二次确认；也可以只给定时任务用</li>
+          <li><span class="qnum">Q3</span> <b>老任务动不动？</b><br>
+            原型：只改「新建」的默认值，存量任务不迁移</li>
+        </ol>
+      </article>
+    </div>
+
+    <div class="where">
+      <h3>实现时预计会碰到的位置（尚未修改）</h3>
+      <div class="grid">
+        <p><code>frontend/src/components/embed/ChatInput.vue</code> · 第四项 + 二次确认 + 移动端短文案</p>
+        <p><code>frontend/src/components/task/TaskPromptComposer.vue</code> · 第四项 + 默认值 + 警告文案</p>
+        <p><code>frontend/src/views/TaskCenter.vue</code> · 新建默认值 + 摘要提示</p>
+        <p><code>app/services/task_execution_options.py</code> · 合法值 / DEFAULT_APPROVAL_MODE</p>
+        <p><code>app/services/ai/runtime/agentscope/tools.py</code> · unattended 判定分支 / 归一化</p>
+        <p><code>tests/…</code> · 四档判定与默认值的回归测试</p>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<!-- 二次确认弹窗 -->
+<div class="overlay" id="confirmOverlay" hidden>
+  <div class="confirm" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+    <div class="confirm-mark">!</div>
+    <h2 id="confirmTitle">切换为「无人值守」？</h2>
+    <p id="confirmBody">之后执行时不会再请求任何人工确认。</p>
+    <ul>
+      <li>写文件、创建技能、调用 MCP 等需确认的调用会直接执行</li>
+      <li>可静态解析目标的删除保护、浏览器提交等原本必弹的确认也会自动放行</li>
+      <li>无法静态解析目标的删除命令仍会被拦截，不会执行</li>
+      <li>已禁用工具、命令黑名单、越权访问仍然会被拦截</li>
+    </ul>
+    <div class="confirm-actions">
+      <button class="btn" type="button" id="confirmCancel">取消</button>
+      <button class="btn danger" type="button" id="confirmOk">我已知晓，开启无人值守</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var MODES = {
+    ask: {label: '请求批准', short: '请求', tone: 'ask', desc: '写操作与需授权的工具调用，均需你确认后才会执行'},
+    allow: {label: '自动批准', short: '自动', tone: 'allow', desc: '自动执行工具调用，仅在系统判定为危险操作时拦截'},
+    unattended: {label: '无人值守', short: '无人', tone: 'unattended', desc: '跳过全部人工确认；无法静态解析目标的删除仍会被拒绝'},
+    deny: {label: '拒绝执行', short: '拒绝', tone: 'deny', desc: '禁止所有需确认的工具调用（只读查询仍可执行）'}
+  };
+
+  var TASK_HINTS = {
+    ask: '<b>请求批准：</b>定时任务运行时没有人能点确认，工具调用可能停在待确认状态并导致任务失败。',
+    allow: '<b>自动批准：</b>常规工具调用自动执行；但删除保护、浏览器提交确认等仍可能停下来等确认。',
+    unattended: '<b>无人值守：</b>执行时不会向任何人请求批准，可静态解析目标的删除、提交、支付等操作也会放行；无法静态解析目标的删除会被直接拒绝，平台硬性禁止仍然拦截。',
+    deny: '<b>拒绝执行：</b>只读工具仍可用，需要确认的调用会被直接拒绝。'
+  };
+
+  var TASK_SIDE_NOTES = {
+    ask: '⚠ 这个任务会在需要确认时卡住：定时任务没有人值守，没人点「允许」。建议改用「无人值守」。',
+    allow: '⚠ 删除保护、浏览器提交等仍会要求确认；定时任务可能停在待确认状态。',
+    unattended: '⚠ 执行时不会等任何人确认。可静态解析目标的删除、提交、支付等原本需确认的操作会自动放行；无法静态解析目标的删除会被拒绝。',
+    deny: '只读工具仍可使用；需要确认的工具调用会被直接拒绝。'
+  };
+
+  var SUMMARY_SUB = {
+    ask: '定时任务不建议：会等人工确认',
+    allow: '仍可能等待确认',
+    unattended: '跳过全部人工确认',
+    deny: '只读仍可用，需确认的调用被拒'
+  };
+
+  var SCENARIOS = [
+    {
+      name: '读取文件 / 查询 SQL',
+      note: 'permission_scope = read',
+      results: {ask: 'run', allow: 'run', unattended: 'run', deny: 'run'}
+    },
+    {
+      name: '写文件 / 创建技能',
+      note: 'permission_scope = ask',
+      results: {ask: 'ask', allow: 'run', unattended: 'run', deny: 'deny'}
+    },
+    {
+      name: '删除临时目录  rm -rf ./tmp',
+      note: '删除保护 · bypass_immune 的确认',
+      results: {ask: 'ask', allow: 'ask', unattended: 'run', deny: 'deny'}
+    },
+    {
+      name: '浏览器点击「提交订单」',
+      note: 'BrowserSession = guarded（独立于全局审批）',
+      results: {ask: 'ask', allow: 'ask', unattended: 'run', deny: 'deny'}
+    },
+    {
+      name: '命中用户命令黑名单',
+      note: '硬规则 · 四个模式都不能放行',
+      results: {ask: 'deny', allow: 'deny', unattended: 'deny', deny: 'deny'}
+    },
+    {
+      name: '调用已禁用工具 / 越权数据集',
+      note: '硬规则 · 四个模式都不能放行',
+      results: {ask: 'deny', allow: 'deny', unattended: 'deny', deny: 'deny'}
+    }
+  ];
+
+  var RESULT_TEXT = {run: '直接执行', ask: '弹确认卡', deny: '直接拒绝'};
+  var RESULT_BLURB = {
+    run: '4 个场景直接执行，2 个场景被硬规则拒绝。',
+    ask: '3 个场景要人工确认，2 个场景被硬规则拒绝。'
+  };
+
+  var state = {task: 'unattended', chat: 'ask', sim: 'allow'};
+  var pendingConfirm = null;
+
+  function $(sel, root) { return (root || document).querySelector(sel); }
+  function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+
+  var TONE_CLASSES = ['tone-ask', 'tone-allow', 'tone-unattended', 'tone-deny'];
+  function setTone(el, tone) {
+    TONE_CLASSES.forEach(function (c) { el.classList.remove(c); });
+    el.classList.add('tone-' + tone);
+  }
+
+  /* ── tabs ── */
+  function activateTab(name) {
+    $$('.tab').forEach(function (tab) {
+      var on = tab.getAttribute('data-tab') === name;
+      tab.classList.toggle('is-active', on);
+      tab.setAttribute('aria-selected', String(on));
+    });
+    $$('.panel').forEach(function (panel) {
+      panel.classList.toggle('is-active', panel.id === 'panel-' + name);
+    });
+  }
+  $$('.tab').forEach(function (tab) {
+    tab.addEventListener('click', function () { activateTab(tab.getAttribute('data-tab')); });
+  });
+
+  /* ── mode menus ── */
+  function closeMenus() {
+    ['taskApprovalMenu', 'chatApprovalMenu'].forEach(function (id) {
+      var menu = document.getElementById(id);
+      if (menu) {
+        menu.hidden = true;
+        menu.style.left = '';
+      }
+    });
+    $$('.approval-chip').forEach(function (btn) { btn.setAttribute('aria-expanded', 'false'); });
+  }
+
+  function clampMenu(menu) {
+    // 窄屏时把浮层横向挪回视口内，避免右侧被裁掉。
+    menu.style.left = '0px';
+    var rect = menu.getBoundingClientRect();
+    var viewport = document.documentElement.clientWidth;
+    var shift = viewport - 12 - rect.right;
+    if (shift < 0) menu.style.left = shift + 'px';
+    rect = menu.getBoundingClientRect();
+    if (rect.left < 12) menu.style.left = (parseFloat(menu.style.left) + 12 - rect.left) + 'px';
+  }
+
+  function bindMenuToggle(chipId, menuId) {
+    var chip = document.getElementById(chipId);
+    var menu = document.getElementById(menuId);
+    chip.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var willOpen = menu.hidden;
+      closeMenus();
+      menu.hidden = !willOpen;
+      chip.setAttribute('aria-expanded', String(willOpen));
+      if (willOpen) clampMenu(menu);
+    });
+    menu.addEventListener('click', function (e) { e.stopPropagation(); });
+  }
+  bindMenuToggle('taskApprovalChip', 'taskApprovalMenu');
+  bindMenuToggle('chatApprovalChip', 'chatApprovalMenu');
+
+  document.addEventListener('click', function () { closeMenus(); });
+
+  /* ── confirm overlay ── */
+  var overlay = document.getElementById('confirmOverlay');
+
+  function openConfirm(scope) {
+    pendingConfirm = scope;
+    document.getElementById('confirmTitle').textContent = '切换为「无人值守」？';
+    document.getElementById('confirmBody').textContent = scope === 'task'
+      ? '「每日竞品价格巡检」之后每次执行都不会向任何人请求批准。'
+      : '当前会话之后不再弹确认卡。';
+    overlay.hidden = false;
+    document.getElementById('confirmCancel').focus();
+  }
+
+  function closeConfirm() {
+    pendingConfirm = null;
+    overlay.hidden = true;
+  }
+
+  document.getElementById('confirmCancel').addEventListener('click', closeConfirm);
+  document.getElementById('confirmOk').addEventListener('click', function () {
+    if (pendingConfirm) {
+      state[pendingConfirm] = 'unattended';
+      render();
+    }
+    closeConfirm();
+  });
+  overlay.addEventListener('click', function (e) {
+    if (e.target === overlay) closeConfirm();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      if (!overlay.hidden) closeConfirm();
+      else closeMenus();
+    }
+  });
+
+  function requestMode(scope, next) {
+    if (next === 'unattended' && state[scope] !== 'unattended') {
+      openConfirm(scope);
+      return;
+    }
+    state[scope] = next;
+    render();
+  }
+
+  $$('#taskApprovalMenu [data-task-option]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var next = btn.getAttribute('data-task-option');
+      closeMenus();
+      requestMode('task', next);
+    });
+  });
+
+  $$('#chatApprovalMenu [data-chat-option]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var next = btn.getAttribute('data-chat-option');
+      closeMenus();
+      requestMode('chat', next);
+    });
+  });
+
+  /* ── render: task form ── */
+  function renderTask() {
+    var t = state.task;
+    var meta = MODES[t];
+    var chip = document.getElementById('taskApprovalChip');
+    setTone(chip, meta.tone);
+    $('.chip-label', chip).textContent = meta.label;
+
+    var hint = document.getElementById('taskWarning');
+    hint.innerHTML = TASK_HINTS[t];
+    setTone(hint, meta.tone);
+
+    var side = document.getElementById('taskSummaryBox');
+    setTone(side, meta.tone);
+    document.getElementById('taskSummaryMode').textContent = meta.label;
+    document.getElementById('taskSummarySub').textContent = SUMMARY_SUB[t];
+
+    var note = document.getElementById('taskSideNote');
+    note.textContent = TASK_SIDE_NOTES[t];
+    setTone(note, meta.tone);
+
+    $$('#taskApprovalMenu [data-task-option]').forEach(function (btn) {
+      var on = btn.getAttribute('data-task-option') === t;
+      btn.classList.toggle('is-checked', on);
+      btn.setAttribute('aria-checked', String(on));
+    });
+  }
+
+  /* ── render: chat ── */
+  function renderChat() {
+    var t = state.chat;
+    var meta = MODES[t];
+    var chip = document.getElementById('chatApprovalChip');
+    setTone(chip, meta.tone);
+    document.getElementById('chatApprovalLabel').textContent = meta.label;
+    document.getElementById('chatModeName').textContent = meta.label;
+    document.getElementById('chatModeDesc').textContent = meta.desc;
+
+    var mobile = document.getElementById('mobileShort');
+    mobile.textContent = meta.short;
+    setTone(mobile, meta.tone);
+
+    $$('#chatApprovalMenu [data-chat-option]').forEach(function (btn) {
+      var on = btn.getAttribute('data-chat-option') === t;
+      btn.classList.toggle('is-checked', on);
+      btn.setAttribute('aria-checked', String(on));
+    });
+  }
+
+  /* ── render: simulator ── */
+  function renderSim() {
+    var mode = state.sim;
+
+    $$('.sim-mode').forEach(function (btn) {
+      var on = btn.getAttribute('data-sim-option') === mode;
+      btn.classList.toggle('is-on', on);
+      btn.setAttribute('aria-pressed', String(on));
+    });
+
+    var counts = {run: 0, ask: 0, deny: 0};
+    SCENARIOS.forEach(function (s) { counts[s.results[mode]] += 1; });
+
+    var summary = document.getElementById('simSummary');
+    var parts = [
+      '<span class="st">' + MODES[mode].label + '</span>：',
+      '<b class="s-run">' + counts.run + '</b> 直接执行 · ',
+      '<b class="s-ask">' + counts.ask + '</b> 弹确认 · ',
+      '<b class="s-deny">' + counts.deny + '</b> 直接拒绝'
+    ];
+    if (mode === 'allow') parts.push('　<span style="color:#9a6409">← 还有 2 个场景会等人工确认，定时任务就会停在这里</span>');
+    if (mode === 'unattended') parts.push('　<span style="color:#b52231">← 没有任何确认卡</span>');
+    if (mode === 'ask') parts.push('　<span style="color:#9a6409">← 3 个场景要人工确认</span>');
+    if (mode === 'deny') parts.push('　<span style="color:#7c8a9e">← 只读查询仍可用</span>');
+    summary.innerHTML = parts.join('');
+
+    var table = document.getElementById('simTable');
+    var html = '';
+    SCENARIOS.forEach(function (s) {
+      var r = s.results[mode];
+      html += '<div class="sim-row">' +
+        '<div class="sim-scenario"><b>' + s.name + '</b><span>' + s.note + '</span></div>' +
+        '<div class="sim-result"><span class="res res-' + r + '">' + RESULT_TEXT[r] + '</span></div>' +
+        '</div>';
+    });
+    table.innerHTML = html;
+  }
+
+  $$('.sim-mode').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      state.sim = btn.getAttribute('data-sim-option');
+      renderSim();
+    });
+  });
+
+  function render() {
+    renderTask();
+    renderChat();
+    renderSim();
+  }
+
+  render();
+})();
+</script>
+</body>
+</html>

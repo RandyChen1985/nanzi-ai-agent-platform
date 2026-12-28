@@ -71,7 +71,7 @@ const names = [
   'read_file', 'edit_file', 'write_file', 'search_text', 'glob_files',
   'exec_command', 'list_process', 'manage_process', 'directory_tree_navigator',
   'code_syntax_linter', 'search_github_repos', 'read_image', 'generate_image',
-  'copy_to_team_space',
+  'copy_to_team_space', 'apply_team_patch',
   'browser_click', 'browser_navigate',
   'web_search', 'fetch_static_web_url', 'http_request',
   'query_dataset', 'chatbi_report',
@@ -98,9 +98,9 @@ return out;
     # 出图工具靠 'image' 关键字进 system：它不以 read_/write_ 等前缀开头，
     # 漏了这条就会掉进「其他扩展工具」兜底组，和 read_image 分家。
     assert result["generate_image"] == "system", "generate_image 应与 read_image 同组"
-    # 工作区 → 团队空间的整目录复制：不以 read_/write_ 等前缀开头，漏了 'team_space'
-    # 关键字就会掉进「其他扩展工具」兜底组（管理员在编辑页找不到它）。
-    assert result["copy_to_team_space"] == "system"
+    # 团队空间专用工具独立成组，不再混在「系统自治工具」里。
+    assert result["copy_to_team_space"] == "team"
+    assert result["apply_team_patch"] == "team"
     assert result["browser_click"] == "browser"
     assert result["browser_navigate"] == "browser"
     assert result["web_search"] == "web"
@@ -158,6 +158,34 @@ return groups.map((group) => ({
     assert kinds["系统自治工具"] == "capability"
     assert kinds["客户域"] == "business"
     assert kinds["其他扩展工具"] == "fallback"
+
+
+def test_team_space_tools_have_their_own_group_right_after_system():
+    """团队空间工具单独一组，位置紧跟在「系统自治工具」之后。"""
+    result = _run_typescript(
+        """
+const tools = [
+  { name: 'read_file' },
+  { name: 'copy_to_team_space' },
+  { name: 'apply_team_patch' },
+  { name: 'word_document_read' },
+];
+const groups = api.groupToolsForDisplay(tools, (tool) => tool.name);
+return groups.map((group) => ({
+  label: group.label,
+  key: group.key,
+  ids: group.items.map((item) => item.name),
+}));
+"""
+    )
+
+    assert [group["label"] for group in result] == [
+        "系统自治工具",
+        "团队空间工具",
+        "办公协作",
+    ]
+    assert result[1]["key"] == "tools:capability:team"
+    assert result[1]["ids"] == ["copy_to_team_space", "apply_team_patch"]
 
 
 def test_business_group_wins_over_keyword_guessing():

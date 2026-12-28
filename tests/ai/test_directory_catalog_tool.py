@@ -711,3 +711,77 @@ async def test_directory_catalog_empty_skill_allowlist_hides_all_skills(monkeypa
         for item in data["public_directories"]["directories"]
     }["skills"]
     assert skills_entry["available_skill_ids"] == []
+
+
+@pytest.mark.asyncio
+async def test_team_guideline_bans_bash_writes_and_qualifies_patch_tool_in_local_mode():
+    """local 没有团队只读挂载：指南不得给出 /workspace/.team 或把补丁工具说成必选。"""
+    mock_ctx = SimpleNamespace(
+        user_id=808,
+        is_admin=False,
+        conversation_id="conv-team-guideline",
+        user_dimensions={"username": "zhaoliu"},
+    )
+
+    with (
+        patch(
+            "app.services.ai.tools.resource_catalog_tools.get_current_agent_context",
+            return_value=mock_ctx,
+        ),
+        patch("app.services.config_service.ConfigService.get", AsyncMock(return_value="local")),
+    ):
+        data = json.loads(await list_accessible_directories.ainvoke({}))
+
+    guideline = next(item for item in data["usage_guidelines"] if item.startswith("8."))
+    assert "禁止用 Bash 直接写团队目录" in guideline
+    assert "apply_team_patch" in guideline
+    assert "若该工具已绑定" in guideline
+    assert "/workspace/.team" not in guideline
+
+
+@pytest.mark.asyncio
+async def test_team_guideline_hides_readonly_view_when_k8s_user_mount_failure_active():
+    """K8s 该用户命中挂载失败熔断时，描述和指南不能再声称有只读视图。"""
+    mock_ctx = SimpleNamespace(
+        user_id=909,
+        is_admin=False,
+        conversation_id="conv-k8s-team-failure",
+        user_dimensions={"username": "k8suser"},
+    )
+    fake_plan = SimpleNamespace(
+        entries=[SimpleNamespace(space_id="sp-1")],
+        signature="sig",
+    )
+
+    with (
+        patch(
+            "app.services.ai.tools.resource_catalog_tools.get_current_agent_context",
+            return_value=mock_ctx,
+        ),
+        patch("app.services.config_service.ConfigService.get", AsyncMock(return_value="k8s")),
+        patch(
+            "app.services.ai.runtime.agentscope.team_mounts.plan_from_user_snapshot",
+            return_value=fake_plan,
+        ),
+        patch(
+            "app.services.ai.runtime.agentscope.workspace.k8s_team_mounts_capability_sync",
+            return_value=True,
+        ),
+        patch(
+            "app.services.ai.runtime.agentscope.workspace._sandbox_user_key_from_user_info",
+            return_value="k8s-user",
+        ),
+        patch(
+            "app.services.ai.runtime.agentscope.workspace._k8s_team_mount_failure_active",
+            return_value=True,
+        ),
+    ):
+        data = json.loads(await list_accessible_directories.ainvoke({}))
+
+    team = data["team_directories"]
+    guideline = next(item for item in data["usage_guidelines"] if item.startswith("8."))
+    assert "沙箱 Bash 里的团队目录是只读视图" not in team["description"]
+    assert "/workspace/.team" not in team["description"]
+    assert "沙箱 Bash 里的团队目录是只读视图" not in guideline
+    assert "/workspace/.team" not in guideline
+    assert "当前运行时没有把团队目录挂进沙箱 Bash" in guideline

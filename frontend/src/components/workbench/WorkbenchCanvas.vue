@@ -129,6 +129,20 @@
           ×
         </button>
 
+        <span
+          v-if="widget.hide_header"
+          class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-primary/20 bg-primary/5 px-1.5 py-0.5 text-[10px] font-semibold text-primary-dark dark:border-primary/30 dark:bg-primary/10 dark:text-primary-bright"
+          title="卡片头部已隐藏，可在配置组件中恢复显示"
+          data-testid="workbench-card-header-hidden-chip"
+        >
+          <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+            <circle cx="12" cy="12" r="3" />
+            <path d="m3 3 18 18" />
+          </svg>
+          头部已隐藏
+        </span>
+
         <button
           type="button"
           class="rounded p-1 hover:bg-gray-200/70 hover:text-primary dark:hover:bg-gray-700"
@@ -138,6 +152,19 @@
           <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          class="rounded p-1 hover:bg-gray-200/70 hover:text-primary dark:hover:bg-gray-700"
+          title="复制卡片（配置一起复制）"
+          :aria-label="`复制卡片「${widget.title || '未命名组件'}」`"
+          @click="$emit('duplicate', widget.id)"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="8" y="8" width="12" height="12" rx="2" />
+            <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
           </svg>
         </button>
 
@@ -212,6 +239,8 @@
           v-else-if="widget.type === 'attention'"
           :payload="payload"
           :quiet-mode="quietMode"
+          :title="widget.title || '待处理与运行态'"
+          :hide-header="widget.hide_header"
           @open-item="$emit('open-item', $event)"
           @view-all="$emit('open-tasks')"
         />
@@ -219,6 +248,7 @@
         <WorkbenchFeed
           v-else-if="widget.type === 'feed'"
           :items="feedItems"
+          :hide-header="widget.hide_header"
           @open-item="$emit('open-item', $event)"
           @view-all="$emit('feed-view-all', $event)"
         />
@@ -227,6 +257,7 @@
           v-else-if="widget.type === 'resources'"
           :items="filteredResources(widget)"
           :title="widget.title || '我的资源'"
+          :hide-header="widget.hide_header"
           @select="$emit('open-resource', $event)"
         />
 
@@ -240,7 +271,6 @@
         <WorkbenchNotesWidget
           v-else-if="widget.type === 'notes'"
           :widget="widget"
-          @update-widget="(next, autoPersist) => $emit('update-widget', next, autoPersist)"
         />
 
         <!-- 二期 12 款扩展组件 -->
@@ -320,7 +350,25 @@
         <WorkbenchFocusCountdownWidget
           v-else-if="widget.type === 'focus_countdown'"
           :widget="widget"
-          @update-widget="(next, autoPersist) => $emit('update-widget', next, autoPersist)"
+        />
+
+        <WorkbenchAccessRequestsWidget
+          v-else-if="widget.type === 'access_requests'"
+          :widget="widget"
+          @navigate="(url, newTab) => $emit('navigate', url, newTab)"
+        />
+
+        <WorkbenchTeamRecentWidget
+          v-else-if="widget.type === 'team_recent'"
+          :widget="widget"
+          @navigate="(url, newTab) => $emit('navigate', url, newTab)"
+        />
+
+        <WorkbenchFavoritesWidget
+          v-else-if="widget.type === 'favorites'"
+          :widget="widget"
+          @navigate="(url, newTab) => $emit('navigate', url, newTab)"
+          @import-favorites="(links) => $emit('import-favorites', links)"
         />
       </div>
 
@@ -430,9 +478,11 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import WorkbenchAttentionBundle from "@/components/workbench/WorkbenchAttentionBundle.vue"
+import WorkbenchAccessRequestsWidget from "@/components/workbench/WorkbenchAccessRequestsWidget.vue"
 import WorkbenchConnectorHealthWidget from "@/components/workbench/WorkbenchConnectorHealthWidget.vue"
 import WorkbenchEmbedWebWidget from "@/components/workbench/WorkbenchEmbedWebWidget.vue"
 import WorkbenchFeed from "@/components/workbench/WorkbenchFeed.vue"
+import WorkbenchFavoritesWidget from "@/components/workbench/WorkbenchFavoritesWidget.vue"
 import WorkbenchFocusCountdownWidget from "@/components/workbench/WorkbenchFocusCountdownWidget.vue"
 import WorkbenchInboxWidget from "@/components/workbench/WorkbenchInboxWidget.vue"
 import WorkbenchKbSearchWidget from "@/components/workbench/WorkbenchKbSearchWidget.vue"
@@ -448,6 +498,7 @@ import WorkbenchReportChartWidget from "@/components/workbench/WorkbenchReportCh
 import WorkbenchResourceGrid from "@/components/workbench/WorkbenchResourceGrid.vue"
 import WorkbenchScenarioLauncherWidget from "@/components/workbench/WorkbenchScenarioLauncherWidget.vue"
 import WorkbenchTaskRunnerWidget from "@/components/workbench/WorkbenchTaskRunnerWidget.vue"
+import WorkbenchTeamRecentWidget from "@/components/workbench/WorkbenchTeamRecentWidget.vue"
 import WorkbenchTokenQuotaWidget from "@/components/workbench/WorkbenchTokenQuotaWidget.vue"
 import WorkbenchWorkspaceRecentWidget from "@/components/workbench/WorkbenchWorkspaceRecentWidget.vue"
 import type { FileShareItem } from "@/api/fileShare"
@@ -460,6 +511,7 @@ import type {
   WorkbenchHomePayload,
   WorkbenchItem,
   WorkbenchPersonalResource,
+  WorkbenchQuickLinkItem,
   WorkbenchReportMetricSnapshot,
   WorkbenchWidget,
   WorkbenchWidgetSpan,
@@ -497,6 +549,7 @@ const emit = defineEmits<{
   (e: "resize", widgetId: string, span: WorkbenchWidgetSpan): void
   (e: "resize-height", widgetId: string, heightPx: number | null): void
   (e: "remove", widgetId: string): void
+  (e: "duplicate", widgetId: string): void
   (e: "configure", widget: WorkbenchWidget): void
   (e: "update-widget", next: WorkbenchWidget, autoPersist: boolean): void
   (e: "open-catalog"): void
@@ -512,6 +565,7 @@ const emit = defineEmits<{
   (e: "pin-share", share: FileShareItem): void
   (e: "quick-ask", prompt: string, agentId?: string): void
   (e: "navigate", url: string, newTab: boolean): void
+  (e: "import-favorites", links: WorkbenchQuickLinkItem[]): void
 }>()
 
 const GRID_ROW_STEP = WORKBENCH_TRACK_STEP_PX

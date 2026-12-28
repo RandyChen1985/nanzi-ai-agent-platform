@@ -363,6 +363,38 @@ def resolve_team_target(
 #: （最坏情况是刚切策略时有几条路径翻译不中，表现为明确的报错而不是写错位置）。
 _sandbox_roots_cache: dict[str, tuple[float, str, str]] = {}
 _SANDBOX_ROOTS_CACHE_TTL_SECONDS = 60.0
+_SANDBOX_ROOTS_CACHE_MAX_ENTRIES = 4096
+
+
+def _store_sandbox_roots_cache(
+    cache_key: str,
+    now: float,
+    logical_root: str,
+    team_root: str,
+) -> None:
+    """写入 ``_sandbox_roots_cache`` 并维持容量上限：先清过期项，仍超限则淘汰最旧项。"""
+    if (
+        cache_key not in _sandbox_roots_cache
+        and len(_sandbox_roots_cache) >= _SANDBOX_ROOTS_CACHE_MAX_ENTRIES
+    ):
+        expired_keys = [
+            key
+            for key, entry in _sandbox_roots_cache.items()
+            if (now - entry[0]) >= _SANDBOX_ROOTS_CACHE_TTL_SECONDS
+        ]
+        for key in expired_keys:
+            _sandbox_roots_cache.pop(key, None)
+        if len(_sandbox_roots_cache) >= _SANDBOX_ROOTS_CACHE_MAX_ENTRIES:
+            overflow = (
+                len(_sandbox_roots_cache) - _SANDBOX_ROOTS_CACHE_MAX_ENTRIES + 1
+            )
+            oldest_keys = sorted(
+                _sandbox_roots_cache.keys(),
+                key=lambda k: _sandbox_roots_cache[k][0],
+            )[:overflow]
+            for key in oldest_keys:
+                _sandbox_roots_cache.pop(key, None)
+    _sandbox_roots_cache[cache_key] = (now, logical_root, team_root)
 
 
 async def _sandbox_roots(user_info: dict[str, Any] | None = None) -> tuple[str, str]:
@@ -413,7 +445,7 @@ async def _sandbox_roots(user_info: dict[str, Any] | None = None) -> tuple[str, 
     except Exception:  # noqa: BLE001
         logger.debug("[copy_to_team_space] 读取团队挂载根失败，按 %s 兜底", CONTAINER_TEAM_ROOT, exc_info=True)
 
-    _sandbox_roots_cache[cache_key] = (now, logical_root, team_root)
+    _store_sandbox_roots_cache(cache_key, now, logical_root, team_root)
     return logical_root, team_root
 
 
@@ -535,14 +567,30 @@ async def copy_to_team_space(
             )
         ),
     ],
+    overwrite: Annotated[
+        bool,
+        Field(
+            description=(
+                "是否覆盖更新同名文件。默认 false：同名文件自动追加短后缀、不覆盖，"
+                "同名目录直接报错。传 true：同名文件用源内容覆盖（覆盖前自动把旧内容"
+                "备份到团队空间 .versions），同名目录逐层合并（目标里源没有的旧文件保留）；"
+                "文件与目录类型不一致仍报错。只有用户明确要求覆盖更新时才传 true。"
+            )
+        )
+    ] = False,
 ) -> dict[str, Any]:
     """Copy a file or directory from the caller's own workspace into a team space.
 
-    行为（与工作空间页的「复制到团队空间」完全一致）：
+    默认行为（``overwrite=false``）与工作空间页的「复制到团队空间」完全一致；
+    ``overwrite=true`` 是工具侧扩展（HTTP 端点未暴露该参数）：
 
     - **只复制不移动**，源保留；
     - 目标目录与每个子路径都必须有**写**权限，只读或未授权一律拒绝；
-    - 目标已有同名**目录** → 报错不合并；同名**文件** → 自动追加短后缀，不覆盖；
+    - 默认（``overwrite=false``）：目标已有同名**目录** → 报错不合并；同名**文件** →
+      自动追加短后缀，不覆盖；
+    - 显式 ``overwrite=true``：同名**文件**用源内容覆盖（覆盖前把旧内容备份到团队空间
+      ``.versions``，备份失败就放弃），同名**目录**逐层合并——同名文件覆盖，目标里源没有
+      的旧文件保留；文件与目录类型不一致仍报错；
     - 递归时跳过点开头目录/文件（含 `.git`）与软链——因此把 ``git clone`` 出来的仓库
       复制进团队空间得到的是**工作树快照**，不是可 clone 的仓库；
     - **被复制的顶层条目本身不能以点开头**（`.git`、`.env` 这类）：直接报错而不是静默跳过，
@@ -551,7 +599,8 @@ async def copy_to_team_space(
 
     **大目录可能超时**：复制在线程池里跑，工具超时只会取消「等待」，线程会把剩下的文件
     写完。收到超时/失败时**不要直接重试**——先用 list_accessible_directories 或目录树看
-    目标里是否已经有同名目录，有就说明已经落地（重试会撞同名目录，或者产生带后缀的第二份）。
+    目标里是否已经有同名目录，有就说明已经落地（默认口径下重试会撞同名目录，或者产生
+    带后缀的第二份；overwrite=true 下重试会再次合并、并重复生成 `.versions` 历史）。
 
     成功后用户能在工作空间的团队目录里直接看到这些文件，无需下载链接。
     """
@@ -586,6 +635,7 @@ async def copy_to_team_space(
             source=source,
             target_dir=target,
             user_info=user_info,
+            overwrite=overwrite,
         )
     except HTTPException as exc:
         # 端点层把 HTTPException 转成 HTTP 响应；工具层要把它变成模型能读懂的失败原因，
@@ -594,12 +644,18 @@ async def copy_to_team_space(
     except OSError as exc:
         raise ValueError(f"复制到团队空间失败：{exc}") from exc
 
+    overwritten_files = result.overwritten_files
+    overwrite_note = (
+        f"其中覆盖了 {overwritten_files} 个同名文件（旧内容已备份到团队空间 .versions）。"
+        if overwritten_files
+        else ""
+    )
     return {
         "status": "ok",
         "summary": (
             f"已把「{result.source_name}」复制到团队空间"
             f"（{'目录' if result.is_dir else '文件'}，{result.copied_files} 个文件，"
-            f"{result.copied_bytes} 字节）。"
+            f"{result.copied_bytes} 字节）。{overwrite_note}"
         ),
         "source_name": result.source_name,
         "target_path": result.target_path,
@@ -607,9 +663,16 @@ async def copy_to_team_space(
         "is_dir": result.is_dir,
         "copied_files": result.copied_files,
         "copied_bytes": result.copied_bytes,
+        "overwritten_files": overwritten_files,
         "note": (
             "团队成员在工作空间的团队目录里可以直接看到这些文件。"
             "点开头目录（含 .git）与软链已被跳过；如果需要保留 git 历史，"
             "请把仓库放到 Git 服务，而不是团队空间。"
+            + (
+                "本次开启 overwrite=true：同名文件按覆盖更新处理，同名目录逐层合并"
+                "（目标里源没有的旧文件仍保留）。"
+                if overwrite
+                else ""
+            )
         ),
     }

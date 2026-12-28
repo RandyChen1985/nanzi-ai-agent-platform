@@ -1,6 +1,6 @@
 <template>
   <section class="flex h-full flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <div class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+    <div v-if="!widget.hide_header" class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
       <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-amber-50 text-amber-600 dark:bg-amber-950/50 dark:text-amber-400" aria-hidden="true">
         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="9" />
@@ -83,10 +83,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue"
+import { computed, inject, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
 import { formatWorkbenchRelativeTime } from "@/utils/workbenchDisplay"
-import type { WorkbenchWidget } from "@/types/workbench"
+import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
 interface TaskItem {
   id: number
@@ -154,6 +154,13 @@ async function triggerRun(task: TaskItem) {
   } finally {
     runningId.value = null
   }
+}
+
+const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)
+if (refreshToken) {
+  watch(refreshToken, () => {
+    void loadTasks()
+  })
 }
 
 onMounted(() => {

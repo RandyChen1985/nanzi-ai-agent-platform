@@ -129,7 +129,7 @@ onUnmounted(() => {
               {{ detailsLabel }}（{{ details.length }}）
             </p>
             <ul class="max-h-36 space-y-1 overflow-y-auto rounded-lg bg-gray-50 p-2 text-xs text-gray-600 dark:bg-gray-900/40 dark:text-gray-300">
-              <li v-for="(detail, index) in (showAllDetails ? details : visibleDetails)" :key="`${index}-${detail}`" class="truncate" :title="detail">
+              <li v-for="(detail, index) in (showAllDetails ? details : visibleDetails)" :key="`${index}-${detail}`" class="break-words leading-relaxed" :title="detail">
                 {{ detail }}
               </li>
             </ul>

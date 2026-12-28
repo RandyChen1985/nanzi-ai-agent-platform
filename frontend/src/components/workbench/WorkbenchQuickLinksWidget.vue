@@ -1,6 +1,6 @@
 <template>
   <section class="flex h-full flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <div class="flex items-center gap-2 px-3.5 pb-2 pt-3">
+    <div v-if="!widget.hide_header" class="flex items-center gap-2 px-3.5 pb-2 pt-3">
       <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary" aria-hidden="true">
         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
@@ -18,7 +18,10 @@
       </button>
     </div>
 
-    <div class="flex-1 px-3.5 pb-3.5 pt-1">
+    <div
+      class="flex-1 px-3.5 pb-3.5"
+      :class="widget.hide_header ? 'pt-3' : 'pt-1'"
+    >
       <div v-if="links.length" class="grid grid-cols-2 gap-2">
         <button
           v-for="item in links"

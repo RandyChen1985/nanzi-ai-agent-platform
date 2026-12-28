@@ -16,10 +16,10 @@
         <div class="flex items-start justify-between gap-3 border-b border-gray-200 px-5 py-4 dark:border-gray-800">
           <div>
             <h3 class="text-base font-bold text-gray-900 dark:text-gray-100">
-              新建工作台视图 · 选择场景模板
+              新建工作台视图 · 选择模板
             </h3>
             <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-              左侧切换场景模板，右侧即时预览 12 栏卡片排布效果；创建后随时可自由增删与拖拽调整
+              左侧切换系统模板或我的模板，右侧即时预览 12 栏卡片排布效果；创建后随时可自由增删与拖拽调整
             </p>
           </div>
           <button
@@ -38,8 +38,44 @@
         <div class="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
           <!-- 左侧模板列表 -->
           <div class="flex w-full shrink-0 flex-col border-b border-gray-200 bg-gray-50/60 dark:border-gray-800 dark:bg-gray-950/40 lg:w-[340px] lg:border-b-0 lg:border-r">
+            <!-- 模板来源：系统模板 / 我的模板 -->
+            <div class="flex gap-1 border-b border-gray-200/80 px-4 pt-3 dark:border-gray-800">
+              <button
+                type="button"
+                data-testid="template-source-system"
+                class="rounded-t-lg border-b-2 px-2.5 py-1.5 text-[11.5px] font-semibold transition-colors"
+                :class="
+                  templateSource === 'system'
+                    ? 'border-primary text-primary'
+                    : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200'
+                "
+                @click="selectTemplateSource('system')"
+              >
+                系统模板
+              </button>
+              <button
+                type="button"
+                data-testid="template-source-mine"
+                class="rounded-t-lg border-b-2 px-2.5 py-1.5 text-[11.5px] font-semibold transition-colors"
+                :class="
+                  templateSource === 'mine'
+                    ? 'border-primary text-primary'
+                    : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200'
+                "
+                @click="selectTemplateSource('mine')"
+              >
+                我的模板
+                <span class="ml-1 rounded-full bg-gray-100 px-1.5 py-0.5 text-[10px] tabular-nums text-gray-500 dark:bg-gray-800 dark:text-gray-400">
+                  {{ availableMyTemplates.length }}
+                </span>
+              </button>
+            </div>
+
             <!-- 分类筛选 -->
-            <div class="flex flex-wrap gap-1.5 border-b border-gray-200/80 px-4 py-3 dark:border-gray-800">
+            <div
+              v-if="templateSource === 'system'"
+              class="flex flex-wrap gap-1.5 border-b border-gray-200/80 px-4 py-3 dark:border-gray-800"
+            >
               <button
                 v-for="cat in CATEGORY_TABS"
                 :key="cat.key"
@@ -58,53 +94,132 @@
 
             <!-- 模板卡片滚动列 -->
             <div class="max-h-56 space-y-2 overflow-y-auto p-3 lg:max-h-none lg:flex-1">
-              <button
-                v-for="opt in filteredPresets"
-                :key="opt.key"
-                type="button"
-                :data-testid="`preset-option-${opt.key}`"
-                class="group w-full rounded-xl border p-3 text-left transition-all"
-                :class="
-                  selectedPreset === opt.key
-                    ? 'border-primary bg-white shadow-sm ring-2 ring-primary/15 dark:bg-gray-900'
-                    : 'border-gray-200/80 bg-white/80 hover:border-gray-300 hover:bg-white dark:border-gray-800 dark:bg-gray-900/60 dark:hover:border-gray-700'
-                "
-                @click="selectPreset(opt)"
-              >
-                <div class="flex items-center justify-between gap-2">
-                  <div class="flex min-w-0 items-center gap-2">
+              <template v-if="templateSource === 'system'">
+                <button
+                  v-for="opt in filteredPresets"
+                  :key="opt.key"
+                  type="button"
+                  :data-testid="`preset-option-${opt.key}`"
+                  class="group w-full rounded-xl border p-3 text-left transition-all"
+                  :class="
+                    selectedPreset === opt.key
+                      ? 'border-primary bg-white shadow-sm ring-2 ring-primary/15 dark:bg-gray-900'
+                      : 'border-gray-200/80 bg-white/80 hover:border-gray-300 hover:bg-white dark:border-gray-800 dark:bg-gray-900/60 dark:hover:border-gray-700'
+                  "
+                  @click="selectPreset(opt)"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex min-w-0 items-center gap-2">
+                      <span
+                        class="h-2 w-2 shrink-0 rounded-full"
+                        :class="accentDotClass(opt.accent)"
+                      />
+                      <span
+                        class="truncate text-[13px] font-semibold"
+                        :class="
+                          selectedPreset === opt.key
+                            ? 'text-primary'
+                            : 'text-gray-900 dark:text-gray-100'
+                        "
+                      >
+                        {{ opt.name }}
+                      </span>
+                    </div>
                     <span
-                      class="h-2 w-2 shrink-0 rounded-full"
-                      :class="accentDotClass(opt.accent)"
-                    />
-                    <span
-                      class="truncate text-[13px] font-semibold"
-                      :class="
-                        selectedPreset === opt.key
-                          ? 'text-primary'
-                          : 'text-gray-900 dark:text-gray-100'
-                      "
+                      class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                      :class="accentBadgeClass(opt.accent)"
                     >
-                      {{ opt.name }}
+                      {{ opt.badge }}
                     </span>
                   </div>
-                  <span
-                    class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium"
-                    :class="accentBadgeClass(opt.accent)"
+                  <p class="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
+                    {{ opt.description }}
+                  </p>
+                  <div class="mt-2 flex items-center justify-between text-[10.5px] text-gray-400">
+                    <span class="truncate">{{ opt.suitableFor }}</span>
+                    <span class="shrink-0 font-medium text-gray-500 dark:text-gray-400">
+                      {{ presetWidgetCount(opt.key) === 0 ? "空白画布" : `${presetWidgetCount(opt.key)} 张卡片` }}
+                    </span>
+                  </div>
+                </button>
+              </template>
+              <template v-else>
+                <div
+                  v-if="myTemplatesLoading"
+                  data-testid="my-template-loading"
+                  class="rounded-xl border border-dashed border-gray-200 bg-white/70 px-4 py-8 text-center text-[11.5px] text-gray-400 dark:border-gray-700 dark:bg-gray-900/50"
+                >
+                  正在加载我的模板…
+                </div>
+                <div
+                  v-else-if="myTemplatesError"
+                  data-testid="my-template-error"
+                  class="rounded-xl border border-red-100 bg-red-50/70 px-4 py-4 text-[11px] leading-relaxed text-red-600 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300"
+                >
+                  {{ myTemplatesError }}
+                </div>
+                <div
+                  v-else-if="!availableMyTemplates.length"
+                  data-testid="my-template-empty"
+                  class="rounded-xl border border-dashed border-gray-200 bg-white/70 px-4 py-8 text-center dark:border-gray-700 dark:bg-gray-900/50"
+                >
+                  <p class="text-[12px] font-medium text-gray-500 dark:text-gray-300">还没有我的模板</p>
+                  <p class="mt-1 text-[11px] leading-relaxed text-gray-400">
+                    进入编辑态后点「存为我的模板」，把当前视图保存下来。
+                  </p>
+                </div>
+                <template v-else>
+                  <div
+                    v-for="tpl in availableMyTemplates"
+                    :key="tpl.id"
+                    class="flex items-start gap-1"
                   >
-                    {{ opt.badge }}
-                  </span>
-                </div>
-                <p class="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
-                  {{ opt.description }}
-                </p>
-                <div class="mt-2 flex items-center justify-between text-[10.5px] text-gray-400">
-                  <span class="truncate">{{ opt.suitableFor }}</span>
-                  <span class="shrink-0 font-medium text-gray-500 dark:text-gray-400">
-                    {{ presetWidgetCount(opt.key) === 0 ? "空白画布" : `${presetWidgetCount(opt.key)} 张卡片` }}
-                  </span>
-                </div>
-              </button>
+                    <button
+                      type="button"
+                      :data-testid="`my-template-option-${tpl.id}`"
+                      class="min-w-0 flex-1 rounded-xl border p-3 text-left transition-all"
+                      :disabled="Boolean(tpl.invalid)"
+                      :class="
+                        selectedMyTemplateId === tpl.id
+                          ? 'border-primary bg-white shadow-sm ring-2 ring-primary/15 dark:bg-gray-900'
+                          : 'border-gray-200/80 bg-white/80 hover:border-gray-300 hover:bg-white disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-800 dark:bg-gray-900/60 dark:hover:border-gray-700'
+                      "
+                      @click="selectMyTemplate(tpl)"
+                    >
+                      <div class="flex items-center justify-between gap-2">
+                        <span
+                          class="truncate text-[13px] font-semibold"
+                          :class="
+                            selectedMyTemplateId === tpl.id
+                              ? 'text-primary'
+                              : 'text-gray-900 dark:text-gray-100'
+                          "
+                        >
+                          {{ tpl.name }}
+                        </span>
+                        <span class="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+                          个人
+                        </span>
+                      </div>
+                      <div class="mt-1.5 flex items-center justify-between text-[10.5px] text-gray-400">
+                        <span>我的模板</span>
+                        <span v-if="tpl.invalid" class="font-medium text-red-500 dark:text-red-400">
+                          模板数据异常，暂不可用
+                        </span>
+                        <span v-else>{{ tpl.widgets.length }} 张卡片</span>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      class="shrink-0 rounded-lg px-1.5 py-1 text-[10px] text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30"
+                      :aria-label="`删除我的模板 ${tpl.name}`"
+                      @click.stop="emit('delete-template', tpl.id)"
+                    >
+                      删除
+                    </button>
+                  </div>
+                </template>
+              </template>
             </div>
           </div>
 
@@ -182,10 +297,10 @@
               </div>
               <div class="shrink-0 rounded-xl border border-gray-200/80 bg-gray-50/80 px-3 py-2 text-[11px] dark:border-gray-800 dark:bg-gray-800/50">
                 <div class="font-semibold text-gray-800 dark:text-gray-100">
-                  {{ currentPresetMeta.name }}
+                  {{ currentTemplateMeta.name }}
                 </div>
                 <div class="mt-0.5 text-gray-500 dark:text-gray-400">
-                  {{ currentPresetMeta.suitableFor }}
+                  {{ currentTemplateMeta.suitableFor }}
                 </div>
               </div>
             </div>
@@ -218,7 +333,7 @@
                         {{ primaryExistingViewName }}
                       </span>
                       <span class="rounded-full bg-white px-2 py-0.5 font-semibold text-primary shadow-2xs dark:bg-gray-700 dark:text-white">
-                        {{ viewName.trim() || suggestUniqueName(currentPresetMeta.defaultViewName) }}
+                        {{ viewName.trim() || suggestUniqueName(currentTemplateMeta.defaultViewName) }}
                       </span>
                     </div>
                   </div>
@@ -241,7 +356,7 @@
                     空白 12 栏自由画布
                   </p>
                   <p class="mt-1 max-w-xs text-[11px] text-slate-400">
-                    创建后会自动进入编辑态，点击「添加组件」即可从 21 款数据卡、网页嵌入、AI 与运维组件中随心拼装。
+                    创建后会自动进入编辑态，点击「添加组件」即可从 24 款数据卡、网页嵌入、AI 与运维组件中随心拼装。
                   </p>
                 </div>
 
@@ -412,6 +527,33 @@
                         <span class="rounded-md bg-amber-500 px-1.5 py-0.5 text-[9px] font-semibold text-white">专注</span>
                       </div>
 
+                      <div v-else-if="widget.type === 'access_requests'" class="space-y-1.5">
+                        <div v-for="r in 2" :key="r" class="flex items-center justify-between rounded bg-slate-50 px-2 py-1 dark:bg-gray-800/70">
+                          <div class="flex items-center gap-1.5">
+                            <span class="h-4 w-4 rounded-full bg-amber-100 text-center text-[8px] font-semibold leading-4 text-amber-700">审</span>
+                            <span class="h-1.5 w-16 rounded bg-slate-300 dark:bg-gray-600" />
+                          </div>
+                          <span class="rounded bg-amber-50 px-1.5 py-0.5 text-[8.5px] font-medium text-amber-700">通过</span>
+                        </div>
+                      </div>
+
+                      <div v-else-if="widget.type === 'team_recent'" class="space-y-1.5">
+                        <div v-for="r in 3" :key="r" class="flex items-center gap-1.5 rounded bg-slate-50 px-2 py-1 dark:bg-gray-800/70">
+                          <span class="h-4 w-4 rounded-md bg-emerald-100 dark:bg-emerald-950/50" />
+                          <div class="space-y-1">
+                            <div class="h-1.5 w-20 rounded bg-slate-300 dark:bg-gray-600" />
+                            <div class="h-1 w-14 rounded bg-slate-200 dark:bg-gray-700" />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div v-else-if="widget.type === 'favorites'" class="space-y-1.5">
+                        <div v-for="r in 3" :key="r" class="flex items-center justify-between rounded bg-slate-50 px-2 py-1 dark:bg-gray-800/70">
+                          <span class="h-1.5 w-20 rounded bg-slate-300 dark:bg-gray-600" />
+                          <span class="text-[9px] text-violet-500">★</span>
+                        </div>
+                      </div>
+
                       <!-- notes / inbox_feed / workspace_recent / feed / attention / markdown_note / others -->
                       <div v-else-if="widget.type === 'quick_links' || widget.type === 'resources' || widget.type === 'scenario_launcher'" class="grid grid-cols-2 gap-1.5">
                         <div v-for="c in 4" :key="c" class="rounded-md bg-slate-50 px-1.5 py-1.5 dark:bg-gray-800/80">
@@ -460,11 +602,16 @@
         <!-- 底部操作栏 -->
         <div class="flex items-center justify-between gap-3 border-t border-gray-200 bg-gray-50/70 px-5 py-3.5 dark:border-gray-800 dark:bg-gray-900/80">
           <div class="text-xs text-gray-500 dark:text-gray-400">
-            将创建视图
-            <span class="font-semibold text-gray-800 dark:text-gray-100">
-              「{{ viewName.trim() || suggestUniqueName(currentPresetMeta.defaultViewName) }}」
+            <template v-if="canConfirm">
+              将创建视图
+              <span class="font-semibold text-gray-800 dark:text-gray-100">
+                「{{ viewName.trim() || suggestUniqueName(currentTemplateMeta.defaultViewName) }}」
+              </span>
+              · {{ previewWidgets.length ? `${previewWidgets.length} 个组件` : "空白画布" }}
+            </template>
+            <span v-else class="text-amber-600 dark:text-amber-400">
+              请先选择一个可用的我的模板
             </span>
-            · {{ previewWidgets.length ? `${previewWidgets.length} 个组件` : "空白画布" }}
           </div>
           <div class="flex items-center gap-2">
             <button
@@ -477,7 +624,8 @@
             <button
               type="button"
               data-testid="workbench-new-view-confirm"
-              class="rounded-lg bg-primary px-4 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover"
+              class="rounded-lg bg-primary px-4 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="!canConfirm"
               @click="confirm"
             >
               使用此模板创建
@@ -498,17 +646,28 @@ import {
   type WorkbenchPresetKey,
   type WorkbenchPresetOption,
 } from "@/constants/workbenchCatalog"
-import type { WorkbenchWidgetSpan, WorkbenchWidgetType } from "@/types/workbench"
+import type {
+  WorkbenchTemplate,
+  WorkbenchWidget,
+  WorkbenchWidgetSpan,
+  WorkbenchWidgetType,
+} from "@/types/workbench"
 
 const props = defineProps<{
   visible: boolean
   existingNames?: string[]
+  myTemplates?: WorkbenchTemplate[]
+  myTemplatesLoading?: boolean
+  myTemplatesError?: string
 }>()
 
 const emit = defineEmits<{
   (e: "close"): void
-  (e: "create", payload: { name: string; preset: WorkbenchPresetKey }): void
+  (e: "create", payload: { name: string; preset?: WorkbenchPresetKey; widgets?: WorkbenchWidget[] }): void
+  (e: "delete-template", templateId: number): void
 }>()
+
+type TemplateSource = "system" | "mine"
 
 const CATEGORY_TABS: ReadonlyArray<{ key: WorkbenchPresetCategory; label: string }> = [
   { key: "all", label: "全部" },
@@ -521,6 +680,8 @@ const CATEGORY_TABS: ReadonlyArray<{ key: WorkbenchPresetCategory; label: string
 
 const activeCategory = ref<WorkbenchPresetCategory>("all")
 const selectedPreset = ref<WorkbenchPresetKey>("mixed")
+const templateSource = ref<TemplateSource>("system")
+const selectedMyTemplateId = ref<number | null>(null)
 const viewName = ref("")
 const userEditedName = ref(false)
 const viewNameInputRef = ref<HTMLInputElement | null>(null)
@@ -569,8 +730,40 @@ const currentPresetMeta = computed<WorkbenchPresetOption>(() => {
   )
 })
 
-// 仅在切换模板 key 时重新生成预览卡片，避免渲染抖动
-const previewWidgets = computed(() => buildPresetWidgets(selectedPreset.value))
+const availableMyTemplates = computed(() => props.myTemplates || [])
+const selectableMyTemplates = computed(() =>
+  availableMyTemplates.value.filter((tpl) => !tpl.invalid),
+)
+const selectedMyTemplate = computed(
+  () => selectableMyTemplates.value.find((tpl) => tpl.id === selectedMyTemplateId.value) || null,
+)
+const canConfirm = computed(
+  () => templateSource.value === "system" || Boolean(selectedMyTemplate.value),
+)
+
+const currentTemplateMeta = computed(() => {
+  if (templateSource.value === "mine") {
+    const tpl = selectedMyTemplate.value
+    return {
+      name: tpl?.name || "我的模板",
+      suitableFor: tpl ? "来自我的模板，创建后仍可继续编辑" : "还没有选中的模板",
+      defaultViewName: tpl?.name || "我的视图",
+    }
+  }
+  const preset = currentPresetMeta.value
+  return {
+    name: preset.name,
+    suitableFor: preset.suitableFor,
+    defaultViewName: preset.defaultViewName,
+  }
+})
+
+// 切换系统模板 / 我的模板时同步预览；这里不缓存，编辑中的模板随 props 更新。
+const previewWidgets = computed<WorkbenchWidget[]>(() =>
+  templateSource.value === "mine"
+    ? selectedMyTemplate.value?.widgets || []
+    : buildPresetWidgets(selectedPreset.value),
+)
 
 const presetCountsMap = computed<Record<string, number>>(() => {
   const map: Record<string, number> = {}
@@ -594,11 +787,49 @@ function selectCategory(cat: WorkbenchPresetCategory) {
 }
 
 function selectPreset(opt: WorkbenchPresetOption) {
+  templateSource.value = "system"
   selectedPreset.value = opt.key
   if (!userEditedName.value) {
     viewName.value = suggestUniqueName(opt.defaultViewName)
   }
 }
+
+function selectTemplateSource(source: TemplateSource) {
+  if (source === "system") {
+    templateSource.value = "system"
+    if (!userEditedName.value) {
+      viewName.value = suggestUniqueName(currentPresetMeta.value.defaultViewName)
+    }
+    return
+  }
+  templateSource.value = "mine"
+  if (selectedMyTemplate.value) {
+    if (!userEditedName.value) {
+      viewName.value = suggestUniqueName(selectedMyTemplate.value.name)
+    }
+    return
+  }
+  const first = selectableMyTemplates.value[0]
+  if (first) selectMyTemplate(first)
+}
+
+function selectMyTemplate(tpl: WorkbenchTemplate) {
+  templateSource.value = "mine"
+  selectedMyTemplateId.value = tpl.id
+  if (!userEditedName.value) {
+    viewName.value = suggestUniqueName(tpl.name)
+  }
+}
+
+watch(
+  () => props.myTemplates,
+  () => {
+    if (templateSource.value !== "mine") return
+    if (selectedMyTemplate.value) return
+    const first = selectableMyTemplates.value[0]
+    if (first) selectMyTemplate(first)
+  },
+)
 
 watch(
   () => props.visible,
@@ -606,6 +837,8 @@ watch(
     if (visible) {
       activeCategory.value = "all"
       selectedPreset.value = "mixed"
+      templateSource.value = "system"
+      selectedMyTemplateId.value = null
       userEditedName.value = false
       const initial = WORKBENCH_PRESET_OPTIONS.find((opt) => opt.key === "mixed")
       viewName.value = suggestUniqueName(initial?.defaultViewName || "综合工作台")
@@ -618,6 +851,17 @@ watch(
 )
 
 function confirm() {
+  if (!canConfirm.value) return
+  if (templateSource.value === "mine") {
+    const tpl = selectedMyTemplate.value
+    if (!tpl) return
+    const finalName = viewName.value.trim() || suggestUniqueName(tpl.name)
+    emit("create", {
+      name: finalName,
+      widgets: JSON.parse(JSON.stringify(tpl.widgets)) as WorkbenchWidget[],
+    })
+    return
+  }
   const finalName = viewName.value.trim() || suggestUniqueName(currentPresetMeta.value.defaultViewName)
   emit("create", { name: finalName, preset: selectedPreset.value })
 }
@@ -705,6 +949,7 @@ function widgetToneClass(type: WorkbenchWidgetType): string {
     case "token_quota":
       return "bg-blue-500"
     case "embed_web":
+    case "favorites":
       return "bg-violet-500"
     case "metric_alert":
     case "attention":
@@ -712,10 +957,12 @@ function widgetToneClass(type: WorkbenchWidgetType): string {
       return "bg-rose-500"
     case "task_runner":
     case "workspace_recent":
+    case "team_recent":
       return "bg-emerald-500"
     case "focus_countdown":
     case "notes":
     case "markdown_note":
+    case "access_requests":
       return "bg-amber-500"
     default:
       return "bg-indigo-500"

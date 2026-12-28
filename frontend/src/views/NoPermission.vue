@@ -78,7 +78,7 @@ const refresh = async () => {
     const response = await axios.get('/api/portal/auth/me');
     if (response.data?.status === 'success' && response.data.data) {
       const userData = response.data.data;
-      persistUserInfo(userData);
+      persistUserInfo(userData, { authVerified: true });
       const home = resolveHomeRoute(userData);
       if (home) {
         await router.replace(home);

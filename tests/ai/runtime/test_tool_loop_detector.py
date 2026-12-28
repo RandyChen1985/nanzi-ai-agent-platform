@@ -204,6 +204,89 @@ def test_workspace_action_observation_cycle_exempt_from_ping_pong():
     assert verdict.reason_code != "ping_pong"
 
 
+def test_team_patch_conflict_retries_fuse_on_consecutive_failures():
+    """连续 conflict 重试即使带着读操作，也必须被独立失败计数拦住。"""
+    detector = ToolLoopDetector(threshold=99, ping_pong_threshold=4, global_limit=0)
+
+    assert detector.record("read_file", {"file_path": "team/doc.md"}).fused is False
+    assert detector.record(
+        "apply_team_patch",
+        {"file_path": "team/doc.md", "patch": "p1", "base_sha256": "a" * 64},
+    ).fused is False
+    first = detector.record_tool_result(
+        "apply_team_patch", {"status": "conflict"}
+    )
+    assert first.fused is False
+
+    assert detector.record("read_file", {"file_path": "team/doc.md"}).fused is False
+    assert detector.record(
+        "apply_team_patch",
+        {"file_path": "team/doc.md", "patch": "p2", "base_sha256": "b" * 64},
+    ).fused is False
+    verdict = detector.record_tool_result(
+        "apply_team_patch", {"status": "conflict"}
+    )
+
+    assert verdict.fused is True
+    assert verdict.reason_code == "failure_loop"
+    assert detector.record("read_file", {"file_path": "team/doc.md"}).fused is True
+
+
+def test_successful_team_patch_alternation_does_not_fuse_and_resets_reads():
+    """合法成功的 Read↔apply_team_patch 不能误熔断，且每次成功都重置读计数。"""
+    detector = ToolLoopDetector(
+        threshold=3,
+        ping_pong_threshold=8,
+        global_limit=0,
+    )
+
+    for index in range(4):
+        assert detector.record("read_file", {"file_path": "team/doc.md"}).fused is False
+        assert detector.record("read_file", {"file_path": "team/doc.md"}).fused is False
+        verdict = detector.record(
+            "apply_team_patch",
+            {
+                "file_path": "team/doc.md",
+                "patch": f"p{index}",
+                "base_sha256": f"{index}" * 64,
+            },
+        )
+        assert verdict.fused is False
+        result = detector.record_tool_result(
+            "apply_team_patch",
+            {"status": "ok"},
+        )
+        assert result.fused is False
+        assert not [
+            key for key in detector._signatures if key.startswith("read_file:")
+        ]
+
+
+def test_team_patch_success_clears_failure_streak():
+    """一次成功补丁是有效进展，后面的冲突不应从历史失败继续累计。"""
+    detector = ToolLoopDetector(threshold=99, ping_pong_threshold=4, global_limit=0)
+
+    detector.record("apply_team_patch", {"file_path": "team/doc.md", "patch": "p1"})
+    assert detector.record_tool_result("apply_team_patch", {"status": "conflict"}).fused is False
+    detector.record("apply_team_patch", {"file_path": "team/doc.md", "patch": "p2"})
+    assert detector.record_tool_result("apply_team_patch", {"status": "ok"}).fused is False
+    detector.record("apply_team_patch", {"file_path": "team/doc.md", "patch": "p3"})
+    assert detector.record_tool_result("apply_team_patch", {"status": "conflict"}).fused is False
+
+
+def test_team_patch_repeated_same_patch_fuses_on_repeat():
+    """同一补丁反复提交（每次都 conflict）仍被同参重复检测拦住。"""
+    detector = ToolLoopDetector(threshold=3, ping_pong_threshold=99, global_limit=0)
+    args = {"file_path": "team/doc.md", "patch": "p", "base_sha256": "a" * 64}
+
+    assert detector.record("apply_team_patch", args).fused is False
+    assert detector.record("apply_team_patch", args).fused is False
+    verdict = detector.record("apply_team_patch", args)
+
+    assert verdict.fused is True
+    assert verdict.reason_code == "repeat"
+
+
 
 class TestLoopDetectionExemptTools:
     """循环检测白名单：记账类工具对检测器完全透明。

@@ -1,6 +1,6 @@
 <template>
   <section class="overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <div class="flex items-center gap-2 px-3.5 pb-2 pt-3">
+    <div v-if="!hideHeader" class="flex items-center gap-2 px-3.5 pb-2 pt-3">
       <h2 class="text-[12.5px] font-semibold tracking-tight text-gray-900 dark:text-gray-100">常用助手</h2>
       <span class="flex-1" />
       <button
@@ -18,7 +18,7 @@
       :key="agent.id"
       role="button"
       tabindex="0"
-      class="group flex cursor-pointer items-center gap-2.5 border-t border-gray-100 px-3.5 py-2.5 transition-colors hover:bg-primary/5 focus:outline-none focus-visible:bg-primary/5 dark:border-gray-800/70 dark:hover:bg-primary-dark/20"
+      class="group flex cursor-pointer items-center gap-2.5 border-t border-gray-100 px-3.5 py-2.5 transition-colors first:border-t-0 hover:bg-primary/5 focus:outline-none focus-visible:bg-primary/5 dark:border-gray-800/70 dark:hover:bg-primary-dark/20"
       @click="$emit('open-agent', agent)"
       @keydown.enter.prevent="$emit('open-agent', agent)"
       @keydown.space.prevent="$emit('open-agent', agent)"
@@ -59,7 +59,21 @@
       </span>
     </div>
 
-    <div v-if="!sortedAgents.length" class="border-t border-gray-100 px-3.5 py-6 text-center dark:border-gray-800/70">
+    <div
+      v-if="hideHeader && sortedAgents.length"
+      class="flex items-center justify-end border-t border-gray-100 px-3.5 py-2 dark:border-gray-800/70"
+    >
+      <button
+        type="button"
+        data-testid="agents-content-view-all"
+        class="text-[11.5px] font-medium text-primary hover:text-primary-dark dark:text-primary dark:hover:text-primary-hover"
+        @click="$emit('view-all')"
+      >
+        全部助手 →
+      </button>
+    </div>
+
+    <div v-if="!sortedAgents.length" class="border-t border-gray-100 px-3.5 py-6 text-center first:border-t-0 dark:border-gray-800/70">
       <p class="text-[11.5px] text-gray-400 dark:text-gray-500">暂无可用助手</p>
       <button
         type="button"
@@ -77,7 +91,7 @@ import { computed, ref } from "vue"
 import type { WorkbenchAgent } from "@/types/workbench"
 import { agentOwnAvatarUrl } from "@/utils/agentAvatar"
 
-const props = defineProps<{ agents: WorkbenchAgent[] }>()
+const props = defineProps<{ agents: WorkbenchAgent[]; hideHeader?: boolean }>()
 defineEmits<{
   (event: "open-agent", agent: WorkbenchAgent): void
   (event: "view-all"): void

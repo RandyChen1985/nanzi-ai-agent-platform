@@ -58,6 +58,62 @@
             </select>
           </div>
 
+          <!-- 通用：卡片外观（只影响当前卡片） -->
+          <div
+            class="rounded-xl border border-primary/20 bg-primary/[0.035] p-3 dark:border-primary/30 dark:bg-primary/10"
+            data-testid="workbench-card-appearance"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5">
+                <span class="text-xs font-semibold text-gray-800 dark:text-gray-100">卡片外观</span>
+                <span class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary-dark dark:text-primary-bright">新增</span>
+              </div>
+              <span class="text-[10.5px] text-gray-500 dark:text-gray-400">只影响当前卡片</span>
+            </div>
+            <div class="mt-3 flex items-start gap-3">
+              <div class="min-w-0 flex-1">
+                <div
+                  id="workbench-hide-header-label"
+                  class="text-xs font-semibold text-gray-700 dark:text-gray-200"
+                >
+                  隐藏卡片头部（标题栏）
+                </div>
+                <p
+                  id="workbench-hide-header-help"
+                  class="mt-1 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400"
+                >
+                  隐藏图标、标题、状态标签与头部操作；筛选和内容页签保留。编辑态控制条不受影响。
+                </p>
+              </div>
+              <Switch
+                :model-value="draft.hide_header === true"
+                class="shrink-0"
+                aria-labelledby="workbench-hide-header-label"
+                aria-describedby="workbench-hide-header-help"
+                @update:model-value="setHideHeader"
+              />
+            </div>
+            <div class="mt-3 grid grid-cols-2 gap-2 border-t border-primary/10 pt-2.5" aria-hidden="true">
+              <div class="min-w-0">
+                <div class="overflow-hidden rounded-md border border-gray-200 bg-white dark:border-gray-700">
+                  <div class="flex h-5 items-center gap-1 border-b border-gray-100 px-1.5 dark:border-gray-800">
+                    <span class="h-1.5 w-1.5 rounded-sm bg-violet-500" />
+                    <span class="h-1 w-8 rounded-full bg-gray-400" />
+                    <span class="ml-auto h-2 w-5 rounded-full bg-violet-100" />
+                  </div>
+                  <div class="h-7 bg-slate-900" />
+                </div>
+                <p class="mt-1 text-[9.5px] text-gray-400">显示时 · 头部占位</p>
+              </div>
+              <div class="min-w-0">
+                <div class="overflow-hidden rounded-md border border-primary/40 bg-white shadow-[0_0_0_2px_rgba(22,119,255,0.08)] dark:border-primary/40">
+                  <div class="h-7 bg-slate-900" />
+                </div>
+                <p class="mt-1 text-[9.5px] text-gray-400">隐藏后 · 内容顶到上沿</p>
+              </div>
+            </div>
+          </div>
+
           <!-- 1. 嵌入分享网页 / 外部链接 -->
           <template v-if="draft.type === 'embed_web'">
             <div class="space-y-1.5">
@@ -1106,6 +1162,69 @@
             </div>
           </template>
 
+          <!-- 11. 访问申请与审批 -->
+          <template v-else-if="draft.type === 'access_requests'">
+            <div class="space-y-1.5">
+              <label class="block font-semibold text-gray-700 dark:text-gray-200">最多展示条数（3~20）</label>
+              <input
+                v-model.number="draft.config.limit"
+                type="number"
+                min="3"
+                max="20"
+                class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs dark:border-gray-700 dark:bg-gray-800"
+              />
+            </div>
+            <p class="text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
+              普通成员只会看到「我提交的」；管理员还会看到「待我审批」，并使用现有审批权限与通知。
+            </p>
+          </template>
+
+          <!-- 12. 团队空间最近更新 -->
+          <template v-else-if="draft.type === 'team_recent'">
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="space-y-1.5">
+                <label class="block font-semibold text-gray-700 dark:text-gray-200">最多展示条数（3~12）</label>
+                <input
+                  v-model.number="draft.config.limit"
+                  type="number"
+                  min="3"
+                  max="12"
+                  class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs dark:border-gray-700 dark:bg-gray-800"
+                />
+              </div>
+              <div class="space-y-1.5">
+                <label class="block font-semibold text-gray-700 dark:text-gray-200">最近天数（1~30）</label>
+                <input
+                  v-model.number="draft.config.days"
+                  type="number"
+                  min="1"
+                  max="30"
+                  class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs dark:border-gray-700 dark:bg-gray-800"
+                />
+              </div>
+            </div>
+            <p class="text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
+              只扫描你有权限访问的团队空间；文件数量很多时会标记结果已被截断。
+            </p>
+          </template>
+
+          <!-- 13. 我的收藏 -->
+          <template v-else-if="draft.type === 'favorites'">
+            <div class="space-y-1.5">
+              <label class="block font-semibold text-gray-700 dark:text-gray-200">每类最多展示条数（3~20）</label>
+              <input
+                v-model.number="draft.config.limit"
+                type="number"
+                min="3"
+                max="20"
+                class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs dark:border-gray-700 dark:bg-gray-800"
+              />
+            </div>
+            <p class="text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
+              汇总数据门户的报表收藏与知识库收藏；取消收藏仍走原有收藏接口。
+            </p>
+          </template>
+
           <p v-if="formError" class="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-950/40 dark:text-red-300">
             {{ formError }}
           </p>
@@ -1142,10 +1261,12 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import Switch from "@/components/Switch.vue"
 import axios from "@/utils/axios"
 import { createFileShare, listFileShares, type FileShareItem } from "@/api/fileShare"
 import { listTeamSpaces, type TeamSpace } from "@/api/fsTeam"
 import { isTeamRootEntry } from "@/utils/workspaceTeamRoot"
+import { isSafeWorkbenchQuickLinkUrl } from "@/utils/workbenchFavoriteLinks"
 import { hasUnsafeUrlPath, isInternalShareUrl } from "@/utils/workbenchUrl"
 import {
   WORKBENCH_MAX_MULTI_KPI,
@@ -1209,6 +1330,13 @@ const draft = ref<WorkbenchWidget | null>(null)
 const formError = ref("")
 const submitting = ref(false)
 
+/** 后端只存显式 true；关闭时删除字段，避免把 false 当成一次真实修改写进草稿/撤销栈。 */
+function setHideHeader(enabled: boolean) {
+  if (!draft.value) return
+  if (enabled) draft.value.hide_header = true
+  else delete draft.value.hide_header
+}
+
 const reports = ref<SavedReportOption[]>([])
 const reportsLoading = ref(false)
 const reportsLoadFailed = ref(false)
@@ -1231,6 +1359,7 @@ const wsLoadError = ref("")
 const wsFilterQuery = ref("")
 const selectedWsTarget = ref<SelectedWorkspaceTarget | null>(null)
 let wsLoadSeq = 0
+let wsTeamSpacesLoadSeq = 0
 let submitSeq = 0
 let sharesLoadSeq = 0
 let reportsLoadSeq = 0
@@ -1394,10 +1523,13 @@ function switchEmbedSourceTab(tab: "workspace" | "share" | "url") {
 }
 
 async function loadWsTeamSpaces() {
-  if (wsTeamSpaces.value.length) return
+  const seq = ++wsTeamSpacesLoadSeq
   try {
-    wsTeamSpaces.value = await listTeamSpaces()
+    const spaces = await listTeamSpaces()
+    if (seq !== wsTeamSpacesLoadSeq) return
+    wsTeamSpaces.value = spaces
   } catch {
+    if (seq !== wsTeamSpacesLoadSeq) return
     wsTeamSpaces.value = []
   }
 }
@@ -1647,6 +1779,7 @@ watch(
     wsFilterQuery.value = ""
     wsLoadError.value = ""
     wsLoadSeq += 1
+    wsTeamSpacesLoadSeq += 1
     wsLoading.value = false
     if (!visible || !widget) {
       sharesLoadSeq += 1
@@ -1658,6 +1791,7 @@ watch(
     }
     const copy: WorkbenchWidget = JSON.parse(JSON.stringify(widget))
     copy.config = copy.config || {}
+    if (copy.hide_header !== true) delete copy.hide_header
     lastAutoTitle.value = copy.config.share_name || copy.config.report_title || ""
     if (copy.type === "embed_web") {
       copy.config.source_mode = copy.config.source_mode || (copy.config.share_id ? "share" : "url")
@@ -1759,7 +1893,7 @@ function appendQuickLink(): boolean {
     formError.value = `单个快捷入口卡片最多添加 ${WORKBENCH_MAX_QUICK_LINKS} 条链接`
     return false
   }
-  if (!/^(\/dashboard\/|\/s\/|\/share\/|https?:\/\/)/i.test(url)) {
+  if (!isSafeWorkbenchQuickLinkUrl(url)) {
     formError.value = "快捷入口仅支持站内路径（/dashboard/...、/s/...）或 https:// / http:// 地址"
     return false
   }
@@ -2014,6 +2148,15 @@ async function submit() {
   } else if (targetDraft.type === "focus_countdown") {
     const n = Number(targetDraft.config.focus_minutes)
     targetDraft.config.focus_minutes = Number.isFinite(n) ? Math.max(5, Math.min(90, Math.round(n))) : 25
+  } else if (targetDraft.type === "access_requests" || targetDraft.type === "favorites") {
+    const n = Number(targetDraft.config.limit)
+    const fallback = targetDraft.type === "access_requests" ? 5 : 6
+    targetDraft.config.limit = Number.isFinite(n) ? Math.max(3, Math.min(20, Math.round(n))) : fallback
+  } else if (targetDraft.type === "team_recent") {
+    const limit = Number(targetDraft.config.limit)
+    const days = Number(targetDraft.config.days)
+    targetDraft.config.limit = Number.isFinite(limit) ? Math.max(3, Math.min(12, Math.round(limit))) : 8
+    targetDraft.config.days = Number.isFinite(days) ? Math.max(1, Math.min(30, Math.round(days))) : 7
   }
 
   if (!stillCurrent()) return

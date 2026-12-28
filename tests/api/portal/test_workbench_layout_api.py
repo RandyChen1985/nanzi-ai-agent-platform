@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from datetime import datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -21,6 +22,56 @@ from app.services.workbench_layout_service import (
 
 
 pytestmark = pytest.mark.no_infrastructure
+
+
+def test_normalize_layout_drops_legacy_personal_card_config():
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "v1",
+                "name": "旧个人卡片",
+                "widgets": [
+                    {
+                        "id": "w-notes",
+                        "type": "notes",
+                        "span": 4,
+                        "config": {
+                            "items": [
+                                {"id": "old-todo", "text": "点击右上角旧演示待办", "done": False}
+                            ],
+                            "unknown": "drop",
+                        },
+                    },
+                    {
+                        "id": "w-focus",
+                        "type": "focus_countdown",
+                        "span": 4,
+                        "config": {
+                            "focus_minutes": 90,
+                            "milestones": [
+                                {
+                                    "id": "old-ms",
+                                    "title": "阶段评审节点",
+                                    "target_date": "2027-01-01",
+                                }
+                            ],
+                        },
+                    },
+                    {
+                        "id": "w-md",
+                        "type": "markdown_note",
+                        "span": 4,
+                        "config": {"content": "保留非个人卡片配置"},
+                    },
+                ],
+            }
+        ]
+    )
+
+    widgets = {w["id"]: w for w in normalized["views"][0]["widgets"]}
+    assert widgets["w-notes"]["config"] == {}
+    assert widgets["w-focus"]["config"] == {}
+    assert widgets["w-md"]["config"] == {"content": "保留非个人卡片配置"}
 
 
 class _FakeResult:
@@ -56,6 +107,12 @@ class _FakeLayoutSession:
         self._pending_row: PortalWorkbenchLayout | None = None
         self.nested_calls = 0
         self.for_update_selects = 0
+        self._next_id = 1
+
+    def _allocate_id(self) -> int:
+        value = self._next_id
+        self._next_id += 1
+        return value
 
     @asynccontextmanager
     async def begin_nested(self):
@@ -72,7 +129,10 @@ class _FakeLayoutSession:
                 Exception("Table 'portal_workbench_layouts' doesn't exist"),
             )
         user_id = self._extract_user_id(stmt)
-        return _FakeResult(scalar=self.rows.get(user_id))
+        row = self.rows.get(user_id)
+        if row is not None and getattr(row, "id", None) is None:
+            row.id = self._allocate_id()
+        return _FakeResult(scalar=row)
 
     def add(self, row: PortalWorkbenchLayout):
         self._pending_row = row
@@ -84,6 +144,8 @@ class _FakeLayoutSession:
         if self._pending_row is not None:
             row = self._pending_row
             self._pending_row = None
+            if getattr(row, "id", None) is None:
+                row.id = self._allocate_id()
             if self.conflict_once:
                 self.conflict_once = False
                 # 模拟另一并发请求已先插入该用户记录
@@ -248,7 +310,8 @@ def test_normalize_layout_enforces_limits_and_span_whitelist():
     assert normalized["active_view_id"] == "v1"
     assert normalized["views"][0]["widgets"][0]["span"] == 8
     assert normalized["views"][0]["widgets"][0]["config"]["url"] == "/s/share-live-01"
-    assert normalized["views"][0]["widgets"][1]["config"]["items"][0]["text"] == "核对周报"
+    # notes/focus 的个人数据已迁出布局配置，旧 items/milestones/focus_minutes 不再透出。
+    assert normalized["views"][0]["widgets"][1]["config"] == {}
     assert normalized["views"][0]["widgets"][2]["config"]["accent"] == "blue"
     assert normalized["views"][0]["widgets"][2]["config"]["aggregation"] == "first"
 
@@ -272,6 +335,40 @@ def test_normalize_layout_makes_widget_ids_unique_and_keeps_them_bounded():
     ids = [widget["id"] for widget in normalized["views"][0]["widgets"]]
     assert len(ids) == len(set(ids))
     assert all(len(widget_id) <= 64 for widget_id in ids)
+
+
+def test_normalize_layout_deduplicates_widget_ids_across_views():
+    long_id = "x" * 64
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "v1",
+                "name": "视图一",
+                "widgets": [
+                    {"id": "shared-widget", "type": "notes", "span": 4},
+                    {"id": "shared-widget-2", "type": "notes", "span": 4},
+                    {"id": long_id, "type": "focus_countdown", "span": 4},
+                ],
+            },
+            {
+                "id": "v2",
+                "name": "视图二",
+                "widgets": [
+                    {"id": "shared-widget", "type": "notes", "span": 4},
+                    {"id": long_id, "type": "focus_countdown", "span": 4},
+                ],
+            },
+        ]
+    )
+
+    v1_ids = [w["id"] for w in normalized["views"][0]["widgets"]]
+    v2_ids = [w["id"] for w in normalized["views"][1]["widgets"]]
+    all_ids = v1_ids + v2_ids
+    assert len(all_ids) == len(set(all_ids))
+    assert v1_ids[0] == "shared-widget"
+    assert v2_ids[0] == "shared-widget-3"
+    assert v2_ids[1] != long_id
+    assert all(len(wid) <= 64 for wid in all_ids)
 
 
 def test_normalize_layout_rejects_overlong_url_instead_of_silently_truncating():
@@ -313,7 +410,7 @@ def test_normalize_layout_rejects_oversized_total_payload():
         normalize_and_validate_layout(views=views)
 
 
-def test_normalize_layout_rejects_bool_target_and_impossible_calendar_date():
+def test_normalize_layout_sanitizes_bool_target_and_drops_legacy_personal_config():
     normalized = normalize_and_validate_layout(
         views=[
             {
@@ -345,7 +442,7 @@ def test_normalize_layout_rejects_bool_target_and_impossible_calendar_date():
 
     widgets = normalized["views"][0]["widgets"]
     assert widgets[0]["config"]["target_value"] is None
-    assert [m["id"] for m in widgets[1]["config"]["milestones"]] == ["m2"]
+    assert widgets[1]["config"] == {}
     assert widgets[2]["config"]["share_kind"] == ""
     assert widgets[2]["config"]["content_mode"] == ""
 
@@ -403,9 +500,7 @@ def test_normalize_layout_supports_phase2_twelve_widgets_and_sanitizes_bounds():
     assert by_type["task_runner"]["config"]["limit"] == 3
     assert by_type["scenario_launcher"]["config"] == {"mode": "all", "limit": 4}
     assert len(by_type["markdown_note"]["config"]["content"]) == 8000
-    assert by_type["focus_countdown"]["config"]["focus_minutes"] == 90
-    assert len(by_type["focus_countdown"]["config"]["milestones"]) == 1
-    assert by_type["focus_countdown"]["config"]["milestones"][0]["target_date"] == "2026-12-31"
+    assert by_type["focus_countdown"]["config"] == {}
 
 
 def test_normalize_layout_sanitizes_widget_height_px():
@@ -434,6 +529,32 @@ def test_normalize_layout_sanitizes_widget_height_px():
     assert "height_px" not in by_id["w5"]
     assert "height_px" not in by_id["w6"]
     assert "height_px" not in by_id["w7"]
+
+
+def test_normalize_layout_keeps_explicit_true_hide_header_only():
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "v-head",
+                "name": "卡片头设置",
+                "widgets": [
+                    {"id": "w1", "type": "embed_web", "span": 8, "hide_header": True, "config": {}},
+                    {"id": "w2", "type": "notes", "span": 4, "hide_header": True, "config": {}},
+                    {"id": "w3", "type": "attention", "span": 8, "hide_header": True, "config": {}},
+                    {"id": "w4", "type": "kpi", "span": 4, "hide_header": False, "config": {}},
+                    {"id": "w5", "type": "kpi", "span": 4, "hide_header": "true", "config": {}},
+                    {"id": "w6", "type": "kpi", "span": 4, "hide_header": 1, "config": {}},
+                ],
+            }
+        ]
+    )
+    by_id = {w["id"]: w for w in normalized["views"][0]["widgets"]}
+    assert by_id["w1"]["hide_header"] is True
+    assert by_id["w2"]["hide_header"] is True
+    assert by_id["w3"]["hide_header"] is True
+    assert "hide_header" not in by_id["w4"]
+    assert "hide_header" not in by_id["w5"]
+    assert "hide_header" not in by_id["w6"]
 
 
 @pytest.mark.asyncio
@@ -466,6 +587,7 @@ async def test_layout_crud_roundtrip_and_reset():
                         "type": "kpi",
                         "title": "本月签约",
                         "span": 3,
+                        "hide_header": True,
                         "config": {"report_id": "rpt-1", "style": "progress", "target_value": 500},
                     },
                     {
@@ -489,6 +611,7 @@ async def test_layout_crud_roundtrip_and_reset():
     assert loaded["active_view_id"] == "bi"
     assert loaded["revision"] == 1
     assert loaded["views"][1]["widgets"][0]["config"]["target_value"] == 500.0
+    assert loaded["views"][1]["widgets"][0]["hide_header"] is True
 
     reset = await WorkbenchLayoutService.reset_layout(
         db, user_id=7, expected_revision=loaded["revision"]
@@ -496,6 +619,52 @@ async def test_layout_crud_roundtrip_and_reset():
     assert reset["customized"] is False
     assert reset["revision"] == 0
     assert reset["active_view_id"] == "default"
+
+
+@pytest.mark.asyncio
+async def test_layout_default_view_id_roundtrip_preserve_and_clear():
+    db = _FakeLayoutSession()
+    views = [
+        {"id": "default", "name": "日常总览", "widgets": []},
+        {"id": "bi", "name": "经营看板", "widgets": []},
+    ]
+
+    initial = await WorkbenchLayoutService.get_layout(db, user_id=7)
+    assert initial["default_view_id"] is None
+
+    saved = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=7,
+        active_view_id="bi",
+        default_view_id="default",
+        views=views,
+    )
+    assert saved["default_view_id"] == "default"
+    loaded = await WorkbenchLayoutService.get_layout(db, user_id=7)
+    assert loaded["default_view_id"] == "default"
+    assert loaded["active_view_id"] == "bi"
+
+    # 老客户端不传 default_view_id 时，保留用户已固定的默认入口。
+    preserved = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=7,
+        active_view_id="default",
+        views=views,
+        expected_revision=saved["revision"],
+    )
+    assert preserved["default_view_id"] == "default"
+
+    # 空字符串是显式“解除固定”，与字段省略/None 的“沿用旧值”区分。
+    cleared = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=7,
+        active_view_id="bi",
+        default_view_id="",
+        views=views,
+        expected_revision=preserved["revision"],
+    )
+    assert cleared["default_view_id"] is None
+    assert (await WorkbenchLayoutService.get_layout(db, user_id=7))["default_view_id"] is None
 
 
 @pytest.mark.asyncio
@@ -636,6 +805,65 @@ async def test_layout_gracefully_handles_missing_migration_table():
     reset = await WorkbenchLayoutService.reset_layout(db, user_id=7)
     assert reset["storage_ready"] is False
     assert db.nested_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_layout_missing_default_view_column_is_not_reported_as_table_missing():
+    from app.services.workbench_layout_service import (
+        _is_layout_column_missing_error,
+        _is_table_missing_error,
+    )
+
+    class _MissingColumnSession(_FakeLayoutSession):
+        async def execute(self, stmt):
+            raise OperationalError(
+                "SELECT",
+                {},
+                Exception(
+                    "Unknown column 'portal_workbench_layouts.default_view_id' in 'field list'"
+                ),
+            )
+
+    error = OperationalError(
+        "SELECT", {}, Exception("Unknown column 'portal_workbench_layouts.default_view_id'")
+    )
+    assert _is_layout_column_missing_error(error)
+    assert not _is_table_missing_error(error)
+    db = _MissingColumnSession()
+    with pytest.raises(WorkbenchLayoutStorageUnavailableError):
+        await WorkbenchLayoutService.get_layout(db, user_id=7)
+    with pytest.raises(WorkbenchLayoutStorageUnavailableError):
+        await WorkbenchLayoutService.save_layout(
+            db, user_id=7, views=[{"id": "default", "name": "首页", "widgets": []}]
+        )
+    with pytest.raises(WorkbenchLayoutStorageUnavailableError):
+        await WorkbenchLayoutService.reset_layout(db, user_id=7, expected_revision=0)
+
+
+@pytest.mark.asyncio
+async def test_layout_endpoint_explicit_null_default_view_id_clears_it(monkeypatch):
+    from app.api.portal.endpoints import workbench
+
+    seen = []
+
+    async def _capture(*args, **kwargs):
+        seen.append(kwargs.get("default_view_id"))
+        return {"views": [{"id": "default", "name": "首页", "widgets": []}]}
+
+    monkeypatch.setattr(workbench.WorkbenchLayoutService, "save_layout", _capture)
+    views = [{"id": "default", "name": "首页", "widgets": []}]
+
+    await workbench.save_workbench_layout(
+        payload=workbench.WorkbenchLayoutSavePayload(views=views),
+        user_info={"user_id": "7"},
+        db=AsyncMock(),
+    )
+    await workbench.save_workbench_layout(
+        payload=workbench.WorkbenchLayoutSavePayload(views=views, default_view_id=None),
+        user_info={"user_id": "7"},
+        db=AsyncMock(),
+    )
+    assert seen == [None, ""]
 
 
 @pytest.mark.asyncio
@@ -876,3 +1104,639 @@ async def test_workbench_layout_endpoint_maps_reset_conflict_to_409(monkeypatch)
 def test_validate_safe_url_rejects_del_control_char():
     with pytest.raises(WorkbenchLayoutValidationError):
         validate_safe_url("/s/abc\x7fdef", allow_internal_dashboard=False)
+
+
+@pytest.mark.asyncio
+async def test_workbench_layout_read_and_reset_map_storage_unavailable_to_503(monkeypatch):
+    from app.api.portal.endpoints import workbench
+
+    async def _raise_storage(*args, **kwargs):
+        raise WorkbenchLayoutStorageUnavailableError("工作台布局表结构待迁移")
+
+    monkeypatch.setattr(workbench.WorkbenchLayoutService, "get_layout", _raise_storage)
+    with pytest.raises(HTTPException) as read_exc:
+        await workbench.get_workbench_layout(user_info={"user_id": "7"}, db=AsyncMock())
+    assert read_exc.value.status_code == 503
+
+    monkeypatch.setattr(workbench.WorkbenchLayoutService, "reset_layout", _raise_storage)
+    with pytest.raises(HTTPException) as reset_exc:
+        await workbench.reset_workbench_layout(
+            user_info={"user_id": "7"}, db=AsyncMock(), revision=1
+        )
+    assert reset_exc.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_validate_layout_endpoint_sanitizes_imported_widget_config():
+    from app.api.portal.endpoints import workbench
+
+    payload = workbench.WorkbenchLayoutSavePayload(
+        active_view_id="default",
+        views=[
+            {
+                "id": "default",
+                "name": "导入视图",
+                "widgets": [
+                    {
+                        "id": "w-bad-config",
+                        "type": "multi_kpi",
+                        "title": "指标总览",
+                        "span": 12,
+                        "config": {"metrics": "not-an-array"},
+                    }
+                ],
+            }
+        ],
+    )
+    response = await workbench.validate_workbench_layout_payload(
+        payload=payload, user_info={"user_id": "7"}
+    )
+    assert response.data["views"][0]["widgets"][0]["config"]["metrics"] == []
+
+
+def test_next_workbench_widget_types_are_allowed_and_config_is_bounded():
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "default",
+                "name": "下一批组件",
+                "widgets": [
+                    {
+                        "id": "w-approval",
+                        "type": "access_requests",
+                        "title": "访问申请与审批",
+                        "config": {"limit": 999, "role": "admin"},
+                    },
+                    {
+                        "id": "w-team-recent",
+                        "type": "team_recent",
+                        "title": "团队空间最近更新",
+                        "config": {"limit": 0, "days": 999},
+                    },
+                    {
+                        "id": "w-favorites",
+                        "type": "favorites",
+                        "title": "我的收藏",
+                        "config": {"limit": "not-a-number", "source": "all"},
+                    },
+                ],
+            }
+        ]
+    )
+
+    widgets = {widget["id"]: widget for widget in normalized["views"][0]["widgets"]}
+    assert widgets["w-approval"]["span"] == 8
+    assert widgets["w-approval"]["config"] == {"limit": 20}
+    assert widgets["w-team-recent"]["span"] == 8
+    assert widgets["w-team-recent"]["config"] == {"limit": 3, "days": 30}
+    assert widgets["w-favorites"]["span"] == 4
+    assert widgets["w-favorites"]["config"] == {"limit": 6}
+
+
+def test_next_workbench_widget_config_survives_non_finite_numbers():
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "default",
+                "name": "非有限数",
+                "widgets": [
+                    {
+                        "id": "w-approval",
+                        "type": "access_requests",
+                        "title": "访问申请与审批",
+                        "config": {"limit": float("inf")},
+                    },
+                    {
+                        "id": "w-team-recent",
+                        "type": "team_recent",
+                        "title": "团队空间最近更新",
+                        "config": {"limit": float("nan"), "days": float("inf")},
+                    },
+                    {
+                        "id": "w-favorites",
+                        "type": "favorites",
+                        "title": "我的收藏",
+                        "config": {"limit": float("-inf")},
+                    },
+                ],
+            }
+        ]
+    )
+
+    widgets = {widget["id"]: widget for widget in normalized["views"][0]["widgets"]}
+    assert widgets["w-approval"]["config"] == {"limit": 5}
+    assert widgets["w-team-recent"]["config"] == {"limit": 8, "days": 7}
+    assert widgets["w-favorites"]["config"] == {"limit": 6}
+
+
+@pytest.mark.asyncio
+async def test_layout_save_and_reset_sync_personal_widget_redis_ttls(monkeypatch):
+    from app.services import workbench_layout_service as layout_service
+    from app.services import workbench_personal_state_service as personal
+    from tests.api.portal.test_workbench_personal_state_service import FakeRedis
+
+    redis = FakeRedis()
+    monkeypatch.setattr(layout_service, "get_redis", AsyncMock(return_value=redis))
+
+    def _seed(*widget_ids: str) -> None:
+        for widget_id in widget_ids:
+            redis.hashes[personal._todos_key(7, widget_id)] = {
+                "seed": '{"text":"种子","done":false,"created_at":1}'
+            }
+            redis.hashes[personal._milestones_key(7, widget_id)] = {}
+            redis.values[personal._focus_key(7, widget_id)] = "{}"
+
+    def _ttl(widget_id: str) -> int:
+        return redis.ttls[personal._todos_key(7, widget_id)]
+
+    _seed("w-notes-1", "w-focus-1")
+
+    db = _FakeLayoutSession()
+    # 1. 首次保存包含 notes 与 focus_countdown：恢复长 TTL
+    first = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=7,
+        expected_revision=0,
+        views=[
+            {
+                "id": "default",
+                "name": "首页",
+                "widgets": [
+                    {"id": "w-notes-1", "type": "notes", "span": 4},
+                    {"id": "w-focus-1", "type": "focus_countdown", "span": 4},
+                ],
+            }
+        ],
+    )
+    assert _ttl("w-notes-1") == personal.PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert _ttl("w-focus-1") == personal.PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert await personal.get_cached_personal_widget_layout_types(redis, 7) == {
+        "w-notes-1": "notes",
+        "w-focus-1": "focus_countdown",
+    }
+
+    # 2. 移除 w-notes-1，新增 w-notes-2：w-notes-1 设 7 天过期，w-notes-2 恢复长 TTL
+    _seed("w-notes-2")
+    second = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=7,
+        expected_revision=first["revision"],
+        views=[
+            {
+                "id": "default",
+                "name": "首页",
+                "widgets": [
+                    {"id": "w-focus-1", "type": "focus_countdown", "span": 4},
+                    {"id": "w-notes-2", "type": "notes", "span": 4},
+                ],
+            }
+        ],
+    )
+    assert _ttl("w-notes-1") == personal.PERSONAL_STATE_EXPIRE_TTL_SECONDS
+    # 当前布局内所有个人卡片都要续期，不只是新增的 w-notes-2。
+    assert _ttl("w-focus-1") == personal.PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert _ttl("w-notes-2") == personal.PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert await personal.get_cached_personal_widget_layout_types(redis, 7) == {
+        "w-focus-1": "focus_countdown",
+        "w-notes-2": "notes",
+    }
+
+    # 3. 撤销/导入恢复 w-notes-1：重新出现于新布局，恢复长 TTL
+    third = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=7,
+        expected_revision=second["revision"],
+        views=[
+            {
+                "id": "default",
+                "name": "首页",
+                "widgets": [
+                    {"id": "w-focus-1", "type": "focus_countdown", "span": 4},
+                    {"id": "w-notes-2", "type": "notes", "span": 4},
+                    {"id": "w-notes-1", "type": "notes", "span": 4},
+                ],
+            }
+        ],
+    )
+    assert _ttl("w-notes-1") == personal.PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert _ttl("w-focus-1") == personal.PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert _ttl("w-notes-2") == personal.PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert await personal.get_cached_personal_widget_layout_types(redis, 7) == {
+        "w-focus-1": "focus_countdown",
+        "w-notes-2": "notes",
+        "w-notes-1": "notes",
+    }
+
+    # 4. 重置布局：旧布局中所有个人卡片设置 7 天过期
+    await WorkbenchLayoutService.reset_layout(
+        db, user_id=7, expected_revision=third["revision"]
+    )
+    for widget_id in ("w-focus-1", "w-notes-2", "w-notes-1"):
+        assert _ttl(widget_id) == personal.PERSONAL_STATE_EXPIRE_TTL_SECONDS
+    assert await personal.get_cached_personal_widget_layout_types(redis, 7) == {}
+
+
+@pytest.mark.asyncio
+async def test_layout_save_ignores_redis_error_during_ttl_sync(monkeypatch):
+    from app.services import workbench_layout_service as layout_service
+
+    monkeypatch.setattr(
+        layout_service,
+        "get_redis",
+        AsyncMock(side_effect=RuntimeError("redis down")),
+    )
+    db = _FakeLayoutSession()
+    saved = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=7,
+        expected_revision=0,
+        views=[
+            {
+                "id": "default",
+                "name": "首页",
+                "widgets": [{"id": "w-notes-1", "type": "notes", "span": 4}],
+            }
+        ],
+    )
+    assert saved["customized"] is True
+    assert saved["revision"] == 1
+
+
+@pytest.mark.asyncio
+async def test_layout_state_version_stays_monotonic_across_reset_and_recreate(monkeypatch):
+    from app.services import workbench_layout_service as layout_service
+    from app.services import workbench_personal_state_service as personal
+    from tests.api.portal.test_workbench_personal_state_service import FakeRedis
+
+    redis = FakeRedis()
+    monkeypatch.setattr(layout_service, "get_redis", AsyncMock(return_value=redis))
+    db = _FakeLayoutSession()
+    views = [
+        {
+            "id": "default",
+            "name": "首页",
+            "widgets": [{"id": "w-notes-1", "type": "notes", "span": 4}],
+        }
+    ]
+
+    first = await WorkbenchLayoutService.save_layout(
+        db, user_id=7, expected_revision=0, views=views
+    )
+    first_snapshot = await personal.get_cached_personal_widget_layout_snapshot(
+        redis, 7
+    )
+    assert first_snapshot is not None
+    first_version = first_snapshot.version
+    assert first_snapshot.widget_types == {"w-notes-1": "notes"}
+    assert first_version[1] == first["revision"]
+
+    await WorkbenchLayoutService.reset_layout(
+        db, user_id=7, expected_revision=first["revision"]
+    )
+    reset_snapshot = await personal.get_cached_personal_widget_layout_snapshot(
+        redis, 7
+    )
+    assert reset_snapshot is not None
+    assert reset_snapshot.version > first_version
+    assert reset_snapshot.widget_types == {}
+
+    # 重置删除行后再次首次保存：新行 id 必须让版本继续单调，不能被旧墓碑挡住。
+    second = await WorkbenchLayoutService.save_layout(
+        db, user_id=7, expected_revision=0, views=views
+    )
+    assert second["revision"] == 1
+    second_snapshot = await personal.get_cached_personal_widget_layout_snapshot(
+        redis, 7
+    )
+    assert second_snapshot is not None
+    assert second_snapshot.version > reset_snapshot.version
+    assert second_snapshot.widget_types == {"w-notes-1": "notes"}
+
+
+def test_normalize_layout_rejects_invalid_personal_widget_ids_and_aligns_with_personal_state():
+    from app.services.workbench_layout_service import (
+        PERSONAL_WIDGET_ID_RE,
+        build_default_views,
+    )
+    from app.services.workbench_personal_state_service import WIDGET_ID_RE
+
+    assert PERSONAL_WIDGET_ID_RE is WIDGET_ID_RE
+    for view in build_default_views():
+        for widget in view["widgets"]:
+            assert WIDGET_ID_RE.match(widget["id"])
+
+    for widget_type in ("notes", "focus_countdown"):
+        for bad_id in ("bad:id", "bad*id", "has space", "中文id", "../escape", "x" * 65):
+            with pytest.raises(
+                WorkbenchLayoutValidationError,
+                match="个人卡片组件 ID 格式无效，仅支持字母、数字、下划线和连字符",
+            ):
+                normalize_and_validate_layout(
+                    views=[
+                        {
+                            "id": "v1",
+                            "name": "非法个人卡片 ID",
+                            "widgets": [{"id": bad_id, "type": widget_type, "span": 4}],
+                        }
+                    ]
+                )
+
+    # 未传或空串时自动生成合法 ID；非个人卡片仍兼容自定义 ID
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "v1",
+                "name": "默认补齐",
+                "widgets": [
+                    {"type": "notes", "span": 4},
+                    {"id": "   ", "type": "focus_countdown", "span": 4},
+                    {"id": "w_notes-ok_1", "type": "notes", "span": 4},
+                    {"id": "kpi:legacy", "type": "kpi", "span": 3},
+                ],
+            }
+        ]
+    )
+    ids = [w["id"] for w in normalized["views"][0]["widgets"]]
+    assert ids[:3] == ["w-notes-1", "w-focus_countdown-2", "w_notes-ok_1"]
+    assert all(WIDGET_ID_RE.match(wid) for wid in ids[:3])
+    assert ids[3] == "kpi:legacy"
+
+
+@pytest.mark.asyncio
+async def test_get_layout_gracefully_falls_back_when_stored_personal_widget_id_is_invalid():
+    db = _FakeLayoutSession()
+    db.rows[7] = PortalWorkbenchLayout(
+        user_id=7,
+        active_view_id="legacy",
+        revision=2,
+        layout_json={
+            "views": [
+                {
+                    "id": "legacy",
+                    "name": "历史损坏布局",
+                    "widgets": [{"id": "bad:widget", "type": "notes", "span": 4}],
+                }
+            ]
+        },
+        schema_version=1,
+    )
+
+    fallback = await WorkbenchLayoutService.get_layout(db, user_id=7)
+    assert fallback["customized"] is False
+    assert fallback["storage_ready"] is True
+    assert fallback["layout_invalid"] is True
+    assert fallback["revision"] == 2
+    assert fallback["views"][0]["id"] == "default"
+
+
+def test_non_finite_numbers_are_normalized_for_span_and_old_widget_configs():
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "v1",
+                "name": "非有限数兼容",
+                "widgets": [
+                    {
+                        "id": "w-chart",
+                        "type": "report_chart",
+                        "span": float("inf"),
+                        "config": {"max_items": float("inf")},
+                    },
+                    {
+                        "id": "w-kb",
+                        "type": "kb_search",
+                        "span": 6,
+                        "config": {"top_n": float("-inf")},
+                    },
+                    {
+                        "id": "w-recent",
+                        "type": "workspace_recent",
+                        "span": 6,
+                        "config": {"limit": float("inf")},
+                    },
+                    {
+                        "id": "w-runner",
+                        "type": "task_runner",
+                        "span": 6,
+                        "config": {"limit": float("nan")},
+                    },
+                    {
+                        "id": "w-scenario",
+                        "type": "scenario_launcher",
+                        "span": 6,
+                        "config": {"limit": float("inf")},
+                    },
+                    {
+                        "id": "w-inbox",
+                        "type": "inbox_feed",
+                        "span": 6,
+                        "config": {"limit": float("inf")},
+                    },
+                    {
+                        "id": "w-kpi-huge",
+                        "type": "kpi",
+                        "span": 3,
+                        "config": {"target_value": 10**400},
+                    },
+                ],
+            }
+        ]
+    )
+    widgets = {w["id"]: w for w in normalized["views"][0]["widgets"]}
+    assert widgets["w-chart"]["span"] == 6
+    assert widgets["w-chart"]["config"]["max_items"] == 7
+    assert widgets["w-kb"]["config"]["top_n"] == 4
+    assert widgets["w-recent"]["config"]["limit"] == 5
+    assert widgets["w-runner"]["config"]["limit"] == 5
+    assert widgets["w-scenario"]["config"]["limit"] == 6
+    assert widgets["w-inbox"]["config"]["limit"] == 6
+    assert widgets["w-kpi-huge"]["config"]["target_value"] is None
+
+    from app.services.workbench_layout_service import _to_number
+
+    assert _to_number(10**400) is None
+    assert _to_number(Decimal("1e10000")) is None
+    assert _to_number("1e10000") is None
+
+
+def test_pg_lock_timeout_and_deadlock_sqlstate_are_mapped_to_conflict():
+    class _PgLockTimeout(Exception):
+        sqlstate = "55P03"
+
+    class _PgDeadlock(Exception):
+        sqlstate = "40P01"
+
+    timeout = OperationalError(
+        "SELECT", {}, _PgLockTimeout("canceling statement due to lock timeout")
+    )
+    deadlock = OperationalError("SELECT", {}, _PgDeadlock("deadlock detected"))
+    assert _is_lock_conflict_error(timeout) is True
+    assert _is_lock_conflict_error(deadlock) is True
+    # 仅靠消息也必须能识别 PostgreSQL lock_timeout 的常见文案。
+    assert _is_lock_conflict_error(
+        OperationalError("SELECT", {}, Exception("canceling statement due to lock timeout"))
+    ) is True
+
+
+@pytest.mark.asyncio
+async def test_get_layout_migrates_legacy_personal_config_and_refreshes_ttls(monkeypatch):
+    from app.services import workbench_layout_service as layout_service
+    from app.services.workbench_personal_state_service import (
+        _todos_key,
+        get_personal_state,
+    )
+    from tests.api.portal.test_workbench_personal_state_service import FakeRedis
+
+    redis = FakeRedis()
+    monkeypatch.setattr(
+        layout_service, "get_redis", AsyncMock(return_value=redis)
+    )
+    db = _FakeLayoutSession()
+    db.rows[77] = PortalWorkbenchLayout(
+        user_id=77,
+        active_view_id="v1",
+        revision=2,
+        layout_json={
+            "views": [
+                {
+                    "id": "v1",
+                    "name": "旧个人卡片",
+                    "widgets": [
+                        {
+                            "id": "w-notes-legacy",
+                            "type": "notes",
+                            "span": 4,
+                            "config": {
+                                "items": [
+                                    {
+                                        "id": "old-todo",
+                                        "text": "旧版待办",
+                                        "done": False,
+                                    }
+                                ]
+                            },
+                        },
+                        {
+                            "id": "w-focus-legacy",
+                            "type": "focus_countdown",
+                            "span": 4,
+                            "config": {
+                                "focus_minutes": 40,
+                                "milestones": [
+                                    {
+                                        "id": "old-ms",
+                                        "title": "旧版里程碑",
+                                        "target_date": "2027-01-01",
+                                    }
+                                ],
+                            },
+                        },
+                    ],
+                }
+            ]
+        },
+        schema_version=1,
+    )
+
+    layout = await WorkbenchLayoutService.get_layout(db, user_id=77)
+    assert layout["views"][0]["widgets"][0]["config"] == {}
+    assert layout["views"][0]["widgets"][1]["config"] == {}
+
+    todos = await get_personal_state(
+        redis, user_id=77, widget_id="w-notes-legacy", now_ms=1_000
+    )
+    focus = await get_personal_state(
+        redis, user_id=77, widget_id="w-focus-legacy", now_ms=1_000
+    )
+    assert [item["text"] for item in todos["todos"]] == ["旧版待办"]
+    assert focus["focus"]["duration_minutes"] == 40
+    assert [item["title"] for item in focus["milestones"]] == ["旧版里程碑"]
+    assert redis.ttls[_todos_key(77, "w-notes-legacy")] > 0
+
+    # 模拟旧 key 失去 TTL：仅读取布局也必须给当前布局内所有个人卡片续期。
+    redis.ttls.pop(_todos_key(77, "w-notes-legacy"), None)
+    layout_service._PERSONAL_TTL_REFRESH_LAST.pop(77, None)
+    await WorkbenchLayoutService.get_layout(db, user_id=77)
+    assert redis.ttls[_todos_key(77, "w-notes-legacy")] > 0
+
+
+@pytest.mark.asyncio
+async def test_save_layout_migrates_legacy_personal_config_before_overwrite(monkeypatch):
+    from app.services import workbench_layout_service as layout_service
+    from app.services.workbench_personal_state_service import (
+        _layout_widgets_cache_key,
+        get_cached_personal_widget_layout_types,
+        get_personal_state,
+    )
+    from tests.api.portal.test_workbench_personal_state_service import FakeRedis
+
+    redis = FakeRedis()
+    monkeypatch.setattr(
+        layout_service, "get_redis", AsyncMock(return_value=redis)
+    )
+    db = _FakeLayoutSession()
+    saved = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=78,
+        expected_revision=0,
+        views=[
+            {
+                "id": "v1",
+                "name": "导入旧布局",
+                "widgets": [
+                    {
+                        "id": "w-notes-save",
+                        "type": "notes",
+                        "span": 4,
+                        "config": {
+                            "items": [
+                                {"id": "old-todo", "text": "保存前旧待办", "done": False}
+                            ]
+                        },
+                    }
+                ],
+            }
+        ],
+    )
+    assert saved["views"][0]["widgets"][0]["config"] == {}
+    state = await get_personal_state(
+        redis, user_id=78, widget_id="w-notes-save", now_ms=1_000
+    )
+    assert [item["text"] for item in state["todos"]] == ["保存前旧待办"]
+    assert await get_cached_personal_widget_layout_types(redis, 78) == {
+        "w-notes-save": "notes"
+    }
+    assert _layout_widgets_cache_key(78) in redis.values
+
+
+@pytest.mark.asyncio
+async def test_deferred_personal_action_runs_only_after_real_db_commit():
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import sessionmaker
+
+    from app.services.workbench_layout_service import _defer_personal_action
+
+    engine = create_engine("sqlite://")
+    session_factory = sessionmaker(engine)
+
+    committed = session_factory()
+    called: list[str] = []
+    await _defer_personal_action(
+        SimpleNamespace(sync_session=committed), lambda: called.append("commit")
+    )
+    committed.execute(text("select 1"))
+    assert called == []
+    committed.commit()
+    assert called == ["commit"]
+    committed.close()
+
+    rolled_back = session_factory()
+    called.clear()
+    await _defer_personal_action(
+        SimpleNamespace(sync_session=rolled_back), lambda: called.append("commit")
+    )
+    rolled_back.execute(text("select 1"))
+    rolled_back.rollback()
+    assert called == []
+    rolled_back.close()
+    engine.dispose()

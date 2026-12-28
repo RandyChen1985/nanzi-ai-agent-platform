@@ -1,8 +1,8 @@
 """禁用工具目录：内置高危工具候选（含运行时别名）的唯一来源。
 
 设计口径见 docs/superpowers/specs/2026-10-13-forbidden-tool-catalog-design.md：
-候选只覆盖执行与沙箱数据访问类工具，别名从 AGENTSCOPE_BUILTIN_TOOL_ALIASES
-派生，保证目录与运行时拦截永远同源。
+候选覆盖执行、沙箱数据访问以及团队空间宿主写入口类高危工具，别名从
+AGENTSCOPE_BUILTIN_TOOL_ALIASES 派生，保证目录与运行时拦截永远同源。
 """
 
 from __future__ import annotations
@@ -107,6 +107,20 @@ _BUILTIN_FORBIDDEN_TOOL_SPECS: tuple[tuple[str, str, str, str, str | None], ...]
         "Edit",
     ),
     (
+        "apply_team_patch",
+        "按补丁局部修改团队文本文件 (apply_team_patch)",
+        "用 unified diff 回写团队文本文件的片段（需要写权限且带 base 基线）",
+        "file",
+        None,
+    ),
+    (
+        "copy_to_team_space",
+        "复制本人工作区文件/目录到团队空间 (copy_to_team_space)",
+        "把本人工作区的文件/目录复制进团队空间（需要写权限，调用前会请用户确认）",
+        "file",
+        None,
+    ),
+    (
         "read_file",
         "读取文件内容 (read_file)",
         "读取沙箱工作目录中的文本或源代码",
@@ -198,6 +212,7 @@ BUILTIN_TOOL_DESCRIPTIONS: dict[str, str] = {
     "word_document_read": "读取 Word 文档内容",
     "word_document_write": "生成或修改 Word 文档",
     "copy_to_team_space": "把本人工作区的文件/目录复制进团队空间",
+    "apply_team_patch": "用 unified diff 片段修改团队空间里的文本文件",
     "update_dashboard_context": "更新看板/仪表盘上下文",
 }
 

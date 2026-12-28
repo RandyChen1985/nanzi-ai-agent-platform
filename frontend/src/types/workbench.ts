@@ -1,3 +1,9 @@
+import type { InjectionKey, Ref } from "vue"
+
+export const WORKBENCH_REFRESH_TOKEN_KEY: InjectionKey<Ref<number>> = Symbol(
+  "workbench-refresh-token",
+)
+
 export type WorkbenchMode = "active" | "quiet" | "new_user"
 export type WorkbenchSourceState = "ok" | "empty" | "error"
 
@@ -100,6 +106,10 @@ export type WorkbenchWidgetType =
   | "memory_pin"
   | "markdown_note"
   | "focus_countdown"
+  // 下一批：审批闭环 / 团队协作 / 收藏汇聚
+  | "access_requests"
+  | "team_recent"
+  | "favorites"
 
 export interface WorkbenchMultiKpiItem {
   id: string
@@ -114,6 +124,7 @@ export interface WorkbenchMilestoneItem {
   id: string
   title: string
   target_date: string
+  created_at?: number
 }
 
 export interface WorkbenchQuickLinkItem {
@@ -129,6 +140,23 @@ export interface WorkbenchNoteItem {
   id: string
   text: string
   done: boolean
+  created_at?: number
+}
+
+export interface WorkbenchFocusState {
+  duration_minutes: number
+  remaining_seconds: number
+  running: boolean
+  finished: boolean
+  ends_at: number | null
+  updated_at?: number
+}
+
+export interface WorkbenchPersonalStatePayload {
+  todos: WorkbenchNoteItem[]
+  milestones: WorkbenchMilestoneItem[]
+  focus: WorkbenchFocusState
+  server_now_ms: number
 }
 
 export interface WorkbenchWidgetConfig {
@@ -180,6 +208,7 @@ export interface WorkbenchWidgetConfig {
   // workspace_recent / task_runner / metric_alert / scenario_launcher / inbox_feed
   tab?: "shares" | "files"
   limit?: number
+  days?: number
   mode?: "all" | "scenarios" | "commands"
   unread_only?: boolean
 
@@ -189,6 +218,8 @@ export interface WorkbenchWidgetConfig {
   // focus_countdown
   focus_minutes?: number
   milestones?: WorkbenchMilestoneItem[]
+  // 编辑态暂存的专注时长（随草稿与撤销栈同步，发 PUT /layout 前自动剥离）
+  _draft_focus_minutes?: number
 }
 
 export interface WorkbenchWidget {
@@ -198,6 +229,8 @@ export interface WorkbenchWidget {
   span: WorkbenchWidgetSpan
   /** 用户手动拖拽调整的卡片外框高度（像素，吸附 36px 行轨：164~956）；缺省或 null 表示按内容自动适应高度 */
   height_px?: number | null
+  /** 隐藏当前卡片的整条头部（标题栏）；编辑态控制条不受影响 */
+  hide_header?: boolean
   config: WorkbenchWidgetConfig
 }
 
@@ -213,10 +246,23 @@ export interface WorkbenchLayoutPayload {
   storage_ready: boolean
   layout_invalid?: boolean
   active_view_id: string
+  /** 固定默认打开的视图；null/空表示沿用 active_view_id（迁移前没有这项）。 */
+  default_view_id?: string | null
   views: WorkbenchView[]
   schema_version: number
   /** 乐观锁修订号：加载时拿到，保存时原样提交；不一致时服务端返回 409。 */
   revision: number
+  updated_at?: string | null
+}
+
+export interface WorkbenchTemplate {
+  id: number
+  name: string
+  widgets: WorkbenchWidget[]
+  /** 旧模板里有无法通过当前白名单的组件；此时 widgets 为空，不可直接套用。 */
+  invalid?: boolean
+  schema_version?: number
+  created_at?: string | null
   updated_at?: string | null
 }
 

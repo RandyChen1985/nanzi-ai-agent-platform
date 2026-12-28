@@ -1,14 +1,21 @@
 """Path validation shared by Office document tools."""
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import re
+import stat
+import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, AsyncIterator, Iterable
 
 from app.utils.fs_paths import get_data_base_dir
 
 MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
+
+logger = logging.getLogger(__name__)
 
 # 邮件附件：类型白名单 + 数量/合计上限。
 # 白名单不是「懒得判断」而是刻意收窄：模型可能被诱导把 .env、密钥、脚本当附件外发，
@@ -444,8 +451,9 @@ async def resolve_document_output_path(
       其它位置一律拒绝——个人文件的出口只有 ``docs/``，放开任意目录等于把
       「AI 能写哪里」这个边界交给了模型。
 
-    团队空间分支会在返回前把已存在的同名文件**备份到 `.versions`**（覆盖写会永久
-    丢掉旧内容，回收站只兜住「删除」）。备份失败直接抛错，让本次写入放弃。
+    本函数只负责解析与权限校验，**不写历史副本**：Office 工具真正保存时必须使用
+    :func:`team_document_write_transaction`，由它在写锁内完成备份、临时文件落盘、
+    fsync 与原子替换；失败时回收本次新建的备份与临时文件。
     """
     if not conversation_id:
         raise DocumentPathError("当前会话缺少工作目录，无法生成文件")
@@ -457,8 +465,6 @@ async def resolve_document_output_path(
             is_runtime_path_writable,
             is_team_fs_path,
         )
-        from app.utils.fs_versions import VersionsPathError, backup_team_file_before_overwrite
-
         resolved_dir = _normalize_platform_path(str(target_dir))
         if not resolved_dir.is_dir():
             raise DocumentPathError(f"目标目录不存在：{target_dir}")
@@ -488,14 +494,6 @@ async def resolve_document_output_path(
             raise DocumentPathError("输出文件路径不安全")
         if not is_runtime_path_writable(str(output_path), user_info):
             raise DocumentPathError("你在该团队空间目录没有可编辑权限（只读、未授权或为回收站/历史目录）")
-        try:
-            backup_team_file_before_overwrite(str(output_path))
-        except VersionsPathError as exc:
-            raise DocumentPathError(str(exc)) from exc
-        except OSError as exc:
-            raise DocumentPathError(
-                f"无法保留覆盖前的历史副本，已放弃本次写入：{exc}"
-            ) from exc
         return output_path
 
     workspace_root = Path(await resolve_workspace_root()).resolve()
@@ -514,3 +512,207 @@ async def resolve_document_output_path(
     if not _path_under(output_path, docs_dir):
         raise DocumentPathError("输出文件路径不安全")
     return output_path
+
+
+def _document_file_snapshot_matches(
+    current: os.stat_result, expected: os.stat_result
+) -> bool:
+    return (
+        stat.S_ISREG(current.st_mode)
+        and current.st_dev == expected.st_dev
+        and current.st_ino == expected.st_ino
+        and current.st_size == expected.st_size
+        and current.st_mtime_ns == expected.st_mtime_ns
+    )
+
+
+def _document_target_unchanged(
+    target: str, expected_stat: os.stat_result | None
+) -> bool:
+    if expected_stat is None:
+        return not os.path.lexists(target)
+    try:
+        current = os.lstat(target)
+    except OSError:
+        return False
+    return _document_file_snapshot_matches(current, expected_stat)
+
+
+def _discard_failed_document_backup(
+    backup_path: str | None,
+    target: str,
+    expected_stat: os.stat_result | None,
+) -> None:
+    """写入未成功时只回收本次新建的重复备份；目标被他人改动则保留。"""
+    if backup_path and _document_target_unchanged(target, expected_stat):
+        try:
+            os.unlink(backup_path)
+        except OSError:
+            logger.warning(
+                "[document] 清理失败写入的新建历史副本失败: %s",
+                backup_path,
+                exc_info=True,
+            )
+
+
+@asynccontextmanager
+async def team_document_write_transaction(output_path: Path) -> AsyncIterator[Path]:
+    """Office 团队文件写入事务：写锁 → 备份 → 临时文件 → fsync → 原子替换。
+
+    调用方在 ``async with`` 内写入 ``yield`` 出来的临时路径（而不是直接写最终路径）。
+    只有调用方正常返回后才 ``os.replace`` 到目标路径；保存抛错时删除临时文件，并在
+    目标未被其他写者改动的前提下回收本次新建的备份。非团队路径（个人 docs）保持
+    原有直接写入语义，不做锁与备份。
+    """
+    from app.utils.fs_access import is_team_fs_path
+
+    if not is_team_fs_path(str(output_path)):
+        yield output_path
+        return
+
+    from app.utils.fs_versions import (
+        VersionSourceChangedError,
+        VersionsPathError,
+        backup_team_file_before_overwrite,
+        prune_team_file_versions,
+    )
+    from app.utils.team_write_guard import (
+        TeamWriteLockError,
+        assert_team_write_target_allowed,
+        fsync_file,
+        fsync_parent_directory,
+        run_blocking_result_cancellation_safe,
+        team_file_write_lock_async,
+    )
+
+    target = str(output_path)
+    try:
+        assert_team_write_target_allowed(target)
+    except PermissionError as exc:
+        raise DocumentPathError(str(exc)) from exc
+
+    try:
+        async with team_file_write_lock_async(target):
+            try:
+                target_stat = os.lstat(target)
+            except FileNotFoundError:
+                target_stat = None
+            except OSError as exc:
+                raise DocumentPathError(
+                    f"无法检查团队输出文件状态，已放弃本次写入：{exc}"
+                ) from exc
+            if target_stat is not None and not stat.S_ISREG(target_stat.st_mode):
+                raise DocumentPathError(
+                    "目标团队文件已不是普通文件（或为符号链接），已放弃本次写入"
+                )
+
+            backup_path: str | None = None
+            if target_stat is not None:
+                try:
+                    backup_path = await run_blocking_result_cancellation_safe(
+                        backup_team_file_before_overwrite,
+                        target,
+                        prune=False,
+                        expected_stat=target_stat,
+                        on_cancelled_result=lambda result: (
+                            _discard_failed_document_backup(
+                                result, target, target_stat
+                            )
+                        ),
+                    )
+                except VersionSourceChangedError as exc:
+                    raise DocumentPathError(
+                        f"目标文件在写入前发生变化或为符号链接，已放弃本次写入：{exc}"
+                    ) from exc
+                except VersionsPathError as exc:
+                    raise DocumentPathError(str(exc)) from exc
+                except OSError as exc:
+                    raise DocumentPathError(
+                        f"无法保留覆盖前的历史副本，已放弃本次写入：{exc}"
+                    ) from exc
+                if not backup_path:
+                    raise DocumentPathError(
+                        "无法保留覆盖前的历史副本，已放弃本次写入。"
+                    )
+
+            tmp_name = ""
+            replaced = False
+            try:
+                parent = os.path.dirname(target)
+                try:
+                    fd, tmp_name = tempfile.mkstemp(
+                        dir=parent,
+                        prefix=".office-write-",
+                        suffix=output_path.suffix or ".tmp",
+                    )
+                    os.close(fd)
+                except OSError as exc:
+                    tmp_name = ""
+                    raise DocumentPathError(
+                        f"无法创建 Office 临时输出文件，已放弃本次写入：{exc}"
+                    ) from exc
+                yield Path(tmp_name)
+
+                # 只有保存正常返回才走到这里。先 fsync 临时文件，再在替换前复核目标
+                # 仍是进入事务时的那一份，避免覆盖别人刚写入的内容。
+                try:
+                    fsync_file(tmp_name)
+                except OSError as exc:
+                    raise DocumentPathError(
+                        f"Office 临时文件落盘失败，已放弃本次写入：{exc}"
+                    ) from exc
+                mode = (
+                    stat.S_IMODE(target_stat.st_mode) & 0o0777
+                    if target_stat is not None
+                    else 0o660
+                )
+                try:
+                    os.chmod(tmp_name, mode)
+                except OSError:
+                    pass
+                if target_stat is not None:
+                    try:
+                        current = os.lstat(target)
+                    except OSError as exc:
+                        raise DocumentPathError(
+                            f"目标文件在写入过程中已不可访问，已放弃本次写入：{exc}"
+                        ) from exc
+                    if not _document_file_snapshot_matches(current, target_stat):
+                        raise DocumentPathError(
+                            "目标文件在写入过程中被其他操作修改，已放弃本次写入"
+                        )
+                elif os.path.lexists(target):
+                    raise DocumentPathError(
+                        "目标文件在写入过程中已被其他操作创建，已放弃本次写入"
+                    )
+                os.replace(tmp_name, target)
+                replaced = True
+                tmp_name = ""
+                fsync_parent_directory(target)
+                if backup_path:
+                    try:
+                        await asyncio.to_thread(
+                            prune_team_file_versions,
+                            target,
+                            protect={os.path.basename(backup_path)},
+                        )
+                    except Exception:  # noqa: BLE001 - 清理失败不影响已成功的写入
+                        logger.warning(
+                            "[document] 写入成功但清理团队文件旧历史失败: %s",
+                            target,
+                            exc_info=True,
+                        )
+            finally:
+                if tmp_name:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                if backup_path and not replaced:
+                    _discard_failed_document_backup(
+                        backup_path, target, target_stat
+                    )
+    except TeamWriteLockError as exc:
+        raise DocumentPathError(
+            f"无法获取团队空间写锁，已放弃本次写入：{exc}"
+        ) from exc

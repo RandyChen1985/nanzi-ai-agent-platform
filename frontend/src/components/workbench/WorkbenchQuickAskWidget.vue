@@ -4,7 +4,7 @@
       v-if="showInput"
       class="rounded-xl border border-gray-200/80 bg-white p-3.5 shadow-xs dark:border-gray-800 dark:bg-gray-900/40"
     >
-      <div class="mb-2 flex items-center justify-between gap-2">
+      <div v-if="!widget.hide_header" class="mb-2 flex items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <span class="flex h-6 w-6 items-center justify-center rounded-md bg-primary/10 text-primary" aria-hidden="true">
             <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -63,6 +63,7 @@
 
     <WorkbenchAgents
       :agents="agents"
+      :hide-header="widget.hide_header"
       @open-agent="$emit('open-agent', $event)"
       @view-all="$emit('view-all')"
     />

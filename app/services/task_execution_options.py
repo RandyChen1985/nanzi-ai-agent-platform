@@ -12,16 +12,24 @@ THINKING_ENABLE_KEY = "thinking_enable"
 REASONING_EFFORT_KEY = "reasoning_effort"
 TEMPERATURE_KEY = "temperature"
 REQUIRES_TOOL_EXECUTION_KEY = "requires_tool_execution"
-VALID_APPROVAL_MODES = frozenset({"ask", "allow", "deny"})
+VALID_APPROVAL_MODES = frozenset({"ask", "allow", "deny", "unattended"})
 VALID_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
-DEFAULT_APPROVAL_MODE = "allow"
+# 定时任务无人值守：默认不再用「自动批准」——它仍会在删除保护、浏览器 guarded
+# 等 bypass_immune 场景弹确认，而定时任务没有人能点，最终会卡死/失败。
+DEFAULT_APPROVAL_MODE = "unattended"
 
 
 def normalize_approval_mode(raw: Any, *, default: str = DEFAULT_APPROVAL_MODE) -> str:
-    value = str(raw or "").strip().lower()
-    if value in VALID_APPROVAL_MODES:
-        return value
-    return default if default in VALID_APPROVAL_MODES else DEFAULT_APPROVAL_MODE
+    fallback = default if default in VALID_APPROVAL_MODES else DEFAULT_APPROVAL_MODE
+    if raw is None:
+        return fallback
+    # 非字符串（False / 0 / [] 等脏值）显式按非法值回退 ask，避免经 str() 转换或误落默认。
+    if not isinstance(raw, str):
+        return "ask"
+    mode = raw.strip().lower()
+    if not mode:
+        return fallback
+    return mode if mode in VALID_APPROVAL_MODES else "ask"
 
 
 def normalize_model_id(raw: Any) -> Optional[str]:

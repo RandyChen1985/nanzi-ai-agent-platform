@@ -1061,5 +1061,247 @@ def test_team_copy_guidance_only_when_tool_is_bound():
 
     assert "copy_to_team_space" in with_tool
     assert "整目录进团队空间" in with_tool
+    assert "overwrite=true" in with_tool
     assert "copy_to_team_space" not in without_tool
     assert "整目录进团队空间" not in without_tool
+
+
+def test_team_patch_guidance_only_when_tool_is_bound():
+    """`apply_team_patch` 的草稿工作流只在工具真绑定时出现。"""
+    with_tool = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        agent_config=SimpleNamespace(tools=["Bash", "Write", "apply_team_patch"]),
+        sandbox_policy="docker",
+    )
+    without_tool = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        agent_config=SimpleNamespace(tools=["Bash", "Write"]),
+        sandbox_policy="docker",
+    )
+
+    assert "apply_team_patch" in with_tool
+    assert "base_sha256" in with_tool
+    assert "team-drafts" in with_tool
+    assert "apply_team_patch" not in without_tool
+    assert "team-drafts" not in without_tool
+
+
+def test_team_patch_draft_workflow_requires_a_shell_tool():
+    """没有 Bash 就无从 cp/diff/sha256sum，不能只凭补丁工具绑定注入这套工作流。"""
+    without_shell = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        agent_config=SimpleNamespace(tools=["Read", "Write", "apply_team_patch"]),
+        sandbox_policy="docker",
+    )
+
+    assert "team-drafts" not in without_shell
+    assert "sha256sum" not in without_shell
+
+
+@pytest.mark.parametrize("policy", ["local", "e2b", "ssh"])
+def test_team_patch_guidance_never_points_to_sandbox_path_without_readonly_mount(policy):
+    """local/e2b/ssh 没有团队只读挂载，不能给出 /workspace/.team 或沙箱草稿流程。"""
+    prompt = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        agent_config=SimpleNamespace(tools=["Bash", "Write", "apply_team_patch"]),
+        sandbox_policy=policy,
+    )
+
+    assert "/workspace/.team" not in prompt
+    assert "team-drafts" not in prompt
+    assert "禁止用 Bash 直接写团队目录" in prompt
+    assert "apply_team_patch" in prompt
+    assert "base_sha256" in prompt
+
+
+def test_team_patch_guidance_uses_sandbox_view_only_with_docker_or_k8s():
+    docker_prompt = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        agent_config=SimpleNamespace(tools=["Bash", "Write", "apply_team_patch"]),
+        sandbox_policy="docker",
+    )
+
+    assert "/workspace/.team" in docker_prompt
+    assert "team-drafts" in docker_prompt
+    assert "diff 返回 1 属正常" in docker_prompt
+    assert "shasum -a 256" in docker_prompt
+    assert "不要用交互式 `vi`" in docker_prompt
+
+
+def test_team_patch_guidance_hides_sandbox_path_when_k8s_mount_capability_is_false(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.k8s_team_mounts_capability_sync",
+        lambda: False,
+    )
+    prompt = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        agent_config=SimpleNamespace(tools=["Bash", "Write", "apply_team_patch"]),
+        sandbox_policy="k8s",
+    )
+
+    assert "/workspace/.team" not in prompt
+    assert "team-drafts" not in prompt
+
+
+@pytest.mark.parametrize(
+    ("failure_active", "expect_view"),
+    [(True, False), (False, True)],
+)
+def test_team_patch_guidance_follows_k8s_user_mount_failure_state(
+    monkeypatch, failure_active, expect_view
+):
+    """K8s 每用户挂载熔断必须同步到提示词；未熔断且确有挂载条目时才给只读视图。"""
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.k8s_team_mounts_capability_sync",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.plan_from_user_snapshot",
+        lambda user_info: SimpleNamespace(
+            entries=[SimpleNamespace(space_id="sp-1")],
+            signature="sig",
+        ),
+    )
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace._sandbox_user_key_from_user_info",
+        lambda user_info: "k8s-user",
+    )
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace._k8s_team_mount_failure_active",
+        lambda user_key, signature: failure_active,
+    )
+
+    prompt = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        agent_config=SimpleNamespace(tools=["Bash", "Write", "apply_team_patch"]),
+        sandbox_policy="k8s",
+        user_info={"user_id": 1, "user_name": "k8s-user"},
+    )
+
+    if expect_view:
+        assert "/workspace/.team" in prompt
+        assert "team-drafts" in prompt
+    else:
+        assert "/workspace/.team" not in prompt
+        assert "team-drafts" not in prompt
+
+
+def test_team_patch_guidance_mentions_only_bound_fallback_tools():
+    """提示词里引用的 Write/Edit/Office/复制工具必须真的绑定了。"""
+    prompt = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        agent_config=SimpleNamespace(tools=["Bash", "apply_team_patch"]),
+        sandbox_policy="docker",
+    )
+    segment = prompt.split("团队文本文件的片段修改", 1)[1].split("\n- **", 1)[0]
+
+    for name in (
+        "`Write`",
+        "`Edit`",
+        "word_document_write",
+        "excel_document_write",
+        "copy_to_team_space",
+    ):
+        assert name not in segment
+
+    full_prompt = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        agent_config=SimpleNamespace(
+            tools=[
+                "Bash",
+                "Write",
+                "Edit",
+                "word_document_write",
+                "excel_document_write",
+                "copy_to_team_space",
+                "apply_team_patch",
+            ]
+        ),
+        sandbox_policy="docker",
+    )
+    full_segment = full_prompt.split("团队文本文件的片段修改", 1)[1].split("\n- **", 1)[0]
+    for name in (
+        "`Write`",
+        "`Edit`",
+        "word_document_write",
+        "excel_document_write",
+        "copy_to_team_space",
+    ):
+        assert name in full_segment
+
+
+@pytest.mark.parametrize("policy", ["local", "e2b", "ssh"])
+def test_team_copy_guidance_avoids_sandbox_paths_without_readonly_mount(policy):
+    prompt = AgentServicePrompts.prepend_platform_global_system_prompt(
+        None,
+        agent_config=SimpleNamespace(tools=["Bash", "Write", "copy_to_team_space"]),
+        sandbox_policy=policy,
+    )
+    segment = prompt.split("整目录进团队空间", 1)[1].split("\n- **", 1)[0]
+
+    assert "/workspace/.team" not in segment
+    assert "/workspace/projects" not in segment
+    assert "禁止用 Bash 直接写团队目录" in prompt
+
+
+@pytest.mark.parametrize("layout_mode", ["legacy", "enabled"])
+def test_prompt_assembly_passes_sandbox_policy_to_team_guidance(layout_mode):
+    docker = assemble_system_prompt(
+        _params(
+            runtime_tool_names={"Bash", "apply_team_patch"},
+            sandbox_policy="docker",
+            layout_mode=layout_mode,
+        )
+    )
+    local = assemble_system_prompt(
+        _params(
+            runtime_tool_names={"Bash", "apply_team_patch"},
+            sandbox_policy="local",
+            layout_mode=layout_mode,
+        )
+    )
+
+    assert "/workspace/.team" in docker.full_text
+    assert "team-drafts" in docker.full_text
+    assert "/workspace/.team" not in local.full_text
+    assert "team-drafts" not in local.full_text
+
+
+@pytest.mark.parametrize("layout_mode", ["legacy", "enabled"])
+def test_prompt_assembly_passes_user_info_to_k8s_team_guidance(
+    monkeypatch, layout_mode
+):
+    """legacy 与 enabled 两条装配路径都必须把当前用户上下文传给挂载判定。"""
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.k8s_team_mounts_capability_sync",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.plan_from_user_snapshot",
+        lambda user_info: SimpleNamespace(
+            entries=[SimpleNamespace(space_id="sp-1")],
+            signature="sig",
+        ),
+    )
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace._sandbox_user_key_from_user_info",
+        lambda user_info: "k8s-user",
+    )
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace._k8s_team_mount_failure_active",
+        lambda user_key, signature: True,
+    )
+
+    assembled = assemble_system_prompt(
+        _params(
+            runtime_tool_names={"Bash", "apply_team_patch"},
+            sandbox_policy="k8s",
+            user_info={"user_id": 1, "user_name": "k8s-user"},
+            layout_mode=layout_mode,
+        )
+    )
+
+    assert "/workspace/.team" not in assembled.full_text
+    assert "team-drafts" not in assembled.full_text

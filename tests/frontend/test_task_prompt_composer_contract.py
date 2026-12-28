@@ -133,7 +133,7 @@ def test_scheduler_reads_task_execution_options_from_config():
     assert "execution_options_from_task_config" in scheduler
     assert "knowledge_dataset_ids" in scheduler
     assert "metadata_dataset_ids" in scheduler
-    assert "DEFAULT_APPROVAL_MODE = \"allow\"" in options
+    assert "DEFAULT_APPROVAL_MODE = \"unattended\"" in options
     assert "TEMPERATURE_KEY = \"temperature\"" in options
     assert "normalize_temperature" in options
     assert "resource_scope" in options
@@ -164,4 +164,3 @@ def test_agent_manager_service_prioritizes_system_agents():
     assert "system_first = case((AIAgent.is_system == True, 0), else_=1)" in agent_manager
     # 验证 system_first 在 sort_order 之前
     assert agent_manager.index("system_first") < agent_manager.index("AIAgent.sort_order.desc()")
-

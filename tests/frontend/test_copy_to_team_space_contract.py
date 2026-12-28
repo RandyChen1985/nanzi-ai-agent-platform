@@ -38,7 +38,7 @@ def test_entry_only_on_personal_items_with_a_writable_space():
     assert "entry('copy-to-team-space', '复制到团队空间', 'copy-to-team-space')" in entries
     block = entries.split("const teamCopyEntry = ", 1)[1].split("\n  ]", 1)[0]
     assert "ctx.hasWritableTeamSpace" in block, "缺少「有可写空间」判定"
-    assert "!ctx.teamSpaceId" in block, "团队条目上也出现了该入口"
+    assert "!isTeamScoped" in block, "团队条目上也出现了该入口"
 
 
 def test_entry_available_for_both_files_and_directories():

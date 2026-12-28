@@ -1,0 +1,1065 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工作台 · 隐藏卡片头部交互原型</title>
+<meta name="prototype-kind" content="交互原型">
+<style>
+  :root {
+    --ink: #11243c;
+    --ink-2: #435770;
+    --ink-3: #72839a;
+    --ink-4: #98a7ba;
+    --line: #dce5f0;
+    --line-soft: #edf2f8;
+    --surface: #ffffff;
+    --canvas: #f5f8fc;
+    --primary: #1677ff;
+    --primary-dark: #0958d9;
+    --primary-soft: #edf5ff;
+    --green: #087b61;
+    --green-soft: #e9f8f2;
+    --amber: #a75507;
+    --amber-soft: #fff5de;
+    --night: #081120;
+    --night-2: #101b31;
+    --night-3: #172643;
+    --night-line: rgba(148, 175, 214, .18);
+    --shadow: 0 24px 60px -34px rgba(11, 31, 58, .4);
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { background: #eef3fa; }
+  body {
+    margin: 0;
+    color: var(--ink);
+    background:
+      radial-gradient(circle at 15% -15%, rgba(22, 119, 255, .09), transparent 32rem),
+      #eef3fa;
+    font: 400 13px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    font-variant-numeric: tabular-nums;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:focus-visible, input:focus-visible, select:focus-visible {
+    outline: 3px solid rgba(22, 119, 255, .3);
+    outline-offset: 2px;
+  }
+  button:disabled { cursor: not-allowed; opacity: .45; }
+  svg.icon {
+    width: 15px; height: 15px; flex: none;
+    fill: none; stroke: currentColor; stroke-width: 2;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+
+  /* ============ 原型评审条 ============ */
+  .proto-bar {
+    position: sticky; top: 0; z-index: 60;
+    display: flex; align-items: center; gap: 18px;
+    padding: 10px 24px;
+    color: #e8f0fd;
+    background: #0b192d;
+    border-bottom: 1px solid rgba(255, 255, 255, .08);
+    box-shadow: 0 8px 26px -20px rgba(0, 0, 0, .8);
+  }
+  .proto-brand { display: flex; align-items: center; gap: 10px; flex: none; }
+  .proto-mark {
+    display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
+    background: linear-gradient(145deg, #2c8cff, #0958d9);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22);
+  }
+  .proto-brand b { display: block; font-size: 12px; line-height: 1.25; letter-spacing: .02em; }
+  .proto-brand small { display: block; color: #8ea3bd; font-size: 10px; line-height: 1.3; }
+  .variant-switch {
+    display: flex; align-items: center; gap: 3px;
+    padding: 3px; border-radius: 11px; background: rgba(255, 255, 255, .075);
+  }
+  .variant-switch button {
+    display: flex; align-items: baseline; gap: 6px;
+    padding: 6px 11px; border: 0; border-radius: 8px; white-space: nowrap;
+    color: #a8b8cd; background: transparent;
+    font-size: 12px; font-weight: 600; transition: background .15s, color .15s;
+  }
+  .variant-switch button:hover { color: #fff; background: rgba(255, 255, 255, .07); }
+  .variant-switch button[aria-pressed="true"] { color: #fff; background: #1677ff; box-shadow: 0 2px 10px -6px rgba(0, 0, 0, .9); }
+  .variant-switch .rec {
+    padding: 1px 5px; border-radius: 99px; font-size: 9px; font-weight: 700;
+    color: #0a4db6; background: #cfe5ff;
+  }
+  .variant-switch .word { font-weight: 500; opacity: .84; }
+  .proto-blurb {
+    min-width: 0; margin: 0; flex: 1;
+    color: #aab9cb; font-size: 11.5px; line-height: 1.45;
+  }
+  .proto-blurb strong { color: #e8f0fd; }
+  .proto-actions { display: flex; align-items: center; gap: 7px; flex: none; }
+  .proto-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 10px; border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, .17);
+    color: #d3dfed; background: rgba(255, 255, 255, .035);
+    font-size: 11.5px; font-weight: 600; white-space: nowrap;
+  }
+  .proto-btn:hover { color: #fff; background: rgba(255, 255, 255, .09); }
+
+  /* ============ 页面外框 ============ */
+  .page-shell { max-width: 1320px; margin: 0 auto; padding: 18px 24px 72px; }
+  .app-frame {
+    overflow: hidden;
+    border: 1px solid #d9e3ef;
+    border-radius: 18px;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+  .app-inner { padding: 20px 24px 26px; }
+  .app-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px 20px;
+    flex-wrap: wrap;
+  }
+  .head-left { display: flex; align-items: center; gap: 16px; min-width: 0; flex-wrap: wrap; }
+  .app-head h1 { margin: 0; font-size: 24px; line-height: 1.2; letter-spacing: -.025em; font-weight: 750; white-space: nowrap; }
+  .view-strip {
+    display: inline-flex; align-items: center; gap: 2px; padding: 3px;
+    border-radius: 10px; background: #e8eef7; box-shadow: inset 0 0 0 1px rgba(180, 199, 220, .48);
+  }
+  .view-strip button {
+    padding: 5px 10px; border: 0; border-radius: 7px; background: transparent;
+    color: #526780; font-size: 12px; font-weight: 600; white-space: nowrap;
+  }
+  .view-strip button:hover { color: #1f3854; }
+  .view-strip button[aria-selected="true"] { color: #152a42; background: #fff; box-shadow: 0 1px 3px rgba(20, 40, 68, .12); }
+  .view-strip .star { margin-left: 4px; color: #f0ad26; font-size: 10px; }
+  .view-strip .new-view { color: var(--primary); }
+  .head-actions { display: flex; align-items: center; gap: 10px; flex: none; }
+  .text-btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 5px 8px; border: 0; border-radius: 8px; background: transparent;
+    color: #576b82; font-size: 12px;
+  }
+  .text-btn:hover { color: var(--primary); background: var(--primary-soft); }
+  .customize-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 7px 12px; border: 0; border-radius: 8px;
+    color: #fff; background: var(--primary); box-shadow: 0 1px 2px rgba(9, 88, 217, .26);
+    font-size: 12px; font-weight: 650; white-space: nowrap;
+  }
+  .customize-btn:hover { background: #4096ff; }
+
+  .app-tabs {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    margin-top: 14px; border-bottom: 1px solid #e5edf6;
+  }
+  .app-tabs nav { display: flex; gap: 24px; }
+  .app-tabs nav button {
+    position: relative; padding: 0 0 9px; border: 0; background: transparent;
+    color: #65778d; font-size: 13px;
+  }
+  .app-tabs nav button:first-child { color: var(--primary-dark); font-weight: 600; }
+  .app-tabs nav button:first-child::after {
+    content: ""; position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--primary);
+  }
+  .grid-stat { padding-bottom: 8px; color: #8a9aae; font-size: 11px; white-space: nowrap; }
+
+  /* ============ 编辑态 ============ */
+  body[data-editing="false"] .editing-only { display: none !important; }
+  body[data-editing="true"] .viewing-only { display: none !important; }
+  .edit-toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-top: 12px; padding: 8px 11px;
+    border: 1px solid rgba(22, 119, 255, .24); border-radius: 12px;
+    background: linear-gradient(90deg, rgba(22, 119, 255, .065), rgba(121, 101, 255, .045));
+  }
+  .edit-tools { display: flex; align-items: center; gap: 7px; min-width: 0; overflow-x: auto; flex: 1; scrollbar-width: none; }
+  .edit-tools::-webkit-scrollbar { display: none; }
+  .editing-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--primary); box-shadow: 0 0 0 4px rgba(22, 119, 255, .13); }
+  .editing-label { color: #2b4869; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+  .name-input {
+    width: 104px; padding: 4px 8px; border: 1px solid #d5e1f0; border-radius: 7px;
+    background: #fff; color: #1b344f; font-size: 11.5px; font-weight: 600;
+  }
+  .tiny-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    min-height: 27px; padding: 3px 7px; border: 1px solid #d9e3ef; border-radius: 7px;
+    color: #536a85; background: #fff; font-size: 11px; white-space: nowrap;
+  }
+  .tiny-btn:hover { color: var(--primary-dark); border-color: #b7d5ff; }
+  .tiny-btn.ghost { border-color: transparent; background: transparent; }
+  .tiny-btn.strong { color: #fff; border-color: #0f172a; background: #111b2c; font-weight: 650; }
+  .tiny-btn.strong:hover { background: #22324a; }
+  .toolbar-select {
+    max-width: 116px; min-height: 27px; padding: 3px 6px;
+    border: 1px solid #d9e3ef; border-radius: 7px; background: #fff; color: #536a85; font-size: 11px;
+  }
+  .toolbar-right { display: flex; align-items: center; gap: 6px; flex: none; }
+  .toolbar-divider { width: 1px; height: 18px; margin: 0 2px; background: #cedbea; }
+  .edit-toolbar .tiny-btn { flex: none; }
+
+  /* ============ 工作台画布 ============ */
+  .canvas { margin-top: 14px; }
+  .loki-card {
+    position: relative;
+    border: 1px solid #d7e1ed;
+    border-radius: 15px;
+    background: #fff;
+    box-shadow: 0 14px 32px -27px rgba(13, 36, 67, .45);
+    overflow: hidden;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  body[data-editing="true"] .loki-card { border-color: #9bbfed; box-shadow: 0 0 0 2px rgba(22, 119, 255, .07), 0 14px 32px -27px rgba(13, 36, 67, .45); }
+  body[data-variant="hover"] .loki-card[data-hidden="true"]:hover { border-color: #9bbfed; box-shadow: 0 0 0 2px rgba(22, 119, 255, .08), 0 18px 42px -28px rgba(13, 36, 67, .5); }
+
+  .edit-chrome {
+    display: flex; align-items: center; gap: 5px;
+    min-height: 42px; padding: 6px 10px;
+    border-bottom: 1px dashed #d8e3f0;
+    color: #6d8097; background: #f6f9fd; font-size: 10.5px;
+  }
+  .drag-pill { display: inline-flex; align-items: center; gap: 4px; color: #506983; font-weight: 650; white-space: nowrap; cursor: grab; }
+  .chrome-icon {
+    display: grid; place-items: center; width: 25px; height: 25px; padding: 0;
+    border: 0; border-radius: 6px; color: #69809a; background: transparent;
+  }
+  .chrome-icon:hover { color: var(--primary-dark); background: #e7f1ff; }
+  .chrome-badge { display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; border-radius: 5px; background: #e9eff7; color: #6a7d94; font-size: 10px; font-weight: 650; white-space: nowrap; }
+  .chrome-badge.blue { color: var(--primary-dark); background: rgba(22, 119, 255, .1); }
+  .chrome-select { padding: 1px 4px; border: 0; border-radius: 4px; background: #fff; color: var(--primary-dark); font-size: 10px; font-weight: 650; }
+  .chrome-spacer { flex: 1; }
+  .hidden-chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 7px; border: 1px solid #c6dcf8; border-radius: 99px;
+    color: #33618e; background: #f0f7ff; font-size: 10px; font-weight: 650; white-space: nowrap;
+  }
+  .danger-icon:hover { color: #c73535; background: #fff0f0; }
+
+  .widget-shell { position: relative; background: var(--night); }
+  .widget-head {
+    position: relative; z-index: 2;
+    display: flex; align-items: center; gap: 8px;
+    min-height: 42px; padding: 8px 14px;
+    border-bottom: 1px solid #e8eef7;
+    background: #fff;
+  }
+  .widget-icon {
+    display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px;
+    flex: none; color: #6658c9; background: #f1eeff;
+  }
+  .widget-title { min-width: 0; margin: 0; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; line-height: 1.2; font-weight: 680; letter-spacing: -.01em; }
+  .widget-badge { display: inline-flex; flex: none; align-items: center; padding: 2px 8px; border-radius: 99px; color: #694bc7; background: #f2eeff; font-size: 10px; font-weight: 600; }
+  .widget-actions { display: flex; align-items: center; gap: 1px; flex: none; }
+  .head-icon {
+    display: grid; place-items: center; width: 26px; height: 26px; padding: 0;
+    border: 0; border-radius: 6px; color: #8da0b5; background: transparent;
+  }
+  .head-icon:hover { color: var(--primary-dark); background: #edf5ff; }
+
+  /* 隐藏卡片头部：方案 A 完全不占位；方案 B 仅在鼠标悬停时浮出。 */
+  .loki-card[data-hidden="true"] .widget-head { display: none; }
+  body[data-variant="hover"] .loki-card[data-hidden="true"] .widget-head {
+    position: absolute; inset: 0 0 auto 0; z-index: 12;
+    display: flex; opacity: 0; pointer-events: none; transform: translateY(-5px);
+    border-bottom-color: rgba(203, 219, 238, .8);
+    box-shadow: 0 8px 20px -16px rgba(4, 18, 42, .55);
+    transition: opacity .15s, transform .15s;
+  }
+  body[data-variant="hover"] .loki-card[data-hidden="true"]:hover .widget-head {
+    opacity: 1; pointer-events: auto; transform: translateY(0);
+  }
+
+  /* ============ LOKI 日报演示内容 ============ */
+  .embed-body { position: relative; min-height: 590px; color: #dce7fb; background: var(--night); }
+  .loki-board {
+    padding: 18px 26px 26px;
+    background:
+      radial-gradient(ellipse at 85% -20%, rgba(42, 95, 191, .2), transparent 23rem),
+      linear-gradient(180deg, #08111f 0%, #081120 70%, #07101d 100%);
+  }
+  .loki-brand-row { display: flex; align-items: center; gap: 9px; padding-bottom: 16px; border-bottom: 1px solid var(--night-line); }
+  .lk-logo { display: grid; place-items: center; width: 31px; height: 31px; border-radius: 8px; color: #fff; background: #5d9dff; font-size: 12px; font-weight: 800; letter-spacing: -.03em; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22); }
+  .loki-brand { min-width: 0; flex: 1; }
+  .loki-brand strong { display: block; font-size: 15px; line-height: 1.2; }
+  .loki-brand small { display: block; margin-top: 1px; color: #8da1bd; font-size: 10px; letter-spacing: .02em; }
+  .loki-switch { display: inline-flex; align-items: center; gap: 8px; flex: none; color: #7890af; font-size: 11px; }
+  .loki-switch button { width: 25px; height: 24px; border: 1px solid var(--night-line); border-radius: 6px; color: #9eb2cd; background: #0d192b; }
+  .loki-switch span { padding: 4px 9px; border: 1px solid var(--night-line); border-radius: 6px; color: #dbe8fc; background: #111c30; font-weight: 600; }
+  .loki-dashboard-title { margin: 20px 0 0; color: #f7faff; font-size: 23px; line-height: 1.25; letter-spacing: -.025em; font-weight: 650; }
+  .loki-meta { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+  .loki-pill { padding: 3px 9px; border: 1px solid var(--night-line); border-radius: 99px; color: #9fb5d0; background: rgba(20, 38, 66, .8); font-size: 10px; font-weight: 550; }
+  .loki-pill.green { color: #85e7b7; border-color: rgba(46, 202, 139, .23); background: rgba(13, 113, 86, .18); }
+  .loki-pill.green::before { content: ""; display: inline-block; width: 5px; height: 5px; margin-right: 5px; border-radius: 50%; vertical-align: 1px; background: #49d89f; }
+  .loki-ai-card {
+    display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 15px;
+    margin-top: 17px; padding: 15px 17px;
+    border: 1px solid rgba(248, 120, 134, .33); border-radius: 13px;
+    background: linear-gradient(135deg, rgba(96, 28, 45, .28), rgba(22, 23, 40, .7));
+  }
+  .loki-ai-flag {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    min-height: 58px; border: 1px solid rgba(248, 120, 134, .33); border-radius: 8px;
+    color: #ff95a0; background: rgba(126, 32, 47, .35); font-size: 10px; font-weight: 600;
+  }
+  .loki-ai-flag svg { width: 14px; height: 14px; color: #ff9ca6; }
+  .loki-ai-card b { display: block; color: #ffb4bd; font-size: 10px; letter-spacing: .025em; }
+  .loki-ai-card p { margin: 4px 0 0; color: #f0f4fc; font-size: 11.5px; line-height: 1.75; }
+  .loki-ai-card p + p { color: #aebbd0; font-size: 10.5px; line-height: 1.65; }
+  .loki-ai-card em { color: #fff1f2; font-style: normal; font-weight: 700; }
+  .loki-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+  .loki-kpi { padding: 12px 13px; border: 1px solid var(--night-line); border-radius: 10px; background: rgba(15, 28, 49, .8); }
+  .loki-kpi span { display: block; color: #849ab8; font-size: 10px; }
+  .loki-kpi strong { display: block; margin-top: 4px; color: #f2f7ff; font-size: 18px; font-weight: 650; }
+  .loki-kpi small { display: block; margin-top: 2px; color: #6b84a6; font-size: 9.5px; }
+  .loki-kpi strong.bad { color: #ff9da8; }
+  .loki-lower { display: grid; grid-template-columns: 1.3fr .7fr; gap: 10px; margin-top: 12px; }
+  .loki-panel { min-width: 0; padding: 12px 13px; border: 1px solid var(--night-line); border-radius: 10px; background: rgba(14, 27, 48, .76); }
+  .loki-panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .loki-panel-head b { color: #e8f1ff; font-size: 11.5px; font-weight: 650; }
+  .loki-panel-head span { color: #6f87a9; font-size: 9.5px; }
+  .loki-rank { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(45px, .8fr) 32px; align-items: center; gap: 8px; margin-top: 8px; color: #9bafca; font-size: 9.5px; }
+  .loki-rank code { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .loki-track { height: 4px; overflow: hidden; border-radius: 99px; background: #1a2a45; }
+  .loki-track i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #4c8dff, #796cf0); }
+  .loki-rank strong { color: #dce8fb; font-size: 10px; text-align: right; }
+  .loki-event { display: flex; align-items: center; gap: 6px; margin-top: 8px; color: #91a7c3; font-size: 9.5px; }
+  .loki-event .loki-tag { flex: none; padding: 2px 5px; border-radius: 4px; color: #ff9aa5; background: rgba(133, 38, 55, .34); font-size: 8.5px; }
+  .loki-event time { flex: none; color: #6f88aa; }
+
+  /* ============ 原型说明与决策区 ============ */
+  .reading-line {
+    display: flex; align-items: flex-start; gap: 8px;
+    margin: 16px 2px 0; color: #5b7089; font-size: 11.5px;
+  }
+  .reading-line .dot { flex: none; width: 6px; height: 6px; margin-top: 6px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 4px rgba(22, 119, 255, .1); }
+  .reading-line b { color: #293f5c; font-weight: 650; }
+  .decision-panel { margin-top: 18px; padding: 20px 22px 18px; border: 1px solid #d8e3ef; border-radius: 16px; background: rgba(255, 255, 255, .82); box-shadow: 0 14px 38px -32px rgba(13, 37, 67, .42); }
+  .decision-head { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap; }
+  .decision-head span { color: var(--primary-dark); font-size: 11px; font-weight: 700; letter-spacing: .03em; }
+  .decision-head h2 { margin: 0; font-size: 17px; line-height: 1.35; letter-spacing: -.015em; }
+  .decision-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin-top: 15px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .decision-item { padding: 13px 15px 14px 0; }
+  .decision-item + .decision-item { padding-left: 15px; border-left: 1px solid var(--line); }
+  .decision-item small { display: block; color: #9aaabd; font-size: 10px; font-weight: 650; letter-spacing: .05em; }
+  .decision-item b { display: block; margin-top: 3px; color: #1b3655; font-size: 12px; font-weight: 680; }
+  .decision-item p { margin: 4px 0 0; color: #667b93; font-size: 11px; line-height: 1.65; }
+  .decision-foot { margin: 12px 0 0; color: #72869e; font-size: 11px; line-height: 1.7; }
+  .decision-foot strong { color: #334d6b; }
+  .decision-foot code { padding: 1px 4px; border-radius: 4px; background: #eef3f9; color: #47617d; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; }
+
+  /* ============ 配置抽屉 ============ */
+  .drawer-layer { position: fixed; inset: 0; z-index: 70; }
+  .drawer-backdrop { position: absolute; inset: 0; background: rgba(9, 20, 37, .4); backdrop-filter: blur(2px); }
+  .drawer {
+    position: absolute; top: 0; right: 0; bottom: 0; width: min(460px, 100vw);
+    display: flex; flex-direction: column; overflow: hidden;
+    background: #fff; box-shadow: -28px 0 62px -28px rgba(3, 17, 37, .55);
+  }
+  .drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex: none; padding: 17px 20px 14px; border-bottom: 1px solid #e4ecf5; }
+  .drawer-head h2 { margin: 0; color: #132a44; font-size: 16px; line-height: 1.35; font-weight: 700; letter-spacing: -.015em; }
+  .drawer-head p { margin: 2px 0 0; color: #7b8da2; font-size: 11px; }
+  .drawer-close { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; color: #8a9eb5; background: transparent; }
+  .drawer-close:hover { color: #1a3552; background: #edf3fa; }
+  .drawer-body { flex: 1; min-height: 0; overflow-y: auto; padding: 15px 20px 18px; }
+  .form-section { margin: 0 0 14px; }
+  .field-label { display: block; margin: 0 0 5px; color: #435b74; font-size: 11.5px; font-weight: 650; }
+  .text-input, .wide-select {
+    width: 100%; min-height: 34px; padding: 6px 10px;
+    border: 1px solid #d7e2ef; border-radius: 8px; outline: none;
+    color: #203a56; background: #fff; font-size: 12px;
+  }
+  .text-input:focus, .wide-select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(22, 119, 255, .1); }
+  .form-help { margin: 4px 0 0; color: #8a9bb0; font-size: 10.5px; line-height: 1.55; }
+  .appearance-box {
+    position: relative; margin: 14px 0 16px; padding: 12px 12px 11px;
+    border: 1px solid #bed9fc; border-radius: 11px; background: #f8fbff;
+  }
+  .appearance-box::before { content: ""; position: absolute; top: 12px; bottom: 12px; left: -1px; width: 3px; border-radius: 0 3px 3px 0; background: var(--primary); }
+  .appearance-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .appearance-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .appearance-title strong { color: #1b3c63; font-size: 12px; font-weight: 700; }
+  .new-pill { padding: 1px 5px; border-radius: 99px; color: #0958d9; background: #dcecff; font-size: 9px; font-weight: 750; }
+  .scope-pill { color: #6786a7; font-size: 10px; white-space: nowrap; }
+  .toggle-row { display: flex; align-items: flex-start; gap: 12px; margin-top: 12px; }
+  .toggle-copy { min-width: 0; flex: 1; }
+  .toggle-copy strong { display: block; color: #233e5c; font-size: 12px; line-height: 1.4; font-weight: 650; }
+  .toggle-copy p { margin: 2px 0 0; color: #71869f; font-size: 10.5px; line-height: 1.5; }
+  .switch {
+    position: relative; flex: none; width: 38px; height: 22px; margin-top: 1px; padding: 0;
+    border: 0; border-radius: 999px; background: #c8d4e3; transition: background .16s;
+  }
+  .switch-thumb { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(18, 43, 76, .2); transition: transform .16s; }
+  .switch[aria-checked="true"] { background: var(--primary); }
+  .switch[aria-checked="true"] .switch-thumb { transform: translateX(16px); }
+  .mini-compare { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed #cbdff7; }
+  .mini-card { min-width: 0; flex: 1; overflow: hidden; border: 1px solid #d1deed; border-radius: 7px; background: #fff; transition: border-color .15s, box-shadow .15s, opacity .15s; }
+  .mini-card.mini-after { border-color: #c8d8e9; }
+  .appearance-box.is-on .mini-before { opacity: .5; }
+  .appearance-box.is-on .mini-after { border-color: #5da1f5; box-shadow: 0 0 0 2px rgba(22, 119, 255, .11); }
+  .mini-head { display: flex; align-items: center; gap: 3px; height: 20px; padding: 0 5px; border-bottom: 1px solid #e6edf5; }
+  .mini-icon { width: 7px; height: 7px; border-radius: 2px; background: #7b68de; }
+  .mini-text { width: 32px; height: 4px; border-radius: 2px; background: #5f7390; }
+  .mini-tag { width: 22px; height: 8px; margin-left: auto; border-radius: 99px; background: #e8ddff; }
+  .mini-dots { color: #9cb0c7; font-size: 10px; letter-spacing: -1px; line-height: 1; }
+  .mini-body { height: 33px; background: var(--night); }
+  .mini-body::before { content: ""; display: block; width: 42%; height: 4px; margin: 8px 7px 0; border-radius: 2px; background: #7d95b7; opacity: .55; }
+  .mini-arrow { flex: none; color: #85a6cf; font-size: 15px; }
+  .mini-caption { display: flex; justify-content: space-between; width: 100%; margin-top: 5px; color: #7e94ad; font-size: 9.5px; }
+  .subhead { display: flex; align-items: center; gap: 6px; margin: 4px 0 8px; color: #6f839b; font-size: 10.5px; font-weight: 650; letter-spacing: .02em; }
+  .subhead::after { content: ""; height: 1px; flex: 1; background: #e8eff7; }
+  .source-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .source-choice { padding: 7px 8px; border: 1px solid #d8e3ef; border-radius: 8px; color: #677b93; background: #fff; text-align: left; font-size: 10.5px; line-height: 1.35; }
+  .source-choice b { display: block; color: #405873; font-size: 11px; }
+  .source-choice small { display: block; margin-top: 2px; color: #93a3b6; font-size: 9px; }
+  .source-choice[aria-pressed="true"] { border-color: #91bef8; color: var(--primary-dark); background: #f2f8ff; }
+  .source-choice[aria-pressed="true"] b { color: var(--primary-dark); }
+  .check-row { display: flex; align-items: flex-start; gap: 7px; margin-top: 8px; color: #617791; font-size: 10.5px; line-height: 1.45; }
+  .check-row input { width: 13px; height: 13px; margin: 2px 0 0; accent-color: var(--primary); }
+  .check-row small { display: block; color: #96a5b7; font-size: 9.5px; }
+  .drawer-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: none; padding: 11px 20px; border-top: 1px solid #e2ebf5; background: #f8fafd; }
+  .drawer-cancel { padding: 6px 12px; border: 1px solid #d6e0ec; border-radius: 8px; color: #60748c; background: #fff; font-size: 11.5px; }
+  .drawer-cancel:hover { border-color: #b8cbe2; color: #2e4e70; }
+  .drawer-apply { padding: 6px 14px; border: 0; border-radius: 8px; color: #fff; background: var(--primary); font-size: 11.5px; font-weight: 650; }
+  .drawer-apply:hover { background: #4096ff; }
+
+  /* ============ 提示条 ============ */
+  .toast {
+    position: fixed; left: 50%; bottom: 26px; z-index: 120;
+    max-width: min(560px, calc(100vw - 28px));
+    transform: translate(-50%, 12px);
+    padding: 9px 13px; border: 1px solid rgba(255, 255, 255, .12); border-radius: 10px;
+    color: #edf5ff; background: #0e2037; box-shadow: 0 16px 38px -22px rgba(1, 16, 38, .8);
+    font-size: 12px; line-height: 1.5; opacity: 0; pointer-events: none;
+    transition: opacity .18s, transform .18s;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  @media (max-width: 1040px) {
+    .proto-blurb { display: none; }
+    .decision-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .decision-item:nth-child(3) { padding-left: 0; border-left: 0; }
+    .decision-item:nth-child(n + 3) { border-top: 1px solid var(--line); }
+    .loki-switch { display: none; }
+  }
+
+  @media (max-width: 720px) {
+    .proto-bar { flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px; }
+    .proto-brand { flex: 1; }
+    .proto-brand small { display: none; }
+    .variant-switch { order: 3; width: 100%; overflow-x: auto; }
+    .variant-switch button { flex: 1; justify-content: center; }
+    .proto-actions { gap: 4px; }
+    .proto-btn { padding: 5px 7px; font-size: 10.5px; }
+    .page-shell { padding: 10px 10px 42px; }
+    .app-frame { border-radius: 14px; }
+    .app-inner { padding: 14px 12px 16px; }
+    .app-head { align-items: flex-start; gap: 10px; }
+    .app-head h1 { font-size: 21px; }
+    .head-left { gap: 8px; }
+    .view-strip { max-width: calc(100vw - 46px); overflow-x: auto; }
+    .head-actions { margin-left: auto; }
+    .app-tabs { margin-top: 10px; }
+    .app-tabs nav { gap: 16px; }
+    .app-tabs nav button { font-size: 12px; }
+    .grid-stat { display: none; }
+    .edit-toolbar { align-items: flex-start; padding: 7px; gap: 5px; }
+    .edit-tools { gap: 4px; }
+    .toolbar-select { display: none; }
+    .toolbar-right { gap: 4px; }
+    .toolbar-divider { display: none; }
+    .tiny-btn { padding: 3px 5px; font-size: 10px; }
+    .name-input { width: 76px; }
+    .widget-head { padding: 7px 9px; gap: 6px; }
+    .widget-badge { display: none; }
+    .widget-icon { width: 22px; height: 22px; }
+    .widget-title { font-size: 12px; }
+    .head-icon { width: 24px; height: 24px; }
+    .edit-chrome { gap: 3px; padding: 5px 6px; }
+    .drag-pill { font-size: 9.5px; }
+    .chrome-badge { padding: 2px 4px; font-size: 9px; }
+    .chrome-badge.height-badge { display: none; }
+    .loki-board { padding: 14px 12px 20px; }
+    .loki-brand strong { font-size: 13px; }
+    .loki-dashboard-title { margin-top: 16px; font-size: 20px; }
+    .loki-ai-card { grid-template-columns: 48px minmax(0, 1fr); gap: 9px; padding: 11px; }
+    .loki-ai-card p { font-size: 11px; }
+    .loki-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .loki-kpi strong { font-size: 16px; }
+    .loki-lower { grid-template-columns: 1fr; }
+    .decision-panel { padding: 16px 14px; }
+    .decision-grid { grid-template-columns: 1fr; }
+    .decision-item, .decision-item + .decision-item { padding: 10px 0; border-left: 0; }
+    .decision-item:nth-child(n + 2) { border-top: 1px solid var(--line); }
+    .decision-item:nth-child(3) { padding-left: 0; }
+    .drawer-head { padding: 14px 16px 11px; }
+    .drawer-body { padding: 13px 16px 15px; }
+    .drawer-foot { padding: 10px 16px; }
+    .mini-compare { gap: 5px; }
+    .mini-caption { font-size: 9px; }
+    .toast { bottom: 14px; }
+  }
+
+  @media (max-width: 440px) {
+    .proto-brand b { display: none; }
+    .proto-brand { flex: none; }
+    .variant-switch { order: 3; }
+    .edit-tools .editing-label { display: none; }
+    .toolbar-right .cancel-btn { display: none; }
+    .loki-meta { gap: 5px; }
+    .loki-pill { font-size: 9.5px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+  }
+</style>
+</head>
+<body data-variant="full" data-editing="true">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3c.6 3.6 2.4 5.4 6 6-3.6.6-5.4 2.4-6 6-.6-3.6-2.4-5.4-6-6 3.6-.6 5.4-2.4 6-6Z"/><path d="M19 15c.3 1.8 1.2 2.7 3 3-1.8.3-2.7 1.2-3 3-.3-1.8-1.2-2.7-3-3 1.8-.3 2.7-1.2 3-3Z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M4 4v5h.6"/><path d="M4.6 9A8 8 0 0 1 19.4 13"/><path d="M20 20v-5h-.6"/><path d="M19.4 15A8 8 0 0 1 4.6 11"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6M10 14 21 3"/></symbol>
+  <symbol id="i-ellipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="5" cy="12" r="1.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path d="m3 3 18 18"/></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></symbol>
+  <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/></symbol>
+</svg>
+
+<header class="proto-bar">
+  <div class="proto-brand">
+    <span class="proto-mark"><svg class="icon" style="color:#fff"><use href="#i-grid"></use></svg></span>
+    <div>
+      <b>工作台 · 隐藏卡片头部</b>
+      <small>2026-12-28 · 交互原型</small>
+    </div>
+  </div>
+  <div class="variant-switch" role="group" aria-label="选择隐藏方式">
+    <button type="button" data-variant="full" aria-pressed="true">
+      方案 A <span class="rec">推荐</span><span class="word">整条隐藏</span>
+    </button>
+    <button type="button" data-variant="hover" aria-pressed="false">
+      方案 B <span class="word">悬停显现</span>
+    </button>
+  </div>
+  <p class="proto-blurb" id="variantCopy"></p>
+  <div class="proto-actions">
+    <button class="proto-btn" id="openSettingsTop" type="button">
+      <svg class="icon"><use href="#i-gear"></use></svg>打开卡片设置
+    </button>
+    <button class="proto-btn" id="resetDemo" type="button">
+      <svg class="icon"><use href="#i-reset"></use></svg>重置演示
+    </button>
+  </div>
+</header>
+
+<div class="page-shell">
+  <div class="app-frame">
+    <div class="app-inner">
+      <header class="app-head">
+        <div class="head-left">
+          <h1>我的工作台</h1>
+          <div class="view-strip" role="tablist" aria-label="工作台视图">
+            <button type="button" role="tab" aria-selected="false" data-demo-toast="原型聚焦「LOKI 看板」当前视图">日常总览<span class="star" aria-hidden="true">★</span></button>
+            <button type="button" role="tab" aria-selected="true">LOKI 看板</button>
+            <button type="button" class="new-view" data-demo-toast="新建视图不在本次原型范围内">+ 新建视图</button>
+          </div>
+        </div>
+        <div class="head-actions">
+          <button class="text-btn" type="button" data-demo-toast="原型只演示卡头设置，刷新动作未接入"><svg class="icon"><use href="#i-refresh"></use></svg>刷新</button>
+          <button class="customize-btn viewing-only" id="customizeBtn" type="button"><svg class="icon"><use href="#i-grid"></use></svg>自定义工作台</button>
+        </div>
+      </header>
+
+      <div class="app-tabs">
+        <nav aria-label="工作台分区">
+          <button type="button">工作台</button>
+          <button type="button" data-demo-toast="资源广场不在本次原型范围内">资源广场</button>
+          <button type="button" data-demo-toast="技能广场不在本次原型范围内">技能广场</button>
+        </nav>
+        <span class="grid-stat">12 栏网格 · 1 个组件</span>
+      </div>
+
+      <div class="edit-toolbar editing-only" aria-label="自定义工作台工具栏">
+        <div class="edit-tools">
+          <span class="editing-dot" aria-hidden="true"></span>
+          <span class="editing-label">正在自定义：</span>
+          <input class="name-input" aria-label="当前视图名称" value="LOKI 看板" readonly>
+          <button class="tiny-btn ghost" type="button" data-demo-toast="撤销/重做属于已有能力，可在真实页面使用" title="撤销">↶ 撤销</button>
+          <button class="tiny-btn ghost" type="button" data-demo-toast="撤销/重做属于已有能力，可在真实页面使用" title="重做">↷ 重做</button>
+          <select class="toolbar-select" aria-label="套用预设模板">
+            <option>套用预设模板…</option>
+            <option>日常总览</option>
+            <option>指标周报</option>
+          </select>
+          <button class="tiny-btn" type="button" data-demo-toast="添加组件不在本次原型范围内">＋ 添加组件</button>
+        </div>
+        <div class="toolbar-right">
+          <button class="tiny-btn" type="button" data-demo-toast="恢复默认不在本次原型范围内">恢复默认</button>
+          <button class="tiny-btn cancel-btn" id="cancelEditBtn" type="button">取消</button>
+          <span class="toolbar-divider" aria-hidden="true"></span>
+          <button class="tiny-btn strong" id="saveLayoutBtn" type="button">保存布局</button>
+        </div>
+      </div>
+
+      <main class="canvas" aria-label="工作台画布">
+        <article class="loki-card" id="lokiCard" data-hidden="false" aria-label="LOKI 看板">
+          <div class="edit-chrome editing-only" aria-label="卡片编辑控制条">
+            <span class="drag-pill"><svg class="icon" style="width:13px;height:13px"><use href="#i-grip"></use></svg>拖拽</span>
+            <button class="chrome-icon" type="button" title="前移" aria-label="前移" data-demo-toast="卡片排序不在本次原型范围内"><svg class="icon"><use href="#i-left"></use></svg></button>
+            <button class="chrome-icon" type="button" title="后移" aria-label="后移" data-demo-toast="卡片排序不在本次原型范围内"><svg class="icon"><use href="#i-right"></use></svg></button>
+            <label class="chrome-badge blue">宽度
+              <select class="chrome-select" aria-label="调整卡片宽度"><option>整行</option><option>1/2</option><option>1/3</option></select>
+            </label>
+            <label class="chrome-badge height-badge">高
+              <input class="chrome-select" style="width:37px;text-align:center" value="自动" aria-label="调整卡片高度">
+            </label>
+            <span class="chrome-spacer"></span>
+            <button class="chrome-icon" id="editGear" type="button" title="配置组件" aria-label="配置组件"><svg class="icon"><use href="#i-gear"></use></svg></button>
+            <span class="hidden-chip" id="hiddenChip" hidden><svg class="icon" style="width:12px;height:12px"><use href="#i-eye"></use></svg>头部已隐藏</span>
+            <button class="chrome-icon" type="button" title="复制卡片" aria-label="复制卡片" data-demo-toast="复制卡片会沿用外观设置，本原型未展开"><svg class="icon"><use href="#i-copy"></use></svg></button>
+            <button class="chrome-icon danger-icon" type="button" title="移除卡片" aria-label="移除卡片" data-demo-toast="移除卡片不在本次原型范围内"><svg class="icon"><use href="#i-x"></use></svg></button>
+          </div>
+
+          <div class="widget-shell">
+            <header class="widget-head" id="widgetHead">
+              <span class="widget-icon" aria-hidden="true"><svg class="icon"><use href="#i-globe"></use></svg></span>
+              <h2 class="widget-title">LOKI 看板</h2>
+              <span class="widget-badge">平台分享 · 实时</span>
+              <div class="widget-actions">
+                <button class="head-icon" type="button" title="刷新嵌入网页" aria-label="刷新嵌入网页" data-demo-toast="原型只演示卡头设置，刷新动作未接入"><svg class="icon"><use href="#i-refresh"></use></svg></button>
+                <button class="head-icon" type="button" title="全屏专注预览" aria-label="全屏专注预览" data-demo-toast="原型只演示卡头设置，全屏动作未接入"><svg class="icon"><use href="#i-expand"></use></svg></button>
+                <button class="head-icon" type="button" title="在新标签页打开" aria-label="在新标签页打开" data-demo-toast="原型只演示卡头设置，外链动作未接入"><svg class="icon"><use href="#i-external"></use></svg></button>
+                <button class="head-icon" id="headGear" type="button" title="配置嵌入来源与高度" aria-label="配置嵌入来源与高度"><svg class="icon"><use href="#i-ellipsis"></use></svg></button>
+              </div>
+            </header>
+
+            <div class="embed-body">
+              <div class="loki-board">
+                <div class="loki-brand-row">
+                  <span class="lk-logo">LK</span>
+                  <div class="loki-brand">
+                    <strong>Loki 日志分析日报</strong>
+                    <small>Log Analytics Daily Report</small>
+                  </div>
+                  <div class="loki-switch">
+                    <button type="button" aria-label="前一天">‹</button>
+                    <span>2026-12-27（进行中） · 357,308 条</span>
+                    <button type="button" aria-label="后一天">›</button>
+                  </div>
+                </div>
+
+                <h3 class="loki-dashboard-title">2026-12-27 日志分析日报</h3>
+                <div class="loki-meta">
+                  <span class="loki-pill green">2026-12-27 00:00 → 2026-12-27 07:11</span>
+                  <span class="loki-pill">7.2 小时（进行中）</span>
+                  <span class="loki-pill">生成于 2026-12-27 07:11:16</span>
+                </div>
+
+                <div class="loki-ai-card">
+                  <div class="loki-ai-flag">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01"/><path d="m10.3 3.9-8.5 14.1a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+                    需处理
+                  </div>
+                  <div>
+                    <b>AI 分析结论 · DEEPSEEK-V4-PRO · 生成于 2026-12-27 07:20</b>
+                    <p>00:00—07:11 共 <em>357,308</em> 条、错误 <em>13,834</em> 条（3.9%），较昨日同期 326,748 条 +9.4%。今日唯一主线是 SQL 注入 11000220 的「修复未持久化」：昨日 18:04 改排除列表后当晚归零，今晨 02:53 先冒 2 条，07:06 起爆发（07:12 单分钟 168 条），到 07:35 已 908 条且全部「允许」；两个注入源 IP 仍持有有效 token，7 小时 1,158 次 200 调用、0 条 401。</p>
+                    <p>首要关注：SQL 注入 11000220 昨日 18:04 的排除列表修复未持久化，今晨 07:06 起爆发式复现（07:35 已 908 条，全部「允许」）；两个注入源 IP 今日 7 小时 1,158 次 200 调用、0 条 401。</p>
+                  </div>
+                </div>
+
+                <div class="loki-kpis" aria-label="核心指标示意">
+                  <div class="loki-kpi"><span>错误日志</span><strong class="bad">13,834</strong><small>占全部日志 3.9%</small></div>
+                  <div class="loki-kpi"><span>较昨日同期</span><strong>+9.4%</strong><small>昨日 326,748 条</small></div>
+                  <div class="loki-kpi"><span>高优先级异常</span><strong class="bad">908</strong><small>全部状态「允许」</small></div>
+                  <div class="loki-kpi"><span>异常来源 IP</span><strong>2,105</strong><small>401 枚举未收敛</small></div>
+                </div>
+
+                <div class="loki-lower">
+                  <div class="loki-panel">
+                    <div class="loki-panel-head"><b>错误数量 Top 5</b><span>截至今晨 07:11</span></div>
+                    <div class="loki-rank"><code>SQL 注入 11000220</code><span class="loki-track"><i style="width:94%"></i></span><strong>908</strong></div>
+                    <div class="loki-rank"><code>token-api 401 枚举</code><span class="loki-track"><i style="width:61%"></i></span><strong>592</strong></div>
+                    <div class="loki-rank"><code>/api/v1/chat/fs/list</code><span class="loki-track"><i style="width:39%"></i></span><strong>381</strong></div>
+                    <div class="loki-rank"><code>SSE upstream timeout</code><span class="loki-track"><i style="width:27%"></i></span><strong>264</strong></div>
+                    <div class="loki-rank"><code>model_api 502</code><span class="loki-track"><i style="width:18%"></i></span><strong>176</strong></div>
+                  </div>
+                  <div class="loki-panel">
+                    <div class="loki-panel-head"><b>最近异常</b><span>最新优先</span></div>
+                    <div class="loki-event"><time>07:35</time><span class="loki-tag">SQL Injection</span><span>908 条 · 全部「允许」</span></div>
+                    <div class="loki-event"><time>07:31</time><span class="loki-tag">Auth</span><span>token-api 401 枚举</span></div>
+                    <div class="loki-event"><time>07:28</time><span class="loki-tag">Timeout</span><span>SSE 上游连接超时</span></div>
+                    <div class="loki-event"><time>07:26</time><span class="loki-tag">Upstream</span><span>model_api 返回 502</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </article>
+      </main>
+    </div>
+  </div>
+
+  <div class="reading-line" aria-live="polite">
+    <span class="dot" aria-hidden="true"></span>
+    <span id="flowHint"><b>开始：</b>在右侧「卡片外观」启用「隐藏卡片头部」，再点「应用配置」。</span>
+  </div>
+
+  <section class="decision-panel" aria-label="推荐设计口径">
+    <div class="decision-head">
+      <span>推荐口径</span>
+      <h2>把“卡头显隐”做成每张卡片自己的外观设置</h2>
+    </div>
+    <div class="decision-grid">
+      <div class="decision-item">
+        <small>01 / 入口</small>
+        <b>配置抽屉 · 卡片外观</b>
+        <p>放在标题、宽度之后的通用区；和现有「隐藏地址副条」分开，不混淆。</p>
+      </div>
+      <div class="decision-item">
+        <small>02 / 范围</small>
+        <b>仅当前卡片，默认显示</b>
+        <p>只影响这张 LOKI 看板。复制卡片会沿用，其它视图/组件不变。</p>
+      </div>
+      <div class="decision-item">
+        <small>03 / 生效</small>
+        <b>应用配置，随布局保存</b>
+        <p>编辑态灰色控制条不隐藏；保存前可取消，应用后支持现有撤销/重做。</p>
+      </div>
+      <div class="decision-item">
+        <small>04 / 恢复</small>
+        <b>编辑态齿轮始终可达</b>
+        <p>隐藏后从「自定义工作台」进入编辑，齿轮打开同一设置；不需要额外按钮。</p>
+      </div>
+    </div>
+    <p class="decision-foot"><strong>取舍：</strong>方案 A 最干净，但会同时收起刷新、全屏、新标签打开这些卡头操作；需要保留这些操作时进入编辑态，或选方案 B 的悬停显现。实现上建议把它作为 widget 级外观字段随 layout 配置透传，避免只改某一个组件而落下 21 套标题栏。</p>
+  </section>
+</div>
+
+<!-- 配置抽屉 -->
+<div class="drawer-layer" id="drawerLayer">
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+  <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+    <div class="drawer-head">
+      <div>
+        <h2 id="drawerTitle">配置「LOKI 看板」</h2>
+        <p>调整卡片标题、宽度与绑定的网页来源</p>
+      </div>
+      <button class="drawer-close" id="closeDrawerBtn" type="button" aria-label="关闭配置">
+        <svg class="icon"><use href="#i-x"></use></svg>
+      </button>
+    </div>
+
+    <div class="drawer-body">
+      <div class="form-section">
+        <label class="field-label" for="widgetTitleInput">卡片标题</label>
+        <input class="text-input" id="widgetTitleInput" value="LOKI 看板" readonly>
+      </div>
+
+      <div class="form-section">
+        <label class="field-label" for="widgetWidthSelect">卡片宽度（12 栏网格）</label>
+        <select class="wide-select" id="widgetWidthSelect">
+          <option>整行铺满（12 栏 · 适合大型报表看板）</option>
+          <option>1/2 宽（6 栏）</option>
+          <option>1/3 宽（4 栏）</option>
+        </select>
+      </div>
+
+      <div class="appearance-box" id="appearanceBox">
+        <div class="appearance-top">
+          <div class="appearance-title"><strong>卡片外观</strong><span class="new-pill">新增</span></div>
+          <span class="scope-pill">只影响当前卡片</span>
+        </div>
+        <div class="toggle-row">
+          <div class="toggle-copy">
+            <strong id="hideHeaderLabel">隐藏卡片头部（标题栏）</strong>
+            <p id="hideHeaderHelp">隐藏图标、标题、标签与操作按钮；应用后内容直接贴近卡片顶部。编辑态控制条不受影响。</p>
+          </div>
+          <button class="switch" id="hideHeaderToggle" type="button" role="switch" aria-checked="false" aria-labelledby="hideHeaderLabel" aria-describedby="hideHeaderHelp"><span class="switch-thumb"></span></button>
+        </div>
+        <div class="mini-compare" aria-hidden="true">
+          <div class="mini-card mini-before">
+            <div class="mini-head"><span class="mini-icon"></span><span class="mini-text"></span><span class="mini-tag"></span><span class="mini-dots">···</span></div>
+            <div class="mini-body"></div>
+          </div>
+          <span class="mini-arrow">→</span>
+          <div class="mini-card mini-after">
+            <div class="mini-body"></div>
+          </div>
+        </div>
+        <div class="mini-caption" aria-hidden="true"><span>显示时 · 头部占位</span><span>隐藏后 · 内容顶到上沿</span></div>
+      </div>
+
+      <div class="subhead">嵌入设置</div>
+      <div class="form-section">
+        <div class="field-label">嵌入来源方式</div>
+        <div class="source-grid" aria-label="嵌入来源方式示意">
+          <button class="source-choice" type="button"><b>工作空间文件</b><small>直选文件或目录</small></button>
+          <button class="source-choice" type="button" aria-pressed="true"><b>已有分享链接</b><small>复用历史分享</small></button>
+          <button class="source-choice" type="button"><b>自定义 URL</b><small>/s/... 或 https://</small></button>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <label class="field-label" for="widgetHeightSelect">容器高度</label>
+        <select class="wide-select" id="widgetHeightSelect">
+          <option>高展（520px，适合完整报表看板）</option>
+          <option>紧凑（260px）</option>
+          <option>标准（380px，推荐）</option>
+        </select>
+      </div>
+
+      <label class="check-row">
+        <input type="checkbox" checked>
+        <span>平台分享自动隐藏顶栏（?embed=1 纯净模式）</span>
+      </label>
+      <label class="check-row">
+        <input type="checkbox">
+        <span>隐藏卡片地址副条<small>原设置，只隐藏 iframe 上方的 URL / 状态栏，不影响卡片头部。</small></span>
+      </label>
+    </div>
+
+    <div class="drawer-foot">
+      <button class="drawer-cancel" id="cancelDrawerBtn" type="button">取消</button>
+      <button class="drawer-apply" id="applyDrawerBtn" type="button">应用配置</button>
+    </div>
+  </aside>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  const body = document.body
+  const $ = (id) => document.getElementById(id)
+  const elements = {
+    card: $('lokiCard'),
+    drawerLayer: $('drawerLayer'),
+    drawerBackdrop: $('drawerBackdrop'),
+    toggle: $('hideHeaderToggle'),
+    appearanceBox: $('appearanceBox'),
+    hiddenChip: $('hiddenChip'),
+    variantCopy: $('variantCopy'),
+    hideHeaderHelp: $('hideHeaderHelp'),
+    flowHint: $('flowHint'),
+    toast: $('toast'),
+    customizeBtn: $('customizeBtn'),
+    saveLayoutBtn: $('saveLayoutBtn'),
+    cancelEditBtn: $('cancelEditBtn'),
+    openSettingsTop: $('openSettingsTop'),
+    resetDemo: $('resetDemo'),
+    editGear: $('editGear'),
+    headGear: $('headGear'),
+    closeDrawerBtn: $('closeDrawerBtn'),
+    cancelDrawerBtn: $('cancelDrawerBtn'),
+    applyDrawerBtn: $('applyDrawerBtn'),
+  }
+  const variantButtons = [...document.querySelectorAll('.variant-switch [data-variant]')]
+  const state = {
+    variant: 'full',
+    editing: true,
+    drawerOpen: true,
+    savedHidden: false,
+    draftHidden: false,
+    baselineHidden: false,
+  }
+  let lastFocused = null
+  let toastTimer = null
+
+  const variantCopy = {
+    full: '看完这一版再做决定：用最少的状态保存“卡片想不想露头”，内容区直接贴近卡片上沿。',
+    hover: '完全隐藏但想保留操作时：隐藏后把鼠标移到卡片上，头部临时浮出；移开继续保持隐藏。',
+  }
+  const helpCopy = {
+    full: '隐藏图标、标题、标签与操作按钮；应用后内容直接贴近卡片顶部。编辑态控制条不受影响。',
+    hover: '应用后默认隐藏；鼠标移到卡片上时浮出标题与操作，移开后继续隐藏。触屏没有 hover，恢复仍需进编辑态。',
+  }
+
+  function flowHint() {
+    if (state.savedHidden) {
+      if (!state.editing) return '<b>浏览态：</b>卡片头部已隐藏。需要恢复时，点「自定义工作台」→ 卡片控制条齿轮。'
+      if (!state.drawerOpen) return '<b>已应用：</b>点编辑工具条的「保存布局」切到浏览态，看看卡片头部不占位的完整效果。'
+      return '<b>下一步：</b>确认「卡片外观」里的开关，再点右下角「应用配置」。'
+    }
+    if (!state.editing) return '<b>浏览态：</b>卡片头部正常显示。点「自定义工作台」进入编辑态，就能从卡片齿轮调整。'
+    return state.drawerOpen
+      ? '<b>开始：</b>在右侧「卡片外观」启用「隐藏卡片头部」，再点「应用配置」。'
+      : '<b>已恢复：</b>卡片头部重新显示。再次打开齿轮可继续切换。'
+  }
+
+  function render() {
+    const hidden = state.savedHidden
+    body.dataset.variant = state.variant
+    body.dataset.editing = String(state.editing)
+    elements.card.dataset.hidden = String(hidden)
+    elements.drawerLayer.hidden = !state.drawerOpen
+    elements.toggle.setAttribute('aria-checked', String(state.draftHidden))
+    elements.appearanceBox.classList.toggle('is-on', state.draftHidden)
+    elements.hiddenChip.hidden = !(hidden && state.editing)
+    elements.variantCopy.textContent = variantCopy[state.variant]
+    elements.hideHeaderHelp.textContent = helpCopy[state.variant]
+    elements.flowHint.innerHTML = flowHint()
+    for (const button of variantButtons) {
+      button.setAttribute('aria-pressed', String(button.dataset.variant === state.variant))
+    }
+    elements.customizeBtn.disabled = false
+    document.documentElement.style.overflow = state.drawerOpen ? 'hidden' : ''
+  }
+
+  function showToast(text) {
+    clearTimeout(toastTimer)
+    elements.toast.textContent = text
+    elements.toast.classList.add('show')
+    toastTimer = setTimeout(() => elements.toast.classList.remove('show'), 3600)
+  }
+
+  function restoreFocus() {
+    if (lastFocused && typeof lastFocused.focus === 'function') {
+      lastFocused.focus({ preventScroll: true })
+      lastFocused = null
+    }
+  }
+
+  function setDrawerOpen(open, focusToggle = true) {
+    if (state.drawerOpen === open) return
+    if (open) {
+      state.draftHidden = state.savedHidden
+      lastFocused = document.activeElement
+      state.drawerOpen = true
+      render()
+      if (focusToggle) requestAnimationFrame(() => elements.toggle.focus({ preventScroll: true }))
+    } else {
+      state.draftHidden = state.savedHidden
+      state.drawerOpen = false
+      render()
+      restoreFocus()
+    }
+  }
+
+  function resetState(variant = state.variant) {
+    state.variant = variant
+    state.editing = true
+    state.drawerOpen = true
+    state.savedHidden = false
+    state.draftHidden = false
+    state.baselineHidden = false
+    render()
+  }
+
+  function enterEdit(openSettings = false) {
+    if (!state.editing) {
+      state.editing = true
+      state.baselineHidden = state.savedHidden
+      state.draftHidden = state.savedHidden
+      render()
+      if (openSettings) {
+        state.drawerOpen = true
+        render()
+        requestAnimationFrame(() => elements.toggle.focus({ preventScroll: true }))
+      } else {
+        showToast('已进入编辑态：点卡片控制条上的齿轮，就能设置卡片外观。')
+        requestAnimationFrame(() => elements.editGear.focus({ preventScroll: true }))
+      }
+    } else if (openSettings) {
+      state.drawerOpen = true
+      render()
+      requestAnimationFrame(() => elements.toggle.focus({ preventScroll: true }))
+    }
+  }
+
+  function applyConfig() {
+    const nextHidden = state.draftHidden
+    const changed = nextHidden !== state.savedHidden
+    state.savedHidden = nextHidden
+    if (!state.editing) state.baselineHidden = nextHidden
+    state.drawerOpen = false
+    render()
+    restoreFocus()
+    if (changed) {
+      showToast(nextHidden
+        ? '已应用「隐藏卡片头部」。继续「保存布局」可查看浏览态，编辑态齿轮始终能恢复。'
+        : '已恢复显示卡片头部。')
+    } else {
+      showToast('配置没有变化。')
+    }
+  }
+
+  elements.toggle.addEventListener('click', () => {
+    state.draftHidden = !state.draftHidden
+    render()
+  })
+
+  elements.applyDrawerBtn.addEventListener('click', applyConfig)
+  elements.closeDrawerBtn.addEventListener('click', () => setDrawerOpen(false))
+  elements.cancelDrawerBtn.addEventListener('click', () => setDrawerOpen(false))
+  elements.drawerBackdrop.addEventListener('click', () => setDrawerOpen(false))
+
+  elements.openSettingsTop.addEventListener('click', () => {
+    if (state.editing) setDrawerOpen(true)
+    else enterEdit(true)
+  })
+
+  elements.customizeBtn.addEventListener('click', () => enterEdit(false))
+
+  elements.editGear.addEventListener('click', () => setDrawerOpen(true))
+  elements.headGear.addEventListener('click', () => setDrawerOpen(true))
+
+  elements.saveLayoutBtn.addEventListener('click', () => {
+    state.baselineHidden = state.savedHidden
+    state.editing = false
+    state.drawerOpen = false
+    state.draftHidden = state.savedHidden
+    render()
+    restoreFocus()
+    showToast(state.savedHidden
+      ? '布局已保存。浏览态下卡片头部保持隐藏；恢复请点「自定义工作台」。'
+      : '布局已保存。')
+  })
+
+  elements.cancelEditBtn.addEventListener('click', () => {
+    state.savedHidden = state.baselineHidden
+    state.draftHidden = state.baselineHidden
+    state.editing = false
+    state.drawerOpen = false
+    render()
+    restoreFocus()
+    showToast('已取消本次编辑。')
+  })
+
+  elements.resetDemo.addEventListener('click', () => {
+    resetState('full')
+    showToast('已重置为方案 A，设置抽屉已打开。')
+  })
+
+  for (const button of variantButtons) {
+    button.addEventListener('click', () => {
+      if (button.dataset.variant === state.variant) return
+      resetState(button.dataset.variant)
+      showToast(button.dataset.variant === 'hover' ? '已切到方案 B：悬停显现。' : '已切到方案 A：整条隐藏。')
+    })
+  }
+
+  document.addEventListener('click', (event) => {
+    const trigger = event.target.closest('[data-demo-toast]')
+    if (trigger) showToast(trigger.dataset.demoToast)
+  })
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && state.drawerOpen) {
+      event.preventDefault()
+      setDrawerOpen(false)
+    }
+  })
+
+  render()
+})()
+</script>
+</body>
+</html>

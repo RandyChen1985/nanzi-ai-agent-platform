@@ -2328,6 +2328,11 @@ const availableTools: Array<{ name: string; description: string; isSystem: boole
     isSystem: true,
   },
   {
+    name: "apply_team_patch",
+    description: "用 unified diff 片段修改团队空间文本文件（需写权限，带 base_sha256 防并发覆盖）",
+    isSystem: true,
+  },
+  {
     name: "read_file",
     description: "AgentScope Read：按行读取文件内容，运行时替代旧 read_file",
     isSystem: true,

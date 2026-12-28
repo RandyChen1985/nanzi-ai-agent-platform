@@ -1,6 +1,6 @@
 <template>
   <section class="flex h-full flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <div class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+    <div v-if="!widget.hide_header" class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
       <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400" aria-hidden="true">
         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="12" width="4" height="9" rx="1" />
@@ -39,6 +39,16 @@
     </div>
 
     <div class="flex flex-1 flex-col justify-between p-3.5">
+      <div v-if="widget.hide_header && reportId" class="mb-2 flex justify-end">
+        <button
+          type="button"
+          data-testid="report-chart-content-open-report"
+          class="rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-primary hover:bg-primary/5"
+          @click="$emit('open-report', reportId, snapshot?.run_id)"
+        >
+          详情 →
+        </button>
+      </div>
       <div
         v-if="!reportId"
         class="flex flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-gray-200 px-3 py-8 text-center dark:border-gray-700"

@@ -37,6 +37,7 @@ export const TOOL_CAPABILITY_GROUPS: readonly ToolCapabilityGroupDef[] = [
   { key: 'web', label: '联网搜索', icon: '🌐' },
   { key: 'browser', label: '浏览器自动化', icon: '🧭' },
   { key: 'system', label: '系统自治工具', icon: '💻' },
+  { key: 'team', label: '团队空间工具', icon: '👥' },
   { key: 'office', label: '办公协作', icon: '💼' },
   { key: 'notification', label: '消息通知', icon: '💬' },
   { key: 'memory', label: '长期事实与记忆引擎', icon: '🧠' },
@@ -78,13 +79,12 @@ export function capabilityKeyOf(toolName: unknown): string {
   ) {
     return 'web'
   }
+  // 团队空间专用工具单独成组（放在「系统自治工具」之后）：这两个名字不以
+  // read_/write_/exec_ 等前缀开头，不能掉进系统自治或「其他扩展工具」。
+  if (name === 'copy_to_team_space' || name === 'apply_team_patch') return 'team'
   if (
     includesAny(name, [
       'local_file',
-      // `copy_to_team_space`：本人工作区 → 团队空间的整目录复制，本质是文件能力。
-      // 它不以 read_/write_/exec_ 等前缀开头，不加这条会掉进「其他扩展工具」兜底组，
-      // 与 read_file / edit_file / directory_tree_navigator 分家，管理员找不到它。
-      'team_space',
       // read_image / generate_image 都归这里：一对多模态能力，和管理员的认知一致。
       // 不加这条的话 generate_image 认不出前缀，会掉进「其他扩展工具」兜底组。
       'image',

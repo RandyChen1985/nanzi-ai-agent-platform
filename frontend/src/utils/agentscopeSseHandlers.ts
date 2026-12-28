@@ -30,6 +30,8 @@ import {
   normalizeSubagentTraceMeta,
   type SubagentTraceMeta,
 } from "./subagentTrace";
+import { getAuthEpoch } from "./authSessionEvents";
+import { handleFetchAuthExpiredResponse } from "./authRecovery";
 
 /**
  * AgentScope 运行时 SSE 事件处理（permission / external / observability）
@@ -1296,28 +1298,28 @@ export async function resumeExternalExecutionStream(options: {
 }): Promise<void> {
   const toolCallId = options.toolCall?.id || `call_${Date.now()}`;
   const toolName = options.toolCall?.name || "external_tool";
-  const response = await fetch(
-    `/api/v1/chat/external-executions/${options.requestId}/resume`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(options.headers || {}),
-      },
-      credentials: options.credentials,
-      signal: options.signal,
-      body: JSON.stringify({
-        results: [
-          {
-            id: toolCallId,
-            name: toolName,
-            output: options.output,
-            state: "success",
-          },
-        ],
-      }),
+  const requestUrl = `/api/v1/chat/external-executions/${options.requestId}/resume`;
+  const requestAuthEpoch = getAuthEpoch();
+  const response = await fetch(requestUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(options.headers || {}),
     },
-  );
+    credentials: options.credentials,
+    signal: options.signal,
+    body: JSON.stringify({
+      results: [
+        {
+          id: toolCallId,
+          name: toolName,
+          output: options.output,
+          state: "success",
+        },
+      ],
+    }),
+  });
+  handleFetchAuthExpiredResponse(response, requestAuthEpoch, requestUrl);
   if (!response.ok) {
     throw new Error(`外部执行恢复失败: HTTP ${response.status}`);
   }

@@ -1,6 +1,6 @@
 <template>
   <section class="overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <div class="flex items-center gap-2 px-3.5 pb-2 pt-3">
+    <div v-if="!hideHeader" class="flex items-center gap-2 px-3.5 pb-2 pt-3">
       <h2 class="text-[12.5px] font-semibold tracking-tight text-gray-900 dark:text-gray-100">{{ title }}</h2>
       <span class="flex-1" />
       <slot name="action" />
@@ -53,7 +53,7 @@
 import { formatTokenCompact } from "@/utils/tokenFormat"
 import type { WorkbenchPersonalResource } from "@/types/workbench"
 
-withDefaults(defineProps<{ items: WorkbenchPersonalResource[]; title?: string }>(), {
+withDefaults(defineProps<{ items: WorkbenchPersonalResource[]; title?: string; hideHeader?: boolean }>(), {
   title: "我的资源",
 })
 

@@ -2,6 +2,8 @@
 import { useRouter, useRoute } from "vue-router";
 import { computed, ref, onMounted, onUnmounted, onErrorCaptured, watch, nextTick } from "vue";
 import axios from "../utils/axios";
+import { isAuthError, isAuthExpired, onAuthExpired, onAuthRestored } from "../utils/authSessionEvents";
+import { createOnlineUsersPollingController } from "../utils/authRecovery";
 import Toast from "../components/Toast.vue";
 import { useBranding } from "../composables/useBranding";
 import { useAppTheme } from "../composables/useAppTheme";
@@ -328,7 +330,6 @@ interface OnlineUser {
 const onlineUsers = ref<OnlineUser[]>([]);
 const onlineUsersLoading = ref(false);
 const onlineUsersError = ref(false);
-let onlineUsersRefreshTimer: ReturnType<typeof setInterval> | null = null;
 
 // Toast State
 const toast = ref({
@@ -397,7 +398,9 @@ let authCheckRetryCount = 0;
 /** 仅认证类失败才代表登录态失效；网络抖动、上游 5xx、超时都不是登出理由。 */
 const isAuthFailure = (error: any) => {
   const status = error?.response?.status;
-  return status === 401 || status === 403;
+  // 401 必须走统一的 stale 判定：重新登录后旧会话迟到的 401 不能把新会话清掉再跳登录。
+  if (status === 401) return isAuthError(error);
+  return status === 403;
 };
 
 /** 请求序号：并发触发时丢弃过期响应，避免旧数据覆盖新数据 */
@@ -432,7 +435,8 @@ const fetchUserInfo = async () => {
         authCheckRetryTimer = null;
       }
       userInfo.value = response.data.data;
-      persistUserInfo(response.data.data);
+      // /auth/me 是当前会话仍被后端认可的明确证据：允许在此解除 401 熔断并推进认证代次。
+      persistUserInfo(response.data.data, { authVerified: true });
       // 触发登录后密码到期检测（方式 1: 轻量 Toast 提醒）
       triggerLoginPasswordNoticeToast(response.data.data);
       // 检查当前会话是否临时关闭过 Banner
@@ -578,6 +582,10 @@ onMounted(async () => {
 let onlineUsersSeq = 0;
 
 const fetchOnlineUsers = async () => {
+  if (isAuthExpired()) {
+    stopOnlineUsersRefresh();
+    return;
+  }
   const seq = ++onlineUsersSeq;
   onlineUsersLoading.value = true;
   onlineUsersError.value = false;
@@ -589,6 +597,10 @@ const fetchOnlineUsers = async () => {
       onlineUsers.value = response.data.users || [];
     }
   } catch (e) {
+    if (isAuthError(e)) {
+      stopOnlineUsersRefresh();
+      return;
+    }
     if (seq !== onlineUsersSeq) return;
     console.error("Failed to fetch online users", e);
     onlineUsersError.value = true;
@@ -600,19 +612,20 @@ const fetchOnlineUsers = async () => {
 /** 在线人数轮询间隔 */
 const ONLINE_USERS_REFRESH_INTERVAL_MS = 60_000;
 
-const startOnlineUsersRefresh = () => {
-  stopOnlineUsersRefresh();
-  onlineUsersRefreshTimer = setInterval(() => {
-    // 标签页不可见时跳过本轮，避免无意义的后台请求
-    if (document.visibilityState === "hidden") return;
+const onlineUsersPolling = createOnlineUsersPollingController({
+  intervalMs: ONLINE_USERS_REFRESH_INTERVAL_MS,
+  isAuthExpired,
+  isHidden: () => document.visibilityState === "hidden",
+  isAdmin: () => userInfo.value?.role === "admin",
+  onTick: () => {
     void fetchOnlineUsers();
-  }, ONLINE_USERS_REFRESH_INTERVAL_MS);
+  },
+});
+const startOnlineUsersRefresh = () => {
+  onlineUsersPolling.start();
 };
-
 const stopOnlineUsersRefresh = () => {
-  if (!onlineUsersRefreshTimer) return;
-  clearInterval(onlineUsersRefreshTimer);
-  onlineUsersRefreshTimer = null;
+  onlineUsersPolling.stop();
 };
 
 const openOnlineUsers = () => {
@@ -774,9 +787,18 @@ const handleEscape = (e: KeyboardEvent) => {
 };
 
 let stopChunkFallbackListener: (() => void) | null = null;
+let unsubscribeAuthExpired: (() => void) | null = null;
+let unsubscribeAuthRestored: (() => void) | null = null;
+
+const resumeOnlineUsersRefreshAfterAuth = () => {
+  onlineUsersPolling.resume();
+};
 
 onMounted(() => {
   document.addEventListener("keydown", handleEscape);
+  unsubscribeAuthExpired = onAuthExpired(stopOnlineUsersRefresh);
+  // 多标签页重新登录/本页 /auth/me 校验成功后，在线人数轮询也要重新接上。
+  unsubscribeAuthRestored = onAuthRestored(resumeOnlineUsersRefreshAfterAuth);
   stopChunkFallbackListener = onChunkRecoveryFallback(({ message }) => {
     routeChunkError.value = true;
     routeRenderError.value = message;
@@ -786,6 +808,10 @@ onMounted(() => {
 onUnmounted(() => {
   document.removeEventListener("keydown", handleEscape);
   window.removeEventListener("user-info-updated", handleUserInfoUpdated);
+  unsubscribeAuthExpired?.();
+  unsubscribeAuthExpired = null;
+  unsubscribeAuthRestored?.();
+  unsubscribeAuthRestored = null;
   stopOnlineUsersRefresh();
   stopChunkFallbackListener?.();
   stopChunkFallbackListener = null;

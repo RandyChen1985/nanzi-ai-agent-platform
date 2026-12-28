@@ -1,7 +1,7 @@
 <template>
   <section class="flex h-full flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
     <!-- 卡片标题栏 -->
-    <div class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+    <div v-if="!widget.hide_header" class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
       <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-violet-50 text-violet-600 dark:bg-violet-950/50 dark:text-violet-400" aria-hidden="true">
         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="10" />
@@ -89,6 +89,52 @@
       <span class="hidden shrink-0 text-[10.5px] text-gray-400 sm:inline">
         {{ isPlatformShare ? "纯净嵌入模式" : "sandbox 隔离" }}
       </span>
+      <div
+        v-if="widget.hide_header"
+        data-testid="embed-hidden-header-actions"
+        class="flex shrink-0 items-center gap-0.5"
+      >
+        <button
+          type="button"
+          class="rounded-md p-1 text-gray-400 hover:bg-gray-200/70 hover:text-primary dark:hover:bg-gray-800"
+          title="刷新嵌入网页"
+          aria-label="刷新嵌入网页"
+          @click="reloadFrame"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.6m14.8 2A8 8 0 0 0 4.6 9m0 0H9m11 11v-5h-.6m0 0A8 8 0 0 1 4.6 13m14.8 2H15" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="rounded-md p-1 text-gray-400 hover:bg-gray-200/70 hover:text-primary dark:hover:bg-gray-800"
+          title="全屏专注预览"
+          aria-label="全屏专注预览"
+          @click="fullscreenOpen = true"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M15 3h6v6" />
+            <path d="M9 21H3v-6" />
+            <path d="M21 3l-7 7" />
+            <path d="M3 21l7-7" />
+          </svg>
+        </button>
+        <a
+          v-if="openExternalUrl"
+          :href="openExternalUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="rounded-md p-1 text-gray-400 hover:bg-gray-200/70 hover:text-primary dark:hover:bg-gray-800"
+          title="在新标签页打开"
+          aria-label="在新标签页打开"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            <polyline points="15 3 21 3 21 9" />
+            <line x1="10" y1="14" x2="21" y2="3" />
+          </svg>
+        </a>
+      </div>
     </div>
 
     <!-- 非法或禁止循环嵌套地址提示 -->
@@ -131,6 +177,52 @@
 
     <!-- 嵌入容器 -->
     <div v-else class="relative flex-1 bg-gray-50 dark:bg-gray-950" :class="heightClass">
+      <div
+        v-if="widget.hide_header && widget.config?.hide_chrome && !editing && !fullscreenOpen"
+        data-testid="embed-hidden-header-floating-actions"
+        class="absolute right-2 top-2 z-20 flex items-center gap-0.5 rounded-lg border border-gray-200/90 bg-white/90 p-0.5 shadow-xs backdrop-blur-xs transition-opacity dark:border-gray-700 dark:bg-gray-900/90"
+      >
+        <button
+          type="button"
+          class="rounded-md p-1 text-gray-500 hover:bg-gray-100 hover:text-primary dark:text-gray-300 dark:hover:bg-gray-800"
+          title="刷新嵌入网页"
+          aria-label="刷新嵌入网页"
+          @click="reloadFrame"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.6m14.8 2A8 8 0 0 0 4.6 9m0 0H9m11 11v-5h-.6m0 0A8 8 0 0 1 4.6 13m14.8 2H15" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="rounded-md p-1 text-gray-500 hover:bg-gray-100 hover:text-primary dark:text-gray-300 dark:hover:bg-gray-800"
+          title="全屏专注预览"
+          aria-label="全屏专注预览"
+          @click="fullscreenOpen = true"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M15 3h6v6" />
+            <path d="M9 21H3v-6" />
+            <path d="M21 3l-7 7" />
+            <path d="M3 21l7-7" />
+          </svg>
+        </button>
+        <a
+          v-if="openExternalUrl"
+          :href="openExternalUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="rounded-md p-1 text-gray-500 hover:bg-gray-100 hover:text-primary dark:text-gray-300 dark:hover:bg-gray-800"
+          title="在新标签页打开"
+          aria-label="在新标签页打开"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            <polyline points="15 3 21 3 21 9" />
+            <line x1="10" y1="14" x2="21" y2="3" />
+          </svg>
+        </a>
+      </div>
       <div
         v-if="fullscreenOpen"
         class="flex h-full items-center justify-center text-xs text-gray-400"
