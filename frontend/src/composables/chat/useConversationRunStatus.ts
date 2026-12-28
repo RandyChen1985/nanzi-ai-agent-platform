@@ -132,8 +132,17 @@ export function createConversationRunStatusController(
       if (nextStatus.active) scheduleNextPoll(normalizedConversationId);
       else stopPolling();
       return nextStatus.active;
-    } catch {
+    } catch (error) {
       if (sequence === requestSequence && normalizedConversationId === currentConversationId) {
+        const statusCode = Number(
+          (error as { status?: unknown; response?: { status?: unknown } })?.response?.status ??
+            (error as { status?: unknown })?.status,
+        );
+        // 401/403 属于认证或权限失效：立即停表，避免会话过期后继续按 1.5s~10s 退避无限刷 401。
+        if (statusCode === 401 || statusCode === 403) {
+          stopPolling();
+          return remoteRunActive.value;
+        }
         markUnknown(normalizedConversationId);
       }
       return remoteRunActive.value;

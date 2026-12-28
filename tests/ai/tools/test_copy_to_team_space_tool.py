@@ -1177,3 +1177,231 @@ async def test_overwrite_merge_rollback_keeps_concurrent_edit_and_backup(
     assert (dest / "src" / "main.py").read_text(encoding="utf-8") == "旧 main"
     rel = "reports/demo/README.md"
     assert "旧 README" in _version_contents(copy_env, rel), "没还原就必须保留旧备份"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overwrite", [False, True])
+async def test_trailing_dot_forbidden_extensions_blocked_for_single_file_and_dir(
+    copy_env, overwrite
+):
+    """单文件/覆盖单文件/目录复制/目录合并四处口径统一拦截尾随点高危扩展名。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+
+    # 1. 单文件（新写 / 覆盖）
+    bad_file = copy_env["private_root"] / "payload.exe."
+    bad_file.write_text("MZ", encoding="utf-8")
+    if overwrite:
+        (copy_env["reports"] / "payload.exe.").write_text("old", encoding="utf-8")
+    with pytest.raises(ValueError, match="禁止复制该类型文件"):
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/payload.exe.",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": overwrite,
+            }
+        )
+
+    # 2. 目录复制 / 目录合并
+    bad_dir = copy_env["private_root"] / "projects" / "bad_ext_dir"
+    bad_dir.mkdir(parents=True, exist_ok=True)
+    (bad_dir / "shell.php .").write_text("<?php echo 1;", encoding="utf-8")
+    if overwrite:
+        (copy_env["reports"] / "bad_ext_dir").mkdir(exist_ok=True)
+    with pytest.raises(ValueError, match="禁止复制的文件类型"):
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/bad_ext_dir",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": overwrite,
+            }
+        )
+    if not overwrite:
+        assert not (copy_env["reports"] / "bad_ext_dir").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overwrite", [False, True])
+async def test_control_chars_in_dir_entries_are_rejected(copy_env, overwrite):
+    """源目录含控制字符文件名（含 evil.exe\\n）或目录名时，必须直接拒绝且不落盘。"""
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+
+    # 控制字符文件名（同时试图绕过 .exe 黑名单）
+    ctrl_file_dir = copy_env["private_root"] / "projects" / "ctrl_file_dir"
+    ctrl_file_dir.mkdir(parents=True, exist_ok=True)
+    (ctrl_file_dir / "evil.exe\n").write_text("bad", encoding="utf-8")
+    if overwrite:
+        (copy_env["reports"] / "ctrl_file_dir").mkdir(exist_ok=True)
+    with pytest.raises(ValueError, match="非法控制字符"):
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/ctrl_file_dir",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": overwrite,
+            }
+        )
+    assert not (copy_env["reports"] / "ctrl_file_dir" / "evil.exe\n").exists()
+
+    # 控制字符子目录名
+    ctrl_subdir = copy_env["private_root"] / "projects" / "ctrl_subdir"
+    (ctrl_subdir / "sub\x07dir").mkdir(parents=True, exist_ok=True)
+    (ctrl_subdir / "sub\x07dir" / "ok.txt").write_text("hi", encoding="utf-8")
+    if overwrite:
+        (copy_env["reports"] / "ctrl_subdir").mkdir(exist_ok=True)
+    with pytest.raises(ValueError, match="非法控制字符"):
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/ctrl_subdir",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": overwrite,
+            }
+        )
+    assert not (copy_env["reports"] / "ctrl_subdir" / "sub\x07dir").exists()
+
+
+@pytest.mark.asyncio
+async def test_overwrite_single_file_backup_detects_target_swapped_for_symlink_before_backup(
+    copy_env, monkeypatch
+):
+    """preflight 与备份之间目标文件被替换成软链：备份层 O_NOFOLLOW + expected_stat 拦截为 409。"""
+    from app.services import fs_team_copy_service as service
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+    target = copy_env["reports"] / "README.md"
+    target.write_text("旧内容", encoding="utf-8")
+    secret = copy_env["data_root"] / "secret.txt"
+    secret.write_text("HOST-SECRET", encoding="utf-8")
+
+    real_open_root = service._open_team_root_fd
+
+    def swap_target_to_symlink(team_root):
+        target.unlink()
+        target.symlink_to(secret)
+        return real_open_root(team_root)
+
+    monkeypatch.setattr(service, "_open_team_root_fd", swap_target_to_symlink)
+    with pytest.raises(ValueError, match="目标路径在复制过程中发生了变化"):
+        await copy_to_team_space.ainvoke(
+            {
+                "source_path": "/workspace/projects/demo/README.md",
+                "target_dir": f"team/{SPACE_ID}/reports",
+                "overwrite": True,
+            }
+        )
+    assert _version_contents(copy_env, "reports/README.md") == []
+    assert secret.read_text(encoding="utf-8") == "HOST-SECRET"
+
+
+@pytest.mark.asyncio
+async def test_special_permission_bits_are_stripped_on_copy(copy_env):
+    """复制带有 SUID/SGID/Sticky 特殊权限位的源文件时，落盘文件必须剥离特殊位。"""
+    import stat
+
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+
+    _set_context(copy_env, permission="write")
+    special_file = copy_env["project"] / "script.sh"
+    special_file.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    try:
+        os.chmod(special_file, 0o1755)
+    except OSError:
+        pytest.skip("当前文件系统不支持设置 sticky 权限位")
+
+    # overwrite=True 新建文件（走 _create_new_file_from_source -> _apply_source_metadata）
+    result = await copy_to_team_space.ainvoke(
+        {
+            "source_path": "/workspace/projects/demo/script.sh",
+            "target_dir": f"team/{SPACE_ID}/reports",
+            "overwrite": True,
+        }
+    )
+    landed = copy_env["reports"] / "script.sh"
+    assert result["status"] == "ok"
+    assert (stat.S_IMODE(os.lstat(landed).st_mode) & 0o7000) == 0
+
+
+@pytest.mark.asyncio
+async def test_sandbox_roots_cache_enforces_max_entries_limit(monkeypatch):
+    """_sandbox_roots_cache 超出上限时先清过期项，仍超限则淘汰最旧项，防止无界增长。"""
+    from app.services.ai.tools import workspace_transfer_tools as wtt
+
+    monkeypatch.setattr(wtt, "_SANDBOX_ROOTS_CACHE_MAX_ENTRIES", 3)
+    monkeypatch.setattr(wtt, "_SANDBOX_ROOTS_CACHE_TTL_SECONDS", 60.0)
+    wtt._sandbox_roots_cache.clear()
+    try:
+        # 写入 1 条已过期 + 2 条有效
+        wtt._store_sandbox_roots_cache("expired_u", 10.0, "/w", "/w/.team")
+        wtt._store_sandbox_roots_cache("u1", 100.0, "/w", "/w/.team")
+        wtt._store_sandbox_roots_cache("u2", 101.0, "/w", "/w/.team")
+        # 触发容量上限：先清掉 expired_u，保留 u1、u2 并插入 u3
+        wtt._store_sandbox_roots_cache("u3", 102.0, "/w", "/w/.team")
+        assert set(wtt._sandbox_roots_cache.keys()) == {"u1", "u2", "u3"}
+
+        # 全部未过期再次超限：淘汰最旧的 u1
+        wtt._store_sandbox_roots_cache("u4", 103.0, "/w", "/w/.team")
+        assert len(wtt._sandbox_roots_cache) == 3
+        assert set(wtt._sandbox_roots_cache.keys()) == {"u2", "u3", "u4"}
+    finally:
+        wtt._sandbox_roots_cache.clear()
+
+
+@pytest.mark.asyncio
+async def test_overwrite_copy_and_merge_acquire_team_write_locks_and_release_cleanly(
+    copy_env, monkeypatch
+):
+    """覆盖单文件与合并目录均接入团队路径写锁，结束后锁表清零无泄漏。"""
+    from contextlib import contextmanager
+
+    from app.services import fs_team_copy_service as service
+    from app.services.ai.tools.workspace_transfer_tools import copy_to_team_space
+    from app.utils import team_write_guard
+
+    _set_context(copy_env, permission="write")
+    single_locked: list[str] = []
+    batch_locked: list[list[str]] = []
+    real_single = team_write_guard.team_file_write_lock
+    real_batch = team_write_guard.team_files_write_lock
+
+    @contextmanager
+    def spy_single(path: str):
+        single_locked.append(path)
+        with real_single(path):
+            yield
+
+    @contextmanager
+    def spy_batch(paths):
+        captured = list(paths)
+        batch_locked.append(captured)
+        with real_batch(captured):
+            yield
+
+    monkeypatch.setattr(service, "team_file_write_lock", spy_single)
+    monkeypatch.setattr(service, "team_files_write_lock", spy_batch)
+
+    existing = copy_env["reports"] / "README.md"
+    existing.write_text("old\n", encoding="utf-8")
+    await copy_to_team_space.ainvoke(
+        {
+            "source_path": "/workspace/projects/demo/README.md",
+            "target_dir": f"team/{SPACE_ID}/reports",
+            "overwrite": True,
+        }
+    )
+    assert single_locked and single_locked[0].endswith("README.md")
+
+    dest_dir = copy_env["reports"] / "demo"
+    dest_dir.mkdir()
+    (dest_dir / "README.md").write_text("old dir\n", encoding="utf-8")
+    await copy_to_team_space.ainvoke(
+        {
+            "source_path": "/workspace/projects/demo",
+            "target_dir": f"team/{SPACE_ID}/reports",
+            "overwrite": True,
+        }
+    )
+    assert batch_locked and len(batch_locked[0]) == 2
+    assert team_write_guard._TEAM_WRITE_LOCKS == {}

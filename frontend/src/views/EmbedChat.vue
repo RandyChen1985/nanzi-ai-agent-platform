@@ -2803,6 +2803,12 @@ import {
 } from "@heroicons/vue/24/outline";
 import { useRouter } from "vue-router";
 import axios from "@/utils/axios";
+import {
+  isAuthError,
+  isAuthExpired,
+  onAuthExpired,
+  resetAuthExpired,
+} from "@/utils/authSessionEvents";
 import { finalizeConversation } from "@/utils/conversationFinalize";
 import ActiveRunsPopover from "@/components/chat/ActiveRunsPopover.vue";
 import ChatTour from "@/components/embed/ChatTour.vue";
@@ -4927,9 +4933,16 @@ const applyBrowserIdleSnapshot = (data: unknown) => {
   browserIdleCapturedAt.value = Date.now();
 };
 
+const stopBrowserIdleRefresh = () => {
+  if (browserIdleRefreshTimer) {
+    clearInterval(browserIdleRefreshTimer);
+    browserIdleRefreshTimer = null;
+  }
+};
+
 const refreshBrowserIdle = async () => {
   const sessionId = browserSessionId.value;
-  if (!sessionId || !hasValidAuthCredentials()) return;
+  if (!sessionId || document.hidden || isAuthExpired() || !hasValidAuthCredentials()) return;
   try {
     const response = await axios.get(
       `/api/v1/chat/browser/sessions/${encodeURIComponent(sessionId)}`,
@@ -4937,6 +4950,10 @@ const refreshBrowserIdle = async () => {
     );
     applyBrowserIdleSnapshot(response.data);
   } catch (error: any) {
+    if (isAuthError(error)) {
+      stopBrowserIdleRefresh();
+      return;
+    }
     // 空闲计时拿不到不影响使用：面板退回「已连接，可人工接管」并可点重试。
     // 但仍要留痕——此处一度静默，导致「有时有倒计时、有时没有」没法定位。
     console.debug?.('[browser] 空闲计时拉取失败', error?.response?.status ?? error);
@@ -4977,26 +4994,26 @@ const BROWSER_IDLE_REFRESH_INTERVAL_MS = 60_000;
 watch(
   () => [browserPanelVisible.value, browserSessionId.value] as const,
   ([visible, sessionId]) => {
-    if (browserIdleRefreshTimer) {
-      clearInterval(browserIdleRefreshTimer);
-      browserIdleRefreshTimer = null;
-    }
+    stopBrowserIdleRefresh();
     if (!visible || !sessionId) {
       browserIdleSnapshot.value = null;
       return;
     }
+    if (isAuthExpired()) return;
     void refreshBrowserIdle();
     browserIdleRefreshTimer = setInterval(() => {
+      if (isAuthExpired()) {
+        stopBrowserIdleRefresh();
+        return;
+      }
+      if (document.hidden) return;
       void refreshBrowserIdle();
     }, BROWSER_IDLE_REFRESH_INTERVAL_MS);
   },
 );
 
 onUnmounted(() => {
-  if (browserIdleRefreshTimer) {
-    clearInterval(browserIdleRefreshTimer);
-    browserIdleRefreshTimer = null;
-  }
+  stopBrowserIdleRefresh();
 });
 
 const browserViewerToken = ref<string | null>(null);
@@ -5593,7 +5610,11 @@ const saveRoutingSettings = () => {
     writeConfigValue("yovole_show_shortcuts", config.showShortcuts ? "1" : "0");
     writeConfigValue("yovole_enable_sql_plan", config.enableSqlPlan ? "1" : "0");
     writeConfigValue("yovole_override_model", config.overrideModel || "");
-    writeConfigValue("yovole_approval_mode", config.approvalMode || "ask");
+    // 「无人值守」仅当前会话生效，不持久化到 localStorage，
+    // 防止刷新或换号后绕过二次确认直接处于无人值守模式。
+    const persistedApprovalMode =
+      config.approvalMode === "unattended" ? "ask" : (config.approvalMode || "ask");
+    writeConfigValue("yovole_approval_mode", persistedApprovalMode);
     writeConfigValue("yovole_embed_theme", config.theme || "light");
     writeConfigValue("yovole_expand_thoughts", config.expandThoughts ? "1" : "0");
     writeConfigValue("yovole_reasoning_density", config.reasoningDensity || "standard");
@@ -7383,6 +7404,10 @@ const pollConversationStreamEvents = async () => {
       clearStreamReplayTimer();
     }
   } catch (error) {
+    if (isAuthError(error) || isAuthExpired()) {
+      clearStreamReplayTimer();
+      return;
+    }
     console.warn("[EmbedChat] 拉取会话流事件失败", error);
   } finally {
     streamReplayInFlight = false;
@@ -7399,7 +7424,7 @@ const scheduleStreamReplay = () => {
     return;
   }
   clearStreamReplayTimer();
-  if (document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible" || !hasPermission.value || isAuthExpired()) return;
   // 本轮正文由恢复流独占写出：高频增量帧实时下发时不带序号、无法精确推进 lastAppliedSeq，
   // 暂不启用事件续显以避免正文重复，等落库终态同步收敛。
   if (activeStreamDraft?.resumeOwned) return;
@@ -8201,6 +8226,15 @@ const resetSessionForIdentityChange = (
   injectedContext.value = {};
   // 欢迎语里含上一位用户的姓名，必须重算；宿主下发过覆盖文案则沿用宿主的。
   config.welcomeMessage = welcomeMessageFromHost;
+  // 审批模式属于当前账号/会话的安全选择，换人后强制复位为默认「请求批准」，
+  // 同时清理当前实例与全局键中的历史持久化值，防止刷新 iframe 继承上一用户的 allow。
+  config.approvalMode = "ask";
+  try {
+    localStorage.removeItem(configStorageKey("yovole_approval_mode"));
+    localStorage.removeItem("yovole_approval_mode");
+  } catch {
+    // 隐私模式/存储被禁时忽略
+  }
   resetEmbedThinkingOverrides();
   activeIdentityKey = nextIdentityKey;
 };
@@ -8997,6 +9031,27 @@ const fetchActiveRuns = async () => {
   };
 };
 
+let authExpiredHostNotified = false;
+/** 仅在首轮鉴权（initChat）确认通过后置 true，避免 hasPermission 默认 true 期间切标签提前抢跑轮询。 */
+let activeRunsAuthReady = false;
+const haltBackgroundPollingForAuthExpired = (options?: { notifyHost?: boolean }) => {
+  activeRunsAuthReady = false;
+  markActiveRunsAuthExpired();
+  stopRemoteRunPolling();
+  stopBrowserIdleRefresh();
+  clearStreamReplayTimer();
+  cancelPendingHistorySync();
+  (onUnmountHandlers as any).value?.clearRunRecoveryTimer?.();
+  if (activeRunsRefreshTimer !== null) {
+    clearTimeout(activeRunsRefreshTimer);
+    activeRunsRefreshTimer = null;
+  }
+  if (options?.notifyHost && !authExpiredHostNotified) {
+    authExpiredHostNotified = true;
+    postMessageToHost({ type: "AUTH_EXPIRED" });
+  }
+};
+
 const {
   items: activeRunItems,
   count: activeRunsCount,
@@ -9007,7 +9062,23 @@ const {
   start: startActiveRunsWatch,
   stop: stopActiveRunsWatch,
   setOpen: setActiveRunsOpen,
-} = createActiveRunsController(fetchActiveRuns);
+  clearAuthExpired: clearActiveRunsAuthExpired,
+  markAuthExpired: markActiveRunsAuthExpired,
+} = createActiveRunsController(fetchActiveRuns, {
+  onAuthError: () => {
+    haltBackgroundPollingForAuthExpired({ notifyHost: true });
+  },
+});
+
+const resumeActiveRunsAfterAuth = () => {
+  resetAuthExpired();
+  authExpiredHostNotified = false;
+  activeRunsAuthReady = true;
+  clearActiveRunsAuthExpired();
+  if (document.visibilityState === "visible") {
+    startActiveRunsWatch();
+  }
+};
 
 // 「进行中的会话」角标原本只靠轮询（浮层关闭时 15s），刚发消息、刚答完都会滞后，
 // 而这两个时刻恰恰是用户最会抬头看角标的时刻。这里监听本会话「是否在处理」的翻转，
@@ -9018,8 +9089,10 @@ const {
 let activeRunsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleActiveRunsRefresh(delayMs = 500) {
   if (activeRunsRefreshTimer !== null) clearTimeout(activeRunsRefreshTimer);
+  if (!activeRunsAuthReady || !hasPermission.value || isAuthExpired()) return;
   activeRunsRefreshTimer = setTimeout(() => {
     activeRunsRefreshTimer = null;
+    if (!activeRunsAuthReady || !hasPermission.value || isAuthExpired()) return;
     void refreshActiveRuns();
   }, delayMs);
 }
@@ -11683,6 +11756,12 @@ const fetchAccountInfo = async () => {
 };
 // State
 const hasPermission = ref(true); // Default to true, strictly controlled by validateToken
+// 必须在同步 setup 作用域注册 watch，确保组件卸载时自动清理（放在 onMounted 内会泄漏）
+watch(hasPermission, (allowed) => {
+  if (!allowed) {
+    haltBackgroundPollingForAuthExpired({ notifyHost: false });
+  }
+});
 
 /** 认证失败原因，决定「无访问权限」遮罩展示哪种提示。
  *
@@ -11848,7 +11927,11 @@ const validateToken = async (options?: { strict?: boolean }): Promise<boolean> =
   let issuedSessionToken = "";
 
   const tryOnce = async (headers: Record<string, string>) => {
-    const response = await axios.get("/api/portal/auth/user_apikey", { headers });
+    // 候选凭据试探请求显式跳过全局 401 广播：旧的 sessionStorage 令牌被拒后还会回落到同源 Cookie，
+    // 不应在试探阶段误触发 AUTH_EXPIRED。
+    const response = await axios.get("/api/portal/auth/user_apikey", {
+      headers: { ...headers, "X-Ignore-Auth-Redirect": "1" },
+    });
     if (response.status === 200 && response.data?.status === "success") {
       attachUser(response.data.data);
       issuedSessionToken = String(response.data.data?.session_token || "");
@@ -12042,6 +12125,8 @@ const initChat = async (options?: { skipAuth?: boolean }) => {
     }
     if (initGeneration !== conversationInitializationGeneration) return;
     hasPermission.value = true;
+    // 鉴权通过后再启动「进行中的会话」轮询，并解除此前可能触发的 401 熔断锁
+    resumeActiveRunsAfterAuth();
     // 身份已在上面确定：若与界面上会话所属身份不同（换用户登录 / 宿主换票），先丢弃
     // 上一位用户的会话现场。此处保留本次 INIT_CONFIG 下发的 resume id——它属于新身份。
     const identityKey = currentIdentityKey();
@@ -15534,8 +15619,10 @@ onMounted(() => {
   const bootQuery = new URLSearchParams(window.location.search);
   const bootInstanceId = normalizeEmbedInstanceId(bootQuery.get("instance_id"));
   if (bootInstanceId) config.instanceId = bootInstanceId;
-  // 顶部「进行中的会话」角标：进页面就开始低频轮询（15s），面板打开时自动提速到 3s。
-  startActiveRunsWatch();
+  // 鉴权失效（401）时立即停止所有后台轮询，防止 /embed/ 下持续刷 401
+  const unsubscribeAuthExpired = onAuthExpired(() => {
+    haltBackgroundPollingForAuthExpired({ notifyHost: true });
+  });
   // 没有用户维度的会话/草稿键一律清掉：它们没有身份边界，留着只会被误读。
   purgeLegacyConversationStorage();
   purgeLegacyStreamSnapshots();
@@ -15569,8 +15656,11 @@ onMounted(() => {
   const savedOverrideModel = readConfigValue("yovole_override_model");
   if (savedOverrideModel) config.overrideModel = savedOverrideModel;
   const savedApprovalMode = readConfigValue("yovole_approval_mode");
-  if (savedApprovalMode === "ask" || savedApprovalMode === "allow" || savedApprovalMode === "deny" || savedApprovalMode === "unattended") {
+  if (savedApprovalMode === "ask" || savedApprovalMode === "allow" || savedApprovalMode === "deny") {
     config.approvalMode = savedApprovalMode;
+  } else if (savedApprovalMode === "unattended") {
+    // 历史缓存中若遗留了 unattended，一律回退为 ask，防止刷新或换号绕过二次确认。
+    config.approvalMode = "ask";
   }
   const savedTheme = readConfigValue("yovole_embed_theme");
   if (savedTheme) {
@@ -15953,6 +16043,9 @@ onMounted(() => {
         }
       }
     } catch (err) {
+      if (isAuthError(err) || isAuthExpired()) {
+        return;
+      }
       console.warn("[LifeCycle] Failed to sync session on visibility change:", err);
     }
     if (syncGeneration !== visibilitySyncGeneration) return;
@@ -16018,7 +16111,7 @@ onMounted(() => {
   const scheduleRunRecoverySync = () => {
     clearRunRecoveryTimer();
     if (!remoteRunActive.value && !recoveryPending.value) return;
-    if (document.visibilityState !== "visible") return;
+    if (document.visibilityState !== "visible" || !hasPermission.value || isAuthExpired()) return;
     // 客户端实时流仍在途时，正文/思考一律由它推进：既不必额外拉历史，也不必启动事件
     // 续显。`remoteRunActive` 在每次正常发送时同样为 true，若不设这道闸门，普通对话会
     // 多出每 3s 一次的 history 请求与每 1s 一次的 stream-events 请求（后者还会把 SSE
@@ -16122,6 +16215,7 @@ onMounted(() => {
   const onVisibilityChange = () => {
     if (document.visibilityState === "visible") {
       clearVisibilitySyncTimer();
+      if (!activeRunsAuthReady || !hasPermission.value || isAuthExpired()) return;
       void refreshCurrentRunStatus();
       syncLatestSessionHistory(1, 15);
       scheduleRunRecoverySync();
@@ -16164,6 +16258,7 @@ onMounted(() => {
     onVisibilityChange,
     onPageHide,
     onPageShow,
+    unsubscribeAuthExpired,
     clearVisibilitySyncTimer,
     clearRunRecoveryTimer,
     clearStreamReplayTimer,
@@ -16200,6 +16295,7 @@ onUnmounted(() => {
   if (handlers?.onVisibilityChange) document.removeEventListener("visibilitychange", handlers.onVisibilityChange);
   if (handlers?.onPageHide) window.removeEventListener("pagehide", handlers.onPageHide);
   if (handlers?.onPageShow) window.removeEventListener("pageshow", handlers.onPageShow);
+  if (handlers?.unsubscribeAuthExpired) handlers.unsubscribeAuthExpired();
   afterStreamSnapshotRestored = null;
   recoveryPending.value = false;
   if (handlers?.clearVisibilitySyncTimer) handlers.clearVisibilitySyncTimer();

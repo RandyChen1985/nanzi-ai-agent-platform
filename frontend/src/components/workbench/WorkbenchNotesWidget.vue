@@ -46,9 +46,8 @@
         class="space-y-1.5 overflow-y-auto pr-0.5"
         :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-52'"
       >
-        <p v-if="personal.loading" class="py-4 text-center text-xs text-gray-400">加载中…</p>
         <div
-          v-for="item in personal.loading ? [] : items"
+          v-for="item in items"
           :key="item.id"
           class="group flex items-start gap-2 rounded-lg bg-gray-50/80 px-2.5 py-1.5 text-xs dark:bg-gray-800/60"
         >
@@ -79,7 +78,7 @@
           </button>
         </div>
 
-        <p v-if="!personal.loading && !items.length" class="py-4 text-center text-xs text-gray-400">
+        <p v-if="!items.length" class="py-4 text-center text-xs text-gray-400">
           写下今天的关注事项或快捷备忘
         </p>
       </div>
@@ -89,14 +88,14 @@
           v-model="draftText"
           type="text"
           maxlength="200"
-          :disabled="reachedLimit || personal.pending || personal.loading"
+          :disabled="reachedLimit || personal.pending || (!personal.loaded && personal.loading)"
           class="min-w-0 flex-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-900 placeholder-gray-400 outline-none focus:border-primary disabled:bg-gray-50 disabled:text-gray-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
           :placeholder="reachedLimit ? `最多保留 ${WORKBENCH_MAX_TODOS} 条待办` : '新增一条待办，回车保存…'"
         />
         <button
           type="submit"
           class="shrink-0 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:border-primary/40 hover:text-primary disabled:opacity-40 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
-          :disabled="reachedLimit || personal.pending || personal.loading || !draftText.trim()"
+          :disabled="reachedLimit || personal.pending || (!personal.loaded && personal.loading) || !draftText.trim()"
         >
           添加
         </button>

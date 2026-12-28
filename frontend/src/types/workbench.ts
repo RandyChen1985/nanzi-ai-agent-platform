@@ -1,3 +1,9 @@
+import type { InjectionKey, Ref } from "vue"
+
+export const WORKBENCH_REFRESH_TOKEN_KEY: InjectionKey<Ref<number>> = Symbol(
+  "workbench-refresh-token",
+)
+
 export type WorkbenchMode = "active" | "quiet" | "new_user"
 export type WorkbenchSourceState = "ok" | "empty" | "error"
 
@@ -212,6 +218,8 @@ export interface WorkbenchWidgetConfig {
   // focus_countdown
   focus_minutes?: number
   milestones?: WorkbenchMilestoneItem[]
+  // 编辑态暂存的专注时长（随草稿与撤销栈同步，发 PUT /layout 前自动剥离）
+  _draft_focus_minutes?: number
 }
 
 export interface WorkbenchWidget {

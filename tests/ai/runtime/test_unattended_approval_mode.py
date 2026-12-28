@@ -10,6 +10,7 @@ from app.services.ai.runtime.agentscope.tools import (
     RuntimeToolSpec,
     _normalize_runtime_approval_mode,
 )
+from app.services.ai.runtime.shell_deletion_policy import assess_shell_deletion
 
 
 pytestmark = pytest.mark.no_infrastructure
@@ -46,11 +47,18 @@ class _NativeAskTool:
 
 def test_normalize_runtime_approval_mode_accepts_unattended():
     assert _normalize_runtime_approval_mode("unattended") == "unattended"
+    assert _normalize_runtime_approval_mode("  UNATTENDED  ") == "unattended"
+    assert _normalize_runtime_approval_mode(" Allow ") == "allow"
+    assert _normalize_runtime_approval_mode("DENY") == "deny"
 
 
 def test_normalize_runtime_approval_mode_still_falls_back_to_ask():
     assert _normalize_runtime_approval_mode("bogus") == "ask"
     assert _normalize_runtime_approval_mode(None) == "ask"
+    assert _normalize_runtime_approval_mode("") == "ask"
+    assert _normalize_runtime_approval_mode("   ") == "ask"
+    assert _normalize_runtime_approval_mode(False) == "ask"  # type: ignore[arg-type]
+    assert _normalize_runtime_approval_mode(0) == "ask"  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
@@ -211,3 +219,145 @@ async def test_unattended_still_denies_path_access_violation():
     decision = await tool.check_permissions({}, None)
 
     assert decision.behavior == PermissionBehavior.DENY
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf $TARGET",
+        "rm -rf ${TARGET}/sub",
+        "rm -rf $DIR/*",
+        "rm -rf $(echo /)",
+        "for f in $LIST; do rm -rf \"$f\"; done",
+        "rm -rf 'unclosed",
+        "bash -c \"bash -c 'bash -c \\\"bash -c \\\\\\'rm -rf ./tmp\\\\\\'\\\"'\"",
+        "python3 -c 'import os; os.remove(target)'",
+        "python3 -c 'import subprocess; subprocess.run(cmd, shell=True)'",
+        "node -e 'require(\"fs\").rmSync(target)'",
+        "rm -rf ./tmp/safe && rm -rf $DYNAMIC_TARGET",
+    ],
+)
+def test_shell_deletion_policy_marks_unanalyzable_commands(tmp_path, command):
+    decision = assess_shell_deletion(command, cwd=tmp_path)
+
+    assert decision.action == "ask"
+    assert decision.analyzable is False
+
+
+def test_shell_deletion_policy_keeps_static_safe_delete_analyzable(tmp_path):
+    decision = assess_shell_deletion("rm -rf ./tmp/foo", cwd=tmp_path)
+
+    assert decision.action == "ask"
+    assert decision.analyzable is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf $TARGET",
+        "rm -rf ${TARGET}/foo",
+        "rm -rf $(echo /)",
+        "python3 -c 'import os; os.remove(target)'",
+        "rm -rf ./tmp/safe && rm -rf $DYNAMIC_TARGET",
+    ],
+)
+async def test_unattended_denies_unanalyzable_deletion_in_runtime_tool(command):
+    unattended_decision = await _runtime_tool(
+        name="Bash", approval_mode="unattended"
+    ).check_permissions({"command": command}, None)
+    ask_decision = await _runtime_tool(
+        name="Bash", approval_mode="ask"
+    ).check_permissions({"command": command}, None)
+    allow_decision = await _runtime_tool(
+        name="Bash", approval_mode="allow"
+    ).check_permissions({"command": command}, None)
+
+    assert unattended_decision.behavior == PermissionBehavior.DENY
+    assert unattended_decision.bypass_immune is True
+    assert ask_decision.behavior == PermissionBehavior.ASK
+    assert allow_decision.behavior == PermissionBehavior.ASK
+
+
+@pytest.mark.asyncio
+async def test_unattended_denies_unanalyzable_deletion_in_native_tool():
+    class _NativeBashTool(_NativeAskTool):
+        name = "Bash"
+
+    unattended_tool = AgentScopeNativeApprovalTool(
+        _NativeBashTool(),
+        approval_mode="unattended",
+        permission_scope="ask",
+    )
+    allow_tool = AgentScopeNativeApprovalTool(
+        _NativeBashTool(),
+        approval_mode="allow",
+        permission_scope="ask",
+    )
+
+    static_decision = await unattended_tool.check_permissions(
+        {"command": "rm -rf ./tmp/foo"}, None
+    )
+    dynamic_unattended = await unattended_tool.check_permissions(
+        {"command": "rm -rf $TARGET"}, None
+    )
+    dynamic_allow = await allow_tool.check_permissions(
+        {"command": "rm -rf $TARGET"}, None
+    )
+
+    assert static_decision.behavior == PermissionBehavior.ALLOW
+    assert dynamic_unattended.behavior == PermissionBehavior.DENY
+    assert dynamic_unattended.bypass_immune is True
+    assert dynamic_allow.behavior == PermissionBehavior.ASK
+
+
+@pytest.mark.asyncio
+async def test_native_dangerous_scope_denies_before_deletion_ask_and_path_checker():
+    """AgentScopeNativeApprovalTool 的 dangerous 硬拒绝必须先于 deletion_decision 与 path_checker。"""
+    path_checker_called = False
+
+    class _DangerousNativeBash(_NativeAskTool):
+        name = "Bash"
+
+        def check_path_access(self, tool_input):
+            nonlocal path_checker_called
+            path_checker_called = True
+
+    tool = AgentScopeNativeApprovalTool(
+        _DangerousNativeBash(),
+        approval_mode="unattended",
+        permission_scope="dangerous",
+    )
+    decision = await tool.check_permissions({"command": "rm -rf ./tmp/foo"}, None)
+
+    assert decision.behavior == PermissionBehavior.DENY
+    assert decision.decision_reason == "dangerous runtime tool scope"
+    assert path_checker_called is False
+
+
+@pytest.mark.asyncio
+async def test_deny_approval_mode_denies_normal_shell_deletion_instead_of_ask():
+    """approval_mode='deny' 下普通删除直接返回 DENY，而不是被删除保护降级成 ASK。"""
+    runtime_decision = await _runtime_tool(
+        name="Bash", approval_mode="deny"
+    ).check_permissions({"command": "rm -rf ./tmp/foo"}, None)
+    assert runtime_decision.behavior == PermissionBehavior.DENY
+    assert runtime_decision.decision_reason == "runtime approval mode: deny"
+
+    class _NativeBashTool(_NativeAskTool):
+        name = "Bash"
+
+    native_decision = await AgentScopeNativeApprovalTool(
+        _NativeBashTool(),
+        approval_mode="deny",
+        permission_scope="ask",
+    ).check_permissions({"command": "rm -rf ./tmp/foo"}, None)
+    assert native_decision.behavior == PermissionBehavior.DENY
+    assert native_decision.decision_reason == "runtime approval mode: deny"
+
+    # 受保护根目录硬拒绝仍优先于 deny 模式
+    hard_deny = await _runtime_tool(
+        name="Bash", approval_mode="deny"
+    ).check_permissions({"command": "rm -rf /"}, None)
+    assert hard_deny.behavior == PermissionBehavior.DENY
+    assert hard_deny.decision_reason == "protected_shell_deletion"

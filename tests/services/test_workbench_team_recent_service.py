@@ -296,3 +296,266 @@ def test_scan_shares_node_budget_across_spaces_and_prioritizes_selected_space(
 def test_utf8_safe_rejects_surrogate_escape_filename():
     assert service._utf8_safe("正常文件.md")
     assert not service._utf8_safe("broken-\udcff.html")
+
+
+def test_disabled_spaces_do_not_dilute_budget_and_unused_budget_flows_to_later_spaces(
+    tmp_path, monkeypatch
+):
+    now = 1_800_000_000.0
+    (tmp_path / "small").mkdir()
+    (tmp_path / "big").mkdir()
+    _touch(tmp_path / "small" / "s1.md", now - 10)
+    for idx in range(5):
+        _touch(tmp_path / "big" / f"b{idx}.md", now - 20 - idx)
+
+    monkeypatch.setattr(service, "get_team_root", lambda: str(tmp_path))
+    monkeypatch.setattr(service, "is_team_path_allowed", lambda *_args: True)
+    monkeypatch.setattr(service, "team_path_permission", lambda *_args: "read")
+
+    # 2 个有效空间 + 4 个停用/无效空间，max_nodes=6：
+    # 停用空间不摊薄预算，且 small 只用 1 个节点，剩余 5 个预算自动回流给 big，全部 6 文件无截断。
+    items, counts, truncated, matched_total = service.collect_recent_team_files(
+        [
+            {"id": "sp-disabled-1", "name": "停用1", "slug": "d1", "status": 0},
+            {"id": "sp-disabled-2", "name": "停用2", "slug": "d2", "status": 0},
+            {"id": "sp-missing", "name": "缺目录", "slug": "not-on-disk", "status": 1},
+            {"id": "sp-small", "name": "小空间", "slug": "small", "status": 1},
+            {"id": "sp-big", "name": "大空间", "slug": "big", "status": 1},
+        ],
+        user_info={"user_id": 7},
+        now=now,
+        days=7,
+        limit=20,
+        max_nodes=6,
+    )
+
+    assert len(items) == 6
+    assert matched_total == 6
+    assert truncated is False
+    assert counts["sp-small"] == 1
+    assert counts["sp-big"] == 5
+    assert counts["sp-disabled-1"] == 0
+    assert counts["sp-missing"] == 0
+
+
+def test_scan_uses_bfs_so_shallow_files_are_visited_before_deep_subtree(
+    tmp_path, monkeypatch
+):
+    now = 1_800_000_000.0
+    deep = tmp_path / "space" / "a_deep" / "lvl2" / "lvl3"
+    deep.mkdir(parents=True)
+    for idx in range(4):
+        _touch(deep / f"deep_{idx}.md", now - 10 - idx)
+    (tmp_path / "space" / "b_shallow").mkdir()
+    _touch(tmp_path / "space" / "b_shallow" / "shallow.md", now - 5)
+
+    monkeypatch.setattr(service, "get_team_root", lambda: str(tmp_path))
+    monkeypatch.setattr(service, "is_team_path_allowed", lambda *_args: True)
+    monkeypatch.setattr(service, "team_path_permission", lambda *_args: "read")
+
+    # 根目录有 2 个子目录 (2 nodes)；BFS 先展开 a_deep (1 subdir = 3 nodes) 与 b_shallow (1 file = 4 nodes)，
+    # 在 max_nodes=4 下一定能扫到 1 层的 b_shallow/shallow.md，而不会被 a_deep 的深层子树饿死。
+    items, _counts, truncated, _matched = service.collect_recent_team_files(
+        [{"id": "sp-1", "name": "空间", "slug": "space"}],
+        user_info={"user_id": 7},
+        now=now,
+        days=7,
+        limit=20,
+        max_nodes=4,
+    )
+
+    assert [item["name"] for item in items] == ["shallow.md"]
+    assert truncated is True
+
+
+def test_scan_skips_permission_check_for_expired_files(tmp_path, monkeypatch):
+    now = 1_800_000_000.0
+    (tmp_path / "brand").mkdir()
+    _touch(tmp_path / "brand" / "fresh.md", now - 60)
+    _touch(tmp_path / "brand" / "old1.md", now - 10 * 86400)
+    _touch(tmp_path / "brand" / "old2.md", now - 30 * 86400)
+
+    checked_paths: list[str] = []
+    monkeypatch.setattr(service, "get_team_root", lambda: str(tmp_path))
+    monkeypatch.setattr(service, "is_team_path_allowed", lambda *_args: True)
+
+    def _recording_permission(path, _user):
+        checked_paths.append(os.path.basename(path))
+        return "read"
+
+    monkeypatch.setattr(service, "team_path_permission", _recording_permission)
+
+    items, counts, truncated, _matched = service.collect_recent_team_files(
+        [{"id": "sp-brand", "name": "品牌", "slug": "brand"}],
+        user_info={"user_id": 7},
+        now=now,
+        days=7,
+        limit=20,
+    )
+
+    assert [item["name"] for item in items] == ["fresh.md"]
+    assert checked_paths == ["fresh.md"]
+    assert counts == {"sp-brand": 1}
+    assert truncated is False
+
+
+def test_selected_space_truncated_flag_is_isolated_from_other_large_spaces(
+    tmp_path, monkeypatch
+):
+    now = 1_800_000_000.0
+    (tmp_path / "small").mkdir()
+    (tmp_path / "huge").mkdir()
+    _touch(tmp_path / "small" / "only.md", now - 10)
+    for idx in range(10):
+        _touch(tmp_path / "huge" / f"h{idx}.md", now - 20 - idx)
+
+    monkeypatch.setattr(service, "get_team_root", lambda: str(tmp_path))
+    monkeypatch.setattr(service, "is_team_path_allowed", lambda *_args: True)
+    monkeypatch.setattr(service, "team_path_permission", lambda *_args: "read")
+
+    spaces = [
+        {"id": "sp-huge", "name": "大空间", "slug": "huge"},
+        {"id": "sp-small", "name": "小空间", "slug": "small"},
+    ]
+
+    # 指定小空间：大空间会因 max_nodes=4 截断，但小空间完整扫完，truncated 应为 False
+    small_items, _small_counts, small_truncated, small_total = service.collect_recent_team_files(
+        spaces,
+        user_info={"user_id": 7},
+        now=now,
+        days=7,
+        limit=20,
+        space_id="sp-small",
+        max_nodes=4,
+    )
+    assert [item["name"] for item in small_items] == ["only.md"]
+    assert small_total == 1
+    assert small_truncated is False
+
+    # 指定大空间：大空间自己被预算截断，truncated 应为 True
+    _huge_items, _huge_counts, huge_truncated, _huge_total = service.collect_recent_team_files(
+        spaces,
+        user_info={"user_id": 7},
+        now=now,
+        days=7,
+        limit=20,
+        space_id="sp-huge",
+        max_nodes=4,
+    )
+    assert huge_truncated is True
+
+
+def test_selected_space_reclaims_unused_budget_from_empty_and_small_spaces(
+    tmp_path, monkeypatch
+):
+    now = 1_800_000_000.0
+    # 场景 A：目标大空间根目录 10 个文件，另一空间完全为空，max_nodes=10
+    (tmp_path / "huge_flat").mkdir()
+    (tmp_path / "empty_other").mkdir()
+    for idx in range(10):
+        _touch(tmp_path / "huge_flat" / f"f{idx}.md", now - idx)
+
+    monkeypatch.setattr(service, "get_team_root", lambda: str(tmp_path))
+    monkeypatch.setattr(service, "is_team_path_allowed", lambda *_args: True)
+    monkeypatch.setattr(service, "team_path_permission", lambda *_args: "read")
+
+    flat_items, flat_counts, flat_truncated, flat_total = service.collect_recent_team_files(
+        [
+            {"id": "sp-empty", "name": "空空间", "slug": "empty_other"},
+            {"id": "sp-huge", "name": "平铺大空间", "slug": "huge_flat"},
+        ],
+        user_info={"user_id": 7},
+        now=now,
+        days=7,
+        limit=20,
+        space_id="sp-huge",
+        max_nodes=10,
+    )
+    assert len(flat_items) == 10
+    assert len({item["name"] for item in flat_items}) == 10
+    assert flat_total == 10
+    assert flat_counts == {"sp-empty": 0, "sp-huge": 10}
+    assert flat_truncated is False
+
+    # 场景 B：目标大空间含多个子目录队列（2 目录 + 6 文件 = 8 节点），另一小空间 1 文件，max_nodes=10
+    (tmp_path / "huge_tree" / "d1").mkdir(parents=True)
+    (tmp_path / "huge_tree" / "d2").mkdir(parents=True)
+    for idx in range(3):
+        _touch(tmp_path / "huge_tree" / "d1" / f"a{idx}.md", now - idx)
+        _touch(tmp_path / "huge_tree" / "d2" / f"b{idx}.md", now - 10 - idx)
+    (tmp_path / "small_other").mkdir()
+    _touch(tmp_path / "small_other" / "s1.md", now - 5)
+
+    tree_items, tree_counts, tree_truncated, tree_total = service.collect_recent_team_files(
+        [
+            {"id": "sp-small", "name": "小空间", "slug": "small_other"},
+            {"id": "sp-tree", "name": "树状大空间", "slug": "huge_tree"},
+        ],
+        user_info={"user_id": 7},
+        now=now,
+        days=7,
+        limit=20,
+        space_id="sp-tree",
+        max_nodes=10,
+    )
+    assert len(tree_items) == 6
+    assert tree_total == 6
+    assert tree_counts == {"sp-small": 1, "sp-tree": 6}
+    assert tree_truncated is False
+
+    # 场景 C：目标大空间 15 文件 + 另一小空间 1 文件，max_nodes=10：
+    # 目标空间应吃满回流的 9 个预算（而非被首轮平分卡死在 5 个），且仍标记 truncated=True。
+    (tmp_path / "huge_overflow").mkdir()
+    for idx in range(15):
+        _touch(tmp_path / "huge_overflow" / f"o{idx}.md", now - idx)
+
+    over_items, over_counts, over_truncated, over_total = service.collect_recent_team_files(
+        [
+            {"id": "sp-small", "name": "小空间", "slug": "small_other"},
+            {"id": "sp-over", "name": "超大空间", "slug": "huge_overflow"},
+        ],
+        user_info={"user_id": 7},
+        now=now,
+        days=7,
+        limit=20,
+        space_id="sp-over",
+        max_nodes=10,
+    )
+    assert len(over_items) == 9
+    assert over_total == 9
+    assert over_counts == {"sp-small": 1, "sp-over": 9}
+    assert over_truncated is True
+
+
+def test_selected_space_reclaim_preserves_depth_truncated_flag(tmp_path, monkeypatch):
+    now = 1_800_000_000.0
+    (tmp_path / "target" / "d1" / "d2" / "d3").mkdir(parents=True)
+    _touch(tmp_path / "target" / "d1" / "d2" / "d3" / "deep.md", now - 10)
+    (tmp_path / "target" / "sibling").mkdir()
+    for idx in range(4):
+        _touch(tmp_path / "target" / "sibling" / f"s{idx}.md", now - idx)
+    (tmp_path / "empty_sp").mkdir()
+
+    monkeypatch.setattr(service, "get_team_root", lambda: str(tmp_path))
+    monkeypatch.setattr(service, "is_team_path_allowed", lambda *_args: True)
+    monkeypatch.setattr(service, "team_path_permission", lambda *_args: "read")
+
+    # 首轮预算 5 在扫完浅层前触发暂停，且存在超过 max_depth=1 的子目录；
+    # 二轮回补把全部浅层节点扫完后，truncated 仍必须因深度超限保持为 True。
+    items, counts, truncated, matched_total = service.collect_recent_team_files(
+        [
+            {"id": "sp-empty", "name": "空空间", "slug": "empty_sp"},
+            {"id": "sp-target", "name": "目标空间", "slug": "target"},
+        ],
+        user_info={"user_id": 7},
+        now=now,
+        days=7,
+        limit=20,
+        space_id="sp-target",
+        max_nodes=10,
+        max_depth=1,
+    )
+    assert len(items) == 4
+    assert matched_total == 4
+    assert counts == {"sp-empty": 0, "sp-target": 4}
+    assert truncated is True

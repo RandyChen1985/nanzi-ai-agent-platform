@@ -3632,7 +3632,7 @@ onMounted(async () => {
                             <h4 class="font-bold text-gray-900 text-sm">资源限定与安全审批</h4>
                          </div>
                          <p class="text-xs text-gray-500 leading-relaxed">
-                            限定任务可访问的数据集、知识库、Skills 与 MCP 工具；设置 Allow 放行、Ask 人工确认或 Deny 拦截高危操作。
+                            限定任务可访问的数据集、知识库、Skills 与 MCP 工具；设置 Unattended 无人值守、Allow 自动批准、Ask 人工确认或 Deny 拦截写操作。
                          </p>
                       </div>
                       <div class="mt-4 pt-3 border-t border-gray-100 flex justify-end text-xs text-gray-400">
@@ -3722,17 +3722,21 @@ onMounted(async () => {
                 <div class="bg-white p-6 rounded-2xl border border-gray-200 shadow-sm space-y-4 text-sm text-gray-600 leading-relaxed">
                    <h4 class="font-bold text-gray-900 text-base">安全审批策略与资源沙箱限定</h4>
                    <div class="space-y-3 text-xs">
+                      <div class="p-3.5 bg-red-50/70 rounded-xl border border-red-200 space-y-1">
+                         <span class="font-bold text-red-900 text-sm">Unattended 模式（无人值守，默认）</span>
+                         <p class="text-gray-600 leading-relaxed">跳过全部人工确认（包括写文件、调用 MCP、可静态解析路径的删除保护及浏览器提交），确保定时任务在无人值守场景下顺利执行；已禁用工具、命令黑名单、受保护目录及无法静态解析目标的删除命令、越权访问等平台硬性护栏仍会严格拦截。</p>
+                      </div>
                       <div class="p-3.5 bg-green-50/60 rounded-xl border border-green-100 space-y-1">
-                         <span class="font-bold text-green-900 text-sm">Allow 模式（自动放行）</span>
-                         <p class="text-gray-600 leading-relaxed">智能体调用只读类或常规工具时全自动执行，无需人工干预，适合日常数据巡检与日报推送。</p>
+                         <span class="font-bold text-green-900 text-sm">Allow 模式（自动批准）</span>
+                         <p class="text-gray-600 leading-relaxed">常规读写工具自动执行，适合日常数据巡检与日报推送；但命中删除保护、浏览器敏感提交等高安全保护时仍会触发确认（定时任务无弹窗审批，可能因此中止，需全自动执行请使用 Unattended）。</p>
                       </div>
                       <div class="p-3.5 bg-amber-50/60 rounded-xl border border-amber-100 space-y-1">
-                         <span class="font-bold text-amber-900 text-sm">Ask 模式（待人工授权）</span>
-                         <p class="text-gray-600 leading-relaxed">触发涉及数据写操作或外部高危 API 时，任务将挂起并向管理员发送审批通知，人工点击确认后继续。</p>
+                         <span class="font-bold text-amber-900 text-sm">Ask 模式（请求批准）</span>
+                         <p class="text-gray-600 leading-relaxed">触发涉及数据写操作或外部 API 调用时需要人工确认；定时任务无法弹窗审批，使用该模式可能导致写操作挂起或无法完成。</p>
                       </div>
-                      <div class="p-3.5 bg-red-50/60 rounded-xl border border-red-100 space-y-1">
-                         <span class="font-bold text-red-900 text-sm">Deny 模式（严格拦截）</span>
-                         <p class="text-gray-600 leading-relaxed">禁止所有需要二次确认的操作，一旦大模型尝试发起高危调用将直接拦截并记录异常审计日志。</p>
+                      <div class="p-3.5 bg-gray-50 rounded-xl border border-gray-200 space-y-1">
+                         <span class="font-bold text-gray-800 text-sm">Deny 模式（始终拒绝）</span>
+                         <p class="text-gray-600 leading-relaxed">禁止所有需要确认的写操作工具，仅允许只读类工具自动执行，一旦大模型尝试发起写操作或高危调用将直接拦截并记录异常审计日志。</p>
                       </div>
                    </div>
                 </div>

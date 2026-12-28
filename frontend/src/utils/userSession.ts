@@ -10,7 +10,9 @@
  */
 
 import { clearNavigationSnapshot } from '../composables/useNavigation'
+import { clearWorkbenchPersonalStates } from '../composables/useWorkbenchPersonalState'
 import { clearUserScopedStorage } from './sessionCleanup'
+import { resetAuthExpired } from './authSessionEvents'
 import { clearWorkspacePathExistsCache } from './workspacePathExists'
 
 type UserInfoLike = Record<string, any>
@@ -36,6 +38,9 @@ export function persistUserInfo(userInfo: UserInfoLike | null | undefined): User
   localStorage.removeItem('yovole_token')
 
   localStorage.setItem('user_info', JSON.stringify(snapshot))
+  // SPA 无刷新登录（Login.vue -> router.push）复用同一套前端模块状态：
+  // 写入新身份快照时必须复位 401 失效标志并广播恢复事件，否则通知铃铛与在线人数轮询会永久停摆。
+  resetAuthExpired()
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('nanzi:user-info-updated'))
   }
@@ -50,10 +55,12 @@ export function persistUserInfo(userInfo: UserInfoLike | null | undefined): User
  * 这里也不再写 `document.cookie` 删它——那种赋值是空操作，只会误导排查者。
  */
 export function clearUserSession(): void {
-  // 先清内存：`clearNavigationSnapshot` 与 `clearWorkspacePathExistsCache` 会作废在途请求，
-  // 避免旧身份迟到的响应把菜单或工作区路径缓存重新写回来（只删 localStorage 挡不住它）。
+  // 先清内存：`clearNavigationSnapshot`、`clearWorkspacePathExistsCache` 与
+  // `clearWorkbenchPersonalStates` 会作废在途请求，避免旧身份迟到的响应把菜单、
+  // 工作区路径缓存或个人卡片状态重新写回来（只删 localStorage 挡不住它）。
   clearNavigationSnapshot()
   clearWorkspacePathExistsCache()
+  clearWorkbenchPersonalStates()
   // 再清 localStorage / sessionStorage 中属于这个身份的所有副本，清单集中在
   // `sessionCleanup`，401 拦截器走同一个入口，避免两套清理逻辑各自漏键。
   clearUserScopedStorage()

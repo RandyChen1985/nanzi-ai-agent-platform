@@ -24,6 +24,7 @@ from app.services.resource_scope_normalizer import (
 )
 from app.services.platform_timezone import to_naive_platform_datetime
 from app.services.task_execution_options import (
+    VALID_APPROVAL_MODES,
     normalize_reasoning_effort,
     normalize_requires_tool_execution,
     normalize_temperature,
@@ -90,11 +91,40 @@ async def _sanitize_task_config(
     db: AsyncSession,
     owner_info: Dict[str, Any],
     config: Any,
+    *,
+    existing_config: Any = None,
 ) -> Any:
     """收敛资源范围，并只保留合法的任务级模型思考与温度覆盖值。"""
     if not isinstance(config, dict):
         return config
     sanitized = dict(config)
+    if "approval_mode" in sanitized:
+        raw_approval_mode = sanitized.get("approval_mode")
+        if raw_approval_mode is None or (
+            isinstance(raw_approval_mode, str) and not raw_approval_mode.strip()
+        ):
+            sanitized.pop("approval_mode", None)
+        elif isinstance(raw_approval_mode, str) and raw_approval_mode.strip().lower() in VALID_APPROVAL_MODES:
+            sanitized["approval_mode"] = raw_approval_mode.strip().lower()
+        else:
+            # 兼容历史老脏任务整包 PATCH：仅当库中原先就存着完全相同的非法脏值
+            # （用户本次未修改 approval_mode）时安全收敛为 "ask"；新建或主动提交新非法值仍严格 400。
+            is_unchanged_legacy_dirty = (
+                isinstance(existing_config, dict)
+                and "approval_mode" in existing_config
+                and type(existing_config.get("approval_mode")) is type(raw_approval_mode)
+                and existing_config.get("approval_mode") == raw_approval_mode
+            )
+            if is_unchanged_legacy_dirty:
+                sanitized["approval_mode"] = "ask"
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"无效的审批模式 approval_mode: {raw_approval_mode!r}，"
+                        f"仅支持: {', '.join(sorted(VALID_APPROVAL_MODES))}"
+                    ),
+                )
     if "task_constraints" in sanitized:
         raw_constraints = sanitized.get("task_constraints")
         constraints = str(raw_constraints).strip() if raw_constraints is not None else ""
@@ -435,7 +465,12 @@ async def update_task(
         # 任务按所有者身份执行：改绑校验必须看 owner 的权限，而不是当前操作人
         await _ensure_agent_selectable(db, owner_info, payload["agent_id"])
     if "config" in payload:
-        payload["config"] = await _sanitize_task_config(db, owner_info, payload["config"])
+        payload["config"] = await _sanitize_task_config(
+            db,
+            owner_info,
+            payload["config"],
+            existing_config=task.config,
+        )
 
     try:
         updated = await TaskCenterService.update_task(db, task_id, payload)

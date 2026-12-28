@@ -52,7 +52,7 @@
           <button
             type="button"
             class="rounded-lg bg-primary px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover"
-            :disabled="personal.pending || personal.loading"
+            :disabled="personal.pending || (!personal.loaded && personal.loading)"
             @click="toggleTimer"
           >
             {{ running ? "暂停" : finished ? "再来一轮" : "开始" }}
@@ -60,7 +60,7 @@
           <button
             type="button"
             class="rounded-lg border border-white/15 bg-white/10 px-2 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/20"
-            :disabled="personal.pending || personal.loading"
+            :disabled="personal.pending || (!personal.loaded && personal.loading)"
             @click="resetTimer"
           >
             重置
@@ -74,7 +74,7 @@
         :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-36'"
       >
         <div
-          v-for="ms in personal.loading ? [] : milestones"
+          v-for="ms in milestones"
           :key="ms.id"
           class="group flex items-center justify-between gap-2 rounded-lg border border-gray-100 bg-gray-50/70 px-2.5 py-1.5 text-xs dark:border-gray-800 dark:bg-gray-800/40"
         >
@@ -108,20 +108,20 @@
           v-model="newTitle"
           type="text"
           maxlength="48"
-          :disabled="reachedLimit || personal.pending || personal.loading"
+          :disabled="reachedLimit || personal.pending || (!personal.loaded && personal.loading)"
           class="min-w-0 flex-1 rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs outline-none focus:border-primary dark:border-gray-700 dark:bg-gray-900"
           :placeholder="reachedLimit ? `最多 ${WORKBENCH_MAX_MILESTONES} 个节点` : '添加里程碑…'"
         />
         <input
           v-model="newDate"
           type="date"
-          :disabled="reachedLimit || personal.pending || personal.loading"
+          :disabled="reachedLimit || personal.pending || (!personal.loaded && personal.loading)"
           class="w-[118px] rounded-lg border border-gray-200 bg-white px-1.5 py-1 text-[11px] outline-none focus:border-primary dark:border-gray-700 dark:bg-gray-900"
         />
         <button
           type="submit"
           class="shrink-0 rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-medium text-gray-700 hover:border-primary/40 hover:text-primary disabled:opacity-40 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
-          :disabled="reachedLimit || personal.pending || personal.loading || !newTitle.trim() || !newDate"
+          :disabled="reachedLimit || personal.pending || (!personal.loaded && personal.loading) || !newTitle.trim() || !newDate"
         >
           +
         </button>
@@ -197,7 +197,7 @@ const clockDisplay = computed(() => {
 })
 
 function toggleTimer() {
-  if (personal.pending || personal.loading) return
+  if (personal.pending || (!personal.loaded && personal.loading)) return
   if (running.value) {
     void personal.pauseFocus()
   } else {
@@ -206,7 +206,7 @@ function toggleTimer() {
 }
 
 function resetTimer() {
-  if (personal.pending || personal.loading) return
+  if (personal.pending || (!personal.loaded && personal.loading)) return
   void personal.resetFocus()
 }
 

@@ -602,11 +602,16 @@
         <!-- 底部操作栏 -->
         <div class="flex items-center justify-between gap-3 border-t border-gray-200 bg-gray-50/70 px-5 py-3.5 dark:border-gray-800 dark:bg-gray-900/80">
           <div class="text-xs text-gray-500 dark:text-gray-400">
-            将创建视图
-            <span class="font-semibold text-gray-800 dark:text-gray-100">
-              「{{ viewName.trim() || suggestUniqueName(currentTemplateMeta.defaultViewName) }}」
+            <template v-if="canConfirm">
+              将创建视图
+              <span class="font-semibold text-gray-800 dark:text-gray-100">
+                「{{ viewName.trim() || suggestUniqueName(currentTemplateMeta.defaultViewName) }}」
+              </span>
+              · {{ previewWidgets.length ? `${previewWidgets.length} 个组件` : "空白画布" }}
+            </template>
+            <span v-else class="text-amber-600 dark:text-amber-400">
+              请先选择一个可用的我的模板
             </span>
-            · {{ previewWidgets.length ? `${previewWidgets.length} 个组件` : "空白画布" }}
           </div>
           <div class="flex items-center gap-2">
             <button
@@ -619,7 +624,8 @@
             <button
               type="button"
               data-testid="workbench-new-view-confirm"
-              class="rounded-lg bg-primary px-4 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover"
+              class="rounded-lg bg-primary px-4 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="!canConfirm"
               @click="confirm"
             >
               使用此模板创建
@@ -730,6 +736,9 @@ const selectableMyTemplates = computed(() =>
 )
 const selectedMyTemplate = computed(
   () => selectableMyTemplates.value.find((tpl) => tpl.id === selectedMyTemplateId.value) || null,
+)
+const canConfirm = computed(
+  () => templateSource.value === "system" || Boolean(selectedMyTemplate.value),
 )
 
 const currentTemplateMeta = computed(() => {
@@ -842,6 +851,7 @@ watch(
 )
 
 function confirm() {
+  if (!canConfirm.value) return
   if (templateSource.value === "mine") {
     const tpl = selectedMyTemplate.value
     if (!tpl) return

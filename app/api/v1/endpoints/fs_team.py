@@ -6,9 +6,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+import functools
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 from typing import Any, Dict, List, Literal, Optional
@@ -721,6 +725,135 @@ async def list_spaces(
     return StandardResponse(data=SpaceListResponse(spaces=items))
 
 
+_TEAM_RECENT_EXECUTOR = ThreadPoolExecutor(
+    max_workers=4,
+    thread_name_prefix="team-recent",
+)
+_TEAM_RECENT_CACHE_TTL_SECONDS = 15.0
+_TEAM_RECENT_CACHE_MAX_ENTRIES = 512
+_TEAM_RECENT_CACHE: OrderedDict[tuple[Any, ...], tuple[float, TeamRecentResponse]] = OrderedDict()
+_TEAM_RECENT_CACHE_LOCK = threading.Lock()
+
+
+def clear_team_recent_cache() -> None:
+    """清空团队空间最近更新短 TTL 内存缓存（供测试或空间变更后调用）。"""
+    with _TEAM_RECENT_CACHE_LOCK:
+        _TEAM_RECENT_CACHE.clear()
+
+
+def _build_team_recent_cache_key(
+    *,
+    user_info: Dict[str, Any],
+    spaces: list[dict[str, Any]],
+    days: int,
+    limit: int,
+    space_id: Optional[str],
+    keyword: Optional[str],
+) -> tuple[Any, ...]:
+    spaces_acl = (user_info.get("fs_acl") or {}).get("spaces") or {}
+    space_sig = tuple(
+        (
+            str(sp["id"]),
+            str(sp["slug"]),
+            str(sp["name"]),
+            int(sp.get("status", SPACE_STATUS_ENABLED)),
+            int(sp.get("member_count", 0)),
+            bool((spaces_acl.get(sp["id"]) or {}).get("owner", False)),
+            tuple(
+                sorted(
+                    (str(k), str(v))
+                    for k, v in ((spaces_acl.get(sp["id"]) or {}).get("prefixes") or {}).items()
+                )
+            ),
+        )
+        for sp in spaces
+    )
+    return (
+        _uid(user_info),
+        bool(is_fs_admin(user_info)),
+        str(user_info.get("role") or ""),
+        space_sig,
+        int(days),
+        int(limit),
+        str(space_id or "").strip(),
+        str(keyword or "").strip().casefold(),
+    )
+
+
+def _get_cached_team_recent(cache_key: tuple[Any, ...]) -> Optional[TeamRecentResponse]:
+    now = time.monotonic()
+    with _TEAM_RECENT_CACHE_LOCK:
+        entry = _TEAM_RECENT_CACHE.get(cache_key)
+        if entry is None:
+            return None
+        expires_at, response = entry
+        if expires_at <= now:
+            _TEAM_RECENT_CACHE.pop(cache_key, None)
+            return None
+        _TEAM_RECENT_CACHE.move_to_end(cache_key)
+        return response.model_copy(deep=True)
+
+
+def _set_cached_team_recent(
+    cache_key: tuple[Any, ...], response: TeamRecentResponse
+) -> None:
+    now = time.monotonic()
+    expires_at = now + _TEAM_RECENT_CACHE_TTL_SECONDS
+    with _TEAM_RECENT_CACHE_LOCK:
+        expired_keys = [
+            key for key, (exp, _) in _TEAM_RECENT_CACHE.items() if exp <= now
+        ]
+        for key in expired_keys:
+            _TEAM_RECENT_CACHE.pop(key, None)
+        _TEAM_RECENT_CACHE[cache_key] = (expires_at, response.model_copy(deep=True))
+        _TEAM_RECENT_CACHE.move_to_end(cache_key)
+        while len(_TEAM_RECENT_CACHE) > _TEAM_RECENT_CACHE_MAX_ENTRIES:
+            _TEAM_RECENT_CACHE.popitem(last=False)
+
+
+async def _load_recent_accessible_spaces(
+    db: AsyncSession,
+    user_info: Dict[str, Any],
+) -> list[dict[str, Any]]:
+    """轻量查询当前用户可见且处于启用状态的团队空间与成员数。
+
+    相比 ``list_spaces``：不查 ``owner_user_name``、不查询停用空间也不统计停用空间成员数、
+    不做磁盘用量扫描，专供「团队空间最近更新」在开始文件扫描前快速完成 DB 读取。
+    """
+    from app.services.fs_share_access import hydrate_acl_snapshot
+
+    snapshot = await hydrate_acl_snapshot(db, user_info)
+    spaces_acl = snapshot.get("spaces") or {}
+    is_admin = is_fs_admin(user_info)
+    if not is_admin and not spaces_acl:
+        return []
+
+    conditions = [
+        FsShareSpace.status == SPACE_STATUS_ENABLED,
+        FsShareSpace.slug.not_like(f"%{DELETED_SLUG_MARKER}%"),
+    ]
+    if not is_admin:
+        conditions.append(FsShareSpace.id.in_(list(spaces_acl)))
+
+    rows = (await db.execute(select(FsShareSpace).where(*conditions))).scalars().all()
+    if not rows:
+        return []
+
+    member_counts = await _space_member_counts(db, rows)
+    spaces = [
+        {
+            "id": space.id,
+            "name": space.name,
+            "slug": space.slug,
+            "status": int(space.status if space.status is not None else SPACE_STATUS_ENABLED),
+            "member_count": int(member_counts.get(space.id, 0)),
+        }
+        for space in rows
+    ]
+    spaces.sort(key=lambda item: item["name"])
+    return spaces
+
+
 @router.get(
     "/team-spaces/recent",
     response_model=StandardResponse[TeamRecentResponse],
@@ -731,61 +864,93 @@ async def list_team_recent(
     days: int = Query(7, ge=1, le=90),
     space_id: Optional[str] = Query(default=None, max_length=128),
     keyword: Optional[str] = Query(default=None, max_length=120),
+    refresh: bool = Query(default=False, description="是否跳过短缓存强制重新扫描"),
     user_info: Dict[str, Any] = Depends(require_api_key),
     db: AsyncSession = Depends(get_db_session),
 ):
     """返回当前用户可见团队空间里最近改动的文件（不新增表结构）。
 
-    空间列表直接复用 ``list_spaces`` 的 ACL 判定（含管理员兜底与停用过滤口径），
-    文件扫描交给 ``workbench_team_recent_service``，只读取真实可读文件。
+    只做轻量 DB 查询（仅启用空间 + 成员数）并在磁盘扫描前释放只读事务连接，
+    扫描提交到模块级有界专用线程池，并配合短 TTL 内存缓存降低高频刷新压力。
     ``space_id`` / ``keyword`` 在扫描后、全局 ``limit`` 之前过滤，``total`` 是
     两者的匹配数；``spaces[].recent_count`` 是关键词过滤后各空间的计数（不受
-    ``space_id`` 影响），供空间筛选 chips 使用。
+    ``space_id`` 影响），供空间筛选 chips 使用。传入 ``refresh=true`` 可跳过短
+    缓存强制重新扫描并用最新结果刷新缓存。
     """
+    spaces = await _load_recent_accessible_spaces(db, user_info)
+    # 磁盘扫描可能耗时较长，先结束只读事务将数据库连接归还连接池。
+    rollback = getattr(db, "rollback", None)
+    if callable(rollback):
+        await rollback()
 
-    spaces_response = await list_spaces(
-        user_info=user_info, db=db, include_usage=False
-    )
-    spaces = list(spaces_response.data.spaces)
-    scan_spaces = [
-        {
-            "id": space.id,
-            "name": space.name,
-            "slug": space.slug,
-            "status": space.status,
-        }
-        for space in spaces
-    ]
-
-    items, recent_counts, truncated, matched_total = await asyncio.to_thread(
-        collect_recent_team_files,
-        scan_spaces,
+    cache_key = _build_team_recent_cache_key(
         user_info=user_info,
+        spaces=spaces,
         days=days,
         limit=limit,
         space_id=space_id,
         keyword=keyword,
     )
+    force_refresh = refresh is True
+    if not force_refresh:
+        cached = _get_cached_team_recent(cache_key)
+        if cached is not None:
+            return StandardResponse(data=cached)
+
+    if not spaces:
+        empty_response = TeamRecentResponse(
+            spaces=[],
+            items=[],
+            total=0,
+            truncated=False,
+            days=days,
+        )
+        _set_cached_team_recent(cache_key, empty_response)
+        return StandardResponse(data=empty_response)
+
+    scan_spaces = [
+        {
+            "id": space["id"],
+            "name": space["name"],
+            "slug": space["slug"],
+            "status": space.get("status", SPACE_STATUS_ENABLED),
+        }
+        for space in spaces
+    ]
+
+    loop = asyncio.get_running_loop()
+    items, recent_counts, truncated, matched_total = await loop.run_in_executor(
+        _TEAM_RECENT_EXECUTOR,
+        functools.partial(
+            collect_recent_team_files,
+            scan_spaces,
+            user_info=user_info,
+            days=days,
+            limit=limit,
+            space_id=space_id,
+            keyword=keyword,
+        ),
+    )
 
     visible_spaces = [
         TeamRecentSpaceItem(
-            id=space.id,
-            name=space.name,
-            member_count=space.member_count,
-            recent_count=int(recent_counts.get(space.id, 0)),
+            id=space["id"],
+            name=space["name"],
+            member_count=int(space.get("member_count", 0)),
+            recent_count=int(recent_counts.get(space["id"], 0)),
         )
         for space in spaces
-        if int(space.status if space.status is not None else 1) != 0
+        if int(space.get("status", SPACE_STATUS_ENABLED)) != 0
     ]
-    return StandardResponse(
-        data=TeamRecentResponse(
-            spaces=visible_spaces,
-            items=[TeamRecentItem(**item) for item in items],
-            total=matched_total,
-            truncated=truncated,
-            days=days,
-        )
+    response_data = TeamRecentResponse(
+        spaces=visible_spaces,
+        items=[TeamRecentItem(**item) for item in items],
+        total=matched_total,
+        truncated=truncated,
+        days=days,
     )
+    _set_cached_team_recent(cache_key, response_data)
+    return StandardResponse(data=response_data)
 
 
 class SpaceUpdateRequest(BaseModel):

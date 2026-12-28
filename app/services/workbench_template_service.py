@@ -7,10 +7,11 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime
 from typing import Any, Dict, List
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,17 +27,43 @@ logger = logging.getLogger(__name__)
 
 TEMPLATE_SCHEMA_VERSION = 1
 MAX_TEMPLATE_NAME_LENGTH = 32
-
-
-class WorkbenchTemplateNotFoundError(LookupError):
-    pass
+MAX_TEMPLATES_PER_USER = 50
+_PG_UNIQUE_CODE_RE = re.compile(r"(?<!=)\(23505\)")
 
 
 def _is_template_table_missing_error(exc: Exception) -> bool:
     message = str(exc).lower()
+    if "unknown column" in message or "column " in message:
+        return False
     return "portal_workbench_templates" in message and (
         "doesn't exist" in message or "does not exist" in message or "no such table" in message
     )
+
+
+def _is_duplicate_template_name_error(exc: IntegrityError) -> bool:
+    """区分唯一键冲突（重名）与其他完整性错误（如外键/非空约束）。"""
+    orig = getattr(exc, "orig", None)
+    errno = getattr(orig, "errno", None)
+    if errno == 1062:
+        return True
+    orig_args = getattr(orig, "args", None)
+    if isinstance(orig_args, tuple) and orig_args and orig_args[0] == 1062:
+        return True
+    pgcode = getattr(orig, "pgcode", None) or getattr(orig, "sqlstate", None)
+    if pgcode == "23505":
+        return True
+    orig_message = str(orig if orig is not None else exc).lower()
+    if any(
+        marker in orig_message
+        for marker in (
+            "duplicate entry",
+            "duplicate key value violates unique constraint",
+            "unique constraint failed",
+            "(1062,",
+        )
+    ):
+        return True
+    return bool(_PG_UNIQUE_CODE_RE.search(orig_message))
 
 
 def _storage_unavailable() -> WorkbenchLayoutStorageUnavailableError:
@@ -99,6 +126,7 @@ class WorkbenchTemplateService:
                     select(PortalWorkbenchTemplate)
                     .where(PortalWorkbenchTemplate.user_id == user_id)
                     .order_by(desc(PortalWorkbenchTemplate.updated_at), desc(PortalWorkbenchTemplate.id))
+                    .limit(MAX_TEMPLATES_PER_USER)
                 )
                 rows = result.scalars().all()
         except (OperationalError, ProgrammingError) as exc:
@@ -125,6 +153,16 @@ class WorkbenchTemplateService:
         normalized_widgets = normalize_and_validate_template_widgets(widgets)
         now = datetime.now()
         try:
+            count_result = await db.execute(
+                select(func.count(PortalWorkbenchTemplate.id)).where(
+                    PortalWorkbenchTemplate.user_id == user_id
+                )
+            )
+            current_count = int(count_result.scalar_one() or 0)
+            if current_count >= MAX_TEMPLATES_PER_USER:
+                raise WorkbenchLayoutValidationError(
+                    f"最多保存 {MAX_TEMPLATES_PER_USER} 个自定义模板"
+                )
             row = PortalWorkbenchTemplate(
                 user_id=user_id,
                 name=clean_name,
@@ -138,7 +176,9 @@ class WorkbenchTemplateService:
                     db.add(row)
                     await db.flush()
             except IntegrityError as exc:
-                raise WorkbenchLayoutValidationError("已有同名模板，请换一个名称") from exc
+                if _is_duplicate_template_name_error(exc):
+                    raise WorkbenchLayoutValidationError("已有同名模板，请换一个名称") from exc
+                raise
         except (OperationalError, ProgrammingError) as exc:
             if _is_template_table_missing_error(exc):
                 raise _storage_unavailable() from exc

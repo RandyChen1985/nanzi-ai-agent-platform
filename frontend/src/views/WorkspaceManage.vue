@@ -3403,7 +3403,8 @@ type LoadOutcome = 'ok' | 'stale' | 'error'
 let inflightLoad: { key: string; promise: Promise<LoadOutcome> } | null = null
 let searchSeq = 0
 let searchTimer: ReturnType<typeof setTimeout> | null = null
-let syncingUrlAddress = false
+let syncingUrlAddressCount = 0
+const isSyncingUrlAddress = () => syncingUrlAddressCount > 0
 /** 老地址栏里「公共资源」的占位 token（`?path=__public__`），只为读旧书签保留。 */
 const VIRTUAL_ROOT_URL_TOKEN = "__public__"
 
@@ -3424,7 +3425,7 @@ const currentAddressToken = computed(() => currentRef.value || currentPath.value
  * 旧链接的 `?path=` 会在这里被**删掉**（不是并存）：两个参数同时出现时，
  * 刷新走哪一条取决于读代码的人有没有注意到优先级，地址栏会变成两套真相。
  */
-const syncAddressToUrl = (mode: "push" | "replace" = "push") => {
+const syncAddressToUrl = async (mode: "push" | "replace" = "push"): Promise<void> => {
   // ref 与 path 分开写：`?ref=` 只承载资源标识（`mine` / `pub` / `team/<id>`…），
   // 绝对路径一律写 `?path=`——否则地址栏里会出现 `?ref=%2FUsers%2F...`（§13.5 不变量 2），
   // 旧书签用的 `__public__` 也必须留在 path 形态，`resolve_ref()` 不认识它。
@@ -3445,11 +3446,12 @@ const syncAddressToUrl = (mode: "push" | "replace" = "push") => {
   delete nextQuery.ref
   if (nextRef) nextQuery.ref = nextRef
   else if (nextPath) nextQuery.path = nextPath
-  syncingUrlAddress = true
-  const nav = mode === "push" ? router.push({ query: nextQuery }) : router.replace({ query: nextQuery })
-  void nav.finally(() => {
-    syncingUrlAddress = false
-  })
+  syncingUrlAddressCount += 1
+  try {
+    await (mode === "push" ? router.push({ query: nextQuery }) : router.replace({ query: nextQuery }))
+  } finally {
+    syncingUrlAddressCount = Math.max(0, syncingUrlAddressCount - 1)
+  }
 }
 
 /**
@@ -3528,7 +3530,7 @@ const loadInner = async (address: FsAddress, options: LoadOptions): Promise<Load
     }
     if (options.syncUrl !== false) {
       const mode = options.urlMode || (options.preferUserRoot ? "replace" : "push")
-      syncAddressToUrl(mode)
+      await syncAddressToUrl(mode)
     }
     return 'ok'
   } catch {
@@ -3582,10 +3584,10 @@ const load = (target: string | FsAddress = "", options: LoadOptions = {}): Promi
  * 回退不是历史包袱而是安全网：`ref` 参数是这一版后端才有的，回退分支保证首屏与
  * 「公共资源」这两个唯一入口在旧部署上不会变成一张错误页。
  */
-const loadEntryRoot = (kind: "mine" | "pub", options: LoadOptions = {}) => {
-  void load(kind, { ...options, silentError: true }).then((outcome) => {
+const loadEntryRoot = (kind: "mine" | "pub", options: LoadOptions = {}): Promise<LoadOutcome> => {
+  return load(kind, { ...options, silentError: true }).then((outcome) => {
     // 被更晚的导航取代：这不是失败，直接退出，绝不触发回退把新导航覆盖掉（review H17）
-    if (outcome === "stale") return
+    if (outcome === "stale") return "stale"
     // 旧后端不认识 `ref` 时是 **200 + 错误视图**（落到授权根汇总），不是报错：
     // 只看 `loadFailed` 的话「公共资源」里会混进本人私有目录。落点不对也要回退。
     const landed =
@@ -3596,9 +3598,13 @@ const loadEntryRoot = (kind: "mine" | "pub", options: LoadOptions = {}) => {
             userWorkspaceRoot.value &&
               isWithinDirectory(currentPath.value, userWorkspaceRoot.value),
           )
-    if (!loadFailed.value && landed) return
-    if (kind === "mine") void load("", { preferUserRoot: true })
-    else void load("", { preferPublicRoot: true })
+    if (!loadFailed.value && landed) return outcome
+    const fallbackOptions: LoadOptions = {
+      syncUrl: options.syncUrl,
+      urlMode: options.urlMode,
+    }
+    if (kind === "mine") return load("", { ...fallbackOptions, preferUserRoot: true })
+    return load("", { ...fallbackOptions, preferPublicRoot: true })
   })
 }
 
@@ -6999,20 +7005,42 @@ const WORKSPACE_ROUTE_NAME = "WorkspaceManage"
 /**
  * 一次性文件深链参数 open_file：消费后立刻从地址栏移除，避免刷新时重复打开。
  */
-function clearInitialOpenFileQuery() {
-  if (!("open_file" in route.query)) return
+function clearInitialOpenFileQuery(): Promise<void> {
+  if (route.name !== WORKSPACE_ROUTE_NAME) return Promise.resolve()
+  if (!("open_file" in route.query)) return Promise.resolve()
   const { open_file: _openFile, ...nextQuery } = route.query
-  void router.replace({ query: nextQuery })
+  syncingUrlAddressCount += 1
+  return Promise.resolve(router.replace({ query: nextQuery }))
+    .then(
+      () => undefined,
+      () => undefined,
+    )
+    .finally(() => {
+      syncingUrlAddressCount = Math.max(0, syncingUrlAddressCount - 1)
+    })
 }
 
 function consumeInitialOpenFile(openFileRef: string) {
-  clearInitialOpenFileQuery()
+  if (route.name !== WORKSPACE_ROUTE_NAME) return
+  void clearInitialOpenFileQuery()
   const target = findWorkbenchTeamFile(items.value, openFileRef)
   if (!target) {
     showToast("未找到要打开的文件，请从目录中重新选择", "warning")
     return
   }
   handlePreview(target)
+}
+
+function attachInitialOpenFileConsumer(task: Promise<LoadOutcome>, openFileTarget: string) {
+  if (!openFileTarget) return
+  void task.then((outcome) => {
+    if (outcome === "stale") return
+    if (outcome !== "ok") {
+      void clearInitialOpenFileQuery()
+      return
+    }
+    consumeInitialOpenFile(openFileTarget)
+  })
 }
 
 /**
@@ -7022,18 +7050,22 @@ function consumeInitialOpenFile(openFileRef: string) {
  * `loadInner` 把地址栏改写成 `?ref=`）。两个参数同时存在时 ref 优先——与后端同口径。
  */
 watch(
-  () => [route.query.ref, route.query.path],
-  ([nextRef, nextPath]) => {
-    if (syncingUrlAddress) return
+  () => [route.query.ref, route.query.path, route.query.open_file],
+  ([nextRef, nextPath, nextOpenFile]) => {
+    if (isSyncingUrlAddress()) return
     // 离页（跳到别的路由）时 `route.query` 会整体变空，这不是「用户要在本页回到根目录」，
     // 而是一次多余的 `loadEntryRoot("mine")`——它会在离开动画期间再打一轮列表请求
     // （review P3#12）。用当前路由名判定，非本页就直接忽略。
     if (route.name !== WORKSPACE_ROUTE_NAME) return
+    const openFileTarget = typeof nextOpenFile === "string" ? nextOpenFile.trim() : ""
     const refTarget = typeof nextRef === "string" ? nextRef.trim() : ""
     if (refTarget) {
       // ref 里也可能是绝对路径（ref 表达不出来时写进去的那一种），交给 load 自己分辨。
       if (refTarget !== currentAddressToken.value) {
-        void load(refTarget, { syncUrl: false })
+        const loadingTask = load(refTarget, { syncUrl: false })
+        attachInitialOpenFileConsumer(loadingTask, openFileTarget)
+      } else if (openFileTarget) {
+        consumeInitialOpenFile(openFileTarget)
       }
       return
     }
@@ -7042,7 +7074,10 @@ watch(
       // 只认「已经是公共资源根视图」这一种情况；公共根的子目录（isPublicDir=true 但
       // isVirtualRoot=false）在浏览器后退到这里时必须真的回退，否则地址栏和列表对不上。
       if (!(isVirtualRoot.value && isPublicDir.value)) {
-        loadEntryRoot("pub", { syncUrl: false })
+        const loadingTask = loadEntryRoot("pub", { syncUrl: false })
+        attachInitialOpenFileConsumer(loadingTask, openFileTarget)
+      } else if (openFileTarget) {
+        consumeInitialOpenFile(openFileTarget)
       }
       return
     }
@@ -7050,14 +7085,20 @@ watch(
     const normCurrent = normalizeWorkspacePath(currentPath.value)
     if (!target) {
       if (isVirtualRoot.value || (userWorkspaceRoot.value && normCurrent !== normalizeWorkspacePath(userWorkspaceRoot.value))) {
-        loadEntryRoot("mine", { syncUrl: false })
+        const loadingTask = loadEntryRoot("mine", { syncUrl: false })
+        attachInitialOpenFileConsumer(loadingTask, openFileTarget)
+      } else if (openFileTarget) {
+        consumeInitialOpenFile(openFileTarget)
       }
       return
     }
     if (normTarget && normTarget !== normCurrent) {
       // 后退到一个老 `?path=` 记录：按 path 加载，成功后地址栏改写成 `?ref=`（replace，
       // 不额外压一条历史记录，否则前进/后退会在同一条路径上反复打转）。
-      void load(target, { urlMode: "replace" })
+      const loadingTask = load(target, { urlMode: "replace" })
+      attachInitialOpenFileConsumer(loadingTask, openFileTarget)
+    } else if (openFileTarget) {
+      consumeInitialOpenFile(openFileTarget)
     }
   },
 )
@@ -7081,26 +7122,20 @@ onMounted(() => {
     // 地址栏已经是 ref：直接按 ref 加载（replace，避免在历史里多压一条同样的记录）。
     // 首屏就失败（分享出去的目录已被删）时同样回「我的目录」，不至于停在空列表上。
     const initialLoad = load(initialRef, { urlMode: "replace", fallbackToHomeOnError: true })
-    if (initialOpenFile) {
-      void initialLoad.then((outcome) => {
-        if (outcome === "stale") return
-        if (outcome !== "ok") {
-          clearInitialOpenFileQuery()
-          return
-        }
-        consumeInitialOpenFile(initialOpenFile)
-      })
-    }
+    attachInitialOpenFileConsumer(initialLoad, initialOpenFile)
   } else if (initialPath === VIRTUAL_ROOT_URL_TOKEN) {
     // 老书签 `?path=__public__`：加载公共资源，成功后地址栏改写成 `?ref=pub`。
-    loadEntryRoot("pub", { urlMode: "replace" })
+    const initialLoad = loadEntryRoot("pub", { urlMode: "replace" })
+    attachInitialOpenFileConsumer(initialLoad, initialOpenFile)
   } else if (initialPath) {
     // 老书签 `?path=/app/data/...`：仍按原逻辑加载，成功后写回 `?ref=`（不 404）。
-    void load(initialPath, { urlMode: "replace", fallbackToHomeOnError: true })
+    const initialLoad = load(initialPath, { urlMode: "replace", fallbackToHomeOnError: true })
+    attachInitialOpenFileConsumer(initialLoad, initialOpenFile)
   } else {
     // 首屏直接落「我的目录」（`ref=mine`；老部署回退 `prefer=user_root`），
     // 公共目录走侧栏「公共资源」入口。
-    loadEntryRoot("mine", { urlMode: "replace" })
+    const initialLoad = loadEntryRoot("mine", { urlMode: "replace" })
+    attachInitialOpenFileConsumer(initialLoad, initialOpenFile)
   }
   void loadRecent()
   void refreshUsage()
@@ -7112,6 +7147,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  loadSeq += 1
   document.removeEventListener("click", onDocumentClick)
   document.removeEventListener("keydown", onGlobalKeydown)
   window.removeEventListener("workspace-row-actions-open", onRowActionsOpen)

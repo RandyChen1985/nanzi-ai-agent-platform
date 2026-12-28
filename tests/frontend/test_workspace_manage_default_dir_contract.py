@@ -19,7 +19,7 @@ def _read(path: Path) -> str:
 
 def test_page_mounts_into_private_workspace():
     text = _read(PAGE)
-    assert 'void load("", { preferUserRoot: true })' in text, "首屏必须声明 preferUserRoot"
+    assert 'preferUserRoot: true' in text and 'loadEntryRoot("mine"' in text, "首屏必须声明 preferUserRoot 回退与 mine 入口"
     assert 'if (options.preferUserRoot) params.prefer = "user_root"' in text
 
 
@@ -31,7 +31,7 @@ def test_page_keeps_public_resources_entry():
     # 空 path 是公共资源根的合法目标：navigate 不能再把空串当无效输入
     assert "if (path === null || path === undefined) return" in text
     assert 'if (link.preferPublic) {' in text
-    assert 'void load("", { preferPublicRoot: true })' in text
+    assert 'preferPublicRoot: true' in text and 'loadEntryRoot("pub")' in text
 
 
 def test_page_marks_public_view_readonly():

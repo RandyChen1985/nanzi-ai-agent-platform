@@ -363,6 +363,38 @@ def resolve_team_target(
 #: （最坏情况是刚切策略时有几条路径翻译不中，表现为明确的报错而不是写错位置）。
 _sandbox_roots_cache: dict[str, tuple[float, str, str]] = {}
 _SANDBOX_ROOTS_CACHE_TTL_SECONDS = 60.0
+_SANDBOX_ROOTS_CACHE_MAX_ENTRIES = 4096
+
+
+def _store_sandbox_roots_cache(
+    cache_key: str,
+    now: float,
+    logical_root: str,
+    team_root: str,
+) -> None:
+    """写入 ``_sandbox_roots_cache`` 并维持容量上限：先清过期项，仍超限则淘汰最旧项。"""
+    if (
+        cache_key not in _sandbox_roots_cache
+        and len(_sandbox_roots_cache) >= _SANDBOX_ROOTS_CACHE_MAX_ENTRIES
+    ):
+        expired_keys = [
+            key
+            for key, entry in _sandbox_roots_cache.items()
+            if (now - entry[0]) >= _SANDBOX_ROOTS_CACHE_TTL_SECONDS
+        ]
+        for key in expired_keys:
+            _sandbox_roots_cache.pop(key, None)
+        if len(_sandbox_roots_cache) >= _SANDBOX_ROOTS_CACHE_MAX_ENTRIES:
+            overflow = (
+                len(_sandbox_roots_cache) - _SANDBOX_ROOTS_CACHE_MAX_ENTRIES + 1
+            )
+            oldest_keys = sorted(
+                _sandbox_roots_cache.keys(),
+                key=lambda k: _sandbox_roots_cache[k][0],
+            )[:overflow]
+            for key in oldest_keys:
+                _sandbox_roots_cache.pop(key, None)
+    _sandbox_roots_cache[cache_key] = (now, logical_root, team_root)
 
 
 async def _sandbox_roots(user_info: dict[str, Any] | None = None) -> tuple[str, str]:
@@ -413,7 +445,7 @@ async def _sandbox_roots(user_info: dict[str, Any] | None = None) -> tuple[str, 
     except Exception:  # noqa: BLE001
         logger.debug("[copy_to_team_space] 读取团队挂载根失败，按 %s 兜底", CONTAINER_TEAM_ROOT, exc_info=True)
 
-    _sandbox_roots_cache[cache_key] = (now, logical_root, team_root)
+    _store_sandbox_roots_cache(cache_key, now, logical_root, team_root)
     return logical_root, team_root
 
 

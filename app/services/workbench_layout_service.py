@@ -14,8 +14,14 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.redis import get_redis
 from app.models.saved_report import PortalSavedReport, PortalSavedReportRun
 from app.models.workbench_layout import PortalWorkbenchLayout
+from app.services.workbench_personal_state_service import (
+    WIDGET_ID_RE,
+    mark_personal_widgets_expiring,
+    restore_personal_widgets_ttl,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +40,8 @@ MAX_WIDGET_HEIGHT_PX = 960
 ALLOWED_SPANS: Set[int] = {3, 4, 6, 8, 12}
 ALLOWED_KPI_ACCENTS: Set[str] = {"blue", "emerald", "amber", "violet"}
 ALLOWED_KPI_AGGREGATIONS: Set[str] = {"first", "last", "sum", "avg"}
+PERSONAL_STATE_WIDGET_TYPES: Set[str] = {"notes", "focus_countdown"}
+PERSONAL_WIDGET_ID_RE = WIDGET_ID_RE
 SHARE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 ALLOWED_WIDGET_TYPES: Set[str] = {
@@ -474,6 +482,9 @@ def normalize_and_validate_layout(
 
     normalized_views: List[Dict[str, Any]] = []
     seen_view_ids: Set[str] = set()
+    # 整份布局内全局去重 widget.id：个人卡片（notes / focus_countdown）的状态在 Redis 中
+    # 以 user_id + widget_id 为键隔离，若不同视图复用同一 widget_id 会导致数据串台。
+    seen_widget_ids: Set[str] = set()
 
     for v_idx, raw_view in enumerate(views):
         if not isinstance(raw_view, dict):
@@ -496,14 +507,22 @@ def normalize_and_validate_layout(
             raise WorkbenchLayoutValidationError(f"单个视图最多包含 {MAX_WIDGETS_PER_VIEW} 个组件")
 
         widgets: List[Dict[str, Any]] = []
-        seen_widget_ids: Set[str] = set()
         for w_idx, raw_widget in enumerate(raw_widgets):
             if not isinstance(raw_widget, dict):
                 raise WorkbenchLayoutValidationError("组件配置格式无效")
             w_type = _clean_text(raw_widget.get("type"), 32)
             if w_type not in ALLOWED_WIDGET_TYPES:
                 raise WorkbenchLayoutValidationError(f"不支持的组件类型：{w_type}")
-            w_id = _clean_text(raw_widget.get("id"), 64) or f"w-{w_type}-{w_idx + 1}"
+            raw_w_id = raw_widget.get("id")
+            raw_w_id_str = str(raw_w_id).strip() if raw_w_id is not None else ""
+            if w_type in PERSONAL_STATE_WIDGET_TYPES and raw_w_id_str:
+                if not PERSONAL_WIDGET_ID_RE.match(raw_w_id_str):
+                    raise WorkbenchLayoutValidationError(
+                        "个人卡片组件 ID 格式无效，仅支持字母、数字、下划线和连字符"
+                    )
+                w_id = raw_w_id_str
+            else:
+                w_id = _clean_text(raw_w_id, 64) or f"w-{w_type}-{w_idx + 1}"
             if w_id in seen_widget_ids:
                 # 只追加一次后缀会与用户自定义的 `xxx-2` 再次碰撞；循环找空位，
                 # 同时保证加后缀后仍不超过 64 字符。
@@ -629,6 +648,59 @@ def _is_lock_conflict_error(exc: Exception) -> bool:
         return True
     message = str(exc).lower()
     return "deadlock" in message or "lock wait timeout" in message
+
+
+def _extract_personal_widget_ids(views: Any) -> Set[str]:
+    """提取布局中所有个人状态卡片（notes / focus_countdown）的 widget_id 集合。"""
+    ids: Set[str] = set()
+    if not isinstance(views, (list, tuple)):
+        return ids
+    for view in views:
+        if not isinstance(view, dict):
+            continue
+        widgets = view.get("widgets")
+        if not isinstance(widgets, (list, tuple)):
+            continue
+        for widget in widgets:
+            if not isinstance(widget, dict):
+                continue
+            if widget.get("type") in PERSONAL_STATE_WIDGET_TYPES:
+                wid = _clean_text(widget.get("id"), 64)
+                if wid:
+                    ids.add(wid)
+    return ids
+
+
+async def _sync_personal_widget_ttls(
+    user_id: int,
+    *,
+    old_widget_ids: Set[str],
+    new_widget_ids: Set[str],
+) -> None:
+    """布局落库后 best-effort 同步个人卡片在 Redis 中的 TTL。
+
+    - 被移除的卡片设置 7 天短过期，既保留短期撤销/导入恢复窗口，又避免孤儿键永久堆积；
+    - 新出现（含恢复/导入）的卡片恢复 180 天长 TTL；
+    - Redis 不可用或执行失败仅记日志，绝不影响布局保存/重置主流程。
+    """
+    removed = old_widget_ids - new_widget_ids
+    restored = new_widget_ids - old_widget_ids
+    if not removed and not restored:
+        return
+    try:
+        redis = await get_redis()
+        if redis is None:
+            return
+        if removed:
+            await mark_personal_widgets_expiring(redis, user_id, removed)
+        if restored:
+            await restore_personal_widgets_ttl(redis, user_id, restored)
+    except Exception as exc:
+        logger.warning(
+            "同步工作台个人卡片 Redis TTL 失败（不影响布局主流程）user_id=%s: %s",
+            user_id,
+            exc,
+        )
 
 
 def _stored_layout_is_valid(row: Any) -> bool:
@@ -773,6 +845,7 @@ class WorkbenchLayoutService:
         now = datetime.now()
         requested_revision = int(expected_revision)
         inserted = False
+        old_personal_widget_ids: Set[str] = set()
         try:
             result = await db.execute(
                 select(PortalWorkbenchLayout)
@@ -783,6 +856,10 @@ class WorkbenchLayoutService:
             if row is not None and not _stored_layout_is_valid(row):
                 raise WorkbenchLayoutValidationError(
                     "工作台布局数据异常，请先恢复默认布局后再保存"
+                )
+            if row is not None and isinstance(row.layout_json, dict):
+                old_personal_widget_ids = _extract_personal_widget_ids(
+                    row.layout_json.get("views")
                 )
             if row is None:
                 if requested_revision != 0:
@@ -858,6 +935,12 @@ class WorkbenchLayoutService:
                 ) from exc
             raise
 
+        await _sync_personal_widget_ttls(
+            user_id,
+            old_widget_ids=old_personal_widget_ids,
+            new_widget_ids=_extract_personal_widget_ids(normalized["views"]),
+        )
+
         return {
             "customized": True,
             "storage_ready": True,
@@ -876,6 +959,7 @@ class WorkbenchLayoutService:
         user_id: int,
         expected_revision: int = 0,
     ) -> Dict[str, Any]:
+        old_personal_widget_ids: Set[str] = set()
         try:
             async with db.begin_nested():
                 result = await db.execute(
@@ -892,6 +976,10 @@ class WorkbenchLayoutService:
                     if _layout_revision(row) != int(expected_revision):
                         raise WorkbenchLayoutConflictError(
                             "工作台布局已被其他窗口或设备更新，请刷新页面获取最新布局后再试"
+                        )
+                    if isinstance(row.layout_json, dict):
+                        old_personal_widget_ids = _extract_personal_widget_ids(
+                            row.layout_json.get("views")
                         )
                     await db.delete(row)
                     await db.flush()
@@ -919,6 +1007,11 @@ class WorkbenchLayoutService:
             }
 
         views = build_default_views()
+        await _sync_personal_widget_ttls(
+            user_id,
+            old_widget_ids=old_personal_widget_ids,
+            new_widget_ids=_extract_personal_widget_ids(views),
+        )
         return {
             "customized": False,
             "storage_ready": True,

@@ -152,11 +152,38 @@ const inlineKind = computed<LogFilePreviewKind | 'unsupported'>(() => {
   return type as LogFilePreviewKind
 })
 
+/** 独立校验多文件 HTML 目录签名地址协议：仅允许同源 /api/ 相对路径或合法 http(s)://，拒绝控制字符、反斜杠、路径穿越及危险协议。 */
+const isSafeHtmlServeUrl = (url: string): boolean => {
+  if (!url || url.startsWith('//') || /[\u0000-\u001f\u007f]/.test(url)) return false
+  if (url.startsWith('/api/')) {
+    const withoutHash = url.split('#', 1)[0] || ''
+    const pathPart = withoutHash.split('?', 1)[0] || ''
+    if (pathPart.includes('\\')) return false
+    if (pathPart.split('/').some((segment) => segment === '..')) return false
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(pathPart)
+    } catch {
+      return false
+    }
+    if (/[\u0000-\u001f\u007f]/.test(decoded) || decoded.includes('\\')) return false
+    if (decoded.split('/').some((segment) => segment === '..')) return false
+    return decoded.startsWith('/api/')
+  }
+  if (!/^https?:\/\//i.test(url)) return false
+  try {
+    const parsed = new URL(url)
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname)
+  } catch {
+    return false
+  }
+}
+
 /** 多文件 HTML 的目录级预览地址；为空时保留 srcdoc 单文件回退。 */
 const htmlServeUrl = computed(() => {
   if (inlineKind.value !== 'html') return ''
   const url = String(props.payload?.serveUrl || '').trim()
-  return url && isLoadableUrl.value ? url : ''
+  return isSafeHtmlServeUrl(url) ? url : ''
 })
 
 const typeLabel = computed(() => TYPE_LABELS[inlineKind.value] || '文件')
@@ -216,6 +243,10 @@ const loadContent = async () => {
   const kind = inlineKind.value
   // Office 交给 DocumentViewer 自己取（它已处理 blob + 渲染器懒加载）
   if (kind === 'unsupported' || kind === 'document') return
+
+  // 多文件 HTML 直接使用目录级签名 iframe，不再发冗余的 /fs/preview 请求，
+  // 也避免续签 serveUrl 时闪烁 loading 遮罩或被报错态覆盖。
+  if (kind === 'html' && htmlServeUrl.value) return
 
   // data: URL 与跨域外部 http(s) 地址直接交给浏览器原生加载（避免无谓请求或 CORS 报错）
   if (isDataUrl.value || isExternalHttpUrl.value) return

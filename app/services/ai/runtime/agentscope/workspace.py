@@ -12104,6 +12104,7 @@ class _WorkspaceFileAccessNativeTool:
         try:
             from app.utils.fs_access import is_fs_admin, is_team_fs_path
             from app.utils.fs_versions import (
+                VersionSourceChangedError,
                 VersionsIOError,
                 VersionsPathError,
                 backup_team_file_before_overwrite,
@@ -12114,6 +12115,8 @@ class _WorkspaceFileAccessNativeTool:
             if getattr(self, "_fs_acl_refresh_failed", False) and not is_fs_admin(self._user_info):
                 return "写入失败：团队空间权限状态暂时无法核验，已中止写入以确保安全（请稍后重试）。"
             backup_team_file_before_overwrite(str(target))
+        except VersionSourceChangedError as exc:
+            return f"写入失败：{exc}（本次写入已放弃）"
         except VersionsPathError as exc:
             return f"写入失败：{exc}（本次写入已放弃）"
         except VersionsIOError as exc:
@@ -12145,8 +12148,28 @@ class _WorkspaceFileAccessNativeTool:
         if _is_team_scan_target(self.name, mapped_input, user_info=self._user_info):
             fallback = _python_glob_fallback if self.name == "Glob" else _python_grep_fallback
             return await asyncio.to_thread(fallback, mapped_input, user_info=self._user_info)
-        # 原生 Write/Edit 是团队文件最常见的覆盖入口：写之前先把旧内容留成历史副本，
-        # 备份失败就放弃本次写入（fail-closed），与 /fs/write、write_file、Office 写同口径。
+        # 原生 Write/Edit 是团队文件最常见的覆盖入口：与 /fs/write、apply_team_patch、
+        # copy_to_team_space、restore_file_version 共用路径级团队写锁，并在写前留历史副本。
+        team_write_target: str | None = None
+        if self.name in {"Write", "Edit"} and mapped_input.get("file_path"):
+            from app.utils.fs_access import is_team_fs_path
+
+            candidate_target = str(mapped_input["file_path"])
+            if is_team_fs_path(candidate_target):
+                team_write_target = candidate_target
+
+        if team_write_target is not None:
+            from app.utils.team_write_guard import team_file_write_lock
+
+            with team_file_write_lock(team_write_target):
+                backup_error = self._maybe_backup_team_file(mapped_input)
+                if backup_error:
+                    return backup_error
+                result = self._native_tool(**mapped_input)
+                if inspect.isawaitable(result):
+                    result = await result
+            return result
+
         backup_error = self._maybe_backup_team_file(mapped_input)
         if backup_error:
             return backup_error

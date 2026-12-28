@@ -52,6 +52,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import tempfile
 from datetime import datetime
 from typing import Iterable, Optional
@@ -100,6 +101,10 @@ class VersionNotFoundError(VersionsPathError):
 
 class VersionTooLargeError(VersionsPathError):
     """历史版本超出预览上限——端点映射 400 并提示下载后查看。"""
+
+
+class VersionSourceChangedError(ValueError):
+    """备份源文件在预检与备份之间发生变化、已消失、变成符号链接或非普通文件。"""
 
 
 class VersionsIOError(RuntimeError):
@@ -292,17 +297,57 @@ def _prune_versions(
     return removed
 
 
+def _resolve_source_path_without_following_leaf(path: str) -> str:
+    """规范化父目录路径但保留末段文件名不解引用，便于 ``O_NOFOLLOW`` 拦截末段软链。"""
+    from app.utils import fs_access
+
+    raw = str(path or "")
+    data_base = fs_access.get_data_base_dir()
+    if raw == "/app/data":
+        candidate = data_base
+    elif raw.startswith("/app/data/"):
+        candidate = os.path.join(data_base, raw.removeprefix("/app/data/"))
+    elif not os.path.isabs(raw):
+        candidate = os.path.join(data_base, raw)
+    else:
+        candidate = raw
+    candidate = os.path.normpath(os.path.abspath(candidate))
+    parent, leaf = os.path.split(candidate)
+    if not leaf or leaf in (".", ".."):
+        return canonical_fs_path(path)
+    return os.path.join(os.path.realpath(parent), leaf)
+
+
+def _space_root_for_unfollowed_path(open_path: str) -> Optional[str]:
+    """根据父目录已 realpath、末段未解引用的 ``open_path`` 归属到团队空间根。"""
+    team_root = canonical_fs_path(get_team_root())
+    if not open_path.startswith(team_root + os.sep):
+        return None
+    relative = os.path.relpath(open_path, team_root)
+    parts = [part for part in relative.split(os.sep) if part not in ("", ".")]
+    if len(parts) < 2 or any(part == ".." for part in parts):
+        return None
+    return os.path.join(team_root, parts[0])
+
+
 def backup_team_file_before_overwrite(
     path: str,
     *,
     max_versions: int = DEFAULT_MAX_VERSIONS_PER_FILE,
     protect: Optional[Iterable[str]] = None,
     prune: bool = True,
+    expected_stat: Optional[os.stat_result] = None,
+    nofollow: bool = True,
 ) -> Optional[str]:
     """覆盖写团队文件前，把现有内容复制一份历史；返回历史路径。
 
-    - 非团队路径 / 目标不存在 / 目标不是文件 → 返回 `None`（无需备份）；
-    - 目标在 `.versions` 里 → 抛 `VersionsPathError`（不允许写历史本身）；
+    - 非团队路径 / 目标不存在（未传 ``expected_stat``）/ 目标不是普通文件（未传 ``expected_stat``）
+      → 返回 ``None``（无需备份）；
+    - 目标在 ``.versions`` 里 → 抛 ``VersionsPathError``（不允许写历史本身）；
+    - 默认 ``nofollow=True`` 时以 ``O_RDONLY | O_NOFOLLOW`` 打开源文件并校验 ``S_ISREG``，
+      再直接从已验证 fd 拷贝到临时备份文件，避免按路径二次解析跟随软链；
+    - 传入 ``expected_stat`` 时额外核验 ``(st_dev, st_ino, st_size, st_mtime_ns)``，
+      不一致、文件消失或变为软链/非普通文件时抛 :class:`VersionSourceChangedError`；
     - 其它 IO 错误**向上抛**：调用方必须据此放弃写入（fail-closed），
       否则会留下无法回滚的覆盖。
     - ``prune=False`` 时只创建历史、不按上限清理旧历史：用于一次要备份多个文件的
@@ -311,84 +356,141 @@ def backup_team_file_before_overwrite(
     """
     if not path:
         return None
-    if is_versions_path(path):
+    open_path = _resolve_source_path_without_following_leaf(path)
+    if is_versions_path(path) or is_versions_path(open_path):
         raise VersionsPathError(
             "团队空间的历史副本目录（.versions）不可直接写入。"
         )
-    space_root = _space_root_for(path)
+    if nofollow:
+        space_root = _space_root_for_unfollowed_path(open_path)
+    else:
+        space_root = _space_root_for(path)
     if not space_root:
+        if expected_stat is not None:
+            raise VersionSourceChangedError(
+                "目标文件已不在当前团队空间内，无法备份"
+            )
         return None
-    canonical = canonical_fs_path(path)
-    if not os.path.isfile(canonical):
+
+    open_flags = os.O_RDONLY | (getattr(os, "O_NOFOLLOW", 0) if nofollow else 0)
+    target_to_open = open_path if nofollow else canonical_fs_path(path)
+    try:
+        src_fd = os.open(target_to_open, open_flags)
+    except FileNotFoundError as exc:
+        if expected_stat is not None:
+            raise VersionSourceChangedError("备份源文件已不存在，已中止备份。") from exc
         # 新建文件没有旧版本可留
         return None
+    except OSError as exc:
+        if nofollow and exc.errno == getattr(errno, "ELOOP", -1):
+            raise VersionSourceChangedError(
+                "备份源文件是符号链接，已中止备份。"
+            ) from exc
+        raise
 
-    versions_root = os.path.join(space_root, TEAM_VERSIONS_DIR_NAME)
-    os.makedirs(versions_root, mode=0o770, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    base_target = _version_target(versions_root, canonical, space_root, stamp)
-    parent, basename = _version_dir_and_basename(
-        versions_root, canonical, space_root
-    )
-    os.makedirs(parent, mode=0o770, exist_ok=True)
-
-    # 原子发布历史副本：先写完隐藏临时文件再通过 `os.link` 排他挂到最终名，
-    # 绝不在拷贝中途暴露 0 字节或半截的最终版本名（避免并发读到损坏的最新版）。
-    tmp_fd, tmp_path = tempfile.mkstemp(
-        dir=parent, prefix=_BACKUP_TMP_PREFIX, suffix=".tmp"
-    )
-    os.close(tmp_fd)
-    target = ""
     try:
-        shutil.copyfile(canonical, tmp_path)
-        shutil.copystat(canonical, tmp_path)
-        try:
-            os.chmod(tmp_path, 0o660)
-        except OSError:
-            pass
-
-        same_stamp_seqs = [
-            matched[1]
-            for matched in (
-                _match_version_name(basename, name)
-                for name in _safe_listdir(parent)
+        src_stat = os.fstat(src_fd)
+        if not stat.S_ISREG(src_stat.st_mode):
+            if expected_stat is not None:
+                raise VersionSourceChangedError(
+                    "备份源文件已不是普通文件，已中止备份。"
+                )
+            return None
+        if expected_stat is not None and (
+            src_stat.st_dev != expected_stat.st_dev
+            or src_stat.st_ino != expected_stat.st_ino
+            or src_stat.st_size != expected_stat.st_size
+            or src_stat.st_mtime_ns != expected_stat.st_mtime_ns
+        ):
+            raise VersionSourceChangedError(
+                "备份源文件在预检后已发生变化，已中止备份。"
             )
-            if matched is not None and matched[0] == stamp
-        ]
-        next_seq = (max(same_stamp_seqs) + 1) if same_stamp_seqs else 0
-        for seq in range(next_seq, _MAX_SAME_SECOND_VERSIONS):
-            candidate = base_target if seq == 0 else f"{base_target}-{seq}"
+
+        canonical = target_to_open if nofollow else canonical_fs_path(path)
+        versions_root = os.path.join(space_root, TEAM_VERSIONS_DIR_NAME)
+        os.makedirs(versions_root, mode=0o770, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        base_target = _version_target(versions_root, canonical, space_root, stamp)
+        parent, basename = _version_dir_and_basename(
+            versions_root, canonical, space_root
+        )
+        os.makedirs(parent, mode=0o770, exist_ok=True)
+
+        # 原子发布历史副本：直接从已验证的 src_fd 写入隐藏临时文件，再通过 `os.link`
+        # 排他挂到最终名，绝不在拷贝中途暴露 0 字节/半截版本名，也不再按路径跟随软链。
+        tmp_fd, tmp_path = tempfile.mkstemp(
+            dir=parent, prefix=_BACKUP_TMP_PREFIX, suffix=".tmp"
+        )
+        target = ""
+        try:
+            with os.fdopen(tmp_fd, "wb") as dst_handle:
+                tmp_fd = -1
+                with os.fdopen(src_fd, "rb") as src_handle:
+                    src_fd = -1
+                    shutil.copyfileobj(src_handle, dst_handle, length=1024 * 1024)
+                dst_handle.flush()
             try:
-                os.link(tmp_path, candidate)
-            except FileExistsError:
-                continue
-            except OSError as exc:
-                # 极少数不支持硬链的文件系统：降级为 O_EXCL 占位 + 替换
-                if exc.errno not in (
-                    errno.EPERM,
-                    errno.EXDEV,
-                    getattr(errno, "EOPNOTSUPP", 95),
-                    getattr(errno, "ENOTSUP", 45),
-                ):
-                    raise
+                os.utime(tmp_path, ns=(src_stat.st_atime_ns, src_stat.st_mtime_ns))
+            except OSError:
+                pass
+            try:
+                os.chmod(tmp_path, 0o660)
+            except OSError:
+                pass
+
+            same_stamp_seqs = [
+                matched[1]
+                for matched in (
+                    _match_version_name(basename, name)
+                    for name in _safe_listdir(parent)
+                )
+                if matched is not None and matched[0] == stamp
+            ]
+            next_seq = (max(same_stamp_seqs) + 1) if same_stamp_seqs else 0
+            for seq in range(next_seq, _MAX_SAME_SECOND_VERSIONS):
+                candidate = base_target if seq == 0 else f"{base_target}-{seq}"
                 try:
-                    fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o660)
+                    os.link(tmp_path, candidate)
                 except FileExistsError:
                     continue
-                os.close(fd)
-                os.replace(tmp_path, candidate)
-                tmp_path = ""
+                except OSError as exc:
+                    # 极少数不支持硬链的文件系统：降级为 O_EXCL 占位 + 替换
+                    if exc.errno not in (
+                        errno.EPERM,
+                        errno.EXDEV,
+                        getattr(errno, "EOPNOTSUPP", 95),
+                        getattr(errno, "ENOTSUP", 45),
+                    ):
+                        raise
+                    try:
+                        fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o660)
+                    except FileExistsError:
+                        continue
+                    os.close(fd)
+                    os.replace(tmp_path, candidate)
+                    tmp_path = ""
+                    target = candidate
+                    break
                 target = candidate
                 break
-            target = candidate
-            break
-        if not target:
-            raise OSError("无法为该文件分配唯一的历史副本名")
+            if not target:
+                raise OSError("无法为该文件分配唯一的历史副本名")
+        finally:
+            if tmp_fd >= 0:
+                try:
+                    os.close(tmp_fd)
+                except OSError:
+                    pass
+            if tmp_path:
+                try:
+                    if os.path.lexists(tmp_path):
+                        os.unlink(tmp_path)
+                except OSError:
+                    pass
     finally:
-        if tmp_path:
+        if src_fd >= 0:
             try:
-                if os.path.lexists(tmp_path):
-                    os.unlink(tmp_path)
+                os.close(src_fd)
             except OSError:
                 pass
 
@@ -560,41 +662,46 @@ def restore_file_version(path: str, version_id: str) -> dict[str, object]:
     备份会触发保留上限清理，满额时被删掉的可能正是用户要回滚的那一份
     （最旧的那份），先备份再读就会 100% 失败——而这恰恰是最需要回滚的场景。
     """
-    full = _resolve_version_file(path, version_id)
+    from app.utils.team_write_guard import team_file_write_lock
+
     canonical = canonical_fs_path(path)
-    if not os.path.isfile(canonical):
-        raise VersionNotFoundError("原文件已不存在，无法回滚（可先重新创建该文件）")
+    with team_file_write_lock(canonical):
+        full = _resolve_version_file(path, version_id)
+        if not os.path.isfile(canonical):
+            raise VersionNotFoundError("原文件已不存在，无法回滚（可先重新创建该文件）")
 
-    target_dir = os.path.dirname(canonical) or None
-    try:
-        fd, snapshot_path = tempfile.mkstemp(
-            dir=target_dir, prefix=_RESTORE_TMP_PREFIX, suffix=".tmp"
-        )
-        os.close(fd)
-    except OSError as exc:
-        raise VersionsIOError(f"回滚失败：无法创建临时文件（{exc}）") from exc
-
-    try:
-        shutil.copy2(full, snapshot_path)
-        previous = backup_team_file_before_overwrite(
-            canonical, protect=os.path.basename(full)
-        )
-        os.replace(snapshot_path, canonical)
-    except OSError as exc:
-        # 回滚失败时不要留下「备份了一版但没改成」的误导：报告原因即可，
-        # 备份本身无害（只是多一份历史）。
-        raise VersionsIOError(f"回滚失败：{exc}") from exc
-    finally:
+        target_dir = os.path.dirname(canonical) or None
         try:
-            if os.path.exists(snapshot_path):
-                os.remove(snapshot_path)
-        except OSError:
-            logger.debug("[fs_versions] 清理回滚临时文件失败: %s", snapshot_path, exc_info=True)
+            fd, snapshot_path = tempfile.mkstemp(
+                dir=target_dir, prefix=_RESTORE_TMP_PREFIX, suffix=".tmp"
+            )
+            os.close(fd)
+        except OSError as exc:
+            raise VersionsIOError(f"回滚失败：无法创建临时文件（{exc}）") from exc
 
-    try:
-        size = os.stat(canonical).st_size
-    except OSError:
-        size = 0
+        try:
+            shutil.copy2(full, snapshot_path)
+            previous = backup_team_file_before_overwrite(
+                canonical, protect=os.path.basename(full)
+            )
+            os.replace(snapshot_path, canonical)
+        except VersionSourceChangedError as exc:
+            raise VersionsIOError(f"回滚失败：{exc}") from exc
+        except OSError as exc:
+            # 回滚失败时不要留下「备份了一版但没改成」的误导：报告原因即可，
+            # 备份本身无害（只是多一份历史）。
+            raise VersionsIOError(f"回滚失败：{exc}") from exc
+        finally:
+            try:
+                if os.path.exists(snapshot_path):
+                    os.remove(snapshot_path)
+            except OSError:
+                logger.debug("[fs_versions] 清理回滚临时文件失败: %s", snapshot_path, exc_info=True)
+
+        try:
+            size = os.stat(canonical).st_size
+        except OSError:
+            size = 0
     logger.info(
         "[fs_versions] 已回滚 %s 到版本 %s（回滚前已备份为 %s）", canonical, version_id, previous
     )

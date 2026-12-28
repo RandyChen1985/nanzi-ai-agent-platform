@@ -135,6 +135,50 @@ def test_widgets_whose_header_holds_content_controls_keep_them_reachable():
     markdown = _read(WORKBENCH / "WorkbenchMarkdownNoteWidget.vue")
     assert "if (hidden && isEditing.value) toggleEdit()" in markdown
     assert "卡片头部已隐藏，可在「自定义工作台」恢复头部后编辑" in markdown
+    assert 'data-testid="markdown-hidden-header-edit-button"' in markdown
+    assert 'data-testid="markdown-hidden-header-save-button"' in markdown
+    assert "sm:opacity-0 sm:group-hover/md:opacity-100 sm:group-focus-within/md:opacity-100" in markdown
+    assert 'v-if="widget.hide_header && !isEditing"' in markdown
+
+    embed = _read(WORKBENCH / "WorkbenchEmbedWebWidget.vue")
+    assert 'data-testid="embed-hidden-header-actions"' in embed
+    assert 'data-testid="embed-hidden-header-floating-actions"' in embed
+
+    agents = _read(WORKBENCH / "WorkbenchAgents.vue")
+    assert "first:border-t-0" in agents
 
     multi_kpi = _read(WORKBENCH / "WorkbenchMultiKpiWidget.vue")
     assert 'props.widget.hide_header ? "请进入编辑模式配置" : "点击右上角配置"' in multi_kpi
+
+
+def test_top_bar_refresh_signal_propagates_to_self_fetching_widgets():
+    types = _read(ROOT / "frontend/src/types/workbench.ts")
+    page = _read(ROOT / "frontend/src/views/PersonalWorkbench.vue")
+
+    assert "WORKBENCH_REFRESH_TOKEN_KEY" in types
+    assert "provide(WORKBENCH_REFRESH_TOKEN_KEY" in page
+    assert "workbenchRefreshToken.value += 1" in page
+
+    for name in (
+        "WorkbenchAccessRequestsWidget.vue",
+        "WorkbenchFavoritesWidget.vue",
+        "WorkbenchTeamRecentWidget.vue",
+        "WorkbenchWorkspaceRecentWidget.vue",
+        "WorkbenchMemoryPinWidget.vue",
+        "WorkbenchInboxWidget.vue",
+    ):
+        source = _read(WORKBENCH / name)
+        assert "inject(WORKBENCH_REFRESH_TOKEN_KEY" in source, f"{name} 必须订阅顶栏刷新信号"
+
+    # 收件箱与个人记忆卡片必须防并发乱序，且收件箱失败时保留旧列表
+    inbox = _read(WORKBENCH / "WorkbenchInboxWidget.vue")
+    assert "let loadSeq = 0" in inbox
+    assert "if (seq !== loadSeq) return" in inbox
+    assert "onBeforeUnmount(() => {" in inbox
+    assert "items.value = []" not in inbox.split("catch", 1)[1].split("finally", 1)[0]
+    assert "errorMsg" in inbox
+
+    memory = _read(WORKBENCH / "WorkbenchMemoryPinWidget.vue")
+    assert "let loadSeq = 0" in memory
+    assert "if (seq !== loadSeq) return" in memory
+    assert "onBeforeUnmount(() => {" in memory

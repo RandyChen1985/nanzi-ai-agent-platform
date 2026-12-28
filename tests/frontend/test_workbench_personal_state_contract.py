@@ -153,7 +153,61 @@ def test_cross_tab_account_change_reloads_workbench_state():
     page = _read("frontend/src/views/PersonalWorkbench.vue")
 
     assert "workbenchIdentity" in page
+    assert "let establishedIdentity: string | null = workbenchIdentity.value" in page
+    assert "if (identity === null) return" in page
+    assert "if (identity !== establishedIdentity)" in page
     assert "window.location.reload()" in page
+
+
+def test_personal_state_clears_on_logout_handles_404_and_throttles_background_refresh():
+    state = _read("frontend/src/composables/useWorkbenchPersonalState.ts")
+    session = _read("frontend/src/utils/userSession.ts")
+    notes = _read("frontend/src/components/workbench/WorkbenchNotesWidget.vue")
+    focus = _read("frontend/src/components/workbench/WorkbenchFocusCountdownWidget.vue")
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+    layout = _read("frontend/src/composables/useWorkbenchLayout.ts")
+
+    # 登出清理作废在途 GET/POST 请求并彻底清空内存缓存与已落库 ID 集合
+    assert "export function clearWorkbenchPersonalStates(" in state
+    assert "export function setPersistedPersonalWidgetIds(" in state
+    assert "export function pruneWorkbenchPersonalStates(" in state
+    assert "let invalidated = false" in state
+    assert "invalidated = true" in state
+    assert "if (invalidated) return false" in state
+    assert "if (invalidated) return" in state
+    assert "personalStates.clear()" in state
+    assert "persistedPersonalWidgetIds.clear()" in state
+    assert "hasSyncedPersistedWidgetIds = false" in state
+    assert "clearWorkbenchPersonalStates()" in session
+
+    # 精准区分编辑态未落库 404 vs 已落库卡片真 404，并支持 409 冲突自动刷新最新快照
+    assert "export async function reloadAllWorkbenchPersonalStates(" in state
+    assert "err?.response?.status === 404" in state
+    assert "hasSyncedPersistedWidgetIds" in state
+    assert "!persistedPersonalWidgetIds.has(widgetId)" in state
+    assert "state.unpersisted = true" in state
+    assert "state.unpersisted = false" in state
+    assert "err?.response?.status === 409" in state
+    assert "preserveError: true" in state
+    assert "setPersistedPersonalWidgetIds(collectPersonalWidgetIds(" in layout
+    assert "pruneWorkbenchPersonalStates(alivePersonalIds)" in page
+    assert "reloadAllWorkbenchPersonalStates(alivePersonalIds)" in page
+
+    # 自动刷新 3 秒冷却节流，且后台刷新不清空列表也不禁用输入框
+    assert "AUTO_REFRESH_COOLDOWN_MS = 3000" in state
+    assert "lastRefreshAt" in state
+    assert "personal.loading ? [] :" not in notes
+    assert "personal.loading ? [] :" not in focus
+    assert "personal.pending || (!personal.loaded && personal.loading)" in notes
+    assert "personal.pending || (!personal.loaded && personal.loading)" in focus
+
+    # 编辑态专注时长随草稿/撤销栈同步，发 PUT /layout 前剥离，并按保存后位置映射解析服务端改名后的 ID
+    assert "_draft_focus_minutes" in page
+    assert "stripPersonalDraftConfig" in layout
+    assert "capturePendingFocusDurationTargets()" in page
+    assert "views.value[entry.viewIndex]?.widgets[entry.widgetIndex]" in page
+    assert '"/api/portal/workbench/personal-state/actions"' in page
+    assert 'kind: "focus_set_duration"' in page
 
 
 def test_corrupt_my_template_is_marked_and_not_selectable():

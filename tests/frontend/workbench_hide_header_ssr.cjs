@@ -204,6 +204,12 @@ const filledPayload = {
     ...markdownProps,
     widget: { ...markdownProps.widget, hide_header: true },
   });
+  const markdownFilledHidden = await render(MarkdownNoteWidget, {
+    widget: widget("markdown-filled", "markdown_note", "看板说明示例", {
+      hide_header: true,
+      config: { content: "### 公告\n- 本周发布" },
+    }),
+  });
 
   const multiKpiProps = {
     widget: widget("multi-kpi", "multi_kpi", "多指标卡片", {
@@ -256,7 +262,9 @@ const filledPayload = {
         markdownAvoidsDeadEditPromptWhenHeaderHidden:
           markdown.includes("点击右上角「编辑」") &&
           !markdownHidden.includes("点击右上角「编辑」") &&
-          markdownHidden.includes("卡片头部已隐藏，可在「自定义工作台」恢复头部后编辑"),
+          markdownHidden.includes("卡片头部已隐藏，可在「自定义工作台」恢复头部后编辑") &&
+          markdownHidden.includes('data-testid="markdown-hidden-header-edit-button"') &&
+          markdownFilledHidden.includes('data-testid="markdown-hidden-header-edit-button"'),
         multiKpiAvoidsDeadConfigPromptWhenHeaderHidden:
           multiKpi.includes("点击右上角配置") &&
           !multiKpiHidden.includes("点击右上角配置") &&

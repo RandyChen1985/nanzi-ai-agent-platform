@@ -611,6 +611,8 @@
       :preset-key="presetConfirmKey"
       :view-name="activeView.name"
       :widget-count="activeView.widgets.length"
+      :can-create-view="canCreateView"
+      :max-views="WORKBENCH_MAX_VIEWS"
       @close="closePresetConfirm"
       @replace="handleReplaceWithPreset"
       @create-new="handleCreateNewViewFromPreset"
@@ -621,6 +623,8 @@
       :views="views"
       :active-view-id="activeView.id"
       :default-view-id="layout.default_view_id ?? null"
+      :can-create-view="canCreateView"
+      :max-views="WORKBENCH_MAX_VIEWS"
       @close="viewManagerOpen = false"
       @switch="handleViewManagerSwitch"
       @rename="renameView"
@@ -656,7 +660,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue"
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router"
 import axios from "@/utils/axios"
 import ConfirmModal from "@/components/ConfirmModal.vue"
@@ -673,8 +677,12 @@ import SkillGalleryPanel from "@/components/skill-gallery/SkillGalleryPanel.vue"
 
 import { useWorkbenchCatalogCounts } from "@/composables/useWorkbenchCatalogCounts"
 import { useWorkbenchHome } from "@/composables/useWorkbenchHome"
-import { useWorkbenchLayout } from "@/composables/useWorkbenchLayout"
-import { getWorkbenchPersonalState } from "@/composables/useWorkbenchPersonalState"
+import { stripPersonalDraftConfig, useWorkbenchLayout } from "@/composables/useWorkbenchLayout"
+import {
+  getWorkbenchPersonalState,
+  pruneWorkbenchPersonalStates,
+  reloadAllWorkbenchPersonalStates,
+} from "@/composables/useWorkbenchPersonalState"
 import { useWorkbenchTemplates } from "@/composables/useWorkbenchTemplates"
 import { useToast } from "@/composables/useToast"
 import { useBranding } from "@/composables/useBranding"
@@ -695,18 +703,22 @@ import {
   openPortalInboxPanel,
 } from "@/constants/personalResources"
 import type { FileShareItem } from "@/api/fileShare"
-import { mergeFavoritesIntoQuickLinks } from "@/utils/workbenchFavoriteLinks"
-import type {
-  WorkbenchAgent,
-  WorkbenchHomePayload,
-  WorkbenchItem,
-  WorkbenchPersonalResource,
-  WorkbenchQuickLinkItem,
-  WorkbenchScenario,
-  WorkbenchTemplate,
-  WorkbenchView,
-  WorkbenchWidget,
-  WorkbenchWidgetType,
+import {
+  isSafeWorkbenchQuickLinkUrl,
+  mergeFavoritesIntoQuickLinks,
+} from "@/utils/workbenchFavoriteLinks"
+import {
+  WORKBENCH_REFRESH_TOKEN_KEY,
+  type WorkbenchAgent,
+  type WorkbenchHomePayload,
+  type WorkbenchItem,
+  type WorkbenchPersonalResource,
+  type WorkbenchQuickLinkItem,
+  type WorkbenchScenario,
+  type WorkbenchTemplate,
+  type WorkbenchView,
+  type WorkbenchWidget,
+  type WorkbenchWidgetType,
 } from "@/types/workbench"
 
 const router = useRouter()
@@ -805,17 +817,29 @@ const {
 } = useWorkbenchLayout()
 const { userInfo } = useUser()
 
+const workbenchRefreshToken = ref(0)
+provide(WORKBENCH_REFRESH_TOKEN_KEY, workbenchRefreshToken)
+
+const canCreateView = computed(() => views.value.length < WORKBENCH_MAX_VIEWS)
+
 // 同源的另一标签页可以切换登录身份。Cookie 是共享的，本页内存里的布局、草稿、
 // 模板和个人状态却都属于旧 user；不重载就会把旧账号内容显示/写入新账号。
+// 记录最近一次已确立的非空用户 ID：首屏水合（null -> "1"）与同页登出（"1" -> null）不重载，
+// 跨标签页「登出 → 换号登录」（"1" -> null -> "2"）会立即触发重载防串号。
 const workbenchIdentity = computed(() => {
   const raw = userInfo.value?.user_id ?? userInfo.value?.id
   return raw === null || raw === undefined || String(raw).trim() === "" ? null : String(raw)
 })
-let lastWorkbenchIdentity = workbenchIdentity.value
+let establishedIdentity: string | null = workbenchIdentity.value
 watch(workbenchIdentity, (identity) => {
-  if (identity === lastWorkbenchIdentity) return
-  lastWorkbenchIdentity = identity
-  window.location.reload()
+  if (identity === null) return
+  if (establishedIdentity === null) {
+    establishedIdentity = identity
+    return
+  }
+  if (identity !== establishedIdentity) {
+    window.location.reload()
+  }
 })
 
 const { showToast } = useToast()
@@ -859,6 +883,13 @@ let configSaveSeq = 0
 // 编辑态的新卡片/新副本要等布局保存成功后才落库；在此之前先记住用户改的时长，
 // 保存成功后再下发，避免服务端的 widget 归属校验把一次合法的编辑判成 404。
 const pendingFocusDurations = new Map<string, number>()
+interface PendingFocusDurationTarget {
+  viewIndex: number
+  widgetIndex: number
+  fallbackId: string
+  minutes: number
+}
+let pendingFocusDurationTargets: PendingFocusDurationTarget[] = []
 
 const newViewModalOpen = ref(false)
 const resetConfirmOpen = ref(false)
@@ -911,6 +942,7 @@ async function refreshCurrent() {
     return
   }
   if (activeTab.value !== 'square') {
+    workbenchRefreshToken.value += 1
     await Promise.all([refresh(), loadReportMetrics()])
     return
   }
@@ -1036,12 +1068,35 @@ function onSelectCatalogType(type: WorkbenchWidgetType) {
   }
 }
 
+function readDraftFocusMinutes(widget: WorkbenchWidget | null | undefined): number | undefined {
+  const raw = widget?.config?._draft_focus_minutes
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return undefined
+  const rounded = Math.round(raw)
+  return rounded >= 5 && rounded <= 90 ? rounded : undefined
+}
+
+function syncPendingFocusDurationsFromViews() {
+  pendingFocusDurations.clear()
+  for (const view of views.value) {
+    for (const widget of view.widgets) {
+      if (widget.type !== "focus_countdown") continue
+      const minutes = readDraftFocusMinutes(widget)
+      if (minutes !== undefined) {
+        pendingFocusDurations.set(widget.id, minutes)
+      }
+    }
+  }
+}
+
 function openWidgetConfig(widget: WorkbenchWidget) {
   configSaveSeq += 1
   const focusState =
     widget.type === "focus_countdown" ? getWorkbenchPersonalState(widget.id) : undefined
   const focusMinutes =
-    pendingFocusDurations.get(widget.id) ?? focusState?.focus.duration_minutes ?? 25
+    readDraftFocusMinutes(widget) ??
+    pendingFocusDurations.get(widget.id) ??
+    focusState?.focus.duration_minutes ??
+    25
   focusDurationBaseline.value = widget.type === "focus_countdown" ? focusMinutes : null
   configuringWidget.value =
     widget.type === "focus_countdown"
@@ -1103,9 +1158,20 @@ async function onSaveWidgetConfig(nextWidget: WorkbenchWidget) {
   }
   if (saveSeq !== configSaveSeq) return
 
+  const existingWidget = activeView.value.widgets.find((item) => item.id === nextWidget.id)
+  const existingDraftMinutes = isFocusWidget ? readDraftFocusMinutes(existingWidget) : undefined
+  let personalConfig: Record<string, unknown> = {}
+  if (isFocusWidget && editing.value) {
+    if (durationChanged) {
+      personalConfig = { _draft_focus_minutes: minutes }
+    } else if (existingDraftMinutes !== undefined) {
+      personalConfig = { _draft_focus_minutes: existingDraftMinutes }
+    }
+  }
+
   const widgetToPersist =
     nextWidget.type === "focus_countdown" || nextWidget.type === "notes"
-      ? { ...nextWidget, config: {} }
+      ? { ...nextWidget, config: personalConfig }
       : nextWidget
   if (configuringIsNew.value) {
     addWidget(widgetToPersist)
@@ -1136,6 +1202,7 @@ function handleReplaceWithPreset() {
   if (!key) return
   presetConfirmKey.value = null
   applyPresetToActiveView(key)
+  syncPendingFocusDurationsFromViews()
   showToast({ title: "已替换当前视图（可撤销）", type: "success" })
 }
 
@@ -1154,6 +1221,11 @@ function uniqueNewViewName(base: string): string {
 async function handleCreateNewViewFromPreset() {
   const key = presetConfirmKey.value
   if (!key) return
+  if (views.value.length >= WORKBENCH_MAX_VIEWS) {
+    presetConfirmKey.value = null
+    showToast({ title: `最多允许创建 ${WORKBENCH_MAX_VIEWS} 个工作台视图`, type: "warning" })
+    return
+  }
   const meta = WORKBENCH_PRESET_OPTIONS.find((opt) => opt.key === key)
   presetConfirmKey.value = null
   const name = uniqueNewViewName(meta?.defaultViewName || meta?.name || "新视图")
@@ -1167,12 +1239,14 @@ async function handleCreateNewViewFromPreset() {
 function handleUndo() {
   if (!canUndo.value) return
   undo()
+  syncPendingFocusDurationsFromViews()
   showToast({ title: "已撤销", type: "info" })
 }
 
 function handleRedo() {
   if (!canRedo.value) return
   redo()
+  syncPendingFocusDurationsFromViews()
   showToast({ title: "已重做", type: "info" })
 }
 
@@ -1221,6 +1295,7 @@ async function handleRestoreLocalDraft() {
   const wasStale = localDraftStale.value
   const restored = await restoreLocalDraft()
   if (!restored) return
+  syncPendingFocusDurationsFromViews()
   showToast({
     title: "已恢复本机草稿",
     description: wasStale ? "已覆盖服务器上更新的版本，保存布局后才会写入" : "继续编辑并点「保存布局」后才会写入服务器",
@@ -1299,24 +1374,27 @@ function closeResetBackupModal() {
 
 function handleResetCurrentView() {
   resetActiveViewToDefault()
+  syncPendingFocusDurationsFromViews()
   resetBackupOpen.value = false
   showToast({ title: "已重置当前视图（可撤销，保存后生效）", type: "success" })
 }
 
 function handleResetAllViews() {
   resetAllViewsToDefault()
+  syncPendingFocusDurationsFromViews()
   resetBackupOpen.value = false
   showToast({ title: "已重置全部工作台（可撤销，保存后生效）", type: "success" })
 }
 
 function handleExportLayout() {
+  const sanitizedViews = stripPersonalDraftConfig(views.value)
   const payload = {
     format: "workbench-layout",
     version: 1,
     exported_at: new Date().toISOString(),
     active_view_id: layout.value.active_view_id,
     default_view_id: layout.value.default_view_id ?? null,
-    views: views.value,
+    views: sanitizedViews,
   }
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" })
   const url = URL.createObjectURL(blob)
@@ -1379,6 +1457,7 @@ async function handleImportLayoutFile(event: Event) {
       validated.default_view_id === undefined ? parsed.defaultViewId : validated.default_view_id,
     )
     if (!ok) throw new Error("请先进入编辑态再导入")
+    syncPendingFocusDurationsFromViews()
     resetBackupOpen.value = false
     showToast({ title: "已导入布局 · 可撤销，保存后生效", type: "success" })
   } catch (err: any) {
@@ -1388,10 +1467,46 @@ async function handleImportLayoutFile(event: Event) {
   }
 }
 
+function capturePendingFocusDurationTargets() {
+  syncPendingFocusDurationsFromViews()
+  const targets: PendingFocusDurationTarget[] = []
+  views.value.forEach((view, viewIndex) => {
+    view.widgets.forEach((widget, widgetIndex) => {
+      if (widget.type !== "focus_countdown") return
+      const minutes = readDraftFocusMinutes(widget) ?? pendingFocusDurations.get(widget.id)
+      if (minutes !== undefined) {
+        targets.push({
+          viewIndex,
+          widgetIndex,
+          fallbackId: widget.id,
+          minutes,
+        })
+      }
+    })
+  })
+  pendingFocusDurationTargets = targets
+}
+
+function collectAlivePersonalWidgetIds(): string[] {
+  const ids: string[] = []
+  for (const view of views.value) {
+    for (const widget of view.widgets) {
+      if (widget.type === "notes" || widget.type === "focus_countdown") {
+        ids.push(widget.id)
+      }
+    }
+  }
+  return ids
+}
+
 async function handleSaveLayout() {
+  capturePendingFocusDurationTargets()
   const ok = await saveEditMode()
   if (ok) {
+    const alivePersonalIds = collectAlivePersonalWidgetIds()
+    pruneWorkbenchPersonalStates(alivePersonalIds)
     const focusSaved = await flushPendingFocusDurations()
+    void reloadAllWorkbenchPersonalStates(alivePersonalIds)
     if (focusSaved) {
       showToast({ title: "布局已保存", type: "success" })
     } else {
@@ -1400,12 +1515,17 @@ async function handleSaveLayout() {
         type: "warning",
       })
     }
+  } else {
+    pendingFocusDurationTargets = []
   }
 }
 
 async function handleResetLayout() {
   const ok = await resetLayoutToDefault()
-  if (ok) pendingFocusDurations.clear()
+  if (ok) {
+    pendingFocusDurations.clear()
+    pendingFocusDurationTargets = []
+  }
   // 成功/失败都关掉确认框：失败信息在页面横幅里，不能继续被弹窗挡住。
   resetConfirmOpen.value = false
   return ok
@@ -1413,23 +1533,53 @@ async function handleResetLayout() {
 
 function handleCancelEditMode() {
   pendingFocusDurations.clear()
+  pendingFocusDurationTargets = []
   cancelEditMode()
 }
 
 async function flushPendingFocusDurations(): Promise<boolean> {
-  if (pendingFocusDurations.size === 0) return true
+  const capturedTargets = pendingFocusDurationTargets
+  pendingFocusDurationTargets = []
+  if (capturedTargets.length === 0 && pendingFocusDurations.size === 0) return true
   const widgetIds = new Set(
     views.value.flatMap((view) => view.widgets.map((widget) => widget.id)),
   )
-  const entries = [...pendingFocusDurations.entries()]
+  const resolvedEntries: Array<[string, number]> = []
+  if (capturedTargets.length > 0) {
+    for (const entry of capturedTargets) {
+      const positioned = views.value[entry.viewIndex]?.widgets[entry.widgetIndex]
+      const targetId =
+        positioned && positioned.type === "focus_countdown"
+          ? positioned.id
+          : widgetIds.has(entry.fallbackId)
+            ? entry.fallbackId
+            : ""
+      if (targetId) resolvedEntries.push([targetId, entry.minutes])
+    }
+  } else {
+    for (const [widgetId, minutes] of pendingFocusDurations.entries()) {
+      if (widgetIds.has(widgetId)) resolvedEntries.push([widgetId, minutes])
+    }
+  }
   pendingFocusDurations.clear()
   let allSaved = true
-  for (const [widgetId, minutes] of entries) {
-    if (!widgetIds.has(widgetId)) continue
+  for (const [widgetId, minutes] of resolvedEntries) {
     const widgetState = getWorkbenchPersonalState(widgetId)
     if (!widgetState) {
-      showToast({ title: "专注卡片状态不存在，时长未保存", type: "warning" })
-      allSaved = false
+      try {
+        await axios.post("/api/portal/workbench/personal-state/actions", {
+          widget_id: widgetId,
+          kind: "focus_set_duration",
+          minutes,
+        })
+      } catch (err: any) {
+        const detail = err?.response?.data?.detail
+        showToast({
+          title: typeof detail === "string" && detail.trim() ? detail : "修改专注时长失败，请稍后重试",
+          type: "error",
+        })
+        allSaved = false
+      }
       continue
     }
     if (!widgetState.loaded) await widgetState.load()
@@ -1466,7 +1616,10 @@ function confirmDeleteActiveView() {
   const deleted = deleteView(targetId)
   deleteConfirmOpen.value = false
   pendingDeleteViewId.value = null
-  if (deleted && target) showToast({ title: `已删除视图「${target.name}」（可撤销）`, type: "success" })
+  if (deleted) {
+    syncPendingFocusDurationsFromViews()
+    if (target) showToast({ title: `已删除视图「${target.name}」（可撤销）`, type: "success" })
+  }
 }
 
 function handleBeforeUnload(event: BeforeUnloadEvent) {
@@ -1572,6 +1725,10 @@ function openNewViewModal() {
     showToast({ title: "请先选择上方的「恢复草稿」或「丢弃草稿」", type: "warning" })
     return
   }
+  if (views.value.length >= WORKBENCH_MAX_VIEWS) {
+    showToast({ title: `最多允许创建 ${WORKBENCH_MAX_VIEWS} 个工作台视图`, type: "warning" })
+    return
+  }
   newViewModalOpen.value = true
   void loadMyWorkbenchTemplates()
 }
@@ -1628,7 +1785,8 @@ async function handleSaveAsMyTemplate() {
   }
   saveTemplateSubmitting.value = true
   try {
-    await saveMyWorkbenchTemplate(name, activeView.value.widgets)
+    const sanitizedWidgets = stripPersonalDraftConfig([activeView.value])[0]?.widgets ?? []
+    await saveMyWorkbenchTemplate(name, sanitizedWidgets)
     saveTemplateOpen.value = false
     showToast({ title: "已存为我的模板", description: "新建视图时选「我的模板」即可复用", type: "success" })
   } catch (err: any) {
@@ -1823,11 +1981,21 @@ async function importFavoriteLinks(links: WorkbenchQuickLinkItem[]) {
 }
 
 function navigateQuickLink(url: string, newTab: boolean) {
-  if (newTab || /^https?:\/\//i.test(url) || url.startsWith("/s/") || url.startsWith("/share/")) {
-    window.open(url, "_blank", "noopener,noreferrer")
+  const trimmed = String(url || "").trim()
+  if (!isSafeWorkbenchQuickLinkUrl(trimmed)) {
+    showToast({ title: "链接地址不安全或格式无效，已拦截跳转", type: "error" })
     return
   }
-  router.push(url)
+  if (
+    newTab ||
+    /^https?:\/\//i.test(trimmed) ||
+    trimmed.startsWith("/s/") ||
+    trimmed.startsWith("/share/")
+  ) {
+    window.open(trimmed, "_blank", "noopener,noreferrer")
+    return
+  }
+  router.push(trimmed)
 }
 
 function openAgent(agent: WorkbenchAgent) {

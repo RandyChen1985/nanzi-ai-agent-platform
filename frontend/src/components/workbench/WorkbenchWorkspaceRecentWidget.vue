@@ -148,12 +148,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
 import { listFileShares, type FileShareItem } from "@/api/fileShare"
 import { isTeamRootEntry } from "@/utils/workspaceTeamRoot"
 import { formatWorkbenchRelativeTime } from "@/utils/workbenchDisplay"
-import type { WorkbenchWidget } from "@/types/workbench"
+import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
 interface WorkspaceEntry {
   name: string
@@ -180,6 +180,7 @@ const shares = ref<FileShareItem[]>([])
 const files = ref<WorkspaceEntry[]>([])
 const copiedId = ref("")
 let copyTimer: ReturnType<typeof setTimeout> | null = null
+let loadSeq = 0
 
 function formatMtime(mtime?: number): string {
   if (!mtime || !Number.isFinite(mtime)) return ""
@@ -223,12 +224,14 @@ async function copyShareUrl(item: FileShareItem) {
 }
 
 async function loadAll() {
+  const seq = ++loadSeq
   loading.value = true
   try {
     const [shareRes, fileRes] = await Promise.allSettled([
       listFileShares({ include_revoked: false }),
       axios.get("/api/v1/chat/fs/list", { params: { ref: "mine", prefer: "user_root" } }),
     ])
+    if (seq !== loadSeq) return
     if (shareRes.status === "fulfilled") {
       shares.value = shareRes.value.items || []
     }
@@ -241,8 +244,15 @@ async function loadAll() {
         : []
     }
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
+}
+
+const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)
+if (refreshToken) {
+  watch(refreshToken, () => {
+    void loadAll()
+  })
 }
 
 onMounted(() => {
@@ -250,6 +260,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  loadSeq += 1
   if (copyTimer !== null) {
     clearTimeout(copyTimer)
     copyTimer = null

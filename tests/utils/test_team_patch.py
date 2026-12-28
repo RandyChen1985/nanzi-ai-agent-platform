@@ -204,3 +204,60 @@ def test_null_only_change_is_reported_as_unchanged():
     assert result.changed is False
     assert result.added_lines == 1
     assert result.removed_lines == 1
+
+
+def test_team_write_guard_extension_and_control_char_helpers():
+    """高危扩展名（含尾随点/空白/大小写）与控制字符判定共享函数保持单一口径。"""
+    from app.utils.team_write_guard import (
+        forbidden_extension_for_name,
+        has_control_chars,
+        is_forbidden_team_extension,
+    )
+
+    for bad in ("a.exe", "a.EXE.", "a.php . .", "run.BAT ", "x.cmd.."):
+        assert is_forbidden_team_extension(bad) is True, bad
+        assert forbidden_extension_for_name(bad) in {".exe", ".php", ".bat", ".cmd"}
+
+    for ok in ("report.md", "script.py", "archive.tar.gz", "notes.txt."):
+        assert is_forbidden_team_extension(ok) is False, ok
+        assert forbidden_extension_for_name(ok) is None
+
+    for ctrl in ("bad\nname.txt", "a\x00b", "tab\tfile", "bell\x07", "del\x7f"):
+        assert has_control_chars(ctrl) is True, repr(ctrl)
+    for clean in ("正常文件名.md", "report-2026_v1.txt", "a b.md"):
+        assert has_control_chars(clean) is False, clean
+
+
+def test_team_file_write_lock_serializes_and_cleans_up_refcount(tmp_path):
+    """路径级写互斥锁确保并发串行、退出后释放锁表项且不污染目标业务目录。"""
+    import threading
+    import time
+
+    from app.utils import team_write_guard
+
+    target = tmp_path / "doc.md"
+    target.write_text("init", encoding="utf-8")
+    active = 0
+    max_active = 0
+    guard = threading.Lock()
+
+    def worker():
+        nonlocal active, max_active
+        with team_write_guard.team_file_write_lock(str(target)):
+            with guard:
+                active += 1
+                max_active = max(max_active, active)
+            time.sleep(0.03)
+            with guard:
+                active -= 1
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+        assert not t.is_alive()
+
+    assert max_active == 1
+    assert team_write_guard._TEAM_WRITE_LOCKS == {}
+    assert [p.name for p in tmp_path.iterdir()] == ["doc.md"]

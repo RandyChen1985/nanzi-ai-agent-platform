@@ -761,3 +761,177 @@ def test_deferred_prune_keeps_history_beyond_limit_until_called(space):
     assert os.path.basename(backup_path) in {
         item["version_id"] for item in after_prune
     }
+
+
+def test_backup_rejects_symlink_by_default_with_nofollow(space, tmp_path):
+    """默认 nofollow=True：团队路径末段为符号链接时必须拒绝跟随，不能把外部文件拷进 .versions。"""
+    from app.utils.fs_versions import (
+        VersionSourceChangedError,
+        backup_team_file_before_overwrite,
+        list_file_versions,
+    )
+
+    slug, sample_target = space()
+    external_secret = tmp_path / "external_secret.txt"
+    external_secret.write_text("SECRET-CONTENT", encoding="utf-8")
+    symlink_path = os.path.join(os.path.dirname(sample_target), "leak.txt")
+    os.symlink(str(external_secret), symlink_path)
+
+    with pytest.raises(VersionSourceChangedError, match="符号链接"):
+        backup_team_file_before_overwrite(symlink_path)
+    assert list_file_versions(symlink_path) == []
+
+    # 指向同空间内普通文件的软链同样必须被 nofollow 拦截（既不给 alias 建副本，也不给原文件加副本）
+    before_count = len(list_file_versions(sample_target, limit=100))
+    internal_link = os.path.join(os.path.dirname(sample_target), "alias.txt")
+    os.symlink(sample_target, internal_link)
+    with pytest.raises(VersionSourceChangedError, match="符号链接"):
+        backup_team_file_before_overwrite(internal_link)
+    assert len(list_file_versions(sample_target, limit=100)) == before_count
+    assert not any(
+        name.startswith("alias.txt.")
+        for name in os.listdir(_versions_dir(sample_target))
+    )
+
+
+def test_backup_validates_expected_stat_and_rejects_modified_or_missing_source(space):
+    """传入 expected_stat 时：匹配则正常备份，文件被改写或被删除则抛 VersionSourceChangedError。"""
+    from app.utils.fs_versions import (
+        VersionSourceChangedError,
+        backup_team_file_before_overwrite,
+        list_file_versions,
+    )
+
+    _slug, target = space()
+    st_before = os.lstat(target)
+    versions_before = len(list_file_versions(target, limit=100))
+
+    # stat 匹配：正常备份
+    created = backup_team_file_before_overwrite(target, expected_stat=st_before)
+    assert created is not None and os.path.isfile(created)
+    assert len(list_file_versions(target, limit=100)) == versions_before + 1
+
+    # 内容被修改（size 改变）：抛 VersionSourceChangedError，不新增备份
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write("修改后的更长正文内容")
+    with pytest.raises(VersionSourceChangedError, match="发生变化"):
+        backup_team_file_before_overwrite(target, expected_stat=st_before)
+    assert len(list_file_versions(target, limit=100)) == versions_before + 1
+
+    # 文件被删除：抛 VersionSourceChangedError
+    os.unlink(target)
+    with pytest.raises(VersionSourceChangedError, match="已不存在"):
+        backup_team_file_before_overwrite(target, expected_stat=st_before)
+
+
+def test_backup_raises_when_parent_escaped_team_space_with_expected_stat(space, tmp_path):
+    """父目录被替换为指向团队空间外部的软链且传了 expected_stat 时，必须抛 VersionSourceChangedError 而非静默 None。"""
+    from app.utils.fs_versions import (
+        VersionSourceChangedError,
+        backup_team_file_before_overwrite,
+    )
+
+    _slug, target = space()
+    st_before = os.lstat(target)
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    outside_file = outside_dir / os.path.basename(target)
+    outside_file.write_text("outside", encoding="utf-8")
+
+    parent_dir = os.path.dirname(target)
+    moved_parent = parent_dir + "-moved"
+    os.rename(parent_dir, moved_parent)
+    os.symlink(str(outside_dir), parent_dir, target_is_directory=True)
+    try:
+        with pytest.raises(VersionSourceChangedError, match="不在当前团队空间内"):
+            backup_team_file_before_overwrite(target, expected_stat=st_before)
+    finally:
+        os.unlink(parent_dir)
+        os.rename(moved_parent, parent_dir)
+
+
+def test_restore_file_version_maps_source_changed_to_versions_io_error(space, monkeypatch):
+    """restore_file_version 遇到 VersionSourceChangedError 时必须映射为 VersionsIOError。"""
+    from app.utils import fs_versions
+
+    _slug, target = space()
+    oldest = fs_versions.list_file_versions(target)[-1]
+
+    def raise_changed(*args, **kwargs):
+        raise fs_versions.VersionSourceChangedError("源文件变为符号链接")
+
+    monkeypatch.setattr(fs_versions, "backup_team_file_before_overwrite", raise_changed)
+    with pytest.raises(fs_versions.VersionsIOError) as excinfo:
+        fs_versions.restore_file_version(target, oldest["version_id"])
+    assert isinstance(excinfo.value.__cause__, fs_versions.VersionSourceChangedError)
+
+
+@pytest.mark.asyncio
+async def test_fs_endpoints_map_version_source_changed_to_409(space, monkeypatch):
+    """/fs/write 与 /fs/versions/restore 遇到 VersionSourceChangedError 时均返回 HTTP 409。"""
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints import fs as fs_endpoint
+    from app.utils import fs_versions
+
+    slug, target = space()
+    writer = _user_info(slug, "write")
+    oldest = fs_versions.list_file_versions(target)[-1]
+
+    def raise_changed(*args, **kwargs):
+        raise fs_versions.VersionSourceChangedError("目标文件已变为符号链接")
+
+    monkeypatch.setattr(fs_versions, "backup_team_file_before_overwrite", raise_changed)
+
+    with pytest.raises(HTTPException) as write_exc:
+        await fs_endpoint.write_file(
+            fs_endpoint.FileWriteRequest(path=target, content="新内容"),
+            user_info=writer,
+            db=None,  # type: ignore[arg-type]
+        )
+    assert write_exc.value.status_code == 409
+
+    with pytest.raises(HTTPException) as restore_exc:
+        await fs_endpoint.restore_file_version(
+            fs_endpoint.VersionRestoreRequest(
+                path=target, version_id=str(oldest["version_id"])
+            ),
+            user_info=writer,
+        )
+    assert restore_exc.value.status_code == 409
+
+
+def test_team_write_lock_hardening_uid_dir_reentrant_and_symlink_fallback(
+    tmp_path, monkeypatch, caplog
+):
+    """验证锁目录 UID 隔离、同线程 RLock 可重入不死锁、多文件排序锁及异常锁目录降级 warning。"""
+    from app.utils import team_write_guard
+
+    lock_dir = team_write_guard._team_write_lock_dir()
+    if hasattr(os, "getuid"):
+        assert lock_dir.endswith(f"nanzi-team-write-locks-{os.getuid()}")
+
+    file_a = str(tmp_path / "a.txt")
+    file_b = str(tmp_path / "b.txt")
+
+    # 同线程嵌套加锁不自死锁
+    with team_write_guard.team_file_write_lock(file_a):
+        with team_write_guard.team_file_write_lock(file_a):
+            with team_write_guard.team_files_write_lock([file_b, file_a]):
+                pass
+    assert team_write_guard._TEAM_WRITE_LOCKS == {}
+
+    # 锁目录被预置成符号链接时拒绝跟随并记录 warning 降级为进程内锁
+    real_dir = tmp_path / "real-lock-target"
+    real_dir.mkdir()
+    symlink_lock_dir = tmp_path / "evil-lock-dir"
+    symlink_lock_dir.symlink_to(real_dir, target_is_directory=True)
+    monkeypatch.setattr(
+        team_write_guard, "_team_write_lock_dir", lambda: str(symlink_lock_dir)
+    )
+    caplog.set_level("WARNING")
+    with team_write_guard.team_file_write_lock(file_a):
+        pass
+    assert list(real_dir.iterdir()) == [], "严禁跟随锁目录软链在目标目录创建锁文件"
+    assert "符号链接" in caplog.text
+    assert team_write_guard._TEAM_WRITE_LOCKS == {}

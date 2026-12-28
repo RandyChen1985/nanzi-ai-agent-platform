@@ -2147,21 +2147,6 @@ async def write_file(
     if len(encoded) > MAX_WRITE_BYTES:
         raise HTTPException(status_code=400, detail="文件内容过大，超过写入上限。")
 
-    # 团队空间：覆盖写会永久丢掉旧内容（回收站只兜住「删除」）。与 AI 侧同口径，
-    # 覆盖前留一份历史到 `.versions`；备份失败就放弃写入（fail-closed）。
-    if is_team_fs_path(writable_path):
-        from app.utils.fs_versions import VersionsPathError, backup_team_file_before_overwrite
-
-        try:
-            await run_in_threadpool(backup_team_file_before_overwrite, writable_path)
-        except VersionsPathError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
-        except OSError as exc:
-            raise HTTPException(
-                status_code=500,
-                detail=f"无法保留覆盖前的历史副本，已放弃本次写入: {exc}",
-            ) from exc
-
     def _write_text_sync() -> os.stat_result:
         # 原子覆写（同目录临时文件 + os.replace）：避免磁盘满、IO 异常或并发读时，
         # 原地 `open(..., "wb")` 截断导致原文件永久清零或读到半截内容。
@@ -2198,10 +2183,43 @@ async def write_file(
                 except OSError:
                     pass
 
-    try:
-        stat = await run_in_threadpool(_write_text_sync)
-    except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"写入文件失败: {exc}") from exc
+    # 团队空间：覆盖写会永久丢掉旧内容（回收站只兜住「删除」）。与 AI 侧同口径，
+    # 在路径级团队写锁保护下「覆盖前留历史 → 原子落盘」；备份失败就放弃写入（fail-closed）。
+    if is_team_fs_path(writable_path):
+        from app.utils.fs_versions import (
+            VersionSourceChangedError,
+            VersionsPathError,
+            backup_team_file_before_overwrite,
+        )
+        from app.utils.team_write_guard import team_file_write_lock
+
+        def _backup_and_write_team_sync() -> os.stat_result:
+            with team_file_write_lock(writable_path):
+                try:
+                    backup_team_file_before_overwrite(writable_path)
+                except VersionSourceChangedError as exc:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"目标文件在备份前发生变化或为符号链接，已放弃本次写入: {exc}",
+                    ) from exc
+                except VersionsPathError as exc:
+                    raise HTTPException(status_code=403, detail=str(exc)) from exc
+                except OSError as exc:
+                    raise HTTPException(
+                        status_code=500,
+                        detail=f"无法保留覆盖前的历史副本，已放弃本次写入: {exc}",
+                    ) from exc
+                try:
+                    return _write_text_sync()
+                except OSError as exc:
+                    raise HTTPException(status_code=500, detail=f"写入文件失败: {exc}") from exc
+
+        stat = await run_in_threadpool(_backup_and_write_team_sync)
+    else:
+        try:
+            stat = await run_in_threadpool(_write_text_sync)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"写入文件失败: {exc}") from exc
 
     _invalidate_usage_cache(writable_path)
     return StandardResponse(
@@ -2432,6 +2450,7 @@ async def restore_file_version(
 ):
     from app.utils.fs_versions import (
         VersionNotFoundError,
+        VersionSourceChangedError,
         VersionsIOError,
         VersionsPathError,
         restore_file_version as _restore,
@@ -2442,7 +2461,11 @@ async def restore_file_version(
         result = await run_in_threadpool(_restore, normalized, body.version_id)
     except VersionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except VersionSourceChangedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except VersionsIOError as exc:
+        if isinstance(exc.__cause__, VersionSourceChangedError):
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         # 回滚中途的磁盘失败必须报 500：报 404 会让用户以为「历史被清理了」，
         # 而真实原因是写不进去（磁盘满 / 权限 / 并发删除）。
         raise HTTPException(status_code=500, detail=str(exc)) from exc

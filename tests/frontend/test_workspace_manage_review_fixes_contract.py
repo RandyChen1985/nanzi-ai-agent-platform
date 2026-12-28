@@ -151,3 +151,19 @@ def test_page_persists_type_filter_with_other_prefs():
     # 偏好项统一走一个 watch 落盘（此前两个 watch 会互相覆盖同一个 localStorage 键）
     assert "watch([viewMode, sortBy, sortDir, typeFilter, showHidden], persistPrefs)" in src
     assert "typeFilter: typeFilter.value" in src
+
+
+def test_page_guards_open_file_query_race_and_entry_branches():
+    src = _read(PAGE)
+    assert "let syncingUrlAddressCount = 0" in src
+    assert "const isSyncingUrlAddress = () => syncingUrlAddressCount > 0" in src
+    assert "if (isSyncingUrlAddress()) return" in src
+    assert "await syncAddressToUrl(mode)" in src
+    clear_idx = src.index("function clearInitialOpenFileQuery()")
+    clear_block = src[clear_idx : clear_idx + 600]
+    assert "syncingUrlAddressCount += 1" in clear_block
+    assert "syncingUrlAddressCount = Math.max(0, syncingUrlAddressCount - 1)" in clear_block
+    assert "function attachInitialOpenFileConsumer(" in src
+    mounted_idx = src.index("onMounted(() => {")
+    mounted_block = src[mounted_idx : mounted_idx + 1800]
+    assert mounted_block.count("attachInitialOpenFileConsumer(") >= 4

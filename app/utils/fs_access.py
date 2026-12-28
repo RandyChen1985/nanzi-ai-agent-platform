@@ -715,8 +715,10 @@ def is_runtime_path_writable(
         if len(parts) >= 2 and _is_team_trash_rel("/".join(parts[1:])):
             return False
         if is_fs_admin(user_info):
-            # 与 HTTP 侧 `is_path_writable()` 的 admin 分支对齐（见 is_runtime_path_allowed）
-            return True
+            # 与 HTTP 侧 `is_path_writable()` 的 admin 分支对齐（见 is_runtime_path_allowed），
+            # 放行具体团队空间子路径与已存在的团队空间根目录 `data/team/<slug>`（供 Office
+            # 文档写工具校验 target_dir），同时禁止在团队总根 `data/team/` 下直接建普通文件。
+            return len(parts) >= 2 or os.path.isdir(normalized)
         return _team_permission(normalized, user_info) == "write"
     private_root = get_user_private_workspace_root(user_info)
     if not private_root:

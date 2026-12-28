@@ -12,6 +12,7 @@ import {
   snapWorkbenchHeightToTrack,
 } from "@/utils/workbenchHeightTrack"
 import { useUser } from "@/composables/useUser"
+import { setPersistedPersonalWidgetIds } from "@/composables/useWorkbenchPersonalState"
 import { validateWorkbenchViewsForRestore } from "@/utils/workbenchLayoutRestore"
 import type {
   WorkbenchLayoutPayload,
@@ -23,6 +24,29 @@ import type {
 
 function cloneViews(views: WorkbenchView[]): WorkbenchView[] {
   return JSON.parse(JSON.stringify(views))
+}
+
+export function stripPersonalDraftConfig(views: WorkbenchView[]): WorkbenchView[] {
+  return views.map((view) => ({
+    ...view,
+    widgets: view.widgets.map((widget) =>
+      widget.type === "focus_countdown" || widget.type === "notes"
+        ? { ...widget, config: {} }
+        : widget,
+    ),
+  }))
+}
+
+function collectPersonalWidgetIds(views: WorkbenchView[]): string[] {
+  const ids: string[] = []
+  for (const view of views) {
+    for (const widget of view.widgets) {
+      if (widget.type === "notes" || widget.type === "focus_countdown") {
+        ids.push(widget.id)
+      }
+    }
+  }
+  return ids
 }
 
 function withNormalizedHeightTracks(payload: WorkbenchLayoutPayload): WorkbenchLayoutPayload {
@@ -173,12 +197,20 @@ export function useWorkbenchLayout() {
     return JSON.stringify({ views, active: activeViewId, default: defaultViewId ?? null })
   }
 
-  function rollbackUnsavedLayout(payloadViews: WorkbenchView[], payloadActiveId: string) {
+  function rollbackUnsavedLayout(
+    payloadViews: WorkbenchView[],
+    payloadActiveId: string,
+    payloadDefaultViewId: string | null = null,
+  ) {
     const saved = lastSavedLayout.value
     if (!saved || editing.value) return
     // 只有当前本地状态仍等于失败请求提交的那一份才回滚，避免盖掉用户更新一次的修改。
-    const current = JSON.stringify({ views: layout.value.views, active: layout.value.active_view_id })
-    const sent = JSON.stringify({ views: payloadViews, active: payloadActiveId })
+    const current = layoutFingerprint(
+      layout.value.views,
+      layout.value.active_view_id,
+      layout.value.default_view_id ?? null,
+    )
+    const sent = layoutFingerprint(payloadViews, payloadActiveId, payloadDefaultViewId ?? null)
     if (current !== sent) return
     layout.value = {
       ...layout.value,
@@ -424,6 +456,17 @@ export function useWorkbenchLayout() {
     },
   )
 
+  const currentUserId = computed(() => {
+    const id = userInfo.value?.user_id ?? userInfo.value?.id
+    return id === null || id === undefined || String(id).trim() === "" ? null : String(id)
+  })
+
+  watch(currentUserId, (next, prev) => {
+    if (!prev && next && !editing.value) {
+      readLocalDraft()
+    }
+  })
+
   readLocalDraft()
 
   onScopeDispose(() => {
@@ -436,7 +479,9 @@ export function useWorkbenchLayout() {
     // 不把最后 350ms 的自动保存留在已被清理的定时器里。
     if (persistTimer !== null) {
       cancelScheduledPersist()
-      void persistLayout()
+      if (userInfo.value && !layoutLoadFailed.value) {
+        void persistLayout()
+      }
     }
   })
 
@@ -520,6 +565,7 @@ export function useWorkbenchLayout() {
           layoutLoadFailed.value = false
           captureSavedLayout()
           lastSavedBaselineSeq = persistSeq
+          setPersistedPersonalWidgetIds(collectPersonalWidgetIds(loaded.views))
         }
       } else {
         layoutLoadFailed.value = true
@@ -559,7 +605,7 @@ export function useWorkbenchLayout() {
         active_view_id: payloadActiveId,
         // 空字符串表示“取消固定的默认视图”；null/省略在服务端表示沿用历史值。
         default_view_id: payloadDefaultViewId ?? "",
-        views: payloadViews,
+        views: stripPersonalDraftConfig(payloadViews),
         revision: layout.value.revision,
       })
       const data = response.data?.data as WorkbenchLayoutPayload | undefined
@@ -570,6 +616,7 @@ export function useWorkbenchLayout() {
       if (validData && seq >= lastSavedBaselineSeq) {
         lastSavedBaselineSeq = seq
         captureSavedLayout(data!)
+        setPersistedPersonalWidgetIds(collectPersonalWidgetIds(data!.views))
         acceptedBaseline = true
       }
       // 服务端确认的新修订号必须立即并入本地基线：即使这次响应因为保存期间
@@ -637,7 +684,7 @@ export function useWorkbenchLayout() {
         // 后面还有排队保存时不能回滚：下一笔用的是入队时的新快照，回滚会把它们的输入
         // 改成旧布局，接着“保存成功”反而把旧布局固化下来。
         if (pendingPersistTasks <= 1) {
-          rollbackUnsavedLayout(payloadViews, payloadActiveId)
+          rollbackUnsavedLayout(payloadViews, payloadActiveId, payloadDefaultViewId ?? null)
           if (!editing.value) {
             // 最终失败后不能假装还是已加载状态：像加载失败一样暂停保存/编辑，
             // 让用户用「重试加载布局」拿到服务端基线后再继续，同时保留这条错误提示。
@@ -757,6 +804,12 @@ export function useWorkbenchLayout() {
   const saveEditMode = async (): Promise<boolean> => {
     const outcome = await persistLayout()
     if (outcome === "saved") {
+      // 兜底剥离内存中可能残留的个人卡片草稿字段（如 _draft_focus_minutes）
+      layout.value = {
+        ...layout.value,
+        views: stripPersonalDraftConfig(layout.value.views),
+      }
+      setPersistedPersonalWidgetIds(collectPersonalWidgetIds(layout.value.views))
       draftSnapshot.value = null
       draftActiveViewId.value = ""
       draftDefaultViewId.value = null
@@ -822,6 +875,7 @@ export function useWorkbenchLayout() {
       layoutLoadFailed.value = false
       captureSavedLayout()
       lastSavedBaselineSeq = persistSeq
+      setPersistedPersonalWidgetIds(collectPersonalWidgetIds(layout.value.views))
       await loadReportMetrics()
       return true
     } catch (err: any) {

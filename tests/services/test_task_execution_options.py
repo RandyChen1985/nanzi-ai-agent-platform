@@ -11,14 +11,25 @@ from app.services.task_execution_options import (
 
 
 def test_normalize_approval_mode_defaults_to_unattended():
+    class _BlankStrObject:
+        def __str__(self) -> str:
+            return "   "
+
     assert normalize_approval_mode(None) == "unattended"
     assert normalize_approval_mode("ASK") == "ask"
+    assert normalize_approval_mode("  Allow  ") == "allow"
     assert normalize_approval_mode("unattended") == "unattended"
     assert normalize_approval_mode("") == "unattended"
-    # 有值但非法不能落到最松的新默认值，回退到更安全的 ask。
+    assert normalize_approval_mode("   ") == "unattended"
+    assert normalize_approval_mode(None, default="allow") == "allow"
+    assert normalize_approval_mode("   ", default="allow") == "allow"
+    # 有值但非法（含所有非字符串脏值）不能落到最松的新默认值，显式回退到更安全的 ask。
     assert normalize_approval_mode("bogus") == "ask"
     assert normalize_approval_mode(False) == "ask"
     assert normalize_approval_mode(0) == "ask"
+    assert normalize_approval_mode([]) == "ask"
+    assert normalize_approval_mode({}) == "ask"
+    assert normalize_approval_mode(_BlankStrObject()) == "ask"
 
 
 def test_permission_options_from_task_config():

@@ -2,6 +2,7 @@
 import { useRouter, useRoute } from "vue-router";
 import { computed, ref, onMounted, onUnmounted, onErrorCaptured, watch, nextTick } from "vue";
 import axios from "../utils/axios";
+import { isAuthError, isAuthExpired, onAuthExpired } from "../utils/authSessionEvents";
 import Toast from "../components/Toast.vue";
 import { useBranding } from "../composables/useBranding";
 import { useAppTheme } from "../composables/useAppTheme";
@@ -578,6 +579,10 @@ onMounted(async () => {
 let onlineUsersSeq = 0;
 
 const fetchOnlineUsers = async () => {
+  if (isAuthExpired()) {
+    stopOnlineUsersRefresh();
+    return;
+  }
   const seq = ++onlineUsersSeq;
   onlineUsersLoading.value = true;
   onlineUsersError.value = false;
@@ -589,6 +594,10 @@ const fetchOnlineUsers = async () => {
       onlineUsers.value = response.data.users || [];
     }
   } catch (e) {
+    if (isAuthError(e)) {
+      stopOnlineUsersRefresh();
+      return;
+    }
     if (seq !== onlineUsersSeq) return;
     console.error("Failed to fetch online users", e);
     onlineUsersError.value = true;
@@ -602,7 +611,12 @@ const ONLINE_USERS_REFRESH_INTERVAL_MS = 60_000;
 
 const startOnlineUsersRefresh = () => {
   stopOnlineUsersRefresh();
+  if (isAuthExpired()) return;
   onlineUsersRefreshTimer = setInterval(() => {
+    if (isAuthExpired()) {
+      stopOnlineUsersRefresh();
+      return;
+    }
     // 标签页不可见时跳过本轮，避免无意义的后台请求
     if (document.visibilityState === "hidden") return;
     void fetchOnlineUsers();
@@ -774,9 +788,11 @@ const handleEscape = (e: KeyboardEvent) => {
 };
 
 let stopChunkFallbackListener: (() => void) | null = null;
+let unsubscribeAuthExpired: (() => void) | null = null;
 
 onMounted(() => {
   document.addEventListener("keydown", handleEscape);
+  unsubscribeAuthExpired = onAuthExpired(stopOnlineUsersRefresh);
   stopChunkFallbackListener = onChunkRecoveryFallback(({ message }) => {
     routeChunkError.value = true;
     routeRenderError.value = message;
@@ -786,6 +802,8 @@ onMounted(() => {
 onUnmounted(() => {
   document.removeEventListener("keydown", handleEscape);
   window.removeEventListener("user-info-updated", handleUserInfoUpdated);
+  unsubscribeAuthExpired?.();
+  unsubscribeAuthExpired = null;
   stopOnlineUsersRefresh();
   stopChunkFallbackListener?.();
   stopChunkFallbackListener = null;

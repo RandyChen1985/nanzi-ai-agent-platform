@@ -93,9 +93,9 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from "vue"
+import { inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
-import type { WorkbenchWidget } from "@/types/workbench"
+import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
 interface MemoryPair {
   key: string
@@ -111,13 +111,16 @@ const unavailable = ref(false)
 const errorMsg = ref("")
 const newKey = ref("")
 const newVal = ref("")
+let loadSeq = 0
 
 async function loadMemory() {
+  const seq = ++loadSeq
   loading.value = true
   errorMsg.value = ""
   unavailable.value = false
   try {
     const res = await axios.get("/api/portal/memory/my/ltm")
+    if (seq !== loadSeq) return
     const data = res.data?.data || {}
     // ltm_service.fetch_memory 直接返回 Dict[str, str]；仅当嵌套子对象存在时才取子对象，防键名冲突
     const prefs =
@@ -132,10 +135,11 @@ async function loadMemory() {
       entries.value = []
     }
   } catch (err: any) {
+    if (seq !== loadSeq) return
     unavailable.value = true
     errorMsg.value = err?.response?.data?.detail || "个人长期记忆服务未开启或暂不可用"
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -165,7 +169,18 @@ async function deletePref(key: string) {
   }
 }
 
+const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)
+if (refreshToken) {
+  watch(refreshToken, () => {
+    void loadMemory()
+  })
+}
+
 onMounted(() => {
   void loadMemory()
+})
+
+onBeforeUnmount(() => {
+  loadSeq += 1
 })
 </script>

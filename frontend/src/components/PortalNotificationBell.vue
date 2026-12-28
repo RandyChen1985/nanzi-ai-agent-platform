@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import axios from "../utils/axios";
+import { isAuthError, isAuthExpired, onAuthExpired, onAuthRestored } from "../utils/authSessionEvents";
 import CanvasMarkdownRenderer from "./embed/CanvasMarkdownRenderer.vue";
 import {
   createSavedReportOpenRequest,
@@ -54,6 +55,9 @@ const deleteError = ref("");
 const detailItem = ref<any | null>(null);
 let unreadTimer: ReturnType<typeof setInterval> | null = null;
 let listTimer: ReturnType<typeof setInterval> | null = null;
+let authStopped = false;
+let unsubscribeAuthExpired: (() => void) | null = null;
+let unsubscribeAuthRestored: (() => void) | null = null;
 
 const isSavedReportNotification = (item: any) => {
   const meta = item?.metadata || {};
@@ -140,10 +144,35 @@ const goToTaskCenter = async () => {
 const detailContent = computed(() => String(detailItem.value?.content || ""));
 
 const detailCopied = ref(false);
-const closeNotifications = () => {
-  open.value = false;
+const stopUnreadPolling = () => {
+  if (unreadTimer) clearInterval(unreadTimer);
+  unreadTimer = null;
+};
+const stopListPolling = () => {
   if (listTimer) clearInterval(listTimer);
   listTimer = null;
+};
+const stopAllPolling = () => {
+  stopUnreadPolling();
+  stopListPolling();
+};
+const haltPollingForAuthExpired = () => {
+  authStopped = true;
+  stopAllPolling();
+};
+const resetPollingForAuthRestored = () => {
+  authStopped = false;
+  if (!isModalVariant.value && !document.hidden) {
+    startUnreadPolling();
+  }
+};
+const canPoll = () => !authStopped && !isAuthExpired();
+
+const closeNotifications = () => {
+  open.value = false;
+  stopListPolling();
+  // modal 变体只在打开时刷新，关闭后必须确保不残留任何未读轮询定时器
+  if (isModalVariant.value) stopUnreadPolling();
 };
 
 const closeDetail = () => {
@@ -165,18 +194,34 @@ const copyDetailContent = async () => {
 };
 
 const fetchUnreadCount = async () => {
-  const res = await axios.get("/api/portal/inbox/unread-count");
-  unreadCount.value = Number(res.data?.data?.count || 0);
+  if (!canPoll()) return;
+  try {
+    const res = await axios.get("/api/portal/inbox/unread-count");
+    unreadCount.value = Number(res.data?.data?.count || 0);
+  } catch (error) {
+    if (isAuthError(error)) {
+      haltPollingForAuthExpired();
+      return;
+    }
+    throw error;
+  }
 };
 const fetchNotifications = async (silent = false) => {
+  if (!canPoll()) return;
   if (!silent) loading.value = true;
   try {
     const res = await axios.get("/api/portal/inbox", { params: { limit: 30 } });
     notifications.value = res.data?.data || [];
+  } catch (error) {
+    if (isAuthError(error)) {
+      haltPollingForAuthExpired();
+      return;
+    }
+    throw error;
   } finally { if (!silent) loading.value = false; }
 };
 const refreshNotifications = async (silent = false) => {
-  if (refreshing.value || document.hidden) return;
+  if (refreshing.value || document.hidden || !canPoll()) return;
   refreshing.value = true;
   try {
     await Promise.all([fetchNotifications(silent), fetchUnreadCount()]);
@@ -185,35 +230,39 @@ const refreshNotifications = async (silent = false) => {
   }
 };
 const startUnreadPolling = () => {
-  if (unreadTimer) clearInterval(unreadTimer);
-  unreadTimer = null;
-  if (document.hidden) return;
+  stopUnreadPolling();
+  // modal 变体仅在打开弹层时走 listTimer，禁止开启常驻未读数轮询（否则 Embed 场景关闭后仍会每 60s 轮询）
+  if (isModalVariant.value || document.hidden || !canPoll()) return;
   unreadTimer = setInterval(() => {
+    if (!canPoll()) {
+      stopAllPolling();
+      return;
+    }
     if (!document.hidden && !open.value) fetchUnreadCount().catch(() => undefined);
   }, 60_000);
 };
 const startListPolling = () => {
-  if (listTimer) clearInterval(listTimer);
-  listTimer = null;
-  if (!open.value || document.hidden) return;
+  stopListPolling();
+  if (!open.value || document.hidden || !canPoll()) return;
   listTimer = setInterval(() => {
+    if (!canPoll()) {
+      stopAllPolling();
+      return;
+    }
     if (open.value && !document.hidden) refreshNotifications(true).catch(() => undefined);
   }, 30_000);
 };
 const refreshWhenActive = () => {
-  if (document.hidden) return;
+  if (document.hidden || !canPoll()) return;
   if (isModalVariant.value && !open.value) return;
   if (open.value) refreshNotifications(true).catch(() => undefined);
   else fetchUnreadCount().catch(() => undefined);
-  startUnreadPolling();
+  if (!isModalVariant.value) startUnreadPolling();
   startListPolling();
 };
 const handleVisibilityChange = () => {
   if (document.hidden) {
-    if (unreadTimer) clearInterval(unreadTimer);
-    if (listTimer) clearInterval(listTimer);
-    unreadTimer = null;
-    listTimer = null;
+    stopAllPolling();
     return;
   }
   refreshWhenActive();
@@ -406,8 +455,10 @@ const previewText = (content: string) =>
     .trim();
 
 onMounted(() => {
+  unsubscribeAuthExpired = onAuthExpired(haltPollingForAuthExpired);
+  unsubscribeAuthRestored = onAuthRestored(resetPollingForAuthRestored);
   // modal 变体仅在打开时拉取，避免 Embed 欢迎页无意义轮询
-  if (!isModalVariant.value) {
+  if (!isModalVariant.value && canPoll()) {
     fetchUnreadCount().catch(() => undefined);
     startUnreadPolling();
   }
@@ -418,8 +469,11 @@ onMounted(() => {
   }
 });
 onUnmounted(() => {
-  if (unreadTimer) clearInterval(unreadTimer);
-  if (listTimer) clearInterval(listTimer);
+  unsubscribeAuthExpired?.();
+  unsubscribeAuthExpired = null;
+  unsubscribeAuthRestored?.();
+  unsubscribeAuthRestored = null;
+  stopAllPolling();
   document.removeEventListener("visibilitychange", handleVisibilityChange);
   window.removeEventListener("focus", refreshWhenActive);
   window.removeEventListener(OPEN_PORTAL_INBOX_EVENT, openFromExternal as EventListener);

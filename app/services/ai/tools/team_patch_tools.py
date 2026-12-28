@@ -1,17 +1,17 @@
 """宿主工具 ``apply_team_patch``：沙箱草稿的 diff 提交入口。
 
 沙箱里的团队目录是只读视图；模型在自己的工作区改好草稿后，用 ``diff -u`` 生成
-补丁，再由这个宿主工具带 ``base_sha256`` 提交。权限、备份与原子写全部在宿主完成。
+补丁，再由这个宿主工具带 ``base_sha256`` 提交。权限、写互斥、备份与原子写全部在宿主完成。
 设计见 ``docs/superpowers/specs/2026-12-26-team-space-draft-patch-edit-design.md``。
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import logging
 import os
 import re
 import stat
-import tempfile
 from typing import Annotated, Any
 
 from pydantic import Field
@@ -36,46 +36,144 @@ TEAM_PATCH_MAX_PATCH_BYTES = 1024 * 1024
 
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
+_OPEN_DIR_FLAGS = (
+    os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+)
+
 
 def _sha256_bytes(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _read_utf8_text(path: str, max_bytes: int) -> tuple[bytes, str]:
-    with open(path, "rb") as handle:
+def _too_large_file_error(max_bytes: int) -> ValueError:
+    return ValueError(
+        f"团队文本文件超过补丁工具上限（{max_bytes} 字节）；"
+        "请改用 Write / Edit 或专用文档工具。"
+    )
+
+
+def _open_verified_parent_dir_fd(
+    team_root_real: str, normalized_target: str
+) -> tuple[int, str]:
+    """从团队根逐段 ``O_NOFOLLOW`` 打开目标父目录，防父目录软链 TOCTOU。"""
+    rel = os.path.relpath(normalized_target, team_root_real)
+    parts = [part for part in rel.split(os.sep) if part not in ("", ".")]
+    if len(parts) < 2 or any(part == ".." for part in parts):
+        raise ValueError("apply_team_patch 的目标路径必须落在具体团队空间子目录内。")
+    parent_parts = parts[:-1]
+    base_name = parts[-1]
+    fd = os.open(team_root_real, _OPEN_DIR_FLAGS)
+    try:
+        for part in parent_parts:
+            next_fd = os.open(part, _OPEN_DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        return fd, base_name
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _read_regular_file_bytes_at(
+    dir_fd: int, base_name: str, max_bytes: int
+) -> tuple[bytes, os.stat_result]:
+    """通过已锚定父目录 ``dir_fd`` 与 ``O_NOFOLLOW`` 读取普通文件字节流与 stat。"""
+    fd = os.open(
+        base_name,
+        os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+        dir_fd=dir_fd,
+    )
+    try:
+        file_stat = os.fstat(fd)
+        if not stat.S_ISREG(file_stat.st_mode):
+            raise OSError(errno.EINVAL, "目标已不是普通文件")
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as handle:
         raw = handle.read(max_bytes + 1)
     if len(raw) > max_bytes:
-        raise ValueError(
-            f"团队文本文件超过补丁工具上限（{max_bytes} 字节）；"
-            "请改用 Write / Edit 或专用文档工具。"
-        )
+        raise _too_large_file_error(max_bytes)
+    return raw, file_stat
+
+
+def _decode_utf8_text(raw: bytes) -> str:
     if b"\x00" in raw:
         raise ValueError("apply_team_patch 只支持 UTF-8 文本文件，不支持二进制文件。")
     try:
-        text = raw.decode("utf-8")
+        return raw.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise ValueError("apply_team_patch 只支持 UTF-8 文本文件（内容不是合法 UTF-8）。") from exc
-    return raw, text
+        raise ValueError(
+            "apply_team_patch 只支持 UTF-8 文本文件（内容不是合法 UTF-8）。"
+        ) from exc
 
 
-def _atomic_write_bytes(path: str, data: bytes) -> None:
-    """同目录临时文件 + os.replace：失败时原文件不动，临时文件不残留。"""
-    directory = os.path.dirname(path)
-    mode = stat.S_IMODE(os.stat(path).st_mode)
-    fd, tmp_path = tempfile.mkstemp(prefix=".team-patch-", suffix=".tmp", dir=directory)
+def _stage_temp_bytes_in_dir(dir_fd: int, data: bytes) -> str:
+    """在已锚定的 ``dir_fd`` 目录内写入临时文件并 ``fsync``，返回临时文件名。"""
+    tmp_name = ""
+    fd = -1
+    for _ in range(100):
+        candidate = f".team-patch-{os.urandom(8).hex()}.tmp"
+        try:
+            fd = os.open(
+                candidate,
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+                dir_fd=dir_fd,
+            )
+            tmp_name = candidate
+            break
+        except FileExistsError:
+            continue
+    if fd < 0 or not tmp_name:
+        raise OSError("无法在目标目录创建唯一临时文件")
     try:
         with os.fdopen(fd, "wb") as handle:
+            fd = -1
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(tmp_path, mode)
-        os.replace(tmp_path, path)
+        return tmp_name
     except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
-            os.unlink(tmp_path)
+            os.unlink(tmp_name, dir_fd=dir_fd)
         except OSError:
             pass
         raise
+
+
+def _replace_staged_patch_file(
+    dir_fd: int, tmp_name: str, base_name: str, mode: int
+) -> None:
+    """把已落盘的同目录临时文件设置权限并通过 ``dir_fd`` 原子替换目标文件。"""
+    safe_mode = stat.S_IMODE(mode) & 0o0777
+    tmp_fd = os.open(
+        tmp_name,
+        os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+        dir_fd=dir_fd,
+    )
+    try:
+        os.fchmod(tmp_fd, safe_mode)
+    finally:
+        os.close(tmp_fd)
+    os.replace(tmp_name, base_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+
+
+def _unlink_staged_temp(dir_fd: int, tmp_name: str) -> None:
+    if not tmp_name:
+        return
+    try:
+        os.unlink(tmp_name, dir_fd=dir_fd)
+    except OSError:
+        pass
 
 
 def _discard_new_backup(backup_path: str) -> str | None:
@@ -101,6 +199,15 @@ def _cleanup_failure_note(backup_path: str, cleanup_error: str) -> str:
     )
 
 
+def _same_dir_identity(left: os.stat_result, right: os.stat_result) -> bool:
+    return (
+        stat.S_ISDIR(left.st_mode)
+        and stat.S_ISDIR(right.st_mode)
+        and left.st_dev == right.st_dev
+        and left.st_ino == right.st_ino
+    )
+
+
 def _apply_team_patch_sync(
     target_path: str,
     patch: str,
@@ -114,7 +221,10 @@ def _apply_team_patch_sync(
         is_team_fs_path,
         normalize_fs_path,
     )
-    from app.utils.team_write_guard import assert_team_write_target_allowed
+    from app.utils.team_write_guard import (
+        assert_team_write_target_allowed,
+        team_file_write_lock,
+    )
 
     normalized = normalize_fs_path(target_path) or os.path.realpath(target_path)
     if not is_team_fs_path(normalized):
@@ -142,7 +252,26 @@ def _apply_team_patch_sync(
             f"补丁文本超过上限（{TEAM_PATCH_MAX_PATCH_BYTES} 字节）；请拆小补丁或改用 Write / Edit。"
         )
 
-    raw, original_text = _read_utf8_text(normalized, max_bytes)
+    try:
+        initial_dir_fd, initial_base = _open_verified_parent_dir_fd(
+            team_root_real, normalized
+        )
+    except OSError as exc:
+        raise ValueError(
+            f"apply_team_patch 无法安全打开目标目录（{exc}）。"
+        ) from exc
+    try:
+        raw, _initial_stat = _read_regular_file_bytes_at(
+            initial_dir_fd, initial_base, max_bytes
+        )
+    except OSError as exc:
+        raise ValueError(
+            f"apply_team_patch 无法读取目标文件（{exc}）。"
+        ) from exc
+    finally:
+        os.close(initial_dir_fd)
+
+    original_text = _decode_utf8_text(raw)
     old_sha = _sha256_bytes(raw)
     requested_base = str(base_sha256 or "").strip().lower()
     if old_sha != requested_base:
@@ -181,68 +310,183 @@ def _apply_team_patch_sync(
             "请改用 Write / Edit 或拆小内容。"
         )
 
+    # 先将新内容写入同目录临时文件并 fsync，缩短持锁临界区内的磁盘写入耗时。
     try:
+        stage_dir_fd, base_name = _open_verified_parent_dir_fd(
+            team_root_real, normalized
+        )
+    except OSError as exc:
+        raise ValueError(f"写入团队文件失败：无法安全打开目标目录（{exc}）") from exc
+
+    tmp_name = ""
+    try:
+        stage_dir_stat = os.fstat(stage_dir_fd)
+        try:
+            tmp_name = _stage_temp_bytes_in_dir(stage_dir_fd, new_bytes)
+        except OSError as exc:
+            raise ValueError(f"写入团队文件失败：{exc}") from exc
+
         from app.utils.fs_versions import (
+            VersionSourceChangedError,
             backup_team_file_before_overwrite,
             prune_team_file_versions,
         )
 
-        backup_path = backup_team_file_before_overwrite(normalized, prune=False)
-    except Exception as exc:  # noqa: BLE001 - 备份失败必须中止写入（fail-closed）
-        logger.warning("[apply_team_patch] 保留团队文件历史副本失败", exc_info=True)
-        raise ValueError(
-            f"写入失败：无法保留覆盖前的历史副本（{exc}），本次写入已放弃。"
-        ) from exc
-    if not backup_path:
-        logger.warning("[apply_team_patch] 保留团队文件历史副本失败：未返回备份路径")
-        raise ValueError(
-            "写入失败：无法保留覆盖前的历史副本（未返回备份路径），本次写入已放弃。"
-        )
+        with team_file_write_lock(normalized):
+            try:
+                dir_fd, locked_base = _open_verified_parent_dir_fd(
+                    team_root_real, normalized
+                )
+            except OSError as exc:
+                raise ValueError(
+                    f"写入团队文件失败：目标父目录在提交过程中不可访问或已被替换（{exc}），本次未写入。"
+                ) from exc
+            try:
+                if locked_base != base_name or not _same_dir_identity(
+                    os.fstat(dir_fd), stage_dir_stat
+                ):
+                    raise ValueError(
+                        "写入团队文件失败：目标父目录在提交过程中已被替换，本次未写入。"
+                    )
 
-    # 备份与 replace 之间有窗口：再核一次基线，避免把别人刚写进去的内容覆盖掉。
-    try:
-        with open(normalized, "rb") as handle:
-            latest = handle.read(max_bytes + 1)
-    except OSError:
-        latest = b""
-    if _sha256_bytes(latest) != old_sha:
-        cleanup_error = _discard_new_backup(backup_path)
-        message = (
-            "文件在提交过程中又被修改了。本次未写入；请重新读取当前文件并重新生成补丁。"
-        )
-        if cleanup_error:
-            message = f"{message} {_cleanup_failure_note(backup_path, cleanup_error)}"
-        return {
-            "status": "conflict",
-            "file_path": normalized,
-            "current_sha256": _sha256_bytes(latest),
-            "message": message,
-        }
+                # 锁内首次复核（备份前）：确认文件仍在、仍是普通文件、未超限且哈希未变。
+                try:
+                    latest, latest_stat = _read_regular_file_bytes_at(
+                        dir_fd, base_name, max_bytes
+                    )
+                except OSError as exc:
+                    raise ValueError(
+                        f"写入团队文件失败：目标文件在提交过程中已不存在、不可读取或已被替换（{exc}），本次未写入。"
+                    ) from exc
 
-    try:
-        _atomic_write_bytes(normalized, new_bytes)
-    except BaseException as exc:
-        cleanup_error = _discard_new_backup(backup_path)
-        if isinstance(exc, OSError):
-            message = f"写入团队文件失败：{exc}"
-            if cleanup_error:
-                message = f"{message}；{_cleanup_failure_note(backup_path, cleanup_error)}"
-            raise ValueError(message) from exc
-        raise
+                latest_sha = _sha256_bytes(latest)
+                if latest_sha != old_sha:
+                    return {
+                        "status": "conflict",
+                        "file_path": normalized,
+                        "current_sha256": latest_sha,
+                        "message": (
+                            "文件在提交过程中已被其他操作修改。本次未写入；"
+                            "请重新读取当前文件并重新生成补丁。"
+                        ),
+                    }
 
-    # 只有真正 replace 成功后才清理旧历史。清理只是收尾动作，失败不能把
-    # 已经落盘的补丁反馈成失败，避免调用方误以为没有写入而重复提交。
-    try:
-        prune_team_file_versions(
-            normalized,
-            protect={os.path.basename(backup_path)},
-        )
-    except Exception:  # noqa: BLE001 - 清理失败只告警，不影响已成功的写入
-        logger.warning(
-            "[apply_team_patch] 补丁已写入，但清理旧历史副本失败: %s",
-            normalized,
-            exc_info=True,
-        )
+                try:
+                    backup_path = backup_team_file_before_overwrite(
+                        normalized, prune=False, expected_stat=latest_stat
+                    )
+                except VersionSourceChangedError as exc:
+                    try:
+                        current_raw, _current_stat = _read_regular_file_bytes_at(
+                            dir_fd, base_name, max_bytes
+                        )
+                    except ValueError:
+                        raise
+                    except OSError as read_exc:
+                        raise ValueError(
+                            f"写入团队文件失败：目标文件在备份前已不存在、不可读取或已不是普通文件（{read_exc}），本次未写入。"
+                        ) from exc
+                    return {
+                        "status": "conflict",
+                        "file_path": normalized,
+                        "current_sha256": _sha256_bytes(current_raw),
+                        "message": (
+                            "文件在备份前已被其他操作修改。本次未写入；"
+                            "请重新读取当前文件并重新生成补丁。"
+                        ),
+                    }
+                except Exception as exc:  # noqa: BLE001 - 备份失败必须中止写入（fail-closed）
+                    logger.warning(
+                        "[apply_team_patch] 保留团队文件历史副本失败", exc_info=True
+                    )
+                    raise ValueError(
+                        f"写入失败：无法保留覆盖前的历史副本（{exc}），本次写入已放弃。"
+                    ) from exc
+                if not backup_path:
+                    logger.warning(
+                        "[apply_team_patch] 保留团队文件历史副本失败：未返回备份路径"
+                    )
+                    raise ValueError(
+                        "写入失败：无法保留覆盖前的历史副本（未返回备份路径），本次写入已放弃。"
+                    )
+
+                # 备份与 replace 之间仍可能存在不走本锁的外部写者：再次通过 dir_fd + O_NOFOLLOW 核验。
+                try:
+                    latest_after_backup, latest_stat_after_backup = (
+                        _read_regular_file_bytes_at(dir_fd, base_name, max_bytes)
+                    )
+                except ValueError as exc:
+                    cleanup_error = _discard_new_backup(backup_path)
+                    if cleanup_error:
+                        raise ValueError(
+                            f"{exc} {_cleanup_failure_note(backup_path, cleanup_error)}"
+                        ) from exc
+                    raise
+                except OSError as exc:
+                    cleanup_error = _discard_new_backup(backup_path)
+                    message = (
+                        f"写入团队文件失败：目标文件在备份后已不存在、不可读取或已被替换（{exc}），本次未写入。"
+                    )
+                    if cleanup_error:
+                        message = (
+                            f"{message} {_cleanup_failure_note(backup_path, cleanup_error)}"
+                        )
+                    raise ValueError(message) from exc
+
+                latest_after_sha = _sha256_bytes(latest_after_backup)
+                if latest_after_sha != old_sha:
+                    cleanup_error = _discard_new_backup(backup_path)
+                    message = (
+                        "文件在提交过程中又被修改了。本次未写入；请重新读取当前文件并重新生成补丁。"
+                    )
+                    if cleanup_error:
+                        message = (
+                            f"{message} {_cleanup_failure_note(backup_path, cleanup_error)}"
+                        )
+                    return {
+                        "status": "conflict",
+                        "file_path": normalized,
+                        "current_sha256": latest_after_sha,
+                        "message": message,
+                    }
+
+                try:
+                    _replace_staged_patch_file(
+                        dir_fd,
+                        tmp_name,
+                        base_name,
+                        latest_stat_after_backup.st_mode,
+                    )
+                    tmp_name = ""
+                except BaseException as exc:
+                    cleanup_error = _discard_new_backup(backup_path)
+                    if isinstance(exc, OSError):
+                        message = f"写入团队文件失败：{exc}"
+                        if cleanup_error:
+                            message = (
+                                f"{message}；{_cleanup_failure_note(backup_path, cleanup_error)}"
+                            )
+                        raise ValueError(message) from exc
+                    raise
+
+                # 只有真正 replace 成功后才清理旧历史。清理在锁内完成，避免并发 prune 冲突；
+                # 清理失败只打告警，不能把已落盘的补丁反馈成失败。
+                try:
+                    prune_team_file_versions(
+                        normalized,
+                        protect={os.path.basename(backup_path)},
+                    )
+                except Exception:  # noqa: BLE001 - 清理失败只告警，不影响已成功的写入
+                    logger.warning(
+                        "[apply_team_patch] 补丁已写入，但清理旧历史副本失败: %s",
+                        normalized,
+                        exc_info=True,
+                    )
+            finally:
+                os.close(dir_fd)
+    finally:
+        _unlink_staged_temp(stage_dir_fd, tmp_name)
+        os.close(stage_dir_fd)
 
     new_sha = _sha256_bytes(new_bytes)
     return {

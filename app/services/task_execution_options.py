@@ -20,15 +20,16 @@ DEFAULT_APPROVAL_MODE = "unattended"
 
 
 def normalize_approval_mode(raw: Any, *, default: str = DEFAULT_APPROVAL_MODE) -> str:
-    # 只有 None / 空串才是「未填」；False / 0 / [] 这类脏值要走下面的非法回退。
-    value = "" if raw is None else str(raw).strip().lower()
-    if value in VALID_APPROVAL_MODES:
-        return value
-    # 有值但非法（拼写错误 / 旧数据）时不能落到最松的新默认值上；
-    # 回退「请求批准」保持 fail-closed。空值才代表「未填」，走 default。
-    if value:
+    fallback = default if default in VALID_APPROVAL_MODES else DEFAULT_APPROVAL_MODE
+    if raw is None:
+        return fallback
+    # 非字符串（False / 0 / [] 等脏值）显式按非法值回退 ask，避免经 str() 转换或误落默认。
+    if not isinstance(raw, str):
         return "ask"
-    return default if default in VALID_APPROVAL_MODES else DEFAULT_APPROVAL_MODE
+    mode = raw.strip().lower()
+    if not mode:
+        return fallback
+    return mode if mode in VALID_APPROVAL_MODES else "ask"
 
 
 def normalize_model_id(raw: Any) -> Optional[str]:

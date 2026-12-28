@@ -21,15 +21,36 @@
       </button>
     </div>
 
-    <div class="flex flex-1 flex-col p-3.5">
-      <textarea
-        v-if="isEditing"
-        v-model="draftContent"
-        maxlength="8000"
-        rows="7"
-        class="w-full flex-1 resize-y rounded-lg border border-primary/50 bg-white p-2.5 font-mono text-xs leading-relaxed text-gray-800 outline-none focus:ring-2 focus:ring-primary/15 dark:bg-gray-900 dark:text-gray-100"
-        placeholder="支持 ### 标题、- 列表、> 引用、**加粗** 与 `行内代码`…"
-      />
+    <div class="group/md relative flex flex-1 flex-col p-3.5">
+      <button
+        v-if="widget.hide_header && !isEditing"
+        type="button"
+        data-testid="markdown-hidden-header-edit-button"
+        class="absolute right-2.5 top-2.5 z-10 rounded-md border border-gray-200/90 bg-white/90 px-2 py-0.5 text-[11px] font-medium text-gray-600 shadow-2xs backdrop-blur-xs transition-opacity hover:border-primary/40 hover:text-primary focus-visible:opacity-100 sm:opacity-0 sm:group-hover/md:opacity-100 sm:group-focus-within/md:opacity-100 dark:border-gray-700 dark:bg-gray-900/90 dark:text-gray-300"
+        @click="toggleEdit"
+      >
+        编辑
+      </button>
+
+      <template v-if="isEditing">
+        <textarea
+          v-model="draftContent"
+          maxlength="8000"
+          rows="7"
+          class="w-full flex-1 resize-y rounded-lg border border-primary/50 bg-white p-2.5 font-mono text-xs leading-relaxed text-gray-800 outline-none focus:ring-2 focus:ring-primary/15 dark:bg-gray-900 dark:text-gray-100"
+          placeholder="支持 ### 标题、- 列表、> 引用、**加粗** 与 `行内代码`…"
+        />
+        <div v-if="widget.hide_header" class="mt-2 flex justify-end">
+          <button
+            type="button"
+            data-testid="markdown-hidden-header-save-button"
+            class="rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-white hover:bg-primary-hover"
+            @click="toggleEdit"
+          >
+            保存预览
+          </button>
+        </div>
+      </template>
 
       <!-- 结构化纯 Vue 模板渲染，避免原始 HTML 注入 -->
       <div

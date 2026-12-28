@@ -13,7 +13,7 @@ import re
 import time
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, Iterable, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 from redis.exceptions import WatchError
@@ -29,8 +29,11 @@ MAX_FOCUS_MINUTES = 90
 DEFAULT_FOCUS_MINUTES = 25
 FOCUS_CAS_ATTEMPTS = 5
 MAX_WIDGET_ID_CHARS = 64
+PERSONAL_STATE_ACTIVE_TTL_SECONDS = 180 * 86400
+PERSONAL_STATE_EXPIRE_TTL_SECONDS = 7 * 86400
 
-TODO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+WIDGET_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+TODO_ID_RE = WIDGET_ID_RE
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 FOCUS_ACTION_KINDS = {
@@ -45,6 +48,10 @@ MILESTONE_ACTION_KINDS = {"add_milestone", "delete_milestone"}
 
 class WorkbenchPersonalStateValidationError(ValueError):
     """个人工作台数据不合法。"""
+
+
+class WorkbenchPersonalStateConflictError(Exception):
+    """个人工作台状态并发更新冲突（WATCH/MULTI 重试耗尽）。"""
 
 
 class WorkbenchPersonalStateAction(BaseModel):
@@ -82,6 +89,8 @@ def _validated_widget_id(raw: Optional[str]) -> str:
         raise WorkbenchPersonalStateValidationError(
             f"工作台组件 ID 不能超过 {MAX_WIDGET_ID_CHARS} 个字符"
         )
+    if not WIDGET_ID_RE.match(widget_id):
+        raise WorkbenchPersonalStateValidationError("工作台组件 ID 格式无效")
     return widget_id
 
 
@@ -124,7 +133,16 @@ def _validated_item_id(raw: Optional[str], prefix: str) -> str:
     item_id = (raw or "").strip()
     if not item_id:
         return _new_id(prefix)
-    if not TODO_ID_RE.match(item_id):
+    if not WIDGET_ID_RE.match(item_id):
+        raise WorkbenchPersonalStateValidationError("ID 格式无效")
+    return item_id
+
+
+def _validated_existing_item_id(raw: Optional[str], missing_message: str) -> str:
+    item_id = (raw or "").strip()
+    if not item_id:
+        raise WorkbenchPersonalStateValidationError(missing_message)
+    if not WIDGET_ID_RE.match(item_id):
         raise WorkbenchPersonalStateValidationError("ID 格式无效")
     return item_id
 
@@ -292,17 +310,71 @@ async def get_personal_state(
 ) -> Dict[str, Any]:
     widget_key = _validated_widget_id(widget_id)
     now = _now_ms(now_ms)
-    raw_todos = await redis.hgetall(_todos_key(user_id, widget_key))
-    raw_milestones = await redis.hgetall(_milestones_key(user_id, widget_key))
-    focus_state = _normalize_focus_state(
-        await redis.get(_focus_key(user_id, widget_key))
-    )
+    async with redis.pipeline(transaction=False) as pipe:
+        pipe.hgetall(_todos_key(user_id, widget_key))
+        pipe.hgetall(_milestones_key(user_id, widget_key))
+        pipe.get(_focus_key(user_id, widget_key))
+        raw_todos, raw_milestones, raw_focus = await pipe.execute()
+    focus_state = _normalize_focus_state(raw_focus)
     return {
         "todos": _normalize_todos(raw_todos or {}),
         "milestones": _normalize_milestones(raw_milestones or {}),
         "focus": _focus_view(focus_state, now),
         "server_now_ms": now,
     }
+
+
+async def _set_personal_widgets_ttl(
+    redis: Any,
+    user_id: int,
+    widget_ids: Iterable[str],
+    ttl_seconds: int,
+) -> None:
+    if redis is None:
+        return
+    valid_ids = [
+        wid
+        for raw in widget_ids
+        if (wid := str(raw or "").strip()) and WIDGET_ID_RE.match(wid)
+    ]
+    if not valid_ids:
+        return
+    ttl = max(1, int(ttl_seconds))
+    try:
+        async with redis.pipeline(transaction=False) as pipe:
+            for wid in valid_ids:
+                pipe.expire(_todos_key(user_id, wid), ttl)
+                pipe.expire(_milestones_key(user_id, wid), ttl)
+                pipe.expire(_focus_key(user_id, wid), ttl)
+            await pipe.execute()
+    except Exception as exc:
+        logger.warning(
+            "更新工作台个人卡片 Redis TTL 失败 user_id=%s widgets=%s ttl=%s: %s",
+            user_id,
+            valid_ids,
+            ttl,
+            exc,
+        )
+
+
+async def mark_personal_widgets_expiring(
+    redis: Any,
+    user_id: int,
+    widget_ids: Iterable[str],
+    ttl_seconds: int = PERSONAL_STATE_EXPIRE_TTL_SECONDS,
+) -> None:
+    """best-effort 为已从布局移除的个人卡片键设置短期过期（默认 7 天）。"""
+    await _set_personal_widgets_ttl(redis, user_id, widget_ids, ttl_seconds)
+
+
+async def restore_personal_widgets_ttl(
+    redis: Any,
+    user_id: int,
+    widget_ids: Iterable[str],
+    ttl_seconds: int = PERSONAL_STATE_ACTIVE_TTL_SECONDS,
+) -> None:
+    """best-effort 为重新出现于布局的个人卡片键恢复活跃长 TTL（默认 180 天）。"""
+    await _set_personal_widgets_ttl(redis, user_id, widget_ids, ttl_seconds)
 
 
 async def _add_hash_item_atomically(
@@ -333,11 +405,12 @@ async def _add_hash_item_atomically(
                     raise WorkbenchPersonalStateValidationError(limit_message)
                 pipe.multi()
                 pipe.hsetnx(key, item_id, value)
+                pipe.expire(key, PERSONAL_STATE_ACTIVE_TTL_SECONDS)
                 await pipe.execute()
                 return
         except WatchError:
             continue
-    raise WorkbenchPersonalStateValidationError(
+    raise WorkbenchPersonalStateConflictError(
         f"{conflict_label}正被并发更新，请稍后重试"
     )
 
@@ -369,9 +442,7 @@ async def _apply_todo_action(
             conflict_label="待办",
         )
         return
-    item_id = (action.id or "").strip()
-    if not item_id:
-        raise WorkbenchPersonalStateValidationError("缺少待办 ID")
+    item_id = _validated_existing_item_id(action.id, "缺少待办 ID")
     if kind == "toggle_todo":
         if action.done is None:
             raise WorkbenchPersonalStateValidationError("缺少待办完成状态")
@@ -387,13 +458,15 @@ async def _apply_todo_action(
                     data["done"] = bool(action.done)
                     pipe.multi()
                     pipe.hset(key, item_id, json.dumps(data, ensure_ascii=False))
+                    pipe.expire(key, PERSONAL_STATE_ACTIVE_TTL_SECONDS)
                     await pipe.execute()
                     return
             except WatchError:
                 continue
-        raise WorkbenchPersonalStateValidationError("待办正被并发更新，请稍后重试")
+        raise WorkbenchPersonalStateConflictError("待办正被并发更新，请稍后重试")
     if kind == "delete_todo":
         await redis.hdel(key, item_id)
+        await redis.expire(key, PERSONAL_STATE_ACTIVE_TTL_SECONDS)
 
 
 async def _apply_milestone_action(
@@ -423,10 +496,9 @@ async def _apply_milestone_action(
             conflict_label="里程碑",
         )
         return
-    item_id = (action.id or "").strip()
-    if not item_id:
-        raise WorkbenchPersonalStateValidationError("缺少里程碑 ID")
+    item_id = _validated_existing_item_id(action.id, "缺少里程碑 ID")
     await redis.hdel(key, item_id)
+    await redis.expire(key, PERSONAL_STATE_ACTIVE_TTL_SECONDS)
 
 
 def _mutate_focus_state(
@@ -487,11 +559,12 @@ async def _apply_focus_action(
                 )
                 pipe.multi()
                 pipe.set(key, json.dumps(state, ensure_ascii=False))
+                pipe.expire(key, PERSONAL_STATE_ACTIVE_TTL_SECONDS)
                 await pipe.execute()
                 return
         except WatchError:
             continue
-    raise WorkbenchPersonalStateValidationError("专注计时正被并发更新，请稍后重试")
+    raise WorkbenchPersonalStateConflictError("专注计时正被并发更新，请稍后重试")
 
 
 async def apply_personal_action(

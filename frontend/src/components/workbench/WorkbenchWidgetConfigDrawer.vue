@@ -1266,6 +1266,7 @@ import axios from "@/utils/axios"
 import { createFileShare, listFileShares, type FileShareItem } from "@/api/fileShare"
 import { listTeamSpaces, type TeamSpace } from "@/api/fsTeam"
 import { isTeamRootEntry } from "@/utils/workspaceTeamRoot"
+import { isSafeWorkbenchQuickLinkUrl } from "@/utils/workbenchFavoriteLinks"
 import { hasUnsafeUrlPath, isInternalShareUrl } from "@/utils/workbenchUrl"
 import {
   WORKBENCH_MAX_MULTI_KPI,
@@ -1358,6 +1359,7 @@ const wsLoadError = ref("")
 const wsFilterQuery = ref("")
 const selectedWsTarget = ref<SelectedWorkspaceTarget | null>(null)
 let wsLoadSeq = 0
+let wsTeamSpacesLoadSeq = 0
 let submitSeq = 0
 let sharesLoadSeq = 0
 let reportsLoadSeq = 0
@@ -1521,10 +1523,13 @@ function switchEmbedSourceTab(tab: "workspace" | "share" | "url") {
 }
 
 async function loadWsTeamSpaces() {
-  if (wsTeamSpaces.value.length) return
+  const seq = ++wsTeamSpacesLoadSeq
   try {
-    wsTeamSpaces.value = await listTeamSpaces()
+    const spaces = await listTeamSpaces()
+    if (seq !== wsTeamSpacesLoadSeq) return
+    wsTeamSpaces.value = spaces
   } catch {
+    if (seq !== wsTeamSpacesLoadSeq) return
     wsTeamSpaces.value = []
   }
 }
@@ -1774,6 +1779,7 @@ watch(
     wsFilterQuery.value = ""
     wsLoadError.value = ""
     wsLoadSeq += 1
+    wsTeamSpacesLoadSeq += 1
     wsLoading.value = false
     if (!visible || !widget) {
       sharesLoadSeq += 1
@@ -1887,7 +1893,7 @@ function appendQuickLink(): boolean {
     formError.value = `单个快捷入口卡片最多添加 ${WORKBENCH_MAX_QUICK_LINKS} 条链接`
     return false
   }
-  if (!/^(\/dashboard\/|\/s\/|\/share\/|https?:\/\/)/i.test(url)) {
+  if (!isSafeWorkbenchQuickLinkUrl(url)) {
     formError.value = "快捷入口仅支持站内路径（/dashboard/...、/s/...）或 https:// / http:// 地址"
     return false
   }

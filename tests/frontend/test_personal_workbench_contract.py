@@ -653,9 +653,9 @@ def test_workbench_my_templates_has_backend_table_and_api_contract():
     assert "class WorkbenchTemplateService" in service
     assert "normalize_and_validate_layout" in service
     assert "portal_workbench_templates" in service
-    # 不在服务端放“先 COUNT 再 INSERT”的硬上限：并发时会被穿透，
-    # 列表若再按上限截断就会把超额模板藏到不可见。
-    assert ".limit(" not in service
+    # 单用户模板上限 + 列表查询 LIMIT 兜底，防止恶意大 JSON 撑爆 DB 与列表 OOM
+    assert "MAX_TEMPLATES_PER_USER" in service
+    assert ".limit(MAX_TEMPLATES_PER_USER)" in service
 
     endpoint = _read("app/api/portal/endpoints/workbench.py")
     assert '"/templates"' in endpoint
@@ -935,3 +935,72 @@ def test_workbench_focus_configuration_reads_the_target_widget_state():
     assert "nextWidget.type === \"focus_countdown\" || nextWidget.type === \"notes\"" in page
     assert "personal: WorkbenchPersonalState" not in canvas
     assert ':personal="personal"' not in canvas
+
+
+def test_workbench_batch_d_security_race_and_modal_boundaries_contract():
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+    layout = _read("frontend/src/composables/useWorkbenchLayout.ts")
+    restore = _read("frontend/src/utils/workbenchLayoutRestore.ts")
+    fav_links = _read("frontend/src/utils/workbenchFavoriteLinks.ts")
+    new_modal = _read("frontend/src/components/workbench/WorkbenchNewViewModal.vue")
+    manager = _read("frontend/src/components/workbench/WorkbenchViewManagerModal.vue")
+    preset_modal = _read("frontend/src/components/workbench/WorkbenchPresetConfirmModal.vue")
+    ws_recent = _read("frontend/src/components/workbench/WorkbenchWorkspaceRecentWidget.vue")
+    drawer = _read("frontend/src/components/workbench/WorkbenchWidgetConfigDrawer.vue")
+
+    # 快捷链接安全协议校验贯穿导航入口、收藏合并、草稿/导入恢复与抽屉配置
+    assert "export function isSafeWorkbenchQuickLinkUrl(" in fav_links
+    assert "isSafeWorkbenchQuickLinkUrl(" in page
+    assert "isSafeWorkbenchQuickLinkUrl(" in restore
+    assert "isSafeWorkbenchQuickLinkUrl(" in drawer
+
+    # useWorkbenchLayout 卸载守卫、userId 水合草稿补读、rollbackUnsavedLayout 统一指纹
+    assert "if (userInfo.value && !layoutLoadFailed.value)" in layout
+    assert "if (!prev && next && !editing.value)" in layout
+    assert "const current = layoutFingerprint(" in layout
+    assert "const sent = layoutFingerprint(" in layout
+
+    # 弹窗按钮禁用与上限保护
+    assert 'const canConfirm = computed(' in new_modal
+    assert ':disabled="!canConfirm"' in new_modal
+    assert "请先选择一个可用的我的模板" in new_modal
+    assert "canCreateView?: boolean" in manager and "maxViewsReason" in manager
+    assert "canCreateView?: boolean" in preset_modal and "maxViewsReason" in preset_modal
+    assert ':can-create-view="canCreateView"' in page
+    assert "if (views.value.length >= WORKBENCH_MAX_VIEWS)" in page
+
+    # 工作空间最近更新防并发覆盖 & 配置抽屉重开允许刷新团队空间列表
+    assert "let loadSeq = 0" in ws_recent and "if (seq !== loadSeq) return" in ws_recent
+    assert "wsTeamSpacesLoadSeq" in drawer
+    assert "if (wsTeamSpaces.value.length) return" not in drawer
+
+
+def test_workbench_round2_review_restore_and_draft_cleanup_contract():
+    restore = _read("frontend/src/utils/workbenchLayoutRestore.ts")
+    page = _read("frontend/src/views/PersonalWorkbench.vue")
+    layout = _read("frontend/src/composables/useWorkbenchLayout.ts")
+
+    # widgetIds 必须在视图循环之外，拦截跨视图重复 ID，并对个人卡片校验 ID 正则
+    assert restore.index("const widgetIds = new Set<string>()") < restore.index("for (let viewIndex = 0;")
+    assert "const PERSONAL_WIDGET_ID_RE = /^[A-Za-z0-9_-]{1,64}$/" in restore
+    assert '!PERSONAL_WIDGET_ID_RE.test(widget.id)' in restore
+
+    # 导入、套用预设、重置当前视图、重置全部视图、删除视图后必须同步 pendingFocusDurations
+    for fn_name in (
+        "function handleReplaceWithPreset()",
+        "function handleResetCurrentView()",
+        "function handleResetAllViews()",
+        "async function handleImportLayoutFile(",
+        "function confirmDeleteActiveView()",
+    ):
+        start = page.index(fn_name)
+        block = page[start : start + 1400]
+        assert "syncPendingFocusDurationsFromViews()" in block, f"{fn_name} 缺少待落盘专注时长同步"
+
+    # 存为我的模板与导出 JSON 统一调用 stripPersonalDraftConfig，saveEditMode 成功前兜底剥离
+    assert "export function stripPersonalDraftConfig(" in layout
+    save_tpl_start = page.index("async function handleSaveAsMyTemplate()")
+    assert "stripPersonalDraftConfig(" in page[save_tpl_start : save_tpl_start + 700]
+    save_edit_start = layout.index("const saveEditMode = async")
+    save_edit_block = layout[save_edit_start : save_edit_start + 600]
+    assert "stripPersonalDraftConfig(layout.value.views)" in save_edit_block

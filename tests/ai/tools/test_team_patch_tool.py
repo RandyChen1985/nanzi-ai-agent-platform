@@ -437,10 +437,10 @@ async def test_write_error_discards_new_backup_and_keeps_old_history(
     _seed_history(target, fs_versions.DEFAULT_MAX_VERSIONS_PER_FILE)
     versions_before = _version_ids(target)
 
-    def fail_write(path, data):
+    def fail_write(dir_fd, tmp_name, base_name, mode):
         raise OSError("disk full")
 
-    monkeypatch.setattr(team_patch_tools, "_atomic_write_bytes", fail_write)
+    monkeypatch.setattr(team_patch_tools, "_replace_staged_patch_file", fail_write)
     with pytest.raises(ValueError, match="写入团队文件失败.*disk full"):
         await apply_team_patch.ainvoke(
             {
@@ -452,6 +452,7 @@ async def test_write_error_discards_new_backup_and_keeps_old_history(
 
     assert target.read_text(encoding="utf-8") == before
     assert _version_ids(target) == versions_before
+    assert not [p for p in target.parent.iterdir() if p.name.startswith(".team-patch-")]
 
 
 @pytest.mark.asyncio
@@ -501,11 +502,11 @@ async def test_prune_runs_only_after_success_and_failure_is_only_a_warning(
 
     prune_calls = []
     events = []
-    original_write = team_patch_tools._atomic_write_bytes
+    original_write = team_patch_tools._replace_staged_patch_file
 
-    def record_write(path, data):
+    def record_write(dir_fd, tmp_name, base_name, mode):
         events.append("write")
-        return original_write(path, data)
+        return original_write(dir_fd, tmp_name, base_name, mode)
 
     def fail_prune(path, **kwargs):
         events.append("prune")
@@ -516,7 +517,7 @@ async def test_prune_runs_only_after_success_and_failure_is_only_a_warning(
         fs_versions, "backup_team_file_before_overwrite", capture_backup
     )
     monkeypatch.setattr(fs_versions, "prune_team_file_versions", fail_prune)
-    monkeypatch.setattr(team_patch_tools, "_atomic_write_bytes", record_write)
+    monkeypatch.setattr(team_patch_tools, "_replace_staged_patch_file", record_write)
     caplog.set_level("WARNING")
     result = await apply_team_patch.ainvoke(
         {
@@ -573,3 +574,247 @@ async def test_conflict_backup_cleanup_failure_keeps_conflict_readable(
     assert result["status"] == "conflict"
     assert "cleanup denied" in result["message"]
     assert "清理" in result["message"]
+
+
+def test_concurrent_apply_team_patch_serializes_without_lost_update(
+    patch_env, monkeypatch
+):
+    """两个并发提交持有同一 base_sha256：写互斥确保恰好一个成功、一个返回真实 conflict。"""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.services.ai.tools import team_patch_tools
+    from app.utils import team_write_guard
+
+    info = _set_context(patch_env)
+    target = patch_env["reports"] / "doc.md"
+    before = target.read_text(encoding="utf-8")
+    base_sha = _sha(before)
+
+    barrier = threading.Barrier(2)
+    original_stage = team_patch_tools._stage_temp_bytes_in_dir
+
+    def synced_stage(dir_fd, data):
+        tmp_name = original_stage(dir_fd, data)
+        # 两个线程同时写完临时文件后再同时争抢路径写锁，构造最大并发竞态窗口。
+        barrier.wait(timeout=5)
+        return tmp_name
+
+    monkeypatch.setattr(team_patch_tools, "_stage_temp_bytes_in_dir", synced_stage)
+
+    patch_a = _diff(before, before.replace("line2", "LINE2_A"))
+    patch_b = _diff(before, before.replace("line2", "LINE2_B"))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fut_a = pool.submit(
+            team_patch_tools._apply_team_patch_sync,
+            str(target),
+            patch_a,
+            base_sha,
+            info,
+        )
+        fut_b = pool.submit(
+            team_patch_tools._apply_team_patch_sync,
+            str(target),
+            patch_b,
+            base_sha,
+            info,
+        )
+        results = [fut_a.result(), fut_b.result()]
+
+    statuses = sorted(item["status"] for item in results)
+    assert statuses == ["conflict", "ok"], results
+    winner = next(item for item in results if item["status"] == "ok")
+    loser = next(item for item in results if item["status"] == "conflict")
+    final_content = target.read_text(encoding="utf-8")
+    assert final_content in ("line1\nLINE2_A\nline3\n", "line1\nLINE2_B\nline3\n")
+    assert winner["new_sha256"] == _sha(final_content)
+    assert loser["current_sha256"] == _sha(final_content)
+    assert not [p for p in target.parent.iterdir() if p.name.startswith(".team-patch-")]
+    assert len(_version_ids(target)) == 1
+    assert team_write_guard._TEAM_WRITE_LOCKS == {}
+
+
+@pytest.mark.asyncio
+async def test_empty_file_deleted_concurrently_does_not_bypass_conflict(
+    patch_env, monkeypatch
+):
+    """空文件在提交过程中被并发删除：绝不把 OSError 当成 b'' 绕过冲突并复活文件。"""
+    from app.services.ai.tools import team_patch_tools
+    from app.services.ai.tools.team_patch_tools import apply_team_patch
+
+    _set_context(patch_env)
+    target = patch_env["reports"] / "empty.md"
+    target.write_text("", encoding="utf-8")
+    empty_sha = _sha("")
+    patch = "--- a/empty.md\n+++ b/empty.md\n@@ -0,0 +1,1 @@\n+revived\n"
+
+    original_stage = team_patch_tools._stage_temp_bytes_in_dir
+
+    def delete_after_stage(dir_fd, data):
+        tmp_name = original_stage(dir_fd, data)
+        target.unlink()
+        return tmp_name
+
+    monkeypatch.setattr(team_patch_tools, "_stage_temp_bytes_in_dir", delete_after_stage)
+    with pytest.raises(ValueError, match="已不存在|不可读取|已被替换"):
+        await apply_team_patch.ainvoke(
+            {
+                "file_path": f"team/{SPACE_ID}/reports/empty.md",
+                "patch": patch,
+                "base_sha256": empty_sha,
+            }
+        )
+
+    assert not target.exists(), "并发被删除的空文件绝不能被复活"
+    assert not [p for p in target.parent.iterdir() if p.name.startswith(".team-patch-")]
+    assert not (patch_env["team_space"] / ".versions").exists()
+
+
+@pytest.mark.asyncio
+async def test_oversized_concurrent_file_raises_instead_of_fake_truncated_sha(
+    patch_env, monkeypatch
+):
+    """并发写入使目标文件超过补丁上限时，应抛超限 ValueError 而非返回截断内容的伪哈希。"""
+    from app.services.ai.tools import team_patch_tools
+    from app.services.ai.tools.team_patch_tools import apply_team_patch
+    from app.utils import fs_versions
+
+    _set_context(patch_env)
+    target = patch_env["reports"] / "doc.md"
+    before = target.read_text(encoding="utf-8")
+    monkeypatch.setattr(team_patch_tools, "TEAM_PATCH_MAX_FILE_BYTES", 64)
+
+    original_backup = fs_versions.backup_team_file_before_overwrite
+
+    def bloat_after_backup(path, **kwargs):
+        backup_path = original_backup(path, **kwargs)
+        target.write_text("X" * 200, encoding="utf-8")
+        return backup_path
+
+    monkeypatch.setattr(
+        fs_versions, "backup_team_file_before_overwrite", bloat_after_backup
+    )
+    with pytest.raises(ValueError, match="超过补丁工具上限"):
+        await apply_team_patch.ainvoke(
+            {
+                "file_path": f"team/{SPACE_ID}/reports/doc.md",
+                "patch": _diff(before, before.replace("line2", "LINE2")),
+                "base_sha256": _sha(before),
+            }
+        )
+
+    assert target.read_text(encoding="utf-8") == "X" * 200
+    assert not [p for p in target.parent.iterdir() if p.name.startswith(".team-patch-")]
+    assert _version_ids(target) == []
+
+
+@pytest.mark.asyncio
+async def test_parent_dir_swapped_for_symlink_before_commit_is_blocked(
+    patch_env, monkeypatch
+):
+    """临时文件写入后父目录被替换成指向只读目录的软链：dir_fd 校验必须中止写入。"""
+    from app.services.ai.tools import team_patch_tools
+    from app.services.ai.tools.team_patch_tools import apply_team_patch
+
+    _set_context(patch_env)
+    sub = patch_env["reports"] / "sub"
+    sub.mkdir()
+    target = sub / "doc.md"
+    before = "line1\nline2\nline3\n"
+    target.write_text(before, encoding="utf-8")
+    moved = patch_env["reports"] / "sub-moved"
+    readonly_doc = patch_env["archive"] / "doc.md"
+    readonly_before = readonly_doc.read_text(encoding="utf-8")
+
+    original_stage = team_patch_tools._stage_temp_bytes_in_dir
+
+    def swap_parent_after_stage(dir_fd, data):
+        tmp_name = original_stage(dir_fd, data)
+        sub.rename(moved)
+        sub.symlink_to(patch_env["archive"], target_is_directory=True)
+        return tmp_name
+
+    monkeypatch.setattr(
+        team_patch_tools, "_stage_temp_bytes_in_dir", swap_parent_after_stage
+    )
+    with pytest.raises(ValueError, match="父目录"):
+        await apply_team_patch.ainvoke(
+            {
+                "file_path": f"team/{SPACE_ID}/reports/sub/doc.md",
+                "patch": _diff(before, before.replace("line2", "LINE2")),
+                "base_sha256": _sha(before),
+            }
+        )
+
+    assert readonly_doc.read_text(encoding="utf-8") == readonly_before
+    assert not [p for p in moved.iterdir() if p.name.startswith(".team-patch-")]
+
+
+@pytest.mark.asyncio
+async def test_admin_cannot_write_directly_under_team_root_and_trailing_dot_ext_rejected(
+    patch_env,
+):
+    """管理员不能向团队总根直接写文件；尾随点高危扩展名同样被写守卫拦截。"""
+    from app.utils import fs_access
+    from app.utils.team_write_guard import assert_team_write_target_allowed
+
+    admin = {"user_id": "1", "user_name": "admin", "role": "admin"}
+    root_direct_file = patch_env["team_root"] / "root-file.md"
+    root_direct_file.write_text("x\n", encoding="utf-8")
+
+    assert fs_access.is_runtime_path_writable(str(root_direct_file), admin) is False
+    with pytest.raises(PermissionError, match="具体团队空间子目录内"):
+        assert_team_write_target_allowed(str(root_direct_file))
+
+    trailing_dot_exe = patch_env["reports"] / "payload.exe."
+    with pytest.raises(PermissionError, match="高危类型"):
+        assert_team_write_target_allowed(str(trailing_dot_exe))
+
+
+@pytest.mark.asyncio
+async def test_backup_source_changed_returns_structured_conflict_or_explicit_error(
+    patch_env, monkeypatch
+):
+    """备份阶段抛出 VersionSourceChangedError：文件尚在则返回标准 conflict，已删则明确报错并清理临时文件。"""
+    from app.services.ai.tools.team_patch_tools import apply_team_patch
+    from app.utils import fs_versions
+
+    _set_context(patch_env)
+    target = patch_env["reports"] / "doc.md"
+    before = target.read_text(encoding="utf-8")
+
+    # 场景 1：备份前被其他写者改写 -> 返回标准 conflict 含真实最新 sha256
+    def modify_and_raise(path, **kwargs):
+        target.write_text("concurrently modified before backup\n", encoding="utf-8")
+        raise fs_versions.VersionSourceChangedError("源文件发生变化")
+
+    monkeypatch.setattr(fs_versions, "backup_team_file_before_overwrite", modify_and_raise)
+    result = await apply_team_patch.ainvoke(
+        {
+            "file_path": f"team/{SPACE_ID}/reports/doc.md",
+            "patch": _diff(before, before.replace("line2", "LINE2")),
+            "base_sha256": _sha(before),
+        }
+    )
+    assert result["status"] == "conflict"
+    assert result["current_sha256"] == _sha("concurrently modified before backup\n")
+    assert not [p for p in target.parent.iterdir() if p.name.startswith(".team-patch-")]
+
+    # 场景 2：备份前文件被删除 -> 明确报错并清理临时文件
+    current = target.read_text(encoding="utf-8")
+
+    def delete_and_raise(path, **kwargs):
+        target.unlink()
+        raise fs_versions.VersionSourceChangedError("源文件已不存在")
+
+    monkeypatch.setattr(fs_versions, "backup_team_file_before_overwrite", delete_and_raise)
+    with pytest.raises(ValueError, match="已不存在|不可读取|非普通文件|不是普通文件"):
+        await apply_team_patch.ainvoke(
+            {
+                "file_path": f"team/{SPACE_ID}/reports/doc.md",
+                "patch": _diff(current, current + "extra\n"),
+                "base_sha256": _sha(current),
+            }
+        )
+    assert not [p for p in target.parent.iterdir() if p.name.startswith(".team-patch-")]

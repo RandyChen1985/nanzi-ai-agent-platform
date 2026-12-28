@@ -964,6 +964,7 @@ watch(isInteractionLocked, (processing) => {
     showPlusMenu.value = false;
     showImageParamPop.value = false;
     showApprovalMenu.value = false;
+    pendingUnattendedApproval.value = false;
     closeContextUsageDetails();
     isDrawerExpanded.value = false;
     showCommandMenu.value = false;
@@ -998,6 +999,7 @@ const selectApprovalMode = (mode: ApprovalMode) => {
 };
 
 const confirmUnattendedApproval = () => {
+  if (isInteractionLocked.value) return;
   pendingUnattendedApproval.value = false;
   emit("update:approvalMode", "unattended");
 };
@@ -6240,11 +6242,13 @@ defineExpose({
                                             </div>
                                             <div class="min-w-0 flex-1">
                                                 <div class="flex items-center justify-between gap-2">
-                                                    <span
-                                                      class="font-semibold text-gray-900 dark:text-gray-100"
-                                                      :class="isMobileViewport ? 'text-base' : 'text-sm'"
-                                                    >{{ option.label }}</span>
-                                                    <span v-if="option.value === 'unattended'" class="ml-0.5 inline-flex items-center rounded bg-red-50 px-1 text-[10px] font-bold text-red-600 dark:bg-red-950/45 dark:text-red-300">新</span>
+                                                    <span class="inline-flex items-center gap-1.5">
+                                                        <span
+                                                          class="font-semibold text-gray-900 dark:text-gray-100"
+                                                          :class="isMobileViewport ? 'text-base' : 'text-sm'"
+                                                        >{{ option.label }}</span>
+                                                        <span v-if="option.value === 'unattended'" class="inline-flex items-center rounded bg-red-50 px-1 text-[10px] font-bold text-red-600 dark:bg-red-950/45 dark:text-red-300">新</span>
+                                                    </span>
                                                     <svg
                                                       v-if="activeApprovalMode === option.value"
                                                       class="h-4 w-4 flex-shrink-0 text-primary"

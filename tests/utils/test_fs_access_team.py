@@ -245,3 +245,53 @@ def test_admin_runtime_access_matches_http_for_team_paths(team_env):
     assert fs_access.is_runtime_path_writable(
         os.path.join(team_env, ".versions", "x.md"), admin
     ) is False
+
+
+@pytest.mark.asyncio
+async def test_admin_can_write_office_doc_into_team_space_root_but_not_team_global_root(
+    team_env, monkeypatch
+):
+    """管理员向已存在的具体团队空间根目录写 Office 文档必须放行；团队总根下直建文件仍拒绝。"""
+    from app.services.ai.tools import document_paths
+    from app.utils import fs_versions
+
+    admin = {"id": 1, "user_id": 1, "role": "admin"}
+    monkeypatch.setattr(
+        document_paths, "get_data_base_dir", lambda: fs_access.get_data_base_dir()
+    )
+
+    # 已存在的团队空间根目录 data/team/finance 放行
+    assert fs_access.is_runtime_path_writable(team_env, admin) is True
+    # 团队总根 data/team 本身拒绝
+    assert fs_access.is_runtime_path_writable(get_team_root(), admin) is False
+    # 团队总根下直建普通文件（不存在或已存在）均拒绝
+    evil_new = os.path.join(get_team_root(), "evil.txt")
+    assert fs_access.is_runtime_path_writable(evil_new, admin) is False
+    with open(evil_new, "w", encoding="utf-8") as handle:
+        handle.write("x")
+    assert fs_access.is_runtime_path_writable(evil_new, admin) is False
+
+    out_path = await document_paths.resolve_document_output_path(
+        "汇报.docx",
+        user_id=1,
+        conversation_id="conv-admin-root",
+        allowed_extensions=(".docx",),
+        target_dir=team_env,
+        user_info=admin,
+    )
+    assert out_path == (document_paths.Path(team_env) / "汇报.docx").resolve()
+
+    # 备份阶段抛 VersionSourceChangedError 时必须映射为 DocumentPathError
+    def raise_changed(*args, **kwargs):
+        raise fs_versions.VersionSourceChangedError("源文件变为软链")
+
+    monkeypatch.setattr(fs_versions, "backup_team_file_before_overwrite", raise_changed)
+    with pytest.raises(document_paths.DocumentPathError, match="符号链接|发生变化"):
+        await document_paths.resolve_document_output_path(
+            "汇报.docx",
+            user_id=1,
+            conversation_id="conv-admin-root",
+            allowed_extensions=(".docx",),
+            target_dir=team_env,
+            user_info=admin,
+        )

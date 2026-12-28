@@ -285,3 +285,146 @@ async def test_template_endpoint_delete_missing_maps_404(monkeypatch):
             template_id=99, user_info={"user_id": "7"}, db=AsyncMock()
         )
     assert exc_info.value.status_code == 404
+
+
+def test_template_service_removed_dead_not_found_error_and_ignores_missing_column():
+    from app.services import workbench_template_service as service
+
+    assert not hasattr(service, "WorkbenchTemplateNotFoundError")
+    assert service._is_template_table_missing_error(
+        OperationalError("SELECT", {}, Exception("Table 'portal_workbench_templates' doesn't exist"))
+    )
+    assert service._is_template_table_missing_error(
+        OperationalError("SELECT", {}, Exception('relation "portal_workbench_templates" does not exist'))
+    )
+    assert not service._is_template_table_missing_error(
+        OperationalError(
+            "SELECT",
+            {},
+            Exception("Unknown column 'portal_workbench_templates.extra' in 'field list'"),
+        )
+    )
+    assert not service._is_template_table_missing_error(
+        OperationalError(
+            "SELECT",
+            {},
+            Exception('column "extra" of relation "portal_workbench_templates" does not exist'),
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_create_template_enforces_per_user_limit_and_list_applies_limit():
+    from app.services.workbench_template_service import MAX_TEMPLATES_PER_USER
+
+    assert MAX_TEMPLATES_PER_USER == 50
+    existing = [_row(i + 1, user_id=7, name=f"模板-{i + 1}") for i in range(MAX_TEMPLATES_PER_USER)]
+    session = _FakeTemplateSession(existing)
+
+    with pytest.raises(
+        WorkbenchLayoutValidationError,
+        match=f"最多保存 {MAX_TEMPLATES_PER_USER} 个自定义模板",
+    ):
+        await WorkbenchTemplateService.create_template(
+            session, user_id=7, name="超限模板", widgets=[]
+        )
+
+    # 另一用户不受 7 号用户模板数量影响
+    created_other = await WorkbenchTemplateService.create_template(
+        session, user_id=8, name="八号模板", widgets=[]
+    )
+    assert created_other["name"] == "八号模板"
+
+    # 数据库已有超过上限的历史数据时，list_templates 也会通过 LIMIT 截断
+    session.rows.append(_row(999, user_id=7, name="历史多出来的模板"))
+    listed = await WorkbenchTemplateService.list_templates(session, user_id=7)
+    assert len(listed["items"]) == MAX_TEMPLATES_PER_USER
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "orig_exc",
+    [
+        Exception(1062, "Duplicate entry '7-重复' for key 'uk_user_name'"),
+        type("MySQLErrnoErr", (Exception,), {"errno": 1062})("mysql unique err"),
+        type("PGUniqueErr", (Exception,), {"pgcode": "23505"})("unique violation"),
+        type("PGSqlstateErr", (Exception,), {"sqlstate": "23505"})("sqlstate unique"),
+        Exception("UNIQUE constraint failed: portal_workbench_templates.user_id, portal_workbench_templates.name"),
+        Exception('(pymysql.err.IntegrityError) (1062, "key conflict")'),
+        Exception("duplicate key error code (23505)"),
+    ],
+)
+async def test_create_template_maps_only_unique_integrity_errors_to_duplicate_message(orig_exc):
+    class _CustomIntegritySession(_FakeTemplateSession):
+        async def flush(self):
+            raise IntegrityError("INSERT", {}, orig_exc)
+
+    with pytest.raises(WorkbenchLayoutValidationError, match="已有同名模板"):
+        await WorkbenchTemplateService.create_template(
+            _CustomIntegritySession(), user_id=7, name="重复", widgets=[]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("template_name", "sql_params", "orig_exc"),
+    [
+        (
+            "外键错误",
+            {},
+            Exception(1452, "Cannot add or update a child row: a foreign key constraint fails"),
+        ),
+        (
+            "报表1062",
+            (1062, "报表1062"),
+            Exception(
+                1452,
+                "Cannot add or update a child row: a foreign key constraint fails "
+                "(params: user_id=1062, name='报表1062')",
+            ),
+        ),
+        (
+            "非空错误",
+            {"user_id": 23505},
+            type("PGNotNullErr", (Exception,), {"pgcode": "23502"})(
+                'null value in column "template_json" violates not-null constraint '
+                "DETAIL: Failing row contains (1, 23505, '非空错误')"
+            ),
+        ),
+        (
+            "外键23505",
+            {"user_id": 23505},
+            Exception(
+                "insert or update on table portal_workbench_templates violates foreign key "
+                "constraint fk_user DETAIL: Key (user_id)=(23505) is not present"
+            ),
+        ),
+    ],
+)
+async def test_create_template_reraises_non_unique_integrity_error(
+    template_name, sql_params, orig_exc
+):
+    class _FkIntegritySession(_FakeTemplateSession):
+        async def flush(self):
+            raise IntegrityError("INSERT", sql_params, orig_exc)
+
+    with pytest.raises(IntegrityError):
+        await WorkbenchTemplateService.create_template(
+            _FkIntegritySession(), user_id=23505, name=template_name, widgets=[]
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_template_rejects_invalid_personal_widget_id():
+    session = _FakeTemplateSession()
+    for widget_type in ("notes", "focus_countdown"):
+        with pytest.raises(
+            WorkbenchLayoutValidationError,
+            match="个人卡片组件 ID 格式无效，仅支持字母、数字、下划线和连字符",
+        ):
+            await WorkbenchTemplateService.create_template(
+                session,
+                user_id=7,
+                name="含非法个人卡片ID",
+                widgets=[{"id": "bad:id", "type": widget_type, "span": 4}],
+            )

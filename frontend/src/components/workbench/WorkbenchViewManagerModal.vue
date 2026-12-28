@@ -102,7 +102,9 @@
                 </button>
                 <button
                   type="button"
-                  class="rounded px-1.5 py-1 text-[10.5px] text-gray-500 hover:bg-white hover:text-primary dark:text-gray-400 dark:hover:bg-gray-800"
+                  class="rounded px-1.5 py-1 text-[10.5px] text-gray-500 hover:bg-white hover:text-primary disabled:cursor-not-allowed disabled:opacity-30 dark:text-gray-400 dark:hover:bg-gray-800"
+                  :disabled="!canAddMoreViews"
+                  :title="canAddMoreViews ? '复制此视图' : maxViewsReason"
                   @click="$emit('duplicate', view.id)"
                 >
                   复制
@@ -131,7 +133,9 @@
           <div class="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              class="rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1.5 text-xs font-semibold text-primary hover:bg-primary/10"
+              class="rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1.5 text-xs font-semibold text-primary hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-45"
+              :disabled="!canAddMoreViews"
+              :title="canAddMoreViews ? '新建一个自定义工作台视图' : maxViewsReason"
               @click="$emit('new-view')"
             >
               ＋ 新建视图
@@ -158,7 +162,8 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from "vue"
+import { computed, onBeforeUnmount, onMounted } from "vue"
+import { WORKBENCH_MAX_VIEWS } from "@/constants/workbenchCatalog"
 import type { WorkbenchView } from "@/types/workbench"
 
 const props = defineProps<{
@@ -166,7 +171,15 @@ const props = defineProps<{
   views: WorkbenchView[]
   activeViewId: string
   defaultViewId?: string | null
+  canCreateView?: boolean
+  maxViews?: number
 }>()
+
+const maxViewLimit = computed(() => props.maxViews ?? WORKBENCH_MAX_VIEWS)
+const canAddMoreViews = computed(
+  () => (props.canCreateView ?? true) && props.views.length < maxViewLimit.value,
+)
+const maxViewsReason = computed(() => `最多允许创建 ${maxViewLimit.value} 个工作台视图`)
 
 const emit = defineEmits<{
   (e: "close"): void

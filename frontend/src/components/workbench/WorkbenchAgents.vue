@@ -18,7 +18,7 @@
       :key="agent.id"
       role="button"
       tabindex="0"
-      class="group flex cursor-pointer items-center gap-2.5 border-t border-gray-100 px-3.5 py-2.5 transition-colors hover:bg-primary/5 focus:outline-none focus-visible:bg-primary/5 dark:border-gray-800/70 dark:hover:bg-primary-dark/20"
+      class="group flex cursor-pointer items-center gap-2.5 border-t border-gray-100 px-3.5 py-2.5 transition-colors first:border-t-0 hover:bg-primary/5 focus:outline-none focus-visible:bg-primary/5 dark:border-gray-800/70 dark:hover:bg-primary-dark/20"
       @click="$emit('open-agent', agent)"
       @keydown.enter.prevent="$emit('open-agent', agent)"
       @keydown.space.prevent="$emit('open-agent', agent)"
@@ -59,7 +59,7 @@
       </span>
     </div>
 
-    <div v-if="!sortedAgents.length" class="border-t border-gray-100 px-3.5 py-6 text-center dark:border-gray-800/70">
+    <div v-if="!sortedAgents.length" class="border-t border-gray-100 px-3.5 py-6 text-center first:border-t-0 dark:border-gray-800/70">
       <p class="text-[11.5px] text-gray-400 dark:text-gray-500">暂无可用助手</p>
       <button
         type="button"

@@ -97,6 +97,8 @@ local.setItem('knowledge_ragflow_metadata_top_k', '5');
 local.setItem('dataset_portal_keep_open', '1');
 local.setItem('nanzi.skillCreatedBanner.notified:skill-1', '1');
 local.setItem('nanzi:workbench-edit-draft:v1:7', '{"views":[]}');
+local.setItem('yovole_approval_mode', 'allow');
+local.setItem('yovole_approval_mode:inst-1', 'unattended');
 session.setItem('nzi_embed_personal_session_token', 'emb-1');
 session.setItem('nzi_embed_personal_session_token:inst-2', 'emb-2');
 session.setItem('dismiss_pwd_banner_7', '1');
@@ -124,6 +126,8 @@ return { local: local.dump(), session: session.dump() };
         "dataset_portal_keep_open",
         "nanzi.skillCreatedBanner.notified:skill-1",
         "nanzi:workbench-edit-draft:v1:7",
+        "yovole_approval_mode",
+        "yovole_approval_mode:inst-1",
     ):
         assert key not in local, f"登出后仍残留 {key}"
 

@@ -11,8 +11,9 @@ WIDGET_ID = "widget-a"
 
 
 class _FakePipeline:
-    def __init__(self, redis):
+    def __init__(self, redis, *, transaction: bool = True):
         self._redis = redis
+        self._transaction = transaction
         self._watching: list[str] = []
         self._snapshot: dict[str, object] = {}
         self._queued: list[tuple] = []
@@ -27,8 +28,17 @@ class _FakePipeline:
         self._watching = list(keys)
         self._snapshot = {key: self._redis._watch_snapshot(key) for key in keys}
 
-    async def get(self, key):
-        return self._redis.values.get(key)
+    def hgetall(self, key):
+        if not self._transaction:
+            self._queued.append(("hgetall", key))
+            return self
+        return self._redis.hgetall(key)
+
+    def get(self, key):
+        if not self._transaction:
+            self._queued.append(("get", key))
+            return self
+        return self._redis.get(key)
 
     async def hget(self, key, field):
         return await self._redis.hget(key, field)
@@ -41,21 +51,37 @@ class _FakePipeline:
 
     def set(self, key, value):
         self._queued.append(("set", key, value))
+        return self
 
     def hset(self, key, field, value):
         self._queued.append(("hset", key, field, value))
+        return self
 
     def hsetnx(self, key, field, value):
         self._queued.append(("hsetnx", key, field, value))
+        return self
+
+    def expire(self, key, ttl):
+        self._queued.append(("expire", key, ttl))
+        return self
 
     async def execute(self):
-        for key in self._watching:
-            if self._redis._watch_snapshot(key) != self._snapshot.get(key):
-                raise WatchError("watched key changed")
+        if self._transaction:
+            for key in self._watching:
+                if self._redis._watch_snapshot(key) != self._snapshot.get(key):
+                    raise WatchError("watched key changed")
+        else:
+            self._redis.non_tx_pipeline_executes += 1
         results = []
         for operation in self._queued:
             op = operation[0]
-            if op == "set":
+            if op == "hgetall":
+                _, key = operation
+                results.append(await self._redis.hgetall(key))
+            elif op == "get":
+                _, key = operation
+                results.append(await self._redis.get(key))
+            elif op == "set":
                 _, key, value = operation
                 self._redis.values[key] = value
                 results.append(True)
@@ -65,6 +91,9 @@ class _FakePipeline:
             elif op == "hsetnx":
                 _, key, field, value = operation
                 results.append(await self._redis.hsetnx(key, field, value))
+            elif op == "expire":
+                _, key, ttl = operation
+                results.append(await self._redis.expire(key, ttl))
             else:  # pragma: no cover - 测试桩未实现的命令
                 raise AssertionError(f"unsupported pipeline op: {op}")
         self._queued = []
@@ -75,6 +104,8 @@ class FakeRedis:
     def __init__(self):
         self.hashes: dict[str, dict[str, str]] = {}
         self.values: dict[str, str] = {}
+        self.ttls: dict[str, int] = {}
+        self.non_tx_pipeline_executes: int = 0
 
     def _watch_snapshot(self, key):
         if key in self.values:
@@ -101,7 +132,14 @@ class FakeRedis:
         return 1
 
     async def hdel(self, key, field):
-        return 1 if self.hashes.get(key, {}).pop(field, None) is not None else 0
+        bucket = self.hashes.get(key)
+        if bucket is None:
+            return 0
+        removed = 1 if bucket.pop(field, None) is not None else 0
+        if not bucket:
+            self.hashes.pop(key, None)
+            self.ttls.pop(key, None)
+        return removed
 
     async def hlen(self, key):
         return len(self.hashes.get(key, {}))
@@ -109,8 +147,14 @@ class FakeRedis:
     async def get(self, key):
         return self.values.get(key)
 
+    async def expire(self, key, ttl):
+        if key in self.values or key in self.hashes:
+            self.ttls[key] = int(ttl)
+            return 1
+        return 0
+
     def pipeline(self, transaction=True):
-        return _FakePipeline(self)
+        return _FakePipeline(self, transaction=transaction)
 
 
 def _action(kind: str, **kwargs):
@@ -298,6 +342,8 @@ async def test_focus_watch_conflict_retries_then_succeeds():
 
     class _ConflictOncePipeline(_FakePipeline):
         async def execute(self):
+            if not self._transaction:
+                return await super().execute()
             calls["n"] += 1
             if calls["n"] == 1:
                 # 模拟 execute 前被别的请求改了 watched key。
@@ -305,7 +351,9 @@ async def test_focus_watch_conflict_retries_then_succeeds():
                 raise WatchError("watched key changed")
             return await super().execute()
 
-    redis.pipeline = lambda transaction=True: _ConflictOncePipeline(redis)
+    redis.pipeline = lambda transaction=True: _ConflictOncePipeline(
+        redis, transaction=transaction
+    )
     state = await apply_personal_action(
         redis,
         user_id=7,
@@ -548,10 +596,10 @@ async def test_focus_set_duration_same_value_while_running_is_noop():
 
 
 @pytest.mark.asyncio
-async def test_toggle_todo_watch_conflict_exhaustion_returns_validation_error():
+async def test_toggle_todo_watch_conflict_exhaustion_returns_conflict_error():
     from app.services.workbench_personal_state_service import (
         FOCUS_CAS_ATTEMPTS,
-        WorkbenchPersonalStateValidationError,
+        WorkbenchPersonalStateConflictError,
     )
 
     redis = FakeRedis()
@@ -562,16 +610,34 @@ async def test_toggle_todo_watch_conflict_exhaustion_returns_validation_error():
 
     class _AlwaysConflictPipeline(_FakePipeline):
         async def execute(self):
+            if not self._transaction:
+                return await super().execute()
             attempts["n"] += 1
             raise WatchError("watched key changed")
 
-    redis.pipeline = lambda transaction=True: _AlwaysConflictPipeline(redis)
+    redis.pipeline = lambda transaction=True: _AlwaysConflictPipeline(
+        redis, transaction=transaction
+    )
 
-    with pytest.raises(WorkbenchPersonalStateValidationError, match="并发"):
+    with pytest.raises(WorkbenchPersonalStateConflictError, match="并发"):
         await _run_action(
             redis, user_id=7, kind="toggle_todo", id="t1", done=True, now_ms=2_000
         )
 
+    assert attempts["n"] == FOCUS_CAS_ATTEMPTS
+
+    attempts["n"] = 0
+    with pytest.raises(WorkbenchPersonalStateConflictError, match="并发"):
+        await _run_action(
+            redis, user_id=7, kind="add_todo", id="t2", text="新待办", now_ms=3_000
+        )
+    assert attempts["n"] == FOCUS_CAS_ATTEMPTS
+
+    attempts["n"] = 0
+    with pytest.raises(WorkbenchPersonalStateConflictError, match="并发"):
+        await _run_action(
+            redis, user_id=7, kind="focus_start", now_ms=4_000
+        )
     assert attempts["n"] == FOCUS_CAS_ATTEMPTS
 
 
@@ -733,11 +799,17 @@ async def test_widget_id_is_required_and_validated():
         WorkbenchPersonalStateAction(kind="focus_start", widget_id="x" * 65)
 
     redis = FakeRedis()
-    for bad_widget_id in ("", "   ", "x" * 65):
+    for bad_widget_id in ("", "   ", "x" * 65, "bad:id", "bad*id", "has space", "中文id"):
         with pytest.raises(WorkbenchPersonalStateValidationError):
             await get_personal_state(
                 redis, user_id=7, widget_id=bad_widget_id, now_ms=1_000
             )
+    for valid_widget_id in ("w-notes-1", "w-focus-1", "notes-123", "widget_a"):
+        state = await get_personal_state(
+            redis, user_id=7, widget_id=valid_widget_id, now_ms=1_000
+        )
+        assert state["todos"] == []
+
     with pytest.raises(WorkbenchPersonalStateValidationError):
         await apply_personal_action(
             redis,
@@ -745,3 +817,144 @@ async def test_widget_id_is_required_and_validated():
             action=WorkbenchPersonalStateAction(kind="focus_start", widget_id="   "),
             now_ms=1_000,
         )
+
+
+@pytest.mark.asyncio
+async def test_item_id_whitelist_applies_to_all_todo_and_milestone_actions():
+    from app.services.workbench_personal_state_service import (
+        WorkbenchPersonalStateValidationError,
+    )
+
+    redis = FakeRedis()
+    for bad_id in ("bad:id", "bad*id", "with space", "../x"):
+        with pytest.raises(WorkbenchPersonalStateValidationError, match="ID 格式无效"):
+            await _run_action(
+                redis, user_id=7, kind="add_todo", id=bad_id, text="内容", now_ms=1_000
+            )
+        with pytest.raises(WorkbenchPersonalStateValidationError, match="ID 格式无效"):
+            await _run_action(
+                redis, user_id=7, kind="toggle_todo", id=bad_id, done=True, now_ms=1_000
+            )
+        with pytest.raises(WorkbenchPersonalStateValidationError, match="ID 格式无效"):
+            await _run_action(
+                redis, user_id=7, kind="delete_todo", id=bad_id, now_ms=1_000
+            )
+        with pytest.raises(WorkbenchPersonalStateValidationError, match="ID 格式无效"):
+            await _run_action(
+                redis,
+                user_id=7,
+                kind="add_milestone",
+                id=bad_id,
+                title="里程碑",
+                target_date="2027-01-01",
+                now_ms=1_000,
+            )
+        with pytest.raises(WorkbenchPersonalStateValidationError, match="ID 格式无效"):
+            await _run_action(
+                redis, user_id=7, kind="delete_milestone", id=bad_id, now_ms=1_000
+            )
+
+
+@pytest.mark.asyncio
+async def test_get_personal_state_uses_single_non_tx_pipeline_and_writes_refresh_ttl():
+    from app.services.workbench_personal_state_service import (
+        PERSONAL_STATE_ACTIVE_TTL_SECONDS,
+        _focus_key,
+        _milestones_key,
+        _todos_key,
+        get_personal_state,
+        mark_personal_widgets_expiring,
+        restore_personal_widgets_ttl,
+    )
+
+    redis = FakeRedis()
+    await get_personal_state(redis, user_id=7, widget_id=WIDGET_ID, now_ms=1_000)
+    assert redis.non_tx_pipeline_executes == 1
+
+    await _run_action(
+        redis, user_id=7, kind="add_todo", id="t1", text="待办", now_ms=1_000
+    )
+    await _run_action(
+        redis,
+        user_id=7,
+        kind="add_milestone",
+        id="m1",
+        title="里程碑",
+        target_date="2027-01-01",
+        now_ms=1_000,
+    )
+    await _run_action(redis, user_id=7, kind="focus_start", now_ms=1_000)
+
+    todos_k = _todos_key(7, WIDGET_ID)
+    milestones_k = _milestones_key(7, WIDGET_ID)
+    focus_k = _focus_key(7, WIDGET_ID)
+    assert redis.ttls[todos_k] == PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert redis.ttls[milestones_k] == PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert redis.ttls[focus_k] == PERSONAL_STATE_ACTIVE_TTL_SECONDS
+
+    # 移除卡片 -> 设置 7 天短过期
+    await mark_personal_widgets_expiring(redis, 7, [WIDGET_ID])
+    assert redis.ttls[todos_k] == 7 * 86400
+    assert redis.ttls[milestones_k] == 7 * 86400
+    assert redis.ttls[focus_k] == 7 * 86400
+
+    # 重新出现 -> 恢复 180 天长 TTL
+    await restore_personal_widgets_ttl(redis, 7, [WIDGET_ID])
+    assert redis.ttls[todos_k] == PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert redis.ttls[milestones_k] == PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert redis.ttls[focus_k] == PERSONAL_STATE_ACTIVE_TTL_SECONDS
+
+    # Redis 异常时 best-effort 不抛出
+    class _BrokenRedis:
+        def pipeline(self, transaction=False):
+            raise RuntimeError("boom")
+
+    await mark_personal_widgets_expiring(_BrokenRedis(), 7, [WIDGET_ID])
+    await restore_personal_widgets_ttl(_BrokenRedis(), 7, [WIDGET_ID])
+
+
+@pytest.mark.asyncio
+async def test_layout_and_personal_state_share_widget_id_validation_contract():
+    from app.services.workbench_layout_service import (
+        WorkbenchLayoutValidationError,
+        normalize_and_validate_layout,
+    )
+    from app.services.workbench_personal_state_service import (
+        WorkbenchPersonalStateValidationError,
+        get_personal_state,
+    )
+
+    redis = FakeRedis()
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "default",
+                "name": "首页",
+                "widgets": [
+                    {"id": "w_notes-01", "type": "notes", "span": 4},
+                    {"id": "w-focus_02", "type": "focus_countdown", "span": 4},
+                ],
+            }
+        ]
+    )
+    for widget in normalized["views"][0]["widgets"]:
+        state = await get_personal_state(
+            redis, user_id=7, widget_id=widget["id"], now_ms=1_000
+        )
+        assert state["todos"] == []
+
+    for invalid_id in ("bad:id", "has space", "中文id", "a" * 65):
+        with pytest.raises(WorkbenchLayoutValidationError):
+            normalize_and_validate_layout(
+                views=[
+                    {
+                        "id": "default",
+                        "name": "首页",
+                        "widgets": [{"id": invalid_id, "type": "notes", "span": 4}],
+                    }
+                ]
+            )
+        with pytest.raises(WorkbenchPersonalStateValidationError):
+            await get_personal_state(
+                redis, user_id=7, widget_id=invalid_id, now_ms=1_000
+            )

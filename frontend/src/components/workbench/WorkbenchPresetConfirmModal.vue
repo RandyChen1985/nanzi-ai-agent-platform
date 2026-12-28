@@ -67,7 +67,9 @@
           </button>
           <button
             type="button"
-            class="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:border-primary/40 hover:text-primary dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
+            class="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:border-primary/40 hover:text-primary disabled:cursor-not-allowed disabled:opacity-45 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
+            :disabled="!canCreateNewView"
+            :title="canCreateNewView ? '基于此模板新建一个视图' : maxViewsReason"
             @click="$emit('create-new')"
           >
             新建为视图
@@ -88,6 +90,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted } from "vue"
 import {
+  WORKBENCH_MAX_VIEWS,
   WORKBENCH_PRESET_OPTIONS,
   buildPresetWidgets,
   type WorkbenchPresetKey,
@@ -99,7 +102,13 @@ const props = defineProps<{
   presetKey: WorkbenchPresetKey | null
   viewName: string
   widgetCount: number
+  canCreateView?: boolean
+  maxViews?: number
 }>()
+
+const maxViewLimit = computed(() => props.maxViews ?? WORKBENCH_MAX_VIEWS)
+const canCreateNewView = computed(() => props.canCreateView !== false)
+const maxViewsReason = computed(() => `最多允许创建 ${maxViewLimit.value} 个工作台视图`)
 
 const emit = defineEmits<{
   (e: "close"): void

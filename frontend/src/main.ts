@@ -5,6 +5,12 @@ import App from '@/App.vue'
 import router from '@/router'
 import { tooltip } from '@/directives/tooltip'
 import { clearUserScopedStorage } from './utils/sessionCleanup'
+import {
+  isEmbeddedAuthContext,
+  markAuthExpired,
+  redirectToLoginOnce,
+  shouldIgnoreAuthInvalidation,
+} from './utils/authSessionEvents'
 import { recoverFromChunkError } from './utils/chunkLoadRecovery'
 import { installScrollbarReveal } from './utils/scrollbarReveal'
 
@@ -20,19 +26,21 @@ axios.interceptors.response.use(
   response => response,
   error => {
     if (error.response && error.response.status === 401) {
-      // In embedded mode or mcp probe/playground, we don't want to force redirect to login
-      // instead, we let the component handle the state (e.g. showing "No Permission")
-      if (
-        window.location.pathname.startsWith('/embed/') ||
-        (error.config?.url?.startsWith('/mcp/') && !error.config?.url?.includes('/portal/')) ||
-        error.config?.headers?.['X-Ignore-Auth-Redirect']
-      ) {
-        console.warn("[Auth] 401 error suppressed for embed or probe request");
+      if (shouldIgnoreAuthInvalidation(error.config)) {
+        console.warn("[Auth] 401 error suppressed for probe request");
+        return Promise.reject(error);
+      }
+      // In embedded mode we don't want to force redirect to login;
+      // still broadcast auth-expired so active background pollers stop immediately.
+      if (isEmbeddedAuthContext()) {
+        markAuthExpired({ url: error.config?.url, status: 401, embedded: true })
+        console.warn("[Auth] 401 error suppressed for embed request; polling halted");
         return Promise.reject(error);
       }
 
-      // 清除客户端存储并跳转登录。
-      //
+      // 先广播认证失效停掉页面内全部轮询，再清理客户端存储并防重入跳转登录。
+      markAuthExpired({ url: error.config?.url, status: 401, embedded: false })
+
       // 清理范围统一由 `utils/sessionCleanup` 决定：这里和 `utils/axios.ts` 的 401
       // 分支此前各写一份 removeItem，都漏掉了导航快照、MCP 会话令牌和 sessionStorage，
       // 换账号后能看到上一个人的菜单/业务状态。
@@ -41,9 +49,7 @@ axios.interceptors.response.use(
       // JS 既读不到也写不了；会话真正失效只有两条路：后端
       // POST /api/portal/auth/logout（吊销 Redis 会话 + delete_cookie），或自然过期。
       clearUserScopedStorage()
-      if (window.location.pathname !== '/login') {
-        window.location.href = '/login'
-      }
+      redirectToLoginOnce()
     }
     return Promise.reject(error)
   }

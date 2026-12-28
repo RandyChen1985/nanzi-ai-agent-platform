@@ -48,6 +48,9 @@ def test_access_requests_widget_uses_admin_gate_and_real_endpoints():
     assert "/api/portal/access-requests/pending" in widget
     assert "/approve" in widget and "/reject" in widget and "/cancel" in widget
     assert "if (!isAdmin.value)" in widget
+    assert "let pendingSeq = 0" in widget and "let mineSeq = 0" in widget
+    assert "pendingItems.value = []" in widget and "pendingTotal.value = 0" in widget
+    assert 'decision.value.action !== "withdraw"' in widget
     assert "待我审批" in widget and "我提交的" in widget
     assert "通过申请" in widget and "驳回原因" in widget and "撤回申请" in widget
     assert "已驳回，未填写审批意见" in widget
@@ -72,7 +75,15 @@ def test_team_recent_widget_calls_aggregate_endpoint_and_allows_navigation():
     assert '@click="openItem(item)"' in widget and '@click="openInWorkspace(item)"' in widget
     assert "requestWorkspaceServeTicket" in widget and "serveUrl" in widget
     assert "computeServeRenewalDelay" in widget and "serveExpiresAt" in widget
+    assert "SERVE_RENEWAL_MAX_RETRIES" in widget and "SERVE_RENEWAL_MIN_REMAINING_MS" in widget
     assert "open_file" in workspace and "consumeInitialOpenFile" in workspace
+    assert "if (route.name !== WORKSPACE_ROUTE_NAME) return" in workspace
+    assert "route.query.open_file" in workspace
+    assert "loadSeq += 1" in workspace
+    assert "async function loadRecent(options: { forceRefresh?: boolean } = {})" in widget
+    assert "if (options.forceRefresh) params.refresh = true" in widget
+    assert '@click="loadRecent({ forceRefresh: true })"' in widget
+    assert "void loadRecent({ forceRefresh: true })" in widget
     assert "/team-spaces/recent" in _read("app/api/v1/endpoints/fs_team.py")
 
 
@@ -81,7 +92,16 @@ def test_log_preview_modal_uses_signed_directory_iframe_for_html():
     utils = _read("frontend/src/utils/workspaceFilePreview.ts")
 
     assert "serveUrl?: string" in modal and "serveExpiresAt?: number" in modal
+    assert "const isSafeHtmlServeUrl =" in modal
+    safe_fn_start = modal.index("const isSafeHtmlServeUrl =")
+    safe_fn_block = modal[safe_fn_start : safe_fn_start + 1200]
+    assert "decodeURIComponent(pathPart)" in safe_fn_block
+    assert "segment === '..'" in safe_fn_block
+    assert "decoded.startsWith('/api/')" in safe_fn_block
+    assert "new URL(url)" in safe_fn_block
+    assert "Boolean(parsed.hostname)" in safe_fn_block
     assert "const htmlServeUrl = computed" in modal
+    assert "if (kind === 'html' && htmlServeUrl.value) return" in modal
     assert ':src="htmlServeUrl"' in modal
     anchor = modal.index(':src="htmlServeUrl"')
     serve_iframe = modal[anchor : anchor + 500]
@@ -111,6 +131,8 @@ def test_favorites_widget_aggregates_report_and_knowledge_favorites():
     assert "canImportFavorites" in widget
     assert "pointer-events-auto" in widget
     assert "knowledgeComplete" in widget
+    assert "const seenIds = new Set<string>()" in widget
+    assert "knowledgeComplete.value" in widget and "Math.max(0, knowledgeTotal.value - 1)" in widget
     assert 'emit("import-favorites"' in widget
     assert '@import-favorites="importFavoriteLinks"' in page
     assert "function importFavoriteLinks" in page

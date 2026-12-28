@@ -457,7 +457,11 @@ async def resolve_document_output_path(
             is_runtime_path_writable,
             is_team_fs_path,
         )
-        from app.utils.fs_versions import VersionsPathError, backup_team_file_before_overwrite
+        from app.utils.fs_versions import (
+            VersionSourceChangedError,
+            VersionsPathError,
+            backup_team_file_before_overwrite,
+        )
 
         resolved_dir = _normalize_platform_path(str(target_dir))
         if not resolved_dir.is_dir():
@@ -490,6 +494,10 @@ async def resolve_document_output_path(
             raise DocumentPathError("你在该团队空间目录没有可编辑权限（只读、未授权或为回收站/历史目录）")
         try:
             backup_team_file_before_overwrite(str(output_path))
+        except VersionSourceChangedError as exc:
+            raise DocumentPathError(
+                f"目标文件在写入前发生变化或为符号链接，已放弃本次写入：{exc}"
+            ) from exc
         except VersionsPathError as exc:
             raise DocumentPathError(str(exc)) from exc
         except OSError as exc:

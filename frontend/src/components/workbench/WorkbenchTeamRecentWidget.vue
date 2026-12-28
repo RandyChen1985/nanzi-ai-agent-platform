@@ -19,7 +19,7 @@
         title="刷新团队空间最近更新"
         aria-label="刷新团队空间最近更新"
         :disabled="loading"
-        @click="load"
+        @click="loadRecent({ forceRefresh: true })"
       >
         <svg class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M4 4v5h.6m14.8 2A8 8 0 0 0 4.6 9m0 0H9m11 11v-5h-.6m0 0A8 8 0 0 1 4.6 13m14.8 2H15" />
@@ -76,7 +76,7 @@
         role="alert"
       >
         <span class="min-w-0 flex-1 break-words">{{ error }}</span>
-        <button type="button" class="shrink-0 font-semibold underline" @click="load">重试</button>
+        <button type="button" class="shrink-0 font-semibold underline" @click="loadRecent({ forceRefresh: true })">重试</button>
       </div>
 
       <div v-if="loading && !loaded" class="space-y-2" aria-hidden="true">
@@ -175,7 +175,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { computed, defineAsyncComponent, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import type { LogFilePreviewPayload } from "@/components/chat/LogFilePreviewModal.vue"
 import { useReadonlyFilePreview } from "@/composables/useReadonlyFilePreview"
 import axios from "@/utils/axios"
@@ -188,7 +188,7 @@ import {
   buildTeamRecentFilePreviewPayload,
   buildWorkbenchTeamFileUrl,
 } from "@/utils/workbenchTeamLinks"
-import type { WorkbenchWidget } from "@/types/workbench"
+import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
 const LogFilePreviewModal = defineAsyncComponent(
   () => import("@/components/chat/LogFilePreviewModal.vue"),
@@ -310,7 +310,7 @@ function clearFilters() {
   query.value = ""
 }
 
-async function load() {
+async function loadRecent(options: { forceRefresh?: boolean } = {}) {
   if (queryTimer !== null) {
     clearTimeout(queryTimer)
     queryTimer = null
@@ -319,7 +319,11 @@ async function load() {
   loading.value = true
   error.value = ""
   try {
-    const params: Record<string, string | number> = { limit: limit.value, days: daysValue.value }
+    const params: Record<string, string | number | boolean> = {
+      limit: limit.value,
+      days: daysValue.value,
+    }
+    if (options.forceRefresh) params.refresh = true
     if (activeSpaceId.value !== "all") params.space_id = activeSpaceId.value
     const keyword = query.value.trim().slice(0, 120)
     if (keyword) params.keyword = keyword
@@ -351,10 +355,15 @@ function clearServeRenewalTimer() {
   }
 }
 
-function scheduleServeRenewal(payload: LogFilePreviewPayload) {
+const SERVE_RENEWAL_RETRY_DELAY_MS = 10_000
+const SERVE_RENEWAL_MIN_REMAINING_MS = 30_000
+const SERVE_RENEWAL_MAX_RETRIES = 2
+
+function scheduleServeRenewal(payload: LogFilePreviewPayload, retryCount = 0) {
   clearServeRenewalTimer()
   if (!payload.serveUrl || !payload.serveExpiresAt || !payload.serveRef) return
-  const delay = computeServeRenewalDelay(payload.serveExpiresAt)
+  const delay =
+    retryCount > 0 ? SERVE_RENEWAL_RETRY_DELAY_MS : computeServeRenewalDelay(payload.serveExpiresAt)
   if (delay <= 0) return
   serveRenewalTimer = setTimeout(async () => {
     serveRenewalTimer = null
@@ -363,7 +372,14 @@ function scheduleServeRenewal(payload: LogFilePreviewPayload) {
       ref: payload.serveRef,
       name: payload.title,
     })
-    if (!ticket || filePreview.value !== payload) return
+    if (filePreview.value !== payload) return
+    if (!ticket) {
+      const remainingMs = payload.serveExpiresAt! * 1000 - Date.now()
+      if (retryCount < SERVE_RENEWAL_MAX_RETRIES && remainingMs > SERVE_RENEWAL_MIN_REMAINING_MS) {
+        scheduleServeRenewal(payload, retryCount + 1)
+      }
+      return
+    }
     // 新票据换掉 iframe 的 src，页面会重新加载一次；这是签名 URL 续签的代价。
     filePreview.value = {
       ...payload,
@@ -413,19 +429,26 @@ function openTeamSpace() {
 }
 
 watch([limit, daysValue], () => {
-  void load()
+  void loadRecent()
 })
 
 watch([activeSpaceId, query], () => {
   if (queryTimer !== null) clearTimeout(queryTimer)
   queryTimer = setTimeout(() => {
     queryTimer = null
-    void load()
+    void loadRecent()
   }, 250)
 })
 
+const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)
+if (refreshToken) {
+  watch(refreshToken, () => {
+    void loadRecent({ forceRefresh: true })
+  })
+}
+
 onMounted(() => {
-  void load()
+  void loadRecent()
 })
 
 onBeforeUnmount(() => {

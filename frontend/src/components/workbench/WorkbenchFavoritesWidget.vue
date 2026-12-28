@@ -158,11 +158,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue"
+import { computed, inject, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
 import { useToast } from "@/composables/useToast"
 import { formatWorkbenchRelativeTime } from "@/utils/workbenchDisplay"
-import type { WorkbenchQuickLinkItem, WorkbenchWidget } from "@/types/workbench"
+import {
+  WORKBENCH_REFRESH_TOKEN_KEY,
+  type WorkbenchQuickLinkItem,
+  type WorkbenchWidget,
+} from "@/types/workbench"
 
 interface SavedReportFavorite {
   id: string
@@ -334,8 +338,10 @@ async function loadKnowledge() {
   knowledgeComplete.value = false
   try {
     const collected: any[] = []
+    const seenIds = new Set<string>()
     let total = 0
     let page = 1
+    let truncatedByDuplicatePage = false
     while (page <= 100) {
       const response = await axios.get("/api/portal/ragflow/datasets", {
         params: { favorite: 1, page, page_size: 5000, include_missing: 0 },
@@ -343,9 +349,22 @@ async function loadKnowledge() {
       if (seq !== knowledgeSeq) return
       const raw = response.data?.data
       const batch = Array.isArray(raw) ? raw : []
-      collected.push(...batch)
+      let addedInPage = 0
+      for (const item of batch) {
+        const rawId = String(item?.id || item?.ragflow_dataset_id || "").trim()
+        if (rawId) {
+          if (seenIds.has(rawId)) continue
+          seenIds.add(rawId)
+        }
+        collected.push(item)
+        addedInPage += 1
+      }
       total = Number(response.data?.total ?? collected.length) || 0
-      if (!batch.length || collected.length >= total) break
+      if (!batch.length || addedInPage === 0) {
+        if (batch.length > 0 && addedInPage === 0) truncatedByDuplicatePage = true
+        break
+      }
+      if (collected.length >= total) break
       page += 1
     }
     const normalized = collected
@@ -355,7 +374,7 @@ async function loadKnowledge() {
     const unique = new Map<string, KnowledgeFavorite>()
     for (const item of normalized) unique.set(item.id, item)
     knowledgeFavorites.value = Array.from(unique.values())
-    const allLoaded = collected.length >= total
+    const allLoaded = !truncatedByDuplicatePage && collected.length >= total
     knowledgeComplete.value = allLoaded
     knowledgeTotal.value = allLoaded ? knowledgeFavorites.value.length : total
     knowledgeLoaded.value = true
@@ -411,7 +430,9 @@ async function removeKnowledge(item: KnowledgeFavorite) {
     knowledgeSeq += 1
     knowledgeLoading.value = false
     knowledgeFavorites.value = knowledgeFavorites.value.filter((entry) => entry.id !== item.id)
-    knowledgeTotal.value = knowledgeFavorites.value.length
+    knowledgeTotal.value = knowledgeComplete.value
+      ? knowledgeFavorites.value.length
+      : Math.max(0, knowledgeTotal.value - 1)
     showToast("已取消收藏", "success")
   } catch (error: any) {
     showToast(apiError(error, "取消收藏失败，请稍后重试"), "error")
@@ -423,6 +444,13 @@ async function removeKnowledge(item: KnowledgeFavorite) {
 function importFavorites() {
   if (!canImportFavorites.value) return
   emit("import-favorites", favoriteQuickLinks.value)
+}
+
+const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)
+if (refreshToken) {
+  watch(refreshToken, () => {
+    void reloadAll()
+  })
 }
 
 onMounted(() => {

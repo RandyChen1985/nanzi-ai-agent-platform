@@ -169,6 +169,8 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import axios from '../utils/axios';
+import { isAuthExpired } from '../utils/authSessionEvents';
 import {
     SAVED_REPORT_OPEN_EVENT,
     createSavedReportOpenMessage,
@@ -587,6 +589,22 @@ const clearHostConversationPin = () => {
     router.replace({ path: route.path, query: nextQuery });
 };
 
+let authExpiryProbeInFlight = false;
+
+const verifyPortalSessionAfterEmbedAuthExpired = async () => {
+    if (authExpiryProbeInFlight || isAuthExpired()) return;
+    authExpiryProbeInFlight = true;
+    try {
+        // 核验门户主会话：若门户 Cookie 也已过期，utils/axios 的 401 拦截器会自动广播停表并跳登录页；
+        // 若门户仍在线（仅嵌入态短期令牌失效），则不误踢出，静默保持门户会话。
+        await axios.get('/api/portal/auth/me');
+    } catch {
+        // 401 由全局拦截器接管；网络抖动时不误踢用户
+    } finally {
+        authExpiryProbeInFlight = false;
+    }
+};
+
 const handleMessage = (event: MessageEvent) => {
     // 只认自己那颗 iframe 发来的消息：本页是全站最外层容器，任何同源/跨源的窗口都能
     // 向它 postMessage，不校验 source 就等于把「切视图/清置顶」这些动作开放给任意页面。
@@ -632,6 +650,13 @@ const handleMessage = (event: MessageEvent) => {
     if (data.source === 'nanzi-agent-embed' && data.type === 'NANZI_WIDGET_READY') {
         widgetReady.value = true;
         sendInitConfig();
+        return;
+    }
+
+    // 挂件内检测到业务接口 401 并已停表：同源门户侧补做一次主会话核验，
+    // 若门户登录态同样过期则顺畅引导回登录页，避免用户对着假活的壳子空等。
+    if (data.source === 'nanzi-agent-embed' && data.type === 'AUTH_EXPIRED') {
+        void verifyPortalSessionAfterEmbedAuthExpired();
         return;
     }
 

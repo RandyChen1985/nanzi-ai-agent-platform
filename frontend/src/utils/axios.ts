@@ -5,6 +5,12 @@
 import axios from 'axios'
 import type { AxiosError, InternalAxiosRequestConfig } from 'axios'
 import { clearUserScopedStorage } from './sessionCleanup'
+import {
+  isEmbeddedAuthContext,
+  markAuthExpired,
+  redirectToLoginOnce,
+  shouldIgnoreAuthInvalidation,
+} from './authSessionEvents'
 
 // 创建 axios instance
 const instance = axios.create({
@@ -48,16 +54,19 @@ instance.interceptors.response.use(
       
       switch (status) {
         case 401:
-          // In embedded mode or explicit probe request, we don't want to force redirect or clear critical tokens immediately
-          if (
-            window.location.pathname.startsWith('/embed/') ||
-            window.location.pathname.includes('EmbedChat') ||
-            (error.config?.url?.startsWith('/mcp/') && !error.config?.url?.includes('/portal/')) ||
-            error.config?.headers?.['X-Ignore-Auth-Redirect']
-          ) {
-            console.warn("[Auth] 401 unauthorized suppressed for embed or probe request.");
+          if (shouldIgnoreAuthInvalidation(error.config)) {
+            console.warn("[Auth] 401 unauthorized suppressed for probe request.");
             break;
           }
+          // In embedded mode we don't force redirect to /login or clear host storage,
+          // but we still broadcast auth-expired so background pollers halt immediately.
+          if (isEmbeddedAuthContext()) {
+            markAuthExpired({ url: error.config?.url, status: 401, embedded: true })
+            console.warn("[Auth] 401 unauthorized suppressed for embed request; polling halted.");
+            break;
+          }
+          // 先广播失效让页面内全部后台轮询立即停表（即使 beforeunload 弹窗暂时阻断跳转也不会继续刷 401）。
+          markAuthExpired({ url: error.config?.url, status: 401, embedded: false })
           // 未授权，清除本地存储并跳转登录。
           //
           // 与 main.ts 的 401 拦截器同理：本地清理不构成登出；门户会话 Cookie 是
@@ -68,7 +77,7 @@ instance.interceptors.response.use(
           // 导航快照、MCP 会话令牌以及整个 sessionStorage，换号后会看到上一个人的
           // 菜单/业务状态（见 2026-11 换号串菜单排查）。
           clearUserScopedStorage()
-          window.location.href = '/login'
+          redirectToLoginOnce()
           break;
           
         case 403:

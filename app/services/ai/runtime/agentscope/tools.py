@@ -1127,11 +1127,12 @@ class AgentScopeRuntimeTool:
         except Exception:
             return None
 
-        deletion_decision = _shell_deletion_permission_decision(
+        deletion_result = _assess_shell_deletion_permission(
             self.name,
             tool_input,
             cwd=os.getcwd(),
         )
+        deletion_decision = deletion_result.decision if deletion_result else None
         if deletion_decision and deletion_decision.behavior == PermissionBehavior.DENY:
             return deletion_decision
 
@@ -1153,24 +1154,41 @@ class AgentScopeRuntimeTool:
                 bypass_immune=True,
             )
 
-        # 「无人值守」跳过全部人工确认：删除保护的 ASK 也不拦，交给后面的
-        # unattended ALLOW 分支处理。硬性 DENY 已在上方返回，不受影响。
-        if deletion_decision and self.approval_mode != "unattended":
-            # 删除类确认带 bypass_immune：AgentScope 语义里连 allow 规则都覆盖不了，
-            # 所以「本会话总是允许」对它无效（卡片也不该给这个按钮）。但「允许这一次」
-            # 必须有效——子智能体的交接是「写令牌 → 父专家 resume → 子代理重跑同一
-            # 调用」，令牌若也穿不过这层，用户会陷入「点允许 → 又弹 → 再点」的死循环。
-            # 令牌绑定工具名 + 参数指纹，语义正是「就这一条命令、就这一次」。
-            once_decision = await _delegation_once_grant_decision(
-                tool_name=self.name,
-                user_id=getattr(self, "user_id", None),
-                conversation_id=self.conversation_id,
-                tool_input=tool_input,
-                context=context,
-            )
-            if once_decision is not None:
-                return once_decision
-            return deletion_decision
+        # 「无人值守」跳过可静态确认安全的删除 ASK；但若删除目标无法静态解析
+        # （如动态变量 / 命令替换 / 非字面量路径），必须 fail-closed 硬拒绝，
+        # 防止绕过受保护目录检测。硬性 DENY 已在上方返回，不受影响。
+        if deletion_decision:
+            if self.approval_mode == "unattended":
+                if deletion_result and not deletion_result.analyzable:
+                    return PermissionDecision(
+                        behavior=PermissionBehavior.DENY,
+                        message=f"无人值守模式安全拦截（无法静态解析删除目标）：{deletion_result.reason}",
+                        decision_reason="unattended_unanalyzable_shell_deletion",
+                        bypass_immune=True,
+                    )
+            elif self.approval_mode == "deny":
+                return PermissionDecision(
+                    behavior=PermissionBehavior.DENY,
+                    message=f"Tool '{self.name}' is denied by runtime approval mode.",
+                    decision_reason=f"runtime approval mode: {self.approval_mode}",
+                    bypass_immune=True,
+                )
+            else:
+                # 删除类确认带 bypass_immune：AgentScope 语义里连 allow 规则都覆盖不了，
+                # 所以「本会话总是允许」对它无效（卡片也不该给这个按钮）。但「允许这一次」
+                # 必须有效——子智能体的交接是「写令牌 → 父专家 resume → 子代理重跑同一
+                # 调用」，令牌若也穿不过这层，用户会陷入「点允许 → 又弹 → 再点」的死循环。
+                # 令牌绑定工具名 + 参数指纹，语义正是「就这一条命令、就这一次」。
+                once_decision = await _delegation_once_grant_decision(
+                    tool_name=self.name,
+                    user_id=getattr(self, "user_id", None),
+                    conversation_id=self.conversation_id,
+                    tool_input=tool_input,
+                    context=context,
+                )
+                if once_decision is not None:
+                    return once_decision
+                return deletion_decision
 
         # 同步文件工具（read_file / search_text / directory_tree_navigator）内部无法 await：
         # 在此处异步刷新团队 ACL 快照，确保长会话内撤权即时生效，不沿用开局旧快照。
@@ -1532,11 +1550,12 @@ class AgentScopeNativeApprovalTool:
         except Exception:
             return None
 
-        deletion_decision = _shell_deletion_permission_decision(
+        deletion_result = _assess_shell_deletion_permission(
             self.name,
             tool_input,
             cwd=getattr(self.native_tool, "_cwd", None) or os.getcwd(),
         )
+        deletion_decision = deletion_result.decision if deletion_result else None
         if deletion_decision and deletion_decision.behavior == PermissionBehavior.DENY:
             return deletion_decision
 
@@ -1552,21 +1571,48 @@ class AgentScopeNativeApprovalTool:
         if blacklist_decision:
             return blacklist_decision
 
-        # 「无人值守」跳过全部人工确认（删除保护也在内），但保留上方的硬性 DENY
-        # 与下方的 path_checker 越权拦截。
-        if deletion_decision and self.approval_mode != "unattended":
-            # 同 RuntimeTool：删除保护不接受会话授权，但必须认「允许这一次」的令牌，
-            # 否则子智能体续聊后重跑同一条删除命令会再次被拦，卡就一直在弹。
-            once_decision = await _delegation_once_grant_decision(
-                tool_name=self.name,
-                user_id=self.user_id,
-                conversation_id=self.conversation_id,
-                tool_input=tool_input,
-                context=context,
+        # dangerous 档是硬拒绝，必须先于 deletion_decision / path_checker / read 执行，
+        # 与 AgentScopeRuntimeTool 保持一致。
+        if self.permission_scope == "dangerous":
+            return PermissionDecision(
+                behavior=PermissionBehavior.DENY,
+                message=f"Tool '{self.name}' is marked dangerous and cannot run automatically.",
+                decision_reason="dangerous runtime tool scope",
+                bypass_immune=True,
             )
-            if once_decision is not None:
-                return once_decision
-            return deletion_decision
+
+        # 「无人值守」跳过可静态确认安全的删除 ASK；但若删除目标无法静态解析
+        # （如动态变量 / 命令替换 / 非字面量路径），必须 fail-closed 硬拒绝，
+        # 同时保留上方的硬性 DENY 与下方的 path_checker 越权拦截。
+        if deletion_decision:
+            if self.approval_mode == "unattended":
+                if deletion_result and not deletion_result.analyzable:
+                    return PermissionDecision(
+                        behavior=PermissionBehavior.DENY,
+                        message=f"无人值守模式安全拦截（无法静态解析删除目标）：{deletion_result.reason}",
+                        decision_reason="unattended_unanalyzable_shell_deletion",
+                        bypass_immune=True,
+                    )
+            elif self.approval_mode == "deny":
+                return PermissionDecision(
+                    behavior=PermissionBehavior.DENY,
+                    message=f"Tool '{self.name}' is denied by runtime approval mode.",
+                    decision_reason=f"runtime approval mode: {self.approval_mode}",
+                    bypass_immune=True,
+                )
+            else:
+                # 同 RuntimeTool：删除保护不接受会话授权，但必须认「允许这一次」的令牌，
+                # 否则子智能体续聊后重跑同一条删除命令会再次被拦，卡就一直在弹。
+                once_decision = await _delegation_once_grant_decision(
+                    tool_name=self.name,
+                    user_id=self.user_id,
+                    conversation_id=self.conversation_id,
+                    tool_input=tool_input,
+                    context=context,
+                )
+                if once_decision is not None:
+                    return once_decision
+                return deletion_decision
 
         path_checker = getattr(self.native_tool, "check_path_access", None)
         if path_checker:
@@ -1586,13 +1632,6 @@ class AgentScopeNativeApprovalTool:
             return PermissionDecision(
                 behavior=PermissionBehavior.ALLOW,
                 message=f"Tool '{self.name}' is read-only and can run automatically.",
-            )
-        if self.permission_scope == "dangerous":
-            return PermissionDecision(
-                behavior=PermissionBehavior.DENY,
-                message=f"Tool '{self.name}' is marked dangerous and cannot run automatically.",
-                decision_reason="dangerous runtime tool scope",
-                bypass_immune=True,
             )
         if self.approval_mode == "unattended":
             # 原生工具的 safety ASK 与浏览器 guarded 确认都不再出现：这里在
@@ -2099,8 +2138,10 @@ def _preview_result(result: Any, max_length: int = 500) -> str:
 def _normalize_runtime_approval_mode(
     approval_mode: RuntimeApprovalMode | str | None,
 ) -> RuntimeApprovalMode:
-    if approval_mode in {"allow", "deny", "ask", "unattended"}:
-        return approval_mode
+    if isinstance(approval_mode, str):
+        normalized = approval_mode.strip().lower()
+        if normalized in {"allow", "deny", "ask", "unattended"}:
+            return normalized  # type: ignore[return-value]
     return "ask"
 
 
@@ -2351,12 +2392,19 @@ def infer_runtime_permission_scope(
     return "ask"
 
 
-def _shell_deletion_permission_decision(
+@dataclass(frozen=True)
+class _ShellDeletionPermissionResult:
+    decision: Any
+    analyzable: bool
+    reason: str
+
+
+def _assess_shell_deletion_permission(
     tool_name: str,
     tool_input: dict[str, Any],
     *,
     cwd: str,
-) -> Any:
+) -> _ShellDeletionPermissionResult | None:
     # 与命令黑名单同一套识别：只认两个名字会让沙箱 MCP 的 shell
     # （mcp_sandbox_bash_<hash>）绕过删除保护
     if not is_shell_like_tool_name(tool_name):
@@ -2369,20 +2417,38 @@ def _shell_deletion_permission_decision(
         cwd=cwd,
     )
     if assessment.action == "deny":
-        return PermissionDecision(
-            behavior=PermissionBehavior.DENY,
-            message=f"安全策略拦截：{assessment.reason}",
-            decision_reason="protected_shell_deletion",
-            bypass_immune=True,
+        return _ShellDeletionPermissionResult(
+            decision=PermissionDecision(
+                behavior=PermissionBehavior.DENY,
+                message=f"安全策略拦截：{assessment.reason}",
+                decision_reason="protected_shell_deletion",
+                bypass_immune=True,
+            ),
+            analyzable=assessment.analyzable,
+            reason=assessment.reason,
         )
     if assessment.action == "ask":
-        return PermissionDecision(
-            behavior=PermissionBehavior.ASK,
-            message=f"需要确认：{assessment.reason}",
-            decision_reason="shell_deletion_requires_confirmation",
-            bypass_immune=True,
+        return _ShellDeletionPermissionResult(
+            decision=PermissionDecision(
+                behavior=PermissionBehavior.ASK,
+                message=f"需要确认：{assessment.reason}",
+                decision_reason="shell_deletion_requires_confirmation",
+                bypass_immune=True,
+            ),
+            analyzable=assessment.analyzable,
+            reason=assessment.reason,
         )
     return None
+
+
+def _shell_deletion_permission_decision(
+    tool_name: str,
+    tool_input: dict[str, Any],
+    *,
+    cwd: str,
+) -> Any:
+    result = _assess_shell_deletion_permission(tool_name, tool_input, cwd=cwd)
+    return result.decision if result is not None else None
 
 
 def shell_deletion_needs_confirmation(

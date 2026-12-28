@@ -217,12 +217,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
 import { useToast } from "@/composables/useToast"
 import { useUser } from "@/composables/useUser"
 import { formatWorkbenchRelativeTime } from "@/utils/workbenchDisplay"
-import type { WorkbenchWidget } from "@/types/workbench"
+import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
 type AccessRequestStatus = "pending" | "approved" | "rejected" | "cancelled"
 type AccessRequestView = "pending" | "mine"
@@ -274,6 +274,8 @@ const decision = ref<DecisionState | null>(null)
 const rejectReason = ref("")
 const decisionError = ref("")
 const rejectInput = ref<HTMLTextAreaElement | null>(null)
+let pendingSeq = 0
+let mineSeq = 0
 
 const limit = computed(() => {
   const value = Number(props.widget.config?.limit)
@@ -371,7 +373,10 @@ function normalizeItems(payload: any): AccessRequestItem[] {
 }
 
 async function loadPending() {
+  const seq = ++pendingSeq
   if (!isAdmin.value) {
+    pendingItems.value = []
+    pendingTotal.value = 0
     pendingLoading.value = false
     return
   }
@@ -381,28 +386,33 @@ async function loadPending() {
     const response = await axios.get("/api/portal/access-requests/pending", {
       params: { page: 1, size: 20 },
     })
+    if (seq !== pendingSeq) return
     pendingItems.value = normalizeItems(response.data)
     pendingTotal.value = Number(response.data?.data?.total ?? pendingItems.value.length) || 0
     pendingLoaded.value = true
   } catch (error: any) {
+    if (seq !== pendingSeq) return
     pendingError.value = apiError(error, "暂时无法获取待审批申请")
   } finally {
-    pendingLoading.value = false
+    if (seq === pendingSeq) pendingLoading.value = false
   }
 }
 
 async function loadMine() {
+  const seq = ++mineSeq
   mineLoading.value = true
   mineError.value = ""
   try {
     const response = await axios.get("/api/portal/access-requests/mine")
+    if (seq !== mineSeq) return
     mineItems.value = normalizeItems(response.data)
     mineTotal.value = Number(response.data?.data?.total ?? mineItems.value.length) || 0
     mineLoaded.value = true
   } catch (error: any) {
+    if (seq !== mineSeq) return
     mineError.value = apiError(error, "暂时无法获取我提交的访问申请")
   } finally {
-    mineLoading.value = false
+    if (seq === mineSeq) mineLoading.value = false
   }
 }
 
@@ -483,9 +493,21 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 watch(isAdmin, (admin) => {
-  if (view.value === "pending" && !admin) {
-    view.value = "mine"
-  } else if (admin && !pendingLoaded.value && !pendingLoading.value) {
+  if (!admin) {
+    pendingSeq += 1
+    pendingItems.value = []
+    pendingTotal.value = 0
+    pendingLoaded.value = false
+    pendingLoading.value = false
+    pendingError.value = ""
+    if (view.value === "pending") {
+      view.value = "mine"
+    }
+    if (decision.value && decision.value.action !== "withdraw") {
+      decision.value = null
+      decisionError.value = ""
+    }
+  } else if (!pendingLoaded.value && !pendingLoading.value) {
     view.value = "pending"
     void loadPending()
   }
@@ -496,12 +518,21 @@ watch(
   () => { decisionError.value = "" },
 )
 
+const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)
+if (refreshToken) {
+  watch(refreshToken, () => {
+    void reloadAll()
+  })
+}
+
 onMounted(() => {
   window.addEventListener("keydown", onKeydown)
   void Promise.all([loadMine(), loadPending()])
 })
 
 onBeforeUnmount(() => {
+  pendingSeq += 1
+  mineSeq += 1
   window.removeEventListener("keydown", onKeydown)
 })
 </script>

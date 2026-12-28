@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import os
 import time
 from datetime import datetime
@@ -96,7 +97,8 @@ def collect_recent_team_files(
     counts: dict[str, int] = {}
     recent: list[dict[str, Any]] = []
     scanned_nodes = 0
-    truncated = False
+    global_truncated = False
+    target_truncated = False
     team_root = get_team_root()
 
     ordered_spaces = list(spaces)
@@ -107,8 +109,9 @@ def collect_recent_team_files(
             if str(space.get("id") or "").strip() == target_space_id
             else 1
         )
-    per_space_budget = max(1, max_nodes // max(1, len(ordered_spaces)))
 
+    # 先过滤出实际启用、slug 合法且本地目录存在的有效空间，避免停用或无效空间分摊扫描预算。
+    active_spaces: list[tuple[Mapping[str, Any], str, str]] = []
     for space in ordered_spaces:
         current_space_id = str(space.get("id") or "").strip()
         if not current_space_id:
@@ -129,27 +132,56 @@ def collect_recent_team_files(
         space_root = _safe_space_root(team_root, slug)
         if not space_root or not os.path.isdir(space_root):
             continue
+        active_spaces.append((space, current_space_id, space_root))
 
-        stack: list[tuple[str, int]] = [(space_root, 0)]
+    def _consume_space(
+        space: Mapping[str, Any],
+        current_space_id: str,
+        space_root: str,
+        queue: deque[tuple[str, int]],
+        *,
+        space_budget: int | None,
+        pending_dir: tuple[str, int, set[str]] | None = None,
+        track_pending_dir: bool = False,
+    ) -> tuple[bool, bool, tuple[str, int, set[str]] | None]:
+        nonlocal scanned_nodes
         space_scanned = 0
-        while stack:
-            if scanned_nodes >= max_nodes:
-                truncated = True
-                break
-            if space_scanned >= per_space_budget:
-                # 该空间还留有未扫目录，但本空间的公平份额已用完。
-                truncated = True
-                break
-            directory, depth = stack.pop()
+        depth_truncated = False
+
+        def _scan_one_dir(
+            directory: str,
+            depth: int,
+            skip_names: set[str] | None,
+        ) -> tuple[bool, tuple[str, int, set[str]] | None]:
+            nonlocal scanned_nodes, space_scanned, depth_truncated
+            visited: set[str] | None = (
+                set(skip_names)
+                if (track_pending_dir and skip_names is not None)
+                else (set() if track_pending_dir else None)
+            )
             try:
                 with os.scandir(directory) as iterator:
                     for entry in iterator:
-                        if scanned_nodes >= max_nodes or space_scanned >= per_space_budget:
-                            truncated = True
-                            break
+                        name = entry.name
+                        if skip_names is not None and name in skip_names:
+                            continue
+                        if scanned_nodes >= max_nodes or (
+                            space_budget is not None and space_scanned >= space_budget
+                        ):
+                            next_pending = (
+                                (directory, depth, visited)
+                                if (
+                                    track_pending_dir
+                                    and visited is not None
+                                    and scanned_nodes < max_nodes
+                                )
+                                else None
+                            )
+                            return True, next_pending
                         scanned_nodes += 1
                         space_scanned += 1
-                        name = entry.name
+                        if visited is not None:
+                            visited.add(name)
                         if name.startswith("."):
                             continue
                         try:
@@ -161,22 +193,28 @@ def collect_recent_team_files(
                                 if not is_team_path_allowed(entry.path, user_info):
                                     continue
                                 if depth < max_depth:
-                                    stack.append((entry.path, depth + 1))
+                                    queue.append((entry.path, depth + 1))
                                 else:
                                     # 达到深度上限说明还有可读目录没有扫描；
                                     # 不设标记就会让这份结果被误认为完整快照。
-                                    truncated = True
+                                    depth_truncated = True
                                 continue
                             if not entry.is_file(follow_symlinks=False):
-                                continue
-                            if team_path_permission(entry.path, user_info) is None:
                                 continue
                             mtime = entry.stat(follow_symlinks=False).st_mtime
                         except OSError:
                             continue
+                        # 先用轻量 stat 过滤掉早于时间窗口的老文件，避免对其触发 realpath/ACL 判定。
                         if mtime < cutoff:
                             continue
-                        rel_path = os.path.relpath(entry.path, space_root).replace(os.sep, "/")
+                        try:
+                            if team_path_permission(entry.path, user_info) is None:
+                                continue
+                        except OSError:
+                            continue
+                        rel_path = os.path.relpath(entry.path, space_root).replace(
+                            os.sep, "/"
+                        )
                         space_name = str(space.get("name") or "")
                         if not _utf8_safe(rel_path) or not _utf8_safe(space_name):
                             continue
@@ -185,7 +223,9 @@ def collect_recent_team_files(
                         ):
                             continue
                         ref_segments = [current_space_id, *rel_path.split("/")]
-                        if not _is_ref_safe_segments(ref_segments) or not _utf8_safe(name):
+                        if not _is_ref_safe_segments(ref_segments) or not _utf8_safe(
+                            name
+                        ):
                             continue
                         # 各空间 chip 的计数按关键词过滤、但不按当前选中的空间过滤，
                         # 这样搜索时 chip 数字与「全部空间」的结果口径保持一致。
@@ -209,7 +249,106 @@ def collect_recent_team_files(
                             }
                         )
             except OSError:
-                continue
+                return False, None
+            return False, None
+
+        if pending_dir is not None:
+            if scanned_nodes >= max_nodes or (
+                space_budget is not None and space_scanned >= space_budget
+            ):
+                return True, depth_truncated, pending_dir
+            p_dir, p_depth, p_skip = pending_dir
+            paused, next_pending = _scan_one_dir(p_dir, p_depth, p_skip)
+            if paused:
+                return True, depth_truncated, next_pending
+
+        while queue:
+            if scanned_nodes >= max_nodes or (
+                space_budget is not None and space_scanned >= space_budget
+            ):
+                return True, depth_truncated, None
+            directory, depth = queue.popleft()
+            paused, next_pending = _scan_one_dir(directory, depth, None)
+            if paused:
+                return True, depth_truncated, next_pending
+
+        return False, depth_truncated, None
+
+    target_resume_state: tuple[
+        Mapping[str, Any],
+        str,
+        str,
+        deque[tuple[str, int]],
+        tuple[str, int, set[str]] | None,
+    ] | None = None
+    target_depth_truncated = False
+
+    for idx, (space, current_space_id, space_root) in enumerate(active_spaces):
+        is_target = bool(target_space_id and current_space_id == target_space_id)
+        if scanned_nodes >= max_nodes:
+            global_truncated = True
+            if is_target:
+                target_truncated = True
+            break
+        remaining_spaces = len(active_spaces) - idx
+        # 动态剩余预算：前一个小空间未用完的配额自动回流给后续空间。
+        space_budget = max(1, (max_nodes - scanned_nodes) // remaining_spaces)
+
+        queue: deque[tuple[str, int]] = deque([(space_root, 0)])
+        budget_paused, depth_truncated, pending_dir = _consume_space(
+            space,
+            current_space_id,
+            space_root,
+            queue,
+            space_budget=space_budget,
+            track_pending_dir=is_target,
+        )
+        if depth_truncated:
+            global_truncated = True
+            if is_target:
+                target_depth_truncated = True
+                target_truncated = True
+        if budget_paused:
+            if is_target and scanned_nodes < max_nodes and (pending_dir is not None or queue):
+                # 目标空间排在 idx=0，首轮只拿到平分份额；先保留未扫完的队列/目录，
+                # 等其他空间扫描完成后把剩余全局预算回补给目标空间。
+                target_resume_state = (
+                    space,
+                    current_space_id,
+                    space_root,
+                    queue,
+                    pending_dir,
+                )
+            else:
+                global_truncated = True
+                if is_target:
+                    target_truncated = True
+
+    if target_resume_state is not None:
+        t_space, t_space_id, t_space_root, t_queue, t_pending_dir = target_resume_state
+        if scanned_nodes < max_nodes:
+            resumed_paused, resumed_depth_truncated, _ = _consume_space(
+                t_space,
+                t_space_id,
+                t_space_root,
+                t_queue,
+                space_budget=None,
+                pending_dir=t_pending_dir,
+                track_pending_dir=False,
+            )
+            if resumed_depth_truncated:
+                target_depth_truncated = True
+                global_truncated = True
+            if resumed_paused:
+                target_truncated = True
+                global_truncated = True
+            else:
+                target_truncated = target_depth_truncated
+        else:
+            target_truncated = True
+            global_truncated = True
+
+    truncated = target_truncated if target_space_id else global_truncated
 
     recent.sort(key=lambda item: float(item.get("_mtime") or 0), reverse=True)
     matched_total = len(recent)

@@ -27,6 +27,15 @@
     </div>
 
     <div class="flex flex-1 flex-col justify-between p-3.5">
+      <div
+        v-if="errorMsg"
+        class="mb-2 flex items-center gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
+        role="alert"
+      >
+        <span class="min-w-0 flex-1 break-words">{{ errorMsg }}</span>
+        <button type="button" class="shrink-0 font-semibold underline" @click="loadInbox">重试</button>
+      </div>
+
       <div v-if="loading && !items.length" class="space-y-2">
         <div class="h-11 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
         <div class="h-11 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
@@ -88,11 +97,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue"
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
 import { openPortalInboxPanel } from "@/constants/personalResources"
 import { formatWorkbenchRelativeTime } from "@/utils/workbenchDisplay"
-import type { WorkbenchWidget } from "@/types/workbench"
+import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
 interface InboxMessage {
   id: number
@@ -106,23 +115,32 @@ const props = defineProps<{ widget: WorkbenchWidget }>()
 
 const items = ref<InboxMessage[]>([])
 const loading = ref(false)
+const errorMsg = ref("")
+let loadSeq = 0
 
 const limit = computed(() => Math.max(3, Math.min(12, props.widget.config?.limit || 6)))
 const unreadOnly = computed(() => Boolean(props.widget.config?.unread_only))
 const unreadCount = computed(() => items.value.filter((m) => !m.read_at).length)
 
 async function loadInbox() {
+  const seq = ++loadSeq
   loading.value = true
+  errorMsg.value = ""
   try {
     const res = await axios.get("/api/portal/inbox", {
       params: { limit: limit.value, unread_only: unreadOnly.value },
     })
+    if (seq !== loadSeq) return
     const list = res.data?.data || []
     items.value = Array.isArray(list) ? list : []
-  } catch {
-    items.value = []
+  } catch (err: any) {
+    if (seq !== loadSeq) return
+    // 保留已有 items，仅展示错误提示，避免瞬时网络错误把已展示列表清空。
+    const detail = err?.response?.data?.detail
+    errorMsg.value =
+      typeof detail === "string" && detail.trim() ? detail : "消息加载失败，请稍后重试"
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -160,7 +178,18 @@ watch([limit, unreadOnly], () => {
   void loadInbox()
 })
 
+const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)
+if (refreshToken) {
+  watch(refreshToken, () => {
+    void loadInbox()
+  })
+}
+
 onMounted(() => {
   void loadInbox()
+})
+
+onBeforeUnmount(() => {
+  loadSeq += 1
 })
 </script>
