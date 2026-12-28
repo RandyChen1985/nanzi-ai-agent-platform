@@ -150,7 +150,7 @@ def test_widgets_whose_header_holds_content_controls_keep_them_reachable():
     )
     assert floating, "嵌入组件缺少隐藏头浮标"
     floating_tag = floating.group(0)
-    assert "opacity-25" in floating_tag
+    assert "opacity-10" in floating_tag
     assert "hover:opacity-100" in floating_tag
     assert "focus-within:opacity-100" in floating_tag
 

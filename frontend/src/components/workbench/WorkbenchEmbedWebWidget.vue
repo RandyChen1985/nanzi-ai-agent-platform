@@ -180,7 +180,7 @@
       <div
         v-if="widget.hide_header && widget.config?.hide_chrome && !editing && !fullscreenOpen"
         data-testid="embed-hidden-header-floating-actions"
-        class="absolute right-2 top-2 z-20 flex items-center gap-0.5 rounded-lg border border-gray-200/90 bg-white/90 p-0.5 opacity-25 shadow-xs backdrop-blur-xs transition-opacity duration-200 hover:opacity-100 focus-within:opacity-100 dark:border-gray-700 dark:bg-gray-900/90 dark:opacity-20"
+        class="absolute right-2 top-2 z-20 flex items-center gap-0.5 rounded-lg border border-gray-200/90 bg-white/90 p-0.5 opacity-10 shadow-xs backdrop-blur-xs transition-opacity duration-200 hover:opacity-100 focus-within:opacity-100 dark:border-gray-700 dark:bg-gray-900/90 dark:opacity-10"
       >
         <button
           type="button"
