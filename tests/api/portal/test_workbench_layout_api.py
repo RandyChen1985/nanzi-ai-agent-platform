@@ -506,6 +506,32 @@ def test_normalize_layout_sanitizes_widget_height_px():
     assert "height_px" not in by_id["w7"]
 
 
+def test_normalize_layout_keeps_explicit_true_hide_header_only():
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "v-head",
+                "name": "卡片头设置",
+                "widgets": [
+                    {"id": "w1", "type": "embed_web", "span": 8, "hide_header": True, "config": {}},
+                    {"id": "w2", "type": "notes", "span": 4, "hide_header": True, "config": {}},
+                    {"id": "w3", "type": "attention", "span": 8, "hide_header": True, "config": {}},
+                    {"id": "w4", "type": "kpi", "span": 4, "hide_header": False, "config": {}},
+                    {"id": "w5", "type": "kpi", "span": 4, "hide_header": "true", "config": {}},
+                    {"id": "w6", "type": "kpi", "span": 4, "hide_header": 1, "config": {}},
+                ],
+            }
+        ]
+    )
+    by_id = {w["id"]: w for w in normalized["views"][0]["widgets"]}
+    assert by_id["w1"]["hide_header"] is True
+    assert by_id["w2"]["hide_header"] is True
+    assert by_id["w3"]["hide_header"] is True
+    assert "hide_header" not in by_id["w4"]
+    assert "hide_header" not in by_id["w5"]
+    assert "hide_header" not in by_id["w6"]
+
+
 @pytest.mark.asyncio
 async def test_layout_crud_roundtrip_and_reset():
     db = _FakeLayoutSession()
@@ -536,6 +562,7 @@ async def test_layout_crud_roundtrip_and_reset():
                         "type": "kpi",
                         "title": "本月签约",
                         "span": 3,
+                        "hide_header": True,
                         "config": {"report_id": "rpt-1", "style": "progress", "target_value": 500},
                     },
                     {
@@ -559,6 +586,7 @@ async def test_layout_crud_roundtrip_and_reset():
     assert loaded["active_view_id"] == "bi"
     assert loaded["revision"] == 1
     assert loaded["views"][1]["widgets"][0]["config"]["target_value"] == 500.0
+    assert loaded["views"][1]["widgets"][0]["hide_header"] is True
 
     reset = await WorkbenchLayoutService.reset_layout(
         db, user_id=7, expected_revision=loaded["revision"]

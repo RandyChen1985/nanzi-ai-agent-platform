@@ -4,7 +4,7 @@
       v-if="isEmptyState"
       class="flex min-h-[200px] flex-1 flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40"
     >
-      <div class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+      <div v-if="!hideHeader" class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
         <span
           class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-amber-50 text-amber-600 dark:bg-amber-950/50 dark:text-amber-400"
           aria-hidden="true"
@@ -61,6 +61,7 @@
     <WorkbenchAttention
       v-if="payload.attention.length"
       :items="payload.attention"
+      :hide-header="hideHeader"
       @open-item="$emit('open-item', $event)"
       @view-all="$emit('view-all')"
     />
@@ -68,6 +69,7 @@
     <WorkbenchRunning
       v-if="payload.running_items.length"
       :items="payload.running_items"
+      :hide-header="hideHeader"
       @open-item="$emit('open-item', $event)"
     />
 
@@ -90,6 +92,7 @@ const props = defineProps<{
   payload: WorkbenchHomePayload
   quietMode?: boolean
   title?: string
+  hideHeader?: boolean
 }>()
 
 defineEmits<{

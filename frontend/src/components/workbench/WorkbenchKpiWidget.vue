@@ -1,6 +1,6 @@
 <template>
   <section class="flex h-full flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <div class="flex items-center gap-2 px-3.5 pb-2 pt-3">
+    <div v-if="!widget.hide_header" class="flex items-center gap-2 px-3.5 pb-2 pt-3">
       <span
         class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md"
         :class="accentClasses.badgeBg"
@@ -41,7 +41,10 @@
       </div>
     </div>
 
-    <div class="flex flex-1 flex-col justify-between gap-2.5 px-3.5 pb-3">
+    <div
+      class="flex flex-1 flex-col justify-between gap-2.5 px-3.5 pb-3"
+      :class="widget.hide_header ? 'pt-3' : ''"
+    >
       <!-- 未绑定报表 -->
       <div
         v-if="!reportId"

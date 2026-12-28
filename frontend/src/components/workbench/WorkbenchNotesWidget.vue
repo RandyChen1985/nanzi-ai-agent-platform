@@ -1,6 +1,6 @@
 <template>
   <section class="flex h-full flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <div class="flex items-center gap-2 px-3.5 pb-2 pt-3">
+    <div v-if="!widget.hide_header" class="flex items-center gap-2 px-3.5 pb-2 pt-3">
       <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400" aria-hidden="true">
         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M9 11l3 3L22 4" />
@@ -37,7 +37,11 @@
       {{ personal.loading ? "加载中…" : "个人数据暂时不可用，请点击上方重试" }}
     </div>
 
-    <div v-else class="flex flex-1 flex-col justify-between gap-2.5 px-3.5 pb-3.5 pt-1">
+    <div
+      v-else
+      class="flex flex-1 flex-col justify-between gap-2.5 px-3.5 pb-3.5"
+      :class="widget.hide_header ? 'pt-3' : 'pt-1'"
+    >
       <div
         class="space-y-1.5 overflow-y-auto pr-0.5"
         :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-52'"

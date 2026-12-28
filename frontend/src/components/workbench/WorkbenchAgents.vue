@@ -1,6 +1,6 @@
 <template>
   <section class="overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <div class="flex items-center gap-2 px-3.5 pb-2 pt-3">
+    <div v-if="!hideHeader" class="flex items-center gap-2 px-3.5 pb-2 pt-3">
       <h2 class="text-[12.5px] font-semibold tracking-tight text-gray-900 dark:text-gray-100">常用助手</h2>
       <span class="flex-1" />
       <button
@@ -77,7 +77,7 @@ import { computed, ref } from "vue"
 import type { WorkbenchAgent } from "@/types/workbench"
 import { agentOwnAvatarUrl } from "@/utils/agentAvatar"
 
-const props = defineProps<{ agents: WorkbenchAgent[] }>()
+const props = defineProps<{ agents: WorkbenchAgent[]; hideHeader?: boolean }>()
 defineEmits<{
   (event: "open-agent", agent: WorkbenchAgent): void
   (event: "view-all"): void

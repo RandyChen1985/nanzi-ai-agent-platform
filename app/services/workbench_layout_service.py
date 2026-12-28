@@ -531,6 +531,8 @@ def normalize_and_validate_layout(
                 "span": span_int,
                 "config": config,
             }
+            if raw_widget.get("hide_header") is True:
+                item_payload["hide_header"] = True
             raw_height = raw_widget.get("height_px")
             if raw_height is not None and raw_height != "" and not isinstance(raw_height, bool):
                 try:

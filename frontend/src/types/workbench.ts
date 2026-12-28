@@ -221,6 +221,8 @@ export interface WorkbenchWidget {
   span: WorkbenchWidgetSpan
   /** 用户手动拖拽调整的卡片外框高度（像素，吸附 36px 行轨：164~956）；缺省或 null 表示按内容自动适应高度 */
   height_px?: number | null
+  /** 隐藏当前卡片的整条头部（标题栏）；编辑态控制条不受影响 */
+  hide_header?: boolean
   config: WorkbenchWidgetConfig
 }
 

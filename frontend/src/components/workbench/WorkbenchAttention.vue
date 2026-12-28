@@ -1,7 +1,7 @@
 <template>
   <section>
     <div class="overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs outline outline-1 outline-offset-[-1px] outline-red-500/10 dark:border-gray-800 dark:bg-gray-900/40 dark:outline-red-500/15">
-      <div class="border-b border-gray-100 px-3.5 pt-3 dark:border-gray-800">
+      <div v-if="!hideHeader" class="border-b border-gray-100 px-3.5 pt-3 dark:border-gray-800">
         <WorkbenchSectionHeader
           title="需要你处理"
           :count="items.length"
@@ -95,7 +95,7 @@ import {
 } from "@/utils/workbenchDisplay"
 import WorkbenchSectionHeader from "./WorkbenchSectionHeader.vue"
 
-const props = defineProps<{ items: WorkbenchItem[] }>()
+const props = defineProps<{ items: WorkbenchItem[]; hideHeader?: boolean }>()
 defineEmits<{
   (event: "open-item", item: WorkbenchItem): void
   (event: "view-all"): void

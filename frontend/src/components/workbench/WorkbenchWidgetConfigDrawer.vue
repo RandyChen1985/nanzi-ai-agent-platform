@@ -58,6 +58,62 @@
             </select>
           </div>
 
+          <!-- 通用：卡片外观（只影响当前卡片） -->
+          <div
+            class="rounded-xl border border-primary/20 bg-primary/[0.035] p-3 dark:border-primary/30 dark:bg-primary/10"
+            data-testid="workbench-card-appearance"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5">
+                <span class="text-xs font-semibold text-gray-800 dark:text-gray-100">卡片外观</span>
+                <span class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary-dark dark:text-primary-bright">新增</span>
+              </div>
+              <span class="text-[10.5px] text-gray-500 dark:text-gray-400">只影响当前卡片</span>
+            </div>
+            <div class="mt-3 flex items-start gap-3">
+              <div class="min-w-0 flex-1">
+                <div
+                  id="workbench-hide-header-label"
+                  class="text-xs font-semibold text-gray-700 dark:text-gray-200"
+                >
+                  隐藏卡片头部（标题栏）
+                </div>
+                <p
+                  id="workbench-hide-header-help"
+                  class="mt-1 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400"
+                >
+                  隐藏图标、标题、状态标签与头部操作；筛选和内容页签保留。编辑态控制条不受影响。
+                </p>
+              </div>
+              <Switch
+                :model-value="draft.hide_header === true"
+                class="shrink-0"
+                aria-labelledby="workbench-hide-header-label"
+                aria-describedby="workbench-hide-header-help"
+                @update:model-value="setHideHeader"
+              />
+            </div>
+            <div class="mt-3 grid grid-cols-2 gap-2 border-t border-primary/10 pt-2.5" aria-hidden="true">
+              <div class="min-w-0">
+                <div class="overflow-hidden rounded-md border border-gray-200 bg-white dark:border-gray-700">
+                  <div class="flex h-5 items-center gap-1 border-b border-gray-100 px-1.5 dark:border-gray-800">
+                    <span class="h-1.5 w-1.5 rounded-sm bg-violet-500" />
+                    <span class="h-1 w-8 rounded-full bg-gray-400" />
+                    <span class="ml-auto h-2 w-5 rounded-full bg-violet-100" />
+                  </div>
+                  <div class="h-7 bg-slate-900" />
+                </div>
+                <p class="mt-1 text-[9.5px] text-gray-400">显示时 · 头部占位</p>
+              </div>
+              <div class="min-w-0">
+                <div class="overflow-hidden rounded-md border border-primary/40 bg-white shadow-[0_0_0_2px_rgba(22,119,255,0.08)] dark:border-primary/40">
+                  <div class="h-7 bg-slate-900" />
+                </div>
+                <p class="mt-1 text-[9.5px] text-gray-400">隐藏后 · 内容顶到上沿</p>
+              </div>
+            </div>
+          </div>
+
           <!-- 1. 嵌入分享网页 / 外部链接 -->
           <template v-if="draft.type === 'embed_web'">
             <div class="space-y-1.5">
@@ -1205,6 +1261,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import Switch from "@/components/Switch.vue"
 import axios from "@/utils/axios"
 import { createFileShare, listFileShares, type FileShareItem } from "@/api/fileShare"
 import { listTeamSpaces, type TeamSpace } from "@/api/fsTeam"
@@ -1271,6 +1328,13 @@ const emit = defineEmits<{
 const draft = ref<WorkbenchWidget | null>(null)
 const formError = ref("")
 const submitting = ref(false)
+
+/** 后端只存显式 true；关闭时删除字段，避免把 false 当成一次真实修改写进草稿/撤销栈。 */
+function setHideHeader(enabled: boolean) {
+  if (!draft.value) return
+  if (enabled) draft.value.hide_header = true
+  else delete draft.value.hide_header
+}
 
 const reports = ref<SavedReportOption[]>([])
 const reportsLoading = ref(false)
@@ -1721,6 +1785,7 @@ watch(
     }
     const copy: WorkbenchWidget = JSON.parse(JSON.stringify(widget))
     copy.config = copy.config || {}
+    if (copy.hide_header !== true) delete copy.hide_header
     lastAutoTitle.value = copy.config.share_name || copy.config.report_title || ""
     if (copy.type === "embed_web") {
       copy.config.source_mode = copy.config.source_mode || (copy.config.share_id ? "share" : "url")

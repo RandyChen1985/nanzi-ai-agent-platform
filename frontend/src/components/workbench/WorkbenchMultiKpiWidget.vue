@@ -1,6 +1,6 @@
 <template>
   <section class="flex h-full flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <div class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+    <div v-if="!widget.hide_header" class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
       <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary" aria-hidden="true">
         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="3" width="7" height="7" rx="1" />
@@ -189,7 +189,7 @@ const resolvedCells = computed<ResolvedCell[]>(() =>
         unit: item.unit || "",
         status: "error",
         errorText: "未绑定报表",
-        subText: "点击右上角配置",
+        subText: props.widget.hide_header ? "请进入编辑模式配置" : "点击右上角配置",
         delta: null,
       }
     }

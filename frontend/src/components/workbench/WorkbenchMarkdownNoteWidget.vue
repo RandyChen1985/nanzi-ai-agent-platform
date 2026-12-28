@@ -1,6 +1,6 @@
 <template>
   <section class="flex h-full flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <div class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+    <div v-if="!widget.hide_header" class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
       <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-amber-50 text-amber-600 dark:bg-amber-950/50 dark:text-amber-400" aria-hidden="true">
         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -78,7 +78,7 @@
         </template>
 
         <p v-if="!parsedBlocks.length" class="py-5 text-center text-gray-400">
-          点击右上角「编辑」写下看板公告、项目说明或常用 Prompt 模板
+          {{ widget.hide_header ? "卡片头部已隐藏，可在「自定义工作台」恢复头部后编辑" : "点击右上角「编辑」写下看板公告、项目说明或常用 Prompt 模板" }}
         </p>
       </div>
     </div>
@@ -112,6 +112,14 @@ watch(
   () => props.widget.config?.content,
   (val) => {
     if (!isEditing.value) draftContent.value = val || ""
+  },
+)
+
+// 头部隐藏会让「保存预览」入口一起消失；若正在便签内编辑，先把当前草稿收尾，避免状态卡死或丢字。
+watch(
+  () => props.widget.hide_header,
+  (hidden) => {
+    if (hidden && isEditing.value) toggleEdit()
   },
 )
 

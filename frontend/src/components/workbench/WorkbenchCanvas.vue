@@ -129,6 +129,20 @@
           ×
         </button>
 
+        <span
+          v-if="widget.hide_header"
+          class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-primary/20 bg-primary/5 px-1.5 py-0.5 text-[10px] font-semibold text-primary-dark dark:border-primary/30 dark:bg-primary/10 dark:text-primary-bright"
+          title="卡片头部已隐藏，可在配置组件中恢复显示"
+          data-testid="workbench-card-header-hidden-chip"
+        >
+          <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+            <circle cx="12" cy="12" r="3" />
+            <path d="m3 3 18 18" />
+          </svg>
+          头部已隐藏
+        </span>
+
         <button
           type="button"
           class="rounded p-1 hover:bg-gray-200/70 hover:text-primary dark:hover:bg-gray-700"
@@ -226,6 +240,7 @@
           :payload="payload"
           :quiet-mode="quietMode"
           :title="widget.title || '待处理与运行态'"
+          :hide-header="widget.hide_header"
           @open-item="$emit('open-item', $event)"
           @view-all="$emit('open-tasks')"
         />
@@ -233,6 +248,7 @@
         <WorkbenchFeed
           v-else-if="widget.type === 'feed'"
           :items="feedItems"
+          :hide-header="widget.hide_header"
           @open-item="$emit('open-item', $event)"
           @view-all="$emit('feed-view-all', $event)"
         />
@@ -241,6 +257,7 @@
           v-else-if="widget.type === 'resources'"
           :items="filteredResources(widget)"
           :title="widget.title || '我的资源'"
+          :hide-header="widget.hide_header"
           @select="$emit('open-resource', $event)"
         />
 

@@ -1,6 +1,6 @@
 <template>
   <section class="flex h-full flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <div class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+    <div v-if="!widget.hide_header" class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
       <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-violet-50 text-violet-600 dark:bg-violet-950/50 dark:text-violet-400" aria-hidden="true">
         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
@@ -11,20 +11,15 @@
       </h2>
       <div class="inline-flex rounded-lg bg-gray-100 p-0.5 text-[11px] dark:bg-gray-800">
         <button
+          v-for="tab in contentTabOptions"
+          :key="tab.value"
           type="button"
           class="rounded-md px-2 py-0.5 font-medium transition-colors"
-          :class="activeTab === 'shares' ? 'bg-white text-gray-900 shadow-2xs dark:bg-gray-900 dark:text-gray-100' : 'text-gray-500'"
-          @click="activeTab = 'shares'"
+          :class="activeTab === tab.value ? 'bg-white text-gray-900 shadow-2xs dark:bg-gray-900 dark:text-gray-100' : 'text-gray-500'"
+          :aria-pressed="activeTab === tab.value"
+          @click="activeTab = tab.value"
         >
-          我的分享
-        </button>
-        <button
-          type="button"
-          class="rounded-md px-2 py-0.5 font-medium transition-colors"
-          :class="activeTab === 'files' ? 'bg-white text-gray-900 shadow-2xs dark:bg-gray-900 dark:text-gray-100' : 'text-gray-500'"
-          @click="activeTab = 'files'"
-        >
-          工作区文件
+          {{ tab.label }}
         </button>
       </div>
       <button
@@ -37,6 +32,27 @@
           <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.6m14.8 2A8 8 0 0 0 4.6 9m0 0H9m11 11v-5h-.6m0 0A8 8 0 0 1 4.6 13m14.8 2H15" />
         </svg>
       </button>
+    </div>
+
+    <!-- 页签是内容导航，不属于可隐藏的标题头；隐藏头部时保留，否则另一半内容不可达。 -->
+    <div
+      v-if="widget.hide_header"
+      class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800"
+      data-testid="workspace-content-tabs-fallback"
+    >
+      <div class="inline-flex rounded-lg bg-gray-100 p-0.5 text-[11px] dark:bg-gray-800" aria-label="切换工作空间展示内容">
+        <button
+          v-for="tab in contentTabOptions"
+          :key="tab.value"
+          type="button"
+          class="rounded-md px-2 py-0.5 font-medium transition-colors"
+          :class="activeTab === tab.value ? 'bg-white text-gray-900 shadow-2xs dark:bg-gray-900 dark:text-gray-100' : 'text-gray-500'"
+          :aria-pressed="activeTab === tab.value"
+          @click="activeTab = tab.value"
+        >
+          {{ tab.label }}
+        </button>
+      </div>
     </div>
 
     <div class="flex flex-1 flex-col justify-between p-3.5">
@@ -155,6 +171,10 @@ defineEmits<{
 }>()
 
 const activeTab = ref<"shares" | "files">(props.widget.config?.tab || "shares")
+const contentTabOptions: { value: "shares" | "files"; label: string }[] = [
+  { value: "shares", label: "我的分享" },
+  { value: "files", label: "工作区文件" },
+]
 const loading = ref(false)
 const shares = ref<FileShareItem[]>([])
 const files = ref<WorkspaceEntry[]>([])

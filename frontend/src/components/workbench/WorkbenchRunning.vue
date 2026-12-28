@@ -1,7 +1,7 @@
 <template>
   <section>
     <div class="overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-      <div class="border-b border-gray-100 px-3.5 pt-3 dark:border-gray-800">
+      <div v-if="!hideHeader" class="border-b border-gray-100 px-3.5 pt-3 dark:border-gray-800">
         <WorkbenchSectionHeader title="正在运行" :count="items.length" tone="blue" />
       </div>
       <button
@@ -46,7 +46,7 @@ import type { WorkbenchItem } from "@/types/workbench"
 import { formatWorkbenchDurationMs, formatWorkbenchRelativeTime } from "@/utils/workbenchDisplay"
 import WorkbenchSectionHeader from "./WorkbenchSectionHeader.vue"
 
-defineProps<{ items: WorkbenchItem[] }>()
+defineProps<{ items: WorkbenchItem[]; hideHeader?: boolean }>()
 defineEmits<{ (event: "open-item", item: WorkbenchItem): void }>()
 
 /** 真实可用的时间信息：有耗时用耗时，否则退回「已开始多久」 */

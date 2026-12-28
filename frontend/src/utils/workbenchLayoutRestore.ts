@@ -57,6 +57,9 @@ export function validateWorkbenchViewsForRestore(raw: unknown): string | null {
       if (widget.config !== undefined && widget.config !== null && !isRecord(widget.config)) {
         return `视图「${view.name}」的组件配置结构不正确`
       }
+      if (widget.hide_header !== undefined && typeof widget.hide_header !== "boolean") {
+        return `视图「${view.name}」的组件头部显示设置无效`
+      }
       if (
         widget.height_px !== undefined &&
         widget.height_px !== null &&

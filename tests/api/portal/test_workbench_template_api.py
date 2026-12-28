@@ -140,6 +140,17 @@ def test_normalize_template_widgets_reuses_layout_whitelist():
         normalize_and_validate_template_widgets("not-a-list")
 
 
+def test_normalize_template_widgets_preserves_explicit_hide_header():
+    widgets = normalize_and_validate_template_widgets(
+        [
+            {"type": "notes", "title": "隐藏标题栏的便签", "span": 4, "hide_header": True, "config": {}},
+            {"type": "kpi", "title": "普通指标", "span": 4, "hide_header": False, "config": {}},
+        ]
+    )
+    assert widgets[0]["hide_header"] is True
+    assert "hide_header" not in widgets[1]
+
+
 def test_corrupt_template_widgets_are_marked_instead_of_silently_looking_empty():
     row = _row(1)
     row.template_json = {
