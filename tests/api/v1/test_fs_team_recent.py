@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -15,8 +16,12 @@ def _reset_team_recent_cache():
     from app.api.v1.endpoints import fs_team
 
     fs_team.clear_team_recent_cache()
+    fs_team._TEAM_RECENT_SCAN_SEMAPHORES.clear()
+    fs_team._TEAM_RECENT_INFLIGHT.clear()
     yield
     fs_team.clear_team_recent_cache()
+    fs_team._TEAM_RECENT_SCAN_SEMAPHORES.clear()
+    fs_team._TEAM_RECENT_INFLIGHT.clear()
 
 
 @pytest.mark.asyncio
@@ -364,3 +369,145 @@ def test_team_recent_http_route_supports_refresh_query_param(monkeypatch):
     assert r3.json()["data"]["items"][0]["name"] == "doc-2.md"
     assert r4.json()["data"]["items"][0]["name"] == "doc-2.md"
     assert calls["count"] == 2
+
+
+def test_team_recent_rate_limit_and_refresh_cooldown(monkeypatch):
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints import fs_team
+
+    clock = {"now": 100.0}
+    monkeypatch.setattr(fs_team.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(fs_team, "_TEAM_RECENT_RATE_LIMIT_PER_USER", 2)
+    monkeypatch.setattr(fs_team, "_TEAM_RECENT_REFRESH_RATE_LIMIT_PER_USER", 5)
+
+    fs_team._enforce_team_recent_rate_limit(701, refresh=False)
+    fs_team._enforce_team_recent_rate_limit(701, refresh=False)
+    with pytest.raises(HTTPException) as exc_info:
+        fs_team._enforce_team_recent_rate_limit(701, refresh=False)
+    assert exc_info.value.status_code == 429
+
+    # refresh 有独立冷却；冷却内直接 429，冷却后允许。
+    fs_team._enforce_team_recent_rate_limit(702, refresh=True)
+    with pytest.raises(HTTPException) as cooldown:
+        fs_team._enforce_team_recent_rate_limit(702, refresh=True)
+    assert cooldown.value.status_code == 429
+    assert "刷新" in str(cooldown.value.detail)
+    clock["now"] += 1.1
+    fs_team._enforce_team_recent_rate_limit(702, refresh=True)
+
+
+@pytest.mark.asyncio
+async def test_team_recent_single_flight_coalesces_same_scan(monkeypatch):
+    from app.api.v1.endpoints import fs_team
+
+    spaces = [
+        {
+            "id": "sp-brand",
+            "name": "品牌内容中心",
+            "slug": "brand",
+            "status": 1,
+            "member_count": 5,
+        }
+    ]
+    monkeypatch.setattr(
+        fs_team, "_load_recent_accessible_spaces", AsyncMock(return_value=spaces)
+    )
+    calls = {"count": 0}
+
+    def fake_collect(scan_spaces, **kwargs):
+        calls["count"] += 1
+        import time as _time
+
+        _time.sleep(0.1)
+        return (
+            [
+                {
+                    "space_id": "sp-brand",
+                    "space_name": "品牌内容中心",
+                    "name": "v.html",
+                    "ref": "team/sp-brand/v.html",
+                    "rel_path": "v.html",
+                    "modified_at": "2026-12-27T07:00:00+08:00",
+                }
+            ],
+            {"sp-brand": 1},
+            False,
+            1,
+        )
+
+    monkeypatch.setattr(fs_team, "collect_recent_team_files", fake_collect)
+    user_info = {
+        "user_id": 703,
+        "role": "user",
+        "fs_acl": {"spaces": {"sp-brand": {"owner": False, "prefixes": {"": "read"}}}},
+    }
+
+    results = await asyncio.gather(
+        fs_team.list_team_recent(
+            limit=20,
+            days=7,
+            space_id=None,
+            keyword=None,
+            user_info=user_info,
+            db=AsyncMock(),
+        ),
+        fs_team.list_team_recent(
+            limit=20,
+            days=7,
+            space_id=None,
+            keyword=None,
+            user_info=user_info,
+            db=AsyncMock(),
+        ),
+    )
+
+    assert calls["count"] == 1
+    assert all(result.data.items[0].name == "v.html" for result in results)
+
+
+@pytest.mark.asyncio
+async def test_team_recent_returns_503_when_scan_slots_are_saturated(monkeypatch):
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints import fs_team
+
+    monkeypatch.setattr(fs_team, "_TEAM_RECENT_MAX_CONCURRENT_SCANS", 1)
+    monkeypatch.setattr(fs_team, "_TEAM_RECENT_SCAN_WAIT_TIMEOUT_SECONDS", 0.01)
+
+    def fake_collect(scan_spaces, **kwargs):
+        import time as _time
+
+        _time.sleep(0.1)
+        return ([], {}, False, 0)
+
+    monkeypatch.setattr(fs_team, "collect_recent_team_files", fake_collect)
+
+    async def run_one():
+        return await fs_team._run_team_recent_scan(
+            [],
+            user_info={"user_id": 704},
+            days=7,
+            limit=20,
+            space_id=None,
+            keyword=None,
+        )
+
+    results = await asyncio.gather(run_one(), run_one(), return_exceptions=True)
+    errors = [result for result in results if isinstance(result, BaseException)]
+    assert [error.status_code for error in errors if isinstance(error, HTTPException)] == [503]
+
+
+def test_team_recent_cache_limits_entries_per_user(monkeypatch):
+    from app.api.v1.endpoints import fs_team
+
+    monkeypatch.setattr(fs_team, "_TEAM_RECENT_MAX_CACHE_ENTRIES_PER_USER", 2)
+    fs_team.clear_team_recent_cache()
+    response = fs_team.TeamRecentResponse()
+    for index in range(3):
+        fs_team._set_cached_team_recent((801, "variant", index), response)
+
+    assert len(fs_team._TEAM_RECENT_CACHE) == 2
+    assert (801, "variant", 0) not in fs_team._TEAM_RECENT_CACHE
+    assert (801, "variant", 1) in fs_team._TEAM_RECENT_CACHE
+    assert (801, "variant", 2) in fs_team._TEAM_RECENT_CACHE

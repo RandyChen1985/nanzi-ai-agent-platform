@@ -13,7 +13,7 @@ import re
 import time
 import uuid
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Literal, Optional
+from typing import Any, Dict, Iterable, List, Literal, NamedTuple, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 from redis.exceptions import WatchError
@@ -31,6 +31,10 @@ FOCUS_CAS_ATTEMPTS = 5
 MAX_WIDGET_ID_CHARS = 64
 PERSONAL_STATE_ACTIVE_TTL_SECONDS = 180 * 86400
 PERSONAL_STATE_EXPIRE_TTL_SECONDS = 7 * 86400
+PERSONAL_LAYOUT_WIDGETS_CACHE_TTL_SECONDS = 7 * 86400
+PERSONAL_LAYOUT_VERSION_TTL_SECONDS = 180 * 86400
+PERSONAL_WIDGET_TYPES = frozenset({"notes", "focus_countdown"})
+_PERSONAL_LEGACY_FAMILIES = ("todos", "milestones", "focus")
 
 WIDGET_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 TODO_ID_RE = WIDGET_ID_RE
@@ -104,6 +108,93 @@ def _milestones_key(user_id: int, widget_id: str) -> str:
 
 def _focus_key(user_id: int, widget_id: str) -> str:
     return f"agent:workbench:personal:focus:{int(user_id)}:{widget_id}"
+
+
+def _legacy_migrated_key(user_id: int, widget_id: str, family: str) -> str:
+    """旧布局 config 一次性迁移标记；带 TTL，随卡片移除/重新出现一起续期或过期。"""
+    return f"agent:workbench:personal:legacy-migrated:{family}:{int(user_id)}:{widget_id}"
+
+
+def _layout_widgets_cache_key(user_id: int) -> str:
+    """当前布局内个人卡片 id -> type 的缓存，供个人状态接口做 O(1) 归属校验。"""
+    return f"agent:workbench:personal:layout-widgets:{int(user_id)}"
+
+
+def _layout_version_key(user_id: int) -> str:
+    """布局状态高水位版本；保证提交后的异步同步与缓存回填不能回退。"""
+    return f"agent:workbench:personal:layout-version:{int(user_id)}"
+
+
+class PersonalWidgetLayoutCache(NamedTuple):
+    version: tuple[int, int]
+    widget_types: Dict[str, str]
+
+
+def _normalize_layout_state_version(value: Any) -> Optional[tuple[int, int]]:
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return None
+    row_id, revision = value
+    if (
+        isinstance(row_id, bool)
+        or isinstance(revision, bool)
+        or not isinstance(row_id, int)
+        or not isinstance(revision, int)
+        or row_id < 0
+        or revision < 0
+    ):
+        return None
+    return int(row_id), int(revision)
+
+
+def _parse_layout_state_version(raw: Any) -> Optional[tuple[int, int]]:
+    text = _decode(raw)
+    if not text:
+        return None
+    try:
+        return _normalize_layout_state_version(json.loads(text))
+    except (TypeError, ValueError):
+        return None
+
+
+def _layout_cache_payload(
+    version: tuple[int, int], widget_types: Dict[str, str]
+) -> str:
+    return json.dumps(
+        {
+            "version": [int(version[0]), int(version[1])],
+            "widgets": {
+                str(k): str(v)
+                for k, v in widget_types.items()
+                if v in PERSONAL_WIDGET_TYPES
+            },
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _parse_layout_cache_snapshot(raw: Any) -> Optional[PersonalWidgetLayoutCache]:
+    text = _decode(raw)
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    version = _normalize_layout_state_version(parsed.get("version"))
+    widgets = parsed.get("widgets")
+    if version is None or not isinstance(widgets, dict):
+        return None
+    return PersonalWidgetLayoutCache(
+        version=version,
+        widget_types={
+            str(widget_id): str(widget_type)
+            for widget_id, widget_type in widgets.items()
+            if str(widget_type) in PERSONAL_WIDGET_TYPES
+        },
+    )
 
 
 def _decode(value: Any) -> Optional[str]:
@@ -346,6 +437,8 @@ async def _set_personal_widgets_ttl(
                 pipe.expire(_todos_key(user_id, wid), ttl)
                 pipe.expire(_milestones_key(user_id, wid), ttl)
                 pipe.expire(_focus_key(user_id, wid), ttl)
+                for family in _PERSONAL_LEGACY_FAMILIES:
+                    pipe.expire(_legacy_migrated_key(user_id, wid, family), ttl)
             await pipe.execute()
     except Exception as exc:
         logger.warning(
@@ -375,6 +468,399 @@ async def restore_personal_widgets_ttl(
 ) -> None:
     """best-effort 为重新出现于布局的个人卡片键恢复活跃长 TTL（默认 180 天）。"""
     await _set_personal_widgets_ttl(redis, user_id, widget_ids, ttl_seconds)
+
+
+def _queue_personal_widget_ttl(pipe: Any, user_id: int, widget_id: str, ttl: int) -> None:
+    pipe.expire(_todos_key(user_id, widget_id), ttl)
+    pipe.expire(_milestones_key(user_id, widget_id), ttl)
+    pipe.expire(_focus_key(user_id, widget_id), ttl)
+    for family in _PERSONAL_LEGACY_FAMILIES:
+        pipe.expire(_legacy_migrated_key(user_id, widget_id, family), ttl)
+
+
+async def _write_personal_widget_layout_state(
+    redis: Any,
+    user_id: int,
+    *,
+    version: tuple[int, int],
+    widget_types: Dict[str, str],
+    removed_widget_ids: Iterable[str],
+    refresh_ttls: bool,
+    failure_message: str,
+) -> bool:
+    normalized_version = _normalize_layout_state_version(version)
+    if normalized_version is None:
+        raise WorkbenchPersonalStateValidationError("布局状态版本无效")
+    cache_key = _layout_widgets_cache_key(user_id)
+    version_key = _layout_version_key(user_id)
+    payload = _layout_cache_payload(normalized_version, widget_types)
+    current_widget_ids = {
+        str(widget_id)
+        for widget_id, widget_type in widget_types.items()
+        if widget_type in PERSONAL_WIDGET_TYPES
+    }
+    removed = {
+        str(widget_id)
+        for widget_id in removed_widget_ids
+        if str(widget_id) and str(widget_id) not in current_widget_ids
+    }
+
+    for _ in range(FOCUS_CAS_ATTEMPTS):
+        try:
+            async with redis.pipeline(transaction=True) as pipe:
+                await pipe.watch(version_key, cache_key)
+                current_gate = _parse_layout_state_version(await pipe.get(version_key))
+                cached_snapshot = _parse_layout_cache_snapshot(await pipe.get(cache_key))
+                known_versions = [
+                    candidate
+                    for candidate in (
+                        current_gate,
+                        cached_snapshot.version if cached_snapshot is not None else None,
+                    )
+                    if candidate is not None
+                ]
+                current_version = (
+                    max(known_versions) if known_versions else None
+                )
+                if current_version is not None and normalized_version < current_version:
+                    return False
+                pipe.multi()
+                pipe.set(
+                    version_key,
+                    json.dumps(list(normalized_version), separators=(",", ":")),
+                    ex=PERSONAL_LAYOUT_VERSION_TTL_SECONDS,
+                )
+                pipe.set(
+                    cache_key,
+                    payload,
+                    ex=PERSONAL_LAYOUT_WIDGETS_CACHE_TTL_SECONDS,
+                )
+                if refresh_ttls:
+                    for widget_id in current_widget_ids:
+                        _queue_personal_widget_ttl(
+                            pipe,
+                            user_id,
+                            widget_id,
+                            PERSONAL_STATE_ACTIVE_TTL_SECONDS,
+                        )
+                    for widget_id in removed:
+                        _queue_personal_widget_ttl(
+                            pipe,
+                            user_id,
+                            widget_id,
+                            PERSONAL_STATE_EXPIRE_TTL_SECONDS,
+                        )
+                await pipe.execute()
+                return True
+        except WatchError:
+            continue
+    raise WorkbenchPersonalStateConflictError(failure_message)
+
+
+async def sync_personal_widget_layout_state(
+    redis: Any,
+    user_id: int,
+    *,
+    version: tuple[int, int],
+    widget_types: Dict[str, str],
+    removed_widget_ids: Iterable[str] = (),
+) -> bool:
+    """按单调布局版本同步个人卡片 TTL 与 id -> type 缓存。
+
+    版本采用 (layout 行自增 id, revision)：同一行内 revision 递增；重置删除行后用
+    旧行 id + (revision + 1) 作为墓碑版本，下一次首次保存的新行 id 必然更大。因此保存、
+    重置、删除后重建之间的版本仍保持单调。相同的版本允许幂等重试，旧版本直接拒绝。
+    """
+    if redis is None:
+        return False
+    return await _write_personal_widget_layout_state(
+        redis,
+        user_id,
+        version=version,
+        widget_types=widget_types,
+        removed_widget_ids=removed_widget_ids,
+        refresh_ttls=True,
+        failure_message="工作台个人卡片状态版本发生并发冲突，请稍后重试",
+    )
+
+
+async def get_cached_personal_widget_layout_snapshot(
+    redis: Any,
+    user_id: int,
+) -> Optional[PersonalWidgetLayoutCache]:
+    """读取当前版本的个人卡片映射；缓存版本落后于高水位时视为未命中。"""
+    if redis is None:
+        return None
+    try:
+        async with redis.pipeline(transaction=False) as pipe:
+            pipe.get(_layout_version_key(user_id))
+            pipe.get(_layout_widgets_cache_key(user_id))
+            raw_gate, raw_cache = await pipe.execute()
+    except Exception:
+        return None
+    gate_version = _parse_layout_state_version(raw_gate)
+    snapshot = _parse_layout_cache_snapshot(raw_cache)
+    if gate_version is None or snapshot is None or snapshot.version != gate_version:
+        return None
+    return snapshot
+
+
+async def cache_personal_widget_layout_types(
+    redis: Any,
+    user_id: int,
+    widget_types: Dict[str, str],
+    *,
+    version: tuple[int, int],
+) -> bool:
+    """仅在版本不旧于当前高水位时写缓存，返回是否真正写入。"""
+    if redis is None:
+        return False
+    try:
+        return await _write_personal_widget_layout_state(
+            redis,
+            user_id,
+            version=version,
+            widget_types=widget_types,
+            removed_widget_ids=(),
+            refresh_ttls=False,
+            failure_message="缓存工作台个人卡片布局映射时版本冲突",
+        )
+    except Exception as exc:
+        logger.warning(
+            "缓存工作台个人卡片布局映射失败 user_id=%s: %s", user_id, exc
+        )
+        return False
+
+
+async def get_cached_personal_widget_layout_types(
+    redis: Any,
+    user_id: int,
+) -> Optional[Dict[str, str]]:
+    snapshot = await get_cached_personal_widget_layout_snapshot(redis, user_id)
+    return snapshot.widget_types if snapshot is not None else None
+
+
+def _legacy_bounded_int(value: Any, default: int, low: int, high: int) -> int:
+    try:
+        if isinstance(value, bool):
+            number = int(value)
+        elif isinstance(value, float) and not math.isfinite(value):
+            return default
+        else:
+            number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(low, min(high, number))
+
+
+def _legacy_unique_id(raw: Any, prefix: str, index: int, seen: set[str]) -> str:
+    candidate = str(raw).strip() if raw is not None else ""
+    if not candidate or not WIDGET_ID_RE.match(candidate):
+        candidate = f"{prefix}-{index + 1}"
+    base = candidate
+    suffix = 2
+    while candidate in seen:
+        suffix_text = f"-{suffix}"
+        candidate = f"{base[:MAX_WIDGET_ID_CHARS - len(suffix_text)]}{suffix_text}"
+        suffix += 1
+    seen.add(candidate)
+    return candidate
+
+
+def _legacy_todo_fields(config: Dict[str, Any], *, now_ms: int) -> List[tuple[str, str]]:
+    raw_items = config.get("items")
+    if not isinstance(raw_items, list):
+        return []
+    fields: List[tuple[str, str]] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw_items):
+        if len(fields) >= MAX_PERSONAL_TODOS:
+            break
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()[:MAX_TODO_TEXT_CHARS]
+        if not text:
+            continue
+        item_id = _legacy_unique_id(item.get("id"), "legacy-todo", index, seen)
+        value = json.dumps(
+            {
+                "text": text,
+                "done": bool(item.get("done", False)),
+                "created_at": now_ms - index,
+            },
+            ensure_ascii=False,
+        )
+        fields.append((item_id, value))
+    return fields
+
+
+def _legacy_milestone_fields(config: Dict[str, Any], *, now_ms: int) -> List[tuple[str, str]]:
+    raw_items = config.get("milestones")
+    if not isinstance(raw_items, list):
+        return []
+    fields: List[tuple[str, str]] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw_items):
+        if len(fields) >= MAX_PERSONAL_MILESTONES:
+            break
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()[:MAX_MILESTONE_TITLE_CHARS]
+        target_date = str(item.get("target_date") or "").strip()
+        if not title or not DATE_RE.match(target_date):
+            continue
+        try:
+            datetime.strptime(target_date, "%Y-%m-%d")
+        except ValueError:
+            continue
+        item_id = _legacy_unique_id(item.get("id"), "legacy-ms", index, seen)
+        value = json.dumps(
+            {
+                "title": title,
+                "target_date": target_date,
+                "created_at": now_ms + index,
+            },
+            ensure_ascii=False,
+        )
+        fields.append((item_id, value))
+    return fields
+
+
+async def _migrate_hash_family(
+    redis: Any,
+    *,
+    key: str,
+    marker_key: str,
+    fields: List[tuple[str, str]],
+) -> bool:
+    if not fields:
+        return False
+    for _ in range(FOCUS_CAS_ATTEMPTS):
+        try:
+            async with redis.pipeline(transaction=True) as pipe:
+                await pipe.watch(key, marker_key)
+                if await pipe.get(marker_key) is not None:
+                    return False
+                if int(await pipe.hlen(key) or 0) > 0:
+                    pipe.multi()
+                    pipe.set(marker_key, "1")
+                    pipe.expire(marker_key, PERSONAL_STATE_ACTIVE_TTL_SECONDS)
+                    await pipe.execute()
+                    return False
+                pipe.multi()
+                for field, value in fields:
+                    pipe.hset(key, field, value)
+                pipe.expire(key, PERSONAL_STATE_ACTIVE_TTL_SECONDS)
+                pipe.set(marker_key, "1")
+                pipe.expire(marker_key, PERSONAL_STATE_ACTIVE_TTL_SECONDS)
+                await pipe.execute()
+                return True
+        except WatchError:
+            continue
+    raise WorkbenchPersonalStateConflictError(
+        "旧版个人卡片数据正在被并发迁移，请稍后重试"
+    )
+
+
+async def _migrate_string_family(
+    redis: Any,
+    *,
+    key: str,
+    marker_key: str,
+    value: str,
+) -> bool:
+    for _ in range(FOCUS_CAS_ATTEMPTS):
+        try:
+            async with redis.pipeline(transaction=True) as pipe:
+                await pipe.watch(key, marker_key)
+                if await pipe.get(marker_key) is not None:
+                    return False
+                if await pipe.get(key) is not None:
+                    pipe.multi()
+                    pipe.set(marker_key, "1")
+                    pipe.expire(marker_key, PERSONAL_STATE_ACTIVE_TTL_SECONDS)
+                    await pipe.execute()
+                    return False
+                pipe.multi()
+                pipe.set(key, value)
+                pipe.expire(key, PERSONAL_STATE_ACTIVE_TTL_SECONDS)
+                pipe.set(marker_key, "1")
+                pipe.expire(marker_key, PERSONAL_STATE_ACTIVE_TTL_SECONDS)
+                await pipe.execute()
+                return True
+        except WatchError:
+            continue
+    raise WorkbenchPersonalStateConflictError(
+        "旧版个人卡片数据正在被并发迁移，请稍后重试"
+    )
+
+
+async def migrate_legacy_personal_widget_config(
+    redis: Any,
+    *,
+    user_id: int,
+    widget_id: str,
+    widget_type: str,
+    legacy_config: Any,
+    now_ms: Optional[int] = None,
+) -> bool:
+    """把旧布局 ``widget.config`` 中的个人卡片数据一次性迁移到 per-widget Redis key。
+
+    - 只在对应新 key 为空时写入，已有新数据绝不覆盖；
+    - 每个数据族用独立迁移标记保证「只迁一次」：用户之后清空新 key 也不会把旧配置
+      重新迁回来；标记随卡片 TTL 一起续期/过期；
+    - 旧 item/milestone id 不符合新接口白名单时生成合法 id，保证迁移后的条目仍可编辑；
+    - Redis 错误向上抛出，由布局保存方决定是否中止以保住旧配置。
+    """
+    if redis is None or widget_type not in PERSONAL_WIDGET_TYPES:
+        return False
+    try:
+        clean_widget_id = _validated_widget_id(widget_id)
+    except WorkbenchPersonalStateValidationError:
+        return False
+    config = legacy_config if isinstance(legacy_config, dict) else {}
+    now = _now_ms(now_ms)
+    migrated = False
+
+    if widget_type == "notes":
+        fields = _legacy_todo_fields(config, now_ms=now)
+        if fields:
+            migrated = await _migrate_hash_family(
+                redis,
+                key=_todos_key(user_id, clean_widget_id),
+                marker_key=_legacy_migrated_key(user_id, clean_widget_id, "todos"),
+                fields=fields,
+            ) or migrated
+        return migrated
+
+    fields = _legacy_milestone_fields(config, now_ms=now)
+    if fields:
+        migrated = await _migrate_hash_family(
+            redis,
+            key=_milestones_key(user_id, clean_widget_id),
+            marker_key=_legacy_migrated_key(user_id, clean_widget_id, "milestones"),
+            fields=fields,
+        ) or migrated
+    if "focus_minutes" in config:
+        duration = _legacy_bounded_int(
+            config.get("focus_minutes"),
+            DEFAULT_FOCUS_MINUTES,
+            MIN_FOCUS_MINUTES,
+            MAX_FOCUS_MINUTES,
+        )
+        state = {
+            "duration_minutes": duration,
+            "remaining_seconds": duration * 60,
+            "ends_at": None,
+            "updated_at": now,
+        }
+        migrated = await _migrate_string_family(
+            redis,
+            key=_focus_key(user_id, clean_widget_id),
+            marker_key=_legacy_migrated_key(user_id, clean_widget_id, "focus"),
+            value=json.dumps(state, ensure_ascii=False),
+        ) or migrated
+    return migrated
 
 
 async def _add_hash_item_atomically(

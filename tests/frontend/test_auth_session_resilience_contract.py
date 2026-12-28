@@ -76,7 +76,14 @@ def test_global_axios_does_not_inject_credentials_from_local_storage():
 
     assert "config.headers['X-API-Key']" not in source
     assert "localStorage.getItem('api_key')" not in source
-    assert "axios.interceptors.request" not in source
+    # 允许请求拦截器只做认证代次标记（用于丢弃旧会话迟到的 401），但不得注入凭据。
+    assert "stampAuthEpoch(config)" in source
+    request_interceptor = source.split("axios.interceptors.request.use(", 1)[1].split(
+        "axios.interceptors.response.use(", 1
+    )[0]
+    assert "Authorization" not in request_interceptor
+    assert "X-API-Key" not in request_interceptor
+    assert "localStorage" not in request_interceptor
 
 
 def test_authenticated_axios_instance_does_not_inject_api_key():

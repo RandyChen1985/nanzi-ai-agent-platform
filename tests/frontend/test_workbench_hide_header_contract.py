@@ -134,10 +134,12 @@ def test_widgets_whose_header_holds_content_controls_keep_them_reachable():
 
     markdown = _read(WORKBENCH / "WorkbenchMarkdownNoteWidget.vue")
     assert "if (hidden && isEditing.value) toggleEdit()" in markdown
-    assert "卡片头部已隐藏，可在「自定义工作台」恢复头部后编辑" in markdown
+    assert "点击「编辑」写下看板公告、项目说明或常用 Prompt 模板" in markdown
+    assert "恢复头部后编辑" not in markdown
     assert 'data-testid="markdown-hidden-header-edit-button"' in markdown
     assert 'data-testid="markdown-hidden-header-save-button"' in markdown
-    assert "sm:opacity-0 sm:group-hover/md:opacity-100 sm:group-focus-within/md:opacity-100" in markdown
+    assert "sm:opacity-0" not in markdown
+    assert "sm:group-hover/md:opacity-100" not in markdown
     assert 'v-if="widget.hide_header && !isEditing"' in markdown
 
     embed = _read(WORKBENCH / "WorkbenchEmbedWebWidget.vue")
@@ -149,6 +151,62 @@ def test_widgets_whose_header_holds_content_controls_keep_them_reachable():
 
     multi_kpi = _read(WORKBENCH / "WorkbenchMultiKpiWidget.vue")
     assert 'props.widget.hide_header ? "请进入编辑模式配置" : "点击右上角配置"' in multi_kpi
+
+
+def test_hidden_header_keeps_content_navigation_entries_in_body():
+    report = _read(WORKBENCH / "WorkbenchReportChartWidget.vue")
+    assert 'data-testid="report-chart-content-open-report"' in report
+    assert 'v-if="widget.hide_header && reportId"' in report
+    assert "详情 →" in report
+
+    attention = _read(WORKBENCH / "WorkbenchAttention.vue")
+    assert 'data-testid="attention-content-view-all"' in attention
+    assert 'v-if="hideHeader && sortedItems.length"' in attention
+    assert "全部任务 →" in attention
+
+    agents = _read(WORKBENCH / "WorkbenchAgents.vue")
+    assert 'data-testid="agents-content-view-all"' in agents
+    assert 'v-if="hideHeader && sortedAgents.length"' in agents
+    assert "全部助手 →" in agents
+
+
+def test_workbench_modals_manage_focus_trap_scroll_and_restore():
+    helper = _read(WORKBENCH / "useWorkbenchDialogFocus.ts")
+    assert "export function useWorkbenchDialogFocus" in helper
+    assert "document.addEventListener(\"keydown\", handleKeydown)" in helper
+    assert 'event.key !== "Tab"' in helper
+    assert "lockBodyScroll()" in helper and "unlockBodyScroll()" in helper
+    assert "returnFocus" in helper and "target.isConnected" in helper
+
+    for name in (
+        "WorkbenchViewManagerModal.vue",
+        "WorkbenchResetBackupModal.vue",
+        "WorkbenchPresetConfirmModal.vue",
+    ):
+        source = _read(WORKBENCH / name)
+        assert "useWorkbenchDialogFocus" in source, f"{name} 缺少弹窗焦点管理"
+        assert 'ref="dialogRef"' in source, f"{name} 缺少弹窗容器 ref"
+        assert 'tabindex="-1"' in source, f"{name} 弹窗容器不可被程序聚焦"
+        assert "visible: () => props.visible" in source
+        assert "dialog: dialogRef" in source
+
+    access = _read(WORKBENCH / "WorkbenchAccessRequestsWidget.vue")
+    assert "useWorkbenchDialogFocus" in access
+    assert 'ref="decisionDialogRef"' in access and 'ref="decisionCancelRef"' in access
+    assert 'tabindex="-1"' in access
+    assert "visible: () => Boolean(decision.value)" in access
+    assert 'decision.value?.action === "reject" ? rejectInput.value : decisionCancelRef.value' in access
+
+
+def test_view_modals_default_can_create_view_to_true():
+    for name in (
+        "WorkbenchViewManagerModal.vue",
+        "WorkbenchPresetConfirmModal.vue",
+    ):
+        source = _read(WORKBENCH / name)
+        assert "withDefaults(" in source, f"{name} 必须显式声明 Boolean prop 默认值"
+        assert "canCreateView?: boolean" in source
+        assert "canCreateView: true" in source, f"{name} 的 canCreateView 缺省值必须为 true"
 
 
 def test_top_bar_refresh_signal_propagates_to_self_fetching_widgets():
@@ -166,6 +224,12 @@ def test_top_bar_refresh_signal_propagates_to_self_fetching_widgets():
         "WorkbenchWorkspaceRecentWidget.vue",
         "WorkbenchMemoryPinWidget.vue",
         "WorkbenchInboxWidget.vue",
+        "WorkbenchKbSearchWidget.vue",
+        "WorkbenchConnectorHealthWidget.vue",
+        "WorkbenchTokenQuotaWidget.vue",
+        "WorkbenchMetricAlertWidget.vue",
+        "WorkbenchTaskRunnerWidget.vue",
+        "WorkbenchScenarioLauncherWidget.vue",
     ):
         source = _read(WORKBENCH / name)
         assert "inject(WORKBENCH_REFRESH_TOKEN_KEY" in source, f"{name} 必须订阅顶栏刷新信号"

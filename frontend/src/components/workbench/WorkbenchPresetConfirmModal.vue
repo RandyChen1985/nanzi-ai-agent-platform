@@ -7,6 +7,8 @@
       @click.self="$emit('close')"
     >
       <div
+        ref="dialogRef"
+        tabindex="-1"
         class="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl dark:border-gray-800 dark:bg-gray-900"
         role="dialog"
         aria-modal="true"
@@ -88,7 +90,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from "vue"
+import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import {
   WORKBENCH_MAX_VIEWS,
   WORKBENCH_PRESET_OPTIONS,
@@ -96,19 +98,29 @@ import {
   type WorkbenchPresetKey,
 } from "@/constants/workbenchCatalog"
 import type { WorkbenchWidgetSpan } from "@/types/workbench"
+import { useWorkbenchDialogFocus } from "./useWorkbenchDialogFocus"
 
-const props = defineProps<{
-  visible: boolean
-  presetKey: WorkbenchPresetKey | null
-  viewName: string
-  widgetCount: number
-  canCreateView?: boolean
-  maxViews?: number
-}>()
+const props = withDefaults(
+  defineProps<{
+    visible: boolean
+    presetKey: WorkbenchPresetKey | null
+    viewName: string
+    widgetCount: number
+    canCreateView?: boolean
+    maxViews?: number
+  }>(),
+  { canCreateView: true },
+)
 
 const maxViewLimit = computed(() => props.maxViews ?? WORKBENCH_MAX_VIEWS)
 const canCreateNewView = computed(() => props.canCreateView !== false)
 const maxViewsReason = computed(() => `最多允许创建 ${maxViewLimit.value} 个工作台视图`)
+const dialogRef = ref<HTMLElement | null>(null)
+
+useWorkbenchDialogFocus({
+  visible: () => props.visible,
+  dialog: dialogRef,
+})
 
 const emit = defineEmits<{
   (e: "close"): void

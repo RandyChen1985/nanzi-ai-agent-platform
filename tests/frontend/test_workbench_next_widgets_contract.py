@@ -101,7 +101,17 @@ def test_log_preview_modal_uses_signed_directory_iframe_for_html():
     assert "new URL(url)" in safe_fn_block
     assert "Boolean(parsed.hostname)" in safe_fn_block
     assert "const htmlServeUrl = computed" in modal
-    assert "if (kind === 'html' && htmlServeUrl.value) return" in modal
+    assert "if (kind === 'html' && htmlServeUrl.value)" in modal
+    assert "void verifyServeHtml(seq)" in modal
+    assert "const verifyServeHtml = async" in modal
+    assert "const serveHtmlResourceKey" in modal
+    assert "serveHtmlError" in modal and "previewLoadError" in modal
+    assert "@click=\"loadContent\"" in modal
+    assert 'v-if="htmlServeUrl && serveHtmlReady"' in modal
+    assert '@error="handleServeHtmlFrameError"' in modal
+    assert "const canOpenOriginal = computed" in modal
+    assert 'v-if="canOpenOriginal"' in modal
+    assert "if (htmlServeUrl.value) return htmlServeUrl.value" in modal
     assert ':src="htmlServeUrl"' in modal
     anchor = modal.index(':src="htmlServeUrl"')
     serve_iframe = modal[anchor : anchor + 500]
@@ -140,7 +150,34 @@ def test_favorites_widget_aggregates_report_and_knowledge_favorites():
     assert '@import-favorites="(links) => $emit(\'import-favorites\', links)"' in canvas
     assert "WORKBENCH_MAX_QUICK_LINKS" in page
     assert "本次收藏导入已回退" in page
+    assert "保存被拦截，本次收藏导入已回退" in page
+    assert "本次收藏导入未回退" in page
     assert "layoutLoadFailed.value" in page
+    import_block = page.split("async function importFavoriteLinks(", 1)[1].split(
+        "function navigateQuickLink(", 1
+    )[0]
+    assert "JSON.stringify(linksAfter) === previousQuickLinksJson" in import_block
+    assert "const previousQuickLinksJson = JSON.stringify(existingLinks)" in import_block
+    assert "const title = rolledBack" in import_block
+
+    remove_knowledge = widget.split("async function removeKnowledge", 1)[1].split(
+        "function importFavorites", 1
+    )[0]
+    assert "knowledgeSeq += 1" not in remove_knowledge
+    assert "knowledgeLoading.value = false" not in remove_knowledge
+    assert "if (knowledgeLoading.value) knowledgeRemovedDuringLoad.add(item.id)" in remove_knowledge
+
+    remove_report = widget.split("async function removeReport", 1)[1].split(
+        "async function removeKnowledge", 1
+    )[0]
+    assert "reportsSeq += 1" not in remove_report
+    assert "reportsLoading.value = false" not in remove_report
+    assert "if (reportsLoading.value) reportsRemovedDuringLoad.add(item.id)" in remove_report
+
+    assert "let reportsRemovedDuringLoad = new Set<string>()" in widget
+    assert "let knowledgeRemovedDuringLoad = new Set<string>()" in widget
+    assert "knowledgeRemovedDuringLoad.has(knowledgeIdOf(item))" in widget
+    assert "reportsRemovedDuringLoad.has(String(item?.id || \"\"))" in widget
 
 
 def test_workbench_widget_config_drawer_supports_next_widget_configs():

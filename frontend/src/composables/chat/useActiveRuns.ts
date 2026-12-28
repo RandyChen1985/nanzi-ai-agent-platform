@@ -29,6 +29,8 @@ export const IDLE_POLL_INTERVAL_MS = 15000
 
 const isUnauthorizedError = (error: unknown): boolean => {
   if (!error || typeof error !== 'object') return false
+  // 旧认证代次的迟到 401 已被响应拦截器标记为 stale：不能让它再次锁死刚恢复的轮询。
+  if ((error as { __nanziAuthStale?: unknown }).__nanziAuthStale === true) return false
   const candidate = error as { status?: unknown; response?: { status?: unknown } }
   return Number(candidate.response?.status ?? candidate.status) === 401
 }
@@ -49,6 +51,8 @@ export function createActiveRunsController(
   const authExpired = ref(false)
   let timer: ReturnType<typeof setTimeout> | null = null
   let inflight = false
+  /** 在飞请求期间有人调用 start()（例如重新鉴权成功）：本次请求结束后必须再补一次刷新。 */
+  let rescheduleAfterInflight = false
   let open = false
   // 暂停标志：只清定时器挡不住 in-flight 请求 finally 里的 schedule()，
   // 否则会出现「页面已 hidden 却仍在每 15s 请求」。
@@ -66,6 +70,7 @@ export function createActiveRunsController(
   /** 暂停轮询：必须置 stopped，光清定时器挡不住在飞请求的 finally。 */
   const stop = () => {
     stopped = true
+    rescheduleAfterInflight = false
     clearTimer()
   }
 
@@ -106,6 +111,13 @@ export function createActiveRunsController(
     } finally {
       inflight = false
       loading.value = false
+      if (rescheduleAfterInflight) {
+        rescheduleAfterInflight = false
+        if (!stopped && !authExpired.value) {
+          void refresh()
+          return
+        }
+      }
       schedule()
     }
   }
@@ -114,6 +126,11 @@ export function createActiveRunsController(
   const start = () => {
     if (authExpired.value) return
     stopped = false
+    if (inflight) {
+      // 旧凭据的请求可能马上返回 401；等它落地后立刻用新凭据补一次，避免永久停在无定时器状态。
+      rescheduleAfterInflight = true
+      return
+    }
     void refresh()
   }
 

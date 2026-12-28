@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from datetime import datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -106,6 +107,12 @@ class _FakeLayoutSession:
         self._pending_row: PortalWorkbenchLayout | None = None
         self.nested_calls = 0
         self.for_update_selects = 0
+        self._next_id = 1
+
+    def _allocate_id(self) -> int:
+        value = self._next_id
+        self._next_id += 1
+        return value
 
     @asynccontextmanager
     async def begin_nested(self):
@@ -122,7 +129,10 @@ class _FakeLayoutSession:
                 Exception("Table 'portal_workbench_layouts' doesn't exist"),
             )
         user_id = self._extract_user_id(stmt)
-        return _FakeResult(scalar=self.rows.get(user_id))
+        row = self.rows.get(user_id)
+        if row is not None and getattr(row, "id", None) is None:
+            row.id = self._allocate_id()
+        return _FakeResult(scalar=row)
 
     def add(self, row: PortalWorkbenchLayout):
         self._pending_row = row
@@ -134,6 +144,8 @@ class _FakeLayoutSession:
         if self._pending_row is not None:
             row = self._pending_row
             self._pending_row = None
+            if getattr(row, "id", None) is None:
+                row.id = self._allocate_id()
             if self.conflict_once:
                 self.conflict_once = False
                 # 模拟另一并发请求已先插入该用户记录
@@ -1220,24 +1232,24 @@ def test_next_workbench_widget_config_survives_non_finite_numbers():
 @pytest.mark.asyncio
 async def test_layout_save_and_reset_sync_personal_widget_redis_ttls(monkeypatch):
     from app.services import workbench_layout_service as layout_service
+    from app.services import workbench_personal_state_service as personal
+    from tests.api.portal.test_workbench_personal_state_service import FakeRedis
 
-    fake_redis = object()
-    expiring_calls: list[tuple] = []
-    restore_calls: list[tuple] = []
+    redis = FakeRedis()
+    monkeypatch.setattr(layout_service, "get_redis", AsyncMock(return_value=redis))
 
-    async def _fake_mark_expiring(redis, user_id, widget_ids, **kwargs):
-        expiring_calls.append((redis, user_id, set(widget_ids)))
+    def _seed(*widget_ids: str) -> None:
+        for widget_id in widget_ids:
+            redis.hashes[personal._todos_key(7, widget_id)] = {
+                "seed": '{"text":"种子","done":false,"created_at":1}'
+            }
+            redis.hashes[personal._milestones_key(7, widget_id)] = {}
+            redis.values[personal._focus_key(7, widget_id)] = "{}"
 
-    async def _fake_restore_ttl(redis, user_id, widget_ids, **kwargs):
-        restore_calls.append((redis, user_id, set(widget_ids)))
+    def _ttl(widget_id: str) -> int:
+        return redis.ttls[personal._todos_key(7, widget_id)]
 
-    monkeypatch.setattr(layout_service, "get_redis", AsyncMock(return_value=fake_redis))
-    monkeypatch.setattr(
-        layout_service, "mark_personal_widgets_expiring", _fake_mark_expiring
-    )
-    monkeypatch.setattr(
-        layout_service, "restore_personal_widgets_ttl", _fake_restore_ttl
-    )
+    _seed("w-notes-1", "w-focus-1")
 
     db = _FakeLayoutSession()
     # 1. 首次保存包含 notes 与 focus_countdown：恢复长 TTL
@@ -1256,12 +1268,15 @@ async def test_layout_save_and_reset_sync_personal_widget_redis_ttls(monkeypatch
             }
         ],
     )
-    assert expiring_calls == []
-    assert restore_calls == [(fake_redis, 7, {"w-notes-1", "w-focus-1"})]
+    assert _ttl("w-notes-1") == personal.PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert _ttl("w-focus-1") == personal.PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert await personal.get_cached_personal_widget_layout_types(redis, 7) == {
+        "w-notes-1": "notes",
+        "w-focus-1": "focus_countdown",
+    }
 
     # 2. 移除 w-notes-1，新增 w-notes-2：w-notes-1 设 7 天过期，w-notes-2 恢复长 TTL
-    expiring_calls.clear()
-    restore_calls.clear()
+    _seed("w-notes-2")
     second = await WorkbenchLayoutService.save_layout(
         db,
         user_id=7,
@@ -1277,12 +1292,16 @@ async def test_layout_save_and_reset_sync_personal_widget_redis_ttls(monkeypatch
             }
         ],
     )
-    assert expiring_calls == [(fake_redis, 7, {"w-notes-1"})]
-    assert restore_calls == [(fake_redis, 7, {"w-notes-2"})]
+    assert _ttl("w-notes-1") == personal.PERSONAL_STATE_EXPIRE_TTL_SECONDS
+    # 当前布局内所有个人卡片都要续期，不只是新增的 w-notes-2。
+    assert _ttl("w-focus-1") == personal.PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert _ttl("w-notes-2") == personal.PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert await personal.get_cached_personal_widget_layout_types(redis, 7) == {
+        "w-focus-1": "focus_countdown",
+        "w-notes-2": "notes",
+    }
 
     # 3. 撤销/导入恢复 w-notes-1：重新出现于新布局，恢复长 TTL
-    expiring_calls.clear()
-    restore_calls.clear()
     third = await WorkbenchLayoutService.save_layout(
         db,
         user_id=7,
@@ -1299,17 +1318,22 @@ async def test_layout_save_and_reset_sync_personal_widget_redis_ttls(monkeypatch
             }
         ],
     )
-    assert expiring_calls == []
-    assert restore_calls == [(fake_redis, 7, {"w-notes-1"})]
+    assert _ttl("w-notes-1") == personal.PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert _ttl("w-focus-1") == personal.PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert _ttl("w-notes-2") == personal.PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert await personal.get_cached_personal_widget_layout_types(redis, 7) == {
+        "w-focus-1": "focus_countdown",
+        "w-notes-2": "notes",
+        "w-notes-1": "notes",
+    }
 
     # 4. 重置布局：旧布局中所有个人卡片设置 7 天过期
-    expiring_calls.clear()
-    restore_calls.clear()
     await WorkbenchLayoutService.reset_layout(
         db, user_id=7, expected_revision=third["revision"]
     )
-    assert expiring_calls == [(fake_redis, 7, {"w-focus-1", "w-notes-2", "w-notes-1"})]
-    assert restore_calls == []
+    for widget_id in ("w-focus-1", "w-notes-2", "w-notes-1"):
+        assert _ttl(widget_id) == personal.PERSONAL_STATE_EXPIRE_TTL_SECONDS
+    assert await personal.get_cached_personal_widget_layout_types(redis, 7) == {}
 
 
 @pytest.mark.asyncio
@@ -1336,6 +1360,57 @@ async def test_layout_save_ignores_redis_error_during_ttl_sync(monkeypatch):
     )
     assert saved["customized"] is True
     assert saved["revision"] == 1
+
+
+@pytest.mark.asyncio
+async def test_layout_state_version_stays_monotonic_across_reset_and_recreate(monkeypatch):
+    from app.services import workbench_layout_service as layout_service
+    from app.services import workbench_personal_state_service as personal
+    from tests.api.portal.test_workbench_personal_state_service import FakeRedis
+
+    redis = FakeRedis()
+    monkeypatch.setattr(layout_service, "get_redis", AsyncMock(return_value=redis))
+    db = _FakeLayoutSession()
+    views = [
+        {
+            "id": "default",
+            "name": "首页",
+            "widgets": [{"id": "w-notes-1", "type": "notes", "span": 4}],
+        }
+    ]
+
+    first = await WorkbenchLayoutService.save_layout(
+        db, user_id=7, expected_revision=0, views=views
+    )
+    first_snapshot = await personal.get_cached_personal_widget_layout_snapshot(
+        redis, 7
+    )
+    assert first_snapshot is not None
+    first_version = first_snapshot.version
+    assert first_snapshot.widget_types == {"w-notes-1": "notes"}
+    assert first_version[1] == first["revision"]
+
+    await WorkbenchLayoutService.reset_layout(
+        db, user_id=7, expected_revision=first["revision"]
+    )
+    reset_snapshot = await personal.get_cached_personal_widget_layout_snapshot(
+        redis, 7
+    )
+    assert reset_snapshot is not None
+    assert reset_snapshot.version > first_version
+    assert reset_snapshot.widget_types == {}
+
+    # 重置删除行后再次首次保存：新行 id 必须让版本继续单调，不能被旧墓碑挡住。
+    second = await WorkbenchLayoutService.save_layout(
+        db, user_id=7, expected_revision=0, views=views
+    )
+    assert second["revision"] == 1
+    second_snapshot = await personal.get_cached_personal_widget_layout_snapshot(
+        redis, 7
+    )
+    assert second_snapshot is not None
+    assert second_snapshot.version > reset_snapshot.version
+    assert second_snapshot.widget_types == {"w-notes-1": "notes"}
 
 
 def test_normalize_layout_rejects_invalid_personal_widget_ids_and_aligns_with_personal_state():
@@ -1412,3 +1487,256 @@ async def test_get_layout_gracefully_falls_back_when_stored_personal_widget_id_i
     assert fallback["layout_invalid"] is True
     assert fallback["revision"] == 2
     assert fallback["views"][0]["id"] == "default"
+
+
+def test_non_finite_numbers_are_normalized_for_span_and_old_widget_configs():
+    normalized = normalize_and_validate_layout(
+        views=[
+            {
+                "id": "v1",
+                "name": "非有限数兼容",
+                "widgets": [
+                    {
+                        "id": "w-chart",
+                        "type": "report_chart",
+                        "span": float("inf"),
+                        "config": {"max_items": float("inf")},
+                    },
+                    {
+                        "id": "w-kb",
+                        "type": "kb_search",
+                        "span": 6,
+                        "config": {"top_n": float("-inf")},
+                    },
+                    {
+                        "id": "w-recent",
+                        "type": "workspace_recent",
+                        "span": 6,
+                        "config": {"limit": float("inf")},
+                    },
+                    {
+                        "id": "w-runner",
+                        "type": "task_runner",
+                        "span": 6,
+                        "config": {"limit": float("nan")},
+                    },
+                    {
+                        "id": "w-scenario",
+                        "type": "scenario_launcher",
+                        "span": 6,
+                        "config": {"limit": float("inf")},
+                    },
+                    {
+                        "id": "w-inbox",
+                        "type": "inbox_feed",
+                        "span": 6,
+                        "config": {"limit": float("inf")},
+                    },
+                    {
+                        "id": "w-kpi-huge",
+                        "type": "kpi",
+                        "span": 3,
+                        "config": {"target_value": 10**400},
+                    },
+                ],
+            }
+        ]
+    )
+    widgets = {w["id"]: w for w in normalized["views"][0]["widgets"]}
+    assert widgets["w-chart"]["span"] == 6
+    assert widgets["w-chart"]["config"]["max_items"] == 7
+    assert widgets["w-kb"]["config"]["top_n"] == 4
+    assert widgets["w-recent"]["config"]["limit"] == 5
+    assert widgets["w-runner"]["config"]["limit"] == 5
+    assert widgets["w-scenario"]["config"]["limit"] == 6
+    assert widgets["w-inbox"]["config"]["limit"] == 6
+    assert widgets["w-kpi-huge"]["config"]["target_value"] is None
+
+    from app.services.workbench_layout_service import _to_number
+
+    assert _to_number(10**400) is None
+    assert _to_number(Decimal("1e10000")) is None
+    assert _to_number("1e10000") is None
+
+
+def test_pg_lock_timeout_and_deadlock_sqlstate_are_mapped_to_conflict():
+    class _PgLockTimeout(Exception):
+        sqlstate = "55P03"
+
+    class _PgDeadlock(Exception):
+        sqlstate = "40P01"
+
+    timeout = OperationalError(
+        "SELECT", {}, _PgLockTimeout("canceling statement due to lock timeout")
+    )
+    deadlock = OperationalError("SELECT", {}, _PgDeadlock("deadlock detected"))
+    assert _is_lock_conflict_error(timeout) is True
+    assert _is_lock_conflict_error(deadlock) is True
+    # 仅靠消息也必须能识别 PostgreSQL lock_timeout 的常见文案。
+    assert _is_lock_conflict_error(
+        OperationalError("SELECT", {}, Exception("canceling statement due to lock timeout"))
+    ) is True
+
+
+@pytest.mark.asyncio
+async def test_get_layout_migrates_legacy_personal_config_and_refreshes_ttls(monkeypatch):
+    from app.services import workbench_layout_service as layout_service
+    from app.services.workbench_personal_state_service import (
+        _todos_key,
+        get_personal_state,
+    )
+    from tests.api.portal.test_workbench_personal_state_service import FakeRedis
+
+    redis = FakeRedis()
+    monkeypatch.setattr(
+        layout_service, "get_redis", AsyncMock(return_value=redis)
+    )
+    db = _FakeLayoutSession()
+    db.rows[77] = PortalWorkbenchLayout(
+        user_id=77,
+        active_view_id="v1",
+        revision=2,
+        layout_json={
+            "views": [
+                {
+                    "id": "v1",
+                    "name": "旧个人卡片",
+                    "widgets": [
+                        {
+                            "id": "w-notes-legacy",
+                            "type": "notes",
+                            "span": 4,
+                            "config": {
+                                "items": [
+                                    {
+                                        "id": "old-todo",
+                                        "text": "旧版待办",
+                                        "done": False,
+                                    }
+                                ]
+                            },
+                        },
+                        {
+                            "id": "w-focus-legacy",
+                            "type": "focus_countdown",
+                            "span": 4,
+                            "config": {
+                                "focus_minutes": 40,
+                                "milestones": [
+                                    {
+                                        "id": "old-ms",
+                                        "title": "旧版里程碑",
+                                        "target_date": "2027-01-01",
+                                    }
+                                ],
+                            },
+                        },
+                    ],
+                }
+            ]
+        },
+        schema_version=1,
+    )
+
+    layout = await WorkbenchLayoutService.get_layout(db, user_id=77)
+    assert layout["views"][0]["widgets"][0]["config"] == {}
+    assert layout["views"][0]["widgets"][1]["config"] == {}
+
+    todos = await get_personal_state(
+        redis, user_id=77, widget_id="w-notes-legacy", now_ms=1_000
+    )
+    focus = await get_personal_state(
+        redis, user_id=77, widget_id="w-focus-legacy", now_ms=1_000
+    )
+    assert [item["text"] for item in todos["todos"]] == ["旧版待办"]
+    assert focus["focus"]["duration_minutes"] == 40
+    assert [item["title"] for item in focus["milestones"]] == ["旧版里程碑"]
+    assert redis.ttls[_todos_key(77, "w-notes-legacy")] > 0
+
+    # 模拟旧 key 失去 TTL：仅读取布局也必须给当前布局内所有个人卡片续期。
+    redis.ttls.pop(_todos_key(77, "w-notes-legacy"), None)
+    layout_service._PERSONAL_TTL_REFRESH_LAST.pop(77, None)
+    await WorkbenchLayoutService.get_layout(db, user_id=77)
+    assert redis.ttls[_todos_key(77, "w-notes-legacy")] > 0
+
+
+@pytest.mark.asyncio
+async def test_save_layout_migrates_legacy_personal_config_before_overwrite(monkeypatch):
+    from app.services import workbench_layout_service as layout_service
+    from app.services.workbench_personal_state_service import (
+        _layout_widgets_cache_key,
+        get_cached_personal_widget_layout_types,
+        get_personal_state,
+    )
+    from tests.api.portal.test_workbench_personal_state_service import FakeRedis
+
+    redis = FakeRedis()
+    monkeypatch.setattr(
+        layout_service, "get_redis", AsyncMock(return_value=redis)
+    )
+    db = _FakeLayoutSession()
+    saved = await WorkbenchLayoutService.save_layout(
+        db,
+        user_id=78,
+        expected_revision=0,
+        views=[
+            {
+                "id": "v1",
+                "name": "导入旧布局",
+                "widgets": [
+                    {
+                        "id": "w-notes-save",
+                        "type": "notes",
+                        "span": 4,
+                        "config": {
+                            "items": [
+                                {"id": "old-todo", "text": "保存前旧待办", "done": False}
+                            ]
+                        },
+                    }
+                ],
+            }
+        ],
+    )
+    assert saved["views"][0]["widgets"][0]["config"] == {}
+    state = await get_personal_state(
+        redis, user_id=78, widget_id="w-notes-save", now_ms=1_000
+    )
+    assert [item["text"] for item in state["todos"]] == ["保存前旧待办"]
+    assert await get_cached_personal_widget_layout_types(redis, 78) == {
+        "w-notes-save": "notes"
+    }
+    assert _layout_widgets_cache_key(78) in redis.values
+
+
+@pytest.mark.asyncio
+async def test_deferred_personal_action_runs_only_after_real_db_commit():
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import sessionmaker
+
+    from app.services.workbench_layout_service import _defer_personal_action
+
+    engine = create_engine("sqlite://")
+    session_factory = sessionmaker(engine)
+
+    committed = session_factory()
+    called: list[str] = []
+    await _defer_personal_action(
+        SimpleNamespace(sync_session=committed), lambda: called.append("commit")
+    )
+    committed.execute(text("select 1"))
+    assert called == []
+    committed.commit()
+    assert called == ["commit"]
+    committed.close()
+
+    rolled_back = session_factory()
+    called.clear()
+    await _defer_personal_action(
+        SimpleNamespace(sync_session=rolled_back), lambda: called.append("commit")
+    )
+    rolled_back.execute(text("select 1"))
+    rolled_back.rollback()
+    assert called == []
+    rolled_back.close()
+    engine.dispose()

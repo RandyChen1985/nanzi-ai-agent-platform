@@ -88,6 +88,9 @@ def test_unattended_confirmation_states_hard_guardrails_stay_on():
 
     assert "已禁用工具、命令黑名单、越权访问仍然会被拦截" in chat
     assert "平台硬性禁止仍然拦截" in composer
+    assert "无法静态解析目标的删除命令仍会被拦截" in chat
+    assert "无法静态解析目标的删除命令仍会被拦截" in composer
+    assert "无法静态解析目标的删除会被直接拒绝" in composer
 
 
 def test_unattended_ui_and_docs_hardening_contracts():
@@ -117,3 +120,4 @@ def test_unattended_ui_and_docs_hardening_contracts():
     # TaskCenter 规格说明书补齐 Unattended 并对齐 Allow 文案
     assert "Unattended 模式（无人值守，默认）" in task_center
     assert "Allow 模式（自动批准）" in task_center
+    assert "无法静态解析目标的删除会被直接拒绝" in task_center

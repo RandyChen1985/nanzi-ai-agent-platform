@@ -299,7 +299,8 @@ const showUnattendedWarning = computed(() => props.approvalMode === 'unattended'
 const pendingUnattendedApproval = ref(false)
 const UNATTENDED_CONFIRM_DETAILS = [
   '写文件、创建技能、调用 MCP 等需确认的调用会直接执行',
-  '删除保护、浏览器提交等原本必弹的确认也会自动放行',
+  '可静态解析目标的删除保护、浏览器提交等原本必弹的确认也会自动放行',
+  '无法静态解析目标的删除命令仍会被拦截，不会执行',
   '已禁用工具、命令黑名单、越权访问仍然会被拦截',
 ]
 
@@ -1520,7 +1521,7 @@ watch(
       已选择「请求批准」。定时任务执行时无法弹窗确认，工具调用可能停在待确认并导致任务失败；无人值守场景建议改用「无人值守」。
     </p>
     <p v-else-if="showUnattendedWarning" class="border-t border-red-100 bg-red-50 px-3 py-2 text-[11px] leading-relaxed text-red-700">
-      已选择「无人值守」：执行时不会向任何人请求批准，删除、提交、支付等操作也会自动放行；平台硬性禁止仍然拦截。
+      已选择「无人值守」：执行时不会向任何人请求批准，可静态解析目标的删除、提交、支付等操作也会自动放行；无法静态解析目标的删除会被直接拒绝，平台硬性禁止仍然拦截。
     </p>
     <p v-else class="border-t border-gray-100 px-3 py-1.5 text-[10px] text-gray-400">
       可限定本任务仅访问所选数据集 / 知识库 / 技能 / MCP，避免扩散到全部资源。新建任务默认使用「无人值守」。

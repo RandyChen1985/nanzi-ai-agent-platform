@@ -71,8 +71,11 @@ from app.utils.fs_trash import is_any_trash_path
 from app.utils.fs_versions import is_versions_path
 from app.utils.team_write_guard import (
     FORBIDDEN_TEAM_EXTENSIONS,
+    TeamWriteLockError,
     forbidden_extension_for_name,
+    fsync_directory,
     has_control_chars,
+    team_all_files_write_lock,
     team_file_write_lock,
     team_files_write_lock,
 )
@@ -205,38 +208,58 @@ def copy_entry_to_team_space(
     is_dir = os.path.isdir(source_norm)
     max_bytes = workspace_upload_max_bytes()
 
-    if not is_dir:
-        if overwrite:
-            target_path, copied_bytes, overwritten_files = _overwrite_single_file(
-                source_norm, source_name, target_norm, max_bytes
+    try:
+        if not is_dir:
+            if overwrite:
+                target_path, copied_bytes, overwritten_files = _overwrite_single_file(
+                    source_norm, source_name, target_norm, max_bytes
+                )
+            else:
+                # 非覆盖复制会先分配唯一目标名；锁目标目录条带以挡住并发目录改名/删除
+                # （结构操作会拿全部条带），文件名本身仍由 O_EXCL 排他确保不覆盖。
+                with team_file_write_lock(target_norm):
+                    target_path, copied_bytes = _copy_single_file(
+                        source_norm, source_name, target_norm, user_info, max_bytes
+                    )
+                overwritten_files = 0
+            result = TeamCopyResult(
+                source_name=source_name,
+                target_path=target_path,
+                target_dir=target_norm,
+                is_dir=False,
+                copied_files=1,
+                copied_bytes=copied_bytes,
+                overwritten_files=overwritten_files,
             )
         else:
-            target_path, copied_bytes = _copy_single_file(
-                source_norm, source_name, target_norm, user_info, max_bytes
+            # 目录复制（默认非覆盖 / 覆盖合并）都锁全部条带：目录结构操作必须与子树内
+            # 所有文件写互斥；内部文件锁在已持有全部条带时会按同线程重入直接跳过，
+            # 不会额外打开每个目标文件一个 fd。
+            with team_all_files_write_lock():
+                destination, copied_files, copied_bytes, overwritten_files = (
+                    _copy_directory(
+                        source_norm,
+                        source_name,
+                        target_norm,
+                        user_info,
+                        max_bytes,
+                        overwrite=overwrite,
+                    )
+                )
+            result = TeamCopyResult(
+                source_name=source_name,
+                target_path=destination,
+                target_dir=target_norm,
+                is_dir=True,
+                copied_files=copied_files,
+                copied_bytes=copied_bytes,
+                overwritten_files=overwritten_files,
             )
-            overwritten_files = 0
-        result = TeamCopyResult(
-            source_name=source_name,
-            target_path=target_path,
-            target_dir=target_norm,
-            is_dir=False,
-            copied_files=1,
-            copied_bytes=copied_bytes,
-            overwritten_files=overwritten_files,
-        )
-    else:
-        destination, copied_files, copied_bytes, overwritten_files = _copy_directory(
-            source_norm, source_name, target_norm, user_info, max_bytes, overwrite=overwrite
-        )
-        result = TeamCopyResult(
-            source_name=source_name,
-            target_path=destination,
-            target_dir=target_norm,
-            is_dir=True,
-            copied_files=copied_files,
-            copied_bytes=copied_bytes,
-            overwritten_files=overwritten_files,
-        )
+    except TeamWriteLockError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"团队空间写锁不可用，已中止本次复制: {exc}",
+        ) from exc
 
     # 团队空间是全员可见的写入点：留一条可回溯的日志（谁、从哪、到哪、多少文件）。
     # 不写「用量缓存失效」：`/fs/usage` 的缓存键是**本人私有工作区根**，团队路径永远
@@ -284,6 +307,9 @@ def _copy_single_file(
         with handle:
             with open(source_norm, "rb") as src_handle:
                 shutil.copyfileobj(src_handle, handle, length=COPY_CHUNK_BYTES)
+            handle.flush()
+            os.fsync(handle.fileno())
+        fsync_directory(target_dir)
         return target, os.stat(target).st_size
     except OSError:
         try:
@@ -731,8 +757,10 @@ def _create_new_file_from_source(
             with _open_verified_source(source_path, expected_stat) as src_handle:
                 _copy_exact_bytes(src_handle, out_handle, expected_stat.st_size)
             out_handle.flush()
+            os.fsync(out_handle.fileno())
             _apply_source_metadata(out_handle.fileno(), expected_stat)
             written_stat = os.fstat(out_handle.fileno())
+        _fsync_dir_fd_quietly(destination_dir_fd)
     except BaseException:
         if created_identity is not None:
             try:
@@ -764,6 +792,14 @@ def _create_temp_file_in_dir(parent_fd: int) -> tuple[int, str]:
         except FileExistsError:
             continue
     raise OSError("无法在目标目录创建唯一的临时文件")
+
+
+def _fsync_dir_fd_quietly(fd: int) -> None:
+    """目录项落盘（best-effort）：逐级 fsync 失败不应把已成功的复制报成失败。"""
+    try:
+        os.fsync(fd)
+    except OSError:
+        logger.debug("[fs] 复制后目录 fsync 失败", exc_info=True)
 
 
 def _replace_file_atomically(
@@ -829,6 +865,8 @@ def _replace_file_atomically(
             with _open_verified_source(source_path, expected_stat) as src_handle:
                 _copy_exact_bytes(src_handle, out_handle, expected_stat.st_size)
             out_handle.flush()
+            # 临时文件必须先落盘再 replace；否则掉电后可能发布出 0 字节/半截文件。
+            os.fsync(out_handle.fileno())
             if existing_mode is not None:
                 try:
                     os.fchmod(out_handle.fileno(), existing_mode)
@@ -847,6 +885,7 @@ def _replace_file_atomically(
             dst_dir_fd=destination_dir_fd,
         )
         tmp_name = ""
+        _fsync_dir_fd_quietly(destination_dir_fd)
         return written_stat
     finally:
         if tmp_name:
@@ -1101,13 +1140,12 @@ def _copy_directory(
                         status_code=403,
                         detail="目标子文件在团队空间内无写权限（只读收窄或未授权）。",
                     )
-                shutil.copy2(src_file, dest_file)
-                try:
-                    os.chmod(dest_file, stat.S_IMODE(os.lstat(src_file).st_mode) & 0o0777)
-                except OSError:
-                    pass
+                # 与合并复制共用同一条落盘链路：校验源仍是预检看到的那一份、fsync
+                # 临时内容、排他发布并同步父目录，不再直接 `shutil.copy2` 写裸目标。
+                written_stat = _create_new_file_from_source(src_file, dest_file)
                 copied += 1
-                copied_bytes += os.path.getsize(src_file)
+                copied_bytes += written_stat.st_size
+        fsync_directory(target_dir)
         return destination, copied, copied_bytes, 0
     except HTTPException:
         # 限额中断时不要留下半个目录：用户会以为复制成功了

@@ -14,6 +14,15 @@ import {
 import { useUser } from "@/composables/useUser"
 import { setPersistedPersonalWidgetIds } from "@/composables/useWorkbenchPersonalState"
 import { validateWorkbenchViewsForRestore } from "@/utils/workbenchLayoutRestore"
+import {
+  normalizeWorkbenchUserId,
+  resolveWorkbenchDraftWriteTarget,
+  workbenchDraftStorageKey,
+} from "@/utils/workbenchIdentityLifecycle"
+import {
+  resolveWorkbenchPersistBaselineMerge,
+  resolveWorkbenchPersistResponseDisposition,
+} from "@/utils/workbenchPersistLifecycle"
 import type {
   WorkbenchLayoutPayload,
   WorkbenchReportMetricSnapshot,
@@ -70,7 +79,6 @@ interface WorkbenchLocalDraft extends WorkbenchEditSnapshot {
 
 const MAX_EDIT_HISTORY = 30
 const LOCAL_DRAFT_VERSION = 1
-const LOCAL_DRAFT_KEY_PREFIX = "nanzi:workbench-edit-draft:v1:"
 
 function makeDefaultLayout(): WorkbenchLayoutPayload {
   return {
@@ -93,6 +101,9 @@ function makeDefaultLayout(): WorkbenchLayoutPayload {
 
 export function useWorkbenchLayout() {
   const userInfo = useUser().userInfo
+  const currentUserId = computed(() =>
+    normalizeWorkbenchUserId(userInfo.value?.user_id ?? userInfo.value?.id),
+  )
   const layout = ref<WorkbenchLayoutPayload>(makeDefaultLayout())
   const loading = ref(false)
   const saving = ref(false)
@@ -125,6 +136,10 @@ export function useWorkbenchLayout() {
   // 固化报表指标快照缓存：report_id -> snapshot
   const reportMetrics = ref<Record<string, WorkbenchReportMetricSnapshot>>({})
   const reportMetricsLoading = ref(false)
+  let layoutOwnerId: string | null = currentUserId.value
+  let draftOwnerId: string | null = null
+  let lifecycleAbandoned = false
+  let scopeDisposed = false
   let persistSeq = 0
   let loadSeq = 0
   let lastSavedBaselineSeq = 0
@@ -137,6 +152,15 @@ export function useWorkbenchLayout() {
   let persistTimer: ReturnType<typeof setTimeout> | null = null
   const AUTOSAVE_DEBOUNCE_MS = 350
   const REPORT_METRICS_BATCH_SIZE = 20
+
+  function hasCurrentLayoutIdentity(): boolean {
+    const current = currentUserId.value
+    return Boolean(current && layoutOwnerId && current === layoutOwnerId)
+  }
+
+  function identityMismatchMessage(): string {
+    return "登录身份已发生变化，已阻止旧账号的工作台数据写入当前账号。请重新登录或刷新页面。"
+  }
 
   function cancelScheduledPersist() {
     if (persistTimer !== null) {
@@ -313,23 +337,24 @@ export function useWorkbenchLayout() {
     applyEditSnapshot(next)
   }
 
-  function localDraftStorageKey(): string | null {
-    const id = userInfo.value?.user_id ?? userInfo.value?.id
-    if (id === null || id === undefined || String(id).trim() === "") return null
-    return `${LOCAL_DRAFT_KEY_PREFIX}${String(id)}`
+  function localDraftStorageKey(ownerId: string | null = draftOwnerId): string | null {
+    return workbenchDraftStorageKey(ownerId)
   }
 
   function readLocalDraft(): void {
+    const ownerId = currentUserId.value
+    const key = localDraftStorageKey(ownerId)
+    draftOwnerId = null
+    if (!key) {
+      localDraft.value = null
+      localDraftSavedAt.value = null
+      return
+    }
     try {
-      const key = localDraftStorageKey()
-      if (!key) {
-        localDraft.value = null
-        localDraftSavedAt.value = null
-        return
-      }
       const raw = localStorage.getItem(key)
       if (!raw) {
         localDraft.value = null
+        localDraftSavedAt.value = null
         return
       }
       const parsed = JSON.parse(raw) as Partial<WorkbenchLocalDraft> | null
@@ -342,24 +367,28 @@ export function useWorkbenchLayout() {
       ) {
         localStorage.removeItem(key)
         localDraft.value = null
+        localDraftSavedAt.value = null
         return
       }
       const validationError = validateWorkbenchViewsForRestore(parsed.views)
       if (validationError) {
         localStorage.removeItem(key)
         localDraft.value = null
+        localDraftSavedAt.value = null
         return
       }
+      draftOwnerId = ownerId
       localDraft.value = parsed as WorkbenchLocalDraft
       localDraftSavedAt.value = Number(parsed.saved_at) || Date.now()
       localDraftSaveFailed.value = false
     } catch {
       localDraft.value = null
+      localDraftSavedAt.value = null
     }
   }
 
-  function clearStoredLocalDraft(): void {
-    const key = localDraftStorageKey()
+  function clearStoredLocalDraft(ownerId: string | null = draftOwnerId): void {
+    const key = localDraftStorageKey(ownerId)
     if (key) {
       try {
         localStorage.removeItem(key)
@@ -389,8 +418,17 @@ export function useWorkbenchLayout() {
 
   function saveLocalDraftNow(): boolean {
     if (!editing.value || !draftSnapshot.value) return true
+    // 先验证草稿归属，再做清理/写入：身份变化后不能碰新账号的任何 key。
+    const target = resolveWorkbenchDraftWriteTarget(draftOwnerId, currentUserId.value)
+    if (!target.key) {
+      if (!target.blocked) {
+        localDraftSaveFailed.value = true
+        localDraftSavedAt.value = null
+      }
+      return false
+    }
     if (!isEditingDirtyFromBaseline()) {
-      clearStoredLocalDraft()
+      clearStoredLocalDraft(draftOwnerId)
       return true
     }
     const payload: WorkbenchLocalDraft = {
@@ -399,12 +437,7 @@ export function useWorkbenchLayout() {
       revision: layout.value.revision,
       ...currentEditSnapshot(),
     }
-    const key = localDraftStorageKey()
-    if (!key) {
-      localDraftSaveFailed.value = true
-      localDraftSavedAt.value = null
-      return false
-    }
+    const key = target.key
     try {
       localStorage.setItem(key, JSON.stringify(payload))
       localDraftSavedAt.value = payload.saved_at
@@ -436,12 +469,48 @@ export function useWorkbenchLayout() {
     return saveLocalDraftNow()
   }
 
+  /**
+   * 换号前把旧账号尚未落盘的最后一次编辑写回旧账号自己的 key。
+   * 仅在“切换到另一个账号”时调用；登出路径不能走这里，否则会把已经清理的
+   * 草稿重新写回本机。
+   */
+  function flushLocalDraftForIdentitySwitch(): boolean {
+    if (localDraftTimer !== null) {
+      clearTimeout(localDraftTimer)
+      localDraftTimer = null
+    }
+    if (!editing.value || !draftSnapshot.value) return true
+    if (!isEditingDirtyFromBaseline()) return true
+    const target = resolveWorkbenchDraftWriteTarget(draftOwnerId, currentUserId.value, {
+      preserveOwnerDraft: true,
+    })
+    if (!target.key) return false
+    const payload: WorkbenchLocalDraft = {
+      version: LOCAL_DRAFT_VERSION,
+      saved_at: Date.now(),
+      revision: layout.value.revision,
+      ...currentEditSnapshot(),
+    }
+    const key = target.key
+    try {
+      localStorage.setItem(key, JSON.stringify(payload))
+      localDraftSavedAt.value = payload.saved_at
+      localDraftSaveFailed.value = false
+      return true
+    } catch {
+      localDraftSaveFailed.value = true
+      localDraftSavedAt.value = null
+      return false
+    }
+  }
+
   function discardLocalDraft(): void {
     if (localDraftTimer !== null) {
       clearTimeout(localDraftTimer)
       localDraftTimer = null
     }
-    clearStoredLocalDraft()
+    clearStoredLocalDraft(draftOwnerId)
+    draftOwnerId = null
   }
 
   watch(
@@ -456,14 +525,12 @@ export function useWorkbenchLayout() {
     },
   )
 
-  const currentUserId = computed(() => {
-    const id = userInfo.value?.user_id ?? userInfo.value?.id
-    return id === null || id === undefined || String(id).trim() === "" ? null : String(id)
-  })
-
   watch(currentUserId, (next, prev) => {
     if (!prev && next && !editing.value) {
       readLocalDraft()
+    }
+    if (!prev && next && lastSavedLayout.value && layoutOwnerId === null) {
+      layoutOwnerId = next
     }
   })
 
@@ -480,10 +547,46 @@ export function useWorkbenchLayout() {
     if (persistTimer !== null) {
       cancelScheduledPersist()
       if (userInfo.value && !layoutLoadFailed.value) {
-        void persistLayout()
+        if (hasCurrentLayoutIdentity()) void persistLayout()
       }
     }
+    // 组件卸载后仍可能收到布局 GET/PUT 回包；这些回包只能更新已销毁的闭包，
+    // 尤其不能再改写模块级的个人卡片 ID 集合。保留上面刚发起的最后一次自动保存，
+    // 但立即让所有在途请求在响应阶段失效。
+    scopeDisposed = true
+    loadSeq += 1
+    persistSeq += 1
+    loading.value = false
+    saving.value = false
   })
+
+  /**
+   * 身份切换时由页面在确认离开旧身份前调用：取消可取消的定时器，作废所有在途
+   * 布局请求，并封锁后续保存。旧账号草稿如需保留，调用方必须先执行 owner-only flush。
+   */
+  function invalidateForIdentityChange(): void {
+    lifecycleAbandoned = true
+    if (localDraftTimer !== null) {
+      clearTimeout(localDraftTimer)
+      localDraftTimer = null
+    }
+    cancelScheduledPersist()
+    persistSeq += 1
+    loadSeq += 1
+    layoutEpoch += 1
+    loading.value = false
+    saving.value = false
+    draftOwnerId = null
+    localDraft.value = null
+    localDraftSavedAt.value = null
+    localDraftSaveFailed.value = false
+    draftSnapshot.value = null
+    draftActiveViewId.value = ""
+    draftDefaultViewId.value = null
+    clearEditHistory()
+    editing.value = false
+    layoutOwnerId = null
+  }
 
   const views = computed(() => layout.value.views)
   const fallbackView: WorkbenchView = {
@@ -538,13 +641,19 @@ export function useWorkbenchLayout() {
   }
 
   const loadLayout = async () => {
+    if (lifecycleAbandoned) return
     invalidatePendingLayoutResponses()
     const seq = loadSeq
+    const requestIdentity = currentUserId.value
     loading.value = true
     error.value = ""
     try {
       const response = await axios.get("/api/portal/workbench/layout")
+      if (scopeDisposed || lifecycleAbandoned) return
       if (seq !== loadSeq) return
+      // 请求发出时已有身份，但回来时身份已变：这份数据属于旧账号，不能进入当前页。
+      // requestIdentity 为 null 只表示首屏 userInfo 尚未水合，允许按同一 Cookie 接收后定归属。
+      if (requestIdentity !== null && currentUserId.value !== requestIdentity) return
       const data = response.data?.data as WorkbenchLayoutPayload | undefined
       if (data && Array.isArray(data.views) && data.views.length > 0) {
         const loaded = withNormalizedHeightTracks(data)
@@ -557,6 +666,7 @@ export function useWorkbenchLayout() {
           loaded.active_view_id = data.default_view_id
         }
         layout.value = loaded
+        layoutOwnerId = currentUserId.value
         clearEditHistory()
         if (data.layout_invalid) {
           layoutLoadFailed.value = true
@@ -571,14 +681,16 @@ export function useWorkbenchLayout() {
         layoutLoadFailed.value = true
         error.value = "工作台布局接口返回了无效数据，已使用默认布局。"
       }
-      await loadReportMetrics()
+      if (!scopeDisposed && !lifecycleAbandoned) await loadReportMetrics()
     } catch {
+      if (scopeDisposed || lifecycleAbandoned) return
       if (seq !== loadSeq) return
+      if (requestIdentity !== null && currentUserId.value !== requestIdentity) return
       // 布局接口异常时退回默认视图，确保页面始终可用
       layoutLoadFailed.value = true
       error.value = "自定义工作台布局加载失败，已使用默认布局。"
     } finally {
-      if (seq === loadSeq) loading.value = false
+      if (seq === loadSeq && !scopeDisposed) loading.value = false
     }
   }
 
@@ -587,6 +699,12 @@ export function useWorkbenchLayout() {
     payloadActiveId: string,
     payloadDefaultViewId?: string | null,
   ): Promise<PersistOutcome> {
+    if (lifecycleAbandoned) return "superseded"
+    if (!hasCurrentLayoutIdentity()) {
+      error.value = identityMismatchMessage()
+      layoutLoadFailed.value = true
+      return "failed"
+    }
     if (layoutLoadFailed.value) {
       error.value = "工作台布局尚未成功加载，已阻止保存以保护原配置。请先重试或恢复默认布局。"
       return "failed"
@@ -608,22 +726,42 @@ export function useWorkbenchLayout() {
         views: stripPersonalDraftConfig(payloadViews),
         revision: layout.value.revision,
       })
+      const disposition = resolveWorkbenchPersistResponseDisposition({
+        lifecycleAbandoned,
+        sameOwner: currentUserId.value === layoutOwnerId,
+        scopeDisposed,
+      })
+      if (disposition === "abandon") return "superseded"
       const data = response.data?.data as WorkbenchLayoutPayload | undefined
       const validData = Boolean(data && Array.isArray(data.views) && data.views.length > 0)
       let acceptedBaseline = false
       // 成功响应确认了服务端当前状态，即使响应已经被更新的请求取代，
       // 也应作为后续失败回滚的基线；但它不能回写已经继续变化的本地草稿。
-      if (validData && seq >= lastSavedBaselineSeq) {
+      const baseline = resolveWorkbenchPersistBaselineMerge({
+        validData,
+        requestSeq: seq,
+        lastSavedBaselineSeq,
+        responseRevision: data?.revision,
+        localRevision: layout.value.revision,
+      })
+      if (baseline.acceptedBaseline) {
         lastSavedBaselineSeq = seq
         captureSavedLayout(data!)
-        setPersistedPersonalWidgetIds(collectPersonalWidgetIds(data!.views))
+        // 卸载后的响应只允许合并闭包内的基线/revision，供排队中的最后一笔保存使用；
+        // 模块级个人卡片 ID 属于当前页面/身份，绝不能再被已销毁的旧页面改写。
+        if (disposition === "apply") {
+          setPersistedPersonalWidgetIds(collectPersonalWidgetIds(data!.views))
+        }
         acceptedBaseline = true
       }
       // 服务端确认的新修订号必须立即并入本地基线：即使这次响应因为保存期间
       // 本地仍有改动而不回写 views，下一次保存也不能继续拿旧 revision 去撞 409。
-      if (acceptedBaseline && validData && layout.value.revision !== data!.revision) {
-        layout.value = { ...layout.value, revision: data!.revision }
+      if (acceptedBaseline && layout.value.revision !== baseline.revision) {
+        layout.value = { ...layout.value, revision: baseline.revision }
       }
+      // 组件卸载后不再回写已销毁页面的 UI 状态；但上面的 revision 合并必须保留，
+      // 否则 onScopeDispose 排队的最后一笔 PUT 会拿旧 revision 去撞 409。
+      if (disposition === "finalize-after-dispose") return "superseded"
       // 丢弃过期并发保存响应；也要防止“防抖等待期间本地又有新改动”时旧响应覆盖新改动。
       if (seq !== persistSeq) return "superseded"
       if (
@@ -662,6 +800,11 @@ export function useWorkbenchLayout() {
             err?.response?.data?.detail ||
             "工作台布局已被其他窗口或设备更新，请刷新页面获取最新布局后再试。"
           if (!editing.value) {
+            // 非编辑态（例如收藏导入/分享固定的一键写回）遇到 409 时，服务端没有接受
+            // 这一笔；当前本地仍是刚才提交的乐观版本，应回退到最近一次成功基线。
+            if (pendingPersistTasks <= 1) {
+              rollbackUnsavedLayout(payloadViews, payloadActiveId, payloadDefaultViewId ?? null)
+            }
             // 不能在这里直接 loadLayout：GET 在途期间用户可能又改了布局、排了新的保存，
             // 无条件用回包整份替换会把新修改静默作废。改为暂停自动保存并交给用户点重试。
             layoutLoadFailed.value = true
@@ -711,6 +854,7 @@ export function useWorkbenchLayout() {
     nextViews?: WorkbenchView[],
     nextActiveId?: string,
   ): Promise<PersistOutcome> {
+    if (lifecycleAbandoned) return Promise.resolve("superseded")
     // 入队时就冻结这一笔要保存的内容。否则前一笔记失败回滚后，排在后面的任务
     // 才去读 layout.value，会把回滚后的旧布局当成自己的输入再“成功”保存一次。
     // revision 仍在真正发出时取最新值，这样连续排队保存不会自相矛盾打 409。
@@ -759,6 +903,10 @@ export function useWorkbenchLayout() {
   let editEnterPromise: Promise<void> | null = null
   const enterEditMode = (): Promise<void> => {
     if (loading.value || layoutLoadFailed.value || editing.value) return Promise.resolve()
+    if (lifecycleAbandoned || !hasCurrentLayoutIdentity()) {
+      error.value = identityMismatchMessage()
+      return Promise.resolve()
+    }
     if (editEnterPromise) return editEnterPromise
     editEnterPromise = (async () => {
       enteringEdit.value = true
@@ -768,7 +916,12 @@ export function useWorkbenchLayout() {
         const drained = await drainPendingPersists()
         if (!drained) return
         if (editing.value || loading.value || layoutLoadFailed.value) return
+        if (lifecycleAbandoned || !hasCurrentLayoutIdentity()) {
+          error.value = identityMismatchMessage()
+          return
+        }
         invalidatePendingLayoutResponses()
+        draftOwnerId = currentUserId.value
         draftSnapshot.value = cloneViews(layout.value.views)
         draftActiveViewId.value = layout.value.active_view_id
         draftDefaultViewId.value = layout.value.default_view_id ?? null
@@ -804,6 +957,7 @@ export function useWorkbenchLayout() {
   const saveEditMode = async (): Promise<boolean> => {
     const outcome = await persistLayout()
     if (outcome === "saved") {
+      if (scopeDisposed || lifecycleAbandoned || !hasCurrentLayoutIdentity()) return false
       // 兜底剥离内存中可能残留的个人卡片草稿字段（如 _draft_focus_minutes）
       layout.value = {
         ...layout.value,
@@ -853,6 +1007,10 @@ export function useWorkbenchLayout() {
   }
 
   const resetLayoutToDefault = async (): Promise<boolean> => {
+    if (lifecycleAbandoned || !hasCurrentLayoutIdentity()) {
+      error.value = identityMismatchMessage()
+      return false
+    }
     invalidatePendingLayoutResponses()
     saving.value = true
     error.value = ""
@@ -860,6 +1018,7 @@ export function useWorkbenchLayout() {
       const response = await axios.delete("/api/portal/workbench/layout", {
         params: { revision: layout.value.revision },
       })
+      if (scopeDisposed || lifecycleAbandoned || !hasCurrentLayoutIdentity()) return false
       const data = response.data?.data as WorkbenchLayoutPayload | undefined
       if (data && Array.isArray(data.views) && data.views.length > 0) {
         layout.value = withNormalizedHeightTracks(data)
@@ -876,7 +1035,7 @@ export function useWorkbenchLayout() {
       captureSavedLayout()
       lastSavedBaselineSeq = persistSeq
       setPersistedPersonalWidgetIds(collectPersonalWidgetIds(layout.value.views))
-      await loadReportMetrics()
+      if (!scopeDisposed && !lifecycleAbandoned) await loadReportMetrics()
       return true
     } catch (err: any) {
       error.value = err?.response?.data?.detail || "恢复默认布局失败，请稍后重试。"
@@ -1343,6 +1502,8 @@ export function useWorkbenchLayout() {
     localDraftSaveFailed,
     restoringDraft,
     flushLocalDraft,
+    flushLocalDraftForIdentitySwitch,
+    invalidateForIdentityChange,
     discardLocalDraft,
   }
 }

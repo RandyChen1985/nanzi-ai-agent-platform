@@ -104,7 +104,7 @@ def test_backend_protects_reserved_roots_filters_skills_and_offloads_io():
     assert "is_forbidden_platform_skill_path(entry.path, user_info)" in src
     assert "is_forbidden_platform_skill_path(os.path.join(root, d), user_info)" in src
     assert "await run_in_threadpool(_search_files_sync)" in src
-    assert "await run_in_threadpool(_empty_trash_sync, trash_dir)" in src
+    assert "await run_in_threadpool(_empty_trash_locked_sync, trash_dir)" in src
     # data 根下的平台级 uploads / sessions / sandbox 与前端保护口径一致
     assert "or parent == norm_base" in src
 
@@ -164,6 +164,19 @@ def test_page_guards_open_file_query_race_and_entry_branches():
     assert "syncingUrlAddressCount += 1" in clear_block
     assert "syncingUrlAddressCount = Math.max(0, syncingUrlAddressCount - 1)" in clear_block
     assert "function attachInitialOpenFileConsumer(" in src
+    load_block = src.split("const loadInner = async (", 1)[1].split("const load = (", 1)[0]
+    sync_idx = load_block.index("await syncAddressToUrl(mode)")
+    assert "if (seq !== loadSeq) return 'stale'" in load_block[sync_idx:]
+    assert "delete nextQuery.open_file" in src
+    assert "let openFileConsumerSeq = 0" in src
+    stale_idx = src.index("function attachInitialOpenFileConsumer(")
+    stale_block = src[stale_idx : stale_idx + 700]
+    assert 'if (outcome === "stale")' in stale_block
+    assert "clearInitialOpenFileQuery()" in stale_block
+    assert "consumerSeq === openFileConsumerSeq" in stale_block
+    consume_idx = src.index("function consumeInitialOpenFile(")
+    consume_block = src[consume_idx : consume_idx + 500]
+    assert "if (queryOpenFile && queryOpenFile !== openFileRef) return" in consume_block
     mounted_idx = src.index("onMounted(() => {")
     mounted_block = src[mounted_idx : mounted_idx + 1800]
     assert mounted_block.count("attachInitialOpenFileConsumer(") >= 4

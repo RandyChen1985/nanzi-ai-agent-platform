@@ -559,3 +559,35 @@ def test_selected_space_reclaim_preserves_depth_truncated_flag(tmp_path, monkeyp
     assert matched_total == 4
     assert counts == {"sp-empty": 0, "sp-target": 4}
     assert truncated is True
+
+
+def test_unused_budget_is_reclaimed_for_non_target_spaces_too(tmp_path, monkeypatch):
+    now = 1_800_000_000.0
+    (tmp_path / "big").mkdir()
+    (tmp_path / "small").mkdir()
+    for index in range(8):
+        _touch(tmp_path / "big" / f"big-{index}.md", now - 10 - index)
+    _touch(tmp_path / "small" / "small.md", now - 5)
+
+    monkeypatch.setattr(service, "get_team_root", lambda: str(tmp_path))
+    monkeypatch.setattr(service, "is_team_path_allowed", lambda *_args: True)
+    monkeypatch.setattr(service, "team_path_permission", lambda *_args: "read")
+
+    items, counts, truncated, matched_total = service.collect_recent_team_files(
+        [
+            {"id": "sp-big", "name": "大空间", "slug": "big"},
+            {"id": "sp-small", "name": "小空间", "slug": "small"},
+        ],
+        user_info={"user_id": 7},
+        now=now,
+        days=7,
+        limit=20,
+        max_nodes=12,
+    )
+
+    # big 首轮只拿到平分预算 6，但 small 只用了 1 个节点；剩余的预算必须回补
+    # 给同样被暂停的非选中空间，否则会误报 truncated 并漏掉可扫描文件。
+    assert len(items) == 9
+    assert matched_total == 9
+    assert truncated is False
+    assert counts == {"sp-big": 8, "sp-small": 1}

@@ -2804,11 +2804,18 @@ import {
 import { useRouter } from "vue-router";
 import axios from "@/utils/axios";
 import {
+  getAuthEpoch,
   isAuthError,
   isAuthExpired,
   onAuthExpired,
+  onAuthRestored,
+  markAuthExpired,
   resetAuthExpired,
 } from "@/utils/authSessionEvents";
+import {
+  createEmbedAuthRecoveryController,
+  handleFetchAuthExpiredResponse,
+} from "@/utils/authRecovery";
 import { finalizeConversation } from "@/utils/conversationFinalize";
 import ActiveRunsPopover from "@/components/chat/ActiveRunsPopover.vue";
 import ChatTour from "@/components/embed/ChatTour.vue";
@@ -4999,18 +5006,28 @@ watch(
       browserIdleSnapshot.value = null;
       return;
     }
-    if (isAuthExpired()) return;
-    void refreshBrowserIdle();
-    browserIdleRefreshTimer = setInterval(() => {
-      if (isAuthExpired()) {
-        stopBrowserIdleRefresh();
-        return;
-      }
-      if (document.hidden) return;
-      void refreshBrowserIdle();
-    }, BROWSER_IDLE_REFRESH_INTERVAL_MS);
+    startBrowserIdleRefresh();
   },
 );
+
+/**
+ * 启动/重建浏览器空闲计时轮询。认证恢复时需要独立调用：watch 只盯 visible 与 sessionId，
+ * 这两个值在令牌过期前后不变，不主动重建就会一直停在 401 时被停掉的状态。
+ */
+function startBrowserIdleRefresh() {
+  stopBrowserIdleRefresh();
+  if (!browserPanelVisible.value || !browserSessionId.value) return;
+  if (document.hidden || isAuthExpired()) return;
+  void refreshBrowserIdle();
+  browserIdleRefreshTimer = setInterval(() => {
+    if (isAuthExpired()) {
+      stopBrowserIdleRefresh();
+      return;
+    }
+    if (document.hidden) return;
+    void refreshBrowserIdle();
+  }, BROWSER_IDLE_REFRESH_INTERVAL_MS);
+}
 
 onUnmounted(() => {
   stopBrowserIdleRefresh();
@@ -9034,7 +9051,14 @@ const fetchActiveRuns = async () => {
 let authExpiredHostNotified = false;
 /** 仅在首轮鉴权（initChat）确认通过后置 true，避免 hasPermission 默认 true 期间切标签提前抢跑轮询。 */
 let activeRunsAuthReady = false;
+/** 认证失效后曾停过后台轮询；恢复时必须做完整重建，而不是只重启 active-runs。 */
+let backgroundPollingHalted = false;
+/** onMounted 内注册的 AUTH_RESTORED 监听是否已生效（决定 resume 走事件还是显式调用）。 */
+let authRestoredListenerActive = false;
+/** 由 onMounted 注册的恢复钩子：run-status / stream replay / recovery / 历史同步都在其作用域内。 */
+let resumeAuthDependentPollers: (() => void) | null = null;
 const haltBackgroundPollingForAuthExpired = (options?: { notifyHost?: boolean }) => {
+  backgroundPollingHalted = true;
   activeRunsAuthReady = false;
   markActiveRunsAuthExpired();
   stopRemoteRunPolling();
@@ -9071,13 +9095,42 @@ const {
 });
 
 const resumeActiveRunsAfterAuth = () => {
+  const wasExpired = isAuthExpired();
+  const wasHalted = backgroundPollingHalted;
   resetAuthExpired();
+  // resetAuthExpired 会在“确实曾处于失效态”时同步派发 AUTH_RESTORED，由监听器完成一次完整恢复。
+  if (wasExpired && authRestoredListenerActive) return;
+  if (wasExpired || wasHalted) {
+    resumeBackgroundPollersAfterAuth();
+    return;
+  }
+  // 正常启动/健康状态下只需恢复 active-runs，其它定时器本来就活着。
   authExpiredHostNotified = false;
   activeRunsAuthReady = true;
   clearActiveRunsAuthExpired();
-  if (document.visibilityState === "visible") {
-    startActiveRunsWatch();
-  }
+  if (document.visibilityState === "visible") startActiveRunsWatch();
+};
+
+/**
+ * 与 halt 对称的完整恢复：认证恢复后重建所有被停掉的后台轮询。
+ * 只由显式鉴权成功路径（reset AUTH_RESTORED 事件 / initChat 成功）调用一次。
+ */
+const resumeBackgroundPollersAfterAuth = () => {
+  if (!hasPermission.value || isAuthExpired()) return;
+  backgroundPollingHalted = false;
+  authExpiredHostNotified = false;
+  activeRunsAuthReady = true;
+  clearActiveRunsAuthExpired();
+  if (document.visibilityState !== "visible") return;
+  startActiveRunsWatch();
+  startBrowserIdleRefresh();
+  scheduleStreamReplay();
+  resumeAuthDependentPollers?.();
+};
+
+/** 认证恢复事件（本页 reset 或其它标签页重新登录同步）到达时，完整重建所有轮询。 */
+const handleAuthRestored = () => {
+  resumeBackgroundPollersAfterAuth();
 };
 
 // 「进行中的会话」角标原本只靠轮询（浮层关闭时 15s），刚发消息、刚答完都会滞后，
@@ -11503,6 +11556,27 @@ const applyHostInitConfig = async (data: Record<string, any>) => {
   postInitSuccess();
   await initChat();
 };
+
+/**
+ * 宿主已确认门户主会话有效（AUTH_RECOVERED）后，iframe 重新走一次
+ * validateToken / initChat：同源 Cookie 或新票据重新生效，并重建认证失效期间停掉的轮询。
+ * 只在确实处于失效态（或 hasPermission=false）时响应，避免宿主误发时打断正常会话。
+ */
+const embedAuthRecovery = createEmbedAuthRecoveryController({
+  isAuthExpired,
+  hasPermission: () => hasPermission.value,
+  reinitialize: () => initChat(),
+  reportInitFailure: () => {
+    const failureReason = authFailureReason.value || "validation_failed";
+    authFailureReason.value = failureReason;
+    postMessageToHost({
+      type: "INIT_FAILURE",
+      reason: failureReason,
+    });
+  },
+});
+const recoverAuthFromHost = () => embedAuthRecovery.recoverFromHost();
+
 const handlePostMessage = (event: MessageEvent) => {
   // 来源校验必须早于任何字段读取：这条消息可能带着 token / ticket / business_context。
   if (!isTrustedHostMessage(event)) {
@@ -11549,6 +11623,9 @@ const handlePostMessage = (event: MessageEvent) => {
     case "STOP_GENERATION":
       stopGeneration();
       postMessageToHost({ type: "GENERATION_STOPPED" });
+      break;
+    case "AUTH_RECOVERED":
+      void recoverAuthFromHost();
       break;
     case "CLEAR_SESSION":
       resetSession();
@@ -11759,7 +11836,10 @@ const hasPermission = ref(true); // Default to true, strictly controlled by vali
 // 必须在同步 setup 作用域注册 watch，确保组件卸载时自动清理（放在 onMounted 内会泄漏）
 watch(hasPermission, (allowed) => {
   if (!allowed) {
-    haltBackgroundPollingForAuthExpired({ notifyHost: false });
+    // 校验失败/无权限同样属于本 iframe 的认证失效：置全局失效态并通知宿主做门户侧核验，
+    // 不能只在本地悄悄停表（否则宿主永远不知道该探测主会话并引导重新登录）。
+    markAuthExpired({ status: 401, embedded: true });
+    haltBackgroundPollingForAuthExpired({ notifyHost: true });
   }
 });
 
@@ -11776,6 +11856,7 @@ type AuthFailureReason =
   | "missing_token"
   | "invalid_token"
   | "no_session"
+  | "validation_failed"
   | "";
 
 const authFailureReason = ref<AuthFailureReason>("");
@@ -11813,6 +11894,11 @@ const authFailureView = computed<{ title: string; message: string }>(() => {
         // 嵌入场景用户没有平台登录入口，不能只说「请重新登录」；给出刷新与回宿主的动作。
         // 跨站 iframe 中 Cookie 不发送时也会落到这里，回宿主重进才是有效路径。
         message: "当前会话已失效或无法在本页生效，请刷新重试；仍无法进入请联系原系统重新打开。",
+      };
+    case "validation_failed":
+      return {
+        title: "登录校验未通过",
+        message: "当前会话校验失败，请刷新重试；仍无法进入请联系原系统重新打开。",
       };
     default:
       return {
@@ -14186,6 +14272,16 @@ const parseFetchErrorMessage = async (response: Response): Promise<string> => {
   return errorMessage;
 };
 
+/**
+ * 业务 fetch 请求（completions / 权限确认 / 撤销授权）的 401：只有发起时仍属当前认证代次
+ * 才广播失效。validateToken 的凭据试探、分享密码、外部密钥探针不走这个入口。
+ */
+const broadcastFetchAuthExpired = (
+  response: Response,
+  requestEpoch: number,
+  url: string,
+): boolean => handleFetchAuthExpiredResponse(response, requestEpoch, url);
+
 const confirmPendingPermission = async (
   msg: Message,
   confirmed: boolean,
@@ -14262,6 +14358,7 @@ const confirmPendingPermission = async (
   );
 
   try {
+    const requestAuthEpoch = getAuthEpoch();
     const response = await fetch(`/api/v1/chat/permissions/${pending.permission_request_id}/confirm`, {
       method: "POST",
       headers: {
@@ -14272,6 +14369,7 @@ const confirmPendingPermission = async (
       signal: resumeAbort.signal,
       credentials: "include",
     });
+    broadcastFetchAuthExpired(response, requestAuthEpoch, `/api/v1/chat/permissions/${pending.permission_request_id}/confirm`);
     if (!response.ok) throw new Error(await parseFetchErrorMessage(response));
     const reader = response.body?.getReader();
     if (!reader) throw new Error("No body");
@@ -14398,6 +14496,7 @@ const revokeSessionPermission = async (msg: Message) => {
     return;
   }
   try {
+    const requestAuthEpoch = getAuthEpoch();
     const response = await fetch(
       `/api/v1/chat/permissions/grants/${encodeURIComponent(conversation)}/${encodeURIComponent(toolName)}`,
       {
@@ -14405,6 +14504,11 @@ const revokeSessionPermission = async (msg: Message) => {
         headers: { ...(embedAuthHeaders() || {}) },
         credentials: "include",
       },
+    );
+    broadcastFetchAuthExpired(
+      response,
+      requestAuthEpoch,
+      `/api/v1/chat/permissions/grants/${encodeURIComponent(conversation)}/${encodeURIComponent(toolName)}`,
     );
     if (!response.ok) throw new Error(await parseFetchErrorMessage(response));
     const payload = await response.json().catch(() => null);
@@ -14975,6 +15079,7 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
       headers["X-API-Key"] = config.token;
     }
     clearKnownEmptyConversation(streamConversationId);
+    const requestAuthEpoch = getAuthEpoch();
     const response = await fetch("/api/v1/chat/completions", {
       method: "POST",
       headers,
@@ -14982,6 +15087,7 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
       signal: abortController.signal,
       credentials: "include"
     });
+    broadcastFetchAuthExpired(response, requestAuthEpoch, "/api/v1/chat/completions");
     if (!response.ok) {
       const errorMessage = await parseFetchErrorMessage(response);
       // 403 有多种来源（会话归属、智能体权限…），只认后端那条「模型越权」文案：
@@ -15623,6 +15729,10 @@ onMounted(() => {
   const unsubscribeAuthExpired = onAuthExpired(() => {
     haltBackgroundPollingForAuthExpired({ notifyHost: true });
   });
+  const unsubscribeAuthRestored = onAuthRestored(() => {
+    handleAuthRestored();
+  });
+  authRestoredListenerActive = true;
   // 没有用户维度的会话/草稿键一律清掉：它们没有身份边界，留着只会被误读。
   purgeLegacyConversationStorage();
   purgeLegacyStreamSnapshots();
@@ -16250,6 +16360,22 @@ onMounted(() => {
   window.addEventListener("pagehide", onPageHide);
   window.addEventListener("pageshow", onPageShow);
 
+  // 认证恢复时重建 onMounted 作用域内的停表项：run-status / 历史同步 / 恢复器。
+  // 其它（active-runs、browserIdle、stream replay）由 setup 级 resumeBackgroundPollersAfterAuth 处理。
+  resumeAuthDependentPollers = () => {
+    if (
+      embedUnmounted ||
+      document.visibilityState !== "visible" ||
+      !hasPermission.value ||
+      isAuthExpired()
+    ) {
+      return;
+    }
+    void refreshCurrentRunStatus();
+    syncLatestSessionHistory(1, 15);
+    scheduleRunRecoverySync();
+  };
+
   // Attach cleanup handlers to component instance scope
   (onUnmountHandlers as any).value = {
     onMessage,
@@ -16259,6 +16385,7 @@ onMounted(() => {
     onPageHide,
     onPageShow,
     unsubscribeAuthExpired,
+    unsubscribeAuthRestored,
     clearVisibilitySyncTimer,
     clearRunRecoveryTimer,
     clearStreamReplayTimer,
@@ -16296,6 +16423,9 @@ onUnmounted(() => {
   if (handlers?.onPageHide) window.removeEventListener("pagehide", handlers.onPageHide);
   if (handlers?.onPageShow) window.removeEventListener("pageshow", handlers.onPageShow);
   if (handlers?.unsubscribeAuthExpired) handlers.unsubscribeAuthExpired();
+  if (handlers?.unsubscribeAuthRestored) handlers.unsubscribeAuthRestored();
+  authRestoredListenerActive = false;
+  resumeAuthDependentPollers = null;
   afterStreamSnapshotRestored = null;
   recoveryPending.value = false;
   if (handlers?.clearVisibilitySyncTimer) handlers.clearVisibilitySyncTimer();

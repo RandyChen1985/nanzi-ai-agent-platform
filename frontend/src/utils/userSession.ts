@@ -17,8 +17,19 @@ import { clearWorkspacePathExistsCache } from './workspacePathExists'
 
 type UserInfoLike = Record<string, any>
 
+export interface PersistUserInfoOptions {
+  /**
+   * 本次快照来自一次明确的鉴权成功（登录成功 / `/auth/me` 成功校验等）。
+   * 只有这种调用才允许推进认证代次并解除全站 401 熔断；普通资料写入/偏好回写不能释放锁。
+   */
+  authVerified?: boolean
+}
+
 /** 写入 user_info 快照（自动剔除 API Key 字段），返回真正落盘的字段。 */
-export function persistUserInfo(userInfo: UserInfoLike | null | undefined): UserInfoLike | null {
+export function persistUserInfo(
+  userInfo: UserInfoLike | null | undefined,
+  options?: PersistUserInfoOptions,
+): UserInfoLike | null {
   if (!userInfo) {
     return null
   }
@@ -38,9 +49,11 @@ export function persistUserInfo(userInfo: UserInfoLike | null | undefined): User
   localStorage.removeItem('yovole_token')
 
   localStorage.setItem('user_info', JSON.stringify(snapshot))
-  // SPA 无刷新登录（Login.vue -> router.push）复用同一套前端模块状态：
-  // 写入新身份快照时必须复位 401 失效标志并广播恢复事件，否则通知铃铛与在线人数轮询会永久停摆。
-  resetAuthExpired()
+  // 只有明确的鉴权成功才解除 401 熔断（SPA 无刷新登录 / 换票 / `/auth/me` 校验通过）。
+  // 普通资料更新或偏好回写也可能调用本函数，不能拿它当重新鉴权成功的证据。
+  if (options?.authVerified) {
+    resetAuthExpired()
+  }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('nanzi:user-info-updated'))
   }
@@ -68,4 +81,3 @@ export function clearUserSession(): void {
     window.dispatchEvent(new CustomEvent('nanzi:user-info-updated'))
   }
 }
-

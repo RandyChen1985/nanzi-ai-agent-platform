@@ -223,7 +223,9 @@ class TaskCenterService:
     async def update_task(
         db: AsyncSession,
         task_id: int,
-        updates: Dict[str, Any]
+        updates: Dict[str, Any],
+        *,
+        preserve_missing_approval_mode: bool = True,
     ) -> Optional[AgentScheduledTask]:
         if "cron_expr" in updates:
             validate_standard_crontab(str(updates.get("cron_expr") or ""))
@@ -251,6 +253,22 @@ class TaskCenterService:
             new_config = dict(updates["config"] or {})
             if TASK_METRICS_KEY in existing_config:
                 new_config[TASK_METRICS_KEY] = existing_config[TASK_METRICS_KEY]
+            if "approval_mode" in new_config:
+                raw_mode = new_config.get("approval_mode")
+                if raw_mode is None or (
+                    isinstance(raw_mode, str) and not raw_mode.strip()
+                ):
+                    new_config.pop("approval_mode", None)
+            elif preserve_missing_approval_mode and isinstance(existing_config, dict):
+                existing_mode = existing_config.get("approval_mode")
+                if not (
+                    existing_mode is None
+                    or (
+                        isinstance(existing_mode, str)
+                        and not existing_mode.strip()
+                    )
+                ):
+                    new_config["approval_mode"] = existing_mode
             updates = {**updates, "config": new_config}
 
         stmt = update(AgentScheduledTask).where(AgentScheduledTask.id == task_id).values(**updates)

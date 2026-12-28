@@ -818,3 +818,15 @@ async def test_backup_source_changed_returns_structured_conflict_or_explicit_err
             }
         )
     assert not [p for p in target.parent.iterdir() if p.name.startswith(".team-patch-")]
+
+
+def test_apply_team_patch_schema_does_not_require_shell_or_unbound_tools():
+    """工具自身的说明不能在无 Bash 智能体上仍硬要求 sed / diff / 未绑定工具。"""
+    from app.services.ai.tools.team_patch_tools import apply_team_patch
+
+    description = apply_team_patch.description
+    assert "``sed``" not in description
+    assert "用非交互的" not in description
+    assert "``diff -u``" not in description
+    assert "请继续用现有的 Write / Edit / Office / 复制工具" not in description
+    assert "若当前绑定了 Write / Edit / Office / 复制工具" in description

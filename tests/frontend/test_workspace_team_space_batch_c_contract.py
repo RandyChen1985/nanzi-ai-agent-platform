@@ -195,7 +195,7 @@ def test_escape_penetration_and_canvas_workspace_root_guards():
     assert "if (confirmState.open) return" in esc_branch
 
     canvas = _read("frontend/src/components/embed/ChatCanvas.vue")
-    assert "inferDataBaseDir(props.userWorkspaceRoot)" in canvas
+    assert "canShareOwnedItem({ path }, props.userWorkspaceRoot)" in canvas
     assert "data?.content === undefined || data?.content === null || data?.content === ''" in canvas
 
     embed = _read("frontend/src/views/EmbedChat.vue")

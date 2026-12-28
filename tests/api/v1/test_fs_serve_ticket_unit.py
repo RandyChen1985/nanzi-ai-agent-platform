@@ -749,3 +749,43 @@ def test_expired_or_equal_exp_is_rejected(tmp_path, monkeypatch, exp_offset):
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_require_target_path_resolves_team_ref_from_acl_snapshot(tmp_path, monkeypatch):
+    """ref-only 票据走真实 ref 解析：team/<space_id>/... 必须由 ACL 快照定位到磁盘。
+
+    以前只有把 `_require_target_path` 整体替身的契约测试；这条不替换 ref 解析链，
+    防止 `serve-ticket` 真实路径解析/快照读取回归时测试仍然全绿。
+    """
+    from app.utils import fs_access
+
+    data_base = tmp_path / "data"
+    team_root = data_base / "team"
+    slug = "team-slug"
+    target = team_root / slug / "demo" / "index.html"
+    target.parent.mkdir(parents=True)
+    target.write_text("<html></html>", encoding="utf-8")
+    monkeypatch.setattr(fs_access, "get_data_base_dir", lambda: str(data_base))
+
+    user_info = {
+        "user_id": 1,
+        "user_name": "alice",
+        "role": "user",
+        "fs_acl": {
+            "spaces": {
+                "sp-1": {
+                    "slug": slug,
+                    "name": "demo",
+                    "owner": True,
+                    "prefixes": {"": "write"},
+                }
+            }
+        },
+    }
+
+    resolved = await fs_module._require_target_path(
+        "team/sp-1/demo/index.html", None, user_info, None
+    )
+
+    assert resolved == str(target)

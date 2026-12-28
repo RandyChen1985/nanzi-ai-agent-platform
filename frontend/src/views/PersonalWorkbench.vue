@@ -1,5 +1,16 @@
 <template>
   <div class="relative space-y-3 px-3 py-3 sm:space-y-4 sm:px-0 sm:py-0">
+    <Teleport to="body">
+      <div
+        v-if="identityResetPending"
+        data-testid="workbench-identity-reset-overlay"
+        role="status"
+        aria-live="assertive"
+        class="fixed inset-0 z-[300] flex items-center justify-center bg-white px-6 text-center text-sm font-medium text-gray-700 dark:bg-gray-950 dark:text-gray-200"
+      >
+        登录状态已变化，正在重新载入工作台…
+      </div>
+    </Teleport>
     <!-- 进度条始终占位，用透明度切换，避免出现/消失时视觉跳动 -->
     <div
       class="pointer-events-none absolute inset-x-0 top-0 h-0.5 overflow-hidden rounded-full transition-opacity duration-150"
@@ -679,6 +690,7 @@ import { useWorkbenchCatalogCounts } from "@/composables/useWorkbenchCatalogCoun
 import { useWorkbenchHome } from "@/composables/useWorkbenchHome"
 import { stripPersonalDraftConfig, useWorkbenchLayout } from "@/composables/useWorkbenchLayout"
 import {
+  clearWorkbenchPersonalStates,
   getWorkbenchPersonalState,
   pruneWorkbenchPersonalStates,
   reloadAllWorkbenchPersonalStates,
@@ -707,6 +719,11 @@ import {
   isSafeWorkbenchQuickLinkUrl,
   mergeFavoritesIntoQuickLinks,
 } from "@/utils/workbenchFavoriteLinks"
+import {
+  normalizeWorkbenchUserId,
+  resolveWorkbenchIdentityAction,
+  workbenchUserIdFromStorageValue,
+} from "@/utils/workbenchIdentityLifecycle"
 import {
   WORKBENCH_REFRESH_TOKEN_KEY,
   type WorkbenchAgent,
@@ -813,6 +830,8 @@ const {
   localDraftSaveFailed,
   restoringDraft,
   flushLocalDraft,
+  flushLocalDraftForIdentitySwitch,
+  invalidateForIdentityChange,
   discardLocalDraft,
 } = useWorkbenchLayout()
 const { userInfo } = useUser()
@@ -826,11 +845,55 @@ const canCreateView = computed(() => views.value.length < WORKBENCH_MAX_VIEWS)
 // 模板和个人状态却都属于旧 user；不重载就会把旧账号内容显示/写入新账号。
 // 记录最近一次已确立的非空用户 ID：首屏水合（null -> "1"）与同页登出（"1" -> null）不重载，
 // 跨标签页「登出 → 换号登录」（"1" -> null -> "2"）会立即触发重载防串号。
-const workbenchIdentity = computed(() => {
-  const raw = userInfo.value?.user_id ?? userInfo.value?.id
-  return raw === null || raw === undefined || String(raw).trim() === "" ? null : String(raw)
-})
+const workbenchIdentity = computed(() =>
+  normalizeWorkbenchUserId(userInfo.value?.user_id ?? userInfo.value?.id),
+)
 let establishedIdentity: string | null = workbenchIdentity.value
+const identityResetPending = ref(false)
+let identityResetStarted = false
+
+function beginWorkbenchIdentityReset(nextIdentity: string | null): void {
+  if (identityResetStarted) return
+  identityResetStarted = true
+  identityResetPending.value = true
+  establishedIdentity = nextIdentity
+  // 只有真正换号时才把旧账号最后一次编辑写回旧账号 key；登出必须保留服务端/其他
+  // 标签的清理结果，不能把草稿重新写回本机。随后所有身份相关响应立即失效。
+  if (nextIdentity !== null) {
+    flushLocalDraftForIdentitySwitch()
+  } else {
+    discardLocalDraft()
+  }
+  clearWorkbenchPersonalStates()
+  clearMyWorkbenchTemplates()
+  invalidateForIdentityChange()
+  if (typeof window === "undefined") return
+  if (nextIdentity === null) {
+    window.location.replace("/login")
+  } else {
+    window.location.reload()
+  }
+}
+
+function handleWorkbenchStorage(event: StorageEvent): void {
+  if (event.storageArea && event.storageArea !== window.localStorage) return
+  if (event.key !== null && event.key !== "user_info") return
+  let nextRaw: string | null = event.newValue
+  if (event.key === null) {
+    try {
+      nextRaw = window.localStorage.getItem("user_info")
+    } catch {
+      return
+    }
+  }
+  const nextIdentity = workbenchUserIdFromStorageValue(nextRaw)
+  const action = resolveWorkbenchIdentityAction(establishedIdentity, nextIdentity, {
+    external: true,
+  })
+  if (action === "none") return
+  beginWorkbenchIdentityReset(nextIdentity)
+}
+
 watch(workbenchIdentity, (identity) => {
   if (identity === null) return
   if (establishedIdentity === null) {
@@ -838,7 +901,7 @@ watch(workbenchIdentity, (identity) => {
     return
   }
   if (identity !== establishedIdentity) {
-    window.location.reload()
+    beginWorkbenchIdentityReset(identity)
   }
 })
 
@@ -850,6 +913,7 @@ const {
   loadTemplates: loadMyWorkbenchTemplates,
   saveTemplate: saveMyWorkbenchTemplate,
   deleteTemplate: deleteMyWorkbenchTemplate,
+  clearTemplates: clearMyWorkbenchTemplates,
 } = useWorkbenchTemplates()
 
 // /home 失败时仍渲染画布：KPI、嵌入网页、便签、番茄钟等卡片不依赖首页聚合数据。
@@ -1623,6 +1687,9 @@ function confirmDeleteActiveView() {
 }
 
 function handleBeforeUnload(event: BeforeUnloadEvent) {
+  // 换号/登出已进入强制重建流程时不能再弹离开确认，否则会阻止清掉旧身份页面；
+  // 401 等场景 userInfo 已被清空，也无法安全写回任何账号的草稿。
+  if (identityResetPending.value || !userInfo.value) return
   if (!editing.value && !hasPendingPersist()) return
   if (editing.value) flushLocalDraft()
   event.preventDefault()
@@ -1658,6 +1725,7 @@ function resolveWorkbenchConfirm(allowed: boolean) {
 }
 
 onBeforeRouteLeave(async () => {
+  if (identityResetPending.value) return true
   // 登出 / 401 已清掉 identity 时，离开确认不能把用户扣在失效会话页里。
   if (!userInfo.value) return true
   if (editing.value) {
@@ -1929,6 +1997,8 @@ async function importFavoriteLinks(links: WorkbenchQuickLinkItem[]) {
     return
   }
   const existingLinks = Array.isArray(existing?.config?.links) ? existing.config.links : []
+  const importViewId = activeView.value.id
+  const previousQuickLinksJson = JSON.stringify(existingLinks)
   const merged = mergeFavoritesIntoQuickLinks(existingLinks, links, WORKBENCH_MAX_QUICK_LINKS)
   if (merged.addedCount === 0) {
     showToast({
@@ -1958,16 +2028,24 @@ async function importFavoriteLinks(links: WorkbenchQuickLinkItem[]) {
 
   if (!editing.value) {
     const outcome = await persistLayout()
-    if (outcome === "failed") {
+    if (outcome === "failed" || outcome === "conflict") {
+      // 失败/409 只有在没有更新保存排队时才会真正回滚；回滚是否发生以界面上的
+      // 快捷入口是否恢复为准，不能无条件向用户宣称“已回退”。
+      const viewAfter = views.value.find((view) => view.id === importViewId)
+      const widgetAfter = viewAfter?.widgets.find((widget) => widget.id === target.id)
+      const linksAfter = Array.isArray(widgetAfter?.config?.links) ? widgetAfter.config.links : []
+      const rolledBack = isNew
+        ? !widgetAfter
+        : JSON.stringify(linksAfter) === previousQuickLinksJson
+      const title = rolledBack
+        ? outcome === "conflict"
+          ? "保存被拦截，本次收藏导入已回退：工作台布局已被其他窗口更新，请先加载最新布局后再试"
+          : "保存失败，本次收藏导入已回退；请先点击上方「重试加载布局」后再试"
+        : outcome === "conflict"
+          ? "保存被拦截，本次收藏导入未回退，当前布局仍可能包含导入结果：工作台布局已被其他窗口更新，请先加载最新布局后再试"
+          : "保存失败，本次收藏导入未回退，当前布局仍可能包含导入结果；请先点击上方「重试加载布局」后再试"
       showToast({
-        title: "保存失败，本次收藏导入已回退；请先点击上方「重试加载布局」后再试",
-        type: "error",
-      })
-      return
-    }
-    if (outcome === "conflict") {
-      showToast({
-        title: "保存被拦截：工作台布局已被其他窗口更新，请先重试加载布局后再导入收藏",
+        title,
         type: "error",
       })
       return
@@ -2035,11 +2113,13 @@ function openScenarios() {
 onMounted(() => {
   window.addEventListener("beforeunload", handleBeforeUnload)
   window.addEventListener("keydown", handleWorkbenchKeydown)
+  window.addEventListener("storage", handleWorkbenchStorage)
   void Promise.all([load(), loadLayout(), loadMyWorkbenchTemplates()])
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener("beforeunload", handleBeforeUnload)
   window.removeEventListener("keydown", handleWorkbenchKeydown)
+  window.removeEventListener("storage", handleWorkbenchStorage)
 })
 </script>

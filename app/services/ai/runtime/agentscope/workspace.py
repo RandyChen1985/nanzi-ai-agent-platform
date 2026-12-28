@@ -14,6 +14,7 @@ import shlex
 import re
 import shutil
 import socket
+import stat
 import tempfile
 import threading
 import time
@@ -4008,6 +4009,40 @@ def _sandbox_user_key_from_user_info(
         user_name=info.get("user_name") or info.get("username"),
         user_info=info,
     )
+
+
+def team_bash_readonly_view_available(
+    sandbox_policy: str | None,
+    user_info: Mapping[str, Any] | None = None,
+) -> bool:
+    """当前运行时是否真的会把团队目录以只读视图挂进沙箱 Bash。
+
+    与目录清单同口径：只有 Docker/K8s；K8s 还要看全局挂载能力，以及该用户当前
+    授权签名的挂载失败熔断。传入 ``user_info`` 时再按当前 ACL 快照确认确有挂载
+    条目；拿不到快照（无法确认）按无视图保守处理，避免给出不存在的路径。
+    """
+    policy = str(sandbox_policy or "").strip().lower()
+    if policy not in {"docker", "k8s"}:
+        return False
+    if policy == "k8s":
+        try:
+            if k8s_team_mounts_capability_sync() is False:
+                return False
+        except Exception:  # noqa: BLE001 - 读不到能力时按「可能有挂载」处理
+            return True
+    if not user_info:
+        return True
+    try:
+        plan = plan_from_user_snapshot(user_info)
+    except Exception:  # noqa: BLE001 - 清单可读性不能因挂载计划失败而崩
+        plan = None
+    if plan is None or not plan.entries:
+        return False
+    if policy == "k8s":
+        user_key = _sandbox_user_key_from_user_info(user_info)
+        if user_key and _k8s_team_mount_failure_active(user_key, plan.signature):
+            return False
+    return True
 
 
 async def _k8s_shared_pvc_available_for_team(
@@ -11949,6 +11984,62 @@ FS_ACL_REFRESH_TTL_SECONDS = 60.0
 FS_ACL_VERSION_CHECK_MIN_INTERVAL_SECONDS = 1.0
 
 
+def _team_tool_result_failed(value: Any) -> bool:
+    """判断原生 Write/Edit 返回的结果是否明确表示失败。"""
+    from app.services.ai.runtime.agentscope.tool_result import (
+        is_tool_result_failure_state,
+    )
+
+    if bool(getattr(value, "isError", False) or getattr(value, "is_error", False)):
+        return True
+    return is_tool_result_failure_state(getattr(value, "state", None))
+
+
+def _team_target_unchanged(
+    target: str, expected_stat: os.stat_result | None
+) -> bool:
+    """目标是否仍与备份前一致；用于「写入失败后只清理无用备份」的判断。"""
+    if expected_stat is None:
+        return not os.path.lexists(target)
+    try:
+        current = os.lstat(target)
+    except OSError:
+        return False
+    return (
+        stat.S_ISREG(current.st_mode)
+        and current.st_dev == expected_stat.st_dev
+        and current.st_ino == expected_stat.st_ino
+        and current.st_size == expected_stat.st_size
+        and current.st_mtime_ns == expected_stat.st_mtime_ns
+    )
+
+
+def _discard_team_backup_quietly(backup_path: str) -> None:
+    try:
+        os.unlink(backup_path)
+    except OSError:
+        logger.warning(
+            "[workspace] 清理本次失败写入新建的历史副本失败: %s",
+            backup_path,
+            exc_info=True,
+        )
+
+
+def _discard_cancelled_team_backup_result(result: Any) -> None:
+    """取消发生在备份线程中时，等待线程结果并回收目标未变的新建备份。"""
+    if not isinstance(result, tuple) or len(result) < 2:
+        return
+    info = result[1]
+    if not isinstance(info, dict):
+        return
+    backup_path = info.get("backup_path")
+    target = info.get("target")
+    if backup_path and target and _team_target_unchanged(
+        str(target), info.get("target_stat")
+    ):
+        _discard_team_backup_quietly(str(backup_path))
+
+
 class _WorkspaceFileAccessNativeTool:
     """Enforce public/private file boundaries around native workspace tools."""
 
@@ -12082,7 +12173,12 @@ class _WorkspaceFileAccessNativeTool:
         self._fs_acl_refreshed_at = time.monotonic()
         self._fs_acl_version_checked_at = self._fs_acl_refreshed_at
 
-    def _maybe_backup_team_file(self, mapped_input: Mapping[str, Any]) -> str | None:
+    def _maybe_backup_team_file(
+        self,
+        mapped_input: Mapping[str, Any],
+        *,
+        return_context: bool = False,
+    ) -> Any:
         """`Write` / `Edit` 覆盖团队文件前留一份历史副本；失败则返回错误文案。
 
         为什么必须在这里做：`_assert_workspace_file_access()` 只判「有没有写权限」，
@@ -12095,12 +12191,24 @@ class _WorkspaceFileAccessNativeTool:
         返回字符串表示「放弃本次写入」，直接作为工具结果回给模型（不抛异常：抛出去
         只会变成更难读的堆栈，而且不能保证调用方一定中断写入）。备份是 fail-closed 的：
         留不下历史就不写，宁可这次失败也不要产生无法回滚的覆盖。
+
+        ``prune=False`` 只创建副本，真正写入成功后才由调用方裁剪旧版本；失败时
+        调用方会删除本次新建的副本（若目标未被其他写者改动）。这一点与 copy/patch
+        的处理保持一致，避免模型反复失败写入把真实历史版本挤掉。
+
+        ``return_context=True`` 时返回 ``(error, info)``，供上方异步写锁持有者
+        在写入成功/失败后决定 prune 或清理备份。
         """
+        info: dict[str, Any] = {}
+
+        def _result(error: str | None) -> Any:
+            return (error, info) if return_context else error
+
         if self.name not in {"Write", "Edit"}:
-            return None
+            return _result(None)
         target = mapped_input.get("file_path")
         if not target:
-            return None
+            return _result(None)
         try:
             from app.utils.fs_access import is_fs_admin, is_team_fs_path
             from app.utils.fs_versions import (
@@ -12110,23 +12218,54 @@ class _WorkspaceFileAccessNativeTool:
                 backup_team_file_before_overwrite,
             )
 
-            if not is_team_fs_path(str(target)):
-                return None
+            target_str = str(target)
+            if not is_team_fs_path(target_str):
+                return _result(None)
             if getattr(self, "_fs_acl_refresh_failed", False) and not is_fs_admin(self._user_info):
-                return "写入失败：团队空间权限状态暂时无法核验，已中止写入以确保安全（请稍后重试）。"
-            backup_team_file_before_overwrite(str(target))
+                return _result(
+                    "写入失败：团队空间权限状态暂时无法核验，已中止写入以确保安全（请稍后重试）。"
+                )
+            try:
+                target_stat = os.lstat(target_str)
+            except FileNotFoundError:
+                target_stat = None
+            except OSError as exc:
+                return _result(
+                    f"写入失败：无法检查团队文件状态（{exc}），本次写入已放弃"
+                )
+            if target_stat is not None and not stat.S_ISREG(target_stat.st_mode):
+                return _result(
+                    "写入失败：目标团队文件已不是普通文件或为符号链接，本次写入已放弃。"
+                )
+            info.update(
+                target=target_str,
+                target_stat=target_stat,
+                backup_path=None,
+            )
+            backup_path = backup_team_file_before_overwrite(
+                target_str,
+                prune=False,
+                expected_stat=target_stat,
+            )
+            info["backup_path"] = backup_path
         except VersionSourceChangedError as exc:
-            return f"写入失败：{exc}（本次写入已放弃）"
+            return _result(f"写入失败：{exc}（本次写入已放弃）")
         except VersionsPathError as exc:
-            return f"写入失败：{exc}（本次写入已放弃）"
+            return _result(f"写入失败：{exc}（本次写入已放弃）")
         except VersionsIOError as exc:
-            return f"写入失败：无法保留覆盖前的历史副本（{exc}），本次写入已放弃"
+            return _result(
+                f"写入失败：无法保留覆盖前的历史副本（{exc}），本次写入已放弃"
+            )
         except OSError as exc:
-            return f"写入失败：无法保留覆盖前的历史副本（{exc}），本次写入已放弃"
+            return _result(
+                f"写入失败：无法保留覆盖前的历史副本（{exc}），本次写入已放弃"
+            )
         except Exception:  # noqa: BLE001 - 备份链路的任何异常都必须 fail-closed
             logger.warning("[workspace] 团队文件历史备份失败", exc_info=True)
-            return "写入失败：无法为团队文件保留覆盖前的历史副本，本次写入已放弃。"
-        return None
+            return _result(
+                "写入失败：无法为团队文件保留覆盖前的历史副本，本次写入已放弃。"
+            )
+        return _result(None)
 
     async def __call__(self, **kwargs: Any) -> Any:
         await self._refresh_forbidden_skill_cache()
@@ -12159,16 +12298,79 @@ class _WorkspaceFileAccessNativeTool:
                 team_write_target = candidate_target
 
         if team_write_target is not None:
-            from app.utils.team_write_guard import team_file_write_lock
+            from app.utils.fs_versions import prune_team_file_versions
+            from app.utils.team_write_guard import (
+                TeamWriteLockError,
+                run_blocking_result_cancellation_safe,
+                team_file_write_lock_async,
+            )
 
-            with team_file_write_lock(team_write_target):
-                backup_error = self._maybe_backup_team_file(mapped_input)
-                if backup_error:
-                    return backup_error
-                result = self._native_tool(**mapped_input)
-                if inspect.isawaitable(result):
-                    result = await result
-            return result
+            try:
+                async with team_file_write_lock_async(team_write_target):
+                    backup_error, backup_info = (
+                        await run_blocking_result_cancellation_safe(
+                            self._maybe_backup_team_file,
+                            mapped_input,
+                            return_context=True,
+                            on_cancelled_result=_discard_cancelled_team_backup_result,
+                        )
+                    )
+                    if backup_error:
+                        return backup_error
+                    backup_path = backup_info.get("backup_path")
+                    target = str(backup_info.get("target") or team_write_target)
+                    target_stat = backup_info.get("target_stat")
+                    try:
+                        result = self._native_tool(**mapped_input)
+                        if inspect.isawaitable(result):
+                            result = await result
+                        failed = False
+                        if inspect.isasyncgen(result):
+                            # 原生 Write/Edit 带 middleware 时返回异步生成器；必须在锁内
+                            # 消费完（否则锁在生成器真正执行前就释放了），再回放给调用方。
+                            buffered: list[Any] = []
+                            async for chunk in result:
+                                buffered.append(chunk)
+                                if _team_tool_result_failed(chunk):
+                                    failed = True
+
+                            async def _replay_buffered(
+                                items: list[Any] = buffered,
+                            ) -> Any:
+                                for item in items:
+                                    yield item
+
+                            result = _replay_buffered()
+                        else:
+                            failed = _team_tool_result_failed(result)
+                    except BaseException:
+                        if backup_path and _team_target_unchanged(target, target_stat):
+                            await asyncio.to_thread(
+                                _discard_team_backup_quietly, backup_path
+                            )
+                        raise
+                    if backup_path:
+                        if failed:
+                            if _team_target_unchanged(target, target_stat):
+                                await asyncio.to_thread(
+                                    _discard_team_backup_quietly, backup_path
+                                )
+                        else:
+                            try:
+                                await asyncio.to_thread(
+                                    prune_team_file_versions,
+                                    target,
+                                    protect={os.path.basename(backup_path)},
+                                )
+                            except Exception:  # noqa: BLE001 - 清理失败不影响已成功的写入
+                                logger.warning(
+                                    "[workspace] 写入成功但清理团队文件旧历史失败: %s",
+                                    target,
+                                    exc_info=True,
+                                )
+                    return result
+            except TeamWriteLockError as exc:
+                return f"写入失败：{exc}（本次写入已放弃）"
 
         backup_error = self._maybe_backup_team_file(mapped_input)
         if backup_error:

@@ -22,12 +22,28 @@ class ShellDeletionDecision:
     analyzable: bool = True
 
 
-_CONTROL_TOKENS = set(";&|()<>")
+_CONTROL_TOKENS = set(";&|()<>\n")
 _DELETE_COMMANDS = {"rm", "rmdir", "unlink", "shred"}
-_SHELL_WRAPPERS = {"command", "exec", "busybox"}
+_SHELL_WRAPPERS = {
+    "command",
+    "exec",
+    "busybox",
+    "env",
+    "nohup",
+    "time",
+    "nice",
+    "timeout",
+    "setsid",
+    "watch",
+    "stdbuf",
+    "ionice",
+    "builtin",
+    "chrt",
+    "taskset",
+}
 _SHELL_CONTROL_FLOW_KEYWORDS = {"for", "while", "until", "if", "case", "function"}
-_SHELL_SEGMENT_PREFIX_KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!"}
-_SHELL_INTENT_PREFIX_KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!"}
+_SHELL_SEGMENT_PREFIX_KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{"}
+_SHELL_INTENT_PREFIX_KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{"}
 _FIND_EXEC_ACTIONS = {"-exec", "-execdir", "-ok", "-okdir"}
 _FIND_OPTIONS_WITH_VALUE = {"-D"}
 _XARGS_OPTIONS_WITH_VALUE = {
@@ -64,15 +80,61 @@ _SUDO_OPTIONS_WITH_VALUE = {
     "--user",
     "-g",
     "--group",
-    "-C",
+    "-D",
     "--chdir",
+    "-C",
     "-R",
     "--role",
     "-t",
     "--type",
 }
+_WRAPPER_OPTIONS_WITH_VALUE = {
+    "sudo": _SUDO_OPTIONS_WITH_VALUE,
+    "doas": frozenset({"-u", "-C"}),
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "time": frozenset({"-f", "--format", "-o", "--output", "-a", "--append"}),
+    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "ionice": frozenset({
+        "-c",
+        "--class",
+        "-n",
+        "--classdata",
+        "-p",
+        "--pid",
+        "-P",
+        "--pgid",
+        "-u",
+        "--uid",
+    }),
+    "stdbuf": frozenset({"-i", "--input", "-o", "--output", "-e", "--error"}),
+    "exec": frozenset({"-a"}),
+    "watch": frozenset({"-n", "--interval", "-d", "--differences"}),
+    "chrt": frozenset({
+        "-T",
+        "--sched-runtime",
+        "-P",
+        "--sched-period",
+        "-D",
+        "--sched-deadline",
+    }),
+    "taskset": frozenset({"-c", "--cpu-list"}),
+    "runuser": frozenset({
+        "-u",
+        "--user",
+        "-g",
+        "--group",
+        "-G",
+        "--supp-group",
+        "-s",
+        "--shell",
+        "-c",
+        "--command",
+    }),
+}
+_WRAPPER_POSITIONAL_COUNT = {"timeout": 1, "chrt": 1}
 _SHELL_INTERPRETERS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
-_PROGRAM_INTERPRETERS = {"python", "python3", "perl", "node", "ruby"}
+_PROGRAM_INTERPRETERS = {"python", "python3", "perl", "node", "ruby", "php", "lua"}
 _PYTHON_DELETE_CALLS = {
     "remove",
     "unlink",
@@ -105,7 +167,7 @@ _PYTHON_PATH_CONSTRUCTORS = {
     "pathlib.purewindowspath",
 }
 _PROGRAMMATIC_DELETE_MARKERS = re.compile(
-    r"\b(?:os\.(?:remove|unlink)|shutil\.rmtree|(?:fs\.)?(?:rm|rmSync|rmdir|rmdirSync|unlink|unlinkSync)|rmtree|unlink|remove)\b",
+    r"\b(?:os\.(?:remove|unlink)|shutil\.rmtree|(?:fs\.)?(?:rm|rmSync|rmdir|rmdirSync|unlink|unlinkSync)|rmtree|rm_rf|rm_r|remove_entry|remove_file|remove_tree|unlink|remove)\b",
     re.IGNORECASE,
 )
 _PYTHON_FALLBACK_DELETE_MARKERS = re.compile(
@@ -202,22 +264,83 @@ def _assess_command(
         return ShellDeletionDecision("pass")
 
     decisions: list[ShellDeletionDecision] = []
-    for segment in _split_shell_segments(tokens):
+    has_group_controls = _has_grouping_control_tokens(tokens)
+    cwd_known = not has_group_controls
+    resolved_cwd = current_dir
+    dir_stack: list[str] = []
+    symlink_paths: list[str] = []
+    symlink_unknown = False
+    has_directory_change = False
+    segments = list(_iter_shell_segments(tokens))
+
+    for index, (segment, separator) in enumerate(segments):
+        next_separator = segments[index + 1][1] if index + 1 < len(segments) else ""
+
+        directory_change = _apply_directory_change(
+            segment,
+            current_dir=resolved_cwd,
+            cwd_known=cwd_known,
+            dir_stack=dir_stack,
+        )
+        if directory_change is not None:
+            has_directory_change = True
+            # 管道各段在子 Shell 中执行，`cd` 不会影响后续顶层命令。
+            if "|" not in separator and "|" not in next_separator:
+                resolved_cwd, cwd_known, dir_stack = directory_change
+            continue
+
+        segment_cwd = resolved_cwd
+        segment_cwd_known = cwd_known
+        wrapper_chdir = _segment_wrapper_chdir(
+            segment,
+            current_dir=resolved_cwd,
+            cwd_known=cwd_known,
+        )
+        if wrapper_chdir is not None:
+            segment_cwd, segment_cwd_known = wrapper_chdir
+            has_directory_change = True
+
+        has_heredoc = "<<<" not in next_separator and "<<" in next_separator
+        # heredoc 会接管该解释器的标准输入（正文已单独解析），此时管道不再决定代码来源。
+        feed_stdin = (
+            ("|" in separator) or ("<<<" in next_separator)
+        ) and not has_heredoc
         decision = _assess_segment(
             segment,
             command=shell_source,
-            current_dir=current_dir,
+            current_dir=segment_cwd,
             roots=roots,
             depth=depth,
+            feed_stdin=feed_stdin,
         )
         if decision.action == "deny":
             return decision
         if decision.action == "ask":
+            if not segment_cwd_known and _decision_depends_on_cwd(decision):
+                decision = _mark_unanalyzable(decision)
+            if (symlink_unknown or symlink_paths) and _decision_uses_symlink(
+                decision,
+                symlink_paths=symlink_paths,
+                symlink_unknown=symlink_unknown,
+                current_dir=segment_cwd,
+            ):
+                decision = _mark_unanalyzable(decision)
             decisions.append(decision)
+
+        created_links, created_links_unknown = _extract_symlink_creation(
+            segment,
+            current_dir=segment_cwd,
+        )
+        if created_links or created_links_unknown:
+            symlink_paths.extend(created_links)
+            if created_links_unknown:
+                symlink_unknown = True
 
     for sub_cmd in _iter_unquoted_command_substitutions(shell_source):
         sub_decision = _assess_command(
             sub_cmd,
+            # 命令替换在源字符串中的执行时机无法与 cd 精确配对；其中的删除会
+            # 保守标记为不可解析，这里保持初始目录以免“先替换后 cd”误判受保护根。
             current_dir=current_dir,
             roots=roots,
             depth=depth + 1,
@@ -234,6 +357,30 @@ def _assess_command(
                 )
             )
 
+    plain_lines = [line.rstrip("\r\n") for line in command.splitlines(keepends=True)]
+    for body_start, body_end, _delimiter, _strip_tabs, quoted in _iter_heredoc_blocks(command):
+        if quoted:
+            continue
+        body = "\n".join(plain_lines[body_start:body_end])
+        for sub_cmd in _iter_unquoted_heredoc_expansions(body):
+            sub_decision = _assess_command(
+                sub_cmd,
+                current_dir=current_dir,
+                roots=roots,
+                depth=depth + 1,
+            )
+            if sub_decision.action == "deny":
+                return sub_decision
+            if sub_decision.action == "ask":
+                decisions.append(
+                    ShellDeletionDecision(
+                        "ask",
+                        sub_decision.reason or "heredoc 展开中的命令替换包含删除操作，需要确认",
+                        sub_decision.targets,
+                        analyzable=False,
+                    )
+                )
+
     for interpreter, program, _start, _end in _iter_heredoc_programs(command):
         if interpreter in _PROGRAM_INTERPRETERS:
             decision = _assess_programmatic_delete(
@@ -242,10 +389,24 @@ def _assess_command(
                 roots=roots,
                 language=interpreter,
             )
-            if decision.action == "deny":
-                return decision
-            if decision.action == "ask":
-                decisions.append(decision)
+        elif interpreter in _SHELL_INTERPRETERS:
+            decision = _assess_command(
+                program,
+                current_dir=current_dir,
+                roots=roots,
+                depth=depth + 1,
+            )
+        else:
+            continue
+        if decision.action == "deny":
+            return decision
+        if decision.action == "ask":
+            if (
+                (not cwd_known or has_directory_change)
+                and _decision_depends_on_cwd(decision)
+            ):
+                decision = _mark_unanalyzable(decision)
+            decisions.append(decision)
 
     # 先完成所有分段的受保护根目录 DENY 校验，再在无 DENY 且存在删除意图时
     # 把含动态控制流/命令替换的命令标为不可静态解析，避免 `if true; then rm -rf /; fi`
@@ -280,6 +441,7 @@ def _assess_segment(
     current_dir: str,
     roots: set[str],
     depth: int,
+    feed_stdin: bool = False,
 ) -> ShellDeletionDecision:
     if not tokens:
         return ShellDeletionDecision("pass")
@@ -292,7 +454,15 @@ def _assess_segment(
 
     base_index = _find_base_command(candidate)
     if base_index is None:
-        if _PROGRAMMATIC_DELETE_MARKERS.search(command):
+        executable_tokens = [
+            token
+            for token in candidate
+            if not _is_assignment(token)
+            and not (token and all(char in _CONTROL_TOKENS for char in token))
+        ]
+        if executable_tokens and _PROGRAMMATIC_DELETE_MARKERS.search(
+            " ".join(executable_tokens)
+        ):
             return ShellDeletionDecision(
                 "ask",
                 "命令可能执行程序化删除，需要确认",
@@ -303,25 +473,91 @@ def _assess_segment(
     base = _command_basename(candidate[base_index])
     rest = candidate[base_index + 1 :]
 
-    if base in _SHELL_INTERPRETERS:
-        nested = _shell_payload_after_c(rest)
-        if nested is None:
-            return ShellDeletionDecision("pass")
-        decision = _assess_command(
-            nested,
-            current_dir=current_dir,
-            roots=roots,
-            depth=depth + 1,
+    if _contains_dynamic_eval_tokens([candidate[base_index]]):
+        return ShellDeletionDecision(
+            "ask",
+            "命令名包含无法静态解析的动态展开，需要确认",
+            analyzable=False,
         )
-        if decision.action != "pass":
-            return decision
-        if _has_dynamic_command_head(nested):
+
+    if (
+        base in _SHELL_INTERPRETERS
+        or base in _PROGRAM_INTERPRETERS
+        or base in {"source", "."}
+    ) and any(token.startswith(("<(", ">(")) for token in rest):
+        # 进程替换把动态生成的脚本/文件路径交给解释器或 source；
+        # 仅分析进程替换内部的命令不足以判断最终执行内容。
+        return ShellDeletionDecision(
+            "ask",
+            "解释器或 source 从动态生成的进程替换内容读取脚本，无法静态确认是否包含删除操作，需要确认",
+            analyzable=False,
+        )
+
+    if base in {"source", "."}:
+        if any(_contains_dynamic_eval_tokens([token]) for token in rest):
             return ShellDeletionDecision(
                 "ask",
-                "Shell -c 执行动态命令，无法静态排除删除操作，需要确认",
+                "source 从动态内容读取脚本，无法静态确认是否包含删除操作，需要确认",
                 analyzable=False,
             )
-        return decision
+        return ShellDeletionDecision("pass")
+
+    if base in {"su", "runuser"}:
+        nested = _shell_payload_after_c(rest)
+        if nested is not None:
+            decision = _assess_command(
+                nested,
+                current_dir=current_dir,
+                roots=roots,
+                depth=depth + 1,
+            )
+            if decision.action != "pass":
+                return decision
+            if _has_unquoted_shell_substitution(nested):
+                return ShellDeletionDecision(
+                    "ask",
+                    "su/runuser 执行动态 Shell 命令，无法静态排除删除操作，需要确认",
+                    analyzable=False,
+                )
+            return decision
+        if base == "su":
+            return ShellDeletionDecision("pass")
+        skipped = _skip_wrapper_options(candidate, base_index + 1, "runuser")
+        if skipped < len(candidate):
+            return _assess_segment(
+                candidate[skipped:],
+                command=command,
+                current_dir=current_dir,
+                roots=roots,
+                depth=depth + 1,
+            )
+        return ShellDeletionDecision("pass")
+
+    if base in _SHELL_INTERPRETERS:
+        nested = _shell_payload_after_c(rest)
+        if nested is not None:
+            decision = _assess_command(
+                nested,
+                current_dir=current_dir,
+                roots=roots,
+                depth=depth + 1,
+            )
+            if decision.action != "pass":
+                return decision
+            if _has_dynamic_command_head(nested):
+                return ShellDeletionDecision(
+                    "ask",
+                    "Shell -c 执行动态命令，无法静态排除删除操作，需要确认",
+                    analyzable=False,
+                )
+            return decision
+        if feed_stdin and _interpreter_reads_program_from_stdin(base, rest):
+            return ShellDeletionDecision(
+                "ask",
+                "Shell 从标准输入读取脚本，无法静态确认是否包含删除操作，需要确认",
+                analyzable=False,
+            )
+        return ShellDeletionDecision("pass")
 
     if base == "eval":
         nested_eval = " ".join(rest).strip()
@@ -396,12 +632,24 @@ def _assess_segment(
     if base in _PROGRAM_INTERPRETERS:
         if base in {"python", "python3"}:
             source = _python_source_from_tokens(rest)
-            if source is None:
-                return ShellDeletionDecision("pass")
-            return _assess_python_programmatic_delete(
-                source,
-                current_dir=current_dir,
-                roots=roots,
+            if source is not None:
+                return _assess_python_programmatic_delete(
+                    source,
+                    current_dir=current_dir,
+                    roots=roots,
+                )
+            if feed_stdin and _interpreter_reads_program_from_stdin(base, rest):
+                return ShellDeletionDecision(
+                    "ask",
+                    "Python 从标准输入读取代码，无法静态确认是否包含删除操作，需要确认",
+                    analyzable=False,
+                )
+            return ShellDeletionDecision("pass")
+        if feed_stdin and _interpreter_reads_program_from_stdin(base, rest):
+            return ShellDeletionDecision(
+                "ask",
+                "解释器从标准输入读取代码，无法静态确认是否包含删除操作，需要确认",
+                analyzable=False,
             )
         return _assess_programmatic_delete(
             " ".join(rest),
@@ -883,38 +1131,37 @@ def _find_base_command(tokens: list[str]) -> int | None:
             continue
 
         base = _command_basename(token)
-        if base in {"sudo", "doas"}:
-            index = _skip_sudo_options(tokens, index + 1)
-            continue
-        if base == "env":
-            index += 1
-            while index < len(tokens):
-                candidate = tokens[index]
-                if candidate.startswith("-") or _is_assignment(candidate):
-                    index += 1
-                    continue
-                break
-            continue
-        if base in _SHELL_WRAPPERS:
-            if index + 1 < len(tokens) and tokens[index + 1] == "--":
-                index += 2
-                continue
-            index += 1
+        if base in _SHELL_WRAPPERS or base in {"sudo", "doas"}:
+            index = _skip_wrapper_options(tokens, index + 1, base)
             continue
         return index
     return None
 
 
-def _skip_sudo_options(tokens: list[str], index: int) -> int:
+def _skip_wrapper_options(tokens: list[str], index: int, wrapper: str) -> int:
+    with_value = _WRAPPER_OPTIONS_WITH_VALUE.get(wrapper, frozenset())
+    positional = _WRAPPER_POSITIONAL_COUNT.get(wrapper, 0)
     while index < len(tokens):
         token = tokens[index]
-        if token in _SUDO_OPTIONS_WITH_VALUE:
-            index += 2
-        elif token.startswith("-"):
+        if token == "--":
             index += 1
-        else:
             break
+        if _is_assignment(token):
+            index += 1
+            continue
+        if token.startswith("-") and token != "-":
+            index += 2 if token in with_value else 1
+            continue
+        if positional > 0:
+            positional -= 1
+            index += 1
+            continue
+        break
     return index
+
+
+def _skip_sudo_options(tokens: list[str], index: int) -> int:
+    return _skip_wrapper_options(tokens, index, "sudo")
 
 
 def _shell_payload_after_c(tokens: list[str]) -> str | None:
@@ -938,20 +1185,339 @@ def _shell_payload_after_c(tokens: list[str]) -> str | None:
     return None
 
 
+def _strip_shell_comments(command: str) -> str:
+    """去掉非引用区域的 Shell 注释，但保留换行符作为命令分隔符。"""
+    output: list[str] = []
+    single = False
+    double = False
+    escaped = False
+    comment = False
+    previous = ""
+    for char in command:
+        if comment:
+            if char == "\n":
+                comment = False
+                output.append(char)
+            previous = char
+            continue
+        if escaped:
+            output.append(char)
+            escaped = False
+            previous = char
+            continue
+        if single:
+            output.append(char)
+            if char == "'":
+                single = False
+            previous = char
+            continue
+        if double:
+            output.append(char)
+            if char == "\\":
+                escaped = True
+            elif char == '"':
+                double = False
+            previous = char
+            continue
+        if char == "\\":
+            output.append(char)
+            escaped = True
+        elif char == "'":
+            output.append(char)
+            single = True
+        elif char == '"':
+            output.append(char)
+            double = True
+        elif char == "#" and (
+            not previous or previous.isspace() or previous in ";|&()"
+        ):
+            comment = True
+        else:
+            output.append(char)
+        previous = char
+    return "".join(output)
+
+
 def _shell_tokens(command: str) -> list[str]:
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>")
+    # 换行在 Shell 中是命令分隔符，不能像普通空白一样被吞掉；同时仍要在
+    # 单/双引号内部保留原始换行（例如跨行字符串参数）。
+    lexer = shlex.shlex(
+        _strip_shell_comments(command),
+        posix=True,
+        punctuation_chars=";&|()<>\n",
+    )
     lexer.whitespace_split = True
+    lexer.whitespace = " \t\r"
+    lexer.commenters = ""
     return list(lexer)
 
 
 _HEREDOC_PROGRAM_RE = re.compile(
     r"(?:^|[;&|]\s*|(?:then|do|else|elif)\s+)"
-    r"(?:(?:sudo|doas|env)\s+)*"
-    r"(?P<interpreter>python3?|perl|node|ruby)\b[^\n]*?"
-    r"(?:\s-\s*)?<<(?P<strip_tabs>-?)\s*"
-    r"(?P<quote>['\"]?)(?P<delimiter>[A-Za-z_][A-Za-z0-9_-]*)(?P=quote)\s*$",
+    r"(?:(?:sudo|doas|env|command|exec|busybox|nohup|time|nice|timeout|setsid|watch|stdbuf|ionice|builtin)"
+    r"\b[^\n;|&]*?\s+)*"
+    r"(?P<interpreter>python3?|perl|node|ruby|php|lua|bash|sh|zsh|dash|ksh|fish)\b[^\n]*?"
+    r"(?:\s-\s*)?(?P<operator><<)(?P<strip_tabs>-?)\s*"
+    r"(?P<quote>['\"]?)(?P<delimiter>[A-Za-z_][A-Za-z0-9_-]*)(?P=quote)\s*"
+    r"(?:#.*)?$",
     re.IGNORECASE,
 )
+
+
+def _advance_shell_quote_state(
+    text: str,
+    state: tuple[bool, bool, bool, bool],
+) -> tuple[bool, bool, bool, bool]:
+    single, double, escaped, comment = state
+    previous = ""
+    for char in text:
+        if comment:
+            if char == "\n":
+                comment = False
+            previous = char
+            continue
+        if escaped:
+            escaped = False
+            previous = char
+            continue
+        if single:
+            if char == "'":
+                single = False
+            previous = char
+            continue
+        if double:
+            if char == "\\":
+                escaped = True
+            elif char == '"':
+                double = False
+            previous = char
+            continue
+        if char == "\\":
+            escaped = True
+        elif char == "'":
+            single = True
+        elif char == '"':
+            double = True
+        elif char == "#" and (
+            not previous or previous.isspace() or previous in ";|&()"
+        ):
+            comment = True
+        previous = char
+    return single, double, escaped, comment
+
+
+def _advance_shell_quote_line(
+    line: str,
+    state: tuple[bool, bool, bool, bool],
+) -> tuple[bool, bool, bool, bool]:
+    """推进整行引号/注释状态；行尾换行必须参与，否则注释与续行状态会粘到下一行。"""
+    return _advance_shell_quote_state(line + "\n", state)
+
+
+def _iter_heredoc_declarations(
+    line: str,
+) -> list[tuple[str, bool, bool]]:
+    """扫描本行真正处于引号外的 heredoc 声明，返回 (分隔符, 去 tab, 是否引用)。"""
+    declarations: list[tuple[str, bool, bool]] = []
+    length = len(line)
+    index = 0
+    single = False
+    double = False
+    escaped = False
+    while index < length:
+        char = line[index]
+        if escaped:
+            escaped = False
+            index += 1
+            continue
+        if single:
+            if char == "'":
+                single = False
+            index += 1
+            continue
+        if double:
+            if char == "\\":
+                escaped = True
+            elif char == '"':
+                double = False
+            index += 1
+            continue
+        if char == "\\":
+            escaped = True
+            index += 1
+            continue
+        if char == "'":
+            single = True
+            index += 1
+            continue
+        if char == '"':
+            double = True
+            index += 1
+            continue
+        if char == "#" and (
+            index == 0 or line[index - 1].isspace() or line[index - 1] in ";|&()"
+        ):
+            break
+        if line.startswith("<<<", index):
+            index += 3
+            continue
+        if line.startswith("<<", index):
+            cursor = index + 2
+            strip_tabs = False
+            if cursor < length and line[cursor] == "-":
+                strip_tabs = True
+                cursor += 1
+            while cursor < length and line[cursor] in " \t":
+                cursor += 1
+            word: list[str] = []
+            quoted = False
+            while cursor < length:
+                char = line[cursor]
+                if char in " \t\r\n;&|()<>":
+                    break
+                if char in "'\"":
+                    quoted = True
+                    quote = char
+                    cursor += 1
+                    while cursor < length and line[cursor] != quote:
+                        if (
+                            quote == '"'
+                            and line[cursor] == "\\"
+                            and cursor + 1 < length
+                        ):
+                            word.append(line[cursor + 1])
+                            cursor += 2
+                            continue
+                        word.append(line[cursor])
+                        cursor += 1
+                    if cursor < length:
+                        cursor += 1
+                    continue
+                if char == "\\":
+                    quoted = True
+                    cursor += 1
+                    if cursor < length:
+                        word.append(line[cursor])
+                        cursor += 1
+                    continue
+                if (
+                    char == "$"
+                    and cursor + 1 < length
+                    and line[cursor + 1] in "'\""
+                ):
+                    # $'...' / $"..." 的引号同样关闭 heredoc 展开。
+                    quoted = True
+                    cursor += 1
+                    continue
+                word.append(char)
+                cursor += 1
+            delimiter = "".join(word)
+            if delimiter:
+                declarations.append((delimiter, strip_tabs, quoted))
+            index = max(cursor, index + 2)
+            continue
+        index += 1
+    return declarations
+
+
+def _match_heredoc_quoted_flags(
+    line: str,
+    delimiters: list[tuple[str, bool]],
+) -> list[bool]:
+    declarations = _iter_heredoc_declarations(line)
+    flags: list[bool] = []
+    cursor = 0
+    for delimiter, _strip_tabs in delimiters:
+        while cursor < len(declarations) and declarations[cursor][0] != delimiter:
+            cursor += 1
+        if cursor < len(declarations):
+            flags.append(declarations[cursor][2])
+            cursor += 1
+        else:
+            # 未能与原始字面量对齐时按未加引号处理，宁可多分析一层也不漏掉展开。
+            flags.append(False)
+    return flags
+
+
+def _iter_heredoc_blocks(
+    command: str,
+) -> list[tuple[int, int, str, bool, bool]]:
+    """识别所有 heredoc 正文（不限于解释器），返回 (起始行, 结束行, 分隔符, 去 tab, 是否引用)。"""
+    lines = command.splitlines(keepends=True)
+    plain_lines = [line.rstrip("\r\n") for line in lines]
+    blocks: list[tuple[int, int, str, bool]] = []
+    quote_state = (False, False, False, False)
+    index = 0
+    while index < len(plain_lines):
+        line = plain_lines[index]
+        if quote_state[0] or quote_state[1] or quote_state[3]:
+            quote_state = _advance_shell_quote_line(line, quote_state)
+            index += 1
+            continue
+        try:
+            tokens = _shell_tokens(line)
+        except ValueError:
+            quote_state = _advance_shell_quote_line(line, quote_state)
+            index += 1
+            continue
+
+        delimiters: list[tuple[str, bool]] = []
+        position = 0
+        arithmetic_depth = 0
+        while position < len(tokens):
+            token = tokens[position]
+            if arithmetic_depth > 0:
+                arithmetic_depth += token.count("(") - token.count(")")
+                if arithmetic_depth < 0:
+                    arithmetic_depth = 0
+                position += 1
+                continue
+            if token == "((":
+                arithmetic_depth = 2
+                position += 1
+                continue
+            if token in {"<<", "<<-"}:
+                adjacency_strip = token == "<<-" or "<<-" in line
+                if position + 1 >= len(tokens):
+                    position += 1
+                    continue
+                next_token = tokens[position + 1]
+                if adjacency_strip and next_token == "-" and position + 2 < len(tokens):
+                    delimiters.append((tokens[position + 2], True))
+                    position += 3
+                    continue
+                if adjacency_strip and next_token.startswith("-") and len(next_token) > 1:
+                    delimiters.append((next_token[1:], True))
+                    position += 2
+                    continue
+                if not _is_control_token(next_token):
+                    delimiters.append((next_token, token == "<<-"))
+                position += 2
+                continue
+            position += 1
+
+        if not delimiters:
+            quote_state = _advance_shell_quote_line(line, quote_state)
+            index += 1
+            continue
+
+        quoted_flags = _match_heredoc_quoted_flags(line, delimiters)
+        body_cursor = index + 1
+        for (delimiter, strip_tabs), quoted in zip(delimiters, quoted_flags):
+            body_start = body_cursor
+            body_end = len(plain_lines)
+            for candidate_index in range(body_cursor, len(plain_lines)):
+                candidate = plain_lines[candidate_index]
+                if strip_tabs:
+                    candidate = candidate.lstrip("\t")
+                if candidate == delimiter:
+                    body_end = candidate_index
+                    break
+            blocks.append((body_start, body_end, delimiter, strip_tabs, quoted))
+            body_cursor = body_end + 1 if body_end < len(plain_lines) else len(plain_lines)
+        quote_state = _advance_shell_quote_line(line, quote_state)
+        index = body_cursor
+    return blocks
 
 
 def _iter_heredoc_programs(command: str) -> list[tuple[str, str, int, int]]:
@@ -959,15 +1525,44 @@ def _iter_heredoc_programs(command: str) -> list[tuple[str, str, int, int]]:
     lines = command.splitlines(keepends=True)
     plain_lines = [line.rstrip("\r\n") for line in lines]
     programs: list[tuple[str, str, int, int]] = []
+    body_lines: set[int] = set()
+    for body_start, body_end, _delimiter, _strip_tabs, _quoted in _iter_heredoc_blocks(command):
+        body_lines.update(range(body_start, body_end))
+    quote_state = (False, False, False, False)
     index = 0
     while index < len(plain_lines):
-        match = _HEREDOC_PROGRAM_RE.search(plain_lines[index])
+        if index in body_lines:
+            index += 1
+            continue
+        line = plain_lines[index]
+        match = _HEREDOC_PROGRAM_RE.search(line)
         if not match:
+            quote_state = _advance_shell_quote_line(line, quote_state)
+            index += 1
+            continue
+
+        state_at_match = _advance_shell_quote_state(line[: match.start()], quote_state)
+        if state_at_match[0] or state_at_match[1] or state_at_match[2] or state_at_match[3]:
+            # 匹配位置在单/双引号或注释内，说明这只是普通文本，不是真正的解释器 heredoc。
+            # 不能被它误导去删除后续命令行（例如 `echo "x; python3 <<'PY'` 跨行引号）。
+            quote_state = _advance_shell_quote_line(line, quote_state)
             index += 1
             continue
 
         delimiter = match.group("delimiter")
         strip_tabs = bool(match.group("strip_tabs"))
+        interpreter = match.group("interpreter").lower()
+        argument_text = line[
+            match.end("interpreter") : match.start("operator")
+        ]
+        try:
+            argument_tokens = _shell_tokens(argument_text)
+        except ValueError:
+            argument_tokens = []
+        reads_program_from_stdin = _interpreter_reads_program_from_stdin(
+            interpreter,
+            argument_tokens,
+        )
         body: list[str] = []
         end = len(plain_lines)
         for candidate_index in range(index + 1, len(plain_lines)):
@@ -978,7 +1573,9 @@ def _iter_heredoc_programs(command: str) -> list[tuple[str, str, int, int]]:
                 end = candidate_index
                 break
             body.append(plain_lines[candidate_index])
-        programs.append((match.group("interpreter").lower(), "\n".join(body), index, end))
+        if reads_program_from_stdin:
+            programs.append((interpreter, "\n".join(body), index, end))
+        quote_state = _advance_shell_quote_line(line, quote_state)
         index = end + 1 if end < len(plain_lines) else len(plain_lines)
     return programs
 
@@ -987,24 +1584,437 @@ def _shell_source_without_heredocs(command: str) -> str:
     """Return only the outer Shell source, excluding embedded program bodies."""
     lines = command.splitlines(keepends=True)
     skipped: set[int] = set()
-    for _interpreter, _program, start, end in _iter_heredoc_programs(command):
-        skipped.update(range(start + 1, end))
+    for body_start, body_end, _delimiter, _strip_tabs, _quoted in _iter_heredoc_blocks(command):
+        skipped.update(range(body_start, min(body_end + 1, len(lines))))
     return "".join(line for index, line in enumerate(lines) if index not in skipped)
 
 
-def _split_shell_segments(tokens: list[str]) -> list[list[str]]:
-    segments: list[list[str]] = []
+def _iter_shell_segments(tokens: list[str]) -> list[tuple[list[str], str]]:
+    """返回 (命令段, 段前控制符)。
+
+    控制符用于判断标准输入来源：`echo ... | python3` 的 python3 段
+    `separator` 为 "|"；这里保留它，避免把整条命令里任意管道的存在
+    误当成某个解释器在读 stdin。
+    """
+    segments: list[tuple[list[str], str]] = []
     current: list[str] = []
+    separator = ""
     for token in tokens:
-        if token and all(char in _CONTROL_TOKENS for char in token):
+        if (
+            token
+            and all(char in _CONTROL_TOKENS for char in token)
+            and not _is_process_substitution_token(token)
+        ):
             if current:
-                segments.append(current)
+                segments.append((current, separator))
                 current = []
+                separator = token
+            else:
+                # 管道换行（`|` 后接换行）仍是同一管道；连续控制符累积，
+                # 避免后一个换行覆盖掉前面的 `|` / `<<<`。
+                separator += token
             continue
         current.append(token)
     if current:
-        segments.append(current)
+        segments.append((current, separator))
     return segments
+
+
+def _split_shell_segments(tokens: list[str]) -> list[list[str]]:
+    return [segment for segment, _separator in _iter_shell_segments(tokens)]
+
+
+def _has_grouping_control_tokens(tokens: list[str]) -> bool:
+    """存在真正的分组/子 Shell 括号时，目录与符号链接状态不再可粗略线性跟踪。"""
+    return any(
+        token
+        and all(char in _CONTROL_TOKENS for char in token)
+        and not _is_process_substitution_token(token)
+        and ("(" in token or ")" in token)
+        for token in tokens
+    )
+
+
+def _is_control_token(token: str) -> bool:
+    return bool(token) and all(char in _CONTROL_TOKENS for char in token)
+
+
+def _is_process_substitution_token(token: str) -> bool:
+    return token in {"<(", ">("}
+
+
+def _strip_shell_prefix_keywords(tokens: list[str]) -> list[str]:
+    candidate = list(tokens)
+    while candidate and candidate[0].lower() in _SHELL_SEGMENT_PREFIX_KEYWORDS:
+        candidate.pop(0)
+    return candidate
+
+
+def _mark_unanalyzable(decision: ShellDeletionDecision) -> ShellDeletionDecision:
+    if decision.action != "ask" or not decision.analyzable:
+        return decision
+    return ShellDeletionDecision(
+        "ask",
+        decision.reason or "删除目标无法静态解析，需要确认",
+        decision.targets,
+        analyzable=False,
+    )
+
+
+def _decision_depends_on_cwd(decision: ShellDeletionDecision) -> bool:
+    if not decision.targets:
+        return True
+    for target in decision.targets:
+        raw = target.strip().strip("'\"")
+        if (
+            raw.startswith("/")
+            or raw == "~"
+            or raw.startswith("~/")
+            or raw in {"$HOME", "${HOME}"}
+        ):
+            continue
+        return True
+    return False
+
+
+def _resolve_static_directory(
+    target: str,
+    *,
+    current_dir: str,
+) -> str | None:
+    """解析可静态确定的目录；`~+`/`~-`/未知用户的主目录不可按字面路径处理。"""
+    expanded = target
+    if target.startswith("~"):
+        expanded = os.path.expanduser(target)
+        if expanded.startswith("~"):
+            return None
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(current_dir, expanded)
+    return _canonical_path(expanded)
+
+
+def _apply_directory_change(
+    tokens: list[str],
+    *,
+    current_dir: str,
+    cwd_known: bool,
+    dir_stack: list[str],
+) -> tuple[str, bool, list[str]] | None:
+    candidate = _strip_shell_prefix_keywords(tokens)
+    base_index = _find_base_command(candidate)
+    if base_index is None:
+        return None
+    base = _command_basename(candidate[base_index])
+    if base not in {"cd", "pushd", "popd"}:
+        return None
+    if not cwd_known:
+        return current_dir, False, dir_stack
+
+    rest = candidate[base_index + 1 :]
+    if base == "popd":
+        if not dir_stack:
+            return current_dir, False, dir_stack
+        return dir_stack.pop(), True, dir_stack
+
+    operands: list[str] = []
+    index = 0
+    end_options = False
+    while index < len(rest):
+        token = rest[index]
+        if not end_options and token == "--":
+            end_options = True
+            index += 1
+            continue
+        if (
+            not end_options
+            and base == "pushd"
+            and re.fullmatch(r"[+-]\d+", token)
+        ):
+            return current_dir, False, dir_stack
+        if not end_options and token.startswith("-") and token != "-":
+            index += 1
+            continue
+        operands.append(token)
+        index += 1
+
+    if not operands:
+        if base == "pushd":
+            if not dir_stack:
+                return current_dir, False, dir_stack
+            target_dir = dir_stack[-1]
+            dir_stack[-1] = current_dir
+            return target_dir, True, dir_stack
+        return _canonical_path(os.path.expanduser("~")), True, dir_stack
+
+    if len(operands) != 1:
+        return current_dir, False, dir_stack
+
+    target = operands[0]
+    if (
+        target in {"-", "+"}
+        or target.startswith("-")
+        or target.startswith("+")
+        or _contains_dynamic_eval_tokens([target])
+        or _has_glob_wildcard(target)
+    ):
+        return current_dir, False, dir_stack
+
+    next_dir = _resolve_static_directory(target, current_dir=current_dir)
+    if next_dir is None:
+        return current_dir, False, dir_stack
+    if base == "pushd":
+        dir_stack.append(current_dir)
+    return next_dir, True, dir_stack
+
+
+def _logical_absolute_path(path: str, *, current_dir: str) -> str:
+    expanded = os.path.expanduser(path) if path.startswith("~") else path
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(current_dir, expanded)
+    return os.path.normpath(os.path.abspath(expanded))
+
+
+def _segment_wrapper_chdir(
+    tokens: list[str],
+    *,
+    current_dir: str,
+    cwd_known: bool,
+) -> tuple[str, bool] | None:
+    """`env -C DIR` / `sudo -D DIR` 只影响本段子进程的工作目录。"""
+    candidate = _strip_shell_prefix_keywords(tokens)
+    index = 0
+    while index < len(candidate) and _is_assignment(candidate[index]):
+        index += 1
+    if index >= len(candidate):
+        return None
+    base = _command_basename(candidate[index])
+    if base not in {"env", "sudo"}:
+        return None
+
+    rest = candidate[index + 1 :]
+    flags = {"-C", "--chdir"} if base == "env" else {"-D", "--chdir"}
+    short_flag = "-C" if base == "env" else "-D"
+    with_value = _WRAPPER_OPTIONS_WITH_VALUE.get(base, frozenset())
+    position = 0
+    while position < len(rest):
+        token = rest[position]
+        if token == "--":
+            return None
+        if _is_assignment(token):
+            position += 1
+            continue
+        if token.startswith("-") and token != "-":
+            target: str | None = None
+            if token in flags:
+                target = rest[position + 1] if position + 1 < len(rest) else ""
+                position += 2
+            elif token.startswith("--chdir="):
+                target = token.split("=", 1)[1]
+                position += 1
+            elif token.startswith(short_flag) and len(token) > len(short_flag):
+                target = token[len(short_flag) :]
+                if target.startswith("="):
+                    target = target[1:]
+                position += 1
+            else:
+                position += 2 if token in with_value else 1
+                continue
+            if not target:
+                return current_dir, False
+            if _contains_dynamic_eval_tokens([target]) or _has_glob_wildcard(target):
+                return current_dir, False
+            if not cwd_known:
+                return current_dir, False
+            resolved_dir = _resolve_static_directory(target, current_dir=current_dir)
+            if resolved_dir is None:
+                return current_dir, False
+            return resolved_dir, True
+        return None
+    return None
+
+
+def _extract_symlink_creation(
+    tokens: list[str],
+    *,
+    current_dir: str,
+) -> tuple[list[str], bool]:
+    """提取同一命令里 `ln -s` 创建的链接路径；不确定时返回 unknown。"""
+    candidate = _strip_shell_prefix_keywords(tokens)
+    base_index = _find_base_command(candidate)
+    if base_index is None:
+        return [], False
+    base = _command_basename(candidate[base_index])
+    if base != "ln":
+        return [], False
+
+    rest = candidate[base_index + 1 :]
+    symbolic = False
+    target_dir: str | None = None
+    operands: list[str] = []
+    index = 0
+    end_options = False
+    while index < len(rest):
+        token = rest[index]
+        if not end_options and token == "--":
+            end_options = True
+            index += 1
+            continue
+        if not end_options and token.startswith("-") and token != "-":
+            if token in {"-s", "--symbolic"} or (
+                token.startswith("-") and not token.startswith("--") and "s" in token[1:]
+            ):
+                symbolic = True
+            if token in {"-t", "--target-directory"}:
+                target_dir = rest[index + 1] if index + 1 < len(rest) else ""
+                index += 2
+                continue
+            if token.startswith("--target-directory="):
+                target_dir = token.split("=", 1)[1]
+            if token in {"-S", "--suffix"}:
+                index += 2
+                continue
+            index += 1
+            continue
+        operands.append(token)
+        index += 1
+
+    if not symbolic:
+        return [], False
+    if not operands:
+        return [], True
+
+    link_names: list[str] = []
+    if target_dir is not None:
+        if not target_dir or _contains_dynamic_eval_tokens([target_dir]) or _has_glob_wildcard(target_dir):
+            return [], True
+        for operand in operands:
+            if _contains_dynamic_eval_tokens([operand]) or _has_glob_wildcard(operand):
+                return [], True
+            link_names.append(os.path.join(target_dir, os.path.basename(operand)))
+    elif len(operands) == 1:
+        source = operands[0]
+        if _contains_dynamic_eval_tokens([source]) or _has_glob_wildcard(source):
+            return [], True
+        link_names.append(os.path.basename(source.rstrip("/")) or ".")
+    elif len(operands) == 2:
+        link = operands[1]
+        if _contains_dynamic_eval_tokens([link]) or _has_glob_wildcard(link):
+            return [], True
+        link_names.append(link)
+    else:
+        destination = operands[-1]
+        if (
+            _contains_dynamic_eval_tokens([destination])
+            or _has_glob_wildcard(destination)
+            or not os.path.isdir(_logical_absolute_path(destination, current_dir=current_dir))
+        ):
+            return [], True
+        for operand in operands[:-1]:
+            if _contains_dynamic_eval_tokens([operand]) or _has_glob_wildcard(operand):
+                return [], True
+            link_names.append(os.path.join(destination, os.path.basename(operand)))
+
+    paths: list[str] = []
+    for link_name in link_names:
+        if _contains_dynamic_eval_tokens([link_name]) or _has_glob_wildcard(link_name):
+            return [], True
+        paths.append(_logical_absolute_path(link_name, current_dir=current_dir))
+    return paths, False
+
+
+def _decision_uses_symlink(
+    decision: ShellDeletionDecision,
+    *,
+    symlink_paths: list[str],
+    symlink_unknown: bool,
+    current_dir: str,
+) -> bool:
+    if symlink_unknown:
+        return True
+    if not symlink_paths:
+        return False
+    for target in decision.targets:
+        raw = target.strip().strip("'\"")
+        if not raw:
+            continue
+        normalized = _logical_absolute_path(raw, current_dir=current_dir)
+        for link_path in symlink_paths:
+            if normalized == link_path or normalized.startswith(link_path + os.sep):
+                return True
+    return False
+
+
+def _interpreter_reads_program_from_stdin(
+    base: str,
+    rest: list[str],
+) -> bool:
+    args = [token for token in rest if not _is_control_token(token)]
+
+    if base in _SHELL_INTERPRETERS:
+        if any(
+            token in {"-s", "--stdin"}
+            or (
+                token.startswith("-")
+                and not token.startswith("--")
+                and "s" in token[1:]
+            )
+            for token in args
+        ):
+            return True
+        shell_options_with_value = {
+            "-o",
+            "+o",
+            "-O",
+            "+O",
+            "--rcfile",
+            "--init-file",
+        }
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if token == "--":
+                index += 1
+                continue
+            if token.startswith("-") or token.startswith("+"):
+                index += 2 if token in shell_options_with_value else 1
+                continue
+            return False
+        return True
+
+    if base in {"python", "python3"}:
+        if "-m" in args:
+            return False
+        if "-" in args:
+            return True
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if token == "-m":
+                return False
+            if token in _PYTHON_OPTIONS_WITH_VALUE:
+                index += 2
+                continue
+            if token.startswith("-"):
+                index += 1
+                continue
+            return False
+        return True
+
+    if base in _PROGRAM_INTERPRETERS:
+        if any(
+            token in {"-e", "--eval", "-p", "--print"}
+            or (
+                token.startswith("-")
+                and not token.startswith("--")
+                and ("e" in token[1:] or "p" in token[1:])
+            )
+            for token in args
+        ):
+            return False
+        return not any(
+            not token.startswith("-") and token != "--" for token in args
+        )
+    return False
 
 
 def _resolve_path(path: str, *, current_dir: str) -> str:
@@ -1114,6 +2124,47 @@ def _iter_unquoted_command_substitutions(command: str) -> list[str]:
                     extracted.append(inner)
                 i = j
                 continue
+        if (
+            not in_double
+            and ch in "<>"
+            and i + 1 < length
+            and command[i + 1] == "("
+        ):
+            # 进程替换 `<(...)` / `>(...)` 内层命令会实际执行，不能被当成普通参数。
+            start = i + 2
+            j = start
+            paren_depth = 1
+            sub_single = False
+            sub_double = False
+            sub_escaped = False
+            while j < length and paren_depth > 0:
+                c = command[j]
+                if sub_single:
+                    if c == "'":
+                        sub_single = False
+                elif sub_escaped:
+                    sub_escaped = False
+                elif c == "\\":
+                    sub_escaped = True
+                elif sub_double:
+                    if c == '"':
+                        sub_double = False
+                else:
+                    if c == "'":
+                        sub_single = True
+                    elif c == '"':
+                        sub_double = True
+                    elif c == "(":
+                        paren_depth += 1
+                    elif c == ")":
+                        paren_depth -= 1
+                j += 1
+            if paren_depth == 0:
+                inner = command[start : j - 1].strip()
+                if inner:
+                    extracted.append(inner)
+                i = j
+                continue
         if ch == "`":
             start = i + 1
             j = start
@@ -1135,6 +2186,82 @@ def _iter_unquoted_command_substitutions(command: str) -> list[str]:
                 continue
         i += 1
 
+    return extracted
+
+
+def _iter_unquoted_heredoc_expansions(body: str) -> list[str]:
+    """提取未加引号 heredoc 正文中会由 Shell 展开执行的命令替换。
+
+    heredoc 正文不做语法解析：正文里的单/双引号只是普通字符，不能抑制
+    `$(...)` / 反引号；只有反斜杠能阻止展开。正文本身不是待执行脚本，
+    因此这里只提取展开，不把整段正文当成 Shell 命令。
+    """
+    extracted: list[str] = []
+    length = len(body)
+    index = 0
+    while index < length:
+        char = body[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "$" and index + 1 < length and body[index + 1] == "(":
+            if index + 2 < length and body[index + 2] == "(":
+                index += 3
+                continue
+            start = index + 2
+            cursor = start
+            paren_depth = 1
+            sub_single = False
+            sub_double = False
+            sub_escaped = False
+            while cursor < length and paren_depth > 0:
+                value = body[cursor]
+                if sub_single:
+                    if value == "'":
+                        sub_single = False
+                elif sub_escaped:
+                    sub_escaped = False
+                elif value == "\\":
+                    sub_escaped = True
+                elif sub_double:
+                    if value == '"':
+                        sub_double = False
+                else:
+                    if value == "'":
+                        sub_single = True
+                    elif value == '"':
+                        sub_double = True
+                    elif value == "(":
+                        paren_depth += 1
+                    elif value == ")":
+                        paren_depth -= 1
+                cursor += 1
+            if paren_depth == 0:
+                inner = body[start : cursor - 1].strip()
+                if inner:
+                    extracted.append(inner)
+                index = cursor
+                continue
+        if char == "`":
+            start = index + 1
+            cursor = start
+            sub_escaped = False
+            while cursor < length:
+                value = body[cursor]
+                if sub_escaped:
+                    sub_escaped = False
+                elif value == "\\":
+                    sub_escaped = True
+                elif value == "`":
+                    break
+                cursor += 1
+            if cursor < length and body[cursor] == "`":
+                inner = body[start:cursor].strip()
+                if inner:
+                    extracted.append(inner)
+                index = cursor + 1
+                continue
+        index += 1
     return extracted
 
 

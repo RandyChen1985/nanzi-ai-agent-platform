@@ -429,6 +429,9 @@ def backup_team_file_before_overwrite(
                     src_fd = -1
                     shutil.copyfileobj(src_handle, dst_handle, length=1024 * 1024)
                 dst_handle.flush()
+                # 历史副本在发布前必须落盘；否则覆盖写成功但主机掉电后，.versions 里
+                # 可能留下 0 字节/半截的历史，回滚能力静默失效。
+                os.fsync(dst_handle.fileno())
             try:
                 os.utime(tmp_path, ns=(src_stat.st_atime_ns, src_stat.st_mtime_ns))
             except OSError:
@@ -475,6 +478,9 @@ def backup_team_file_before_overwrite(
                 break
             if not target:
                 raise OSError("无法为该文件分配唯一的历史副本名")
+            from app.utils.team_write_guard import fsync_directory
+
+            fsync_directory(parent)
         finally:
             if tmp_fd >= 0:
                 try:
@@ -667,7 +673,13 @@ def restore_file_version(path: str, version_id: str) -> dict[str, object]:
     canonical = canonical_fs_path(path)
     with team_file_write_lock(canonical):
         full = _resolve_version_file(path, version_id)
-        if not os.path.isfile(canonical):
+        try:
+            current_stat = os.lstat(canonical)
+        except FileNotFoundError as exc:
+            raise VersionNotFoundError(
+                "原文件已不存在，无法回滚（可先重新创建该文件）"
+            ) from exc
+        if not stat.S_ISREG(current_stat.st_mode):
             raise VersionNotFoundError("原文件已不存在，无法回滚（可先重新创建该文件）")
 
         target_dir = os.path.dirname(canonical) or None
@@ -679,12 +691,36 @@ def restore_file_version(path: str, version_id: str) -> dict[str, object]:
         except OSError as exc:
             raise VersionsIOError(f"回滚失败：无法创建临时文件（{exc}）") from exc
 
+        previous: Optional[str] = None
+        replaced = False
         try:
             shutil.copy2(full, snapshot_path)
+            # 回滚不应该改变当前文件的权限位 / 属主：copy2 带过来的是历史副本自身的
+            # mode（备份模块统一设成 0660），直接 replace 会把 0640 放大成 0660，或把
+            # 可执行位抹掉。快照落盘后立即恢复成「当前目标」的安全元数据。
+            try:
+                os.chmod(snapshot_path, stat.S_IMODE(current_stat.st_mode))
+            except OSError:
+                pass
+            if hasattr(os, "chown"):
+                try:
+                    os.chown(snapshot_path, current_stat.st_uid, current_stat.st_gid)
+                except OSError:
+                    pass
+            from app.utils.team_write_guard import fsync_file, fsync_parent_directory
+
+            fsync_file(snapshot_path)
             previous = backup_team_file_before_overwrite(
-                canonical, protect=os.path.basename(full)
+                canonical,
+                protect=os.path.basename(full),
+                prune=False,
+                expected_stat=current_stat,
             )
+            if not previous:
+                raise OSError("无法保留回滚前的当前版本")
             os.replace(snapshot_path, canonical)
+            replaced = True
+            fsync_parent_directory(canonical)
         except VersionSourceChangedError as exc:
             raise VersionsIOError(f"回滚失败：{exc}") from exc
         except OSError as exc:
@@ -697,6 +733,35 @@ def restore_file_version(path: str, version_id: str) -> dict[str, object]:
                     os.remove(snapshot_path)
             except OSError:
                 logger.debug("[fs_versions] 清理回滚临时文件失败: %s", snapshot_path, exc_info=True)
+            if not replaced and previous:
+                # 目标未被本次操作替换成功时，只删除刚建的重复备份；若目标已被
+                # 其他写者改动（例如外部进程不认锁），备份可能是唯一旧版本，必须保留。
+                try:
+                    current_now = os.lstat(canonical)
+                    if (
+                        current_now.st_dev == current_stat.st_dev
+                        and current_now.st_ino == current_stat.st_ino
+                        and current_now.st_size == current_stat.st_size
+                        and current_now.st_mtime_ns == current_stat.st_mtime_ns
+                    ):
+                        os.unlink(previous)
+                except OSError:
+                    logger.debug(
+                        "[fs_versions] 清理回滚失败后的本次备份失败: %s",
+                        previous,
+                        exc_info=True,
+                    )
+
+        if previous:
+            try:
+                prune_team_file_versions(
+                    canonical,
+                    protect={os.path.basename(full), os.path.basename(previous)},
+                )
+            except Exception:  # noqa: BLE001 - 清理旧历史失败不影响已成功的回滚
+                logger.warning(
+                    "[fs_versions] 已回滚 %s，但清理旧历史失败", canonical, exc_info=True
+                )
 
         try:
             size = os.stat(canonical).st_size

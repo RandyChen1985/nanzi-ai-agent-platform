@@ -113,9 +113,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
-import type { WorkbenchWidget } from "@/types/workbench"
+import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
 interface DatasetOption {
   id: string
@@ -219,6 +219,13 @@ function askWithHit(hit: RetrievalChunk) {
   const title = hit.document_keyword || hit.doc_name || "知识库文档"
   const snippet = String(hit.content_with_weight || hit.content || "").slice(0, 260)
   emit("ask", `基于知识库文档《${title}》的以下内容，请帮我解答「${query.value.trim()}」：\n\n${snippet}`)
+}
+
+const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)
+if (refreshToken) {
+  watch(refreshToken, () => {
+    void loadDatasets()
+  })
 }
 
 onMounted(() => {

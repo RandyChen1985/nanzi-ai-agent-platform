@@ -1121,6 +1121,23 @@ class AgentScopeRuntimeTool:
         if verdict.fused:
             _raise_tool_loop_fuse(verdict.message)
 
+    def _record_tool_loop_result(
+        self,
+        result: Any = None,
+        *,
+        succeeded: bool | None = None,
+    ) -> None:
+        """把工具执行结果交给检测器；目前只有 apply_team_patch 需要成功确认。"""
+        if not self.loop_detector:
+            return
+        verdict = self.loop_detector.record_tool_result(
+            self.name,
+            result,
+            succeeded=succeeded,
+        )
+        if verdict.fused:
+            _raise_tool_loop_fuse(verdict.message)
+
     async def check_permissions(self, tool_input: dict[str, Any], context: Any) -> Any:
         try:
             from agentscope.permission import PermissionBehavior, PermissionDecision
@@ -1313,6 +1330,7 @@ class AgentScopeRuntimeTool:
         await _refresh_platform_skill_access_for_tool(self.name)
         self._check_tool_loop(kwargs)
         call_id = _new_tool_call_id(self.spec.name)
+        result_recorded = False
         try:
             async def _invoke():
                 return await self.spec.invoke(kwargs, call_id=call_id)
@@ -1325,6 +1343,8 @@ class AgentScopeRuntimeTool:
                     call_id=call_id,
                     arguments=kwargs,
                 )
+            result_recorded = True
+            self._record_tool_loop_result(res)
             # 与流式路径同一套处理：先把计量摘走，再交给格式化。
             #
             # 这条是**普通 async 工具**的返回路径，`generate_image` / `edit_image`
@@ -1349,6 +1369,10 @@ class AgentScopeRuntimeTool:
                 metadata=_tool_chunk_metadata(call_id, image_usage),
             )
         except Exception as exc:
+            if not result_recorded:
+                # 执行阶段异常同样是一次未成功的补丁尝试；结果回调自己触发的
+                # 熔断（result_recorded=True）不重复计数。
+                self._record_tool_loop_result(succeeded=False)
             if isinstance(exc, PermissionError):
                 raise
             from app.services.ai.runtime.agentscope.errors import ToolLoopFuseError

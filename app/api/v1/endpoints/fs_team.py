@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 import functools
 import logging
@@ -16,6 +16,7 @@ import threading
 import time
 import uuid
 from typing import Any, Dict, List, Literal, Optional
+from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -731,14 +732,81 @@ _TEAM_RECENT_EXECUTOR = ThreadPoolExecutor(
 )
 _TEAM_RECENT_CACHE_TTL_SECONDS = 15.0
 _TEAM_RECENT_CACHE_MAX_ENTRIES = 512
+_TEAM_RECENT_MAX_CACHE_ENTRIES_PER_USER = 24
 _TEAM_RECENT_CACHE: OrderedDict[tuple[Any, ...], tuple[float, TeamRecentResponse]] = OrderedDict()
 _TEAM_RECENT_CACHE_LOCK = threading.Lock()
+
+_TEAM_RECENT_RATE_LIMIT_WINDOW_SECONDS = 60.0
+_TEAM_RECENT_RATE_LIMIT_PER_USER = 60
+_TEAM_RECENT_REFRESH_RATE_LIMIT_PER_USER = 10
+_TEAM_RECENT_REFRESH_COOLDOWN_SECONDS = 1.0
+_TEAM_RECENT_MAX_CONCURRENT_SCANS = 4
+_TEAM_RECENT_SCAN_WAIT_TIMEOUT_SECONDS = 2.0
+_TEAM_RECENT_RATE_LOCK = threading.Lock()
+_TEAM_RECENT_REQUEST_WINDOWS: Dict[int, deque[float]] = {}
+_TEAM_RECENT_REFRESH_WINDOWS: Dict[int, deque[float]] = {}
+_TEAM_RECENT_LAST_REFRESH: Dict[int, float] = {}
+_TEAM_RECENT_CONTROL_LOCK = threading.Lock()
+_TEAM_RECENT_SCAN_SEMAPHORES: "WeakKeyDictionary[Any, asyncio.Semaphore]" = WeakKeyDictionary()
+_TEAM_RECENT_INFLIGHT: "WeakKeyDictionary[Any, Dict[Any, asyncio.Task]]" = WeakKeyDictionary()
 
 
 def clear_team_recent_cache() -> None:
     """清空团队空间最近更新短 TTL 内存缓存（供测试或空间变更后调用）。"""
     with _TEAM_RECENT_CACHE_LOCK:
         _TEAM_RECENT_CACHE.clear()
+    with _TEAM_RECENT_RATE_LOCK:
+        _TEAM_RECENT_REQUEST_WINDOWS.clear()
+        _TEAM_RECENT_REFRESH_WINDOWS.clear()
+        _TEAM_RECENT_LAST_REFRESH.clear()
+
+
+def _team_recent_rate_limit_error(user_id: int, *, refresh: bool) -> Optional[str]:
+    now = time.monotonic()
+    with _TEAM_RECENT_RATE_LOCK:
+        normal = _TEAM_RECENT_REQUEST_WINDOWS.setdefault(int(user_id), deque())
+        while normal and normal[0] <= now - _TEAM_RECENT_RATE_LIMIT_WINDOW_SECONDS:
+            normal.popleft()
+        if len(normal) >= _TEAM_RECENT_RATE_LIMIT_PER_USER:
+            return "too_many_requests"
+        refresh_window = _TEAM_RECENT_REFRESH_WINDOWS.setdefault(int(user_id), deque())
+        while refresh_window and refresh_window[0] <= now - _TEAM_RECENT_RATE_LIMIT_WINDOW_SECONDS:
+            refresh_window.popleft()
+        if refresh:
+            last_refresh = _TEAM_RECENT_LAST_REFRESH.get(int(user_id))
+            if (
+                last_refresh is not None
+                and now - last_refresh < _TEAM_RECENT_REFRESH_COOLDOWN_SECONDS
+            ):
+                return "refresh_cooldown"
+            if len(refresh_window) >= _TEAM_RECENT_REFRESH_RATE_LIMIT_PER_USER:
+                return "too_many_refreshes"
+        normal.append(now)
+        if refresh:
+            refresh_window.append(now)
+            _TEAM_RECENT_LAST_REFRESH[int(user_id)] = now
+        if len(_TEAM_RECENT_REQUEST_WINDOWS) > 4096:
+            cutoff = now - _TEAM_RECENT_RATE_LIMIT_WINDOW_SECONDS
+            for uid, window in list(_TEAM_RECENT_REQUEST_WINDOWS.items()):
+                if not window or window[-1] <= cutoff:
+                    _TEAM_RECENT_REQUEST_WINDOWS.pop(uid, None)
+                    _TEAM_RECENT_REFRESH_WINDOWS.pop(uid, None)
+                    _TEAM_RECENT_LAST_REFRESH.pop(uid, None)
+    return None
+
+
+def _enforce_team_recent_rate_limit(user_id: int, *, refresh: bool) -> None:
+    error = _team_recent_rate_limit_error(user_id, refresh=refresh)
+    if error == "refresh_cooldown":
+        raise HTTPException(
+            status_code=429,
+            detail="团队最近更新刷新过于频繁，请稍后再试",
+        )
+    if error:
+        raise HTTPException(
+            status_code=429,
+            detail="团队最近更新请求过于频繁，请稍后再试",
+        )
 
 
 def _build_team_recent_cache_key(
@@ -805,10 +873,101 @@ def _set_cached_team_recent(
         ]
         for key in expired_keys:
             _TEAM_RECENT_CACHE.pop(key, None)
+        cache_user_id = cache_key[0] if cache_key else None
+        if cache_user_id is not None and cache_key not in _TEAM_RECENT_CACHE:
+            user_keys = [
+                key for key in _TEAM_RECENT_CACHE if key and key[0] == cache_user_id
+            ]
+            overflow = len(user_keys) - _TEAM_RECENT_MAX_CACHE_ENTRIES_PER_USER + 1
+            for key in user_keys[: max(0, overflow)]:
+                _TEAM_RECENT_CACHE.pop(key, None)
         _TEAM_RECENT_CACHE[cache_key] = (expires_at, response.model_copy(deep=True))
         _TEAM_RECENT_CACHE.move_to_end(cache_key)
         while len(_TEAM_RECENT_CACHE) > _TEAM_RECENT_CACHE_MAX_ENTRIES:
             _TEAM_RECENT_CACHE.popitem(last=False)
+
+
+def _team_recent_scan_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    with _TEAM_RECENT_CONTROL_LOCK:
+        semaphore = _TEAM_RECENT_SCAN_SEMAPHORES.get(loop)
+        if semaphore is None:
+            semaphore = asyncio.Semaphore(_TEAM_RECENT_MAX_CONCURRENT_SCANS)
+            _TEAM_RECENT_SCAN_SEMAPHORES[loop] = semaphore
+        return semaphore
+
+
+def _team_recent_inflight_for_loop() -> Dict[Any, asyncio.Task]:
+    loop = asyncio.get_running_loop()
+    with _TEAM_RECENT_CONTROL_LOCK:
+        inflight = _TEAM_RECENT_INFLIGHT.get(loop)
+        if inflight is None:
+            inflight = {}
+            _TEAM_RECENT_INFLIGHT[loop] = inflight
+        return inflight
+
+
+async def _run_team_recent_scan(
+    scan_spaces: list[dict[str, Any]],
+    *,
+    user_info: Dict[str, Any],
+    days: int,
+    limit: int,
+    space_id: Optional[str],
+    keyword: Optional[str],
+):
+    semaphore = _team_recent_scan_semaphore()
+    try:
+        await asyncio.wait_for(
+            semaphore.acquire(),
+            timeout=_TEAM_RECENT_SCAN_WAIT_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=503,
+            detail="团队最近更新查询繁忙，请稍后重试",
+        ) from None
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            _TEAM_RECENT_EXECUTOR,
+            functools.partial(
+                collect_recent_team_files,
+                scan_spaces,
+                user_info=user_info,
+                days=days,
+                limit=limit,
+                space_id=space_id,
+                keyword=keyword,
+            ),
+        )
+    finally:
+        semaphore.release()
+
+
+async def _run_single_flight_team_recent(
+    flight_key: Any,
+    coro_factory,
+):
+    loop = asyncio.get_running_loop()
+    inflight = _team_recent_inflight_for_loop()
+    task = inflight.get(flight_key)
+    if task is None or task.done():
+        task = loop.create_task(coro_factory())
+        inflight[flight_key] = task
+
+        def _cleanup(done_task: asyncio.Task) -> None:
+            try:
+                done_task.exception()
+            except (asyncio.CancelledError, Exception):
+                pass
+            with _TEAM_RECENT_CONTROL_LOCK:
+                current = _TEAM_RECENT_INFLIGHT.get(loop)
+                if current is not None and current.get(flight_key) is done_task:
+                    current.pop(flight_key, None)
+
+        task.add_done_callback(_cleanup)
+    return await asyncio.shield(task)
 
 
 async def _load_recent_accessible_spaces(
@@ -877,6 +1036,8 @@ async def list_team_recent(
     ``space_id`` 影响），供空间筛选 chips 使用。传入 ``refresh=true`` 可跳过短
     缓存强制重新扫描并用最新结果刷新缓存。
     """
+    force_refresh = refresh is True
+    _enforce_team_recent_rate_limit(_uid(user_info), refresh=force_refresh)
     spaces = await _load_recent_accessible_spaces(db, user_info)
     # 磁盘扫描可能耗时较长，先结束只读事务将数据库连接归还连接池。
     rollback = getattr(db, "rollback", None)
@@ -891,7 +1052,6 @@ async def list_team_recent(
         space_id=space_id,
         keyword=keyword,
     )
-    force_refresh = refresh is True
     if not force_refresh:
         cached = _get_cached_team_recent(cache_key)
         if cached is not None:
@@ -918,11 +1078,9 @@ async def list_team_recent(
         for space in spaces
     ]
 
-    loop = asyncio.get_running_loop()
-    items, recent_counts, truncated, matched_total = await loop.run_in_executor(
-        _TEAM_RECENT_EXECUTOR,
-        functools.partial(
-            collect_recent_team_files,
+    items, recent_counts, truncated, matched_total = await _run_single_flight_team_recent(
+        (cache_key, force_refresh),
+        lambda: _run_team_recent_scan(
             scan_spaces,
             user_info=user_info,
             days=days,

@@ -901,10 +901,10 @@ async def test_fs_endpoints_map_version_source_changed_to_409(space, monkeypatch
     assert restore_exc.value.status_code == 409
 
 
-def test_team_write_lock_hardening_uid_dir_reentrant_and_symlink_fallback(
-    tmp_path, monkeypatch, caplog
+def test_team_write_lock_hardening_uid_dir_reentrant_and_symlink_fail_closed(
+    tmp_path, monkeypatch
 ):
-    """验证锁目录 UID 隔离、同线程 RLock 可重入不死锁、多文件排序锁及异常锁目录降级 warning。"""
+    """验证锁目录 UID 隔离、同线程 RLock 可重入不死锁、多文件排序锁及软链锁目录 fail-closed。"""
     from app.utils import team_write_guard
 
     lock_dir = team_write_guard._team_write_lock_dir()
@@ -921,7 +921,7 @@ def test_team_write_lock_hardening_uid_dir_reentrant_and_symlink_fallback(
                 pass
     assert team_write_guard._TEAM_WRITE_LOCKS == {}
 
-    # 锁目录被预置成符号链接时拒绝跟随并记录 warning 降级为进程内锁
+    # 锁目录被预置成符号链接时拒绝跟随，并且必须 fail-closed 抛错（不能再静默降级）。
     real_dir = tmp_path / "real-lock-target"
     real_dir.mkdir()
     symlink_lock_dir = tmp_path / "evil-lock-dir"
@@ -929,9 +929,181 @@ def test_team_write_lock_hardening_uid_dir_reentrant_and_symlink_fallback(
     monkeypatch.setattr(
         team_write_guard, "_team_write_lock_dir", lambda: str(symlink_lock_dir)
     )
-    caplog.set_level("WARNING")
-    with team_write_guard.team_file_write_lock(file_a):
-        pass
+    with pytest.raises(team_write_guard.TeamWriteLockError):
+        with team_write_guard.team_file_write_lock(file_a):
+            pass
     assert list(real_dir.iterdir()) == [], "严禁跟随锁目录软链在目标目录创建锁文件"
-    assert "符号链接" in caplog.text
     assert team_write_guard._TEAM_WRITE_LOCKS == {}
+
+
+def test_team_write_lock_batch_is_bounded_by_stripe_count(tmp_path):
+    """大批量目标文件只占固定数量的锁条带，不按文件数打开 fd。"""
+    from app.utils import team_write_guard
+
+    paths = [str(tmp_path / f"file-{index}.txt") for index in range(2000)]
+    expected_stripes = {
+        team_write_guard._team_stripe_for_path(path) for path in paths
+    }
+    with team_write_guard.team_files_write_lock(paths):
+        assert set(team_write_guard._TEAM_WRITE_LOCKS) == expected_stripes
+        assert (
+            len(team_write_guard._TEAM_WRITE_LOCKS)
+            <= team_write_guard._TEAM_WRITE_LOCK_STRIPE_COUNT
+        )
+    assert team_write_guard._TEAM_WRITE_LOCKS == {}
+
+
+@pytest.mark.asyncio
+async def test_async_team_write_lock_serializes_different_tasks(tmp_path):
+    """同一事件循环里的两个协程不能因为共享线程而被误判为重入。"""
+    import asyncio
+
+    from app.utils.team_write_guard import team_file_write_lock_async
+
+    target = str(tmp_path / "doc.md")
+    events: list[str] = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def holder() -> None:
+        async with team_file_write_lock_async(target):
+            events.append("holder-enter")
+            entered.set()
+            await release.wait()
+            events.append("holder-exit")
+
+    async def waiter() -> None:
+        async with team_file_write_lock_async(target):
+            events.append("waiter-enter")
+
+    holder_task = asyncio.create_task(holder())
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    waiter_task = asyncio.create_task(waiter())
+    await asyncio.sleep(0.05)
+    assert events == ["holder-enter"], "持锁期间另一个协程不得进入"
+
+    release.set()
+    await asyncio.wait_for(
+        asyncio.gather(holder_task, waiter_task), timeout=2
+    )
+    assert events == ["holder-enter", "holder-exit", "waiter-enter"]
+
+
+@pytest.mark.asyncio
+async def test_fs_write_rechecks_under_lock_and_does_not_resurrect_deleted_file(
+    space, monkeypatch
+):
+    """/fs/write 在锁内重新核对目标；文件已被删除时返回 409，不能重新创建。"""
+    import contextlib
+
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints import fs as fs_endpoint
+    from app.utils import team_write_guard
+
+    slug, target = space()
+    writer = _user_info(slug, "write")
+    real_lock = team_write_guard.team_file_write_lock
+
+    @contextlib.contextmanager
+    def delete_then_lock(path: str):
+        # 模拟「预检读取之后、真正拿锁之前」目标被另一个请求删除。
+        os.unlink(path)
+        with real_lock(path):
+            yield
+
+    monkeypatch.setattr(team_write_guard, "team_file_write_lock", delete_then_lock)
+    with pytest.raises(HTTPException) as excinfo:
+        await fs_endpoint.write_file(
+            fs_endpoint.FileWriteRequest(path=target, content="新内容"),
+            user_info=writer,
+            db=None,  # type: ignore[arg-type]
+        )
+    assert excinfo.value.status_code == 409
+    assert not os.path.lexists(target), "已删除的文件不能被写入请求复活"
+
+
+def test_restore_preserves_target_permission_mode(space):
+    """回滚替换目标时必须保留当前目标的权限位，不能沿用版本副本的 mode。"""
+    import stat
+
+    from app.utils.fs_versions import list_file_versions, restore_file_version
+
+    _slug, target = space()
+    os.chmod(target, 0o640)
+    oldest = list_file_versions(target)[-1]
+
+    restore_file_version(target, oldest["version_id"])
+
+    assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
+
+
+def test_version_like_user_file_is_not_listed_or_pruned(space):
+    """真实目录里的「历史命名」普通文件不属于 .versions，绝不能列出或清理。"""
+    from app.utils.fs_versions import list_file_versions, prune_team_file_versions
+
+    _slug, target = space()
+    suspicious = os.path.join(
+        os.path.dirname(target),
+        f"{os.path.basename(target)}.20991231-235959",
+    )
+    with open(suspicious, "w", encoding="utf-8") as handle:
+        handle.write("用户自己的文件")
+
+    version_ids = {
+        str(item["version_id"]) for item in list_file_versions(target)
+    }
+    assert os.path.basename(suspicious) not in version_ids
+    prune_team_file_versions(target)
+    assert os.path.isfile(suspicious)
+
+
+@pytest.mark.asyncio
+async def test_fs_write_rejects_in_place_change_during_original_read(
+    space, monkeypatch
+):
+    """读取期间被原地改写时，前后 fstat 不一致必须返回 409，不能把混合内容写回去。"""
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints import fs as fs_endpoint
+    from app.utils.fs_versions import list_file_versions
+
+    slug, target = space()
+    writer = _user_info(slug, "write")
+    versions_before = len(list_file_versions(target))
+    real_fdopen = os.fdopen
+
+    class MutatingReadHandle:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self._inner.__exit__(*args)
+
+        def fileno(self):
+            return self._inner.fileno()
+
+        def read(self, size=-1):
+            data = self._inner.read(size)
+            with open(target, "ab") as handle:
+                handle.write(b"X")
+            return data
+
+    def mutating_fdopen(fd, mode="r", *args, **kwargs):
+        return MutatingReadHandle(real_fdopen(fd, mode, *args, **kwargs))
+
+    monkeypatch.setattr(fs_endpoint.os, "fdopen", mutating_fdopen)
+    with pytest.raises(HTTPException) as excinfo:
+        await fs_endpoint.write_file(
+            fs_endpoint.FileWriteRequest(path=target, content="新内容"),
+            user_info=writer,
+            db=None,  # type: ignore[arg-type]
+        )
+
+    assert excinfo.value.status_code == 409
+    assert open(target, encoding="utf-8").read() == "当前版X"
+    assert len(list_file_versions(target)) == versions_before

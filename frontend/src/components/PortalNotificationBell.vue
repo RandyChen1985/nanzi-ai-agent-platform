@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import axios from "../utils/axios";
 import { isAuthError, isAuthExpired, onAuthExpired, onAuthRestored } from "../utils/authSessionEvents";
+import { createNotificationPollingController } from "../utils/authRecovery";
 import CanvasMarkdownRenderer from "./embed/CanvasMarkdownRenderer.vue";
 import {
   createSavedReportOpenRequest,
@@ -53,9 +54,6 @@ const deleteTarget = ref<any | null>(null);
 const deleting = ref(false);
 const deleteError = ref("");
 const detailItem = ref<any | null>(null);
-let unreadTimer: ReturnType<typeof setInterval> | null = null;
-let listTimer: ReturnType<typeof setInterval> | null = null;
-let authStopped = false;
 let unsubscribeAuthExpired: (() => void) | null = null;
 let unsubscribeAuthRestored: (() => void) | null = null;
 
@@ -144,35 +142,29 @@ const goToTaskCenter = async () => {
 const detailContent = computed(() => String(detailItem.value?.content || ""));
 
 const detailCopied = ref(false);
-const stopUnreadPolling = () => {
-  if (unreadTimer) clearInterval(unreadTimer);
-  unreadTimer = null;
-};
-const stopListPolling = () => {
-  if (listTimer) clearInterval(listTimer);
-  listTimer = null;
-};
-const stopAllPolling = () => {
-  stopUnreadPolling();
-  stopListPolling();
-};
-const haltPollingForAuthExpired = () => {
-  authStopped = true;
-  stopAllPolling();
-};
-const resetPollingForAuthRestored = () => {
-  authStopped = false;
-  if (!isModalVariant.value && !document.hidden) {
-    startUnreadPolling();
-  }
-};
-const canPoll = () => !authStopped && !isAuthExpired();
+const polling = createNotificationPollingController({
+  isModal: () => isModalVariant.value,
+  isOpen: () => open.value,
+  isHidden: () => document.hidden,
+  isAuthExpired,
+  onUnreadTick: () => {
+    fetchUnreadCount().catch(() => undefined);
+  },
+  onListTick: () => {
+    refreshNotifications(true).catch(() => undefined);
+  },
+});
+const stopAllPolling = polling.stopAll;
+const startUnreadPolling = polling.startUnread;
+const startListPolling = polling.startList;
+const haltPollingForAuthExpired = polling.halt;
+const resetPollingForAuthRestored = polling.reset;
+const canPoll = polling.canPoll;
 
 const closeNotifications = () => {
   open.value = false;
-  stopListPolling();
   // modal 变体只在打开时刷新，关闭后必须确保不残留任何未读轮询定时器
-  if (isModalVariant.value) stopUnreadPolling();
+  polling.close();
 };
 
 const closeDetail = () => {
@@ -228,29 +220,6 @@ const refreshNotifications = async (silent = false) => {
   } finally {
     refreshing.value = false;
   }
-};
-const startUnreadPolling = () => {
-  stopUnreadPolling();
-  // modal 变体仅在打开弹层时走 listTimer，禁止开启常驻未读数轮询（否则 Embed 场景关闭后仍会每 60s 轮询）
-  if (isModalVariant.value || document.hidden || !canPoll()) return;
-  unreadTimer = setInterval(() => {
-    if (!canPoll()) {
-      stopAllPolling();
-      return;
-    }
-    if (!document.hidden && !open.value) fetchUnreadCount().catch(() => undefined);
-  }, 60_000);
-};
-const startListPolling = () => {
-  stopListPolling();
-  if (!open.value || document.hidden || !canPoll()) return;
-  listTimer = setInterval(() => {
-    if (!canPoll()) {
-      stopAllPolling();
-      return;
-    }
-    if (open.value && !document.hidden) refreshNotifications(true).catch(() => undefined);
-  }, 30_000);
 };
 const refreshWhenActive = () => {
   if (document.hidden || !canPoll()) return;

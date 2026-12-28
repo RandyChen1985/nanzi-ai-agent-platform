@@ -172,7 +172,12 @@
         :aria-label="decisionTitle"
         @click.self="closeDecision"
       >
-        <section class="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-gray-700 dark:bg-gray-900">
+        <section
+          ref="decisionDialogRef"
+          data-testid="access-decision-dialog"
+          tabindex="-1"
+          class="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl outline-none dark:border-gray-700 dark:bg-gray-900"
+        >
           <div class="flex items-start justify-between gap-3">
             <div>
               <p class="text-[10.5px] font-semibold text-amber-600 dark:text-amber-400">{{ decisionEyebrow }}</p>
@@ -199,7 +204,7 @@
           </label>
           <p v-if="decisionError" class="mt-2 text-[11px] text-red-600 dark:text-red-400" role="alert">{{ decisionError }}</p>
           <div class="mt-4 flex justify-end gap-2">
-            <button type="button" class="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300" :disabled="submitting" @click="closeDecision">取消</button>
+            <button ref="decisionCancelRef" type="button" class="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300" :disabled="submitting" @click="closeDecision">取消</button>
             <button
               type="button"
               class="rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-50"
@@ -217,12 +222,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
 import { useToast } from "@/composables/useToast"
 import { useUser } from "@/composables/useUser"
 import { formatWorkbenchRelativeTime } from "@/utils/workbenchDisplay"
 import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
+import { useWorkbenchDialogFocus } from "./useWorkbenchDialogFocus"
 
 type AccessRequestStatus = "pending" | "approved" | "rejected" | "cancelled"
 type AccessRequestView = "pending" | "mine"
@@ -274,8 +280,17 @@ const decision = ref<DecisionState | null>(null)
 const rejectReason = ref("")
 const decisionError = ref("")
 const rejectInput = ref<HTMLTextAreaElement | null>(null)
+const decisionDialogRef = ref<HTMLElement | null>(null)
+const decisionCancelRef = ref<HTMLButtonElement | null>(null)
 let pendingSeq = 0
 let mineSeq = 0
+
+useWorkbenchDialogFocus({
+  visible: () => Boolean(decision.value),
+  dialog: decisionDialogRef,
+  initialFocus: () =>
+    decision.value?.action === "reject" ? rejectInput.value : decisionCancelRef.value,
+})
 
 const limit = computed(() => {
   const value = Number(props.widget.config?.limit)
@@ -438,9 +453,6 @@ function openDecision(action: DecisionAction, item: AccessRequestItem) {
   decision.value = { action, item }
   rejectReason.value = ""
   decisionError.value = ""
-  if (action === "reject") {
-    void nextTick(() => rejectInput.value?.focus())
-  }
 }
 
 function closeDecision() {

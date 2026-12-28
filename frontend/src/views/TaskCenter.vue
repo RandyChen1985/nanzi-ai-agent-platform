@@ -1267,7 +1267,7 @@ const taskSummaryNext = computed(() => cronNextRuns.value[0] || '')
 const TASK_APPROVAL_SUMMARY: Record<TaskApprovalMode, { label: string; text: string }> = {
   unattended: {
     label: '无人值守',
-    text: '执行时不会向任何人请求批准，删除、提交、支付等操作也会自动放行；平台硬性禁止仍然拦截。',
+    text: '执行时不会向任何人请求批准，可静态解析目标的删除、提交、支付等操作也会自动放行；无法静态解析目标的删除会被直接拒绝，平台硬性禁止仍然拦截。',
   },
   allow: {
     label: '自动批准',
@@ -3724,7 +3724,7 @@ onMounted(async () => {
                    <div class="space-y-3 text-xs">
                       <div class="p-3.5 bg-red-50/70 rounded-xl border border-red-200 space-y-1">
                          <span class="font-bold text-red-900 text-sm">Unattended 模式（无人值守，默认）</span>
-                         <p class="text-gray-600 leading-relaxed">跳过全部人工确认（包括写文件、调用 MCP、可静态解析路径的删除保护及浏览器提交），确保定时任务在无人值守场景下顺利执行；已禁用工具、命令黑名单、受保护目录及无法静态解析目标的删除命令、越权访问等平台硬性护栏仍会严格拦截。</p>
+                         <p class="text-gray-600 leading-relaxed">跳过全部人工确认（包括写文件、调用 MCP、可静态解析目标的删除保护及浏览器提交），确保定时任务在无人值守场景下顺利执行；已禁用工具、命令黑名单、受保护目录及无法静态解析目标的删除命令、越权访问等平台硬性护栏仍会严格拦截。</p>
                       </div>
                       <div class="p-3.5 bg-green-50/60 rounded-xl border border-green-100 space-y-1">
                          <span class="font-bold text-green-900 text-sm">Allow 模式（自动批准）</span>

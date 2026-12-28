@@ -59,6 +59,20 @@
       </span>
     </div>
 
+    <div
+      v-if="hideHeader && sortedAgents.length"
+      class="flex items-center justify-end border-t border-gray-100 px-3.5 py-2 dark:border-gray-800/70"
+    >
+      <button
+        type="button"
+        data-testid="agents-content-view-all"
+        class="text-[11.5px] font-medium text-primary hover:text-primary-dark dark:text-primary dark:hover:text-primary-hover"
+        @click="$emit('view-all')"
+      >
+        全部助手 →
+      </button>
+    </div>
+
     <div v-if="!sortedAgents.length" class="border-t border-gray-100 px-3.5 py-6 text-center first:border-t-0 dark:border-gray-800/70">
       <p class="text-[11.5px] text-gray-400 dark:text-gray-500">暂无可用助手</p>
       <button

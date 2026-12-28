@@ -112,6 +112,11 @@ class PromptAssemblyInput:
     sub_agents_context: Optional[str] = None
     quick_suggestions_forbidden: bool = False
     runtime_tool_names: Optional[Iterable[str]] = None
+    # 本轮运行时的沙箱策略（local/docker/k8s/e2b/ssh）；用于按是否有团队只读挂载
+    # 生成团队写入提示词。未传按「没有」保守处理。
+    sandbox_policy: Optional[str] = None
+    # 当前用户上下文（含 ACL 快照）；用于判断该用户在 K8s 上是否命中团队挂载失败熔断。
+    user_info: Optional[Dict[str, Any]] = None
     turn_decision: Optional[TurnDecision] = None
     # 任务级约束原文：仅由本任务创建者设定，渲染为 system 末段的冲突裁决段。
     task_constraints: Optional[str] = None
@@ -411,6 +416,8 @@ def _platform_global_only(params: PromptAssemblyInput) -> str:
         agent_config=params.agent_config,
         quick_suggestions_forbidden=params.quick_suggestions_forbidden,
         runtime_tool_names=params.runtime_tool_names,
+        sandbox_policy=params.sandbox_policy,
+        user_info=params.user_info,
     ).strip()
 
 
@@ -429,6 +436,8 @@ def _enabled_prompt_plan(params: PromptAssemblyInput) -> PromptPlan:
             agent_config=params.agent_config,
             quick_suggestions_forbidden=params.quick_suggestions_forbidden,
             runtime_tool_names=params.runtime_tool_names,
+            sandbox_policy=params.sandbox_policy,
+            user_info=params.user_info,
         )
 
     skills_block = _skills_or_discovery_block(

@@ -79,6 +79,19 @@
           "
         >{{ actionLabel(item) }}</span>
       </button>
+      <div
+        v-if="hideHeader && sortedItems.length"
+        class="flex items-center justify-end px-3.5 py-2"
+      >
+        <button
+          type="button"
+          data-testid="attention-content-view-all"
+          class="text-[11.5px] font-medium text-primary hover:text-primary-dark dark:text-primary dark:hover:text-primary-hover"
+          @click="$emit('view-all')"
+        >
+          全部任务 →
+        </button>
+      </div>
     </div>
   </section>
 </template>

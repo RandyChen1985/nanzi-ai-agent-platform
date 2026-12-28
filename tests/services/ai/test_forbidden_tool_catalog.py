@@ -14,6 +14,8 @@ EXPECTED_BUILTIN_IDS = (
     "edit_file",
     # 团队文本文件的补丁写入：同样是宿主写入口，必须可被禁用。
     "apply_team_patch",
+    # 团队空间整目录写入：与补丁工具同属高危宿主写入口，不能成为全局禁用缺口。
+    "copy_to_team_space",
     "read_file",
     "search_text",
     "glob_files",

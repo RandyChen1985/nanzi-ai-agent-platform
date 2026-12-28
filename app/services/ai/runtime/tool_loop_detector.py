@@ -99,6 +99,12 @@ _WORKSPACE_ACTION_TOOLS = frozenset({
     "apply_team_patch",
 })
 
+# `apply_team_patch` 需要执行结果才能判断这次是否真的写成功：
+# 预执行时仍作为动作工具豁免 ping-pong（避免合法的多步补丁流程被误熔断），
+# 但观察计数只在 `record_tool_result` 收到成功结果后才重置；冲突 / 失败 / no-op
+# 由独立的连续失败计数熔断，否则“读 → 补丁失败 → 再读 → 再补丁”会被动作重置放行。
+_WORKSPACE_RESULT_GATED_ACTION_TOOLS = frozenset({"apply_team_patch"})
+
 
 def validate_agent_tool_loop_global_limit(value: Any) -> None:
     """校验管理端保存的单轮工具调用总次数上限。"""
@@ -125,7 +131,7 @@ class ToolLoopVerdict:
     fused: bool = False
     count: int = 0
     message: str = ""
-    # 熔断原因码，便于上层区分处理/埋点：repeat / ping_pong / circuit_breaker
+    # 熔断原因码，便于上层区分处理/埋点：repeat / ping_pong / circuit_breaker / failure_loop
     reason_code: str = ""
 
 
@@ -141,6 +147,8 @@ class ToolLoopDetector:
     - ``ping_pong``：两个工具严格交替调用（A→B→A→B…）达到 ``ping_pong_threshold`` 次，
       用于捕捉"取 schema → 执行 SQL → 又取 schema → 又执行"这类来回拉锯。
       (标准 ``Action ↔ Observation`` 观察与自测范式予以豁免)。
+    - ``failure_loop``：需要执行结果确认的动作工具（如 ``apply_team_patch``）连续返回
+      冲突 / 失败 / no-op；成功结果会清零失败计数并在执行后重置观察类工具的计数。
     - ``circuit_breaker``：单轮内工具调用总次数达到 ``global_limit``，作为最后兜底，
       防止模型不断变换参数绕过同参重复检测而空转。
     """
@@ -157,6 +165,7 @@ class ToolLoopDetector:
     fuse_reason_code: str = ""
     fuse_count: int = 0
     _has_browser_tools: bool = False
+    _apply_failure_streak: int = 0
 
     @staticmethod
     def normalize_arg_value(value: Any) -> Any:
@@ -234,12 +243,13 @@ class ToolLoopDetector:
                 for k in keys_to_remove:
                     self._signatures.pop(k, None)
 
-        # 若发生了工作区写文件或执行命令动作，重置文件观察类工具的累积计数（允许修改后重新检查代码）
-        if tool_name in _WORKSPACE_ACTION_TOOLS:
-            for obs_tool in _WORKSPACE_OBSERVATION_TOOLS:
-                keys_to_remove = [k for k in self._signatures if k.startswith(f"{obs_tool}:")]
-                for k in keys_to_remove:
-                    self._signatures.pop(k, None)
+        # 若发生了工作区写文件或执行命令动作，重置文件观察类工具的累积计数（允许修改后重新检查代码）。
+        # apply_team_patch 的结果要等执行后才知道，成功时才在 record_tool_result 里重置。
+        if (
+            tool_name in _WORKSPACE_ACTION_TOOLS
+            and tool_name not in _WORKSPACE_RESULT_GATED_ACTION_TOOLS
+        ):
+            self._reset_workspace_observation_counts()
 
         self.total_calls += 1
         self._sequence.append(tool_name)
@@ -295,6 +305,73 @@ class ToolLoopDetector:
                 )
 
         return ToolLoopVerdict(fused=False, count=count)
+
+    def _reset_workspace_observation_counts(self) -> None:
+        """成功后清掉文件观察类工具的同参计数，让下一轮检查重新开始。"""
+        for obs_tool in _WORKSPACE_OBSERVATION_TOOLS:
+            keys_to_remove = [k for k in self._signatures if k.startswith(f"{obs_tool}:")]
+            for k in keys_to_remove:
+                self._signatures.pop(k, None)
+
+    def _apply_failure_loop_threshold(self) -> int:
+        """连续失败熔断阈值：沿用 ping-pong 阈值的一半（与旧的双工具交替口径接近）。"""
+        if self.ping_pong_threshold > 0:
+            return max(2, self.ping_pong_threshold // 2)
+        return 2
+
+    @staticmethod
+    def _tool_result_succeeded(tool_name: str, result: Any) -> bool:
+        """只把 `apply_team_patch` 明确返回 ``status=ok`` 视为真正成功。
+
+        conflict / no-op / 非结构化结果都不算成功，避免把“没有写入”当成进展。
+        """
+        if tool_name != "apply_team_patch":
+            return False
+        return (
+            isinstance(result, dict)
+            and str(result.get("status") or "").strip().lower() == "ok"
+        )
+
+    def record_tool_result(
+        self,
+        tool_name: str,
+        result: Any = None,
+        *,
+        succeeded: bool | None = None,
+    ) -> ToolLoopVerdict:
+        """在执行完成后按结果更新需要成功确认的动作工具。
+
+        目前只有 ``apply_team_patch``：成功时重置观察计数并清空失败计数；冲突、
+        失败或 no-op 累加连续失败计数，达到阈值后熔断，下一轮重试会被直接拦截。
+        """
+        if not self.enabled or tool_name not in _WORKSPACE_RESULT_GATED_ACTION_TOOLS:
+            return ToolLoopVerdict(fused=False, count=0)
+        if self.fused:
+            return ToolLoopVerdict(
+                fused=True,
+                count=self.fuse_count,
+                message=self.fuse_reason,
+                reason_code=self.fuse_reason_code,
+            )
+        if succeeded is None:
+            succeeded = self._tool_result_succeeded(tool_name, result)
+        if succeeded:
+            self._apply_failure_streak = 0
+            self._reset_workspace_observation_counts()
+            return ToolLoopVerdict(fused=False, count=0)
+        self._apply_failure_streak += 1
+        threshold = self._apply_failure_loop_threshold()
+        if self._apply_failure_streak >= threshold:
+            return self._fuse(
+                "failure_loop",
+                self._apply_failure_streak,
+                (
+                    f"工具 `{tool_name}` 连续 {self._apply_failure_streak} 次未成功写入"
+                    "（冲突、失败或 no-op）。系统判断补丁重试已陷入循环并中止；"
+                    "请停止重复提交，基于已有结果向用户说明当前状态。"
+                ),
+            )
+        return ToolLoopVerdict(fused=False, count=0)
 
     def _fuse(self, reason_code: str, count: int, message: str) -> ToolLoopVerdict:
         self.fused = True

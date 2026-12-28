@@ -149,6 +149,6 @@ def test_team_trash_is_recognised_by_trash_ui():
     assert "teamRootFor(activeTeamSpace.value)" in body
     assert "${teamRoot}/.trash" in body
     # 地址栏只把 ref 写进 `?ref=`；绝对路径与旧 token 必须走 `?path=`（§13.5 不变量 2）
-    sync = text.split("const syncAddressToUrl = (mode", 1)[1].split("\n}", 1)[0]
+    sync = text.split("const syncAddressToUrl = async (mode", 1)[1].split("\n}", 1)[0]
     assert "nextQuery.path = nextPath" in sync
     assert "nextQuery.ref = nextRef" in sync

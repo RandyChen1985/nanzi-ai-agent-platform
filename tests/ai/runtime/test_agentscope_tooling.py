@@ -224,6 +224,62 @@ async def test_agentscope_tool_loop_fuse_remains_blocking_and_guides_model():
 
 
 @pytest.mark.asyncio
+async def test_runtime_tool_records_failed_team_patch_results_for_loop_detection():
+    """apply_team_patch 的 conflict 结果必须回传给检测器；连续失败后硬停。"""
+    from agentscope.exception import DeveloperOrientedException
+
+    from app.services.ai.runtime.agentscope.tools import (
+        AgentScopeRuntimeTool,
+        RuntimeToolSpec,
+    )
+    from app.services.ai.runtime.tool_loop_detector import ToolLoopDetector
+
+    execution_count = 0
+
+    async def conflict_patch(file_path: str, patch: str, base_sha256: str) -> dict:
+        nonlocal execution_count
+        execution_count += 1
+        return {"status": "conflict", "file_path": file_path}
+
+    tool = AgentScopeRuntimeTool(
+        RuntimeToolSpec(
+            name="apply_team_patch",
+            description="Apply team patch",
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string"},
+                    "patch": {"type": "string"},
+                    "base_sha256": {"type": "string"},
+                },
+                "required": ["file_path", "patch", "base_sha256"],
+            },
+            source_type="system",
+            callable=conflict_patch,
+            permission_scope="write",
+        ),
+        approval_mode="allow",
+        loop_detector=ToolLoopDetector(
+            threshold=99,
+            enabled=True,
+            ping_pong_threshold=4,
+            global_limit=0,
+        ),
+    )
+    args = {
+        "file_path": "team/sp-1/doc.md",
+        "patch": "p1",
+        "base_sha256": "a" * 64,
+    }
+
+    await tool(**args)
+    with pytest.raises(DeveloperOrientedException):
+        await tool(**args)
+
+    assert execution_count == 2
+
+
+@pytest.mark.asyncio
 async def test_agentscope_native_tool_loop_fuse_remains_blocking_and_guides_model():
     from agentscope.message import TextBlock, ToolResultState
     from agentscope.tool import ToolChunk

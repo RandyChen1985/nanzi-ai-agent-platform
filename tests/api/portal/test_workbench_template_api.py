@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
@@ -64,11 +65,14 @@ class _FakeTemplateSession:
         yield
 
     async def execute(self, stmt):
+        sql = str(stmt).lower()
+        if "ai_agent_users" in sql:
+            # 模板数量上限使用用户行 FOR UPDATE 串行化；这里不关心返回值。
+            return _FakeResult(rows=[1])
         if self.missing_table:
             raise OperationalError(
                 "SELECT", {}, Exception("Table 'portal_workbench_templates' doesn't exist")
             )
-        sql = str(stmt).lower()
         params = stmt.compile().params
         user_id = params.get("user_id_1")
         rows = [r for r in self.rows if int(r.user_id) == int(user_id)]
@@ -78,9 +82,21 @@ class _FakeTemplateSession:
             rows = [r for r in rows if int(r.id) == int(params["id_1"])]
         if "order by portal_workbench_templates.updated_at desc" in sql:
             rows.sort(key=lambda r: (r.updated_at, int(r.id)), reverse=True)
-        limit = params.get("param_1")
-        if isinstance(limit, int):
-            rows = rows[:limit]
+        if "offset" in sql:
+            if "limit -1" in sql:
+                limit = None
+                offset = params.get("param_1", 0)
+            elif "limit" in sql:
+                limit = params.get("param_1")
+                offset = params.get("param_2", 0)
+            else:
+                limit = None
+                offset = params.get("param_1", 0)
+            rows = rows[offset : offset + limit] if isinstance(limit, int) else rows[offset:]
+        else:
+            limit = params.get("param_1")
+            if isinstance(limit, int):
+                rows = rows[:limit]
         return _FakeResult(rows=rows)
 
     def add(self, row):
@@ -335,10 +351,11 @@ async def test_create_template_enforces_per_user_limit_and_list_applies_limit():
     )
     assert created_other["name"] == "八号模板"
 
-    # 数据库已有超过上限的历史数据时，list_templates 也会通过 LIMIT 截断
+    # 数据库已有超过上限的历史数据时，列表仍要能看到全部，避免超限行永久隐藏、
+    # 用户无法删除（新建流程已通过用户行锁保证不再产生超限行）。
     session.rows.append(_row(999, user_id=7, name="历史多出来的模板"))
     listed = await WorkbenchTemplateService.list_templates(session, user_id=7)
-    assert len(listed["items"]) == MAX_TEMPLATES_PER_USER
+    assert len(listed["items"]) == MAX_TEMPLATES_PER_USER + 1
 
 
 @pytest.mark.asyncio
@@ -428,3 +445,66 @@ async def test_create_template_rejects_invalid_personal_widget_id():
                 name="含非法个人卡片ID",
                 widgets=[{"id": "bad:id", "type": widget_type, "span": 4}],
             )
+
+
+class _LockedTemplateSession(_FakeTemplateSession):
+    """共享模板行的并发会话：用户行 FOR UPDATE 被真实 asyncio.Lock 模拟。"""
+
+    def __init__(self, shared_rows, lock):
+        super().__init__()
+        self.rows = shared_rows
+        self._lock = lock
+        self._held = False
+        self._next_id = max([int(r.id) for r in shared_rows] + [0]) + 1
+
+    async def execute(self, stmt):
+        if "ai_agent_users" in str(stmt).lower() and not self._held:
+            await self._lock.acquire()
+            self._held = True
+        return await super().execute(stmt)
+
+    async def commit(self):
+        if self._held:
+            self._held = False
+            self._lock.release()
+
+    async def rollback(self):
+        if self._held:
+            self._held = False
+            self._lock.release()
+
+
+@pytest.mark.asyncio
+async def test_create_template_limit_is_atomic_under_concurrent_requests():
+    from app.services.workbench_template_service import MAX_TEMPLATES_PER_USER
+
+    shared_rows = [
+        _row(index + 1, user_id=7, name=f"已有模板-{index + 1}")
+        for index in range(MAX_TEMPLATES_PER_USER - 1)
+    ]
+    lock = asyncio.Lock()
+
+    async def worker(name):
+        session = _LockedTemplateSession(shared_rows, lock)
+        try:
+            await WorkbenchTemplateService.create_template(
+                session,
+                user_id=7,
+                name=name,
+                widgets=[],
+            )
+            await session.commit()
+            return "created"
+        except WorkbenchLayoutValidationError:
+            await session.rollback()
+            return "limit"
+
+    results = await asyncio.gather(
+        worker("并发模板-A"),
+        worker("并发模板-B"),
+        worker("并发模板-C"),
+    )
+
+    assert results.count("created") == 1
+    assert results.count("limit") == 2
+    assert len(shared_rows) == MAX_TEMPLATES_PER_USER

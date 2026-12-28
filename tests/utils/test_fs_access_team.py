@@ -281,17 +281,14 @@ async def test_admin_can_write_office_doc_into_team_space_root_but_not_team_glob
     )
     assert out_path == (document_paths.Path(team_env) / "汇报.docx").resolve()
 
-    # 备份阶段抛 VersionSourceChangedError 时必须映射为 DocumentPathError
+    # 写事务的备份阶段抛 VersionSourceChangedError 时必须映射为 DocumentPathError
     def raise_changed(*args, **kwargs):
         raise fs_versions.VersionSourceChangedError("源文件变为软链")
 
     monkeypatch.setattr(fs_versions, "backup_team_file_before_overwrite", raise_changed)
+    # 解析阶段本身不再备份；真正保存时由 Office 写事务负责「备份 → 临时文件 →
+    # 原子替换」，其中的备份失败必须映射为 DocumentPathError。
+    out_path.write_bytes(b"old")
     with pytest.raises(document_paths.DocumentPathError, match="符号链接|发生变化"):
-        await document_paths.resolve_document_output_path(
-            "汇报.docx",
-            user_id=1,
-            conversation_id="conv-admin-root",
-            allowed_extensions=(".docx",),
-            target_dir=team_env,
-            user_info=admin,
-        )
+        async with document_paths.team_document_write_transaction(out_path):
+            pass

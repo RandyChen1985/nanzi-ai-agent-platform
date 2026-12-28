@@ -81,9 +81,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue"
+import { computed, inject, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
-import type { WorkbenchWidget } from "@/types/workbench"
+import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
 interface HealthNode {
   id: string
@@ -182,6 +182,13 @@ async function probeAll() {
     nodes.value = result
     loading.value = false
   }
+}
+
+const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)
+if (refreshToken) {
+  watch(refreshToken, () => {
+    void probeAll()
+  })
 }
 
 onMounted(() => {

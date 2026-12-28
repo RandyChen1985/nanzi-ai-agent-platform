@@ -104,7 +104,10 @@ def test_backend_creates_nested_dirs_and_blocks_escape():
         "目录解析要走线程池（建目录 + realpath 是阻塞 IO）"
     )
     assert "target_dir, created_dirs" in text
-    assert "open_upload_storage_file, target_dir" in text, "落盘必须用解析后的子目录"
+    assert "def _open_upload_target_dir_fd(target_dir: str) -> int:" in text
+    assert "_publish_upload_temp(dir_fd, temp_name, storage_name)" in text, (
+        "落盘必须用解析后的子目录，并经临时文件在短临界区发布"
+    )
     # 三条安全边界：绝对路径、越界、软链/同名文件
     assert "文件夹上传的路径必须是相对路径" in text
     assert "上传路径超出当前目录" in text

@@ -39,6 +39,16 @@
     </div>
 
     <div class="flex flex-1 flex-col justify-between p-3.5">
+      <div v-if="widget.hide_header && reportId" class="mb-2 flex justify-end">
+        <button
+          type="button"
+          data-testid="report-chart-content-open-report"
+          class="rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-primary hover:bg-primary/5"
+          @click="$emit('open-report', reportId, snapshot?.run_id)"
+        >
+          详情 →
+        </button>
+      </div>
       <div
         v-if="!reportId"
         class="flex flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-gray-200 px-3 py-8 text-center dark:border-gray-700"

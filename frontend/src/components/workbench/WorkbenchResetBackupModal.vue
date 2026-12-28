@@ -7,6 +7,8 @@
       @click.self="$emit('close')"
     >
       <div
+        ref="dialogRef"
+        tabindex="-1"
         class="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl dark:border-gray-800 dark:bg-gray-900"
         role="dialog"
         aria-modal="true"
@@ -107,8 +109,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from "vue"
+import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { WORKBENCH_PRESET_OPTIONS } from "@/constants/workbenchCatalog"
+import { useWorkbenchDialogFocus } from "./useWorkbenchDialogFocus"
 
 const props = defineProps<{
   visible: boolean
@@ -124,6 +127,13 @@ const emit = defineEmits<{
   (e: "export"): void
   (e: "import"): void
 }>()
+
+const dialogRef = ref<HTMLElement | null>(null)
+
+useWorkbenchDialogFocus({
+  visible: () => props.visible,
+  dialog: dialogRef,
+})
 
 const currentResetDescription = computed(() => {
   const preset = WORKBENCH_PRESET_OPTIONS.find((opt) => opt.key === props.viewPreset)

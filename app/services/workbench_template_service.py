@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.workbench_layout import PortalWorkbenchTemplate
+from app.models.user import User
 from app.services.workbench_layout_service import (
     WorkbenchLayoutStorageUnavailableError,
     WorkbenchLayoutValidationError,
@@ -128,7 +129,20 @@ class WorkbenchTemplateService:
                     .order_by(desc(PortalWorkbenchTemplate.updated_at), desc(PortalWorkbenchTemplate.id))
                     .limit(MAX_TEMPLATES_PER_USER)
                 )
-                rows = result.scalars().all()
+                rows = list(result.scalars().all())
+                if len(rows) >= MAX_TEMPLATES_PER_USER:
+                    # 并发修复前的历史数据可能已经超过上限；补查剩余行，避免超限模板
+                    # 永远不出现在列表里、用户无法看到和删除（上限由创建流程保证）。
+                    overflow = await db.execute(
+                        select(PortalWorkbenchTemplate)
+                        .where(PortalWorkbenchTemplate.user_id == user_id)
+                        .order_by(
+                            desc(PortalWorkbenchTemplate.updated_at),
+                            desc(PortalWorkbenchTemplate.id),
+                        )
+                        .offset(MAX_TEMPLATES_PER_USER)
+                    )
+                    rows.extend(overflow.scalars().all())
         except (OperationalError, ProgrammingError) as exc:
             if _is_template_table_missing_error(exc):
                 logger.warning("portal_workbench_templates 表尚未迁移: %s", exc)
@@ -153,6 +167,12 @@ class WorkbenchTemplateService:
         normalized_widgets = normalize_and_validate_template_widgets(widgets)
         now = datetime.now()
         try:
+            # 模板数量上限必须与 INSERT 串行化：不同数据库对“查询后插入”的并发
+            # 默认隔离级别都不能保证不穿透。锁用户主行（ai_agent_users.id）是
+            # MySQL / PostgreSQL 都支持的跨库方案，且只影响该用户自己的模板创建。
+            await db.execute(
+                select(User.id).where(User.id == user_id).with_for_update()
+            )
             count_result = await db.execute(
                 select(func.count(PortalWorkbenchTemplate.id)).where(
                     PortalWorkbenchTemplate.user_id == user_id

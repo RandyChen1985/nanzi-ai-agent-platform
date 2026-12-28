@@ -274,21 +274,16 @@ def collect_recent_team_files(
 
         return False, depth_truncated, None
 
-    target_resume_state: tuple[
-        Mapping[str, Any],
-        str,
-        str,
-        deque[tuple[str, int]],
-        tuple[str, int, set[str]] | None,
-    ] | None = None
     target_depth_truncated = False
+    target_budget_truncated = False
+    pending_spaces: list[dict[str, Any]] = []
 
     for idx, (space, current_space_id, space_root) in enumerate(active_spaces):
         is_target = bool(target_space_id and current_space_id == target_space_id)
         if scanned_nodes >= max_nodes:
             global_truncated = True
             if is_target:
-                target_truncated = True
+                target_budget_truncated = True
             break
         remaining_spaces = len(active_spaces) - idx
         # 动态剩余预算：前一个小空间未用完的配额自动回流给后续空间。
@@ -301,53 +296,63 @@ def collect_recent_team_files(
             space_root,
             queue,
             space_budget=space_budget,
-            track_pending_dir=is_target,
+            # 所有空间都保留“暂停目录 + 已扫描条目集合”，这样预算回补时不会漏掉
+            # 暂停目录里尚未扫描的条目；此前只给选中空间保留，非选中空间会被截断。
+            track_pending_dir=True,
         )
         if depth_truncated:
             global_truncated = True
             if is_target:
                 target_depth_truncated = True
-                target_truncated = True
         if budget_paused:
-            if is_target and scanned_nodes < max_nodes and (pending_dir is not None or queue):
-                # 目标空间排在 idx=0，首轮只拿到平分份额；先保留未扫完的队列/目录，
-                # 等其他空间扫描完成后把剩余全局预算回补给目标空间。
-                target_resume_state = (
-                    space,
-                    current_space_id,
-                    space_root,
-                    queue,
-                    pending_dir,
+            if scanned_nodes < max_nodes and (pending_dir is not None or queue):
+                pending_spaces.append(
+                    {
+                        "space": space,
+                        "space_id": current_space_id,
+                        "space_root": space_root,
+                        "queue": queue,
+                        "pending_dir": pending_dir,
+                        "is_target": is_target,
+                    }
                 )
+                if is_target:
+                    target_budget_truncated = True
             else:
                 global_truncated = True
                 if is_target:
-                    target_truncated = True
+                    target_budget_truncated = True
 
-    if target_resume_state is not None:
-        t_space, t_space_id, t_space_root, t_queue, t_pending_dir = target_resume_state
+    # 第二轮：所有被分佣预算暂停的空间都可以继续使用剩余全局预算；目标空间
+    # 因为排在首位，会优先拿到回补预算，其余空间随后按顺序使用剩余额度。
+    for state in pending_spaces:
+        is_target = bool(state["is_target"])
         if scanned_nodes < max_nodes:
             resumed_paused, resumed_depth_truncated, _ = _consume_space(
-                t_space,
-                t_space_id,
-                t_space_root,
-                t_queue,
+                state["space"],
+                state["space_id"],
+                state["space_root"],
+                state["queue"],
                 space_budget=None,
-                pending_dir=t_pending_dir,
+                pending_dir=state["pending_dir"],
                 track_pending_dir=False,
             )
             if resumed_depth_truncated:
-                target_depth_truncated = True
                 global_truncated = True
+                if is_target:
+                    target_depth_truncated = True
             if resumed_paused:
-                target_truncated = True
                 global_truncated = True
-            else:
-                target_truncated = target_depth_truncated
+                if is_target:
+                    target_budget_truncated = True
+            elif is_target:
+                target_budget_truncated = False
         else:
-            target_truncated = True
             global_truncated = True
+            if is_target:
+                target_budget_truncated = True
 
+    target_truncated = target_depth_truncated or target_budget_truncated
     truncated = target_truncated if target_space_id else global_truncated
 
     recent.sort(key=lambda item: float(item.get("_mtime") or 0), reverse=True)

@@ -17,7 +17,12 @@
 - 按账号共享一份：同账号所有视图里的同类卡片读同一份数据。
 - 「今日关键待办」是普通待办，**不按自然日重置**；只有勾选完成/删除才变化。
 - 番茄钟刷新或换设备后继续倒计时。
-- 旧布局里的 `items` / `milestones` / `focus_minutes` 不迁移，从前端不再读取。
+- 旧布局里的 `items` / `milestones` / `focus_minutes` 最初不迁移，从前端不再读取；
+  **2026-12-28 复审后修订**：为避免升级时静默丢失旧数据，后端改为在丢弃前做一次性迁移。
+  仅在目标 per-widget key 为空时写入，每类数据有独立幂等标记，重复读取/保存不会重复迁入；
+  新 key 已有数据时绝不覆盖；在迁移标记有效期内，用户清空新数据也不会被旧配置重新迁回。详见
+  [2026-12-27 个人卡片按 widget 隔离设计](./2026-12-27-workbench-personal-widget-state-design.md)。
+  旧账号级共享 Redis key 仍不迁移。
 
 ## 存储
 
@@ -76,7 +81,8 @@ Hash 的字段级写入让多个标签页分别增删待办时不会互相覆盖
 - 配置抽屉里的专注时长同样写账号级 `focus.duration_minutes`，不再写 `widget.config.focus_minutes`。
 - 模板不再生成演示待办/里程碑：`createDefaultWidget` 的 notes 默认 `items: []`，
   focus_countdown 默认无里程碑、`focus_minutes` 用账号级状态；空状态由卡片自身提示。
-- 旧布局里的 `config.items` / `config.milestones` / `config.focus_minutes` 不再读取。
+- 旧布局里的 `config.items` / `config.milestones` / `config.focus_minutes` 不再由前端读取；
+  后端读取/保存布局时会先按上述修订策略做一次性迁移，再归一化为空配置。
 
 ## 错误处理
 
@@ -96,4 +102,5 @@ Hash 的字段级写入让多个标签页分别增删待办时不会互相覆盖
 ## 不做
 
 - 不做待办按天归档/顺延；不做里程碑提醒、重复任务、跨账号共享。
-- 不迁移旧布局里的占位内容；不做 WebSocket 实时同步。
+- 不迁移旧的账号级共享 Redis key；不把旧 `widget.config` 长期作为数据源（只做一次性迁移）；
+  不做 WebSocket 实时同步。

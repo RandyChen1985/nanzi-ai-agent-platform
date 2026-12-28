@@ -53,6 +53,8 @@ import {
 import CitationPopover from "@/components/CitationPopover.vue";
 import RagPreviewDrawer from "@/components/RagPreviewDrawer.vue";
 import axios from "@/utils/axios";
+import { getAuthEpoch } from "@/utils/authSessionEvents";
+import { handleFetchAuthExpiredResponse } from "@/utils/authRecovery";
 import { finalizeConversation } from "@/utils/conversationFinalize";
 import { cancelConversationRun } from "@/utils/cancelConversationRun";
 import { createConversationId } from "@/utils/conversationId";
@@ -3937,6 +3939,7 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
     if (snapshot.groundingAction) requestBody.grounding_action = snapshot.groundingAction;
     requestBody.client_request_id = snapshot.clientRequestId;
 
+    const requestAuthEpoch = getAuthEpoch();
     const response = await fetch("/api/v1/chat/completions", {
       method: "POST",
       headers: {
@@ -3945,6 +3948,7 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
       body: JSON.stringify(requestBody),
       signal: abortController.signal,
     });
+    handleFetchAuthExpiredResponse(response, requestAuthEpoch, "/api/v1/chat/completions");
 
     if (!response.ok) {
       let errorDetails = `Status: ${response.status} ${response.statusText}`;

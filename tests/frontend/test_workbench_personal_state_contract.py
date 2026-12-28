@@ -157,6 +157,32 @@ def test_cross_tab_account_change_reloads_workbench_state():
     assert "if (identity === null) return" in page
     assert "if (identity !== establishedIdentity)" in page
     assert "window.location.reload()" in page
+    # 跨标签登出不能再被 null 分支静默忽略；安全重建前要清空旧态、作废在途请求，
+    # 并跳过直接导致身份切换的 beforeunload 提示。
+    assert 'window.addEventListener("storage", handleWorkbenchStorage)' in page
+    assert "resolveWorkbenchIdentityAction(" in page
+    assert 'window.location.replace("/login")' in page
+    assert "clearWorkbenchPersonalStates()" in page
+    assert "clearMyWorkbenchTemplates()" in page
+    assert "invalidateForIdentityChange()" in page
+    assert "workbench-identity-reset-overlay" in page
+    assert "if (identityResetPending.value || !userInfo.value) return" in page
+    assert "if (identityResetPending.value) return true" in page
+
+
+def test_personal_state_reloads_on_topbar_refresh_only_with_provider():
+    state = _read("frontend/src/composables/useWorkbenchPersonalState.ts")
+    notes = _read("frontend/src/components/workbench/WorkbenchNotesWidget.vue")
+    focus = _read("frontend/src/components/workbench/WorkbenchFocusCountdownWidget.vue")
+
+    assert "inject(WORKBENCH_REFRESH_TOKEN_KEY, null)" in state
+    assert "const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)" in state
+    assert "if (refreshToken) {" in state
+    assert "watch(refreshToken, () => {" in state
+    assert "lastRefreshAt = Date.now()" in state
+    # 刷新联动只在共享 composable 实现一次，两个卡片组件不重复订阅。
+    assert "WORKBENCH_REFRESH_TOKEN_KEY" not in notes
+    assert "WORKBENCH_REFRESH_TOKEN_KEY" not in focus
 
 
 def test_personal_state_clears_on_logout_handles_404_and_throttles_background_refresh():

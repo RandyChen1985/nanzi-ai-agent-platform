@@ -3383,6 +3383,7 @@ const fileIcon = workspaceFileIcon
 const fileIconTone = workspaceFileTone
 
 let loadSeq = 0
+let openFileConsumerSeq = 0
 /**
  * 正在进行的目录读取请求。
  *
@@ -3437,13 +3438,17 @@ const syncAddressToUrl = async (mode: "push" | "replace" = "push"): Promise<void
       : currentPath.value
   const existingRef = typeof route.query.ref === "string" ? route.query.ref : ""
   const existingPath = typeof route.query.path === "string" ? route.query.path : ""
+  const hasOpenFileQuery = "open_file" in route.query
   const unchanged = nextRef
-    ? existingRef === nextRef && !existingPath
-    : !existingRef && existingPath === nextPath
+    ? existingRef === nextRef && !existingPath && !hasOpenFileQuery
+    : !existingRef && existingPath === nextPath && !hasOpenFileQuery
   if (unchanged) return
   const nextQuery: Record<string, any> = { ...route.query }
   delete nextQuery.path
   delete nextQuery.ref
+  // open_file 是一次性深链参数：地址同步代表这次加载已经有了新的落点，不能把它
+  // 继续带到后续目录甚至刷新后的地址栏里。
+  delete nextQuery.open_file
   if (nextRef) nextQuery.ref = nextRef
   else if (nextPath) nextQuery.path = nextPath
   syncingUrlAddressCount += 1
@@ -3531,6 +3536,9 @@ const loadInner = async (address: FsAddress, options: LoadOptions): Promise<Load
     if (options.syncUrl !== false) {
       const mode = options.urlMode || (options.preferUserRoot ? "replace" : "push")
       await syncAddressToUrl(mode)
+      // URL 同步也是一个 await 窗口：期间用户可能已切换目录或离开本页。
+      // 不能再把旧请求当成成功交给深链消费者/刷新调用方。
+      if (seq !== loadSeq) return 'stale'
     }
     return 'ok'
   } catch {
@@ -7022,6 +7030,10 @@ function clearInitialOpenFileQuery(): Promise<void> {
 
 function consumeInitialOpenFile(openFileRef: string) {
   if (route.name !== WORKSPACE_ROUTE_NAME) return
+  const queryOpenFile = typeof route.query.open_file === "string" ? route.query.open_file.trim() : ""
+  if (queryOpenFile && queryOpenFile !== openFileRef) return
+  // 同目录深链无需重新 load，也必须算作最新一次消费，令仍在途的旧深链任务失效。
+  openFileConsumerSeq += 1
   void clearInitialOpenFileQuery()
   const target = findWorkbenchTeamFile(items.value, openFileRef)
   if (!target) {
@@ -7033,12 +7045,19 @@ function consumeInitialOpenFile(openFileRef: string) {
 
 function attachInitialOpenFileConsumer(task: Promise<LoadOutcome>, openFileTarget: string) {
   if (!openFileTarget) return
+  const consumerSeq = ++openFileConsumerSeq
   void task.then((outcome) => {
-    if (outcome === "stale") return
-    if (outcome !== "ok") {
-      void clearInitialOpenFileQuery()
+    if (outcome === "stale") {
+      // 这次深链加载已被更新的导航取代：一次性参数要么随新加载消费，要么清掉，
+      // 不能留在地址栏里等下一次刷新去误开同名文件。
+      if (consumerSeq === openFileConsumerSeq) void clearInitialOpenFileQuery()
       return
     }
+    if (outcome !== "ok") {
+      if (consumerSeq === openFileConsumerSeq) void clearInitialOpenFileQuery()
+      return
+    }
+    if (consumerSeq !== openFileConsumerSeq) return
     consumeInitialOpenFile(openFileTarget)
   })
 }

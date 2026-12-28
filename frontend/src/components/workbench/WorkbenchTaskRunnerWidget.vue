@@ -83,10 +83,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue"
+import { computed, inject, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
 import { formatWorkbenchRelativeTime } from "@/utils/workbenchDisplay"
-import type { WorkbenchWidget } from "@/types/workbench"
+import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
 interface TaskItem {
   id: number
@@ -154,6 +154,13 @@ async function triggerRun(task: TaskItem) {
   } finally {
     runningId.value = null
   }
+}
+
+const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)
+if (refreshToken) {
+  watch(refreshToken, () => {
+    void loadTasks()
+  })
 }
 
 onMounted(() => {

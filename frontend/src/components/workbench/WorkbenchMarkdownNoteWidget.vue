@@ -21,12 +21,12 @@
       </button>
     </div>
 
-    <div class="group/md relative flex flex-1 flex-col p-3.5">
+    <div class="relative flex flex-1 flex-col p-3.5">
       <button
         v-if="widget.hide_header && !isEditing"
         type="button"
         data-testid="markdown-hidden-header-edit-button"
-        class="absolute right-2.5 top-2.5 z-10 rounded-md border border-gray-200/90 bg-white/90 px-2 py-0.5 text-[11px] font-medium text-gray-600 shadow-2xs backdrop-blur-xs transition-opacity hover:border-primary/40 hover:text-primary focus-visible:opacity-100 sm:opacity-0 sm:group-hover/md:opacity-100 sm:group-focus-within/md:opacity-100 dark:border-gray-700 dark:bg-gray-900/90 dark:text-gray-300"
+        class="absolute right-2.5 top-2.5 z-10 rounded-md border border-gray-200/90 bg-white/90 px-2 py-0.5 text-[11px] font-medium text-gray-600 shadow-2xs backdrop-blur-xs transition-colors hover:border-primary/40 hover:text-primary dark:border-gray-700 dark:bg-gray-900/90 dark:text-gray-300"
         @click="toggleEdit"
       >
         编辑
@@ -99,7 +99,7 @@
         </template>
 
         <p v-if="!parsedBlocks.length" class="py-5 text-center text-gray-400">
-          {{ widget.hide_header ? "卡片头部已隐藏，可在「自定义工作台」恢复头部后编辑" : "点击右上角「编辑」写下看板公告、项目说明或常用 Prompt 模板" }}
+          点击「编辑」写下看板公告、项目说明或常用 Prompt 模板
         </p>
       </div>
     </div>

@@ -49,8 +49,10 @@ class _FakePipeline:
     def multi(self):
         self._queued = []
 
-    def set(self, key, value):
+    def set(self, key, value, ex=None):
         self._queued.append(("set", key, value))
+        if ex is not None:
+            self._queued.append(("expire", key, ex))
         return self
 
     def hset(self, key, field, value):
@@ -146,6 +148,12 @@ class FakeRedis:
 
     async def get(self, key):
         return self.values.get(key)
+
+    async def set(self, key, value, ex=None):
+        self.values[key] = value
+        if ex is not None:
+            self.ttls[key] = int(ex)
+        return True
 
     async def expire(self, key, ttl):
         if key in self.values or key in self.hashes:
@@ -958,3 +966,245 @@ async def test_layout_and_personal_state_share_widget_id_validation_contract():
             await get_personal_state(
                 redis, user_id=7, widget_id=invalid_id, now_ms=1_000
             )
+
+
+@pytest.mark.asyncio
+async def test_personal_widget_layout_type_cache_roundtrip():
+    from app.services.workbench_personal_state_service import (
+        PERSONAL_LAYOUT_WIDGETS_CACHE_TTL_SECONDS,
+        _layout_widgets_cache_key,
+        cache_personal_widget_layout_types,
+        get_cached_personal_widget_layout_snapshot,
+        get_cached_personal_widget_layout_types,
+    )
+
+    redis = FakeRedis()
+    assert await get_cached_personal_widget_layout_types(redis, 7) is None
+
+    await cache_personal_widget_layout_types(
+        redis,
+        7,
+        {
+            "w-notes": "notes",
+            "w-focus": "focus_countdown",
+            "w-kpi": "kpi",
+        },
+        version=(10, 2),
+    )
+    assert await get_cached_personal_widget_layout_types(redis, 7) == {
+        "w-notes": "notes",
+        "w-focus": "focus_countdown",
+    }
+    cache_key = _layout_widgets_cache_key(7)
+    assert redis.ttls[cache_key] == PERSONAL_LAYOUT_WIDGETS_CACHE_TTL_SECONDS
+    snapshot = await get_cached_personal_widget_layout_snapshot(redis, 7)
+    assert snapshot is not None
+    assert snapshot.version == (10, 2)
+
+    redis.values[cache_key] = "not-json"
+    assert await get_cached_personal_widget_layout_types(redis, 7) is None
+
+
+@pytest.mark.asyncio
+async def test_stale_layout_version_cannot_overwrite_cache_or_restore_ttl():
+    from app.services.workbench_personal_state_service import (
+        PERSONAL_STATE_ACTIVE_TTL_SECONDS,
+        PERSONAL_STATE_EXPIRE_TTL_SECONDS,
+        _layout_version_key,
+        _todos_key,
+        cache_personal_widget_layout_types,
+        get_cached_personal_widget_layout_snapshot,
+        get_cached_personal_widget_layout_types,
+        sync_personal_widget_layout_state,
+    )
+
+    redis = FakeRedis()
+    redis.hashes[_todos_key(7, "w-old")] = {
+        "seed": '{"text":"旧","done":false,"created_at":1}'
+    }
+    redis.hashes[_todos_key(7, "w-new")] = {
+        "seed": '{"text":"新","done":false,"created_at":1}'
+    }
+    assert await sync_personal_widget_layout_state(
+        redis,
+        7,
+        version=(20, 2),
+        widget_types={"w-new": "notes"},
+        removed_widget_ids={"w-old"},
+    )
+    assert redis.ttls[_todos_key(7, "w-old")] == PERSONAL_STATE_EXPIRE_TTL_SECONDS
+    assert redis.ttls[_todos_key(7, "w-new")] == PERSONAL_STATE_ACTIVE_TTL_SECONDS
+
+    # 旧保存/旧读取的回调晚到：不能把已移除卡片恢复为活跃，也不能写回旧映射。
+    assert not await sync_personal_widget_layout_state(
+        redis,
+        7,
+        version=(20, 1),
+        widget_types={"w-old": "notes"},
+        removed_widget_ids={"w-new"},
+    )
+    assert not await cache_personal_widget_layout_types(
+        redis,
+        7,
+        {"w-old": "notes"},
+        version=(19, 9),
+    )
+    assert redis.ttls[_todos_key(7, "w-old")] == PERSONAL_STATE_EXPIRE_TTL_SECONDS
+    assert redis.ttls[_todos_key(7, "w-new")] == PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert await get_cached_personal_widget_layout_types(redis, 7) == {
+        "w-new": "notes"
+    }
+
+    # 高水位版本前进但缓存尚未跟着更新时，旧缓存快照不得命中。
+    redis.values[_layout_version_key(7)] = "[20,3]"
+    assert await get_cached_personal_widget_layout_snapshot(redis, 7) is None
+
+
+@pytest.mark.asyncio
+async def test_legacy_notes_config_migration_is_idempotent_and_never_overwrites():
+    from app.services.workbench_personal_state_service import (
+        PERSONAL_STATE_ACTIVE_TTL_SECONDS,
+        WIDGET_ID_RE,
+        _legacy_migrated_key,
+        _todos_key,
+        get_personal_state,
+        migrate_legacy_personal_widget_config,
+    )
+
+    redis = FakeRedis()
+    legacy = {
+        "items": [
+            {"id": "old:todo", "text": "旧待办", "done": True},
+            {"id": "t2", "text": "第二条", "done": False},
+        ],
+        "unknown": "ignored",
+    }
+    migrated = await migrate_legacy_personal_widget_config(
+        redis,
+        user_id=7,
+        widget_id=WIDGET_ID,
+        widget_type="notes",
+        legacy_config=legacy,
+        now_ms=1_000,
+    )
+    assert migrated is True
+    state = await get_personal_state(
+        redis, user_id=7, widget_id=WIDGET_ID, now_ms=1_000
+    )
+    assert [item["text"] for item in state["todos"]] == ["旧待办", "第二条"]
+    assert state["todos"][0]["done"] is True
+    # 非法旧 id 生成合法新 id，保证迁移后的条目仍可勾选/删除。
+    assert all(WIDGET_ID_RE.match(item["id"]) for item in state["todos"])
+    todos_key = _todos_key(7, WIDGET_ID)
+    marker_key = _legacy_migrated_key(7, WIDGET_ID, "todos")
+    assert redis.ttls[todos_key] == PERSONAL_STATE_ACTIVE_TTL_SECONDS
+    assert redis.ttls[marker_key] == PERSONAL_STATE_ACTIVE_TTL_SECONDS
+
+    # 再次读取旧配置不会重复迁移；用户清空新 key 后也不会把旧数据复活。
+    assert (
+        await migrate_legacy_personal_widget_config(
+            redis,
+            user_id=7,
+            widget_id=WIDGET_ID,
+            widget_type="notes",
+            legacy_config=legacy,
+            now_ms=2_000,
+        )
+        is False
+    )
+    redis.hashes.pop(todos_key, None)
+    assert (
+        await migrate_legacy_personal_widget_config(
+            redis,
+            user_id=7,
+            widget_id=WIDGET_ID,
+            widget_type="notes",
+            legacy_config=legacy,
+            now_ms=3_000,
+        )
+        is False
+    )
+    assert todos_key not in redis.hashes
+
+    # 新 key 已有数据时绝不能覆盖，只补迁移标记。
+    other = FakeRedis()
+    await _run_action(
+        other,
+        user_id=7,
+        kind="add_todo",
+        widget_id="w-notes-existing",
+        id="existing",
+        text="已有的新数据",
+        now_ms=1_000,
+    )
+    assert (
+        await migrate_legacy_personal_widget_config(
+            other,
+            user_id=7,
+            widget_id="w-notes-existing",
+            widget_type="notes",
+            legacy_config=legacy,
+            now_ms=2_000,
+        )
+        is False
+    )
+    existing_state = await get_personal_state(
+        other, user_id=7, widget_id="w-notes-existing", now_ms=2_000
+    )
+    assert [item["text"] for item in existing_state["todos"]] == ["已有的新数据"]
+    assert _legacy_migrated_key(7, "w-notes-existing", "todos") in other.values
+
+
+@pytest.mark.asyncio
+async def test_legacy_focus_config_migrates_duration_and_milestones_separately():
+    from app.services.workbench_personal_state_service import (
+        _focus_key,
+        _legacy_migrated_key,
+        get_personal_state,
+        migrate_legacy_personal_widget_config,
+    )
+
+    redis = FakeRedis()
+    legacy = {
+        "focus_minutes": "45",
+        "milestones": [
+            {"id": "bad:id", "title": "阶段评审", "target_date": "2027-01-01"},
+            {"id": "m2", "title": "", "target_date": "2027-01-02"},
+        ],
+    }
+    assert (
+        await migrate_legacy_personal_widget_config(
+            redis,
+            user_id=7,
+            widget_id="w-focus",
+            widget_type="focus_countdown",
+            legacy_config=legacy,
+            now_ms=5_000,
+        )
+        is True
+    )
+    state = await get_personal_state(
+        redis, user_id=7, widget_id="w-focus", now_ms=5_000
+    )
+    assert state["focus"]["duration_minutes"] == 45
+    assert state["focus"]["remaining_seconds"] == 45 * 60
+    assert state["focus"]["running"] is False
+    assert [item["title"] for item in state["milestones"]] == ["阶段评审"]
+    assert redis.values[_focus_key(7, "w-focus")]
+    assert _legacy_migrated_key(7, "w-focus", "focus") in redis.values
+    assert _legacy_migrated_key(7, "w-focus", "milestones") in redis.values
+
+    # 非有限数值回落默认时长，不抛 OverflowError。
+    other = FakeRedis()
+    await migrate_legacy_personal_widget_config(
+        other,
+        user_id=7,
+        widget_id="w-focus-inf",
+        widget_type="focus_countdown",
+        legacy_config={"focus_minutes": float("inf")},
+        now_ms=1_000,
+    )
+    inf_state = await get_personal_state(
+        other, user_id=7, widget_id="w-focus-inf", now_ms=1_000
+    )
+    assert inf_state["focus"]["duration_minutes"] == 25

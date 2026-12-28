@@ -208,6 +208,8 @@ const knowledgeError = ref("")
 const busyKey = ref("")
 let reportsSeq = 0
 let knowledgeSeq = 0
+let reportsRemovedDuringLoad = new Set<string>()
+let knowledgeRemovedDuringLoad = new Set<string>()
 
 const limit = computed(() => {
   const value = Number(props.widget.config?.limit)
@@ -310,6 +312,7 @@ function normalizeKnowledge(item: any): KnowledgeFavorite | null {
 
 async function loadReports() {
   const seq = ++reportsSeq
+  reportsRemovedDuringLoad = new Set<string>()
   reportsLoading.value = true
   reportsError.value = ""
   try {
@@ -318,7 +321,11 @@ async function loadReports() {
     const raw = response.data?.data
     const list = Array.isArray(raw) ? raw : []
     reportFavorites.value = list
-      .filter((item: any) => item?.is_favorite === true)
+      .filter(
+        (item: any) =>
+          item?.is_favorite === true
+          && !reportsRemovedDuringLoad.has(String(item?.id || "")),
+      )
       .map(normalizeReport)
       .filter((item: SavedReportFavorite | null): item is SavedReportFavorite => Boolean(item))
     reportTotal.value = reportFavorites.value.length
@@ -333,6 +340,7 @@ async function loadReports() {
 
 async function loadKnowledge() {
   const seq = ++knowledgeSeq
+  knowledgeRemovedDuringLoad = new Set<string>()
   knowledgeLoading.value = true
   knowledgeError.value = ""
   knowledgeComplete.value = false
@@ -367,8 +375,17 @@ async function loadKnowledge() {
       if (collected.length >= total) break
       page += 1
     }
+    const knowledgeIdOf = (item: any) =>
+      String(item?.id || item?.ragflow_dataset_id || "").trim()
+    const removedVisibleCount = collected.filter((item: any) =>
+      knowledgeRemovedDuringLoad.has(knowledgeIdOf(item)),
+    ).length
     const normalized = collected
-      .filter((item: any) => item?.is_favorited !== false)
+      .filter(
+        (item: any) =>
+          item?.is_favorited !== false
+          && !knowledgeRemovedDuringLoad.has(knowledgeIdOf(item)),
+      )
       .map(normalizeKnowledge)
       .filter((item: KnowledgeFavorite | null): item is KnowledgeFavorite => Boolean(item))
     const unique = new Map<string, KnowledgeFavorite>()
@@ -376,7 +393,9 @@ async function loadKnowledge() {
     knowledgeFavorites.value = Array.from(unique.values())
     const allLoaded = !truncatedByDuplicatePage && collected.length >= total
     knowledgeComplete.value = allLoaded
-    knowledgeTotal.value = allLoaded ? knowledgeFavorites.value.length : total
+    knowledgeTotal.value = allLoaded
+      ? knowledgeFavorites.value.length
+      : Math.max(0, total - removedVisibleCount)
     knowledgeLoaded.value = true
   } catch (error: any) {
     if (seq !== knowledgeSeq) return
@@ -409,8 +428,7 @@ async function removeReport(item: SavedReportFavorite) {
   busyKey.value = key
   try {
     await axios.put(`/api/portal/saved-reports/${encodeURIComponent(item.id)}/prefs`, { is_favorite: false })
-    reportsSeq += 1
-    reportsLoading.value = false
+    if (reportsLoading.value) reportsRemovedDuringLoad.add(item.id)
     reportFavorites.value = reportFavorites.value.filter((entry) => entry.id !== item.id)
     reportTotal.value = reportFavorites.value.length
     showToast("已取消收藏", "success")
@@ -427,8 +445,7 @@ async function removeKnowledge(item: KnowledgeFavorite) {
   busyKey.value = key
   try {
     await axios.delete(`/api/portal/ragflow/datasets/${encodeURIComponent(item.id)}/favorite`)
-    knowledgeSeq += 1
-    knowledgeLoading.value = false
+    if (knowledgeLoading.value) knowledgeRemovedDuringLoad.add(item.id)
     knowledgeFavorites.value = knowledgeFavorites.value.filter((entry) => entry.id !== item.id)
     knowledgeTotal.value = knowledgeComplete.value
       ? knowledgeFavorites.value.length

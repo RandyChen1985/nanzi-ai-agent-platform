@@ -98,6 +98,20 @@ async def _sanitize_task_config(
     if not isinstance(config, dict):
         return config
     sanitized = dict(config)
+    # PATCH 的 config 是整包替换。新客户端或外部脚本省略 approval_mode 时，
+    # 不能把库里已有的 ask/deny 静默删掉后落到最松的新默认 unattended；
+    # 只有本次显式提交 null / 空串才按「未填」语义删除该键。
+    if (
+        "approval_mode" not in sanitized
+        and isinstance(existing_config, dict)
+        and "approval_mode" in existing_config
+    ):
+        existing_mode = existing_config.get("approval_mode")
+        if not (
+            existing_mode is None
+            or (isinstance(existing_mode, str) and not existing_mode.strip())
+        ):
+            sanitized["approval_mode"] = existing_mode
     if "approval_mode" in sanitized:
         raw_approval_mode = sanitized.get("approval_mode")
         if raw_approval_mode is None or (
@@ -464,7 +478,19 @@ async def update_task(
     if agent_changed:
         # 任务按所有者身份执行：改绑校验必须看 owner 的权限，而不是当前操作人
         await _ensure_agent_selectable(db, owner_info, payload["agent_id"])
+    preserve_missing_approval_mode = True
     if "config" in payload:
+        raw_config = payload["config"]
+        if raw_config is None:
+            preserve_missing_approval_mode = False
+        elif isinstance(raw_config, dict) and "approval_mode" in raw_config:
+            raw_mode = raw_config.get("approval_mode")
+            if raw_mode is None or (
+                isinstance(raw_mode, str) and not raw_mode.strip()
+            ):
+                # 显式提交空值才允许服务层按“未填”删除旧档；省略字段时
+                # 服务层会保留 existing 中的 approval_mode。
+                preserve_missing_approval_mode = False
         payload["config"] = await _sanitize_task_config(
             db,
             owner_info,
@@ -473,7 +499,12 @@ async def update_task(
         )
 
     try:
-        updated = await TaskCenterService.update_task(db, task_id, payload)
+        updated = await TaskCenterService.update_task(
+            db,
+            task_id,
+            payload,
+            preserve_missing_approval_mode=preserve_missing_approval_mode,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return StandardResponse(data=TaskResponse.from_orm(updated))

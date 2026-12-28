@@ -134,13 +134,22 @@ export function createConversationRunStatusController(
       return nextStatus.active;
     } catch (error) {
       if (sequence === requestSequence && normalizedConversationId === currentConversationId) {
+        const staleAuthError =
+          (error as { __nanziAuthStale?: unknown })?.__nanziAuthStale === true;
         const statusCode = Number(
           (error as { status?: unknown; response?: { status?: unknown } })?.response?.status ??
             (error as { status?: unknown })?.status,
         );
-        // 401/403 属于认证或权限失效：立即停表，避免会话过期后继续按 1.5s~10s 退避无限刷 401。
-        if (statusCode === 401 || statusCode === 403) {
+        // 只有当前认证代次的 401 才代表会话过期：立即停表，避免继续按 1.5s~10s 退避无限刷 401。
+        // 旧代次的迟到 401 按普通失败重试；403 属于该会话的权限问题，不等同于全局认证失效，
+        // 仍走 unknown 退避，并先释放输入锁，避免权限被收走后输入框永久禁用。
+        if (!staleAuthError && statusCode === 401) {
           stopPolling();
+          return remoteRunActive.value;
+        }
+        if (statusCode === 403) {
+          remoteRunBusy.value = false;
+          markUnknown(normalizedConversationId);
           return remoteRunActive.value;
         }
         markUnknown(normalizedConversationId);

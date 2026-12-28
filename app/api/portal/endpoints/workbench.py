@@ -20,6 +20,8 @@ from app.services.workbench_personal_state_service import (
     WorkbenchPersonalStateValidationError,
     _validated_widget_id,
     apply_personal_action,
+    cache_personal_widget_layout_types,
+    get_cached_personal_widget_layout_snapshot,
     get_personal_state,
 )
 from app.services.workbench_layout_service import (
@@ -29,6 +31,7 @@ from app.services.workbench_layout_service import (
     WorkbenchLayoutStorageUnavailableError,
     WorkbenchLayoutValidationError,
     normalize_and_validate_layout,
+    personal_widget_types_from_views,
 )
 from app.services.workbench_template_service import WorkbenchTemplateService
 
@@ -57,11 +60,24 @@ def _find_personal_widget_type(layout: Dict[str, Any], widget_id: str) -> Option
 
 
 async def _ensure_personal_widget_writable(
-    db: AsyncSession, *, user_id: int, widget_id: str
+    db: AsyncSession, *, user_id: int, widget_id: str, redis: Any = None
 ) -> str:
     """只允许读写当前用户已保存布局中的个人卡片状态，避免任意 widget_id 探测或扩张 Redis。"""
+    if redis is not None:
+        cached_snapshot = await get_cached_personal_widget_layout_snapshot(
+            redis, user_id
+        )
+        if cached_snapshot is not None:
+            cached_widget_type = cached_snapshot.widget_types.get(widget_id)
+            if cached_widget_type is not None:
+                return cached_widget_type
+            # 缓存里没有该 id：可能是新保存的卡片（其他 worker 尚未刷新缓存），
+            # 回源 DB 确认，避免误报 404；确认后再把最新映射写回缓存。
     try:
-        layout = await WorkbenchLayoutService.get_layout(db, user_id=user_id)
+        # 携带内部布局版本：只用于回填缓存时的单调比较，不返回给前端。
+        layout = await WorkbenchLayoutService.get_layout(
+            db, user_id=user_id, include_state_version=True
+        )
     except WorkbenchLayoutStorageUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
@@ -72,6 +88,22 @@ async def _ensure_personal_widget_writable(
             detail="工作台布局存储暂时不可用，请稍后重试",
         )
     widget_type = _find_personal_widget_type(layout, widget_id)
+    state_version = layout.get("_layout_state_version")
+    if redis is not None and state_version is not None:
+        written = await cache_personal_widget_layout_types(
+            redis,
+            user_id,
+            personal_widget_types_from_views(layout.get("views") or []),
+            version=state_version,
+        )
+        if not written:
+            # 读到的数据库快照可能已被更新的保存覆盖；回填被版本门控拒绝时，
+            # 必须以当前缓存中的完整快照为准，不能用旧快照授权已移除的卡片。
+            latest_snapshot = await get_cached_personal_widget_layout_snapshot(
+                redis, user_id
+            )
+            if latest_snapshot is not None:
+                widget_type = latest_snapshot.widget_types.get(widget_id)
     if widget_type is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -305,6 +337,14 @@ async def _get_personal_state_redis():
     return redis
 
 
+async def _try_get_personal_state_redis():
+    """仅用于归属校验缓存：Redis 不可用时返回 None，由调用方回退 DB 后统一报 503。"""
+    try:
+        return await get_redis()
+    except RedisError:
+        return None
+
+
 @router.get(
     "/personal-state",
     response_model=StandardResponse[Dict[str, Any]],
@@ -325,8 +365,12 @@ async def get_workbench_personal_state(
         clean_widget_id = _validated_widget_id(widget_id)
     except WorkbenchPersonalStateValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    await _ensure_personal_widget_writable(db, user_id=user_id, widget_id=clean_widget_id)
-    redis = await _get_personal_state_redis()
+    redis = await _try_get_personal_state_redis()
+    await _ensure_personal_widget_writable(
+        db, user_id=user_id, widget_id=clean_widget_id, redis=redis
+    )
+    if redis is None:
+        redis = await _get_personal_state_redis()
     try:
         data = await get_personal_state(
             redis, user_id=user_id, widget_id=clean_widget_id
@@ -356,8 +400,9 @@ async def apply_workbench_personal_state_action(
         clean_widget_id = _validated_widget_id(payload.widget_id)
     except WorkbenchPersonalStateValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    redis = await _try_get_personal_state_redis()
     widget_type = await _ensure_personal_widget_writable(
-        db, user_id=user_id, widget_id=clean_widget_id
+        db, user_id=user_id, widget_id=clean_widget_id, redis=redis
     )
     allowed_kinds = ALLOWED_ACTION_KINDS_BY_WIDGET_TYPE.get(widget_type, frozenset())
     if payload.kind not in allowed_kinds:
@@ -365,7 +410,8 @@ async def apply_workbench_personal_state_action(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="该工作台组件不支持此操作",
         )
-    redis = await _get_personal_state_redis()
+    if redis is None:
+        redis = await _get_personal_state_redis()
     try:
         data = await apply_personal_action(
             redis, user_id=user_id, action=payload

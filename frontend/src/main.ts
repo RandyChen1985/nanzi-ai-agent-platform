@@ -6,10 +6,13 @@ import router from '@/router'
 import { tooltip } from '@/directives/tooltip'
 import { clearUserScopedStorage } from './utils/sessionCleanup'
 import {
+  isStaleAuthRequest,
   isEmbeddedAuthContext,
   markAuthExpired,
+  markStaleAuthError,
   redirectToLoginOnce,
   shouldIgnoreAuthInvalidation,
+  stampAuthEpoch,
 } from './utils/authSessionEvents'
 import { recoverFromChunkError } from './utils/chunkLoadRecovery'
 import { installScrollbarReveal } from './utils/scrollbarReveal'
@@ -22,10 +25,21 @@ import axios from 'axios'
 // 嵌入场景的凭据由 EmbedChat 自行注入。
 
 // Global Axios Interceptor for 401 Unauthorized
+// 请求侧记录发起时的认证代次，供 401 响应判断是否属于旧会话的迟到请求。
+axios.interceptors.request.use(
+  config => stampAuthEpoch(config),
+  error => Promise.reject(error)
+)
+
 axios.interceptors.response.use(
   response => response,
   error => {
     if (error.response && error.response.status === 401) {
+      if (isStaleAuthRequest(error.config)) {
+        markStaleAuthError(error)
+        console.warn("[Auth] 401 from stale auth epoch ignored");
+        return Promise.reject(error)
+      }
       if (shouldIgnoreAuthInvalidation(error.config)) {
         console.warn("[Auth] 401 error suppressed for probe request");
         return Promise.reject(error);

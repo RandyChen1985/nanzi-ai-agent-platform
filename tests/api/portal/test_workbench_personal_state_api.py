@@ -149,7 +149,10 @@ async def test_personal_action_requires_widget_in_the_current_users_layout(monke
         )
         == "notes"
     )
-    assert get_layout.await_args.kwargs == {"user_id": 7}
+    assert get_layout.await_args.kwargs == {
+        "user_id": 7,
+        "include_state_version": True,
+    }
     assert (
         await workbench._ensure_personal_widget_writable(
             db, user_id=7, widget_id="focus-a"
@@ -281,3 +284,105 @@ async def test_layout_save_endpoint_rejects_invalid_personal_widget_id_before_pe
         )
     assert exc_info.value.status_code == 400
     assert "个人卡片组件 ID 格式无效" in str(exc_info.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_personal_state_widget_type_cache_avoids_per_card_layout_db_read(monkeypatch):
+    from app.api.portal.endpoints import workbench
+    from app.services.workbench_layout_service import WorkbenchLayoutService
+    from app.services.workbench_personal_state_service import (
+        cache_personal_widget_layout_types,
+        get_cached_personal_widget_layout_types,
+    )
+
+    redis = FakeRedis()
+    await cache_personal_widget_layout_types(
+        redis,
+        7,
+        {"w-notes": "notes", "w-focus": "focus_countdown"},
+        version=(10, 1),
+    )
+    get_layout = AsyncMock(side_effect=AssertionError("缓存命中时不应读整份布局"))
+    monkeypatch.setattr(WorkbenchLayoutService, "get_layout", get_layout)
+
+    widget_type = await workbench._ensure_personal_widget_writable(
+        object(), user_id=7, widget_id="w-focus", redis=redis
+    )
+    assert widget_type == "focus_countdown"
+    assert get_layout.await_count == 0
+
+    # 缓存里缺少新 widget 时必须回源 DB 确认，并回填最新映射（处理其他 worker
+    # 尚未感知新布局的短暂不一致）。
+    monkeypatch.setattr(
+        WorkbenchLayoutService,
+        "get_layout",
+        AsyncMock(
+            return_value={
+                "storage_ready": True,
+                "_layout_state_version": (10, 2),
+                "views": [
+                    {
+                        "widgets": [
+                            {"id": "w-focus", "type": "focus_countdown"},
+                            {"id": "w-new-notes", "type": "notes"},
+                        ]
+                    }
+                ],
+            }
+        ),
+    )
+    widget_type = await workbench._ensure_personal_widget_writable(
+        object(), user_id=7, widget_id="w-new-notes", redis=redis
+    )
+    assert widget_type == "notes"
+    assert await get_cached_personal_widget_layout_types(redis, 7) == {
+        "w-focus": "focus_countdown",
+        "w-new-notes": "notes",
+    }
+
+
+@pytest.mark.asyncio
+async def test_stale_db_snapshot_cannot_reauthorize_removed_widget(monkeypatch):
+    from app.api.portal.endpoints import workbench
+    from app.services.workbench_layout_service import WorkbenchLayoutService
+    from app.services.workbench_personal_state_service import (
+        cache_personal_widget_layout_types,
+        get_cached_personal_widget_layout_types,
+    )
+
+    redis = FakeRedis()
+    # 较新的保存已移除 w-old，并把版本推进到 (10, 2)。
+    await cache_personal_widget_layout_types(
+        redis,
+        7,
+        {"w-focus": "focus_countdown"},
+        version=(10, 2),
+    )
+    # 同时一个更早的读取拿着旧版本 DB 快照回填；它晚于较新保存到达。
+    monkeypatch.setattr(
+        WorkbenchLayoutService,
+        "get_layout",
+        AsyncMock(
+            return_value={
+                "storage_ready": True,
+                "_layout_state_version": (10, 1),
+                "views": [
+                    {
+                        "widgets": [
+                            {"id": "w-focus", "type": "focus_countdown"},
+                            {"id": "w-old", "type": "notes"},
+                        ]
+                    }
+                ],
+            }
+        ),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await workbench._ensure_personal_widget_writable(
+            object(), user_id=7, widget_id="w-old", redis=redis
+        )
+    assert exc_info.value.status_code == 404
+    assert await get_cached_personal_widget_layout_types(redis, 7) == {
+        "w-focus": "focus_countdown"
+    }

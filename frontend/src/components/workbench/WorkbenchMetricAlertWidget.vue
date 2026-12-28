@@ -84,9 +84,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue"
+import { computed, inject, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
-import type { WorkbenchWidget } from "@/types/workbench"
+import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
 interface ReportSubscriptionItem {
   subscription_id: number
@@ -150,6 +150,13 @@ async function runSub(sub: ReportSubscriptionItem) {
   } finally {
     runningSubId.value = null
   }
+}
+
+const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)
+if (refreshToken) {
+  watch(refreshToken, () => {
+    void loadSubs()
+  })
 }
 
 onMounted(() => {

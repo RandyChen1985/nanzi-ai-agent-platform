@@ -194,8 +194,31 @@ const loadError = ref('')
 const objectUrl = ref('')
 /** HTML / CSV / 文本的内容 */
 const textContent = ref('')
+const serveHtmlLoading = ref(false)
+const serveHtmlReady = ref(false)
+const serveHtmlError = ref('')
+const serveHtmlKey = ref('')
 let loadSeq = 0
 let abortController: AbortController | null = null
+
+const previewLoading = computed(
+  () =>
+    loading.value
+    || Boolean(
+      inlineKind.value === 'html'
+      && htmlServeUrl.value
+      && serveHtmlLoading.value
+      && !serveHtmlReady.value,
+    ),
+)
+const previewLoadError = computed(() => loadError.value || serveHtmlError.value)
+const originalFileUrl = computed(() => {
+  if (objectUrl.value) return objectUrl.value
+  if (htmlServeUrl.value) return htmlServeUrl.value
+  if (!needsFetch.value) return fileUrl.value
+  return ''
+})
+const canOpenOriginal = computed(() => isLoadableUrl.value && Boolean(originalFileUrl.value))
 
 const renderedMarkdown = computed(() => {
   if (inlineKind.value !== 'code') return ''
@@ -215,6 +238,8 @@ const reset = () => {
   releaseObjectUrl()
   textContent.value = ''
   loadError.value = ''
+  serveHtmlError.value = ''
+  serveHtmlLoading.value = false
   loading.value = false
 }
 
@@ -239,14 +264,34 @@ const fallbackResponseText = (data: unknown): string => {
 const loadContent = async () => {
   const seq = ++loadSeq
   reset()
-  if (!props.open) return
+  if (!props.open) {
+    serveHtmlReady.value = false
+    serveHtmlKey.value = ''
+    return
+  }
   const kind = inlineKind.value
   // Office 交给 DocumentViewer 自己取（它已处理 blob + 渲染器懒加载）
-  if (kind === 'unsupported' || kind === 'document') return
+  if (kind === 'unsupported' || kind === 'document') {
+    serveHtmlReady.value = false
+    serveHtmlKey.value = ''
+    return
+  }
 
-  // 多文件 HTML 直接使用目录级签名 iframe，不再发冗余的 /fs/preview 请求，
-  // 也避免续签 serveUrl 时闪烁 loading 遮罩或被报错态覆盖。
-  if (kind === 'html' && htmlServeUrl.value) return
+  // 多文件 HTML 使用目录级签名 iframe。iframe 拿到 403/404 也会触发 load，
+  // 无法从跨域 sandbox 内可靠区分错误页与正常页面，所以先用一次同源校验确认凭证仍可读；
+  // 续签同一资源时保留当前 iframe，不重复闪 loading 遮罩。
+  if (kind === 'html' && htmlServeUrl.value) {
+    if (isSameOriginManagedUrl(htmlServeUrl.value)) {
+      void verifyServeHtml(seq)
+    } else {
+      serveHtmlKey.value = serveHtmlResourceKey(htmlServeUrl.value)
+      serveHtmlReady.value = true
+      serveHtmlLoading.value = false
+    }
+    return
+  }
+  serveHtmlReady.value = false
+  serveHtmlKey.value = ''
 
   // data: URL 与跨域外部 http(s) 地址直接交给浏览器原生加载（避免无谓请求或 CORS 报错）
   if (isDataUrl.value || isExternalHttpUrl.value) return
@@ -310,12 +355,65 @@ const loadContent = async () => {
   }
 }
 
+const serveHtmlResourceKey = (url: string): string => {
+  const matched = url.match(/^\/api\/v1\/chat\/fs\/serve\/[^/]+\/[^/]+\/(.+)$/)
+  return matched ? matched[1]! : url
+}
+
+const verifyServeHtml = async (seq: number) => {
+  const url = htmlServeUrl.value
+  if (!url) return
+  const key = serveHtmlResourceKey(url)
+  const keepReady = serveHtmlReady.value && serveHtmlKey.value === key
+  if (!keepReady) {
+    serveHtmlReady.value = false
+    serveHtmlLoading.value = true
+  } else {
+    serveHtmlLoading.value = false
+  }
+  serveHtmlError.value = ''
+
+  const controller = new AbortController()
+  abortController = controller
+  try {
+    await axios.get(url, {
+      responseType: 'arraybuffer',
+      transformResponse: [(data) => data],
+      signal: controller.signal,
+      headers: PREVIEW_AUTH_HEADERS,
+    })
+    if (seq !== loadSeq || !props.open) return
+    serveHtmlKey.value = key
+    serveHtmlReady.value = true
+    serveHtmlError.value = ''
+  } catch (error: any) {
+    const canceled = error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED'
+    if (canceled || seq !== loadSeq || !props.open) return
+    const detail = await readErrorDetail(error?.response?.data)
+    if (seq !== loadSeq || !props.open) return
+    serveHtmlReady.value = false
+    serveHtmlKey.value = ''
+    serveHtmlError.value = detail || error?.message || '预览页面加载失败，请重试'
+  } finally {
+    if (seq === loadSeq) {
+      serveHtmlLoading.value = false
+      if (abortController === controller) abortController = null
+    }
+  }
+}
+
+const handleServeHtmlFrameError = () => {
+  if (!htmlServeUrl.value) return
+  serveHtmlReady.value = false
+  serveHtmlError.value = '预览页面加载失败，请重试'
+}
+
 const close = () => emit('close')
 
 const openInNewTab = () => {
   if (!isLoadableUrl.value) return
-  // blob: 地址在同源下能直接打开；/api/** 不行（没带鉴权头），此时按钮不显示
-  const url = objectUrl.value || fileUrl.value
+  // blob: 或已校验的签名 HTML 地址可直接打开；裸 /api/** 没带鉴权头，此时按钮不显示
+  const url = originalFileUrl.value
   if (!url) return
   window.open(url, '_blank', 'noopener')
 }
@@ -414,7 +512,7 @@ onBeforeUnmount(() => {
             {{ filename }}
           </span>
           <button
-            v-if="isLoadableUrl && (objectUrl || !needsFetch)"
+            v-if="canOpenOriginal"
             type="button"
             class="hidden h-7 items-center gap-1 rounded-md border border-gray-200 bg-white px-2 text-[11px] font-semibold text-slate-600 transition-colors hover:border-primary/30 hover:text-primary md:inline-flex"
             title="在新窗口打开原文件"
@@ -444,15 +542,15 @@ onBeforeUnmount(() => {
         </header>
 
         <div class="relative min-h-0 flex-1 bg-slate-50">
-          <div v-if="loading" class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-slate-50/80 text-slate-400">
+          <div v-if="previewLoading" class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-slate-50/80 text-slate-400">
             <ArrowPathIcon class="h-5 w-5 animate-spin" />
             <span class="text-xs font-semibold">加载中…</span>
           </div>
 
-          <div v-else-if="loadError" class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+          <div v-else-if="previewLoadError" class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
             <ExclamationTriangleIcon class="h-9 w-9 text-amber-400" />
             <p class="text-sm font-semibold text-slate-600">文件加载失败</p>
-            <p class="max-w-md break-words text-xs leading-relaxed text-slate-400">{{ loadError }}</p>
+            <p class="max-w-md break-words text-xs leading-relaxed text-slate-400">{{ previewLoadError }}</p>
             <button
               type="button"
               class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:border-primary/30 hover:text-primary"
@@ -490,12 +588,13 @@ onBeforeUnmount(() => {
           <template v-else-if="inlineKind === 'html'">
             <!-- 目录级签名 iframe：相对引用由浏览器按入口页目录解析，CSS / JS 随 HTML 一起加载 -->
             <iframe
-              v-if="htmlServeUrl"
+              v-if="htmlServeUrl && serveHtmlReady"
               :key="htmlServeUrl"
               :src="htmlServeUrl"
               sandbox="allow-scripts allow-forms allow-modals allow-popups"
               class="h-full w-full border-none bg-white"
               :title="filename"
+              @error="handleServeHtmlFrameError"
             />
             <iframe
               v-else

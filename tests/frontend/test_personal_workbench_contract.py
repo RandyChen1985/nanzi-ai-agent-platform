@@ -758,7 +758,7 @@ def test_workbench_template_confirm_and_copy_contract():
 def test_workbench_local_draft_recovery_contract():
     layout = _read("frontend/src/composables/useWorkbenchLayout.ts")
     page = _read("frontend/src/views/PersonalWorkbench.vue")
-    assert "LOCAL_DRAFT_KEY_PREFIX" in layout
+    assert "workbenchDraftStorageKey" in layout
     assert "localStorage.setItem(key, JSON.stringify(payload))" in layout
     assert "readLocalDraft()" in layout
     assert "const hasRecoverableDraft = computed(() => Boolean(localDraft.value))" in layout
@@ -824,7 +824,8 @@ def test_workbench_review_regression_guards_contract():
     # 草稿与 JSON 导入共用结构校验；草稿 key 不再落到 anonymous，并纳入登出清理。
     assert "validateWorkbenchViewsForRestore" in layout and "validateWorkbenchViewsForRestore" in page
     assert '"/api/portal/workbench/layout/validate"' in page
-    assert "if (id === null || id === undefined || String(id).trim() === \"\") return null" in layout
+    assert "resolveWorkbenchDraftWriteTarget(draftOwnerId, currentUserId.value)" in layout
+    assert "workbenchDraftStorageKey(ownerId)" in layout
     assert "nanzi:workbench-edit-draft:v1:" in cleanup
     assert "if (viewIds.has(view.id)) return" in validator
     assert "if (widgetIds.has(widget.id)) return" in validator
@@ -957,6 +958,8 @@ def test_workbench_batch_d_security_race_and_modal_boundaries_contract():
     # useWorkbenchLayout 卸载守卫、userId 水合草稿补读、rollbackUnsavedLayout 统一指纹
     assert "if (userInfo.value && !layoutLoadFailed.value)" in layout
     assert "if (!prev && next && !editing.value)" in layout
+    assert "flushLocalDraftForIdentitySwitch" in layout
+    assert "invalidateForIdentityChange" in layout
     assert "const current = layoutFingerprint(" in layout
     assert "const sent = layoutFingerprint(" in layout
 
@@ -1004,3 +1007,39 @@ def test_workbench_round2_review_restore_and_draft_cleanup_contract():
     save_edit_start = layout.index("const saveEditMode = async")
     save_edit_block = layout[save_edit_start : save_edit_start + 600]
     assert "stripPersonalDraftConfig(layout.value.views)" in save_edit_block
+
+
+def test_workbench_layout_invalidates_disposed_and_identity_changed_responses():
+    layout = _read("frontend/src/composables/useWorkbenchLayout.ts")
+
+    scope_start = layout.index("onScopeDispose(() => {")
+    scope_block = layout[scope_start : scope_start + 900]
+    assert "scopeDisposed = true" in scope_block
+    assert "loadSeq += 1" in scope_block
+    assert "persistSeq += 1" in scope_block
+
+    load_start = layout.index("const loadLayout = async () => {")
+    load_block = layout[load_start : load_start + 1800]
+    assert "scopeDisposed || lifecycleAbandoned" in load_block
+    assert "requestIdentity" in load_block
+
+    save_start = layout.index("async function persistLayoutNow(")
+    save_block = layout[save_start : save_start + 2400]
+    assert "if (lifecycleAbandoned) return \"superseded\"" in save_block
+    assert "if (!hasCurrentLayoutIdentity())" in save_block
+    assert "identityMismatchMessage()" in save_block
+
+    invalidate_start = layout.index("function invalidateForIdentityChange()")
+    invalidate_block = layout[invalidate_start : invalidate_start + 800]
+    assert "loadSeq += 1" in invalidate_block
+    assert "persistSeq += 1" in invalidate_block
+    assert "layoutEpoch += 1" in invalidate_block
+
+
+def test_workbench_conflict_rolls_back_non_editing_optimistic_layout():
+    layout = _read("frontend/src/composables/useWorkbenchLayout.ts")
+
+    conflict_start = layout.index("if (err?.response?.status === 409)")
+    conflict_block = layout[conflict_start : conflict_start + 1100]
+    assert "rollbackUnsavedLayout(payloadViews, payloadActiveId, payloadDefaultViewId ?? null)" in conflict_block
+    assert "pendingPersistTasks <= 1" in conflict_block

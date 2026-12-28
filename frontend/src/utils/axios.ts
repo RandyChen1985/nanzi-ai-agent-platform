@@ -6,10 +6,13 @@ import axios from 'axios'
 import type { AxiosError, InternalAxiosRequestConfig } from 'axios'
 import { clearUserScopedStorage } from './sessionCleanup'
 import {
+  isStaleAuthRequest,
   isEmbeddedAuthContext,
   markAuthExpired,
+  markStaleAuthError,
   redirectToLoginOnce,
   shouldIgnoreAuthInvalidation,
+  stampAuthEpoch,
 } from './authSessionEvents'
 
 // 创建 axios instance
@@ -25,6 +28,8 @@ const instance = axios.create({
 // 请求拦截器
 instance.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
+    // 记录请求发起时的认证代次；重新登录/换票后，旧代次迟到的 401 会被识别并跳过全局失效处理。
+    stampAuthEpoch(config)
     // FormData 必须由浏览器自动带 multipart boundary；全局 application/json 会导致 file 字段丢失
     if (config.data instanceof FormData && config.headers) {
       delete config.headers['Content-Type']
@@ -54,6 +59,11 @@ instance.interceptors.response.use(
       
       switch (status) {
         case 401:
+          if (isStaleAuthRequest(error.config)) {
+            markStaleAuthError(error)
+            console.warn("[Auth] 401 from stale auth epoch ignored.");
+            break;
+          }
           if (shouldIgnoreAuthInvalidation(error.config)) {
             console.warn("[Auth] 401 unauthorized suppressed for probe request.");
             break;

@@ -1,11 +1,12 @@
-import { onBeforeUnmount, onMounted, reactive } from "vue"
+import { inject, onBeforeUnmount, onMounted, reactive, watch } from "vue"
 import axios from "@/utils/axios"
 import { useUser } from "@/composables/useUser"
-import type {
-  WorkbenchFocusState,
-  WorkbenchMilestoneItem,
-  WorkbenchNoteItem,
-  WorkbenchPersonalStatePayload,
+import {
+  WORKBENCH_REFRESH_TOKEN_KEY,
+  type WorkbenchFocusState,
+  type WorkbenchMilestoneItem,
+  type WorkbenchNoteItem,
+  type WorkbenchPersonalStatePayload,
 } from "@/types/workbench"
 
 const PERSONAL_STATE_URL = "/api/portal/workbench/personal-state"
@@ -431,6 +432,14 @@ function getOrCreatePersonalState(widgetId: string): WorkbenchPersonalState {
 export function useWorkbenchPersonalState(widgetId: string): WorkbenchPersonalState {
   const state = getOrCreatePersonalState(widgetId)
   let lastRefreshAt = 0
+  const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)
+
+  if (refreshToken) {
+    watch(refreshToken, () => {
+      lastRefreshAt = Date.now()
+      void state.load()
+    })
+  }
 
   const triggerAutoRefresh = () => {
     const now = Date.now()

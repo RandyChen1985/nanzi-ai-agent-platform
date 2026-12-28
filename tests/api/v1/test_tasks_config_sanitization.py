@@ -91,3 +91,58 @@ async def test_sanitize_task_config_still_rejects_changed_invalid_approval_mode_
             )
         assert exc.value.status_code == 400
         assert "approval_mode" in str(exc.value.detail)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing_mode", ["ask", "deny", "allow", "unattended"])
+async def test_sanitize_task_config_preserves_existing_approval_mode_when_omitted_on_patch(
+    existing_mode,
+):
+    """整包 PATCH 省略 approval_mode 时不能把已有安全档位静默删成新默认。"""
+    db = AsyncMock()
+    owner = {"user_id": 1, "role": "user"}
+
+    result = await _sanitize_task_config(
+        db,
+        owner,
+        {"model": "m2"},
+        existing_config={"approval_mode": existing_mode, "model": "m1"},
+    )
+
+    assert result["approval_mode"] == existing_mode
+    assert result["model"] == "m2"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("submitted", [None, "", "   "])
+async def test_sanitize_task_config_explicit_blank_approval_mode_resets_existing(submitted):
+    db = AsyncMock()
+    owner = {"user_id": 1, "role": "user"}
+
+    result = await _sanitize_task_config(
+        db,
+        owner,
+        {"approval_mode": submitted, "model": "m2"},
+        existing_config={"approval_mode": "ask", "model": "m1"},
+    )
+
+    assert "approval_mode" not in result
+    assert result["model"] == "m2"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_raw", ["bogus", False, 0])
+async def test_sanitize_task_config_omitted_patch_converges_existing_legacy_dirty_mode(
+    legacy_raw,
+):
+    db = AsyncMock()
+    owner = {"user_id": 1, "role": "user"}
+
+    result = await _sanitize_task_config(
+        db,
+        owner,
+        {"model": "m2"},
+        existing_config={"approval_mode": legacy_raw, "model": "m1"},
+    )
+
+    assert result["approval_mode"] == "ask"

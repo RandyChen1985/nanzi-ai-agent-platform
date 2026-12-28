@@ -36,7 +36,7 @@ def test_history_entry_only_for_team_files():
     # 条件必须是「属于团队空间」，且只在文件分支（目录没有版本）
     idx = entries.index("entry('file-versions', '历史版本', 'file-versions')")
     guard = entries[max(0, idx - 300) : idx]
-    assert "ctx.teamSpaceId" in guard, "缺少团队空间判定，私有工作区也会出现该入口"
+    assert "isTeamScoped" in guard, "缺少团队空间判定，私有工作区也会出现该入口"
     # 目录分支不能有这个条目：在 isDir 的 return 里不该出现
     dir_return = entries.split("if (isDir) {", 1)[1].split("}", 1)[0]
     assert "file-versions" not in dir_return

@@ -1,7 +1,8 @@
-"""宿主工具 ``apply_team_patch``：沙箱草稿的 diff 提交入口。
+"""宿主工具 ``apply_team_patch``：团队文本文件草稿的 diff 提交入口。
 
-沙箱里的团队目录是只读视图；模型在自己的工作区改好草稿后，用 ``diff -u`` 生成
-补丁，再由这个宿主工具带 ``base_sha256`` 提交。权限、写互斥、备份与原子写全部在宿主完成。
+模型在自己的可写工作区改好草稿后，用当前可用的 diff 能力生成补丁，再由这个宿主工具带
+``base_sha256`` 提交；不要用 Bash 直接写团队目录（是否提供只读视图取决于运行时）。
+权限、写互斥、备份与原子写全部在宿主完成。
 设计见 ``docs/superpowers/specs/2026-12-26-team-space-draft-patch-edit-design.md``。
 """
 from __future__ import annotations
@@ -12,6 +13,7 @@ import logging
 import os
 import re
 import stat
+from contextlib import contextmanager
 from typing import Annotated, Any
 
 from pydantic import Field
@@ -39,6 +41,20 @@ _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _OPEN_DIR_FLAGS = (
     os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 )
+
+
+@contextmanager
+def _team_patch_write_lock(normalized: str):
+    """团队写锁不可用时统一映射成可读的 ValueError（工具边界按它回给模型）。"""
+    from app.utils.team_write_guard import TeamWriteLockError, team_file_write_lock
+
+    try:
+        with team_file_write_lock(normalized):
+            yield
+    except TeamWriteLockError as exc:
+        raise ValueError(
+            f"写入失败：团队空间写锁不可用（{exc}），本次写入已放弃。"
+        ) from exc
 
 
 def _sha256_bytes(raw: bytes) -> str:
@@ -223,7 +239,6 @@ def _apply_team_patch_sync(
     )
     from app.utils.team_write_guard import (
         assert_team_write_target_allowed,
-        team_file_write_lock,
     )
 
     normalized = normalize_fs_path(target_path) or os.path.realpath(target_path)
@@ -332,7 +347,7 @@ def _apply_team_patch_sync(
             prune_team_file_versions,
         )
 
-        with team_file_write_lock(normalized):
+        with _team_patch_write_lock(normalized):
             try:
                 dir_fd, locked_base = _open_verified_parent_dir_fd(
                     team_root_real, normalized
@@ -512,8 +527,9 @@ async def apply_team_patch(
         Field(
             description=(
                 "要修改的团队空间文本文件（必须已存在）。接受 list_accessible_directories "
-                "给出的 backend_service_path、沙箱只读视图 /workspace/.team/<space_id>/…、"
-                "平台简写 team/<space_id|slug>/… 或 <空间名>/…。一次只能改一个文件。"
+                "给出的 backend_service_path、平台简写 team/<space_id|slug>/… 或 "
+                "<空间名>/…；若当前运行时的沙箱提供团队只读视图，也可传该只读路径。"
+                "一次只能改一个文件。"
             )
         ),
     ],
@@ -530,7 +546,9 @@ async def apply_team_patch(
         str,
         Field(
             description=(
-                "开始改草稿前原文件的 SHA-256（64 位十六进制，可在沙箱里用 sha256sum 算出）。"
+                "开始改草稿前原文件的 SHA-256（64 位十六进制；可在自己的可写工作区对原件"
+                "副本计算，例如使用当前可用的哈希工具 sha256sum / macOS shasum -a 256，"
+                "或由上游提供）。"
                 "用于检测并发修改；与当前文件不一致时工具返回 conflict，不会写入。"
             )
         ),
@@ -538,15 +556,18 @@ async def apply_team_patch(
 ) -> dict[str, Any]:
     """Apply a strict unified diff to one existing team-space text file.
 
-    典型用法（沙箱里的团队目录仍是只读视图，不能直接写）：
+    典型用法（不要用 Bash 直接写团队目录；是否提供只读视图取决于运行时）：
 
-    1. 从 ``/workspace/.team/<space_id>/…`` 把原件 ``cp`` 到自己的会话草稿区；
-    2. 用 ``sed`` / ``python`` / ``vi`` 在草稿上做片段修改；
-    3. 用 ``diff -u 原件 草稿`` 生成补丁；
-    4. 带原件的 ``sha256sum`` 调这个工具提交；成功覆盖会自动留 ``.versions`` 备份。
+    1. 用当前可用的读取能力读取原件并记录改前的 SHA-256；若运行时提供团队只读视图，
+       也可从该视图读取，不要猜测或尝试不存在的路径；
+    2. 在自己的可写草稿区准备修改后的文本（可用当前已绑定的编辑 / 文档工具）；
+    3. 使用当前可用的 diff 能力生成针对原件的 unified diff（若用命令行 diff，
+       有差异时退出码为 1 属正常）；
+    4. 带原件的 SHA-256 调这个工具提交；成功覆盖会自动留 ``.versions`` 备份。
 
     只支持已存在的团队 UTF-8 文本文件；新建、删除、重命名、二进制 / Office 文件、
-    多文件补丁请继续用现有的 Write / Edit / Office / 复制工具。若文件在草稿期间被
+    多文件补丁不在本工具支持范围；若当前绑定了 Write / Edit / Office / 复制工具，
+    请改用对应工具，未绑定时请使用当前可用的其他写入工具。若文件在草稿期间被
     别人改过，会返回 ``status="conflict"`` 且不写入，需要重新读取后重做补丁。
     """
     user_info = current_user_info()

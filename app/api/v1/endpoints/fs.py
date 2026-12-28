@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 import zipfile
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from urllib.parse import quote
 from typing import Annotated, List, Optional, Dict, Any, Literal
 from fastapi import APIRouter, HTTPException, Depends, Query, File, UploadFile
@@ -2029,6 +2030,19 @@ async def download_file(
     )
 
 
+def _fs_file_snapshot_matches(
+    current: os.stat_result, expected: os.stat_result
+) -> bool:
+    """当前目录项是否仍是预检时的同一份普通文件。"""
+    return (
+        stat_module.S_ISREG(current.st_mode)
+        and current.st_dev == expected.st_dev
+        and current.st_ino == expected.st_ino
+        and current.st_size == expected.st_size
+        and current.st_mtime_ns == expected.st_mtime_ns
+    )
+
+
 @router.put(
     "/write",
     response_model=StandardResponse[FileWriteResponse],
@@ -2070,13 +2084,37 @@ async def write_file(
     # 覆盖写必须**沿用原文件编码**：用户从 Windows 传来的 GBK CSV，编辑保存后若被悄悄
     # 写成 UTF-8，他下载回去用 Excel 双击打开又是一片乱码（Excel 只认 BOM）。
     # 同时这里顺带拿到原文，用于下面那条 fail-closed 检查。
-    def _read_original_text_sync() -> tuple[str, TextEncoding, bytes, bool, bool]:
-        with open(writable_path, "rb") as handle:
+    def _read_original_text_sync() -> (
+        tuple[str, TextEncoding, bytes, bool, bool, os.stat_result]
+    ):
+        fd = os.open(
+            writable_path,
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+        )
+        try:
+            handle = os.fdopen(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with handle:
+            # 快照必须取「读取前」的文件身份，并在同一 fd 上读完后再核对一次。
+            # 如果只取读取后的 fstat，原地写者在我们读到一半时完成写入，会把
+            # 混合正文和更新后的 stat 一起当成稳定快照，锁内复核也就形同虚设。
+            original_stat = os.fstat(handle.fileno())
             head = handle.read(ORIGINAL_TEXT_SCAN_BYTES + 1)
+            after_read_stat = os.fstat(handle.fileno())
+        if not _fs_file_snapshot_matches(after_read_stat, original_stat):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "文件在读取过程中发生了变化，已放弃本次写入；"
+                    "请刷新当前内容后重试。"
+                ),
+            )
         truncated = len(head) > ORIGINAL_TEXT_SCAN_BYTES
         head = head[:ORIGINAL_TEXT_SCAN_BYTES]
         text, encoding, lossy = decode_text_bytes(head, truncated=truncated)
-        return text, encoding, head, lossy, truncated
+        return text, encoding, head, lossy, truncated, original_stat
 
     try:
         (
@@ -2085,6 +2123,7 @@ async def write_file(
             original_head,
             original_lossy,
             original_truncated,
+            original_stat,
         ) = await run_in_threadpool(_read_original_text_sync)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"读取原文件失败: {exc}") from exc
@@ -2147,15 +2186,32 @@ async def write_file(
     if len(encoded) > MAX_WRITE_BYTES:
         raise HTTPException(status_code=400, detail="文件内容过大，超过写入上限。")
 
-    def _write_text_sync() -> os.stat_result:
+    def _write_text_sync(
+        expected_stat: Optional[os.stat_result] = None,
+    ) -> os.stat_result:
         # 原子覆写（同目录临时文件 + os.replace）：避免磁盘满、IO 异常或并发读时，
         # 原地 `open(..., "wb")` 截断导致原文件永久清零或读到半截内容。
         parent_dir = os.path.dirname(writable_path)
         existing_mode: Optional[int] = None
         try:
-            existing_mode = stat_module.S_IMODE(os.stat(writable_path).st_mode)
+            current_stat = os.lstat(writable_path)
+        except FileNotFoundError as exc:
+            if expected_stat is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="文件在写入前已被删除或移动，已放弃本次写入。",
+                ) from exc
         except OSError:
-            existing_mode = None
+            current_stat = None
+        else:
+            if expected_stat is not None and not _fs_file_snapshot_matches(
+                current_stat, expected_stat
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="文件在写入前已发生变化，已放弃本次写入；请刷新后重试。",
+                )
+            existing_mode = stat_module.S_IMODE(current_stat.st_mode)
         tmp_path = ""
         try:
             with tempfile.NamedTemporaryFile(
@@ -2168,13 +2224,32 @@ async def write_file(
                 tmp_path = tmp_handle.name
                 tmp_handle.write(encoded)
                 tmp_handle.flush()
+                os.fsync(tmp_handle.fileno())
             if existing_mode is not None:
                 try:
                     os.chmod(tmp_path, existing_mode)
                 except OSError:
                     pass
+            if expected_stat is not None:
+                try:
+                    current_before_replace = os.lstat(writable_path)
+                except FileNotFoundError as exc:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="文件在写入前已被删除或移动，已放弃本次写入。",
+                    ) from exc
+                if not _fs_file_snapshot_matches(
+                    current_before_replace, expected_stat
+                ):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="文件在写入前已发生变化，已放弃本次写入；请刷新后重试。",
+                    )
             os.replace(tmp_path, writable_path)
             tmp_path = ""
+            from app.utils.team_write_guard import fsync_directory
+
+            fsync_directory(parent_dir)
             return os.stat(writable_path)
         finally:
             if tmp_path:
@@ -2190,29 +2265,107 @@ async def write_file(
             VersionSourceChangedError,
             VersionsPathError,
             backup_team_file_before_overwrite,
+            prune_team_file_versions,
         )
-        from app.utils.team_write_guard import team_file_write_lock
+        from app.utils.team_write_guard import (
+            TeamWriteLockError,
+            team_file_write_lock,
+        )
 
         def _backup_and_write_team_sync() -> os.stat_result:
-            with team_file_write_lock(writable_path):
-                try:
-                    backup_team_file_before_overwrite(writable_path)
-                except VersionSourceChangedError as exc:
-                    raise HTTPException(
-                        status_code=409,
-                        detail=f"目标文件在备份前发生变化或为符号链接，已放弃本次写入: {exc}",
-                    ) from exc
-                except VersionsPathError as exc:
-                    raise HTTPException(status_code=403, detail=str(exc)) from exc
-                except OSError as exc:
-                    raise HTTPException(
-                        status_code=500,
-                        detail=f"无法保留覆盖前的历史副本，已放弃本次写入: {exc}",
-                    ) from exc
-                try:
-                    return _write_text_sync()
-                except OSError as exc:
-                    raise HTTPException(status_code=500, detail=f"写入文件失败: {exc}") from exc
+            try:
+                with team_file_write_lock(writable_path):
+                    # 锁内复核：预检阶段读到的文件必须仍是同一份普通文件，且内容未被
+                    # 其他写者改动。已删除 / 已改名 / 被替换成另一种类型时返回 409，
+                    # 不能因为备份返回 None 就重新创建文件（复活已删除文件）。
+                    try:
+                        current_stat = os.lstat(writable_path)
+                    except FileNotFoundError as exc:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="目标文件已被删除或移动，已放弃本次写入；请刷新后重试。",
+                        ) from exc
+                    except OSError as exc:
+                        raise HTTPException(
+                            status_code=409,
+                            detail=f"无法复核目标文件状态，已放弃本次写入: {exc}",
+                        ) from exc
+                    if not _fs_file_snapshot_matches(current_stat, original_stat):
+                        raise HTTPException(
+                            status_code=409,
+                            detail=(
+                                "文件在打开后被其他操作修改，已放弃本次写入；"
+                                "请刷新当前内容后重试。"
+                            ),
+                        )
+                    backup_path: Optional[str] = None
+                    try:
+                        backup_path = backup_team_file_before_overwrite(
+                            writable_path,
+                            prune=False,
+                            expected_stat=current_stat,
+                        )
+                        if not backup_path:
+                            raise HTTPException(
+                                status_code=500,
+                                detail="无法保留覆盖前的历史副本，已放弃本次写入。",
+                            )
+                    except VersionSourceChangedError as exc:
+                        raise HTTPException(
+                            status_code=409,
+                            detail=f"目标文件在备份前发生变化或为符号链接，已放弃本次写入: {exc}",
+                        ) from exc
+                    except VersionsPathError as exc:
+                        raise HTTPException(status_code=403, detail=str(exc)) from exc
+                    except OSError as exc:
+                        raise HTTPException(
+                            status_code=500,
+                            detail=f"无法保留覆盖前的历史副本，已放弃本次写入: {exc}",
+                        ) from exc
+                    try:
+                        written = _write_text_sync(expected_stat=current_stat)
+                    except BaseException as exc:
+                        # 写入在 replace 前失败：目标未变，本次新建的重复备份应当
+                        # 回收；若目标已被其他写者改动，则保留备份作为唯一旧内容。
+                        try:
+                            target_now = os.lstat(writable_path)
+                            target_unchanged = _fs_file_snapshot_matches(
+                                target_now, current_stat
+                            )
+                        except OSError:
+                            target_unchanged = False
+                        if target_unchanged:
+                            try:
+                                os.unlink(backup_path)
+                            except OSError:
+                                logger.warning(
+                                    "[fs/write] 清理失败写入的新建历史副本失败: %s",
+                                    backup_path,
+                                    exc_info=True,
+                                )
+                        if isinstance(exc, OSError):
+                            raise HTTPException(
+                                status_code=500,
+                                detail=f"写入文件失败: {exc}",
+                            ) from exc
+                        raise
+                    try:
+                        prune_team_file_versions(
+                            writable_path,
+                            protect={os.path.basename(backup_path)},
+                        )
+                    except Exception:  # noqa: BLE001 - 清理失败不影响已成功的写入
+                        logger.warning(
+                            "[fs/write] 写入成功但清理团队文件旧历史失败: %s",
+                            writable_path,
+                            exc_info=True,
+                        )
+                    return written
+            except TeamWriteLockError as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"团队空间写锁不可用，已中止本次写入: {exc}",
+                ) from exc
 
         stat = await run_in_threadpool(_backup_and_write_team_sync)
     else:
@@ -2455,6 +2608,7 @@ async def restore_file_version(
         VersionsPathError,
         restore_file_version as _restore,
     )
+    from app.utils.team_write_guard import TeamWriteLockError
 
     normalized = _require_team_version_target(body.path, user_info, need_write=True)
     try:
@@ -2469,6 +2623,11 @@ async def restore_file_version(
         # 回滚中途的磁盘失败必须报 500：报 404 会让用户以为「历史被清理了」，
         # 而真实原因是写不进去（磁盘满 / 权限 / 并发删除）。
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except TeamWriteLockError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"团队空间写锁不可用，已中止本次回滚: {exc}",
+        ) from exc
     except VersionsPathError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _invalidate_usage_cache(normalized)
@@ -2536,19 +2695,13 @@ async def create_fs_entry(
             )
 
     try:
-        if body.kind == "dir":
-            os.makedirs(target, exist_ok=False)
-        else:
-            ext = os.path.splitext(name)[1].lower()
-            if ext and not _is_previewable_text_file(name):
-                raise HTTPException(status_code=400, detail="不支持创建该类型的文件。")
-            encoded = body.content.encode("utf-8")
-            if len(encoded) > MAX_WRITE_BYTES:
-                raise HTTPException(status_code=400, detail="文件内容过大，超过写入上限。")
-            # 使用排他创建模式 "x"：消除 lexists 与 open 之间因 await 产生的 TOCTOU 静默覆盖
-            with open(target, "x", encoding="utf-8", newline="") as handle:
-                handle.write(body.content)
-        stat = os.stat(target)
+        stat = await run_in_threadpool(
+            _create_fs_entry_locked_sync,
+            target,
+            body.kind,
+            body.content,
+            name,
+        )
     except HTTPException:
         raise
     except FileExistsError as exc:
@@ -3743,45 +3896,21 @@ async def rename_fs_entry(
     await _assert_team_entry_mutable(source, user_info, db, is_dir=is_dir_entry)
     await _assert_team_destination_writable(target, user_info, db, is_dir=is_dir_entry)
 
-    from app.utils.fs_versions import relocate_team_versions, rollback_relocated_versions
-
     try:
-        # 排他落位：`lexists` 与真正的改名之间不能留下「覆盖同名条目」的窗口（review H6）。
-        await run_in_threadpool(
-            _move_entry_exclusive_sync, source, os.path.dirname(source), new_name
+        # 写锁内完成排他落位与历史副本迁移；历史迁移失败时 helper 会回退条目移动。
+        moved_versions = await run_in_threadpool(
+            _move_entry_with_versions_sync,
+            source,
+            os.path.dirname(source),
+            new_name,
+            is_dir=is_dir_entry,
+            is_symlink=is_symlink_entry,
         )
         stat = os.lstat(target) if os.path.islink(target) else os.stat(target)
     except FileExistsError as exc:
         raise HTTPException(status_code=409, detail="目标名称已存在。") from exc
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"重命名失败: {exc}") from exc
-
-    # 历史副本跟着条目一起改名（软链条目跳过，绝不联动目标文件的历史副本）。
-    moved_versions: list[tuple[str, str]] = []
-    if not is_symlink_entry:
-        try:
-            moved_versions = await run_in_threadpool(
-                relocate_team_versions, source, target, is_dir=is_dir_entry
-            )
-        except OSError as exc:
-            try:
-                await run_in_threadpool(
-                    _move_entry_exclusive_sync,
-                    target,
-                    os.path.dirname(source),
-                    os.path.basename(source),
-                )
-            except OSError:
-                logger.warning(
-                    "[fs] 历史副本迁移失败后的改名回退也失败，请人工处理: %s -> %s",
-                    target,
-                    source,
-                    exc_info=True,
-                )
-            raise HTTPException(
-                status_code=500,
-                detail=f"重命名失败：历史版本同步失败，已回退本次改名: {exc}",
-            ) from exc
 
     if team_scope:
         space_id, old_rel, owner_user_id = team_scope
@@ -3808,19 +3937,14 @@ async def rename_fs_entry(
                 # 授权迁移失败就把文件系统改名回退：留着「新目录名 + 旧授权路径」比
                 # 直接失败更糟——成员看不到任何报错，只是突然失去访问。
                 await db.rollback()
-                try:
-                    await run_in_threadpool(
-                        _move_entry_exclusive_sync,
-                        target,
-                        os.path.dirname(source),
-                        os.path.basename(source),
-                    )
-                except OSError:
-                    logger.warning(
-                        "[fs] 重命名回退失败，请人工处理: %s -> %s", target, source, exc_info=True
-                    )
-                if moved_versions:
-                    await run_in_threadpool(rollback_relocated_versions, moved_versions)
+                await run_in_threadpool(
+                    _revert_entry_move_sync,
+                    target,
+                    os.path.dirname(source),
+                    os.path.basename(source),
+                    moved_versions,
+                    is_dir=is_dir_entry,
+                )
                 if isinstance(exc, HTTPException):
                     raise
                 raise HTTPException(
@@ -3974,6 +4098,376 @@ def _move_entry_exclusive_sync(src: str, dest_dir: str, basename: str) -> str:
     return target
 
 
+@contextmanager
+def _team_entry_locked(paths: List[str], *, is_dir: bool):
+    """为团队条目的文件系统操作加写锁；非团队路径不加锁。"""
+    from app.utils.team_write_guard import (
+        TeamWriteLockError,
+        team_all_files_write_lock,
+        team_files_write_lock,
+    )
+
+    relevant = [path for path in paths if path]
+    if not relevant or not any(is_team_fs_path(path) for path in relevant):
+        with nullcontext():
+            yield
+        return
+    try:
+        lock_ctx = (
+            team_all_files_write_lock()
+            if is_dir
+            else team_files_write_lock(relevant)
+        )
+        with lock_ctx:
+            yield
+    except TeamWriteLockError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"团队空间写锁不可用，已中止本次操作: {exc}",
+        ) from exc
+
+
+@asynccontextmanager
+async def _team_entry_locked_async(paths: List[str], *, is_dir: bool):
+    """异步版本的结构写锁；仅团队路径加锁，锁不可用时返回 503。"""
+    from app.utils.team_write_guard import (
+        TeamWriteLockError,
+        team_all_files_write_lock_async,
+        team_files_write_lock_async,
+    )
+
+    relevant = [path for path in paths if path]
+    if not relevant or not any(is_team_fs_path(path) for path in relevant):
+        yield
+        return
+    try:
+        lock_ctx = (
+            team_all_files_write_lock_async()
+            if is_dir
+            else team_files_write_lock_async(relevant)
+        )
+        async with lock_ctx:
+            yield
+    except TeamWriteLockError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"团队空间写锁不可用，已中止本次操作: {exc}",
+        ) from exc
+
+
+def _move_entry_with_versions_sync(
+    source: str,
+    target_dir: str,
+    new_name: str,
+    *,
+    is_dir: bool,
+    is_symlink: bool,
+) -> list[tuple[str, str]]:
+    """在写锁内完成「移动条目 + 迁移团队历史副本」；历史迁移失败时回退条目移动。"""
+    from app.utils.fs_versions import relocate_team_versions
+
+    target = os.path.normpath(os.path.join(target_dir, new_name))
+    with _team_entry_locked([source, target], is_dir=is_dir):
+        _move_entry_exclusive_sync(source, target_dir, new_name)
+        if is_symlink:
+            return []
+        try:
+            return relocate_team_versions(source, target, is_dir=is_dir)
+        except OSError:
+            try:
+                _move_entry_exclusive_sync(
+                    target, os.path.dirname(source), os.path.basename(source)
+                )
+            except OSError:
+                logger.warning(
+                    "[fs] 历史副本迁移失败后的条目回退也失败，请人工处理: %s -> %s",
+                    target,
+                    source,
+                    exc_info=True,
+                )
+            raise
+
+
+def _revert_entry_move_sync(
+    target: str,
+    original_dir: str,
+    original_name: str,
+    moved_versions: list[tuple[str, str]],
+    *,
+    is_dir: bool,
+) -> None:
+    """授权迁移失败后的回退：在写锁内把条目与历史副本搬回原位（best-effort）。"""
+    from app.utils.fs_versions import rollback_relocated_versions
+
+    source = os.path.normpath(os.path.join(original_dir, original_name))
+    try:
+        with _team_entry_locked([target, source], is_dir=is_dir):
+            _move_entry_exclusive_sync(target, original_dir, original_name)
+            if moved_versions:
+                rollback_relocated_versions(moved_versions)
+    except Exception:  # noqa: BLE001 - 回退失败不能掩盖原始异常
+        logger.warning(
+            "[fs] 改名/移动回退失败，请人工处理: %s -> %s",
+            target,
+            source,
+            exc_info=True,
+        )
+
+
+def _trash_entry_with_versions_sync(
+    source: str,
+    trash_dir: str,
+    trashed_name: str,
+    *,
+    is_dir: bool,
+    is_symlink: bool,
+) -> bool:
+    """在写锁内把条目隔离历史副本并移入回收站；失败时回退历史隔离。"""
+    from app.utils.fs_versions import (
+        archive_versions_for_trash,
+        restore_versions_from_trash,
+    )
+
+    target = os.path.normpath(os.path.join(trash_dir, trashed_name))
+    original_name = os.path.basename(source)
+    with _team_entry_locked([source, target], is_dir=is_dir):
+        archived = False
+        if not is_symlink:
+            archived = archive_versions_for_trash(
+                source,
+                trash_dir,
+                trashed_name,
+                is_dir=is_dir,
+            )
+        try:
+            shutil.move(source, target)
+        except OSError:
+            if archived:
+                try:
+                    restore_versions_from_trash(
+                        trash_dir,
+                        trashed_name,
+                        source,
+                        is_dir=is_dir,
+                        original_name=original_name,
+                    )
+                except OSError:
+                    logger.error(
+                        "[fs] 删除失败后历史副本回迁失败，请人工处理: %s",
+                        source,
+                        exc_info=True,
+                    )
+            raise
+        return archived
+
+
+def _rollback_trashed_entry_sync(
+    trashed_path: str,
+    source: str,
+    trash_dir: str,
+    trashed_name: str,
+    *,
+    is_dir: bool,
+    archived_versions: bool,
+) -> None:
+    """数据库失败后的删除回滚：在写锁内把条目与历史副本搬回原位（best-effort）。"""
+    from app.utils.fs_versions import restore_versions_from_trash
+
+    try:
+        with _team_entry_locked([source, trashed_path], is_dir=is_dir):
+            try:
+                shutil.move(trashed_path, source)
+            except OSError:
+                logger.error(
+                    "[fs] 删除回滚条目失败，请人工处理: %s -> %s",
+                    trashed_path,
+                    source,
+                    exc_info=True,
+                )
+            if archived_versions:
+                try:
+                    restore_versions_from_trash(
+                        trash_dir,
+                        trashed_name,
+                        source,
+                        is_dir=is_dir,
+                        original_name=os.path.basename(source),
+                    )
+                except OSError:
+                    logger.error(
+                        "[fs] 删除回滚历史副本失败，请人工处理: %s",
+                        source,
+                        exc_info=True,
+                    )
+    except Exception:  # noqa: BLE001 - 回退失败不能掩盖原始异常
+        logger.warning(
+            "[fs] 删除回滚获取写锁失败，请人工处理: %s",
+            source,
+            exc_info=True,
+        )
+
+
+def _restore_entry_with_versions_sync(
+    source: str,
+    restore_dir: str,
+    target_name: str,
+    *,
+    is_direct_trash_child: bool,
+    trash_root: str,
+    trashed_basename: str,
+    is_dir: bool,
+    is_symlink: bool,
+    original_name: str,
+) -> bool:
+    """在写锁内把回收站条目移回目标位置并回迁历史副本。"""
+    from app.utils.fs_versions import restore_versions_from_trash
+
+    target = os.path.normpath(os.path.join(restore_dir, target_name))
+    with _team_entry_locked([source, target], is_dir=is_dir):
+        _move_entry_exclusive_sync(source, restore_dir, target_name)
+        if not is_direct_trash_child or is_symlink:
+            return False
+        try:
+            return bool(
+                restore_versions_from_trash(
+                    trash_root,
+                    trashed_basename,
+                    target,
+                    is_dir=is_dir,
+                    original_name=original_name,
+                )
+            )
+        except OSError:
+            logger.warning(
+                "[fs] 历史版本回迁失败（条目已还原，历史留在回收站归档区）: %s",
+                target,
+                exc_info=True,
+            )
+            return False
+
+
+def _rollback_restored_entry_sync(
+    target: str,
+    source: str,
+    trash_root: str,
+    trashed_basename: str,
+    *,
+    is_dir: bool,
+    restored_versions: bool,
+) -> None:
+    """授权回填失败后的恢复回滚：在写锁内重新隔离历史并搬回回收站（best-effort）。"""
+    from app.utils.fs_versions import archive_versions_for_trash
+
+    try:
+        with _team_entry_locked([target, source], is_dir=is_dir):
+            if restored_versions:
+                try:
+                    archive_versions_for_trash(
+                        target,
+                        trash_root,
+                        trashed_basename,
+                        is_dir=is_dir,
+                    )
+                except OSError:
+                    logger.error(
+                        "[fs] 授权回填失败后重新隔离历史副本失败: %s",
+                        target,
+                        exc_info=True,
+                    )
+            try:
+                shutil.move(target, source)
+            except OSError:
+                logger.error(
+                    "[fs] 授权回填失败后回退回收站条目失败，请人工处理: %s -> %s",
+                    target,
+                    source,
+                    exc_info=True,
+                )
+    except Exception:  # noqa: BLE001 - 回退失败不能掩盖原始异常
+        logger.warning(
+            "[fs] 恢复回退获取写锁失败，请人工处理: %s",
+            target,
+            exc_info=True,
+        )
+
+
+def _purge_trash_entry_sync(
+    source: str,
+    trash_root: str,
+    *,
+    is_dir: bool,
+    is_trash_child: bool,
+) -> None:
+    """在写锁内彻底删除回收站条目（含归档历史与元数据）。"""
+    with _team_entry_locked([source], is_dir=is_dir):
+        _remove_path_sync(source)
+        if is_trash_child:
+            from app.utils.fs_versions import purge_archived_versions
+
+            purge_archived_versions(trash_root, os.path.basename(source))
+            _pop_trash_meta(trash_root, os.path.basename(source))
+
+
+def _empty_trash_locked_sync(trash_dir: str) -> int:
+    """清空回收站；团队回收站按目录结构操作锁全部条带。"""
+    with _team_entry_locked([trash_dir], is_dir=True):
+        return _empty_trash_sync(trash_dir)
+
+
+def _create_fs_entry_locked_sync(
+    target: str,
+    kind: str,
+    content: str,
+    name: str,
+) -> os.stat_result:
+    """新建条目：写入锁内排他创建并落盘；新建目录则锁全部条带防止结构竞态。"""
+    from app.utils.team_write_guard import fsync_directory
+
+    parent = os.path.dirname(target) or "."
+    with _team_entry_locked([target], is_dir=(kind == "dir")):
+        if kind == "dir":
+            os.makedirs(target, exist_ok=False)
+        else:
+            ext = os.path.splitext(name)[1].lower()
+            if ext and not _is_previewable_text_file(name):
+                raise HTTPException(status_code=400, detail="不支持创建该类型的文件。")
+            encoded = content.encode("utf-8")
+            if len(encoded) > MAX_WRITE_BYTES:
+                raise HTTPException(status_code=400, detail="文件内容过大，超过写入上限。")
+            # 使用排他创建模式 "x"：消除 lexists 与 open 之间因 await 产生的 TOCTOU 静默覆盖
+            with open(target, "x", encoding="utf-8", newline="") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+        fsync_directory(parent)
+        return os.stat(target)
+
+
+def _extract_archive_locked_sync(
+    archive_path: str,
+    target_dir: str,
+    subdir: Optional[str],
+    *,
+    max_total_bytes: int,
+    max_entries: int,
+    blocked_first_segments: tuple[str, ...],
+    can_write_path: Any,
+):
+    """团队解压按目录结构写锁执行：期间禁止改名/删除及覆盖写，防半成品被人替换。"""
+    from app.services.workspace_archive import extract_archive
+
+    with _team_entry_locked([target_dir], is_dir=True):
+        return extract_archive(
+            archive_path,
+            target_dir,
+            subdir,
+            max_total_bytes=max_total_bytes,
+            max_entries=max_entries,
+            blocked_first_segments=blocked_first_segments,
+            can_write_path=can_write_path,
+        )
+
+
 @router.post(
     "/delete-entry",
     response_model=StandardResponse[FileDeleteResponse],
@@ -4016,69 +4510,34 @@ async def delete_fs_entry(
     # 软链条目不参与团队授权暂存与历史版本隔离，绝不联动目标空间的 DB/版本。
     team_scope = None if is_symlink_entry else await _resolve_team_grant_scope(db, source, user_info)
 
-    from app.utils.fs_versions import (
-        archive_versions_for_trash,
-        restore_versions_from_trash,
-    )
-
     # 先完成磁盘版本隔离与条目搬移，再对空间行加 FOR UPDATE 锁摘除授权：
     # ① 避免大目录搬运期间长时间占用空间行锁阻塞并发授权；
     # ② 搬运窗口内若有并发新写入的授权也会在加锁后被一并捕获暂存，杜绝孤儿授权。
-    archived_versions = False
-    if not is_symlink_entry:
-        try:
-            archived_versions = await run_in_threadpool(
-                archive_versions_for_trash,
-                source,
-                trash_dir,
-                trashed_name,
-                is_dir=is_dir_entry,
-            )
-        except OSError as exc:
-            raise HTTPException(
-                status_code=500, detail=f"删除失败：历史版本隔离失败: {exc}"
-            ) from exc
-
     try:
-        await run_in_threadpool(shutil.move, source, trashed_path)
+        archived_versions = await run_in_threadpool(
+            _trash_entry_with_versions_sync,
+            source,
+            trash_dir,
+            trashed_name,
+            is_dir=is_dir_entry,
+            is_symlink=is_symlink_entry,
+        )
     except OSError as exc:
-        if archived_versions:
-            await run_in_threadpool(
-                restore_versions_from_trash,
-                trash_dir,
-                trashed_name,
-                source,
-                is_dir=is_dir_entry,
-                original_name=basename,
-            )
-        raise HTTPException(status_code=500, detail=f"删除失败: {exc}") from exc
+        raise HTTPException(
+            status_code=500,
+            detail=f"删除失败：历史版本隔离或条目搬移失败: {exc}",
+        ) from exc
 
     async def _rollback_trashed_files() -> None:
-        try:
-            await run_in_threadpool(shutil.move, trashed_path, source)
-        except OSError:
-            logger.error(
-                "[fs] 删除回滚条目失败，请人工处理: %s -> %s",
-                trashed_path,
-                source,
-                exc_info=True,
-            )
-        if archived_versions:
-            try:
-                await run_in_threadpool(
-                    restore_versions_from_trash,
-                    trash_dir,
-                    trashed_name,
-                    source,
-                    is_dir=is_dir_entry,
-                    original_name=basename,
-                )
-            except OSError:
-                logger.error(
-                    "[fs] 删除回滚历史副本失败，请人工处理: %s",
-                    source,
-                    exc_info=True,
-                )
+        await run_in_threadpool(
+            _rollback_trashed_entry_sync,
+            trashed_path,
+            source,
+            trash_dir,
+            trashed_name,
+            is_dir=is_dir_entry,
+            archived_versions=archived_versions,
+        )
 
     parked_grants: List[Dict[str, Any]] = []
     parked_condition = None
@@ -4266,10 +4725,20 @@ async def restore_fs_entry(
     # 也不能把条目录成 `.versions/...` 或团队保留目录而反过来污染历史与授权。
     _assert_not_team_versions_path(target)
     _assert_not_reserved_team_entry_name(restore_dir, os.path.basename(target))
+    restored_versions = False
     try:
-        # 与移动共用排他落位：`lexists` 检查与 `shutil.move` 之间不能有覆盖窗口（review H6）。
-        await run_in_threadpool(
-            _move_entry_exclusive_sync, source, restore_dir, os.path.basename(target)
+        # 写锁内完成排他落位与历史副本回迁；历史回迁失败只告警，不阻断条目恢复。
+        restored_versions = await run_in_threadpool(
+            _restore_entry_with_versions_sync,
+            source,
+            restore_dir,
+            os.path.basename(target),
+            is_direct_trash_child=is_direct_trash_child,
+            trash_root=trash_root,
+            trashed_basename=trashed_basename,
+            is_dir=is_dir_entry,
+            is_symlink=is_symlink_entry,
+            original_name=original_name,
         )
         stat = os.lstat(target) if os.path.islink(target) else os.stat(target)
     except FileExistsError as exc:
@@ -4277,29 +4746,6 @@ async def restore_fs_entry(
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"恢复失败: {exc}") from exc
     if is_direct_trash_child:
-        from app.utils.fs_versions import (
-            archive_versions_for_trash,
-            restore_versions_from_trash,
-        )
-
-        # 软链条目不回迁历史版本也不回填 DB 授权
-        restored_versions = False
-        if not is_symlink_entry:
-            try:
-                restored_versions = bool(
-                    await run_in_threadpool(
-                        restore_versions_from_trash,
-                        trash_root,
-                        trashed_basename,
-                        target,
-                        is_dir=is_dir_entry,
-                        original_name=original_name,
-                    )
-                )
-            except OSError:
-                logger.warning(
-                    "[fs] 历史版本回迁失败（条目已还原，历史留在回收站归档区）: %s", target, exc_info=True
-                )
         # 随条目一起删除的目录级授权：按**还原后的新路径**插回（目录名可能已带 _restoredN）。
         # 回填失败时同步把条目搬回回收站并重新隔离历史副本，绝不返回假 200 留下不可重试的僵尸 meta。
         parked_grants = None if is_symlink_entry else (meta or {}).get("share_grants")
@@ -4320,28 +4766,15 @@ async def restore_fs_entry(
                     )
             except Exception as exc:
                 await db.rollback()
-                if restored_versions:
-                    try:
-                        await run_in_threadpool(
-                            archive_versions_for_trash,
-                            target,
-                            trash_root,
-                            trashed_basename,
-                            is_dir=is_dir_entry,
-                        )
-                    except OSError:
-                        logger.error(
-                            "[fs] 授权回填失败后重新隔离历史副本失败: %s", target, exc_info=True
-                        )
-                try:
-                    await run_in_threadpool(shutil.move, target, source)
-                except OSError:
-                    logger.error(
-                        "[fs] 授权回填失败后回退回收站条目失败，请人工处理: %s -> %s",
-                        target,
-                        source,
-                        exc_info=True,
-                    )
+                await run_in_threadpool(
+                    _rollback_restored_entry_sync,
+                    target,
+                    source,
+                    trash_root,
+                    trashed_basename,
+                    is_dir=is_dir_entry,
+                    restored_versions=restored_versions,
+                )
                 raise HTTPException(
                     status_code=500,
                     detail=f"恢复失败：目录授权回填失败，已回滚至回收站，请稍后重试: {exc}",
@@ -4375,16 +4808,16 @@ async def purge_fs_entry(
     source, owner_root, trash_root = _resolve_trash_entry_context(source_input, user_info)
     if not os.path.lexists(source):
         raise HTTPException(status_code=404, detail="文件或目录不存在。")
+    is_dir_entry = os.path.isdir(source) and not os.path.islink(source)
+    is_trash_child = os.path.normpath(os.path.dirname(source)) == trash_root
     try:
-        await run_in_threadpool(_remove_path_sync, source)
-        if os.path.normpath(os.path.dirname(source)) == trash_root:
-            from app.utils.fs_versions import purge_archived_versions
-
-            # 历史副本随条目一起彻底销毁：留着归档区里的副本等于「永久删除」没删干净。
-            await run_in_threadpool(
-                purge_archived_versions, trash_root, os.path.basename(source)
-            )
-            await run_in_threadpool(_pop_trash_meta, trash_root, os.path.basename(source))
+        await run_in_threadpool(
+            _purge_trash_entry_sync,
+            source,
+            trash_root,
+            is_dir=is_dir_entry,
+            is_trash_child=is_trash_child,
+        )
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"永久删除失败: {exc}") from exc
     _invalidate_usage_cache(owner_root)
@@ -4433,7 +4866,7 @@ async def empty_trash(
     trash_target = await _resolve_ref_or_path(ref, path, user_info, db)
     trash_dir = _resolve_trash_dir_to_empty(trash_target, user_info)
     try:
-        deleted_count = await run_in_threadpool(_empty_trash_sync, trash_dir)
+        deleted_count = await run_in_threadpool(_empty_trash_locked_sync, trash_dir)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"清空回收站失败: {exc}") from exc
     _invalidate_usage_cache(trash_dir)
@@ -4554,6 +4987,148 @@ async def copy_to_workspace(
     )
 
 
+def _open_upload_target_dir_fd(target_dir: str) -> int:
+    """打开已校验的上传目录 fd；发布阶段只用 fd 核对身份，不再按路径重建。"""
+    return os.open(
+        target_dir,
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0),
+    )
+
+
+def _create_upload_temp_in_dir(dir_fd: int) -> tuple[int, str]:
+    """在上传目录 fd 内建隐藏临时文件；流式写入期间不占用任何团队结构锁。"""
+    for _ in range(100):
+        name = f".upload-{uuid.uuid4().hex}.tmp"
+        try:
+            fd = os.open(
+                name,
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0),
+                0o666,
+                dir_fd=dir_fd,
+            )
+        except OSError as exc:
+            if exc.errno in (
+                errno.EEXIST,
+                errno.EISDIR,
+                getattr(errno, "ELOOP", -1),
+            ):
+                continue
+            raise
+        return fd, name
+    raise OSError("无法在上传目录创建唯一的临时文件。")
+
+
+def _upload_dir_path_matches(dir_fd: int, target_dir: str) -> bool:
+    """目录路径是否仍指向预检时打开的同一个 inode；改名/删除后绝不复建旧路径。"""
+    try:
+        by_path = os.stat(target_dir, follow_symlinks=False)
+        by_fd = os.fstat(dir_fd)
+    except OSError:
+        return False
+    return (
+        stat_module.S_ISDIR(by_path.st_mode)
+        and stat_module.S_ISDIR(by_fd.st_mode)
+        and by_path.st_dev == by_fd.st_dev
+        and by_path.st_ino == by_fd.st_ino
+    )
+
+
+def _upload_temp_still_matches(
+    dir_fd: int,
+    temp_name: str,
+    expected_stat: Optional[os.stat_result],
+    expected_size: Optional[int] = None,
+) -> bool:
+    """临时文件目录项是否仍是本轮创建的那一个 inode。"""
+    if expected_stat is None:
+        return False
+    try:
+        current = os.stat(
+            temp_name, dir_fd=dir_fd, follow_symlinks=False
+        )
+    except OSError:
+        return False
+    return (
+        stat_module.S_ISREG(current.st_mode)
+        and current.st_dev == expected_stat.st_dev
+        and current.st_ino == expected_stat.st_ino
+        and (expected_size is None or current.st_size == expected_size)
+    )
+
+
+def _publish_upload_temp(dir_fd: int, temp_name: str, storage_name: str) -> str:
+    """短临界区内把临时文件发布为唯一最终名；先 O_EXCL 占位，绝不覆盖既有文件。"""
+    from app.utils.fs_access import (
+        UPLOAD_NAME_ALLOCATION_ATTEMPTS,
+        build_upload_storage_name,
+    )
+
+    initial_name = truncate_filename_utf8(
+        sanitize_upload_storage_name(storage_name)
+    )
+    candidates = [initial_name]
+    for _ in range(UPLOAD_NAME_ALLOCATION_ATTEMPTS):
+        candidates.append(build_upload_storage_name(initial_name))
+
+    for candidate in candidates:
+        try:
+            placeholder_fd = os.open(
+                candidate,
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0),
+                0o666,
+                dir_fd=dir_fd,
+            )
+        except OSError as exc:
+            if exc.errno in (
+                errno.EEXIST,
+                errno.EISDIR,
+                getattr(errno, "ELOOP", -1),
+            ):
+                continue
+            raise
+        placeholder_stat = os.fstat(placeholder_fd)
+        os.close(placeholder_fd)
+        try:
+            current = os.stat(candidate, dir_fd=dir_fd, follow_symlinks=False)
+            if (
+                not stat_module.S_ISREG(current.st_mode)
+                or current.st_dev != placeholder_stat.st_dev
+                or current.st_ino != placeholder_stat.st_ino
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="上传目标在发布前被其他操作占用，已放弃本次上传。",
+                )
+            os.replace(
+                temp_name,
+                candidate,
+                src_dir_fd=dir_fd,
+                dst_dir_fd=dir_fd,
+            )
+            return candidate
+        except BaseException:
+            # 只回收自己建的占位文件；若已被别的写者替换，绝不动它的新内容。
+            try:
+                current = os.stat(candidate, dir_fd=dir_fd, follow_symlinks=False)
+                if (
+                    current.st_dev == placeholder_stat.st_dev
+                    and current.st_ino == placeholder_stat.st_ino
+                ):
+                    os.unlink(candidate, dir_fd=dir_fd)
+            except OSError:
+                pass
+            raise
+    raise FileExistsError("无法为上传文件分配唯一存储名")
+
+
 @router.post(
     "/upload",
     response_model=StandardResponse[FileUploadResponse],
@@ -4631,55 +5206,53 @@ async def upload_to_workspace(
     reserved_top_names = (
         HIDDEN_PRIVATE_ROOT_DIR_NAMES if _is_user_workspace_root_dir(parent) else frozenset()
     )
-    # 建目录/realpath 是阻塞 IO，跟上方 _count_files_for_limit、下方 open_upload_storage_file 一样进线程池
-    # 逐级 + 最终落点都要过写权限：团队空间「深层只读收窄」只能靠这条拦截，
+    # 建目录/realpath 是阻塞 IO，放入线程池；逐级 + 最终落点都要过写权限：
+    # 团队空间「深层只读收窄」只能靠这条拦截，
     # 否则 `relative_path=archive/sub` 就能把文件写进只读子目录（见 review C2）。
     write_guard = _make_write_guard(user_info)
-    target_dir, created_dirs = await asyncio.to_thread(
-        _resolve_upload_target_dir,
-        parent,
-        relative_path,
-        reserved_top_names=reserved_top_names,
-        can_write_path=write_guard,
-    )
-    if _is_any_trash_path(target_dir, user_info):
-        await asyncio.to_thread(_prune_created_dirs, created_dirs)
-        raise HTTPException(status_code=403, detail="不能上传文件到回收站。")
-    candidate_upload_path = os.path.join(target_dir, storage_name)
-    if not write_guard(target_dir) or not write_guard(candidate_upload_path):
-        await asyncio.to_thread(_prune_created_dirs, created_dirs)
-        raise HTTPException(
-            status_code=403,
-            detail="目标路径在团队空间内无写权限（只读收窄或未授权）。",
-        )
+    from app.utils.team_write_guard import run_blocking_result_cancellation_safe
 
+    target_dir = ""
+    created_dirs: List[str] = []
+    dir_fd = -1
+    temp_name = ""
+    temp_identity: Optional[os.stat_result] = None
+    handle: Any = None
+    published = False
     try:
-        target, handle = await asyncio.to_thread(open_upload_storage_file, target_dir, storage_name)
-    except FileNotFoundError:
-        # 并发上传同一个新目录时，另一请求失败回滚会把「刚建好、还没写文件」的目录删掉。
-        # 重建前必须复校验仍在父目录内：这个窄窗口里目录若被换成软链，直接 open 就写到外面去了。
-        if not _is_path_within(target_dir, parent):
-            await asyncio.to_thread(_prune_created_dirs, created_dirs)
-            raise HTTPException(
-                status_code=403, detail="安全越权拦截：上传路径超出当前目录。"
+        # 阶段一：只在结构锁内解析/创建目录并落下隐藏临时文件，随后立即释放锁。
+        async with _team_entry_locked_async([parent], is_dir=True):
+            target_dir, created_dirs = (
+                await run_blocking_result_cancellation_safe(
+                    _resolve_upload_target_dir,
+                    parent,
+                    relative_path,
+                    reserved_top_names=reserved_top_names,
+                    can_write_path=write_guard,
+                    on_cancelled_result=lambda result: _prune_created_dirs(
+                        result[1]
+                    ),
+                )
             )
-        try:
-            await asyncio.to_thread(os.makedirs, target_dir, mode=0o700, exist_ok=True)
-            target, handle = await asyncio.to_thread(
-                open_upload_storage_file, target_dir, storage_name
-            )
-        except OSError as exc:
-            await asyncio.to_thread(_prune_created_dirs, created_dirs)
-            raise HTTPException(status_code=500, detail=f"上传失败: {exc}") from exc
-    except OSError as exc:
-        await asyncio.to_thread(_prune_created_dirs, created_dirs)
-        raise HTTPException(status_code=500, detail=f"上传失败: {exc}") from exc
+            if _is_any_trash_path(target_dir, user_info):
+                raise HTTPException(status_code=403, detail="不能上传文件到回收站。")
+            candidate_upload_path = os.path.join(target_dir, storage_name)
+            if not write_guard(target_dir) or not write_guard(candidate_upload_path):
+                raise HTTPException(
+                    status_code=403,
+                    detail="目标路径在团队空间内无写权限（只读收窄或未授权）。",
+                )
+            dir_fd = _open_upload_target_dir_fd(target_dir)
+            temp_fd, temp_name = _create_upload_temp_in_dir(dir_fd)
+            temp_identity = os.fstat(temp_fd)
+            try:
+                handle = os.fdopen(temp_fd, "wb")
+            except BaseException:
+                os.close(temp_fd)
+                raise
 
-    stored_name = os.path.basename(target)
-    written = 0
-    completed = False
-    try:
-        # 分块流式落盘：内存占用与文件大小无关，写盘放线程池避免大文件阻塞事件循环
+        # 阶段二：网络读取与分块写临时文件完全不持有团队结构锁。
+        written = 0
         while True:
             chunk = await file.read(UPLOAD_CHUNK_BYTES)
             if not chunk:
@@ -4690,29 +5263,59 @@ async def upload_to_workspace(
                     status_code=413,
                     detail=f"文件大小超出 {_format_size_limit(max_bytes)} 上限",
                 )
-            await asyncio.to_thread(handle.write, chunk)
-        await asyncio.to_thread(handle.flush)
-        completed = True
+            await run_blocking_result_cancellation_safe(handle.write, chunk)
+        await run_blocking_result_cancellation_safe(handle.flush)
+        await run_blocking_result_cancellation_safe(os.fsync, handle.fileno())
+        handle.close()
+        handle = None
+
+        # 阶段三：短临界区只做身份校验与原子发布；目录被删/改名就失败，绝不重建旧路径。
+        async with _team_entry_locked_async([target_dir], is_dir=True):
+            if not _upload_dir_path_matches(dir_fd, target_dir):
+                raise HTTPException(
+                    status_code=409,
+                    detail="上传目标目录在传输过程中已被移动或删除，已放弃本次上传。",
+                )
+            if not _upload_temp_still_matches(
+                dir_fd, temp_name, temp_identity, written
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="上传临时文件在传输过程中发生变化，已放弃本次上传。",
+                )
+            stored_name = _publish_upload_temp(dir_fd, temp_name, storage_name)
+            temp_name = ""
+            published = True
+            target = os.path.join(target_dir, stored_name)
+        stat = os.stat(target)
     except HTTPException:
         raise
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"上传失败: {exc}") from exc
     finally:
-        if not handle.closed:
+        if handle is not None and not handle.closed:
             try:
                 handle.close()
             except (OSError, ValueError, RuntimeError):
                 pass
-        if not completed:
-            # 无论超限(413)、IO 错误还是前端取消上传(ClientDisconnect / CancelledError)，
-            # 只要未完整落盘就必须清理半截文件与本次新建的空目录。
+        if temp_name and dir_fd >= 0:
             try:
-                os.remove(target)
+                if temp_identity is None or _upload_temp_still_matches(
+                    dir_fd, temp_name, temp_identity
+                ):
+                    os.unlink(temp_name, dir_fd=dir_fd)
             except OSError:
                 pass
+        prune_created_dirs = not published and (
+            dir_fd < 0 or _upload_dir_path_matches(dir_fd, target_dir)
+        )
+        if dir_fd >= 0:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
+        if prune_created_dirs:
             _prune_created_dirs(created_dirs)
-
-    stat = os.stat(target)
     _invalidate_usage_cache(target)
     return StandardResponse(
         data=FileUploadResponse(
@@ -4763,7 +5366,6 @@ async def extract_fs_archive(
 
     from app.services.workspace_archive import (
         ArchiveExtractError,
-        extract_archive,
         extract_limits_from_settings,
     )
 
@@ -4808,7 +5410,7 @@ async def extract_fs_archive(
     try:
         # 解压是同步 IO：丢线程池，避免大包把事件循环堵住
         result = await run_in_threadpool(
-            extract_archive,
+            _extract_archive_locked_sync,
             source,
             os.path.realpath(target_dir),
             body.subdir,
@@ -5426,38 +6028,20 @@ async def move_fs_entry(
     await _assert_team_destination_writable(destination, user_info, db, is_dir=is_dir_entry)
 
     try:
-        destination = await run_in_threadpool(_move_entry_exclusive_sync, norm_source, norm_target_dir, basename)
+        moved_versions = await run_in_threadpool(
+            _move_entry_with_versions_sync,
+            norm_source,
+            norm_target_dir,
+            basename,
+            is_dir=is_dir_entry,
+            is_symlink=is_symlink_entry,
+        )
+        destination = os.path.normpath(os.path.join(norm_target_dir, basename))
         stat = os.lstat(destination) if os.path.islink(destination) else os.stat(destination)
     except FileExistsError as exc:
         raise HTTPException(status_code=409, detail=f"目标目录已存在同名项：{basename}") from exc
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"移动失败: {exc}") from exc
-
-    from app.utils.fs_versions import relocate_team_versions, rollback_relocated_versions
-
-    moved_versions: list[tuple[str, str]] = []
-    if not is_symlink_entry:
-        try:
-            moved_versions = await run_in_threadpool(
-                relocate_team_versions, norm_source, destination, is_dir=is_dir_entry
-            )
-        except OSError as exc:
-            # 历史副本没搬成功就把条目搬回去，避免「文件已到新路径、历史还挂在旧路径」的分裂状态。
-            try:
-                await run_in_threadpool(
-                    _move_entry_exclusive_sync, destination, os.path.dirname(norm_source), basename
-                )
-            except OSError:
-                logger.warning(
-                    "[fs] 历史副本迁移失败后的移动回退也失败，请人工处理: %s -> %s",
-                    destination,
-                    norm_source,
-                    exc_info=True,
-                )
-            raise HTTPException(
-                status_code=500,
-                detail=f"移动失败：历史版本同步失败，已回退本次移动: {exc}",
-            ) from exc
 
     # 团队空间：授权是按**路径字符串**挂在目录上的，移动必须同步迁移整棵子树的 `rel_path`。
     if team_move_scope:
@@ -5482,16 +6066,14 @@ async def move_fs_entry(
                 await db.commit()
             except Exception as exc:
                 await db.rollback()
-                try:
-                    await run_in_threadpool(
-                        _move_entry_exclusive_sync, destination, os.path.dirname(norm_source), basename
-                    )
-                except OSError:
-                    logger.warning(
-                        "[fs] 移动回退失败，请人工处理: %s -> %s", destination, norm_source, exc_info=True
-                    )
-                if moved_versions:
-                    await run_in_threadpool(rollback_relocated_versions, moved_versions)
+                await run_in_threadpool(
+                    _revert_entry_move_sync,
+                    destination,
+                    os.path.dirname(norm_source),
+                    basename,
+                    moved_versions,
+                    is_dir=is_dir_entry,
+                )
                 if isinstance(exc, HTTPException):
                     raise
                 raise HTTPException(

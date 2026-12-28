@@ -13,6 +13,7 @@ from app.services.ai.tools.document_paths import (
     current_user_info,
     resolve_document_input_path,
     resolve_document_output_path,
+    team_document_write_transaction,
 )
 from app.services.ai.tools.generated_file_service import register_artifact
 from app.services.ai.tools.tool_compat import tool
@@ -364,5 +365,6 @@ async def word_document_write(
             document.add_paragraph(text)
         changes["created_document"] = True
     output_path = await _output_path(output_filename, output_dir)
-    document.save(output_path)
+    async with team_document_write_transaction(output_path) as write_path:
+        document.save(write_path)
     return await _result(output_path, "已生成 Word 文档", changes)

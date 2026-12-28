@@ -23,6 +23,28 @@ SSR_CHECKS = [
     "workspaceTabsStayAccessibleWhenHeaderHidden",
     "markdownAvoidsDeadEditPromptWhenHeaderHidden",
     "multiKpiAvoidsDeadConfigPromptWhenHeaderHidden",
+    "reportChartHiddenKeepsOpenReportInBody",
+    "attentionHiddenKeepsViewAllInBody",
+    "agentsHiddenKeepsViewAllInBody",
+]
+
+EXTENDED_WIDGETS = [
+    "AccessRequestsWidget",
+    "ConnectorHealthWidget",
+    "EmbedWebWidget",
+    "FavoritesWidget",
+    "FocusCountdownWidget",
+    "InboxWidget",
+    "KbSearchWidget",
+    "MemoryPinWidget",
+    "MetricAlertWidget",
+    "NotesWidget",
+    "QuickLinksWidget",
+    "ReportChartWidget",
+    "ScenarioLauncherWidget",
+    "TaskRunnerWidget",
+    "TeamRecentWidget",
+    "TokenQuotaWidget",
 ]
 
 
@@ -53,3 +75,11 @@ def ssr_result() -> dict:
 @pytest.mark.parametrize("check", SSR_CHECKS)
 def test_header_hiding_is_applied_during_real_render(ssr_result: dict, check: str):
     assert ssr_result["checks"][check], f"渲染契约未满足：{check}"
+
+
+def test_remaining_standard_widgets_hide_headers_during_real_render(ssr_result: dict):
+    checks = ssr_result.get("extendedStandardCards", {})
+    missing = [name for name in EXTENDED_WIDGETS if name not in checks]
+    assert not missing, f"SSR harness 缺少标准卡片：{missing}"
+    failed = [name for name in EXTENDED_WIDGETS if not checks.get(name)]
+    assert not failed, f"以下标准卡片隐藏头部或正文渲染未通过：{failed}"

@@ -361,3 +361,47 @@ async def test_deny_approval_mode_denies_normal_shell_deletion_instead_of_ask():
     ).check_permissions({"command": "rm -rf /"}, None)
     assert hard_deny.behavior == PermissionBehavior.DENY
     assert hard_deny.decision_reason == "protected_shell_deletion"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd /; rm -rf etc",
+        "echo ok\nrm -rf /",
+        "nohup rm -rf /",
+        "{ rm -rf /; }",
+        "A=r; B=m; $A$B -rf /",
+        "sh <<'EOF'\nrm -rf /\nEOF",
+        "echo 'import os; os.remove(\"/etc/passwd\")' | python3",
+        "ln -s /etc pwn; rm -rf pwn/*",
+        'echo "foo; python3 <<\'PY\'\n"; rm -rf /\nPY',
+        "echo hi # comment\npython3 <<'PY'\nimport os\nos.remove('/etc')\nPY",
+        "cat <<EOF\n$(rm -rf /)\nEOF",
+        "cd ~+; rm -rf ../../../../../etc",
+        "ruby -e 'FileUtils.rm_rf(\"/etc\")'",
+        "php -r 'unlink(\"/etc/passwd\")'",
+        "lua -e 'os.remove(\"/etc/passwd\")'",
+        "source <(echo 'rm -rf /')",
+        ". <(echo 'rm -rf /')",
+        "chrt -f 10 rm -rf /",
+        "taskset -c 0 rm -rf /",
+        "su -c 'rm -rf /'",
+        "runuser -u root -- rm -rf /",
+    ],
+)
+async def test_unattended_denies_known_shell_deletion_bypasses(command):
+    decision = await _runtime_tool(
+        name="Bash", approval_mode="unattended"
+    ).check_permissions({"command": command}, None)
+
+    assert decision.behavior == PermissionBehavior.DENY
+
+
+@pytest.mark.asyncio
+async def test_unattended_does_not_deny_assignment_only_command_without_deletion():
+    decision = await _runtime_tool(
+        name="Bash", approval_mode="unattended"
+    ).check_permissions({"command": "FOO=remove; echo hi"}, None)
+
+    assert decision.behavior == PermissionBehavior.ALLOW

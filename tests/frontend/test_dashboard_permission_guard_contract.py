@@ -66,7 +66,8 @@ def test_no_permission_page_refetches_me_before_giving_up():
 
     assert "/api/portal/auth/me" in source
     # 统一走 userSession 入口写回权限快照，保证 user_info 不携带 API Key
-    assert "persistUserInfo(userData)" in source
+    # /auth/me 成功是明确的鉴权成功路径，允许解除 401 熔断（其它 persist 调用不得携带该标记）。
+    assert "persistUserInfo(userData, { authVerified: true })" in source
     assert "PersonalWorkbench" in source
     assert "window.location.reload()" not in source
 
@@ -86,10 +87,9 @@ def test_online_users_refresh_and_render_with_stable_identity():
     """在线人数应定期刷新，列表不能用可变用户名作为重复键。"""
     dashboard = Path("frontend/src/views/Dashboard.vue").read_text(encoding="utf-8")
 
-    assert "onlineUsersRefreshTimer" in dashboard
-    assert "setInterval" in dashboard
+    # 认证感知轮询控制器封装唯一 timer；行为由 test_auth_recovery_behavior.py 覆盖。
+    assert "createOnlineUsersPollingController" in dashboard
     assert "60_000" in dashboard
-    assert "clearInterval" in dashboard
     assert ':key="user.user_id || user.user_name"' in dashboard
 
 

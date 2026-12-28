@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import logging
 import math
 import posixpath
 import re
+import threading
+import time
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 from urllib.parse import unquote, urlparse, urlsplit
 
 from sqlalchemy import desc, func, select
@@ -19,8 +23,8 @@ from app.models.saved_report import PortalSavedReport, PortalSavedReportRun
 from app.models.workbench_layout import PortalWorkbenchLayout
 from app.services.workbench_personal_state_service import (
     WIDGET_ID_RE,
-    mark_personal_widgets_expiring,
-    restore_personal_widgets_ttl,
+    migrate_legacy_personal_widget_config,
+    sync_personal_widget_layout_state,
 )
 
 logger = logging.getLogger(__name__)
@@ -122,6 +126,32 @@ def _layout_revision(row: Any) -> int:
     except (TypeError, ValueError):
         value = 0
     return value if value > 0 else 1
+
+
+def _layout_state_version(row: Any, *, bump: int = 0) -> Optional[tuple[int, int]]:
+    """布局状态的单调版本：(layout 行自增 id, revision)。
+
+    同一行内 revision 递增；重置删除行时使用旧行 id 与 revision+1 作为墓碑版本，
+    之后首次保存会获得更大的自增 id，因此跨「重置 -> 新建」仍单调。
+    """
+    if row is None:
+        return None
+    raw_id = getattr(row, "id", None)
+    try:
+        row_id = max(0, int(raw_id)) if raw_id is not None else 0
+    except (TypeError, ValueError):
+        row_id = 0
+    return row_id, max(1, _layout_revision(row) + int(bump))
+
+
+def _with_layout_state_version(
+    payload: Dict[str, Any],
+    version: Optional[tuple[int, int]],
+    include: bool,
+) -> Dict[str, Any]:
+    if include and version is not None:
+        payload["_layout_state_version"] = version
+    return payload
 
 
 def build_default_views() -> List[Dict[str, Any]]:
@@ -235,6 +265,31 @@ def _clean_text(value: Any, max_len: int, default: str = "") -> str:
     return text[:max_len]
 
 
+def _safe_bounded_int(value: Any, default: int, low: int, high: int) -> int:
+    """把任意 JSON 数值转成范围内整数；NaN/Infinity/布尔/非法字符串均回落默认值。"""
+    try:
+        if isinstance(value, bool):
+            number = int(value)
+        elif isinstance(value, float) and not math.isfinite(value):
+            return default
+        else:
+            number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(low, min(high, number))
+
+
+def _safe_int(value: Any, default: int) -> int:
+    try:
+        if isinstance(value, bool):
+            return default
+        if isinstance(value, float) and not math.isfinite(value):
+            return default
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]:
     cfg = raw_config if isinstance(raw_config, dict) else {}
 
@@ -284,7 +339,7 @@ def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]
                 num = float(target_val)
                 if math.isfinite(num) and num > 0:
                     parsed_target = num
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 parsed_target = None
         accent = _clean_text(cfg.get("accent"), 20, "blue").lower()
         if accent not in ALLOWED_KPI_ACCENTS:
@@ -308,11 +363,7 @@ def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]
         chart_type = str(cfg.get("chart_type") or "bar").strip().lower()
         if chart_type not in ("bar", "table"):
             chart_type = "bar"
-        max_items = cfg.get("max_items", 7)
-        try:
-            max_items_int = max(3, min(15, int(max_items)))
-        except (TypeError, ValueError):
-            max_items_int = 7
+        max_items_int = _safe_bounded_int(cfg.get("max_items", 7), 7, 3, 15)
         return {
             "report_id": _clean_text(cfg.get("report_id"), 64),
             "report_title": _clean_text(cfg.get("report_title"), 100),
@@ -391,10 +442,7 @@ def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]
         return {"metrics": metrics}
 
     if widget_type == "kb_search":
-        try:
-            top_n = max(1, min(10, int(cfg.get("top_n", 4))))
-        except (TypeError, ValueError):
-            top_n = 4
+        top_n = _safe_bounded_int(cfg.get("top_n", 4), 4, 1, 10)
         return {
             "default_dataset_id": _clean_text(cfg.get("default_dataset_id"), 128),
             "top_n": top_n,
@@ -404,34 +452,22 @@ def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]
         tab = _clean_text(cfg.get("tab"), 16, "shares").lower()
         if tab not in ("shares", "files"):
             tab = "shares"
-        try:
-            limit = max(3, min(12, int(cfg.get("limit", 5))))
-        except (TypeError, ValueError):
-            limit = 5
+        limit = _safe_bounded_int(cfg.get("limit", 5), 5, 3, 12)
         return {"tab": tab, "limit": limit}
 
     if widget_type in ("task_runner", "metric_alert"):
-        try:
-            limit = max(3, min(12, int(cfg.get("limit", 5))))
-        except (TypeError, ValueError):
-            limit = 5
+        limit = _safe_bounded_int(cfg.get("limit", 5), 5, 3, 12)
         return {"limit": limit}
 
     if widget_type == "scenario_launcher":
         mode = _clean_text(cfg.get("mode"), 16, "all").lower()
         if mode not in ("all", "scenarios", "commands"):
             mode = "all"
-        try:
-            limit = max(4, min(12, int(cfg.get("limit", 6))))
-        except (TypeError, ValueError):
-            limit = 6
+        limit = _safe_bounded_int(cfg.get("limit", 6), 6, 4, 12)
         return {"mode": mode, "limit": limit}
 
     if widget_type == "inbox_feed":
-        try:
-            limit = max(3, min(12, int(cfg.get("limit", 6))))
-        except (TypeError, ValueError):
-            limit = 6
+        limit = _safe_bounded_int(cfg.get("limit", 6), 6, 3, 12)
         return {"unread_only": bool(cfg.get("unread_only", False)), "limit": limit}
 
     if widget_type == "markdown_note":
@@ -440,28 +476,16 @@ def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]
         return {"content": content}
 
     if widget_type == "access_requests":
-        try:
-            limit = max(3, min(20, int(cfg.get("limit", 5))))
-        except (TypeError, ValueError, OverflowError):
-            limit = 5
+        limit = _safe_bounded_int(cfg.get("limit", 5), 5, 3, 20)
         return {"limit": limit}
 
     if widget_type == "team_recent":
-        try:
-            limit = max(3, min(12, int(cfg.get("limit", 8))))
-        except (TypeError, ValueError, OverflowError):
-            limit = 8
-        try:
-            days = max(1, min(30, int(cfg.get("days", 7))))
-        except (TypeError, ValueError, OverflowError):
-            days = 7
+        limit = _safe_bounded_int(cfg.get("limit", 8), 8, 3, 12)
+        days = _safe_bounded_int(cfg.get("days", 7), 7, 1, 30)
         return {"limit": limit, "days": days}
 
     if widget_type == "favorites":
-        try:
-            limit = max(3, min(20, int(cfg.get("limit", 6))))
-        except (TypeError, ValueError, OverflowError):
-            limit = 6
+        limit = _safe_bounded_int(cfg.get("limit", 6), 6, 3, 20)
         return {"limit": limit}
 
     return {}
@@ -534,10 +558,10 @@ def normalize_and_validate_layout(
                     suffix += 1
             seen_widget_ids.add(w_id)
 
-            try:
-                span_int = int(raw_widget.get("span", DEFAULT_SPAN_BY_TYPE.get(w_type, 4)))
-            except (TypeError, ValueError):
-                span_int = DEFAULT_SPAN_BY_TYPE.get(w_type, 4)
+            span_int = _safe_int(
+                raw_widget.get("span", DEFAULT_SPAN_BY_TYPE.get(w_type, 4)),
+                DEFAULT_SPAN_BY_TYPE.get(w_type, 4),
+            )
             if span_int not in ALLOWED_SPANS:
                 span_int = DEFAULT_SPAN_BY_TYPE.get(w_type, 4)
 
@@ -602,9 +626,16 @@ def _to_number(val: Any) -> Optional[float]:
     if val is None or isinstance(val, bool):
         return None
     if isinstance(val, (int, float)):
-        return float(val) if math.isfinite(float(val)) else None
+        try:
+            fval = float(val)
+        except OverflowError:
+            return None
+        return fval if math.isfinite(fval) else None
     if isinstance(val, Decimal):
-        fval = float(val)
+        try:
+            fval = float(val)
+        except OverflowError:
+            return None
         return fval if math.isfinite(fval) else None
     if isinstance(val, str):
         cleaned = val.strip().replace(",", "").replace("¥", "").replace("$", "").replace("%", "")
@@ -613,7 +644,7 @@ def _to_number(val: Any) -> Optional[float]:
         try:
             fval = float(cleaned)
             return fval if math.isfinite(fval) else None
-        except ValueError:
+        except (ValueError, OverflowError):
             return None
     return None
 
@@ -643,18 +674,36 @@ def _is_lock_conflict_error(exc: Exception) -> bool:
     但对调用方应表现为可刷新的 409，而不是 500。
     """
     origin = getattr(exc, "orig", None)
-    code = getattr(origin, "errno", None) or getattr(origin, "pgcode", None)
-    if code in (1205, 1213, "40P01"):
+    code = (
+        getattr(origin, "errno", None)
+        or getattr(origin, "pgcode", None)
+        or getattr(origin, "sqlstate", None)
+    )
+    if code in (1205, 1213, "40P01", "55P03"):
         return True
     message = str(exc).lower()
-    return "deadlock" in message or "lock wait timeout" in message
+    return (
+        "deadlock" in message
+        or "lock wait timeout" in message
+        or "lock timeout" in message
+    )
 
 
-def _extract_personal_widget_ids(views: Any) -> Set[str]:
-    """提取布局中所有个人状态卡片（notes / focus_countdown）的 widget_id 集合。"""
-    ids: Set[str] = set()
+PERSONAL_TTL_REFRESH_INTERVAL_SECONDS = 3600
+_PERSONAL_TTL_REFRESH_LOCK = threading.Lock()
+_PERSONAL_TTL_REFRESH_LAST: Dict[int, float] = {}
+_PERSONAL_TTL_REFRESH_MAX_USERS = 4096
+
+_DEFERRED_PERSONAL_ACTIONS_KEY = "_nanzi_deferred_workbench_personal_actions"
+_DEFERRED_PERSONAL_HOOKS_INSTALLED_KEY = "_nanzi_deferred_workbench_personal_hooks"
+_BACKGROUND_PERSONAL_TASKS: Set[Any] = set()
+
+
+def personal_widget_types_from_views(views: Any) -> Dict[str, str]:
+    """提取布局中个人卡片的 widget_id -> type 映射。"""
+    result: Dict[str, str] = {}
     if not isinstance(views, (list, tuple)):
-        return ids
+        return result
     for view in views:
         if not isinstance(view, dict):
             continue
@@ -664,11 +713,123 @@ def _extract_personal_widget_ids(views: Any) -> Set[str]:
         for widget in widgets:
             if not isinstance(widget, dict):
                 continue
-            if widget.get("type") in PERSONAL_STATE_WIDGET_TYPES:
-                wid = _clean_text(widget.get("id"), 64)
-                if wid:
-                    ids.add(wid)
-    return ids
+            w_type = widget.get("type")
+            if w_type not in PERSONAL_STATE_WIDGET_TYPES:
+                continue
+            wid = _clean_text(widget.get("id"), 64)
+            if wid and WIDGET_ID_RE.match(wid):
+                result.setdefault(wid, str(w_type))
+    return result
+
+
+def _extract_personal_widget_ids(views: Any) -> Set[str]:
+    """提取布局中所有个人状态卡片（notes / focus_countdown）的 widget_id 集合。"""
+    return set(personal_widget_types_from_views(views))
+
+
+def collect_legacy_personal_widget_configs(
+    raw_views: Any, normalized_views: Any
+) -> List[tuple[str, str, Dict[str, Any]]]:
+    """在归一化丢弃 config 之前，取出旧版 notes/focus 数据并绑定到归一化后的 widget_id。"""
+    if not isinstance(raw_views, (list, tuple)) or not isinstance(
+        normalized_views, (list, tuple)
+    ):
+        return []
+    payloads: List[tuple[str, str, Dict[str, Any]]] = []
+    for raw_view, normalized_view in zip(raw_views, normalized_views):
+        if not isinstance(raw_view, dict) or not isinstance(normalized_view, dict):
+            continue
+        raw_widgets = raw_view.get("widgets")
+        normalized_widgets = normalized_view.get("widgets")
+        if not isinstance(raw_widgets, (list, tuple)) or not isinstance(
+            normalized_widgets, (list, tuple)
+        ):
+            continue
+        for raw_widget, normalized_widget in zip(raw_widgets, normalized_widgets):
+            if not isinstance(raw_widget, dict) or not isinstance(normalized_widget, dict):
+                continue
+            widget_type = normalized_widget.get("type")
+            if widget_type not in PERSONAL_STATE_WIDGET_TYPES:
+                continue
+            config = raw_widget.get("config")
+            if not isinstance(config, dict) or not config:
+                continue
+            widget_id = _clean_text(normalized_widget.get("id"), 64)
+            if widget_id and WIDGET_ID_RE.match(widget_id):
+                payloads.append((widget_id, str(widget_type), dict(config)))
+    return payloads
+
+
+async def _migrate_legacy_personal_configs(
+    user_id: int,
+    payloads: Sequence[tuple[str, str, Dict[str, Any]]],
+    *,
+    strict: bool,
+) -> None:
+    if not payloads:
+        return
+    try:
+        redis = await get_redis()
+    except Exception as exc:
+        if strict:
+            raise WorkbenchLayoutStorageUnavailableError(
+                "个人工作台旧版卡片数据存储暂时不可用，请稍后重试以避免数据丢失"
+            ) from exc
+        logger.warning(
+            "读取旧版工作台个人卡片配置时 Redis 不可用，保留旧布局待重试: user_id=%s",
+            user_id,
+            exc_info=True,
+        )
+        return
+    if redis is None:
+        if strict:
+            raise WorkbenchLayoutStorageUnavailableError(
+                "个人工作台旧版卡片数据存储暂时不可用，请稍后重试以避免数据丢失"
+            )
+        logger.warning(
+            "读取旧版工作台个人卡片配置时 Redis 未启用，保留旧布局待重试: user_id=%s",
+            user_id,
+        )
+        return
+    for widget_id, widget_type, config in payloads:
+        try:
+            await migrate_legacy_personal_widget_config(
+                redis,
+                user_id=user_id,
+                widget_id=widget_id,
+                widget_type=widget_type,
+                legacy_config=config,
+            )
+        except Exception as exc:
+            if strict:
+                raise WorkbenchLayoutStorageUnavailableError(
+                    "个人工作台旧版卡片数据迁移失败，请稍后重试以避免覆盖旧数据"
+                ) from exc
+            logger.warning(
+                "迁移旧版工作台个人卡片配置失败 user_id=%s widget_id=%s: %s",
+                user_id,
+                widget_id,
+                exc,
+                exc_info=True,
+            )
+
+
+def _personal_ttl_refresh_due(user_id: int, *, force: bool = False) -> bool:
+    now = time.monotonic()
+    with _PERSONAL_TTL_REFRESH_LOCK:
+        last = _PERSONAL_TTL_REFRESH_LAST.get(int(user_id))
+        return force or last is None or now - last >= PERSONAL_TTL_REFRESH_INTERVAL_SECONDS
+
+
+def _mark_personal_ttl_refreshed(user_id: int) -> None:
+    now = time.monotonic()
+    with _PERSONAL_TTL_REFRESH_LOCK:
+        if len(_PERSONAL_TTL_REFRESH_LAST) >= _PERSONAL_TTL_REFRESH_MAX_USERS:
+            cutoff = now - PERSONAL_TTL_REFRESH_INTERVAL_SECONDS
+            for uid, stamp in list(_PERSONAL_TTL_REFRESH_LAST.items()):
+                if stamp < cutoff:
+                    _PERSONAL_TTL_REFRESH_LAST.pop(uid, None)
+        _PERSONAL_TTL_REFRESH_LAST[int(user_id)] = now
 
 
 async def _sync_personal_widget_ttls(
@@ -676,31 +837,114 @@ async def _sync_personal_widget_ttls(
     *,
     old_widget_ids: Set[str],
     new_widget_ids: Set[str],
+    new_widget_types: Optional[Dict[str, str]] = None,
+    version: tuple[int, int],
 ) -> None:
-    """布局落库后 best-effort 同步个人卡片在 Redis 中的 TTL。
+    """布局落库后 best-effort 按单调版本同步个人卡片 TTL 与布局映射缓存。
 
     - 被移除的卡片设置 7 天短过期，既保留短期撤销/导入恢复窗口，又避免孤儿键永久堆积；
-    - 新出现（含恢复/导入）的卡片恢复 180 天长 TTL；
+    - 当前布局内所有个人卡片（不只是新增的）都刷新 180 天长 TTL，避免只读卡片静默过期；
+    - 同步个人卡片 id -> type 缓存；旧版本回调不会覆盖较新布局的缓存与 TTL；
     - Redis 不可用或执行失败仅记日志，绝不影响布局保存/重置主流程。
     """
     removed = old_widget_ids - new_widget_ids
-    restored = new_widget_ids - old_widget_ids
-    if not removed and not restored:
-        return
     try:
         redis = await get_redis()
         if redis is None:
             return
-        if removed:
-            await mark_personal_widgets_expiring(redis, user_id, removed)
-        if restored:
-            await restore_personal_widgets_ttl(redis, user_id, restored)
+        applied = await sync_personal_widget_layout_state(
+            redis,
+            user_id,
+            version=version,
+            widget_types=new_widget_types or {},
+            removed_widget_ids=removed,
+        )
+        if applied:
+            _mark_personal_ttl_refreshed(user_id)
     except Exception as exc:
         logger.warning(
             "同步工作台个人卡片 Redis TTL 失败（不影响布局主流程）user_id=%s: %s",
             user_id,
             exc,
         )
+
+
+async def _refresh_personal_widget_ttls_on_layout_read(
+    user_id: int, views: Any, *, version: tuple[int, int]
+) -> None:
+    """读取布局时按用户节流刷新当前所有个人卡片 TTL 与映射缓存。"""
+    mapping = personal_widget_types_from_views(views)
+    if not _personal_ttl_refresh_due(user_id):
+        return
+    try:
+        redis = await get_redis()
+        if redis is None:
+            return
+        applied = await sync_personal_widget_layout_state(
+            redis,
+            user_id,
+            version=version,
+            widget_types=mapping,
+        )
+        if applied:
+            _mark_personal_ttl_refreshed(user_id)
+    except Exception as exc:
+        logger.warning(
+            "读取工作台布局时刷新个人卡片 Redis TTL 失败 user_id=%s: %s",
+            user_id,
+            exc,
+        )
+
+
+def _run_deferred_personal_actions(sess: Any, *, committed: bool) -> None:
+    actions = sess.info.pop(_DEFERRED_PERSONAL_ACTIONS_KEY, None) or []
+    if not committed:
+        return
+    for action in actions:
+        result: Any = None
+        try:
+            result = action()
+            if inspect.isawaitable(result):
+                loop = asyncio.get_running_loop()
+                task = loop.create_task(result)
+                _BACKGROUND_PERSONAL_TASKS.add(task)
+                task.add_done_callback(_BACKGROUND_PERSONAL_TASKS.discard)
+        except Exception:
+            close = getattr(result, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+            logger.warning(
+                "执行工作台个人卡片提交后同步失败", exc_info=True
+            )
+
+
+def _on_deferred_personal_commit(sess: Any) -> None:
+    _run_deferred_personal_actions(sess, committed=True)
+
+
+def _on_deferred_personal_rollback(sess: Any) -> None:
+    sess.info.pop(_DEFERRED_PERSONAL_ACTIONS_KEY, None)
+
+
+async def _defer_personal_action(session: Any, action: Callable[[], Any]) -> None:
+    """把 Redis 副作用绑定到真实 DB 事务提交后；轻量假 Session 降级为立即执行。"""
+    sync_session = getattr(session, "sync_session", None)
+    info = getattr(sync_session, "info", None)
+    if sync_session is None or not isinstance(info, dict):
+        result = action()
+        if inspect.isawaitable(result):
+            await result
+        return
+    if not info.get(_DEFERRED_PERSONAL_HOOKS_INSTALLED_KEY):
+        from sqlalchemy import event
+
+        event.listen(sync_session, "after_commit", _on_deferred_personal_commit)
+        event.listen(sync_session, "after_rollback", _on_deferred_personal_rollback)
+        info[_DEFERRED_PERSONAL_HOOKS_INSTALLED_KEY] = True
+    info.setdefault(_DEFERRED_PERSONAL_ACTIONS_KEY, []).append(action)
 
 
 def _stored_layout_is_valid(row: Any) -> bool:
@@ -725,7 +969,12 @@ class WorkbenchLayoutService:
     """个人工作台自定义布局与数据卡片聚合服务。"""
 
     @staticmethod
-    async def get_layout(db: AsyncSession, *, user_id: int) -> Dict[str, Any]:
+    async def get_layout(
+        db: AsyncSession,
+        *,
+        user_id: int,
+        include_state_version: bool = False,
+    ) -> Dict[str, Any]:
         try:
             # PostgreSQL 下一条语句失败会让整个事务进入 aborted 状态；
             # 用 SAVEPOINT 隔离缺表探测，避免外层会话后续 commit 变成静默回滚。
@@ -768,6 +1017,7 @@ class WorkbenchLayoutService:
             }
 
         row_revision = _layout_revision(row)
+        state_version = _layout_state_version(row) or (0, row_revision)
         layout_json = row.layout_json if isinstance(row.layout_json, dict) else None
         raw_views = layout_json.get("views") if layout_json is not None else None
         if not isinstance(raw_views, list) or len(raw_views) == 0:
@@ -776,7 +1026,7 @@ class WorkbenchLayoutService:
                 user_id,
             )
             views = build_default_views()
-            return {
+            return _with_layout_state_version({
                 "customized": False,
                 "storage_ready": True,
                 "layout_invalid": True,
@@ -786,7 +1036,7 @@ class WorkbenchLayoutService:
                 "schema_version": SCHEMA_VERSION,
                 "revision": row_revision,
                 "updated_at": row.updated_at.isoformat() if row.updated_at else None,
-            }
+            }, state_version, include_state_version)
 
         try:
             normalized = normalize_and_validate_layout(
@@ -802,7 +1052,7 @@ class WorkbenchLayoutService:
                 user_id,
             )
             views = build_default_views()
-            return {
+            return _with_layout_state_version({
                 "customized": False,
                 "storage_ready": True,
                 "layout_invalid": True,
@@ -812,9 +1062,23 @@ class WorkbenchLayoutService:
                 "schema_version": SCHEMA_VERSION,
                 "revision": row_revision,
                 "updated_at": row.updated_at.isoformat() if row.updated_at else None,
-            }
+            }, state_version, include_state_version)
 
-        return {
+        legacy_payloads = collect_legacy_personal_widget_configs(
+            raw_views, normalized["views"]
+        )
+        if legacy_payloads:
+            # 旧布局的 notes/focus 数据仍留在 config 中；归一化响应会丢弃这些字段，
+            # 因此在返回前先幂等迁移到新的 per-widget Redis key。失败时旧配置仍在 DB，
+            # 下次读取或保存会重试，不会静默覆盖。
+            await _migrate_legacy_personal_configs(
+                user_id, legacy_payloads, strict=False
+            )
+        await _refresh_personal_widget_ttls_on_layout_read(
+            user_id, normalized["views"], version=state_version
+        )
+
+        return _with_layout_state_version({
             "customized": True,
             "storage_ready": True,
             "active_view_id": normalized["active_view_id"],
@@ -823,7 +1087,7 @@ class WorkbenchLayoutService:
             "schema_version": int(row.schema_version or SCHEMA_VERSION),
             "revision": row_revision,
             "updated_at": row.updated_at.isoformat() if row.updated_at else None,
-        }
+        }, state_version, include_state_version)
 
     @staticmethod
     async def save_layout(
@@ -846,6 +1110,14 @@ class WorkbenchLayoutService:
         requested_revision = int(expected_revision)
         inserted = False
         old_personal_widget_ids: Set[str] = set()
+        old_legacy_payloads: List[tuple[str, str, Dict[str, Any]]] = []
+        incoming_legacy_payloads = collect_legacy_personal_widget_configs(
+            views, normalized["views"]
+        )
+        new_personal_widget_types = personal_widget_types_from_views(
+            normalized["views"]
+        )
+        new_personal_widget_ids = set(new_personal_widget_types)
         try:
             result = await db.execute(
                 select(PortalWorkbenchLayout)
@@ -858,9 +1130,23 @@ class WorkbenchLayoutService:
                     "工作台布局数据异常，请先恢复默认布局后再保存"
                 )
             if row is not None and isinstance(row.layout_json, dict):
+                old_raw_views = row.layout_json.get("views")
                 old_personal_widget_ids = _extract_personal_widget_ids(
-                    row.layout_json.get("views")
+                    old_raw_views
                 )
+                try:
+                    old_normalized = normalize_and_validate_layout(
+                        views=old_raw_views,
+                        active_view_id=row.active_view_id,
+                        default_view_id=getattr(row, "default_view_id", None),
+                        enforce_size_limit=False,
+                    )
+                    old_legacy_payloads = collect_legacy_personal_widget_configs(
+                        old_raw_views, old_normalized["views"]
+                    )
+                except WorkbenchLayoutValidationError:
+                    # _stored_layout_is_valid 已拦截；这里仅防御性兜底。
+                    old_legacy_payloads = []
             if row is None:
                 if requested_revision != 0:
                     raise WorkbenchLayoutConflictError(
@@ -935,11 +1221,26 @@ class WorkbenchLayoutService:
                 ) from exc
             raise
 
-        await _sync_personal_widget_ttls(
-            user_id,
-            old_widget_ids=old_personal_widget_ids,
-            new_widget_ids=_extract_personal_widget_ids(normalized["views"]),
-        )
+        legacy_payloads = old_legacy_payloads + incoming_legacy_payloads
+        if legacy_payloads:
+            # 保存会用归一化后的 views 覆盖 layout_json（config 被清空），所以旧版
+            # 个人卡片数据必须在覆盖前完成迁移；Redis 不可用时中止保存，避免静默丢数据。
+            await _migrate_legacy_personal_configs(
+                user_id, legacy_payloads, strict=True
+            )
+
+        saved_state_version = _layout_state_version(row)
+        if saved_state_version is not None:
+            await _defer_personal_action(
+                db,
+                lambda: _sync_personal_widget_ttls(
+                    user_id,
+                    old_widget_ids=old_personal_widget_ids,
+                    new_widget_ids=new_personal_widget_ids,
+                    new_widget_types=new_personal_widget_types,
+                    version=saved_state_version,
+                ),
+            )
 
         return {
             "customized": True,
@@ -960,6 +1261,7 @@ class WorkbenchLayoutService:
         expected_revision: int = 0,
     ) -> Dict[str, Any]:
         old_personal_widget_ids: Set[str] = set()
+        reset_state_version: Optional[tuple[int, int]] = None
         try:
             async with db.begin_nested():
                 result = await db.execute(
@@ -977,6 +1279,7 @@ class WorkbenchLayoutService:
                         raise WorkbenchLayoutConflictError(
                             "工作台布局已被其他窗口或设备更新，请刷新页面获取最新布局后再试"
                         )
+                    reset_state_version = _layout_state_version(row, bump=1)
                     if isinstance(row.layout_json, dict):
                         old_personal_widget_ids = _extract_personal_widget_ids(
                             row.layout_json.get("views")
@@ -1007,11 +1310,17 @@ class WorkbenchLayoutService:
             }
 
         views = build_default_views()
-        await _sync_personal_widget_ttls(
-            user_id,
-            old_widget_ids=old_personal_widget_ids,
-            new_widget_ids=_extract_personal_widget_ids(views),
-        )
+        if reset_state_version is not None:
+            await _defer_personal_action(
+                db,
+                lambda: _sync_personal_widget_ttls(
+                    user_id,
+                    old_widget_ids=old_personal_widget_ids,
+                    new_widget_ids=_extract_personal_widget_ids(views),
+                    new_widget_types=personal_widget_types_from_views(views),
+                    version=reset_state_version,
+                ),
+            )
         return {
             "customized": False,
             "storage_ready": True,
