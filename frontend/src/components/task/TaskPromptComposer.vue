@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import axios from '@/utils/axios'
+import ConfirmModal from '@/components/ConfirmModal.vue'
+import { needsUnattendedConfirmation } from '@/utils/approvalMode'
 import { modelApi, type AIModel, type ReasoningEffort } from '@/api/model'
 import { mcpToolDisplayName } from '@/utils/mcpToolDisplayName'
 import { FORBIDDEN_SKILL_BADGE, forbiddenSkillReason, isSkillForbidden } from '@/utils/skillForbidden'
 import { isSkillEnabled } from '@/utils/skillEnabled'
 import { skillScopeIdentityKey } from '@/utils/skillFlowBadges'
 
-export type TaskApprovalMode = 'ask' | 'allow' | 'deny'
+export type TaskApprovalMode = 'ask' | 'allow' | 'unattended' | 'deny'
 
 export interface TaskScopeItem {
   id: string
@@ -57,7 +59,7 @@ const props = withDefaults(
   }>(),
   {
     model: '',
-    approvalMode: 'allow',
+    approvalMode: 'unattended',
     agentId: null,
   },
 )
@@ -76,9 +78,14 @@ type PanelKey = 'model' | 'approval' | 'datasets' | 'knowledge_bases' | 'skills'
 
 const APPROVAL_OPTIONS: { value: TaskApprovalMode; label: string; description: string }[] = [
   {
+    value: 'unattended',
+    label: '无人值守',
+    description: '默认：跳过全部人工确认，包括删除、提交等危险操作',
+  },
+  {
     value: 'allow',
     label: '自动批准',
-    description: '推荐：定时任务无人值守，自动执行工具；危险操作仍会拦截',
+    description: '自动执行工具调用，仅在系统判定为危险操作时拦截',
   },
   {
     value: 'ask',
@@ -258,7 +265,7 @@ const thinkingPanelSubtitle = computed(() => {
 const showThinkingPanel = ref(false)
 
 const approvalLabel = computed(
-  () => APPROVAL_OPTIONS.find((item) => item.value === props.approvalMode)?.label || '自动批准',
+  () => APPROVAL_OPTIONS.find((item) => item.value === props.approvalMode)?.label || '无人值守',
 )
 
 const selectedChips = computed(() => {
@@ -288,6 +295,13 @@ const selectedChips = computed(() => {
 })
 
 const showAskWarning = computed(() => props.approvalMode === 'ask')
+const showUnattendedWarning = computed(() => props.approvalMode === 'unattended')
+const pendingUnattendedApproval = ref(false)
+const UNATTENDED_CONFIRM_DETAILS = [
+  '写文件、创建技能、调用 MCP 等需确认的调用会直接执行',
+  '删除保护、浏览器提交等原本必弹的确认也会自动放行',
+  '已禁用工具、命令黑名单、越权访问仍然会被拦截',
+]
 
 // 面板挂到 body 并用 fixed 定位：任务弹窗正文与本组件根节点都有 overflow 裁剪，
 // 绝对定位的浮层会被切掉导致选项点不到。
@@ -638,8 +652,21 @@ const selectReasoningEffort = (effort: ReasoningEffort | null) => {
 }
 
 const selectApproval = (mode: TaskApprovalMode) => {
-  emit('update:approvalMode', mode)
   closePanel()
+  if (needsUnattendedConfirmation(props.approvalMode, mode)) {
+    pendingUnattendedApproval.value = true
+    return
+  }
+  emit('update:approvalMode', mode)
+}
+
+const confirmUnattendedApproval = () => {
+  pendingUnattendedApproval.value = false
+  emit('update:approvalMode', 'unattended')
+}
+
+const cancelUnattendedApproval = () => {
+  pendingUnattendedApproval.value = false
 }
 
 const toggleScopeItem = (
@@ -881,11 +908,13 @@ watch(
         :ref="(el) => setTriggerRef('approval', el)"
         type="button"
         class="inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition"
-        :class="approvalMode === 'allow'
-          ? 'border-primary/20 bg-primary/5 text-primary-dark'
-          : approvalMode === 'ask'
-            ? 'border-amber-200 bg-amber-50 text-amber-700'
-            : 'border-gray-200 bg-white text-gray-600'"
+        :class="approvalMode === 'unattended'
+          ? 'border-red-200 bg-red-50 text-red-700'
+          : approvalMode === 'allow'
+            ? 'border-primary/20 bg-primary/5 text-primary-dark'
+            : approvalMode === 'ask'
+              ? 'border-amber-200 bg-amber-50 text-amber-700'
+              : 'border-gray-200 bg-white text-gray-600'"
         @click.stop="togglePanel('approval')"
       >
         <svg class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
@@ -1252,7 +1281,7 @@ watch(
             @click="selectApproval(option.value)"
           >
             <div class="flex items-center justify-between text-xs font-bold" :class="approvalMode === option.value ? 'text-primary' : 'text-gray-800'">
-              <span>{{ option.label }}</span>
+              <span>{{ option.label }}<span v-if="option.value === 'unattended'" class="ml-1 rounded bg-red-50 px-1 text-[10px] font-bold text-red-600">新</span></span>
               <span v-if="approvalMode === option.value">✓</span>
             </div>
             <p class="mt-0.5 text-[11px] leading-snug text-gray-500">{{ option.description }}</p>
@@ -1487,10 +1516,25 @@ watch(
     </Teleport>
 
     <p v-if="showAskWarning" class="border-t border-amber-100 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-700">
-      已选择「请求批准」。定时任务执行时无法弹窗确认，工具调用可能停在待确认并导致任务失败；无人值守场景建议改回「自动批准」。
+      已选择「请求批准」。定时任务执行时无法弹窗确认，工具调用可能停在待确认并导致任务失败；无人值守场景建议改用「无人值守」。
+    </p>
+    <p v-else-if="showUnattendedWarning" class="border-t border-red-100 bg-red-50 px-3 py-2 text-[11px] leading-relaxed text-red-700">
+      已选择「无人值守」：执行时不会向任何人请求批准，删除、提交、支付等操作也会自动放行；平台硬性禁止仍然拦截。
     </p>
     <p v-else class="border-t border-gray-100 px-3 py-1.5 text-[10px] text-gray-400">
-      可限定本任务仅访问所选数据集 / 知识库 / 技能 / MCP，避免扩散到全部资源。默认自动批准适合定时执行。
+      可限定本任务仅访问所选数据集 / 知识库 / 技能 / MCP，避免扩散到全部资源。新建任务默认使用「无人值守」。
     </p>
+    <ConfirmModal
+      v-if="pendingUnattendedApproval"
+      title="切换为「无人值守」？"
+      message="开启后，这个定时任务执行时不再请求任何人工确认。"
+      :details="UNATTENDED_CONFIRM_DETAILS"
+      details-label="会发生什么"
+      confirm-text="我已知晓，开启无人值守"
+      initial-focus="cancel"
+      type="danger"
+      @confirm="confirmUnattendedApproval"
+      @cancel="cancelUnattendedApproval"
+    />
   </div>
 </template>

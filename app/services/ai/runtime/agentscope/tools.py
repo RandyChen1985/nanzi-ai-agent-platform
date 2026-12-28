@@ -59,7 +59,7 @@ from app.services.ai.runtime.command_policy import (  # noqa: E402
 
 ToolSourceType = Literal["static", "generic_api", "mcp", "class", "system", "script_tool"]
 RuntimePermissionScope = Literal["read", "write", "ask", "dangerous"]
-RuntimeApprovalMode = Literal["ask", "allow", "deny"]
+RuntimeApprovalMode = Literal["ask", "allow", "deny", "unattended"]
 
 _TOOL_LOOP_MODEL_GUIDANCE = (
     "请停止继续调用任何工具，基于已经获得的结果直接回答用户；"
@@ -1143,7 +1143,19 @@ class AgentScopeRuntimeTool:
         if blacklist_decision:
             return blacklist_decision
 
-        if deletion_decision:
+        # dangerous 档是硬拒绝，必须先于浏览器判定执行——否则浏览器 autopilot
+        # 返回的 ALLOW 会在到达下方 dangerous 分支之前提前把调用放行。
+        if self.spec.permission_scope == "dangerous":
+            return PermissionDecision(
+                behavior=PermissionBehavior.DENY,
+                message=f"Tool '{self.name}' is marked dangerous and cannot run automatically.",
+                decision_reason="dangerous runtime tool scope",
+                bypass_immune=True,
+            )
+
+        # 「无人值守」跳过全部人工确认：删除保护的 ASK 也不拦，交给后面的
+        # unattended ALLOW 分支处理。硬性 DENY 已在上方返回，不受影响。
+        if deletion_decision and self.approval_mode != "unattended":
             # 删除类确认带 bypass_immune：AgentScope 语义里连 allow 规则都覆盖不了，
             # 所以「本会话总是允许」对它无效（卡片也不该给这个按钮）。但「允许这一次」
             # 必须有效——子智能体的交接是「写令牌 → 父专家 resume → 子代理重跑同一
@@ -1196,19 +1208,26 @@ class AgentScopeRuntimeTool:
                 )
             browser_decision = await _browser_permission_decision(self.name, tool_input)
             if browser_decision is not None:
-                return browser_decision
+                # 无人值守只跳过「需要确认」的 ASK；快照过期、无权 session 等
+                # DENY 仍必须原样返回，不能把整个浏览器决策函数一起绕过。
+                if (
+                    self.approval_mode != "unattended"
+                    or browser_decision.behavior != PermissionBehavior.ASK
+                ):
+                    return browser_decision
 
         if self.spec.permission_scope == "read":
             return PermissionDecision(
                 behavior=PermissionBehavior.ALLOW,
                 message=f"Tool '{self.name}' is read-only and can run automatically.",
             )
-        if self.spec.permission_scope == "dangerous":
+        if self.approval_mode == "unattended":
+            # 与 allow 的区别：前面所有 ASK 分支（删除保护 / 浏览器 guarded /
+            # 原生 safety ASK）都被跳过，一律直接执行；hard DENY 仍保持原样。
             return PermissionDecision(
-                behavior=PermissionBehavior.DENY,
-                message=f"Tool '{self.name}' is marked dangerous and cannot run automatically.",
-                decision_reason="dangerous runtime tool scope",
-                bypass_immune=True,
+                behavior=PermissionBehavior.ALLOW,
+                message=f"Tool '{self.name}' is allowed without confirmation by unattended runtime approval mode.",
+                decision_reason="runtime approval mode: unattended",
             )
         if self.approval_mode == "allow":
             return PermissionDecision(
@@ -1533,7 +1552,9 @@ class AgentScopeNativeApprovalTool:
         if blacklist_decision:
             return blacklist_decision
 
-        if deletion_decision:
+        # 「无人值守」跳过全部人工确认（删除保护也在内），但保留上方的硬性 DENY
+        # 与下方的 path_checker 越权拦截。
+        if deletion_decision and self.approval_mode != "unattended":
             # 同 RuntimeTool：删除保护不接受会话授权，但必须认「允许这一次」的令牌，
             # 否则子智能体续聊后重跑同一条删除命令会再次被拦，卡就一直在弹。
             once_decision = await _delegation_once_grant_decision(
@@ -1572,6 +1593,14 @@ class AgentScopeNativeApprovalTool:
                 message=f"Tool '{self.name}' is marked dangerous and cannot run automatically.",
                 decision_reason="dangerous runtime tool scope",
                 bypass_immune=True,
+            )
+        if self.approval_mode == "unattended":
+            # 原生工具的 safety ASK 与浏览器 guarded 确认都不再出现：这里在
+            # native_check 之前直接放行，使「无人值守」真正做到不产生确认卡。
+            return PermissionDecision(
+                behavior=PermissionBehavior.ALLOW,
+                message=f"Tool '{self.name}' is allowed without confirmation by unattended runtime approval mode.",
+                decision_reason="runtime approval mode: unattended",
             )
         if self.approval_mode == "allow":
             return PermissionDecision(
@@ -2070,7 +2099,7 @@ def _preview_result(result: Any, max_length: int = 500) -> str:
 def _normalize_runtime_approval_mode(
     approval_mode: RuntimeApprovalMode | str | None,
 ) -> RuntimeApprovalMode:
-    if approval_mode in {"allow", "deny", "ask"}:
+    if approval_mode in {"allow", "deny", "ask", "unattended"}:
         return approval_mode
     return "ask"
 

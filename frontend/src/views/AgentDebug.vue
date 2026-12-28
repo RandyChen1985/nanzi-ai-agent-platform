@@ -1881,7 +1881,7 @@ const debugConfig = reactive({
   model: "", // Empty means default
   thinkingEnableOverride: null as boolean | null,
   reasoningEffortOverride: null as ReasoningEffort | null,
-  approvalMode: "ask" as "ask" | "allow" | "deny",
+  approvalMode: "ask" as "ask" | "allow" | "deny" | "unattended",
   temperature: 0.0, // 智能体版本温度（滑块未显式调整时的回退显示值）
   temperatureOverride: null as number | null, // 本次调试显式下发的温度，0 也是有效覆盖
   dryRun: false, // SQL Review Mode

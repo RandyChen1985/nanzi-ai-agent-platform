@@ -21,6 +21,7 @@ import ConfirmModal from '../components/ConfirmModal.vue'
 import cronstrue from 'cronstrue/i18n'
 import SessionTraceModal from '../components/SessionTraceModal.vue'
 import axios from '../utils/axios'
+import { normalizeTaskApprovalMode } from '../utils/approvalMode'
 import { 
   PencilSquareIcon,
   ClockIcon,
@@ -64,7 +65,7 @@ const emptyResourceScope = (): TaskResourceScope => ({
 })
 
 const taskModel = ref('')
-const taskApprovalMode = ref<TaskApprovalMode>('allow')
+const taskApprovalMode = ref<TaskApprovalMode>('unattended')
 const taskResourceScope = ref<TaskResourceScope>(emptyResourceScope())
 const taskThinkingEnableOverride = ref<boolean | null>(null)
 const taskReasoningEffortOverride = ref<ReasoningEffort | null>(null)
@@ -101,8 +102,7 @@ const hydrateExecutionOptions = (config: Record<string, any> | undefined) => {
   if (taskThinkingEnableOverride.value === false) taskReasoningEffortOverride.value = null
   const temp = cfg.temperature
   taskTemperatureOverride.value = typeof temp === 'number' && Number.isFinite(temp) ? temp : null
-  const mode = String(cfg.approval_mode || 'allow').toLowerCase()
-  taskApprovalMode.value = mode === 'ask' || mode === 'deny' || mode === 'allow' ? mode : 'allow'
+  taskApprovalMode.value = normalizeTaskApprovalMode(cfg.approval_mode)
   taskMaxRetries.value = clampNumber(cfg.max_retries, 0, 0, MAX_TASK_RETRIES)
   const retryDelaySeconds = Number(cfg.retry_delay_seconds)
   taskRetryDelayMinutes.value = Number.isFinite(retryDelaySeconds)
@@ -1263,6 +1263,32 @@ const taskSummaryText = computed(() => {
   }
 })
 const taskSummaryNext = computed(() => cronNextRuns.value[0] || '')
+
+const TASK_APPROVAL_SUMMARY: Record<TaskApprovalMode, { label: string; text: string }> = {
+  unattended: {
+    label: '无人值守',
+    text: '执行时不会向任何人请求批准，删除、提交、支付等操作也会自动放行；平台硬性禁止仍然拦截。',
+  },
+  allow: {
+    label: '自动批准',
+    text: '自动执行常规工具调用；删除保护、浏览器提交确认等仍可能停下来等确认。',
+  },
+  ask: {
+    label: '请求批准',
+    text: '定时任务运行时无人可点确认，工具调用可能停在待确认状态并导致任务失败。',
+  },
+  deny: {
+    label: '拒绝执行',
+    text: '只读工具仍可用，需要确认的工具调用会被直接拒绝。',
+  },
+}
+
+const taskApprovalSummary = computed(() => TASK_APPROVAL_SUMMARY[taskApprovalMode.value])
+const taskApprovalSummaryToneClass = computed(() => {
+  if (taskApprovalMode.value === 'unattended') return 'border-red-100 bg-red-50 text-red-700'
+  if (taskApprovalMode.value === 'ask') return 'border-amber-100 bg-amber-50 text-amber-700'
+  return 'border-gray-200 bg-white text-gray-500'
+})
 
 const taskSectionSummary = computed(() =>
   buildTaskSectionSummaries({
@@ -4497,10 +4523,17 @@ onMounted(async () => {
               <span class="w-14 shrink-0 text-gray-400">结果发到</span>
               <span class="min-w-0 flex-1 font-semibold text-gray-700">{{ taskSummaryText.channels.length ? taskSummaryText.channels.join(' + ') : '未选择' }}</span>
             </div>
+            <div class="flex items-baseline gap-2 text-[11px]">
+              <span class="w-14 shrink-0 text-gray-400">审批模式</span>
+              <span
+                class="min-w-0 flex-1 font-semibold"
+                :class="taskApprovalMode === 'unattended' ? 'text-red-700' : 'text-gray-700'"
+              >{{ taskApprovalSummary.label }}</span>
+            </div>
           </div>
 
-          <div class="rounded-xl border border-amber-100 bg-amber-50 px-3 py-2 text-[10px] leading-relaxed text-amber-700">
-            <b>自动批准</b>：定时任务无人值守，会直接执行查询类工具、不会停下来等确认；危险操作仍会被拦截。
+          <div class="rounded-xl border px-3 py-2 text-[10px] leading-relaxed" :class="taskApprovalSummaryToneClass">
+            <b>{{ taskApprovalSummary.label }}</b>：{{ taskApprovalSummary.text }}
           </div>
 
           <p class="px-1 text-[10px] leading-relaxed text-gray-400">

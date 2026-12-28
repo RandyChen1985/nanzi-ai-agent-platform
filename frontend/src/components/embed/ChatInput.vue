@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, reactive, nextTick, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from "vue";
 import MentionList from "@/components/agent/MentionList.vue";
+import ConfirmModal from "@/components/ConfirmModal.vue";
+import { needsUnattendedConfirmation, type ApprovalMode } from "@/utils/approvalMode";
 import AttachmentImageThumb from "@/components/embed/AttachmentImageThumb.vue";
 import SkillCascadeMenu from "@/components/embed/SkillCascadeMenu.vue";
 import GeneratingWalker from "@/components/embed/GeneratingWalker.vue";
@@ -81,8 +83,6 @@ import {
   DocumentIcon,
 } from "@heroicons/vue/24/outline";
 
-type ApprovalMode = "ask" | "allow" | "deny";
-
 const APPROVAL_MODE_OPTIONS: {
   value: ApprovalMode;
   label: string;
@@ -100,6 +100,12 @@ const APPROVAL_MODE_OPTIONS: {
     label: "自动批准",
     shortLabel: "自动",
     description: "自动执行工具调用，仅在系统判定为危险操作时拦截",
+  },
+  {
+    value: "unattended",
+    label: "无人值守",
+    shortLabel: "无人",
+    description: "跳过全部人工确认，包括删除、提交等危险操作",
   },
   {
     value: "deny",
@@ -976,9 +982,28 @@ const toggleApprovalMenu = () => {
   }
 };
 
+const UNATTENDED_CONFIRM_DETAILS = [
+  "写文件、创建技能、调用 MCP 等需确认的调用会直接执行",
+  "删除保护、浏览器提交等原本必弹的确认也会自动放行",
+  "已禁用工具、命令黑名单、越权访问仍然会被拦截",
+];
+
 const selectApprovalMode = (mode: ApprovalMode) => {
-  emit("update:approvalMode", mode);
   showApprovalMenu.value = false;
+  if (needsUnattendedConfirmation(activeApprovalMode.value, mode)) {
+    pendingUnattendedApproval.value = true;
+    return;
+  }
+  emit("update:approvalMode", mode);
+};
+
+const confirmUnattendedApproval = () => {
+  pendingUnattendedApproval.value = false;
+  emit("update:approvalMode", "unattended");
+};
+
+const cancelUnattendedApproval = () => {
+  pendingUnattendedApproval.value = false;
 };
 
 const handleFocus = () => {
@@ -1565,6 +1590,8 @@ const approvalTriggerToneClass = computed(() => {
   switch (activeApprovalMode.value) {
     case "allow":
       return "bg-primary/5 text-primary-dark hover:bg-primary/10 dark:bg-primary-dark/45 dark:text-primary-hover dark:hover:bg-blue-950/60";
+    case "unattended":
+      return "bg-red-50 text-red-700 hover:bg-red-100 dark:bg-red-950/45 dark:text-red-300 dark:hover:bg-red-950/60";
     case "deny":
       return "bg-red-50 text-red-700 hover:bg-red-100 dark:bg-red-950/45 dark:text-red-300 dark:hover:bg-red-950/60";
     default:
@@ -1578,6 +1605,8 @@ const approvalTriggerWrapperRef = ref<HTMLElement | null>(null);
 const approvalMenuPanelRef = ref<HTMLElement | null>(null);
 const approvalTriggerRef = ref<HTMLButtonElement | null>(null);
 const showApprovalMenu = ref(false);
+// 手动切到「无人值守」前先确认一次；它比自动批准更松，不该被误点选中。
+const pendingUnattendedApproval = ref(false);
 const showContextUsageDetails = ref(false);
 const contextUsageDetailsRef = ref<HTMLElement | null>(null);
 const contextUsageDetailsPlacement = ref<'above' | 'below'>('above');
@@ -6091,6 +6120,16 @@ defineExpose({
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M9 12.75 11.25 15 15 9.75m-3-7.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016a11.959 11.959 0 0 0-4.5-1.253Z" />
                         </svg>
                         <svg
+                          v-else-if="activeApprovalMode === 'unattended'"
+                          class="h-3.5 w-3.5 flex-shrink-0 opacity-90"
+                          fill="none"
+                          stroke="currentColor"
+                          viewBox="0 0 24 24"
+                          aria-hidden="true"
+                        >
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M12 9v3.75m0-10.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.75c0 5.592 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.57-.598-3.75h-.152c-3.196 0-6.1-1.25-8.25-3.286Zm0 13.036h.008v.008H12v-.008Z" />
+                        </svg>
+                        <svg
                           v-else
                           class="h-3.5 w-3.5 flex-shrink-0 opacity-90"
                           fill="none"
@@ -6192,6 +6231,9 @@ defineExpose({
                                                 <svg v-else-if="option.value === 'allow'" class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M9 12.75 11.25 15 15 9.75m-3-7.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016a11.959 11.959 0 0 0-4.5-1.253Z" />
                                                 </svg>
+                                                <svg v-else-if="option.value === 'unattended'" class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M12 9v3.75m0-10.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.75c0 5.592 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.57-.598-3.75h-.152c-3.196 0-6.1-1.25-8.25-3.286Zm0 13.036h.008v.008H12v-.008Z" />
+                                                </svg>
                                                 <svg v-else class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M18.364 18.364A9 9 0 0 0 5.636 5.636m12.728 12.728A9 9 0 0 1 5.636 5.636m12.728 12.728L5.636 5.636" />
                                                 </svg>
@@ -6202,6 +6244,7 @@ defineExpose({
                                                       class="font-semibold text-gray-900 dark:text-gray-100"
                                                       :class="isMobileViewport ? 'text-base' : 'text-sm'"
                                                     >{{ option.label }}</span>
+                                                    <span v-if="option.value === 'unattended'" class="ml-0.5 inline-flex items-center rounded bg-red-50 px-1 text-[10px] font-bold text-red-600 dark:bg-red-950/45 dark:text-red-300">新</span>
                                                     <svg
                                                       v-if="activeApprovalMode === option.value"
                                                       class="h-4 w-4 flex-shrink-0 text-primary"
@@ -6810,6 +6853,18 @@ defineExpose({
           </div>
         </div>
       </Teleport>
+      <ConfirmModal
+        v-if="pendingUnattendedApproval"
+        title="切换为「无人值守」？"
+        message="开启后，当前会话之后不再请求任何人工确认。"
+        :details="UNATTENDED_CONFIRM_DETAILS"
+        details-label="会发生什么"
+        confirm-text="我已知晓，开启无人值守"
+        initial-focus="cancel"
+        type="danger"
+        @confirm="confirmUnattendedApproval"
+        @cancel="cancelUnattendedApproval"
+      />
     </div>
 </template>
 

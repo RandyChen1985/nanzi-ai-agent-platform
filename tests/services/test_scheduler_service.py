@@ -46,9 +46,12 @@ def _ignore_foreign_scheduler_leader_lease(monkeypatch):
 
 @pytest.mark.no_infrastructure
 def test_task_permission_options_auto_allow_runtime_tools():
-    assert _task_permission_options() == {"approval_mode": "allow"}
+    assert _task_permission_options() == {"approval_mode": "unattended"}
     assert _task_permission_options({"approval_mode": "ask"}) == {"approval_mode": "ask"}
     assert _task_permission_options({"approval_mode": "deny"}) == {"approval_mode": "deny"}
+    assert _task_permission_options({"approval_mode": "unattended"}) == {
+        "approval_mode": "unattended"
+    }
 
 
 @pytest.mark.no_infrastructure

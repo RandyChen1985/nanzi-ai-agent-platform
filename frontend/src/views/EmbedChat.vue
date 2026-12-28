@@ -4884,7 +4884,7 @@ const config = reactive({
   theme: "light",
   welcomeMessage: "",
   overrideModel: "", // To override default model
-  approvalMode: "ask" as "ask" | "allow" | "deny",
+  approvalMode: "ask" as "ask" | "allow" | "deny" | "unattended",
   overrideAgentId: "", // To override agent via @mention
   userAvatar: "", // Custom user avatar URL
   agentAvatar: "", // Custom AI agent avatar URL (由后端 Redis 全局统一控制，不使用 localStorage 避免脏数据倒灌)
@@ -15569,7 +15569,7 @@ onMounted(() => {
   const savedOverrideModel = readConfigValue("yovole_override_model");
   if (savedOverrideModel) config.overrideModel = savedOverrideModel;
   const savedApprovalMode = readConfigValue("yovole_approval_mode");
-  if (savedApprovalMode === "ask" || savedApprovalMode === "allow" || savedApprovalMode === "deny") {
+  if (savedApprovalMode === "ask" || savedApprovalMode === "allow" || savedApprovalMode === "deny" || savedApprovalMode === "unattended") {
     config.approvalMode = savedApprovalMode;
   }
   const savedTheme = readConfigValue("yovole_embed_theme");

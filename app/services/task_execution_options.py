@@ -12,15 +12,22 @@ THINKING_ENABLE_KEY = "thinking_enable"
 REASONING_EFFORT_KEY = "reasoning_effort"
 TEMPERATURE_KEY = "temperature"
 REQUIRES_TOOL_EXECUTION_KEY = "requires_tool_execution"
-VALID_APPROVAL_MODES = frozenset({"ask", "allow", "deny"})
+VALID_APPROVAL_MODES = frozenset({"ask", "allow", "deny", "unattended"})
 VALID_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
-DEFAULT_APPROVAL_MODE = "allow"
+# 定时任务无人值守：默认不再用「自动批准」——它仍会在删除保护、浏览器 guarded
+# 等 bypass_immune 场景弹确认，而定时任务没有人能点，最终会卡死/失败。
+DEFAULT_APPROVAL_MODE = "unattended"
 
 
 def normalize_approval_mode(raw: Any, *, default: str = DEFAULT_APPROVAL_MODE) -> str:
-    value = str(raw or "").strip().lower()
+    # 只有 None / 空串才是「未填」；False / 0 / [] 这类脏值要走下面的非法回退。
+    value = "" if raw is None else str(raw).strip().lower()
     if value in VALID_APPROVAL_MODES:
         return value
+    # 有值但非法（拼写错误 / 旧数据）时不能落到最松的新默认值上；
+    # 回退「请求批准」保持 fail-closed。空值才代表「未填」，走 default。
+    if value:
+        return "ask"
     return default if default in VALID_APPROVAL_MODES else DEFAULT_APPROVAL_MODE
 
 
