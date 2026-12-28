@@ -3,8 +3,7 @@ import { ref, reactive, onMounted, onUnmounted, watch, computed, nextTick } from
 import { useRouter, useRoute } from 'vue-router'
 import axios from 'axios'
 import { useBranding } from '../composables/useBranding'
-import { persistUserInfo } from '../utils/userSession'
-import { clearNavigationSnapshot } from '../composables/useNavigation'
+import { clearUserSession, persistUserInfo } from '../utils/userSession'
 import { applyProModeDefaultTheme, applyUserModeDefaultTheme, resolveInitialUiMode } from '../composables/useUiMode'
 import { useLoginTheme } from '../composables/useLoginTheme'
 import {
@@ -225,9 +224,10 @@ const twoFactorUsername = ref('')
 const twoFactorCode = ref('')
 
 const handleLoginSuccess = (userData: any, returnPathOverride?: string) => {
-    // 上一个身份可能留下了侧栏快照（同一浏览器直接换账号登录，或上次没走登出）：
-    // 先清掉，否则新用户首屏会先闪出别人的菜单，再被后台校验结果替换。
-    clearNavigationSnapshot()
+    // 同一浏览器直接换账号登录（例如管理员在系统配置里测试 OAuth2 登录换为普通用户）：
+    // 先清理旧身份的内存缓存与本地副本（导航快照、工作台状态、MCP 令牌、审批偏好等），
+    // 再落盘新身份快照，避免旧用户状态串入新会话。
+    clearUserSession()
     persistUserInfo(userData, { authVerified: true })
     // 凭据由后端下发的 HttpOnly Cookie 承载，不再写入 localStorage：
     // 落在 localStorage 的只是 JS 可读的副本，任何一次 XSS 都能带走它。
@@ -268,6 +268,7 @@ const handleLoginSuccess = (userData: any, returnPathOverride?: string) => {
 
 const cancelTwoFactor = async () => {
     const wasOauth2 = twoFactorSource.value === 'oauth2'
+    twoFactorSource.value = 'local'
     isTwoFactorStep.value = false
     twoFactorToken.value = ''
     twoFactorCode.value = ''
@@ -278,7 +279,9 @@ const cancelTwoFactor = async () => {
         } catch {
             // Cookie 与临时票据都有短 TTL；清理接口失败不阻断用户返回登录页。
         }
-        activeTab.value = 'oauth2'
+        activeTab.value = oauth2LoginAvailable.value
+            ? 'oauth2'
+            : ((loginTabs.value[0]?.id as any) || 'password')
         await clearOAuth2RouteQuery()
     }
 }
@@ -306,8 +309,28 @@ const handleTwoFactorLogin = async () => {
         }
     } catch (e: any) {
         console.error('2FA Login Error:', e)
+        const statusCode = e.response?.status
         const serverDetail = e.response?.data?.detail
-        error.value = typeof serverDetail === 'string' ? serverDetail : '动态验证码错误或已过期，请重试'
+        const message = typeof serverDetail === 'string' ? serverDetail : '动态验证码错误或已过期，请重试'
+        // OAuth2 2FA 遇到 403（保护账号）/ 409（绑定冲突）或上下文已失效时，后端已销毁票据并清除
+        // Cookie，继续留在 2FA 输入框无法重试成功，自动退回登录页并展示服务端错误。
+        const unrecoverableOAuth2TwoFactor =
+            twoFactorSource.value === 'oauth2'
+            && (
+                statusCode === 403
+                || statusCode === 409
+                || (statusCode === 401 && typeof serverDetail === 'string' && serverDetail.includes('两步验证状态已失效'))
+            )
+        if (unrecoverableOAuth2TwoFactor) {
+            twoFactorSource.value = 'local'
+            isTwoFactorStep.value = false
+            twoFactorToken.value = ''
+            twoFactorCode.value = ''
+            await clearOAuth2RouteQuery()
+            await showOAuth2Error(message)
+        } else {
+            error.value = message
+        }
     } finally {
         loading.value = false
     }
@@ -1375,7 +1398,7 @@ const handleLogin = async () => {
                   type="submit"
                   class="login-submit-btn w-full text-white rounded-xl py-3 text-sm font-semibold transition-all active:scale-[0.985] disabled:opacity-65 disabled:cursor-not-allowed flex justify-center items-center gap-2 cursor-pointer"
                   :class="`submit-${activeThemeMeta.submitVariant}`"
-                  :disabled="loading || (activeTab === 'sso' && !ssoAvailable) || (activeTab === 'ldap' && !ldapLoginAvailable)"
+                  :disabled="loading || (activeTab === 'sso' && !ssoAvailable) || (activeTab === 'ldap' && !ldapLoginAvailable) || (activeTab === 'oauth2' && !oauth2LoginAvailable)"
                 >
                   <span v-if="loading" class="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin mr-1"></span>
                   <span>{{ loading ? '连接中...' : (activeTab === 'sso' ? '统一认证登录' : activeTab === 'ldap' ? '使用企业账号登录' : activeTab === 'oauth2' ? '使用 OAuth2 登录' : activeTab === 'apikey' ? '使用密钥进入' : '进入工作台') }}</span>

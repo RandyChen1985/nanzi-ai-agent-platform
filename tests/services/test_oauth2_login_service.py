@@ -562,6 +562,61 @@ async def test_find_user_by_username_uses_exact_case_or_reports_conflict():
 
 
 @pytest.mark.asyncio
+async def test_find_user_by_email_reports_conflict_on_multiple_matches():
+    first = User(id=1, user_name="a1", email="Alice@example.com")
+    second = User(id=2, user_name="a2", email="alice@example.com")
+
+    class _Result:
+        def __init__(self, values):
+            self.values = values
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return self.values
+
+    class _Session:
+        def __init__(self, values):
+            self.values = values
+
+        async def execute(self, _stmt):
+            return _Result(self.values)
+
+    with pytest.raises(OAuth2AuthError) as exc:
+        await OAuth2LoginService._find_user_by_email(
+            _Session([first, second]), "alice@example.com"
+        )
+    assert exc.value.reason == "oauth2_account_conflict"
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://:443/authorize",
+        "https://user:pass@idp.example/authorize",
+        "https://idp.example/authorize#frag",
+        "https://idp.example/authorize\x00",
+    ],
+)
+def test_runtime_endpoint_guards_match_config_validation(bad_url):
+    from app.services.oauth2_login import _ensure_safe_endpoint, build_authorization_url
+
+    with pytest.raises(OAuth2AuthError) as exc:
+        _ensure_safe_endpoint(bad_url)
+    assert exc.value.reason == "oauth2_not_configured"
+
+    with pytest.raises(OAuth2AuthError) as exc2:
+        build_authorization_url(
+            _cfg(oauth2_authorization_endpoint=bad_url),
+            state="state-value-1234567890",
+            code_challenge="challenge",
+            redirect_uri="https://platform.example/api/portal/auth/oauth2/callback",
+        )
+    assert exc2.value.reason == "oauth2_not_configured"
+
+
+@pytest.mark.asyncio
 async def test_default_business_roles_exclude_admin_role_code():
     class _Result:
         def fetchall(self):

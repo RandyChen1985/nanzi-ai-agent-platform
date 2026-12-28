@@ -161,7 +161,16 @@ async def oauth2_login(request: Request):
         )
 
     response = RedirectResponse(authorize_url, status_code=302)
-    # 新一轮 OAuth2 登录开始后，上一轮遗留的 2FA 待验证上下文立即作废。
+    # 新一轮 OAuth2 登录开始后，上一轮遗留的 2FA 待验证上下文与 Redis 票据立即作废。
+    stale_two_factor_token = request.cookies.get(OAUTH2_2FA_COOKIE_NAME) or ""
+    if stale_two_factor_token and len(stale_two_factor_token) <= 512 and redis is not None:
+        try:
+            await redis.delete(
+                f"{OAUTH2_PENDING_CONTEXT_PREFIX}{stale_two_factor_token}",
+                f"auth:2fa_pending:{stale_two_factor_token}",
+            )
+        except Exception:  # noqa: BLE001 - 清理旧票据失败不能阻断新一轮登录
+            logger.warning("发起新一轮 OAuth2 登录时清理旧 2FA Redis 票据失败", exc_info=True)
     _clear_two_factor_cookie(request, response)
     response.set_cookie(
         OAUTH2_STATE_COOKIE_NAME,

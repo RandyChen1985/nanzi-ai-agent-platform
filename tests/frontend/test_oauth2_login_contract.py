@@ -207,3 +207,25 @@ def test_login_log_panel_knows_new_oauth2_account_reasons():
     src = _src(LOG_PANEL)
     for reason in ("oauth2_email_not_verified", "oauth2_account_conflict"):
         assert f'value: "{reason}"' in src
+
+
+def test_secret_backups_are_isolated_per_key_and_test_button_respects_server_availability():
+    panel = _src(PANEL)
+    system = _src(SYSTEM)
+    assert "const secretBackups = new Map<string, string>()" in panel
+    assert "onSecretFocus('oauth2_client_secret', $event)" in panel
+    assert "onSecretBlur('oauth2_client_secret', item('oauth2_client_secret'), $event)" in panel
+    assert "oauth2LoginAvailable?: boolean | null" in panel
+    assert ":oauth2-login-available=\"oauth2LoginAvailableInMeta\"" in system
+    assert "创建并绑定后会处于禁用状态" in panel
+
+
+def test_login_page_clears_previous_session_and_guards_oauth2_button_and_2fa_cancel():
+    login = _src(LOGIN)
+    assert "clearUserSession()" in login
+    assert "(activeTab === 'oauth2' && !oauth2LoginAvailable)" in login
+    cancel_block = login[login.index("const cancelTwoFactor = async"):]
+    cancel_block = cancel_block[: cancel_block.index("const handleTwoFactorLogin")]
+    assert "twoFactorSource.value = 'local'" in cancel_block
+    assert "oauth2LoginAvailable.value" in cancel_block
+    assert "unrecoverableOAuth2TwoFactor" in login

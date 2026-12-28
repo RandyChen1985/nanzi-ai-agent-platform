@@ -81,9 +81,9 @@
               :class="key === 'ldap_timeout' ? 'w-24 text-center' : 'w-full'"
               class="rounded-lg border border-gray-300 px-3 py-1.5 text-[12.5px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
               @keypress="key === 'ldap_timeout' && blockNonDigit($event)"
-              @focus="key === 'ldap_bind_password' && onSecretFocus($event)"
+              @focus="key === 'ldap_bind_password' && onSecretFocus(key, $event)"
               @input="onConnectionInput(key, item(key), $event)"
-              @blur="key === 'ldap_timeout' ? clampNumber(item(key), 1, 60, 10) : key === 'ldap_bind_password' && onSecretBlur(item(key), $event)"
+              @blur="key === 'ldap_timeout' ? clampNumber(item(key), 1, 60, 10) : key === 'ldap_bind_password' && onSecretBlur(key, item(key), $event)"
             />
             <SwitchField
               v-else
@@ -294,9 +294,9 @@
               :disabled="disabled"
               :placeholder="PLACEHOLDERS.oauth2_client_secret"
               class="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-[12.5px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
-              @focus="onSecretFocus"
+              @focus="onSecretFocus('oauth2_client_secret', $event)"
               @input="onConnectionInput('oauth2_client_secret', item('oauth2_client_secret'), $event)"
-              @blur="onSecretBlur(item('oauth2_client_secret'), $event)"
+              @blur="onSecretBlur('oauth2_client_secret', item('oauth2_client_secret'), $event)"
             />
           </ConfigRow>
           <ConfigRow :item="item('oauth2_scopes')">
@@ -531,6 +531,8 @@ const props = defineProps<{
   dirty?: boolean
   /** OAuth2 回调地址只读展示；由系统配置页按平台对外地址拼好传入。 */
   oauth2CallbackUrl?: string
+  /** 后端 /configs/oauth2/meta 返回的实际可用态；为 false 时禁止发起测试登录。 */
+  oauth2LoginAvailable?: boolean | null
 }>()
 const emit = defineEmits<{
   (e: 'diagnose', mode: 'test' | 'preview'): void
@@ -825,7 +827,7 @@ const HINTS: Record<string, string> = {
   oauth2_email_verified_claim: '留空时按最终邮箱字段推导（email → email_verified、contact.email → contact.email_verified）；验证标志为真时该邮箱才参与匹配与自动建号',
   oauth2_auto_provision: '关闭时仅允许已开通的平台账号；打开后首次登录会自动创建账号',
   oauth2_default_business_roles: '只分配平台里真实存在的角色；系统身份固定为普通用户',
-  oauth2_initial_status: '选禁用时账号建出来还不能登录，需管理员启用后再次登录才会绑定',
+  oauth2_initial_status: '选禁用时账号创建并绑定后会处于禁用状态，需管理员启用后才能登录',
   oauth2_callback_url: '请把该地址登记到身份提供方（IdP）的允许回调列表中',
   miniprogram_enabled: '微端自动开户与签票，与登录页的 Tab 无关',
   user_registration_enabled: '开启后登录页出现「申请账号」，提交后为待审核',
@@ -866,16 +868,22 @@ const OAUTH2_TEST_REQUIRED_KEYS = [
   'oauth2_userinfo_endpoint',
   'oauth2_client_id',
   'oauth2_client_secret',
-  'oauth2_identity_claim',
-  'oauth2_login_claim',
 ]
 const oauth2MissingTestKeys = computed(() =>
   OAUTH2_TEST_REQUIRED_KEYS.filter((key) => !(item(key)?.value || '').trim()),
 )
+const oauth2ServerUnavailable = computed(() =>
+  !props.dirty
+  && oauth2On.value
+  && Boolean((props.oauth2CallbackUrl || '').trim())
+  && oauth2MissingTestKeys.value.length === 0
+  && props.oauth2LoginAvailable === false,
+)
 const oauth2CanTest = computed(() =>
   oauth2On.value
   && Boolean((props.oauth2CallbackUrl || '').trim())
-  && oauth2MissingTestKeys.value.length === 0,
+  && oauth2MissingTestKeys.value.length === 0
+  && !oauth2ServerUnavailable.value,
 )
 const oauth2TestTitle = computed(() => {
   if (!oauth2On.value) return '请先开启 OAuth2 登录'
@@ -884,6 +892,9 @@ const oauth2TestTitle = computed(() => {
   }
   if (oauth2MissingTestKeys.value.length) {
     return `请先填写并保存：${oauth2MissingTestKeys.value.map((key) => labelOf(key)).join('、')}`
+  }
+  if (oauth2ServerUnavailable.value) {
+    return '已保存的 OAuth2 配置在服务端不可用（例如 Client Secret 无法解密），请重新录入密钥并保存'
   }
   return '使用已保存配置测试 OAuth2 登录'
 })
@@ -976,11 +987,12 @@ const onConnectionInput = (key: string, target: ConfigItem | undefined, event: E
     return
   }
   if (key === 'ldap_bind_password' || key === 'oauth2_client_secret') {
-    // 回显的是服务端掩码。只剔除「这次聚焦时记下的那一段掩码」：
-    // 合法新密钥里本来就包含 **** 时不能把它一起删掉。
+    // 回显的是服务端掩码。只剔除「当前字段这次聚焦时记下的那一段掩码」：
+    // 合法新密钥里本来就包含 **** 时不能把它一起删掉，也不能跨字段串值。
     const el = event.target as HTMLInputElement
-    if (secretBackup && el.value.startsWith(secretBackup) && el.value !== secretBackup) {
-      const cleaned = el.value.slice(secretBackup.length)
+    const backup = secretBackups.get(key) || ''
+    if (backup && el.value.startsWith(backup) && el.value !== backup) {
+      const cleaned = el.value.slice(backup.length)
       el.value = cleaned
       if (target) target.value = cleaned
       return
@@ -989,28 +1001,31 @@ const onConnectionInput = (key: string, target: ConfigItem | undefined, event: E
   syncText(target, event)
 }
 
-/** 掩码框获得焦点时全选，直接输入就是整体替换；同时记下原掩码备恢复。 */
-let secretBackup = ''
-const onSecretFocus = (event: Event) => {
+/** 掩码框获得焦点时全选，直接输入就是整体替换；按配置键分别记下原掩码，避免跨字段串值。 */
+const secretBackups = new Map<string, string>()
+const onSecretFocus = (key: string, event: Event) => {
   const el = event.target as HTMLInputElement
+  secretBackups.delete(key)
   if (/\*{4,}/.test(el.value)) {
-    secretBackup = el.value
+    secretBackups.set(key, el.value)
     el.select()
   }
 }
 
 /**
- * 掩码框失焦：如果被清空了就恢复原掩码。
+ * 掩码框失焦：如果被清空了就恢复当前字段的原掩码。
  *
- * 后端对「含 ****」的值判定为未改动并跳过覆盖，但**空串不会被跳过** ——
- * 管理员全选后按退格清空，保存下去就把连接密码存成空，LDAP 立刻 bad_config。
+ * 后端对「原掩码」判定为未改动并跳过覆盖，但**空串不会被跳过** ——
+ * 管理员全选后按退格清空，保存下去就把连接密码存成空，LDAP/OAuth2 立刻不可用。
  */
-const onSecretBlur = (target: ConfigItem | undefined, event: Event) => {
+const onSecretBlur = (key: string, target: ConfigItem | undefined, event: Event) => {
   const el = event.target as HTMLInputElement
+  const backup = secretBackups.get(key) || ''
+  secretBackups.delete(key)
   if (el.value.trim()) return
-  if (!secretBackup) return
-  el.value = secretBackup
-  if (target) target.value = secretBackup
+  if (!backup) return
+  el.value = backup
+  if (target) target.value = backup
 }
 
 const blockNonDigit = (event: KeyboardEvent) => {

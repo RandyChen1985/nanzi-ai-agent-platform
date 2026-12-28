@@ -89,6 +89,8 @@ def test_undecryptable_secret_is_reported(monkeypatch):
         ("oauth2_userinfo_endpoint", "https://idp.example/userinfo#fragment"),
         ("oauth2_userinfo_endpoint", "https://user:pass@idp.example/userinfo"),
         ("oauth2_authorization_endpoint", "https://idp.example:bad/authorize"),
+        ("oauth2_authorization_endpoint", "https://:443/authorize"),
+        ("oauth2_authorization_endpoint", "https://idp.example/authorize\x00"),
         ("oauth2_token_endpoint", "https://idp.example:70000/token"),
         ("oauth2_initial_status", "pending"),
         ("oauth2_default_business_roles", "not-json"),
@@ -312,3 +314,86 @@ async def test_update_config_value_skips_exact_masked_oauth2_secret(monkeypatch)
 
     assert result is False
     assert session.commit_calls == 0
+
+
+def test_empty_identity_and_login_claims_fallback_to_defaults_and_stay_available(monkeypatch):
+    monkeypatch.setattr("app.services.oauth2_config.get_api_key_manager", lambda: _FakeManager())
+    cfg = OAuth2Config.from_values(
+        _values(
+            oauth2_enabled="true",
+            oauth2_authorization_endpoint="https://idp.example/authorize",
+            oauth2_token_endpoint="https://idp.example/token",
+            oauth2_userinfo_endpoint="https://idp.example/userinfo",
+            oauth2_client_id="cid",
+            oauth2_client_secret=encrypt_oauth2_secret("client-secret"),
+            oauth2_identity_claim="",
+            oauth2_login_claim="",
+        )
+    )
+    assert cfg.identity_claim == "sub"
+    assert cfg.login_claim == "preferred_username"
+    assert cfg.missing_required() == []
+    assert oauth2_login_available(cfg, "https://platform.example") is True
+
+
+@pytest.mark.asyncio
+async def test_update_config_value_fallback_passes_raw_long_secret_to_set_config(monkeypatch):
+    from app.services import config_service
+
+    session = _FakeConfigSession(None)
+
+    class _Context:
+        async def __aenter__(self):
+            return session
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    seen = {}
+
+    async def _fake_set_config(key, value, **kwargs):
+        seen["key"] = key
+        seen["value"] = value
+        seen["is_secret"] = kwargs.get("is_secret")
+        return True
+
+    monkeypatch.setattr(config_service, "AsyncSessionLocal", lambda: _Context())
+    monkeypatch.setattr(config_service.ConfigService, "set_config", _fake_set_config)
+
+    long_secret = "s" * 3500
+    result = await config_service.ConfigService.update_config_value(
+        "oauth2_client_secret", long_secret
+    )
+
+    assert result is True
+    assert seen["key"] == "oauth2_client_secret"
+    assert seen["value"] == long_secret
+    assert seen["is_secret"] is True
+
+
+@pytest.mark.asyncio
+async def test_bulk_update_distinguishes_masked_skip_from_plain_unchanged_with_stars(monkeypatch):
+    from app.services import config_service
+
+    async def _fake_update_status(key, value, **_kwargs):
+        if key == "oauth2_client_secret":
+            return "masked_skipped"
+        return "unchanged"
+
+    monkeypatch.setattr(
+        config_service.ConfigService,
+        "_update_config_value_with_status",
+        _fake_update_status,
+    )
+
+    result = await config_service.ConfigService.bulk_update(
+        [
+            {"key": "oauth2_client_secret", "value": "oau****1234"},
+            {"key": "custom_notice", "value": "hello****world"},
+        ]
+    )
+
+    assert result["updated"] == []
+    skipped_by_key = {item["key"]: item["reason"] for item in result["skipped"]}
+    assert "脱敏后的原密钥" in skipped_by_key["oauth2_client_secret"]
+    assert skipped_by_key["custom_notice"] == "值没有变化"

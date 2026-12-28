@@ -1816,6 +1816,9 @@ const oauth2Meta = ref<{
   login_available: boolean
 } | null>(null)
 const oauth2CallbackUrl = computed(() => oauth2Meta.value?.callback_url || '')
+const oauth2LoginAvailableInMeta = computed<boolean | null>(() =>
+  oauth2Meta.value ? Boolean(oauth2Meta.value.login_available) : null,
+)
 
 const fetchOAuth2Meta = async () => {
   try {
@@ -1834,6 +1837,10 @@ const handleOAuth2TestLogin = async () => {
   }
   if (!oauth2CallbackUrl.value) {
     showToast('请先配置并保存平台对外访问地址，生成 OAuth2 回调地址', 'warning')
+    return
+  }
+  if (oauth2Meta.value && !oauth2Meta.value.login_available) {
+    showToast('已保存的 OAuth2 配置在服务端不可用（例如 Client Secret 无法解密），请重新录入密钥并保存', 'warning')
     return
   }
   const confirmed = await confirm({
@@ -8018,6 +8025,7 @@ onUnmounted(() => {
                          :disabled="!canSave"
                          :dirty="hasUnsavedConfigChanges"
                          :oauth2-callback-url="oauth2CallbackUrl"
+                         :oauth2-login-available="oauth2LoginAvailableInMeta"
                          @diagnose="openLdapDiagnostics"
                          @test-oauth2="handleOAuth2TestLogin"
                        />

@@ -63,15 +63,13 @@ _SCOPE_TOKEN_RE = re.compile(r"^[\x21\x23-\x5b\x5d-\x7e]+$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 #: 登录可用的最小必填集合。claims 与 scopes 有默认值，清空时由读取层回退到默认，
-#: 但外部端点、Client ID、Client Secret 与身份映射键没有默认值可用。
+#: 外部端点、Client ID 与 Client Secret 没有默认值可用，必须显式配置。
 OAUTH2_REQUIRED_KEYS = (
     "oauth2_authorization_endpoint",
     "oauth2_token_endpoint",
     "oauth2_userinfo_endpoint",
     "oauth2_client_id",
     "oauth2_client_secret",
-    "oauth2_identity_claim",
-    "oauth2_login_claim",
 )
 
 OAUTH2_CALLBACK_PATH = "/api/portal/auth/oauth2/callback"
@@ -128,16 +126,16 @@ def prepare_oauth2_config_value(key: str, value: str) -> str:
     return value
 
 
-def _validate_endpoint(key: str, value: str) -> None:
+def validate_oauth2_endpoint(key: str, value: str) -> None:
     if not value:
         return
-    if len(value) > 2048 or any(ch.isspace() for ch in value):
+    if len(value) > 2048 or any(ch.isspace() for ch in value) or _CONTROL_RE.search(value):
         raise OAuth2ConfigError(f"{key} 必须是单个合法 URL")
     try:
         parsed = urlsplit(value)
     except ValueError as exc:
         raise OAuth2ConfigError(f"{key} 必须是合法 URL") from exc
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not parsed.hostname:
         raise OAuth2ConfigError(f"{key} 仅支持 http/https 地址")
     if parsed.username or parsed.password:
         raise OAuth2ConfigError(f"{key} 不能把账号密码写在 URL 里")
@@ -149,6 +147,9 @@ def _validate_endpoint(key: str, value: str) -> None:
         raise OAuth2ConfigError(f"{key} 端口必须是 0-65535 之间的整数") from exc
     if port is not None and not (1 <= port <= 65535):
         raise OAuth2ConfigError(f"{key} 端口必须是 0-65535 之间的整数")
+
+
+_validate_endpoint = validate_oauth2_endpoint
 
 
 def _validate_roles(value: str) -> None:
@@ -329,8 +330,6 @@ class OAuth2Config:
             "oauth2_userinfo_endpoint": self.userinfo_endpoint,
             "oauth2_client_id": self.client_id,
             "oauth2_client_secret": self.client_secret,
-            "oauth2_identity_claim": self.identity_claim,
-            "oauth2_login_claim": self.login_claim,
         }
         return [key for key in OAUTH2_REQUIRED_KEYS if not str(values.get(key) or "").strip()]
 
@@ -369,4 +368,5 @@ __all__ = [
     "oauth2_login_available",
     "prepare_oauth2_config_value",
     "validate_oauth2_config_value",
+    "validate_oauth2_endpoint",
 ]

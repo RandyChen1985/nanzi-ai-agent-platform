@@ -29,7 +29,11 @@ from app.models.user import (
 )
 from app.services.auth_service import AuthService
 from app.services.ldap_config import BUILTIN_PROTECTED_USERS
-from app.services.oauth2_config import OAuth2Config
+from app.services.oauth2_config import (
+    OAuth2Config,
+    OAuth2ConfigError,
+    validate_oauth2_endpoint,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -195,12 +199,8 @@ def build_authorization_url(
 ) -> str:
     """构造授权端点 URL。固定使用 Authorization Code + PKCE S256。"""
     endpoint = str(cfg.authorization_endpoint or "").strip()
-    try:
-        parsed = urlsplit(endpoint)
-    except ValueError as exc:
-        raise OAuth2AuthError("oauth2_not_configured") from exc
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-        raise OAuth2AuthError("oauth2_not_configured")
+    _ensure_safe_endpoint(endpoint)
+    parsed = urlsplit(endpoint)
 
     params = {
         "response_type": "code",
@@ -383,12 +383,13 @@ async def _http_request(
 
 
 def _ensure_safe_endpoint(url: str) -> None:
-    try:
-        parsed = urlsplit(str(url or "").strip())
-    except ValueError as exc:
-        raise OAuth2AuthError("oauth2_not_configured") from exc
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+    text = str(url or "").strip()
+    if not text:
         raise OAuth2AuthError("oauth2_not_configured")
+    try:
+        validate_oauth2_endpoint("oauth2_endpoint", text)
+    except OAuth2ConfigError as exc:
+        raise OAuth2AuthError("oauth2_not_configured") from exc
 
 
 async def exchange_code_for_token(
@@ -539,9 +540,7 @@ class OAuth2LoginService:
         candidates = list(result.scalars().all())
         if len(candidates) <= 1:
             return candidates[0] if candidates else None
-        exact = [candidate for candidate in candidates if (candidate.email or "").lower() == normalized]
-        if len(exact) == 1:
-            return exact[0]
+        # 邮箱不区分大小写；命中多条历史脏数据时直接报冲突，避免落到错误账号。
         raise OAuth2AuthError("oauth2_account_conflict", user_name=normalized)
 
     @staticmethod
